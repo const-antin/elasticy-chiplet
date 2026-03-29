@@ -1,6 +1,6 @@
 use dam::channel::ChannelID;
 use crate::hwsim::{self, graph::{
-    function::{BaseOp, Operation, TypelessFunction, ValueType}, nodes::{Broadcast, Map, Node}, tile::SymTileDim
+    function::{BaseOp, Operation, TypelessFunction, ValueType}, nodes::{Broadcast, Map, Node, NodeMeta}, tile::SymTileDim
 }};
 
 pub struct ExpToTaylorPass {}
@@ -46,7 +46,7 @@ impl ExpToTaylorPass {
         nodes_vec.push(Box::new(Broadcast {
             input: x_in,
             outputs: vec![x_a, x_b1, x_b2],
-            id, tile_size: tile.clone(),
+            id, meta: NodeMeta::default(), tile_size: tile.clone(),
         }) as Box<dyn Node>);
 
         // one_plus_x = 1 + x_a

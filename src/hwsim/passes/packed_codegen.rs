@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use dam::channel::ChannelID;
 use crate::hwsim::graph::function::TypelessFunction;
 use crate::hwsim::{
-    graph::tile::to_usize_vec,
+    graph::tile::{to_usize_vec, SymTileDim},
     graph::{nodes, nodes::Node},
     passes::nodetype::NodeType,
     passes::port_assignment,
@@ -45,11 +45,11 @@ pub enum MetaCfg {
     RepeatRefMeta { input_idx: i32, count_idx: i32, output_idx: i32, rank: u32 },
     ParallelHelperMeta { input_idx: i32, output_idx: [i32; 2] },
     ParallelSyncMeta { input_idx: [i32; 2], output_idx: [i32; 2] },
-    DeparallelizeMeta { input_idx: [i32; 2], output_idx: i32 },
+    DeparallelizeMeta { input_idx: Vec<i32>, output_idx: i32 },
     ThresholdMeta { input_idx: i32, data_output_idx: i32, pred_output_idx: i32, rank: u32, threshold: u32 },
     // These are for debugging in hardware, don't exist in STEP
-    Counter{}, 
-    Printer{},
+    Counter{ input_idx: Option<i32>, output_idx: i32, max: u32 }, 
+    Printer{ input_idx: i32 },
 }
 
 pub fn collect_meta_cfg_for_group(
@@ -98,6 +98,17 @@ pub fn collect_meta_cfg_for_group(
             let ii = *ch_k.get(&pt.get_inputs()[0]).expect("port missing") as i32;
             let oo = *ch_k.get(&pt.get_outputs()[0]).expect("port missing") as i32;
             m.insert(id, MetaCfg::FlatMapCounter{ input_idx: ii, output_idx: oo });
+            continue;
+        }
+        if let Some(ct) = n.as_any().downcast_ref::<nodes::Counter>() {
+            let input_idx = ct.input.map(|ch| *ch_k.get(&ch).expect("port missing") as i32);
+            let oo = *ch_k.get(&ct.output).expect("port missing") as i32;
+            m.insert(id, MetaCfg::Counter{ input_idx, output_idx: oo, max: ct.max as u32 });
+            continue;
+        }
+        if let Some(pr) = n.as_any().downcast_ref::<nodes::Printer>() {
+            let ii = *ch_k.get(&pr.input).expect("port missing") as i32;
+            m.insert(id, MetaCfg::Printer{ input_idx: ii });
             continue;
         }
         if let Some(ra) = n.as_any().downcast_ref::<nodes::Reassemble>() {
@@ -237,10 +248,11 @@ pub fn collect_meta_cfg_for_group(
             continue;
         }
         if let Some(dp) = n.as_any().downcast_ref::<nodes::Deparallelize>() {
-            let ia = *ch_k.get(&dp.input_a).expect("port missing") as i32;
-            let ib = *ch_k.get(&dp.input_b).expect("port missing") as i32;
+            let input_idx: Vec<i32> = dp.inputs.iter()
+                .map(|ch| *ch_k.get(ch).expect("port missing") as i32)
+                .collect();
             let oo = *ch_k.get(&dp.output).expect("port missing") as i32;
-            m.insert(id, MetaCfg::DeparallelizeMeta{ input_idx: [ia, ib], output_idx: oo });
+            m.insert(id, MetaCfg::DeparallelizeMeta{ input_idx, output_idx: oo });
             continue;
         }
         if let Some(th) = n.as_any().downcast_ref::<nodes::Threshold>() {
@@ -257,12 +269,12 @@ pub fn collect_meta_cfg_for_group(
 // -------------------- IO CFG --------------------
 #[derive(Clone, Debug)]
 pub enum IOCfg {
-    ARLinear   { output_idx: i32, tensor_shape: Vec<usize>, out_shape: Vec<usize>, stride: Vec<usize>, transposed: bool, file_path_id: i32 },
-    ARDynamic  { output_idx: i32, pulse_in_idx: i32, tensor_shape: Vec<usize>, out_shape: Vec<usize>, stride: Vec<usize>, transposed: bool, file_path_id: i32 },
+    ARLinear   { output_idx: i32, tensor_shape: Vec<SymTileDim>, out_shape: Vec<SymTileDim>, stride: Vec<SymTileDim>, transposed: bool, file_path_id: i32 },
+    ARDynamic  { output_idx: i32, pulse_in_idx: i32, tensor_shape: Vec<SymTileDim>, out_shape: Vec<SymTileDim>, stride: Vec<SymTileDim>, transposed: bool, file_path_id: i32 },
     ARRandom   { output_idx: i32, addr_in_idx: i32, transposed: bool, base_addr: i32, file_path_id: i32, scale_row: i32, scale_col: i32 },
 
     // Writers
-    AWLinear   { input_idx: i32, tensor_shape: Vec<usize>, file_path_id: i32 },
+    AWLinear   { input_idx: i32, tensor_shape: Vec<SymTileDim>, file_path_id: i32 },
     AWRandom   { input_data_idx: i32, input_addr_idx: i32, tensor_shape: Vec<usize>, base_addr: i32, file_path_id: i32, scale_row: i32, scale_col: i32 },
 
     // SelectGen / MetaDataGen
@@ -277,6 +289,9 @@ pub fn collect_io_cfg_for_group(
     this_sid: usize,
 ) -> HashMap<usize, IOCfg> {
     let mut m = HashMap::new();
+    let port_or = |ch: &ChannelID| -> i32 {
+        ch_k.get(ch).copied().unwrap_or(MAX_PORTS) as i32
+    };
 
     let pick_target = |n: &Box<dyn Node>| -> (u32,u32) {
         let outs = n.get_outputs();
@@ -293,33 +308,33 @@ pub fn collect_io_cfg_for_group(
         let id = n.get_id();
 
         if let Some(ar) = n.as_any().downcast_ref::<nodes::AddressReader>() {
-            let oo = *ch_k.get(&ar.get_outputs()[0]).unwrap() as i32;
+            let oo = port_or(&ar.get_outputs()[0]);
             m.insert(id, IOCfg::ARLinear{
                 output_idx: oo,
-                tensor_shape: to_usize_vec(&ar.tensor_shape_tiled).unwrap(),
-                out_shape:   to_usize_vec(&ar.out_shape_tiled).unwrap(),
-                stride:      to_usize_vec(&ar.stride_tiled).unwrap(),
+                tensor_shape: ar.tensor_shape_tiled.clone(),
+                out_shape:   ar.out_shape_tiled.clone(),
+                stride:      ar.stride_tiled.clone(),
                 transposed:  ar.transposed_read,
                 file_path_id: ar.file_path_id as i32
             });
             continue;
         }
         if let Some(dl) = n.as_any().downcast_ref::<nodes::AddressReaderRef>() {
-            let oo = *ch_k.get(&dl.get_outputs()[0]).unwrap() as i32;
-            let pulse_i = *ch_k.get(&dl.get_inputs()[0]).unwrap() as i32;
+            let oo = port_or(&dl.get_outputs()[0]);
+            let pulse_i = port_or(&dl.get_inputs()[0]);
             m.insert(id, IOCfg::ARDynamic{
                 output_idx: oo, pulse_in_idx: pulse_i,
-                tensor_shape: to_usize_vec(&dl.tensor_shape_tiled).unwrap(),
-                out_shape:   to_usize_vec(&dl.out_shape_tiled).unwrap(),
-                stride:      to_usize_vec(&dl.stride_tiled).unwrap(),
+                tensor_shape: dl.tensor_shape_tiled.clone(),
+                out_shape:   dl.out_shape_tiled.clone(),
+                stride:      dl.stride_tiled.clone(),
                 transposed:  dl.transposed_read,
                 file_path_id: dl.file_path_id as i32
             });
             continue;
         }
         if let Some(dl) = n.as_any().downcast_ref::<nodes::RandomAddressReader>() {
-            let oo = *ch_k.get(&dl.get_outputs()[0]).unwrap() as i32;
-            let address_i = *ch_k.get(&dl.get_inputs()[0]).unwrap() as i32;
+            let oo = port_or(&dl.get_outputs()[0]);
+            let address_i = port_or(&dl.get_inputs()[0]);
             m.insert(id, IOCfg::ARRandom{
                 output_idx: oo, addr_in_idx: address_i,
                 transposed:  dl.transposed_read,
@@ -331,17 +346,17 @@ pub fn collect_io_cfg_for_group(
             continue;
         }
         if let Some(aw) = n.as_any().downcast_ref::<nodes::AddressWriter>() {
-            let i1 = *ch_k.get(&aw.get_inputs()[0]).unwrap() as i32;
+            let i1 = port_or(&aw.get_inputs()[0]);
             m.insert(id, IOCfg::AWLinear{
                 input_idx: i1,
-                tensor_shape: to_usize_vec(&aw.tensor_shape_tiled).unwrap(),
+                tensor_shape: aw.tensor_shape_tiled.clone(),
                 file_path_id: aw.file_path_id as i32
             });
             continue;
         }
         if let Some(aw) = n.as_any().downcast_ref::<nodes::RandomAddressWriter>() {
-            let i0 = *ch_k.get(&aw.get_inputs()[0]).unwrap() as i32;
-            let i1 = *ch_k.get(&aw.get_inputs()[1]).unwrap() as i32;
+            let i0 = port_or(&aw.get_inputs()[0]);
+            let i1 = port_or(&aw.get_inputs()[1]);
             m.insert(id, IOCfg::AWRandom{
                 input_data_idx: i0, input_addr_idx: i1,
                 tensor_shape: to_usize_vec(&aw.tensor_shape_tiled).unwrap(),
@@ -353,7 +368,7 @@ pub fn collect_io_cfg_for_group(
             continue;
         }
         if let Some(sg) = n.as_any().downcast_ref::<nodes::SelectGen>() {
-            let oo = *ch_k.get(&sg.get_outputs()[0]).unwrap() as i32;
+            let oo = port_or(&sg.get_outputs()[0]);
             let (_sid,_tp) = pick_target(n);
             m.insert(id, IOCfg::SG{
                 output_idx: oo,
@@ -363,7 +378,7 @@ pub fn collect_io_cfg_for_group(
             continue; 
         }
         if let Some(md) = n.as_any().downcast_ref::<nodes::MetaDataGen>() {
-            let oo = *ch_k.get(&md.get_outputs()[0]).unwrap() as i32;
+            let oo = port_or(&md.get_outputs()[0]);
             let (_sid,_tp) = pick_target(n);
             m.insert(id, IOCfg::MetaDataGen{
                 output_idx: oo,
@@ -516,6 +531,7 @@ pub enum PMUCfg {
         token_output_idx:i32,
         rank:            u32,
         storage_limit: u32,
+        evict_priority: u8,
     },
 }
 
@@ -530,15 +546,16 @@ pub fn collect_pmu_cfg_for_group(
         let n = &nodes[idx];
         let id = n.get_id();
         if let Some(b) = n.as_any().downcast_ref::<nodes::Bufferize>() {
-            let di = *ch_k.get(&b.get_inputs()[0]).expect("port missing") as i32;
-            let do_ = *ch_k.get(&b.get_outputs()[1]).expect("port missing") as i32;
+            let di = ch_k.get(&b.get_inputs()[0]).copied().unwrap_or(reserved_neighbor_port as u32) as i32;
+            let do_ = ch_k.get(&b.get_outputs()[1]).copied().unwrap_or(reserved_neighbor_port as u32) as i32;
 
-            let ti = *ch_k.get(&b.get_inputs()[1]).expect("port missing") as i32;
-            let to = *ch_k.get(&b.get_outputs()[0]).expect("port missing") as i32;
+            let ti = ch_k.get(&b.get_inputs()[1]).copied().unwrap_or(reserved_neighbor_port as u32) as i32;
+            let to = ch_k.get(&b.get_outputs()[0]).copied().unwrap_or(reserved_neighbor_port as u32) as i32;
             let rk = b.rank as u32;
+            let ep = b.evict_priority.unwrap_or(b.rank as u8);
 
-            eprintln!("Group {} Bufferize node {}: data_in={:?}->port {}, data_out={:?}->port {}, token_in={:?}->port {}, token_out={:?}->port {}",
-                sid, id, b.get_inputs()[0], di, b.get_outputs()[1], do_, b.get_inputs()[1], ti, b.get_outputs()[0], to);
+            eprintln!("Group {} Bufferize node {}: data_in={:?}->port {}, data_out={:?}->port {}, token_in={:?}->port {}, token_out={:?}->port {}, evict_priority={}",
+                sid, id, b.get_inputs()[0], di, b.get_outputs()[1], do_, b.get_inputs()[1], ti, b.get_outputs()[0], to, ep);
 
             m.insert(id, PMUCfg::Bufferize{
                 data_input_idx: di,
@@ -547,6 +564,7 @@ pub fn collect_pmu_cfg_for_group(
                 token_output_idx: to,
                 rank: rk,
                 storage_limit: 5, // random value for now, this can change or become dynamic later.
+                evict_priority: ep,
             });
         }
     }
@@ -657,7 +675,7 @@ pub fn collect_mmu_cfg_for_group(
 
 // -------------------- BSV HELPERS FOR CODEGEN --------------------
 
-fn bsv_i32(x: i32) -> String { format!("fromInteger({})", x) }
+fn bsv_i32(x: i32) -> String { format!("{}", x) }
 fn bsv_bf16(x: f32) -> String {
     let bits = x.to_bits();
     // handle NaN/Inf somewhat sanely: if FP32 exponent all 1s, map to BF16 inf/NaN by truncation
@@ -673,7 +691,7 @@ fn bsv_bf16(x: f32) -> String {
     let rounded = ((bits as u32).wrapping_add(0x00008000) >> 16) as u16;
     format!("16'h{:04x}", rounded)
 }
-fn bsv_u32(x: u32) -> String { format!("fromInteger({})", x) }
+fn bsv_u32(x: u32) -> String { format!("{}", x) }
 fn bsv_bool(b: bool) -> String { if b { "True".into() } else { "False".into() } }
 fn bsv_maybe_u32(x: Option<u32>) -> String { match x { Some(v)=>format!("tagged Valid {}", bsv_u32(v)), None=>"tagged Invalid".into() } }
 fn bsv_list(items: &[String]) -> String { items.iter().rev().fold("Nil".to_string(), |acc,s| format!("Cons({}, {})", s, acc)) }
@@ -713,6 +731,25 @@ fn bsv_vec_i32(items: &[usize]) -> String {
     format!("vecFromListPad({}, {})", list, bsv_i32(0))
 }
 
+fn bsv_sym_dim(dim: &SymTileDim) -> String {
+    match dim {
+        SymTileDim::Static(v) => bsv_i32(*v as i32),
+        SymTileDim::Dynamic(_) => bsv_i32(1),
+    }
+}
+
+fn bsv_vec_sym(items: &[SymTileDim]) -> String {
+    let list = bsv_list(&items.iter().map(bsv_sym_dim).collect::<Vec<_>>());
+    format!("vecFromListPad({}, {})", list, bsv_i32(0))
+}
+
+fn bsv_ragged(items: &[SymTileDim]) -> String {
+    let list = bsv_list(&items.iter().map(|d| {
+        bsv_bool(matches!(d, SymTileDim::Dynamic(_)))
+    }).collect::<Vec<_>>());
+    format!("vecFromListPad({}, {})", list, bsv_bool(false))
+}
+
 // -------------------- EMITTERS FOR UNIONS (CODEGEN) --------------------
 
 fn emit_meta_union(meta: &MetaCfg) -> (String, bool) {
@@ -741,7 +778,7 @@ fn emit_meta_union(meta: &MetaCfg) -> (String, bool) {
         MetaCfg::RepeatStatic{input_idx,output_idx,num_repeats} =>
             format!("tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig {{ input_idx: {}, output_idx: {}, num_repeats: {} }})", bsv_i32(*input_idx), bsv_i32(*output_idx), bsv_i32(*num_repeats)),
         MetaCfg::TiledReshape{chunk_size, num_cols, num_rows, pad_value, input_idx, output_idx} => {
-            let pad = match pad_value { Some(v)=>format!("tagged Valid fromInteger({})", v), None=>"tagged Invalid".into() };
+            let pad = match pad_value { Some(v)=>format!("tagged Valid {}", v), None=>"tagged Invalid".into() };
             format!("tagged Valid (tagged Tag_TiledReshape TiledReshapeConfig {{ chunk_size: {}, num_cols: {}, num_rows: {}, pad_value: {}, input_idx: {}, output_idx: {} }})",
                 bsv_i32(*chunk_size), bsv_i32(*num_cols), bsv_i32(*num_rows), pad, bsv_i32(*input_idx), bsv_i32(*output_idx))
         }
@@ -763,7 +800,7 @@ fn emit_meta_union(meta: &MetaCfg) -> (String, bool) {
                 in_lst, out_lst, bsv_u32(*rank))
         }
         MetaCfg::ExpandRefMeta{input_idx, ref_idx, output_idx, expand_rank} =>
-            format!("tagged Valid (tagged Tag_ExpandRef ExpandRefConfig {{ input_idx: {}, ref_idx: {}, output_idx: {}, expand_rank: {} }})",
+            format!("tagged Valid (tagged Tag_ExpandRef ExpandRefConfig {{ input_data: {}, input_ref: {}, output_idx: {}, rank: {} }})",
                 bsv_i32(*input_idx), bsv_i32(*ref_idx), bsv_i32(*output_idx), bsv_u32(*expand_rank)),
         MetaCfg::FlatMapMeta{input_idx, output_idx, rank} => {
             let in_lst = bsv_list(&input_idx.iter().map(|o| bsv_maybe_u32(*o)).collect::<Vec<_>>());
@@ -803,7 +840,7 @@ fn emit_meta_union(meta: &MetaCfg) -> (String, bool) {
                 bsv_i32(*input_idx), bsv_i32(*count_idx), bsv_i32(*output_idx), bsv_u32(*rank)),
         MetaCfg::ParallelHelperMeta{input_idx, output_idx} => {
             let out_lst = bsv_list(&[bsv_i32(output_idx[0]), bsv_i32(output_idx[1])]);
-            format!("tagged Valid (tagged Tag_ParallelHelper ParallelHelperConfig {{ input_idx: {}, output_idx: vecFromListPad({}, 0) }})",
+            format!("tagged Valid (tagged Tag_ParallelHelper ParallelHelperConfig {{ input_idx: {}, output_idx: vecFromListPad({}, 0), num_left: 1, num_right: 1 }})",
                 bsv_i32(*input_idx), out_lst)
         }
         MetaCfg::ParallelSyncMeta{input_idx, output_idx} => {
@@ -813,19 +850,26 @@ fn emit_meta_union(meta: &MetaCfg) -> (String, bool) {
                 in_lst, out_lst)
         }
         MetaCfg::DeparallelizeMeta{input_idx, output_idx} => {
-            let in_lst = bsv_list(&[bsv_i32(input_idx[0]), bsv_i32(input_idx[1])]);
+            let in_items: Vec<String> = input_idx.iter().map(|i| bsv_i32(*i)).collect();
+            let in_lst = bsv_list(&in_items);
             format!("tagged Valid (tagged Tag_Deparallelize DeparallelizeConfig {{ input_idx: vecFromListPad({}, 0), output_idx: {} }})",
                 in_lst, bsv_i32(*output_idx))
         }
         MetaCfg::ThresholdMeta{input_idx, data_output_idx, pred_output_idx, rank, threshold} =>
             format!("tagged Valid (tagged Tag_Threshold ThresholdConfig {{ input_idx: {}, data_output_idx: {}, pred_output_idx: {}, rank: {}, threshold: {} }})",
                 bsv_i32(*input_idx), bsv_i32(*data_output_idx), bsv_i32(*pred_output_idx), bsv_u32(*rank), bsv_u32(*threshold)),
-        MetaCfg::Counter {  }=>
-            "ERROR: COUNTER DOESNT EXIST IN STEP".to_string(),
-        MetaCfg::Printer {  }=>
-            "ERROR: PRINTER DOESNT EXIST IN STEP".to_string(),
+        MetaCfg::Counter { input_idx, output_idx, max } => {
+            let inp = match input_idx {
+                Some(i) => format!("tagged Valid {}", bsv_i32(*i)),
+                None => "tagged Invalid".to_string(),
+            };
+            format!("tagged Valid (tagged Tag_Counter CounterConfig {{ input_idx: {}, output_idx: {}, max: {} }})",
+                inp, bsv_i32(*output_idx), max)
+        }
+        MetaCfg::Printer { input_idx }=>
+            format!("tagged Valid (tagged Tag_Printer PrinterConfig {{ input_idx: {} }})", bsv_i32(*input_idx)),
     };
-    let out_bool = matches!(meta, MetaCfg::Counter { });
+    let out_bool = matches!(meta, MetaCfg::Counter { .. });
     (cfg, out_bool)
 }
 
@@ -838,7 +882,7 @@ fn emit_compute_union(c: &ComputeCfg) -> String {
             format!("tagged Valid (tagged Tag_BinaryMap BinaryMapConfig {{ opc: {}, input_idx: vecFromListPad({}, 0), output_idx: {} }})", opc_tok, lst, bsv_i32(*output_idx))
         }
         ComputeCfg::Accum{opc_tok,rank,input_idx,output_idx} =>
-            format!("tagged Valid (tagged Tag_Accum AccumulateConfig {{ opc: {}, rank: {}, init: fromInteger(0), input_idx: {}, output_idx: {} }})",
+            format!("tagged Valid (tagged Tag_Accum AccumulateConfig {{ opc: {}, rank: {}, init: 0, input_idx: {}, output_idx: {} }})",
                 opc_tok, bsv_u32(*rank), bsv_u32((*input_idx).try_into().unwrap()), bsv_u32((*output_idx).try_into().unwrap())),
         ComputeCfg::AccumBigTile{opc_tok,rank,input_idx,partial_input_idx,partial_output_idx,output_idx} =>
             format!("tagged Valid (tagged Tag_AccumBigTile AccumulateBigTileConfig {{ opc: {}, rank: {}, input_idx: {}, partial_input_idx: {}, partial_output_idx: {}, output_idx: {} }})",
@@ -849,17 +893,17 @@ fn emit_compute_union(c: &ComputeCfg) -> String {
 fn emit_io_union(c: &IOCfg) -> (String, bool) {
     let result = match c {
         IOCfg::ARLinear{output_idx, tensor_shape, out_shape, stride, transposed, file_path_id} =>
-            format!("tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{{ output_idx: {}, tensor_shape: {}, out_shape: {}, stride: {}, transposed: {}, file_path_id: {}}})",
-                bsv_i32(*output_idx), bsv_vec_i32(&tensor_shape), bsv_vec_i32(&out_shape), bsv_vec_i32(&stride), bsv_bool(*transposed), bsv_i32(*file_path_id)),
+            format!("tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{{ output_idx: {}, tensor_shape: {}, out_shape: {}, stride: {}, transposed: {}, file_path_id: {}, ragged: {}}})",
+                bsv_i32(*output_idx), bsv_vec_sym(&tensor_shape), bsv_vec_sym(&out_shape), bsv_vec_sym(&stride), bsv_bool(*transposed), bsv_i32(*file_path_id), bsv_ragged(&tensor_shape)),
         IOCfg::ARDynamic{output_idx, pulse_in_idx, tensor_shape, out_shape, stride, transposed, file_path_id} =>
             format!("tagged Valid (tagged Tag_AR_Dynamic AR_DynCfg{{output_idx: {}, pulse_in_idx: {}, tensor_shape: {}, out_shape: {}, stride: {}, transposed: {}, file_path_id: {}}})",
-                bsv_i32(*output_idx), bsv_i32(*pulse_in_idx), bsv_vec_i32(&tensor_shape), bsv_vec_i32(&out_shape), bsv_vec_i32(&stride), bsv_bool(*transposed), bsv_i32(*file_path_id)),
+                bsv_i32(*output_idx), bsv_i32(*pulse_in_idx), bsv_vec_sym(&tensor_shape), bsv_vec_sym(&out_shape), bsv_vec_sym(&stride), bsv_bool(*transposed), bsv_i32(*file_path_id)),
         IOCfg::ARRandom{output_idx, addr_in_idx, transposed, base_addr, file_path_id, scale_row, scale_col} =>
             format!("tagged Valid (tagged Tag_AR_Random AR_RandCfg{{output_idx: {}, addr_in_idx: {}, transposed: {}, base_addr: {}, file_path_id: {}, scale_row: {}, scale_col: {}}})",
                 bsv_i32(*output_idx), bsv_i32(*addr_in_idx), bsv_bool(*transposed), bsv_i32(*base_addr), bsv_i32(*file_path_id), bsv_i32(*scale_row), bsv_i32(*scale_col)),
         IOCfg::AWLinear{input_idx, tensor_shape, file_path_id} =>
-            format!("tagged Valid (tagged Tag_AW_Linear AW_LinearCfg{{input_idx: {}, tensor_shape: {}, file_path_id: {}}})",
-                bsv_i32(*input_idx), bsv_vec_i32(&tensor_shape), bsv_i32(*file_path_id)),
+            format!("tagged Valid (tagged Tag_AW_Linear AW_LinearCfg{{input_idx: {}, tensor_shape: {}, file_path_id: {}, ragged: {}}})",
+                bsv_i32(*input_idx), bsv_vec_sym(&tensor_shape), bsv_i32(*file_path_id), bsv_ragged(&tensor_shape)),
         IOCfg::AWRandom{input_data_idx, input_addr_idx, tensor_shape, base_addr, file_path_id, scale_row, scale_col} =>
             format!("tagged Valid (tagged Tag_AW_Random AW_RandomCfg{{input_data_idx: {}, input_addr_idx: {}, tensor_shape: {}, base_addr: {}, file_path_id: {}, scale_row: {}, scale_col: {}}})",
                 bsv_i32(*input_data_idx), bsv_i32(*input_addr_idx), bsv_vec_i32(&tensor_shape), bsv_i32(*base_addr), bsv_i32(*file_path_id), bsv_i32(*scale_row), bsv_i32(*scale_col)),
@@ -881,17 +925,18 @@ fn emit_io_union(c: &IOCfg) -> (String, bool) {
 
 fn emit_pmu_union(c: &PMUCfg) -> String {
     match c {
-        PMUCfg::Bufferize{ data_input_idx, data_output_idx, token_input_idx, token_output_idx, rank , storage_limit} =>
+        PMUCfg::Bufferize{ data_input_idx, data_output_idx, token_input_idx, token_output_idx, rank , storage_limit, evict_priority} =>
             format!("tagged Valid (tagged Tag_Bufferize BufferizeConfig {{ \
                 rank: {rk}, data_input_idx: {di}, token_output_idx: {to}, \
                 token_input_idx: {ti}, data_output_idx: {do_}, \
-                storage_limit: {sl} }})",
+                storage_limit: {sl}, evict_priority: {ep} }})",
                 rk  = bsv_u32(*rank),
                 di  = bsv_i32(*data_input_idx),
                 to  = bsv_i32(*token_output_idx),
                 ti  = bsv_i32(*token_input_idx),
                 do_ = bsv_i32(*data_output_idx),
-                sl  = bsv_u32(*storage_limit)),
+                sl  = bsv_u32(*storage_limit),
+                ep  = format!("tagged Valid {}", bsv_u32(*evict_priority as u32))),
     }
 }
 
@@ -944,6 +989,8 @@ impl ConvertPackedToDynamicBluespecPass {
         || n.as_any().downcast_ref::<nodes::TiledRetileStreamify>().is_some()
         || n.as_any().downcast_ref::<nodes::RetileStreamify>().is_some()
         || n.as_any().downcast_ref::<nodes::FlatmapCounter>().is_some()
+        || n.as_any().downcast_ref::<nodes::Counter>().is_some()
+        || n.as_any().downcast_ref::<nodes::Printer>().is_some()
         || n.as_any().downcast_ref::<nodes::Concatenate>().is_some()
         || n.as_any().downcast_ref::<nodes::Enumerate>().is_some()
         || n.as_any().downcast_ref::<nodes::ExpandRef>().is_some()
@@ -1211,7 +1258,7 @@ impl ConvertPackedToDynamicBluespecPass {
                     // only edges that actually have a consumer can be routed
                     let Some(&cidx) = ch_consumer.get(&ch) else { continue; };
 
-                    let dg = *node_to_group.get(&cidx).expect("consumer not in any group");
+                    let Some(&dg) = node_to_group.get(&cidx) else { continue; };
 
                     // include if cross-group OR same-group backedge/self-loop
                     let include = if dg != sid {
@@ -1266,6 +1313,19 @@ impl ConvertPackedToDynamicBluespecPass {
             ));
         }
 
+        // Build emission order: sorted by context descending (highest first),
+        // then by original index for stability within the same context.
+        let mut emit_order: Vec<usize> = (0..groups.len()).collect();
+        emit_order.sort_by(|&a, &b| {
+            let ctx_a = groups[a].1.iter()
+                .filter_map(|&nid| nodes[nid].get_meta().context)
+                .next().unwrap_or(0);
+            let ctx_b = groups[b].1.iter()
+                .filter_map(|&nid| nodes[nid].get_meta().context)
+                .next().unwrap_or(0);
+            ctx_b.cmp(&ctx_a).then_with(|| a.cmp(&b))
+        });
+
         // Smoke encoder (block in chunks of 16 to keep case stmts small)
         let num = groups.len() as u32;
         let block: u32 = 16;
@@ -1273,15 +1333,15 @@ impl ConvertPackedToDynamicBluespecPass {
 
         let mut outer = String::new();
         for b in 0..nblocks {
-            let start = b * block;
-            let end = (start + block).min(num);
+            let start = (b * block) as usize;
+            let end = ((b + 1) * block).min(num) as usize;
 
             let mut inner = String::new();
-            for (i, k) in (start..end).enumerate() {
+            for (i, &k) in emit_order[start..end].iter().enumerate() {
                 inner.push_str(&format!(
                     "  {}: encoder.writeInstruction(tagged {} config_{});\n",
                     i,
-                    tag_from_template(&groups[k as usize].0),
+                    tag_from_template(&groups[k].0),
                     k
                 ));
             }
@@ -1297,10 +1357,10 @@ impl ConvertPackedToDynamicBluespecPass {
 module mkPackedConfigsSmoke(Empty);
   InstructionEncoder#(AnyGroupConfig) encoder <- mkInstructionEncoder;
   Reg#(UInt#(32)) idx <- mkReg(0);
-  function UInt#(32) divB(UInt#(32) x); return x / fromInteger({block}); endfunction
-  function UInt#(32) modB(UInt#(32) x); return x % fromInteger({block}); endfunction
+  function UInt#(32) divB(UInt#(32) x); return x / {block}; endfunction
+  function UInt#(32) modB(UInt#(32) x); return x % {block}; endfunction
   mkAutoFSM(seq
-    while (idx < fromInteger({num}))
+    while (idx < {num})
       action
         let b = divB(idx);
         let j = modB(idx);

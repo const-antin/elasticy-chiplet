@@ -7,7 +7,7 @@ use crate::hwsim::{
     graph::{
         function::{BaseOp, Operation, TypelessFunction, ValueType},
         node_visitor::NodeVisitor,
-        nodes::{self, next_id, Node},
+        nodes::{self, Bufferize, Node, NodeMeta, next_id},
         tile::SymTileDim,
     },
     scalar::Scalar,
@@ -22,6 +22,9 @@ pub struct Downtiler<'a> {
     /// Maps original channel ID -> vec of par_factor replicated channel IDs.
     /// Populated as nodes are processed in topological order.
     channel_map: HashMap<ChannelID, Vec<ChannelID>>,
+    /// Pre-computed map: output ChannelID → original tile size of the producing node.
+    /// Captured before any downtiling so visitors can look up pre-retile shapes.
+    original_tile_sizes: HashMap<ChannelID, [SymTileDim; 2]>,
 }
 
 impl<'a> Downtiler<'a> {
@@ -36,6 +39,7 @@ impl<'a> Downtiler<'a> {
             current_par_idx: 0,
             nodes,
             channel_map: HashMap::new(),
+            original_tile_sizes: HashMap::new(),
         }
     }
 
@@ -45,6 +49,16 @@ impl<'a> Downtiler<'a> {
         par_factor: usize,
     ) -> Vec<Box<dyn Node>> {
         let mut downtiler = Downtiler::new(hardware_tile_size, par_factor, &graph);
+
+        for node in graph.iter() {
+            if let Some(tile_size) = node.get_tile_size() {
+                for output in node.get_outputs() {
+                    println!("Inserting original tile size for output: {:?}", output);
+                    println!("Tile size: {:?}", tile_size);
+                    downtiler.original_tile_sizes.insert(output, tile_size.clone());
+                }
+            }
+        }
 
         let retiled_graph: Vec<Box<dyn Node>> = graph
             .iter()
@@ -67,7 +81,13 @@ impl<'a> Downtiler<'a> {
                     // Remap input channels to the correct parallel copy
                     for node in &mut nodes_vec {
                         for input in &original_inputs {
+                            let default = (0..par_factor).into_iter().map(|_| ChannelID::new()).collect::<Vec<_>>();
+                            if downtiler.channel_map.get(input).is_none() {
+                                downtiler.channel_map.insert(input.clone(), default);
+                            }
                             if let Some(copies) = downtiler.channel_map.get(input) {
+                                println!("Rewriting source for {:?}", node);
+                                println!("Len of copies: {:?}", copies.len());
                                 node.rewrite_source(*input, vec![copies[par_idx]]);
                             }
                         }
@@ -85,6 +105,21 @@ impl<'a> Downtiler<'a> {
                         let new_ch = downtiler.channel_map[output][par_idx];
                         for node in &mut nodes_vec {
                             node.rewrite_target(*output, vec![new_ch]);
+                        }
+                    }
+
+                    // Propagate context/placement_group metadata.
+                    // Each sub-node gets a unique pg so that after packing,
+                    // each packed group has its own pg (at most 2 groups per pg:
+                    // one per context).
+                    // Formula: pg = (orig_pg * par_factor + par_idx) * 100 + sub_idx
+                    let orig_meta = n.get_meta();
+                    for (sub_idx, node) in nodes_vec.iter_mut().enumerate() {
+                        let meta = node.get_meta_mut();
+                        meta.context = orig_meta.context;
+                        if let Some(pg) = orig_meta.placement_group {
+                            let lane_pg = pg * par_factor + par_idx;
+                            meta.placement_group = Some(lane_pg * 100 + sub_idx);
                         }
                     }
 
@@ -151,21 +186,13 @@ impl<'a> Downtiler<'a> {
     }
 
     fn get_original_shape_of_input(&self, channel_id: ChannelID) -> Option<[SymTileDim; 2]> {
-        let node = self
-            .nodes
-            .iter()
-            .find(|n| n.get_outputs().contains(&channel_id))
-            .unwrap();
-        node.get_tile_size()
+        self.original_tile_sizes.get(&channel_id).cloned()
     }
 
     fn get_scaled_shape_of_input(&self, channel_id: ChannelID) -> Option<Vec<SymTileDim>> {
-        let node = self
-            .nodes
-            .iter()
-            .find(|n| n.get_outputs().contains(&channel_id))
-            .unwrap();
-        node.get_tile_size().map(|s| self.scale_shape(&s))
+        self.original_tile_sizes
+            .get(&channel_id)
+            .map(|s| self.scale_shape(s))
     }
 
     /// Crop the shape to the last two dimensions
@@ -316,16 +343,12 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             if len >= 2 {
                 my_reader.stride_tiled.swap(len - 2, len - 1);
             }
-            let len = my_reader.out_shape_tiled.len();
-            if len >= 2 {
-                my_reader.out_shape_tiled.swap(len - 2, len - 1);
-            }
         }
 
         // Parallelization: interleave tiles across par_factor copies.
         // Copy i reads tiles i, i+par, i+2*par, ... along the outermost physical dimension.
         if self.par_factor > 1 {
-            let par_dim = my_reader.out_shape_tiled.len() - 2;
+            let par_dim = my_reader.out_shape_tiled.len() - 1;
             my_reader.out_shape_tiled[par_dim] =
                 my_reader.out_shape_tiled[par_dim].clone() / self.par_factor;
             my_reader.stride_tiled[par_dim] =
@@ -340,12 +363,22 @@ impl<'a> NodeVisitor for Downtiler<'a> {
     }
 
     fn visit_broadcast(&mut self, node: &nodes::Broadcast) -> Box<dyn std::any::Any> {
-        let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
+        let mut ret: Vec<Box<dyn Node>> = vec![];
         let mut my_broadcast = node.clone();
-        my_broadcast.tile_size = Some(Downtiler::crop_shape(&new_dim));
-
-        Box::new(vec![Box::new(my_broadcast) as Box<dyn Node>])
+        ret.push(Box::new(my_broadcast));
+        Box::new(ret)
     }
+
+    fn visit_bufferize(&mut self,node: &nodes::Bufferize) -> Box<dyn std::any::Any> {
+        let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
+        let mut ret: Vec<Box<dyn Node>> = vec![];
+        let mut my_bufferize = node.clone();
+        my_bufferize.tile_size = Some(Downtiler::crop_shape(&new_dim));
+        my_bufferize.rank += 2;
+        ret.push(Box::new(my_bufferize));
+        Box::new(ret)
+    }
+
 
     fn visit_map(&mut self, node: &nodes::Map) -> Box<dyn std::any::Any> {
         println!("Downtiling Map node: {:?}", node);
@@ -368,8 +401,10 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             | Operation::Cos(_)
             | Operation::Tanh(_)
             | Operation::Silu(_)
+            | Operation::Rsqrt(_)
             | Operation::IsEqual(_, _)
             | Operation::Identity(_)
+            | Operation::MaskRow(_)
             | Operation::Modulo(_, _) => {
                 /*
                 Tiling logic for Elementwise operations:
@@ -708,6 +743,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                     let a_shape = self.get_scaled_shape_of_input(node.inputs[0]).unwrap();
                     let b_shape = self.get_scaled_shape_of_input(node.inputs[1]).unwrap();
                     let repeat_n = &b_shape[b_shape.len() - 4];
+                    println!("We're building repeat_m from a_shape, which is {:?}", a_shape);
                     let repeat_m = &a_shape[a_shape.len() - 4];
 
                     let mut all_nodes: Vec<Box<dyn Node>> = vec![];
@@ -718,7 +754,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                         let a_buf_tok_out = ChannelID::new();
                         let a_buf_tok_rcv = ChannelID::new();
                         let a_rpt_out = ChannelID::new();
-                        let a_buf = nodes::Bufferize::new_inlined_streamify_with_tile_size(
+                        let mut a_buf = nodes::Bufferize::new_inlined_streamify_with_tile_size(
                             vec![a_all[lane]],
                             vec![a_buf_tok_out],
                             vec![a_buf_tok_rcv],
@@ -730,10 +766,12 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                             next_id(),
                             Downtiler::crop_shape(&a_shape),
                         );
+                        a_buf.evict_priority = Some(a_buf.rank as u8 + 2);
                         all_nodes.push(Box::new(a_buf) as Box<dyn Node>);
 
                         match repeat_n {
                             SymTileDim::Static(n) => {
+                                println!("Building a_rpt with rpt count: {:?}", n);
                                 let a_rpt = nodes::RepeatStatic::new_with_tile_size(
                                     a_buf_tok_out,
                                     *n,
@@ -755,7 +793,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                         let b_tkn_out = ChannelID::new();
                         let b_tkn_in = ChannelID::new();
                         let b_rpt_out = ChannelID::new();
-                        let b_buf = nodes::Bufferize::new_inlined_streamify_with_tile_size(
+                        let mut b_buf = nodes::Bufferize::new_inlined_streamify_with_tile_size(
                             vec![b_all[lane]],
                             vec![b_tkn_out],
                             vec![b_tkn_in],
@@ -767,10 +805,12 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                             next_id(),
                             Downtiler::crop_shape(&b_shape),
                         );
+                        b_buf.evict_priority = Some(b_buf.rank as u8 + 2);
                         all_nodes.push(Box::new(b_buf) as Box<dyn Node>);
 
                         match repeat_m {
                             SymTileDim::Static(m) => {
+                                println!("Building b_rpt with rpt count: {:?}", m);
                                 let b_buf_rpt = nodes::RepeatStatic::new_with_tile_size(
                                     b_tkn_out,
                                     *m,
@@ -865,7 +905,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                         );
 
                         let bufferize_loop = ChannelID::new();
-                        let partial_sum = nodes::Bufferize::new_inlined_streamify_with_tile_size(
+                        let mut partial_sum = nodes::Bufferize::new_inlined_streamify_with_tile_size(
                             vec![intermediate],
                             vec![bufferize_loop],
                             vec![bufferize_loop],
@@ -881,6 +921,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                                 SymTileDim::Static(self.hardware_tile_size),
                             ],
                         );
+                        partial_sum.evict_priority = Some(partial_sum.rank as u8 + 2);
 
                         all_nodes.push(Box::new(accumulator) as Box<dyn Node>);
                         all_nodes.push(Box::new(partial_sum) as Box<dyn Node>);
@@ -905,7 +946,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                 let a_buf_tok_out = ChannelID::new();
                 let a_buf_tok_rcv = ChannelID::new();
                 let a_rpt_out = ChannelID::new();
-                let a_buf = nodes::Bufferize::new_inlined_streamify_with_tile_size(
+                let mut a_buf = nodes::Bufferize::new_inlined_streamify_with_tile_size(
                     vec![a_in],
                     vec![a_buf_tok_out],
                     vec![a_buf_tok_rcv],
@@ -917,6 +958,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                     next_id(),
                     Downtiler::crop_shape(&a_shape),
                 );
+                a_buf.evict_priority = Some(a_buf.rank as u8 + 2);
                 a_formatting_nodes.push(Box::new(a_buf) as Box<dyn Node>);
 
                 let repeat_n = &b_shape[b_shape.len() - 4];
@@ -940,6 +982,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
 
                 match repeat_n {
                     SymTileDim::Static(n) => {
+                        println!("Building a_rpt with rpt count (2): {:?}", n);
                         let a_rpt = nodes::RepeatStatic::new_with_tile_size(
                             a_buf_tok_out1,
                             *n,
@@ -964,7 +1007,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                 let b_tkn_in = ChannelID::new();
                 let b_rpt: ChannelID = ChannelID::new();
 
-                let b_buf = nodes::Bufferize::new_inlined_streamify_with_tile_size(
+                let mut b_buf = nodes::Bufferize::new_inlined_streamify_with_tile_size(
                     vec![b_in],
                     vec![b_tkn_out],
                     vec![b_tkn_in],
@@ -976,10 +1019,12 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                     next_id(),
                     Downtiler::crop_shape(&b_shape),
                 );
+                b_buf.evict_priority = Some(b_buf.rank as u8 + 2);
                 b_formatting_nodes.push(Box::new(b_buf) as Box<dyn Node>);
 
                 match repeat_m {
                     SymTileDim::Static(m) => {
+                        println!("Building b_rpt with rpt count (2): {:?}", m);
                         let b_buf_rpt = nodes::RepeatStatic::new_with_tile_size(
                             b_tkn_out,
                             *m,
@@ -1129,7 +1174,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         );
 
         let bufferize_loop = ChannelID::new();
-        let partial_sum = nodes::Bufferize::new_inlined_streamify_with_tile_size(
+        let mut partial_sum = nodes::Bufferize::new_inlined_streamify_with_tile_size(
             vec![intermediate],
             vec![bufferize_loop],
             vec![bufferize_loop],
@@ -1144,6 +1189,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                 SymTileDim::Static(self.hardware_tile_size),
             ],
         );
+        partial_sum.evict_priority = Some(partial_sum.rank as u8 + 2);
 
         if reshape_first_then_flatten {
             Box::new(vec![
@@ -1215,7 +1261,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
 
         // Parallelization: interleave writes across par_factor copies.
         if self.par_factor > 1 {
-            let par_dim = my_writer.tensor_shape_tiled.len() - 2;
+            let par_dim = my_writer.tensor_shape_tiled.len() - 1;
             my_writer.tensor_shape_tiled[par_dim] =
                 my_writer.tensor_shape_tiled[par_dim].clone() / self.par_factor;
             my_writer.par_offset = self.current_par_idx;
@@ -1440,7 +1486,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         let repeat_to_buf = ChannelID::new();
         let final_output = node.output;
 
-        let bufferize_input = nodes::Bufferize::new_inlined_streamify_with_tile_size(
+        let mut bufferize_input = nodes::Bufferize::new_inlined_streamify_with_tile_size(
             vec![data_input],
             vec![buf_to_repeat],
             vec![repeat_to_buf],
@@ -1452,6 +1498,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             next_id(),
             Downtiler::crop_shape(&new_dim),
         );
+        bufferize_input.evict_priority = Some(bufferize_input.rank as u8 + 2);
 
         // 2. RepeatRef on the bufferized stream
         // - Ref:   [Dn, ..., D0, D_new, LR_Ref//PR, LC_Ref//PC] (tile size: [PR, PC])
@@ -1482,7 +1529,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         let buf_to_rpt = ChannelID::new();
         let rpt_to_buf = ChannelID::new();
 
-        let buf = nodes::Bufferize::new_inlined_streamify_with_tile_size(
+        let mut buf = nodes::Bufferize::new_inlined_streamify_with_tile_size(
             vec![node.input],
             vec![buf_to_rpt],
             vec![rpt_to_buf],
@@ -1494,6 +1541,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             next_id(),
             Downtiler::crop_shape(&new_dim),
         );
+        buf.evict_priority = Some(buf.rank as u8 + 2);
         let rpt = nodes::RepeatStatic::new_with_tile_size(
             buf_to_rpt,
             node.count,
@@ -1545,10 +1593,6 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             if len >= 2 {
                 my_address_reader_ref.stride_tiled.swap(len - 2, len - 1);
             }
-            let len = my_address_reader_ref.out_shape_tiled.len();
-            if len >= 2 {
-                my_address_reader_ref.out_shape_tiled.swap(len - 2, len - 1);
-            }
         }
 
         // my_address_reader_ref.data = my_address_reader_ref.data.map(|d| {
@@ -1560,14 +1604,14 @@ impl<'a> NodeVisitor for Downtiler<'a> {
 
         // Parallelization: interleave tiles across par_factor copies.
         if self.par_factor > 1 {
-            let par_dim = my_address_reader_ref.out_shape_tiled.len() - 2;
+            let par_dim = my_address_reader_ref.out_shape_tiled.len() - 1;
             my_address_reader_ref.out_shape_tiled[par_dim] =
                 my_address_reader_ref.out_shape_tiled[par_dim].clone() / self.par_factor;
             my_address_reader_ref.stride_tiled[par_dim] =
                 my_address_reader_ref.stride_tiled[par_dim].clone() * self.par_factor;
             my_address_reader_ref.par_offset = self.current_par_idx;
             if self.current_par_idx > 0 {
-                my_address_reader_ref.input = ChannelID::new();
+                // my_address_reader_ref.input = ChannelID::new();
             }
         }
 
@@ -1670,7 +1714,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         println!("Old dim: {:?}", node.get_tile_size().unwrap());
         println!("New dim: {:?}", Downtiler::crop_shape(&new_dim));
 
-        let bufferize = nodes::Bufferize::new_inlined_streamify_with_tile_size(
+        let mut bufferize = nodes::Bufferize::new_inlined_streamify_with_tile_size(
             vec![node.input],
             vec![buf_to_repeat],
             vec![repeat_to_buf],
@@ -1682,6 +1726,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             next_id(),
             Downtiler::crop_shape(&new_dim),
         );
+        bufferize.evict_priority = Some(bufferize.rank as u8 + 2);
 
         let repeat =
             nodes::RepeatStatic::new(buf_to_repeat, self.hardware_tile_size, repeat_to_buf);

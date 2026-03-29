@@ -1,5 +1,5 @@
 use crate::hwsim::graph::nodes::{
-    next_id, Accum, AddressReader, AddressReaderRef, AddressWriter, Broadcast, ExpandRef, FlatmapCounter, Flatten, Map, MetaDataGen, Partition, Promote, PromoteOuter, RandomAddressReader, RandomAddressWriter, Reassemble, RepeatRef, RepeatStatic, Reshape, RetileStreamify, SelectGen
+    next_id, Accum, AddressReader, AddressReaderRef, AddressWriter, Broadcast, Bufferize, ExpandRef, FlatmapCounter, Flatten, Map, MetaDataGen, Partition, Promote, PromoteOuter, RandomAddressReader, RandomAddressWriter, Reassemble, RepeatRef, RepeatStatic, Reshape, RetileStreamify, SelectGen, Streamify
 };
 use crate::proto_driver::proto_headers::step_perf_ir_proto::{
     self as step_perf_ir_proto, data_type::Type, ProgramGraph,
@@ -113,6 +113,36 @@ pub fn parse_to_nodes_graph(
                                     TypelessFunction {
                                         operations: vec![(
                                             crate::hwsim::graph::function::Operation::RowWiseSum(
+                                                BaseOp::Variable(0, ValueType::Float),
+                                            ),
+                                            vec![0],
+                                        )],
+                                        n_inputs: 1,
+                                        n_outputs: 1,
+                                    }
+                                }
+                                step_perf_ir_proto::elemto_elem_func::ElemElemFn::MulConstant(
+                                    mul_constant,
+                                ) => {
+                                    let c = mul_constant.constant_float.unwrap_or(
+                                        mul_constant.constant.map(|v| v as f32).unwrap_or(1.0)
+                                    );
+                                    TypelessFunction {
+                                        operations: vec![(
+                                            crate::hwsim::graph::function::Operation::Mul(
+                                                BaseOp::Variable(0, ValueType::Float),
+                                                BaseOp::Constant(Value::Float(c)),
+                                            ),
+                                            vec![0],
+                                        )],
+                                        n_inputs: 1,
+                                        n_outputs: 1,
+                                    }
+                                }
+                                step_perf_ir_proto::elemto_elem_func::ElemElemFn::Rsqrt(_) => {
+                                    TypelessFunction {
+                                        operations: vec![(
+                                            crate::hwsim::graph::function::Operation::Rsqrt(
                                                 BaseOp::Variable(0, ValueType::Float),
                                             ),
                                             vec![0],
@@ -657,22 +687,18 @@ pub fn parse_to_nodes_graph(
                     output_channel,
                     to_symbolic(&promote.dtype),
                 )))
-            } /*
-            Some(step_perf_ir_proto::operation::OpType::Bufferize(bufferize)) => {
-            // Input channel
-            let input_channel =
-            get_or_create_input!(bufferize.input_id, bufferize.stream_idx.unwrap_or(0));
-            // Output channel
-            let output_channel = get_or_create_output!(operation.id, 0);
-
-            // Create a Bufferize node
-            nodes.push(Box::new(Bufferize::new(
-            input_channel,
-            output_channel,
-            bufferize.rank as usize,
-            )))
             }
-             */
+            Some(step_perf_ir_proto::operation::OpType::Bufferize(bufferize)) => {
+                let input_channel =
+                    get_or_create_input!(bufferize.input_id, bufferize.stream_idx.unwrap_or(0));
+                let output_channel = get_or_create_output!(operation.id, 0);
+                nodes.push(Box::new(Bufferize::new_with_tile_size(
+                    input_channel,
+                    output_channel,
+                    bufferize.rank as usize,
+                    to_symbolic(&bufferize.dtype),
+                )))
+            }
             Some(step_perf_ir_proto::operation::OpType::RepeatStatic(repeat)) => {
                 // Input channel
                 let input_channel =
@@ -1026,18 +1052,16 @@ pub fn parse_to_nodes_graph(
                     control_n,
                 )))
             }
-            /*
             Some(step_perf_ir_proto::operation::OpType::Streamify(streamify)) => {
-                // Input channel
                 let input_channel =
                     get_or_create_input!(streamify.input_id, streamify.stream_idx.unwrap_or(0));
-                // Output channel
                 let output_channel = get_or_create_output!(operation.id, 0);
-
-                // Create a Streamify node
-                nodes.push(Box::new(Streamify::new(input_channel, output_channel)))
+                nodes.push(Box::new(Streamify::new_with_tile_size(
+                    input_channel,
+                    output_channel,
+                    to_symbolic(&streamify.dtype),
+                )))
             }
-            */
             Some(step_perf_ir_proto::operation::OpType::FlatmapFilterRowStreamify(streamify)) => {
                 // Input channel
                 let input_channel =
@@ -1186,7 +1210,6 @@ pub fn parse_to_nodes_graph(
                 nodes.push(Box::new(AddressReaderRef::new_with_tile_size(
                     input_channel,
                     output_channel,
-                    next_id(),
                     operation.id as usize,
                     [
                         SymTileDim::Static(load_ref.tile_row as usize),
@@ -1305,6 +1328,87 @@ pub fn parse_to_nodes_graph(
     nodes
 }
 
+fn topological_sort_nodes(nodes: NodeVec) -> NodeVec {
+    use std::collections::{HashMap, HashSet, VecDeque};
+    use crate::hwsim::graph::nodes::{Bufferize, EdgeID};
+
+    let n = nodes.len();
+    // Only map data_outputs (not token_outputs) for Bufferize to avoid
+    // feedback cycles from token_requests → data_outputs.
+    let mut output_to_node: HashMap<EdgeID, usize> = HashMap::new();
+    for (i, node) in nodes.iter().enumerate() {
+        if let Some(buf) = node.as_any().downcast_ref::<Bufferize>() {
+            for out in &buf.data_outputs {
+                output_to_node.insert(*out, i);
+            }
+            for out in &buf.token_outputs {
+                output_to_node.insert(*out, i);
+            }
+        } else {
+            for out in node.get_outputs() {
+                output_to_node.insert(out, i);
+            }
+        }
+    }
+
+    let mut in_degree = vec![0usize; n];
+    let mut adj: Vec<Vec<usize>> = vec![vec![]; n];
+    for (i, node) in nodes.iter().enumerate() {
+        // For Bufferize, only data_inputs are forward dependencies;
+        // token_requests are feedback and must not create edges.
+        let forward_inputs: Vec<EdgeID> = if let Some(buf) = node.as_any().downcast_ref::<Bufferize>() {
+            buf.data_inputs.clone()
+        } else {
+            node.get_inputs()
+        };
+        let mut deps: HashSet<usize> = HashSet::new();
+        for inp in forward_inputs {
+            if let Some(&producer) = output_to_node.get(&inp) {
+                if producer != i {
+                    deps.insert(producer);
+                }
+            }
+        }
+        in_degree[i] = deps.len();
+        for &dep in &deps {
+            adj[dep].push(i);
+        }
+    }
+
+    let mut queue: VecDeque<usize> = VecDeque::new();
+    for i in 0..n {
+        if in_degree[i] == 0 {
+            queue.push_back(i);
+        }
+    }
+
+    let mut order: Vec<usize> = Vec::with_capacity(n);
+    while let Some(idx) = queue.pop_front() {
+        order.push(idx);
+        for &next in &adj[idx] {
+            in_degree[next] -= 1;
+            if in_degree[next] == 0 {
+                queue.push_back(next);
+            }
+        }
+    }
+
+    // Nodes not reachable in topo order (cycles or disconnected) go at the end
+    if order.len() < n {
+        let in_order: HashSet<usize> = order.iter().cloned().collect();
+        for i in 0..n {
+            if !in_order.contains(&i) {
+                order.push(i);
+            }
+        }
+    }
+
+    let mut indexed: Vec<(usize, Box<dyn crate::hwsim::graph::nodes::Node>)> =
+        nodes.into_iter().enumerate().collect();
+    indexed.sort_by_key(|(i, _)| order.iter().position(|&o| o == *i).unwrap_or(*i));
+    indexed.into_iter().map(|(_, n)| n).collect()
+}
+
 /// Load a protobuf file, parse it, downtile, and run cleanup passes
 /// to produce a graph ready for packing.
 pub fn prepare_graph_for_packing(file_name: &str) -> NodeVec {
@@ -1318,6 +1422,10 @@ pub fn prepare_graph_for_packing(file_name: &str) -> NodeVec {
         .expect("failed to decode ProgramGraph");
 
     let mut nodes = parse_to_nodes_graph(&program_graph);
+
+    // Inline Streamify into Bufferize before downtiling
+    nodes = crate::hwsim::passes::eliminate_streamify::EliminateStreamify::run(nodes);
+    nodes = topological_sort_nodes(nodes);
 
     // Transform into hardware tile size
     let hardware_tile_size = 16;
@@ -1495,108 +1603,220 @@ pub fn run_placement(
     nodes: &NodeVec,
     packed_groups: &PackedGroups,
 ) -> crate::hwsim::passes::placer::PlacementResult {
-    use crate::hwsim::passes::placer::{
-        self, AnnealConfig, CgraFabric, PlacementProblem, TileType,
-    };
-    use TileType::*;
+    run_placement_with_fabric(file_name, nodes, packed_groups, None)
+}
 
-    let (groups, connections) = placer::extract_problem(nodes, packed_groups);
-    let cluster_membership = placer::single_cluster(&groups);
+pub fn run_placement_with_fabric(
+    file_name: &str,
+    nodes: &NodeVec,
+    packed_groups: &PackedGroups,
+    custom_fabric: Option<crate::hwsim::passes::placer::CgraFabric>,
+) -> crate::hwsim::passes::placer::PlacementResult {
+    use crate::hwsim::passes::placer::{
+        self, AnnealConfig, GroupInfo, PlacementProblem, PlacementResult, TileType,
+    };
+
+    // Determine per-group context and placement_group
+    let group_ctx: Vec<Option<usize>> = packed_groups.iter().map(|(_, nids, _)| {
+        nids.iter().filter_map(|&nid| nodes[nid].get_meta().context).next()
+    }).collect();
+    let group_pg: Vec<Option<usize>> = packed_groups.iter().map(|(_, nids, _)| {
+        nids.iter().filter_map(|&nid| nodes[nid].get_meta().placement_group).next()
+    }).collect();
+
+    let mut contexts: Vec<usize> = group_ctx.iter().filter_map(|c| *c).collect();
+    contexts.sort_unstable();
+    contexts.dedup();
+
+    let multi_context = contexts.len() > 1;
+
+    // For multi-context: place the context with the most groups (handles
+    // asymmetric programs), then assign co-located positions to others.
+    let primary_ctx = {
+        let mut ctx_counts: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+        for c in &group_ctx { if let Some(c) = c { *ctx_counts.entry(*c).or_default() += 1; } }
+        ctx_counts.into_iter().max_by_key(|&(_, count)| count).map(|(ctx, _)| ctx)
+    };
+
+    let (all_groups, all_connections) = placer::extract_problem(nodes, packed_groups);
+    let fabric = custom_fabric.unwrap_or_else(placer::default_fabric);
+
+    if !multi_context {
+        // Single-context path (original behavior)
+        let cluster_membership = placer::single_cluster(&all_groups);
+        let mut demand: std::collections::HashMap<TileType, usize> = std::collections::HashMap::new();
+        for g in &all_groups { *demand.entry(g.tile_type).or_insert(0) += 1; }
+
+        let type_counts = fabric.type_counts();
+        for (&ty, &need) in &demand {
+            if ty == TileType::Reserved { continue; }
+            let have = type_counts.get(&ty).copied().unwrap_or(0);
+            assert!(have >= need, "Fabric has {} {:?} tiles but {} groups need it", have, ty, need);
+        }
+
+        println!("\n========================================");
+        println!("CGRA Placement for {}", file_name);
+        println!("========================================");
+        println!("Fabric: {}x{} ({} tiles)", fabric.rows(), fabric.cols(), fabric.rows() * fabric.cols());
+        println!("Type demand: {:?}", demand);
+
+        let problem = PlacementProblem {
+            fabric: fabric.clone(),
+            groups: all_groups.clone(),
+            connections: all_connections,
+            cluster_membership,
+        };
+        let config = AnnealConfig { max_seconds: 300.0, fixed_fabric: true, ..Default::default() };
+        let result = placer::anneal_with_config(&problem, &config);
+
+        let final_fabric = result.final_fabric.as_ref().unwrap_or(&fabric);
+        result.print_ascii(final_fabric, &all_groups);
+        let mut viz_problem = problem.clone();
+        viz_problem.fabric = final_fabric.clone();
+        result.print_congestion_heatmap(&viz_problem);
+        result.print_cost_history();
+        let base = file_name.replace(".pb", "");
+        result.write_cost_csv(&format!("{}_placement_cost.csv", base));
+        result.write_dot_files(&format!("{}_placement", base), &viz_problem);
+        return result;
+    }
+
+    // --- Multi-context placement ---
+    // Place only the primary context; other contexts inherit positions.
+    let primary = primary_ctx.unwrap();
+    println!("\n========================================");
+    println!("CGRA Multi-Context Placement for {}", file_name);
+    println!("========================================");
+    println!("Contexts: {:?}, placing primary context {} first", contexts, primary);
+
+    // Build subset: only groups from the primary context
+    let primary_gids: Vec<usize> = (0..packed_groups.len())
+        .filter(|&gid| group_ctx[gid] == Some(primary))
+        .collect();
+    let gid_remap: std::collections::HashMap<usize, usize> = primary_gids.iter()
+        .enumerate().map(|(new, &old)| (old, new)).collect();
+
+    let primary_groups: Vec<GroupInfo> = primary_gids.iter().map(|&gid| {
+        GroupInfo { id: gid_remap[&gid], tile_type: all_groups[gid].tile_type }
+    }).collect();
+
+    // Remap connections to only include primary-context edges
+    let primary_connections: Vec<placer::Connection> = all_connections.iter()
+        .filter(|c| gid_remap.contains_key(&c.src) && gid_remap.contains_key(&c.dst))
+        .map(|c| placer::Connection {
+            src: gid_remap[&c.src], dst: gid_remap[&c.dst], weight: c.weight,
+        })
+        .collect();
 
     let mut demand: std::collections::HashMap<TileType, usize> = std::collections::HashMap::new();
-    for g in &groups {
-        *demand.entry(g.tile_type).or_insert(0) += 1;
-    }
-
-    // Fixed column layout matching the BSV ModernHeteroSystem hardware:
-    //
-    //  col:   0          1     2     3      4
-    // row 0: [Reserved]  CU    MU    MMU    PMU
-    // row 1:  IO         CU    MU    MMU    PMU
-    // row 2:  IO         CU    MU    MMU    PMU
-    //  ...   ...        ...   ...   ...    ...
-    //
-    // (0,0) is the preemption table in hardware — no group placed there.
-    // Row count scales to fit the program's demand while keeping the
-    // column structure fixed (IO | CU | MU | MMU | PMU).
-    use TileType::Reserved;
-    let io_need = demand.get(&IO).copied().unwrap_or(0);
-    let cu_need = demand.get(&CU).copied().unwrap_or(0);
-    let mu_need = demand.get(&MU).copied().unwrap_or(0);
-    let mmu_need = demand.get(&MMU).copied().unwrap_or(0);
-    let pmu_need = demand.get(&PMU).copied().unwrap_or(0);
-    let n_data_rows = io_need
-        .max(cu_need.saturating_sub(1))
-        .max(mu_need.saturating_sub(1))
-        .max(mmu_need.saturating_sub(1))
-        .max(pmu_need.saturating_sub(1))
-        .max(5);
-    let row_0 = vec![Reserved, CU, MU, MMU, PMU];
-    let standard_row = vec![IO, CU, MU, MMU, PMU];
-    let grid: Vec<Vec<TileType>> = std::iter::once(row_0)
-        .chain(std::iter::repeat(standard_row).take(n_data_rows))
-        .collect();
-    let rows = grid.len();
-    let cols_count = grid[0].len();
-    let fabric = CgraFabric::new(grid);
-
+    for g in &primary_groups { *demand.entry(g.tile_type).or_insert(0) += 1; }
     let type_counts = fabric.type_counts();
     for (&ty, &need) in &demand {
-        if ty == Reserved { continue; }
+        if ty == TileType::Reserved { continue; }
         let have = type_counts.get(&ty).copied().unwrap_or(0);
-        assert!(
-            have >= need,
-            "Fabric has {} {:?} tiles but {} groups need it",
-            have, ty, need
-        );
+        assert!(have >= need, "Fabric has {} {:?} tiles but {} groups need it (context {})", have, ty, need, primary);
+    }
+    println!("Fabric: {}x{} ({} tiles)", fabric.rows(), fabric.cols(), fabric.rows() * fabric.cols());
+    println!("Primary context {} has {} groups, demand: {:?}", primary, primary_groups.len(), demand);
+
+    let primary_cluster = placer::single_cluster(&primary_groups);
+    let primary_problem = PlacementProblem {
+        fabric: fabric.clone(),
+        groups: primary_groups.clone(),
+        connections: primary_connections,
+        cluster_membership: primary_cluster,
+    };
+    let config = AnnealConfig { max_seconds: 300.0, fixed_fabric: true, ..Default::default() };
+    let primary_result = placer::anneal_with_config(&primary_problem, &config);
+
+    let final_fabric = primary_result.final_fabric.clone().unwrap_or(fabric.clone());
+    primary_result.print_ascii(&final_fabric, &primary_groups);
+
+    // Build full position map: primary groups keep their positions,
+    // other-context groups inherit positions via ordinal matching within
+    // each placement_group.
+    let mut full_pos: std::collections::HashMap<usize, (usize, usize)> = std::collections::HashMap::new();
+
+    // Map primary groups back to original gids
+    // Collect (pg -> [positions in order]) for the primary context
+    let mut primary_pg_positions: std::collections::HashMap<usize, Vec<(usize, (usize, usize))>> = std::collections::HashMap::new();
+    for (&orig_gid, &new_gid) in &gid_remap {
+        if let Some(&pos) = primary_result.state.pos.get(&new_gid) {
+            full_pos.insert(orig_gid, pos);
+            if let Some(pg) = group_pg[orig_gid] {
+                primary_pg_positions.entry(pg).or_default().push((orig_gid, pos));
+            }
+        }
+    }
+    // Sort each pg's list by original gid for deterministic ordinal matching
+    for v in primary_pg_positions.values_mut() { v.sort_by_key(|&(gid, _)| gid); }
+
+    // For each secondary context, build (pg -> [gids in order]) and match ordinally
+    for &ctx in &contexts {
+        if Some(ctx) == primary_ctx { continue; }
+        let mut secondary_pg_gids: std::collections::HashMap<usize, Vec<usize>> = std::collections::HashMap::new();
+        for gid in 0..packed_groups.len() {
+            if group_ctx[gid] != Some(ctx) { continue; }
+            if let Some(pg) = group_pg[gid] {
+                secondary_pg_gids.entry(pg).or_default().push(gid);
+            }
+        }
+        for (pg, gids) in &mut secondary_pg_gids { gids.sort(); }
+
+        for (pg, sec_gids) in &secondary_pg_gids {
+            if let Some(pri_entries) = primary_pg_positions.get(pg) {
+                for (i, &sec_gid) in sec_gids.iter().enumerate() {
+                    if i < pri_entries.len() {
+                        full_pos.insert(sec_gid, pri_entries[i].1);
+                    }
+                }
+            }
+        }
     }
 
-    println!("\n========================================");
-    println!("CGRA Placement for {}", file_name);
-    println!("========================================");
-    println!("Fabric: {}x{} (fixed ModernHeteroSystem, {} tiles)", rows, cols_count, rows * cols_count);
-    println!("Type demand: {:?}", demand);
+    println!("\n=== Multi-context position assignment ===");
+    for gid in 0..packed_groups.len() {
+        let ctx = group_ctx[gid];
+        let pg = group_pg[gid];
+        let pos = full_pos.get(&gid);
+        println!("  Group {}: ctx={:?}, pg={:?}, pos={:?}", gid, ctx, pg, pos);
+    }
 
-    let problem = PlacementProblem {
-        fabric: fabric.clone(),
-        groups: groups.clone(),
-        connections,
-        cluster_membership,
-    };
-
-    let config = AnnealConfig {
-        max_seconds: 300.0,
-        fixed_fabric: true,
-        ..Default::default()
-    };
-    let result = placer::anneal_with_config(&problem, &config);
-
-    let final_fabric = result.final_fabric.as_ref().unwrap_or(&fabric);
-    result.print_ascii(final_fabric, &groups);
-    let mut viz_problem = problem.clone();
-    viz_problem.fabric = final_fabric.clone();
-    result.print_congestion_heatmap(&viz_problem);
-    result.print_cost_history();
+    // Build a full result with all positions
+    let mut result = primary_result;
+    result.state.pos = full_pos;
+    result.final_fabric = Some(final_fabric.clone());
 
     let base = file_name.replace(".pb", "");
+    let all_cluster = placer::cluster_membership_from_contexts(nodes, packed_groups);
+    let full_problem = PlacementProblem {
+        fabric: final_fabric,
+        groups: all_groups.clone(),
+        connections: all_connections,
+        cluster_membership: all_cluster,
+    };
+    result.write_dot_files(&format!("{}_placement", base), &full_problem);
     result.write_cost_csv(&format!("{}_placement_cost.csv", base));
-    result.write_dot_files(&format!("{}_placement", base), &viz_problem);
 
     result
 }
 
 /// Generate templates and emit Bluespec code from packed groups.
+/// `placement` is optional — pass `None` to emit `tagged Invalid` for all groups.
 pub fn run_bluespec_codegen(
     file_name: &str,
     hardware_tile_size: usize,
     nodes: &NodeVec,
     packed_groups: &PackedGroups,
-    placement: &std::collections::HashMap<usize, (usize, usize)>,
+    placement: Option<&std::collections::HashMap<usize, (usize, usize)>>,
 ) {
     use crate::hwsim::passes::{
         packed_codegen::ConvertPackedToDynamicBluespecPass,
         template_gen::GenerateTemplatesPass,
     };
+
+    let empty = std::collections::HashMap::new();
+    let placement = placement.unwrap_or(&empty);
 
     // Only regenerate templates when the packing changes
     let tpl = GenerateTemplatesPass::new("");
@@ -1684,6 +1904,27 @@ mod test {
         // cargo test --package hwsim --lib -- simple_step_perf_parser::test::parse_and_compile_reassemble --exact --show-output
         let file_name = "examples/simple_reassemble_1101.pb";
         parse_and_compile(file_name);
+    }
+
+    #[test]
+    fn parse_and_compile_attention_layernorm() {
+        // cargo test --package hwsim --lib -- simple_step_perf_parser::test::parse_and_compile_attention_layernorm --exact --show-output
+        // Note: attention+layernorm at par_factor=4 exceeds single-context fabric capacity.
+        // This test validates parsing through packing; placement requires extra context buffers.
+        let file_name = "examples/attention_layernorm.pb";
+
+        let nodes = prepare_graph_for_packing(file_name);
+
+        {
+            use crate::hwsim::dot::graph_dot::DotGenerator;
+            DotGenerator::write_dot_graph(&nodes, None, &format!("{}.dot", file_name), false);
+        }
+
+        let (nodes, packed_groups) =
+            run_packing(nodes, "packing_sweep_results_multi_detailed.csv");
+        write_packing_dot(file_name, &nodes, &packed_groups);
+        write_packing_summary(file_name, &packed_groups);
+        println!("Attention+layernorm: parsed, downtiled, and packed successfully ({} groups)", packed_groups.len());
     }
 
     #[test]
@@ -1799,7 +2040,7 @@ mod test {
 
         let placement = run_placement(output_name, &nodes, &packed_groups);
 
-        run_bluespec_codegen(output_name, hardware_tile_size, &nodes, &packed_groups, &placement.state.pos);
+        run_bluespec_codegen(output_name, hardware_tile_size, &nodes, &packed_groups, Some(&placement.state.pos));
 
         println!("Parallel GEMM par2 compiled successfully!");
         println!("BSV output: examples/parallel_gemm_par2/PackedConfigs.bsv");
@@ -2058,6 +2299,445 @@ mod test {
     }
 
     #[test]
+    fn compile_simple_gemm_8x8x8() {
+        // cargo test --package hwsim --lib -- simple_step_perf_parser::test::compile_simple_gemm_8x8x8 --exact --show-output
+        use dam::channel::ChannelID;
+        use crate::hwsim::{
+            graph::{
+                function::{BaseOp, Operation, TypelessFunction, ValueType},
+                nodes::{AddressReader, AddressWriter, Map, Node},
+                tile::SymTileDim,
+            },
+            passes::downtiler::Downtiler,
+            scalar::Scalar,
+        };
+
+        let hardware_tile_size = 8;
+        let par_factor = 2;
+        let output_name = "examples/simple_gemm_8x8x8_par2";
+
+        // GEMM: C[16,16] = A[16,16] * B[16,16]^T → tiled into 8x8 hw tiles
+        // A: [M, K] = [16, 16] → 2x2 hw tiles
+        let in_a = ChannelID::new();
+        let out_a = ChannelID::new();
+        let a = AddressReader::new_with_tile_size(
+            in_a,
+            out_a,
+            0,
+            [SymTileDim::Static(16), SymTileDim::Static(16)],
+            vec![SymTileDim::Static(1)],
+            vec![SymTileDim::Static(1)],
+            vec![SymTileDim::Static(1)],
+            false,
+            Scalar::FP32(0.0),
+        );
+
+        // B: [N, K] = [16, 16] → 2x2 hw tiles
+        let in_b = ChannelID::new();
+        let out_b = ChannelID::new();
+        let b = AddressReader::new_with_tile_size(
+            in_b,
+            out_b,
+            1,
+            [SymTileDim::Static(16), SymTileDim::Static(16)],
+            vec![SymTileDim::Static(1)],
+            vec![SymTileDim::Static(1)],
+            vec![SymTileDim::Static(1)],
+            false,
+            Scalar::FP32(0.0),
+        );
+
+        // MatmulT: C = A * B^T, output [M, N] = [16, 16] → 2x2 hw tiles
+        let out_c = ChannelID::new();
+        let matmul = Map::new_with_tile_size(
+            vec![out_a, out_b],
+            out_c,
+            TypelessFunction {
+                operations: vec![(
+                    Operation::MatmulT(
+                        BaseOp::Variable(0, ValueType::Float),
+                        BaseOp::Variable(1, ValueType::Float),
+                    ),
+                    vec![0],
+                )],
+                n_inputs: 2,
+                n_outputs: 1,
+            },
+            [SymTileDim::Static(16), SymTileDim::Static(16)],
+        );
+
+        // Writer for C: [M, N] = [16, 16]
+        let out_final = ChannelID::new();
+        let writer = AddressWriter::new_with_tile_size(
+            out_c,
+            out_final,
+            2,
+            [SymTileDim::Static(16), SymTileDim::Static(16)],
+            vec![SymTileDim::Static(1)],
+            Scalar::FP32(0.0),
+        );
+
+        let nodes: Vec<Box<dyn Node>> = vec![
+            Box::new(a),
+            Box::new(b),
+            Box::new(matmul),
+            Box::new(writer),
+        ];
+
+        let mut nodes = Downtiler::downtile(nodes, hardware_tile_size, par_factor);
+
+        nodes = SiluToExpPass::run(nodes);
+        nodes = ExpToTaylorPass::run(nodes);
+        let max_fan = 3;
+        nodes = PartitionToTreePass::run(nodes, max_fan);
+        nodes = ReassembleToTreePass::run(nodes, max_fan);
+        nodes = BroadcastToTreePass::run(nodes, max_fan);
+
+        {
+            use crate::hwsim::dot::graph_dot::DotGenerator;
+            DotGenerator::write_dot_graph(
+                &nodes,
+                None,
+                &format!("{}.dot", output_name),
+                false,
+            );
+        }
+
+        let (nodes, packed_groups) =
+            run_packing(nodes, "packing_sweep_results_multi_detailed.csv");
+
+        write_packing_dot(output_name, &nodes, &packed_groups);
+        write_packing_summary(output_name, &packed_groups);
+
+        let placement = run_placement(output_name, &nodes, &packed_groups);
+        run_bluespec_codegen(output_name, hardware_tile_size, &nodes, &packed_groups, Some(&placement.state.pos));
+
+        println!("Simple GEMM 8x8x8 par2 compiled successfully!");
+        println!("BSV output: examples/simple_gemm_8x8x8_par2/PackedConfigs.bsv");
+    }
+
+    #[test]
+    fn compile_swiglu_par1() {
+        // cargo test --package hwsim --lib -- simple_step_perf_parser::test::compile_swiglu_par1 --exact --show-output
+        use dam::channel::ChannelID;
+        use crate::hwsim::{
+            graph::{
+                function::{BaseOp, Operation, TypelessFunction, ValueType},
+                nodes::{Accum, AddressReader, AddressWriter, Broadcast, Map, Node, Promote},
+                tile::SymTileDim,
+            },
+            passes::downtiler::Downtiler,
+            scalar::Scalar,
+        };
+
+        let hardware_tile_size = 16;
+        let par_factor = 1;
+        let output_name = "examples/swiglu_par1";
+
+        // Match step_paper.rs dimensions exactly
+        let b = 64usize;
+        let d = 256usize;
+        let d_ff = 512usize;
+        let tile_b = 16usize;
+        let tile_inter = 16usize;
+
+        let s = |v: usize| SymTileDim::Static(v);
+
+        // Old working convention (commit 2f52874): last-2 dims are [K, M/N]
+        // x:      [1, b/tile_b, d_ff/tile_inter, 1, d, tile_b]  → crop → [d, tile_b]
+        // W_gate: [1, b/tile_b, d_ff/tile_inter, 1, d, tile_inter] → crop → [d, tile_inter]
+        // matmul: [1, b/tile_b, d_ff/tile_inter, 1, tile_inter, tile_b] → crop → [tile_inter, tile_b]
+        // accum:  [1, b/tile_b, d_ff/tile_inter, tile_inter, tile_b] → crop → [tile_inter, tile_b]
+
+        // --- Load x ---
+        let in_x = ChannelID::new();
+        let out_x = ChannelID::new();
+        let load_x = AddressReader::new_with_tile_size(
+            in_x, out_x, 0,
+            [s(d), s(tile_b)],
+            vec![s(1), s(b / tile_b), s(d_ff / tile_inter), s(1)],
+            vec![s(1), s(b / tile_b), s(d_ff / tile_inter), s(1)],
+            vec![s(1), s(b / tile_b), s(d_ff / tile_inter), s(1)],
+            false,
+            Scalar::FP32(0.0),
+        );
+
+        // --- Broadcast x ---
+        let bc_out_gate = ChannelID::new();
+        let bc_out_up = ChannelID::new();
+        let broadcast_x = Broadcast::new_with_tile_size(
+            out_x,
+            vec![bc_out_gate, bc_out_up],
+            Downtiler::crop_shape(&[s(1), s(b / tile_b), s(d_ff / tile_inter), s(1), s(d), s(tile_b)]),
+        );
+
+        // --- Load W_gate ---
+        let in_wg = ChannelID::new();
+        let out_wg = ChannelID::new();
+        let load_w_gate = AddressReader::new_with_tile_size(
+            in_wg, out_wg, 1,
+            [s(d), s(tile_inter)],
+            vec![s(1), s(b / tile_b), s(d_ff / tile_inter), s(1)],
+            vec![s(1), s(b / tile_b), s(d_ff / tile_inter), s(1)],
+            vec![s(1), s(b / tile_b), s(d_ff / tile_inter), s(1)],
+            true,
+            Scalar::FP32(0.0),
+        );
+
+        // --- Load W_up ---
+        let in_wu = ChannelID::new();
+        let out_wu = ChannelID::new();
+        let load_w_up = AddressReader::new_with_tile_size(
+            in_wu, out_wu, 2,
+            [s(d), s(tile_inter)],
+            vec![s(1), s(b / tile_b), s(d_ff / tile_inter), s(1)],
+            vec![s(1), s(b / tile_b), s(d_ff / tile_inter), s(1)],
+            vec![s(1), s(b / tile_b), s(d_ff / tile_inter), s(1)],
+            true,
+            Scalar::FP32(0.0),
+        );
+
+        // --- Gate matmul: x @ W_gate^T ---
+        let gate_matmul_out = ChannelID::new();
+        let gate_matmul = Map::new_with_tile_size(
+            vec![bc_out_gate, out_wg],
+            gate_matmul_out,
+            TypelessFunction {
+                operations: vec![(
+                    Operation::MatmulT(
+                        BaseOp::Variable(0, ValueType::Float),
+                        BaseOp::Variable(1, ValueType::Float),
+                    ),
+                    vec![0],
+                )],
+                n_inputs: 2,
+                n_outputs: 1,
+            },
+            Downtiler::crop_shape(&[s(1), s(b / tile_b), s(d_ff / tile_inter), s(1), s(tile_inter), s(tile_b)]),
+        );
+        let gate_accum_out = ChannelID::new();
+        let gate_accum = Accum::new_with_tile_size(
+            vec![gate_matmul_out],
+            gate_accum_out,
+            TypelessFunction {
+                operations: vec![(
+                    Operation::Add(
+                        BaseOp::Variable(0, ValueType::Float),
+                        BaseOp::Variable(1, ValueType::Float),
+                    ),
+                    vec![0],
+                )],
+                n_inputs: 2,
+                n_outputs: 1,
+            },
+            1,
+            Scalar::FP32(0.0),
+            Downtiler::crop_shape(&[s(1), s(b / tile_b), s(d_ff / tile_inter), s(tile_inter), s(tile_b)]),
+        );
+
+        // --- Up matmul: x @ W_up^T ---
+        let up_matmul_out = ChannelID::new();
+        let up_matmul = Map::new_with_tile_size(
+            vec![bc_out_up, out_wu],
+            up_matmul_out,
+            TypelessFunction {
+                operations: vec![(
+                    Operation::MatmulT(
+                        BaseOp::Variable(0, ValueType::Float),
+                        BaseOp::Variable(1, ValueType::Float),
+                    ),
+                    vec![0],
+                )],
+                n_inputs: 2,
+                n_outputs: 1,
+            },
+            Downtiler::crop_shape(&[s(1), s(b / tile_b), s(d_ff / tile_inter), s(1), s(tile_inter), s(tile_b)]),
+        );
+        let up_accum_out = ChannelID::new();
+        let up_accum = Accum::new_with_tile_size(
+            vec![up_matmul_out],
+            up_accum_out,
+            TypelessFunction {
+                operations: vec![(
+                    Operation::Add(
+                        BaseOp::Variable(0, ValueType::Float),
+                        BaseOp::Variable(1, ValueType::Float),
+                    ),
+                    vec![0],
+                )],
+                n_inputs: 2,
+                n_outputs: 1,
+            },
+            1,
+            Scalar::FP32(0.0),
+            Downtiler::crop_shape(&[s(1), s(b / tile_b), s(d_ff / tile_inter), s(tile_inter), s(tile_b)]),
+        );
+
+        // --- SiLU on gate path ---
+        let silu_out = ChannelID::new();
+        let silu = Map::new_with_tile_size(
+            vec![gate_accum_out],
+            silu_out,
+            TypelessFunction {
+                operations: vec![(
+                    Operation::Silu(BaseOp::Variable(0, ValueType::Float)),
+                    vec![0],
+                )],
+                n_inputs: 1,
+                n_outputs: 1,
+            },
+            Downtiler::crop_shape(&[s(1), s(b / tile_b), s(d_ff / tile_inter), s(1), s(tile_inter), s(tile_b)]),
+        );
+
+        // --- Element-wise multiply: SiLU(gate) * up ---
+        let mul_out = ChannelID::new();
+        let mul = Map::new_with_tile_size(
+            vec![silu_out, up_accum_out],
+            mul_out,
+            TypelessFunction {
+                operations: vec![(
+                    Operation::Mul(
+                        BaseOp::Variable(0, ValueType::Float),
+                        BaseOp::Variable(1, ValueType::Float),
+                    ),
+                    vec![0],
+                )],
+                n_inputs: 2,
+                n_outputs: 1,
+            },
+            Downtiler::crop_shape(&[s(1), s(b / tile_b), s(d_ff / tile_inter), s(1), s(tile_inter), s(tile_b)]),
+        );
+
+        // --- Promote for down projection ---
+        let promote_out = ChannelID::new();
+        let promote = Promote::new_with_tile_size(
+            mul_out,
+            promote_out,
+            1,
+            Downtiler::crop_shape(&[s(1), s(b / tile_b), s(1), s(d_ff / tile_inter), s(tile_inter), s(tile_b)]),
+        );
+
+        // --- Load W_down ---
+        let in_wd = ChannelID::new();
+        let out_wd = ChannelID::new();
+        let load_w_down = AddressReader::new_with_tile_size(
+            in_wd, out_wd, 3,
+            [s(d), s(tile_inter)],
+            vec![s(1), s(b / tile_b), s(1), s(d_ff / tile_inter)],
+            vec![s(1), s(b / tile_b), s(1), s(d_ff / tile_inter)],
+            vec![s(1), s(b / tile_b), s(1), s(d_ff / tile_inter)],
+            true,
+            Scalar::FP32(0.0),
+        );
+
+        // --- Down matmul: W_down @ promote^T (W_down as input[0] to match old convention) ---
+        let down_matmul_out = ChannelID::new();
+        let down_matmul = Map::new_with_tile_size(
+            vec![out_wd, promote_out],
+            down_matmul_out,
+            TypelessFunction {
+                operations: vec![(
+                    Operation::MatmulT(
+                        BaseOp::Variable(0, ValueType::Float),
+                        BaseOp::Variable(1, ValueType::Float),
+                    ),
+                    vec![0],
+                )],
+                n_inputs: 2,
+                n_outputs: 1,
+            },
+            Downtiler::crop_shape(&[s(1), s(b / tile_b), s(1), s(d_ff / tile_inter), s(d), s(tile_b)]),
+        );
+        let down_accum_out = ChannelID::new();
+        let down_accum = Accum::new_with_tile_size(
+            vec![down_matmul_out],
+            down_accum_out,
+            TypelessFunction {
+                operations: vec![(
+                    Operation::Add(
+                        BaseOp::Variable(0, ValueType::Float),
+                        BaseOp::Variable(1, ValueType::Float),
+                    ),
+                    vec![0],
+                )],
+                n_inputs: 2,
+                n_outputs: 1,
+            },
+            1,
+            Scalar::FP32(0.0),
+            Downtiler::crop_shape(&[s(1), s(b / tile_b), s(1), s(d), s(tile_b)]),
+        );
+
+        // --- Store output ---
+        let out_final = ChannelID::new();
+        let writer = AddressWriter::new_with_tile_size(
+            down_accum_out,
+            out_final,
+            4,
+            Downtiler::crop_shape(&[s(1), s(b / tile_b), s(1), s(d), s(tile_b)]),
+            vec![s(1), s(b / tile_b), s(1)],
+            Scalar::FP32(0.0),
+        );
+
+        let nodes: Vec<Box<dyn Node>> = vec![
+            Box::new(load_x),
+            Box::new(broadcast_x),
+            Box::new(load_w_gate),
+            Box::new(load_w_up),
+            Box::new(gate_matmul),
+            Box::new(gate_accum),
+            Box::new(up_matmul),
+            Box::new(up_accum),
+            Box::new(silu),
+            Box::new(mul),
+            Box::new(promote),
+            Box::new(load_w_down),
+            Box::new(down_matmul),
+            Box::new(down_accum),
+            Box::new(writer),
+        ];
+
+        // Downtile
+        let mut nodes = Downtiler::downtile(nodes, hardware_tile_size, par_factor);
+
+        // Cleanup passes
+        nodes = SiluToExpPass::run(nodes);
+        nodes = ExpToTaylorPass::run(nodes);
+        let max_fan = 3;
+        nodes = PartitionToTreePass::run(nodes, max_fan);
+        nodes = ReassembleToTreePass::run(nodes, max_fan);
+        nodes = BroadcastToTreePass::run(nodes, max_fan);
+
+        // Write pre-packing DOT
+        {
+            use crate::hwsim::dot::graph_dot::DotGenerator;
+            DotGenerator::write_dot_graph(
+                &nodes,
+                None,
+                &format!("{}.dot", output_name),
+                false,
+            );
+        }
+
+        // Packing
+        let (nodes, packed_groups) =
+            run_packing(nodes, "packing_sweep_results_multi_detailed.csv");
+
+        // Write packing DOT + summary
+        write_packing_dot(output_name, &nodes, &packed_groups);
+        write_packing_summary(output_name, &packed_groups);
+
+        // Placement + Bluespec codegen
+        let placement = run_placement(output_name, &nodes, &packed_groups);
+        run_bluespec_codegen(output_name, hardware_tile_size, &nodes, &packed_groups, Some(&placement.state.pos));
+
+        println!("SwiGLU par1 compiled successfully!");
+        println!("DOT graph: {}.dot", output_name);
+        println!("Packing DOT: {}_packing.dot", output_name);
+        println!("BSV output: {}/PackedConfigs.bsv", output_name);
+    }
+
+    #[test]
     fn compile_dynamic_par_gemm() {
         // cargo test --package hwsim --lib -- simple_step_perf_parser::test::compile_dynamic_par_gemm --exact --show-output
         use dam::channel::ChannelID;
@@ -2181,7 +2861,7 @@ mod test {
             }
             if n == 2 {
                 let out = ChannelID::new();
-                return (out, vec![Box::new(Deparallelize::new(sources[0], sources[1], out))]);
+                return (out, vec![Box::new(Deparallelize::new(vec![sources[0], sources[1]], out))]);
             }
             let even: Vec<ChannelID> = sources.iter().step_by(2).copied().collect();
             let odd: Vec<ChannelID> = sources.iter().skip(1).step_by(2).copied().collect();
@@ -2190,7 +2870,7 @@ mod test {
             let out = ChannelID::new();
             let mut nodes = lo_nodes;
             nodes.extend(hi_nodes);
-            nodes.push(Box::new(Deparallelize::new(lo_merged, hi_merged, out)));
+            nodes.push(Box::new(Deparallelize::new(vec![lo_merged, hi_merged], out)));
             (out, nodes)
         }
 
@@ -2313,6 +2993,9 @@ mod test {
         println!("Par=2 path: 2x2 systolic MatmulT grid (4 PEs) + Bufferize + AccumBigTile");
     }
 
+
+    // intensity_dispatch_gemm and fusion_dispatch_gemm tests moved to src/dispatch_graphs.rs
+
     #[test]
     fn compile_flexible_downtiler_pass() {
         use dam::channel::ChannelID;
@@ -2421,7 +3104,8 @@ mod test {
         write_packing_dot(output_name, &nodes, &packed_groups);
         write_packing_summary(output_name, &packed_groups);
 
-        run_bluespec_codegen(output_name, hardware_tile_size, &nodes, &packed_groups);
+        let placement = run_placement(output_name, &nodes, &packed_groups);
+        run_bluespec_codegen(output_name, hardware_tile_size, &nodes, &packed_groups, Some(&placement.state.pos));
 
         println!("Flexible downtiler GEMM compiled successfully!");
         println!("BSV output: {}/PackedConfigs.bsv", output_name);
@@ -2479,7 +3163,7 @@ mod test {
         let placement = run_placement(file_name, &nodes, &packed_groups);
 
         // 6. Generate templates + Bluespec codegen
-        run_bluespec_codegen(file_name, hardware_tile_size, &nodes, &packed_groups, &placement.state.pos);
+        run_bluespec_codegen(file_name, hardware_tile_size, &nodes, &packed_groups, Some(&placement.state.pos));
 
         println!("Parser test completed successfully!");
     }

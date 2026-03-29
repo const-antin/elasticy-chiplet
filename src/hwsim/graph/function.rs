@@ -90,6 +90,7 @@ pub enum Operation {
     Matmul(BaseOp, BaseOp),
     MatmulT(BaseOp, BaseOp),
     RowWiseSum(BaseOp),
+    Rsqrt(BaseOp),
     IsEqual(BaseOp, BaseOp),
     MaskRow(BaseOp),
 

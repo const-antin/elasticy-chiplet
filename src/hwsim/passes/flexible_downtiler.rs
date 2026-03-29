@@ -334,9 +334,10 @@ fn extract_subgraph(
 /// Each level produces a ParallelHelper (round-robin 1→2 splitter) followed by
 /// a ParallelSync (2→2 synchronization barrier, BSV `mkParallelize`).
 /// For N=1, uses a Broadcast(1→1) to create the channel connection.
-fn build_split_tree(input: ChannelID, targets: &[ChannelID]) -> Vec<Box<dyn Node>> {
+/// Supports arbitrary N >= 1 (not limited to powers of two).
+pub fn build_split_tree(input: ChannelID, targets: &[ChannelID]) -> Vec<Box<dyn Node>> {
     let n = targets.len();
-    assert!(n >= 1 && n.is_power_of_two());
+    assert!(n >= 1);
     if n == 1 {
         return vec![Box::new(Broadcast::new(input, vec![targets[0]]))];
     }
@@ -356,16 +357,17 @@ fn build_split_tree(input: ChannelID, targets: &[ChannelID]) -> Vec<Box<dyn Node
         Box::new(ParallelHelper::new(input, ph_a, ph_b)),
         Box::new(ParallelSync::new(ph_a, ph_b, sync_a, sync_b)),
     ];
-    let even: Vec<ChannelID> = targets.iter().step_by(2).copied().collect();
-    let odd: Vec<ChannelID> = targets.iter().skip(1).step_by(2).copied().collect();
-    nodes.extend(build_split_tree(sync_a, &even));
-    nodes.extend(build_split_tree(sync_b, &odd));
+    let mid = (n + 1) / 2;
+    let left = &targets[..mid];
+    let right = &targets[mid..];
+    nodes.extend(build_split_tree(sync_a, left));
+    nodes.extend(build_split_tree(sync_b, right));
     nodes
 }
 
 /// Build a Deparallelize tree that merges N source streams into 1.
 /// For N=1, returns the source directly (no nodes needed).
-fn build_merge_tree(sources: &[ChannelID]) -> (ChannelID, Vec<Box<dyn Node>>) {
+pub fn build_merge_tree(sources: &[ChannelID]) -> (ChannelID, Vec<Box<dyn Node>>) {
     let n = sources.len();
     assert!(n >= 1 && n.is_power_of_two());
     if n == 1 {
@@ -375,7 +377,7 @@ fn build_merge_tree(sources: &[ChannelID]) -> (ChannelID, Vec<Box<dyn Node>>) {
         let out = ChannelID::new();
         return (
             out,
-            vec![Box::new(Deparallelize::new(sources[0], sources[1], out))],
+            vec![Box::new(Deparallelize::new(vec![sources[0], sources[1]], out))],
         );
     }
     let even: Vec<ChannelID> = sources.iter().step_by(2).copied().collect();
@@ -385,6 +387,6 @@ fn build_merge_tree(sources: &[ChannelID]) -> (ChannelID, Vec<Box<dyn Node>>) {
     let out = ChannelID::new();
     let mut nodes = lo_nodes;
     nodes.extend(hi_nodes);
-    nodes.push(Box::new(Deparallelize::new(lo_merged, hi_merged, out)));
+    nodes.push(Box::new(Deparallelize::new(vec![lo_merged, hi_merged], out)));
     (out, nodes)
 }

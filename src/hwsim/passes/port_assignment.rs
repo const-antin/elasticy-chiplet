@@ -189,6 +189,300 @@ fn edge_color_bipartite_k(n: usize, k: u32, edges: &mut Vec<Edge>) {
     }
 }
 
+/// Edge-color a directed multigraph with **shared ports**.
+///
+/// Each edge u→v occupies one port at u (output side) and one port at v (input
+/// side).  Because every group lane is bidirectional, we must ensure that ALL
+/// edges incident to a vertex — regardless of direction — receive distinct
+/// colors.  Self-loops consume a single color at their vertex.
+///
+/// Uses a greedy algorithm that processes the most constrained edges first.
+#[allow(dead_code)]
+fn edge_color_shared_ports(n: usize, k: u32, edges: &mut Vec<Edge>) {
+    let real: Vec<usize> = (0..edges.len())
+        .filter(|&i| edges[i].ch.is_some())
+        .collect();
+
+    if real.is_empty() { return; }
+
+    let mut deg = vec![0usize; n];
+    for &i in &real {
+        if edges[i].u == edges[i].v {
+            deg[edges[i].u] += 1;
+        } else {
+            deg[edges[i].u] += 1;
+            deg[edges[i].v] += 1;
+        }
+    }
+    for v in 0..n {
+        assert!(
+            deg[v] <= k as usize,
+            "group {} total port-degree {} exceeds usable_ports={}",
+            v, deg[v], k
+        );
+    }
+
+    let mut order = real.clone();
+    order.sort_by(|&a, &b| {
+        let da = deg[edges[a].u] + if edges[a].u != edges[a].v { deg[edges[a].v] } else { 0 };
+        let db = deg[edges[b].u] + if edges[b].u != edges[b].v { deg[edges[b].v] } else { 0 };
+        db.cmp(&da)
+    });
+
+    let mut used: Vec<Vec<bool>> = vec![vec![false; k as usize]; n];
+
+    for &ei in &order {
+        let u = edges[ei].u;
+        let v = edges[ei].v;
+
+        let mut chosen = None;
+        for c in 0..k as usize {
+            if !used[u][c] && !used[v][c] {
+                chosen = Some(c as u32);
+                break;
+            }
+        }
+
+        let color = chosen.unwrap_or_else(|| {
+            panic!(
+                "Cannot assign port for edge {:?} ({} -> {}); \
+                 ports used at {}: {:?}, ports used at {}: {:?}",
+                edges[ei].ch, u, v,
+                u, (0..k).filter(|&c| used[u][c as usize]).collect::<Vec<_>>(),
+                v, (0..k).filter(|&c| used[v][c as usize]).collect::<Vec<_>>(),
+            )
+        });
+
+        edges[ei].color = Some(color);
+        used[u][color as usize] = true;
+        if u != v {
+            used[v][color as usize] = true;
+        }
+    }
+}
+
+/// Detect and resolve temporal conflicts after bipartite edge coloring.
+///
+/// A temporal conflict occurs at a group when an outgoing edge (produced at
+/// position P) and an incoming edge (consumed at position C) share the same
+/// port, and P < C.  In this case the outgoing write clobbers the incoming
+/// data before the consumer reads it.
+///
+/// Resolution: pick an alternative color for the outgoing edge that avoids
+/// the conflict, then propagate via Kempe-chain swaps to keep the bipartite
+/// coloring valid.
+fn resolve_temporal_conflicts(
+    edges: &mut Vec<Edge>,
+    k: u32,
+    _nodes: &[Box<dyn Node>],
+    _groups: &[(String, Vec<usize>, Vec<NodeType>)],
+    ch_producer: &HashMap<ChannelID, usize>,
+    ch_consumer: &HashMap<ChannelID, usize>,
+    node_to_pos: &HashMap<usize, usize>,
+) {
+    let n_groups = _groups.len();
+    let max_rounds = n_groups * k as usize;
+
+    for _round in 0..max_rounds {
+        // ---- detect first conflict ----
+        let mut conflict: Option<(usize, u32, usize)> = None; // (gid, port, out_edge_idx)
+
+        'outer: for gid in 0..n_groups {
+            let mut in_port: HashMap<u32, usize> = HashMap::new();  // port -> consumer_pos
+            let mut out_port: HashMap<u32, (usize, usize)> = HashMap::new(); // port -> (edge_idx, producer_pos)
+
+            for (eidx, e) in edges.iter().enumerate() {
+                if e.ch.is_none() { continue; }
+                let port = e.color.unwrap();
+                let ch = e.ch.as_ref().unwrap();
+
+                if e.v == gid && e.u != gid {
+                    if let Some(&cid) = ch_consumer.get(ch) {
+                        in_port.insert(port, node_to_pos[&cid]);
+                    }
+                }
+                if e.u == gid && e.v != gid {
+                    if let Some(&pid) = ch_producer.get(ch) {
+                        out_port.insert(port, (eidx, node_to_pos[&pid]));
+                    }
+                }
+            }
+
+            for (&port, &consumer_pos) in &in_port {
+                if let Some(&(out_eidx, producer_pos)) = out_port.get(&port) {
+                    if producer_pos < consumer_pos {
+                        conflict = Some((gid, port, out_eidx));
+                        break 'outer;
+                    }
+                }
+            }
+        }
+
+        let Some((gid, c, out_eidx)) = conflict else { return; };
+
+        // ---- choose a safe target color d ----
+        let dest_gid = edges[out_eidx].v;
+
+        let mut out_colors_at_src: HashSet<u32> = HashSet::new();
+        let mut in_colors_at_dest: HashSet<u32> = HashSet::new();
+        let mut in_info_at_src: HashMap<u32, usize> = HashMap::new(); // port -> consumer_pos
+
+        for (eidx, e) in edges.iter().enumerate() {
+            if e.ch.is_none() || eidx == out_eidx { continue; }
+            let port = e.color.unwrap();
+            if e.u == gid { out_colors_at_src.insert(port); }
+            if e.v == dest_gid { in_colors_at_dest.insert(port); }
+            if e.v == gid && e.u != gid {
+                let ch = e.ch.as_ref().unwrap();
+                if let Some(&cid) = ch_consumer.get(ch) {
+                    in_info_at_src.insert(port, node_to_pos[&cid]);
+                }
+            }
+        }
+
+        let producer_pos = {
+            let ch = edges[out_eidx].ch.as_ref().unwrap();
+            node_to_pos[&ch_producer[ch]]
+        };
+
+        // Prefer a port free at BOTH endpoints (no Kempe chain needed).
+        let d = (0..k).find(|&q| {
+            if q == c { return false; }
+            if out_colors_at_src.contains(&q) { return false; }
+            if in_colors_at_dest.contains(&q) { return false; }
+            if let Some(&cp) = in_info_at_src.get(&q) {
+                if producer_pos < cp { return false; }
+            }
+            true
+        });
+
+        if let Some(d) = d {
+            // Free at both endpoints — direct reassignment, no chain needed.
+            edges[out_eidx].color = Some(d);
+        } else {
+            // Fall back: try each candidate with Kempe chain, revert if it
+            // creates new temporal conflicts.
+            let snapshot: Vec<Option<u32>> = edges.iter().map(|e| e.color).collect();
+            let mut resolved = false;
+
+            for q in 0..k {
+                if q == c { continue; }
+                if out_colors_at_src.contains(&q) { continue; }
+                if let Some(&cp) = in_info_at_src.get(&q) {
+                    if producer_pos < cp { continue; }
+                }
+
+                // Try Kempe chain swap to q
+                // Restore snapshot first (in case previous attempt dirtied it)
+                for (i, col) in snapshot.iter().enumerate() {
+                    edges[i].color = *col;
+                }
+                kempe_chain_swap(edges, out_eidx, c, q);
+
+                // Check if any NEW temporal conflicts were introduced
+                let has_new = has_temporal_conflict(
+                    edges, k, n_groups, ch_producer, ch_consumer, node_to_pos,
+                );
+                if !has_new {
+                    resolved = true;
+                    break;
+                }
+            }
+
+            if !resolved {
+                // Restore original coloring and panic
+                for (i, col) in snapshot.iter().enumerate() {
+                    edges[i].color = *col;
+                }
+                panic!(
+                    "Cannot resolve temporal conflict at group {} port {} \
+                     (no safe alternative port among 0..{})",
+                    gid, c, k
+                );
+            }
+        }
+    }
+
+    panic!("temporal conflict resolution did not converge");
+}
+
+fn has_temporal_conflict(
+    edges: &[Edge],
+    k: u32,
+    n_groups: usize,
+    ch_producer: &HashMap<ChannelID, usize>,
+    ch_consumer: &HashMap<ChannelID, usize>,
+    node_to_pos: &HashMap<usize, usize>,
+) -> bool {
+    for gid in 0..n_groups {
+        let mut in_port: HashMap<u32, usize> = HashMap::new();
+        let mut out_port: HashMap<u32, usize> = HashMap::new();
+
+        for e in edges.iter() {
+            if e.ch.is_none() { continue; }
+            let port = e.color.unwrap();
+            let ch = e.ch.as_ref().unwrap();
+
+            if e.v == gid && e.u != gid {
+                if let Some(&cid) = ch_consumer.get(ch) {
+                    in_port.insert(port, node_to_pos[&cid]);
+                }
+            }
+            if e.u == gid && e.v != gid {
+                if let Some(&pid) = ch_producer.get(ch) {
+                    out_port.insert(port, node_to_pos[&pid]);
+                }
+            }
+        }
+
+        for (&port, &consumer_pos) in &in_port {
+            if let Some(&producer_pos) = out_port.get(&port) {
+                if producer_pos < consumer_pos {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Swap colors `c` and `d` along the alternating Kempe chain starting at
+/// `start_eidx` (which currently has color `c` and will become `d`).
+fn kempe_chain_swap(edges: &mut Vec<Edge>, start_eidx: usize, c: u32, d: u32) {
+    assert_eq!(edges[start_eidx].color, Some(c));
+    edges[start_eidx].color = Some(d);
+
+    let mut prev = start_eidx;
+    let mut vertex = edges[start_eidx].v;
+    let mut looking_for = d;
+    let mut replace_with = c;
+    let mut on_consumer_side = true;
+
+    loop {
+        let next = edges.iter().enumerate().find(|(i, e)| {
+            if *i == prev || e.ch.is_none() { return false; }
+            if on_consumer_side {
+                e.v == vertex && e.color == Some(looking_for)
+            } else {
+                e.u == vertex && e.color == Some(looking_for)
+            }
+        }).map(|(i, _)| i);
+
+        let Some(next_eidx) = next else { break; };
+
+        edges[next_eidx].color = Some(replace_with);
+
+        prev = next_eidx;
+        vertex = if on_consumer_side {
+            edges[next_eidx].u
+        } else {
+            edges[next_eidx].v
+        };
+        on_consumer_side = !on_consumer_side;
+        std::mem::swap(&mut looking_for, &mut replace_with);
+    }
+}
+
 pub fn assign_ports(
     nodes: &[Box<dyn Node>],
     groups: &[(String, Vec<usize>, Vec<NodeType>)],
@@ -250,8 +544,8 @@ pub fn assign_ports(
                 continue; // sink output
             };
 
-            let pgid = *node_to_group.get(&pidx).expect("producer not in any group");
-            let cgid = *node_to_group.get(&cidx).expect("consumer not in any group");
+            let Some(&pgid) = node_to_group.get(&pidx) else { continue; };
+            let Some(&cgid) = node_to_group.get(&cidx) else { continue; };
 
             if pgid != cgid {
                 edges.push(Edge {
@@ -303,8 +597,16 @@ pub fn assign_ports(
         }
     }
 
-    // Edge-color group edges
+    // Edge-color group edges (bipartite coloring)
     edge_color_bipartite_k(groups.len(), k, &mut edges);
+
+    // Post-process: fix temporal conflicts where an outgoing edge's
+    // producer writes to a port before an incoming edge's consumer reads
+    // from the same port (clobbering the external data on that lane).
+    resolve_temporal_conflicts(
+        &mut edges, k, nodes, groups,
+        &ch_producer, &ch_consumer, &node_to_pos,
+    );
 
     // Emit mapping for group edges
     let mut ch_to_port: HashMap<ChannelID, u32> = HashMap::new();
@@ -341,7 +643,7 @@ pub fn assign_ports(
             }
             for ch in nodes[nid].get_inputs() {
                 if let Some(&port) = ch_to_port.get(&ch) {
-                    let prod_gid = ch_producer.get(&ch).map(|&p| node_to_group[&p]);
+                    let prod_gid = ch_producer.get(&ch).and_then(|&p| node_to_group.get(&p).copied());
                     let is_cross = prod_gid.map_or(true, |pg| pg != gid);
                     let is_backedge = !is_cross && {
                         let ppos = node_to_pos[ch_producer.get(&ch).unwrap()];
@@ -363,7 +665,7 @@ pub fn assign_ports(
         for &nid in node_ids {
             for ch in nodes[nid].get_inputs() {
                 if let Some(&port) = ch_to_port.get(&ch) {
-                    let prod_gid = ch_producer.get(&ch).map(|&p| node_to_group[&p]);
+                    let prod_gid = ch_producer.get(&ch).and_then(|&p| node_to_group.get(&p).copied());
                     let is_cross = prod_gid.map_or(true, |pg| pg != gid);
                     let is_backedge = !is_cross && {
                         let ppos = node_to_pos[ch_producer.get(&ch).unwrap()];
@@ -404,7 +706,7 @@ pub fn assign_ports(
                 }
 
                 let Some(&cidx) = ch_consumer.get(&ch) else { continue; };
-                let cgid = node_to_group[&cidx];
+                let Some(&cgid) = node_to_group.get(&cidx) else { continue; };
                 if cgid != gid { continue; }
 
                 let ppos = cur_pos;

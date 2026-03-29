@@ -179,10 +179,12 @@ impl EliminateStreamify {
                     streamify_input_to_data_output.get(x).unwrap().clone()
                 ).collect::<Vec<_>>();
 
+            let evict_priority = bufferizes.iter().find_map(|b| b.evict_priority);
+            let tile_size = bufferizes.iter().find_map(|b| b.tile_size.clone());
             let permute = bufferizes.remove(0).permute;
 
             // Create a new bufferize node with the token outputs and data outputs
-            let new_bufferize = Bufferize::new_inlined_streamify(
+            let mut new_bufferize = Bufferize::new_inlined_streamify(
                 data_inputs, 
                 token_outputs, 
                 token_requests,
@@ -193,10 +195,17 @@ impl EliminateStreamify {
                 None,
                 id
             );
+            new_bufferize.evict_priority = evict_priority;
+            new_bufferize.tile_size = tile_size;
 
             // Replace the old bufferize node with the new one
             rest.push(Box::new(new_bufferize));
         });
+
+        // Re-add any Bufferize nodes that weren't matched with a Streamify
+        for (_, buf) in bufferizes {
+            rest.push(Box::new(buf));
+        }
 
         rest
     }

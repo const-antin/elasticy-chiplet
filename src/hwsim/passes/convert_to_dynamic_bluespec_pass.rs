@@ -298,8 +298,8 @@ impl ConvertPackedToDynamicBluespecPass {
     }
 
     // ---------- BSV literal helpers ----------
-    fn bsv_i32(x: i32) -> String { format!("fromInteger({})", x) }
-    fn bsv_u32(x: u32) -> String { format!("fromInteger({})", x) }
+    fn bsv_i32(x: i32) -> String { format!("{}", x) }
+    fn bsv_u32(x: u32) -> String { format!("{}", x) }
     fn bsv_bool(b: bool) -> String { if b { "True".into() } else { "False".into() } }
     fn bsv_maybe_u32(x: Option<u32>) -> String {
         match x { Some(v) => format!("tagged Valid {}", Self::bsv_u32(v)), None => "tagged Invalid".into() }
@@ -981,6 +981,10 @@ activate_{x}\
             Operation::Permute { op: _, permute: _, transpose: _ } => "permute_tile",
             Operation::RetileRow(_base_op) => "retile_row_tile",
             Operation::RetileCol(_base_op) => "retile_col_tile",
+            Operation::Rsqrt(_base_op) => "rsqrt_tile",
+            Operation::RowWiseSum(_base_op) => "row_wise_sum_tile",
+            Operation::IsEqual(_base_op, _base_op1) => "is_equal_tile",
+            Operation::MaskRow(_base_op) => "mask_row_tile",
         }.to_string()
     }
 

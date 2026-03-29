@@ -2,7 +2,7 @@
 
 use dam::channel::ChannelID;
 
-use crate::hwsim::graph::nodes::{Broadcast, Node};
+use crate::hwsim::graph::nodes::{Broadcast, Node, NodeMeta};
 
 pub struct BroadcastToTreePass {}
 
@@ -26,6 +26,7 @@ impl BroadcastToTreePass {
         let mut nodes_vec = Vec::new();
         let mut id_ctr = node.id;
         let tile_size = node.tile_size.clone();
+        let meta = node.meta.clone();
         let input = node.input;
 
         while outputs.len() > max_fanout {
@@ -39,6 +40,7 @@ impl BroadcastToTreePass {
                 input: intermediate,
                 outputs: moved_outputs,
                 id: id_ctr,
+                meta: meta.clone(),
                 tile_size: tile_size.clone(),
             }) as Box<dyn Node>);
             id_ctr += 1;
@@ -47,6 +49,7 @@ impl BroadcastToTreePass {
             input,
             outputs,
             id: id_ctr,
+            meta,
             tile_size,
         }) as Box<dyn Node>);
         nodes_vec

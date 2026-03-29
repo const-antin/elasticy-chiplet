@@ -2,7 +2,7 @@
 
 use dam::channel::ChannelID;
 
-use crate::hwsim::graph::nodes::{Partition, Broadcast, Node};
+use crate::hwsim::graph::nodes::{Partition, Broadcast, Node, NodeMeta};
 
 pub struct PartitionToTreePass {}
 
@@ -30,6 +30,7 @@ impl PartitionToTreePass {
         let mut nodes_vec = Vec::new();
         let mut id_ctr = node.id;
         let tile_size = node.tile_size.clone();
+        let meta = node.meta.clone();
         let input = node.input;
         let sel = node.sel;
         let rank = node.rank;
@@ -48,6 +49,7 @@ impl PartitionToTreePass {
                 outputs: chunk.to_vec(),
                 rank,
                 id: id_ctr,
+                meta: meta.clone(),
                 tile_size: tile_size.clone(),
                 min_sel_idx: i * max_fanout,
             }) as Box<dyn Node>);
@@ -60,6 +62,7 @@ impl PartitionToTreePass {
                 input,
                 outputs: partition_inputs,
                 id: id_ctr,
+                meta: meta.clone(),
                 tile_size: tile_size.clone(),
             }) as Box<dyn Node>);
             id_ctr += 1;
@@ -71,6 +74,7 @@ impl PartitionToTreePass {
                 input: sel,
                 outputs: partition_selectors,
                 id: id_ctr,
+                meta: meta.clone(),
                 tile_size: tile_size.clone(),
             }) as Box<dyn Node>);
         }

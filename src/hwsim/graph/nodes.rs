@@ -12,6 +12,20 @@ pub type NodeID = usize;
 
 use crate::hwsim::graph::tile::SymTileDim;
 
+/// Per-node metadata for multi-context placement.
+///
+/// `context`: which reconfiguration context (program) this node belongs to.
+/// Nodes within the same context compete for tiles; nodes in different contexts
+/// time-share the fabric and may overlap.
+///
+/// `placement_group`: nodes across different contexts that share the same
+/// placement_group MUST be placed at the same physical tile.
+#[derive(Clone, Default, Debug, PartialEq, Eq, Hash)]
+pub struct NodeMeta {
+    pub context: Option<usize>,
+    pub placement_group: Option<usize>,
+}
+
 // Convention: tile_size is [rows, cols].
 // For other shapes, its [..., cols]
 
@@ -36,6 +50,14 @@ macro_rules! impl_default_functions {
 
         fn set_tile_size(&mut self, tile_size: [SymTileDim; 2]) {
             self.tile_size = Some(tile_size);
+        }
+
+        fn get_meta(&self) -> &NodeMeta {
+            &self.meta
+        }
+
+        fn get_meta_mut(&mut self) -> &mut NodeMeta {
+            &mut self.meta
         }
     };
 }
@@ -105,7 +127,14 @@ pub trait Node: Any + Debug + Send + Sync {
     fn get_id(&self) -> usize;
     fn get_tile_size(&self) -> Option<[SymTileDim; 2]>;
     fn set_tile_size(&mut self, tile_size: [SymTileDim; 2]);
+
+    fn get_meta(&self) -> &NodeMeta { &DEFAULT_META }
+    fn get_meta_mut(&mut self) -> &mut NodeMeta {
+        panic!("Node {:?} does not support mutable meta", self);
+    }
 }
+
+static DEFAULT_META: NodeMeta = NodeMeta { context: None, placement_group: None };
 
 /// File IO:
 /// - We assume data is stored in `file_path_id.hex` and metadata in `file_path_id_metadata.hex`
@@ -114,6 +143,7 @@ pub struct AddressReader {
     pub input: EdgeID,
     pub output: EdgeID,
     pub id: usize,
+    pub meta: NodeMeta,
     // pub data: Option<ArrayD<Scalar>>,
     // pub file_path: Option<String>,
     pub file_path_id: usize,
@@ -134,6 +164,7 @@ impl AddressReader {
             input,
             output,
             id: next_id(),
+            meta: NodeMeta::default(),
             // data: None,
             // file_path: None,
             file_path_id,
@@ -156,6 +187,7 @@ impl AddressReader {
     //         input,
     //         output,
     //         id: next_id(),
+    //         meta: NodeMeta::default(),
     //         // data: Some(data),
     //         // file_path: None,
     //         tile_size: None,
@@ -182,6 +214,7 @@ impl AddressReader {
             input,
             output,
             id: next_id(),
+            meta: NodeMeta::default(),
             // data: None,
             file_path_id,
             tile_size: Some(tile_size),
@@ -208,6 +241,7 @@ impl AddressReader {
     //         input,
     //         outputs,
     //         id: next_id(),
+    //         meta: NodeMeta::default(),
     //         data: Some(data),
     //         file_path: None,
     //         tile_size: Some(tile_size),
@@ -266,6 +300,7 @@ pub struct RandomAddressReader {
     pub input: EdgeID, // raddr
     pub output: EdgeID,
     pub id: usize,
+    pub meta: NodeMeta,
     pub file_path_id: usize,
     // pub data: Option<ArrayD<Scalar>>,
     pub tile_size: Option<[SymTileDim; 2]>,
@@ -289,6 +324,7 @@ impl RandomAddressReader {
             input,
             output,
             id: next_id(),
+            meta: NodeMeta::default(),
             // data: None,
             file_path_id,
             tile_size: None,
@@ -312,6 +348,7 @@ impl RandomAddressReader {
     //         input,
     //         output,
     //         id: next_id(),
+            //         meta: NodeMeta::default(),
     //         data: Some(data),
     //         tile_size: None,
     //         transposed_read: false,
@@ -336,6 +373,7 @@ impl RandomAddressReader {
             input,
             output,
             id: next_id(),
+            meta: NodeMeta::default(),
             file_path_id,
             // data: None,
             tile_size: Some(tile_size),
@@ -361,6 +399,7 @@ impl RandomAddressReader {
     //         input,
     //         output,
     //         id: next_id(),
+            //         meta: NodeMeta::default(),
     //         data: Some(data),
     //         tile_size: Some(tile_size),
     //         transposed_read: false,
@@ -400,6 +439,7 @@ pub struct AddressWriter {
     pub input: EdgeID,
     pub output: EdgeID,
     pub id: usize,
+    pub meta: NodeMeta,
     pub file_path_id: usize,
     pub tile_size: Option<[SymTileDim; 2]>,
     pub tensor_shape_tiled: Vec<SymTileDim>,
@@ -420,6 +460,7 @@ impl AddressWriter {
             input,
             output,
             id: next_id(),
+            meta: NodeMeta::default(),
             file_path_id,
             tile_size: None,
             tensor_shape_tiled,
@@ -438,6 +479,7 @@ impl AddressWriter {
     //         inputs,
     //         output,
     //         id: next_id(),
+            //         meta: NodeMeta::default(),
     //         tile_size: None,
     //         tensor_shape_tiled: vec![],
     //         dtype,
@@ -456,6 +498,7 @@ impl AddressWriter {
             input,
             output,
             id: next_id(),
+            meta: NodeMeta::default(),
             file_path_id,
             tile_size: Some(tile_size),
             tensor_shape_tiled,
@@ -495,6 +538,7 @@ pub struct RandomAddressWriter {
     pub input: Vec<EdgeID>,
     pub output: EdgeID,
     pub id: usize,
+    pub meta: NodeMeta,
     pub file_path_id: usize,
     pub tile_size: Option<[SymTileDim; 2]>,
     pub tensor_shape_tiled: Vec<SymTileDim>,
@@ -517,6 +561,7 @@ impl RandomAddressWriter {
             input,
             output,
             id: next_id(),
+            meta: NodeMeta::default(),
             file_path_id,
             tile_size: None,
             tensor_shape_tiled,
@@ -542,6 +587,7 @@ impl RandomAddressWriter {
             input,
             output,
             id: next_id(),
+            meta: NodeMeta::default(),
             file_path_id,
             tile_size: Some(tile_size),
             tensor_shape_tiled,
@@ -587,6 +633,7 @@ pub struct AccumBigTile {
     pub fold: TypelessFunction,
     pub rank: usize,
     pub id: usize,
+    pub meta: NodeMeta,
     pub tile_size: Option<[SymTileDim; 2]>,
 }
 
@@ -607,6 +654,7 @@ impl AccumBigTile {
             fold,
             rank,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: None,
         }
     }
@@ -628,6 +676,7 @@ impl AccumBigTile {
             fold,
             rank,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: Some(tile_size),
         }
     }
@@ -667,6 +716,7 @@ pub struct Accum {
     pub rank: usize,
     pub init: Scalar,
     pub id: usize,
+    pub meta: NodeMeta,
     pub tile_size: Option<[SymTileDim; 2]>,
 }
 
@@ -685,6 +735,7 @@ impl Accum {
             rank,
             init,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: None,
         }
     }
@@ -704,6 +755,7 @@ impl Accum {
             rank,
             init,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: Some(tile_size),
         }
     }
@@ -738,6 +790,7 @@ pub struct Broadcast {
     pub input: EdgeID,
     pub outputs: Vec<EdgeID>,
     pub id: usize,
+    pub meta: NodeMeta,
     pub tile_size: Option<[SymTileDim; 2]>,
 }
 
@@ -747,6 +800,7 @@ impl Broadcast {
             input,
             outputs,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: None,
         }
     }
@@ -760,6 +814,7 @@ impl Broadcast {
             input,
             outputs,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: Some(tile_size),
         }
     }
@@ -800,7 +855,10 @@ pub struct Bufferize {
     pub permute: Vec<usize>,
     pub transpose: bool,
     pub id: usize,
+    pub meta: NodeMeta,
     pub tile_size: Option<[SymTileDim; 2]>,
+    /// Cache eviction priority. `None` means "use rank as default".
+    pub evict_priority: Option<u8>,
 }
 
 impl Bufferize {
@@ -814,8 +872,10 @@ impl Bufferize {
             permute: Vec::new(),
             size: None,
             id: next_id(),
+            meta: NodeMeta::default(),
             transpose: false,
             tile_size: None,
+            evict_priority: None,
         }
     }
 
@@ -834,8 +894,10 @@ impl Bufferize {
             permute: Vec::new(),
             size: None,
             id: next_id(),
+            meta: NodeMeta::default(),
             transpose: false,
             tile_size: Some(tile_size),
+            evict_priority: None,
         }
     }
 
@@ -859,8 +921,10 @@ impl Bufferize {
             permute,
             size,
             id: id,
+            meta: NodeMeta::default(),
             transpose,
             tile_size: None,
+            evict_priority: None,
         }
     }
 
@@ -885,8 +949,10 @@ impl Bufferize {
             permute,
             size,
             id: id,
+            meta: NodeMeta::default(),
             transpose,
             tile_size: Some(tile_size),
+            evict_priority: None,
         }
     }
 }
@@ -939,6 +1005,7 @@ pub struct Concatenate {
     pub output: EdgeID,
     pub rank: usize,
     pub id: usize,
+    pub meta: NodeMeta,
     pub tile_size: Option<[SymTileDim; 2]>,
 }
 
@@ -949,6 +1016,7 @@ impl Concatenate {
             output,
             rank,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: None,
         }
     }
@@ -964,6 +1032,7 @@ impl Concatenate {
             output,
             rank,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: Some(tile_size),
         }
     }
@@ -1005,6 +1074,7 @@ pub struct AddressReaderRef {
     pub input: EdgeID, // ref stream id
     pub output: EdgeID,
     pub id: usize,
+    pub meta: NodeMeta,
     // pub data: Option<ArrayD<Scalar>>,
     pub file_path_id: usize,
     pub tile_size: Option<[SymTileDim; 2]>,
@@ -1022,7 +1092,6 @@ impl AddressReaderRef {
     pub fn new(
         input: EdgeID,
         output: EdgeID,
-        id: usize,
         file_path_id: usize,
         trigger_rank: usize,
         dtype: Scalar,
@@ -1030,7 +1099,8 @@ impl AddressReaderRef {
         Self {
             input,
             output,
-            id,
+            id: next_id(),
+            meta: NodeMeta::default(),
             file_path_id,
             tile_size: None,
             transposed_read: false,
@@ -1046,7 +1116,6 @@ impl AddressReaderRef {
     pub fn new_with_tile_size(
         input: EdgeID,
         output: EdgeID,
-        id: usize,
         file_path_id: usize,
         tile_size: [SymTileDim; 2],
         transposed_read: bool,
@@ -1059,7 +1128,8 @@ impl AddressReaderRef {
         Self {
             input,
             output,
-            id,
+            id: next_id(),
+            meta: NodeMeta::default(),
             file_path_id,
             tile_size: Some(tile_size),
             transposed_read,
@@ -1135,6 +1205,7 @@ pub struct Enumerate {
     pub outputs: Vec<EdgeID>,
     pub rank: usize,
     pub id: usize,
+    pub meta: NodeMeta,
     pub tile_size: Option<[SymTileDim; 2]>,
 }
 
@@ -1145,6 +1216,7 @@ impl Enumerate {
             outputs: vec![output],
             rank,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: None,
         }
     }
@@ -1160,6 +1232,7 @@ impl Enumerate {
             outputs: vec![output],
             rank,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: Some(tile_size),
         }
     }
@@ -1199,6 +1272,7 @@ pub struct FlatMap {
     pub out_stream: EdgeID,
     pub rank: usize,
     pub id: usize,
+    pub meta: NodeMeta,
     pub tile_size: Option<[SymTileDim; 2]>,
 }
 
@@ -1217,6 +1291,7 @@ impl FlatMap {
             out_stream,
             rank,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: None,
         }
     }
@@ -1229,6 +1304,7 @@ impl FlatMap {
             out_stream,
             rank,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: None,
         }
     }
@@ -1248,6 +1324,7 @@ impl FlatMap {
             out_stream,
             rank,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: Some(tile_size),
         }
     }
@@ -1265,6 +1342,7 @@ impl FlatMap {
             out_stream,
             rank,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: Some(tile_size),
         }
     }
@@ -1312,6 +1390,7 @@ pub struct Flatten {
     pub output: EdgeID,
     pub ranks: Vec<usize>,
     pub id: usize,
+    pub meta: NodeMeta,
     pub tile_size: Option<[SymTileDim; 2]>,
 }
 
@@ -1322,6 +1401,7 @@ impl Flatten {
             output,
             ranks,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: None,
         }
     }
@@ -1337,6 +1417,7 @@ impl Flatten {
             output,
             ranks,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: Some(tile_size),
         }
     }
@@ -1373,6 +1454,7 @@ pub struct FnBlock {
     pub func: TypelessFunction,
     pub rank: usize,
     pub id: usize,
+    pub meta: NodeMeta,
     pub tile_size: Option<[SymTileDim; 2]>,
 }
 
@@ -1384,6 +1466,7 @@ impl FnBlock {
             func,
             rank,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: None,
         }
     }
@@ -1401,6 +1484,7 @@ impl FnBlock {
             func,
             rank,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: Some(tile_size),
         }
     }
@@ -1436,6 +1520,7 @@ pub struct Filter {
     pub output: EdgeID,
     pub func: TypelessFunction,
     pub id: usize,
+    pub meta: NodeMeta,
     pub tile_size: Option<[SymTileDim; 2]>,
 }
 
@@ -1446,6 +1531,7 @@ impl Filter {
             output,
             func,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: None,
         }
     }
@@ -1461,6 +1547,7 @@ impl Filter {
             output,
             func,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: Some(tile_size),
         }
     }
@@ -1506,6 +1593,7 @@ pub struct Map {
     pub output: EdgeID,
     pub func: TypelessFunction,
     pub id: usize,
+    pub meta: NodeMeta,
     pub tile_size: Option<[SymTileDim; 2]>,
 }
 
@@ -1516,6 +1604,7 @@ impl Map {
             output,
             func,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: None,
         }
     }
@@ -1531,6 +1620,7 @@ impl Map {
             output,
             func,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: Some(tile_size),
         }
     }
@@ -1572,6 +1662,7 @@ pub struct MatmulT {
     pub num_rows: usize,
     pub bottom_right: bool,
     pub id: usize,
+    pub meta: NodeMeta,
     pub tile_size: Option<[SymTileDim; 2]>,
 }
 
@@ -1598,6 +1689,7 @@ impl MatmulT {
             num_rows,
             bottom_right,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: None,
         }
     }
@@ -1625,6 +1717,7 @@ impl MatmulT {
             num_rows,
             bottom_right,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: Some(tile_size),
         }
     }
@@ -1675,6 +1768,7 @@ pub struct SystolicMatmulT {
     pub outputs: Vec<EdgeID>,
     pub par_factor: usize,
     pub id: usize,
+    pub meta: NodeMeta,
     pub tile_size: Option<[SymTileDim; 2]>,
 }
 
@@ -1691,6 +1785,7 @@ impl SystolicMatmulT {
             outputs,
             par_factor,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: None,
         }
     }
@@ -1708,6 +1803,7 @@ impl SystolicMatmulT {
             outputs,
             par_factor,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: Some(tile_size),
         }
     }
@@ -1749,6 +1845,7 @@ pub struct Parallelize {
     pub par_factor: usize,
     pub parallelized_dim: usize,
     pub id: usize,
+    pub meta: NodeMeta,
     pub tile_size: Option<[SymTileDim; 2]>,
 }
 
@@ -1760,6 +1857,7 @@ impl Parallelize {
             par_factor: rank,
             parallelized_dim: dim,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: None,
         }
     }
@@ -1777,6 +1875,7 @@ impl Parallelize {
             par_factor: rank,
             parallelized_dim: dim,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: Some(tile_size),
         }
     }
@@ -1813,6 +1912,7 @@ pub struct Partition {
     pub outputs: Vec<EdgeID>,
     pub rank: usize,
     pub id: usize,
+    pub meta: NodeMeta,
     pub tile_size: Option<[SymTileDim; 2]>,
     pub min_sel_idx: usize,
 }
@@ -1831,6 +1931,7 @@ impl Partition {
             outputs,
             rank,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: None,
             min_sel_idx,
         }
@@ -1850,6 +1951,7 @@ impl Partition {
             outputs,
             rank,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: Some(tile_size),
             min_sel_idx,
         }
@@ -1887,6 +1989,7 @@ pub struct Promote {
     pub output: EdgeID,
     pub rank: usize,
     pub id: usize,
+    pub meta: NodeMeta,
     pub tile_size: Option<[SymTileDim; 2]>,
 }
 
@@ -1897,6 +2000,7 @@ impl Promote {
             output,
             rank,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: None,
         }
     }
@@ -1911,6 +2015,7 @@ impl Promote {
             output,
             rank,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: Some(tile_size),
         }
     }
@@ -1940,6 +2045,7 @@ pub struct PromoteOuter {
     pub inputs: Vec<EdgeID>,
     pub output: EdgeID,
     pub id: usize,
+    pub meta: NodeMeta,
     pub tile_size: Option<[SymTileDim; 2]>,
 }
 
@@ -1949,6 +2055,7 @@ impl PromoteOuter {
             inputs,
             output,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: None,
         }
     }
@@ -1957,6 +2064,7 @@ impl PromoteOuter {
             inputs,
             output,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: Some(tile_size),
         }
     }
@@ -1988,6 +2096,7 @@ pub struct Reassemble {
     pub output: EdgeID,
     pub in_stream_rank: usize,
     pub id: usize,
+    pub meta: NodeMeta,
     pub tile_size: Option<[SymTileDim; 2]>,
     pub max_fanin: usize,
     pub partition_indices: Vec<usize>,
@@ -2012,6 +2121,7 @@ impl Reassemble {
             output,
             in_stream_rank,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: None,
             max_fanin,
             partition_indices,
@@ -2036,6 +2146,7 @@ impl Reassemble {
             output,
             in_stream_rank,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: Some(tile_size),
             max_fanin,
             partition_indices,
@@ -2073,6 +2184,7 @@ pub struct Repeat {
     pub count: EdgeID,
     pub output: EdgeID,
     pub id: usize,
+    pub meta: NodeMeta,
     pub tile_size: Option<[SymTileDim; 2]>,
 }
 
@@ -2083,6 +2195,7 @@ impl Repeat {
             count,
             output,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: None,
         }
     }
@@ -2097,6 +2210,7 @@ impl Repeat {
             count,
             output,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: Some(tile_size),
         }
     }
@@ -2129,6 +2243,7 @@ pub struct RepeatRef {
     pub output: EdgeID,
     pub rank: usize,
     pub id: usize,
+    pub meta: NodeMeta,
     pub tile_size: Option<[SymTileDim; 2]>,
 }
 
@@ -2140,6 +2255,7 @@ impl RepeatRef {
             output,
             rank,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: None,
         }
     }
@@ -2156,6 +2272,7 @@ impl RepeatRef {
             output,
             rank,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: Some(tile_size),
         }
     }
@@ -2190,6 +2307,7 @@ pub struct Reshape {
     pub chunk_sizes: Vec<usize>,
     pub elem: Option<Scalar>,
     pub id: usize,
+    pub meta: NodeMeta,
     pub tile_size: Option<[SymTileDim; 2]>,
 }
 
@@ -2210,6 +2328,7 @@ impl Reshape {
             elem,
             pad_stream,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: None,
         }
     }
@@ -2230,6 +2349,7 @@ impl Reshape {
             elem,
             pad_stream,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: Some(tile_size),
         }
     }
@@ -2268,6 +2388,7 @@ pub struct TiledReshape {
     pub rank_1_elements: SymTileDim,
     pub rank_2_elements: SymTileDim,
     pub id: usize,
+    pub meta: NodeMeta,
     pub tile_size: Option<[SymTileDim; 2]>,
 }
 
@@ -2290,6 +2411,7 @@ impl TiledReshape {
             rank_1_elements,
             rank_2_elements,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: None,
         }
     }
@@ -2312,6 +2434,7 @@ impl TiledReshape {
             rank_1_elements,
             rank_2_elements,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: Some(tile_size),
         }
     }
@@ -2346,6 +2469,7 @@ pub struct RetileStreamify {
     pub split_row: bool,
     pub filter_mask: Option<ChannelID>,
     pub id: usize,
+    pub meta: NodeMeta,
     pub tile_size: Option<[SymTileDim; 2]>,
 }
 
@@ -2362,6 +2486,7 @@ impl RetileStreamify {
             split_row,
             filter_mask,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: None,
         }
     }
@@ -2378,6 +2503,7 @@ impl RetileStreamify {
             split_row,
             filter_mask,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: Some(tile_size),
         }
     }
@@ -2413,6 +2539,7 @@ pub struct TiledRetileStreamify {
     pub split_row: bool,
     pub filter_mask: Option<ChannelID>,
     pub id: usize,
+    pub meta: NodeMeta,
     pub tile_size: Option<[SymTileDim; 2]>,
 }
 
@@ -2429,6 +2556,7 @@ impl TiledRetileStreamify {
             split_row,
             filter_mask,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: None,
         }
     }
@@ -2446,6 +2574,7 @@ impl TiledRetileStreamify {
             split_row,
             filter_mask,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: Some(tile_size),
         }
     }
@@ -2480,6 +2609,7 @@ pub struct Rotate {
     pub outputs: Vec<EdgeID>,
     pub reset_rank: Option<usize>,
     pub id: usize,
+    pub meta: NodeMeta,
     pub tile_size: Option<[SymTileDim; 2]>,
 }
 
@@ -2490,6 +2620,7 @@ impl Rotate {
             outputs,
             reset_rank,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: None,
         }
     }
@@ -2504,6 +2635,7 @@ impl Rotate {
             outputs,
             reset_rank,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: Some(tile_size),
         }
     }
@@ -2534,6 +2666,7 @@ pub struct RepeatStatic {
     pub output: EdgeID,
     pub count: usize,
     pub id: usize,
+    pub meta: NodeMeta,
     pub tile_size: Option<[SymTileDim; 2]>,
 }
 
@@ -2544,6 +2677,7 @@ impl RepeatStatic {
             count,
             output,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: None,
         }
     }
@@ -2558,6 +2692,7 @@ impl RepeatStatic {
             count,
             output,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: Some(tile_size),
         }
     }
@@ -2590,6 +2725,7 @@ pub struct ExpandRef {
     pub output: EdgeID,
     pub expand_rank: usize,
     pub id: usize,
+    pub meta: NodeMeta,
     pub tile_size: Option<[SymTileDim; 2]>,
 }
 
@@ -2601,6 +2737,7 @@ impl ExpandRef {
             expand_rank,
             output,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: None,
         }
     }
@@ -2617,6 +2754,7 @@ impl ExpandRef {
             expand_rank,
             output,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: Some(tile_size),
         }
     }
@@ -2647,6 +2785,7 @@ pub struct SelectGen {
     pub input: EdgeID,
     pub output: EdgeID,
     pub id: usize,
+    pub meta: NodeMeta,
     pub file_path_id: usize,
     // pub data: Option<ArrayD<Scalar>>,
     pub tile_size: Option<[SymTileDim; 2]>,
@@ -2659,6 +2798,7 @@ impl SelectGen {
             input,
             output,
             id: next_id(),
+            meta: NodeMeta::default(),
             file_path_id,
             // data: None,
             tile_size: None,
@@ -2677,6 +2817,7 @@ impl SelectGen {
             input,
             output,
             id: next_id(),
+            meta: NodeMeta::default(),
             file_path_id,
             // data: None,
             tile_size: Some(tile_size),
@@ -2709,6 +2850,7 @@ pub struct MetaDataGen {
     pub input: EdgeID,
     pub output: EdgeID,
     pub id: usize,
+    pub meta: NodeMeta,
     pub file_path_id: usize,
     // pub data: Option<ArrayD<Scalar>>,
     pub tile_size: Option<[SymTileDim; 2]>,
@@ -2721,6 +2863,7 @@ impl MetaDataGen {
             input,
             output,
             id: next_id(),
+            meta: NodeMeta::default(),
             file_path_id,
             // data: None,
             tile_size: None,
@@ -2739,6 +2882,7 @@ impl MetaDataGen {
             input,
             output,
             id: next_id(),
+            meta: NodeMeta::default(),
             file_path_id,
             // data: None,
             tile_size: Some(tile_size),
@@ -2766,11 +2910,94 @@ impl Node for MetaDataGen {
     }
 }
 
+/// Auto-active counter that emits count tokens up to `max`.
+/// Corresponds to BSV `Tag_Counter` / `CounterConfig`.
+#[derive(Debug, Clone)]
+pub struct Counter {
+    pub input: Option<EdgeID>,
+    pub output: EdgeID,
+    pub max: usize,
+    pub id: usize,
+    pub meta: NodeMeta,
+    pub tile_size: Option<[SymTileDim; 2]>,
+}
+
+impl Counter {
+    pub fn new(input: Option<EdgeID>, output: EdgeID, max: usize) -> Self {
+        Self { input, output, max, id: next_id(), meta: NodeMeta::default(), tile_size: None }
+    }
+    pub fn new_with_tile_size(
+        input: Option<EdgeID>, output: EdgeID, max: usize, tile_size: [SymTileDim; 2],
+    ) -> Self {
+        Self { input, output, max, id: next_id(), meta: NodeMeta::default(), tile_size: Some(tile_size) }
+    }
+}
+
+impl Node for Counter {
+    impl_default_functions!(visit_counter);
+    fn get_inputs(&self) -> Vec<EdgeID> {
+        self.input.into_iter().collect()
+    }
+    fn get_outputs(&self) -> Vec<EdgeID> {
+        vec![self.output]
+    }
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
+        if let Some(ref mut inp) = self.input {
+            if *inp == old_source { *inp = new_sources[0]; return true; }
+        }
+        false
+    }
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.output, old_target, new_targets)
+    }
+    fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
+        self.tile_size.clone()
+    }
+}
+
+/// Debug sink that consumes and prints data. Maps to BSV `Tag_Printer` / `PrinterConfig`.
+#[derive(Debug, Clone)]
+pub struct Printer {
+    pub input: EdgeID,
+    pub id: usize,
+    pub meta: NodeMeta,
+    pub tile_size: Option<[SymTileDim; 2]>,
+}
+
+impl Printer {
+    pub fn new(input: EdgeID) -> Self {
+        Self { input, id: next_id(), meta: NodeMeta::default(), tile_size: None }
+    }
+    pub fn new_with_tile_size(input: EdgeID, tile_size: [SymTileDim; 2]) -> Self {
+        Self { input, id: next_id(), meta: NodeMeta::default(), tile_size: Some(tile_size) }
+    }
+}
+
+impl Node for Printer {
+    impl_default_functions!(visit_printer);
+    fn get_inputs(&self) -> Vec<EdgeID> {
+        vec![self.input]
+    }
+    fn get_outputs(&self) -> Vec<EdgeID> {
+        vec![]
+    }
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.input, old_source, new_sources)
+    }
+    fn rewrite_target(&mut self, _old_target: EdgeID, _new_targets: Vec<EdgeID>) -> bool {
+        false
+    }
+    fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
+        self.tile_size.clone()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct FlatmapCounter {
     pub input: EdgeID,
     pub output: EdgeID,
     pub id: usize,
+    pub meta: NodeMeta,
     pub tile_size: Option<[SymTileDim; 2]>,
 }
 
@@ -2780,6 +3007,7 @@ impl FlatmapCounter {
             input,
             output,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: None,
         }
     }
@@ -2789,6 +3017,7 @@ impl FlatmapCounter {
             input,
             output,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: Some(tile_size),
         }
     }
@@ -2826,6 +3055,7 @@ pub struct Scan {
     pub init: Option<Tile>, // Scan with init_fn is exclusive, without it is inclusive
     pub rank: usize,
     pub id: usize,
+    pub meta: NodeMeta,
     pub tile_size: Option<[SymTileDim; 2]>,
 }
 
@@ -2844,6 +3074,7 @@ impl Scan {
             init,
             rank,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: None,
         }
     }
@@ -2862,6 +3093,7 @@ impl Scan {
             init,
             rank,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: Some(tile_size),
         }
     }
@@ -2891,6 +3123,7 @@ pub struct Streamify {
     pub input: EdgeID,
     pub output: EdgeID,
     pub id: usize,
+    pub meta: NodeMeta,
     pub tile_size: Option<[SymTileDim; 2]>,
 }
 
@@ -2900,6 +3133,7 @@ impl Streamify {
             input,
             output,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: None,
         }
     }
@@ -2908,6 +3142,7 @@ impl Streamify {
             input,
             output,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: Some(tile_size),
         }
     }
@@ -2938,6 +3173,7 @@ pub struct Unzip {
     pub output1: EdgeID,
     pub output2: EdgeID,
     pub id: usize,
+    pub meta: NodeMeta,
     pub tile_size: Option<[SymTileDim; 2]>,
 }
 
@@ -2948,6 +3184,7 @@ impl Unzip {
             output1,
             output2,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: None,
         }
     }
@@ -2962,6 +3199,7 @@ impl Unzip {
             output1,
             output2,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: Some(tile_size),
         }
     }
@@ -2993,6 +3231,7 @@ pub struct Zip {
     pub input2: EdgeID,
     pub output: Vec<EdgeID>,
     pub id: usize,
+    pub meta: NodeMeta,
     pub tile_size: Option<[SymTileDim; 2]>,
 }
 
@@ -3003,6 +3242,7 @@ impl Zip {
             input2,
             output,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: None,
         }
     }
@@ -3017,6 +3257,7 @@ impl Zip {
             input2,
             output,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: Some(tile_size),
         }
     }
@@ -3053,6 +3294,7 @@ pub struct Threshold {
     pub rank: usize,
     pub threshold: usize,
     pub id: usize,
+    pub meta: NodeMeta,
     pub tile_size: Option<[SymTileDim; 2]>,
 }
 
@@ -3071,6 +3313,7 @@ impl Threshold {
             rank,
             threshold,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: None,
         }
     }
@@ -3089,6 +3332,7 @@ impl Threshold {
             rank,
             threshold,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: Some(tile_size),
         }
     }
@@ -3122,6 +3366,7 @@ pub struct ParallelHelper {
     pub output_a: EdgeID,
     pub output_b: EdgeID,
     pub id: usize,
+    pub meta: NodeMeta,
     pub tile_size: Option<[SymTileDim; 2]>,
 }
 
@@ -3132,6 +3377,7 @@ impl ParallelHelper {
             output_a,
             output_b,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: None,
         }
     }
@@ -3146,6 +3392,7 @@ impl ParallelHelper {
             output_a,
             output_b,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: Some(tile_size),
         }
     }
@@ -3181,6 +3428,7 @@ pub struct ParallelSync {
     pub output_a: EdgeID,
     pub output_b: EdgeID,
     pub id: usize,
+    pub meta: NodeMeta,
     pub tile_size: Option<[SymTileDim; 2]>,
 }
 
@@ -3197,6 +3445,7 @@ impl ParallelSync {
             output_a,
             output_b,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: None,
         }
     }
@@ -3213,6 +3462,7 @@ impl ParallelSync {
             output_a,
             output_b,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: Some(tile_size),
         }
     }
@@ -3239,39 +3489,38 @@ impl Node for ParallelSync {
     }
 }
 
-/// Round-robin 2→1 merger: alternates reading from input_a (with st=0) and
-/// input_b (preserving its stop token), interleaving into a single output.
+/// Round-robin N→1 merger: reads from each input in order, interleaving
+/// into a single output stream.
 /// Corresponds to BSV `mkDeparallelize`.
 #[derive(Debug, Clone)]
 pub struct Deparallelize {
-    pub input_a: EdgeID,
-    pub input_b: EdgeID,
+    pub inputs: Vec<EdgeID>,
     pub output: EdgeID,
     pub id: usize,
+    pub meta: NodeMeta,
     pub tile_size: Option<[SymTileDim; 2]>,
 }
 
 impl Deparallelize {
-    pub fn new(input_a: EdgeID, input_b: EdgeID, output: EdgeID) -> Self {
+    pub fn new(inputs: Vec<EdgeID>, output: EdgeID) -> Self {
         Self {
-            input_a,
-            input_b,
+            inputs,
             output,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: None,
         }
     }
     pub fn new_with_tile_size(
-        input_a: EdgeID,
-        input_b: EdgeID,
+        inputs: Vec<EdgeID>,
         output: EdgeID,
         tile_size: [SymTileDim; 2],
     ) -> Self {
         Self {
-            input_a,
-            input_b,
+            inputs,
             output,
             id: next_id(),
+            meta: NodeMeta::default(),
             tile_size: Some(tile_size),
         }
     }
@@ -3280,14 +3529,20 @@ impl Deparallelize {
 impl Node for Deparallelize {
     impl_default_functions!(visit_deparallelize);
     fn get_inputs(&self) -> Vec<EdgeID> {
-        vec![self.input_a, self.input_b]
+        self.inputs.clone()
     }
     fn get_outputs(&self) -> Vec<EdgeID> {
         vec![self.output]
     }
     fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
-        rewrite_port!(self.input_a, old_source, new_sources)
-            || rewrite_port!(self.input_b, old_source, new_sources)
+        let mut changed = false;
+        for inp in self.inputs.iter_mut() {
+            if *inp == old_source {
+                *inp = new_sources[0];
+                changed = true;
+            }
+        }
+        changed
     }
     fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
         rewrite_port!(self.output, old_target, new_targets)
@@ -3299,6 +3554,7 @@ impl Node for Deparallelize {
 
 pub struct Hypernode {
     pub id: usize,
+    pub meta: NodeMeta,
     pub nodes: Vec<Box<dyn Node>>,
     pub tile_size: Option<[SymTileDim; 2]>,
 }
@@ -3307,6 +3563,7 @@ impl Hypernode {
     pub fn new(nodes: Vec<Box<dyn Node>>) -> Self {
         Self {
             id: next_id(),
+            meta: NodeMeta::default(),
             nodes,
             tile_size: None,
         }

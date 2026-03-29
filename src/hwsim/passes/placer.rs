@@ -125,6 +125,54 @@ impl fmt::Display for CgraFabric {
     }
 }
 
+/// Standard 9×10 CGRA fabric matching the hardware VC interconnect mesh.
+///
+/// ```text
+///   x=  0    1    2    3    4    5    6    7    8
+/// y=0: Rsv  IO   Rsv  IO   Rsv  IO   Rsv  IO   Rsv    ← top IO edge
+/// y=1: IO   MMU  PMU  MMU  PMU  MMU  PMU  MMU  PMU
+/// y=2: Rsv  MU   CU   MU   CU   MU   CU   MU   CU
+/// y=3: IO   MMU  PMU  MMU  PMU  MMU  PMU  MMU  PMU
+/// y=4: Rsv  MU   CU   MU   CU   MU   CU   MU   CU     ← left IO edge
+/// y=5: IO   MMU  PMU  MMU  PMU  MMU  PMU  MMU  PMU
+/// y=6: Rsv  MU   CU   MU   CU   MU   CU   MU   CU
+/// y=7: IO   MMU  PMU  MMU  PMU  MMU  PMU  MMU  PMU
+/// y=8: Rsv  MU   CU   MU   CU   MU   CU   MU   CU
+/// y=9: Rsv  IO   PMU  IO   PMU  IO   PMU  IO   PMU     ← bottom IO edge
+/// ```
+///
+/// Tile counts: 12 IO, 16 MMU, 20 PMU, 16 MU, 16 CU, 10 Reserved (switch-only).
+pub fn default_fabric() -> CgraFabric {
+    use TileType::*;
+    let sw = Reserved;
+    CgraFabric::new(vec![
+        vec![sw, IO,  sw,  IO,  sw,  IO,  sw,  IO,  sw ],
+        vec![IO, MMU, PMU, MMU, PMU, MMU, PMU, MMU, PMU],
+        vec![sw, MU,  CU,  MU,  CU,  MU,  CU,  MU,  CU ],
+        vec![IO, MMU, PMU, MMU, PMU, MMU, PMU, MMU, PMU],
+        vec![sw, MU,  CU,  MU,  CU,  MU,  CU,  MU,  CU ],
+        vec![IO, MMU, PMU, MMU, PMU, MMU, PMU, MMU, PMU],
+        vec![sw, MU,  CU,  MU,  CU,  MU,  CU,  MU,  CU ],
+        vec![IO, MMU, PMU, MMU, PMU, MMU, PMU, MMU, PMU],
+        vec![sw, MU,  CU,  MU,  CU,  MU,  CU,  MU,  CU ],
+        vec![sw, IO,  PMU, IO,  PMU, IO,  PMU, IO,  PMU],
+    ])
+}
+
+pub fn mini_fabric() -> CgraFabric {
+    use TileType::*;
+    let sw = Reserved;
+    CgraFabric::new(vec![
+        vec![sw, IO,  sw,  IO,  sw],
+        vec![IO, MMU, PMU, MMU, PMU],
+        vec![sw, MU,  CU,  MU,  CU],
+        vec![IO, MMU, PMU, MMU, PMU],
+        vec![sw, MU,  CU,  MU,  CU],
+        vec![sw, IO,  PMU, IO,  PMU],
+    ])
+}
+
+
 // ============================================================================
 // PLACEMENT PROBLEM
 // ============================================================================
@@ -180,6 +228,72 @@ impl PlacementProblem {
 /// Build a single-cluster membership map: every group -> vec![0].
 pub fn single_cluster(groups: &[GroupInfo]) -> HashMap<usize, Vec<usize>> {
     groups.iter().map(|g| (g.id, vec![0])).collect()
+}
+
+/// Build cluster membership from node context metadata.
+///
+/// Each distinct `context` value becomes a cluster index.
+/// Groups whose nodes share a `placement_group` across different contexts
+/// appear in multiple clusters so the placer pins them to the same tile.
+///
+/// Falls back to `single_cluster` when no node carries context metadata.
+pub fn cluster_membership_from_contexts(
+    nodes: &[Box<dyn Node>],
+    packed_groups: &[(String, Vec<usize>, Vec<NodeType>)],
+) -> HashMap<usize, Vec<usize>> {
+    // Determine the context of each packed group (first node's context).
+    let group_context: Vec<Option<usize>> = packed_groups.iter().map(|(_, node_ids, _)| {
+        node_ids.iter()
+            .filter_map(|&nid| nodes[nid].get_meta().context)
+            .next()
+    }).collect();
+
+    // Collect distinct contexts.
+    let mut context_set: Vec<usize> = group_context.iter().filter_map(|c| *c).collect();
+    context_set.sort_unstable();
+    context_set.dedup();
+
+    if context_set.is_empty() {
+        return packed_groups.iter().enumerate().map(|(gid, _)| (gid, vec![0])).collect();
+    }
+
+    let ctx_to_cluster: HashMap<usize, usize> = context_set.iter().enumerate()
+        .map(|(i, &ctx)| (ctx, i))
+        .collect();
+
+    // Build placement_group -> list of (group_id, cluster_id) so we can
+    // identify groups that must share a tile across clusters.
+    let mut pg_map: HashMap<usize, Vec<(usize, usize)>> = HashMap::new();
+    for (gid, (_, node_ids, _)) in packed_groups.iter().enumerate() {
+        if let Some(ctx) = group_context[gid] {
+            let cluster = ctx_to_cluster[&ctx];
+            if let Some(pg) = node_ids.iter().filter_map(|&nid| nodes[nid].get_meta().placement_group).next() {
+                pg_map.entry(pg).or_default().push((gid, cluster));
+            }
+        }
+    }
+
+    let mut membership: HashMap<usize, Vec<usize>> = HashMap::new();
+
+    for (gid, _) in packed_groups.iter().enumerate() {
+        let cluster = group_context[gid]
+            .and_then(|ctx| ctx_to_cluster.get(&ctx).copied())
+            .unwrap_or(0);
+        membership.entry(gid).or_default().push(cluster);
+    }
+
+    // Groups sharing a placement_group across contexts must appear in ALL
+    // those clusters (the placer will force them to the same tile).
+    for (_pg, entries) in &pg_map {
+        if entries.len() > 1 {
+            let all_clusters: Vec<usize> = entries.iter().map(|&(_, c)| c).collect();
+            for &(gid, _) in entries {
+                membership.insert(gid, all_clusters.clone());
+            }
+        }
+    }
+
+    membership
 }
 
 // ============================================================================
@@ -1789,8 +1903,7 @@ mod tests {
     use super::*;
 
     fn make_default_fabric() -> CgraFabric {
-        use TileType::*;
-        CgraFabric::uniform(10, &[IO, PMU, MU, CU, MMU, PMU, MU, CU, MMU, IO])
+        default_fabric()
     }
 
     #[test]
@@ -1921,8 +2034,8 @@ mod tests {
     #[test]
     fn test_realistic_mixtral_placement() {
         use TileType::*;
-        let fabric = CgraFabric::uniform(10, &[IO, PMU, MU, CU, MMU, PMU, MU, CU, MMU, IO]);
-        println!("Fabric (10x10):\n{}", fabric);
+        let fabric = default_fabric();
+        println!("Fabric (9x10):\n{}", fabric);
         println!("Type counts: {:?}", fabric.type_counts());
 
         let mut groups = Vec::new();
@@ -2029,8 +2142,7 @@ mod tests {
     fn test_co_optimize_mixtral() {
         use TileType::*;
 
-        // Same workload as test_realistic_mixtral_placement
-        let fabric = CgraFabric::uniform(10, &[IO, PMU, MU, CU, MMU, PMU, MU, CU, MMU, IO]);
+        let fabric = default_fabric();
 
         let mut groups = Vec::new();
         let mut id = 0usize;
@@ -2099,12 +2211,15 @@ mod tests {
 
         co_result.placement.print_cost_history();
 
-        // Verify IO columns are untouched
+        // Verify Reserved (switch) tiles are untouched by co-optimization
+        let initial = default_fabric();
         for r in 0..co_result.final_fabric.rows() {
-            assert_eq!(co_result.final_fabric.grid[r][0], TileType::IO,
-                "Left IO column modified at row {}", r);
-            assert_eq!(co_result.final_fabric.grid[r][9], TileType::IO,
-                "Right IO column modified at row {}", r);
+            for c in 0..co_result.final_fabric.cols() {
+                if initial.grid[r][c] == TileType::Reserved {
+                    assert_eq!(co_result.final_fabric.grid[r][c], TileType::Reserved,
+                        "Reserved tile at ({},{}) was modified", r, c);
+                }
+            }
         }
 
         // Print tile type distribution

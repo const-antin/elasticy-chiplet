@@ -1,6 +1,6 @@
 use dam::channel::ChannelID;
 use crate::hwsim::{self, graph::{
-    function::{BaseOp, Operation, TypelessFunction, ValueType}, nodes::{Broadcast, Map, Node}, tile::SymTileDim
+    function::{BaseOp, Operation, TypelessFunction, ValueType}, nodes::{Broadcast, Map, Node, NodeMeta}, tile::SymTileDim
 }};
 
 pub struct SiluToExpPass {}
@@ -44,7 +44,7 @@ impl SiluToExpPass {
         nodes_vec.push(Box::new(Broadcast {
             input: x_in,
             outputs: vec![x_for_neg, x_for_mul],
-            id, tile_size: tile.clone(),
+            id, meta: NodeMeta::default(), tile_size: tile.clone(),
         }) as Box<dyn Node>);
 
         // neg_x = -1 * x_for_neg

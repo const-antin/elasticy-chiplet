@@ -1,5 +1,9 @@
 pub mod build_sim;
+pub mod dispatch_graphs;
+pub mod overlap;
 pub mod hwsim;
 pub mod proto_driver;
 pub mod simple_step_perf_parser;
+pub mod my_parallel_gemms;
+pub mod kernel_oc_kernel;
 // pub mod test;

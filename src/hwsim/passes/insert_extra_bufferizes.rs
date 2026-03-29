@@ -108,8 +108,7 @@ mod test {
         write_packing_summary(file_name, &packed_groups);
 
         // 6. Generate templates + Bluespec codegen
-        let empty_placement = std::collections::HashMap::new();
-        run_bluespec_codegen(file_name, hardware_tile_size, &nodes, &packed_groups, &empty_placement);
+        run_bluespec_codegen(file_name, hardware_tile_size, &nodes, &packed_groups, None);
 
         println!("Parser test completed successfully!");
     }

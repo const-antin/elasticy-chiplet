@@ -18,6 +18,8 @@ typedef struct {
     StreamID id;
     Bool ready;
     Vector#(NUM_PORTS, Maybe#(GlobalPortID)) targets;
+    UInt#(8) loc_x;
+    UInt#(8) loc_y;
 } ReconfigurableMETA_CHAIN_3_Config deriving (Bits, FShow);
 
 typedef struct {
@@ -42,7 +44,9 @@ function ReconfigurableMETA_CHAIN_3_Config createEmptyReconfigurableMETA_CHAIN_3
         mu3: tagged Invalid,
         id: id,
         ready: False,
-        targets: replicate(tagged Invalid)
+        targets: replicate(tagged Invalid),
+        loc_x: 0,
+        loc_y: 0
     };
 endfunction 
 

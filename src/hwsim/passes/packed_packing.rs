@@ -839,6 +839,8 @@ fn build_group_for_anchor(
         let mut in_group: HashSet<usize> = HashSet::new();
         in_group.insert(anchor);
 
+        let anchor_context = ctx.graph[anchor].get_meta().context;
+
         for pos in 1..tpl.types.len() {
             let want = tpl.types[pos];
 
@@ -846,6 +848,7 @@ fn build_group_for_anchor(
             let mut cand: Vec<usize> = frontier.into_iter()
                 .filter(|&n| ctx.node_types[n] == want)
                 .filter(|&n| deps_ok(ctx, n, packed, &in_group))
+                .filter(|&n| ctx.graph[n].get_meta().context == anchor_context)
                 .collect();
 
             if cand.is_empty() { continue; }

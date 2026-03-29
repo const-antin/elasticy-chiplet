@@ -153,6 +153,14 @@ pub fn to_symbolic(datatype_pb: &Option<DataType>) -> [SymTileDim; 2] {
             SymTileDim::Static(1),
             SymTileDim::Static(index.width as usize),
         ],
+        Type::Buffer(buffer) => {
+            let inner_dt = match buffer.r#type.unwrap() {
+                step_perf_ir_proto::buffer::Type::F32(f) => Type::F32(f),
+                step_perf_ir_proto::buffer::Type::F16(f) => Type::F16(f),
+            };
+            let wrapped = Some(DataType { r#type: Some(inner_dt) });
+            to_symbolic(&wrapped)
+        }
         _ => panic!("Unsupported data type: {:?}", datatype_pb),
     }
 }

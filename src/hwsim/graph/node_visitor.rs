@@ -28,6 +28,8 @@ pub trait NodeVisitor {
         visit_enumerate   => Enumerate,
         visit_expand_ref  => ExpandRef,
         visit_flatmap     => FlatMap,
+        visit_counter     => Counter,
+        visit_printer     => Printer,
         visit_flatmap_counter => FlatmapCounter,
         visit_flatten     => Flatten,
         visit_fnblock     => FnBlock,

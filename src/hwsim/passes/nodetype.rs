@@ -47,6 +47,7 @@ impl NodeTypeVisitor {
             | Operation::Modulo(..)
             | Operation::MaskRow(..)
             | Operation::RowWiseSum(..)
+            | Operation::Rsqrt(..)
             | Operation::Silu(_)
             | Operation::IsEqual(_, _) => NodeType::ElementWise,
 
@@ -124,6 +125,14 @@ impl NodeVisitor for NodeTypeVisitor {
     }
 
     fn visit_flatmap(&mut self, _node: &nodes::FlatMap) -> Box<dyn Any> {
+        Box::new(NodeType::Meta)
+    }
+
+    fn visit_counter(&mut self, _node: &nodes::Counter) -> Box<dyn Any> {
+        Box::new(NodeType::Meta)
+    }
+
+    fn visit_printer(&mut self, _node: &nodes::Printer) -> Box<dyn Any> {
         Box::new(NodeType::Meta)
     }
 
