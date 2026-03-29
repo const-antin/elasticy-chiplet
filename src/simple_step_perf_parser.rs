@@ -1321,7 +1321,7 @@ pub fn prepare_graph_for_packing(file_name: &str) -> NodeVec {
 
     // Transform into hardware tile size
     let hardware_tile_size = 16;
-    let par_factor = 1;
+    let par_factor = 4;
     nodes = Downtiler::downtile(nodes, hardware_tile_size, par_factor);
 
     // Cleanup passes: replace silu/exp with Taylor expansions
@@ -1489,12 +1489,109 @@ pub fn write_packing_summary(file_name: &str, packed_groups: &PackedGroups) {
     }
 }
 
+/// Run CGRA placement on packed groups and print results.
+pub fn run_placement(
+    file_name: &str,
+    nodes: &NodeVec,
+    packed_groups: &PackedGroups,
+) -> crate::hwsim::passes::placer::PlacementResult {
+    use crate::hwsim::passes::placer::{
+        self, AnnealConfig, CgraFabric, PlacementProblem, TileType,
+    };
+    use TileType::*;
+
+    let (groups, connections) = placer::extract_problem(nodes, packed_groups);
+    let cluster_membership = placer::single_cluster(&groups);
+
+    let mut demand: std::collections::HashMap<TileType, usize> = std::collections::HashMap::new();
+    for g in &groups {
+        *demand.entry(g.tile_type).or_insert(0) += 1;
+    }
+
+    // Fixed column layout matching the BSV ModernHeteroSystem hardware:
+    //
+    //  col:   0          1     2     3      4
+    // row 0: [Reserved]  CU    MU    MMU    PMU
+    // row 1:  IO         CU    MU    MMU    PMU
+    // row 2:  IO         CU    MU    MMU    PMU
+    //  ...   ...        ...   ...   ...    ...
+    //
+    // (0,0) is the preemption table in hardware — no group placed there.
+    // Row count scales to fit the program's demand while keeping the
+    // column structure fixed (IO | CU | MU | MMU | PMU).
+    use TileType::Reserved;
+    let io_need = demand.get(&IO).copied().unwrap_or(0);
+    let cu_need = demand.get(&CU).copied().unwrap_or(0);
+    let mu_need = demand.get(&MU).copied().unwrap_or(0);
+    let mmu_need = demand.get(&MMU).copied().unwrap_or(0);
+    let pmu_need = demand.get(&PMU).copied().unwrap_or(0);
+    let n_data_rows = io_need
+        .max(cu_need.saturating_sub(1))
+        .max(mu_need.saturating_sub(1))
+        .max(mmu_need.saturating_sub(1))
+        .max(pmu_need.saturating_sub(1))
+        .max(5);
+    let row_0 = vec![Reserved, CU, MU, MMU, PMU];
+    let standard_row = vec![IO, CU, MU, MMU, PMU];
+    let grid: Vec<Vec<TileType>> = std::iter::once(row_0)
+        .chain(std::iter::repeat(standard_row).take(n_data_rows))
+        .collect();
+    let rows = grid.len();
+    let cols_count = grid[0].len();
+    let fabric = CgraFabric::new(grid);
+
+    let type_counts = fabric.type_counts();
+    for (&ty, &need) in &demand {
+        if ty == Reserved { continue; }
+        let have = type_counts.get(&ty).copied().unwrap_or(0);
+        assert!(
+            have >= need,
+            "Fabric has {} {:?} tiles but {} groups need it",
+            have, ty, need
+        );
+    }
+
+    println!("\n========================================");
+    println!("CGRA Placement for {}", file_name);
+    println!("========================================");
+    println!("Fabric: {}x{} (fixed ModernHeteroSystem, {} tiles)", rows, cols_count, rows * cols_count);
+    println!("Type demand: {:?}", demand);
+
+    let problem = PlacementProblem {
+        fabric: fabric.clone(),
+        groups: groups.clone(),
+        connections,
+        cluster_membership,
+    };
+
+    let config = AnnealConfig {
+        max_seconds: 300.0,
+        fixed_fabric: true,
+        ..Default::default()
+    };
+    let result = placer::anneal_with_config(&problem, &config);
+
+    let final_fabric = result.final_fabric.as_ref().unwrap_or(&fabric);
+    result.print_ascii(final_fabric, &groups);
+    let mut viz_problem = problem.clone();
+    viz_problem.fabric = final_fabric.clone();
+    result.print_congestion_heatmap(&viz_problem);
+    result.print_cost_history();
+
+    let base = file_name.replace(".pb", "");
+    result.write_cost_csv(&format!("{}_placement_cost.csv", base));
+    result.write_dot_files(&format!("{}_placement", base), &viz_problem);
+
+    result
+}
+
 /// Generate templates and emit Bluespec code from packed groups.
 pub fn run_bluespec_codegen(
     file_name: &str,
     hardware_tile_size: usize,
     nodes: &NodeVec,
     packed_groups: &PackedGroups,
+    placement: &std::collections::HashMap<usize, (usize, usize)>,
 ) {
     use crate::hwsim::passes::{
         packed_codegen::ConvertPackedToDynamicBluespecPass,
@@ -1509,7 +1606,7 @@ pub fn run_bluespec_codegen(
         hardware_tile_size,
         file_name.replace(".pb", "").to_string() + "/",
     );
-    packed_pass.convert_to_bluespec(nodes, packed_groups);
+    packed_pass.convert_to_bluespec(nodes, packed_groups, placement);
 }
 
 
@@ -1700,10 +1797,264 @@ mod test {
         write_packing_dot(output_name, &nodes, &packed_groups);
         write_packing_summary(output_name, &packed_groups);
 
-        run_bluespec_codegen(output_name, hardware_tile_size, &nodes, &packed_groups);
+        let placement = run_placement(output_name, &nodes, &packed_groups);
+
+        run_bluespec_codegen(output_name, hardware_tile_size, &nodes, &packed_groups, &placement.state.pos);
 
         println!("Parallel GEMM par2 compiled successfully!");
         println!("BSV output: examples/parallel_gemm_par2/PackedConfigs.bsv");
+    }
+
+    /// Build a chain of `n_gemms` serial GEMMs, downtile with `par_factor`,
+    /// and run cleanup passes.  Returns the ready-to-pack node vec.
+    fn build_gemm_chain(
+        n_gemms: usize,
+        par_factor: usize,
+        hardware_tile_size: usize,
+        output_name: &str,
+    ) -> NodeVec {
+        use dam::channel::ChannelID;
+        use crate::hwsim::{
+            graph::{
+                function::{BaseOp, Operation, TypelessFunction, ValueType},
+                nodes::{AddressReader, AddressWriter, Map, Node},
+                tile::SymTileDim,
+            },
+            passes::downtiler::Downtiler,
+            scalar::Scalar,
+        };
+
+        let spatial = par_factor * hardware_tile_size;
+        let tile = SymTileDim::Static(spatial);
+        let k_first = SymTileDim::Static(hardware_tile_size);
+        let batch = vec![SymTileDim::Static(2)];
+        let stride = vec![SymTileDim::Static(1)];
+        let out_shape = vec![SymTileDim::Static(2)];
+
+        let mut nodes: Vec<Box<dyn Node>> = Vec::new();
+
+        let in_a = ChannelID::new();
+        let out_a = ChannelID::new();
+        nodes.push(Box::new(AddressReader::new_with_tile_size(
+            in_a, out_a, 0,
+            [tile.clone(), k_first.clone()],
+            batch.clone(), stride.clone(), out_shape.clone(),
+            false, Scalar::FP32(0.0),
+        )));
+
+        let mut prev_output = out_a;
+
+        for i in 0..n_gemms {
+            let in_b = ChannelID::new();
+            let out_b = ChannelID::new();
+            let b_k = if i == 0 { k_first.clone() } else { tile.clone() };
+            nodes.push(Box::new(AddressReader::new_with_tile_size(
+                in_b, out_b, i + 1,
+                [tile.clone(), b_k],
+                batch.clone(), stride.clone(), out_shape.clone(),
+                false, Scalar::FP32(0.0),
+            )));
+
+            let out_c = ChannelID::new();
+            nodes.push(Box::new(Map::new_with_tile_size(
+                vec![prev_output, out_b],
+                out_c,
+                TypelessFunction {
+                    operations: vec![(
+                        Operation::MatmulT(
+                            BaseOp::Variable(0, ValueType::Float),
+                            BaseOp::Variable(1, ValueType::Float),
+                        ),
+                        vec![0],
+                    )],
+                    n_inputs: 2,
+                    n_outputs: 1,
+                },
+                [tile.clone(), tile.clone()],
+            )));
+
+            prev_output = out_c;
+        }
+
+        let out_final = ChannelID::new();
+        nodes.push(Box::new(AddressWriter::new_with_tile_size(
+            prev_output, out_final,
+            n_gemms + 1,
+            [tile.clone(), tile.clone()],
+            batch.clone(),
+            Scalar::FP32(0.0),
+        )));
+
+        let mut nodes = Downtiler::downtile(nodes, hardware_tile_size, par_factor);
+
+        nodes = SiluToExpPass::run(nodes);
+        nodes = ExpToTaylorPass::run(nodes);
+        let max_fan = 3;
+        nodes = PartitionToTreePass::run(nodes, max_fan);
+        nodes = ReassembleToTreePass::run(nodes, max_fan);
+        nodes = BroadcastToTreePass::run(nodes, max_fan);
+
+        {
+            use crate::hwsim::dot::graph_dot::DotGenerator;
+            DotGenerator::write_dot_graph(
+                &nodes, None,
+                &format!("{}_after_downtile.dot", output_name),
+                false,
+            );
+        }
+
+        nodes
+    }
+
+    #[test]
+    fn build_gemm_programs_dot() {
+        // cargo test --package hwsim --lib -- simple_step_perf_parser::test::build_gemm_programs_dot --exact --show-output
+        let hardware_tile_size = 16;
+
+        println!("=== Building Program A: 4-GEMM chain, par_factor=2 ===");
+        let _nodes_a = build_gemm_chain(4, 2, hardware_tile_size, "examples/gemm_chain_4x_par2");
+
+        println!("\n=== Building Program B: single GEMM, par_factor=4 ===");
+        let _nodes_b = build_gemm_chain(1, 4, hardware_tile_size, "examples/gemm_single_par4");
+
+        println!("\nDOT files written. Convert with dot -Tpdf.");
+    }
+
+    #[test]
+    fn co_optimize_gemm_fabric_16() {
+        // cargo test --package hwsim --lib -- simple_step_perf_parser::test::co_optimize_gemm_fabric_16 --exact --show-output
+        use crate::hwsim::passes::placer::{
+            self, AnnealConfig, CgraFabric, PlacementProblem, TileType,
+        };
+        use TileType::*;
+        use std::collections::HashMap;
+
+        let hardware_tile_size = 16;
+
+        // --- Program A: 4 serial GEMMs, par_factor=2 ---
+        println!("=== Building Program A: 4-GEMM chain, par_factor=2 ===");
+        let nodes_a = build_gemm_chain(4, 2, hardware_tile_size, "examples/gemm_chain_4x_par2.pb");
+        let (nodes_a, groups_a) = run_packing(nodes_a, "packing_sweep_results_multi_detailed.csv");
+        write_packing_summary("examples/gemm_chain_4x_par2.pb", &groups_a);
+
+        // --- Program B: 1 GEMM, par_factor=4 ---
+        println!("\n=== Building Program B: single GEMM, par_factor=4 ===");
+        let nodes_b = build_gemm_chain(1, 4, hardware_tile_size, "examples/gemm_single_par4.pb");
+        let (nodes_b, groups_b) = run_packing(nodes_b, "packing_sweep_results_multi_detailed.csv");
+        write_packing_summary("examples/gemm_single_par4.pb", &groups_b);
+
+        let (grps_a, conns_a) = placer::extract_problem(&nodes_a, &groups_a);
+        let (grps_b, conns_b) = placer::extract_problem(&nodes_b, &groups_b);
+
+        let mut demand_a: HashMap<TileType, usize> = HashMap::new();
+        for g in &grps_a { *demand_a.entry(g.tile_type).or_default() += 1; }
+        let mut demand_b: HashMap<TileType, usize> = HashMap::new();
+        for g in &grps_b { *demand_b.entry(g.tile_type).or_default() += 1; }
+        println!("\nProgram A: {} groups, {} connections — {:?}", grps_a.len(), conns_a.len(), demand_a);
+        println!("Program B: {} groups, {} connections — {:?}", grps_b.len(), conns_b.len(), demand_b);
+
+        // Build initial fabric: square 9x9 = 81 tiles
+        let tile_types = [IO, CU, MU, MMU, PMU];
+        let grid_side = 9usize;
+        let total_tiles = grid_side * grid_side;
+        let mut min_needed: HashMap<TileType, usize> = HashMap::new();
+        for &ty in &tile_types {
+            let na = demand_a.get(&ty).copied().unwrap_or(0);
+            let nb = demand_b.get(&ty).copied().unwrap_or(0);
+            min_needed.insert(ty, na.max(nb));
+        }
+        let needed_sum: usize = min_needed.values().sum();
+        assert!(needed_sum <= total_tiles,
+            "Need {} tiles but only have {}", needed_sum, total_tiles);
+        let spare = total_tiles - needed_sum;
+        println!("\nSquare chip: {}x{} = {} tiles", grid_side, grid_side, total_tiles);
+        println!("Min tiles per type (max across programs): {:?}", min_needed);
+        println!("Spare tiles to distribute: {}", spare);
+
+        let mut flat_tiles: Vec<TileType> = Vec::with_capacity(total_tiles);
+        for &ty in &tile_types {
+            let n = min_needed[&ty];
+            flat_tiles.extend(std::iter::repeat(ty).take(n));
+        }
+        for i in 0..spare {
+            flat_tiles.push(tile_types[i % tile_types.len()]);
+        }
+        let grid: Vec<Vec<TileType>> = flat_tiles.chunks(grid_side)
+            .map(|chunk| chunk.to_vec())
+            .collect();
+        let fabric = CgraFabric::new(grid);
+        println!("Fabric: {}x{} = {} tiles", fabric.rows(), fabric.cols(),
+            fabric.rows() * fabric.cols());
+        let mut type_counts_init: HashMap<TileType, usize> = HashMap::new();
+        for row in &fabric.grid {
+            for &ty in row { *type_counts_init.entry(ty).or_default() += 1; }
+        }
+        println!("Initial distribution: {:?}", type_counts_init);
+
+        // Build a PlacementProblem per program, sharing the same initial fabric
+        let prob_a = PlacementProblem {
+            fabric: fabric.clone(),
+            groups: grps_a.clone(),
+            connections: conns_a.clone(),
+            cluster_membership: placer::single_cluster(&grps_a),
+        };
+        let prob_b = PlacementProblem {
+            fabric: fabric.clone(),
+            groups: grps_b.clone(),
+            connections: conns_b.clone(),
+            cluster_membership: placer::single_cluster(&grps_b),
+        };
+
+        let config = AnnealConfig {
+            max_seconds: 300.0,
+            fixed_fabric: false,
+            ..Default::default()
+        };
+
+        let result = placer::multi_program_co_optimize(
+            &fabric,
+            &[prob_a.clone(), prob_b.clone()],
+            &config,
+        );
+
+        // Print final fabric in detail
+        println!("\nFinal fabric ({} rows x {} cols):",
+            result.final_fabric.rows(), result.final_fabric.cols());
+        for (r, row) in result.final_fabric.grid.iter().enumerate() {
+            let row_str: Vec<&str> = row.iter().map(|t| t.short_name()).collect();
+            println!("  row {:2}: {}", r, row_str.join("  "));
+        }
+
+        let mut type_counts: HashMap<TileType, usize> = HashMap::new();
+        for row in &result.final_fabric.grid {
+            for &ty in row { *type_counts.entry(ty).or_default() += 1; }
+        }
+        println!("\nTile distribution: {:?}", type_counts);
+
+        // Final placement on best fabric for each program (30s each)
+        println!("\n--- Final placement on optimized fabric ---");
+        for (label, grps, conns) in [("ProgramA_4xGEMM_par2", &grps_a, &conns_a),
+                                     ("ProgramB_1xGEMM_par4", &grps_b, &conns_b)] {
+            let cluster = placer::single_cluster(grps);
+            let problem = PlacementProblem {
+                fabric: result.final_fabric.clone(),
+                groups: grps.clone(),
+                connections: conns.clone(),
+                cluster_membership: cluster,
+            };
+            let cfg = AnnealConfig {
+                max_seconds: 30.0,
+                fixed_fabric: true,
+                ..Default::default()
+            };
+            let pr = placer::anneal_with_config(&problem, &cfg);
+            pr.print_ascii(&result.final_fabric, grps);
+            pr.write_dot_files(
+                &format!("examples/coopt_gemm_16_{}", label),
+                &problem,
+            );
+            println!("{}: initial={:.0}, final={:.0}", label, pr.initial_cost, pr.cost);
+        }
     }
 
     #[test]
@@ -2124,8 +2475,11 @@ mod test {
         write_packing_dot(file_name, &nodes, &packed_groups);
         write_packing_summary(file_name, &packed_groups);
 
-        // 5. Generate templates + Bluespec codegen
-        run_bluespec_codegen(file_name, hardware_tile_size, &nodes, &packed_groups);
+        // 5. Run CGRA placement
+        let placement = run_placement(file_name, &nodes, &packed_groups);
+
+        // 6. Generate templates + Bluespec codegen
+        run_bluespec_codegen(file_name, hardware_tile_size, &nodes, &packed_groups, &placement.state.pos);
 
         println!("Parser test completed successfully!");
     }
