@@ -199,6 +199,17 @@ pub struct PlacementProblem {
     /// group id -> list of cluster indices this group belongs to.
     /// Groups in >1 cluster are pinned to the same position across all.
     pub cluster_membership: HashMap<usize, Vec<usize>>,
+    /// Co-location sets: each inner Vec contains group IDs that MUST share the
+    /// same tile position (e.g. same placement_group across different contexts).
+    pub co_location_sets: Vec<Vec<usize>>,
+    /// Group ID -> context index.  When non-empty, the placer allows multiple
+    /// groups per tile (one per context) and enforces co-location constraints.
+    pub group_context: HashMap<usize, usize>,
+    /// Group ID -> set of additional contexts this group blocks at its tile.
+    /// A group with cross-context output edges must keep its tile reserved
+    /// during the destination context so no other group from that context
+    /// is placed there.
+    pub blocked_contexts: HashMap<usize, HashSet<usize>>,
 }
 
 impl PlacementProblem {
@@ -296,6 +307,89 @@ pub fn cluster_membership_from_contexts(
     membership
 }
 
+/// Build co-location sets and per-group context map from node metadata.
+///
+/// Returns `(co_location_sets, group_context)` where:
+/// - `co_location_sets`: groups sharing the same `placement_group` across
+///   different contexts are collected into one set and must share a tile.
+/// - `group_context`: maps each group id to its context index.
+pub fn build_co_location_from_contexts(
+    nodes: &[Box<dyn Node>],
+    packed_groups: &[(String, Vec<usize>, Vec<NodeType>)],
+) -> (Vec<Vec<usize>>, HashMap<usize, usize>) {
+    let group_ctx: Vec<Option<usize>> = packed_groups.iter().map(|(_, nids, _)| {
+        nids.iter().filter_map(|&nid| nodes[nid].get_meta().context).next()
+    }).collect();
+    let group_pg: Vec<Option<usize>> = packed_groups.iter().map(|(_, nids, _)| {
+        nids.iter().filter_map(|&nid| nodes[nid].get_meta().placement_group).next()
+    }).collect();
+
+    let mut group_context: HashMap<usize, usize> = HashMap::new();
+    for (gid, ctx) in group_ctx.iter().enumerate() {
+        if let Some(c) = ctx { group_context.insert(gid, *c); }
+    }
+
+    // Group by placement_group value: pg -> [(gid, ctx)]
+    let mut pg_map: HashMap<usize, Vec<(usize, usize)>> = HashMap::new();
+    for (gid, (pg_opt, ctx_opt)) in group_pg.iter().zip(group_ctx.iter()).enumerate() {
+        if let (Some(pg), Some(ctx)) = (pg_opt, ctx_opt) {
+            pg_map.entry(*pg).or_default().push((gid, *ctx));
+        }
+    }
+
+    // A co-location set consists of groups with the same pg across >=2 contexts.
+    let mut co_location_sets: Vec<Vec<usize>> = Vec::new();
+    for (_pg, entries) in &pg_map {
+        let mut distinct_ctxs: Vec<usize> = entries.iter().map(|&(_, c)| c).collect();
+        distinct_ctxs.sort_unstable();
+        distinct_ctxs.dedup();
+        if distinct_ctxs.len() >= 2 {
+            co_location_sets.push(entries.iter().map(|&(gid, _)| gid).collect());
+        }
+    }
+
+    (co_location_sets, group_context)
+}
+
+/// Detect groups that feed data into a different context and therefore must
+/// keep their tile reserved during that context.  Returns a map from group id
+/// to the set of *additional* contexts it blocks (beyond its own).
+pub fn detect_cross_context_blocking(
+    nodes: &[Box<dyn Node>],
+    packed_groups: &[(String, Vec<usize>, Vec<NodeType>)],
+    group_context: &HashMap<usize, usize>,
+) -> HashMap<usize, HashSet<usize>> {
+    let mut node_to_group: HashMap<usize, usize> = HashMap::new();
+    for (gid, (_, node_ids, _)) in packed_groups.iter().enumerate() {
+        for &nid in node_ids {
+            node_to_group.insert(nid, gid);
+        }
+    }
+
+    let mut ch_consumer: HashMap<ChannelID, usize> = HashMap::new();
+    for (nidx, node) in nodes.iter().enumerate() {
+        for ch in node.get_inputs() {
+            ch_consumer.insert(ch, nidx);
+        }
+    }
+
+    let mut blocked: HashMap<usize, HashSet<usize>> = HashMap::new();
+    for (nidx, node) in nodes.iter().enumerate() {
+        let Some(&src_group) = node_to_group.get(&nidx) else { continue };
+        let Some(&src_ctx) = group_context.get(&src_group) else { continue };
+        for ch in node.get_outputs() {
+            let Some(&cons_node) = ch_consumer.get(&ch) else { continue };
+            let Some(&dst_group) = node_to_group.get(&cons_node) else { continue };
+            if dst_group == src_group { continue; }
+            let Some(&dst_ctx) = group_context.get(&dst_group) else { continue };
+            if dst_ctx != src_ctx {
+                blocked.entry(src_group).or_default().insert(dst_ctx);
+            }
+        }
+    }
+    blocked
+}
+
 // ============================================================================
 // EXTRACT PROBLEM FROM PACKED GROUPS
 // ============================================================================
@@ -354,6 +448,268 @@ pub fn extract_problem(
         .collect();
 
     (groups, connections)
+}
+
+fn html_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len().saturating_add(8));
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn tile_fill_hex(ty: TileType) -> &'static str {
+    match ty {
+        TileType::IO => "#B3D9FF",
+        TileType::PMU => "#FFFFB3",
+        TileType::MU => "#B3FFB3",
+        TileType::CU => "#FFB380",
+        TileType::MMU => "#E0B3FF",
+        TileType::Reserved => "#CCCCCC",
+    }
+}
+
+/// Write a standalone HTML page: fabric grid with per-tile packed groups (by context),
+/// a sortable-style table of all groups, and co-location sets.  Intended for multi-context
+/// overlaps such as `kernel_over_kernel_keep_oc`.
+pub fn write_placement_map_html(
+    path: impl AsRef<std::path::Path>,
+    fabric: &CgraFabric,
+    groups: &[GroupInfo],
+    packed_groups: &[(String, Vec<usize>, Vec<NodeType>)],
+    nodes: &[Box<dyn Node>],
+    pos: &HashMap<usize, (usize, usize)>,
+    co_location_sets: &[Vec<usize>],
+    group_context: &HashMap<usize, usize>,
+    title: &str,
+    notes_html: Option<&str>,
+) -> std::io::Result<()> {
+    let rows = fabric.rows();
+    let cols = fabric.cols();
+
+    let mut by_tile: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
+    for (&gid, &p) in pos {
+        by_tile.entry(p).or_default().push(gid);
+    }
+    for v in by_tile.values_mut() {
+        v.sort_unstable();
+    }
+
+    let group_tile_type: HashMap<usize, TileType> = groups.iter().map(|g| (g.id, g.tile_type)).collect();
+
+    let mut grid_html = String::new();
+    grid_html.push_str(&format!(
+        r#"<div class="fabric" style="grid-template-columns: repeat({}, minmax(76px, 1fr));">"#,
+        cols
+    ));
+    for r in 0..rows {
+        for c in 0..cols {
+            let ty = fabric.tile_type_at(r, c);
+            let bg = tile_fill_hex(ty);
+            let gids = by_tile.get(&(r, c)).cloned().unwrap_or_default();
+            let mut ctxs: Vec<usize> = gids
+                .iter()
+                .filter_map(|gid| group_context.get(gid).copied())
+                .collect();
+            ctxs.sort_unstable();
+            ctxs.dedup();
+            let multi_ctx_tile = ctxs.len() >= 2;
+            let coloc_class = if multi_ctx_tile { " tile-shared" } else { "" };
+
+            grid_html.push_str(&format!(
+                r#"<div class="tile{}" style="background:{};" title="r{}, c{}">"#,
+                coloc_class, bg, r, c
+            ));
+            grid_html.push_str(&format!(
+                r#"<div class="tile-hw">{}</div>"#,
+                html_escape(ty.short_name())
+            ));
+            if gids.is_empty() {
+                grid_html.push_str(r#"<div class="tile-empty">·</div>"#);
+            } else {
+                for &gid in &gids {
+                    let ctx = group_context.get(&gid).map(|x| x.to_string()).unwrap_or_else(|| "—".to_string());
+                    let pg = packed_groups
+                        .get(gid)
+                        .and_then(|(_, nids, _)| nids.iter().filter_map(|&nid| nodes[nid].get_meta().placement_group).next())
+                        .map(|p| p.to_string())
+                        .unwrap_or_else(|| "—".to_string());
+                    let tmpl = packed_groups
+                        .get(gid)
+                        .map(|(n, _, _)| n.as_str())
+                        .unwrap_or("?");
+                    let short = if tmpl.len() > 22 { format!("{}…", &tmpl[..20]) } else { tmpl.to_string() };
+                    let cls = match ctx.as_str() {
+                        "1" => "badge ctx-a",
+                        "2" => "badge ctx-b",
+                        _ => "badge ctx-u",
+                    };
+                    grid_html.push_str(&format!(
+                        r#"<div class="{}"><span class="g">g{}</span> <span class="meta">c{} pg{}</span><div class="tmpl">{}</div></div>"#,
+                        cls,
+                        gid,
+                        html_escape(&ctx),
+                        html_escape(&pg),
+                        html_escape(&short),
+                    ));
+                }
+            }
+            grid_html.push_str("</div>");
+        }
+    }
+    grid_html.push_str("</div>");
+
+    let mut rows_tbl = String::new();
+    for gid in 0..packed_groups.len() {
+        let (tmpl, node_ids, _) = &packed_groups[gid];
+        let ctx = node_ids
+            .iter()
+            .filter_map(|&nid| nodes[nid].get_meta().context)
+            .next();
+        let pg = node_ids
+            .iter()
+            .filter_map(|&nid| nodes[nid].get_meta().placement_group)
+            .next();
+        let p = pos.get(&gid).map(|(r, c)| format!("({r}, {c})")).unwrap_or_else(|| "—".to_string());
+        let tty = group_tile_type
+            .get(&gid)
+            .map(|t| t.short_name())
+            .unwrap_or("?");
+        rows_tbl.push_str("<tr>");
+        rows_tbl.push_str(&format!("<td>{}</td>", gid));
+        rows_tbl.push_str(&format!("<td>{}</td>", ctx.map(|c| c.to_string()).unwrap_or_else(|| "—".to_string())));
+        rows_tbl.push_str(&format!("<td>{}</td>", pg.map(|p| p.to_string()).unwrap_or_else(|| "—".to_string())));
+        rows_tbl.push_str(&format!("<td>{}</td>", html_escape(tty)));
+        rows_tbl.push_str(&format!("<td>{}</td>", html_escape(tmpl)));
+        rows_tbl.push_str(&format!("<td><code>{}</code></td>", html_escape(&p)));
+        rows_tbl.push_str("</tr>\n");
+    }
+
+    let mut coloc_html = String::new();
+    if co_location_sets.is_empty() {
+        coloc_html.push_str("<p><em>No co-location sets (empty <code>group_context</code> or no cross-context placement groups).</em></p>");
+    } else {
+        coloc_html.push_str("<table class=\"data\"><thead><tr><th>Set</th><th>Groups</th><th>Contexts</th><th>Shared tile</th><th>Templates</th></tr></thead><tbody>");
+        for (i, set) in co_location_sets.iter().enumerate() {
+            let mut ctxs: Vec<String> = set
+                .iter()
+                .filter_map(|gid| group_context.get(gid).map(|c| c.to_string()))
+                .collect();
+            ctxs.sort_unstable();
+            ctxs.dedup();
+            let pos_set: Option<(usize, usize)> = set.first().and_then(|g| pos.get(g).copied());
+            let same = set.iter().all(|g| pos.get(g) == pos_set.as_ref());
+            let pos_str = if same {
+                pos_set.map(|(r, c)| format!("({r}, {c})")).unwrap_or_else(|| "—".to_string())
+            } else {
+                "MISMATCH".to_string()
+            };
+            let gids: Vec<String> = set.iter().map(|g| g.to_string()).collect();
+            let tmpls: Vec<String> = set
+                .iter()
+                .filter_map(|&gid| packed_groups.get(gid).map(|(n, _, _)| html_escape(n)))
+                .collect();
+            coloc_html.push_str(&format!(
+                "<tr><td>{}</td><td><code>{}</code></td><td>{}</td><td><code>{}</code></td><td>{}</td></tr>\n",
+                i,
+                gids.join(", "),
+                ctxs.join(", "),
+                html_escape(&pos_str),
+                tmpls.join("<br/>"),
+            ));
+        }
+        coloc_html.push_str("</tbody></table>");
+    }
+
+    let notes_block = notes_html.map(|h| format!(r#"<section class="notes"><h2>Design intent</h2>{}</section>"#, h)).unwrap_or_default();
+
+    let doc = format!(r#"<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <title>{title_esc}</title>
+  <style>
+    :root {{ font-family: system-ui, sans-serif; color: #1a1a1a; background: #f4f4f2; }}
+    body {{ margin: 0 auto; max-width: 1200px; padding: 24px; }}
+    h1 {{ font-size: 1.35rem; margin-bottom: 0.25em; }}
+    .sub {{ color: #555; font-size: 0.9rem; margin-bottom: 1.5em; }}
+    section {{ margin-bottom: 2rem; }}
+    h2 {{ font-size: 1.05rem; border-bottom: 1px solid #ccc; padding-bottom: 4px; }}
+    .fabric-wrap {{ overflow-x: auto; background: #222; padding: 6px; border-radius: 6px; }}
+    .fabric {{ display: grid; gap: 3px; }}
+    .tile {{ border-radius: 4px; padding: 4px; min-height: 72px; display: flex; flex-direction: column; gap: 3px; }}
+    .tile-shared {{ box-shadow: inset 0 0 0 2px #c9a000; }}
+    .tile-hw {{ font-weight: 700; font-size: 11px; opacity: 0.75; }}
+    .tile-empty {{ color: #888; font-size: 18px; text-align: center; flex: 1; display: flex; align-items: center; justify-content: center; }}
+    .badge {{ font-size: 9px; line-height: 1.2; padding: 3px 4px; border-radius: 3px; }}
+    .ctx-a {{ background: #0d3d5c; color: #fff; }}
+    .ctx-b {{ background: #4a1f5c; color: #fff; }}
+    .ctx-u {{ background: #444; color: #fff; }}
+    .badge .g {{ font-weight: 700; }}
+    .badge .meta {{ opacity: 0.9; }}
+    .badge .tmpl {{ font-size: 8px; opacity: 0.85; word-break: break-all; }}
+    table.data {{ border-collapse: collapse; width: 100%; font-size: 0.85rem; }}
+    table.data th, table.data td {{ border: 1px solid #ccc; padding: 6px 8px; text-align: left; }}
+    table.data th {{ background: #e8e8e6; }}
+    table.data tr:nth-child(even) {{ background: #fafaf8; }}
+    .legend {{ display: flex; flex-wrap: wrap; gap: 12px; font-size: 0.8rem; margin: 8px 0 16px; }}
+    .leg {{ display: flex; align-items: center; gap: 6px; }}
+    .sw {{ width: 14px; height: 14px; border-radius: 2px; border: 1px solid #999; }}
+    .notes {{ background: #fff; border: 1px solid #ddd; border-radius: 8px; padding: 16px; }}
+    .notes pre.pipe {{ background: #f0f0ed; padding: 12px; overflow-x: auto; font-size: 0.8rem; line-height: 1.35; }}
+    .notes code {{ background: #eee; padding: 0 4px; border-radius: 3px; }}
+    .notes ul {{ padding-left: 1.2em; }}
+  </style>
+</head>
+<body>
+  <h1>{title_esc}</h1>
+  <p class="sub">Fabric {rows}×{cols}: hardware tile type (label on each cell) and packed groups placed there. Gold inset = multiple contexts on the same physical tile.</p>
+  {notes_block}
+  <section>
+    <h2>Tile legend</h2>
+    <div class="legend">
+      <div class="leg"><span class="sw" style="background:#B3D9FF"></span> IO</div>
+      <div class="leg"><span class="sw" style="background:#FFFFB3"></span> PMU (PM)</div>
+      <div class="leg"><span class="sw" style="background:#B3FFB3"></span> MU</div>
+      <div class="leg"><span class="sw" style="background:#FFB380"></span> CU</div>
+      <div class="leg"><span class="sw" style="background:#E0B3FF"></span> MMU (MM)</div>
+      <div class="leg"><span class="sw" style="background:#CCCCCC"></span> Reserved</div>
+      <div class="leg"><span class="sw" style="background:#0d3d5c"></span> Context 1 badge</div>
+      <div class="leg"><span class="sw" style="background:#4a1f5c"></span> Context 2 badge</div>
+    </div>
+    <div class="fabric-wrap">{grid_html}</div>
+  </section>
+  <section>
+    <h2>All packed groups</h2>
+    <table class="data">
+      <thead><tr><th>gid</th><th>ctx</th><th>pg</th><th>tile</th><th>template</th><th>position</th></tr></thead>
+      <tbody>{rows_tbl}</tbody>
+    </table>
+  </section>
+  <section>
+    <h2>Co-location sets (same placement_group across contexts)</h2>
+    {coloc_html}
+  </section>
+</body>
+</html>
+"#,
+        title_esc = html_escape(title),
+        rows = rows,
+        cols = cols,
+        notes_block = notes_block,
+        grid_html = grid_html,
+        rows_tbl = rows_tbl,
+        coloc_html = coloc_html,
+    );
+
+    std::fs::write(path.as_ref(), doc.as_bytes())
 }
 
 // ============================================================================
@@ -451,8 +807,10 @@ impl CongestionMap {
 pub struct PlacementState {
     /// group_id -> (row, col)
     pub pos: HashMap<usize, (usize, usize)>,
-    /// (row, col) -> group_id (for occupied tracking)
-    occupied: HashMap<(usize, usize), usize>,
+    /// (row, col) -> list of group_ids placed there.
+    /// In single-context mode each position has at most one group.
+    /// In multi-context mode a position can hold one group per context.
+    occupied: HashMap<(usize, usize), Vec<usize>>,
 }
 
 impl PlacementState {
@@ -465,27 +823,84 @@ impl PlacementState {
 
     fn place(&mut self, group_id: usize, r: usize, c: usize) {
         if let Some(old_pos) = self.pos.insert(group_id, (r, c)) {
-            self.occupied.remove(&old_pos);
+            if let Some(v) = self.occupied.get_mut(&old_pos) {
+                v.retain(|&x| x != group_id);
+                if v.is_empty() { self.occupied.remove(&old_pos); }
+            }
         }
-        self.occupied.insert((r, c), group_id);
+        self.occupied.entry((r, c)).or_default().push(group_id);
+    }
+
+    fn remove(&mut self, group_id: usize) {
+        if let Some(old_pos) = self.pos.remove(&group_id) {
+            if let Some(v) = self.occupied.get_mut(&old_pos) {
+                v.retain(|&x| x != group_id);
+                if v.is_empty() { self.occupied.remove(&old_pos); }
+            }
+        }
     }
 
     fn swap(&mut self, g1: usize, g2: usize) {
         let p1 = self.pos[&g1];
         let p2 = self.pos[&g2];
+        if p1 == p2 { return; }
         self.pos.insert(g1, p2);
         self.pos.insert(g2, p1);
-        self.occupied.insert(p1, g2);
-        self.occupied.insert(p2, g1);
+        if let Some(v) = self.occupied.get_mut(&p1) {
+            for x in v.iter_mut() { if *x == g1 { *x = g2; break; } }
+        }
+        if let Some(v) = self.occupied.get_mut(&p2) {
+            for x in v.iter_mut() { if *x == g2 { *x = g1; break; } }
+        }
     }
 
     fn is_occupied(&self, r: usize, c: usize) -> bool {
-        self.occupied.contains_key(&(r, c))
+        self.occupied.get(&(r, c)).map_or(false, |v| !v.is_empty())
     }
 
     fn group_at(&self, r: usize, c: usize) -> Option<usize> {
-        self.occupied.get(&(r, c)).copied()
+        self.occupied.get(&(r, c)).and_then(|v| v.first().copied())
     }
+
+    fn groups_at(&self, r: usize, c: usize) -> &[usize] {
+        self.occupied.get(&(r, c)).map_or(&[], |v| v.as_slice())
+    }
+
+    /// True if a group from the given context is already at (r, c).
+    fn has_context_at(&self, r: usize, c: usize, ctx: usize, group_ctx: &HashMap<usize, usize>) -> bool {
+        self.occupied.get(&(r, c)).map_or(false, |v| {
+            v.iter().any(|&gid| group_ctx.get(&gid) == Some(&ctx))
+        })
+    }
+}
+
+/// True if context `ctx` is unavailable at `(r,c)` because a group already
+/// there either **is** in that context or **blocks** it via cross-context edges.
+fn ctx_blocked_at(
+    groups_here: &[usize],
+    ctx: usize,
+    group_context: &HashMap<usize, usize>,
+    blocked_contexts: &HashMap<usize, HashSet<usize>>,
+) -> bool {
+    groups_here.iter().any(|&gid| {
+        group_context.get(&gid) == Some(&ctx)
+            || blocked_contexts.get(&gid).map_or(false, |s| s.contains(&ctx))
+    })
+}
+
+/// Collect all contexts that are occupied or blocked at a tile, given the
+/// groups present there.
+fn all_blocked_ctxs_at(
+    groups_here: &[usize],
+    group_context: &HashMap<usize, usize>,
+    blocked_contexts: &HashMap<usize, HashSet<usize>>,
+) -> HashSet<usize> {
+    let mut ctxs = HashSet::new();
+    for &gid in groups_here {
+        if let Some(&c) = group_context.get(&gid) { ctxs.insert(c); }
+        if let Some(bc) = blocked_contexts.get(&gid) { ctxs.extend(bc); }
+    }
+    ctxs
 }
 
 // ============================================================================
@@ -576,29 +991,80 @@ impl PlacementResult {
 }
 
 /// Initial greedy placement: assign groups to first available tile of matching type.
+/// When co-location sets are present, all members of a set are placed on the
+/// same tile.  Multi-context occupancy allows one group per context per tile.
 fn initial_placement(problem: &PlacementProblem) -> PlacementState {
     let mut state = PlacementState::new();
+    let multi_ctx = !problem.group_context.is_empty();
 
-    // Collect available tiles per type
-    let mut available: HashMap<TileType, Vec<(usize, usize)>> = HashMap::new();
-    for ty in [TileType::IO, TileType::PMU, TileType::MU, TileType::CU, TileType::MMU] {
-        let mut tiles = problem.fabric.tiles_of_type(ty);
-        tiles.reverse(); // so pop() gives us top-left first
-        available.insert(ty, tiles);
+    let tiles_per_type: HashMap<TileType, Vec<(usize, usize)>> = [
+        TileType::IO, TileType::PMU, TileType::MU, TileType::CU, TileType::MMU,
+    ].iter().map(|&ty| (ty, problem.fabric.tiles_of_type(ty))).collect();
+
+    if !multi_ctx {
+        let mut available = tiles_per_type.clone();
+        for v in available.values_mut() { v.reverse(); }
+        let mut placed = HashSet::new();
+        for group in &problem.groups {
+            if placed.contains(&group.id) { continue; }
+            let slots = available.get_mut(&group.tile_type)
+                .expect(&format!("No tiles of type {:?} available", group.tile_type));
+            let pos = slots.pop()
+                .expect(&format!("Ran out of {:?} tiles for group {}", group.tile_type, group.id));
+            state.place(group.id, pos.0, pos.1);
+            placed.insert(group.id);
+        }
+        return state;
     }
 
-    // Place shared groups first (only once, reuse position across clusters)
-    let mut placed = std::collections::HashSet::new();
-    for group in &problem.groups {
-        if placed.contains(&group.id) {
-            continue;
+    // Multi-context: track per-position context occupancy (primary + blocked).
+    let mut ctx_at: HashMap<(usize, usize), HashSet<usize>> = HashMap::new();
+    let mut placed = HashSet::new();
+    let group_type: HashMap<usize, TileType> = problem.groups.iter()
+        .map(|g| (g.id, g.tile_type)).collect();
+
+    // Collect all contexts a group needs (own + blocked) for occupancy tracking.
+    let group_all_ctxs = |gid: usize| -> Vec<usize> {
+        let mut v = Vec::new();
+        if let Some(&c) = problem.group_context.get(&gid) { v.push(c); }
+        if let Some(bc) = problem.blocked_contexts.get(&gid) { v.extend(bc); }
+        v
+    };
+
+    // 1) Place co-location sets first (all members share one tile).
+    for set in &problem.co_location_sets {
+        if set.is_empty() { continue; }
+        let tile_type = group_type[&set[0]];
+        let set_ctxs: HashSet<usize> = set.iter()
+            .flat_map(|&gid| group_all_ctxs(gid)).collect();
+        let tiles = &tiles_per_type[&tile_type];
+        let pos = *tiles.iter().find(|&&pos| {
+            set_ctxs.iter().all(|ctx| !ctx_at.get(&pos).map_or(false, |s| s.contains(ctx)))
+        }).expect("No available tile for co-location set");
+        for &gid in set {
+            state.place(gid, pos.0, pos.1);
+            placed.insert(gid);
+            for c in group_all_ctxs(gid) {
+                ctx_at.entry(pos).or_default().insert(c);
+            }
         }
-        let slots = available.get_mut(&group.tile_type)
-            .expect(&format!("No tiles of type {:?} available", group.tile_type));
-        let pos = slots.pop()
-            .expect(&format!("Ran out of {:?} tiles for group {}", group.tile_type, group.id));
+    }
+
+    // 2) Place remaining groups, respecting per-context occupancy.
+    for group in &problem.groups {
+        if placed.contains(&group.id) { continue; }
+        let need_ctxs = group_all_ctxs(group.id);
+        let own_ctx = problem.group_context.get(&group.id).copied().unwrap_or(0);
+        let tiles = &tiles_per_type[&group.tile_type];
+        let pos = *tiles.iter().find(|&&pos| {
+            let taken = ctx_at.get(&pos);
+            need_ctxs.iter().all(|ctx| !taken.map_or(false, |s| s.contains(ctx)))
+        }).expect(&format!("No {:?} tile available for group {} ctx {}", group.tile_type, group.id, own_ctx));
         state.place(group.id, pos.0, pos.1);
         placed.insert(group.id);
+        for c in need_ctxs {
+            ctx_at.entry(pos).or_default().insert(c);
+        }
     }
 
     state
@@ -661,6 +1127,7 @@ fn affected_conns(moved: &[usize], conns_for_group: &HashMap<usize, Vec<usize>>)
 }
 
 /// Un-route a set of connections from the congestion map, returning their wirelength contribution.
+#[allow(dead_code)]
 fn unroute_conns(
     cmap: &mut CongestionMap,
     conn_indices: &[usize],
@@ -679,6 +1146,7 @@ fn unroute_conns(
 }
 
 /// Route a set of connections into the congestion map, returning their wirelength contribution.
+#[allow(dead_code)]
 fn route_conns(
     cmap: &mut CongestionMap,
     conn_indices: &[usize],
@@ -694,6 +1162,48 @@ fn route_conns(
         }
     }
     wl
+}
+
+/// Cluster-aware unroute: update per-cluster congestion maps and wirelength.
+fn unroute_conns_clustered(
+    cmaps: &mut [CongestionMap],
+    per_cluster_wl: &mut [u32],
+    conn_indices: &[usize],
+    conn_to_clusters: &[Vec<usize>],
+    connections: &[Connection],
+    state: &PlacementState,
+) {
+    for &ci in conn_indices {
+        let conn = &connections[ci];
+        if let (Some(&(r1, c1)), Some(&(r2, c2))) = (state.pos.get(&conn.src), state.pos.get(&conn.dst)) {
+            let wl = manhattan(r1, c1, r2, c2) * conn.weight;
+            for &cluster in &conn_to_clusters[ci] {
+                cmaps[cluster].unroute(r1, c1, r2, c2, conn.weight);
+                per_cluster_wl[cluster] = per_cluster_wl[cluster].saturating_sub(wl);
+            }
+        }
+    }
+}
+
+/// Cluster-aware route: update per-cluster congestion maps and wirelength.
+fn route_conns_clustered(
+    cmaps: &mut [CongestionMap],
+    per_cluster_wl: &mut [u32],
+    conn_indices: &[usize],
+    conn_to_clusters: &[Vec<usize>],
+    connections: &[Connection],
+    state: &PlacementState,
+) {
+    for &ci in conn_indices {
+        let conn = &connections[ci];
+        if let (Some(&(r1, c1)), Some(&(r2, c2))) = (state.pos.get(&conn.src), state.pos.get(&conn.dst)) {
+            let wl = manhattan(r1, c1, r2, c2) * conn.weight;
+            for &cluster in &conn_to_clusters[ci] {
+                cmaps[cluster].route(r1, c1, r2, c2, conn.weight);
+                per_cluster_wl[cluster] += wl;
+            }
+        }
+    }
 }
 
 /// Pick a group biased towards high-cost groups.
@@ -737,23 +1247,43 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
         conns_for_group.entry(conn.dst).or_default().push(ci);
     }
 
-    // --- Build initial congestion map + wirelength ---
-    let mut cmap = CongestionMap::new();
-    let mut total_wl: u32 = 0;
-    for conn in &problem.connections {
+    // --- Per-cluster congestion tracking ---
+    // Precompute: for each connection, which cluster(s) it participates in.
+    let nc = problem.num_clusters().max(1);
+    let conn_to_clusters: Vec<Vec<usize>> = problem.connections.iter().map(|conn| {
+        let src_c = problem.cluster_membership.get(&conn.src);
+        let dst_c = problem.cluster_membership.get(&conn.dst);
+        match (src_c, dst_c) {
+            (Some(sc), Some(dc)) => sc.iter().filter(|c| dc.contains(c)).copied().collect(),
+            _ => Vec::new(),
+        }
+    }).collect();
+
+    let mut cmaps: Vec<CongestionMap> = vec![CongestionMap::new(); nc];
+    let mut per_cluster_wl: Vec<u32> = vec![0; nc];
+    for (ci, conn) in problem.connections.iter().enumerate() {
         if let (Some(&(r1, c1)), Some(&(r2, c2))) = (state.pos.get(&conn.src), state.pos.get(&conn.dst)) {
-            cmap.route(r1, c1, r2, c2, conn.weight);
-            total_wl += manhattan(r1, c1, r2, c2) * conn.weight;
+            let wl = manhattan(r1, c1, r2, c2) * conn.weight;
+            for &cluster in &conn_to_clusters[ci] {
+                cmaps[cluster].route(r1, c1, r2, c2, conn.weight);
+                per_cluster_wl[cluster] += wl;
+            }
         }
     }
-    let mut current_cost = cost_from_cmap(&cmap, total_wl);
+    let cost_from_clusters = |cmaps: &[CongestionMap], wls: &[u32]| -> f64 {
+        let total_wl: u32 = wls.iter().sum();
+        let total_cong: u32 = cmaps.iter().map(|c| c.total_congestion()).sum();
+        let max_cong: u32 = cmaps.iter().map(|c| c.max_congestion()).max().unwrap_or(0);
+        1000.0 * max_cong as f64 + 10.0 * total_cong as f64 + 5.0 * total_wl as f64
+    };
+    let mut current_cost = cost_from_clusters(&cmaps, &per_cluster_wl);
     let initial_cost = current_cost;
 
     let mut best_state = state.clone();
     let mut best_cost = current_cost;
     let mut best_fabric = fabric.clone();
-    let mut best_cmap = cmap.clone();
-    let mut best_wl = total_wl;
+    let mut _best_cmaps = cmaps.clone();
+    let mut _best_wls = per_cluster_wl.clone();
 
     // --- Per-group wirelength for biased selection ---
     let mut group_wl: HashMap<usize, u32> = HashMap::new();
@@ -766,10 +1296,30 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
     }
 
     // --- Build per-type group lists ---
+    let multi_ctx = !problem.group_context.is_empty();
     let mut groups_by_type: HashMap<TileType, Vec<usize>> = HashMap::new();
     for g in &problem.groups {
         groups_by_type.entry(g.tile_type).or_default().push(g.id);
     }
+    // For multi-context: per (type, context) group lists for same-context swaps
+    let groups_by_type_ctx: HashMap<(TileType, usize), Vec<usize>> = if multi_ctx {
+        let mut m: HashMap<(TileType, usize), Vec<usize>> = HashMap::new();
+        for g in &problem.groups {
+            let ctx = problem.group_context.get(&g.id).copied().unwrap_or(0);
+            m.entry((g.tile_type, ctx)).or_default().push(g.id);
+        }
+        m
+    } else {
+        HashMap::new()
+    };
+
+    // --- Co-location lookup: group_id -> index into co_location_sets ---
+    let coloc_set_of: HashMap<usize, usize> = problem.co_location_sets.iter().enumerate()
+        .flat_map(|(si, set)| set.iter().map(move |&gid| (gid, si)))
+        .collect();
+    let group_type: HashMap<usize, TileType> = problem.groups.iter()
+        .map(|g| (g.id, g.tile_type)).collect();
+
     let empty_tiles_by_type = |state: &PlacementState, fabric: &CgraFabric| -> HashMap<TileType, Vec<(usize, usize)>> {
         let mut emp: HashMap<TileType, Vec<(usize, usize)>> = HashMap::new();
         for (r, row) in fabric.grid.iter().enumerate() {
@@ -801,8 +1351,14 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
         n_groups, problem.connections.len(), problem.num_clusters());
     println!("Fabric: {}x{}, mutable positions: {}",
         problem.fabric.rows(), problem.fabric.cols(), mut_pos.len());
-    println!("Initial cost: {:.1} (WL={}, MaxCong={}, TotalCong={}, CongLinks={})",
-        current_cost, total_wl, cmap.max_congestion(), cmap.total_congestion(), cmap.congested_link_count());
+    {
+        let init_wl: u32 = per_cluster_wl.iter().sum();
+        let init_max_c: u32 = cmaps.iter().map(|c| c.max_congestion()).max().unwrap_or(0);
+        let init_tot_c: u32 = cmaps.iter().map(|c| c.total_congestion()).sum();
+        let init_clinks: usize = cmaps.iter().map(|c| c.congested_link_count()).sum();
+        println!("Initial cost: {:.1} (WL={}, MaxCong={}, TotalCong={}, CongLinks={})",
+            current_cost, init_wl, init_max_c, init_tot_c, init_clinks);
+    }
     println!("T_init={:.2}, T_min={:.4}, inner_iters={}, max_sec={:.0}",
         t_init, config.t_min, inner_iters, config.max_seconds);
 
@@ -838,6 +1394,25 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
                 let g_a = state.group_at(ra, ca);
                 let g_b = state.group_at(rb, cb);
 
+                if multi_ctx {
+                    let after_a: Vec<usize> = state.groups_at(ra, ca).iter()
+                        .filter(|&&gid| g_a.map_or(true, |ga| gid != ga))
+                        .chain(g_b.iter())
+                        .copied().collect();
+                    let after_b: Vec<usize> = state.groups_at(rb, cb).iter()
+                        .filter(|&&gid| g_b.map_or(true, |gb| gid != gb))
+                        .chain(g_a.iter())
+                        .copied().collect();
+                    let ok = [&after_a, &after_b].iter().all(|gs| {
+                        gs.iter().all(|&gid| {
+                            let ctx = problem.group_context.get(&gid).copied().unwrap_or(0);
+                            let others: Vec<usize> = gs.iter().filter(|&&g| g != gid).copied().collect();
+                            !ctx_blocked_at(&others, ctx, &problem.group_context, &problem.blocked_contexts)
+                        })
+                    });
+                    if !ok { continue; }
+                }
+
                 // Collect affected groups
                 let mut moved: Vec<usize> = Vec::new();
                 if let Some(ga) = g_a { moved.push(ga); }
@@ -845,24 +1420,20 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
                 let aff = affected_conns(&moved, &conns_for_group);
 
                 // Unroute affected connections
-                let old_aff_wl = unroute_conns(&mut cmap, &aff, &problem.connections, &state);
-                total_wl -= old_aff_wl;
+                unroute_conns_clustered(&mut cmaps, &mut per_cluster_wl, &aff, &conn_to_clusters, &problem.connections, &state);
 
                 // Apply move
                 fabric.grid[ra][ca] = ty_b;
                 fabric.grid[rb][cb] = ty_a;
-                if let Some(ga) = g_a { state.pos.remove(&ga); }
-                if let Some(gb) = g_b { state.pos.remove(&gb); }
-                state.occupied.remove(&(ra, ca));
-                state.occupied.remove(&(rb, cb));
+                if let Some(ga) = g_a { state.remove(ga); }
+                if let Some(gb) = g_b { state.remove(gb); }
                 if let Some(ga) = g_a { state.place(ga, rb, cb); }
                 if let Some(gb) = g_b { state.place(gb, ra, ca); }
 
                 // Re-route affected connections
-                let new_aff_wl = route_conns(&mut cmap, &aff, &problem.connections, &state);
-                total_wl += new_aff_wl;
+                route_conns_clustered(&mut cmaps, &mut per_cluster_wl, &aff, &conn_to_clusters, &problem.connections, &state);
 
-                let new_cost = cost_from_cmap(&cmap, total_wl);
+                let new_cost = cost_from_clusters(&cmaps, &per_cluster_wl);
                 let delta = new_cost - current_cost;
 
                 if delta < 0.0 || rng.gen::<f64>() < (-delta / temperature).exp() {
@@ -883,49 +1454,90 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
                     outer_accepted += 1;
                 } else {
                     // Undo: unroute new, undo move, re-route old
-                    let _new_wl = unroute_conns(&mut cmap, &aff, &problem.connections, &state);
-                    total_wl -= new_aff_wl;
+                    unroute_conns_clustered(&mut cmaps, &mut per_cluster_wl, &aff, &conn_to_clusters, &problem.connections, &state);
 
                     fabric.grid[ra][ca] = ty_a;
                     fabric.grid[rb][cb] = ty_b;
-                    if let Some(ga) = g_a { state.pos.remove(&ga); }
-                    if let Some(gb) = g_b { state.pos.remove(&gb); }
-                    state.occupied.remove(&(ra, ca));
-                    state.occupied.remove(&(rb, cb));
+                    if let Some(ga) = g_a { state.remove(ga); }
+                    if let Some(gb) = g_b { state.remove(gb); }
                     if let Some(ga) = g_a { state.place(ga, ra, ca); }
                     if let Some(gb) = g_b { state.place(gb, rb, cb); }
 
-                    let _old_wl = route_conns(&mut cmap, &aff, &problem.connections, &state);
-                    total_wl += old_aff_wl;
+                    route_conns_clustered(&mut cmaps, &mut per_cluster_wl, &aff, &conn_to_clusters, &problem.connections, &state);
 
                     rejected += 1;
                 }
             } else if move_kind < 70 {
-                // PLACEMENT SWAP: biased selection of two groups of the same type
-                let types_with_multiple: Vec<TileType> = groups_by_type.iter()
-                    .filter(|(_, gs)| gs.len() >= 2)
-                    .map(|(&ty, _)| ty)
-                    .collect();
-                if types_with_multiple.is_empty() { continue; }
-
-                let ty = types_with_multiple[rng.gen_range(0..types_with_multiple.len())];
-                let gs = &groups_by_type[&ty];
-                let g1 = biased_pick_group(&group_wl, gs, &mut rng);
-                let g2 = gs[rng.gen_range(0..gs.len())];
+                // PLACEMENT SWAP: two same-type groups (same context for multi-ctx)
+                let (g1, g2) = if multi_ctx {
+                    let keys: Vec<&(TileType, usize)> = groups_by_type_ctx.keys()
+                        .filter(|k| groups_by_type_ctx[k].len() >= 2)
+                        .collect();
+                    if keys.is_empty() { continue; }
+                    let key = keys[rng.gen_range(0..keys.len())];
+                    let gs = &groups_by_type_ctx[key];
+                    let a = biased_pick_group(&group_wl, gs, &mut rng);
+                    let b = gs[rng.gen_range(0..gs.len())];
+                    (a, b)
+                } else {
+                    let types_with_multiple: Vec<TileType> = groups_by_type.iter()
+                        .filter(|(_, gs)| gs.len() >= 2)
+                        .map(|(&ty, _)| ty)
+                        .collect();
+                    if types_with_multiple.is_empty() { continue; }
+                    let ty = types_with_multiple[rng.gen_range(0..types_with_multiple.len())];
+                    let gs = &groups_by_type[&ty];
+                    let a = biased_pick_group(&group_wl, gs, &mut rng);
+                    let b = gs[rng.gen_range(0..gs.len())];
+                    (a, b)
+                };
                 if g1 == g2 { continue; }
 
-                let moved = [g1, g2];
+                // Collect full co-location sets to swap together.
+                let set1: Vec<usize> = coloc_set_of.get(&g1)
+                    .map_or(vec![g1], |&si| problem.co_location_sets[si].clone());
+                let set2: Vec<usize> = coloc_set_of.get(&g2)
+                    .map_or(vec![g2], |&si| problem.co_location_sets[si].clone());
+
+                if multi_ctx {
+                    // Check the swap won't create context conflicts
+                    // (including blocked_contexts from cross-context edges).
+                    let p1 = state.pos[&g1];
+                    let p2 = state.pos[&g2];
+                    let ok = [(&set1, &set2, p1), (&set2, &set1, p2)].iter().all(
+                        |(leaving, arriving, pos)| {
+                            let staying: Vec<usize> = state.groups_at(pos.0, pos.1).iter()
+                                .filter(|&&gid| !leaving.contains(&gid))
+                                .copied().collect();
+                            let after: Vec<usize> = staying.iter().chain(arriving.iter()).copied().collect();
+                            after.iter().all(|&gid| {
+                                let ctx = problem.group_context.get(&gid).copied().unwrap_or(0);
+                                let others: Vec<usize> = after.iter().filter(|&&g| g != gid).copied().collect();
+                                !ctx_blocked_at(&others, ctx, &problem.group_context, &problem.blocked_contexts)
+                            })
+                        },
+                    );
+                    if !ok { continue; }
+                }
+
+                let mut moved: Vec<usize> = Vec::new();
+                moved.extend(&set1);
+                moved.extend(&set2);
                 let aff = affected_conns(&moved, &conns_for_group);
 
-                let old_aff_wl = unroute_conns(&mut cmap, &aff, &problem.connections, &state);
-                total_wl -= old_aff_wl;
+                unroute_conns_clustered(&mut cmaps, &mut per_cluster_wl, &aff, &conn_to_clusters, &problem.connections, &state);
 
-                state.swap(g1, g2);
+                // Swap the two anchor groups; move their co-location partners too.
+                let p1 = state.pos[&g1];
+                let p2 = state.pos[&g2];
+                for &gid in &set1 { state.remove(gid); }
+                for &gid in &set2 { state.remove(gid); }
+                for &gid in &set1 { state.place(gid, p2.0, p2.1); }
+                for &gid in &set2 { state.place(gid, p1.0, p1.1); }
 
-                let new_aff_wl = route_conns(&mut cmap, &aff, &problem.connections, &state);
-                total_wl += new_aff_wl;
+                route_conns_clustered(&mut cmaps, &mut per_cluster_wl, &aff, &conn_to_clusters, &problem.connections, &state);
 
-                let new_cost = cost_from_cmap(&cmap, total_wl);
+                let new_cost = cost_from_clusters(&cmaps, &per_cluster_wl);
                 let delta = new_cost - current_cost;
 
                 if delta < 0.0 || rng.gen::<f64>() < (-delta / temperature).exp() {
@@ -944,68 +1556,125 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
                     accepted += 1;
                     outer_accepted += 1;
                 } else {
-                    let _new_wl = unroute_conns(&mut cmap, &aff, &problem.connections, &state);
-                    total_wl -= new_aff_wl;
-                    state.swap(g1, g2);
-                    let _old_wl = route_conns(&mut cmap, &aff, &problem.connections, &state);
-                    total_wl += old_aff_wl;
+                    unroute_conns_clustered(&mut cmaps, &mut per_cluster_wl, &aff, &conn_to_clusters, &problem.connections, &state);
+                    for &gid in &set1 { state.remove(gid); }
+                    for &gid in &set2 { state.remove(gid); }
+                    for &gid in &set1 { state.place(gid, p1.0, p1.1); }
+                    for &gid in &set2 { state.place(gid, p2.0, p2.1); }
+                    route_conns_clustered(&mut cmaps, &mut per_cluster_wl, &aff, &conn_to_clusters, &problem.connections, &state);
                     rejected += 1;
                 }
             } else {
-                // MOVE TO EMPTY: biased group selection, move to empty tile of same type
-                let empties = empty_tiles_by_type(&state, &fabric);
-                let types_with_empties: Vec<TileType> = groups_by_type.iter()
-                    .filter(|(&ty, _)| empties.get(&ty).map_or(false, |e| !e.is_empty()))
-                    .map(|(&ty, _)| ty)
-                    .collect();
+                // MOVE TO AVAILABLE: move a group (+ co-location partners) to a
+                // tile that has no context conflict.
+                if multi_ctx {
+                    let all_gs: Vec<usize> = problem.groups.iter().map(|g| g.id).collect();
+                    let g = biased_pick_group(&group_wl, &all_gs, &mut rng);
+                    let coloc: Vec<usize> = coloc_set_of.get(&g)
+                        .map_or(vec![g], |&si| problem.co_location_sets[si].clone());
+                    let coloc_all_ctxs: HashSet<usize> = coloc.iter()
+                        .flat_map(|&gid| {
+                            let mut v: Vec<usize> = Vec::new();
+                            if let Some(&c) = problem.group_context.get(&gid) { v.push(c); }
+                            if let Some(bc) = problem.blocked_contexts.get(&gid) { v.extend(bc); }
+                            v
+                        }).collect();
+                    let ty = group_type[&g];
+                    let tiles = problem.fabric.tiles_of_type(ty);
+                    let avail: Vec<(usize, usize)> = tiles.into_iter().filter(|&(r, c)| {
+                        let there: Vec<usize> = state.groups_at(r, c).iter()
+                            .filter(|&&gid| !coloc.contains(&gid))
+                            .copied().collect();
+                        let occupied = all_blocked_ctxs_at(&there, &problem.group_context, &problem.blocked_contexts);
+                        coloc_all_ctxs.iter().all(|ctx| !occupied.contains(ctx))
+                            && coloc.iter().all(|&gid| {
+                                let ctx = problem.group_context.get(&gid).copied().unwrap_or(0);
+                                !ctx_blocked_at(&there, ctx, &problem.group_context, &problem.blocked_contexts)
+                            })
+                    }).collect();
+                    if avail.is_empty() { continue; }
+                    let new_pos = avail[rng.gen_range(0..avail.len())];
+                    let old_pos = state.pos[&g];
 
-                if types_with_empties.is_empty() { continue; }
+                    let aff = affected_conns(&coloc, &conns_for_group);
+                    unroute_conns_clustered(&mut cmaps, &mut per_cluster_wl, &aff, &conn_to_clusters, &problem.connections, &state);
 
-                let ty = types_with_empties[rng.gen_range(0..types_with_empties.len())];
-                let gs = &groups_by_type[&ty];
-                let g = biased_pick_group(&group_wl, gs, &mut rng);
-                let empty_list = &empties[&ty];
-                let new_pos = empty_list[rng.gen_range(0..empty_list.len())];
-                let old_pos = state.pos[&g];
+                    for &gid in &coloc { state.place(gid, new_pos.0, new_pos.1); }
 
-                let moved = [g];
-                let aff = affected_conns(&moved, &conns_for_group);
+                    route_conns_clustered(&mut cmaps, &mut per_cluster_wl, &aff, &conn_to_clusters, &problem.connections, &state);
 
-                let old_aff_wl = unroute_conns(&mut cmap, &aff, &problem.connections, &state);
-                total_wl -= old_aff_wl;
+                    let new_cost = cost_from_clusters(&cmaps, &per_cluster_wl);
+                    let delta = new_cost - current_cost;
 
-                state.occupied.remove(&old_pos);
-                state.place(g, new_pos.0, new_pos.1);
-
-                let new_aff_wl = route_conns(&mut cmap, &aff, &problem.connections, &state);
-                total_wl += new_aff_wl;
-
-                let new_cost = cost_from_cmap(&cmap, total_wl);
-                let delta = new_cost - current_cost;
-
-                if delta < 0.0 || rng.gen::<f64>() < (-delta / temperature).exp() {
-                    current_cost = new_cost;
-                    for &g in &moved {
-                        group_wl.insert(g, 0);
-                    }
-                    for &ci in &aff {
-                        let conn = &problem.connections[ci];
-                        if let (Some(&(r1,c1)), Some(&(r2,c2))) = (state.pos.get(&conn.src), state.pos.get(&conn.dst)) {
-                            let d = manhattan(r1,c1,r2,c2) * conn.weight;
-                            *group_wl.entry(conn.src).or_insert(0) += d;
-                            *group_wl.entry(conn.dst).or_insert(0) += d;
+                    if delta < 0.0 || rng.gen::<f64>() < (-delta / temperature).exp() {
+                        current_cost = new_cost;
+                        for &g in &coloc { group_wl.insert(g, 0); }
+                        for &ci in &aff {
+                            let conn = &problem.connections[ci];
+                            if let (Some(&(r1,c1)), Some(&(r2,c2))) = (state.pos.get(&conn.src), state.pos.get(&conn.dst)) {
+                                let d = manhattan(r1,c1,r2,c2) * conn.weight;
+                                *group_wl.entry(conn.src).or_insert(0) += d;
+                                *group_wl.entry(conn.dst).or_insert(0) += d;
+                            }
                         }
+                        accepted += 1;
+                        outer_accepted += 1;
+                    } else {
+                        unroute_conns_clustered(&mut cmaps, &mut per_cluster_wl, &aff, &conn_to_clusters, &problem.connections, &state);
+                        for &gid in &coloc { state.place(gid, old_pos.0, old_pos.1); }
+                        route_conns_clustered(&mut cmaps, &mut per_cluster_wl, &aff, &conn_to_clusters, &problem.connections, &state);
+                        rejected += 1;
                     }
-                    accepted += 1;
-                    outer_accepted += 1;
                 } else {
-                    let _new_wl = unroute_conns(&mut cmap, &aff, &problem.connections, &state);
-                    total_wl -= new_aff_wl;
-                    state.occupied.remove(&new_pos);
-                    state.place(g, old_pos.0, old_pos.1);
-                    let _old_wl = route_conns(&mut cmap, &aff, &problem.connections, &state);
-                    total_wl += old_aff_wl;
-                    rejected += 1;
+                    // Single-context: original move-to-empty logic
+                    let empties = empty_tiles_by_type(&state, &fabric);
+                    let types_with_empties: Vec<TileType> = groups_by_type.iter()
+                        .filter(|(&ty, _)| empties.get(&ty).map_or(false, |e| !e.is_empty()))
+                        .map(|(&ty, _)| ty)
+                        .collect();
+
+                    if types_with_empties.is_empty() { continue; }
+
+                    let ty = types_with_empties[rng.gen_range(0..types_with_empties.len())];
+                    let gs = &groups_by_type[&ty];
+                    let g = biased_pick_group(&group_wl, gs, &mut rng);
+                    let empty_list = &empties[&ty];
+                    let new_pos = empty_list[rng.gen_range(0..empty_list.len())];
+                    let old_pos = state.pos[&g];
+
+                    let moved = [g];
+                    let aff = affected_conns(&moved, &conns_for_group);
+
+                    unroute_conns_clustered(&mut cmaps, &mut per_cluster_wl, &aff, &conn_to_clusters, &problem.connections, &state);
+
+                    state.place(g, new_pos.0, new_pos.1);
+
+                    route_conns_clustered(&mut cmaps, &mut per_cluster_wl, &aff, &conn_to_clusters, &problem.connections, &state);
+
+                    let new_cost = cost_from_clusters(&cmaps, &per_cluster_wl);
+                    let delta = new_cost - current_cost;
+
+                    if delta < 0.0 || rng.gen::<f64>() < (-delta / temperature).exp() {
+                        current_cost = new_cost;
+                        for &g in &moved {
+                            group_wl.insert(g, 0);
+                        }
+                        for &ci in &aff {
+                            let conn = &problem.connections[ci];
+                            if let (Some(&(r1,c1)), Some(&(r2,c2))) = (state.pos.get(&conn.src), state.pos.get(&conn.dst)) {
+                                let d = manhattan(r1,c1,r2,c2) * conn.weight;
+                                *group_wl.entry(conn.src).or_insert(0) += d;
+                                *group_wl.entry(conn.dst).or_insert(0) += d;
+                            }
+                        }
+                        accepted += 1;
+                        outer_accepted += 1;
+                    } else {
+                        unroute_conns_clustered(&mut cmaps, &mut per_cluster_wl, &aff, &conn_to_clusters, &problem.connections, &state);
+                        state.place(g, old_pos.0, old_pos.1);
+                        route_conns_clustered(&mut cmaps, &mut per_cluster_wl, &aff, &conn_to_clusters, &problem.connections, &state);
+                        rejected += 1;
+                    }
                 }
             }
 
@@ -1014,8 +1683,8 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
                 best_state = state.clone();
                 best_cost = current_cost;
                 best_fabric = fabric.clone();
-                best_cmap = cmap.clone();
-                best_wl = total_wl;
+                _best_cmaps = cmaps.clone();
+                _best_wls = per_cluster_wl.clone();
             }
 
             // Periodic verification in debug builds
@@ -1207,13 +1876,8 @@ pub fn anneal_co_optimize(
                 fabric.grid[rb][cb] = ty_a;
                 problem.fabric = fabric.clone();
 
-                // Clear both positions from state completely
-                if let Some(ga) = g_a { state.pos.remove(&ga); }
-                if let Some(gb) = g_b { state.pos.remove(&gb); }
-                state.occupied.remove(&(ra, ca));
-                state.occupied.remove(&(rb, cb));
-
-                // Re-place with swapped positions
+                if let Some(ga) = g_a { state.remove(ga); }
+                if let Some(gb) = g_b { state.remove(gb); }
                 if let Some(ga) = g_a { state.place(ga, rb, cb); }
                 if let Some(gb) = g_b { state.place(gb, ra, ca); }
 
@@ -1231,12 +1895,8 @@ pub fn anneal_co_optimize(
                     fabric.grid[rb][cb] = ty_b;
                     problem.fabric = fabric.clone();
 
-                    // Clear both positions, restore original occupants
-                    if let Some(ga) = g_a { state.pos.remove(&ga); }
-                    if let Some(gb) = g_b { state.pos.remove(&gb); }
-                    state.occupied.remove(&(ra, ca));
-                    state.occupied.remove(&(rb, cb));
-
+                    if let Some(ga) = g_a { state.remove(ga); }
+                    if let Some(gb) = g_b { state.remove(gb); }
                     if let Some(ga) = g_a { state.place(ga, ra, ca); }
                     if let Some(gb) = g_b { state.place(gb, rb, cb); }
 
@@ -1474,10 +2134,8 @@ pub fn multi_program_co_optimize(
                     let g_b = states[i].group_at(rb, cb);
                     old_occupants.push((g_a, g_b));
 
-                    if let Some(ga) = g_a { states[i].pos.remove(&ga); }
-                    if let Some(gb) = g_b { states[i].pos.remove(&gb); }
-                    states[i].occupied.remove(&(ra, ca));
-                    states[i].occupied.remove(&(rb, cb));
+                    if let Some(ga) = g_a { states[i].remove(ga); }
+                    if let Some(gb) = g_b { states[i].remove(gb); }
                     if let Some(ga) = g_a { states[i].place(ga, rb, cb); }
                     if let Some(gb) = g_b { states[i].place(gb, ra, ca); }
                     problems[i].fabric = fabric.clone();
@@ -1499,10 +2157,8 @@ pub fn multi_program_co_optimize(
                     fabric.grid[rb][cb] = ty_b;
                     for i in 0..n_progs {
                         let (g_a, g_b) = old_occupants[i];
-                        if let Some(ga) = g_a { states[i].pos.remove(&ga); }
-                        if let Some(gb) = g_b { states[i].pos.remove(&gb); }
-                        states[i].occupied.remove(&(ra, ca));
-                        states[i].occupied.remove(&(rb, cb));
+                        if let Some(ga) = g_a { states[i].remove(ga); }
+                        if let Some(gb) = g_b { states[i].remove(gb); }
                         if let Some(ga) = g_a { states[i].place(ga, ra, ca); }
                         if let Some(gb) = g_b { states[i].place(gb, rb, cb); }
                         problems[i].fabric = fabric.clone();
@@ -1594,7 +2250,11 @@ impl PlacementResult {
             print!("r{:<3} ", r);
             for c in 0..fabric.cols() {
                 let tile_ty = fabric.tile_type_at(r, c);
-                if let Some(gid) = self.state.group_at(r, c) {
+                let groups = self.state.groups_at(r, c);
+                if groups.len() > 1 {
+                    let ids: Vec<String> = groups.iter().map(|g| format!("{}", g)).collect();
+                    print!("{:>2}{:<4}", tile_ty.short_name(), ids.join(","));
+                } else if let Some(&gid) = groups.first() {
                     print!("{:>3}{:<3}", tile_ty.short_name(), format!("g{}", gid));
                 } else {
                     print!("{:>4}  ", format!("[{}]", tile_ty.short_name()));
@@ -1786,7 +2446,11 @@ impl PlacementResult {
                 let ty = fabric.tile_type_at(r, c);
                 let node_id = format!("t_{}_{}", r, c);
                 let color = Self::tile_type_color(ty);
-                let (label, penwidth) = if let Some(gid) = state.group_at(r, c) {
+                let groups = state.groups_at(r, c);
+                let (label, penwidth) = if groups.len() > 1 {
+                    let ids: Vec<String> = groups.iter().map(|g| format!("g{}", g)).collect();
+                    (format!("{}\\n{}", ids.join(","), ty.short_name()), "2.0")
+                } else if let Some(&gid) = groups.first() {
                     (format!("g{}\\n{}", gid, ty.short_name()), "2.0")
                 } else {
                     (format!("[{}]", ty.short_name()), "0.5")
@@ -1965,6 +2629,9 @@ mod tests {
             groups: groups.clone(),
             connections,
             cluster_membership,
+            co_location_sets: Vec::new(),
+            group_context: HashMap::new(),
+            blocked_contexts: HashMap::new(),
         };
 
         let result = anneal(&problem);
@@ -2015,6 +2682,9 @@ mod tests {
             groups: groups.clone(),
             connections,
             cluster_membership,
+            co_location_sets: Vec::new(),
+            group_context: HashMap::new(),
+            blocked_contexts: HashMap::new(),
         };
 
         let result = anneal(&problem);
@@ -2114,6 +2784,9 @@ mod tests {
             groups: groups.clone(),
             connections,
             cluster_membership,
+            co_location_sets: Vec::new(),
+            group_context: HashMap::new(),
+            blocked_contexts: HashMap::new(),
         };
 
         let result = anneal(&problem);
@@ -2188,6 +2861,9 @@ mod tests {
             groups: groups.clone(),
             connections,
             cluster_membership,
+            co_location_sets: Vec::new(),
+            group_context: HashMap::new(),
+            blocked_contexts: HashMap::new(),
         };
 
         let config = AnnealConfig {
@@ -2260,6 +2936,9 @@ mod tests {
             groups: groups.clone(),
             connections,
             cluster_membership,
+            co_location_sets: Vec::new(),
+            group_context: HashMap::new(),
+            blocked_contexts: HashMap::new(),
         };
 
         let config = AnnealConfig {

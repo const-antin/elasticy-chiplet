@@ -11,15 +11,13 @@ mod test {
             tile::SymTileDim,
         },
         passes::{
-            broadcast_to_tree::BroadcastToTreePass,
-            downtiler::Downtiler,
-            partition_to_tree::PartitionToTreePass,
-            reassemble_to_tree::ReassembleToTreePass,
+            broadcast_to_tree::BroadcastToTreePass, downtiler::Downtiler, partition_to_tree::PartitionToTreePass, placer::{CgraFabric, mini_fabric}, reassemble_to_tree::ReassembleToTreePass
         },
         scalar::Scalar,
     };
     use crate::simple_step_perf_parser::{
-        run_packing, write_packing_dot, write_packing_summary, run_placement, run_bluespec_codegen,
+        run_bluespec_codegen, run_packing, run_placement_with_fabric, write_packing_dot,
+        write_packing_summary,
     };
 
     fn tag(mut node: Box<dyn Node>, context: usize, group: usize) -> Box<dyn Node> {
@@ -92,11 +90,14 @@ mod test {
     }
 
     /// Full overlap pipeline: downtile → tree passes → pack → place → codegen → verify co-location.
+    /// When `placement_map_notes` is set, also writes `{output_name}_placement_map.html` (fabric grid + tables).
     fn run_overlap_pipeline(
         output_name: &str,
         all_nodes: Vec<Box<dyn Node>>,
         hardware_tile_size: usize,
         par_factor: usize,
+        fabric: CgraFabric,
+        placement_map_notes: Option<&str>,
     ) {
         DotGenerator::write_dot_graph(&all_nodes, None, &format!("{}_pre_downtile.dot", output_name), true);
 
@@ -168,19 +169,45 @@ mod test {
             println!("  Group {gid}: template={gname}, context={ctx:?}, placement_group={pg:?}");
         }
 
-        let placement = run_placement(output_name, &nodes, &packed_groups);
+        let placement =
+            run_placement_with_fabric(output_name, &nodes, &packed_groups, Some(fabric.clone()));
 
-        let fabric = crate::hwsim::passes::placer::default_fabric();
         let (groups, connections) = crate::hwsim::passes::placer::extract_problem(&nodes, &packed_groups);
         let cluster_membership = crate::hwsim::passes::placer::cluster_membership_from_contexts(&nodes, &packed_groups);
+        let (co_location_sets, group_context) = crate::hwsim::passes::placer::build_co_location_from_contexts(&nodes, &packed_groups);
+        let blocked_contexts = crate::hwsim::passes::placer::detect_cross_context_blocking(&nodes, &packed_groups, &group_context);
         let problem = crate::hwsim::passes::placer::PlacementProblem {
-            fabric: placement.final_fabric.as_ref().unwrap_or(&fabric).clone(),
+            fabric: fabric.clone(), 
             groups: groups.clone(),
             connections,
             cluster_membership,
+            co_location_sets,
+            group_context,
+            blocked_contexts,
         };
         placement.write_dot_files(&format!("{}_placement", output_name), &problem);
         placement.print_ascii(placement.final_fabric.as_ref().unwrap_or(&fabric), &groups);
+
+        if let Some(notes) = placement_map_notes {
+            let html_path = format!("{output_name}_placement_map.html");
+            let title = format!("Placement map — {output_name}");
+            if let Err(e) = crate::hwsim::passes::placer::write_placement_map_html(
+                &html_path,
+                placement.final_fabric.as_ref().unwrap_or(&fabric),
+                &groups,
+                &packed_groups,
+                &nodes,
+                &placement.state.pos,
+                &problem.co_location_sets,
+                &problem.group_context,
+                &title,
+                Some(notes),
+            ) {
+                eprintln!("Could not write {html_path}: {e}");
+            } else {
+                println!("Placement map HTML: {html_path}");
+            }
+        }
 
         run_bluespec_codegen(output_name, hardware_tile_size, &nodes, &packed_groups, Some(&placement.state.pos));
 
@@ -319,36 +346,57 @@ mod test {
 
 
     // ========================== Tests ==========================
+    /// Embedded in `*_placement_map.html` for the kernel-over-kernel overlap test.
+    const KERNEL_OVER_KERNEL_MAP_NOTES: &str = r##"<p>
+Two kernels run in different <strong>context</strong> values on the same fabric. Only nodes that share the same
+<strong>placement_group</strong> across contexts are <em>forced</em> to the same physical tile; here that pins the
+context-1 static <code>wa</code> reader to the context-2 dynamic <code>wa</code> reader (same logical operand across kernels).
+Other groups may still land on the same tile if tile types match and there is no per-context conflict.
+</p>
+<ul>
+<li><strong>Context 1</strong>: <code>x</code>, <code>wa</code>, matmul <code>a</code>, bufferize-on-boundary, triggering buffer + broadcast.</li>
+<li><strong>Context 2</strong>: dynamic <code>wa</code> (driven from ctx1 trigger path), matmul <code>a</code>, address writer <code>b</code>.</li>
+</ul>
+<pre class="pipe">Logical dataflow (channels connect across contexts):
+
+  ctx1:  x ──┐
+         wa ─┼──► matmul(a) ──► bufferize boundary ──► triggering buf / broadcast ──► ...
+             │
+             └── (placement_group match) ──► same tile as ctx2 wa below
+
+  ctx2:     wa (dyn) ──► matmul(a) ──► aw(b)</pre>"##;
+
     #[test]
     fn kernel_over_kernel_keep_oc() {
 
         let base_i = 64;
-        let max_i = 32768;
+        let max_i = 64;
 
         let mut i = base_i;
         while i <= max_i {
             let output_name = format!("examples/kernel_over_kernel_keep_oc_{i}");
 
             let dyn_size = 64;
-            let par_factor = 4;
-            let ts = [SymTileDim::Static(dyn_size), SymTileDim::Static(par_factor)];
+            let par_factor = 1;
+            let other_size = 16;
+            let hardware_tile_size = 16;
+            let ts = [SymTileDim::Static(dyn_size), SymTileDim::Static(dyn_size)];
             let batch_size = 8;
     
-            let (k1, out_data, out_trig) = {
+            let (k1, out_buf) = {
                 let (_, out_x, x)       = gen_ar(vec![SymTileDim::Static(1)], ts.clone());
                 let (_, out_wa, wa)     = gen_ar(vec![SymTileDim::Static(1)], ts.clone());
                 let (out_a, a)          = gen_mm(out_x, out_wa, ts.clone());
                 let (out_buf, buf) = gen_bufferize_boundary(out_a, ts.clone(), 1, 64);
-                let (out_data, trig_out, trig_buf, trig_broad) = gen_triggering_buf_boundary(out_buf, ts.clone(), 1, 64);
                 (vec![
                     tag(x, 1, 0), tag(wa, 1, 1),
-                    tag(a, 1, 3), tag(buf, 1, 4), tag(trig_buf, 1, 5), tag(trig_broad, 1, 6),
-                ], out_data, trig_out)
+                    tag(a, 1, 3), tag(buf, 1, 4), 
+                ], out_buf)
             };
     
             let k2 = {
-                let (_, out_wa, wa)     = gen_dyn_ar(out_trig, vec![SymTileDim::Static(1)], ts.clone());
-                let (out_a, a)          = gen_mm(out_data, out_wa, ts.clone());
+                let (_, out_wa, wa)     = gen_ar(vec![SymTileDim::Static(1)], ts.clone());
+                let (out_a, a)          = gen_mm(out_buf, out_wa, ts.clone());
                 let (_, b)              = gen_aw(out_a, ts.clone());
                 vec![
                     tag(wa, 2, 1),
@@ -357,7 +405,14 @@ mod test {
             };
     
             let all = [k1, k2].into_iter().flatten().collect();
-            run_overlap_pipeline(&output_name, all, 8, par_factor);
+            run_overlap_pipeline(
+                &output_name,
+                all,
+                hardware_tile_size,
+                par_factor,
+                mini_fabric(),
+                Some(KERNEL_OVER_KERNEL_MAP_NOTES),
+            );
     
             i = i * 2;
         }

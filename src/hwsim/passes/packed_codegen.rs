@@ -1313,7 +1313,7 @@ impl ConvertPackedToDynamicBluespecPass {
             ));
         }
 
-        // Build emission order: sorted by context descending (highest first),
+        // Build emission order: sorted by context ascending (lowest first),
         // then by original index for stability within the same context.
         let mut emit_order: Vec<usize> = (0..groups.len()).collect();
         emit_order.sort_by(|&a, &b| {
@@ -1323,7 +1323,7 @@ impl ConvertPackedToDynamicBluespecPass {
             let ctx_b = groups[b].1.iter()
                 .filter_map(|&nid| nodes[nid].get_meta().context)
                 .next().unwrap_or(0);
-            ctx_b.cmp(&ctx_a).then_with(|| a.cmp(&b))
+            ctx_a.cmp(&ctx_b).then_with(|| a.cmp(&b))
         });
 
         // Smoke encoder (block in chunks of 16 to keep case stmts small)

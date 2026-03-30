@@ -1665,6 +1665,9 @@ pub fn run_placement_with_fabric(
             groups: all_groups.clone(),
             connections: all_connections,
             cluster_membership,
+            co_location_sets: Vec::new(),
+            group_context: std::collections::HashMap::new(),
+            blocked_contexts: std::collections::HashMap::new(),
         };
         let config = AnnealConfig { max_seconds: 300.0, fixed_fabric: true, ..Default::default() };
         let result = placer::anneal_with_config(&problem, &config);
@@ -1681,121 +1684,88 @@ pub fn run_placement_with_fabric(
         return result;
     }
 
-    // --- Multi-context placement ---
-    // Place only the primary context; other contexts inherit positions.
-    let primary = primary_ctx.unwrap();
+    // --- Multi-context joint placement ---
+    // All groups from all contexts are placed simultaneously.  Groups sharing
+    // a placement_group across contexts are co-located on the same tile.
+    // Different-context groups may share tiles (one per context per tile).
     println!("\n========================================");
-    println!("CGRA Multi-Context Placement for {}", file_name);
+    println!("CGRA Multi-Context Joint Placement for {}", file_name);
     println!("========================================");
-    println!("Contexts: {:?}, placing primary context {} first", contexts, primary);
+    println!("Contexts: {:?}, {} total groups", contexts, all_groups.len());
 
-    // Build subset: only groups from the primary context
-    let primary_gids: Vec<usize> = (0..packed_groups.len())
-        .filter(|&gid| group_ctx[gid] == Some(primary))
-        .collect();
-    let gid_remap: std::collections::HashMap<usize, usize> = primary_gids.iter()
-        .enumerate().map(|(new, &old)| (old, new)).collect();
+    let (co_location_sets, group_context_map) =
+        placer::build_co_location_from_contexts(nodes, packed_groups);
 
-    let primary_groups: Vec<GroupInfo> = primary_gids.iter().map(|&gid| {
-        GroupInfo { id: gid_remap[&gid], tile_type: all_groups[gid].tile_type }
-    }).collect();
+    println!("Co-location sets: {}", co_location_sets.len());
+    for (i, set) in co_location_sets.iter().enumerate() {
+        let ctxs: Vec<_> = set.iter().filter_map(|&gid| group_context_map.get(&gid)).collect();
+        println!("  Set {}: groups={:?}, contexts={:?}", i, set, ctxs);
+    }
 
-    // Remap connections to only include primary-context edges
-    let primary_connections: Vec<placer::Connection> = all_connections.iter()
-        .filter(|c| gid_remap.contains_key(&c.src) && gid_remap.contains_key(&c.dst))
-        .map(|c| placer::Connection {
-            src: gid_remap[&c.src], dst: gid_remap[&c.dst], weight: c.weight,
-        })
-        .collect();
+    let blocked_contexts = placer::detect_cross_context_blocking(nodes, packed_groups, &group_context_map);
 
-    let mut demand: std::collections::HashMap<TileType, usize> = std::collections::HashMap::new();
-    for g in &primary_groups { *demand.entry(g.tile_type).or_insert(0) += 1; }
-    let type_counts = fabric.type_counts();
-    for (&ty, &need) in &demand {
-        if ty == TileType::Reserved { continue; }
-        let have = type_counts.get(&ty).copied().unwrap_or(0);
-        assert!(have >= need, "Fabric has {} {:?} tiles but {} groups need it (context {})", have, ty, need, primary);
+    // Per-context demand check: each context must fit on the fabric
+    // independently, counting groups that block additional contexts as
+    // consuming a tile in those contexts too.
+    for &ctx in &contexts {
+        let mut demand: std::collections::HashMap<TileType, usize> = std::collections::HashMap::new();
+        for g in &all_groups {
+            let is_primary = group_context_map.get(&g.id) == Some(&ctx);
+            let blocks_ctx = blocked_contexts.get(&g.id).map_or(false, |s| s.contains(&ctx));
+            if is_primary || blocks_ctx {
+                *demand.entry(g.tile_type).or_insert(0) += 1;
+            }
+        }
+        let type_counts = fabric.type_counts();
+        for (&ty, &need) in &demand {
+            if ty == TileType::Reserved { continue; }
+            let have = type_counts.get(&ty).copied().unwrap_or(0);
+            assert!(have >= need, "Fabric has {} {:?} tiles but context {} needs {}", have, ty, ctx, need);
+        }
     }
     println!("Fabric: {}x{} ({} tiles)", fabric.rows(), fabric.cols(), fabric.rows() * fabric.cols());
-    println!("Primary context {} has {} groups, demand: {:?}", primary, primary_groups.len(), demand);
 
-    let primary_cluster = placer::single_cluster(&primary_groups);
-    let primary_problem = PlacementProblem {
+    let all_cluster = placer::cluster_membership_from_contexts(nodes, packed_groups);
+    if !blocked_contexts.is_empty() {
+        println!("Cross-context blocking: {} groups block additional contexts", blocked_contexts.len());
+        for (&gid, ctxs) in &blocked_contexts {
+            println!("  Group {}: blocks contexts {:?}", gid, ctxs);
+        }
+    }
+    let problem = PlacementProblem {
         fabric: fabric.clone(),
-        groups: primary_groups.clone(),
-        connections: primary_connections,
-        cluster_membership: primary_cluster,
+        groups: all_groups.clone(),
+        connections: all_connections.clone(),
+        cluster_membership: all_cluster,
+        co_location_sets,
+        group_context: group_context_map,
+        blocked_contexts,
     };
     let config = AnnealConfig { max_seconds: 300.0, fixed_fabric: true, ..Default::default() };
-    let primary_result = placer::anneal_with_config(&primary_problem, &config);
+    let result = placer::anneal_with_config(&problem, &config);
 
-    let final_fabric = primary_result.final_fabric.clone().unwrap_or(fabric.clone());
-    primary_result.print_ascii(&final_fabric, &primary_groups);
-
-    // Build full position map: primary groups keep their positions,
-    // other-context groups inherit positions via ordinal matching within
-    // each placement_group.
-    let mut full_pos: std::collections::HashMap<usize, (usize, usize)> = std::collections::HashMap::new();
-
-    // Map primary groups back to original gids
-    // Collect (pg -> [positions in order]) for the primary context
-    let mut primary_pg_positions: std::collections::HashMap<usize, Vec<(usize, (usize, usize))>> = std::collections::HashMap::new();
-    for (&orig_gid, &new_gid) in &gid_remap {
-        if let Some(&pos) = primary_result.state.pos.get(&new_gid) {
-            full_pos.insert(orig_gid, pos);
-            if let Some(pg) = group_pg[orig_gid] {
-                primary_pg_positions.entry(pg).or_default().push((orig_gid, pos));
-            }
-        }
-    }
-    // Sort each pg's list by original gid for deterministic ordinal matching
-    for v in primary_pg_positions.values_mut() { v.sort_by_key(|&(gid, _)| gid); }
-
-    // For each secondary context, build (pg -> [gids in order]) and match ordinally
-    for &ctx in &contexts {
-        if Some(ctx) == primary_ctx { continue; }
-        let mut secondary_pg_gids: std::collections::HashMap<usize, Vec<usize>> = std::collections::HashMap::new();
-        for gid in 0..packed_groups.len() {
-            if group_ctx[gid] != Some(ctx) { continue; }
-            if let Some(pg) = group_pg[gid] {
-                secondary_pg_gids.entry(pg).or_default().push(gid);
-            }
-        }
-        for (pg, gids) in &mut secondary_pg_gids { gids.sort(); }
-
-        for (pg, sec_gids) in &secondary_pg_gids {
-            if let Some(pri_entries) = primary_pg_positions.get(pg) {
-                for (i, &sec_gid) in sec_gids.iter().enumerate() {
-                    if i < pri_entries.len() {
-                        full_pos.insert(sec_gid, pri_entries[i].1);
-                    }
-                }
-            }
-        }
-    }
+    let final_fabric = result.final_fabric.as_ref().unwrap_or(&fabric);
+    result.print_ascii(final_fabric, &all_groups);
 
     println!("\n=== Multi-context position assignment ===");
     for gid in 0..packed_groups.len() {
         let ctx = group_ctx[gid];
         let pg = group_pg[gid];
-        let pos = full_pos.get(&gid);
+        let pos = result.state.pos.get(&gid);
         println!("  Group {}: ctx={:?}, pg={:?}, pos={:?}", gid, ctx, pg, pos);
     }
 
-    // Build a full result with all positions
-    let mut result = primary_result;
-    result.state.pos = full_pos;
-    result.final_fabric = Some(final_fabric.clone());
-
     let base = file_name.replace(".pb", "");
-    let all_cluster = placer::cluster_membership_from_contexts(nodes, packed_groups);
-    let full_problem = PlacementProblem {
-        fabric: final_fabric,
+    let viz_problem = PlacementProblem {
+        fabric: final_fabric.clone(),
         groups: all_groups.clone(),
         connections: all_connections,
-        cluster_membership: all_cluster,
+        cluster_membership: placer::cluster_membership_from_contexts(nodes, packed_groups),
+        co_location_sets: problem.co_location_sets.clone(),
+        group_context: problem.group_context.clone(),
+        blocked_contexts: problem.blocked_contexts.clone(),
     };
-    result.write_dot_files(&format!("{}_placement", base), &full_problem);
+    result.write_dot_files(&format!("{}_placement", base), &viz_problem);
     result.write_cost_csv(&format!("{}_placement_cost.csv", base));
 
     result
@@ -2238,12 +2208,18 @@ mod test {
             groups: grps_a.clone(),
             connections: conns_a.clone(),
             cluster_membership: placer::single_cluster(&grps_a),
+            co_location_sets: Vec::new(),
+            group_context: HashMap::new(),
+            blocked_contexts: HashMap::new(),
         };
         let prob_b = PlacementProblem {
             fabric: fabric.clone(),
             groups: grps_b.clone(),
             connections: conns_b.clone(),
             cluster_membership: placer::single_cluster(&grps_b),
+            co_location_sets: Vec::new(),
+            group_context: HashMap::new(),
+            blocked_contexts: HashMap::new(),
         };
 
         let config = AnnealConfig {
@@ -2282,6 +2258,9 @@ mod test {
                 groups: grps.clone(),
                 connections: conns.clone(),
                 cluster_membership: cluster,
+                co_location_sets: Vec::new(),
+                group_context: HashMap::new(),
+                blocked_contexts: HashMap::new(),
             };
             let cfg = AnnealConfig {
                 max_seconds: 30.0,

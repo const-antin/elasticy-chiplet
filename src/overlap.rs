@@ -173,11 +173,16 @@ mod test {
 
         let (groups, connections) = crate::hwsim::passes::placer::extract_problem(&nodes, &packed_groups);
         let cluster_membership = crate::hwsim::passes::placer::cluster_membership_from_contexts(&nodes, &packed_groups);
+        let (co_location_sets, group_context) = crate::hwsim::passes::placer::build_co_location_from_contexts(&nodes, &packed_groups);
+        let blocked_contexts = crate::hwsim::passes::placer::detect_cross_context_blocking(&nodes, &packed_groups, &group_context);
         let problem = crate::hwsim::passes::placer::PlacementProblem {
             fabric: placement.final_fabric.as_ref().unwrap_or(&fabric).clone(),
             groups: groups.clone(),
             connections,
             cluster_membership,
+            co_location_sets,
+            group_context,
+            blocked_contexts,
         };
         placement.write_dot_files(&format!("{}_placement", output_name), &problem);
         placement.print_ascii(placement.final_fabric.as_ref().unwrap_or(&fabric), &groups);
