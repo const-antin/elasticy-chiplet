@@ -6,13 +6,12 @@ mod test {
         graph::{
             function::{BaseOp, Operation, TypelessFunction, ValueType},
             nodes::{
-                AddressReader, AddressWriter, Broadcast, Map, Node, NodeMeta,
-                RepeatStatic, next_id,
+                AddressReader, AddressWriter, Broadcast, Bufferize, Map, Node, NodeMeta, RepeatStatic, next_id
             },
             tile::SymTileDim,
         },
         passes::{
-            broadcast_to_tree::BroadcastToTreePass, downtiler::Downtiler, partition_to_tree::PartitionToTreePass, placer::{CgraFabric, mini_fabric}, reassemble_to_tree::ReassembleToTreePass
+            broadcast_to_tree::BroadcastToTreePass, downtiler::Downtiler, partition_to_tree::PartitionToTreePass, placer::{CgraFabric, default_fabric, mini_fabric}, reassemble_to_tree::ReassembleToTreePass
         },
         scalar::Scalar,
     };
@@ -78,6 +77,19 @@ mod test {
         let rpt = RepeatStatic::new_with_tile_size(in_ch, count, out_ch, tile_size.clone());
         (out_ch, Box::new(rpt))
     }
+
+    fn gen_bufferize_boundary(in_ch: ChannelID, tile_size: [SymTileDim; 2], rank: usize, priority: usize) -> (ChannelID, Box<dyn Node>) {
+        let out_ch = ChannelID::new();
+        let tok_backloop = ChannelID::new();
+        let mut buf = Bufferize::new_inlined_streamify_with_tile_size(
+            vec![in_ch], 
+            vec![tok_backloop], 
+            vec![tok_backloop], 
+            vec![out_ch], rank, vec![], false, None, next_id(), tile_size);
+        buf.evict_priority = Some(priority as u8);
+        (out_ch, Box::new(buf))
+    }
+
 
     /// Full overlap pipeline: downtile → tree passes → pack → place → codegen → verify co-location.
     fn run_overlap_pipeline(
@@ -338,38 +350,46 @@ mod test {
         let output_name = "examples/lin_square_over_lin_lin";
         let ts = [SymTileDim::Static(128), SymTileDim::Static(128)];
         let par_factor = 1;
-        let batch_size = 2;
+
+        let reader_tag_x = 0;
+        let reader_tag_a = 1;
+        let reader_tag_b = 2;
+        let gemm_tag_a = 3;
+        let gemm_tag_b = 4;
+        let bc_tag = 5;
+        let writer_tag = 6;
+        let buffer_tag = 7;
 
         // Context 1: Lin → Square  (x → W·x → (·)² → write)
         let k1 = {
-            let (_, out_x, x)        = gen_ar(vec![SymTileDim::Static(batch_size)], ts.clone());
-            let (_, out_wa, wa)      = gen_ar(vec![], ts.clone());
-            let (out_wa_r, wa_rpt)   = gen_rpt(out_wa, batch_size, ts.clone());
-            let (out_a, a)           = gen_mm(out_x, out_wa_r, ts.clone());
-            let (out_bc1, out_bc2, bc) = gen_bc(out_a, ts.clone());
-            let (out_sq, sq)         = gen_mm(out_bc1, out_bc2, ts.clone());
+            let (_, out_x, x)        = gen_ar(vec![SymTileDim::Static(1)], ts.clone());
+            let (_, out_wa, wa)      = gen_ar(vec![SymTileDim::Static(1)], ts.clone());
+            let (out_a, a_x_wa)           = gen_mm(out_x, out_wa, ts.clone());
+            let (out_bc1, out_bc2, bc_a_x_wa) = gen_bc(out_a, ts.clone());
+            let (out_buf_interm, buf_interm) = gen_bufferize_boundary(out_bc1, ts.clone(), 0, 1);
+            let (out_sq, sq_buf_interm_bc2)         = gen_mm(out_buf_interm, out_bc2, ts.clone());
             let (_, aw)              = gen_aw(out_sq, ts.clone());
             vec![
-                tag(x, 1, 0), tag(wa, 1, 1), tag(wa_rpt, 1, 2),
-                tag(a, 1, 3), tag(bc, 1, 4), tag(sq, 1, 5), tag(aw, 1, 6),
+                tag(x, 1, reader_tag_x), tag(wa, 1, reader_tag_a), 
+                tag(a_x_wa, 1, gemm_tag_a), tag(bc_a_x_wa, 1, bc_tag),
+                tag(buf_interm, 1, buffer_tag), tag(sq_buf_interm_bc2, 1, gemm_tag_b),
+                tag(aw, 1, writer_tag),
             ]
         };
 
         // Context 2: Lin → Lin  (x → Wa·x → Wb·(·) → write)
         let k2 = {
-            let (_, out_x, x)        = gen_ar(vec![SymTileDim::Static(batch_size)], ts.clone());
-            let (_, out_wa, wa)      = gen_ar(vec![], ts.clone());
-            let (out_wa_r, wa_rpt)   = gen_rpt(out_wa, batch_size, ts.clone());
-            let (_, out_wb, wb)      = gen_ar(vec![], ts.clone());
-            let (out_wb_r, wb_rpt)   = gen_rpt(out_wb, batch_size, ts.clone());
-            let (out_a, a)           = gen_mm(out_x, out_wa_r, ts.clone());
-            let (out_b, b)           = gen_mm(out_a, out_wb_r, ts.clone());
-            let (_, c)               = gen_aw(out_b, ts.clone());
+            let (_, out_x,  x)        = gen_ar(vec![SymTileDim::Static(1)], ts.clone());
+            let (_, out_wa, wa)      = gen_ar(vec![SymTileDim::Static(1)], ts.clone());
+            let (_, out_wb, wb)      = gen_ar(vec![SymTileDim::Static(1)], ts.clone());
+            let (out_a, a_x_wa)           = gen_mm(out_x, out_wa, ts.clone());
+            let (out_b, b_a_x_wa)           = gen_mm(out_a, out_wb, ts.clone());
+            let (_, aw)               = gen_aw(out_b, ts.clone());
             vec![
-                tag(x, 2, 0), tag(wa, 2, 1), tag(wa_rpt, 2, 2),
-                tag(a, 2, 3),
-                tag(wb, 2, 7), tag(wb_rpt, 2, 8),
-                tag(b, 2, 5), tag(c, 2, 6),
+                tag(x, 2, reader_tag_x), tag(wa, 2, reader_tag_a), 
+                tag(a_x_wa, 2, gemm_tag_a), tag(b_a_x_wa, 2, gemm_tag_b),
+                tag(wb, 2, reader_tag_b), 
+                tag(aw, 2, writer_tag),
             ]
         };
 
