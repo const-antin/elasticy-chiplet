@@ -46,13 +46,14 @@ ReconfigurableIO_3META_Config reader = ReconfigurableIO_3META_Config {
         out_shape: vecFromListPad(Cons(fromInteger(32), Cons(fromInteger(1), Cons(fromInteger(1), Cons(fromInteger(8), Nil)))), fromInteger(0)), 
         stride: vecFromListPad(Cons(fromInteger(1), Cons(fromInteger(1), Cons(fromInteger(1), Cons(fromInteger(1), Nil)))), fromInteger(0)), 
         transposed: False, 
-        file_path_id: fromInteger(0) }
+        file_path_id: fromInteger(0), ragged: replicate(False) }
         ),
     mu1: tagged Invalid, // Valid tagged Tag_Printer PrinterConfig {input_idx: fromInteger(2)}, 
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:0, compute_type: ComputeType_IO },
     targets: replicate(tagged Valid GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_PMU }, pid: 0 }),
+    placement: tagged Invalid,
     ready: True
  };
 
@@ -67,7 +68,8 @@ ReconfigurablePMU_3META_COMPUTE_Config config_1 = ReconfigurablePMU_3META_COMPUT
     cu1: tagged Invalid,
     id: StreamID{ id:0, compute_type: ComputeType_PMU },
     targets: targets_pmu_0,
-    ready: False
+    ready: False,
+    placement: tagged Valid Location{ x: fromInteger(2), y: fromInteger(1) }
  };
  Vector#(NUM_PORTS, Maybe#(GlobalPortID)) targets_pmu_1 = replicate(tagged Invalid);
 targets_pmu_1[0] = tagged Valid GlobalPortID{ sid: StreamID{ id:2, compute_type:ComputeType_PMU }, pid: 0 };
@@ -80,7 +82,8 @@ ReconfigurablePMU_3META_COMPUTE_Config config_2 = ReconfigurablePMU_3META_COMPUT
     cu1: tagged Invalid,
     id: StreamID{ id:1, compute_type: ComputeType_PMU },
     targets: targets_pmu_1,
-    ready: False
+    ready: False,
+    placement: tagged Valid Location{ x: fromInteger(2), y: fromInteger(3) }
  };
  Vector#(NUM_PORTS, Maybe#(GlobalPortID)) targets_pmu_2 = replicate(tagged Invalid);
 targets_pmu_2[0] = tagged Valid GlobalPortID{ sid: StreamID{ id:3, compute_type:ComputeType_PMU }, pid: 0 };
@@ -93,7 +96,8 @@ ReconfigurablePMU_3META_COMPUTE_Config config_3 = ReconfigurablePMU_3META_COMPUT
     cu1: tagged Invalid,
     id: StreamID{ id:2, compute_type: ComputeType_PMU },
     targets: targets_pmu_2,
-    ready: False
+    ready: False,
+    placement: tagged Valid Location{ x: fromInteger(4), y: fromInteger(5) }
  };
  Vector#(NUM_PORTS, Maybe#(GlobalPortID)) targets_pmu_3 = replicate(tagged Invalid);
 targets_pmu_3[0] = tagged Valid GlobalPortID{ sid: StreamID{ id:4, compute_type:ComputeType_PMU }, pid: 0 };
@@ -106,7 +110,8 @@ ReconfigurablePMU_3META_COMPUTE_Config config_4 = ReconfigurablePMU_3META_COMPUT
     cu1: tagged Invalid,
     id: StreamID{ id:3, compute_type: ComputeType_PMU },
     targets: targets_pmu_3,
-    ready: False
+    ready: False,
+    placement: tagged Valid Location{ x: fromInteger(4), y: fromInteger(3) }
  };
  Vector#(NUM_PORTS, Maybe#(GlobalPortID)) targets_pmu_4 = replicate(tagged Invalid);
 targets_pmu_4[1] = tagged Valid GlobalPortID{ sid: StreamID{ id:4, compute_type:ComputeType_PMU }, pid: 1 };
@@ -118,7 +123,8 @@ ReconfigurablePMU_3META_COMPUTE_Config config_5 = ReconfigurablePMU_3META_COMPUT
     cu1: tagged Invalid,
     id: StreamID{ id:4, compute_type: ComputeType_PMU },
     targets: targets_pmu_4,
-    ready: False
+    ready: False,
+    placement: tagged Valid Location{ x: fromInteger(2), y: fromInteger(1) }
  };
 
   InstructionEncoder#(AnyGroupConfig) encoder <- mkInstructionEncoder;

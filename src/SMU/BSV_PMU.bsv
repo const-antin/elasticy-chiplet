@@ -1542,7 +1542,6 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
             rg_next_to_dequeue <= tagged Invalid;
             rg_head <= tagged Invalid;
             rg_next_pending_load <= tagged Invalid;
-            rg_priority <= tagged Invalid;
             configured <= CONFIGURED;
         end
     endmethod
