@@ -59,7 +59,6 @@ module mkReconfigurableMetaUnitSmokeTest (Test);
                 `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Set config: ", fshow(x)));
             endaction 
             action 
-                meta_unit.set_default_config();
                 $display("Set default config");
             endaction 
             action 

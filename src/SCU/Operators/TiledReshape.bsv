@@ -18,13 +18,11 @@ typedef 4 ACCUM_TILED_RETILE_NUM_OUTPUTS;
 
 // TiledReshape
 interface TileReshape_IFC;
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
-    method Action set_state(ReconfigurableMetaUnitState state);
-    method Action set_default_config();
-    method Bool active();
+    method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
 
     interface RecvCommit#(ChannelMessageBits) recv;
     interface SendCommit#(Maybe#(ChannelMessageBits)) send;
+    method Bool all_outputs_end_token_dequeued();
 endinterface
 
 (* synthesize *)
@@ -51,8 +49,8 @@ module mkTiledReshape#(
     RWire#(Bool) next_dequeue_input <- mkRWire();
     RWire#(Bool) next_started_padding <- mkRWire();
     
-    Wire#(Bool) activityWire <- mkDWire(False);
     Wire#(Bool) input_used <- mkDWire(False);
+    Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, True);
 
     Wire#(ChannelMessage) input_message <- mkWire;
     Wire#(Maybe#(ChannelMessage)) output_message <- mkDWire(tagged Invalid);
@@ -137,55 +135,23 @@ module mkTiledReshape#(
         end 
     endrule
 
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
+    method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
         reconfiguring.send();
-        let prev_configured = configured;
 
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_TiledReshape .x) begin 
             chunk_size <= x.chunk_size; num_cols <= x.num_cols; num_rows <= x.num_rows; pad_value <= x.pad_value;
-            configured <= SELECTED_BUT_NOT_CONFIGURED;
-        end else begin 
-            configured <= NOT_SELECTED;
-        end 
-
-
-        Maybe#(ReconfigurableMetaUnitState) state = tagged Invalid;
-        if (prev_configured == CONFIGURED) begin 
-            state = tagged Valid tagged Tag_TiledReshape TiledReshapeState {
-                col_this_rank: col_this_rank,
-                count_this_rank: count_this_rank,
-                row_this_rank: row_this_rank,
-                started_padding: started_padding
-            };
-        end
-        return state;
-    endmethod
-    
-    method Action set_state(ReconfigurableMetaUnitState state);
-        if (state matches tagged Tag_TiledReshape .s &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin 
-            col_this_rank <= s.col_this_rank;
-            count_this_rank <= s.count_this_rank;
-            row_this_rank <= s.row_this_rank;
-            started_padding <= s.started_padding;
-            configured <= CONFIGURED;
-        end
-        reconfiguring.send();
-    endmethod
-
-    method Action set_default_config();
-        if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
+            rg_outputs_end_token_acked[0] <= False;
             col_this_rank <= 0;
             count_this_rank <= 0;
             row_this_rank <= 0;
             started_padding <= False;
             configured <= CONFIGURED;
-        end
-        reconfiguring.send();
+        end else begin 
+            configured <= NOT_SELECTED;
+            rg_outputs_end_token_acked[0] <= True;
+        end 
     endmethod
-
-    method Bool active();
-        return activityWire;
-    endmethod
+    
 
     interface RecvCommit recv;
         method Action datain(ChannelMessageBits msg_bits);
@@ -199,7 +165,6 @@ module mkTiledReshape#(
 
     interface SendCommit send;
         method Action ack();
-            activityWire <= True;
 
             if (next_dequeue_input.wget() matches tagged Valid .v) begin
                 input_used <= v;
@@ -220,10 +185,18 @@ module mkTiledReshape#(
                 $display("Setting started_padding to %d", v);
                 started_padding <= v;
             end
+
+            if (maybe_channel_inner_stream_end(output_message)) begin
+                rg_outputs_end_token_acked[1] <= True;
+            end
         endmethod
 
         method Maybe#(ChannelMessageBits) dataout();
             return fmap(pack, output_message);
         endmethod
     endinterface
+
+    method Bool all_outputs_end_token_dequeued();
+        return rg_outputs_end_token_acked[1];
+    endmethod
 endmodule

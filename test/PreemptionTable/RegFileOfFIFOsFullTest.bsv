@@ -597,4 +597,3 @@ module mkRegFileOfFIFOsFullTest (Test);
 endmodule
 
 endpackage
-

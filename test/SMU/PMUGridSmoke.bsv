@@ -52,7 +52,6 @@ module mkPMUGridSmoke(Test);
                 });
             endaction
             action
-                pmu_unit.set_default_config();
             endaction
             action 
                 input_fifos[0].enq(pack(ChannelMessage { body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 0, 0, 0), id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }, ctr: 0 }));

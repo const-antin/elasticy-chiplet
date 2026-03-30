@@ -79,7 +79,6 @@ module mkBSVPMUL2DeallocTest(Test);
             };
             let _st <- pmu_unit.set_new_config(cfg);
         endaction
-        action pmu_unit.set_default_config(); endaction
 
         // -- Batch 1: fill ALL sets --
         $display("[%0t] L2_DEALLOC: Storing %0d tiles (all %0d sets)", $time, total_tiles, valueOf(SETS));
@@ -222,7 +221,6 @@ module mkBSVPMUL2NonDeallocReadTest(Test);
             };
             let _st <- pmu_unit.set_new_config(cfg);
         endaction
-        action pmu_unit.set_default_config(); endaction
 
         // Store 3 tiles with distinct data
         while (tiles_stored < num_tiles) action
@@ -392,7 +390,6 @@ module mkBSVPMUL2PreemptReadbackTest(Test);
             };
             let _st <- pmu_unit.set_new_config(cfg);
         endaction
-        action pmu_unit.set_default_config(); endaction
 
         // Store 3 tiles (partial, st=0 for all, no token emitted)
         while (tiles_stored < 3) action
@@ -524,7 +521,6 @@ module mkBSVPMUL2PreemptDuringLoadTest(Test);
             };
             let _st <- pmu_unit.set_new_config(cfg);
         endaction
-        action pmu_unit.set_default_config(); endaction
 
         // Store all tiles
         while (tiles_stored < total_tiles) action

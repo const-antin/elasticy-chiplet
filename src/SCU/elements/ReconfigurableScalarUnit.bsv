@@ -33,10 +33,9 @@ typedef enum {
 
 // Definition of encompassing unit
 interface ReconfigurableComputeUnit_IFC;
-    method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
-    method Action set_state(Maybe#(ReconfigurableComputeUnitState) state);
-    method Action set_default_config();
-    method Bool active();
+    method Action set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
+    (* always_ready *)
+    method Bool all_outputs_end_token_dequeued();
 endinterface
 
 function SelectedCU get_selected_cu(Maybe#(ReconfigurableComputeUnitConfig) new_config);
@@ -244,7 +243,7 @@ module mkReconfigurableComputeUnit#(
         end
     endrule
 
-    method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
+    method Action set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
         reconfiguring.send();
 
         // Decode input/output indices from config
@@ -257,192 +256,16 @@ module mkReconfigurableComputeUnit#(
             output_selector <= replicate(tagged Invalid);
         end
 
-        Vector#(4, Maybe#(ReconfigurableComputeUnitState)) c_old = replicate(tagged Invalid);
-        c_old[0] <- accum.set_new_config(new_config);
-        c_old[1] <- accumbigtile.set_new_config(new_config);
-        c_old[2] <- unarymap.set_new_config(new_config);
-        c_old[3] <- binarymap.set_new_config(new_config);
-
-        Maybe#(ReconfigurableComputeUnitState) c_to_store = tagged Invalid;
-        for (UInt#(32) i = 0; i < 4; i = i + 1) begin
-            if (c_old[i] matches tagged Valid .c) begin
-                c_to_store = c_old[i];
-            end
-        end
-
-        return c_to_store;
+        accum.set_new_config(new_config);
+        accumbigtile.set_new_config(new_config);
+        unarymap.set_new_config(new_config);
+        binarymap.set_new_config(new_config);
     endmethod
 
-    method Action set_state(Maybe#(ReconfigurableComputeUnitState) state);
-        reconfiguring.send();
-        if (state matches tagged Valid .v) begin
-            accum.set_state(v);
-            accumbigtile.set_state(v);
-            unarymap.set_state(v);
-            binarymap.set_state(v);
-        end
-    endmethod
-
-    method Action set_default_config();
-        reconfiguring.send();
-        accum.set_default_config();
-        accumbigtile.set_default_config();
-        unarymap.set_default_config();
-        binarymap.set_default_config();
-    endmethod
-
-    method Bool active();
-        return accum.active() || accumbigtile.active() || unarymap.active() || binarymap.active();
+    method Bool all_outputs_end_token_dequeued();
+        return accum.all_outputs_end_token_dequeued()
+            && accumbigtile.all_outputs_end_token_dequeued()
+            && unarymap.all_outputs_end_token_dequeued()
+            && binarymap.all_outputs_end_token_dequeued();
     endmethod
 endmodule
-// 
-// module mkReconfigurableComputeUnitTest (Empty);
-//     Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) interconnect <- replicateM(mkFIFOF());
-//     Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) into_preempt <- replicateM(mkFIFOF());
-//     Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) from_preempt <- replicateM(mkFIFOF());
-//     Vector#(NUM_PORTS, FIFOF#(GlobalPortID)) preemptrequest <- replicateM(mkFIFOF());
-//     FIFOF#(StreamID) unblock_token <- mkFIFOF();
-// 
-//     function create_input_adapter(i);
-//         return mkInputAdapter(
-//             interconnect[i], 
-//             preemptrequest[i], 
-//             from_preempt[i], 
-//             into_preempt[i], 
-//             unblock_token,
-//             fromInteger(i), 
-//             "adapter");
-//     endfunction 
-// 
-//     let inputs <- genWithM(create_input_adapter);
-//     function FIFOF#(ChannelMessage) toFIFOF(InputAdapter_IFC x) = x.fifof;
-// 
-//     let outputs <- replicateM(mkFIFOF());
-// 
-//     ReconfigurableComputeUnit_IFC compute_unit <- mkReconfigurableComputeUnit(
-//         map(toFIFOF, inputs), 
-//         outputs, 
-//         0
-//     );
-// 
-//     function UInt#(3) idToStorageLocation(GlobalPortID x);
-//         return truncate(x.sid.id * fromInteger(valueOf(NUM_PORTS)) + extend(x.pid));
-//     endfunction
-// 
-//     PreemptionTable_IFC#(8, 5, NUM_PORTS) preemption_table <- mkPreemptionTable(
-//         into_preempt,
-//         map(fifofToFifo, from_preempt),
-//         preemptrequest,
-//         idToStorageLocation
-//     );
-// 
-//     ReconfigurableComputeUnitSnapshot cfg_a = tuple2(
-//         tagged Valid tagged Tag_BinaryMap 
-//                 BinaryMapConfig {
-//                     opc: ADD_BF16,
-//                     input_idx: cons(0, cons(1, nil)),
-//                     output_idx: 0
-//                 }
-//             
-//         , tagged Invalid 
-//     );
-//     ReconfigurableComputeUnitSnapshot cfg_b = tuple2(
-//         tagged Valid tagged Tag_UnaryMap 
-//             UnaryMapConfig {
-//                 opc: NEGATE_BF16, 
-//                 input_idx: 0,
-//                 output_idx: 0
-//             }
-//         
-//         , tagged Invalid
-//     );
-// 
-//     let fsm <- mkAutoFSM (
-//         par 
-//             seq 
-//                 action 
-//                     let x <- compute_unit.configure(
-//                         cfg_a
-//                     );
-//                     $display("Configured (x)");
-//                 endaction 
-// // 
-//                 repeat (2)
-//                 action 
-//                     interconnect[0].enq(ChannelMessage{
-//                         body: tagged Tag_Data tuple2(tagged Tag_Tile 0, 0),
-//                         id: GlobalPortID{sid: StreamID { id: 0, compute_type: ComputeType_CU }, pid:0}
-//                     });
-//                     interconnect[1].enq(ChannelMessage{
-//                         body: tagged Tag_Data tuple2(tagged Tag_Tile 1, 0),
-//                         id: GlobalPortID{sid: StreamID { id: 1, compute_type: ComputeType_CU }, pid:1}
-//                     });
-//                     $display("Sent input ");
-//                 endaction 
-// // 
-//                 action 
-//                     let x <- compute_unit.configure(
-//                         cfg_b
-//                     );
-//                     $display("Configured (y)");
-//                 endaction 
-//                 
-//                 action 
-//                     interconnect[0].enq(ChannelMessage{
-//                         body: tagged Tag_Data tuple2(tagged Tag_Tile 2, 0),
-//                         id: GlobalPortID{sid: StreamID { id: 1, compute_type: ComputeType_CU }, pid:0}
-//                     });
-//                     $display("Sent input (2)");
-//                 endaction
-//             endseq 
-// 
-//             seq 
-//                 while (True) seq 
-//                     $display("Output: ", fshow(outputs[0].first));
-//                     outputs[0].deq;
-//                 endseq
-//             endseq 
-//         endpar 
-//     );
-// 
-// endmodule
-// 
-// module mkAccumTest (Empty);
-//     ALU alu <- mkALU;
-//     Vector#(ACCUM_NUM_INPUTS, FIFOF#(ChannelMessage)) input_fifos <- replicateM(mkFIFOF);
-//     Vector#(ACCUM_NUM_OUTPUTS, FIFOF#(ChannelMessage)) output_fifos <- replicateM(mkFIFOF);
-// 
-//     Reg#(SelectedCU) accum_selected <- mkReg(Accum_Selected);
-// 
-//     Accum_IFC accum <- mkAccum(alu.compute_binary, input_fifos, output_fifos, accum_selected);
-// 
-//     mkAutoFSM(
-//         par 
-//         seq 
-//             action 
-//             let state <- accum.allocate(tuple2(
-//                 tagged Valid tagged Tag_Accum AccumulateConfig {
-//                     opc: ADD_BF16,
-//                     rank: 0,
-//                     input_idx: 0,
-//                     output_idx: 0
-//                 },
-//                 tagged Invalid
-//             ));
-//             endaction 
-//             action 
-//                 input_fifos[0].enq(ChannelMessage {body: tagged Tag_Data tuple2(tagged Tag_Tile 0, 10), id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_CU }, pid: 0}});
-//                 input_fifos[1].enq(ChannelMessage {body: tagged Tag_Data tuple2(tagged Tag_Tile 1, 0), id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_CU }, pid: 1}});
-//             endaction
-//             endseq 
-//             action 
-//                 $display("Output: %s", fshow(output_fifos[1].first));
-//                 output_fifos[1].deq;
-//             endaction 
-//             action 
-//                 $display("Output: %s", fshow(output_fifos[0].first));
-//                 output_fifos[0].deq;
-//             endaction 
-//         endpar 
-//     );
-// endmodule 

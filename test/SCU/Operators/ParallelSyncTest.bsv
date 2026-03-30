@@ -72,7 +72,6 @@ module mkParallelSyncTest (Test);
                 output_idx: cons(0, cons(1, nil))
             });
         endaction
-        action ps.set_default_config(); endaction
 
         // a=(data=10, st=0), b=(data=20, st=5)
         // Expected: out[0]=(10, st=5), out[1]=(20, st=5)

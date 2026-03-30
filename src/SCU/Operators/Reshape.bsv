@@ -26,13 +26,11 @@ import FShow::*;
 //   stops have been seen, the triggering stop is promoted by one level.
 
 interface Reshape_IFC;
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
-    method Action set_state(ReconfigurableMetaUnitState state);
-    method Action set_default_config();
-    method Bool active();
+    method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
 
     interface RecvCommit#(ChannelMessageBits) recv;
     interface SendCommit#(Maybe#(ChannelMessageBits)) send;
+    method Bool all_outputs_end_token_dequeued();
 endinterface
 
 (* synthesize *)
@@ -63,8 +61,8 @@ module mkReshape#(
     RWire#(EndToken) next_held_end_token <- mkRWire();
     RWire#(Bool) next_dequeue_input <- mkRWire();
 
-    Wire#(Bool) activityWire <- mkDWire(False);
     Wire#(Bool) input_used <- mkDWire(False);
+    Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, True);
 
     Wire#(ChannelMessage) input_message <- mkWire;
     Wire#(Maybe#(ChannelMessage)) output_message <- mkDWire(tagged Invalid);
@@ -173,59 +171,28 @@ module mkReshape#(
         end
     endrule
 
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
+    method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
         reconfiguring.send();
-        let prev_configured = configured;
 
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_Reshape .x) begin
             split_dim <= x.split_dim;
             chunk_size <= x.chunk_size;
             pad_value <= x.pad_value;
-            configured <= SELECTED_BUT_NOT_CONFIGURED;
-        end else begin
-            configured <= NOT_SELECTED;
-        end
-
-        Maybe#(ReconfigurableMetaUnitState) state = tagged Invalid;
-        if (prev_configured == CONFIGURED) begin
-            state = tagged Valid tagged Tag_Reshape ReshapeState {
-                counter: counter,
-                padding: is_padding,
-                pad_remaining: pad_remaining,
-                held_stop: held_stop,
-                held_end_token: held_end_token
-            };
-        end
-        return state;
-    endmethod
-
-    method Action set_state(ReconfigurableMetaUnitState state);
-        reconfiguring.send();
-        if (state matches tagged Tag_Reshape .s &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin
-            counter <= s.counter;
-            is_padding <= s.padding;
-            pad_remaining <= s.pad_remaining;
-            held_stop <= s.held_stop;
-            held_end_token <= s.held_end_token;
-            configured <= CONFIGURED;
-        end
-    endmethod
-
-    method Action set_default_config();
-        reconfiguring.send();
-        if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
             counter <= 0;
             is_padding <= False;
             pad_remaining <= 0;
             held_stop <= 0;
             held_end_token <= 0;
             configured <= CONFIGURED;
+            rg_outputs_end_token_acked[0] <= False;
+        end else begin
+            configured <= NOT_SELECTED;
+            rg_outputs_end_token_acked[0] <= True;
         end
     endmethod
 
-    method Bool active();
-        return activityWire;
-    endmethod
+
+
 
     interface RecvCommit recv;
         method Action datain(ChannelMessageBits msg_bits);
@@ -239,7 +206,7 @@ module mkReshape#(
 
     interface SendCommit send;
         method Action ack();
-            activityWire <= True;
+            if (maybe_channel_inner_stream_end(output_message)) rg_outputs_end_token_acked[1] <= True;
 
             if (next_dequeue_input.wget() matches tagged Valid .v) begin
                 input_used <= v;
@@ -265,4 +232,8 @@ module mkReshape#(
             return fmap(pack, output_message);
         endmethod
     endinterface
+
+    method Bool all_outputs_end_token_dequeued();
+        return rg_outputs_end_token_acked[1];
+    endmethod
 endmodule

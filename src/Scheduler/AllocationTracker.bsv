@@ -37,6 +37,13 @@ module mkAllocationTracker(AllocationTracker#(num_resources, num_slots))
             return tagged Invalid;
     endfunction
 
+    rule display_mapping;
+        $display("Allocation Tracker Mapping:");
+        for (Integer i = 0; i < valueOf(num_resources); i = i + 1) begin
+            $display("Resource %0d: %s", i, fshow(presently_mapped[i]));
+        end
+    endrule 
+
     method Maybe#(UInt#(TLog#(num_resources))) lookup(GlobalPortID id) = do_lookup(id);
     method Maybe#(UInt#(TLog#(num_resources))) lookup2(GlobalPortID id) = do_lookup(id);
     method Maybe#(UInt#(TLog#(num_resources))) lookup3(GlobalPortID id) = do_lookup(id);

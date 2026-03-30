@@ -131,4 +131,3 @@ module mkRegFileOfFIFOs(RegFileOfFIFOs#(num_fifos, fifo_depth, fifo_type))
 endmodule
 
 endpackage
-

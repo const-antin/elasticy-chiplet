@@ -56,4 +56,3 @@ module mkFIFONto1_TMul_6_NUM_PORTS_GlobalPortID(FIFONto1_IFC#(TMul#(6, NUM_PORTS
     return f;
 endmodule
 endpackage
-

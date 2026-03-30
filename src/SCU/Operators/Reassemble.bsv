@@ -20,10 +20,8 @@ interface Reassemble_IFC;
     interface Vector#(REASSEMBLE_MAX_NUM_INPUTS, RecvCommit#(ChannelMessageBits)) recv_inputs;
     interface SendCommit#(Maybe#(ChannelMessageBits)) send;
 
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
-    method Action set_state(ReconfigurableMetaUnitState state);
-    method Action set_default_config();
-    method Bool active();
+    method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
+    method Bool all_outputs_end_token_dequeued();
 endinterface
 
 (* synthesize *)
@@ -39,7 +37,6 @@ module mkReassemble#(
     Reg#(UInt#(8)) idx_hi <- mkReg(0);
     Reg#(Vector#(MAX_FANIN, UInt#(TLog#(MAX_PARTITION)))) partition_indices <- mkReg(replicate(0));
     
-    Wire#(Bool) activityWire <- mkDWire(False);
     Wire#(Bool) input_used <- mkDWire(False);
     Wire#(Maybe#(UInt#(TLog#(NUM_PORTS)))) next_port <- mkDWire(tagged Invalid);
     Wire#(Bool) select_used <- mkDWire(False);
@@ -48,6 +45,7 @@ module mkReassemble#(
 
     Wire#(Maybe#(ChannelMessage)) output_message <- mkDWire(tagged Invalid);
     Wire#(ChannelMessage) select_message <- mkWire;
+    Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, True);
 
     // Priority-encode the first '1' bit position in a 128-bit selector.
     function Maybe#(UInt#(8)) firstOne128(Bit#(128) x);
@@ -164,53 +162,32 @@ module mkReassemble#(
 
     interface SendCommit send ;
         method Action ack();
+            if (maybe_channel_inner_stream_end(output_message)) rg_outputs_end_token_acked[1] <= True;
             select_used <= True;
             input_used <= True;
-            activityWire <= True;
         endmethod
         method Maybe#(ChannelMessageBits) dataout();
             return fmap(pack, output_message);
         endmethod
     endinterface
 
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
+    method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
         reconfiguring.send();
-        let prev_configured = configured;
         ConfiguredState next_configured = NOT_SELECTED;
-        // Load configuration values from the provided snapshot when it's a Reassemble config
         if (new_config matches tagged Valid .cfg &&& cfg matches tagged Tag_Reassemble .x) begin
-            // Directly write whole vectors once to avoid multiple writes in one rule
             partition_indices <= x.partition_indices;
             num_inputs <= x.num_inputs;
             idx_lo <= x.idx_lo;
             idx_hi <= x.idx_hi;
-            next_configured = SELECTED_BUT_NOT_CONFIGURED;
+            next_configured = CONFIGURED;
+            rg_outputs_end_token_acked[0] <= False;
+        end else begin
+            rg_outputs_end_token_acked[0] <= True;
         end
         configured <= next_configured;
-
-        // Reassemble has no internal state to snapshot/restore; return Invalid
-        Maybe#(ReconfigurableMetaUnitState) state = tagged Invalid;
-        if (prev_configured == CONFIGURED) begin
-            state = tagged Valid tagged Tag_Reassemble ReassembleState {};
-        end
-        return state;
-    endmethod
-
-    method Action set_state(ReconfigurableMetaUnitState state);
-        reconfiguring.send();
-        if (state matches tagged Tag_Reassemble .s &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin
-            configured <= CONFIGURED;
-        end
-    endmethod
-
-    method Action set_default_config();
-        reconfiguring.send();
-        if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
-            configured <= CONFIGURED;
-        end
-    endmethod
+    endmethod    
     
-    method Bool active();
-        return activityWire;
+    method Bool all_outputs_end_token_dequeued();
+        return rg_outputs_end_token_acked[1];
     endmethod
 endmodule

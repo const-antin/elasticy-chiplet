@@ -39,11 +39,10 @@ interface ReconfigurableMetaUnit_IFC;
     interface Vector#(NUM_PORTS, RecvCommit#(ChannelMessageBits)) recv_inputs;
     interface Vector#(NUM_PORTS, SendCommit#(ChannelMessageBits)) send_outputs;
 
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config, StreamID sid);
-    method Action set_state(Maybe#(ReconfigurableMetaUnitState) st);
-    method Action set_default_config();
+    method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config, StreamID sid);
+
     (* always_ready *)
-    method Bool active();
+    method Bool all_outputs_end_token_dequeued();
 endinterface 
 
 module mkReconfigurableMetaUnit#(
@@ -71,7 +70,7 @@ module mkReconfigurableMetaUnit#(
     let rotate <- mkRotate(id);
     let tiledreshape <- mkTiledReshape(id);
     let tiledretilestreamify <- mkTiledRetileStreamify(id);
-    let parallel_helper <- mkParallelHelper(id);
+    // let parallel_helper <- mkParallelHelper(id); // TEMPORARILY COMMENTED OUT
     let parallel_sync <- mkParallelSync(id);
     let deparallelize <- mkDeparallelize(id);
     let threshold_node <- mkThreshold(id);
@@ -109,7 +108,7 @@ module mkReconfigurableMetaUnit#(
             rotate.recv.datain(v);
             tiledretilestreamify.recv.datain(v);
             tiledreshape.recv.datain(v);
-            parallel_helper.recv.datain(v);
+            // parallel_helper.recv.datain(v);
             parallel_sync.recv_a.datain(v);
             deparallelize.recv_a.datain(v);
             threshold_node.recv.datain(v);
@@ -163,8 +162,8 @@ module mkReconfigurableMetaUnit#(
                 r = tagged Valid tuple2(v, tiledretilestreamify.send.ack);
             end else if (tiledreshape.send.dataout() matches tagged Valid .v) begin
                 r = tagged Valid tuple2(v, tiledreshape.send.ack);
-            end else if (parallel_helper.send()[0].dataout() matches tagged Valid .v) begin
-                r = tagged Valid tuple2(v, parallel_helper.send()[0].ack);
+            // end else if (parallel_helper.send()[0].dataout() matches tagged Valid .v) begin
+            //     r = tagged Valid tuple2(v, parallel_helper.send()[0].ack);
             end else if (parallel_sync.send()[0].dataout() matches tagged Valid .v) begin
                 r = tagged Valid tuple2(v, parallel_sync.send()[0].ack);
             end else if (deparallelize.send.dataout() matches tagged Valid .v) begin
@@ -179,8 +178,8 @@ module mkReconfigurableMetaUnit#(
                 r = tagged Valid tuple2(v, partition.send_outputs[1].ack);
             end else if (rotate.send_2.dataout() matches tagged Valid .v) begin
                 r = tagged Valid tuple2(v, rotate.send_2.ack);
-            end else if (parallel_helper.send()[1].dataout() matches tagged Valid .v) begin
-                r = tagged Valid tuple2(v, parallel_helper.send()[1].ack);
+            // end else if (parallel_helper.send()[1].dataout() matches tagged Valid .v) begin
+            //     r = tagged Valid tuple2(v, parallel_helper.send()[1].ack);
             end else if (parallel_sync.send()[1].dataout() matches tagged Valid .v) begin
                 r = tagged Valid tuple2(v, parallel_sync.send()[1].ack);
             end else if (threshold_node.send_pred.dataout() matches tagged Valid .v) begin
@@ -280,7 +279,7 @@ module mkReconfigurableMetaUnit#(
             rotate.recv.accept ||
             tiledretilestreamify.recv.accept ||
             tiledreshape.recv.accept ||
-            parallel_helper.recv.accept ||
+            // parallel_helper.recv.accept ||
             parallel_sync.recv_a.accept ||
             deparallelize.recv_a.accept ||
             threshold_node.recv.accept;
@@ -321,7 +320,7 @@ module mkReconfigurableMetaUnit#(
         // $display("Dequeued inputs rule ran");
     endrule 
 
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config, StreamID sid);
+    method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config, StreamID sid);
         reconfiguring.send();  // Prevent pass_none and other rules from firing
         
         // Decode input and output indices from config
@@ -335,112 +334,49 @@ module mkReconfigurableMetaUnit#(
             output_selector <= replicate(tagged Invalid);
         end
         
-        Vector#(20, Maybe#(ReconfigurableMetaUnitState)) c_old = replicate(tagged Invalid);
-
-        c_old[0] <- broadcast.set_new_config(new_config);
-        c_old[1] <- counter.set_new_config(new_config, sid);
-        c_old[2] <- expand_ref.set_new_config(new_config);
-        c_old[3] <- flatten.set_new_config(new_config);
-        c_old[4] <- partition.set_new_config(new_config);
-        c_old[5] <- printer.set_new_config(new_config);
-        c_old[6] <- promote.set_new_config(new_config);
-        c_old[7] <- promote_outer.set_new_config(new_config);
-        c_old[8] <- reassemble.set_new_config(new_config);
-        c_old[9] <- repeat_static.set_new_config(new_config);
-        c_old[10] <- repeat_ref.set_new_config(new_config);
-        c_old[11] <- reshape.set_new_config(new_config);
-        c_old[12] <- retile.set_new_config(new_config);
-        c_old[13] <- rotate.set_new_config(new_config);
-        c_old[14] <- tiledretilestreamify.set_new_config(new_config);
-        c_old[15] <- tiledreshape.set_new_config(new_config);
-        c_old[16] <- parallel_helper.set_new_config(new_config);
-        c_old[17] <- parallel_sync.set_new_config(new_config);
-        c_old[18] <- deparallelize.set_new_config(new_config);
-        c_old[19] <- threshold_node.set_new_config(new_config);
-
-        Maybe#(ReconfigurableMetaUnitState) c_to_store = tagged Invalid;
-        for (UInt#(32) i = 0; i < 20; i = i + 1) begin 
-            if (c_old[i] matches tagged Valid .c) begin 
-                c_to_store = c_old[i];
-            end 
-        end
-
-        return c_to_store;
-    endmethod 
-    
-    method Action set_state(Maybe#(ReconfigurableMetaUnitState) state);
-        // Block datapath rules while restoring state.
-        reconfiguring.send();
-        if (state matches tagged Valid .v) begin
-            broadcast.set_state(v);
-            counter.set_state(v);
-            expand_ref.set_state(v);
-            flatten.set_state(v);
-            partition.set_state(v);
-            printer.set_state(v);
-            promote.set_state(v);
-            promote_outer.set_state(v);
-            reassemble.set_state(v);
-            repeat_static.set_state(v);
-            repeat_ref.set_state(v);
-            reshape.set_state(v);
-            retile.set_state(v);
-            rotate.set_state(v);
-            tiledreshape.set_state(v);
-            tiledretilestreamify.set_state(v);
-            parallel_helper.set_state(v);
-            parallel_sync.set_state(v);
-            deparallelize.set_state(v);
-            threshold_node.set_state(v);
-        end
+        broadcast.set_new_config(new_config);
+        counter.set_new_config(new_config, sid);
+        expand_ref.set_new_config(new_config);
+        flatten.set_new_config(new_config);
+        partition.set_new_config(new_config);
+        printer.set_new_config(new_config);
+        promote.set_new_config(new_config);
+        promote_outer.set_new_config(new_config);
+        reassemble.set_new_config(new_config);
+        repeat_static.set_new_config(new_config);
+        repeat_ref.set_new_config(new_config);
+        reshape.set_new_config(new_config);
+        retile.set_new_config(new_config);
+        rotate.set_new_config(new_config);
+        tiledretilestreamify.set_new_config(new_config);
+        tiledreshape.set_new_config(new_config);
+        // parallel_helper.set_new_config(new_config);
+        parallel_sync.set_new_config(new_config);
+        deparallelize.set_new_config(new_config);
+        threshold_node.set_new_config(new_config);
     endmethod 
 
-    method Action set_default_config();
-        // Block datapath rules while applying defaults.
-        reconfiguring.send();
-        broadcast.set_default_config();
-        counter.set_default_config();
-        expand_ref.set_default_config();
-        flatten.set_default_config();
-        partition.set_default_config();
-        printer.set_default_config();
-        promote.set_default_config();
-        promote_outer.set_default_config();
-        reassemble.set_default_config();
-        repeat_static.set_default_config();
-        repeat_ref.set_default_config();
-        reshape.set_default_config();
-        retile.set_default_config();
-        rotate.set_default_config();
-        tiledreshape.set_default_config();
-        tiledretilestreamify.set_default_config();
-        parallel_helper.set_default_config();
-        parallel_sync.set_default_config();
-        deparallelize.set_default_config();
-        threshold_node.set_default_config();
-    endmethod
-    
-    method Bool active();
-        return 
-        broadcast.active() ||
-        counter.active() ||
-        expand_ref.active() ||
-        flatten.active() ||
-        partition.active() ||
-        printer.active() ||
-        promote.active() ||
-        promote_outer.active() ||
-        reassemble.active() ||
-        repeat_static.active() ||
-        repeat_ref.active() ||
-        reshape.active() ||
-        retile.active() ||
-        rotate.active() ||
-        tiledreshape.active() ||
-        tiledretilestreamify.active() ||
-        parallel_helper.active() ||
-        parallel_sync.active() ||
-        deparallelize.active() ||
-        threshold_node.active();
+    method Bool all_outputs_end_token_dequeued();
+        return
+        broadcast.all_outputs_end_token_dequeued() &&
+        counter.all_outputs_end_token_dequeued() &&
+        expand_ref.all_outputs_end_token_dequeued() &&
+        flatten.all_outputs_end_token_dequeued() &&
+        partition.all_outputs_end_token_dequeued() &&
+        printer.all_outputs_end_token_dequeued() &&
+        promote.all_outputs_end_token_dequeued() &&
+        promote_outer.all_outputs_end_token_dequeued() &&
+        reassemble.all_outputs_end_token_dequeued() &&
+        repeat_static.all_outputs_end_token_dequeued() &&
+        repeat_ref.all_outputs_end_token_dequeued() &&
+        reshape.all_outputs_end_token_dequeued() &&
+        retile.all_outputs_end_token_dequeued() &&
+        rotate.all_outputs_end_token_dequeued() &&
+        tiledreshape.all_outputs_end_token_dequeued() &&
+        tiledretilestreamify.all_outputs_end_token_dequeued() &&
+        // parallel_helper.all_outputs_end_token_dequeued() &&
+        parallel_sync.all_outputs_end_token_dequeued() &&
+        deparallelize.all_outputs_end_token_dequeued() &&
+        threshold_node.all_outputs_end_token_dequeued();
     endmethod
 endmodule 

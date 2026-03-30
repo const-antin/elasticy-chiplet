@@ -18,13 +18,11 @@ typedef 4 REPEAT_STATIC_OUTPUTS;
 
 // RepeatStatic
 interface RepeatStatic_IFC;
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
-    method Action set_state(ReconfigurableMetaUnitState state);
-    method Action set_default_config();
-    method Bool active();
+    method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
 
     interface RecvCommit#(ChannelMessageBits) recv;
     interface SendCommit#(Maybe#(ChannelMessageBits)) send;
+    method Bool all_outputs_end_token_dequeued();
 endinterface
 
 (* synthesize *)
@@ -36,13 +34,13 @@ module mkRepeatStatic#(
     
     Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
     Reg#(UInt#(8)) num_repeats <- mkRegU;
-    Wire#(Bool) activityWire <- mkDWire(False);
     Reg#(Maybe#(UInt#(8))) count <- mkReg(tagged Invalid);
     Wire#(Maybe#(UInt#(8))) next_count <- mkDWire(tagged Invalid);
     
     Wire#(ChannelMessage) input_message <- mkWire;
     Wire#(Maybe#(ChannelMessage)) output_message <- mkDWire(tagged Invalid);
     Wire#(Bool) dequeued <- mkDWire(False);
+    Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, True);
 
     rule compute if (!reconfiguring &&& configured == CONFIGURED &&& count matches tagged Valid .c);
         // Handle input for selected slot
@@ -72,13 +70,15 @@ module mkRepeatStatic#(
                     id: input_message.id
                 };
                 next_count <= tagged Valid (c + 1);
-                activityWire <= True;
             end
         end
     endrule
 
     interface SendCommit send; 
         method Action ack();
+            if (maybe_channel_inner_stream_end(output_message)) begin
+                rg_outputs_end_token_acked[1] <= True;
+            end
             if (isValid(next_count) &&& next_count == tagged Valid num_repeats) begin
                 count <= tagged Valid 0;
                 dequeued <= True;
@@ -105,39 +105,23 @@ module mkRepeatStatic#(
         endmethod
     endinterface 
 
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
+    method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
         reconfiguring.send();
-        let prev_configured = configured;
         ConfiguredState next_configured = NOT_SELECTED;
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_RepeatStatic .x) begin 
             num_repeats <= x.num_repeats;
-            next_configured = SELECTED_BUT_NOT_CONFIGURED;
+            count <= tagged Valid 0;
+            next_configured = CONFIGURED;
+            rg_outputs_end_token_acked[0] <= False;
+        end else begin
+            rg_outputs_end_token_acked[0] <= True;
         end
         configured <= next_configured;
-        Maybe#(ReconfigurableMetaUnitState) state = tagged Invalid;
-        if (prev_configured == CONFIGURED &&& count matches tagged Valid .c) begin
-            state = tagged Valid tagged Tag_RepeatStatic RepeatStaticState {count: c};
-        end
-        return state;
     endmethod
     
-    method Action set_state(ReconfigurableMetaUnitState state);
-        reconfiguring.send();
-        if (state matches tagged Tag_RepeatStatic .s &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin 
-            count <= tagged Valid s.count;
-            configured <= CONFIGURED;
-        end 
-    endmethod
 
-    method Action set_default_config();
-        reconfiguring.send();
-        if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
-            count <= tagged Valid 0;
-            configured <= CONFIGURED;
-        end
-    endmethod
     
-    method Bool active();
-        return activityWire;
+    method Bool all_outputs_end_token_dequeued();
+        return rg_outputs_end_token_acked[1];
     endmethod
 endmodule

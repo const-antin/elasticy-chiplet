@@ -89,4 +89,3 @@ module mkBankedMemoryBDPI(BankedMemory_IFC);
 endmodule
 
 endpackage
-

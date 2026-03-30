@@ -20,13 +20,11 @@ typedef 4 TILED_RETILE_STREAMIFY_NUM_OUTPUTS;
 
 // TiledRetileStreamify
 interface TiledRetileStreamify_IFC;
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
-    method Action set_state(ReconfigurableMetaUnitState state);
-    method Action set_default_config();
-    method Bool active();
+    method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
 
     interface RecvCommit#(ChannelMessageBits) recv;
     interface SendCommit#(Maybe#(ChannelMessageBits)) send;
+    method Bool all_outputs_end_token_dequeued();
 endinterface
 
 (* synthesize *)
@@ -39,7 +37,8 @@ module mkTiledRetileStreamify#(
     Reg#(Bool) filter_mask <- mkRegU;
     Reg#(Bool) split_row <- mkRegU;
     
-    Wire#(Bool) activityWire <- mkDWire(False);
+    Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, False);
+
     Reg#(UInt#(TAdd#(TLog#(TILE_SIZE), 1))) col_idx[2] <- mkCReg(2, 0);
 
     PulseWire output_used <- mkPulseWireOR;
@@ -78,51 +77,31 @@ module mkTiledRetileStreamify#(
         end 
     endrule
 
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
+    method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
         reconfiguring.send();
-        let prev_configured = configured;
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_RetileStreamify .x) begin 
             filter_mask <= x.filter_mask; split_row <= x.split_row;
-            configured <= SELECTED_BUT_NOT_CONFIGURED;
+            configured <= CONFIGURED;
+            rg_outputs_end_token_acked[0] <= False;
+            col_idx[0] <= 0;
         end else begin 
             configured <= NOT_SELECTED;
+            rg_outputs_end_token_acked[0] <= True;
         end 
-        Maybe#(ReconfigurableMetaUnitState) state = tagged Invalid;
-        if (prev_configured == CONFIGURED) begin 
-            state = tagged Valid tagged Tag_RetileStreamify TiledRetileStreamifyState {col_idx: col_idx[0]};
-        end
-        return state;
-    endmethod
-    
-    method Action set_state(ReconfigurableMetaUnitState state);
-        if (state matches tagged Tag_RetileStreamify .s &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin 
-            col_idx[0] <= s.col_idx;
-            configured <= CONFIGURED;
-        end 
-        reconfiguring.send();
-    endmethod
-
-    method Action set_default_config();
-        if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
-            col_idx[0] <= 0;
-            configured <= CONFIGURED;
-        end
-        reconfiguring.send();
-    endmethod
-    
-    method Bool active();
-        return activityWire;
-    endmethod
+    endmethod    
 
     interface SendCommit send;
         method Action ack();
             if (next_col_idx matches tagged Valid .v) begin
                 col_idx[1] <= v;
                 output_used.send();
-                activityWire <= True;
             end else begin 
                 `DEBUG_TILEDRETILESTREAMIFY_DISPLAY(("FATAL: Next col idx is invalid, but it should not be"));
             end 
+
+            if (maybe_channel_inner_stream_end(compute_output)) begin
+                rg_outputs_end_token_acked[1] <= True;
+            end
         endmethod
 
         method Maybe#(ChannelMessageBits) dataout();
@@ -139,4 +118,8 @@ module mkTiledRetileStreamify#(
             return output_used;
         endmethod
     endinterface
+
+    method Bool all_outputs_end_token_dequeued();
+        return rg_outputs_end_token_acked[1];
+    endmethod
 endmodule

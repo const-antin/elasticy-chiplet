@@ -37,10 +37,9 @@ module mkMatmulALU(ALU);
 endmodule 
 
 interface ReconfigurableMatmulUnit;
-    method ActionValue#(Maybe#(ReconfigurableMatmulUnitState)) set_new_config(Maybe#(ReconfigurableMatmulUnitConfig) cfg);
-    method Action set_state(Maybe#(ReconfigurableMatmulUnitState) st);
-    method Action set_default_config();
-    method Bool active();
+    method Action set_new_config(Maybe#(ReconfigurableMatmulUnitConfig) cfg);
+    (* always_ready *)
+    method Bool all_outputs_end_token_dequeued();
 endinterface 
 
 module mkReconfigurableMatmulUnit#(
@@ -211,7 +210,7 @@ module mkReconfigurableMatmulUnit#(
         end
     endrule
     
-    method ActionValue#(Maybe#(ReconfigurableMatmulUnitState)) set_new_config(Maybe#(ReconfigurableMatmulUnitConfig) cfg);
+    method Action set_new_config(Maybe#(ReconfigurableMatmulUnitConfig) cfg);
         reconfiguring.send();
 
         if (cfg matches tagged Valid .v) begin
@@ -223,47 +222,24 @@ module mkReconfigurableMatmulUnit#(
             output_selector <= replicate(tagged Invalid);
         end
 
-        // Dispatch to the right operator, deselect the other
-        Maybe#(ReconfigurableMatmulUnitState) prev_state = tagged Invalid;
         case (cfg) matches
             tagged Valid (tagged Tag_BinaryMap .bm_cfg): begin
-                let bm_st <- binarymap.set_new_config_raw(tagged Valid bm_cfg);
-                let _unused <- gemmnode.set_new_config_raw(tagged Invalid);
-                if (bm_st matches tagged Valid .s)
-                    prev_state = tagged Valid tagged Tag_BinaryMap s;
+                binarymap.set_new_config_raw(tagged Valid bm_cfg);
+                gemmnode.set_new_config_raw(tagged Invalid);
             end
             tagged Valid (tagged Tag_GemmNode .gn_cfg): begin
-                let _unused <- binarymap.set_new_config_raw(tagged Invalid);
-                let gn_st <- gemmnode.set_new_config_raw(tagged Valid gn_cfg);
-                if (gn_st matches tagged Valid .s)
-                    prev_state = tagged Valid tagged Tag_GemmNode s;
+                binarymap.set_new_config_raw(tagged Invalid);
+                gemmnode.set_new_config_raw(tagged Valid gn_cfg);
             end
             default: begin
-                let _unused1 <- binarymap.set_new_config_raw(tagged Invalid);
-                let _unused2 <- gemmnode.set_new_config_raw(tagged Invalid);
+                binarymap.set_new_config_raw(tagged Invalid);
+                gemmnode.set_new_config_raw(tagged Invalid);
             end
         endcase
-
-        return prev_state;
     endmethod
 
-    method Action set_state(Maybe#(ReconfigurableMatmulUnitState) st);
-        reconfiguring.send();
-        if (st matches tagged Valid .v) begin
-            case (v) matches
-                tagged Tag_BinaryMap .bm_st: binarymap.set_state_raw(tagged Valid bm_st);
-                tagged Tag_GemmNode .gn_st: gemmnode.set_state_raw(tagged Valid gn_st);
-            endcase
-        end
-    endmethod
-
-    method Action set_default_config();
-        reconfiguring.send();
-        binarymap.set_default_config();
-        gemmnode.set_default_config();
-    endmethod
-
-    method Bool active();
-        return binarymap.active() || gemmnode.active();
+    method Bool all_outputs_end_token_dequeued();
+        return binarymap.all_outputs_end_token_dequeued()
+            && gemmnode.all_outputs_end_token_dequeued();
     endmethod
 endmodule 

@@ -72,4 +72,3 @@ module mkSelectGenWithPrinter(Test);
 endmodule
 
 endpackage
-

@@ -74,7 +74,6 @@ module mkReconfigurableMatmulUnitTest(Test);
                     is_left: True, is_top: True
                 });
             endaction
-            mu.set_default_config();
 
             // Enqueue weights: 1 per batch (num_weight_loads=1)
             action enq_idx <= 0; endaction

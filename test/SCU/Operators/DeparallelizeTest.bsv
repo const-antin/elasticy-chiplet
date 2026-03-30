@@ -70,7 +70,6 @@ module mkDeparallelizeTest (Test);
                 output_idx: 0
             });
         endaction
-        action dp.set_default_config(); endaction
 
         // do_a=True: take from A first, output (a_data, st=0)
         // do_a=False: take from B, output (b_data, b_st)

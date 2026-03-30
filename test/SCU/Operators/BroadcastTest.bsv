@@ -55,7 +55,6 @@ module mkBroadcastTest (Test);
                 `DEBUG_BROADCAST_DISPLAY(("Configured Broadcast"));
             endaction 
             action 
-                b.set_default_config();
             endaction 
             data_input <= tagged Valid data;
             go_dequeue[0] <= True;

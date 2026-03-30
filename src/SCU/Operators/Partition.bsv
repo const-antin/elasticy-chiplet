@@ -22,10 +22,8 @@ interface Partition_IFC;
     interface RecvCommit#(ChannelMessageBits) recv_inputs;
     interface Vector#(PARTITION_NUM_OUTPUTS, SendCommit#(Maybe#(ChannelMessageBits))) send_outputs;
 
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
-    method Action set_state(ReconfigurableMetaUnitState state);
-    method Action set_default_config();
-    method Bool active();
+    method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
+    method Bool all_outputs_end_token_dequeued();
 endinterface
 
 // TODO: Subtract the stop token of the select stream from the partition stream. 
@@ -58,9 +56,8 @@ module mkPartition#(
     Reg#(ConfiguredState) configured <- mkConfigReg(NOT_SELECTED);
     Reg#(UInt#(TLog#(MAX_PARTITION))) min_sel_idx <- mkReg(0);
     Reg#(StopToken) hold_rank_reg <- mkReg(0);
+    Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, True);
 
-    Wire#(Bool) activityWire <- mkDWire(False);
-    
     rule display_compute_condition;
     // $display("compute rule conditions: %s", 
     //     // fshow(tuple4(
@@ -123,6 +120,9 @@ module mkPartition#(
         end
         // $display("Setting accept_wire to %d", all_dequeued);
         Bool has_work = compute_ran || (pack(who) != 0);
+        if (all_dequeued && has_work && channel_message_inner_stream_end(input_message)) begin 
+            rg_outputs_end_token_acked[1] <= True;
+        end 
         accept_wire <= all_dequeued && has_work;
         if (hold_rank_reg == 0) begin
             sel_accept_wire <= all_dequeued && has_work;
@@ -142,7 +142,6 @@ module mkPartition#(
                 end
             end
         end 
-        activityWire <= pack(readVReg(new_dequeued)) != 0;
     endrule
 
     interface RecvCommit recv_selector;
@@ -184,9 +183,8 @@ module mkPartition#(
         return send_vec;
     endmethod
 
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
+    method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
         reconfiguring.send();
-        let prev_configured = configured;
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_Partition .x) begin 
             min_sel_idx <= x.min_sel_idx;
             hold_rank_reg <= x.hold_rank;
@@ -199,39 +197,21 @@ module mkPartition#(
                 end
             end
             active_local_outputs <= local_active;
-            configured <= SELECTED_BUT_NOT_CONFIGURED;
-        end else begin 
-            configured <= NOT_SELECTED;
-            active_local_outputs <= replicate(False);
-        end 
-        Maybe#(ReconfigurableMetaUnitState) state = tagged Invalid;
-        if (prev_configured == CONFIGURED) begin
-            state = tagged Valid tagged Tag_Partition PartitionState { dequeued: readVReg(dequeued)};
-        end
-        return state;
-    endmethod
-
-    method Action set_state(ReconfigurableMetaUnitState state);
-        reconfiguring.send();
-        if (state matches tagged Tag_Partition .x &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin
-            function Action set_reg(Tuple2#(Reg#(Bool), Bool) x) = action x.fst <= x.snd; endaction;
-            mapM_(set_reg, zip(dequeued, x.dequeued));
-            configured <= CONFIGURED;
-        end
-    endmethod
-
-    method Action set_default_config();
-        reconfiguring.send();
-        if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
             function Action set_false(Reg#(Bool) x) = action x <= False; endaction;
             mapM_(set_false, dequeued);
             configured <= CONFIGURED;
-        end
+            rg_outputs_end_token_acked[0] <= False;
+        end else begin 
+            configured <= NOT_SELECTED;
+            active_local_outputs <= replicate(False);
+            rg_outputs_end_token_acked[0] <= True;
+        end 
     endmethod
+
+
     
     
-    method Bool active();
-        return activityWire;
+    method Bool all_outputs_end_token_dequeued();
+        return rg_outputs_end_token_acked[1];
     endmethod
 endmodule
-

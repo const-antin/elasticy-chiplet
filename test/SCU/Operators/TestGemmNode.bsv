@@ -113,7 +113,6 @@ module mkGemmNodeTest(Test);
                     num_weight_loads: 1, size: 8, is_left: True, is_top: True
                 });
             endaction
-            gn.set_default_config();
 
             // Step 1: Enqueue all 6 weights into B FIFO (1 for initial load + 5 for prefetch)
             action b_fifo.enq(make_msg(scalar_to_tile(100), 0)); $display("[cc=%0d] Enqueued weight 0", cc); endaction

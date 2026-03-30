@@ -65,7 +65,6 @@ module mkPrinterTest (Test);
                 `DEBUG_PRINTER_DISPLAY(("Configured Printer"));
             endaction 
             action 
-                p.set_default_config();
             endaction 
             action 
                 let cmsg_2 = ChannelMessage {
@@ -119,7 +118,6 @@ module mkPrinterTest2(Test);
     endrule
 
     rule set_state_printer if (!set_state && configured);
-        printer.set_default_config();
         set_state <= True;
     endrule
     
@@ -148,4 +146,3 @@ module mkPrinterTest2(Test);
     endrule
     
 endmodule
-

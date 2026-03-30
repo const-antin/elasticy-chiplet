@@ -56,7 +56,6 @@ module mkTiledReshapeTest (Test);
                 });
             endaction 
             action 
-                tiledreshape.set_default_config();
             endaction 
             while (runner < 4) action 
                 let i = runner % 2;

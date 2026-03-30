@@ -67,7 +67,6 @@ module mkIOTerminatesTest(Test);
                 let _ <- ar_linear.set_new_config(io_cfg, StreamID{ id: 0, compute_type: ComputeType_IO });
             endaction 
             action 
-                ar_linear.set_default_config();
             endaction 
             await(got_outputs == fromInteger(valueOf(NUM_EXPECTED_OUTPUTS)));
             repeat(1024) noAction;

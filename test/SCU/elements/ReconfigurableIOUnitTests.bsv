@@ -139,7 +139,6 @@ module mkARLinearTest(Test);
 
     Reg#(Bool) didConfig <- mkReg(False);
     rule do_config (!didConfig && didAlloc);
-        dut.set_default_config();
         didConfig <= True;
     endrule
 
@@ -265,7 +264,6 @@ module mkARDynamicTest(Test);
     endrule
 
     rule do_config (!didConfig && didAlloc);
-        dut.set_default_config();
         didConfig <= True;
     endrule
 
@@ -406,7 +404,6 @@ module mkARRandomTest(Test);
 
     Reg#(Bool) didConfig <- mkReg(False);
     rule do_config (!didConfig && didAlloc);
-        dut.set_default_config();
         didConfig <= True;
     endrule
 
@@ -581,7 +578,6 @@ module mkLinearWriterTest(Test);
 
     Reg#(Bool) didConfig <- mkReg(False);
     rule do_config (!didConfig && didAlloc);
-        dut.set_default_config();
         didConfig <= True;
     endrule
 
@@ -644,7 +640,6 @@ module mkAWRandomAddrTest(Test);
 
   Reg#(Bool) didConfig <- mkReg(False);
   rule do_config (!didConfig && didAlloc);
-    dut.set_default_config();
     didConfig <= True;
   endrule
 
@@ -858,7 +853,6 @@ module mkSelectGenTest(Test);
 
   rule do_config (cc == 2);
     $display("Set default config");
-    sg.set_default_config();
   endrule
 
   // 3) Drain 64 outputs from outQ
@@ -975,7 +969,6 @@ module mkMetaDataGenTest(Test);
 
   rule do_config (cc == 2);
     $display("Set default config");
-    mdg.set_default_config();
   endrule
 
   // 3) Drain 64 outputs from out

@@ -49,11 +49,6 @@ module mkReconfigurableIOUnitSelectGenTest(Test);
                 let _ <- x.set_new_config(tagged Valid cfg);
                 my_id <= tagged Valid GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_IO }, pid: 0};
             endaction 
-            action 
-                x.set_default_config();
-                let t <- get_time();
-                `DEBUG_RECONFIGURABLEIOUNIT_DISPLAY(("set_default_config at %0d", t));
-            endaction 
             while (idx < 64) seq
                 action 
                     let x <- toGet(outputs[0]).get();

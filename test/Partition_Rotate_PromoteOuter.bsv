@@ -113,14 +113,6 @@ module mkPartitionRotatePromoteOuterTest (Test);
         stage <= stage + 1;
     endrule 
 
-    rule set_default_config if (stage == 1);
-        partition.set_default_config();
-        rotate[0].set_default_config();
-        rotate[1].set_default_config();
-        promote_outer[0].set_default_config();
-        promote_outer[1].set_default_config();
-        stage <= stage + 1;
-    endrule 
 
     Reg#(UInt#(64)) sent <- mkReg(0);
     rule put_input_messages if (stage == 2 && sent < 10);

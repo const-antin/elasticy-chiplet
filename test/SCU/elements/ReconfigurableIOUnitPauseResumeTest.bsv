@@ -143,7 +143,7 @@ module mkReconfigurableIOUnitPauseResumeTest(Test);
         cycles <= cycles + 1;
         if (cycles % 1000 == 0) begin
             $display("[%0t] Status: phase=%0d, rcvd=%0d, active=%0d", 
-                $time, phase, rcvd, dut.active() ? 1 : 0);
+                $time, phase, rcvd, 0);
         end
         if (cycles > 100000) begin
             $display("[%0t] TIMEOUT - Test did not complete", $time);
@@ -179,4 +179,3 @@ module mkReconfigurableIOUnitPauseResumeTest(Test);
 endmodule
 
 endpackage
-

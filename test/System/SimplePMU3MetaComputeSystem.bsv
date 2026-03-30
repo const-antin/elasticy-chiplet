@@ -415,11 +415,4 @@ module mkSimplePMU3MetaComputeSystemTest (Test);
     endrule 
 
     /////////// ACTIVITY UPDATE RULES ///////////
-    (* no_implicit_conditions *)
-    rule save_activity_pmu;
-        for (Int#(32) i = 0; i < 3; i = i + 1) begin
-            scheduler_pmu.activity_in_registers[i] <= pmu_units[i].get_activity();
-        end
-    endrule 
 endmodule
-

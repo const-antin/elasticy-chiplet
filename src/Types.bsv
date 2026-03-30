@@ -141,7 +141,6 @@ typedef struct {
   StorageAddr  next;
 } NoCPayload deriving (Bits, FShow, Eq);
 
-typedef Bit#(1) EndToken;
 typedef Bit#(8) InnerPosition;
 
 typedef struct {
@@ -154,7 +153,6 @@ typedef union tagged {
   Instruction_Ptr                                   Tag_Instruction;
   StreamID                                          Tag_Unblock;
   Tuple4#(Data, StopToken, InnerPosition, EndToken) Tag_Inner;
-  AnyGroupState                                     Tag_State;
   ChannelMessageRequestType                         Tag_Request;  // This is to start a new connection.
   ChannelMessageRequestType                         Tag_Terminate;   // This is to cancel a connection.
   void                                              Tag_Divider;
@@ -190,3 +188,18 @@ typedef struct {
 } ChannelMessage deriving (Bits, FShow, Eq);
 
 typedef Bit#(SizeOf#(ChannelMessage)) ChannelMessageBits;
+
+function Bool channel_message_inner_stream_end(ChannelMessage m);
+    if (m.body matches tagged Tag_Inner .t &&& tpl_4(t) == 1)
+        return True;
+    else
+        return False;
+endfunction
+
+function Bool maybe_channel_inner_stream_end(Maybe#(ChannelMessage) mo);
+    if (mo matches tagged Valid .m) begin
+        return channel_message_inner_stream_end(m);
+    end else begin
+        return False;
+    end
+endfunction

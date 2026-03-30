@@ -348,4 +348,3 @@ module mkRegFileOfFIFOsSimpleTest (Test);
 endmodule
 
 endpackage
-

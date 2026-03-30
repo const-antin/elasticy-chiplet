@@ -168,4 +168,3 @@ module mkBinaryMapTest (Test);
         endseq 
     );
 endmodule
-

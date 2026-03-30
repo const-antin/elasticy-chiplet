@@ -16,10 +16,9 @@ typedef 4 NUM_INPUTS;
 typedef 4 NUM_OUTPUTS;
 
 interface MemoryUnit;
-    method ActionValue#(Maybe#(ReconfigurableMemoryUnitState)) set_new_config(Maybe#(ReconfigurableMemoryUnitConfig) cfg);
-    method Action set_state(Maybe#(ReconfigurableMemoryUnitState) st);
-    method Action set_default_config();
-    method Bool active();
+    method Action set_new_config(Maybe#(ReconfigurableMemoryUnitConfig) cfg);
+    (* always_ready *)
+    method Bool all_outputs_end_token_dequeued();
 
     interface Vector#(NUM_DIRS, Get#(PMUReqSpaceBits)) pmu_out_req_space;
     interface Vector#(NUM_DIRS, Get#(PMURspSpaceBits)) pmu_out_rsp_space;
@@ -62,6 +61,8 @@ module mkMemoryUnit#(
     Reg#(Int#(32)) rank_count[3] <- mkCReg(3, 0);
     Reg#(UInt#(32)) storage_limit <- mkConfigReg(0);
     Reg#(StopToken) rank <- mkReg(0);
+    Reg#(Bool) rg_data_end_token_acked[2] <- mkCReg(2, True);
+    Reg#(Bool) rg_ref_end_token_acked[2] <- mkCReg(2, True);
 
     BSV_PMU_IFC pmu <- mkBSV_PMU(
         unpack(truncate(pack(x))), unpack(truncate(pack(y))), neighbor_flags, stage_position);
@@ -142,11 +143,13 @@ module mkMemoryUnit#(
                     pmu.token_out.ack;
                     ChannelMessage ref_cm = unpack(pmu.token_out.dataout.Valid);
                     ref_cm.id = fromMaybe(ref_cm.id, my_id);
+                    if (channel_message_inner_stream_end(ref_cm)) rg_ref_end_token_acked[1] <= True;
                     output_fifos[i].enq(pack(ref_cm));
                 end else if (has_tile_out) begin 
                     pmu.data_out.ack;
                     ChannelMessage tile_cm = unpack(pmu.data_out.dataout.Valid);
                     tile_cm.id = fromMaybe(tile_cm.id, my_id);
+                    if (channel_message_inner_stream_end(tile_cm)) rg_data_end_token_acked[1] <= True;
                     output_fifos[i].enq(pack(tile_cm));
                 end 
 
@@ -172,9 +175,8 @@ module mkMemoryUnit#(
     // ================================================================
     // Configuration methods
     // ================================================================
-    method ActionValue#(Maybe#(ReconfigurableMemoryUnitState)) set_new_config(Maybe#(ReconfigurableMemoryUnitConfig) new_cfg);
+    method Action set_new_config(Maybe#(ReconfigurableMemoryUnitConfig) new_cfg);
         reconfiguring.send();
-        Maybe#(ReconfigurableMemoryUnitState) state = tagged Invalid;
 
         Maybe#(StopToken) new_rank = tagged Invalid;
         Maybe#(UInt#(8)) new_evict_priority = tagged Invalid;
@@ -192,51 +194,19 @@ module mkMemoryUnit#(
                     new_rank          = tagged Valid buff.rank;
 
                     rank_count[0] <= 0;
-                    configured <= SELECTED_BUT_NOT_CONFIGURED;
+                    configured <= CONFIGURED;
+                    rg_data_end_token_acked[0] <= False;
+                    rg_ref_end_token_acked[0] <= False;
                 end
             endcase
-        end else
+        end else begin
             configured <= NOT_SELECTED;
+            rg_data_end_token_acked[0] <= True;
+            rg_ref_end_token_acked[0] <= True;
+        end
 
         
-        PMUSavedState pmu_st <- pmu.reconfigure(new_rank, new_evict_priority);
-
-        if (configured == CONFIGURED) begin
-            state = tagged Valid tagged Tag_Bufferize BufferizeState {
-                rank_count: rank_count[0],
-                pmu_state: pmu_st
-            };
-        end 
-
-        return state;
-    endmethod
-
-    method Action set_state(Maybe#(ReconfigurableMemoryUnitState) st);
-        reconfiguring.send();
-        if (st matches tagged Valid .state
-            &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin
-            case (state) matches
-                tagged Tag_Bufferize .bs: begin
-                    $display("For sid: %d, pid: %d, restoring rank_count[0] to %d", fromMaybe(?, my_id).sid.id, fromMaybe(?, my_id).pid, bs.rank_count);
-                    configured <= CONFIGURED;
-                    pmu.restore(bs.pmu_state);
-                    rank_count[0] <= bs.rank_count;
-                end
-            endcase
-        end
-    endmethod
-
-    method Action set_default_config();
-        reconfiguring.send();
-        if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
-            rank_count[0] <= 0;
-            configured <= CONFIGURED;
-            pmu.set_default();
-        end
-    endmethod
-
-    method Bool active();
-        return pmu.is_active;
+        let _pmu_st <- pmu.reconfigure(new_rank, new_evict_priority);
     endmethod
 
     interface pmu_out_req_space = pmu.out_req_space;
@@ -253,6 +223,10 @@ module mkMemoryUnit#(
 
     interface pmu_noc_out = pmu.noc_out;
     interface pmu_noc_in  = pmu.noc_in;
+
+    method Bool all_outputs_end_token_dequeued();
+        return rg_data_end_token_acked[1] && rg_ref_end_token_acked[1];
+    endmethod
 
     method Action print_stats();
         pmu.print_stats();

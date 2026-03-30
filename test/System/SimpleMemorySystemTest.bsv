@@ -72,9 +72,6 @@ module mkSimpleMemorySystemTest(Test);
                 });
                 my_id[0][0] <= tagged Valid GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 };
             endaction 
-            action 
-                mmu_units[0][0].set_default_config();
-            endaction 
             repeat(50) 
                 action 
                     let msg = ChannelMessage { body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 0, 0, 0), id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }, ctr: 0 };

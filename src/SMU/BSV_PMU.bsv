@@ -379,7 +379,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
                        &&& !rg_evicting
                        &&& !w_reconfiguring &&& !w_restoring);
         VPStorageLoc loc = nf_guard;
-        PMUTaggedTile tt = PMUTaggedTile { t: tile_data, st: st_val };
+        PMUTaggedTile tt = PMUTaggedTile { t: tile_data, st: st_val, et: unpack(end_tok) };
         StopEval se = processStopToken(st_val, rg_rank);
         tt.st = se.new_st;
 
@@ -472,7 +472,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
 
             if (se.emit) begin
                 VPReference tok_head = fromMaybe(vpLocToRef(loc), rg_head);
-                rg_pending_token_out[0] <= tagged Valid TokenOut { head: tok_head, st: se.new_st };
+                rg_pending_token_out[0] <= tagged Valid TokenOut { head: tok_head, st: se.new_st, et: end_tok };
                 rg_next_free <= tagged Invalid;
                 rg_head <= tagged Invalid;
                 rg_last_written <= tagged Invalid;
@@ -1340,10 +1340,11 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
         w_load_buf_entry <= tagged Valid attach_e;
         LoadBufEntry e = unpack(load_buf.first);
         if (e.epoch == rg_epoch) begin
+            EndToken out_et = e.dealloc ? e.data.et : 0;
             w_data_out_msg <= tagged Valid pack(ChannelMessage {
                 body: tagged Tag_Inner tuple4(
                     tagged Tag_Tile e.data.t,
-                    e.data.st, my_stage + 1, 0),
+                    e.data.st, my_stage + 1, out_et),
                 id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 },
                 ctr: 0
             });
@@ -1459,7 +1460,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
                 ChannelMessage tok_cm = ChannelMessage {
                     body: tagged Tag_Inner tuple4(
                         tagged Tag_Ref tuple2(ref_bits, True),
-                        tok.st, my_stage + 1, 0),
+                        tok.st, my_stage + 1, tok.et),
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 },
                     ctr: 0
                 };
@@ -1491,7 +1492,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
         w_reconfiguring.send();
 
         if (new_rank matches tagged Valid .r) begin
-            configured <= SELECTED_BUT_NOT_CONFIGURED;
+            configured <= CONFIGURED;
             rg_rank <= r;
             rg_priority <= new_evict_priority;
         end else begin
@@ -1542,7 +1543,6 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
             rg_next_to_dequeue <= tagged Invalid;
             rg_head <= tagged Invalid;
             rg_next_pending_load <= tagged Invalid;
-            rg_priority <= tagged Invalid;
             configured <= CONFIGURED;
         end
     endmethod

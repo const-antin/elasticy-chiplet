@@ -274,15 +274,4 @@ module mkSimpleIOSystemTest (Test);
     endrule 
  
     /////////// ACTIVITY UPDATE RULES ///////////
-    (* no_implicit_conditions *)
-    rule save_activity_io;
-        for (Int#(32) i = 0; i < 3; i = i + 1) begin 
-            scheduler_io.activity_in_registers[i] <= io_units[unpack(pack(i))].get_activity();
-        end
-    endrule 
- 
-    rule print_activity_io;
-        $display("Current activity for IO units: ", fshow(readVReg(scheduler_io.activity_in_registers)));
-    endrule 
 endmodule
-

@@ -51,7 +51,6 @@ module mkIsolatedMemoryUnitTest(Test);
                 $display("x: ", fshow(x));
             endaction 
             action 
-                memory_unit.set_default_config();
             endaction 
             par 
                 while (gen_ctr < num_tiles)

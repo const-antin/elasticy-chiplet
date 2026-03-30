@@ -159,6 +159,7 @@ endfunction
 typedef struct {
     Tile      t;
     StopToken st;
+    EndToken  et;
 } PMUTaggedTile deriving (Bits, Eq, FShow);
 
 // ============================================================================
@@ -184,6 +185,7 @@ endfunction
 typedef struct {
     VPReference head;
     StopToken   st;
+    EndToken    et;
 } TokenOut deriving (Bits, Eq, FShow);
 
 // ============================================================================

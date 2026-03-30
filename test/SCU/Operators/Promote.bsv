@@ -103,7 +103,6 @@ module mkPromoteTest (Test);
                 `DEBUG_PROMOTE_DISPLAY(("Configured Promote"));
             endaction 
             action 
-                p.set_default_config();
                 `DEBUG_PROMOTE_DISPLAY(("Set default config"));
             endaction 
 

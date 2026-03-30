@@ -181,10 +181,6 @@ module mkSystolicArrayTest(Test);
                 });
             endaction
             action
-                node_00.set_default_config();
-                node_01.set_default_config();
-                node_10.set_default_config();
-                node_11.set_default_config();
             endaction
 
             // Enqueue B weights: 2 per batch per column = num_batches*2 per column

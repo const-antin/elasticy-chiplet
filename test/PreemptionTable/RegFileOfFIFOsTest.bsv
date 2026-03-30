@@ -139,4 +139,3 @@ module mkRegFileOfFIFOsTest (Test);
 endmodule
 
 endpackage
-

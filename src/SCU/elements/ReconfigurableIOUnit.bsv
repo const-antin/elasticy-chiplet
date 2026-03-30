@@ -89,16 +89,12 @@ typedef enum {
     None_Selected
 } SelectedIOUnit deriving (Bits, Eq, FShow);
 
-typedef Tuple2#(Maybe#(ReconfigurableIOUnitConfig), Maybe#(ReconfigurableIOUnitState)) ReconfigurableIOUnitSnapshot;
-
 // ================== Generic child interface ==================
 interface AR_Linear;
     interface SendCommit#(Maybe#(ChannelMessageBits)) send_data;
 
-    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config, StreamID sid);
-    method Action set_state(ReconfigurableIOUnitState state);
-    method Action set_default_config();
-    method Bool active();
+    method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config, StreamID sid);
+    method Bool all_outputs_end_token_dequeued();
 endinterface
 
 // ================== Reader mode children (stubs) ==================
@@ -109,9 +105,9 @@ module mkAR_Linear#(
 
     Wire#(Maybe#(ChannelMessage)) output_message <- mkDWire(tagged Invalid);
 
-    Wire#(Bool) activityWire <- mkDWire(False);
     PulseWire reconfiguring <- mkPulseWire;
     Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
+    Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, True);
 
     // config parameters
     Reg#(Vector#(8, UInt#(32))) tensor_shape <- mkReg(replicate(0));
@@ -279,6 +275,7 @@ module mkAR_Linear#(
         endmethod
 
         method Action ack();
+            if (maybe_channel_inner_stream_end(output_message)) rg_outputs_end_token_acked[1] <= True;
             if (nextIdxStaged matches tagged Valid .v) begin
                 idxV <= v;
             end
@@ -286,11 +283,10 @@ module mkAR_Linear#(
                 doneReading <= v;
             end
             tile_counter <= tile_counter + 1;
-            activityWire <= True;
         endmethod
     endinterface
 
-    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config, StreamID sid);
+    method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config, StreamID sid);
         reconfiguring.send();
         if (configured == CONFIGURED && opened) begin
             // r.close();
@@ -306,57 +302,32 @@ module mkAR_Linear#(
             ragged <= x.ragged;
             metaReady <= False;
             id <= GlobalPortID { sid: sid, pid: x.output_idx };
-            configured <= SELECTED_BUT_NOT_CONFIGURED;
-        end else begin
-            // Reset state when config doesn't match (deallocated)
-            metaReady <= False;
-            configured <= NOT_SELECTED;
-        end
-
-        Maybe#(ReconfigurableIOUnitState) state = tagged Invalid;
-        if (configured == CONFIGURED) begin
-            state = tagged Valid tagged Tag_AR_Linear AR_LinearState { idxV: idxV, extent: extent, activeReg: activeReg, lastDim: lastDim };
-        end
-        return state;
-    endmethod
-
-    method Action set_state(ReconfigurableIOUnitState state);
-        reconfiguring.send();
-        if (state matches tagged Tag_AR_Linear .s &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin
-            idxV <= s.idxV;
-            extent <= s.extent;
-            activeReg <= s.activeReg;
-            lastDim <= s.lastDim;
-            metaReady <= True;
-            configured <= CONFIGURED;
-        end
-    endmethod
-
-    method Action set_default_config();
-        reconfiguring.send();
-        if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
-            metaReady <= False;
             idxV <= replicate(0);
             extent <= replicate(1);
             activeReg <= replicate(False);
             lastDim <= 0;
             configured <= CONFIGURED;
+            rg_outputs_end_token_acked[0] <= False;
+        end else begin
+            // Reset state when config doesn't match (deallocated)
+            metaReady <= False;
+            configured <= NOT_SELECTED;
+            rg_outputs_end_token_acked[0] <= True;
         end
     endmethod
 
-    method Bool active();
-        return activityWire;
+    method Bool all_outputs_end_token_dequeued();
+        return rg_outputs_end_token_acked[1];
     endmethod
+
 endmodule
 
 interface AR_Dynamic;
     interface RecvCommit#(ChannelMessageBits) recv_pulse;
     interface SendCommit#(Maybe#(ChannelMessageBits)) send_data;
 
-    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config, StreamID sid);
-    method Action set_state(ReconfigurableIOUnitState state);
-    method Action set_default_config();
-    method Bool active();
+    method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config, StreamID sid);
+    method Bool all_outputs_end_token_dequeued();
 endinterface
 
 // (* synthesize *)
@@ -365,8 +336,8 @@ module mkAR_Dynamic#(
     )(AR_Dynamic);
 
     Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
-    Wire#(Bool) activityWire <- mkDWire(False);
     PulseWire reconfiguring <- mkPulseWire;
+    Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, True);
 
     Wire#(ChannelMessage) recv_msg <- mkWire;
     PulseWire recv_pulse_accepted <- mkPulseWire;
@@ -527,6 +498,7 @@ module mkAR_Dynamic#(
 
     interface SendCommit send_data;
         method Action ack();
+            if (maybe_channel_inner_stream_end(data_out)) rg_outputs_end_token_acked[1] <= True;
             emitted <= emitted + 1;
             let newEmitted = emitted + 1;
             Bool isLast = (newEmitted == totalTiles);
@@ -536,7 +508,6 @@ module mkAR_Dynamic#(
                         newEmitted, totalTiles, idxV, st));
 
             recv_pulse_accepted.send();
-            activityWire <= True;
 
             if (isLast) begin
                 doneReading <= True;
@@ -552,7 +523,7 @@ module mkAR_Dynamic#(
     endinterface
 
     // ---------- Methods ----------
-    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config, StreamID sid);
+    method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config, StreamID sid);
         reconfiguring.send();
         doneReading <= False;
         metaReady   <= False;
@@ -563,59 +534,19 @@ module mkAR_Dynamic#(
             stride       <= x.stride;
             transposed   <= x.transposed;
             file_path_id <= x.file_path_id;
-            configured <= SELECTED_BUT_NOT_CONFIGURED;
+            configured <= CONFIGURED;
+            rg_outputs_end_token_acked[0] <= False;
             id <= GlobalPortID { sid: sid, pid: x.output_idx };
         end else begin 
             configured <= NOT_SELECTED;
-        end 
-
-        Maybe#(ReconfigurableIOUnitState) state = tagged Invalid;
-        if (configured == CONFIGURED) begin
-            state = tagged Valid tagged Tag_AR_Dynamic AR_DynState {
-                idxV: idxV,
-                extent: extent,
-                activeReg: activeReg,
-                lastDim: lastDim,
-                totalTiles: totalTiles,
-                emitted: emitted
-            };
-        end
-        return state;
-    endmethod
-
-    method Action set_state(ReconfigurableIOUnitState state);
-        reconfiguring.send();
-        if (state matches tagged Tag_AR_Dynamic .s &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin
-            idxV      <= s.idxV;
-            extent    <= s.extent;
-            activeReg <= s.activeReg;
-            lastDim   <= s.lastDim;
-            totalTiles <= s.totalTiles;
-            emitted   <= s.emitted;
-            metaReady <= True;
-            doneReading <= False;
-            configured <= CONFIGURED;
-        end
-    endmethod
-
-    method Action set_default_config();
-        reconfiguring.send();
-        if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
-            metaReady <= False;
-            doneReading <= False;
-            idxV <= replicate(0);
-            extent <= replicate(1);
-            activeReg <= replicate(False);
-            lastDim <= 0;
-            totalTiles <= 0;
-            emitted <= 0;
-            configured <= CONFIGURED;
+            rg_outputs_end_token_acked[0] <= True;
         end 
     endmethod
 
-    method Bool active();
-        return activityWire;
+    method Bool all_outputs_end_token_dequeued();
+        return rg_outputs_end_token_acked[1];
     endmethod
+
 endmodule
 
 
@@ -625,10 +556,8 @@ interface AR_Random;
     interface RecvCommit#(ChannelMessageBits) recv_addr;
     interface SendCommit#(Maybe#(ChannelMessageBits)) send_data;
 
-    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config, StreamID sid);
-    method Action set_state(ReconfigurableIOUnitState state);
-    method Action set_default_config();
-    method Bool active();
+    method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config, StreamID sid);
+    method Bool all_outputs_end_token_dequeued();
 endinterface
 
 (* synthesize *)
@@ -642,8 +571,8 @@ module mkAR_Random#(
     Wire#(ChannelMessage) addr_in <- mkWire;
     Wire#(Maybe#(ChannelMessage)) data_out <- mkDWire(tagged Invalid);
 
-    Wire#(Bool) activityWire <- mkDWire(False);
     PulseWire reconfiguring <- mkPulseWire;
+    Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, True);
 
     PulseWire send_ack <- mkPulseWire;
 
@@ -705,8 +634,6 @@ module mkAR_Random#(
     endrule
 
     rule compute (configured == CONFIGURED && opened && metaReady && !reconfiguring);
-        Bool any_activity = False;
-
         // Latch next logical address if we don't have a request
         if (!haveReq[0]
             &&& addr_in.body matches tagged Tag_Inner .inner_tuple
@@ -718,7 +645,6 @@ module mkAR_Random#(
                 r[0] <= 0; c[0] <= 0;
                 haveReq[0] <= True;
                 dequeue_addr.send();
-                any_activity = True;
             end
         end
 
@@ -734,13 +660,9 @@ module mkAR_Random#(
                     body: tagged Tag_Inner tuple4(tagged Tag_Tile tile, st, unpack(zeroExtend(stage_position)) + 1, end_token),
                     id: id
                 };
-                any_activity = True;
             end
         end
 
-        if (any_activity) begin
-            activityWire <= True;
-        end
     endrule
 
     rule accept_ack if (send_ack && !reconfiguring);
@@ -768,6 +690,7 @@ module mkAR_Random#(
 
     interface SendCommit send_data;
         method Action ack();
+            if (maybe_channel_inner_stream_end(data_out)) rg_outputs_end_token_acked[1] <= True;
             if (isValid(data_out)) begin
                 send_ack.send();
             end
@@ -777,7 +700,7 @@ module mkAR_Random#(
         endmethod
     endinterface
 
-    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config, StreamID sid);
+    method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config, StreamID sid);
         reconfiguring.send();
         if (configured == CONFIGURED && opened) begin
             // r.close();
@@ -794,58 +717,29 @@ module mkAR_Random#(
             c[2] <= 0;
             haveReq[2] <= False;
             id <= GlobalPortID { sid: sid, pid: x.output_idx };
-            configured <= SELECTED_BUT_NOT_CONFIGURED;
+            configured <= CONFIGURED;
+            rg_outputs_end_token_acked[0] <= False;
         end else begin
             // Reset state when config doesn't match (deallocated)
             r[2] <= 0;
             c[2] <= 0;
             haveReq[2] <= False;
             configured <= NOT_SELECTED;
-        end
-
-        Maybe#(ReconfigurableIOUnitState) state = tagged Invalid;
-        if (configured == CONFIGURED) begin
-            state = tagged Valid tagged Tag_AR_Random AR_RandState { r: r[2], c: c[2] };
-        end
-        return state;
-    endmethod
-
-    method Action set_state(ReconfigurableIOUnitState state);
-        reconfiguring.send();
-        if (state matches tagged Tag_AR_Random .s &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin
-            r[2] <= s.r;
-            c[2] <= s.c;
-            haveReq[2] <= True;
-            configured <= CONFIGURED;
+            rg_outputs_end_token_acked[0] <= True;
         end
     endmethod
 
-    method Action set_default_config();
-        reconfiguring.send();
-        if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
-            metaReady <= False;
-            r[1] <= 0;
-            c[1] <= 0;
-            haveReq[2] <= False;
-            sr_u <= 0;
-            sc_u <= 0;
-            blkTiles <= 0;
-            configured <= CONFIGURED;
-        end 
+    method Bool all_outputs_end_token_dequeued();
+        return rg_outputs_end_token_acked[1];
     endmethod
 
-    method Bool active();
-        return activityWire;
-    endmethod
 endmodule
 
 interface AW_Linear;
     interface RecvCommit#(ChannelMessageBits) recv_data;
 
-    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config);
-    method Action set_state(ReconfigurableIOUnitState state);
-    method Action set_default_config();
-    method Bool active();
+    method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config);
+    method Bool all_outputs_end_token_dequeued();
 endinterface
 
 // ================== Linear Writer ==================
@@ -857,9 +751,9 @@ module mkAW_Linear#(
     Wire#(ChannelMessage) data_in <- mkWire;   
     PulseWire input_used <- mkPulseWire;
 
-    Wire#(Bool) activityWire <- mkDWire(False);
     PulseWire reconfiguring <- mkPulseWire;
     Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
+    Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, True);
 
     // --- cfg regs (unchanged API) ---
     Reg#(Vector#(8, UInt#(32)))     tensor_shape  <- mkReg(replicate(0));
@@ -920,7 +814,6 @@ module mkAW_Linear#(
                 $fdisplay(fh, "%064h", tile);        // write 256b as hex, 1 line
                 input_used.send();
                 seen <= seen + 1;
-                activityWire <= True;
 
                 if (seen + 1 == totalNeeded) begin
                     $fclose(fh);
@@ -934,6 +827,7 @@ module mkAW_Linear#(
 
     interface RecvCommit recv_data;
         method Action datain(ChannelMessageBits msg_bits);
+            if (maybe_channel_inner_stream_end(tagged Valid unpack(msg_bits))) rg_outputs_end_token_acked[1] <= True;
             data_in <= unpack(msg_bits);
         endmethod
         method Bool accept();
@@ -941,10 +835,9 @@ module mkAW_Linear#(
         endmethod
     endinterface 
 
-    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config);
+    method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config);
         reconfiguring.send();
         if (opened && configured == CONFIGURED) begin
-            // best-effort close on reconfig
             $fclose(fh);
             opened <= False;
         end
@@ -955,44 +848,21 @@ module mkAW_Linear#(
             metaReady <= False;
             seen <= 0;
             append_mode <= False;
-            configured <= SELECTED_BUT_NOT_CONFIGURED;
+            configured <= CONFIGURED;
+            rg_outputs_end_token_acked[0] <= False;
         end else begin
-            // Reset state when config doesn't match (deallocated)
             metaReady <= False;
             seen <= 0;
             append_mode <= False;
             configured <= NOT_SELECTED;
-        end
-
-        Maybe#(ReconfigurableIOUnitState) state = tagged Invalid;
-        if (configured == CONFIGURED) begin 
-            state = tagged Valid tagged Tag_AW_Linear AW_LinearState {seen: seen};
-        end
-        return state;
-    endmethod
-
-    method Action set_state(ReconfigurableIOUnitState state);
-        reconfiguring.send();
-        if (state matches tagged Tag_AW_Linear .s &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin
-            seen <= s.seen;
-            append_mode <= True;
-            configured <= CONFIGURED;
+            rg_outputs_end_token_acked[0] <= True;
         end
     endmethod
 
-    method Action set_default_config();
-        reconfiguring.send();
-        if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
-            metaReady <= False;
-            seen <= 0;
-            append_mode <= False;
-            configured <= CONFIGURED;
-        end
+    method Bool all_outputs_end_token_dequeued();
+        return rg_outputs_end_token_acked[1];
     endmethod
 
-    method Bool active();
-        return activityWire;
-    endmethod
 endmodule
 
 // ================== Random Writer (pulse-gated, stride-aware) ==================
@@ -1000,10 +870,8 @@ interface AW_Random;
     interface RecvCommit#(ChannelMessageBits) recv_addr;
     interface RecvCommit#(ChannelMessageBits) recv_data;
 
-    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config);
-    method Action set_state(ReconfigurableIOUnitState state);
-    method Action set_default_config();
-    method Bool active();
+    method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config);
+    method Bool all_outputs_end_token_dequeued();
 endinterface 
 
 (* synthesize *)
@@ -1011,7 +879,6 @@ module mkAW_Random#(
     Bit#(4) stage_position
 )(AW_Random);
 
-    Wire#(Bool) activityWire <- mkDWire(False);
     PulseWire reconfiguring <- mkPulseWire;
 
     Wire#(ChannelMessage) data_in <- mkWire;
@@ -1020,6 +887,7 @@ module mkAW_Random#(
     PulseWire addr_in_used <- mkPulseWire;
 
     Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
+    Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, True);
 
     // --- cfg regs (unchanged API) ---
     Reg#(Vector#(8, UInt#(32)))     tensor_shape  <- mkReg(replicate(0));
@@ -1078,13 +946,10 @@ module mkAW_Random#(
         blkTiles    <= sr * sc;
         totalNeeded <= logicalTiles * (sr * sc);
         metaReady   <= True;
-        activityWire <= True;
     endrule
 
     // Combined rule using edit-commit pattern
     rule run (configured == CONFIGURED && opened && metaReady && !doneWriting && !reconfiguring);
-        Bool activity = False;
-
         // Latch next logical address if we don't have one
         if (!haveAddr) begin
             if (addr_in.body matches tagged Tag_Inner .inner_tuple) begin
@@ -1094,7 +959,6 @@ module mkAW_Random#(
                     haveAddr <= True;
                     blkCount <= 0;
                     addr_in_used.send();
-                    activity = True;
                 end
             end
         end
@@ -1116,7 +980,6 @@ module mkAW_Random#(
                     data_in_used.send();
                     seen     <= seen + 1;
                     blkCount <= blkCount + 1;
-                    activity = True;
 
                     if (blkCount + 1 == blkTiles) begin
                         haveAddr <= False;
@@ -1131,14 +994,13 @@ module mkAW_Random#(
             end else begin
                 // drop non-matching messages safely
                 data_in_used.send();
-                activity = True;
             end
         end
-        activityWire <= activity;
     endrule
 
     interface RecvCommit recv_data;
         method Action datain(ChannelMessageBits msg_bits);
+            if (maybe_channel_inner_stream_end(tagged Valid unpack(msg_bits))) rg_outputs_end_token_acked[1] <= True;
             data_in <= unpack(msg_bits);
         endmethod
         method Bool accept();
@@ -1155,7 +1017,7 @@ module mkAW_Random#(
         endmethod
     endinterface
 
-    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config);
+    method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config);
         reconfiguring.send();
         if (configured == CONFIGURED && opened) begin
             $fclose(fh);
@@ -1172,62 +1034,30 @@ module mkAW_Random#(
             seen <= 0;
             append_mode <= False;
             haveAddr <= False;
-            configured <= SELECTED_BUT_NOT_CONFIGURED;
+            configured <= CONFIGURED;
+            rg_outputs_end_token_acked[0] <= False;
         end else begin
-            // Reset state when config doesn't match (deallocated)
             metaReady <= False;
             seen <= 0;
             append_mode <= False;
             haveAddr <= False;
             configured <= NOT_SELECTED;
-        end
-
-        Maybe#(ReconfigurableIOUnitState) state = tagged Invalid;
-        if (configured == CONFIGURED) begin
-            state = tagged Valid tagged Tag_AW_Random AW_RandState {seen: seen, curAddr: curAddr};
-        end
-        return state;
-    endmethod
-
-    method Action set_state(ReconfigurableIOUnitState state);
-        reconfiguring.send();
-        if (state matches tagged Tag_AW_Random .s &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin
-            seen <= s.seen;
-            curAddr <= s.curAddr;
-            haveAddr <= True;
-            append_mode <= True;
-            configured <= CONFIGURED;
+            rg_outputs_end_token_acked[0] <= True;
         end
     endmethod
 
-    method Action set_default_config();
-        reconfiguring.send();
-        metaReady <= False;
-        seen <= 0;
-        haveAddr <= False;
-        append_mode <= False;
-        blkCount <= 0;
-        sr_u <= 0;
-        sc_u <= 0;
-        blkTiles <= 0;
-        if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
-            configured <= CONFIGURED;
-        end
+    method Bool all_outputs_end_token_dequeued();
+        return rg_outputs_end_token_acked[1];
     endmethod
 
-    method Bool active();
-        return activityWire;
-    endmethod
 endmodule
 
 // ================== SelectGen child (stub) ==================
 
 interface SelectGen;
     interface SendCommit#(Maybe#(ChannelMessageBits)) send;
-    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config, StreamID sid);
-    method Action set_state(ReconfigurableIOUnitState state);
-    method Action set_default_config();
-    method Bool active();
+    method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config, StreamID sid);
+    method Bool all_outputs_end_token_dequeued();
 endinterface
 
 // TODO: Tensor shape affects stop tokens in theory! If we have more than just a Batch dim. 
@@ -1237,9 +1067,9 @@ module mkSelectGen#(
   )(SelectGen); // changed IFC to match MetaDataGen
 
     PulseWire reconfiguring <- mkPulseWire;
-    Wire#(Bool) activityWire <- mkDWire(False);
 
     Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
+    Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, True);
     Wire#(Maybe#(ChannelMessage)) output_message <- mkDWire(tagged Invalid);
 
     Reg#(Vector#(8, UInt#(32))) tensor_shape <- mkReg(replicate(0));
@@ -1255,7 +1085,7 @@ module mkSelectGen#(
 
     rule kick_open (!opened && !reconfiguring && configured == CONFIGURED);
         r.open(pathForId(file_path_id));
-        // Don't reset nextIdx here - it should be set by set_new_config or set_state
+        // Don't reset nextIdx here - it should be set by set_new_config
         opened <= True;
         `DEBUG_RECONFIGURABLEIOUNIT_DISPLAY(("SELECTGEN: opened selector file id=%0d, resuming at nextIdx=%0d", file_path_id, nextIdx));
     endrule
@@ -1278,7 +1108,7 @@ module mkSelectGen#(
         opened <= False;
     endrule
 
-    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config, StreamID sid);
+    method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config, StreamID sid);
         reconfiguring.send();
         if (opened && configured == CONFIGURED) begin
             r.close();
@@ -1289,18 +1119,15 @@ module mkSelectGen#(
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_SelectGen .x) begin
             tensor_shape <= x.tensor_shape;
             file_path_id <= x.file_path_id;
-            // Initialize nextIdx to 0 for new configuration (will be overwritten by set_state if restoring)
+            // Initialize nextIdx to 0 for new configuration
             nextIdx <= 0;
             id <= GlobalPortID { sid: sid, pid: x.output_idx };
-            new_state = SELECTED_BUT_NOT_CONFIGURED;
+            new_state = CONFIGURED;
+            rg_outputs_end_token_acked[0] <= False;
+        end else begin
+            rg_outputs_end_token_acked[0] <= True;
         end
         configured <= new_state;
-
-        Maybe#(ReconfigurableIOUnitState) state = tagged Invalid;
-        if (configured == CONFIGURED) begin
-            state = tagged Valid tagged Tag_SelectGen SelectGenState{ nextIdx: nextIdx };
-        end
-        return state;
     endmethod
 
     interface SendCommit send;
@@ -1309,32 +1136,17 @@ module mkSelectGen#(
         endmethod
 
         method Action ack();
+            if (maybe_channel_inner_stream_end(output_message)) rg_outputs_end_token_acked[1] <= True;
             if (nextIdxStaged matches tagged Valid .v) begin
                 nextIdx <= v;
-                activityWire <= True;
             end
         endmethod
     endinterface
 
-    method Action set_state(ReconfigurableIOUnitState state);
-        reconfiguring.send();
-        if (state matches tagged Tag_SelectGen .s &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin
-            nextIdx <= s.nextIdx;
-            configured <= CONFIGURED;
-        end
-    endmethod
-    
-    method Action set_default_config();
-        reconfiguring.send();
-        if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
-            nextIdx <= 0;
-            configured <= CONFIGURED;
-        end
+    method Bool all_outputs_end_token_dequeued();
+        return rg_outputs_end_token_acked[1];
     endmethod
 
-    method Bool active();
-        return activityWire || r.active();
-    endmethod
 endmodule
 
 // ================== MetaDataGen child (stub) ==================
@@ -1343,10 +1155,8 @@ endmodule
 interface MetaDataGen;
     interface SendCommit#(Maybe#(ChannelMessageBits)) send;
 
-    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config, StreamID sid);
-    method Action set_state(ReconfigurableIOUnitState state);
-    method Action set_default_config();
-    method Bool active();
+    method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config, StreamID sid);
+    method Bool all_outputs_end_token_dequeued();
 endinterface
 
 (* synthesize *)
@@ -1355,9 +1165,9 @@ module mkMetaDataGen#(
   )(MetaDataGen);
 
     PulseWire reconfiguring <- mkPulseWire;
-    Wire#(Bool) activityWire <- mkDWire(False);
 
     Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
+    Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, True);
 
     Wire#(Maybe#(ChannelMessage)) output_message <- mkDWire(tagged Invalid);
 
@@ -1374,7 +1184,7 @@ module mkMetaDataGen#(
 
     rule kick_open (!opened && !reconfiguring && configured == CONFIGURED);
         r.open(pathForId(file_path_id));
-        // Don't reset nextIdx here - it should be set by set_new_config or set_state
+        // Don't reset nextIdx here - it should be set by set_new_config
         opened <= True;
         `DEBUG_RECONFIGURABLEIOUNIT_DISPLAY(("METADATAGEN: opened metadata file id=%0d, resuming at nextIdx=%0d", file_path_id, nextIdx));
     endrule
@@ -1403,14 +1213,14 @@ module mkMetaDataGen#(
         endmethod
 
         method Action ack();
-            activityWire <= True;
+            if (maybe_channel_inner_stream_end(output_message)) rg_outputs_end_token_acked[1] <= True;
             if (nextIdxStaged matches tagged Valid .v) begin
                 nextIdx <= v;
             end
         endmethod
     endinterface 
 
-    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config, StreamID sid);
+    method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config, StreamID sid);
         reconfiguring.send();
         if (configured == CONFIGURED && opened) begin
             r.close();
@@ -1421,40 +1231,21 @@ module mkMetaDataGen#(
             tensor_shape <= x.tensor_shape;
             file_path_id <= x.file_path_id;
             nextIdx <= 0;
-            configured <= SELECTED_BUT_NOT_CONFIGURED;
+            configured <= CONFIGURED;
+            rg_outputs_end_token_acked[0] <= False;
             id <= GlobalPortID { sid: sid, pid: x.output_idx };
         end else begin
             // Reset state when config doesn't match (deallocated)
             nextIdx <= 0;
             configured <= NOT_SELECTED;
-        end
-
-        Maybe#(ReconfigurableIOUnitState) state = tagged Invalid;
-        if (configured == CONFIGURED) begin
-            state = tagged Valid tagged Tag_MetaDataGen MetaDataGenState{ nextIdx: nextIdx };
-        end
-        return state;
-    endmethod
-
-    method Action set_state(ReconfigurableIOUnitState state);
-        reconfiguring.send();
-        if (state matches tagged Tag_MetaDataGen .s &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin
-            nextIdx <= s.nextIdx;
-            configured <= CONFIGURED;
+            rg_outputs_end_token_acked[0] <= True;
         end
     endmethod
 
-    method Action set_default_config();
-        reconfiguring.send();
-        if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
-            nextIdx <= 0;
-            configured <= CONFIGURED;
-        end 
+    method Bool all_outputs_end_token_dequeued();
+        return rg_outputs_end_token_acked[1];
     endmethod
 
-    method Bool active();
-        return activityWire || r.active();
-    endmethod
 endmodule
 
 function SelectedIOUnit get_selected_io(Maybe#(ReconfigurableIOUnitConfig) cfg);
@@ -1475,10 +1266,8 @@ endfunction
 
 // ================== Top-level wrapper ==================
 interface ReconfigurableIOUnit_IFC;
-    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) set_new_config(Maybe#(ReconfigurableIOUnitConfig) cfg, StreamID sid);
-    method Action set_state(Maybe#(ReconfigurableIOUnitState) st);
-    method Action set_default_config();
-    method Bool active();
+    method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) cfg, StreamID sid);
+    method Bool all_outputs_end_token_dequeued();
 endinterface
 
 module mkReconfigurableIOUnit#(
@@ -1652,7 +1441,7 @@ Bit#(4) id
     endrule 
 
 
-    method ActionValue#(Maybe#(ReconfigurableIOUnitState)) set_new_config(Maybe#(ReconfigurableIOUnitConfig) cfg, StreamID sid);
+    method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) cfg, StreamID sid);
         reconfiguring.send();
         
         if (cfg matches tagged Valid .v) begin 
@@ -1664,50 +1453,23 @@ Bit#(4) id
             output_selector <= replicate(tagged Invalid);
         end 
 
-        Vector#(7, Maybe#(ReconfigurableIOUnitState)) c_old;
-        c_old[0] <- ar_linear.set_new_config(cfg, sid);
-        c_old[1] <- ar_dynamic.set_new_config(cfg, sid);
-        c_old[2] <- ar_random.set_new_config(cfg, sid);
-        c_old[3] <- aw_linear.set_new_config(cfg);
-        c_old[4] <- aw_random.set_new_config(cfg);
-        c_old[5] <- select_gen.set_new_config(cfg, sid);
-        c_old[6] <- meta_data_gen.set_new_config(cfg, sid);
-
-        Maybe#(ReconfigurableIOUnitState) c_to_store = tagged Invalid;
-        for (UInt#(32) i = 0; i < 7; i = i + 1) begin
-            if (c_old[i] matches tagged Valid .c) begin
-                c_to_store = c_old[i];
-            end
-        end
-
-        return c_to_store;
+        ar_linear.set_new_config(cfg, sid);
+        ar_dynamic.set_new_config(cfg, sid);
+        ar_random.set_new_config(cfg, sid);
+        aw_linear.set_new_config(cfg);
+        aw_random.set_new_config(cfg);
+        select_gen.set_new_config(cfg, sid);
+        meta_data_gen.set_new_config(cfg, sid);
     endmethod
 
-    method Action set_state(Maybe#(ReconfigurableIOUnitState) st);
-        reconfiguring.send();
-        if (st matches tagged Valid .state) begin
-            ar_linear.set_state(state);
-            ar_dynamic.set_state(state);
-            ar_random.set_state(state);
-            aw_linear.set_state(state);
-            aw_random.set_state(state);
-            select_gen.set_state(state);
-            meta_data_gen.set_state(state);
-        end
+    method Bool all_outputs_end_token_dequeued();
+        return ar_linear.all_outputs_end_token_dequeued()
+            && ar_dynamic.all_outputs_end_token_dequeued()
+            && ar_random.all_outputs_end_token_dequeued()
+            && aw_linear.all_outputs_end_token_dequeued()
+            && aw_random.all_outputs_end_token_dequeued()
+            && select_gen.all_outputs_end_token_dequeued()
+            && meta_data_gen.all_outputs_end_token_dequeued();
     endmethod
 
-    method Action set_default_config();
-        reconfiguring.send();
-        ar_linear.set_default_config();
-        ar_dynamic.set_default_config();
-        ar_random.set_default_config();
-        aw_linear.set_default_config();
-        aw_random.set_default_config();
-        select_gen.set_default_config();
-        meta_data_gen.set_default_config();
-    endmethod
-
-    method Bool active();
-        return ar_linear.active() || ar_dynamic.active() || ar_random.active() || aw_linear.active() || aw_random.active() || select_gen.active() || meta_data_gen.active();
-    endmethod
 endmodule

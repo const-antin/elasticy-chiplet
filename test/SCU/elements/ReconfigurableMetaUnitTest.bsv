@@ -78,7 +78,6 @@ module mkReconfigurableMetaUnitCounterTest (Test);
                 test_my_id <= tagged Valid GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 2};
                 `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Set config: ", fshow(x)));
             endaction 
-            meta_unit.set_default_config();
             repeat (8)
                 action 
                     `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Output: ", fshow(outputs[3].first)));
@@ -155,7 +154,6 @@ module mkReconfigurableMetaUnitPassthroughTest (Test);
                 test_my_id <= tagged Valid GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 2};
                 `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Set config: ", fshow(x)));
             endaction 
-            meta_unit.set_default_config();
             action 
                 inputs[2].enq(ChannelMessage { body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 0, 0, 0), id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 2}, ctr: 0 });
             endaction 
@@ -230,7 +228,6 @@ module mkReconfigurableMetaUnitBroadcastTest (Test);
                 `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Set config (old config is): ", fshow(x)));
             endaction 
             action 
-                meta_unit.set_default_config();
             endaction 
             par 
             seq 

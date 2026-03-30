@@ -56,7 +56,6 @@ module mkBSVPMUTest(Test);
         endaction
 
         action
-            pmu_unit.set_default_config();
         endaction
 
         // Store 2 tiles with stop tokens [0, 1]
@@ -149,7 +148,6 @@ module mkBSVPMUMultiSetTest(Test);
             let _st <- pmu_unit.set_new_config(cfg);
         endaction
 
-        action pmu_unit.set_default_config(); endaction
 
         // Store tiles: all with st=0 except last with st=rank
         while (tiles_stored < total_tiles) action
@@ -241,7 +239,6 @@ module mkBSVPMUPreemptionTest(Test);
             let _st <- pmu_unit.set_new_config(cfg);
         endaction
 
-        action pmu_unit.set_default_config(); endaction
 
         // Store 1 tile (partial stream, st=0 < rank=2 so no token emitted)
         action

@@ -13,10 +13,8 @@ interface ParallelHelper_IFC;
     interface RecvCommit#(ChannelMessageBits) recv;
     method Vector#(2, SendCommit#(Maybe#(ChannelMessageBits))) send();
 
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
-    method Action set_state(ReconfigurableMetaUnitState state);
-    method Action set_default_config();
-    method Bool active();
+    method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
+    method Bool all_outputs_end_token_dequeued();
 endinterface
 
 (* synthesize *)
@@ -28,7 +26,7 @@ module mkParallelHelper#(
 
     Reg#(ConfiguredState) configured <- mkConfigReg(NOT_SELECTED);
     Reg#(Bool) flip <- mkConfigReg(True);
-    Wire#(Bool) activityWire <- mkDWire(False);
+    Vector#(2, Reg#(Bool)) rg_output_end_acked <- replicateM(mkConfigReg(True));
 
     Wire#(ChannelMessage) input_message <- mkWire;
     Vector#(2, Wire#(Maybe#(ChannelMessage))) output_messages <- replicateM(mkDWire(tagged Invalid));
@@ -52,7 +50,6 @@ module mkParallelHelper#(
     (* no_implicit_conditions *)
     rule handle_ack if (!reconfiguring &&& configured == CONFIGURED);
         if (new_dequeued[0] || new_dequeued[1]) begin
-            activityWire <= True;
             flip <= !flip;
         end
     endrule
@@ -70,6 +67,10 @@ module mkParallelHelper#(
         function SendCommit#(Maybe#(ChannelMessageBits)) mkSendInterface(Integer i);
             return (interface SendCommit;
                 method Action ack();
+                    if (maybe_channel_inner_stream_end(output_messages[i])) begin
+                        rg_output_end_acked[0] <= True;
+                        rg_output_end_acked[1] <= True;
+                    end
                     new_dequeued[i] <= True;
                 endmethod
 
@@ -83,38 +84,24 @@ module mkParallelHelper#(
         return send_vec;
     endmethod
 
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
+    method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
         reconfiguring.send();
-        let prev_configured = configured;
         ConfiguredState next_configured = NOT_SELECTED;
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_ParallelHelper .x) begin
-            next_configured = SELECTED_BUT_NOT_CONFIGURED;
+            flip <= True;
+            next_configured = CONFIGURED;
+            rg_output_end_acked[0] <= False;
+            rg_output_end_acked[1] <= False;
+        end else begin
+            rg_output_end_acked[0] <= True;
+            rg_output_end_acked[1] <= True;
         end
         configured <= next_configured;
-        Maybe#(ReconfigurableMetaUnitState) state = tagged Invalid;
-        if (prev_configured == CONFIGURED) begin
-            state = tagged Valid tagged Tag_ParallelHelper ParallelHelperState { flip: flip };
-        end
-        return state;
     endmethod
 
-    method Action set_state(ReconfigurableMetaUnitState state);
-        reconfiguring.send();
-        if (state matches tagged Tag_ParallelHelper .x &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin
-            flip <= x.flip;
-            configured <= CONFIGURED;
-        end
-    endmethod
 
-    method Action set_default_config();
-        reconfiguring.send();
-        if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
-            flip <= True;
-            configured <= CONFIGURED;
-        end
-    endmethod
 
-    method Bool active();
-        return activityWire;
+    method Bool all_outputs_end_token_dequeued();
+        return rg_output_end_acked[0] && rg_output_end_acked[1];
     endmethod
 endmodule

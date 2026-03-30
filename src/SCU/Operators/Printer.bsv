@@ -17,12 +17,10 @@ import StmtFSM::*;
 
 // Debugging only!
 interface Printer_IFC; 
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
-    method Action set_state(ReconfigurableMetaUnitState state);
-    method Action set_default_config();
-    method Bool active();
+    method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
 
     interface RecvCommit#(ChannelMessageBits) recv;
+    method Bool all_outputs_end_token_dequeued();
 endinterface 
 
 (* synthesize *)
@@ -33,25 +31,27 @@ module mkPrinter#(
     PulseWire reconfiguring <- mkPulseWireOR;
     Reg#(UInt#(TLog#(NUM_PORTS))) input_idx <- mkRegU;
     
-    Wire#(Bool) activityWire <- mkDWire(False);
 
     Wire#(ChannelMessage) input_message <- mkWire;
     PulseWire dequeued <- mkPulseWire;
     Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
+
+    Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, False);
 
     rule compute if (!reconfiguring &&& configured == CONFIGURED);
         let inmsg = input_message;
         if (inmsg.body matches tagged Tag_Inner .inner_tuple) begin
             let t <- get_time();
             $display("[CC: %d] Printer received message: ", t, fshow(inmsg));
-            activityWire <= True;
             dequeued.send();
         end
     endrule
 
     interface RecvCommit recv;
         method Action datain(ChannelMessageBits msg_bits);
-            input_message <= unpack(msg_bits);
+            let cm = unpack(msg_bits);
+            if (channel_message_inner_stream_end(cm)) rg_outputs_end_token_acked[1] <= True;
+            input_message <= cm;
         endmethod
 
         method Bool accept();
@@ -59,39 +59,19 @@ module mkPrinter#(
         endmethod
     endinterface 
 
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
+    method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
         reconfiguring.send();
-        let prev_configured = configured;
         ConfiguredState next_configured = NOT_SELECTED;
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_Printer .x) begin 
             input_idx <= x.input_idx;
-            next_configured = SELECTED_BUT_NOT_CONFIGURED;
+            next_configured = CONFIGURED;
+            rg_outputs_end_token_acked[0] <= False;
+        end else begin
+            rg_outputs_end_token_acked[0] <= True;
         end
         configured <= next_configured;
-        Maybe#(ReconfigurableMetaUnitState) state = tagged Invalid;
-        if (prev_configured == CONFIGURED) begin
-            state = tagged Valid tagged Tag_Printer PrinterState {};
-        end
-        return state;
     endmethod
-    
-    method Action set_state(ReconfigurableMetaUnitState state);
-        reconfiguring.send();
-        // Printer currently has no internal state to restore
-        if (state matches tagged Tag_Printer .* &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin
-            configured <= CONFIGURED;
-        end
-    endmethod
-
-    method Action set_default_config();
-        reconfiguring.send();
-        // Printer has no internal state to reset
-        if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
-            configured <= CONFIGURED;
-        end
-    endmethod
-    
-    method Bool active();
-        return activityWire;
+    method Bool all_outputs_end_token_dequeued();
+        return rg_outputs_end_token_acked[1];
     endmethod
 endmodule

@@ -170,7 +170,6 @@ module mkGrid2x2#(
     endmethod
 
     method Action default00();
-        pmu00.set_default_config();
     endmethod
 
     method Bool active00();
@@ -857,7 +856,6 @@ module mkGrid2x2Full#(
         pmu00.set_state(st);
     endmethod
     method Action default00();
-        pmu00.set_default_config();
     endmethod
     method Bool active00();
         return pmu00.active;
@@ -871,7 +869,6 @@ module mkGrid2x2Full#(
         pmu10.set_state(st);
     endmethod
     method Action default10();
-        pmu10.set_default_config();
     endmethod
 
     method ActionValue#(Maybe#(ReconfigurableMemoryUnitState)) config11(Maybe#(ReconfigurableMemoryUnitConfig) cfg);
@@ -882,7 +879,6 @@ module mkGrid2x2Full#(
         pmu11.set_state(st);
     endmethod
     method Action default11();
-        pmu11.set_default_config();
     endmethod
 endmodule
 

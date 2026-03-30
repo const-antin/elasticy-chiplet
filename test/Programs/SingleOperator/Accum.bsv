@@ -44,7 +44,8 @@ ReconfigurableIO_3META_Config config_0 = ReconfigurableIO_3META_Config {
     mu3: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:0, compute_type: ComputeType_IO },
     targets: replicate(tagged Valid GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_CU }, pid: 0 }),
-    ready: True
+    ready: True, 
+    placement: tagged Valid Location { x: fromInteger(1), y: fromInteger(0) }
  };
 
   ReconfigurableCOMPUTE_DIRECT_Config config_1 = ReconfigurableCOMPUTE_DIRECT_Config {
@@ -52,7 +53,8 @@ ReconfigurableIO_3META_Config config_0 = ReconfigurableIO_3META_Config {
     cu2: tagged Invalid,
     id: StreamID{ id:0, compute_type: ComputeType_CU },
     targets: replicate(tagged Valid GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_MU }, pid: 0 }),
-    ready: True
+    ready: True, 
+    placement: tagged Valid Location { x: fromInteger(2), y: fromInteger(2) }
  };
 
  ReconfigurableMETA_CHAIN_3_Config config_2 = ReconfigurableMETA_CHAIN_3_Config {
@@ -61,7 +63,8 @@ ReconfigurableIO_3META_Config config_0 = ReconfigurableIO_3META_Config {
     mu3: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:0, compute_type: ComputeType_MU },
     targets: replicate(tagged Invalid),
-    ready: False
+    ready: False,
+    placement: tagged Valid Location { x: fromInteger(1), y: fromInteger(2) }
  };
   InstructionEncoder#(AnyGroupConfig) encoder <- mkInstructionEncoder;
   Reg#(UInt#(32)) idx <- mkReg(0);

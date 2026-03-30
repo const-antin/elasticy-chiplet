@@ -4,8 +4,6 @@ import BuildVector::*;
 import Types::*;
 import InterconnectTypes::*;
 import Vector::*;
-import PreemptionTable::*;
-import PagedPreemptionTable::*;
 import FIFOF::*;
 import ActivityTypes::*;
 import Configs::*;
@@ -21,7 +19,6 @@ import Connectable::*;
 import StmtFSM::*;
 import Reconfigurable_Any::*;
 import SerDesInstruction::*;
-import GetPut::*;
 import DReg::*;
 import ConfigReg::*;
 import Parameters::*;
@@ -30,6 +27,7 @@ import CommitIfc::*;
 import HandshakeTypes::*;
 import SchedulerToPreemptionTypes::*;
 import ModernHeteroSystemImports::*;
+import SynthSchedulerToPreemptionWithDestArbiter::*;
 import CPMUGrid::*;
 import PMU::*;
 import TestBase::*;
@@ -37,7 +35,7 @@ import TestBase::*;
 module mkModernHeteroSystemTest (Test);
 
     // Layout: 5 columns x 4 rows
-    // Column 0: p-table at (0,0), IO at (0,1), (0,2), (0,3)
+    // Column 0: stub at (0,0), IO at (0,1), (0,2), (0,3)
     // Column 1: ComputeDirect at (1,0), (1,1), (1,2), (1,3)
     // Column 2: Meta at (2,0), (2,1), (2,2), (2,3)
     // Column 3: Matmul at (3,0), (3,1), (3,2), (3,3)
@@ -79,8 +77,8 @@ module mkModernHeteroSystemTest (Test);
         pmu_units[i] <- mkReconfigurablePMU_3META_COMPUTE(Location { x: 4, y: i }, Location { x: truncate(i % 2), y: truncate(i / 2) }, 0);
     end
     
-    // Multi-port preemption table (paged storage)
-    PagedMultiPortPreemptionTable_IFC#(NUM_ENTRIES, NUM_TOTAL_PAGES, NUM_PAGE_SIZE, NUM_RESOURCES, NUM_PORTS) preemption_table <- mkHeteroPreemptionTable;
+    Vector#(NUM_PORTS, FIFOFToSendCommit#(DataWithTarget)) mesh_stub_inject <- replicateM(mkFIFOFToSendCommit);
+    Vector#(NUM_PORTS, RecvCommitToFIFOF#(ChannelMessageBits)) mesh_stub_egress <- replicateM(mkRecvCommitToFIFOF);
 
     FIFOF#(Tuple2#(Location, RequestChannel)) requests_all <- mkPipelineFIFOF;
     FIFOF#(GlobalPortID) unblock_all <- mkPipelineFIFOF;
@@ -219,13 +217,17 @@ module mkModernHeteroSystemTest (Test);
         end
     end
 
-    // Preemption table at (0,0)
     for (Int#(4) p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
-        mkConnection(preemption_table.from_preempt[p], interconnects[p].recv[0][0]);
-        mkConnection(preemption_table.into_preempt[p], interconnects[p].get[0][0]);
+        mkConnection(mesh_stub_inject[p].send, interconnects[p].recv[0][0]);
+        mkConnection(interconnects[p].get[0][0], mesh_stub_egress[p].recv);
     end
 
-    // Merge scheduler->preemption Tag_StartReading traffic across compute types, per port
+    for (Int#(4) p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
+        rule drain_mesh_stub_egress if (mesh_stub_egress[p].fifof.notEmpty);
+            mesh_stub_egress[p].fifof.deq();
+        endrule
+    end
+
     Vector#(NUM_PORTS, FIFONto1_IFC#(5, SchedulerToPreemption)) stp_sr_arbs <- replicateM(mkFIFONto1);
     for (Int#(4) p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
         mkConnection(scheduler_io.startreading_to_preemption_table_fifos[p], stp_sr_arbs[p].inputs[0]);
@@ -233,10 +235,14 @@ module mkModernHeteroSystemTest (Test);
         mkConnection(scheduler_meta.startreading_to_preemption_table_fifos[p], stp_sr_arbs[p].inputs[2]);
         mkConnection(scheduler_matmul.startreading_to_preemption_table_fifos[p], stp_sr_arbs[p].inputs[3]);
         mkConnection(scheduler_pmu.startreading_to_preemption_table_fifos[p], stp_sr_arbs[p].inputs[4]);
-        mkConnection(preemption_table.preempt_request[p], toGet(stp_sr_arbs[p].out));
     end
 
-    // Merge scheduler->preemption Tag_Request/Tag_Terminate traffic across compute types, per port
+    for (Int#(4) p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
+        rule drain_scheduler_startreading if (stp_sr_arbs[p].out.notEmpty);
+            stp_sr_arbs[p].out.deq();
+        endrule
+    end
+
     Vector#(NUM_PORTS, Commit_Nto1_IFC#(5, SchedulerToPreemptionWithDest)) stp_fwd_arbs <- replicateM(mkSchedulerToPreemptionWithDestArbiter);
     for (Int#(4) p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
         mkConnection(scheduler_io.requests_to_preemption_table_fifos[p], stp_fwd_arbs[p].inputs[0]);
@@ -244,7 +250,12 @@ module mkModernHeteroSystemTest (Test);
         mkConnection(scheduler_meta.requests_to_preemption_table_fifos[p], stp_fwd_arbs[p].inputs[2]);
         mkConnection(scheduler_matmul.requests_to_preemption_table_fifos[p], stp_fwd_arbs[p].inputs[3]);
         mkConnection(scheduler_pmu.requests_to_preemption_table_fifos[p], stp_fwd_arbs[p].inputs[4]);
-        mkConnection(preemption_table.preempt_request_fwd[p], toGet(stp_fwd_arbs[p].out));
+    end
+
+    for (Int#(4) p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
+        rule drain_scheduler_preemption_fwd if (stp_fwd_arbs[p].out.notEmpty);
+            stp_fwd_arbs[p].out.deq();
+        endrule
     end
 
     FIFONto1_IFC#(TMul#(NUM_RESOURCES, NUM_PORTS), StreamID) unblk_arb <- mkUnblockArbiter;
@@ -455,7 +466,6 @@ module mkModernHeteroSystemTest (Test);
                 endcase
                 $display("Programmed instruction: ", fshow(instr));
             endaction
-            while (!preemption_table.is_initialized()) noAction;
             scheduler_io.start();
             scheduler_compute.start();
             scheduler_meta.start();
@@ -466,18 +476,4 @@ module mkModernHeteroSystemTest (Test);
         endseq 
     );
 // 
-    // Activity update rules
-    (* no_implicit_conditions *)
-    rule save_activity;
-        for (Integer i = 0; i < 3; i = i + 1)
-            scheduler_io.activity_in_registers[i] <= io_units[i].get_activity();
-        for (Integer i = 0; i < 4; i = i + 1)
-            scheduler_compute.activity_in_registers[i] <= compute_units[i].get_activity();
-        for (Integer i = 0; i < 4; i = i + 1)
-            scheduler_meta.activity_in_registers[i] <= meta_units[i].get_activity();
-        for (Integer i = 0; i < 4; i = i + 1)
-            scheduler_matmul.activity_in_registers[i] <= matmul_units[i].get_activity();
-        for (Integer i = 0; i < 4; i = i + 1)
-            scheduler_pmu.activity_in_registers[i] <= pmu_units[i].get_activity();
-    endrule
 endmodule

@@ -14,10 +14,8 @@ interface Threshold_IFC;
     interface SendCommit#(Maybe#(ChannelMessageBits)) send_data;
     interface SendCommit#(Maybe#(ChannelMessageBits)) send_pred;
 
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
-    method Action set_state(ReconfigurableMetaUnitState state);
-    method Action set_default_config();
-    method Bool active();
+    method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
+    method Bool all_outputs_end_token_dequeued();
 endinterface
 
 (* synthesize *)
@@ -28,7 +26,7 @@ module mkThreshold#(
     PulseWire reconfiguring <- mkPulseWireOR;
 
     Reg#(ConfiguredState) configured <- mkConfigReg(NOT_SELECTED);
-    PulseWire activityWire <- mkPulseWireOR;
+    Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, True);
 
     Reg#(StopToken) rank_reg <- mkReg(0);
     Reg#(UInt#(32)) threshold_reg <- mkReg(0);
@@ -80,10 +78,6 @@ module mkThreshold#(
         end
         accept_wire <= accepted;
 
-        if (new_data_dequeued || new_pred_dequeued) begin
-            activityWire.send();
-        end
-
         if (accepted) begin
             data_dequeued <= False;
             pred_dequeued <= False;
@@ -109,6 +103,7 @@ module mkThreshold#(
 
     interface SendCommit send_data;
         method Action ack();
+            if (maybe_channel_inner_stream_end(data_out_message)) rg_outputs_end_token_acked[1] <= True;
             new_data_dequeued <= True;
         endmethod
 
@@ -133,46 +128,27 @@ module mkThreshold#(
         endmethod
     endinterface
 
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
+    method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
         reconfiguring.send();
-        let prev_configured = configured;
         ConfiguredState next_configured = NOT_SELECTED;
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_Threshold .x) begin
             rank_reg <= x.rank;
             threshold_reg <= x.threshold;
-            next_configured = SELECTED_BUT_NOT_CONFIGURED;
-        end
-        configured <= next_configured;
-        Maybe#(ReconfigurableMetaUnitState) state = tagged Invalid;
-        if (prev_configured == CONFIGURED) begin
-            state = tagged Valid tagged Tag_Threshold ThresholdState { cur_count: cur_count, last_pred: last_pred };
-        end
-        return state;
-    endmethod
-
-    method Action set_state(ReconfigurableMetaUnitState state);
-        reconfiguring.send();
-        if (state matches tagged Tag_Threshold .x &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin
-            cur_count <= x.cur_count;
-            last_pred <= x.last_pred;
-            data_dequeued <= False;
-            pred_dequeued <= False;
-            configured <= CONFIGURED;
-        end
-    endmethod
-
-    method Action set_default_config();
-        reconfiguring.send();
-        if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
             cur_count <= 0;
             last_pred <= False;
             data_dequeued <= False;
             pred_dequeued <= False;
-            configured <= CONFIGURED;
+            next_configured = CONFIGURED;
+            rg_outputs_end_token_acked[0] <= False;
+        end else begin
+            rg_outputs_end_token_acked[0] <= True;
         end
+        configured <= next_configured;
     endmethod
 
-    method Bool active();
-        return activityWire;
+
+
+    method Bool all_outputs_end_token_dequeued();
+        return rg_outputs_end_token_acked[1];
     endmethod
 endmodule

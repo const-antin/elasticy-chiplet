@@ -14,13 +14,11 @@ import StmtFSM::*;
 `endif
 
 interface Counter_IFC; 
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config, StreamID sid);
-    method Action set_state(ReconfigurableMetaUnitState state);
-    method Action set_default_config();
-    method Bool active();
+    method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config, StreamID sid);
 
     interface RecvCommit#(ChannelMessageBits) recv;
     interface SendCommit#(Maybe#(ChannelMessageBits)) send;
+    method Bool all_outputs_end_token_dequeued();
 endinterface 
 
 (* synthesize *)
@@ -48,9 +46,9 @@ module mkCounter#(
     Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Invalid);
     Reg#(UInt#(TLog#(NUM_PORTS))) output_idx <- mkReg(0);
 
-    Wire#(Bool) activityWire <- mkDWire(False);
 
     Wire#(Maybe#(ChannelMessage)) output_message <- mkDWire(tagged Invalid);
+    Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, True);
 
     Wire#(Bool) may_dequeue_input <- mkDWire(False);
 
@@ -116,7 +114,7 @@ module mkCounter#(
             if (may_dequeue_input) begin 
                 deq_input.send();
             end
-            activityWire <= True;
+            if (maybe_channel_inner_stream_end(output_message)) rg_outputs_end_token_acked[1] <= True;
         endmethod 
 
         method Maybe#(ChannelMessageBits) dataout();
@@ -124,57 +122,33 @@ module mkCounter#(
         endmethod 
     endinterface 
 
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config, StreamID sid);
+    method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config, StreamID sid);
         reconfiguring.send();
-        let prev_configured = configured;
         ConfiguredState next_configured = NOT_SELECTED;
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_Counter .x) begin 
             output_idx <= x.output_idx; max_idx <= tagged Valid x.max;
-            next_configured = SELECTED_BUT_NOT_CONFIGURED;
             my_id <= tagged Valid GlobalPortID { sid: sid, pid: x.output_idx };
             if (x.input_idx matches tagged Valid .input_idx) begin
                 triggered <= True;
-            end else begin 
-                triggered <= False;
-            end
-        end else begin 
-            max_idx <= tagged Invalid;
-        end 
-        configured <= next_configured;
-        Maybe#(ReconfigurableMetaUnitState) state = tagged Invalid;
-        if (prev_configured == CONFIGURED &&& isValid(cur_idx[0])) begin
-            state = tagged Valid tagged Tag_Counter CounterState {cur: cur_idx[0].Valid, st: last_st};
-        end
-        cur_idx[0] <= tagged Invalid;
-        return state;
-    endmethod
-    
-    method Action set_state(ReconfigurableMetaUnitState state);
-        reconfiguring.send();
-        if (state matches tagged Tag_Counter .s &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin 
-            cur_idx[0] <= tagged Valid s.cur;
-            configured <= CONFIGURED;
-            last_st <= s.st;
-        end 
-        `DEBUG_HWSIMCOUNTER_DISPLAY(("Set state. Cur_idx is ", fshow(cur_idx[0])));
-    endmethod
-
-    method Action set_default_config();
-        reconfiguring.send();
-        if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
-            if (triggered) begin 
                 cur_idx[0] <= tagged Invalid;
             end else begin 
+                triggered <= False;
                 cur_idx[0] <= tagged Valid 0;
                 last_st <= 1;
                 last_end <= 1;
-            end 
-            configured <= CONFIGURED;
-            `DEBUG_HWSIMCOUNTER_DISPLAY(("Set default config. Cur_idx is ", fshow(cur_idx[0])));
-        end
+            end
+            next_configured = CONFIGURED;
+            rg_outputs_end_token_acked[0] <= False;
+        end else begin 
+            max_idx <= tagged Invalid;
+            rg_outputs_end_token_acked[0] <= True;
+        end 
+        configured <= next_configured;
     endmethod
     
-    method Bool active();
-        return activityWire;
+
+    
+    method Bool all_outputs_end_token_dequeued();
+        return rg_outputs_end_token_acked[1];
     endmethod
 endmodule

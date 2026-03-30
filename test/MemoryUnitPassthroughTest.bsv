@@ -51,7 +51,6 @@ module mkMemoryUnitPassthroughTest(Test);
                 $display("x: ", fshow(x));
             endaction 
             action 
-                memory_unit.set_default_config();
             endaction 
             par 
                 seq 
@@ -80,7 +79,6 @@ module mkMemoryUnitPassthroughTest(Test);
                         my_id <= tagged Valid GlobalPortID { sid: StreamID { id: 5, compute_type: ComputeType_PMU }, pid: 1 };
                     endaction 
                     action
-                        memory_unit.set_default_config();
                     endaction 
                     while (gen_ctr < num_tiles)
                         seq

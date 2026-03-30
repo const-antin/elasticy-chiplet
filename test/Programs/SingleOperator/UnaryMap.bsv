@@ -45,7 +45,8 @@ module mkPackedConfigsSmoke(Empty);
     mu3: tagged Invalid,
     id: StreamID{ id:0, compute_type: ComputeType_MU },
     targets: targets,
-    ready: True
+    ready: True,
+    placement: tagged Valid Location { x: fromInteger(1), y: fromInteger(2) }
  };
 
  ReconfigurableCOMPUTE_DIRECT_Config config_1 = ReconfigurableCOMPUTE_DIRECT_Config {
@@ -53,7 +54,8 @@ module mkPackedConfigsSmoke(Empty);
     cu2: tagged Invalid /* no compute node in group */,
     id: StreamID{ id:0, compute_type: ComputeType_CU },
     targets: replicate(tagged Valid GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_MU }, pid: 1 }),
-    ready: False
+    ready: False, 
+    placement: tagged Valid Location { x: fromInteger(2), y: fromInteger(2) }
  };
 
   InstructionEncoder#(AnyGroupConfig) encoder <- mkInstructionEncoder;

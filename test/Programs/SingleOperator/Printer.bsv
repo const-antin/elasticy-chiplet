@@ -43,7 +43,8 @@ module mkPackedConfigsSmoke(Empty);
     mu3: tagged Valid tagged Tag_Printer PrinterConfig {input_idx: fromInteger(0)} /* no meta node in group */,
     id: StreamID{ id:0, compute_type: ComputeType_MU },
     targets: replicate(tagged Invalid),
-    ready: True
+    ready: True,
+    placement: tagged Valid Location { x: fromInteger(1), y: fromInteger(2) }
  };
   InstructionEncoder#(AnyGroupConfig) encoder <- mkInstructionEncoder;
   Reg#(UInt#(32)) idx <- mkReg(0);

@@ -52,10 +52,6 @@ module mkPromoteOuterTest (Test);
         stage <= stage + 1;
     endrule 
 
-    rule set_default_config if (stage == 1);
-        r.set_default_config();
-        stage <= stage + 1;
-    endrule 
 
 
     Reg#(UInt#(64)) sent_count <- mkReg(0);

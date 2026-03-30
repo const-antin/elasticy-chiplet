@@ -54,7 +54,6 @@ module mkPMUPauseLoadTest(Empty);
             endaction
 
             action
-                pmu_unit.set_default_config();
                 $display("PMU transitioned to CONFIGURED");
             endaction
 

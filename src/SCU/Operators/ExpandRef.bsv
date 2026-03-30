@@ -25,14 +25,12 @@ typedef 4 EXPAND_REF_OUTPUTS;
 // expand_rank.
 
 interface ExpandRef_IFC;
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
-    method Action set_state(ReconfigurableMetaUnitState state);
-    method Action set_default_config();
-    method Bool active();
+    method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
 
     interface RecvCommit#(ChannelMessageBits) recv_data;
     interface RecvCommit#(ChannelMessageBits) recv_ref;
     interface SendCommit#(Maybe#(ChannelMessageBits)) send;
+    method Bool all_outputs_end_token_dequeued();
 endinterface
 
 (* synthesize *)
@@ -43,7 +41,6 @@ module mkExpandRef#(
 
     Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
     Reg#(UInt#(8)) expand_rank <- mkRegU;
-    Wire#(Bool) activityWire <- mkDWire(False);
 
     Wire#(ChannelMessage) input_data_message <- mkWire;
     Wire#(ChannelMessage) input_ref_message <- mkWire;
@@ -51,6 +48,7 @@ module mkExpandRef#(
     Wire#(Bool) dequeued <- mkDWire(False);
 
     Wire#(Bool) may_dequeue_data <- mkDWire(False);
+    Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, False);
 
     rule compute if (!reconfiguring &&& configured == CONFIGURED);
         if (input_data_message.body matches tagged Tag_Inner .data_tuple &&&
@@ -79,8 +77,10 @@ module mkExpandRef#(
 
     interface SendCommit send;
         method Action ack();
+            if (maybe_channel_inner_stream_end(output_message)) begin
+                rg_outputs_end_token_acked[1] <= True;
+            end
             dequeued <= True;
-            activityWire <= True;
         endmethod
 
         method Maybe#(ChannelMessageBits) dataout();
@@ -108,37 +108,21 @@ module mkExpandRef#(
         endmethod
     endinterface
 
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
+    method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
         reconfiguring.send();
-        let prev_configured = configured;
         ConfiguredState next_configured = NOT_SELECTED;
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_ExpandRef .x) begin
             expand_rank <= x.rank;
-            next_configured = SELECTED_BUT_NOT_CONFIGURED;
+            next_configured = CONFIGURED;
+            rg_outputs_end_token_acked[0] <= False;
+        end else begin
+            rg_outputs_end_token_acked[0] <= True;
         end
         configured <= next_configured;
-        Maybe#(ReconfigurableMetaUnitState) state = tagged Invalid;
-        if (prev_configured == CONFIGURED) begin
-            state = tagged Valid tagged Tag_ExpandRef ExpandRefState {};
-        end
-        return state;
     endmethod
 
-    method Action set_state(ReconfigurableMetaUnitState state);
-        reconfiguring.send();
-        if (state matches tagged Tag_ExpandRef .s &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin
-            configured <= CONFIGURED;
-        end
+    method Bool all_outputs_end_token_dequeued();
+        return rg_outputs_end_token_acked[1];
     endmethod
 
-    method Action set_default_config();
-        reconfiguring.send();
-        if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
-            configured <= CONFIGURED;
-        end
-    endmethod
-
-    method Bool active();
-        return activityWire;
-    endmethod
 endmodule

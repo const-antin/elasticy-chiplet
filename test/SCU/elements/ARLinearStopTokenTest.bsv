@@ -66,7 +66,6 @@ module mkARLinearStopTokenTest(Empty);
             let _ <- ar_linear.set_new_config(io_cfg, StreamID{ id: 1, compute_type: ComputeType_IO });
         endaction
         action
-            ar_linear.set_default_config();
         endaction
         await(done);
         action

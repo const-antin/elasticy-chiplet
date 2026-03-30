@@ -41,7 +41,8 @@ module mkPackedConfigsSmoke(Empty);
     cu2: tagged Invalid,
     id: StreamID{ id:0, compute_type: ComputeType_CU },
     targets: replicate(tagged Valid GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_MU }, pid: 0 }),
-    ready: False
+    ready: False,
+    placement: tagged Valid Location { x: fromInteger(2), y: fromInteger(2) }
  };
 
 Vector#(NUM_PORTS, Maybe#(GlobalPortID)) targets = replicate(tagged Invalid);
@@ -54,7 +55,8 @@ targets[2] = tagged Valid GlobalPortID{ sid: StreamID{ id:0, compute_type:Comput
     mu3: tagged Valid tagged Tag_Counter CounterConfig {output_idx: fromInteger(2), max: fromInteger(16)},
     id: StreamID{ id:0, compute_type: ComputeType_MU },
     targets: targets,
-    ready: True
+    ready: True,
+    placement: tagged Valid Location { x: fromInteger(1), y: fromInteger(2) }
  };
   InstructionEncoder#(AnyGroupConfig) encoder <- mkInstructionEncoder;
   Reg#(UInt#(32)) idx <- mkReg(0);

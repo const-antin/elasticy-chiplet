@@ -5,11 +5,7 @@ import Scheduler::*;
 import Types::*;
 import InterconnectTypes::*;
 import Vector::*;
-import PreemptionTable::*;
-import PagedPreemptionTable::*;
-import DynamicPagedPreemptionTable::*;
 import FIFOF::*;
-import ActivityTypes::*;
 import Configs::*;
 import Reconfigurable_META_CHAIN_3::*;
 import Reconfigurable_COMPUTE_DIRECT::*;
@@ -30,7 +26,6 @@ import Parameters::*;
 import CommitToFIFO::*;
 import CommitIfc::*;
 import HandshakeTypes::*;
-import SchedulerToPreemptionTypes::*;
 
 
 typedef TMul#(3, GRID_N) NUM_IO;
@@ -106,9 +101,3 @@ function GlobalPortID storageLocationToId(UInt#(TLog#(NUM_ENTRIES)) x);
                             (loc < 4 * max_per_type) ? 3 * max_per_type : 4 * max_per_type;
     return GlobalPortID {sid: StreamID {id: truncate(loc - base_offset), compute_type: ct}, pid: 0};
 endfunction
-
-(* synthesize *)
-module mkUnblockArbiter(Commit_Nto1_IFC#(TMul#(NUM_RESOURCES, NUM_PORTS), StreamID));
-    let m <- mkCommit_Nto1_CommitToFIFOF;
-    return m;
-endmodule

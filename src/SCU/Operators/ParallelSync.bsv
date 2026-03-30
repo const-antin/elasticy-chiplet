@@ -14,10 +14,8 @@ interface ParallelSync_IFC;
     interface RecvCommit#(ChannelMessageBits) recv_b;
     method Vector#(2, SendCommit#(Maybe#(ChannelMessageBits))) send();
 
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
-    method Action set_state(ReconfigurableMetaUnitState state);
-    method Action set_default_config();
-    method Bool active();
+    method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
+    method Bool all_outputs_end_token_dequeued();
 endinterface
 
 (* synthesize *)
@@ -28,7 +26,9 @@ module mkParallelSync#(
     PulseWire reconfiguring <- mkPulseWireOR;
 
     Reg#(ConfiguredState) configured <- mkConfigReg(NOT_SELECTED);
-    Wire#(Bool) activityWire <- mkDWire(False);
+    Reg#(Bool) rg_outputs_end_token_acked_a[2] <- mkCReg(2, True);
+    Reg#(Bool) rg_outputs_end_token_acked_b[2] <- mkCReg(2, True);
+
 
     Wire#(ChannelMessage) input_a_message <- mkWire;
     Wire#(ChannelMessage) input_b_message <- mkWire;
@@ -67,10 +67,17 @@ module mkParallelSync#(
                 dequeued[i] <= new_dequeued[i] || dequeued[i];
             end
         end
-        if (pack(readVReg(new_dequeued)) != 0) begin
-            activityWire <= True;
-        end
     endrule
+
+    Vector#(2, PulseWire) outputs_end_token_acked <- replicateM(mkPulseWire);
+
+    rule do_end_ack_a if (outputs_end_token_acked[0]);
+        rg_outputs_end_token_acked_a[1] <= True;
+    endrule 
+
+    rule do_end_ack_b if (outputs_end_token_acked[1]);
+        rg_outputs_end_token_acked_b[1] <= True;
+    endrule 
 
     interface RecvCommit recv_a;
         method Action datain(ChannelMessageBits msg_bits);
@@ -90,10 +97,12 @@ module mkParallelSync#(
         endmethod
     endinterface
 
+
     method Vector#(2, SendCommit#(Maybe#(ChannelMessageBits))) send();
         function SendCommit#(Maybe#(ChannelMessageBits)) mkSendInterface(Integer i);
             return (interface SendCommit;
                 method Action ack();
+                    if (maybe_channel_inner_stream_end(output_messages[i])) outputs_end_token_acked[i].send();
                     new_dequeued[i] <= True;
                 endmethod
 
@@ -111,38 +120,25 @@ module mkParallelSync#(
         return send_vec;
     endmethod
 
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
+    method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
         reconfiguring.send();
-        let prev_configured = configured;
         ConfiguredState next_configured = NOT_SELECTED;
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_ParallelSync .x) begin
-            next_configured = SELECTED_BUT_NOT_CONFIGURED;
-        end
-        configured <= next_configured;
-        Maybe#(ReconfigurableMetaUnitState) state = tagged Invalid;
-        if (prev_configured == CONFIGURED) begin
-            state = tagged Valid tagged Tag_ParallelSync ParallelSyncState {};
-        end
-        return state;
-    endmethod
-
-    method Action set_state(ReconfigurableMetaUnitState state);
-        reconfiguring.send();
-        if (state matches tagged Tag_ParallelSync .x &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin
-            configured <= CONFIGURED;
-        end
-    endmethod
-
-    method Action set_default_config();
-        reconfiguring.send();
-        if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
             function Action set_false(Reg#(Bool) x) = action x <= False; endaction;
             mapM_(set_false, dequeued);
-            configured <= CONFIGURED;
+            next_configured = CONFIGURED;
+            rg_outputs_end_token_acked_a[0] <= False;
+            rg_outputs_end_token_acked_b[0] <= False;
+        end else begin
+            rg_outputs_end_token_acked_a[0] <= True;
+            rg_outputs_end_token_acked_b[0] <= True;
         end
+        configured <= next_configured;
     endmethod
 
-    method Bool active();
-        return activityWire;
+
+
+    method Bool all_outputs_end_token_dequeued();
+        return rg_outputs_end_token_acked_a[1] && rg_outputs_end_token_acked_b[1];
     endmethod
 endmodule

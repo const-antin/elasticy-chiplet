@@ -59,7 +59,6 @@ module mkFlattenTest (Test);
                 `DEBUG_FLATTEN_DISPLAY(("Configured Flatten"));
             endaction 
             action 
-                f.set_default_config();
             endaction 
             await(isValid(f.send.dataout()));
             action 
@@ -123,4 +122,3 @@ module mkFlattenTest (Test);
         endseq 
     );
 endmodule
-

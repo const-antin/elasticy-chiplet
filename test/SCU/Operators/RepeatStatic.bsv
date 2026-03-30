@@ -78,7 +78,6 @@ module mkRepeatStaticTest (Test);
                 `DEBUG_REPEATSTATIC_DISPLAY(("Configured RepeatStatic with 10 repeats"));
             endaction
             action
-                r.set_default_config();
             endaction
             noAction;
             noAction;
@@ -213,4 +212,3 @@ module mkRepeatStaticTest (Test);
         endseq 
     );
 endmodule
-

@@ -87,7 +87,6 @@ module mkCounterTest (Test);
                 `DEBUG_HWSIMCOUNTER_DISPLAY(("Configured Counter to count up to 10"));
             endaction 
             action 
-                c.set_default_config();
             endaction 
             // Dequeue 4 elements (0, 1, 2, 3)
             action

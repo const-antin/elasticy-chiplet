@@ -132,8 +132,10 @@ default: dev
 # ================================================================
 # Bluesim
 # ================================================================
-# Extract base name from source file (without path and extension)
-TOPFILE_BASE = $(basename $(notdir $(TOPFILE)))
+# Build key derived from TOPFILE: include full path (slashes → underscores)
+# so that identically-named files in different directories get distinct build dirs
+# (e.g. ctx1/PackedConfigs.bsv vs fused/PackedConfigs.bsv).
+TOPFILE_BASE = $(subst /,_,$(basename $(TOPFILE)))
 
 # All build artifacts live under this directory.
 BUILD_ROOT ?= build

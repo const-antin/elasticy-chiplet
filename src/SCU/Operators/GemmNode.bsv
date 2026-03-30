@@ -4,6 +4,7 @@ import Vector::*;
 import Parameters::*;
 import FIFOF::*;
 import CommitIfc::*;
+import Connectable::*;
 import Configs::*;
 import FShow::*;
 import ConfigReg::*;
@@ -25,10 +26,9 @@ interface GemmNode_IFC;
     interface SendCommit#(Maybe#(ChannelMessageBits)) send_b;
     interface SendCommit#(Maybe#(ChannelMessageBits)) send_c;
 
-    method ActionValue#(Maybe#(GemmNodeState)) set_new_config_raw(Maybe#(GemmNodeConfig) cfg);
-    method Action set_state_raw(Maybe#(GemmNodeState) st);
-    method Action set_default_config();
-    method Bool active();
+    method Action set_new_config_raw(Maybe#(GemmNodeConfig) cfg);
+
+    method Bool all_outputs_end_token_dequeued();
 endinterface
 
 module mkGemmNode#(
@@ -83,7 +83,9 @@ module mkGemmNode#(
     PulseWire dequeue_b <- mkPulseWireOR;
     Wire#(Bool) do_dequeue_b_wire <- mkDWire(False);
 
-    Wire#(Bool) activityWire <- mkDWire(False);
+    Reg#(Bool) rg_end_a[2] <- mkCReg(2, True);
+    Reg#(Bool) rg_end_b[2] <- mkCReg(2, True);
+    Reg#(Bool) rg_end_c[2] <- mkCReg(2, True);
 
     // ======== PRODUCE RULES ========
 
@@ -176,7 +178,6 @@ module mkGemmNode#(
 
             a_has_been_dequeued[2] <= False;
             c_has_been_dequeued[2] <= False;
-            activityWire <= True;
         end
     endrule
 
@@ -185,60 +186,34 @@ module mkGemmNode#(
     endrule
 
     // ---- Configuration methods ----
-    method ActionValue#(Maybe#(GemmNodeState)) set_new_config_raw(Maybe#(GemmNodeConfig) cfg);
+    method Action set_new_config_raw(Maybe#(GemmNodeConfig) cfg);
         reconfiguring.send();
-        let prev_configured = configured;
 
         if (cfg matches tagged Valid .x) begin
             num_weight_loads_reg <= x.num_weight_loads;
             size_reg <= x.size;
             is_left_reg <= x.is_left;
             is_top_reg <= x.is_top;
-            configured <= SELECTED_BUT_NOT_CONFIGURED;
-        end else begin
-            configured <= NOT_SELECTED;
-        end
-
-        Maybe#(GemmNodeState) state = tagged Invalid;
-        if (prev_configured == CONFIGURED) begin
-            state = tagged Valid GemmNodeState {
-                phase: phase,
-                stored_weight: stored_weight,
-                load_weights_ctr: load_weights_ctr[0],
-                a_dequeued: a_has_been_dequeued[0],
-                c_dequeued: c_has_been_dequeued[0]
-            };
-            stored_weight <= tagged Invalid;
-        end
-        return state;
-    endmethod
-
-    method Action set_state_raw(Maybe#(GemmNodeState) st);
-        reconfiguring.send();
-        if (st matches tagged Valid .s &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin
-            phase <= s.phase;
-            stored_weight <= s.stored_weight;
-            load_weights_ctr[0] <= s.load_weights_ctr;
-            a_has_been_dequeued[0] <= s.a_dequeued;
-            c_has_been_dequeued[0] <= s.c_dequeued;
-            configured <= CONFIGURED;
-        end
-    endmethod
-
-    method Action set_default_config();
-        reconfiguring.send();
-        if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
             phase <= 0;
             stored_weight <= tagged Invalid;
             load_weights_ctr[0] <= 0;
             a_has_been_dequeued[0] <= False;
             c_has_been_dequeued[0] <= False;
             configured <= CONFIGURED;
+            rg_end_a[0] <= False;
+            rg_end_b[0] <= False;
+            rg_end_c[0] <= False;
+        end else begin
+            configured <= NOT_SELECTED;
+            rg_end_a[0] <= True;
+            rg_end_b[0] <= True;
+            rg_end_c[0] <= True;
         end
     endmethod
 
-    method Bool active();
-        return activityWire;
+
+    method Bool all_outputs_end_token_dequeued();
+        return (rg_end_a[1] && rg_end_b[1] && rg_end_c[1]);
     endmethod
 
     // ---- CommitIfc interfaces ----
@@ -271,6 +246,9 @@ module mkGemmNode#(
 
     interface SendCommit send_a;
         method Action ack();
+            if (maybe_channel_inner_stream_end(output_a)) begin
+                rg_end_a[1] <= True;
+            end
             a_has_been_dequeued[1] <= True;
         endmethod
         method Maybe#(ChannelMessageBits) dataout();
@@ -280,6 +258,9 @@ module mkGemmNode#(
 
     interface SendCommit send_b;
         method Action ack();
+            if (maybe_channel_inner_stream_end(output_b)) begin
+                rg_end_b[1] <= True;
+            end
             dequeue_b.send();
             load_weights_ctr[1] <= load_weights_ctr[1] + 1;
         endmethod
@@ -290,6 +271,9 @@ module mkGemmNode#(
 
     interface SendCommit send_c;
         method Action ack();
+            if (maybe_channel_inner_stream_end(output_c)) begin
+                rg_end_c[1] <= True;
+            end
             c_has_been_dequeued[1] <= True;
         endmethod
         method Maybe#(ChannelMessageBits) dataout();

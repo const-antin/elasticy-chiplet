@@ -21,13 +21,11 @@ typedef 4 ACCUM_RETILE_NUM_OUTPUTS;
 
 // Definition of the actual meta-units 
 interface AccumRetile_IFC;
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
-    method Action set_state(ReconfigurableMetaUnitState state);
-    method Action set_default_config();
-    method Bool active();
+    method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
 
     interface RecvCommit#(ChannelMessageBits) recv;
     interface SendCommit#(Maybe#(ChannelMessageBits)) send;
+    method Bool all_outputs_end_token_dequeued();
 endinterface
 
 // Accum-Retile
@@ -54,7 +52,7 @@ module mkAccumRetile#(
     Wire#(ChannelMessage) input_message <- mkWire;
     Wire#(Maybe#(ChannelMessage)) output_message <- mkDWire(tagged Invalid);
     PulseWire dequeued <- mkPulseWireOR;
-    Wire#(Bool) activityWire <- mkDWire(False);
+    Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, True);
 
     rule compute if (
         !reconfiguring &&& 
@@ -88,11 +86,13 @@ module mkAccumRetile#(
     rule update_acc if (dequeued);
         acc <= next_acc;
         col_ptr <= next_col_ptr;
-        activityWire <= True;
     endrule
 
     interface SendCommit send;
         method Action ack();
+            if (maybe_channel_inner_stream_end(output_message)) begin
+                rg_outputs_end_token_acked[1] <= True;
+            end
             dequeued.send();
         endmethod
 
@@ -111,42 +111,21 @@ module mkAccumRetile#(
         endmethod
     endinterface
 
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
+    method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
         reconfiguring.send();
-        let prev_configured = configured;
         
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_AccumRetile .x) begin 
             rank <= x.rank;
-            configured <= SELECTED_BUT_NOT_CONFIGURED;
-        end else begin 
-            configured <= NOT_SELECTED;
-        end 
-        Maybe#(ReconfigurableMetaUnitState) state = tagged Invalid;
-        if (prev_configured == CONFIGURED) begin
-            state = tagged Valid tagged Tag_AccumRetile AccumRetileState {acc: acc, col_ptr: col_ptr};
-        end
-        return state;
-    endmethod
-    
-    method Action set_state(ReconfigurableMetaUnitState state);
-        reconfiguring.send();
-        if (state matches tagged Tag_AccumRetile .s &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin 
-            acc <= s.acc;
-            col_ptr <= s.col_ptr;
-            configured <= CONFIGURED;
-        end 
-    endmethod
-
-    method Action set_default_config();
-        reconfiguring.send();
-        if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
             acc <= 0;
             col_ptr <= 0;
             configured <= CONFIGURED;
-        end
+            rg_outputs_end_token_acked[0] <= False;
+        end else begin 
+            configured <= NOT_SELECTED;
+            rg_outputs_end_token_acked[0] <= True;
+        end 
     endmethod
-    
-    method Bool active();
-        return activityWire;
+    method Bool all_outputs_end_token_dequeued();
+        return rg_outputs_end_token_acked[1];
     endmethod
 endmodule

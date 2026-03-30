@@ -72,7 +72,6 @@ module mkThresholdTest (Test);
                 threshold: 4
             });
         endaction
-        action th.set_default_config(); endaction
 
         // Group 1: 3 items st=0, then 1 item st=1 (rank boundary)
         // Count at boundary = 3+1 = 4 >= threshold=4 => over => bitmask=2

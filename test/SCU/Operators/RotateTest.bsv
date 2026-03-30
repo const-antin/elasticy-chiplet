@@ -58,10 +58,6 @@ module mkRotateTest (Test);
         stage <= stage + 1;
     endrule
 
-    rule set_default_config if (stage == 1);
-        r.set_default_config();
-        stage <= stage + 1;
-    endrule 
 
     Reg#(UInt#(64)) sent_count <- mkReg(0);
     rule send_message if (stage == 2 && sent_count < 10);

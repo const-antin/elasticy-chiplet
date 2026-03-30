@@ -55,7 +55,6 @@ module mkPartitionTest (Test);
             $display("Set config: %s", fshow(x));
         endaction 
         action
-            partition.set_default_config();
         endaction 
         action
             $display("Sending input and selector messages");
@@ -136,7 +135,6 @@ module mkPartitionSkewedInputTest (Test);
         action
             let _ <- partition.set_new_config(tagged Valid tagged Tag_Partition PartitionConfig { min_sel_idx: 0, output_idx: cons(tagged Valid 0, cons(tagged Valid 1, cons(tagged Valid 2, cons(tagged Valid 3, nil)))), hold_rank: 0});
         endaction
-        action partition.set_default_config(); endaction
 
         // Enqueue both selectors BEFORE any input data is available.
         // With the bug, these would be consumed and discarded in the next

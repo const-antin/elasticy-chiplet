@@ -65,7 +65,6 @@ module mkParallelHelperTest (Test);
                 output_idx: cons(0, cons(1, nil))
             });
         endaction
-        action ph.set_default_config(); endaction
 
         // flip=True initially: first goes to output 0, second to output 1, etc.
         action input_fifo.enq(mkMsg(tagged Tag_Tile 10, 0)); endaction
