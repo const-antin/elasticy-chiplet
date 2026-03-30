@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>2x2 Fabric Benchmark Results</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    background: #0f1117;
+    color: #e0e0e0;
+    padding: 32px;
+  }
+  h1 {
+    font-size: 1.6rem;
+    font-weight: 600;
+    margin-bottom: 8px;
+    color: #fff;
+  }
+  .subtitle {
+    color: #888;
+    font-size: 0.9rem;
+    margin-bottom: 28px;
+  }
+  .grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 24px;
+    margin-bottom: 28px;
+  }
+  .card {
+    background: #1a1d27;
+    border: 1px solid #2a2d3a;
+    border-radius: 12px;
+    padding: 24px;
+  }
+  .card h2 {
+    font-size: 1.05rem;
+    font-weight: 600;
+    margin-bottom: 16px;
+    color: #ccc;
+  }
+  .full-width { grid-column: 1 / -1; }
+  .chart-container {
+    position: relative;
+    height: 320px;
+  }
+  .chart-container-wide {
+    position: relative;
+    height: 280px;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.88rem;
+  }
+  th, td {
+    padding: 10px 14px;
+    text-align: left;
+    border-bottom: 1px solid #2a2d3a;
+  }
+  th {
+    color: #888;
+    font-weight: 500;
+    font-size: 0.8rem;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+  }
+  td { color: #d0d0d0; }
+  .speedup {
+    font-weight: 700;
+    font-size: 1.0rem;
+  }
+  .speedup.positive { color: #4ade80; }
+  .speedup.negative { color: #f87171; }
+  .badge {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 4px;
+    font-size: 0.75rem;
+    font-weight: 600;
+  }
+  .badge-ctx1 { background: #1e3a5f; color: #60a5fa; }
+  .badge-ctx2 { background: #3b1f4a; color: #c084fc; }
+  .badge-fused { background: #1a3a2a; color: #4ade80; }
+</style>
+</head>
+<body>
+
+<h1>2x2 Fabric Benchmark Results</h1>
+<p class="subtitle">Cycle counts for context-switched (ctx1, ctx2) vs fused execution</p>
+
+<div class="grid">
+  <div class="card">
+    <h2>Cycle Counts by Benchmark</h2>
+    <div class="chart-container">
+      <canvas id="barChart"></canvas>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Fused Speedup over ctx1 + ctx2</h2>
+    <div class="chart-container">
+      <canvas id="speedupChart"></canvas>
+    </div>
+  </div>
+
+  <div class="card full-width">
+    <h2>Detailed Results</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Benchmark</th>
+          <th>ctx1 (cycles)</th>
+          <th>ctx2 (cycles)</th>
+          <th>ctx1 + ctx2</th>
+          <th>Fused (cycles)</th>
+          <th>Speedup (ctx1+ctx2) / fused</th>
+        </tr>
+      </thead>
+      <tbody id="tableBody"></tbody>
+    </table>
+  </div>
+</div>
+
+<script>
+const data = [
+  {
+    name: 'lin_over_lin',
+    ctx1: 2595,
+    ctx2: 2595,
+    fused: 4954
+  },
+  {
+    name: 'lin_lin_over_lin_lin',
+    ctx1: 629,
+    ctx2: 629,
+    fused: 1018
+  },
+  {
+    name: 'lin_square_over_lin_lin',
+    ctx1: 2694,
+    ctx2: 1592,
+    fused: 4039
+  }
+];
+
+data.forEach(d => {
+  d.sum = d.ctx1 + d.ctx2;
+  d.speedup = d.sum / d.fused;
+});
+
+// Bar chart
+const barCtx = document.getElementById('barChart').getContext('2d');
+new Chart(barCtx, {
+  type: 'bar',
+  data: {
+    labels: data.map(d => d.name),
+    datasets: [
+      {
+        label: 'ctx1',
+        data: data.map(d => d.ctx1),
+        backgroundColor: '#60a5fa',
+        borderRadius: 4,
+        barPercentage: 0.7,
+        categoryPercentage: 0.6
+      },
+      {
+        label: 'ctx2',
+        data: data.map(d => d.ctx2),
+        backgroundColor: '#c084fc',
+        borderRadius: 4,
+        barPercentage: 0.7,
+        categoryPercentage: 0.6
+      },
+      {
+        label: 'Fused',
+        data: data.map(d => d.fused),
+        backgroundColor: '#4ade80',
+        borderRadius: 4,
+        barPercentage: 0.7,
+        categoryPercentage: 0.6
+      },
+      {
+        label: 'ctx1 + ctx2',
+        data: data.map(d => d.sum),
+        backgroundColor: 'rgba(251, 191, 36, 0.6)',
+        borderColor: '#fbbf24',
+        borderWidth: 2,
+        borderDash: [5, 5],
+        borderRadius: 4,
+        barPercentage: 0.7,
+        categoryPercentage: 0.6
+      }
+    ]
+  },
+  options: {
+    responsive: true,
+    maintainAspectRatio: false,
+    plugins: {
+      legend: {
+        position: 'top',
+        labels: { color: '#aaa', font: { size: 12 }, usePointStyle: true, pointStyle: 'rectRounded' }
+      }
+    },
+    scales: {
+      x: {
+        ticks: { color: '#888', font: { size: 11 } },
+        grid: { color: '#222' }
+      },
+      y: {
+        title: { display: true, text: 'Cycles', color: '#888' },
+        ticks: { color: '#888' },
+        grid: { color: '#222' }
+      }
+    }
+  }
+});
+
+// Speedup chart
+const speedupCtx = document.getElementById('speedupChart').getContext('2d');
+new Chart(speedupCtx, {
+  type: 'bar',
+  data: {
+    labels: data.map(d => d.name),
+    datasets: [{
+      label: 'Speedup (ctx1+ctx2) / fused',
+      data: data.map(d => d.speedup),
+      backgroundColor: data.map(d => d.speedup >= 1 ? '#4ade80' : '#f87171'),
+      borderRadius: 6,
+      barPercentage: 0.5
+    }]
+  },
+  options: {
+    responsive: true,
+    maintainAspectRatio: false,
+    indexAxis: 'y',
+    plugins: {
+      legend: { display: false },
+      tooltip: {
+        callbacks: {
+          label: ctx => `${ctx.raw.toFixed(2)}x`
+        }
+      }
+    },
+    scales: {
+      x: {
+        title: { display: true, text: 'Speedup factor', color: '#888' },
+        ticks: { color: '#888', callback: v => v.toFixed(1) + 'x' },
+        grid: { color: '#222' },
+        suggestedMin: 0,
+        suggestedMax: 1.5
+      },
+      y: {
+        ticks: { color: '#888', font: { size: 12 } },
+        grid: { display: false }
+      }
+    }
+  }
+});
+
+// Table
+const tbody = document.getElementById('tableBody');
+data.forEach(d => {
+  const cls = d.speedup >= 1 ? 'positive' : 'negative';
+  const arrow = d.speedup >= 1 ? '&#9650;' : '&#9660;';
+  tbody.innerHTML += `
+    <tr>
+      <td><strong>${d.name}</strong></td>
+      <td><span class="badge badge-ctx1">${d.ctx1.toLocaleString()}</span></td>
+      <td><span class="badge badge-ctx2">${d.ctx2.toLocaleString()}</span></td>
+      <td>${d.sum.toLocaleString()}</td>
+      <td><span class="badge badge-fused">${d.fused.toLocaleString()}</span></td>
+      <td><span class="speedup ${cls}">${arrow} ${d.speedup.toFixed(2)}x</span></td>
+    </tr>
+  `;
+});
+</script>
+
+</body>
+</html>
