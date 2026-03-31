@@ -1,11 +1,7 @@
 package SynthSchedulerSubs_PMU;
 
 import AllocationTracker::*;
-import Configs::*;
-import Reconfigurable_Any::*;
-import Reconfigurable_PMU_3META_COMPUTE::*;
 import Types::*;
-import InterconnectTypes::*;
 import Parameters::*;
 import ModernHeteroSystemImports::*;
 import SchedulerReadyFIFOs::*;

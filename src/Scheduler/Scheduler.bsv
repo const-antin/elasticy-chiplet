@@ -9,9 +9,9 @@ import Parameters::*;
 import InterconnectTypes::*;
 import DReg::*;
 import Configs::*;
+import Reconfigurable_Any::*;
 import HandshakeTypes::*;
 import SchedulerReadyFIFOs::*;
-import AllocationTracker::*;
 `include "DebugFlags.bsv"
 
 `ifdef DEBUG_SCHEDULER
@@ -20,20 +20,26 @@ import AllocationTracker::*;
     `define DEBUG_SCHEDULER_DISPLAY(args) if (False) $display args
 `endif
 
+interface Done;
+    method Action put_done();
+endinterface 
+
+typedef Tuple2#(GlobalPortID, UInt#(16)) SchedulerReadyEntry;
+
 interface Scheduler#(numeric type num_resources, numeric type num_slots, type config_type);
     method Action write_config(config_type cfg, Bool ready);
     method Action start();
-    method Bool is_allocated(StreamID sid);
     method Bool is_finished;
+
+    interface Vector#(num_resources, Done) dones;
+    method ActionValue#(DataWithTarget) to_fabric();
+    method Action put_request(Tuple2#(Location, RequestChannel) rq);
 endinterface
 
-module mkScheduler#(
-    Vector#(num_resources, FIFOF#(Bool)) done_in,
-    Vector#(num_resources, function Action configure(config_type s)) reconf_methods,
-    FIFOF#(Tuple2#(Location, RequestChannel)) request_from_ic,
-    FIFOF#(DataWithTarget) fabric_out,
-    FIFOF#(GlobalPortID) invalidate_target,
-    Vector#(num_resources, Tuple2#(XLoc, YLoc)) unit_coords,
+// Variant that accepts pre-built (potentially synthesized) sub-modules.
+module mkSchedulerCore#(
+    function Tuple2#(XLoc, YLoc) unit_coords(UInt#(TLog#(num_resources)) idx),
+    function UInt#(TLog#(num_resources)) coord_to_idx(Location loc),
     ComputeType my_compute_type
 ) (Scheduler#(num_resources, num_slots, config_type)) provisos
     (Add#(a__, TLog#(num_slots), 16),
@@ -43,16 +49,32 @@ module mkScheduler#(
      Bits#(Maybe#(config_type), mb__),
      HasStreamID#(config_type),
      HasPlacement#(config_type),
+     ToReconfigurableAnyConfig#(config_type),
      Add#(1, d__, num_resources),
      Add#(1, e__, num_slots));
 
+    FIFOF#(DataWithTarget) to_fabric_fifo <- mkFIFOF;
+
+    Vector#(num_resources, FIFOF#(SchedulerReadyEntry)) ready_fifos <- replicateM(mkSizedFIFOF(valueOf(5)));
+
     function Tuple2#(XLoc, YLoc) idToGlobalCoords(UInt#(TLog#(num_resources)) idx);
-        return unit_coords[idx];
+        return unit_coords(idx);
     endfunction
 
-    function Maybe#(UInt#(TLog#(num_resources))) locationToResourceIdx(Location loc);
-        function Bool coordsMatch(Tuple2#(XLoc, YLoc) c) = (tpl_1(c) == loc.x && tpl_2(c) == loc.y);
-        return findIndex(coordsMatch, unit_coords);
+    function UInt#(TLog#(num_resources)) locationToResourceIdx(Location loc);
+        return coord_to_idx(loc);
+    endfunction
+
+    function DataWithTarget packReconfigurableAnyConfig(config_type cfg, XLoc dx, YLoc dy);
+        return DataWithTarget {
+            x: dx,
+            y: dy,
+            data: pack(ChannelMessage {
+                body: tagged Tag_Reconfigurable_Any_Config pack(toReconfigurableAnyConfig(cfg)),
+                id: GlobalPortID { sid: getStreamID(cfg), pid: 0 },
+                ctr: 0
+            })
+        };
     endfunction
 
     function DataWithTarget packRequest(RequestType rq, XLoc dx, YLoc dy);
@@ -69,14 +91,15 @@ module mkScheduler#(
 
     Reg#(Bool) started <- mkReg(False);
 
+    Vector#(num_resources, Reg#(Maybe#(StreamID))) presently_mapped <- replicateM(mkReg(tagged Invalid));
+
+    FIFOF#(Tuple2#(Location, RequestChannel)) request_from_ic <- mkFIFOF;
+
     RegFile#(UInt#(TLog#(num_slots)), Maybe#(config_type)) configs <- mkRegFileFull;
     RegFile#(UInt#(TLog#(num_slots)), Bool) marked_as_ready <- mkRegFileFull;
     RegFile#(UInt#(TLog#(num_slots)), Maybe#(Location)) placements <- mkRegFileFull;
 
     Vector#(num_resources, Reg#(Bool)) resource_busy <- replicateM(mkReg(False));
-
-    SchedulerReadyFIFOs#(num_resources) ready_fifos <- mkSchedulerReadyFIFOs;
-    AllocationTracker#(num_resources, num_slots) alloc_tracker <- mkAllocationTracker;
 
     Reg#(UInt#(16)) ready_counter <- mkReg(0);
 
@@ -96,32 +119,21 @@ module mkScheduler#(
         return genWith(idleAt);
     endfunction
 
-    (* descending_urgency = "drain_done, schedule_it" *)
-    rule drain_done if (started);
-        for (Integer i = 0; i < valueOf(num_resources); i = i + 1) begin
-            if (done_in[i].notEmpty) begin
-                let b = done_in[i].first;
-                done_in[i].deq;
-                if (b)
-                    resource_busy[i] <= False;
-            end
-        end
-    endrule
+    function Bool fifo_not_empty(FIFOF#(Bool) f) = f.notEmpty;
 
-    rule drain_pending_flush if (pending_flush_fifo.notEmpty &&& fabric_out.notFull);
-        fabric_out.enq(pending_flush_fifo.first);
+    rule drain_pending_flush if (pending_flush_fifo.notEmpty);
+        to_fabric_fifo.enq(pending_flush_fifo.first);
         pending_flush_fifo.deq;
     endrule
 
     rule schedule_it if (started &&& !isValid(flush_state));
         let idle = allIdle();
-        let all_heads = ready_fifos.allHeadMaybe();
 
         function UInt#(16) entryTs(SchedulerReadyEntry e) = tpl_2(e);
 
         function Maybe#(Tuple2#(UInt#(TLog#(num_resources)), SchedulerReadyEntry)) mkTaggedCandidate(Integer i) =
-            (idle[i] && isValid(all_heads[i]))
-                ? tagged Valid tuple2(fromInteger(i), validValue(all_heads[i]))
+            (idle[i] && ready_fifos[i].notEmpty)
+                ? tagged Valid tuple2(fromInteger(i), ready_fifos[i].first)
                 : tagged Invalid;
 
         function Maybe#(Tuple2#(UInt#(TLog#(num_resources)), SchedulerReadyEntry)) maxByTimestamp(
@@ -144,27 +156,21 @@ module mkScheduler#(
         end
 
         if (chosen_ri matches tagged Valid .idx) begin
-            let allocated = alloc_tracker.lookup(next_node);
+            let allocated = findElem(tagged Valid (next_node.sid), readVReg(presently_mapped));
 
             if (allocated matches tagged Valid .v) begin
                 `DEBUG_SCHEDULER_DISPLAY(("schedule_it: node already allocated ", fshow(next_node)));
             end else begin
                 case (configs.sub(truncate(next_node.sid.id))) matches
                     tagged Valid .next_config: begin
-                        ready_fifos.deq(idx);
+                        ready_fifos[idx].deq;
                         marked_as_ready.upd(truncate(next_node.sid.id), False);
 
-                        let old_mapping = alloc_tracker.getMapping(idx);
-                        alloc_tracker.setMapping(idx, tagged Valid next_node);
-                        alloc_tracker.updateStreamToResource(truncate(next_node.sid.id), tagged Valid idx);
+                        presently_mapped[idx] <= tagged Valid (next_node.sid);
 
                         `DEBUG_SCHEDULER_DISPLAY(("Next config: ", fshow(next_config)));
-                        reconf_methods[idx](next_config);
+                        to_fabric_fifo.enq(packReconfigurableAnyConfig(next_config, tpl_1(unit_coords(idx)), tpl_2(unit_coords(idx))));
                         resource_busy[idx] <= True;
-
-                        if (old_mapping matches tagged Valid .g) begin
-                            invalidate_target.enq(GlobalPortID { sid: g.sid, pid: 0 });
-                        end
 
                         UInt#(TLog#(num_slots)) sid_slot = truncate(next_node.sid.id);
                         flush_state <= tagged Valid tuple3(idx, sid_slot, 0);
@@ -204,7 +210,6 @@ module mkScheduler#(
 
     (* descending_urgency = "flush_pending_requests, schedule_it" *)
     (* descending_urgency = "drain_pending_flush, handle_request" *)
-    (* descending_urgency = "drain_done, handle_request" *)
     (* descending_urgency = "handle_request, schedule_it" *)
     rule handle_request if (started &&& request_from_ic.notEmpty &&& is_for_me(tpl_2(request_from_ic.first)));
         `DEBUG_SCHEDULER_DISPLAY(("handle_request ", fshow(request_from_ic.first)));
@@ -214,15 +219,15 @@ module mkScheduler#(
         case (rq) matches
             tagged Tag_Request .rq_type: begin
                 let id = rq_type.request_id;
-                let allocated = alloc_tracker.lookup4(id);
+                let allocated = findElem(tagged Valid (id.sid), readVReg(presently_mapped));
                 let is_ready = marked_as_ready.sub(truncate(id.sid.id));
                 UInt#(TLog#(num_slots)) sid_slot = truncate(id.sid.id);
 
                 if (allocated matches tagged Valid .v) begin
-                    if (fabric_out.notFull) begin
+                    if (to_fabric_fifo.notFull) begin
                         request_from_ic.deq;
                         let coords = idToGlobalCoords(v);
-                        fabric_out.enq(packRequest(rq_type, tpl_1(coords), tpl_2(coords)));
+                        to_fabric_fifo.enq(packRequest(rq_type, tpl_1(coords), tpl_2(coords)));
                     end
                 end else begin
                     request_from_ic.deq;
@@ -233,9 +238,9 @@ module mkScheduler#(
                         let entry = tuple2(id, ready_counter);
                         ready_counter <= ready_counter + 1;
                         if (placement matches tagged Valid .loc) begin
-                            let maybe_ri = locationToResourceIdx(loc);
-                            if (maybe_ri matches tagged Valid .ri) begin
-                                ready_fifos.enq(ri, entry);
+                            let ri = locationToResourceIdx(loc);
+                            if (ready_fifos[ri].notFull) begin
+                                ready_fifos[ri].enq(entry);
                             end
                         end
                     end
@@ -246,6 +251,16 @@ module mkScheduler#(
             end
         endcase
     endrule
+
+    function Done create_done(Integer i);
+        return interface Done;
+            method Action put_done();
+                resource_busy[i] <= False;
+            endmethod
+        endinterface;
+    endfunction
+
+    function Bool not_done(FIFOF#(SchedulerReadyEntry) f) = f.notEmpty;
 
     method Action write_config(config_type cfg, Bool is_ready) if (!started);
         UInt#(TLog#(num_slots)) id = truncate(getStreamID(cfg).id);
@@ -261,9 +276,9 @@ module mkScheduler#(
             let entry = tuple2(gpid, ready_counter);
             ready_counter <= ready_counter + 1;
             if (placement matches tagged Valid .loc) begin
-                let maybe_ri = locationToResourceIdx(loc);
-                if (maybe_ri matches tagged Valid .ri &&& ready_fifos.allNotFull()) begin
-                    ready_fifos.enq(ri, entry);
+                let ri = locationToResourceIdx(loc);
+                if (ready_fifos[ri].notFull) begin
+                    ready_fifos[ri].enq(entry);
                 end
             end
         end
@@ -273,13 +288,19 @@ module mkScheduler#(
         started <= True;
     endmethod
 
-    method Bool is_allocated(StreamID sid);
-        return alloc_tracker.isAllocated(sid);
-    endmethod
-
     method Bool is_finished();
         function Bool isFalse(Bool x) = !x;
-        return started &&& all(isFalse, readVReg(resource_busy)) &&& !ready_fifos.anyNotEmpty();
+        return started &&& all(isFalse, readVReg(resource_busy)) &&& pack(map(not_done, ready_fifos)) == 0;
     endmethod
+    method ActionValue#(DataWithTarget) to_fabric();
+        to_fabric_fifo.deq;
+        return to_fabric_fifo.first;
+    endmethod
+
+    method Action put_request(Tuple2#(Location, RequestChannel) rq);
+        request_from_ic.enq(rq);
+    endmethod
+
+    interface dones = genWith(create_done);
 
 endmodule

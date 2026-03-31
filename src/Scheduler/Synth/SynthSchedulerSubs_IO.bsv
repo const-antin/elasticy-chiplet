@@ -1,11 +1,7 @@
 package SynthSchedulerSubs_IO;
 
 import AllocationTracker::*;
-import Configs::*;
-import Reconfigurable_Any::*;
-import Reconfigurable_IO_3META::*;
 import Types::*;
-import InterconnectTypes::*;
 import Parameters::*;
 import ModernHeteroSystemImports::*;
 import SchedulerReadyFIFOs::*;

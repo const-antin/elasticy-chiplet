@@ -43,7 +43,6 @@ interface PublicOutputHandshake;
 endinterface 
 
 interface ReconfigurableCOMPUTE_DIRECT;
-    method Action reconfigure_me(ReconfigurableCOMPUTE_DIRECT_Config new_config);
     interface Vector#(NUM_PORTS, RecvCommit#(ChannelMessageBits)) recvs;
     interface Vector#(NUM_PORTS, SendCommit#(DataWithPTarget)) sends;
     interface Vector#(NUM_PORTS, GetPortResponse) get_port_responses;   
@@ -65,9 +64,12 @@ module mkReconfigurableCOMPUTE_DIRECT#(Location location) (ReconfigurableCOMPUTE
     // This data is then put into the input_fifos
     Vector#(NUM_PORTS, FIFOF#(ChannelMessageBits)) input_fifos <- replicateM(mkPipelineFIFOF);
 
+    FIFOF#(ChannelMessageBits) filtered_port0_fifo <- mkPipelineFIFOF;
+
     // Input adaptation for opening and closing channels:
     function mkHandshakeTest(Integer i) = actionvalue
-        let x <- mkInputHandshake(frominterconnect_fifof[i].fifof, input_fifos[i], location);
+        let src = (i == 0) ? filtered_port0_fifo : frominterconnect_fifof[i].fifof;
+        let x <- mkInputHandshake(src, input_fifos[i], location);
         return x;
     endactionvalue;
     Vector#(NUM_PORTS, InputHandshake_IFC) input_handshakes <- genWithM(mkHandshakeTest);
@@ -124,6 +126,43 @@ module mkReconfigurableCOMPUTE_DIRECT#(Location location) (ReconfigurableCOMPUTE
         done_sent <= True;
     endrule
 
+    function Bool is_configuration(ChannelMessageBits raw);
+        ChannelMessage cm = unpack(raw);
+        case (cm.body) matches
+            tagged Tag_Reconfigurable_Any_Config ._: return True;
+            default: return False;
+        endcase
+    endfunction
+
+    rule intercept_config_port0 (is_configuration(frominterconnect_fifof[0].fifof.first));
+        let raw = frominterconnect_fifof[0].fifof.first;
+        frominterconnect_fifof[0].fifof.deq;
+        ChannelMessage cm = unpack(raw);
+        if (cm.body matches tagged Tag_Reconfigurable_Any_Config .cfg_bits) begin
+            Reconfigurable_Any_Config any_cfg = unpack(cfg_bits);
+            if (any_cfg matches tagged Tag_COMPUTE_DIRECT .cfg) begin
+                targets <= cfg.targets;
+                let new_id = GlobalPortID { sid: cfg.id, pid: 0 };
+                id <= tagged Valid new_id;
+                cu1.set_new_config(cfg.cu1);
+                cu2.set_new_config(cfg.cu2);
+                for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1)
+                    output_handshakes[i].reconfigure(cfg.targets[i]);
+                for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1)
+                    input_handshakes[i].reconfigure(GlobalPortID { sid: new_id.sid, pid: fromInteger(i) });
+                reconfiguring.send();
+                configured <= True;
+                done_sent <= False;
+            end
+        end
+    endrule
+
+    rule forward_port_0 (!is_configuration(frominterconnect_fifof[0].fifof.first) && !reconfiguring);
+        let raw = frominterconnect_fifof[0].fifof.first;
+        frominterconnect_fifof[0].fifof.deq;
+        filtered_port0_fifo.enq(raw);
+    endrule
+
     rule forward if (!reconfiguring);
         if (configured) begin 
             for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
@@ -169,26 +208,6 @@ module mkReconfigurableCOMPUTE_DIRECT#(Location location) (ReconfigurableCOMPUTE
             end
         end
     endrule
-
-    method Action reconfigure_me(ReconfigurableCOMPUTE_DIRECT_Config incoming_config);
-        targets <= incoming_config.targets;
-        let new_id = GlobalPortID { sid: incoming_config.id, pid: 0 };
-        id <= tagged Valid new_id;
-        cu1.set_new_config(incoming_config.cu1);
-        cu2.set_new_config(incoming_config.cu2);
-
-        for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
-            output_handshakes[i].reconfigure(incoming_config.targets[i]);
-        end
-
-        for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
-            input_handshakes[i].reconfigure(GlobalPortID { sid: new_id.sid, pid: fromInteger(i) });
-        end
-
-        reconfiguring.send();
-        configured <= True;
-        done_sent <= False;
-    endmethod 
 
     interface recvs = map(get_recv, frominterconnect_fifof);
     interface sends = map(get_send, output_handshakes);

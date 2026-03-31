@@ -1,13 +1,7 @@
 package SynthSchedulerSubs_GRID;
 
 import AllocationTracker::*;
-import Configs::*;
-import Reconfigurable_Any::*;
-import Reconfigurable_COMPUTE_DIRECT::*;
-import Reconfigurable_META_CHAIN_3::*;
-import Reconfigurable_MATMUL_0PRE_0POST::*;
 import Types::*;
-import InterconnectTypes::*;
 import Parameters::*;
 import ModernHeteroSystemImports::*;
 import SchedulerReadyFIFOs::*;

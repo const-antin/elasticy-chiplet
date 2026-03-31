@@ -157,6 +157,7 @@ typedef union tagged {
   ChannelMessageRequestType                         Tag_Terminate;   // This is to cancel a connection.
   void                                              Tag_Divider;
   NoCPayload                                        Tag_NoC;
+  Bit#(SizeOf#(Reconfigurable_Any_Config))          Tag_Reconfigurable_Any_Config;
 } ChannelMessageBody deriving (Bits, FShow, Eq);
 
 typedef struct {

@@ -122,7 +122,7 @@ typedef struct {
     Coords coords;
 } StorageAddr deriving(Bits, Eq, FShow);
 
-// Interconnect Parameters
+// Interconnect Parameters (must cover grid-derived coordinates; see ModernHeteroSystem layout)
 typedef 20 IC_MAX_WIDTH;
 typedef 20 IC_MAX_HEIGHT;
 
