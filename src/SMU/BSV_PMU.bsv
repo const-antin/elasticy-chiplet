@@ -261,8 +261,8 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
         if (!isValid(virtual_to_physical[u.prev.vp]))
             $fatal(1, "PMU[%0d,%0d] apply_link_update: unmapped VP %0d", px, py, u.prev.vp);
         VPMapping prev_map = resolveVP(u.prev.vp);
-        $display("[%0t] DBG PMU[%0d,%0d] LINK_UPD: vp=%0d set=%0d idx=%0d kind=%0d",
-                 $time, px, py, u.prev.vp, prev_map.set, u.prev.idx, u.kind);
+        // $display("[%0t] DBG PMU[%0d,%0d] LINK_UPD: vp=%0d set=%0d idx=%0d kind=%0d",
+        //          $time, px, py, u.prev.vp, prev_map.set, u.prev.idx, u.kind);
         if (prev_map.kind == LOC_OFFCHIP) begin
             oc_nk.upd(ocAddr(prev_map.set, u.prev.idx), u.kind);
             if (u.kind == NEXT_SET)
@@ -337,11 +337,11 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     // ================================================================
     // Free pending VPs
     // ================================================================
-    rule drain_pending_vp_free (fifo_pending_vp_free.notEmpty
-                               &&& (!isValid(rg_next_free) ||
-                                    fromMaybe(?, rg_next_free).vp != fifo_pending_vp_free.first));
+    rule drain_pending_vp_free (fifo_pending_vp_free.notEmpty);
+                            //    &&& (!isValid(rg_next_free) ||
+                            //         fromMaybe(?, rg_next_free).vp != fifo_pending_vp_free.first));
         VirtualPointer vp = fifo_pending_vp_free.first;
-        $display("[%0t] DBG PMU[%0d,%0d] VP_FREE: vp=%0d", $time, px, py, vp);
+        // $display("[%0t] DBG PMU[%0d,%0d] VP_FREE: vp=%0d", $time, px, py, vp);
         vp_freelist.free_safe(vp);
         virtual_to_physical[vp] <= tagged Invalid; 
         fifo_pending_vp_free.deq;
@@ -360,7 +360,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
         oc_freelist.free_safe(nf_map.set);
         rg_next_free <= tagged Invalid;
         rg_current_vp_ref <= tagged Invalid;
-        $display("[%0t] DBG PMU[%0d,%0d] VP_ENQ(prefer_onchip): vp=%0d", $time, px, py, nf.vp);
+        // $display("[%0t] DBG PMU[%0d,%0d] VP_ENQ(prefer_onchip): vp=%0d", $time, px, py, nf.vp);
         fifo_pending_vp_free.enq(nf.vp);
     endrule
 
@@ -531,12 +531,12 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
         VPMapping loc_map = is_local ? resolveVP(loc.vp)
                                      : VPMapping { kind: LOC_ONCHIP, set: 0 };
 
-        $display("[%0t] DBG ISSUE_LOAD: vp=%0d set=%0d idx=%0d local=%0d kind=%0d",
-                 $time, loc.vp, loc_map.set, loc.idx, is_local, loc_map.kind);
+        // $display("[%0t] DBG ISSUE_LOAD: vp=%0d set=%0d idx=%0d local=%0d kind=%0d",
+                //  $time, loc.vp, loc_map.set, loc.idx, is_local, loc_map.kind);
 
         if (is_local && loc_map.kind == LOC_ONCHIP) begin
             NextKind nk_val = mem_nk.sub(onAddr(loc_map.set, loc.idx));
-            $display("[%0t] DBG ISSUE_LOAD onchip: nk=%0d", $time, nk_val);
+            // $display("[%0t] DBG ISSUE_LOAD onchip: nk=%0d", $time, nk_val);
             if (nk_val != NEXT_PENDING) begin
                 PMUTaggedTile tt = mem_data.sub(onAddr(loc_map.set, loc.idx));
                 `PMU_L1(("[%0t] PMU[%0d,%0d] LOAD: vp=%0d set=%0d idx=%0d tile=%h st=%0d nk=%0d",
@@ -602,8 +602,8 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
                               &&& cm.body matches tagged Tag_Inner {.inner_data, .st_val, .inner_count, .end_tok}
                               &&& inner_data matches tagged Tag_Ref {.addr, .dealloc});
         VPReference head_ref = unpack(truncate(addr));
-        $display("[%0t] DBG PMU[%0d,%0d] TOKEN_IN: head vp=%0d at (%0d,%0d) st=%0d dealloc=%0d",
-                 $time, px, py, head_ref.vp, head_ref.x, head_ref.y, st_val, dealloc);
+        // $display("[%0t] DBG PMU[%0d,%0d] TOKEN_IN: head vp=%0d at (%0d,%0d) st=%0d dealloc=%0d",
+        //          $time, px, py, head_ref.vp, head_ref.x, head_ref.y, st_val, dealloc);
         `PMU_L1(("[%0t] PMU[%0d,%0d] TOKEN_IN: head vp=%0d at (%0d,%0d) st=%0d dealloc=%0d",
                  $time, px, py, head_ref.vp, head_ref.x, head_ref.y, st_val, dealloc));
         VPStorageLoc head_loc = vpRefToLoc(head_ref, 0);
@@ -714,8 +714,8 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
                 MsgStoreLoad sl = m.body;
                 VPStorageLoc loc = sl.loc;
                 VPMapping loc_map = resolveVP(loc.vp);
-                $display("[%0t] DBG PMU[%0d,%0d] NOC_STORE: from (%0d,%0d) vp=%0d set=%0d idx=%0d eos=%0d",
-                         $time, px, py, m.hdr.origin_x, m.hdr.origin_y, loc.vp, loc_map.set, loc.idx, sl.eos);
+                // $display("[%0t] DBG PMU[%0d,%0d] NOC_STORE: from (%0d,%0d) vp=%0d set=%0d idx=%0d eos=%0d",
+                        //  $time, px, py, m.hdr.origin_x, m.hdr.origin_y, loc.vp, loc_map.set, loc.idx, sl.eos);
                 mem_data.upd(onAddr(loc_map.set, loc.idx), sl.data);
                 cnt_tiles_recv_neighbor <= cnt_tiles_recv_neighbor + 1;
                 if (sl.eos)
@@ -764,17 +764,17 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
                 fifo_in_dealloc[d].deq;
                 VPReference dref = m.body.loc;
                 VPMapping dref_map = resolveVP(dref.vp);
-                $display("[%0t] DBG PMU[%0d,%0d] DEALLOC_RECV: vp=%0d %s set=%0d (from %0d,%0d)",
-                         $time, px, py, dref.vp,
-                         dref_map.kind == LOC_OFFCHIP ? "offchip" : "onchip",
-                         dref_map.set, m.hdr.origin_x, m.hdr.origin_y);
+                // $display("[%0t] DBG PMU[%0d,%0d] DEALLOC_RECV: vp=%0d %s set=%0d (from %0d,%0d)",
+                        //  $time, px, py, dref.vp,
+                        //  dref_map.kind == LOC_OFFCHIP ? "offchip" : "onchip",
+                        //  dref_map.set, m.hdr.origin_x, m.hdr.origin_y);
                 if (dref_map.kind == LOC_OFFCHIP) begin
                     oc_freelist.free_safe(dref_map.set);
                 end else begin
                     freelist.free_safe(dref_map.set);
                     mem_nk.upd(onAddr(dref_map.set, 0), NEXT_PENDING);
                 end
-                $display("[%0t] DBG PMU[%0d,%0d] VP_ENQ(dealloc): vp=%0d", $time, px, py, dref.vp);
+                // $display("[%0t] DBG PMU[%0d,%0d] VP_ENQ(dealloc): vp=%0d", $time, px, py, dref.vp);
                 fifo_pending_vp_free.enq(dref.vp);
             end else begin
                 let next_dir = routingDirection(px, py, m.hdr.target_x, m.hdr.target_y);
@@ -836,9 +836,9 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
 
             if (loc_map.kind == LOC_ONCHIP) begin
                 NextKind nk_val = mem_nk.sub(onAddr(loc_map.set, loc.idx));
-                $display("[%0t] DBG PMU[%0d,%0d] HANDLE_REQ_DATA: dir=%0d vp=%0d set=%0d idx=%0d nk=%0d from(%0d,%0d)",
-                         $time, px, py, d, loc.vp, loc_map.set, loc.idx, nk_val,
-                         found_msg.hdr.origin_x, found_msg.hdr.origin_y);
+                // $display("[%0t] DBG PMU[%0d,%0d] HANDLE_REQ_DATA: dir=%0d vp=%0d set=%0d idx=%0d nk=%0d from(%0d,%0d)",
+                        //  $time, px, py, d, loc.vp, loc_map.set, loc.idx, nk_val,
+                        //  found_msg.hdr.origin_x, found_msg.hdr.origin_y);
                 if (nk_val != NEXT_PENDING) begin
                     PMUTaggedTile tt = mem_data.sub(onAddr(loc_map.set, loc.idx));
                     `PMU_L2(("[%0t] PMU[%0d,%0d] LOAD NEIGHBOR: for (%0d,%0d) vp=%0d set=%0d idx=%0d tile=%h st=%0d nk=%0d",
@@ -1141,7 +1141,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
                         VPMapping nf_map = resolveVP(nf.vp);
                         if (nf_map.kind == LOC_OFFCHIP)
                             oc_freelist.free_safe(nf_map.set);
-                        $display("[%0t] DBG PMU[%0d,%0d] VP_ENQ(repoll_local): vp=%0d", $time, px, py, nf.vp);
+                        // $display("[%0t] DBG PMU[%0d,%0d] VP_ENQ(repoll_local): vp=%0d", $time, px, py, nf.vp);
                         fifo_pending_vp_free.enq(nf.vp);
                     end else begin
                         fifo_pending_remote_dealloc.enq(msgDealloc(px, py, vpLocToRef(nf), nf.x, nf.y));
@@ -1170,7 +1170,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
                 VPMapping nf_map = resolveVP(nf.vp);
                 oc_freelist.free_safe(nf_map.set);
                 cnt_oc_sets_freed_repoll <= cnt_oc_sets_freed_repoll + 1;
-                $display("[%0t] DBG PMU[%0d,%0d] VP_ENQ(repoll_bfs): vp=%0d", $time, px, py, nf.vp);
+                // $display("[%0t] DBG PMU[%0d,%0d] VP_ENQ(repoll_bfs): vp=%0d", $time, px, py, nf.vp);
                 fifo_pending_vp_free.enq(nf.vp);
                 rg_next_free <= tagged Invalid;
                 rg_current_vp_ref <= tagged Invalid;
@@ -1263,8 +1263,8 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
         end else begin
             virtual_to_physical[rg_evict_vp] <= tagged Valid VPMapping { kind: LOC_OFFCHIP, set: rg_evict_dst_set };
             freelist.free_safe(rg_evict_src_set);
-            $display("[%0t] DBG PMU[%0d,%0d] VP_ENQ(eviction): nf_vp=%0d evict_vp=%0d src=%0d->dst=%0d",
-                     $time, px, py, rg_evict_nf_vp, rg_evict_vp, rg_evict_src_set, rg_evict_dst_set);
+            // $display("[%0t] DBG PMU[%0d,%0d] VP_ENQ(eviction): nf_vp=%0d evict_vp=%0d src=%0d->dst=%0d",
+                    //  $time, px, py, rg_evict_nf_vp, rg_evict_vp, rg_evict_src_set, rg_evict_dst_set);
             fifo_pending_vp_free.enq(rg_evict_nf_vp);
             cnt_evictions <= cnt_evictions + 1;
             rg_evicting <= False;
@@ -1338,7 +1338,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
             fifo_evict_remove.enq(vp_map.set);
             cnt_sets_freed <= cnt_sets_freed + 1;
         end
-        $display("[%0t] DBG PMU[%0d,%0d] VP_ENQ(ack_dealloc): vp=%0d", $time, px, py, vp);
+        // $display("[%0t] DBG PMU[%0d,%0d] VP_ENQ(ack_dealloc): vp=%0d", $time, px, py, vp);
         fifo_pending_vp_free.enq(vp);
         fifo_pending_ack_dealloc.deq;
     endrule
@@ -1347,8 +1347,8 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     Reg#(Maybe#(LoadBufEntry)) rg_load_buf_entry[2] <- mkCReg(2, tagged Invalid);
     rule attach if (load_buf.notEmpty &&& !rg_pending_ack_data[0]);
         LoadBufEntry attach_e = unpack(load_buf.first);
-        $display("[%0t] DBG ATTACH: load_buf entry epoch=%0d rg_epoch=%0d vp=%0d idx=%0d",
-                 $time, attach_e.epoch, rg_epoch, attach_e.loc.vp, attach_e.loc.idx);
+        // $display("[%0t] DBG ATTACH: load_buf entry epoch=%0d rg_epoch=%0d vp=%0d idx=%0d",
+        //          $time, attach_e.epoch, rg_epoch, attach_e.loc.vp, attach_e.loc.idx);
         rg_load_buf_entry[0] <= tagged Valid attach_e;
         LoadBufEntry e = unpack(load_buf.first);
         if (e.epoch == rg_epoch) begin
@@ -1373,8 +1373,8 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     endrule
 
     rule do_ack if (rg_pending_ack_data[1] &&& rg_load_buf_entry[1] matches tagged Valid .e);
-        $display("[%0t] DBG DO_ACK: vp=%0d idx=%0d dealloc=%0d has_next=%0d",
-                 $time, e.loc.vp, e.loc.idx, e.dealloc, isValid(e.next));
+        // $display("[%0t] DBG DO_ACK: vp=%0d idx=%0d dealloc=%0d has_next=%0d",
+                //  $time, e.loc.vp, e.loc.idx, e.dealloc, isValid(e.next));
         `PMU_L1(("[%0t] PMU[%0d,%0d] DATA_OUT: vp=%0d idx=%0d origin x=%0d y=%0d tile=%h st=%0d",
         $time, px, py, e.loc.vp, e.loc.idx, e.loc.x, e.loc.y, e.data.t, e.data.st));
         cnt_data_out <= cnt_data_out + 1;
