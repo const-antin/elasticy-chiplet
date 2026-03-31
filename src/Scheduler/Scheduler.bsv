@@ -11,7 +11,6 @@ import DReg::*;
 import Configs::*;
 import Reconfigurable_Any::*;
 import HandshakeTypes::*;
-import SchedulerReadyFIFOs::*;
 `include "DebugFlags.bsv"
 
 `ifdef DEBUG_SCHEDULER

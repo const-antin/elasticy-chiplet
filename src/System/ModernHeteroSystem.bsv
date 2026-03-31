@@ -33,8 +33,6 @@ import SynthInvalidationArbiter::*;
 import PMU::*;
 import TestBase::*;
 import PMUTypes::*;
-import SchedulerReadyFIFOs::*;
-import AllocationTracker::*;
 import SynthSchedulerSubs_IO::*;
 import SynthSchedulerSubs_GRID::*;
 import SynthSchedulerSubs_PMU::*;
