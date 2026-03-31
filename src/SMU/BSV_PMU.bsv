@@ -1311,6 +1311,18 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
         end
     endrule
 
+    (* preempts = "drain_pending_ack_dealloc, phase7_store" *)
+    (* preempts = "drain_pending_ack_dealloc, phase6b_prefer_onchip" *)
+    (* preempts = "drain_pending_ack_dealloc, phase6_alloc" *)
+    (* preempts = "drain_pending_ack_dealloc, phase6d_handle_space_rsp" *)
+    (* preempts = "drain_pending_ack_dealloc, phase6e_repoll" *)
+    (* preempts = "drain_pending_ack_dealloc, do_eviction" *)
+    (* preempts = "drain_pending_ack_dealloc, phase5_noc_receive" *)
+    (* preempts = "drain_pending_ack_dealloc, apply_link_update" *)
+    (* preempts = "drain_pending_ack_dealloc, phase4_transit_dealloc" *)
+    (* preempts = "drain_pending_ack_dealloc, phase4_transit_dealloc_1" *)
+    (* preempts = "drain_pending_ack_dealloc, phase4_transit_dealloc_2" *)
+    (* preempts = "drain_pending_ack_dealloc, phase4_transit_dealloc_3" *)
     rule drain_pending_ack_dealloc (fifo_pending_ack_dealloc.notEmpty);
         VirtualPointer vp = fifo_pending_ack_dealloc.first;
         if (!isValid(virtual_to_physical[vp]))
@@ -1332,12 +1344,12 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     endrule
 
     Wire#(Maybe#(ChannelMessageBits)) w_data_out_msg <- mkDWire(tagged Invalid);
-    Wire#(Maybe#(LoadBufEntry)) w_load_buf_entry <- mkDWire(tagged Invalid);
+    Reg#(Maybe#(LoadBufEntry)) rg_load_buf_entry[2] <- mkCReg(2, tagged Invalid);
     rule attach if (load_buf.notEmpty &&& !rg_pending_ack_data[0]);
         LoadBufEntry attach_e = unpack(load_buf.first);
         $display("[%0t] DBG ATTACH: load_buf entry epoch=%0d rg_epoch=%0d vp=%0d idx=%0d",
                  $time, attach_e.epoch, rg_epoch, attach_e.loc.vp, attach_e.loc.idx);
-        w_load_buf_entry <= tagged Valid attach_e;
+        rg_load_buf_entry[0] <= tagged Valid attach_e;
         LoadBufEntry e = unpack(load_buf.first);
         if (e.epoch == rg_epoch) begin
             w_data_out_msg <= tagged Valid pack(ChannelMessage {
@@ -1360,7 +1372,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
         `PMU_L2(("[%0t] PMU[%0d,%0d] DATA_OUT: deq failed", $time, px, py));
     endrule
 
-    rule do_ack if (rg_pending_ack_data[1] &&& w_load_buf_entry matches tagged Valid .e);
+    rule do_ack if (rg_pending_ack_data[1] &&& rg_load_buf_entry[1] matches tagged Valid .e);
         $display("[%0t] DBG DO_ACK: vp=%0d idx=%0d dealloc=%0d has_next=%0d",
                  $time, e.loc.vp, e.loc.idx, e.dealloc, isValid(e.next));
         `PMU_L1(("[%0t] PMU[%0d,%0d] DATA_OUT: vp=%0d idx=%0d origin x=%0d y=%0d tile=%h st=%0d",
@@ -1400,6 +1412,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
 
         do_deq.send();
         rg_pending_ack_data[1] <= False;
+        rg_load_buf_entry[1] <= tagged Invalid;
     endrule
 
     Wire#(Bool) w_data_out_activity <- mkDWire(False);
@@ -1491,7 +1504,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
         w_reconfiguring.send();
 
         if (new_rank matches tagged Valid .r) begin
-            configured <= SELECTED_BUT_NOT_CONFIGURED;
+            configured <= CONFIGURED;
             rg_rank <= r;
             rg_priority <= new_evict_priority;
         end else begin
