@@ -133,7 +133,7 @@ module mkReconfigurableCOMPUTE_DIRECT#(Location location) (ReconfigurableCOMPUTE
             default: return False;
         endcase
     endfunction
-
+(* preempts = "intercept_config_port0, (attach_out, accept_deq)" *)
     rule intercept_config_port0 (is_configuration(frominterconnect_fifof[0].fifof.first));
         let raw = frominterconnect_fifof[0].fifof.first;
         frominterconnect_fifof[0].fifof.deq;
@@ -183,20 +183,19 @@ module mkReconfigurableCOMPUTE_DIRECT#(Location location) (ReconfigurableCOMPUTE
     // Ensure block tokens have priority over regular data messages
     rule attach_out if (!reconfiguring && isValid(id)); 
         for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin 
-            ChannelMessageBits element = ?;
-
-            if (output_fifo[i].notEmpty) begin 
+            if (output_fifo[i].notEmpty &&& targets[i] matches tagged Valid .tgt) begin 
                 ChannelMessage out_cm = unpack(output_fifo[i].first);
                 if (out_cm.body matches tagged Tag_Inner .data &&& out_cm.id.sid == id.Valid.sid &&& tpl_3(data) == fromInteger(valueOf(NUM_STAGES))) begin 
-                    element = pack(ChannelMessage { body: tagged Tag_Data tuple3(tpl_1(data), tpl_2(data), tpl_4(data)), id: targets[i].Valid, ctr: out_cm.ctr });
+                    let element = pack(ChannelMessage { body: tagged Tag_Data tuple3(tpl_1(data), tpl_2(data), tpl_4(data)), id: tgt, ctr: out_cm.ctr });
+                    output_handshakes[i].rcv.datain(element);
                 end
-                output_handshakes[i].rcv.datain(pack(element));
             end 
         end
     endrule 
 
     // Drop messages once the output unit has acknowledged them (its recv.accept
     // goes high in the same cycle that send.ack is called downstream).
+    // Also drain output FIFOs for ports whose target is Invalid (no downstream consumer).
     rule accept_deq;
         for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
             if (output_handshakes[i].rcv.accept()) begin
@@ -205,6 +204,9 @@ module mkReconfigurableCOMPUTE_DIRECT#(Location location) (ReconfigurableCOMPUTE
                 end else begin
                     `DEBUG_RECONFIGURABLE_COMPUTE_DIRECT_DISPLAY(("FATAL: Output fifo is empty, but it should not be"));
                 end
+            end else if (!isValid(targets[i]) && output_fifo[i].notEmpty) begin
+                $display("WARN CU loc=(%0d,%0d) port=%0d: draining output to Invalid target", location.x, location.y, i);
+                output_fifo[i].deq;
             end
         end
     endrule
