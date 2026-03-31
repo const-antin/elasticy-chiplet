@@ -6,6 +6,7 @@ import Types::*;
 import Parameters::*;
 
 import HandshakeTypes::*;
+import TestBase::*;
 
 `include "DebugFlags.bsv"
 `ifdef DEBUG_HANDSHAKEINPUT
@@ -42,6 +43,8 @@ module mkInputHandshake#(
 
     FIFOF#(ResponseChannel) response_fifo <- mkPipelineFIFOF;
 
+    Reg#(Maybe#(RequestType)) request_type <- mkReg(tagged Invalid);
+
     function Bool is_end_token_cm(ChannelMessage m);
         case (m.body) matches
             tagged Tag_Data .d: return tpl_3(d) == 1;
@@ -50,33 +53,49 @@ module mkInputHandshake#(
         endcase
     endfunction
 
-    rule handle_request if (input_data.notEmpty &&& !reconfigure_pulse);
-        ChannelMessage data = unpack(input_data.first);
-        case (data.body) matches
-            tagged Tag_Request .rq: begin
-                if (state == Idle &&& isValid(current_config)) begin
-                    `DEBUG_HANDSHAKEINPUT_DISPLAY(("Got request, moving from Idle to Active. Request details: ", fshow(rq)));
-                    response_fifo.enq(tagged Tag_Response Response {
-                        request: RequestType {request_id: data.id, location: rq.location, ctr: rq.ctr},
-                        location: location
-                    });
-                    state <= Active;
-                    input_data.deq();
-                end
+    rule handle_request (!reconfigure_pulse);
+        if (isValid(request_type)) begin 
+            if (current_config matches tagged Valid .cfg &&& cfg.sid == request_type.Valid.request_id.sid) begin 
+                `DEBUG_HANDSHAKEINPUT_DISPLAY(("Replaying cached request, moving from Idle to Active. Request: ", fshow(request_type.Valid)));
+                response_fifo.enq(tagged Tag_Response Response {
+                    request: request_type.Valid,
+                    location: location
+                });
+                state <= Active;
+                request_type <= tagged Invalid;
             end
-            default: begin
-                if (state == Active) begin
-                    if (output_data.notFull) begin
-                        output_data.enq(pack(data));
+        end else if (input_data.notEmpty) begin 
+            ChannelMessage data = unpack(input_data.first);
+            case (data.body) matches
+                tagged Tag_Request .rq: begin
+                    if (state == Idle &&& isValid(current_config) &&& current_config.Valid.sid == data.id.sid) begin
+                        `DEBUG_HANDSHAKEINPUT_DISPLAY(("Got request, moving from Idle to Active. Request details: ", fshow(rq)));
+                        response_fifo.enq(tagged Tag_Response Response {
+                            request: RequestType {request_id: data.id, location: rq.location, ctr: rq.ctr},
+                            location: location
+                        });
+                        state <= Active;
                         input_data.deq();
-                        if (is_end_token_cm(data)) begin
-                            `DEBUG_HANDSHAKEINPUT_DISPLAY(("End token received, moving from Active to Idle"));
-                            state <= Idle;
+                    end else if (state == Idle &&& (!isValid(current_config) || current_config.Valid.sid != data.id.sid)) begin 
+                        `DEBUG_HANDSHAKEINPUT_DISPLAY(("Caching this request", fshow(rq)));
+                        input_data.deq();
+                        request_type <= tagged Valid RequestType {request_id: data.id, location: rq.location, ctr: rq.ctr};
+                    end
+                end
+                default: begin
+                    if (state == Active) begin
+                        if (output_data.notFull) begin
+                            output_data.enq(pack(data));
+                            input_data.deq();
+                            if (is_end_token_cm(data)) begin
+                                `DEBUG_HANDSHAKEINPUT_DISPLAY(("End token received, moving from Active to Idle"));
+                                state <= Idle;
+                            end
                         end
                     end
                 end
-            end
-        endcase
+            endcase 
+        end 
     endrule
 
     method Bool has_response();
