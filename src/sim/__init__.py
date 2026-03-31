@@ -392,6 +392,7 @@ def serialize(graph: MultiDiGraph, protobuf_file: str, functional: bool):
             op = op_node
         operator.name = str(op)
         operator.id = op.instance_id
+        operator.group_id = op.group_id
 
         if isinstance(op, OffChipStore):
             offchipstore_pb = ops_pb2.OffChipStore()

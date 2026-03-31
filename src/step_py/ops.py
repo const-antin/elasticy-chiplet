@@ -41,10 +41,12 @@ def get_stream(input: Union["StepOps", Tuple["StepOps", int]]) -> Stream:
 class StepOps(ABC):
     _counter: int = 0
     instance_id: int
+    group_id: int
 
-    def __init__(self):
+    def __init__(self, group_id: int = 0):
         self.instance_id = StepOps._counter
         StepOps._counter += 1
+        self.group_id = group_id
 
     @property
     @abstractmethod
@@ -96,8 +98,14 @@ class MockStreamOp(StepOps):
     _aten_op_name: str
     _output_idx: int
 
-    def __init__(self, stream: Stream, aten_op_name: str = "", output_idx: int = 0):
-        super().__init__()
+    def __init__(
+        self,
+        stream: Stream,
+        aten_op_name: str = "",
+        output_idx: int = 0,
+        group_id: int = 0,
+    ):
+        super().__init__(group_id=group_id)
         self._stream = stream
         self._aten_op_name = aten_op_name
         self._output_idx = output_idx
@@ -167,8 +175,9 @@ class RandomOffChipLoad(StepOps):
         par_dispatch: int,
         mock_bf16: bool = False,
         transposed: bool = False,
+        group_id: int = 0,
     ):
-        super().__init__()
+        super().__init__(group_id=group_id)
 
         self.underlying = underlying
         self.tensor_shape_tiled = tuple(
@@ -293,8 +302,9 @@ class RandomOffChipStore(StepOps):
         buffer_depth: int = 1,
         mock_bf16: bool = False,
         has_done_stream: bool = False,
+        group_id: int = 0,
     ):
-        super().__init__()
+        super().__init__(group_id=group_id)
 
         self.underlying = underlying
         self.tensor_shape_tiled = tuple(
@@ -424,8 +434,9 @@ class DynLinearOffChipLoad(StepOps):
         tile_col: int,
         par_dispatch: int,
         mock_bf16: bool = False,
+        group_id: int = 0,
     ):
-        super().__init__()
+        super().__init__(group_id=group_id)
 
         self.input_tensor_name = input_tensor_name
         self.tensor_shape_tiled = tensor_shape_tiled
@@ -535,8 +546,9 @@ class LinearOffChipLoad(StepOps):
         mock_bf16: bool = False,
         save_npy: bool = False,
         transposed: bool = False,
+        group_id: int = 0,
     ):
-        super().__init__()
+        super().__init__(group_id=group_id)
 
         self.underlying = underlying
         self.tensor_shape_tiled = tuple(
@@ -670,8 +682,9 @@ class LinearOffChipLoadRef(StepOps):
         mock_bf16: bool = False,
         transposed: bool = False,
         trigger_rank: int = 0,
+        group_id: int = 0,
     ):
-        super().__init__()
+        super().__init__(group_id=group_id)
 
         self.ref = ref
         self.underlying = underlying
@@ -785,8 +798,9 @@ class ExpandRef(StepOps):
         input: Union[StepOps, Tuple[StepOps, int]],
         ref: Union[StepOps, Tuple[StepOps, int]],
         expand_rank: int,
+        group_id: int = 0,
     ):
-        super().__init__()
+        super().__init__(group_id=group_id)
 
         in_stream_shape = get_stream(input).shape
         ref_stream_shape = get_stream(ref).shape
@@ -878,8 +892,9 @@ class RepeatRef(StepOps):
         input: Union[StepOps, Tuple[StepOps, int]],
         ref: Union[StepOps, Tuple[StepOps, int]],
         trigger_rank: int = None,
+        group_id: int = 0,
     ):
-        super().__init__()
+        super().__init__(group_id=group_id)
 
         self.trigger_rank = trigger_rank
 
@@ -895,13 +910,13 @@ class RepeatRef(StepOps):
                 stream_dtype=get_stream(input).stream_dtype, shape=get_stream(ref).shape
             )
         else:
-            assert in_stream_shape == ref_stream_shape[:-trigger_rank-1], f"in_stream_shape: {in_stream_shape} != ref_stream_shape[:-trigger_rank-1]: {ref_stream_shape[:-trigger_rank-1]}"
+            assert (
+                in_stream_shape == ref_stream_shape[: -trigger_rank - 1]
+            ), f"in_stream_shape: {in_stream_shape} != ref_stream_shape[:-trigger_rank-1]: {ref_stream_shape[:-trigger_rank-1]}"
             self._stream = Stream(
-                stream_dtype=get_stream(input).stream_dtype, shape=get_stream(ref).shape[:-trigger_rank]
+                stream_dtype=get_stream(input).stream_dtype,
+                shape=get_stream(ref).shape[:-trigger_rank],
             )
-
-        
-        
 
         input_node = input if isinstance(input, StepOps) else input[0]
         ref_node = ref if isinstance(ref, StepOps) else ref[0]
@@ -977,8 +992,9 @@ class RepeatStatic(StepOps):
         graph: MultiDiGraph,
         input: Union[StepOps, Tuple[StepOps, int]],
         repeat_factor: int,
+        group_id: int = 0,
     ):
-        super().__init__()
+        super().__init__(group_id=group_id)
         self._input = input
         self.repeat_factor = repeat_factor
 
@@ -1051,8 +1067,9 @@ class Promote(StepOps):
         graph: MultiDiGraph,
         input: Union[StepOps, Tuple[StepOps, int]],
         promote_rank: int,
+        group_id: int = 0,
     ):
-        super().__init__()
+        super().__init__(group_id=group_id)
         self._input = input
         self.promote_rank = promote_rank
 
@@ -1128,8 +1145,9 @@ class PromoteOuter(StepOps):
         self,
         graph: MultiDiGraph,
         input: Union[StepOps, Tuple[StepOps, int]],
+        group_id: int = 0,
     ):
-        super().__init__()
+        super().__init__(group_id=group_id)
         self._input = input
 
         input_stream: Stream = get_stream(input)
@@ -1218,9 +1236,10 @@ class BinaryMap(StepOps):
         fn: MapFn,
         write_back_mu: bool,
         compute_bw: int,
+        group_id: int = 0,
     ):
 
-        super().__init__()
+        super().__init__(group_id=group_id)
 
         self.in1 = in1
         self.in2 = in2
@@ -1347,9 +1366,10 @@ class BinaryMapAccum(StepOps):
         rank: int,
         write_back_mu: bool,
         compute_bw: int,
+        group_id: int = 0,
     ):
 
-        super().__init__()
+        super().__init__(group_id=group_id)
 
         self.in1 = in1
         self.in2 = in2
@@ -1463,8 +1483,9 @@ class Broadcast(StepOps):
         graph: MultiDiGraph,
         input: Union[StepOps, Tuple[StepOps, int]],
         num_consumers: int,
+        group_id: int = 0,
     ):
-        super().__init__()
+        super().__init__(group_id=group_id)
 
         self._input = input
         self.num_consumers = num_consumers
@@ -1535,8 +1556,9 @@ class OffChipStore(StepOps):
         input: Union[StepOps, Tuple[StepOps, int]],
         par_dispatch: int,
         store_file_name: str = "output",
+        group_id: int = 0,
     ):
-        super().__init__()
+        super().__init__(group_id=group_id)
 
         self._input = input
         in_stream: Stream = get_stream(input)
@@ -1636,8 +1658,9 @@ class DynOffChipStore(StepOps):
         shape_file_name: str,
         par_dispatch: int,
         store_file_name: str = "output",
+        group_id: int = 0,
     ):
-        super().__init__()
+        super().__init__(group_id=group_id)
 
         self._input = input
         in_stream: Stream = get_stream(input)
@@ -1729,8 +1752,9 @@ class Bufferize(StepOps):
         input: Union[StepOps, Tuple[StepOps, int]],
         rank: int,
         off_chip: bool = False,
+        group_id: int = 0,
     ):
-        super().__init__()
+        super().__init__(group_id=group_id)
 
         self._input = input
         self.rank = rank
@@ -1842,8 +1866,9 @@ class Streamify(StepOps):
         repeat_factor: List[int],
         rank: int,  # The rank of the Buffer
         off_chip: bool = False,
+        group_id: int = 0,
     ):
-        super().__init__()
+        super().__init__(group_id=group_id)
 
         self._input = input
         self.repeat_factor = repeat_factor
@@ -1959,8 +1984,9 @@ class DynStreamify(StepOps):
         repeat_rank: int,  # Starting from this rank to rank 0, the input_stream should have 1s
         bufferized_rank: int,
         off_chip: bool = False,
+        group_id: int = 0,
     ):
-        super().__init__()
+        super().__init__(group_id=group_id)
 
         self._input = input
         self.ref = ref
@@ -2098,8 +2124,9 @@ class Parallelize(StepOps):
         num_consumers: int,  # this is the par factor
         switch_cycles: List[int] = None,
         write_back_mu: bool = False,
+        group_id: int = 0,
     ):
-        super().__init__()
+        super().__init__(group_id=group_id)
         self._input = input
         self.parallelize_rank = parallelize_rank
         self.num_consumers = num_consumers
@@ -2222,8 +2249,9 @@ class StaticReassemble(StepOps):
         merge_rank: int,
         switch_cycles: List[int] = None,
         write_back_mu: bool = False,
+        group_id: int = 0,
     ):
-        super().__init__()
+        super().__init__(group_id=group_id)
 
         self._inputs = inputs
         self.merge_rank = merge_rank
@@ -2325,8 +2353,9 @@ class FlatPartition(StepOps):
         switch_cycles: List[int],
         write_back_mu: bool,
         num_consumers: int,
+        group_id: int = 0,
     ):
-        super().__init__()
+        super().__init__(group_id=group_id)
 
         self._input = input
         self.control = control
@@ -2435,8 +2464,9 @@ class EagerMerge(StepOps):
         graph: MultiDiGraph,
         inputs: List[Union[StepOps, Tuple[StepOps, int]]],
         input_rank: int,  # Remove dimensions at rank larger or equal to this value
+        group_id: int = 0,
     ):
-        super().__init__()
+        super().__init__(group_id=group_id)
 
         self._inputs = inputs
         self.input_rank = input_rank
@@ -2630,8 +2660,9 @@ class FlatReassemble(StepOps):
         reassemble_rank: int,  # Remove dimensions at rank larger or equal to this value
         switch_cycles: List[int],
         write_back_mu: bool,
+        group_id: int = 0,
     ):
-        super().__init__()
+        super().__init__(group_id=group_id)
 
         self._inputs = inputs
         self.control = control
@@ -2766,8 +2797,9 @@ class UnaryMap(StepOps):
         fn: MapFn,
         write_back_mu: bool,
         compute_bw: int,
+        group_id: int = 0,
     ):
-        super().__init__()
+        super().__init__(group_id=group_id)
 
         self._input = input
         self.fn = fn
@@ -2864,8 +2896,9 @@ class Accum(StepOps):
         accum_rank: int,
         write_back_mu: bool,
         compute_bw: int,
+        group_id: int = 0,
     ):
-        super().__init__()
+        super().__init__(group_id=group_id)
 
         self._input = input
         self.fn = fn
@@ -2951,8 +2984,9 @@ class Flatten(StepOps):
         input: Union[StepOps, Tuple[StepOps, int]],
         min_rank: int,
         max_rank: int,
+        group_id: int = 0,
     ):
-        super().__init__()
+        super().__init__(group_id=group_id)
         self._input = input
         self.min_rank = min_rank
         self.max_rank = max_rank
@@ -3061,8 +3095,9 @@ class ReshapePadStream(StepOps):
         write_back_mu: bool,
         pad_fn: Optional[InitFn] = None,
         have_pad_stream: bool = True,
+        group_id: int = 0,
     ):
-        super().__init__()
+        super().__init__(group_id=group_id)
         self._input = input
         self.chunk_size = chunk_size
         self.reshape_rank = reshape_rank
@@ -3222,8 +3257,9 @@ class Reshape(StepOps):
         write_back_mu: bool,
         add_outer_dim: bool = False,
         pad_fn: Optional[InitFn] = None,
+        group_id: int = 0,
     ):
-        super().__init__()
+        super().__init__(group_id=group_id)
         self._input = input
         self.chunk_size = chunk_size
         self.reshape_rank = reshape_rank
@@ -3373,8 +3409,9 @@ class RetileStreamify(StepOps):
         split_row: bool,
         filter_mask: bool = False,
         chunk: int = 1,
+        group_id: int = 0,
     ):
-        super().__init__()
+        super().__init__(group_id=group_id)
         self._input = input
         self.split_row = split_row
         self.filter_mask = filter_mask
@@ -3510,8 +3547,9 @@ class FlatmapFilterRowStreamify(StepOps):
         graph: MultiDiGraph,
         input: Union[StepOps, Tuple[StepOps, int]],
         mask: Union[StepOps, Tuple[StepOps, int]],
+        group_id: int = 0,
     ):
-        super().__init__()
+        super().__init__(group_id=group_id)
         self._input = input
         self.mask = mask
         in_stream: Stream = get_stream(input)
@@ -3609,8 +3647,9 @@ class FlatmapCounter(StepOps):
         self,
         graph: MultiDiGraph,
         input: Union[StepOps, Tuple[StepOps, int]],
+        group_id: int = 0,
     ):
-        super().__init__()
+        super().__init__(group_id=group_id)
         self._input = input
         in_stream: Stream = get_stream(input)
 

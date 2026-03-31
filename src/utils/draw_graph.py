@@ -8,6 +8,21 @@ import time
 from step_py.dyndim import DynDim
 from step_py.ops import StepOps
 
+# Border colors by pipeline group_id (matches common test constants: 1=QK gen, 2=V gen, …).
+_GROUP_ID_BORDER_COLOR: Dict[int, str] = {
+    0: "#666666",  # default / ungrouped
+    1: "#1f77b4",  # QK_GEN
+    2: "#2ca02c",  # V_GEN
+    3: "#9467bd",  # QKT
+    4: "#ff7f0e",  # SOFTMAX
+    5: "#d62728",  # MUL_V
+    6: "#e377c2",  # LAYERNORM
+}
+
+
+def _group_border_color(group_id: int) -> str:
+    return _GROUP_ID_BORDER_COLOR.get(group_id, "#333333")
+
 
 def shape_to_str(
     shape: Tuple[Union[int, DynDim], ...], dyndim_max_length: int = 10
@@ -72,13 +87,16 @@ def save_graph_format(
         n.attr["fillcolor"] = (
             class_color_map[class_name] if class_name in class_color_map else "white"
         )  # Set background color
+        n.attr["color"] = _group_border_color(node_id.group_id)
+        n.attr["penwidth"] = "3.5"
+        gid = f"group id: {node_id.group_id}"
         if class_name in [
             "OffChipStore",
             "PrinterContext",
             "ConsumerContext",
             "DynOffChipStore",
         ]:
-            n.attr["label"] = str(node_id)
+            n.attr["label"] = "\n".join([str(node_id), gid])
         elif class_name in [
             "Broadcast",
             "FlatPartition",
@@ -88,6 +106,7 @@ def save_graph_format(
             n.attr["label"] = "\n".join(
                 [
                     str(node_id),
+                    gid,
                     "-------------",
                     "output stream shape:",
                 ]
@@ -98,6 +117,7 @@ def save_graph_format(
             n.attr["label"] = "\n".join(
                 [
                     str(node_id),
+                    gid,
                     "-------------",
                     "output stream shape:",
                     f"data: {shape_to_str(node_id.stream_idx(0).shape)}",
@@ -112,6 +132,7 @@ def save_graph_format(
             n.attr["label"] = "\n".join(
                 [
                     str(node_id),
+                    gid,
                     "-------------",
                     "output stream shape:",
                     shape_to_str(node_id.stream.shape),

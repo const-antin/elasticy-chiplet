@@ -12,6 +12,13 @@ from torch import nn
 
 
 def test_attention():
+    QK_GEN = 1
+    V_GEN = 2
+    QKT = 3
+    SOFTMAX = 4
+    MUL_V = 5
+    LAYERNORM = 6
+
     # Input configuration
     n = 64  # We can vary this and use it for the same configuration
     d = 128
@@ -40,10 +47,11 @@ def test_attention():
         tile_row=tile_n,
         tile_col=tile_d,
         par_dispatch=4,
+        group_id=QK_GEN,
     )
 
-    x_buff = Bufferize(step_graph, x, 2)
-    x_streamify = Streamify(step_graph, x_buff, [], 2)
+    x_buff = Bufferize(step_graph, x, 2, group_id=QK_GEN)
+    x_streamify = Streamify(step_graph, x_buff, [], 2, group_id=QK_GEN)
 
     # ========================= q =========================
     # Load w_qT
@@ -61,6 +69,7 @@ def test_attention():
         par_dispatch=4,
         transposed=True,
         trigger_rank=2,
+        group_id=QK_GEN,
     )
 
     # q = x * w_qT
@@ -76,13 +85,14 @@ def test_attention():
         rank=1,
         write_back_mu=True,
         compute_bw=1024,
+        group_id=QK_GEN,
     )
 
     # bufferzie q
     # in: [1, n//tile_n, d_qkv // tile_d_qkv] (tile: [tile_n, tile_d_qkv])
     # out: [1] (buffer: [n//tile_n, d_qkv // tile_d_qkv])
     #          (tile:   [tile_n, tile_d_qkv])
-    q_buff = Bufferize(step_graph, q, 2)
+    q_buff = Bufferize(step_graph, q, 2, group_id=QK_GEN)
 
     # ========================= k =========================
     # Load w_kT
@@ -100,6 +110,7 @@ def test_attention():
         par_dispatch=4,
         transposed=True,
         trigger_rank=2,
+        group_id=QK_GEN,
     )
 
     # k = x * w_kT
@@ -115,44 +126,47 @@ def test_attention():
         rank=1,
         write_back_mu=True,
         compute_bw=1024,
+        group_id=QK_GEN,
     )
 
     # bufferzie k
     # in: [1, n//tile_n, d_qkv // tile_d_qkv] (tile: [tile_n, tile_d_qkv])
     # out: [1] (buffer: [n//tile_n, d_qkv // tile_d_qkv])
     #          (tile:   [tile_n, tile_d_qkv])
-    k_buff = Bufferize(step_graph, k, 2)
+    k_buff = Bufferize(step_graph, k, 2, group_id=QK_GEN)
 
     # ======================= Broadcasting q and k
     # streamify q
     # in: [1] (buffer: [n//tile_n, d_qkv // tile_d_qkv]) (tile: [tile_n, tile_d_qkv])
     # out: [1, n//tile_n, d_qkv // tile_d_qkv] (tile: [tile_n, tile_d_qkv])
-    q_streamify = Streamify(step_graph, q_buff, [], 2)
+    q_streamify = Streamify(step_graph, q_buff, [], 2, group_id=QKT)
 
     # k_broadcast
     # in: [1] (buffer: [n//tile_n, d_qkv // tile_d_qkv]) (tile: [tile_n, tile_d_qkv])
     # ref: [1, n//tile_n, d_qkv // tile_d_qkv] (tile: [tile_n, tile_d_qkv])
     # out: [1, n//tile_n] (buffer: [n//tile_n, d_qkv // tile_d_qkv]) (tile: [tile_n, tile_d_qkv])
-    k_repeat = RepeatRef(step_graph, k_buff, q_streamify, trigger_rank=1)
+    k_repeat = RepeatRef(step_graph, k_buff, q_streamify, trigger_rank=1, group_id=QKT)
 
     # in: [1, n//tile_n] (buffer: [n//tile_n, d_qkv // tile_d_qkv]) (tile: [tile_n, tile_d_qkv])
     # out: [1, n//tile_n, n//tile_n, d_qkv // tile_d_qkv] (tile: [tile_n, tile_d_qkv])
-    k_repeat_streamify = Streamify(step_graph, k_repeat, [], 2)
+    k_repeat_streamify = Streamify(step_graph, k_repeat, [], 2, group_id=QKT)
 
     # bufferize 1d for tensor broadcasting
     # in: [1, n//tile_n, d_qkv // tile_d_qkv] (tile: [tile_n, tile_d_qkv])
     # out: [1, n//tile_n] (buff: [d_qkv // tile_d_qkv]) (tile: [tile_n, tile_d_qkv])
-    q_buff_1d = Bufferize(step_graph, q_streamify, 1)
+    q_buff_1d = Bufferize(step_graph, q_streamify, 1, group_id=QKT)
 
     # repeat
     # ref: [1, n//tile_n, n//tile_n, d_qkv // tile_d_qkv] (tile: [tile_n, tile_d_qkv])
     # in: [1, n//tile_n] (buff: [d_qkv // tile_d_qkv]) (tile: [tile_n, tile_d_qkv])
     # out: [1, n//tile_n, n//tile_n] (buff: [d_qkv // tile_d_qkv]) (tile: [tile_n, tile_d_qkv])
-    q_repeat = RepeatRef(step_graph, q_buff_1d, k_repeat_streamify, trigger_rank=1)
+    q_repeat = RepeatRef(
+        step_graph, q_buff_1d, k_repeat_streamify, trigger_rank=1, group_id=QKT
+    )
 
     # in: [1, n//tile_n, n//tile_n] (buff: [d_qkv // tile_d_qkv]) (tile: [tile_n, tile_d_qkv])
     # out: [1, n//tile_n, n//tile_n, d_qkv // tile_d_qkv] (tile: [tile_n, tile_d_qkv])
-    q_repeat_streamify = Streamify(step_graph, q_repeat, [], 1)
+    q_repeat_streamify = Streamify(step_graph, q_repeat, [], 1, group_id=QKT)
 
     # ========================= qkt =========================
     # qkt
@@ -160,8 +174,8 @@ def test_attention():
     # k: [1, n//tile_n, n//tile_n, d_qkv // tile_d_qkv] (tile: [tile_n, tile_d_qkv])
     # out: [1, n//tile_n, n//tile_n]  (tile: [tile_n, tile_n])
 
-    k_buff_1d = Bufferize(step_graph, k_repeat_streamify, 1)
-    k_streamify_1d = Streamify(step_graph, k_buff_1d, [], 1)
+    k_buff_1d = Bufferize(step_graph, k_repeat_streamify, 1, group_id=QKT)
+    k_streamify_1d = Streamify(step_graph, k_buff_1d, [], 1, group_id=QKT)
 
     qkt = BinaryMapAccum(
         graph=step_graph,
@@ -172,11 +186,19 @@ def test_attention():
         rank=1,
         write_back_mu=True,
         compute_bw=1024,
+        group_id=QKT,
     )
 
     # ========================= softmax(qkt) =========================
     # Exp
-    exp = UnaryMap(step_graph, qkt, map_fn.Exp(), write_back_mu=False, compute_bw=1024)
+    exp = UnaryMap(
+        step_graph,
+        qkt,
+        map_fn.Exp(),
+        write_back_mu=False,
+        compute_bw=1024,
+        group_id=SOFTMAX,
+    )
 
     # in: [1, n//tile_n, n//tile_n]  (tile: [tile_n, tile_n])
     # out: [1, n//tile_n] (tile: [tile_n, tile_n])
@@ -189,26 +211,35 @@ def test_attention():
         accum_rank=1,
         write_back_mu=False,
         compute_bw=1024,
+        group_id=SOFTMAX,
     )
     # in: [1, n//tile_n] (tile: [tile_n, tile_n])
     # out: [1, n//tile_n] (tile: [tile_n, 1])
     elementwise_sum = UnaryMap(
-        step_graph, accum_exp, map_fn.RowWiseSum(), write_back_mu=False, compute_bw=1024
+        step_graph,
+        accum_exp,
+        map_fn.RowWiseSum(),
+        write_back_mu=False,
+        compute_bw=1024,
+        group_id=SOFTMAX,
     )
 
     # in: [1, n//tile_n, n//tile_n]  (tile: [tile_n, tile_n])
     # out: [1] (buff: [n//tile_n]) (tile: [tile_n, tile_n])
-    exp_buff1d = Bufferize(step_graph, exp, 1)
+    exp_buff1d = Bufferize(step_graph, exp, 1, group_id=SOFTMAX)
 
     # in: [1, n//tile_n] (buff: [n//tile_n]) (tile: [tile_n, tile_n])
     # out: [1, n//tile_n, n//tile_n] (tile: [tile_n, tile_n])
-    exp_streamify = Streamify(step_graph, exp_buff1d, [], 1)
+    exp_streamify = Streamify(step_graph, exp_buff1d, [], 1, group_id=SOFTMAX)
 
     # in: [1, n//tile_n] (tile: [tile_n, 1])
     # ref: [1, n//tile_n, n//tile_n] (tile: [tile_n, tile_n])
     # out: [1, n//tile_n, n//tile_n] (tile: [tile_n, 1])
     exp_sum_repeat = RepeatRef(
-        graph=step_graph, input=elementwise_sum, ref=exp_streamify
+        graph=step_graph,
+        input=elementwise_sum,
+        ref=exp_streamify,
+        group_id=SOFTMAX,
     )
 
     # in1: [1, n//tile_n, n//tile_n] (tile: [tile_n, tile_n])
@@ -221,6 +252,7 @@ def test_attention():
         fn=map_fn.Div(),
         write_back_mu=False,
         compute_bw=1024,
+        group_id=SOFTMAX,
     )
 
     # ========================= Load input xT (for multiplication with V) =========================
@@ -237,6 +269,7 @@ def test_attention():
         tile_row=tile_n,
         tile_col=tile_d,
         par_dispatch=4,
+        group_id=V_GEN,
     )
 
     # ========================= v =========================
@@ -250,34 +283,37 @@ def test_attention():
         tile_col=tile_d_qkv,
         par_dispatch=4,
         transposed=True,
+        group_id=V_GEN,
     )
 
     # ========================= Broadcast xT =========================
     # in: [1, n//tile_n, d // tile_d] (tile: [tile_n, tile_d])
     # out: [1] (buff: [n//tile_n, d // tile_d]) (tile: [tile_n, tile_d])
-    xt_buff = Bufferize(step_graph, load_xt, 2)
+    xt_buff = Bufferize(step_graph, load_xt, 2, group_id=V_GEN)
 
     # in: [1] (buff: [n//tile_n, d // tile_d]) (tile: [tile_n, tile_d])
     # out: [1, d_qkv // tile_d_qkv] (buff: [n//tile_n, d // tile_d]) (tile: [tile_n, tile_d])
-    xt_repeat_buff = RepeatStatic(step_graph, xt_buff, d_qkv // tile_d_qkv)
+    xt_repeat_buff = RepeatStatic(
+        step_graph, xt_buff, d_qkv // tile_d_qkv, group_id=V_GEN
+    )
 
     # in: [1, d_qkv // tile_d_qkv] (buff: [n//tile_n, d // tile_d]) (tile: [tile_n, tile_d])
     # out: [1, d_qkv // tile_d_qkv, n//tile_n, d // tile_d] (tile: [tile_n, tile_d])
-    xt_streamify = Streamify(step_graph, xt_repeat_buff, [], 2)
+    xt_streamify = Streamify(step_graph, xt_repeat_buff, [], 2, group_id=V_GEN)
 
     # ========================= Broadcast V =========================
     # in: [1, d_qkv // tile_d_qkv, d // tile_d] (tile: [tile_d_qkv, tile_d])
     # out: [1, d_qkv // tile_d_qkv] (buff: [d // tile_d]) (tile: [tile_d_qkv, tile_d])
-    w_v_buff = Bufferize(step_graph, load_wv, 1)
+    w_v_buff = Bufferize(step_graph, load_wv, 1, group_id=V_GEN)
 
     # in: [1, d_qkv // tile_d_qkv] (buff: [d // tile_d]) (tile: [tile_d_qkv, tile_d])
     # ref: [1, d_qkv // tile_d_qkv, n//tile_n, d // tile_d] (tile: [tile_n, tile_d])
     # out: [1, d_qkv // tile_d_qkv, n//tile_n] (buff: [d // tile_d]) (tile: [tile_d_qkv, tile_d])
-    w_v_repeat_buff = RepeatRef(step_graph, w_v_buff, xt_streamify, 1)
+    w_v_repeat_buff = RepeatRef(step_graph, w_v_buff, xt_streamify, 1, group_id=V_GEN)
 
     # in: [1, d_qkv // tile_d_qkv, n//tile_n] (buff: [d // tile_d]) (tile: [tile_d_qkv, tile_d])
     # out: [1, d_qkv // tile_d_qkv, n//tile_n, d // tile_d] (tile: [tile_d_qkv, tile_d])
-    w_v_streamify = Streamify(step_graph, w_v_repeat_buff, [], 1)
+    w_v_streamify = Streamify(step_graph, w_v_repeat_buff, [], 1, group_id=V_GEN)
 
     # ========================= vT = W_v * xT = (x * W_vT)T =========================
     # in1 (w_v): [1, d_qkv // tile_d_qkv, n//tile_n, d // tile_d] (tile: [tile_d_qkv, tile_d])
@@ -292,12 +328,13 @@ def test_attention():
         rank=1,
         write_back_mu=True,
         compute_bw=1024,
+        group_id=V_GEN,
     )
 
     # Bufferize
     # in: [1, d_qkv // tile_d_qkv, n//tile_n] (tile: [tile_d_qkv, tile_n])
     # out: [1] (buff: [d_qkv // tile_d_qkv, n//tile_n]) (tile: [tile_d_qkv, tile_n])
-    vt_buff = Bufferize(step_graph, vt, 2)
+    vt_buff = Bufferize(step_graph, vt, 2, group_id=V_GEN)
 
     # ========================= a =========================
     # a = softmax(qkt) * vT
@@ -305,25 +342,29 @@ def test_attention():
     # ---------- broadcast a ----------
     # in: [1, n//tile_n, n//tile_n]  (tile: [tile_n, tile_n])
     # out: [1, n//tile_n] (buff: [n//tile_n]) (tile: [tile_n, tile_n])
-    buff_1d_qkt = Bufferize(step_graph, softmax_qkt, 1)
+    buff_1d_qkt = Bufferize(step_graph, softmax_qkt, 1, group_id=MUL_V)
 
     # in: [1, n//tile_n, n//tile_n]  (tile: [tile_n, tile_n])
     # out: [1, n//tile_n, d_qkv // tile_d_qkv] (buff: [n//tile_n]) (tile: [tile_n, tile_n])
-    repeat_buff_1d_qkt = RepeatStatic(step_graph, buff_1d_qkt, d_qkv // tile_d_qkv)
+    repeat_buff_1d_qkt = RepeatStatic(
+        step_graph, buff_1d_qkt, d_qkv // tile_d_qkv, group_id=MUL_V
+    )
 
     # in: [1, n//tile_n, d_qkv // tile_d_qkv] (buff: [n//tile_n]) (tile: [tile_n, tile_n])
     # out: [1, n//tile_n, d_qkv // tile_d_qkv, n//tile_n] (tile: [tile_n, tile_n])
-    repeat_streamify_1d_qkt = Streamify(step_graph, repeat_buff_1d_qkt, [], 1)
+    repeat_streamify_1d_qkt = Streamify(
+        step_graph, repeat_buff_1d_qkt, [], 1, group_id=MUL_V
+    )
 
     # ---------- broadcast vT ----------
     # in: [1] (buff: [d_qkv // tile_d_qkv, n//tile_n]) (tile: [tile_d_qkv, tile_n])
     # ref: [1, n//tile_n, n//tile_n]  (tile: [tile_n, tile_n])
     # out: [1, n//tile_n] (buff: [d_qkv // tile_d_qkv, n//tile_n]) (tile: [tile_d_qkv, tile_n])
-    vT_repeat_buff = RepeatRef(step_graph, vt_buff, softmax_qkt, 1)
+    vT_repeat_buff = RepeatRef(step_graph, vt_buff, softmax_qkt, 1, group_id=MUL_V)
 
     # in: [1, n//tile_n] (buff: [d_qkv // tile_d_qkv, n//tile_n]) (tile: [tile_d_qkv, tile_n])
     # out: [1, n//tile_n, d_qkv // tile_d_qkv, n//tile_n] (tile: [tile_d_qkv, tile_n])
-    repeat_streamify_vT = Streamify(step_graph, vT_repeat_buff, [], 2)
+    repeat_streamify_vT = Streamify(step_graph, vT_repeat_buff, [], 2, group_id=MUL_V)
 
     # ---------- compute ----------
     # in1 (repeat_streamify_1d_qkt): [1, n//tile_n, d_qkv // tile_d_qkv, n//tile_n] (tile: [tile_n, tile_n])
@@ -338,15 +379,16 @@ def test_attention():
         rank=1,
         write_back_mu=True,
         compute_bw=1024,
+        group_id=MUL_V,
     )
 
     # ========================= LayerNorm =========================
     # ------- z ----------
     # in: [1, n//tile_n, d_qkv // tile_d_qkv] (tile: [tile_n, tile_d_qkv])
     # out: [1, n//tile_n] (buff: [d_qkv // tile_d_qkv]) (tile: [tile_n, tile_d_qkv])
-    z_buff = Bufferize(step_graph, matmul_qkt_vT, 1)
+    z_buff = Bufferize(step_graph, matmul_qkt_vT, 1, group_id=LAYERNORM)
     # out: [1, n//tile_n, d_qkv // tile_d_qkv] (tile: [tile_n, tile_d_qkv])
-    z_streamify = Streamify(step_graph, z_buff, [], 1)
+    z_streamify = Streamify(step_graph, z_buff, [], 1, group_id=LAYERNORM)
 
     # ------- E(x) ----------
     # in: [1, n//tile_n, d_qkv // tile_d_qkv] (tile: [tile_n, tile_d_qkv])
@@ -360,11 +402,17 @@ def test_attention():
         accum_rank=1,
         write_back_mu=False,
         compute_bw=1024,
+        group_id=LAYERNORM,
     )
     # in: [1, n//tile_n] (tile: [tile_n, tile_d_qkv])
     # out: [1, n//tile_n] (tile: [tile_n, 1])
     rowsum_z = UnaryMap(
-        step_graph, accum_z, map_fn.RowWiseSum(), write_back_mu=False, compute_bw=1024
+        step_graph,
+        accum_z,
+        map_fn.RowWiseSum(),
+        write_back_mu=False,
+        compute_bw=1024,
+        group_id=LAYERNORM,
     )
     mean_z = UnaryMap(
         step_graph,
@@ -372,12 +420,16 @@ def test_attention():
         map_fn.MulImmediate(constant=1 / d_qkv),
         write_back_mu=False,
         compute_bw=1024,
+        group_id=LAYERNORM,
     )
 
     # in: [1, n//tile_n] (tile: [tile_n, 1])
     # out: [1, n//tile_n, d_qkv // tile_d_qkv] (tile: [tile_n, 1])
     mean_z_repeat = RepeatStatic(
-        graph=step_graph, input=mean_z, repeat_factor=d_qkv // tile_d_qkv
+        graph=step_graph,
+        input=mean_z,
+        repeat_factor=d_qkv // tile_d_qkv,
+        group_id=LAYERNORM,
     )
 
     # ------- E(x^2) ----------
@@ -391,6 +443,7 @@ def test_attention():
         map_fn.Mul(),
         write_back_mu=False,
         compute_bw=1024,
+        group_id=LAYERNORM,
     )
 
     # in: [1, n//tile_n, d_qkv // tile_d_qkv] (tile: [tile_n, tile_d_qkv])
@@ -404,6 +457,7 @@ def test_attention():
         accum_rank=1,
         write_back_mu=False,
         compute_bw=1024,
+        group_id=LAYERNORM,
     )
 
     # in: [1, n//tile_n] (tile: [tile_n, tile_d_qkv])
@@ -414,6 +468,7 @@ def test_attention():
         map_fn.RowWiseSum(),
         write_back_mu=False,
         compute_bw=1024,
+        group_id=LAYERNORM,
     )
     mean_square_z = UnaryMap(
         step_graph,
@@ -421,12 +476,16 @@ def test_attention():
         map_fn.MulImmediate(constant=1 / d_qkv),
         write_back_mu=False,
         compute_bw=1024,
+        group_id=LAYERNORM,
     )
 
     # in: [1, n//tile_n] (tile: [tile_n, 1])
     # out: [1, n//tile_n, d_qkv // tile_d_qkv] (tile: [tile_n, 1])
     mean_square_z_repeat = RepeatStatic(
-        graph=step_graph, input=mean_square_z, repeat_factor=d_qkv // tile_d_qkv
+        graph=step_graph,
+        input=mean_square_z,
+        repeat_factor=d_qkv // tile_d_qkv,
+        group_id=LAYERNORM,
     )
 
     # ------- x - E(x) ----------
@@ -440,6 +499,7 @@ def test_attention():
         map_fn.Add(),  # placeholder for now (should be sub)
         write_back_mu=False,
         compute_bw=1024,
+        group_id=LAYERNORM,
     )
 
     # ------- √(E(x^2) - E(x)^2) ----------
@@ -454,6 +514,7 @@ def test_attention():
         map_fn.Mul(),
         write_back_mu=False,
         compute_bw=1024,
+        group_id=LAYERNORM,
     )
 
     # E(x^2) - E(x)^2
@@ -464,6 +525,7 @@ def test_attention():
         map_fn.Add(),  # placeholder for now (should be sub)
         write_back_mu=False,
         compute_bw=1024,
+        group_id=LAYERNORM,
     )
 
     # 1 / √(E(x^2) - E(x)^2)
@@ -473,6 +535,7 @@ def test_attention():
         map_fn.Rsqrt(),
         write_back_mu=False,
         compute_bw=1024,
+        group_id=LAYERNORM,
     )
 
     # ------- (x - E(x)) * (1 / √(E(x^2) - E(x)^2)) ----------
@@ -486,9 +549,10 @@ def test_attention():
         map_fn.Mul(),
         write_back_mu=True,
         compute_bw=1024,
+        group_id=LAYERNORM,
     )
 
-    output = OffChipStore(step_graph, div_z_mean, 4)
+    output = OffChipStore(step_graph, div_z_mean, 4, group_id=LAYERNORM)
 
     # ========================= gold calculation =========================
     # q_tensor = torch.mm(x_tensor, w_q_tensor)  # [n, d_qkv]
