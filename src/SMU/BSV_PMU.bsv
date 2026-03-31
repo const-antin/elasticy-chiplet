@@ -292,6 +292,10 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
         };
     endrule
 
+    rule full_fifo_evict_print;
+        $display("PMU[%0d,%0d] fifo_evict_remove: %0d", px, py, !fifo_evict_remove.notFull);
+    endrule
+
     // ================================================================
     // Eagerly unlink a freed on-chip set from the eviction chain
     // ================================================================
@@ -340,14 +344,18 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     // ================================================================
     // Free pending VPs
     // ================================================================
-    rule drain_pending_vp_free (fifo_pending_vp_free.notEmpty
-                               &&& (!isValid(rg_next_free) ||
-                                    fromMaybe(?, rg_next_free).vp != fifo_pending_vp_free.first));
+    rule drain_pending_vp_free (fifo_pending_vp_free.notEmpty);
+                            //    &&& (!isValid(rg_next_free) ||
+                            //         fromMaybe(?, rg_next_free).vp != fifo_pending_vp_free.first));
         VirtualPointer vp = fifo_pending_vp_free.first;
         $display("[%0t] DBG PMU[%0d,%0d] VP_FREE: vp=%0d", $time, px, py, vp);
         vp_freelist.free_safe(vp);
         virtual_to_physical[vp] <= tagged Invalid; 
         fifo_pending_vp_free.deq;
+    endrule
+
+    rule display_vp_free (fifo_pending_vp_free.notEmpty);
+        $display("[%0t] DBG PMU[%0d,%0d] VP_FREE IS NOT EMPTY: vp=%0d", $time, px, py, fifo_pending_vp_free.first);
     endrule
 
     // If we allocated off-chip but local on-chip space is now available, swap back
@@ -1326,6 +1334,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     (* preempts = "drain_pending_ack_dealloc, phase4_transit_dealloc_1" *)
     (* preempts = "drain_pending_ack_dealloc, phase4_transit_dealloc_2" *)
     (* preempts = "drain_pending_ack_dealloc, phase4_transit_dealloc_3" *)
+    (* preempts = "drain_pending_ack_dealloc, drain_pending_vp_free" *)
     rule drain_pending_ack_dealloc (fifo_pending_ack_dealloc.notEmpty);
         VirtualPointer vp = fifo_pending_ack_dealloc.first;
         if (!isValid(virtual_to_physical[vp]))
