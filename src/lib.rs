@@ -6,4 +6,5 @@ pub mod proto_driver;
 pub mod simple_step_perf_parser;
 pub mod my_parallel_gemms;
 pub mod kernel_oc_kernel;
+pub mod pb_pnr;
 // pub mod test;

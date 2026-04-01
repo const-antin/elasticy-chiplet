@@ -11,7 +11,7 @@ mod test {
             tile::SymTileDim,
         },
         passes::{
-            broadcast_to_tree::BroadcastToTreePass, downtiler::Downtiler, partition_to_tree::PartitionToTreePass, placer::{CgraFabric, mini_fabric}, reassemble_to_tree::ReassembleToTreePass
+            broadcast_to_tree::BroadcastToTreePass, downtiler::Downtiler, partition_to_tree::PartitionToTreePass, placer::{CgraFabric, default_fabric, mini_fabric}, reassemble_to_tree::ReassembleToTreePass
         },
         scalar::Scalar,
     };
@@ -369,37 +369,38 @@ Other groups may still land on the same tile if tile types match and there is no
     #[test]
     fn kernel_over_kernel_keep_oc() {
 
-        let base_i = 64;
-        let max_i = 64;
+        let base_i = 16;
+        let max_i = 1024;
 
         let mut i = base_i;
         while i <= max_i {
             let output_name = format!("examples/kernel_over_kernel_keep_oc_{i}");
 
-            let dyn_size = 64;
+            let dyn_size = i;
             let par_factor = 1;
-            let other_size = 16;
             let hardware_tile_size = 16;
-            let ts = [SymTileDim::Static(dyn_size), SymTileDim::Static(dyn_size)];
-            let batch_size = 8;
+            let batch_size = 16 * dyn_size / hardware_tile_size;
+            let ts = [SymTileDim::Static(i), SymTileDim::Static(i)];
     
             let (k1, out_buf) = {
-                let (_, out_x, x)       = gen_ar(vec![SymTileDim::Static(1)], ts.clone());
-                let (_, out_wa, wa)     = gen_ar(vec![SymTileDim::Static(1)], ts.clone());
-                let (out_a, a)          = gen_mm(out_x, out_wa, ts.clone());
+                let (_, out_x, x)       = gen_ar(vec![SymTileDim::Static(batch_size)], ts.clone());
+                let (_, out_wa, wa)     = gen_ar(vec![], ts.clone());
+                let (out_wa_r, wa_rpt)  = gen_rpt(out_wa, batch_size, ts.clone());
+                let (out_a, a)          = gen_mm(out_x, out_wa_r, ts.clone());
                 let (out_buf, buf) = gen_bufferize_boundary(out_a, ts.clone(), 1, 64);
                 (vec![
-                    tag(x, 1, 0), tag(wa, 1, 1),
+                    tag(x, 1, 0), tag(wa, 1, 1), tag(wa_rpt, 1, 2),
                     tag(a, 1, 3), tag(buf, 1, 4), 
                 ], out_buf)
             };
     
             let k2 = {
-                let (_, out_wa, wa)     = gen_ar(vec![SymTileDim::Static(1)], ts.clone());
-                let (out_a, a)          = gen_mm(out_buf, out_wa, ts.clone());
+                let (_, out_wa, wa)     = gen_ar(vec![], ts.clone());
+                let (out_wa_r, wa_rpt) = gen_rpt(out_wa, batch_size, ts.clone());
+                let (out_a, a)          = gen_mm(out_buf, out_wa_r, ts.clone());
                 let (_, b)              = gen_aw(out_a, ts.clone());
                 vec![
-                    tag(wa, 2, 1),
+                    tag(wa, 2, 1), tag(wa_rpt, 2, 2),
                     tag(a, 2, 7), tag(b, 2, 10),
                 ]
             };
@@ -418,4 +419,171 @@ Other groups may still land on the same tile if tile types match and there is no
         }
     }
 
+
+    #[test]
+    fn kernel_over_kernel_keep_oc_p2() {
+
+        let base_i = 32;
+        let max_i = 1024;
+
+        let mut i = base_i;
+        while i <= max_i {
+            let output_name = format!("examples/kernel_over_kernel_keep_oc_p2_{i}");
+
+            let dyn_size = i;
+            let par_factor = 2;
+            let hardware_tile_size = 16;
+            let batch_size = 16 * dyn_size / hardware_tile_size;
+            let ts = [SymTileDim::Static(i), SymTileDim::Static(i)];
+    
+            let (k1, out_buf) = {
+                let (_, out_x, x)       = gen_ar(vec![SymTileDim::Static(batch_size)], ts.clone());
+                let (_, out_wa, wa)     = gen_ar(vec![], ts.clone());
+                let (out_wa_r, wa_rpt)  = gen_rpt(out_wa, batch_size, ts.clone());
+                let (out_a, a)          = gen_mm(out_x, out_wa_r, ts.clone());
+                let (out_buf, buf) = gen_bufferize_boundary(out_a, ts.clone(), 1, 64);
+                (vec![
+                    tag(x, 1, 0), tag(wa, 1, 1), tag(wa_rpt, 1, 2),
+                    tag(a, 1, 3), tag(buf, 1, 4), 
+                ], out_buf)
+            };
+    
+            let k2 = {
+                let (_, out_wa, wa)     = gen_ar(vec![], ts.clone());
+                let (out_wa_r, wa_rpt) = gen_rpt(out_wa, batch_size, ts.clone());
+                let (out_a, a)          = gen_mm(out_buf, out_wa_r, ts.clone());
+                let (_, b)              = gen_aw(out_a, ts.clone());
+                vec![
+                    tag(wa, 2, 1), tag(wa_rpt, 2, 2),
+                    tag(a, 2, 7), tag(b, 2, 10),
+                ]
+            };
+    
+            let all = [k1, k2].into_iter().flatten().collect();
+            run_overlap_pipeline(
+                &output_name,
+                all,
+                hardware_tile_size,
+                par_factor,
+                default_fabric(),
+                Some(KERNEL_OVER_KERNEL_MAP_NOTES),
+            );
+    
+            i = i * 2;
+        }
+    }
+
+    #[test]
+    fn lin_square_to_lin() {
+        let output_name = "examples/lin_square_smart_lin";
+        let ts = [SymTileDim::Static(256), SymTileDim::Static(256)];
+        let par_factor = 1;
+
+        let reader_tag_x = 0;
+        let reader_tag_a = 1;
+        let gemm_tag_a = 3;
+        let gemm_tag_b = 4;
+        let bc_tag = 5;
+        let writer_tag = 6;
+        let buffer_tag = 7;
+
+        let hardware_tile_size = 16;
+
+        // Context 1: Lin → Square  (x → W·x → (·)² → write)
+        let (k1, out_sq) = {
+            let (_, out_x, x)        = gen_ar(vec![SymTileDim::Static(1)], ts.clone());
+            let (_, out_wa, wa)      = gen_ar(vec![SymTileDim::Static(1)], ts.clone());
+            let (out_a, a_x_wa)           = gen_mm(out_x, out_wa, ts.clone());
+            let (out_bc1, out_bc2, bc_a_x_wa) = gen_bc(out_a, ts.clone());
+            let (out_buf_interm, buf_interm) = gen_bufferize_boundary(out_bc1, ts.clone(), 0, 1);
+            let (out_sq, sq_buf_interm_bc2)         = gen_mm(out_buf_interm, out_bc2, ts.clone());
+            (vec![
+                tag(x, 1, reader_tag_x), tag(wa, 1, reader_tag_a), 
+                tag(a_x_wa, 1, gemm_tag_a), tag(bc_a_x_wa, 1, bc_tag),
+                tag(buf_interm, 1, buffer_tag), tag(sq_buf_interm_bc2, 1, gemm_tag_b)
+            ], out_sq)
+        };
+
+        // Context 2: Lin → Lin  (x → Wa·x → Wb·(·) → write)
+        let k2 = {
+            let (_, out_wa, wa)           = gen_ar(vec![SymTileDim::Static(1)], ts.clone());
+            let (out_a, a_x_wa)           = gen_mm(out_sq, out_wa, ts.clone());
+            let (_, aw)                              = gen_aw(out_a, ts.clone());
+            vec![
+                tag(wa, 2, reader_tag_a), 
+                tag(a_x_wa, 2, gemm_tag_a),
+                tag(aw, 2, writer_tag),
+            ]
+        };
+
+        let all = [k1, k2].into_iter().flatten().collect();
+        run_overlap_pipeline(
+            &output_name,
+            all,
+            hardware_tile_size,
+            par_factor,
+            mini_fabric(),
+            Some(KERNEL_OVER_KERNEL_MAP_NOTES),
+        );
+
+    }
+
+    #[test]
+    fn lin_square() {
+        let output_name = "examples/lin_square_naive_lin";
+        let ts = [SymTileDim::Static(256), SymTileDim::Static(256)];
+        let par_factor = 1;
+
+        let reader_tag_x = 0;
+        let reader_tag_a = 1;
+        let gemm_tag_a = 3;
+        let gemm_tag_b = 4;
+        let bc_tag = 5;
+        let writer_tag = 6;
+        let buffer_tag = 7;
+
+        let hardware_tile_size = 16;
+
+        // Context 1: Lin → Square  (x → W·x → (·)² → write)
+        let k1 = {
+            let (_, out_x, x)        = gen_ar(vec![SymTileDim::Static(1)], ts.clone());
+            let (_, out_wa, wa)      = gen_ar(vec![SymTileDim::Static(1)], ts.clone());
+            let (out_a, a_x_wa)           = gen_mm(out_x, out_wa, ts.clone());
+            let (out_bc1, out_bc2, bc_a_x_wa) = gen_bc(out_a, ts.clone());
+            let (out_buf_interm, buf_interm) = gen_bufferize_boundary(out_bc1, ts.clone(), 0, 1);
+            let (out_sq, sq_buf_interm_bc2)         = gen_mm(out_buf_interm, out_bc2, ts.clone());
+            let (_, aw_node) = gen_aw(out_sq, ts.clone());
+            vec![
+                tag(x, 1, reader_tag_x), tag(wa, 1, reader_tag_a), 
+                tag(a_x_wa, 1, gemm_tag_a), tag(bc_a_x_wa, 1, bc_tag),
+                tag(buf_interm, 1, buffer_tag), tag(sq_buf_interm_bc2, 1, gemm_tag_b),
+                tag(aw_node, 1, writer_tag),
+            ]
+        };
+
+        // Context 2: Lin → Lin  (x → Wa·x → Wb·(·) → write)
+        let k2 = {
+            let (_, out_x, x)             = gen_ar(vec![SymTileDim::Static(1)], ts.clone());
+            let (_, out_wa, wa)           = gen_ar(vec![SymTileDim::Static(1)], ts.clone());
+            let (out_a, a_x_wa)           = gen_mm(out_x, out_wa, ts.clone());
+            let (_, aw)                              = gen_aw(out_a, ts.clone());
+            vec![
+                tag(x, 2, reader_tag_x),
+                tag(wa, 2, reader_tag_a), 
+                tag(a_x_wa, 2, gemm_tag_a),
+                tag(aw, 2, writer_tag),
+            ]
+        };
+
+        let all = [k1, k2].into_iter().flatten().collect();
+        run_overlap_pipeline(
+            &output_name,
+            all,
+            hardware_tile_size,
+            par_factor,
+            mini_fabric(),
+            Some(KERNEL_OVER_KERNEL_MAP_NOTES),
+        );
+
+    }
 }

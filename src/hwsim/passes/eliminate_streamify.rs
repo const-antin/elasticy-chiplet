@@ -272,6 +272,36 @@ impl NodeVisitor for EliminateStreamify{
         return Box::new(());
     }
 
+    fn visit_matmul_t(&mut self, node: &crate::hwsim::graph::nodes::MatmulT) -> Box<dyn std::any::Any> {
+        let outs = node.get_outputs();
+        for input in node.get_inputs() {
+            self.input_channel_to_output_channel.insert(input, outs.clone());
+        }
+        Box::new(())
+    }
+
+    fn visit_systolic_matmul_t(
+        &mut self,
+        node: &crate::hwsim::graph::nodes::SystolicMatmulT,
+    ) -> Box<dyn std::any::Any> {
+        let outs = node.get_outputs();
+        for input in node.get_inputs() {
+            self.input_channel_to_output_channel.insert(input, outs.clone());
+        }
+        Box::new(())
+    }
+
+    fn visit_random_address_writer(
+        &mut self,
+        node: &crate::hwsim::graph::nodes::RandomAddressWriter,
+    ) -> Box<dyn std::any::Any> {
+        let outs = node.get_outputs();
+        for input in node.get_inputs() {
+            self.input_channel_to_output_channel.insert(input, outs.clone());
+        }
+        Box::new(())
+    }
+
     fn visit_partition(&mut self, node: &crate::hwsim::graph::nodes::Partition) -> Box<dyn std::any::Any> {
         // Reference streams are only allowed in Data input.
         self.input_channel_to_output_channel.insert(node.input.clone(), node.outputs.iter().map(|o| o.clone()).collect());

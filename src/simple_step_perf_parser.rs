@@ -1409,23 +1409,49 @@ fn topological_sort_nodes(nodes: NodeVec) -> NodeVec {
     indexed.into_iter().map(|(_, n)| n).collect()
 }
 
-/// Load a protobuf file, parse it, downtile, and run cleanup passes
-/// to produce a graph ready for packing.
-pub fn prepare_graph_for_packing(file_name: &str) -> NodeVec {
+/// Load protobuf, parse to nodes, eliminate streamify, topological sort — **before** [`Downtiler::downtile`].
+pub fn load_graph_before_downtile(file_name: &str) -> NodeVec {
     use prost::Message;
     use std::fs;
-
-    println!("Preparing graph for packing: {file_name}");
 
     let file_contents = fs::read(file_name).expect("failed to read pb");
     let program_graph = ProgramGraph::decode(file_contents.as_slice())
         .expect("failed to decode ProgramGraph");
 
     let mut nodes = parse_to_nodes_graph(&program_graph);
-
-    // Inline Streamify into Bufferize before downtiling
     nodes = crate::hwsim::passes::eliminate_streamify::EliminateStreamify::run(nodes);
-    nodes = topological_sort_nodes(nodes);
+    topological_sort_nodes(nodes)
+}
+
+/// Like [`load_graph_before_downtile`] but also returns a map from
+/// protobuf operator `id` to its `group_id` (color / context label).
+pub fn load_graph_before_downtile_with_groups(
+    file_name: &str,
+) -> (NodeVec, std::collections::HashMap<u32, u32>) {
+    use prost::Message;
+    use std::fs;
+
+    let file_contents = fs::read(file_name).expect("failed to read pb");
+    let program_graph = ProgramGraph::decode(file_contents.as_slice())
+        .expect("failed to decode ProgramGraph");
+
+    let op_group: std::collections::HashMap<u32, u32> = program_graph
+        .operators
+        .iter()
+        .map(|op| (op.id, op.group_id))
+        .collect();
+
+    let mut nodes = parse_to_nodes_graph(&program_graph);
+    nodes = crate::hwsim::passes::eliminate_streamify::EliminateStreamify::run(nodes);
+    (topological_sort_nodes(nodes), op_group)
+}
+
+/// Load a protobuf file, parse it, downtile, and run cleanup passes
+/// to produce a graph ready for packing.
+pub fn prepare_graph_for_packing(file_name: &str) -> NodeVec {
+    println!("Preparing graph for packing: {file_name}");
+
+    let mut nodes = load_graph_before_downtile(file_name);
 
     // Transform into hardware tile size
     let hardware_tile_size = 16;
@@ -1846,6 +1872,150 @@ mod test {
         // parse_and_compile(file_name);
         // let hwtile_size = 16;
         parse_and_compile(file_name);
+    }
+
+    /// Writes `examples/attention_dynamic_seq_len_pre_downtile.dot` (graph after parse + streamify elimination, before downtiling).
+    #[test]
+    fn write_attention_dynamic_seq_len_pre_downtile_dot() {
+        use crate::hwsim::dot::graph_dot::DotGenerator;
+        let file_name = "examples/attention_dynamic_seq_len.pb";
+        let nodes = load_graph_before_downtile(file_name);
+        let out = "examples/attention_dynamic_seq_len_pre_downtile.dot";
+        DotGenerator::write_dot_graph(&nodes, None, out, false);
+        println!("Wrote {out}");
+    }
+
+    /// Writes `examples/attention_layernorm_pre_downtile.dot`.
+    #[test]
+    fn write_attention_layernorm_pre_downtile_dot() {
+        use crate::hwsim::dot::graph_dot::DotGenerator;
+        let file_name = "examples/attention_layernorm.pb";
+        let nodes = load_graph_before_downtile(file_name);
+        let out = "examples/attention_layernorm_pre_downtile.dot";
+        DotGenerator::write_dot_graph(&nodes, None, out, false);
+        println!("Wrote {out}");
+    }
+
+    /// Operator-level weakly-connected components in the protobuf (decoded with proto3 defaults).
+    /// Each edge is (producer_op_id, consumer_op_id) for a data/control reference.
+    #[test]
+    fn attention_pb_operator_graph_components() {
+        use prost::Message;
+        use step_perf_ir_proto::operation::OpType;
+        let buf = std::fs::read("examples/attention_dynamic_seq_len.pb").unwrap();
+        let g = ProgramGraph::decode(buf.as_slice()).unwrap();
+
+        let mut refs: Vec<(u32, u32)> = Vec::new();
+        for op in &g.operators {
+            let dst = op.id;
+            let mut add = |src: u32| {
+                refs.push((src, dst));
+            };
+            match &op.op_type {
+                Some(OpType::Unarymap(u)) => add(u.input_id),
+                Some(OpType::Binarymap(b)) => {
+                    add(b.input_id1);
+                    add(b.input_id2);
+                }
+                Some(OpType::Broadcast(b)) => add(b.input_id),
+                Some(OpType::Flatten(f)) => add(f.input_id),
+                Some(OpType::Reshape(r)) => add(r.input_id),
+                Some(OpType::ReshapePadStream(r)) => add(r.input_id),
+                Some(OpType::Accum(a)) => add(a.input_id),
+                Some(OpType::Promote(p)) => add(p.input_id),
+                Some(OpType::PromoteOuter(p)) => add(p.input_id),
+                Some(OpType::Bufferize(b)) => add(b.input_id),
+                Some(OpType::RepeatStatic(r)) => add(r.input_id),
+                Some(OpType::LinearOffChipLoad(_)) => {}
+                Some(OpType::RandomOffChipStore(s)) => {
+                    add(s.waddr_id);
+                    add(s.wdata_id);
+                }
+                Some(OpType::RandomOffChipLoad(r)) => add(r.raddr_id),
+                Some(OpType::OffChipStore(s)) => add(s.input_id),
+                Some(OpType::BinarymapAccum(a)) => {
+                    add(a.input_id1);
+                    add(a.input_id2);
+                }
+                Some(OpType::FlatPartition(p)) => {
+                    add(p.input_id);
+                    add(p.control_id);
+                }
+                Some(OpType::FlatReassemble(r)) => {
+                    for &id in &r.input_id_list {
+                        add(id);
+                    }
+                    add(r.control_id);
+                }
+                Some(OpType::Streamify(s)) => add(s.input_id),
+                Some(OpType::FlatmapFilterRowStreamify(s)) => {
+                    add(s.input_id);
+                    add(s.mask_id);
+                }
+                Some(OpType::DynStreamify(d)) => {
+                    add(d.input_id);
+                    add(d.ref_id);
+                }
+                Some(OpType::SelectGen(_)) | Some(OpType::MetadataGen(_)) => {}
+                Some(OpType::LinearOffChipLoadRef(l)) => add(l.ref_id),
+                Some(OpType::ExpandRef(e)) => {
+                    add(e.input_id);
+                    add(e.ref_id);
+                }
+                Some(OpType::FlatmapCounter(f)) => add(f.input_id),
+                Some(OpType::RepeatRef(r)) => {
+                    add(r.input_id);
+                    add(r.ref_id);
+                }
+                Some(OpType::DynLinearOffChipLoad(_)) => {}
+                Some(OpType::DynOffChipStore(s)) => add(s.input_id),
+                Some(OpType::RetileStreamify(_)) => {}
+                Some(OpType::PrinterContext(p)) => add(p.input_id),
+                Some(OpType::ConsumerContext(c)) => add(c.input_id),
+                Some(OpType::EagerMerge(_))
+                | Some(OpType::ExpertAddrGen(_))
+                | Some(OpType::Parallelize(_))
+                | Some(OpType::CacheReadAddrGen(_))
+                | Some(OpType::FilterLastTile(_))
+                | Some(OpType::StaticReassemble(_)) => {}
+                None => {}
+            }
+        }
+
+        // DSU on op ids 0..=max_id
+        let max_id = g.operators.iter().map(|o| o.id).max().unwrap_or(0) as usize;
+        let mut parent: Vec<usize> = (0..=max_id).collect();
+        fn find(p: &mut [usize], mut x: usize) -> usize {
+            while p[x] != x {
+                p[x] = p[p[x]];
+                x = p[x];
+            }
+            x
+        }
+        fn union(p: &mut [usize], a: usize, b: usize) {
+            let (ra, rb) = (find(p, a), find(p, b));
+            if ra != rb {
+                p[ra] = rb;
+            }
+        }
+        for &(a, b) in &refs {
+            let (a, b) = (a as usize, b as usize);
+            if a <= max_id && b <= max_id {
+                union(&mut parent, a, b);
+            }
+        }
+        let mut sz: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+        for i in 0..=max_id {
+            *sz.entry(find(&mut parent, i)).or_insert(0) += 1;
+        }
+        let mut comps: Vec<usize> = sz.values().copied().collect();
+        comps.sort_by(|a, b| b.cmp(a));
+        println!(
+            "attention_dynamic_seq_len.pb: {} ops (max id {}), operator-level WCC sizes: {:?}",
+            g.operators.len(),
+            max_id,
+            comps
+        );
     }
 
     #[test]
