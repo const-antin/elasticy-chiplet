@@ -375,15 +375,5 @@ function PMUReqDataMsg msgReqLoad(PMUCoord ox, PMUCoord oy,
     };
 endfunction
 
-// ============================================================================
-// PMUSavedState -- preemption state for reconfigure/restore (VP-based)
-// ============================================================================
-
-typedef struct {
-    Maybe#(VPStorageLoc) last_written;
-    Maybe#(PMUReadReq)   next_to_dequeue;
-    Maybe#(VPReference)  head;
-    Maybe#(TokenOut)     pending_token_out;
-} PMUSavedState deriving (Bits, Eq, FShow);
 
 endpackage

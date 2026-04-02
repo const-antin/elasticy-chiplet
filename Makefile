@@ -111,3 +111,14 @@ test_bsv_pmu_l3_all: test_bsv_pmu_l3_store_load test_bsv_pmu_l3_dealloc test_bsv
 .PHONY: test_evict
 test_evict:
 	$(MAKE) TOPFILE=test/EvictTest.bsv TOPMODULE=mkEvictTest b_all
+
+# ================================================================
+# Synthesis wrapper: compile ReconfigurableMemoryUnit for area estimation
+# ================================================================
+.PHONY: synth_pmu
+synth_pmu:
+	$(MAKE) TOPFILE=test/SynthMemoryUnit.bsv TOPMODULE=mkSynthMemoryUnit BDPI=0 b_compile
+
+.PHONY: synth_pmu_verilog
+synth_pmu_verilog:
+	$(MAKE) TOPFILE=test/SynthMemoryUnit.bsv TOPMODULE=mkSynthMemoryUnit BDPI=0 v_compile

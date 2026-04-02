@@ -50,9 +50,11 @@ interface BSV_PMU_IFC;
     interface Get#(PMUNocBits) noc_out;
     interface Put#(PMUNocBits) noc_in;
 
-    method ActionValue#(PMUSavedState) reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority);
-    method Action restore(PMUSavedState state);
-    method Action set_default();
+    interface Get#(OCWriteReqBits) oc_wr;
+    interface Get#(OCReadReqBits)  oc_rd_req;
+    interface Put#(OCReadRspBits)  oc_rd_rsp;
+
+    method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority);
     method Bool is_active();
     method Action print_stats();
 endinterface
@@ -79,6 +81,16 @@ function Bit#(ON_ADDR_W) onAddr(PMUSetId s, PMUFrameId idx);
     UInt#(ON_ADDR_W) addr = extend(s) * fromInteger(valueOf(FRAMES_PER_SET)) + extend(idx);
     return pack(addr);
 endfunction
+
+// Off-chip tile-data request/response types (exposed as FIFOs for synthesis)
+typedef struct {
+    Bit#(OC_ADDR_W) addr;
+    PMUTaggedTile   data;
+} OCWriteReq deriving (Bits, Eq, FShow);
+
+typedef Bit#(SizeOf#(OCWriteReq))   OCWriteReqBits;
+typedef Bit#(OC_ADDR_W)             OCReadReqBits;
+typedef Bit#(SizeOf#(PMUTaggedTile)) OCReadRspBits;
 
 function Bool reqDataNotLocal(PMUReqDataBits raw, PMUCoord mx, PMUCoord my);
     PMUReqDataMsg m = unpack(raw);
@@ -118,8 +130,11 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     RegFile#(Bit#(TLog#(SETS)), VPReference)  mem_np   <- mkRegFileFull;
     PMUFreeList#(SETS) freelist <- mkPMUOnChipFreeList;
 
-    // Off-chip storage: RegFile (flat indexed)
-    RegFile#(Bit#(OC_ADDR_W), PMUTaggedTile) oc_data <- mkRegFileFull;
+    // Off-chip tile data: routed through FIFO interfaces (no local storage)
+    FIFOF#(OCWriteReqBits) oc_wr_fifo     <- mkSizedFIFOF(valueOf(FIFO_CAP));
+    FIFOF#(OCReadReqBits)  oc_rd_req_fifo <- mkFIFOF;
+    FIFOF#(OCReadRspBits)  oc_rd_rsp_fifo <- mkFIFOF;
+    // Off-chip metadata: stays on-chip
     RegFile#(Bit#(OC_ADDR_W), NextKind)      oc_nk   <- mkRegFileFull;
     RegFile#(Bit#(TLog#(OFFCHIP_SETS)), VPReference) oc_np <- mkRegFileFull;
     PMUFreeList#(OFFCHIP_SETS) oc_freelist <- mkPMUOffChipFreeList;
@@ -150,8 +165,6 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     PulseWire w_reconfiguring <- mkPulseWire;
 
     Reg#(Bool)          oc_read_active   <- mkConfigReg(False);
-    Reg#(UInt#(8))      oc_read_lat_rem  <- mkReg(0);
-    Reg#(UInt#(32))     oc_read_epoch    <- mkReg(0);
 
     FIFOF#(LoadBufEntryBits) load_buf <- mkSizedFIFOF(fromInteger(valueOf(FRAMES_PER_SET)));
 
@@ -427,7 +440,10 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
                 mem_data.upd(onAddr(loc_map.set, loc.idx), tt);
                 mem_nk.upd(onAddr(loc_map.set, loc.idx), NEXT_NONE);
             end else begin
-                oc_data.upd(ocAddr(loc_map.set, loc.idx), tt);
+                oc_wr_fifo.enq(pack(OCWriteReq {
+                    addr: ocAddr(loc_map.set, loc.idx),
+                    data: tt
+                }));
                 oc_nk.upd(ocAddr(loc_map.set, loc.idx), NEXT_NONE);
             end
 
@@ -533,7 +549,6 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     // Issue local load
     // ================================================================
 
-    Wire#(Bool) start_offchip_latency <- mkDWire(False);
     rule phase8_issue_load (isValid(rg_next_pending_load)
                             &&& load_buf.notFull &&& !w_reconfiguring &&& !oc_read_active &&& configured == CONFIGURED);
 
@@ -583,7 +598,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
         end else if (is_local && loc_map.kind == LOC_OFFCHIP) begin
             if (!oc_read_active) begin
                 oc_read_active <= True;
-                start_offchip_latency <= True;
+                oc_rd_req_fifo.enq(ocAddr(loc_map.set, loc.idx));
             end
         end else begin
             let dir = routingDirection(px, py, loc.x, loc.y);
@@ -594,14 +609,6 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
                     rg_next_pending_load <= tagged Invalid;
                 end
             end
-        end
-    endrule
-
-    rule handle_ofc_latency (start_offchip_latency || oc_read_lat_rem > 0);
-        if (start_offchip_latency) begin
-            oc_read_lat_rem <= fromInteger(valueOf(OFFCHIP_LATENCY));
-        end else if (oc_read_lat_rem > 0) begin
-            oc_read_lat_rem <= oc_read_lat_rem - 1;
         end
     endrule
 
@@ -631,11 +638,12 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     // Off-chip read pipeline
     // ================================================================
     (* preempts = "(phase9_offchip_local, phase9_offchip_neighbor), phase8_issue_load" *)
-    rule phase9_offchip_local (oc_read_active &&& oc_read_lat_rem == 0
+    rule phase9_offchip_local (oc_read_active &&& oc_rd_rsp_fifo.notEmpty
                                &&& rg_next_pending_load matches tagged Valid .loc
                                &&& !isValid(rg_oc_nbr_loc));
         VPMapping loc_map = resolveVP(loc.vp);
-        PMUTaggedTile tt = oc_data.sub(ocAddr(loc_map.set, loc.idx));
+        PMUTaggedTile tt = unpack(oc_rd_rsp_fifo.first);
+        oc_rd_rsp_fifo.deq;
         NextKind nk_val  = oc_nk.sub(ocAddr(loc_map.set, loc.idx));
         Maybe#(VPStorageLoc) nxt = tagged Invalid;
         Bool done_with_set = True;
@@ -663,14 +671,19 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
             rg_next_pending_load <= tagged Invalid;
             cnt_offchip_lines_read <= cnt_offchip_lines_read + 1;
             cnt_lines_read <= cnt_lines_read + 1;
-        end else
+        end else begin
             rg_next_pending_load <= nxt;
+            let nxt_loc = fromMaybe(?, nxt);
+            VPMapping nxt_map = resolveVP(nxt_loc.vp);
+            oc_rd_req_fifo.enq(ocAddr(nxt_map.set, nxt_loc.idx));
+        end
     endrule
 
-    rule phase9_offchip_neighbor (oc_read_active &&& oc_read_lat_rem == 0
+    rule phase9_offchip_neighbor (oc_read_active &&& oc_rd_rsp_fifo.notEmpty
                                   &&& rg_oc_nbr_loc matches tagged Valid .loc);
         VPMapping loc_map = resolveVP(loc.vp);
-        PMUTaggedTile tt = oc_data.sub(ocAddr(loc_map.set, loc.idx));
+        PMUTaggedTile tt = unpack(oc_rd_rsp_fifo.first);
+        oc_rd_rsp_fifo.deq;
         NextKind nk_val  = oc_nk.sub(ocAddr(loc_map.set, loc.idx));
         Maybe#(VPStorageLoc) nxt = tagged Invalid;
         Bool done_with_set = True;
@@ -695,8 +708,12 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
             rg_oc_nbr_loc <= tagged Invalid;
             cnt_offchip_lines_read <= cnt_offchip_lines_read + 1;
             cnt_lines_read <= cnt_lines_read + 1;
-        end else
+        end else begin
             rg_oc_nbr_loc <= nxt;
+            let nxt_loc = fromMaybe(?, nxt);
+            VPMapping nxt_map = resolveVP(nxt_loc.vp);
+            oc_rd_req_fifo.enq(ocAddr(nxt_map.set, nxt_loc.idx));
+        end
     endrule
 
     // ================================================================
@@ -879,7 +896,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
                 end
             end else if (!oc_read_active) begin
                 oc_read_active      <= True;
-                start_offchip_latency <= True;
+                oc_rd_req_fifo.enq(ocAddr(loc_map.set, loc.idx));
                 rg_oc_nbr_loc       <= tagged Valid loc;
                 rg_oc_nbr_ox        <= found_msg.hdr.origin_x;
                 rg_oc_nbr_oy        <= found_msg.hdr.origin_y;
@@ -1260,7 +1277,10 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
         if (rg_evict_phase <= extend(max_idx)) begin
             PMUTaggedTile tt = mem_data.sub(onAddr(rg_evict_src_set, rg_evict_idx));
             NextKind nk = mem_nk.sub(onAddr(rg_evict_src_set, rg_evict_idx));
-            oc_data.upd(ocAddr(rg_evict_dst_set, rg_evict_idx), tt);
+            oc_wr_fifo.enq(pack(OCWriteReq {
+                addr: ocAddr(rg_evict_dst_set, rg_evict_idx),
+                data: tt
+            }));
             oc_nk.upd(ocAddr(rg_evict_dst_set, rg_evict_idx), nk);
 
             if (nk == NEXT_SET) begin
@@ -1284,7 +1304,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
 
     // ================================================================
     // Lazy cleanup of stale evict_chain heads
-    // Scans one rank per cycle; if the head entry's VP no longer maps
+    // Scans one rank per cycle; if the head entrys VP no longer maps
     // to the expected on-chip set, advance the head to the next entry.
     // ================================================================
     Reg#(UInt#(3)) rg_evict_cleanup_rank <- mkReg(0);
@@ -1522,7 +1542,11 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     interface noc_out = toGet(noc_out_fifo);
     interface noc_in  = toPut(noc_in_fifo);
 
-    method ActionValue#(PMUSavedState) reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority) if (!rg_pending_ack_data[0]);
+    interface oc_wr     = toGet(oc_wr_fifo);
+    interface oc_rd_req = toGet(oc_rd_req_fifo);
+    interface oc_rd_rsp = toPut(oc_rd_rsp_fifo);
+
+    method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority) if (!rg_pending_ack_data[0]);
         w_reconfiguring.send();
 
         if (new_rank matches tagged Valid .r) begin
@@ -1532,13 +1556,6 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
         end else begin
             configured <= NOT_SELECTED;
         end
-
-        PMUSavedState st = PMUSavedState {
-            last_written: rg_last_written,
-            next_to_dequeue: rg_next_to_dequeue,
-            head: rg_head,
-            pending_token_out: rg_pending_token_out[0]
-        };
 
         rg_epoch <= rg_epoch + 1;
         rg_head <= tagged Invalid;
@@ -1551,39 +1568,9 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
             rg_current_vp_ref <= tagged Invalid;
         end
         rg_pending_token_out[0] <= tagged Invalid;
-
-        return st;
     endmethod
 
-    method Action restore(PMUSavedState st);
-        w_restoring.send();
-        if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
-            rg_last_written <= st.last_written;
-            rg_next_to_dequeue <= st.next_to_dequeue;
-            rg_head <= st.head;
-            if (isValid(st.next_to_dequeue)) begin
-                let req = st.next_to_dequeue.Valid;
-                rg_next_pending_load <= tagged Valid makeVPLoc(req.x, req.y, req.vp, req.idx);
-            end else
-                rg_next_pending_load <= tagged Invalid;
-            rg_pending_token_out[0] <= st.pending_token_out;
-            configured <= CONFIGURED;
-        end
-    endmethod
-
-    method Action set_default();
-        if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
-            rg_last_written <= tagged Invalid;
-            rg_next_to_dequeue <= tagged Invalid;
-            rg_head <= tagged Invalid;
-            rg_next_pending_load <= tagged Invalid;
-            configured <= CONFIGURED;
-        end
-    endmethod
-
-    method Bool is_active();
-        return w_data_in_accept || w_token_in_accept || w_data_out_activity || w_token_out_activity;
-    endmethod
+    method Bool is_active() = w_data_in_accept || w_token_in_accept || w_data_out_activity || w_token_out_activity;
 
     method Action print_stats();
         UInt#(32) onchip_in_use = fromInteger(valueOf(SETS)) - extend(freelist.num_free());

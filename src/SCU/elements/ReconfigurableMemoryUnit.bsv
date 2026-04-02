@@ -35,6 +35,10 @@ interface MemoryUnit;
     interface Get#(PMUNocBits) pmu_noc_out;
     interface Put#(PMUNocBits) pmu_noc_in;
 
+    interface Get#(OCWriteReqBits) pmu_oc_wr;
+    interface Get#(OCReadReqBits)  pmu_oc_rd_req;
+    interface Put#(OCReadRspBits)  pmu_oc_rd_rsp;
+
     method Action print_stats();
 endinterface
 
@@ -223,6 +227,10 @@ module mkMemoryUnit#(
 
     interface pmu_noc_out = pmu.noc_out;
     interface pmu_noc_in  = pmu.noc_in;
+
+    interface pmu_oc_wr     = pmu.oc_wr;
+    interface pmu_oc_rd_req = pmu.oc_rd_req;
+    interface pmu_oc_rd_rsp = pmu.oc_rd_rsp;
 
     method Bool all_outputs_end_token_dequeued();
         return rg_data_end_token_acked[1] && rg_ref_end_token_acked[1];
