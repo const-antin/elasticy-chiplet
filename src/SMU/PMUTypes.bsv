@@ -196,7 +196,6 @@ typedef struct {
     PMUTaggedTile        data;
     VPStorageLoc         loc;
     Maybe#(VPStorageLoc) next;
-    UInt#(32)            epoch;
     Bool                 dealloc;
 } LoadBufEntry deriving (Bits, Eq, FShow);
 
@@ -225,14 +224,12 @@ typedef struct {
     PMUTaggedTile        data;
     VPStorageLoc         loc;
     Maybe#(VPStorageLoc) next;
-    UInt#(32)            epoch;
     Bool                 eos;
     StopToken            store_rank;
 } MsgStoreLoad deriving (Bits, Eq, FShow);
 
 typedef struct {
     VPStorageLoc loc;
-    UInt#(32)    epoch;
 } MsgReqLoad deriving (Bits, Eq, FShow);
 
 typedef struct {
@@ -313,17 +310,17 @@ function PMUNocMsg msgStore(PMUCoord ox, PMUCoord oy,
                             StopToken rank);
     return PMUNocMsg {
         hdr: mkHdr(ox, oy, tx, ty), is_load: False,
-        body: MsgStoreLoad { data: data, loc: loc, next: next, epoch: 0, eos: eos, store_rank: rank }
+        body: MsgStoreLoad { data: data, loc: loc, next: next, eos: eos, store_rank: rank }
     };
 endfunction
 
 function PMUNocMsg msgLoad(PMUCoord ox, PMUCoord oy,
                            VPStorageLoc loc, PMUTaggedTile data,
                            Maybe#(VPStorageLoc) next,
-                           PMUCoord tx, PMUCoord ty, UInt#(32) epoch);
+                           PMUCoord tx, PMUCoord ty);
     return PMUNocMsg {
         hdr: mkHdr(ox, oy, tx, ty), is_load: True,
-        body: MsgStoreLoad { data: data, loc: loc, next: next, epoch: epoch, eos: False, store_rank: 0 }
+        body: MsgStoreLoad { data: data, loc: loc, next: next, eos: False, store_rank: 0 }
     };
 endfunction
 
@@ -367,11 +364,11 @@ function PMUUpdMsg msgUpdNext(PMUCoord ox, PMUCoord oy,
 endfunction
 
 function PMUReqDataMsg msgReqLoad(PMUCoord ox, PMUCoord oy,
-                                  VPStorageLoc loc, UInt#(32) epoch,
+                                  VPStorageLoc loc,
                                   PMUCoord tx, PMUCoord ty);
     return PMUReqDataMsg {
         hdr: mkHdr(ox, oy, tx, ty),
-        body: MsgReqLoad { loc: loc, epoch: epoch }
+        body: MsgReqLoad { loc: loc }
     };
 endfunction
 

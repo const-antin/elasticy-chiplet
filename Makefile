@@ -122,3 +122,14 @@ synth_pmu:
 .PHONY: synth_pmu_verilog
 synth_pmu_verilog:
 	$(MAKE) TOPFILE=test/SynthMemoryUnit.bsv TOPMODULE=mkSynthMemoryUnit BDPI=0 v_compile
+
+# ================================================================
+# Static PMU (no neighbor logic): compile for area estimation
+# ================================================================
+.PHONY: synth_static_pmu
+synth_static_pmu:
+	$(MAKE) TOPFILE=test/SynthStaticPMU.bsv TOPMODULE=mkSynthStaticPMU BDPI=0 b_compile
+
+.PHONY: synth_static_pmu_verilog
+synth_static_pmu_verilog:
+	$(MAKE) TOPFILE=test/SynthStaticPMU.bsv TOPMODULE=mkSynthStaticPMU BDPI=0 v_compile

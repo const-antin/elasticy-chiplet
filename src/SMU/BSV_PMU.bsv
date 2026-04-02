@@ -111,7 +111,6 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     Reg#(Maybe#(VPStorageLoc)) rg_oc_nbr_loc           <- mkConfigReg(tagged Invalid);
     Reg#(PMUCoord)              rg_oc_nbr_ox            <- mkConfigReg(0);
     Reg#(PMUCoord)              rg_oc_nbr_oy            <- mkConfigReg(0);
-    Reg#(UInt#(32))             rg_oc_nbr_epoch         <- mkConfigReg(0);
     Reg#(Maybe#(TokenOut))      rg_pending_token_out[2] <- mkCReg(2, tagged Invalid);
     Reg#(Maybe#(VPStorageLoc)) rg_next_free            <- mkConfigReg(tagged Invalid);
     Reg#(Maybe#(VPReference))  rg_head                 <- mkConfigReg(tagged Invalid);
@@ -122,8 +121,6 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
 
     Reg#(StopToken) rg_rank  <- mkConfigReg(1);
     Reg#(Maybe#(UInt#(8))) rg_priority <- mkConfigReg(tagged Invalid);
-    Reg#(UInt#(32)) rg_epoch <- mkConfigReg(0);
-
     // On-chip storage: RegFile (flat indexed)
     RegFile#(Bit#(ON_ADDR_W), PMUTaggedTile) mem_data <- mkRegFileFull;
     RegFile#(Bit#(ON_ADDR_W), NextKind)      mem_nk   <- mkRegFileFull;
@@ -581,7 +578,6 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
 
                 LoadBufEntry entry = LoadBufEntry {
                     data: tt, loc: loc, next: nxt,
-                    epoch: rg_epoch,
                     dealloc: rg_next_to_dequeue.Valid.dealloc
                 };
                 load_buf.enq(pack(entry));
@@ -605,7 +601,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
             if (dir matches tagged Valid .dd) begin
                 if (fifo_out_req_data[pack(dd)].notFull) begin
                     fifo_out_req_data[pack(dd)].enq(pack(
-                        msgReqLoad(px, py, loc, rg_epoch, loc.x, loc.y)));
+                        msgReqLoad(px, py, loc, loc.x, loc.y)));
                     rg_next_pending_load <= tagged Invalid;
                 end
             end
@@ -662,7 +658,6 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
             tt.st = rg_rank + rg_next_to_dequeue.Valid.st;
         LoadBufEntry entry = LoadBufEntry {
             data: tt, loc: loc, next: nxt,
-            epoch: rg_epoch,
             dealloc: rg_next_to_dequeue.Valid.dealloc
         };
         load_buf.enq(pack(entry));
@@ -701,8 +696,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
         cnt_offchip_tiles_read <= cnt_offchip_tiles_read + 1;
         noc_out_fifo.enq(pack(
             msgLoad(px, py, loc, tt, nxt,
-                    rg_oc_nbr_ox, rg_oc_nbr_oy,
-                    rg_oc_nbr_epoch)));
+                    rg_oc_nbr_ox, rg_oc_nbr_oy)));
         if (done_with_set) begin
             oc_read_active <= False;
             rg_oc_nbr_loc <= tagged Invalid;
@@ -714,21 +708,6 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
             VPMapping nxt_map = resolveVP(nxt_loc.vp);
             oc_rd_req_fifo.enq(ocAddr(nxt_map.set, nxt_loc.idx));
         end
-    endrule
-
-    // ================================================================
-    // Drain stale loads (epoch mismatch)
-    // ================================================================
-    function Bool loadBufStale();
-        if (load_buf.notEmpty) begin
-            LoadBufEntry e = unpack(load_buf.first);
-            return e.epoch != rg_epoch;
-        end else
-            return False;
-    endfunction
-
-    rule phase3_drain_stale (loadBufStale);
-        load_buf.deq;
     endrule
 
     // ================================================================
@@ -759,25 +738,22 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
             end else if (load_buf.notFull) begin
                 noc_in_fifo.deq;
                 MsgStoreLoad sl = m.body;
-                if (sl.epoch == rg_epoch) begin
-                    cnt_tiles_loaded <= cnt_tiles_loaded + 1;
-                    PMUTaggedTile rsp_data = sl.data;
-                    Bool frame_done = !isValid(sl.next);
-                    if (sl.next matches tagged Valid .nloc)
-                        frame_done = frame_done || nloc.vp != sl.loc.vp;
-                    if (!isValid(sl.next))
-                        rsp_data.st = rg_rank + rg_next_to_dequeue.Valid.st;
-                    if (frame_done) begin
-                        cnt_neighbor_lines_read <= cnt_neighbor_lines_read + 1;
-                        cnt_lines_read <= cnt_lines_read + 1;
-                    end
-                    LoadBufEntry entry = LoadBufEntry {
-                        data: rsp_data, loc: sl.loc, next: sl.next,
-                        epoch: sl.epoch,
-                        dealloc: rg_next_to_dequeue.Valid.dealloc
-                    };
-                    load_buf.enq(pack(entry));
+                cnt_tiles_loaded <= cnt_tiles_loaded + 1;
+                PMUTaggedTile rsp_data = sl.data;
+                Bool frame_done = !isValid(sl.next);
+                if (sl.next matches tagged Valid .nloc)
+                    frame_done = frame_done || nloc.vp != sl.loc.vp;
+                if (!isValid(sl.next))
+                    rsp_data.st = rg_rank + rg_next_to_dequeue.Valid.st;
+                if (frame_done) begin
+                    cnt_neighbor_lines_read <= cnt_neighbor_lines_read + 1;
+                    cnt_lines_read <= cnt_lines_read + 1;
                 end
+                LoadBufEntry entry = LoadBufEntry {
+                    data: rsp_data, loc: sl.loc, next: sl.next,
+                    dealloc: rg_next_to_dequeue.Valid.dealloc
+                };
+                load_buf.enq(pack(entry));
             end
         end
     endrule
@@ -888,8 +864,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
 
                     noc_out_fifo.enq(pack(
                         msgLoad(px, py, loc, tt, nxt_snd,
-                            found_msg.hdr.origin_x, found_msg.hdr.origin_y,
-                            rl.epoch)));
+                            found_msg.hdr.origin_x, found_msg.hdr.origin_y)));
 
                     rg_next_neighbor_load <= nxt_in_set;
                     rg_neighbor_load_dir <= truncate(d);
@@ -900,7 +875,6 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
                 rg_oc_nbr_loc       <= tagged Valid loc;
                 rg_oc_nbr_ox        <= found_msg.hdr.origin_x;
                 rg_oc_nbr_oy        <= found_msg.hdr.origin_y;
-                rg_oc_nbr_epoch     <= rl.epoch;
                 fifo_in_req_data[d].deq;
             end
         end
@@ -1378,21 +1352,18 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     Wire#(Maybe#(ChannelMessageBits)) w_data_out_msg <- mkDWire(tagged Invalid);
     Reg#(Maybe#(LoadBufEntry)) rg_load_buf_entry[2] <- mkCReg(2, tagged Invalid);
     rule attach if (load_buf.notEmpty &&& !rg_pending_ack_data[0]);
-        LoadBufEntry attach_e = unpack(load_buf.first);
-        $display("[%0t] DBG ATTACH: load_buf entry epoch=%0d rg_epoch=%0d vp=%0d idx=%0d",
-                 $time, attach_e.epoch, rg_epoch, attach_e.loc.vp, attach_e.loc.idx);
-        rg_load_buf_entry[0] <= tagged Valid attach_e;
         LoadBufEntry e = unpack(load_buf.first);
-        if (e.epoch == rg_epoch) begin
-            EndToken out_et = e.dealloc ? e.data.et : 0;
-            w_data_out_msg <= tagged Valid pack(ChannelMessage {
-                body: tagged Tag_Inner tuple4(
-                    tagged Tag_Tile e.data.t,
-                    e.data.st, my_stage + 1, out_et),
-                id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 },
-                ctr: 0
-            });
-        end
+        $display("[%0t] DBG ATTACH: vp=%0d idx=%0d",
+                 $time, e.loc.vp, e.loc.idx);
+        rg_load_buf_entry[0] <= tagged Valid e;
+        EndToken out_et = e.dealloc ? e.data.et : 0;
+        w_data_out_msg <= tagged Valid pack(ChannelMessage {
+            body: tagged Tag_Inner tuple4(
+                tagged Tag_Tile e.data.t,
+                e.data.st, my_stage + 1, out_et),
+            id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 },
+            ctr: 0
+        });
     endrule
 
     PulseWire do_deq <- mkPulseWire;
@@ -1557,7 +1528,6 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
             configured <= NOT_SELECTED;
         end
 
-        rg_epoch <= rg_epoch + 1;
         rg_head <= tagged Invalid;
         rg_last_written <= tagged Invalid;
         rg_next_to_dequeue <= tagged Invalid;
