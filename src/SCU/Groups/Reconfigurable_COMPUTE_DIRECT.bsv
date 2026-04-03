@@ -5,6 +5,7 @@ import Parameters::*;
 import Vector::*; 
 import List::*;
 import ReconfigurableScalarUnit::*;
+import ReconfigurableMetaUnit::*;
 import Configs::*; 
 import FIFOF::*;
 import SpecialFIFOs::*;
@@ -29,7 +30,7 @@ endfunction
 `define DEBUG_RECONFIGURABLE_COMPUTE_DIRECT_DISPLAY(args) if (False) $display args
 `endif
 
-typedef 2 NUM_STAGES;
+typedef 3 NUM_STAGES;
 
 interface GetPortResponse;
     method ActionValue#(ResponseChannel) get_port_response();
@@ -75,7 +76,7 @@ module mkReconfigurableCOMPUTE_DIRECT#(Location location) (ReconfigurableCOMPUTE
     Vector#(NUM_PORTS, InputHandshake_IFC) input_handshakes <- genWithM(mkHandshakeTest);
 
     // Data into output: output_fifo -> output_units -> output_handshakes
-    let output_fifo = internal_fifos[2];
+    let output_fifo = internal_fifos[3];
     Vector#(NUM_PORTS, OutputHandshake_IFC) output_handshakes <- replicateM(mkOutputHandshake(location));
 
     
@@ -92,9 +93,7 @@ module mkReconfigurableCOMPUTE_DIRECT#(Location location) (ReconfigurableCOMPUTE
     // Stages (always instantiated)
     let cu1 <- mkReconfigurableComputeUnit(internal_fifos[0], internal_fifos[1], id, 0);
     let cu2 <- mkReconfigurableComputeUnit(internal_fifos[1], internal_fifos[2], id, 1);
-
-    
-
+    let mu1 <- mkReconfigurableMetaUnit(internal_fifos[2], internal_fifos[3], id, 2);
     
     function RecvCommit#(t) get_recv(RecvCommitToFIFOF#(t) x) = x.recv;
     function SendCommit#(DataWithPTarget) get_send(OutputHandshake_IFC x) = x.snd;
@@ -121,7 +120,8 @@ module mkReconfigurableCOMPUTE_DIRECT#(Location location) (ReconfigurableCOMPUTE
 
     rule detect_done if (configured && !done_sent
         && cu1.all_outputs_end_token_dequeued()
-        && cu2.all_outputs_end_token_dequeued());
+        && cu2.all_outputs_end_token_dequeued()
+        && mu1.all_outputs_end_token_dequeued());
         done_fifo.enq(True);
         done_sent <= True;
     endrule
@@ -146,6 +146,7 @@ module mkReconfigurableCOMPUTE_DIRECT#(Location location) (ReconfigurableCOMPUTE
                 id <= tagged Valid new_id;
                 cu1.set_new_config(cfg.cu1);
                 cu2.set_new_config(cfg.cu2);
+                mu1.set_new_config(cfg.mu1, new_id.sid);
                 for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1)
                     output_handshakes[i].reconfigure(cfg.targets[i]);
                 for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1)

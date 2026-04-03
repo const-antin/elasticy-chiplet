@@ -49,6 +49,7 @@ typedef struct {
 typedef struct {
     Maybe#(ReconfigurableComputeUnitConfig) cu1;
     Maybe#(ReconfigurableComputeUnitConfig) cu2;
+    Maybe#(ReconfigurableMetaUnitConfig) mu1;
     StreamID id;
     Bool ready;
     Vector#(NUM_PORTS, Maybe#(GlobalPortID)) targets;

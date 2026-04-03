@@ -90,7 +90,7 @@ module mkSchedulerCore#(
 
     Reg#(Bool) started <- mkReg(False);
 
-    Vector#(num_resources, Reg#(Maybe#(StreamID))) presently_mapped <- replicateM(mkReg(tagged Invalid));
+    Reg#(Vector#(num_resources, Maybe#(StreamID))) presently_mapped <- mkReg(replicate(tagged Invalid));
 
     FIFOF#(Tuple2#(Location, RequestChannel)) request_from_ic <- mkFIFOF;
 
@@ -155,7 +155,7 @@ module mkSchedulerCore#(
         end
 
         if (chosen_ri matches tagged Valid .idx) begin
-            let allocated = findElem(tagged Valid (next_node.sid), readVReg(presently_mapped));
+            let allocated = findElem(tagged Valid (next_node.sid), presently_mapped);
 
             if (allocated matches tagged Valid .v) begin
                 `DEBUG_SCHEDULER_DISPLAY(("schedule_it: node already allocated ", fshow(next_node)));
@@ -165,7 +165,9 @@ module mkSchedulerCore#(
                         ready_fifos[idx].deq;
                         marked_as_ready.upd(truncate(next_node.sid.id), False);
 
-                        presently_mapped[idx] <= tagged Valid (next_node.sid);
+                        let new_presently_mapped = presently_mapped;
+                        new_presently_mapped[idx] = tagged Valid (next_node.sid);
+                        presently_mapped <= new_presently_mapped;
 
                         `DEBUG_SCHEDULER_DISPLAY(("Next config: ", fshow(next_config)));
                         to_fabric_fifo.enq(packReconfigurableAnyConfig(next_config, tpl_1(unit_coords(idx)), tpl_2(unit_coords(idx))));
@@ -218,7 +220,7 @@ module mkSchedulerCore#(
         case (rq) matches
             tagged Tag_Request .rq_type: begin
                 let id = rq_type.request_id;
-                let allocated = findElem(tagged Valid (id.sid), readVReg(presently_mapped));
+                let allocated = findElem(tagged Valid (id.sid), presently_mapped);
                 let is_ready = marked_as_ready.sub(truncate(id.sid.id));
                 UInt#(TLog#(num_slots)) sid_slot = truncate(id.sid.id);
 
