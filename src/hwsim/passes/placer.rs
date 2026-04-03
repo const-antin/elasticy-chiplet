@@ -52,7 +52,7 @@ pub fn node_type_to_tile_type(nts: &[NodeType]) -> TileType {
     } else if nts.iter().any(|n| matches!(n, NodeType::ElementWise)) {
         TileType::CU
     } else {
-        TileType::MU
+        TileType::PMU
     }
 }
 
@@ -141,20 +141,20 @@ impl fmt::Display for CgraFabric {
 /// y=9: Rsv  IO   PMU  IO   PMU  IO   PMU  IO   PMU     ← bottom IO edge
 /// ```
 ///
-/// Tile counts: 12 IO, 16 MMU, 20 PMU, 16 MU, 16 CU, 10 Reserved (switch-only).
+/// Tile counts: 12 IO, 16 MMU, 20 PMU, 16PMU, 16 CU, 10 Reserved (switch-only).
 pub fn default_fabric() -> CgraFabric {
     use TileType::*;
     let sw = Reserved;
     CgraFabric::new(vec![
         vec![sw, IO,  sw,  IO,  sw,  IO,  sw,  IO,  sw ],
         vec![IO, MMU, PMU, MMU, PMU, MMU, PMU, MMU, PMU],
-        vec![sw, MU,  CU,  MU,  CU,  MU,  CU,  MU,  CU ],
+        vec![sw,PMU,  CU, PMU,  CU, PMU,  CU, PMU,  CU ],
         vec![IO, MMU, PMU, MMU, PMU, MMU, PMU, MMU, PMU],
-        vec![sw, MU,  CU,  MU,  CU,  MU,  CU,  MU,  CU ],
+        vec![sw,PMU,  CU, PMU,  CU, PMU,  CU, PMU,  CU ],
         vec![IO, MMU, PMU, MMU, PMU, MMU, PMU, MMU, PMU],
-        vec![sw, MU,  CU,  MU,  CU,  MU,  CU,  MU,  CU ],
+        vec![sw,PMU,  CU, PMU,  CU, PMU,  CU, PMU,  CU ],
         vec![IO, MMU, PMU, MMU, PMU, MMU, PMU, MMU, PMU],
-        vec![sw, MU,  CU,  MU,  CU,  MU,  CU,  MU,  CU ],
+        vec![sw,PMU,  CU, PMU,  CU, PMU,  CU, PMU,  CU ],
         vec![sw, IO,  PMU, IO,  PMU, IO,  PMU, IO,  PMU],
     ])
 }
@@ -165,9 +165,9 @@ pub fn mini_fabric() -> CgraFabric {
     CgraFabric::new(vec![
         vec![sw, IO,  sw,  IO,  sw],
         vec![IO, MMU, PMU, MMU, PMU],
-        vec![sw, MU,  CU,  MU,  CU],
+        vec![sw,PMU,  CU, PMU,  CU],
         vec![IO, MMU, PMU, MMU, PMU],
-        vec![sw, MU,  CU,  MU,  CU],
+        vec![sw,PMU,  CU, PMU,  CU],
         vec![sw, IO,  PMU, IO,  PMU],
     ])
 }
@@ -2648,7 +2648,7 @@ mod tests {
     #[test]
     fn test_multi_cluster_shared_groups() {
         use TileType::*;
-        let fabric = CgraFabric::uniform(4, &[IO, PMU, MU, CU, MMU, IO]);
+        let fabric = CgraFabric::uniform(4, &[IO, PMU,PMU, CU, MMU, IO]);
 
         // 2 clusters, PMU group 2 is shared
         let groups = vec![
@@ -2700,7 +2700,7 @@ mod tests {
     }
 
     /// Realistic test mimicking a Mixtral MoE layer:
-    /// 16 IO, 16 PMU, 10 MU, 12 CU, 8 MMU = 62 groups.
+    /// 16 IO, 16 PMU, 10PMU, 12 CU, 8 MMU = 62 groups.
     #[test]
     fn test_realistic_mixtral_placement() {
         use TileType::*;

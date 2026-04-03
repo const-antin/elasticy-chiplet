@@ -14,6 +14,7 @@ import InputAdapter::*;
 typedef struct {
     Maybe#(ReconfigurableComputeUnitConfig) cu1;
     Maybe#(ReconfigurableComputeUnitConfig) cu2;
+    Maybe#(ReconfigurableMetaUnitConfig) mu1;
     StreamID id;
     Bool ready;
     Vector#(NUM_PORTS, Maybe#(GlobalPortID)) targets;
@@ -24,6 +25,7 @@ typedef struct {
 typedef struct {
     Maybe#(ReconfigurableComputeUnitState) cu1;
     Maybe#(ReconfigurableComputeUnitState) cu2;
+    Maybe#(ReconfigurableMetaUnitState) mu1;
     Vector#(NUM_STAGES, Vector#(NUM_PORTS, Maybe#(ChannelMessage))) fifo_state;
     Vector#(NUM_PORTS, MessageCtr) input_counters;
     Vector#(NUM_PORTS, MessageCtr) output_counters;
@@ -39,6 +41,7 @@ function ReconfigurableCOMPUTE_DIRECT_Config createEmptyReconfigurableCOMPUTE_DI
     return ReconfigurableCOMPUTE_DIRECT_Config {
         cu1: tagged Invalid,
         cu2: tagged Invalid,
+        mu1: tagged Invalid,
         id: id,
         ready: False,
         targets: replicate(tagged Invalid),
@@ -51,6 +54,7 @@ function ReconfigurableCOMPUTE_DIRECT_State createEmptyReconfigurableCOMPUTE_DIR
     return ReconfigurableCOMPUTE_DIRECT_State {
         cu1: tagged Invalid,
         cu2: tagged Invalid,
+        mu1: tagged Invalid,
         fifo_state: replicate(replicate(tagged Invalid)),
         input_counters: replicate(0),
         output_counters: replicate(0)
@@ -58,7 +62,7 @@ function ReconfigurableCOMPUTE_DIRECT_State createEmptyReconfigurableCOMPUTE_DIR
 endfunction 
 
 
-typedef 2 NUM_STAGES;
+typedef 3 NUM_STAGES;
 typedef TSub#(NUM_STAGES, 1) NUM_PIPE;
 
 interface ReconfigurableCOMPUTE_DIRECT;
@@ -109,13 +113,14 @@ module mkReconfigurableCOMPUTE_DIRECT(ReconfigurableCOMPUTE_DIRECT);
 
     // Stages (always instantiated)
         let cu1 <- mkReconfigurableComputeUnit(map(inputAdapterToFIFOF, input_adapters), map(reconfigurationFIFOToFIFOF, internal_fifos[0]), 0);
-    let cu2 <- mkReconfigurableComputeUnit(map(reconfigurationFIFOToFIFOF, internal_fifos[0]), map(outputUnitToFIFOF, output_units), 1);
+    let cu2 <- mkReconfigurableComputeUnit(map(reconfigurationFIFOToFIFOF, internal_fifos[0]), map(reconfigurationFIFOToFIFOF, internal_fifos[1]), 1);
+    let mu1 <- mkReconfigurableMetaUnit(map(reconfigurationFIFOToFIFOF, internal_fifos[1]), map(outputUnitToFIFOF, output_units), 2);
 
     function ActionValue#(Tuple2#(MessageCtr, Bool)) configure_output(StreamID id, Tuple3#(MessageCtr, Maybe#(GlobalPortID), OutputUnit_IFC) x) = tpl_3(x).configure(id, tpl_1(x), tpl_2(x));
 
     function isFull(FIFOF#(ChannelMessage) c) = !c.notFull;
 
-    let active = cu1.active && cu2.active;
+    let active = cu1.active && cu2.active && mu1.active;
     Vector#(NUM_PORTS, Bool) full_units = map(isFull, map(output_fifof, fifof_to_send_commit));
     Bool blocked = pack(full_units) > 0;
     Wire#(Bool) blocked_wire <- mkDWire(False);
@@ -140,6 +145,7 @@ module mkReconfigurableCOMPUTE_DIRECT(ReconfigurableCOMPUTE_DIRECT);
         // configure stages (state + cfg)
         state.cu1 <- cu1.configure(tuple2(tpl_1(new_state).cu1, tpl_2(new_state).cu1));
         state.cu2 <- cu2.configure(tuple2(tpl_1(new_state).cu2, tpl_2(new_state).cu2));
+        state.mu1 <- mu1.configure(tuple2(tpl_1(new_state).mu1, tpl_2(new_state).mu1));
 
         // snapshot main inter-stage banks (pipe)
         for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_STAGES)); i = i + 1) begin

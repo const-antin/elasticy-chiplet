@@ -120,8 +120,8 @@ fn gen_compute_variants(l: TemplateLimits) -> Vec<GroupTemplate> {
     if l.include_compute_direct {
         variants.push(GroupTemplate {
             name: "COMPUTE_DIRECT".to_string(),
-            types: vec![NodeType::ElementWise, NodeType::ElementWise],
-            connections: vec![(-1, 0, 4), (0, 1, 4), (1, 2, 4)],
+            types: vec![NodeType::ElementWise, NodeType::ElementWise, NodeType::Meta],
+            connections: vec![(-1, 0, 4), (0, 1, 4), (1, 2, 4), (2, 3, 4)],
         });
     }
 
@@ -264,8 +264,8 @@ fn build_template_by_name(name: &str) -> Option<GroupTemplate> {
     if name == "COMPUTE_DIRECT" {
         return Some(GroupTemplate {
             name: name.to_string(),
-            types: vec![NodeType::ElementWise, NodeType::ElementWise],
-            connections: vec![(-1, 0, cap), (0, 1, cap), (1, 2, cap)],
+            types: vec![NodeType::ElementWise, NodeType::ElementWise, NodeType::Meta],
+            connections: vec![(-1, 0, cap), (0, 1, cap), (1, 2, cap), (2, 3, cap)],
         });
     }
 

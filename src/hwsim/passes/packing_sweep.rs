@@ -89,14 +89,15 @@ fn generate_io_variants() -> Vec<GroupTemplate> {
 fn generate_compute_variants() -> Vec<GroupTemplate> {
     let mut variants = Vec::new();
     
-    // Direct ElementWise to ElementWise (no Meta)
+    // Direct ElementWise to ElementWise with trailing Meta
     variants.push(GroupTemplate {
         name: "COMPUTE_DIRECT".to_string(),
-        types: vec![NodeType::ElementWise, NodeType::ElementWise],
+        types: vec![NodeType::ElementWise, NodeType::ElementWise, NodeType::Meta],
         connections: vec![
             (-1, 0, 4),
             (0, 1, 4),
             (1, 2, 4),
+            (2, 3, 4),
         ],
     });
     
