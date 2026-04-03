@@ -27,6 +27,7 @@ import CommitToFIFO::*;
 import CommitIfc::*;
 import HandshakeTypes::*;
 import ModernHeteroSystemImports::*;
+import SchedulerImport::*;
 import SynthInterconnect::*;
 import SynthInvalidationArbiter::*;
 import PMU::*;
@@ -48,7 +49,6 @@ interface ModernHeteroSystem;
     method Action print_all_pmu_stats();
 endinterface
 
-Integer n = valueOf(GRID_N);
 Integer n_io  = valueOf(NUM_IO);
 Integer n_cu  = valueOf(NUM_CU);
 Integer n_mmu = valueOf(NUM_MMU);
@@ -56,101 +56,10 @@ Integer n_pmu = valueOf(NUM_PMU);
 Integer n_ports = valueOf(NUM_PORTS);
 Integer n_resources = valueOf(NUM_RESOURCES);
 
-function XLoc io_x(UInt#(TLog#(NUM_IO)) i);
-    if (i < fromInteger(n)) return extend(i) + extend(i) + 1;
-    else if (i < fromInteger(n) + fromInteger(n)) return 0;
-    else begin XLoc d = extend(i) - fromInteger(n) - fromInteger(n); return d + d + 1; end
-endfunction
-function YLoc io_y(UInt#(TLog#(NUM_IO)) i);
-    if (i < fromInteger(n)) return 0;
-    else if (i < fromInteger(n) + fromInteger(n)) begin YLoc d = extend(i) - fromInteger(n); return d + d + 1; end
-    else return fromInteger(n) + fromInteger(n) + 1;
-endfunction
-
-function XLoc to_xloc(XLoc t) = t;
-function YLoc to_yloc(YLoc t) = t;
-
-
-function XLoc mmu_x(UInt#(TLog#(NUM_MMU)) i); XLoc r = extend(i) % fromInteger(n); return r + r + 1; endfunction
-function YLoc mmu_y(UInt#(TLog#(NUM_MMU)) i); YLoc q = extend(i) / fromInteger(n); return q + q + 1; endfunction
-
-function XLoc pmu_gx(UInt#(TLog#(NUM_PMU)) i);
-    XLoc r = extend(i) % fromInteger(n);
-    XLoc q = extend(i) / fromInteger(n);
-    if (pack(q)[0] == 0) return r + r + 2;
-    else return r + r + 1;
-endfunction
-function YLoc pmu_gy(UInt#(TLog#(NUM_PMU)) i);
-    YLoc q = extend(i) / fromInteger(n);
-    return q + 1;
-endfunction
-
-function XLoc cu_x(UInt#(TLog#(NUM_CU)) i); XLoc r = extend(i) % fromInteger(n); return r + r + 2; endfunction
-function YLoc cu_y(UInt#(TLog#(NUM_CU)) i); YLoc q = extend(i) / fromInteger(n); return q + q + 2; endfunction
-
-// id → coords
-function Tuple2#(XLoc, YLoc) io_id_to_coords(UInt#(TLog#(NUM_IO)) i)  = tuple2(to_xloc(io_x(i)),   to_yloc(io_y(i)));
-function Tuple2#(XLoc, YLoc) cu_id_to_coords(UInt#(TLog#(NUM_CU)) i)  = tuple2(to_xloc(cu_x(i)),   to_yloc(cu_y(i)));
-function Tuple2#(XLoc, YLoc) mmu_id_to_coords(UInt#(TLog#(NUM_MMU)) i) = tuple2(to_xloc(mmu_x(i)),  to_yloc(mmu_y(i)));
-function Tuple2#(XLoc, YLoc) pmu_id_to_coords(UInt#(TLog#(NUM_PMU)) i) = tuple2(to_xloc(pmu_gx(i)), to_yloc(pmu_gy(i)));
-
 function FIFOF#(Bool) get_done_io(ReconfigurableIO_3META x) = x.done;
 function FIFOF#(Bool) get_done_cu(ReconfigurableCOMPUTE_DIRECT x) = x.done;
 function FIFOF#(Bool) get_done_mmu(ReconfigurableMATMUL_0PRE_0POST x) = x.done;
 function FIFOF#(Bool) get_done_pmu(ReconfigurablePMU_3META_COMPUTE x) = x.done;
-
-// coords → id (inverses of the _x/_y functions; arguments are raw grid coordinates)
-function UInt#(TLog#(NUM_IO)) io_coords_to_id(Location l);
-    let x = l.x;
-    let y = l.y;
-    if (y == 0)      return truncate((x - 1) / 2);
-    else if (x == 0) return truncate(fromInteger(n) + (y - 1) / 2);
-    else             return truncate(2*fromInteger(n) + (x - 1) / 2);
-endfunction
-function UInt#(TLog#(NUM_CU)) cu_coords_to_id(Location l); let x = l.x; let y = l.y; return truncate(((y - 2) / 2) * fromInteger(n) + (x - 2) / 2); endfunction
-function UInt#(TLog#(NUM_MMU)) mmu_coords_to_id(Location l); let x = l.x; let y = l.y; return truncate(((y - 1) / 2) * fromInteger(n) + (x - 1) / 2); endfunction
-function UInt#(TLog#(NUM_PMU)) pmu_coords_to_id(Location l);
-    let x = l.x;
-    let y = l.y;
-    YLoc q = y - 1;
-    XLoc r;
-    if (pack(q)[0] == 0) r = (x - 2) / 2;
-    else r = (x - 1) / 2;
-    return truncate(extend(q) * fromInteger(n) + extend(r));
-endfunction
-
-(* synthesize *)
-module mkIOScheduler(Scheduler#(NUM_IO, MAX_STREAM_IDS_PER_TYPE, ReconfigurableIO_3META_Config));
-    let sc <- mkSchedulerCore(
-        io_id_to_coords, io_coords_to_id, ComputeType_IO
-    );
-    return sc;
-endmodule
-
-(* synthesize *)
-module mkCUScheduler(Scheduler#(NUM_CU, MAX_STREAM_IDS_PER_TYPE, ReconfigurableCOMPUTE_DIRECT_Config));
-
-    let sc <- mkSchedulerCore(
-        cu_id_to_coords, cu_coords_to_id, ComputeType_CU
-    );
-    return sc;
-endmodule
-
-(* synthesize *)
-module mkMMUScheduler(Scheduler#(NUM_MMU, MAX_STREAM_IDS_PER_TYPE, ReconfigurableMATMUL_0PRE_0POST_Config));
-    let sc <- mkSchedulerCore(
-        mmu_id_to_coords, mmu_coords_to_id, ComputeType_MMU
-    );
-    return sc;
-endmodule
-
-(* synthesize *)
-module mkPMUScheduler(Scheduler#(NUM_PMU, MAX_STREAM_IDS_PER_TYPE, ReconfigurablePMU_3META_COMPUTE_Config));
-    let sc <- mkSchedulerCore(
-        pmu_id_to_coords, pmu_coords_to_id, ComputeType_PMU
-    );
-    return sc;
-endmodule
 
 (* synthesize *)
 module mkModernHeteroSystem (ModernHeteroSystem);

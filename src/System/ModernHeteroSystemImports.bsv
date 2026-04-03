@@ -1,30 +1,7 @@
-import Interconnect::*;
-import VCInterconnect::*;
-import VCInterconnectTiled::*;
-import Scheduler::*;
 import Types::*;
 import InterconnectTypes::*;
-import Vector::*;
-import FIFOF::*;
-import Configs::*;
-import Reconfigurable_COMPUTE_DIRECT::*;
-import Reconfigurable_MATMUL_0PRE_0POST::*;
-import Reconfigurable_PMU_3META_COMPUTE::*;
-import Reconfigurable_IO_3META::*;
-import Routing::*;
-import SpecialFIFOs::*;
-import FIFONto1::*;
-import Connectable::*;
-import StmtFSM::*;
-import Reconfigurable_Any::*;
-import SerDesInstruction::*;
-import GetPut::*;
-import DReg::*;
-import ConfigReg::*;
-import Parameters::*;
-import CommitToFIFO::*;
-import CommitIfc::*;
 import HandshakeTypes::*;
+import Parameters::*;
 
 
 typedef TMul#(3, GRID_N) NUM_IO;
@@ -41,6 +18,68 @@ typedef 800 NUM_TOTAL_PAGES;
 typedef 5 NUM_COMPUTE_TYPES; // IO, CU, MU, MMU, PMU
 typedef TMul#(NUM_COMPUTE_TYPES, MAX_STREAM_IDS_PER_TYPE) NUM_INSTRUCTIONS;  // Number of instructions that can be stored
 typedef TMul#(NUM_COMPUTE_TYPES, MAX_STREAM_IDS_PER_TYPE) NUM_ENTRIES;  // Preemption table entries (should be >= 5 * MAX_STREAM_IDS_PER_TYPE)
+
+// Grid scale and per-resource coordinates (shared by ModernHeteroSystem and SchedulerImport synthesize wrappers)
+Integer n = valueOf(GRID_N);
+
+function XLoc io_x(UInt#(TLog#(NUM_IO)) i);
+    if (i < fromInteger(n)) return extend(i) + extend(i) + 1;
+    else if (i < fromInteger(n) + fromInteger(n)) return 0;
+    else begin XLoc d = extend(i) - fromInteger(n) - fromInteger(n); return d + d + 1; end
+endfunction
+function YLoc io_y(UInt#(TLog#(NUM_IO)) i);
+    if (i < fromInteger(n)) return 0;
+    else if (i < fromInteger(n) + fromInteger(n)) begin YLoc d = extend(i) - fromInteger(n); return d + d + 1; end
+    else return fromInteger(n) + fromInteger(n) + 1;
+endfunction
+
+function XLoc to_xloc(XLoc t) = t;
+function YLoc to_yloc(YLoc t) = t;
+
+function XLoc mmu_x(UInt#(TLog#(NUM_MMU)) i); XLoc r = extend(i) % fromInteger(n); return r + r + 1; endfunction
+function YLoc mmu_y(UInt#(TLog#(NUM_MMU)) i); YLoc q = extend(i) / fromInteger(n); return q + q + 1; endfunction
+
+function XLoc pmu_gx(UInt#(TLog#(NUM_PMU)) i);
+    UInt#(TLog#(NUM_PMU)) r = i % fromInteger(n);
+    UInt#(TLog#(NUM_PMU)) q = i / fromInteger(n);
+    if (pack(q)[0] == 0) return truncate(r + r + 2);
+    else return truncate(r + r + 1);
+endfunction
+function YLoc pmu_gy(UInt#(TLog#(NUM_PMU)) i);
+    UInt#(TLog#(NUM_PMU)) q = i / fromInteger(n);
+    return truncate(q + 1);
+endfunction
+
+function XLoc cu_x(UInt#(TLog#(NUM_CU)) i); XLoc r = extend(i) % fromInteger(n); return r + r + 2; endfunction
+function YLoc cu_y(UInt#(TLog#(NUM_CU)) i); YLoc q = extend(i) / fromInteger(n); return q + q + 2; endfunction
+
+// id → coords
+function Tuple2#(XLoc, YLoc) io_id_to_coords(UInt#(TLog#(NUM_IO)) i)  = tuple2(to_xloc(io_x(i)),   to_yloc(io_y(i)));
+function Tuple2#(XLoc, YLoc) cu_id_to_coords(UInt#(TLog#(NUM_CU)) i)  = tuple2(to_xloc(cu_x(i)),   to_yloc(cu_y(i)));
+function Tuple2#(XLoc, YLoc) mmu_id_to_coords(UInt#(TLog#(NUM_MMU)) i) = tuple2(to_xloc(mmu_x(i)),  to_yloc(mmu_y(i)));
+function Tuple2#(XLoc, YLoc) pmu_id_to_coords(UInt#(TLog#(NUM_PMU)) i) = tuple2(to_xloc(pmu_gx(i)), to_yloc(pmu_gy(i)));
+
+// coords → id (inverses of the _x/_y functions; arguments are raw grid coordinates)
+function UInt#(TLog#(NUM_IO)) io_coords_to_id(Location l);
+    let x = l.x;
+    let y = l.y;
+    if (y == 0)      return truncate((x - 1) / 2);
+    else if (x == 0) return truncate(fromInteger(n) + (y - 1) / 2);
+    else             return truncate(2*fromInteger(n) + (x - 1) / 2);
+endfunction
+function UInt#(TLog#(NUM_CU)) cu_coords_to_id(Location l); let x = l.x; let y = l.y; return truncate(((y - 2) / 2) * fromInteger(n) + (x - 2) / 2); endfunction
+function UInt#(TLog#(NUM_MMU)) mmu_coords_to_id(Location l); let x = l.x; let y = l.y; return truncate(((y - 1) / 2) * fromInteger(n) + (x - 1) / 2); endfunction
+function UInt#(TLog#(NUM_PMU)) pmu_coords_to_id(Location l);
+    Bit#(32) xb = extend(pack(l.x));
+    Bit#(32) yb = extend(pack(l.y));
+    UInt#(32) xv = unpack(xb);
+    UInt#(32) yv = unpack(yb);
+    UInt#(32) q = yv - 1;
+    UInt#(32) r;
+    if (pack(q)[0] == 0) r = (xv - 2) / 2;
+    else r = (xv - 1) / 2;
+    return truncate(q * fromInteger(n) + r);
+endfunction
 
 // locationToLinear: map (x,y) to linear index across all types.
 // Layout for NxN grid: (2N+1) columns x (2N+2) rows.

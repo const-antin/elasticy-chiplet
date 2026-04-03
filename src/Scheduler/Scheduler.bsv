@@ -46,6 +46,8 @@ module mkSchedulerCore#(
      FShow#(config_type),
      Bits#(config_type, c__),
      Bits#(Maybe#(config_type), mb__),
+     Bits#(GlobalPortID, gp_sz),
+     Eq#(StreamID),
      HasStreamID#(config_type),
      HasPlacement#(config_type),
      ToReconfigurableAnyConfig#(config_type),
@@ -111,76 +113,101 @@ module mkSchedulerCore#(
     // Stores (resource_idx, sid_slot, next_port_to_check).
     Reg#(Maybe#(Tuple3#(UInt#(TLog#(num_resources)), UInt#(TLog#(num_slots)), UInt#(TLog#(NUM_PORTS))))) flush_state <- mkReg(tagged Invalid);
 
+    // Pipeline between choose (max timestamp) and schedule: avoids one monolithic rule; wires use fixed-width / Bits types only.
+    Wire#(Bool) w_has_ready_pick <- mkWire;
+    Wire#(UInt#(32)) w_pick_ri32 <- mkWire;
+    Wire#(Bit#(gp_sz)) w_pick_gpid_bits <- mkWire;
+
     function Vector#(num_resources, Bool) allIdle();
-        function Bool idleAt(Integer i);
+        function Bool idleAt(Integer i_);
+            UInt#(TLog#(num_resources)) i = fromInteger(i_);
             return !resource_busy[i];
         endfunction
         return genWith(idleAt);
     endfunction
 
+    function Maybe#(UInt#(TLog#(num_resources))) findMappedResourceIdx(
+            StreamID sid,
+            Vector#(num_resources, Maybe#(StreamID)) vm);
+        Maybe#(UInt#(TLog#(num_resources))) out = tagged Invalid;
+        for (Integer k = 0; k < valueOf(num_resources); k = k + 1) begin
+            UInt#(TLog#(num_resources)) ki = fromInteger(k);
+            if (vm[ki] matches tagged Valid .s &&& s == sid)
+                out = tagged Valid ki;
+        end
+        return out;
+    endfunction
+
     function Bool fifo_not_empty(FIFOF#(Bool) f) = f.notEmpty;
 
-    rule drain_pending_flush if (pending_flush_fifo.notEmpty);
-        to_fabric_fifo.enq(pending_flush_fifo.first);
-        pending_flush_fifo.deq;
-    endrule
-
-    rule schedule_it if (started &&& !isValid(flush_state));
-        let idle = allIdle();
-
-        function UInt#(16) entryTs(SchedulerReadyEntry e) = tpl_2(e);
-
-        function Maybe#(Tuple2#(UInt#(TLog#(num_resources)), SchedulerReadyEntry)) mkTaggedCandidate(Integer i) =
-            (idle[i] && ready_fifos[i].notEmpty)
-                ? tagged Valid tuple2(fromInteger(i), ready_fifos[i].first)
-                : tagged Invalid;
-
-        function Maybe#(Tuple2#(UInt#(TLog#(num_resources)), SchedulerReadyEntry)) maxByTimestamp(
+    function UInt#(16) entryTs(SchedulerReadyEntry e) = tpl_2(e);
+    function Maybe#(Tuple2#(UInt#(TLog#(num_resources)), SchedulerReadyEntry)) maxByTimestamp(
             Maybe#(Tuple2#(UInt#(TLog#(num_resources)), SchedulerReadyEntry)) a,
             Maybe#(Tuple2#(UInt#(TLog#(num_resources)), SchedulerReadyEntry)) b
         ) = !isValid(a) ? b :
             !isValid(b) ? a :
             (entryTs(tpl_2(validValue(a))) >= entryTs(tpl_2(validValue(b)))) ? a : b;
 
-        Vector#(num_resources, Maybe#(Tuple2#(UInt#(TLog#(num_resources)), SchedulerReadyEntry))) tagged_candidates = genWith(mkTaggedCandidate);
+    function Maybe#(Tuple2#(UInt#(TLog#(num_resources)), SchedulerReadyEntry)) mkTaggedCandidateIdle(
+            Vector#(num_resources, Bool) idle,
+            Integer i_);
+        UInt#(TLog#(num_resources)) i = fromInteger(i_);
+        return (idle[i] && ready_fifos[i].notEmpty)
+            ? tagged Valid tuple2(i, ready_fifos[i].first)
+            : tagged Invalid;
+    endfunction
+
+    rule drain_pending_flush if (pending_flush_fifo.notEmpty);
+        to_fabric_fifo.enq(pending_flush_fifo.first);
+        pending_flush_fifo.deq;
+    endrule
+
+    (* descending_urgency = "choose_ready_winner, schedule_execute" *)
+    rule choose_ready_winner if (started &&& !isValid(flush_state));
+        let idle = allIdle();
+        function Maybe#(Tuple2#(UInt#(TLog#(num_resources)), SchedulerReadyEntry)) mkTC(Integer ii);
+            return mkTaggedCandidateIdle(idle, ii);
+        endfunction
+        Vector#(num_resources, Maybe#(Tuple2#(UInt#(TLog#(num_resources)), SchedulerReadyEntry))) tagged_candidates =
+            genWith(mkTC);
         let best_candidate = fold(maxByTimestamp, tagged_candidates);
-
-        Maybe#(UInt#(TLog#(num_resources))) chosen_ri = tagged Invalid;
-        GlobalPortID next_node = ?;
-
         if (best_candidate matches tagged Valid .winner) begin
-            chosen_ri = tagged Valid tpl_1(winner);
+            UInt#(32) ri32 = unpack(zeroExtend(pack(tpl_1(winner))));
             SchedulerReadyEntry sre = tpl_2(winner);
-            next_node = tpl_1(sre);
+            w_pick_ri32 <= ri32;
+            w_pick_gpid_bits <= pack(tpl_1(sre));
+            w_has_ready_pick <= True;
+        end else begin
+            w_has_ready_pick <= False;
         end
+    endrule
 
-        if (chosen_ri matches tagged Valid .idx) begin
-            let allocated = findElem(tagged Valid (next_node.sid), presently_mapped);
-
-            if (allocated matches tagged Valid .v) begin
-                `DEBUG_SCHEDULER_DISPLAY(("schedule_it: node already allocated ", fshow(next_node)));
-            end else begin
-                case (configs.sub(truncate(next_node.sid.id))) matches
-                    tagged Valid .next_config: begin
-                        ready_fifos[idx].deq;
-                        marked_as_ready.upd(truncate(next_node.sid.id), False);
-
-                        let new_presently_mapped = presently_mapped;
-                        new_presently_mapped[idx] = tagged Valid (next_node.sid);
-                        presently_mapped <= new_presently_mapped;
-
-                        `DEBUG_SCHEDULER_DISPLAY(("Next config: ", fshow(next_config)));
-                        to_fabric_fifo.enq(packReconfigurableAnyConfig(next_config, tpl_1(unit_coords(idx)), tpl_2(unit_coords(idx))));
-                        resource_busy[idx] <= True;
-
-                        UInt#(TLog#(num_slots)) sid_slot = truncate(next_node.sid.id);
-                        flush_state <= tagged Valid tuple3(idx, sid_slot, 0);
-                    end
-                    tagged Invalid: begin
-                        `DEBUG_SCHEDULER_DISPLAY(("FATAL: schedule with Invalid config slot ", next_node.sid.id));
-                    end
-                endcase
-            end
+    (* descending_urgency = "flush_pending_requests, schedule_execute" *)
+    rule schedule_execute if (started &&& !isValid(flush_state) &&& w_has_ready_pick);
+        UInt#(TLog#(num_resources)) idx = truncate(w_pick_ri32);
+        GlobalPortID next_node = unpack(w_pick_gpid_bits);
+        let allocated = findMappedResourceIdx(next_node.sid, presently_mapped);
+        if (allocated matches tagged Valid .v) begin
+            `DEBUG_SCHEDULER_DISPLAY(("schedule_execute: node already allocated ", fshow(next_node)));
+        end else begin
+            UInt#(16) sid_id = next_node.sid.id;
+            case (configs.sub(truncate(sid_id))) matches
+                tagged Valid .next_config: begin
+                    ready_fifos[idx].deq;
+                    marked_as_ready.upd(truncate(sid_id), False);
+                    let new_presently_mapped = presently_mapped;
+                    new_presently_mapped[idx] = tagged Valid (next_node.sid);
+                    presently_mapped <= new_presently_mapped;
+                    `DEBUG_SCHEDULER_DISPLAY(("Next config: ", fshow(next_config)));
+                    to_fabric_fifo.enq(packReconfigurableAnyConfig(next_config, tpl_1(unit_coords(idx)), tpl_2(unit_coords(idx))));
+                    resource_busy[idx] <= True;
+                    UInt#(TLog#(num_slots)) sid_slot = truncate(sid_id);
+                    flush_state <= tagged Valid tuple3(idx, sid_slot, 0);
+                end
+                tagged Invalid: begin
+                    `DEBUG_SCHEDULER_DISPLAY(("FATAL: schedule with Invalid config slot ", sid_id));
+                end
+            endcase
         end
     endrule
 
@@ -209,9 +236,9 @@ module mkSchedulerCore#(
         endcase
     endfunction
 
-    (* descending_urgency = "flush_pending_requests, schedule_it" *)
+    (* descending_urgency = "flush_pending_requests, schedule_execute" *)
     (* descending_urgency = "drain_pending_flush, handle_request" *)
-    (* descending_urgency = "handle_request, schedule_it" *)
+    (* descending_urgency = "handle_request, schedule_execute" *)
     rule handle_request if (started &&& request_from_ic.notEmpty &&& is_for_me(tpl_2(request_from_ic.first)));
         `DEBUG_SCHEDULER_DISPLAY(("handle_request ", fshow(request_from_ic.first)));
         let req_tup = request_from_ic.first;
@@ -220,7 +247,7 @@ module mkSchedulerCore#(
         case (rq) matches
             tagged Tag_Request .rq_type: begin
                 let id = rq_type.request_id;
-                let allocated = findElem(tagged Valid (id.sid), presently_mapped);
+                let allocated = findMappedResourceIdx(id.sid, presently_mapped);
                 let is_ready = marked_as_ready.sub(truncate(id.sid.id));
                 UInt#(TLog#(num_slots)) sid_slot = truncate(id.sid.id);
 
@@ -253,10 +280,10 @@ module mkSchedulerCore#(
         endcase
     endrule
 
-    function Done create_done(Integer i);
+    function Done create_done(Integer i_);
         return interface Done;
             method Action put_done();
-                resource_busy[i] <= False;
+                resource_busy[fromInteger(i_)] <= False;
             endmethod
         endinterface;
     endfunction
