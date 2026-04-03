@@ -199,16 +199,24 @@ b_link: $(BDPI_OBJS)
 	fi
 	@echo Linking for Bluesim finished
 
+# Interpose pthread_create to give Bluesim worker threads a 64MB stack (default 512KB overflows on large designs)
+STACKFIX_SRC := $(TUTORIAL)/dpi/stackfix.c
+STACKFIX     := $(TUTORIAL)/dpi/stackfix.dylib
+
+$(STACKFIX): $(STACKFIX_SRC)
+	@echo Building stackfix interposer ...
+	$(CC) -shared -arch arm64e -arch arm64 -o $@ $< -lpthread
+
 .PHONY: b_sim
-b_sim:
+b_sim: $(STACKFIX)
 	@echo Bluesim simulation ...
-	LD_LIBRARY_PATH=. $(B_SIM_EXE)
+	DYLD_INSERT_LIBRARIES=$(STACKFIX) LD_LIBRARY_PATH=. $(B_SIM_EXE)
 	@echo Bluesim simulation finished
 
 .PHONY: b_sim_vcd
-b_sim_vcd:
+b_sim_vcd: $(STACKFIX)
 	@echo Bluesim simulation and dumping VCD in $(BUILD_DIR)/dump.vcd ...
-	LD_LIBRARY_PATH=. $(B_SIM_EXE) -V
+	DYLD_INSERT_LIBRARIES=$(STACKFIX) LD_LIBRARY_PATH=. $(B_SIM_EXE) -V
 	@echo Bluesim simulation and dumping VCD in $(BUILD_DIR)/dump.vcd finished
 
 # ================================================================
