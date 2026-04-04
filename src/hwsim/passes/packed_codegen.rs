@@ -42,7 +42,7 @@ pub enum MetaCfg {
     PromoteOuterMeta { input_idx: i32, delayed_input_idx: i32, output_idx: i32 },
     ReshapeMeta { input_idx: i32, output_idx: i32 },
     RepeatDynamic { input_idx: i32, count_idx: i32, output_idx: i32 },
-    RepeatRefMeta { input_idx: i32, count_idx: i32, output_idx: i32, rank: u32 },
+    RepeatRefMeta { input_data: i32, input_ref: i32, output_idx: i32, rank: u32 },
     ParallelHelperMeta { input_idx: i32, output_idx: [i32; 2] },
     ParallelSyncMeta { input_idx: [i32; 2], output_idx: [i32; 2] },
     DeparallelizeMeta { input_idx: Vec<i32>, output_idx: i32 },
@@ -229,7 +229,7 @@ pub fn collect_meta_cfg_for_group(
             let ii = *ch_k.get(&rr.get_inputs()[0]).expect("port missing") as i32;
             let ci = *ch_k.get(&rr.get_inputs()[1]).expect("port missing") as i32;
             let oo = *ch_k.get(&rr.get_outputs()[0]).expect("port missing") as i32;
-            m.insert(id, MetaCfg::RepeatRefMeta{ input_idx: ii, count_idx: ci, output_idx: oo, rank: rr.rank as u32 });
+            m.insert(id, MetaCfg::RepeatRefMeta{ input_data: ii, input_ref: ci, output_idx: oo, rank: rr.rank as u32 });
             continue;
         }
         if let Some(ph) = n.as_any().downcast_ref::<nodes::ParallelHelper>() {
@@ -835,9 +835,9 @@ fn emit_meta_union(meta: &MetaCfg) -> (String, bool) {
         MetaCfg::RepeatDynamic{input_idx, count_idx, output_idx} =>
             format!("tagged Valid (tagged Tag_RepeatDynamic RepeatDynamicConfig {{ input_idx: {}, count_idx: {}, output_idx: {} }})",
                 bsv_i32(*input_idx), bsv_i32(*count_idx), bsv_i32(*output_idx)),
-        MetaCfg::RepeatRefMeta{input_idx, count_idx, output_idx, rank} =>
-            format!("tagged Valid (tagged Tag_RepeatRef RepeatRefConfig {{ input_idx: {}, count_idx: {}, output_idx: {}, rank: {} }})",
-                bsv_i32(*input_idx), bsv_i32(*count_idx), bsv_i32(*output_idx), bsv_u32(*rank)),
+        MetaCfg::RepeatRefMeta{input_data, input_ref, output_idx, rank} =>
+            format!("tagged Valid (tagged Tag_RepeatRef RepeatRefConfig {{ input_data: {}, input_ref: {}, output_idx: {}, rank: {} }})",
+                bsv_i32(*input_data), bsv_i32(*input_ref), bsv_i32(*output_idx), bsv_u32(*rank)),
         MetaCfg::ParallelHelperMeta{input_idx, output_idx} => {
             let out_lst = bsv_list(&[bsv_i32(output_idx[0]), bsv_i32(output_idx[1])]);
             format!("tagged Valid (tagged Tag_ParallelHelper ParallelHelperConfig {{ input_idx: {}, output_idx: vecFromListPad({}, 0), num_left: 1, num_right: 1 }})",
