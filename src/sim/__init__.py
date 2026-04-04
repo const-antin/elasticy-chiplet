@@ -380,6 +380,27 @@ def to_pb_datatype(
 
 
 # pylint: disable=no-member
+def to_pb_dim_shape(shape: Tuple) -> List:
+    dims = []
+    for dim in shape:
+        dim_pb = ops_pb2.DimShape()
+        if isinstance(dim, DynDim):
+            dim_pb.dynamic = str(dim.expr)
+        else:
+            dim_pb.static = dim
+        dims.append(dim_pb)
+    return dims
+
+
+def _skip_stream_shape(op) -> bool:
+    if isinstance(op, (Broadcast, Parallelize, FlatPartition, OffChipStore, DynOffChipStore, EagerMerge)):
+        return True
+    if isinstance(op, ReshapePadStream) and op.have_pad_stream:
+        return True
+    return False
+
+
+# pylint: disable=no-member
 def serialize(graph: MultiDiGraph, protobuf_file: str, functional: bool):
     prog_graph = graph_pb2.ProgramGraph()  # pylint: disable=no-member
     prog_graph.name = ""
@@ -393,6 +414,9 @@ def serialize(graph: MultiDiGraph, protobuf_file: str, functional: bool):
         operator.name = str(op)
         operator.id = op.instance_id
         operator.group_id = op.group_id
+
+        if not _skip_stream_shape(op):
+            operator.out_stream_shape.extend(to_pb_dim_shape(op.stream.shape))
 
         if isinstance(op, OffChipStore):
             offchipstore_pb = ops_pb2.OffChipStore()

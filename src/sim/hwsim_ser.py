@@ -70,6 +70,7 @@ def serialize(
             op = op_node
         operator.name = str(op)
         operator.id = op.instance_id
+        operator.group_id = op.group_id
 
         if isinstance(op, OffChipStore):
             offchipstore_pb = ops_pb2.OffChipStore()
@@ -614,7 +615,7 @@ def serialize(
                     to_pb_datatype(op.ref.stream.stream_dtype)
                 )
 
-            repeatref_pb.rank = op.stream.rank
+            repeatref_pb.rank = 0 if op.trigger_rank is None else op.trigger_rank
 
             operator.repeat_ref.CopyFrom(repeatref_pb)
         elif isinstance(op, Broadcast):
@@ -850,7 +851,9 @@ def serialize(
                 retilestreamify_pb.input_id = input_node.instance_id
             else:
                 retilestreamify_pb.input_id = op.input.instance_id
-
+            
+            retilestreamify_pb.chunk = op.chunk
+            
             retilestreamify_pb.split_row = op.split_row
             retilestreamify_pb.filter_mask = op.filter_mask
             retilestreamify_pb.dtype.CopyFrom(to_pb_datatype(op.stream.stream_dtype))
