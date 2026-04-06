@@ -43,9 +43,9 @@ ReconfigurableIO_3META_Config config_0 = ReconfigurableIO_3META_Config {
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_1 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 1, token_output_idx: 0, token_input_idx: 0, data_output_idx: 1, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 1, token_output_idx: 0, token_input_idx: 0, data_output_idx: 1, storage_limit: 5, evict_priority: tagged Valid 1 }),
     mu1: tagged Valid (tagged Tag_Partition PartitionConfig { input_idx: 1, sel_idx: 2, output_idx: vecFromListPad(Cons(tagged Valid 2, Cons(tagged Valid 1, Nil)), tagged Invalid), hold_rank: 2, min_sel_idx: 0 }),
-    mu2: tagged Valid (tagged Tag_ParallelHelper ParallelHelperConfig { input_idx: 1, output_idx: vecFromListPad(Cons(1, Cons(3, Nil)), 0) }),
+    mu2: tagged Valid (tagged Tag_ParallelHelper ParallelHelperConfig { input_idx: 1, output_idx: vecFromListPad(Cons(1, Cons(3, Nil)), 0), num_left: 1, num_right: 1 }),
     mu3: tagged Valid (tagged Tag_ParallelSync ParallelSyncConfig { input_idx: vecFromListPad(Cons(1, Cons(3, Nil)), 0), output_idx: vecFromListPad(Cons(1, Cons(3, Nil)), 0) }),
     cu1: tagged Invalid /* no compute node in group */,
     id: StreamID{ id:0, compute_type: ComputeType_PMU },
@@ -63,7 +63,7 @@ ReconfigurableMETA_CHAIN_3_Config config_2 = ReconfigurableMETA_CHAIN_3_Config {
     placement: tagged Invalid
  };
 ReconfigurableMETA_CHAIN_3_Config config_3 = ReconfigurableMETA_CHAIN_3_Config {
-    mu1: tagged Valid (tagged Tag_ParallelHelper ParallelHelperConfig { input_idx: 1, output_idx: vecFromListPad(Cons(0, Cons(1, Nil)), 0) }),
+    mu1: tagged Valid (tagged Tag_ParallelHelper ParallelHelperConfig { input_idx: 1, output_idx: vecFromListPad(Cons(0, Cons(1, Nil)), 0), num_left: 1, num_right: 1 }),
     mu2: tagged Valid (tagged Tag_ParallelSync ParallelSyncConfig { input_idx: vecFromListPad(Cons(0, Cons(1, Nil)), 0), output_idx: vecFromListPad(Cons(0, Cons(1, Nil)), 0) }),
     mu3: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:1, compute_type: ComputeType_MU },
@@ -72,7 +72,7 @@ ReconfigurableMETA_CHAIN_3_Config config_3 = ReconfigurableMETA_CHAIN_3_Config {
     placement: tagged Invalid
  };
 ReconfigurableMETA_CHAIN_3_Config config_4 = ReconfigurableMETA_CHAIN_3_Config {
-    mu1: tagged Valid (tagged Tag_ParallelHelper ParallelHelperConfig { input_idx: 3, output_idx: vecFromListPad(Cons(0, Cons(1, Nil)), 0) }),
+    mu1: tagged Valid (tagged Tag_ParallelHelper ParallelHelperConfig { input_idx: 3, output_idx: vecFromListPad(Cons(0, Cons(1, Nil)), 0), num_left: 1, num_right: 1 }),
     mu2: tagged Valid (tagged Tag_ParallelSync ParallelSyncConfig { input_idx: vecFromListPad(Cons(0, Cons(1, Nil)), 0), output_idx: vecFromListPad(Cons(0, Cons(1, Nil)), 0) }),
     mu3: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:2, compute_type: ComputeType_MU },
@@ -82,9 +82,9 @@ ReconfigurableMETA_CHAIN_3_Config config_4 = ReconfigurableMETA_CHAIN_3_Config {
  };
 ReconfigurableIO_3META_Config config_5 = ReconfigurableIO_3META_Config {
     io1: tagged Valid (tagged Tag_AR_Dynamic AR_DynCfg{output_idx: 0, pulse_in_idx: 3, tensor_shape: vecFromListPad(Cons(8, Cons(8, Cons(8, Nil))), 0), out_shape: vecFromListPad(Cons(8, Cons(8, Cons(8, Nil))), 0), stride: vecFromListPad(Cons(1, Cons(1, Cons(1, Nil))), 0), transposed: False, file_path_id: 103}),
-    mu1: tagged Valid (tagged Tag_ParallelHelper ParallelHelperConfig { input_idx: 0, output_idx: vecFromListPad(Cons(0, Cons(1, Nil)), 0) }),
+    mu1: tagged Valid (tagged Tag_ParallelHelper ParallelHelperConfig { input_idx: 0, output_idx: vecFromListPad(Cons(0, Cons(1, Nil)), 0), num_left: 1, num_right: 1 }),
     mu2: tagged Valid (tagged Tag_ParallelSync ParallelSyncConfig { input_idx: vecFromListPad(Cons(0, Cons(1, Nil)), 0), output_idx: vecFromListPad(Cons(1, Cons(0, Nil)), 0) }),
-    mu3: tagged Valid (tagged Tag_ParallelHelper ParallelHelperConfig { input_idx: 1, output_idx: vecFromListPad(Cons(2, Cons(3, Nil)), 0) }),
+    mu3: tagged Valid (tagged Tag_ParallelHelper ParallelHelperConfig { input_idx: 1, output_idx: vecFromListPad(Cons(2, Cons(3, Nil)), 0), num_left: 1, num_right: 1 }),
     id: StreamID{ id:1, compute_type: ComputeType_IO },
     targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:11, compute_type:ComputeType_MU }, pid: 0 }, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:10, compute_type:ComputeType_MU }, pid: 2 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:10, compute_type:ComputeType_MU }, pid: 3 }, Nil)))), tagged Invalid),
     ready: False,
@@ -101,9 +101,9 @@ ReconfigurableMETA_CHAIN_3_Config config_6 = ReconfigurableMETA_CHAIN_3_Config {
  };
 ReconfigurableIO_3META_Config config_7 = ReconfigurableIO_3META_Config {
     io1: tagged Valid (tagged Tag_AR_Dynamic AR_DynCfg{output_idx: 0, pulse_in_idx: 1, tensor_shape: vecFromListPad(Cons(8, Cons(8, Cons(8, Nil))), 0), out_shape: vecFromListPad(Cons(8, Cons(8, Cons(8, Nil))), 0), stride: vecFromListPad(Cons(1, Cons(1, Cons(1, Nil))), 0), transposed: False, file_path_id: 100}),
-    mu1: tagged Valid (tagged Tag_ParallelHelper ParallelHelperConfig { input_idx: 0, output_idx: vecFromListPad(Cons(0, Cons(1, Nil)), 0) }),
+    mu1: tagged Valid (tagged Tag_ParallelHelper ParallelHelperConfig { input_idx: 0, output_idx: vecFromListPad(Cons(0, Cons(1, Nil)), 0), num_left: 1, num_right: 1 }),
     mu2: tagged Valid (tagged Tag_ParallelSync ParallelSyncConfig { input_idx: vecFromListPad(Cons(0, Cons(1, Nil)), 0), output_idx: vecFromListPad(Cons(1, Cons(0, Nil)), 0) }),
-    mu3: tagged Valid (tagged Tag_ParallelHelper ParallelHelperConfig { input_idx: 1, output_idx: vecFromListPad(Cons(1, Cons(3, Nil)), 0) }),
+    mu3: tagged Valid (tagged Tag_ParallelHelper ParallelHelperConfig { input_idx: 1, output_idx: vecFromListPad(Cons(1, Cons(3, Nil)), 0), num_left: 1, num_right: 1 }),
     id: StreamID{ id:2, compute_type: ComputeType_IO },
     targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:5, compute_type:ComputeType_MU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:4, compute_type:ComputeType_MU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:4, compute_type:ComputeType_MU }, pid: 3 }, Nil)))), tagged Invalid),
     ready: False,
@@ -111,9 +111,9 @@ ReconfigurableIO_3META_Config config_7 = ReconfigurableIO_3META_Config {
  };
 ReconfigurableIO_3META_Config config_8 = ReconfigurableIO_3META_Config {
     io1: tagged Valid (tagged Tag_AR_Dynamic AR_DynCfg{output_idx: 0, pulse_in_idx: 3, tensor_shape: vecFromListPad(Cons(8, Cons(8, Cons(8, Nil))), 0), out_shape: vecFromListPad(Cons(8, Cons(8, Cons(8, Nil))), 0), stride: vecFromListPad(Cons(1, Cons(1, Cons(1, Nil))), 0), transposed: False, file_path_id: 101}),
-    mu1: tagged Valid (tagged Tag_ParallelHelper ParallelHelperConfig { input_idx: 0, output_idx: vecFromListPad(Cons(0, Cons(1, Nil)), 0) }),
+    mu1: tagged Valid (tagged Tag_ParallelHelper ParallelHelperConfig { input_idx: 0, output_idx: vecFromListPad(Cons(0, Cons(1, Nil)), 0), num_left: 1, num_right: 1 }),
     mu2: tagged Valid (tagged Tag_ParallelSync ParallelSyncConfig { input_idx: vecFromListPad(Cons(0, Cons(1, Nil)), 0), output_idx: vecFromListPad(Cons(0, Cons(3, Nil)), 0) }),
-    mu3: tagged Valid (tagged Tag_ParallelHelper ParallelHelperConfig { input_idx: 0, output_idx: vecFromListPad(Cons(1, Cons(2, Nil)), 0) }),
+    mu3: tagged Valid (tagged Tag_ParallelHelper ParallelHelperConfig { input_idx: 0, output_idx: vecFromListPad(Cons(1, Cons(2, Nil)), 0), num_left: 1, num_right: 1 }),
     id: StreamID{ id:3, compute_type: ComputeType_IO },
     targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:6, compute_type:ComputeType_MU }, pid: 1 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:6, compute_type:ComputeType_MU }, pid: 2 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:7, compute_type:ComputeType_MU }, pid: 3 }, Nil)))), tagged Invalid),
     ready: False,
@@ -121,9 +121,9 @@ ReconfigurableIO_3META_Config config_8 = ReconfigurableIO_3META_Config {
  };
 ReconfigurableIO_3META_Config config_9 = ReconfigurableIO_3META_Config {
     io1: tagged Valid (tagged Tag_AR_Dynamic AR_DynCfg{output_idx: 0, pulse_in_idx: 2, tensor_shape: vecFromListPad(Cons(8, Cons(8, Cons(8, Nil))), 0), out_shape: vecFromListPad(Cons(8, Cons(8, Cons(8, Nil))), 0), stride: vecFromListPad(Cons(1, Cons(1, Cons(1, Nil))), 0), transposed: False, file_path_id: 102}),
-    mu1: tagged Valid (tagged Tag_ParallelHelper ParallelHelperConfig { input_idx: 0, output_idx: vecFromListPad(Cons(0, Cons(1, Nil)), 0) }),
+    mu1: tagged Valid (tagged Tag_ParallelHelper ParallelHelperConfig { input_idx: 0, output_idx: vecFromListPad(Cons(0, Cons(1, Nil)), 0), num_left: 1, num_right: 1 }),
     mu2: tagged Valid (tagged Tag_ParallelSync ParallelSyncConfig { input_idx: vecFromListPad(Cons(0, Cons(1, Nil)), 0), output_idx: vecFromListPad(Cons(0, Cons(2, Nil)), 0) }),
-    mu3: tagged Valid (tagged Tag_ParallelHelper ParallelHelperConfig { input_idx: 0, output_idx: vecFromListPad(Cons(0, Cons(1, Nil)), 0) }),
+    mu3: tagged Valid (tagged Tag_ParallelHelper ParallelHelperConfig { input_idx: 0, output_idx: vecFromListPad(Cons(0, Cons(1, Nil)), 0), num_left: 1, num_right: 1 }),
     id: StreamID{ id:4, compute_type: ComputeType_IO },
     targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:8, compute_type:ComputeType_MU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:8, compute_type:ComputeType_MU }, pid: 1 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:9, compute_type:ComputeType_MU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
@@ -139,7 +139,7 @@ ReconfigurableMETA_CHAIN_3_Config config_10 = ReconfigurableMETA_CHAIN_3_Config 
     placement: tagged Invalid
  };
 ReconfigurableMETA_CHAIN_3_Config config_11 = ReconfigurableMETA_CHAIN_3_Config {
-    mu1: tagged Valid (tagged Tag_ParallelHelper ParallelHelperConfig { input_idx: 0, output_idx: vecFromListPad(Cons(0, Cons(1, Nil)), 0) }),
+    mu1: tagged Valid (tagged Tag_ParallelHelper ParallelHelperConfig { input_idx: 0, output_idx: vecFromListPad(Cons(0, Cons(1, Nil)), 0), num_left: 1, num_right: 1 }),
     mu2: tagged Valid (tagged Tag_ParallelSync ParallelSyncConfig { input_idx: vecFromListPad(Cons(0, Cons(1, Nil)), 0), output_idx: vecFromListPad(Cons(0, Cons(3, Nil)), 0) }),
     mu3: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:5, compute_type: ComputeType_MU },
@@ -157,7 +157,7 @@ ReconfigurableMETA_CHAIN_3_Config config_12 = ReconfigurableMETA_CHAIN_3_Config 
     placement: tagged Invalid
  };
 ReconfigurableMETA_CHAIN_3_Config config_13 = ReconfigurableMETA_CHAIN_3_Config {
-    mu1: tagged Valid (tagged Tag_ParallelHelper ParallelHelperConfig { input_idx: 3, output_idx: vecFromListPad(Cons(0, Cons(1, Nil)), 0) }),
+    mu1: tagged Valid (tagged Tag_ParallelHelper ParallelHelperConfig { input_idx: 3, output_idx: vecFromListPad(Cons(0, Cons(1, Nil)), 0), num_left: 1, num_right: 1 }),
     mu2: tagged Valid (tagged Tag_ParallelSync ParallelSyncConfig { input_idx: vecFromListPad(Cons(0, Cons(1, Nil)), 0), output_idx: vecFromListPad(Cons(0, Cons(3, Nil)), 0) }),
     mu3: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:7, compute_type: ComputeType_MU },
@@ -175,7 +175,7 @@ ReconfigurableMETA_CHAIN_3_Config config_14 = ReconfigurableMETA_CHAIN_3_Config 
     placement: tagged Invalid
  };
 ReconfigurableMETA_CHAIN_3_Config config_15 = ReconfigurableMETA_CHAIN_3_Config {
-    mu1: tagged Valid (tagged Tag_ParallelHelper ParallelHelperConfig { input_idx: 2, output_idx: vecFromListPad(Cons(0, Cons(1, Nil)), 0) }),
+    mu1: tagged Valid (tagged Tag_ParallelHelper ParallelHelperConfig { input_idx: 2, output_idx: vecFromListPad(Cons(0, Cons(1, Nil)), 0), num_left: 1, num_right: 1 }),
     mu2: tagged Valid (tagged Tag_ParallelSync ParallelSyncConfig { input_idx: vecFromListPad(Cons(0, Cons(1, Nil)), 0), output_idx: vecFromListPad(Cons(1, Cons(2, Nil)), 0) }),
     mu3: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:9, compute_type: ComputeType_MU },
@@ -193,7 +193,7 @@ ReconfigurableMETA_CHAIN_3_Config config_16 = ReconfigurableMETA_CHAIN_3_Config 
     placement: tagged Invalid
  };
 ReconfigurableMETA_CHAIN_3_Config config_17 = ReconfigurableMETA_CHAIN_3_Config {
-    mu1: tagged Valid (tagged Tag_ParallelHelper ParallelHelperConfig { input_idx: 0, output_idx: vecFromListPad(Cons(0, Cons(1, Nil)), 0) }),
+    mu1: tagged Valid (tagged Tag_ParallelHelper ParallelHelperConfig { input_idx: 0, output_idx: vecFromListPad(Cons(0, Cons(1, Nil)), 0), num_left: 1, num_right: 1 }),
     mu2: tagged Valid (tagged Tag_ParallelSync ParallelSyncConfig { input_idx: vecFromListPad(Cons(0, Cons(1, Nil)), 0), output_idx: vecFromListPad(Cons(3, Cons(2, Nil)), 0) }),
     mu3: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:11, compute_type: ComputeType_MU },
@@ -251,7 +251,7 @@ ReconfigurableIO_3META_Config config_22 = ReconfigurableIO_3META_Config {
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_23 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 4, data_input_idx: 1, token_output_idx: 0, token_input_idx: 0, data_output_idx: 1, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 4, data_input_idx: 1, token_output_idx: 0, token_input_idx: 0, data_output_idx: 1, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 0, output_idx: 0, num_repeats: 1 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -262,7 +262,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_23 = ReconfigurablePMU_3META_COMPU
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_24 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 4, data_input_idx: 1, token_output_idx: 0, token_input_idx: 3, data_output_idx: 2, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 4, data_input_idx: 1, token_output_idx: 0, token_input_idx: 3, data_output_idx: 2, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 0, output_idx: 3, num_repeats: 1 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -273,7 +273,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_24 = ReconfigurablePMU_3META_COMPU
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_25 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 4, data_input_idx: 0, token_output_idx: 1, token_input_idx: 2, data_output_idx: 0, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 4, data_input_idx: 0, token_output_idx: 1, token_input_idx: 2, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 1, output_idx: 2, num_repeats: 1 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -284,7 +284,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_25 = ReconfigurablePMU_3META_COMPU
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_26 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 4, data_input_idx: 0, token_output_idx: 0, token_input_idx: 2, data_output_idx: 1, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 4, data_input_idx: 0, token_output_idx: 0, token_input_idx: 2, data_output_idx: 1, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 0, output_idx: 2, num_repeats: 1 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -295,7 +295,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_26 = ReconfigurablePMU_3META_COMPU
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_27 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 4, data_input_idx: 0, token_output_idx: 1, token_input_idx: 3, data_output_idx: 0, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 4, data_input_idx: 0, token_output_idx: 1, token_input_idx: 3, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 1, output_idx: 3, num_repeats: 1 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -306,7 +306,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_27 = ReconfigurablePMU_3META_COMPU
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_28 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 4, data_input_idx: 1, token_output_idx: 0, token_input_idx: 0, data_output_idx: 2, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 4, data_input_idx: 1, token_output_idx: 0, token_input_idx: 0, data_output_idx: 2, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 0, output_idx: 0, num_repeats: 1 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -317,7 +317,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_28 = ReconfigurablePMU_3META_COMPU
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_29 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 4, data_input_idx: 0, token_output_idx: 0, token_input_idx: 2, data_output_idx: 3, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 4, data_input_idx: 0, token_output_idx: 0, token_input_idx: 2, data_output_idx: 3, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 0, output_idx: 2, num_repeats: 1 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -328,7 +328,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_29 = ReconfigurablePMU_3META_COMPU
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_30 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 4, data_input_idx: 0, token_output_idx: 0, token_input_idx: 1, data_output_idx: 3, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 4, data_input_idx: 0, token_output_idx: 0, token_input_idx: 1, data_output_idx: 3, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 0, output_idx: 1, num_repeats: 1 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -339,7 +339,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_30 = ReconfigurablePMU_3META_COMPU
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_31 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 4, data_input_idx: 0, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 4, data_input_idx: 0, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 1, output_idx: 1, num_repeats: 1 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -350,7 +350,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_31 = ReconfigurablePMU_3META_COMPU
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_32 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 4, data_input_idx: 1, token_output_idx: 0, token_input_idx: 2, data_output_idx: 3, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 4, data_input_idx: 1, token_output_idx: 0, token_input_idx: 2, data_output_idx: 3, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 0, output_idx: 2, num_repeats: 1 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -361,7 +361,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_32 = ReconfigurablePMU_3META_COMPU
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_33 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 4, data_input_idx: 1, token_output_idx: 0, token_input_idx: 0, data_output_idx: 1, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 4, data_input_idx: 1, token_output_idx: 0, token_input_idx: 0, data_output_idx: 1, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 0, output_idx: 0, num_repeats: 1 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -372,7 +372,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_33 = ReconfigurablePMU_3META_COMPU
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_34 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 4, data_input_idx: 0, token_output_idx: 0, token_input_idx: 1, data_output_idx: 2, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 4, data_input_idx: 0, token_output_idx: 0, token_input_idx: 1, data_output_idx: 2, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 0, output_idx: 1, num_repeats: 1 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -402,7 +402,7 @@ ReconfigurableIO_3META_Config config_36 = ReconfigurableIO_3META_Config {
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_37 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 0, token_output_idx: 1, token_input_idx: 2, data_output_idx: 0, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 0, token_output_idx: 1, token_input_idx: 2, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 3 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 1, output_idx: 2, num_repeats: 2 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -413,7 +413,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_37 = ReconfigurablePMU_3META_COMPU
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_38 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 1, token_output_idx: 1, token_input_idx: 3, data_output_idx: 0, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 1, token_output_idx: 1, token_input_idx: 3, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 3 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 1, output_idx: 3, num_repeats: 2 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -424,7 +424,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_38 = ReconfigurablePMU_3META_COMPU
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_39 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 0, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 0, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 3 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 1, output_idx: 1, num_repeats: 2 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -435,7 +435,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_39 = ReconfigurablePMU_3META_COMPU
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_40 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 1, token_output_idx: 1, token_input_idx: 2, data_output_idx: 0, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 1, token_output_idx: 1, token_input_idx: 2, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 3 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 1, output_idx: 2, num_repeats: 2 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -446,7 +446,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_40 = ReconfigurablePMU_3META_COMPU
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_41 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 2, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 2, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 1, output_idx: 1, num_repeats: 2 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -457,7 +457,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_41 = ReconfigurablePMU_3META_COMPU
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_42 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 3, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 3, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 1, output_idx: 1, num_repeats: 2 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -468,7 +468,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_42 = ReconfigurablePMU_3META_COMPU
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_43 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 0, token_output_idx: 0, token_input_idx: 2, data_output_idx: 1, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 0, token_output_idx: 0, token_input_idx: 2, data_output_idx: 1, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 0, output_idx: 2, num_repeats: 2 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -479,7 +479,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_43 = ReconfigurablePMU_3META_COMPU
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_44 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 3, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 3, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 1, output_idx: 1, num_repeats: 2 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -620,13 +620,14 @@ ReconfigurableMATMUL_0PRE_0POST_Config config_60 = ReconfigurableMATMUL_0PRE_0PO
 ReconfigurableCOMPUTE_DIRECT_Config config_61 = ReconfigurableCOMPUTE_DIRECT_Config {
     cu1: tagged Valid (tagged Tag_AccumBigTile AccumulateBigTileConfig { opc: ADD_BF16, rank: 3, input_idx: 3, partial_input_idx: 0, partial_output_idx: 0, output_idx: 1 }),
     cu2: tagged Invalid /* no compute node in group */,
+    mu1: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:0, compute_type: ComputeType_CU },
     targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:21, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:1, compute_type:ComputeType_PMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_62 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 0, token_output_idx: 2, token_input_idx: 2, data_output_idx: 0, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 0, token_output_idx: 2, token_input_idx: 2, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Invalid /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -639,13 +640,14 @@ ReconfigurablePMU_3META_COMPUTE_Config config_62 = ReconfigurablePMU_3META_COMPU
 ReconfigurableCOMPUTE_DIRECT_Config config_63 = ReconfigurableCOMPUTE_DIRECT_Config {
     cu1: tagged Valid (tagged Tag_AccumBigTile AccumulateBigTileConfig { opc: ADD_BF16, rank: 3, input_idx: 2, partial_input_idx: 0, partial_output_idx: 0, output_idx: 1 }),
     cu2: tagged Invalid /* no compute node in group */,
+    mu1: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:1, compute_type: ComputeType_CU },
     targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:22, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:2, compute_type:ComputeType_PMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_64 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 0, token_output_idx: 2, token_input_idx: 2, data_output_idx: 0, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 0, token_output_idx: 2, token_input_idx: 2, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Invalid /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -658,13 +660,14 @@ ReconfigurablePMU_3META_COMPUTE_Config config_64 = ReconfigurablePMU_3META_COMPU
 ReconfigurableCOMPUTE_DIRECT_Config config_65 = ReconfigurableCOMPUTE_DIRECT_Config {
     cu1: tagged Valid (tagged Tag_AccumBigTile AccumulateBigTileConfig { opc: ADD_BF16, rank: 3, input_idx: 0, partial_input_idx: 1, partial_output_idx: 1, output_idx: 0 }),
     cu2: tagged Invalid /* no compute node in group */,
+    mu1: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:2, compute_type: ComputeType_CU },
     targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:3, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:23, compute_type:ComputeType_PMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_66 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 1, token_output_idx: 0, token_input_idx: 0, data_output_idx: 1, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 1, token_output_idx: 0, token_input_idx: 0, data_output_idx: 1, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Invalid /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -677,13 +680,14 @@ ReconfigurablePMU_3META_COMPUTE_Config config_66 = ReconfigurablePMU_3META_COMPU
 ReconfigurableCOMPUTE_DIRECT_Config config_67 = ReconfigurableCOMPUTE_DIRECT_Config {
     cu1: tagged Valid (tagged Tag_AccumBigTile AccumulateBigTileConfig { opc: ADD_BF16, rank: 3, input_idx: 0, partial_input_idx: 1, partial_output_idx: 1, output_idx: 0 }),
     cu2: tagged Invalid /* no compute node in group */,
+    mu1: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:3, compute_type: ComputeType_CU },
     targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:4, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:24, compute_type:ComputeType_PMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_68 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 1, token_output_idx: 0, token_input_idx: 0, data_output_idx: 1, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 1, token_output_idx: 0, token_input_idx: 0, data_output_idx: 1, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Invalid /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -694,7 +698,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_68 = ReconfigurablePMU_3META_COMPU
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_69 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 1, token_output_idx: 1, token_input_idx: 3, data_output_idx: 0, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 1, token_output_idx: 1, token_input_idx: 3, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 3 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 1, output_idx: 3, num_repeats: 2 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -705,7 +709,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_69 = ReconfigurablePMU_3META_COMPU
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_70 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 2, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 2, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 3 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 1, output_idx: 1, num_repeats: 2 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -716,7 +720,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_70 = ReconfigurablePMU_3META_COMPU
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_71 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 0, token_output_idx: 1, token_input_idx: 2, data_output_idx: 0, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 0, token_output_idx: 1, token_input_idx: 2, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 3 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 1, output_idx: 2, num_repeats: 2 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -727,7 +731,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_71 = ReconfigurablePMU_3META_COMPU
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_72 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 1, token_output_idx: 0, token_input_idx: 0, data_output_idx: 2, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 1, token_output_idx: 0, token_input_idx: 0, data_output_idx: 2, storage_limit: 5, evict_priority: tagged Valid 3 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 0, output_idx: 0, num_repeats: 2 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -738,7 +742,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_72 = ReconfigurablePMU_3META_COMPU
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_73 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 1, token_output_idx: 1, token_input_idx: 3, data_output_idx: 0, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 1, token_output_idx: 1, token_input_idx: 3, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 1, output_idx: 3, num_repeats: 2 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -749,7 +753,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_73 = ReconfigurablePMU_3META_COMPU
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_74 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 3, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 3, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 1, output_idx: 1, num_repeats: 2 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -760,7 +764,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_74 = ReconfigurablePMU_3META_COMPU
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_75 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 0, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 0, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 1, output_idx: 1, num_repeats: 2 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -771,7 +775,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_75 = ReconfigurablePMU_3META_COMPU
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_76 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 3, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 3, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 1, output_idx: 1, num_repeats: 2 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -912,13 +916,14 @@ ReconfigurableMATMUL_0PRE_0POST_Config config_92 = ReconfigurableMATMUL_0PRE_0PO
 ReconfigurableCOMPUTE_DIRECT_Config config_93 = ReconfigurableCOMPUTE_DIRECT_Config {
     cu1: tagged Valid (tagged Tag_AccumBigTile AccumulateBigTileConfig { opc: ADD_BF16, rank: 3, input_idx: 2, partial_input_idx: 0, partial_output_idx: 3, output_idx: 0 }),
     cu2: tagged Invalid /* no compute node in group */,
+    mu1: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:4, compute_type: ComputeType_CU },
     targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:5, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:33, compute_type:ComputeType_PMU }, pid: 3 }, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_94 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 3, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 3, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Invalid /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -931,13 +936,14 @@ ReconfigurablePMU_3META_COMPUTE_Config config_94 = ReconfigurablePMU_3META_COMPU
 ReconfigurableCOMPUTE_DIRECT_Config config_95 = ReconfigurableCOMPUTE_DIRECT_Config {
     cu1: tagged Valid (tagged Tag_AccumBigTile AccumulateBigTileConfig { opc: ADD_BF16, rank: 3, input_idx: 1, partial_input_idx: 0, partial_output_idx: 0, output_idx: 1 }),
     cu2: tagged Invalid /* no compute node in group */,
+    mu1: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:5, compute_type: ComputeType_CU },
     targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:34, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:6, compute_type:ComputeType_PMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_96 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 0, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 0, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Invalid /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -950,13 +956,14 @@ ReconfigurablePMU_3META_COMPUTE_Config config_96 = ReconfigurablePMU_3META_COMPU
 ReconfigurableCOMPUTE_DIRECT_Config config_97 = ReconfigurableCOMPUTE_DIRECT_Config {
     cu1: tagged Valid (tagged Tag_AccumBigTile AccumulateBigTileConfig { opc: ADD_BF16, rank: 3, input_idx: 0, partial_input_idx: 1, partial_output_idx: 1, output_idx: 0 }),
     cu2: tagged Invalid /* no compute node in group */,
+    mu1: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:6, compute_type: ComputeType_CU },
     targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:7, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:35, compute_type:ComputeType_PMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_98 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 1, token_output_idx: 0, token_input_idx: 0, data_output_idx: 1, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 1, token_output_idx: 0, token_input_idx: 0, data_output_idx: 1, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Invalid /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -969,13 +976,14 @@ ReconfigurablePMU_3META_COMPUTE_Config config_98 = ReconfigurablePMU_3META_COMPU
 ReconfigurableCOMPUTE_DIRECT_Config config_99 = ReconfigurableCOMPUTE_DIRECT_Config {
     cu1: tagged Valid (tagged Tag_AccumBigTile AccumulateBigTileConfig { opc: ADD_BF16, rank: 3, input_idx: 0, partial_input_idx: 2, partial_output_idx: 2, output_idx: 0 }),
     cu2: tagged Invalid /* no compute node in group */,
+    mu1: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:7, compute_type: ComputeType_CU },
     targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:8, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:36, compute_type:ComputeType_PMU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_100 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 2, token_output_idx: 3, token_input_idx: 3, data_output_idx: 2, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 2, token_output_idx: 3, token_input_idx: 3, data_output_idx: 2, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Invalid /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -986,7 +994,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_100 = ReconfigurablePMU_3META_COMP
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_101 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 0, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 0, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 3 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 1, output_idx: 1, num_repeats: 2 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -997,7 +1005,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_101 = ReconfigurablePMU_3META_COMP
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_102 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 2, token_output_idx: 0, token_input_idx: 0, data_output_idx: 1, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 2, token_output_idx: 0, token_input_idx: 0, data_output_idx: 1, storage_limit: 5, evict_priority: tagged Valid 3 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 0, output_idx: 0, num_repeats: 2 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -1008,7 +1016,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_102 = ReconfigurablePMU_3META_COMP
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_103 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 3, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 3, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 3 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 1, output_idx: 1, num_repeats: 2 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -1019,7 +1027,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_103 = ReconfigurablePMU_3META_COMP
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_104 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 3, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 3, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 3 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 1, output_idx: 1, num_repeats: 2 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -1030,7 +1038,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_104 = ReconfigurablePMU_3META_COMP
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_105 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 0, token_output_idx: 1, token_input_idx: 3, data_output_idx: 0, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 0, token_output_idx: 1, token_input_idx: 3, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 1, output_idx: 3, num_repeats: 2 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -1041,7 +1049,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_105 = ReconfigurablePMU_3META_COMP
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_106 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 1, token_output_idx: 1, token_input_idx: 2, data_output_idx: 0, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 1, token_output_idx: 1, token_input_idx: 2, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 1, output_idx: 2, num_repeats: 2 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -1052,7 +1060,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_106 = ReconfigurablePMU_3META_COMP
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_107 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 1, token_output_idx: 0, token_input_idx: 2, data_output_idx: 1, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 1, token_output_idx: 0, token_input_idx: 2, data_output_idx: 1, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 0, output_idx: 2, num_repeats: 2 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -1063,7 +1071,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_107 = ReconfigurablePMU_3META_COMP
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_108 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 2, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 2, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 1, output_idx: 1, num_repeats: 2 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -1204,13 +1212,14 @@ ReconfigurableMATMUL_0PRE_0POST_Config config_124 = ReconfigurableMATMUL_0PRE_0P
 ReconfigurableCOMPUTE_DIRECT_Config config_125 = ReconfigurableCOMPUTE_DIRECT_Config {
     cu1: tagged Valid (tagged Tag_AccumBigTile AccumulateBigTileConfig { opc: ADD_BF16, rank: 3, input_idx: 2, partial_input_idx: 0, partial_output_idx: 2, output_idx: 0 }),
     cu2: tagged Invalid /* no compute node in group */,
+    mu1: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:8, compute_type: ComputeType_CU },
     targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:9, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:45, compute_type:ComputeType_PMU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_126 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 2, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 2, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Invalid /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -1223,13 +1232,14 @@ ReconfigurablePMU_3META_COMPUTE_Config config_126 = ReconfigurablePMU_3META_COMP
 ReconfigurableCOMPUTE_DIRECT_Config config_127 = ReconfigurableCOMPUTE_DIRECT_Config {
     cu1: tagged Valid (tagged Tag_AccumBigTile AccumulateBigTileConfig { opc: ADD_BF16, rank: 3, input_idx: 1, partial_input_idx: 3, partial_output_idx: 0, output_idx: 1 }),
     cu2: tagged Invalid /* no compute node in group */,
+    mu1: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:9, compute_type: ComputeType_CU },
     targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:46, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:10, compute_type:ComputeType_PMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_128 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 0, token_output_idx: 1, token_input_idx: 1, data_output_idx: 3, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 0, token_output_idx: 1, token_input_idx: 1, data_output_idx: 3, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Invalid /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -1242,13 +1252,14 @@ ReconfigurablePMU_3META_COMPUTE_Config config_128 = ReconfigurablePMU_3META_COMP
 ReconfigurableCOMPUTE_DIRECT_Config config_129 = ReconfigurableCOMPUTE_DIRECT_Config {
     cu1: tagged Valid (tagged Tag_AccumBigTile AccumulateBigTileConfig { opc: ADD_BF16, rank: 3, input_idx: 0, partial_input_idx: 2, partial_output_idx: 0, output_idx: 1 }),
     cu2: tagged Invalid /* no compute node in group */,
+    mu1: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:10, compute_type: ComputeType_CU },
     targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:47, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:11, compute_type:ComputeType_PMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_130 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 0, token_output_idx: 3, token_input_idx: 3, data_output_idx: 2, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 0, token_output_idx: 3, token_input_idx: 3, data_output_idx: 2, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Invalid /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -1261,13 +1272,14 @@ ReconfigurablePMU_3META_COMPUTE_Config config_130 = ReconfigurablePMU_3META_COMP
 ReconfigurableCOMPUTE_DIRECT_Config config_131 = ReconfigurableCOMPUTE_DIRECT_Config {
     cu1: tagged Valid (tagged Tag_AccumBigTile AccumulateBigTileConfig { opc: ADD_BF16, rank: 3, input_idx: 0, partial_input_idx: 1, partial_output_idx: 1, output_idx: 0 }),
     cu2: tagged Invalid /* no compute node in group */,
+    mu1: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:11, compute_type: ComputeType_CU },
     targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:12, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:48, compute_type:ComputeType_PMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_132 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 1, token_output_idx: 2, token_input_idx: 2, data_output_idx: 1, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 1, token_output_idx: 2, token_input_idx: 2, data_output_idx: 1, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Invalid /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -1278,7 +1290,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_132 = ReconfigurablePMU_3META_COMP
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_133 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 0, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 0, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 3 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 1, output_idx: 1, num_repeats: 2 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -1289,7 +1301,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_133 = ReconfigurablePMU_3META_COMP
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_134 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 3, token_output_idx: 0, token_input_idx: 0, data_output_idx: 3, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 3, token_output_idx: 0, token_input_idx: 0, data_output_idx: 3, storage_limit: 5, evict_priority: tagged Valid 3 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 0, output_idx: 0, num_repeats: 2 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -1300,7 +1312,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_134 = ReconfigurablePMU_3META_COMP
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_135 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 1, token_output_idx: 0, token_input_idx: 0, data_output_idx: 2, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 1, token_output_idx: 0, token_input_idx: 0, data_output_idx: 2, storage_limit: 5, evict_priority: tagged Valid 3 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 0, output_idx: 0, num_repeats: 2 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -1311,7 +1323,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_135 = ReconfigurablePMU_3META_COMP
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_136 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 2, token_output_idx: 0, token_input_idx: 0, data_output_idx: 1, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 2, token_output_idx: 0, token_input_idx: 0, data_output_idx: 1, storage_limit: 5, evict_priority: tagged Valid 3 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 0, output_idx: 0, num_repeats: 2 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -1322,7 +1334,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_136 = ReconfigurablePMU_3META_COMP
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_137 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 3, token_output_idx: 0, token_input_idx: 2, data_output_idx: 1, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 3, token_output_idx: 0, token_input_idx: 2, data_output_idx: 1, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 0, output_idx: 2, num_repeats: 2 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -1333,7 +1345,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_137 = ReconfigurablePMU_3META_COMP
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_138 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 1, token_output_idx: 0, token_input_idx: 0, data_output_idx: 3, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 1, token_output_idx: 0, token_input_idx: 0, data_output_idx: 3, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 0, output_idx: 0, num_repeats: 2 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -1344,7 +1356,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_138 = ReconfigurablePMU_3META_COMP
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_139 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 3, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 3, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 1, output_idx: 1, num_repeats: 2 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -1355,7 +1367,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_139 = ReconfigurablePMU_3META_COMP
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_140 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 2, token_output_idx: 1, token_input_idx: 3, data_output_idx: 0, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 2, token_output_idx: 1, token_input_idx: 3, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 1, output_idx: 3, num_repeats: 2 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -1496,13 +1508,14 @@ ReconfigurableMATMUL_0PRE_0POST_Config config_156 = ReconfigurableMATMUL_0PRE_0P
 ReconfigurableCOMPUTE_DIRECT_Config config_157 = ReconfigurableCOMPUTE_DIRECT_Config {
     cu1: tagged Valid (tagged Tag_AccumBigTile AccumulateBigTileConfig { opc: ADD_BF16, rank: 3, input_idx: 3, partial_input_idx: 0, partial_output_idx: 0, output_idx: 1 }),
     cu2: tagged Invalid /* no compute node in group */,
+    mu1: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:12, compute_type: ComputeType_CU },
     targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:57, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:13, compute_type:ComputeType_MU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_158 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 0, token_output_idx: 3, token_input_idx: 3, data_output_idx: 0, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 0, token_output_idx: 3, token_input_idx: 3, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Invalid /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -1515,13 +1528,14 @@ ReconfigurablePMU_3META_COMPUTE_Config config_158 = ReconfigurablePMU_3META_COMP
 ReconfigurableCOMPUTE_DIRECT_Config config_159 = ReconfigurableCOMPUTE_DIRECT_Config {
     cu1: tagged Valid (tagged Tag_AccumBigTile AccumulateBigTileConfig { opc: ADD_BF16, rank: 3, input_idx: 2, partial_input_idx: 0, partial_output_idx: 0, output_idx: 2 }),
     cu2: tagged Invalid /* no compute node in group */,
+    mu1: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:13, compute_type: ComputeType_CU },
     targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:58, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:13, compute_type:ComputeType_MU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_160 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 0, token_output_idx: 3, token_input_idx: 3, data_output_idx: 0, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 0, token_output_idx: 3, token_input_idx: 3, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Invalid /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -1534,13 +1548,14 @@ ReconfigurablePMU_3META_COMPUTE_Config config_160 = ReconfigurablePMU_3META_COMP
 ReconfigurableCOMPUTE_DIRECT_Config config_161 = ReconfigurableCOMPUTE_DIRECT_Config {
     cu1: tagged Valid (tagged Tag_AccumBigTile AccumulateBigTileConfig { opc: ADD_BF16, rank: 3, input_idx: 1, partial_input_idx: 0, partial_output_idx: 1, output_idx: 0 }),
     cu2: tagged Invalid /* no compute node in group */,
+    mu1: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:14, compute_type: ComputeType_CU },
     targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:13, compute_type:ComputeType_MU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:59, compute_type:ComputeType_PMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_162 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 1, token_output_idx: 3, token_input_idx: 3, data_output_idx: 0, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 1, token_output_idx: 3, token_input_idx: 3, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Invalid /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -1553,13 +1568,14 @@ ReconfigurablePMU_3META_COMPUTE_Config config_162 = ReconfigurablePMU_3META_COMP
 ReconfigurableCOMPUTE_DIRECT_Config config_163 = ReconfigurableCOMPUTE_DIRECT_Config {
     cu1: tagged Valid (tagged Tag_AccumBigTile AccumulateBigTileConfig { opc: ADD_BF16, rank: 3, input_idx: 3, partial_input_idx: 0, partial_output_idx: 0, output_idx: 3 }),
     cu2: tagged Invalid /* no compute node in group */,
+    mu1: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:15, compute_type: ComputeType_CU },
     targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:60, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:13, compute_type:ComputeType_MU }, pid: 3 }, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_164 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 0, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 0, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Invalid /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -1580,7 +1596,7 @@ ReconfigurableIO_3META_Config config_165 = ReconfigurableIO_3META_Config {
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_166 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 2, token_output_idx: 0, token_input_idx: 0, data_output_idx: 3, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 2, token_output_idx: 0, token_input_idx: 0, data_output_idx: 3, storage_limit: 5, evict_priority: tagged Valid 3 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 0, output_idx: 0, num_repeats: 2 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -1591,7 +1607,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_166 = ReconfigurablePMU_3META_COMP
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_167 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 0, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 0, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 1, output_idx: 1, num_repeats: 2 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -1610,7 +1626,7 @@ ReconfigurableMATMUL_0PRE_0POST_Config config_168 = ReconfigurableMATMUL_0PRE_0P
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_169 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 0, token_output_idx: 1, token_input_idx: 2, data_output_idx: 0, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 0, token_output_idx: 1, token_input_idx: 2, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 3 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 1, output_idx: 2, num_repeats: 2 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -1621,7 +1637,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_169 = ReconfigurablePMU_3META_COMP
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_170 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 1, token_output_idx: 0, token_input_idx: 0, data_output_idx: 1, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 1, token_output_idx: 0, token_input_idx: 0, data_output_idx: 1, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 0, output_idx: 0, num_repeats: 2 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -1640,7 +1656,7 @@ ReconfigurableMATMUL_0PRE_0POST_Config config_171 = ReconfigurableMATMUL_0PRE_0P
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_172 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 0, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 0, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 3 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 1, output_idx: 1, num_repeats: 2 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -1651,7 +1667,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_172 = ReconfigurablePMU_3META_COMP
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_173 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 3, token_output_idx: 0, token_input_idx: 0, data_output_idx: 1, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 3, token_output_idx: 0, token_input_idx: 0, data_output_idx: 1, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 0, output_idx: 0, num_repeats: 2 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -1670,7 +1686,7 @@ ReconfigurableMATMUL_0PRE_0POST_Config config_174 = ReconfigurableMATMUL_0PRE_0P
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_175 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 0, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 0, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 3 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 1, output_idx: 1, num_repeats: 2 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -1681,7 +1697,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_175 = ReconfigurablePMU_3META_COMP
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_176 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 2, token_output_idx: 0, token_input_idx: 0, data_output_idx: 1, storage_limit: 5 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 2, token_output_idx: 0, token_input_idx: 0, data_output_idx: 1, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 0, output_idx: 0, num_repeats: 2 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,

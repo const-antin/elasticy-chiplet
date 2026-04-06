@@ -40,7 +40,7 @@ ReconfigurableIO_3META_Config config_0 = ReconfigurableIO_3META_Config {
     id: StreamID{ id:0, compute_type: ComputeType_IO },
     targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:1, compute_type:ComputeType_PMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: True,
-    placement: tagged Valid Location{ x: fromInteger(0), y: fromInteger(1) }
+    placement: tagged Valid Location{ x: fromInteger(0), y: fromInteger(5) }
  };
 ReconfigurableIO_3META_Config config_1 = ReconfigurableIO_3META_Config {
     io1: tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{ output_idx: 3, tensor_shape: vecFromListPad(Cons(8, Cons(8, Nil)), 0), out_shape: vecFromListPad(Cons(8, Cons(8, Nil)), 0), stride: vecFromListPad(Cons(16, Cons(1, Nil)), 0), transposed: False, file_path_id: 0, ragged: vecFromListPad(Cons(False, Cons(False, Nil)), False)}),
@@ -50,7 +50,7 @@ ReconfigurableIO_3META_Config config_1 = ReconfigurableIO_3META_Config {
     id: StreamID{ id:1, compute_type: ComputeType_IO },
     targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_PMU }, pid: 3 }, Nil)))), tagged Invalid),
     ready: True,
-    placement: tagged Valid Location{ x: fromInteger(3), y: fromInteger(5) }
+    placement: tagged Valid Location{ x: fromInteger(3), y: fromInteger(0) }
  };
 ReconfigurableIO_3META_Config config_2 = ReconfigurableIO_3META_Config {
     io1: tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{ output_idx: 0, tensor_shape: vecFromListPad(Cons(2, Cons(8, Cons(8, Nil))), 0), out_shape: vecFromListPad(Cons(2, Cons(8, Cons(8, Nil))), 0), stride: vecFromListPad(Cons(128, Cons(16, Cons(1, Nil))), 0), transposed: False, file_path_id: 0, ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Nil))), False)}),
@@ -60,7 +60,7 @@ ReconfigurableIO_3META_Config config_2 = ReconfigurableIO_3META_Config {
     id: StreamID{ id:2, compute_type: ComputeType_IO },
     targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:4, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: True,
-    placement: tagged Valid Location{ x: fromInteger(0), y: fromInteger(1) }
+    placement: tagged Valid Location{ x: fromInteger(0), y: fromInteger(5) }
  };
 ReconfigurableIO_3META_Config config_3 = ReconfigurableIO_3META_Config {
     io1: tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{ output_idx: 2, tensor_shape: vecFromListPad(Cons(8, Cons(8, Nil)), 0), out_shape: vecFromListPad(Cons(8, Cons(8, Nil)), 0), stride: vecFromListPad(Cons(16, Cons(1, Nil)), 0), transposed: False, file_path_id: 0, ragged: vecFromListPad(Cons(False, Cons(False, Nil)), False)}),
@@ -70,7 +70,7 @@ ReconfigurableIO_3META_Config config_3 = ReconfigurableIO_3META_Config {
     id: StreamID{ id:3, compute_type: ComputeType_IO },
     targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:3, compute_type:ComputeType_PMU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: True,
-    placement: tagged Valid Location{ x: fromInteger(3), y: fromInteger(5) }
+    placement: tagged Valid Location{ x: fromInteger(3), y: fromInteger(0) }
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_4 = ReconfigurablePMU_3META_COMPUTE_Config {
     pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 3, token_output_idx: 0, token_input_idx: 2, data_output_idx: 1, storage_limit: 5, evict_priority: tagged Valid 4 }),
@@ -81,7 +81,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_4 = ReconfigurablePMU_3META_COMPUT
     id: StreamID{ id:0, compute_type: ComputeType_PMU },
     targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:2, compute_type:ComputeType_PMU }, pid: 1 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_PMU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
-    placement: tagged Valid Location{ x: fromInteger(4), y: fromInteger(5) }
+    placement: tagged Valid Location{ x: fromInteger(2), y: fromInteger(1) }
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_5 = ReconfigurablePMU_3META_COMPUTE_Config {
     pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 1, token_output_idx: 1, token_input_idx: 3, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 3 }),
@@ -92,7 +92,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_5 = ReconfigurablePMU_3META_COMPUT
     id: StreamID{ id:1, compute_type: ComputeType_PMU },
     targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_MMU }, pid: 0 }, Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:1, compute_type:ComputeType_PMU }, pid: 3 }, Nil)))), tagged Invalid),
     ready: False,
-    placement: tagged Valid Location{ x: fromInteger(2), y: fromInteger(1) }
+    placement: tagged Valid Location{ x: fromInteger(1), y: fromInteger(4) }
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_6 = ReconfigurablePMU_3META_COMPUTE_Config {
     pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 1, token_output_idx: 0, token_input_idx: 2, data_output_idx: 3, storage_limit: 5, evict_priority: tagged Valid 4 }),
@@ -103,7 +103,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_6 = ReconfigurablePMU_3META_COMPUT
     id: StreamID{ id:2, compute_type: ComputeType_PMU },
     targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:2, compute_type:ComputeType_PMU }, pid: 2 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_MMU }, pid: 3 }, Nil)))), tagged Invalid),
     ready: False,
-    placement: tagged Valid Location{ x: fromInteger(4), y: fromInteger(3) }
+    placement: tagged Valid Location{ x: fromInteger(2), y: fromInteger(3) }
  };
 ReconfigurableMATMUL_0PRE_0POST_Config config_7 = ReconfigurableMATMUL_0PRE_0POST_Config {
     mmu1: tagged Valid (tagged Tag_BinaryMap BinaryMapConfig { input_idx: vecFromListPad(Cons(0, Cons(3, Nil)), 0), output_idx: 0 }),
@@ -111,7 +111,7 @@ ReconfigurableMATMUL_0PRE_0POST_Config config_7 = ReconfigurableMATMUL_0PRE_0POS
     id: StreamID{ id:0, compute_type: ComputeType_MMU },
     targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:4, compute_type:ComputeType_IO }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
-    placement: tagged Valid Location{ x: fromInteger(3), y: fromInteger(1) }
+    placement: tagged Valid Location{ x: fromInteger(1), y: fromInteger(3) }
  };
 ReconfigurableIO_3META_Config config_8 = ReconfigurableIO_3META_Config {
     io1: tagged Valid (tagged Tag_AW_Linear AW_LinearCfg{input_idx: 1, tensor_shape: vecFromListPad(Cons(8, Cons(8, Cons(8, Nil))), 0), file_path_id: 0, ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Nil))), False)}),
@@ -121,7 +121,7 @@ ReconfigurableIO_3META_Config config_8 = ReconfigurableIO_3META_Config {
     id: StreamID{ id:4, compute_type: ComputeType_IO },
     targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
-    placement: tagged Valid Location{ x: fromInteger(3), y: fromInteger(0) }
+    placement: tagged Valid Location{ x: fromInteger(0), y: fromInteger(3) }
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_9 = ReconfigurablePMU_3META_COMPUTE_Config {
     pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 2, token_output_idx: 0, token_input_idx: 1, data_output_idx: 3, storage_limit: 5, evict_priority: tagged Valid 4 }),
@@ -132,7 +132,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_9 = ReconfigurablePMU_3META_COMPUT
     id: StreamID{ id:3, compute_type: ComputeType_PMU },
     targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:3, compute_type:ComputeType_PMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:5, compute_type:ComputeType_PMU }, pid: 3 }, Nil)))), tagged Invalid),
     ready: False,
-    placement: tagged Valid Location{ x: fromInteger(4), y: fromInteger(5) }
+    placement: tagged Valid Location{ x: fromInteger(2), y: fromInteger(1) }
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_10 = ReconfigurablePMU_3META_COMPUTE_Config {
     pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 0, token_output_idx: 0, token_input_idx: 2, data_output_idx: 1, storage_limit: 5, evict_priority: tagged Valid 3 }),
@@ -143,7 +143,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_10 = ReconfigurablePMU_3META_COMPU
     id: StreamID{ id:4, compute_type: ComputeType_PMU },
     targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:1, compute_type:ComputeType_MMU }, pid: 1 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:4, compute_type:ComputeType_PMU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
-    placement: tagged Valid Location{ x: fromInteger(2), y: fromInteger(1) }
+    placement: tagged Valid Location{ x: fromInteger(1), y: fromInteger(4) }
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_11 = ReconfigurablePMU_3META_COMPUTE_Config {
     pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 3, token_output_idx: 0, token_input_idx: 0, data_output_idx: 2, storage_limit: 5, evict_priority: tagged Valid 4 }),
@@ -154,7 +154,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_11 = ReconfigurablePMU_3META_COMPU
     id: StreamID{ id:5, compute_type: ComputeType_PMU },
     targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:5, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:1, compute_type:ComputeType_MMU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
-    placement: tagged Valid Location{ x: fromInteger(4), y: fromInteger(3) }
+    placement: tagged Valid Location{ x: fromInteger(2), y: fromInteger(3) }
  };
 ReconfigurableMATMUL_0PRE_0POST_Config config_12 = ReconfigurableMATMUL_0PRE_0POST_Config {
     mmu1: tagged Valid (tagged Tag_BinaryMap BinaryMapConfig { input_idx: vecFromListPad(Cons(1, Cons(2, Nil)), 0), output_idx: 0 }),
@@ -162,7 +162,7 @@ ReconfigurableMATMUL_0PRE_0POST_Config config_12 = ReconfigurableMATMUL_0PRE_0PO
     id: StreamID{ id:1, compute_type: ComputeType_MMU },
     targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:5, compute_type:ComputeType_IO }, pid: 0 }, Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
-    placement: tagged Valid Location{ x: fromInteger(3), y: fromInteger(1) }
+    placement: tagged Valid Location{ x: fromInteger(1), y: fromInteger(3) }
  };
 ReconfigurableIO_3META_Config config_13 = ReconfigurableIO_3META_Config {
     io1: tagged Valid (tagged Tag_AW_Linear AW_LinearCfg{input_idx: 0, tensor_shape: vecFromListPad(Cons(8, Cons(8, Cons(8, Nil))), 0), file_path_id: 0, ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Nil))), False)}),
@@ -172,7 +172,7 @@ ReconfigurableIO_3META_Config config_13 = ReconfigurableIO_3META_Config {
     id: StreamID{ id:5, compute_type: ComputeType_IO },
     targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
-    placement: tagged Valid Location{ x: fromInteger(3), y: fromInteger(0) }
+    placement: tagged Valid Location{ x: fromInteger(0), y: fromInteger(3) }
  };
 
 (* synthesize *)
@@ -188,20 +188,20 @@ module mkPackedConfigsSmoke(Empty);
         let j = modB(idx);
         case (b)
   0: case (j)
-  0: encoder.writeInstruction(tagged Tag_IO_3META config_2);
-  1: encoder.writeInstruction(tagged Tag_IO_3META config_3);
-  2: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_9);
-  3: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_10);
-  4: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_11);
-  5: encoder.writeInstruction(tagged Tag_MATMUL_0PRE_0POST config_12);
-  6: encoder.writeInstruction(tagged Tag_IO_3META config_13);
-  7: encoder.writeInstruction(tagged Tag_IO_3META config_0);
-  8: encoder.writeInstruction(tagged Tag_IO_3META config_1);
-  9: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_4);
-  10: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_5);
-  11: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_6);
-  12: encoder.writeInstruction(tagged Tag_MATMUL_0PRE_0POST config_7);
-  13: encoder.writeInstruction(tagged Tag_IO_3META config_8);
+  0: encoder.writeInstruction(tagged Tag_IO_3META config_0);
+  1: encoder.writeInstruction(tagged Tag_IO_3META config_1);
+  2: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_4);
+  3: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_5);
+  4: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_6);
+  5: encoder.writeInstruction(tagged Tag_MATMUL_0PRE_0POST config_7);
+  6: encoder.writeInstruction(tagged Tag_IO_3META config_8);
+  7: encoder.writeInstruction(tagged Tag_IO_3META config_2);
+  8: encoder.writeInstruction(tagged Tag_IO_3META config_3);
+  9: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_9);
+  10: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_10);
+  11: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_11);
+  12: encoder.writeInstruction(tagged Tag_MATMUL_0PRE_0POST config_12);
+  13: encoder.writeInstruction(tagged Tag_IO_3META config_13);
   default: noAction;
   endcase
         default: noAction;

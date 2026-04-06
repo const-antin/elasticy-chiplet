@@ -1,6 +1,7 @@
 #[cfg(test)]
 mod test {
     use dam::channel::ChannelID;
+    use symbolica::parse;
     use crate::hwsim::{
         dot::graph_dot::DotGenerator,
         graph::{
@@ -61,6 +62,23 @@ mod test {
         let a = AddressWriter::new_with_tile_size(
             in_ch, out_ch, 0, tile_size.clone(),
             vec![SymTileDim::Static(8)], Scalar::FP32(0.0),
+        );
+        (out_ch, Box::new(a))
+    }
+
+    fn gen_aw_with_shape(
+        in_ch: ChannelID,
+        tile_size: [SymTileDim; 2],
+        tensor_shape_tiled: Vec<SymTileDim>,
+    ) -> (ChannelID, Box<dyn Node>) {
+        let out_ch = ChannelID::new();
+        let a = AddressWriter::new_with_tile_size(
+            in_ch,
+            out_ch,
+            0,
+            tile_size.clone(),
+            tensor_shape_tiled,
+            Scalar::FP32(0.0),
         );
         (out_ch, Box::new(a))
     }
@@ -312,7 +330,7 @@ mod test {
         };
 
         let all: Vec<Box<dyn Node>> = [k1, k2].into_iter().flatten().collect();
-        run_overlap_pipeline(output_name, all, 16, par_factor, mini_fabric());
+        run_overlap_pipeline(output_name, all, 16, par_factor, default_fabric());
     }
 
     #[test]
@@ -347,7 +365,7 @@ mod test {
         };
 
         let all: Vec<Box<dyn Node>> = [k1, k2].into_iter().flatten().collect();
-        run_overlap_pipeline(output_name, all, 16, par_factor, mini_fabric());
+        run_overlap_pipeline(output_name, all, 16, par_factor, default_fabric());
     }
 
     #[test]
@@ -400,5 +418,56 @@ mod test {
 
         let all: Vec<Box<dyn Node>> = [k1, k2].into_iter().flatten().collect();
         run_overlap_pipeline(output_name, all, 16, par_factor, mini_fabric());
+    }
+
+    /// Two MatmulT maps from the same dynamic-length input (broadcast `x`), then MatmulT(`a`,`b`),
+    /// weight `wc`, and write — only the outer dimension of `x` / output is dynamic (`S`).
+    ///
+    /// ```text
+    /// x = addressreader()   // outer dim S (dynamic sequence / batch)
+    /// wa, wb = addressreader()
+    /// a = x * wa;  b = x * wb   // broadcast x to both
+    /// c = a * b
+    /// wc = addressreader()
+    /// d = c * wc
+    /// ```
+    ///
+    /// Emits `examples/overlap_x_wa_wb_mul_wc_dynamic_seq_pre_downtile.dot` and
+    /// `examples/overlap_x_wa_wb_mul_wc_dynamic_seq.dot` (post-downtile), logical tile 64×64,
+    /// hardware subtiles 16 (`hardware_tile_size`). Single context (one kernel copy).
+    #[test]
+    fn x_wa_wb_mul_wc_dynamic_seq() {
+        let output_name = "examples/overlap_x_wa_wb_mul_wc_dynamic_seq";
+        let ts_input = [SymTileDim::Dynamic(parse!("S")), SymTileDim::Static(64)];
+        let ts_weight = [SymTileDim::Static(64), SymTileDim::Static(64)];
+        let ts_ss = [SymTileDim::Dynamic(parse!("S")), SymTileDim::Dynamic(parse!("S"))];
+        let ts_wc = [SymTileDim::Static(64), SymTileDim::Dynamic(parse!("S"))];
+        let par_factor = 1;
+        let ctx = 1usize;
+
+        let (_, out_x, x) = gen_ar(vec![], ts_input.clone());
+        let (out_x_a, out_x_b, bc_x) = gen_bc(out_x, ts_input.clone());
+        let (_, out_wa, wa) = gen_ar(vec![], ts_weight.clone());
+        let (_, out_wb, wb) = gen_ar(vec![], ts_weight.clone());
+        let (out_a, mm_x_wa) = gen_mm(out_x_a, out_wa, ts_input.clone());
+        let (out_b, mm_x_wb) = gen_mm(out_x_b, out_wb, ts_input.clone());
+        let (out_c, mm_ab) = gen_mm(out_a, out_b, ts_ss.clone());
+        let (_, out_wc, wc) = gen_ar(vec![], ts_wc.clone());
+        let (out_d, mm_c_wc) = gen_mm(out_c, out_wc, ts_input.clone());
+        let (_, aw) = gen_aw_with_shape(out_d, ts_input.clone(), vec![]);
+        let all: Vec<Box<dyn Node>> = vec![
+            tag(x, ctx, 0),
+            tag(bc_x, ctx, 1),
+            tag(wa, ctx, 2),
+            tag(wb, ctx, 3),
+            tag(mm_x_wa, ctx, 4),
+            tag(mm_x_wb, ctx, 5),
+            tag(mm_ab, ctx, 6),
+            tag(wc, ctx, 7),
+            tag(mm_c_wc, ctx, 8),
+            tag(aw, ctx, 9),
+        ];
+
+        run_overlap_pipeline(output_name, all, 16, par_factor, default_fabric());
     }
 }

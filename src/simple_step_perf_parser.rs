@@ -2,7 +2,7 @@ use crate::hwsim::graph::nodes::{
     next_id, Accum, AddressReader, AddressReaderRef, AddressWriter, Broadcast, Bufferize, ExpandRef, FlatmapCounter, Flatten, Map, MetaDataGen, Partition, Promote, PromoteOuter, RandomAddressReader, RandomAddressWriter, Reassemble, RepeatRef, RepeatStatic, Reshape, RetileStreamify, SelectGen, Streamify
 };
 use crate::proto_driver::proto_headers::step_perf_ir_proto::{
-    self as step_perf_ir_proto, data_type::Type, ProgramGraph,
+    self as step_perf_ir_proto, data_type::Type, DimShape, ProgramGraph,
 };
 
 use crate::hwsim::graph::function::{BaseOp, TypelessFunction, Value, ValueType};
@@ -13,6 +13,17 @@ use crate::hwsim::passes::{
 };
 
 use dam::channel::ChannelID;
+use symbolica::parse;
+
+fn dim_shapes_to_sym(shapes: &[DimShape]) -> Vec<SymTileDim> {
+    shapes
+        .iter()
+        .map(|ds| match ds.r#type.as_ref().unwrap() {
+            step_perf_ir_proto::dim_shape::Type::Static(v) => SymTileDim::Static(*v as usize),
+            step_perf_ir_proto::dim_shape::Type::Dynamic(s) => SymTileDim::Dynamic(parse!(s)),
+        })
+        .collect()
+}
 
 /// A graph of hardware simulation nodes.
 pub type NodeVec = Vec<Box<dyn crate::hwsim::graph::nodes::Node>>;
@@ -22,6 +33,20 @@ pub type PackedGroups = Vec<(String, Vec<usize>, Vec<crate::hwsim::passes::nodet
 
 pub fn parse_to_nodes_graph(
     program_graph: &ProgramGraph,
+) -> Vec<Box<dyn crate::hwsim::graph::nodes::Node>> {
+    parse_to_nodes_graph_inner(program_graph, None)
+}
+
+pub fn parse_to_nodes_graph_with_groups(
+    program_graph: &ProgramGraph,
+    op_groups: &std::collections::HashMap<u32, u32>,
+) -> Vec<Box<dyn crate::hwsim::graph::nodes::Node>> {
+    parse_to_nodes_graph_inner(program_graph, Some(op_groups))
+}
+
+fn parse_to_nodes_graph_inner(
+    program_graph: &ProgramGraph,
+    op_groups: Option<&std::collections::HashMap<u32, u32>>,
 ) -> Vec<Box<dyn crate::hwsim::graph::nodes::Node>> {
     let mut nodes: Vec<Box<dyn crate::hwsim::graph::nodes::Node>> = Vec::new();
 
@@ -68,9 +93,66 @@ pub fn parse_to_nodes_graph(
         };
     }
 
+    // Pre-compute how many leading dims out_stream_shape has beyond
+    // out_shape_tiled for each AR/ARRef, then forward-propagate through
+    // transparent operations so RepeatRef can adjust its rank.
+    let ar_shape_deltas: std::collections::HashMap<u32, usize> = {
+        use step_perf_ir_proto::operation::OpType;
+        let mut deltas = std::collections::HashMap::<u32, usize>::new();
+        for op in program_graph.operators.iter() {
+            if op.out_stream_shape.is_empty() { continue; }
+            let oss_len = op.out_stream_shape.len();
+            match &op.op_type {
+                Some(OpType::LinearOffChipLoad(l)) if oss_len > l.out_shape_tiled.len() =>
+                    { deltas.insert(op.id, oss_len - l.out_shape_tiled.len()); }
+                Some(OpType::LinearOffChipLoadRef(l)) if oss_len > l.out_shape_tiled.len() =>
+                    { deltas.insert(op.id, oss_len - l.out_shape_tiled.len()); }
+                _ => {}
+            }
+        }
+        for _ in 0..20 {
+            let mut changed = false;
+            for op in program_graph.operators.iter() {
+                if deltas.contains_key(&op.id) { continue; }
+                let mut candidates: Vec<u32> = Vec::new();
+                match &op.op_type {
+                    Some(OpType::Broadcast(b))       => candidates.push(b.input_id),
+                    Some(OpType::Bufferize(b))       => candidates.push(b.input_id),
+                    Some(OpType::Flatten(f))          => candidates.push(f.input_id),
+                    Some(OpType::Promote(p))          => candidates.push(p.input_id),
+                    Some(OpType::PromoteOuter(p))     => candidates.push(p.input_id),
+                    Some(OpType::RepeatStatic(r))     => candidates.push(r.input_id),
+                    Some(OpType::Streamify(s))        => candidates.push(s.input_id),
+                    Some(OpType::Unarymap(u))         => candidates.push(u.input_id),
+                    Some(OpType::Accum(a))            => candidates.push(a.input_id),
+                    Some(OpType::Reshape(r))          => candidates.push(r.input_id),
+                    Some(OpType::OffChipStore(s))     => candidates.push(s.input_id),
+                    Some(OpType::Binarymap(b))        => candidates.push(b.input_id1),
+                    Some(OpType::BinarymapAccum(a))   => candidates.push(a.input_id1),
+                    Some(OpType::RepeatRef(r))        => candidates.push(r.input_id),
+                    Some(OpType::ExpandRef(e))        => candidates.push(e.input_id),
+                    Some(OpType::FlatmapCounter(f))   => candidates.push(f.input_id),
+                    Some(OpType::PrinterContext(p))   => candidates.push(p.input_id),
+                    Some(OpType::ConsumerContext(c))  => candidates.push(c.input_id),
+                    _ => {}
+                };
+                for id in candidates {
+                    if let Some(&d) = deltas.get(&id) {
+                        deltas.insert(op.id, d);
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+            if !changed { break; }
+        }
+        deltas
+    };
+
     // First pass: create all channels based on operation IDs
 
     for operation in program_graph.operators.iter() {
+        let nodes_before = nodes.len();
         match &operation.op_type {
             Some(step_perf_ir_proto::operation::OpType::Unarymap(unary)) => {
                 // Input channel
@@ -1281,7 +1363,6 @@ pub fn parse_to_nodes_graph(
                 // Output channel
                 let output_channel = get_or_create_output!(operation.id, 0);
 
-                // Create a RepeatRef node
                 nodes.push(Box::new(RepeatRef::new_with_tile_size(
                     input_channel,
                     ref_channel,
@@ -1321,6 +1402,46 @@ pub fn parse_to_nodes_graph(
             _ => {
                 println!("Unsupported operation type: {:?}", operation.op_type);
                 // panic!("Unsupported operation type: {:?}", operation.op_type);
+            }
+        }
+
+        // Stamp group_id as context on all nodes created by this operation
+        if let Some(groups) = op_groups {
+            if let Some(&gid) = groups.get(&operation.id) {
+                for node in &mut nodes[nodes_before..] {
+                    let meta = node.get_meta_mut();
+                    meta.context = Some(gid as usize);
+                }
+            }
+        }
+
+        // Set out_shape from explicit proto out_stream_shape on the last node
+        if !operation.out_stream_shape.is_empty() && nodes.len() > nodes_before {
+            let shape = dim_shapes_to_sym(&operation.out_stream_shape);
+            let last = nodes.last_mut().unwrap();
+            last.get_meta_mut().out_shape = Some(shape.clone());
+
+            // The protobuf load.out_shape_tiled may be missing leading
+            // dimensions that are present in operation.out_stream_shape.
+            // Prepend them so the hardware generates the correct number of
+            // stop-token nesting levels.
+            let fix_ar_shape = |out: &mut Vec<SymTileDim>,
+                                stride: &mut Vec<SymTileDim>,
+                                full: &[SymTileDim]| {
+                if full.len() > out.len() {
+                    let extra = full.len() - out.len();
+                    let mut new_out = full[..extra].to_vec();
+                    new_out.append(out);
+                    *out = new_out;
+                    let mut new_stride = vec![SymTileDim::Static(0); extra];
+                    new_stride.append(stride);
+                    *stride = new_stride;
+                }
+            };
+            if let Some(ar) = last.as_any_mut().downcast_mut::<AddressReader>() {
+                fix_ar_shape(&mut ar.out_shape_tiled, &mut ar.stride_tiled, &shape);
+            } else if let Some(ar) = last.as_any_mut().downcast_mut::<AddressReaderRef>() {
+                fix_ar_shape(&mut ar.out_shape_tiled, &mut ar.stride_tiled, &shape);
             }
         }
     }
@@ -1409,6 +1530,114 @@ fn topological_sort_nodes(nodes: NodeVec) -> NodeVec {
     indexed.into_iter().map(|(_, n)| n).collect()
 }
 
+/// Forward-propagate output stream shapes through a topologically-sorted graph.
+///
+/// IO source nodes (`AddressReader`, `AddressReaderRef`, `RandomAddressReader`,
+/// `SelectGen`, `MetaDataGen`) seed the shape from their stored
+/// `out_shape_tiled` / `tensor_shape_tiled`.  Compute nodes derive their
+/// output shape from their inputs:
+///
+/// * **Accum** — removes the inner `rank` dimensions.
+/// * **Flatten** — merges adjacent dimensions.
+/// * **RepeatStatic** — prepends the repeat dimension.
+/// * **ExpandRef / RepeatRef** — prepends a dimension.
+/// * **All others** (Map, Broadcast, Bufferize, Promote, etc.) — pass the
+///   first known input shape through.
+pub fn propagate_out_shapes(nodes: &mut [Box<dyn crate::hwsim::graph::nodes::Node>]) {
+    use crate::hwsim::graph::nodes;
+    use std::collections::HashMap;
+
+    let mut shapes: HashMap<ChannelID, Vec<SymTileDim>> = HashMap::new();
+
+    for _pass in 0..20 {
+        let mut changed = false;
+        for node in nodes.iter_mut() {
+            if node.get_meta().out_shape.is_some() {
+                for o in node.get_outputs() {
+                    if !shapes.contains_key(&o) {
+                        shapes.insert(o, node.get_meta().out_shape.clone().unwrap());
+                        changed = true;
+                    }
+                }
+                continue;
+            }
+
+            let outputs = node.get_outputs();
+
+            // --- IO sources: seed from stored fields ---
+            let maybe_shape: Option<Vec<SymTileDim>> = if let Some(ar) = node.as_any().downcast_ref::<nodes::AddressReader>() {
+                Some(ar.out_shape_tiled.clone())
+            } else if let Some(ar) = node.as_any().downcast_ref::<nodes::AddressReaderRef>() {
+                Some(ar.out_shape_tiled.clone())
+            } else if let Some(rar) = node.as_any().downcast_ref::<nodes::RandomAddressReader>() {
+                Some(rar.tensor_shape_tiled.clone())
+            } else if let Some(sg) = node.as_any().downcast_ref::<nodes::SelectGen>() {
+                sg.tensor_shape_tiled.clone()
+            } else if let Some(md) = node.as_any().downcast_ref::<nodes::MetaDataGen>() {
+                md.tensor_shape_tiled.clone()
+            } else if let Some(aw) = node.as_any().downcast_ref::<nodes::AddressWriter>() {
+                Some(aw.tensor_shape_tiled.clone())
+            } else if let Some(aw) = node.as_any().downcast_ref::<nodes::RandomAddressWriter>() {
+                Some(aw.tensor_shape_tiled.clone())
+            }
+            // --- Accum: remove inner `rank` dims ---
+            else if let Some(acc) = node.as_any().downcast_ref::<nodes::Accum>() {
+                let first_in = acc.inputs.first().and_then(|i| shapes.get(i));
+                first_in.map(|s| {
+                    let r = acc.rank;
+                    if s.len() > r { s[..s.len() - r].to_vec() } else { vec![] }
+                })
+            }
+            // --- Flatten: merge dimension at each rank ---
+            else if let Some(fl) = node.as_any().downcast_ref::<nodes::Flatten>() {
+                shapes.get(&fl.input).map(|s| {
+                    let mut out = s.clone();
+                    if fl.ranks.len() == 1 {
+                        let r = fl.ranks[0];
+                        if r > 0 && r < out.len() {
+                            let merged = out[r - 1].clone() * out[r].clone();
+                            out[r - 1] = merged;
+                            out.remove(r);
+                        }
+                    }
+                    out
+                })
+            }
+            // --- RepeatStatic: prepend repeat dimension ---
+            else if let Some(rs) = node.as_any().downcast_ref::<nodes::RepeatStatic>() {
+                shapes.get(&rs.input).map(|s| {
+                    let mut out = vec![SymTileDim::Static(rs.count)];
+                    out.extend(s.iter().cloned());
+                    out
+                })
+            }
+            // --- ExpandRef / RepeatRef: prepend a dimension from the ref stream ---
+            else if let Some(er) = node.as_any().downcast_ref::<nodes::ExpandRef>() {
+                shapes.get(&er.input).cloned()
+            }
+            else if let Some(rr) = node.as_any().downcast_ref::<nodes::RepeatRef>() {
+                shapes.get(&rr.input).cloned()
+            }
+            // --- Default: pass first known input shape through ---
+            else {
+                let inputs = node.get_inputs();
+                inputs.iter().find_map(|i| shapes.get(i)).cloned()
+            };
+
+            if let Some(shape) = maybe_shape {
+                node.get_meta_mut().out_shape = Some(shape.clone());
+                for o in &outputs {
+                    if !shapes.contains_key(o) {
+                        shapes.insert(*o, shape.clone());
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if !changed { break; }
+    }
+}
+
 /// Load protobuf, parse to nodes, eliminate streamify, topological sort — **before** [`Downtiler::downtile`].
 pub fn load_graph_before_downtile(file_name: &str) -> NodeVec {
     use prost::Message;
@@ -1420,7 +1649,9 @@ pub fn load_graph_before_downtile(file_name: &str) -> NodeVec {
 
     let mut nodes = parse_to_nodes_graph(&program_graph);
     nodes = crate::hwsim::passes::eliminate_streamify::EliminateStreamify::run(nodes);
-    topological_sort_nodes(nodes)
+    let mut nodes = topological_sort_nodes(nodes);
+    propagate_out_shapes(&mut nodes);
+    nodes
 }
 
 /// Like [`load_graph_before_downtile`] but also returns a map from
@@ -1441,9 +1672,11 @@ pub fn load_graph_before_downtile_with_groups(
         .map(|op| (op.id, op.group_id))
         .collect();
 
-    let mut nodes = parse_to_nodes_graph(&program_graph);
+    let mut nodes = parse_to_nodes_graph_with_groups(&program_graph, &op_group);
     nodes = crate::hwsim::passes::eliminate_streamify::EliminateStreamify::run(nodes);
-    (topological_sort_nodes(nodes), op_group)
+    let mut nodes = topological_sort_nodes(nodes);
+    propagate_out_shapes(&mut nodes);
+    (nodes, op_group)
 }
 
 /// Load a protobuf file, parse it, downtile, and run cleanup passes

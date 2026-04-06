@@ -1,9 +1,9 @@
 #[cfg(test)]
 mod test {
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
 
     use crate::hwsim::{
-        dot::graph_dot::DotGenerator,
+        dot::graph_dot::{DotGenerator, write_detailed_dot_graph, write_detailed_dot_graph_filtered},
         graph::nodes::Node,
         passes::{
             broadcast_to_tree::BroadcastToTreePass,
@@ -28,6 +28,58 @@ mod test {
     use dam::channel::ChannelID;
 
     const MAX_PORTS: u32 = 4;
+
+    // ========================== Indexed DOT generation ====================
+
+    /// Build a DOT string where each node's DOT name equals its array index
+    /// (so the SVG `<title>` element is the index).  Returns the DOT string
+    /// and a label per node.  If `show_tile` is true, the tile size appears
+    /// in the label (useful for the pre-downtile view).
+    fn build_indexed_dot(nodes: &[Box<dyn Node>], show_tile: bool) -> (String, Vec<String>) {
+        use std::fmt::Write;
+        let mut dot = String::from("digraph G {\n  rankdir=TB;\n  node [shape=box, style=filled, fillcolor=\"#f0f0f0\"];\n");
+        let mut labels = Vec::with_capacity(nodes.len());
+        let mut ch_producer: HashMap<ChannelID, usize> = HashMap::new();
+
+        for (i, node) in nodes.iter().enumerate() {
+            let dbg = format!("{:?}", node);
+            let short = dbg.split('{').next().unwrap_or("?").trim().to_string();
+
+            let tile_str = if show_tile {
+                node.get_tile_size().map(|[r, c]| format!("tile=[{:?},{:?}]", r, c))
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+
+            let shape_str = node.get_meta().out_shape.as_ref().map(|s| {
+                let dims: Vec<String> = s.iter().map(|d| format!("{:?}", d)).collect();
+                format!("shape=[{}]", dims.join(","))
+            }).unwrap_or_default();
+
+            let mut label = format!("[{}] {}", i, short);
+            if !tile_str.is_empty() { label += &format!("\\n{}", tile_str); }
+            if !shape_str.is_empty() { label += &format!("\\n{}", shape_str); }
+
+            writeln!(dot, "  {} [label=\"{}\"];", i, label).unwrap();
+            labels.push(short);
+
+            for ch in node.get_outputs() {
+                ch_producer.insert(ch, i);
+            }
+        }
+
+        for (i, node) in nodes.iter().enumerate() {
+            for ch in node.get_inputs() {
+                if let Some(&src) = ch_producer.get(&ch) {
+                    writeln!(dot, "  {} -> {};", src, i).unwrap();
+                }
+            }
+        }
+
+        dot.push_str("}\n");
+        (dot, labels)
+    }
 
     /// Try `assign_ports` on the packed groups.  If any group exceeds the
     /// port limit, split it into singletons and retry.  Repeats until all
@@ -98,8 +150,13 @@ mod test {
                     println!("  Splitting group {gid} '{}' ({} nodes, in={}, out={}) into singletons",
                         name, nids.len(), deg_in[gid], deg_out[gid]);
                     for (&nid, nt) in nids.iter().zip(nts.iter()) {
-                        let singleton_name = format!("{}", nt.name());
-                        new_groups.push((singleton_name, vec![nid], vec![nt.clone()]));
+                        if matches!(nt, NodeType::Meta) {
+                            new_groups.push(("PMU_3META_COMPUTE".to_string(), vec![nid],
+                                vec![NodeType::PMU, NodeType::Meta, NodeType::Meta, NodeType::Meta, NodeType::ElementWise]));
+                        } else {
+                            let singleton_name = format!("{}", nt.name());
+                            new_groups.push((singleton_name, vec![nid], vec![nt.clone()]));
+                        }
                     }
                     split_any = true;
                 } else {
@@ -115,7 +172,12 @@ mod test {
                 for (_, nids, nts) in &groups {
                     if nids.len() > 1 {
                         for (&nid, nt) in nids.iter().zip(nts.iter()) {
-                            new_groups.push((nt.name().to_string(), vec![nid], vec![nt.clone()]));
+                            if matches!(nt, NodeType::Meta) {
+                                new_groups.push(("PMU_3META_COMPUTE".to_string(), vec![nid],
+                                    vec![NodeType::PMU, NodeType::Meta, NodeType::Meta, NodeType::Meta, NodeType::ElementWise]));
+                            } else {
+                                new_groups.push((nt.name().to_string(), vec![nid], vec![nt.clone()]));
+                            }
                         }
                     } else {
                         new_groups.push((nts[0].name().to_string(), nids.clone(), nts.clone()));
@@ -164,6 +226,206 @@ mod test {
         }
     }
 
+    // =================== Downtile comparison HTML ======================
+
+    /// Write an interactive HTML that shows the pre-downtile graph on the
+    /// left and the post-downtile graph on the right.  Clicking a node in
+    /// the left pane highlights the corresponding downtiled nodes on the
+    /// right (using the `mapping` produced by `downtile_with_mapping`).
+    ///
+    /// Both DOT files are rendered to SVG via the `dot` CLI first, then
+    /// embedded in the HTML for instant display with pan/zoom.
+    fn write_downtile_comparison_html(
+        path: &str,
+        pre_dot: &str,
+        post_dot: &str,
+        pre_labels: &[String],
+        mapping: &[Vec<usize>],
+    ) {
+        use std::process::Command;
+
+        // Render DOTs to SVG via graphviz
+        let render_svg = |dot_src: &str| -> String {
+            let mut child = Command::new("dot")
+                .args(["-Tsvg"])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .expect("Failed to spawn `dot` – is graphviz installed?");
+            std::io::Write::write_all(&mut child.stdin.take().unwrap(), dot_src.as_bytes()).unwrap();
+            let out = child.wait_with_output().unwrap();
+            assert!(out.status.success(), "dot failed: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8(out.stdout).unwrap()
+        };
+
+        let pre_svg = render_svg(pre_dot);
+        let post_svg = render_svg(post_dot);
+
+        let mapping_json: String = {
+            let entries: Vec<String> = mapping.iter().map(|indices| {
+                let inner: Vec<String> = indices.iter().map(|i| i.to_string()).collect();
+                format!("[{}]", inner.join(","))
+            }).collect();
+            format!("[{}]", entries.join(","))
+        };
+
+        let labels_json: String = {
+            let entries: Vec<String> = pre_labels.iter().map(|l| {
+                format!("\"{}\"", l.replace('\\', "\\\\").replace('"', "\\\""))
+            }).collect();
+            format!("[{}]", entries.join(","))
+        };
+
+        // Escape backticks for JS template literals
+        let esc = |s: &str| s.replace('\\', "\\\\").replace('`', "\\`").replace("${", "\\${");
+
+        let html = format!(
+            r##"<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<title>Downtile Comparison</title>
+<style>
+* {{ margin:0; padding:0; box-sizing:border-box; }}
+body {{ font-family: system-ui, sans-serif; background:#222; color:#ddd; overflow:hidden; }}
+#bar {{ display:flex; align-items:center; gap:16px; padding:6px 16px;
+        background:#1a1a2e; border-bottom:1px solid #444; font-size:13px; }}
+#bar b {{ white-space:nowrap; }}
+#info {{ flex:1; color:#aaa; }}
+#bar button {{ padding:3px 10px; cursor:pointer; border:1px solid #555;
+              background:#333; color:#ddd; border-radius:4px; }}
+#bar button:hover {{ background:#555; }}
+#container {{ display:flex; height:calc(100vh - 34px); }}
+.pane {{ flex:1; overflow:hidden; position:relative; cursor:grab; }}
+.pane:active {{ cursor:grabbing; }}
+.pane-title {{ position:absolute; top:6px; left:10px; z-index:10;
+               background:rgba(30,30,50,0.85); padding:4px 10px;
+               border-radius:6px; font-size:12px; font-weight:700; }}
+.divider {{ width:3px; background:#444; cursor:col-resize; }}
+svg {{ background:white; border-radius:4px; }}
+svg text {{ font-size:11px; }}
+.node {{ cursor:pointer; }}
+.node.hl-origin polygon, .node.hl-origin ellipse {{
+  fill:#7c3aed !important; stroke:#5b21b6 !important; stroke-width:2.5px; }}
+.node.hl-origin text {{ fill:#fff !important; }}
+.node.hl-target polygon, .node.hl-target ellipse {{
+  fill:#e94560 !important; stroke:#b91c3a !important; stroke-width:2.5px; }}
+.node.hl-target text {{ fill:#fff !important; }}
+</style>
+</head>
+<body>
+<div id="bar">
+  <b>Downtile Comparison</b>
+  <span id="info">Click a node on the left → see its downtiled children on the right</span>
+  <button onclick="resetAll()">Reset view</button>
+</div>
+<div id="container">
+  <div class="pane" id="paneL">
+    <div class="pane-title" id="titleL">Pre-Downtile</div>
+  </div>
+  <div class="divider"></div>
+  <div class="pane" id="paneR">
+    <div class="pane-title" id="titleR">Post-Downtile</div>
+  </div>
+</div>
+<script>
+const MAPPING = {mapping_json};
+const LABELS  = {labels_json};
+
+// --- inject SVGs ---
+const paneL = document.getElementById('paneL');
+const paneR = document.getElementById('paneR');
+
+const tmpL = document.createElement('div');
+tmpL.innerHTML = `{esc_pre}`;
+const svgL = tmpL.querySelector('svg');
+paneL.appendChild(svgL);
+
+const tmpR = document.createElement('div');
+tmpR.innerHTML = `{esc_post}`;
+const svgR = tmpR.querySelector('svg');
+paneR.appendChild(svgR);
+
+[svgL, svgR].forEach(s => {{
+  s.removeAttribute('width'); s.removeAttribute('height');
+  s.style.transformOrigin = '0 0';
+}});
+
+// Build maps from graph-array index → SVG .node element using <title>.
+// The DOT node name IS the array index, so <title>N</title> → index N.
+function buildNodeMap(svg) {{
+  const m = {{}};
+  svg.querySelectorAll('.node').forEach(el => {{
+    const t = el.querySelector('title');
+    if (t) m[t.textContent.trim()] = el;
+  }});
+  return m;
+}}
+const preMap  = buildNodeMap(svgL);
+const postMap = buildNodeMap(svgR);
+const preCount  = Object.keys(preMap).length;
+const postCount = Object.keys(postMap).length;
+
+document.getElementById('titleL').textContent = `Pre-Downtile (${{preCount}} nodes)`;
+document.getElementById('titleR').textContent = `Post-Downtile (${{postCount}} nodes)`;
+
+// --- pan / zoom per pane ---
+function makePanZoom(pane, svg) {{
+  let s = 1, tx = 0, ty = 0, drag = false, lx = 0, ly = 0;
+  const apply = () => {{ svg.style.transform = `translate(${{tx}}px,${{ty}}px) scale(${{s}})`; }};
+  pane.addEventListener('wheel', e => {{
+    e.preventDefault();
+    const r = e.deltaY < 0 ? 1.12 : 1/1.12;
+    const rect = pane.getBoundingClientRect();
+    const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+    tx = mx - r * (mx - tx); ty = my - r * (my - ty); s *= r; apply();
+  }});
+  pane.addEventListener('mousedown', e => {{ if (e.target.closest('.node')) return; drag = true; lx = e.clientX; ly = e.clientY; }});
+  pane.addEventListener('mousemove', e => {{ if (!drag) return; tx += e.clientX - lx; ty += e.clientY - ly; lx = e.clientX; ly = e.clientY; apply(); }});
+  pane.addEventListener('mouseup', () => drag = false);
+  pane.addEventListener('mouseleave', () => drag = false);
+  return {{ reset() {{ s = 1; tx = 0; ty = 0; apply(); }} }};
+}}
+const pzL = makePanZoom(paneL, svgL);
+const pzR = makePanZoom(paneR, svgR);
+function resetAll() {{ pzL.reset(); pzR.reset(); }}
+
+// --- click-to-highlight (using <title>-based maps) ---
+let selected = null;
+Object.entries(preMap).forEach(([idx, el]) => {{
+  el.addEventListener('click', () => pick(+idx));
+}});
+
+function pick(idx) {{
+  svgL.querySelectorAll('.hl-origin').forEach(e => e.classList.remove('hl-origin'));
+  svgR.querySelectorAll('.hl-target').forEach(e => e.classList.remove('hl-target'));
+  if (selected === idx) {{ selected = null; document.getElementById('info').textContent = ''; return; }}
+  selected = idx;
+
+  if (preMap[idx]) preMap[idx].classList.add('hl-origin');
+
+  const targets = MAPPING[idx] || [];
+  targets.forEach(t => {{ if (postMap[t]) postMap[t].classList.add('hl-target'); }});
+
+  const label = LABELS[idx] || '?';
+  document.getElementById('info').textContent =
+      `Node ${{idx}} (${{label}}) → ${{targets.length}} downtiled node(s): [${{targets.join(', ')}}]`;
+
+  const first = svgR.querySelector('.hl-target');
+  if (first) first.scrollIntoView({{ behavior:'smooth', block:'center' }});
+}}
+</script>
+</body>
+</html>"##,
+            mapping_json = mapping_json,
+            labels_json = labels_json,
+            esc_pre = esc(&pre_svg),
+            esc_post = esc(&post_svg),
+        );
+
+        std::fs::write(path, html).unwrap();
+    }
+
     // ========================== Phase graph HTML =========================
 
     /// Generate an interactive HTML visualization with two panels:
@@ -184,6 +446,8 @@ mod test {
         fabric: &placer::CgraFabric,
         all_nodes: &[Box<dyn crate::hwsim::graph::nodes::Node>],
         pre_dt: &PreDowntileGraph,
+        #[allow(unused_variables)]
+        split_pg_by_phase: bool,
     ) {
         use dam::channel::ChannelID;
 
@@ -543,11 +807,22 @@ svg { display:block; }
         html.push_str("</svg>\n</div>\n");
 
         // ================================================================
-        // RIGHT PANEL + THIRD PANEL: empty SVGs, rendered by dagre in JS
+        // RIGHT PANEL(S) + ORIGINAL PANEL: empty SVGs, rendered by dagre in JS
         // ================================================================
-        html.push_str("<div class=\"panel\" id=\"pg-panel\">\n");
-        html.push_str("<div class=\"panel-title\">Program Graph (packed groups)</div>\n");
-        html.push_str("<svg id=\"pg-svg\"></svg>\n</div>\n");
+        if split_pg_by_phase {
+            for (pi, (pname, _)) in phases.iter().enumerate() {
+                html.push_str(&format!(
+                    "<div class=\"panel pg-phase-panel\" id=\"pg-panel-{}\">\n\
+                     <div class=\"panel-title\">Phase: {} (packed groups)</div>\n\
+                     <svg class=\"pg-svg-phase\" id=\"pg-svg-{}\" data-phase=\"{}\"></svg>\n</div>\n",
+                    pi, pname, pi, pi
+                ));
+            }
+        } else {
+            html.push_str("<div class=\"panel\" id=\"pg-panel\">\n");
+            html.push_str("<div class=\"panel-title\">Program Graph (packed groups)</div>\n");
+            html.push_str("<svg id=\"pg-svg\"></svg>\n</div>\n");
+        }
 
         html.push_str("<div class=\"panel\" id=\"orig-panel\">\n");
         html.push_str("<div class=\"panel-title\">Original Graph (pre-downtile)</div>\n");
@@ -567,6 +842,7 @@ svg { display:block; }
             format!("[{}]", entries.join(","))
         };
 
+        let split_flag = if split_pg_by_phase { "true" } else { "false" };
         html.push_str(&format!(r##"<script>
 const groupNids = {group_nids_json};
 const nodeLabels = {node_labels_json};
@@ -577,6 +853,7 @@ const groupInfo = {group_info_json};
 const origNodes = {orig_nodes_json};
 const origEdges = {orig_edges_json};
 const phaseCtxs = {phase_ctxs_json};
+const splitByPhase = {split_flag};
 
 const NS = 'http://www.w3.org/2000/svg';
 const tileColors = {{IO:'#5B9BD5',PM:'#E6C833',CU:'#ED7D31',MM:'#B070CC'}};
@@ -584,33 +861,37 @@ const phaseBg = ['#dbeafe','#fef3c7','#dcfce7','#fce7f3','#e0e7ff'];
 const ctxColors = ['#3b82f6','#f59e0b','#22c55e','#ec4899','#6366f1','#14b8a6','#f97316','#8b5cf6','#ef4444','#06b6d4'];
 
 // ====== Dagre layout for packed-groups graph ======
-function renderPgGraph() {{
+function renderPgGraphSingle(svgEl, filterPhase) {{
   const g = new dagre.graphlib.Graph();
   g.setGraph({{ rankdir:'TB', nodesep:18, ranksep:50, marginx:20, marginy:20 }});
   g.setDefaultEdgeLabel(() => ({{}}));
 
+  const gidSet = new Set();
   groupInfo.forEach(([gid, ty, phase, name, ctx]) => {{
+    if (filterPhase !== undefined && phase !== filterPhase) return;
     const nids = groupNids[gid] || [];
     const w = Math.max(50, nids.length * 22 + 20);
     g.setNode('g'+gid, {{ width:w, height:40, gid, ty, phase, name, ctx, nids }});
+    gidSet.add(gid);
   }});
-  conns.forEach(([s,d,w]) => g.setEdge('g'+s, 'g'+d, {{ weight:w, sctx:groupInfo[s][4], dctx:groupInfo[d][4] }}));
+  conns.forEach(([s,d,w]) => {{
+    if (!gidSet.has(s) || !gidSet.has(d)) return;
+    g.setEdge('g'+s, 'g'+d, {{ weight:w, sctx:groupInfo[s][4], dctx:groupInfo[d][4] }});
+  }});
 
   dagre.layout(g);
 
-  const svg = document.getElementById('pg-svg');
   const graph = g.graph();
-  svg.setAttribute('width', graph.width + 40);
-  svg.setAttribute('height', graph.height + 40);
-  svg.setAttribute('viewBox', `0 0 ${{graph.width+40}} ${{graph.height+40}}`);
+  svgEl.setAttribute('width', graph.width + 40);
+  svgEl.setAttribute('height', graph.height + 40);
+  svgEl.setAttribute('viewBox', `0 0 ${{graph.width+40}} ${{graph.height+40}}`);
 
-  // Defs for arrows
-  svg.innerHTML = `<defs>
-    <marker id="pg-arrow" viewBox="0 0 10 6" refX="10" refY="3" markerWidth="7" markerHeight="5" orient="auto-start-reverse"><path d="M0,0 L10,3 L0,6z" fill="#64748b"/></marker>
-    <marker id="pg-arrow-cross" viewBox="0 0 10 6" refX="10" refY="3" markerWidth="7" markerHeight="5" orient="auto-start-reverse"><path d="M0,0 L10,3 L0,6z" fill="#ef4444"/></marker>
+  const suffix = filterPhase !== undefined ? '-p'+filterPhase : '';
+  svgEl.innerHTML = `<defs>
+    <marker id="pg-arrow${{suffix}}" viewBox="0 0 10 6" refX="10" refY="3" markerWidth="7" markerHeight="5" orient="auto-start-reverse"><path d="M0,0 L10,3 L0,6z" fill="#64748b"/></marker>
+    <marker id="pg-arrow-cross${{suffix}}" viewBox="0 0 10 6" refX="10" refY="3" markerWidth="7" markerHeight="5" orient="auto-start-reverse"><path d="M0,0 L10,3 L0,6z" fill="#ef4444"/></marker>
   </defs>`;
 
-  // Edges first (behind nodes)
   g.edges().forEach((e,i) => {{
     const ed = g.edge(e);
     const pts = ed.points;
@@ -622,16 +903,15 @@ function renderPgGraph() {{
     path.setAttribute('stroke', cross ? '#ef4444' : '#64748b');
     path.setAttribute('stroke-width', cross ? '2' : '1.2');
     path.setAttribute('opacity', cross ? '0.6' : '0.35');
-    path.setAttribute('marker-end', cross ? 'url(#pg-arrow-cross)' : 'url(#pg-arrow)');
+    path.setAttribute('marker-end', cross ? `url(#pg-arrow-cross${{suffix}})` : `url(#pg-arrow${{suffix}})`);
     path.classList.add('pg-edge');
     path.dataset.src = e.v.slice(1);
     path.dataset.dst = e.w.slice(1);
     path.dataset.sctx = ed.sctx;
     path.dataset.dctx = ed.dctx;
-    svg.appendChild(path);
+    svgEl.appendChild(path);
   }});
 
-  // Group nodes
   g.nodes().forEach(id => {{
     const n = g.node(id);
     const x = n.x - n.width/2, y = n.y - n.height/2;
@@ -658,7 +938,6 @@ function renderPgGraph() {{
     lbl.textContent = `g${{n.gid}} (${{n.ty}})`;
     grp.appendChild(lbl);
 
-    // Inner nodes
     const nids = n.nids;
     const sp = 20, pad = 10;
     nids.forEach((nid, i) => {{
@@ -679,8 +958,19 @@ function renderPgGraph() {{
       grp.appendChild(ng);
     }});
 
-    svg.appendChild(grp);
+    svgEl.appendChild(grp);
   }});
+}}
+
+function renderPgGraph() {{
+  if (splitByPhase) {{
+    document.querySelectorAll('.pg-svg-phase').forEach(svg => {{
+      const pi = +svg.dataset.phase;
+      renderPgGraphSingle(svg, pi);
+    }});
+  }} else {{
+    renderPgGraphSingle(document.getElementById('pg-svg'));
+  }}
 }}
 
 // ====== Dagre layout for original pre-downtile graph ======
@@ -1052,6 +1342,71 @@ attachHover(origNodeEls, el => {{
         }
     }
 
+    /// Post-process a BSV file: for every AW_Linear config, comment out
+    /// the io1 line and insert a Printer on the first available mu slot
+    /// with the same input_idx.
+    fn rewrite_aw_to_printer(path: &str) {
+        let Ok(content) = std::fs::read_to_string(path) else { return; };
+        let lines: Vec<&str> = content.lines().collect();
+        let mut out: Vec<String> = Vec::with_capacity(lines.len());
+        let mut i = 0;
+        let mut rewrites = 0usize;
+        while i < lines.len() {
+            let line = lines[i];
+            if line.contains("Tag_AW_Linear") {
+                // Extract input_idx from the AW config
+                let input_idx = line
+                    .find("input_idx:")
+                    .and_then(|start| {
+                        let rest = &line[start + "input_idx:".len()..];
+                        let trimmed = rest.trim_start();
+                        let end = trimmed.find(|c: char| !c.is_ascii_digit()).unwrap_or(trimmed.len());
+                        trimmed[..end].parse::<usize>().ok()
+                    })
+                    .unwrap_or(0);
+
+                // Comment out the io1 AW line
+                let indent = &line[..line.len() - line.trim_start().len()];
+                out.push(format!(
+                    "{}io1: tagged Invalid, // {}",
+                    indent,
+                    line.trim()
+                ));
+                i += 1;
+
+                // Find next mu slot that is tagged Invalid and replace it
+                let mut replaced_mu = false;
+                while i < lines.len() {
+                    let mline = lines[i];
+                    if !replaced_mu && mline.contains("tagged Invalid /* no meta node") {
+                        let mindent = &mline[..mline.len() - mline.trim_start().len()];
+                        let field = mline.trim_start().split(':').next().unwrap_or("mu1");
+                        out.push(format!(
+                            "{}{}: tagged Valid (tagged Tag_Printer PrinterConfig {{input_idx: {}}}),",
+                            mindent, field, input_idx
+                        ));
+                        replaced_mu = true;
+                        i += 1;
+                        continue;
+                    }
+                    if mline.contains("config_") && mline.contains("= Reconfigurable") {
+                        break;
+                    }
+                    out.push(mline.to_string());
+                    i += 1;
+                }
+                rewrites += 1;
+            } else {
+                out.push(line.to_string());
+                i += 1;
+            }
+        }
+        if rewrites > 0 {
+            let _ = std::fs::write(path, out.join("\n") + "\n");
+            println!("  AW→Printer rewrite: {rewrites} config(s) in {path}");
+        }
+    }
+
     // ========================== Fabric builder ==========================
 
     /// Build a fabric that satisfies tile-type demand, following the
@@ -1203,6 +1558,159 @@ attachHover(origNodeEls, el => {{
         }
     }
 
+    /// Forward-propagate `out_shape` through the graph so that nodes created
+    /// by post-downtile passes (SiluToExp, PartitionToTree, etc.) inherit
+    /// their producer's downtiled iteration shape.
+    fn propagate_out_shapes(nodes: &mut [Box<dyn Node>]) {
+        use crate::hwsim::graph::tile::SymTileDim;
+
+        let n = nodes.len();
+        let mut shapes: Vec<Option<Vec<SymTileDim>>> = vec![None; n];
+
+        for (idx, node) in nodes.iter().enumerate() {
+            shapes[idx] = node.get_meta().out_shape.clone();
+        }
+
+        let mut channel_to_producer: HashMap<dam::channel::ChannelID, usize> = HashMap::new();
+        for (idx, node) in nodes.iter().enumerate() {
+            for ch in node.get_outputs() {
+                channel_to_producer.insert(ch, idx);
+            }
+        }
+
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for idx in 0..n {
+                if shapes[idx].is_some() {
+                    continue;
+                }
+                for ch in nodes[idx].get_inputs() {
+                    if let Some(&pred) = channel_to_producer.get(&ch) {
+                        if let Some(ref s) = shapes[pred] {
+                            shapes[idx] = Some(s.clone());
+                            changed = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut propagated = 0usize;
+        for (idx, node) in nodes.iter_mut().enumerate() {
+            if node.get_meta().out_shape.is_none() {
+                if let Some(ref s) = shapes[idx] {
+                    node.get_meta_mut().out_shape = Some(s.clone());
+                    propagated += 1;
+                }
+            }
+        }
+        println!("out_shape propagation: filled {} nodes", propagated);
+    }
+
+    // ============ Forward stream-shape propagation =====================
+
+    /// Build a map from every output `ChannelID` to the tiled iteration
+    /// shape of the stream flowing through it.  IO source nodes
+    /// (`AddressReader`, `AddressReaderRef`, `RandomAddressReader`,
+    /// `SelectGen`, `MetaDataGen`) seed the map; compute nodes propagate
+    /// shapes forward using simple rules (shape-preserving for
+    /// elementwise, rank-reducing for `AccumBigTile`, etc.).
+    fn propagate_stream_shapes(
+        graph: &[Box<dyn Node>],
+    ) -> HashMap<dam::channel::ChannelID, Vec<crate::hwsim::graph::tile::SymTileDim>> {
+        use crate::hwsim::graph::{nodes, tile::SymTileDim};
+        use dam::channel::ChannelID;
+
+        let mut shapes: HashMap<ChannelID, Vec<SymTileDim>> = HashMap::new();
+
+        for _pass in 0..20 {
+            let mut changed = false;
+            for node in graph.iter() {
+                let outputs = node.get_outputs();
+                if outputs.iter().all(|o| shapes.contains_key(o)) {
+                    continue;
+                }
+
+                // --- IO sources: seed from stored fields ---
+                if let Some(ar) = node.as_any().downcast_ref::<nodes::AddressReader>() {
+                    for o in &outputs {
+                        changed |= shapes.insert(*o, ar.out_shape_tiled.clone()).is_none();
+                    }
+                    continue;
+                }
+                if let Some(ar) = node.as_any().downcast_ref::<nodes::AddressReaderRef>() {
+                    for o in &outputs {
+                        changed |= shapes.insert(*o, ar.out_shape_tiled.clone()).is_none();
+                    }
+                    continue;
+                }
+                if let Some(rar) = node.as_any().downcast_ref::<nodes::RandomAddressReader>() {
+                    for o in &outputs {
+                        changed |= shapes.insert(*o, rar.tensor_shape_tiled.clone()).is_none();
+                    }
+                    continue;
+                }
+                if let Some(sg) = node.as_any().downcast_ref::<nodes::SelectGen>() {
+                    if let Some(ref ts) = sg.tensor_shape_tiled {
+                        for o in &outputs { changed |= shapes.insert(*o, ts.clone()).is_none(); }
+                    }
+                    continue;
+                }
+                if let Some(md) = node.as_any().downcast_ref::<nodes::MetaDataGen>() {
+                    if let Some(ref ts) = md.tensor_shape_tiled {
+                        for o in &outputs { changed |= shapes.insert(*o, ts.clone()).is_none(); }
+                    }
+                    continue;
+                }
+
+                // --- AccumBigTile: `sum` loses `rank` inner dims ---
+                if let Some(abt) = node.as_any().downcast_ref::<nodes::AccumBigTile>() {
+                    if let Some(in_shape) = shapes.get(&abt.input_in).cloned() {
+                        let r = abt.rank;
+                        let sum_shape = if in_shape.len() > r {
+                            in_shape[..in_shape.len() - r].to_vec()
+                        } else {
+                            vec![]
+                        };
+                        changed |= shapes.insert(abt.sum, sum_shape).is_none();
+                        changed |= shapes.insert(abt.output_partial_sum, in_shape).is_none();
+                    }
+                    continue;
+                }
+
+                // --- Flatten: merge adjacent dimension at `ranks[0]` ---
+                if let Some(fl) = node.as_any().downcast_ref::<nodes::Flatten>() {
+                    if let Some(in_shape) = shapes.get(&fl.input).cloned() {
+                        let mut out = in_shape;
+                        if fl.ranks.len() == 1 {
+                            let r = fl.ranks[0];
+                            if r > 0 && r < out.len() {
+                                let merged = out[r - 1].clone() * out[r].clone();
+                                out[r - 1] = merged;
+                                out.remove(r);
+                            }
+                        }
+                        changed |= shapes.insert(fl.output, out).is_none();
+                    }
+                    continue;
+                }
+
+                // --- Default: pass first known input shape to all outputs ---
+                let inputs = node.get_inputs();
+                if let Some(in_shape) = inputs.iter().find_map(|i| shapes.get(i)).cloned() {
+                    for o in &outputs {
+                        changed |= shapes.insert(*o, in_shape.clone()).is_none();
+                    }
+                }
+            }
+            if !changed { break; }
+        }
+
+        shapes
+    }
+
     // ========================== PnR pipeline ==========================
 
     fn run_pb_pnr(
@@ -1262,22 +1770,30 @@ attachHover(origNodeEls, el => {{
         );
         println!("Post-passes: {} nodes", graph.len());
 
-        // Pack
+        // Pack, then port-safe split *before* fabric sizing and placement so
+        // placement indices match codegen group indices.
         let (nodes, packed_groups) = run_packing(
             graph,
             "packing_sweep_results_multi_detailed.csv",
         );
-        write_packing_dot(&output_name, &nodes, &packed_groups);
-        write_packing_summary(&output_name, &packed_groups);
+        let n_packed = packed_groups.len();
+        let safe_packed = ensure_port_safe(&nodes, packed_groups);
+        println!(
+            "  Groups after port-safe splitting: {} (was {})",
+            safe_packed.len(),
+            n_packed
+        );
+        write_packing_dot(&output_name, &nodes, &safe_packed);
+        write_packing_summary(&output_name, &safe_packed);
 
         // Fabric sizing
-        let (groups, _) = placer::extract_problem(&nodes, &packed_groups);
+        let (groups, _) = placer::extract_problem(&nodes, &safe_packed);
         let fabric = fabric.unwrap_or_else(|| {
             if split_contexts {
                 let (_, group_ctx) =
-                    placer::build_co_location_from_contexts(&nodes, &packed_groups);
+                    placer::build_co_location_from_contexts(&nodes, &safe_packed);
                 let blocked =
-                    placer::detect_cross_context_blocking(&nodes, &packed_groups, &group_ctx);
+                    placer::detect_cross_context_blocking(&nodes, &safe_packed, &group_ctx);
 
                 let mut contexts: Vec<usize> = group_ctx.values().copied().collect();
                 contexts.sort_unstable();
@@ -1313,20 +1829,20 @@ attachHover(origNodeEls, el => {{
         let placement = run_placement_with_fabric(
             &output_name,
             &nodes,
-            &packed_groups,
+            &safe_packed,
             Some(fabric.clone()),
         );
 
-        let (groups, connections) = placer::extract_problem(&nodes, &packed_groups);
+        let (groups, connections) = placer::extract_problem(&nodes, &safe_packed);
         let final_fabric = placement.final_fabric.as_ref().unwrap_or(&fabric);
         placement.print_ascii(final_fabric, &groups);
 
         if split_contexts {
-            let cluster = placer::cluster_membership_from_contexts(&nodes, &packed_groups);
+            let cluster = placer::cluster_membership_from_contexts(&nodes, &safe_packed);
             let (co_loc, group_ctx) =
-                placer::build_co_location_from_contexts(&nodes, &packed_groups);
+                placer::build_co_location_from_contexts(&nodes, &safe_packed);
             let blocked =
-                placer::detect_cross_context_blocking(&nodes, &packed_groups, &group_ctx);
+                placer::detect_cross_context_blocking(&nodes, &safe_packed, &group_ctx);
             let problem = placer::PlacementProblem {
                 fabric: final_fabric.clone(),
                 groups: groups.clone(),
@@ -1346,7 +1862,7 @@ attachHover(origNodeEls, el => {{
                 &format!("{output_name}_placement_map.html"),
                 final_fabric,
                 &groups,
-                &packed_groups,
+                &safe_packed,
                 &nodes,
                 &placement.state.pos,
                 &problem.co_location_sets,
@@ -1375,7 +1891,7 @@ attachHover(origNodeEls, el => {{
                 &format!("{output_name}_placement_map.html"),
                 final_fabric,
                 &groups,
-                &packed_groups,
+                &safe_packed,
                 &nodes,
                 &placement.state.pos,
                 &Vec::new(),
@@ -1384,11 +1900,6 @@ attachHover(origNodeEls, el => {{
                 Some(&notes),
             );
         }
-
-        // Split groups that exceed the port limit before codegen
-        let safe_packed = ensure_port_safe(&nodes, packed_groups);
-        println!("  Groups after port-safe splitting: {} (was {})",
-            safe_packed.len(), groups.len());
 
         // Codegen (best-effort)
         let codegen_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1556,14 +2067,21 @@ attachHover(origNodeEls, el => {{
         propagate_contexts(&mut graph);
         println!("Post-passes: {} nodes", graph.len());
 
-        let (all_nodes, all_packed) = run_packing(
+        let (all_nodes, packed_groups) = run_packing(
             graph,
             "packing_sweep_results_multi_detailed.csv",
         );
+        let n_packed = packed_groups.len();
+        let safe_packed = ensure_port_safe(&all_nodes, packed_groups);
+        println!(
+            "  Groups after port-safe splitting: {} (was {})",
+            safe_packed.len(),
+            n_packed
+        );
 
-        let (groups, connections) = placer::extract_problem(&all_nodes, &all_packed);
+        let (groups, connections) = placer::extract_problem(&all_nodes, &safe_packed);
 
-        let group_ctxs: Vec<usize> = all_packed.iter().map(|(_, nids, _)| {
+        let group_ctxs: Vec<usize> = safe_packed.iter().map(|(_, nids, _)| {
             nids.iter()
                 .filter_map(|&nid| all_nodes[nid].get_meta().context)
                 .next()
@@ -1576,7 +2094,7 @@ attachHover(origNodeEls, el => {{
             .collect();
 
         let cross_blocked = placer::detect_cross_context_blocking(
-            &all_nodes, &all_packed, &group_context_map,
+            &all_nodes, &safe_packed, &group_context_map,
         );
 
         // Map context → phase index
@@ -1612,7 +2130,7 @@ attachHover(origNodeEls, el => {{
             }
         }
 
-        report_tile_demand("ALL contexts combined", &all_nodes, &all_packed);
+        report_tile_demand("ALL contexts combined", &all_nodes, &safe_packed);
 
         // Compute per-phase max tile demand including backward-blocking
         // reservations, so the fabric is large enough for every phase.
@@ -1876,7 +2394,7 @@ attachHover(origNodeEls, el => {{
             // Pre-placed native groups already have positions in placed_positions
 
             let phase_packed: Vec<(String, Vec<usize>, Vec<crate::hwsim::passes::nodetype::NodeType>)> =
-                native_indices.iter().map(|&old_id| all_packed[old_id].clone()).collect();
+                native_indices.iter().map(|&old_id| safe_packed[old_id].clone()).collect();
 
             let title = format!("Phase '{phase_name}' — {output_name}");
             let notes = format!(
@@ -1996,24 +2514,18 @@ attachHover(origNodeEls, el => {{
             &groups,
             &connections,
             &group_ctxs,
-            &all_packed,
+            &safe_packed,
             &placed_positions,
             &fabric,
             &all_nodes,
             &pre_dt,
+            false,
         );
 
         // Full-graph codegen using combined placement from all phases.
-        // First, split any groups that exceed the 4-port limit.
         let combined_placement: HashMap<usize, (usize, usize)> = placed_positions;
         let output_name = format!("{base}_p{par_factor}_phased");
         println!("\n--- Bluespec codegen (full graph, combined placement) ---");
-
-        let safe_packed = ensure_port_safe(&all_nodes, all_packed);
-        println!("  Groups after port-safe splitting: {} (was {})",
-            safe_packed.len(),
-            groups.len(),
-        );
 
         let codegen_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             run_bluespec_codegen(
@@ -2091,5 +2603,641 @@ attachHover(origNodeEls, el => {{
     #[test]
     fn attention_layernorm_ctx_p4() {
         run_pb_pnr("examples/attention_layernorm.pb", 4, None, true);
+    }
+
+    // ========================== AW/AR phase-boundary variant ==============
+
+    /// Replace cross-phase direct channel connections with AW → AR pairs
+    /// Move Bufferize nodes (and their token-loop partners) that straddle
+    /// phase boundaries into the consumer's phase.  Must run before
+    /// `propagate_out_shapes` so that the AR shapes reflect the pre-Bufferize
+    /// stream, and before `insert_aw_ar_at_phase_boundaries`.
+    fn push_straddling_bufferize_to_consumer(
+        graph: &mut Vec<Box<dyn Node>>,
+        phases: &[(&str, Vec<usize>)],
+    ) {
+        use crate::hwsim::graph::nodes::Bufferize;
+        use crate::hwsim::passes::downtiler::compute_token_channels;
+
+        let mut ctx_to_phase: HashMap<usize, usize> = HashMap::new();
+        for (pi, (_, ctxs)) in phases.iter().enumerate() {
+            for &c in ctxs { ctx_to_phase.insert(c, pi); }
+        }
+
+        let token_chs = compute_token_channels(graph.as_slice());
+
+        let mut ch_to_consumer: HashMap<ChannelID, usize> = HashMap::new();
+        for (i, n) in graph.iter().enumerate() {
+            for ch in n.get_inputs() {
+                ch_to_consumer.insert(ch, i);
+            }
+        }
+
+        let mut reassignments: Vec<(usize, usize)> = Vec::new();
+
+        for (buf_idx, node) in graph.iter().enumerate() {
+            let buf = match node.as_any().downcast_ref::<Bufferize>() {
+                Some(b) => b,
+                None => continue,
+            };
+            let buf_ctx = node.get_meta().context.unwrap_or(0);
+            let buf_phase = ctx_to_phase.get(&buf_ctx).copied().unwrap_or(usize::MAX);
+            if buf_phase == usize::MAX { continue; }
+
+            let mut consumer_ctx = None;
+            for ch in &buf.data_outputs {
+                if let Some(&cidx) = ch_to_consumer.get(ch) {
+                    let cctx = graph[cidx].get_meta().context.unwrap_or(0);
+                    let cphase = ctx_to_phase.get(&cctx).copied().unwrap_or(usize::MAX);
+                    if cphase != buf_phase && cphase != usize::MAX {
+                        consumer_ctx = Some(cctx);
+                        break;
+                    }
+                }
+            }
+
+            let target_ctx = match consumer_ctx {
+                Some(c) => c,
+                None => continue,
+            };
+
+            println!(
+                "  Bufferize push: Bufferize {} (ctx {}) straddles into consumer ctx {} — reassigning",
+                buf_idx, buf_ctx, target_ctx,
+            );
+            reassignments.push((buf_idx, target_ctx));
+
+            let mut queue: Vec<ChannelID> = buf.token_outputs.clone();
+            let mut visited: std::collections::HashSet<usize> = std::collections::HashSet::new();
+            while let Some(ch) = queue.pop() {
+                if !token_chs.contains(&ch) { continue; }
+                if let Some(&cidx) = ch_to_consumer.get(&ch) {
+                    if !visited.insert(cidx) { continue; }
+                    if graph[cidx].as_any().downcast_ref::<Bufferize>().is_some() {
+                        continue;
+                    }
+                    println!(
+                        "    also reassigning token-loop node {} (ctx {:?}) → ctx {}",
+                        cidx, graph[cidx].get_meta().context, target_ctx,
+                    );
+                    reassignments.push((cidx, target_ctx));
+                    for out_ch in graph[cidx].get_outputs() {
+                        queue.push(out_ch);
+                    }
+                }
+            }
+        }
+
+        for (idx, new_ctx) in reassignments {
+            graph[idx].get_meta_mut().context = Some(new_ctx);
+        }
+    }
+
+    /// Push Broadcast nodes whose *all* output consumers now live in a single
+    /// different phase into that consumer phase.  Must run AFTER
+    /// `push_straddling_bufferize_to_consumer` so that Bufferize nodes have
+    /// already been relocated.
+    fn push_straddling_broadcast_to_consumer(
+        graph: &mut Vec<Box<dyn Node>>,
+        phases: &[(&str, Vec<usize>)],
+    ) {
+        use crate::hwsim::graph::nodes::Broadcast;
+
+        let mut ctx_to_phase: HashMap<usize, usize> = HashMap::new();
+        for (pi, (_, ctxs)) in phases.iter().enumerate() {
+            for &c in ctxs { ctx_to_phase.insert(c, pi); }
+        }
+
+        let mut ch_to_consumer: HashMap<ChannelID, usize> = HashMap::new();
+        for (i, n) in graph.iter().enumerate() {
+            for ch in n.get_inputs() { ch_to_consumer.insert(ch, i); }
+        }
+
+        let mut reassignments: Vec<(usize, usize)> = Vec::new();
+
+        for (idx, node) in graph.iter().enumerate() {
+            if node.as_any().downcast_ref::<Broadcast>().is_none() { continue; }
+            let bctx = node.get_meta().context.unwrap_or(0);
+            let bphase = ctx_to_phase.get(&bctx).copied().unwrap_or(usize::MAX);
+            if bphase == usize::MAX { continue; }
+
+            let mut target_ctx: Option<usize> = None;
+            let mut all_same = true;
+            for ch in node.get_outputs() {
+                if let Some(&cidx) = ch_to_consumer.get(&ch) {
+                    let cctx = graph[cidx].get_meta().context.unwrap_or(0);
+                    let cphase = ctx_to_phase.get(&cctx).copied().unwrap_or(usize::MAX);
+                    if cphase == bphase { all_same = false; break; }
+                    match target_ctx {
+                        None => target_ctx = Some(cctx),
+                        Some(prev) if ctx_to_phase.get(&prev) != ctx_to_phase.get(&cctx) => {
+                            all_same = false; break;
+                        }
+                        _ => { target_ctx = Some(cctx); }
+                    }
+                }
+            }
+
+            if all_same {
+                if let Some(tc) = target_ctx {
+                    println!(
+                        "  Broadcast push: Broadcast {} (ctx {}) all consumers in ctx {} — reassigning",
+                        idx, bctx, tc,
+                    );
+                    reassignments.push((idx, tc));
+                }
+            }
+        }
+
+        for (idx, new_ctx) in reassignments {
+            graph[idx].get_meta_mut().context = Some(new_ctx);
+        }
+    }
+
+    /// (going through memory). Each cross-phase channel is cut: the producing
+    /// side gets an AddressWriter, the consuming side gets an AddressReader.
+    /// This eliminates cross-phase tile blocking — each phase is independent.
+    fn insert_aw_ar_at_phase_boundaries(
+        graph: &mut Vec<Box<dyn Node>>,
+        phases: &[(&str, Vec<usize>)],
+    ) -> usize {
+        use crate::hwsim::graph::nodes::{AddressWriter, AddressReader};
+        use crate::hwsim::graph::tile::SymTileDim;
+        use crate::hwsim::scalar::Scalar;
+        use crate::hwsim::passes::downtiler::compute_token_channels;
+
+        let mut ctx_to_phase: HashMap<usize, usize> = HashMap::new();
+        for (pi, (_, ctxs)) in phases.iter().enumerate() {
+            for &c in ctxs { ctx_to_phase.insert(c, pi); }
+        }
+
+        let token_chs = compute_token_channels(graph.as_slice());
+
+        let mut ch_to_prod: HashMap<ChannelID, usize> = HashMap::new();
+        for (idx, node) in graph.iter().enumerate() {
+            for ch in node.get_outputs() {
+                ch_to_prod.insert(ch, idx);
+            }
+        }
+
+        let mut cross_edges: Vec<(ChannelID, usize, usize)> = Vec::new();
+        for (cons_idx, node) in graph.iter().enumerate() {
+            let cons_ctx = node.get_meta().context.unwrap_or(0);
+            let cons_phase = ctx_to_phase.get(&cons_ctx).copied().unwrap_or(usize::MAX);
+            for ch in node.get_inputs() {
+                if token_chs.contains(&ch) {
+                    continue; // never cut token channels
+                }
+                if let Some(&prod_idx) = ch_to_prod.get(&ch) {
+                    let prod_ctx = graph[prod_idx].get_meta().context.unwrap_or(0);
+                    let prod_phase = ctx_to_phase.get(&prod_ctx).copied().unwrap_or(usize::MAX);
+                    if prod_phase != cons_phase
+                        && prod_phase != usize::MAX
+                        && cons_phase != usize::MAX
+                    {
+                        cross_edges.push((ch, prod_idx, cons_idx));
+                    }
+                }
+            }
+        }
+
+        let n = cross_edges.len();
+        println!("  Found {} cross-phase channels to replace with AW→AR", n);
+
+        let mut next_file_id = 1000;
+        let mut new_nodes: Vec<Box<dyn Node>> = Vec::new();
+
+        for (ch, prod_idx, cons_idx) in &cross_edges {
+            let prod_ctx = graph[*prod_idx].get_meta().context.unwrap_or(0);
+            let cons_ctx = graph[*cons_idx].get_meta().context.unwrap_or(0);
+            let tile_size = graph[*prod_idx]
+                .get_tile_size()
+                .or_else(|| graph[*cons_idx].get_tile_size())
+                .unwrap_or([SymTileDim::Static(16), SymTileDim::Static(16)]);
+
+            let shape = graph[*prod_idx].get_meta().out_shape.clone()
+                .unwrap_or_else(|| {
+                    println!("    WARNING: no out_shape on producer node {:?}, falling back to [1]", graph[*prod_idx].get_id());
+                    vec![SymTileDim::Static(1)]
+                });
+
+            // Row-major contiguous strides for a flat memory buffer
+            let stride: Vec<SymTileDim> = {
+                let mut s = Vec::with_capacity(shape.len());
+                for i in 0..shape.len() {
+                    let mut prod = SymTileDim::Static(1);
+                    for j in (i + 1)..shape.len() {
+                        prod = prod * shape[j].clone();
+                    }
+                    s.push(prod);
+                }
+                s
+            };
+
+            println!(
+                "    Boundary {}: shape {:?}, tile {:?}",
+                next_file_id - 1000, shape, tile_size,
+            );
+
+            let aw_out = ChannelID::new();
+            let mut aw = AddressWriter::new_with_tile_size(
+                *ch, aw_out, next_file_id,
+                tile_size.clone(), shape.clone(), Scalar::FP32(0.0),
+            );
+            aw.meta.context = Some(prod_ctx);
+            aw.meta.placement_group = Some(10000 + next_file_id);
+
+            let ar_in = ChannelID::new();
+            let ar_out = ChannelID::new();
+            let mut ar = AddressReader::new_with_tile_size(
+                ar_in, ar_out, next_file_id,
+                tile_size.clone(),
+                shape.clone(), stride, shape.clone(),
+                false, Scalar::FP32(0.0),
+            );
+            ar.meta.context = Some(cons_ctx);
+            ar.meta.placement_group = Some(10001 + next_file_id);
+
+            graph[*cons_idx].rewrite_source(*ch, vec![ar_out]);
+
+            println!(
+                "    Boundary {}: ctx {} (phase {}) →[AW]→ memory →[AR]→ ctx {} (phase {}), file_id={}",
+                next_file_id - 1000,
+                prod_ctx,
+                ctx_to_phase.get(&prod_ctx).unwrap_or(&999),
+                cons_ctx,
+                ctx_to_phase.get(&cons_ctx).unwrap_or(&999),
+                next_file_id,
+            );
+            println!(
+                "      producer node {} (id={}, ctx={:?}) = {:?}",
+                prod_idx,
+                graph[*prod_idx].get_id(),
+                graph[*prod_idx].get_meta().context,
+                format!("{:?}", graph[*prod_idx]).split('{').next().unwrap_or("?").trim(),
+            );
+            println!(
+                "      consumer node {} (id={}, ctx={:?}) = {:?}",
+                cons_idx,
+                graph[*cons_idx].get_id(),
+                graph[*cons_idx].get_meta().context,
+                format!("{:?}", graph[*cons_idx]).split('{').next().unwrap_or("?").trim(),
+            );
+
+            new_nodes.push(Box::new(aw));
+            new_nodes.push(Box::new(ar));
+            next_file_id += 1;
+        }
+
+        graph.extend(new_nodes);
+        n
+    }
+
+    #[test]
+    fn attention_layernorm_phased_3phase_aw_ar() {
+        let hardware_tile_size = 16;
+        let par_factor = 1;
+        let pb_file = "examples/attention_layernorm.pb";
+        let base = pb_file.replace(".pb", "");
+
+        let phases: Vec<(&str, Vec<usize>)> = vec![
+            ("qkv",  vec![1, 2, 3]),
+            ("attn", vec![4, 5]),
+            ("out",  vec![0, 6]),
+        ];
+
+        println!("\n========================================");
+        println!("Phased PnR (AW/AR boundaries): {pb_file}");
+        println!("========================================");
+
+        let (mut nodes, op_groups) = load_graph_before_downtile_with_groups(pb_file);
+        apply_protobuf_colors(&mut nodes, &op_groups);
+
+        // Generate raw protobuf graph DOT with shapes + phase boundary cuts.
+        {
+            use std::fmt::Write;
+            let phase_colors = ["#ffe0e0", "#e0ffe0", "#e0e0ff", "#fff0d0", "#f0e0ff", "#d0ffff", "#ffe0f0"];
+            let mut ctx_to_phase: HashMap<usize, usize> = HashMap::new();
+            for (pi, (_, ctxs)) in phases.iter().enumerate() {
+                for &c in ctxs { ctx_to_phase.insert(c, pi); }
+            }
+            let mut ch_prod: HashMap<ChannelID, usize> = HashMap::new();
+            for (i, n) in nodes.iter().enumerate() {
+                for ch in n.get_outputs() { ch_prod.insert(ch, i); }
+            }
+
+            let mut dot = String::from("digraph protobuf_graph {\n  rankdir=TB;\n  node [shape=box, style=filled];\n");
+            for (pi, (pname, _)) in phases.iter().enumerate() {
+                let color = phase_colors.get(pi).unwrap_or(&"#f0f0f0");
+                writeln!(dot, "  // Phase {}: {} (color {})", pi, pname, color).unwrap();
+            }
+            dot.push_str("\n");
+
+            for (i, node) in nodes.iter().enumerate() {
+                let dbg = format!("{:?}", node);
+                let short = dbg.split('{').next().unwrap_or("?").trim();
+                let id = node.get_id();
+                let ctx = node.get_meta().context.unwrap_or(0);
+                let phase = ctx_to_phase.get(&ctx).copied().unwrap_or(999);
+                let phase_name = phases.get(phase).map(|(n, _)| *n).unwrap_or("?");
+                let tile_str = node.get_tile_size()
+                    .map(|[r, c]| format!("tile=[{:?},{:?}]", r, c))
+                    .unwrap_or_default();
+                let shape_str = node.get_meta().out_shape.as_ref()
+                    .map(|s| {
+                        let dims: Vec<String> = s.iter().map(|d| format!("{:?}", d)).collect();
+                        format!("shape=[{}]", dims.join(","))
+                    }).unwrap_or_default();
+
+                let color = phase_colors.get(phase).unwrap_or(&"#f0f0f0");
+                let mut label = format!("id={} {}\\nctx={} ({})", id, short, ctx, phase_name);
+                if !tile_str.is_empty() { label += &format!("\\n{}", tile_str); }
+                if !shape_str.is_empty() { label += &format!("\\n{}", shape_str); }
+
+                writeln!(dot, "  n{} [label=\"{}\" fillcolor=\"{}\"];", i, label, color).unwrap();
+            }
+
+            dot.push_str("\n");
+            for (i, node) in nodes.iter().enumerate() {
+                let cons_ctx = node.get_meta().context.unwrap_or(0);
+                let cons_phase = ctx_to_phase.get(&cons_ctx).copied().unwrap_or(999);
+                for ch in node.get_inputs() {
+                    if let Some(&src) = ch_prod.get(&ch) {
+                        let prod_ctx = nodes[src].get_meta().context.unwrap_or(0);
+                        let prod_phase = ctx_to_phase.get(&prod_ctx).copied().unwrap_or(999);
+                        if prod_phase != cons_phase {
+                            writeln!(dot, "  n{} -> n{} [color=red, style=dashed, penwidth=3, label=\"CUT\"];", src, i).unwrap();
+                        } else {
+                            writeln!(dot, "  n{} -> n{};", src, i).unwrap();
+                        }
+                    }
+                }
+            }
+            dot.push_str("}\n");
+            let path = format!("{base}_protobuf_phased.dot");
+            std::fs::write(&path, &dot).unwrap();
+            println!("Wrote raw protobuf graph with phase cuts: {path}");
+        }
+
+        // --- Phase splitting BEFORE downtiling ---
+        // Push straddling Bufferize nodes into the consumer phase,
+        // then insert AW/AR at remaining cross-phase edges.
+        // Doing this pre-downtile means shapes are straight from protobuf
+        // and the downtiler will transform AW/AR correctly.
+        push_straddling_bufferize_to_consumer(&mut nodes, &phases);
+        push_straddling_broadcast_to_consumer(&mut nodes, &phases);
+        let n_boundaries = insert_aw_ar_at_phase_boundaries(&mut nodes, &phases);
+        println!("Inserted {} AW/AR boundary pairs pre-downtile ({} new nodes)", n_boundaries, n_boundaries * 2);
+
+        let pre_dt = PreDowntileGraph::extract(&nodes);
+
+        let (pre_dot, pre_dt_labels) = build_indexed_dot(&nodes, true);
+        std::fs::write(format!("{base}_pre_downtile.dot"), &pre_dot).unwrap();
+
+        let (mut graph, dt_mapping) = Downtiler::downtile_with_mapping(nodes, hardware_tile_size, par_factor);
+
+        let (post_dot, _) = build_indexed_dot(&graph, false);
+        std::fs::write(format!("{base}_post_downtile.dot"), &post_dot).unwrap();
+
+        write_downtile_comparison_html(
+            &format!("{base}_downtile_comparison.html"),
+            &pre_dot,
+            &post_dot,
+            &pre_dt_labels,
+            &dt_mapping,
+        );
+        println!("Wrote interactive downtile comparison: {base}_downtile_comparison.html");
+
+        graph = SiluToExpPass::run(graph);
+        graph = ExpToTaylorPass::run(graph);
+        let max_fan = 3;
+        graph = PartitionToTreePass::run(graph, max_fan);
+        graph = ReassembleToTreePass::run(graph, max_fan);
+        graph = BroadcastToTreePass::run(graph, max_fan);
+        propagate_contexts(&mut graph);
+        println!("Post-passes: {} nodes", graph.len());
+
+        DotGenerator::write_dot_graph(
+            &graph, None,
+            &format!("{base}_p{par_factor}_aw_ar_post_insert.dot"),
+            true,
+        );
+
+        let (all_nodes, all_packed) = run_packing(
+            graph, "packing_sweep_results_multi_detailed.csv",
+        );
+
+        write_detailed_dot_graph(
+            &format!("{base}_p{par_factor}_aw_ar_packed_detailed.dot"),
+            &all_nodes,
+            &all_packed,
+        );
+        println!("Wrote detailed packed DOT: {base}_p{par_factor}_aw_ar_packed_detailed.dot");
+
+        let (groups, connections) = placer::extract_problem(&all_nodes, &all_packed);
+        let group_ctxs: Vec<usize> = all_packed.iter().map(|(_, nids, _)| {
+            nids.iter()
+                .filter_map(|&nid| all_nodes[nid].get_meta().context)
+                .next()
+                .unwrap_or(0)
+        }).collect();
+
+        report_tile_demand("ALL contexts combined (AW/AR variant)", &all_nodes, &all_packed);
+
+        let fabric = placer::default_fabric();
+
+        let mut ctx_to_phase: HashMap<usize, usize> = HashMap::new();
+        for (pi, (_, ctxs)) in phases.iter().enumerate() {
+            for &c in ctxs { ctx_to_phase.insert(c, pi); }
+        }
+
+        // Per-phase: (safe_packed_groups, placement_map)
+        let mut phase_safe_packed: Vec<Vec<(String, Vec<usize>, Vec<crate::hwsim::passes::nodetype::NodeType>)>> = Vec::new();
+        let mut phase_placements: Vec<HashMap<usize, (usize, usize)>> = Vec::new();
+
+        for (phase_idx, (phase_name, ctx_set)) in phases.iter().enumerate() {
+            let native_indices: Vec<usize> = group_ctxs.iter().enumerate()
+                .filter(|(_, &c)| ctx_set.contains(&c))
+                .map(|(i, _)| i)
+                .collect();
+
+            if native_indices.is_empty() {
+                println!("\nPhase '{phase_name}': no groups, skipping");
+                continue;
+            }
+
+            // Extract this phase's packed groups, run port-safe splitting,
+            // then build placement structures from the safe groups.
+            let phase_packed_raw: Vec<(String, Vec<usize>, Vec<crate::hwsim::passes::nodetype::NodeType>)> =
+                native_indices.iter().map(|&old_id| all_packed[old_id].clone()).collect();
+            let phase_packed_safe = ensure_port_safe(&all_nodes, phase_packed_raw);
+
+            let (phase_groups, phase_connections) =
+                placer::extract_problem(&all_nodes, &phase_packed_safe);
+
+            let mut demand: HashMap<TileType, usize> = HashMap::new();
+            for g in &phase_groups {
+                *demand.entry(g.tile_type).or_default() += 1;
+            }
+
+            let output_name = format!("{base}_p{par_factor}_phase_{phase_name}_aw_ar");
+
+            println!("\n--- Phase '{phase_name}' (contexts {:?}) ---", ctx_set);
+            println!("  {} groups (after port-safe split) — IO={}, MMU={}, PMU={}, CU={}",
+                phase_groups.len(),
+                demand.get(&TileType::IO).unwrap_or(&0),
+                demand.get(&TileType::MMU).unwrap_or(&0),
+                demand.get(&TileType::PMU).unwrap_or(&0),
+                demand.get(&TileType::CU).unwrap_or(&0));
+
+            let cluster_membership = placer::single_cluster(&phase_groups);
+            let problem = placer::PlacementProblem {
+                fabric: fabric.clone(),
+                groups: phase_groups.clone(),
+                connections: phase_connections,
+                cluster_membership,
+                co_location_sets: Vec::new(),
+                group_context: HashMap::new(),
+                blocked_contexts: HashMap::new(),
+            };
+
+            let config = placer::AnnealConfig {
+                fixed_fabric: true,
+                ..Default::default()
+            };
+            let result = placer::anneal_with_config(&problem, &config);
+
+            result.write_dot_files(&format!("{output_name}_placement"), &problem);
+            result.print_ascii(&fabric, &phase_groups);
+
+            let phase_node_ids: HashSet<usize> = phase_packed_safe.iter()
+                .flat_map(|(_, nids, _)| nids.iter().copied())
+                .collect();
+
+            write_detailed_dot_graph_filtered(
+                &format!("{output_name}_packed_detailed.dot"),
+                &all_nodes,
+                &phase_packed_safe,
+                Some(&phase_node_ids),
+            );
+            println!("  Wrote phase '{phase_name}' detailed DOT: {output_name}_packed_detailed.dot");
+
+            let title = format!("Phase '{phase_name}' (AW/AR) — {output_name}");
+            let notes = format!(
+                "<p>Contexts: {:?}, par_factor={par_factor}, AW/AR memory boundaries</p>",
+                ctx_set,
+            );
+            let _ = placer::write_placement_map_html(
+                &format!("{output_name}_placement_map.html"),
+                &fabric,
+                &phase_groups,
+                &phase_packed_safe,
+                &all_nodes,
+                &result.state.pos,
+                &Vec::new(),
+                &HashMap::new(),
+                &title,
+                Some(&notes),
+            );
+
+            phase_safe_packed.push(phase_packed_safe);
+            phase_placements.push(result.state.pos.clone());
+
+            println!("  Final cost: {:.2}", result.cost);
+        }
+
+        // Merge all per-phase placements into a single map for the graph HTML.
+        // Build a combined placed_positions keyed by global group id.
+        let mut placed_positions: HashMap<usize, (usize, usize)> = HashMap::new();
+        {
+            let mut pi = 0usize;
+            for (_phase_idx, (_, ctx_set)) in phases.iter().enumerate() {
+                let native_indices: Vec<usize> = group_ctxs.iter().enumerate()
+                    .filter(|(_, &c)| ctx_set.contains(&c))
+                    .map(|(i, _)| i)
+                    .collect();
+                if native_indices.is_empty() { continue; }
+                if pi < phase_placements.len() {
+                    for (local_id, &pos) in &phase_placements[pi] {
+                        if *local_id < native_indices.len() {
+                            // Not meaningful for the graph html after splitting,
+                            // but preserves compatibility.
+                        }
+                    }
+                }
+                pi += 1;
+            }
+        }
+
+        write_phase_graph_html(
+            &format!("{base}_p{par_factor}_phase_graph_aw_ar.html"),
+            &phases,
+            &groups,
+            &connections,
+            &group_ctxs,
+            &all_packed,
+            &placed_positions,
+            &fabric,
+            &all_nodes,
+            &pre_dt,
+            true,
+        );
+
+        let output_name = format!("{base}_p{par_factor}_phased_aw_ar");
+        println!("\n--- Bluespec codegen (full + per-phase, AW/AR boundaries) ---");
+
+        // Full-graph codegen (no placement — placement is per-phase)
+        let safe_all = ensure_port_safe(&all_nodes, all_packed.clone());
+        let codegen_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run_bluespec_codegen(
+                &output_name,
+                hardware_tile_size,
+                &all_nodes,
+                &safe_all,
+                None,
+            );
+        }));
+        match &codegen_result {
+            Ok(_) => {
+                println!("  Bluespec codegen: OK → {output_name}/PackedConfigs.bsv");
+                rewrite_aw_to_printer(&format!("{output_name}/PackedConfigs.bsv"));
+            }
+            Err(e) => eprintln!("  Bluespec codegen failed (non-fatal): {:?}", e),
+        }
+
+        // Per-phase BSV using the safe groups and placements from above
+        let mut pi = 0usize;
+        for (phase_idx, (phase_name, ctx_set)) in phases.iter().enumerate() {
+            let native_indices: Vec<usize> = group_ctxs.iter().enumerate()
+                .filter(|(_, &c)| ctx_set.contains(&c))
+                .map(|(i, _)| i)
+                .collect();
+            if native_indices.is_empty() {
+                println!("  Phase '{phase_name}': no groups, skipping");
+                continue;
+            }
+
+            let safe_groups = &phase_safe_packed[pi];
+            let placement = &phase_placements[pi];
+            pi += 1;
+
+            let phase_output = format!("{output_name}/{phase_name}");
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                run_bluespec_codegen(
+                    &phase_output,
+                    hardware_tile_size,
+                    &all_nodes,
+                    safe_groups,
+                    Some(placement),
+                );
+            }));
+            match result {
+                Ok(_) => {
+                    println!("  Phase {phase_idx} '{phase_name}': {} groups → {phase_output}/PackedConfigs.bsv", safe_groups.len());
+                    rewrite_aw_to_printer(&format!("{phase_output}/PackedConfigs.bsv"));
+                }
+                Err(e) => eprintln!("  Phase '{phase_name}' codegen failed: {:?}", e),
+            }
+        }
     }
 }

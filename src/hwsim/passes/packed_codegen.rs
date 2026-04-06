@@ -1032,10 +1032,41 @@ impl ConvertPackedToDynamicBluespecPass {
     }
 
     pub fn convert_to_bluespec(&mut self, nodes: &Vec<Box<dyn Node>>, groups: &Vec<(String, Vec<usize>, Vec<NodeType>)>, placement: &HashMap<usize, (usize, usize)>) {
+        // Normalize every group to one of the 4 canonical hardware tile templates:
+        //   PMU  = PMU_3META_COMPUTE  [PMU, Meta, Meta, Meta, ElementWise]
+        //   IO   = IO_3META           [IO, Meta, Meta, Meta]
+        //   MMU  = MATMUL_0PRE_0POST  [Matmul]
+        //   CU   = COMPUTE_DIRECT     [ElementWise, ElementWise, Meta]
+        let groups: Vec<(String, Vec<usize>, Vec<NodeType>)> = groups.iter().map(|(gname, node_ids, nts)| {
+            let canonical = if nts.iter().any(|n| matches!(n, NodeType::IO)) {
+                Some(("IO_3META".to_string(),
+                      vec![NodeType::IO, NodeType::Meta, NodeType::Meta, NodeType::Meta]))
+            } else if nts.iter().any(|n| matches!(n, NodeType::Matmul)) {
+                Some(("MATMUL_0PRE_0POST".to_string(),
+                      vec![NodeType::Matmul]))
+            } else if nts.iter().any(|n| matches!(n, NodeType::PMU)) {
+                Some(("PMU_3META_COMPUTE".to_string(),
+                      vec![NodeType::PMU, NodeType::Meta, NodeType::Meta, NodeType::Meta, NodeType::ElementWise]))
+            } else if nts.iter().any(|n| matches!(n, NodeType::ElementWise)) {
+                Some(("COMPUTE_DIRECT".to_string(),
+                      vec![NodeType::ElementWise, NodeType::ElementWise, NodeType::Meta]))
+            } else {
+                None
+            };
+            match canonical {
+                Some((new_name, new_nts)) if &new_name != gname => {
+                    eprintln!("Normalizing group '{}' -> '{}' (canonical tile type)", gname, new_name);
+                    (new_name, node_ids.clone(), new_nts)
+                }
+                _ => (gname.clone(), node_ids.clone(), nts.clone()),
+            }
+        }).collect();
+        let groups = &groups;
+
         // Collect template idents & ensure they exist
         let mut seen = HashSet::new();
         let mut to_import: Vec<String> = Vec::new();
-        for (gname, _, _) in groups {
+        for (gname, _, _) in groups.iter() {
             let ident = gname.replace('-', "_");
             if seen.insert(ident.clone()) { to_import.push(ident); }
         }
@@ -1057,7 +1088,8 @@ impl ConvertPackedToDynamicBluespecPass {
             } else if nts.iter().any(|n| matches!(n, NodeType::ElementWise)) {
                 "ComputeType_CU"
             } else {
-                "ComputeType_MU"
+                eprintln!("Warning: group with no IO/MMU/PMU/CU nodes, defaulting to ComputeType_PMU");
+                "ComputeType_PMU"
             }.to_string()
         }).collect();
 

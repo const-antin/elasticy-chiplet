@@ -1,0 +1,952 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Fabric + Program Graph</title>
+<script src="https://cdn.jsdelivr.net/npm/dagre@0.8.5/dist/dagre.min.js"></script>
+<style>
+* { box-sizing: border-box; }
+body { margin:0; font-family: system-ui, -apple-system, sans-serif; background:#f4f4f5; }
+.header { padding:16px 24px 8px; }
+.header h2 { margin:0 0 6px; }
+.controls { display:flex; gap:18px; align-items:center; flex-wrap:wrap; padding:4px 0 6px; font-size:13px; }
+.controls label { display:inline-flex; align-items:center; gap:4px; cursor:pointer; }
+.controls select { font-size:13px; padding:2px 6px; border-radius:4px; border:1px solid #aaa; }
+.legend { display:flex; gap:14px; font-size:12px; flex-wrap:wrap; margin-top:4px; }
+.legend span { display:inline-flex; align-items:center; gap:4px; }
+.legend .sw { width:13px; height:13px; border-radius:3px; border:1px solid #555; }
+.panels { display:flex; gap:12px; padding:8px 24px 24px; align-items:flex-start; }
+.panel { background:white; border:1px solid #d4d4d8; border-radius:8px; overflow:auto; flex-shrink:0; }
+.panel-title { font-weight:600; font-size:13px; padding:8px 12px; border-bottom:1px solid #e4e4e7;
+               background:#fafafa; border-radius:8px 8px 0 0; }
+svg { display:block; }
+.fab-cell { cursor:pointer; }
+.fab-cell:hover rect.cell-bg { stroke:#111; stroke-width:2; }
+.pg-group { cursor:pointer; }
+.pg-group:hover rect.grp-bg { stroke:#111; stroke-width:2; }
+.pg-node { cursor:pointer; }
+.orig-node { cursor:pointer; }
+.orig-node:hover circle { stroke:#111; stroke-width:2; }
+.tooltip { position:fixed; padding:8px 12px; background:#1e1e2e; color:#fff; font-size:12px;
+           border-radius:6px; pointer-events:none; display:none; z-index:100; white-space:pre-line;
+           max-width:360px; line-height:1.4; box-shadow:0 4px 12px rgba(0,0,0,.25); }
+.edge-highlight { stroke:#ef4444 !important; stroke-width:2.5 !important; opacity:1 !important; }
+.node-highlight circle { stroke:#ef4444 !important; stroke-width:2.5 !important; }
+.grp-highlight rect.grp-bg { stroke:#ef4444 !important; stroke-width:2.5 !important; }
+.node-dim circle { opacity:0.15; }
+.node-dim text { opacity:0.15; }
+.grp-dim { opacity:0.15; }
+.edge-dim { opacity:0.04 !important; }
+.cell-dim rect.cell-bg { opacity:0.2; }
+.cell-dim text { opacity:0.2; }
+.cell-inactive rect.cell-bg { opacity:0.18; }
+.cell-inactive circle { opacity:0.18; }
+.cell-inactive text { opacity:0.18; }
+.cell-active rect.cell-bg { stroke-width:2.5 !important; }
+.cell-shared rect.cell-bg { stroke:#e11d48 !important; stroke-width:2.5 !important; stroke-dasharray:4,2; }
+.hidden { display:none !important; }
+</style></head><body>
+<div class="header">
+<h2>Placement Fabric + Program Graph</h2>
+<div class="controls">
+  <strong>Filter:</strong>
+  <select id="phase-sel"><option value="all">All phases</option>
+  <option value="0">qkv</option>
+  <option value="1">attn</option>
+  <option value="2">out</option>
+  </select>
+  <label><input type="checkbox" id="chk-cross" value="cross"> Cross-context edges only</label>
+  <label><input type="checkbox" class="ctx-chk" value="1" checked> Ctx 1</label>
+  <label><input type="checkbox" class="ctx-chk" value="2" checked> Ctx 2</label>
+  <label><input type="checkbox" class="ctx-chk" value="3" checked> Ctx 3</label>
+  <label><input type="checkbox" class="ctx-chk" value="4" checked> Ctx 4</label>
+  <label><input type="checkbox" class="ctx-chk" value="5" checked> Ctx 5</label>
+  <label><input type="checkbox" class="ctx-chk" value="6" checked> Ctx 6</label>
+</div>
+<div class="legend">
+  <span><span class="sw" style="background:#5B9BD5"></span>IO</span>
+  <span><span class="sw" style="background:#E6C833"></span>PMU</span>
+  <span><span class="sw" style="background:#ED7D31"></span>CU</span>
+  <span><span class="sw" style="background:#B070CC"></span>MMU</span>
+  <span><span class="sw" style="background:#dbeafe;border-color:#3b82f6"></span>Phase: qkv</span>
+  <span><span class="sw" style="background:#fef3c7;border-color:#f59e0b"></span>Phase: attn</span>
+  <span><span class="sw" style="background:#dcfce7;border-color:#22c55e"></span>Phase: out</span>
+</div>
+</div>
+<div id="tooltip" class="tooltip"></div>
+<div class="panels">
+<div class="panel">
+<div class="panel-title">Fabric Placement</div>
+<svg id="fabric-svg" width="732" height="808" viewBox="0 0 732 808">
+<defs>
+<marker id="fab-arrow" viewBox="0 0 10 6" refX="10" refY="3" markerWidth="7" markerHeight="5" orient="auto-start-reverse"><path d="M0,0 L10,3 L0,6z" fill="#94a3b8"/></marker>
+<marker id="fab-arrow-cross" viewBox="0 0 10 6" refX="10" refY="3" markerWidth="7" markerHeight="5" orient="auto-start-reverse"><path d="M0,0 L10,3 L0,6z" fill="#ef4444"/></marker>
+</defs>
+<g class="fab-cell" data-r="0" data-c="0" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="25.0" y="25.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="28.0" y="36.0" font-size="9" fill="#999" pointer-events="none">--</text>
+</g>
+<g class="fab-cell" data-r="0" data-c="1" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="101.0" y="25.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="104.0" y="36.0" font-size="9" fill="#999" pointer-events="none">IO</text>
+</g>
+<g class="fab-cell" data-r="0" data-c="2" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="177.0" y="25.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="180.0" y="36.0" font-size="9" fill="#999" pointer-events="none">--</text>
+</g>
+<g class="fab-cell" data-r="0" data-c="3" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="253.0" y="25.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="256.0" y="36.0" font-size="9" fill="#999" pointer-events="none">IO</text>
+</g>
+<g class="fab-cell" data-r="0" data-c="4" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="329.0" y="25.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="332.0" y="36.0" font-size="9" fill="#999" pointer-events="none">--</text>
+</g>
+<g class="fab-cell" data-r="0" data-c="5" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="405.0" y="25.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="408.0" y="36.0" font-size="9" fill="#999" pointer-events="none">IO</text>
+</g>
+<g class="fab-cell" data-r="0" data-c="6" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="481.0" y="25.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="484.0" y="36.0" font-size="9" fill="#999" pointer-events="none">--</text>
+</g>
+<g class="fab-cell" data-r="0" data-c="7" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="557.0" y="25.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="560.0" y="36.0" font-size="9" fill="#999" pointer-events="none">IO</text>
+</g>
+<g class="fab-cell" data-r="0" data-c="8" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="633.0" y="25.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="636.0" y="36.0" font-size="9" fill="#999" pointer-events="none">--</text>
+</g>
+<g class="fab-cell" data-r="1" data-c="0" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="25.0" y="101.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="28.0" y="112.0" font-size="9" fill="#999" pointer-events="none">IO</text>
+</g>
+<g class="fab-cell" data-r="1" data-c="1" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="101.0" y="101.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="104.0" y="112.0" font-size="9" fill="#999" pointer-events="none">MM</text>
+</g>
+<g class="fab-cell" data-r="1" data-c="2" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="177.0" y="101.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="180.0" y="112.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+</g>
+<g class="fab-cell" data-r="1" data-c="3" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="253.0" y="101.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="256.0" y="112.0" font-size="9" fill="#999" pointer-events="none">MM</text>
+</g>
+<g class="fab-cell" data-r="1" data-c="4" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="329.0" y="101.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="332.0" y="112.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+</g>
+<g class="fab-cell" data-r="1" data-c="5" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="405.0" y="101.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="408.0" y="112.0" font-size="9" fill="#999" pointer-events="none">MM</text>
+</g>
+<g class="fab-cell" data-r="1" data-c="6" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="481.0" y="101.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="484.0" y="112.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+</g>
+<g class="fab-cell" data-r="1" data-c="7" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="557.0" y="101.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="560.0" y="112.0" font-size="9" fill="#999" pointer-events="none">MM</text>
+</g>
+<g class="fab-cell" data-r="1" data-c="8" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="633.0" y="101.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="636.0" y="112.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+</g>
+<g class="fab-cell" data-r="2" data-c="0" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="25.0" y="177.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="28.0" y="188.0" font-size="9" fill="#999" pointer-events="none">--</text>
+</g>
+<g class="fab-cell" data-r="2" data-c="1" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="101.0" y="177.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="104.0" y="188.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+</g>
+<g class="fab-cell" data-r="2" data-c="2" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="177.0" y="177.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="180.0" y="188.0" font-size="9" fill="#999" pointer-events="none">CU</text>
+</g>
+<g class="fab-cell" data-r="2" data-c="3" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="253.0" y="177.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="256.0" y="188.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+</g>
+<g class="fab-cell" data-r="2" data-c="4" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="329.0" y="177.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="332.0" y="188.0" font-size="9" fill="#999" pointer-events="none">CU</text>
+</g>
+<g class="fab-cell" data-r="2" data-c="5" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="405.0" y="177.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="408.0" y="188.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+</g>
+<g class="fab-cell" data-r="2" data-c="6" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="481.0" y="177.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="484.0" y="188.0" font-size="9" fill="#999" pointer-events="none">CU</text>
+</g>
+<g class="fab-cell" data-r="2" data-c="7" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="557.0" y="177.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="560.0" y="188.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+</g>
+<g class="fab-cell" data-r="2" data-c="8" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="633.0" y="177.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="636.0" y="188.0" font-size="9" fill="#999" pointer-events="none">CU</text>
+</g>
+<g class="fab-cell" data-r="3" data-c="0" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="25.0" y="253.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="28.0" y="264.0" font-size="9" fill="#999" pointer-events="none">IO</text>
+</g>
+<g class="fab-cell" data-r="3" data-c="1" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="101.0" y="253.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="104.0" y="264.0" font-size="9" fill="#999" pointer-events="none">MM</text>
+</g>
+<g class="fab-cell" data-r="3" data-c="2" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="177.0" y="253.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="180.0" y="264.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+</g>
+<g class="fab-cell" data-r="3" data-c="3" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="253.0" y="253.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="256.0" y="264.0" font-size="9" fill="#999" pointer-events="none">MM</text>
+</g>
+<g class="fab-cell" data-r="3" data-c="4" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="329.0" y="253.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="332.0" y="264.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+</g>
+<g class="fab-cell" data-r="3" data-c="5" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="405.0" y="253.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="408.0" y="264.0" font-size="9" fill="#999" pointer-events="none">MM</text>
+</g>
+<g class="fab-cell" data-r="3" data-c="6" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="481.0" y="253.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="484.0" y="264.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+</g>
+<g class="fab-cell" data-r="3" data-c="7" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="557.0" y="253.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="560.0" y="264.0" font-size="9" fill="#999" pointer-events="none">MM</text>
+</g>
+<g class="fab-cell" data-r="3" data-c="8" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="633.0" y="253.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="636.0" y="264.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+</g>
+<g class="fab-cell" data-r="4" data-c="0" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="25.0" y="329.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="28.0" y="340.0" font-size="9" fill="#999" pointer-events="none">--</text>
+</g>
+<g class="fab-cell" data-r="4" data-c="1" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="101.0" y="329.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="104.0" y="340.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+</g>
+<g class="fab-cell" data-r="4" data-c="2" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="177.0" y="329.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="180.0" y="340.0" font-size="9" fill="#999" pointer-events="none">CU</text>
+</g>
+<g class="fab-cell" data-r="4" data-c="3" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="253.0" y="329.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="256.0" y="340.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+</g>
+<g class="fab-cell" data-r="4" data-c="4" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="329.0" y="329.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="332.0" y="340.0" font-size="9" fill="#999" pointer-events="none">CU</text>
+</g>
+<g class="fab-cell" data-r="4" data-c="5" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="405.0" y="329.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="408.0" y="340.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+</g>
+<g class="fab-cell" data-r="4" data-c="6" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="481.0" y="329.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="484.0" y="340.0" font-size="9" fill="#999" pointer-events="none">CU</text>
+</g>
+<g class="fab-cell" data-r="4" data-c="7" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="557.0" y="329.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="560.0" y="340.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+</g>
+<g class="fab-cell" data-r="4" data-c="8" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="633.0" y="329.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="636.0" y="340.0" font-size="9" fill="#999" pointer-events="none">CU</text>
+</g>
+<g class="fab-cell" data-r="5" data-c="0" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="25.0" y="405.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="28.0" y="416.0" font-size="9" fill="#999" pointer-events="none">IO</text>
+</g>
+<g class="fab-cell" data-r="5" data-c="1" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="101.0" y="405.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="104.0" y="416.0" font-size="9" fill="#999" pointer-events="none">MM</text>
+</g>
+<g class="fab-cell" data-r="5" data-c="2" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="177.0" y="405.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="180.0" y="416.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+</g>
+<g class="fab-cell" data-r="5" data-c="3" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="253.0" y="405.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="256.0" y="416.0" font-size="9" fill="#999" pointer-events="none">MM</text>
+</g>
+<g class="fab-cell" data-r="5" data-c="4" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="329.0" y="405.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="332.0" y="416.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+</g>
+<g class="fab-cell" data-r="5" data-c="5" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="405.0" y="405.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="408.0" y="416.0" font-size="9" fill="#999" pointer-events="none">MM</text>
+</g>
+<g class="fab-cell" data-r="5" data-c="6" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="481.0" y="405.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="484.0" y="416.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+</g>
+<g class="fab-cell" data-r="5" data-c="7" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="557.0" y="405.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="560.0" y="416.0" font-size="9" fill="#999" pointer-events="none">MM</text>
+</g>
+<g class="fab-cell" data-r="5" data-c="8" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="633.0" y="405.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="636.0" y="416.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+</g>
+<g class="fab-cell" data-r="6" data-c="0" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="25.0" y="481.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="28.0" y="492.0" font-size="9" fill="#999" pointer-events="none">--</text>
+</g>
+<g class="fab-cell" data-r="6" data-c="1" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="101.0" y="481.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="104.0" y="492.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+</g>
+<g class="fab-cell" data-r="6" data-c="2" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="177.0" y="481.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="180.0" y="492.0" font-size="9" fill="#999" pointer-events="none">CU</text>
+</g>
+<g class="fab-cell" data-r="6" data-c="3" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="253.0" y="481.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="256.0" y="492.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+</g>
+<g class="fab-cell" data-r="6" data-c="4" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="329.0" y="481.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="332.0" y="492.0" font-size="9" fill="#999" pointer-events="none">CU</text>
+</g>
+<g class="fab-cell" data-r="6" data-c="5" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="405.0" y="481.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="408.0" y="492.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+</g>
+<g class="fab-cell" data-r="6" data-c="6" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="481.0" y="481.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="484.0" y="492.0" font-size="9" fill="#999" pointer-events="none">CU</text>
+</g>
+<g class="fab-cell" data-r="6" data-c="7" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="557.0" y="481.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="560.0" y="492.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+</g>
+<g class="fab-cell" data-r="6" data-c="8" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="633.0" y="481.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="636.0" y="492.0" font-size="9" fill="#999" pointer-events="none">CU</text>
+</g>
+<g class="fab-cell" data-r="7" data-c="0" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="25.0" y="557.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="28.0" y="568.0" font-size="9" fill="#999" pointer-events="none">IO</text>
+</g>
+<g class="fab-cell" data-r="7" data-c="1" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="101.0" y="557.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="104.0" y="568.0" font-size="9" fill="#999" pointer-events="none">MM</text>
+</g>
+<g class="fab-cell" data-r="7" data-c="2" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="177.0" y="557.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="180.0" y="568.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+</g>
+<g class="fab-cell" data-r="7" data-c="3" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="253.0" y="557.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="256.0" y="568.0" font-size="9" fill="#999" pointer-events="none">MM</text>
+</g>
+<g class="fab-cell" data-r="7" data-c="4" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="329.0" y="557.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="332.0" y="568.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+</g>
+<g class="fab-cell" data-r="7" data-c="5" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="405.0" y="557.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="408.0" y="568.0" font-size="9" fill="#999" pointer-events="none">MM</text>
+</g>
+<g class="fab-cell" data-r="7" data-c="6" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="481.0" y="557.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="484.0" y="568.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+</g>
+<g class="fab-cell" data-r="7" data-c="7" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="557.0" y="557.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="560.0" y="568.0" font-size="9" fill="#999" pointer-events="none">MM</text>
+</g>
+<g class="fab-cell" data-r="7" data-c="8" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="633.0" y="557.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="636.0" y="568.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+</g>
+<g class="fab-cell" data-r="8" data-c="0" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="25.0" y="633.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="28.0" y="644.0" font-size="9" fill="#999" pointer-events="none">--</text>
+</g>
+<g class="fab-cell" data-r="8" data-c="1" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="101.0" y="633.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="104.0" y="644.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+</g>
+<g class="fab-cell" data-r="8" data-c="2" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="177.0" y="633.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="180.0" y="644.0" font-size="9" fill="#999" pointer-events="none">CU</text>
+</g>
+<g class="fab-cell" data-r="8" data-c="3" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="253.0" y="633.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="256.0" y="644.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+</g>
+<g class="fab-cell" data-r="8" data-c="4" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="329.0" y="633.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="332.0" y="644.0" font-size="9" fill="#999" pointer-events="none">CU</text>
+</g>
+<g class="fab-cell" data-r="8" data-c="5" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="405.0" y="633.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="408.0" y="644.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+</g>
+<g class="fab-cell" data-r="8" data-c="6" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="481.0" y="633.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="484.0" y="644.0" font-size="9" fill="#999" pointer-events="none">CU</text>
+</g>
+<g class="fab-cell" data-r="8" data-c="7" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="557.0" y="633.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="560.0" y="644.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+</g>
+<g class="fab-cell" data-r="8" data-c="8" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="633.0" y="633.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="636.0" y="644.0" font-size="9" fill="#999" pointer-events="none">CU</text>
+</g>
+<g class="fab-cell" data-r="9" data-c="0" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="25.0" y="709.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="28.0" y="720.0" font-size="9" fill="#999" pointer-events="none">--</text>
+</g>
+<g class="fab-cell" data-r="9" data-c="1" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="101.0" y="709.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="104.0" y="720.0" font-size="9" fill="#999" pointer-events="none">IO</text>
+</g>
+<g class="fab-cell" data-r="9" data-c="2" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="177.0" y="709.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="180.0" y="720.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+</g>
+<g class="fab-cell" data-r="9" data-c="3" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="253.0" y="709.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="256.0" y="720.0" font-size="9" fill="#999" pointer-events="none">IO</text>
+</g>
+<g class="fab-cell" data-r="9" data-c="4" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="329.0" y="709.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="332.0" y="720.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+</g>
+<g class="fab-cell" data-r="9" data-c="5" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="405.0" y="709.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="408.0" y="720.0" font-size="9" fill="#999" pointer-events="none">IO</text>
+</g>
+<g class="fab-cell" data-r="9" data-c="6" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="481.0" y="709.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="484.0" y="720.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+</g>
+<g class="fab-cell" data-r="9" data-c="7" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="557.0" y="709.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="560.0" y="720.0" font-size="9" fill="#999" pointer-events="none">IO</text>
+</g>
+<g class="fab-cell" data-r="9" data-c="8" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="633.0" y="709.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="636.0" y="720.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+</g>
+<!-- fabric edges -->
+</svg>
+</div>
+<div class="panel pg-phase-panel" id="pg-panel-0">
+<div class="panel-title">Phase: qkv (packed groups)</div>
+<svg class="pg-svg-phase" id="pg-svg-0" data-phase="0"></svg>
+</div>
+<div class="panel pg-phase-panel" id="pg-panel-1">
+<div class="panel-title">Phase: attn (packed groups)</div>
+<svg class="pg-svg-phase" id="pg-svg-1" data-phase="1"></svg>
+</div>
+<div class="panel pg-phase-panel" id="pg-panel-2">
+<div class="panel-title">Phase: out (packed groups)</div>
+<svg class="pg-svg-phase" id="pg-svg-2" data-phase="2"></svg>
+</div>
+<div class="panel" id="orig-panel">
+<div class="panel-title">Original Graph (pre-downtile)</div>
+<svg id="orig-svg"></svg>
+</div>
+</div>
+<script>
+const groupNids = {"0":[0,3],"1":[1],"2":[2],"3":[116],"4":[118,54],"5":[120,85,84],"6":[8,11],"7":[6],"8":[7],"9":[55],"10":[56,57],"11":[58,59],"12":[62,66],"13":[89],"14":[88],"15":[4,9,10],"16":[5,12],"17":[13,14],"18":[15,16],"19":[17,18],"20":[19,20],"21":[21,22],"22":[23,24],"23":[25,26],"24":[27,28],"25":[29,30],"26":[31],"27":[32],"28":[33],"29":[34],"30":[35],"31":[36],"32":[37],"33":[38],"34":[39],"35":[40],"36":[42],"37":[41],"38":[43,45],"39":[44],"40":[46,47],"41":[48,49],"42":[50,51],"43":[52],"44":[53],"45":[60,63,64],"46":[61],"47":[65],"48":[67,69,70,68,71],"49":[72],"50":[73],"51":[74],"52":[75],"53":[76,77],"54":[78,79],"55":[80,81],"56":[82],"57":[83],"58":[86,90,91],"59":[87],"60":[92,95],"61":[93,96,97],"62":[94],"63":[98,101],"64":[99,100,102,105,108],"65":[103,104,109],"66":[106],"67":[107],"68":[110,111],"69":[112],"70":[113],"71":[114],"72":[115],"73":[117],"74":[119]};
+const nodeLabels = {"0":"AddressReader","3":"Broadcast","1":"AddressReader","2":"AddressReader","116":"AddressReader","118":"AddressReader","54":"Broadcast","120":"AddressReader","85":"Broadcast","84":"Broadcast","8":"Bufferize","11":"Broadcast","6":"AddressReaderRef","7":"AddressReaderRef","55":"Map","56":"Map","57":"Map","58":"Map","59":"Broadcast","62":"Bufferize","66":"Broadcast","89":"Bufferize","88":"Map","4":"Bufferize","9":"RepeatStatic","10":"Broadcast","5":"Bufferize","12":"RepeatRef","13":"Bufferize","14":"RepeatStatic","15":"Bufferize","16":"RepeatStatic","17":"Map","18":"Accum","19":"Bufferize","20":"RepeatStatic","21":"Bufferize","22":"RepeatStatic","23":"Map","24":"Accum","25":"Bufferize","26":"RepeatStatic","27":"Bufferize","28":"RepeatStatic","29":"Map","30":"Accum","31":"AccumBigTile","32":"Bufferize","33":"AccumBigTile","34":"Bufferize","35":"AccumBigTile","36":"Bufferize","37":"Bufferize","38":"Bufferize","39":"Bufferize","40":"Broadcast","42":"RepeatRef","41":"Broadcast","43":"Bufferize","45":"RepeatRef","44":"Bufferize","46":"Bufferize","47":"RepeatStatic","48":"Bufferize","49":"RepeatStatic","50":"Map","51":"Accum","52":"AccumBigTile","53":"Bufferize","60":"AccumBigTile","63":"Accum","64":"RepeatStatic","61":"Bufferize","65":"Map","67":"Bufferize","69":"RepeatStatic","70":"Flatten","68":"RepeatRef","71":"Map","72":"Broadcast","73":"RepeatRef","74":"Bufferize","75":"RepeatStatic","76":"Bufferize","77":"RepeatStatic","78":"Bufferize","79":"RepeatStatic","80":"Map","81":"Accum","82":"AccumBigTile","83":"Bufferize","86":"AccumBigTile","90":"Accum","91":"RepeatStatic","87":"Bufferize","92":"Map","95":"Map","93":"AccumBigTile","96":"Accum","97":"RepeatStatic","94":"Bufferize","98":"Map","101":"Map","99":"Bufferize","100":"RepeatStatic","102":"Broadcast","105":"RepeatStatic","108":"Map","103":"Bufferize","104":"RepeatStatic","109":"Map","106":"Flatten","107":"Map","110":"Map","111":"RepeatStatic","112":"Flatten","113":"Map","114":"AddressWriter","115":"AddressWriter","117":"AddressWriter","119":"AddressWriter"};
+const nodeGroup = {"42":36,"52":43,"29":25,"72":49,"76":53,"93":61,"19":20,"98":63,"107":67,"79":54,"96":61,"51":42,"5":16,"55":9,"34":29,"80":55,"113":70,"101":63,"22":21,"116":3,"103":65,"0":0,"15":18,"100":64,"62":12,"41":37,"105":64,"48":41,"92":60,"9":15,"91":58,"77":53,"108":64,"83":57,"35":30,"27":24,"119":74,"82":56,"94":62,"58":11,"6":7,"64":45,"104":65,"49":41,"50":42,"59":11,"32":27,"44":39,"61":46,"115":72,"114":71,"16":18,"110":68,"10":15,"26":23,"71":48,"81":55,"89":13,"33":28,"75":52,"20":20,"18":19,"37":32,"117":73,"111":68,"1":1,"3":0,"86":58,"17":19,"47":40,"60":45,"36":31,"88":14,"12":16,"85":5,"74":51,"112":69,"39":34,"40":35,"25":23,"63":45,"95":60,"90":58,"84":5,"23":22,"97":61,"66":12,"21":21,"4":15,"118":4,"53":44,"56":10,"87":59,"73":50,"106":66,"11":6,"7":8,"54":4,"120":5,"43":38,"109":65,"57":10,"31":26,"46":40,"65":47,"30":25,"68":48,"14":17,"28":24,"70":48,"2":2,"102":64,"69":48,"78":54,"13":17,"24":22,"8":6,"38":33,"99":64,"45":38,"67":48};
+const conns = [[15,16,1],[6,23,1],[56,57,1],[39,41,1],[43,73,1],[44,43,1],[35,36,1],[52,51,1],[46,45,1],[3,32,1],[28,29,1],[50,32,1],[5,58,1],[57,56,1],[16,17,1],[17,19,1],[49,51,1],[0,6,1],[51,52,1],[60,64,1],[65,68,1],[4,10,2],[55,56,1],[34,36,1],[67,70,1],[1,15,1],[69,70,1],[29,28,1],[12,48,2],[42,43,1],[64,65,1],[64,66,1],[54,55,1],[43,44,1],[45,47,1],[6,20,1],[5,14,2],[28,33,1],[9,11,1],[5,13,1],[20,22,1],[23,25,1],[25,30,1],[48,49,1],[15,18,1],[61,62,1],[30,34,1],[49,50,1],[30,31,1],[4,9,1],[0,8,1],[26,72,1],[68,69,1],[61,63,1],[37,38,1],[66,67,1],[0,7,1],[10,11,1],[63,65,1],[18,19,1],[2,16,1],[58,59,1],[32,54,1],[37,39,1],[11,12,1],[26,27,1],[14,61,1],[41,42,1],[27,26,1],[53,55,1],[36,34,1],[45,46,1],[38,40,1],[35,38,1],[7,21,1],[40,42,1],[32,50,1],[59,58,1],[11,45,1],[56,74,1],[33,35,1],[21,22,1],[8,24,1],[31,30,1],[47,48,1],[19,26,1],[22,28,1],[58,60,1],[13,67,1],[62,61,1],[24,25,1],[34,37,1],[70,71,1],[51,53,1]];
+const nodeEdges = [[29,30],[38,40],[5,13],[19,20],[20,19],[43,46],[74,75],[43,45],[82,83],[87,86],[61,60],[3,7],[17,18],[54,56],[57,58],[37,73],[30,35],[83,82],[106,107],[93,94],[36,35],[62,62],[101,103],[33,34],[108,109],[50,51],[54,55],[19,23],[77,76],[68,67],[34,33],[118,54],[6,21],[11,19],[13,17],[31,115],[110,111],[86,87],[15,16],[23,24],[65,67],[8,8],[85,88],[89,89],[62,66],[96,97],[100,99],[102,108],[4,10],[13,14],[21,23],[63,64],[28,27],[98,101],[109,110],[44,48],[112,113],[116,37],[93,96],[47,46],[54,56],[72,74],[94,94],[103,104],[31,32],[25,26],[71,72],[42,39],[79,78],[86,90],[90,91],[95,99],[64,65],[49,48],[37,78],[36,36],[72,73],[66,68],[102,105],[103,109],[11,25],[73,37],[40,42],[35,36],[58,59],[7,27],[32,31],[46,47],[53,52],[76,77],[26,25],[76,80],[16,15],[51,52],[111,112],[22,21],[107,113],[2,5],[25,29],[34,34],[27,29],[52,117],[48,49],[21,22],[32,32],[38,38],[39,42],[53,53],[67,69],[92,95],[1,4],[9,4],[35,39],[102,108],[52,53],[10,12],[8,11],[15,17],[59,60],[94,93],[99,102],[67,68],[44,44],[18,31],[46,50],[81,82],[10,15],[45,43],[69,70],[75,74],[97,98],[61,61],[78,79],[104,103],[55,58],[33,38],[48,50],[60,61],[89,107],[5,12],[12,5],[24,33],[41,44],[84,89],[40,43],[66,71],[56,57],[74,76],[84,86],[14,13],[84,88],[88,93],[3,8],[39,41],[59,62],[70,71],[3,6],[4,9],[27,28],[85,84],[41,45],[105,106],[0,3],[87,87],[82,119],[83,83],[99,100],[80,81],[120,85],[78,80],[60,63],[91,92],[113,114]];
+const groupInfo = [[0,"IO",0,"IO_3META",1],[1,"IO",0,"IO_3META",2],[2,"IO",0,"IO_3META",2],[3,"IO",1,"IO_3META",5],[4,"IO",1,"IO_3META",4],[5,"IO",2,"IO_3META",6],[6,"PM",0,"PMU_3META_COMPUTE",1],[7,"IO",0,"IO_3META",1],[8,"IO",0,"IO_3META",1],[9,"CU",1,"COMPUTE_DIRECT",4],[10,"CU",1,"COMPUTE_DIRECT",4],[11,"CU",1,"COMPUTE_DIRECT",4],[12,"PM",1,"PMU_3META_COMPUTE",4],[13,"PM",2,"PMU_3META_COMPUTE",6],[14,"CU",2,"COMPUTE_DIRECT",6],[15,"PM",0,"PMU_3META_COMPUTE",2],[16,"PM",0,"PMU_3META_COMPUTE",2],[17,"PM",0,"PMU_3META_COMPUTE",2],[18,"PM",0,"PMU_3META_COMPUTE",2],[19,"MM",0,"MATMUL_0PRE_0POST",2],[20,"PM",0,"PMU_3META_COMPUTE",1],[21,"PM",0,"PMU_3META_COMPUTE",1],[22,"MM",0,"MATMUL_0PRE_0POST",1],[23,"PM",0,"PMU_3META_COMPUTE",1],[24,"PM",0,"PMU_3META_COMPUTE",1],[25,"MM",0,"MATMUL_0PRE_0POST",1],[26,"CU",0,"COMPUTE_DIRECT",2],[27,"PM",0,"PMU_3META_COMPUTE",2],[28,"CU",0,"COMPUTE_DIRECT",1],[29,"PM",0,"PMU_3META_COMPUTE",1],[30,"CU",0,"COMPUTE_DIRECT",1],[31,"PM",0,"PMU_3META_COMPUTE",1],[32,"PM",1,"PMU_3META_COMPUTE",5],[33,"PM",0,"PMU_3META_COMPUTE",1],[34,"PM",0,"PMU_3META_COMPUTE",1],[35,"PM",0,"PMU_3META_COMPUTE",3],[36,"PM",0,"PMU_3META_COMPUTE",3],[37,"PM",0,"PMU_3META_COMPUTE",3],[38,"PM",0,"PMU_3META_COMPUTE",3],[39,"PM",0,"PMU_3META_COMPUTE",3],[40,"PM",0,"PMU_3META_COMPUTE",3],[41,"PM",0,"PMU_3META_COMPUTE",3],[42,"MM",0,"MATMUL_0PRE_0POST",3],[43,"CU",0,"COMPUTE_DIRECT",3],[44,"PM",0,"PMU_3META_COMPUTE",3],[45,"CU",1,"COMPUTE_DIRECT",4],[46,"PM",1,"PMU_3META_COMPUTE",4],[47,"CU",1,"COMPUTE_DIRECT",4],[48,"PM",1,"PMU_3META_COMPUTE",4],[49,"PM",1,"PMU_3META_COMPUTE",4],[50,"PM",1,"PMU_3META_COMPUTE",5],[51,"PM",1,"PMU_3META_COMPUTE",4],[52,"PM",1,"PMU_3META_COMPUTE",5],[53,"PM",1,"PMU_3META_COMPUTE",5],[54,"PM",1,"PMU_3META_COMPUTE",5],[55,"MM",1,"MATMUL_0PRE_0POST",5],[56,"CU",1,"COMPUTE_DIRECT",5],[57,"PM",1,"PMU_3META_COMPUTE",5],[58,"CU",2,"COMPUTE_DIRECT",6],[59,"PM",2,"PMU_3META_COMPUTE",6],[60,"CU",2,"COMPUTE_DIRECT",6],[61,"CU",2,"COMPUTE_DIRECT",6],[62,"PM",2,"PMU_3META_COMPUTE",6],[63,"CU",2,"COMPUTE_DIRECT",6],[64,"PM",2,"PMU_3META_COMPUTE",6],[65,"PM",2,"PMU_3META_COMPUTE",6],[66,"PM",2,"PMU_3META_COMPUTE",6],[67,"CU",2,"COMPUTE_DIRECT",6],[68,"CU",2,"COMPUTE_DIRECT",6],[69,"PM",2,"PMU_3META_COMPUTE",6],[70,"CU",2,"COMPUTE_DIRECT",6],[71,"IO",2,"IO_3META",6],[72,"IO",0,"IO_3META",2],[73,"IO",0,"IO_3META",3],[74,"IO",1,"IO_3META",5]];
+const origNodes = [[0,"AddressReader",1],[1,"AddressReader",2],[2,"AddressReader",2],[3,"Broadcast",1],[4,"Bufferize",2],[5,"Bufferize",2],[6,"AddressReaderRef",1],[7,"AddressReaderRef",1],[8,"Bufferize",1],[9,"RepeatStatic",2],[10,"Broadcast",2],[11,"Broadcast",1],[12,"RepeatRef",2],[13,"Map",2],[14,"Map",1],[15,"Map",1],[16,"Accum",2],[17,"Accum",1],[18,"Accum",1],[19,"Bufferize",5],[20,"Bufferize",1],[21,"Bufferize",1],[22,"Broadcast",3],[23,"Broadcast",3],[24,"RepeatRef",3],[25,"Bufferize",3],[26,"Bufferize",3],[27,"RepeatRef",3],[28,"Map",3],[29,"Accum",3],[30,"Map",4],[31,"Broadcast",4],[32,"Accum",4],[33,"Bufferize",4],[34,"Map",4],[35,"Broadcast",4],[36,"RepeatRef",4],[37,"Map",4],[38,"Broadcast",4],[39,"RepeatRef",5],[40,"Bufferize",4],[41,"RepeatStatic",5],[42,"Map",5],[43,"Accum",5],[44,"Broadcast",6],[45,"Accum",6],[46,"Map",6],[47,"Bufferize",6],[48,"Map",6],[49,"Accum",6],[50,"Map",6],[51,"Map",6],[52,"RepeatStatic",6],[53,"Map",6],[54,"Broadcast",6],[55,"RepeatStatic",6],[56,"Map",6],[57,"Map",6],[58,"Map",6],[59,"Map",6],[60,"Map",6],[61,"AddressWriter",6],[62,"AddressWriter",2],[63,"AddressReader",5],[64,"AddressWriter",3],[65,"AddressReader",4],[66,"AddressWriter",5],[67,"AddressReader",6]];
+const origEdges = [[0,3],[1,4],[2,5],[3,8],[3,6],[3,7],[4,9],[4,10],[5,12],[5,13],[6,14],[7,15],[8,8],[8,11],[9,4],[10,12],[10,13],[11,14],[11,15],[12,5],[13,16],[14,17],[15,18],[16,62],[17,20],[18,21],[19,39],[19,42],[20,20],[20,22],[21,24],[21,23],[22,24],[22,25],[23,27],[23,26],[24,21],[25,27],[25,28],[26,26],[26,28],[27,25],[28,29],[29,64],[30,31],[31,32],[31,33],[32,34],[33,33],[33,35],[34,36],[35,36],[35,37],[36,37],[37,38],[38,40],[38,39],[39,19],[40,41],[40,42],[41,40],[42,43],[43,66],[44,47],[44,45],[44,46],[44,46],[45,48],[46,49],[47,47],[47,56],[48,50],[49,51],[50,52],[51,53],[52,54],[53,55],[54,56],[54,57],[54,57],[55,58],[56,60],[57,58],[58,59],[59,60],[60,61],[63,19],[65,30],[67,44]];
+const phaseCtxs = [[0,"qkv",[1,2,3]],[1,"attn",[4,5]],[2,"out",[0,6]]];
+const splitByPhase = true;
+
+const NS = 'http://www.w3.org/2000/svg';
+const tileColors = {IO:'#5B9BD5',PM:'#E6C833',CU:'#ED7D31',MM:'#B070CC'};
+const phaseBg = ['#dbeafe','#fef3c7','#dcfce7','#fce7f3','#e0e7ff'];
+const ctxColors = ['#3b82f6','#f59e0b','#22c55e','#ec4899','#6366f1','#14b8a6','#f97316','#8b5cf6','#ef4444','#06b6d4'];
+
+// ====== Dagre layout for packed-groups graph ======
+function renderPgGraphSingle(svgEl, filterPhase) {
+  const g = new dagre.graphlib.Graph();
+  g.setGraph({ rankdir:'TB', nodesep:18, ranksep:50, marginx:20, marginy:20 });
+  g.setDefaultEdgeLabel(() => ({}));
+
+  const gidSet = new Set();
+  groupInfo.forEach(([gid, ty, phase, name, ctx]) => {
+    if (filterPhase !== undefined && phase !== filterPhase) return;
+    const nids = groupNids[gid] || [];
+    const w = Math.max(50, nids.length * 22 + 20);
+    g.setNode('g'+gid, { width:w, height:40, gid, ty, phase, name, ctx, nids });
+    gidSet.add(gid);
+  });
+  conns.forEach(([s,d,w]) => {
+    if (!gidSet.has(s) || !gidSet.has(d)) return;
+    g.setEdge('g'+s, 'g'+d, { weight:w, sctx:groupInfo[s][4], dctx:groupInfo[d][4] });
+  });
+
+  dagre.layout(g);
+
+  const graph = g.graph();
+  svgEl.setAttribute('width', graph.width + 40);
+  svgEl.setAttribute('height', graph.height + 40);
+  svgEl.setAttribute('viewBox', `0 0 ${graph.width+40} ${graph.height+40}`);
+
+  const suffix = filterPhase !== undefined ? '-p'+filterPhase : '';
+  svgEl.innerHTML = `<defs>
+    <marker id="pg-arrow${suffix}" viewBox="0 0 10 6" refX="10" refY="3" markerWidth="7" markerHeight="5" orient="auto-start-reverse"><path d="M0,0 L10,3 L0,6z" fill="#64748b"/></marker>
+    <marker id="pg-arrow-cross${suffix}" viewBox="0 0 10 6" refX="10" refY="3" markerWidth="7" markerHeight="5" orient="auto-start-reverse"><path d="M0,0 L10,3 L0,6z" fill="#ef4444"/></marker>
+  </defs>`;
+
+  g.edges().forEach((e,i) => {
+    const ed = g.edge(e);
+    const pts = ed.points;
+    const d = pts.map((p,j) => (j===0?'M':'L')+p.x.toFixed(1)+','+p.y.toFixed(1)).join(' ');
+    const cross = ed.sctx !== ed.dctx;
+    const path = document.createElementNS(NS,'path');
+    path.setAttribute('d', d);
+    path.setAttribute('fill','none');
+    path.setAttribute('stroke', cross ? '#ef4444' : '#64748b');
+    path.setAttribute('stroke-width', cross ? '2' : '1.2');
+    path.setAttribute('opacity', cross ? '0.6' : '0.35');
+    path.setAttribute('marker-end', cross ? `url(#pg-arrow-cross${suffix})` : `url(#pg-arrow${suffix})`);
+    path.classList.add('pg-edge');
+    path.dataset.src = e.v.slice(1);
+    path.dataset.dst = e.w.slice(1);
+    path.dataset.sctx = ed.sctx;
+    path.dataset.dctx = ed.dctx;
+    svgEl.appendChild(path);
+  });
+
+  g.nodes().forEach(id => {
+    const n = g.node(id);
+    const x = n.x - n.width/2, y = n.y - n.height/2;
+    const bg = phaseBg[n.phase] || '#f5f5f5';
+    const color = tileColors[n.ty] || '#888';
+
+    const grp = document.createElementNS(NS,'g');
+    grp.classList.add('pg-group');
+    grp.dataset.gid = n.gid;
+    grp.dataset.ctx = n.ctx;
+
+    const rect = document.createElementNS(NS,'rect');
+    rect.classList.add('grp-bg');
+    rect.setAttribute('x',x); rect.setAttribute('y',y);
+    rect.setAttribute('width',n.width); rect.setAttribute('height',n.height);
+    rect.setAttribute('rx','6'); rect.setAttribute('fill',bg);
+    rect.setAttribute('stroke',color); rect.setAttribute('stroke-width','1.5');
+    grp.appendChild(rect);
+
+    const lbl = document.createElementNS(NS,'text');
+    lbl.setAttribute('x',x+4); lbl.setAttribute('y',y+12);
+    lbl.setAttribute('font-size','9'); lbl.setAttribute('font-weight','600');
+    lbl.setAttribute('fill','#444'); lbl.setAttribute('pointer-events','none');
+    lbl.textContent = `g${n.gid} (${n.ty})`;
+    grp.appendChild(lbl);
+
+    const nids = n.nids;
+    const sp = 20, pad = 10;
+    nids.forEach((nid, i) => {
+      const cx = x + pad + i*sp + sp/2;
+      const cy = n.y + 6;
+      const c = document.createElementNS(NS,'circle');
+      c.setAttribute('cx',cx); c.setAttribute('cy',cy); c.setAttribute('r','8');
+      c.setAttribute('fill',color); c.setAttribute('stroke','#444'); c.setAttribute('stroke-width','1');
+      const t = document.createElementNS(NS,'text');
+      t.setAttribute('x',cx); t.setAttribute('y',cy+3);
+      t.setAttribute('text-anchor','middle'); t.setAttribute('font-size','7');
+      t.setAttribute('fill','#333'); t.setAttribute('pointer-events','none');
+      t.textContent = nid;
+      const ng = document.createElementNS(NS,'g');
+      ng.classList.add('pg-node');
+      ng.dataset.nid = nid; ng.dataset.gid = n.gid;
+      ng.appendChild(c); ng.appendChild(t);
+      grp.appendChild(ng);
+    });
+
+    svgEl.appendChild(grp);
+  });
+}
+
+function renderPgGraph() {
+  if (splitByPhase) {
+    document.querySelectorAll('.pg-svg-phase').forEach(svg => {
+      const pi = +svg.dataset.phase;
+      renderPgGraphSingle(svg, pi);
+    });
+  } else {
+    renderPgGraphSingle(document.getElementById('pg-svg'));
+  }
+}
+
+// ====== Dagre layout for original pre-downtile graph ======
+function renderOrigGraph() {
+  const g = new dagre.graphlib.Graph();
+  g.setGraph({ rankdir:'TB', nodesep:16, ranksep:40, marginx:20, marginy:20 });
+  g.setDefaultEdgeLabel(() => ({}));
+
+  origNodes.forEach(([id, label, ctx]) => {
+    g.setNode('n'+id, { width:32, height:32, id, label, ctx });
+  });
+  origEdges.forEach(([s,d]) => {
+    g.setEdge('n'+s, 'n'+d, { sctx: origNodes[s][2], dctx: origNodes[d][2] });
+  });
+
+  dagre.layout(g);
+
+  const svg = document.getElementById('orig-svg');
+  const graph = g.graph();
+  svg.setAttribute('width', graph.width + 40);
+  svg.setAttribute('height', graph.height + 40);
+  svg.setAttribute('viewBox', `0 0 ${graph.width+40} ${graph.height+40}`);
+
+  svg.innerHTML = `<defs>
+    <marker id="orig-arrow" viewBox="0 0 10 6" refX="10" refY="3" markerWidth="7" markerHeight="5" orient="auto-start-reverse"><path d="M0,0 L10,3 L0,6z" fill="#64748b"/></marker>
+  </defs>`;
+
+  // Edges
+  g.edges().forEach(e => {
+    const ed = g.edge(e);
+    const pts = ed.points;
+    const d = pts.map((p,j) => (j===0?'M':'L')+p.x.toFixed(1)+','+p.y.toFixed(1)).join(' ');
+    const cross = ed.sctx !== ed.dctx;
+    const path = document.createElementNS(NS,'path');
+    path.setAttribute('d', d);
+    path.setAttribute('fill','none');
+    path.setAttribute('stroke', cross ? '#ef4444' : '#94a3b8');
+    path.setAttribute('stroke-width', cross ? '1.5' : '1');
+    path.setAttribute('opacity', cross ? '0.5' : '0.3');
+    path.setAttribute('marker-end','url(#orig-arrow)');
+    path.classList.add('orig-edge');
+    path.dataset.src = e.v.slice(1);
+    path.dataset.dst = e.w.slice(1);
+    path.dataset.sctx = ed.sctx;
+    path.dataset.dctx = ed.dctx;
+    svg.appendChild(path);
+  });
+
+  // Nodes
+  g.nodes().forEach(id => {
+    const n = g.node(id);
+    const color = ctxColors[n.ctx] || '#888';
+    const ng = document.createElementNS(NS,'g');
+    ng.classList.add('orig-node');
+    ng.dataset.nid = n.id; ng.dataset.ctx = n.ctx; ng.dataset.label = n.label;
+    const c = document.createElementNS(NS,'circle');
+    c.setAttribute('cx',n.x); c.setAttribute('cy',n.y); c.setAttribute('r','12');
+    c.setAttribute('fill',color); c.setAttribute('stroke','#444'); c.setAttribute('stroke-width','1');
+    c.setAttribute('opacity','0.85');
+    const t = document.createElementNS(NS,'text');
+    t.setAttribute('x',n.x); t.setAttribute('y',n.y+3);
+    t.setAttribute('text-anchor','middle'); t.setAttribute('font-size','7');
+    t.setAttribute('fill','#333'); t.setAttribute('pointer-events','none');
+    t.textContent = n.id;
+    ng.appendChild(c); ng.appendChild(t);
+    svg.appendChild(ng);
+  });
+}
+
+renderPgGraph();
+renderOrigGraph();
+
+// ====== Elements (queried after dagre render) ======
+const tip = document.getElementById('tooltip');
+const fabCells = document.querySelectorAll('.fab-cell');
+const fabEdges = document.querySelectorAll('.fab-edge');
+const pgGroups = document.querySelectorAll('.pg-group');
+const pgEdges = document.querySelectorAll('.pg-edge');
+const pgNodes = document.querySelectorAll('.pg-node');
+const origNodeEls = document.querySelectorAll('.orig-node');
+const origEdgeEls = document.querySelectorAll('.orig-edge');
+const ctxChecks = document.querySelectorAll('.ctx-chk');
+const crossCheck = document.getElementById('chk-cross');
+const phaseSel = document.getElementById('phase-sel');
+
+// ------ Phase selector ------
+phaseSel.addEventListener('change', () => {
+  const val = phaseSel.value;
+  if (val === 'all') {
+    ctxChecks.forEach(cb => { cb.checked = true; });
+  } else {
+    const pi = +val;
+    const phaseInfo = phaseCtxs[pi];
+    if (!phaseInfo) return;
+    const ctxSet = new Set(phaseInfo[2]);
+    ctxChecks.forEach(cb => { cb.checked = ctxSet.has(+cb.value); });
+  }
+  applyFilter();
+});
+
+// ------ Context filter ------
+function getVisibleCtxs() {
+  const s = new Set();
+  ctxChecks.forEach(cb => { if (cb.checked) s.add(+cb.value); });
+  return s;
+}
+
+function applyFilter() {
+  const vis = getVisibleCtxs();
+  const crossOnly = crossCheck.checked;
+
+  const allCtxChecked = ctxChecks.length > 0 && [...ctxChecks].every(cb => cb.checked);
+  fabCells.forEach(el => {
+    el.classList.remove('cell-inactive','cell-active','cell-shared');
+    const ctxs = el.dataset.ctxs.split(',').filter(s=>s).map(Number);
+    if (ctxs.length === 0 || allCtxChecked) return;  // empty tile or all selected
+    const matchCtxs = ctxs.filter(c => vis.has(c));
+    const otherCtxs = ctxs.filter(c => !vis.has(c));
+    if (matchCtxs.length === 0) {
+      el.classList.add('cell-inactive');
+    } else {
+      el.classList.add('cell-active');
+      if (otherCtxs.length > 0) el.classList.add('cell-shared');
+    }
+  });
+  fabEdges.forEach(el => {
+    const sc = +el.dataset.sctx, dc = +el.dataset.dctx;
+    let show = vis.has(sc) && vis.has(dc);
+    if (crossOnly) show = show && (sc !== dc);
+    el.classList.toggle('hidden', !show);
+  });
+  pgGroups.forEach(el => {
+    const ctx = +el.dataset.ctx;
+    el.classList.toggle('grp-dim', !allCtxChecked && !vis.has(ctx));
+  });
+  pgEdges.forEach(el => {
+    const sc = +el.dataset.sctx, dc = +el.dataset.dctx;
+    let show = vis.has(sc) && vis.has(dc);
+    if (crossOnly) show = show && (sc !== dc);
+    el.classList.toggle('edge-dim', !allCtxChecked && !show);
+  });
+  origNodeEls.forEach(el => {
+    const ctx = +el.dataset.ctx;
+    el.classList.toggle('node-dim', !allCtxChecked && !vis.has(ctx));
+  });
+  origEdgeEls.forEach(el => {
+    const sc = +el.dataset.sctx, dc = +el.dataset.dctx;
+    let show = vis.has(sc) && vis.has(dc);
+    if (crossOnly) show = show && (sc !== dc);
+    el.classList.toggle('edge-dim', !allCtxChecked && !show);
+  });
+}
+ctxChecks.forEach(cb => cb.addEventListener('change', () => {
+  phaseSel.value = 'all';
+  applyFilter();
+}));
+crossCheck.addEventListener('change', applyFilter);
+
+// ------ Sticky click + hover highlighting ------
+let stickyType = null;  // 'group' or 'origCtx'
+let stickyId = null;    // group id or context id
+
+function clearClasses() {
+  fabCells.forEach(el => el.classList.remove('cell-dim','cell-inactive','cell-active','cell-shared'));
+  fabEdges.forEach(el => el.classList.remove('edge-highlight','edge-dim'));
+  pgGroups.forEach(el => el.classList.remove('grp-highlight','grp-dim'));
+  pgEdges.forEach(el => el.classList.remove('edge-highlight','edge-dim'));
+  pgNodes.forEach(el => el.classList.remove('node-highlight','node-dim'));
+  origNodeEls.forEach(el => el.classList.remove('node-highlight','node-dim'));
+  origEdgeEls.forEach(el => el.classList.remove('edge-highlight','edge-dim'));
+  tip.style.display = 'none';
+}
+
+function clearHighlight() {
+  if (stickyType) return;  // don't clear while sticky
+  clearClasses();
+}
+
+function reapplySticky() {
+  if (!stickyType) return;
+  clearClasses();
+  if (stickyType === 'group') highlightGroup(stickyId);
+  else if (stickyType === 'origCtx') highlightOrigCtx(stickyId);
+}
+
+// Click on background clears sticky
+document.addEventListener('click', e => {
+  if (stickyType && !e.target.closest('.fab-cell,.pg-group,.pg-node,.orig-node')) {
+    stickyType = null; stickyId = null;
+    clearClasses();
+  }
+});
+
+function highlightGroup(gid) {
+  const connectedGids = new Set();
+  conns.forEach(([s,d]) => {
+    if (s === gid) connectedGids.add(d);
+    if (d === gid) connectedGids.add(s);
+  });
+
+  fabCells.forEach(el => {
+    if (el.classList.contains('hidden')) return;
+    const cellGids = el.dataset.gids.split(',').filter(s=>s).map(Number);
+    const hit = cellGids.some(g => g === gid);
+    const conn = cellGids.some(g => connectedGids.has(g));
+    if (!hit && !conn) el.classList.add('cell-dim');
+  });
+  fabEdges.forEach(el => {
+    if (el.classList.contains('hidden')) return;
+    const s = +el.dataset.src, d = +el.dataset.dst;
+    if (s === gid || d === gid) el.classList.add('edge-highlight');
+    else el.classList.add('edge-dim');
+  });
+  pgGroups.forEach(el => {
+    if (el.classList.contains('hidden')) return;
+    const g = +el.dataset.gid;
+    if (g === gid) el.classList.add('grp-highlight');
+    else if (!connectedGids.has(g)) el.classList.add('grp-dim');
+  });
+  pgEdges.forEach(el => {
+    if (el.classList.contains('hidden')) return;
+    const s = +el.dataset.src, d = +el.dataset.dst;
+    if (s === gid || d === gid) el.classList.add('edge-highlight');
+    else el.classList.add('edge-dim');
+  });
+  const nids = new Set(groupNids[gid] || []);
+  pgNodes.forEach(el => {
+    if (el.closest('.hidden')) return;
+    const nid = +el.dataset.nid;
+    if (nids.has(nid)) el.classList.add('node-highlight');
+  });
+
+  const info = groupInfo.find(g => g[0] === gid);
+  const ctx = info ? info[4] : -1;
+  origNodeEls.forEach(el => {
+    if (el.classList.contains('hidden')) return;
+    if (+el.dataset.ctx === ctx) el.classList.add('node-highlight');
+    else el.classList.add('node-dim');
+  });
+  origEdgeEls.forEach(el => {
+    if (el.classList.contains('hidden')) return;
+    const sc = +el.dataset.sctx, dc = +el.dataset.dctx;
+    if (sc === ctx || dc === ctx) el.classList.add('edge-highlight');
+    else el.classList.add('edge-dim');
+  });
+}
+
+function highlightOrigCtx(ctx) {
+  const matchingGids = new Set();
+  groupInfo.forEach(([gid,,,,c]) => { if (c === ctx) matchingGids.add(gid); });
+
+  fabCells.forEach(el => {
+    if (el.classList.contains('hidden')) return;
+    const cellGids = el.dataset.gids.split(',').filter(s=>s).map(Number);
+    if (!cellGids.some(g => matchingGids.has(g))) el.classList.add('cell-dim');
+  });
+  fabEdges.forEach(el => {
+    if (el.classList.contains('hidden')) return;
+    const s = +el.dataset.src, d = +el.dataset.dst;
+    if (matchingGids.has(s) || matchingGids.has(d)) el.classList.add('edge-highlight');
+    else el.classList.add('edge-dim');
+  });
+  pgGroups.forEach(el => {
+    if (el.classList.contains('hidden')) return;
+    if (matchingGids.has(+el.dataset.gid)) el.classList.add('grp-highlight');
+    else el.classList.add('grp-dim');
+  });
+  pgEdges.forEach(el => {
+    if (el.classList.contains('hidden')) return;
+    const s = +el.dataset.src, d = +el.dataset.dst;
+    if (matchingGids.has(s) || matchingGids.has(d)) el.classList.add('edge-highlight');
+    else el.classList.add('edge-dim');
+  });
+  pgNodes.forEach(el => {
+    if (el.closest('.hidden')) return;
+    if (matchingGids.has(+el.dataset.gid)) el.classList.add('node-highlight');
+    else el.classList.add('node-dim');
+  });
+  origNodeEls.forEach(el => {
+    if (el.classList.contains('hidden')) return;
+    if (+el.dataset.ctx === ctx) el.classList.add('node-highlight');
+    else el.classList.add('node-dim');
+  });
+  origEdgeEls.forEach(el => {
+    if (el.classList.contains('hidden')) return;
+    const sc = +el.dataset.sctx, dc = +el.dataset.dctx;
+    if (sc === ctx || dc === ctx) el.classList.add('edge-highlight');
+    else el.classList.add('edge-dim');
+  });
+}
+
+function buildTooltip(gid) {
+  const info = groupInfo.find(g => g[0] === gid);
+  if (!info) return '';
+  const [, tileType, phase, name, ctx] = info;
+  const nids = groupNids[gid] || [];
+  const nodeList = nids.map(n => `  ${n}: ${nodeLabels[n] || '?'}`).join('\n');
+  return `Group ${gid} (${tileType})\nTemplate: ${name}\nContext: ${ctx}\nPhase: ${phase}\n\nNodes (${nids.length}):\n${nodeList}`;
+}
+
+function buildOrigTooltip(nid) {
+  const info = origNodes[nid];
+  if (!info) return '';
+  return `Node ${info[0]}\nType: ${info[1]}\nContext: ${info[2]}`;
+}
+
+function attachHover(els, gidFn, stickyKind, tipFn) {
+  els.forEach(el => {
+    el.addEventListener('mouseenter', () => {
+      if (stickyType) return;  // don't hover while sticky
+      const id = gidFn(el);
+      if (id == null) return;
+      if (tipFn) tipFn(id); else highlightGroup(id);
+      tip.style.display = 'block';
+    });
+    el.addEventListener('mousemove', e => {
+      tip.style.left = (e.clientX + 14) + 'px';
+      tip.style.top = (e.clientY + 14) + 'px';
+    });
+    el.addEventListener('mouseleave', () => {
+      if (!stickyType) clearClasses();
+    });
+    el.addEventListener('click', e => {
+      e.stopPropagation();
+      const id = gidFn(el);
+      if (id == null) return;
+      if (stickyType === stickyKind && stickyId === id) {
+        stickyType = null; stickyId = null;
+        clearClasses();
+      } else {
+        stickyType = stickyKind; stickyId = id;
+        clearClasses();
+        if (tipFn) tipFn(id); else highlightGroup(id);
+        tip.style.display = 'block';
+      }
+    });
+  });
+}
+
+attachHover(fabCells, el => {
+  const gids = el.dataset.gids.split(',').filter(s=>s).map(Number);
+  if (!gids.length) return null;
+  tip.textContent = buildTooltip(gids[0]);
+  return gids[0];
+}, 'group');
+attachHover(pgGroups, el => {
+  const gid = +el.dataset.gid;
+  tip.textContent = buildTooltip(gid);
+  return gid;
+}, 'group');
+attachHover(pgNodes, el => {
+  const gid = +el.dataset.gid;
+  tip.textContent = buildTooltip(gid);
+  return gid;
+}, 'group');
+attachHover(origNodeEls, el => {
+  const ctx = +el.dataset.ctx;
+  const nid = +el.dataset.nid;
+  tip.textContent = buildOrigTooltip(nid);
+  return ctx;
+}, 'origCtx', ctx => highlightOrigCtx(ctx));
+</script>
+</body></html>

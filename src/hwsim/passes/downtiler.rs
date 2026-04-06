@@ -1,5 +1,5 @@
 use core::panic;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use dam::channel::ChannelID;
 
@@ -25,6 +25,85 @@ pub struct Downtiler<'a> {
     /// Pre-computed map: output ChannelID → original tile size of the producing node.
     /// Captured before any downtiling so visitors can look up pre-retile shapes.
     original_tile_sizes: HashMap<ChannelID, [SymTileDim; 2]>,
+    /// Channels that carry tokens (Bufferize token_outputs / token_requests).
+    /// RepeatStatic nodes on token paths should not be downtiled.
+    token_channels: HashSet<ChannelID>,
+}
+
+/// Detect all channels carrying a "reference" stream (originating from
+/// Bufferize token_outputs) using type-aware forward propagation.
+///
+/// Propagation rules:
+/// - Bufferize: token_output seeds reference.  token_request *consumes*
+///   reference (stops propagation).  data_input → data_output propagates
+///   reference type.
+/// - RepeatRef: only the data input (`input`) propagates its type to
+///   `output`.  The ref/count input type does NOT propagate.
+/// - All other nodes: any reference input propagates to all outputs.
+pub fn compute_token_channels(nodes: &[Box<dyn Node>]) -> HashSet<ChannelID> {
+    let mut ch_to_consumer: HashMap<ChannelID, usize> = HashMap::new();
+    for (i, n) in nodes.iter().enumerate() {
+        for ch in n.get_inputs() {
+            ch_to_consumer.insert(ch, i);
+        }
+    }
+
+    let mut ref_chs: HashSet<ChannelID> = HashSet::new();
+    let mut queue: Vec<ChannelID> = Vec::new();
+
+    // Seed: every Bufferize token_output is a reference channel.
+    for n in nodes.iter() {
+        if let Some(b) = n.as_any().downcast_ref::<Bufferize>() {
+            for ch in &b.token_outputs {
+                if ref_chs.insert(*ch) {
+                    queue.push(*ch);
+                }
+            }
+        }
+    }
+
+    while let Some(ch) = queue.pop() {
+        let Some(&cidx) = ch_to_consumer.get(&ch) else {
+            continue;
+        };
+        let consumer = &nodes[cidx];
+
+        if let Some(buf) = consumer.as_any().downcast_ref::<Bufferize>() {
+            if buf.token_requests.contains(&ch) {
+                // Token input consumed — stop propagation.
+                continue;
+            }
+            if buf.data_inputs.contains(&ch) {
+                // Reference type propagates through data path.
+                for out_ch in &buf.data_outputs {
+                    if ref_chs.insert(*out_ch) {
+                        queue.push(*out_ch);
+                    }
+                }
+            }
+        } else if let Some(rr) = consumer.as_any().downcast_ref::<nodes::RepeatRef>() {
+            // Only the data input propagates its type to the output.
+            if ch == rr.input {
+                if ref_chs.insert(rr.output) {
+                    queue.push(rr.output);
+                }
+            }
+            // count (ref) input type does NOT propagate.
+        } else {
+            // All other nodes: propagate to every output.
+            for out_ch in consumer.get_outputs() {
+                if ref_chs.insert(out_ch) {
+                    queue.push(out_ch);
+                }
+            }
+        }
+    }
+
+    eprintln!(
+        "Reference channel detection: {} reference channels",
+        ref_chs.len()
+    );
+    ref_chs
 }
 
 impl<'a> Downtiler<'a> {
@@ -33,6 +112,8 @@ impl<'a> Downtiler<'a> {
         par_factor: usize,
         nodes: &'a Vec<Box<dyn Node>>,
     ) -> Self {
+        let token_channels = compute_token_channels(nodes);
+
         Self {
             hardware_tile_size,
             par_factor,
@@ -40,6 +121,7 @@ impl<'a> Downtiler<'a> {
             nodes,
             channel_map: HashMap::new(),
             original_tile_sizes: HashMap::new(),
+            token_channels,
         }
     }
 
@@ -48,6 +130,17 @@ impl<'a> Downtiler<'a> {
         hardware_tile_size: usize,
         par_factor: usize,
     ) -> Vec<Box<dyn Node>> {
+        Self::downtile_with_mapping(graph, hardware_tile_size, par_factor).0
+    }
+
+    /// Like `downtile`, but also returns a mapping from each original node
+    /// index to the indices (in the returned graph) of the nodes it expanded
+    /// into.  `mapping[orig_idx]` = `Vec<usize>` of downtiled-graph indices.
+    pub fn downtile_with_mapping(
+        graph: Vec<Box<dyn Node>>,
+        hardware_tile_size: usize,
+        par_factor: usize,
+    ) -> (Vec<Box<dyn Node>>, Vec<Vec<usize>>) {
         let mut downtiler = Downtiler::new(hardware_tile_size, par_factor, &graph);
 
         for node in graph.iter() {
@@ -60,77 +153,97 @@ impl<'a> Downtiler<'a> {
             }
         }
 
-        let retiled_graph: Vec<Box<dyn Node>> = graph
-            .iter()
-            .flat_map(|n| {
-                let original_inputs = n.get_inputs();
-                let original_outputs = n.get_outputs();
+        let mut retiled_graph: Vec<Box<dyn Node>> = Vec::new();
+        let mut mapping: Vec<Vec<usize>> = Vec::with_capacity(graph.len());
 
-                let mut all_copies: Vec<Box<dyn Node>> = vec![];
+        for n in graph.iter() {
+            let original_inputs = n.get_inputs();
+            let original_outputs = n.get_outputs();
 
-                for par_idx in 0..par_factor {
-                    downtiler.current_par_idx = par_idx;
-                    let result = n.accept(&mut downtiler);
+            let mut all_copies: Vec<Box<dyn Node>> = vec![];
 
-                    let mut nodes_vec = *result
-                        .downcast::<Vec<Box<dyn Node>>>()
-                        .unwrap_or_else(|e| {
-                            panic!("Retiler did not return a Vec<Box<dyn Node>>: {e:?}");
-                        });
+            for par_idx in 0..par_factor {
+                downtiler.current_par_idx = par_idx;
+                let result = n.accept(&mut downtiler);
 
-                    // Remap input channels to the correct parallel copy
-                    for node in &mut nodes_vec {
-                        for input in &original_inputs {
-                            let default = (0..par_factor).into_iter().map(|_| ChannelID::new()).collect::<Vec<_>>();
-                            if downtiler.channel_map.get(input).is_none() {
-                                downtiler.channel_map.insert(input.clone(), default);
-                            }
-                            if let Some(copies) = downtiler.channel_map.get(input) {
-                                println!("Rewriting source for {:?}", node);
-                                println!("Len of copies: {:?}", copies.len());
-                                node.rewrite_source(*input, vec![copies[par_idx]]);
-                            }
+                let mut nodes_vec = *result
+                    .downcast::<Vec<Box<dyn Node>>>()
+                    .unwrap_or_else(|e| {
+                        panic!("Retiler did not return a Vec<Box<dyn Node>>: {e:?}");
+                    });
+
+                // Remap input channels to the correct parallel copy
+                for node in &mut nodes_vec {
+                    for input in &original_inputs {
+                        let default = (0..par_factor).into_iter().map(|_| ChannelID::new()).collect::<Vec<_>>();
+                        if downtiler.channel_map.get(input).is_none() {
+                            downtiler.channel_map.insert(input.clone(), default);
+                        }
+                        if let Some(copies) = downtiler.channel_map.get(input) {
+                            println!("Rewriting source for {:?}", node);
+                            println!("Len of copies: {:?}", copies.len());
+                            node.rewrite_source(*input, vec![copies[par_idx]]);
                         }
                     }
-
-                    // Remap output channels: create a fresh channel for this copy
-                    for output in &original_outputs {
-                        let entry = downtiler
-                            .channel_map
-                            .entry(*output)
-                            .or_insert_with(Vec::new);
-                        if entry.len() <= par_idx {
-                            entry.push(ChannelID::new());
-                        }
-                        let new_ch = downtiler.channel_map[output][par_idx];
-                        for node in &mut nodes_vec {
-                            node.rewrite_target(*output, vec![new_ch]);
-                        }
-                    }
-
-                    // Propagate context/placement_group metadata.
-                    // Each sub-node gets a unique pg so that after packing,
-                    // each packed group has its own pg (at most 2 groups per pg:
-                    // one per context).
-                    // Formula: pg = (orig_pg * par_factor + par_idx) * 100 + sub_idx
-                    let orig_meta = n.get_meta();
-                    for (sub_idx, node) in nodes_vec.iter_mut().enumerate() {
-                        let meta = node.get_meta_mut();
-                        meta.context = orig_meta.context;
-                        if let Some(pg) = orig_meta.placement_group {
-                            let lane_pg = pg * par_factor + par_idx;
-                            meta.placement_group = Some(lane_pg * 100 + sub_idx);
-                        }
-                    }
-
-                    all_copies.extend(nodes_vec);
                 }
 
-                all_copies.into_iter()
-            })
-            .collect::<Vec<_>>();
+                // Remap output channels: create a fresh channel for this copy
+                for output in &original_outputs {
+                    let entry = downtiler
+                        .channel_map
+                        .entry(*output)
+                        .or_insert_with(Vec::new);
+                    if entry.len() <= par_idx {
+                        entry.push(ChannelID::new());
+                    }
+                    let new_ch = downtiler.channel_map[output][par_idx];
+                    for node in &mut nodes_vec {
+                        node.rewrite_target(*output, vec![new_ch]);
+                    }
+                }
 
-        retiled_graph
+                // Propagate context/placement_group metadata.
+                let orig_meta = n.get_meta();
+
+                // Extend pre-downtile out_shape with physical fold dims.
+                let downtiled_out_shape: Option<Vec<SymTileDim>> = orig_meta.out_shape.as_ref().map(|pre_shape| {
+                    let is_accum = n.as_any().downcast_ref::<nodes::Accum>().is_some();
+                    if is_accum {
+                        pre_shape.clone()
+                    } else if let Some(ts) = n.get_tile_size() {
+                        let new_dim = downtiler.scale_shape(&ts);
+                        let fold_dims = &new_dim[..new_dim.len() - 2];
+                        let mut extended = pre_shape.clone();
+                        extended.extend_from_slice(fold_dims);
+                        extended
+                    } else {
+                        pre_shape.clone()
+                    }
+                });
+
+                for (sub_idx, node) in nodes_vec.iter_mut().enumerate() {
+                    let meta = node.get_meta_mut();
+                    meta.context = orig_meta.context;
+                    if let Some(pg) = orig_meta.placement_group {
+                        let lane_pg = pg * par_factor + par_idx;
+                        meta.placement_group = Some(lane_pg * 100 + sub_idx);
+                    }
+                }
+                if let Some(ref shape) = downtiled_out_shape {
+                    if let Some(last) = nodes_vec.last_mut() {
+                        last.get_meta_mut().out_shape = Some(shape.clone());
+                    }
+                }
+
+                all_copies.extend(nodes_vec);
+            }
+
+            let start = retiled_graph.len();
+            retiled_graph.extend(all_copies);
+            mapping.push((start..retiled_graph.len()).collect());
+        }
+
+        (retiled_graph, mapping)
     }
 
     /// Tiled input stream shape: \[Dn, ..., D0, LR, LC\] => \[Dn, ..., D0, LR // PR, LC // PC, PR, PC\]
@@ -342,6 +455,14 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             let len = my_reader.stride_tiled.len();
             if len >= 2 {
                 my_reader.stride_tiled.swap(len - 2, len - 1);
+            }
+            let len = my_reader.out_shape_tiled.len();
+            if len >= 2 {
+                my_reader.out_shape_tiled.swap(len - 2, len - 1);
+            }
+            let len = my_reader.tensor_shape_tiled.len();
+            if len >= 2 {
+                my_reader.tensor_shape_tiled.swap(len - 2, len - 1);
             }
         }
 
@@ -742,7 +863,16 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                     let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
                     let a_shape = self.get_scaled_shape_of_input(node.inputs[0]).unwrap();
                     let b_shape = self.get_scaled_shape_of_input(node.inputs[1]).unwrap();
-                    let repeat_n = &b_shape[b_shape.len() - 4];
+
+                    let a_tile = self.get_original_shape_of_input(node.inputs[0]).unwrap();
+                    let b_tile = self.get_original_shape_of_input(node.inputs[1]).unwrap();
+                    let b_transposed = b_tile[1] != a_tile[1];
+
+                    let repeat_n = if b_transposed {
+                        &b_shape[b_shape.len() - 3]
+                    } else {
+                        &b_shape[b_shape.len() - 4]
+                    };
                     println!("We're building repeat_m from a_shape, which is {:?}", a_shape);
                     let repeat_m = &a_shape[a_shape.len() - 4];
 
@@ -939,6 +1069,13 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                 let b_shape = self.get_scaled_shape_of_input(node.inputs[1]).unwrap();
                 println!("A shape: {a_shape:?}, B shape: {b_shape:?}");
 
+                // Detect if B's tile is transposed: A tile = [M, K], so K = a_tile[1].
+                // Non-transposed B tile = [N, K] → b_tile[1] == K.
+                // Transposed B tile = [K, N] → b_tile[1] != K, fold dims are swapped.
+                let a_tile = self.get_original_shape_of_input(node.inputs[0]).unwrap();
+                let b_tile = self.get_original_shape_of_input(node.inputs[1]).unwrap();
+                let b_transposed = b_tile[1] != a_tile[1];
+
                 // ---- Format the input stream ----
                 let mut a_formatting_nodes: Vec<Box<dyn Node>> = vec![];
 
@@ -961,7 +1098,14 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                 a_buf.evict_priority = Some(a_buf.rank as u8 + 2);
                 a_formatting_nodes.push(Box::new(a_buf) as Box<dyn Node>);
 
-                let repeat_n = &b_shape[b_shape.len() - 4];
+                // repeat_n = N/hw: how many times A is replayed (once per N column).
+                // For non-transposed B, N/hw is b_shape[-4] (col_outer).
+                // For transposed B (tile=[K,N]), N/hw is b_shape[-3] (row_outer).
+                let repeat_n = if b_transposed {
+                    &b_shape[b_shape.len() - 3]
+                } else {
+                    &b_shape[b_shape.len() - 4]
+                };
                 let repeat_m = &a_shape[a_shape.len() - 4];
 
                 let (a_buf_tok_out1, a_buf_tok_out2) = match repeat_m {
@@ -980,7 +1124,14 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                     }
                 };
 
-                match repeat_n {
+                // Pre-create B channels so A's RepeatRef can reference them
+                // when repeat_n is dynamic.
+                let b_in = node.inputs[1];
+                let b_tkn_out = ChannelID::new();
+                let b_tkn_in = ChannelID::new();
+                let b_rpt: ChannelID = ChannelID::new();
+
+                let b_tkn_for_repeat = match repeat_n {
                     SymTileDim::Static(n) => {
                         println!("Building a_rpt with rpt count (2): {:?}", n);
                         let a_rpt = nodes::RepeatStatic::new_with_tile_size(
@@ -990,22 +1141,33 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                             Downtiler::crop_shape(&a_shape),
                         );
                         a_formatting_nodes.push(Box::new(a_rpt) as Box<dyn Node>);
+                        b_tkn_out
                     }
                     SymTileDim::Dynamic(_) => {
-                        panic!(
-                            "We don't support dynamically sized weights for now.
-                         However, if necessary, this can be supoprted with Reshape + ExpandRef"
+                        let b_bc_for_rpt = ChannelID::new();
+                        let b_bc_for_a_ref = ChannelID::new();
+                        let b_broadcast = nodes::Broadcast::new_with_tile_size(
+                            b_tkn_out,
+                            vec![b_bc_for_rpt, b_bc_for_a_ref],
+                            Downtiler::crop_shape(&b_shape),
                         );
+                        a_formatting_nodes.push(Box::new(b_broadcast) as Box<dyn Node>);
+
+                        let a_repeat_ref = nodes::RepeatRef::new_with_tile_size(
+                            a_buf_tok_out1,
+                            b_bc_for_a_ref,
+                            a_buf_tok_rcv,
+                            0,
+                            Downtiler::crop_shape(&a_shape),
+                        );
+                        a_formatting_nodes.push(Box::new(a_repeat_ref) as Box<dyn Node>);
+
+                        b_bc_for_rpt
                     }
-                }
+                };
 
                 // ---- Format the weight stream ----
                 let mut b_formatting_nodes: Vec<Box<dyn Node>> = vec![];
-
-                let b_in = node.inputs[1];
-                let b_tkn_out = ChannelID::new();
-                let b_tkn_in = ChannelID::new();
-                let b_rpt: ChannelID = ChannelID::new();
 
                 let mut b_buf = nodes::Bufferize::new_inlined_streamify_with_tile_size(
                     vec![b_in],
@@ -1026,7 +1188,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                     SymTileDim::Static(m) => {
                         println!("Building b_rpt with rpt count (2): {:?}", m);
                         let b_buf_rpt = nodes::RepeatStatic::new_with_tile_size(
-                            b_tkn_out,
+                            b_tkn_for_repeat,
                             *m,
                             b_tkn_in,
                             Downtiler::crop_shape(&b_shape),
@@ -1034,28 +1196,14 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                         b_formatting_nodes.push(Box::new(b_buf_rpt) as Box<dyn Node>);
                     }
                     SymTileDim::Dynamic(_) => {
-                        // b_tkn_out => [Reshape] => b_reshape_out => [ExpandRef] => b_tkn_in
-                        let b_reshape_out = ChannelID::new();
-
-                        let b_reshape = nodes::Reshape::new_with_tile_size(
-                            b_tkn_out,
-                            b_reshape_out,
-                            None,
-                            vec![0],
-                            vec![1],
-                            None,
-                            Downtiler::crop_shape(&b_shape),
-                        );
-                        b_formatting_nodes.push(Box::new(b_reshape) as Box<dyn Node>);
-
-                        let b_expand_ref = nodes::ExpandRef::new_with_tile_size(
-                            b_reshape_out,
+                        let b_repeat_ref = nodes::RepeatRef::new_with_tile_size(
+                            b_tkn_for_repeat,
                             a_buf_tok_out2.unwrap(),
-                            1,
                             b_tkn_in,
+                            1,
                             Downtiler::crop_shape(&b_shape),
                         );
-                        b_formatting_nodes.push(Box::new(b_expand_ref) as Box<dyn Node>);
+                        b_formatting_nodes.push(Box::new(b_repeat_ref) as Box<dyn Node>);
                     }
                 }
 
@@ -1466,64 +1614,92 @@ impl<'a> NodeVisitor for Downtiler<'a> {
     }
 
     fn visit_repeat_ref(&mut self, node: &nodes::RepeatRef) -> Box<dyn std::any::Any> {
-        /*
-        Logical Tile
-        - Input: [Dn, ..., D0] (tile size: [LR, LC])
-        - Ref:   [Dn, ..., D0, D_new] (tile size: [LR_Ref, LC_Ref])
-        - Output: [Dn, ..., D0, D_new] (tile size: [LR, LC])
-
-        Physical Tile
-        - Input: [Dn, ..., D0, LR//PR, LC//PC] (tile size: [PR, PC])
-        - Ref:   [Dn, ..., D0, D_new, LR_Ref//PR, LC_Ref//PC] (tile size: [PR, PC])
-        - Output: [Dn, ..., D0, D_new, LR//PR, LC//PC] (tile size: [PR, PC])
-         */
-
         let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
+        let cropped = Downtiler::crop_shape(&new_dim);
 
-        // 1. Bufferize input on rank 2 (software tile size)
-        let data_input = node.input;
-        let buf_to_repeat = ChannelID::new();
-        let repeat_to_buf = ChannelID::new();
-        let final_output = node.output;
+        let data_is_ref = self.token_channels.contains(&node.input);
+        let count_is_ref = self.token_channels.contains(&node.count);
 
-        let mut bufferize_input = nodes::Bufferize::new_inlined_streamify_with_tile_size(
-            vec![data_input],
-            vec![buf_to_repeat],
-            vec![repeat_to_buf],
-            vec![final_output],
-            2,
-            vec![],
-            false,
-            None,
-            next_id(),
-            Downtiler::crop_shape(&new_dim),
-        );
-        bufferize_input.evict_priority = Some(bufferize_input.rank as u8 + 2);
+        match (count_is_ref, data_is_ref) {
+            // count=data, input=reference: just bump rank by 2, no wrapper.
+            (false, true) => {
+                let rpt = nodes::RepeatRef::new_with_tile_size(
+                    node.input, node.count, node.output,
+                    node.rank + 2, cropped,
+                );
+                Box::new(vec![Box::new(rpt) as Box<dyn Node>])
+            }
 
-        // 2. RepeatRef on the bufferized stream
-        // - Ref:   [Dn, ..., D0, D_new, LR_Ref//PR, LC_Ref//PC] (tile size: [PR, PC])
-        // - buf:  [Dn, ..., D0]
-        let ref_input = node.count;
+            // Both reference: keep unchanged.
+            (true, true) => {
+                let rpt = nodes::RepeatRef::new_with_tile_size(
+                    node.input, node.count, node.output,
+                    node.rank, cropped,
+                );
+                Box::new(vec![Box::new(rpt) as Box<dyn Node>])
+            }
 
-        let rpt = nodes::RepeatRef::new_with_tile_size(
-            buf_to_repeat,
-            ref_input,
-            repeat_to_buf,
-            2,
-            Downtiler::crop_shape(&new_dim),
-        );
+            // count=reference, input=data: Buf(rank=2) wrapper, rank unchanged
+            // because the ref trigger is already in the reference rank-space.
+            (true, false) => {
+                let buf_to_rpt = ChannelID::new();
+                let rpt_to_buf = ChannelID::new();
+                let cropped2 = cropped.clone();
+                let mut buf = nodes::Bufferize::new_inlined_streamify_with_tile_size(
+                    vec![node.input], vec![buf_to_rpt], vec![rpt_to_buf],
+                    vec![node.output], 2, vec![], false, None,
+                    next_id(), cropped,
+                );
+                buf.evict_priority = Some(buf.rank as u8 + 2);
+                let rpt = nodes::RepeatRef::new_with_tile_size(
+                    buf_to_rpt, node.count, rpt_to_buf,
+                    node.rank, cropped2,
+                );
+                Box::new(vec![
+                    Box::new(buf) as Box<dyn Node>,
+                    Box::new(rpt) as Box<dyn Node>,
+                ])
+            }
 
-        Box::new(vec![
-            Box::new(bufferize_input) as Box<dyn Node>,
-            Box::new(rpt) as Box<dyn Node>,
-        ])
+            // Both data: Buf(rank=2) wrapper + bump rank by 2.
+            (false, false) => {
+                let buf_to_rpt = ChannelID::new();
+                let rpt_to_buf = ChannelID::new();
+                let cropped2 = cropped.clone();
+                let mut buf = nodes::Bufferize::new_inlined_streamify_with_tile_size(
+                    vec![node.input], vec![buf_to_rpt], vec![rpt_to_buf],
+                    vec![node.output], 2, vec![], false, None,
+                    next_id(), cropped,
+                );
+                buf.evict_priority = Some(buf.rank as u8 + 2);
+                let rpt = nodes::RepeatRef::new_with_tile_size(
+                    buf_to_rpt, node.count, rpt_to_buf,
+                    node.rank + 2, cropped2,
+                );
+                Box::new(vec![
+                    Box::new(buf) as Box<dyn Node>,
+                    Box::new(rpt) as Box<dyn Node>,
+                ])
+            }
+        }
     }
 
     fn visit_repeat_static(&mut self, node: &nodes::RepeatStatic) -> Box<dyn std::any::Any> {
-        // 1. We need to bufferize the stream on rank 2 (software tile size)
-        // 2. We need to repeat the bufferize stream repeat_static.count times
-        // 3. Then we need to streamify the bufferize stream
+        // Token-path RepeatStatic: the input comes from a Bufferize token_output
+        // and the output feeds back to a Bufferize token_input.  Tokens don't
+        // carry tile data, so no Buf(rank=2) wrapper is needed — pass through.
+        if self.token_channels.contains(&node.input) {
+            let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
+            let rpt = nodes::RepeatStatic::new_with_tile_size(
+                node.input,
+                node.count,
+                node.output,
+                Downtiler::crop_shape(&new_dim),
+            );
+            return Box::new(vec![Box::new(rpt) as Box<dyn Node>]);
+        }
 
+        // Data-path RepeatStatic: wrap in Buf(rank=2) to absorb physical fold dims.
         let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
 
         let buf_to_rpt = ChannelID::new();
@@ -1537,7 +1713,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             2,
             vec![],
             false,
-            None, // Some(dims_without_last_two.iter().product::<usize>()), // .. TODO: could be wrong
+            None,
             next_id(),
             Downtiler::crop_shape(&new_dim),
         );
@@ -1592,6 +1768,14 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             let len = my_address_reader_ref.stride_tiled.len();
             if len >= 2 {
                 my_address_reader_ref.stride_tiled.swap(len - 2, len - 1);
+            }
+            let len = my_address_reader_ref.out_shape_tiled.len();
+            if len >= 2 {
+                my_address_reader_ref.out_shape_tiled.swap(len - 2, len - 1);
+            }
+            let len = my_address_reader_ref.tensor_shape_tiled.len();
+            if len >= 2 {
+                my_address_reader_ref.tensor_shape_tiled.swap(len - 2, len - 1);
             }
         }
 

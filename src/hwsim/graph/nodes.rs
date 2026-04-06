@@ -24,6 +24,9 @@ use crate::hwsim::graph::tile::SymTileDim;
 pub struct NodeMeta {
     pub context: Option<usize>,
     pub placement_group: Option<usize>,
+    /// Output stream iteration shape (number of tiles per dimension).
+    /// Populated during parsing and extended by the downtiler.
+    pub out_shape: Option<Vec<SymTileDim>>,
 }
 
 // Convention: tile_size is [rows, cols].
@@ -134,7 +137,7 @@ pub trait Node: Any + Debug + Send + Sync {
     }
 }
 
-static DEFAULT_META: NodeMeta = NodeMeta { context: None, placement_group: None };
+static DEFAULT_META: NodeMeta = NodeMeta { context: None, placement_group: None, out_shape: None };
 
 /// File IO:
 /// - We assume data is stored in `file_path_id.hex` and metadata in `file_path_id_metadata.hex`

@@ -984,6 +984,21 @@ pub fn pack_graph_with_templates_ctx(
         groups_for_return.push((tpl.name.clone(), vec![i], tpl.types.clone()));
     }
 
+    // Promote Meta-only groups to PMU_3META_COMPUTE, splitting
+    // multi-node chains into one PMU per Meta node.
+    let pmu_types = vec![NodeType::PMU, NodeType::Meta, NodeType::Meta, NodeType::Meta, NodeType::ElementWise];
+    let mut promoted: Vec<(String, Vec<usize>, Vec<NodeType>)> = Vec::new();
+    for entry in groups_for_return.drain(..) {
+        if entry.2.iter().all(|t| matches!(t, NodeType::Meta)) {
+            for nid in entry.1 {
+                promoted.push(("PMU_3META_COMPUTE".to_string(), vec![nid], pmu_types.clone()));
+            }
+        } else {
+            promoted.push(entry);
+        }
+    }
+    groups_for_return = promoted;
+
     // metrics
     let mut groups_by_template: HashMap<String, usize> = HashMap::new();
     let mut utilization_by_template_samples: HashMap<String, Vec<f64>> = HashMap::new();
