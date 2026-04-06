@@ -48,10 +48,21 @@ interface ReconfigurableIO_3META;
     interface Vector#(NUM_PORTS, GetPortResponse) get_port_responses;
     interface Vector#(NUM_PORTS, PublicOutputHandshake) public_output_handshakes;
     interface FIFOF#(Bool) done;
-endinterface 
+    (* always_ready *)
+    method Bool offchip_read_credit_wanted();
+    (* always_ready *)
+    method Bool offchip_write_credit_wanted();
+    (* always_ready, always_enabled *)
+    method Action offchip_read_credit_grant(Bool g);
+    (* always_ready, always_enabled *)
+    method Action offchip_write_credit_grant(Bool g);
+endinterface
 
 (* synthesize *)
-module mkReconfigurableIO_3META#(Location location) (ReconfigurableIO_3META);
+module mkReconfigurableIO_3META#(Location location)(ReconfigurableIO_3META);
+
+    Wire#(Bool) oc_rd_grant_w <- mkDWire(False);
+    Wire#(Bool) oc_wr_grant_w <- mkDWire(False);
 
     /****** Internal Pipeline ******/
     // Data in internal pipeline
@@ -93,6 +104,26 @@ module mkReconfigurableIO_3META#(Location location) (ReconfigurableIO_3META);
     let mu1 <- mkReconfigurableMetaUnit(internal_fifos[1], internal_fifos[2], id, 1);
     let mu2 <- mkReconfigurableMetaUnit(internal_fifos[2], internal_fifos[3], id, 2);
     let mu3 <- mkReconfigurableMetaUnit(internal_fifos[3], internal_fifos[4], id, 3);
+
+    rule drive_io1_credit_grants;
+        io1.offchip_read_credit_grant(oc_rd_grant_w);
+        io1.offchip_write_credit_grant(oc_wr_grant_w);
+    endrule
+
+    // Snapshot io1's credit-wanted signals into ConfigRegs each cycle.
+    // The value methods below read ONLY these regs, making them CF with
+    // reconfigure_me (which writes io1 state through set_new_config).
+    // Without this, BSC sees the value methods' read-set overlapping
+    // reconfigure_me's write-set and marks them conflicting — any rule
+    // that calls the value method then permanently blocks reconfigure_me.
+    Reg#(Bool) rg_oc_rd_want[2] <- mkCReg(2, False);
+    Reg#(Bool) rg_oc_wr_want[2] <- mkCReg(2, False);
+
+    rule snapshot_credit_wants;
+        rg_oc_rd_want[1] <= io1.offchip_read_credit_wanted();
+        rg_oc_wr_want[1] <= io1.offchip_write_credit_wanted();
+    endrule
+
     Reg#(Bit#(32)) dbg_done_ctr <- mkReg(0);
     rule dbg_done_status if (configured && !done_sent);
         dbg_done_ctr <= dbg_done_ctr + 1;
@@ -167,6 +198,8 @@ module mkReconfigurableIO_3META#(Location location) (ReconfigurableIO_3META);
                 reconfiguring.send();
                 configured <= True;
                 done_sent <= False;
+                rg_oc_rd_want[0] <= False;
+                rg_oc_wr_want[0] <= False;
             end
         end
     endrule
@@ -210,6 +243,8 @@ module mkReconfigurableIO_3META#(Location location) (ReconfigurableIO_3META);
     // Drop messages once the output unit has acknowledged them (its recv.accept
     // goes high in the same cycle that send.ack is called downstream).
     // Also drain output FIFOs for ports whose target is Invalid (no downstream consumer).
+    // Also drain stale messages that attach_out cannot process (wrong SID, wrong
+    // message type, wrong pipeline stage) to prevent permanent pipeline blockage.
     rule accept_deq;
         for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
             if (output_handshakes[i].rcv.accept()) begin
@@ -219,11 +254,31 @@ module mkReconfigurableIO_3META#(Location location) (ReconfigurableIO_3META);
                     `DEBUG_RECONFIGURABLE_IO_3META_DISPLAY(("FATAL: Output fifo is empty, but it should not be"));
                 end
             end else if (!isValid(targets[i]) && output_fifo[i].notEmpty) begin
-                $display("WARN IO loc=(%0d,%0d) port=%0d: draining output to Invalid target", location.x, location.y, i);
                 output_fifo[i].deq;
+            end else if (output_fifo[i].notEmpty &&& isValid(id)) begin
+                ChannelMessage out_cm = unpack(output_fifo[i].first);
+                case (out_cm.body) matches
+                    tagged Tag_Inner .data:
+                        if (out_cm.id.sid != id.Valid.sid || tpl_3(data) != fromInteger(valueOf(NUM_STAGES)))
+                            output_fifo[i].deq;
+                    default: output_fifo[i].deq;
+                endcase
             end
         end
     endrule
+
+    method Bool offchip_read_credit_wanted();
+        return rg_oc_rd_want[1];
+    endmethod
+    method Bool offchip_write_credit_wanted();
+        return rg_oc_wr_want[1];
+    endmethod
+    method Action offchip_read_credit_grant(Bool g);
+        oc_rd_grant_w <= g;
+    endmethod
+    method Action offchip_write_credit_grant(Bool g);
+        oc_wr_grant_w <= g;
+    endmethod
 
     interface recvs = map(get_recv, frominterconnect_fifof);
     interface sends = map(get_send, output_handshakes);

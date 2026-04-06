@@ -6,13 +6,10 @@ import Configs::*;
 import Types::*;
 import Parameters::*;
 import ReconfigurableMemoryUnit::*;
-import CPMUGrid::*;
-import PMU::*;
+import OffChipCredit::*;
 import TestBase::*;
 
 module mkPMUTest(Test);
-
-    Vector#(NUM_PMUS_Y, Vector#(NUM_PMUS_X, PMU_IFC)) pmus <- mkCPMUGrid;
 
     Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits)) input_fifos <- replicateM(mkPipelineFIFOF);
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) output_fifos <- replicateM(mkPipelineFIFOF);
@@ -21,8 +18,9 @@ module mkPMUTest(Test);
 
     FIFOF#(ChannelMessageBits) neighbor_in <- mkFIFOF;
     FIFOF#(ChannelMessageBits) neighbor_out <- mkFIFOF;
+    OffChipCreditHubIfc oc_hub <- mkOffChipCreditMultiBypass;
 
-    let pmu_unit <- mkMemoryUnit(input_fifos, output_fifos, my_id, 0, 0, 0, neighbor_in, neighbor_out, replicate(False));
+    let pmu_unit <- mkMemoryUnit(input_fifos, output_fifos, my_id, 0, 0, 0, neighbor_in, neighbor_out, replicate(False), oc_hub, 0);
 
     Reg#(ChannelMessage) data_message <- mkRegU;
 

@@ -55,6 +55,12 @@ interface BSV_PMU_IFC;
     method Action set_default();
     method Bool is_active();
     method Action print_stats();
+    method Bool offchip_read_credit_wanted();
+    method Bool offchip_write_credit_wanted();
+    (* always_ready, always_enabled *)
+    method Action offchip_read_credit_grant(Bool g);
+    (* always_ready, always_enabled *)
+    method Action offchip_write_credit_grant(Bool g);
 endinterface
 
 typedef 4 FIFO_CAP;
@@ -71,13 +77,13 @@ function PMUFrameId frpsMaxIdx(LocKind k);
 endfunction
 
 function Bit#(OC_ADDR_W) ocAddr(PMUSetId s, PMUFrameId idx);
-    UInt#(OC_ADDR_W) addr = extend(s) * fromInteger(valueOf(OFFCHIP_FRPS)) + extend(idx);
-    return pack(addr);
+    UInt#(32) wide = extend(s) * fromInteger(valueOf(OFFCHIP_FRPS)) + extend(idx);
+    return truncate(pack(wide));
 endfunction
 
 function Bit#(ON_ADDR_W) onAddr(PMUSetId s, PMUFrameId idx);
-    UInt#(ON_ADDR_W) addr = extend(s) * fromInteger(valueOf(FRAMES_PER_SET)) + extend(idx);
-    return pack(addr);
+    UInt#(32) wide = extend(s) * fromInteger(valueOf(FRAMES_PER_SET)) + extend(idx);
+    return truncate(pack(wide));
 endfunction
 
 function Bool reqDataNotLocal(PMUReqDataBits raw, PMUCoord mx, PMUCoord my);
@@ -85,7 +91,11 @@ function Bool reqDataNotLocal(PMUReqDataBits raw, PMUCoord mx, PMUCoord my);
     return m.hdr.target_x != mx || m.hdr.target_y != my;
 endfunction
 
-module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, Bit#(4) stage_position)(BSV_PMU_IFC);
+module mkBSV_PMU#(
+        PMUCoord px,
+        PMUCoord py,
+        Vector#(NUM_DIRS, Bool) neighbors,
+        Bit#(4) stage_position)(BSV_PMU_IFC);
 
     Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
 
@@ -152,6 +162,12 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     Reg#(Bool)          oc_read_active   <- mkConfigReg(False);
     Reg#(UInt#(8))      oc_read_lat_rem  <- mkReg(0);
     Reg#(UInt#(32))     oc_read_epoch    <- mkReg(0);
+
+    Reg#(Bool) rg_oc_rd_want_snap <- mkConfigReg(False);
+    Reg#(Bool) rg_oc_wr_want_snap <- mkConfigReg(False);
+
+    Wire#(Bool) oc_rd_grant_w <- mkDWire(False);
+    Wire#(Bool) oc_wr_grant_w <- mkDWire(False);
 
     FIFOF#(LoadBufEntryBits) load_buf <- mkSizedFIFOF(fromInteger(valueOf(FRAMES_PER_SET)));
 
@@ -340,9 +356,9 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     // ================================================================
     // Free pending VPs
     // ================================================================
-    rule drain_pending_vp_free (fifo_pending_vp_free.notEmpty
-                               &&& (!isValid(rg_next_free) ||
-                                    fromMaybe(?, rg_next_free).vp != fifo_pending_vp_free.first));
+    rule drain_pending_vp_free (fifo_pending_vp_free.notEmpty);
+                            //    &&& (!isValid(rg_next_free) ||
+                            //         fromMaybe(?, rg_next_free).vp != fifo_pending_vp_free.first));
         VirtualPointer vp = fifo_pending_vp_free.first;
         $display("[%0t] DBG PMU[%0d,%0d] VP_FREE: vp=%0d", $time, px, py, vp);
         vp_freelist.free_safe(vp);
@@ -418,30 +434,52 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
             if (loc_map.kind == LOC_ONCHIP) begin
                 mem_data.upd(onAddr(loc_map.set, loc.idx), tt);
                 mem_nk.upd(onAddr(loc_map.set, loc.idx), NEXT_NONE);
-            end else begin
-                oc_data.upd(ocAddr(loc_map.set, loc.idx), tt);
-                oc_nk.upd(ocAddr(loc_map.set, loc.idx), NEXT_NONE);
-            end
 
-            if (loc.idx > 0) begin
-                link_upd_fifo.enq(pack(LinkUpd {
-                    prev: makeVPLoc(loc.x, loc.y, loc.vp, loc.idx - 1),
-                    next_ref: vpLocToRef(loc), kind: NEXT_FRAME
-                }));
-            end else if (rg_last_written matches tagged Valid .lw) begin
-                if (vpLocIsLocal(lw, px, py))
+                if (loc.idx > 0) begin
                     link_upd_fifo.enq(pack(LinkUpd {
-                        prev: lw,
-                        next_ref: vpLocToRef(loc), kind: NEXT_SET
+                        prev: makeVPLoc(loc.x, loc.y, loc.vp, loc.idx - 1),
+                        next_ref: vpLocToRef(loc), kind: NEXT_FRAME
                     }));
-                else begin
-                    let udir = routingDirection(px, py, lw.x, lw.y);
-                    if (udir matches tagged Valid .udd)
-                        fifo_out_upd[pack(udd)].enq(pack(msgUpdNext(px, py, lw, vpLocToRef(loc), lw.x, lw.y)));
+                end else if (rg_last_written matches tagged Valid .lw) begin
+                    if (vpLocIsLocal(lw, px, py))
+                        link_upd_fifo.enq(pack(LinkUpd {
+                            prev: lw,
+                            next_ref: vpLocToRef(loc), kind: NEXT_SET
+                        }));
+                    else begin
+                        let udir = routingDirection(px, py, lw.x, lw.y);
+                        if (udir matches tagged Valid .udd)
+                            fifo_out_upd[pack(udd)].enq(pack(msgUpdNext(px, py, lw, vpLocToRef(loc), lw.x, lw.y)));
+                    end
+                end
+
+                updated_mem = True;
+            end else begin
+                if (oc_wr_grant_w) begin
+                    oc_data.upd(ocAddr(loc_map.set, loc.idx), tt);
+                    oc_nk.upd(ocAddr(loc_map.set, loc.idx), NEXT_NONE);
+
+                    if (loc.idx > 0) begin
+                        link_upd_fifo.enq(pack(LinkUpd {
+                            prev: makeVPLoc(loc.x, loc.y, loc.vp, loc.idx - 1),
+                            next_ref: vpLocToRef(loc), kind: NEXT_FRAME
+                        }));
+                    end else if (rg_last_written matches tagged Valid .lw) begin
+                        if (vpLocIsLocal(lw, px, py))
+                            link_upd_fifo.enq(pack(LinkUpd {
+                                prev: lw,
+                                next_ref: vpLocToRef(loc), kind: NEXT_SET
+                            }));
+                        else begin
+                            let udir = routingDirection(px, py, lw.x, lw.y);
+                            if (udir matches tagged Valid .udd)
+                                fifo_out_upd[pack(udd)].enq(pack(msgUpdNext(px, py, lw, vpLocToRef(loc), lw.x, lw.y)));
+                        end
+                    end
+
+                    updated_mem = True;
                 end
             end
-
-            updated_mem = True;
         end else if (!token_blocked && !link_blocked && remote_upd_ok && !is_local && noc_out_fifo.notFull) begin
             noc_out_fifo.enq(pack(msgStore(px, py, loc, tt, tagged Invalid, loc.x, loc.y, se.emit, effectiveEvictRank())));
             if (loc.idx == 0 &&& rg_last_written matches tagged Valid .lw) begin
@@ -534,10 +572,9 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
         VPMapping loc_map = is_local ? resolveVP(loc.vp)
                                      : VPMapping { kind: LOC_ONCHIP, set: 0 };
 
-        $display("[%0t] DBG ISSUE_LOAD: vp=%0d set=%0d idx=%0d local=%0d kind=%0d",
-                 $time, loc.vp, loc_map.set, loc.idx, is_local, loc_map.kind);
-
         if (is_local && loc_map.kind == LOC_ONCHIP) begin
+            $display("[%0t] DBG ISSUE_LOAD: vp=%0d set=%0d idx=%0d local=%0d kind=%0d",
+                     $time, loc.vp, loc_map.set, loc.idx, is_local, loc_map.kind);
             NextKind nk_val = mem_nk.sub(onAddr(loc_map.set, loc.idx));
             $display("[%0t] DBG ISSUE_LOAD onchip: nk=%0d", $time, nk_val);
             if (nk_val != NEXT_PENDING) begin
@@ -573,11 +610,15 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
                 end
             end
         end else if (is_local && loc_map.kind == LOC_OFFCHIP) begin
-            if (!oc_read_active) begin
+            if (oc_rd_grant_w && !oc_read_active) begin
+                $display("[%0t] DBG ISSUE_LOAD: vp=%0d set=%0d idx=%0d local=%0d kind=%0d (offchip start)",
+                         $time, loc.vp, loc_map.set, loc.idx, is_local, loc_map.kind);
                 oc_read_active <= True;
                 start_offchip_latency <= True;
             end
         end else begin
+            $display("[%0t] DBG ISSUE_LOAD: vp=%0d set=%0d idx=%0d local=%0d kind=%0d",
+                     $time, loc.vp, loc_map.set, loc.idx, is_local, loc_map.kind);
             let dir = routingDirection(px, py, loc.x, loc.y);
             if (dir matches tagged Valid .dd) begin
                 if (fifo_out_req_data[pack(dd)].notFull) begin
@@ -1423,10 +1464,6 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
         $display("PMU[%0d,%0d] FIFO_PENDING_ACK_DEALLOC is full", px, py);
     endrule 
 
-    rule display_creds;
-        $display("PMU[%0d,%0d] rg_pending_ack_data[1] = %0d", px, py, rg_pending_ack_data[1]);
-        $display("PMU[%0d,%0d] rg_load_buf_entry[1] = %0d", px, py, rg_load_buf_entry[1]);
-    endrule 
 
     Wire#(Bool) w_data_out_activity <- mkDWire(False);
     Wire#(Bool) w_token_out_activity <- mkDWire(False);
@@ -1443,6 +1480,29 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     rule do_ack_token_out if (ack_token_out);
         rg_pending_token_out[1] <= tagged Invalid;
         w_token_out_activity <= True;
+    endrule
+
+    rule snapshot_oc_credit_wanted (!w_reconfiguring && !w_restoring);
+        Bool rd_w = False;
+        if (isValid(rg_next_pending_load) && !oc_read_active && configured == CONFIGURED) begin
+            VPStorageLoc loc = fromMaybe(?, rg_next_pending_load);
+            if (vpLocIsLocal(loc, px, py)) begin
+                VPMapping loc_map = resolveVP(loc.vp);
+                rd_w = (loc_map.kind == LOC_OFFCHIP);
+            end
+        end
+        rg_oc_rd_want_snap <= rd_w;
+
+        Bool wr_w = False;
+        if (rg_next_free matches tagged Valid .nf_guard
+            &&& configured == CONFIGURED) begin
+            VPStorageLoc loc = nf_guard;
+            Bool is_local = vpLocIsLocal(loc, px, py);
+            VPMapping loc_map = is_local ? resolveVP(loc.vp)
+                                         : VPMapping { kind: LOC_ONCHIP, set: 0 };
+            wr_w = is_local && loc_map.kind == LOC_OFFCHIP;
+        end
+        rg_oc_wr_want_snap <= wr_w;
     endrule
 
     // ================================================================
@@ -1605,6 +1665,16 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
                  cnt_peak_offchip_sets, valueOf(OFFCHIP_SETS));
         $display("| Total cycles: %0d", cnt_total_cycles);
         $display("+----------------------------------------------------------");
+    endmethod
+
+    method Bool offchip_read_credit_wanted() = rg_oc_rd_want_snap;
+    method Bool offchip_write_credit_wanted() = rg_oc_wr_want_snap;
+
+    method Action offchip_read_credit_grant(Bool g);
+        oc_rd_grant_w <= g;
+    endmethod
+    method Action offchip_write_credit_grant(Bool g);
+        oc_wr_grant_w <= g;
     endmethod
 
 endmodule

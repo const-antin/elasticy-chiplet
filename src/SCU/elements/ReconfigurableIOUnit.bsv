@@ -1268,6 +1268,10 @@ endfunction
 interface ReconfigurableIOUnit_IFC;
     method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) cfg, StreamID sid);
     method Bool all_outputs_end_token_dequeued();
+    method Bool offchip_read_credit_wanted();
+    method Bool offchip_write_credit_wanted();
+    method Action offchip_read_credit_grant(Bool g);
+    method Action offchip_write_credit_grant(Bool g);
 endinterface
 
 module mkReconfigurableIOUnit#(
@@ -1278,6 +1282,10 @@ Bit#(4) id
 ) (ReconfigurableIOUnit_IFC);
 
     PulseWire reconfiguring <- mkPulseWire;
+
+    Wire#(Bool) oc_rd_grant <- mkDWire(False);
+    Wire#(Bool) oc_wr_grant <- mkDWire(False);
+    Reg#(SelectedIOUnit) rg_selected <- mkConfigReg(None_Selected);
 
     let ar_linear <- mkAR_Linear(id);
     let ar_dynamic <- mkAR_Dynamic(id);
@@ -1308,13 +1316,15 @@ Bit#(4) id
 
         // Units that take ONE input (single .recv interface)
         if (demuxed_inputs[0] matches tagged Valid .v) begin
-            aw_linear.recv_data.datain(pack(v));
-            aw_random.recv_addr.datain(pack(v));
+            if (oc_wr_grant) begin
+                aw_linear.recv_data.datain(pack(v));
+                aw_random.recv_addr.datain(pack(v));
+            end
             ar_dynamic.recv_pulse.datain(pack(v));
             ar_random.recv_addr.datain(pack(v));
         end
         if (demuxed_inputs[1] matches tagged Valid .v) begin
-            aw_random.recv_data.datain(pack(v));
+            if (oc_wr_grant) aw_random.recv_data.datain(pack(v));
         end 
         // $display("Attached inputs");
     endrule 
@@ -1391,14 +1401,14 @@ Bit#(4) id
                     });
                     outputs[i].enq(to_enq);
                     passed_through[i] <= True;
-                end else if (sel_inverse[i] matches tagged Valid .v &&& outputs[i].notFull &&& unit_outputs_standard_order[v] matches tagged Valid {.out, .ack}) begin
+                end else if (sel_inverse[i] matches tagged Valid .v &&& outputs[i].notFull &&& unit_outputs_standard_order[v] matches tagged Valid {.out, .ack} &&& oc_rd_grant) begin
                     ack();
                     outputs[i].enq(out);
                 end else if (not_for_unit_i &&& outputs[i].notFull) begin
                     outputs[i].enq(inputs[i].first);
                     passed_through[i] <= True;
                 end
-            end else if (sel_inverse[i] matches tagged Valid .v &&& outputs[i].notFull &&& unit_outputs_standard_order[v] matches tagged Valid {.out, .ack}) begin
+            end else if (sel_inverse[i] matches tagged Valid .v &&& outputs[i].notFull &&& unit_outputs_standard_order[v] matches tagged Valid {.out, .ack} &&& oc_rd_grant) begin
                 ack();
                 outputs[i].enq(out);
             end
@@ -1445,6 +1455,7 @@ Bit#(4) id
 
     method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) cfg, StreamID sid);
         reconfiguring.send();
+        rg_selected <= get_selected_io(cfg);
         
         if (cfg matches tagged Valid .v) begin 
             let {input_indices, output_indices} = decodeIOUnitIndices(v);
@@ -1472,6 +1483,27 @@ Bit#(4) id
             && aw_random.all_outputs_end_token_dequeued()
             && select_gen.all_outputs_end_token_dequeued()
             && meta_data_gen.all_outputs_end_token_dequeued();
+    endmethod
+
+    method Bool offchip_read_credit_wanted();
+        return (rg_selected == AR_Linear_Selected
+             || rg_selected == AR_Dynamic_Selected
+             || rg_selected == AR_Random_Selected
+             || rg_selected == SelectGen_Selected
+             || rg_selected == MetaDataGen_Selected);
+    endmethod
+
+    method Bool offchip_write_credit_wanted();
+        return (rg_selected == AW_Linear_Selected
+             || rg_selected == AW_Random_Selected);
+    endmethod
+
+    method Action offchip_read_credit_grant(Bool g);
+        oc_rd_grant <= g;
+    endmethod
+
+    method Action offchip_write_credit_grant(Bool g);
+        oc_wr_grant <= g;
     endmethod
 
 endmodule

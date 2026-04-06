@@ -36,6 +36,12 @@ interface MemoryUnit;
     interface Put#(PMUNocBits) pmu_noc_in;
 
     method Action print_stats();
+    method Bool offchip_read_credit_wanted();
+    method Bool offchip_write_credit_wanted();
+    (* always_ready, always_enabled *)
+    method Action offchip_read_credit_grant(Bool g);
+    (* always_ready, always_enabled *)
+    method Action offchip_write_credit_grant(Bool g);
 endinterface
 
 module mkMemoryUnit#(
@@ -64,8 +70,16 @@ module mkMemoryUnit#(
     Reg#(Bool) rg_data_end_token_acked[2] <- mkCReg(2, True);
     Reg#(Bool) rg_ref_end_token_acked[2] <- mkCReg(2, True);
 
+    Wire#(Bool) oc_rd_grant_w <- mkDWire(False);
+    Wire#(Bool) oc_wr_grant_w <- mkDWire(False);
+
     BSV_PMU_IFC pmu <- mkBSV_PMU(
         unpack(truncate(pack(x))), unpack(truncate(pack(y))), neighbor_flags, stage_position);
+
+    rule drive_pmu_credit_grants;
+        pmu.offchip_read_credit_grant(oc_rd_grant_w);
+        pmu.offchip_write_credit_grant(oc_wr_grant_w);
+    endrule
 
     InnerPosition my_stage = unpack(zeroExtend(stage_position));
 
@@ -230,6 +244,19 @@ module mkMemoryUnit#(
 
     method Action print_stats();
         pmu.print_stats();
+    endmethod
+
+    method Bool offchip_read_credit_wanted();
+        return pmu.offchip_read_credit_wanted();
+    endmethod
+    method Bool offchip_write_credit_wanted();
+        return pmu.offchip_write_credit_wanted();
+    endmethod
+    method Action offchip_read_credit_grant(Bool g);
+        oc_rd_grant_w <= g;
+    endmethod
+    method Action offchip_write_credit_grant(Bool g);
+        oc_wr_grant_w <= g;
     endmethod
 endmodule
 

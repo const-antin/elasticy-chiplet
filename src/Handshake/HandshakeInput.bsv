@@ -6,7 +6,7 @@ import Types::*;
 import Parameters::*;
 
 import HandshakeTypes::*;
-import TestBase::*;
+
 
 `include "DebugFlags.bsv"
 `ifdef DEBUG_HANDSHAKEINPUT

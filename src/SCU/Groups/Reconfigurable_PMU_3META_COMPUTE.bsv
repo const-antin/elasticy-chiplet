@@ -81,10 +81,22 @@ interface ReconfigurablePMU_3META_COMPUTE;
 
     interface Vector#(NUM_PORTS, PublicOutputHandshake) public_output_handshakes;
     method Action print_pmu_stats();
+    (* always_ready *)
+    method Bool offchip_read_credit_wanted();
+    (* always_ready *)
+    method Bool offchip_write_credit_wanted();
+    (* always_ready, always_enabled *)
+    method Action offchip_read_credit_grant(Bool g);
+    (* always_ready, always_enabled *)
+    method Action offchip_write_credit_grant(Bool g);
 endinterface 
 
 (* synthesize *)
-module mkReconfigurablePMU_3META_COMPUTE#(Location location, Location neighbor_location, Bit#(4) neighbor_flags_bits) (ReconfigurablePMU_3META_COMPUTE);
+module mkReconfigurablePMU_3META_COMPUTE#(
+        Location location,
+        Location neighbor_location,
+        Bit#(4) neighbor_flags_bits
+    ) (ReconfigurablePMU_3META_COMPUTE);
 
     Vector#(NUM_DIRS, Bool) neighbor_flags = unpack(neighbor_flags_bits);
 
@@ -134,10 +146,19 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location, Location neighbor_l
     SendCommitToFIFOF#(DataWithPTarget) neighborOutAdapter <- mkFIFOFToSendCommitDataWithPTarget;
 
     // Stages (always instantiated)
+    Wire#(Bool) oc_rd_grant_w <- mkDWire(False);
+    Wire#(Bool) oc_wr_grant_w <- mkDWire(False);
+
     let pmu1 <- mkMemoryUnit(internal_fifos[0], internal_fifos[1], id, x, y, 0, neighborInAdapter.fifof, neighborOutAdapter.fifof, neighbor_flags);
+
+    rule drive_pmu1_credit_grants;
+        pmu1.offchip_read_credit_grant(oc_rd_grant_w);
+        pmu1.offchip_write_credit_grant(oc_wr_grant_w);
+    endrule
     let mu1 <- mkReconfigurableMetaUnit(internal_fifos[1], internal_fifos[2], id, 1);
     let mu2 <- mkReconfigurableMetaUnit(internal_fifos[2], internal_fifos[3], id, 2);
     let mu3 <- mkReconfigurableMetaUnit(internal_fifos[3], internal_fifos[4], id, 3);
+
     let cu1 <- mkReconfigurableComputeUnit(internal_fifos[4], internal_fifos[5], id, 4);
     
 
@@ -195,6 +216,7 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location, Location neighbor_l
         endcase
     endfunction
 
+    (* descending_urgency = "intercept_config_port0, dbg_done_status" *)
     (* preempts = "intercept_config_port0, (attach_out, accept_deq)" *)
     rule intercept_config_port0 (is_configuration(frominterconnect_fifof[0].fifof.first));
         let raw = frominterconnect_fifof[0].fifof.first;
@@ -261,6 +283,8 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location, Location neighbor_l
     // Drop messages once the output unit has acknowledged them (its recv.accept
     // goes high in the same cycle that send.ack is called downstream).
     // Also drain output FIFOs for ports whose target is Invalid (no downstream consumer).
+    // Also drain stale messages that attach_out cannot process (wrong SID, wrong
+    // message type, wrong pipeline stage) to prevent permanent pipeline blockage.
     rule accept_deq;
         for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
             if (output_handshakes[i].rcv.accept()) begin
@@ -270,8 +294,15 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location, Location neighbor_l
                     `DEBUG_RECONFIGURABLE_PMU_3META_COMPUTE_DISPLAY(("FATAL: Output fifo is empty, but it should not be"));
                 end
             end else if (!isValid(targets[i]) && output_fifo[i].notEmpty) begin
-                $display("WARN PMC loc=(%0d,%0d) port=%0d: draining output to Invalid target", location.x, location.y, i);
                 output_fifo[i].deq;
+            end else if (output_fifo[i].notEmpty &&& isValid(id)) begin
+                ChannelMessage out_cm = unpack(output_fifo[i].first);
+                case (out_cm.body) matches
+                    tagged Tag_Inner .data:
+                        if (out_cm.id.sid != id.Valid.sid || tpl_3(data) != fromInteger(valueOf(NUM_STAGES)))
+                            output_fifo[i].deq;
+                    default: output_fifo[i].deq;
+                endcase
             end
         end
     endrule
@@ -307,6 +338,16 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location, Location neighbor_l
 
     method Action print_pmu_stats();
         pmu1.print_stats();
+    endmethod
+
+    method Bool offchip_read_credit_wanted() = pmu1.offchip_read_credit_wanted();
+    method Bool offchip_write_credit_wanted() = pmu1.offchip_write_credit_wanted();
+
+    method Action offchip_read_credit_grant(Bool g);
+        oc_rd_grant_w <= g;
+    endmethod
+    method Action offchip_write_credit_grant(Bool g);
+        oc_wr_grant_w <= g;
     endmethod
 
 endmodule

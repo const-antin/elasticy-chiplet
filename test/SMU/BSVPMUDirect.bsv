@@ -7,11 +7,13 @@ import Types::*;
 import Parameters::*;
 import PMUTypes::*;
 import BSV_PMU::*;
+import OffChipCredit::*;
 
 (* synthesize *)
 module mkBSVPMUDirect(Empty);
     Vector#(NUM_DIRS, Bool) no_nb = replicate(False);
-    BSV_PMU_IFC pmu <- mkBSV_PMU(0, 0, no_nb);
+    OffChipCreditHubIfc oc_hub <- mkOffChipCreditMultiBypass;
+    BSV_PMU_IFC pmu <- mkBSV_PMU(0, 0, no_nb, 0, 0, oc_hub);
 
     Reg#(UInt#(32)) cycle <- mkReg(0);
     Reg#(UInt#(32)) tiles_received <- mkReg(0);

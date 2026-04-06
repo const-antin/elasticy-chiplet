@@ -2,9 +2,8 @@ package PMUGroupReconfigTest;
 
 import TestBase::*;
 import Reconfigurable_PMU_3META_COMPUTE::*;
+import OffChipCredit::*;
 import Reconfigurable_Any::*;
-import CPMUGrid::*;
-import PMU::*;
 import Types::*;
 import Parameters::*;
 import Configs::*;
@@ -39,10 +38,11 @@ import GetPut::*;
 module mkPMUGroupReconfigTest(Test);
 
     // ===================== Hardware =====================
-    Vector#(NUM_PMUS_Y, Vector#(NUM_PMUS_X, PMU_IFC)) pmus <- mkCPMUGrid;
-
+    OffChipCreditHubIfc oc_hub <- mkOffChipCreditMultiBypass;
     let pmu_unit <- mkReconfigurablePMU_3META_COMPUTE(
-        Location { x: 0, y: 0 }, Location { x: 0, y: 0 }, 0
+        Location { x: 0, y: 0 }, Location { x: 0, y: 0 }, 0,
+        oc_hub,
+        0
     );
 
     // FIFO bridges: inputs → recvs, sends → outputs

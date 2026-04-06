@@ -9,6 +9,7 @@ import Parameters::*;
 import PMUTypes::*;
 import BSV_PMU::*;
 import ReconfigurableMemoryUnit::*;
+import OffChipCredit::*;
 import TestBase::*;
 
 // ============================================================================
@@ -54,8 +55,9 @@ module mkBSVPMUL2DeallocTest(Test);
     Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Invalid);
     FIFOF#(ChannelMessageBits) neighbor_in  <- mkFIFOF;
     FIFOF#(ChannelMessageBits) neighbor_out <- mkFIFOF;
+    OffChipCreditHubIfc oc_hub <- mkOffChipCreditMultiBypass;
     let pmu_unit <- mkMemoryUnit(input_fifos, output_fifos, my_id, 0, 0, 0,
-                                  neighbor_in, neighbor_out, replicate(False));
+                                  neighbor_in, neighbor_out, replicate(False), oc_hub, 0);
 
     Reg#(ChannelMessage) token_message <- mkRegU;
     Reg#(UInt#(32)) tiles_stored  <- mkReg(0);
@@ -196,8 +198,9 @@ module mkBSVPMUL2NonDeallocReadTest(Test);
     Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Invalid);
     FIFOF#(ChannelMessageBits) neighbor_in  <- mkFIFOF;
     FIFOF#(ChannelMessageBits) neighbor_out <- mkFIFOF;
+    OffChipCreditHubIfc oc_hub <- mkOffChipCreditMultiBypass;
     let pmu_unit <- mkMemoryUnit(input_fifos, output_fifos, my_id, 0, 0, 0,
-                                  neighbor_in, neighbor_out, replicate(False));
+                                  neighbor_in, neighbor_out, replicate(False), oc_hub, 0);
 
     Reg#(ChannelMessage) token_message <- mkRegU;
     Reg#(UInt#(32)) tiles_stored  <- mkReg(0);
@@ -364,8 +367,9 @@ module mkBSVPMUL2PreemptReadbackTest(Test);
     Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Invalid);
     FIFOF#(ChannelMessageBits) neighbor_in  <- mkFIFOF;
     FIFOF#(ChannelMessageBits) neighbor_out <- mkFIFOF;
+    OffChipCreditHubIfc oc_hub <- mkOffChipCreditMultiBypass;
     let pmu_unit <- mkMemoryUnit(input_fifos, output_fifos, my_id, 0, 0, 0,
-                                  neighbor_in, neighbor_out, replicate(False));
+                                  neighbor_in, neighbor_out, replicate(False), oc_hub, 0);
 
     Reg#(Maybe#(ReconfigurableMemoryUnitState)) saved_state <- mkReg(tagged Invalid);
     Reg#(ChannelMessage) token_message <- mkRegU;
@@ -494,8 +498,9 @@ module mkBSVPMUL2PreemptDuringLoadTest(Test);
     Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Invalid);
     FIFOF#(ChannelMessageBits) neighbor_in  <- mkFIFOF;
     FIFOF#(ChannelMessageBits) neighbor_out <- mkFIFOF;
+    OffChipCreditHubIfc oc_hub <- mkOffChipCreditMultiBypass;
     let pmu_unit <- mkMemoryUnit(input_fifos, output_fifos, my_id, 0, 0, 0,
-                                  neighbor_in, neighbor_out, replicate(False));
+                                  neighbor_in, neighbor_out, replicate(False), oc_hub, 0);
 
     Reg#(Maybe#(ReconfigurableMemoryUnitState)) saved_state <- mkReg(tagged Invalid);
     Reg#(ChannelMessage) token_message <- mkRegU;

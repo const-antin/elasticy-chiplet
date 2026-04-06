@@ -2,8 +2,6 @@ import Types::*;
 import Parameters::*;
 import Reconfigurable_IO_3META::*;
 import Reconfigurable_Any::*;
-import CPMUGrid::*;
-import PMU::*;
 import FIFOF::*;
 import SpecialFIFOs::*;
 import CommitToFIFO::*;

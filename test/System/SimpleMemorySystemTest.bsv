@@ -5,12 +5,11 @@ import FIFOF::*;
 import Types::*;
 import InterconnectTypes::*;
 import Parameters::*;
-import CPMUGrid::*;
 import NeighborInterconnect::*;
 import Configs::*;
 import ReconfigurableMemoryUnit::*;
+import OffChipCredit::*;
 import SpecialFIFOs::*;
-import PMU::*;
 import CommitIfc::*;
 import CommitToFIFO_DataPTarget::*;
 import HandshakeTypes::*;
@@ -18,8 +17,6 @@ import Connectable::*;
 // [timeout_minutes=60]
 module mkSimpleMemorySystemTest(Test);
     
-    Vector#(NUM_PMUS_Y, Vector#(NUM_PMUS_X, PMU_IFC)) pmus <- mkCPMUGrid;
-
     Vector#(NUM_PMUS_X, Vector#(NUM_PMUS_Y, Vector#(NUM_PORTS, FIFOF#(ChannelMessage)))) mmu_in <- replicateM(replicateM(replicateM(mkFIFOF)));
     Vector#(NUM_PMUS_X, Vector#(NUM_PMUS_Y, Vector#(NUM_PORTS, FIFOF#(ChannelMessage)))) mmu_out <- replicateM(replicateM(replicateM(mkFIFOF)));
     
@@ -32,6 +29,8 @@ module mkSimpleMemorySystemTest(Test);
     Vector#(NUM_PMUS_X, Vector#(NUM_PMUS_Y, FIFOF#(ChannelMessage))) neighbor_in <- replicateM(replicateM(mkFIFOF));
     Vector#(NUM_PMUS_X, Vector#(NUM_PMUS_Y, SendCommitToFIFOF#(DataWithPTarget))) neighborOutAdapter <- replicateM(replicateM(mkFIFOFToSendCommitDataWithPTarget));
 
+    OffChipCreditHubIfc oc_hub <- mkOffChipCreditMultiBypass;
+
     for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PMUS_Y)); i = i + 1) begin
         for (Int#(32) j = 0; j < fromInteger(valueOf(NUM_PMUS_X)); j = j + 1) begin
             mkConnection(neighbor_interconnect.get[i][j], neighbor_in[i][j]);
@@ -41,7 +40,7 @@ module mkSimpleMemorySystemTest(Test);
 
     for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PMUS_Y)); i = i + 1) begin
         for (Int#(32) j = 0; j < fromInteger(valueOf(NUM_PMUS_X)); j = j + 1) begin
-            mmu_units[i][j] <- mkMemoryUnit(mmu_in[i][j], mmu_out[i][j], my_id[i][j], i, j, 0, neighbor_in[i][j], neighborOutAdapter[i][j].fifof, replicate(False));
+            mmu_units[i][j] <- mkMemoryUnit(mmu_in[i][j], mmu_out[i][j], my_id[i][j], i, j, 0, neighbor_in[i][j], neighborOutAdapter[i][j].fifof, replicate(False), oc_hub, 0);
         end
     end
 

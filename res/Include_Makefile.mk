@@ -166,6 +166,7 @@ endif
 b_all: b_compile b_link b_sim
 
 BSC_BASE = bsc -Xcpp -Wno-invalid-pp-token -u -sim $(B_SIM_DIRS) $(BSC_COMP_FLAGS) $(BSC_DEFS) $(BSC_PATHS)
+BSC_SINGLE = bsc -Xcpp -Wno-invalid-pp-token -sim $(B_SIM_DIRS) $(BSC_COMP_FLAGS) $(BSC_DEFS) $(BSC_PATHS)
 
 .PHONY: b_compile
 b_compile:
@@ -174,7 +175,9 @@ b_compile:
 	@python3 $(RESOURCES_DIR)/gen_bsv_deps.py $(B_SIM_BUILD_DIR) $(TOPFILE) src --top $(TOPMODULE) > $(B_SIM_BUILD_DIR)/bsv_deps.mk
 	@echo "=== Dependency graph written to $(B_SIM_BUILD_DIR)/bsv_deps.mk ==="
 	@echo "=== Compiling with dependency-aware parallelism ==="
-	@$(MAKE) -j$(NPROC) -f $(B_SIM_BUILD_DIR)/bsv_deps.mk 'BSC_CMD=$(BSC_BASE)' all
+	@$(MAKE) -j$(NPROC) -f $(B_SIM_BUILD_DIR)/bsv_deps.mk 'BSC_CMD=$(BSC_SINGLE)' all
+	@echo "=== Top-level: $(TOPMODULE) ==="
+	$(BSC_BASE) -g $(TOPMODULE) $(TOPFILE)
 	@echo "Compiling finished"
 
 .PHONY: b_compile_mono

@@ -1,6 +1,7 @@
 import Vector::*;
 import Reconfigurable_Any::*;
 import ReconfigurableMemoryUnit::*;
+import OffChipCredit::*;
 import StmtFSM::*;
 import Types::*;
 import Parameters::*;
@@ -8,13 +9,9 @@ import Configs::*;
 import FIFOF::*;
 import FIFO::*;
 import SpecialFIFOs::*;
-import CPMUGrid::*;
-import PMU::*;
 import TestBase::*;
 
 module mkReconfigurableMemoryUnitTest(Test);
-
-    Vector#(NUM_PMUS_Y, Vector#(NUM_PMUS_X, PMU_IFC)) pmus <- mkCPMUGrid;
 
     Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits)) input_fifos <- replicateM(mkFIFOF);
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) output_fifos <- replicateM(mkFIFOF);
@@ -23,7 +20,8 @@ module mkReconfigurableMemoryUnitTest(Test);
     FIFOF#(ChannelMessageBits) neighbor_in <- mkFIFOF;
     FIFOF#(ChannelMessageBits) neighbor_out <- mkFIFOF;
 
-    let memory_unit <- mkMemoryUnit(input_fifos, output_fifos, my_id, 0, 0, 0, neighbor_in, neighbor_out, replicate(False));
+    OffChipCreditHubIfc oc_hub <- mkOffChipCreditMultiBypass;
+    let memory_unit <- mkMemoryUnit(input_fifos, output_fifos, my_id, 0, 0, 0, neighbor_in, neighbor_out, replicate(False), oc_hub, 0);
 
     let fsm <- mkAutoFSM(
         seq
