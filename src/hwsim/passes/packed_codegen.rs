@@ -270,7 +270,7 @@ pub fn collect_meta_cfg_for_group(
 #[derive(Clone, Debug)]
 pub enum IOCfg {
     ARLinear   { output_idx: i32, tensor_shape: Vec<SymTileDim>, out_shape: Vec<SymTileDim>, stride: Vec<SymTileDim>, transposed: bool, file_path_id: i32 },
-    ARDynamic  { output_idx: i32, pulse_in_idx: i32, tensor_shape: Vec<SymTileDim>, out_shape: Vec<SymTileDim>, stride: Vec<SymTileDim>, transposed: bool, file_path_id: i32 },
+    ARDynamic  { output_idx: i32, pulse_in_idx: i32, tensor_shape: Vec<SymTileDim>, out_shape: Vec<SymTileDim>, stride: Vec<SymTileDim>, transposed: bool, file_path_id: i32, trigger_rank: i32 },
     ARRandom   { output_idx: i32, addr_in_idx: i32, transposed: bool, base_addr: i32, file_path_id: i32, scale_row: i32, scale_col: i32 },
 
     // Writers
@@ -328,7 +328,8 @@ pub fn collect_io_cfg_for_group(
                 out_shape:   dl.out_shape_tiled.clone(),
                 stride:      dl.stride_tiled.clone(),
                 transposed:  dl.transposed_read,
-                file_path_id: dl.file_path_id as i32
+                file_path_id: dl.file_path_id as i32,
+                trigger_rank: dl.trigger_rank as i32,
             });
             continue;
         }
@@ -895,9 +896,9 @@ fn emit_io_union(c: &IOCfg) -> (String, bool) {
         IOCfg::ARLinear{output_idx, tensor_shape, out_shape, stride, transposed, file_path_id} =>
             format!("tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{{ output_idx: {}, tensor_shape: {}, out_shape: {}, stride: {}, transposed: {}, file_path_id: {}, ragged: {}}})",
                 bsv_i32(*output_idx), bsv_vec_sym(&tensor_shape), bsv_vec_sym(&out_shape), bsv_vec_sym(&stride), bsv_bool(*transposed), bsv_i32(*file_path_id), bsv_ragged(&tensor_shape)),
-        IOCfg::ARDynamic{output_idx, pulse_in_idx, tensor_shape, out_shape, stride, transposed, file_path_id} =>
-            format!("tagged Valid (tagged Tag_AR_Dynamic AR_DynCfg{{output_idx: {}, pulse_in_idx: {}, tensor_shape: {}, out_shape: {}, stride: {}, transposed: {}, file_path_id: {}}})",
-                bsv_i32(*output_idx), bsv_i32(*pulse_in_idx), bsv_vec_sym(&tensor_shape), bsv_vec_sym(&out_shape), bsv_vec_sym(&stride), bsv_bool(*transposed), bsv_i32(*file_path_id)),
+        IOCfg::ARDynamic{output_idx, pulse_in_idx, tensor_shape, out_shape, stride, transposed, file_path_id, trigger_rank} =>
+            format!("tagged Valid (tagged Tag_AR_Dynamic AR_DynCfg{{output_idx: {}, pulse_in_idx: {}, tensor_shape: {}, out_shape: {}, stride: {}, transposed: {}, file_path_id: {}, trigger_rank: {}}})",
+                bsv_i32(*output_idx), bsv_i32(*pulse_in_idx), bsv_vec_sym(&tensor_shape), bsv_vec_sym(&out_shape), bsv_vec_sym(&stride), bsv_bool(*transposed), bsv_i32(*file_path_id), bsv_i32(*trigger_rank)),
         IOCfg::ARRandom{output_idx, addr_in_idx, transposed, base_addr, file_path_id, scale_row, scale_col} =>
             format!("tagged Valid (tagged Tag_AR_Random AR_RandCfg{{output_idx: {}, addr_in_idx: {}, transposed: {}, base_addr: {}, file_path_id: {}, scale_row: {}, scale_col: {}}})",
                 bsv_i32(*output_idx), bsv_i32(*addr_in_idx), bsv_bool(*transposed), bsv_i32(*base_addr), bsv_i32(*file_path_id), bsv_i32(*scale_row), bsv_i32(*scale_col)),

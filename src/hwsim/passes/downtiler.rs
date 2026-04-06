@@ -1784,7 +1784,9 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         //         .into_dyn()
         //         .to_owned()
         // });
-        my_address_reader_ref.trigger_rank += 2; // TODO: Always increment by 2 or just sometimes?
+        if !self.token_channels.contains(&my_address_reader_ref.input) {
+            my_address_reader_ref.trigger_rank += 2;
+        }
 
         // Parallelization: interleave tiles across par_factor copies.
         if self.par_factor > 1 {
