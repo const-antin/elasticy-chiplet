@@ -134,7 +134,7 @@ typedef struct {
     YLoc y;
 } Location deriving (Bits, Eq, FShow);
 
-typedef 20 MAX_STREAM_IDS_PER_TYPE;
+typedef 80 MAX_STREAM_IDS_PER_TYPE;
 
 typedef OFFCHIP_FRPS_C    OFFCHIP_FRPS;
 typedef OFFCHIP_SETS_C    OFFCHIP_SETS;

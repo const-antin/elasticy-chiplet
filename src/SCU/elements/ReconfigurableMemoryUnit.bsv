@@ -97,8 +97,8 @@ module mkMemoryUnit#(
 
     rule attach_inputs if (!reconfiguring);
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
-            let is_for_ref_in = (fromInteger(i) == rg_token_in_idx &&& input_fifos[i].notEmpty &&& isMyRef(unpack(input_fifos[i].first)));
-            let is_for_tile_in = (fromInteger(i) == rg_data_in_idx &&& input_fifos[i].notEmpty &&& isMyTile(unpack(input_fifos[i].first)));
+            let is_for_ref_in = configured == CONFIGURED && (fromInteger(i) == rg_token_in_idx &&& input_fifos[i].notEmpty &&& isMyRef(unpack(input_fifos[i].first)));
+            let is_for_tile_in = configured == CONFIGURED && (fromInteger(i) == rg_data_in_idx &&& input_fifos[i].notEmpty &&& isMyTile(unpack(input_fifos[i].first)));
 
             let has_ref_out = (fromInteger(i) == rg_token_out_idx &&& output_fifos[i].notFull);
             let has_tile_out = (fromInteger(i) == rg_data_out_idx &&& output_fifos[i].notFull);
@@ -115,8 +115,8 @@ module mkMemoryUnit#(
         Int#(32) new_rank_count = rank_count[2];
     
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
-            let is_for_ref_in = (fromInteger(i) == rg_token_in_idx &&& input_fifos[i].notEmpty &&& isMyRef(unpack(input_fifos[i].first)));
-            let is_for_tile_in = (fromInteger(i) == rg_data_in_idx &&& input_fifos[i].notEmpty &&& isMyTile(unpack(input_fifos[i].first)));
+            let is_for_ref_in = configured == CONFIGURED && (fromInteger(i) == rg_token_in_idx &&& input_fifos[i].notEmpty &&& isMyRef(unpack(input_fifos[i].first)));
+            let is_for_tile_in = configured == CONFIGURED && (fromInteger(i) == rg_data_in_idx &&& input_fifos[i].notEmpty &&& isMyTile(unpack(input_fifos[i].first)));
 
             let has_ref_out = (fromInteger(i) == rg_token_out_idx &&& output_fifos[i].notFull &&& isValid(pmu.token_out.dataout));
             let has_tile_out = (fromInteger(i) == rg_data_out_idx &&& output_fifos[i].notFull &&& isValid(pmu.data_out.dataout));

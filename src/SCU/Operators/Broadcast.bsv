@@ -21,7 +21,7 @@ import ConfigReg::*;
 interface Broadcast_IFC;
 
     interface RecvCommit#(ChannelMessageBits) recv;
-    method Vector#(NUM_PORTS, SendCommit#(Maybe#(ChannelMessageBits))) send();
+    interface Vector#(NUM_PORTS, SendCommit#(Maybe#(ChannelMessageBits))) send;
 
     method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
     method Bool all_outputs_end_token_dequeued();
@@ -84,11 +84,27 @@ module mkBroadcast#(
             end
         end 
 
-        // $display("Running accept. All dequeued: %d", fshow(all_dequeued));
-        // $display("New dequeued: %d", fshow(readVReg(new_dequeued)));
-        // $display("Dequeued: %d", fshow(readVReg(dequeued)));
-        // $display("Active local outputs: %d", fshow(active_local_outputs));
+        $display("BC_DBG accept: all_deq=%d nd[0]=%d nd[1]=%d d[0]=%d d[1]=%d act[0]=%d act[1]=%d",
+            all_dequeued, new_dequeued[0], new_dequeued[1], dequeued[0], dequeued[1],
+            active_local_outputs[0], active_local_outputs[1]);
     endrule
+
+    function SendCommit#(Maybe#(ChannelMessageBits)) mkSendInterface(Integer i);
+        return (interface SendCommit;
+            method Action ack();
+                if (maybe_channel_inner_stream_end(output_messages[i])) rg_output_end_acked[i] <= True;
+                new_dequeued[i] <= True;
+            endmethod
+
+            method Maybe#(ChannelMessageBits) dataout();
+                Maybe#(ChannelMessage) r = tagged Invalid;
+                if (!dequeued[i]) begin
+                    r = output_messages[i];
+                end
+                return fmap(pack, r);
+            endmethod
+        endinterface);
+    endfunction
 
     interface RecvCommit recv;
         method Action datain(ChannelMessageBits msg_bits);
@@ -100,27 +116,7 @@ module mkBroadcast#(
         endmethod
     endinterface
 
-    method Vector#(NUM_PORTS, SendCommit#(Maybe#(ChannelMessageBits))) send();
-        function SendCommit#(Maybe#(ChannelMessageBits)) mkSendInterface(Integer i);
-            return (interface SendCommit;
-                method Action ack();
-                    if (maybe_channel_inner_stream_end(output_messages[i])) rg_output_end_acked[i] <= True;
-                    new_dequeued[i] <= True;
-                endmethod
-
-                method Maybe#(ChannelMessageBits) dataout();
-                    Maybe#(ChannelMessage) r = tagged Invalid;
-                    if (!dequeued[i]) begin
-                        r = output_messages[i];
-                    end
-                    return fmap(pack, r);
-                endmethod
-            endinterface);
-        endfunction
-
-        Vector#(NUM_PORTS, SendCommit#(Maybe#(ChannelMessageBits))) send_vec = genWith(mkSendInterface);
-        return send_vec;
-    endmethod
+    interface send = genWith(mkSendInterface);
 
     method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
         setting_config.send();
