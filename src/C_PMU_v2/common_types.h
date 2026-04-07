@@ -3,7 +3,7 @@
 #pragma once
 
 // Grid and tile dimensions
-#define TILE_SIZE_C   4
+#define TILE_SIZE_C   16
 #define SETS_C        128
 #define FRPS_C        8
 #define NUM_PMUS_C    2
