@@ -435,12 +435,10 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         let logical_physical_scale = new_dim[0].clone() * new_dim[1].clone();
 
         my_reader.tile_size = Some(Downtiler::crop_shape(&new_dim));
-        my_reader
-            .tensor_shape_tiled
-            .extend(new_dim[0..new_dim.len() - 2].to_vec());
-        my_reader
-            .out_shape_tiled
-            .extend(new_dim[0..new_dim.len() - 2].to_vec());
+        let tile_dims = &new_dim[0..new_dim.len() - 2];
+        my_reader.tensor_shape_tiled.extend(tile_dims.to_vec());
+        my_reader.out_shape_tiled.extend(tile_dims.to_vec());
+        my_reader.ragged.extend(vec![false; tile_dims.len()]);
         my_reader.stride_tiled = my_reader
             .stride_tiled
             .iter()
@@ -696,14 +694,22 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                     Downtiler::crop_shape(&new_dim),
                 );
 
-                // RepeatStatic to recover the dimension that disappeared due to reduction
+                // RepeatStatic to broadcast the reduced value across the row
                 // input stream: [Dn, ... , D0, LR // PR]
-                // output stream: [Dn, ... , D0, LR // PR, 1]
+                // output stream: [Dn, ... , D0, LR // PR, row_outer]
                 // tile: [PR, PC]
+                let row_outer = &new_dim[new_dim.len() - 3];
+                let row_repeat = match row_outer {
+                    SymTileDim::Static(v) => *v,
+                    SymTileDim::Dynamic(_) => panic!(
+                        "RowWiseSum downtiling requires static row_outer, got {:?}",
+                        row_outer
+                    ),
+                };
                 let repeat_tiles_out = ChannelID::new();
                 let repeat_1_tiles = nodes::RepeatStatic::new_with_tile_size(
                     reduce_tiles,
-                    1,
+                    row_repeat,
                     repeat_tiles_out,
                     Downtiler::crop_shape(&new_dim),
                 );

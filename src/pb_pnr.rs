@@ -16,7 +16,8 @@ mod test {
         },
     };
     use crate::simple_step_perf_parser::{
-        load_graph_before_downtile, load_graph_before_downtile_with_groups,
+        load_graph_before_downtile_with_options, load_graph_before_downtile_with_groups_and_options,
+        GraphLoadOptions, LinearLoadShapeOverride,
         run_bluespec_codegen, run_packing,
         run_placement_with_fabric, write_packing_dot, write_packing_summary,
     };
@@ -1719,6 +1720,16 @@ attachHover(origNodeEls, el => {{
         fabric: Option<CgraFabric>,
         split_contexts: bool,
     ) {
+        run_pb_pnr_with_options(pb_file, par_factor, fabric, split_contexts, GraphLoadOptions::default())
+    }
+
+    fn run_pb_pnr_with_options(
+        pb_file: &str,
+        par_factor: usize,
+        fabric: Option<CgraFabric>,
+        split_contexts: bool,
+        options: GraphLoadOptions,
+    ) {
         let hardware_tile_size = 16;
         let base = pb_file.replace(".pb", "");
         let suffix = if split_contexts { "_ctx" } else { "" };
@@ -1730,11 +1741,11 @@ attachHover(origNodeEls, el => {{
 
         // Parse
         let mut nodes = if split_contexts {
-            let (mut nodes, op_groups) = load_graph_before_downtile_with_groups(pb_file);
+            let (mut nodes, op_groups) = load_graph_before_downtile_with_groups_and_options(pb_file, options);
             apply_protobuf_colors(&mut nodes, &op_groups);
             nodes
         } else {
-            load_graph_before_downtile(pb_file)
+            load_graph_before_downtile_with_options(pb_file, options)
         };
 
         DotGenerator::write_dot_graph(
@@ -1960,7 +1971,7 @@ attachHover(origNodeEls, el => {{
         let par_factor = 1;
 
         let (mut nodes, op_groups) =
-            load_graph_before_downtile_with_groups("examples/attention_layernorm.pb");
+            load_graph_before_downtile_with_groups_and_options("examples/attention_layernorm.pb", GraphLoadOptions::default());
         apply_protobuf_colors(&mut nodes, &op_groups);
         report_context_counts("Pre-downtile", &nodes);
 
@@ -2019,7 +2030,7 @@ attachHover(origNodeEls, el => {{
     #[test]
     fn attention_layernorm_dump_contexts() {
         let (mut nodes, op_groups) =
-            load_graph_before_downtile_with_groups("examples/attention_layernorm.pb");
+            load_graph_before_downtile_with_groups_and_options("examples/attention_layernorm.pb", GraphLoadOptions::default());
         apply_protobuf_colors(&mut nodes, &op_groups);
         println!("\n=== Pre-downtile node list with contexts ===");
         for (i, node) in nodes.iter().enumerate() {
@@ -2042,6 +2053,15 @@ attachHover(origNodeEls, el => {{
         par_factor: usize,
         phases: &[(&str, Vec<usize>)],
     ) {
+        run_phased_placement_with_options(pb_file, par_factor, phases, GraphLoadOptions::default())
+    }
+
+    fn run_phased_placement_with_options(
+        pb_file: &str,
+        par_factor: usize,
+        phases: &[(&str, Vec<usize>)],
+        options: GraphLoadOptions,
+    ) {
         use std::collections::HashSet;
 
         let hardware_tile_size = 16;
@@ -2051,7 +2071,7 @@ attachHover(origNodeEls, el => {{
         println!("Phased PnR: {pb_file}  par_factor={par_factor}");
         println!("========================================");
 
-        let (mut nodes, op_groups) = load_graph_before_downtile_with_groups(pb_file);
+        let (mut nodes, op_groups) = load_graph_before_downtile_with_groups_and_options(pb_file, options);
         apply_protobuf_colors(&mut nodes, &op_groups);
 
         let pre_dt = PreDowntileGraph::extract(&nodes);
@@ -2558,6 +2578,42 @@ attachHover(origNodeEls, el => {{
     }
 
     #[test]
+    fn attention_layernorm_phased_3phase_custom_shapes() {
+
+        // let ragged_max = 2;
+
+        let phases: Vec<(&str, Vec<usize>)> = vec![
+            ("qkv",  vec![1, 2, 3]),
+            ("attn", vec![4, 5]),
+            ("out",  vec![0, 6]),
+        ];
+        run_phased_placement_with_options(
+            "examples/attention_layernorm.pb",
+            1,
+            &phases,
+            GraphLoadOptions::default(),
+            // GraphLoadOptions {
+            //     linear_load_shape_overrides: vec![
+            //         // X input (op 0): original tensor=[2,1], out=[2,8,1]
+            //         LinearLoadShapeOverride {
+            //             op_id: 0,
+            //             tensor_shape_tiled: vec![2, 1],
+            //             out_shape_tiled: vec![ragged_max, 8, 1],
+            //             tensor_ragged: vec![false, false, false],
+            //         },
+            //         // Second load (op 25): original tensor=[2,1], out=[2,1]
+            //         LinearLoadShapeOverride {
+            //             op_id: 25,
+            //             tensor_shape_tiled: vec![2, 1],
+            //             out_shape_tiled: vec![ragged_max, 1],
+            //             tensor_ragged: vec![false, false],
+            //         },
+            //     ],
+            // },
+        );
+    }
+
+    #[test]
     fn attention_layernorm_phased_6phase() {
         // Each protobuf color = its own phase (finest granularity)
         let phases: Vec<(&str, Vec<usize>)> = vec![
@@ -2895,6 +2951,10 @@ attachHover(origNodeEls, el => {{
 
     #[test]
     fn attention_layernorm_phased_3phase_aw_ar() {
+        attention_layernorm_phased_3phase_aw_ar_with_options(GraphLoadOptions::default())
+    }
+
+    fn attention_layernorm_phased_3phase_aw_ar_with_options(options: GraphLoadOptions) {
         let hardware_tile_size = 16;
         let par_factor = 1;
         let pb_file = "examples/attention_layernorm.pb";
@@ -2910,7 +2970,7 @@ attachHover(origNodeEls, el => {{
         println!("Phased PnR (AW/AR boundaries): {pb_file}");
         println!("========================================");
 
-        let (mut nodes, op_groups) = load_graph_before_downtile_with_groups(pb_file);
+        let (mut nodes, op_groups) = load_graph_before_downtile_with_groups_and_options(pb_file, options);
         apply_protobuf_colors(&mut nodes, &op_groups);
 
         // Generate raw protobuf graph DOT with shapes + phase boundary cuts.
