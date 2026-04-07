@@ -25,6 +25,101 @@ fn dim_shapes_to_sym(shapes: &[DimShape]) -> Vec<SymTileDim> {
         .collect()
 }
 
+/// Options applied to the decoded [`ProgramGraph`] before any IR nodes are built
+/// (before streamify elimination, topological sort, and shape propagation).
+#[derive(Clone, Debug, Default)]
+pub struct GraphLoadOptions {
+    /// If set, replaces tiled shapes and stride on the matching `LinearOffChipLoad`
+    /// and refreshes that operation's `out_stream_shape`.
+    pub linear_load_shape_override: Option<LinearLoadShapeOverride>,
+}
+
+/// Selects a `LinearOffChipLoad` by protobuf [`Operation::id`](step_perf_ir_proto::Operation)
+/// (the activations / “X” load is typically `0`).
+#[derive(Clone, Debug)]
+pub struct LinearLoadShapeOverride {
+    pub op_id: u32,
+    pub tensor_shape_tiled: Vec<u32>,
+    pub out_shape_tiled: Vec<u32>,
+}
+
+/// Row-major strides (in elements) for a tensor with the given per-dimension sizes.
+fn row_major_stride_tiled(shape: &[u32]) -> Vec<u32> {
+    let n = shape.len();
+    let mut s = vec![0u32; n];
+    if n == 0 {
+        return s;
+    }
+    s[n - 1] = 1;
+    for i in (0..n - 1).rev() {
+        s[i] = s[i + 1] * shape[i + 1];
+    }
+    s
+}
+
+/// Mutates the [`LinearOffChipLoad`](step_perf_ir_proto::operation::OpType::LinearOffChipLoad)
+/// whose [`Operation::id`](step_perf_ir_proto::Operation) equals [`LinearLoadShapeOverride::op_id`].
+pub fn apply_linear_load_shape_override(
+    program_graph: &mut ProgramGraph,
+    o: &LinearLoadShapeOverride,
+) -> Result<(), String> {
+    use step_perf_ir_proto::dim_shape::Type as DimType;
+    use step_perf_ir_proto::operation::OpType;
+
+    let stride = row_major_stride_tiled(&o.tensor_shape_tiled);
+    if stride.len() != o.tensor_shape_tiled.len() {
+        return Err("row_major_stride_tiled length mismatch".to_string());
+    }
+
+    let mut found = false;
+    for op in program_graph.operators.iter_mut() {
+        if op.id != o.op_id {
+            continue;
+        }
+        if let Some(OpType::LinearOffChipLoad(load)) = op.op_type.as_mut() {
+            load.tensor_shape_tiled.clone_from(&o.tensor_shape_tiled);
+            load.out_shape_tiled.clone_from(&o.out_shape_tiled);
+            load.stride.clone_from(&stride);
+            op.out_stream_shape = o
+                .out_shape_tiled
+                .iter()
+                .map(|&d| DimShape {
+                    r#type: Some(DimType::Static(d)),
+                })
+                .collect();
+            found = true;
+            break;
+        }
+        return Err(format!(
+            "operation id {} is not a LinearOffChipLoad",
+            o.op_id
+        ));
+    }
+
+    if !found {
+        return Err(format!(
+            "no operation with id {}",
+            o.op_id
+        ));
+    }
+    Ok(())
+}
+
+fn decode_program_graph(file_name: &str) -> ProgramGraph {
+    use prost::Message;
+    use std::fs;
+
+    let file_contents = fs::read(file_name).expect("failed to read pb");
+    ProgramGraph::decode(file_contents.as_slice()).expect("failed to decode ProgramGraph")
+}
+
+fn finish_pre_downtile_load(mut nodes: NodeVec) -> NodeVec {
+    nodes = crate::hwsim::passes::eliminate_streamify::EliminateStreamify::run(nodes);
+    let mut nodes = topological_sort_nodes(nodes);
+    propagate_out_shapes(&mut nodes);
+    nodes
+}
+
 /// A graph of hardware simulation nodes.
 pub type NodeVec = Vec<Box<dyn crate::hwsim::graph::nodes::Node>>;
 
@@ -1640,18 +1735,21 @@ pub fn propagate_out_shapes(nodes: &mut [Box<dyn crate::hwsim::graph::nodes::Nod
 
 /// Load protobuf, parse to nodes, eliminate streamify, topological sort — **before** [`Downtiler::downtile`].
 pub fn load_graph_before_downtile(file_name: &str) -> NodeVec {
-    use prost::Message;
-    use std::fs;
+    load_graph_before_downtile_with_options(file_name, GraphLoadOptions::default())
+}
 
-    let file_contents = fs::read(file_name).expect("failed to read pb");
-    let program_graph = ProgramGraph::decode(file_contents.as_slice())
-        .expect("failed to decode ProgramGraph");
-
-    let mut nodes = parse_to_nodes_graph(&program_graph);
-    nodes = crate::hwsim::passes::eliminate_streamify::EliminateStreamify::run(nodes);
-    let mut nodes = topological_sort_nodes(nodes);
-    propagate_out_shapes(&mut nodes);
-    nodes
+/// Like [`load_graph_before_downtile`], with optional proto-level rewriting before IR is built.
+pub fn load_graph_before_downtile_with_options(
+    file_name: &str,
+    options: GraphLoadOptions,
+) -> NodeVec {
+    let mut program_graph = decode_program_graph(file_name);
+    if let Some(ref o) = options.linear_load_shape_override {
+        apply_linear_load_shape_override(&mut program_graph, o)
+            .unwrap_or_else(|e| panic!("linear_load_shape_override: {e}"));
+    }
+    let nodes = parse_to_nodes_graph(&program_graph);
+    finish_pre_downtile_load(nodes)
 }
 
 /// Like [`load_graph_before_downtile`] but also returns a map from
@@ -1659,12 +1757,19 @@ pub fn load_graph_before_downtile(file_name: &str) -> NodeVec {
 pub fn load_graph_before_downtile_with_groups(
     file_name: &str,
 ) -> (NodeVec, std::collections::HashMap<u32, u32>) {
-    use prost::Message;
-    use std::fs;
+    load_graph_before_downtile_with_groups_and_options(file_name, GraphLoadOptions::default())
+}
 
-    let file_contents = fs::read(file_name).expect("failed to read pb");
-    let program_graph = ProgramGraph::decode(file_contents.as_slice())
-        .expect("failed to decode ProgramGraph");
+/// Like [`load_graph_before_downtile_with_groups`], with optional proto-level rewriting before IR is built.
+pub fn load_graph_before_downtile_with_groups_and_options(
+    file_name: &str,
+    options: GraphLoadOptions,
+) -> (NodeVec, std::collections::HashMap<u32, u32>) {
+    let mut program_graph = decode_program_graph(file_name);
+    if let Some(ref o) = options.linear_load_shape_override {
+        apply_linear_load_shape_override(&mut program_graph, o)
+            .unwrap_or_else(|e| panic!("linear_load_shape_override: {e}"));
+    }
 
     let op_group: std::collections::HashMap<u32, u32> = program_graph
         .operators
@@ -1672,11 +1777,8 @@ pub fn load_graph_before_downtile_with_groups(
         .map(|op| (op.id, op.group_id))
         .collect();
 
-    let mut nodes = parse_to_nodes_graph_with_groups(&program_graph, &op_group);
-    nodes = crate::hwsim::passes::eliminate_streamify::EliminateStreamify::run(nodes);
-    let mut nodes = topological_sort_nodes(nodes);
-    propagate_out_shapes(&mut nodes);
-    (nodes, op_group)
+    let nodes = parse_to_nodes_graph_with_groups(&program_graph, &op_group);
+    (finish_pre_downtile_load(nodes), op_group)
 }
 
 /// Load a protobuf file, parse it, downtile, and run cleanup passes
@@ -3665,5 +3767,124 @@ mod test {
             "✓ Successfully downtiled the graph to hardware tile size {}\n",
             hardware_tile_size
         );
+    }
+
+    #[test]
+    fn linear_load_shape_override_roundtrip_op_id_zero() {
+        use step_perf_ir_proto::operation::OpType;
+
+        let mut g = super::decode_program_graph("examples/attention_layernorm.pb");
+        let ar = g
+            .operators
+            .iter()
+            .find(|op| op.id == 0)
+            .expect("examples/attention_layernorm.pb should have op id 0");
+        assert!(
+            matches!(ar.op_type, Some(OpType::LinearOffChipLoad(_))),
+            "op id 0 should be LinearOffChipLoad in this example"
+        );
+        let tensor_shape = match &ar.op_type {
+            Some(OpType::LinearOffChipLoad(l)) => l.tensor_shape_tiled.clone(),
+            _ => unreachable!(),
+        };
+        let out_shape = match &ar.op_type {
+            Some(OpType::LinearOffChipLoad(l)) => l.out_shape_tiled.clone(),
+            _ => unreachable!(),
+        };
+
+        super::apply_linear_load_shape_override(
+            &mut g,
+            &LinearLoadShapeOverride {
+                op_id: 0,
+                tensor_shape_tiled: tensor_shape.clone(),
+                out_shape_tiled: out_shape.clone(),
+            },
+        )
+        .expect("override with identical shapes should succeed");
+
+        let load2 = g
+            .operators
+            .iter()
+            .find(|op| op.id == 0)
+            .and_then(|op| match &op.op_type {
+                Some(OpType::LinearOffChipLoad(l)) => Some(l),
+                _ => None,
+            })
+            .expect("reload op 0");
+        assert_eq!(load2.tensor_shape_tiled, tensor_shape);
+        assert_eq!(load2.out_shape_tiled, out_shape);
+        assert_eq!(load2.stride, super::row_major_stride_tiled(&tensor_shape));
+
+        assert!(super::apply_linear_load_shape_override(
+            &mut g,
+            &LinearLoadShapeOverride {
+                op_id: u32::MAX,
+                tensor_shape_tiled: tensor_shape.clone(),
+                out_shape_tiled: out_shape.clone(),
+            },
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn linear_load_shape_override_propagates_to_address_reader() {
+        use crate::hwsim::graph::nodes::AddressReader;
+        use crate::hwsim::graph::tile::SymTileDim;
+        use step_perf_ir_proto::operation::OpType;
+
+        const X_LOAD_OP_ID: u32 = 0;
+
+        let path = "examples/attention_layernorm.pb";
+        let g = super::decode_program_graph(path);
+        let op = g
+            .operators
+            .iter()
+            .find(|op| op.id == X_LOAD_OP_ID)
+            .expect("op id 0");
+        assert!(
+            matches!(op.op_type, Some(OpType::LinearOffChipLoad(_))),
+            "op id 0 should be LinearOffChipLoad"
+        );
+        let (mut tensor_shape, out_shape) = match &op.op_type {
+            Some(OpType::LinearOffChipLoad(l)) => {
+                (l.tensor_shape_tiled.clone(), l.out_shape_tiled.clone())
+            }
+            _ => unreachable!(),
+        };
+        assert!(
+            !tensor_shape.is_empty(),
+            "need at least one tiled dim to tweak"
+        );
+        tensor_shape[0] = tensor_shape[0].wrapping_add(1);
+
+        let nodes = load_graph_before_downtile_with_options(
+            path,
+            GraphLoadOptions {
+                linear_load_shape_override: Some(LinearLoadShapeOverride {
+                    op_id: X_LOAD_OP_ID,
+                    tensor_shape_tiled: tensor_shape.clone(),
+                    out_shape_tiled: out_shape.clone(),
+                }),
+            },
+        );
+
+        let ar = nodes
+            .iter()
+            .find_map(|n| {
+                n.as_any()
+                    .downcast_ref::<AddressReader>()
+                    .filter(|ar| ar.file_path_id == X_LOAD_OP_ID as usize)
+            })
+            .expect("AddressReader for overridden op id");
+
+        let got: Vec<u32> = ar
+            .tensor_shape_tiled
+            .iter()
+            .map(|d| match d {
+                SymTileDim::Static(x) => *x as u32,
+                SymTileDim::Dynamic(_) => panic!("expected static SymTileDim in test"),
+            })
+            .collect();
+        assert_eq!(got, tensor_shape);
     }
 }
