@@ -1486,16 +1486,18 @@ Bit#(4) id
     endmethod
 
     method Bool offchip_read_credit_wanted();
-        return (rg_selected == AR_Linear_Selected
+        Bool is_reader = (rg_selected == AR_Linear_Selected
              || rg_selected == AR_Dynamic_Selected
              || rg_selected == AR_Random_Selected
              || rg_selected == SelectGen_Selected
              || rg_selected == MetaDataGen_Selected);
+        return is_reader && !ar_linear.all_outputs_end_token_dequeued();
     endmethod
 
     method Bool offchip_write_credit_wanted();
-        return (rg_selected == AW_Linear_Selected
+        Bool is_writer = (rg_selected == AW_Linear_Selected
              || rg_selected == AW_Random_Selected);
+        return is_writer && !aw_linear.all_outputs_end_token_dequeued();
     endmethod
 
     method Action offchip_read_credit_grant(Bool g);
