@@ -74,7 +74,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_3 = ReconfigurablePMU_3META_COMPUT
     placement: tagged Valid Location{ x: fromInteger(5), y: fromInteger(6) }
  };
 ReconfigurableIO_3META_Config config_4 = ReconfigurableIO_3META_Config {
-    io1: tagged Valid (tagged Tag_AR_Dynamic AR_DynCfg{output_idx: 0, pulse_in_idx: 0, tensor_shape: vecFromListPad(Cons(1, Cons(4, Cons(2, Cons(8, Nil)))), 0), out_shape: vecFromListPad(Cons(1, Cons(2, Cons(4, Cons(1, Cons(2, Cons(8, Nil)))))), 0), stride: vecFromListPad(Cons(0, Cons(0, Cons(16, Cons(16, Cons(1, Cons(2, Nil)))))), 0), transposed: True, file_path_id: 3}),
+    io1: tagged Valid (tagged Tag_AR_Dynamic AR_DynCfg{output_idx: 0, pulse_in_idx: 0, tensor_shape: vecFromListPad(Cons(1, Cons(4, Cons(2, Cons(8, Nil)))), 0), out_shape: vecFromListPad(Cons(1, Cons(2, Cons(4, Cons(1, Cons(2, Cons(8, Nil)))))), 0), stride: vecFromListPad(Cons(0, Cons(0, Cons(16, Cons(16, Cons(1, Cons(2, Nil)))))), 0), transposed: True, file_path_id: 3, trigger_rank: 5}),
     mu1: tagged Invalid /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -84,7 +84,7 @@ ReconfigurableIO_3META_Config config_4 = ReconfigurableIO_3META_Config {
     placement: tagged Valid Location{ x: fromInteger(7), y: fromInteger(9) }
  };
 ReconfigurableIO_3META_Config config_5 = ReconfigurableIO_3META_Config {
-    io1: tagged Valid (tagged Tag_AR_Dynamic AR_DynCfg{output_idx: 3, pulse_in_idx: 1, tensor_shape: vecFromListPad(Cons(1, Cons(4, Cons(2, Cons(8, Nil)))), 0), out_shape: vecFromListPad(Cons(1, Cons(2, Cons(4, Cons(1, Cons(2, Cons(8, Nil)))))), 0), stride: vecFromListPad(Cons(0, Cons(0, Cons(16, Cons(16, Cons(1, Cons(2, Nil)))))), 0), transposed: True, file_path_id: 6}),
+    io1: tagged Valid (tagged Tag_AR_Dynamic AR_DynCfg{output_idx: 3, pulse_in_idx: 1, tensor_shape: vecFromListPad(Cons(1, Cons(4, Cons(2, Cons(8, Nil)))), 0), out_shape: vecFromListPad(Cons(1, Cons(2, Cons(4, Cons(1, Cons(2, Cons(8, Nil)))))), 0), stride: vecFromListPad(Cons(0, Cons(0, Cons(16, Cons(16, Cons(1, Cons(2, Nil)))))), 0), transposed: True, file_path_id: 6, trigger_rank: 5}),
     mu1: tagged Invalid /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,

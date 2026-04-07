@@ -351,6 +351,7 @@ module mkAR_Dynamic#(
     Reg#(Vector#(8, UInt#(32)))     stride        <- mkReg(replicate(0));
     Reg#(Bool)                      transposed    <- mkReg(False);
     Reg#(Int#(32))                  file_path_id  <- mkReg(0);
+    Reg#(StopToken)                  rg_trigger_rank  <- mkReg(0);
 
     // ---------- Walker state ----------
     Reg#(Bool)                      opened        <- mkReg(False);
@@ -465,7 +466,8 @@ module mkAR_Dynamic#(
     // ---------- Main compute ----------
     rule compute (configured == CONFIGURED && opened && metaReady && !doneReading && !reconfiguring
                   &&& recv_msg.body matches tagged Tag_Inner .inner_tuple
-                  &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position)));
+                  &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))
+                  &&& tpl_2(inner_tuple) >= rg_trigger_rank);
         // Pulse-driven emit on pulse_in
         let base_addr = 0;
         let addr = addrOf(base_addr, stride, idxV);
@@ -475,11 +477,12 @@ module mkAR_Dynamic#(
             let t  = transposed ? transpose_tile(tile) : tile;
             let newEmitted = emitted + 1;
             Bool isLast = (newEmitted == totalTiles);
+            StopToken new_st = isLast ? st + tpl_2(inner_tuple) - rg_trigger_rank : st;
             EndToken end_token = (isLast && tpl_4(inner_tuple) == 1) ? 1 : 0;
 
             data_out <= tagged Valid ChannelMessage {
                 body: tagged Tag_Inner tuple4(tagged Tag_Tile t,
-                                                st,
+                                                new_st,
                                                 unpack(zeroExtend(stage_position)) + 1,
                                                 end_token),
                                                 id: id
@@ -492,14 +495,17 @@ module mkAR_Dynamic#(
             recv_msg <= unpack(msg_bits);
         endmethod
         method Bool accept();
-            return recv_pulse_accepted;
+            Bool below_rank = False;
+            if (recv_msg.body matches tagged Tag_Inner .inner_tuple)
+                below_rank = tpl_2(inner_tuple) < rg_trigger_rank;
+            return configured == CONFIGURED
+                && (recv_pulse_accepted || below_rank);
         endmethod
     endinterface 
 
     interface SendCommit send_data;
         method Action ack();
             if (maybe_channel_inner_stream_end(data_out)) rg_outputs_end_token_acked[1] <= True;
-            emitted <= emitted + 1;
             let newEmitted = emitted + 1;
             Bool isLast = (newEmitted == totalTiles);
             let st = stopOf(idxV, extent, activeReg, replicate(False));
@@ -507,12 +513,13 @@ module mkAR_Dynamic#(
             `DEBUG_RECONFIGURABLEIOUNIT_DISPLAY(("AR_Dyn: emitted=%0d / %0d, idxV=%v, ST=%0d",
                         newEmitted, totalTiles, idxV, st));
 
-            recv_pulse_accepted.send();
-
             if (isLast) begin
-                doneReading <= True;
+                recv_pulse_accepted.send();
+                emitted <= 0;
+                idxV <= replicate(0);
             end
             else begin
+                emitted <= emitted + 1;
                 let nextIdxV = bump(idxV, extent, activeReg, replicate(False));
                 idxV <= nextIdxV;
             end
@@ -534,6 +541,7 @@ module mkAR_Dynamic#(
             stride       <= x.stride;
             transposed   <= x.transposed;
             file_path_id <= x.file_path_id;
+            rg_trigger_rank <= x.trigger_rank;
             configured <= CONFIGURED;
             rg_outputs_end_token_acked[0] <= False;
             id <= GlobalPortID { sid: sid, pid: x.output_idx };
