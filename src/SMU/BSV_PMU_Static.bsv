@@ -534,9 +534,7 @@ module mkBSV_PMU_Static#(PMUCoord px, PMUCoord py, Bit#(4) stage_position)(BSV_P
             cnt_lines_read <= cnt_lines_read + 1;
         end else begin
             rg_next_pending_load <= nxt;
-            let nxt_loc = fromMaybe(?, nxt);
-            VPMapping nxt_map = resolveVP(nxt_loc.vp);
-            oc_rd_req_fifo.enq(ocAddr(nxt_map.set, nxt_loc.idx));
+            oc_rd_req_fifo.enq(ocAddr(loc_map.set, loc.idx + 1));
         end
     endrule
 
