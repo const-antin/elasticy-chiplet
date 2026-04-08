@@ -1305,16 +1305,22 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     function Maybe#(PMUSetId) findEvictCandidate();
         StopToken my_evict_rank = effectiveEvictRank();
         Maybe#(PMUSetId) candidate = tagged Invalid;
+
+        Maybe#(UInt#(3)) best_rank = tagged Invalid;
         for (Integer r = valueOf(NUM_EVICT_RANKS) - 1; r >= 0; r = r - 1) begin
-            if (!isValid(candidate) && fromInteger(r) > my_evict_rank) begin
-                if (evict_head[r] matches tagged Valid .phys_set) begin
-                    EvictListEntry entry = evict_chain[phys_set];
-                    VPMapping vp_map = resolveVP(entry.vp);
-                    if (vp_map.kind == LOC_ONCHIP && vp_map.set == phys_set)
-                        candidate = tagged Valid phys_set;
-                end
-            end
+            if (!isValid(best_rank) && fromInteger(r) > my_evict_rank
+                && isValid(evict_head[r]))
+                best_rank = tagged Valid fromInteger(r);
         end
+
+        if (best_rank matches tagged Valid .r) begin
+            PMUSetId cand_set = fromMaybe(?, evict_head[r]);
+            EvictListEntry entry = evict_chain[cand_set];
+            VPMapping vp_map = resolveVP(entry.vp);
+            if (vp_map.kind == LOC_ONCHIP && vp_map.set == cand_set)
+                candidate = tagged Valid cand_set;
+        end
+
         return candidate;
     endfunction
 
