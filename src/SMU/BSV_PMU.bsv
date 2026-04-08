@@ -7,6 +7,7 @@ import GetPut::*;
 import Connectable::*;
 import CommitIfc::*;
 import RegFile::*;
+import BRAM::*;
 import ConfigReg::*;
 import Parameters::*;
 import Types::*;
@@ -121,8 +122,13 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
 
     Reg#(StopToken) rg_rank  <- mkConfigReg(1);
     Reg#(Maybe#(UInt#(8))) rg_priority <- mkConfigReg(tagged Invalid);
-    // On-chip storage: RegFile (flat indexed)
-    RegFile#(Bit#(ON_ADDR_W), PMUTaggedTile) mem_data <- mkRegFileFull;
+    // On-chip tile data: BRAM (1-cycle read latency)
+    BRAM_Configure bram_cfg = defaultValue;
+    bram_cfg.memorySize = valueOf(ON_TOTAL_ENTRIES);
+    bram_cfg.latency    = 1;
+    BRAM2Port#(Bit#(ON_ADDR_W), Bit#(SizeOf#(PMUTaggedTile))) mem_bram <- mkBRAM2Server(bram_cfg);
+
+    // On-chip metadata: RegFile (combinational reads)
     RegFile#(Bit#(ON_ADDR_W), NextKind)      mem_nk   <- mkRegFileFull;
     RegFile#(Bit#(TLog#(SETS)), VPReference)  mem_np   <- mkRegFileFull;
     PMUFreeList#(SETS) freelist <- mkPMUOnChipFreeList;
@@ -157,6 +163,25 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     Reg#(VirtualPointer) rg_evict_nf_vp    <- mkReg(0);
     Reg#(PMUFrameId)     rg_evict_idx      <- mkReg(0);
     Reg#(UInt#(4))       rg_evict_phase    <- mkReg(0);
+
+    UInt#(4) evict_max_phase = fromInteger(valueOf(FRAMES_PER_SET) - 1);
+
+    // BRAM read pipeline registers -- load path
+    Reg#(Bool)                  rg_load_bram_pending <- mkReg(False);
+    Reg#(NextKind)              rg_load_saved_nk     <- mkRegU;
+    Reg#(Maybe#(VPStorageLoc))  rg_load_saved_nxt    <- mkRegU;
+    Reg#(VPStorageLoc)          rg_load_saved_loc    <- mkRegU;
+
+    // BRAM read pipeline registers -- eviction path
+    Reg#(Bool)     rg_evict_bram_pending <- mkReg(False);
+    Reg#(NextKind) rg_evict_saved_nk     <- mkRegU;
+
+    // BRAM read pipeline registers -- neighbor load path
+    Reg#(Bool)                  rg_nbr_bram_pending  <- mkReg(False);
+    Reg#(NextKind)              rg_nbr_saved_nk      <- mkRegU;
+    Reg#(VPStorageLoc)          rg_nbr_saved_loc     <- mkRegU;
+    Reg#(PMUReqDataMsg)         rg_nbr_saved_msg     <- mkRegU;
+    Reg#(Bit#(2))               rg_nbr_saved_dir     <- mkRegU;
 
     PulseWire w_restoring    <- mkPulseWire;
     PulseWire w_reconfiguring <- mkPulseWire;
@@ -434,7 +459,11 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
 
         if (!token_blocked && !link_blocked && remote_upd_ok && is_local) begin
             if (loc_map.kind == LOC_ONCHIP) begin
-                mem_data.upd(onAddr(loc_map.set, loc.idx), tt);
+                mem_bram.portA.request.put(BRAMRequest {
+                    write: True, responseOnWrite: False,
+                    address: onAddr(loc_map.set, loc.idx),
+                    datain: pack(tt)
+                });
                 mem_nk.upd(onAddr(loc_map.set, loc.idx), NEXT_NONE);
             end else begin
                 oc_wr_fifo.enq(pack(OCWriteReq {
@@ -543,11 +572,14 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     endrule
 
     // ================================================================
-    // Issue local load
+    // Issue local load -- BRAM pipelined (on-chip req/rsp split)
     // ================================================================
 
-    rule phase8_issue_load (isValid(rg_next_pending_load)
-                            &&& load_buf.notFull &&& !w_reconfiguring &&& !oc_read_active &&& configured == CONFIGURED);
+    rule phase8_issue_load_req (isValid(rg_next_pending_load)
+                                &&& !rg_load_bram_pending
+                                &&& !rg_evicting
+                                &&& !rg_nbr_bram_pending
+                                &&& load_buf.notFull &&& !w_reconfiguring &&& !oc_read_active &&& configured == CONFIGURED);
 
         VPStorageLoc loc = fromMaybe(?, rg_next_pending_load);
         Bool is_local = vpLocIsLocal(loc, px, py);
@@ -561,10 +593,10 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
             NextKind nk_val = mem_nk.sub(onAddr(loc_map.set, loc.idx));
             $display("[%0t] DBG ISSUE_LOAD onchip: nk=%0d", $time, nk_val);
             if (nk_val != NEXT_PENDING) begin
-                PMUTaggedTile tt = mem_data.sub(onAddr(loc_map.set, loc.idx));
-                `PMU_L1(("[%0t] PMU[%0d,%0d] LOAD: vp=%0d set=%0d idx=%0d tile=%h st=%0d nk=%0d",
-                         $time, px, py, loc.vp, loc_map.set, loc.idx, tt.t, tt.st, nk_val));
-                cnt_tiles_loaded <= cnt_tiles_loaded + 1;
+                mem_bram.portB.request.put(BRAMRequest {
+                    write: False, responseOnWrite: False,
+                    address: onAddr(loc_map.set, loc.idx), datain: ?
+                });
                 Maybe#(VPStorageLoc) nxt = tagged Invalid;
                 if (nk_val == NEXT_FRAME)
                     nxt = tagged Valid makeVPLoc(loc.x, loc.y, loc.vp, loc.idx + 1);
@@ -572,24 +604,10 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
                     VPReference np_ref = mem_np.sub(truncate(pack(loc_map.set)));
                     nxt = tagged Valid vpRefToLoc(np_ref, 0);
                 end
-
-                if (nk_val == NEXT_NONE)
-                    tt.st = rg_rank + rg_next_to_dequeue.Valid.st;
-
-                LoadBufEntry entry = LoadBufEntry {
-                    data: tt, loc: loc, next: nxt,
-                    dealloc: rg_next_to_dequeue.Valid.dealloc
-                };
-                load_buf.enq(pack(entry));
-
-                if (nxt matches tagged Valid .nloc
-                    &&& nloc.vp == loc.vp) begin
-                    rg_next_pending_load <= nxt;
-                end else begin
-                    rg_next_pending_load <= tagged Invalid;
-                    cnt_local_lines_read <= cnt_local_lines_read + 1;
-                    cnt_lines_read <= cnt_lines_read + 1;
-                end
+                rg_load_saved_nk  <= nk_val;
+                rg_load_saved_nxt <= nxt;
+                rg_load_saved_loc <= loc;
+                rg_load_bram_pending <= True;
             end
         end else if (is_local && loc_map.kind == LOC_OFFCHIP) begin
             if (!oc_read_active) begin
@@ -606,6 +624,60 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
                 end
             end
         end
+    endrule
+
+    rule phase8_issue_load_rsp (rg_load_bram_pending &&& load_buf.notFull);
+        let raw <- mem_bram.portB.response.get;
+        PMUTaggedTile tt = unpack(raw);
+        VPStorageLoc loc = rg_load_saved_loc;
+        NextKind nk_val = rg_load_saved_nk;
+        Maybe#(VPStorageLoc) nxt = rg_load_saved_nxt;
+
+        `PMU_L1(("[%0t] PMU[%0d,%0d] LOAD: vp=%0d idx=%0d tile=%h st=%0d nk=%0d",
+                 $time, px, py, loc.vp, loc.idx, tt.t, tt.st, nk_val));
+        cnt_tiles_loaded <= cnt_tiles_loaded + 1;
+
+        if (nk_val == NEXT_NONE)
+            tt.st = rg_rank + rg_next_to_dequeue.Valid.st;
+
+        LoadBufEntry entry = LoadBufEntry {
+            data: tt, loc: loc, next: nxt,
+            dealloc: rg_next_to_dequeue.Valid.dealloc
+        };
+        load_buf.enq(pack(entry));
+
+        Bool pipelined = False;
+        if (nxt matches tagged Valid .nloc &&& nloc.vp == loc.vp) begin
+            VPMapping nloc_map = resolveVP(nloc.vp);
+            if (nloc_map.kind == LOC_ONCHIP) begin
+                NextKind next_nk = mem_nk.sub(onAddr(nloc_map.set, nloc.idx));
+                if (next_nk != NEXT_PENDING) begin
+                    mem_bram.portB.request.put(BRAMRequest {
+                        write: False, responseOnWrite: False,
+                        address: onAddr(nloc_map.set, nloc.idx), datain: ?
+                    });
+                    Maybe#(VPStorageLoc) next_nxt = tagged Invalid;
+                    if (next_nk == NEXT_FRAME)
+                        next_nxt = tagged Valid makeVPLoc(nloc.x, nloc.y, nloc.vp, nloc.idx + 1);
+                    else if (next_nk == NEXT_SET) begin
+                        VPReference np_ref = mem_np.sub(truncate(pack(nloc_map.set)));
+                        next_nxt = tagged Valid vpRefToLoc(np_ref, 0);
+                    end
+                    rg_load_saved_nk  <= next_nk;
+                    rg_load_saved_nxt <= next_nxt;
+                    rg_load_saved_loc <= nloc;
+                    pipelined = True;
+                end
+            end
+            rg_next_pending_load <= nxt;
+        end else begin
+            rg_next_pending_load <= tagged Invalid;
+            cnt_local_lines_read <= cnt_local_lines_read + 1;
+            cnt_lines_read <= cnt_lines_read + 1;
+        end
+
+        if (!pipelined)
+            rg_load_bram_pending <= False;
     endrule
 
     // ================================================================
@@ -633,7 +705,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     // ================================================================
     // Off-chip read pipeline
     // ================================================================
-    (* preempts = "(phase9_offchip_local, phase9_offchip_neighbor), phase8_issue_load" *)
+    (* preempts = "(phase9_offchip_local, phase9_offchip_neighbor), phase8_issue_load_req" *)
     rule phase9_offchip_local (oc_read_active &&& oc_rd_rsp_fifo.notEmpty
                                &&& rg_next_pending_load matches tagged Valid .loc
                                &&& !isValid(rg_oc_nbr_loc));
@@ -723,7 +795,11 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
                 VPMapping loc_map = resolveVP(loc.vp);
                 $display("[%0t] DBG PMU[%0d,%0d] NOC_STORE: from (%0d,%0d) vp=%0d set=%0d idx=%0d eos=%0d",
                          $time, px, py, m.hdr.origin_x, m.hdr.origin_y, loc.vp, loc_map.set, loc.idx, sl.eos);
-                mem_data.upd(onAddr(loc_map.set, loc.idx), sl.data);
+                mem_bram.portA.request.put(BRAMRequest {
+                    write: True, responseOnWrite: False,
+                    address: onAddr(loc_map.set, loc.idx),
+                    datain: pack(sl.data)
+                });
                 cnt_tiles_recv_neighbor <= cnt_tiles_recv_neighbor + 1;
                 if (sl.eos)
                     mem_nk.upd(onAddr(loc_map.set, loc.idx), NEXT_NONE);
@@ -815,11 +891,13 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     end
 
     // ================================================================
-    // Handle neighbor load requests (single rule to limit RegFile read ports)
+    // Handle neighbor load requests -- BRAM pipelined (on-chip req/rsp split)
     // ================================================================
-    rule phase4_handle_req_data (!isValid(rg_oc_nbr_loc) &&& !rg_evicting
-                                &&& (fifo_in_req_data[0].notEmpty || fifo_in_req_data[1].notEmpty
-                                  || fifo_in_req_data[2].notEmpty || fifo_in_req_data[3].notEmpty));
+    rule phase4_handle_req_data_req (!isValid(rg_oc_nbr_loc) &&& !rg_evicting
+                                    &&& !rg_nbr_bram_pending
+                                    &&& !rg_load_bram_pending
+                                    &&& (fifo_in_req_data[0].notEmpty || fifo_in_req_data[1].notEmpty
+                                      || fifo_in_req_data[2].notEmpty || fifo_in_req_data[3].notEmpty));
         Maybe#(Bit#(2)) found_dir = tagged Invalid;
         PMUReqDataMsg found_msg = ?;
         for (Integer i = 0; i < valueOf(NUM_DIRS); i = i + 1) begin
@@ -835,7 +913,6 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
 
         if (found_dir matches tagged Valid .d) begin
             VPStorageLoc loc = fromMaybe(found_msg.body.loc, rg_next_neighbor_load);
-            MsgReqLoad rl = found_msg.body;
             VPMapping loc_map = resolveVP(loc.vp);
 
             if (loc_map.kind == LOC_ONCHIP) begin
@@ -844,30 +921,15 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
                          $time, px, py, d, loc.vp, loc_map.set, loc.idx, nk_val,
                          found_msg.hdr.origin_x, found_msg.hdr.origin_y);
                 if (nk_val != NEXT_PENDING) begin
-                    PMUTaggedTile tt = mem_data.sub(onAddr(loc_map.set, loc.idx));
-                    `PMU_L2(("[%0t] PMU[%0d,%0d] LOAD NEIGHBOR: for (%0d,%0d) vp=%0d set=%0d idx=%0d tile=%h st=%0d nk=%0d",
-                                $time, px, py, found_msg.hdr.origin_x, found_msg.hdr.origin_y, loc.vp, loc_map.set, loc.idx, tt.t, tt.st, nk_val));
-
-                    Maybe#(VPStorageLoc) nxt_in_set = tagged Invalid;
-                    Maybe#(VPStorageLoc) nxt_snd = tagged Invalid;
-                    PMUFrameId max_idx = frpsMaxIdx(loc_map.kind);
-                    if (nk_val == NEXT_FRAME && loc.idx < max_idx) begin
-                        nxt_in_set = tagged Valid makeVPLoc(loc.x, loc.y, loc.vp, loc.idx + 1);
-                        nxt_snd = nxt_in_set;
-                    end else if (nk_val == NEXT_SET) begin
-                        VPReference np_ref = mem_np.sub(truncate(pack(loc_map.set)));
-                        nxt_snd = tagged Valid vpRefToLoc(np_ref, 0);
-                    end
-
-                    if (!isValid(nxt_in_set))
-                        fifo_in_req_data[d].deq;
-
-                    noc_out_fifo.enq(pack(
-                        msgLoad(px, py, loc, tt, nxt_snd,
-                            found_msg.hdr.origin_x, found_msg.hdr.origin_y)));
-
-                    rg_next_neighbor_load <= nxt_in_set;
-                    rg_neighbor_load_dir <= truncate(d);
+                    mem_bram.portB.request.put(BRAMRequest {
+                        write: False, responseOnWrite: False,
+                        address: onAddr(loc_map.set, loc.idx), datain: ?
+                    });
+                    rg_nbr_saved_nk  <= nk_val;
+                    rg_nbr_saved_loc <= loc;
+                    rg_nbr_saved_msg <= found_msg;
+                    rg_nbr_saved_dir <= truncate(d);
+                    rg_nbr_bram_pending <= True;
                 end
             end else if (!oc_read_active) begin
                 oc_read_active      <= True;
@@ -878,6 +940,60 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
                 fifo_in_req_data[d].deq;
             end
         end
+    endrule
+
+    rule phase4_handle_req_data_rsp (rg_nbr_bram_pending);
+        let raw <- mem_bram.portB.response.get;
+        PMUTaggedTile tt = unpack(raw);
+        VPStorageLoc loc = rg_nbr_saved_loc;
+        NextKind nk_val = rg_nbr_saved_nk;
+        PMUReqDataMsg found_msg = rg_nbr_saved_msg;
+        Bit#(2) d = rg_nbr_saved_dir;
+        VPMapping loc_map = resolveVP(loc.vp);
+
+        `PMU_L2(("[%0t] PMU[%0d,%0d] LOAD NEIGHBOR: for (%0d,%0d) vp=%0d set=%0d idx=%0d tile=%h st=%0d nk=%0d",
+                    $time, px, py, found_msg.hdr.origin_x, found_msg.hdr.origin_y, loc.vp, loc_map.set, loc.idx, tt.t, tt.st, nk_val));
+
+        Maybe#(VPStorageLoc) nxt_in_set = tagged Invalid;
+        Maybe#(VPStorageLoc) nxt_snd = tagged Invalid;
+        PMUFrameId max_idx = frpsMaxIdx(loc_map.kind);
+        if (nk_val == NEXT_FRAME && loc.idx < max_idx) begin
+            nxt_in_set = tagged Valid makeVPLoc(loc.x, loc.y, loc.vp, loc.idx + 1);
+            nxt_snd = nxt_in_set;
+        end else if (nk_val == NEXT_SET) begin
+            VPReference np_ref = mem_np.sub(truncate(pack(loc_map.set)));
+            nxt_snd = tagged Valid vpRefToLoc(np_ref, 0);
+        end
+
+        if (!isValid(nxt_in_set))
+            fifo_in_req_data[d].deq;
+
+        noc_out_fifo.enq(pack(
+            msgLoad(px, py, loc, tt, nxt_snd,
+                found_msg.hdr.origin_x, found_msg.hdr.origin_y)));
+
+        rg_next_neighbor_load <= nxt_in_set;
+        rg_neighbor_load_dir <= truncate(d);
+
+        Bool pipelined = False;
+        if (nxt_in_set matches tagged Valid .nloc) begin
+            VPMapping nloc_map = resolveVP(nloc.vp);
+            if (nloc_map.kind == LOC_ONCHIP) begin
+                NextKind next_nk = mem_nk.sub(onAddr(nloc_map.set, nloc.idx));
+                if (next_nk != NEXT_PENDING) begin
+                    mem_bram.portB.request.put(BRAMRequest {
+                        write: False, responseOnWrite: False,
+                        address: onAddr(nloc_map.set, nloc.idx), datain: ?
+                    });
+                    rg_nbr_saved_nk  <= next_nk;
+                    rg_nbr_saved_loc <= nloc;
+                    pipelined = True;
+                end
+            end
+        end
+
+        if (!pipelined)
+            rg_nbr_bram_pending <= False;
     endrule
 
     function UInt#(8) distance(PMUCoord x1, PMUCoord y1, PMUCoord x2, PMUCoord y2);
@@ -1213,6 +1329,8 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
                          &&& resolveVP(nf.vp).kind == LOC_OFFCHIP
                          &&& isValid(w_data_in_msg)
                          &&& !rg_evicting
+                         &&& !rg_load_bram_pending
+                         &&& !rg_nbr_bram_pending
                          &&& findEvictCandidate() matches tagged Valid .cand_set);
         VPMapping nf_map = resolveVP(nf.vp);
         EvictListEntry cand = evict_chain[cand_set];
@@ -1245,35 +1363,61 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
             fifo_evict_prev_upd.enq(tuple2(nxt, cand.prev_set));
     endrule
 
-    rule do_eviction (rg_evicting);
+    rule do_eviction_start (rg_evicting &&& !rg_evict_bram_pending
+                            &&& rg_evict_phase <= evict_max_phase);
+        mem_bram.portB.request.put(BRAMRequest {
+            write: False, responseOnWrite: False,
+            address: onAddr(rg_evict_src_set, rg_evict_idx), datain: ?
+        });
+        rg_evict_saved_nk <= mem_nk.sub(onAddr(rg_evict_src_set, rg_evict_idx));
+        rg_evict_bram_pending <= True;
+    endrule
+
+    rule do_eviction_step (rg_evicting &&& rg_evict_bram_pending);
+        let raw <- mem_bram.portB.response.get;
+        PMUTaggedTile tt = unpack(raw);
         PMUFrameId max_idx = fromInteger(valueOf(FRAMES_PER_SET) - 1);
+        NextKind nk = rg_evict_saved_nk;
 
-        if (rg_evict_phase <= extend(max_idx)) begin
-            PMUTaggedTile tt = mem_data.sub(onAddr(rg_evict_src_set, rg_evict_idx));
-            NextKind nk = mem_nk.sub(onAddr(rg_evict_src_set, rg_evict_idx));
-            oc_wr_fifo.enq(pack(OCWriteReq {
-                addr: ocAddr(rg_evict_dst_set, rg_evict_idx),
-                data: tt
-            }));
-            oc_nk.upd(ocAddr(rg_evict_dst_set, rg_evict_idx), nk);
+        oc_wr_fifo.enq(pack(OCWriteReq {
+            addr: ocAddr(rg_evict_dst_set, rg_evict_idx),
+            data: tt
+        }));
+        oc_nk.upd(ocAddr(rg_evict_dst_set, rg_evict_idx), nk);
 
-            if (nk == NEXT_SET) begin
-                VPReference np_val = mem_np.sub(truncate(pack(rg_evict_src_set)));
-                oc_np.upd(truncate(pack(rg_evict_dst_set)), np_val);
-            end
-
-            cnt_evicted_tiles_written <= cnt_evicted_tiles_written + 1;
-            rg_evict_idx <= rg_evict_idx + 1;
-            rg_evict_phase <= rg_evict_phase + 1;
-        end else begin
-            virtual_to_physical[rg_evict_vp] <= tagged Valid VPMapping { kind: LOC_OFFCHIP, set: rg_evict_dst_set };
-            freelist.free_safe(rg_evict_src_set);
-            $display("[%0t] DBG PMU[%0d,%0d] VP_ENQ(eviction): nf_vp=%0d evict_vp=%0d src=%0d->dst=%0d",
-                     $time, px, py, rg_evict_nf_vp, rg_evict_vp, rg_evict_src_set, rg_evict_dst_set);
-            fifo_pending_vp_free.enq(rg_evict_nf_vp);
-            cnt_evictions <= cnt_evictions + 1;
-            rg_evicting <= False;
+        if (nk == NEXT_SET) begin
+            VPReference np_val = mem_np.sub(truncate(pack(rg_evict_src_set)));
+            oc_np.upd(truncate(pack(rg_evict_dst_set)), np_val);
         end
+
+        cnt_evicted_tiles_written <= cnt_evicted_tiles_written + 1;
+
+        PMUFrameId next_idx = rg_evict_idx + 1;
+        UInt#(4) next_phase = rg_evict_phase + 1;
+
+        if (next_phase <= extend(max_idx)) begin
+            mem_bram.portB.request.put(BRAMRequest {
+                write: False, responseOnWrite: False,
+                address: onAddr(rg_evict_src_set, next_idx), datain: ?
+            });
+            rg_evict_saved_nk <= mem_nk.sub(onAddr(rg_evict_src_set, next_idx));
+        end else begin
+            rg_evict_bram_pending <= False;
+        end
+
+        rg_evict_idx <= next_idx;
+        rg_evict_phase <= next_phase;
+    endrule
+
+    rule do_eviction_finish (rg_evicting &&& !rg_evict_bram_pending
+                             &&& rg_evict_phase > evict_max_phase);
+        virtual_to_physical[rg_evict_vp] <= tagged Valid VPMapping { kind: LOC_OFFCHIP, set: rg_evict_dst_set };
+        freelist.free_safe(rg_evict_src_set);
+        $display("[%0t] DBG PMU[%0d,%0d] VP_ENQ(eviction): nf_vp=%0d evict_vp=%0d src=%0d->dst=%0d",
+                 $time, px, py, rg_evict_nf_vp, rg_evict_vp, rg_evict_src_set, rg_evict_dst_set);
+        fifo_pending_vp_free.enq(rg_evict_nf_vp);
+        cnt_evictions <= cnt_evictions + 1;
+        rg_evicting <= False;
     endrule
 
     // ================================================================
@@ -1321,7 +1465,9 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     (* preempts = "drain_pending_ack_dealloc, phase6_alloc" *)
     (* preempts = "drain_pending_ack_dealloc, phase6d_handle_space_rsp" *)
     (* preempts = "drain_pending_ack_dealloc, phase6e_repoll" *)
-    (* preempts = "drain_pending_ack_dealloc, do_eviction" *)
+    (* preempts = "drain_pending_ack_dealloc, do_eviction_start" *)
+    (* preempts = "drain_pending_ack_dealloc, do_eviction_step" *)
+    (* preempts = "drain_pending_ack_dealloc, do_eviction_finish" *)
     (* preempts = "drain_pending_ack_dealloc, phase5_noc_receive" *)
     (* preempts = "drain_pending_ack_dealloc, apply_link_update" *)
     (* preempts = "drain_pending_ack_dealloc, phase4_transit_dealloc" *)
@@ -1517,7 +1663,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
     interface oc_rd_req = toGet(oc_rd_req_fifo);
     interface oc_rd_rsp = toPut(oc_rd_rsp_fifo);
 
-    method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority) if (!rg_pending_ack_data[0]);
+    method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority) if (!rg_pending_ack_data[0] && !rg_load_bram_pending && !rg_nbr_bram_pending);
         w_reconfiguring.send();
 
         if (new_rank matches tagged Valid .r) begin

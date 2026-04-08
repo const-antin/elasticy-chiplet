@@ -6,6 +6,7 @@ import SpecialFIFOs::*;
 import GetPut::*;
 import CommitIfc::*;
 import RegFile::*;
+import BRAM::*;
 import ConfigReg::*;
 import Parameters::*;
 import Types::*;
@@ -95,8 +96,13 @@ module mkBSV_PMU_Static#(PMUCoord px, PMUCoord py, Bit#(4) stage_position)(BSV_P
     Reg#(Maybe#(UInt#(8))) rg_priority <- mkConfigReg(tagged Invalid);
 
 
-    // On-chip storage: RegFile (flat indexed)
-    RegFile#(Bit#(ON_ADDR_W), PMUTaggedTile) mem_data <- mkRegFileFull;
+    // On-chip tile data: BRAM (1-cycle read latency)
+    BRAM_Configure bram_cfg = defaultValue;
+    bram_cfg.memorySize = valueOf(ON_TOTAL_ENTRIES);
+    bram_cfg.latency    = 1;
+    BRAM2Port#(Bit#(ON_ADDR_W), Bit#(SizeOf#(PMUTaggedTile))) mem_bram <- mkBRAM2Server(bram_cfg);
+
+    // On-chip metadata: RegFile (combinational reads)
     RegFile#(Bit#(ON_ADDR_W), NextKind)      mem_nk   <- mkRegFileFull;
     RegFile#(Bit#(TLog#(SETS)), VPReference)  mem_np   <- mkRegFileFull;
     PMUFreeList#(SETS) freelist <- mkPMUOnChipFreeList;
@@ -130,6 +136,18 @@ module mkBSV_PMU_Static#(PMUCoord px, PMUCoord py, Bit#(4) stage_position)(BSV_P
     Reg#(VirtualPointer) rg_evict_nf_vp    <- mkReg(0);
     Reg#(PMUFrameId)     rg_evict_idx      <- mkReg(0);
     Reg#(UInt#(4))       rg_evict_phase    <- mkReg(0);
+
+    UInt#(4) evict_max_phase = fromInteger(valueOf(FRAMES_PER_SET) - 1);
+
+    // BRAM read pipeline registers -- load path
+    Reg#(Bool)                  rg_load_bram_pending <- mkReg(False);
+    Reg#(NextKind)              rg_load_saved_nk     <- mkRegU;
+    Reg#(Maybe#(VPStorageLoc))  rg_load_saved_nxt    <- mkRegU;
+    Reg#(VPStorageLoc)          rg_load_saved_loc    <- mkRegU;
+
+    // BRAM read pipeline registers -- eviction path
+    Reg#(Bool)     rg_evict_bram_pending <- mkReg(False);
+    Reg#(NextKind) rg_evict_saved_nk     <- mkRegU;
 
     PulseWire w_reconfiguring <- mkPulseWire;
 
@@ -293,7 +311,11 @@ module mkBSV_PMU_Static#(PMUCoord px, PMUCoord py, Bit#(4) stage_position)(BSV_P
 
         if (!token_blocked && !link_blocked) begin
             if (loc_map.kind == LOC_ONCHIP) begin
-                mem_data.upd(onAddr(loc_map.set, loc.idx), tt);
+                mem_bram.portA.request.put(BRAMRequest {
+                    write: True, responseOnWrite: False,
+                    address: onAddr(loc_map.set, loc.idx),
+                    datain: pack(tt)
+                });
                 mem_nk.upd(onAddr(loc_map.set, loc.idx), NEXT_NONE);
             end else begin
                 oc_wr_fifo.enq(pack(OCWriteReq {
@@ -370,10 +392,12 @@ module mkBSV_PMU_Static#(PMUCoord px, PMUCoord py, Bit#(4) stage_position)(BSV_P
     endrule
 
     // ================================================================
-    // Issue local load (on-chip or off-chip, no neighbor routing)
+    // Issue local load -- BRAM pipelined (on-chip req/rsp split)
     // ================================================================
-    rule phase8_issue_load (isValid(rg_next_pending_load)
-                            &&& load_buf.notFull &&& !w_reconfiguring &&& !oc_read_active &&& configured == CONFIGURED);
+    rule phase8_issue_load_req (isValid(rg_next_pending_load)
+                                &&& !rg_load_bram_pending
+                                &&& !rg_evicting
+                                &&& load_buf.notFull &&& !w_reconfiguring &&& !oc_read_active &&& configured == CONFIGURED);
 
         VPStorageLoc loc = fromMaybe(?, rg_next_pending_load);
         VPMapping loc_map = resolveVP(loc.vp);
@@ -381,8 +405,10 @@ module mkBSV_PMU_Static#(PMUCoord px, PMUCoord py, Bit#(4) stage_position)(BSV_P
         if (loc_map.kind == LOC_ONCHIP) begin
             NextKind nk_val = mem_nk.sub(onAddr(loc_map.set, loc.idx));
             if (nk_val != NEXT_PENDING) begin
-                PMUTaggedTile tt = mem_data.sub(onAddr(loc_map.set, loc.idx));
-                cnt_tiles_loaded <= cnt_tiles_loaded + 1;
+                mem_bram.portB.request.put(BRAMRequest {
+                    write: False, responseOnWrite: False,
+                    address: onAddr(loc_map.set, loc.idx), datain: ?
+                });
                 Maybe#(VPStorageLoc) nxt = tagged Invalid;
                 if (nk_val == NEXT_FRAME)
                     nxt = tagged Valid makeVPLoc(loc.x, loc.y, loc.vp, loc.idx + 1);
@@ -390,29 +416,67 @@ module mkBSV_PMU_Static#(PMUCoord px, PMUCoord py, Bit#(4) stage_position)(BSV_P
                     VPReference np_ref = mem_np.sub(truncate(pack(loc_map.set)));
                     nxt = tagged Valid vpRefToLoc(np_ref, 0);
                 end
-
-                if (nk_val == NEXT_NONE)
-                    tt.st = rg_rank + rg_next_to_dequeue.Valid.st;
-
-                LoadBufEntry entry = LoadBufEntry {
-                    data: tt, loc: loc, next: nxt,
-                    dealloc: rg_next_to_dequeue.Valid.dealloc
-                };
-                load_buf.enq(pack(entry));
-
-                if (nxt matches tagged Valid .nloc
-                    &&& nloc.vp == loc.vp) begin
-                    rg_next_pending_load <= nxt;
-                end else begin
-                    rg_next_pending_load <= tagged Invalid;
-                    cnt_local_lines_read <= cnt_local_lines_read + 1;
-                    cnt_lines_read <= cnt_lines_read + 1;
-                end
+                rg_load_saved_nk  <= nk_val;
+                rg_load_saved_nxt <= nxt;
+                rg_load_saved_loc <= loc;
+                rg_load_bram_pending <= True;
             end
         end else begin
             oc_read_active <= True;
             oc_rd_req_fifo.enq(ocAddr(loc_map.set, loc.idx));
         end
+    endrule
+
+    rule phase8_issue_load_rsp (rg_load_bram_pending &&& load_buf.notFull);
+        let raw <- mem_bram.portB.response.get;
+        PMUTaggedTile tt = unpack(raw);
+        VPStorageLoc loc = rg_load_saved_loc;
+        NextKind nk_val = rg_load_saved_nk;
+        Maybe#(VPStorageLoc) nxt = rg_load_saved_nxt;
+
+        cnt_tiles_loaded <= cnt_tiles_loaded + 1;
+
+        if (nk_val == NEXT_NONE)
+            tt.st = rg_rank + rg_next_to_dequeue.Valid.st;
+
+        LoadBufEntry entry = LoadBufEntry {
+            data: tt, loc: loc, next: nxt,
+            dealloc: rg_next_to_dequeue.Valid.dealloc
+        };
+        load_buf.enq(pack(entry));
+
+        Bool pipelined = False;
+        if (nxt matches tagged Valid .nloc &&& nloc.vp == loc.vp) begin
+            VPMapping nloc_map = resolveVP(nloc.vp);
+            if (nloc_map.kind == LOC_ONCHIP) begin
+                NextKind next_nk = mem_nk.sub(onAddr(nloc_map.set, nloc.idx));
+                if (next_nk != NEXT_PENDING) begin
+                    mem_bram.portB.request.put(BRAMRequest {
+                        write: False, responseOnWrite: False,
+                        address: onAddr(nloc_map.set, nloc.idx), datain: ?
+                    });
+                    Maybe#(VPStorageLoc) next_nxt = tagged Invalid;
+                    if (next_nk == NEXT_FRAME)
+                        next_nxt = tagged Valid makeVPLoc(nloc.x, nloc.y, nloc.vp, nloc.idx + 1);
+                    else if (next_nk == NEXT_SET) begin
+                        VPReference np_ref = mem_np.sub(truncate(pack(nloc_map.set)));
+                        next_nxt = tagged Valid vpRefToLoc(np_ref, 0);
+                    end
+                    rg_load_saved_nk  <= next_nk;
+                    rg_load_saved_nxt <= next_nxt;
+                    rg_load_saved_loc <= nloc;
+                    pipelined = True;
+                end
+            end
+            rg_next_pending_load <= nxt;
+        end else begin
+            rg_next_pending_load <= tagged Invalid;
+            cnt_local_lines_read <= cnt_local_lines_read + 1;
+            cnt_lines_read <= cnt_lines_read + 1;
+        end
+
+        if (!pipelined)
+            rg_load_bram_pending <= False;
     endrule
 
     // ================================================================
@@ -436,7 +500,7 @@ module mkBSV_PMU_Static#(PMUCoord px, PMUCoord py, Bit#(4) stage_position)(BSV_P
     // ================================================================
     // Off-chip read pipeline (local only)
     // ================================================================
-    (* preempts = "phase9_offchip_local, phase8_issue_load" *)
+    (* preempts = "phase9_offchip_local, phase8_issue_load_req" *)
     rule phase9_offchip_local (oc_read_active &&& oc_rd_rsp_fifo.notEmpty
                                &&& rg_next_pending_load matches tagged Valid .loc);
         VPMapping loc_map = resolveVP(loc.vp);
@@ -568,6 +632,7 @@ module mkBSV_PMU_Static#(PMUCoord px, PMUCoord py, Bit#(4) stage_position)(BSV_P
                          &&& resolveVP(nf.vp).kind == LOC_OFFCHIP
                          &&& isValid(w_data_in_msg)
                          &&& !rg_evicting
+                         &&& !rg_load_bram_pending
                          &&& findEvictCandidate() matches tagged Valid .cand_set);
         VPMapping nf_map = resolveVP(nf.vp);
         EvictListEntry cand = evict_chain[cand_set];
@@ -596,33 +661,59 @@ module mkBSV_PMU_Static#(PMUCoord px, PMUCoord py, Bit#(4) stage_position)(BSV_P
             fifo_evict_prev_upd.enq(tuple2(nxt, cand.prev_set));
     endrule
 
-    rule do_eviction (rg_evicting);
+    rule do_eviction_start (rg_evicting &&& !rg_evict_bram_pending
+                            &&& rg_evict_phase <= evict_max_phase);
+        mem_bram.portB.request.put(BRAMRequest {
+            write: False, responseOnWrite: False,
+            address: onAddr(rg_evict_src_set, rg_evict_idx), datain: ?
+        });
+        rg_evict_saved_nk <= mem_nk.sub(onAddr(rg_evict_src_set, rg_evict_idx));
+        rg_evict_bram_pending <= True;
+    endrule
+
+    rule do_eviction_step (rg_evicting &&& rg_evict_bram_pending);
+        let raw <- mem_bram.portB.response.get;
+        PMUTaggedTile tt = unpack(raw);
         PMUFrameId max_idx = fromInteger(valueOf(FRAMES_PER_SET) - 1);
+        NextKind nk = rg_evict_saved_nk;
 
-        if (rg_evict_phase <= extend(max_idx)) begin
-            PMUTaggedTile tt = mem_data.sub(onAddr(rg_evict_src_set, rg_evict_idx));
-            NextKind nk = mem_nk.sub(onAddr(rg_evict_src_set, rg_evict_idx));
-            oc_wr_fifo.enq(pack(OCWriteReq {
-                addr: ocAddr(rg_evict_dst_set, rg_evict_idx),
-                data: tt
-            }));
-            oc_nk.upd(ocAddr(rg_evict_dst_set, rg_evict_idx), nk);
+        oc_wr_fifo.enq(pack(OCWriteReq {
+            addr: ocAddr(rg_evict_dst_set, rg_evict_idx),
+            data: tt
+        }));
+        oc_nk.upd(ocAddr(rg_evict_dst_set, rg_evict_idx), nk);
 
-            if (nk == NEXT_SET) begin
-                VPReference np_val = mem_np.sub(truncate(pack(rg_evict_src_set)));
-                oc_np.upd(truncate(pack(rg_evict_dst_set)), np_val);
-            end
-
-            cnt_evicted_tiles_written <= cnt_evicted_tiles_written + 1;
-            rg_evict_idx <= rg_evict_idx + 1;
-            rg_evict_phase <= rg_evict_phase + 1;
-        end else begin
-            virtual_to_physical[rg_evict_vp] <= tagged Valid VPMapping { kind: LOC_OFFCHIP, set: rg_evict_dst_set };
-            freelist.free_safe(rg_evict_src_set);
-            fifo_pending_vp_free.enq(rg_evict_nf_vp);
-            cnt_evictions <= cnt_evictions + 1;
-            rg_evicting <= False;
+        if (nk == NEXT_SET) begin
+            VPReference np_val = mem_np.sub(truncate(pack(rg_evict_src_set)));
+            oc_np.upd(truncate(pack(rg_evict_dst_set)), np_val);
         end
+
+        cnt_evicted_tiles_written <= cnt_evicted_tiles_written + 1;
+
+        PMUFrameId next_idx = rg_evict_idx + 1;
+        UInt#(4) next_phase = rg_evict_phase + 1;
+
+        if (next_phase <= extend(max_idx)) begin
+            mem_bram.portB.request.put(BRAMRequest {
+                write: False, responseOnWrite: False,
+                address: onAddr(rg_evict_src_set, next_idx), datain: ?
+            });
+            rg_evict_saved_nk <= mem_nk.sub(onAddr(rg_evict_src_set, next_idx));
+        end else begin
+            rg_evict_bram_pending <= False;
+        end
+
+        rg_evict_idx <= next_idx;
+        rg_evict_phase <= next_phase;
+    endrule
+
+    rule do_eviction_finish (rg_evicting &&& !rg_evict_bram_pending
+                             &&& rg_evict_phase > evict_max_phase);
+        virtual_to_physical[rg_evict_vp] <= tagged Valid VPMapping { kind: LOC_OFFCHIP, set: rg_evict_dst_set };
+        freelist.free_safe(rg_evict_src_set);
+        fifo_pending_vp_free.enq(rg_evict_nf_vp);
+        cnt_evictions <= cnt_evictions + 1;
+        rg_evicting <= False;
     endrule
 
     // ================================================================
@@ -649,7 +740,9 @@ module mkBSV_PMU_Static#(PMUCoord px, PMUCoord py, Bit#(4) stage_position)(BSV_P
     (* preempts = "drain_pending_ack_dealloc, phase6b_prefer_onchip" *)
     (* preempts = "drain_pending_ack_dealloc, phase6_alloc" *)
     (* preempts = "drain_pending_ack_dealloc, phase6e_repoll" *)
-    (* preempts = "drain_pending_ack_dealloc, do_eviction" *)
+    (* preempts = "drain_pending_ack_dealloc, do_eviction_start" *)
+    (* preempts = "drain_pending_ack_dealloc, do_eviction_step" *)
+    (* preempts = "drain_pending_ack_dealloc, do_eviction_finish" *)
     (* preempts = "drain_pending_ack_dealloc, apply_link_update" *)
     (* preempts = "drain_pending_ack_dealloc, drain_pending_vp_free" *)
     rule drain_pending_ack_dealloc (fifo_pending_ack_dealloc.notEmpty);
