@@ -1,6 +1,7 @@
 package PMUFreeList;
 
 import Vector::*;
+import RegFile::*;
 import Parameters::*;
 import PMUTypes::*;
 
@@ -19,46 +20,58 @@ endinterface
 module mkPMUFreeList(PMUFreeList#(maxSets))
     provisos(Log#(maxSets, logSets), Add#(logSets, _extra, PMU_SET_SZ));
 
-    Reg#(Bit#(maxSets)) free_bits <- mkReg(~0);
-    Reg#(PMUSetCount) rg_num_free <- mkReg(fromInteger(valueOf(maxSets)));
+    Integer num_entries = valueOf(maxSets);
 
-    function Bool isTrue(Bool b) = b;
+    RegFile#(Bit#(logSets), Bit#(logSets)) next_ptr <- mkRegFileFull;
+    Reg#(Maybe#(Bit#(logSets))) rg_head <- mkReg(tagged Invalid);
+    Reg#(PMUSetCount) rg_num_free <- mkReg(0);
 
-    method ActionValue#(Maybe#(PMUSetId)) alloc();
-        Vector#(maxSets, Bool) v = unpack(free_bits);
-        let maybeIdx = findIndex(isTrue, v);
-        if (maybeIdx matches tagged Valid .i) begin
-            PMUSetId idx = unpack(zeroExtend(pack(i)));
-            free_bits <= free_bits & ~(1 << pack(idx));
+    Reg#(Bool) rg_inited <- mkReg(False);
+    Reg#(Bit#(logSets)) rg_init_idx <- mkReg(0);
+
+    rule do_init (!rg_inited);
+        next_ptr.upd(rg_init_idx, rg_init_idx + 1);
+        if (rg_init_idx == fromInteger(num_entries - 1)) begin
+            rg_inited <= True;
+            rg_head <= tagged Valid 0;
+            rg_num_free <= fromInteger(num_entries);
+        end
+        rg_init_idx <= rg_init_idx + 1;
+    endrule
+
+    method ActionValue#(Maybe#(PMUSetId)) alloc() if (rg_inited);
+        if (rg_head matches tagged Valid .h) begin
+            if (rg_num_free > 1)
+                rg_head <= tagged Valid next_ptr.sub(h);
+            else
+                rg_head <= tagged Invalid;
             rg_num_free <= rg_num_free - 1;
-            return tagged Valid idx;
+            return tagged Valid unpack(zeroExtend(h));
         end else
             return tagged Invalid;
     endmethod
 
-    method Action free_set(PMUSetId set);
-        free_bits <= free_bits | (1 << pack(set));
+    method Action free_set(PMUSetId set) if (rg_inited);
+        Bit#(logSets) idx = truncate(pack(set));
+        if (rg_head matches tagged Valid .h)
+            next_ptr.upd(idx, h);
+        rg_head <= tagged Valid idx;
         rg_num_free <= rg_num_free + 1;
     endmethod
 
-    method Action free_safe(PMUSetId set);
-        if (free_bits[pack(set)] == 0) begin
-            free_bits <= free_bits | (1 << pack(set));
-            rg_num_free <= rg_num_free + 1;
-        end
+    method Action free_safe(PMUSetId set) if (rg_inited);
+        Bit#(logSets) idx = truncate(pack(set));
+        if (rg_head matches tagged Valid .h)
+            next_ptr.upd(idx, h);
+        rg_head <= tagged Valid idx;
+        rg_num_free <= rg_num_free + 1;
     endmethod
 
-    method Bool is_free(PMUSetId set);
-        return free_bits[pack(set)] == 1;
-    endmethod
+    method Bool is_free(PMUSetId set) = False;
 
-    method Bool is_empty();
-        return rg_num_free == 0;
-    endmethod
+    method Bool is_empty() = !isValid(rg_head);
 
-    method PMUSetCount num_free();
-        return rg_num_free;
-    endmethod
+    method PMUSetCount num_free() = rg_num_free;
 endmodule
 
 (* synthesize *)

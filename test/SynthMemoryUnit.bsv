@@ -45,10 +45,10 @@ endinterface
 (* synthesize *)
 module mkSynthMemoryUnit(SynthMemoryUnit_IFC);
 
-    Vector#(NUM_INPUTS,  FIFOF#(ChannelMessageBits)) fifos_in  <- replicateM(mkFIFOF);
-    Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) fifos_out <- replicateM(mkFIFOF);
-    FIFOF#(ChannelMessageBits) nbr_in  <- mkFIFOF;
-    FIFOF#(ChannelMessageBits) nbr_out <- mkFIFOF;
+    Vector#(NUM_INPUTS,  FIFOF#(ChannelMessageBits)) fifos_in  <- replicateM(mkPipelineFIFOF);
+    Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) fifos_out <- replicateM(mkPipelineFIFOF);
+    FIFOF#(ChannelMessageBits) nbr_in  <- mkPipelineFIFOF;
+    FIFOF#(ChannelMessageBits) nbr_out <- mkPipelineFIFOF;
     Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Valid GlobalPortID {
         sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0
     });

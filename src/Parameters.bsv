@@ -137,7 +137,7 @@ typedef struct {
 typedef 20 MAX_STREAM_IDS_PER_TYPE;
 
 typedef OFFCHIP_FRPS_C    OFFCHIP_FRPS;
-typedef OFFCHIP_SETS_C    OFFCHIP_SETS;
+typedef 128    OFFCHIP_SETS;
 typedef BFS_DEPTH_C       BFS_DEPTH;
 typedef OFFCHIP_LATENCY_C OFFCHIP_LATENCY;
 

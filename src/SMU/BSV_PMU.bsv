@@ -385,7 +385,7 @@ module mkBSV_PMU#(PMUCoord px, PMUCoord py, Vector#(NUM_DIRS, Bool) neighbors, B
         VirtualPointer vp = fifo_pending_vp_free.first;
         $display("[%0t] DBG PMU[%0d,%0d] VP_FREE: vp=%0d", $time, px, py, vp);
         vp_freelist.free_safe(vp);
-        virtual_to_physical[vp] <= tagged Invalid; 
+        virtual_to_physical[vp] <= tagged Invalid;
         fifo_pending_vp_free.deq;
     endrule
 
