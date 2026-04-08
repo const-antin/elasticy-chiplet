@@ -37,7 +37,8 @@ ReconfigurableIO_3META_Config config_0 = ReconfigurableIO_3META_Config {
       out_shape:    vecFromListPad(Cons(8, Cons(8, Cons(2, Nil))), 0),
       transposed: False, 
       file_path_id: fromInteger(0),
-      ragged: vecFromListPad(Cons(True, Cons(False, Cons(False, Nil))), False)
+      ragged: vecFromListPad(Cons(True, Cons(False, Cons(False, Nil))), False),
+      ragged_file_path_id: -1
     }),
     mu1: tagged Valid tagged Tag_Printer PrinterConfig {input_idx: 0} /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,

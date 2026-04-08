@@ -447,6 +447,7 @@ Vector#(8, UInt#(32)) stride;
 Bool transposed; 
 Int#(32) file_path_id;
 Vector#(8, Bool) ragged;
+Int#(32) ragged_file_path_id;
 } AR_LinearCfg deriving (Bits, FShow, Eq);
 typedef struct { PortID output_idx; PortID pulse_in_idx; Vector#(8, UInt#(32)) tensor_shape; Vector#(8, UInt#(32)) out_shape; Vector#(8, UInt#(32)) stride; Bool transposed; Int#(32) file_path_id; StopToken trigger_rank;} AR_DynCfg deriving (Bits, FShow, Eq);
 // Must expand address (given in logical terms) to physical address here using scale factors

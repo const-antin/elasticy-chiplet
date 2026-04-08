@@ -33,7 +33,7 @@ endfunction
 
 // Group Configurations
 ReconfigurableIO_3META_Config config_0 = ReconfigurableIO_3META_Config {
-    io1: tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{ output_idx: 0, tensor_shape: vecFromListPad(Cons(2, Cons(1, Cons(2, Cons(48, Nil)))), 0), out_shape: vecFromListPad(Cons(1, Cons(8, Cons(8, Cons(1, Cons(2, Cons(48, Nil)))))), 0), stride: vecFromListPad(Cons(0, Cons(96, Cons(0, Cons(96, Cons(16, Cons(1, Nil)))))), 0), transposed: False, file_path_id: 0, ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Nil))))), False)}),
+    io1: tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{ output_idx: 0, tensor_shape: vecFromListPad(Cons(2, Cons(1, Cons(2, Cons(48, Nil)))), 0), out_shape: vecFromListPad(Cons(1, Cons(8, Cons(8, Cons(1, Cons(2, Cons(48, Nil)))))), 0), stride: vecFromListPad(Cons(0, Cons(96, Cons(0, Cons(96, Cons(16, Cons(1, Nil)))))), 0), transposed: False, file_path_id: 0, ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Nil))))), False), ragged_file_path_id: -1}),
     mu1: tagged Valid (tagged Tag_Broadcast BroadcastConfig { input_idx: 0, output_idx: vecFromListPad(Cons(tagged Valid 3, Cons(tagged Valid 0, Cons(tagged Valid 1, Nil))), tagged Invalid) }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -43,7 +43,7 @@ ReconfigurableIO_3META_Config config_0 = ReconfigurableIO_3META_Config {
     placement: tagged Valid Location{ x: fromInteger(0), y: fromInteger(1) }
  };
 ReconfigurableIO_3META_Config config_1 = ReconfigurableIO_3META_Config {
-    io1: tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{ output_idx: 2, tensor_shape: vecFromListPad(Cons(2, Cons(1, Cons(2, Cons(48, Nil)))), 0), out_shape: vecFromListPad(Cons(1, Cons(8, Cons(1, Cons(2, Cons(48, Nil))))), 0), stride: vecFromListPad(Cons(0, Cons(96, Cons(96, Cons(16, Cons(1, Nil))))), 0), transposed: False, file_path_id: 25, ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Cons(False, Nil)))), False)}),
+    io1: tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{ output_idx: 2, tensor_shape: vecFromListPad(Cons(2, Cons(1, Cons(2, Cons(48, Nil)))), 0), out_shape: vecFromListPad(Cons(1, Cons(8, Cons(1, Cons(2, Cons(48, Nil))))), 0), stride: vecFromListPad(Cons(0, Cons(96, Cons(96, Cons(16, Cons(1, Nil))))), 0), transposed: False, file_path_id: 25, ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Cons(False, Nil)))), False), ragged_file_path_id: -1}),
     mu1: tagged Invalid /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -53,7 +53,7 @@ ReconfigurableIO_3META_Config config_1 = ReconfigurableIO_3META_Config {
     placement: tagged Valid Location{ x: fromInteger(3), y: fromInteger(9) }
  };
 ReconfigurableIO_3META_Config config_2 = ReconfigurableIO_3META_Config {
-    io1: tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{ output_idx: 1, tensor_shape: vecFromListPad(Cons(1, Cons(8, Cons(2, Cons(48, Nil)))), 0), out_shape: vecFromListPad(Cons(1, Cons(8, Cons(1, Cons(2, Cons(48, Nil))))), 0), stride: vecFromListPad(Cons(0, Cons(96, Cons(768, Cons(1, Cons(16, Nil))))), 0), transposed: True, file_path_id: 26, ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Cons(False, Nil)))), False)}),
+    io1: tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{ output_idx: 1, tensor_shape: vecFromListPad(Cons(1, Cons(8, Cons(2, Cons(48, Nil)))), 0), out_shape: vecFromListPad(Cons(1, Cons(8, Cons(1, Cons(2, Cons(48, Nil))))), 0), stride: vecFromListPad(Cons(0, Cons(96, Cons(768, Cons(1, Cons(16, Nil))))), 0), transposed: True, file_path_id: 26, ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Cons(False, Nil)))), False), ragged_file_path_id: -1}),
     mu1: tagged Invalid /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -747,7 +747,7 @@ ReconfigurableCOMPUTE_DIRECT_Config config_69 = ReconfigurableCOMPUTE_DIRECT_Con
     placement: tagged Valid Location{ x: fromInteger(6), y: fromInteger(4) }
  };
 ReconfigurableIO_3META_Config config_70 = ReconfigurableIO_3META_Config {
-    io1: tagged Invalid, // Valid (tagged Tag_AW_Linear AW_LinearCfg{input_idx: 2, tensor_shape: vecFromListPad(Cons(2, Cons(8, Cons(2, Cons(2, Nil)))), 0), file_path_id: 57, ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Cons(False, Nil)))), False)}),
+    io1: tagged Invalid, // Valid (tagged Tag_AW_Linear AW_LinearCfg{input_idx: 2, tensor_shape: vecFromListPad(Cons(2, Cons(8, Cons(2, Cons(2, Nil)))), 0), file_path_id: 57, ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Cons(False, Nil)))), False), ragged_file_path_id: -1}),
     mu1: tagged Valid tagged Tag_Printer PrinterConfig {input_idx: 2} /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,

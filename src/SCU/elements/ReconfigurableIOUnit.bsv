@@ -97,6 +97,13 @@ interface AR_Linear;
     method Bool all_outputs_end_token_dequeued();
 endinterface
 
+function Vector#(64, UInt#(32)) mkDefaultRaggedExtents();
+    Vector#(64, UInt#(32)) v = replicate(0);
+    for (Integer i = 0; i < 64; i = i + 1)
+        v[i] = fromInteger(i + 1);
+    return v;
+endfunction
+
 // ================== Reader mode children (stubs) ==================
 (* synthesize *)
 module mkAR_Linear#(
@@ -116,6 +123,12 @@ module mkAR_Linear#(
     Reg#(Vector#(8, Bool)) ragged <- mkReg(replicate(False));
     Reg#(Bool) transposed <- mkReg(False);
     Reg#(Int#(32)) file_path_id <- mkReg(0);
+    Reg#(Int#(32)) ragged_file_path_id <- mkReg(-1);
+    Reg#(Vector#(64, UInt#(32))) raggedExtents <- mkReg(mkDefaultRaggedExtents());
+    Reg#(Bool) raggedReady <- mkReg(True);
+    Reg#(Bool) raggedLoading <- mkReg(False);
+    Reg#(UInt#(7)) raggedLi <- mkReg(0);
+    Reg#(File) raggedFh <- mkRegU;
     Reg#(GlobalPortID) id <- mkRegU;
 
     Reg#(Bool) opened      <- mkReg(False);
@@ -139,18 +152,47 @@ module mkAR_Linear#(
         return a;
     endfunction
 
-    function StopToken stopOf(Vector#(8, UInt#(32)) iV, Vector#(8, UInt#(32)) extV, Vector#(8, Bool) actV, Vector#(8, Bool) raggedV);
+    function ActionValue#(Tuple2#(Bool, UInt#(32))) scanHex32_local(File fh);
+        actionvalue
+            Bit#(32) acc = 0;
+            Int#(32) c0 <- $fgetc(fh);
+            Tuple2#(Bool, UInt#(32)) rv = tuple2(False, 0);
+            if (c0 != -1) begin
+                Bit#(8) c = truncate(pack(c0));
+                Bit#(4) h =
+                    (c >= 8'h30 && c <= 8'h39) ? truncate(c - 8'h30) :
+                    (c >= 8'h41 && c <= 8'h46) ? truncate(c - 8'h41 + 8'd10) :
+                    (c >= 8'h61 && c <= 8'h66) ? truncate(c - 8'h61 + 8'd10) : 4'h0;
+                acc = (acc << 4) | zeroExtend(h);
+                for (Integer k = 1; k < 8; k = k + 1) begin
+                    Int#(32) ci <- $fgetc(fh);
+                    if (ci != -1) begin
+                        Bit#(8) cc = truncate(pack(ci));
+                        Bit#(4) hh =
+                            (cc >= 8'h30 && cc <= 8'h39) ? truncate(cc - 8'h30) :
+                            (cc >= 8'h41 && cc <= 8'h46) ? truncate(cc - 8'h41 + 8'd10) :
+                            (cc >= 8'h61 && cc <= 8'h66) ? truncate(cc - 8'h61 + 8'd10) : 4'h0;
+                        acc = (acc << 4) | zeroExtend(hh);
+                    end
+                end
+                Int#(32) cr <- $fgetc(fh);
+                if (cr == 13) begin Int#(32) _lf <- $fgetc(fh); end
+                rv = tuple2(True, unpack(acc));
+            end
+            return rv;
+        endactionvalue
+    endfunction
+
+    function StopToken stopOf(Vector#(8, UInt#(32)) iV, Vector#(8, UInt#(32)) extV, Vector#(8, Bool) actV, Vector#(8, Bool) raggedV, Vector#(64, UInt#(32)) ragExtV);
         StopToken st = 0;
-        Bool carry = True;  // pretend we add +1 to innermost dim (7) after this emit
-        UInt#(4) activeDimsSeen = 0;  // count active dims from innermost
-        // PyTorch order: iterate from innermost (7) to outermost (0)
+        Bool carry = True;
+        UInt#(4) activeDimsSeen = 0;
         for (Integer d = 7; d >= 0; d = d - 1) begin
             if (actV[d]) begin
                 activeDimsSeen = activeDimsSeen + 1;
-                // ragged: if outer dim d-1 is ragged, cap this dim's extent
                 UInt#(32) effExt = extV[d];
                 if (d > 0) begin
-                    if (raggedV[d-1]) effExt = min(effExt, iV[d-1] + 1);
+                    if (raggedV[d-1]) effExt = min(effExt, ragExtV[iV[d-1]]);
                 end
                 Bool end_d = (iV[d] + 1 == effExt);
                 if (carry && end_d) st = unpack(zeroExtend(pack(activeDimsSeen)));
@@ -160,23 +202,21 @@ module mkAR_Linear#(
         return st;
     endfunction
 
-    function Vector#(8, UInt#(32)) bump(Vector#(8, UInt#(32)) iV, Vector#(8, UInt#(32)) extV, Vector#(8, Bool) actV, Vector#(8, Bool) raggedV);
+    function Vector#(8, UInt#(32)) bump(Vector#(8, UInt#(32)) iV, Vector#(8, UInt#(32)) extV, Vector#(8, Bool) actV, Vector#(8, Bool) raggedV, Vector#(64, UInt#(32)) ragExtV);
         Vector#(8, UInt#(32)) o = iV;
         Bool carry = True;
-        // PyTorch order: bump innermost (7) first, carry to outermost (0)
         for (Integer d = 7; d >= 0; d = d - 1) begin
             if (actV[d] && carry) begin
-                // ragged: if outer dim d-1 is ragged, cap this dim's extent
                 UInt#(32) effExt = extV[d];
                 if (d > 0) begin
-                    if (raggedV[d-1]) effExt = min(effExt, o[d-1] + 1);
+                    if (raggedV[d-1]) effExt = min(effExt, ragExtV[o[d-1]]);
                 end
                 if (o[d] + 1 < effExt) begin
                     o[d]  = o[d] + 1;
                     carry = False;
                 end
                 else begin
-                    o[d]  = 0; // roll and keep carry
+                    o[d]  = 0;
                 end
             end
         end
@@ -190,7 +230,46 @@ module mkAR_Linear#(
         tile_counter <= 0;
     endrule
 
-    rule derive_meta (opened && !metaReady && configured == CONFIGURED && !reconfiguring);
+    rule start_ragged_load (opened && !raggedReady && !raggedLoading && configured == CONFIGURED && !reconfiguring);
+        if (ragged_file_path_id >= 0) begin
+            let path = pathForId(ragged_file_path_id);
+            File fh <- $fopen(path, "r");
+            if (fh == InvalidFile) begin
+                raggedExtents <= mkDefaultRaggedExtents();
+                raggedReady <= True;
+            end else begin
+                raggedFh <= fh;
+                raggedLi <= 0;
+                raggedExtents <= mkDefaultRaggedExtents();
+                raggedLoading <= True;
+            end
+        end else begin
+            raggedExtents <= mkDefaultRaggedExtents();
+            raggedReady <= True;
+        end
+    endrule
+
+    rule do_ragged_load (raggedLoading);
+        let r <- scanHex32_local(raggedFh);
+        if (!tpl_1(r)) begin
+            $fclose(raggedFh);
+            raggedLoading <= False;
+            raggedReady <= True;
+        end else begin
+            Vector#(64, UInt#(32)) t = raggedExtents;
+            t[raggedLi] = tpl_2(r);
+            raggedExtents <= t;
+            if (raggedLi == 63) begin
+                $fclose(raggedFh);
+                raggedLoading <= False;
+                raggedReady <= True;
+            end else begin
+                raggedLi <= raggedLi + 1;
+            end
+        end
+    endrule
+
+    rule derive_meta (opened && !metaReady && raggedReady && configured == CONFIGURED && !reconfiguring);
         Vector#(8, UInt#(32)) ext = replicate(1);
         Vector#(8, Bool)      act = replicate(False);
         UInt#(4)              ld  = 0;
@@ -220,7 +299,7 @@ module mkAR_Linear#(
         Tile inc_tile = zeroExtend(pack(tile_counter));
         let mt = tagged Valid inc_tile;
         if (mt matches tagged Valid .tile) begin
-            let st = stopOf(idxV, extent, activeReg, ragged);
+            let st = stopOf(idxV, extent, activeReg, ragged, raggedExtents);
 
             let t = transposed ? transpose_tile(tile) : tile;
 
@@ -233,7 +312,7 @@ module mkAR_Linear#(
                 if (activeReg[d]) begin
                     UInt#(32) effExt = extent[d];
                     if (d > 0) begin
-                        if (ragged[d-1]) effExt = min(effExt, idxV[d-1] + 1);
+                        if (ragged[d-1]) effExt = min(effExt, raggedExtents[idxV[d-1]]);
                     end
                     atFinalPos = atFinalPos && (idxV[d] + 1 == effExt);
                 end
@@ -251,7 +330,7 @@ module mkAR_Linear#(
                 doneStaged <= tagged Valid True;
             end
             else begin
-                let nextIdxV = bump(idxV, extent, activeReg, ragged);
+                let nextIdxV = bump(idxV, extent, activeReg, ragged, raggedExtents);
                 // Safety check: if bump wrapped around (all indices back to 0), we should stop
                 Bool wrappedAround = True;
                 for (Integer d = 0; d < 8; d = d + 1) begin
@@ -293,6 +372,10 @@ module mkAR_Linear#(
             opened <= False;
         end
 
+        if (raggedLoading) begin
+            $fclose(raggedFh);
+        end
+
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_AR_Linear .x) begin
             tensor_shape <= x.tensor_shape;
             out_shape <= x.out_shape;
@@ -300,6 +383,9 @@ module mkAR_Linear#(
             transposed <= x.transposed;
             file_path_id <= x.file_path_id;
             ragged <= x.ragged;
+            ragged_file_path_id <= x.ragged_file_path_id;
+            raggedReady <= False;
+            raggedLoading <= False;
             metaReady <= False;
             id <= GlobalPortID { sid: sid, pid: x.output_idx };
             idxV <= replicate(0);
@@ -309,8 +395,9 @@ module mkAR_Linear#(
             configured <= CONFIGURED;
             rg_outputs_end_token_acked[0] <= False;
         end else begin
-            // Reset state when config doesn't match (deallocated)
             metaReady <= False;
+            raggedReady <= False;
+            raggedLoading <= False;
             configured <= NOT_SELECTED;
             rg_outputs_end_token_acked[0] <= True;
         end
