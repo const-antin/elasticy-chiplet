@@ -1494,18 +1494,22 @@ Bit#(4) id
     endmethod
 
     method Bool offchip_read_credit_wanted();
-        Bool is_reader = (rg_selected == AR_Linear_Selected
-             || rg_selected == AR_Dynamic_Selected
-             || rg_selected == AR_Random_Selected
-             || rg_selected == SelectGen_Selected
-             || rg_selected == MetaDataGen_Selected);
-        return is_reader && !ar_linear.all_outputs_end_token_dequeued();
+        case (rg_selected)
+            AR_Linear_Selected:   return !ar_linear.all_outputs_end_token_dequeued();
+            AR_Dynamic_Selected:  return !ar_dynamic.all_outputs_end_token_dequeued();
+            AR_Random_Selected:   return !ar_random.all_outputs_end_token_dequeued();
+            SelectGen_Selected:   return !select_gen.all_outputs_end_token_dequeued();
+            MetaDataGen_Selected: return !meta_data_gen.all_outputs_end_token_dequeued();
+            default:              return False;
+        endcase
     endmethod
 
     method Bool offchip_write_credit_wanted();
-        Bool is_writer = (rg_selected == AW_Linear_Selected
-             || rg_selected == AW_Random_Selected);
-        return is_writer && !aw_linear.all_outputs_end_token_dequeued();
+        case (rg_selected)
+            AW_Linear_Selected: return !aw_linear.all_outputs_end_token_dequeued();
+            AW_Random_Selected: return !aw_random.all_outputs_end_token_dequeued();
+            default:            return False;
+        endcase
     endmethod
 
     method Action offchip_read_credit_grant(Bool g);
