@@ -5,7 +5,6 @@ import CommitIfc::*;
 import Configs::*;
 import FShow::*;
 import StmtFSM::*;
-import TestBase::*;
 
 `include "src/DebugFlags.bsv"
 `ifdef DEBUG_FLATTEN `define DEBUG_FLATTEN_DISPLAY(args) $display args `else `define DEBUG_FLATTEN_DISPLAY(args) if (False) $display args `endif

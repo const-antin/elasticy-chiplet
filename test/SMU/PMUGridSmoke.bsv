@@ -1,9 +1,8 @@
-import CPMUGrid::*;
-import PMU::*;
 import Parameters::*;
 import Types::*;
 import Vector::*;
 import ReconfigurableMemoryUnit::*;
+import OffChipCredit::*;
 import SpecialFIFOs::*;
 import StmtFSM::*;
 import FIFO::*;
@@ -12,16 +11,15 @@ import Configs::*;
 import TestBase::*;
 
 module mkPMUGridSmoke(Test);
-    Vector#(NUM_PMUS_Y, Vector#(NUM_PMUS_X, PMU_IFC)) pmus <- mkCPMUGrid;
-
     Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits)) input_fifos <- replicateM(mkFIFOF);
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) output_fifos <- replicateM(mkFIFOF);
     Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Valid GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 });
 
     FIFOF#(ChannelMessageBits) neighbor_in <- mkFIFOF;
     FIFOF#(ChannelMessageBits) neighbor_out <- mkFIFOF;
+    OffChipCreditHubIfc oc_hub <- mkOffChipCreditMultiBypass;
 
-    let pmu_unit <- mkMemoryUnit(input_fifos, output_fifos, my_id, 3, 1, 0, neighbor_in, neighbor_out, replicate(False));
+    let pmu_unit <- mkMemoryUnit(input_fifos, output_fifos, my_id, 3, 1, 0, neighbor_in, neighbor_out, replicate(False), oc_hub, 0);
 
     rule disp_output_fifos;
         ChannelMessage msg = unpack(output_fifos[1].first);

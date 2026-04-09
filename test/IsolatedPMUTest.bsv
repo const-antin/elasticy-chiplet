@@ -1,8 +1,7 @@
 import TestBase::*;
 import Reconfigurable_PMU_3META_COMPUTE::*;
+import OffChipCredit::*;
 import Reconfigurable_Any::*;
-import CPMUGrid::*;
-import PMU::*;
 import Types::*;
 import Parameters::*;
 import Configs::*;
@@ -22,10 +21,13 @@ import GetPut::*;
 module mkIsolatedPMUTest(Test);
 
     // C PMU grid (needed for BDPI tick)
-    Vector#(NUM_PMUS_Y, Vector#(NUM_PMUS_X, PMU_IFC)) pmus <- mkCPMUGrid;
-
     // Unit under test
-    let pmu_unit <- mkReconfigurablePMU_3META_COMPUTE(Location { x: 0, y: 0 }, Location { x: 0, y: 0 }, 0);
+    OffChipCreditHubIfc oc_hub <- mkOffChipCreditMultiBypass;
+    let pmu_unit <- mkReconfigurablePMU_3META_COMPUTE(
+        Location { x: 0, y: 0 }, Location { x: 0, y: 0 }, 0,
+        oc_hub,
+        0
+    );
 
     // FIFO bridges to recvs/sends
     Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) inputs <- replicateM(mkPipelineFIFOF());

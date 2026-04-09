@@ -20,23 +20,9 @@ include ./res/Include_Makefile.mk
 auto_tests:
 	./run_tests.sh
 
-# ================================================================
-# PMU Pause/Resume Tests
-# ================================================================
-.PHONY: test_pmu_pause_store
-test_pmu_pause_store:
-	$(MAKE) TOPFILE=test/PMUPauseStoreTest.bsv TOPMODULE=mkPMUPauseStoreTest b_all
-
-.PHONY: test_pmu_pause_load
-test_pmu_pause_load:
-	$(MAKE) TOPFILE=test/PMUPauseLoadTest.bsv TOPMODULE=mkPMUPauseLoadTest b_all
-
 .PHONY: test_pmu_token_loop
 test_pmu_token_loop:
 	$(MAKE) TOPFILE=test/PMUTokenLoopTest.bsv TOPMODULE=mkPMUTokenLoopTest b_all
-
-.PHONY: test_pmu_pause_all
-test_pmu_pause_all: test_pmu_pause_store test_pmu_pause_load
 
 # ================================================================
 # BSV PMU Tests (pure BSV, no C BDPI)
@@ -111,3 +97,8 @@ test_bsv_pmu_l3_all: test_bsv_pmu_l3_store_load test_bsv_pmu_l3_dealloc test_bsv
 .PHONY: test_evict
 test_evict:
 	$(MAKE) TOPFILE=test/EvictTest.bsv TOPMODULE=mkEvictTest b_all
+
+# 2 IO (SelectGen) + 2 PMU on shared mkOffChipCreditMultiArbiter; tune ModernHeteroSystemImports.bsv to see throttling.
+.PHONY: test_offchip_flood
+test_offchip_flood:
+	$(MAKE) TOPFILE=test/System/OffChipCreditFloodTest.bsv TOPMODULE=mkOffChipCreditFloodTest b_all

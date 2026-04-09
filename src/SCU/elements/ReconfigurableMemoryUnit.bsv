@@ -36,6 +36,12 @@ interface MemoryUnit;
     interface Put#(PMUNocBits) pmu_noc_in;
 
     method Action print_stats();
+    method Bool offchip_read_credit_wanted();
+    method Bool offchip_write_credit_wanted();
+    (* always_ready, always_enabled *)
+    method Action offchip_read_credit_grant(Bool g);
+    (* always_ready, always_enabled *)
+    method Action offchip_write_credit_grant(Bool g);
 endinterface
 
 module mkMemoryUnit#(
@@ -64,8 +70,16 @@ module mkMemoryUnit#(
     Reg#(Bool) rg_data_end_token_acked[2] <- mkCReg(2, True);
     Reg#(Bool) rg_ref_end_token_acked[2] <- mkCReg(2, True);
 
+    Wire#(Bool) oc_rd_grant_w <- mkDWire(False);
+    Wire#(Bool) oc_wr_grant_w <- mkDWire(False);
+
     BSV_PMU_IFC pmu <- mkBSV_PMU(
         unpack(truncate(pack(x))), unpack(truncate(pack(y))), neighbor_flags, stage_position);
+
+    rule drive_pmu_credit_grants;
+        pmu.offchip_read_credit_grant(oc_rd_grant_w);
+        pmu.offchip_write_credit_grant(oc_wr_grant_w);
+    endrule
 
     InnerPosition my_stage = unpack(zeroExtend(stage_position));
 
@@ -97,8 +111,8 @@ module mkMemoryUnit#(
 
     rule attach_inputs if (!reconfiguring);
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
-            let is_for_ref_in = (fromInteger(i) == rg_token_in_idx &&& input_fifos[i].notEmpty &&& isMyRef(unpack(input_fifos[i].first)));
-            let is_for_tile_in = (fromInteger(i) == rg_data_in_idx &&& input_fifos[i].notEmpty &&& isMyTile(unpack(input_fifos[i].first)));
+            let is_for_ref_in = configured == CONFIGURED && (fromInteger(i) == rg_token_in_idx &&& input_fifos[i].notEmpty &&& isMyRef(unpack(input_fifos[i].first)));
+            let is_for_tile_in = configured == CONFIGURED && (fromInteger(i) == rg_data_in_idx &&& input_fifos[i].notEmpty &&& isMyTile(unpack(input_fifos[i].first)));
 
             let has_ref_out = (fromInteger(i) == rg_token_out_idx &&& output_fifos[i].notFull);
             let has_tile_out = (fromInteger(i) == rg_data_out_idx &&& output_fifos[i].notFull);
@@ -115,8 +129,8 @@ module mkMemoryUnit#(
         Int#(32) new_rank_count = rank_count[2];
     
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
-            let is_for_ref_in = (fromInteger(i) == rg_token_in_idx &&& input_fifos[i].notEmpty &&& isMyRef(unpack(input_fifos[i].first)));
-            let is_for_tile_in = (fromInteger(i) == rg_data_in_idx &&& input_fifos[i].notEmpty &&& isMyTile(unpack(input_fifos[i].first)));
+            let is_for_ref_in = configured == CONFIGURED && (fromInteger(i) == rg_token_in_idx &&& input_fifos[i].notEmpty &&& isMyRef(unpack(input_fifos[i].first)));
+            let is_for_tile_in = configured == CONFIGURED && (fromInteger(i) == rg_data_in_idx &&& input_fifos[i].notEmpty &&& isMyTile(unpack(input_fifos[i].first)));
 
             let has_ref_out = (fromInteger(i) == rg_token_out_idx &&& output_fifos[i].notFull &&& isValid(pmu.token_out.dataout));
             let has_tile_out = (fromInteger(i) == rg_data_out_idx &&& output_fifos[i].notFull &&& isValid(pmu.data_out.dataout));
@@ -230,6 +244,19 @@ module mkMemoryUnit#(
 
     method Action print_stats();
         pmu.print_stats();
+    endmethod
+
+    method Bool offchip_read_credit_wanted();
+        return pmu.offchip_read_credit_wanted();
+    endmethod
+    method Bool offchip_write_credit_wanted();
+        return pmu.offchip_write_credit_wanted();
+    endmethod
+    method Action offchip_read_credit_grant(Bool g);
+        oc_rd_grant_w <= g;
+    endmethod
+    method Action offchip_write_credit_grant(Bool g);
+        oc_wr_grant_w <= g;
     endmethod
 endmodule
 

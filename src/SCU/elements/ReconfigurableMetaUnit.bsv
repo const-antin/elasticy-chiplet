@@ -134,8 +134,8 @@ module mkReconfigurableMetaUnit#(
     function findOutput(Integer i);
         Maybe#(Tuple2#(ChannelMessageBits, Action)) r = tagged Invalid;
         if (i == 0) begin 
-            if (broadcast.send()[0].dataout() matches tagged Valid .v) begin
-                r = tagged Valid tuple2(v, broadcast.send()[0].ack);
+            if (broadcast.send[0].dataout() matches tagged Valid .v) begin
+                r = tagged Valid tuple2(v, broadcast.send[0].ack);
             end else if (counter.send.dataout() matches tagged Valid .v) begin
                 r = tagged Valid tuple2(v, counter.send.ack);
             end else if (expand_ref.send.dataout() matches tagged Valid .v) begin
@@ -164,36 +164,36 @@ module mkReconfigurableMetaUnit#(
                 r = tagged Valid tuple2(v, tiledreshape.send.ack);
             // end else if (parallel_helper.send()[0].dataout() matches tagged Valid .v) begin
             //     r = tagged Valid tuple2(v, parallel_helper.send()[0].ack);
-            end else if (parallel_sync.send()[0].dataout() matches tagged Valid .v) begin
-                r = tagged Valid tuple2(v, parallel_sync.send()[0].ack);
+            end else if (parallel_sync.send[0].dataout() matches tagged Valid .v) begin
+                r = tagged Valid tuple2(v, parallel_sync.send[0].ack);
             end else if (deparallelize.send.dataout() matches tagged Valid .v) begin
                 r = tagged Valid tuple2(v, deparallelize.send.ack);
             end else if (threshold_node.send_data.dataout() matches tagged Valid .v) begin
                 r = tagged Valid tuple2(v, threshold_node.send_data.ack);
             end
         end else if (i == 1) begin
-            if (broadcast.send()[1].dataout() matches tagged Valid .v) begin
-                r = tagged Valid tuple2(v, broadcast.send()[1].ack);
+            if (broadcast.send[1].dataout() matches tagged Valid .v) begin
+                r = tagged Valid tuple2(v, broadcast.send[1].ack);
             end else if (partition.send_outputs[1].dataout() matches tagged Valid .v) begin
                 r = tagged Valid tuple2(v, partition.send_outputs[1].ack);
             end else if (rotate.send_2.dataout() matches tagged Valid .v) begin
                 r = tagged Valid tuple2(v, rotate.send_2.ack);
             // end else if (parallel_helper.send()[1].dataout() matches tagged Valid .v) begin
             //     r = tagged Valid tuple2(v, parallel_helper.send()[1].ack);
-            end else if (parallel_sync.send()[1].dataout() matches tagged Valid .v) begin
-                r = tagged Valid tuple2(v, parallel_sync.send()[1].ack);
+            end else if (parallel_sync.send[1].dataout() matches tagged Valid .v) begin
+                r = tagged Valid tuple2(v, parallel_sync.send[1].ack);
             end else if (threshold_node.send_pred.dataout() matches tagged Valid .v) begin
                 r = tagged Valid tuple2(v, threshold_node.send_pred.ack);
             end
         end else if (i == 2) begin
-            if (broadcast.send()[2].dataout() matches tagged Valid .v) begin
-                r = tagged Valid tuple2(v, broadcast.send()[2].ack);
+            if (broadcast.send[2].dataout() matches tagged Valid .v) begin
+                r = tagged Valid tuple2(v, broadcast.send[2].ack);
             end else if (partition.send_outputs[2].dataout() matches tagged Valid .v) begin
                 r = tagged Valid tuple2(v, partition.send_outputs[2].ack);
             end
         end else if (i == 3) begin
-            if (broadcast.send()[3].dataout() matches tagged Valid .v) begin
-                r = tagged Valid tuple2(v, broadcast.send()[3].ack);
+            if (broadcast.send[3].dataout() matches tagged Valid .v) begin
+                r = tagged Valid tuple2(v, broadcast.send[3].ack);
             end else if (partition.send_outputs[3].dataout() matches tagged Valid .v) begin
                 r = tagged Valid tuple2(v, partition.send_outputs[3].ack);
             end 
@@ -202,22 +202,21 @@ module mkReconfigurableMetaUnit#(
     endfunction
 
     function Bool notForUnit(Integer idx);
-        // TODO: Do this for both inputs and outputs
         Bool r = True;
-        // Check if idx appears as a value in input_selector
-        ChannelMessage cm_idx = unpack(inputs[idx].first);
-        for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
-            if (
-                input_selector[i] matches tagged Valid .v &&& 
-                v == fromInteger(idx) 
-                &&& inputs[idx].notEmpty 
-                &&& cm_idx.body matches tagged Tag_Inner .inner_tuple 
-                &&& isValid(my_id) 
-                &&& cm_idx.id.sid == my_id.Valid.sid 
-                &&& tpl_3(inner_tuple) == unpack(zeroExtend(id))
-                ) 
-                begin
-                r = False;
+        if (inputs[idx].notEmpty) begin
+            ChannelMessage cm_idx = unpack(inputs[idx].first);
+            for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
+                if (
+                    input_selector[i] matches tagged Valid .v &&& 
+                    v == fromInteger(idx) 
+                    &&& cm_idx.body matches tagged Tag_Inner .inner_tuple 
+                    &&& isValid(my_id) 
+                    &&& cm_idx.id.sid == my_id.Valid.sid 
+                    &&& tpl_3(inner_tuple) == unpack(zeroExtend(id))
+                    ) 
+                    begin
+                    r = False;
+                end
             end
         end
         return r;
@@ -236,24 +235,29 @@ module mkReconfigurableMetaUnit#(
         end
 
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
-            Bool not_for_unit_i = notForUnit(i);
-            ChannelMessage cm_i = unpack(inputs[i].first);
-            if (inputs[i].notEmpty &&& not_for_unit_i &&& outputs[i].notFull &&&
-                cm_i.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& cm_i.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(id))) begin
-                let {inner_data, st, inner_count, end_token} = inner_tuple;
-                let next_tuple = tuple4(inner_data, st, inner_count + 1, end_token);
-                let to_enq = pack(ChannelMessage {
-                    body: tagged Tag_Inner next_tuple,
-                    id: cm_i.id
-                });
-                outputs[i].enq(to_enq);
-                passed_through[i] <= True;
+            if (inputs[i].notEmpty) begin
+                Bool not_for_unit_i = notForUnit(i);
+                ChannelMessage cm_i = unpack(inputs[i].first);
+                if (not_for_unit_i &&& outputs[i].notFull &&&
+                    cm_i.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& cm_i.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(id))) begin
+                    let {inner_data, st, inner_count, end_token} = inner_tuple;
+                    let next_tuple = tuple4(inner_data, st, inner_count + 1, end_token);
+                    let to_enq = pack(ChannelMessage {
+                        body: tagged Tag_Inner next_tuple,
+                        id: cm_i.id
+                    });
+                    outputs[i].enq(to_enq);
+                    passed_through[i] <= True;
+                end else if (sel_inverse[i] matches tagged Valid .v &&& outputs[i].notFull &&& unit_outputs_standard_order[v] matches tagged Valid {.out, .ack}) begin
+                    ack();
+                    outputs[i].enq(out);
+                end else if (not_for_unit_i &&& outputs[i].notFull) begin
+                    outputs[i].enq(inputs[i].first);
+                    passed_through[i] <= True;
+                end
             end else if (sel_inverse[i] matches tagged Valid .v &&& outputs[i].notFull &&& unit_outputs_standard_order[v] matches tagged Valid {.out, .ack}) begin
                 ack();
                 outputs[i].enq(out);
-            end else if (inputs[i].notEmpty &&& not_for_unit_i &&& outputs[i].notFull) begin
-                outputs[i].enq(inputs[i].first);
-                passed_through[i] <= True;
             end
         end 
     endrule 

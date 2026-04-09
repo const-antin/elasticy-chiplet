@@ -43,7 +43,8 @@ ReconfigurableIO_3META_Config config_0 = ReconfigurableIO_3META_Config {
         stride: vecFromListPad(Cons(fromInteger(12), Cons(fromInteger(12), Cons(fromInteger(24), Cons(fromInteger(1), Nil)))), fromInteger(0)), 
         transposed: False, 
         file_path_id: fromInteger(0),
-        ragged: replicate(False)
+        ragged: replicate(False),
+        ragged_file_path_id: -1
     }),
     mu1: tagged Invalid, // Valid (tagged Tag_Flatten FlattenConfig { input_idx: fromInteger(1), output_idx: fromInteger(1), rank: fromInteger(3) }),
     mu2: tagged Invalid,
@@ -61,7 +62,8 @@ ReconfigurableIO_3META_Config config_1 = ReconfigurableIO_3META_Config {
         stride: vecFromListPad(Cons(fromInteger(0), Cons(fromInteger(24), Cons(fromInteger(96), Cons(fromInteger(1), Cons(fromInteger(24), Nil))))), fromInteger(0)), 
         transposed: True, 
         file_path_id: fromInteger(3),
-        ragged: replicate(False)
+        ragged: replicate(False),
+        ragged_file_path_id: -1
     }),
     mu1: tagged Valid (tagged Tag_Flatten FlattenConfig { input_idx: fromInteger(3), output_idx: fromInteger(3), rank: fromInteger(3) }),
     mu2: tagged Invalid,

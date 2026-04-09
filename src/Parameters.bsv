@@ -2,9 +2,9 @@
 typedef TILE_SIZE_C TILE_SIZE;
 typedef FRPS_C FRAMES_PER_SET;
 typedef SETS_C SETS;
-typedef 2 GRID_N;
+typedef 4 GRID_N;
 typedef GRID_N NUM_PMUS_X;
-typedef TAdd#(GRID_N, 1) NUM_PMUS_Y;
+typedef TAdd#(TMul#(2, GRID_N), 1) NUM_PMUS_Y;
 typedef CMsgBitsWidth_C CmsgBitsWidth;
 typedef NOC_CH_HEADER_WORDS_C NOC_CH_HEADER_WORDS;
 
@@ -122,7 +122,7 @@ typedef struct {
     Coords coords;
 } StorageAddr deriving(Bits, Eq, FShow);
 
-// Interconnect Parameters
+// Interconnect Parameters (must cover grid-derived coordinates; see ModernHeteroSystem layout)
 typedef 20 IC_MAX_WIDTH;
 typedef 20 IC_MAX_HEIGHT;
 
@@ -134,7 +134,7 @@ typedef struct {
     YLoc y;
 } Location deriving (Bits, Eq, FShow);
 
-typedef 20 MAX_STREAM_IDS_PER_TYPE;
+typedef 80 MAX_STREAM_IDS_PER_TYPE;
 
 typedef OFFCHIP_FRPS_C    OFFCHIP_FRPS;
 typedef OFFCHIP_SETS_C    OFFCHIP_SETS;

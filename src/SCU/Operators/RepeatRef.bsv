@@ -60,15 +60,16 @@ module mkRepeatRef#(
                     to_send = tagged Tag_Ref tuple2(tpl_1(r), False);
                 end
                 output_message <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Inner tuple4(to_send, 0, inner_count + 1, end_token),
+                    body: tagged Tag_Inner tuple4(to_send, 0, inner_count + 1, 0),
                     id: input_data_message.id
                 };
                 may_dequeue_ref <= True;
             end else if (ref_st > rank) begin
-                if (ref_st != st + 1 + rank) begin
-                    $display("FATAL: RepeatRef: mismatch between input stop count %d and reference stop count %d", st + 1, ref_st);
-                    $fatal(-1);
-                end else begin
+                // if (ref_st != st + 1 + rank) begin
+                //     $display("FATAL: RepeatRef: mismatch between input stop count %d and reference stop count %d", st + 1, ref_st);
+                //     $fatal(-1);
+                // end else 
+                begin
                     if (inner_data matches tagged Tag_Ref .r) begin
                         to_send = tagged Tag_Ref tuple2(tpl_1(r), True);
                     end

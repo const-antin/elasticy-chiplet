@@ -27,8 +27,7 @@ import HandshakeOutput::*;
 import SchedulerToPreemptionTypes::*;
 
 import Reconfigurable_PMU_3META_COMPUTE::*;
-import CPMUGrid::*;
-import PMU::*;
+import OffChipCredit::*;
 import TestBase::*;
 
 // Interface for bridging PMU neighbor mesh to/from the C NoC
@@ -156,8 +155,6 @@ module mkSimplePMU3MetaComputeSystemTest (Test);
 
     // Instantiate the C grid to ensure the tick rule runs
     // This is necessary for the C-side PMU processing to work
-    Vector#(NUM_PMUS_Y, Vector#(NUM_PMUS_X, PMU_IFC)) pmus <- mkCPMUGrid;
-
     // Create multiple interconnects (one per port)
     Vector#(NUM_PORTS, InterconnectIfc#(1, 4)) interconnect = newVector;
     for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
@@ -165,12 +162,16 @@ module mkSimplePMU3MetaComputeSystemTest (Test);
     end
 
     NeighborInterconnectIfc#(NUM_PMUS_X, NUM_PMUS_Y) neighbor_interconnect <- mkNeighborInterconnect_PMUGrid;
+
+    OffChipCreditHubIfc oc_hub <- mkOffChipCreditMultiBypass;
     
     // Instantiate PMU_3META_COMPUTE units
     Vector#(3, ReconfigurablePMU_3META_COMPUTE) pmu_units = newVector;
     for (YLoc i = 0; i < 3; i = i + 1) begin
         pmu_units[i] <- mkReconfigurablePMU_3META_COMPUTE(
-            Location { x: 0, y: i + 1 }, Location { x: 0, y: i }, 0
+            Location { x: 0, y: i + 1 }, Location { x: 0, y: i }, 0,
+            oc_hub,
+            truncate(pack(i))
         );
     end
     

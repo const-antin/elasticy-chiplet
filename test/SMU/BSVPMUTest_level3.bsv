@@ -11,6 +11,7 @@ import Parameters::*;
 import PMUTypes::*;
 import BSV_PMU::*;
 import ReconfigurableMemoryUnit::*;
+import OffChipCredit::*;
 import TestBase::*;
 
 function ChannelMessage makeTileMsg(GlobalPortID gid, Tile t, StopToken st);
@@ -83,10 +84,11 @@ module mkGrid2x2#(
     Vector#(4, Bool) flags01 = unpack(4'b1010); // S(1), E(3)
     Vector#(4, Bool) flags11 = unpack(4'b0110); // S(1), W(2)
 
-    let pmu00 <- mkMemoryUnit(in00, out00, id00, 0, 0, 0, nb_in00, nb_out00, flags00);
-    let pmu10 <- mkMemoryUnit(in10, out10, id10, 1, 0, 0, nb_in10, nb_out10, flags10);
-    let pmu01 <- mkMemoryUnit(in01, out01, id01, 0, 1, 0, nb_in01, nb_out01, flags01);
-    let pmu11 <- mkMemoryUnit(in11, out11, id11, 1, 1, 0, nb_in11, nb_out11, flags11);
+    OffChipCreditHubIfc oc_hub <- mkOffChipCreditMultiBypass;
+    let pmu00 <- mkMemoryUnit(in00, out00, id00, 0, 0, 0, nb_in00, nb_out00, flags00, oc_hub, 0);
+    let pmu10 <- mkMemoryUnit(in10, out10, id10, 1, 0, 0, nb_in10, nb_out10, flags10, oc_hub, 1);
+    let pmu01 <- mkMemoryUnit(in01, out01, id01, 0, 1, 0, nb_in01, nb_out01, flags01, oc_hub, 2);
+    let pmu11 <- mkMemoryUnit(in11, out11, id11, 1, 1, 0, nb_in11, nb_out11, flags11, oc_hub, 3);
 
     // Neighbor channel wiring: 5 channels x 4 pairs
     // PMU(0,0) E <-> PMU(1,0) W
@@ -775,10 +777,11 @@ module mkGrid2x2Full#(
     Vector#(4, Bool) flags01 = unpack(4'b1010); // S(1), E(3)
     Vector#(4, Bool) flags11 = unpack(4'b0110); // S(1), W(2)
 
-    let pmu00 <- mkMemoryUnit(in00, out00, id00, 0, 0, 0, nb_in00, nb_out00, flags00);
-    let pmu10 <- mkMemoryUnit(in10, out10, id10, 1, 0, 0, nb_in10, nb_out10, flags10);
-    let pmu01 <- mkMemoryUnit(in01, out01, id01, 0, 1, 0, nb_in01, nb_out01, flags01);
-    let pmu11 <- mkMemoryUnit(in11, out11, id11, 1, 1, 0, nb_in11, nb_out11, flags11);
+    OffChipCreditHubIfc oc_hub <- mkOffChipCreditMultiBypass;
+    let pmu00 <- mkMemoryUnit(in00, out00, id00, 0, 0, 0, nb_in00, nb_out00, flags00, oc_hub, 0);
+    let pmu10 <- mkMemoryUnit(in10, out10, id10, 1, 0, 0, nb_in10, nb_out10, flags10, oc_hub, 1);
+    let pmu01 <- mkMemoryUnit(in01, out01, id01, 0, 1, 0, nb_in01, nb_out01, flags01, oc_hub, 2);
+    let pmu11 <- mkMemoryUnit(in11, out11, id11, 1, 1, 0, nb_in11, nb_out11, flags11, oc_hub, 3);
 
     // Neighbor channel wiring (identical to Grid2x2)
     mkConnection(pmu00.pmu_out_req_space[3], pmu10.pmu_in_req_space[2]);
