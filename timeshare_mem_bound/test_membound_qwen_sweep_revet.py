@@ -186,11 +186,12 @@ def timeshare_mn_mk_gemm_reshape_fixed_fanout_revet(
             step_graph,
             expert_feature_streams[i * expert_per_region : (i + 1) * expert_per_region],
             input_rank=0,
+            group_id=0,
         )
         for i in range(n_par_region)
     ]
 
-    # ------------- FULL BUFFERIZATION (feature) -------------
+    # ---------- FULL BUFFERIZATION (feature) ----------
     # promote
     # - input stream shape:  [Σ(Dyn + tile_N -1) // tile_N] x n_routed_experts (tile: [tile_N, D])
     # - output stream shape: [1, Σ((Dyn + tile_N -1) // tile_N)]  x n_par_region (tile: [tile_N, D])
@@ -212,7 +213,7 @@ def timeshare_mn_mk_gemm_reshape_fixed_fanout_revet(
         for i in range(n_par_region)
     ]
 
-    # ================== FULL BUFFERIZATION (select) ==================
+    #  ---------- FULL BUFFERIZATION (select) ----------
     # (for functional sim)
     eager_merge_select_streams = [
         UnaryMap(
@@ -246,6 +247,7 @@ def timeshare_mn_mk_gemm_reshape_fixed_fanout_revet(
         )
         for i in range(n_par_region)
     ]
+    # ============================================================================================================
 
     # ------------- Stream out  -------------
     # - input stream shape:  [1] x n_par_region (buffer: [Σ(Dyn + tile_N -1) // tile_N]], tile: [tile_N, D])
@@ -335,7 +337,7 @@ def timeshare_mn_mk_gemm_reshape_fixed_fanout_revet(
     # ------------ Stage 6: Load up parameters ------------
     # - tensor shape: [D, F]
     # - raddr stream shape:  [Σ((Dyn + tile_N -1) // tile_N), F // tile_F, 1] (tile: Multihot)
-    # - output stream shape: [Σ((Dyn + tile_N -1) // tile_N), F // tile_F, 1] (tile: [D, tile_F])
+    # - output stream shape: [Σ((Dyn + tile_N -1) // tile_N), F // tile_F, 1] (tile: [tile_F, D])
     up_loads = [
         RandomOffChipLoad(
             graph=step_graph,
@@ -346,35 +348,38 @@ def timeshare_mn_mk_gemm_reshape_fixed_fanout_revet(
             base_addr_byte=0,
             par_dispatch=par_dispatch,
             mock_bf16=mock_bf16,
+            transposed=True,
             group_id=1,
         )
         for i in range(n_par_region)
     ]
 
-    # - input stream shape:   [Σ((Dyn + tile_N -1) // tile_N), F // tile_F, 1] (tile: [D, tile_F])
-    # - output stream shape:  [Σ((Dyn + tile_N -1) // tile_N), F // tile_F]    (tile: [D, tile_F])
+    # - input stream shape:   [Σ((Dyn + tile_N -1) // tile_N), F // tile_F, 1] (tile: [tile_F, D])
+    # - output stream shape:  [Σ((Dyn + tile_N -1) // tile_N), F // tile_F]    (tile: [tile_F, D])
     ready_up_loads = [
         Flatten(
             graph=step_graph,
             input=up_loads[i],
             min_rank=0,
             max_rank=1,
+            group_id=1,
         )
         for i in range(n_par_region)
     ]
 
     # ------------ Stage 7: Compute the up features ------------
     # - input stream shape:   [Σ((Dyn + tile_N -1) // tile_N), F // tile_F] (tile: [tile_N, D])
-    # - weight stream shape:  [Σ((Dyn + tile_N -1) // tile_N), F // tile_F] (tile: [D, tile_F])
+    # - weight stream shape:  [Σ((Dyn + tile_N -1) // tile_N), F // tile_F] (tile: [tile_F, D])
     # - output stream shape:  [Σ((Dyn + tile_N -1) // tile_N), F // tile_F] (tile: [tile_N, tile_F])
     up_feature_streams = [
         BinaryMap(
             step_graph,
             feature,
             weight,
-            map_fn.Matmul(weight_transposed=False),
+            map_fn.Matmul(weight_transposed=True),
             False,
             up_compute_bw,
+            group_id=1,
         )
         for feature, weight in zip(repeated_feature_streams, ready_up_loads)
     ]
@@ -382,7 +387,7 @@ def timeshare_mn_mk_gemm_reshape_fixed_fanout_revet(
     # ------------ Stage 8: Load gate parameters ------------
     # - tensor shape: [D, F]
     # - raddr stream shape:  [Σ((Dyn + tile_N -1) // tile_N), F // tile_F, 1]
-    # - output stream shape: [Σ((Dyn + tile_N -1) // tile_N), F // tile_F, 1] (tile: [D, tile_F])
+    # - output stream shape: [Σ((Dyn + tile_N -1) // tile_N), F // tile_F, 1] (tile: [tile_F, D])
     gate_loads = [
         RandomOffChipLoad(
             graph=step_graph,
@@ -393,34 +398,38 @@ def timeshare_mn_mk_gemm_reshape_fixed_fanout_revet(
             base_addr_byte=0,
             par_dispatch=par_dispatch,
             mock_bf16=mock_bf16,
+            transposed=True,
+            group_id=1,
         )
         for i in range(n_par_region)
     ]
 
-    # - input stream shape:   [Σ((Dyn + tile_N -1) // tile_N), F // tile_F, 1] (tile: [D, tile_F])
-    # - output stream shape:  [Σ((Dyn + tile_N -1) // tile_N), F // tile_F]    (tile: [D, tile_F])
+    # - input stream shape:   [Σ((Dyn + tile_N -1) // tile_N), F // tile_F, 1] (tile: [tile_F, D])
+    # - output stream shape:  [Σ((Dyn + tile_N -1) // tile_N), F // tile_F]    (tile: [tile_F, D])
     ready_gate_loads = [
         Flatten(
             graph=step_graph,
             input=gate_loads[i],
             min_rank=0,
             max_rank=1,
+            group_id=1,
         )
         for i in range(n_par_region)
     ]
 
     # ------------ Stage 8: Compute the gate features ------------
     # - input stream shape:   [Σ((Dyn + tile_N -1) // tile_N), F // tile_F] (tile: [tile_N, D])
-    # - weight stream shape:  [Σ((Dyn + tile_N -1) // tile_N), F // tile_F] (tile: [D, tile_F])
+    # - weight stream shape:  [Σ((Dyn + tile_N -1) // tile_N), F // tile_F] (tile: [tile_F, D])
     # - output stream shape:  [Σ((Dyn + tile_N -1) // tile_N), F // tile_F] (tile: [tile_N, tile_F])
     pre_act_gate_feature_streams = [
         BinaryMap(
             step_graph,
             feature,
             weight,
-            map_fn.Matmul(weight_transposed=False),
+            map_fn.Matmul(weight_transposed=True),
             False,
             gate_compute_bw,
+            group_id=1,
         )
         for feature, weight in zip(repeated_feature_streams, ready_gate_loads)
     ]
@@ -435,6 +444,7 @@ def timeshare_mn_mk_gemm_reshape_fixed_fanout_revet(
             fn=map_fn.Silu(),
             write_back_mu=False,
             compute_bw=act_fn_compute_bw,
+            group_id=1,
         )
         for feature in pre_act_gate_feature_streams
     ]
@@ -445,7 +455,13 @@ def timeshare_mn_mk_gemm_reshape_fixed_fanout_revet(
     # - output stream shape:   [Σ((Dyn + tile_N -1) // tile_N), F // tile_F] (tile: [tile_N, tile_F])
     projected_feature_streams = [
         BinaryMap(
-            step_graph, up_feature, gate_feature, map_fn.Mul(), False, mult_compute_bw
+            step_graph,
+            up_feature,
+            gate_feature,
+            map_fn.Mul(),
+            False,
+            mult_compute_bw,
+            group_id=1,
         )
         for up_feature, gate_feature in zip(up_feature_streams, gate_feature_streams)
     ]
@@ -453,7 +469,7 @@ def timeshare_mn_mk_gemm_reshape_fixed_fanout_revet(
     # ------------ Stage 11: Load down parameters ------------
     # - tensor shape: [F, D]
     # - raddr stream shape:  [Σ((Dyn + tile_N -1) // tile_N), F // tile_F, 1]
-    # - output stream shape: [Σ((Dyn + tile_N -1) // tile_N), F // tile_F, 1] (tile: [tile_F, D])
+    # - output stream shape: [Σ((Dyn + tile_N -1) // tile_N), F // tile_F, 1] (tile: [D, tile_F])
     down_loads = [
         RandomOffChipLoad(
             graph=step_graph,
@@ -464,36 +480,40 @@ def timeshare_mn_mk_gemm_reshape_fixed_fanout_revet(
             base_addr_byte=0,
             par_dispatch=par_dispatch,
             mock_bf16=mock_bf16,
+            transposed=True,
+            group_id=1,
         )
         for i in range(n_par_region)
     ]
 
-    # - input stream shape:   [Σ((Dyn + tile_N -1) // tile_N), F // tile_F, 1] (tile: [tile_F, D])
-    # - output stream shape:  [Σ((Dyn + tile_N -1) // tile_N), F // tile_F] (tile: [tile_F, D])
+    # - input stream shape:   [Σ((Dyn + tile_N -1) // tile_N), F // tile_F, 1] (tile: [D, tile_F])
+    # - output stream shape:  [Σ((Dyn + tile_N -1) // tile_N), F // tile_F] (tile: [D, tile_F])
     ready_down_loads = [
         Flatten(
             graph=step_graph,
             input=down_loads[i],
             min_rank=0,
             max_rank=1,
+            group_id=1,
         )
         for i in range(n_par_region)
     ]
 
     # ------------ Stage 12: Compute the down features ------------
     # - input stream shape:   [Σ((Dyn + tile_N -1) // tile_N), F // tile_F] (tile: [tile_N, tile_F])
-    # - weight stream shape:  [Σ((Dyn + tile_N -1) // tile_N), F // tile_F] (tile: [tile_F, D])
+    # - weight stream shape:  [Σ((Dyn + tile_N -1) // tile_N), F // tile_F] (tile: [D, tiile_F])
     # - output stream shape:  [Σ((Dyn + tile_N -1) // tile_N)]              (tile: [tile_N, D])
     chunked_down_feature_streams = [
         BinaryMapAccum(
             step_graph,
             feature,
             weight,
-            map_accum_fn.Matmul(weight_transposed=False),
+            map_accum_fn.Matmul(weight_transposed=True),
             init_fn.Zero(shape=(tile_N, D), dtype=Float32()),
             1,
             False,
             down_compute_bw,
+            group_id=1,
         )
         for feature, weight in zip(projected_feature_streams, ready_down_loads)
     ]
@@ -513,6 +533,21 @@ def timeshare_mn_mk_gemm_reshape_fixed_fanout_revet(
         for i in range(n_par_region)
     ]
 
+    buffer_down_select_streams = [
+        Bufferize(
+            graph=step_graph,
+            input=PromoteOuter(
+                graph=step_graph,
+                input=streamify_select_streams_flat[i],
+                group_id=1,
+            ),
+            rank=1,
+            group_id=1,
+        )
+        for i in range(n_par_region)
+    ]
+    # ============================================================================================================
+
     # ------------ Additional Stage for Redistributing the experts -----------
     streamify_down_feature_streams = [
         Flatten(
@@ -531,16 +566,34 @@ def timeshare_mn_mk_gemm_reshape_fixed_fanout_revet(
         for i in range(n_par_region)
     ]
 
+    streamify_down_select_streams = [
+        Flatten(
+            graph=step_graph,
+            input=Streamify(
+                graph=step_graph,
+                input=buffer_down_select_streams[i],
+                repeat_factor=[],
+                rank=1,
+                group_id=2,
+            ),
+            min_rank=0,
+            max_rank=1,
+            group_id=2,
+        )
+        for i in range(n_par_region)
+    ]
+
     # eager_merge_select_second = [
     #     streamify_select_streams_flat[i] for i in range(n_par_region)
     # ]
     eager_merge_select_second = [
         UnaryMap(
             graph=step_graph,
-            input=streamify_select_streams_flat[i],
+            input=streamify_down_select_streams[i],
             fn=map_fn.U64ToMultihot(width=model_config.n_routed_experts),
             write_back_mu=False,
             compute_bw=1024,
+            group_id=2,
         )
         for i in range(n_par_region)
     ]
