@@ -12,7 +12,7 @@ import ConfigReg::*;
 interface ParallelSync_IFC;
     interface RecvCommit#(ChannelMessageBits) recv_a;
     interface RecvCommit#(ChannelMessageBits) recv_b;
-    method Vector#(2, SendCommit#(Maybe#(ChannelMessageBits))) send();
+    interface Vector#(2, SendCommit#(Maybe#(ChannelMessageBits))) send;
 
     method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
     method Bool all_outputs_end_token_dequeued();
@@ -79,6 +79,23 @@ module mkParallelSync#(
         rg_outputs_end_token_acked_b[1] <= True;
     endrule 
 
+    function SendCommit#(Maybe#(ChannelMessageBits)) mkSendInterface(Integer i);
+        return (interface SendCommit;
+            method Action ack();
+                if (maybe_channel_inner_stream_end(output_messages[i])) outputs_end_token_acked[i].send();
+                new_dequeued[i] <= True;
+            endmethod
+
+            method Maybe#(ChannelMessageBits) dataout();
+                Maybe#(ChannelMessage) r = tagged Invalid;
+                if (!dequeued[i]) begin
+                    r = output_messages[i];
+                end
+                return fmap(pack, r);
+            endmethod
+        endinterface);
+    endfunction
+
     interface RecvCommit recv_a;
         method Action datain(ChannelMessageBits msg_bits);
             input_a_message <= unpack(msg_bits);
@@ -97,28 +114,7 @@ module mkParallelSync#(
         endmethod
     endinterface
 
-
-    method Vector#(2, SendCommit#(Maybe#(ChannelMessageBits))) send();
-        function SendCommit#(Maybe#(ChannelMessageBits)) mkSendInterface(Integer i);
-            return (interface SendCommit;
-                method Action ack();
-                    if (maybe_channel_inner_stream_end(output_messages[i])) outputs_end_token_acked[i].send();
-                    new_dequeued[i] <= True;
-                endmethod
-
-                method Maybe#(ChannelMessageBits) dataout();
-                    Maybe#(ChannelMessage) r = tagged Invalid;
-                    if (!dequeued[i]) begin
-                        r = output_messages[i];
-                    end
-                    return fmap(pack, r);
-                endmethod
-            endinterface);
-        endfunction
-
-        Vector#(2, SendCommit#(Maybe#(ChannelMessageBits))) send_vec = genWith(mkSendInterface);
-        return send_vec;
-    endmethod
+    interface send = genWith(mkSendInterface);
 
     method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
         reconfiguring.send();

@@ -37,7 +37,8 @@ ReconfigurableIO_3META_Config config_0 = ReconfigurableIO_3META_Config {
       stride:       vecFromListPad(Cons(fromInteger(8), Cons(fromInteger(8), Cons(fromInteger(2), Nil))), fromInteger(0)),
       transposed: False, 
       file_path_id: fromInteger(0),
-      ragged: vecFromListPad(Cons(True, Cons(False, Cons(False, Nil))), False)
+      ragged: vecFromListPad(Cons(True, Cons(False, Cons(False, Nil))), False),
+      ragged_file_path_id: -1
     }),
     mu1: tagged Invalid /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
@@ -54,7 +55,8 @@ ReconfigurableIO_3META_Config config_1 = ReconfigurableIO_3META_Config {
       out_shape:    vecFromListPad(Cons(fromInteger(8), Cons(fromInteger(2), Cons(fromInteger(2), Nil))), fromInteger(0)),
       stride:       vecFromListPad(Cons(fromInteger(8), Cons(fromInteger(2), Cons(fromInteger(2), Nil))), fromInteger(0)),
       transposed: True, file_path_id: fromInteger(3),
-      ragged: replicate(False)
+      ragged: replicate(False),
+      ragged_file_path_id: -1
     }),
     mu1: tagged Invalid,
     mu2: tagged Invalid /* no meta node in group */,

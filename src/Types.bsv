@@ -5,7 +5,7 @@ import Reconfigurable_Any::*;
 import PMUTypes::*;
 // #include "src/C_PMU/types.h";
 
-// THIS MUST BE CHANGED IN SYNC WITH CPMUGrid.bsv AND grid.c AND types.h
+// CMsgBits width must stay consistent with channel message packing (PMUTypes / fabric).
 typedef Bit#(CmsgBitsWidth) CMsgBits; 
 
 typedef Vector#(TILE_SIZE, Vector#(TILE_SIZE, FloatingPoint#(8, 7))) BF16Tile;
@@ -157,6 +157,7 @@ typedef union tagged {
   ChannelMessageRequestType                         Tag_Terminate;   // This is to cancel a connection.
   void                                              Tag_Divider;
   NoCPayload                                        Tag_NoC;
+  Bit#(SizeOf#(Reconfigurable_Any_Config))          Tag_Reconfigurable_Any_Config;
 } ChannelMessageBody deriving (Bits, FShow, Eq);
 
 typedef struct {

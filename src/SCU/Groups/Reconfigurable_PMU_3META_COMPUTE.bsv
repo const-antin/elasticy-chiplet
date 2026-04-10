@@ -59,7 +59,6 @@ typedef 5 NUM_STAGES;
 typedef TSub#(NUM_STAGES, 1) NUM_PIPE;
 
 interface ReconfigurablePMU_3META_COMPUTE;
-    method Action reconfigure_me(ReconfigurablePMU_3META_COMPUTE_Config new_config);
     interface Vector#(NUM_PORTS, RecvCommit#(ChannelMessageBits)) recvs;
     interface Vector#(NUM_PORTS, SendCommit#(DataWithPTarget)) sends;
     interface Vector#(NUM_PORTS, GetPortResponse) get_port_responses;
@@ -82,10 +81,22 @@ interface ReconfigurablePMU_3META_COMPUTE;
 
     interface Vector#(NUM_PORTS, PublicOutputHandshake) public_output_handshakes;
     method Action print_pmu_stats();
+    (* always_ready *)
+    method Bool offchip_read_credit_wanted();
+    (* always_ready *)
+    method Bool offchip_write_credit_wanted();
+    (* always_ready, always_enabled *)
+    method Action offchip_read_credit_grant(Bool g);
+    (* always_ready, always_enabled *)
+    method Action offchip_write_credit_grant(Bool g);
 endinterface 
 
 (* synthesize *)
-module mkReconfigurablePMU_3META_COMPUTE#(Location location, Location neighbor_location, Bit#(4) neighbor_flags_bits) (ReconfigurablePMU_3META_COMPUTE);
+module mkReconfigurablePMU_3META_COMPUTE#(
+        Location location,
+        Location neighbor_location,
+        Bit#(4) neighbor_flags_bits
+    ) (ReconfigurablePMU_3META_COMPUTE);
 
     Vector#(NUM_DIRS, Bool) neighbor_flags = unpack(neighbor_flags_bits);
 
@@ -100,9 +111,12 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location, Location neighbor_l
     // This data is then put into the input_fifos
     Vector#(NUM_PORTS, FIFOF#(ChannelMessageBits)) input_fifos <- replicateM(mkPipelineFIFOF);
 
+    FIFOF#(ChannelMessageBits) filtered_port0_fifo <- mkPipelineFIFOF;
+
     // Input adaptation for opening and closing channels:
     function mkHandshakeTest(Integer i) = actionvalue
-        let x <- mkInputHandshake(frominterconnect_fifof[i].fifof, input_fifos[i], location);
+        let src = (i == 0) ? filtered_port0_fifo : frominterconnect_fifof[i].fifof;
+        let x <- mkInputHandshake(src, input_fifos[i], location);
         return x;
     endactionvalue;
     Vector#(NUM_PORTS, InputHandshake_IFC) input_handshakes <- genWithM(mkHandshakeTest);
@@ -132,10 +146,19 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location, Location neighbor_l
     SendCommitToFIFOF#(DataWithPTarget) neighborOutAdapter <- mkFIFOFToSendCommitDataWithPTarget;
 
     // Stages (always instantiated)
+    Wire#(Bool) oc_rd_grant_w <- mkDWire(False);
+    Wire#(Bool) oc_wr_grant_w <- mkDWire(False);
+
     let pmu1 <- mkMemoryUnit(internal_fifos[0], internal_fifos[1], id, x, y, 0, neighborInAdapter.fifof, neighborOutAdapter.fifof, neighbor_flags);
+
+    rule drive_pmu1_credit_grants;
+        pmu1.offchip_read_credit_grant(oc_rd_grant_w);
+        pmu1.offchip_write_credit_grant(oc_wr_grant_w);
+    endrule
     let mu1 <- mkReconfigurableMetaUnit(internal_fifos[1], internal_fifos[2], id, 1);
     let mu2 <- mkReconfigurableMetaUnit(internal_fifos[2], internal_fifos[3], id, 2);
     let mu3 <- mkReconfigurableMetaUnit(internal_fifos[3], internal_fifos[4], id, 3);
+
     let cu1 <- mkReconfigurableComputeUnit(internal_fifos[4], internal_fifos[5], id, 4);
     
 
@@ -185,6 +208,48 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location, Location neighbor_l
         done_sent <= True;
     endrule
 
+    function Bool is_configuration(ChannelMessageBits raw);
+        ChannelMessage cm = unpack(raw);
+        case (cm.body) matches
+            tagged Tag_Reconfigurable_Any_Config ._: return True;
+            default: return False;
+        endcase
+    endfunction
+
+    (* descending_urgency = "intercept_config_port0, dbg_done_status" *)
+    (* preempts = "intercept_config_port0, (attach_out, accept_deq)" *)
+    rule intercept_config_port0 (is_configuration(frominterconnect_fifof[0].fifof.first));
+        let raw = frominterconnect_fifof[0].fifof.first;
+        frominterconnect_fifof[0].fifof.deq;
+        ChannelMessage cm = unpack(raw);
+        if (cm.body matches tagged Tag_Reconfigurable_Any_Config .cfg_bits) begin
+            Reconfigurable_Any_Config any_cfg = unpack(cfg_bits);
+            if (any_cfg matches tagged Tag_PMU_3META_COMPUTE .cfg) begin
+                targets <= cfg.targets;
+                let new_id = GlobalPortID { sid: cfg.id, pid: 0 };
+                id <= tagged Valid new_id;
+                pmu1.set_new_config(cfg.pmu1);
+                mu1.set_new_config(cfg.mu1, new_id.sid);
+                mu2.set_new_config(cfg.mu2, new_id.sid);
+                mu3.set_new_config(cfg.mu3, new_id.sid);
+                cu1.set_new_config(cfg.cu1);
+                for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1)
+                    output_handshakes[i].reconfigure(cfg.targets[i]);
+                for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1)
+                    input_handshakes[i].reconfigure(GlobalPortID { sid: new_id.sid, pid: fromInteger(i) });
+                reconfiguring.send();
+                configured <= True;
+                done_sent <= False;
+            end
+        end
+    endrule
+
+    rule forward_port_0 (!is_configuration(frominterconnect_fifof[0].fifof.first) && !reconfiguring);
+        let raw = frominterconnect_fifof[0].fifof.first;
+        frominterconnect_fifof[0].fifof.deq;
+        filtered_port0_fifo.enq(raw);
+    endrule
+
     rule forward if (!reconfiguring);
         if (configured) begin 
             for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
@@ -205,20 +270,21 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location, Location neighbor_l
     // Ensure block tokens have priority over regular data messages
     rule attach_out if (!reconfiguring && isValid(id)); 
         for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin 
-            ChannelMessageBits element = ?;
-
-            if (output_fifo[i].notEmpty) begin 
+            if (output_fifo[i].notEmpty &&& targets[i] matches tagged Valid .tgt) begin 
                 ChannelMessage out_cm = unpack(output_fifo[i].first);
                 if (out_cm.body matches tagged Tag_Inner .data &&& out_cm.id.sid == id.Valid.sid &&& tpl_3(data) == fromInteger(valueOf(NUM_STAGES))) begin 
-                    element = pack(ChannelMessage { body: tagged Tag_Data tuple3(tpl_1(data), tpl_2(data), tpl_4(data)), id: targets[i].Valid, ctr: out_cm.ctr });
+                    let element = pack(ChannelMessage { body: tagged Tag_Data tuple3(tpl_1(data), tpl_2(data), tpl_4(data)), id: tgt, ctr: out_cm.ctr });
+                    output_handshakes[i].rcv.datain(element);
                 end
-                output_handshakes[i].rcv.datain(pack(element));
             end 
         end
     endrule 
 
     // Drop messages once the output unit has acknowledged them (its recv.accept
     // goes high in the same cycle that send.ack is called downstream).
+    // Also drain output FIFOs for ports whose target is Invalid (no downstream consumer).
+    // Also drain stale messages that attach_out cannot process (wrong SID, wrong
+    // message type, wrong pipeline stage) to prevent permanent pipeline blockage.
     rule accept_deq;
         for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
             if (output_handshakes[i].rcv.accept()) begin
@@ -227,32 +293,19 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location, Location neighbor_l
                 end else begin
                     `DEBUG_RECONFIGURABLE_PMU_3META_COMPUTE_DISPLAY(("FATAL: Output fifo is empty, but it should not be"));
                 end
+            end else if (!isValid(targets[i]) && output_fifo[i].notEmpty) begin
+                output_fifo[i].deq;
+            end else if (output_fifo[i].notEmpty &&& isValid(id)) begin
+                ChannelMessage out_cm = unpack(output_fifo[i].first);
+                case (out_cm.body) matches
+                    tagged Tag_Inner .data:
+                        if (out_cm.id.sid != id.Valid.sid || tpl_3(data) != fromInteger(valueOf(NUM_STAGES)))
+                            output_fifo[i].deq;
+                    default: output_fifo[i].deq;
+                endcase
             end
         end
     endrule
-
-    method Action reconfigure_me(ReconfigurablePMU_3META_COMPUTE_Config incoming_config);
-        targets <= incoming_config.targets;
-        let new_id = GlobalPortID { sid: incoming_config.id, pid: 0 };
-        id <= tagged Valid new_id;
-        pmu1.set_new_config(incoming_config.pmu1);
-        mu1.set_new_config(incoming_config.mu1, new_id.sid);
-        mu2.set_new_config(incoming_config.mu2, new_id.sid);
-        mu3.set_new_config(incoming_config.mu3, new_id.sid);
-        cu1.set_new_config(incoming_config.cu1);
-
-        for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
-            output_handshakes[i].reconfigure(incoming_config.targets[i]);
-        end
-
-        for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
-            input_handshakes[i].reconfigure(GlobalPortID { sid: new_id.sid, pid: fromInteger(i) });
-        end
-
-        reconfiguring.send();
-        configured <= True;
-        done_sent <= False;
-    endmethod 
 
     interface recvs = map(get_recv, frominterconnect_fifof);
     interface sends = map(get_send, output_handshakes);
@@ -285,6 +338,16 @@ module mkReconfigurablePMU_3META_COMPUTE#(Location location, Location neighbor_l
 
     method Action print_pmu_stats();
         pmu1.print_stats();
+    endmethod
+
+    method Bool offchip_read_credit_wanted() = pmu1.offchip_read_credit_wanted();
+    method Bool offchip_write_credit_wanted() = pmu1.offchip_write_credit_wanted();
+
+    method Action offchip_read_credit_grant(Bool g);
+        oc_rd_grant_w <= g;
+    endmethod
+    method Action offchip_write_credit_grant(Bool g);
+        oc_wr_grant_w <= g;
     endmethod
 
 endmodule

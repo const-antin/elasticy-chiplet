@@ -97,6 +97,13 @@ interface AR_Linear;
     method Bool all_outputs_end_token_dequeued();
 endinterface
 
+function Vector#(64, UInt#(32)) mkDefaultRaggedExtents();
+    Vector#(64, UInt#(32)) v = replicate(0);
+    for (Integer i = 0; i < 64; i = i + 1)
+        v[i] = fromInteger(i + 1);
+    return v;
+endfunction
+
 // ================== Reader mode children (stubs) ==================
 (* synthesize *)
 module mkAR_Linear#(
@@ -116,6 +123,14 @@ module mkAR_Linear#(
     Reg#(Vector#(8, Bool)) ragged <- mkReg(replicate(False));
     Reg#(Bool) transposed <- mkReg(False);
     Reg#(Int#(32)) file_path_id <- mkReg(0);
+    Reg#(Int#(32)) ragged_file_path_id <- mkReg(-1);
+    Reg#(Vector#(64, UInt#(32))) raggedExtents <- mkReg(mkDefaultRaggedExtents());
+    Reg#(Bool) raggedReady <- mkReg(True);
+    Reg#(Bool) raggedLoading <- mkReg(False);
+    Reg#(UInt#(7)) raggedLi <- mkReg(0);
+    `ifndef SYNTHESIS
+    Reg#(File) raggedFh <- mkRegU;
+    `endif
     Reg#(GlobalPortID) id <- mkRegU;
 
     Reg#(Bool) opened      <- mkReg(False);
@@ -139,18 +154,49 @@ module mkAR_Linear#(
         return a;
     endfunction
 
-    function StopToken stopOf(Vector#(8, UInt#(32)) iV, Vector#(8, UInt#(32)) extV, Vector#(8, Bool) actV, Vector#(8, Bool) raggedV);
+    `ifndef SYNTHESIS
+    function ActionValue#(Tuple2#(Bool, UInt#(32))) scanHex32_local(File fh);
+        actionvalue
+            Bit#(32) acc = 0;
+            Int#(32) c0 <- $fgetc(fh);
+            Tuple2#(Bool, UInt#(32)) rv = tuple2(False, 0);
+            if (c0 != -1) begin
+                Bit#(8) c = truncate(pack(c0));
+                Bit#(4) h =
+                    (c >= 8'h30 && c <= 8'h39) ? truncate(c - 8'h30) :
+                    (c >= 8'h41 && c <= 8'h46) ? truncate(c - 8'h41 + 8'd10) :
+                    (c >= 8'h61 && c <= 8'h66) ? truncate(c - 8'h61 + 8'd10) : 4'h0;
+                acc = (acc << 4) | zeroExtend(h);
+                for (Integer k = 1; k < 8; k = k + 1) begin
+                    Int#(32) ci <- $fgetc(fh);
+                    if (ci != -1) begin
+                        Bit#(8) cc = truncate(pack(ci));
+                        Bit#(4) hh =
+                            (cc >= 8'h30 && cc <= 8'h39) ? truncate(cc - 8'h30) :
+                            (cc >= 8'h41 && cc <= 8'h46) ? truncate(cc - 8'h41 + 8'd10) :
+                            (cc >= 8'h61 && cc <= 8'h66) ? truncate(cc - 8'h61 + 8'd10) : 4'h0;
+                        acc = (acc << 4) | zeroExtend(hh);
+                    end
+                end
+                Int#(32) cr <- $fgetc(fh);
+                if (cr == 13) begin Int#(32) _lf <- $fgetc(fh); end
+                rv = tuple2(True, unpack(acc));
+            end
+            return rv;
+        endactionvalue
+    endfunction
+    `endif
+
+    function StopToken stopOf(Vector#(8, UInt#(32)) iV, Vector#(8, UInt#(32)) extV, Vector#(8, Bool) actV, Vector#(8, Bool) raggedV, Vector#(64, UInt#(32)) ragExtV);
         StopToken st = 0;
-        Bool carry = True;  // pretend we add +1 to innermost dim (7) after this emit
-        UInt#(4) activeDimsSeen = 0;  // count active dims from innermost
-        // PyTorch order: iterate from innermost (7) to outermost (0)
+        Bool carry = True;
+        UInt#(4) activeDimsSeen = 0;
         for (Integer d = 7; d >= 0; d = d - 1) begin
             if (actV[d]) begin
                 activeDimsSeen = activeDimsSeen + 1;
-                // ragged: if outer dim d-1 is ragged, cap this dim's extent
                 UInt#(32) effExt = extV[d];
                 if (d > 0) begin
-                    if (raggedV[d-1]) effExt = min(effExt, iV[d-1] + 1);
+                    if (raggedV[d-1]) effExt = min(effExt, ragExtV[iV[d-1]]);
                 end
                 Bool end_d = (iV[d] + 1 == effExt);
                 if (carry && end_d) st = unpack(zeroExtend(pack(activeDimsSeen)));
@@ -160,23 +206,21 @@ module mkAR_Linear#(
         return st;
     endfunction
 
-    function Vector#(8, UInt#(32)) bump(Vector#(8, UInt#(32)) iV, Vector#(8, UInt#(32)) extV, Vector#(8, Bool) actV, Vector#(8, Bool) raggedV);
+    function Vector#(8, UInt#(32)) bump(Vector#(8, UInt#(32)) iV, Vector#(8, UInt#(32)) extV, Vector#(8, Bool) actV, Vector#(8, Bool) raggedV, Vector#(64, UInt#(32)) ragExtV);
         Vector#(8, UInt#(32)) o = iV;
         Bool carry = True;
-        // PyTorch order: bump innermost (7) first, carry to outermost (0)
         for (Integer d = 7; d >= 0; d = d - 1) begin
             if (actV[d] && carry) begin
-                // ragged: if outer dim d-1 is ragged, cap this dim's extent
                 UInt#(32) effExt = extV[d];
                 if (d > 0) begin
-                    if (raggedV[d-1]) effExt = min(effExt, o[d-1] + 1);
+                    if (raggedV[d-1]) effExt = min(effExt, ragExtV[o[d-1]]);
                 end
                 if (o[d] + 1 < effExt) begin
                     o[d]  = o[d] + 1;
                     carry = False;
                 end
                 else begin
-                    o[d]  = 0; // roll and keep carry
+                    o[d]  = 0;
                 end
             end
         end
@@ -190,7 +234,53 @@ module mkAR_Linear#(
         tile_counter <= 0;
     endrule
 
-    rule derive_meta (opened && !metaReady && configured == CONFIGURED && !reconfiguring);
+    rule start_ragged_load (opened && !raggedReady && !raggedLoading && configured == CONFIGURED && !reconfiguring);
+        `ifndef SYNTHESIS
+        if (ragged_file_path_id >= 0) begin
+            let path = pathForId(ragged_file_path_id);
+            File fh <- $fopen(path, "r");
+            if (fh == InvalidFile) begin
+                raggedExtents <= mkDefaultRaggedExtents();
+                raggedReady <= True;
+            end else begin
+                raggedFh <= fh;
+                raggedLi <= 0;
+                raggedExtents <= mkDefaultRaggedExtents();
+                raggedLoading <= True;
+            end
+        end else begin
+            raggedExtents <= mkDefaultRaggedExtents();
+            raggedReady <= True;
+        end
+        `else
+        raggedExtents <= mkDefaultRaggedExtents();
+        raggedReady <= True;
+        `endif
+    endrule
+
+    `ifndef SYNTHESIS
+    rule do_ragged_load (raggedLoading);
+        let r <- scanHex32_local(raggedFh);
+        if (!tpl_1(r)) begin
+            $fclose(raggedFh);
+            raggedLoading <= False;
+            raggedReady <= True;
+        end else begin
+            Vector#(64, UInt#(32)) t = raggedExtents;
+            t[raggedLi] = tpl_2(r);
+            raggedExtents <= t;
+            if (raggedLi == 63) begin
+                $fclose(raggedFh);
+                raggedLoading <= False;
+                raggedReady <= True;
+            end else begin
+                raggedLi <= raggedLi + 1;
+            end
+        end
+    endrule
+    `endif
+
+    rule derive_meta (opened && !metaReady && raggedReady && configured == CONFIGURED && !reconfiguring);
         Vector#(8, UInt#(32)) ext = replicate(1);
         Vector#(8, Bool)      act = replicate(False);
         UInt#(4)              ld  = 0;
@@ -220,7 +310,7 @@ module mkAR_Linear#(
         Tile inc_tile = zeroExtend(pack(tile_counter));
         let mt = tagged Valid inc_tile;
         if (mt matches tagged Valid .tile) begin
-            let st = stopOf(idxV, extent, activeReg, ragged);
+            let st = stopOf(idxV, extent, activeReg, ragged, raggedExtents);
 
             let t = transposed ? transpose_tile(tile) : tile;
 
@@ -233,7 +323,7 @@ module mkAR_Linear#(
                 if (activeReg[d]) begin
                     UInt#(32) effExt = extent[d];
                     if (d > 0) begin
-                        if (ragged[d-1]) effExt = min(effExt, idxV[d-1] + 1);
+                        if (ragged[d-1]) effExt = min(effExt, raggedExtents[idxV[d-1]]);
                     end
                     atFinalPos = atFinalPos && (idxV[d] + 1 == effExt);
                 end
@@ -251,7 +341,7 @@ module mkAR_Linear#(
                 doneStaged <= tagged Valid True;
             end
             else begin
-                let nextIdxV = bump(idxV, extent, activeReg, ragged);
+                let nextIdxV = bump(idxV, extent, activeReg, ragged, raggedExtents);
                 // Safety check: if bump wrapped around (all indices back to 0), we should stop
                 Bool wrappedAround = True;
                 for (Integer d = 0; d < 8; d = d + 1) begin
@@ -293,6 +383,12 @@ module mkAR_Linear#(
             opened <= False;
         end
 
+        `ifndef SYNTHESIS
+        if (raggedLoading) begin
+            $fclose(raggedFh);
+        end
+        `endif
+
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_AR_Linear .x) begin
             tensor_shape <= x.tensor_shape;
             out_shape <= x.out_shape;
@@ -300,6 +396,9 @@ module mkAR_Linear#(
             transposed <= x.transposed;
             file_path_id <= x.file_path_id;
             ragged <= x.ragged;
+            ragged_file_path_id <= x.ragged_file_path_id;
+            raggedReady <= False;
+            raggedLoading <= False;
             metaReady <= False;
             id <= GlobalPortID { sid: sid, pid: x.output_idx };
             idxV <= replicate(0);
@@ -309,8 +408,9 @@ module mkAR_Linear#(
             configured <= CONFIGURED;
             rg_outputs_end_token_acked[0] <= False;
         end else begin
-            // Reset state when config doesn't match (deallocated)
             metaReady <= False;
+            raggedReady <= False;
+            raggedLoading <= False;
             configured <= NOT_SELECTED;
             rg_outputs_end_token_acked[0] <= True;
         end
@@ -351,6 +451,7 @@ module mkAR_Dynamic#(
     Reg#(Vector#(8, UInt#(32)))     stride        <- mkReg(replicate(0));
     Reg#(Bool)                      transposed    <- mkReg(False);
     Reg#(Int#(32))                  file_path_id  <- mkReg(0);
+    Reg#(StopToken)                  rg_trigger_rank  <- mkReg(0);
 
     // ---------- Walker state ----------
     Reg#(Bool)                      opened        <- mkReg(False);
@@ -465,7 +566,8 @@ module mkAR_Dynamic#(
     // ---------- Main compute ----------
     rule compute (configured == CONFIGURED && opened && metaReady && !doneReading && !reconfiguring
                   &&& recv_msg.body matches tagged Tag_Inner .inner_tuple
-                  &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position)));
+                  &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))
+                  &&& tpl_2(inner_tuple) >= rg_trigger_rank);
         // Pulse-driven emit on pulse_in
         let base_addr = 0;
         let addr = addrOf(base_addr, stride, idxV);
@@ -475,11 +577,12 @@ module mkAR_Dynamic#(
             let t  = transposed ? transpose_tile(tile) : tile;
             let newEmitted = emitted + 1;
             Bool isLast = (newEmitted == totalTiles);
-            EndToken end_token = isLast ? 1 : 0;
+            StopToken new_st = isLast ? st + tpl_2(inner_tuple) - rg_trigger_rank : st;
+            EndToken end_token = (isLast && tpl_4(inner_tuple) == 1) ? 1 : 0;
 
             data_out <= tagged Valid ChannelMessage {
                 body: tagged Tag_Inner tuple4(tagged Tag_Tile t,
-                                                st,
+                                                new_st,
                                                 unpack(zeroExtend(stage_position)) + 1,
                                                 end_token),
                                                 id: id
@@ -492,14 +595,17 @@ module mkAR_Dynamic#(
             recv_msg <= unpack(msg_bits);
         endmethod
         method Bool accept();
-            return recv_pulse_accepted;
+            Bool below_rank = False;
+            if (recv_msg.body matches tagged Tag_Inner .inner_tuple)
+                below_rank = tpl_2(inner_tuple) < rg_trigger_rank;
+            return configured == CONFIGURED
+                && (recv_pulse_accepted || below_rank);
         endmethod
     endinterface 
 
     interface SendCommit send_data;
         method Action ack();
             if (maybe_channel_inner_stream_end(data_out)) rg_outputs_end_token_acked[1] <= True;
-            emitted <= emitted + 1;
             let newEmitted = emitted + 1;
             Bool isLast = (newEmitted == totalTiles);
             let st = stopOf(idxV, extent, activeReg, replicate(False));
@@ -507,12 +613,13 @@ module mkAR_Dynamic#(
             `DEBUG_RECONFIGURABLEIOUNIT_DISPLAY(("AR_Dyn: emitted=%0d / %0d, idxV=%v, ST=%0d",
                         newEmitted, totalTiles, idxV, st));
 
-            recv_pulse_accepted.send();
-
             if (isLast) begin
-                doneReading <= True;
+                recv_pulse_accepted.send();
+                emitted <= 0;
+                idxV <= replicate(0);
             end
             else begin
+                emitted <= emitted + 1;
                 let nextIdxV = bump(idxV, extent, activeReg, replicate(False));
                 idxV <= nextIdxV;
             end
@@ -534,6 +641,7 @@ module mkAR_Dynamic#(
             stride       <= x.stride;
             transposed   <= x.transposed;
             file_path_id <= x.file_path_id;
+            rg_trigger_rank <= x.trigger_rank;
             configured <= CONFIGURED;
             rg_outputs_end_token_acked[0] <= False;
             id <= GlobalPortID { sid: sid, pid: x.output_idx };
@@ -768,7 +876,9 @@ module mkAW_Linear#(
     Reg#(UInt#(32))                 seen          <- mkReg(0);
     Reg#(Bool) append_mode <- mkReg(False);         // desired open mode for next init
 
+    `ifndef SYNTHESIS
     Reg#(File)                      fh            <- mkRegU();
+    `endif
 
     // ---- helpers ----
     function UInt#(32) prodActive(Vector#(8, UInt#(32)) ts);
@@ -781,10 +891,12 @@ module mkAW_Linear#(
 
     // ---- open once ----
     rule init (!opened && configured == CONFIGURED && !reconfiguring);
+        `ifndef SYNTHESIS
         String mode = append_mode ? "a" : "w";
         let f <- $fopen(pathForId(file_path_id), mode);
         if (f == InvalidFile) $fatal(1, "AW_Linear: open %0s failed", pathForId(file_path_id));
         fh         <= f;
+        `endif
         opened     <= True;
         doneWriting<= False;
         metaReady  <= False;
@@ -811,12 +923,16 @@ module mkAW_Linear#(
         if (data_in.body matches tagged Tag_Inner .inner_tuple) begin
             let {inner_data, st, inner_count, end_token} = inner_tuple;
             if (inner_data matches tagged Tag_Tile .tile) begin
+                `ifndef SYNTHESIS
                 $fdisplay(fh, "%064h", tile);        // write 256b as hex, 1 line
+                `endif
                 input_used.send();
                 seen <= seen + 1;
 
                 if (seen + 1 == totalNeeded) begin
+                    `ifndef SYNTHESIS
                     $fclose(fh);
+                    `endif
                     doneWriting <= True;
                     `DEBUG_RECONFIGURABLEIOUNIT_DISPLAY(("AW_Linear: wrote %0d tiles", totalNeeded));
                 end
@@ -838,7 +954,9 @@ module mkAW_Linear#(
     method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config);
         reconfiguring.send();
         if (opened && configured == CONFIGURED) begin
+            `ifndef SYNTHESIS
             $fclose(fh);
+            `endif
             opened <= False;
         end
 
@@ -911,7 +1029,9 @@ module mkAW_Random#(
     Reg#(UInt#(32)) blkTiles  <- mkReg(0);     // sr * sc
     Reg#(UInt#(32)) blkCount  <- mkReg(0);     // tiles consumed for current address
     Reg#(Bool) append_mode    <- mkReg(False);         // desired open mode for next init
+    `ifndef SYNTHESIS
     Reg#(File) fh             <- mkRegU();
+    `endif
 
     // ---- helpers ----
     function UInt#(32) prodActive(Vector#(8, UInt#(32)) ts);
@@ -926,10 +1046,12 @@ module mkAW_Random#(
 
     // ---- open once ----
     rule init (!opened && configured == CONFIGURED && !reconfiguring);
+        `ifndef SYNTHESIS
         String mode = append_mode ? "a" : "w";
         let f <- $fopen(pathForId(file_path_id), mode);
         if (f == InvalidFile) $fatal(1, "AW_Random: open %0s failed", pathForId(file_path_id));
         fh         <= f;
+        `endif
         opened     <= True;
         doneWriting<= False;
         metaReady  <= False;
@@ -975,7 +1097,9 @@ module mkAW_Random#(
                     UInt#(32) addr_u   = curAddr;
                     let line     = base_u + (addr_u * blkTiles) + (row * sc_u) + col;
                     `DEBUG_RECONFIGURABLEIOUNIT_DISPLAY(("AW_Random: addr=%0d row=%0d col=%0d -> line=%0d", addr_u, row, col, line));
+                    `ifndef SYNTHESIS
                     $fwrite(fh, "%h\n", tile);
+                    `endif
 
                     data_in_used.send();
                     seen     <= seen + 1;
@@ -986,7 +1110,9 @@ module mkAW_Random#(
                     end
 
                     if (seen + 1 == totalNeeded) begin
+                        `ifndef SYNTHESIS
                         $fclose(fh);
+                        `endif
                         doneWriting <= True;
                         `DEBUG_RECONFIGURABLEIOUNIT_DISPLAY(("AW_Random: wrote %0d tiles (blocks of %0d)", totalNeeded, blkTiles));
                     end
@@ -1020,7 +1146,9 @@ module mkAW_Random#(
     method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config);
         reconfiguring.send();
         if (configured == CONFIGURED && opened) begin
+            `ifndef SYNTHESIS
             $fclose(fh);
+            `endif
             opened <= False;
         end
 
@@ -1268,6 +1396,10 @@ endfunction
 interface ReconfigurableIOUnit_IFC;
     method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) cfg, StreamID sid);
     method Bool all_outputs_end_token_dequeued();
+    method Bool offchip_read_credit_wanted();
+    method Bool offchip_write_credit_wanted();
+    method Action offchip_read_credit_grant(Bool g);
+    method Action offchip_write_credit_grant(Bool g);
 endinterface
 
 module mkReconfigurableIOUnit#(
@@ -1278,6 +1410,10 @@ Bit#(4) id
 ) (ReconfigurableIOUnit_IFC);
 
     PulseWire reconfiguring <- mkPulseWire;
+
+    Wire#(Bool) oc_rd_grant <- mkDWire(False);
+    Wire#(Bool) oc_wr_grant <- mkDWire(False);
+    Reg#(SelectedIOUnit) rg_selected <- mkConfigReg(None_Selected);
 
     let ar_linear <- mkAR_Linear(id);
     let ar_dynamic <- mkAR_Dynamic(id);
@@ -1308,13 +1444,15 @@ Bit#(4) id
 
         // Units that take ONE input (single .recv interface)
         if (demuxed_inputs[0] matches tagged Valid .v) begin
-            aw_linear.recv_data.datain(pack(v));
-            aw_random.recv_addr.datain(pack(v));
+            if (oc_wr_grant) begin
+                aw_linear.recv_data.datain(pack(v));
+                aw_random.recv_addr.datain(pack(v));
+            end
             ar_dynamic.recv_pulse.datain(pack(v));
             ar_random.recv_addr.datain(pack(v));
         end
         if (demuxed_inputs[1] matches tagged Valid .v) begin
-            aw_random.recv_data.datain(pack(v));
+            if (oc_wr_grant) aw_random.recv_data.datain(pack(v));
         end 
         // $display("Attached inputs");
     endrule 
@@ -1345,22 +1483,21 @@ Bit#(4) id
 
 
     function Bool notForUnit(Integer idx);
-        // TODO: Do this for both inputs and outputs
         Bool r = True;
-        // Check if idx appears as a value in input_selector
-        ChannelMessage cm_idx = unpack(inputs[idx].first);
-        for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
-            if (
-                input_selector[i] matches tagged Valid .v &&& 
-                v == fromInteger(idx) 
-                &&& inputs[idx].notEmpty 
-                &&& cm_idx.body matches tagged Tag_Inner .inner_tuple 
-                &&& isValid(my_id) 
-                &&& cm_idx.id.sid == my_id.Valid.sid 
-                &&& tpl_3(inner_tuple) == unpack(zeroExtend(id))
-                ) 
-                begin
-                r = False;
+        if (inputs[idx].notEmpty) begin
+            ChannelMessage cm_idx = unpack(inputs[idx].first);
+            for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
+                if (
+                    input_selector[i] matches tagged Valid .v &&& 
+                    v == fromInteger(idx) 
+                    &&& cm_idx.body matches tagged Tag_Inner .inner_tuple 
+                    &&& isValid(my_id) 
+                    &&& cm_idx.id.sid == my_id.Valid.sid 
+                    &&& tpl_3(inner_tuple) == unpack(zeroExtend(id))
+                    ) 
+                    begin
+                    r = False;
+                end
             end
         end
         return r;
@@ -1379,26 +1516,29 @@ Bit#(4) id
         end
 
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
-            Bool not_for_unit_i = notForUnit(i);
-            ChannelMessage cm_i = unpack(inputs[i].first);
-            if (inputs[i].notEmpty &&& not_for_unit_i &&& outputs[i].notFull &&&
-                cm_i.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& cm_i.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(id))) begin
-                let {inner_data, st, inner_count, end_token} = inner_tuple;
-                let next_tuple = tuple4(inner_data, st, inner_count + 1, end_token);
-                let to_enq = pack(ChannelMessage {
-                    body: tagged Tag_Inner next_tuple,
-                    id: cm_i.id
-                });
-                outputs[i].enq(to_enq);
-                passed_through[i] <= True;
-            end else if (sel_inverse[i] matches tagged Valid .v &&& outputs[i].notFull &&& unit_outputs_standard_order[v] matches tagged Valid {.out, .ack}) begin
+            if (inputs[i].notEmpty) begin
+                Bool not_for_unit_i = notForUnit(i);
+                ChannelMessage cm_i = unpack(inputs[i].first);
+                if (not_for_unit_i &&& outputs[i].notFull &&&
+                    cm_i.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& cm_i.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(id))) begin
+                    let {inner_data, st, inner_count, end_token} = inner_tuple;
+                    let next_tuple = tuple4(inner_data, st, inner_count + 1, end_token);
+                    let to_enq = pack(ChannelMessage {
+                        body: tagged Tag_Inner next_tuple,
+                        id: cm_i.id
+                    });
+                    outputs[i].enq(to_enq);
+                    passed_through[i] <= True;
+                end else if (sel_inverse[i] matches tagged Valid .v &&& outputs[i].notFull &&& unit_outputs_standard_order[v] matches tagged Valid {.out, .ack} &&& oc_rd_grant) begin
+                    ack();
+                    outputs[i].enq(out);
+                end else if (not_for_unit_i &&& outputs[i].notFull) begin
+                    outputs[i].enq(inputs[i].first);
+                    passed_through[i] <= True;
+                end
+            end else if (sel_inverse[i] matches tagged Valid .v &&& outputs[i].notFull &&& unit_outputs_standard_order[v] matches tagged Valid {.out, .ack} &&& oc_rd_grant) begin
                 ack();
                 outputs[i].enq(out);
-            end else if (inputs[i].notEmpty &&& not_for_unit_i &&& outputs[i].notFull) begin
-                $display("enqueue_outputs: inputs[%0d].notEmpty=%0d, notForUnit(%0d)=%0d, outputs[%0d].notFull=%0d", 
-                         i, inputs[i].notEmpty, i, not_for_unit_i, i, outputs[i].notFull);
-                outputs[i].enq(inputs[i].first);
-                passed_through[i] <= True;
             end
         end 
     endrule 
@@ -1443,6 +1583,7 @@ Bit#(4) id
 
     method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) cfg, StreamID sid);
         reconfiguring.send();
+        rg_selected <= get_selected_io(cfg);
         
         if (cfg matches tagged Valid .v) begin 
             let {input_indices, output_indices} = decodeIOUnitIndices(v);
@@ -1470,6 +1611,33 @@ Bit#(4) id
             && aw_random.all_outputs_end_token_dequeued()
             && select_gen.all_outputs_end_token_dequeued()
             && meta_data_gen.all_outputs_end_token_dequeued();
+    endmethod
+
+    method Bool offchip_read_credit_wanted();
+        case (rg_selected)
+            AR_Linear_Selected:   return !ar_linear.all_outputs_end_token_dequeued();
+            AR_Dynamic_Selected:  return !ar_dynamic.all_outputs_end_token_dequeued();
+            AR_Random_Selected:   return !ar_random.all_outputs_end_token_dequeued();
+            SelectGen_Selected:   return !select_gen.all_outputs_end_token_dequeued();
+            MetaDataGen_Selected: return !meta_data_gen.all_outputs_end_token_dequeued();
+            default:              return False;
+        endcase
+    endmethod
+
+    method Bool offchip_write_credit_wanted();
+        case (rg_selected)
+            AW_Linear_Selected: return !aw_linear.all_outputs_end_token_dequeued();
+            AW_Random_Selected: return !aw_random.all_outputs_end_token_dequeued();
+            default:            return False;
+        endcase
+    endmethod
+
+    method Action offchip_read_credit_grant(Bool g);
+        oc_rd_grant <= g;
+    endmethod
+
+    method Action offchip_write_credit_grant(Bool g);
+        oc_wr_grant <= g;
     endmethod
 
 endmodule

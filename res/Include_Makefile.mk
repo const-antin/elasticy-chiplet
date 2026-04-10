@@ -166,15 +166,16 @@ endif
 b_all: b_compile b_link b_sim
 
 BSC_BASE = bsc -Xcpp -Wno-invalid-pp-token -u -sim $(B_SIM_DIRS) $(BSC_COMP_FLAGS) $(BSC_DEFS) $(BSC_PATHS)
+BSC_SINGLE = bsc -Xcpp -Wno-invalid-pp-token -sim $(B_SIM_DIRS) $(BSC_COMP_FLAGS) $(BSC_DEFS) $(BSC_PATHS)
 
 .PHONY: b_compile
 b_compile:
 	mkdir -p $(B_SIM_BUILD_DIR) $(BIN_DIR)
 	@echo "=== Generating dependency graph ==="
-	@python3 $(RESOURCES_DIR)/gen_bsv_deps.py $(B_SIM_BUILD_DIR) $(TOPFILE) src > $(B_SIM_BUILD_DIR)/bsv_deps.mk
+	@python3 $(RESOURCES_DIR)/gen_bsv_deps.py $(B_SIM_BUILD_DIR) $(TOPFILE) src --top $(TOPMODULE) > $(B_SIM_BUILD_DIR)/bsv_deps.mk
 	@echo "=== Dependency graph written to $(B_SIM_BUILD_DIR)/bsv_deps.mk ==="
 	@echo "=== Compiling with dependency-aware parallelism ==="
-	@$(MAKE) -j$(NPROC) -f $(B_SIM_BUILD_DIR)/bsv_deps.mk 'BSC_CMD=$(BSC_BASE)' all
+	@$(MAKE) -j$(NPROC) -f $(B_SIM_BUILD_DIR)/bsv_deps.mk 'BSC_CMD=$(BSC_SINGLE)' all
 	@echo "=== Top-level: $(TOPMODULE) ==="
 	$(BSC_BASE) -g $(TOPMODULE) $(TOPFILE)
 	@echo "Compiling finished"
@@ -201,16 +202,24 @@ b_link: $(BDPI_OBJS)
 	fi
 	@echo Linking for Bluesim finished
 
+# Interpose pthread_create to give Bluesim worker threads a 64MB stack (default 512KB overflows on large designs)
+STACKFIX_SRC := $(TUTORIAL)/dpi/stackfix.c
+STACKFIX     := $(TUTORIAL)/dpi/stackfix.dylib
+
+$(STACKFIX): $(STACKFIX_SRC)
+	@echo Building stackfix interposer ...
+	$(CC) -shared -arch arm64e -arch arm64 -o $@ $< -lpthread
+
 .PHONY: b_sim
-b_sim:
+b_sim: $(STACKFIX)
 	@echo Bluesim simulation ...
-	LD_LIBRARY_PATH=. $(B_SIM_EXE)
+	DYLD_INSERT_LIBRARIES=$(STACKFIX) LD_LIBRARY_PATH=. $(B_SIM_EXE)
 	@echo Bluesim simulation finished
 
 .PHONY: b_sim_vcd
-b_sim_vcd:
+b_sim_vcd: $(STACKFIX)
 	@echo Bluesim simulation and dumping VCD in $(BUILD_DIR)/dump.vcd ...
-	LD_LIBRARY_PATH=. $(B_SIM_EXE) -V
+	DYLD_INSERT_LIBRARIES=$(STACKFIX) LD_LIBRARY_PATH=. $(B_SIM_EXE) -V
 	@echo Bluesim simulation and dumping VCD in $(BUILD_DIR)/dump.vcd finished
 
 # ================================================================

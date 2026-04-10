@@ -27,9 +27,8 @@ import CommitIfc::*;
 import HandshakeTypes::*;
 import SchedulerToPreemptionTypes::*;
 import ModernHeteroSystemImports::*;
+import OffChipCredit::*;
 import SynthSchedulerToPreemptionWithDestArbiter::*;
-import CPMUGrid::*;
-import PMU::*;
 import TestBase::*;
 
 module mkModernHeteroSystemTest (Test);
@@ -43,13 +42,13 @@ module mkModernHeteroSystemTest (Test);
 
     // Instantiate the C grid to ensure the tick rule runs
     // This is necessary for the C-side PMU processing to work
-    Vector#(NUM_PMUS_Y, Vector#(NUM_PMUS_X, PMU_IFC)) pmus <- mkCPMUGrid;
-
     // Create one interconnect instance per port (port_id = port index)
     Vector#(NUM_PORTS, InterconnectIfc#(5, 4)) interconnects = newVector;
     for (Bit#(4) p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
         interconnects[p] <- mkInterconnect_ModernHeteroSystem(p);
     end
+
+    OffChipCreditHubIfc oc_hub <- mkOffChipCreditMultiBypass;
 
     // Instantiate compute units with correct physical Location
     Vector#(3, ReconfigurableIO_3META) io_units = newVector;
@@ -74,7 +73,11 @@ module mkModernHeteroSystemTest (Test);
 
     Vector#(4, ReconfigurablePMU_3META_COMPUTE) pmu_units = newVector;
     for (YLoc i = 0; i < 4; i = i + 1) begin
-        pmu_units[i] <- mkReconfigurablePMU_3META_COMPUTE(Location { x: 4, y: i }, Location { x: truncate(i % 2), y: truncate(i / 2) }, 0);
+        pmu_units[i] <- mkReconfigurablePMU_3META_COMPUTE(
+            Location { x: 4, y: i }, Location { x: truncate(i % 2), y: truncate(i / 2) }, 0,
+            oc_hub,
+            3 + truncate(pack(i))
+        );
     end
     
     Vector#(NUM_PORTS, FIFOFToSendCommit#(DataWithTarget)) mesh_stub_inject <- replicateM(mkFIFOFToSendCommit);
