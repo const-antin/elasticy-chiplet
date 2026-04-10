@@ -246,10 +246,7 @@ def timeshare_mn_mk_gemm_reshape_fixed_fanout_revet(
         )
         for i in range(n_par_region)
     ]
-    _ = ConsumerContext(graph=step_graph, input=buffer_select_streams[0])
-    _ = ConsumerContext(graph=step_graph, input=buffer_feature_streams[0])
 
-    """
     # ------------- Stream out  -------------
     # - input stream shape:  [1] x n_par_region (buffer: [Σ(Dyn + tile_N -1) // tile_N]], tile: [tile_N, D])
     # - output stream shape: [1, Σ((Dyn + tile_N -1) // tile_N)]  x n_par_region (tile: [tile_N, D])
@@ -264,10 +261,10 @@ def timeshare_mn_mk_gemm_reshape_fixed_fanout_revet(
         for i in range(n_par_region)
     ]
 
-    for i in range(n_par_region):
-        streamify_feature_streams[i].stream.shape = (1,) + streamify_feature_streams[
-            i
-        ].stream.shape[1:]
+    # for i in range(n_par_region):
+    #     streamify_feature_streams[i].stream.shape = (1,) + streamify_feature_streams[
+    #         i
+    #     ].stream.shape[1:]
 
     streamify_feature_streams_flat = [
         Flatten(
@@ -316,7 +313,6 @@ def timeshare_mn_mk_gemm_reshape_fixed_fanout_revet(
         )
         for i in range(n_par_region)
     ]
-    _ = ConsumerContext(graph=step_graph, input=repeated_feature_streams[0])
 
     # 5.3: Generate addresses for expert loading
     # - input stream shape:   [Σ((Dyn + tile_N -1) // tile_N)]                 x n_par_region (dtype: Multihot)
@@ -355,7 +351,6 @@ def timeshare_mn_mk_gemm_reshape_fixed_fanout_revet(
         for i in range(n_par_region)
     ]
 
-    _ = ConsumerContext(graph=step_graph, input=up_loads[0])
     # - input stream shape:   [Σ((Dyn + tile_N -1) // tile_N), F // tile_F, 1] (tile: [D, tile_F])
     # - output stream shape:  [Σ((Dyn + tile_N -1) // tile_N), F // tile_F]    (tile: [D, tile_F])
     ready_up_loads = [
@@ -372,17 +367,17 @@ def timeshare_mn_mk_gemm_reshape_fixed_fanout_revet(
     # - input stream shape:   [Σ((Dyn + tile_N -1) // tile_N), F // tile_F] (tile: [tile_N, D])
     # - weight stream shape:  [Σ((Dyn + tile_N -1) // tile_N), F // tile_F] (tile: [D, tile_F])
     # - output stream shape:  [Σ((Dyn + tile_N -1) // tile_N), F // tile_F] (tile: [tile_N, tile_F])
-    # up_feature_streams = [
-    #     BinaryMap(
-    #         step_graph,
-    #         feature,
-    #         weight,
-    #         map_fn.Matmul(weight_transposed=False),
-    #         False,
-    #         up_compute_bw,
-    #     )
-    #     for feature, weight in zip(repeated_feature_streams, ready_up_loads)
-    # ]
+    up_feature_streams = [
+        BinaryMap(
+            step_graph,
+            feature,
+            weight,
+            map_fn.Matmul(weight_transposed=False),
+            False,
+            up_compute_bw,
+        )
+        for feature, weight in zip(repeated_feature_streams, ready_up_loads)
+    ]
 
     # ------------ Stage 8: Load gate parameters ------------
     # - tensor shape: [D, F]
@@ -536,6 +531,20 @@ def timeshare_mn_mk_gemm_reshape_fixed_fanout_revet(
         for i in range(n_par_region)
     ]
 
+    # eager_merge_select_second = [
+    #     streamify_select_streams_flat[i] for i in range(n_par_region)
+    # ]
+    eager_merge_select_second = [
+        UnaryMap(
+            graph=step_graph,
+            input=streamify_select_streams_flat[i],
+            fn=map_fn.U64ToMultihot(width=model_config.n_routed_experts),
+            write_back_mu=False,
+            compute_bw=1024,
+        )
+        for i in range(n_par_region)
+    ]
+
     # - output stream shape:  [Σ((Dyn + tile_N -1) // tile_N)] x n_par_region (tile: [tile_N, D])
     # - control stream shape: [Σ((Dyn + tile_N -1) // tile_N)] x n_par_region (dtype: Multihot)
     # - output stream shape:  [  (Dyn + tile_N -1) // tile_N ] x n_routed_experts (tile: [tile_N, D])
@@ -543,7 +552,7 @@ def timeshare_mn_mk_gemm_reshape_fixed_fanout_revet(
         FlatPartition(
             graph=step_graph,
             input=streamify_down_feature_streams[i],
-            control=streamify_select_streams_flat[i],
+            control=eager_merge_select_second[i],
             partition_rank=0,
             switch_cycles=[1 for _ in range(expert_per_region)],
             write_back_mu=False,
@@ -612,8 +621,7 @@ def timeshare_mn_mk_gemm_reshape_fixed_fanout_revet(
         store_file_name="output",
         group_id=2,
     )  # [1, final_batch_size, 1] (tile: [1, D])
-    """
-    output = None
+
     return (
         output,
         per_expert_accum_unit_on_chip,
@@ -733,7 +741,7 @@ def call_timeshare_mn_mk_gemm_reshape_fixed_fanout_revet(
     if simulate_rust in ["full", "timing"]:
         hbm_config = HBMConfig(64, 32, 2, 2, 1, 14)
         sim_config = SimConfig(
-            channel_depth=2,
+            channel_depth=None,
             functional_sim=simulate_rust == "full",
             mock_bf16=mock_bf16,
         )

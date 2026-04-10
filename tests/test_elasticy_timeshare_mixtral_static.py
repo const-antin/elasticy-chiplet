@@ -110,7 +110,7 @@ def test_gemm_revet_sweep():
                 input_tensor=input_tensor,
                 expert_indices=expert_indices,
                 model_config=model_config,
-                simulate_rust="serialize",  # "full", "timing", "serialize", "hw_serialize"
+                simulate_rust="timing",  # "full", "timing", "serialize", "hw_serialize"
                 gold_check=False,
                 save_graph=True,
                 n_par_region=n_par_region,
