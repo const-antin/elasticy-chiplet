@@ -139,6 +139,7 @@ def ws_tile_mn_mk_gemm_reshape_revet(
             write_back_mu=False,
             pad_fn=init_fn.Zero(shape=(1, D), dtype=Float32()),
             have_pad_stream=False,
+            group_id=i,
         )
         for i in range(model_config.n_routed_experts)
     ]
@@ -156,6 +157,7 @@ def ws_tile_mn_mk_gemm_reshape_revet(
             1,
             False,
             accum_compute_bw,
+            group_id=i,
         )
         for i in range(model_config.n_routed_experts)
     ]
@@ -168,6 +170,7 @@ def ws_tile_mn_mk_gemm_reshape_revet(
             step_graph,
             expert_feature_streams[i],
             repeat_factor=F // tile_F,
+            group_id=i,
         )
         for i in range(model_config.n_routed_experts)
     ]
@@ -189,6 +192,7 @@ def ws_tile_mn_mk_gemm_reshape_revet(
             par_dispatch=par_dispatch,
             mock_bf16=mock_bf16,
             transposed=True,
+            group_id=i,
         )
         for i in range(model_config.n_routed_experts)
     ]
@@ -201,6 +205,7 @@ def ws_tile_mn_mk_gemm_reshape_revet(
             input=up_loads[i],
             min_rank=0,
             max_rank=1,
+            group_id=i,
         )
         for i in range(model_config.n_routed_experts)
     ]
@@ -217,8 +222,11 @@ def ws_tile_mn_mk_gemm_reshape_revet(
             map_fn.Matmul(weight_transposed=True),
             False,
             up_compute_bw,
+            group_id=i,
         )
-        for feature, weight in zip(repeated_feature_streams, ready_up_loads)
+        for i, (feature, weight) in enumerate(
+            zip(repeated_feature_streams, ready_up_loads)
+        )
     ]
 
     # ------------ Stage 8: Load gate parameters ------------
@@ -238,6 +246,7 @@ def ws_tile_mn_mk_gemm_reshape_revet(
             par_dispatch=par_dispatch,
             mock_bf16=mock_bf16,
             transposed=True,
+            group_id=i,
         )
         for i in range(model_config.n_routed_experts)
     ]
@@ -250,6 +259,7 @@ def ws_tile_mn_mk_gemm_reshape_revet(
             input=gate_loads[i],
             min_rank=0,
             max_rank=1,
+            group_id=i,
         )
         for i in range(model_config.n_routed_experts)
     ]
@@ -266,8 +276,11 @@ def ws_tile_mn_mk_gemm_reshape_revet(
             map_fn.Matmul(weight_transposed=True),
             False,
             gate_compute_bw,
+            group_id=i,
         )
-        for feature, weight in zip(repeated_feature_streams, ready_gate_loads)
+        for i, (feature, weight) in enumerate(
+            zip(repeated_feature_streams, ready_gate_loads)
+        )
     ]
 
     # ------------ Stage 9: Compute the activation ------------
@@ -280,8 +293,9 @@ def ws_tile_mn_mk_gemm_reshape_revet(
             fn=map_fn.Silu(),
             write_back_mu=False,
             compute_bw=act_fn_compute_bw,
+            group_id=i,
         )
-        for feature in pre_act_gate_feature_streams
+        for i, feature in enumerate(pre_act_gate_feature_streams)
     ]
 
     # ------------ Stage 10: Compute the projected features ------------
@@ -290,9 +304,17 @@ def ws_tile_mn_mk_gemm_reshape_revet(
     # - output stream shape:   [(Dyn + tile_N -1) // tile_N, F // tile_F] (tile: [tile_N, tile_F])
     projected_feature_streams = [
         BinaryMap(
-            step_graph, up_feature, gate_feature, map_fn.Mul(), False, mult_compute_bw
+            step_graph,
+            up_feature,
+            gate_feature,
+            map_fn.Mul(),
+            False,
+            mult_compute_bw,
+            group_id=i,
         )
-        for up_feature, gate_feature in zip(up_feature_streams, gate_feature_streams)
+        for i, (up_feature, gate_feature) in enumerate(
+            zip(up_feature_streams, gate_feature_streams)
+        )
     ]
 
     # ------------ Stage 11: Load down parameters ------------
@@ -312,6 +334,7 @@ def ws_tile_mn_mk_gemm_reshape_revet(
             par_dispatch=par_dispatch,
             mock_bf16=mock_bf16,
             transposed=True,
+            group_id=i,
         )
         for i in range(model_config.n_routed_experts)
     ]
@@ -324,6 +347,7 @@ def ws_tile_mn_mk_gemm_reshape_revet(
             input=down_loads[i],
             min_rank=0,
             max_rank=1,
+            group_id=i,
         )
         for i in range(model_config.n_routed_experts)
     ]
@@ -342,8 +366,11 @@ def ws_tile_mn_mk_gemm_reshape_revet(
             1,
             False,
             down_compute_bw,
+            group_id=i,
         )
-        for feature, weight in zip(projected_feature_streams, ready_down_loads)
+        for i, (feature, weight) in enumerate(
+            zip(projected_feature_streams, ready_down_loads)
+        )
     ]
 
     # ------------ Stage 12.5: Partition & Retile outputs for each expert ------------
@@ -355,6 +382,7 @@ def ws_tile_mn_mk_gemm_reshape_revet(
             graph=step_graph,
             input=chunked_down_feature_streams[i],
             mask=None,  # expert_feature_streams_mask[i],
+            group_id=i,
         )
         for i in range(model_config.n_routed_experts)
     ]

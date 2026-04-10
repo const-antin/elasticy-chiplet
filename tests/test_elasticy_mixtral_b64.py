@@ -48,7 +48,7 @@ def test_gemm_revet_sweep():
     # model_config = TinyMixtral()
     # model_config = Mixtral8x7b()
 
-    tile_Ns = [32]  # For the batch dim (16 or 64)
+    tile_Ns = [8]  # For the batch dim (16 or 64)
     tile_Fs = [64]  # For the model_config.moe_inter_dim
 
     # ------------ Expert Indices ------------
@@ -101,7 +101,7 @@ def test_gemm_revet_sweep():
                 input_tensor,
                 expert_indices,
                 model_config,
-                "timing",  # "full", "timing", "serialize", "hw_serialize"
+                "hw_serialize",  # "full", "timing", "serialize", "hw_serialize"
                 False,
                 mock_bf16,
                 # logging=f"expert_par_gemm_n{tile_N}_f{tile_F}",

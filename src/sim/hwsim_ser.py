@@ -905,12 +905,13 @@ def serialize(
             else:
                 flatmap_filter_row_streamify_pb.input_id = op._input.instance_id
 
-            if isinstance(op.mask, Tuple):
-                mask_node, idx = op.mask
-                flatmap_filter_row_streamify_pb.mask_stream_idx = idx
-                flatmap_filter_row_streamify_pb.mask_id = mask_node.instance_id
-            else:
-                flatmap_filter_row_streamify_pb.mask_id = op.mask.instance_id
+            if op.mask is not None:
+                if isinstance(op.mask, Tuple):
+                    mask_node, idx = op.mask
+                    flatmap_filter_row_streamify_pb.mask_stream_idx = idx
+                    flatmap_filter_row_streamify_pb.mask_id = mask_node.instance_id
+                else:
+                    flatmap_filter_row_streamify_pb.mask_id = op.mask.instance_id
 
             flatmap_filter_row_streamify_pb.dtype.CopyFrom(
                 to_pb_datatype(op.stream.stream_dtype)
