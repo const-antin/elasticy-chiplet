@@ -128,7 +128,9 @@ module mkAR_Linear#(
     Reg#(Bool) raggedReady <- mkReg(True);
     Reg#(Bool) raggedLoading <- mkReg(False);
     Reg#(UInt#(7)) raggedLi <- mkReg(0);
+    `ifndef SYNTHESIS
     Reg#(File) raggedFh <- mkRegU;
+    `endif
     Reg#(GlobalPortID) id <- mkRegU;
 
     Reg#(Bool) opened      <- mkReg(False);
@@ -152,6 +154,7 @@ module mkAR_Linear#(
         return a;
     endfunction
 
+    `ifndef SYNTHESIS
     function ActionValue#(Tuple2#(Bool, UInt#(32))) scanHex32_local(File fh);
         actionvalue
             Bit#(32) acc = 0;
@@ -182,6 +185,7 @@ module mkAR_Linear#(
             return rv;
         endactionvalue
     endfunction
+    `endif
 
     function StopToken stopOf(Vector#(8, UInt#(32)) iV, Vector#(8, UInt#(32)) extV, Vector#(8, Bool) actV, Vector#(8, Bool) raggedV, Vector#(64, UInt#(32)) ragExtV);
         StopToken st = 0;
@@ -231,6 +235,7 @@ module mkAR_Linear#(
     endrule
 
     rule start_ragged_load (opened && !raggedReady && !raggedLoading && configured == CONFIGURED && !reconfiguring);
+        `ifndef SYNTHESIS
         if (ragged_file_path_id >= 0) begin
             let path = pathForId(ragged_file_path_id);
             File fh <- $fopen(path, "r");
@@ -247,8 +252,13 @@ module mkAR_Linear#(
             raggedExtents <= mkDefaultRaggedExtents();
             raggedReady <= True;
         end
+        `else
+        raggedExtents <= mkDefaultRaggedExtents();
+        raggedReady <= True;
+        `endif
     endrule
 
+    `ifndef SYNTHESIS
     rule do_ragged_load (raggedLoading);
         let r <- scanHex32_local(raggedFh);
         if (!tpl_1(r)) begin
@@ -268,6 +278,7 @@ module mkAR_Linear#(
             end
         end
     endrule
+    `endif
 
     rule derive_meta (opened && !metaReady && raggedReady && configured == CONFIGURED && !reconfiguring);
         Vector#(8, UInt#(32)) ext = replicate(1);
@@ -372,9 +383,11 @@ module mkAR_Linear#(
             opened <= False;
         end
 
+        `ifndef SYNTHESIS
         if (raggedLoading) begin
             $fclose(raggedFh);
         end
+        `endif
 
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_AR_Linear .x) begin
             tensor_shape <= x.tensor_shape;
@@ -863,7 +876,9 @@ module mkAW_Linear#(
     Reg#(UInt#(32))                 seen          <- mkReg(0);
     Reg#(Bool) append_mode <- mkReg(False);         // desired open mode for next init
 
+    `ifndef SYNTHESIS
     Reg#(File)                      fh            <- mkRegU();
+    `endif
 
     // ---- helpers ----
     function UInt#(32) prodActive(Vector#(8, UInt#(32)) ts);
@@ -876,10 +891,12 @@ module mkAW_Linear#(
 
     // ---- open once ----
     rule init (!opened && configured == CONFIGURED && !reconfiguring);
+        `ifndef SYNTHESIS
         String mode = append_mode ? "a" : "w";
         let f <- $fopen(pathForId(file_path_id), mode);
         if (f == InvalidFile) $fatal(1, "AW_Linear: open %0s failed", pathForId(file_path_id));
         fh         <= f;
+        `endif
         opened     <= True;
         doneWriting<= False;
         metaReady  <= False;
@@ -906,12 +923,16 @@ module mkAW_Linear#(
         if (data_in.body matches tagged Tag_Inner .inner_tuple) begin
             let {inner_data, st, inner_count, end_token} = inner_tuple;
             if (inner_data matches tagged Tag_Tile .tile) begin
+                `ifndef SYNTHESIS
                 $fdisplay(fh, "%064h", tile);        // write 256b as hex, 1 line
+                `endif
                 input_used.send();
                 seen <= seen + 1;
 
                 if (seen + 1 == totalNeeded) begin
+                    `ifndef SYNTHESIS
                     $fclose(fh);
+                    `endif
                     doneWriting <= True;
                     `DEBUG_RECONFIGURABLEIOUNIT_DISPLAY(("AW_Linear: wrote %0d tiles", totalNeeded));
                 end
@@ -933,7 +954,9 @@ module mkAW_Linear#(
     method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config);
         reconfiguring.send();
         if (opened && configured == CONFIGURED) begin
+            `ifndef SYNTHESIS
             $fclose(fh);
+            `endif
             opened <= False;
         end
 
@@ -1006,7 +1029,9 @@ module mkAW_Random#(
     Reg#(UInt#(32)) blkTiles  <- mkReg(0);     // sr * sc
     Reg#(UInt#(32)) blkCount  <- mkReg(0);     // tiles consumed for current address
     Reg#(Bool) append_mode    <- mkReg(False);         // desired open mode for next init
+    `ifndef SYNTHESIS
     Reg#(File) fh             <- mkRegU();
+    `endif
 
     // ---- helpers ----
     function UInt#(32) prodActive(Vector#(8, UInt#(32)) ts);
@@ -1021,10 +1046,12 @@ module mkAW_Random#(
 
     // ---- open once ----
     rule init (!opened && configured == CONFIGURED && !reconfiguring);
+        `ifndef SYNTHESIS
         String mode = append_mode ? "a" : "w";
         let f <- $fopen(pathForId(file_path_id), mode);
         if (f == InvalidFile) $fatal(1, "AW_Random: open %0s failed", pathForId(file_path_id));
         fh         <= f;
+        `endif
         opened     <= True;
         doneWriting<= False;
         metaReady  <= False;
@@ -1070,7 +1097,9 @@ module mkAW_Random#(
                     UInt#(32) addr_u   = curAddr;
                     let line     = base_u + (addr_u * blkTiles) + (row * sc_u) + col;
                     `DEBUG_RECONFIGURABLEIOUNIT_DISPLAY(("AW_Random: addr=%0d row=%0d col=%0d -> line=%0d", addr_u, row, col, line));
+                    `ifndef SYNTHESIS
                     $fwrite(fh, "%h\n", tile);
+                    `endif
 
                     data_in_used.send();
                     seen     <= seen + 1;
@@ -1081,7 +1110,9 @@ module mkAW_Random#(
                     end
 
                     if (seen + 1 == totalNeeded) begin
+                        `ifndef SYNTHESIS
                         $fclose(fh);
+                        `endif
                         doneWriting <= True;
                         `DEBUG_RECONFIGURABLEIOUNIT_DISPLAY(("AW_Random: wrote %0d tiles (blocks of %0d)", totalNeeded, blkTiles));
                     end
@@ -1115,7 +1146,9 @@ module mkAW_Random#(
     method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config);
         reconfiguring.send();
         if (configured == CONFIGURED && opened) begin
+            `ifndef SYNTHESIS
             $fclose(fh);
+            `endif
             opened <= False;
         end
 
