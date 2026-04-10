@@ -6,7 +6,9 @@ import csv
 import numpy as np
 
 from rewrite.broadcast import infer_broadcast
-from sim import HBMConfig, SimConfig, simulate
+from sim import HBMConfig, SimConfig, serialize, simulate
+from sim.hwsim_ser import serialize as hw_serialize
+from sim.hwsim_ser import HWSimConfig
 
 from step_py.utility_ops import *
 from step_py.ops import *
@@ -598,7 +600,7 @@ def timeshare_mn_mk_gemm_reshape_fixed_fanout_revet(
         for i in range(n_par_region)
     ]
 
-    # - output stream shape:  [Σ((Dyn + tile_N -1) // tile_N)] x n_par_region (tile: [tile_N, D])
+    # - input stream shape:  [Σ((Dyn + tile_N -1) // tile_N)] x n_par_region (tile: [tile_N, D])
     # - control stream shape: [Σ((Dyn + tile_N -1) // tile_N)] x n_par_region (dtype: Multihot)
     # - output stream shape:  [  (Dyn + tile_N -1) // tile_N ] x n_routed_experts (tile: [tile_N, D])
     per_expert_results = [
@@ -759,7 +761,7 @@ def call_timeshare_mn_mk_gemm_reshape_fixed_fanout_revet(
 
     # ------------ 3. Save graph ------------
     if save_graph:
-        OUTPUT_FILENAME = "moe_timeshare_expert_par_gemm"
+        OUTPUT_FILENAME = f"moe_timeshare_expert_{tile_N}"
         save_graph_format(step_graph, OUTPUT_FILENAME, ["svg"])
 
     # ------------ 4. Calculate off-chip traffic & on-chip requirement ------------
@@ -817,6 +819,21 @@ def call_timeshare_mn_mk_gemm_reshape_fixed_fanout_revet(
                 "graph.pb",
                 logging,
             )
+
+    elif simulate_rust == "serialize":
+        serialize(step_graph, "graph.pb", False)
+    elif simulate_rust == "hw_serialize":
+        hw_serialize(
+            step_graph,
+            f"graph_{tile_N}.pb",
+            False,
+            HWSimConfig(
+                hw_tile_size=16,
+                hex_file_dim_max=8,
+                select_gen_hex_len=128 // 4,
+                metadata_gen_hex_len=32 // 4,
+            ),
+        )
 
     return (
         output,

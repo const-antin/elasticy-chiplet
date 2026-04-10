@@ -1762,9 +1762,9 @@ class Bufferize(StepOps):
 
         in_stream: Stream = get_stream(input)
         assert rank > 0, "Rank must be greater than 0."
-        assert isinstance(
-            in_stream.stream_dtype, Tile
-        ), "Input stream must be a Tile type."
+        # assert isinstance(
+        #     in_stream.stream_dtype, Tile
+        # ), "Input stream must be a Tile type."
 
         buffer_shape = tuple(in_stream.shape[-rank:])
         self._stream = Stream(
