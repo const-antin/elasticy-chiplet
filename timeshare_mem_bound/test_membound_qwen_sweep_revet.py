@@ -50,6 +50,31 @@ def timeshare_mn_mk_gemm_reshape_fixed_fanout_revet(
     """
     Constructs the STeP graph
     """
+    expert_count = torch.sum(expert_multihot, dim=0)
+
+    padded_count = [
+        tile_N - (i % tile_N) if i % tile_N != 0 else 0 for i in expert_count
+    ]
+    num_extra_rows = max(padded_count)
+    num_experts = len(expert_count)
+
+    # Build [max(padded_count), len(expert_count)]
+    extra = torch.zeros((num_extra_rows, num_experts), dtype=expert_multihot.dtype)
+
+    # expert_multihot: [B, n_routed_experts]
+    # tensor([[0, 0, 1, 0, 0, 0, 1, 0],
+    #         [0, 0, 0, 0, 1, 0, 0, 1], ...
+    #         [0, 0, 0, 1, 0, 0, 0, 1],
+    #         [1, 0, 0, 0, 1, 0, 0, 0]])
+
+    for i in range(num_extra_rows):
+        for idx in range(num_experts):
+            extra[i, idx] = 1 if padded_count[idx] > i else 0
+
+    # Concatenate vertically: [B + max(padded_count), len(expert_count)]
+    padded_expert_multihot = torch.cat([expert_multihot, extra], dim=0)
+    final_batch_size = batch + num_extra_rows
+
     allocated_comp_flops = 0
     per_expert_accum_unit_on_chip = 0
     expert_region_unit_on_chip = 0
@@ -63,7 +88,7 @@ def timeshare_mn_mk_gemm_reshape_fixed_fanout_revet(
     # ------------ Stage 1: Load input tensor ------------
     # - tensor shape: [B, D]
     # - stream shape: [1, B, 1] (tile: [1, D])
-    in_load = OffChipLoad(
+    in_load = LinearOffChipLoad(
         underlying=input_tensor,
         stride=(
             D // D,
@@ -77,6 +102,7 @@ def timeshare_mn_mk_gemm_reshape_fixed_fanout_revet(
         tile_col=D,
         par_dispatch=par_dispatch,
         mock_bf16=mock_bf16,
+        group_id=0,
     )
 
     flatten_in_load = Flatten(
@@ -84,32 +110,17 @@ def timeshare_mn_mk_gemm_reshape_fixed_fanout_revet(
         input=in_load,
         min_rank=0,
         max_rank=1,
+        group_id=0,
     )
 
     # ------------ Stage 2: Generate the selection stream ------------
     # - tensor shape: [B, n_routed_experts]
     # - stream shape: [1, B] (tile: Multihot)
     feature_select_gen = SelectGen(
-        is_multihot=True, tensor=expert_multihot, n=model_config.n_routed_experts
-    )
-
-    # - tensor shape: [B, n_activated_experts, n_routed_experts]
-    # - stream shape: [1, B, n_activated_experts] (tile: Multihot)
-    weight_select_gen = SelectGen(
-        is_multihot=True, tensor=expert_onehot, n=model_config.n_routed_experts
-    )
-
-    # ------------ Stage 3: Load the weights for expert weighted sum ------------
-    # - tensor shape: [B, n_activated_experts]
-    # - stream shape: [1, B, n_activated_experts] (tile: [1, 1])
-    weights_load = OffChipLoad(
-        underlying=expert_weights,
-        stride=(model_config.n_activated_experts, 1),
-        out_shape_tiled=(batch, model_config.n_activated_experts),
-        tile_row=1,
-        tile_col=1,
-        par_dispatch=par_dispatch,
-        mock_bf16=mock_bf16,
+        is_multihot=True,
+        tensor=expert_multihot,
+        n=model_config.n_routed_experts,
+        group_id=0,
     )
 
     # ------------ Stage 4: Partition the input feature stream ------------
@@ -125,23 +136,21 @@ def timeshare_mn_mk_gemm_reshape_fixed_fanout_revet(
         switch_cycles=[1 for _ in range(model_config.n_routed_experts)],
         write_back_mu=False,
         num_consumers=model_config.n_routed_experts,
+        group_id=0,
     )
 
     # - input stream shape: [Dyn] x n_routed_experts (tile: [1, D])
-    # - output stream:
-    #   - After Reshape: [dyn_1, (Dyn + tile_N -1) // tile_N, tile_N] x n_routed_experts (tile: [1, D])
-    #   - After Flatten: [(Dyn + tile_N -1) // tile_N, tile_N] x n_routed_experts (tile: [1, D])
-    #   - After Accum:   [(Dyn + tile_N -1) // tile_N]         x n_routed_experts (tile: [tile_N, D])
-
-    reshaped_expert_feature_streams = [
-        Reshape(
+    # - output stream: [(Dyn + tile_N -1) // tile_N, tile_N] x n_routed_experts (tile: [1, D])
+    reshaped_expert_feature_streams_pre_promote = [
+        ReshapePadStream(
             step_graph,
             (unchunked_expert_feature_streams, i),
             tile_N,
             0,
             write_back_mu=False,
-            add_outer_dim=True,
             pad_fn=init_fn.Zero(shape=(1, D), dtype=Float32()),
+            have_pad_stream=False,
+            group_id=0,
         )
         for i in range(model_config.n_routed_experts)
     ]
@@ -149,26 +158,23 @@ def timeshare_mn_mk_gemm_reshape_fixed_fanout_revet(
     # In this case, we don't need to specify the outermost 1 is a dynamic dim
     # as it gets flattened with the dyn dim
 
+    # ----- Accum -----
+    # - input stream:  [(Dyn + tile_N -1) // tile_N, tile_N] x n_routed_experts (tile: [1, D])
+    # - output stream: [(Dyn + tile_N -1) // tile_N]         x n_routed_experts (tile: [tile_N, D])
     expert_feature_streams = [
         Accum(
             step_graph,
-            Flatten(
-                step_graph,
-                reshaped_expert_feature_streams[i],
-                min_rank=1,
-                max_rank=2,
-            ),
+            reshaped_expert_feature_streams_pre_promote[i],
             Tile(tile_dtype=Float32(), shape=(tile_N, D)),  # output type
             accum_fn.RetileRow(),
             init_fn.Empty(shape=(0, D), dtype=Float32()),
             1,
             False,
             accum_compute_bw,
+            group_id=0,
         )
         for i in range(model_config.n_routed_experts)
-    ]  # [dyn_1 * (Dyn + tile_N -1) // tile_N] of tile_N x D
-
-    per_expert_accum_unit_on_chip += expert_feature_streams[0].on_chip_requirement()
+    ]
 
     # ------------ Stage 5: Reroute input features ------------
     # 5.1: Merge the input features
@@ -184,36 +190,155 @@ def timeshare_mn_mk_gemm_reshape_fixed_fanout_revet(
         for i in range(n_par_region)
     ]
 
-    # 5.2: Repeat the input features
+    # ------------- FULL BUFFERIZATION (feature) -------------
+    # promote
+    # - input stream shape:  [Σ(Dyn + tile_N -1) // tile_N] x n_routed_experts (tile: [tile_N, D])
+    # - output stream shape: [1, Σ((Dyn + tile_N -1) // tile_N)]  x n_par_region (tile: [tile_N, D])
+    promote_feature_streams = [
+        PromoteOuter(
+            graph=step_graph,
+            input=merged_feature_streams[i].data_tuple(),
+            group_id=0,
+        )
+        for i in range(n_par_region)
+    ]
+    buffer_feature_streams = [
+        Bufferize(
+            graph=step_graph,
+            input=promote_feature_streams[i],
+            rank=1,
+            group_id=0,
+        )
+        for i in range(n_par_region)
+    ]
+
+    # ================== FULL BUFFERIZATION (select) ==================
+    # (for functional sim)
+    eager_merge_select_streams = [
+        UnaryMap(
+            graph=step_graph,
+            input=merged_feature_streams[i].select_tuple(),
+            fn=map_fn.MultihotToU64(),
+            write_back_mu=False,
+            compute_bw=1024,
+            group_id=0,
+        )
+        for i in range(n_par_region)
+    ]
+
+    # - input stream shape:  [Σ(Dyn + tile_N -1) // tile_N] x n_par_region (tile: u64)
+    # - output stream shape: [1, Σ((Dyn + tile_N -1) // tile_N)]  x n_par_region (tile: u64)
+    promote_select_streams = [
+        PromoteOuter(
+            graph=step_graph,
+            input=eager_merge_select_streams[i],
+            group_id=0,
+        )
+        for i in range(n_par_region)
+    ]
+
+    buffer_select_streams = [
+        Bufferize(
+            graph=step_graph,
+            input=promote_select_streams[i],
+            rank=1,
+            group_id=0,
+        )
+        for i in range(n_par_region)
+    ]
+    _ = ConsumerContext(graph=step_graph, input=buffer_select_streams[0])
+    _ = ConsumerContext(graph=step_graph, input=buffer_feature_streams[0])
+
+    """
+    # ------------- Stream out  -------------
+    # - input stream shape:  [1] x n_par_region (buffer: [Σ(Dyn + tile_N -1) // tile_N]], tile: [tile_N, D])
+    # - output stream shape: [1, Σ((Dyn + tile_N -1) // tile_N)]  x n_par_region (tile: [tile_N, D])
+    streamify_feature_streams = [
+        Streamify(
+            graph=step_graph,
+            input=buffer_feature_streams[i],
+            repeat_factor=[],
+            rank=1,
+            group_id=1,
+        )
+        for i in range(n_par_region)
+    ]
+
+    for i in range(n_par_region):
+        streamify_feature_streams[i].stream.shape = (1,) + streamify_feature_streams[
+            i
+        ].stream.shape[1:]
+
+    streamify_feature_streams_flat = [
+        Flatten(
+            graph=step_graph,
+            input=streamify_feature_streams[i],
+            min_rank=0,
+            max_rank=1,
+            group_id=1,
+        )
+        for i in range(n_par_region)
+    ]
+
+    # - input stream shape:  [1] x n_par_region (buffer: [Σ(Dyn + tile_N -1) // tile_N]], tile: multihot)
+    # - output stream shape: [1, Σ((Dyn + tile_N -1) // tile_N)]  x n_par_region (tile: multihot)
+    streamify_select_streams = [
+        Streamify(
+            graph=step_graph,
+            input=buffer_select_streams[i],
+            repeat_factor=[],
+            rank=1,
+            group_id=1,
+        )
+        for i in range(n_par_region)
+    ]
+
+    streamify_select_streams_flat = [
+        Flatten(
+            graph=step_graph,
+            input=streamify_select_streams[i],
+            min_rank=0,
+            max_rank=1,
+            group_id=1,
+        )
+        for i in range(n_par_region)
+    ]
+
+    # =============== 5.2: Repeat the input features ===============
     # - input stream shape:   [Σ((Dyn + tile_N -1) // tile_N)]              x n_par_region (tile: [tile_N, D])
     # - output stream shape:  [Σ((Dyn + tile_N -1) // tile_N), F // tile_F] x n_par_region (tile: [tile_N, D])
     repeated_feature_streams = [
         RepeatStatic(
             graph=step_graph,
-            input=merged_feature_streams[i].data_tuple(),
+            input=streamify_feature_streams_flat[i],
             repeat_factor=F // tile_F,
+            group_id=1,
         )
         for i in range(n_par_region)
     ]
-
-    expert_region_unit_on_chip += repeated_feature_streams[0].on_chip_requirement()
+    _ = ConsumerContext(graph=step_graph, input=repeated_feature_streams[0])
 
     # 5.3: Generate addresses for expert loading
     # - input stream shape:   [Σ((Dyn + tile_N -1) // tile_N)]                 x n_par_region (dtype: Multihot)
-    # - output stream shape:  [Σ((Dyn + tile_N -1) // tile_N), F // tile_F, 1] x n_par_region (dtype: u64)
+    # - output stream shape:  [Σ((Dyn + tile_N -1) // tile_N), F // tile_F, 1] x n_par_region (dtype: Multihot)
     expert_addr_gen = [
-        ExpertAddrGen(
+        RepeatStatic(
             graph=step_graph,
-            input=merged_feature_streams[i].select_tuple(),
-            num_tile_per_expert=F // tile_F,
-            expert_addr_base=0,
+            input=RepeatStatic(
+                graph=step_graph,
+                input=streamify_select_streams_flat[i],
+                repeat_factor=F // tile_F,
+                group_id=1,
+            ),
+            repeat_factor=1,
+            group_id=1,
         )
         for i in range(n_par_region)
     ]
 
     # ------------ Stage 6: Load up parameters ------------
     # - tensor shape: [D, F]
-    # - raddr stream shape:  [Σ((Dyn + tile_N -1) // tile_N), F // tile_F, 1]
+    # - raddr stream shape:  [Σ((Dyn + tile_N -1) // tile_N), F // tile_F, 1] (tile: Multihot)
     # - output stream shape: [Σ((Dyn + tile_N -1) // tile_N), F // tile_F, 1] (tile: [D, tile_F])
     up_loads = [
         RandomOffChipLoad(
@@ -225,12 +350,12 @@ def timeshare_mn_mk_gemm_reshape_fixed_fanout_revet(
             base_addr_byte=0,
             par_dispatch=par_dispatch,
             mock_bf16=mock_bf16,
+            group_id=1,
         )
         for i in range(n_par_region)
     ]
 
-    expert_region_unit_on_chip += up_loads[0].on_chip_requirement()
-
+    _ = ConsumerContext(graph=step_graph, input=up_loads[0])
     # - input stream shape:   [Σ((Dyn + tile_N -1) // tile_N), F // tile_F, 1] (tile: [D, tile_F])
     # - output stream shape:  [Σ((Dyn + tile_N -1) // tile_N), F // tile_F]    (tile: [D, tile_F])
     ready_up_loads = [
@@ -247,18 +372,17 @@ def timeshare_mn_mk_gemm_reshape_fixed_fanout_revet(
     # - input stream shape:   [Σ((Dyn + tile_N -1) // tile_N), F // tile_F] (tile: [tile_N, D])
     # - weight stream shape:  [Σ((Dyn + tile_N -1) // tile_N), F // tile_F] (tile: [D, tile_F])
     # - output stream shape:  [Σ((Dyn + tile_N -1) // tile_N), F // tile_F] (tile: [tile_N, tile_F])
-    up_feature_streams = [
-        BinaryMap(
-            step_graph,
-            feature,
-            weight,
-            map_fn.Matmul(weight_transposed=False),
-            False,
-            up_compute_bw,
-        )
-        for feature, weight in zip(repeated_feature_streams, ready_up_loads)
-    ]
-    allocated_comp_flops += up_compute_bw * len(up_feature_streams)
+    # up_feature_streams = [
+    #     BinaryMap(
+    #         step_graph,
+    #         feature,
+    #         weight,
+    #         map_fn.Matmul(weight_transposed=False),
+    #         False,
+    #         up_compute_bw,
+    #     )
+    #     for feature, weight in zip(repeated_feature_streams, ready_up_loads)
+    # ]
 
     # ------------ Stage 8: Load gate parameters ------------
     # - tensor shape: [D, F]
@@ -277,7 +401,6 @@ def timeshare_mn_mk_gemm_reshape_fixed_fanout_revet(
         )
         for i in range(n_par_region)
     ]
-    expert_region_unit_on_chip += gate_loads[0].on_chip_requirement()
 
     # - input stream shape:   [Σ((Dyn + tile_N -1) // tile_N), F // tile_F, 1] (tile: [D, tile_F])
     # - output stream shape:  [Σ((Dyn + tile_N -1) // tile_N), F // tile_F]    (tile: [D, tile_F])
@@ -306,7 +429,6 @@ def timeshare_mn_mk_gemm_reshape_fixed_fanout_revet(
         )
         for feature, weight in zip(repeated_feature_streams, ready_gate_loads)
     ]
-    allocated_comp_flops += gate_compute_bw * len(pre_act_gate_feature_streams)
 
     # ------------ Stage 9: Compute the activation ------------
     # - input stream shape:   [Σ((Dyn + tile_N -1) // tile_N), F // tile_F] (tile: [tile_N, tile_F])
@@ -321,7 +443,6 @@ def timeshare_mn_mk_gemm_reshape_fixed_fanout_revet(
         )
         for feature in pre_act_gate_feature_streams
     ]
-    allocated_comp_flops += act_fn_compute_bw * len(gate_feature_streams)
 
     # ------------ Stage 10: Compute the projected features ------------
     # - input1 stream shape:   [Σ((Dyn + tile_N -1) // tile_N), F // tile_F] (tile: [tile_N, tile_F])
@@ -333,7 +454,6 @@ def timeshare_mn_mk_gemm_reshape_fixed_fanout_revet(
         )
         for up_feature, gate_feature in zip(up_feature_streams, gate_feature_streams)
     ]
-    allocated_comp_flops += mult_compute_bw * len(projected_feature_streams)
 
     # ------------ Stage 11: Load down parameters ------------
     # - tensor shape: [F, D]
@@ -352,8 +472,6 @@ def timeshare_mn_mk_gemm_reshape_fixed_fanout_revet(
         )
         for i in range(n_par_region)
     ]
-
-    expert_region_unit_on_chip += down_loads[0].on_chip_requirement()
 
     # - input stream shape:   [Σ((Dyn + tile_N -1) // tile_N), F // tile_F, 1] (tile: [tile_F, D])
     # - output stream shape:  [Σ((Dyn + tile_N -1) // tile_N), F // tile_F] (tile: [tile_F, D])
@@ -384,122 +502,118 @@ def timeshare_mn_mk_gemm_reshape_fixed_fanout_revet(
         )
         for feature, weight in zip(projected_feature_streams, ready_down_loads)
     ]
-    allocated_comp_flops += down_compute_bw * len(chunked_down_feature_streams)
-    expert_region_unit_on_chip += chunked_down_feature_streams[0].on_chip_requirement()
+
+    # =================== Bufferize output =====================
+    buffer_down_feature_streams = [
+        Bufferize(
+            graph=step_graph,
+            input=PromoteOuter(
+                graph=step_graph,
+                input=chunked_down_feature_streams[i],
+                group_id=1,
+            ),
+            rank=1,
+            group_id=1,
+        )
+        for i in range(n_par_region)
+    ]
 
     # ------------ Additional Stage for Redistributing the experts -----------
+    streamify_down_feature_streams = [
+        Flatten(
+            graph=step_graph,
+            input=Streamify(
+                graph=step_graph,
+                input=buffer_down_feature_streams[i],
+                repeat_factor=[],
+                rank=1,
+                group_id=2,
+            ),
+            min_rank=0,
+            max_rank=1,
+            group_id=2,
+        )
+        for i in range(n_par_region)
+    ]
+
     # - output stream shape:  [Σ((Dyn + tile_N -1) // tile_N)] x n_par_region (tile: [tile_N, D])
     # - control stream shape: [Σ((Dyn + tile_N -1) // tile_N)] x n_par_region (dtype: Multihot)
     # - output stream shape:  [  (Dyn + tile_N -1) // tile_N ] x n_routed_experts (tile: [tile_N, D])
     per_expert_results = [
         FlatPartition(
             graph=step_graph,
-            input=chunked_down_feature_streams[i],
-            control=merged_feature_streams[i].select_tuple(),
+            input=streamify_down_feature_streams[i],
+            control=streamify_select_streams_flat[i],
             partition_rank=0,
             switch_cycles=[1 for _ in range(expert_per_region)],
             write_back_mu=False,
             num_consumers=expert_per_region,
+            group_id=2,
         )
         for i in range(n_par_region)
     ]
 
     # ------------ Stage 12.5: Partition & Retile outputs for each expert ------------
-    # - input stream shape:  [(Dyn + tile_N -1) // tile_N] (tile: [tile_N, D])
-    # - output stream shape: [Dyn_retile]                  (tile: [1, D])
-    down_feature_streams = [
-        RetileStreamify(
+    # - input stream shape:  [(Dyn + tile_N -1) // tile_N]          (tile: [tile_N, D])
+    # - output stream shape: [(Dyn + tile_N -1) // tile_N * tile_N] (tile: [1, D])
+    each_expert_down_feature_streams = [
+        FlatmapFilterRowStreamify(
             graph=step_graph,
             input=(per_expert_results[i // expert_per_region], i % expert_per_region),
-            split_row=True,
-            filter_mask=True,
+            mask=None,
+            group_id=2,
         )
         for i in range(model_config.n_routed_experts)
     ]
-
-    # Replace the Dyndim with the actual value
-    for partitioned_stream, retiled_stream in zip(
-        unchunked_expert_feature_streams.stream_list, down_feature_streams
-    ):
-        dyn_i = partitioned_stream.shape[0]
-        retiled_stream.stream.shape = (dyn_i,)
-
-    # ------------ Stage 13: Partition the scalar weights ------------
-    # - input stream shape:   [1, B] (tile: [1, 1])
-    # - control stream shape: [1, B]
-    # - partition_rank: 0
-    # - output stream: [Dyn] x n_routed_experts (tile: [1, 1])
-
-    expert_weight_streams = FlatPartition(
-        step_graph,
-        weights_load,
-        weight_select_gen,
-        partition_rank=0,
-        switch_cycles=[1 for _ in range(model_config.n_routed_experts)],
-        write_back_mu=False,
-        num_consumers=model_config.n_routed_experts,
-    )
-
-    # ------------ Stage 14: Compute the weighted features ------------
-    # - input1 stream shape:   [Dyn] (tile: [1, 1])
-    # - input2 stream shape:   [Dyn] (tile: [1, D])
-    # - output stream shape:   [Dyn] (tile: [1, D])
-    weighted_feature_streams = [
-        BinaryMap(
-            step_graph,
-            (expert_weight_streams, i),
-            down_feature_streams[i],
-            map_fn.Mul(),
-            False,
-            weight_scale_compute_bw,
-        )
-        for i in range(model_config.n_routed_experts)
-    ]
-    allocated_comp_flops += weight_scale_compute_bw * len(weighted_feature_streams)
 
     # ------------ Stage 15: Reassemble the weighted features ------------
     # Reassemble
+    # [1, final_batch_size] (tile: Multihot)
     feature_select_gen_reassemble = SelectGen(
-        is_multihot=True, tensor=expert_multihot, n=model_config.n_routed_experts
+        is_multihot=True,
+        tensor=padded_expert_multihot,
+        n=model_config.n_routed_experts,
+        group_id=2,
     )
 
     reassembled_stream = FlatReassemble(
         step_graph,
-        weighted_feature_streams,  # [Dyn] # type: ignore (Cannot infer type of weighted_feature_streams properly)
-        feature_select_gen_reassemble,  # [1, N]
+        each_expert_down_feature_streams,  # [Dyn] # type: ignore (Cannot infer type of weighted_feature_streams properly)
+        feature_select_gen_reassemble,  # [1, final_batch_size] (tile: Multihot)
         reassemble_rank=0,
         switch_cycles=[1 for _ in range(model_config.n_routed_experts)],
         write_back_mu=False,
-    )  # [1, N, Ragged]
+        group_id=2,
+    )  # [1, final_batch_size, Ragged]
 
     # ------------ Stage 16: Accumulate the reassembled features ------------
     accumed_stream = Accum(
         step_graph,
-        reassembled_stream,  # [1, N, Ragged]
+        reassembled_stream,  # [1, final_batch_size, Ragged]
         Tile(tile_dtype=Float32(), shape=(1, D)),
         accum_fn.Add(),
         init_fn.Zero(shape=(1, D), dtype=Float32()),
         1,
         False,
         accum_compute_bw,
-    )  # [1, N] (tile: [1, D])
-
-    allocated_comp_flops += accum_compute_bw
+        group_id=2,
+    )  # [1, final_batch_size] (tile: [1, D])
 
     # ------------ Stage 17: Store the output ------------
     output = OffChipStore(
         step_graph,
-        Reshape(
+        RepeatStatic(
             graph=step_graph,
             input=accumed_stream,
-            chunk_size=1,
-            reshape_rank=0,
-            write_back_mu=True,
+            repeat_factor=1,
+            group_id=2,
         ),
         par_dispatch=par_dispatch,
         store_file_name="output",
-    )  # [1, N, 1] (tile: [1, D])
-
+        group_id=2,
+    )  # [1, final_batch_size, 1] (tile: [1, D])
+    """
+    output = None
     return (
         output,
         per_expert_accum_unit_on_chip,
@@ -577,7 +691,7 @@ def call_timeshare_mn_mk_gemm_reshape_fixed_fanout_revet(
         par_dispatch=par_dispatch,
     )
 
-    print(f"Output untiled: {output.get_untiled_shape()}")
+    # print(f"Output untiled: {output.get_untiled_shape()}")
 
     # ------------ 2. Infer Broadcast ------------
     step_graph = infer_broadcast(step_graph)
@@ -619,7 +733,9 @@ def call_timeshare_mn_mk_gemm_reshape_fixed_fanout_revet(
     if simulate_rust in ["full", "timing"]:
         hbm_config = HBMConfig(64, 32, 2, 2, 1, 14)
         sim_config = SimConfig(
-            channel_depth=2, functional_sim=simulate_rust == "full", mock_bf16=mock_bf16
+            channel_depth=2,
+            functional_sim=simulate_rust == "full",
+            mock_bf16=mock_bf16,
         )
 
         if logging is None:
@@ -628,7 +744,7 @@ def call_timeshare_mn_mk_gemm_reshape_fixed_fanout_revet(
                 False,  # logging
                 hbm_config,
                 sim_config,
-                "/home/ginasohn/step_tl/graph.pb",
+                "graph.pb",
             )
         else:
             assert isinstance(logging, str), "Logging must be a string path"
@@ -637,7 +753,7 @@ def call_timeshare_mn_mk_gemm_reshape_fixed_fanout_revet(
                 True,  # logging
                 hbm_config,
                 sim_config,
-                "/home/ginasohn/step_tl/graph.pb",
+                "graph.pb",
                 logging,
             )
 

@@ -138,6 +138,9 @@ def to_pb_elem_to_elem_func(
     elif isinstance(op_fn, map_fn.SelectToScalar):
         map_fn_pb = func_pb2.SelectToScalar()
         func_pb.select_to_scalar.CopyFrom(map_fn_pb)
+    elif isinstance(op_fn, map_fn.MultihotToU64):
+        map_fn_pb = func_pb2.MultihotToU64()
+        func_pb.multihot_to_u64.CopyFrom(map_fn_pb)
     elif isinstance(op_fn, map_fn.ToConstInt):
         map_fn_pb = func_pb2.ToConstInt()
         map_fn_pb.constant = op_fn.constant
@@ -345,6 +348,20 @@ def to_pb_datatype(
                     f16_pb.col_static = dtype.buff_dtype.shape[1]
 
                 buff_pb.f16.CopyFrom(f16_pb)
+            elif isinstance(dtype.buff_dtype.tile_dtype, Uint64):
+                u64_pb = datatype_pb2.U64()
+
+                if isinstance(dtype.buff_dtype.shape[0], DynDim):
+                    u64_pb.row_dynamic = str(dtype.buff_dtype.shape[0].expr)
+                else:
+                    u64_pb.row_static = dtype.buff_dtype.shape[0]
+
+                if isinstance(dtype.buff_dtype.shape[1], DynDim):
+                    u64_pb.col_dynamic = str(dtype.buff_dtype.shape[1].expr)
+                else:
+                    u64_pb.col_static = dtype.buff_dtype.shape[1]
+
+                buff_pb.u64.CopyFrom(u64_pb)
             else:
                 raise ValueError(
                     f"Unsupported Tile datatype({dtype.buff_dtype.tile_dtype}) for Buffer"

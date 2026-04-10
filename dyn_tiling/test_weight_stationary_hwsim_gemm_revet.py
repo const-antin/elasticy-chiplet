@@ -64,7 +64,7 @@ def ws_tile_mn_mk_gemm_reshape_revet(
 
     # Concatenate vertically: [B + max(padded_count), len(expert_count)]
     padded_expert_multihot = torch.cat([expert_multihot, extra], dim=0)
-    final_batch_size = 64 + num_extra_rows
+    final_batch_size = batch + num_extra_rows
 
     unit_expert_on_chip = 0
 

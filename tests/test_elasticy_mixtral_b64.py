@@ -259,7 +259,7 @@ def test_gemm_dyn_tile():
             input_tensor,
             expert_indices,
             model_config,
-            "hw_serialize",  # "full", "timing", "serialize", "hw_serialize"
+            "timing",  # "full", "timing", "serialize", "hw_serialize"
             False,
             mock_bf16,
             # logging=f"expert_par_gemm_dyn_tile_round_{round_N}_f{tile_F}",

@@ -16,8 +16,9 @@ class PrinterContext(StepOps):
         self,
         graph: MultiDiGraph,
         input: Union[StepOps, Tuple[StepOps, int]],
+        group_id: int = 0,
     ):
-        super().__init__()
+        super().__init__(group_id=group_id)
         self._input = input
 
         input_node = input if isinstance(input, StepOps) else input[0]
@@ -73,8 +74,9 @@ class ConsumerContext(StepOps):
         self,
         graph: MultiDiGraph,
         input: Union[StepOps, Tuple[StepOps, int]],
+        group_id: int = 0,
     ):
-        super().__init__()
+        super().__init__(group_id=group_id)
         self._input = input
 
         input_node = input if isinstance(input, StepOps) else input[0]
@@ -133,8 +135,13 @@ class FilterLastTile(StepOps):
     _input: Union[StepOps, Tuple[StepOps, int]]
     _stream: Stream
 
-    def __init__(self, graph: MultiDiGraph, input: Union[StepOps, Tuple[StepOps, int]]):
-        super().__init__()
+    def __init__(
+        self,
+        graph: MultiDiGraph,
+        input: Union[StepOps, Tuple[StepOps, int]],
+        group_id: int = 0,
+    ):
+        super().__init__(group_id=group_id)
         self._input = input
         self._stream = Stream(
             stream_dtype=MultiHot(2),
@@ -211,8 +218,9 @@ class CacheReadAddrGen(StepOps):
         idx: Union[StepOps, Tuple[StepOps, int]],
         seq_len: Union[StepOps, Tuple[StepOps, int]],
         row_offset: int,
+        group_id: int = 0,
     ):
-        super().__init__()
+        super().__init__(group_id=group_id)
         self.idx = idx
         self.seq_len = seq_len
         self.row_offset = row_offset
@@ -297,8 +305,9 @@ class ExpertAddrGen(StepOps):
         input: Union[StepOps, Tuple[StepOps, int]],
         num_tile_per_expert: int,
         expert_addr_base: int,
+        group_id: int = 0,
     ):
-        super().__init__()
+        super().__init__(group_id=group_id)
         self._input = input
         self.num_tile_per_expert = num_tile_per_expert
         self.expert_addr_base = expert_addr_base
@@ -359,8 +368,10 @@ class SelectGen(StepOps):
     is_multihot: bool
     _stream: Stream
 
-    def __init__(self, is_multihot: bool, tensor: torch.Tensor, n: int):
-        super().__init__()
+    def __init__(
+        self, is_multihot: bool, tensor: torch.Tensor, n: int, group_id: int = 0
+    ):
+        super().__init__(group_id=group_id)
         self.is_multihot = is_multihot
         self.underlying = tensor
 
@@ -419,8 +430,8 @@ class MetadataGen(StepOps):
     underlying: torch.Tensor
     _stream: Stream
 
-    def __init__(self, tensor: torch.Tensor):
-        super().__init__()
+    def __init__(self, tensor: torch.Tensor, group_id: int = 0):
+        super().__init__(group_id=group_id)
         self.underlying = tensor
 
         self._stream = Stream(
