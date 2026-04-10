@@ -44,7 +44,7 @@ def ws_tile_mn_mk_gemm_reshape(
     # ------------ Stage 1: Load input tensor ------------
     # - tensor shape: [B, D]
     # - stream shape: [1, B, 1] (tile: [1, D])
-    in_load = OffChipLoad(
+    in_load = LinearOffChipLoad(
         underlying=input_tensor,
         stride=(
             D // D,
@@ -83,7 +83,7 @@ def ws_tile_mn_mk_gemm_reshape(
     # ------------ Stage 3: Load the weights for expert weighted sum ------------
     # - tensor shape: [B, n_activated_experts]
     # - stream shape: [1, B, n_activated_experts] (tile: [1, 1])
-    weights_load = OffChipLoad(
+    weights_load = LinearOffChipLoad(
         underlying=expert_weights,
         stride=(model_config.n_activated_experts, 1),
         out_shape_tiled=(batch, model_config.n_activated_experts),
@@ -500,7 +500,7 @@ def call_ws_tile_mn_mk_gemm_reshape(
     step_graph = infer_broadcast(step_graph)
 
     if save_graph:
-        OUTPUT_FILENAME = "moe_expert_par_gemm_reshape"
+        OUTPUT_FILENAME = f"moe_expert_par_gemm_reshape_{tile_N}"
         save_graph_format(step_graph, OUTPUT_FILENAME, ["png"])
 
     total_off_chip_traffic = sympy.Integer(0)
@@ -542,7 +542,7 @@ def call_ws_tile_mn_mk_gemm_reshape(
                 False,  # logging
                 hbm_config,
                 sim_config,
-                "/home/ginasohn/step_tl/graph.pb",
+                f"graph_{tile_N}.pb",
             )
         else:
             assert isinstance(logging, str), "Logging must be a string path"
@@ -767,7 +767,7 @@ def run_ws_tile_mn_mk(
         w_down_list=w_down_list,
         tile_F=tile_F,
         tile_N=tile_N,
-        save_graph=False,
+        save_graph=True,
         simulate_rust=simulate_rust,
         mock_bf16=mock_bf16,
         logging=logging,

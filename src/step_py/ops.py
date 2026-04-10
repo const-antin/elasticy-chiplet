@@ -3539,32 +3539,38 @@ class FlatmapFilterRowStreamify(StepOps):
     """
 
     _input: Union[StepOps, Tuple[StepOps, int]]
-    mask: Union[StepOps, Tuple[StepOps, int]]
+    mask: Optional[Union[StepOps, Tuple[StepOps, int]]]
     _stream: Stream
 
     def __init__(
         self,
         graph: MultiDiGraph,
         input: Union[StepOps, Tuple[StepOps, int]],
-        mask: Union[StepOps, Tuple[StepOps, int]],
+        mask: Optional[Union[StepOps, Tuple[StepOps, int]]],
         group_id: int = 0,
     ):
         super().__init__(group_id=group_id)
         self._input = input
         self.mask = mask
         in_stream: Stream = get_stream(input)
-        mask_stream: Stream = get_stream(mask)
+
+        if mask is not None:
+            mask_stream: Stream = get_stream(mask)
+            assert isinstance(
+                mask_stream.stream_dtype, (Tile, DynTile)
+            ), "Mask stream must be a Tile type."
+            assert isinstance(
+                mask_stream.stream_dtype.tile_dtype, Bool
+            ), "Mask stream's tile type must be a Bool type."
+
+            mask_node = mask if isinstance(mask, StepOps) else mask[0]
+            graph.add_edge(mask_node, self)
+        else:
+            mask_stream = None
 
         assert isinstance(
             in_stream.stream_dtype, (Tile, DynTile)
         ), "Input stream must be a Tile type."
-
-        assert isinstance(
-            mask_stream.stream_dtype, (Tile, DynTile)
-        ), "Mask stream must be a Tile type."
-        assert isinstance(
-            mask_stream.stream_dtype.tile_dtype, Bool
-        ), "Mask stream's tile type must be a Bool type."
 
         in_stream_tile: Union[Tile, DynTile] = in_stream.stream_dtype
 
@@ -3576,9 +3582,7 @@ class FlatmapFilterRowStreamify(StepOps):
             shape=in_stream.shape[:-1] + (DynDim(f"{str(self)}_dyn"),),
         )
         input_node = input if isinstance(input, StepOps) else input[0]
-        mask_node = mask if isinstance(mask, StepOps) else mask[0]
         graph.add_edge(input_node, self)
-        graph.add_edge(mask_node, self)
 
     @property
     def stream(self) -> Stream:
@@ -3591,13 +3595,19 @@ class FlatmapFilterRowStreamify(StepOps):
 
     @property
     def input(self) -> Union["StepOps", Tuple["StepOps", int]]:
-        raise NotImplementedError(
-            "Shouldn't be called for nodes that has multiple input streams"
-        )
+        if self.mask is not None:
+            raise NotImplementedError(
+                "Shouldn't be called for nodes that has multiple input streams"
+            )
+        else:
+            return self._input
 
     @property
     def input_list(self) -> List[Union["StepOps", Tuple["StepOps", int]]]:
-        return [self._input, self.mask]
+        if self.mask is not None:
+            return [self._input, self.mask]
+        else:
+            return [self._input]
 
     def stream_idx(self, idx: int) -> Stream:
         raise NotImplementedError(

@@ -392,8 +392,20 @@ def to_pb_dim_shape(shape: Tuple) -> List:
     return dims
 
 
-def _skip_stream_shape(op) -> bool:
-    if isinstance(op, (Broadcast, Parallelize, FlatPartition, OffChipStore, DynOffChipStore, EagerMerge)):
+def skip_stream_shape(op) -> bool:
+    if isinstance(
+        op,
+        (
+            Broadcast,
+            Parallelize,
+            FlatPartition,
+            OffChipStore,
+            DynOffChipStore,
+            EagerMerge,
+            PrinterContext,
+            ConsumerContext,
+        ),
+    ):
         return True
     if isinstance(op, ReshapePadStream) and op.have_pad_stream:
         return True
@@ -401,7 +413,11 @@ def _skip_stream_shape(op) -> bool:
 
 
 # pylint: disable=no-member
-def serialize(graph: MultiDiGraph, protobuf_file: str, functional: bool):
+def serialize(
+    graph: MultiDiGraph,
+    protobuf_file: str,
+    functional: bool,
+):
     prog_graph = graph_pb2.ProgramGraph()  # pylint: disable=no-member
     prog_graph.name = ""
 
@@ -415,7 +431,7 @@ def serialize(graph: MultiDiGraph, protobuf_file: str, functional: bool):
         operator.id = op.instance_id
         operator.group_id = op.group_id
 
-        if not _skip_stream_shape(op):
+        if not skip_stream_shape(op):
             operator.out_stream_shape.extend(to_pb_dim_shape(op.stream.shape))
 
         if isinstance(op, OffChipStore):
@@ -1156,12 +1172,13 @@ def serialize(graph: MultiDiGraph, protobuf_file: str, functional: bool):
             else:
                 flatmap_filter_row_streamify_pb.input_id = op._input.instance_id
 
-            if isinstance(op.mask, Tuple):
-                mask_node, idx = op.mask
-                flatmap_filter_row_streamify_pb.mask_stream_idx = idx
-                flatmap_filter_row_streamify_pb.mask_id = mask_node.instance_id
-            else:
-                flatmap_filter_row_streamify_pb.mask_id = op.mask.instance_id
+            if op.mask is not None:
+                if isinstance(op.mask, Tuple):
+                    mask_node, idx = op.mask
+                    flatmap_filter_row_streamify_pb.mask_stream_idx = idx
+                    flatmap_filter_row_streamify_pb.mask_id = mask_node.instance_id
+                else:
+                    flatmap_filter_row_streamify_pb.mask_id = op.mask.instance_id
 
             flatmap_filter_row_streamify_pb.dtype.CopyFrom(
                 to_pb_datatype(op.stream.stream_dtype)
@@ -1194,7 +1211,6 @@ def serialize(graph: MultiDiGraph, protobuf_file: str, functional: bool):
             print(f"Saved {str(op)} data to {file_path}")
 
             selectgen_pb.tensor_shape_tiled.extend(list(op.underlying.shape[:-1]))
-
             selectgen_pb.dtype.CopyFrom(to_pb_datatype(op.stream.stream_dtype))
 
             operator.select_gen.CopyFrom(selectgen_pb)
