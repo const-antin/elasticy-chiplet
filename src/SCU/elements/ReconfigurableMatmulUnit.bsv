@@ -9,6 +9,7 @@ import Configs::*;
 import ALU::*;
 import SpecialFIFOs::*;
 import CommitIfc::*;
+import Connectable::*;
 import Types::*;
 import BinaryMap::*;
 import GemmNode::*;
@@ -18,7 +19,7 @@ typedef enum {
     GemmNode_Selected,
     None_Selected
 } SelectedCU deriving (Bits, Eq, FShow);
-    
+
 `include "DebugFlags.bsv"
 `ifdef DEBUG_RECONFIGURABLEMATMULUNIT
 `define DEBUG_RECONFIGURABLEMATMULUNIT_DISPLAY(args) $display args
@@ -26,45 +27,35 @@ typedef enum {
 `define DEBUG_RECONFIGURABLEMATMULUNIT_DISPLAY(args) if (False) $display args
 `endif
 
-module mkMatmulALU(ALU);
-    method Tile compute_unary(Tile x, Opcode opc);
-        return ?;
-    endmethod
-
-    method Tile compute_binary(Tile x, Tile y, Opcode opc);
-        return ?;
-    endmethod
-endmodule 
-
 interface ReconfigurableMatmulUnit;
     method Action set_new_config(Maybe#(ReconfigurableMatmulUnitConfig) cfg);
     (* always_ready *)
     method Bool all_outputs_end_token_dequeued();
-endinterface 
+endinterface
 
 module mkReconfigurableMatmulUnit#(
     Vector#(NUM_PORTS, FIFOF#(ChannelMessageBits)) inputs,
-    Vector#(NUM_PORTS, FIFOF#(ChannelMessageBits)) outputs, 
+    Vector#(NUM_PORTS, FIFOF#(ChannelMessageBits)) outputs,
     Reg#(Maybe#(GlobalPortID)) my_id,
     Bit#(4) id
 ) (ReconfigurableMatmulUnit);
 
-    ALU alu <- mkMatmulALU();
-    ALU gemm_prod_alu <- mkALU();
-    ALU gemm_acc_alu  <- mkALU();
+    SharedMatmulALU gemm_alu <- mkSharedMatmulALU();
     PulseWire reconfiguring <- mkPulseWire;
 
-    function Tile gemm_product(Tile a, Tile b);
-        return gemm_prod_alu.compute_binary(a, b, MUL_BF16);
-    endfunction
-
-    function Tile gemm_accum(Tile a, Tile b);
-        return gemm_acc_alu.compute_binary(a, b, ADD_BF16);
-    endfunction
-
     // Operators (always instantiated; config selects which one is active)
-    let binarymap <- mkBinaryMap(alu.compute_binary, id);
-    let gemmnode <- mkGemmNode(gemm_product, gemm_accum, id);
+    let binarymap <- mkBinaryMap(id);
+    let gemmnode  <- mkGemmNode(id);
+
+    // Wire BinaryMap ↔ ALU binary lane
+    mkConnection(binarymap.to_alu,        gemm_alu.binary.recv);
+    mkConnection(gemm_alu.binary.send,    binarymap.from_alu);
+
+    // Wire GemmNode ↔ ALU GEMM pipeline
+    mkConnection(gemmnode.to_gemm_a,      gemm_alu.gemm.recv_a);
+    mkConnection(gemmnode.to_gemm_b,      gemm_alu.gemm.recv_b);
+    mkConnection(gemmnode.to_gemm_x,      gemm_alu.gemm.recv_x);
+    mkConnection(gemm_alu.gemm.send,      gemmnode.from_gemm);
 
     // Logical->physical selectors (MetaUnit-style)
     Reg#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS))))) input_selector <- mkReg(replicate(tagged Invalid));
@@ -139,19 +130,18 @@ module mkReconfigurableMatmulUnit#(
 
     function Bool notForUnit(Integer idx);
         Bool r = True;
-        if (inputs[idx].notEmpty) begin
-            ChannelMessage cm_idx = unpack(inputs[idx].first);
-            for (Integer logical = 0; logical < valueOf(NUM_PORTS); logical = logical + 1) begin
-                if (
-                    input_selector[logical] matches tagged Valid .phys
-                    &&& phys == fromInteger(idx)
-                    &&& cm_idx.body matches tagged Tag_Inner .inner_tuple
-                    &&& isValid(my_id)
-                    &&& cm_idx.id.sid == my_id.Valid.sid
-                    &&& tpl_3(inner_tuple) == unpack(zeroExtend(id))
-                ) begin
-                    r = False;
-                end
+        ChannelMessage cm_idx = unpack(inputs[idx].first);
+        for (Integer logical = 0; logical < valueOf(NUM_PORTS); logical = logical + 1) begin
+            if (
+                input_selector[logical] matches tagged Valid .phys
+                &&& phys == fromInteger(idx)
+                &&& inputs[idx].notEmpty
+                &&& cm_idx.body matches tagged Tag_Inner .inner_tuple
+                &&& isValid(my_id)
+                &&& cm_idx.id.sid == my_id.Valid.sid
+                &&& tpl_3(inner_tuple) == unpack(zeroExtend(id))
+            ) begin
+                r = False;
             end
         end
         return r;
@@ -168,32 +158,25 @@ module mkReconfigurableMatmulUnit#(
         end
 
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
-            if (inputs[i].notEmpty) begin
-                Bool not_for_unit_i = notForUnit(i);
-                ChannelMessage cm_i = unpack(inputs[i].first);
-                if (not_for_unit_i &&& outputs[i].notFull &&&
-                    cm_i.body matches tagged Tag_Inner .inner_tuple
-                    &&& isValid(my_id)
-                    &&& cm_i.id.sid == my_id.Valid.sid
-                    &&& tpl_3(inner_tuple) == unpack(zeroExtend(id))) begin
-                    let {inner_data, st, inner_count, end_token} = inner_tuple;
-                    let next_tuple = tuple4(inner_data, st, inner_count + 1, end_token);
-                    outputs[i].enq(pack(ChannelMessage { body: tagged Tag_Inner next_tuple, id: cm_i.id }));
-                    passed_through[i] <= True;
-                end else if (sel_inverse[i] matches tagged Valid .logical
-                    &&& outputs[i].notFull
-                    &&& unit_outputs_standard_order[logical] matches tagged Valid {.out, .ack}) begin
-                    ack();
-                    outputs[i].enq(out);
-                end else if (not_for_unit_i &&& outputs[i].notFull) begin
-                    outputs[i].enq(inputs[i].first);
-                    passed_through[i] <= True;
-                end
+            Bool not_for_unit_i = notForUnit(i);
+            ChannelMessage cm_i = unpack(inputs[i].first);
+            if (inputs[i].notEmpty &&& not_for_unit_i &&& outputs[i].notFull &&&
+                cm_i.body matches tagged Tag_Inner .inner_tuple
+                &&& isValid(my_id)
+                &&& cm_i.id.sid == my_id.Valid.sid
+                &&& tpl_3(inner_tuple) == unpack(zeroExtend(id))) begin
+                let {inner_data, st, inner_count, end_token} = inner_tuple;
+                let next_tuple = tuple4(inner_data, st, inner_count + 1, end_token);
+                outputs[i].enq(pack(ChannelMessage { body: tagged Tag_Inner next_tuple, id: cm_i.id }));
+                passed_through[i] <= True;
             end else if (sel_inverse[i] matches tagged Valid .logical
                 &&& outputs[i].notFull
                 &&& unit_outputs_standard_order[logical] matches tagged Valid {.out, .ack}) begin
                 ack();
                 outputs[i].enq(out);
+            end else if (inputs[i].notEmpty &&& not_for_unit_i &&& outputs[i].notFull) begin
+                outputs[i].enq(inputs[i].first);
+                passed_through[i] <= True;
             end
         end
     endrule
@@ -217,7 +200,7 @@ module mkReconfigurableMatmulUnit#(
             end
         end
     endrule
-    
+
     method Action set_new_config(Maybe#(ReconfigurableMatmulUnitConfig) cfg);
         reconfiguring.send();
 
@@ -250,4 +233,4 @@ module mkReconfigurableMatmulUnit#(
         return binarymap.all_outputs_end_token_dequeued()
             && gemmnode.all_outputs_end_token_dequeued();
     endmethod
-endmodule 
+endmodule

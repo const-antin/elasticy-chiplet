@@ -500,32 +500,29 @@ module mkBSV_PMU#(
                 end
 
                 updated_mem = True;
-            end else begin
-                if (oc_wr_grant_w) begin
-                    oc_data.upd(ocAddr(loc_map.set, loc.idx), tt);
-                    oc_nk.upd(ocAddr(loc_map.set, loc.idx), NEXT_NONE);
+            end else if (!token_blocked && !link_blocked && remote_upd_ok && !is_local && oc_wr_grant_w && oc_wr_fifo.notFull) begin
+                oc_wr_fifo.enq(pack(OCWriteReq { addr: ocAddr(loc_map.set, loc.idx), data: tt }));
+                oc_nk.upd(ocAddr(loc_map.set, loc.idx), NEXT_NONE);
 
-                    if (loc.idx > 0) begin
+                if (loc.idx > 0) begin
+                    link_upd_fifo.enq(pack(LinkUpd {
+                        prev: makeVPLoc(loc.x, loc.y, loc.vp, loc.idx - 1),
+                        next_ref: vpLocToRef(loc), kind: NEXT_FRAME
+                    }));
+                end else if (rg_last_written matches tagged Valid .lw) begin
+                    if (vpLocIsLocal(lw, px, py))
                         link_upd_fifo.enq(pack(LinkUpd {
-                            prev: makeVPLoc(loc.x, loc.y, loc.vp, loc.idx - 1),
-                            next_ref: vpLocToRef(loc), kind: NEXT_FRAME
+                            prev: lw,
+                            next_ref: vpLocToRef(loc), kind: NEXT_SET
                         }));
-                    end else if (rg_last_written matches tagged Valid .lw) begin
-                        if (vpLocIsLocal(lw, px, py))
-                            link_upd_fifo.enq(pack(LinkUpd {
-                                prev: lw,
-                                next_ref: vpLocToRef(loc), kind: NEXT_SET
-                            }));
-                        else begin
-                            let udir = routingDirection(px, py, lw.x, lw.y);
-                            if (udir matches tagged Valid .udd)
-                                fifo_out_upd[pack(udd)].enq(pack(msgUpdNext(px, py, lw, vpLocToRef(loc), lw.x, lw.y)));
-                        end
+                    else begin
+                        let udir = routingDirection(px, py, lw.x, lw.y);
+                        if (udir matches tagged Valid .udd)
+                            fifo_out_upd[pack(udd)].enq(pack(msgUpdNext(px, py, lw, vpLocToRef(loc), lw.x, lw.y)));
                     end
-
-                    updated_mem = True;
                 end
-            end
+
+                updated_mem = True;
         end else if (!token_blocked && !link_blocked && remote_upd_ok && !is_local && noc_out_fifo.notFull) begin
             noc_out_fifo.enq(pack(msgStore(px, py, loc, tt, tagged Invalid, loc.x, loc.y, se.emit, effectiveEvictRank())));
             if (loc.idx == 0 &&& rg_last_written matches tagged Valid .lw) begin
@@ -822,7 +819,7 @@ module mkBSV_PMU#(
     // implicit-condition coupling on load_buf.notFull)
     // ================================================================
 
-    function Bool nocHeadIsLocalStore();
+    rule phase5_noc_receive (noc_in_fifo.notEmpty);
         PMUNocMsg m = unpack(noc_in_fifo.first);
         if (m.hdr.target_x == px &&& m.hdr.target_y == py) begin
             if (!m.is_load) begin
@@ -868,12 +865,6 @@ module mkBSV_PMU#(
                 };
                 load_buf.enq(pack(entry));
             end
-            LoadBufEntry entry = LoadBufEntry {
-                data: rsp_data, loc: sl.loc, next: sl.next,
-                epoch: sl.epoch,
-                dealloc: rg_next_to_dequeue.Valid.dealloc
-            };
-            load_buf.enq(pack(entry));
         end
     endrule
 

@@ -84,6 +84,10 @@ module mkMetaDataGenReader (MetaDataGenReader);
   Reg#(Bool)        isOpen  <- mkReg(False);
   Reg#(Bool)        loading <- mkConfigReg(False);
   Reg#(UInt#(7))    li      <- mkReg(0);
+
+    Reg#(UInt#(7)) loadedLines <- mkReg(0);
+
+`ifndef SYNTHESIS
   Reg#(File)        f       <- mkRegU();
 
   // 8 hex chars -> 32 bits (tolerates CR/LF)
@@ -121,8 +125,6 @@ module mkMetaDataGenReader (MetaDataGenReader);
         endactionvalue
     endfunction
 
-    Reg#(UInt#(7)) loadedLines <- mkReg(0);
-
   // Stream file lines into table (64 cycles)
     rule do_load (loading);
         let r <- scanHex32(f);
@@ -145,12 +147,21 @@ module mkMetaDataGenReader (MetaDataGenReader);
             end
         end
     endrule
+`else
+  // Synthesis: no file I/O, transition to ready immediately
+    rule do_load_synth (loading);
+        loading <= False;
+        isOpen  <= True;
+    endrule
+`endif
 
   // ---- Methods ----
   method Action open(String path) if (!loading && !isOpen);
+`ifndef SYNTHESIS
     File fh <- $fopen(path, "r");
     if (fh == InvalidFile) $fatal(1, "MetaGenHelper64: cannot open %0s", path);
     f       <= fh;
+`endif
     li      <= 0;
     loading <= True;
   endmethod
@@ -161,10 +172,12 @@ module mkMetaDataGenReader (MetaDataGenReader);
   endmethod
 
   method Action close();
+`ifndef SYNTHESIS
     // If currently loading, abort and close the file handle
     if (loading) begin
       $fclose(f);
     end
+`endif
     // Reset all state to allow clean re-opening
     isOpen  <= False;
     loading <= False;

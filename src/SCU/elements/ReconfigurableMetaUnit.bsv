@@ -36,15 +36,31 @@ interface ReconfigurableMetaUnit_IFC;
     method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config, StreamID sid);
 
     (* always_ready *)
+    method Bool all_outputs_end_token_dequeued();
+    (* always_ready *)
     method Bool active();
 endinterface
 
 module mkReconfigurableMetaUnit#(
-    Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) inputs,
-    Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) outputs,
+    Vector#(NUM_PORTS, FIFOF#(ChannelMessageBits)) inputs_raw,
+    Vector#(NUM_PORTS, FIFOF#(ChannelMessageBits)) outputs_raw,
     Reg#(Maybe#(GlobalPortID)) my_id,
     Bit#(4) id
 ) (ReconfigurableMetaUnit_IFC);
+
+    function FIFOF#(ChannelMessage) wrapInput(FIFOF#(ChannelMessageBits) f);
+        return interface FIFOF#(ChannelMessage);
+            method ChannelMessage first = unpack(f.first);
+            method Action deq = f.deq;
+            method Action enq(ChannelMessage v) = f.enq(pack(v));
+            method Bool notEmpty = f.notEmpty;
+            method Bool notFull = f.notFull;
+            method Action clear = f.clear;
+        endinterface;
+    endfunction
+
+    Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) inputs  = map(wrapInput, inputs_raw);
+    Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) outputs = map(wrapInput, outputs_raw);
 
     PulseWire reconfiguring <- mkPulseWire;
 
@@ -75,6 +91,7 @@ module mkReconfigurableMetaUnit#(
     Vector#(NUM_PORTS, PulseWire) unit_accept <- replicateM(mkPulseWireOR);
 
     PulseWire activityWire <- mkPulseWireOR;
+    Vector#(NUM_PORTS, Reg#(Bool)) rg_output_end_acked <- replicateM(mkConfigReg(True));
 
     // ===================================================================
     // Operator identity + configuration state
@@ -575,26 +592,30 @@ module mkReconfigurableMetaUnit#(
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
             if (sel_inverse[i] matches tagged Valid .v &&& outputs[i].notFull &&& unit_output[v] matches tagged Valid .out) begin
                 outputs[i].enq(out);
+                if (channel_message_inner_stream_end(out))
+                    rg_output_end_acked[i] <= True;
             end else if (inputs[i].notEmpty &&& notForUnit(i) &&& outputs[i].notFull) begin
                 if (inputs[i].first.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& inputs[i].first.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(id))) begin
                     let {inner_data, st, inner_count, end_token} = inner_tuple;
                     let next_tuple = tuple4(inner_data, st, inner_count + 1, end_token);
-                    let to_enq = pack(ChannelMessage {
+                    let to_enq = ChannelMessage {
                         body: tagged Tag_Inner next_tuple,
-                        id: cm_i.id
-                    });
+                        id: inputs[i].first.id
+                    };
                     outputs[i].enq(to_enq);
                     passed_through[i] <= True;
-                end else if (sel_inverse[i] matches tagged Valid .v &&& outputs[i].notFull &&& unit_outputs_standard_order[v] matches tagged Valid {.out, .ack}) begin
-                    ack();
+                end else if (sel_inverse[i] matches tagged Valid .v &&& outputs[i].notFull &&& unit_output[v] matches tagged Valid .out) begin
                     outputs[i].enq(out);
-                end else if (not_for_unit_i &&& outputs[i].notFull) begin
+                    if (channel_message_inner_stream_end(out))
+                        rg_output_end_acked[i] <= True;
+                end else if (notForUnit(i) &&& outputs[i].notFull) begin
                     outputs[i].enq(inputs[i].first);
                     passed_through[i] <= True;
                 end
-            end else if (sel_inverse[i] matches tagged Valid .v &&& outputs[i].notFull &&& unit_outputs_standard_order[v] matches tagged Valid {.out, .ack}) begin
-                ack();
+            end else if (sel_inverse[i] matches tagged Valid .v &&& outputs[i].notFull &&& unit_output[v] matches tagged Valid .out) begin
                 outputs[i].enq(out);
+                if (channel_message_inner_stream_end(out))
+                    rg_output_end_acked[i] <= True;
             end
         end
     endrule
@@ -772,40 +793,23 @@ module mkReconfigurableMetaUnit#(
     // ===================================================================
     // METHOD: set_new_config
     // ===================================================================
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config, StreamID sid);
+    method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config, StreamID sid);
         reconfiguring.send();
 
         if (new_config matches tagged Valid .cfg) begin
             let {inp, outp} = decodeMetaUnitIndices(cfg);
             input_selector  <= inp;
             output_selector <= outp;
+
+            for (Integer j = 0; j < valueOf(NUM_PORTS); j = j + 1)
+                rg_output_end_acked[j] <= !isValid(outp[j]);
         end else begin
             input_selector  <= replicate(tagged Invalid);
             output_selector <= replicate(tagged Invalid);
+            for (Integer j = 0; j < valueOf(NUM_PORTS); j = j + 1)
+                rg_output_end_acked[j] <= True;
         end
 
-        let prev_configured = configured;
-        let prev_op = active_op;
-        Maybe#(ReconfigurableMetaUnitState) old_state = tagged Invalid;
-
-        // ---- Save old state from previously active operator ----
-        if (prev_configured == CONFIGURED) begin
-            case (prev_op)
-                OP_BROADCAST:              old_state = tagged Valid tagged Tag_Broadcast     BroadcastState     { dequeued: readVReg(multiout_dequeued) };
-                OP_COUNTER:                if (isValid(ct_cur_idx[0])) old_state = tagged Valid tagged Tag_Counter CounterState { cur: ct_cur_idx[0].Valid };
-                OP_FLATTEN:                old_state = tagged Valid tagged Tag_Flatten       FlattenState       {};
-                OP_PARTITION:              old_state = tagged Valid tagged Tag_Partition     PartitionState     { dequeued: readVReg(multiout_dequeued) };
-                OP_PRINTER:                old_state = tagged Valid tagged Tag_Printer       PrinterState       {};
-                OP_PROMOTE:                old_state = tagged Valid tagged Tag_Promote       PromoteState       {};
-                OP_REASSEMBLE:             old_state = tagged Valid tagged Tag_Reassemble    ReassembleState    {};
-                OP_REPEAT_STATIC:          if (rs_count matches tagged Valid .c) old_state = tagged Valid tagged Tag_RepeatStatic RepeatStaticState { count: c };
-                OP_ACCUM_RETILE:           old_state = tagged Valid tagged Tag_AccumRetile   AccumRetileState   { acc: ar_acc, col_ptr: ar_col_ptr };
-                OP_TILED_RESHAPE:          old_state = tagged Valid tagged Tag_TiledReshape  TiledReshapeState  { col_this_rank: tr_col_this_rank, count_this_rank: tr_count_this_rank, row_this_rank: tr_row_this_rank, started_padding: tr_started_padding };
-                OP_TILED_RETILE_STREAMIFY: old_state = tagged Valid tagged Tag_RetileStreamify TiledRetileStreamifyState { col_idx: trs_col_idx[0] };
-            endcase
-        end
-
-        // ---- Load new config ----
         ActiveOp next_op = OP_NONE;
         ConfiguredState next_cfg = NOT_SELECTED;
 
@@ -902,95 +906,14 @@ module mkReconfigurableMetaUnit#(
 
         active_op  <= next_op;
         configured <= next_cfg;
-        return old_state;
     endmethod
 
-    // ===================================================================
-    // METHOD: set_state
-    // ===================================================================
-    method Action set_state(Maybe#(ReconfigurableMetaUnitState) state);
-        reconfiguring.send();
-        if (state matches tagged Valid .v &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin
-            case (v) matches
-                tagged Tag_Broadcast .x: begin
-                    function Action set_reg(Tuple2#(Reg#(Bool), Bool) p) = action tpl_1(p) <= tpl_2(p); endaction;
-                    mapM_(set_reg, zip(multiout_dequeued, x.dequeued));
-                    configured <= CONFIGURED;
-                end
-                tagged Tag_Counter .x: begin
-                    ct_cur_idx[0] <= tagged Valid x.cur;
-                    configured <= CONFIGURED;
-                end
-                tagged Tag_Flatten .*:     configured <= CONFIGURED;
-                tagged Tag_Partition .x: begin
-                    function Action set_reg(Tuple2#(Reg#(Bool), Bool) p) = action tpl_1(p) <= tpl_2(p); endaction;
-                    mapM_(set_reg, zip(multiout_dequeued, x.dequeued));
-                    configured <= CONFIGURED;
-                end
-                tagged Tag_Printer .*:     configured <= CONFIGURED;
-                tagged Tag_Promote .*:     configured <= CONFIGURED;
-                tagged Tag_Reassemble .*:  configured <= CONFIGURED;
-                tagged Tag_RepeatStatic .x: begin
-                    rs_count <= tagged Valid x.count;
-                    configured <= CONFIGURED;
-                end
-                tagged Tag_AccumRetile .x: begin
-                    ar_acc     <= x.acc;
-                    ar_col_ptr <= x.col_ptr;
-                    configured <= CONFIGURED;
-                end
-                tagged Tag_TiledReshape .x: begin
-                    tr_col_this_rank   <= x.col_this_rank;
-                    tr_count_this_rank <= x.count_this_rank;
-                    tr_row_this_rank   <= x.row_this_rank;
-                    tr_started_padding <= x.started_padding;
-                    configured <= CONFIGURED;
-                end
-                tagged Tag_RetileStreamify .x: begin
-                    trs_col_idx[0] <= x.col_idx;
-                    configured <= CONFIGURED;
-                end
-            endcase
-        end
-    endmethod
 
-    // ===================================================================
-    // METHOD: set_default_config
-    // ===================================================================
-    method Action set_default_config();
-        reconfiguring.send();
-        if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
-            case (active_op)
-                OP_BROADCAST: begin
-                    function Action set_false(Reg#(Bool) x) = action x <= False; endaction;
-                    mapM_(set_false, multiout_dequeued);
-                end
-                OP_COUNTER: begin
-                    ct_cur_idx[0] <= tagged Valid 0;
-                end
-                OP_PARTITION: begin
-                    function Action set_false(Reg#(Bool) x) = action x <= False; endaction;
-                    mapM_(set_false, multiout_dequeued);
-                end
-                OP_REPEAT_STATIC: begin
-                    rs_count <= tagged Valid 0;
-                end
-                OP_ACCUM_RETILE: begin
-                    ar_acc     <= 0;
-                    ar_col_ptr <= 0;
-                end
-                OP_TILED_RESHAPE: begin
-                    tr_col_this_rank   <= 0;
-                    tr_count_this_rank <= 0;
-                    tr_row_this_rank   <= 0;
-                    tr_started_padding <= False;
-                end
-                OP_TILED_RETILE_STREAMIFY: begin
-                    trs_col_idx[0] <= 0;
-                end
-            endcase
-            configured <= CONFIGURED;
-        end
+    method Bool all_outputs_end_token_dequeued();
+        Bool all_done = True;
+        for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1)
+            all_done = all_done && rg_output_end_acked[i];
+        return all_done;
     endmethod
 
     method Bool active();

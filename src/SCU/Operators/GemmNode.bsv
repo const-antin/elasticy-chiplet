@@ -8,6 +8,7 @@ import Connectable::*;
 import Configs::*;
 import FShow::*;
 import ConfigReg::*;
+import ALU::*;
 
 `include "DebugFlags.bsv"
 
@@ -18,6 +19,22 @@ import ConfigReg::*;
 `define DEBUG_GEMMNODE_DISPLAY(args) if (False) $display args
 `endif
 
+// Compact per-request metadata stashed across the GEMM pipeline latency.
+// The c_tile itself is fed into the pipeline as the accumulation input (x),
+// so only the small metadata fields need stashing — not the full tile.
+typedef struct {
+    Tile          a_tile;
+    GlobalPortID  a_id;
+    MessageCtr    a_ctr;
+    StopToken     a_st;
+    InnerPosition a_cnt;
+    EndToken      a_et;
+    GlobalPortID  c_id;
+    StopToken     c_st;
+    InnerPosition c_cnt;
+    EndToken      c_et;
+} GemmStash deriving (Bits);
+
 interface GemmNode_IFC;
     interface RecvCommit#(ChannelMessageBits) recv_a;
     interface RecvCommit#(ChannelMessageBits) recv_b;
@@ -26,18 +43,19 @@ interface GemmNode_IFC;
     interface SendCommit#(Maybe#(ChannelMessageBits)) send_b;
     interface SendCommit#(Maybe#(ChannelMessageBits)) send_c;
 
-    method Action set_new_config_raw(Maybe#(GemmNodeConfig) cfg);
+    interface SendCommit#(ChannelMessageBodyBits) to_gemm_a;
+    interface SendCommit#(ChannelMessageBodyBits) to_gemm_b;
+    interface SendCommit#(ChannelMessageBodyBits) to_gemm_x;
+    interface RecvCommit#(ChannelMessageBodyBits) from_gemm;
 
+    method Action set_new_config_raw(Maybe#(GemmNodeConfig) cfg);
     method Bool all_outputs_end_token_dequeued();
 endinterface
 
 module mkGemmNode#(
-    function Tile compute_product(Tile a, Tile b),
-    function Tile accumulate(Tile partial, Tile incoming),
     Bit#(4) stage_position
     ) (GemmNode_IFC);
 
-    // Configurable parameters
     Reg#(UInt#(8)) num_weight_loads_reg <- mkReg(0);
     Reg#(UInt#(8)) size_reg <- mkReg(0);
     Reg#(Bool) is_left_reg <- mkReg(False);
@@ -46,11 +64,7 @@ module mkGemmNode#(
     PulseWire reconfiguring <- mkPulseWire;
     Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
 
-    // Phase = compute count (UInt#(8)), reset to 0 after drain
     Reg#(UInt#(8)) phase <- mkConfigReg(0);
-
-    // Stored weight: ConfigReg avoids CReg port scheduling edges
-    // that would create cycles through RL_apply_state/reconfiguring.
     Reg#(Maybe#(Tile)) stored_weight <- mkConfigReg(tagged Invalid);
 
     // Input wires
@@ -58,36 +72,37 @@ module mkGemmNode#(
     Wire#(Maybe#(ChannelMessage)) input_b <- mkDWire(tagged Invalid);
     Wire#(Maybe#(ChannelMessage)) input_c <- mkDWire(tagged Invalid);
 
-    // Combinational outputs (DWires)
-    Wire#(Maybe#(ChannelMessage)) output_a <- mkDWire(tagged Invalid);
-    Wire#(Maybe#(ChannelMessage)) output_b <- mkDWire(tagged Invalid);
-    Wire#(Maybe#(ChannelMessage)) output_c <- mkDWire(tagged Invalid);
-
-    // Accept signals for A and C inputs
+    // Accept signals (driven directly by send_to_gemm / load_weights)
     Wire#(Bool) accept_a_wire <- mkDWire(False);
     Wire#(Bool) accept_c_wire <- mkDWire(False);
 
-    // CReg-based ack tracking:
-    //   port [0]: produce rule (compute) writes
-    //   port [1]: interface ack methods write
-    //   port [2]: accept rule reads + resets
-    Reg#(Bool) a_has_been_dequeued[3] <- mkCReg(3, False);
-    Reg#(Bool) c_has_been_dequeued[3] <- mkCReg(3, False);
-
-    // B-channel loading counter (CReg):
-    //   port [0]: load_weights rule (reset on store)
-    //   port [1]: send_b.ack() (increment on passthrough ack)
+    // Weight-loading state
     Reg#(UInt#(8)) load_weights_ctr[2] <- mkCReg(2, 0);
-
-    // B input acceptance: fires from store (load_weights) or passthrough ack (send_b)
     PulseWire dequeue_b <- mkPulseWireOR;
     Wire#(Bool) do_dequeue_b_wire <- mkDWire(False);
+    Wire#(Maybe#(ChannelMessage)) output_b <- mkDWire(tagged Invalid);
 
+    // End-token tracking
     Reg#(Bool) rg_end_a[2] <- mkCReg(2, True);
     Reg#(Bool) rg_end_b[2] <- mkCReg(2, True);
     Reg#(Bool) rg_end_c[2] <- mkCReg(2, True);
 
-    // ======== PRODUCE RULES ========
+    // ---- GEMM pipeline FIFOs ----
+    FIFOF#(Tile) gemm_a_fifo <- mkFIFOF;
+    FIFOF#(Tile) gemm_b_fifo <- mkFIFOF;
+    FIFOF#(Tile) gemm_x_fifo <- mkFIFOF;
+    FIFOF#(Tile) gemm_res_fifo <- mkFIFOF;
+
+    // Pipelined stash: one entry per in-flight GEMM, metadata only
+    FIFOF#(GemmStash) stash <- mkSizedFIFOF(valueOf(TILE_SIZE));
+
+    // Output FIFOs (buffered so recv_from_gemm doesn't block the pipeline)
+    FIFOF#(ChannelMessage) out_a_fifo <- mkFIFOF;
+    FIFOF#(ChannelMessage) out_c_fifo <- mkFIFOF;
+    PulseWire ack_out_a <- mkPulseWire;
+    PulseWire ack_out_c <- mkPulseWire;
+
+    // ======== WEIGHT LOADING ========
 
     rule load_weights if (
         !reconfiguring &&&
@@ -104,88 +119,130 @@ module mkGemmNode#(
                         id: b_msg.id,
                         ctr: 0
                     };
-                    // `DEBUG_GEMMNODE_DISPLAY(("GemmNode[%0d]: loading PASSTHROUGH cur=%0d tile=%0h st=%0d", stage_position, load_weights_ctr[0], b_tile, st));
                 end else if (!isValid(stored_weight)) begin
                     stored_weight <= tagged Valid b_tile;
                     dequeue_b.send();
                     load_weights_ctr[0] <= 0;
-                    // `DEBUG_GEMMNODE_DISPLAY(("GemmNode[%0d]: loading STORE cur=%0d tile=%0h st=%0d", stage_position, load_weights_ctr[0], b_tile, st));
                 end
             end
         end
     endrule
 
-    rule compute if (
+    // ======== PIPELINED GEMM SEND ========
+    // Fires every cycle inputs are available and FIFOs have space.
+    // Accumulation tile (c or zero) goes into the pipeline as x.
+
+    rule send_to_gemm if (
         !reconfiguring &&&
         configured == CONFIGURED &&&
         stored_weight matches tagged Valid .sw_tile &&&
         (is_left_reg || isValid(input_c))
     );
-        if (input_a.body matches tagged Tag_Inner .inner_tuple_a) begin
-            let {a_data, a_st, a_inner_count, a_end_token} = inner_tuple_a;
+        if (input_a.body matches tagged Tag_Inner .it_a) begin
+            let {a_data, a_st, a_cnt, a_et} = it_a;
             if (a_data matches tagged Tag_Tile .a_tile) begin
-                let pres = compute_product(a_tile, sw_tile);
+                Tile x_tile = 0;
+                GlobalPortID  meta_c_id  = input_a.id;
+                StopToken     meta_c_st  = a_st;
+                InnerPosition meta_c_cnt = a_cnt;
+                EndToken      meta_c_et  = a_et;
 
-                if (is_left_reg) begin
-                    if (!c_has_been_dequeued[0]) begin
-                        output_c <= tagged Valid ChannelMessage {
-                            body: tagged Tag_Inner tuple4(tagged Tag_Tile pres, a_st, a_inner_count + 1, a_end_token),
-                            id: input_a.id,
-                            ctr: 0
-                        };
-                    end
-                end else if (input_c matches tagged Valid .c_msg &&&
-                             c_msg.body matches tagged Tag_Inner .inner_tuple_c) begin
-                    let {c_data, c_st, c_inner_count, c_end_token} = inner_tuple_c;
-                    if (c_data matches tagged Tag_Tile .c_tile) begin
-                        let out_tile = accumulate(pres, c_tile);
-                        if (!c_has_been_dequeued[0])
-                            output_c <= tagged Valid ChannelMessage {
-                                body: tagged Tag_Inner tuple4(tagged Tag_Tile out_tile, c_st, c_inner_count + 1, c_end_token),
-                                id: c_msg.id,
-                                ctr: 0
-                            };
+                if (!is_left_reg) begin
+                    if (input_c matches tagged Valid .c_msg &&&
+                        c_msg.body matches tagged Tag_Inner .it_c) begin
+                        let {c_data, c_st, c_cnt, c_et} = it_c;
+                        if (c_data matches tagged Tag_Tile .c_tile) begin
+                            x_tile     = c_tile;
+                            meta_c_id  = c_msg.id;
+                            meta_c_st  = c_st;
+                            meta_c_cnt = c_cnt;
+                            meta_c_et  = c_et;
+                        end
                     end
                 end
 
-                if (!is_top_reg && !a_has_been_dequeued[0]) begin
-                    output_a <= tagged Valid ChannelMessage {
-                        body: tagged Tag_Inner tuple4(a_data, a_st, a_inner_count + 1, a_end_token),
-                        id: input_a.id,
-                        ctr: input_a.ctr
-                    };
+                gemm_a_fifo.enq(a_tile);
+                gemm_b_fifo.enq(sw_tile);
+                gemm_x_fifo.enq(x_tile);
+                stash.enq(GemmStash {
+                    a_tile: a_tile, a_id: input_a.id, a_ctr: input_a.ctr,
+                    a_st: a_st, a_cnt: a_cnt, a_et: a_et,
+                    c_id: meta_c_id, c_st: meta_c_st, c_cnt: meta_c_cnt, c_et: meta_c_et
+                });
+
+                accept_a_wire <= True;
+                if (!is_left_reg) accept_c_wire <= True;
+
+                if (phase + 1 >= size_reg) begin
+                    stored_weight <= tagged Invalid;
+                    phase <= 0;
                 end else begin
-                    a_has_been_dequeued[0] <= True;
+                    phase <= phase + 1;
                 end
             end
         end
     endrule
 
-    // ======== ACCEPT RULE ========
+    // ======== PIPELINED GEMM RECEIVE ========
+    // Result already includes the accumulation (GEMM + x).
 
-    rule accept if (!reconfiguring &&& configured == CONFIGURED);
-        if (a_has_been_dequeued[2] && c_has_been_dequeued[2]) begin
-            accept_a_wire <= True;
-            if (!is_left_reg) accept_c_wire <= True;
+    rule recv_from_gemm if (
+        !reconfiguring &&
+        out_c_fifo.notFull &&
+        (is_top_reg || out_a_fifo.notFull)
+    );
+        let pres = gemm_res_fifo.first;
+        gemm_res_fifo.deq;
+        let meta = stash.first;
+        stash.deq;
 
-            if (phase + 1 >= size_reg) begin
-                stored_weight <= tagged Invalid;
-                phase <= 0;
-                // `DEBUG_GEMMNODE_DISPLAY(("GemmNode[%0d]: DRAIN phase=%0d -> 0", stage_position, phase));
-            end else begin
-                phase <= phase + 1;
-            end
-
-            a_has_been_dequeued[2] <= False;
-            c_has_been_dequeued[2] <= False;
+        if (is_left_reg) begin
+            out_c_fifo.enq(ChannelMessage {
+                body: tagged Tag_Inner tuple4(tagged Tag_Tile pres, meta.a_st, meta.a_cnt + 1, meta.a_et),
+                id: meta.a_id,
+                ctr: 0
+            });
+        end else begin
+            out_c_fifo.enq(ChannelMessage {
+                body: tagged Tag_Inner tuple4(tagged Tag_Tile pres, meta.c_st, meta.c_cnt + 1, meta.c_et),
+                id: meta.c_id,
+                ctr: 0
+            });
         end
+
+        if (!is_top_reg) begin
+            out_a_fifo.enq(ChannelMessage {
+                body: tagged Tag_Inner tuple4(tagged Tag_Tile meta.a_tile, meta.a_st, meta.a_cnt + 1, meta.a_et),
+                id: meta.a_id,
+                ctr: meta.a_ctr
+            });
+        end
+    endrule
+
+    // Dequeue output FIFOs on ack (via PulseWire to avoid implicit conditions on ack methods)
+    rule consume_out_a if (ack_out_a);
+        if (channel_message_inner_stream_end(out_a_fifo.first))
+            rg_end_a[1] <= True;
+        out_a_fifo.deq;
+    endrule
+
+    rule consume_out_c if (ack_out_c);
+        if (channel_message_inner_stream_end(out_c_fifo.first))
+            rg_end_c[1] <= True;
+        out_c_fifo.deq;
     endrule
 
     rule do_dequeue_b_rule if (dequeue_b);
         do_dequeue_b_wire <= True;
     endrule
 
-    // ---- Configuration methods ----
+    // ---- CommitIfc wrappers for GEMM pipeline ----
+    SendCommit#(Tile) to_gemm_a_ifc <- mkSendCommit(gemm_a_fifo);
+    SendCommit#(Tile) to_gemm_b_ifc <- mkSendCommit(gemm_b_fifo);
+    SendCommit#(Tile) to_gemm_x_ifc <- mkSendCommit(gemm_x_fifo);
+    RecvCommit#(Tile) from_gemm_ifc <- mkRecvCommit(gemm_res_fifo);
+
+    // ---- Configuration ----
     method Action set_new_config_raw(Maybe#(GemmNodeConfig) cfg);
         reconfiguring.send();
 
@@ -197,10 +254,8 @@ module mkGemmNode#(
             phase <= 0;
             stored_weight <= tagged Invalid;
             load_weights_ctr[0] <= 0;
-            a_has_been_dequeued[0] <= False;
-            c_has_been_dequeued[0] <= False;
             configured <= CONFIGURED;
-            rg_end_a[0] <= False;
+            rg_end_a[0] <= x.is_top;
             rg_end_b[0] <= False;
             rg_end_c[0] <= False;
         end else begin
@@ -211,12 +266,11 @@ module mkGemmNode#(
         end
     endmethod
 
-
     method Bool all_outputs_end_token_dequeued();
         return (rg_end_a[1] && rg_end_b[1] && rg_end_c[1]);
     endmethod
 
-    // ---- CommitIfc interfaces ----
+    // ---- External CommitIfc interfaces ----
     interface RecvCommit recv_a;
         method Action datain(ChannelMessageBits msg_bits);
             input_a <= unpack(msg_bits);
@@ -246,21 +300,20 @@ module mkGemmNode#(
 
     interface SendCommit send_a;
         method Action ack();
-            if (maybe_channel_inner_stream_end(output_a)) begin
-                rg_end_a[1] <= True;
-            end
-            a_has_been_dequeued[1] <= True;
+            ack_out_a.send();
         endmethod
         method Maybe#(ChannelMessageBits) dataout();
-            return fmap(pack, output_a);
+            if (out_a_fifo.notEmpty)
+                return tagged Valid pack(out_a_fifo.first);
+            else
+                return tagged Invalid;
         endmethod
     endinterface
 
     interface SendCommit send_b;
         method Action ack();
-            if (maybe_channel_inner_stream_end(output_b)) begin
+            if (maybe_channel_inner_stream_end(output_b))
                 rg_end_b[1] <= True;
-            end
             dequeue_b.send();
             load_weights_ctr[1] <= load_weights_ctr[1] + 1;
         endmethod
@@ -271,14 +324,19 @@ module mkGemmNode#(
 
     interface SendCommit send_c;
         method Action ack();
-            if (maybe_channel_inner_stream_end(output_c)) begin
-                rg_end_c[1] <= True;
-            end
-            c_has_been_dequeued[1] <= True;
+            ack_out_c.send();
         endmethod
         method Maybe#(ChannelMessageBits) dataout();
-            return fmap(pack, output_c);
+            if (out_c_fifo.notEmpty)
+                return tagged Valid pack(out_c_fifo.first);
+            else
+                return tagged Invalid;
         endmethod
     endinterface
+
+    interface to_gemm_a = to_gemm_a_ifc;
+    interface to_gemm_b = to_gemm_b_ifc;
+    interface to_gemm_x = to_gemm_x_ifc;
+    interface from_gemm = from_gemm_ifc;
 
 endmodule

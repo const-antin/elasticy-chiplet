@@ -9,6 +9,7 @@ import ConfigReg::*;
 import Configs::*;
 import SpecialFIFOs::*;
 import CommitIfc::*;
+import Connectable::*;
 import ALU::*;
 import AccumBigTile::*;
 
@@ -85,6 +86,7 @@ function Tuple2#(
     return tuple2(input_indices, output_indices);
 endfunction
 
+(* mutually_exclusive = "accum_run_accum, accumbigtile_compute, unarymap_push_request, binarymap_push_request" *)
 module mkReconfigurableComputeUnit#(
     Vector#(NUM_PORTS, FIFOF#(ChannelMessageBits)) inputs,
     Vector#(NUM_PORTS, FIFOF#(ChannelMessageBits)) outputs,
@@ -92,20 +94,48 @@ module mkReconfigurableComputeUnit#(
     Bit#(4) id
 ) (ReconfigurableComputeUnit_IFC);
 
-    // NOTE: BSV interface methods are single-ported resources. Since we feed
-    // `compute_binary` into multiple operators, we instantiate separate ALUs
-    // to avoid "needs more than 1 ports" elaboration errors.
-    ALU alu_accum <- mkALU();
-    ALU alu_unary <- mkALU();
-    ALU alu_binary <- mkALU();
-    ALU alu_accumbigtile <- mkALU();
+    SharedALU#(3, 1) alu <- mkSharedScalarALU();
     PulseWire reconfiguring <- mkPulseWire;
 
     // Operators (always instantiated; config selects which one is active)
-    let accum <- mkAccum(alu_accum.compute_binary, id);
-    let accumbigtile <- mkAccumBigTile(alu_accumbigtile.compute_binary, id);
-    let unarymap <- mkUnaryMap(alu_unary.compute_unary, id);
-    let binarymap <- mkBinaryMap(alu_binary.compute_binary, id);
+    let accum        <- mkAccum(alu.binary[0].compute, id);
+    let accumbigtile <- mkAccumBigTile(alu.binary[1].compute, id);
+    let binarymap    <- mkBinaryMap(id);
+    let unarymap     <- mkUnaryMap(id);
+
+    // Bridge: BinaryMap CommitIfc ↔ SharedScalarALU binary port 2
+    FIFOF#(BinaryALURequest) bin_bridge_req <- mkFIFOF;
+    FIFOF#(Tile)             bin_bridge_res <- mkFIFOF;
+
+    rule binary_bridge;
+        let {x, y, o} = bin_bridge_req.first;
+        bin_bridge_req.deq;
+        let r <- alu.binary[2].compute(x, y, o);
+        bin_bridge_res.enq(r);
+    endrule
+
+    RecvCommit#(BinaryALURequest) bin_bridge_recv <- mkRecvCommit(bin_bridge_req);
+    SendCommit#(Tile)             bin_bridge_send <- mkSendCommit(bin_bridge_res);
+
+    mkConnection(binarymap.to_alu,  bin_bridge_recv);
+    mkConnection(bin_bridge_send,   binarymap.from_alu);
+
+    // Bridge: UnaryMap CommitIfc ↔ SharedScalarALU unary port 0
+    FIFOF#(UnaryALURequest) un_bridge_req <- mkFIFOF;
+    FIFOF#(Tile)            un_bridge_res <- mkFIFOF;
+
+    rule unary_bridge;
+        let {x, o} = un_bridge_req.first;
+        un_bridge_req.deq;
+        let r <- alu.unary[0].compute(x, o);
+        un_bridge_res.enq(r);
+    endrule
+
+    RecvCommit#(UnaryALURequest) un_bridge_recv <- mkRecvCommit(un_bridge_req);
+    SendCommit#(Tile)            un_bridge_send <- mkSendCommit(un_bridge_res);
+
+    mkConnection(unarymap.to_alu,  un_bridge_recv);
+    mkConnection(un_bridge_send,   unarymap.from_alu);
 
     // Logical -> physical port selectors (MetaUnit-style)
     Reg#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS))))) input_selector <- mkReg(replicate(tagged Invalid));
@@ -163,19 +193,18 @@ module mkReconfigurableComputeUnit#(
 
     function Bool notForUnit(Integer idx);
         Bool r = True;
-        if (inputs[idx].notEmpty) begin
-            ChannelMessage cm_idx = unpack(inputs[idx].first);
-            for (Integer logical = 0; logical < valueOf(NUM_PORTS); logical = logical + 1) begin
-                if (
-                    input_selector[logical] matches tagged Valid .phys
-                    &&& phys == fromInteger(idx)
-                    &&& cm_idx.body matches tagged Tag_Inner .inner_tuple
-                    &&& isValid(my_id)
-                    &&& cm_idx.id.sid == my_id.Valid.sid
-                    &&& tpl_3(inner_tuple) == unpack(zeroExtend(id))
-                ) begin
-                    r = False;
-                end
+        ChannelMessage cm_idx = unpack(inputs[idx].first);
+        for (Integer logical = 0; logical < valueOf(NUM_PORTS); logical = logical + 1) begin
+            if (
+                input_selector[logical] matches tagged Valid .phys
+                &&& phys == fromInteger(idx)
+                &&& inputs[idx].notEmpty
+                &&& cm_idx.body matches tagged Tag_Inner .inner_tuple
+                &&& isValid(my_id)
+                &&& cm_idx.id.sid == my_id.Valid.sid
+                &&& tpl_3(inner_tuple) == unpack(zeroExtend(id))
+            ) begin
+                r = False;
             end
         end
         return r;
@@ -192,32 +221,25 @@ module mkReconfigurableComputeUnit#(
         end
 
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
-            if (inputs[i].notEmpty) begin
-                Bool not_for_unit_i = notForUnit(i);
-                ChannelMessage cm_i = unpack(inputs[i].first);
-                if (not_for_unit_i &&& outputs[i].notFull &&&
-                    cm_i.body matches tagged Tag_Inner .inner_tuple
-                    &&& isValid(my_id)
-                    &&& cm_i.id.sid == my_id.Valid.sid
-                    &&& tpl_3(inner_tuple) == unpack(zeroExtend(id))) begin
-                    let {inner_data, st, inner_count, end_token} = inner_tuple;
-                    let next_tuple = tuple4(inner_data, st, inner_count + 1, end_token);
-                    outputs[i].enq(pack(ChannelMessage { body: tagged Tag_Inner next_tuple, id: cm_i.id }));
-                    passed_through[i] <= True;
-                end else if (sel_inverse[i] matches tagged Valid .logical
-                    &&& outputs[i].notFull
-                    &&& unit_outputs_standard_order[logical] matches tagged Valid {.out, .ack}) begin
-                    ack();
-                    outputs[i].enq(out);
-                end else if (not_for_unit_i &&& outputs[i].notFull) begin
-                    outputs[i].enq(inputs[i].first);
-                    passed_through[i] <= True;
-                end
+            Bool not_for_unit_i = notForUnit(i);
+            ChannelMessage cm_i = unpack(inputs[i].first);
+            if (inputs[i].notEmpty &&& not_for_unit_i &&& outputs[i].notFull &&&
+                cm_i.body matches tagged Tag_Inner .inner_tuple
+                &&& isValid(my_id)
+                &&& cm_i.id.sid == my_id.Valid.sid
+                &&& tpl_3(inner_tuple) == unpack(zeroExtend(id))) begin
+                let {inner_data, st, inner_count, end_token} = inner_tuple;
+                let next_tuple = tuple4(inner_data, st, inner_count + 1, end_token);
+                outputs[i].enq(pack(ChannelMessage { body: tagged Tag_Inner next_tuple, id: cm_i.id }));
+                passed_through[i] <= True;
             end else if (sel_inverse[i] matches tagged Valid .logical
                 &&& outputs[i].notFull
                 &&& unit_outputs_standard_order[logical] matches tagged Valid {.out, .ack}) begin
                 ack();
                 outputs[i].enq(out);
+            end else if (inputs[i].notEmpty &&& not_for_unit_i &&& outputs[i].notFull) begin
+                outputs[i].enq(inputs[i].first);
+                passed_through[i] <= True;
             end
         end
     endrule

@@ -33,7 +33,7 @@ typedef enum {
 
 module mkAccumBigTile#(
     // Interface to ALU
-    function Tile compute_binary(Tile x, Tile y, Opcode opc),
+    function ActionValue#(Tile) compute_binary(Tile x, Tile y, Opcode opc),
     Bit#(4) stage_position
     ) (AccumBigTile_IFC);
 
@@ -75,7 +75,7 @@ module mkAccumBigTile#(
             input_from_ext matches tagged Valid .cur &&& cur.body matches tagged Tag_Inner .cur_inner &&&
             input_from_pmu matches tagged Valid .acc &&& acc.body matches tagged Tag_Inner .acc_inner &&& 
             state == AccumBigTile_Accum) begin 
-            let out = compute_binary(tpl_1(cur_inner).Tag_Tile, tpl_1(acc_inner).Tag_Tile, opc);
+            let out <- compute_binary(tpl_1(cur_inner).Tag_Tile, tpl_1(acc_inner).Tag_Tile, opc);
 
             let st = tpl_2(cur_inner);
             if (st >= rank) begin

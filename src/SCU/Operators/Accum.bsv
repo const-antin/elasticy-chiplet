@@ -25,7 +25,7 @@ interface Accum_IFC;
 endinterface
 
 module mkAccum#(
-    function Tile compute_binary(Tile x, Tile y, Opcode opc),
+    function ActionValue#(Tile) compute_binary(Tile x, Tile y, Opcode opc),
     Bit#(4) stage_position
     ) (Accum_IFC);
 
@@ -51,7 +51,7 @@ module mkAccum#(
             let in_tile = tpl_1(inner_tuple).Tag_Tile;
             Tile new_acc = ?;
             if (isValid(acc)) begin
-                new_acc = compute_binary(acc.Valid, in_tile, opc);
+                new_acc <- compute_binary(acc.Valid, in_tile, opc);
             end else begin
                 new_acc = in_tile;
             end

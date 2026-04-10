@@ -18,8 +18,8 @@ import ConfigReg::*;
 import Connectable::*;
 import CommitToFIFO_DataPTarget::*;
 import PMUTypes::*;
+import BSV_PMU::*;
 import GetPut::*;
-// State typedef moved to Reconfigurable_Any.bsv
 
 `include "DebugFlags.bsv"
 `ifdef DEBUG_RECONFIGURABLE_PMU_3META_COMPUTE
@@ -81,14 +81,10 @@ interface ReconfigurablePMU_3META_COMPUTE;
 
     interface Vector#(NUM_PORTS, PublicOutputHandshake) public_output_handshakes;
     method Action print_pmu_stats();
-    (* always_ready *)
-    method Bool offchip_read_credit_wanted();
-    (* always_ready *)
-    method Bool offchip_write_credit_wanted();
-    (* always_ready, always_enabled *)
-    method Action offchip_read_credit_grant(Bool g);
-    (* always_ready, always_enabled *)
-    method Action offchip_write_credit_grant(Bool g);
+
+    interface Get#(OCWriteReqBits) pmu_oc_wr;
+    interface Get#(OCReadReqBits)  pmu_oc_rd_req;
+    interface Put#(OCReadRspBits)  pmu_oc_rd_rsp;
 endinterface 
 
 (* synthesize *)
@@ -145,15 +141,11 @@ module mkReconfigurablePMU_3META_COMPUTE#(
     RecvCommitToFIFOF#(ChannelMessageBits) neighborInAdapter <- mkRecvCommitToFIFOF;
     SendCommitToFIFOF#(DataWithPTarget) neighborOutAdapter <- mkFIFOFToSendCommitDataWithPTarget;
 
-    // Stages (always instantiated)
-    Wire#(Bool) oc_rd_grant_w <- mkDWire(False);
-    Wire#(Bool) oc_wr_grant_w <- mkDWire(False);
-
     let pmu1 <- mkMemoryUnit(internal_fifos[0], internal_fifos[1], id, x, y, 0, neighborInAdapter.fifof, neighborOutAdapter.fifof, neighbor_flags);
 
     rule drive_pmu1_credit_grants;
-        pmu1.offchip_read_credit_grant(oc_rd_grant_w);
-        pmu1.offchip_write_credit_grant(oc_wr_grant_w);
+        pmu1.offchip_read_credit_grant(True);
+        pmu1.offchip_write_credit_grant(True);
     endrule
     let mu1 <- mkReconfigurableMetaUnit(internal_fifos[1], internal_fifos[2], id, 1);
     let mu2 <- mkReconfigurableMetaUnit(internal_fifos[2], internal_fifos[3], id, 2);
@@ -340,15 +332,9 @@ module mkReconfigurablePMU_3META_COMPUTE#(
         pmu1.print_stats();
     endmethod
 
-    method Bool offchip_read_credit_wanted() = pmu1.offchip_read_credit_wanted();
-    method Bool offchip_write_credit_wanted() = pmu1.offchip_write_credit_wanted();
-
-    method Action offchip_read_credit_grant(Bool g);
-        oc_rd_grant_w <= g;
-    endmethod
-    method Action offchip_write_credit_grant(Bool g);
-        oc_wr_grant_w <= g;
-    endmethod
+    interface pmu_oc_wr     = pmu1.pmu_oc_wr;
+    interface pmu_oc_rd_req = pmu1.pmu_oc_rd_req;
+    interface pmu_oc_rd_rsp = pmu1.pmu_oc_rd_rsp;
 
 endmodule
 endpackage

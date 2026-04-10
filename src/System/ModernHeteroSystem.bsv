@@ -31,7 +31,8 @@ import SchedulerImport::*;
 import SynthInterconnect::*;
 import SynthInvalidationArbiter::*;
 import PMUTypes::*;
-import OffChipCredit::*;
+import BSV_PMU::*;
+import ReconfigurableIOUnit::*;
 import SynthSchedulerSubs_IO::*;
 import SynthSchedulerSubs_GRID::*;
 import SynthSchedulerSubs_PMU::*;
@@ -46,6 +47,13 @@ interface ModernHeteroSystem;
     interface Scheduler#(NUM_PMU, MAX_STREAM_IDS_PER_TYPE, ReconfigurablePMU_3META_COMPUTE_Config) sched_pmu;
     method Bool is_initialized;
     method Action print_all_pmu_stats();
+
+    interface Vector#(NUM_IO, Get#(IOOCReadReqBits))   io_oc_rd_req;
+    interface Vector#(NUM_IO, Put#(IOOCReadRspBits))    io_oc_rd_rsp;
+    interface Vector#(NUM_IO, Get#(IOOCWriteReqBits))   io_oc_wr;
+    interface Vector#(NUM_PMU, Get#(OCWriteReqBits))    pmu_oc_wr;
+    interface Vector#(NUM_PMU, Get#(OCReadReqBits))     pmu_oc_rd_req;
+    interface Vector#(NUM_PMU, Put#(OCReadRspBits))     pmu_oc_rd_rsp;
 endinterface
 
 Integer n_io  = valueOf(NUM_IO);
@@ -71,48 +79,10 @@ module mkModernHeteroSystem (ModernHeteroSystem);
     Integer n_pmu = valueOf(NUM_PMU);
     Integer n_ports = valueOf(NUM_PORTS);
     Integer n_resources = valueOf(NUM_RESOURCES);
-    Integer n_oci = valueOf(OFFCHIP_CREDIT_CLIENTS);
 
     VCInterconnectIfc#(HETERO_IC_WIDTH, HETERO_IC_HEIGHT, NUM_PORTS) vc_interconnect <- mkVCInterconnect_ModernHeteroSystem;
     NeighborInterconnectIfc#(NUM_PMUS_X, NUM_PMUS_Y) neighbor_interconnect <- mkNeighborInterconnect_PMUGrid;
     InstructionDecoder#(AnyGroupConfig, NUM_MAX_INSTRUCTIONS) instruction_decoder <- mkInstructionDecoder;
-
-    // Shared off-chip credits: sample IO+PMU wants each cycle; arbiter debits pools and drives grants.
-    Vector#(OFFCHIP_HUB_MAX_CLIENTS, Reg#(Bool)) oc_rd_want <- replicateM(mkConfigReg(False));
-    Vector#(OFFCHIP_HUB_MAX_CLIENTS, Reg#(Bool)) oc_wr_want <- replicateM(mkConfigReg(False));
-
-    function Bool fnOcReadWant(UInt#(8) j);
-        Bool b = False;
-        for (Integer x = 0; x < valueOf(OFFCHIP_HUB_MAX_CLIENTS); x = x + 1)
-            if (j == fromInteger(x))
-                b = readReg(oc_rd_want[x]);
-        return b;
-    endfunction
-    function Bool fnOcWriteWant(UInt#(8) j);
-        Bool wb = False;
-        for (Integer x = 0; x < valueOf(OFFCHIP_HUB_MAX_CLIENTS); x = x + 1)
-            if (j == fromInteger(x))
-                wb = readReg(oc_wr_want[x]);
-        return wb;
-    endfunction
-    function UInt#(32) fnOcReadCost(UInt#(8) j);
-        return fromInteger(valueOf(OFFCHIP_READ_BURST_CREDITS));
-    endfunction
-    function UInt#(32) fnOcWriteCost(UInt#(8) j);
-        return fromInteger(valueOf(OFFCHIP_WRITE_OC_TILE_CREDITS));
-    endfunction
-
-    OffChipCreditHubIfc oc_hub <- mkOffChipCreditMultiArbiter(
-        n_oci,
-        fromInteger(valueOf(OFFCHIP_READ_REFILL_PER_CYCLE)),
-        fromInteger(valueOf(OFFCHIP_WRITE_REFILL_PER_CYCLE)),
-        fromInteger(valueOf(OFFCHIP_READ_BUCKET_MAX)),
-        fromInteger(valueOf(OFFCHIP_WRITE_BUCKET_MAX)),
-        fnOcReadWant,
-        fnOcReadCost,
-        fnOcWriteWant,
-        fnOcWriteCost
-    );
 
     // Grid position helpers (derived from GRID_N)
     function XLoc io_x(Integer i);
@@ -135,7 +105,7 @@ module mkModernHeteroSystem (ModernHeteroSystem);
     function XLoc cu_x(Integer i);   return fromInteger(2*(i % n) + 2);  endfunction
     function YLoc cu_y(Integer i);   return fromInteger(2*(i / n) + 2);  endfunction
 
-    // IO units (off-chip credit client ids 0 .. n_io-1)
+    // IO units
     Vector#(NUM_IO, ReconfigurableIO_3META) io_units = newVector;
     for (Integer i = 0; i < valueOf(NUM_IO); i = i + 1) begin
         io_units[i] <- mkReconfigurableIO_3META(Location { x: to_xloc(io_x(fromInteger(i))), y: to_yloc(io_y(fromInteger(i))) });
@@ -172,68 +142,6 @@ module mkModernHeteroSystem (ModernHeteroSystem);
         );
     end
 
-    // One rule per client: sampling all wants in a single rule makes BSC schedule/codegen a
-    // cross-product across every PMU (huge VP muxes, multi-GB compile RAM).
-    // No fire_when_enabled on samples: they write oc_*_want; offchip_credit_arb reads it —
-    // fire_when_enabled on samples can starve the arb (grants stuck, IO/PMU credit-gated).
-    for (Integer j = 0; j < n_io; j = j + 1) begin
-        rule oc_sample_io_offchip_want;
-            oc_rd_want[j] <= io_units[j].offchip_read_credit_wanted();
-            oc_wr_want[j] <= io_units[j].offchip_write_credit_wanted();
-        endrule
-    end
-    for (Integer i = 0; i < n_pmu; i = i + 1) begin
-        rule oc_sample_pmu_offchip_want;
-            oc_rd_want[n_io + i] <= pmu_units[i].offchip_read_credit_wanted();
-            oc_wr_want[n_io + i] <= pmu_units[i].offchip_write_credit_wanted();
-        endrule
-    end
-    // Slots [n_oci .. OFFCHIP_HUB_MAX_CLIENTS) stay False (Reg reset). Do not add per-index
-    // clear rules: each would write oc_*_want and conflict with offchip_credit_arb reading
-    // the full vector — dozens of fire_when_enabled clears starve the arbiter (grants stuck
-    // false; IO read path never opens in sim).
-
-    for (Integer i = 0; i < n_io; i = i + 1) begin
-        rule oc_drive_io_grants;
-            io_units[i].offchip_read_credit_grant(oc_hub.read_granted(fromInteger(i)));
-            io_units[i].offchip_write_credit_grant(oc_hub.write_granted(fromInteger(i)));
-        endrule
-    end
-    for (Integer i = 0; i < n_pmu; i = i + 1) begin
-        rule oc_drive_pmu_grants;
-            pmu_units[i].offchip_read_credit_grant(oc_hub.read_granted(fromInteger(n_io + i)));
-            pmu_units[i].offchip_write_credit_grant(oc_hub.write_granted(fromInteger(n_io + i)));
-        endrule
-    end
-
-    Reg#(UInt#(64)) oc_cnt_rd_stall <- mkReg(0);
-    Reg#(UInt#(64)) oc_cnt_wr_stall <- mkReg(0);
-    Reg#(UInt#(64)) oc_cnt_rd_grant <- mkReg(0);
-    Reg#(UInt#(64)) oc_cnt_wr_grant <- mkReg(0);
-    Reg#(UInt#(32)) oc_mon_cc <- mkReg(0);
-    rule oc_credit_monitor;
-        oc_mon_cc <= oc_mon_cc + 1;
-        UInt#(64) rd_s = 0; UInt#(64) wr_s = 0;
-        UInt#(64) rd_g = 0; UInt#(64) wr_g = 0;
-        for (Integer j = 0; j < n_oci; j = j + 1) begin
-            Bool rw = readReg(oc_rd_want[j]);
-            Bool ww = readReg(oc_wr_want[j]);
-            Bool rg = oc_hub.read_granted(fromInteger(j));
-            Bool wg = oc_hub.write_granted(fromInteger(j));
-            if (rw && !rg) rd_s = rd_s + 1;
-            if (ww && !wg) wr_s = wr_s + 1;
-            if (rg) rd_g = rd_g + 1;
-            if (wg) wr_g = wr_g + 1;
-        end
-        oc_cnt_rd_stall <= oc_cnt_rd_stall + rd_s;
-        oc_cnt_wr_stall <= oc_cnt_wr_stall + wr_s;
-        oc_cnt_rd_grant <= oc_cnt_rd_grant + rd_g;
-        oc_cnt_wr_grant <= oc_cnt_wr_grant + wr_g;
-        if (oc_mon_cc % 1024 == 0)
-            $display("[OC_CREDIT] cc=%0d rd_grants=%0d rd_stalls=%0d wr_grants=%0d wr_stalls=%0d",
-                oc_mon_cc, oc_cnt_rd_grant, oc_cnt_rd_stall, oc_cnt_wr_grant, oc_cnt_wr_stall);
-    endrule
-
     // Done signal vectors from group units
     function FIFOF#(Bool) get_done_io(ReconfigurableIO_3META x) = x.done;
     function FIFOF#(Bool) get_done_cu(ReconfigurableCOMPUTE_DIRECT x) = x.done;
@@ -268,8 +176,8 @@ module mkModernHeteroSystem (ModernHeteroSystem);
     rule demux_requests if (requests_all.notEmpty);
         let t = requests_all.first;
         let rc = tpl_2(t);
-        let id = request_id_of(rc);
-        case (id.sid.compute_type) matches
+        let id_val = request_id_of(rc);
+        case (id_val.sid.compute_type) matches
             ComputeType_IO: begin if (requests_io.notFull) begin requests_io.enq(t); requests_all.deq; end end
             ComputeType_CU: begin if (requests_cu.notFull) begin requests_cu.enq(t); requests_all.deq; end end
             ComputeType_MU: begin requests_all.deq; end
@@ -596,6 +504,13 @@ module mkModernHeteroSystem (ModernHeteroSystem);
         end
 
 
+    function Get#(IOOCReadReqBits)  fn_io_rd_req(Integer i)  = io_units[i].io_oc_rd_req;
+    function Put#(IOOCReadRspBits)  fn_io_rd_rsp(Integer i)  = io_units[i].io_oc_rd_rsp;
+    function Get#(IOOCWriteReqBits) fn_io_wr(Integer i)      = io_units[i].io_oc_wr;
+    function Get#(OCWriteReqBits)   fn_pmu_wr(Integer i)     = pmu_units[i].pmu_oc_wr;
+    function Get#(OCReadReqBits)    fn_pmu_rd_req(Integer i)  = pmu_units[i].pmu_oc_rd_req;
+    function Put#(OCReadRspBits)    fn_pmu_rd_rsp(Integer i)  = pmu_units[i].pmu_oc_rd_rsp;
+
     interface decoder = instruction_decoder;
     interface sched_io = scheduler_io;
     interface sched_compute = scheduler_compute;
@@ -607,6 +522,13 @@ module mkModernHeteroSystem (ModernHeteroSystem);
         for (Integer i = 0; i < fromInteger(valueOf(NUM_PMU)); i = i + 1)
             pmu_units[i].print_pmu_stats();
     endmethod
+
+    interface io_oc_rd_req  = genWith(fn_io_rd_req);
+    interface io_oc_rd_rsp  = genWith(fn_io_rd_rsp);
+    interface io_oc_wr      = genWith(fn_io_wr);
+    interface pmu_oc_wr     = genWith(fn_pmu_wr);
+    interface pmu_oc_rd_req = genWith(fn_pmu_rd_req);
+    interface pmu_oc_rd_rsp = genWith(fn_pmu_rd_rsp);
 
 endmodule
 

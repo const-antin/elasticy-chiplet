@@ -14,7 +14,7 @@ import HandshakeInput::*;
 import HandshakeOutput::*;
 import ConfigReg::*;
 import Connectable::*;
-// State typedef moved to Reconfigurable_Any.bsv
+import GetPut::*;
 
 function ChannelMessage as_channel_message(ChannelMessageBits data);
     return unpack(data);
@@ -48,36 +48,25 @@ interface ReconfigurableIO_3META;
     interface Vector#(NUM_PORTS, GetPortResponse) get_port_responses;
     interface Vector#(NUM_PORTS, PublicOutputHandshake) public_output_handshakes;
     interface FIFOF#(Bool) done;
-    (* always_ready *)
-    method Bool offchip_read_credit_wanted();
-    (* always_ready *)
-    method Bool offchip_write_credit_wanted();
-    (* always_ready, always_enabled *)
-    method Action offchip_read_credit_grant(Bool g);
-    (* always_ready, always_enabled *)
-    method Action offchip_write_credit_grant(Bool g);
+
+    interface Get#(IOOCReadReqBits)  io_oc_rd_req;
+    interface Put#(IOOCReadRspBits)  io_oc_rd_rsp;
+    interface Get#(IOOCWriteReqBits) io_oc_wr;
 endinterface
 
 (* synthesize *)
 module mkReconfigurableIO_3META#(Location location)(ReconfigurableIO_3META);
 
-    Wire#(Bool) oc_rd_grant_w <- mkDWire(False);
-    Wire#(Bool) oc_wr_grant_w <- mkDWire(False);
-
     /****** Internal Pipeline ******/
-    // Data in internal pipeline
     Vector#(TAdd#(NUM_STAGES, 1), Vector#(NUM_PORTS, FIFOF#(ChannelMessageBits))) internal_fifos <- replicateM(replicateM(mkPipelineFIFOF));
 
 
     /****** IO Interfaces ******/
-    // Data from interconnect: frominterconnect_fifof -> input_fifos -> input_adapter -> internal_fifos
     Vector#(NUM_PORTS, RecvCommitToFIFOF#(ChannelMessageBits)) frominterconnect_fifof <- replicateM(mkFIFOFToRecvCommitChannelMessageBits);
-    // This data is then put into the input_fifos
     Vector#(NUM_PORTS, FIFOF#(ChannelMessageBits)) input_fifos <- replicateM(mkPipelineFIFOF);
 
     FIFOF#(ChannelMessageBits) filtered_port0_fifo <- mkPipelineFIFOF;
 
-    // Input adaptation for opening and closing channels:
     function mkHandshakeTest(Integer i) = actionvalue
         let src = (i == 0) ? filtered_port0_fifo : frominterconnect_fifof[i].fifof;
         let x <- mkInputHandshake(src, input_fifos[i], location);
@@ -85,12 +74,10 @@ module mkReconfigurableIO_3META#(Location location)(ReconfigurableIO_3META);
     endactionvalue;
     Vector#(NUM_PORTS, InputHandshake_IFC) input_handshakes <- genWithM(mkHandshakeTest);
 
-    // Data into output: output_fifo -> output_units -> output_handshakes
     let output_fifo = internal_fifos[4];
     Vector#(NUM_PORTS, OutputHandshake_IFC) output_handshakes <- replicateM(mkOutputHandshake(location));
 
     /****** Configuration State ******/
-    // Configuration State
     Reg#(Vector#(NUM_PORTS, Maybe#(GlobalPortID))) targets <- mkReg(replicate(tagged Invalid));
     Reg#(Maybe#(GlobalPortID)) id <- mkReg(tagged Invalid);
     PulseWire reconfiguring <- mkPulseWire;
@@ -99,30 +86,10 @@ module mkReconfigurableIO_3META#(Location location)(ReconfigurableIO_3META);
     Reg#(Bool) done_sent <- mkReg(True);
 
     /****** Internal Units ******/
-    // Stages (always instantiated)
     let io1 <- mkReconfigurableIOUnit(internal_fifos[0], internal_fifos[1], id, 0);
     let mu1 <- mkReconfigurableMetaUnit(internal_fifos[1], internal_fifos[2], id, 1);
     let mu2 <- mkReconfigurableMetaUnit(internal_fifos[2], internal_fifos[3], id, 2);
     let mu3 <- mkReconfigurableMetaUnit(internal_fifos[3], internal_fifos[4], id, 3);
-
-    rule drive_io1_credit_grants;
-        io1.offchip_read_credit_grant(oc_rd_grant_w);
-        io1.offchip_write_credit_grant(oc_wr_grant_w);
-    endrule
-
-    // Snapshot io1's credit-wanted signals into ConfigRegs each cycle.
-    // The value methods below read ONLY these regs, making them CF with
-    // reconfigure_me (which writes io1 state through set_new_config).
-    // Without this, BSC sees the value methods' read-set overlapping
-    // reconfigure_me's write-set and marks them conflicting — any rule
-    // that calls the value method then permanently blocks reconfigure_me.
-    Reg#(Bool) rg_oc_rd_want[2] <- mkCReg(2, False);
-    Reg#(Bool) rg_oc_wr_want[2] <- mkCReg(2, False);
-
-    rule snapshot_credit_wants;
-        rg_oc_rd_want[1] <= io1.offchip_read_credit_wanted();
-        rg_oc_wr_want[1] <= io1.offchip_write_credit_wanted();
-    endrule
 
     Reg#(Bit#(32)) dbg_done_ctr <- mkReg(0);
     rule dbg_done_status if (configured && !done_sent);
@@ -164,10 +131,6 @@ module mkReconfigurableIO_3META#(Location location)(ReconfigurableIO_3META);
         endinterface;
     endfunction
 
-    // rule disp_configuration_fifo_first;
-    //     $display("First in configuration fifo: ", fshow(configuration_send_fifos[0].first));
-    // endrule 
-
     function Bool is_configuration(ChannelMessageBits raw);
         ChannelMessage cm = unpack(raw);
         case (cm.body) matches
@@ -198,8 +161,6 @@ module mkReconfigurableIO_3META#(Location location)(ReconfigurableIO_3META);
                 reconfiguring.send();
                 configured <= True;
                 done_sent <= False;
-                rg_oc_rd_want[0] <= False;
-                rg_oc_wr_want[0] <= False;
             end
         end
     endrule
@@ -217,7 +178,7 @@ module mkReconfigurableIO_3META#(Location location)(ReconfigurableIO_3META);
                     let raw_msg = input_fifos[i].first;
                     let cm = as_channel_message(raw_msg);
                     ChannelMessageBits enq_msg = raw_msg;
-                    if (cm.body matches tagged Tag_Data .d &&& isValid(id) &&& cm.id.sid == id.Valid.sid) begin // TODO: This will at some point also have to include Tag_EndToken
+                    if (cm.body matches tagged Tag_Data .d &&& isValid(id) &&& cm.id.sid == id.Valid.sid) begin
                         enq_msg = pack(ChannelMessage { body: tagged Tag_Inner tuple4(tpl_1(d), tpl_2(d), 0, tpl_3(d)), id: cm.id, ctr: cm.ctr });
                     end
                     internal_fifos[0][i].enq(enq_msg);
@@ -227,7 +188,6 @@ module mkReconfigurableIO_3META#(Location location)(ReconfigurableIO_3META);
         end
     endrule
     
-    // Ensure block tokens have priority over regular data messages
     rule attach_out if (!reconfiguring && isValid(id)); 
         for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin 
             if (output_fifo[i].notEmpty &&& targets[i] matches tagged Valid .tgt) begin 
@@ -240,11 +200,6 @@ module mkReconfigurableIO_3META#(Location location)(ReconfigurableIO_3META);
         end
     endrule 
 
-    // Drop messages once the output unit has acknowledged them (its recv.accept
-    // goes high in the same cycle that send.ack is called downstream).
-    // Also drain output FIFOs for ports whose target is Invalid (no downstream consumer).
-    // Also drain stale messages that attach_out cannot process (wrong SID, wrong
-    // message type, wrong pipeline stage) to prevent permanent pipeline blockage.
     rule accept_deq;
         for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
             if (output_handshakes[i].rcv.accept()) begin
@@ -267,22 +222,13 @@ module mkReconfigurableIO_3META#(Location location)(ReconfigurableIO_3META);
         end
     endrule
 
-    method Bool offchip_read_credit_wanted();
-        return rg_oc_rd_want[1];
-    endmethod
-    method Bool offchip_write_credit_wanted();
-        return rg_oc_wr_want[1];
-    endmethod
-    method Action offchip_read_credit_grant(Bool g);
-        oc_rd_grant_w <= g;
-    endmethod
-    method Action offchip_write_credit_grant(Bool g);
-        oc_wr_grant_w <= g;
-    endmethod
-
     interface recvs = map(get_recv, frominterconnect_fifof);
     interface sends = map(get_send, output_handshakes);
     interface get_port_responses = genWith(mkGetPortResponse);
     interface public_output_handshakes = map(get_public_output_handshake, output_handshakes);
     interface done = done_fifo;
+
+    interface io_oc_rd_req = io1.oc_rd_req;
+    interface io_oc_rd_rsp = io1.oc_rd_rsp;
+    interface io_oc_wr     = io1.oc_wr;
 endmodule
