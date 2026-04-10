@@ -21,8 +21,8 @@ def test_attention():
 
     # Input configuration
     n = 64  # We can vary this and use it for the same configuration
-    d = 128
-    d_qkv = 128
+    d = 512
+    d_qkv = 512
 
     tile_n = 32
     tile_d = d
@@ -218,7 +218,7 @@ def test_attention():
     elementwise_sum = UnaryMap(
         step_graph,
         accum_exp,
-        map_fn.RowWiseSum(),
+        map_fn.RowWiseSum(broadcast=True),
         write_back_mu=False,
         compute_bw=1024,
         group_id=SOFTMAX,
@@ -409,7 +409,7 @@ def test_attention():
     rowsum_z = UnaryMap(
         step_graph,
         accum_z,
-        map_fn.RowWiseSum(),
+        map_fn.RowWiseSum(broadcast=True),
         write_back_mu=False,
         compute_bw=1024,
         group_id=LAYERNORM,
@@ -465,7 +465,7 @@ def test_attention():
     rowsum_square_z = UnaryMap(
         step_graph,
         accum_square_z,
-        map_fn.RowWiseSum(),
+        map_fn.RowWiseSum(broadcast=True),
         write_back_mu=False,
         compute_bw=1024,
         group_id=LAYERNORM,
@@ -572,7 +572,7 @@ def test_attention():
 
     # ================ Print the STeP Graph ================
     OUTPUT_FILENAME = "elasticy_attention_layernorm"
-    save_graph_format(step_graph, OUTPUT_FILENAME, ["svg", "png"])
+    # save_graph_format(step_graph, OUTPUT_FILENAME, ["svg", "png"])
 
     # ================ Simulate & Check the output ================
 

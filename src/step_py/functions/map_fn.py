@@ -365,8 +365,9 @@ class RowWiseSum(MapFn):
     It uses the initial value as the first accumulator.
     """
 
-    def __init__(self):
+    def __init__(self, broadcast: bool = False):
         super().__init__()
+        self.broadcast = broadcast
 
     def apply(self, input_tp: Tuple) -> Union[Tile, DynTile]:
         if len(input_tp) != 1:
@@ -374,12 +375,26 @@ class RowWiseSum(MapFn):
 
         in_tile = input_tp[0]
 
-        if isinstance(in_tile, Tile):
-            return Tile(tile_dtype=in_tile.tile_dtype, shape=(in_tile.shape[0], 1))
-        elif isinstance(in_tile, DynTile):
-            return DynTile(tile_dtype=in_tile.tile_dtype, shape=(in_tile.shape[0], 1))
+        if not self.broadcast:
+            if isinstance(in_tile, Tile):
+                return Tile(tile_dtype=in_tile.tile_dtype, shape=(in_tile.shape[0], 1))
+            elif isinstance(in_tile, DynTile):
+                return DynTile(
+                    tile_dtype=in_tile.tile_dtype, shape=(in_tile.shape[0], 1)
+                )
+            else:
+                raise TypeError(
+                    "Input to RowWiseReduction must be of type Tile | DynTile."
+                )
         else:
-            raise TypeError("Input to RowWiseReduction must be of type Tile | DynTile.")
+            if isinstance(in_tile, Tile):
+                return Tile(tile_dtype=in_tile.tile_dtype, shape=in_tile.shape)
+            elif isinstance(in_tile, DynTile):
+                return DynTile(tile_dtype=in_tile.tile_dtype, shape=in_tile.shape)
+            else:
+                raise TypeError(
+                    "Input to RowWiseReduction must be of type Tile | DynTile."
+                )
 
 
 class Exp(MapFn):
