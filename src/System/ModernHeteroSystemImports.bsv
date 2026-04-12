@@ -49,13 +49,13 @@ function XLoc mmu_x(UInt#(TLog#(NUM_MMU)) i); XLoc r = extend(i) % fromInteger(n
 function YLoc mmu_y(UInt#(TLog#(NUM_MMU)) i); YLoc q = extend(i) / fromInteger(n); return q + q + 1; endfunction
 
 function XLoc pmu_gx(UInt#(TLog#(NUM_PMU)) i);
-    UInt#(TLog#(NUM_PMU)) r = i % fromInteger(n);
-    UInt#(TLog#(NUM_PMU)) q = i / fromInteger(n);
+    UInt#(32) r = zeroExtend(i) % fromInteger(n);
+    UInt#(32) q = zeroExtend(i) / fromInteger(n);
     if (pack(q)[0] == 0) return truncate(r + r + 2);
     else return truncate(r + r + 1);
 endfunction
 function YLoc pmu_gy(UInt#(TLog#(NUM_PMU)) i);
-    UInt#(TLog#(NUM_PMU)) q = i / fromInteger(n);
+    UInt#(32) q = zeroExtend(i) / fromInteger(n);
     return truncate(q + 1);
 endfunction
 
