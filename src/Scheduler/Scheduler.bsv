@@ -23,7 +23,9 @@ interface Done;
     method Action put_done();
 endinterface 
 
-typedef Tuple2#(GlobalPortID, UInt#(16)) SchedulerReadyEntry;
+typedef Tuple3#(GlobalPortID, UInt#(16), OrderIndex) SchedulerReadyEntry;
+
+typedef 8 MAX_ORDER_WAITING;
 
 interface Scheduler#(numeric type num_resources, numeric type num_slots, type config_type);
     method Action write_config(config_type cfg, Bool ready);
@@ -50,6 +52,7 @@ module mkSchedulerCore#(
      Eq#(StreamID),
      HasStreamID#(config_type),
      HasPlacement#(config_type),
+     HasOrderIndex#(config_type),
      ToReconfigurableAnyConfig#(config_type),
      Add#(1, d__, num_resources),
      Add#(1, e__, num_slots));
@@ -113,10 +116,30 @@ module mkSchedulerCore#(
     // Stores (resource_idx, sid_slot, next_port_to_check).
     Reg#(Maybe#(Tuple3#(UInt#(TLog#(num_resources)), UInt#(TLog#(num_slots)), UInt#(TLog#(NUM_PORTS))))) flush_state <- mkReg(tagged Invalid);
 
+    // Per-slot order index (0 = unconstrained). Written at config time.
+    RegFile#(UInt#(TLog#(num_slots)), OrderIndex) sid_order_index <- mkRegFileFull;
+
+    // Per-resource: highest order level that has been scheduled so far.
+    Vector#(num_resources, Reg#(OrderIndex)) resource_order_level <- replicateM(mkReg(0));
+
+    // Per-resource buffer for entries waiting on ordering constraints.
+    Vector#(num_resources, Vector#(MAX_ORDER_WAITING, Reg#(Maybe#(SchedulerReadyEntry)))) order_waiting
+        <- replicateM(replicateM(mkReg(tagged Invalid)));
+
+    // State machine for promoting entries from order_waiting after order level advances.
+    // Stores (resource_idx, scan_idx).
+    Reg#(Maybe#(Tuple2#(UInt#(TLog#(num_resources)), UInt#(TLog#(MAX_ORDER_WAITING))))) promote_state <- mkReg(tagged Invalid);
+
+    Reg#(UInt#(16)) order_waiting_count <- mkReg(0);
+
+    Vector#(num_resources, Reg#(Maybe#(UInt#(TLog#(MAX_ORDER_WAITING))))) free_order_slot
+        <- replicateM(mkReg(tagged Invalid));
+
     // Pipeline between choose (max timestamp) and schedule: avoids one monolithic rule; wires use fixed-width / Bits types only.
     Wire#(Bool) w_has_ready_pick <- mkWire;
     Wire#(UInt#(32)) w_pick_ri32 <- mkWire;
     Wire#(Bit#(gp_sz)) w_pick_gpid_bits <- mkWire;
+    Wire#(OrderIndex) w_pick_order_idx <- mkWire;
 
     function Vector#(num_resources, Bool) allIdle();
         function Bool idleAt(Integer i_);
@@ -138,6 +161,17 @@ module mkSchedulerCore#(
         return out;
     endfunction
 
+    function Bool order_eligible(UInt#(TLog#(num_resources)) ri, OrderIndex z);
+        return (z == 0) || (z <= resource_order_level[ri]);
+    endfunction
+
+    function Bool is_free_slot(Maybe#(SchedulerReadyEntry) x) = !isValid(x);
+
+    rule compute_free_order_slots;
+        for (Integer i = 0; i < valueOf(num_resources); i = i + 1)
+            free_order_slot[i] <= findIndex(is_free_slot, readVReg(order_waiting[i]));
+    endrule
+
     function Bool fifo_not_empty(FIFOF#(Bool) f) = f.notEmpty;
 
     function UInt#(16) entryTs(SchedulerReadyEntry e) = tpl_2(e);
@@ -152,9 +186,14 @@ module mkSchedulerCore#(
             Vector#(num_resources, Bool) idle,
             Integer i_);
         UInt#(TLog#(num_resources)) i = fromInteger(i_);
-        return (idle[i] && ready_fifos[i].notEmpty)
-            ? tagged Valid tuple2(i, ready_fifos[i].first)
-            : tagged Invalid;
+        if (idle[i] && ready_fifos[i].notEmpty) begin
+            let entry = ready_fifos[i].first;
+            let z = tpl_3(entry);
+            return order_eligible(i, z)
+                ? tagged Valid tuple2(i, entry)
+                : tagged Invalid;
+        end else
+            return tagged Invalid;
     endfunction
 
     rule drain_pending_flush if (pending_flush_fifo.notEmpty);
@@ -163,7 +202,7 @@ module mkSchedulerCore#(
     endrule
 
     (* descending_urgency = "choose_ready_winner, schedule_execute" *)
-    rule choose_ready_winner if (started &&& !isValid(flush_state));
+    rule choose_ready_winner if (started &&& !isValid(flush_state) &&& !isValid(promote_state));
         let idle = allIdle();
         function Maybe#(Tuple2#(UInt#(TLog#(num_resources)), SchedulerReadyEntry)) mkTC(Integer ii);
             return mkTaggedCandidateIdle(idle, ii);
@@ -176,6 +215,7 @@ module mkSchedulerCore#(
             SchedulerReadyEntry sre = tpl_2(winner);
             w_pick_ri32 <= ri32;
             w_pick_gpid_bits <= pack(tpl_1(sre));
+            w_pick_order_idx <= tpl_3(sre);
             w_has_ready_pick <= True;
         end else begin
             w_has_ready_pick <= False;
@@ -183,7 +223,7 @@ module mkSchedulerCore#(
     endrule
 
     (* descending_urgency = "flush_pending_requests, schedule_execute" *)
-    rule schedule_execute if (started &&& !isValid(flush_state) &&& w_has_ready_pick);
+    rule schedule_execute if (started &&& !isValid(flush_state) &&& !isValid(promote_state) &&& w_has_ready_pick);
         UInt#(TLog#(num_resources)) idx = truncate(w_pick_ri32);
         GlobalPortID next_node = unpack(w_pick_gpid_bits);
         let allocated = findMappedResourceIdx(next_node.sid, presently_mapped);
@@ -203,6 +243,13 @@ module mkSchedulerCore#(
                     resource_busy[idx] <= True;
                     UInt#(TLog#(num_slots)) sid_slot = truncate(sid_id);
                     flush_state <= tagged Valid tuple3(idx, sid_slot, 0);
+
+                    let z = w_pick_order_idx;
+                    if (z >= resource_order_level[idx]) begin
+                        resource_order_level[idx] <= z + 1;
+                        promote_state <= tagged Valid tuple2(idx, 0);
+                        `DEBUG_SCHEDULER_DISPLAY(("schedule_execute: advancing order level on resource ", idx, " to ", z + 1));
+                    end
                 end
                 tagged Invalid: begin
                     `DEBUG_SCHEDULER_DISPLAY(("FATAL: schedule with Invalid config slot ", sid_id));
@@ -229,6 +276,26 @@ module mkSchedulerCore#(
             flush_state <= tagged Valid tuple3(ri, slot, port + 1);
     endrule
 
+    rule promote_order_waiting if (promote_state matches tagged Valid .ps &&& !isValid(flush_state));
+        let ri = tpl_1(ps);
+        let scan_idx = tpl_2(ps);
+
+        if (order_waiting[ri][scan_idx] matches tagged Valid .sre) begin
+            let z = tpl_3(sre);
+            if (order_eligible(ri, z) && ready_fifos[ri].notFull) begin
+                ready_fifos[ri].enq(sre);
+                order_waiting[ri][scan_idx] <= tagged Invalid;
+                order_waiting_count <= order_waiting_count - 1;
+                `DEBUG_SCHEDULER_DISPLAY(("promote_order_waiting: promoted SID ", tpl_1(sre).sid.id, " on resource ", ri));
+            end
+        end
+
+        if (scan_idx == fromInteger(valueOf(MAX_ORDER_WAITING) - 1))
+            promote_state <= tagged Invalid;
+        else
+            promote_state <= tagged Valid tuple2(ri, scan_idx + 1);
+    endrule
+
     function Bool is_for_me(RequestChannel rq);
         case (rq) matches
             tagged Tag_Request .r: return r.request_id.sid.compute_type == my_compute_type;
@@ -239,6 +306,8 @@ module mkSchedulerCore#(
     (* descending_urgency = "flush_pending_requests, schedule_execute" *)
     (* descending_urgency = "drain_pending_flush, handle_request" *)
     (* descending_urgency = "handle_request, schedule_execute" *)
+    (* descending_urgency = "promote_order_waiting, handle_request" *)
+    (* descending_urgency = "handle_request, compute_free_order_slots" *)
     rule handle_request if (started &&& request_from_ic.notEmpty &&& is_for_me(tpl_2(request_from_ic.first)));
         `DEBUG_SCHEDULER_DISPLAY(("handle_request ", fshow(request_from_ic.first)));
         let req_tup = request_from_ic.first;
@@ -263,12 +332,21 @@ module mkSchedulerCore#(
                     if (!is_ready) begin
                         marked_as_ready.upd(truncate(id.sid.id), True);
                         let placement = placements.sub(truncate(id.sid.id));
-                        let entry = tuple2(id, ready_counter);
+                        let z = sid_order_index.sub(sid_slot);
+                        let entry = tuple3(id, ready_counter, z);
                         ready_counter <= ready_counter + 1;
                         if (placement matches tagged Valid .loc) begin
                             let ri = locationToResourceIdx(loc);
-                            if (ready_fifos[ri].notFull) begin
-                                ready_fifos[ri].enq(entry);
+                            if (order_eligible(ri, z)) begin
+                                if (ready_fifos[ri].notFull)
+                                    ready_fifos[ri].enq(entry);
+                            end else begin
+                                if (free_order_slot[ri] matches tagged Valid .j) begin
+                                    order_waiting[ri][j] <= tagged Valid entry;
+                                    order_waiting_count <= order_waiting_count + 1;
+                                    `DEBUG_SCHEDULER_DISPLAY(("handle_request: SID ", id.sid.id, " order-blocked on resource ", ri, ", buffered in order_waiting[", j, "]"));
+                                end else
+                                    `DEBUG_SCHEDULER_DISPLAY(("FATAL: order_waiting full for resource ", ri));
                             end
                         end
                     end
@@ -297,16 +375,24 @@ module mkSchedulerCore#(
         marked_as_ready.upd(id, is_ready);
         let placement = getPlacement(cfg);
         placements.upd(id, placement);
+        let z = getOrderIndex(cfg);
+        sid_order_index.upd(id, z);
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1)
             pending_request[i].upd(id, tagged Invalid);
         if (is_ready) begin
             let gpid = GlobalPortID { sid: getStreamID(cfg), pid: 0 };
-            let entry = tuple2(gpid, ready_counter);
+            let entry = tuple3(gpid, ready_counter, z);
             ready_counter <= ready_counter + 1;
             if (placement matches tagged Valid .loc) begin
                 let ri = locationToResourceIdx(loc);
-                if (ready_fifos[ri].notFull) begin
-                    ready_fifos[ri].enq(entry);
+                if (order_eligible(ri, z)) begin
+                    if (ready_fifos[ri].notFull)
+                        ready_fifos[ri].enq(entry);
+                end else begin
+                    if (free_order_slot[ri] matches tagged Valid .j) begin
+                        order_waiting[ri][j] <= tagged Valid entry;
+                        order_waiting_count <= order_waiting_count + 1;
+                    end
                 end
             end
         end
@@ -318,7 +404,11 @@ module mkSchedulerCore#(
 
     method Bool is_finished();
         function Bool isFalse(Bool x) = !x;
-        return started &&& all(isFalse, readVReg(resource_busy)) &&& pack(map(not_done, ready_fifos)) == 0;
+        return started
+            &&& all(isFalse, readVReg(resource_busy))
+            &&& pack(map(not_done, ready_fifos)) == 0
+            &&& order_waiting_count == 0
+            &&& !isValid(promote_state);
     endmethod
     method ActionValue#(DataWithTarget) to_fabric();
         to_fabric_fifo.deq;

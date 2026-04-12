@@ -24,7 +24,7 @@
 
 // Off-chip storage dimensions (may differ from on-chip)
 #define OFFCHIP_FRPS_C  8
-#define OFFCHIP_SETS_C  256
+#define OFFCHIP_SETS_C  1024
 
 // BFS depth for space allocation
 #define BFS_DEPTH_C     2
