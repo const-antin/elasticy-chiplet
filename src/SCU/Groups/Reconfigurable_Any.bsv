@@ -13,6 +13,7 @@ typedef struct {
     Bool ready;
     Vector#(NUM_PORTS, Maybe#(GlobalPortID)) targets;
     Maybe#(Location) placement;
+    OrderIndex order_index;
 } ReconfigurableIO_3META_Config deriving (Bits, FShow, Eq);
 
 typedef struct {
@@ -23,6 +24,7 @@ typedef struct {
     Bool ready;
     Vector#(NUM_PORTS, Maybe#(GlobalPortID)) targets;
     Maybe#(Location) placement;
+    OrderIndex order_index;
 } ReconfigurableMETA_CHAIN_3_Config deriving (Bits, FShow, Eq);
 
 typedef struct {
@@ -35,6 +37,7 @@ typedef struct {
     Bool ready;
     Vector#(NUM_PORTS, Maybe#(GlobalPortID)) targets;
     Maybe#(Location) placement;
+    OrderIndex order_index;
 } ReconfigurablePMU_3META_COMPUTE_Config deriving (Bits, FShow, Eq);
 
 typedef struct {
@@ -44,6 +47,7 @@ typedef struct {
     Bool ready;
     Vector#(NUM_PORTS, Maybe#(GlobalPortID)) targets;
     Maybe#(Location) placement;
+    OrderIndex order_index;
 } ReconfigurableMATMUL_0PRE_0POST_Config deriving (Bits, FShow, Eq);
 
 typedef struct {
@@ -54,6 +58,7 @@ typedef struct {
     Bool ready;
     Vector#(NUM_PORTS, Maybe#(GlobalPortID)) targets;
     Maybe#(Location) placement;
+    OrderIndex order_index;
 } ReconfigurableCOMPUTE_DIRECT_Config deriving (Bits, FShow, Eq);
 
 
@@ -129,6 +134,38 @@ endinstance
 
 instance HasPlacement#(ReconfigurableCOMPUTE_DIRECT_Config);
     function Maybe#(Location) getPlacement(ReconfigurableCOMPUTE_DIRECT_Config x) = x.placement;
+endinstance
+
+instance HasOrderIndex#(ReconfigurableIO_3META_Config);
+    function OrderIndex getOrderIndex(ReconfigurableIO_3META_Config x) = x.order_index;
+endinstance
+
+instance HasOrderIndex#(ReconfigurableMETA_CHAIN_3_Config);
+    function OrderIndex getOrderIndex(ReconfigurableMETA_CHAIN_3_Config x) = x.order_index;
+endinstance
+
+instance HasOrderIndex#(ReconfigurablePMU_3META_COMPUTE_Config);
+    function OrderIndex getOrderIndex(ReconfigurablePMU_3META_COMPUTE_Config x) = x.order_index;
+endinstance
+
+instance HasOrderIndex#(ReconfigurableMATMUL_0PRE_0POST_Config);
+    function OrderIndex getOrderIndex(ReconfigurableMATMUL_0PRE_0POST_Config x) = x.order_index;
+endinstance
+
+instance HasOrderIndex#(ReconfigurableCOMPUTE_DIRECT_Config);
+    function OrderIndex getOrderIndex(ReconfigurableCOMPUTE_DIRECT_Config x) = x.order_index;
+endinstance
+
+instance HasOrderIndex#(AnyGroupConfig);
+    function OrderIndex getOrderIndex(AnyGroupConfig x);
+        case (x) matches
+            tagged Tag_IO_3META .cfg: return cfg.order_index;
+            tagged Tag_META_CHAIN_3 .cfg: return cfg.order_index;
+            tagged Tag_PMU_3META_COMPUTE .cfg: return cfg.order_index;
+            tagged Tag_MATMUL_0PRE_0POST .cfg: return cfg.order_index;
+            tagged Tag_COMPUTE_DIRECT .cfg: return cfg.order_index;
+        endcase
+    endfunction
 endinstance
 
 instance ToReconfigurableAnyConfig#(ReconfigurableMETA_CHAIN_3_Config);

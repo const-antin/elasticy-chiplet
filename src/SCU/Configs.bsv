@@ -12,6 +12,13 @@ typeclass HasPlacement#(type t);
     function Maybe#(Location) getPlacement(t x);
 endtypeclass
 
+typedef 4 MAX_ORDER_LEVEL;
+typedef UInt#(TLog#(TAdd#(MAX_ORDER_LEVEL, 1))) OrderIndex;
+
+typeclass HasOrderIndex#(type t);
+    function OrderIndex getOrderIndex(t x);
+endtypeclass
+
 // Optional destination coordinate override for routing
 
 // Definition of Meta-Node Configs
