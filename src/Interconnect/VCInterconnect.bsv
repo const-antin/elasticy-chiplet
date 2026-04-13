@@ -290,7 +290,9 @@ module mkVCInputUnit#(Integer initial_credit, Int#(32) x, Int#(32) y, VCID vc_id
     Reg#(CreditCount) credit_reg[2] <- mkCReg(2, fromInteger(initial_credit));
     Reg#(Maybe#(Tuple2#(XLoc, YLoc))) last_target <- mkReg(tagged Invalid);
 
+    `ifndef SYNTHESIS
     VCDebugDisplayIfc dbg <- mkVCDebugDisplay;
+    `endif
 
     Bool is_non_zero_dest = (data_attached.x != 0 || data_attached.y != 0);
     Bool is_credit_relevant = (x != 0 || y != 0) && is_non_zero_dest && !vc_data_is_credit_free(data_attached.data);
@@ -300,10 +302,10 @@ module mkVCInputUnit#(Integer initial_credit, Int#(32) x, Int#(32) y, VCID vc_id
         is_new_target = (lx != data_attached.x || ly != data_attached.y);
 
     rule handle_input if (credit_reg[1] > 0 || (x == 0 && y == 0) || !is_non_zero_dest || vc_data_is_credit_free(data_attached.data) || is_new_target);
-        // `ifdef DEBUG_INTERCONNECT
+        `ifndef SYNTHESIS
         let t <- get_time();
         dbg.log_cu_to_ic(data_attached.data, t, port_id, x, y, unpack(zeroExtend(pack(data_attached.x))), unpack(zeroExtend(pack(data_attached.y))));
-        // `endif
+        `endif
         if (is_credit_relevant) begin
             if (is_new_target) begin
                 credit_reg[1] <= fromInteger(initial_credit) - 1;
@@ -372,16 +374,20 @@ module mkVCOutputUnit#(Int#(32) x, Int#(32) y, Integer num_credits, VCID vc_id, 
     FIFOF#(VCDataFlit) data_out <- mkSizedBypassFIFOF(num_credits + 10);
     PulseWire ack_pulse <- mkPulseWire;
 
+    `ifndef SYNTHESIS
     `ifdef DEBUG_INTERCONNECT
     VCDebugDisplayIfc dbg <- mkVCDebugDisplay;
+    `endif
     `endif
 
     (* fire_when_enabled *)
     rule do_ack if (ack_pulse);
         let data = data_out.first;
+        `ifndef SYNTHESIS
         `ifdef DEBUG_INTERCONNECT
         let t <- get_time();
         dbg.log_ic_to_cu(data.data, t, port_id, unpack(zeroExtend(pack(data.src_x))), unpack(zeroExtend(pack(data.src_y))), x, y);
+        `endif
         `endif
         data_out.deq;
         if (!vc_data_is_credit_free(data.data))
