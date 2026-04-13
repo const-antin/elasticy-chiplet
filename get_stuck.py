@@ -2,7 +2,8 @@
 """Usage: python3 get_stuck.py <logfile>
 
 Finds CU -> VC Interconnect messages that never got a matching
-VC Interconnect -> CU response (by exact Flit: payload).
+VC Interconnect -> CU response, matched by interconnect route
+(port and tile-to-tile link; direction in the log is ignored).
 """
 
 import re
@@ -17,6 +18,10 @@ path = sys.argv[1]
 
 pat_cu_vc = re.compile(r"CU -> VC Interconnect")
 pat_vc_cu = re.compile(r"VC Interconnect -> CU")
+# [Port  N] (sx, sy) to (dx, dy) — same pattern for both directions
+pat_route = re.compile(
+    r"\[Port\s+(\d+)\]\s+\((-?\d+),\s*(-?\d+)\)\s+to\s+\((-?\d+),\s*(-?\d+)\)"
+)
 
 cu_to_vc = []
 vc_to_cu = []
@@ -32,12 +37,20 @@ with open(path) as f:
 print(f"CU -> VC Interconnect : {len(cu_to_vc)}")
 print(f"VC Interconnect -> CU : {len(vc_to_cu)}")
 
-def flit_key(line):
-    i = line.find("Flit:")
-    return line[i:] if i >= 0 else line
+def route_key(line):
+    """Port + undirected link between the two tiles (order-independent)."""
+    m = pat_route.search(line)
+    if not m:
+        return ("__unparsed__", line)
+    port, ax, ay, bx, by = m.groups()
+    a = (int(ax), int(ay))
+    b = (int(bx), int(by))
+    ends = tuple(sorted((a, b)))
+    return (int(port), ends)
 
-c_sent = Counter(flit_key(l) for l in cu_to_vc)
-c_recv = Counter(flit_key(l) for l in vc_to_cu)
+
+c_sent = Counter(route_key(l) for l in cu_to_vc)
+c_recv = Counter(route_key(l) for l in vc_to_cu)
 
 stuck = c_sent - c_recv
 extra = c_recv - c_sent
@@ -48,14 +61,18 @@ print(f"Extra (received without send)   : {sum(extra.values())}")
 if stuck:
     print("\n--- Stuck messages ---")
     for key, count in stuck.most_common():
-        example = next(l for l in cu_to_vc if flit_key(l) == key)
-        marker = " [LAST_FLIT]" if ",  2," in key or ",  1," in key else ""
+        example = next(l for l in cu_to_vc if route_key(l) == key)
+        marker = (
+            " [LAST_FLIT]"
+            if ",  2," in example or ",  1," in example
+            else ""
+        )
         print(f"\n  Count={count}{marker}")
         print(f"  {example}")
 
 if extra:
     print("\n--- Extra received messages (no matching send) ---")
     for key, count in extra.most_common():
-        example = next(l for l in vc_to_cu if flit_key(l) == key)
+        example = next(l for l in vc_to_cu if route_key(l) == key)
         print(f"\n  Count={count}")
         print(f"  {example}")
