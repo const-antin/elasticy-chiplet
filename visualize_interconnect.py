@@ -21,6 +21,7 @@ TARGET_RE = re.compile(
     r"GlobalPortID\s*\{\s*sid:\s*StreamID\s*\{\s*id:\s*(\d+),\s*compute_type:\s*(\w+)\s*\},\s*pid:\s*(\d+)\s*\}")
 OPERATOR_RE = re.compile(r"tagged\s+Valid\s+\(tagged\s+(Tag_\w+)\s")
 READY_RE = re.compile(r"ready:\s*(True|False)")
+ORDER_INDEX_RE = re.compile(r"order_index:\s*(\d+)")
 
 OP_SHORT = {
     "Tag_Bufferize": "Buf", "Tag_BinaryMap": "BinMap", "Tag_UnaryMap": "UMap",
@@ -72,8 +73,11 @@ def parse_bsv_configs(path):
                 ops.append(OP_SHORT.get(o, o.replace("Tag_", "")))
         ready_m = READY_RE.search(body)
         ready = ready_m.group(1) == "True" if ready_m else False
+        oi_m = ORDER_INDEX_RE.search(body)
+        order_index = int(oi_m.group(1)) if oi_m else 0
         configs.append({"sid": sid, "ct": ct, "coord": coord,
-                        "targets": targets, "ops": ops, "ready": ready})
+                        "targets": targets, "ops": ops, "ready": ready,
+                        "order_index": order_index})
     return configs
 
 
@@ -200,6 +204,7 @@ def generate_html(node_map, dag_edges, summary):
             "id": key, "sid": cfg["sid"], "ct": cfg["ct"], "ct_s": ct_s,
             "ops": " · ".join(cfg["ops"]),
             "coord": coord_s,
+            "order_index": cfg.get("order_index", 0),
             "total": ns.get("total", 0),
             "status": status,
             "pid_lines": pid_lines,
@@ -439,7 +444,7 @@ g.nodes().forEach(id => {
   title.setAttribute('font-size', '12'); title.setAttribute('font-weight', '700');
   title.setAttribute('fill', color); title.setAttribute('pointer-events', 'none');
   title.setAttribute('font-family', "'SF Mono','Menlo','Consolas',monospace");
-  title.textContent = `${n.ct_s} s${n.sid}`;
+  title.textContent = `${n.ct_s} s${n.sid}` + (n.order_index ? ` [o${n.order_index}]` : '');
   grp.appendChild(title);
 
   // Coord + ops
@@ -523,7 +528,7 @@ allNodes.forEach(el => {
     const n = nodeById[el.dataset.id];
     if (!n) return;
     let html = `<b>${n.ct_s} s${n.sid}</b>  ${n.coord}  ${n.ops}\n`;
-    html += `Status: ${n.status}  |  ${n.total} flits\n`;
+    html += `Status: ${n.status}  |  ${n.total} flits  |  order: ${n.order_index}\n`;
     if (n.pid_lines.length) html += '\n' + n.pid_lines.join('\n');
     if (n.targets.length) html += '\n\nTargets: ' + n.targets.join(' · ');
     tip.textContent = html;
@@ -565,6 +570,7 @@ nodes.forEach(n => {
       <span class="ct-badge" style="background:${color}">${n.ct_s}</span>
       <span class="sid-lbl">sid ${n.sid}</span>
       <span class="coord-lbl">${n.coord}</span>
+      <span class="coord-lbl" style="color:#b0a0ff">order: ${n.order_index}</span>
       <span class="ops-lbl">${n.ops}</span>
       <span class="flit-cnt">${n.total} flits</span>
     </div>
