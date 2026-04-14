@@ -58,7 +58,7 @@ module mkTiledReshape#(
     rule compute if (configured == CONFIGURED &&& !reconfiguring &&& input_message.body matches tagged Tag_Inner {.inner_data, .st, .inner_count, .et});
         if (st == 0 || st == 1) begin 
             next_dequeue_input.wset(True);
-            output_message <= tagged Valid ChannelMessage {body: input_message.body, id: input_message.id};
+            output_message <= tagged Valid ChannelMessage {body: tagged Tag_Inner tuple4(inner_data, st, inner_count + 1, et), id: input_message.id};
             next_col_this_rank.wset(col_this_rank + 1 == num_cols ? 0 : col_this_rank + 1);
             next_row_this_rank.wset(st == 1 ? row_this_rank + 1 : row_this_rank);
         
@@ -79,7 +79,8 @@ module mkTiledReshape#(
             output_message <= tagged Valid ChannelMessage {body: tagged Tag_Inner tuple4(inner_data, st_, inner_count + 1, et), id: input_message.id};
         end else if (st > 2 || et > 0) begin 
             if (!started_padding) begin 
-                if (col_this_rank + 1 == num_cols && row_this_rank + 1 == num_rows && count_this_rank + 1 == chunk_size) begin 
+                if ((col_this_rank == 0 && row_this_rank == 0 && count_this_rank == 0) ||
+                    (col_this_rank + 1 == num_cols && row_this_rank + 1 == num_rows && count_this_rank + 1 == chunk_size)) begin 
                     next_dequeue_input.wset(True);
                     next_col_this_rank.wset(0);
                     next_row_this_rank.wset(0);

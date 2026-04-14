@@ -30,6 +30,7 @@ import ParallelHelper::*;
 import ParallelSync::*;
 import Deparallelize::*;
 import Threshold::*;
+import EagerMerge::*;
 
 `include "DebugFlags.bsv"
 `ifdef DEBUG_RECONFIGURABLEMETAUNIT `define DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(args) $display args `else `define DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(args) if (False) $display args `endif
@@ -74,6 +75,7 @@ module mkReconfigurableMetaUnit#(
     let parallel_sync <- mkParallelSync(id);
     let deparallelize <- mkDeparallelize(id);
     let threshold_node <- mkThreshold(id);
+    let eager_merge <- mkEagerMerge(id);
 
     Reg#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS))))) input_selector <- mkReg(replicate(tagged Invalid));
     Reg#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS))))) output_selector <- mkReg(replicate(tagged Invalid));
@@ -112,6 +114,7 @@ module mkReconfigurableMetaUnit#(
             parallel_sync.recv_a.datain(v);
             deparallelize.recv_a.datain(v);
             threshold_node.recv.datain(v);
+            eager_merge.recv_data_inputs[0].datain(v);
         end 
         if (demuxed_inputs[1] matches tagged Valid .v) begin
             expand_ref.recv_ref.datain(v);
@@ -121,12 +124,15 @@ module mkReconfigurableMetaUnit#(
             repeat_ref.recv_ref.datain(v);
             parallel_sync.recv_b.datain(v);
             deparallelize.recv_b.datain(v);
+            eager_merge.recv_data_inputs[1].datain(v);
         end 
         if (demuxed_inputs[2] matches tagged Valid .v) begin
             reassemble.recv_inputs[1].datain(v);
+            eager_merge.recv_selector_inputs[0].datain(v);
         end 
         if (demuxed_inputs[3] matches tagged Valid .v) begin
             reassemble.recv_inputs[2].datain(v);
+            eager_merge.recv_selector_inputs[1].datain(v);
         end
         // $display("Attached inputs");
     endrule 
@@ -170,6 +176,8 @@ module mkReconfigurableMetaUnit#(
                 r = tagged Valid tuple2(v, deparallelize.send.ack);
             end else if (threshold_node.send_data.dataout() matches tagged Valid .v) begin
                 r = tagged Valid tuple2(v, threshold_node.send_data.ack);
+            end else if (eager_merge.send_data.dataout() matches tagged Valid .v) begin
+                r = tagged Valid tuple2(v, eager_merge.send_data.ack);
             end
         end else if (i == 1) begin
             if (broadcast.send[1].dataout() matches tagged Valid .v) begin
@@ -184,6 +192,8 @@ module mkReconfigurableMetaUnit#(
                 r = tagged Valid tuple2(v, parallel_sync.send[1].ack);
             end else if (threshold_node.send_pred.dataout() matches tagged Valid .v) begin
                 r = tagged Valid tuple2(v, threshold_node.send_pred.ack);
+            end else if (eager_merge.send_index.dataout() matches tagged Valid .v) begin
+                r = tagged Valid tuple2(v, eager_merge.send_index.ack);
             end
         end else if (i == 2) begin
             if (broadcast.send[2].dataout() matches tagged Valid .v) begin
@@ -286,7 +296,8 @@ module mkReconfigurableMetaUnit#(
             // parallel_helper.recv.accept ||
             parallel_sync.recv_a.accept ||
             deparallelize.recv_a.accept ||
-            threshold_node.recv.accept;
+            threshold_node.recv.accept ||
+            eager_merge.recv_data_inputs[0].accept;
 
         deq_from[1] =
             expand_ref.recv_ref.accept ||
@@ -295,13 +306,16 @@ module mkReconfigurableMetaUnit#(
             reassemble.recv_inputs[0].accept ||
             repeat_ref.recv_ref.accept ||
             parallel_sync.recv_b.accept ||
-            deparallelize.recv_b.accept;
+            deparallelize.recv_b.accept ||
+            eager_merge.recv_data_inputs[1].accept;
 
         deq_from[2] =
-            reassemble.recv_inputs[1].accept;
+            reassemble.recv_inputs[1].accept ||
+            eager_merge.recv_selector_inputs[0].accept;
 
         deq_from[3] =
-            reassemble.recv_inputs[2].accept;
+            reassemble.recv_inputs[2].accept ||
+            eager_merge.recv_selector_inputs[1].accept;
 
 
         // Combine passthrough dequeues with logical dequeue requests remapped
@@ -358,6 +372,7 @@ module mkReconfigurableMetaUnit#(
         parallel_sync.set_new_config(new_config);
         deparallelize.set_new_config(new_config);
         threshold_node.set_new_config(new_config);
+        eager_merge.set_new_config(new_config);
     endmethod 
 
     method Bool all_outputs_end_token_dequeued();
@@ -381,6 +396,7 @@ module mkReconfigurableMetaUnit#(
         // parallel_helper.all_outputs_end_token_dequeued() &&
         parallel_sync.all_outputs_end_token_dequeued() &&
         deparallelize.all_outputs_end_token_dequeued() &&
-        threshold_node.all_outputs_end_token_dequeued();
+        threshold_node.all_outputs_end_token_dequeued() &&
+        eager_merge.all_outputs_end_token_dequeued();
     endmethod
 endmodule 

@@ -61,6 +61,15 @@ typedef struct {
     StopToken rank;
 } PromoteConfig deriving (Bits, FShow, Eq);
 
+typedef struct {
+    Vector#(2, UInt#(TLog#(NUM_PORTS))) data_inputs;
+    Vector#(2, Maybe#(UInt#(TLog#(NUM_PORTS)))) selector_inputs;
+    UInt#(TLog#(NUM_PORTS)) output_idx;
+    UInt#(TLog#(NUM_PORTS)) selector_output_idx;
+    StopToken merge_rank;
+    Vector#(2, UInt#(8)) input_offsets;
+} EagerMerge2 deriving (Bits, FShow, Eq);
+
 typedef 4 MAX_FANIN;
 typedef 4 REASSEMBLE_MAX_NUM_INPUTS;
 typedef 4 REASSEMBLE_MAX_NUM_OUTPUTS;
@@ -176,6 +185,7 @@ typedef union tagged {
     ParallelSyncConfig Tag_ParallelSync;
     DeparallelizeConfig Tag_Deparallelize;
     ThresholdConfig Tag_Threshold;
+    EagerMerge2 Tag_EagerMerge;
 } ReconfigurableMetaUnitConfig deriving (Bits, FShow, Eq);
 
 // Universal decode function that extracts input and output indices from any metaunit config
@@ -281,6 +291,15 @@ function Tuple2#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))), Vector#(NU
             input_indices[0] = tagged Valid x.input_idx;
             output_indices[0] = tagged Valid x.data_output_idx;
             output_indices[1] = tagged Valid x.pred_output_idx;
+        end
+        tagged Tag_EagerMerge .x: begin
+            input_indices[0] = tagged Valid x.data_inputs[0];
+            input_indices[1] = tagged Valid x.data_inputs[1];
+            for (Integer i = 0; i < 2; i = i + 1)
+                if (x.selector_inputs[i] matches tagged Valid .si)
+                    input_indices[2 + i] = tagged Valid si;
+            output_indices[0] = tagged Valid x.output_idx;
+            output_indices[1] = tagged Valid x.selector_output_idx;
         end
     endcase
 

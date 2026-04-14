@@ -56,8 +56,8 @@ endmodule
 
 // ============================================================================
 // VCRouter: XY router with per-VC buffering.
-// Mirrors the original mkRouter pattern: ALL routing via methods, NO internal rules.
-// Ext output uses 4 explicit methods (into_ext_0..3) to avoid scheduling cycles.
+// Dequeues are decoupled via PulseWires so all into_* methods are CF with
+// each other, enabling full parallel routing in every direction.
 // ============================================================================
 
 interface VCRouterIfc#(type data_t, numeric type num_vcs);
@@ -96,6 +96,40 @@ module mkVCRouter4#(UInt#(32) x_int, UInt#(32) y_int) (VCRouterIfc#(data_t, 4))
     FIFOF#(VCFlit#(data_t)) e0 <- mkPipelineFIFOF; FIFOF#(VCFlit#(data_t)) e1 <- mkPipelineFIFOF;
     FIFOF#(VCFlit#(data_t)) e2 <- mkPipelineFIFOF; FIFOF#(VCFlit#(data_t)) e3 <- mkPipelineFIFOF;
 
+    // PulseWireOR allows multiple senders per cycle (send CF send), so
+    // into_* methods sharing the same input FIFO have zero scheduling conflicts.
+    PulseWire t0_deq <- mkPulseWireOR; PulseWire t1_deq <- mkPulseWireOR;
+    PulseWire t2_deq <- mkPulseWireOR; PulseWire t3_deq <- mkPulseWireOR;
+    PulseWire b0_deq <- mkPulseWireOR; PulseWire b1_deq <- mkPulseWireOR;
+    PulseWire b2_deq <- mkPulseWireOR; PulseWire b3_deq <- mkPulseWireOR;
+    PulseWire l0_deq <- mkPulseWireOR; PulseWire l1_deq <- mkPulseWireOR;
+    PulseWire l2_deq <- mkPulseWireOR; PulseWire l3_deq <- mkPulseWireOR;
+    PulseWire r0_deq <- mkPulseWireOR; PulseWire r1_deq <- mkPulseWireOR;
+    PulseWire r2_deq <- mkPulseWireOR; PulseWire r3_deq <- mkPulseWireOR;
+    PulseWire e0_deq <- mkPulseWireOR; PulseWire e1_deq <- mkPulseWireOR;
+    PulseWire e2_deq <- mkPulseWireOR; PulseWire e3_deq <- mkPulseWireOR;
+
+    (* fire_when_enabled *) rule do_deq_t0 if (t0_deq); t0.deq; endrule
+    (* fire_when_enabled *) rule do_deq_t1 if (t1_deq); t1.deq; endrule
+    (* fire_when_enabled *) rule do_deq_t2 if (t2_deq); t2.deq; endrule
+    (* fire_when_enabled *) rule do_deq_t3 if (t3_deq); t3.deq; endrule
+    (* fire_when_enabled *) rule do_deq_b0 if (b0_deq); b0.deq; endrule
+    (* fire_when_enabled *) rule do_deq_b1 if (b1_deq); b1.deq; endrule
+    (* fire_when_enabled *) rule do_deq_b2 if (b2_deq); b2.deq; endrule
+    (* fire_when_enabled *) rule do_deq_b3 if (b3_deq); b3.deq; endrule
+    (* fire_when_enabled *) rule do_deq_l0 if (l0_deq); l0.deq; endrule
+    (* fire_when_enabled *) rule do_deq_l1 if (l1_deq); l1.deq; endrule
+    (* fire_when_enabled *) rule do_deq_l2 if (l2_deq); l2.deq; endrule
+    (* fire_when_enabled *) rule do_deq_l3 if (l3_deq); l3.deq; endrule
+    (* fire_when_enabled *) rule do_deq_r0 if (r0_deq); r0.deq; endrule
+    (* fire_when_enabled *) rule do_deq_r1 if (r1_deq); r1.deq; endrule
+    (* fire_when_enabled *) rule do_deq_r2 if (r2_deq); r2.deq; endrule
+    (* fire_when_enabled *) rule do_deq_r3 if (r3_deq); r3.deq; endrule
+    rule do_deq_e0 if (e0_deq); e0.deq; endrule
+    rule do_deq_e1 if (e1_deq); e1.deq; endrule
+    rule do_deq_e2 if (e2_deq); e2.deq; endrule
+    rule do_deq_e3 if (e3_deq); e3.deq; endrule
+
     function Bool gT(VCFlit#(data_t) f) = (f.x == x_loc && f.y < y_loc);
     function Bool gB(VCFlit#(data_t) f) = (f.x == x_loc && f.y > y_loc);
     function Bool gL(VCFlit#(data_t) f) = (f.x < x_loc);
@@ -125,22 +159,22 @@ module mkVCRouter4#(UInt#(32) x_int, UInt#(32) y_int) (VCRouterIfc#(data_t, 4))
         ne(e0,gT)||ne(e1,gT)||ne(e2,gT)||ne(e3,gT)
     );
         VCFlit#(data_t) d = ?;
-        if      (ne(b0,gT)) begin d=b0.first; b0.deq; end
-        else if (ne(l0,gT)) begin d=l0.first; l0.deq; end
-        else if (ne(r0,gT)) begin d=r0.first; r0.deq; end
-        else if (ne(e0,gT)) begin d=e0.first; e0.deq; end
-        else if (ne(b1,gT)) begin d=b1.first; b1.deq; end
-        else if (ne(l1,gT)) begin d=l1.first; l1.deq; end
-        else if (ne(r1,gT)) begin d=r1.first; r1.deq; end
-        else if (ne(e1,gT)) begin d=e1.first; e1.deq; end
-        else if (ne(b2,gT)) begin d=b2.first; b2.deq; end
-        else if (ne(l2,gT)) begin d=l2.first; l2.deq; end
-        else if (ne(r2,gT)) begin d=r2.first; r2.deq; end
-        else if (ne(e2,gT)) begin d=e2.first; e2.deq; end
-        else if (ne(b3,gT)) begin d=b3.first; b3.deq; end
-        else if (ne(l3,gT)) begin d=l3.first; l3.deq; end
-        else if (ne(r3,gT)) begin d=r3.first; r3.deq; end
-        else if (ne(e3,gT)) begin d=e3.first; e3.deq; end
+        if      (ne(b0,gT)) begin d=b0.first; b0_deq.send; end
+        else if (ne(l0,gT)) begin d=l0.first; l0_deq.send; end
+        else if (ne(r0,gT)) begin d=r0.first; r0_deq.send; end
+        else if (ne(e0,gT)) begin d=e0.first; e0_deq.send; end
+        else if (ne(b1,gT)) begin d=b1.first; b1_deq.send; end
+        else if (ne(l1,gT)) begin d=l1.first; l1_deq.send; end
+        else if (ne(r1,gT)) begin d=r1.first; r1_deq.send; end
+        else if (ne(e1,gT)) begin d=e1.first; e1_deq.send; end
+        else if (ne(b2,gT)) begin d=b2.first; b2_deq.send; end
+        else if (ne(l2,gT)) begin d=l2.first; l2_deq.send; end
+        else if (ne(r2,gT)) begin d=r2.first; r2_deq.send; end
+        else if (ne(e2,gT)) begin d=e2.first; e2_deq.send; end
+        else if (ne(b3,gT)) begin d=b3.first; b3_deq.send; end
+        else if (ne(l3,gT)) begin d=l3.first; l3_deq.send; end
+        else if (ne(r3,gT)) begin d=r3.first; r3_deq.send; end
+        else if (ne(e3,gT)) begin d=e3.first; e3_deq.send; end
         return d;
     endmethod
 
@@ -152,22 +186,22 @@ module mkVCRouter4#(UInt#(32) x_int, UInt#(32) y_int) (VCRouterIfc#(data_t, 4))
         ne(e0,gB)||ne(e1,gB)||ne(e2,gB)||ne(e3,gB)
     );
         VCFlit#(data_t) d = ?;
-        if      (ne(t0,gB)) begin d=t0.first; t0.deq; end
-        else if (ne(l0,gB)) begin d=l0.first; l0.deq; end
-        else if (ne(r0,gB)) begin d=r0.first; r0.deq; end
-        else if (ne(e0,gB)) begin d=e0.first; e0.deq; end
-        else if (ne(t1,gB)) begin d=t1.first; t1.deq; end
-        else if (ne(l1,gB)) begin d=l1.first; l1.deq; end
-        else if (ne(r1,gB)) begin d=r1.first; r1.deq; end
-        else if (ne(e1,gB)) begin d=e1.first; e1.deq; end
-        else if (ne(t2,gB)) begin d=t2.first; t2.deq; end
-        else if (ne(l2,gB)) begin d=l2.first; l2.deq; end
-        else if (ne(r2,gB)) begin d=r2.first; r2.deq; end
-        else if (ne(e2,gB)) begin d=e2.first; e2.deq; end
-        else if (ne(t3,gB)) begin d=t3.first; t3.deq; end
-        else if (ne(l3,gB)) begin d=l3.first; l3.deq; end
-        else if (ne(r3,gB)) begin d=r3.first; r3.deq; end
-        else if (ne(e3,gB)) begin d=e3.first; e3.deq; end
+        if      (ne(t0,gB)) begin d=t0.first; t0_deq.send; end
+        else if (ne(l0,gB)) begin d=l0.first; l0_deq.send; end
+        else if (ne(r0,gB)) begin d=r0.first; r0_deq.send; end
+        else if (ne(e0,gB)) begin d=e0.first; e0_deq.send; end
+        else if (ne(t1,gB)) begin d=t1.first; t1_deq.send; end
+        else if (ne(l1,gB)) begin d=l1.first; l1_deq.send; end
+        else if (ne(r1,gB)) begin d=r1.first; r1_deq.send; end
+        else if (ne(e1,gB)) begin d=e1.first; e1_deq.send; end
+        else if (ne(t2,gB)) begin d=t2.first; t2_deq.send; end
+        else if (ne(l2,gB)) begin d=l2.first; l2_deq.send; end
+        else if (ne(r2,gB)) begin d=r2.first; r2_deq.send; end
+        else if (ne(e2,gB)) begin d=e2.first; e2_deq.send; end
+        else if (ne(t3,gB)) begin d=t3.first; t3_deq.send; end
+        else if (ne(l3,gB)) begin d=l3.first; l3_deq.send; end
+        else if (ne(r3,gB)) begin d=r3.first; r3_deq.send; end
+        else if (ne(e3,gB)) begin d=e3.first; e3_deq.send; end
         return d;
     endmethod
 
@@ -177,14 +211,14 @@ module mkVCRouter4#(UInt#(32) x_int, UInt#(32) y_int) (VCRouterIfc#(data_t, 4))
         ne(e0,gL)||ne(e1,gL)||ne(e2,gL)||ne(e3,gL)
     );
         VCFlit#(data_t) d = ?;
-        if      (ne(r0,gL)) begin d=r0.first; r0.deq; end
-        else if (ne(e0,gL)) begin d=e0.first; e0.deq; end
-        else if (ne(r1,gL)) begin d=r1.first; r1.deq; end
-        else if (ne(e1,gL)) begin d=e1.first; e1.deq; end
-        else if (ne(r2,gL)) begin d=r2.first; r2.deq; end
-        else if (ne(e2,gL)) begin d=e2.first; e2.deq; end
-        else if (ne(r3,gL)) begin d=r3.first; r3.deq; end
-        else if (ne(e3,gL)) begin d=e3.first; e3.deq; end
+        if      (ne(r0,gL)) begin d=r0.first; r0_deq.send; end
+        else if (ne(e0,gL)) begin d=e0.first; e0_deq.send; end
+        else if (ne(r1,gL)) begin d=r1.first; r1_deq.send; end
+        else if (ne(e1,gL)) begin d=e1.first; e1_deq.send; end
+        else if (ne(r2,gL)) begin d=r2.first; r2_deq.send; end
+        else if (ne(e2,gL)) begin d=e2.first; e2_deq.send; end
+        else if (ne(r3,gL)) begin d=r3.first; r3_deq.send; end
+        else if (ne(e3,gL)) begin d=e3.first; e3_deq.send; end
         return d;
     endmethod
 
@@ -194,55 +228,55 @@ module mkVCRouter4#(UInt#(32) x_int, UInt#(32) y_int) (VCRouterIfc#(data_t, 4))
         ne(e0,gR)||ne(e1,gR)||ne(e2,gR)||ne(e3,gR)
     );
         VCFlit#(data_t) d = ?;
-        if      (ne(l0,gR)) begin d=l0.first; l0.deq; end
-        else if (ne(e0,gR)) begin d=e0.first; e0.deq; end
-        else if (ne(l1,gR)) begin d=l1.first; l1.deq; end
-        else if (ne(e1,gR)) begin d=e1.first; e1.deq; end
-        else if (ne(l2,gR)) begin d=l2.first; l2.deq; end
-        else if (ne(e2,gR)) begin d=e2.first; e2.deq; end
-        else if (ne(l3,gR)) begin d=l3.first; l3.deq; end
-        else if (ne(e3,gR)) begin d=e3.first; e3.deq; end
+        if      (ne(l0,gR)) begin d=l0.first; l0_deq.send; end
+        else if (ne(e0,gR)) begin d=e0.first; e0_deq.send; end
+        else if (ne(l1,gR)) begin d=l1.first; l1_deq.send; end
+        else if (ne(e1,gR)) begin d=e1.first; e1_deq.send; end
+        else if (ne(l2,gR)) begin d=l2.first; l2_deq.send; end
+        else if (ne(e2,gR)) begin d=e2.first; e2_deq.send; end
+        else if (ne(l3,gR)) begin d=l3.first; l3_deq.send; end
+        else if (ne(e3,gR)) begin d=e3.first; e3_deq.send; end
         return d;
     endmethod
 
     // ---- Ext output methods (per-VC): from all phys dirs + ext, local dest ----
     method ActionValue#(VCFlit#(data_t)) into_ext_0() if (ne(l0,gE)||ne(r0,gE)||ne(t0,gE)||ne(b0,gE)||ne(e0,gE));
         VCFlit#(data_t) d = ?;
-        if      (ne(l0,gE)) begin d=l0.first; l0.deq; end
-        else if (ne(r0,gE)) begin d=r0.first; r0.deq; end
-        else if (ne(t0,gE)) begin d=t0.first; t0.deq; end
-        else if (ne(b0,gE)) begin d=b0.first; b0.deq; end
-        else if (ne(e0,gE)) begin d=e0.first; e0.deq; end
+        if      (ne(l0,gE)) begin d=l0.first; l0_deq.send; end
+        else if (ne(r0,gE)) begin d=r0.first; r0_deq.send; end
+        else if (ne(t0,gE)) begin d=t0.first; t0_deq.send; end
+        else if (ne(b0,gE)) begin d=b0.first; b0_deq.send; end
+        else if (ne(e0,gE)) begin d=e0.first; e0_deq.send; end
         return d;
     endmethod
 
     method ActionValue#(VCFlit#(data_t)) into_ext_1() if (ne(l1,gE)||ne(r1,gE)||ne(t1,gE)||ne(b1,gE)||ne(e1,gE));
         VCFlit#(data_t) d = ?;
-        if      (ne(l1,gE)) begin d=l1.first; l1.deq; end
-        else if (ne(r1,gE)) begin d=r1.first; r1.deq; end
-        else if (ne(t1,gE)) begin d=t1.first; t1.deq; end
-        else if (ne(b1,gE)) begin d=b1.first; b1.deq; end
-        else if (ne(e1,gE)) begin d=e1.first; e1.deq; end
+        if      (ne(l1,gE)) begin d=l1.first; l1_deq.send; end
+        else if (ne(r1,gE)) begin d=r1.first; r1_deq.send; end
+        else if (ne(t1,gE)) begin d=t1.first; t1_deq.send; end
+        else if (ne(b1,gE)) begin d=b1.first; b1_deq.send; end
+        else if (ne(e1,gE)) begin d=e1.first; e1_deq.send; end
         return d;
     endmethod
 
     method ActionValue#(VCFlit#(data_t)) into_ext_2() if (ne(l2,gE)||ne(r2,gE)||ne(t2,gE)||ne(b2,gE)||ne(e2,gE));
         VCFlit#(data_t) d = ?;
-        if      (ne(l2,gE)) begin d=l2.first; l2.deq; end
-        else if (ne(r2,gE)) begin d=r2.first; r2.deq; end
-        else if (ne(t2,gE)) begin d=t2.first; t2.deq; end
-        else if (ne(b2,gE)) begin d=b2.first; b2.deq; end
-        else if (ne(e2,gE)) begin d=e2.first; e2.deq; end
+        if      (ne(l2,gE)) begin d=l2.first; l2_deq.send; end
+        else if (ne(r2,gE)) begin d=r2.first; r2_deq.send; end
+        else if (ne(t2,gE)) begin d=t2.first; t2_deq.send; end
+        else if (ne(b2,gE)) begin d=b2.first; b2_deq.send; end
+        else if (ne(e2,gE)) begin d=e2.first; e2_deq.send; end
         return d;
     endmethod
 
     method ActionValue#(VCFlit#(data_t)) into_ext_3() if (ne(l3,gE)||ne(r3,gE)||ne(t3,gE)||ne(b3,gE)||ne(e3,gE));
         VCFlit#(data_t) d = ?;
-        if      (ne(l3,gE)) begin d=l3.first; l3.deq; end
-        else if (ne(r3,gE)) begin d=r3.first; r3.deq; end
-        else if (ne(t3,gE)) begin d=t3.first; t3.deq; end
-        else if (ne(b3,gE)) begin d=b3.first; b3.deq; end
-        else if (ne(e3,gE)) begin d=e3.first; e3.deq; end
+        if      (ne(l3,gE)) begin d=l3.first; l3_deq.send; end
+        else if (ne(r3,gE)) begin d=r3.first; r3_deq.send; end
+        else if (ne(t3,gE)) begin d=t3.first; t3_deq.send; end
+        else if (ne(b3,gE)) begin d=b3.first; b3_deq.send; end
+        else if (ne(e3,gE)) begin d=e3.first; e3_deq.send; end
         return d;
     endmethod
 
@@ -254,13 +288,14 @@ module mkVCRouter4#(UInt#(32) x_int, UInt#(32) y_int) (VCRouterIfc#(data_t, 4))
     interface ext_in = cons(e0, cons(e1, cons(e2, cons(e3, nil))));
 endmodule
 
-(* synthesize *)
+// No (* synthesize *) — inlined into the interconnect so BSC sees
+// disjoint per-router resources, avoiding false urgency cycles from
+// SBR chains (into_* SBR put_*) at a synthesis boundary.
 module mkVCChannelMessageRouter#(UInt#(32) x, UInt#(32) y) (VCRouterIfc#(ChannelMessageBits, 4));
     let r <- mkVCRouter4(x, y);
     return r;
 endmodule
 
-(* synthesize *)
 module mkVCCreditRouter#(UInt#(32) x, UInt#(32) y) (VCRouterIfc#(Credit, 4));
     let r <- mkVCRouter4(x, y);
     return r;

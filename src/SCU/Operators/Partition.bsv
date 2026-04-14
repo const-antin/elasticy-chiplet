@@ -75,7 +75,7 @@ module mkPartition#(
         $display("Running compute rule");
 
         Bit#(PARTITION_SEL_WIDTH) sel_mask = truncate(selector);             // Selector is Bit#(SELW)
-        Bit#(PARTITION_NUM_OUTPUTS) local_mask = truncate(sel_mask >> min_sel_idx);
+        Bit#(PARTITION_NUM_OUTPUTS) local_mask = truncate(sel_mask >> min_sel_idx) & pack(active_local_outputs);
         Vector#(NUM_PORTS, Bool) token_sel_mask = unpack(local_mask);
         // On end token we send to all active (mask gets inner, active\mask get Tag_End); else just mask
         Vector#(NUM_PORTS, Bool) recv = (tpl_4(inner_tuple) == 1) ? active_local_outputs : token_sel_mask;

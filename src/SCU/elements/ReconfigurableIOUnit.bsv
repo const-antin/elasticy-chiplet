@@ -1188,11 +1188,10 @@ interface SelectGen;
     method Bool all_outputs_end_token_dequeued();
 endinterface
 
-// TODO: Tensor shape affects stop tokens in theory! If we have more than just a Batch dim. 
 (* synthesize *)
 module mkSelectGen#(
     Bit#(4) stage_position
-  )(SelectGen); // changed IFC to match MetaDataGen
+  )(SelectGen);
 
     PulseWire reconfiguring <- mkPulseWire;
 
@@ -1205,25 +1204,88 @@ module mkSelectGen#(
 
     Wire#(Maybe#(Int#(32))) nextIdxStaged <- mkDWire(tagged Invalid);
     Reg#(Int#(32)) nextIdx <- mkReg(0);
-    Reg#(Bool) opened <- mkReg(False);
     Reg#(GlobalPortID) id <- mkRegU;
 
-    // file-backed selector reader
-    SelectGenReader r <- mkSelectGenReader();
+    // inlined file reading state
+    Reg#(Vector#(64, UInt#(128))) tables <- mkReg(replicate(0));
+    Reg#(Bool)     loading  <- mkConfigReg(False);
+    Reg#(Bool)     loaded   <- mkConfigReg(False);
+    Reg#(UInt#(7)) li       <- mkReg(0);
+    Reg#(File)     fh       <- mkRegU;
+    Reg#(Int#(32)) numLines <- mkConfigReg(0);
 
-    rule kick_open (!opened && !reconfiguring && configured == CONFIGURED);
-        r.open(pathForId(file_path_id));
-        // Don't reset nextIdx here - it should be set by set_new_config
-        opened <= True;
-        `DEBUG_RECONFIGURABLEIOUNIT_DISPLAY(("SELECTGEN: opened selector file id=%0d, resuming at nextIdx=%0d", file_path_id, nextIdx));
+    function UInt#(32) prodActive(Vector#(8, UInt#(32)) ts);
+        UInt#(32) p = 1;
+        for (Integer d=0; d<8; d=d+1)
+            if (ts[d] != 0) p = p * ts[d];
+        return p;
+    endfunction
+
+    function ActionValue#(Tuple2#(Bool, UInt#(128))) scanHex128(File f);
+        actionvalue
+            Bit#(128) acc = 0;
+            Int#(32) c0 <- $fgetc(f);
+            let rv = tuple2(False, 0);
+            if (c0 != -1) begin
+                Bit#(8) c = truncate(pack(c0));
+                Bit#(4) h =
+                    (c >= 8'h30 && c <= 8'h39) ? truncate(c - 8'h30) :
+                    (c >= 8'h41 && c <= 8'h46) ? truncate(c - 8'h41 + 8'd10) :
+                    (c >= 8'h61 && c <= 8'h66) ? truncate(c - 8'h61 + 8'd10) : 4'h0;
+                acc = (acc << 4) | zeroExtend(h);
+                for (Integer k = 1; k < 32; k = k + 1) begin
+                    Int#(32) ci <- $fgetc(f);
+                    if (ci != -1) begin
+                        Bit#(8) cc = truncate(pack(ci));
+                        Bit#(4) hh =
+                            (cc >= 8'h30 && cc <= 8'h39) ? truncate(cc - 8'h30) :
+                            (cc >= 8'h41 && cc <= 8'h46) ? truncate(cc - 8'h41 + 8'd10) :
+                            (cc >= 8'h61 && cc <= 8'h66) ? truncate(cc - 8'h61 + 8'd10) : 4'h0;
+                        acc = (acc << 4) | zeroExtend(hh);
+                    end
+                end
+                Int#(32) cr <- $fgetc(f);
+                if (cr == 13) begin Int#(32) _lf <- $fgetc(f); end
+                rv = tuple2(True, unpack(acc));
+            end
+            return rv;
+        endactionvalue
+    endfunction
+
+    rule kick_open (!loading && !loaded && !reconfiguring && configured == CONFIGURED);
+        File f <- $fopen(pathForId(file_path_id), "r");
+        if (f == InvalidFile) $fatal(1, "SELECTGEN: cannot open %0s", pathForId(file_path_id));
+        fh      <= f;
+        li      <= 0;
+        loading <= True;
+        `DEBUG_RECONFIGURABLEIOUNIT_DISPLAY(("SELECTGEN: opened selector file id=%0d, numLines=%0d", file_path_id, numLines));
     endrule
 
-    // read once, emit once
-    rule stream (opened && r.ready() && nextIdx < 64 && !reconfiguring && configured == CONFIGURED);
-        let sel128 <- r.read(nextIdx);
+    rule do_load (loading);
+        let r <- scanHex128(fh);
+        if (!tpl_1(r) || li == unpack(truncate(pack(numLines - 1)))) begin
+            if (tpl_1(r)) begin
+                Vector#(64, UInt#(128)) t = tables;
+                t[li] = tpl_2(r);
+                tables <= t;
+            end
+            $fclose(fh);
+            loading <= False;
+            loaded  <= True;
+        end else begin
+            Vector#(64, UInt#(128)) t = tables;
+            t[li] = tpl_2(r);
+            tables <= t;
+            li <= li + 1;
+        end
+    endrule
+
+    rule stream (loaded && nextIdx < numLines && !reconfiguring && configured == CONFIGURED);
+        let sel128 = tables[nextIdx];
         Bit#(256) tile = zeroExtend(pack(sel128));
-        StopToken st = (nextIdx == 63) ? 4 : 3;
-        EndToken end_token = (nextIdx == 63) ? 1 : 0;
+        Int#(32) lastIdx = numLines - 1;
+        StopToken st = (nextIdx == lastIdx) ? 4 : 3;
+        EndToken end_token = (nextIdx == lastIdx) ? 1 : 0;
         output_message <= tagged Valid ChannelMessage { 
             body: tagged Tag_Inner tuple4(tagged Tag_Tile tile, st, unpack(zeroExtend(stage_position)) + 1, end_token),
             id: id
@@ -1231,23 +1293,23 @@ module mkSelectGen#(
         nextIdxStaged <= tagged Valid (nextIdx + 1);
     endrule
 
-    rule close_when_done (opened && nextIdx == 64 && !reconfiguring && configured == CONFIGURED);
-        r.close();
-        opened <= False;
+    rule unload_when_done (loaded && nextIdx == numLines && !reconfiguring && configured == CONFIGURED);
+        loaded <= False;
     endrule
 
     method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config, StreamID sid);
         reconfiguring.send();
-        if (opened && configured == CONFIGURED) begin
-            r.close();
-            opened <= False;
+        if (loading) begin
+            $fclose(fh);
         end
+        loading <= False;
+        loaded  <= False;
 
         ConfiguredState new_state = NOT_SELECTED;
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_SelectGen .x) begin
             tensor_shape <= x.tensor_shape;
             file_path_id <= x.file_path_id;
-            // Initialize nextIdx to 0 for new configuration
+            numLines <= unpack(pack(prodActive(x.tensor_shape)));
             nextIdx <= 0;
             id <= GlobalPortID { sid: sid, pid: x.output_idx };
             new_state = CONFIGURED;
