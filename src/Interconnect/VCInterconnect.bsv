@@ -3,6 +3,7 @@ import Vector::*;
 import List::*;
 import Connectable::*;
 import SpecialFIFOs::*;
+import ConfigReg::*;
 import FShow::*;
 import GetPut::*;
 import StmtFSM::*;
@@ -417,6 +418,7 @@ interface VCInputUnitIfc;
     method ActionValue#(VCDataFlit) get_next();
     method Action put_credit(VCCreditFlit credit);
     interface RecvCommit#(DataWithTarget) recv;
+    method UInt#(32) stats_blocked_count;
 endinterface
 
 module mkVCInputUnit#(Integer initial_credit, Int#(32) x, Int#(32) y, VCID vc_id, Bit#(4) port_id) (VCInputUnitIfc);
@@ -430,6 +432,8 @@ module mkVCInputUnit#(Integer initial_credit, Int#(32) x, Int#(32) y, VCID vc_id
     Reg#(Maybe#(Tuple2#(XLoc, YLoc))) last_target <- mkReg(tagged Invalid);
 
     VCDebugDisplayIfc dbg <- mkVCDebugDisplay;
+
+    Reg#(UInt#(32)) stats_blocked <- mkConfigReg(0);
 
     Bool is_non_zero_dest = (data_attached.x != 0 || data_attached.y != 0);
     Bool is_credit_relevant = (x != 0 || y != 0) && is_non_zero_dest && !vc_data_is_credit_free(data_attached.data);
@@ -463,6 +467,10 @@ module mkVCInputUnit#(Integer initial_credit, Int#(32) x, Int#(32) y, VCID vc_id
     //     `endif
     // endrule
 
+    rule count_iu_blocked if (credit_reg[0] == 0 && (x != 0 || y != 0));
+        if (`DEBUG_IC_STATS != 0) stats_blocked <= stats_blocked + 1;
+    endrule
+
     method ActionValue#(VCDataFlit) get_next();
         data_in.deq;
         return VCDataFlit {
@@ -490,6 +498,8 @@ module mkVCInputUnit#(Integer initial_credit, Int#(32) x, Int#(32) y, VCID vc_id
             return accepted;
         endmethod
     endinterface
+
+    method UInt#(32) stats_blocked_count = stats_blocked;
 endmodule
 
 // ============================================================================
@@ -501,6 +511,8 @@ interface VCOutputUnitIfc;
     method ActionValue#(VCCreditFlit) get_credit();
     interface SendCommit#(ChannelMessageBits) send;
     interface SendCommit#(Maybe#(ChannelMessageBits)) send_maybe;
+    method UInt#(32) stats_starved_count;
+    method UInt#(32) stats_delivered_count;
 endinterface
 
 module mkVCOutputUnit#(Int#(32) x, Int#(32) y, Integer num_credits, VCID vc_id, Bit#(4) port_id) (VCOutputUnitIfc);
@@ -510,6 +522,10 @@ module mkVCOutputUnit#(Int#(32) x, Int#(32) y, Integer num_credits, VCID vc_id, 
     FIFOF#(VCCreditFlit) credit_fifo <- mkPipelineFIFOF;
     FIFOF#(VCDataFlit) data_out <- mkSizedBypassFIFOF(num_credits + 10);
     PulseWire ack_pulse <- mkPulseWire;
+
+    Reg#(Bool) stats_active <- mkConfigReg(False);
+    Reg#(UInt#(32)) stats_starved <- mkConfigReg(0);
+    Reg#(UInt#(32)) stats_delivered <- mkConfigReg(0);
 
     `ifdef DEBUG_INTERCONNECT
     VCDebugDisplayIfc dbg <- mkVCDebugDisplay;
@@ -528,6 +544,12 @@ module mkVCOutputUnit#(Int#(32) x, Int#(32) y, Integer num_credits, VCID vc_id, 
                 vc: vc_id, src_x: xl, src_y: yl,
                 x: data.src_x, y: data.src_y, data: ?
             });
+        stats_active <= True;
+        stats_delivered <= stats_delivered + 1;
+    endrule
+
+    rule count_ou_starved if (stats_active && !data_out.notEmpty);
+        stats_starved <= stats_starved + 1;
     endrule
 
     method Action put(VCDataFlit data) = data_out.enq(data);
@@ -559,6 +581,9 @@ module mkVCOutputUnit#(Int#(32) x, Int#(32) y, Integer num_credits, VCID vc_id, 
                 ack_pulse.send();
         endmethod
     endinterface
+
+    method UInt#(32) stats_starved_count = stats_starved;
+    method UInt#(32) stats_delivered_count = stats_delivered;
 endmodule
 
 // ============================================================================
@@ -580,6 +605,24 @@ module mkVCInterconnect#(Integer initial_credit) (VCInterconnectIfc#(width, heig
     Vector#(height, Vector#(width, Vector#(num_ports, VCOutputUnitIfc))) output_units = newVector;
     Vector#(height, Vector#(width, VCRouterIfc#(ChannelMessageBits, num_ports))) data_routers = newVector;
     Vector#(height, Vector#(width, VCRouterIfc#(Credit, num_ports))) credit_routers = newVector;
+
+    // IC stats: link utilization counters
+    Vector#(height, Vector#(width, Reg#(UInt#(32)))) right_util = newVector;
+    Vector#(height, Vector#(width, Reg#(UInt#(32)))) left_util = newVector;
+    Vector#(height, Vector#(width, Reg#(UInt#(32)))) down_util = newVector;
+    Vector#(height, Vector#(width, Reg#(UInt#(32)))) up_util = newVector;
+    Vector#(height, Vector#(width, Vector#(num_ports, Reg#(UInt#(32))))) ext_util = newVector;
+    Reg#(UInt#(32)) stats_cycle <- mkConfigReg(0);
+
+    for (Integer sy = 0; sy < valueOf(height); sy = sy + 1)
+        for (Integer sx = 0; sx < valueOf(width); sx = sx + 1) begin
+            right_util[sy][sx] <- mkConfigReg(0);
+            left_util[sy][sx] <- mkConfigReg(0);
+            down_util[sy][sx] <- mkConfigReg(0);
+            up_util[sy][sx] <- mkConfigReg(0);
+            for (Integer sp = 0; sp < valueOf(num_ports); sp = sp + 1)
+                ext_util[sy][sx][sp] <- mkConfigReg(0);
+        end
 
     for (Int#(32) y = 0; y < fromInteger(valueOf(height)); y = y + 1) begin
         for (Int#(32) x = 0; x < fromInteger(valueOf(width)); x = x + 1) begin
@@ -606,10 +649,22 @@ module mkVCInterconnect#(Integer initial_credit) (VCInterconnectIfc#(width, heig
             end
 
             // Ext output: data router -> output units (SendCommit protocol)
-            rule dr_to_ou_0; let f = data_routers[y][x].out_ext_0.dataout(); data_routers[y][x].out_ext_0.ack(); output_units[y][x][0].put(f); endrule
-            rule dr_to_ou_1; let f = data_routers[y][x].out_ext_1.dataout(); data_routers[y][x].out_ext_1.ack(); output_units[y][x][1].put(f); endrule
-            rule dr_to_ou_2; let f = data_routers[y][x].out_ext_2.dataout(); data_routers[y][x].out_ext_2.ack(); output_units[y][x][2].put(f); endrule
-            rule dr_to_ou_3; let f = data_routers[y][x].out_ext_3.dataout(); data_routers[y][x].out_ext_3.ack(); output_units[y][x][3].put(f); endrule
+            rule dr_to_ou_0;
+                let f = data_routers[y][x].out_ext_0.dataout(); data_routers[y][x].out_ext_0.ack(); output_units[y][x][0].put(f);
+                if (`DEBUG_IC_STATS != 0) ext_util[y][x][0] <= ext_util[y][x][0] + 1;
+            endrule
+            rule dr_to_ou_1;
+                let f = data_routers[y][x].out_ext_1.dataout(); data_routers[y][x].out_ext_1.ack(); output_units[y][x][1].put(f);
+                if (`DEBUG_IC_STATS != 0) ext_util[y][x][1] <= ext_util[y][x][1] + 1;
+            endrule
+            rule dr_to_ou_2;
+                let f = data_routers[y][x].out_ext_2.dataout(); data_routers[y][x].out_ext_2.ack(); output_units[y][x][2].put(f);
+                if (`DEBUG_IC_STATS != 0) ext_util[y][x][2] <= ext_util[y][x][2] + 1;
+            endrule
+            rule dr_to_ou_3;
+                let f = data_routers[y][x].out_ext_3.dataout(); data_routers[y][x].out_ext_3.ack(); output_units[y][x][3].put(f);
+                if (`DEBUG_IC_STATS != 0) ext_util[y][x][3] <= ext_util[y][x][3] + 1;
+            endrule
 
             // Ext output: credit router -> input units (SendCommit protocol)
             rule cr_to_iu_0; let f = credit_routers[y][x].out_ext_0.dataout(); credit_routers[y][x].out_ext_0.ack(); input_units[y][x][0].put_credit(f); endrule
@@ -626,11 +681,13 @@ module mkVCInterconnect#(Integer initial_credit) (VCInterconnectIfc#(width, heig
                 let f = data_routers[y][x].out_right.dataout();
                 data_routers[y][x].out_right.ack();
                 data_routers[y][x+1].put_left(f);
+                if (`DEBUG_IC_STATS != 0) right_util[y][x] <= right_util[y][x] + 1;
             endrule
             rule connect_data_left;
                 let f = data_routers[y][x+1].out_left.dataout();
                 data_routers[y][x+1].out_left.ack();
                 data_routers[y][x].put_right(f);
+                if (`DEBUG_IC_STATS != 0) left_util[y][x+1] <= left_util[y][x+1] + 1;
             endrule
             rule connect_credit_right;
                 let f = credit_routers[y][x].out_right.dataout();
@@ -652,11 +709,13 @@ module mkVCInterconnect#(Integer initial_credit) (VCInterconnectIfc#(width, heig
                 let f = data_routers[y][x].out_bottom.dataout();
                 data_routers[y][x].out_bottom.ack();
                 data_routers[y+1][x].put_top(f);
+                if (`DEBUG_IC_STATS != 0) down_util[y][x] <= down_util[y][x] + 1;
             endrule
             rule connect_data_up;
                 let f = data_routers[y+1][x].out_top.dataout();
                 data_routers[y+1][x].out_top.ack();
                 data_routers[y][x].put_bottom(f);
+                if (`DEBUG_IC_STATS != 0) up_util[y+1][x] <= up_util[y+1][x] + 1;
             endrule
             rule connect_credit_down;
                 let f = credit_routers[y][x].out_bottom.dataout();
@@ -670,6 +729,31 @@ module mkVCInterconnect#(Integer initial_credit) (VCInterconnectIfc#(width, heig
             endrule
         end
     end
+
+    // IC stats: periodic dump
+    rule ic_stats_tick if (`DEBUG_IC_STATS != 0);
+        stats_cycle <= stats_cycle + 1;
+        if ((stats_cycle % 256) == 0) begin
+            for (Integer iy = 0; iy < valueOf(height); iy = iy + 1)
+                for (Integer ix = 0; ix < valueOf(width); ix = ix + 1) begin
+                    $display("[IC_STATS CC:%0d] LINK %0d %0d R:%0d L:%0d D:%0d U:%0d E0:%0d E1:%0d E2:%0d E3:%0d",
+                        stats_cycle, ix, iy,
+                        right_util[iy][ix], left_util[iy][ix],
+                        down_util[iy][ix], up_util[iy][ix],
+                        ext_util[iy][ix][0], ext_util[iy][ix][1],
+                        ext_util[iy][ix][2], ext_util[iy][ix][3]);
+                    for (Integer ip = 0; ip < valueOf(num_ports); ip = ip + 1) begin
+                        $display("[IC_STATS CC:%0d] OUTPUT %0d %0d %0d STARVED:%0d DELIVERED:%0d",
+                            stats_cycle, ix, iy, ip,
+                            output_units[iy][ix][ip].stats_starved_count,
+                            output_units[iy][ix][ip].stats_delivered_count);
+                        $display("[IC_STATS CC:%0d] INPUT %0d %0d %0d BLOCKED:%0d",
+                            stats_cycle, ix, iy, ip,
+                            input_units[iy][ix][ip].stats_blocked_count);
+                    end
+                end
+        end
+    endrule
 
     function RecvCommit#(DataWithTarget) do_recv(VCInputUnitIfc u) = u.recv;
     function SendCommit#(ChannelMessageBits) do_send(VCOutputUnitIfc u) = u.send;

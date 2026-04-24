@@ -66,5 +66,6 @@ endfunction
 `define DEBUG_DEPARALLELIZE 0
 `define DEBUG_THRESHOLD 0
 `define DEBUG_EagerMerge 0
+`define DEBUG_IC_STATS 1
 
 `endif // __HWSIM_BLUESPEC_DEBUGFLAGS_BSV__

@@ -109,6 +109,8 @@ module mkGemmNode#(
                     stored_weight <= tagged Valid b_tile;
                     dequeue_b.send();
                     load_weights_ctr[0] <= 0;
+                    if (end_token != 0)
+                        rg_end_b[0] <= True;
                     // `DEBUG_GEMMNODE_DISPLAY(("GemmNode[%0d]: loading STORE cur=%0d tile=%0h st=%0d", stage_position, load_weights_ctr[0], b_tile, st));
                 end
             end
@@ -200,8 +202,8 @@ module mkGemmNode#(
             a_has_been_dequeued[0] <= False;
             c_has_been_dequeued[0] <= False;
             configured <= CONFIGURED;
-            rg_end_a[0] <= False;
-            rg_end_b[0] <= False;
+            rg_end_a[0] <= x.is_top;
+            rg_end_b[0] <= x.num_weight_loads == 1;
             rg_end_c[0] <= False;
         end else begin
             configured <= NOT_SELECTED;
@@ -213,7 +215,8 @@ module mkGemmNode#(
 
 
     method Bool all_outputs_end_token_dequeued();
-        return (rg_end_a[1] && rg_end_b[1] && rg_end_c[1]);
+        Bool b_done = is_top_reg ? rg_end_b[1] : rg_end_a[1];
+        return (rg_end_a[1] && b_done && rg_end_c[1]);
     endmethod
 
     // ---- CommitIfc interfaces ----

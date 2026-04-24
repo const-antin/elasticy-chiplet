@@ -94,6 +94,22 @@ test_bsv_pmu_l3_cross_pmu:
 .PHONY: test_bsv_pmu_l3_all
 test_bsv_pmu_l3_all: test_bsv_pmu_l3_store_load test_bsv_pmu_l3_dealloc test_bsv_pmu_l3_preempt_store test_bsv_pmu_l3_preempt_load test_bsv_pmu_l3_full_spill test_bsv_pmu_l3_cross_pmu
 
+.PHONY: test_switchbox
+test_switchbox:
+	$(MAKE) TOPFILE=test/Interconnect/SwitchBoxTest.bsv TOPMODULE=mkSwitchBoxTest b_all
+
+.PHONY: test_ic_throughput
+test_ic_throughput:
+	$(MAKE) TOPFILE=test/Interconnect/VCInterconnectThroughputTest.bsv TOPMODULE=mkVCInterconnectThroughputTest b_all
+
+.PHONY: test_io_ic_throughput
+test_io_ic_throughput:
+	$(MAKE) TOPFILE=test/Interconnect/IOtoICThroughputTest.bsv TOPMODULE=mkIOtoICThroughputTest b_all
+
+.PHONY: test_io_ic_pmu_throughput
+test_io_ic_pmu_throughput:
+	$(MAKE) TOPFILE=test/Interconnect/IOtoICThroughputTest.bsv TOPMODULE=mkIOtoICToPMUThroughputTest b_all
+
 .PHONY: test_evict
 test_evict:
 	$(MAKE) TOPFILE=test/EvictTest.bsv TOPMODULE=mkEvictTest b_all

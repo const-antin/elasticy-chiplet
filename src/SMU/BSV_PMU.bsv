@@ -15,8 +15,8 @@ import PMUFreeList::*;
 import VPFreeList::*;
 
 `include "DebugFlags.bsv"
-`define DEBUG_PMU_L1 0
-`define DEBUG_PMU_L2 0
+`define DEBUG_PMU_L1 1
+`define DEBUG_PMU_L2 1
 
 `define PMU_L1(args) if (`DEBUG_PMU_L1 != 0) $display args
 `define PMU_L2(args) if (`DEBUG_PMU_L2 != 0) $display args
@@ -104,6 +104,8 @@ module mkBSV_PMU#(
     Reg#(UInt#(32))             rg_oc_nbr_epoch         <- mkConfigReg(0);
     Reg#(Maybe#(TokenOut))      rg_pending_token_out[2] <- mkCReg(2, tagged Invalid);
     Reg#(Maybe#(VPStorageLoc)) rg_next_free            <- mkConfigReg(tagged Invalid);
+    Reg#(Maybe#(VPStorageLoc)) rg_prefetch_free        <- mkConfigReg(tagged Invalid);
+    Reg#(Maybe#(VPReference))  rg_prefetch_vp_ref      <- mkConfigReg(tagged Invalid);
     Reg#(Maybe#(VPReference))  rg_head                 <- mkConfigReg(tagged Invalid);
     Reg#(Bool)                  rg_space_req_in_flight  <- mkConfigReg(False);
     Reg#(Bool)                  rg_pending_ack_data[2]  <- mkCReg(2, False);
@@ -164,6 +166,10 @@ module mkBSV_PMU#(
     FIFOF#(LoadBufEntryBits) load_buf <- mkSizedFIFOF(fromInteger(valueOf(FRAMES_PER_SET)));
 
     FIFOF#(LinkUpdBits) link_upd_fifo <- mkSizedFIFOF(8);
+
+    Reg#(Maybe#(Bit#(ON_ADDR_W))) rg_pending_nk_none_on[2] <- mkCReg(2, tagged Invalid);
+    Reg#(Maybe#(Bit#(OC_ADDR_W))) rg_pending_nk_none_oc[2] <- mkCReg(2, tagged Invalid);
+    Reg#(Bool) rg_emit_cooldown <- mkReg(False);
 
     Vector#(NUM_DIRS, FIFOF#(PMUReqSpaceBits)) fifo_in_req_space  <- replicateM(mkSizedFIFOF(valueOf(FIFO_CAP)));
     Vector#(NUM_DIRS, FIFOF#(PMURspSpaceBits)) fifo_in_rsp_space  <- replicateM(mkSizedFIFOF(valueOf(FIFO_CAP)));
@@ -285,6 +291,32 @@ module mkBSV_PMU#(
         end
     endrule
 
+    rule drain_emit_nk_none (rg_emit_cooldown);
+        if (rg_pending_nk_none_on[0] matches tagged Valid .addr) begin
+            mem_nk.upd(addr, NEXT_NONE);
+            rg_pending_nk_none_on[0] <= tagged Invalid;
+        end
+        if (rg_pending_nk_none_oc[0] matches tagged Valid .addr) begin
+            oc_nk.upd(addr, NEXT_NONE);
+            rg_pending_nk_none_oc[0] <= tagged Invalid;
+        end
+        rg_emit_cooldown <= False;
+    endrule
+
+    (* preempts = "drain_emit_nk_none, apply_link_update" *)
+    (* preempts = "apply_link_update, apply_pending_nk_none" *)
+    rule apply_pending_nk_none (!rg_emit_cooldown
+                                && (isValid(rg_pending_nk_none_on[0]) || isValid(rg_pending_nk_none_oc[0])));
+        if (rg_pending_nk_none_on[0] matches tagged Valid .addr) begin
+            mem_nk.upd(addr, NEXT_NONE);
+            rg_pending_nk_none_on[0] <= tagged Invalid;
+        end
+        if (rg_pending_nk_none_oc[0] matches tagged Valid .addr) begin
+            oc_nk.upd(addr, NEXT_NONE);
+            rg_pending_nk_none_oc[0] <= tagged Invalid;
+        end
+    endrule
+
     // ================================================================
     // Apply deferred evict_chain prev_set updates
     // ================================================================
@@ -300,9 +332,9 @@ module mkBSV_PMU#(
         };
     endrule
 
-    rule full_fifo_evict_print;
-        $display("PMU[%0d,%0d] fifo_evict_remove: %0d", px, py, !fifo_evict_remove.notFull);
-    endrule
+    // rule full_fifo_evict_print;
+    //     $display("PMU[%0d,%0d] fifo_evict_remove: %0d", px, py, !fifo_evict_remove.notFull);
+    // endrule
 
     // ================================================================
     // Eagerly unlink a freed on-chip set from the eviction chain
@@ -362,9 +394,9 @@ module mkBSV_PMU#(
         fifo_pending_vp_free.deq;
     endrule
 
-    rule display_vp_free (fifo_pending_vp_free.notEmpty);
-        $display("[%0t] DBG PMU[%0d,%0d] VP_FREE IS NOT EMPTY: vp=%0d", $time, px, py, fifo_pending_vp_free.first);
-    endrule
+    // rule display_vp_free (fifo_pending_vp_free.notEmpty);
+    //     $display("[%0t] DBG PMU[%0d,%0d] VP_FREE IS NOT EMPTY: vp=%0d", $time, px, py, fifo_pending_vp_free.first);
+    // endrule
 
     // If we allocated off-chip but local on-chip space is now available, swap back
     rule phase6b_prefer_onchip (rg_next_free matches tagged Valid .nf
@@ -391,11 +423,13 @@ module mkBSV_PMU#(
     (* preempts = "phase7_store, phase6b_prefer_onchip" *)
     (* preempts = "phase7_store, apply_evict_remove" *)
     (* preempts = "phase7_store, apply_nbr_evict_insert" *)
+    (* preempts = "phase7_store, apply_pending_nk_none" *)
     rule phase7_store (w_data_in_msg matches tagged Valid .cm
                        &&& cm.body matches tagged Tag_Inner {.inner_data, .st_val, .inner_count, .end_tok}
                        &&& inner_data matches tagged Tag_Tile .tile_data
                        &&& rg_next_free matches tagged Valid .nf_guard
                        &&& !rg_evicting
+                       &&& !rg_emit_cooldown
                        &&& !w_reconfiguring &&& !w_restoring);
         VPStorageLoc loc = nf_guard;
         PMUTaggedTile tt = PMUTaggedTile { t: tile_data, st: st_val, et: unpack(end_tok) };
@@ -407,17 +441,12 @@ module mkBSV_PMU#(
         VPMapping loc_map = is_local ? resolveVP(loc.vp)
                                      : VPMapping { kind: LOC_ONCHIP, set: 0 };
 
-        Bool need_local_link = False;
         Bool need_remote_upd = False;
         Bool remote_upd_ok = True;
         if (rg_last_written matches tagged Valid .pv) begin
             Bool new_set = loc.idx == 0;
             Bool pv_local = vpLocIsLocal(pv, px, py);
-            if (is_local && loc.idx > 0)
-                need_local_link = True;
-            else if (new_set && pv_local)
-                need_local_link = True;
-            else if (new_set && !pv_local) begin
+            if (new_set && !pv_local) begin
                 need_remote_upd = True;
                 let udir = routingDirection(px, py, pv.x, pv.y);
                 if (udir matches tagged Valid .udd)
@@ -427,26 +456,26 @@ module mkBSV_PMU#(
             end
         end
 
-        Bool link_blocked = need_local_link && !link_upd_fifo.notFull;
         Bool updated_mem = False;
 
-        if (!token_blocked && !link_blocked && remote_upd_ok && is_local) begin
+        if (!token_blocked && remote_upd_ok && is_local) begin
             if (loc_map.kind == LOC_ONCHIP) begin
                 mem_data.upd(onAddr(loc_map.set, loc.idx), tt);
-                mem_nk.upd(onAddr(loc_map.set, loc.idx), NEXT_NONE);
+                rg_pending_nk_none_on[1] <= tagged Valid onAddr(loc_map.set, loc.idx);
 
                 if (loc.idx > 0) begin
-                    link_upd_fifo.enq(pack(LinkUpd {
-                        prev: makeVPLoc(loc.x, loc.y, loc.vp, loc.idx - 1),
-                        next_ref: vpLocToRef(loc), kind: NEXT_FRAME
-                    }));
+                    mem_nk.upd(onAddr(loc_map.set, loc.idx - 1), NEXT_FRAME);
                 end else if (rg_last_written matches tagged Valid .lw) begin
-                    if (vpLocIsLocal(lw, px, py))
-                        link_upd_fifo.enq(pack(LinkUpd {
-                            prev: lw,
-                            next_ref: vpLocToRef(loc), kind: NEXT_SET
-                        }));
-                    else begin
+                    if (vpLocIsLocal(lw, px, py)) begin
+                        VPMapping lw_map = resolveVP(lw.vp);
+                        if (lw_map.kind == LOC_ONCHIP) begin
+                            mem_nk.upd(onAddr(lw_map.set, lw.idx), NEXT_SET);
+                            mem_np.upd(truncate(pack(lw_map.set)), vpLocToRef(loc));
+                        end else begin
+                            oc_nk.upd(ocAddr(lw_map.set, lw.idx), NEXT_SET);
+                            oc_np.upd(truncate(pack(lw_map.set)), vpLocToRef(loc));
+                        end
+                    end else begin
                         let udir = routingDirection(px, py, lw.x, lw.y);
                         if (udir matches tagged Valid .udd)
                             fifo_out_upd[pack(udd)].enq(pack(msgUpdNext(px, py, lw, vpLocToRef(loc), lw.x, lw.y)));
@@ -457,20 +486,21 @@ module mkBSV_PMU#(
             end else begin
                 if (oc_wr_grant_w) begin
                     oc_data.upd(ocAddr(loc_map.set, loc.idx), tt);
-                    oc_nk.upd(ocAddr(loc_map.set, loc.idx), NEXT_NONE);
+                    rg_pending_nk_none_oc[1] <= tagged Valid ocAddr(loc_map.set, loc.idx);
 
                     if (loc.idx > 0) begin
-                        link_upd_fifo.enq(pack(LinkUpd {
-                            prev: makeVPLoc(loc.x, loc.y, loc.vp, loc.idx - 1),
-                            next_ref: vpLocToRef(loc), kind: NEXT_FRAME
-                        }));
+                        oc_nk.upd(ocAddr(loc_map.set, loc.idx - 1), NEXT_FRAME);
                     end else if (rg_last_written matches tagged Valid .lw) begin
-                        if (vpLocIsLocal(lw, px, py))
-                            link_upd_fifo.enq(pack(LinkUpd {
-                                prev: lw,
-                                next_ref: vpLocToRef(loc), kind: NEXT_SET
-                            }));
-                        else begin
+                        if (vpLocIsLocal(lw, px, py)) begin
+                            VPMapping lw_map = resolveVP(lw.vp);
+                            if (lw_map.kind == LOC_ONCHIP) begin
+                                mem_nk.upd(onAddr(lw_map.set, lw.idx), NEXT_SET);
+                                mem_np.upd(truncate(pack(lw_map.set)), vpLocToRef(loc));
+                            end else begin
+                                oc_nk.upd(ocAddr(lw_map.set, lw.idx), NEXT_SET);
+                                oc_np.upd(truncate(pack(lw_map.set)), vpLocToRef(loc));
+                            end
+                        end else begin
                             let udir = routingDirection(px, py, lw.x, lw.y);
                             if (udir matches tagged Valid .udd)
                                 fifo_out_upd[pack(udd)].enq(pack(msgUpdNext(px, py, lw, vpLocToRef(loc), lw.x, lw.y)));
@@ -480,15 +510,19 @@ module mkBSV_PMU#(
                     updated_mem = True;
                 end
             end
-        end else if (!token_blocked && !link_blocked && remote_upd_ok && !is_local && noc_out_fifo.notFull) begin
+        end else if (!token_blocked && remote_upd_ok && !is_local && noc_out_fifo.notFull) begin
             noc_out_fifo.enq(pack(msgStore(px, py, loc, tt, tagged Invalid, loc.x, loc.y, se.emit, effectiveEvictRank())));
             if (loc.idx == 0 &&& rg_last_written matches tagged Valid .lw) begin
-                if (vpLocIsLocal(lw, px, py))
-                    link_upd_fifo.enq(pack(LinkUpd {
-                        prev: lw,
-                        next_ref: vpLocToRef(loc), kind: NEXT_SET
-                    }));
-                else begin
+                if (vpLocIsLocal(lw, px, py)) begin
+                    VPMapping lw_map = resolveVP(lw.vp);
+                    if (lw_map.kind == LOC_ONCHIP) begin
+                        mem_nk.upd(onAddr(lw_map.set, lw.idx), NEXT_SET);
+                        mem_np.upd(truncate(pack(lw_map.set)), vpLocToRef(loc));
+                    end else begin
+                        oc_nk.upd(ocAddr(lw_map.set, lw.idx), NEXT_SET);
+                        oc_np.upd(truncate(pack(lw_map.set)), vpLocToRef(loc));
+                    end
+                end else begin
                     let udir = routingDirection(px, py, lw.x, lw.y);
                     if (udir matches tagged Valid .udd)
                         fifo_out_upd[pack(udd)].enq(pack(msgUpdNext(px, py, lw, vpLocToRef(loc), lw.x, lw.y)));
@@ -514,9 +548,16 @@ module mkBSV_PMU#(
             if (se.emit) begin
                 VPReference tok_head = fromMaybe(vpLocToRef(loc), rg_head);
                 rg_pending_token_out[0] <= tagged Valid TokenOut { head: tok_head, st: se.new_st, et: end_tok };
-                rg_next_free <= tagged Invalid;
+                if (rg_prefetch_free matches tagged Valid .pf) begin
+                    rg_next_free <= tagged Valid pf;
+                    rg_current_vp_ref <= rg_prefetch_vp_ref;
+                    rg_prefetch_free <= tagged Invalid;
+                    rg_prefetch_vp_ref <= tagged Invalid;
+                end else
+                    rg_next_free <= tagged Invalid;
                 rg_head <= tagged Invalid;
                 rg_last_written <= tagged Invalid;
+                rg_emit_cooldown <= True;
                 cnt_tokens_out <= cnt_tokens_out + 1;
                 cnt_lines_written <= cnt_lines_written + 1;
                 if (is_local && loc_map.kind == LOC_ONCHIP)
@@ -530,7 +571,13 @@ module mkBSV_PMU#(
                 if (!isValid(rg_head))
                     rg_head <= tagged Valid vpLocToRef(loc);
                 if (loc.idx >= max_idx) begin
-                    rg_next_free <= tagged Invalid;
+                    if (rg_prefetch_free matches tagged Valid .pf) begin
+                        rg_next_free <= tagged Valid pf;
+                        rg_current_vp_ref <= rg_prefetch_vp_ref;
+                        rg_prefetch_free <= tagged Invalid;
+                        rg_prefetch_vp_ref <= tagged Invalid;
+                    end else
+                        rg_next_free <= tagged Invalid;
                     cnt_lines_written <= cnt_lines_written + 1;
                     if (is_local && loc_map.kind == LOC_ONCHIP)
                         cnt_local_lines_written <= cnt_local_lines_written + 1;
@@ -772,7 +819,7 @@ module mkBSV_PMU#(
         mem_data.upd(onAddr(loc_map.set, loc.idx), sl.data);
         cnt_tiles_recv_neighbor <= cnt_tiles_recv_neighbor + 1;
         if (sl.eos)
-            mem_nk.upd(onAddr(loc_map.set, loc.idx), NEXT_NONE);
+            rg_pending_nk_none_on[1] <= tagged Valid onAddr(loc_map.set, loc.idx);
         if (loc.idx > 0)
             link_upd_fifo.enq(pack(LinkUpd {
                 prev: makeVPLoc(loc.x, loc.y, loc.vp, loc.idx - 1),
@@ -1167,6 +1214,31 @@ module mkBSV_PMU#(
     endrule
 
     // ================================================================
+    // Prefetch next set (double-buffer rg_next_free)
+    // ================================================================
+    (* preempts = "phase6_alloc, prefetch_next_set" *)
+    rule prefetch_next_set (!isValid(rg_prefetch_free)
+                            &&& isValid(rg_next_free)
+                            &&& !rg_space_req_in_flight
+                            &&& !rg_evicting
+                            &&& !w_restoring
+                            &&& configured == CONFIGURED);
+        Bool have_vp = !vp_freelist.is_empty();
+        Maybe#(PMUSetId) alloc_set = tagged Invalid;
+        if (have_vp)
+            alloc_set <- freelist.alloc();
+        if (alloc_set matches tagged Valid .s) begin
+            Maybe#(VirtualPointer) alloc_vp <- vp_freelist.alloc();
+            if (alloc_vp matches tagged Valid .v) begin
+                `PMU_L2(("[%0t] PMU[%0d,%0d] PREFETCH_ALLOC: onchip set=%0d vp=%0d", $time, px, py, s, v));
+                virtual_to_physical[v] <= tagged Valid VPMapping { kind: LOC_ONCHIP, set: s };
+                rg_prefetch_free <= tagged Valid makeVPLoc(px, py, v, 0);
+                rg_prefetch_vp_ref <= tagged Valid makeVPRef(px, py, v);
+            end
+        end
+    endrule
+
+    // ================================================================
     // Periodic re-poll neighbors when storing off-chip or non-local
     // ================================================================
 
@@ -1373,6 +1445,7 @@ module mkBSV_PMU#(
     endrule
 
     (* preempts = "drain_pending_ack_dealloc, phase7_store" *)
+    (* preempts = "drain_emit_nk_none, drain_pending_ack_dealloc" *)
     (* preempts = "drain_pending_ack_dealloc, phase6b_prefer_onchip" *)
     (* preempts = "drain_pending_ack_dealloc, phase6_alloc" *)
     (* preempts = "drain_pending_ack_dealloc, phase6d_handle_space_rsp" *)
@@ -1380,11 +1453,12 @@ module mkBSV_PMU#(
     (* preempts = "drain_pending_ack_dealloc, do_eviction" *)
     (* preempts = "drain_pending_ack_dealloc, phase5_noc_receive_store" *)
     (* preempts = "drain_pending_ack_dealloc, apply_link_update" *)
+    (* preempts = "drain_pending_ack_dealloc, apply_pending_nk_none" *)
     (* preempts = "drain_pending_ack_dealloc, phase4_transit_dealloc" *)
     (* preempts = "drain_pending_ack_dealloc, phase4_transit_dealloc_1" *)
     (* preempts = "drain_pending_ack_dealloc, phase4_transit_dealloc_2" *)
     (* preempts = "drain_pending_ack_dealloc, phase4_transit_dealloc_3" *)
-    (* preempts = "drain_pending_ack_dealloc, drain_pending_vp_free" *)
+    // (* preempts = "drain_pending_ack_dealloc, drain_pending_vp_free" *)
     rule drain_pending_ack_dealloc (fifo_pending_ack_dealloc.notEmpty);
         VirtualPointer vp = fifo_pending_ack_dealloc.first;
         if (!isValid(virtual_to_physical[vp]))
@@ -1619,6 +1693,17 @@ module mkBSV_PMU#(
             rg_next_free <= tagged Invalid;
             rg_current_vp_ref <= tagged Invalid;
         end
+        if (rg_prefetch_free matches tagged Valid .pf) begin
+            let pf_map = resolveVP(pf.vp);
+            if (pf_map.kind == LOC_ONCHIP)
+                freelist.free_safe(pf_map.set);
+            else
+                oc_freelist.free_safe(pf_map.set);
+            vp_freelist.free_safe(pf.vp);
+            virtual_to_physical[pf.vp] <= tagged Invalid;
+        end
+        rg_prefetch_free <= tagged Invalid;
+        rg_prefetch_vp_ref <= tagged Invalid;
         rg_pending_token_out[0] <= tagged Invalid;
 
         return st;
