@@ -502,4 +502,5 @@ typedef struct {
     UInt#(TLog#(NUM_PORTS))  token_input_idx;
     UInt#(TLog#(NUM_PORTS))  data_output_idx;
     Maybe#(UInt#(8)) evict_priority;
+    Maybe#(StopToken) accum_rank;
 } BufferizeConfig deriving (Bits, FShow, Eq);

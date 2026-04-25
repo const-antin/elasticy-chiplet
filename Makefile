@@ -110,6 +110,10 @@ test_io_ic_throughput:
 test_io_ic_pmu_throughput:
 	$(MAKE) TOPFILE=test/Interconnect/IOtoICThroughputTest.bsv TOPMODULE=mkIOtoICToPMUThroughputTest b_all
 
+.PHONY: test_pmu_accum
+test_pmu_accum:
+	$(MAKE) TOPFILE=test/PMUAccumTest.bsv TOPMODULE=mkPMUAccumTest b_all
+
 .PHONY: test_evict
 test_evict:
 	$(MAKE) TOPFILE=test/EvictTest.bsv TOPMODULE=mkEvictTest b_all

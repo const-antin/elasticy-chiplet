@@ -67,6 +67,7 @@ module mkMemoryUnit#(
     Reg#(Int#(32)) rank_count[3] <- mkCReg(3, 0);
     Reg#(UInt#(32)) storage_limit <- mkConfigReg(0);
     Reg#(StopToken) rank <- mkReg(0);
+    Reg#(Maybe#(StopToken)) rg_accum_rank <- mkReg(tagged Invalid);
     Reg#(Bool) rg_data_end_token_acked[2] <- mkCReg(2, True);
     Reg#(Bool) rg_ref_end_token_acked[2] <- mkCReg(2, True);
 
@@ -137,12 +138,15 @@ module mkMemoryUnit#(
 
             if (is_for_ref_in || is_for_tile_in || has_ref_out || has_tile_out) begin 
                 
-                if (is_for_tile_in && pmu.data_in.accept) begin 
+                if (is_for_tile_in && pmu.data_in.accept) begin
                     ChannelMessage cm = unpack(input_fifos[i].first);
-                    if (cm.body matches tagged Tag_Inner {.inner_data, .st, .sp, .end_token} &&& st >= rank) begin 
-                        new_rank_count = new_rank_count + 1;
-                        // $display("Incrementing rank_count for channelmessage ", fshow(cm));
-                    end 
+                    if (cm.body matches tagged Tag_Inner {.inner_data, .st, .sp, .end_token} &&& st >= rank) begin
+                        Bool is_accum_fill = False;
+                        if (rg_accum_rank matches tagged Valid .ar &&& st < ar)
+                            is_accum_fill = True;
+                        if (!is_accum_fill)
+                            new_rank_count = new_rank_count + 1;
+                    end
                     input_fifos[i].deq;
                 end else if (is_for_ref_in && pmu.token_in.accept) begin 
                     ChannelMessage cm = unpack(input_fifos[i].first);
@@ -159,12 +163,14 @@ module mkMemoryUnit#(
                     ref_cm.id = fromMaybe(ref_cm.id, my_id);
                     if (channel_message_inner_stream_end(ref_cm)) rg_ref_end_token_acked[1] <= True;
                     output_fifos[i].enq(pack(ref_cm));
+                    $display("[%0t] RMU[%0d,%0d] TOKEN_OUT: enqueued ref to output_fifos[%0d]", $time, x, y, i);
                 end else if (has_tile_out) begin 
                     pmu.data_out.ack;
                     ChannelMessage tile_cm = unpack(pmu.data_out.dataout.Valid);
                     tile_cm.id = fromMaybe(tile_cm.id, my_id);
                     if (channel_message_inner_stream_end(tile_cm)) rg_data_end_token_acked[1] <= True;
                     output_fifos[i].enq(pack(tile_cm));
+                    $display("[%0t] RMU[%0d,%0d] DATA_OUT: enqueued tile to output_fifos[%0d]", $time, x, y, i);
                 end 
 
             end else if (input_fifos[i].notEmpty && output_fifos[i].notFull) begin 
@@ -194,6 +200,7 @@ module mkMemoryUnit#(
 
         Maybe#(StopToken) new_rank = tagged Invalid;
         Maybe#(UInt#(8)) new_evict_priority = tagged Invalid;
+        Maybe#(StopToken) new_accum_rank = tagged Invalid;
         if (new_cfg matches tagged Valid .cfg) begin
             case (cfg) matches
                 tagged Tag_Bufferize .buff: begin
@@ -206,6 +213,8 @@ module mkMemoryUnit#(
                     rank             <= buff.rank;
                     new_evict_priority = buff.evict_priority;
                     new_rank          = tagged Valid buff.rank;
+                    new_accum_rank    = buff.accum_rank;
+                    rg_accum_rank     <= buff.accum_rank;
 
                     rank_count[0] <= 0;
                     configured <= CONFIGURED;
@@ -219,8 +228,7 @@ module mkMemoryUnit#(
             rg_ref_end_token_acked[0] <= True;
         end
 
-        
-        let _pmu_st <- pmu.reconfigure(new_rank, new_evict_priority);
+        let _pmu_st <- pmu.reconfigure(new_rank, new_evict_priority, new_accum_rank);
     endmethod
 
     interface pmu_out_req_space = pmu.out_req_space;

@@ -42,7 +42,7 @@ interface BSV_PMU_IFC;
     interface Get#(PMUNocBits) noc_out;
     interface Put#(PMUNocBits) noc_in;
 
-    method ActionValue#(PMUSavedState) reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority);
+    method ActionValue#(PMUSavedState) reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank);
     method Action restore(PMUSavedState state);
     method Action set_default();
     method Bool is_active();
@@ -115,6 +115,14 @@ module mkBSV_PMU#(
     Reg#(StopToken) rg_rank  <- mkConfigReg(1);
     Reg#(Maybe#(UInt#(8))) rg_priority <- mkConfigReg(tagged Invalid);
     Reg#(UInt#(32)) rg_epoch <- mkConfigReg(0);
+
+    Reg#(Maybe#(StopToken)) rg_accum_rank  <- mkConfigReg(tagged Invalid);
+    Reg#(Bool)              rg_accum_filled <- mkConfigReg(False);
+    Reg#(UInt#(8))          rg_accum_pos   <- mkConfigReg(0);
+    Integer max_accum_sets = 16;
+    Vector#(16, Reg#(PMUSetId)) rg_accum_sets <- replicateM(mkConfigReg(0));
+    Reg#(UInt#(5))          rg_accum_set_count <- mkConfigReg(0);
+    Reg#(VPReference)       rg_accum_head  <- mkConfigReg(unpack(0));
 
     // On-chip storage: RegFile (flat indexed)
     RegFile#(Bit#(ON_ADDR_W), PMUTaggedTile) mem_data <- mkRegFileFull;
@@ -431,12 +439,17 @@ module mkBSV_PMU#(
                        &&& !rg_evicting
                        &&& !rg_emit_cooldown
                        &&& !w_reconfiguring &&& !w_restoring);
+        Tile store_tile = tile_data;
+        StopToken store_st = st_val;
+
+        Bool is_accum_fill = isValid(rg_accum_rank) && !rg_accum_filled && st_val < fromMaybe(0, rg_accum_rank);
+
         VPStorageLoc loc = nf_guard;
-        PMUTaggedTile tt = PMUTaggedTile { t: tile_data, st: st_val, et: unpack(end_tok) };
-        StopEval se = processStopToken(st_val, rg_rank);
+        PMUTaggedTile tt = PMUTaggedTile { t: store_tile, st: store_st, et: unpack(end_tok) };
+        StopEval se = processStopToken(store_st, rg_rank);
         tt.st = se.new_st;
 
-        Bool token_blocked = se.emit && isValid(rg_pending_token_out[0]);
+        Bool token_blocked = se.emit && !is_accum_fill && isValid(rg_pending_token_out[0]);
         Bool is_local = vpLocIsLocal(loc, px, py);
         VPMapping loc_map = is_local ? resolveVP(loc.vp)
                                      : VPMapping { kind: LOC_ONCHIP, set: 0 };
@@ -545,7 +558,35 @@ module mkBSV_PMU#(
             PMUFrameId max_idx = frpsMaxIdx(loc_map.kind);
             Bool set_complete = se.emit || loc.idx >= max_idx;
 
-            if (se.emit) begin
+            if (is_accum_fill && loc.idx == 0 && is_local && loc_map.kind == LOC_ONCHIP) begin
+                rg_accum_sets[rg_accum_set_count] <= loc_map.set;
+                rg_accum_set_count <= rg_accum_set_count + 1;
+            end
+
+            if (se.emit && is_accum_fill) begin
+                `PMU_L1(("[%0t] PMU[%0d,%0d] ACCUM FILL COMPLETE, pos: %0d", $time, px, py, rg_accum_pos));
+                rg_accum_head <= fromMaybe(vpLocToRef(loc), rg_head);
+                rg_accum_filled <= True;
+                rg_accum_pos <= 0;
+                if (rg_prefetch_free matches tagged Valid .pf) begin
+                    rg_next_free <= tagged Valid pf;
+                    rg_current_vp_ref <= rg_prefetch_vp_ref;
+                    rg_prefetch_free <= tagged Invalid;
+                    rg_prefetch_vp_ref <= tagged Invalid;
+                end else
+                    rg_next_free <= tagged Invalid;
+                rg_head <= tagged Invalid;
+                rg_last_written <= tagged Invalid;
+                rg_emit_cooldown <= True;
+                cnt_lines_written <= cnt_lines_written + 1;
+                if (is_local && loc_map.kind == LOC_ONCHIP)
+                    cnt_local_lines_written <= cnt_local_lines_written + 1;
+                else if (is_local && loc_map.kind == LOC_OFFCHIP)
+                    cnt_offchip_lines_written <= cnt_offchip_lines_written + 1;
+                else
+                    cnt_neighbor_lines_written <= cnt_neighbor_lines_written + 1;
+            end else if (se.emit && !is_accum_fill) begin
+                `PMU_L1(("[%0t] PMU[%0d,%0d] EMITTING, se.new_st: %0d", $time, px, py, se.new_st));
                 VPReference tok_head = fromMaybe(vpLocToRef(loc), rg_head);
                 rg_pending_token_out[0] <= tagged Valid TokenOut { head: tok_head, st: se.new_st, et: end_tok };
                 if (rg_prefetch_free matches tagged Valid .pf) begin
@@ -570,6 +611,8 @@ module mkBSV_PMU#(
                 rg_last_written <= tagged Valid loc;
                 if (!isValid(rg_head))
                     rg_head <= tagged Valid vpLocToRef(loc);
+                if (is_accum_fill)
+                    rg_accum_pos <= rg_accum_pos + 1;
                 if (loc.idx >= max_idx) begin
                     if (rg_prefetch_free matches tagged Valid .pf) begin
                         rg_next_free <= tagged Valid pf;
@@ -589,7 +632,7 @@ module mkBSV_PMU#(
                     rg_next_free <= tagged Valid makeVPLoc(loc.x, loc.y, loc.vp, loc.idx + 1);
             end
 
-            if (set_complete && is_local && loc_map.kind == LOC_ONCHIP) begin
+            if (set_complete && is_local && loc_map.kind == LOC_ONCHIP && !is_accum_fill) begin
                 StopToken evict_rank = effectiveEvictRank();
                 if (evict_rank < fromInteger(valueOf(NUM_EVICT_RANKS))) begin
                     evict_chain[loc_map.set] <= EvictListEntry {
@@ -604,6 +647,78 @@ module mkBSV_PMU#(
                 end
             end
         end
+    endrule
+
+    // ================================================================
+    // Accumulate RMW: read-modify-write on stored tiles (subsequent groups)
+    // ================================================================
+    (* preempts = "phase7_accum_rmw, phase7_store" *)
+    (* preempts = "phase7_accum_rmw, phase6b_prefer_onchip" *)
+    rule phase7_accum_rmw (w_data_in_msg matches tagged Valid .cm
+                           &&& cm.body matches tagged Tag_Inner {.inner_data, .st_val, .inner_count, .end_tok}
+                           &&& inner_data matches tagged Tag_Tile .tile_data
+                           &&& rg_accum_rank matches tagged Valid .ar
+                           &&& rg_accum_filled
+                           &&& st_val < ar
+                           &&& !rg_evicting
+                           &&& !w_reconfiguring &&& !w_restoring);
+        UInt#(5) set_idx = truncate(rg_accum_pos >> valueOf(TLog#(FRAMES_PER_SET)));
+        PMUFrameId frame_idx = truncate(rg_accum_pos);
+        PMUSetId phys_set = rg_accum_sets[set_idx];
+        Bit#(ON_ADDR_W) addr = onAddr(phys_set, frame_idx);
+        PMUTaggedTile old_tt = mem_data.sub(addr);
+        Tile new_t = add_tile(old_tt.t, tile_data);
+        mem_data.upd(addr, PMUTaggedTile { t: new_t, st: old_tt.st, et: old_tt.et });
+
+        StopEval se = processStopToken(st_val, rg_rank);
+        if (se.emit)
+            rg_accum_pos <= 0;
+        else
+            rg_accum_pos <= rg_accum_pos + 1;
+
+        `PMU_L1(("[%0t] PMU[%0d,%0d] ACCUM RMW pos=%0d set=%0d frame=%0d st=%0d",
+                 $time, px, py, rg_accum_pos, phys_set, frame_idx, st_val));
+        w_data_in_accept <= True;
+    endrule
+
+    // ================================================================
+    // Accumulate drain: final RMW + token emission
+    // ================================================================
+    (* preempts = "phase7_accum_drain, phase7_store" *)
+    (* preempts = "phase7_accum_drain, phase6b_prefer_onchip" *)
+    (* preempts = "phase7_accum_drain, apply_pending_nk_none" *)
+    rule phase7_accum_drain (w_data_in_msg matches tagged Valid .cm
+                             &&& cm.body matches tagged Tag_Inner {.inner_data, .st_val, .inner_count, .end_tok}
+                             &&& inner_data matches tagged Tag_Tile .tile_data
+                             &&& rg_accum_rank matches tagged Valid .ar
+                             &&& rg_accum_filled
+                             &&& st_val >= ar
+                             &&& !rg_evicting
+                             &&& !rg_emit_cooldown
+                             &&& !isValid(rg_pending_token_out[0])
+                             &&& !w_reconfiguring &&& !w_restoring);
+        UInt#(5) set_idx = truncate(rg_accum_pos >> valueOf(TLog#(FRAMES_PER_SET)));
+        PMUFrameId frame_idx = truncate(rg_accum_pos);
+        PMUSetId phys_set = rg_accum_sets[set_idx];
+        Bit#(ON_ADDR_W) addr = onAddr(phys_set, frame_idx);
+        PMUTaggedTile old_tt = mem_data.sub(addr);
+        Tile new_t = add_tile(old_tt.t, tile_data);
+
+        StopToken drain_st = st_val - ar + 2;
+        StopEval se = processStopToken(drain_st, rg_rank);
+        mem_data.upd(addr, PMUTaggedTile { t: new_t, st: se.new_st, et: unpack(end_tok) });
+
+        `PMU_L1(("[%0t] PMU[%0d,%0d] ACCUM DRAIN pos=%0d drain_st=%0d emit_st=%0d",
+                 $time, px, py, rg_accum_pos, drain_st, se.new_st));
+
+        rg_pending_token_out[0] <= tagged Valid TokenOut { head: rg_accum_head, st: se.new_st, et: end_tok };
+        rg_emit_cooldown <= True;
+        cnt_tokens_out <= cnt_tokens_out + 1;
+
+        rg_accum_filled <= False;
+        rg_accum_pos <= 0;
+        rg_accum_set_count <= 0;
+        w_data_in_accept <= True;
     endrule
 
     // ================================================================
@@ -1665,7 +1780,7 @@ module mkBSV_PMU#(
     interface noc_out = toGet(noc_out_fifo);
     interface noc_in  = toPut(noc_in_fifo);
 
-    method ActionValue#(PMUSavedState) reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority) if (!rg_pending_ack_data[0]);
+    method ActionValue#(PMUSavedState) reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank) if (!rg_pending_ack_data[0]);
         w_reconfiguring.send();
 
         if (new_rank matches tagged Valid .r) begin
@@ -1675,6 +1790,11 @@ module mkBSV_PMU#(
         end else begin
             configured <= NOT_SELECTED;
         end
+
+        rg_accum_rank <= new_accum_rank;
+        rg_accum_filled <= False;
+        rg_accum_pos <= 0;
+        rg_accum_set_count <= 0;
 
         PMUSavedState st = PMUSavedState {
             last_written: rg_last_written,

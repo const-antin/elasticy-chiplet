@@ -53,6 +53,10 @@ module mkGemmNode#(
     // that would create cycles through RL_apply_state/reconfiguring.
     Reg#(Maybe#(Tile)) stored_weight <- mkConfigReg(tagged Invalid);
 
+    // Double-buffer: pre-load next weight during computation.
+    // ConfigReg avoids CReg scheduling cycles with enqueue_outputs.
+    Reg#(Maybe#(Tile)) next_weight <- mkConfigReg(tagged Invalid);
+
     // Input wires
     Wire#(ChannelMessage) input_a <- mkWire;
     Wire#(Maybe#(ChannelMessage)) input_b <- mkDWire(tagged Invalid);
@@ -111,7 +115,12 @@ module mkGemmNode#(
                     load_weights_ctr[0] <= 0;
                     if (end_token != 0)
                         rg_end_b[0] <= True;
-                    // `DEBUG_GEMMNODE_DISPLAY(("GemmNode[%0d]: loading STORE cur=%0d tile=%0h st=%0d", stage_position, load_weights_ctr[0], b_tile, st));
+                end else if (!isValid(next_weight)) begin
+                    next_weight <= tagged Valid b_tile;
+                    dequeue_b.send();
+                    load_weights_ctr[0] <= 0;
+                    if (end_token != 0)
+                        rg_end_b[0] <= True;
                 end
             end
         end
@@ -171,9 +180,13 @@ module mkGemmNode#(
             if (!is_left_reg) accept_c_wire <= True;
 
             if (phase + 1 >= size_reg) begin
-                stored_weight <= tagged Invalid;
+                if (isValid(next_weight)) begin
+                    stored_weight <= next_weight;
+                    next_weight <= tagged Invalid;
+                end else begin
+                    stored_weight <= tagged Invalid;
+                end
                 phase <= 0;
-                // `DEBUG_GEMMNODE_DISPLAY(("GemmNode[%0d]: DRAIN phase=%0d -> 0", stage_position, phase));
             end else begin
                 phase <= phase + 1;
             end
@@ -198,6 +211,7 @@ module mkGemmNode#(
             is_top_reg <= x.is_top;
             phase <= 0;
             stored_weight <= tagged Invalid;
+            next_weight <= tagged Invalid;
             load_weights_ctr[0] <= 0;
             a_has_been_dequeued[0] <= False;
             c_has_been_dequeued[0] <= False;
