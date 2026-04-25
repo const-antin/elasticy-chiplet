@@ -171,6 +171,7 @@ BSC_SINGLE = bsc -Xcpp -Wno-invalid-pp-token -sim $(B_SIM_DIRS) $(BSC_COMP_FLAGS
 .PHONY: b_compile
 b_compile:
 	mkdir -p $(B_SIM_BUILD_DIR) $(BIN_DIR)
+	@python3 $(RESOURCES_DIR)/validate_program.py $(TOPFILE)
 	@echo "=== Generating dependency graph ==="
 	@python3 $(RESOURCES_DIR)/gen_bsv_deps.py $(B_SIM_BUILD_DIR) $(TOPFILE) src --top $(TOPMODULE) > $(B_SIM_BUILD_DIR)/bsv_deps.mk
 	@echo "=== Dependency graph written to $(B_SIM_BUILD_DIR)/bsv_deps.mk ==="
