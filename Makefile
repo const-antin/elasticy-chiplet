@@ -122,3 +122,22 @@ test_evict:
 .PHONY: test_offchip_flood
 test_offchip_flood:
 	$(MAKE) TOPFILE=test/System/OffChipCreditFloodTest.bsv TOPMODULE=mkOffChipCreditFloodTest b_all
+
+# ================================================================
+# GemmNode / Systolic Array Throughput Tests
+# ================================================================
+.PHONY: test_gemmnode
+test_gemmnode:
+	$(MAKE) TOPFILE=test/SCU/Operators/TestGemmNode.bsv TOPMODULE=mkGemmNodeTest b_all
+
+.PHONY: test_systolic_2x2
+test_systolic_2x2:
+	$(MAKE) TOPFILE=test/SCU/Operators/TestSystolicArray.bsv TOPMODULE=mkSystolicArrayTest b_all
+
+.PHONY: test_systolic_4x4
+test_systolic_4x4:
+	$(MAKE) TOPFILE=test/SCU/Operators/TestSystolicArray4x4.bsv TOPMODULE=mkSystolicArray4x4Test b_all
+
+.PHONY: test_systolic_4x4_pipeline
+test_systolic_4x4_pipeline:
+	$(MAKE) TOPFILE=test/SCU/Operators/TestSystolicArray4x4Pipeline.bsv TOPMODULE=mkSystolicArray4x4PipelineTest b_all

@@ -173,7 +173,7 @@ b_compile:
 	mkdir -p $(B_SIM_BUILD_DIR) $(BIN_DIR)
 	@python3 $(RESOURCES_DIR)/validate_program.py $(TOPFILE)
 	@echo "=== Generating dependency graph ==="
-	@python3 $(RESOURCES_DIR)/gen_bsv_deps.py $(B_SIM_BUILD_DIR) $(TOPFILE) src --top $(TOPMODULE) > $(B_SIM_BUILD_DIR)/bsv_deps.mk
+	@python3 $(RESOURCES_DIR)/gen_bsv_deps.py $(B_SIM_BUILD_DIR) $(TOPFILE) src test --top $(TOPMODULE) > $(B_SIM_BUILD_DIR)/bsv_deps.mk
 	@echo "=== Dependency graph written to $(B_SIM_BUILD_DIR)/bsv_deps.mk ==="
 	@echo "=== Compiling with dependency-aware parallelism ==="
 	@$(MAKE) -j$(NPROC) -f $(B_SIM_BUILD_DIR)/bsv_deps.mk 'BSC_CMD=$(BSC_SINGLE)' all

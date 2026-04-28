@@ -53,9 +53,15 @@ module mkGemmNode#(
     // that would create cycles through RL_apply_state/reconfiguring.
     Reg#(Maybe#(Tile)) stored_weight <- mkConfigReg(tagged Invalid);
 
-    // Double-buffer: pre-load next weight during computation.
+    // Weight prefetch buffer: circular buffer of depth 4.
+    // Replaces the single next_weight register to absorb interconnect latency.
     // ConfigReg avoids CReg scheduling cycles with enqueue_outputs.
-    Reg#(Maybe#(Tile)) next_weight <- mkConfigReg(tagged Invalid);
+    Integer weight_buf_depth = 4;
+    Vector#(4, Reg#(Maybe#(Tile))) weight_buf <- replicateM(mkConfigReg(tagged Invalid));
+    Reg#(UInt#(2)) wb_wr <- mkConfigReg(0);
+    Reg#(UInt#(2)) wb_rd <- mkConfigReg(0);
+    // CReg: port [0] for load_weights (increment), port [1] for accept (decrement)
+    Reg#(UInt#(3)) wb_count[2] <- mkCReg(2, 0);
 
     // Input wires
     Wire#(ChannelMessage) input_a <- mkWire;
@@ -115,8 +121,10 @@ module mkGemmNode#(
                     load_weights_ctr[0] <= 0;
                     if (end_token != 0)
                         rg_end_b[0] <= True;
-                end else if (!isValid(next_weight)) begin
-                    next_weight <= tagged Valid b_tile;
+                end else if (wb_count[0] < fromInteger(weight_buf_depth)) begin
+                    weight_buf[wb_wr] <= tagged Valid b_tile;
+                    wb_wr <= wb_wr + 1;
+                    wb_count[0] <= wb_count[0] + 1;
                     dequeue_b.send();
                     load_weights_ctr[0] <= 0;
                     if (end_token != 0)
@@ -180,9 +188,10 @@ module mkGemmNode#(
             if (!is_left_reg) accept_c_wire <= True;
 
             if (phase + 1 >= size_reg) begin
-                if (isValid(next_weight)) begin
-                    stored_weight <= next_weight;
-                    next_weight <= tagged Invalid;
+                if (wb_count[1] > 0) begin
+                    stored_weight <= weight_buf[wb_rd];
+                    wb_rd <= wb_rd + 1;
+                    wb_count[1] <= wb_count[1] - 1;
                 end else begin
                     stored_weight <= tagged Invalid;
                 end
@@ -211,7 +220,11 @@ module mkGemmNode#(
             is_top_reg <= x.is_top;
             phase <= 0;
             stored_weight <= tagged Invalid;
-            next_weight <= tagged Invalid;
+            for (Integer i = 0; i < 4; i = i + 1)
+                weight_buf[i] <= tagged Invalid;
+            wb_wr <= 0;
+            wb_rd <= 0;
+            wb_count[0] <= 0;
             load_weights_ctr[0] <= 0;
             a_has_been_dequeued[0] <= False;
             c_has_been_dequeued[0] <= False;

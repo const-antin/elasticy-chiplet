@@ -34,15 +34,15 @@ module mkGemmNodeTest(Test);
     Integer num_batches = 6;
     Integer total_outputs = 48;
 
-    FIFOF#(ChannelMessage) a_fifo <- mkSizedFIFOF(64);
-    FIFOF#(ChannelMessage) b_fifo <- mkSizedFIFOF(16);
+    FIFOF#(ChannelMessageBits) a_fifo <- mkSizedFIFOF(64);
+    FIFOF#(ChannelMessageBits) b_fifo <- mkSizedFIFOF(16);
 
-    function ChannelMessage make_msg(Tile t, StopToken st);
-        return ChannelMessage {
+    function ChannelMessageBits make_msg(Tile t, StopToken st);
+        return pack(ChannelMessage {
             body: tagged Tag_Inner tuple4(tagged Tag_Tile t, st, 0, 0),
             id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_CU }, pid: 0 },
             ctr: 0
-        };
+        });
     endfunction
 
     // Continuous input driving from FIFOs
