@@ -141,3 +141,7 @@ test_systolic_4x4:
 .PHONY: test_systolic_4x4_pipeline
 test_systolic_4x4_pipeline:
 	$(MAKE) TOPFILE=test/SCU/Operators/TestSystolicArray4x4Pipeline.bsv TOPMODULE=mkSystolicArray4x4PipelineTest b_all
+
+.PHONY: test_ic_contention
+test_ic_contention:
+	$(MAKE) TOPFILE=test/Interconnect/ICContentionTest.bsv TOPMODULE=mkICContentionTest b_all

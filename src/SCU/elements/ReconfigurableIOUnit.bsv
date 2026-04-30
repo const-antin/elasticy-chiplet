@@ -1489,6 +1489,10 @@ Bit#(4) id
     Reg#(Vector#(NUM_INPUTS, Maybe#(UInt#(TLog#(NUM_PORTS))))) input_selector <- mkReg(replicate(tagged Invalid));
     Vector#(NUM_OUTPUTS, Wire#(Bool)) passed_through <- replicateM(mkDWire(False));
 
+    Reg#(Bool) rg_backpressured <- mkConfigReg(False);
+    Reg#(Bool) rg_wr_backpressured <- mkConfigReg(False);
+
+
     // (* no_implicit_conditions *)
     rule attach_inputs if (!reconfiguring);
         // 1. Demux the inputs
@@ -1516,7 +1520,10 @@ Bit#(4) id
         if (demuxed_inputs[1] matches tagged Valid .v) begin
             if (oc_wr_grant) aw_random.recv_data.datain(pack(v));
         end 
-        // $display("Attached inputs");
+
+        Bool wr_bp = (rg_selected == AW_Linear_Selected || rg_selected == AW_Random_Selected)
+                     && !isValid(demuxed_inputs[0]);
+        rg_wr_backpressured <= wr_bp;
     endrule 
 
     function findOutput(Integer i);
@@ -1577,6 +1584,7 @@ Bit#(4) id
             end
         end
 
+        Bool bp = False;
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin 
             if (inputs[i].notEmpty) begin
                 Bool not_for_unit_i = notForUnit(i);
@@ -1602,7 +1610,13 @@ Bit#(4) id
                 ack();
                 outputs[i].enq(out);
             end
+
+            if (sel_inverse[i] matches tagged Valid .v &&&
+                unit_outputs_standard_order[v] matches tagged Valid .* &&&
+                !outputs[i].notFull)
+                bp = True;
         end 
+        rg_backpressured <= bp;
     endrule 
 
     // (* no_implicit_conditions *)
@@ -1676,22 +1690,24 @@ Bit#(4) id
     endmethod
 
     method Bool offchip_read_credit_wanted();
+        Bool not_done = False;
         case (rg_selected)
-            AR_Linear_Selected:   return !ar_linear.all_outputs_end_token_dequeued();
-            AR_Dynamic_Selected:  return !ar_dynamic.all_outputs_end_token_dequeued();
-            AR_Random_Selected:   return !ar_random.all_outputs_end_token_dequeued();
-            SelectGen_Selected:   return !select_gen.all_outputs_end_token_dequeued();
-            MetaDataGen_Selected: return !meta_data_gen.all_outputs_end_token_dequeued();
-            default:              return False;
+            AR_Linear_Selected:   not_done = !ar_linear.all_outputs_end_token_dequeued();
+            AR_Dynamic_Selected:  not_done = !ar_dynamic.all_outputs_end_token_dequeued();
+            AR_Random_Selected:   not_done = !ar_random.all_outputs_end_token_dequeued();
+            SelectGen_Selected:   not_done = !select_gen.all_outputs_end_token_dequeued();
+            MetaDataGen_Selected: not_done = !meta_data_gen.all_outputs_end_token_dequeued();
         endcase
+        return not_done && !rg_backpressured;
     endmethod
 
     method Bool offchip_write_credit_wanted();
+        Bool not_done = False;
         case (rg_selected)
-            AW_Linear_Selected: return !aw_linear.all_outputs_end_token_dequeued();
-            AW_Random_Selected: return !aw_random.all_outputs_end_token_dequeued();
-            default:            return False;
+            AW_Linear_Selected: not_done = !aw_linear.all_outputs_end_token_dequeued();
+            AW_Random_Selected: not_done = !aw_random.all_outputs_end_token_dequeued();
         endcase
+        return not_done && !rg_wr_backpressured;
     endmethod
 
     method Action offchip_read_credit_grant(Bool g);
