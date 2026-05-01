@@ -7,7 +7,7 @@ use crate::hwsim::{
     graph::{
         function::{BaseOp, Operation, TypelessFunction, ValueType},
         node_visitor::NodeVisitor,
-        nodes::{self, Bufferize, Node, NodeMeta, next_id},
+        nodes::{self, Bufferize, EagerMerge, Node, NodeMeta, next_id},
         tile::SymTileDim,
     },
     scalar::Scalar,
@@ -28,6 +28,9 @@ pub struct Downtiler<'a> {
     /// Channels that carry tokens (Bufferize token_outputs / token_requests).
     /// RepeatStatic nodes on token paths should not be downtiled.
     token_channels: HashSet<ChannelID>,
+    /// Channels that carry select/index streams (from EagerMerge index_output,
+    /// SelectGen, etc.).  Nodes on select paths should not be downtiled.
+    select_channels: HashSet<ChannelID>,
 }
 
 /// Detect all channels carrying a "reference" stream (originating from
@@ -106,6 +109,94 @@ pub fn compute_token_channels(nodes: &[Box<dyn Node>]) -> HashSet<ChannelID> {
     ref_chs
 }
 
+/// Detect all channels carrying a "select/index" stream using forward
+/// propagation from known select-stream sources.
+///
+/// Seeds: EagerMerge `index_output`, SelectGen `output`.
+///
+/// Propagation rules:
+/// - Bufferize: data_input → data_output (propagate). token_request stops.
+/// - Broadcast: input → all outputs.
+/// - RepeatStatic: input → output.
+/// - Flatten: input → output.
+/// - Partition: STOP (sel is consumed here).
+/// - Reassemble: STOP (sel is consumed here).
+/// - EagerMerge: STOP at selector_inputs (consumed).
+/// - Default: propagate to all outputs.
+pub fn compute_select_channels(nodes: &[Box<dyn Node>]) -> HashSet<ChannelID> {
+    let mut ch_to_consumer: HashMap<ChannelID, usize> = HashMap::new();
+    for (i, n) in nodes.iter().enumerate() {
+        for ch in n.get_inputs() {
+            ch_to_consumer.insert(ch, i);
+        }
+    }
+
+    let mut sel_chs: HashSet<ChannelID> = HashSet::new();
+    let mut queue: Vec<ChannelID> = Vec::new();
+
+    for n in nodes.iter() {
+        if let Some(em) = n.as_any().downcast_ref::<EagerMerge>() {
+            if sel_chs.insert(em.index_output) {
+                queue.push(em.index_output);
+            }
+        }
+        if let Some(sg) = n.as_any().downcast_ref::<nodes::SelectGen>() {
+            if sel_chs.insert(sg.output) {
+                queue.push(sg.output);
+            }
+        }
+    }
+
+    while let Some(ch) = queue.pop() {
+        let Some(&cidx) = ch_to_consumer.get(&ch) else {
+            continue;
+        };
+        let consumer = &nodes[cidx];
+
+        if let Some(buf) = consumer.as_any().downcast_ref::<Bufferize>() {
+            if buf.token_requests.contains(&ch) {
+                continue;
+            }
+            if buf.data_inputs.contains(&ch) {
+                for out_ch in &buf.data_outputs {
+                    if sel_chs.insert(*out_ch) {
+                        queue.push(*out_ch);
+                    }
+                }
+            }
+        } else if consumer.as_any().downcast_ref::<nodes::Partition>().is_some() {
+            // Partition consumes select at `sel` — stop propagation.
+            continue;
+        } else if consumer.as_any().downcast_ref::<nodes::Reassemble>().is_some() {
+            // Reassemble consumes select at `sel` — stop propagation.
+            continue;
+        } else if let Some(em) = consumer.as_any().downcast_ref::<EagerMerge>() {
+            // selector_inputs are consumed — stop propagation.
+            let is_selector = em.selector_inputs.iter().any(|si| si.as_ref() == Some(&ch));
+            if is_selector {
+                continue;
+            }
+            for out_ch in consumer.get_outputs() {
+                if sel_chs.insert(out_ch) {
+                    queue.push(out_ch);
+                }
+            }
+        } else {
+            for out_ch in consumer.get_outputs() {
+                if sel_chs.insert(out_ch) {
+                    queue.push(out_ch);
+                }
+            }
+        }
+    }
+
+    eprintln!(
+        "Select channel detection: {} select channels",
+        sel_chs.len()
+    );
+    sel_chs
+}
+
 impl<'a> Downtiler<'a> {
     pub fn new(
         hardware_tile_size: usize,
@@ -113,6 +204,7 @@ impl<'a> Downtiler<'a> {
         nodes: &'a Vec<Box<dyn Node>>,
     ) -> Self {
         let token_channels = compute_token_channels(nodes);
+        let select_channels = compute_select_channels(nodes);
 
         Self {
             hardware_tile_size,
@@ -122,6 +214,7 @@ impl<'a> Downtiler<'a> {
             channel_map: HashMap::new(),
             original_tile_sizes: HashMap::new(),
             token_channels,
+            select_channels,
         }
     }
 
@@ -162,9 +255,34 @@ impl<'a> Downtiler<'a> {
 
             let mut all_copies: Vec<Box<dyn Node>> = vec![];
 
+            let must_downtile =
+                n.as_any().downcast_ref::<nodes::PromoteOuter>().is_some()
+                || n.as_any().downcast_ref::<nodes::Partition>().is_some()
+                || n.as_any().downcast_ref::<nodes::Reassemble>().is_some()
+                || n.as_any().downcast_ref::<nodes::AddressReader>().is_some()
+                || n.as_any().downcast_ref::<nodes::AddressReaderRef>().is_some()
+                || n.as_any().downcast_ref::<nodes::RandomAddressReader>().is_some();
+            let select_inputs = if let Some(buf) = n.as_any().downcast_ref::<Bufferize>() {
+                buf.data_inputs.clone()
+            } else {
+                original_inputs.clone()
+            };
+            let is_select_node = !must_downtile
+                && !select_inputs.is_empty()
+                && select_inputs.iter().all(|ch| downtiler.select_channels.contains(ch));
+
+            if is_select_node {
+                let desc = format!("{:?}", n).split('{').next().unwrap_or("?").trim().to_string();
+                eprintln!("SKIP-DOWNTILE (select): {}", desc);
+            }
+
             for par_idx in 0..par_factor {
                 downtiler.current_par_idx = par_idx;
-                let result = n.accept(&mut downtiler);
+                let result = if is_select_node {
+                    Box::new(vec![n.clone_box()]) as Box<dyn std::any::Any>
+                } else {
+                    n.accept(&mut downtiler)
+                };
 
                 let mut nodes_vec = *result
                     .downcast::<Vec<Box<dyn Node>>>()
@@ -1280,10 +1398,10 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         let feedback_loop = ChannelID::new();
         let intermediate = ChannelID::new();
 
-        let reshape_first_then_flatten = match &node.fold.operations[0].0 {
+        let reshape_first_then_flatten = false; /*match &node.fold.operations[0].0 {
             Operation::RetileRow(_base_op) | Operation::RetileCol(_base_op) => true,
             _ => false,
-        };
+        };*/
 
         let reshape_input_shape_orig = self.get_original_shape_of_input(node.inputs[0]).unwrap();
         let reshape_scaled = self.scale_shape(&reshape_input_shape_orig);
@@ -1525,61 +1643,36 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         // After applying the first repeat: [Dn, ..., D0, LR // PR] (tile size: [1, E])
         // After applying the second repeat: [Dn, ..., D0, LR // PR, LC // PC] (tile size: [1, E])
 
-        let mut formatting_nodes: Vec<Box<dyn Node>> = vec![];
-
-        let repeat_dim = |input_chan: ChannelID,
-                          dim: &SymTileDim,
-                          tile_size: [SymTileDim; 2],
-                          node_list: &mut Vec<Box<dyn Node>>|
-         -> ChannelID {
-            match dim {
-                SymTileDim::Static(scale_y_val) => {
-                    let repeated_select = ChannelID::new();
-                    node_list.push(Box::new(nodes::RepeatStatic::new_with_tile_size(
-                        input_chan,
-                        *scale_y_val,
-                        repeated_select,
-                        tile_size,
-                    )) as Box<dyn Node>);
-                    repeated_select
-                }
-                SymTileDim::Dynamic(_dim) => {
-                    todo!()
-                }
-            }
-        };
-
-        let sel_tile_size = self.get_scaled_shape_of_input(node.sel).unwrap();
-        assert!(sel_tile_size[0] == SymTileDim::Static(1));
-        assert!(sel_tile_size[1] == SymTileDim::Static(1));
-
-        let repeat_y = repeat_dim(
-            node.sel,
-            scale_y,
-            Downtiler::crop_shape(&sel_tile_size),
-            &mut formatting_nodes,
-        );
-        let repeat_x = repeat_dim(
-            repeat_y,
-            scale_x,
-            Downtiler::crop_shape(&sel_tile_size),
-            &mut formatting_nodes,
-        );
-
         let mut my_partition = node.clone();
-        my_partition.tile_size = Some(new_tile_size);
-        my_partition.sel = repeat_x;
+        my_partition.tile_size = Some(new_tile_size.clone());
+        my_partition.sel = node.sel;
         my_partition.rank = my_partition.rank + num_added_dims;
 
-        Box::new(
-            vec![
-                formatting_nodes,
-                vec![Box::new(my_partition) as Box<dyn Node>],
-            ]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<Box<dyn Node>>>(),
-        )
+        let mut extra: Vec<Box<dyn Node>> = Vec::new();
+        for i in 0..node.outputs.len() {
+            let i1 = ChannelID::new();
+            let i2 = ChannelID::new();
+            let partition_to_rotate = ChannelID::new();
+            let rotate = nodes::Rotate::new_with_tile_size(
+                partition_to_rotate,
+                vec![i1, i2],
+                None,
+                new_tile_size.clone(),
+            );
+
+            let promote = nodes::PromoteOuter::new_with_tile_size(
+                vec![i1, i2],
+                node.outputs[i],
+                new_tile_size.clone(),
+            );
+            extra.push(Box::new(rotate) as Box<dyn Node>);
+            extra.push(Box::new(promote) as Box<dyn Node>);
+            my_partition.outputs[i] = partition_to_rotate;
+        }
+
+        let mut out_nodes = vec![Box::new(my_partition) as Box<dyn Node>];
+        out_nodes.extend(extra);
+        Box::new(out_nodes)
     }
 
     fn visit_select_gen(&mut self, node: &nodes::SelectGen) -> Box<dyn std::any::Any> {
@@ -1948,66 +2041,51 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         let old_tile_size = node.get_tile_size().unwrap();
         let scaled = self.scale_shape(&old_tile_size);
         let new_tile_size = Downtiler::crop_shape(&scaled); // [PR, PC]
-        let scale_y = &scaled[0]; // LR // PR
-        let scale_x = &scaled[1]; // LC // PC
         let num_added_dims = scaled.len() - old_tile_size.len();
-
-        let mut formatting_nodes: Vec<Box<dyn Node>> = vec![];
-
-        let repeat_dim = |input_chan: ChannelID,
-                          dim: &SymTileDim,
-                          tile_size: [SymTileDim; 2],
-                          node_list: &mut Vec<Box<dyn Node>>|
-         -> ChannelID {
-            match dim {
-                SymTileDim::Static(scale_y_val) => {
-                    let repeated_select = ChannelID::new();
-                    node_list.push(Box::new(nodes::RepeatStatic::new_with_tile_size(
-                        input_chan,
-                        *scale_y_val,
-                        repeated_select,
-                        tile_size,
-                    )) as Box<dyn Node>);
-                    repeated_select
-                }
-                SymTileDim::Dynamic(_dim) => {
-                    todo!()
-                }
-            }
-        };
 
         let sel_tile_size = self.get_scaled_shape_of_input(node.sel).unwrap();
         assert!(sel_tile_size[0] == SymTileDim::Static(1));
         assert!(sel_tile_size[1] == SymTileDim::Static(1));
         // TODO: This wouldn't work if the hardware tile size is not same as the number of experts
 
-        let repeat_y = repeat_dim(
-            node.sel,
-            scale_y,
-            Downtiler::crop_shape(&sel_tile_size),
-            &mut formatting_nodes,
-        );
-        let repeat_x = repeat_dim(
-            repeat_y,
-            scale_x,
-            Downtiler::crop_shape(&sel_tile_size),
-            &mut formatting_nodes,
-        );
 
         let mut my_reassemble = node.clone();
         my_reassemble.tile_size = Some(new_tile_size);
-        my_reassemble.sel = repeat_x;
+        my_reassemble.sel = node.sel;
         my_reassemble.in_stream_rank = my_reassemble.in_stream_rank + num_added_dims;
 
         Box::new(
             vec![
-                formatting_nodes,
                 vec![Box::new(my_reassemble) as Box<dyn Node>],
             ]
             .into_iter()
             .flatten()
             .collect::<Vec<Box<dyn Node>>>(),
         )
+    }
+
+    fn visit_eager_merge(&mut self, node: &EagerMerge) -> Box<dyn std::any::Any> {
+        // EagerMerge only moves data (no separate sel stream to retile). Downtiling adds two
+        // logical stream ranks vs the pre-tile IR; bump `input_rank` by 2 instead of using
+        // `num_added_dims` from tile scaling (cf. Reassemble + sel repeats).
+        let old_tile_size = node.get_tile_size().unwrap();
+        let scaled = self.scale_shape(&old_tile_size);
+        let new_tile_size = Downtiler::crop_shape(&scaled);
+
+        let mut my = node.clone();
+        my.tile_size = Some(new_tile_size.clone());
+        my.index_tile_size = Some(new_tile_size);
+        my.input_rank += 2;
+        Box::new(vec![Box::new(my) as Box<dyn Node>])
+    }
+
+    fn visit_printer(&mut self, node: &nodes::Printer) -> Box<dyn std::any::Any> {
+        let mut my = node.clone();
+        if let Some(old) = &node.tile_size {
+            let scaled = self.scale_shape(old);
+            my.tile_size = Some(Downtiler::crop_shape(&scaled));
+        }
+        Box::new(vec![Box::new(my) as Box<dyn Node>])
     }
 
     fn default(&mut self, _node: &dyn Node) -> Box<dyn std::any::Any> {

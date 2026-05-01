@@ -12,6 +12,7 @@ mod test {
             exp_taylor_pass::ExpToTaylorPass,
             partition_to_tree::PartitionToTreePass,
             placer::{self, CgraFabric, TileType},
+            eager_merge_to_tree::EagerMergeToTreePass,
             reassemble_to_tree::ReassembleToTreePass,
         },
     };
@@ -25,6 +26,7 @@ mod test {
     // ========================== Port-safe group splitting ================
 
     use crate::hwsim::passes::nodetype::NodeType;
+    use crate::hwsim::passes::packed_packing::node_to_nodetype;
     use crate::hwsim::passes::port_assignment;
     use dam::channel::ChannelID;
 
@@ -85,30 +87,278 @@ mod test {
     /// Try `assign_ports` on the packed groups.  If any group exceeds the
     /// port limit, split it into singletons and retry.  Repeats until all
     /// groups fit.  Returns a (possibly modified) packed-groups vec.
+    fn group_degrees(
+        nodes: &[Box<dyn Node>],
+        groups: &[(String, Vec<usize>, Vec<NodeType>)],
+    ) -> (Vec<usize>, Vec<usize>) {
+        let mut node_to_group: HashMap<usize, usize> = HashMap::new();
+        for (gid, (_, nids, _)) in groups.iter().enumerate() {
+            for &nid in nids {
+                node_to_group.insert(nid, gid);
+            }
+        }
+        let mut node_to_pos: HashMap<usize, usize> = HashMap::new();
+        for (_, nids, _) in groups {
+            for (pos, &nid) in nids.iter().enumerate() {
+                node_to_pos.insert(nid, pos);
+            }
+        }
+        let mut ch_consumer: HashMap<ChannelID, usize> = HashMap::new();
+        for (i, n) in nodes.iter().enumerate() {
+            for ch in n.get_inputs() { ch_consumer.insert(ch, i); }
+        }
+        let mut deg_out = vec![0usize; groups.len()];
+        let mut deg_in = vec![0usize; groups.len()];
+        for (pidx, n) in nodes.iter().enumerate() {
+            for ch in n.get_outputs() {
+                let Some(&cidx) = ch_consumer.get(&ch) else { continue };
+                let Some(&pgid) = node_to_group.get(&pidx) else { continue };
+                let Some(&cgid) = node_to_group.get(&cidx) else { continue };
+                if pgid != cgid {
+                    deg_out[pgid] += 1;
+                    deg_in[cgid] += 1;
+                } else {
+                    let ppos = node_to_pos[&pidx];
+                    let cpos = node_to_pos[&cidx];
+                    if ppos >= cpos {
+                        deg_out[pgid] += 1;
+                        deg_in[cgid] += 1;
+                    }
+                }
+            }
+        }
+        (deg_in, deg_out)
+    }
+
+    fn group_context(nodes: &[Box<dyn Node>], nids: &[usize]) -> Option<usize> {
+        nids.iter()
+            .filter_map(|&nid| nodes[nid].get_meta().context)
+            .next()
+    }
+
+    fn group_meta_capacity(tpl: &[NodeType]) -> usize {
+        tpl.iter().filter(|&&nt| nt == NodeType::Meta).count()
+    }
+
+    fn group_meta_usage(nodes: &[Box<dyn Node>], nids: &[usize]) -> usize {
+        nids.iter()
+            .filter(|&&nid| node_to_nodetype(&nodes[nid]) == NodeType::Meta)
+            .count()
+    }
+
+    fn groups_pass_port_checks(
+        nodes: &Vec<Box<dyn Node>>,
+        groups: &Vec<(String, Vec<usize>, Vec<NodeType>)>,
+    ) -> bool {
+        let (deg_in, deg_out) = group_degrees(nodes, groups);
+        let port_limit = MAX_PORTS as usize;
+        if deg_in.iter().any(|&d| d > port_limit) || deg_out.iter().any(|&d| d > port_limit) {
+            return false;
+        }
+
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            port_assignment::assign_ports(nodes, groups, MAX_PORTS);
+        }))
+        .is_ok()
+    }
+
+    fn repair_meta_singletons(
+        nodes: &Vec<Box<dyn Node>>,
+        groups: &mut Vec<(String, Vec<usize>, Vec<NodeType>)>,
+    ) -> bool {
+        let mut ch_consumer: HashMap<ChannelID, usize> = HashMap::new();
+        let mut ch_producer: HashMap<ChannelID, usize> = HashMap::new();
+        for (i, n) in nodes.iter().enumerate() {
+            for ch in n.get_inputs() { ch_consumer.insert(ch, i); }
+            for ch in n.get_outputs() { ch_producer.insert(ch, i); }
+        }
+
+        let are_adjacent = |host_nids: &[usize], candidate_nid: usize| -> bool {
+            host_nids.iter().any(|&host_nid| {
+                nodes[host_nid].get_outputs().into_iter().any(|ch| {
+                    ch_consumer.get(&ch).copied() == Some(candidate_nid)
+                }) || nodes[host_nid].get_inputs().into_iter().any(|ch| {
+                    ch_producer.get(&ch).copied() == Some(candidate_nid)
+                })
+            })
+        };
+
+        let ordering_penalty = |group_nids: &[usize]| -> usize {
+            let positions: HashMap<usize, usize> = group_nids.iter().copied().enumerate()
+                .map(|(pos, nid)| (nid, pos))
+                .collect();
+            let mut penalty = 0usize;
+            for (pos, &nid) in group_nids.iter().enumerate() {
+                for ch in nodes[nid].get_outputs() {
+                    if let Some(&cidx) = ch_consumer.get(&ch) {
+                        if let Some(&cpos) = positions.get(&cidx) {
+                            if pos >= cpos {
+                                penalty += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            penalty
+        };
+
+        let mut changed_any = false;
+
+        loop {
+            let mut merged_this_round = false;
+
+            for host_gi in 0..groups.len() {
+                let host_ctx = group_context(nodes, &groups[host_gi].1);
+                let meta_capacity = group_meta_capacity(&groups[host_gi].2);
+                let meta_usage = group_meta_usage(nodes, &groups[host_gi].1);
+                if meta_capacity <= meta_usage {
+                    continue;
+                }
+
+                // Check if the host template allows a Meta node to be a predecessor
+                // of existing CU/ElementWise nodes. In templates like COMPUTE_DIRECT
+                // where CU slots precede Meta slots, a Meta predecessor would execute
+                // after the CU consumer — violating data flow.
+                let host_tpl_types = &groups[host_gi].2;
+                let first_meta_slot = host_tpl_types.iter().position(|t| matches!(t, NodeType::Meta));
+                let last_ew_slot = host_tpl_types.iter().rposition(|t| matches!(t, NodeType::ElementWise));
+                let meta_before_ew = match (first_meta_slot, last_ew_slot) {
+                    (Some(m), Some(e)) => m < e,
+                    _ => true, // no conflict possible
+                };
+
+                let mut candidate_groups: Vec<usize> = groups.iter().enumerate()
+                    .filter(|(candidate_gi, (_, nids, _))| {
+                        if *candidate_gi == host_gi || nids.len() != 1 {
+                            return false;
+                        }
+                        let candidate_nid = nids[0];
+                        if node_to_nodetype(&nodes[candidate_nid]) != NodeType::Meta
+                            || group_context(nodes, nids) != host_ctx
+                            || !are_adjacent(&groups[host_gi].1, candidate_nid)
+                        {
+                            return false;
+                        }
+                        // Reject if this Meta node feeds into an EW/CU node in the host
+                        // but the template puts Meta slots after EW slots.
+                        if !meta_before_ew {
+                            let feeds_into_host = nodes[candidate_nid].get_outputs().iter().any(|ch| {
+                                ch_consumer.get(ch).map_or(false, |&cidx| {
+                                    groups[host_gi].1.contains(&cidx)
+                                })
+                            });
+                            if feeds_into_host { return false; }
+                        }
+                        true
+                    })
+                    .map(|(candidate_gi, _)| candidate_gi)
+                    .collect();
+                candidate_groups.sort_unstable();
+
+                let mut accepted_merge = false;
+                for candidate_gi in candidate_groups {
+                    let candidate_nid = groups[candidate_gi].1[0];
+                    let host_len = groups[host_gi].1.len();
+                    let mut best_trial: Option<(usize, Vec<(String, Vec<usize>, Vec<NodeType>)>)> = None;
+
+                    for insert_pos in 0..=host_len {
+                        let mut merged_nids = groups[host_gi].1.clone();
+                        merged_nids.insert(insert_pos, candidate_nid);
+
+                        let mut trial_groups = groups.clone();
+                        trial_groups[host_gi].1 = merged_nids;
+                        trial_groups.remove(candidate_gi);
+
+                        if groups_pass_port_checks(nodes, &trial_groups) {
+                            let penalty = ordering_penalty(&trial_groups[host_gi].1);
+                            if best_trial.as_ref().map(|(best_penalty, _)| penalty < *best_penalty).unwrap_or(true) {
+                                best_trial = Some((penalty, trial_groups));
+                            }
+                        }
+                    }
+
+                    if let Some((_penalty, trial_groups)) = best_trial {
+                        *groups = trial_groups;
+                        changed_any = true;
+                        merged_this_round = true;
+                        accepted_merge = true;
+                    }
+
+                    if accepted_merge {
+                        break;
+                    }
+                }
+
+                if merged_this_round {
+                    break;
+                }
+            }
+
+            if !merged_this_round {
+                break;
+            }
+        }
+
+        changed_any
+    }
+
     fn ensure_port_safe(
         nodes: &Vec<Box<dyn Node>>,
         mut groups: Vec<(String, Vec<usize>, Vec<NodeType>)>,
     ) -> Vec<(String, Vec<usize>, Vec<NodeType>)> {
         loop {
-            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                port_assignment::assign_ports(nodes, &groups, MAX_PORTS);
-            })) {
-                Ok(_) => return groups,
-                Err(_) => {}
-            }
-
-            // Find which groups are over the port limit by computing
-            // cross-group + backedge degree for each group.
-            let mut node_to_group: HashMap<usize, usize> = HashMap::new();
-            for (gid, (_, nids, _)) in groups.iter().enumerate() {
-                for &nid in nids {
-                    node_to_group.insert(nid, gid);
-                }
-            }
-            let mut node_to_pos: HashMap<usize, usize> = HashMap::new();
-            for (_, nids, _) in &groups {
-                for (pos, &nid) in nids.iter().enumerate() {
-                    node_to_pos.insert(nid, pos);
+            let (deg_in, deg_out) = group_degrees(nodes, &groups);
+            let port_limit = MAX_PORTS as usize;
+            let any_over = deg_in.iter().any(|&d| d > port_limit)
+                || deg_out.iter().any(|&d| d > port_limit);
+            if !any_over {
+                // Degree is fine — validate with full port assignment
+                // (catches temporal conflicts the degree check can't see).
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    port_assignment::assign_ports(nodes, &groups, MAX_PORTS);
+                })) {
+                    Ok(_) => {
+                        if repair_meta_singletons(nodes, &mut groups) {
+                            continue;
+                        }
+                        return groups;
+                    }
+                    Err(e) => {
+                        // Extract failing group id from panic message
+                        let msg = e.downcast_ref::<String>()
+                            .map(|s| s.as_str())
+                            .or_else(|| e.downcast_ref::<&str>().copied())
+                            .unwrap_or("");
+                        let fail_gid = msg.split("group ")
+                            .nth(1)
+                            .and_then(|s| s.split_whitespace().next())
+                            .and_then(|s| s.parse::<usize>().ok());
+                        if let Some(gid) = fail_gid {
+                            if groups[gid].1.len() > 1 {
+                                println!("  Temporal conflict at group {gid} '{}' — trimming by 1",
+                                    groups[gid].0);
+                                let (name, nids, nts) = &groups[gid];
+                                let mut nids = nids.clone();
+                                let evicted_nid = nids.pop().unwrap();
+                                // Keep the template types unchanged — nts describes
+                                // the hardware tile, not the individual packed nodes.
+                                groups[gid] = (name.clone(), nids, nts.clone());
+                                // Use the actual node type, not the template slot type,
+                                // to classify the singleton (nids and nts can differ in length).
+                                let actual_nt = node_to_nodetype(&nodes[evicted_nid]);
+                                let singleton = if matches!(actual_nt, NodeType::Meta) {
+                                    ("PMU_3META_COMPUTE".to_string(), vec![evicted_nid],
+                                        vec![NodeType::PMU, NodeType::Meta, NodeType::Meta, NodeType::Meta, NodeType::ElementWise])
+                                } else {
+                                    (actual_nt.name().to_string(), vec![evicted_nid], vec![actual_nt])
+                                };
+                                groups.push(singleton);
+                                continue;
+                            }
+                        }
+                        // Can't fix — propagate
+                        std::panic::resume_unwind(e);
+                    }
                 }
             }
 
@@ -116,53 +366,116 @@ mod test {
             for (i, n) in nodes.iter().enumerate() {
                 for ch in n.get_inputs() { ch_consumer.insert(ch, i); }
             }
+            let mut ch_producer: HashMap<ChannelID, usize> = HashMap::new();
+            for (i, n) in nodes.iter().enumerate() {
+                for ch in n.get_outputs() { ch_producer.insert(ch, i); }
+            }
 
-            let mut deg_out = vec![0usize; groups.len()];
-            let mut deg_in = vec![0usize; groups.len()];
-            for (pidx, n) in nodes.iter().enumerate() {
-                for ch in n.get_outputs() {
-                    let Some(&cidx) = ch_consumer.get(&ch) else { continue };
-                    let Some(&pgid) = node_to_group.get(&pidx) else { continue };
-                    let Some(&cgid) = node_to_group.get(&cidx) else { continue };
-                    if pgid != cgid {
-                        deg_out[pgid] += 1;
-                        deg_in[cgid] += 1;
-                    } else {
-                        let ppos = node_to_pos[&pidx];
-                        let cpos = node_to_pos[&cidx];
-                        if ppos >= cpos {
-                            deg_out[pgid] += 1;
-                            deg_in[cgid] += 1;
+            let make_singleton = |nid: usize, nodes: &Vec<Box<dyn Node>>| -> (String, Vec<usize>, Vec<NodeType>) {
+                let nt = node_to_nodetype(&nodes[nid]);
+                if matches!(nt, NodeType::Meta) {
+                    ("PMU_3META_COMPUTE".to_string(), vec![nid],
+                        vec![NodeType::PMU, NodeType::Meta, NodeType::Meta, NodeType::Meta, NodeType::ElementWise])
+                } else {
+                    (nt.name().to_string(), vec![nid], vec![nt.clone()])
+                }
+            };
+
+            // External (in, out) degree for a candidate sub-group.
+            let subgroup_degree = |nid_slice: &[usize],
+                                    ch_consumer: &HashMap<ChannelID, usize>,
+                                    ch_producer: &HashMap<ChannelID, usize>,
+                                    nodes: &Vec<Box<dyn Node>>| -> (usize, usize)
+            {
+                let member: HashSet<usize> = nid_slice.iter().copied().collect();
+                let mut d_out = 0usize;
+                let mut d_in = 0usize;
+                for (pos, &nid) in nid_slice.iter().enumerate() {
+                    for ch in nodes[nid].get_outputs() {
+                        let Some(&cidx) = ch_consumer.get(&ch) else { continue };
+                        if !member.contains(&cidx) {
+                            d_out += 1;
+                        } else {
+                            let cpos = nid_slice.iter().position(|&x| x == cidx).unwrap_or(pos + 1);
+                            if pos >= cpos { d_out += 1; d_in += 1; }
+                        }
+                    }
+                    for ch in nodes[nid].get_inputs() {
+                        if let Some(&pidx) = ch_producer.get(&ch) {
+                            if !member.contains(&pidx) {
+                                d_in += 1;
+                            }
                         }
                     }
                 }
-            }
+                (d_in, d_out)
+            };
 
-            // Split any group whose in-degree or out-degree exceeds
-            // MAX_PORTS, or any multi-node group (to handle the internal
-            // forward-edge liveness issue).  We split into singletons.
+            // Per-node external edge contribution (used to decide front vs back).
+            let node_ext_degree = |nid: usize,
+                                    member: &HashSet<usize>,
+                                    ch_consumer: &HashMap<ChannelID, usize>,
+                                    ch_producer: &HashMap<ChannelID, usize>,
+                                    nodes: &Vec<Box<dyn Node>>| -> usize
+            {
+                let mut d = 0usize;
+                for ch in nodes[nid].get_outputs() {
+                    if let Some(&cidx) = ch_consumer.get(&ch) {
+                        if !member.contains(&cidx) { d += 1; }
+                    }
+                }
+                for ch in nodes[nid].get_inputs() {
+                    if let Some(&pidx) = ch_producer.get(&ch) {
+                        if !member.contains(&pidx) { d += 1; }
+                    }
+                }
+                d
+            };
+
+            let port_limit = MAX_PORTS as usize;
+
+            // Trim from front or back, one node at a time, until the group fits.
             let mut split_any = false;
             let mut new_groups: Vec<(String, Vec<usize>, Vec<NodeType>)> = Vec::new();
             for (gid, (name, nids, nts)) in groups.iter().enumerate() {
                 let needs_split = nids.len() > 1
-                    && (deg_out[gid] >= MAX_PORTS as usize
-                        || deg_in[gid] >= MAX_PORTS as usize);
-                if needs_split {
-                    println!("  Splitting group {gid} '{}' ({} nodes, in={}, out={}) into singletons",
-                        name, nids.len(), deg_in[gid], deg_out[gid]);
-                    for (&nid, nt) in nids.iter().zip(nts.iter()) {
-                        if matches!(nt, NodeType::Meta) {
-                            new_groups.push(("PMU_3META_COMPUTE".to_string(), vec![nid],
-                                vec![NodeType::PMU, NodeType::Meta, NodeType::Meta, NodeType::Meta, NodeType::ElementWise]));
-                        } else {
-                            let singleton_name = format!("{}", nt.name());
-                            new_groups.push((singleton_name, vec![nid], vec![nt.clone()]));
-                        }
-                    }
-                    split_any = true;
-                } else {
+                    && (deg_out[gid] > port_limit || deg_in[gid] > port_limit);
+                if !needs_split {
                     new_groups.push((name.clone(), nids.clone(), nts.clone()));
+                    continue;
                 }
+
+                let mut remaining_nids = nids.clone();
+                let mut evicted_nids: Vec<usize> = Vec::new();
+
+                while remaining_nids.len() > 1 {
+                    let (d_in, d_out) = subgroup_degree(
+                        &remaining_nids, &ch_consumer, &ch_producer, nodes);
+                    if d_in <= port_limit && d_out <= port_limit { break; }
+
+                    let member: HashSet<usize> = remaining_nids.iter().copied().collect();
+                    let front_ext = node_ext_degree(
+                        remaining_nids[0], &member, &ch_consumer, &ch_producer, nodes);
+                    let back_ext = node_ext_degree(
+                        *remaining_nids.last().unwrap(), &member, &ch_consumer, &ch_producer, nodes);
+
+                    if front_ext >= back_ext {
+                        evicted_nids.push(remaining_nids.remove(0));
+                    } else {
+                        evicted_nids.push(remaining_nids.pop().unwrap());
+                    }
+                }
+
+                println!("  Trimming group {gid} '{}' ({} nodes, in={}, out={}): kept {}, evicted {}",
+                    name, nids.len(), deg_in[gid], deg_out[gid],
+                    remaining_nids.len(), evicted_nids.len());
+
+                // Keep the original template types — they describe the hardware tile
+                new_groups.push((name.clone(), remaining_nids, nts.clone()));
+                for nid in evicted_nids {
+                    new_groups.push(make_singleton(nid, nodes));
+                }
+                split_any = true;
             }
 
             if !split_any {
@@ -172,13 +485,8 @@ mod test {
                 new_groups.clear();
                 for (_, nids, nts) in &groups {
                     if nids.len() > 1 {
-                        for (&nid, nt) in nids.iter().zip(nts.iter()) {
-                            if matches!(nt, NodeType::Meta) {
-                                new_groups.push(("PMU_3META_COMPUTE".to_string(), vec![nid],
-                                    vec![NodeType::PMU, NodeType::Meta, NodeType::Meta, NodeType::Meta, NodeType::ElementWise]));
-                            } else {
-                                new_groups.push((nt.name().to_string(), vec![nid], vec![nt.clone()]));
-                            }
+                        for &nid in nids {
+                            new_groups.push(make_singleton(nid, nodes));
                         }
                     } else {
                         new_groups.push((nts[0].name().to_string(), nids.clone(), nts.clone()));
@@ -186,8 +494,119 @@ mod test {
                 }
             }
 
+            // Post-trim consolidation: merge singleton EW groups of the
+            // same context into shared COMPUTE_DIRECT groups (2 EW slots),
+            // only if the merged group stays within the port limit.
+            {
+                let ew_slots = 2usize;
+                let ew_tpl_types = vec![NodeType::ElementWise, NodeType::ElementWise, NodeType::Meta];
+                let singleton_ew: Vec<usize> = new_groups.iter().enumerate()
+                    .filter(|(_, (_, nids, tpl))| {
+                        nids.len() == 1
+                            && tpl[0] == NodeType::ElementWise
+                    })
+                    .map(|(gi, _)| gi)
+                    .collect();
+                let mut by_ctx: HashMap<Option<usize>, Vec<usize>> = HashMap::new();
+                for &gi in &singleton_ew {
+                    let c = nodes[new_groups[gi].1[0]].get_meta().context;
+                    by_ctx.entry(c).or_default().push(gi);
+                }
+                let mut absorbed: HashSet<usize> = HashSet::new();
+                for (_, gis) in &by_ctx {
+                    for chunk in gis.chunks(ew_slots) {
+                        if chunk.len() < 2 { continue; }
+                        let host = chunk[0];
+                        let candidate_nids: Vec<usize> = chunk.iter()
+                            .map(|&gi| new_groups[gi].1[0])
+                            .collect();
+                        let (d_in, d_out) = subgroup_degree(
+                            &candidate_nids, &ch_consumer, &ch_producer, nodes);
+                        if d_in > port_limit || d_out > port_limit {
+                            continue;
+                        }
+                        for &other in &chunk[1..] {
+                            let nid = new_groups[other].1[0];
+                            new_groups[host].1.push(nid);
+                            absorbed.insert(other);
+                        }
+                        new_groups[host].0 = "COMPUTE_DIRECT".to_string();
+                        new_groups[host].2 = ew_tpl_types.clone();
+                    }
+                }
+                if !absorbed.is_empty() {
+                    let n_before = new_groups.len();
+                    let mut remove_sorted: Vec<usize> = absorbed.into_iter().collect();
+                    remove_sorted.sort_unstable_by(|a, b| b.cmp(a));
+                    for gi in remove_sorted {
+                        new_groups.remove(gi);
+                    }
+                    println!("  Post-trim EW consolidation: {} → {} groups",
+                        n_before, new_groups.len());
+                }
+            }
+
             groups = new_groups;
         }
+    }
+
+    #[test]
+    fn ensure_port_safe_repairs_adjacent_meta_singletons_into_host_group() {
+        use crate::hwsim::graph::{
+            nodes,
+            tile::SymTileDim,
+        };
+
+        let in_ch = ChannelID::new();
+        let buf_to_rot = ChannelID::new();
+        let rot_to_promote_0 = ChannelID::new();
+        let rot_to_promote_1 = ChannelID::new();
+        let out_ch = ChannelID::new();
+
+        let tile = [SymTileDim::Static(16), SymTileDim::Static(16)];
+
+        let mut buf = nodes::Bufferize::new_with_tile_size(in_ch, buf_to_rot, 0, tile.clone());
+        buf.meta.context = Some(0);
+
+        let mut rotate = nodes::Rotate::new_with_tile_size(
+            buf_to_rot,
+            vec![rot_to_promote_0, rot_to_promote_1],
+            None,
+            tile.clone(),
+        );
+        rotate.meta.context = Some(0);
+
+        let mut promote = nodes::PromoteOuter::new_with_tile_size(
+            vec![rot_to_promote_0, rot_to_promote_1],
+            out_ch,
+            tile.clone(),
+        );
+        promote.meta.context = Some(0);
+
+        let nodes: Vec<Box<dyn Node>> = vec![
+            Box::new(buf),
+            Box::new(rotate),
+            Box::new(promote),
+        ];
+
+        let pmu_meta_wrapper_types = vec![
+            NodeType::PMU,
+            NodeType::Meta,
+            NodeType::Meta,
+            NodeType::Meta,
+            NodeType::ElementWise,
+        ];
+
+        let groups = vec![
+            ("PMU_3META_COMPUTE".to_string(), vec![0], pmu_meta_wrapper_types.clone()),
+            ("PMU_3META_COMPUTE".to_string(), vec![1], pmu_meta_wrapper_types.clone()),
+            ("PMU_3META_COMPUTE".to_string(), vec![2], pmu_meta_wrapper_types),
+        ];
+
+        let repaired = ensure_port_safe(&nodes, groups);
+
+        assert_eq!(repaired.len(), 1, "expected adjacent Meta singletons to merge into the PMU host");
+        assert_eq!(repaired[0].1, vec![0, 1, 2]);
     }
 
     // ========================== Pre-downtile graph info ==================
@@ -1767,6 +2186,7 @@ attachHover(origNodeEls, el => {{
         let max_fan = 3;
         graph = PartitionToTreePass::run(graph, max_fan);
         graph = ReassembleToTreePass::run(graph, max_fan);
+        graph = EagerMergeToTreePass::run(graph, 2);
         graph = BroadcastToTreePass::run(graph, max_fan);
 
         if split_contexts {
@@ -1983,6 +2403,7 @@ attachHover(origNodeEls, el => {{
         let max_fan = 3;
         graph = PartitionToTreePass::run(graph, max_fan);
         graph = ReassembleToTreePass::run(graph, max_fan);
+        graph = EagerMergeToTreePass::run(graph, 2);
         graph = BroadcastToTreePass::run(graph, max_fan);
         report_context_counts("Post-passes (p1)", &graph);
 
@@ -2074,6 +2495,11 @@ attachHover(origNodeEls, el => {{
         let (mut nodes, op_groups) = load_graph_before_downtile_with_groups_and_options(pb_file, options);
         apply_protobuf_colors(&mut nodes, &op_groups);
 
+        push_straddling_bufferize_to_consumer(&mut nodes, &phases);
+        push_straddling_broadcast_to_consumer(&mut nodes, &phases);
+        let n_r3 = insert_rank3_bufferize_at_phase_boundaries(&mut nodes, &phases);
+        println!("Inserted {} rank-3 Bufferize nodes at phase boundaries (pre-downtile)", n_r3);
+
         let pre_dt = PreDowntileGraph::extract(&nodes);
 
         let mut graph = Downtiler::downtile(nodes, hardware_tile_size, par_factor);
@@ -2082,10 +2508,42 @@ attachHover(origNodeEls, el => {{
         let max_fan = 3;
         graph = PartitionToTreePass::run(graph, max_fan);
         graph = ReassembleToTreePass::run(graph, max_fan);
+        graph = EagerMergeToTreePass::run(graph, 2);
         graph = BroadcastToTreePass::run(graph, max_fan);
 
         propagate_contexts(&mut graph);
         println!("Post-passes: {} nodes", graph.len());
+
+        {
+            let dot_path = format!("{base}_p{par_factor}_post_passes.dot");
+            DotGenerator::write_dot_graph(&graph, None, &dot_path, false);
+            println!("Post-downtile DOT written to {dot_path}");
+        }
+
+        {
+            use crate::hwsim::graph::nodes::Bufferize;
+            let mut buf_per_ctx: HashMap<usize, usize> = HashMap::new();
+            let mut total_per_ctx: HashMap<usize, usize> = HashMap::new();
+            for node in &graph {
+                let ctx = node.get_meta().context.unwrap_or(0);
+                *total_per_ctx.entry(ctx).or_default() += 1;
+                if node.as_any().downcast_ref::<Bufferize>().is_some() {
+                    *buf_per_ctx.entry(ctx).or_default() += 1;
+                }
+            }
+            println!("\nNode counts per context (post-downtile, pre-placement):");
+            let mut ctxs: Vec<usize> = total_per_ctx.keys().copied().collect();
+            ctxs.sort();
+            for ctx in ctxs {
+                let phase_name = phases.iter()
+                    .find(|(_, cs)| cs.contains(&ctx))
+                    .map(|(n, _)| *n)
+                    .unwrap_or("(unassigned)");
+                println!("  ctx {ctx} (phase {phase_name}): {} total, {} Bufferize",
+                    total_per_ctx[&ctx],
+                    buf_per_ctx.get(&ctx).copied().unwrap_or(0));
+            }
+        }
 
         let (all_nodes, packed_groups) = run_packing(
             graph,
@@ -2564,15 +3022,39 @@ attachHover(origNodeEls, el => {{
 
     #[test]
     fn attention_layernorm_phased_3phase() {
-        // 3-phase split: Q/K/V projections → attention → output+layernorm
         let phases: Vec<(&str, Vec<usize>)> = vec![
-            ("qkv",  vec![1, 2, 3]),
-            ("attn", vec![4, 5]),
-            ("out",  vec![0, 6]),
+            ("qkv",  vec![1, 2]),
+            ("attn", vec![3, 4, 5, 6]),
         ];
         run_phased_placement(
             "examples/attention_layernorm.pb",
+            2,
+            &phases,
+        );
+    }
+
+    #[test]
+    fn graph_16x_phased_3phase() {
+        let phases: Vec<(&str, Vec<usize>)> = vec![
+            ("qkv",  vec![1, 2]),
+            ("attn", vec![3, 4, 5, 6]),
+        ];
+        run_phased_placement(
+            "examples/graph_16x.pb",
             1,
+            &phases,
+        );
+    }
+
+    #[test]
+    fn graph_16x_phased_3phase_p2() {
+        let phases: Vec<(&str, Vec<usize>)> = vec![
+            ("qkv",  vec![1, 2]),
+            ("attn", vec![3, 4, 5, 6]),
+        ];
+        run_phased_placement(
+            "examples/graph_16x.pb",
+            2,
             &phases,
         );
     }
@@ -2583,9 +3065,8 @@ attachHover(origNodeEls, el => {{
         // let ragged_max = 2;
 
         let phases: Vec<(&str, Vec<usize>)> = vec![
-            ("qkv",  vec![1, 2, 3]),
-            ("attn", vec![4, 5]),
-            ("out",  vec![0, 6]),
+            ("qkv",  vec![1, 2]),
+            ("attn", vec![3, 4, 5, 6]),
         ];
         run_phased_placement_with_options(
             "examples/attention_layernorm.pb",
@@ -2629,6 +3110,814 @@ attachHover(origNodeEls, el => {{
             1,
             &phases,
         );
+    }
+
+    /// MoE 8-expert resource sharing: 3 phases (one per protobuf context).
+    /// Uses explicit template list instead of CSV sweep for faster packing.
+    /// `cargo test -p hwsim --lib moe_8_expert_phased_3phase -- --nocapture`
+    #[test]
+    fn moe_8_expert_phased_3phase() {
+        use crate::hwsim::passes::packed_packing::{pack_graph_with_best_templates, build_template_by_name};
+
+        let pb_file = "examples/moe_8_expert_resource_sharing/graph.pb";
+        let base = pb_file.replace(".pb", "");
+        let hardware_tile_size = 16;
+        let par_factor = 1;
+        let phases: Vec<(&str, Vec<usize>)> = vec![
+            ("ctx0", vec![0]),
+            ("ctx1", vec![1]),
+            ("ctx2", vec![2]),
+        ];
+
+        println!("\n========================================");
+        println!("MoE 8-expert Phased PnR: {pb_file}  par_factor={par_factor}");
+        println!("========================================");
+
+        let (mut nodes, op_groups) = load_graph_before_downtile_with_groups_and_options(
+            pb_file, GraphLoadOptions::default(),
+        );
+        apply_protobuf_colors(&mut nodes, &op_groups);
+
+        push_straddling_bufferize_to_consumer(&mut nodes, &phases);
+        push_straddling_broadcast_to_consumer(&mut nodes, &phases);
+        let n_r3 = insert_rank3_bufferize_at_phase_boundaries(&mut nodes, &phases);
+        println!("Inserted {} rank-3 Bufferize nodes at phase boundaries", n_r3);
+
+        let pre_dt = PreDowntileGraph::extract(&nodes);
+
+        {
+            use crate::hwsim::dot::graph_dot::DotGenerator;
+            let dot_path = format!("{}_pre_downtile.dot", base);
+            DotGenerator::write_dot_graph(&nodes, None, &dot_path, false);
+            println!("Pre-downtile DOT written to {dot_path}");
+        }
+
+        let mut graph = Downtiler::downtile(nodes, hardware_tile_size, par_factor);
+        graph = SiluToExpPass::run(graph);
+        graph = ExpToTaylorPass::run(graph);
+        let max_fan = 3;
+        graph = PartitionToTreePass::run(graph, max_fan);
+        graph = ReassembleToTreePass::run(graph, max_fan);
+        graph = EagerMergeToTreePass::run(graph, 2);
+        graph = BroadcastToTreePass::run(graph, max_fan);
+
+        propagate_contexts(&mut graph);
+        println!("Post-passes: {} nodes", graph.len());
+
+        {
+            use crate::hwsim::dot::graph_dot::DotGenerator;
+            let dot_path = format!("{}_post_downtile.dot", base);
+            DotGenerator::write_dot_graph(&graph, None, &dot_path, false);
+            println!("Post-downtile DOT written to {dot_path}");
+        }
+
+        // Pack with explicit templates (skips slow CSV sweep)
+        let templates: Vec<_> = ["PMU_3META_COMPUTE", "IO_3META", "COMPUTE_DIRECT", "MATMUL_0PRE_0POST"]
+            .iter()
+            .filter_map(|n| build_template_by_name(n))
+            .collect();
+        let (all_nodes, packed_groups) = pack_graph_with_best_templates(graph, &templates);
+        let n_packed = packed_groups.len();
+        let safe_packed = ensure_port_safe(&all_nodes, packed_groups);
+        println!("Groups after port-safe splitting: {} (was {})", safe_packed.len(), n_packed);
+
+        write_packing_dot(&base, &all_nodes, &safe_packed);
+        write_packing_summary(&base, &safe_packed);
+
+        let (groups, connections) = placer::extract_problem(&all_nodes, &safe_packed);
+
+        let group_ctxs: Vec<usize> = safe_packed.iter().map(|(_, nids, _)| {
+            nids.iter()
+                .filter_map(|&nid| all_nodes[nid].get_meta().context)
+                .next()
+                .unwrap_or(0)
+        }).collect();
+
+        let group_context_map: HashMap<usize, usize> = group_ctxs.iter()
+            .enumerate()
+            .map(|(gid, &ctx)| (gid, ctx))
+            .collect();
+
+        let cross_blocked = placer::detect_cross_context_blocking(
+            &all_nodes, &safe_packed, &group_context_map,
+        );
+
+        let mut ctx_to_phase: HashMap<usize, usize> = HashMap::new();
+        for (pi, (_, ctx_set)) in phases.iter().enumerate() {
+            for &ctx in ctx_set { ctx_to_phase.insert(ctx, pi); }
+        }
+
+        let mut blocked_in_phase: HashMap<usize, HashSet<usize>> = HashMap::new();
+        for (&gid, blocked_ctxs) in &cross_blocked {
+            let home_phase = ctx_to_phase.get(&group_ctxs[gid]).copied();
+            for &bctx in blocked_ctxs {
+                if let Some(&bphase) = ctx_to_phase.get(&bctx) {
+                    if Some(bphase) != home_phase {
+                        blocked_in_phase.entry(gid).or_default().insert(bphase);
+                    }
+                }
+            }
+        }
+        let n_blocking = blocked_in_phase.len();
+        if n_blocking > 0 {
+            println!("\nCross-phase blocking: {n_blocking} groups produce data for a later phase");
+            for (&gid, phase_set) in &blocked_in_phase {
+                let phase_names: Vec<&str> = phase_set.iter().map(|&pi| phases[pi].0).collect();
+                println!("  group {gid} ({:?}, ctx {}) blocks phases {:?}",
+                    groups[gid].tile_type, group_ctxs[gid], phase_names);
+            }
+        }
+
+        report_tile_demand("ALL contexts combined", &all_nodes, &safe_packed);
+
+        let mut max_demand: HashMap<TileType, usize> = HashMap::new();
+        for (_, (_, ctx_set)) in phases.iter().enumerate() {
+            let mut phase_demand: HashMap<TileType, usize> = HashMap::new();
+            for (gid, gi) in groups.iter().enumerate() {
+                if ctx_set.contains(&group_ctxs[gid]) {
+                    *phase_demand.entry(gi.tile_type).or_default() += 1;
+                }
+            }
+            for (&ty, &cnt) in &phase_demand {
+                let e = max_demand.entry(ty).or_default();
+                if cnt > *e { *e = cnt; }
+            }
+        }
+        println!("Per-phase max tile demand (incl. carryover): {:?}", max_demand);
+
+        let fabric = placer::default_fabric();
+        let mut placed_positions: HashMap<usize, (usize, usize)> = HashMap::new();
+
+        // Pre-place backward-blocking groups
+        let mut pre_placed: HashSet<usize> = HashSet::new();
+        {
+            let mut tiles_by_type: HashMap<TileType, Vec<(usize, usize)>> = HashMap::new();
+            for r in 0..fabric.rows() {
+                for c in 0..fabric.cols() {
+                    let ty = fabric.tile_type_at(r, c);
+                    if ty != TileType::Reserved {
+                        tiles_by_type.entry(ty).or_default().push((r, c));
+                    }
+                }
+            }
+            let mut used_positions: HashSet<(usize, usize)> = HashSet::new();
+            let mut backward_groups: Vec<usize> = blocked_in_phase.iter()
+                .filter(|(&gid, phs)| {
+                    let home_pi = ctx_to_phase.get(&group_ctxs[gid]).copied().unwrap_or(usize::MAX);
+                    phs.iter().any(|&bpi| bpi < home_pi)
+                })
+                .map(|(&gid, _)| gid)
+                .collect();
+            backward_groups.sort_unstable();
+            if !backward_groups.is_empty() {
+                println!("\nPre-placing {} backward-blocking groups:", backward_groups.len());
+            }
+            for &gid in &backward_groups {
+                let ty = groups[gid].tile_type;
+                let avail = tiles_by_type.get(&ty).expect("no tiles of required type");
+                let pos = avail.iter()
+                    .find(|&&p| !used_positions.contains(&p))
+                    .expect("ran out of tiles for backward-blocking group");
+                used_positions.insert(*pos);
+                placed_positions.insert(gid, *pos);
+                pre_placed.insert(gid);
+                println!("  g{gid} ({:?}, ctx {}) → ({},{})", ty, group_ctxs[gid], pos.0, pos.1);
+            }
+        }
+
+        // Per-phase annealing
+        for (phase_idx, (phase_name, ctx_set)) in phases.iter().enumerate() {
+            let native_indices: Vec<usize> = group_ctxs.iter().enumerate()
+                .filter(|(_, &c)| ctx_set.contains(&c))
+                .map(|(i, _)| i)
+                .collect();
+
+            let carryover_indices: Vec<usize> = blocked_in_phase.iter()
+                .filter(|(_, phs)| phs.contains(&phase_idx))
+                .map(|(&gid, _)| gid)
+                .filter(|gid| !native_indices.contains(gid))
+                .collect();
+
+            let pre_placed_native: Vec<usize> = native_indices.iter()
+                .filter(|gid| pre_placed.contains(gid))
+                .copied()
+                .collect();
+
+            println!("\n--- Phase '{phase_name}' (contexts {:?}) ---", ctx_set);
+            println!("  Native groups: {} (pre-placed: {})", native_indices.len(), pre_placed_native.len());
+            if native_indices.is_empty() {
+                println!("  No native groups, skipping");
+                continue;
+            }
+
+            let mut phase_fabric = fabric.clone();
+            let mut reserved_positions: Vec<(usize, usize, TileType)> = Vec::new();
+            for &old_id in &carryover_indices {
+                if let Some(&(r, c)) = placed_positions.get(&old_id) {
+                    let orig_ty = phase_fabric.grid[r][c];
+                    if orig_ty != TileType::Reserved {
+                        phase_fabric.grid[r][c] = TileType::Reserved;
+                        reserved_positions.push((r, c, orig_ty));
+                    }
+                }
+            }
+            for &gid in &pre_placed {
+                let dominated = native_indices.contains(&gid)
+                    || blocked_in_phase.get(&gid).map_or(false, |phs| phs.contains(&phase_idx));
+                if !dominated { continue; }
+                if let Some(&(r, c)) = placed_positions.get(&gid) {
+                    let orig_ty = phase_fabric.grid[r][c];
+                    if orig_ty != TileType::Reserved {
+                        phase_fabric.grid[r][c] = TileType::Reserved;
+                        reserved_positions.push((r, c, orig_ty));
+                    }
+                }
+            }
+
+            let annealer_indices: Vec<usize> = native_indices.iter()
+                .filter(|gid| !pre_placed.contains(gid))
+                .copied()
+                .collect();
+
+            let old_to_new: HashMap<usize, usize> = annealer_indices.iter()
+                .enumerate()
+                .map(|(new_id, &old_id)| (old_id, new_id))
+                .collect();
+
+            let phase_groups: Vec<placer::GroupInfo> = annealer_indices.iter()
+                .enumerate()
+                .map(|(new_id, &old_id)| placer::GroupInfo {
+                    id: new_id,
+                    tile_type: groups[old_id].tile_type,
+                })
+                .collect();
+
+            let phase_connections: Vec<placer::Connection> = connections.iter()
+                .filter_map(|c| {
+                    if let (Some(&src), Some(&dst)) = (old_to_new.get(&c.src), old_to_new.get(&c.dst)) {
+                        Some(placer::Connection { src, dst, weight: c.weight })
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+
+            let mut native_demand: HashMap<TileType, usize> = HashMap::new();
+            for g in &phase_groups {
+                *native_demand.entry(g.tile_type).or_insert(0) += 1;
+            }
+            println!("  Demand — IO={}, MMU={}, PMU={}, CU={}, MU={}",
+                native_demand.get(&TileType::IO).unwrap_or(&0),
+                native_demand.get(&TileType::MMU).unwrap_or(&0),
+                native_demand.get(&TileType::PMU).unwrap_or(&0),
+                native_demand.get(&TileType::CU).unwrap_or(&0),
+                native_demand.get(&TileType::MU).unwrap_or(&0),
+            );
+            if !reserved_positions.is_empty() {
+                println!("  Reserved tiles from carry-over: {}", reserved_positions.len());
+            }
+
+            let reduced_counts = phase_fabric.type_counts();
+            let mut fits = true;
+            for (&ty, &need) in &native_demand {
+                if ty == TileType::Reserved { continue; }
+                let have = reduced_counts.get(&ty).copied().unwrap_or(0);
+                if have < need {
+                    println!("  WARNING: fabric has {} {:?} but phase needs {}!", have, ty, need);
+                    fits = false;
+                }
+            }
+            if !fits {
+                println!("  SKIPPING — phase doesn't fit on fabric");
+                continue;
+            }
+
+            let output_name = format!("{base}_p{par_factor}_phase_{phase_name}");
+            let cluster_membership = placer::single_cluster(&phase_groups);
+            let problem = placer::PlacementProblem {
+                fabric: phase_fabric.clone(),
+                groups: phase_groups.clone(),
+                connections: phase_connections,
+                cluster_membership,
+                co_location_sets: Vec::new(),
+                group_context: HashMap::new(),
+                blocked_contexts: HashMap::new(),
+            };
+            let config = placer::AnnealConfig { fixed_fabric: true, ..Default::default() };
+            let result = placer::anneal_with_config(&problem, &config);
+            result.write_dot_files(&format!("{output_name}_placement"), &problem);
+            result.print_ascii(&phase_fabric, &phase_groups);
+
+            for &old_id in &annealer_indices {
+                let new_id = old_to_new[&old_id];
+                if let Some(&pos) = result.state.pos.get(&new_id) {
+                    placed_positions.insert(old_id, pos);
+                }
+            }
+
+            let phase_packed: Vec<(String, Vec<usize>, Vec<NodeType>)> =
+                native_indices.iter().map(|&old_id| safe_packed[old_id].clone()).collect();
+
+            let title = format!("Phase '{phase_name}' — {output_name}");
+            let notes = format!(
+                "<p>Contexts: {:?}, par_factor={par_factor}, carry-over: {}</p>",
+                ctx_set, reserved_positions.len()
+            );
+            let _ = placer::write_placement_map_html(
+                &format!("{output_name}_placement_map.html"),
+                &phase_fabric,
+                &phase_groups,
+                &phase_packed,
+                &all_nodes,
+                &result.state.pos,
+                &Vec::new(),
+                &HashMap::new(),
+                &title,
+                Some(&notes),
+            );
+
+            println!("  Final cost: {:.2}", result.cost);
+        }
+
+        // Combined codegen using placements from all phases
+        let combined_placement: HashMap<usize, (usize, usize)> = placed_positions;
+        let output_name = format!("{base}_p{par_factor}_phased");
+        println!("\n--- Bluespec codegen (full graph, combined placement) ---");
+        let codegen_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run_bluespec_codegen(
+                &output_name,
+                hardware_tile_size,
+                &all_nodes,
+                &safe_packed,
+                Some(&combined_placement),
+            );
+        }));
+        match &codegen_result {
+            Ok(_) => println!("  Bluespec codegen: OK → {output_name}/PackedConfigs.bsv"),
+            Err(e) => eprintln!("  Bluespec codegen failed (non-fatal): {:?}", e),
+        }
+
+        write_phase_graph_html(
+            &format!("{base}_p{par_factor}_phase_graph.html"),
+            &phases,
+            &groups,
+            &connections,
+            &group_ctxs,
+            &safe_packed,
+            &combined_placement,
+            &fabric,
+            &all_nodes,
+            &pre_dt,
+            false,
+        );
+
+        println!("\nMoE 8-expert phased PnR completed!");
+    }
+
+    /// Smaller MoE 16: same flow as moe_8_expert_phased_3phase but for
+    /// `examples/elasticy_data/smallermixtral_16/graph_moe_16.pb`.
+    /// `cargo test -p hwsim --lib smallermixtral_16_phased -- --nocapture`
+    #[test]
+    fn smallermixtral_16_phased() {
+        use crate::hwsim::passes::packed_packing::{pack_graph_with_best_templates, build_template_by_name};
+
+        let pb_file = "examples/elasticy_data/smallermixtral_16/graph_moe_16.pb";
+        let base = pb_file.replace(".pb", "");
+        let hardware_tile_size = 16;
+        let par_factor = 1;
+        let phases: Vec<(&str, Vec<usize>)> = vec![
+            ("ctx0", vec![0]),
+            ("ctx1", vec![1]),
+            ("ctx2", vec![2]),
+        ];
+
+        println!("\n========================================");
+        println!("SmallerMixtral-16 Phased PnR: {pb_file}  par_factor={par_factor}");
+        println!("========================================");
+
+        let (mut nodes, op_groups) = load_graph_before_downtile_with_groups_and_options(
+            pb_file, GraphLoadOptions::default(),
+        );
+        apply_protobuf_colors(&mut nodes, &op_groups);
+
+        push_straddling_bufferize_to_consumer(&mut nodes, &phases);
+        push_straddling_broadcast_to_consumer(&mut nodes, &phases);
+        let n_r3 = insert_rank3_bufferize_at_phase_boundaries(&mut nodes, &phases);
+        println!("Inserted {} boundary Bufferize nodes at phase boundaries", n_r3);
+
+        let pre_dt = PreDowntileGraph::extract(&nodes);
+
+        {
+            use crate::hwsim::dot::graph_dot::DotGenerator;
+            let dot_path = format!("{}_pre_downtile.dot", base);
+            DotGenerator::write_dot_graph(&nodes, None, &dot_path, false);
+            println!("Pre-downtile DOT written to {dot_path}");
+        }
+
+        let mut graph = Downtiler::downtile(nodes, hardware_tile_size, par_factor);
+        graph = SiluToExpPass::run(graph);
+        graph = ExpToTaylorPass::run(graph);
+        let max_fan = 3;
+        graph = PartitionToTreePass::run(graph, max_fan);
+        graph = ReassembleToTreePass::run(graph, max_fan);
+        graph = EagerMergeToTreePass::run(graph, 2);
+        graph = BroadcastToTreePass::run(graph, max_fan);
+
+        propagate_contexts(&mut graph);
+        println!("Post-passes: {} nodes", graph.len());
+
+        {
+            use crate::hwsim::dot::graph_dot::DotGenerator;
+            let dot_path = format!("{}_post_downtile.dot", base);
+            DotGenerator::write_dot_graph(&graph, None, &dot_path, false);
+            println!("Post-downtile DOT written to {dot_path}");
+        }
+
+        let templates: Vec<_> = ["PMU_3META_COMPUTE", "IO_3META", "COMPUTE_DIRECT", "MATMUL_0PRE_0POST"]
+            .iter()
+            .filter_map(|n| build_template_by_name(n))
+            .collect();
+        let (all_nodes, packed_groups) = pack_graph_with_best_templates(graph, &templates);
+        let n_packed = packed_groups.len();
+        let safe_packed = ensure_port_safe(&all_nodes, packed_groups);
+        println!("Groups after port-safe splitting: {} (was {})", safe_packed.len(), n_packed);
+
+        write_packing_dot(&base, &all_nodes, &safe_packed);
+        write_packing_summary(&base, &safe_packed);
+
+        let (groups, connections) = placer::extract_problem(&all_nodes, &safe_packed);
+
+        let group_ctxs: Vec<usize> = safe_packed.iter().map(|(_, nids, _)| {
+            nids.iter()
+                .filter_map(|&nid| all_nodes[nid].get_meta().context)
+                .next()
+                .unwrap_or(0)
+        }).collect();
+
+        let group_context_map: HashMap<usize, usize> = group_ctxs.iter()
+            .enumerate()
+            .map(|(gid, &ctx)| (gid, ctx))
+            .collect();
+
+        let cross_blocked = placer::detect_cross_context_blocking(
+            &all_nodes, &safe_packed, &group_context_map,
+        );
+
+        let mut ctx_to_phase: HashMap<usize, usize> = HashMap::new();
+        for (pi, (_, ctx_set)) in phases.iter().enumerate() {
+            for &ctx in ctx_set { ctx_to_phase.insert(ctx, pi); }
+        }
+
+        let mut blocked_in_phase: HashMap<usize, HashSet<usize>> = HashMap::new();
+        for (&gid, blocked_ctxs) in &cross_blocked {
+            let home_phase = ctx_to_phase.get(&group_ctxs[gid]).copied();
+            for &bctx in blocked_ctxs {
+                if let Some(&bphase) = ctx_to_phase.get(&bctx) {
+                    if Some(bphase) != home_phase {
+                        blocked_in_phase.entry(gid).or_default().insert(bphase);
+                    }
+                }
+            }
+        }
+        let n_blocking = blocked_in_phase.len();
+        if n_blocking > 0 {
+            println!("\nCross-phase blocking: {n_blocking} groups produce data for a later phase");
+            for (&gid, phase_set) in &blocked_in_phase {
+                let phase_names: Vec<&str> = phase_set.iter().map(|&pi| phases[pi].0).collect();
+                println!("  group {gid} ({:?}, ctx {}) blocks phases {:?}",
+                    groups[gid].tile_type, group_ctxs[gid], phase_names);
+            }
+        }
+
+        report_tile_demand("ALL contexts combined", &all_nodes, &safe_packed);
+
+        let mut max_demand: HashMap<TileType, usize> = HashMap::new();
+        for (_, (_, ctx_set)) in phases.iter().enumerate() {
+            let mut phase_demand: HashMap<TileType, usize> = HashMap::new();
+            for (gid, gi) in groups.iter().enumerate() {
+                if ctx_set.contains(&group_ctxs[gid]) {
+                    *phase_demand.entry(gi.tile_type).or_default() += 1;
+                }
+            }
+            for (&ty, &cnt) in &phase_demand {
+                let e = max_demand.entry(ty).or_default();
+                if cnt > *e { *e = cnt; }
+            }
+        }
+        println!("Per-phase max tile demand (incl. carryover): {:?}", max_demand);
+
+        let fabric = placer::default_fabric();
+        let mut placed_positions: HashMap<usize, (usize, usize)> = HashMap::new();
+
+        let mut pre_placed: HashSet<usize> = HashSet::new();
+        {
+            let mut tiles_by_type: HashMap<TileType, Vec<(usize, usize)>> = HashMap::new();
+            for r in 0..fabric.rows() {
+                for c in 0..fabric.cols() {
+                    let ty = fabric.tile_type_at(r, c);
+                    if ty != TileType::Reserved {
+                        tiles_by_type.entry(ty).or_default().push((r, c));
+                    }
+                }
+            }
+            let mut used_positions: HashSet<(usize, usize)> = HashSet::new();
+            let mut backward_groups: Vec<usize> = blocked_in_phase.iter()
+                .filter(|(&gid, phs)| {
+                    let home_pi = ctx_to_phase.get(&group_ctxs[gid]).copied().unwrap_or(usize::MAX);
+                    phs.iter().any(|&bpi| bpi < home_pi)
+                })
+                .map(|(&gid, _)| gid)
+                .collect();
+            backward_groups.sort_unstable();
+            if !backward_groups.is_empty() {
+                println!("\nPre-placing {} backward-blocking groups:", backward_groups.len());
+            }
+            for &gid in &backward_groups {
+                let ty = groups[gid].tile_type;
+                let avail = tiles_by_type.get(&ty).expect("no tiles of required type");
+                let pos = avail.iter()
+                    .find(|&&p| !used_positions.contains(&p))
+                    .expect("ran out of tiles for backward-blocking group");
+                used_positions.insert(*pos);
+                placed_positions.insert(gid, *pos);
+                pre_placed.insert(gid);
+                println!("  g{gid} ({:?}, ctx {}) → ({},{})", ty, group_ctxs[gid], pos.0, pos.1);
+            }
+        }
+
+        for (phase_idx, (phase_name, ctx_set)) in phases.iter().enumerate() {
+            let native_indices: Vec<usize> = group_ctxs.iter().enumerate()
+                .filter(|(_, &c)| ctx_set.contains(&c))
+                .map(|(i, _)| i)
+                .collect();
+
+            let carryover_indices: Vec<usize> = blocked_in_phase.iter()
+                .filter(|(_, phs)| phs.contains(&phase_idx))
+                .map(|(&gid, _)| gid)
+                .filter(|gid| !native_indices.contains(gid))
+                .collect();
+
+            let pre_placed_native: Vec<usize> = native_indices.iter()
+                .filter(|gid| pre_placed.contains(gid))
+                .copied()
+                .collect();
+
+            println!("\n--- Phase '{phase_name}' (contexts {:?}) ---", ctx_set);
+            println!("  Native groups: {} (pre-placed: {})", native_indices.len(), pre_placed_native.len());
+            if native_indices.is_empty() {
+                println!("  No native groups, skipping");
+                continue;
+            }
+
+            let mut phase_fabric = fabric.clone();
+            let mut reserved_positions: Vec<(usize, usize, TileType)> = Vec::new();
+            for &old_id in &carryover_indices {
+                if let Some(&(r, c)) = placed_positions.get(&old_id) {
+                    let orig_ty = phase_fabric.grid[r][c];
+                    if orig_ty != TileType::Reserved {
+                        phase_fabric.grid[r][c] = TileType::Reserved;
+                        reserved_positions.push((r, c, orig_ty));
+                    }
+                }
+            }
+            for &gid in &pre_placed {
+                let dominated = native_indices.contains(&gid)
+                    || blocked_in_phase.get(&gid).map_or(false, |phs| phs.contains(&phase_idx));
+                if !dominated { continue; }
+                if let Some(&(r, c)) = placed_positions.get(&gid) {
+                    let orig_ty = phase_fabric.grid[r][c];
+                    if orig_ty != TileType::Reserved {
+                        phase_fabric.grid[r][c] = TileType::Reserved;
+                        reserved_positions.push((r, c, orig_ty));
+                    }
+                }
+            }
+
+            let annealer_indices: Vec<usize> = native_indices.iter()
+                .filter(|gid| !pre_placed.contains(gid))
+                .copied()
+                .collect();
+
+            let old_to_new: HashMap<usize, usize> = annealer_indices.iter()
+                .enumerate()
+                .map(|(new_id, &old_id)| (old_id, new_id))
+                .collect();
+
+            let phase_groups: Vec<placer::GroupInfo> = annealer_indices.iter()
+                .enumerate()
+                .map(|(new_id, &old_id)| placer::GroupInfo {
+                    id: new_id,
+                    tile_type: groups[old_id].tile_type,
+                })
+                .collect();
+
+            let phase_connections: Vec<placer::Connection> = connections.iter()
+                .filter_map(|c| {
+                    if let (Some(&src), Some(&dst)) = (old_to_new.get(&c.src), old_to_new.get(&c.dst)) {
+                        Some(placer::Connection { src, dst, weight: c.weight })
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+
+            let mut native_demand: HashMap<TileType, usize> = HashMap::new();
+            for g in &phase_groups {
+                *native_demand.entry(g.tile_type).or_insert(0) += 1;
+            }
+            println!("  Demand — IO={}, MMU={}, PMU={}, CU={}, MU={}",
+                native_demand.get(&TileType::IO).unwrap_or(&0),
+                native_demand.get(&TileType::MMU).unwrap_or(&0),
+                native_demand.get(&TileType::PMU).unwrap_or(&0),
+                native_demand.get(&TileType::CU).unwrap_or(&0),
+                native_demand.get(&TileType::MU).unwrap_or(&0),
+            );
+            if !reserved_positions.is_empty() {
+                println!("  Reserved tiles from carry-over: {}", reserved_positions.len());
+            }
+
+            let reduced_counts = phase_fabric.type_counts();
+            let mut fits = true;
+            for (&ty, &need) in &native_demand {
+                if ty == TileType::Reserved { continue; }
+                let have = reduced_counts.get(&ty).copied().unwrap_or(0);
+                if have < need {
+                    println!("  WARNING: fabric has {} {:?} but phase needs {}!", have, ty, need);
+                    fits = false;
+                }
+            }
+            if !fits {
+                println!("  SKIPPING — phase doesn't fit on fabric");
+                continue;
+            }
+
+            let output_name = format!("{base}_p{par_factor}_phase_{phase_name}");
+            let cluster_membership = placer::single_cluster(&phase_groups);
+            let problem = placer::PlacementProblem {
+                fabric: phase_fabric.clone(),
+                groups: phase_groups.clone(),
+                connections: phase_connections,
+                cluster_membership,
+                co_location_sets: Vec::new(),
+                group_context: HashMap::new(),
+                blocked_contexts: HashMap::new(),
+            };
+            let config = placer::AnnealConfig { fixed_fabric: true, ..Default::default() };
+            let result = placer::anneal_with_config(&problem, &config);
+            result.write_dot_files(&format!("{output_name}_placement"), &problem);
+            result.print_ascii(&phase_fabric, &phase_groups);
+
+            for &old_id in &annealer_indices {
+                let new_id = old_to_new[&old_id];
+                if let Some(&pos) = result.state.pos.get(&new_id) {
+                    placed_positions.insert(old_id, pos);
+                }
+            }
+
+            let phase_packed: Vec<(String, Vec<usize>, Vec<NodeType>)> =
+                native_indices.iter().map(|&old_id| safe_packed[old_id].clone()).collect();
+
+            let title = format!("Phase '{phase_name}' — {output_name}");
+            let notes = format!(
+                "<p>Contexts: {:?}, par_factor={par_factor}, carry-over: {}</p>",
+                ctx_set, reserved_positions.len()
+            );
+            let _ = placer::write_placement_map_html(
+                &format!("{output_name}_placement_map.html"),
+                &phase_fabric,
+                &phase_groups,
+                &phase_packed,
+                &all_nodes,
+                &result.state.pos,
+                &Vec::new(),
+                &HashMap::new(),
+                &title,
+                Some(&notes),
+            );
+
+            println!("  Final cost: {:.2}", result.cost);
+        }
+
+        let combined_placement: HashMap<usize, (usize, usize)> = placed_positions;
+        let output_name = format!("{base}_p{par_factor}_phased");
+        println!("\n--- Bluespec codegen (full graph, combined placement) ---");
+        let codegen_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run_bluespec_codegen(
+                &output_name,
+                hardware_tile_size,
+                &all_nodes,
+                &safe_packed,
+                Some(&combined_placement),
+            );
+        }));
+        match &codegen_result {
+            Ok(_) => println!("  Bluespec codegen: OK → {output_name}/PackedConfigs.bsv"),
+            Err(e) => eprintln!("  Bluespec codegen failed (non-fatal): {:?}", e),
+        }
+
+        write_phase_graph_html(
+            &format!("{base}_p{par_factor}_phase_graph.html"),
+            &phases,
+            &groups,
+            &connections,
+            &group_ctxs,
+            &safe_packed,
+            &combined_placement,
+            &fabric,
+            &all_nodes,
+            &pre_dt,
+            false,
+        );
+
+        println!("\nSmallerMixtral-16 phased PnR completed!");
+    }
+
+    #[test]
+    fn moe_partition_only_with_printers() {
+        use crate::hwsim::passes::packed_packing::{pack_graph_with_best_templates, build_template_by_name};
+
+        let pb_file = "examples/moe_8_expert_resource_sharing/graph.pb";
+        let base = "examples/moe_partition_only_printers";
+        let hardware_tile_size = 16;
+        let par_factor = 1;
+
+        let (mut graph, op_groups) = load_graph_before_downtile_with_groups_and_options(
+            pb_file, GraphLoadOptions::default(),
+        );
+        apply_protobuf_colors(&mut graph, &op_groups);
+        println!("Loaded {} pre-downtile nodes from {pb_file}", graph.len());
+
+        {
+            let dot_path = format!("{base}_pre_downtile.dot");
+            DotGenerator::write_dot_graph(&graph, None, &dot_path, false);
+            println!("Pre-downtile DOT written to {dot_path}");
+        }
+
+        // Run the same pipeline as the full MoE test
+        let mut graph = Downtiler::downtile(graph, hardware_tile_size, par_factor);
+        graph = SiluToExpPass::run(graph);
+        graph = ExpToTaylorPass::run(graph);
+        let max_fan = 3;
+        graph = PartitionToTreePass::run(graph, max_fan);
+        graph = ReassembleToTreePass::run(graph, max_fan);
+        graph = EagerMergeToTreePass::run(graph, 2);
+        graph = BroadcastToTreePass::run(graph, max_fan);
+
+        propagate_contexts(&mut graph);
+        println!("Post-downtile + passes: {} nodes", graph.len());
+
+        {
+            let dot_path = format!("{base}_post_passes.dot");
+            DotGenerator::write_dot_graph(&graph, None, &dot_path, false);
+            println!("DOT written to {dot_path}");
+        }
+
+        let templates: Vec<_> = [
+            "PMU_3META_COMPUTE", "IO_3META", "COMPUTE_DIRECT", "MATMUL_0PRE_0POST",
+        ]
+            .iter()
+            .filter_map(|n| build_template_by_name(n))
+            .collect();
+
+        let (all_nodes, packed_groups) = pack_graph_with_best_templates(graph, &templates);
+        let n_packed = packed_groups.len();
+        let safe_packed = ensure_port_safe(&all_nodes, packed_groups);
+        println!("Groups after port-safe splitting: {} (was {})", safe_packed.len(), n_packed);
+
+        write_packing_dot(base, &all_nodes, &safe_packed);
+        write_packing_summary(base, &safe_packed);
+
+        for (gi, (tpl, nids, _types)) in safe_packed.iter().enumerate() {
+            let labels: Vec<String> = nids.iter()
+                .map(|&nid| format!("{}:{}", nid, format!("{:?}", all_nodes[nid]).split('{').next().unwrap_or("?").trim()))
+                .collect();
+            println!("  g{gi} ({tpl}): {labels:?}");
+        }
+
+        let placement = run_placement_with_fabric(
+            base, &all_nodes, &safe_packed, Some(placer::default_fabric()),
+        );
+        let (groups_info, connections) = placer::extract_problem(&all_nodes, &safe_packed);
+        let default_fab = placer::default_fabric();
+        let fabric = placement.final_fabric.as_ref()
+            .unwrap_or(&default_fab);
+        placement.print_ascii(fabric, &groups_info);
+
+        let cluster_membership = placer::single_cluster(&groups_info);
+        let problem = placer::PlacementProblem {
+            fabric: fabric.clone(),
+            groups: groups_info,
+            connections,
+            cluster_membership,
+            co_location_sets: Vec::new(),
+            group_context: HashMap::new(),
+            blocked_contexts: HashMap::new(),
+        };
+        placement.write_dot_files(&format!("{base}_placement"), &problem);
+        placement.write_cost_csv(&format!("{base}_placement_cost.csv"));
+
+        run_bluespec_codegen(base, hardware_tile_size, &all_nodes, &safe_packed, Some(&placement.state.pos));
+        println!("Bluespec codegen: OK → {base}/PackedConfigs.bsv");
     }
 
     #[test]
@@ -2810,6 +4099,114 @@ attachHover(origNodeEls, el => {{
         }
     }
 
+    /// Insert a rank-3 Bufferize (with token loop) on every cross-phase data
+    /// edge.  Each insertion creates:
+    ///   - Bufferize: data_inputs=[ch] → data_outputs=[data_out],
+    ///                token_outputs=[tok_out] → RepeatStatic → token_requests=[tok_in]
+    ///   - RepeatStatic(count=1): completes the token loop.
+    /// The Bufferize is assigned to the producer's context.
+    /// Must run AFTER `push_straddling_bufferize_to_consumer` and BEFORE
+    /// `insert_aw_ar_at_phase_boundaries` (when using AW/AR) or downtiling.
+    fn insert_rank3_bufferize_at_phase_boundaries(
+        graph: &mut Vec<Box<dyn Node>>,
+        phases: &[(&str, Vec<usize>)],
+    ) -> usize {
+        use crate::hwsim::graph::nodes::{Bufferize, next_id};
+        use crate::hwsim::graph::tile::SymTileDim;
+        use crate::hwsim::passes::downtiler::{compute_token_channels, compute_select_channels};
+
+        let mut ctx_to_phase: HashMap<usize, usize> = HashMap::new();
+        for (pi, (_, ctxs)) in phases.iter().enumerate() {
+            for &c in ctxs { ctx_to_phase.insert(c, pi); }
+        }
+
+        let token_chs = compute_token_channels(graph.as_slice());
+        let select_chs = compute_select_channels(graph.as_slice());
+
+        let mut ch_to_prod: HashMap<ChannelID, usize> = HashMap::new();
+        for (idx, node) in graph.iter().enumerate() {
+            for ch in node.get_outputs() {
+                ch_to_prod.insert(ch, idx);
+            }
+        }
+
+        let mut cross_edges: Vec<(ChannelID, usize, usize)> = Vec::new();
+        for (cons_idx, node) in graph.iter().enumerate() {
+            let cons_ctx = node.get_meta().context.unwrap_or(0);
+            let cons_phase = ctx_to_phase.get(&cons_ctx).copied().unwrap_or(usize::MAX);
+            for ch in node.get_inputs() {
+                if token_chs.contains(&ch) { continue; }
+                if let Some(&prod_idx) = ch_to_prod.get(&ch) {
+                    let prod_ctx = graph[prod_idx].get_meta().context.unwrap_or(0);
+                    let prod_phase = ctx_to_phase.get(&prod_ctx).copied().unwrap_or(usize::MAX);
+                    if prod_phase != cons_phase
+                        && prod_phase != usize::MAX
+                        && cons_phase != usize::MAX
+                    {
+                        cross_edges.push((ch, prod_idx, cons_idx));
+                    }
+                }
+            }
+        }
+
+        let n = cross_edges.len();
+        println!("  Found {} cross-phase channels for rank-3 Bufferize insertion", n);
+
+        // Build (cons_idx, Box<dyn Node>) pairs, then sort by cons_idx
+        // descending so we can insert from the back without shifting earlier
+        // indices.
+        let mut insertions: Vec<(usize, Box<dyn Node>)> = Vec::new();
+
+        for (ch, prod_idx, cons_idx) in &cross_edges {
+            let prod_ctx = graph[*prod_idx].get_meta().context.unwrap_or(0);
+            let tile_size = graph[*prod_idx]
+                .get_tile_size()
+                .or_else(|| graph[*cons_idx].get_tile_size())
+                .unwrap_or([SymTileDim::Static(16), SymTileDim::Static(16)]);
+
+            let data_out = ChannelID::new();
+            let tok_loop = ChannelID::new();
+
+            let is_select = select_chs.contains(ch);
+            let rank = if is_select { 1 } else { 3 };
+
+            let mut buf = Bufferize::new_inlined_streamify_with_tile_size(
+                vec![*ch],          // data_inputs
+                vec![tok_loop],     // token_outputs  (self-loop)
+                vec![tok_loop],     // token_requests (self-loop)
+                vec![data_out],     // data_outputs
+                rank,
+                vec![],             // permute
+                false,              // transpose
+                None,               // size
+                next_id(),
+                tile_size,
+            );
+            buf.evict_priority = Some(3 + 2);
+            buf.meta.context = Some(prod_ctx);
+            buf.meta.out_shape = graph[*prod_idx].get_meta().out_shape.clone();
+
+            graph[*cons_idx].rewrite_source(*ch, vec![data_out]);
+
+            println!(
+                "    Rank-{} Bufferize{}: ctx {} (phase {}) inserted before node {} (from node {})",
+                rank,
+                if is_select { " (select)" } else { "" },
+                prod_ctx,
+                ctx_to_phase.get(&prod_ctx).unwrap_or(&999),
+                cons_idx, prod_idx,
+            );
+
+            insertions.push((*prod_idx + 1, Box::new(buf)));
+        }
+
+        insertions.sort_by(|a, b| b.0.cmp(&a.0));
+        for (idx, node) in insertions {
+            graph.insert(idx, node);
+        }
+        n
+    }
+
     /// (going through memory). Each cross-phase channel is cut: the producing
     /// side gets an AddressWriter, the consuming side gets an AddressReader.
     /// This eliminates cross-phase tile blocking — each phase is independent.
@@ -2951,19 +4348,22 @@ attachHover(origNodeEls, el => {{
 
     #[test]
     fn attention_layernorm_phased_3phase_aw_ar() {
-        attention_layernorm_phased_3phase_aw_ar_with_options(GraphLoadOptions::default())
+        attention_layernorm_phased_3phase_aw_ar_with_options(GraphLoadOptions::default(), "examples/attention_layernorm.pb")
     }
 
-    fn attention_layernorm_phased_3phase_aw_ar_with_options(options: GraphLoadOptions) {
+    #[test]
+    fn graph_16x_phased_3phase_aw_ar() {
+        attention_layernorm_phased_3phase_aw_ar_with_options(GraphLoadOptions::default(), "examples/graph_16x.pb")
+    }
+
+    fn attention_layernorm_phased_3phase_aw_ar_with_options(options: GraphLoadOptions, pb_file: &str) {
         let hardware_tile_size = 16;
         let par_factor = 1;
-        let pb_file = "examples/attention_layernorm.pb";
         let base = pb_file.replace(".pb", "");
 
         let phases: Vec<(&str, Vec<usize>)> = vec![
-            ("qkv",  vec![1, 2, 3]),
-            ("attn", vec![4, 5]),
-            ("out",  vec![0, 6]),
+            ("qkv",  vec![1, 2]),
+            ("attn", vec![3, 4, 5, 6]),
         ];
 
         println!("\n========================================");
@@ -3046,6 +4446,8 @@ attachHover(origNodeEls, el => {{
         // and the downtiler will transform AW/AR correctly.
         push_straddling_bufferize_to_consumer(&mut nodes, &phases);
         push_straddling_broadcast_to_consumer(&mut nodes, &phases);
+        let n_r3 = insert_rank3_bufferize_at_phase_boundaries(&mut nodes, &phases);
+        println!("Inserted {} rank-3 Bufferize nodes at phase boundaries (pre-downtile)", n_r3);
         let n_boundaries = insert_aw_ar_at_phase_boundaries(&mut nodes, &phases);
         println!("Inserted {} AW/AR boundary pairs pre-downtile ({} new nodes)", n_boundaries, n_boundaries * 2);
 
@@ -3073,6 +4475,7 @@ attachHover(origNodeEls, el => {{
         let max_fan = 3;
         graph = PartitionToTreePass::run(graph, max_fan);
         graph = ReassembleToTreePass::run(graph, max_fan);
+        graph = EagerMergeToTreePass::run(graph, 2);
         graph = BroadcastToTreePass::run(graph, max_fan);
         propagate_contexts(&mut graph);
         println!("Post-passes: {} nodes", graph.len());
@@ -3206,26 +4609,34 @@ attachHover(origNodeEls, el => {{
             println!("  Final cost: {:.2}", result.cost);
         }
 
-        // Merge all per-phase placements into a single map for the graph HTML.
-        // Build a combined placed_positions keyed by global group id.
-        let mut placed_positions: HashMap<usize, (usize, usize)> = HashMap::new();
+        // Build node_id → position from all per-phase placements,
+        // then map back to global group IDs for the HTML and codegen.
+        let mut node_to_position: HashMap<usize, (usize, usize)> = HashMap::new();
         {
             let mut pi = 0usize;
-            for (_phase_idx, (_, ctx_set)) in phases.iter().enumerate() {
+            for (_, ctx_set) in &phases {
                 let native_indices: Vec<usize> = group_ctxs.iter().enumerate()
                     .filter(|(_, &c)| ctx_set.contains(&c))
                     .map(|(i, _)| i)
                     .collect();
                 if native_indices.is_empty() { continue; }
-                if pi < phase_placements.len() {
-                    for (local_id, &pos) in &phase_placements[pi] {
-                        if *local_id < native_indices.len() {
-                            // Not meaningful for the graph html after splitting,
-                            // but preserves compatibility.
+                if pi < phase_safe_packed.len() {
+                    for (local_id, (_, nids, _)) in phase_safe_packed[pi].iter().enumerate() {
+                        if let Some(&pos) = phase_placements[pi].get(&local_id) {
+                            for &nid in nids {
+                                node_to_position.insert(nid, pos);
+                            }
                         }
                     }
                 }
                 pi += 1;
+            }
+        }
+
+        let mut placed_positions: HashMap<usize, (usize, usize)> = HashMap::new();
+        for (gid, (_, nids, _)) in all_packed.iter().enumerate() {
+            if let Some(&pos) = nids.iter().find_map(|nid| node_to_position.get(nid)) {
+                placed_positions.insert(gid, pos);
             }
         }
 
@@ -3246,15 +4657,20 @@ attachHover(origNodeEls, el => {{
         let output_name = format!("{base}_p{par_factor}_phased_aw_ar");
         println!("\n--- Bluespec codegen (full + per-phase, AW/AR boundaries) ---");
 
-        // Full-graph codegen (no placement — placement is per-phase)
         let safe_all = ensure_port_safe(&all_nodes, all_packed.clone());
+        let mut safe_all_placement: HashMap<usize, (usize, usize)> = HashMap::new();
+        for (gid, (_, nids, _)) in safe_all.iter().enumerate() {
+            if let Some(&pos) = nids.iter().find_map(|nid| node_to_position.get(nid)) {
+                safe_all_placement.insert(gid, pos);
+            }
+        }
         let codegen_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             run_bluespec_codegen(
                 &output_name,
                 hardware_tile_size,
                 &all_nodes,
                 &safe_all,
-                None,
+                Some(&safe_all_placement),
             );
         }));
         match &codegen_result {

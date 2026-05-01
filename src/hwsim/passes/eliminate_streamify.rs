@@ -215,7 +215,9 @@ impl NodeVisitor for EliminateStreamify{
     // Default behavior: If input stream is a reference, output stream is a reference.
     fn default(&mut self, node: &dyn Node) -> Box<dyn std::any::Any> {
         let inputs = node.get_inputs();
-        assert!(inputs.len() == 1, "default() only implements single input nodes.");
+        assert!(inputs.len() == 1,
+            "default() only implements single input nodes. Got {} inputs from {:?}",
+            inputs.len(), node);
         node.get_inputs().iter().for_each(|input| {
             self.input_channel_to_output_channel.insert(input.clone(), node.get_outputs());
         });
@@ -236,6 +238,13 @@ impl NodeVisitor for EliminateStreamify{
         node.token_outputs.iter().for_each(|output| {
             self.token_output_to_bufferize_id.insert(output.clone(), node.id);
         });
+        return Box::new(());
+    }
+
+    fn visit_eager_merge(&mut self,node: &crate::hwsim::graph::nodes::EagerMerge) -> Box<dyn std::any::Any> {
+        for input in &node.inputs {
+            self.input_channel_to_output_channel.insert(input.clone(), vec![node.output.clone()]);
+        }
         return Box::new(());
     }
 
@@ -341,6 +350,11 @@ impl NodeVisitor for EliminateStreamify{
 
     fn visit_zip(&mut self, _node: &crate::hwsim::graph::nodes::Zip) -> Box<dyn std::any::Any> {
         panic!("Pass should run after Eliminate pass. No Zip nodes should be present.")
+    }
+
+    fn visit_retile_streamify(&mut self, node: &crate::hwsim::graph::nodes::RetileStreamify) -> Box<dyn std::any::Any> {
+        self.input_channel_to_output_channel.insert(node.input.clone(), vec![node.output.clone()]);
+        return Box::new(());
     }
 
     fn visit_broadcast(&mut self, node: &crate::hwsim::graph::nodes::Broadcast) -> Box<dyn std::any::Any> {

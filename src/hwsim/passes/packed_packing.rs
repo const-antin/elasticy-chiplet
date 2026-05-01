@@ -30,21 +30,19 @@ pub struct TemplateLimits {
     pub include_compute_direct: bool,
     pub matmul_pre_meta_max: usize,
     pub matmul_post_meta_max: usize,
-    pub meta_chain_max: usize,
     pub include_matmul_only: bool,
 }
 
 impl Default for TemplateLimits {
     fn default() -> Self {
         Self {
-            pmu_meta_max: 2,
+            pmu_meta_max: 3,
             pmu_add_compute: true,
-            io_meta_max: 2,
+            io_meta_max: 3,
             compute_meta_max: 2,
             include_compute_direct: true,
             matmul_pre_meta_max: 2,
             matmul_post_meta_max: 1,
-            meta_chain_max: 3,
             include_matmul_only: true,
         }
     }
@@ -199,24 +197,6 @@ fn gen_matmul_variants(l: TemplateLimits) -> Vec<GroupTemplate> {
     variants
 }
 
-fn gen_meta_variants(l: TemplateLimits) -> Vec<GroupTemplate> {
-    let mut variants = Vec::new();
-    for len in 1..=l.meta_chain_max.max(1) {
-        let types = vec![NodeType::Meta; len];
-        let mut connections = vec![(-1, 0, 4)];
-        for i in 0..(len - 1) {
-            connections.push((i as isize, (i + 1) as isize, 4));
-        }
-        connections.push(((len - 1) as isize, len as isize, 4));
-
-        variants.push(GroupTemplate {
-            name: format!("META_CHAIN_{}", len),
-            types,
-            connections,
-        });
-    }
-    variants
-}
 
 pub fn generate_all_template_variants() -> Vec<GroupTemplate> {
     let sup = TemplateLimits {
@@ -227,7 +207,6 @@ pub fn generate_all_template_variants() -> Vec<GroupTemplate> {
         include_compute_direct: true,
         matmul_pre_meta_max: 4,
         matmul_post_meta_max: 4,
-        meta_chain_max: 6,
         include_matmul_only: true,
     };
     generate_templates_with_limits(sup)
@@ -239,7 +218,6 @@ pub fn generate_templates_with_limits(l: TemplateLimits) -> Vec<GroupTemplate> {
     all.extend(gen_io_variants(l));
     all.extend(gen_compute_variants(l));
     all.extend(gen_matmul_variants(l));
-    all.extend(gen_meta_variants(l));
     all
 }
 
@@ -247,7 +225,7 @@ pub fn generate_templates_with_limits(l: TemplateLimits) -> Vec<GroupTemplate> {
 // HELPERS: build missing templates by NAME (for rescore)
 // ============================================================================
 
-fn build_template_by_name(name: &str) -> Option<GroupTemplate> {
+pub fn build_template_by_name(name: &str) -> Option<GroupTemplate> {
     // All connections use legacy "4" capacity.
     let cap = 4;
 
@@ -267,21 +245,6 @@ fn build_template_by_name(name: &str) -> Option<GroupTemplate> {
             types: vec![NodeType::ElementWise, NodeType::ElementWise, NodeType::Meta],
             connections: vec![(-1, 0, cap), (0, 1, cap), (1, 2, cap), (2, 3, cap)],
         });
-    }
-
-    // META_CHAIN_k
-    if let Some(rest) = name.strip_prefix("META_CHAIN_") {
-        if let Ok(len) = rest.parse::<usize>() {
-            if len >= 1 {
-                let types = vec![NodeType::Meta; len];
-                let mut connections = vec![(-1, 0, cap)];
-                for i in 0..(len - 1) {
-                    connections.push((i as isize, (i + 1) as isize, cap));
-                }
-                connections.push(((len - 1) as isize, len as isize, cap));
-                return Some(GroupTemplate { name: name.to_string(), types, connections });
-            }
-        }
     }
 
     // IO_kMETA
@@ -360,14 +323,12 @@ fn build_template_by_name(name: &str) -> Option<GroupTemplate> {
         }
     }
 
-    // MATMUL_prePRE_postPOST
+    // MATMUL_{pre}PRE_{post}POST  e.g. "MATMUL_0PRE_0POST"
     if let Some(rest) = name.strip_prefix("MATMUL_") {
-        // MATMUL_{pre}PRE_{post}POST
         let parts: Vec<&str> = rest.split('_').collect();
-        if parts.len() == 3 && parts[1].starts_with("PRE") && parts[2].ends_with("POST") {
-            let pre = parts[0].parse::<usize>().ok();
-            let post_str = parts[2].trim_end_matches("POST");
-            let post = post_str.parse::<usize>().ok();
+        if parts.len() == 2 && parts[0].ends_with("PRE") && parts[1].ends_with("POST") {
+            let pre = parts[0].trim_end_matches("PRE").parse::<usize>().ok();
+            let post = parts[1].trim_end_matches("POST").parse::<usize>().ok();
             if let (Some(pre), Some(post)) = (pre, post) {
                 let mut types = vec![NodeType::Matmul];
                 types.extend(std::iter::repeat(NodeType::Meta).take(pre));
@@ -404,7 +365,7 @@ pub struct GraphPackingCtx<'a> {
     pub channel_consumers: HashMap<ChannelID, usize>,
 }
 
-fn node_to_nodetype(node: &Box<dyn Node>) -> NodeType {
+pub fn node_to_nodetype(node: &Box<dyn Node>) -> NodeType {
     let mut visitor = NodeTypeVisitor {};
     node.accept(&mut visitor).downcast_ref::<NodeType>().unwrap().clone()
 }
@@ -558,8 +519,6 @@ pub struct ScoreConfigV4 {
     pub a_idle: f64,
     pub p_idle: f64,
 
-    // keep your structural penalties if you want them
-    pub a_meta_chain: f64,
     pub a_compute_noew: f64,
 
     pub u_meta_min: f64,
@@ -576,7 +535,6 @@ impl Default for ScoreConfigV4 {
             a_idle: 0.4,
             p_idle: 2.0,
 
-            a_meta_chain: 2.0,
             a_compute_noew: 1.0,
 
             u_meta_min: 0.10, // relax; v3 was harsh
@@ -614,11 +572,6 @@ impl PackingMetrics {
         let idle = (1.0 - (avg_u / 100.0).clamp(0.0, 1.0)).max(0.0);
         let idle_cost = c.a_idle * idle.powf(c.p_idle);
 
-        let meta_chain_cnt = self.groups_by_template.iter()
-            .filter(|(k, _)| k.starts_with("META_CHAIN_"))
-            .map(|(_, &v)| v as f64)
-            .sum::<f64>() / n;
-
         let compute_noew_cnt = self.groups_by_template.iter()
             .filter(|(k, _)| k.starts_with("COMPUTE_") && k.contains("_NOEW"))
             .map(|(_, &v)| v as f64)
@@ -626,7 +579,6 @@ impl PackingMetrics {
 
         group_cost
             + idle_cost
-            + c.a_meta_chain * meta_chain_cnt
             + c.a_compute_noew * compute_noew_cnt
     }
 
@@ -920,17 +872,17 @@ pub fn pack_graph_with_templates_ctx(
 ) -> (PackingMetrics, Vec<(String, Vec<usize>, Vec<NodeType>)>) {
     let max_ports = MAX_PORTS as usize;
 
-    // Sanity: if a node type appears in graph, we need at least one template starting with it.
-    // (No defaults are inserted here.)
+    // If a node type has no template starting with it, fall back to the
+    // smallest PMU-starting template (every Meta node can sit in a PMU slot).
     let mut starts: HashSet<NodeType> = HashSet::new();
     for t in templates {
         if let Some(&h) = t.types.first() { starts.insert(h); }
     }
     let mut needed: HashSet<NodeType> = HashSet::new();
     for &nt in &ctx.node_types { needed.insert(nt); }
-    for nt in needed {
-        if !starts.contains(&nt) {
-            panic!("template set missing a template that starts with {:?}", nt);
+    for nt in &needed {
+        if !starts.contains(nt) && !starts.contains(&NodeType::PMU) {
+            panic!("template set missing a template that starts with {:?} and no PMU fallback", nt);
         }
     }
 
@@ -960,10 +912,9 @@ pub fn pack_graph_with_templates_ctx(
 
         let group = build_group_for_anchor(ctx, templates, a, &packed, max_ports)
             .unwrap_or_else(|| {
-                // Since you guarantee templates exist per type, this should never fail.
-                // But if it does, fall back to the *shortest* template of that type and only fill slot0.
                 let tpl = pick_min_len_template_starting(templates, ctx.node_types[a])
-                    .expect("no template starts with anchor type (should have been caught)");
+                    .or_else(|| pick_min_len_template_starting(templates, NodeType::PMU))
+                    .expect("no template starts with anchor type and no PMU fallback");
                 CandidateGroup {
                     template: tpl.clone(),
                     slots: vec![Some(a)],
@@ -975,11 +926,11 @@ pub fn pack_graph_with_templates_ctx(
         groups_for_return.push((group.template.name.clone(), group.nodes_in_slot_order.clone(), group.template.types.clone()));
     }
 
-    // Any remaining nodes (should be none) -> pack into shortest template of their type
     for i in 0..ctx.graph.len() {
         if packed.contains(&i) { continue; }
         let tpl = pick_min_len_template_starting(templates, ctx.node_types[i])
-            .expect("missing template for node type");
+            .or_else(|| pick_min_len_template_starting(templates, NodeType::PMU))
+            .expect("missing template for node type and no PMU fallback");
         packed.insert(i);
         groups_for_return.push((tpl.name.clone(), vec![i], tpl.types.clone()));
     }
@@ -1120,14 +1071,13 @@ pub fn rescore_and_display(
                     "cuM" => lim.compute_meta_max = v.parse().unwrap_or(lim.compute_meta_max),
                     "mmPre" => lim.matmul_pre_meta_max = v.parse().unwrap_or(lim.matmul_pre_meta_max),
                     "mmPost" => lim.matmul_post_meta_max = v.parse().unwrap_or(lim.matmul_post_meta_max),
-                    "meta" => lim.meta_chain_max = v.parse().unwrap_or(lim.meta_chain_max),
                     _ => {}
                 }
             }
             selected = generate_templates_with_limits(lim);
             break;
         } else {
-            panic!("CSV references unknown template name '{}', and I don't know how to build it.", n);
+            eprintln!("⚠️  CSV references unknown template name '{}', skipping (will auto-fill if needed).", n);
         }
     }
 
@@ -1140,9 +1090,8 @@ pub fn rescore_and_display(
 
     for nt in graph_nts {
         if have_starts.contains(&nt) { continue; }
+        if nt == NodeType::Meta { continue; }
 
-        // Add a minimal-length template starting with nt, chosen from global_map.
-        // This does NOT force META_CHAIN_1 if you already had a Meta-start template.
         let mut best: Option<GroupTemplate> = None;
         for t in global_map.values() {
             if t.types.first().copied() == Some(nt) {

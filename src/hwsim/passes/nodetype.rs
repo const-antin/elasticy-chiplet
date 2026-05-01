@@ -175,6 +175,10 @@ impl NodeVisitor for NodeTypeVisitor {
         Box::new(NodeType::Meta)
     }
 
+    fn visit_eager_merge(&mut self, _node: &nodes::EagerMerge) -> Box<dyn Any> {
+        Box::new(NodeType::Meta)
+    }
+
     fn visit_repeat(&mut self, _node: &nodes::Repeat) -> Box<dyn Any> {
         Box::new(NodeType::Meta)
     }

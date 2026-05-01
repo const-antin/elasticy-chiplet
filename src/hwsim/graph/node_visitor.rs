@@ -25,6 +25,7 @@ pub trait NodeVisitor {
         visit_broadcast   => Broadcast,
         visit_bufferize   => Bufferize,
         visit_concatenate => Concatenate,
+        visit_eager_merge => EagerMerge,
         visit_enumerate   => Enumerate,
         visit_expand_ref  => ExpandRef,
         visit_flatmap     => FlatMap,

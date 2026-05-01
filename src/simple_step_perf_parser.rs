@@ -1,5 +1,5 @@
 use crate::hwsim::graph::nodes::{
-    next_id, Accum, AddressReader, AddressReaderRef, AddressWriter, Broadcast, Bufferize, ExpandRef, FlatmapCounter, Flatten, Map, MetaDataGen, Partition, Promote, PromoteOuter, RandomAddressReader, RandomAddressWriter, Reassemble, RepeatRef, RepeatStatic, Reshape, RetileStreamify, SelectGen, Streamify
+    next_id, Accum, AddressReader, AddressReaderRef, AddressWriter, Broadcast, Bufferize, EagerMerge, ExpandRef, FlatmapCounter, Flatten, Map, MetaDataGen, Partition, Promote, PromoteOuter, RandomAddressReader, RandomAddressWriter, Reassemble, RepeatRef, RepeatStatic, Reshape, RetileStreamify, SelectGen, Streamify
 };
 use crate::proto_driver::proto_headers::step_perf_ir_proto::{
     self as step_perf_ir_proto, data_type::Type, DimShape, ProgramGraph,
@@ -326,6 +326,13 @@ fn parse_to_nodes_graph_inner(
                 // Output channel
                 let output = get_or_create_output!(operation.id, 0);
 
+                macro_rules! skip_with_passthrough {
+                    () => {{
+                        input_channels.insert((operation.id, 0), vec![input]);
+                        continue;
+                    }};
+                }
+
                 let func = match (
                     unary.dtype_a.clone().unwrap().r#type.clone().unwrap(),
                     unary.dtype_b.clone().unwrap().r#type.clone().unwrap(),
@@ -401,12 +408,12 @@ fn parse_to_nodes_graph_inner(
                                 }
                                 _ => {
                                     println!(
-                                    "Unsupported unary operation ({:?}) for dtypes: {:?} to {:?}",
+                                    "Skipping unsupported unary op ({:?}) dtypes {:?}->{:?}, wiring input->output",
                                     unary.func.as_ref().unwrap().elem_elem_fn.as_ref().unwrap(),
                                     unary.dtype_a,
                                     unary.dtype_b
                                 );
-                                    continue;
+                                    skip_with_passthrough!();
                                 }
                             };
                         func_typed
@@ -446,12 +453,12 @@ fn parse_to_nodes_graph_inner(
                                 },
                                 _ => {
                                     println!(
-                                    "Unsupported unary operation ({:?}) for dtypes: {:?} to {:?}",
+                                    "Skipping unsupported unary op ({:?}) dtypes {:?}->{:?}, wiring input->output",
                                     unary.func.as_ref().unwrap().elem_elem_fn.as_ref().unwrap(),
                                     unary.dtype_a,
                                     unary.dtype_b
                                 );
-                                    continue;
+                                    skip_with_passthrough!();
                                 }
                             };
                         func_typed
@@ -473,12 +480,12 @@ fn parse_to_nodes_graph_inner(
                                 }
                                 _ => {
                                     println!(
-                                    "Unsupported unary operation ({:?}) for dtypes: {:?} to {:?}",
+                                    "Skipping unsupported unary op ({:?}) dtypes {:?}->{:?}, wiring input->output",
                                     unary.func.as_ref().unwrap().elem_elem_fn.as_ref().unwrap(),
                                     unary.dtype_a,
                                     unary.dtype_b
                                 );
-                                    continue;
+                                    skip_with_passthrough!();
                                 }
                             };
                         func_typed
@@ -486,10 +493,10 @@ fn parse_to_nodes_graph_inner(
                     _ => {
                         println!("func: {:?}", unary.func);
                         println!(
-                            "Unsupported data types for unary operation: {:?} to {:?}",
+                            "Skipping unsupported unary op dtypes {:?}->{:?}, wiring input->output",
                             unary.dtype_a, unary.dtype_b
                         );
-                        continue;
+                        skip_with_passthrough!();
                     }
                 };
 
@@ -1069,24 +1076,26 @@ fn parse_to_nodes_graph_inner(
                         panic!("Unsupported dtype for OffChipLoad: {:?}", e);
                     }
                 };
-                // Create a RandomAddressReader node for RandomOffChipLoad
-                nodes.push(Box::new(RandomAddressReader::new_with_tile_size(
+                // TEMPORARY: build AddressReaderRef instead of RandomAddressReader
+                let shape_tiled: Vec<SymTileDim> = random_load
+                    .tensor_shape_tiled
+                    .iter()
+                    .map(|&dim| SymTileDim::Static(dim as usize))
+                    .collect();
+                nodes.push(Box::new(AddressReaderRef::new_with_tile_size(
                     input_channel,
                     output_channel,
                     operation.id as usize,
                     [
                         SymTileDim::Static(random_load.tile_row as usize),
                         SymTileDim::Static(random_load.tile_col as usize),
-                    ], // TODO: Could be wrong way around.
-                    random_load
-                        .tensor_shape_tiled
-                        .iter()
-                        .map(|&dim| SymTileDim::Static(dim as usize))
-                        .collect::<Vec<_>>(),
-                    random_load.base_addr_byte as usize,
+                    ],
+                    false,
+                    shape_tiled.clone(),
+                    shape_tiled.clone(),
+                    shape_tiled,
+                    0, // trigger_rank
                     dtype,
-                    None,
-                    None,
                 )))
             }
             Some(step_perf_ir_proto::operation::OpType::OffChipStore(store)) => {
@@ -1565,6 +1574,33 @@ fn parse_to_nodes_graph_inner(
                     None,
                 )))
             }*/
+            Some(step_perf_ir_proto::operation::OpType::EagerMerge(em)) => {
+                let input_channels: Vec<ChannelID> = em
+                    .input_id_list
+                    .iter()
+                    .zip(em.input_stream_idx_list.iter())
+                    .map(|(id, idx)| {
+                        let idx = if *idx < 0 { 0 } else { *idx };
+                        get_or_create_input!(*id, idx as u32)
+                    })
+                    .collect();
+                let output_channel = get_or_create_output!(operation.id, 0);
+                let index_output_channel = get_or_create_output!(operation.id, 1);
+                let n_inputs = input_channels.len();
+                let tile = to_symbolic(&em.dtype);
+
+                nodes.push(Box::new(EagerMerge::new_with_tile_size(
+                    input_channels,
+                    output_channel,
+                    index_output_channel,
+                    em.input_rank as usize,
+                    tile.clone(),
+                    tile,
+                    Scalar::FP32(0.0),
+                    Scalar::FP32(0.0),
+                    vec![None; n_inputs],
+                )))
+            }
             _ => {
                 println!("Unsupported operation type: {:?}", operation.op_type);
                 // panic!("Unsupported operation type: {:?}", operation.op_type);
@@ -2380,8 +2416,12 @@ mod test {
                 Some(OpType::RetileStreamify(_)) => {}
                 Some(OpType::PrinterContext(p)) => add(p.input_id),
                 Some(OpType::ConsumerContext(c)) => add(c.input_id),
-                Some(OpType::EagerMerge(_))
-                | Some(OpType::ExpertAddrGen(_))
+                Some(OpType::EagerMerge(em)) => {
+                    for &id in &em.input_id_list {
+                        add(id);
+                    }
+                }
+                Some(OpType::ExpertAddrGen(_))
                 | Some(OpType::Parallelize(_))
                 | Some(OpType::CacheReadAddrGen(_))
                 | Some(OpType::FilterLastTile(_))

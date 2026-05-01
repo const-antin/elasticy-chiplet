@@ -174,28 +174,6 @@ fn generate_matmul_variants() -> Vec<GroupTemplate> {
     variants
 }
 
-/// Generate Meta chain variants
-fn generate_meta_variants() -> Vec<GroupTemplate> {
-    let mut variants = Vec::new();
-    
-    for num_metas in 1..=3 {
-        let types = vec![NodeType::Meta; num_metas];
-        
-        let mut connections = vec![(-1, 0, 4)];
-        for i in 0..(num_metas - 1) {
-            connections.push((i as isize, (i + 1) as isize, 4));
-        }
-        connections.push(((num_metas - 1) as isize, num_metas as isize, 4));
-        
-        variants.push(GroupTemplate {
-            name: format!("META_CHAIN_{}", num_metas),
-            types,
-            connections,
-        });
-    }
-    
-    variants
-}
 
 pub fn generate_all_template_variants() -> Vec<GroupTemplate> {
     let mut all_variants = Vec::new();
@@ -204,8 +182,6 @@ pub fn generate_all_template_variants() -> Vec<GroupTemplate> {
     all_variants.extend(generate_io_variants());
     all_variants.extend(generate_compute_variants());
     all_variants.extend(generate_matmul_variants());
-    all_variants.extend(generate_meta_variants());
-    // all_variants.extend(generate_partition_variants());
     
     all_variants
 }

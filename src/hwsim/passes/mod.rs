@@ -22,6 +22,7 @@ pub mod push_concat;
 pub mod push_transpose;
 pub mod reassemble_to_tree;
 pub mod rewrite_flatmap;
+pub mod eager_merge_to_tree;
 pub mod throughput_ilses;
 pub mod template_gen;
 pub mod placer;

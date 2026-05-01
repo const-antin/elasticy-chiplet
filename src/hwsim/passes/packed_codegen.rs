@@ -27,6 +27,16 @@ pub enum MetaCfg {
     Promote     { input_idx: i32, output_idx: i32, rank: u32 },
     Reassemble  { input_idx: Vec<Option<u32>>, output_idx: u32, num_inputs: u32,
                   sel_fifo_idx: u32, idx_lo: u32, idx_hi: u32, partition_indices: Vec<i32> },
+    /// Matches hardware `EagerMerge2`: 2 data inputs, optional selector inputs,
+    /// merged data output + selector output, merge rank, per-port input offsets.
+    EagerMerge {
+        data_inputs: Vec<Option<u32>>,
+        selector_inputs: Vec<Option<u32>>,
+        output_idx: u32,
+        selector_output_idx: Option<u32>,
+        merge_rank: u32,
+        input_offsets: [u8; 2],
+    },
     RepeatStatic{ input_idx: i32, output_idx: i32, num_repeats: i32 },
     TiledReshape{ chunk_size: i32, num_cols: i32, num_rows: i32, pad_value: Option<i64>, input_idx: i32, output_idx: i32 },
     RetileStreamify{ filter_mask: bool, split_row: bool, input_idx: i32, output_idx: i32 },
@@ -39,7 +49,7 @@ pub enum MetaCfg {
     RotateMeta  { input_idx: i32, output_idx: Vec<Option<u32>>, reset_rank: Option<u32> },
     StreamifyMeta { input_idx: i32, output_idx: i32 },
     ParallelizeMeta { input_idx: i32, output_idx: Vec<Option<u32>>, par_factor: u32 },
-    PromoteOuterMeta { input_idx: i32, delayed_input_idx: i32, output_idx: i32 },
+    PromoteOuterMeta { input_idx: [i32; 2], output_idx: i32 },
     ReshapeMeta { input_idx: i32, output_idx: i32 },
     RepeatDynamic { input_idx: i32, count_idx: i32, output_idx: i32 },
     RepeatRefMeta { input_data: i32, input_ref: i32, output_idx: i32, rank: u32 },
@@ -126,6 +136,34 @@ pub fn collect_meta_cfg_for_group(
             });
             continue;
         }
+        if let Some(em) = n.as_any().downcast_ref::<nodes::EagerMerge>() {
+            assert!(em.inputs.len() <= 2,
+                "EagerMerge node {} has {} inputs but hardware EagerMerge2 supports at most 2; \
+                 run EagerMergeToTreePass with max_fanout=2 first", em.id, em.inputs.len());
+            let data_inputs: Vec<Option<u32>> = em.inputs
+                .iter()
+                .map(|ch| ch_k.get(ch).cloned().map(|v| v as u32))
+                .collect();
+            let selector_inputs: Vec<Option<u32>> = em.selector_inputs
+                .iter()
+                .map(|si| si.and_then(|ch| ch_k.get(&ch).cloned().map(|v| v as u32)))
+                .collect();
+            let output_idx = *ch_k.get(&em.output).expect("EagerMerge data output port missing") as u32;
+            let selector_output_idx = ch_k.get(&em.index_output).map(|&v| v as u32);
+            let offsets = em.input_offsets.unwrap_or([0, 0]);
+            m.insert(
+                id,
+                MetaCfg::EagerMerge {
+                    data_inputs,
+                    selector_inputs,
+                    output_idx,
+                    selector_output_idx,
+                    merge_rank: em.input_rank as u32,
+                    input_offsets: offsets,
+                },
+            );
+            continue;
+        }
         if let Some(tr) = n.as_any().downcast_ref::<nodes::TiledReshape>() {
             let ii = *ch_k.get(&tr.get_inputs()[0]).expect("port missing") as i32;
             let oo = *ch_k.get(&tr.get_outputs()[0]).expect("port missing") as i32;
@@ -188,7 +226,8 @@ pub fn collect_meta_cfg_for_group(
             continue;
         }
         if let Some(ro) = n.as_any().downcast_ref::<nodes::Rotate>() {
-            let ii = *ch_k.get(&ro.get_inputs()[0]).expect("port missing") as i32;
+            let ii = *ch_k.get(&ro.get_inputs()[0]).unwrap_or_else(||
+                panic!("port missing for Rotate node {} input {:?} in group", id, ro.get_inputs()[0])) as i32;
             let outs = ro.get_outputs().iter().map(|ch| ch_k.get(ch).cloned().map(|v| v as u32)).collect();
             m.insert(id, MetaCfg::RotateMeta{ input_idx: ii, output_idx: outs, reset_rank: ro.reset_rank.map(|v| v as u32) });
             continue;
@@ -209,7 +248,7 @@ pub fn collect_meta_cfg_for_group(
             let ii = *ch_k.get(&po.get_inputs()[0]).expect("port missing") as i32;
             let di = *ch_k.get(&po.get_inputs()[1]).expect("port missing") as i32;
             let oo = *ch_k.get(&po.get_outputs()[0]).expect("port missing") as i32;
-            m.insert(id, MetaCfg::PromoteOuterMeta{ input_idx: ii, delayed_input_idx: di, output_idx: oo });
+            m.insert(id, MetaCfg::PromoteOuterMeta{ input_idx: [ii, di], output_idx: oo });
             continue;
         }
         if let Some(rs) = n.as_any().downcast_ref::<nodes::Reshape>() {
@@ -269,7 +308,7 @@ pub fn collect_meta_cfg_for_group(
 // -------------------- IO CFG --------------------
 #[derive(Clone, Debug)]
 pub enum IOCfg {
-    ARLinear   { output_idx: i32, tensor_shape: Vec<SymTileDim>, out_shape: Vec<SymTileDim>, stride: Vec<SymTileDim>, transposed: bool, file_path_id: i32, ragged: Vec<bool> },
+    ARLinear   { output_idx: i32, tensor_shape: Vec<SymTileDim>, out_shape: Vec<SymTileDim>, stride: Vec<SymTileDim>, transposed: bool, file_path_id: i32, ragged: Vec<bool>, ragged_file_path_id: i32 },
     ARDynamic  { output_idx: i32, pulse_in_idx: i32, tensor_shape: Vec<SymTileDim>, out_shape: Vec<SymTileDim>, stride: Vec<SymTileDim>, transposed: bool, file_path_id: i32, trigger_rank: i32 },
     ARRandom   { output_idx: i32, addr_in_idx: i32, transposed: bool, base_addr: i32, file_path_id: i32, scale_row: i32, scale_col: i32 },
 
@@ -317,6 +356,7 @@ pub fn collect_io_cfg_for_group(
                 transposed:  ar.transposed_read,
                 file_path_id: ar.file_path_id as i32,
                 ragged:      ar.ragged.clone(),
+                ragged_file_path_id: ar.ragged_file_path_id,
             });
             continue;
         }
@@ -782,6 +822,34 @@ fn emit_meta_union(meta: &MetaCfg) -> (String, bool) {
             format!("tagged Valid (tagged Tag_Reassemble ReassembleConfig {{ input_idx: vecFromListPad({}, tagged Invalid), output_idx: {}, num_inputs: {}, sel_fifo_idx: {}, idx_lo: {}, idx_hi: {}, partition_indices: vecFromListPad({}, 0) }})",
                 in_lst, bsv_u32(*output_idx), bsv_u32(*num_inputs), bsv_u32(*sel_fifo_idx), bsv_u32(*idx_lo), bsv_u32(*idx_hi), part_lst)
         }
+        MetaCfg::EagerMerge {
+            data_inputs,
+            selector_inputs,
+            output_idx,
+            selector_output_idx,
+            merge_rank,
+            input_offsets,
+        } => {
+            let data_lst = bsv_list(&data_inputs.iter().map(|o| match o {
+                Some(v) => bsv_u32(*v),
+                None => "0".to_string(),
+            }).collect::<Vec<_>>());
+            let sel_lst = bsv_list(&selector_inputs.iter().map(|o| bsv_maybe_u32(*o)).collect::<Vec<_>>());
+            let sel_out = match selector_output_idx {
+                Some(v) => bsv_u32(*v),
+                None => "0".to_string(),
+            };
+            let off_lst = bsv_list(&input_offsets.iter().map(|&v| format!("fromInteger({})", v)).collect::<Vec<_>>());
+            format!(
+                "tagged Valid (tagged Tag_EagerMerge EagerMerge2 {{ data_inputs: vecFromListPad({}, 0), selector_inputs: vecFromListPad({}, tagged Invalid), output_idx: {}, selector_output_idx: {}, merge_rank: {}, input_offsets: vecFromListPad({}, 0) }})",
+                data_lst,
+                sel_lst,
+                bsv_u32(*output_idx),
+                sel_out,
+                bsv_u32(*merge_rank),
+                off_lst,
+            )
+        }
         MetaCfg::RepeatStatic{input_idx,output_idx,num_repeats} =>
             format!("tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig {{ input_idx: {}, output_idx: {}, num_repeats: {} }})", bsv_i32(*input_idx), bsv_i32(*output_idx), bsv_i32(*num_repeats)),
         MetaCfg::TiledReshape{chunk_size, num_cols, num_rows, pad_value, input_idx, output_idx} => {
@@ -820,10 +888,10 @@ fn emit_meta_union(meta: &MetaCfg) -> (String, bool) {
             format!("tagged Valid (tagged Tag_Filter FilterConfig {{ input_idx: vecFromListPad({}, tagged Invalid), output_idx: {} }})",
                 in_lst, bsv_i32(*output_idx))
         }
-        MetaCfg::RotateMeta{input_idx, output_idx, reset_rank} => {
-            let out_lst = bsv_list(&output_idx.iter().map(|o| bsv_maybe_u32(*o)).collect::<Vec<_>>());
-            format!("tagged Valid (tagged Tag_Rotate RotateConfig {{ input_idx: {}, output_idx: vecFromListPad({}, tagged Invalid), reset_rank: {} }})",
-                bsv_i32(*input_idx), out_lst, bsv_maybe_u32(*reset_rank))
+        MetaCfg::RotateMeta{input_idx, output_idx, reset_rank: _} => {
+            let out_lst = bsv_list(&output_idx.iter().map(|o| bsv_u32(o.unwrap_or(0))).collect::<Vec<_>>());
+            format!("tagged Valid (tagged Tag_Rotate RotateConfig {{ input_idx: {}, output_idx: vecFromListPad({}, 0) }})",
+                bsv_i32(*input_idx), out_lst)
         }
         MetaCfg::StreamifyMeta{input_idx, output_idx} =>
             format!("tagged Valid (tagged Tag_Streamify StreamifyConfig {{ input_idx: {}, output_idx: {} }})",
@@ -833,9 +901,11 @@ fn emit_meta_union(meta: &MetaCfg) -> (String, bool) {
             format!("tagged Valid (tagged Tag_Parallelize ParallelizeConfig {{ input_idx: {}, output_idx: vecFromListPad({}, tagged Invalid), par_factor: {} }})",
                 bsv_i32(*input_idx), out_lst, bsv_u32(*par_factor))
         }
-        MetaCfg::PromoteOuterMeta{input_idx, delayed_input_idx, output_idx} =>
-            format!("tagged Valid (tagged Tag_PromoteOuter PromoteOuterConfig {{ input_idx: {}, delayed_input_idx: {}, output_idx: {} }})",
-                bsv_i32(*input_idx), bsv_i32(*delayed_input_idx), bsv_i32(*output_idx)),
+        MetaCfg::PromoteOuterMeta{input_idx, output_idx} => {
+            let in_lst = bsv_list(&[bsv_i32(input_idx[0]), bsv_i32(input_idx[1])]);
+            format!("tagged Valid (tagged Tag_PromoteOuter PromoteOuterConfig {{ input_idx: vecFromListPad({}, 0), output_idx: {} }})",
+                in_lst, bsv_i32(*output_idx))
+        }
         MetaCfg::ReshapeMeta{input_idx, output_idx} =>
             format!("tagged Valid (tagged Tag_Reshape ReshapeConfig {{ input_idx: {}, output_idx: {} }})",
                 bsv_i32(*input_idx), bsv_i32(*output_idx)),
@@ -899,9 +969,9 @@ fn emit_compute_union(c: &ComputeCfg) -> String {
 
 fn emit_io_union(c: &IOCfg) -> (String, bool) {
     let result = match c {
-        IOCfg::ARLinear{output_idx, tensor_shape, out_shape, stride, transposed, file_path_id, ragged} =>
-            format!("tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{{ output_idx: {}, tensor_shape: {}, out_shape: {}, stride: {}, transposed: {}, file_path_id: {}, ragged: {}}})",
-                bsv_i32(*output_idx), bsv_vec_sym(&tensor_shape), bsv_vec_sym(&out_shape), bsv_vec_sym(&stride), bsv_bool(*transposed), bsv_i32(*file_path_id), bsv_ragged(&ragged)),
+        IOCfg::ARLinear{output_idx, tensor_shape, out_shape, stride, transposed, file_path_id, ragged, ragged_file_path_id} =>
+            format!("tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{{ output_idx: {}, tensor_shape: {}, out_shape: {}, stride: {}, transposed: {}, file_path_id: {}, ragged: {}, ragged_file_path_id: {}}})",
+                bsv_i32(*output_idx), bsv_vec_sym(&tensor_shape), bsv_vec_sym(&out_shape), bsv_vec_sym(&stride), bsv_bool(*transposed), bsv_i32(*file_path_id), bsv_ragged(&ragged), bsv_i32(*ragged_file_path_id)),
         IOCfg::ARDynamic{output_idx, pulse_in_idx, tensor_shape, out_shape, stride, transposed, file_path_id, trigger_rank} =>
             format!("tagged Valid (tagged Tag_AR_Dynamic AR_DynCfg{{output_idx: {}, pulse_in_idx: {}, tensor_shape: {}, out_shape: {}, stride: {}, transposed: {}, file_path_id: {}, trigger_rank: {}}})",
                 bsv_i32(*output_idx), bsv_i32(*pulse_in_idx), bsv_vec_sym(&tensor_shape), bsv_vec_sym(&out_shape), bsv_vec_sym(&stride), bsv_bool(*transposed), bsv_i32(*file_path_id), bsv_i32(*trigger_rank)),
@@ -992,6 +1062,7 @@ impl ConvertPackedToDynamicBluespecPass {
         || n.as_any().downcast_ref::<nodes::Partition>().is_some()
         || n.as_any().downcast_ref::<nodes::Promote>().is_some()
         || n.as_any().downcast_ref::<nodes::Reassemble>().is_some()
+        || n.as_any().downcast_ref::<nodes::EagerMerge>().is_some()
         || n.as_any().downcast_ref::<nodes::TiledReshape>().is_some()
         || n.as_any().downcast_ref::<nodes::TiledRetileStreamify>().is_some()
         || n.as_any().downcast_ref::<nodes::RetileStreamify>().is_some()
@@ -1050,19 +1121,24 @@ impl ConvertPackedToDynamicBluespecPass {
                       vec![NodeType::IO, NodeType::Meta, NodeType::Meta, NodeType::Meta]))
             } else if nts.iter().any(|n| matches!(n, NodeType::Matmul)) {
                 Some(("MATMUL_0PRE_0POST".to_string(),
-                      vec![NodeType::Matmul]))
+                      vec![NodeType::Matmul, NodeType::ElementWise]))
             } else if nts.iter().any(|n| matches!(n, NodeType::PMU)) {
                 Some(("PMU_3META_COMPUTE".to_string(),
                       vec![NodeType::PMU, NodeType::Meta, NodeType::Meta, NodeType::Meta, NodeType::ElementWise]))
             } else if nts.iter().any(|n| matches!(n, NodeType::ElementWise)) {
                 Some(("COMPUTE_DIRECT".to_string(),
                       vec![NodeType::ElementWise, NodeType::ElementWise, NodeType::Meta]))
+            } else if nts.iter().any(|n| matches!(n, NodeType::Meta)) {
+                Some(("COMPUTE_DIRECT".to_string(),
+                      vec![NodeType::ElementWise, NodeType::ElementWise, NodeType::Meta]))
             } else {
                 None
             };
             match canonical {
-                Some((new_name, new_nts)) if &new_name != gname => {
-                    eprintln!("Normalizing group '{}' -> '{}' (canonical tile type)", gname, new_name);
+                Some((new_name, new_nts)) => {
+                    if &new_name != gname {
+                        eprintln!("Normalizing group '{}' -> '{}' (canonical tile type)", gname, new_name);
+                    }
                     (new_name, node_ids.clone(), new_nts)
                 }
                 _ => (gname.clone(), node_ids.clone(), nts.clone()),
@@ -1083,6 +1159,25 @@ impl ConvertPackedToDynamicBluespecPass {
         let port_assignment = port_assignment::assign_ports(nodes, groups, MAX_PORTS);
         let ch_k = port_assignment.ch_to_port;
         let ch_to_dst = port_assignment.ch_to_dst;
+
+        // Diagnose orphaned input channels (inputs with no producer)
+        {
+            let mut all_outputs: HashSet<ChannelID> = HashSet::new();
+            for n in nodes.iter() {
+                for ch in n.get_outputs() { all_outputs.insert(ch); }
+            }
+            for (gi, (_, nids, _)) in groups.iter().enumerate() {
+                for &nid in nids {
+                    for ch in nodes[nid].get_inputs() {
+                        if !all_outputs.contains(&ch) && !ch_k.contains_key(&ch) {
+                            let desc = format!("{:?}", nodes[nid]).split('{').next().unwrap_or("?").trim().to_string();
+                            eprintln!("WARNING: node {} ({}) in group {} has input {:?} with no producer in graph",
+                                nid, desc, gi, ch);
+                        }
+                    }
+                }
+            }
+        }
 
         // Compute primary compute type token for each group (for InstructionIdx.compute_type)
         let group_ctoks: Vec<String> = groups.iter().map(|(_, _, nts)| {
@@ -1110,6 +1205,28 @@ impl ConvertPackedToDynamicBluespecPass {
             global_to_typed_sid.insert(sid, *counter);
             *counter += 1;
         }
+
+        // Per-location order_index: at each (row,col), rank groups by context ascending.
+        let order_index_map: HashMap<usize, usize> = {
+            let mut loc_groups: HashMap<(usize, usize), Vec<(usize, usize)>> = HashMap::new();
+            for (sid, (_, node_ids, _)) in groups.iter().enumerate() {
+                if let Some(&pos) = placement.get(&sid) {
+                    let ctx = node_ids.iter()
+                        .filter_map(|&nid| nodes[nid].get_meta().context)
+                        .next()
+                        .unwrap_or(0);
+                    loc_groups.entry(pos).or_default().push((ctx, sid));
+                }
+            }
+            let mut map = HashMap::new();
+            for entries in loc_groups.values_mut() {
+                entries.sort();
+                for (rank, &(_, sid)) in entries.iter().enumerate() {
+                    map.insert(sid, rank);
+                }
+            }
+            map
+        };
 
         // Header — import Any + all template packages from ./templates path (add -p +:<name>/templates to bsc)
         let mut pkg = String::new();
@@ -1339,12 +1456,14 @@ impl ConvertPackedToDynamicBluespecPass {
             fields.push(format!("    ready: {},", bsv_bool(ready_signal)));
             if let Some(&(row, col)) = placement.get(&sid) {
                 fields.push(format!(
-                    "    placement: tagged Valid Location{{ x: fromInteger({}), y: fromInteger({}) }}",
+                    "    placement: tagged Valid Location{{ x: fromInteger({}), y: fromInteger({}) }},",
                     col, row
                 ));
             } else {
-                fields.push("    placement: tagged Invalid".to_string());
+                fields.push("    placement: tagged Invalid,".to_string());
             }
+            let oi = order_index_map.get(&sid).copied().unwrap_or(0);
+            fields.push(format!("    order_index: {}", oi));
 
             pkg.push_str(&format!(
                 "Reconfigurable{}_Config config_{} = Reconfigurable{}_Config {{\n{}\n }};\n",
@@ -1417,5 +1536,25 @@ endpackage
         pkg.push_str(&smoke);
 
         std::fs::write(format!("{}/PackedConfigs.bsv", self.name), pkg).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn emit_promote_outer_meta_uses_two_input_vector() {
+        let (cfg, out_bool) = emit_meta_union(&MetaCfg::PromoteOuterMeta {
+            input_idx: [0, 3],
+            output_idx: 2,
+        });
+
+        assert_eq!(
+            cfg,
+            "tagged Valid (tagged Tag_PromoteOuter PromoteOuterConfig { input_idx: vecFromListPad(Cons(0, Cons(3, Nil)), 0), output_idx: 2 })"
+        );
+        assert!(!cfg.contains("delayed_input_idx"));
+        assert!(!out_bool);
     }
 }

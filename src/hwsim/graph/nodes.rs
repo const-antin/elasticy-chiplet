@@ -27,6 +27,7 @@ pub struct NodeMeta {
     /// Output stream iteration shape (number of tiles per dimension).
     /// Populated during parsing and extended by the downtiler.
     pub out_shape: Option<Vec<SymTileDim>>,
+    pub merge_isolated_region: bool,
 }
 
 // Convention: tile_size is [rows, cols].
@@ -45,6 +46,10 @@ macro_rules! impl_default_functions {
 
         fn as_any_mut(&mut self) -> &mut dyn Any {
             self
+        }
+
+        fn clone_box(&self) -> Box<dyn Node> {
+            Box::new(self.clone())
         }
 
         fn get_id(&self) -> NodeID {
@@ -119,6 +124,7 @@ pub trait Node: Any + Debug + Send + Sync {
     fn accept(&self, visitor: &mut dyn NodeVisitor) -> Box<dyn Any>;
     fn as_any(&self) -> &dyn Any;
     fn as_any_mut(&mut self) -> &mut dyn Any;
+    fn clone_box(&self) -> Box<dyn Node>;
     fn get_inputs(&self) -> Vec<EdgeID>;
     fn get_outputs(&self) -> Vec<EdgeID>;
     fn rewrite_source(&mut self, _old_source: EdgeID, _new_sources: Vec<EdgeID>) -> bool {
@@ -137,7 +143,18 @@ pub trait Node: Any + Debug + Send + Sync {
     }
 }
 
-static DEFAULT_META: NodeMeta = NodeMeta { context: None, placement_group: None, out_shape: None };
+impl Clone for Box<dyn Node> {
+    fn clone(&self) -> Self {
+        self.clone_box()
+    }
+}
+
+static DEFAULT_META: NodeMeta = NodeMeta {
+    context: None,
+    placement_group: None,
+    out_shape: None,
+    merge_isolated_region: false,
+};
 
 /// File IO:
 /// - We assume data is stored in `file_path_id.hex` and metadata in `file_path_id_metadata.hex`
@@ -162,6 +179,8 @@ pub struct AddressReader {
     /// Per-axis flag: `true` means the dimension has variable (ragged) length at runtime.
     /// Length must match `out_shape_tiled`. Codegen emits `ragged: True/False` per axis.
     pub ragged: Vec<bool>,
+    /// File path id for the ragged extents hex file.  -1 means no file (use defaults).
+    pub ragged_file_path_id: i32,
 }
 
 impl AddressReader {
@@ -182,6 +201,7 @@ impl AddressReader {
             dtype,
             par_offset: 0,
             ragged: Vec::new(),
+            ragged_file_path_id: -1,
         }
     }
 
@@ -233,6 +253,7 @@ impl AddressReader {
             dtype,
             par_offset: 0,
             ragged: vec![false; n],
+            ragged_file_path_id: -1,
         }
     }
 
@@ -2187,6 +2208,148 @@ impl Node for Reassemble {
     }
 }
 
+/// Merge multiple input streams along `input_rank` without a separate routing/select stream
+/// (protobuf `EagerMerge` in `ops.proto`).
+///
+/// Two outputs: stream 0 = merged **data**; stream 1 = **source index** (which input each token
+/// came from), same timing as the data stream.
+#[derive(Debug, Clone)]
+pub struct EagerMerge {
+    pub inputs: Vec<EdgeID>,
+    /// Merged data (protobuf output stream 0).
+    pub output: EdgeID,
+    /// Source-input index stream (protobuf output stream 1).
+    pub index_output: EdgeID,
+    pub input_rank: usize,
+    pub dtype: Scalar,
+    pub index_dtype: Scalar,
+    pub id: usize,
+    pub meta: NodeMeta,
+    pub tile_size: Option<[SymTileDim; 2]>,
+    /// Tile layout for the index stream (often matches [`Self::tile_size`]).
+    pub index_tile_size: Option<[SymTileDim; 2]>,
+    /// Binary (2-input) hardware merges: global index bases per port (`global = base + local`),
+    /// matching `EagerMerge2.input_offsets` in Bluespec. `None` for legacy n-ary merges.
+    pub input_offsets: Option<[u8; 2]>,
+    pub selector_inputs: Vec<Option<EdgeID>>,
+}
+
+impl EagerMerge {
+    pub fn new(
+        inputs: Vec<EdgeID>,
+        output: EdgeID,
+        index_output: EdgeID,
+        input_rank: usize,
+        dtype: Scalar,
+        index_dtype: Scalar,
+        selector_inputs: Vec<Option<EdgeID>>,
+    ) -> Self {
+        Self {
+            inputs,
+            output,
+            index_output,
+            input_rank,
+            dtype,
+            index_dtype,
+            id: next_id(),
+            meta: NodeMeta::default(),
+            tile_size: None,
+            index_tile_size: None,
+            input_offsets: None,
+            selector_inputs,
+        }
+    }
+
+    pub fn new_with_tile_size(
+        inputs: Vec<EdgeID>,
+        output: EdgeID,
+        index_output: EdgeID,
+        input_rank: usize,
+        tile_size: [SymTileDim; 2],
+        index_tile_size: [SymTileDim; 2],
+        dtype: Scalar,
+        index_dtype: Scalar,
+        selector_inputs: Vec<Option<EdgeID>>,
+    ) -> Self {
+        Self {
+            inputs,
+            output,
+            index_output,
+            input_rank,
+            dtype,
+            index_dtype,
+            id: next_id(),
+            meta: NodeMeta::default(),
+            tile_size: Some(tile_size),
+            index_tile_size: Some(index_tile_size),
+            input_offsets: None,
+            selector_inputs,
+        }
+    }
+}
+
+impl Node for EagerMerge {
+    fn accept(&self, visitor: &mut dyn NodeVisitor) -> Box<dyn Any> {
+        visitor.visit_eager_merge(self)
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+
+    fn clone_box(&self) -> Box<dyn Node> {
+        Box::new(self.clone())
+    }
+
+    fn get_id(&self) -> NodeID {
+        self.id
+    }
+
+    fn set_tile_size(&mut self, tile_size: [SymTileDim; 2]) {
+        self.index_tile_size = Some(tile_size.clone());
+        self.tile_size = Some(tile_size);
+    }
+
+    fn get_meta(&self) -> &NodeMeta {
+        &self.meta
+    }
+
+    fn get_meta_mut(&mut self) -> &mut NodeMeta {
+        &mut self.meta
+    }
+
+    fn get_inputs(&self) -> Vec<EdgeID> {
+        let mut v = self.inputs.clone();
+        for si in &self.selector_inputs {
+            if let Some(ch) = si {
+                v.push(*ch);
+            }
+        }
+        v
+    }
+    fn get_outputs(&self) -> Vec<EdgeID> {
+        vec![self.output, self.index_output]
+    }
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
+        let mut hit = rewrite_vec!(self.inputs, old_source, new_sources);
+        for si in self.selector_inputs.iter_mut() {
+            hit |= rewrite_optional_port!(*si, old_source, new_sources);
+        }
+        hit
+    }
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.output, old_target, new_targets)
+            || rewrite_port!(self.index_output, old_target, new_targets)
+    }
+    fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
+        self.tile_size.clone()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Repeat {
     pub input: EdgeID,
@@ -3561,6 +3724,7 @@ impl Node for Deparallelize {
     }
 }
 
+#[derive(Clone)]
 pub struct Hypernode {
     pub id: usize,
     pub meta: NodeMeta,

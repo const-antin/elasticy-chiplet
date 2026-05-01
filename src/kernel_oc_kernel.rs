@@ -38,6 +38,13 @@ mod test {
         (in_ch, out_ch, Box::new(a))
     }
 
+    fn mark_ragged(node: &mut Box<dyn Node>, dim: usize, ragged_file_path_id: i32) {
+        let ar = node.as_any_mut().downcast_mut::<AddressReader>()
+            .expect("mark_ragged: node must be AddressReader");
+        ar.ragged[dim] = true;
+        ar.ragged_file_path_id = ragged_file_path_id;
+    }
+
     fn gen_dyn_ar(in_ch: ChannelID, shape: Vec<SymTileDim>, tile_size: [SymTileDim; 2]) -> (ChannelID, ChannelID, Box<dyn Node>) {
         let out_ch = ChannelID::new();
         let a = AddressReaderRef::new_with_tile_size(
@@ -585,5 +592,84 @@ Other groups may still land on the same tile if tile types match and there is no
             Some(KERNEL_OVER_KERNEL_MAP_NOTES),
         );
 
+    }
+
+
+
+    #[test]
+    fn lin_ragged() {
+        // Figure 6 ragged-shape sweep.
+        // MatmulT: A[M,K] × B[N,K]^T → C[M,N].  N=K in all cases.
+        //
+        // Notation: [batch, ≤M, K] × [N, K]
+        // ts = [N, K] (shared tile size = weight tile).
+        // When M > N the input is tiled into M/N tiles along M; x AR shape = [batch, M/N].
+        // The ≤M dimension uses Static(max_m_tiles) for the correct numeric extent in BSV,
+        // then mark_ragged sets ragged=True on that axis so the hardware knows it varies.
+        // Weight AR shape = [1], repeated batch*M/N times.
+        //
+        //  Figure entry              batch   M    K=N   M_tiles  total_x  rpt
+        //  [4,  ≤64,  64]×[64,64]      4    64    64       1        4      4
+        //  [6,  ≤96,  96]×[96,96]      6    96    96       1        6      6
+        //  [8,  ≤128, 32]×[32,32]      8   128    32       4       32     32
+        //  [12, ≤192, 32]×[32,32]     12   192    32       6       72     72
+        let sweep: Vec<(&str, usize, usize, usize)> = vec![
+            //  (label,          batch, M,   K=N)
+            ("4_le64_64x64_64",     4,  64,  64),
+            ("6_le96_96x96_96",     6,  96,  96),
+            ("8_le128_32x32_32",    8, 128,  32),
+            ("12_le192_32x32_32",  12, 192,  32),
+        ];
+
+        let hardware_tile_size = 16;
+        let par_factor = 1;
+
+        let reader_tag_x = 0;
+        let reader_tag_a = 1;
+        let gemm_tag_a = 3;
+        let rpt_tag = 4;
+        let writer_tag = 6;
+
+        for (label, batch, m, kn) in sweep {
+            let output_name = format!("examples/lin_ragged_{label}");
+            let ts = [SymTileDim::Static(kn), SymTileDim::Static(kn)];
+            let m_tiles = m / kn;
+            let total_x_tiles = batch * m_tiles;
+
+            // Shape uses Static max extents (must be multiples of the tile size).
+            // The ragged dim (≤M) is the dim whose extent varies at runtime.
+            let (x_shape, ragged_dim): (Vec<SymTileDim>, usize) = if m_tiles == 1 {
+                // M fits in one tile — batch dim is the ragged extent
+                (vec![SymTileDim::Static(batch)], 0)
+            } else {
+                // M tiled into m_tiles — batch is fixed, M_tiles dim is ragged
+                (vec![SymTileDim::Static(batch), SymTileDim::Static(m_tiles)], 1)
+            };
+
+            let k1 = {
+                let (_, out_x, mut x) = gen_ar(x_shape.clone(), ts.clone());
+                mark_ragged(&mut x, ragged_dim, -1);
+                let (_, out_wa, wa)   = gen_ar(vec![SymTileDim::Static(1)], ts.clone());
+                let (rpt_b, rpt_node) = gen_rpt(out_wa, total_x_tiles, ts.clone());
+                let (out_a, a_x_wa)   = gen_mm(out_x, rpt_b, ts.clone());
+                let (_, aw_node)      = gen_aw(out_a, ts.clone());
+                vec![
+                    tag(x, 1, reader_tag_x), tag(wa, 1, reader_tag_a),
+                    tag(rpt_node, 1, rpt_tag),
+                    tag(a_x_wa, 1, gemm_tag_a),
+                    tag(aw_node, 1, writer_tag),
+                ]
+            };
+
+            let all = [k1].into_iter().flatten().collect();
+            run_overlap_pipeline(
+                &output_name,
+                all,
+                hardware_tile_size,
+                par_factor,
+                mini_fabric(),
+                Some(KERNEL_OVER_KERNEL_MAP_NOTES),
+            );
+        }
     }
 }
