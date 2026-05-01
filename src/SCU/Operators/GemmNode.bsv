@@ -46,26 +46,24 @@ module mkGemmNode#(
     PulseWire reconfiguring <- mkPulseWire;
     Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
 
-    // Phase = compute count (UInt#(8)), reset to 0 after drain
     Reg#(UInt#(8)) phase <- mkConfigReg(0);
 
-    // Stored weight: ConfigReg avoids CReg port scheduling edges
-    // that would create cycles through RL_apply_state/reconfiguring.
     Reg#(Maybe#(Tile)) stored_weight <- mkConfigReg(tagged Invalid);
 
-    // Weight prefetch buffer: circular buffer of depth 4.
-    // Replaces the single next_weight register to absorb interconnect latency.
-    // ConfigReg avoids CReg scheduling cycles with enqueue_outputs.
-    Integer weight_buf_depth = 4;
-    Vector#(4, Reg#(Maybe#(Tile))) weight_buf <- replicateM(mkConfigReg(tagged Invalid));
-    Reg#(UInt#(2)) wb_wr <- mkConfigReg(0);
-    Reg#(UInt#(2)) wb_rd <- mkConfigReg(0);
+    // Weight prefetch buffer: circular buffer of depth 8.
+    // Covers cascade latency so the node never stalls waiting for weight rotation.
+    Integer weight_buf_depth = 8;
+    Vector#(8, Reg#(Maybe#(Tile))) weight_buf <- replicateM(mkConfigReg(tagged Invalid));
+    Reg#(UInt#(3)) wb_wr <- mkConfigReg(0);
+    Reg#(UInt#(3)) wb_rd <- mkConfigReg(0);
     // CReg: port [0] for load_weights (increment), port [1] for accept (decrement)
-    Reg#(UInt#(3)) wb_count[2] <- mkCReg(2, 0);
+    Reg#(UInt#(4)) wb_count[2] <- mkCReg(2, 0);
 
-    // Input wires
-    Wire#(ChannelMessage) input_a <- mkWire;
+    // Activation input (DWire, presented by IC each cycle)
+    Wire#(Maybe#(ChannelMessage)) input_a <- mkDWire(tagged Invalid);
+    // Weight input (DWire, presented by IC each cycle)
     Wire#(Maybe#(ChannelMessage)) input_b <- mkDWire(tagged Invalid);
+    // C input (partial sum from left column)
     Wire#(Maybe#(ChannelMessage)) input_c <- mkDWire(tagged Invalid);
 
     // Combinational outputs (DWires)
@@ -91,7 +89,6 @@ module mkGemmNode#(
 
     // B input acceptance: fires from store (load_weights) or passthrough ack (send_b)
     PulseWire dequeue_b <- mkPulseWireOR;
-    Wire#(Bool) do_dequeue_b_wire <- mkDWire(False);
 
     Reg#(Bool) rg_end_a[2] <- mkCReg(2, True);
     Reg#(Bool) rg_end_b[2] <- mkCReg(2, True);
@@ -102,10 +99,10 @@ module mkGemmNode#(
     rule load_weights if (
         !reconfiguring &&&
         configured == CONFIGURED &&&
-        load_weights_ctr[0] < num_weight_loads_reg
+        load_weights_ctr[0] < num_weight_loads_reg &&&
+        input_b matches tagged Valid .b_msg
     );
-        if (input_b matches tagged Valid .b_msg &&&
-            b_msg.body matches tagged Tag_Inner .inner_tuple) begin
+        if (b_msg.body matches tagged Tag_Inner .inner_tuple) begin
             let {inner_data, st, inner_count, end_token} = inner_tuple;
             if (inner_data matches tagged Tag_Tile .b_tile) begin
                 if (load_weights_ctr[0] + 1 < num_weight_loads_reg) begin
@@ -114,7 +111,6 @@ module mkGemmNode#(
                         id: b_msg.id,
                         ctr: 0
                     };
-                    // `DEBUG_GEMMNODE_DISPLAY(("GemmNode[%0d]: loading PASSTHROUGH cur=%0d tile=%0h st=%0d", stage_position, load_weights_ctr[0], b_tile, st));
                 end else if (!isValid(stored_weight)) begin
                     stored_weight <= tagged Valid b_tile;
                     dequeue_b.send();
@@ -138,9 +134,11 @@ module mkGemmNode#(
         !reconfiguring &&&
         configured == CONFIGURED &&&
         stored_weight matches tagged Valid .sw_tile &&&
+        isValid(input_a) &&&
         (is_left_reg || isValid(input_c))
     );
-        if (input_a.body matches tagged Tag_Inner .inner_tuple_a) begin
+        let cur_a = input_a.Valid;
+        if (cur_a.body matches tagged Tag_Inner .inner_tuple_a) begin
             let {a_data, a_st, a_inner_count, a_end_token} = inner_tuple_a;
             if (a_data matches tagged Tag_Tile .a_tile) begin
                 let pres = compute_product(a_tile, sw_tile);
@@ -149,7 +147,7 @@ module mkGemmNode#(
                     if (!c_has_been_dequeued[0]) begin
                         output_c <= tagged Valid ChannelMessage {
                             body: tagged Tag_Inner tuple4(tagged Tag_Tile pres, a_st, a_inner_count + 1, a_end_token),
-                            id: input_a.id,
+                            id: cur_a.id,
                             ctr: 0
                         };
                     end
@@ -170,8 +168,8 @@ module mkGemmNode#(
                 if (!is_top_reg && !a_has_been_dequeued[0]) begin
                     output_a <= tagged Valid ChannelMessage {
                         body: tagged Tag_Inner tuple4(a_data, a_st, a_inner_count + 1, a_end_token),
-                        id: input_a.id,
-                        ctr: input_a.ctr
+                        id: cur_a.id,
+                        ctr: cur_a.ctr
                     };
                 end else begin
                     a_has_been_dequeued[0] <= True;
@@ -205,10 +203,6 @@ module mkGemmNode#(
         end
     endrule
 
-    rule do_dequeue_b_rule if (dequeue_b);
-        do_dequeue_b_wire <= True;
-    endrule
-
     // ---- Configuration methods ----
     method Action set_new_config_raw(Maybe#(GemmNodeConfig) cfg);
         reconfiguring.send();
@@ -220,7 +214,7 @@ module mkGemmNode#(
             is_top_reg <= x.is_top;
             phase <= 0;
             stored_weight <= tagged Invalid;
-            for (Integer i = 0; i < 4; i = i + 1)
+            for (Integer i = 0; i < 8; i = i + 1)
                 weight_buf[i] <= tagged Invalid;
             wb_wr <= 0;
             wb_rd <= 0;
@@ -249,7 +243,7 @@ module mkGemmNode#(
     // ---- CommitIfc interfaces ----
     interface RecvCommit recv_a;
         method Action datain(ChannelMessageBits msg_bits);
-            input_a <= unpack(msg_bits);
+            input_a <= tagged Valid unpack(msg_bits);
         endmethod
         method Bool accept();
             return accept_a_wire;
@@ -261,7 +255,7 @@ module mkGemmNode#(
             input_b <= tagged Valid unpack(msg_bits);
         endmethod
         method Bool accept();
-            return do_dequeue_b_wire;
+            return dequeue_b;
         endmethod
     endinterface
 
