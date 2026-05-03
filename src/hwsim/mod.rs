@@ -1,4 +1,6 @@
 pub mod types;
+#[path = "hwsim-df/mod.rs"]
+pub mod hwsim_df;
 pub mod scalar;
 pub mod passes;
 pub mod dot;

@@ -13,6 +13,10 @@ import InputAdapter::*;
 // Configuration for PMU
 typedef struct {
     Maybe#(ReconfigurableMemoryUnitConfig) pmu1;
+    Maybe#(ReconfigurableMetaUnitConfig) mu1;
+    Maybe#(ReconfigurableMetaUnitConfig) mu2;
+    Maybe#(ReconfigurableMetaUnitConfig) mu3;
+    Maybe#(ReconfigurableComputeUnitConfig) cu1;
     StreamID id;
     Bool ready;
     Vector#(NUM_PORTS, Maybe#(GlobalPortID)) targets;
@@ -22,6 +26,10 @@ typedef struct {
 
 typedef struct {
     Maybe#(ReconfigurableMemoryUnitState) pmu1;
+    Maybe#(ReconfigurableMetaUnitState) mu1;
+    Maybe#(ReconfigurableMetaUnitState) mu2;
+    Maybe#(ReconfigurableMetaUnitState) mu3;
+    Maybe#(ReconfigurableComputeUnitState) cu1;
     Vector#(NUM_STAGES, Vector#(NUM_PORTS, Maybe#(ChannelMessage))) fifo_state;
     Vector#(NUM_PORTS, MessageCtr) input_counters;
     Vector#(NUM_PORTS, MessageCtr) output_counters;
@@ -36,6 +44,10 @@ endinstance
 function ReconfigurablePMU_Config createEmptyReconfigurablePMU_Config(StreamID id);
     return ReconfigurablePMU_Config {
         pmu1: tagged Invalid,
+        mu1: tagged Invalid,
+        mu2: tagged Invalid,
+        mu3: tagged Invalid,
+        cu1: tagged Invalid,
         id: id,
         ready: False,
         targets: replicate(tagged Invalid),
@@ -47,6 +59,10 @@ endfunction
 function ReconfigurablePMU_State createEmptyReconfigurablePMU_State();
     return ReconfigurablePMU_State {
         pmu1: tagged Invalid,
+        mu1: tagged Invalid,
+        mu2: tagged Invalid,
+        mu3: tagged Invalid,
+        cu1: tagged Invalid,
         fifo_state: replicate(replicate(tagged Invalid)),
         input_counters: replicate(0),
         output_counters: replicate(0)
@@ -54,7 +70,7 @@ function ReconfigurablePMU_State createEmptyReconfigurablePMU_State();
 endfunction 
 
 
-typedef 1 NUM_STAGES;
+typedef 5 NUM_STAGES;
 typedef TSub#(NUM_STAGES, 1) NUM_PIPE;
 
 interface ReconfigurablePMU;
@@ -104,13 +120,17 @@ module mkReconfigurablePMU#(Bit#(4) x, Bit#(4) y)(ReconfigurablePMU);
     function FIFOF#(ChannelMessage) outputUnitToFIFOF(OutputUnit_IFC x) = x.put();
 
     // Stages (always instantiated)
-        let pmu1 <- mkReconfigurableMemoryUnit(map(inputAdapterToFIFOF, input_adapters), map(outputUnitToFIFOF, output_units), 0, x, y);
+        let pmu1 <- mkReconfigurableMemoryUnit(map(inputAdapterToFIFOF, input_adapters), map(reconfigurationFIFOToFIFOF, internal_fifos[0]), 0, x, y);
+    let mu1 <- mkReconfigurableMetaUnit(map(reconfigurationFIFOToFIFOF, internal_fifos[0]), map(reconfigurationFIFOToFIFOF, internal_fifos[1]), 1);
+    let mu2 <- mkReconfigurableMetaUnit(map(reconfigurationFIFOToFIFOF, internal_fifos[1]), map(reconfigurationFIFOToFIFOF, internal_fifos[2]), 2);
+    let mu3 <- mkReconfigurableMetaUnit(map(reconfigurationFIFOToFIFOF, internal_fifos[2]), map(reconfigurationFIFOToFIFOF, internal_fifos[3]), 3);
+    let cu1 <- mkReconfigurableComputeUnit(map(reconfigurationFIFOToFIFOF, internal_fifos[3]), map(outputUnitToFIFOF, output_units), 4);
 
     function ActionValue#(Tuple2#(MessageCtr, Bool)) configure_output(StreamID id, Tuple3#(MessageCtr, Maybe#(GlobalPortID), OutputUnit_IFC) x) = tpl_3(x).configure(id, tpl_1(x), tpl_2(x));
 
     function isFull(FIFOF#(ChannelMessage) c) = !c.notFull;
 
-    let active = pmu1.active;
+    let active = pmu1.active && mu1.active && mu2.active && mu3.active && cu1.active;
     Vector#(NUM_PORTS, Bool) full_units = map(isFull, map(output_fifof, fifof_to_send_commit));
     Bool blocked = pack(full_units) > 0;
     Wire#(Bool) blocked_wire <- mkDWire(False);
@@ -134,6 +154,10 @@ module mkReconfigurablePMU#(Bit#(4) x, Bit#(4) y)(ReconfigurablePMU);
 
         // configure stages (state + cfg)
         state.pmu1 <- pmu1.configure(tuple2(tpl_1(new_state).pmu1, tpl_2(new_state).pmu1));
+        state.mu1 <- mu1.configure(tuple2(tpl_1(new_state).mu1, tpl_2(new_state).mu1));
+        state.mu2 <- mu2.configure(tuple2(tpl_1(new_state).mu2, tpl_2(new_state).mu2));
+        state.mu3 <- mu3.configure(tuple2(tpl_1(new_state).mu3, tpl_2(new_state).mu3));
+        state.cu1 <- cu1.configure(tuple2(tpl_1(new_state).cu1, tpl_2(new_state).cu1));
 
         // snapshot main inter-stage banks (pipe)
         for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_STAGES)); i = i + 1) begin

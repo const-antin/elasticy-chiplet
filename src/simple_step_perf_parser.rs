@@ -1912,6 +1912,29 @@ pub fn prepare_graph_for_packing(file_name: &str) -> NodeVec {
     nodes = ReassembleToTreePass::run(nodes, max_fan);
     nodes = BroadcastToTreePass::run(nodes, max_fan);
 
+    if std::env::var("HWSIM_PREPACK_DF_SIM").as_deref() == Ok("1") {
+        let mut pb = dam::simulation::ProgramBuilder::default();
+        match crate::hwsim::passes::prepack_df_sim::attach_prepack_df_simulation(
+            &mut pb,
+            &nodes,
+            crate::hwsim::passes::prepack_df_sim::PrepackDfSimConfig::default(),
+        ) {
+            Ok(()) => {
+                eprintln!(
+                    "[hwsim] prepack DF sim: attached {} DAM contexts",
+                    pb.num_children()
+                );
+                if std::env::var("HWSIM_PREPACK_DF_SIM_RUN").as_deref() == Ok("1") {
+                    match crate::hwsim::passes::prepack_df_sim::run_prepack_df_simulation(pb) {
+                        Ok(cycles) => eprintln!("[hwsim] prepack DF sim: elapsed cycles = {:?}", cycles),
+                        Err(e) => eprintln!("[hwsim] prepack DF sim run failed: {:?}", e),
+                    }
+                }
+            }
+            Err(e) => eprintln!("[hwsim] prepack DF sim attach failed: {}", e),
+        }
+    }
+
     nodes
 }
 

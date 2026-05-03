@@ -35,40 +35,40 @@ endfunction
 ReconfigurableIO_3META_Config config_0 = ReconfigurableIO_3META_Config {
     io1: tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{ output_idx: 0, tensor_shape: vecFromListPad(Cons(8, Cons(4, Cons(4, Nil))), 0), out_shape: vecFromListPad(Cons(8, Cons(4, Cons(4, Nil))), 0), stride: vecFromListPad(Cons(16, Cons(1, Cons(4, Nil))), 0), transposed: False, file_path_id: 0, ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Nil))), False)}),
     mu1: tagged Valid (tagged Tag_ParallelHelper ParallelHelperConfig { input_idx: 0, output_idx: vecFromListPad(Cons(0, Cons(1, Nil)), 0), num_left: 1, num_right: 1 }),
-    mu2: tagged Valid (tagged Tag_ParallelSync ParallelSyncConfig { input_idx: vecFromListPad(Cons(0, Cons(1, Nil)), 0), output_idx: vecFromListPad(Cons(1, Cons(0, Nil)), 0) }),
-    mu3: tagged Valid (tagged Tag_ParallelHelper ParallelHelperConfig { input_idx: 1, output_idx: vecFromListPad(Cons(1, Cons(3, Nil)), 0), num_left: 1, num_right: 1 }),
+    mu2: tagged Valid (tagged Tag_ParallelSync ParallelSyncConfig { input_idx: vecFromListPad(Cons(0, Cons(1, Nil)), 0), output_idx: vecFromListPad(Cons(0, Cons(2, Nil)), 0) }),
+    mu3: tagged Valid (tagged Tag_ParallelHelper ParallelHelperConfig { input_idx: 0, output_idx: vecFromListPad(Cons(1, Cons(3, Nil)), 0), num_left: 1, num_right: 1 }),
     id: StreamID{ id:0, compute_type: ComputeType_IO },
-    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:1, compute_type:ComputeType_MU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_MU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_MU }, pid: 3 }, Nil)))), tagged Invalid),
+    targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_PMU }, pid: 1 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:1, compute_type:ComputeType_PMU }, pid: 2 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_PMU }, pid: 3 }, Nil)))), tagged Invalid),
     ready: True,
     placement: tagged Invalid
  };
 ReconfigurableIO_3META_Config config_1 = ReconfigurableIO_3META_Config {
-    io1: tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{ output_idx: 2, tensor_shape: vecFromListPad(Cons(8, Cons(1, Cons(4, Nil))), 0), out_shape: vecFromListPad(Cons(8, Cons(1, Cons(4, Nil))), 0), stride: vecFromListPad(Cons(4, Cons(4, Cons(1, Nil))), 0), transposed: False, file_path_id: 10, ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Nil))), False)}),
+    io1: tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{ output_idx: 0, tensor_shape: vecFromListPad(Cons(8, Cons(1, Cons(4, Nil))), 0), out_shape: vecFromListPad(Cons(8, Cons(1, Cons(4, Nil))), 0), stride: vecFromListPad(Cons(4, Cons(4, Cons(1, Nil))), 0), transposed: False, file_path_id: 10, ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Nil))), False)}),
     mu1: tagged Invalid /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:1, compute_type: ComputeType_IO },
-    targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:8, compute_type:ComputeType_PMU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:12, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: True,
     placement: tagged Invalid
  };
 ReconfigurableIO_3META_Config config_2 = ReconfigurableIO_3META_Config {
-    io1: tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{ output_idx: 2, tensor_shape: vecFromListPad(Cons(8, Cons(1, Cons(4, Nil))), 0), out_shape: vecFromListPad(Cons(8, Cons(1, Cons(4, Nil))), 0), stride: vecFromListPad(Cons(4, Cons(4, Cons(1, Nil))), 0), transposed: False, file_path_id: 11, ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Nil))), False)}),
+    io1: tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{ output_idx: 1, tensor_shape: vecFromListPad(Cons(8, Cons(1, Cons(4, Nil))), 0), out_shape: vecFromListPad(Cons(8, Cons(1, Cons(4, Nil))), 0), stride: vecFromListPad(Cons(4, Cons(4, Cons(1, Nil))), 0), transposed: False, file_path_id: 11, ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Nil))), False)}),
     mu1: tagged Invalid /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:2, compute_type: ComputeType_IO },
-    targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:9, compute_type:ComputeType_PMU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:13, compute_type:ComputeType_PMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: True,
     placement: tagged Invalid
  };
 ReconfigurableIO_3META_Config config_3 = ReconfigurableIO_3META_Config {
-    io1: tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{ output_idx: 1, tensor_shape: vecFromListPad(Cons(8, Cons(1, Cons(4, Nil))), 0), out_shape: vecFromListPad(Cons(8, Cons(1, Cons(4, Nil))), 0), stride: vecFromListPad(Cons(4, Cons(4, Cons(1, Nil))), 0), transposed: False, file_path_id: 12, ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Nil))), False)}),
+    io1: tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{ output_idx: 2, tensor_shape: vecFromListPad(Cons(8, Cons(1, Cons(4, Nil))), 0), out_shape: vecFromListPad(Cons(8, Cons(1, Cons(4, Nil))), 0), stride: vecFromListPad(Cons(4, Cons(4, Cons(1, Nil))), 0), transposed: False, file_path_id: 12, ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Nil))), False)}),
     mu1: tagged Invalid /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:3, compute_type: ComputeType_IO },
-    targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:10, compute_type:ComputeType_PMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:14, compute_type:ComputeType_PMU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: True,
     placement: tagged Invalid
  };
@@ -78,7 +78,7 @@ ReconfigurableIO_3META_Config config_4 = ReconfigurableIO_3META_Config {
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:4, compute_type: ComputeType_IO },
-    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:11, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:15, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: True,
     placement: tagged Invalid
  };
@@ -88,113 +88,130 @@ ReconfigurableIO_3META_Config config_5 = ReconfigurableIO_3META_Config {
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:5, compute_type: ComputeType_IO },
-    targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:20, compute_type:ComputeType_PMU }, pid: 3 }, Nil)))), tagged Invalid),
+    targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:24, compute_type:ComputeType_PMU }, pid: 3 }, Nil)))), tagged Invalid),
     ready: True,
     placement: tagged Invalid
  };
 ReconfigurableIO_3META_Config config_6 = ReconfigurableIO_3META_Config {
-    io1: tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{ output_idx: 1, tensor_shape: vecFromListPad(Cons(8, Cons(1, Cons(4, Nil))), 0), out_shape: vecFromListPad(Cons(8, Cons(1, Cons(4, Nil))), 0), stride: vecFromListPad(Cons(4, Cons(4, Cons(1, Nil))), 0), transposed: False, file_path_id: 15, ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Nil))), False)}),
+    io1: tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{ output_idx: 3, tensor_shape: vecFromListPad(Cons(8, Cons(1, Cons(4, Nil))), 0), out_shape: vecFromListPad(Cons(8, Cons(1, Cons(4, Nil))), 0), stride: vecFromListPad(Cons(4, Cons(4, Cons(1, Nil))), 0), transposed: False, file_path_id: 15, ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Nil))), False)}),
     mu1: tagged Invalid /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:6, compute_type: ComputeType_IO },
-    targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:21, compute_type:ComputeType_PMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:25, compute_type:ComputeType_PMU }, pid: 3 }, Nil)))), tagged Invalid),
     ready: True,
     placement: tagged Invalid
  };
 ReconfigurableIO_3META_Config config_7 = ReconfigurableIO_3META_Config {
-    io1: tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{ output_idx: 3, tensor_shape: vecFromListPad(Cons(8, Cons(1, Cons(4, Nil))), 0), out_shape: vecFromListPad(Cons(8, Cons(1, Cons(4, Nil))), 0), stride: vecFromListPad(Cons(4, Cons(4, Cons(1, Nil))), 0), transposed: False, file_path_id: 16, ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Nil))), False)}),
+    io1: tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{ output_idx: 2, tensor_shape: vecFromListPad(Cons(8, Cons(1, Cons(4, Nil))), 0), out_shape: vecFromListPad(Cons(8, Cons(1, Cons(4, Nil))), 0), stride: vecFromListPad(Cons(4, Cons(4, Cons(1, Nil))), 0), transposed: False, file_path_id: 16, ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Nil))), False)}),
     mu1: tagged Invalid /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:7, compute_type: ComputeType_IO },
-    targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:22, compute_type:ComputeType_PMU }, pid: 3 }, Nil)))), tagged Invalid),
+    targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:26, compute_type:ComputeType_PMU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: True,
     placement: tagged Invalid
  };
 ReconfigurableIO_3META_Config config_8 = ReconfigurableIO_3META_Config {
-    io1: tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{ output_idx: 2, tensor_shape: vecFromListPad(Cons(8, Cons(1, Cons(4, Nil))), 0), out_shape: vecFromListPad(Cons(8, Cons(1, Cons(4, Nil))), 0), stride: vecFromListPad(Cons(4, Cons(4, Cons(1, Nil))), 0), transposed: False, file_path_id: 17, ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Nil))), False)}),
+    io1: tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{ output_idx: 1, tensor_shape: vecFromListPad(Cons(8, Cons(1, Cons(4, Nil))), 0), out_shape: vecFromListPad(Cons(8, Cons(1, Cons(4, Nil))), 0), stride: vecFromListPad(Cons(4, Cons(4, Cons(1, Nil))), 0), transposed: False, file_path_id: 17, ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Nil))), False)}),
     mu1: tagged Invalid /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:8, compute_type: ComputeType_IO },
-    targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:23, compute_type:ComputeType_PMU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:27, compute_type:ComputeType_PMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: True,
     placement: tagged Invalid
  };
-ReconfigurableMETA_CHAIN_3_Config config_9 = ReconfigurableMETA_CHAIN_3_Config {
-    mu1: tagged Valid (tagged Tag_ParallelSync ParallelSyncConfig { input_idx: vecFromListPad(Cons(1, Cons(3, Nil)), 0), output_idx: vecFromListPad(Cons(0, Cons(1, Nil)), 0) }),
-    mu2: tagged Invalid /* no meta node in group */,
-    mu3: tagged Invalid /* no meta node in group */,
-    id: StreamID{ id:0, compute_type: ComputeType_MU },
-    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:4, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:5, compute_type:ComputeType_PMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
-    ready: False,
-    placement: tagged Invalid
- };
-ReconfigurableMETA_CHAIN_3_Config config_10 = ReconfigurableMETA_CHAIN_3_Config {
-    mu1: tagged Valid (tagged Tag_ParallelHelper ParallelHelperConfig { input_idx: 0, output_idx: vecFromListPad(Cons(0, Cons(1, Nil)), 0), num_left: 1, num_right: 1 }),
-    mu2: tagged Valid (tagged Tag_ParallelSync ParallelSyncConfig { input_idx: vecFromListPad(Cons(0, Cons(1, Nil)), 0), output_idx: vecFromListPad(Cons(2, Cons(0, Nil)), 0) }),
-    mu3: tagged Invalid /* no meta node in group */,
-    id: StreamID{ id:1, compute_type: ComputeType_MU },
-    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:7, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:6, compute_type:ComputeType_PMU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
-    ready: False,
-    placement: tagged Invalid
- };
-ReconfigurablePMU_3META_COMPUTE_Config config_11 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 3, data_input_idx: 1, token_output_idx: 1, token_input_idx: 3, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 3 }),
-    mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 1, output_idx: 3, num_repeats: 1 }),
+ReconfigurablePMU_3META_COMPUTE_Config config_9 = ReconfigurablePMU_3META_COMPUTE_Config {
+    pmu1: tagged Invalid /* no pmu node in group */,
+    mu1: tagged Valid (tagged Tag_ParallelSync ParallelSyncConfig { input_idx: vecFromListPad(Cons(1, Cons(3, Nil)), 0), output_idx: vecFromListPad(Cons(0, Cons(3, Nil)), 0) }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     cu1: tagged Invalid /* no compute node in group */,
     id: StreamID{ id:0, compute_type: ComputeType_PMU },
-    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:16, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_PMU }, pid: 3 }, Nil)))), tagged Invalid),
+    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:8, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:9, compute_type:ComputeType_PMU }, pid: 3 }, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
-ReconfigurablePMU_3META_COMPUTE_Config config_12 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 3, data_input_idx: 0, token_output_idx: 0, token_input_idx: 1, data_output_idx: 3, storage_limit: 5, evict_priority: tagged Valid 3 }),
-    mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 0, output_idx: 1, num_repeats: 1 }),
+ReconfigurablePMU_3META_COMPUTE_Config config_10 = ReconfigurablePMU_3META_COMPUTE_Config {
+    pmu1: tagged Invalid /* no pmu node in group */,
+    mu1: tagged Valid (tagged Tag_ParallelHelper ParallelHelperConfig { input_idx: 2, output_idx: vecFromListPad(Cons(0, Cons(2, Nil)), 0), num_left: 1, num_right: 1 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     cu1: tagged Invalid /* no compute node in group */,
     id: StreamID{ id:1, compute_type: ComputeType_PMU },
-    targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:1, compute_type:ComputeType_PMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:17, compute_type:ComputeType_PMU }, pid: 3 }, Nil)))), tagged Invalid),
+    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:2, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:2, compute_type:ComputeType_PMU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
-ReconfigurablePMU_3META_COMPUTE_Config config_13 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 3, data_input_idx: 2, token_output_idx: 0, token_input_idx: 0, data_output_idx: 2, storage_limit: 5, evict_priority: tagged Valid 3 }),
-    mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 0, output_idx: 0, num_repeats: 1 }),
+ReconfigurablePMU_3META_COMPUTE_Config config_11 = ReconfigurablePMU_3META_COMPUTE_Config {
+    pmu1: tagged Invalid /* no pmu node in group */,
+    mu1: tagged Valid (tagged Tag_ParallelSync ParallelSyncConfig { input_idx: vecFromListPad(Cons(0, Cons(2, Nil)), 0), output_idx: vecFromListPad(Cons(1, Cons(0, Nil)), 0) }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     cu1: tagged Invalid /* no compute node in group */,
     id: StreamID{ id:2, compute_type: ComputeType_PMU },
-    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:2, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:18, compute_type:ComputeType_PMU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:11, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:10, compute_type:ComputeType_PMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
-ReconfigurablePMU_3META_COMPUTE_Config config_14 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 3, data_input_idx: 0, token_output_idx: 0, token_input_idx: 3, data_output_idx: 1, storage_limit: 5, evict_priority: tagged Valid 3 }),
-    mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 0, output_idx: 3, num_repeats: 1 }),
+ReconfigurablePMU_3META_COMPUTE_Config config_12 = ReconfigurablePMU_3META_COMPUTE_Config {
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 3, data_input_idx: 1, token_output_idx: 0, token_input_idx: 2, data_output_idx: 3, storage_limit: 5, evict_priority: tagged Valid 3 }),
+    mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 0, output_idx: 2, num_repeats: 1 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     cu1: tagged Invalid /* no compute node in group */,
     id: StreamID{ id:3, compute_type: ComputeType_PMU },
-    targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:19, compute_type:ComputeType_PMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:3, compute_type:ComputeType_PMU }, pid: 3 }, Nil)))), tagged Invalid),
+    targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:3, compute_type:ComputeType_PMU }, pid: 2 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:20, compute_type:ComputeType_PMU }, pid: 3 }, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
-ReconfigurableMETA_CHAIN_3_Config config_15 = ReconfigurableMETA_CHAIN_3_Config {
-    mu1: tagged Valid (tagged Tag_Deparallelize DeparallelizeConfig { input_idx: vecFromListPad(Cons(3, Cons(0, Cons(1, Cons(2, Nil)))), 0), output_idx: 1 }),
+ReconfigurablePMU_3META_COMPUTE_Config config_13 = ReconfigurablePMU_3META_COMPUTE_Config {
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 3, data_input_idx: 0, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 3 }),
+    mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 1, output_idx: 1, num_repeats: 1 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
-    id: StreamID{ id:2, compute_type: ComputeType_MU },
-    targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:9, compute_type:ComputeType_IO }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    cu1: tagged Invalid /* no compute node in group */,
+    id: StreamID{ id:4, compute_type: ComputeType_PMU },
+    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:21, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:4, compute_type:ComputeType_PMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
-ReconfigurableIO_3META_Config config_16 = ReconfigurableIO_3META_Config {
-    io1: tagged Valid (tagged Tag_AW_Linear AW_LinearCfg{input_idx: 1, tensor_shape: vecFromListPad(Cons(8, Cons(4, Cons(4, Nil))), 0), file_path_id: 100, ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Nil))), False)}),
+ReconfigurablePMU_3META_COMPUTE_Config config_14 = ReconfigurablePMU_3META_COMPUTE_Config {
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 3, data_input_idx: 1, token_output_idx: 0, token_input_idx: 3, data_output_idx: 1, storage_limit: 5, evict_priority: tagged Valid 3 }),
+    mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 0, output_idx: 3, num_repeats: 1 }),
+    mu2: tagged Invalid /* no meta node in group */,
+    mu3: tagged Invalid /* no meta node in group */,
+    cu1: tagged Invalid /* no compute node in group */,
+    id: StreamID{ id:5, compute_type: ComputeType_PMU },
+    targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:22, compute_type:ComputeType_PMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:5, compute_type:ComputeType_PMU }, pid: 3 }, Nil)))), tagged Invalid),
+    ready: False,
+    placement: tagged Invalid
+ };
+ReconfigurablePMU_3META_COMPUTE_Config config_15 = ReconfigurablePMU_3META_COMPUTE_Config {
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 3, data_input_idx: 0, token_output_idx: 0, token_input_idx: 1, data_output_idx: 2, storage_limit: 5, evict_priority: tagged Valid 3 }),
+    mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 0, output_idx: 1, num_repeats: 1 }),
+    mu2: tagged Invalid /* no meta node in group */,
+    mu3: tagged Invalid /* no meta node in group */,
+    cu1: tagged Invalid /* no compute node in group */,
+    id: StreamID{ id:6, compute_type: ComputeType_PMU },
+    targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:6, compute_type:ComputeType_PMU }, pid: 1 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:23, compute_type:ComputeType_PMU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    ready: False,
+    placement: tagged Invalid
+ };
+ReconfigurablePMU_3META_COMPUTE_Config config_16 = ReconfigurablePMU_3META_COMPUTE_Config {
+    pmu1: tagged Invalid /* no pmu node in group */,
+    mu1: tagged Valid (tagged Tag_Deparallelize DeparallelizeConfig { input_idx: vecFromListPad(Cons(2, Cons(0, Cons(3, Cons(1, Nil)))), 0), output_idx: 2 }),
+    mu2: tagged Invalid /* no meta node in group */,
+    mu3: tagged Invalid /* no meta node in group */,
+    cu1: tagged Invalid /* no compute node in group */,
+    id: StreamID{ id:7, compute_type: ComputeType_PMU },
+    targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:9, compute_type:ComputeType_IO }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    ready: False,
+    placement: tagged Invalid
+ };
+ReconfigurableIO_3META_Config config_17 = ReconfigurableIO_3META_Config {
+    io1: tagged Valid (tagged Tag_AW_Linear AW_LinearCfg{input_idx: 2, tensor_shape: vecFromListPad(Cons(8, Cons(4, Cons(4, Nil))), 0), file_path_id: 100, ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Nil))), False)}),
     mu1: tagged Invalid /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -203,127 +220,127 @@ ReconfigurableIO_3META_Config config_16 = ReconfigurableIO_3META_Config {
     ready: False,
     placement: tagged Invalid
  };
-ReconfigurablePMU_3META_COMPUTE_Config config_17 = ReconfigurablePMU_3META_COMPUTE_Config {
+ReconfigurablePMU_3META_COMPUTE_Config config_18 = ReconfigurablePMU_3META_COMPUTE_Config {
     pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 0, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 3 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 1, output_idx: 1, num_repeats: 4 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     cu1: tagged Invalid /* no compute node in group */,
-    id: StreamID{ id:4, compute_type: ComputeType_PMU },
-    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:12, compute_type:ComputeType_MMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:4, compute_type:ComputeType_PMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    id: StreamID{ id:8, compute_type: ComputeType_PMU },
+    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:12, compute_type:ComputeType_MMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:8, compute_type:ComputeType_PMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
-ReconfigurablePMU_3META_COMPUTE_Config config_18 = ReconfigurablePMU_3META_COMPUTE_Config {
+ReconfigurablePMU_3META_COMPUTE_Config config_19 = ReconfigurablePMU_3META_COMPUTE_Config {
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 3, token_output_idx: 0, token_input_idx: 1, data_output_idx: 2, storage_limit: 5, evict_priority: tagged Valid 3 }),
+    mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 0, output_idx: 1, num_repeats: 4 }),
+    mu2: tagged Invalid /* no meta node in group */,
+    mu3: tagged Invalid /* no meta node in group */,
+    cu1: tagged Invalid /* no compute node in group */,
+    id: StreamID{ id:9, compute_type: ComputeType_PMU },
+    targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:9, compute_type:ComputeType_PMU }, pid: 1 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:13, compute_type:ComputeType_MMU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    ready: False,
+    placement: tagged Invalid
+ };
+ReconfigurablePMU_3META_COMPUTE_Config config_20 = ReconfigurablePMU_3META_COMPUTE_Config {
     pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 1, token_output_idx: 0, token_input_idx: 0, data_output_idx: 3, storage_limit: 5, evict_priority: tagged Valid 3 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 0, output_idx: 0, num_repeats: 4 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     cu1: tagged Invalid /* no compute node in group */,
-    id: StreamID{ id:5, compute_type: ComputeType_PMU },
-    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:5, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:13, compute_type:ComputeType_MMU }, pid: 3 }, Nil)))), tagged Invalid),
+    id: StreamID{ id:10, compute_type: ComputeType_PMU },
+    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:10, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:14, compute_type:ComputeType_MMU }, pid: 3 }, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
-ReconfigurablePMU_3META_COMPUTE_Config config_19 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 2, token_output_idx: 0, token_input_idx: 0, data_output_idx: 3, storage_limit: 5, evict_priority: tagged Valid 3 }),
-    mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 0, output_idx: 0, num_repeats: 4 }),
-    mu2: tagged Invalid /* no meta node in group */,
-    mu3: tagged Invalid /* no meta node in group */,
-    cu1: tagged Invalid /* no compute node in group */,
-    id: StreamID{ id:6, compute_type: ComputeType_PMU },
-    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:6, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:14, compute_type:ComputeType_MMU }, pid: 3 }, Nil)))), tagged Invalid),
-    ready: False,
-    placement: tagged Invalid
- };
-ReconfigurablePMU_3META_COMPUTE_Config config_20 = ReconfigurablePMU_3META_COMPUTE_Config {
+ReconfigurablePMU_3META_COMPUTE_Config config_21 = ReconfigurablePMU_3META_COMPUTE_Config {
     pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 0, token_output_idx: 0, token_input_idx: 2, data_output_idx: 1, storage_limit: 5, evict_priority: tagged Valid 3 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 0, output_idx: 2, num_repeats: 4 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     cu1: tagged Invalid /* no compute node in group */,
-    id: StreamID{ id:7, compute_type: ComputeType_PMU },
-    targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:15, compute_type:ComputeType_MMU }, pid: 1 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:7, compute_type:ComputeType_PMU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
-    ready: False,
-    placement: tagged Invalid
- };
-ReconfigurablePMU_3META_COMPUTE_Config config_21 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 2, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 4 }),
-    mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 1, output_idx: 1, num_repeats: 4 }),
-    mu2: tagged Invalid /* no meta node in group */,
-    mu3: tagged Invalid /* no meta node in group */,
-    cu1: tagged Invalid /* no compute node in group */,
-    id: StreamID{ id:8, compute_type: ComputeType_PMU },
-    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_MMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:8, compute_type:ComputeType_PMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    id: StreamID{ id:11, compute_type: ComputeType_PMU },
+    targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:15, compute_type:ComputeType_MMU }, pid: 1 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:11, compute_type:ComputeType_PMU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_22 = ReconfigurablePMU_3META_COMPUTE_Config {
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 0, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 4 }),
+    mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 1, output_idx: 1, num_repeats: 4 }),
+    mu2: tagged Invalid /* no meta node in group */,
+    mu3: tagged Invalid /* no meta node in group */,
+    cu1: tagged Invalid /* no compute node in group */,
+    id: StreamID{ id:12, compute_type: ComputeType_PMU },
+    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_MMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:12, compute_type:ComputeType_PMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    ready: False,
+    placement: tagged Invalid
+ };
+ReconfigurablePMU_3META_COMPUTE_Config config_23 = ReconfigurablePMU_3META_COMPUTE_Config {
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 1, token_output_idx: 0, token_input_idx: 3, data_output_idx: 1, storage_limit: 5, evict_priority: tagged Valid 4 }),
+    mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 0, output_idx: 3, num_repeats: 4 }),
+    mu2: tagged Invalid /* no meta node in group */,
+    mu3: tagged Invalid /* no meta node in group */,
+    cu1: tagged Invalid /* no compute node in group */,
+    id: StreamID{ id:13, compute_type: ComputeType_PMU },
+    targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:1, compute_type:ComputeType_MMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:13, compute_type:ComputeType_PMU }, pid: 3 }, Nil)))), tagged Invalid),
+    ready: False,
+    placement: tagged Invalid
+ };
+ReconfigurablePMU_3META_COMPUTE_Config config_24 = ReconfigurablePMU_3META_COMPUTE_Config {
     pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 2, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 1, output_idx: 1, num_repeats: 4 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     cu1: tagged Invalid /* no compute node in group */,
-    id: StreamID{ id:9, compute_type: ComputeType_PMU },
-    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:1, compute_type:ComputeType_MMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:9, compute_type:ComputeType_PMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    id: StreamID{ id:14, compute_type: ComputeType_PMU },
+    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:2, compute_type:ComputeType_MMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:14, compute_type:ComputeType_PMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
-ReconfigurablePMU_3META_COMPUTE_Config config_23 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 1, token_output_idx: 1, token_input_idx: 2, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 4 }),
-    mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 1, output_idx: 2, num_repeats: 4 }),
-    mu2: tagged Invalid /* no meta node in group */,
-    mu3: tagged Invalid /* no meta node in group */,
-    cu1: tagged Invalid /* no compute node in group */,
-    id: StreamID{ id:10, compute_type: ComputeType_PMU },
-    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:2, compute_type:ComputeType_MMU }, pid: 0 }, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:10, compute_type:ComputeType_PMU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
-    ready: False,
-    placement: tagged Invalid
- };
-ReconfigurablePMU_3META_COMPUTE_Config config_24 = ReconfigurablePMU_3META_COMPUTE_Config {
+ReconfigurablePMU_3META_COMPUTE_Config config_25 = ReconfigurablePMU_3META_COMPUTE_Config {
     pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 0, token_output_idx: 1, token_input_idx: 2, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 1, output_idx: 2, num_repeats: 4 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     cu1: tagged Invalid /* no compute node in group */,
-    id: StreamID{ id:11, compute_type: ComputeType_PMU },
-    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:3, compute_type:ComputeType_MMU }, pid: 0 }, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:11, compute_type:ComputeType_PMU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
-    ready: False,
-    placement: tagged Invalid
- };
-ReconfigurableMATMUL_0PRE_0POST_Config config_25 = ReconfigurableMATMUL_0PRE_0POST_Config {
-    mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 1, b_input_idx: 0, c_input_idx: 2, a_output_idx: 0, b_output_idx: 1, c_output_idx: 2, num_weight_loads: 4, size: 4, is_left: True, is_top: True }),
-    cu1: tagged Invalid /* no compute node in group */,
-    id: StreamID{ id:0, compute_type: ComputeType_MMU },
-    targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:4, compute_type:ComputeType_MMU }, pid: 1 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:1, compute_type:ComputeType_MMU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    id: StreamID{ id:15, compute_type: ComputeType_PMU },
+    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:3, compute_type:ComputeType_MMU }, pid: 0 }, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:15, compute_type:ComputeType_PMU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
 ReconfigurableMATMUL_0PRE_0POST_Config config_26 = ReconfigurableMATMUL_0PRE_0POST_Config {
-    mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 1, b_input_idx: 0, c_input_idx: 2, a_output_idx: 0, b_output_idx: 1, c_output_idx: 2, num_weight_loads: 4, size: 4, is_left: False, is_top: True }),
+    mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 1, b_input_idx: 0, c_input_idx: 2, a_output_idx: 2, b_output_idx: 1, c_output_idx: 0, num_weight_loads: 4, size: 4, is_left: True, is_top: True }),
     cu1: tagged Invalid /* no compute node in group */,
-    id: StreamID{ id:1, compute_type: ComputeType_MMU },
-    targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:5, compute_type:ComputeType_MMU }, pid: 1 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:2, compute_type:ComputeType_MMU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    id: StreamID{ id:0, compute_type: ComputeType_MMU },
+    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:1, compute_type:ComputeType_MMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:4, compute_type:ComputeType_MMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
 ReconfigurableMATMUL_0PRE_0POST_Config config_27 = ReconfigurableMATMUL_0PRE_0POST_Config {
-    mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 1, b_input_idx: 0, c_input_idx: 2, a_output_idx: 0, b_output_idx: 1, c_output_idx: 2, num_weight_loads: 4, size: 4, is_left: False, is_top: True }),
+    mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 3, b_input_idx: 1, c_input_idx: 0, a_output_idx: 0, b_output_idx: 1, c_output_idx: 3, num_weight_loads: 4, size: 4, is_left: False, is_top: True }),
     cu1: tagged Invalid /* no compute node in group */,
-    id: StreamID{ id:2, compute_type: ComputeType_MMU },
-    targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:6, compute_type:ComputeType_MMU }, pid: 1 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:3, compute_type:ComputeType_MMU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    id: StreamID{ id:1, compute_type: ComputeType_MMU },
+    targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:5, compute_type:ComputeType_MMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:2, compute_type:ComputeType_MMU }, pid: 3 }, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
 ReconfigurableMATMUL_0PRE_0POST_Config config_28 = ReconfigurableMATMUL_0PRE_0POST_Config {
-    mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 1, b_input_idx: 0, c_input_idx: 2, a_output_idx: 1, b_output_idx: 0, c_output_idx: 2, num_weight_loads: 4, size: 4, is_left: False, is_top: True }),
+    mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 1, b_input_idx: 0, c_input_idx: 3, a_output_idx: 0, b_output_idx: 2, c_output_idx: 1, num_weight_loads: 4, size: 4, is_left: False, is_top: True }),
+    cu1: tagged Invalid /* no compute node in group */,
+    id: StreamID{ id:2, compute_type: ComputeType_MMU },
+    targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:3, compute_type:ComputeType_MMU }, pid: 1 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:6, compute_type:ComputeType_MMU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    ready: False,
+    placement: tagged Invalid
+ };
+ReconfigurableMATMUL_0PRE_0POST_Config config_29 = ReconfigurableMATMUL_0PRE_0POST_Config {
+    mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 3, b_input_idx: 0, c_input_idx: 1, a_output_idx: 1, b_output_idx: 0, c_output_idx: 2, num_weight_loads: 4, size: 4, is_left: False, is_top: True }),
     cu1: tagged Invalid /* no compute node in group */,
     id: StreamID{ id:3, compute_type: ComputeType_MMU },
     targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:7, compute_type:ComputeType_MMU }, pid: 0 }, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_CU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
-ReconfigurableMATMUL_0PRE_0POST_Config config_29 = ReconfigurableMATMUL_0PRE_0POST_Config {
+ReconfigurableMATMUL_0PRE_0POST_Config config_30 = ReconfigurableMATMUL_0PRE_0POST_Config {
     mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 0, b_input_idx: 1, c_input_idx: 2, a_output_idx: 1, b_output_idx: 0, c_output_idx: 2, num_weight_loads: 3, size: 4, is_left: True, is_top: False }),
     cu1: tagged Invalid /* no compute node in group */,
     id: StreamID{ id:4, compute_type: ComputeType_MMU },
@@ -331,63 +348,63 @@ ReconfigurableMATMUL_0PRE_0POST_Config config_29 = ReconfigurableMATMUL_0PRE_0PO
     ready: False,
     placement: tagged Invalid
  };
-ReconfigurableMATMUL_0PRE_0POST_Config config_30 = ReconfigurableMATMUL_0PRE_0POST_Config {
-    mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 0, b_input_idx: 1, c_input_idx: 2, a_output_idx: 1, b_output_idx: 0, c_output_idx: 3, num_weight_loads: 3, size: 4, is_left: False, is_top: False }),
+ReconfigurableMATMUL_0PRE_0POST_Config config_31 = ReconfigurableMATMUL_0PRE_0POST_Config {
+    mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 0, b_input_idx: 1, c_input_idx: 2, a_output_idx: 3, b_output_idx: 0, c_output_idx: 1, num_weight_loads: 3, size: 4, is_left: False, is_top: False }),
     cu1: tagged Invalid /* no compute node in group */,
     id: StreamID{ id:5, compute_type: ComputeType_MMU },
-    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:9, compute_type:ComputeType_MMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:1, compute_type:ComputeType_MMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:6, compute_type:ComputeType_MMU }, pid: 3 }, Nil)))), tagged Invalid),
-    ready: False,
-    placement: tagged Invalid
- };
-ReconfigurableMATMUL_0PRE_0POST_Config config_31 = ReconfigurableMATMUL_0PRE_0POST_Config {
-    mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 0, b_input_idx: 1, c_input_idx: 3, a_output_idx: 1, b_output_idx: 0, c_output_idx: 2, num_weight_loads: 3, size: 4, is_left: False, is_top: False }),
-    cu1: tagged Invalid /* no compute node in group */,
-    id: StreamID{ id:6, compute_type: ComputeType_MMU },
-    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:10, compute_type:ComputeType_MMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:2, compute_type:ComputeType_MMU }, pid: 1 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:7, compute_type:ComputeType_MMU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:9, compute_type:ComputeType_MMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:6, compute_type:ComputeType_MMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:1, compute_type:ComputeType_MMU }, pid: 3 }, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
 ReconfigurableMATMUL_0PRE_0POST_Config config_32 = ReconfigurableMATMUL_0PRE_0POST_Config {
-    mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 1, b_input_idx: 0, c_input_idx: 2, a_output_idx: 1, b_output_idx: 0, c_output_idx: 2, num_weight_loads: 3, size: 4, is_left: False, is_top: False }),
+    mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 0, b_input_idx: 2, c_input_idx: 1, a_output_idx: 1, b_output_idx: 0, c_output_idx: 3, num_weight_loads: 3, size: 4, is_left: False, is_top: False }),
     cu1: tagged Invalid /* no compute node in group */,
-    id: StreamID{ id:7, compute_type: ComputeType_MMU },
-    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:11, compute_type:ComputeType_MMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:3, compute_type:ComputeType_MMU }, pid: 1 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:1, compute_type:ComputeType_CU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    id: StreamID{ id:6, compute_type: ComputeType_MMU },
+    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:10, compute_type:ComputeType_MMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:2, compute_type:ComputeType_MMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:7, compute_type:ComputeType_MMU }, pid: 3 }, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
 ReconfigurableMATMUL_0PRE_0POST_Config config_33 = ReconfigurableMATMUL_0PRE_0POST_Config {
-    mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 1, b_input_idx: 0, c_input_idx: 2, a_output_idx: 0, b_output_idx: 1, c_output_idx: 2, num_weight_loads: 2, size: 4, is_left: True, is_top: False }),
+    mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 1, b_input_idx: 0, c_input_idx: 3, a_output_idx: 3, b_output_idx: 0, c_output_idx: 1, num_weight_loads: 3, size: 4, is_left: False, is_top: False }),
     cu1: tagged Invalid /* no compute node in group */,
-    id: StreamID{ id:8, compute_type: ComputeType_MMU },
-    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:4, compute_type:ComputeType_MMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:12, compute_type:ComputeType_MMU }, pid: 1 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:9, compute_type:ComputeType_MMU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    id: StreamID{ id:7, compute_type: ComputeType_MMU },
+    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:11, compute_type:ComputeType_MMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:1, compute_type:ComputeType_CU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:3, compute_type:ComputeType_MMU }, pid: 3 }, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
 ReconfigurableMATMUL_0PRE_0POST_Config config_34 = ReconfigurableMATMUL_0PRE_0POST_Config {
-    mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 1, b_input_idx: 0, c_input_idx: 2, a_output_idx: 0, b_output_idx: 1, c_output_idx: 3, num_weight_loads: 2, size: 4, is_left: False, is_top: False }),
+    mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 1, b_input_idx: 0, c_input_idx: 2, a_output_idx: 0, b_output_idx: 1, c_output_idx: 3, num_weight_loads: 2, size: 4, is_left: True, is_top: False }),
     cu1: tagged Invalid /* no compute node in group */,
-    id: StreamID{ id:9, compute_type: ComputeType_MMU },
-    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:5, compute_type:ComputeType_MMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:13, compute_type:ComputeType_MMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:10, compute_type:ComputeType_MMU }, pid: 3 }, Nil)))), tagged Invalid),
+    id: StreamID{ id:8, compute_type: ComputeType_MMU },
+    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:4, compute_type:ComputeType_MMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:12, compute_type:ComputeType_MMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:9, compute_type:ComputeType_MMU }, pid: 3 }, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
 ReconfigurableMATMUL_0PRE_0POST_Config config_35 = ReconfigurableMATMUL_0PRE_0POST_Config {
     mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 1, b_input_idx: 0, c_input_idx: 3, a_output_idx: 0, b_output_idx: 1, c_output_idx: 2, num_weight_loads: 2, size: 4, is_left: False, is_top: False }),
     cu1: tagged Invalid /* no compute node in group */,
-    id: StreamID{ id:10, compute_type: ComputeType_MMU },
-    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:6, compute_type:ComputeType_MMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:14, compute_type:ComputeType_MMU }, pid: 1 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:11, compute_type:ComputeType_MMU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    id: StreamID{ id:9, compute_type: ComputeType_MMU },
+    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:5, compute_type:ComputeType_MMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:13, compute_type:ComputeType_MMU }, pid: 1 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:10, compute_type:ComputeType_MMU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
 ReconfigurableMATMUL_0PRE_0POST_Config config_36 = ReconfigurableMATMUL_0PRE_0POST_Config {
-    mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 1, b_input_idx: 0, c_input_idx: 2, a_output_idx: 1, b_output_idx: 2, c_output_idx: 0, num_weight_loads: 2, size: 4, is_left: False, is_top: False }),
+    mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 1, b_input_idx: 0, c_input_idx: 2, a_output_idx: 0, b_output_idx: 1, c_output_idx: 3, num_weight_loads: 2, size: 4, is_left: False, is_top: False }),
+    cu1: tagged Invalid /* no compute node in group */,
+    id: StreamID{ id:10, compute_type: ComputeType_MMU },
+    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:6, compute_type:ComputeType_MMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:14, compute_type:ComputeType_MMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:11, compute_type:ComputeType_MMU }, pid: 3 }, Nil)))), tagged Invalid),
+    ready: False,
+    placement: tagged Invalid
+ };
+ReconfigurableMATMUL_0PRE_0POST_Config config_37 = ReconfigurableMATMUL_0PRE_0POST_Config {
+    mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 1, b_input_idx: 0, c_input_idx: 3, a_output_idx: 1, b_output_idx: 2, c_output_idx: 0, num_weight_loads: 2, size: 4, is_left: False, is_top: False }),
     cu1: tagged Invalid /* no compute node in group */,
     id: StreamID{ id:11, compute_type: ComputeType_MMU },
     targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:2, compute_type:ComputeType_CU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:7, compute_type:ComputeType_MMU }, pid: 1 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:15, compute_type:ComputeType_MMU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
-ReconfigurableMATMUL_0PRE_0POST_Config config_37 = ReconfigurableMATMUL_0PRE_0POST_Config {
+ReconfigurableMATMUL_0PRE_0POST_Config config_38 = ReconfigurableMATMUL_0PRE_0POST_Config {
     mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 0, b_input_idx: 1, c_input_idx: 2, a_output_idx: 1, b_output_idx: 2, c_output_idx: 0, num_weight_loads: 1, size: 4, is_left: True, is_top: False }),
     cu1: tagged Invalid /* no compute node in group */,
     id: StreamID{ id:12, compute_type: ComputeType_MMU },
@@ -395,15 +412,15 @@ ReconfigurableMATMUL_0PRE_0POST_Config config_37 = ReconfigurableMATMUL_0PRE_0PO
     ready: False,
     placement: tagged Invalid
  };
-ReconfigurableMATMUL_0PRE_0POST_Config config_38 = ReconfigurableMATMUL_0PRE_0POST_Config {
-    mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 3, b_input_idx: 1, c_input_idx: 0, a_output_idx: 1, b_output_idx: 2, c_output_idx: 0, num_weight_loads: 1, size: 4, is_left: False, is_top: False }),
+ReconfigurableMATMUL_0PRE_0POST_Config config_39 = ReconfigurableMATMUL_0PRE_0POST_Config {
+    mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 2, b_input_idx: 1, c_input_idx: 0, a_output_idx: 1, b_output_idx: 2, c_output_idx: 0, num_weight_loads: 1, size: 4, is_left: False, is_top: False }),
     cu1: tagged Invalid /* no compute node in group */,
     id: StreamID{ id:13, compute_type: ComputeType_MMU },
     targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:14, compute_type:ComputeType_MMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:9, compute_type:ComputeType_MMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
-ReconfigurableMATMUL_0PRE_0POST_Config config_39 = ReconfigurableMATMUL_0PRE_0POST_Config {
+ReconfigurableMATMUL_0PRE_0POST_Config config_40 = ReconfigurableMATMUL_0PRE_0POST_Config {
     mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 3, b_input_idx: 1, c_input_idx: 0, a_output_idx: 1, b_output_idx: 2, c_output_idx: 0, num_weight_loads: 1, size: 4, is_left: False, is_top: False }),
     cu1: tagged Invalid /* no compute node in group */,
     id: StreamID{ id:14, compute_type: ComputeType_MMU },
@@ -411,7 +428,7 @@ ReconfigurableMATMUL_0PRE_0POST_Config config_39 = ReconfigurableMATMUL_0PRE_0PO
     ready: False,
     placement: tagged Invalid
  };
-ReconfigurableMATMUL_0PRE_0POST_Config config_40 = ReconfigurableMATMUL_0PRE_0POST_Config {
+ReconfigurableMATMUL_0PRE_0POST_Config config_41 = ReconfigurableMATMUL_0PRE_0POST_Config {
     mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 1, b_input_idx: 2, c_input_idx: 0, a_output_idx: 1, b_output_idx: 2, c_output_idx: 0, num_weight_loads: 1, size: 4, is_left: False, is_top: False }),
     cu1: tagged Invalid /* no compute node in group */,
     id: StreamID{ id:15, compute_type: ComputeType_MMU },
@@ -419,116 +436,105 @@ ReconfigurableMATMUL_0PRE_0POST_Config config_40 = ReconfigurableMATMUL_0PRE_0PO
     ready: False,
     placement: tagged Invalid
  };
-ReconfigurableCOMPUTE_DIRECT_Config config_41 = ReconfigurableCOMPUTE_DIRECT_Config {
+ReconfigurableCOMPUTE_DIRECT_Config config_42 = ReconfigurableCOMPUTE_DIRECT_Config {
     cu1: tagged Valid (tagged Tag_AccumBigTile AccumulateBigTileConfig { opc: ADD_BF16, rank: 3, input_idx: 2, partial_input_idx: 0, partial_output_idx: 0, output_idx: 1 }),
     cu2: tagged Invalid /* no compute node in group */,
     mu1: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:0, compute_type: ComputeType_CU },
-    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:12, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_PMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:16, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:3, compute_type:ComputeType_PMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
-ReconfigurablePMU_3META_COMPUTE_Config config_42 = ReconfigurablePMU_3META_COMPUTE_Config {
+ReconfigurablePMU_3META_COMPUTE_Config config_43 = ReconfigurablePMU_3META_COMPUTE_Config {
     pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 0, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Invalid /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     cu1: tagged Invalid /* no compute node in group */,
-    id: StreamID{ id:12, compute_type: ComputeType_PMU },
-    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_CU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:12, compute_type:ComputeType_PMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    id: StreamID{ id:16, compute_type: ComputeType_PMU },
+    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_CU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:16, compute_type:ComputeType_PMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
-ReconfigurableCOMPUTE_DIRECT_Config config_43 = ReconfigurableCOMPUTE_DIRECT_Config {
-    cu1: tagged Valid (tagged Tag_AccumBigTile AccumulateBigTileConfig { opc: ADD_BF16, rank: 3, input_idx: 2, partial_input_idx: 0, partial_output_idx: 2, output_idx: 0 }),
+ReconfigurableCOMPUTE_DIRECT_Config config_44 = ReconfigurableCOMPUTE_DIRECT_Config {
+    cu1: tagged Valid (tagged Tag_AccumBigTile AccumulateBigTileConfig { opc: ADD_BF16, rank: 3, input_idx: 1, partial_input_idx: 0, partial_output_idx: 2, output_idx: 0 }),
     cu2: tagged Invalid /* no compute node in group */,
     mu1: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:1, compute_type: ComputeType_CU },
-    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:1, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:13, compute_type:ComputeType_PMU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:4, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:17, compute_type:ComputeType_PMU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
-ReconfigurablePMU_3META_COMPUTE_Config config_44 = ReconfigurablePMU_3META_COMPUTE_Config {
+ReconfigurablePMU_3META_COMPUTE_Config config_45 = ReconfigurablePMU_3META_COMPUTE_Config {
     pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 2, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Invalid /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     cu1: tagged Invalid /* no compute node in group */,
-    id: StreamID{ id:13, compute_type: ComputeType_PMU },
-    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:1, compute_type:ComputeType_CU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:13, compute_type:ComputeType_PMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    id: StreamID{ id:17, compute_type: ComputeType_PMU },
+    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:1, compute_type:ComputeType_CU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:17, compute_type:ComputeType_PMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
-ReconfigurableCOMPUTE_DIRECT_Config config_45 = ReconfigurableCOMPUTE_DIRECT_Config {
-    cu1: tagged Valid (tagged Tag_AccumBigTile AccumulateBigTileConfig { opc: ADD_BF16, rank: 3, input_idx: 0, partial_input_idx: 2, partial_output_idx: 0, output_idx: 2 }),
+ReconfigurableCOMPUTE_DIRECT_Config config_46 = ReconfigurableCOMPUTE_DIRECT_Config {
+    cu1: tagged Valid (tagged Tag_AccumBigTile AccumulateBigTileConfig { opc: ADD_BF16, rank: 3, input_idx: 0, partial_input_idx: 2, partial_output_idx: 0, output_idx: 1 }),
     cu2: tagged Invalid /* no compute node in group */,
     mu1: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:2, compute_type: ComputeType_CU },
-    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:14, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:2, compute_type:ComputeType_PMU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:18, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:5, compute_type:ComputeType_PMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
-ReconfigurablePMU_3META_COMPUTE_Config config_46 = ReconfigurablePMU_3META_COMPUTE_Config {
+ReconfigurablePMU_3META_COMPUTE_Config config_47 = ReconfigurablePMU_3META_COMPUTE_Config {
     pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 0, token_output_idx: 1, token_input_idx: 1, data_output_idx: 2, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Invalid /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     cu1: tagged Invalid /* no compute node in group */,
-    id: StreamID{ id:14, compute_type: ComputeType_PMU },
-    targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:14, compute_type:ComputeType_PMU }, pid: 1 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:2, compute_type:ComputeType_CU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    id: StreamID{ id:18, compute_type: ComputeType_PMU },
+    targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:18, compute_type:ComputeType_PMU }, pid: 1 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:2, compute_type:ComputeType_CU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
-ReconfigurableCOMPUTE_DIRECT_Config config_47 = ReconfigurableCOMPUTE_DIRECT_Config {
+ReconfigurableCOMPUTE_DIRECT_Config config_48 = ReconfigurableCOMPUTE_DIRECT_Config {
     cu1: tagged Valid (tagged Tag_AccumBigTile AccumulateBigTileConfig { opc: ADD_BF16, rank: 3, input_idx: 0, partial_input_idx: 1, partial_output_idx: 2, output_idx: 0 }),
     cu2: tagged Invalid /* no compute node in group */,
     mu1: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:3, compute_type: ComputeType_CU },
-    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:3, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:15, compute_type:ComputeType_PMU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:6, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:19, compute_type:ComputeType_PMU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
-ReconfigurablePMU_3META_COMPUTE_Config config_48 = ReconfigurablePMU_3META_COMPUTE_Config {
+ReconfigurablePMU_3META_COMPUTE_Config config_49 = ReconfigurablePMU_3META_COMPUTE_Config {
     pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 2, token_output_idx: 0, token_input_idx: 0, data_output_idx: 1, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Invalid /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     cu1: tagged Invalid /* no compute node in group */,
-    id: StreamID{ id:15, compute_type: ComputeType_PMU },
-    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:15, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:3, compute_type:ComputeType_CU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
-    ready: False,
-    placement: tagged Invalid
- };
-ReconfigurablePMU_3META_COMPUTE_Config config_49 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 0, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 3 }),
-    mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 1, output_idx: 1, num_repeats: 4 }),
-    mu2: tagged Invalid /* no meta node in group */,
-    mu3: tagged Invalid /* no meta node in group */,
-    cu1: tagged Invalid /* no compute node in group */,
-    id: StreamID{ id:16, compute_type: ComputeType_PMU },
-    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:28, compute_type:ComputeType_MMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:16, compute_type:ComputeType_PMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    id: StreamID{ id:19, compute_type: ComputeType_PMU },
+    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:19, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:3, compute_type:ComputeType_CU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_50 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 3, token_output_idx: 0, token_input_idx: 0, data_output_idx: 2, storage_limit: 5, evict_priority: tagged Valid 3 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 3, token_output_idx: 0, token_input_idx: 0, data_output_idx: 1, storage_limit: 5, evict_priority: tagged Valid 3 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 0, output_idx: 0, num_repeats: 4 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     cu1: tagged Invalid /* no compute node in group */,
-    id: StreamID{ id:17, compute_type: ComputeType_PMU },
-    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:17, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:29, compute_type:ComputeType_MMU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    id: StreamID{ id:20, compute_type: ComputeType_PMU },
+    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:20, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:28, compute_type:ComputeType_MMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_51 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 2, token_output_idx: 0, token_input_idx: 0, data_output_idx: 1, storage_limit: 5, evict_priority: tagged Valid 3 }),
-    mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 0, output_idx: 0, num_repeats: 4 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 0, token_output_idx: 1, token_input_idx: 2, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 3 }),
+    mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 1, output_idx: 2, num_repeats: 4 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     cu1: tagged Invalid /* no compute node in group */,
-    id: StreamID{ id:18, compute_type: ComputeType_PMU },
-    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:18, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:30, compute_type:ComputeType_MMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    id: StreamID{ id:21, compute_type: ComputeType_PMU },
+    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:29, compute_type:ComputeType_MMU }, pid: 0 }, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:21, compute_type:ComputeType_PMU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
@@ -538,56 +544,67 @@ ReconfigurablePMU_3META_COMPUTE_Config config_52 = ReconfigurablePMU_3META_COMPU
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     cu1: tagged Invalid /* no compute node in group */,
-    id: StreamID{ id:19, compute_type: ComputeType_PMU },
-    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:19, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:31, compute_type:ComputeType_MMU }, pid: 3 }, Nil)))), tagged Invalid),
+    id: StreamID{ id:22, compute_type: ComputeType_PMU },
+    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:22, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:30, compute_type:ComputeType_MMU }, pid: 3 }, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_53 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 3, token_output_idx: 1, token_input_idx: 2, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 4 }),
-    mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 1, output_idx: 2, num_repeats: 4 }),
-    mu2: tagged Invalid /* no meta node in group */,
-    mu3: tagged Invalid /* no meta node in group */,
-    cu1: tagged Invalid /* no compute node in group */,
-    id: StreamID{ id:20, compute_type: ComputeType_PMU },
-    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:16, compute_type:ComputeType_MMU }, pid: 0 }, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:20, compute_type:ComputeType_PMU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
-    ready: False,
-    placement: tagged Invalid
- };
-ReconfigurablePMU_3META_COMPUTE_Config config_54 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 1, token_output_idx: 0, token_input_idx: 0, data_output_idx: 1, storage_limit: 5, evict_priority: tagged Valid 4 }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 2, token_output_idx: 0, token_input_idx: 0, data_output_idx: 2, storage_limit: 5, evict_priority: tagged Valid 3 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 0, output_idx: 0, num_repeats: 4 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     cu1: tagged Invalid /* no compute node in group */,
-    id: StreamID{ id:21, compute_type: ComputeType_PMU },
-    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:21, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:17, compute_type:ComputeType_MMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    id: StreamID{ id:23, compute_type: ComputeType_PMU },
+    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:23, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:31, compute_type:ComputeType_MMU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
-ReconfigurablePMU_3META_COMPUTE_Config config_55 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 3, token_output_idx: 0, token_input_idx: 2, data_output_idx: 3, storage_limit: 5, evict_priority: tagged Valid 4 }),
-    mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 0, output_idx: 2, num_repeats: 4 }),
-    mu2: tagged Invalid /* no meta node in group */,
-    mu3: tagged Invalid /* no meta node in group */,
-    cu1: tagged Invalid /* no compute node in group */,
-    id: StreamID{ id:22, compute_type: ComputeType_PMU },
-    targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:22, compute_type:ComputeType_PMU }, pid: 2 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:18, compute_type:ComputeType_MMU }, pid: 3 }, Nil)))), tagged Invalid),
-    ready: False,
-    placement: tagged Invalid
- };
-ReconfigurablePMU_3META_COMPUTE_Config config_56 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 2, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 4 }),
+ReconfigurablePMU_3META_COMPUTE_Config config_54 = ReconfigurablePMU_3META_COMPUTE_Config {
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 3, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 1, output_idx: 1, num_repeats: 4 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     cu1: tagged Invalid /* no compute node in group */,
-    id: StreamID{ id:23, compute_type: ComputeType_PMU },
-    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:19, compute_type:ComputeType_MMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:23, compute_type:ComputeType_PMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    id: StreamID{ id:24, compute_type: ComputeType_PMU },
+    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:16, compute_type:ComputeType_MMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:24, compute_type:ComputeType_PMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
-ReconfigurableMATMUL_0PRE_0POST_Config config_57 = ReconfigurableMATMUL_0PRE_0POST_Config {
+ReconfigurablePMU_3META_COMPUTE_Config config_55 = ReconfigurablePMU_3META_COMPUTE_Config {
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 3, token_output_idx: 0, token_input_idx: 0, data_output_idx: 2, storage_limit: 5, evict_priority: tagged Valid 4 }),
+    mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 0, output_idx: 0, num_repeats: 4 }),
+    mu2: tagged Invalid /* no meta node in group */,
+    mu3: tagged Invalid /* no meta node in group */,
+    cu1: tagged Invalid /* no compute node in group */,
+    id: StreamID{ id:25, compute_type: ComputeType_PMU },
+    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:25, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:17, compute_type:ComputeType_MMU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    ready: False,
+    placement: tagged Invalid
+ };
+ReconfigurablePMU_3META_COMPUTE_Config config_56 = ReconfigurablePMU_3META_COMPUTE_Config {
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 2, token_output_idx: 0, token_input_idx: 3, data_output_idx: 1, storage_limit: 5, evict_priority: tagged Valid 4 }),
+    mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 0, output_idx: 3, num_repeats: 4 }),
+    mu2: tagged Invalid /* no meta node in group */,
+    mu3: tagged Invalid /* no meta node in group */,
+    cu1: tagged Invalid /* no compute node in group */,
+    id: StreamID{ id:26, compute_type: ComputeType_PMU },
+    targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:18, compute_type:ComputeType_MMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:26, compute_type:ComputeType_PMU }, pid: 3 }, Nil)))), tagged Invalid),
+    ready: False,
+    placement: tagged Invalid
+ };
+ReconfigurablePMU_3META_COMPUTE_Config config_57 = ReconfigurablePMU_3META_COMPUTE_Config {
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 1, token_output_idx: 0, token_input_idx: 0, data_output_idx: 3, storage_limit: 5, evict_priority: tagged Valid 4 }),
+    mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 0, output_idx: 0, num_repeats: 4 }),
+    mu2: tagged Invalid /* no meta node in group */,
+    mu3: tagged Invalid /* no meta node in group */,
+    cu1: tagged Invalid /* no compute node in group */,
+    id: StreamID{ id:27, compute_type: ComputeType_PMU },
+    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:27, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:19, compute_type:ComputeType_MMU }, pid: 3 }, Nil)))), tagged Invalid),
+    ready: False,
+    placement: tagged Invalid
+ };
+ReconfigurableMATMUL_0PRE_0POST_Config config_58 = ReconfigurableMATMUL_0PRE_0POST_Config {
     mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 1, b_input_idx: 0, c_input_idx: 2, a_output_idx: 0, b_output_idx: 2, c_output_idx: 3, num_weight_loads: 4, size: 4, is_left: True, is_top: True }),
     cu1: tagged Invalid /* no compute node in group */,
     id: StreamID{ id:16, compute_type: ComputeType_MMU },
@@ -595,203 +612,203 @@ ReconfigurableMATMUL_0PRE_0POST_Config config_57 = ReconfigurableMATMUL_0PRE_0PO
     ready: False,
     placement: tagged Invalid
  };
-ReconfigurableMATMUL_0PRE_0POST_Config config_58 = ReconfigurableMATMUL_0PRE_0POST_Config {
-    mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 2, b_input_idx: 1, c_input_idx: 3, a_output_idx: 0, b_output_idx: 2, c_output_idx: 1, num_weight_loads: 4, size: 4, is_left: False, is_top: True }),
+ReconfigurableMATMUL_0PRE_0POST_Config config_59 = ReconfigurableMATMUL_0PRE_0POST_Config {
+    mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 0, b_input_idx: 2, c_input_idx: 3, a_output_idx: 2, b_output_idx: 1, c_output_idx: 0, num_weight_loads: 4, size: 4, is_left: False, is_top: True }),
     cu1: tagged Invalid /* no compute node in group */,
     id: StreamID{ id:17, compute_type: ComputeType_MMU },
-    targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:18, compute_type:ComputeType_MMU }, pid: 1 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:21, compute_type:ComputeType_MMU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:18, compute_type:ComputeType_MMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:21, compute_type:ComputeType_MMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
-ReconfigurableMATMUL_0PRE_0POST_Config config_59 = ReconfigurableMATMUL_0PRE_0POST_Config {
-    mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 0, b_input_idx: 3, c_input_idx: 1, a_output_idx: 2, b_output_idx: 0, c_output_idx: 1, num_weight_loads: 4, size: 4, is_left: False, is_top: True }),
+ReconfigurableMATMUL_0PRE_0POST_Config config_60 = ReconfigurableMATMUL_0PRE_0POST_Config {
+    mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 2, b_input_idx: 1, c_input_idx: 0, a_output_idx: 2, b_output_idx: 0, c_output_idx: 1, num_weight_loads: 4, size: 4, is_left: False, is_top: True }),
     cu1: tagged Invalid /* no compute node in group */,
     id: StreamID{ id:18, compute_type: ComputeType_MMU },
     targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:22, compute_type:ComputeType_MMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:19, compute_type:ComputeType_MMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
-ReconfigurableMATMUL_0PRE_0POST_Config config_60 = ReconfigurableMATMUL_0PRE_0POST_Config {
-    mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 3, b_input_idx: 0, c_input_idx: 1, a_output_idx: 0, b_output_idx: 1, c_output_idx: 3, num_weight_loads: 4, size: 4, is_left: False, is_top: True }),
+ReconfigurableMATMUL_0PRE_0POST_Config config_61 = ReconfigurableMATMUL_0PRE_0POST_Config {
+    mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 2, b_input_idx: 3, c_input_idx: 1, a_output_idx: 1, b_output_idx: 0, c_output_idx: 2, num_weight_loads: 4, size: 4, is_left: False, is_top: True }),
     cu1: tagged Invalid /* no compute node in group */,
     id: StreamID{ id:19, compute_type: ComputeType_MMU },
-    targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:23, compute_type:ComputeType_MMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:4, compute_type:ComputeType_CU }, pid: 3 }, Nil)))), tagged Invalid),
-    ready: False,
-    placement: tagged Invalid
- };
-ReconfigurableMATMUL_0PRE_0POST_Config config_61 = ReconfigurableMATMUL_0PRE_0POST_Config {
-    mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 0, b_input_idx: 2, c_input_idx: 1, a_output_idx: 1, b_output_idx: 0, c_output_idx: 3, num_weight_loads: 3, size: 4, is_left: True, is_top: False }),
-    cu1: tagged Invalid /* no compute node in group */,
-    id: StreamID{ id:20, compute_type: ComputeType_MMU },
-    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:24, compute_type:ComputeType_MMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:16, compute_type:ComputeType_MMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:21, compute_type:ComputeType_MMU }, pid: 3 }, Nil)))), tagged Invalid),
+    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:23, compute_type:ComputeType_MMU }, pid: 0 }, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:4, compute_type:ComputeType_CU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
 ReconfigurableMATMUL_0PRE_0POST_Config config_62 = ReconfigurableMATMUL_0PRE_0POST_Config {
-    mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 0, b_input_idx: 2, c_input_idx: 3, a_output_idx: 2, b_output_idx: 0, c_output_idx: 1, num_weight_loads: 3, size: 4, is_left: False, is_top: False }),
+    mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 0, b_input_idx: 2, c_input_idx: 1, a_output_idx: 1, b_output_idx: 3, c_output_idx: 2, num_weight_loads: 3, size: 4, is_left: True, is_top: False }),
     cu1: tagged Invalid /* no compute node in group */,
-    id: StreamID{ id:21, compute_type: ComputeType_MMU },
-    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:25, compute_type:ComputeType_MMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:22, compute_type:ComputeType_MMU }, pid: 1 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:17, compute_type:ComputeType_MMU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    id: StreamID{ id:20, compute_type: ComputeType_MMU },
+    targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:16, compute_type:ComputeType_MMU }, pid: 1 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:21, compute_type:ComputeType_MMU }, pid: 2 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:24, compute_type:ComputeType_MMU }, pid: 3 }, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
 ReconfigurableMATMUL_0PRE_0POST_Config config_63 = ReconfigurableMATMUL_0PRE_0POST_Config {
-    mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 2, b_input_idx: 0, c_input_idx: 1, a_output_idx: 0, b_output_idx: 2, c_output_idx: 3, num_weight_loads: 3, size: 4, is_left: False, is_top: False }),
+    mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 0, b_input_idx: 1, c_input_idx: 2, a_output_idx: 0, b_output_idx: 3, c_output_idx: 2, num_weight_loads: 3, size: 4, is_left: False, is_top: False }),
     cu1: tagged Invalid /* no compute node in group */,
-    id: StreamID{ id:22, compute_type: ComputeType_MMU },
-    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:18, compute_type:ComputeType_MMU }, pid: 0 }, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:26, compute_type:ComputeType_MMU }, pid: 2 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:23, compute_type:ComputeType_MMU }, pid: 3 }, Nil)))), tagged Invalid),
+    id: StreamID{ id:21, compute_type: ComputeType_MMU },
+    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:17, compute_type:ComputeType_MMU }, pid: 0 }, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:22, compute_type:ComputeType_MMU }, pid: 2 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:25, compute_type:ComputeType_MMU }, pid: 3 }, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
 ReconfigurableMATMUL_0PRE_0POST_Config config_64 = ReconfigurableMATMUL_0PRE_0POST_Config {
-    mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 0, b_input_idx: 1, c_input_idx: 3, a_output_idx: 3, b_output_idx: 2, c_output_idx: 0, num_weight_loads: 3, size: 4, is_left: False, is_top: False }),
+    mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 1, b_input_idx: 0, c_input_idx: 2, a_output_idx: 2, b_output_idx: 0, c_output_idx: 1, num_weight_loads: 3, size: 4, is_left: False, is_top: False }),
     cu1: tagged Invalid /* no compute node in group */,
-    id: StreamID{ id:23, compute_type: ComputeType_MMU },
-    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:5, compute_type:ComputeType_CU }, pid: 0 }, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:27, compute_type:ComputeType_MMU }, pid: 2 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:19, compute_type:ComputeType_MMU }, pid: 3 }, Nil)))), tagged Invalid),
+    id: StreamID{ id:22, compute_type: ComputeType_MMU },
+    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:26, compute_type:ComputeType_MMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:23, compute_type:ComputeType_MMU }, pid: 1 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:18, compute_type:ComputeType_MMU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
 ReconfigurableMATMUL_0PRE_0POST_Config config_65 = ReconfigurableMATMUL_0PRE_0POST_Config {
-    mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 2, b_input_idx: 0, c_input_idx: 1, a_output_idx: 0, b_output_idx: 1, c_output_idx: 2, num_weight_loads: 2, size: 4, is_left: True, is_top: False }),
+    mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 2, b_input_idx: 0, c_input_idx: 1, a_output_idx: 2, b_output_idx: 1, c_output_idx: 0, num_weight_loads: 3, size: 4, is_left: False, is_top: False }),
     cu1: tagged Invalid /* no compute node in group */,
-    id: StreamID{ id:24, compute_type: ComputeType_MMU },
-    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:20, compute_type:ComputeType_MMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:28, compute_type:ComputeType_MMU }, pid: 1 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:25, compute_type:ComputeType_MMU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    id: StreamID{ id:23, compute_type: ComputeType_MMU },
+    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:5, compute_type:ComputeType_CU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:27, compute_type:ComputeType_MMU }, pid: 1 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:19, compute_type:ComputeType_MMU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
 ReconfigurableMATMUL_0PRE_0POST_Config config_66 = ReconfigurableMATMUL_0PRE_0POST_Config {
-    mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 1, b_input_idx: 0, c_input_idx: 2, a_output_idx: 0, b_output_idx: 1, c_output_idx: 3, num_weight_loads: 2, size: 4, is_left: False, is_top: False }),
+    mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 0, b_input_idx: 3, c_input_idx: 1, a_output_idx: 0, b_output_idx: 2, c_output_idx: 1, num_weight_loads: 2, size: 4, is_left: True, is_top: False }),
     cu1: tagged Invalid /* no compute node in group */,
-    id: StreamID{ id:25, compute_type: ComputeType_MMU },
-    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:21, compute_type:ComputeType_MMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:29, compute_type:ComputeType_MMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:26, compute_type:ComputeType_MMU }, pid: 3 }, Nil)))), tagged Invalid),
+    id: StreamID{ id:24, compute_type: ComputeType_MMU },
+    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:20, compute_type:ComputeType_MMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:25, compute_type:ComputeType_MMU }, pid: 1 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:28, compute_type:ComputeType_MMU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
 ReconfigurableMATMUL_0PRE_0POST_Config config_67 = ReconfigurableMATMUL_0PRE_0POST_Config {
-    mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 0, b_input_idx: 2, c_input_idx: 3, a_output_idx: 2, b_output_idx: 0, c_output_idx: 3, num_weight_loads: 2, size: 4, is_left: False, is_top: False }),
+    mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 0, b_input_idx: 3, c_input_idx: 1, a_output_idx: 0, b_output_idx: 1, c_output_idx: 2, num_weight_loads: 2, size: 4, is_left: False, is_top: False }),
     cu1: tagged Invalid /* no compute node in group */,
-    id: StreamID{ id:26, compute_type: ComputeType_MMU },
-    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:30, compute_type:ComputeType_MMU }, pid: 0 }, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:22, compute_type:ComputeType_MMU }, pid: 2 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:27, compute_type:ComputeType_MMU }, pid: 3 }, Nil)))), tagged Invalid),
+    id: StreamID{ id:25, compute_type: ComputeType_MMU },
+    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:21, compute_type:ComputeType_MMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:29, compute_type:ComputeType_MMU }, pid: 1 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:26, compute_type:ComputeType_MMU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
 ReconfigurableMATMUL_0PRE_0POST_Config config_68 = ReconfigurableMATMUL_0PRE_0POST_Config {
-    mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 1, b_input_idx: 2, c_input_idx: 3, a_output_idx: 0, b_output_idx: 2, c_output_idx: 1, num_weight_loads: 2, size: 4, is_left: False, is_top: False }),
+    mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 3, b_input_idx: 0, c_input_idx: 2, a_output_idx: 1, b_output_idx: 0, c_output_idx: 3, num_weight_loads: 2, size: 4, is_left: False, is_top: False }),
     cu1: tagged Invalid /* no compute node in group */,
-    id: StreamID{ id:27, compute_type: ComputeType_MMU },
-    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:23, compute_type:ComputeType_MMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:6, compute_type:ComputeType_CU }, pid: 1 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:31, compute_type:ComputeType_MMU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    id: StreamID{ id:26, compute_type: ComputeType_MMU },
+    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:30, compute_type:ComputeType_MMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:22, compute_type:ComputeType_MMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:27, compute_type:ComputeType_MMU }, pid: 3 }, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
 ReconfigurableMATMUL_0PRE_0POST_Config config_69 = ReconfigurableMATMUL_0PRE_0POST_Config {
-    mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 0, b_input_idx: 1, c_input_idx: 2, a_output_idx: 2, b_output_idx: 1, c_output_idx: 0, num_weight_loads: 1, size: 4, is_left: True, is_top: False }),
+    mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 0, b_input_idx: 1, c_input_idx: 3, a_output_idx: 2, b_output_idx: 0, c_output_idx: 3, num_weight_loads: 2, size: 4, is_left: False, is_top: False }),
     cu1: tagged Invalid /* no compute node in group */,
-    id: StreamID{ id:28, compute_type: ComputeType_MMU },
-    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:29, compute_type:ComputeType_MMU }, pid: 0 }, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:24, compute_type:ComputeType_MMU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    id: StreamID{ id:27, compute_type: ComputeType_MMU },
+    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:31, compute_type:ComputeType_MMU }, pid: 0 }, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:23, compute_type:ComputeType_MMU }, pid: 2 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:6, compute_type:ComputeType_CU }, pid: 3 }, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
 ReconfigurableMATMUL_0PRE_0POST_Config config_70 = ReconfigurableMATMUL_0PRE_0POST_Config {
-    mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 2, b_input_idx: 1, c_input_idx: 0, a_output_idx: 1, b_output_idx: 0, c_output_idx: 2, num_weight_loads: 1, size: 4, is_left: False, is_top: False }),
+    mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 1, b_input_idx: 2, c_input_idx: 0, a_output_idx: 0, b_output_idx: 1, c_output_idx: 3, num_weight_loads: 1, size: 4, is_left: True, is_top: False }),
     cu1: tagged Invalid /* no compute node in group */,
-    id: StreamID{ id:29, compute_type: ComputeType_MMU },
-    targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:25, compute_type:ComputeType_MMU }, pid: 1 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:30, compute_type:ComputeType_MMU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    id: StreamID{ id:28, compute_type: ComputeType_MMU },
+    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:24, compute_type:ComputeType_MMU }, pid: 0 }, Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:29, compute_type:ComputeType_MMU }, pid: 3 }, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
 ReconfigurableMATMUL_0PRE_0POST_Config config_71 = ReconfigurableMATMUL_0PRE_0POST_Config {
-    mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 1, b_input_idx: 0, c_input_idx: 2, a_output_idx: 0, b_output_idx: 2, c_output_idx: 1, num_weight_loads: 1, size: 4, is_left: False, is_top: False }),
+    mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 0, b_input_idx: 1, c_input_idx: 3, a_output_idx: 0, b_output_idx: 2, c_output_idx: 1, num_weight_loads: 1, size: 4, is_left: False, is_top: False }),
     cu1: tagged Invalid /* no compute node in group */,
-    id: StreamID{ id:30, compute_type: ComputeType_MMU },
-    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:26, compute_type:ComputeType_MMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:31, compute_type:ComputeType_MMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    id: StreamID{ id:29, compute_type: ComputeType_MMU },
+    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:25, compute_type:ComputeType_MMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:30, compute_type:ComputeType_MMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
 ReconfigurableMATMUL_0PRE_0POST_Config config_72 = ReconfigurableMATMUL_0PRE_0POST_Config {
-    mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 3, b_input_idx: 2, c_input_idx: 1, a_output_idx: 1, b_output_idx: 0, c_output_idx: 2, num_weight_loads: 1, size: 4, is_left: False, is_top: False }),
+    mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 3, b_input_idx: 0, c_input_idx: 1, a_output_idx: 3, b_output_idx: 0, c_output_idx: 1, num_weight_loads: 1, size: 4, is_left: False, is_top: False }),
     cu1: tagged Invalid /* no compute node in group */,
-    id: StreamID{ id:31, compute_type: ComputeType_MMU },
-    targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:27, compute_type:ComputeType_MMU }, pid: 1 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:7, compute_type:ComputeType_CU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    id: StreamID{ id:30, compute_type: ComputeType_MMU },
+    targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:31, compute_type:ComputeType_MMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:26, compute_type:ComputeType_MMU }, pid: 3 }, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
-ReconfigurableCOMPUTE_DIRECT_Config config_73 = ReconfigurableCOMPUTE_DIRECT_Config {
-    cu1: tagged Valid (tagged Tag_AccumBigTile AccumulateBigTileConfig { opc: ADD_BF16, rank: 3, input_idx: 3, partial_input_idx: 0, partial_output_idx: 0, output_idx: 3 }),
+ReconfigurableMATMUL_0PRE_0POST_Config config_73 = ReconfigurableMATMUL_0PRE_0POST_Config {
+    mmu1: tagged Valid (tagged Tag_GemmNode GemmNodeConfig { a_input_idx: 2, b_input_idx: 0, c_input_idx: 1, a_output_idx: 0, b_output_idx: 2, c_output_idx: 1, num_weight_loads: 1, size: 4, is_left: False, is_top: False }),
+    cu1: tagged Invalid /* no compute node in group */,
+    id: StreamID{ id:31, compute_type: ComputeType_MMU },
+    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:27, compute_type:ComputeType_MMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:7, compute_type:ComputeType_CU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    ready: False,
+    placement: tagged Invalid
+ };
+ReconfigurableCOMPUTE_DIRECT_Config config_74 = ReconfigurableCOMPUTE_DIRECT_Config {
+    cu1: tagged Valid (tagged Tag_AccumBigTile AccumulateBigTileConfig { opc: ADD_BF16, rank: 3, input_idx: 2, partial_input_idx: 0, partial_output_idx: 0, output_idx: 2 }),
     cu2: tagged Invalid /* no compute node in group */,
     mu1: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:4, compute_type: ComputeType_CU },
-    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:24, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:2, compute_type:ComputeType_MU }, pid: 3 }, Nil)))), tagged Invalid),
+    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:28, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:7, compute_type:ComputeType_PMU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
-ReconfigurablePMU_3META_COMPUTE_Config config_74 = ReconfigurablePMU_3META_COMPUTE_Config {
+ReconfigurablePMU_3META_COMPUTE_Config config_75 = ReconfigurablePMU_3META_COMPUTE_Config {
     pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 0, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Invalid /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     cu1: tagged Invalid /* no compute node in group */,
-    id: StreamID{ id:24, compute_type: ComputeType_PMU },
-    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:4, compute_type:ComputeType_CU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:24, compute_type:ComputeType_PMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    id: StreamID{ id:28, compute_type: ComputeType_PMU },
+    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:4, compute_type:ComputeType_CU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:28, compute_type:ComputeType_PMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
-ReconfigurableCOMPUTE_DIRECT_Config config_75 = ReconfigurableCOMPUTE_DIRECT_Config {
+ReconfigurableCOMPUTE_DIRECT_Config config_76 = ReconfigurableCOMPUTE_DIRECT_Config {
     cu1: tagged Valid (tagged Tag_AccumBigTile AccumulateBigTileConfig { opc: ADD_BF16, rank: 3, input_idx: 0, partial_input_idx: 1, partial_output_idx: 1, output_idx: 0 }),
     cu2: tagged Invalid /* no compute node in group */,
     mu1: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:5, compute_type: ComputeType_CU },
-    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:2, compute_type:ComputeType_MU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:25, compute_type:ComputeType_PMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:7, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:29, compute_type:ComputeType_PMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
-ReconfigurablePMU_3META_COMPUTE_Config config_76 = ReconfigurablePMU_3META_COMPUTE_Config {
+ReconfigurablePMU_3META_COMPUTE_Config config_77 = ReconfigurablePMU_3META_COMPUTE_Config {
     pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 1, token_output_idx: 0, token_input_idx: 0, data_output_idx: 1, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Invalid /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     cu1: tagged Invalid /* no compute node in group */,
-    id: StreamID{ id:25, compute_type: ComputeType_PMU },
-    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:25, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:5, compute_type:ComputeType_CU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    id: StreamID{ id:29, compute_type: ComputeType_PMU },
+    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:29, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:5, compute_type:ComputeType_CU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
-ReconfigurableCOMPUTE_DIRECT_Config config_77 = ReconfigurableCOMPUTE_DIRECT_Config {
-    cu1: tagged Valid (tagged Tag_AccumBigTile AccumulateBigTileConfig { opc: ADD_BF16, rank: 3, input_idx: 1, partial_input_idx: 0, partial_output_idx: 0, output_idx: 1 }),
+ReconfigurableCOMPUTE_DIRECT_Config config_78 = ReconfigurableCOMPUTE_DIRECT_Config {
+    cu1: tagged Valid (tagged Tag_AccumBigTile AccumulateBigTileConfig { opc: ADD_BF16, rank: 3, input_idx: 3, partial_input_idx: 0, partial_output_idx: 0, output_idx: 3 }),
     cu2: tagged Invalid /* no compute node in group */,
     mu1: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:6, compute_type: ComputeType_CU },
-    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:26, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:2, compute_type:ComputeType_MU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:30, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:7, compute_type:ComputeType_PMU }, pid: 3 }, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
-ReconfigurablePMU_3META_COMPUTE_Config config_78 = ReconfigurablePMU_3META_COMPUTE_Config {
+ReconfigurablePMU_3META_COMPUTE_Config config_79 = ReconfigurablePMU_3META_COMPUTE_Config {
     pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 0, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Invalid /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     cu1: tagged Invalid /* no compute node in group */,
-    id: StreamID{ id:26, compute_type: ComputeType_PMU },
-    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:6, compute_type:ComputeType_CU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:26, compute_type:ComputeType_PMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    id: StreamID{ id:30, compute_type: ComputeType_PMU },
+    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:6, compute_type:ComputeType_CU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:30, compute_type:ComputeType_PMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
-ReconfigurableCOMPUTE_DIRECT_Config config_79 = ReconfigurableCOMPUTE_DIRECT_Config {
-    cu1: tagged Valid (tagged Tag_AccumBigTile AccumulateBigTileConfig { opc: ADD_BF16, rank: 3, input_idx: 2, partial_input_idx: 0, partial_output_idx: 0, output_idx: 2 }),
+ReconfigurableCOMPUTE_DIRECT_Config config_80 = ReconfigurableCOMPUTE_DIRECT_Config {
+    cu1: tagged Valid (tagged Tag_AccumBigTile AccumulateBigTileConfig { opc: ADD_BF16, rank: 3, input_idx: 1, partial_input_idx: 0, partial_output_idx: 0, output_idx: 1 }),
     cu2: tagged Invalid /* no compute node in group */,
     mu1: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:7, compute_type: ComputeType_CU },
-    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:27, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Invalid, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:2, compute_type:ComputeType_MU }, pid: 2 }, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:31, compute_type:ComputeType_PMU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:7, compute_type:ComputeType_PMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
-ReconfigurablePMU_3META_COMPUTE_Config config_80 = ReconfigurablePMU_3META_COMPUTE_Config {
+ReconfigurablePMU_3META_COMPUTE_Config config_81 = ReconfigurablePMU_3META_COMPUTE_Config {
     pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 0, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, storage_limit: 5, evict_priority: tagged Valid 4 }),
     mu1: tagged Invalid /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     cu1: tagged Invalid /* no compute node in group */,
-    id: StreamID{ id:27, compute_type: ComputeType_PMU },
-    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:7, compute_type:ComputeType_CU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:27, compute_type:ComputeType_PMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    id: StreamID{ id:31, compute_type: ComputeType_PMU },
+    targets: vecFromListPad(Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:7, compute_type:ComputeType_CU }, pid: 0 }, Cons(tagged Valid GlobalPortID{ sid: StreamID{ id:31, compute_type:ComputeType_PMU }, pid: 1 }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Invalid
  };
@@ -803,7 +820,7 @@ module mkPackedConfigsSmoke(Empty);
   function UInt#(32) divB(UInt#(32) x); return x / 16; endfunction
   function UInt#(32) modB(UInt#(32) x); return x % 16; endfunction
   mkAutoFSM(seq
-    while (idx < 81)
+    while (idx < 82)
       action
         let b = divB(idx);
         let j = modB(idx);
@@ -818,18 +835,18 @@ module mkPackedConfigsSmoke(Empty);
   6: encoder.writeInstruction(tagged Tag_IO_3META config_6);
   7: encoder.writeInstruction(tagged Tag_IO_3META config_7);
   8: encoder.writeInstruction(tagged Tag_IO_3META config_8);
-  9: encoder.writeInstruction(tagged Tag_META_CHAIN_3 config_9);
-  10: encoder.writeInstruction(tagged Tag_META_CHAIN_3 config_10);
+  9: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_9);
+  10: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_10);
   11: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_11);
   12: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_12);
   13: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_13);
   14: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_14);
-  15: encoder.writeInstruction(tagged Tag_META_CHAIN_3 config_15);
+  15: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_15);
   default: noAction;
   endcase
   1: case (j)
-  0: encoder.writeInstruction(tagged Tag_IO_3META config_16);
-  1: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_17);
+  0: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_16);
+  1: encoder.writeInstruction(tagged Tag_IO_3META config_17);
   2: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_18);
   3: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_19);
   4: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_20);
@@ -837,7 +854,7 @@ module mkPackedConfigsSmoke(Empty);
   6: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_22);
   7: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_23);
   8: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_24);
-  9: encoder.writeInstruction(tagged Tag_MATMUL_0PRE_0POST config_25);
+  9: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_25);
   10: encoder.writeInstruction(tagged Tag_MATMUL_0PRE_0POST config_26);
   11: encoder.writeInstruction(tagged Tag_MATMUL_0PRE_0POST config_27);
   12: encoder.writeInstruction(tagged Tag_MATMUL_0PRE_0POST config_28);
@@ -856,17 +873,17 @@ module mkPackedConfigsSmoke(Empty);
   6: encoder.writeInstruction(tagged Tag_MATMUL_0PRE_0POST config_38);
   7: encoder.writeInstruction(tagged Tag_MATMUL_0PRE_0POST config_39);
   8: encoder.writeInstruction(tagged Tag_MATMUL_0PRE_0POST config_40);
-  9: encoder.writeInstruction(tagged Tag_COMPUTE_DIRECT config_41);
-  10: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_42);
-  11: encoder.writeInstruction(tagged Tag_COMPUTE_DIRECT config_43);
-  12: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_44);
-  13: encoder.writeInstruction(tagged Tag_COMPUTE_DIRECT config_45);
-  14: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_46);
-  15: encoder.writeInstruction(tagged Tag_COMPUTE_DIRECT config_47);
+  9: encoder.writeInstruction(tagged Tag_MATMUL_0PRE_0POST config_41);
+  10: encoder.writeInstruction(tagged Tag_COMPUTE_DIRECT config_42);
+  11: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_43);
+  12: encoder.writeInstruction(tagged Tag_COMPUTE_DIRECT config_44);
+  13: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_45);
+  14: encoder.writeInstruction(tagged Tag_COMPUTE_DIRECT config_46);
+  15: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_47);
   default: noAction;
   endcase
   3: case (j)
-  0: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_48);
+  0: encoder.writeInstruction(tagged Tag_COMPUTE_DIRECT config_48);
   1: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_49);
   2: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_50);
   3: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_51);
@@ -875,7 +892,7 @@ module mkPackedConfigsSmoke(Empty);
   6: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_54);
   7: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_55);
   8: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_56);
-  9: encoder.writeInstruction(tagged Tag_MATMUL_0PRE_0POST config_57);
+  9: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_57);
   10: encoder.writeInstruction(tagged Tag_MATMUL_0PRE_0POST config_58);
   11: encoder.writeInstruction(tagged Tag_MATMUL_0PRE_0POST config_59);
   12: encoder.writeInstruction(tagged Tag_MATMUL_0PRE_0POST config_60);
@@ -894,17 +911,18 @@ module mkPackedConfigsSmoke(Empty);
   6: encoder.writeInstruction(tagged Tag_MATMUL_0PRE_0POST config_70);
   7: encoder.writeInstruction(tagged Tag_MATMUL_0PRE_0POST config_71);
   8: encoder.writeInstruction(tagged Tag_MATMUL_0PRE_0POST config_72);
-  9: encoder.writeInstruction(tagged Tag_COMPUTE_DIRECT config_73);
-  10: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_74);
-  11: encoder.writeInstruction(tagged Tag_COMPUTE_DIRECT config_75);
-  12: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_76);
-  13: encoder.writeInstruction(tagged Tag_COMPUTE_DIRECT config_77);
-  14: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_78);
-  15: encoder.writeInstruction(tagged Tag_COMPUTE_DIRECT config_79);
+  9: encoder.writeInstruction(tagged Tag_MATMUL_0PRE_0POST config_73);
+  10: encoder.writeInstruction(tagged Tag_COMPUTE_DIRECT config_74);
+  11: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_75);
+  12: encoder.writeInstruction(tagged Tag_COMPUTE_DIRECT config_76);
+  13: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_77);
+  14: encoder.writeInstruction(tagged Tag_COMPUTE_DIRECT config_78);
+  15: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_79);
   default: noAction;
   endcase
   5: case (j)
-  0: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_80);
+  0: encoder.writeInstruction(tagged Tag_COMPUTE_DIRECT config_80);
+  1: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_81);
   default: noAction;
   endcase
         default: noAction;
@@ -912,7 +930,7 @@ module mkPackedConfigsSmoke(Empty);
         idx <= idx + 1;
       endaction
     action encoder.close(); endaction
-    action $display("PackedConfigs: touched all configs (0..81)"); $finish(0); endaction
+    action $display("PackedConfigs: touched all configs (0..82)"); $finish(0); endaction
   endseq);
 endmodule
 endpackage

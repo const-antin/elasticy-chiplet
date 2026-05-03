@@ -27,8 +27,9 @@ mod test {
 
     use crate::hwsim::passes::nodetype::NodeType;
     use crate::hwsim::passes::packed_packing::node_to_nodetype;
-    use crate::hwsim::passes::port_assignment;
+    use crate::hwsim::passes::{port_assignment, prepack_df_sim};
     use dam::channel::ChannelID;
+    use dam::simulation::ProgramBuilder;
 
     const MAX_PORTS: u32 = 4;
 
@@ -2477,6 +2478,74 @@ attachHover(origNodeEls, el => {{
         run_phased_placement_with_options(pb_file, par_factor, phases, GraphLoadOptions::default())
     }
 
+    /// Same streaming graph as phased PnR tests (post tree passes, **before** `run_packing`),
+    /// then attach and run the decoupled [`prepack_df_sim`] DAM program (no fabric placement, no Bluespec).
+    fn run_phased_hwsim_df_sim(
+        pb_file: &str,
+        par_factor: usize,
+        phases: &[(&str, Vec<usize>)],
+        options: GraphLoadOptions,
+    ) {
+        let hardware_tile_size = 16;
+
+        println!("\n========================================");
+        println!("Phased hwsim-df DAM (pre-pack): {pb_file}  par_factor={par_factor}");
+        println!("========================================");
+
+        let (mut nodes, op_groups) =
+            load_graph_before_downtile_with_groups_and_options(pb_file, options);
+        apply_protobuf_colors(&mut nodes, &op_groups);
+
+        push_straddling_bufferize_to_consumer(&mut nodes, phases);
+        push_straddling_broadcast_to_consumer(&mut nodes, phases);
+        let n_r3 = insert_rank3_bufferize_at_phase_boundaries(&mut nodes, phases);
+        println!(
+            "Inserted {} rank-3 Bufferize nodes at phase boundaries (pre-downtile)",
+            n_r3
+        );
+
+        let mut graph = Downtiler::downtile(nodes, hardware_tile_size, par_factor);
+        graph = SiluToExpPass::run(graph);
+        graph = ExpToTaylorPass::run(graph);
+        let max_fan = 3;
+        graph = PartitionToTreePass::run(graph, max_fan);
+        graph = ReassembleToTreePass::run(graph, max_fan);
+        graph = EagerMergeToTreePass::run(graph, 2);
+        graph = BroadcastToTreePass::run(graph, max_fan);
+
+        propagate_contexts(&mut graph);
+        println!("Post-passes (pre-pack): {} nodes", graph.len());
+
+        let mut pb = ProgramBuilder::default();
+        prepack_df_sim::attach_prepack_df_simulation(
+            &mut pb,
+            &graph,
+            prepack_df_sim::PrepackDfSimConfig::default(),
+        )
+        .unwrap_or_else(|e| panic!("hwsim-df prepack attach failed: {e}"));
+
+        // `run()` only finishes when every context exits (channels close / steady drain). The
+        // pre-pack graph uses placeholder streams and often does not reach a quiescent state, so
+        // we match [`prepack_df_sim`] docs: run only when explicitly opted in.
+        let run_sim = std::env::var("HWSIM_PREPACK_DF_SIM_RUN")
+            .map(|v| {
+                let t = v.trim();
+                !t.is_empty() && t != "0" && !t.eq_ignore_ascii_case("false")
+            })
+            .unwrap_or(false);
+        if run_sim {
+            match prepack_df_sim::run_prepack_df_simulation(pb) {
+                Ok(Some(cycles)) => println!("hwsim-df simulation OK (elapsed_cycles={cycles})"),
+                Ok(None) => println!("hwsim-df simulation OK (no cycle count)"),
+                Err(e) => panic!("hwsim-df simulation failed: {e:?}"),
+            }
+        } else {
+            println!(
+                "hwsim-df simulation skipped (set HWSIM_PREPACK_DF_SIM_RUN=1 to run; may not terminate)"
+            );
+        }
+    }
+
     fn run_phased_placement_with_options(
         pb_file: &str,
         par_factor: usize,
@@ -3022,6 +3091,21 @@ attachHover(origNodeEls, el => {{
 
     #[test]
     fn attention_layernorm_phased_3phase() {
+        let phases: Vec<(&str, Vec<usize>)> = vec![
+            ("qkv",  vec![1, 2]),
+            ("attn", vec![3, 4, 5, 6]),
+        ];
+        run_phased_hwsim_df_sim(
+            "examples/attention_layernorm.pb",
+            1,
+            &phases,
+            GraphLoadOptions::default(),
+        );
+    }
+
+    /// Full phased placement + Bluespec codegen (previous `attention_layernorm_phased_3phase` body).
+    #[test]
+    fn attention_layernorm_phased_3phase_pnr() {
         let phases: Vec<(&str, Vec<usize>)> = vec![
             ("qkv",  vec![1, 2]),
             ("attn", vec![3, 4, 5, 6]),

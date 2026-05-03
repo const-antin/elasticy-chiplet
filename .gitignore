@@ -8,3 +8,5 @@ Cargo.lock
 /gen_bsv
 *.pb
 *.txt
+__pycache__/
+*.pyc
