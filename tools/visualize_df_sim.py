@@ -40,7 +40,7 @@ def load_graph(path: str) -> dict:
 
 
 def build_dag(nodes: list, edge_rows: list) -> tuple[dict, list]:
-    """Return node_map keyed by n<id>, and list of {src,dst,ch}."""
+    """Return node_map keyed by n<id>, and list of {src,dst,ch} (includes self-loops)."""
     node_map = {}
     for n in nodes:
         sid = n.get("graph_node_id")
@@ -65,8 +65,6 @@ def build_dag(nodes: list, edge_rows: list) -> tuple[dict, list]:
     seen = set()
     for ch, src in sorted(ch_to_src.items()):
         for dst in ch_to_dsts.get(ch, []):
-            if src == dst:
-                continue
             key = (src, dst, ch)
             if key in seen:
                 continue
@@ -267,6 +265,13 @@ def generate_html(node_map: dict, dag_edges: list, summary: dict) -> str:
         op = n.get("operator", "?")
         ins = n.get("in_channels") or []
         outs = n.get("out_channels") or []
+        if op == "Bufferize" and len(ins) >= 2 and len(outs) >= 2:
+            tgt_line = (
+                f"in data ch{ins[0]}, token_req ch{ins[1]} "
+                f"→ out data ch{outs[0]}, token ch{outs[1]}"
+            )
+        else:
+            tgt_line = f"in {ins} → out {outs}"
         pid_lines = []
         channel_summaries = []
         pid_lines.extend(ns.get("error_lines", []))
@@ -317,7 +322,7 @@ def generate_html(node_map: dict, dag_edges: list, summary: dict) -> str:
                 "status": status,
                 "pid_lines": pid_lines,
                 "channel_summaries": channel_summaries,
-                "targets": [f"in {ins} → out {outs}"],
+                "targets": [tgt_line],
                 "errors": ns.get("errors", []),
             }
         )
@@ -424,7 +429,10 @@ const edges = /*__EDGES__*/;
 const nodeById = {};
 nodes.forEach(n => nodeById[n.id] = n);
 
-const g = new dagre.graphlib.Graph();
+// Multigraph: Bufferize (and others) can have two DAM edges between the same
+// (producer, consumer) — data + token. graphlib's default graph overwrites
+// duplicate endpoints; unique edge names keep every channel visible.
+const g = new dagre.graphlib.Graph({ multigraph: true });
 g.setGraph({ rankdir:'TB', nodesep:22, ranksep:55, marginx:30, marginy:30 });
 g.setDefaultEdgeLabel(() => ({}));
 
@@ -436,9 +444,8 @@ nodes.forEach(n => {
   g.setNode(n.id, { width: w, height: h, ...n });
 });
 edges.forEach(e => {
-  if (e.src !== e.dst) {
-    g.setEdge(e.src, e.dst, { ...e });
-  }
+  const edgeName = 'ch' + e.out_pid;
+  g.setEdge(e.src, e.dst, { ...e }, edgeName);
 });
 dagre.layout(g);
 
@@ -467,9 +474,10 @@ svg.innerHTML = `<defs>
   </filter>
 </defs>`;
 
-g.edges().forEach(e => {
-  const ed = g.edge(e);
+g.edges().forEach(edgeObj => {
+  const ed = g.edge(edgeObj);
   const pts = ed.points;
+  if (!pts || !pts.length) return;
   const d = pts.map((p,j) => (j===0?'M':'L')+p.x.toFixed(1)+','+p.y.toFixed(1)).join(' ');
   const hasFlits = ed.flits > 0;
   const path = document.createElementNS(NS, 'path');
@@ -480,8 +488,8 @@ g.edges().forEach(e => {
   path.setAttribute('opacity', hasFlits ? '0.65' : '0.25');
   path.setAttribute('marker-end', hasFlits ? 'url(#arr-active)' : 'url(#arr)');
   path.classList.add('dag-edge');
-  path.dataset.src = e.v;
-  path.dataset.dst = e.w;
+  path.dataset.src = edgeObj.v;
+  path.dataset.dst = edgeObj.w;
   svg.appendChild(path);
 
   const mp = pts[Math.floor(pts.length/2)];
@@ -494,8 +502,8 @@ g.edges().forEach(e => {
   lbl.setAttribute('pointer-events', 'none');
   lbl.textContent = `ch${ed.out_pid}→ch${ed.dst_pid}` + (ed.flits ? ` [${ed.flits}]` : '');
   lbl.classList.add('dag-edge-lbl');
-  lbl.dataset.src = e.v;
-  lbl.dataset.dst = e.w;
+  lbl.dataset.src = edgeObj.v;
+  lbl.dataset.dst = edgeObj.w;
   svg.appendChild(lbl);
 });
 
