@@ -102,7 +102,12 @@ def reconstruct_shape(end_levels: list[int]) -> tuple[list[int], int, int]:
 
 
 def _msg_st_and_end_flag(msg: Any) -> tuple[int, int]:
-    """Return (st_rank, end_flag) with end_flag 0=data flit, non-zero=control/end (for counts)."""
+    """Return (st_rank, end_flag).
+
+    `end_flag` counts **stream termination** only (`msg.end`), same for Tile and Ref.
+    On token paths, `stop` / `dealloc` / `qual` are protocol pulses and must not be
+    treated as `end` — e.g. Bufferize emits `stop: true` on every token_response Ref.
+    """
     if not isinstance(msg, dict):
         return 0, 1
     kind = msg.get("kind")
@@ -113,13 +118,7 @@ def _msg_st_and_end_flag(msg: Any) -> tuple[int, int]:
     if kind == "Ref":
         st = int(msg.get("st", 0))
         end = bool(msg.get("end", False))
-        # `qual` + high bit of `st` replace legacy `stop`; keep `stop` for old JSONL traces.
-        qualify_pulse = (
-            bool(msg.get("qual", False))
-            or bool(msg.get("stop", False))
-            or ((st & 0x80) != 0)
-        )
-        return st, 0 if (not end and not qualify_pulse) else 1
+        return st, 0 if not end else 1
     return 0, 1
 
 
