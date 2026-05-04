@@ -145,19 +145,21 @@ impl Context for BufferNode {
                     if idx < vec.len() {
                         let t = vec[idx];
                         let last_tile = idx == vec.len() - 1;
-                        let st_out = if last_tile {
-                            t.st.saturating_add(token_st)
-                        } else {
+                        let st_out = if last_tile && dealloc {
+                            self.buffer_rank.saturating_add(token_st)
+                        } else  if last_tile {
                             self.buffer_rank
+                        } else {
+                            t.st
                         };
-                        let end = t.end && last_tile;
+                        let end = t.end && last_tile && dealloc;
                         enqueue_now(
                             &self.time,
                             &self.data_output,
                             Message::Tile(TaggedTile {
                                 tile: t.tile,
                                 st: st_out,
-                                end,
+                                end: end,
                             }),
                         );
                         let new_idx = idx + 1;

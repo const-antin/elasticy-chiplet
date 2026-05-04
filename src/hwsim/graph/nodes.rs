@@ -288,7 +288,7 @@ impl Node for AddressReader {
     impl_default_functions!(visit_address_reader);
 
     fn get_inputs(&self) -> Vec<EdgeID> {
-        vec![self.input]
+        vec![]
     }
 
     fn get_outputs(&self) -> Vec<EdgeID> {

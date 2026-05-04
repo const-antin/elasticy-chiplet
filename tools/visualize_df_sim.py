@@ -14,6 +14,9 @@ Trace JSONL lines are emitted with:
 
 Each trace line is a JSON object: {"tick": <u64>, "dir": "send", "ch": <u64>, "msg": {...}}
 
+Optional error lines: {"tick": <u64>, "dir": "error", "code": <str>, "detail": <str>,
+"graph_node_id": <int or null>} — used to mark nodes red in this viz.
+
 `msg` uses the same nesting rank `st` as the BSV flit trace (`ChannelMessage` stop-token rank).
 The visualizer reconstructs logical tensor shape from the `st` sequence per inbound channel,
 matching `visualize_interconnect.py` (shape = [n_complete, dim_outer, …, dim_inner]).
@@ -26,7 +29,7 @@ import json
 import re
 import sys
 from collections import defaultdict
-from typing import Any
+from typing import Any, Optional
 
 # ── Load graph ─────────────────────────────────────────────────────────────
 
@@ -112,8 +115,13 @@ def _msg_st_and_end_flag(msg: Any) -> tuple[int, int]:
     if kind == "Ref":
         st = int(msg.get("st", 0))
         end = bool(msg.get("end", False))
-        stop = bool(msg.get("stop", False))
-        return st, 0 if (not end and not stop) else 1
+        # `qual` + high bit of `st` replace legacy `stop`; keep `stop` for old JSONL traces.
+        qualify_pulse = (
+            bool(msg.get("qual", False))
+            or bool(msg.get("stop", False))
+            or ((st & 0x80) != 0)
+        )
+        return st, 0 if (not end and not qualify_pulse) else 1
     return 0, 1
 
 
@@ -122,8 +130,10 @@ def _msg_st_and_end_flag(msg: Any) -> tuple[int, int]:
 TRACE_JSON_RE = re.compile(r"^\s*\{.*\}\s*$")
 
 
-def load_trace_jsonl(path: str) -> list[dict]:
-    recs = []
+def load_trace_jsonl(path: str) -> tuple[list[dict], list[dict]]:
+    """Return (send_records, error_records)."""
+    recs: list[dict] = []
+    errors: list[dict] = []
     with open(path) as f:
         for line in f:
             line = line.strip()
@@ -135,26 +145,52 @@ def load_trace_jsonl(path: str) -> list[dict]:
                 o = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            if o.get("dir") != "send":
-                continue
-            if "ch" not in o or "tick" not in o:
-                continue
-            msg = o.get("msg")
-            st, end_flag = _msg_st_and_end_flag(msg)
-            recs.append(
-                {
-                    "tick": int(o["tick"]),
-                    "ch": int(o["ch"]),
-                    "msg": msg,
-                    "st": st,
-                    "end_flag": end_flag,
-                }
-            )
-    return recs
+            d = o.get("dir")
+            if d == "send":
+                if "ch" not in o or "tick" not in o:
+                    continue
+                msg = o.get("msg")
+                st, end_flag = _msg_st_and_end_flag(msg)
+                recs.append(
+                    {
+                        "tick": int(o["tick"]),
+                        "ch": int(o["ch"]),
+                        "msg": msg,
+                        "st": st,
+                        "end_flag": end_flag,
+                    }
+                )
+            elif d == "error":
+                if "tick" not in o:
+                    continue
+                gid = o.get("graph_node_id")
+                if gid is not None and not isinstance(gid, (int, float)):
+                    gid = None
+                if isinstance(gid, float):
+                    gid = int(gid)
+                errors.append(
+                    {
+                        "tick": int(o["tick"]),
+                        "code": str(o.get("code", "")),
+                        "detail": str(o.get("detail", "")),
+                        "graph_node_id": int(gid) if isinstance(gid, int) else None,
+                    }
+                )
+    return recs, errors
 
 
-def merge_trace(node_map: dict, trace_recs: list) -> dict:
-    """Per logical node id (n42), aggregate flits on inbound DAM channels."""
+def merge_trace(node_map: dict, trace_recs: list, error_recs: Optional[list] = None) -> dict:
+    """Per logical node id (n42), aggregate flits on inbound DAM channels and trace errors."""
+    error_recs = error_recs or []
+    err_by_nid: dict[str, list[dict]] = defaultdict(list)
+    for ev in error_recs:
+        gid = ev.get("graph_node_id")
+        if gid is None:
+            continue
+        nid = f"n{int(gid)}"
+        if nid in node_map:
+            err_by_nid[nid].append(ev)
+
     # ch -> set of consumer node ids that list ch as input
     ch_to_consumers: dict[int, list[str]] = defaultdict(list)
     for nid, n in node_map.items():
@@ -203,12 +239,20 @@ def merge_trace(node_map: dict, trace_recs: list) -> dict:
             and all(p["n_end"] > 0 for p in pids.values())
             and not has_pending
         )
+        errs = err_by_nid.get(nid, [])
+        error_lines = [
+            f"ERROR: {e.get('code', '?')}: {str(e.get('detail', ''))[:140]}"
+            for e in errs
+        ]
         summary[nid] = {
             "pids": pids,
             "total": total,
             "has_trace": total > 0,
             "has_pending": has_pending,
             "terminated": terminated,
+            "errors": errs,
+            "has_error": len(errs) > 0,
+            "error_lines": error_lines,
         }
     return summary
 
@@ -225,6 +269,7 @@ def generate_html(node_map: dict, dag_edges: list, summary: dict) -> str:
         outs = n.get("out_channels") or []
         pid_lines = []
         channel_summaries = []
+        pid_lines.extend(ns.get("error_lines", []))
         for ch_s, p in sorted(ns.get("pids", {}).items(), key=lambda x: int(x[0])):
             icon = "⏳" if p["pending"] > 0 else ("✓" if p["n_end"] > 0 else "…")
             t0, t1 = p["first_tick"], p["last_tick"]
@@ -248,7 +293,9 @@ def generate_html(node_map: dict, dag_edges: list, summary: dict) -> str:
                     "end_tail": p["end_tail"],
                 }
             )
-        if ns.get("has_pending"):
+        if ns.get("has_error"):
+            status = "error"
+        elif ns.get("has_pending"):
             status = "pending"
         elif ns.get("terminated"):
             status = "terminated"
@@ -271,6 +318,7 @@ def generate_html(node_map: dict, dag_edges: list, summary: dict) -> str:
                 "pid_lines": pid_lines,
                 "channel_summaries": channel_summaries,
                 "targets": [f"in {ins} → out {outs}"],
+                "errors": ns.get("errors", []),
             }
         )
 
@@ -330,6 +378,7 @@ h3 { font-size:16px; color:#ccc; margin:0 24px 12px; }
 .card.st-terminated { box-shadow:0 0 0 1px rgba(82,183,136,.3); }
 .card.st-idle { opacity:.55; }
 .card.st-active { box-shadow:0 0 0 1px rgba(126,200,227,.35); }
+.card.st-error { box-shadow:0 0 0 1px rgba(239,83,80,.55); opacity:1; }
 .card-hdr { display:flex; align-items:center; gap:10px; margin-bottom:4px; }
 .ct-badge { color:#fff; font-weight:700; font-size:11px; padding:2px 8px; border-radius:4px; background:#4a90d9; }
 .sid-lbl { font-weight:700; font-size:15px; }
@@ -351,6 +400,7 @@ h3 { font-size:16px; color:#ccc; margin:0 24px 12px; }
   <span><span class="sw" style="background:#52b788;border-color:#52b788"></span>Terminated</span>
   <span><span class="sw" style="background:#7ec8e3;border-color:#7ec8e3"></span>Active</span>
   <span><span class="sw" style="background:#333;border-color:#555"></span>Idle</span>
+  <span><span class="sw" style="background:#c62828;border-color:#ef5350"></span>Error</span>
 </div>
 </div>
 <div id="tooltip" class="tooltip"></div>
@@ -361,6 +411,7 @@ h3 { font-size:16px; color:#ccc; margin:0 24px 12px; }
 <script>
 const NS = 'http://www.w3.org/2000/svg';
 const statusColors = {
+  error: {stroke:'#ef5350', bg:'#2a1010'},
   pending: {stroke:'#ffc107', bg:'#2a2200'},
   terminated: {stroke:'#52b788', bg:'#152218'},
   active: {stroke:'#7ec8e3', bg:'#162236'},
@@ -405,6 +456,12 @@ svg.innerHTML = `<defs>
   <filter id="glow-pend" x="-30%" y="-30%" width="160%" height="160%">
     <feGaussianBlur stdDeviation="5" result="b"/>
     <feFlood flood-color="#ffc107" flood-opacity="0.25"/>
+    <feComposite in2="b" operator="in"/>
+    <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+  </filter>
+  <filter id="glow-err" x="-30%" y="-30%" width="160%" height="160%">
+    <feGaussianBlur stdDeviation="5" result="b"/>
+    <feFlood flood-color="#ef5350" flood-opacity="0.35"/>
     <feComposite in2="b" operator="in"/>
     <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
   </filter>
@@ -458,12 +515,13 @@ g.nodes().forEach(id => {
   rect.setAttribute('rx', '8'); rect.setAttribute('fill', sc.bg);
   rect.setAttribute('stroke', sc.stroke); rect.setAttribute('stroke-width', '1.5');
   if (n.status === 'pending') rect.setAttribute('filter', 'url(#glow-pend)');
+  if (n.status === 'error') rect.setAttribute('filter', 'url(#glow-err)');
   grp.appendChild(rect);
 
   const title = document.createElementNS(NS, 'text');
   title.setAttribute('x', x + 12); title.setAttribute('y', y + 16);
   title.setAttribute('font-size', '12'); title.setAttribute('font-weight', '700');
-  title.setAttribute('fill', '#7ec8e3'); title.setAttribute('pointer-events', 'none');
+  title.setAttribute('fill', n.status === 'error' ? '#ffcdd2' : '#7ec8e3'); title.setAttribute('pointer-events', 'none');
   title.setAttribute('font-family', "monospace");
   title.textContent = `${n.operator}  (n${n.sid})`;
   grp.appendChild(title);
@@ -480,7 +538,7 @@ g.nodes().forEach(id => {
     const t = document.createElementNS(NS, 'text');
     t.setAttribute('x', x + 12); t.setAttribute('y', y + 44 + i * 13);
     t.setAttribute('font-size', '9');
-    t.setAttribute('fill', line.includes('⏳') ? '#ffc107' : (line.includes('✓') ? '#7ec8e3' : '#666'));
+    t.setAttribute('fill', line.startsWith('ERROR:') ? '#ef5350' : (line.includes('⏳') ? '#ffc107' : (line.includes('✓') ? '#7ec8e3' : '#666')));
     t.setAttribute('pointer-events', 'none');
     t.setAttribute('font-family', "monospace");
     t.textContent = line;
@@ -552,6 +610,11 @@ allNodes.forEach(el => {
       });
     }
     if (n.targets && n.targets.length) html += '\n\n' + n.targets.join(' · ');
+    const errs = n.errors || [];
+    if (errs.length) {
+      html += '\n\nErrors (' + errs.length + '):';
+      errs.forEach(e => { html += '\n  ' + (e.code||'?') + ' @t' + e.tick + ': ' + (e.detail||''); });
+    }
     tip.textContent = html;
     tip.style.display = 'block';
     highlight(el.dataset.id);
@@ -565,12 +628,16 @@ allNodes.forEach(el => {
 
 const cardsDiv = document.getElementById('cards');
 nodes.forEach(n => {
-  const color = '#4a90d9';
+  const color = n.status === 'error' ? '#c62828' : '#4a90d9';
   const sc = n.status;
   let pidHtml = '';
   const pids = n.pid_lines || [];
   if (pids.length) {
-    pidHtml = pids.map(l => `<tr><td colspan="4" style="font-size:12px;color:#bbb;padding:3px 8px"><code>${l.replace(/</g,'&lt;')}</code></td></tr>`).join('');
+    pidHtml = pids.map(l => {
+      const err = l.startsWith('ERROR:');
+      const col = err ? '#ffcdd2' : '#bbb';
+      return `<tr><td colspan="4" style="font-size:12px;color:${col};padding:3px 8px"><code>${l.replace(/</g,'&lt;')}</code></td></tr>`;
+    }).join('');
   } else {
     pidHtml = '<tr><td colspan="4" class="no-trace">No inbound trace</td></tr>';
   }
@@ -610,16 +677,39 @@ def main() -> int:
     node_map, dag_edges = build_dag(nodes, edge_rows)
     print(f"Graph: {len(node_map)} nodes, {len(dag_edges)} edges", file=sys.stderr)
 
-    trace = load_trace_jsonl(args.trace) if args.trace.strip() else []
-    print(f"Trace: {len(trace)} send records", file=sys.stderr)
+    if args.trace.strip():
+        trace, trace_errors = load_trace_jsonl(args.trace)
+        print(
+            f"Trace: {len(trace)} send records, {len(trace_errors)} error record(s)",
+            file=sys.stderr,
+        )
+        known = set(node_map.keys())
+        orphan_err = sum(
+            1
+            for e in trace_errors
+            if e.get("graph_node_id") is None
+            or f"n{int(e['graph_node_id'])}" not in known
+        )
+        if orphan_err:
+            print(
+                f"  ({orphan_err} error line(s) not matched to a graph node id)",
+                file=sys.stderr,
+            )
+    else:
+        trace, trace_errors = [], []
 
-    summary = merge_trace(node_map, trace)
+    summary = merge_trace(node_map, trace, trace_errors)
     active = sum(1 for v in summary.values() if v["has_trace"])
     terminated = sum(1 for v in summary.values() if v["terminated"])
     pending = sum(1 for v in summary.values() if v["has_pending"])
-    idle = sum(1 for v in summary.values() if not v["has_trace"])
+    idle = sum(
+        1
+        for v in summary.values()
+        if not v["has_trace"] and not v.get("has_error")
+    )
+    err_nodes = sum(1 for v in summary.values() if v.get("has_error"))
     print(
-        f"Trace overlay: {active} active, {terminated} terminated, {pending} pending, {idle} idle nodes",
+        f"Trace overlay: {active} active, {terminated} terminated, {pending} pending, {idle} idle, {err_nodes} error",
         file=sys.stderr,
     )
     html = generate_html(node_map, dag_edges, summary)

@@ -1483,11 +1483,20 @@ fn parse_to_nodes_graph_inner(
                         .iter()
                         .map(|&dim| SymTileDim::Static(dim as usize))
                         .collect::<Vec<_>>(),
-                    load_ref
+                    {
+                        
+                        println!("Old x: {:?}", load_ref.out_shape_tiled);
+                        let x = load_ref
                         .out_shape_tiled
                         .iter()
+                        .take(load_ref.tensor_shape_tiled.len())
                         .map(|&dim| SymTileDim::Static(dim as usize))
-                        .collect::<Vec<_>>(),
+                        .collect::<Vec<_>>();
+
+                        println!("x: {:?}", x);
+                        x
+                    },
+       
                     load_ref.trigger_rank as usize,
                     dtype,
                 )))
@@ -1621,30 +1630,7 @@ fn parse_to_nodes_graph_inner(
         if !operation.out_stream_shape.is_empty() && nodes.len() > nodes_before {
             let shape = dim_shapes_to_sym(&operation.out_stream_shape);
             let last = nodes.last_mut().unwrap();
-            last.get_meta_mut().out_shape = Some(shape.clone());
-
-            // The protobuf load.out_shape_tiled may be missing leading
-            // dimensions that are present in operation.out_stream_shape.
-            // Prepend them so the hardware generates the correct number of
-            // stop-token nesting levels.
-            let fix_ar_shape = |out: &mut Vec<SymTileDim>,
-                                stride: &mut Vec<SymTileDim>,
-                                full: &[SymTileDim]| {
-                if full.len() > out.len() {
-                    let extra = full.len() - out.len();
-                    let mut new_out = full[..extra].to_vec();
-                    new_out.append(out);
-                    *out = new_out;
-                    let mut new_stride = vec![SymTileDim::Static(0); extra];
-                    new_stride.append(stride);
-                    *stride = new_stride;
-                }
-            };
-            if let Some(ar) = last.as_any_mut().downcast_mut::<AddressReader>() {
-                fix_ar_shape(&mut ar.out_shape_tiled, &mut ar.stride_tiled, &shape);
-            } else if let Some(ar) = last.as_any_mut().downcast_mut::<AddressReaderRef>() {
-                fix_ar_shape(&mut ar.out_shape_tiled, &mut ar.stride_tiled, &shape);
-            }
+            last.get_meta_mut().out_shape = Some(shape);
         }
     }
 

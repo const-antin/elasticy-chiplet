@@ -1,724 +1,712 @@
 {
   "edges": [
     {
-      "graph_edge": "ChannelID { id: 231 }",
-      "dam_ch": 514
-    },
-    {
-      "graph_edge": "ChannelID { id: 170 }",
-      "dam_ch": 522
-    },
-    {
-      "graph_edge": "ChannelID { id: 253 }",
-      "dam_ch": 535
-    },
-    {
-      "graph_edge": "ChannelID { id: 304 }",
-      "dam_ch": 555
-    },
-    {
-      "graph_edge": "ChannelID { id: 99 }",
-      "dam_ch": 560
-    },
-    {
-      "graph_edge": "ChannelID { id: 319 }",
-      "dam_ch": 564
-    },
-    {
-      "graph_edge": "ChannelID { id: 205 }",
-      "dam_ch": 582
-    },
-    {
-      "graph_edge": "ChannelID { id: 373 }",
-      "dam_ch": 596
-    },
-    {
-      "graph_edge": "ChannelID { id: 384 }",
-      "dam_ch": 597
-    },
-    {
-      "graph_edge": "ChannelID { id: 127 }",
-      "dam_ch": 606
-    },
-    {
-      "graph_edge": "ChannelID { id: 216 }",
-      "dam_ch": 547
-    },
-    {
-      "graph_edge": "ChannelID { id: 400 }",
-      "dam_ch": 615
-    },
-    {
-      "graph_edge": "ChannelID { id: 103 }",
-      "dam_ch": 627
-    },
-    {
-      "graph_edge": "ChannelID { id: 326 }",
-      "dam_ch": 508
-    },
-    {
-      "graph_edge": "ChannelID { id: 150 }",
-      "dam_ch": 541
-    },
-    {
-      "graph_edge": "ChannelID { id: 357 }",
-      "dam_ch": 593
-    },
-    {
-      "graph_edge": "ChannelID { id: 445 }",
-      "dam_ch": 603
-    },
-    {
-      "graph_edge": "ChannelID { id: 194 }",
-      "dam_ch": 591
-    },
-    {
-      "graph_edge": "ChannelID { id: 211 }",
-      "dam_ch": 529
-    },
-    {
-      "graph_edge": "ChannelID { id: 282 }",
-      "dam_ch": 527
-    },
-    {
-      "graph_edge": "ChannelID { id: 247 }",
-      "dam_ch": 516
-    },
-    {
-      "graph_edge": "ChannelID { id: 126 }",
-      "dam_ch": 450
-    },
-    {
-      "graph_edge": "ChannelID { id: 351 }",
-      "dam_ch": 470
-    },
-    {
-      "graph_edge": "ChannelID { id: 191 }",
-      "dam_ch": 502
-    },
-    {
-      "graph_edge": "ChannelID { id: 410 }",
-      "dam_ch": 589
-    },
-    {
-      "graph_edge": "ChannelID { id: 107 }",
-      "dam_ch": 464
-    },
-    {
-      "graph_edge": "ChannelID { id: 172 }",
-      "dam_ch": 500
-    },
-    {
-      "graph_edge": "ChannelID { id: 152 }",
-      "dam_ch": 460
-    },
-    {
-      "graph_edge": "ChannelID { id: 375 }",
-      "dam_ch": 599
-    },
-    {
-      "graph_edge": "ChannelID { id: 448 }",
-      "dam_ch": 458
-    },
-    {
-      "graph_edge": "ChannelID { id: 132 }",
-      "dam_ch": 515
-    },
-    {
-      "graph_edge": "ChannelID { id: 361 }",
-      "dam_ch": 482
-    },
-    {
-      "graph_edge": "ChannelID { id: 256 }",
-      "dam_ch": 530
-    },
-    {
-      "graph_edge": "ChannelID { id: 390 }",
-      "dam_ch": 548
-    },
-    {
-      "graph_edge": "ChannelID { id: 278 }",
-      "dam_ch": 587
-    },
-    {
-      "graph_edge": "ChannelID { id: 96 }",
-      "dam_ch": 486
-    },
-    {
-      "graph_edge": "ChannelID { id: 403 }",
-      "dam_ch": 542
-    },
-    {
-      "graph_edge": "ChannelID { id: 393 }",
-      "dam_ch": 538
-    },
-    {
-      "graph_edge": "ChannelID { id: 175 }",
-      "dam_ch": 461
-    },
-    {
-      "graph_edge": "ChannelID { id: 321 }",
-      "dam_ch": 534
-    },
-    {
-      "graph_edge": "ChannelID { id: 130 }",
-      "dam_ch": 465
-    },
-    {
-      "graph_edge": "ChannelID { id: 442 }",
-      "dam_ch": 557
-    },
-    {
-      "graph_edge": "ChannelID { id: 440 }",
-      "dam_ch": 479
-    },
-    {
-      "graph_edge": "ChannelID { id: 124 }",
-      "dam_ch": 566
-    },
-    {
-      "graph_edge": "ChannelID { id: 383 }",
-      "dam_ch": 495
-    },
-    {
-      "graph_edge": "ChannelID { id: 105 }",
-      "dam_ch": 595
-    },
-    {
-      "graph_edge": "ChannelID { id: 411 }",
-      "dam_ch": 602
-    },
-    {
-      "graph_edge": "ChannelID { id: 254 }",
-      "dam_ch": 605
-    },
-    {
-      "graph_edge": "ChannelID { id: 336 }",
-      "dam_ch": 549
-    },
-    {
-      "graph_edge": "ChannelID { id: 288 }",
-      "dam_ch": 494
-    },
-    {
-      "graph_edge": "ChannelID { id: 131 }",
-      "dam_ch": 622
-    },
-    {
-      "graph_edge": "ChannelID { id: 303 }",
-      "dam_ch": 546
-    },
-    {
-      "graph_edge": "ChannelID { id: 360 }",
-      "dam_ch": 525
-    },
-    {
-      "graph_edge": "ChannelID { id: 312 }",
-      "dam_ch": 625
-    },
-    {
-      "graph_edge": "ChannelID { id: 394 }",
-      "dam_ch": 497
-    },
-    {
-      "graph_edge": "ChannelID { id: 426 }",
-      "dam_ch": 576
-    },
-    {
-      "graph_edge": "ChannelID { id: 407 }",
-      "dam_ch": 575
-    },
-    {
-      "graph_edge": "ChannelID { id: 229 }",
-      "dam_ch": 607
-    },
-    {
-      "graph_edge": "ChannelID { id: 155 }",
-      "dam_ch": 523
-    },
-    {
-      "graph_edge": "ChannelID { id: 226 }",
-      "dam_ch": 612
-    },
-    {
-      "graph_edge": "ChannelID { id: 156 }",
-      "dam_ch": 613
-    },
-    {
-      "graph_edge": "ChannelID { id: 236 }",
-      "dam_ch": 501
-    },
-    {
-      "graph_edge": "ChannelID { id: 239 }",
-      "dam_ch": 521
-    },
-    {
-      "graph_edge": "ChannelID { id: 224 }",
-      "dam_ch": 473
-    },
-    {
-      "graph_edge": "ChannelID { id: 433 }",
-      "dam_ch": 511
-    },
-    {
-      "graph_edge": "ChannelID { id: 367 }",
-      "dam_ch": 472
-    },
-    {
-      "graph_edge": "ChannelID { id: 354 }",
-      "dam_ch": 485
-    },
-    {
-      "graph_edge": "ChannelID { id: 296 }",
-      "dam_ch": 492
-    },
-    {
-      "graph_edge": "ChannelID { id: 370 }",
-      "dam_ch": 573
-    },
-    {
-      "graph_edge": "ChannelID { id: 108 }",
-      "dam_ch": 517
-    },
-    {
-      "graph_edge": "ChannelID { id: 382 }",
-      "dam_ch": 543
-    },
-    {
-      "graph_edge": "ChannelID { id: 414 }",
-      "dam_ch": 583
-    },
-    {
-      "graph_edge": "ChannelID { id: 429 }",
-      "dam_ch": 455
-    },
-    {
-      "graph_edge": "ChannelID { id: 405 }",
-      "dam_ch": 574
-    },
-    {
-      "graph_edge": "ChannelID { id: 255 }",
-      "dam_ch": 457
-    },
-    {
-      "graph_edge": "ChannelID { id: 444 }",
-      "dam_ch": 471
-    },
-    {
-      "graph_edge": "ChannelID { id: 270 }",
-      "dam_ch": 600
-    },
-    {
-      "graph_edge": "ChannelID { id: 135 }",
-      "dam_ch": 540
-    },
-    {
-      "graph_edge": "ChannelID { id: 197 }",
-      "dam_ch": 623
-    },
-    {
-      "graph_edge": "ChannelID { id: 149 }",
-      "dam_ch": 506
-    },
-    {
-      "graph_edge": "ChannelID { id: 243 }",
-      "dam_ch": 507
-    },
-    {
-      "graph_edge": "ChannelID { id: 98 }",
-      "dam_ch": 539
-    },
-    {
-      "graph_edge": "ChannelID { id: 377 }",
-      "dam_ch": 509
-    },
-    {
-      "graph_edge": "ChannelID { id: 332 }",
-      "dam_ch": 565
-    },
-    {
-      "graph_edge": "ChannelID { id: 97 }",
-      "dam_ch": 585
-    },
-    {
-      "graph_edge": "ChannelID { id: 363 }",
-      "dam_ch": 572
-    },
-    {
-      "graph_edge": "ChannelID { id: 322 }",
-      "dam_ch": 618
-    },
-    {
-      "graph_edge": "ChannelID { id: 222 }",
-      "dam_ch": 552
-    },
-    {
-      "graph_edge": "ChannelID { id: 238 }",
-      "dam_ch": 503
-    },
-    {
-      "graph_edge": "ChannelID { id: 190 }",
-      "dam_ch": 578
-    },
-    {
-      "graph_edge": "ChannelID { id: 113 }",
-      "dam_ch": 617
-    },
-    {
-      "graph_edge": "ChannelID { id: 327 }",
-      "dam_ch": 469
-    },
-    {
-      "graph_edge": "ChannelID { id: 416 }",
-      "dam_ch": 493
-    },
-    {
-      "graph_edge": "ChannelID { id: 408 }",
-      "dam_ch": 608
-    },
-    {
-      "graph_edge": "ChannelID { id: 272 }",
-      "dam_ch": 553
-    },
-    {
-      "graph_edge": "ChannelID { id: 447 }",
-      "dam_ch": 531
-    },
-    {
-      "graph_edge": "ChannelID { id: 151 }",
-      "dam_ch": 520
-    },
-    {
-      "graph_edge": "ChannelID { id: 134 }",
-      "dam_ch": 512
-    },
-    {
-      "graph_edge": "ChannelID { id: 119 }",
-      "dam_ch": 554
-    },
-    {
-      "graph_edge": "ChannelID { id: 284 }",
-      "dam_ch": 621
-    },
-    {
-      "graph_edge": "ChannelID { id: 431 }",
-      "dam_ch": 545
-    },
-    {
-      "graph_edge": "ChannelID { id: 201 }",
-      "dam_ch": 551
-    },
-    {
-      "graph_edge": "ChannelID { id: 378 }",
-      "dam_ch": 456
-    },
-    {
-      "graph_edge": "ChannelID { id: 251 }",
-      "dam_ch": 489
-    },
-    {
-      "graph_edge": "ChannelID { id: 252 }",
-      "dam_ch": 510
-    },
-    {
-      "graph_edge": "ChannelID { id: 359 }",
-      "dam_ch": 496
-    },
-    {
-      "graph_edge": "ChannelID { id: 173 }",
-      "dam_ch": 498
-    },
-    {
-      "graph_edge": "ChannelID { id: 245 }",
-      "dam_ch": 490
-    },
-    {
-      "graph_edge": "ChannelID { id: 362 }",
-      "dam_ch": 504
-    },
-    {
-      "graph_edge": "ChannelID { id: 443 }",
-      "dam_ch": 558
-    },
-    {
-      "graph_edge": "ChannelID { id: 275 }",
-      "dam_ch": 561
-    },
-    {
-      "graph_edge": "ChannelID { id: 189 }",
-      "dam_ch": 480
-    },
-    {
-      "graph_edge": "ChannelID { id: 364 }",
-      "dam_ch": 563
-    },
-    {
-      "graph_edge": "ChannelID { id: 101 }",
-      "dam_ch": 570
-    },
-    {
-      "graph_edge": "ChannelID { id: 305 }",
-      "dam_ch": 533
-    },
-    {
-      "graph_edge": "ChannelID { id: 244 }",
-      "dam_ch": 577
-    },
-    {
-      "graph_edge": "ChannelID { id: 111 }",
-      "dam_ch": 477
-    },
-    {
-      "graph_edge": "ChannelID { id: 171 }",
-      "dam_ch": 581
-    },
-    {
-      "graph_edge": "ChannelID { id: 235 }",
-      "dam_ch": 610
-    },
-    {
-      "graph_edge": "ChannelID { id: 117 }",
-      "dam_ch": 624
-    },
-    {
-      "graph_edge": "ChannelID { id: 387 }",
-      "dam_ch": 474
-    },
-    {
-      "graph_edge": "ChannelID { id: 328 }",
-      "dam_ch": 567
-    },
-    {
-      "graph_edge": "ChannelID { id: 233 }",
-      "dam_ch": 532
-    },
-    {
-      "graph_edge": "ChannelID { id: 169 }",
+      "graph_edge": "ChannelID { id: 232 }",
       "dam_ch": 609
     },
     {
-      "graph_edge": "ChannelID { id: 219 }",
-      "dam_ch": 499
-    },
-    {
-      "graph_edge": "ChannelID { id: 310 }",
-      "dam_ch": 468
-    },
-    {
-      "graph_edge": "ChannelID { id: 210 }",
-      "dam_ch": 526
-    },
-    {
-      "graph_edge": "ChannelID { id: 302 }",
-      "dam_ch": 481
-    },
-    {
-      "graph_edge": "ChannelID { id: 120 }",
-      "dam_ch": 584
-    },
-    {
-      "graph_edge": "ChannelID { id: 257 }",
-      "dam_ch": 628
-    },
-    {
-      "graph_edge": "ChannelID { id: 104 }",
-      "dam_ch": 629
-    },
-    {
-      "graph_edge": "ChannelID { id: 300 }",
-      "dam_ch": 491
-    },
-    {
-      "graph_edge": "ChannelID { id: 409 }",
-      "dam_ch": 476
-    },
-    {
-      "graph_edge": "ChannelID { id: 228 }",
-      "dam_ch": 588
-    },
-    {
-      "graph_edge": "ChannelID { id: 199 }",
-      "dam_ch": 556
-    },
-    {
-      "graph_edge": "ChannelID { id: 392 }",
-      "dam_ch": 475
-    },
-    {
-      "graph_edge": "ChannelID { id: 133 }",
-      "dam_ch": 466
-    },
-    {
-      "graph_edge": "ChannelID { id: 285 }",
-      "dam_ch": 550
-    },
-    {
-      "graph_edge": "ChannelID { id: 311 }",
-      "dam_ch": 562
-    },
-    {
-      "graph_edge": "ChannelID { id: 423 }",
-      "dam_ch": 505
-    },
-    {
-      "graph_edge": "ChannelID { id: 115 }",
-      "dam_ch": 590
-    },
-    {
-      "graph_edge": "ChannelID { id: 399 }",
-      "dam_ch": 611
-    },
-    {
-      "graph_edge": "ChannelID { id: 213 }",
-      "dam_ch": 614
-    },
-    {
-      "graph_edge": "ChannelID { id: 376 }",
-      "dam_ch": 620
-    },
-    {
-      "graph_edge": "ChannelID { id: 294 }",
-      "dam_ch": 601
-    },
-    {
-      "graph_edge": "ChannelID { id: 248 }",
-      "dam_ch": 579
-    },
-    {
-      "graph_edge": "ChannelID { id: 350 }",
-      "dam_ch": 454
-    },
-    {
-      "graph_edge": "ChannelID { id: 123 }",
-      "dam_ch": 467
-    },
-    {
-      "graph_edge": "ChannelID { id: 112 }",
-      "dam_ch": 478
-    },
-    {
-      "graph_edge": "ChannelID { id: 100 }",
-      "dam_ch": 462
-    },
-    {
-      "graph_edge": "ChannelID { id: 174 }",
-      "dam_ch": 451
-    },
-    {
-      "graph_edge": "ChannelID { id: 212 }",
-      "dam_ch": 483
-    },
-    {
-      "graph_edge": "ChannelID { id: 225 }",
-      "dam_ch": 559
-    },
-    {
-      "graph_edge": "ChannelID { id: 136 }",
-      "dam_ch": 571
-    },
-    {
-      "graph_edge": "ChannelID { id: 200 }",
-      "dam_ch": 537
-    },
-    {
-      "graph_edge": "ChannelID { id: 335 }",
-      "dam_ch": 536
-    },
-    {
-      "graph_edge": "ChannelID { id: 432 }",
-      "dam_ch": 513
-    },
-    {
-      "graph_edge": "ChannelID { id: 280 }",
-      "dam_ch": 619
-    },
-    {
       "graph_edge": "ChannelID { id: 293 }",
-      "dam_ch": 463
+      "dam_ch": 460
     },
     {
-      "graph_edge": "ChannelID { id: 109 }",
-      "dam_ch": 518
-    },
-    {
-      "graph_edge": "ChannelID { id: 232 }",
-      "dam_ch": 544
-    },
-    {
-      "graph_edge": "ChannelID { id: 331 }",
-      "dam_ch": 598
-    },
-    {
-      "graph_edge": "ChannelID { id: 295 }",
-      "dam_ch": 586
-    },
-    {
-      "graph_edge": "ChannelID { id: 398 }",
+      "graph_edge": "ChannelID { id: 406 }",
       "dam_ch": 592
     },
     {
-      "graph_edge": "ChannelID { id: 271 }",
+      "graph_edge": "ChannelID { id: 331 }",
+      "dam_ch": 472
+    },
+    {
+      "graph_edge": "ChannelID { id: 106 }",
+      "dam_ch": 490
+    },
+    {
+      "graph_edge": "ChannelID { id: 324 }",
+      "dam_ch": 509
+    },
+    {
+      "graph_edge": "ChannelID { id: 108 }",
+      "dam_ch": 559
+    },
+    {
+      "graph_edge": "ChannelID { id: 153 }",
+      "dam_ch": 505
+    },
+    {
+      "graph_edge": "ChannelID { id: 290 }",
+      "dam_ch": 533
+    },
+    {
+      "graph_edge": "ChannelID { id: 354 }",
+      "dam_ch": 451
+    },
+    {
+      "graph_edge": "ChannelID { id: 210 }",
+      "dam_ch": 496
+    },
+    {
+      "graph_edge": "ChannelID { id: 186 }",
       "dam_ch": 594
     },
     {
-      "graph_edge": "ChannelID { id: 449 }",
+      "graph_edge": "ChannelID { id: 358 }",
+      "dam_ch": 521
+    },
+    {
+      "graph_edge": "ChannelID { id: 297 }",
+      "dam_ch": 618
+    },
+    {
+      "graph_edge": "ChannelID { id: 373 }",
+      "dam_ch": 515
+    },
+    {
+      "graph_edge": "ChannelID { id: 268 }",
+      "dam_ch": 544
+    },
+    {
+      "graph_edge": "ChannelID { id: 428 }",
+      "dam_ch": 552
+    },
+    {
+      "graph_edge": "ChannelID { id: 100 }",
+      "dam_ch": 467
+    },
+    {
+      "graph_edge": "ChannelID { id: 280 }",
+      "dam_ch": 551
+    },
+    {
+      "graph_edge": "ChannelID { id: 219 }",
+      "dam_ch": 576
+    },
+    {
+      "graph_edge": "ChannelID { id: 281 }",
+      "dam_ch": 449
+    },
+    {
+      "graph_edge": "ChannelID { id: 110 }",
+      "dam_ch": 602
+    },
+    {
+      "graph_edge": "ChannelID { id: 380 }",
+      "dam_ch": 598
+    },
+    {
+      "graph_edge": "ChannelID { id: 168 }",
+      "dam_ch": 517
+    },
+    {
+      "graph_edge": "ChannelID { id: 148 }",
+      "dam_ch": 580
+    },
+    {
+      "graph_edge": "ChannelID { id: 412 }",
+      "dam_ch": 588
+    },
+    {
+      "graph_edge": "ChannelID { id: 291 }",
+      "dam_ch": 452
+    },
+    {
+      "graph_edge": "ChannelID { id: 375 }",
+      "dam_ch": 571
+    },
+    {
+      "graph_edge": "ChannelID { id: 254 }",
+      "dam_ch": 473
+    },
+    {
+      "graph_edge": "ChannelID { id: 216 }",
+      "dam_ch": 557
+    },
+    {
+      "graph_edge": "ChannelID { id: 236 }",
+      "dam_ch": 566
+    },
+    {
+      "graph_edge": "ChannelID { id: 197 }",
+      "dam_ch": 539
+    },
+    {
+      "graph_edge": "ChannelID { id: 130 }",
+      "dam_ch": 570
+    },
+    {
+      "graph_edge": "ChannelID { id: 389 }",
+      "dam_ch": 586
+    },
+    {
+      "graph_edge": "ChannelID { id: 194 }",
       "dam_ch": 519
     },
     {
       "graph_edge": "ChannelID { id: 333 }",
-      "dam_ch": 484
+      "dam_ch": 597
     },
     {
-      "graph_edge": "ChannelID { id: 349 }",
-      "dam_ch": 626
+      "graph_edge": "ChannelID { id: 348 }",
+      "dam_ch": 600
     },
     {
-      "graph_edge": "ChannelID { id: 446 }",
-      "dam_ch": 616
+      "graph_edge": "ChannelID { id: 325 }",
+      "dam_ch": 599
     },
     {
-      "graph_edge": "ChannelID { id: 153 }",
-      "dam_ch": 452
-    },
-    {
-      "graph_edge": "ChannelID { id: 415 }",
-      "dam_ch": 604
-    },
-    {
-      "graph_edge": "ChannelID { id: 291 }",
-      "dam_ch": 580
-    },
-    {
-      "graph_edge": "ChannelID { id: 221 }",
-      "dam_ch": 524
-    },
-    {
-      "graph_edge": "ChannelID { id: 176 }",
-      "dam_ch": 453
-    },
-    {
-      "graph_edge": "ChannelID { id: 283 }",
-      "dam_ch": 568
-    },
-    {
-      "graph_edge": "ChannelID { id: 334 }",
-      "dam_ch": 569
+      "graph_edge": "ChannelID { id: 275 }",
+      "dam_ch": 582
     },
     {
       "graph_edge": "ChannelID { id: 208 }",
-      "dam_ch": 459
+      "dam_ch": 474
     },
     {
-      "graph_edge": "ChannelID { id: 154 }",
-      "dam_ch": 528
+      "graph_edge": "ChannelID { id: 149 }",
+      "dam_ch": 622
     },
     {
-      "graph_edge": "ChannelID { id: 330 }",
-      "dam_ch": 488
+      "graph_edge": "ChannelID { id: 252 }",
+      "dam_ch": 569
+    },
+    {
+      "graph_edge": "ChannelID { id: 285 }",
+      "dam_ch": 617
+    },
+    {
+      "graph_edge": "ChannelID { id: 147 }",
+      "dam_ch": 536
+    },
+    {
+      "graph_edge": "ChannelID { id: 104 }",
+      "dam_ch": 574
+    },
+    {
+      "graph_edge": "ChannelID { id: 132 }",
+      "dam_ch": 606
+    },
+    {
+      "graph_edge": "ChannelID { id: 109 }",
+      "dam_ch": 475
+    },
+    {
+      "graph_edge": "ChannelID { id: 384 }",
+      "dam_ch": 491
+    },
+    {
+      "graph_edge": "ChannelID { id: 230 }",
+      "dam_ch": 564
+    },
+    {
+      "graph_edge": "ChannelID { id: 112 }",
+      "dam_ch": 575
+    },
+    {
+      "graph_edge": "ChannelID { id: 105 }",
+      "dam_ch": 494
+    },
+    {
+      "graph_edge": "ChannelID { id: 347 }",
+      "dam_ch": 604
+    },
+    {
+      "graph_edge": "ChannelID { id: 402 }",
+      "dam_ch": 453
+    },
+    {
+      "graph_edge": "ChannelID { id: 364 }",
+      "dam_ch": 512
+    },
+    {
+      "graph_edge": "ChannelID { id: 423 }",
+      "dam_ch": 456
+    },
+    {
+      "graph_edge": "ChannelID { id: 437 }",
+      "dam_ch": 518
+    },
+    {
+      "graph_edge": "ChannelID { id: 381 }",
+      "dam_ch": 498
+    },
+    {
+      "graph_edge": "ChannelID { id: 172 }",
+      "dam_ch": 565
+    },
+    {
+      "graph_edge": "ChannelID { id: 166 }",
+      "dam_ch": 538
+    },
+    {
+      "graph_edge": "ChannelID { id: 117 }",
+      "dam_ch": 550
+    },
+    {
+      "graph_edge": "ChannelID { id: 152 }",
+      "dam_ch": 555
+    },
+    {
+      "graph_edge": "ChannelID { id: 129 }",
+      "dam_ch": 573
+    },
+    {
+      "graph_edge": "ChannelID { id: 299 }",
+      "dam_ch": 583
+    },
+    {
+      "graph_edge": "ChannelID { id: 328 }",
+      "dam_ch": 612
     },
     {
       "graph_edge": "ChannelID { id: 202 }",
+      "dam_ch": 457
+    },
+    {
+      "graph_edge": "ChannelID { id: 300 }",
+      "dam_ch": 486
+    },
+    {
+      "graph_edge": "ChannelID { id: 396 }",
+      "dam_ch": 470
+    },
+    {
+      "graph_edge": "ChannelID { id: 446 }",
+      "dam_ch": 483
+    },
+    {
+      "graph_edge": "ChannelID { id: 439 }",
+      "dam_ch": 489
+    },
+    {
+      "graph_edge": "ChannelID { id: 101 }",
+      "dam_ch": 542
+    },
+    {
+      "graph_edge": "ChannelID { id: 191 }",
+      "dam_ch": 603
+    },
+    {
+      "graph_edge": "ChannelID { id: 329 }",
+      "dam_ch": 450
+    },
+    {
+      "graph_edge": "ChannelID { id: 170 }",
+      "dam_ch": 479
+    },
+    {
+      "graph_edge": "ChannelID { id: 390 }",
+      "dam_ch": 562
+    },
+    {
+      "graph_edge": "ChannelID { id: 430 }",
+      "dam_ch": 607
+    },
+    {
+      "graph_edge": "ChannelID { id: 223 }",
+      "dam_ch": 616
+    },
+    {
+      "graph_edge": "ChannelID { id: 307 }",
+      "dam_ch": 621
+    },
+    {
+      "graph_edge": "ChannelID { id: 413 }",
+      "dam_ch": 610
+    },
+    {
+      "graph_edge": "ChannelID { id: 357 }",
+      "dam_ch": 578
+    },
+    {
+      "graph_edge": "ChannelID { id: 222 }",
+      "dam_ch": 528
+    },
+    {
+      "graph_edge": "ChannelID { id: 272 }",
+      "dam_ch": 468
+    },
+    {
+      "graph_edge": "ChannelID { id: 360 }",
+      "dam_ch": 471
+    },
+    {
+      "graph_edge": "ChannelID { id: 235 }",
+      "dam_ch": 461
+    },
+    {
+      "graph_edge": "ChannelID { id: 128 }",
+      "dam_ch": 465
+    },
+    {
+      "graph_edge": "ChannelID { id: 351 }",
+      "dam_ch": 482
+    },
+    {
+      "graph_edge": "ChannelID { id: 253 }",
+      "dam_ch": 510
+    },
+    {
+      "graph_edge": "ChannelID { id: 124 }",
+      "dam_ch": 585
+    },
+    {
+      "graph_edge": "ChannelID { id: 318 }",
+      "dam_ch": 595
+    },
+    {
+      "graph_edge": "ChannelID { id: 301 }",
+      "dam_ch": 469
+    },
+    {
+      "graph_edge": "ChannelID { id: 405 }",
+      "dam_ch": 526
+    },
+    {
+      "graph_edge": "ChannelID { id: 102 }",
+      "dam_ch": 615
+    },
+    {
+      "graph_edge": "ChannelID { id: 244 }",
+      "dam_ch": 620
+    },
+    {
+      "graph_edge": "ChannelID { id: 395 }",
+      "dam_ch": 464
+    },
+    {
+      "graph_edge": "ChannelID { id: 332 }",
+      "dam_ch": 525
+    },
+    {
+      "graph_edge": "ChannelID { id: 173 }",
+      "dam_ch": 568
+    },
+    {
+      "graph_edge": "ChannelID { id: 114 }",
+      "dam_ch": 556
+    },
+    {
+      "graph_edge": "ChannelID { id: 407 }",
+      "dam_ch": 459
+    },
+    {
+      "graph_edge": "ChannelID { id: 442 }",
+      "dam_ch": 497
+    },
+    {
+      "graph_edge": "ChannelID { id: 123 }",
+      "dam_ch": 554
+    },
+    {
+      "graph_edge": "ChannelID { id: 171 }",
+      "dam_ch": 543
+    },
+    {
+      "graph_edge": "ChannelID { id: 225 }",
+      "dam_ch": 593
+    },
+    {
+      "graph_edge": "ChannelID { id: 151 }",
+      "dam_ch": 493
+    },
+    {
+      "graph_edge": "ChannelID { id: 120 }",
+      "dam_ch": 520
+    },
+    {
+      "graph_edge": "ChannelID { id: 98 }",
+      "dam_ch": 541
+    },
+    {
+      "graph_edge": "ChannelID { id: 356 }",
+      "dam_ch": 581
+    },
+    {
+      "graph_edge": "ChannelID { id: 370 }",
+      "dam_ch": 579
+    },
+    {
+      "graph_edge": "ChannelID { id: 426 }",
+      "dam_ch": 484
+    },
+    {
+      "graph_edge": "ChannelID { id: 241 }",
+      "dam_ch": 596
+    },
+    {
+      "graph_edge": "ChannelID { id: 131 }",
+      "dam_ch": 619
+    },
+    {
+      "graph_edge": "ChannelID { id: 372 }",
+      "dam_ch": 514
+    },
+    {
+      "graph_edge": "ChannelID { id: 146 }",
+      "dam_ch": 534
+    },
+    {
+      "graph_edge": "ChannelID { id: 411 }",
+      "dam_ch": 455
+    },
+    {
+      "graph_edge": "ChannelID { id: 242 }",
+      "dam_ch": 623
+    },
+    {
+      "graph_edge": "ChannelID { id: 267 }",
+      "dam_ch": 613
+    },
+    {
+      "graph_edge": "ChannelID { id: 346 }",
+      "dam_ch": 480
+    },
+    {
+      "graph_edge": "ChannelID { id: 209 }",
+      "dam_ch": 507
+    },
+    {
+      "graph_edge": "ChannelID { id: 198 }",
+      "dam_ch": 516
+    },
+    {
+      "graph_edge": "ChannelID { id: 302 }",
+      "dam_ch": 529
+    },
+    {
+      "graph_edge": "ChannelID { id: 229 }",
+      "dam_ch": 503
+    },
+    {
+      "graph_edge": "ChannelID { id: 327 }",
+      "dam_ch": 537
+    },
+    {
+      "graph_edge": "ChannelID { id: 408 }",
+      "dam_ch": 454
+    },
+    {
+      "graph_edge": "ChannelID { id: 187 }",
+      "dam_ch": 447
+    },
+    {
+      "graph_edge": "ChannelID { id: 288 }",
+      "dam_ch": 466
+    },
+    {
+      "graph_edge": "ChannelID { id: 207 }",
+      "dam_ch": 476
+    },
+    {
+      "graph_edge": "ChannelID { id: 121 }",
+      "dam_ch": 547
+    },
+    {
+      "graph_edge": "ChannelID { id: 309 }",
+      "dam_ch": 448
+    },
+    {
+      "graph_edge": "ChannelID { id: 429 }",
+      "dam_ch": 532
+    },
+    {
+      "graph_edge": "ChannelID { id: 308 }",
+      "dam_ch": 545
+    },
+    {
+      "graph_edge": "ChannelID { id: 116 }",
+      "dam_ch": 485
+    },
+    {
+      "graph_edge": "ChannelID { id: 251 }",
+      "dam_ch": 535
+    },
+    {
+      "graph_edge": "ChannelID { id: 249 }",
+      "dam_ch": 558
+    },
+    {
+      "graph_edge": "ChannelID { id: 404 }",
+      "dam_ch": 587
+    },
+    {
+      "graph_edge": "ChannelID { id: 330 }",
+      "dam_ch": 589
+    },
+    {
+      "graph_edge": "ChannelID { id: 379 }",
+      "dam_ch": 605
+    },
+    {
+      "graph_edge": "ChannelID { id: 319 }",
+      "dam_ch": 481
+    },
+    {
+      "graph_edge": "ChannelID { id: 248 }",
+      "dam_ch": 502
+    },
+    {
+      "graph_edge": "ChannelID { id: 250 }",
+      "dam_ch": 523
+    },
+    {
+      "graph_edge": "ChannelID { id: 199 }",
+      "dam_ch": 548
+    },
+    {
+      "graph_edge": "ChannelID { id: 213 }",
+      "dam_ch": 488
+    },
+    {
+      "graph_edge": "ChannelID { id: 443 }",
+      "dam_ch": 560
+    },
+    {
+      "graph_edge": "ChannelID { id: 127 }",
+      "dam_ch": 590
+    },
+    {
+      "graph_edge": "ChannelID { id: 96 }",
+      "dam_ch": 614
+    },
+    {
+      "graph_edge": "ChannelID { id: 205 }",
+      "dam_ch": 492
+    },
+    {
+      "graph_edge": "ChannelID { id: 188 }",
+      "dam_ch": 500
+    },
+    {
+      "graph_edge": "ChannelID { id: 228 }",
+      "dam_ch": 540
+    },
+    {
+      "graph_edge": "ChannelID { id: 441 }",
+      "dam_ch": 506
+    },
+    {
+      "graph_edge": "ChannelID { id: 282 }",
+      "dam_ch": 522
+    },
+    {
+      "graph_edge": "ChannelID { id: 444 }",
+      "dam_ch": 508
+    },
+    {
+      "graph_edge": "ChannelID { id: 323 }",
       "dam_ch": 487
+    },
+    {
+      "graph_edge": "ChannelID { id: 279 }",
+      "dam_ch": 513
+    },
+    {
+      "graph_edge": "ChannelID { id: 400 }",
+      "dam_ch": 531
+    },
+    {
+      "graph_edge": "ChannelID { id: 233 }",
+      "dam_ch": 572
+    },
+    {
+      "graph_edge": "ChannelID { id: 361 }",
+      "dam_ch": 584
+    },
+    {
+      "graph_edge": "ChannelID { id: 221 }",
+      "dam_ch": 458
+    },
+    {
+      "graph_edge": "ChannelID { id: 292 }",
+      "dam_ch": 478
+    },
+    {
+      "graph_edge": "ChannelID { id: 167 }",
+      "dam_ch": 601
+    },
+    {
+      "graph_edge": "ChannelID { id: 367 }",
+      "dam_ch": 553
+    },
+    {
+      "graph_edge": "ChannelID { id: 277 }",
+      "dam_ch": 511
+    },
+    {
+      "graph_edge": "ChannelID { id: 218 }",
+      "dam_ch": 567
+    },
+    {
+      "graph_edge": "ChannelID { id: 245 }",
+      "dam_ch": 577
+    },
+    {
+      "graph_edge": "ChannelID { id: 359 }",
+      "dam_ch": 549
+    },
+    {
+      "graph_edge": "ChannelID { id: 150 }",
+      "dam_ch": 463
+    },
+    {
+      "graph_edge": "ChannelID { id: 374 }",
+      "dam_ch": 561
+    },
+    {
+      "graph_edge": "ChannelID { id: 420 }",
+      "dam_ch": 563
+    },
+    {
+      "graph_edge": "ChannelID { id: 397 }",
+      "dam_ch": 608
+    },
+    {
+      "graph_edge": "ChannelID { id: 169 }",
+      "dam_ch": 611
+    },
+    {
+      "graph_edge": "ChannelID { id: 226 }",
+      "dam_ch": 495
+    },
+    {
+      "graph_edge": "ChannelID { id: 269 }",
+      "dam_ch": 499
+    },
+    {
+      "graph_edge": "ChannelID { id: 387 }",
+      "dam_ch": 546
+    },
+    {
+      "graph_edge": "ChannelID { id: 196 }",
+      "dam_ch": 591
+    },
+    {
+      "graph_edge": "ChannelID { id: 440 }",
+      "dam_ch": 504
+    },
+    {
+      "graph_edge": "ChannelID { id: 316 }",
+      "dam_ch": 462
+    },
+    {
+      "graph_edge": "ChannelID { id: 133 }",
+      "dam_ch": 527
+    },
+    {
+      "graph_edge": "ChannelID { id: 391 }",
+      "dam_ch": 530
+    },
+    {
+      "graph_edge": "ChannelID { id: 97 }",
+      "dam_ch": 501
+    },
+    {
+      "graph_edge": "ChannelID { id: 240 }",
+      "dam_ch": 477
+    },
+    {
+      "graph_edge": "ChannelID { id: 445 }",
+      "dam_ch": 524
     }
   ],
   "nodes": [
@@ -726,1300 +714,1300 @@
       "graph_node_id": 0,
       "operator": "AddressReader",
       "in_channels": [
-        486
+        0
       ],
       "out_channels": [
-        585
+        614
       ]
     },
     {
       "graph_node_id": 28,
       "operator": "AddressReader",
       "in_channels": [
-        539
+        0
       ],
       "out_channels": [
-        560
+        501
       ]
     },
     {
       "graph_node_id": 32,
       "operator": "AddressReader",
       "in_channels": [
-        462
+        0
       ],
       "out_channels": [
-        570
+        541
       ]
     },
     {
       "graph_node_id": 63,
       "operator": "Broadcast",
       "in_channels": [
-        585
+        614
       ],
       "out_channels": [
-        627,
-        629,
-        595
+        467,
+        542,
+        615
       ]
     },
     {
       "graph_node_id": 29,
       "operator": "Bufferize",
       "in_channels": [
-        560,
-        464
+        501,
+        574
       ],
       "out_channels": [
-        518,
-        517
+        490,
+        494
       ]
     },
     {
       "graph_node_id": 33,
       "operator": "Bufferize",
       "in_channels": [
-        570,
-        477
+        541,
+        559
       ],
       "out_channels": [
-        617,
-        478
+        602,
+        475
       ]
     },
     {
       "graph_node_id": 3,
       "operator": "AddressReaderRef",
       "in_channels": [
-        629
+        542
       ],
       "out_channels": [
-        590
+        575
       ]
     },
     {
       "graph_node_id": 7,
       "operator": "AddressReaderRef",
       "in_channels": [
-        595
+        615
       ],
       "out_channels": [
-        624
+        556
       ]
     },
     {
       "graph_node_id": 1,
       "operator": "Bufferize",
       "in_channels": [
-        627,
-        554
+        467,
+        485
       ],
       "out_channels": [
-        584,
-        554
+        550,
+        485
       ]
     },
     {
       "graph_node_id": 76,
       "operator": "RepeatStatic",
       "in_channels": [
-        517
-      ],
-      "out_channels": [
-        464
-      ]
-    },
-    {
-      "graph_node_id": 70,
-      "operator": "Broadcast",
-      "in_channels": [
-        518
-      ],
-      "out_channels": [
-        467,
-        566
-      ]
-    },
-    {
-      "graph_node_id": 64,
-      "operator": "Broadcast",
-      "in_channels": [
-        584
-      ],
-      "out_channels": [
-        450,
-        606
-      ]
-    },
-    {
-      "graph_node_id": 77,
-      "operator": "RepeatRef",
-      "in_channels": [
-        478,
-        467
-      ],
-      "out_channels": [
-        477
-      ]
-    },
-    {
-      "graph_node_id": 78,
-      "operator": "Bufferize",
-      "in_channels": [
-        617,
-        622
-      ],
-      "out_channels": [
-        515,
-        465
-      ]
-    },
-    {
-      "graph_node_id": 79,
-      "operator": "RepeatStatic",
-      "in_channels": [
-        465
-      ],
-      "out_channels": [
-        622
-      ]
-    },
-    {
-      "graph_node_id": 80,
-      "operator": "Bufferize",
-      "in_channels": [
-        566,
-        512
-      ],
-      "out_channels": [
-        540,
-        466
-      ]
-    },
-    {
-      "graph_node_id": 81,
-      "operator": "RepeatStatic",
-      "in_channels": [
-        466
-      ],
-      "out_channels": [
-        512
-      ]
-    },
-    {
-      "graph_node_id": 36,
-      "operator": "Map",
-      "in_channels": [
-        515,
-        540
-      ],
-      "out_channels": [
-        571
-      ]
-    },
-    {
-      "graph_node_id": 82,
-      "operator": "Passthrough",
-      "in_channels": [
-        571
-      ],
-      "out_channels": [
-        506
-      ]
-    },
-    {
-      "graph_node_id": 83,
-      "operator": "Bufferize",
-      "in_channels": [
-        450,
-        520
-      ],
-      "out_channels": [
-        460,
-        541
-      ]
-    },
-    {
-      "graph_node_id": 84,
-      "operator": "RepeatStatic",
-      "in_channels": [
-        541
-      ],
-      "out_channels": [
-        520
-      ]
-    },
-    {
-      "graph_node_id": 85,
-      "operator": "Bufferize",
-      "in_channels": [
-        590,
-        528
-      ],
-      "out_channels": [
-        523,
-        452
-      ]
-    },
-    {
-      "graph_node_id": 86,
-      "operator": "RepeatStatic",
-      "in_channels": [
-        452
-      ],
-      "out_channels": [
-        528
-      ]
-    },
-    {
-      "graph_node_id": 4,
-      "operator": "Map",
-      "in_channels": [
-        460,
-        523
-      ],
-      "out_channels": [
-        613
-      ]
-    },
-    {
-      "graph_node_id": 87,
-      "operator": "Passthrough",
-      "in_channels": [
-        613
-      ],
-      "out_channels": [
-        609
-      ]
-    },
-    {
-      "graph_node_id": 88,
-      "operator": "Bufferize",
-      "in_channels": [
-        606,
-        581
-      ],
-      "out_channels": [
-        500,
-        522
-      ]
-    },
-    {
-      "graph_node_id": 89,
-      "operator": "RepeatStatic",
-      "in_channels": [
-        522
-      ],
-      "out_channels": [
-        581
-      ]
-    },
-    {
-      "graph_node_id": 90,
-      "operator": "Bufferize",
-      "in_channels": [
-        624,
-        451
-      ],
-      "out_channels": [
-        461,
-        498
-      ]
-    },
-    {
-      "graph_node_id": 91,
-      "operator": "RepeatStatic",
-      "in_channels": [
-        498
-      ],
-      "out_channels": [
-        451
-      ]
-    },
-    {
-      "graph_node_id": 8,
-      "operator": "Map",
-      "in_channels": [
-        500,
-        461
-      ],
-      "out_channels": [
-        453
-      ]
-    },
-    {
-      "graph_node_id": 92,
-      "operator": "Passthrough",
-      "in_channels": [
-        453
-      ],
-      "out_channels": [
-        480
-      ]
-    },
-    {
-      "graph_node_id": 95,
-      "operator": "AccumBigTile",
-      "in_channels": [
-        506,
-        578
-      ],
-      "out_channels": [
-        502,
-        623
-      ]
-    },
-    {
-      "graph_node_id": 96,
-      "operator": "Bufferize",
-      "in_channels": [
-        502,
-        591
-      ],
-      "out_channels": [
-        578,
-        591
-      ]
-    },
-    {
-      "graph_node_id": 73,
-      "operator": "Bufferize",
-      "in_channels": [
-        623,
-        556
-      ],
-      "out_channels": [
-        537,
-        556
-      ]
-    },
-    {
-      "graph_node_id": 99,
-      "operator": "AccumBigTile",
-      "in_channels": [
-        609,
-        551
-      ],
-      "out_channels": [
-        487,
-        459
-      ]
-    },
-    {
-      "graph_node_id": 100,
-      "operator": "Bufferize",
-      "in_channels": [
-        487,
-        582
-      ],
-      "out_channels": [
-        551,
-        582
-      ]
-    },
-    {
-      "graph_node_id": 74,
-      "operator": "Bufferize",
-      "in_channels": [
-        459,
-        526
-      ],
-      "out_channels": [
-        529,
-        526
-      ]
-    },
-    {
-      "graph_node_id": 103,
-      "operator": "AccumBigTile",
-      "in_channels": [
-        480,
-        483
-      ],
-      "out_channels": [
-        614,
-        499
-      ]
-    },
-    {
-      "graph_node_id": 104,
-      "operator": "Bufferize",
-      "in_channels": [
-        614,
-        547
-      ],
-      "out_channels": [
-        483,
-        547
-      ]
-    },
-    {
-      "graph_node_id": 75,
-      "operator": "Bufferize",
-      "in_channels": [
-        499,
-        524
-      ],
-      "out_channels": [
-        552,
-        524
-      ]
-    },
-    {
-      "graph_node_id": 38,
-      "operator": "Bufferize",
-      "in_channels": [
-        537,
-        473
-      ],
-      "out_channels": [
-        612,
-        559
-      ]
-    },
-    {
-      "graph_node_id": 6,
-      "operator": "Bufferize",
-      "in_channels": [
-        529,
-        588
-      ],
-      "out_channels": [
-        607,
-        588
-      ]
-    },
-    {
-      "graph_node_id": 10,
-      "operator": "Bufferize",
-      "in_channels": [
-        552,
-        514
-      ],
-      "out_channels": [
-        532,
-        544
-      ]
-    },
-    {
-      "graph_node_id": 65,
-      "operator": "Broadcast",
-      "in_channels": [
-        607
-      ],
-      "out_channels": [
-        610,
-        501
-      ]
-    },
-    {
-      "graph_node_id": 66,
-      "operator": "Broadcast",
-      "in_channels": [
-        532
-      ],
-      "out_channels": [
-        503,
-        521
-      ]
-    },
-    {
-      "graph_node_id": 105,
-      "operator": "RepeatRef",
-      "in_channels": [
-        544,
-        610
-      ],
-      "out_channels": [
-        514
-      ]
-    },
-    {
-      "graph_node_id": 14,
-      "operator": "Bufferize",
-      "in_channels": [
-        501,
-        507
-      ],
-      "out_channels": [
-        490,
-        577
-      ]
-    },
-    {
-      "graph_node_id": 17,
-      "operator": "Bufferize",
-      "in_channels": [
-        521,
-        516
-      ],
-      "out_channels": [
-        579,
-        516
-      ]
-    },
-    {
-      "graph_node_id": 106,
-      "operator": "RepeatRef",
-      "in_channels": [
-        577,
-        503
-      ],
-      "out_channels": [
-        507
-      ]
-    },
-    {
-      "graph_node_id": 107,
-      "operator": "Bufferize",
-      "in_channels": [
-        490,
-        510
-      ],
-      "out_channels": [
-        535,
-        489
-      ]
-    },
-    {
-      "graph_node_id": 108,
-      "operator": "RepeatStatic",
-      "in_channels": [
-        489
-      ],
-      "out_channels": [
-        510
-      ]
-    },
-    {
-      "graph_node_id": 109,
-      "operator": "Bufferize",
-      "in_channels": [
-        579,
-        457
-      ],
-      "out_channels": [
-        530,
-        605
-      ]
-    },
-    {
-      "graph_node_id": 110,
-      "operator": "RepeatStatic",
-      "in_channels": [
-        605
-      ],
-      "out_channels": [
-        457
-      ]
-    },
-    {
-      "graph_node_id": 19,
-      "operator": "Map",
-      "in_channels": [
-        535,
-        530
-      ],
-      "out_channels": [
-        628
-      ]
-    },
-    {
-      "graph_node_id": 111,
-      "operator": "Passthrough",
-      "in_channels": [
-        628
-      ],
-      "out_channels": [
-        600
-      ]
-    },
-    {
-      "graph_node_id": 114,
-      "operator": "AccumBigTile",
-      "in_channels": [
-        600,
-        594
-      ],
-      "out_channels": [
-        553,
-        587
-      ]
-    },
-    {
-      "graph_node_id": 115,
-      "operator": "Bufferize",
-      "in_channels": [
-        553,
-        561
-      ],
-      "out_channels": [
-        594,
-        561
-      ]
-    },
-    {
-      "graph_node_id": 21,
-      "operator": "Broadcast",
-      "in_channels": [
-        587
-      ],
-      "out_channels": [
-        558,
-        471,
-        603
-      ]
-    },
-    {
-      "graph_node_id": 160,
-      "operator": "Map",
-      "in_channels": [
-        558
-      ],
-      "out_channels": [
-        616
-      ]
-    },
-    {
-      "graph_node_id": 161,
-      "operator": "Map",
-      "in_channels": [
-        471,
-        603
-      ],
-      "out_channels": [
-        531
-      ]
-    },
-    {
-      "graph_node_id": 162,
-      "operator": "Map",
-      "in_channels": [
-        531
-      ],
-      "out_channels": [
-        458
-      ]
-    },
-    {
-      "graph_node_id": 163,
-      "operator": "Map",
-      "in_channels": [
-        616,
-        458
-      ],
-      "out_channels": [
-        619
-      ]
-    },
-    {
-      "graph_node_id": 67,
-      "operator": "Broadcast",
-      "in_channels": [
-        619
-      ],
-      "out_channels": [
-        527,
-        568
-      ]
-    },
-    {
-      "graph_node_id": 118,
-      "operator": "AccumBigTile",
-      "in_channels": [
-        527,
-        621
-      ],
-      "out_channels": [
-        550,
-        580
-      ]
-    },
-    {
-      "graph_node_id": 119,
-      "operator": "Bufferize",
-      "in_channels": [
-        550,
         494
-      ],
-      "out_channels": [
-        621,
-        494
-      ]
-    },
-    {
-      "graph_node_id": 24,
-      "operator": "Bufferize",
-      "in_channels": [
-        568,
-        463
-      ],
-      "out_channels": [
-        601,
-        463
-      ]
-    },
-    {
-      "graph_node_id": 120,
-      "operator": "Passthrough",
-      "in_channels": [
-        580
-      ],
-      "out_channels": [
-        586
-      ]
-    },
-    {
-      "graph_node_id": 121,
-      "operator": "RepeatStatic",
-      "in_channels": [
-        586
-      ],
-      "out_channels": [
-        492
-      ]
-    },
-    {
-      "graph_node_id": 122,
-      "operator": "Map",
-      "in_channels": [
-        492
-      ],
-      "out_channels": [
-        491
-      ]
-    },
-    {
-      "graph_node_id": 68,
-      "operator": "Broadcast",
-      "in_channels": [
-        601
-      ],
-      "out_channels": [
-        481,
-        546
-      ]
-    },
-    {
-      "graph_node_id": 123,
-      "operator": "Bufferize",
-      "in_channels": [
-        491,
-        533
-      ],
-      "out_channels": [
-        468,
-        555
-      ]
-    },
-    {
-      "graph_node_id": 124,
-      "operator": "RepeatRef",
-      "in_channels": [
-        555,
-        481
-      ],
-      "out_channels": [
-        533
-      ]
-    },
-    {
-      "graph_node_id": 125,
-      "operator": "RepeatStatic",
-      "in_channels": [
-        468
-      ],
-      "out_channels": [
-        562
-      ]
-    },
-    {
-      "graph_node_id": 126,
-      "operator": "Flatten",
-      "in_channels": [
-        562
-      ],
-      "out_channels": [
-        625
-      ]
-    },
-    {
-      "graph_node_id": 27,
-      "operator": "Map",
-      "in_channels": [
-        546,
-        625
-      ],
-      "out_channels": [
-        564
-      ]
-    },
-    {
-      "graph_node_id": 69,
-      "operator": "Broadcast",
-      "in_channels": [
-        564
-      ],
-      "out_channels": [
-        534,
-        618
-      ]
-    },
-    {
-      "graph_node_id": 127,
-      "operator": "RepeatRef",
-      "in_channels": [
-        559,
-        618
-      ],
-      "out_channels": [
-        473
-      ]
-    },
-    {
-      "graph_node_id": 39,
-      "operator": "Bufferize",
-      "in_channels": [
-        534,
-        508
-      ],
-      "out_channels": [
-        567,
-        469
-      ]
-    },
-    {
-      "graph_node_id": 128,
-      "operator": "RepeatStatic",
-      "in_channels": [
-        469
-      ],
-      "out_channels": [
-        508
-      ]
-    },
-    {
-      "graph_node_id": 129,
-      "operator": "Bufferize",
-      "in_channels": [
-        567,
-        598
-      ],
-      "out_channels": [
-        565,
-        488
-      ]
-    },
-    {
-      "graph_node_id": 130,
-      "operator": "RepeatStatic",
-      "in_channels": [
-        488
-      ],
-      "out_channels": [
-        598
-      ]
-    },
-    {
-      "graph_node_id": 131,
-      "operator": "Bufferize",
-      "in_channels": [
-        612,
-        569
-      ],
-      "out_channels": [
-        536,
-        484
-      ]
-    },
-    {
-      "graph_node_id": 132,
-      "operator": "RepeatStatic",
-      "in_channels": [
-        484
-      ],
-      "out_channels": [
-        569
-      ]
-    },
-    {
-      "graph_node_id": 44,
-      "operator": "Map",
-      "in_channels": [
-        565,
-        536
-      ],
-      "out_channels": [
-        549
-      ]
-    },
-    {
-      "graph_node_id": 133,
-      "operator": "Passthrough",
-      "in_channels": [
-        549
-      ],
-      "out_channels": [
-        626
-      ]
-    },
-    {
-      "graph_node_id": 136,
-      "operator": "AccumBigTile",
-      "in_channels": [
-        626,
-        454
-      ],
-      "out_channels": [
-        470,
-        593
-      ]
-    },
-    {
-      "graph_node_id": 137,
-      "operator": "Bufferize",
-      "in_channels": [
-        470,
-        485
-      ],
-      "out_channels": [
-        454,
-        485
-      ]
-    },
-    {
-      "graph_node_id": 71,
-      "operator": "Broadcast",
-      "in_channels": [
-        519
-      ],
-      "out_channels": [
-        496,
-        525,
-        482
-      ]
-    },
-    {
-      "graph_node_id": 72,
-      "operator": "Broadcast",
-      "in_channels": [
-        593
-      ],
-      "out_channels": [
-        504,
-        519
-      ]
-    },
-    {
-      "graph_node_id": 140,
-      "operator": "AccumBigTile",
-      "in_channels": [
-        525,
-        572
-      ],
-      "out_channels": [
-        563,
-        573
-      ]
-    },
-    {
-      "graph_node_id": 141,
-      "operator": "Bufferize",
-      "in_channels": [
-        563,
-        472
-      ],
-      "out_channels": [
-        572,
-        472
-      ]
-    },
-    {
-      "graph_node_id": 52,
-      "operator": "Map",
-      "in_channels": [
-        482,
-        504
-      ],
-      "out_channels": [
-        596
-      ]
-    },
-    {
-      "graph_node_id": 46,
-      "operator": "Bufferize",
-      "in_channels": [
-        496,
-        599
-      ],
-      "out_channels": [
-        620,
-        599
-      ]
-    },
-    {
-      "graph_node_id": 142,
-      "operator": "Passthrough",
-      "in_channels": [
-        573
-      ],
-      "out_channels": [
-        509
-      ]
-    },
-    {
-      "graph_node_id": 143,
-      "operator": "RepeatStatic",
-      "in_channels": [
-        509
-      ],
-      "out_channels": [
-        456
-      ]
-    },
-    {
-      "graph_node_id": 144,
-      "operator": "Map",
-      "in_channels": [
-        456
-      ],
-      "out_channels": [
-        543
-      ]
-    },
-    {
-      "graph_node_id": 147,
-      "operator": "AccumBigTile",
-      "in_channels": [
-        596,
-        495
-      ],
-      "out_channels": [
-        597,
-        548
-      ]
-    },
-    {
-      "graph_node_id": 148,
-      "operator": "Bufferize",
-      "in_channels": [
-        597,
-        474
-      ],
-      "out_channels": [
-        495,
-        474
-      ]
-    },
-    {
-      "graph_node_id": 50,
-      "operator": "Map",
-      "in_channels": [
-        543
-      ],
-      "out_channels": [
-        475
-      ]
-    },
-    {
-      "graph_node_id": 149,
-      "operator": "Passthrough",
-      "in_channels": [
-        548
-      ],
-      "out_channels": [
-        538
-      ]
-    },
-    {
-      "graph_node_id": 150,
-      "operator": "RepeatStatic",
-      "in_channels": [
-        538
-      ],
-      "out_channels": [
-        497
-      ]
-    },
-    {
-      "graph_node_id": 151,
-      "operator": "Map",
-      "in_channels": [
-        497
-      ],
-      "out_channels": [
-        592
-      ]
-    },
-    {
-      "graph_node_id": 152,
-      "operator": "Bufferize",
-      "in_channels": [
-        475,
-        615
-      ],
-      "out_channels": [
-        542,
-        611
-      ]
-    },
-    {
-      "graph_node_id": 153,
-      "operator": "RepeatStatic",
-      "in_channels": [
-        611
-      ],
-      "out_channels": [
-        615
-      ]
-    },
-    {
-      "graph_node_id": 55,
-      "operator": "Map",
-      "in_channels": [
-        592
       ],
       "out_channels": [
         574
       ]
     },
     {
-      "graph_node_id": 72,
+      "graph_node_id": 70,
       "operator": "Broadcast",
       "in_channels": [
-        542
+        490
       ],
       "out_channels": [
-        575,
-        608,
-        476
+        520,
+        547
       ]
     },
     {
-      "graph_node_id": 154,
+      "graph_node_id": 64,
+      "operator": "Broadcast",
+      "in_channels": [
+        550
+      ],
+      "out_channels": [
+        554,
+        585
+      ]
+    },
+    {
+      "graph_node_id": 77,
+      "operator": "RepeatRef",
+      "in_channels": [
+        475,
+        520
+      ],
+      "out_channels": [
+        559
+      ]
+    },
+    {
+      "graph_node_id": 78,
       "operator": "Bufferize",
       "in_channels": [
-        574,
-        602
+        602,
+        465
       ],
       "out_channels": [
-        583,
-        589
+        573,
+        590
       ]
     },
     {
-      "graph_node_id": 155,
+      "graph_node_id": 79,
       "operator": "RepeatStatic",
       "in_channels": [
-        589
+        590
       ],
       "out_channels": [
-        602
+        465
       ]
     },
     {
-      "graph_node_id": 156,
+      "graph_node_id": 80,
+      "operator": "Bufferize",
+      "in_channels": [
+        547,
+        619
+      ],
+      "out_channels": [
+        606,
+        570
+      ]
+    },
+    {
+      "graph_node_id": 81,
       "operator": "RepeatStatic",
       "in_channels": [
-        575
+        570
       ],
       "out_channels": [
-        604
+        619
       ]
     },
     {
-      "graph_node_id": 157,
-      "operator": "Flatten",
-      "in_channels": [
-        604
-      ],
-      "out_channels": [
-        493
-      ]
-    },
-    {
-      "graph_node_id": 57,
+      "graph_node_id": 36,
       "operator": "Map",
       "in_channels": [
-        620,
+        573,
+        606
+      ],
+      "out_channels": [
+        527
+      ]
+    },
+    {
+      "graph_node_id": 82,
+      "operator": "Passthrough",
+      "in_channels": [
+        527
+      ],
+      "out_channels": [
+        534
+      ]
+    },
+    {
+      "graph_node_id": 83,
+      "operator": "Bufferize",
+      "in_channels": [
+        554,
+        580
+      ],
+      "out_channels": [
+        622,
+        536
+      ]
+    },
+    {
+      "graph_node_id": 84,
+      "operator": "RepeatStatic",
+      "in_channels": [
+        536
+      ],
+      "out_channels": [
+        580
+      ]
+    },
+    {
+      "graph_node_id": 85,
+      "operator": "Bufferize",
+      "in_channels": [
+        575,
         493
+      ],
+      "out_channels": [
+        555,
+        463
+      ]
+    },
+    {
+      "graph_node_id": 86,
+      "operator": "RepeatStatic",
+      "in_channels": [
+        463
+      ],
+      "out_channels": [
+        493
+      ]
+    },
+    {
+      "graph_node_id": 4,
+      "operator": "Map",
+      "in_channels": [
+        622,
+        555
       ],
       "out_channels": [
         505
       ]
     },
     {
-      "graph_node_id": 58,
+      "graph_node_id": 87,
+      "operator": "Passthrough",
+      "in_channels": [
+        505
+      ],
+      "out_channels": [
+        538
+      ]
+    },
+    {
+      "graph_node_id": 88,
+      "operator": "Bufferize",
+      "in_channels": [
+        585,
+        517
+      ],
+      "out_channels": [
+        611,
+        601
+      ]
+    },
+    {
+      "graph_node_id": 89,
+      "operator": "RepeatStatic",
+      "in_channels": [
+        601
+      ],
+      "out_channels": [
+        517
+      ]
+    },
+    {
+      "graph_node_id": 90,
+      "operator": "Bufferize",
+      "in_channels": [
+        556,
+        543
+      ],
+      "out_channels": [
+        565,
+        479
+      ]
+    },
+    {
+      "graph_node_id": 91,
+      "operator": "RepeatStatic",
+      "in_channels": [
+        479
+      ],
+      "out_channels": [
+        543
+      ]
+    },
+    {
+      "graph_node_id": 8,
       "operator": "Map",
       "in_channels": [
-        608,
+        611,
+        565
+      ],
+      "out_channels": [
+        568
+      ]
+    },
+    {
+      "graph_node_id": 92,
+      "operator": "Passthrough",
+      "in_channels": [
+        568
+      ],
+      "out_channels": [
+        594
+      ]
+    },
+    {
+      "graph_node_id": 95,
+      "operator": "AccumBigTile",
+      "in_channels": [
+        534,
+        447
+      ],
+      "out_channels": [
+        500,
+        519
+      ]
+    },
+    {
+      "graph_node_id": 96,
+      "operator": "Bufferize",
+      "in_channels": [
+        500,
+        603
+      ],
+      "out_channels": [
+        447,
+        603
+      ]
+    },
+    {
+      "graph_node_id": 73,
+      "operator": "Bufferize",
+      "in_channels": [
+        519,
+        591
+      ],
+      "out_channels": [
+        539,
+        591
+      ]
+    },
+    {
+      "graph_node_id": 99,
+      "operator": "AccumBigTile",
+      "in_channels": [
+        538,
+        516
+      ],
+      "out_channels": [
+        548,
+        492
+      ]
+    },
+    {
+      "graph_node_id": 100,
+      "operator": "Bufferize",
+      "in_channels": [
+        548,
+        457
+      ],
+      "out_channels": [
+        516,
+        457
+      ]
+    },
+    {
+      "graph_node_id": 74,
+      "operator": "Bufferize",
+      "in_channels": [
+        492,
         476
       ],
       "out_channels": [
-        576
+        474,
+        476
+      ]
+    },
+    {
+      "graph_node_id": 103,
+      "operator": "AccumBigTile",
+      "in_channels": [
+        594,
+        507
+      ],
+      "out_channels": [
+        496,
+        557
+      ]
+    },
+    {
+      "graph_node_id": 104,
+      "operator": "Bufferize",
+      "in_channels": [
+        496,
+        488
+      ],
+      "out_channels": [
+        507,
+        488
+      ]
+    },
+    {
+      "graph_node_id": 75,
+      "operator": "Bufferize",
+      "in_channels": [
+        557,
+        567
+      ],
+      "out_channels": [
+        576,
+        567
+      ]
+    },
+    {
+      "graph_node_id": 38,
+      "operator": "Bufferize",
+      "in_channels": [
+        539,
+        458
+      ],
+      "out_channels": [
+        616,
+        528
+      ]
+    },
+    {
+      "graph_node_id": 6,
+      "operator": "Bufferize",
+      "in_channels": [
+        474,
+        593
+      ],
+      "out_channels": [
+        495,
+        593
+      ]
+    },
+    {
+      "graph_node_id": 10,
+      "operator": "Bufferize",
+      "in_channels": [
+        576,
+        540
+      ],
+      "out_channels": [
+        564,
+        503
+      ]
+    },
+    {
+      "graph_node_id": 65,
+      "operator": "Broadcast",
+      "in_channels": [
+        495
+      ],
+      "out_channels": [
+        609,
+        572
+      ]
+    },
+    {
+      "graph_node_id": 66,
+      "operator": "Broadcast",
+      "in_channels": [
+        564
+      ],
+      "out_channels": [
+        461,
+        566
+      ]
+    },
+    {
+      "graph_node_id": 105,
+      "operator": "RepeatRef",
+      "in_channels": [
+        503,
+        609
+      ],
+      "out_channels": [
+        540
+      ]
+    },
+    {
+      "graph_node_id": 14,
+      "operator": "Bufferize",
+      "in_channels": [
+        572,
+        477
+      ],
+      "out_channels": [
+        623,
+        596
+      ]
+    },
+    {
+      "graph_node_id": 17,
+      "operator": "Bufferize",
+      "in_channels": [
+        566,
+        620
+      ],
+      "out_channels": [
+        577,
+        620
+      ]
+    },
+    {
+      "graph_node_id": 106,
+      "operator": "RepeatRef",
+      "in_channels": [
+        596,
+        461
+      ],
+      "out_channels": [
+        477
+      ]
+    },
+    {
+      "graph_node_id": 107,
+      "operator": "Bufferize",
+      "in_channels": [
+        623,
+        558
+      ],
+      "out_channels": [
+        523,
+        502
+      ]
+    },
+    {
+      "graph_node_id": 108,
+      "operator": "RepeatStatic",
+      "in_channels": [
+        502
+      ],
+      "out_channels": [
+        558
+      ]
+    },
+    {
+      "graph_node_id": 109,
+      "operator": "Bufferize",
+      "in_channels": [
+        577,
+        569
+      ],
+      "out_channels": [
+        510,
+        535
+      ]
+    },
+    {
+      "graph_node_id": 110,
+      "operator": "RepeatStatic",
+      "in_channels": [
+        535
+      ],
+      "out_channels": [
+        569
+      ]
+    },
+    {
+      "graph_node_id": 19,
+      "operator": "Map",
+      "in_channels": [
+        523,
+        510
+      ],
+      "out_channels": [
+        473
+      ]
+    },
+    {
+      "graph_node_id": 111,
+      "operator": "Passthrough",
+      "in_channels": [
+        473
+      ],
+      "out_channels": [
+        613
+      ]
+    },
+    {
+      "graph_node_id": 114,
+      "operator": "AccumBigTile",
+      "in_channels": [
+        613,
+        544
+      ],
+      "out_channels": [
+        499,
+        582
+      ]
+    },
+    {
+      "graph_node_id": 115,
+      "operator": "Bufferize",
+      "in_channels": [
+        499,
+        468
+      ],
+      "out_channels": [
+        544,
+        468
+      ]
+    },
+    {
+      "graph_node_id": 21,
+      "operator": "Broadcast",
+      "in_channels": [
+        582
+      ],
+      "out_channels": [
+        504,
+        506,
+        497
+      ]
+    },
+    {
+      "graph_node_id": 160,
+      "operator": "Map",
+      "in_channels": [
+        504
+      ],
+      "out_channels": [
+        560
+      ]
+    },
+    {
+      "graph_node_id": 161,
+      "operator": "Map",
+      "in_channels": [
+        506,
+        497
+      ],
+      "out_channels": [
+        508
+      ]
+    },
+    {
+      "graph_node_id": 162,
+      "operator": "Map",
+      "in_channels": [
+        508
+      ],
+      "out_channels": [
+        524
+      ]
+    },
+    {
+      "graph_node_id": 163,
+      "operator": "Map",
+      "in_channels": [
+        560,
+        524
+      ],
+      "out_channels": [
+        511
+      ]
+    },
+    {
+      "graph_node_id": 67,
+      "operator": "Broadcast",
+      "in_channels": [
+        511
+      ],
+      "out_channels": [
+        513,
+        551
+      ]
+    },
+    {
+      "graph_node_id": 118,
+      "operator": "AccumBigTile",
+      "in_channels": [
+        513,
+        449
+      ],
+      "out_channels": [
+        522,
+        466
+      ]
+    },
+    {
+      "graph_node_id": 119,
+      "operator": "Bufferize",
+      "in_channels": [
+        522,
+        617
+      ],
+      "out_channels": [
+        449,
+        617
+      ]
+    },
+    {
+      "graph_node_id": 24,
+      "operator": "Bufferize",
+      "in_channels": [
+        551,
+        533
+      ],
+      "out_channels": [
+        452,
+        533
+      ]
+    },
+    {
+      "graph_node_id": 120,
+      "operator": "Passthrough",
+      "in_channels": [
+        466
+      ],
+      "out_channels": [
+        478
+      ]
+    },
+    {
+      "graph_node_id": 121,
+      "operator": "RepeatStatic",
+      "in_channels": [
+        478
+      ],
+      "out_channels": [
+        460
+      ]
+    },
+    {
+      "graph_node_id": 122,
+      "operator": "Map",
+      "in_channels": [
+        460
+      ],
+      "out_channels": [
+        618
+      ]
+    },
+    {
+      "graph_node_id": 68,
+      "operator": "Broadcast",
+      "in_channels": [
+        452
+      ],
+      "out_channels": [
+        583,
+        486
+      ]
+    },
+    {
+      "graph_node_id": 123,
+      "operator": "Bufferize",
+      "in_channels": [
+        618,
+        529
+      ],
+      "out_channels": [
+        621,
+        469
+      ]
+    },
+    {
+      "graph_node_id": 124,
+      "operator": "RepeatRef",
+      "in_channels": [
+        469,
+        583
+      ],
+      "out_channels": [
+        529
+      ]
+    },
+    {
+      "graph_node_id": 125,
+      "operator": "RepeatStatic",
+      "in_channels": [
+        621
+      ],
+      "out_channels": [
+        545
+      ]
+    },
+    {
+      "graph_node_id": 126,
+      "operator": "Flatten",
+      "in_channels": [
+        545
+      ],
+      "out_channels": [
+        448
+      ]
+    },
+    {
+      "graph_node_id": 27,
+      "operator": "Map",
+      "in_channels": [
+        486,
+        448
+      ],
+      "out_channels": [
+        462
+      ]
+    },
+    {
+      "graph_node_id": 69,
+      "operator": "Broadcast",
+      "in_channels": [
+        462
+      ],
+      "out_channels": [
+        595,
+        481
+      ]
+    },
+    {
+      "graph_node_id": 127,
+      "operator": "RepeatRef",
+      "in_channels": [
+        528,
+        481
+      ],
+      "out_channels": [
+        458
+      ]
+    },
+    {
+      "graph_node_id": 39,
+      "operator": "Bufferize",
+      "in_channels": [
+        595,
+        487
+      ],
+      "out_channels": [
+        599,
+        509
+      ]
+    },
+    {
+      "graph_node_id": 128,
+      "operator": "RepeatStatic",
+      "in_channels": [
+        509
+      ],
+      "out_channels": [
+        487
+      ]
+    },
+    {
+      "graph_node_id": 129,
+      "operator": "Bufferize",
+      "in_channels": [
+        599,
+        612
+      ],
+      "out_channels": [
+        450,
+        537
+      ]
+    },
+    {
+      "graph_node_id": 130,
+      "operator": "RepeatStatic",
+      "in_channels": [
+        537
+      ],
+      "out_channels": [
+        612
+      ]
+    },
+    {
+      "graph_node_id": 131,
+      "operator": "Bufferize",
+      "in_channels": [
+        616,
+        472
+      ],
+      "out_channels": [
+        525,
+        589
+      ]
+    },
+    {
+      "graph_node_id": 132,
+      "operator": "RepeatStatic",
+      "in_channels": [
+        589
+      ],
+      "out_channels": [
+        472
+      ]
+    },
+    {
+      "graph_node_id": 44,
+      "operator": "Map",
+      "in_channels": [
+        450,
+        525
+      ],
+      "out_channels": [
+        597
+      ]
+    },
+    {
+      "graph_node_id": 133,
+      "operator": "Passthrough",
+      "in_channels": [
+        597
+      ],
+      "out_channels": [
+        480
+      ]
+    },
+    {
+      "graph_node_id": 136,
+      "operator": "AccumBigTile",
+      "in_channels": [
+        480,
+        604
+      ],
+      "out_channels": [
+        600,
+        451
+      ]
+    },
+    {
+      "graph_node_id": 137,
+      "operator": "Bufferize",
+      "in_channels": [
+        600,
+        482
+      ],
+      "out_channels": [
+        604,
+        482
+      ]
+    },
+    {
+      "graph_node_id": 71,
+      "operator": "Broadcast",
+      "in_channels": [
+        483
+      ],
+      "out_channels": [
+        581,
+        578,
+        521
+      ]
+    },
+    {
+      "graph_node_id": 72,
+      "operator": "Broadcast",
+      "in_channels": [
+        451
+      ],
+      "out_channels": [
+        549,
+        483
+      ]
+    },
+    {
+      "graph_node_id": 140,
+      "operator": "AccumBigTile",
+      "in_channels": [
+        578,
+        471
+      ],
+      "out_channels": [
+        584,
+        553
+      ]
+    },
+    {
+      "graph_node_id": 141,
+      "operator": "Bufferize",
+      "in_channels": [
+        584,
+        512
+      ],
+      "out_channels": [
+        471,
+        512
+      ]
+    },
+    {
+      "graph_node_id": 52,
+      "operator": "Map",
+      "in_channels": [
+        521,
+        549
+      ],
+      "out_channels": [
+        579
+      ]
+    },
+    {
+      "graph_node_id": 46,
+      "operator": "Bufferize",
+      "in_channels": [
+        581,
+        514
+      ],
+      "out_channels": [
+        515,
+        514
+      ]
+    },
+    {
+      "graph_node_id": 142,
+      "operator": "Passthrough",
+      "in_channels": [
+        553
+      ],
+      "out_channels": [
+        561
+      ]
+    },
+    {
+      "graph_node_id": 143,
+      "operator": "RepeatStatic",
+      "in_channels": [
+        561
+      ],
+      "out_channels": [
+        571
+      ]
+    },
+    {
+      "graph_node_id": 144,
+      "operator": "Map",
+      "in_channels": [
+        571
+      ],
+      "out_channels": [
+        605
+      ]
+    },
+    {
+      "graph_node_id": 147,
+      "operator": "AccumBigTile",
+      "in_channels": [
+        579,
+        598
+      ],
+      "out_channels": [
+        498,
+        546
+      ]
+    },
+    {
+      "graph_node_id": 148,
+      "operator": "Bufferize",
+      "in_channels": [
+        498,
+        491
+      ],
+      "out_channels": [
+        598,
+        491
+      ]
+    },
+    {
+      "graph_node_id": 50,
+      "operator": "Map",
+      "in_channels": [
+        605
+      ],
+      "out_channels": [
+        586
+      ]
+    },
+    {
+      "graph_node_id": 149,
+      "operator": "Passthrough",
+      "in_channels": [
+        546
+      ],
+      "out_channels": [
+        562
+      ]
+    },
+    {
+      "graph_node_id": 150,
+      "operator": "RepeatStatic",
+      "in_channels": [
+        562
+      ],
+      "out_channels": [
+        530
+      ]
+    },
+    {
+      "graph_node_id": 151,
+      "operator": "Map",
+      "in_channels": [
+        530
+      ],
+      "out_channels": [
+        464
+      ]
+    },
+    {
+      "graph_node_id": 152,
+      "operator": "Bufferize",
+      "in_channels": [
+        586,
+        608
+      ],
+      "out_channels": [
+        531,
+        470
+      ]
+    },
+    {
+      "graph_node_id": 153,
+      "operator": "RepeatStatic",
+      "in_channels": [
+        470
+      ],
+      "out_channels": [
+        608
+      ]
+    },
+    {
+      "graph_node_id": 55,
+      "operator": "Map",
+      "in_channels": [
+        464
+      ],
+      "out_channels": [
+        453
+      ]
+    },
+    {
+      "graph_node_id": 72,
+      "operator": "Broadcast",
+      "in_channels": [
+        531
+      ],
+      "out_channels": [
+        587,
+        526,
+        592
+      ]
+    },
+    {
+      "graph_node_id": 154,
+      "operator": "Bufferize",
+      "in_channels": [
+        453,
+        454
+      ],
+      "out_channels": [
+        455,
+        459
+      ]
+    },
+    {
+      "graph_node_id": 155,
+      "operator": "RepeatStatic",
+      "in_channels": [
+        459
+      ],
+      "out_channels": [
+        454
+      ]
+    },
+    {
+      "graph_node_id": 156,
+      "operator": "RepeatStatic",
+      "in_channels": [
+        587
+      ],
+      "out_channels": [
+        588
+      ]
+    },
+    {
+      "graph_node_id": 157,
+      "operator": "Flatten",
+      "in_channels": [
+        588
+      ],
+      "out_channels": [
+        610
+      ]
+    },
+    {
+      "graph_node_id": 57,
+      "operator": "Map",
+      "in_channels": [
+        515,
+        610
+      ],
+      "out_channels": [
+        563
+      ]
+    },
+    {
+      "graph_node_id": 58,
+      "operator": "Map",
+      "in_channels": [
+        526,
+        592
+      ],
+      "out_channels": [
+        456
       ]
     },
     {
       "graph_node_id": 59,
       "operator": "Map",
       "in_channels": [
-        583,
-        576
+        455,
+        456
       ],
       "out_channels": [
-        455
+        484
       ]
     },
     {
       "graph_node_id": 60,
       "operator": "Map",
       "in_channels": [
-        455
+        484
       ],
       "out_channels": [
-        545
+        552
       ]
     },
     {
       "graph_node_id": 158,
       "operator": "RepeatStatic",
       "in_channels": [
-        545
+        552
       ],
       "out_channels": [
-        513
+        532
       ]
     },
     {
       "graph_node_id": 159,
       "operator": "Flatten",
       "in_channels": [
-        513
+        532
       ],
       "out_channels": [
-        511
+        607
       ]
     },
     {
       "graph_node_id": 61,
       "operator": "Map",
       "in_channels": [
-        505,
-        511
+        563,
+        607
       ],
       "out_channels": [
-        479
+        518
       ]
     },
     {
       "graph_node_id": 62,
       "operator": "AddressWriter",
       "in_channels": [
-        479
+        518
       ],
       "out_channels": [
-        557
+        489
       ]
     },
     {
@@ -2027,36 +2015,9 @@
       "operator": "OrphanOutPrinter",
       "note": "AddressWriter output has no graph consumer",
       "in_channels": [
-        557
+        489
       ],
       "out_channels": []
-    },
-    {
-      "graph_node_id": 900000001,
-      "operator": "SyntheticInputBurst",
-      "in_channels": [],
-      "out_channels": [
-        486
-      ],
-      "tile_count": 4
-    },
-    {
-      "graph_node_id": 900000002,
-      "operator": "SyntheticInputBurst",
-      "in_channels": [],
-      "out_channels": [
-        539
-      ],
-      "tile_count": 4
-    },
-    {
-      "graph_node_id": 900000003,
-      "operator": "SyntheticInputBurst",
-      "in_channels": [],
-      "out_channels": [
-        462
-      ],
-      "tile_count": 4
     }
   ],
   "trace_hint": "Run with HWSIM_DF_TRACE=jsonl; field `ch` matches `dam_ch` here."

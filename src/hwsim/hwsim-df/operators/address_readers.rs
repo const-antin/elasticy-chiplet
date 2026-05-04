@@ -144,7 +144,6 @@ fn stop_for(r: u32, c: u32, sr: u32, sc: u32) -> u8 {
 pub struct LinearAddressReader {
     out_shape: Vec<SymTileDim>,
     dynamic_default: usize,
-    input: Receiver<Message>,
     output: Sender<Message>,
 }
 
@@ -152,17 +151,14 @@ impl LinearAddressReader {
     pub fn new(
         out_shape: Vec<SymTileDim>,
         dynamic_default: usize,
-        input: Receiver<Message>,
         output: Sender<Message>,
     ) -> Self {
         let s = Self {
             out_shape,
             dynamic_default,
-            input,
             output,
             context_info: ContextInfo::default(),
         };
-        s.input.attach_receiver(&s);
         s.output.attach_sender(&s);
         s
     }
@@ -181,7 +177,7 @@ impl Context for LinearAddressReader {
             let st = stop_of(&idx, &meta.extent, &meta.active);
             let at_fin = at_final_pos(&idx, &meta.extent, &meta.active);
             // BSV: Bool willBeDone = ((st == lastDim && lastDim != 0) || atFinalPos);
-            let will_done = (meta.last_dim != 0 && st == meta.last_dim) || at_fin;
+            let will_done = at_fin;
 
             enqueue_now(
                 &self.time,
@@ -199,19 +195,6 @@ impl Context for LinearAddressReader {
             }
             if bump(&mut idx, &meta.extent, &meta.active) {
                 break;
-            }
-        }
-
-        // Drain input so the upstream sender does not deadlock (see module doc).
-        loop {
-            match self.input.peek() {
-                PeekResult::Closed => break,
-                PeekResult::Nothing(t) => advance_on_nothing(&self.time, t),
-                PeekResult::Something(el) => {
-                    wait_until(&self.time, el.time);
-                    let _ = self.input.dequeue(&self.time);
-                    self.time.incr_cycles(1);
-                }
             }
         }
     }
@@ -265,6 +248,10 @@ impl Context for DynamicAddressReader {
 
     fn run(&mut self) {
         let meta = derive_meta(&self.out_shape, self.dynamic_default);
+        eprintln!(
+            "[DAR] trigger_rank={} last_dim={} total_tiles={} out_shape={:?}",
+            self.trigger_rank, meta.last_dim, meta.total_tiles, self.out_shape
+        );
 
         loop {
             // BSV: wait for qualifying pulse (st >= trigger_rank)
@@ -296,6 +283,7 @@ impl Context for DynamicAddressReader {
             // BSV: emit full burst (totalTiles tiles), walking the shape
             let mut idx = [0u32; MAX_RANK];
             let mut emitted: u32 = 0;
+            eprintln!("[DAR] burst start: input_st={} input_end={}", input_st, input_end);
 
             loop {
                 let st = stop_of(&idx, &meta.extent, &meta.active);
@@ -311,6 +299,9 @@ impl Context for DynamicAddressReader {
 
                 // BSV: EndToken end_token = (isLast && tpl_4(inner_tuple) == 1) ? 1 : 0;
                 let out_end = is_last && input_end;
+                if is_last {
+                    eprintln!("[DAR] burst end: stop_of={} out_st={} out_end={}", st, out_st, out_end);
+                }
 
                 enqueue_now(
                     &self.time,

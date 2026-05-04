@@ -31,6 +31,7 @@ pub mod placer;
 pub mod exp_taylor_pass;
 pub mod exp_silu_pass;
 pub mod insert_extra_bufferizes;
+pub mod moe_accelerator_placement;
 
 use std::collections::HashMap;
 

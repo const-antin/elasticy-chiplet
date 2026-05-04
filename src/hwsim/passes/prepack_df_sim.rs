@@ -355,7 +355,6 @@ pub fn attach_prepack_df_simulation<'a>(
                 "in_channels": [i],
                 "out_channels": [o],
             }));
-            let rcv = take_recv(&mut slots, ar.input)?;
             let snd = take_send(&mut slots, ar.output)?;
             validate_reader_shape(
                 &ar.out_shape_tiled,
@@ -370,7 +369,6 @@ pub fn attach_prepack_df_simulation<'a>(
             program_builder.add_child(LinearAddressReader::new(
                 ar.out_shape_tiled.clone(),
                 cfg.reader_dynamic_extent,
-                rcv,
                 snd,
             ));
             if !consumer_inputs.contains(&ar.output) {
@@ -534,9 +532,9 @@ pub fn attach_prepack_df_simulation<'a>(
                 "out_channels": [o0, o1],
             }));
             let recv_ext = take_recv(&mut slots, abt.input_in)?;
-            let send_ext = take_send(&mut slots, abt.output_partial_sum)?;
+            let send_ext = take_send(&mut slots, abt.sum)?;
             let recv_pmu = take_recv(&mut slots, abt.input_partial_sum)?;
-            let send_pmu = take_send(&mut slots, abt.sum)?;
+            let send_pmu = take_send(&mut slots, abt.output_partial_sum)?;
             let rank = abt.rank.min(255) as u8;
             program_builder.add_child(DfAccumBigTile::new(
                 rank,
@@ -600,7 +598,13 @@ pub fn attach_prepack_df_simulation<'a>(
                     let r0 = take_recv(&mut slots, m.inputs[0])?;
                     let r1 = take_recv(&mut slots, m.inputs[1])?;
                     let snd = take_send(&mut slots, m.output)?;
-                    program_builder.add_child(DfBinaryMap::new(binary_stub_first_tile, r0, r1, snd));
+                    program_builder.add_child(DfBinaryMap::new(
+                        binary_stub_first_tile,
+                        Some(id as u64),
+                        r0,
+                        r1,
+                        snd,
+                    ));
                 }
                 n => return Err(PrepackDfSimError::MapArity(n)),
             }

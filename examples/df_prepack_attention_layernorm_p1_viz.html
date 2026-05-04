@@ -33,6 +33,7 @@ h3 { font-size:16px; color:#ccc; margin:0 24px 12px; }
 .card.st-terminated { box-shadow:0 0 0 1px rgba(82,183,136,.3); }
 .card.st-idle { opacity:.55; }
 .card.st-active { box-shadow:0 0 0 1px rgba(126,200,227,.35); }
+.card.st-error { box-shadow:0 0 0 1px rgba(239,83,80,.55); opacity:1; }
 .card-hdr { display:flex; align-items:center; gap:10px; margin-bottom:4px; }
 .ct-badge { color:#fff; font-weight:700; font-size:11px; padding:2px 8px; border-radius:4px; background:#4a90d9; }
 .sid-lbl { font-weight:700; font-size:15px; }
@@ -54,6 +55,7 @@ h3 { font-size:16px; color:#ccc; margin:0 24px 12px; }
   <span><span class="sw" style="background:#52b788;border-color:#52b788"></span>Terminated</span>
   <span><span class="sw" style="background:#7ec8e3;border-color:#7ec8e3"></span>Active</span>
   <span><span class="sw" style="background:#333;border-color:#555"></span>Idle</span>
+  <span><span class="sw" style="background:#c62828;border-color:#ef5350"></span>Error</span>
 </div>
 </div>
 <div id="tooltip" class="tooltip"></div>
@@ -64,6 +66,7 @@ h3 { font-size:16px; color:#ccc; margin:0 24px 12px; }
 <script>
 const NS = 'http://www.w3.org/2000/svg';
 const statusColors = {
+  error: {stroke:'#ef5350', bg:'#2a1010'},
   pending: {stroke:'#ffc107', bg:'#2a2200'},
   terminated: {stroke:'#52b788', bg:'#152218'},
   active: {stroke:'#7ec8e3', bg:'#162236'},
@@ -80,34 +83,14 @@ const nodes = [
     "ops": "AddressReader",
     "coord": "",
     "order_index": 0,
-    "total": 4,
-    "status": "pending",
-    "pid_lines": [
-      "ch486: 4? \u23f3  data:3 end:1  t0\u20133"
-    ],
-    "channel_summaries": [
-      {
-        "ch": 486,
-        "shape": [],
-        "shape_s": "4?",
-        "n_complete": 0,
-        "pending": 4,
-        "n_data": 3,
-        "n_end": 1,
-        "total": 4,
-        "first_tick": 0,
-        "last_tick": 3,
-        "end_tail": [
-          0,
-          0,
-          0,
-          0
-        ]
-      }
-    ],
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
     "targets": [
-      "in [486] \u2192 out [585]"
-    ]
+      "in [0] \u2192 out [614]"
+    ],
+    "errors": []
   },
   {
     "id": "n28",
@@ -118,34 +101,14 @@ const nodes = [
     "ops": "AddressReader",
     "coord": "",
     "order_index": 0,
-    "total": 4,
-    "status": "pending",
-    "pid_lines": [
-      "ch539: 4? \u23f3  data:3 end:1  t0\u20133"
-    ],
-    "channel_summaries": [
-      {
-        "ch": 539,
-        "shape": [],
-        "shape_s": "4?",
-        "n_complete": 0,
-        "pending": 4,
-        "n_data": 3,
-        "n_end": 1,
-        "total": 4,
-        "first_tick": 0,
-        "last_tick": 3,
-        "end_tail": [
-          0,
-          0,
-          0,
-          0
-        ]
-      }
-    ],
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
     "targets": [
-      "in [539] \u2192 out [560]"
-    ]
+      "in [0] \u2192 out [501]"
+    ],
+    "errors": []
   },
   {
     "id": "n32",
@@ -156,34 +119,14 @@ const nodes = [
     "ops": "AddressReader",
     "coord": "",
     "order_index": 0,
-    "total": 4,
-    "status": "pending",
-    "pid_lines": [
-      "ch462: 4? \u23f3  data:3 end:1  t0\u20133"
-    ],
-    "channel_summaries": [
-      {
-        "ch": 462,
-        "shape": [],
-        "shape_s": "4?",
-        "n_complete": 0,
-        "pending": 4,
-        "n_data": 3,
-        "n_end": 1,
-        "total": 4,
-        "first_tick": 0,
-        "last_tick": 3,
-        "end_tail": [
-          0,
-          0,
-          0,
-          0
-        ]
-      }
-    ],
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
     "targets": [
-      "in [462] \u2192 out [570]"
-    ]
+      "in [0] \u2192 out [541]"
+    ],
+    "errors": []
   },
   {
     "id": "n63",
@@ -197,27 +140,26 @@ const nodes = [
     "total": 128,
     "status": "terminated",
     "pid_lines": [
-      "ch585: [1,1\u00d72\u00d74\u00d71\u00d72\u00d78] \u2713  data:127 end:1  t0\u2013243"
+      "ch614: [1,2\u00d74\u00d71\u00d72\u00d78] \u2713  data:127 end:1  t0\u2013215"
     ],
     "channel_summaries": [
       {
-        "ch": 585,
+        "ch": 614,
         "shape": [
-          1,
           2,
           4,
           1,
           2,
           8
         ],
-        "shape_s": "[1,1\u00d72\u00d74\u00d71\u00d72\u00d78]",
+        "shape_s": "[1,2\u00d74\u00d71\u00d72\u00d78]",
         "n_complete": 1,
         "pending": 0,
         "n_data": 127,
         "n_end": 1,
         "total": 128,
         "first_tick": 0,
-        "last_tick": 243,
+        "last_tick": 215,
         "end_tail": [
           0,
           0,
@@ -226,13 +168,14 @@ const nodes = [
           0,
           0,
           0,
-          6
+          5
         ]
       }
     ],
     "targets": [
-      "in [585] \u2192 out [627, 629, 595]"
-    ]
+      "in [614] \u2192 out [467, 542, 615]"
+    ],
+    "errors": []
   },
   {
     "id": "n29",
@@ -243,22 +186,22 @@ const nodes = [
     "ops": "Bufferize",
     "coord": "",
     "order_index": 0,
-    "total": 32,
+    "total": 36,
     "status": "terminated",
     "pid_lines": [
-      "ch560: [1,1\u00d72\u00d71\u00d72\u00d78] \u2713  data:31 end:1  t0\u201331"
+      "ch501: [1,2\u00d71\u00d72\u00d78] \u2713  data:31 end:1  t0\u201331",
+      "ch574: [1,4] \u2713  data:3 end:1  t34\u201337"
     ],
     "channel_summaries": [
       {
-        "ch": 560,
+        "ch": 501,
         "shape": [
-          1,
           2,
           1,
           2,
           8
         ],
-        "shape_s": "[1,1\u00d72\u00d71\u00d72\u00d78]",
+        "shape_s": "[1,2\u00d71\u00d72\u00d78]",
         "n_complete": 1,
         "pending": 0,
         "n_data": 31,
@@ -274,13 +217,34 @@ const nodes = [
           0,
           0,
           0,
-          5
+          4
+        ]
+      },
+      {
+        "ch": 574,
+        "shape": [
+          4
+        ],
+        "shape_s": "[1,4]",
+        "n_complete": 1,
+        "pending": 0,
+        "n_data": 3,
+        "n_end": 1,
+        "total": 4,
+        "first_tick": 34,
+        "last_tick": 37,
+        "end_tail": [
+          0,
+          0,
+          0,
+          1
         ]
       }
     ],
     "targets": [
-      "in [560, 464] \u2192 out [518, 517]"
-    ]
+      "in [501, 574] \u2192 out [490, 494]"
+    ],
+    "errors": []
   },
   {
     "id": "n33",
@@ -291,22 +255,22 @@ const nodes = [
     "ops": "Bufferize",
     "coord": "",
     "order_index": 0,
-    "total": 64,
-    "status": "terminated",
+    "total": 70,
+    "status": "pending",
     "pid_lines": [
-      "ch570: [1,1\u00d74\u00d71\u00d72\u00d78] \u2713  data:63 end:1  t0\u201363"
+      "ch541: [1,4\u00d71\u00d72\u00d78] \u2713  data:63 end:1  t0\u201363",
+      "ch559: 6? \u23f3  data:3 end:3  t53\u2013213"
     ],
     "channel_summaries": [
       {
-        "ch": 570,
+        "ch": 541,
         "shape": [
-          1,
           4,
           1,
           2,
           8
         ],
-        "shape_s": "[1,1\u00d74\u00d71\u00d72\u00d78]",
+        "shape_s": "[1,4\u00d71\u00d72\u00d78]",
         "n_complete": 1,
         "pending": 0,
         "n_data": 63,
@@ -322,13 +286,34 @@ const nodes = [
           0,
           0,
           0,
-          5
+          4
+        ]
+      },
+      {
+        "ch": 559,
+        "shape": [],
+        "shape_s": "6?",
+        "n_complete": 0,
+        "pending": 6,
+        "n_data": 3,
+        "n_end": 3,
+        "total": 6,
+        "first_tick": 53,
+        "last_tick": 213,
+        "end_tail": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
         ]
       }
     ],
     "targets": [
-      "in [570, 477] \u2192 out [617, 478]"
-    ]
+      "in [541, 559] \u2192 out [602, 475]"
+    ],
+    "errors": []
   },
   {
     "id": "n3",
@@ -342,27 +327,26 @@ const nodes = [
     "total": 128,
     "status": "terminated",
     "pid_lines": [
-      "ch629: [1,1\u00d72\u00d74\u00d71\u00d72\u00d78] \u2713  data:127 end:1  t1\u2013250"
+      "ch542: [1,2\u00d74\u00d71\u00d72\u00d78] \u2713  data:127 end:1  t1\u2013222"
     ],
     "channel_summaries": [
       {
-        "ch": 629,
+        "ch": 542,
         "shape": [
-          1,
           2,
           4,
           1,
           2,
           8
         ],
-        "shape_s": "[1,1\u00d72\u00d74\u00d71\u00d72\u00d78]",
+        "shape_s": "[1,2\u00d74\u00d71\u00d72\u00d78]",
         "n_complete": 1,
         "pending": 0,
         "n_data": 127,
         "n_end": 1,
         "total": 128,
         "first_tick": 1,
-        "last_tick": 250,
+        "last_tick": 222,
         "end_tail": [
           0,
           0,
@@ -371,13 +355,14 @@ const nodes = [
           0,
           0,
           0,
-          6
+          5
         ]
       }
     ],
     "targets": [
-      "in [629] \u2192 out [590]"
-    ]
+      "in [542] \u2192 out [575]"
+    ],
+    "errors": []
   },
   {
     "id": "n7",
@@ -391,27 +376,26 @@ const nodes = [
     "total": 128,
     "status": "terminated",
     "pid_lines": [
-      "ch595: [1,1\u00d72\u00d74\u00d71\u00d72\u00d78] \u2713  data:127 end:1  t1\u2013250"
+      "ch615: [1,2\u00d74\u00d71\u00d72\u00d78] \u2713  data:127 end:1  t1\u2013222"
     ],
     "channel_summaries": [
       {
-        "ch": 595,
+        "ch": 615,
         "shape": [
-          1,
           2,
           4,
           1,
           2,
           8
         ],
-        "shape_s": "[1,1\u00d72\u00d74\u00d71\u00d72\u00d78]",
+        "shape_s": "[1,2\u00d74\u00d71\u00d72\u00d78]",
         "n_complete": 1,
         "pending": 0,
         "n_data": 127,
         "n_end": 1,
         "total": 128,
         "first_tick": 1,
-        "last_tick": 250,
+        "last_tick": 222,
         "end_tail": [
           0,
           0,
@@ -420,13 +404,14 @@ const nodes = [
           0,
           0,
           0,
-          6
+          5
         ]
       }
     ],
     "targets": [
-      "in [595] \u2192 out [624]"
-    ]
+      "in [615] \u2192 out [556]"
+    ],
+    "errors": []
   },
   {
     "id": "n1",
@@ -437,46 +422,30 @@ const nodes = [
     "ops": "Bufferize",
     "coord": "",
     "order_index": 0,
-    "total": 129,
-    "status": "pending",
+    "total": 130,
+    "status": "terminated",
     "pid_lines": [
-      "ch554: 1? \u23f3  data:0 end:1  t65\u201365",
-      "ch627: [1,1\u00d72\u00d74\u00d71\u00d72\u00d78] \u2713  data:127 end:1  t1\u2013250"
+      "ch467: [1,2\u00d74\u00d71\u00d72\u00d78] \u2713  data:127 end:1  t1\u2013222",
+      "ch485: [1,2] \u2713  data:0 end:2  t66\u2013224"
     ],
     "channel_summaries": [
       {
-        "ch": 554,
-        "shape": [],
-        "shape_s": "1?",
-        "n_complete": 0,
-        "pending": 1,
-        "n_data": 0,
-        "n_end": 1,
-        "total": 1,
-        "first_tick": 65,
-        "last_tick": 65,
-        "end_tail": [
-          0
-        ]
-      },
-      {
-        "ch": 627,
+        "ch": 467,
         "shape": [
-          1,
           2,
           4,
           1,
           2,
           8
         ],
-        "shape_s": "[1,1\u00d72\u00d74\u00d71\u00d72\u00d78]",
+        "shape_s": "[1,2\u00d74\u00d71\u00d72\u00d78]",
         "n_complete": 1,
         "pending": 0,
         "n_data": 127,
         "n_end": 1,
         "total": 128,
         "first_tick": 1,
-        "last_tick": 250,
+        "last_tick": 222,
         "end_tail": [
           0,
           0,
@@ -485,13 +454,32 @@ const nodes = [
           0,
           0,
           0,
-          6
+          5
+        ]
+      },
+      {
+        "ch": 485,
+        "shape": [
+          2
+        ],
+        "shape_s": "[1,2]",
+        "n_complete": 1,
+        "pending": 0,
+        "n_data": 0,
+        "n_end": 2,
+        "total": 2,
+        "first_tick": 66,
+        "last_tick": 224,
+        "end_tail": [
+          0,
+          1
         ]
       }
     ],
     "targets": [
-      "in [627, 554] \u2192 out [584, 554]"
-    ]
+      "in [467, 485] \u2192 out [550, 485]"
+    ],
+    "errors": []
   },
   {
     "id": "n76",
@@ -502,13 +490,32 @@ const nodes = [
     "ops": "RepeatStatic",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 1,
+    "status": "pending",
+    "pid_lines": [
+      "ch494: 1? \u23f3  data:0 end:1  t33\u201333"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 494,
+        "shape": [],
+        "shape_s": "1?",
+        "n_complete": 0,
+        "pending": 1,
+        "n_data": 0,
+        "n_end": 1,
+        "total": 1,
+        "first_tick": 33,
+        "last_tick": 33,
+        "end_tail": [
+          0
+        ]
+      }
+    ],
     "targets": [
-      "in [517] \u2192 out [464]"
-    ]
+      "in [494] \u2192 out [574]"
+    ],
+    "errors": []
   },
   {
     "id": "n70",
@@ -519,13 +526,44 @@ const nodes = [
     "ops": "Broadcast",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 111,
+    "status": "pending",
+    "pid_lines": [
+      "ch490: [3,2\u00d71\u00d72\u00d78] \u23f3  data:111 end:0  t36\u2013226"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 490,
+        "shape": [
+          2,
+          1,
+          2,
+          8
+        ],
+        "shape_s": "[3,2\u00d71\u00d72\u00d78]",
+        "n_complete": 3,
+        "pending": 7,
+        "n_data": 111,
+        "n_end": 0,
+        "total": 111,
+        "first_tick": 36,
+        "last_tick": 226,
+        "end_tail": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    ],
     "targets": [
-      "in [518] \u2192 out [467, 566]"
-    ]
+      "in [490] \u2192 out [520, 547]"
+    ],
+    "errors": []
   },
   {
     "id": "n64",
@@ -536,43 +574,45 @@ const nodes = [
     "ops": "Broadcast",
     "coord": "",
     "order_index": 0,
-    "total": 64,
-    "status": "active",
+    "total": 128,
+    "status": "terminated",
     "pid_lines": [
-      "ch584: [64,1\u00d71\u00d71\u00d71] \u2026  data:64 end:0  t76\u2013139"
+      "ch550: [1,2\u00d74\u00d71\u00d72\u00d78] \u2713  data:127 end:1  t69\u2013323"
     ],
     "channel_summaries": [
       {
-        "ch": 584,
+        "ch": 550,
         "shape": [
+          2,
+          4,
           1,
-          1,
-          1,
-          1
+          2,
+          8
         ],
-        "shape_s": "[64,1\u00d71\u00d71\u00d71]",
-        "n_complete": 64,
+        "shape_s": "[1,2\u00d74\u00d71\u00d72\u00d78]",
+        "n_complete": 1,
         "pending": 0,
-        "n_data": 64,
-        "n_end": 0,
-        "total": 64,
-        "first_tick": 76,
-        "last_tick": 139,
+        "n_data": 127,
+        "n_end": 1,
+        "total": 128,
+        "first_tick": 69,
+        "last_tick": 323,
         "end_tail": [
-          4,
-          4,
-          4,
-          4,
-          4,
-          4,
-          4,
-          4
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          5
         ]
       }
     ],
     "targets": [
-      "in [584] \u2192 out [450, 606]"
-    ]
+      "in [550] \u2192 out [554, 585]"
+    ],
+    "errors": []
   },
   {
     "id": "n77",
@@ -583,24 +623,55 @@ const nodes = [
     "ops": "RepeatRef",
     "coord": "",
     "order_index": 0,
-    "total": 3,
+    "total": 106,
     "status": "pending",
     "pid_lines": [
-      "ch478: 3? \u23f3  data:0 end:3  t16\u201348"
+      "ch475: [1,4] \u2713  data:0 end:4  t17\u2013210",
+      "ch520: [3,2\u00d71\u00d72\u00d78] \u23f3  data:102 end:0  t37\u2013224"
     ],
     "channel_summaries": [
       {
-        "ch": 478,
-        "shape": [],
-        "shape_s": "3?",
-        "n_complete": 0,
-        "pending": 3,
+        "ch": 475,
+        "shape": [
+          4
+        ],
+        "shape_s": "[1,4]",
+        "n_complete": 1,
+        "pending": 0,
         "n_data": 0,
-        "n_end": 3,
-        "total": 3,
-        "first_tick": 16,
-        "last_tick": 48,
+        "n_end": 4,
+        "total": 4,
+        "first_tick": 17,
+        "last_tick": 210,
         "end_tail": [
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "ch": 520,
+        "shape": [
+          2,
+          1,
+          2,
+          8
+        ],
+        "shape_s": "[3,2\u00d71\u00d72\u00d78]",
+        "n_complete": 3,
+        "pending": 6,
+        "n_data": 102,
+        "n_end": 0,
+        "total": 102,
+        "first_tick": 37,
+        "last_tick": 224,
+        "end_tail": [
+          0,
+          4,
+          0,
+          0,
+          0,
           0,
           0,
           0
@@ -608,8 +679,9 @@ const nodes = [
       }
     ],
     "targets": [
-      "in [478, 467] \u2192 out [477]"
-    ]
+      "in [475, 520] \u2192 out [559]"
+    ],
+    "errors": []
   },
   {
     "id": "n78",
@@ -620,13 +692,70 @@ const nodes = [
     "ops": "Bufferize",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 98,
+    "status": "active",
+    "pid_lines": [
+      "ch465: [2,1\u00d72\u00d72] \u2713  data:5 end:5  t73\u2013222",
+      "ch602: [5,1\u00d72\u00d78] \u2026  data:88 end:0  t56\u2013223"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 465,
+        "shape": [
+          1,
+          2,
+          2
+        ],
+        "shape_s": "[2,1\u00d72\u00d72]",
+        "n_complete": 2,
+        "pending": 0,
+        "n_data": 5,
+        "n_end": 5,
+        "total": 10,
+        "first_tick": 73,
+        "last_tick": 222,
+        "end_tail": [
+          0,
+          3,
+          0,
+          1,
+          0,
+          3,
+          0,
+          1
+        ]
+      },
+      {
+        "ch": 602,
+        "shape": [
+          1,
+          2,
+          8
+        ],
+        "shape_s": "[5,1\u00d72\u00d78]",
+        "n_complete": 5,
+        "pending": 0,
+        "n_data": 88,
+        "n_end": 0,
+        "total": 88,
+        "first_tick": 56,
+        "last_tick": 223,
+        "end_tail": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      }
+    ],
     "targets": [
-      "in [617, 622] \u2192 out [515, 465]"
-    ]
+      "in [602, 465] \u2192 out [573, 590]"
+    ],
+    "errors": []
   },
   {
     "id": "n79",
@@ -637,13 +766,39 @@ const nodes = [
     "ops": "RepeatStatic",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 5,
+    "status": "pending",
+    "pid_lines": [
+      "ch590: [2,1\u00d72] \u23f3  data:0 end:5  t72\u2013220"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 590,
+        "shape": [
+          1,
+          2
+        ],
+        "shape_s": "[2,1\u00d72]",
+        "n_complete": 2,
+        "pending": 1,
+        "n_data": 0,
+        "n_end": 5,
+        "total": 5,
+        "first_tick": 72,
+        "last_tick": 220,
+        "end_tail": [
+          0,
+          2,
+          0,
+          2,
+          0
+        ]
+      }
+    ],
     "targets": [
-      "in [465] \u2192 out [622]"
-    ]
+      "in [590] \u2192 out [465]"
+    ],
+    "errors": []
   },
   {
     "id": "n80",
@@ -654,13 +809,69 @@ const nodes = [
     "ops": "Bufferize",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 108,
+    "status": "pending",
+    "pid_lines": [
+      "ch547: [3,2\u00d71\u00d72\u00d78] \u23f3  data:102 end:0  t37\u2013224",
+      "ch619: [1,2\u00d71\u00d72] \u2713  data:3 end:3  t55\u2013209"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 547,
+        "shape": [
+          2,
+          1,
+          2,
+          8
+        ],
+        "shape_s": "[3,2\u00d71\u00d72\u00d78]",
+        "n_complete": 3,
+        "pending": 6,
+        "n_data": 102,
+        "n_end": 0,
+        "total": 102,
+        "first_tick": 37,
+        "last_tick": 224,
+        "end_tail": [
+          0,
+          4,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      {
+        "ch": 619,
+        "shape": [
+          2,
+          1,
+          2
+        ],
+        "shape_s": "[1,2\u00d71\u00d72]",
+        "n_complete": 1,
+        "pending": 0,
+        "n_data": 3,
+        "n_end": 3,
+        "total": 6,
+        "first_tick": 55,
+        "last_tick": 209,
+        "end_tail": [
+          0,
+          2,
+          0,
+          3,
+          0,
+          2
+        ]
+      }
+    ],
     "targets": [
-      "in [566, 512] \u2192 out [540, 466]"
-    ]
+      "in [547, 619] \u2192 out [606, 570]"
+    ],
+    "errors": []
   },
   {
     "id": "n81",
@@ -671,13 +882,37 @@ const nodes = [
     "ops": "RepeatStatic",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 3,
+    "status": "terminated",
+    "pid_lines": [
+      "ch570: [1,2\u00d71] \u2713  data:0 end:3  t54\u2013207"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 570,
+        "shape": [
+          2,
+          1
+        ],
+        "shape_s": "[1,2\u00d71]",
+        "n_complete": 1,
+        "pending": 0,
+        "n_data": 0,
+        "n_end": 3,
+        "total": 3,
+        "first_tick": 54,
+        "last_tick": 207,
+        "end_tail": [
+          1,
+          2,
+          1
+        ]
+      }
+    ],
     "targets": [
-      "in [466] \u2192 out [512]"
-    ]
+      "in [570] \u2192 out [619]"
+    ],
+    "errors": []
   },
   {
     "id": "n36",
@@ -688,12 +923,80 @@ const nodes = [
     "ops": "Map",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 136,
+    "status": "error",
+    "pid_lines": [
+      "ERROR: binary_map_tile_meta_mismatch: st 4 vs 5, end false vs false",
+      "ch573: [2,1\u00d72\u00d72\u00d78] \u23f3  data:65 end:0  t76\u2013224",
+      "ch606: [1,2\u00d71\u00d72\u00d72\u00d78] \u23f3  data:71 end:0  t58\u2013223"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 573,
+        "shape": [
+          1,
+          2,
+          2,
+          8
+        ],
+        "shape_s": "[2,1\u00d72\u00d72\u00d78]",
+        "n_complete": 2,
+        "pending": 1,
+        "n_data": 65,
+        "n_end": 0,
+        "total": 65,
+        "first_tick": 76,
+        "last_tick": 224,
+        "end_tail": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          4,
+          0
+        ]
+      },
+      {
+        "ch": 606,
+        "shape": [
+          2,
+          1,
+          2,
+          2,
+          8
+        ],
+        "shape_s": "[1,2\u00d71\u00d72\u00d72\u00d78]",
+        "n_complete": 1,
+        "pending": 7,
+        "n_data": 71,
+        "n_end": 0,
+        "total": 71,
+        "first_tick": 58,
+        "last_tick": 223,
+        "end_tail": [
+          5,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    ],
     "targets": [
-      "in [515, 540] \u2192 out [571]"
+      "in [573, 606] \u2192 out [527]"
+    ],
+    "errors": [
+      {
+        "tick": 218,
+        "code": "binary_map_tile_meta_mismatch",
+        "detail": "st 4 vs 5, end false vs false",
+        "graph_node_id": 36
+      }
     ]
   },
   {
@@ -705,13 +1008,44 @@ const nodes = [
     "ops": "Passthrough",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 63,
+    "status": "pending",
+    "pid_lines": [
+      "ch527: [1,1\u00d72\u00d72\u00d78] \u23f3  data:63 end:0  t77\u2013216"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 527,
+        "shape": [
+          1,
+          2,
+          2,
+          8
+        ],
+        "shape_s": "[1,1\u00d72\u00d72\u00d78]",
+        "n_complete": 1,
+        "pending": 7,
+        "n_data": 63,
+        "n_end": 0,
+        "total": 63,
+        "first_tick": 77,
+        "last_tick": 216,
+        "end_tail": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    ],
     "targets": [
-      "in [571] \u2192 out [506]"
-    ]
+      "in [527] \u2192 out [534]"
+    ],
+    "errors": []
   },
   {
     "id": "n83",
@@ -722,43 +1056,74 @@ const nodes = [
     "ops": "Bufferize",
     "coord": "",
     "order_index": 0,
-    "total": 64,
-    "status": "active",
+    "total": 160,
+    "status": "terminated",
     "pid_lines": [
-      "ch450: [64,1\u00d71\u00d71\u00d71] \u2026  data:64 end:0  t77\u2013140"
+      "ch554: [1,2\u00d74\u00d71\u00d72\u00d78] \u2713  data:127 end:1  t70\u2013338",
+      "ch580: [1,2\u00d74\u00d71\u00d72\u00d72] \u2713  data:16 end:16  t87\u2013572"
     ],
     "channel_summaries": [
       {
-        "ch": 450,
+        "ch": 554,
         "shape": [
+          2,
+          4,
           1,
-          1,
-          1,
-          1
+          2,
+          8
         ],
-        "shape_s": "[64,1\u00d71\u00d71\u00d71]",
-        "n_complete": 64,
+        "shape_s": "[1,2\u00d74\u00d71\u00d72\u00d78]",
+        "n_complete": 1,
         "pending": 0,
-        "n_data": 64,
-        "n_end": 0,
-        "total": 64,
-        "first_tick": 77,
-        "last_tick": 140,
+        "n_data": 127,
+        "n_end": 1,
+        "total": 128,
+        "first_tick": 70,
+        "last_tick": 338,
         "end_tail": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          5
+        ]
+      },
+      {
+        "ch": 580,
+        "shape": [
+          2,
           4,
-          4,
-          4,
-          4,
-          4,
-          4,
-          4,
-          4
+          1,
+          2,
+          2
+        ],
+        "shape_s": "[1,2\u00d74\u00d71\u00d72\u00d72]",
+        "n_complete": 1,
+        "pending": 0,
+        "n_data": 16,
+        "n_end": 16,
+        "total": 32,
+        "first_tick": 87,
+        "last_tick": 572,
+        "end_tail": [
+          0,
+          1,
+          0,
+          3,
+          0,
+          1,
+          0,
+          5
         ]
       }
     ],
     "targets": [
-      "in [450, 520] \u2192 out [460, 541]"
-    ]
+      "in [554, 580] \u2192 out [622, 536]"
+    ],
+    "errors": []
   },
   {
     "id": "n84",
@@ -769,13 +1134,44 @@ const nodes = [
     "ops": "RepeatStatic",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 16,
+    "status": "terminated",
+    "pid_lines": [
+      "ch536: [1,2\u00d74\u00d71\u00d72] \u2713  data:0 end:16  t86\u2013570"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 536,
+        "shape": [
+          2,
+          4,
+          1,
+          2
+        ],
+        "shape_s": "[1,2\u00d74\u00d71\u00d72]",
+        "n_complete": 1,
+        "pending": 0,
+        "n_data": 0,
+        "n_end": 16,
+        "total": 16,
+        "first_tick": 86,
+        "last_tick": 570,
+        "end_tail": [
+          0,
+          2,
+          0,
+          2,
+          0,
+          2,
+          0,
+          4
+        ]
+      }
+    ],
     "targets": [
-      "in [541] \u2192 out [520]"
-    ]
+      "in [536] \u2192 out [580]"
+    ],
+    "errors": []
   },
   {
     "id": "n85",
@@ -786,32 +1182,57 @@ const nodes = [
     "ops": "Bufferize",
     "coord": "",
     "order_index": 0,
-    "total": 256,
+    "total": 144,
     "status": "terminated",
     "pid_lines": [
-      "ch590: [1,1\u00d72\u00d71\u00d72\u00d74\u00d71\u00d72\u00d78] \u2713  data:255 end:1  t66\u2013385"
+      "ch493: [1,2\u00d74\u00d71\u00d72] \u2713  data:8 end:8  t84\u2013548",
+      "ch575: [1,2\u00d74\u00d71\u00d72\u00d78] \u2713  data:127 end:1  t66\u2013348"
     ],
     "channel_summaries": [
       {
-        "ch": 590,
+        "ch": 493,
         "shape": [
-          1,
           2,
+          4,
           1,
+          2
+        ],
+        "shape_s": "[1,2\u00d74\u00d71\u00d72]",
+        "n_complete": 1,
+        "pending": 0,
+        "n_data": 8,
+        "n_end": 8,
+        "total": 16,
+        "first_tick": 84,
+        "last_tick": 548,
+        "end_tail": [
+          0,
+          2,
+          0,
+          2,
+          0,
+          2,
+          0,
+          4
+        ]
+      },
+      {
+        "ch": 575,
+        "shape": [
           2,
           4,
           1,
           2,
           8
         ],
-        "shape_s": "[1,1\u00d72\u00d71\u00d72\u00d74\u00d71\u00d72\u00d78]",
+        "shape_s": "[1,2\u00d74\u00d71\u00d72\u00d78]",
         "n_complete": 1,
         "pending": 0,
-        "n_data": 255,
+        "n_data": 127,
         "n_end": 1,
-        "total": 256,
+        "total": 128,
         "first_tick": 66,
-        "last_tick": 385,
+        "last_tick": 348,
         "end_tail": [
           0,
           0,
@@ -820,13 +1241,14 @@ const nodes = [
           0,
           0,
           0,
-          8
+          5
         ]
       }
     ],
     "targets": [
-      "in [590, 528] \u2192 out [523, 452]"
-    ]
+      "in [575, 493] \u2192 out [555, 463]"
+    ],
+    "errors": []
   },
   {
     "id": "n86",
@@ -837,13 +1259,43 @@ const nodes = [
     "ops": "RepeatStatic",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 8,
+    "status": "terminated",
+    "pid_lines": [
+      "ch463: [1,2\u00d74\u00d71] \u2713  data:0 end:8  t83\u2013546"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 463,
+        "shape": [
+          2,
+          4,
+          1
+        ],
+        "shape_s": "[1,2\u00d74\u00d71]",
+        "n_complete": 1,
+        "pending": 0,
+        "n_data": 0,
+        "n_end": 8,
+        "total": 8,
+        "first_tick": 83,
+        "last_tick": 546,
+        "end_tail": [
+          1,
+          1,
+          1,
+          2,
+          1,
+          1,
+          1,
+          3
+        ]
+      }
+    ],
     "targets": [
-      "in [452] \u2192 out [528]"
-    ]
+      "in [463] \u2192 out [493]"
+    ],
+    "errors": []
   },
   {
     "id": "n4",
@@ -854,13 +1306,76 @@ const nodes = [
     "ops": "Map",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 512,
+    "status": "terminated",
+    "pid_lines": [
+      "ch555: [1,2\u00d74\u00d71\u00d72\u00d72\u00d78] \u2713  data:255 end:1  t87\u2013615",
+      "ch622: [1,2\u00d74\u00d71\u00d72\u00d72\u00d78] \u2713  data:255 end:1  t90\u2013615"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 555,
+        "shape": [
+          2,
+          4,
+          1,
+          2,
+          2,
+          8
+        ],
+        "shape_s": "[1,2\u00d74\u00d71\u00d72\u00d72\u00d78]",
+        "n_complete": 1,
+        "pending": 0,
+        "n_data": 255,
+        "n_end": 1,
+        "total": 256,
+        "first_tick": 87,
+        "last_tick": 615,
+        "end_tail": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          6
+        ]
+      },
+      {
+        "ch": 622,
+        "shape": [
+          2,
+          4,
+          1,
+          2,
+          2,
+          8
+        ],
+        "shape_s": "[1,2\u00d74\u00d71\u00d72\u00d72\u00d78]",
+        "n_complete": 1,
+        "pending": 0,
+        "n_data": 255,
+        "n_end": 1,
+        "total": 256,
+        "first_tick": 90,
+        "last_tick": 615,
+        "end_tail": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          6
+        ]
+      }
+    ],
     "targets": [
-      "in [460, 523] \u2192 out [613]"
-    ]
+      "in [622, 555] \u2192 out [505]"
+    ],
+    "errors": []
   },
   {
     "id": "n87",
@@ -871,13 +1386,46 @@ const nodes = [
     "ops": "Passthrough",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 256,
+    "status": "terminated",
+    "pid_lines": [
+      "ch505: [1,2\u00d74\u00d71\u00d72\u00d72\u00d78] \u2713  data:255 end:1  t91\u2013622"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 505,
+        "shape": [
+          2,
+          4,
+          1,
+          2,
+          2,
+          8
+        ],
+        "shape_s": "[1,2\u00d74\u00d71\u00d72\u00d72\u00d78]",
+        "n_complete": 1,
+        "pending": 0,
+        "n_data": 255,
+        "n_end": 1,
+        "total": 256,
+        "first_tick": 91,
+        "last_tick": 622,
+        "end_tail": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          6
+        ]
+      }
+    ],
     "targets": [
-      "in [613] \u2192 out [609]"
-    ]
+      "in [505] \u2192 out [538]"
+    ],
+    "errors": []
   },
   {
     "id": "n88",
@@ -888,43 +1436,74 @@ const nodes = [
     "ops": "Bufferize",
     "coord": "",
     "order_index": 0,
-    "total": 64,
-    "status": "active",
+    "total": 160,
+    "status": "terminated",
     "pid_lines": [
-      "ch606: [64,1\u00d71\u00d71\u00d71] \u2026  data:64 end:0  t77\u2013140"
+      "ch517: [1,2\u00d74\u00d71\u00d72\u00d72] \u2713  data:16 end:16  t87\u2013572",
+      "ch585: [1,2\u00d74\u00d71\u00d72\u00d78] \u2713  data:127 end:1  t70\u2013339"
     ],
     "channel_summaries": [
       {
-        "ch": 606,
+        "ch": 517,
         "shape": [
+          2,
+          4,
           1,
-          1,
-          1,
-          1
+          2,
+          2
         ],
-        "shape_s": "[64,1\u00d71\u00d71\u00d71]",
-        "n_complete": 64,
+        "shape_s": "[1,2\u00d74\u00d71\u00d72\u00d72]",
+        "n_complete": 1,
         "pending": 0,
-        "n_data": 64,
-        "n_end": 0,
-        "total": 64,
-        "first_tick": 77,
-        "last_tick": 140,
+        "n_data": 16,
+        "n_end": 16,
+        "total": 32,
+        "first_tick": 87,
+        "last_tick": 572,
         "end_tail": [
+          0,
+          1,
+          0,
+          3,
+          0,
+          1,
+          0,
+          5
+        ]
+      },
+      {
+        "ch": 585,
+        "shape": [
+          2,
           4,
-          4,
-          4,
-          4,
-          4,
-          4,
-          4,
-          4
+          1,
+          2,
+          8
+        ],
+        "shape_s": "[1,2\u00d74\u00d71\u00d72\u00d78]",
+        "n_complete": 1,
+        "pending": 0,
+        "n_data": 127,
+        "n_end": 1,
+        "total": 128,
+        "first_tick": 70,
+        "last_tick": 339,
+        "end_tail": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          5
         ]
       }
     ],
     "targets": [
-      "in [606, 581] \u2192 out [500, 522]"
-    ]
+      "in [585, 517] \u2192 out [611, 601]"
+    ],
+    "errors": []
   },
   {
     "id": "n89",
@@ -935,13 +1514,44 @@ const nodes = [
     "ops": "RepeatStatic",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 16,
+    "status": "terminated",
+    "pid_lines": [
+      "ch601: [1,2\u00d74\u00d71\u00d72] \u2713  data:0 end:16  t86\u2013570"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 601,
+        "shape": [
+          2,
+          4,
+          1,
+          2
+        ],
+        "shape_s": "[1,2\u00d74\u00d71\u00d72]",
+        "n_complete": 1,
+        "pending": 0,
+        "n_data": 0,
+        "n_end": 16,
+        "total": 16,
+        "first_tick": 86,
+        "last_tick": 570,
+        "end_tail": [
+          0,
+          2,
+          0,
+          2,
+          0,
+          2,
+          0,
+          4
+        ]
+      }
+    ],
     "targets": [
-      "in [522] \u2192 out [581]"
-    ]
+      "in [601] \u2192 out [517]"
+    ],
+    "errors": []
   },
   {
     "id": "n90",
@@ -952,32 +1562,57 @@ const nodes = [
     "ops": "Bufferize",
     "coord": "",
     "order_index": 0,
-    "total": 256,
+    "total": 144,
     "status": "terminated",
     "pid_lines": [
-      "ch624: [1,1\u00d72\u00d71\u00d72\u00d74\u00d71\u00d72\u00d78] \u2713  data:255 end:1  t66\u2013385"
+      "ch543: [1,2\u00d74\u00d71\u00d72] \u2713  data:8 end:8  t84\u2013548",
+      "ch556: [1,2\u00d74\u00d71\u00d72\u00d78] \u2713  data:127 end:1  t66\u2013353"
     ],
     "channel_summaries": [
       {
-        "ch": 624,
+        "ch": 543,
         "shape": [
-          1,
           2,
+          4,
           1,
+          2
+        ],
+        "shape_s": "[1,2\u00d74\u00d71\u00d72]",
+        "n_complete": 1,
+        "pending": 0,
+        "n_data": 8,
+        "n_end": 8,
+        "total": 16,
+        "first_tick": 84,
+        "last_tick": 548,
+        "end_tail": [
+          0,
+          2,
+          0,
+          2,
+          0,
+          2,
+          0,
+          4
+        ]
+      },
+      {
+        "ch": 556,
+        "shape": [
           2,
           4,
           1,
           2,
           8
         ],
-        "shape_s": "[1,1\u00d72\u00d71\u00d72\u00d74\u00d71\u00d72\u00d78]",
+        "shape_s": "[1,2\u00d74\u00d71\u00d72\u00d78]",
         "n_complete": 1,
         "pending": 0,
-        "n_data": 255,
+        "n_data": 127,
         "n_end": 1,
-        "total": 256,
+        "total": 128,
         "first_tick": 66,
-        "last_tick": 385,
+        "last_tick": 353,
         "end_tail": [
           0,
           0,
@@ -986,13 +1621,14 @@ const nodes = [
           0,
           0,
           0,
-          8
+          5
         ]
       }
     ],
     "targets": [
-      "in [624, 451] \u2192 out [461, 498]"
-    ]
+      "in [556, 543] \u2192 out [565, 479]"
+    ],
+    "errors": []
   },
   {
     "id": "n91",
@@ -1003,13 +1639,43 @@ const nodes = [
     "ops": "RepeatStatic",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 8,
+    "status": "terminated",
+    "pid_lines": [
+      "ch479: [1,2\u00d74\u00d71] \u2713  data:0 end:8  t83\u2013546"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 479,
+        "shape": [
+          2,
+          4,
+          1
+        ],
+        "shape_s": "[1,2\u00d74\u00d71]",
+        "n_complete": 1,
+        "pending": 0,
+        "n_data": 0,
+        "n_end": 8,
+        "total": 8,
+        "first_tick": 83,
+        "last_tick": 546,
+        "end_tail": [
+          1,
+          1,
+          1,
+          2,
+          1,
+          1,
+          1,
+          3
+        ]
+      }
+    ],
     "targets": [
-      "in [498] \u2192 out [451]"
-    ]
+      "in [479] \u2192 out [543]"
+    ],
+    "errors": []
   },
   {
     "id": "n8",
@@ -1020,13 +1686,76 @@ const nodes = [
     "ops": "Map",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 512,
+    "status": "terminated",
+    "pid_lines": [
+      "ch565: [1,2\u00d74\u00d71\u00d72\u00d72\u00d78] \u2713  data:255 end:1  t87\u2013615",
+      "ch611: [1,2\u00d74\u00d71\u00d72\u00d72\u00d78] \u2713  data:255 end:1  t90\u2013615"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 565,
+        "shape": [
+          2,
+          4,
+          1,
+          2,
+          2,
+          8
+        ],
+        "shape_s": "[1,2\u00d74\u00d71\u00d72\u00d72\u00d78]",
+        "n_complete": 1,
+        "pending": 0,
+        "n_data": 255,
+        "n_end": 1,
+        "total": 256,
+        "first_tick": 87,
+        "last_tick": 615,
+        "end_tail": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          6
+        ]
+      },
+      {
+        "ch": 611,
+        "shape": [
+          2,
+          4,
+          1,
+          2,
+          2,
+          8
+        ],
+        "shape_s": "[1,2\u00d74\u00d71\u00d72\u00d72\u00d78]",
+        "n_complete": 1,
+        "pending": 0,
+        "n_data": 255,
+        "n_end": 1,
+        "total": 256,
+        "first_tick": 90,
+        "last_tick": 615,
+        "end_tail": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          6
+        ]
+      }
+    ],
     "targets": [
-      "in [500, 461] \u2192 out [453]"
-    ]
+      "in [611, 565] \u2192 out [568]"
+    ],
+    "errors": []
   },
   {
     "id": "n92",
@@ -1037,13 +1766,46 @@ const nodes = [
     "ops": "Passthrough",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 256,
+    "status": "terminated",
+    "pid_lines": [
+      "ch568: [1,2\u00d74\u00d71\u00d72\u00d72\u00d78] \u2713  data:255 end:1  t91\u2013622"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 568,
+        "shape": [
+          2,
+          4,
+          1,
+          2,
+          2,
+          8
+        ],
+        "shape_s": "[1,2\u00d74\u00d71\u00d72\u00d72\u00d78]",
+        "n_complete": 1,
+        "pending": 0,
+        "n_data": 255,
+        "n_end": 1,
+        "total": 256,
+        "first_tick": 91,
+        "last_tick": 622,
+        "end_tail": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          6
+        ]
+      }
+    ],
     "targets": [
-      "in [453] \u2192 out [480]"
-    ]
+      "in [568] \u2192 out [594]"
+    ],
+    "errors": []
   },
   {
     "id": "n95",
@@ -1054,13 +1816,72 @@ const nodes = [
     "ops": "AccumBigTile",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 111,
+    "status": "pending",
+    "pid_lines": [
+      "ch447: [1,1\u00d72\u00d72\u00d78] \u2026  data:48 end:0  t114\u2013215",
+      "ch534: [1,1\u00d72\u00d72\u00d78] \u23f3  data:63 end:0  t78\u2013217"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 447,
+        "shape": [
+          1,
+          2,
+          2,
+          8
+        ],
+        "shape_s": "[1,1\u00d72\u00d72\u00d78]",
+        "n_complete": 1,
+        "pending": 0,
+        "n_data": 48,
+        "n_end": 0,
+        "total": 48,
+        "first_tick": 114,
+        "last_tick": 215,
+        "end_tail": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          2
+        ]
+      },
+      {
+        "ch": 534,
+        "shape": [
+          1,
+          2,
+          2,
+          8
+        ],
+        "shape_s": "[1,1\u00d72\u00d72\u00d78]",
+        "n_complete": 1,
+        "pending": 7,
+        "n_data": 63,
+        "n_end": 0,
+        "total": 63,
+        "first_tick": 78,
+        "last_tick": 217,
+        "end_tail": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    ],
     "targets": [
-      "in [506, 578] \u2192 out [502, 623]"
-    ]
+      "in [534, 447] \u2192 out [500, 519]"
+    ],
+    "errors": []
   },
   {
     "id": "n96",
@@ -1071,13 +1892,65 @@ const nodes = [
     "ops": "Bufferize",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 66,
+    "status": "pending",
+    "pid_lines": [
+      "ch500: [1,1\u00d72\u00d72\u00d78] \u23f3  data:63 end:0  t79\u2013218",
+      "ch603: [1,1\u00d72] \u23f3  data:0 end:3  t112\u2013186"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 500,
+        "shape": [
+          1,
+          2,
+          2,
+          8
+        ],
+        "shape_s": "[1,1\u00d72\u00d72\u00d78]",
+        "n_complete": 1,
+        "pending": 7,
+        "n_data": 63,
+        "n_end": 0,
+        "total": 63,
+        "first_tick": 79,
+        "last_tick": 218,
+        "end_tail": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      {
+        "ch": 603,
+        "shape": [
+          1,
+          2
+        ],
+        "shape_s": "[1,1\u00d72]",
+        "n_complete": 1,
+        "pending": 1,
+        "n_data": 0,
+        "n_end": 3,
+        "total": 3,
+        "first_tick": 112,
+        "last_tick": 186,
+        "end_tail": [
+          0,
+          2,
+          0
+        ]
+      }
+    ],
     "targets": [
-      "in [502, 591] \u2192 out [578, 591]"
-    ]
+      "in [500, 603] \u2192 out [447, 603]"
+    ],
+    "errors": []
   },
   {
     "id": "n73",
@@ -1088,13 +1961,43 @@ const nodes = [
     "ops": "Bufferize",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 16,
+    "status": "active",
+    "pid_lines": [
+      "ch519: [1,1\u00d72\u00d78] \u2026  data:16 end:0  t151\u2013166"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 519,
+        "shape": [
+          1,
+          2,
+          8
+        ],
+        "shape_s": "[1,1\u00d72\u00d78]",
+        "n_complete": 1,
+        "pending": 0,
+        "n_data": 16,
+        "n_end": 0,
+        "total": 16,
+        "first_tick": 151,
+        "last_tick": 166,
+        "end_tail": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          3
+        ]
+      }
+    ],
     "targets": [
-      "in [623, 556] \u2192 out [537, 556]"
-    ]
+      "in [519, 591] \u2192 out [539, 591]"
+    ],
+    "errors": []
   },
   {
     "id": "n99",
@@ -1105,13 +2008,76 @@ const nodes = [
     "ops": "AccumBigTile",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 512,
+    "status": "terminated",
+    "pid_lines": [
+      "ch516: [1,2\u00d74\u00d71\u00d72\u00d72\u00d78] \u2713  data:255 end:1  t128\u2013673",
+      "ch538: [1,2\u00d74\u00d71\u00d72\u00d72\u00d78] \u2713  data:255 end:1  t92\u2013638"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 516,
+        "shape": [
+          2,
+          4,
+          1,
+          2,
+          2,
+          8
+        ],
+        "shape_s": "[1,2\u00d74\u00d71\u00d72\u00d72\u00d78]",
+        "n_complete": 1,
+        "pending": 0,
+        "n_data": 255,
+        "n_end": 1,
+        "total": 256,
+        "first_tick": 128,
+        "last_tick": 673,
+        "end_tail": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          6
+        ]
+      },
+      {
+        "ch": 538,
+        "shape": [
+          2,
+          4,
+          1,
+          2,
+          2,
+          8
+        ],
+        "shape_s": "[1,2\u00d74\u00d71\u00d72\u00d72\u00d78]",
+        "n_complete": 1,
+        "pending": 0,
+        "n_data": 255,
+        "n_end": 1,
+        "total": 256,
+        "first_tick": 92,
+        "last_tick": 638,
+        "end_tail": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          6
+        ]
+      }
+    ],
     "targets": [
-      "in [609, 551] \u2192 out [487, 459]"
-    ]
+      "in [538, 516] \u2192 out [548, 492]"
+    ],
+    "errors": []
   },
   {
     "id": "n100",
@@ -1122,13 +2088,74 @@ const nodes = [
     "ops": "Bufferize",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 272,
+    "status": "terminated",
+    "pid_lines": [
+      "ch457: [1,2\u00d74\u00d71\u00d72] \u2713  data:0 end:16  t126\u2013656",
+      "ch548: [1,2\u00d74\u00d71\u00d72\u00d72\u00d78] \u2713  data:255 end:1  t93\u2013654"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 457,
+        "shape": [
+          2,
+          4,
+          1,
+          2
+        ],
+        "shape_s": "[1,2\u00d74\u00d71\u00d72]",
+        "n_complete": 1,
+        "pending": 0,
+        "n_data": 0,
+        "n_end": 16,
+        "total": 16,
+        "first_tick": 126,
+        "last_tick": 656,
+        "end_tail": [
+          0,
+          2,
+          0,
+          2,
+          0,
+          2,
+          0,
+          4
+        ]
+      },
+      {
+        "ch": 548,
+        "shape": [
+          2,
+          4,
+          1,
+          2,
+          2,
+          8
+        ],
+        "shape_s": "[1,2\u00d74\u00d71\u00d72\u00d72\u00d78]",
+        "n_complete": 1,
+        "pending": 0,
+        "n_data": 255,
+        "n_end": 1,
+        "total": 256,
+        "first_tick": 93,
+        "last_tick": 654,
+        "end_tail": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          6
+        ]
+      }
+    ],
     "targets": [
-      "in [487, 582] \u2192 out [551, 582]"
-    ]
+      "in [548, 457] \u2192 out [516, 457]"
+    ],
+    "errors": []
   },
   {
     "id": "n74",
@@ -1139,13 +2166,61 @@ const nodes = [
     "ops": "Bufferize",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 129,
+    "status": "pending",
+    "pid_lines": [
+      "ch476: 1? \u23f3  data:0 end:1  t676\u2013676",
+      "ch492: [1,2\u00d74\u00d71\u00d72\u00d78] \u2713  data:127 end:1  t167\u2013674"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 476,
+        "shape": [],
+        "shape_s": "1?",
+        "n_complete": 0,
+        "pending": 1,
+        "n_data": 0,
+        "n_end": 1,
+        "total": 1,
+        "first_tick": 676,
+        "last_tick": 676,
+        "end_tail": [
+          0
+        ]
+      },
+      {
+        "ch": 492,
+        "shape": [
+          2,
+          4,
+          1,
+          2,
+          8
+        ],
+        "shape_s": "[1,2\u00d74\u00d71\u00d72\u00d78]",
+        "n_complete": 1,
+        "pending": 0,
+        "n_data": 127,
+        "n_end": 1,
+        "total": 128,
+        "first_tick": 167,
+        "last_tick": 674,
+        "end_tail": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          5
+        ]
+      }
+    ],
     "targets": [
-      "in [459, 526] \u2192 out [529, 526]"
-    ]
+      "in [492, 476] \u2192 out [474, 476]"
+    ],
+    "errors": []
   },
   {
     "id": "n103",
@@ -1156,13 +2231,76 @@ const nodes = [
     "ops": "AccumBigTile",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 512,
+    "status": "terminated",
+    "pid_lines": [
+      "ch507: [1,2\u00d74\u00d71\u00d72\u00d72\u00d78] \u2713  data:255 end:1  t128\u2013673",
+      "ch594: [1,2\u00d74\u00d71\u00d72\u00d72\u00d78] \u2713  data:255 end:1  t92\u2013638"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 507,
+        "shape": [
+          2,
+          4,
+          1,
+          2,
+          2,
+          8
+        ],
+        "shape_s": "[1,2\u00d74\u00d71\u00d72\u00d72\u00d78]",
+        "n_complete": 1,
+        "pending": 0,
+        "n_data": 255,
+        "n_end": 1,
+        "total": 256,
+        "first_tick": 128,
+        "last_tick": 673,
+        "end_tail": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          6
+        ]
+      },
+      {
+        "ch": 594,
+        "shape": [
+          2,
+          4,
+          1,
+          2,
+          2,
+          8
+        ],
+        "shape_s": "[1,2\u00d74\u00d71\u00d72\u00d72\u00d78]",
+        "n_complete": 1,
+        "pending": 0,
+        "n_data": 255,
+        "n_end": 1,
+        "total": 256,
+        "first_tick": 92,
+        "last_tick": 638,
+        "end_tail": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          6
+        ]
+      }
+    ],
     "targets": [
-      "in [480, 483] \u2192 out [614, 499]"
-    ]
+      "in [594, 507] \u2192 out [496, 557]"
+    ],
+    "errors": []
   },
   {
     "id": "n104",
@@ -1173,13 +2311,74 @@ const nodes = [
     "ops": "Bufferize",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 272,
+    "status": "terminated",
+    "pid_lines": [
+      "ch488: [1,2\u00d74\u00d71\u00d72] \u2713  data:0 end:16  t126\u2013656",
+      "ch496: [1,2\u00d74\u00d71\u00d72\u00d72\u00d78] \u2713  data:255 end:1  t93\u2013654"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 488,
+        "shape": [
+          2,
+          4,
+          1,
+          2
+        ],
+        "shape_s": "[1,2\u00d74\u00d71\u00d72]",
+        "n_complete": 1,
+        "pending": 0,
+        "n_data": 0,
+        "n_end": 16,
+        "total": 16,
+        "first_tick": 126,
+        "last_tick": 656,
+        "end_tail": [
+          0,
+          2,
+          0,
+          2,
+          0,
+          2,
+          0,
+          4
+        ]
+      },
+      {
+        "ch": 496,
+        "shape": [
+          2,
+          4,
+          1,
+          2,
+          2,
+          8
+        ],
+        "shape_s": "[1,2\u00d74\u00d71\u00d72\u00d72\u00d78]",
+        "n_complete": 1,
+        "pending": 0,
+        "n_data": 255,
+        "n_end": 1,
+        "total": 256,
+        "first_tick": 93,
+        "last_tick": 654,
+        "end_tail": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          6
+        ]
+      }
+    ],
     "targets": [
-      "in [614, 547] \u2192 out [483, 547]"
-    ]
+      "in [496, 488] \u2192 out [507, 488]"
+    ],
+    "errors": []
   },
   {
     "id": "n75",
@@ -1190,13 +2389,61 @@ const nodes = [
     "ops": "Bufferize",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 129,
+    "status": "pending",
+    "pid_lines": [
+      "ch557: [1,2\u00d74\u00d71\u00d72\u00d78] \u2713  data:127 end:1  t167\u2013674",
+      "ch567: 1? \u23f3  data:0 end:1  t676\u2013676"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 557,
+        "shape": [
+          2,
+          4,
+          1,
+          2,
+          8
+        ],
+        "shape_s": "[1,2\u00d74\u00d71\u00d72\u00d78]",
+        "n_complete": 1,
+        "pending": 0,
+        "n_data": 127,
+        "n_end": 1,
+        "total": 128,
+        "first_tick": 167,
+        "last_tick": 674,
+        "end_tail": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          5
+        ]
+      },
+      {
+        "ch": 567,
+        "shape": [],
+        "shape_s": "1?",
+        "n_complete": 0,
+        "pending": 1,
+        "n_data": 0,
+        "n_end": 1,
+        "total": 1,
+        "first_tick": 676,
+        "last_tick": 676,
+        "end_tail": [
+          0
+        ]
+      }
+    ],
     "targets": [
-      "in [499, 524] \u2192 out [552, 524]"
-    ]
+      "in [557, 567] \u2192 out [576, 567]"
+    ],
+    "errors": []
   },
   {
     "id": "n38",
@@ -1212,8 +2459,9 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [537, 473] \u2192 out [612, 559]"
-    ]
+      "in [539, 458] \u2192 out [616, 528]"
+    ],
+    "errors": []
   },
   {
     "id": "n6",
@@ -1224,13 +2472,64 @@ const nodes = [
     "ops": "Bufferize",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 130,
+    "status": "terminated",
+    "pid_lines": [
+      "ch474: [1,2\u00d74\u00d71\u00d72\u00d78] \u2713  data:127 end:1  t678\u2013855",
+      "ch593: [1,2] \u2713  data:0 end:2  t743\u2013873"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 474,
+        "shape": [
+          2,
+          4,
+          1,
+          2,
+          8
+        ],
+        "shape_s": "[1,2\u00d74\u00d71\u00d72\u00d78]",
+        "n_complete": 1,
+        "pending": 0,
+        "n_data": 127,
+        "n_end": 1,
+        "total": 128,
+        "first_tick": 678,
+        "last_tick": 855,
+        "end_tail": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          5
+        ]
+      },
+      {
+        "ch": 593,
+        "shape": [
+          2
+        ],
+        "shape_s": "[1,2]",
+        "n_complete": 1,
+        "pending": 0,
+        "n_data": 0,
+        "n_end": 2,
+        "total": 2,
+        "first_tick": 743,
+        "last_tick": 873,
+        "end_tail": [
+          0,
+          1
+        ]
+      }
+    ],
     "targets": [
-      "in [529, 588] \u2192 out [607, 588]"
-    ]
+      "in [474, 593] \u2192 out [495, 593]"
+    ],
+    "errors": []
   },
   {
     "id": "n10",
@@ -1241,13 +2540,64 @@ const nodes = [
     "ops": "Bufferize",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 132,
+    "status": "pending",
+    "pid_lines": [
+      "ch540: 4? \u23f3  data:3 end:1  t778\u2013874",
+      "ch576: [1,2\u00d74\u00d71\u00d72\u00d78] \u2713  data:127 end:1  t678\u2013820"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 540,
+        "shape": [],
+        "shape_s": "4?",
+        "n_complete": 0,
+        "pending": 4,
+        "n_data": 3,
+        "n_end": 1,
+        "total": 4,
+        "first_tick": 778,
+        "last_tick": 874,
+        "end_tail": [
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      {
+        "ch": 576,
+        "shape": [
+          2,
+          4,
+          1,
+          2,
+          8
+        ],
+        "shape_s": "[1,2\u00d74\u00d71\u00d72\u00d78]",
+        "n_complete": 1,
+        "pending": 0,
+        "n_data": 127,
+        "n_end": 1,
+        "total": 128,
+        "first_tick": 678,
+        "last_tick": 820,
+        "end_tail": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          5
+        ]
+      }
+    ],
     "targets": [
-      "in [552, 514] \u2192 out [532, 544]"
-    ]
+      "in [576, 540] \u2192 out [564, 503]"
+    ],
+    "errors": []
   },
   {
     "id": "n65",
@@ -1258,13 +2608,44 @@ const nodes = [
     "ops": "Broadcast",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 82,
+    "status": "pending",
+    "pid_lines": [
+      "ch495: [1,4\u00d71\u00d72\u00d78] \u23f3  data:82 end:0  t746\u2013892"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 495,
+        "shape": [
+          4,
+          1,
+          2,
+          8
+        ],
+        "shape_s": "[1,4\u00d71\u00d72\u00d78]",
+        "n_complete": 1,
+        "pending": 2,
+        "n_data": 82,
+        "n_end": 0,
+        "total": 82,
+        "first_tick": 746,
+        "last_tick": 892,
+        "end_tail": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          3,
+          0,
+          0
+        ]
+      }
+    ],
     "targets": [
-      "in [607] \u2192 out [610, 501]"
-    ]
+      "in [495] \u2192 out [609, 572]"
+    ],
+    "errors": []
   },
   {
     "id": "n66",
@@ -1275,13 +2656,44 @@ const nodes = [
     "ops": "Broadcast",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 188,
+    "status": "pending",
+    "pid_lines": [
+      "ch564: [2,4\u00d71\u00d72\u00d78] \u23f3  data:188 end:0  t781\u20131140"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 564,
+        "shape": [
+          4,
+          1,
+          2,
+          8
+        ],
+        "shape_s": "[2,4\u00d71\u00d72\u00d78]",
+        "n_complete": 2,
+        "pending": 4,
+        "n_data": 188,
+        "n_end": 0,
+        "total": 188,
+        "first_tick": 781,
+        "last_tick": 1140,
+        "end_tail": [
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    ],
     "targets": [
-      "in [532] \u2192 out [503, 521]"
-    ]
+      "in [564] \u2192 out [461, 566]"
+    ],
+    "errors": []
   },
   {
     "id": "n105",
@@ -1292,13 +2704,60 @@ const nodes = [
     "ops": "RepeatRef",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 74,
+    "status": "pending",
+    "pid_lines": [
+      "ch503: 1? \u23f3  data:0 end:1  t743\u2013743",
+      "ch609: [1,4\u00d71\u00d72\u00d78] \u23f3  data:73 end:0  t747\u2013884"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 503,
+        "shape": [],
+        "shape_s": "1?",
+        "n_complete": 0,
+        "pending": 1,
+        "n_data": 0,
+        "n_end": 1,
+        "total": 1,
+        "first_tick": 743,
+        "last_tick": 743,
+        "end_tail": [
+          0
+        ]
+      },
+      {
+        "ch": 609,
+        "shape": [
+          4,
+          1,
+          2,
+          8
+        ],
+        "shape_s": "[1,4\u00d71\u00d72\u00d78]",
+        "n_complete": 1,
+        "pending": 1,
+        "n_data": 73,
+        "n_end": 0,
+        "total": 73,
+        "first_tick": 747,
+        "last_tick": 884,
+        "end_tail": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0
+        ]
+      }
+    ],
     "targets": [
-      "in [544, 610] \u2192 out [514]"
-    ]
+      "in [503, 609] \u2192 out [540]"
+    ],
+    "errors": []
   },
   {
     "id": "n14",
@@ -1309,13 +2768,67 @@ const nodes = [
     "ops": "Bufferize",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 83,
+    "status": "pending",
+    "pid_lines": [
+      "ch477: 11? \u23f3  data:9 end:2  t813\u20131133",
+      "ch572: [1,4\u00d71\u00d72\u00d78] \u2026  data:72 end:0  t747\u2013883"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 477,
+        "shape": [],
+        "shape_s": "11?",
+        "n_complete": 0,
+        "pending": 11,
+        "n_data": 9,
+        "n_end": 2,
+        "total": 11,
+        "first_tick": 813,
+        "last_tick": 1133,
+        "end_tail": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      {
+        "ch": 572,
+        "shape": [
+          4,
+          1,
+          2,
+          8
+        ],
+        "shape_s": "[1,4\u00d71\u00d72\u00d78]",
+        "n_complete": 1,
+        "pending": 0,
+        "n_data": 72,
+        "n_end": 0,
+        "total": 72,
+        "first_tick": 747,
+        "last_tick": 883,
+        "end_tail": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      }
+    ],
     "targets": [
-      "in [501, 507] \u2192 out [490, 577]"
-    ]
+      "in [572, 477] \u2192 out [623, 596]"
+    ],
+    "errors": []
   },
   {
     "id": "n17",
@@ -1326,13 +2839,69 @@ const nodes = [
     "ops": "Bufferize",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 189,
+    "status": "pending",
+    "pid_lines": [
+      "ch566: [2,4\u00d71\u00d72\u00d78] \u23f3  data:179 end:0  t782\u20131138",
+      "ch620: [2,4] \u23f3  data:0 end:10  t814\u20131124"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 566,
+        "shape": [
+          4,
+          1,
+          2,
+          8
+        ],
+        "shape_s": "[2,4\u00d71\u00d72\u00d78]",
+        "n_complete": 2,
+        "pending": 3,
+        "n_data": 179,
+        "n_end": 0,
+        "total": 179,
+        "first_tick": 782,
+        "last_tick": 1138,
+        "end_tail": [
+          0,
+          0,
+          0,
+          0,
+          3,
+          0,
+          0,
+          0
+        ]
+      },
+      {
+        "ch": 620,
+        "shape": [
+          4
+        ],
+        "shape_s": "[2,4]",
+        "n_complete": 2,
+        "pending": 2,
+        "n_data": 0,
+        "n_end": 10,
+        "total": 10,
+        "first_tick": 814,
+        "last_tick": 1124,
+        "end_tail": [
+          0,
+          1,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0
+        ]
+      }
+    ],
     "targets": [
-      "in [521, 516] \u2192 out [579, 516]"
-    ]
+      "in [566, 620] \u2192 out [577, 620]"
+    ],
+    "errors": []
   },
   {
     "id": "n106",
@@ -1343,13 +2912,65 @@ const nodes = [
     "ops": "RepeatRef",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 183,
+    "status": "pending",
+    "pid_lines": [
+      "ch461: [2,4\u00d71\u00d72\u00d78] \u23f3  data:179 end:0  t782\u20131138",
+      "ch596: [1,4] \u2713  data:0 end:4  t779\u20131143"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 461,
+        "shape": [
+          4,
+          1,
+          2,
+          8
+        ],
+        "shape_s": "[2,4\u00d71\u00d72\u00d78]",
+        "n_complete": 2,
+        "pending": 3,
+        "n_data": 179,
+        "n_end": 0,
+        "total": 179,
+        "first_tick": 782,
+        "last_tick": 1138,
+        "end_tail": [
+          0,
+          0,
+          0,
+          0,
+          3,
+          0,
+          0,
+          0
+        ]
+      },
+      {
+        "ch": 596,
+        "shape": [
+          4
+        ],
+        "shape_s": "[1,4]",
+        "n_complete": 1,
+        "pending": 0,
+        "n_data": 0,
+        "n_end": 4,
+        "total": 4,
+        "first_tick": 779,
+        "last_tick": 1143,
+        "end_tail": [
+          0,
+          0,
+          0,
+          1
+        ]
+      }
+    ],
     "targets": [
-      "in [577, 503] \u2192 out [507]"
-    ]
+      "in [596, 461] \u2192 out [477]"
+    ],
+    "errors": []
   },
   {
     "id": "n107",
@@ -1360,13 +2981,70 @@ const nodes = [
     "ops": "Bufferize",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 182,
+    "status": "pending",
+    "pid_lines": [
+      "ch558: [4,1\u00d72\u00d72] \u2713  data:9 end:9  t833\u20131140",
+      "ch623: [10,1\u00d72\u00d78] \u23f3  data:164 end:0  t816\u20131139"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 558,
+        "shape": [
+          1,
+          2,
+          2
+        ],
+        "shape_s": "[4,1\u00d72\u00d72]",
+        "n_complete": 4,
+        "pending": 0,
+        "n_data": 9,
+        "n_end": 9,
+        "total": 18,
+        "first_tick": 833,
+        "last_tick": 1140,
+        "end_tail": [
+          0,
+          3,
+          0,
+          1,
+          0,
+          3,
+          0,
+          1
+        ]
+      },
+      {
+        "ch": 623,
+        "shape": [
+          1,
+          2,
+          8
+        ],
+        "shape_s": "[10,1\u00d72\u00d78]",
+        "n_complete": 10,
+        "pending": 4,
+        "n_data": 164,
+        "n_end": 0,
+        "total": 164,
+        "first_tick": 816,
+        "last_tick": 1139,
+        "end_tail": [
+          0,
+          0,
+          0,
+          3,
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    ],
     "targets": [
-      "in [490, 510] \u2192 out [535, 489]"
-    ]
+      "in [623, 558] \u2192 out [523, 502]"
+    ],
+    "errors": []
   },
   {
     "id": "n108",
@@ -1377,13 +3055,42 @@ const nodes = [
     "ops": "RepeatStatic",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 9,
+    "status": "pending",
+    "pid_lines": [
+      "ch502: [4,1\u00d72] \u23f3  data:0 end:9  t832\u20131138"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 502,
+        "shape": [
+          1,
+          2
+        ],
+        "shape_s": "[4,1\u00d72]",
+        "n_complete": 4,
+        "pending": 1,
+        "n_data": 0,
+        "n_end": 9,
+        "total": 9,
+        "first_tick": 832,
+        "last_tick": 1138,
+        "end_tail": [
+          2,
+          0,
+          2,
+          0,
+          2,
+          0,
+          2,
+          0
+        ]
+      }
+    ],
     "targets": [
-      "in [489] \u2192 out [510]"
-    ]
+      "in [502] \u2192 out [558]"
+    ],
+    "errors": []
   },
   {
     "id": "n109",
@@ -1394,13 +3101,71 @@ const nodes = [
     "ops": "Bufferize",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 160,
+    "status": "pending",
+    "pid_lines": [
+      "ch569: [1,4\u00d71\u00d72] \u2713  data:5 end:5  t850\u20131127",
+      "ch577: [2,4\u00d71\u00d72\u00d78] \u23f3  data:150 end:0  t817\u20131137"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 569,
+        "shape": [
+          4,
+          1,
+          2
+        ],
+        "shape_s": "[1,4\u00d71\u00d72]",
+        "n_complete": 1,
+        "pending": 0,
+        "n_data": 5,
+        "n_end": 5,
+        "total": 10,
+        "first_tick": 850,
+        "last_tick": 1127,
+        "end_tail": [
+          0,
+          2,
+          0,
+          2,
+          0,
+          3,
+          0,
+          2
+        ]
+      },
+      {
+        "ch": 577,
+        "shape": [
+          4,
+          1,
+          2,
+          8
+        ],
+        "shape_s": "[2,4\u00d71\u00d72\u00d78]",
+        "n_complete": 2,
+        "pending": 6,
+        "n_data": 150,
+        "n_end": 0,
+        "total": 150,
+        "first_tick": 817,
+        "last_tick": 1137,
+        "end_tail": [
+          0,
+          3,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    ],
     "targets": [
-      "in [579, 457] \u2192 out [530, 605]"
-    ]
+      "in [577, 569] \u2192 out [510, 535]"
+    ],
+    "errors": []
   },
   {
     "id": "n110",
@@ -1411,13 +3176,39 @@ const nodes = [
     "ops": "RepeatStatic",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 5,
+    "status": "terminated",
+    "pid_lines": [
+      "ch535: [1,4\u00d71] \u2713  data:0 end:5  t849\u20131125"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 535,
+        "shape": [
+          4,
+          1
+        ],
+        "shape_s": "[1,4\u00d71]",
+        "n_complete": 1,
+        "pending": 0,
+        "n_data": 0,
+        "n_end": 5,
+        "total": 5,
+        "first_tick": 849,
+        "last_tick": 1125,
+        "end_tail": [
+          1,
+          1,
+          1,
+          2,
+          1
+        ]
+      }
+    ],
     "targets": [
-      "in [605] \u2192 out [457]"
-    ]
+      "in [535] \u2192 out [569]"
+    ],
+    "errors": []
   },
   {
     "id": "n19",
@@ -1428,12 +3219,80 @@ const nodes = [
     "ops": "Map",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 261,
+    "status": "error",
+    "pid_lines": [
+      "ERROR: binary_map_tile_meta_mismatch: st 4 vs 5, end false vs false",
+      "ch510: [1,4\u00d71\u00d72\u00d72\u00d78] \u23f3  data:132 end:0  t857\u20131137",
+      "ch523: [4,1\u00d72\u00d72\u00d78] \u23f3  data:129 end:0  t836\u20131142"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 510,
+        "shape": [
+          4,
+          1,
+          2,
+          2,
+          8
+        ],
+        "shape_s": "[1,4\u00d71\u00d72\u00d72\u00d78]",
+        "n_complete": 1,
+        "pending": 4,
+        "n_data": 132,
+        "n_end": 0,
+        "total": 132,
+        "first_tick": 857,
+        "last_tick": 1137,
+        "end_tail": [
+          0,
+          0,
+          0,
+          5,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      {
+        "ch": 523,
+        "shape": [
+          1,
+          2,
+          2,
+          8
+        ],
+        "shape_s": "[4,1\u00d72\u00d72\u00d78]",
+        "n_complete": 4,
+        "pending": 1,
+        "n_data": 129,
+        "n_end": 0,
+        "total": 129,
+        "first_tick": 836,
+        "last_tick": 1142,
+        "end_tail": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          4,
+          0
+        ]
+      }
+    ],
     "targets": [
-      "in [535, 530] \u2192 out [628]"
+      "in [523, 510] \u2192 out [473]"
+    ],
+    "errors": [
+      {
+        "tick": 1136,
+        "code": "binary_map_tile_meta_mismatch",
+        "detail": "st 4 vs 5, end false vs false",
+        "graph_node_id": 19
+      }
     ]
   },
   {
@@ -1445,13 +3304,44 @@ const nodes = [
     "ops": "Passthrough",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 127,
+    "status": "pending",
+    "pid_lines": [
+      "ch473: [3,1\u00d72\u00d72\u00d78] \u23f3  data:127 end:0  t858\u20131134"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 473,
+        "shape": [
+          1,
+          2,
+          2,
+          8
+        ],
+        "shape_s": "[3,1\u00d72\u00d72\u00d78]",
+        "n_complete": 3,
+        "pending": 7,
+        "n_data": 127,
+        "n_end": 0,
+        "total": 127,
+        "first_tick": 858,
+        "last_tick": 1134,
+        "end_tail": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    ],
     "targets": [
-      "in [628] \u2192 out [600]"
-    ]
+      "in [473] \u2192 out [613]"
+    ],
+    "errors": []
   },
   {
     "id": "n114",
@@ -1462,13 +3352,72 @@ const nodes = [
     "ops": "AccumBigTile",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 239,
+    "status": "pending",
+    "pid_lines": [
+      "ch544: [3,1\u00d72\u00d72\u00d78] \u2026  data:112 end:0  t893\u20131136",
+      "ch613: [3,1\u00d72\u00d72\u00d78] \u23f3  data:127 end:0  t859\u20131135"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 544,
+        "shape": [
+          1,
+          2,
+          2,
+          8
+        ],
+        "shape_s": "[3,1\u00d72\u00d72\u00d78]",
+        "n_complete": 3,
+        "pending": 0,
+        "n_data": 112,
+        "n_end": 0,
+        "total": 112,
+        "first_tick": 893,
+        "last_tick": 1136,
+        "end_tail": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          2
+        ]
+      },
+      {
+        "ch": 613,
+        "shape": [
+          1,
+          2,
+          2,
+          8
+        ],
+        "shape_s": "[3,1\u00d72\u00d72\u00d78]",
+        "n_complete": 3,
+        "pending": 7,
+        "n_data": 127,
+        "n_end": 0,
+        "total": 127,
+        "first_tick": 859,
+        "last_tick": 1135,
+        "end_tail": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    ],
     "targets": [
-      "in [600, 594] \u2192 out [553, 587]"
-    ]
+      "in [613, 544] \u2192 out [499, 582]"
+    ],
+    "errors": []
   },
   {
     "id": "n115",
@@ -1479,13 +3428,69 @@ const nodes = [
     "ops": "Bufferize",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 134,
+    "status": "pending",
+    "pid_lines": [
+      "ch468: [3,1\u00d72] \u23f3  data:0 end:7  t891\u20131102",
+      "ch499: [3,1\u00d72\u00d72\u00d78] \u23f3  data:127 end:0  t860\u20131136"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 468,
+        "shape": [
+          1,
+          2
+        ],
+        "shape_s": "[3,1\u00d72]",
+        "n_complete": 3,
+        "pending": 1,
+        "n_data": 0,
+        "n_end": 7,
+        "total": 7,
+        "first_tick": 891,
+        "last_tick": 1102,
+        "end_tail": [
+          0,
+          2,
+          0,
+          2,
+          0,
+          2,
+          0
+        ]
+      },
+      {
+        "ch": 499,
+        "shape": [
+          1,
+          2,
+          2,
+          8
+        ],
+        "shape_s": "[3,1\u00d72\u00d72\u00d78]",
+        "n_complete": 3,
+        "pending": 7,
+        "n_data": 127,
+        "n_end": 0,
+        "total": 127,
+        "first_tick": 860,
+        "last_tick": 1136,
+        "end_tail": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    ],
     "targets": [
-      "in [553, 561] \u2192 out [594, 561]"
-    ]
+      "in [499, 468] \u2192 out [544, 468]"
+    ],
+    "errors": []
   },
   {
     "id": "n21",
@@ -1496,13 +3501,43 @@ const nodes = [
     "ops": "Broadcast",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 48,
+    "status": "active",
+    "pid_lines": [
+      "ch582: [3,1\u00d72\u00d78] \u2026  data:48 end:0  t928\u20131084"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 582,
+        "shape": [
+          1,
+          2,
+          8
+        ],
+        "shape_s": "[3,1\u00d72\u00d78]",
+        "n_complete": 3,
+        "pending": 0,
+        "n_data": 48,
+        "n_end": 0,
+        "total": 48,
+        "first_tick": 928,
+        "last_tick": 1084,
+        "end_tail": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          3
+        ]
+      }
+    ],
     "targets": [
-      "in [587] \u2192 out [558, 471, 603]"
-    ]
+      "in [582] \u2192 out [504, 506, 497]"
+    ],
+    "errors": []
   },
   {
     "id": "n160",
@@ -1513,13 +3548,43 @@ const nodes = [
     "ops": "Map",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 48,
+    "status": "active",
+    "pid_lines": [
+      "ch504: [3,1\u00d72\u00d78] \u2026  data:48 end:0  t929\u20131085"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 504,
+        "shape": [
+          1,
+          2,
+          8
+        ],
+        "shape_s": "[3,1\u00d72\u00d78]",
+        "n_complete": 3,
+        "pending": 0,
+        "n_data": 48,
+        "n_end": 0,
+        "total": 48,
+        "first_tick": 929,
+        "last_tick": 1085,
+        "end_tail": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          3
+        ]
+      }
+    ],
     "targets": [
-      "in [558] \u2192 out [616]"
-    ]
+      "in [504] \u2192 out [560]"
+    ],
+    "errors": []
   },
   {
     "id": "n161",
@@ -1530,13 +3595,70 @@ const nodes = [
     "ops": "Map",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 96,
+    "status": "active",
+    "pid_lines": [
+      "ch497: [3,1\u00d72\u00d78] \u2026  data:48 end:0  t929\u20131085",
+      "ch506: [3,1\u00d72\u00d78] \u2026  data:48 end:0  t929\u20131085"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 497,
+        "shape": [
+          1,
+          2,
+          8
+        ],
+        "shape_s": "[3,1\u00d72\u00d78]",
+        "n_complete": 3,
+        "pending": 0,
+        "n_data": 48,
+        "n_end": 0,
+        "total": 48,
+        "first_tick": 929,
+        "last_tick": 1085,
+        "end_tail": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          3
+        ]
+      },
+      {
+        "ch": 506,
+        "shape": [
+          1,
+          2,
+          8
+        ],
+        "shape_s": "[3,1\u00d72\u00d78]",
+        "n_complete": 3,
+        "pending": 0,
+        "n_data": 48,
+        "n_end": 0,
+        "total": 48,
+        "first_tick": 929,
+        "last_tick": 1085,
+        "end_tail": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          3
+        ]
+      }
+    ],
     "targets": [
-      "in [471, 603] \u2192 out [531]"
-    ]
+      "in [506, 497] \u2192 out [508]"
+    ],
+    "errors": []
   },
   {
     "id": "n162",
@@ -1547,13 +3669,43 @@ const nodes = [
     "ops": "Map",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 48,
+    "status": "active",
+    "pid_lines": [
+      "ch508: [3,1\u00d72\u00d78] \u2026  data:48 end:0  t930\u20131086"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 508,
+        "shape": [
+          1,
+          2,
+          8
+        ],
+        "shape_s": "[3,1\u00d72\u00d78]",
+        "n_complete": 3,
+        "pending": 0,
+        "n_data": 48,
+        "n_end": 0,
+        "total": 48,
+        "first_tick": 930,
+        "last_tick": 1086,
+        "end_tail": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          3
+        ]
+      }
+    ],
     "targets": [
-      "in [531] \u2192 out [458]"
-    ]
+      "in [508] \u2192 out [524]"
+    ],
+    "errors": []
   },
   {
     "id": "n163",
@@ -1564,13 +3716,70 @@ const nodes = [
     "ops": "Map",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 96,
+    "status": "active",
+    "pid_lines": [
+      "ch524: [3,1\u00d72\u00d78] \u2026  data:48 end:0  t931\u20131087",
+      "ch560: [3,1\u00d72\u00d78] \u2026  data:48 end:0  t930\u20131086"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 524,
+        "shape": [
+          1,
+          2,
+          8
+        ],
+        "shape_s": "[3,1\u00d72\u00d78]",
+        "n_complete": 3,
+        "pending": 0,
+        "n_data": 48,
+        "n_end": 0,
+        "total": 48,
+        "first_tick": 931,
+        "last_tick": 1087,
+        "end_tail": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          3
+        ]
+      },
+      {
+        "ch": 560,
+        "shape": [
+          1,
+          2,
+          8
+        ],
+        "shape_s": "[3,1\u00d72\u00d78]",
+        "n_complete": 3,
+        "pending": 0,
+        "n_data": 48,
+        "n_end": 0,
+        "total": 48,
+        "first_tick": 930,
+        "last_tick": 1086,
+        "end_tail": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          3
+        ]
+      }
+    ],
     "targets": [
-      "in [616, 458] \u2192 out [619]"
-    ]
+      "in [560, 524] \u2192 out [511]"
+    ],
+    "errors": []
   },
   {
     "id": "n67",
@@ -1581,13 +3790,43 @@ const nodes = [
     "ops": "Broadcast",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 48,
+    "status": "active",
+    "pid_lines": [
+      "ch511: [3,1\u00d72\u00d78] \u2026  data:48 end:0  t932\u20131088"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 511,
+        "shape": [
+          1,
+          2,
+          8
+        ],
+        "shape_s": "[3,1\u00d72\u00d78]",
+        "n_complete": 3,
+        "pending": 0,
+        "n_data": 48,
+        "n_end": 0,
+        "total": 48,
+        "first_tick": 932,
+        "last_tick": 1088,
+        "end_tail": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          3
+        ]
+      }
+    ],
     "targets": [
-      "in [619] \u2192 out [527, 568]"
-    ]
+      "in [511] \u2192 out [513, 551]"
+    ],
+    "errors": []
   },
   {
     "id": "n118",
@@ -1598,13 +3837,70 @@ const nodes = [
     "ops": "AccumBigTile",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 73,
+    "status": "pending",
+    "pid_lines": [
+      "ch449: [2,1\u00d72\u00d78] \u2026  data:32 end:0  t953\u20131038",
+      "ch513: [2,1\u00d72\u00d78] \u23f3  data:41 end:0  t933\u20131082"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 449,
+        "shape": [
+          1,
+          2,
+          8
+        ],
+        "shape_s": "[2,1\u00d72\u00d78]",
+        "n_complete": 2,
+        "pending": 0,
+        "n_data": 32,
+        "n_end": 0,
+        "total": 32,
+        "first_tick": 953,
+        "last_tick": 1038,
+        "end_tail": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          3
+        ]
+      },
+      {
+        "ch": 513,
+        "shape": [
+          1,
+          2,
+          8
+        ],
+        "shape_s": "[2,1\u00d72\u00d78]",
+        "n_complete": 2,
+        "pending": 1,
+        "n_data": 41,
+        "n_end": 0,
+        "total": 41,
+        "first_tick": 933,
+        "last_tick": 1082,
+        "end_tail": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0
+        ]
+      }
+    ],
     "targets": [
-      "in [527, 621] \u2192 out [550, 580]"
-    ]
+      "in [513, 449] \u2192 out [522, 466]"
+    ],
+    "errors": []
   },
   {
     "id": "n119",
@@ -1615,13 +3911,62 @@ const nodes = [
     "ops": "Bufferize",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 43,
+    "status": "pending",
+    "pid_lines": [
+      "ch522: [2,1\u00d72\u00d78] \u23f3  data:41 end:0  t934\u20131083",
+      "ch617: [2,1] \u2713  data:0 end:2  t951\u20131021"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 522,
+        "shape": [
+          1,
+          2,
+          8
+        ],
+        "shape_s": "[2,1\u00d72\u00d78]",
+        "n_complete": 2,
+        "pending": 1,
+        "n_data": 41,
+        "n_end": 0,
+        "total": 41,
+        "first_tick": 934,
+        "last_tick": 1083,
+        "end_tail": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0
+        ]
+      },
+      {
+        "ch": 617,
+        "shape": [
+          1
+        ],
+        "shape_s": "[2,1]",
+        "n_complete": 2,
+        "pending": 0,
+        "n_data": 0,
+        "n_end": 2,
+        "total": 2,
+        "first_tick": 951,
+        "last_tick": 1021,
+        "end_tail": [
+          1,
+          1
+        ]
+      }
+    ],
     "targets": [
-      "in [550, 494] \u2192 out [621, 494]"
-    ]
+      "in [522, 617] \u2192 out [449, 617]"
+    ],
+    "errors": []
   },
   {
     "id": "n24",
@@ -1632,13 +3977,60 @@ const nodes = [
     "ops": "Bufferize",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 43,
+    "status": "pending",
+    "pid_lines": [
+      "ch533: 2? \u23f3  data:0 end:2  t950\u20131020",
+      "ch551: [2,1\u00d72\u00d78] \u23f3  data:41 end:0  t933\u20131082"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 533,
+        "shape": [],
+        "shape_s": "2?",
+        "n_complete": 0,
+        "pending": 2,
+        "n_data": 0,
+        "n_end": 2,
+        "total": 2,
+        "first_tick": 950,
+        "last_tick": 1020,
+        "end_tail": [
+          0,
+          0
+        ]
+      },
+      {
+        "ch": 551,
+        "shape": [
+          1,
+          2,
+          8
+        ],
+        "shape_s": "[2,1\u00d72\u00d78]",
+        "n_complete": 2,
+        "pending": 1,
+        "n_data": 41,
+        "n_end": 0,
+        "total": 41,
+        "first_tick": 933,
+        "last_tick": 1082,
+        "end_tail": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0
+        ]
+      }
+    ],
     "targets": [
-      "in [568, 463] \u2192 out [601, 463]"
-    ]
+      "in [551, 533] \u2192 out [452, 533]"
+    ],
+    "errors": []
   },
   {
     "id": "n120",
@@ -1649,13 +4041,42 @@ const nodes = [
     "ops": "Passthrough",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 32,
+    "status": "active",
+    "pid_lines": [
+      "ch466: [2,2\u00d78] \u2026  data:32 end:0  t954\u20131039"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 466,
+        "shape": [
+          2,
+          8
+        ],
+        "shape_s": "[2,2\u00d78]",
+        "n_complete": 2,
+        "pending": 0,
+        "n_data": 32,
+        "n_end": 0,
+        "total": 32,
+        "first_tick": 954,
+        "last_tick": 1039,
+        "end_tail": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          2
+        ]
+      }
+    ],
     "targets": [
-      "in [580] \u2192 out [586]"
-    ]
+      "in [466] \u2192 out [478]"
+    ],
+    "errors": []
   },
   {
     "id": "n121",
@@ -1666,13 +4087,42 @@ const nodes = [
     "ops": "RepeatStatic",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 32,
+    "status": "active",
+    "pid_lines": [
+      "ch478: [2,2\u00d78] \u2026  data:32 end:0  t955\u20131040"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 478,
+        "shape": [
+          2,
+          8
+        ],
+        "shape_s": "[2,2\u00d78]",
+        "n_complete": 2,
+        "pending": 0,
+        "n_data": 32,
+        "n_end": 0,
+        "total": 32,
+        "first_tick": 955,
+        "last_tick": 1040,
+        "end_tail": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          2
+        ]
+      }
+    ],
     "targets": [
-      "in [586] \u2192 out [492]"
-    ]
+      "in [478] \u2192 out [460]"
+    ],
+    "errors": []
   },
   {
     "id": "n122",
@@ -1683,13 +4133,43 @@ const nodes = [
     "ops": "Map",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 32,
+    "status": "active",
+    "pid_lines": [
+      "ch460: [2,2\u00d78\u00d71] \u2026  data:32 end:0  t956\u20131041"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 460,
+        "shape": [
+          2,
+          8,
+          1
+        ],
+        "shape_s": "[2,2\u00d78\u00d71]",
+        "n_complete": 2,
+        "pending": 0,
+        "n_data": 32,
+        "n_end": 0,
+        "total": 32,
+        "first_tick": 956,
+        "last_tick": 1041,
+        "end_tail": [
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          3
+        ]
+      }
+    ],
     "targets": [
-      "in [492] \u2192 out [491]"
-    ]
+      "in [460] \u2192 out [618]"
+    ],
+    "errors": []
   },
   {
     "id": "n68",
@@ -1700,13 +4180,43 @@ const nodes = [
     "ops": "Broadcast",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 18,
+    "status": "pending",
+    "pid_lines": [
+      "ch452: [1,1\u00d72\u00d78] \u23f3  data:18 end:0  t952\u20131023"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 452,
+        "shape": [
+          1,
+          2,
+          8
+        ],
+        "shape_s": "[1,1\u00d72\u00d78]",
+        "n_complete": 1,
+        "pending": 2,
+        "n_data": 18,
+        "n_end": 0,
+        "total": 18,
+        "first_tick": 952,
+        "last_tick": 1023,
+        "end_tail": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          3,
+          0,
+          0
+        ]
+      }
+    ],
     "targets": [
-      "in [601] \u2192 out [481, 546]"
-    ]
+      "in [452] \u2192 out [583, 486]"
+    ],
+    "errors": []
   },
   {
     "id": "n123",
@@ -1717,13 +4227,43 @@ const nodes = [
     "ops": "Bufferize",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 32,
+    "status": "active",
+    "pid_lines": [
+      "ch618: [2,2\u00d78\u00d71] \u2026  data:32 end:0  t957\u20131042"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 618,
+        "shape": [
+          2,
+          8,
+          1
+        ],
+        "shape_s": "[2,2\u00d78\u00d71]",
+        "n_complete": 2,
+        "pending": 0,
+        "n_data": 32,
+        "n_end": 0,
+        "total": 32,
+        "first_tick": 957,
+        "last_tick": 1042,
+        "end_tail": [
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          3
+        ]
+      }
+    ],
     "targets": [
-      "in [491, 533] \u2192 out [468, 555]"
-    ]
+      "in [618, 529] \u2192 out [621, 469]"
+    ],
+    "errors": []
   },
   {
     "id": "n124",
@@ -1734,13 +4274,57 @@ const nodes = [
     "ops": "RepeatRef",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 10,
+    "status": "pending",
+    "pid_lines": [
+      "ch469: 1? \u23f3  data:0 end:1  t966\u2013966",
+      "ch583: [1,8] \u23f3  data:9 end:0  t953\u2013961"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 469,
+        "shape": [],
+        "shape_s": "1?",
+        "n_complete": 0,
+        "pending": 1,
+        "n_data": 0,
+        "n_end": 1,
+        "total": 1,
+        "first_tick": 966,
+        "last_tick": 966,
+        "end_tail": [
+          0
+        ]
+      },
+      {
+        "ch": 583,
+        "shape": [
+          8
+        ],
+        "shape_s": "[1,8]",
+        "n_complete": 1,
+        "pending": 1,
+        "n_data": 9,
+        "n_end": 0,
+        "total": 9,
+        "first_tick": 953,
+        "last_tick": 961,
+        "end_tail": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0
+        ]
+      }
+    ],
     "targets": [
-      "in [555, 481] \u2192 out [533]"
-    ]
+      "in [469, 583] \u2192 out [529]"
+    ],
+    "errors": []
   },
   {
     "id": "n125",
@@ -1756,8 +4340,9 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [468] \u2192 out [562]"
-    ]
+      "in [621] \u2192 out [545]"
+    ],
+    "errors": []
   },
   {
     "id": "n126",
@@ -1773,8 +4358,9 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [562] \u2192 out [625]"
-    ]
+      "in [545] \u2192 out [448]"
+    ],
+    "errors": []
   },
   {
     "id": "n27",
@@ -1785,13 +4371,41 @@ const nodes = [
     "ops": "Map",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 9,
+    "status": "pending",
+    "pid_lines": [
+      "ch486: [1,8] \u23f3  data:9 end:0  t953\u2013968"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 486,
+        "shape": [
+          8
+        ],
+        "shape_s": "[1,8]",
+        "n_complete": 1,
+        "pending": 1,
+        "n_data": 9,
+        "n_end": 0,
+        "total": 9,
+        "first_tick": 953,
+        "last_tick": 968,
+        "end_tail": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0
+        ]
+      }
+    ],
     "targets": [
-      "in [546, 625] \u2192 out [564]"
-    ]
+      "in [486, 448] \u2192 out [462]"
+    ],
+    "errors": []
   },
   {
     "id": "n69",
@@ -1807,8 +4421,9 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [564] \u2192 out [534, 618]"
-    ]
+      "in [462] \u2192 out [595, 481]"
+    ],
+    "errors": []
   },
   {
     "id": "n127",
@@ -1824,8 +4439,9 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [559, 618] \u2192 out [473]"
-    ]
+      "in [528, 481] \u2192 out [458]"
+    ],
+    "errors": []
   },
   {
     "id": "n39",
@@ -1841,8 +4457,9 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [534, 508] \u2192 out [567, 469]"
-    ]
+      "in [595, 487] \u2192 out [599, 509]"
+    ],
+    "errors": []
   },
   {
     "id": "n128",
@@ -1858,8 +4475,9 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [469] \u2192 out [508]"
-    ]
+      "in [509] \u2192 out [487]"
+    ],
+    "errors": []
   },
   {
     "id": "n129",
@@ -1875,8 +4493,9 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [567, 598] \u2192 out [565, 488]"
-    ]
+      "in [599, 612] \u2192 out [450, 537]"
+    ],
+    "errors": []
   },
   {
     "id": "n130",
@@ -1892,8 +4511,9 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [488] \u2192 out [598]"
-    ]
+      "in [537] \u2192 out [612]"
+    ],
+    "errors": []
   },
   {
     "id": "n131",
@@ -1909,8 +4529,9 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [612, 569] \u2192 out [536, 484]"
-    ]
+      "in [616, 472] \u2192 out [525, 589]"
+    ],
+    "errors": []
   },
   {
     "id": "n132",
@@ -1926,8 +4547,9 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [484] \u2192 out [569]"
-    ]
+      "in [589] \u2192 out [472]"
+    ],
+    "errors": []
   },
   {
     "id": "n44",
@@ -1943,8 +4565,9 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [565, 536] \u2192 out [549]"
-    ]
+      "in [450, 525] \u2192 out [597]"
+    ],
+    "errors": []
   },
   {
     "id": "n133",
@@ -1960,8 +4583,9 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [549] \u2192 out [626]"
-    ]
+      "in [597] \u2192 out [480]"
+    ],
+    "errors": []
   },
   {
     "id": "n136",
@@ -1977,8 +4601,9 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [626, 454] \u2192 out [470, 593]"
-    ]
+      "in [480, 604] \u2192 out [600, 451]"
+    ],
+    "errors": []
   },
   {
     "id": "n137",
@@ -1994,8 +4619,9 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [470, 485] \u2192 out [454, 485]"
-    ]
+      "in [600, 482] \u2192 out [604, 482]"
+    ],
+    "errors": []
   },
   {
     "id": "n71",
@@ -2011,8 +4637,9 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [519] \u2192 out [496, 525, 482]"
-    ]
+      "in [483] \u2192 out [581, 578, 521]"
+    ],
+    "errors": []
   },
   {
     "id": "n72",
@@ -2028,8 +4655,9 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [542] \u2192 out [575, 608, 476]"
-    ]
+      "in [531] \u2192 out [587, 526, 592]"
+    ],
+    "errors": []
   },
   {
     "id": "n140",
@@ -2045,8 +4673,9 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [525, 572] \u2192 out [563, 573]"
-    ]
+      "in [578, 471] \u2192 out [584, 553]"
+    ],
+    "errors": []
   },
   {
     "id": "n141",
@@ -2062,8 +4691,9 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [563, 472] \u2192 out [572, 472]"
-    ]
+      "in [584, 512] \u2192 out [471, 512]"
+    ],
+    "errors": []
   },
   {
     "id": "n52",
@@ -2079,8 +4709,9 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [482, 504] \u2192 out [596]"
-    ]
+      "in [521, 549] \u2192 out [579]"
+    ],
+    "errors": []
   },
   {
     "id": "n46",
@@ -2096,8 +4727,9 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [496, 599] \u2192 out [620, 599]"
-    ]
+      "in [581, 514] \u2192 out [515, 514]"
+    ],
+    "errors": []
   },
   {
     "id": "n142",
@@ -2113,8 +4745,9 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [573] \u2192 out [509]"
-    ]
+      "in [553] \u2192 out [561]"
+    ],
+    "errors": []
   },
   {
     "id": "n143",
@@ -2130,8 +4763,9 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [509] \u2192 out [456]"
-    ]
+      "in [561] \u2192 out [571]"
+    ],
+    "errors": []
   },
   {
     "id": "n144",
@@ -2147,8 +4781,9 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [456] \u2192 out [543]"
-    ]
+      "in [571] \u2192 out [605]"
+    ],
+    "errors": []
   },
   {
     "id": "n147",
@@ -2164,8 +4799,9 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [596, 495] \u2192 out [597, 548]"
-    ]
+      "in [579, 598] \u2192 out [498, 546]"
+    ],
+    "errors": []
   },
   {
     "id": "n148",
@@ -2181,8 +4817,9 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [597, 474] \u2192 out [495, 474]"
-    ]
+      "in [498, 491] \u2192 out [598, 491]"
+    ],
+    "errors": []
   },
   {
     "id": "n50",
@@ -2198,8 +4835,9 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [543] \u2192 out [475]"
-    ]
+      "in [605] \u2192 out [586]"
+    ],
+    "errors": []
   },
   {
     "id": "n149",
@@ -2215,8 +4853,9 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [548] \u2192 out [538]"
-    ]
+      "in [546] \u2192 out [562]"
+    ],
+    "errors": []
   },
   {
     "id": "n150",
@@ -2232,8 +4871,9 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [538] \u2192 out [497]"
-    ]
+      "in [562] \u2192 out [530]"
+    ],
+    "errors": []
   },
   {
     "id": "n151",
@@ -2249,8 +4889,9 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [497] \u2192 out [592]"
-    ]
+      "in [530] \u2192 out [464]"
+    ],
+    "errors": []
   },
   {
     "id": "n152",
@@ -2266,8 +4907,9 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [475, 615] \u2192 out [542, 611]"
-    ]
+      "in [586, 608] \u2192 out [531, 470]"
+    ],
+    "errors": []
   },
   {
     "id": "n153",
@@ -2283,8 +4925,9 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [611] \u2192 out [615]"
-    ]
+      "in [470] \u2192 out [608]"
+    ],
+    "errors": []
   },
   {
     "id": "n55",
@@ -2300,8 +4943,9 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [592] \u2192 out [574]"
-    ]
+      "in [464] \u2192 out [453]"
+    ],
+    "errors": []
   },
   {
     "id": "n154",
@@ -2317,8 +4961,9 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [574, 602] \u2192 out [583, 589]"
-    ]
+      "in [453, 454] \u2192 out [455, 459]"
+    ],
+    "errors": []
   },
   {
     "id": "n155",
@@ -2334,8 +4979,9 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [589] \u2192 out [602]"
-    ]
+      "in [459] \u2192 out [454]"
+    ],
+    "errors": []
   },
   {
     "id": "n156",
@@ -2351,8 +4997,9 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [575] \u2192 out [604]"
-    ]
+      "in [587] \u2192 out [588]"
+    ],
+    "errors": []
   },
   {
     "id": "n157",
@@ -2368,8 +5015,9 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [604] \u2192 out [493]"
-    ]
+      "in [588] \u2192 out [610]"
+    ],
+    "errors": []
   },
   {
     "id": "n57",
@@ -2385,8 +5033,9 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [620, 493] \u2192 out [505]"
-    ]
+      "in [515, 610] \u2192 out [563]"
+    ],
+    "errors": []
   },
   {
     "id": "n58",
@@ -2402,8 +5051,9 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [608, 476] \u2192 out [576]"
-    ]
+      "in [526, 592] \u2192 out [456]"
+    ],
+    "errors": []
   },
   {
     "id": "n59",
@@ -2419,8 +5069,9 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [583, 576] \u2192 out [455]"
-    ]
+      "in [455, 456] \u2192 out [484]"
+    ],
+    "errors": []
   },
   {
     "id": "n60",
@@ -2436,8 +5087,9 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [455] \u2192 out [545]"
-    ]
+      "in [484] \u2192 out [552]"
+    ],
+    "errors": []
   },
   {
     "id": "n158",
@@ -2453,8 +5105,9 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [545] \u2192 out [513]"
-    ]
+      "in [552] \u2192 out [532]"
+    ],
+    "errors": []
   },
   {
     "id": "n159",
@@ -2470,8 +5123,9 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [513] \u2192 out [511]"
-    ]
+      "in [532] \u2192 out [607]"
+    ],
+    "errors": []
   },
   {
     "id": "n61",
@@ -2487,8 +5141,9 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [505, 511] \u2192 out [479]"
-    ]
+      "in [563, 607] \u2192 out [518]"
+    ],
+    "errors": []
   },
   {
     "id": "n62",
@@ -2504,8 +5159,9 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [479] \u2192 out [557]"
-    ]
+      "in [518] \u2192 out [489]"
+    ],
+    "errors": []
   },
   {
     "id": "n900000000",
@@ -2521,1209 +5177,1138 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [557] \u2192 out []"
-    ]
-  },
-  {
-    "id": "n900000001",
-    "sid": 900000001,
-    "operator": "SyntheticInputBurst",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "SyntheticInputBurst",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [] \u2192 out [486]"
-    ]
-  },
-  {
-    "id": "n900000002",
-    "sid": 900000002,
-    "operator": "SyntheticInputBurst",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "SyntheticInputBurst",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [] \u2192 out [539]"
-    ]
-  },
-  {
-    "id": "n900000003",
-    "sid": 900000003,
-    "operator": "SyntheticInputBurst",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "SyntheticInputBurst",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [] \u2192 out [462]"
-    ]
+      "in [489] \u2192 out []"
+    ],
+    "errors": []
   }
 ];
 const edges = [
   {
-    "src": "n64",
-    "dst": "n83",
-    "out_pid": 450,
-    "dst_pid": 450,
-    "flits": 64
-  },
-  {
-    "src": "n91",
-    "dst": "n90",
-    "out_pid": 451,
-    "dst_pid": 451,
-    "flits": 0
-  },
-  {
-    "src": "n85",
-    "dst": "n86",
-    "out_pid": 452,
-    "dst_pid": 452,
-    "flits": 0
-  },
-  {
-    "src": "n8",
-    "dst": "n92",
-    "out_pid": 453,
-    "dst_pid": 453,
-    "flits": 0
-  },
-  {
-    "src": "n137",
-    "dst": "n136",
-    "out_pid": 454,
-    "dst_pid": 454,
-    "flits": 0
-  },
-  {
-    "src": "n59",
-    "dst": "n60",
-    "out_pid": 455,
-    "dst_pid": 455,
-    "flits": 0
-  },
-  {
-    "src": "n143",
-    "dst": "n144",
-    "out_pid": 456,
-    "dst_pid": 456,
-    "flits": 0
-  },
-  {
-    "src": "n110",
-    "dst": "n109",
-    "out_pid": 457,
-    "dst_pid": 457,
-    "flits": 0
-  },
-  {
-    "src": "n162",
-    "dst": "n163",
-    "out_pid": 458,
-    "dst_pid": 458,
-    "flits": 0
-  },
-  {
-    "src": "n99",
-    "dst": "n74",
-    "out_pid": 459,
-    "dst_pid": 459,
-    "flits": 0
-  },
-  {
-    "src": "n83",
-    "dst": "n4",
-    "out_pid": 460,
-    "dst_pid": 460,
-    "flits": 0
-  },
-  {
-    "src": "n90",
-    "dst": "n8",
-    "out_pid": 461,
-    "dst_pid": 461,
-    "flits": 0
-  },
-  {
-    "src": "n900000003",
-    "dst": "n32",
-    "out_pid": 462,
-    "dst_pid": 462,
-    "flits": 4
-  },
-  {
-    "src": "n76",
-    "dst": "n29",
-    "out_pid": 464,
-    "dst_pid": 464,
-    "flits": 0
-  },
-  {
-    "src": "n78",
-    "dst": "n79",
-    "out_pid": 465,
-    "dst_pid": 465,
-    "flits": 0
-  },
-  {
-    "src": "n80",
-    "dst": "n81",
-    "out_pid": 466,
-    "dst_pid": 466,
-    "flits": 0
-  },
-  {
-    "src": "n70",
-    "dst": "n77",
-    "out_pid": 467,
-    "dst_pid": 467,
-    "flits": 0
-  },
-  {
-    "src": "n123",
-    "dst": "n125",
-    "out_pid": 468,
-    "dst_pid": 468,
-    "flits": 0
-  },
-  {
-    "src": "n39",
-    "dst": "n128",
-    "out_pid": 469,
-    "dst_pid": 469,
-    "flits": 0
-  },
-  {
-    "src": "n136",
-    "dst": "n137",
-    "out_pid": 470,
-    "dst_pid": 470,
-    "flits": 0
-  },
-  {
-    "src": "n21",
-    "dst": "n161",
-    "out_pid": 471,
-    "dst_pid": 471,
-    "flits": 0
-  },
-  {
-    "src": "n127",
-    "dst": "n38",
-    "out_pid": 473,
-    "dst_pid": 473,
-    "flits": 0
-  },
-  {
-    "src": "n50",
-    "dst": "n152",
-    "out_pid": 475,
-    "dst_pid": 475,
-    "flits": 0
-  },
-  {
-    "src": "n72",
-    "dst": "n58",
-    "out_pid": 476,
-    "dst_pid": 476,
-    "flits": 0
-  },
-  {
-    "src": "n77",
-    "dst": "n33",
-    "out_pid": 477,
-    "dst_pid": 477,
-    "flits": 0
-  },
-  {
-    "src": "n33",
-    "dst": "n77",
-    "out_pid": 478,
-    "dst_pid": 478,
-    "flits": 3
-  },
-  {
-    "src": "n61",
-    "dst": "n62",
-    "out_pid": 479,
-    "dst_pid": 479,
-    "flits": 0
-  },
-  {
-    "src": "n92",
-    "dst": "n103",
-    "out_pid": 480,
-    "dst_pid": 480,
-    "flits": 0
-  },
-  {
-    "src": "n68",
-    "dst": "n124",
-    "out_pid": 481,
-    "dst_pid": 481,
-    "flits": 0
-  },
-  {
-    "src": "n71",
-    "dst": "n52",
-    "out_pid": 482,
-    "dst_pid": 482,
-    "flits": 0
-  },
-  {
-    "src": "n104",
-    "dst": "n103",
-    "out_pid": 483,
-    "dst_pid": 483,
-    "flits": 0
-  },
-  {
-    "src": "n131",
-    "dst": "n132",
-    "out_pid": 484,
-    "dst_pid": 484,
-    "flits": 0
-  },
-  {
-    "src": "n900000001",
-    "dst": "n0",
-    "out_pid": 486,
-    "dst_pid": 486,
-    "flits": 4
-  },
-  {
-    "src": "n99",
-    "dst": "n100",
-    "out_pid": 487,
-    "dst_pid": 487,
-    "flits": 0
-  },
-  {
-    "src": "n129",
-    "dst": "n130",
-    "out_pid": 488,
-    "dst_pid": 488,
-    "flits": 0
-  },
-  {
-    "src": "n107",
-    "dst": "n108",
-    "out_pid": 489,
-    "dst_pid": 489,
-    "flits": 0
-  },
-  {
-    "src": "n14",
-    "dst": "n107",
-    "out_pid": 490,
-    "dst_pid": 490,
-    "flits": 0
-  },
-  {
-    "src": "n122",
-    "dst": "n123",
-    "out_pid": 491,
-    "dst_pid": 491,
-    "flits": 0
-  },
-  {
-    "src": "n121",
-    "dst": "n122",
-    "out_pid": 492,
-    "dst_pid": 492,
-    "flits": 0
-  },
-  {
-    "src": "n157",
-    "dst": "n57",
-    "out_pid": 493,
-    "dst_pid": 493,
-    "flits": 0
-  },
-  {
-    "src": "n148",
-    "dst": "n147",
-    "out_pid": 495,
-    "dst_pid": 495,
-    "flits": 0
-  },
-  {
-    "src": "n71",
-    "dst": "n46",
-    "out_pid": 496,
-    "dst_pid": 496,
-    "flits": 0
-  },
-  {
-    "src": "n150",
-    "dst": "n151",
-    "out_pid": 497,
-    "dst_pid": 497,
-    "flits": 0
-  },
-  {
-    "src": "n90",
-    "dst": "n91",
-    "out_pid": 498,
-    "dst_pid": 498,
-    "flits": 0
-  },
-  {
-    "src": "n103",
-    "dst": "n75",
-    "out_pid": 499,
-    "dst_pid": 499,
-    "flits": 0
-  },
-  {
-    "src": "n88",
-    "dst": "n8",
-    "out_pid": 500,
-    "dst_pid": 500,
-    "flits": 0
-  },
-  {
-    "src": "n65",
-    "dst": "n14",
-    "out_pid": 501,
-    "dst_pid": 501,
-    "flits": 0
-  },
-  {
-    "src": "n95",
-    "dst": "n96",
-    "out_pid": 502,
-    "dst_pid": 502,
-    "flits": 0
-  },
-  {
-    "src": "n66",
-    "dst": "n106",
-    "out_pid": 503,
-    "dst_pid": 503,
-    "flits": 0
-  },
-  {
-    "src": "n72",
-    "dst": "n52",
-    "out_pid": 504,
-    "dst_pid": 504,
-    "flits": 0
-  },
-  {
-    "src": "n57",
-    "dst": "n61",
-    "out_pid": 505,
-    "dst_pid": 505,
-    "flits": 0
-  },
-  {
-    "src": "n82",
-    "dst": "n95",
-    "out_pid": 506,
-    "dst_pid": 506,
-    "flits": 0
-  },
-  {
-    "src": "n106",
-    "dst": "n14",
-    "out_pid": 507,
-    "dst_pid": 507,
-    "flits": 0
-  },
-  {
-    "src": "n128",
-    "dst": "n39",
-    "out_pid": 508,
-    "dst_pid": 508,
-    "flits": 0
-  },
-  {
-    "src": "n142",
-    "dst": "n143",
-    "out_pid": 509,
-    "dst_pid": 509,
-    "flits": 0
-  },
-  {
-    "src": "n108",
-    "dst": "n107",
-    "out_pid": 510,
-    "dst_pid": 510,
-    "flits": 0
-  },
-  {
-    "src": "n159",
-    "dst": "n61",
-    "out_pid": 511,
-    "dst_pid": 511,
-    "flits": 0
-  },
-  {
-    "src": "n81",
-    "dst": "n80",
-    "out_pid": 512,
-    "dst_pid": 512,
-    "flits": 0
-  },
-  {
-    "src": "n158",
-    "dst": "n159",
-    "out_pid": 513,
-    "dst_pid": 513,
-    "flits": 0
-  },
-  {
-    "src": "n105",
-    "dst": "n10",
-    "out_pid": 514,
-    "dst_pid": 514,
-    "flits": 0
-  },
-  {
-    "src": "n78",
-    "dst": "n36",
-    "out_pid": 515,
-    "dst_pid": 515,
-    "flits": 0
-  },
-  {
-    "src": "n29",
-    "dst": "n76",
-    "out_pid": 517,
-    "dst_pid": 517,
-    "flits": 0
-  },
-  {
-    "src": "n29",
-    "dst": "n70",
-    "out_pid": 518,
-    "dst_pid": 518,
-    "flits": 0
-  },
-  {
-    "src": "n72",
-    "dst": "n71",
-    "out_pid": 519,
-    "dst_pid": 519,
-    "flits": 0
-  },
-  {
-    "src": "n84",
-    "dst": "n83",
-    "out_pid": 520,
-    "dst_pid": 520,
-    "flits": 0
-  },
-  {
-    "src": "n66",
-    "dst": "n17",
-    "out_pid": 521,
-    "dst_pid": 521,
-    "flits": 0
-  },
-  {
-    "src": "n88",
-    "dst": "n89",
-    "out_pid": 522,
-    "dst_pid": 522,
-    "flits": 0
-  },
-  {
-    "src": "n85",
-    "dst": "n4",
-    "out_pid": 523,
-    "dst_pid": 523,
-    "flits": 0
-  },
-  {
-    "src": "n71",
-    "dst": "n140",
-    "out_pid": 525,
-    "dst_pid": 525,
-    "flits": 0
-  },
-  {
-    "src": "n67",
-    "dst": "n118",
-    "out_pid": 527,
-    "dst_pid": 527,
-    "flits": 0
-  },
-  {
-    "src": "n86",
-    "dst": "n85",
-    "out_pid": 528,
-    "dst_pid": 528,
-    "flits": 0
-  },
-  {
-    "src": "n74",
-    "dst": "n6",
-    "out_pid": 529,
-    "dst_pid": 529,
-    "flits": 0
-  },
-  {
-    "src": "n109",
-    "dst": "n19",
-    "out_pid": 530,
-    "dst_pid": 530,
-    "flits": 0
-  },
-  {
-    "src": "n161",
-    "dst": "n162",
-    "out_pid": 531,
-    "dst_pid": 531,
-    "flits": 0
-  },
-  {
-    "src": "n10",
-    "dst": "n66",
-    "out_pid": 532,
-    "dst_pid": 532,
-    "flits": 0
-  },
-  {
-    "src": "n124",
-    "dst": "n123",
-    "out_pid": 533,
-    "dst_pid": 533,
-    "flits": 0
-  },
-  {
-    "src": "n69",
-    "dst": "n39",
-    "out_pid": 534,
-    "dst_pid": 534,
-    "flits": 0
-  },
-  {
-    "src": "n107",
-    "dst": "n19",
-    "out_pid": 535,
-    "dst_pid": 535,
-    "flits": 0
-  },
-  {
-    "src": "n131",
-    "dst": "n44",
-    "out_pid": 536,
-    "dst_pid": 536,
-    "flits": 0
-  },
-  {
-    "src": "n73",
-    "dst": "n38",
-    "out_pid": 537,
-    "dst_pid": 537,
-    "flits": 0
-  },
-  {
-    "src": "n149",
-    "dst": "n150",
-    "out_pid": 538,
-    "dst_pid": 538,
-    "flits": 0
-  },
-  {
-    "src": "n900000002",
-    "dst": "n28",
-    "out_pid": 539,
-    "dst_pid": 539,
-    "flits": 4
-  },
-  {
-    "src": "n80",
-    "dst": "n36",
-    "out_pid": 540,
-    "dst_pid": 540,
-    "flits": 0
-  },
-  {
-    "src": "n83",
-    "dst": "n84",
-    "out_pid": 541,
-    "dst_pid": 541,
-    "flits": 0
-  },
-  {
-    "src": "n152",
-    "dst": "n72",
-    "out_pid": 542,
-    "dst_pid": 542,
-    "flits": 0
-  },
-  {
-    "src": "n144",
-    "dst": "n50",
-    "out_pid": 543,
-    "dst_pid": 543,
-    "flits": 0
-  },
-  {
-    "src": "n10",
-    "dst": "n105",
-    "out_pid": 544,
-    "dst_pid": 544,
-    "flits": 0
-  },
-  {
-    "src": "n60",
-    "dst": "n158",
-    "out_pid": 545,
-    "dst_pid": 545,
-    "flits": 0
-  },
-  {
-    "src": "n68",
-    "dst": "n27",
-    "out_pid": 546,
-    "dst_pid": 546,
-    "flits": 0
-  },
-  {
-    "src": "n147",
-    "dst": "n149",
-    "out_pid": 548,
-    "dst_pid": 548,
-    "flits": 0
-  },
-  {
-    "src": "n44",
-    "dst": "n133",
-    "out_pid": 549,
-    "dst_pid": 549,
-    "flits": 0
-  },
-  {
-    "src": "n118",
-    "dst": "n119",
-    "out_pid": 550,
-    "dst_pid": 550,
-    "flits": 0
-  },
-  {
-    "src": "n100",
-    "dst": "n99",
-    "out_pid": 551,
-    "dst_pid": 551,
-    "flits": 0
-  },
-  {
-    "src": "n75",
-    "dst": "n10",
-    "out_pid": 552,
-    "dst_pid": 552,
-    "flits": 0
-  },
-  {
-    "src": "n114",
-    "dst": "n115",
-    "out_pid": 553,
-    "dst_pid": 553,
-    "flits": 0
-  },
-  {
-    "src": "n123",
-    "dst": "n124",
-    "out_pid": 555,
-    "dst_pid": 555,
-    "flits": 0
-  },
-  {
-    "src": "n62",
-    "dst": "n900000000",
-    "out_pid": 557,
-    "dst_pid": 557,
-    "flits": 0
-  },
-  {
-    "src": "n21",
-    "dst": "n160",
-    "out_pid": 558,
-    "dst_pid": 558,
-    "flits": 0
-  },
-  {
-    "src": "n38",
-    "dst": "n127",
-    "out_pid": 559,
-    "dst_pid": 559,
-    "flits": 0
-  },
-  {
-    "src": "n28",
-    "dst": "n29",
-    "out_pid": 560,
-    "dst_pid": 560,
-    "flits": 32
-  },
-  {
-    "src": "n125",
-    "dst": "n126",
-    "out_pid": 562,
-    "dst_pid": 562,
-    "flits": 0
-  },
-  {
-    "src": "n140",
-    "dst": "n141",
-    "out_pid": 563,
-    "dst_pid": 563,
-    "flits": 0
-  },
-  {
-    "src": "n27",
-    "dst": "n69",
-    "out_pid": 564,
-    "dst_pid": 564,
-    "flits": 0
-  },
-  {
-    "src": "n129",
-    "dst": "n44",
-    "out_pid": 565,
-    "dst_pid": 565,
-    "flits": 0
-  },
-  {
-    "src": "n70",
-    "dst": "n80",
-    "out_pid": 566,
-    "dst_pid": 566,
-    "flits": 0
-  },
-  {
-    "src": "n39",
-    "dst": "n129",
-    "out_pid": 567,
-    "dst_pid": 567,
-    "flits": 0
-  },
-  {
-    "src": "n67",
-    "dst": "n24",
-    "out_pid": 568,
-    "dst_pid": 568,
-    "flits": 0
-  },
-  {
-    "src": "n132",
-    "dst": "n131",
-    "out_pid": 569,
-    "dst_pid": 569,
-    "flits": 0
-  },
-  {
-    "src": "n32",
-    "dst": "n33",
-    "out_pid": 570,
-    "dst_pid": 570,
-    "flits": 64
-  },
-  {
-    "src": "n36",
-    "dst": "n82",
-    "out_pid": 571,
-    "dst_pid": 571,
-    "flits": 0
-  },
-  {
-    "src": "n141",
-    "dst": "n140",
-    "out_pid": 572,
-    "dst_pid": 572,
-    "flits": 0
-  },
-  {
-    "src": "n140",
-    "dst": "n142",
-    "out_pid": 573,
-    "dst_pid": 573,
-    "flits": 0
-  },
-  {
-    "src": "n55",
-    "dst": "n154",
-    "out_pid": 574,
-    "dst_pid": 574,
-    "flits": 0
-  },
-  {
-    "src": "n72",
-    "dst": "n156",
-    "out_pid": 575,
-    "dst_pid": 575,
-    "flits": 0
-  },
-  {
-    "src": "n58",
-    "dst": "n59",
-    "out_pid": 576,
-    "dst_pid": 576,
-    "flits": 0
-  },
-  {
-    "src": "n14",
-    "dst": "n106",
-    "out_pid": 577,
-    "dst_pid": 577,
-    "flits": 0
-  },
-  {
     "src": "n96",
     "dst": "n95",
-    "out_pid": 578,
-    "dst_pid": 578,
-    "flits": 0
+    "out_pid": 447,
+    "dst_pid": 447,
+    "flits": 48
   },
   {
-    "src": "n17",
-    "dst": "n109",
-    "out_pid": 579,
-    "dst_pid": 579,
-    "flits": 0
-  },
-  {
-    "src": "n118",
-    "dst": "n120",
-    "out_pid": 580,
-    "dst_pid": 580,
-    "flits": 0
-  },
-  {
-    "src": "n89",
-    "dst": "n88",
-    "out_pid": 581,
-    "dst_pid": 581,
-    "flits": 0
-  },
-  {
-    "src": "n154",
-    "dst": "n59",
-    "out_pid": 583,
-    "dst_pid": 583,
-    "flits": 0
-  },
-  {
-    "src": "n1",
-    "dst": "n64",
-    "out_pid": 584,
-    "dst_pid": 584,
-    "flits": 64
-  },
-  {
-    "src": "n0",
-    "dst": "n63",
-    "out_pid": 585,
-    "dst_pid": 585,
-    "flits": 128
-  },
-  {
-    "src": "n120",
-    "dst": "n121",
-    "out_pid": 586,
-    "dst_pid": 586,
-    "flits": 0
-  },
-  {
-    "src": "n114",
-    "dst": "n21",
-    "out_pid": 587,
-    "dst_pid": 587,
-    "flits": 0
-  },
-  {
-    "src": "n154",
-    "dst": "n155",
-    "out_pid": 589,
-    "dst_pid": 589,
-    "flits": 0
-  },
-  {
-    "src": "n3",
-    "dst": "n85",
-    "out_pid": 590,
-    "dst_pid": 590,
-    "flits": 256
-  },
-  {
-    "src": "n151",
-    "dst": "n55",
-    "out_pid": 592,
-    "dst_pid": 592,
-    "flits": 0
-  },
-  {
-    "src": "n136",
-    "dst": "n72",
-    "out_pid": 593,
-    "dst_pid": 593,
-    "flits": 0
-  },
-  {
-    "src": "n115",
-    "dst": "n114",
-    "out_pid": 594,
-    "dst_pid": 594,
-    "flits": 0
-  },
-  {
-    "src": "n63",
-    "dst": "n7",
-    "out_pid": 595,
-    "dst_pid": 595,
-    "flits": 128
-  },
-  {
-    "src": "n52",
-    "dst": "n147",
-    "out_pid": 596,
-    "dst_pid": 596,
-    "flits": 0
-  },
-  {
-    "src": "n147",
-    "dst": "n148",
-    "out_pid": 597,
-    "dst_pid": 597,
-    "flits": 0
-  },
-  {
-    "src": "n130",
-    "dst": "n129",
-    "out_pid": 598,
-    "dst_pid": 598,
-    "flits": 0
-  },
-  {
-    "src": "n111",
-    "dst": "n114",
-    "out_pid": 600,
-    "dst_pid": 600,
-    "flits": 0
-  },
-  {
-    "src": "n24",
-    "dst": "n68",
-    "out_pid": 601,
-    "dst_pid": 601,
-    "flits": 0
-  },
-  {
-    "src": "n155",
-    "dst": "n154",
-    "out_pid": 602,
-    "dst_pid": 602,
-    "flits": 0
-  },
-  {
-    "src": "n21",
-    "dst": "n161",
-    "out_pid": 603,
-    "dst_pid": 603,
-    "flits": 0
-  },
-  {
-    "src": "n156",
-    "dst": "n157",
-    "out_pid": 604,
-    "dst_pid": 604,
-    "flits": 0
-  },
-  {
-    "src": "n109",
-    "dst": "n110",
-    "out_pid": 605,
-    "dst_pid": 605,
-    "flits": 0
-  },
-  {
-    "src": "n64",
-    "dst": "n88",
-    "out_pid": 606,
-    "dst_pid": 606,
-    "flits": 64
-  },
-  {
-    "src": "n6",
-    "dst": "n65",
-    "out_pid": 607,
-    "dst_pid": 607,
-    "flits": 0
-  },
-  {
-    "src": "n72",
-    "dst": "n58",
-    "out_pid": 608,
-    "dst_pid": 608,
-    "flits": 0
-  },
-  {
-    "src": "n87",
-    "dst": "n99",
-    "out_pid": 609,
-    "dst_pid": 609,
-    "flits": 0
-  },
-  {
-    "src": "n65",
-    "dst": "n105",
-    "out_pid": 610,
-    "dst_pid": 610,
-    "flits": 0
-  },
-  {
-    "src": "n152",
-    "dst": "n153",
-    "out_pid": 611,
-    "dst_pid": 611,
-    "flits": 0
-  },
-  {
-    "src": "n38",
-    "dst": "n131",
-    "out_pid": 612,
-    "dst_pid": 612,
-    "flits": 0
-  },
-  {
-    "src": "n4",
-    "dst": "n87",
-    "out_pid": 613,
-    "dst_pid": 613,
-    "flits": 0
-  },
-  {
-    "src": "n103",
-    "dst": "n104",
-    "out_pid": 614,
-    "dst_pid": 614,
-    "flits": 0
-  },
-  {
-    "src": "n153",
-    "dst": "n152",
-    "out_pid": 615,
-    "dst_pid": 615,
-    "flits": 0
-  },
-  {
-    "src": "n160",
-    "dst": "n163",
-    "out_pid": 616,
-    "dst_pid": 616,
-    "flits": 0
-  },
-  {
-    "src": "n33",
-    "dst": "n78",
-    "out_pid": 617,
-    "dst_pid": 617,
-    "flits": 0
-  },
-  {
-    "src": "n69",
-    "dst": "n127",
-    "out_pid": 618,
-    "dst_pid": 618,
-    "flits": 0
-  },
-  {
-    "src": "n163",
-    "dst": "n67",
-    "out_pid": 619,
-    "dst_pid": 619,
-    "flits": 0
-  },
-  {
-    "src": "n46",
-    "dst": "n57",
-    "out_pid": 620,
-    "dst_pid": 620,
+    "src": "n126",
+    "dst": "n27",
+    "out_pid": 448,
+    "dst_pid": 448,
     "flits": 0
   },
   {
     "src": "n119",
     "dst": "n118",
-    "out_pid": 621,
-    "dst_pid": 621,
+    "out_pid": 449,
+    "dst_pid": 449,
+    "flits": 32
+  },
+  {
+    "src": "n129",
+    "dst": "n44",
+    "out_pid": 450,
+    "dst_pid": 450,
+    "flits": 0
+  },
+  {
+    "src": "n136",
+    "dst": "n72",
+    "out_pid": 451,
+    "dst_pid": 451,
+    "flits": 0
+  },
+  {
+    "src": "n24",
+    "dst": "n68",
+    "out_pid": 452,
+    "dst_pid": 452,
+    "flits": 18
+  },
+  {
+    "src": "n55",
+    "dst": "n154",
+    "out_pid": 453,
+    "dst_pid": 453,
+    "flits": 0
+  },
+  {
+    "src": "n155",
+    "dst": "n154",
+    "out_pid": 454,
+    "dst_pid": 454,
+    "flits": 0
+  },
+  {
+    "src": "n154",
+    "dst": "n59",
+    "out_pid": 455,
+    "dst_pid": 455,
+    "flits": 0
+  },
+  {
+    "src": "n58",
+    "dst": "n59",
+    "out_pid": 456,
+    "dst_pid": 456,
+    "flits": 0
+  },
+  {
+    "src": "n127",
+    "dst": "n38",
+    "out_pid": 458,
+    "dst_pid": 458,
+    "flits": 0
+  },
+  {
+    "src": "n154",
+    "dst": "n155",
+    "out_pid": 459,
+    "dst_pid": 459,
+    "flits": 0
+  },
+  {
+    "src": "n121",
+    "dst": "n122",
+    "out_pid": 460,
+    "dst_pid": 460,
+    "flits": 32
+  },
+  {
+    "src": "n66",
+    "dst": "n106",
+    "out_pid": 461,
+    "dst_pid": 461,
+    "flits": 179
+  },
+  {
+    "src": "n27",
+    "dst": "n69",
+    "out_pid": 462,
+    "dst_pid": 462,
+    "flits": 0
+  },
+  {
+    "src": "n85",
+    "dst": "n86",
+    "out_pid": 463,
+    "dst_pid": 463,
+    "flits": 8
+  },
+  {
+    "src": "n151",
+    "dst": "n55",
+    "out_pid": 464,
+    "dst_pid": 464,
     "flits": 0
   },
   {
     "src": "n79",
     "dst": "n78",
-    "out_pid": 622,
-    "dst_pid": 622,
+    "out_pid": 465,
+    "dst_pid": 465,
+    "flits": 10
+  },
+  {
+    "src": "n118",
+    "dst": "n120",
+    "out_pid": 466,
+    "dst_pid": 466,
+    "flits": 32
+  },
+  {
+    "src": "n63",
+    "dst": "n1",
+    "out_pid": 467,
+    "dst_pid": 467,
+    "flits": 128
+  },
+  {
+    "src": "n123",
+    "dst": "n124",
+    "out_pid": 469,
+    "dst_pid": 469,
+    "flits": 1
+  },
+  {
+    "src": "n152",
+    "dst": "n153",
+    "out_pid": 470,
+    "dst_pid": 470,
+    "flits": 0
+  },
+  {
+    "src": "n141",
+    "dst": "n140",
+    "out_pid": 471,
+    "dst_pid": 471,
+    "flits": 0
+  },
+  {
+    "src": "n132",
+    "dst": "n131",
+    "out_pid": 472,
+    "dst_pid": 472,
+    "flits": 0
+  },
+  {
+    "src": "n19",
+    "dst": "n111",
+    "out_pid": 473,
+    "dst_pid": 473,
+    "flits": 127
+  },
+  {
+    "src": "n74",
+    "dst": "n6",
+    "out_pid": 474,
+    "dst_pid": 474,
+    "flits": 128
+  },
+  {
+    "src": "n33",
+    "dst": "n77",
+    "out_pid": 475,
+    "dst_pid": 475,
+    "flits": 4
+  },
+  {
+    "src": "n106",
+    "dst": "n14",
+    "out_pid": 477,
+    "dst_pid": 477,
+    "flits": 11
+  },
+  {
+    "src": "n120",
+    "dst": "n121",
+    "out_pid": 478,
+    "dst_pid": 478,
+    "flits": 32
+  },
+  {
+    "src": "n90",
+    "dst": "n91",
+    "out_pid": 479,
+    "dst_pid": 479,
+    "flits": 8
+  },
+  {
+    "src": "n133",
+    "dst": "n136",
+    "out_pid": 480,
+    "dst_pid": 480,
+    "flits": 0
+  },
+  {
+    "src": "n69",
+    "dst": "n127",
+    "out_pid": 481,
+    "dst_pid": 481,
+    "flits": 0
+  },
+  {
+    "src": "n72",
+    "dst": "n71",
+    "out_pid": 483,
+    "dst_pid": 483,
+    "flits": 0
+  },
+  {
+    "src": "n59",
+    "dst": "n60",
+    "out_pid": 484,
+    "dst_pid": 484,
+    "flits": 0
+  },
+  {
+    "src": "n68",
+    "dst": "n27",
+    "out_pid": 486,
+    "dst_pid": 486,
+    "flits": 9
+  },
+  {
+    "src": "n128",
+    "dst": "n39",
+    "out_pid": 487,
+    "dst_pid": 487,
+    "flits": 0
+  },
+  {
+    "src": "n62",
+    "dst": "n900000000",
+    "out_pid": 489,
+    "dst_pid": 489,
+    "flits": 0
+  },
+  {
+    "src": "n29",
+    "dst": "n70",
+    "out_pid": 490,
+    "dst_pid": 490,
+    "flits": 111
+  },
+  {
+    "src": "n99",
+    "dst": "n74",
+    "out_pid": 492,
+    "dst_pid": 492,
+    "flits": 128
+  },
+  {
+    "src": "n86",
+    "dst": "n85",
+    "out_pid": 493,
+    "dst_pid": 493,
+    "flits": 16
+  },
+  {
+    "src": "n29",
+    "dst": "n76",
+    "out_pid": 494,
+    "dst_pid": 494,
+    "flits": 1
+  },
+  {
+    "src": "n6",
+    "dst": "n65",
+    "out_pid": 495,
+    "dst_pid": 495,
+    "flits": 82
+  },
+  {
+    "src": "n103",
+    "dst": "n104",
+    "out_pid": 496,
+    "dst_pid": 496,
+    "flits": 256
+  },
+  {
+    "src": "n21",
+    "dst": "n161",
+    "out_pid": 497,
+    "dst_pid": 497,
+    "flits": 48
+  },
+  {
+    "src": "n147",
+    "dst": "n148",
+    "out_pid": 498,
+    "dst_pid": 498,
+    "flits": 0
+  },
+  {
+    "src": "n114",
+    "dst": "n115",
+    "out_pid": 499,
+    "dst_pid": 499,
+    "flits": 127
+  },
+  {
+    "src": "n95",
+    "dst": "n96",
+    "out_pid": 500,
+    "dst_pid": 500,
+    "flits": 63
+  },
+  {
+    "src": "n28",
+    "dst": "n29",
+    "out_pid": 501,
+    "dst_pid": 501,
+    "flits": 32
+  },
+  {
+    "src": "n107",
+    "dst": "n108",
+    "out_pid": 502,
+    "dst_pid": 502,
+    "flits": 9
+  },
+  {
+    "src": "n10",
+    "dst": "n105",
+    "out_pid": 503,
+    "dst_pid": 503,
+    "flits": 1
+  },
+  {
+    "src": "n21",
+    "dst": "n160",
+    "out_pid": 504,
+    "dst_pid": 504,
+    "flits": 48
+  },
+  {
+    "src": "n4",
+    "dst": "n87",
+    "out_pid": 505,
+    "dst_pid": 505,
+    "flits": 256
+  },
+  {
+    "src": "n21",
+    "dst": "n161",
+    "out_pid": 506,
+    "dst_pid": 506,
+    "flits": 48
+  },
+  {
+    "src": "n104",
+    "dst": "n103",
+    "out_pid": 507,
+    "dst_pid": 507,
+    "flits": 256
+  },
+  {
+    "src": "n161",
+    "dst": "n162",
+    "out_pid": 508,
+    "dst_pid": 508,
+    "flits": 48
+  },
+  {
+    "src": "n39",
+    "dst": "n128",
+    "out_pid": 509,
+    "dst_pid": 509,
+    "flits": 0
+  },
+  {
+    "src": "n109",
+    "dst": "n19",
+    "out_pid": 510,
+    "dst_pid": 510,
+    "flits": 132
+  },
+  {
+    "src": "n163",
+    "dst": "n67",
+    "out_pid": 511,
+    "dst_pid": 511,
+    "flits": 48
+  },
+  {
+    "src": "n67",
+    "dst": "n118",
+    "out_pid": 513,
+    "dst_pid": 513,
+    "flits": 41
+  },
+  {
+    "src": "n46",
+    "dst": "n57",
+    "out_pid": 515,
+    "dst_pid": 515,
+    "flits": 0
+  },
+  {
+    "src": "n100",
+    "dst": "n99",
+    "out_pid": 516,
+    "dst_pid": 516,
+    "flits": 256
+  },
+  {
+    "src": "n89",
+    "dst": "n88",
+    "out_pid": 517,
+    "dst_pid": 517,
+    "flits": 32
+  },
+  {
+    "src": "n61",
+    "dst": "n62",
+    "out_pid": 518,
+    "dst_pid": 518,
     "flits": 0
   },
   {
     "src": "n95",
     "dst": "n73",
-    "out_pid": 623,
-    "dst_pid": 623,
+    "out_pid": 519,
+    "dst_pid": 519,
+    "flits": 16
+  },
+  {
+    "src": "n70",
+    "dst": "n77",
+    "out_pid": 520,
+    "dst_pid": 520,
+    "flits": 102
+  },
+  {
+    "src": "n71",
+    "dst": "n52",
+    "out_pid": 521,
+    "dst_pid": 521,
     "flits": 0
   },
   {
-    "src": "n7",
-    "dst": "n90",
-    "out_pid": 624,
-    "dst_pid": 624,
+    "src": "n118",
+    "dst": "n119",
+    "out_pid": 522,
+    "dst_pid": 522,
+    "flits": 41
+  },
+  {
+    "src": "n107",
+    "dst": "n19",
+    "out_pid": 523,
+    "dst_pid": 523,
+    "flits": 129
+  },
+  {
+    "src": "n162",
+    "dst": "n163",
+    "out_pid": 524,
+    "dst_pid": 524,
+    "flits": 48
+  },
+  {
+    "src": "n131",
+    "dst": "n44",
+    "out_pid": 525,
+    "dst_pid": 525,
+    "flits": 0
+  },
+  {
+    "src": "n72",
+    "dst": "n58",
+    "out_pid": 526,
+    "dst_pid": 526,
+    "flits": 0
+  },
+  {
+    "src": "n36",
+    "dst": "n82",
+    "out_pid": 527,
+    "dst_pid": 527,
+    "flits": 63
+  },
+  {
+    "src": "n38",
+    "dst": "n127",
+    "out_pid": 528,
+    "dst_pid": 528,
+    "flits": 0
+  },
+  {
+    "src": "n124",
+    "dst": "n123",
+    "out_pid": 529,
+    "dst_pid": 529,
+    "flits": 0
+  },
+  {
+    "src": "n150",
+    "dst": "n151",
+    "out_pid": 530,
+    "dst_pid": 530,
+    "flits": 0
+  },
+  {
+    "src": "n152",
+    "dst": "n72",
+    "out_pid": 531,
+    "dst_pid": 531,
+    "flits": 0
+  },
+  {
+    "src": "n158",
+    "dst": "n159",
+    "out_pid": 532,
+    "dst_pid": 532,
+    "flits": 0
+  },
+  {
+    "src": "n82",
+    "dst": "n95",
+    "out_pid": 534,
+    "dst_pid": 534,
+    "flits": 63
+  },
+  {
+    "src": "n109",
+    "dst": "n110",
+    "out_pid": 535,
+    "dst_pid": 535,
+    "flits": 5
+  },
+  {
+    "src": "n83",
+    "dst": "n84",
+    "out_pid": 536,
+    "dst_pid": 536,
+    "flits": 16
+  },
+  {
+    "src": "n129",
+    "dst": "n130",
+    "out_pid": 537,
+    "dst_pid": 537,
+    "flits": 0
+  },
+  {
+    "src": "n87",
+    "dst": "n99",
+    "out_pid": 538,
+    "dst_pid": 538,
     "flits": 256
   },
   {
-    "src": "n126",
-    "dst": "n27",
-    "out_pid": 625,
-    "dst_pid": 625,
+    "src": "n73",
+    "dst": "n38",
+    "out_pid": 539,
+    "dst_pid": 539,
     "flits": 0
   },
   {
-    "src": "n133",
-    "dst": "n136",
-    "out_pid": 626,
-    "dst_pid": 626,
-    "flits": 0
+    "src": "n105",
+    "dst": "n10",
+    "out_pid": 540,
+    "dst_pid": 540,
+    "flits": 4
   },
   {
-    "src": "n63",
-    "dst": "n1",
-    "out_pid": 627,
-    "dst_pid": 627,
-    "flits": 128
-  },
-  {
-    "src": "n19",
-    "dst": "n111",
-    "out_pid": 628,
-    "dst_pid": 628,
-    "flits": 0
+    "src": "n32",
+    "dst": "n33",
+    "out_pid": 541,
+    "dst_pid": 541,
+    "flits": 64
   },
   {
     "src": "n63",
     "dst": "n3",
-    "out_pid": 629,
-    "dst_pid": 629,
+    "out_pid": 542,
+    "dst_pid": 542,
     "flits": 128
+  },
+  {
+    "src": "n91",
+    "dst": "n90",
+    "out_pid": 543,
+    "dst_pid": 543,
+    "flits": 16
+  },
+  {
+    "src": "n115",
+    "dst": "n114",
+    "out_pid": 544,
+    "dst_pid": 544,
+    "flits": 112
+  },
+  {
+    "src": "n125",
+    "dst": "n126",
+    "out_pid": 545,
+    "dst_pid": 545,
+    "flits": 0
+  },
+  {
+    "src": "n147",
+    "dst": "n149",
+    "out_pid": 546,
+    "dst_pid": 546,
+    "flits": 0
+  },
+  {
+    "src": "n70",
+    "dst": "n80",
+    "out_pid": 547,
+    "dst_pid": 547,
+    "flits": 102
+  },
+  {
+    "src": "n99",
+    "dst": "n100",
+    "out_pid": 548,
+    "dst_pid": 548,
+    "flits": 256
+  },
+  {
+    "src": "n72",
+    "dst": "n52",
+    "out_pid": 549,
+    "dst_pid": 549,
+    "flits": 0
+  },
+  {
+    "src": "n1",
+    "dst": "n64",
+    "out_pid": 550,
+    "dst_pid": 550,
+    "flits": 128
+  },
+  {
+    "src": "n67",
+    "dst": "n24",
+    "out_pid": 551,
+    "dst_pid": 551,
+    "flits": 41
+  },
+  {
+    "src": "n60",
+    "dst": "n158",
+    "out_pid": 552,
+    "dst_pid": 552,
+    "flits": 0
+  },
+  {
+    "src": "n140",
+    "dst": "n142",
+    "out_pid": 553,
+    "dst_pid": 553,
+    "flits": 0
+  },
+  {
+    "src": "n64",
+    "dst": "n83",
+    "out_pid": 554,
+    "dst_pid": 554,
+    "flits": 128
+  },
+  {
+    "src": "n85",
+    "dst": "n4",
+    "out_pid": 555,
+    "dst_pid": 555,
+    "flits": 256
+  },
+  {
+    "src": "n7",
+    "dst": "n90",
+    "out_pid": 556,
+    "dst_pid": 556,
+    "flits": 128
+  },
+  {
+    "src": "n103",
+    "dst": "n75",
+    "out_pid": 557,
+    "dst_pid": 557,
+    "flits": 128
+  },
+  {
+    "src": "n108",
+    "dst": "n107",
+    "out_pid": 558,
+    "dst_pid": 558,
+    "flits": 18
+  },
+  {
+    "src": "n77",
+    "dst": "n33",
+    "out_pid": 559,
+    "dst_pid": 559,
+    "flits": 6
+  },
+  {
+    "src": "n160",
+    "dst": "n163",
+    "out_pid": 560,
+    "dst_pid": 560,
+    "flits": 48
+  },
+  {
+    "src": "n142",
+    "dst": "n143",
+    "out_pid": 561,
+    "dst_pid": 561,
+    "flits": 0
+  },
+  {
+    "src": "n149",
+    "dst": "n150",
+    "out_pid": 562,
+    "dst_pid": 562,
+    "flits": 0
+  },
+  {
+    "src": "n57",
+    "dst": "n61",
+    "out_pid": 563,
+    "dst_pid": 563,
+    "flits": 0
+  },
+  {
+    "src": "n10",
+    "dst": "n66",
+    "out_pid": 564,
+    "dst_pid": 564,
+    "flits": 188
+  },
+  {
+    "src": "n90",
+    "dst": "n8",
+    "out_pid": 565,
+    "dst_pid": 565,
+    "flits": 256
+  },
+  {
+    "src": "n66",
+    "dst": "n17",
+    "out_pid": 566,
+    "dst_pid": 566,
+    "flits": 179
+  },
+  {
+    "src": "n8",
+    "dst": "n92",
+    "out_pid": 568,
+    "dst_pid": 568,
+    "flits": 256
+  },
+  {
+    "src": "n110",
+    "dst": "n109",
+    "out_pid": 569,
+    "dst_pid": 569,
+    "flits": 10
+  },
+  {
+    "src": "n80",
+    "dst": "n81",
+    "out_pid": 570,
+    "dst_pid": 570,
+    "flits": 3
+  },
+  {
+    "src": "n143",
+    "dst": "n144",
+    "out_pid": 571,
+    "dst_pid": 571,
+    "flits": 0
+  },
+  {
+    "src": "n65",
+    "dst": "n14",
+    "out_pid": 572,
+    "dst_pid": 572,
+    "flits": 72
+  },
+  {
+    "src": "n78",
+    "dst": "n36",
+    "out_pid": 573,
+    "dst_pid": 573,
+    "flits": 65
+  },
+  {
+    "src": "n76",
+    "dst": "n29",
+    "out_pid": 574,
+    "dst_pid": 574,
+    "flits": 4
+  },
+  {
+    "src": "n3",
+    "dst": "n85",
+    "out_pid": 575,
+    "dst_pid": 575,
+    "flits": 128
+  },
+  {
+    "src": "n75",
+    "dst": "n10",
+    "out_pid": 576,
+    "dst_pid": 576,
+    "flits": 128
+  },
+  {
+    "src": "n17",
+    "dst": "n109",
+    "out_pid": 577,
+    "dst_pid": 577,
+    "flits": 150
+  },
+  {
+    "src": "n71",
+    "dst": "n140",
+    "out_pid": 578,
+    "dst_pid": 578,
+    "flits": 0
+  },
+  {
+    "src": "n52",
+    "dst": "n147",
+    "out_pid": 579,
+    "dst_pid": 579,
+    "flits": 0
+  },
+  {
+    "src": "n84",
+    "dst": "n83",
+    "out_pid": 580,
+    "dst_pid": 580,
+    "flits": 32
+  },
+  {
+    "src": "n71",
+    "dst": "n46",
+    "out_pid": 581,
+    "dst_pid": 581,
+    "flits": 0
+  },
+  {
+    "src": "n114",
+    "dst": "n21",
+    "out_pid": 582,
+    "dst_pid": 582,
+    "flits": 48
+  },
+  {
+    "src": "n68",
+    "dst": "n124",
+    "out_pid": 583,
+    "dst_pid": 583,
+    "flits": 9
+  },
+  {
+    "src": "n140",
+    "dst": "n141",
+    "out_pid": 584,
+    "dst_pid": 584,
+    "flits": 0
+  },
+  {
+    "src": "n64",
+    "dst": "n88",
+    "out_pid": 585,
+    "dst_pid": 585,
+    "flits": 128
+  },
+  {
+    "src": "n50",
+    "dst": "n152",
+    "out_pid": 586,
+    "dst_pid": 586,
+    "flits": 0
+  },
+  {
+    "src": "n72",
+    "dst": "n156",
+    "out_pid": 587,
+    "dst_pid": 587,
+    "flits": 0
+  },
+  {
+    "src": "n156",
+    "dst": "n157",
+    "out_pid": 588,
+    "dst_pid": 588,
+    "flits": 0
+  },
+  {
+    "src": "n131",
+    "dst": "n132",
+    "out_pid": 589,
+    "dst_pid": 589,
+    "flits": 0
+  },
+  {
+    "src": "n78",
+    "dst": "n79",
+    "out_pid": 590,
+    "dst_pid": 590,
+    "flits": 5
+  },
+  {
+    "src": "n72",
+    "dst": "n58",
+    "out_pid": 592,
+    "dst_pid": 592,
+    "flits": 0
+  },
+  {
+    "src": "n92",
+    "dst": "n103",
+    "out_pid": 594,
+    "dst_pid": 594,
+    "flits": 256
+  },
+  {
+    "src": "n69",
+    "dst": "n39",
+    "out_pid": 595,
+    "dst_pid": 595,
+    "flits": 0
+  },
+  {
+    "src": "n14",
+    "dst": "n106",
+    "out_pid": 596,
+    "dst_pid": 596,
+    "flits": 4
+  },
+  {
+    "src": "n44",
+    "dst": "n133",
+    "out_pid": 597,
+    "dst_pid": 597,
+    "flits": 0
+  },
+  {
+    "src": "n148",
+    "dst": "n147",
+    "out_pid": 598,
+    "dst_pid": 598,
+    "flits": 0
+  },
+  {
+    "src": "n39",
+    "dst": "n129",
+    "out_pid": 599,
+    "dst_pid": 599,
+    "flits": 0
+  },
+  {
+    "src": "n136",
+    "dst": "n137",
+    "out_pid": 600,
+    "dst_pid": 600,
+    "flits": 0
+  },
+  {
+    "src": "n88",
+    "dst": "n89",
+    "out_pid": 601,
+    "dst_pid": 601,
+    "flits": 16
+  },
+  {
+    "src": "n33",
+    "dst": "n78",
+    "out_pid": 602,
+    "dst_pid": 602,
+    "flits": 88
+  },
+  {
+    "src": "n137",
+    "dst": "n136",
+    "out_pid": 604,
+    "dst_pid": 604,
+    "flits": 0
+  },
+  {
+    "src": "n144",
+    "dst": "n50",
+    "out_pid": 605,
+    "dst_pid": 605,
+    "flits": 0
+  },
+  {
+    "src": "n80",
+    "dst": "n36",
+    "out_pid": 606,
+    "dst_pid": 606,
+    "flits": 71
+  },
+  {
+    "src": "n159",
+    "dst": "n61",
+    "out_pid": 607,
+    "dst_pid": 607,
+    "flits": 0
+  },
+  {
+    "src": "n153",
+    "dst": "n152",
+    "out_pid": 608,
+    "dst_pid": 608,
+    "flits": 0
+  },
+  {
+    "src": "n65",
+    "dst": "n105",
+    "out_pid": 609,
+    "dst_pid": 609,
+    "flits": 73
+  },
+  {
+    "src": "n157",
+    "dst": "n57",
+    "out_pid": 610,
+    "dst_pid": 610,
+    "flits": 0
+  },
+  {
+    "src": "n88",
+    "dst": "n8",
+    "out_pid": 611,
+    "dst_pid": 611,
+    "flits": 256
+  },
+  {
+    "src": "n130",
+    "dst": "n129",
+    "out_pid": 612,
+    "dst_pid": 612,
+    "flits": 0
+  },
+  {
+    "src": "n111",
+    "dst": "n114",
+    "out_pid": 613,
+    "dst_pid": 613,
+    "flits": 127
+  },
+  {
+    "src": "n0",
+    "dst": "n63",
+    "out_pid": 614,
+    "dst_pid": 614,
+    "flits": 128
+  },
+  {
+    "src": "n63",
+    "dst": "n7",
+    "out_pid": 615,
+    "dst_pid": 615,
+    "flits": 128
+  },
+  {
+    "src": "n38",
+    "dst": "n131",
+    "out_pid": 616,
+    "dst_pid": 616,
+    "flits": 0
+  },
+  {
+    "src": "n122",
+    "dst": "n123",
+    "out_pid": 618,
+    "dst_pid": 618,
+    "flits": 32
+  },
+  {
+    "src": "n81",
+    "dst": "n80",
+    "out_pid": 619,
+    "dst_pid": 619,
+    "flits": 6
+  },
+  {
+    "src": "n123",
+    "dst": "n125",
+    "out_pid": 621,
+    "dst_pid": 621,
+    "flits": 0
+  },
+  {
+    "src": "n83",
+    "dst": "n4",
+    "out_pid": 622,
+    "dst_pid": 622,
+    "flits": 256
+  },
+  {
+    "src": "n14",
+    "dst": "n107",
+    "out_pid": 623,
+    "dst_pid": 623,
+    "flits": 164
   }
 ];
 
@@ -3762,6 +6347,12 @@ svg.innerHTML = `<defs>
   <filter id="glow-pend" x="-30%" y="-30%" width="160%" height="160%">
     <feGaussianBlur stdDeviation="5" result="b"/>
     <feFlood flood-color="#ffc107" flood-opacity="0.25"/>
+    <feComposite in2="b" operator="in"/>
+    <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+  </filter>
+  <filter id="glow-err" x="-30%" y="-30%" width="160%" height="160%">
+    <feGaussianBlur stdDeviation="5" result="b"/>
+    <feFlood flood-color="#ef5350" flood-opacity="0.35"/>
     <feComposite in2="b" operator="in"/>
     <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
   </filter>
@@ -3815,12 +6406,13 @@ g.nodes().forEach(id => {
   rect.setAttribute('rx', '8'); rect.setAttribute('fill', sc.bg);
   rect.setAttribute('stroke', sc.stroke); rect.setAttribute('stroke-width', '1.5');
   if (n.status === 'pending') rect.setAttribute('filter', 'url(#glow-pend)');
+  if (n.status === 'error') rect.setAttribute('filter', 'url(#glow-err)');
   grp.appendChild(rect);
 
   const title = document.createElementNS(NS, 'text');
   title.setAttribute('x', x + 12); title.setAttribute('y', y + 16);
   title.setAttribute('font-size', '12'); title.setAttribute('font-weight', '700');
-  title.setAttribute('fill', '#7ec8e3'); title.setAttribute('pointer-events', 'none');
+  title.setAttribute('fill', n.status === 'error' ? '#ffcdd2' : '#7ec8e3'); title.setAttribute('pointer-events', 'none');
   title.setAttribute('font-family', "monospace");
   title.textContent = `${n.operator}  (n${n.sid})`;
   grp.appendChild(title);
@@ -3837,7 +6429,7 @@ g.nodes().forEach(id => {
     const t = document.createElementNS(NS, 'text');
     t.setAttribute('x', x + 12); t.setAttribute('y', y + 44 + i * 13);
     t.setAttribute('font-size', '9');
-    t.setAttribute('fill', line.includes('⏳') ? '#ffc107' : (line.includes('✓') ? '#7ec8e3' : '#666'));
+    t.setAttribute('fill', line.startsWith('ERROR:') ? '#ef5350' : (line.includes('⏳') ? '#ffc107' : (line.includes('✓') ? '#7ec8e3' : '#666')));
     t.setAttribute('pointer-events', 'none');
     t.setAttribute('font-family', "monospace");
     t.textContent = line;
@@ -3909,6 +6501,11 @@ allNodes.forEach(el => {
       });
     }
     if (n.targets && n.targets.length) html += '\n\n' + n.targets.join(' · ');
+    const errs = n.errors || [];
+    if (errs.length) {
+      html += '\n\nErrors (' + errs.length + '):';
+      errs.forEach(e => { html += '\n  ' + (e.code||'?') + ' @t' + e.tick + ': ' + (e.detail||''); });
+    }
     tip.textContent = html;
     tip.style.display = 'block';
     highlight(el.dataset.id);
@@ -3922,12 +6519,16 @@ allNodes.forEach(el => {
 
 const cardsDiv = document.getElementById('cards');
 nodes.forEach(n => {
-  const color = '#4a90d9';
+  const color = n.status === 'error' ? '#c62828' : '#4a90d9';
   const sc = n.status;
   let pidHtml = '';
   const pids = n.pid_lines || [];
   if (pids.length) {
-    pidHtml = pids.map(l => `<tr><td colspan="4" style="font-size:12px;color:#bbb;padding:3px 8px"><code>${l.replace(/</g,'&lt;')}</code></td></tr>`).join('');
+    pidHtml = pids.map(l => {
+      const err = l.startsWith('ERROR:');
+      const col = err ? '#ffcdd2' : '#bbb';
+      return `<tr><td colspan="4" style="font-size:12px;color:${col};padding:3px 8px"><code>${l.replace(/</g,'&lt;')}</code></td></tr>`;
+    }).join('');
   } else {
     pidHtml = '<tr><td colspan="4" class="no-trace">No inbound trace</td></tr>';
   }
