@@ -19,6 +19,7 @@
 //!   Other ops still pass empty tiles through where modeled as [`UnaryMap`].
 //! - **Subset of ops**: unlisted node types become [`crate::hwsim::hwsim_df::operators::Passthrough`] only when they are **single-input single-output**; otherwise attach fails with [`PrepackDfSimError::UnsupportedTopology`].
 //! - **`Map`**: unary uses [`UnaryMap`]; two inputs use a stub [`BinaryMap`] (first tile only).
+//! - **`Accum`** (single input stream): [`crate::hwsim::hwsim_df::operators::Accum`] with the same placeholder merge as other pre-pack stubs on empty [`Tile`] payloads.
 
 use std::collections::{HashMap, HashSet};
 
@@ -35,7 +36,8 @@ use dam::{
 use crate::hwsim::{
     graph::{
         nodes::{
-            AccumBigTile, AddressReader, AddressReaderRef, AddressWriter, Broadcast as GraphBroadcast,
+            Accum as GraphAccum, AccumBigTile, AddressReader, AddressReaderRef, AddressWriter,
+            Broadcast as GraphBroadcast,
             Bufferize, EagerMerge as GraphEagerMerge, ExpandRef as GraphExpandRef, Flatten, Map,
             MatmulT, Node,
             ParallelSync as GraphParallelSync, Partition as GraphPartition, Printer, Promote,
@@ -49,6 +51,7 @@ use crate::hwsim::{
         operators::{
             helpers::enqueue_now,
             trace::dam_channel_index,
+            Accum as DfAccum,
             AccumBigTile as DfAccumBigTile,
             BinaryMap as DfBinaryMap,
             Broadcast as DfBroadcast,
@@ -88,7 +91,7 @@ pub struct PrepackDfSimConfig {
 impl Default for PrepackDfSimConfig {
     fn default() -> Self {
         Self {
-            channel_capacity: 8,
+            channel_capacity: 1024,
             fallback_tile_count: 4,
             reader_dynamic_extent: 8,
             max_reader_tiles: 16 * 1024 * 1024,
@@ -195,6 +198,8 @@ fn binary_stub_first_tile(a: Tile, _b: Tile) -> Tile {
 fn prepack_unhandled_kind(n: &dyn Node) -> &'static str {
     if n.as_any().downcast_ref::<AccumBigTile>().is_some() {
         "AccumBigTile"
+    } else if n.as_any().downcast_ref::<GraphAccum>().is_some() {
+        "Accum"
     } else if n.as_any().downcast_ref::<MatmulT>().is_some() {
         "MatmulT"
     } else {
@@ -544,6 +549,30 @@ pub fn attach_prepack_df_simulation<'a>(
                 recv_pmu,
                 send_pmu,
             ));
+            continue;
+        }
+
+        if let Some(ac) = n.as_any().downcast_ref::<GraphAccum>() {
+            if ac.inputs.len() != 1 || inps.len() != 1 || outs.len() != 1 {
+                return Err(PrepackDfSimError::UnsupportedTopology {
+                    node_type: "Accum",
+                    node_id: id,
+                    inputs: ac.inputs.len(),
+                    outputs: outs.len(),
+                });
+            }
+            let i = dam_of(&slots, ac.inputs[0]);
+            let o = dam_of(&slots, ac.output);
+            df_nodes.push(json!({
+                "graph_node_id": id,
+                "operator": "Accum",
+                "in_channels": [i],
+                "out_channels": [o],
+            }));
+            let rank = ac.rank.min(255) as u8;
+            let rcv = take_recv(&mut slots, ac.inputs[0])?;
+            let snd = take_send(&mut slots, ac.output)?;
+            program_builder.add_child(DfAccum::new(rank, binary_stub_first_tile, rcv, snd));
             continue;
         }
 
