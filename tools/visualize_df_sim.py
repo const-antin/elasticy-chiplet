@@ -15,7 +15,8 @@ Trace JSONL lines are emitted with:
 Each trace line is a JSON object: {"tick": <u64>, "dir": "send", "ch": <u64>, "msg": {...}}
 
 Optional error lines: {"tick": <u64>, "dir": "error", "code": <str>, "detail": <str>,
-"graph_node_id": <int or null>} — used to mark nodes red in this viz.
+"graph_node_id": <int or null>} — matched to every JSON node with that IR id (DAG keys are
+``n0``…``n{N-1}`` by array index; IR ``graph_node_id`` may repeat across nodes).
 
 `msg` uses the same nesting rank `st` as the BSV flit trace (`ChannelMessage` stop-token rank).
 The visualizer reconstructs logical tensor shape from the `st` sequence per inbound channel,
@@ -40,20 +41,19 @@ def load_graph(path: str) -> dict:
 
 
 def build_dag(nodes: list, edge_rows: list) -> tuple[dict, list]:
-    """Return node_map keyed by n<id>, and list of {src,dst,ch} (includes self-loops)."""
-    node_map = {}
-    for n in nodes:
-        sid = n.get("graph_node_id")
-        if sid is None:
-            sid = f"aux{len(node_map)}"
-        nid = f"n{sid}"
-        node_map[nid] = n
+    """Return node_map keyed by ``n0``…``n{n-1}`` (JSON array index).
+
+    ``graph_node_id`` is the IR/protobuf id and may repeat across distinct nodes; using it
+    as the DAG key would merge unrelated operators and drop or mis-route edges (e.g. missing
+    a Partition selector arc).
+    """
+    node_map = {f"n{i}": n for i, n in enumerate(nodes)}
 
     ch_to_src: dict[int, str] = {}
     ch_to_dsts: dict[int, list[str]] = defaultdict(list)
 
-    for n in nodes:
-        nid = f"n{n['graph_node_id']}"
+    for i, n in enumerate(nodes):
+        nid = f"n{i}"
         for c in n.get("out_channels") or []:
             if c is not None:
                 ch_to_src[int(c)] = nid
@@ -179,13 +179,19 @@ def load_trace_jsonl(path: str) -> tuple[list[dict], list[dict]]:
 def merge_trace(node_map: dict, trace_recs: list, error_recs: Optional[list] = None) -> dict:
     """Per logical node id (n42), aggregate flits on inbound DAM channels and trace errors."""
     error_recs = error_recs or []
+    ir_id_to_nids: dict[int, list[str]] = defaultdict(list)
+    for nid, n in node_map.items():
+        gid = n.get("graph_node_id")
+        if isinstance(gid, (int, float)):
+            ir_id_to_nids[int(gid)].append(nid)
+
     err_by_nid: dict[str, list[dict]] = defaultdict(list)
     for ev in error_recs:
         gid = ev.get("graph_node_id")
         if gid is None:
             continue
-        nid = f"n{int(gid)}"
-        if nid in node_map:
+        gi = int(gid)
+        for nid in ir_id_to_nids.get(gi, []):
             err_by_nid[nid].append(ev)
 
     # ch -> set of consumer node ids that list ch as input
@@ -361,7 +367,83 @@ body { margin:0; font-family: 'SF Mono','Menlo','Consolas', monospace; backgroun
 .legend .sw { width:14px; height:14px; border-radius:3px; border:1px solid #555; }
 .graph-wrap { overflow:auto; border:1px solid #333; border-radius:8px; margin:0 24px 24px;
               background:#0a0a18; }
-svg { display:block; }
+.graph-zoom-bar { display:flex; align-items:center; gap:10px; flex-wrap:wrap; padding:8px 12px;
+                  background:#12122a; border-bottom:1px solid #333; }
+.graph-zoom-bar button { font-family:inherit; font-size:12px; padding:6px 12px; border-radius:6px;
+                         border:1px solid #444; background:#1e1e36; color:#ddd; cursor:pointer; }
+.graph-zoom-bar button:hover { background:#2a2a48; }
+.graph-zoom-bar button.active { border-color:#7ec8e3; color:#7ec8e3; background:#162236; }
+.graph-zoom-hint { color:#888; font-size:11px; }
+.graph-viewport { position:relative; display:block; }
+.graph-viewport.box-zoom-on { cursor:crosshair; }
+.graph-viewport.box-zoom-on .node-g { cursor:crosshair; }
+.graph-viewport.pan-ready:not(.box-zoom-on) { cursor:grab; }
+.graph-viewport.pan-ready:not(.box-zoom-on).panning { cursor:grabbing; user-select:none; }
+.graph-viewport.panning * { user-select:none; }
+.zoom-marquee { position:absolute; pointer-events:none; border:2px dashed #7ec8e3;
+                background:rgba(126,200,227,0.12); box-sizing:border-box; z-index:10; }
+.zoom-enhance-flash {
+  --ze-skew-inv: 0deg;
+  position:fixed; left:var(--ze-x, 50%); top:var(--ze-y, 36%); z-index:250;
+  transform:translate(-50%, -50%) rotate(var(--ze-spin, 0deg)) skewX(var(--ze-skew, 0deg));
+  pointer-events:none; opacity:0; white-space:nowrap; text-align:center;
+  filter:saturate(1.4);
+}
+.zoom-enhance-flash.show {
+  animation:ze-goofy-pop 1.65s cubic-bezier(.25, 1.15, .4, 1) forwards;
+}
+@keyframes ze-goofy-pop {
+  0%   { opacity:0; transform:translate(-50%, -50%) rotate(var(--ze-spin)) skewX(var(--ze-skew)) scale(0.08); filter:blur(10px) hue-rotate(0deg); }
+  6%   { opacity:1; transform:translate(-50%, -50%) rotate(calc(var(--ze-spin) - 5deg)) skewX(var(--ze-skew)) scale(1.18); filter:blur(0) hue-rotate(90deg); }
+  14%  { opacity:1; transform:translate(-50%, -50%) rotate(calc(var(--ze-spin) + 8deg)) skewX(var(--ze-skew-inv)) scale(0.95); filter:hue-rotate(180deg); }
+  22%  { opacity:1; transform:translate(-50%, -50%) rotate(var(--ze-spin)) skewX(var(--ze-skew)) scale(1.06); filter:hue-rotate(240deg) contrast(1.15); }
+  72%  { opacity:1; transform:translate(-50%, -50%) rotate(var(--ze-spin)) skewX(var(--ze-skew)) scale(1.04); filter:hue-rotate(300deg); }
+  100% { opacity:0; transform:translate(-50%, -50%) rotate(calc(var(--ze-spin) + 14deg)) skewX(var(--ze-skew)) scale(1.85) translateY(-22px); filter:blur(5px) hue-rotate(360deg); }
+}
+.zoom-enhance-flash .ze-stack {
+  position:relative; display:inline-block;
+  animation:ze-jitter 90ms steps(2, end) 12;
+}
+@keyframes ze-jitter {
+  0%, 100% { transform:translate(0, 0) rotate(0deg); }
+  50% { transform:translate(3px, -4px) rotate(-3deg); }
+}
+.zoom-enhance-flash .ze-back {
+  position:absolute; left:0; top:0; right:0; bottom:0;
+  display:flex; align-items:center; justify-content:center;
+  font-family:"Comic Sans MS","Comic Neue",Chalkboard SE,"Trebuchet MS",fantasy,cursive;
+  font-size:clamp(34px, 8vw, 78px); font-weight:900; letter-spacing:0.08em;
+  color:#0b0b12;
+  -webkit-text-stroke:2px #ff00cc;
+  text-shadow:5px 5px 0 #00fff2, -4px -4px 0 #fff700, 0 0 24px #fff, 3px -2px 0 #ff6600;
+  transform:translate(6px, 6px) rotate(-2deg);
+  z-index:0;
+}
+.zoom-enhance-flash .ze-front {
+  position:relative; z-index:1;
+  font-family:"Comic Sans MS","Comic Neue",Chalkboard SE,"Trebuchet MS",fantasy,cursive;
+  font-size:clamp(34px, 8vw, 78px); font-weight:900; letter-spacing:0.12em;
+  background:linear-gradient(105deg, #ff00cc, #00fff2, #fff700, #ff6600, #ff00cc);
+  background-size:300% 100%;
+  -webkit-background-clip:text;
+  background-clip:text;
+  color:transparent;
+  animation:ze-rainbow 1.2s linear infinite;
+  filter:drop-shadow(0 0 8px rgba(255,255,255,.9));
+}
+@keyframes ze-rainbow { to { background-position:300% 0; } }
+.zoom-enhance-flash .ze-debris {
+  position:absolute; font-size:clamp(22px, 4vw, 40px);
+  animation:ze-orbit 1.65s ease-out forwards;
+  opacity:0;
+}
+.zoom-enhance-flash.show .ze-debris { opacity:1; }
+@keyframes ze-orbit {
+  0%   { transform:translate(0,0) rotate(0deg) scale(0); }
+  30%  { transform:translate(var(--ox), var(--oy)) rotate(180deg) scale(1.2); }
+  100% { transform:translate(calc(var(--ox) * 2.2), calc(var(--oy) * 2.2)) rotate(520deg) scale(0.3); }
+}
+#dag-svg { display:block; width:100%; height:auto; max-width:100%; vertical-align:top; }
 .tooltip { position:fixed; padding:10px 14px; background:#1e1e2e; color:#e0e0e0; font-size:11px;
            border-radius:6px; pointer-events:none; display:none; z-index:100; white-space:pre-line;
            max-width:420px; line-height:1.5; box-shadow:0 4px 16px rgba(0,0,0,.5);
@@ -408,7 +490,18 @@ h3 { font-size:16px; color:#ccc; margin:0 24px 12px; }
 </div>
 </div>
 <div id="tooltip" class="tooltip"></div>
-<div class="graph-wrap"><svg id="dag-svg"></svg></div>
+<div id="zoom-enhance-flash" class="zoom-enhance-flash" aria-hidden="true"></div>
+<div class="graph-wrap">
+  <div class="graph-zoom-bar">
+    <button type="button" id="btn-box-zoom" title="Then drag on the graph to zoom into a region">Box zoom</button>
+    <button type="button" id="btn-reset-view" title="Restore full graph">Reset view</button>
+    <span class="graph-zoom-hint" id="zoom-hint"></span>
+  </div>
+  <div class="graph-viewport" id="graph-viewport">
+    <svg id="dag-svg"></svg>
+    <div id="zoom-marquee" class="zoom-marquee" hidden></div>
+  </div>
+</div>
 <h3>Node detail</h3>
 <div id="cards" class="cards"></div>
 
@@ -450,9 +543,17 @@ dagre.layout(g);
 
 const svg = document.getElementById('dag-svg');
 const graph = g.graph();
-svg.setAttribute('width', graph.width + 60);
-svg.setAttribute('height', graph.height + 60);
-svg.setAttribute('viewBox', `0 0 ${graph.width+60} ${graph.height+60}`);
+const GW = graph.width + 60, GH = graph.height + 60;
+svg.setAttribute('viewBox', `0 0 ${GW} ${GH}`);
+svg.setAttribute('width', '100%');
+svg.removeAttribute('height');
+svg.setAttribute('preserveAspectRatio', 'xMinYMin meet');
+const initialVB = { x: 0, y: 0, w: GW, h: GH };
+let syncPanCursor = () => {};
+function setViewBox(vb) {
+  svg.setAttribute('viewBox', `${vb.x} ${vb.y} ${vb.w} ${vb.h}`);
+  syncPanCursor();
+}
 
 svg.innerHTML = `<defs>
   <marker id="arr" viewBox="0 0 10 6" refX="10" refY="3" markerWidth="7" markerHeight="5"
@@ -578,6 +679,242 @@ g.nodes().forEach(id => {
   svg.appendChild(grp);
 });
 
+// Box zoom after graph exists so SVG layout + getScreenCTM() are valid.
+const graphViewport = document.getElementById('graph-viewport');
+const zoomMarquee = document.getElementById('zoom-marquee');
+const btnBoxZoom = document.getElementById('btn-box-zoom');
+const btnResetView = document.getElementById('btn-reset-view');
+const zoomHint = document.getElementById('zoom-hint');
+
+const ENHANCE_SPLASH = [
+  '🔍 ENHANCE!! 🕵️‍♀️',
+  '✨ E N H A N C E ✨ (CSI MODE)',
+  '🔬 ENHANCE… ENHANCE… 📡✨ MOAR PIXELS',
+  '🖥️ ENHANCE! 🎬 *beep boop*',
+  '⬆️ ENHANCE ⬆️ 🔎 (yes, really)',
+  '🤖 🔥 ENHANCE-9000 ULTRA PLUS',
+  '🧪 ZOOMY ZOOM ENHANCE GO BRRR',
+  '👁️ I CAN SEE THE FLITS NOW 👁️',
+  '📼 ENHANCE TRACK 7… ENHANCE TRACK 7…',
+  '🐕‍🦺 good boy detected… ENHANCE',
+  '🌈 MAXIMUM GOOFY ENHANCE 🌈',
+];
+
+const ENHANCE_DEBRIS = ['✨', '🧪', '📼', '👁️', '🐕', '💾', '🔊', '❗', '🎺', '⭐'];
+
+function flashEnhance() {
+  const el = document.getElementById('zoom-enhance-flash');
+  if (!el) return;
+  const msg = ENHANCE_SPLASH[(Math.random() * ENHANCE_SPLASH.length) | 0];
+  const spin = (Math.random() * 28 - 14).toFixed(1);
+  const skew = (Math.random() * 14 - 7).toFixed(1);
+  const xPct = 30 + Math.random() * 40;
+  const yPct = 22 + Math.random() * 28;
+  el.style.setProperty('--ze-spin', spin + 'deg');
+  el.style.setProperty('--ze-skew', skew + 'deg');
+  el.style.setProperty('--ze-skew-inv', (-parseFloat(skew)).toFixed(1) + 'deg');
+  el.style.setProperty('--ze-x', xPct + '%');
+  el.style.setProperty('--ze-y', yPct + '%');
+  el.replaceChildren();
+  const stack = document.createElement('span');
+  stack.className = 'ze-stack';
+  const back = document.createElement('span');
+  back.className = 'ze-back';
+  back.textContent = msg;
+  const front = document.createElement('span');
+  front.className = 'ze-front';
+  front.textContent = msg;
+  stack.appendChild(back);
+  stack.appendChild(front);
+  el.appendChild(stack);
+  const nDebris = 5 + ((Math.random() * 4) | 0);
+  for (let i = 0; i < nDebris; i++) {
+    const d = document.createElement('span');
+    d.className = 'ze-debris';
+    d.textContent = ENHANCE_DEBRIS[(Math.random() * ENHANCE_DEBRIS.length) | 0];
+    const ang = (Math.PI * 2 * i) / nDebris + Math.random();
+    const dist = 80 + Math.random() * 100;
+    d.style.setProperty('--ox', Math.cos(ang) * dist + 'px');
+    d.style.setProperty('--oy', Math.sin(ang) * dist + 'px');
+    d.style.left = '50%';
+    d.style.top = '50%';
+    d.style.marginLeft = '-0.5em';
+    d.style.marginTop = '-0.5em';
+    el.appendChild(d);
+  }
+  el.classList.remove('show');
+  void el.offsetWidth;
+  el.classList.add('show');
+  setTimeout(() => {
+    el.classList.remove('show');
+    el.replaceChildren();
+  }, 1720);
+}
+
+function clientToSvgRectFallback(clientX, clientY) {
+  const r = svg.getBoundingClientRect();
+  const vb = svg.viewBox.baseVal;
+  if (r.width < 1e-6 || r.height < 1e-6) return null;
+  return {
+    x: vb.x + (clientX - r.left) * (vb.width / r.width),
+    y: vb.y + (clientY - r.top) * (vb.height / r.height),
+  };
+}
+
+function clientToSvg(clientX, clientY) {
+  try {
+    const pt = svg.createSVGPoint();
+    pt.x = clientX;
+    pt.y = clientY;
+    const ctm = svg.getScreenCTM();
+    if (!ctm) return clientToSvgRectFallback(clientX, clientY);
+    const p = pt.matrixTransform(ctm.inverse());
+    return { x: p.x, y: p.y };
+  } catch (_) {
+    return clientToSvgRectFallback(clientX, clientY);
+  }
+}
+
+let boxZoomOn = false;
+let marqueeDrag = null;
+let panDrag = null;
+
+function readViewBox() {
+  const vb = svg.viewBox.baseVal;
+  return { x: vb.x, y: vb.y, w: vb.width, h: vb.height };
+}
+
+function isAtFullExtent() {
+  const v = readViewBox();
+  return (
+    Math.abs(v.x - initialVB.x) < 0.5 &&
+    Math.abs(v.y - initialVB.y) < 0.5 &&
+    Math.abs(v.w - initialVB.w) < 0.5 &&
+    Math.abs(v.h - initialVB.h) < 0.5
+  );
+}
+
+function setBoxZoomMode(on) {
+  boxZoomOn = on;
+  if (btnBoxZoom) btnBoxZoom.classList.toggle('active', on);
+  if (graphViewport) graphViewport.classList.toggle('box-zoom-on', on);
+  syncPanCursor();
+}
+
+function syncMarqueeClient(cx0, cy0, cx1, cy1) {
+  if (!graphViewport || !zoomMarquee) return;
+  const r = graphViewport.getBoundingClientRect();
+  zoomMarquee.style.left = `${Math.min(cx0, cx1) - r.left}px`;
+  zoomMarquee.style.top = `${Math.min(cy0, cy1) - r.top}px`;
+  zoomMarquee.style.width = `${Math.abs(cx1 - cx0)}px`;
+  zoomMarquee.style.height = `${Math.abs(cy1 - cy0)}px`;
+  zoomMarquee.removeAttribute('hidden');
+}
+
+function hideMarquee() {
+  if (zoomMarquee) zoomMarquee.setAttribute('hidden', '');
+}
+
+function onBoxZoomMouseUp(ev) {
+  if (!marqueeDrag) return;
+  const { x0, y0 } = marqueeDrag;
+  marqueeDrag = null;
+  hideMarquee();
+  const dx = Math.abs(ev.clientX - x0);
+  const dy = Math.abs(ev.clientY - y0);
+  if (dx < 12 || dy < 12) return;
+  const p0 = clientToSvg(x0, y0);
+  const p1 = clientToSvg(ev.clientX, ev.clientY);
+  if (!p0 || !p1) return;
+  let zx = Math.min(p0.x, p1.x), zy = Math.min(p0.y, p1.y);
+  let zw = Math.abs(p1.x - p0.x), zh = Math.abs(p1.y - p0.y);
+  if (zw < 4 || zh < 4) return;
+  zx = Math.max(0, Math.min(zx, GW - zw));
+  zy = Math.max(0, Math.min(zy, GH - zh));
+  zw = Math.min(zw, GW - zx);
+  zh = Math.min(zh, GH - zy);
+  setViewBox({ x: zx, y: zy, w: zw, h: zh });
+  flashEnhance();
+  setBoxZoomMode(false);
+}
+
+if (graphViewport && zoomMarquee && btnBoxZoom && btnResetView && zoomHint) {
+  syncPanCursor = function () {
+    if (graphViewport) {
+      graphViewport.classList.toggle('pan-ready', !isAtFullExtent() && !boxZoomOn);
+    }
+    if (zoomHint) {
+      if (boxZoomOn) zoomHint.textContent = 'Drag a rectangle on the graph to zoom in.';
+      else if (!isAtFullExtent()) zoomHint.textContent = 'Drag to pan the graph.';
+      else zoomHint.textContent = '';
+    }
+  };
+
+  btnBoxZoom.addEventListener('click', () => setBoxZoomMode(!boxZoomOn));
+  btnResetView.addEventListener('click', () => {
+    setBoxZoomMode(false);
+    if (graphViewport) graphViewport.classList.remove('panning');
+    panDrag = null;
+    setViewBox({ ...initialVB });
+  });
+  graphViewport.addEventListener('mousedown', (ev) => {
+    if (ev.button !== 0) return;
+    if (boxZoomOn) {
+      ev.preventDefault();
+      marqueeDrag = { x0: ev.clientX, y0: ev.clientY };
+      syncMarqueeClient(ev.clientX, ev.clientY, ev.clientX, ev.clientY);
+      return;
+    }
+    if (!isAtFullExtent()) {
+      ev.preventDefault();
+      panDrag = { x0: ev.clientX, y0: ev.clientY, vb: readViewBox() };
+      graphViewport.classList.add('panning');
+    }
+  });
+  window.addEventListener('mousemove', (ev) => {
+    if (marqueeDrag) {
+      syncMarqueeClient(marqueeDrag.x0, marqueeDrag.y0, ev.clientX, ev.clientY);
+      return;
+    }
+    if (!panDrag) return;
+    ev.preventDefault();
+    const rect = svg.getBoundingClientRect();
+    if (rect.width < 1e-6 || rect.height < 1e-6) return;
+    const sx = panDrag.vb.w / rect.width;
+    const sy = panDrag.vb.h / rect.height;
+    let nx = panDrag.vb.x - (ev.clientX - panDrag.x0) * sx;
+    let ny = panDrag.vb.y - (ev.clientY - panDrag.y0) * sy;
+    nx = Math.max(0, Math.min(nx, GW - panDrag.vb.w));
+    ny = Math.max(0, Math.min(ny, GH - panDrag.vb.h));
+    setViewBox({ x: nx, y: ny, w: panDrag.vb.w, h: panDrag.vb.h });
+  });
+  window.addEventListener('mouseup', (ev) => {
+    if (marqueeDrag) {
+      onBoxZoomMouseUp(ev);
+      return;
+    }
+    if (panDrag) {
+      graphViewport.classList.remove('panning');
+      panDrag = null;
+      syncPanCursor();
+    }
+  });
+  window.addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Escape') return;
+    if (marqueeDrag) {
+      marqueeDrag = null;
+      hideMarquee();
+    }
+    if (panDrag) {
+      graphViewport.classList.remove('panning');
+      panDrag = null;
+    }
+    setBoxZoomMode(false);
+    syncPanCursor();
+  });
+  syncPanCursor();
+}
+
 const tip = document.getElementById('tooltip');
 const allEdges = document.querySelectorAll('.dag-edge');
 const allEdgeLbls = document.querySelectorAll('.dag-edge-lbl');
@@ -654,7 +991,7 @@ nodes.forEach(n => {
   card.innerHTML = `
     <div class="card-hdr">
       <span class="ct-badge">${n.operator}</span>
-      <span class="sid-lbl">node ${n.sid}</span>
+      <span class="sid-lbl">${n.id} · IR id ${n.sid ?? '—'}</span>
       <span class="flit-cnt">${n.total} flits</span>
     </div>
     <div class="tgt-row">${(n.targets && n.targets[0]) || ''}</div>
@@ -690,12 +1027,16 @@ def main() -> int:
             f"Trace: {len(trace)} send records, {len(trace_errors)} error record(s)",
             file=sys.stderr,
         )
-        known = set(node_map.keys())
+        graph_ir_ids = {
+            int(n["graph_node_id"])
+            for n in nodes
+            if isinstance(n.get("graph_node_id"), (int, float))
+        }
         orphan_err = sum(
             1
             for e in trace_errors
             if e.get("graph_node_id") is None
-            or f"n{int(e['graph_node_id'])}" not in known
+            or int(e["graph_node_id"]) not in graph_ir_ids
         )
         if orphan_err:
             print(

@@ -2,6 +2,7 @@
 //! See `crate::hwsim::hwsim_df::data::Message` — wire format stays minimal.
 
 mod address_readers;
+mod one_hot_routing;
 mod accum;
 mod accum_big_tile;
 mod accum_retile;

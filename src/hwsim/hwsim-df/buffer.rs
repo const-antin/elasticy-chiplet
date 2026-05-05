@@ -1,15 +1,9 @@
 //! Minimal PMU-style buffer: chunk tiles until stop token (`st >= buffer_rank`),
 //! emit `Ref` on `token_response`, replay on matching `token_request` with rank adjust.
 //!
-//! ## Deadlock avoidance on the token loop
-//!
-//! A single DAM context cannot simultaneously push `token_response` and pull
-//! `token_request` without risking circular blocking on bounded channels.
-//! We solve this by keeping at most **one Ref in flight** between
-//! `token_response` → RepeatStatic → `token_request`.  Completed chunks are
-//! queued internally (`pending_refs`) and flushed one at a time only when the
-//! token loop is idle (`TokenLoopState::Idle`).  DAM time advancement ensures
-//! we never spin-wait.
+//! Multiple Refs may be in flight on the token loop simultaneously. Incoming
+//! token requests that arrive while a drain is already in progress are queued
+//! in `pending_drains` and serviced in FIFO order.
 
 use std::collections::{HashMap, VecDeque};
 
@@ -33,19 +27,6 @@ struct DrainState {
     dealloc: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TokenLoopState {
-    /// No Ref in flight on the token loop. Safe to flush one from `pending_refs`.
-    Idle,
-    /// A Ref was sent on `token_response`; waiting for first repeat to arrive on
-    /// `token_request` (RepeatStatic is processing).
-    AwaitingFirstRepeat,
-    /// At least one repeat has been received and draining is in progress. Transitions
-    /// back to `Idle` when drain finishes and `token_request` shows Nothing after time
-    /// advancement (meaning RepeatStatic has sent all repeats for this batch).
-    Draining,
-}
-
 #[context_macro]
 pub struct BufferNode {
     buffer_rank: u8,
@@ -57,8 +38,8 @@ pub struct BufferNode {
     current_chunk: Vec<TaggedTile>,
     buffers: HashMap<usize, Vec<TaggedTile>>,
     drain: Option<DrainState>,
+    pending_drains: VecDeque<DrainState>,
     pending_refs: VecDeque<Ref>,
-    token_loop: TokenLoopState,
 }
 
 impl BufferNode {
@@ -79,8 +60,8 @@ impl BufferNode {
             current_chunk: Vec::new(),
             buffers: HashMap::new(),
             drain: None,
+            pending_drains: VecDeque::new(),
             pending_refs: VecDeque::new(),
-            token_loop: TokenLoopState::Idle,
             context_info: ContextInfo::default(),
         };
         s.data_input.attach_receiver(&s);
@@ -147,7 +128,7 @@ impl Context for BufferNode {
                         let last_tile = idx == vec.len() - 1;
                         let st_out = if last_tile && dealloc {
                             self.buffer_rank.saturating_add(token_st)
-                        } else  if last_tile {
+                        } else if last_tile {
                             self.buffer_rank
                         } else {
                             t.st
@@ -168,6 +149,10 @@ impl Context for BufferNode {
                             if dealloc {
                                 self.buffers.remove(&id);
                             }
+                            // Promote next queued drain immediately.
+                            if let Some(next) = self.pending_drains.pop_front() {
+                                self.drain = Some(next);
+                            }
                         } else {
                             self.drain = Some(DrainState {
                                 id,
@@ -186,8 +171,8 @@ impl Context for BufferNode {
                 }
             }
 
-            // 2) Start new drain from token_request when idle.
-            if self.drain.is_none() {
+            // 2) Accept token_request: start drain immediately if idle, otherwise queue.
+            {
                 let tp2 = self.token_request.peek();
                 if let PeekResult::Something(el) = &tp2 {
                     wait_until(&self.time, el.time);
@@ -200,24 +185,28 @@ impl Context for BufferNode {
                                     r.id
                                 );
                             }
-                            self.drain = Some(DrainState {
+                            let new_drain = DrainState {
                                 id: r.id,
                                 idx: 0,
                                 token_st: r.st,
                                 dealloc: r.dealloc,
-                            });
-                            if self.token_loop == TokenLoopState::AwaitingFirstRepeat {
-                                self.token_loop = TokenLoopState::Draining;
+                            };
+                            if self.drain.is_none() {
+                                self.drain = Some(new_drain);
+                            } else {
+                                self.pending_drains.push_back(new_drain);
                             }
                         }
-                        Message::Tile(_) => panic!("BufferNode: unexpected Tile on token_request"),
+                        Message::Tile(_) | Message::End => {
+                            panic!("BufferNode: unexpected Tile/End on token_request")
+                        }
                     }
                     self.time.incr_cycles(1);
                     progressed = true;
                 }
             }
 
-            // 3) Fill one tile from data_input (never blocks on token_response; finalize queues internally).
+            // 3) Fill one tile from data_input.
             let dp2 = self.data_input.peek();
             if let PeekResult::Something(el) = &dp2 {
                 match &el.data {
@@ -232,8 +221,16 @@ impl Context for BufferNode {
                                     self.finalize_chunk();
                                 }
                             }
-                            Message::Ref(_) => panic!("BufferNode: unexpected Ref on data_input"),
+                            _ => panic!("BufferNode: unexpected non-Tile on data_input"),
                         }
+                        self.time.incr_cycles(1);
+                        progressed = true;
+                    }
+                    Message::End => {
+                        // Pass End tokens through directly on data_output.
+                        wait_until(&self.time, el.time);
+                        self.data_input.dequeue(&self.time).unwrap();
+                        enqueue_now(&self.time, &self.data_output, Message::End);
                         self.time.incr_cycles(1);
                         progressed = true;
                     }
@@ -245,26 +242,11 @@ impl Context for BufferNode {
                 }
             }
 
-            // 4) Flush one pending Ref — only when the token loop is idle.
-            //    At most one Ref in flight avoids the bounded-channel deadlock.
-            if self.token_loop == TokenLoopState::Idle {
-                if let Some(r) = self.pending_refs.pop_front() {
-                    enqueue_now(&self.time, &self.token_response, Message::Ref(r));
-                    self.token_loop = TokenLoopState::AwaitingFirstRepeat;
-                    self.time.incr_cycles(1);
-                    progressed = true;
-                }
-            }
-
-            // 4b) Detect batch completion: drain finished + token_request drained → back to Idle.
-            if self.token_loop == TokenLoopState::Draining
-                && self.drain.is_none()
-                && matches!(self.token_request.peek(), PeekResult::Nothing(_))
-            {
-                // token_request shows Nothing *after* we already processed at least one repeat.
-                // Advance time once; if still Nothing, all repeats for this batch are consumed.
-                // (On the next iteration we'll re-evaluate and either see Something or stay Nothing.)
-                self.token_loop = TokenLoopState::Idle;
+            // 4) Flush pending Refs on token_response (send all that are ready).
+            if let Some(r) = self.pending_refs.pop_front() {
+                enqueue_now(&self.time, &self.token_response, Message::Ref(r));
+                self.time.incr_cycles(1);
+                progressed = true;
             }
 
             if progressed {

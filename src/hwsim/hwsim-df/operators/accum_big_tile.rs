@@ -25,6 +25,7 @@ fn msg_st(m: &Message) -> u8 {
     match m {
         Message::Tile(t) => t.st,
         Message::Ref(r) => r.st,
+        Message::End => 0,
     }
 }
 
@@ -32,6 +33,7 @@ fn set_msg_st(m: &mut Message, st: u8) {
     match m {
         Message::Tile(t) => t.st = st,
         Message::Ref(r) => r.st = st,
+        Message::End => {}
     }
 }
 

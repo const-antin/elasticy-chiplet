@@ -65,26 +65,38 @@ pub fn dam_channel_index(ch: ChannelID) -> u64 {
     h.finish()
 }
 
+/// Tile payload as JSON string: fixed `0x` + 32 lowercase hex digits (128-bit).
+fn tile_data_hex_json(data: u128) -> String {
+    format!("\"0x{:032x}\"", data)
+}
+
 fn message_json_summary(m: &Message) -> String {
     match m {
         Message::Tile(t) => format!(
-            r#"{{"kind":"Tile","st":{},"end":{}}}"#,
-            t.st, t.end
+            r#"{{"kind":"Tile","st":{},"end":{},"data":{}}}"#,
+            t.st,
+            t.end,
+            tile_data_hex_json(t.tile.data)
         ),
         Message::Ref(r) => format!(
             r#"{{"kind":"Ref","id":{},"st":{},"stop":{},"end":{},"dealloc":{}}}"#,
             r.id, r.st, r.stop, r.end, r.dealloc
         ),
+        Message::End => r#"{"kind":"End"}"#.to_string(),
     }
 }
 
 fn message_text_summary(m: &Message) -> String {
     match m {
-        Message::Tile(t) => format!("Tile(st={},end={})", t.st, t.end),
+        Message::Tile(t) => format!(
+            "Tile(st={},end={},data=0x{:032x})",
+            t.st, t.end, t.tile.data
+        ),
         Message::Ref(r) => format!(
             "Ref(id={},st={},stop={},end={},dealloc={})",
             r.id, r.st, r.stop, r.end, r.dealloc
         ),
+        Message::End => "End".to_string(),
     }
 }
 

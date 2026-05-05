@@ -2480,11 +2480,16 @@ attachHover(origNodeEls, el => {{
 
     /// Same streaming graph as phased PnR tests (post tree passes, **before** `run_packing`),
     /// then attach and run the decoupled [`prepack_df_sim`] DAM program (no fabric placement, no Bluespec).
+    ///
+    /// When `apply_cross_phase_boundary_prelude` is false, skips pre-downtile
+    /// `push_straddling_bufferize_to_consumer`, `push_straddling_broadcast_to_consumer`,
+    /// and `insert_rank3_bufferize_at_phase_boundaries` (experiment / A-B).
     fn run_phased_hwsim_df_sim(
         pb_file: &str,
         par_factor: usize,
         phases: &[(&str, Vec<usize>)],
         options: GraphLoadOptions,
+        apply_cross_phase_boundary_prelude: bool,
     ) {
         let hardware_tile_size = 16;
 
@@ -2496,13 +2501,19 @@ attachHover(origNodeEls, el => {{
             load_graph_before_downtile_with_groups_and_options(pb_file, options);
         apply_protobuf_colors(&mut nodes, &op_groups);
 
-        push_straddling_bufferize_to_consumer(&mut nodes, phases);
-        push_straddling_broadcast_to_consumer(&mut nodes, phases);
-        let n_r3 = insert_rank3_bufferize_at_phase_boundaries(&mut nodes, phases);
-        println!(
-            "Inserted {} rank-3 Bufferize nodes at phase boundaries (pre-downtile)",
-            n_r3
-        );
+        if apply_cross_phase_boundary_prelude {
+            push_straddling_bufferize_to_consumer(&mut nodes, phases);
+            push_straddling_broadcast_to_consumer(&mut nodes, phases);
+            let n_r3 = insert_rank3_bufferize_at_phase_boundaries(&mut nodes, phases);
+            println!(
+                "Inserted {} rank-3 Bufferize nodes at phase boundaries (pre-downtile)",
+                n_r3
+            );
+        } else {
+            println!(
+                "Skipped cross-phase boundary prelude (straddling Bufferize/Broadcast + rank-3 Bufferize insertion)"
+            );
+        }
 
         let mut graph = Downtiler::downtile(nodes, hardware_tile_size, par_factor);
         graph = SiluToExpPass::run(graph);
@@ -3100,6 +3111,29 @@ attachHover(origNodeEls, el => {{
             1,
             &phases,
             GraphLoadOptions::default(),
+            true,
+        );
+    }
+
+    /// Same pre-pack DAM path as `attention_layernorm_phased_3phase`, for MoE resource-sharing IR.
+    ///
+    /// `cargo test -p hwsim --lib pb_pnr::test::moe_8_expert_resource_sharing_phased_df_sim -- --exact --nocapture`
+    /// or `./run_df_sim.sh 60 pb_pnr::test::moe_8_expert_resource_sharing_phased_df_sim`
+    #[test]
+    fn moe_8_expert_resource_sharing_phased_df_sim() {
+        let phases: Vec<(&str, Vec<usize>)> = vec![
+            ("ctx0", vec![0]),
+            ("ctx1", vec![1]),
+            ("ctx2", vec![2]),
+        ];
+        // Experiment: omit cross-phase straddling fixups + boundary Bufferize insertion
+        // (see `run_phased_hwsim_df_sim` / `apply_cross_phase_boundary_prelude`).
+        run_phased_hwsim_df_sim(
+            "examples/moe_8_expert_resource_sharing/graph.pb",
+            1,
+            &phases,
+            GraphLoadOptions::default(),
+            false,
         );
     }
 

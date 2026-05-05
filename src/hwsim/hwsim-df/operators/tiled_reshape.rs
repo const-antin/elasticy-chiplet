@@ -48,13 +48,19 @@ impl Context for TiledReshape {
                     wait_until(&self.time, el.time);
                     let m = self.input.dequeue(&self.time).unwrap().data;
                     if let Message::Tile(mut t) = m {
-                        if t.st == 2 && !t.end {
+                        if t.st > 2 || t.end {
+                            // BSV: st > 2 || et > 0 — fire through with st+1, reset.
+                            t.st = t.st.saturating_add(1);
+                            self.count_rank = 0;
+                        } else if t.st == 2 {
+                            // BSV: st == 2 && et == 0 — count chunks.
                             self.count_rank = self.count_rank.saturating_add(1);
                             if self.count_rank == self.chunk_size {
                                 t.st = t.st.saturating_add(1);
                                 self.count_rank = 0;
                             }
                         }
+                        // st == 0 || st == 1: pass through unchanged.
                         enqueue_now(&self.time, &self.output, Message::Tile(t));
                     } else {
                         enqueue_now(&self.time, &self.output, m);

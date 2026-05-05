@@ -1,6 +1,9 @@
 #![allow(unused_imports)]
 
 //! DAM [`Context`] — see crate-level `operators` docs.
+//! Selector `Tile.data` is **multi-hot**: each set bit `g` sends a copy of the data token to output `g - min_sel_idx`.
+//! When `hold_rank > 0`, the selector is only dequeued once the data token’s stop rank is `>= hold_rank`
+//! (mirrors BSV `sel_accept_wire` / `at_hold_rank_boundary`).
 use dam::{
     channel::{PeekResult, Receiver, Sender},
     context::Context,
@@ -9,8 +12,11 @@ use dam::{
 };
 
 use crate::hwsim::hwsim_df::{
-    data::{Message, Ref, TaggedTile, Tile},
-    operators::helpers::{advance_on_nothing, enqueue_now, wait_until},
+    data::{Message, TaggedTile, Tile},
+    operators::{
+        helpers::{advance_on_nothing, enqueue_now, message_stop_rank, wait_until},
+        one_hot_routing::partition_multi_hot_ports,
+    },
 };
 
 // --- Partition / Reassemble (routing, simplified) -----------------------
@@ -64,17 +70,36 @@ impl Context for Partition {
                 (_, PeekResult::Nothing(td)) => advance_on_nothing(&self.time, td),
                 (PeekResult::Something(es), PeekResult::Something(ed)) => {
                     wait_until(&self.time, es.time.max(ed.time));
-                    let _sel = self.sel.dequeue(&self.time).unwrap().data;
-                    let d = self.data.dequeue(&self.time).unwrap().data;
-                    let mask_byte: u8 = match _sel {
-                        Message::Tile(_t) => 0b11,
-                        _ => 0b01,
+                    let at_hold_rank_boundary = self.hold_rank == 0
+                        || message_stop_rank(&ed.data) >= self.hold_rank;
+                    let selm = if at_hold_rank_boundary {
+                        self.sel.dequeue(&self.time).unwrap().data
+                    } else {
+                        es.data
                     };
-                    let _ = (self.min_sel_idx, self.hold_rank, mask_byte);
-                    for (i, o) in self.outputs.iter().enumerate() {
-                        if self.active.get(i).copied().unwrap_or(false) && (mask_byte & (1 << (i & 7))) != 0
-                        {
-                            enqueue_now(&self.time, o, d);
+                    let d = self.data.dequeue(&self.time).unwrap().data;
+                    let ports = match selm {
+                        Message::Tile(t) => partition_multi_hot_ports(
+                            t.tile.data,
+                            self.min_sel_idx as usize,
+                            self.outputs.len(),
+                            &self.active,
+                        ),
+                        Message::Ref(_) | Message::End => {
+                            panic!("Partition: selector must be Tile with multi-hot data, got Ref/End")
+                        }
+                    };
+                    let sel_end = matches!(selm, Message::Tile(t) if t.end);
+                    let data_end = matches!(d, Message::Tile(t) if t.end);
+                    let is_end = sel_end || data_end;
+                    for &port in &ports {
+                        enqueue_now(&self.time, &self.outputs[port], d);
+                    }
+                    // When either stream ends, signal all OTHER ports so
+                    // downstream TiledReshape can fire-through.
+                    if is_end {
+                        for (_i, o) in self.outputs.iter().enumerate() {
+                            enqueue_now(&self.time, o, Message::End);
                         }
                     }
                     self.time.incr_cycles(1);
