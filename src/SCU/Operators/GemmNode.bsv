@@ -56,7 +56,6 @@ module mkGemmNode#(
     Vector#(8, Reg#(Maybe#(Tile))) weight_buf <- replicateM(mkConfigReg(tagged Invalid));
     Reg#(UInt#(3)) wb_wr <- mkConfigReg(0);
     Reg#(UInt#(3)) wb_rd <- mkConfigReg(0);
-    // CReg: port [0] for load_weights (increment), port [1] for accept (decrement)
     Reg#(UInt#(4)) wb_count[2] <- mkCReg(2, 0);
 
     // Activation input (DWire, presented by IC each cycle)

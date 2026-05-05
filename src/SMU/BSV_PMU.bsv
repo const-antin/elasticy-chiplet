@@ -16,7 +16,7 @@ import VPFreeList::*;
 
 `include "DebugFlags.bsv"
 `define DEBUG_PMU_L1 1
-`define DEBUG_PMU_L2 1
+`define DEBUG_PMU_L2 0
 
 `define PMU_L1(args) if (`DEBUG_PMU_L1 != 0) $display args
 `define PMU_L2(args) if (`DEBUG_PMU_L2 != 0) $display args
@@ -42,7 +42,7 @@ interface BSV_PMU_IFC;
     interface Get#(PMUNocBits) noc_out;
     interface Put#(PMUNocBits) noc_in;
 
-    method ActionValue#(PMUSavedState) reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank);
+    method ActionValue#(PMUSavedState) reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(8) internal_repeat);
     method Action restore(PMUSavedState state);
     method Action set_default();
     method Bool is_active();
@@ -111,6 +111,14 @@ module mkBSV_PMU#(
     Reg#(Bool)                  rg_pending_ack_data[2]  <- mkCReg(2, False);
 
     Reg#(Maybe#(VPReference))  rg_current_vp_ref       <- mkConfigReg(tagged Invalid);
+
+    // Internal repeat: eliminates token round-trip for self_loop_repeat
+    Reg#(UInt#(8)) rg_internal_repeat_max <- mkConfigReg(0);
+    Reg#(UInt#(8)) rg_internal_repeat_ctr <- mkConfigReg(0);
+    Reg#(UInt#(8)) rg_loads_initiated <- mkConfigReg(0);
+    Reg#(VPStorageLoc) rg_repeat_base <- mkRegU;
+    Reg#(StopToken) rg_repeat_st <- mkConfigReg(0);
+    Reg#(Bool) rg_repeat_dealloc <- mkConfigReg(False);
 
     Reg#(StopToken) rg_rank  <- mkConfigReg(1);
     Reg#(Maybe#(UInt#(8))) rg_priority <- mkConfigReg(tagged Invalid);
@@ -752,13 +760,24 @@ module mkBSV_PMU#(
                     nxt = tagged Valid vpRefToLoc(np_ref, 0);
                 end
 
+                Bool load_dealloc;
+                StopToken load_st;
+                if (rg_internal_repeat_max > 0) begin
+                    Bool is_last_repeat_load = (rg_loads_initiated == rg_internal_repeat_max);
+                    load_dealloc = is_last_repeat_load ? rg_repeat_dealloc : False;
+                    load_st = is_last_repeat_load ? rg_repeat_st : 0;
+                end else begin
+                    load_dealloc = rg_next_to_dequeue.Valid.dealloc;
+                    load_st = rg_next_to_dequeue.Valid.st;
+                end
+
                 if (nk_val == NEXT_NONE)
-                    tt.st = rg_rank + rg_next_to_dequeue.Valid.st;
+                    tt.st = rg_rank + load_st;
 
                 LoadBufEntry entry = LoadBufEntry {
                     data: tt, loc: loc, next: nxt,
                     epoch: rg_epoch,
-                    dealloc: rg_next_to_dequeue.Valid.dealloc
+                    dealloc: load_dealloc
                 };
                 load_buf.enq(pack(entry));
 
@@ -803,20 +822,46 @@ module mkBSV_PMU#(
     // ================================================================
     // Accept token
     // ================================================================
+    Bool repeat_in_progress = (rg_internal_repeat_max > 0
+                               && rg_internal_repeat_ctr > 0
+                               && rg_internal_repeat_ctr < rg_internal_repeat_max);
+
+    rule phase8_internal_repeat_restart (!isValid(rg_next_to_dequeue)
+                                         && repeat_in_progress
+                                         && rg_loads_initiated <= rg_internal_repeat_ctr
+                                         && !w_reconfiguring);
+        Bool is_last = (rg_internal_repeat_ctr + 1 == rg_internal_repeat_max);
+        rg_next_to_dequeue <= tagged Valid PMUReadReq {
+            x: rg_repeat_base.x, y: rg_repeat_base.y,
+            vp: rg_repeat_base.vp, idx: 0,
+            dealloc: is_last ? rg_repeat_dealloc : False,
+            st: rg_repeat_st
+        };
+        rg_next_pending_load <= tagged Valid rg_repeat_base;
+        rg_loads_initiated <= rg_loads_initiated + 1;
+    endrule
+
     rule phase8_accept_token (!isValid(rg_next_to_dequeue)
+                              && !repeat_in_progress
                               &&& w_token_in_msg matches tagged Valid .cm
                               &&& cm.body matches tagged Tag_Inner {.inner_data, .st_val, .inner_count, .end_tok}
                               &&& inner_data matches tagged Tag_Ref {.addr, .dealloc});
         VPReference head_ref = unpack(truncate(addr));
-        // $display("[%0t] DBG PMU[%0d,%0d] TOKEN_IN: head vp=%0d at (%0d,%0d) st=%0d dealloc=%0d",
-        //          $time, px, py, head_ref.vp, head_ref.x, head_ref.y, st_val, dealloc);
         `PMU_L1(("[%0t] PMU[%0d,%0d] TOKEN_IN: head vp=%0d at (%0d,%0d) st=%0d dealloc=%0d",
                  $time, px, py, head_ref.vp, head_ref.x, head_ref.y, st_val, dealloc));
         VPStorageLoc head_loc = vpRefToLoc(head_ref, 0);
         rg_next_pending_load <= tagged Valid head_loc;
+        Bool effective_dealloc = dealloc;
+        if (rg_internal_repeat_max > 1) begin
+            rg_repeat_base <= head_loc;
+            rg_repeat_st <= st_val;
+            rg_repeat_dealloc <= dealloc;
+            rg_loads_initiated <= 1;
+            effective_dealloc = False;
+        end
         rg_next_to_dequeue <= tagged Valid PMUReadReq {
             x: head_ref.x, y: head_ref.y, vp: head_ref.vp, idx: 0,
-            dealloc: dealloc, st: st_val
+            dealloc: effective_dealloc, st: st_val
         };
         w_token_in_accept <= True;
         cnt_tokens_in <= cnt_tokens_in + 1;
@@ -1632,13 +1677,21 @@ module mkBSV_PMU#(
         cnt_data_out <= cnt_data_out + 1;
 
         if (e.next matches tagged Valid .nloc) begin
+            Bool cont_dealloc = isValid(rg_next_to_dequeue) ? rg_next_to_dequeue.Valid.dealloc : False;
+            StopToken cont_st = isValid(rg_next_to_dequeue) ? rg_next_to_dequeue.Valid.st : rg_repeat_st;
             PMUReadReq nreq = PMUReadReq {
                 x: nloc.x, y: nloc.y, vp: nloc.vp, idx: nloc.idx,
-                dealloc: rg_next_to_dequeue.Valid.dealloc,
-                st: rg_next_to_dequeue.Valid.st };
+                dealloc: cont_dealloc,
+                st: cont_st };
             rg_next_to_dequeue <= tagged Valid nreq;
         end else begin
             rg_next_to_dequeue <= tagged Invalid;
+            if (rg_internal_repeat_max > 0
+                && rg_internal_repeat_ctr + 1 < rg_internal_repeat_max) begin
+                rg_internal_repeat_ctr <= rg_internal_repeat_ctr + 1;
+            end else if (rg_internal_repeat_max > 0) begin
+                rg_internal_repeat_ctr <= 0;
+            end
         end
 
         if (e.next matches tagged Valid .nloc
@@ -1780,7 +1833,8 @@ module mkBSV_PMU#(
     interface noc_out = toGet(noc_out_fifo);
     interface noc_in  = toPut(noc_in_fifo);
 
-    method ActionValue#(PMUSavedState) reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank) if (!rg_pending_ack_data[0]);
+    method ActionValue#(PMUSavedState) reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(8) internal_repeat) if (!rg_pending_ack_data[0]);
+        rg_internal_repeat_max <= internal_repeat;
         w_reconfiguring.send();
 
         if (new_rank matches tagged Valid .r) begin
@@ -1808,6 +1862,8 @@ module mkBSV_PMU#(
         rg_last_written <= tagged Invalid;
         rg_next_to_dequeue <= tagged Invalid;
         rg_next_pending_load <= tagged Invalid;
+        rg_internal_repeat_ctr <= 0;
+        rg_loads_initiated <= 0;
 
         if (rg_next_free matches tagged Valid .loc &&& loc.idx != 0) begin
             rg_next_free <= tagged Invalid;

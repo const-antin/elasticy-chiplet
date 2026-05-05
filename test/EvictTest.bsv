@@ -139,7 +139,10 @@ module mkEvictTest(Test);
                 rank: 2,
                 data_input_idx: 0, token_input_idx: 1,
                 token_output_idx: 1, data_output_idx: 0,
-                storage_limit: 65535
+                storage_limit: 65535,
+                evict_priority: tagged Invalid,
+                accum_rank: tagged Invalid,
+                self_loop_repeat: 0
             };
             let _st <- pmu10.set_new_config(cfg);
         endaction
@@ -174,7 +177,10 @@ module mkEvictTest(Test);
                 rank: 1,
                 data_input_idx: 0, token_input_idx: 1,
                 token_output_idx: 1, data_output_idx: 0,
-                storage_limit: 65535
+                storage_limit: 65535,
+                evict_priority: tagged Invalid,
+                accum_rank: tagged Invalid,
+                self_loop_repeat: 0
             };
             let _st <- pmu00.set_new_config(cfg);
         endaction

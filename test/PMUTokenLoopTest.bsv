@@ -41,7 +41,8 @@ module mkPMUTokenLoopTest(Empty);
         data_output_idx: 1,
         storage_limit: 100,
         evict_priority: tagged Invalid,
-        accum_rank: tagged Invalid
+        accum_rank: tagged Invalid,
+        self_loop_repeat: 0
     };
 
     function ChannelMessage make_tile_msg(UInt#(32) idx, StopToken st);

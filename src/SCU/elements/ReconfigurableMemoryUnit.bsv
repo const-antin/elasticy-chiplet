@@ -71,6 +71,11 @@ module mkMemoryUnit#(
     Reg#(Bool) rg_data_end_token_acked[2] <- mkCReg(2, True);
     Reg#(Bool) rg_ref_end_token_acked[2] <- mkCReg(2, True);
 
+    Reg#(UInt#(8)) rg_self_loop_repeat <- mkReg(0);
+    Reg#(UInt#(8)) rg_self_loop_counter <- mkReg(0);
+    Reg#(Bool) rg_self_loop_active <- mkReg(False);
+    Reg#(ChannelMessageBits) rg_self_loop_token <- mkRegU;
+
     Wire#(Bool) oc_rd_grant_w <- mkDWire(False);
     Wire#(Bool) oc_wr_grant_w <- mkDWire(False);
 
@@ -118,7 +123,22 @@ module mkMemoryUnit#(
             let has_ref_out = (fromInteger(i) == rg_token_out_idx &&& output_fifos[i].notFull);
             let has_tile_out = (fromInteger(i) == rg_data_out_idx &&& output_fifos[i].notFull);
 
-            if (is_for_ref_in) begin 
+            if (rg_self_loop_active && configured == CONFIGURED && fromInteger(i) == rg_token_in_idx) begin
+                ChannelMessage cm = unpack(rg_self_loop_token);
+                if (cm.body matches tagged Tag_Inner {.inner_data, .st, .sp, .et}
+                    &&& inner_data matches tagged Tag_Ref {.addr, .old_dealloc}) begin
+                    Bool is_last = (rg_self_loop_counter == rg_self_loop_repeat - 1);
+                    Data new_data = tagged Tag_Ref tuple2(addr, is_last);
+                    StopToken new_st = is_last ? st + 1 : 0;
+                    EndToken new_et = is_last ? et : 0;
+                    ChannelMessage new_cm = ChannelMessage {
+                        body: tagged Tag_Inner tuple4(new_data, new_st, sp, new_et),
+                        id: cm.id,
+                        ctr: cm.ctr
+                    };
+                    pmu.token_in.datain(pack(new_cm));
+                end
+            end else if (is_for_ref_in) begin 
                 pmu.token_in.datain(input_fifos[i].first);
             end else if (is_for_tile_in && rank_count[1] <= unpack(zeroExtend(pack(storage_limit)))) begin 
                 pmu.data_in.datain(input_fifos[i].first);
@@ -136,7 +156,9 @@ module mkMemoryUnit#(
             let has_ref_out = (fromInteger(i) == rg_token_out_idx &&& output_fifos[i].notFull &&& isValid(pmu.token_out.dataout));
             let has_tile_out = (fromInteger(i) == rg_data_out_idx &&& output_fifos[i].notFull &&& isValid(pmu.data_out.dataout));
 
-            if (is_for_ref_in || is_for_tile_in || has_ref_out || has_tile_out) begin 
+            let self_loop_ref_in = rg_self_loop_active && configured == CONFIGURED && fromInteger(i) == rg_token_in_idx;
+
+            if (self_loop_ref_in || is_for_ref_in || is_for_tile_in || has_ref_out || has_tile_out) begin 
                 
                 if (is_for_tile_in && pmu.data_in.accept) begin
                     ChannelMessage cm = unpack(input_fifos[i].first);
@@ -148,16 +170,33 @@ module mkMemoryUnit#(
                             new_rank_count = new_rank_count + 1;
                     end
                     input_fifos[i].deq;
+                end else if (self_loop_ref_in && pmu.token_in.accept) begin
+                    if (rg_self_loop_counter == rg_self_loop_repeat - 1) begin
+                        rg_self_loop_active <= False;
+                        ChannelMessage orig_cm = unpack(rg_self_loop_token);
+                        if (orig_cm.body matches tagged Tag_Inner {.inner_data, .st, .sp, .et}
+                            &&& inner_data matches tagged Tag_Ref {.r, .deallocate} &&& deallocate)
+                            new_rank_count = new_rank_count - 1;
+                    end
+                    rg_self_loop_counter <= rg_self_loop_counter + 1;
                 end else if (is_for_ref_in && pmu.token_in.accept) begin 
                     ChannelMessage cm = unpack(input_fifos[i].first);
                     if (cm.body matches tagged Tag_Inner {.inner_data, .st, .sp, .end_token} &&& inner_data matches tagged Tag_Ref {.r, .deallocate} &&& deallocate) begin 
                         new_rank_count = new_rank_count - 1;
-                        // $display("Decrementing rank_count for channelmessage ", fshow(cm));
                     end 
                     input_fifos[i].deq;
                 end 
                 
-                if (has_ref_out) begin 
+                if (has_ref_out && rg_self_loop_repeat > 0 && !rg_self_loop_active) begin
+                    pmu.token_out.ack;
+                    ChannelMessage ref_cm = unpack(pmu.token_out.dataout.Valid);
+                    ref_cm.id = fromMaybe(ref_cm.id, my_id);
+                    if (channel_message_inner_stream_end(ref_cm)) rg_ref_end_token_acked[1] <= True;
+                    rg_self_loop_token <= pack(ref_cm);
+                    rg_self_loop_active <= True;
+                    rg_self_loop_counter <= 0;
+                    $display("[%0t] RMU[%0d,%0d] SELF_LOOP: captured token_out, repeat=%0d", $time, x, y, rg_self_loop_repeat);
+                end else if (has_ref_out && rg_self_loop_repeat == 0) begin 
                     pmu.token_out.ack;
                     ChannelMessage ref_cm = unpack(pmu.token_out.dataout.Valid);
                     ref_cm.id = fromMaybe(ref_cm.id, my_id);
@@ -215,6 +254,14 @@ module mkMemoryUnit#(
                     new_rank          = tagged Valid buff.rank;
                     new_accum_rank    = buff.accum_rank;
                     rg_accum_rank     <= buff.accum_rank;
+                    // If self_loop_repeat > 1, move repeat logic into BSV_PMU
+                    // RMU only needs 1 injection to trigger the first read
+                    if (buff.self_loop_repeat > 1) begin
+                        rg_self_loop_repeat <= 1;
+                    end else begin
+                        rg_self_loop_repeat <= buff.self_loop_repeat;
+                    end
+                    rg_self_loop_active <= False;
 
                     rank_count[0] <= 0;
                     configured <= CONFIGURED;
@@ -226,9 +273,15 @@ module mkMemoryUnit#(
             configured <= NOT_SELECTED;
             rg_data_end_token_acked[0] <= True;
             rg_ref_end_token_acked[0] <= True;
+            rg_self_loop_repeat <= 0;
+            rg_self_loop_active <= False;
         end
 
-        let _pmu_st <- pmu.reconfigure(new_rank, new_evict_priority, new_accum_rank);
+        UInt#(8) pmu_internal_repeat = 0;
+        if (new_cfg matches tagged Valid .cfg2 &&& cfg2 matches tagged Tag_Bufferize .b2
+            &&& b2.self_loop_repeat > 1)
+            pmu_internal_repeat = b2.self_loop_repeat;
+        let _pmu_st <- pmu.reconfigure(new_rank, new_evict_priority, new_accum_rank, pmu_internal_repeat);
     endmethod
 
     interface pmu_out_req_space = pmu.out_req_space;

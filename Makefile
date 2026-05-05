@@ -24,6 +24,14 @@ auto_tests:
 test_pmu_token_loop:
 	$(MAKE) TOPFILE=test/PMUTokenLoopTest.bsv TOPMODULE=mkPMUTokenLoopTest b_all
 
+.PHONY: test_pmu_self_loop
+test_pmu_self_loop:
+	$(MAKE) TOPFILE=test/PMUSelfLoopThroughputTest.bsv TOPMODULE=mkPMUSelfLoopThroughputTest b_all
+
+.PHONY: test_pmu_chain_st
+test_pmu_chain_st:
+	$(MAKE) TOPFILE=test/PMUChainStopTokenTest.bsv TOPMODULE=mkPMUChainStopTokenTest b_all
+
 # ================================================================
 # BSV PMU Tests (pure BSV, no C BDPI)
 # ================================================================

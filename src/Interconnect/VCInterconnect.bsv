@@ -87,6 +87,15 @@ interface VCRouterIfc#(type data_t, numeric type num_vcs);
     method Action put_right_b(VCFlit#(data_t) flit);
 
     interface Vector#(num_vcs, FIFOF#(VCFlit#(data_t))) ext_in;
+
+    method UInt#(32) stats_demand_top;
+    method UInt#(32) stats_demand_bottom;
+    method UInt#(32) stats_demand_left;
+    method UInt#(32) stats_demand_right;
+    method UInt#(32) stats_contention_top;
+    method UInt#(32) stats_contention_bottom;
+    method UInt#(32) stats_contention_left;
+    method UInt#(32) stats_contention_right;
 endinterface
 
 module mkVCRouter4#(UInt#(32) x_int, UInt#(32) y_int) (VCRouterIfc#(data_t, 4))
@@ -234,6 +243,11 @@ module mkVCRouter4#(UInt#(32) x_int, UInt#(32) y_int) (VCRouterIfc#(data_t, 4))
     Reg#(Bit#(2)) vc_prio <- mkReg(0);
     rule rotate_vc_prio; vc_prio <= vc_prio + 1; endrule
 
+    Reg#(UInt#(32)) stats_dem_t <- mkConfigReg(0); Reg#(UInt#(32)) stats_dem_b <- mkConfigReg(0);
+    Reg#(UInt#(32)) stats_dem_l <- mkConfigReg(0); Reg#(UInt#(32)) stats_dem_r <- mkConfigReg(0);
+    Reg#(UInt#(32)) stats_con_t <- mkConfigReg(0); Reg#(UInt#(32)) stats_con_b <- mkConfigReg(0);
+    Reg#(UInt#(32)) stats_con_l <- mkConfigReg(0); Reg#(UInt#(32)) stats_con_r <- mkConfigReg(0);
+
     function Action dispatch_deq(Bit#(6) sel) =
         action
             case (sel)
@@ -274,6 +288,11 @@ module mkVCRouter4#(UInt#(32) x_int, UInt#(32) y_int) (VCRouterIfc#(data_t, 4))
             2: begin if (v2) begin d=d2;s=s2;end else if (v3) begin d=d3;s=s3;end else if (v0) begin d=d0;s=s0;end else if (v1) begin d=d1;s=s1;end end
             3: begin if (v3) begin d=d3;s=s3;end else if (v0) begin d=d0;s=s0;end else if (v1) begin d=d1;s=s1;end else if (v2) begin d=d2;s=s2;end end
         endcase
+        if (`DEBUG_IC_STATS != 0) begin
+            UInt#(32) dem = (v0?1:0)+(v1?1:0)+(v2?1:0)+(v3?1:0);
+            stats_dem_t <= stats_dem_t + dem;
+            if (dem > 2) stats_con_t <= stats_con_t + 1;
+        end
         out_top_rw0.wset(d); out_top_sel0.wset(s); top_lane0_sel.wset(s);
     endrule
 
@@ -299,6 +318,11 @@ module mkVCRouter4#(UInt#(32) x_int, UInt#(32) y_int) (VCRouterIfc#(data_t, 4))
             2: begin if (v2) begin d=d2;s=s2;end else if (v3) begin d=d3;s=s3;end else if (v0) begin d=d0;s=s0;end else if (v1) begin d=d1;s=s1;end end
             3: begin if (v3) begin d=d3;s=s3;end else if (v0) begin d=d0;s=s0;end else if (v1) begin d=d1;s=s1;end else if (v2) begin d=d2;s=s2;end end
         endcase
+        if (`DEBUG_IC_STATS != 0) begin
+            UInt#(32) dem = (v0?1:0)+(v1?1:0)+(v2?1:0)+(v3?1:0);
+            stats_dem_b <= stats_dem_b + dem;
+            if (dem > 2) stats_con_b <= stats_con_b + 1;
+        end
         out_bottom_rw0.wset(d); out_bottom_sel0.wset(s); bottom_lane0_sel.wset(s);
     endrule
 
@@ -322,6 +346,11 @@ module mkVCRouter4#(UInt#(32) x_int, UInt#(32) y_int) (VCRouterIfc#(data_t, 4))
             2: begin if (v2) begin d=d2;s=s2;end else if (v3) begin d=d3;s=s3;end else if (v0) begin d=d0;s=s0;end else if (v1) begin d=d1;s=s1;end end
             3: begin if (v3) begin d=d3;s=s3;end else if (v0) begin d=d0;s=s0;end else if (v1) begin d=d1;s=s1;end else if (v2) begin d=d2;s=s2;end end
         endcase
+        if (`DEBUG_IC_STATS != 0) begin
+            UInt#(32) dem = (v0?1:0)+(v1?1:0)+(v2?1:0)+(v3?1:0);
+            stats_dem_l <= stats_dem_l + dem;
+            if (dem > 2) stats_con_l <= stats_con_l + 1;
+        end
         out_left_rw0.wset(d); out_left_sel0.wset(s); left_lane0_sel.wset(s);
     endrule
 
@@ -345,6 +374,11 @@ module mkVCRouter4#(UInt#(32) x_int, UInt#(32) y_int) (VCRouterIfc#(data_t, 4))
             2: begin if (v2) begin d=d2;s=s2;end else if (v3) begin d=d3;s=s3;end else if (v0) begin d=d0;s=s0;end else if (v1) begin d=d1;s=s1;end end
             3: begin if (v3) begin d=d3;s=s3;end else if (v0) begin d=d0;s=s0;end else if (v1) begin d=d1;s=s1;end else if (v2) begin d=d2;s=s2;end end
         endcase
+        if (`DEBUG_IC_STATS != 0) begin
+            UInt#(32) dem = (v0?1:0)+(v1?1:0)+(v2?1:0)+(v3?1:0);
+            stats_dem_r <= stats_dem_r + dem;
+            if (dem > 2) stats_con_r <= stats_con_r + 1;
+        end
         out_right_rw0.wset(d); out_right_sel0.wset(s); right_lane0_sel.wset(s);
     endrule
 
@@ -597,6 +631,15 @@ module mkVCRouter4#(UInt#(32) x_int, UInt#(32) y_int) (VCRouterIfc#(data_t, 4))
     method Action put_right_b(VCFlit#(data_t) flit);   enq_by_vc(r0b, r1b, r2b, r3b, flit); endmethod
 
     interface ext_in = cons(e0, cons(e1, cons(e2, cons(e3, nil))));
+
+    method UInt#(32) stats_demand_top = stats_dem_t;
+    method UInt#(32) stats_demand_bottom = stats_dem_b;
+    method UInt#(32) stats_demand_left = stats_dem_l;
+    method UInt#(32) stats_demand_right = stats_dem_r;
+    method UInt#(32) stats_contention_top = stats_con_t;
+    method UInt#(32) stats_contention_bottom = stats_con_b;
+    method UInt#(32) stats_contention_left = stats_con_l;
+    method UInt#(32) stats_contention_right = stats_con_r;
 endmodule
 
 (* synthesize *)
@@ -707,6 +750,8 @@ interface VCOutputUnitIfc;
     interface SendCommit#(Maybe#(ChannelMessageBits)) send_maybe;
     method UInt#(32) stats_starved_count;
     method UInt#(32) stats_delivered_count;
+    method UInt#(32) stats_consumer_stall_count;
+    method UInt#(32) stats_credit_stall_count;
 endinterface
 
 module mkVCOutputUnit#(Int#(32) x, Int#(32) y, Integer num_credits, VCID vc_id, Bit#(4) port_id) (VCOutputUnitIfc);
@@ -746,6 +791,17 @@ module mkVCOutputUnit#(Int#(32) x, Int#(32) y, Integer num_credits, VCID vc_id, 
         stats_starved <= stats_starved + 1;
     endrule
 
+    Reg#(UInt#(32)) stats_consumer_stall <- mkConfigReg(0);
+    Reg#(UInt#(32)) stats_credit_stall <- mkConfigReg(0);
+
+    rule count_ou_consumer_stall if (data_out.notEmpty && credit_fifo.notFull && !ack_pulse);
+        if (`DEBUG_IC_STATS != 0) stats_consumer_stall <= stats_consumer_stall + 1;
+    endrule
+
+    rule count_ou_credit_stall if (data_out.notEmpty && !credit_fifo.notFull);
+        if (`DEBUG_IC_STATS != 0) stats_credit_stall <= stats_credit_stall + 1;
+    endrule
+
     method Action put(VCDataFlit data) = data_out.enq(data);
 
     method ActionValue#(VCCreditFlit) get_credit();
@@ -778,6 +834,8 @@ module mkVCOutputUnit#(Int#(32) x, Int#(32) y, Integer num_credits, VCID vc_id, 
 
     method UInt#(32) stats_starved_count = stats_starved;
     method UInt#(32) stats_delivered_count = stats_delivered;
+    method UInt#(32) stats_consumer_stall_count = stats_consumer_stall;
+    method UInt#(32) stats_credit_stall_count = stats_credit_stall;
 endmodule
 
 // ============================================================================
@@ -981,14 +1039,26 @@ module mkVCInterconnect#(Integer initial_credit) (VCInterconnectIfc#(width, heig
                         ext_util[iy][ix][0], ext_util[iy][ix][1],
                         ext_util[iy][ix][2], ext_util[iy][ix][3]);
                     for (Integer ip = 0; ip < valueOf(num_ports); ip = ip + 1) begin
-                        $display("[IC_STATS CC:%0d] OUTPUT %0d %0d %0d STARVED:%0d DELIVERED:%0d",
+                        $display("[IC_STATS CC:%0d] OUTPUT %0d %0d %0d STARVED:%0d DELIVERED:%0d CONS_STALL:%0d CRED_STALL:%0d",
                             stats_cycle, ix, iy, ip,
                             output_units[iy][ix][ip].stats_starved_count,
-                            output_units[iy][ix][ip].stats_delivered_count);
+                            output_units[iy][ix][ip].stats_delivered_count,
+                            output_units[iy][ix][ip].stats_consumer_stall_count,
+                            output_units[iy][ix][ip].stats_credit_stall_count);
                         $display("[IC_STATS CC:%0d] INPUT %0d %0d %0d BLOCKED:%0d",
                             stats_cycle, ix, iy, ip,
                             input_units[iy][ix][ip].stats_blocked_count);
                     end
+                    $display("[IC_STATS CC:%0d] ROUTER %0d %0d DEMAND T:%0d B:%0d L:%0d R:%0d CONTENTION T:%0d B:%0d L:%0d R:%0d",
+                        stats_cycle, ix, iy,
+                        data_routers[iy][ix].stats_demand_top,
+                        data_routers[iy][ix].stats_demand_bottom,
+                        data_routers[iy][ix].stats_demand_left,
+                        data_routers[iy][ix].stats_demand_right,
+                        data_routers[iy][ix].stats_contention_top,
+                        data_routers[iy][ix].stats_contention_bottom,
+                        data_routers[iy][ix].stats_contention_left,
+                        data_routers[iy][ix].stats_contention_right);
                 end
         end
     endrule

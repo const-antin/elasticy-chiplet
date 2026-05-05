@@ -503,4 +503,5 @@ typedef struct {
     UInt#(TLog#(NUM_PORTS))  data_output_idx;
     Maybe#(UInt#(8)) evict_priority;
     Maybe#(StopToken) accum_rank;
+    UInt#(8) self_loop_repeat;
 } BufferizeConfig deriving (Bits, FShow, Eq);

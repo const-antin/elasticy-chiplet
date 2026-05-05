@@ -34,6 +34,9 @@ TOPFILE ?= src/Top.$(SRC_EXT)
 TOPMODULE ?= mkTop
 NPROC := $(shell nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
 
+# Derive BLUESPECDIR from bsc location if not set
+BLUESPECDIR ?= $(shell dirname $$(dirname $$(which bsc)))/lib
+
 # ---------- BDPI toggle ----------
 BDPI ?= 0                  # set to 1 to enable fast C backend
 BDPI_C_SRC ?=              # e.g. src/BankedMemory/c_mem.c
@@ -165,6 +168,14 @@ endif
 .PHONY: b_all
 b_all: b_compile b_link b_sim
 
+# ================================================================
+# Schedule function splitting (ARM64 linker fix + parallel compile)
+# BSC compiles model_*.cxx via the CXX wrapper, which detects large
+# model files, splits the schedule function, compiles parts in parallel,
+# and combines them with ld -r. Transparent to the rest of the build.
+# ================================================================
+BSC_CXX_WRAPPER = $(RESOURCES_DIR)/bsc_cxx_wrapper.sh
+
 BSC_BASE = bsc -Xcpp -Wno-invalid-pp-token -u -sim $(B_SIM_DIRS) $(BSC_COMP_FLAGS) $(BSC_DEFS) $(BSC_PATHS)
 BSC_SINGLE = bsc -Xcpp -Wno-invalid-pp-token -sim $(B_SIM_DIRS) $(BSC_COMP_FLAGS) $(BSC_DEFS) $(BSC_PATHS)
 
@@ -193,7 +204,7 @@ BSC_LD_OBJS := $(foreach o,$(BDPI_OBJS),-Xl $(o))
 .PHONY: b_link
 b_link: $(BDPI_OBJS)
 	@echo Linking for Bluesim ...
-	bsc -e $(TOPMODULE) -sim -o $(B_SIM_EXE) $(B_SIM_DIRS) \
+	CXX="$(BSC_CXX_WRAPPER)" bsc -e $(TOPMODULE) -sim -o $(B_SIM_EXE) $(B_SIM_DIRS) \
 	    $(BSC_LINK_FLAGS) $(BSC_DEFS) $(BSC_PATHS) $(BSC_LD_OBJS)
 	@# On some setups bsc writes the launcher to -o, but the .so to CWD.
 	@# Ensure the runtime-shared object sits next to the launcher in $(BIN_DIR).
