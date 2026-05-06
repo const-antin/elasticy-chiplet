@@ -784,6 +784,12 @@ module mkBSV_PMU#(
                 if (nxt matches tagged Valid .nloc
                     &&& nloc.vp == loc.vp) begin
                     rg_next_pending_load <= nxt;
+                end else if (!isValid(nxt) && rg_internal_repeat_max > 0
+                             && rg_loads_initiated < rg_internal_repeat_max) begin
+                    rg_next_pending_load <= tagged Valid rg_repeat_base;
+                    rg_loads_initiated <= rg_loads_initiated + 1;
+                    cnt_local_lines_read <= cnt_local_lines_read + 1;
+                    cnt_lines_read <= cnt_lines_read + 1;
                 end else begin
                     rg_next_pending_load <= tagged Invalid;
                     cnt_local_lines_read <= cnt_local_lines_read + 1;
@@ -890,17 +896,35 @@ module mkBSV_PMU#(
 
         cnt_tiles_loaded <= cnt_tiles_loaded + 1;
         cnt_offchip_tiles_read <= cnt_offchip_tiles_read + 1;
+
+        Bool load_dealloc;
+        StopToken load_st;
+        if (rg_internal_repeat_max > 0) begin
+            Bool is_last_repeat_load = (rg_loads_initiated == rg_internal_repeat_max);
+            load_dealloc = is_last_repeat_load ? rg_repeat_dealloc : False;
+            load_st = is_last_repeat_load ? rg_repeat_st : 0;
+        end else begin
+            load_dealloc = rg_next_to_dequeue.Valid.dealloc;
+            load_st = rg_next_to_dequeue.Valid.st;
+        end
+
         if (nk_val == NEXT_NONE)
-            tt.st = rg_rank + rg_next_to_dequeue.Valid.st;
+            tt.st = rg_rank + load_st;
         LoadBufEntry entry = LoadBufEntry {
             data: tt, loc: loc, next: nxt,
             epoch: rg_epoch,
-            dealloc: rg_next_to_dequeue.Valid.dealloc
+            dealloc: load_dealloc
         };
         load_buf.enq(pack(entry));
         if (done_with_set) begin
             oc_read_active <= False;
-            rg_next_pending_load <= tagged Invalid;
+            if (!isValid(nxt) && rg_internal_repeat_max > 0
+                && rg_loads_initiated < rg_internal_repeat_max) begin
+                rg_next_pending_load <= tagged Valid rg_repeat_base;
+                rg_loads_initiated <= rg_loads_initiated + 1;
+            end else begin
+                rg_next_pending_load <= tagged Invalid;
+            end
             cnt_offchip_lines_read <= cnt_offchip_lines_read + 1;
             cnt_lines_read <= cnt_lines_read + 1;
         end else
@@ -1003,8 +1027,20 @@ module mkBSV_PMU#(
             Bool frame_done = !isValid(sl.next);
             if (sl.next matches tagged Valid .nloc)
                 frame_done = frame_done || nloc.vp != sl.loc.vp;
+
+            Bool nbr_load_dealloc;
+            StopToken nbr_load_st;
+            if (rg_internal_repeat_max > 0) begin
+                Bool is_last = (rg_loads_initiated == rg_internal_repeat_max);
+                nbr_load_dealloc = is_last ? rg_repeat_dealloc : False;
+                nbr_load_st = is_last ? rg_repeat_st : 0;
+            end else begin
+                nbr_load_dealloc = rg_next_to_dequeue.Valid.dealloc;
+                nbr_load_st = rg_next_to_dequeue.Valid.st;
+            end
+
             if (!isValid(sl.next))
-                rsp_data.st = rg_rank + rg_next_to_dequeue.Valid.st;
+                rsp_data.st = rg_rank + nbr_load_st;
             if (frame_done) begin
                 cnt_neighbor_lines_read <= cnt_neighbor_lines_read + 1;
                 cnt_lines_read <= cnt_lines_read + 1;
@@ -1012,7 +1048,7 @@ module mkBSV_PMU#(
             LoadBufEntry entry = LoadBufEntry {
                 data: rsp_data, loc: sl.loc, next: sl.next,
                 epoch: sl.epoch,
-                dealloc: rg_next_to_dequeue.Valid.dealloc
+                dealloc: nbr_load_dealloc
             };
             load_buf.enq(pack(entry));
         end

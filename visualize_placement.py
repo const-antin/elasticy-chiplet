@@ -23,6 +23,7 @@ TARGET_RE = re.compile(
     r"tagged\s+Valid\s+GlobalPortID\s*\{\s*"
     r"sid:\s*StreamID\s*\{\s*id:\s*(\d+),\s*compute_type:\s*(\w+)\s*\},\s*"
     r"pid:\s*(\d+)\s*\}")
+SELF_LOOP_RE = re.compile(r"self_loop_repeat:\s*(\d+)")
 
 CT_SHORT = {
     "ComputeType_MMU": "MMU", "ComputeType_PMU": "PMU",
@@ -75,6 +76,12 @@ def parse_config(path):
                 "uid": f"{t_ct_short}:{t_sid}",
                 "pid": int(t_pid),
             })
+
+        slr_m = SELF_LOOP_RE.search(body)
+        has_self_loop = slr_m and int(slr_m.group(1)) > 0
+        already_has_self_target = any(t["uid"] == uid for t in targets)
+        if has_self_loop and not already_has_self_target:
+            targets.append({"uid": uid, "pid": -1})
 
         unit = {"uid": uid, "ct": ct_short, "sid": sid, "x": x, "y": y,
                 "ops": ops, "targets": targets}
