@@ -9,19 +9,19 @@ git clone --recurse-submodules git@github.com:<you>/elasticy-integrated.git
 cd elasticy-integrated
 ```
 
-If you already cloned without submodules:
+If you already cloned without submodules, use the bootstrap script (recommended) or `make submodules`:
 
 ```bash
-git submodule update --init --recursive
+./scripts/bootstrap.sh
 ```
 
-Or use `make submodules` from this directory.
+Do **not** rely on a bare `git submodule update --init --recursive` from this repo root: **`hwsim` records a submodule gitlink `bluespec` that has no entry in `hwsim/.gitmodules`**, so Git aborts when recursing into `hwsim`. The bootstrap script initializes **`hwsim/step_perf_ir`** (required for builds) and **`elasticy`** nested submodules without hitting that path.
 
 To move **hwsim** and **elasticy** to the latest commit on their tracked branches (see [`.gitmodules`](.gitmodules)):
 
 ```bash
-git submodule update --init --recursive
 git submodule update --remote hwsim elasticy
+./scripts/bootstrap.sh
 ```
 
 ## Pinned revisions (update when you have a known-good triple)
@@ -49,7 +49,9 @@ flowchart LR
   hwsim --> elasticy
 ```
 
-**Note:** In the current trees, `hwsim` is primarily a **Rust library with tests** that build `ProgramGraph` via the **Hop** crate; there is no `main` binary in this repo that obviously loads `graph.pb`. Treat `graph.pb` as the STeP-side serialized IR; wiring protobuf deserialization into `hwsim` (or using Hop’s loaders, if provided) is part of the next integration step once you confirm the expected format with the team.
+**`hwsim` and `step_perf_ir`:** `hwsim` vendors the Git submodule [`step_perf_ir`](https://github.com/stanford-ppl/step_perf_ir) at [`hwsim/step_perf_ir`](hwsim/step_perf_ir) (see [`hwsim/.gitmodules`](hwsim/.gitmodules)). [`hwsim/build.rs`](hwsim/build.rs) compiles `step_perf_ir/proto/{datatype,func,ops,graph}.proto` with `prost`; Rust code (e.g. [`hwsim/src/simple_step_perf_parser.rs`](hwsim/src/simple_step_perf_parser.rs)) imports the generated `step_perf_ir_proto` types. **Without initializing this submodule, `cargo build` in `hwsim` will fail** when `build.rs` cannot find those `.proto` files.
+
+**Note:** On this branch `hwsim` loads compiled graphs through the **step_perf IR** protobuf path above; STeP’s `graph.pb` must match that schema for parsers in `hwsim` to consume it. There is no obvious standalone `main` binary in `hwsim`—expect to drive flows via `cargo test` or your own harness.
 
 ## Entry points (from STeP `hwsim` branch)
 
@@ -76,9 +78,15 @@ flowchart LR
 
 ### hwsim
 
-- Rust toolchain (`cargo`).
-- **Private Git dependency:** `Hop` is fetched over SSH (`ssh://git@github.com/stanford-ppl/Hop.git`, branch `program-graph`). Your SSH agent must be able to read that repo.
-- If Cargo’s built-in Git fetch fails but `git clone` works, enable Git CLI fetch in Cargo ([`net.git-fetch-with-cli`](https://doc.rust-lang.org/cargo/reference/config.html#netgit-fetch-with-cli)), for example in `~/.cargo/config.toml`:
+- Rust toolchain (`cargo`) and **`protoc`** on `PATH` (used by `prost-build` in `build.rs`).
+- After cloning, initialize **`step_perf_ir`** (done automatically by [`scripts/bootstrap.sh`](scripts/bootstrap.sh)):
+
+  ```bash
+  (cd hwsim && git submodule update --init step_perf_ir)
+  ```
+
+- Optional: `external/ramulator2_wrapper` is another `hwsim` submodule; the commit pinned by some `hwsim` revisions may not exist on the remote—in that case skip it unless you need it.
+- If Cargo’s built-in Git fetch fails for a dependency but `git clone` works, enable Git CLI fetch in Cargo ([`net.git-fetch-with-cli`](https://doc.rust-lang.org/cargo/reference/config.html#netgit-fetch-with-cli)), for example in `~/.cargo/config.toml`:
 
   ```toml
   [net]
@@ -100,7 +108,7 @@ flowchart LR
 
 ## Scripts
 
-- [`scripts/bootstrap.sh`](scripts/bootstrap.sh) — `git submodule update --init --recursive` from the meta-repo root.
+- [`scripts/bootstrap.sh`](scripts/bootstrap.sh) — Initializes top-level submodules, then `hwsim/step_perf_ir`, then nested `elasticy` submodules (avoids broken `git submodule --recursive` through `hwsim`).
 
 ## Co-simulation (next step)
 

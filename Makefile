@@ -1,11 +1,12 @@
 .PHONY: submodules submodules-remote doctor
 
 submodules:
-	git submodule update --init --recursive
+	./scripts/bootstrap.sh
 
 # Advance hwsim + elasticy to latest on their .gitmodules branch= (not step_tl)
 submodules-remote: submodules
 	git submodule update --remote hwsim elasticy
+	./scripts/bootstrap.sh
 
 doctor:
 	@echo "python3: $$(python3 --version 2>&1 || true)"
