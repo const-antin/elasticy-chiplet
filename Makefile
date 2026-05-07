@@ -28,9 +28,21 @@ test_pmu_token_loop:
 test_pmu_self_loop:
 	$(MAKE) TOPFILE=test/PMUSelfLoopThroughputTest.bsv TOPMODULE=mkPMUSelfLoopThroughputTest b_all
 
+.PHONY: test_pmu_multi_stream
+test_pmu_multi_stream:
+	$(MAKE) TOPFILE=test/PMUMultiStreamGapTest.bsv TOPMODULE=mkPMUMultiStreamGapTest b_all
+
+.PHONY: test_pmu_backpressure
+test_pmu_backpressure:
+	$(MAKE) TOPFILE=test/PMUBackpressureGapTest.bsv TOPMODULE=mkPMUBackpressureGapTest b_all
+
 .PHONY: test_pmu_chain_st
 test_pmu_chain_st:
 	$(MAKE) TOPFILE=test/PMUChainStopTokenTest.bsv TOPMODULE=mkPMUChainStopTokenTest b_all
+
+.PHONY: test_gemm_pmu_isolation
+test_gemm_pmu_isolation:
+	$(MAKE) TOPFILE=test/GemmPMUIsolationTest.bsv TOPMODULE=mkGemmPMUIsolationTest b_all
 
 # ================================================================
 # BSV PMU Tests (pure BSV, no C BDPI)

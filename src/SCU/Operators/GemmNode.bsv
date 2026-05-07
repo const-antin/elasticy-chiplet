@@ -185,13 +185,15 @@ module mkGemmNode#(
             if (!is_left_reg) accept_c_wire <= True;
 
             if (phase + 1 >= size_reg) begin
-                if (wb_count[1] > 0) begin
-                    stored_weight <= weight_buf[wb_rd];
+                if (wb_count[1] > 0 &&& weight_buf[wb_rd] matches tagged Valid .wb_tile) begin
+                    stored_weight <= tagged Valid wb_tile;
+                    weight_buf[wb_rd] <= tagged Invalid;
                     wb_rd <= wb_rd + 1;
                     wb_count[1] <= wb_count[1] - 1;
-                end else begin
+                end else if (wb_count[1] == 0) begin
                     stored_weight <= tagged Invalid;
                 end
+                // else: count > 0 but entry not yet visible (ConfigReg race) — wait 1 cycle
                 phase <= 0;
             end else begin
                 phase <= phase + 1;

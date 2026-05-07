@@ -122,8 +122,12 @@ def generate_locals_header(decl_lines, header_path):
 def split_body(lines, decl_end, func_end, n_parts):
     """Split the function body into n_parts roughly equal chunks.
     
-    Avoids splitting inside switch/case blocks or if/else blocks by
-    finding safe split points at brace-depth 1 (top level of function body).
+    A safe split point requires:
+    1. Brace depth == 0 (not inside any block)
+    2. Parenthesis depth == 0 (not inside any expression)
+    3. The line ends with ';' or '}' (complete statement boundary)
+    
+    Never forces splits at unsafe locations.
     """
     body_lines = lines[decl_end:func_end]  # excludes the closing '}'
     total = len(body_lines)
@@ -131,33 +135,45 @@ def split_body(lines, decl_end, func_end, n_parts):
     if total == 0:
         sys.exit("ERROR: Empty function body")
 
-    # Find safe split points: lines where brace depth returns to 1
-    # (i.e., we're at the top level of the function, between statements)
-    target_chunk_size = total // n_parts
-
-    # Track brace depth relative to the function body (starts at 0 = top level)
-    depth = 0
-    split_indices = [0]
+    # Find safe split points: track both brace and paren depth,
+    # and require the line to end with ';' or '}'
+    brace_depth = 0
+    paren_depth = 0
+    safe_points = []
 
     for i, line in enumerate(body_lines):
-        depth += line.count('{') - line.count('}')
+        brace_depth += line.count('{') - line.count('}')
+        paren_depth += line.count('(') - line.count(')')
 
-        # Check if we should split here
-        if len(split_indices) < n_parts and i >= target_chunk_size * len(split_indices):
-            # Only split at depth 0 (top level within function body)
-            if depth == 0:
-                split_indices.append(i + 1)
+        if i >= total - 1:
+            continue  # don't split after the very last line
 
-    # If we didn't get enough split points (unlikely), force them
-    while len(split_indices) < n_parts:
-        # Just split evenly
-        next_idx = target_chunk_size * len(split_indices)
-        if next_idx < total:
-            split_indices.append(next_idx)
-        else:
+        # Safe to split after this line if all nesting is closed
+        # and the line is a complete statement
+        if brace_depth == 0 and paren_depth == 0:
+            stripped = line.rstrip()
+            if stripped.endswith(';') or stripped.endswith('}'):
+                safe_points.append(i + 1)
+
+    print(f"  Found {len(safe_points)} safe split points in {total} body lines",
+          file=sys.stderr)
+
+    # Select split points targeting even chunk sizes
+    target_chunk_size = total // n_parts
+    split_indices = [0]
+
+    for pt in safe_points:
+        if len(split_indices) >= n_parts:
             break
+        if pt >= target_chunk_size * len(split_indices):
+            split_indices.append(pt)
 
     split_indices.append(total)
+
+    actual_parts = len(split_indices) - 1
+    if actual_parts < n_parts:
+        print(f"  WARNING: Only found {actual_parts} safe split points "
+              f"(requested {n_parts}). Using {actual_parts} parts.", file=sys.stderr)
 
     chunks = []
     for i in range(len(split_indices) - 1):

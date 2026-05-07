@@ -120,6 +120,11 @@ module mkBSV_PMU#(
     Reg#(StopToken) rg_repeat_st <- mkConfigReg(0);
     Reg#(Bool) rg_repeat_dealloc <- mkConfigReg(False);
 
+    // Token lookahead: accept next token while current stream is being read
+    Reg#(Maybe#(VPStorageLoc)) rg_token_lookahead_loc <- mkConfigReg(tagged Invalid);
+    Reg#(StopToken) rg_token_lookahead_st <- mkConfigReg(0);
+    Reg#(Bool) rg_token_lookahead_dealloc <- mkConfigReg(False);
+
     Reg#(StopToken) rg_rank  <- mkConfigReg(1);
     Reg#(Maybe#(UInt#(8))) rg_priority <- mkConfigReg(tagged Invalid);
     Reg#(UInt#(32)) rg_epoch <- mkConfigReg(0);
@@ -871,6 +876,51 @@ module mkBSV_PMU#(
         };
         w_token_in_accept <= True;
         cnt_tokens_in <= cnt_tokens_in + 1;
+    endrule
+
+    (* preempts = "phase8_accept_token, phase8_accept_token_lookahead" *)
+    rule phase8_accept_token_lookahead (
+            (isValid(rg_next_to_dequeue) || repeat_in_progress)
+            && !isValid(rg_token_lookahead_loc)
+            &&& w_token_in_msg matches tagged Valid .cm
+            &&& cm.body matches tagged Tag_Inner {.inner_data, .st_val, .inner_count, .end_tok}
+            &&& inner_data matches tagged Tag_Ref {.addr, .dealloc}
+            &&& !w_reconfiguring
+            &&& configured == CONFIGURED);
+        VPReference head_ref = unpack(truncate(addr));
+        VPStorageLoc head_loc = vpRefToLoc(head_ref, 0);
+        rg_token_lookahead_loc <= tagged Valid head_loc;
+        rg_token_lookahead_st <= st_val;
+        rg_token_lookahead_dealloc <= dealloc;
+        `PMU_L1(("[%0t] PMU[%0d,%0d] TOKEN_LOOKAHEAD: vp=%0d at (%0d,%0d) st=%0d",
+                 $time, px, py, head_ref.vp, head_ref.x, head_ref.y, st_val));
+        w_token_in_accept <= True;
+        cnt_tokens_in <= cnt_tokens_in + 1;
+    endrule
+
+    rule phase8_consume_lookahead (!isValid(rg_next_to_dequeue)
+                                   && !repeat_in_progress
+                                   &&& rg_token_lookahead_loc matches tagged Valid .head_loc
+                                   &&& !w_reconfiguring
+                                   &&& configured == CONFIGURED
+                                   &&& !isValid(w_token_in_msg));
+        Bool effective_dealloc = rg_token_lookahead_dealloc;
+        StopToken st_val = rg_token_lookahead_st;
+        if (rg_internal_repeat_max > 1) begin
+            rg_repeat_base <= head_loc;
+            rg_repeat_st <= st_val;
+            rg_repeat_dealloc <= rg_token_lookahead_dealloc;
+            rg_loads_initiated <= 1;
+            effective_dealloc = False;
+        end
+        rg_next_to_dequeue <= tagged Valid PMUReadReq {
+            x: head_loc.x, y: head_loc.y, vp: head_loc.vp, idx: 0,
+            dealloc: effective_dealloc, st: st_val
+        };
+        rg_next_pending_load <= tagged Valid head_loc;
+        rg_token_lookahead_loc <= tagged Invalid;
+        `PMU_L1(("[%0t] PMU[%0d,%0d] CONSUME_LOOKAHEAD: vp=%0d at (%0d,%0d) st=%0d",
+                 $time, px, py, head_loc.vp, head_loc.x, head_loc.y, st_val));
     endrule
 
     // ================================================================
@@ -1721,12 +1771,34 @@ module mkBSV_PMU#(
                 st: cont_st };
             rg_next_to_dequeue <= tagged Valid nreq;
         end else begin
-            rg_next_to_dequeue <= tagged Invalid;
             if (rg_internal_repeat_max > 0
                 && rg_internal_repeat_ctr + 1 < rg_internal_repeat_max) begin
                 rg_internal_repeat_ctr <= rg_internal_repeat_ctr + 1;
-            end else if (rg_internal_repeat_max > 0) begin
-                rg_internal_repeat_ctr <= 0;
+                rg_next_to_dequeue <= tagged Invalid;
+            end else begin
+                if (rg_internal_repeat_max > 0)
+                    rg_internal_repeat_ctr <= 0;
+                if (rg_token_lookahead_loc matches tagged Valid .la_loc) begin
+                    Bool la_dealloc = rg_token_lookahead_dealloc;
+                    StopToken la_st = rg_token_lookahead_st;
+                    if (rg_internal_repeat_max > 1) begin
+                        rg_repeat_base <= la_loc;
+                        rg_repeat_st <= la_st;
+                        rg_repeat_dealloc <= rg_token_lookahead_dealloc;
+                        rg_loads_initiated <= 1;
+                        la_dealloc = False;
+                    end
+                    rg_next_to_dequeue <= tagged Valid PMUReadReq {
+                        x: la_loc.x, y: la_loc.y, vp: la_loc.vp, idx: 0,
+                        dealloc: la_dealloc, st: la_st
+                    };
+                    rg_next_pending_load <= tagged Valid la_loc;
+                    rg_token_lookahead_loc <= tagged Invalid;
+                    `PMU_L1(("[%0t] PMU[%0d,%0d] DO_ACK_CONSUME_LOOKAHEAD: vp=%0d",
+                             $time, px, py, la_loc.vp));
+                end else begin
+                    rg_next_to_dequeue <= tagged Invalid;
+                end
             end
         end
 
@@ -1900,6 +1972,7 @@ module mkBSV_PMU#(
         rg_next_pending_load <= tagged Invalid;
         rg_internal_repeat_ctr <= 0;
         rg_loads_initiated <= 0;
+        rg_token_lookahead_loc <= tagged Invalid;
 
         if (rg_next_free matches tagged Valid .loc &&& loc.idx != 0) begin
             rg_next_free <= tagged Invalid;
@@ -1933,6 +2006,7 @@ module mkBSV_PMU#(
             end else
                 rg_next_pending_load <= tagged Invalid;
             rg_pending_token_out[0] <= st.pending_token_out;
+            rg_token_lookahead_loc <= tagged Invalid;
             configured <= CONFIGURED;
         end
     endmethod

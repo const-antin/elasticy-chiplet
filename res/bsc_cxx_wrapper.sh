@@ -30,8 +30,12 @@ if echo "$INPUT" | grep -q "model_mk.*\.cxx" 2>/dev/null; then
 
     echo "  [cxx_wrapper] Large model file detected ($LINES lines). Splitting..." >&2
 
-    # Split the schedule function
-    python3 "$SPLIT_SCRIPT" "$INPUT" "$NPROC" >&2 || exit 1
+    # Split the schedule function into enough parts to keep each under ~80K lines
+    SPLIT_PARTS=$(( (LINES + 79999) / 80000 ))
+    if [ "$SPLIT_PARTS" -lt "$NPROC" ]; then
+      SPLIT_PARTS="$NPROC"
+    fi
+    python3 "$SPLIT_SCRIPT" "$INPUT" "$SPLIT_PARTS" >&2 || exit 1
 
     # Build compile flags (everything except -o OUTPUT and the input file)
     COMPILE_FLAGS=""
