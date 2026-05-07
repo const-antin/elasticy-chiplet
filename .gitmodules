@@ -5,6 +5,8 @@
 [submodule "hwsim"]
 	path = hwsim
 	url = git@github.com:stanford-ppl/hwsim.git
+	branch = feature/parallel-downtiler-with-placer
 [submodule "elasticy"]
 	path = elasticy
 	url = git@github.com:const-antin/elasticy.git
+	branch = feature/throughput_focused

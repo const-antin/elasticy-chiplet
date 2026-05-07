@@ -1,6 +1,6 @@
 # elasticy-integrated
 
-Meta-repository that pins **[step_tl](step_tl/)** (STeP in Python, branch `hwsim`), **[hwsim](hwsim/)** (Rust compiler lowering onto the fabric model), and **[elasticy](elasticy/)** (Bluespec fabric + Ramulator2) in one workspace.
+Meta-repository that pins **[step_tl](step_tl/)** (STeP in Python, branch `hwsim`), **[hwsim](hwsim/)** (branch `feature/parallel-downtiler-with-placer`), and **[elasticy](elasticy/)** (branch `feature/throughput_focused` — latest remote branch whose tip was authored by Nathan Sobotka, `nsobotka`, at the time this was updated) in one workspace.
 
 ## Clone and update
 
@@ -17,15 +17,22 @@ git submodule update --init --recursive
 
 Or use `make submodules` from this directory.
 
+To move **hwsim** and **elasticy** to the latest commit on their tracked branches (see [`.gitmodules`](.gitmodules)):
+
+```bash
+git submodule update --init --recursive
+git submodule update --remote hwsim elasticy
+```
+
 ## Pinned revisions (update when you have a known-good triple)
 
 Record new SHAs here whenever you bump submodules so results stay reproducible.
 
-| Submodule | Commit (at integration time) |
-|-----------|------------------------------|
-| `step_tl` @ `hwsim` | `c31ae27985ecb5c5e8f394b47239435ba9ebb719` |
-| `hwsim` | `396814a97a245c06b5c92325ad217a1968f1f752` |
-| `elasticy` | `714d6ceca9bfc6f69facba66fbaa4bc974f96d11` |
+| Submodule | Branch | Commit (at integration time) |
+|-----------|--------|------------------------------|
+| `step_tl` | `hwsim` | `c31ae27985ecb5c5e8f394b47239435ba9ebb719` |
+| `hwsim` | `feature/parallel-downtiler-with-placer` | `e50675eba8251c2cd714f1aa2de904dec77d2bbe` |
+| `elasticy` | `feature/throughput_focused` | `951f1c0d85d3b1bcb526529cba6d11083eada981` |
 
 ## Artifact flow
 
