@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""
+Compile a STeP program to protobuf and (optionally) run step_perf simulation.
+
+Called by run_flow.py for stages -c (compile) and -s (simulate).
+
+Usage:
+  python3 scripts/build_and_simulate.py tiny_linear --out-dir example/out/tiny_linear
+  python3 scripts/build_and_simulate.py tiny_linear --out-dir ... --simulate --seed 42
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+
+def _repo_root() -> Path:
+    return Path(__file__).resolve().parent.parent
+
+
+def _ensure_step_tl_paths() -> None:
+    root = _repo_root()
+    st = root / "step_tl" / "src"
+    if not st.is_dir():
+        print(
+            "error: step_tl/src not found; run: git submodule update --init --recursive",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    proto_dir = st / "proto"
+    if not proto_dir.is_dir() or not any(proto_dir.glob("*_pb2.py")):
+        print(
+            "error: step_tl/src/proto missing or empty.\n"
+            "  Run: make step-tl-proto",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    for p in (st, st / "step_py", st / "sim", st / "proto"):
+        s = str(p)
+        if s not in sys.path:
+            sys.path.insert(0, s)
+
+
+def compile_program(program_name: str, out_dir: Path, seed: int) -> Path:
+    """Build graph and serialize to .pb (+ .npy when functional=True)."""
+    example_dir = _repo_root() / "example"
+    if str(example_dir) not in sys.path:
+        sys.path.insert(0, str(example_dir))
+
+    mod = importlib.import_module(f"programs.{program_name}")
+    if not hasattr(mod, "build_graph"):
+        print(f"error: programs.{program_name} has no build_graph()", file=sys.stderr)
+        sys.exit(1)
+
+    stem = getattr(mod, "OUTPUT_STEM", program_name)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    prev_cwd = os.getcwd()
+    os.chdir(str(out_dir))
+    try:
+        import inspect
+        sig = inspect.signature(mod.build_graph)
+        if "seed" in sig.parameters:
+            graph = mod.build_graph(seed=seed)
+        else:
+            graph = mod.build_graph()
+
+        from sim import serialize  # noqa: PLC0415
+        pb_path = out_dir / f"{stem}.pb"
+        serialize(graph, str(pb_path), True)
+        print(f"[compile] wrote {pb_path}")
+    finally:
+        os.chdir(prev_cwd)
+
+    config = {"program": program_name, "seed": seed, "stem": stem}
+    config_path = out_dir / "config.json"
+    config_path.write_text(json.dumps(config, indent=2) + "\n")
+    return pb_path
+
+
+def simulate_program(pb_path: Path, out_dir: Path) -> None:
+    """Run step_perf simulation and write golden.json."""
+    try:
+        import step_perf  # noqa: F401, PLC0415
+    except ImportError:
+        print(
+            "error: step_perf not importable.\n"
+            "  Build it: cd step_tl/step-perf && cargo build && maturin develop",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    from sim import HBMConfig, SimConfig  # noqa: PLC0415
+    import step_perf  # noqa: PLC0415
+
+    hbm_config = HBMConfig(
+        addr_offset=64,
+        channel_num=8,
+        per_channel_latency=2,
+        per_channel_init_interval=2,
+        per_channel_outstanding=1,
+        per_channel_start_up_time=14,
+    )
+    sim_config = SimConfig(channel_depth=1, functional_sim=True, mock_bf16=False)
+
+    t0 = time.time()
+    result, cycles, duration_ms, duration_s = step_perf.run_graph(
+        str(pb_path), False, hbm_config, sim_config, None
+    )
+    elapsed = time.time() - t0
+
+    golden = {
+        "result": result,
+        "cycles": cycles,
+        "duration_ms": duration_ms,
+        "duration_s": duration_s,
+        "host_elapsed_s": elapsed,
+    }
+    golden_path = out_dir / "golden.json"
+    golden_path.write_text(json.dumps(golden, indent=2) + "\n")
+    print(f"[simulate] cycles={cycles}  duration={duration_ms:.2f}ms  → {golden_path}")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Compile and/or simulate a STeP program")
+    parser.add_argument("program", help="Module name under example/programs/")
+    parser.add_argument("--out-dir", type=Path, required=True)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--simulate", action="store_true", help="Also run step_perf simulation")
+    args = parser.parse_args()
+
+    _ensure_step_tl_paths()
+    pb_path = compile_program(args.program, args.out_dir, args.seed)
+
+    if args.simulate:
+        simulate_program(pb_path, args.out_dir)
+
+
+if __name__ == "__main__":
+    main()

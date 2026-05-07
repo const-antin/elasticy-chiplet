@@ -110,6 +110,80 @@ flowchart LR
 
 - [`scripts/bootstrap.sh`](scripts/bootstrap.sh) — Initializes top-level submodules, then `hwsim/step_perf_ir`, then nested `elasticy` submodules (avoids broken `git submodule --recursive` through `hwsim`).
 
-## Co-simulation (next step)
+## End-to-end flow
 
-Once all three trees build on your machine and you can produce `graph.pb` from STeP, decide whether the next milestone is **offline verification only** or **RTL / cycle-accurate co-simulation** with Elasticy; that choice drives glue code and CI.
+The orchestrator `scripts/run_flow.py` drives the full pipeline from a STeP program to cycle-accurate Bluesim.
+
+### Quick start
+
+```bash
+# Full flow (all stages):
+python3 scripts/run_flow.py tiny_linear
+
+# Or use make:
+make flow PROGRAM=tiny_linear SEED=42
+```
+
+### Stage flags
+
+Select individual stages with single-character flags (combine freely):
+
+| Flag | Stage | What it does |
+|------|-------|--------------|
+| `-c` | compile | STeP program → `graph.pb` + `.npy` tensors |
+| `-s` | simulate | Run `step_perf.run_graph` → `golden.json` |
+| `-p` | pnr | hwsim: downtile → pack → place → `PackedConfigs.bsv` |
+| `-d` | dfsim | Enable DAM dataflow sim during PnR |
+| `-x` | hex | `.npy` → retiled `.hex` for elasticy IO |
+| `-e` | elasticy | Phase A (instructions.hex) + Phase B (Bluesim) |
+
+No flags = run all stages (`-cspxe`, with `-d` off by default).
+
+```bash
+python3 scripts/run_flow.py tiny_linear -cs      # compile + simulate only
+python3 scripts/run_flow.py tiny_linear -pe      # PnR + elasticy (assumes .pb exists)
+python3 scripts/run_flow.py tiny_linear -cspxe   # everything explicit
+```
+
+### Writing a new program
+
+Add a Python file under `example/programs/` that exposes:
+
+```python
+def build_graph(seed: int = 42) -> MultiDiGraph:
+    ...
+```
+
+See `example/programs/tiny_linear.py` for the template.
+
+### hwsim PnR binary
+
+```bash
+cargo run --bin pnr -p hwsim -- --pb input.pb --out-dir ./output [--par-factor 1] [--dfsim]
+```
+
+### Prerequisites for the full flow
+
+| Component | Requirement |
+|-----------|-------------|
+| step_tl protos | `make step-tl-proto` (needs `protoc`, `step_perf_ir` submodule) |
+| step_perf | `cd step_tl/step-perf && cargo build && maturin develop` |
+| hwsim | `cargo build -p hwsim` (needs SSH to Hop dependency) |
+| elasticy | `bsc` on PATH, Ramulator2 built |
+| Python | Conda env from `step_tl/environment.yml` (torch, numpy, sympy, networkx) |
+
+### Output layout
+
+```
+example/out/<program>/
+├── config.json          # seed, program name
+├── <stem>.pb            # protobuf graph
+├── *.npy                # tensor data (from serialize)
+├── golden.json          # step_perf simulation results
+├── *.hex                # retiled tensors for elasticy
+├── *_metadata.hex       # shape metadata for elasticy
+└── hwsim/
+    ├── PackedConfigs.bsv
+    ├── *_placement_map.html
+    └── *.dot
+```
