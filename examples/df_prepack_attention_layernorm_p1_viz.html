@@ -12,7 +12,83 @@ body { margin:0; font-family: 'SF Mono','Menlo','Consolas', monospace; backgroun
 .legend .sw { width:14px; height:14px; border-radius:3px; border:1px solid #555; }
 .graph-wrap { overflow:auto; border:1px solid #333; border-radius:8px; margin:0 24px 24px;
               background:#0a0a18; }
-svg { display:block; }
+.graph-zoom-bar { display:flex; align-items:center; gap:10px; flex-wrap:wrap; padding:8px 12px;
+                  background:#12122a; border-bottom:1px solid #333; }
+.graph-zoom-bar button { font-family:inherit; font-size:12px; padding:6px 12px; border-radius:6px;
+                         border:1px solid #444; background:#1e1e36; color:#ddd; cursor:pointer; }
+.graph-zoom-bar button:hover { background:#2a2a48; }
+.graph-zoom-bar button.active { border-color:#7ec8e3; color:#7ec8e3; background:#162236; }
+.graph-zoom-hint { color:#888; font-size:11px; }
+.graph-viewport { position:relative; display:block; }
+.graph-viewport.box-zoom-on { cursor:crosshair; }
+.graph-viewport.box-zoom-on .node-g { cursor:crosshair; }
+.graph-viewport.pan-ready:not(.box-zoom-on) { cursor:grab; }
+.graph-viewport.pan-ready:not(.box-zoom-on).panning { cursor:grabbing; user-select:none; }
+.graph-viewport.panning * { user-select:none; }
+.zoom-marquee { position:absolute; pointer-events:none; border:2px dashed #7ec8e3;
+                background:rgba(126,200,227,0.12); box-sizing:border-box; z-index:10; }
+.zoom-enhance-flash {
+  --ze-skew-inv: 0deg;
+  position:fixed; left:var(--ze-x, 50%); top:var(--ze-y, 36%); z-index:250;
+  transform:translate(-50%, -50%) rotate(var(--ze-spin, 0deg)) skewX(var(--ze-skew, 0deg));
+  pointer-events:none; opacity:0; white-space:nowrap; text-align:center;
+  filter:saturate(1.4);
+}
+.zoom-enhance-flash.show {
+  animation:ze-goofy-pop 1.65s cubic-bezier(.25, 1.15, .4, 1) forwards;
+}
+@keyframes ze-goofy-pop {
+  0%   { opacity:0; transform:translate(-50%, -50%) rotate(var(--ze-spin)) skewX(var(--ze-skew)) scale(0.08); filter:blur(10px) hue-rotate(0deg); }
+  6%   { opacity:1; transform:translate(-50%, -50%) rotate(calc(var(--ze-spin) - 5deg)) skewX(var(--ze-skew)) scale(1.18); filter:blur(0) hue-rotate(90deg); }
+  14%  { opacity:1; transform:translate(-50%, -50%) rotate(calc(var(--ze-spin) + 8deg)) skewX(var(--ze-skew-inv)) scale(0.95); filter:hue-rotate(180deg); }
+  22%  { opacity:1; transform:translate(-50%, -50%) rotate(var(--ze-spin)) skewX(var(--ze-skew)) scale(1.06); filter:hue-rotate(240deg) contrast(1.15); }
+  72%  { opacity:1; transform:translate(-50%, -50%) rotate(var(--ze-spin)) skewX(var(--ze-skew)) scale(1.04); filter:hue-rotate(300deg); }
+  100% { opacity:0; transform:translate(-50%, -50%) rotate(calc(var(--ze-spin) + 14deg)) skewX(var(--ze-skew)) scale(1.85) translateY(-22px); filter:blur(5px) hue-rotate(360deg); }
+}
+.zoom-enhance-flash .ze-stack {
+  position:relative; display:inline-block;
+  animation:ze-jitter 90ms steps(2, end) 12;
+}
+@keyframes ze-jitter {
+  0%, 100% { transform:translate(0, 0) rotate(0deg); }
+  50% { transform:translate(3px, -4px) rotate(-3deg); }
+}
+.zoom-enhance-flash .ze-back {
+  position:absolute; left:0; top:0; right:0; bottom:0;
+  display:flex; align-items:center; justify-content:center;
+  font-family:"Comic Sans MS","Comic Neue",Chalkboard SE,"Trebuchet MS",fantasy,cursive;
+  font-size:clamp(34px, 8vw, 78px); font-weight:900; letter-spacing:0.08em;
+  color:#0b0b12;
+  -webkit-text-stroke:2px #ff00cc;
+  text-shadow:5px 5px 0 #00fff2, -4px -4px 0 #fff700, 0 0 24px #fff, 3px -2px 0 #ff6600;
+  transform:translate(6px, 6px) rotate(-2deg);
+  z-index:0;
+}
+.zoom-enhance-flash .ze-front {
+  position:relative; z-index:1;
+  font-family:"Comic Sans MS","Comic Neue",Chalkboard SE,"Trebuchet MS",fantasy,cursive;
+  font-size:clamp(34px, 8vw, 78px); font-weight:900; letter-spacing:0.12em;
+  background:linear-gradient(105deg, #ff00cc, #00fff2, #fff700, #ff6600, #ff00cc);
+  background-size:300% 100%;
+  -webkit-background-clip:text;
+  background-clip:text;
+  color:transparent;
+  animation:ze-rainbow 1.2s linear infinite;
+  filter:drop-shadow(0 0 8px rgba(255,255,255,.9));
+}
+@keyframes ze-rainbow { to { background-position:300% 0; } }
+.zoom-enhance-flash .ze-debris {
+  position:absolute; font-size:clamp(22px, 4vw, 40px);
+  animation:ze-orbit 1.65s ease-out forwards;
+  opacity:0;
+}
+.zoom-enhance-flash.show .ze-debris { opacity:1; }
+@keyframes ze-orbit {
+  0%   { transform:translate(0,0) rotate(0deg) scale(0); }
+  30%  { transform:translate(var(--ox), var(--oy)) rotate(180deg) scale(1.2); }
+  100% { transform:translate(calc(var(--ox) * 2.2), calc(var(--oy) * 2.2)) rotate(520deg) scale(0.3); }
+}
+#dag-svg { display:block; width:100%; height:auto; max-width:100%; vertical-align:top; }
 .tooltip { position:fixed; padding:10px 14px; background:#1e1e2e; color:#e0e0e0; font-size:11px;
            border-radius:6px; pointer-events:none; display:none; z-index:100; white-space:pre-line;
            max-width:420px; line-height:1.5; box-shadow:0 4px 16px rgba(0,0,0,.5);
@@ -33,6 +109,7 @@ h3 { font-size:16px; color:#ccc; margin:0 24px 12px; }
 .card.st-terminated { box-shadow:0 0 0 1px rgba(82,183,136,.3); }
 .card.st-idle { opacity:.55; }
 .card.st-active { box-shadow:0 0 0 1px rgba(126,200,227,.35); }
+.card.st-error { box-shadow:0 0 0 1px rgba(239,83,80,.55); opacity:1; }
 .card-hdr { display:flex; align-items:center; gap:10px; margin-bottom:4px; }
 .ct-badge { color:#fff; font-weight:700; font-size:11px; padding:2px 8px; border-radius:4px; background:#4a90d9; }
 .sid-lbl { font-weight:700; font-size:15px; }
@@ -54,16 +131,29 @@ h3 { font-size:16px; color:#ccc; margin:0 24px 12px; }
   <span><span class="sw" style="background:#52b788;border-color:#52b788"></span>Terminated</span>
   <span><span class="sw" style="background:#7ec8e3;border-color:#7ec8e3"></span>Active</span>
   <span><span class="sw" style="background:#333;border-color:#555"></span>Idle</span>
+  <span><span class="sw" style="background:#c62828;border-color:#ef5350"></span>Error</span>
 </div>
 </div>
 <div id="tooltip" class="tooltip"></div>
-<div class="graph-wrap"><svg id="dag-svg"></svg></div>
+<div id="zoom-enhance-flash" class="zoom-enhance-flash" aria-hidden="true"></div>
+<div class="graph-wrap">
+  <div class="graph-zoom-bar">
+    <button type="button" id="btn-box-zoom" title="Then drag on the graph to zoom into a region">Box zoom</button>
+    <button type="button" id="btn-reset-view" title="Restore full graph">Reset view</button>
+    <span class="graph-zoom-hint" id="zoom-hint"></span>
+  </div>
+  <div class="graph-viewport" id="graph-viewport">
+    <svg id="dag-svg"></svg>
+    <div id="zoom-marquee" class="zoom-marquee" hidden></div>
+  </div>
+</div>
 <h3>Node detail</h3>
 <div id="cards" class="cards"></div>
 
 <script>
 const NS = 'http://www.w3.org/2000/svg';
 const statusColors = {
+  error: {stroke:'#ef5350', bg:'#2a1010'},
   pending: {stroke:'#ffc107', bg:'#2a2200'},
   terminated: {stroke:'#52b788', bg:'#152218'},
   active: {stroke:'#7ec8e3', bg:'#162236'},
@@ -80,144 +170,309 @@ const nodes = [
     "ops": "AddressReader",
     "coord": "",
     "order_index": 0,
-    "total": 4,
-    "status": "pending",
-    "pid_lines": [
-      "ch486: 4? \u23f3  data:3 end:1  t0\u20133"
-    ],
-    "channel_summaries": [
-      {
-        "ch": 486,
-        "shape": [],
-        "shape_s": "4?",
-        "n_complete": 0,
-        "pending": 4,
-        "n_data": 3,
-        "n_end": 1,
-        "total": 4,
-        "first_tick": 0,
-        "last_tick": 3,
-        "end_tail": [
-          0,
-          0,
-          0,
-          0
-        ]
-      }
-    ],
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
     "targets": [
-      "in [486] \u2192 out [585]"
-    ]
+      "in [0] \u2192 out [867]"
+    ],
+    "errors": []
   },
   {
-    "id": "n28",
-    "sid": 28,
-    "operator": "AddressReader",
+    "id": "n3",
+    "sid": 3,
+    "operator": "Partition",
     "ct": "DF",
     "ct_s": "DF",
-    "ops": "AddressReader",
+    "ops": "Partition",
     "coord": "",
     "order_index": 0,
-    "total": 4,
+    "total": 7,
     "status": "pending",
     "pid_lines": [
-      "ch539: 4? \u23f3  data:3 end:1  t0\u20133"
+      "ch676: [6,1\u00d71] \u2026  data:6 end:0  t1\u20136",
+      "ch689: 1? \u23f3  data:1 end:0  t2\u20132"
     ],
     "channel_summaries": [
       {
-        "ch": 539,
-        "shape": [],
-        "shape_s": "4?",
-        "n_complete": 0,
-        "pending": 4,
-        "n_data": 3,
-        "n_end": 1,
-        "total": 4,
-        "first_tick": 0,
-        "last_tick": 3,
+        "ch": 676,
+        "shape": [
+          1,
+          1
+        ],
+        "shape_s": "[6,1\u00d71]",
+        "n_complete": 6,
+        "pending": 0,
+        "n_data": 6,
+        "n_end": 0,
+        "total": 6,
+        "first_tick": 1,
+        "last_tick": 6,
         "end_tail": [
-          0,
-          0,
-          0,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2
+        ]
+      },
+      {
+        "ch": 689,
+        "shape": [],
+        "shape_s": "1?",
+        "n_complete": 0,
+        "pending": 1,
+        "n_data": 1,
+        "n_end": 0,
+        "total": 1,
+        "first_tick": 2,
+        "last_tick": 2,
+        "end_tail": [
           0
         ]
       }
     ],
     "targets": [
-      "in [539] \u2192 out [560]"
-    ]
+      "in [676, 689] \u2192 out [768, 808, 920]"
+    ],
+    "errors": []
   },
   {
-    "id": "n32",
-    "sid": 32,
-    "operator": "AddressReader",
+    "id": "n62",
+    "sid": 62,
+    "operator": "Reassemble",
     "ct": "DF",
     "ct_s": "DF",
-    "ops": "AddressReader",
+    "ops": "Reassemble",
     "coord": "",
     "order_index": 0,
-    "total": 4,
-    "status": "pending",
+    "total": 2,
+    "status": "active",
     "pid_lines": [
-      "ch462: 4? \u23f3  data:3 end:1  t0\u20133"
+      "ch692: [2,1\u00d71] \u2026  data:2 end:0  t2\u20133"
     ],
     "channel_summaries": [
       {
-        "ch": 462,
-        "shape": [],
-        "shape_s": "4?",
-        "n_complete": 0,
-        "pending": 4,
-        "n_data": 3,
-        "n_end": 1,
-        "total": 4,
-        "first_tick": 0,
+        "ch": 692,
+        "shape": [
+          1,
+          1
+        ],
+        "shape_s": "[2,1\u00d71]",
+        "n_complete": 2,
+        "pending": 0,
+        "n_data": 2,
+        "n_end": 0,
+        "total": 2,
+        "first_tick": 2,
         "last_tick": 3,
+        "end_tail": [
+          2,
+          2
+        ]
+      }
+    ],
+    "targets": [
+      "in [912, 850, 706, 692] \u2192 out [914]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n1",
+    "sid": 1,
+    "operator": "Flatten",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Flatten",
+    "coord": "",
+    "order_index": 0,
+    "total": 98,
+    "status": "pending",
+    "pid_lines": [
+      "ch867: [3,1\u00d71\u00d732] \u23f3  data:98 end:0  t0\u201397"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 867,
+        "shape": [
+          1,
+          1,
+          32
+        ],
+        "shape_s": "[3,1\u00d71\u00d732]",
+        "n_complete": 3,
+        "pending": 2,
+        "n_data": 98,
+        "n_end": 0,
+        "total": 98,
+        "first_tick": 0,
+        "last_tick": 97,
         "end_tail": [
           0,
           0,
+          0,
+          0,
+          0,
+          3,
           0,
           0
         ]
       }
     ],
     "targets": [
-      "in [462] \u2192 out [570]"
-    ]
+      "in [867] \u2192 out [744]"
+    ],
+    "errors": []
   },
   {
-    "id": "n63",
-    "sid": 63,
+    "id": "n2",
+    "sid": 2,
+    "operator": "Partition",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Partition",
+    "coord": "",
+    "order_index": 0,
+    "total": 8,
+    "status": "pending",
+    "pid_lines": [
+      "ch796: [6,1\u00d71] \u2026  data:6 end:0  t1\u20136",
+      "ch799: 2? \u23f3  data:2 end:0  t2\u20133"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 796,
+        "shape": [
+          1,
+          1
+        ],
+        "shape_s": "[6,1\u00d71]",
+        "n_complete": 6,
+        "pending": 0,
+        "n_data": 6,
+        "n_end": 0,
+        "total": 6,
+        "first_tick": 1,
+        "last_tick": 6,
+        "end_tail": [
+          2,
+          2,
+          2,
+          2,
+          2,
+          2
+        ]
+      },
+      {
+        "ch": 799,
+        "shape": [],
+        "shape_s": "2?",
+        "n_complete": 0,
+        "pending": 2,
+        "n_data": 2,
+        "n_end": 0,
+        "total": 2,
+        "first_tick": 2,
+        "last_tick": 3,
+        "end_tail": [
+          0,
+          0
+        ]
+      }
+    ],
+    "targets": [
+      "in [796, 799] \u2192 out [868, 838, 667]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n4",
+    "sid": 4,
+    "operator": "Partition",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Partition",
+    "coord": "",
+    "order_index": 0,
+    "total": 7,
+    "status": "pending",
+    "pid_lines": [
+      "ch863: 1? \u23f3  data:1 end:0  t2\u20132",
+      "ch886: [6,1\u00d71] \u2026  data:6 end:0  t1\u20136"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 863,
+        "shape": [],
+        "shape_s": "1?",
+        "n_complete": 0,
+        "pending": 1,
+        "n_data": 1,
+        "n_end": 0,
+        "total": 1,
+        "first_tick": 2,
+        "last_tick": 2,
+        "end_tail": [
+          0
+        ]
+      },
+      {
+        "ch": 886,
+        "shape": [
+          1,
+          1
+        ],
+        "shape_s": "[6,1\u00d71]",
+        "n_complete": 6,
+        "pending": 0,
+        "n_data": 6,
+        "n_end": 0,
+        "total": 6,
+        "first_tick": 1,
+        "last_tick": 6,
+        "end_tail": [
+          2,
+          2,
+          2,
+          2,
+          2,
+          2
+        ]
+      }
+    ],
+    "targets": [
+      "in [886, 863] \u2192 out [760, 889]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n5",
+    "sid": 5,
     "operator": "Broadcast",
     "ct": "DF",
     "ct_s": "DF",
     "ops": "Broadcast",
     "coord": "",
     "order_index": 0,
-    "total": 128,
-    "status": "terminated",
+    "total": 8,
+    "status": "pending",
     "pid_lines": [
-      "ch585: [1,1\u00d72\u00d74\u00d71\u00d72\u00d78] \u2713  data:127 end:1  t0\u2013243"
+      "ch744: 8? \u23f3  data:8 end:0  t1\u20138"
     ],
     "channel_summaries": [
       {
-        "ch": 585,
-        "shape": [
-          1,
-          2,
-          4,
-          1,
-          2,
-          8
-        ],
-        "shape_s": "[1,1\u00d72\u00d74\u00d71\u00d72\u00d78]",
-        "n_complete": 1,
-        "pending": 0,
-        "n_data": 127,
-        "n_end": 1,
-        "total": 128,
-        "first_tick": 0,
-        "last_tick": 243,
+        "ch": 744,
+        "shape": [],
+        "shape_s": "8?",
+        "n_complete": 0,
+        "pending": 8,
+        "n_data": 8,
+        "n_end": 0,
+        "total": 8,
+        "first_tick": 1,
+        "last_tick": 8,
         "end_tail": [
           0,
           0,
@@ -226,87 +481,38 @@ const nodes = [
           0,
           0,
           0,
-          6
+          0
         ]
       }
     ],
     "targets": [
-      "in [585] \u2192 out [627, 629, 595]"
-    ]
+      "in [744] \u2192 out [799, 689, 863]"
+    ],
+    "errors": []
   },
   {
-    "id": "n29",
-    "sid": 29,
-    "operator": "Bufferize",
+    "id": "n6",
+    "sid": 6,
+    "operator": "Broadcast",
     "ct": "DF",
     "ct_s": "DF",
-    "ops": "Bufferize",
-    "coord": "",
-    "order_index": 0,
-    "total": 32,
-    "status": "terminated",
-    "pid_lines": [
-      "ch560: [1,1\u00d72\u00d71\u00d72\u00d78] \u2713  data:31 end:1  t0\u201331"
-    ],
-    "channel_summaries": [
-      {
-        "ch": 560,
-        "shape": [
-          1,
-          2,
-          1,
-          2,
-          8
-        ],
-        "shape_s": "[1,1\u00d72\u00d71\u00d72\u00d78]",
-        "n_complete": 1,
-        "pending": 0,
-        "n_data": 31,
-        "n_end": 1,
-        "total": 32,
-        "first_tick": 0,
-        "last_tick": 31,
-        "end_tail": [
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          5
-        ]
-      }
-    ],
-    "targets": [
-      "in [560, 464] \u2192 out [518, 517]"
-    ]
-  },
-  {
-    "id": "n33",
-    "sid": 33,
-    "operator": "Bufferize",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "Bufferize",
+    "ops": "Broadcast",
     "coord": "",
     "order_index": 0,
     "total": 64,
     "status": "terminated",
     "pid_lines": [
-      "ch570: [1,1\u00d74\u00d71\u00d72\u00d78] \u2713  data:63 end:1  t0\u201363"
+      "ch677: [1,64\u00d71\u00d71] \u2713  data:63 end:1  t0\u201363"
     ],
     "channel_summaries": [
       {
-        "ch": 570,
+        "ch": 677,
         "shape": [
+          64,
           1,
-          4,
-          1,
-          2,
-          8
+          1
         ],
-        "shape_s": "[1,1\u00d74\u00d71\u00d72\u00d78]",
+        "shape_s": "[1,64\u00d71\u00d71]",
         "n_complete": 1,
         "pending": 0,
         "n_data": 63,
@@ -315,777 +521,29 @@ const nodes = [
         "first_tick": 0,
         "last_tick": 63,
         "end_tail": [
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          5
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          3
         ]
       }
     ],
     "targets": [
-      "in [570, 477] \u2192 out [617, 478]"
-    ]
-  },
-  {
-    "id": "n3",
-    "sid": 3,
-    "operator": "AddressReaderRef",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "AddressReaderRef",
-    "coord": "",
-    "order_index": 0,
-    "total": 128,
-    "status": "terminated",
-    "pid_lines": [
-      "ch629: [1,1\u00d72\u00d74\u00d71\u00d72\u00d78] \u2713  data:127 end:1  t1\u2013250"
+      "in [677] \u2192 out [796, 676, 886]"
     ],
-    "channel_summaries": [
-      {
-        "ch": 629,
-        "shape": [
-          1,
-          2,
-          4,
-          1,
-          2,
-          8
-        ],
-        "shape_s": "[1,1\u00d72\u00d74\u00d71\u00d72\u00d78]",
-        "n_complete": 1,
-        "pending": 0,
-        "n_data": 127,
-        "n_end": 1,
-        "total": 128,
-        "first_tick": 1,
-        "last_tick": 250,
-        "end_tail": [
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          6
-        ]
-      }
-    ],
-    "targets": [
-      "in [629] \u2192 out [590]"
-    ]
-  },
-  {
-    "id": "n7",
-    "sid": 7,
-    "operator": "AddressReaderRef",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "AddressReaderRef",
-    "coord": "",
-    "order_index": 0,
-    "total": 128,
-    "status": "terminated",
-    "pid_lines": [
-      "ch595: [1,1\u00d72\u00d74\u00d71\u00d72\u00d78] \u2713  data:127 end:1  t1\u2013250"
-    ],
-    "channel_summaries": [
-      {
-        "ch": 595,
-        "shape": [
-          1,
-          2,
-          4,
-          1,
-          2,
-          8
-        ],
-        "shape_s": "[1,1\u00d72\u00d74\u00d71\u00d72\u00d78]",
-        "n_complete": 1,
-        "pending": 0,
-        "n_data": 127,
-        "n_end": 1,
-        "total": 128,
-        "first_tick": 1,
-        "last_tick": 250,
-        "end_tail": [
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          6
-        ]
-      }
-    ],
-    "targets": [
-      "in [595] \u2192 out [624]"
-    ]
-  },
-  {
-    "id": "n1",
-    "sid": 1,
-    "operator": "Bufferize",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "Bufferize",
-    "coord": "",
-    "order_index": 0,
-    "total": 129,
-    "status": "pending",
-    "pid_lines": [
-      "ch554: 1? \u23f3  data:0 end:1  t65\u201365",
-      "ch627: [1,1\u00d72\u00d74\u00d71\u00d72\u00d78] \u2713  data:127 end:1  t1\u2013250"
-    ],
-    "channel_summaries": [
-      {
-        "ch": 554,
-        "shape": [],
-        "shape_s": "1?",
-        "n_complete": 0,
-        "pending": 1,
-        "n_data": 0,
-        "n_end": 1,
-        "total": 1,
-        "first_tick": 65,
-        "last_tick": 65,
-        "end_tail": [
-          0
-        ]
-      },
-      {
-        "ch": 627,
-        "shape": [
-          1,
-          2,
-          4,
-          1,
-          2,
-          8
-        ],
-        "shape_s": "[1,1\u00d72\u00d74\u00d71\u00d72\u00d78]",
-        "n_complete": 1,
-        "pending": 0,
-        "n_data": 127,
-        "n_end": 1,
-        "total": 128,
-        "first_tick": 1,
-        "last_tick": 250,
-        "end_tail": [
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          6
-        ]
-      }
-    ],
-    "targets": [
-      "in [627, 554] \u2192 out [584, 554]"
-    ]
-  },
-  {
-    "id": "n76",
-    "sid": 76,
-    "operator": "RepeatStatic",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "RepeatStatic",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [517] \u2192 out [464]"
-    ]
-  },
-  {
-    "id": "n70",
-    "sid": 70,
-    "operator": "Broadcast",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "Broadcast",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [518] \u2192 out [467, 566]"
-    ]
-  },
-  {
-    "id": "n64",
-    "sid": 64,
-    "operator": "Broadcast",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "Broadcast",
-    "coord": "",
-    "order_index": 0,
-    "total": 64,
-    "status": "active",
-    "pid_lines": [
-      "ch584: [64,1\u00d71\u00d71\u00d71] \u2026  data:64 end:0  t76\u2013139"
-    ],
-    "channel_summaries": [
-      {
-        "ch": 584,
-        "shape": [
-          1,
-          1,
-          1,
-          1
-        ],
-        "shape_s": "[64,1\u00d71\u00d71\u00d71]",
-        "n_complete": 64,
-        "pending": 0,
-        "n_data": 64,
-        "n_end": 0,
-        "total": 64,
-        "first_tick": 76,
-        "last_tick": 139,
-        "end_tail": [
-          4,
-          4,
-          4,
-          4,
-          4,
-          4,
-          4,
-          4
-        ]
-      }
-    ],
-    "targets": [
-      "in [584] \u2192 out [450, 606]"
-    ]
-  },
-  {
-    "id": "n77",
-    "sid": 77,
-    "operator": "RepeatRef",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "RepeatRef",
-    "coord": "",
-    "order_index": 0,
-    "total": 3,
-    "status": "pending",
-    "pid_lines": [
-      "ch478: 3? \u23f3  data:0 end:3  t16\u201348"
-    ],
-    "channel_summaries": [
-      {
-        "ch": 478,
-        "shape": [],
-        "shape_s": "3?",
-        "n_complete": 0,
-        "pending": 3,
-        "n_data": 0,
-        "n_end": 3,
-        "total": 3,
-        "first_tick": 16,
-        "last_tick": 48,
-        "end_tail": [
-          0,
-          0,
-          0
-        ]
-      }
-    ],
-    "targets": [
-      "in [478, 467] \u2192 out [477]"
-    ]
-  },
-  {
-    "id": "n78",
-    "sid": 78,
-    "operator": "Bufferize",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "Bufferize",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [617, 622] \u2192 out [515, 465]"
-    ]
-  },
-  {
-    "id": "n79",
-    "sid": 79,
-    "operator": "RepeatStatic",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "RepeatStatic",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [465] \u2192 out [622]"
-    ]
-  },
-  {
-    "id": "n80",
-    "sid": 80,
-    "operator": "Bufferize",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "Bufferize",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [566, 512] \u2192 out [540, 466]"
-    ]
-  },
-  {
-    "id": "n81",
-    "sid": 81,
-    "operator": "RepeatStatic",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "RepeatStatic",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [466] \u2192 out [512]"
-    ]
-  },
-  {
-    "id": "n36",
-    "sid": 36,
-    "operator": "Map",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "Map",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [515, 540] \u2192 out [571]"
-    ]
-  },
-  {
-    "id": "n82",
-    "sid": 82,
-    "operator": "Passthrough",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "Passthrough",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [571] \u2192 out [506]"
-    ]
-  },
-  {
-    "id": "n83",
-    "sid": 83,
-    "operator": "Bufferize",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "Bufferize",
-    "coord": "",
-    "order_index": 0,
-    "total": 64,
-    "status": "active",
-    "pid_lines": [
-      "ch450: [64,1\u00d71\u00d71\u00d71] \u2026  data:64 end:0  t77\u2013140"
-    ],
-    "channel_summaries": [
-      {
-        "ch": 450,
-        "shape": [
-          1,
-          1,
-          1,
-          1
-        ],
-        "shape_s": "[64,1\u00d71\u00d71\u00d71]",
-        "n_complete": 64,
-        "pending": 0,
-        "n_data": 64,
-        "n_end": 0,
-        "total": 64,
-        "first_tick": 77,
-        "last_tick": 140,
-        "end_tail": [
-          4,
-          4,
-          4,
-          4,
-          4,
-          4,
-          4,
-          4
-        ]
-      }
-    ],
-    "targets": [
-      "in [450, 520] \u2192 out [460, 541]"
-    ]
-  },
-  {
-    "id": "n84",
-    "sid": 84,
-    "operator": "RepeatStatic",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "RepeatStatic",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [541] \u2192 out [520]"
-    ]
-  },
-  {
-    "id": "n85",
-    "sid": 85,
-    "operator": "Bufferize",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "Bufferize",
-    "coord": "",
-    "order_index": 0,
-    "total": 256,
-    "status": "terminated",
-    "pid_lines": [
-      "ch590: [1,1\u00d72\u00d71\u00d72\u00d74\u00d71\u00d72\u00d78] \u2713  data:255 end:1  t66\u2013385"
-    ],
-    "channel_summaries": [
-      {
-        "ch": 590,
-        "shape": [
-          1,
-          2,
-          1,
-          2,
-          4,
-          1,
-          2,
-          8
-        ],
-        "shape_s": "[1,1\u00d72\u00d71\u00d72\u00d74\u00d71\u00d72\u00d78]",
-        "n_complete": 1,
-        "pending": 0,
-        "n_data": 255,
-        "n_end": 1,
-        "total": 256,
-        "first_tick": 66,
-        "last_tick": 385,
-        "end_tail": [
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          8
-        ]
-      }
-    ],
-    "targets": [
-      "in [590, 528] \u2192 out [523, 452]"
-    ]
-  },
-  {
-    "id": "n86",
-    "sid": 86,
-    "operator": "RepeatStatic",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "RepeatStatic",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [452] \u2192 out [528]"
-    ]
-  },
-  {
-    "id": "n4",
-    "sid": 4,
-    "operator": "Map",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "Map",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [460, 523] \u2192 out [613]"
-    ]
-  },
-  {
-    "id": "n87",
-    "sid": 87,
-    "operator": "Passthrough",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "Passthrough",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [613] \u2192 out [609]"
-    ]
-  },
-  {
-    "id": "n88",
-    "sid": 88,
-    "operator": "Bufferize",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "Bufferize",
-    "coord": "",
-    "order_index": 0,
-    "total": 64,
-    "status": "active",
-    "pid_lines": [
-      "ch606: [64,1\u00d71\u00d71\u00d71] \u2026  data:64 end:0  t77\u2013140"
-    ],
-    "channel_summaries": [
-      {
-        "ch": 606,
-        "shape": [
-          1,
-          1,
-          1,
-          1
-        ],
-        "shape_s": "[64,1\u00d71\u00d71\u00d71]",
-        "n_complete": 64,
-        "pending": 0,
-        "n_data": 64,
-        "n_end": 0,
-        "total": 64,
-        "first_tick": 77,
-        "last_tick": 140,
-        "end_tail": [
-          4,
-          4,
-          4,
-          4,
-          4,
-          4,
-          4,
-          4
-        ]
-      }
-    ],
-    "targets": [
-      "in [606, 581] \u2192 out [500, 522]"
-    ]
-  },
-  {
-    "id": "n89",
-    "sid": 89,
-    "operator": "RepeatStatic",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "RepeatStatic",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [522] \u2192 out [581]"
-    ]
-  },
-  {
-    "id": "n90",
-    "sid": 90,
-    "operator": "Bufferize",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "Bufferize",
-    "coord": "",
-    "order_index": 0,
-    "total": 256,
-    "status": "terminated",
-    "pid_lines": [
-      "ch624: [1,1\u00d72\u00d71\u00d72\u00d74\u00d71\u00d72\u00d78] \u2713  data:255 end:1  t66\u2013385"
-    ],
-    "channel_summaries": [
-      {
-        "ch": 624,
-        "shape": [
-          1,
-          2,
-          1,
-          2,
-          4,
-          1,
-          2,
-          8
-        ],
-        "shape_s": "[1,1\u00d72\u00d71\u00d72\u00d74\u00d71\u00d72\u00d78]",
-        "n_complete": 1,
-        "pending": 0,
-        "n_data": 255,
-        "n_end": 1,
-        "total": 256,
-        "first_tick": 66,
-        "last_tick": 385,
-        "end_tail": [
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          8
-        ]
-      }
-    ],
-    "targets": [
-      "in [624, 451] \u2192 out [461, 498]"
-    ]
-  },
-  {
-    "id": "n91",
-    "sid": 91,
-    "operator": "RepeatStatic",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "RepeatStatic",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [498] \u2192 out [451]"
-    ]
-  },
-  {
-    "id": "n8",
-    "sid": 8,
-    "operator": "Map",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "Map",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [500, 461] \u2192 out [453]"
-    ]
-  },
-  {
-    "id": "n92",
-    "sid": 92,
-    "operator": "Passthrough",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "Passthrough",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [453] \u2192 out [480]"
-    ]
-  },
-  {
-    "id": "n95",
-    "sid": 95,
-    "operator": "AccumBigTile",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "AccumBigTile",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [506, 578] \u2192 out [502, 623]"
-    ]
-  },
-  {
-    "id": "n96",
-    "sid": 96,
-    "operator": "Bufferize",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "Bufferize",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [502, 591] \u2192 out [578, 591]"
-    ]
+    "errors": []
   },
   {
     "id": "n73",
     "sid": 73,
-    "operator": "Bufferize",
+    "operator": "Rotate",
     "ct": "DF",
     "ct_s": "DF",
-    "ops": "Bufferize",
+    "ops": "Rotate",
     "coord": "",
     "order_index": 0,
     "total": 0,
@@ -1093,8 +551,423 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [623, 556] \u2192 out [537, 556]"
-    ]
+      "in [868] \u2192 out [835, 732]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n74",
+    "sid": 74,
+    "operator": "PromoteOuter",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "PromoteOuter",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [835, 732] \u2192 out [919]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n75",
+    "sid": 75,
+    "operator": "Rotate",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Rotate",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [838] \u2192 out [869, 950]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n76",
+    "sid": 76,
+    "operator": "PromoteOuter",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "PromoteOuter",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [869, 950] \u2192 out [927]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n77",
+    "sid": 77,
+    "operator": "Rotate",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Rotate",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [667] \u2192 out [915, 716]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n78",
+    "sid": 78,
+    "operator": "PromoteOuter",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "PromoteOuter",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [915, 716] \u2192 out [945]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n79",
+    "sid": 79,
+    "operator": "Rotate",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Rotate",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [768] \u2192 out [681, 816]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n80",
+    "sid": 80,
+    "operator": "PromoteOuter",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "PromoteOuter",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [681, 816] \u2192 out [714]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n81",
+    "sid": 81,
+    "operator": "Rotate",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Rotate",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [808] \u2192 out [909, 797]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n82",
+    "sid": 82,
+    "operator": "PromoteOuter",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "PromoteOuter",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [909, 797] \u2192 out [928]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n83",
+    "sid": 83,
+    "operator": "Rotate",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Rotate",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [920] \u2192 out [880, 775]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n84",
+    "sid": 84,
+    "operator": "PromoteOuter",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "PromoteOuter",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [880, 775] \u2192 out [748]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n85",
+    "sid": 85,
+    "operator": "Rotate",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Rotate",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [760] \u2192 out [832, 710]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n86",
+    "sid": 86,
+    "operator": "PromoteOuter",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "PromoteOuter",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [832, 710] \u2192 out [812]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n87",
+    "sid": 87,
+    "operator": "Rotate",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Rotate",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [889] \u2192 out [718, 721]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n88",
+    "sid": 88,
+    "operator": "PromoteOuter",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "PromoteOuter",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [718, 721] \u2192 out [900]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n89",
+    "sid": 89,
+    "operator": "TiledReshape",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "TiledReshape",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [919] \u2192 out [925, 762]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n90",
+    "sid": 90,
+    "operator": "TiledReshape",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "TiledReshape",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [927] \u2192 out [899, 715]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n91",
+    "sid": 91,
+    "operator": "TiledReshape",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "TiledReshape",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [945] \u2192 out [862, 701]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n92",
+    "sid": 92,
+    "operator": "TiledReshape",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "TiledReshape",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [714] \u2192 out [724, 824]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n93",
+    "sid": 93,
+    "operator": "TiledReshape",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "TiledReshape",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [928] \u2192 out [840, 672]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n94",
+    "sid": 94,
+    "operator": "TiledReshape",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "TiledReshape",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [748] \u2192 out [842, 717]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n95",
+    "sid": 95,
+    "operator": "TiledReshape",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "TiledReshape",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [812] \u2192 out [910, 852]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n96",
+    "sid": 96,
+    "operator": "TiledReshape",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "TiledReshape",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [900] \u2192 out [786, 800]"
+    ],
+    "errors": []
   },
   {
     "id": "n99",
@@ -1110,8 +983,9 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [609, 551] \u2192 out [487, 459]"
-    ]
+      "in [925, 933] \u2192 out [847, 731]"
+    ],
+    "errors": []
   },
   {
     "id": "n100",
@@ -1127,25 +1001,9 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [487, 582] \u2192 out [551, 582]"
-    ]
-  },
-  {
-    "id": "n74",
-    "sid": 74,
-    "operator": "Bufferize",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "Bufferize",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [459, 526] \u2192 out [529, 526]"
-    ]
+      "in data ch847, token_req ch684 \u2192 out data ch933, token ch684"
+    ],
+    "errors": []
   },
   {
     "id": "n103",
@@ -1161,8 +1019,9 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [480, 483] \u2192 out [614, 499]"
-    ]
+      "in [899, 926] \u2192 out [778, 885]"
+    ],
+    "errors": []
   },
   {
     "id": "n104",
@@ -1178,186 +1037,17 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [614, 547] \u2192 out [483, 547]"
-    ]
-  },
-  {
-    "id": "n75",
-    "sid": 75,
-    "operator": "Bufferize",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "Bufferize",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [499, 524] \u2192 out [552, 524]"
-    ]
-  },
-  {
-    "id": "n38",
-    "sid": 38,
-    "operator": "Bufferize",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "Bufferize",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [537, 473] \u2192 out [612, 559]"
-    ]
-  },
-  {
-    "id": "n6",
-    "sid": 6,
-    "operator": "Bufferize",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "Bufferize",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [529, 588] \u2192 out [607, 588]"
-    ]
-  },
-  {
-    "id": "n10",
-    "sid": 10,
-    "operator": "Bufferize",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "Bufferize",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [552, 514] \u2192 out [532, 544]"
-    ]
-  },
-  {
-    "id": "n65",
-    "sid": 65,
-    "operator": "Broadcast",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "Broadcast",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [607] \u2192 out [610, 501]"
-    ]
-  },
-  {
-    "id": "n66",
-    "sid": 66,
-    "operator": "Broadcast",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "Broadcast",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [532] \u2192 out [503, 521]"
-    ]
-  },
-  {
-    "id": "n105",
-    "sid": 105,
-    "operator": "RepeatRef",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "RepeatRef",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [544, 610] \u2192 out [514]"
-    ]
-  },
-  {
-    "id": "n14",
-    "sid": 14,
-    "operator": "Bufferize",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "Bufferize",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [501, 507] \u2192 out [490, 577]"
-    ]
-  },
-  {
-    "id": "n17",
-    "sid": 17,
-    "operator": "Bufferize",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "Bufferize",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [521, 516] \u2192 out [579, 516]"
-    ]
-  },
-  {
-    "id": "n106",
-    "sid": 106,
-    "operator": "RepeatRef",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "RepeatRef",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [577, 503] \u2192 out [507]"
-    ]
+      "in data ch778, token_req ch707 \u2192 out data ch926, token ch707"
+    ],
+    "errors": []
   },
   {
     "id": "n107",
     "sid": 107,
-    "operator": "Bufferize",
+    "operator": "AccumBigTile",
     "ct": "DF",
     "ct_s": "DF",
-    "ops": "Bufferize",
+    "ops": "AccumBigTile",
     "coord": "",
     "order_index": 0,
     "total": 0,
@@ -1365,29 +1055,13 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [490, 510] \u2192 out [535, 489]"
-    ]
+      "in [862, 804] \u2192 out [938, 678]"
+    ],
+    "errors": []
   },
   {
     "id": "n108",
     "sid": 108,
-    "operator": "RepeatStatic",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "RepeatStatic",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [489] \u2192 out [510]"
-    ]
-  },
-  {
-    "id": "n109",
-    "sid": 109,
     "operator": "Bufferize",
     "ct": "DF",
     "ct_s": "DF",
@@ -1399,63 +1073,13 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [579, 457] \u2192 out [530, 605]"
-    ]
-  },
-  {
-    "id": "n110",
-    "sid": 110,
-    "operator": "RepeatStatic",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "RepeatStatic",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [605] \u2192 out [457]"
-    ]
-  },
-  {
-    "id": "n19",
-    "sid": 19,
-    "operator": "Map",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "Map",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [535, 530] \u2192 out [628]"
-    ]
+      "in data ch938, token_req ch935 \u2192 out data ch804, token ch935"
+    ],
+    "errors": []
   },
   {
     "id": "n111",
     "sid": 111,
-    "operator": "Passthrough",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "Passthrough",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [628] \u2192 out [600]"
-    ]
-  },
-  {
-    "id": "n114",
-    "sid": 114,
     "operator": "AccumBigTile",
     "ct": "DF",
     "ct_s": "DF",
@@ -1467,131 +1091,31 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [600, 594] \u2192 out [553, 587]"
-    ]
+      "in [724, 761] \u2192 out [771, 727]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n112",
+    "sid": 112,
+    "operator": "Bufferize",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Bufferize",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in data ch771, token_req ch905 \u2192 out data ch761, token ch905"
+    ],
+    "errors": []
   },
   {
     "id": "n115",
     "sid": 115,
-    "operator": "Bufferize",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "Bufferize",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [553, 561] \u2192 out [594, 561]"
-    ]
-  },
-  {
-    "id": "n21",
-    "sid": 21,
-    "operator": "Broadcast",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "Broadcast",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [587] \u2192 out [558, 471, 603]"
-    ]
-  },
-  {
-    "id": "n160",
-    "sid": 160,
-    "operator": "Map",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "Map",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [558] \u2192 out [616]"
-    ]
-  },
-  {
-    "id": "n161",
-    "sid": 161,
-    "operator": "Map",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "Map",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [471, 603] \u2192 out [531]"
-    ]
-  },
-  {
-    "id": "n162",
-    "sid": 162,
-    "operator": "Map",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "Map",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [531] \u2192 out [458]"
-    ]
-  },
-  {
-    "id": "n163",
-    "sid": 163,
-    "operator": "Map",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "Map",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [616, 458] \u2192 out [619]"
-    ]
-  },
-  {
-    "id": "n67",
-    "sid": 67,
-    "operator": "Broadcast",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "Broadcast",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [619] \u2192 out [527, 568]"
-    ]
-  },
-  {
-    "id": "n118",
-    "sid": 118,
     "operator": "AccumBigTile",
     "ct": "DF",
     "ct_s": "DF",
@@ -1603,12 +1127,13 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [527, 621] \u2192 out [550, 580]"
-    ]
+      "in [840, 725] \u2192 out [839, 884]"
+    ],
+    "errors": []
   },
   {
-    "id": "n119",
-    "sid": 119,
+    "id": "n116",
+    "sid": 116,
     "operator": "Bufferize",
     "ct": "DF",
     "ct_s": "DF",
@@ -1620,8 +1145,369 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [550, 494] \u2192 out [621, 494]"
-    ]
+      "in data ch839, token_req ch921 \u2192 out data ch725, token ch921"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n119",
+    "sid": 119,
+    "operator": "AccumBigTile",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "AccumBigTile",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [842, 897] \u2192 out [738, 798]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n120",
+    "sid": 120,
+    "operator": "Bufferize",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Bufferize",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in data ch738, token_req ch809 \u2192 out data ch897, token ch809"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n123",
+    "sid": 123,
+    "operator": "AccumBigTile",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "AccumBigTile",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [910, 936] \u2192 out [726, 740]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n124",
+    "sid": 124,
+    "operator": "Bufferize",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Bufferize",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in data ch726, token_req ch825 \u2192 out data ch936, token ch825"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n127",
+    "sid": 127,
+    "operator": "AccumBigTile",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "AccumBigTile",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [786, 856] \u2192 out [848, 688]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n128",
+    "sid": 128,
+    "operator": "Bufferize",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Bufferize",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in data ch848, token_req ch789 \u2192 out data ch856, token ch789"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n212",
+    "sid": 212,
+    "operator": "EagerMerge",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "EagerMerge",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [731, 885] \u2192 out [911, 858]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n213",
+    "sid": 213,
+    "operator": "EagerMerge",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "EagerMerge",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [678, 727] \u2192 out [673, 841]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n214",
+    "sid": 214,
+    "operator": "EagerMerge",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "EagerMerge",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [884, 798] \u2192 out [801, 772]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n215",
+    "sid": 215,
+    "operator": "EagerMerge",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "EagerMerge",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [740, 688] \u2192 out [853, 864]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n216",
+    "sid": 216,
+    "operator": "EagerMerge",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "EagerMerge",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [911, 673, 858, 841] \u2192 out [870, 757]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n217",
+    "sid": 217,
+    "operator": "EagerMerge",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "EagerMerge",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [801, 853, 772, 864] \u2192 out [700, 743]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n218",
+    "sid": 218,
+    "operator": "EagerMerge",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "EagerMerge",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [870, 700, 757, 743] \u2192 out [855, 894]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n129",
+    "sid": 129,
+    "operator": "Rotate",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Rotate",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [855] \u2192 out [663, 765]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n130",
+    "sid": 130,
+    "operator": "PromoteOuter",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "PromoteOuter",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [663, 765] \u2192 out [811]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n69",
+    "sid": 69,
+    "operator": "Bufferize",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Bufferize",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in data ch811, token_req ch661 \u2192 out data ch691, token ch661"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n131",
+    "sid": 131,
+    "operator": "Rotate",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Rotate",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [894] \u2192 out [693, 882]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n132",
+    "sid": 132,
+    "operator": "PromoteOuter",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "PromoteOuter",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [693, 882] \u2192 out [895]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n70",
+    "sid": 70,
+    "operator": "Bufferize",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Bufferize",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in data ch895, token_req ch805 \u2192 out data ch929, token ch805"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n22",
+    "sid": 22,
+    "operator": "Bufferize",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Bufferize",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in data ch691, token_req ch675 \u2192 out data ch937, token ch675"
+    ],
+    "errors": []
   },
   {
     "id": "n24",
@@ -1637,16 +1523,17 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [568, 463] \u2192 out [601, 463]"
-    ]
+      "in data ch929, token_req ch810 \u2192 out data ch719, token ch810"
+    ],
+    "errors": []
   },
   {
-    "id": "n120",
-    "sid": 120,
-    "operator": "Passthrough",
+    "id": "n26",
+    "sid": 26,
+    "operator": "Flatten",
     "ct": "DF",
     "ct_s": "DF",
-    "ops": "Passthrough",
+    "ops": "Flatten",
     "coord": "",
     "order_index": 0,
     "total": 0,
@@ -1654,12 +1541,49 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [580] \u2192 out [586]"
-    ]
+      "in [937] \u2192 out [750]"
+    ],
+    "errors": []
   },
   {
-    "id": "n121",
-    "sid": 121,
+    "id": "n28",
+    "sid": 28,
+    "operator": "Flatten",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Flatten",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [719] \u2192 out [806]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n133",
+    "sid": 133,
+    "operator": "Bufferize",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Bufferize",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in data ch750, token_req ch922 \u2192 out data ch892, token ch705"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n134",
+    "sid": 134,
     "operator": "RepeatStatic",
     "ct": "DF",
     "ct_s": "DF",
@@ -1671,16 +1595,63 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [586] \u2192 out [492]"
-    ]
+      "in [705] \u2192 out [922]"
+    ],
+    "errors": []
   },
   {
-    "id": "n122",
-    "sid": 122,
-    "operator": "Map",
+    "id": "n66",
+    "sid": 66,
+    "operator": "Broadcast",
     "ct": "DF",
     "ct_s": "DF",
-    "ops": "Map",
+    "ops": "Broadcast",
+    "coord": "",
+    "order_index": 0,
+    "total": 30,
+    "status": "active",
+    "pid_lines": [
+      "ch737: [30,1\u00d71] \u2026  data:30 end:0  t0\u201329"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 737,
+        "shape": [
+          1,
+          1
+        ],
+        "shape_s": "[30,1\u00d71]",
+        "n_complete": 30,
+        "pending": 0,
+        "n_data": 30,
+        "n_end": 0,
+        "total": 30,
+        "first_tick": 0,
+        "last_tick": 29,
+        "end_tail": [
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2,
+          2
+        ]
+      }
+    ],
+    "targets": [
+      "in [737] \u2192 out [680, 820, 803]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n67",
+    "sid": 67,
+    "operator": "Broadcast",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Broadcast",
     "coord": "",
     "order_index": 0,
     "total": 0,
@@ -1688,8 +1659,117 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [492] \u2192 out [491]"
-    ]
+      "in [892] \u2192 out [669, 787]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n30",
+    "sid": 30,
+    "operator": "RepeatStatic",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "RepeatStatic",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [704] \u2192 out [682]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n135",
+    "sid": 135,
+    "operator": "Rotate",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Rotate",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [836] \u2192 out [930, 733]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n136",
+    "sid": 136,
+    "operator": "PromoteOuter",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "PromoteOuter",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [930, 733] \u2192 out [742]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n71",
+    "sid": 71,
+    "operator": "Bufferize",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Bufferize",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in data ch742, token_req ch791 \u2192 out data ch879, token ch791"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n31",
+    "sid": 31,
+    "operator": "RepeatStatic",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "RepeatStatic",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [682] \u2192 out [754]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n47",
+    "sid": 47,
+    "operator": "Bufferize",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Bufferize",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in data ch879, token_req ch845 \u2192 out data ch888, token ch845"
+    ],
+    "errors": []
   },
   {
     "id": "n68",
@@ -1705,63 +1785,13 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [601] \u2192 out [481, 546]"
-    ]
+      "in [754] \u2192 out [722, 712, 766]"
+    ],
+    "errors": []
   },
   {
-    "id": "n123",
-    "sid": 123,
-    "operator": "Bufferize",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "Bufferize",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [491, 533] \u2192 out [468, 555]"
-    ]
-  },
-  {
-    "id": "n124",
-    "sid": 124,
-    "operator": "RepeatRef",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "RepeatRef",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [555, 481] \u2192 out [533]"
-    ]
-  },
-  {
-    "id": "n125",
-    "sid": 125,
-    "operator": "RepeatStatic",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "RepeatStatic",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [468] \u2192 out [562]"
-    ]
-  },
-  {
-    "id": "n126",
-    "sid": 126,
+    "id": "n51",
+    "sid": 51,
     "operator": "Flatten",
     "ct": "DF",
     "ct_s": "DF",
@@ -1773,16 +1803,17 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [562] \u2192 out [625]"
-    ]
+      "in [888] \u2192 out [723]"
+    ],
+    "errors": []
   },
   {
-    "id": "n27",
-    "sid": 27,
-    "operator": "Map",
+    "id": "n32",
+    "sid": 32,
+    "operator": "AddressReaderRef",
     "ct": "DF",
     "ct_s": "DF",
-    "ops": "Map",
+    "ops": "AddressReaderRef",
     "coord": "",
     "order_index": 0,
     "total": 0,
@@ -1790,16 +1821,17 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [546, 625] \u2192 out [564]"
-    ]
+      "in [722] \u2192 out [679]"
+    ],
+    "errors": []
   },
   {
-    "id": "n69",
-    "sid": 69,
-    "operator": "Broadcast",
+    "id": "n35",
+    "sid": 35,
+    "operator": "AddressReaderRef",
     "ct": "DF",
     "ct_s": "DF",
-    "ops": "Broadcast",
+    "ops": "AddressReaderRef",
     "coord": "",
     "order_index": 0,
     "total": 0,
@@ -1807,16 +1839,17 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [564] \u2192 out [534, 618]"
-    ]
+      "in [712] \u2192 out [940]"
+    ],
+    "errors": []
   },
   {
-    "id": "n127",
-    "sid": 127,
-    "operator": "RepeatRef",
+    "id": "n40",
+    "sid": 40,
+    "operator": "AddressReaderRef",
     "ct": "DF",
     "ct_s": "DF",
-    "ops": "RepeatRef",
+    "ops": "AddressReaderRef",
     "coord": "",
     "order_index": 0,
     "total": 0,
@@ -1824,16 +1857,17 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [559, 618] \u2192 out [473]"
-    ]
+      "in [766] \u2192 out [859]"
+    ],
+    "errors": []
   },
   {
-    "id": "n39",
-    "sid": 39,
-    "operator": "Bufferize",
+    "id": "n33",
+    "sid": 33,
+    "operator": "Flatten",
     "ct": "DF",
     "ct_s": "DF",
-    "ops": "Bufferize",
+    "ops": "Flatten",
     "coord": "",
     "order_index": 0,
     "total": 0,
@@ -1841,16 +1875,17 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [534, 508] \u2192 out [567, 469]"
-    ]
+      "in [679] \u2192 out [877]"
+    ],
+    "errors": []
   },
   {
-    "id": "n128",
-    "sid": 128,
-    "operator": "RepeatStatic",
+    "id": "n36",
+    "sid": 36,
+    "operator": "Flatten",
     "ct": "DF",
     "ct_s": "DF",
-    "ops": "RepeatStatic",
+    "ops": "Flatten",
     "coord": "",
     "order_index": 0,
     "total": 0,
@@ -1858,16 +1893,17 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [469] \u2192 out [508]"
-    ]
+      "in [940] \u2192 out [776]"
+    ],
+    "errors": []
   },
   {
-    "id": "n129",
-    "sid": 129,
-    "operator": "Bufferize",
+    "id": "n41",
+    "sid": 41,
+    "operator": "Flatten",
     "ct": "DF",
     "ct_s": "DF",
-    "ops": "Bufferize",
+    "ops": "Flatten",
     "coord": "",
     "order_index": 0,
     "total": 0,
@@ -1875,110 +1911,9 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [567, 598] \u2192 out [565, 488]"
-    ]
-  },
-  {
-    "id": "n130",
-    "sid": 130,
-    "operator": "RepeatStatic",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "RepeatStatic",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [488] \u2192 out [598]"
-    ]
-  },
-  {
-    "id": "n131",
-    "sid": 131,
-    "operator": "Bufferize",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "Bufferize",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [612, 569] \u2192 out [536, 484]"
-    ]
-  },
-  {
-    "id": "n132",
-    "sid": 132,
-    "operator": "RepeatStatic",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "RepeatStatic",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [484] \u2192 out [569]"
-    ]
-  },
-  {
-    "id": "n44",
-    "sid": 44,
-    "operator": "Map",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "Map",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [565, 536] \u2192 out [549]"
-    ]
-  },
-  {
-    "id": "n133",
-    "sid": 133,
-    "operator": "Passthrough",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "Passthrough",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [549] \u2192 out [626]"
-    ]
-  },
-  {
-    "id": "n136",
-    "sid": 136,
-    "operator": "AccumBigTile",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "AccumBigTile",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [626, 454] \u2192 out [470, 593]"
-    ]
+      "in [859] \u2192 out [947]"
+    ],
+    "errors": []
   },
   {
     "id": "n137",
@@ -1994,16 +1929,17 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [470, 485] \u2192 out [454, 485]"
-    ]
+      "in data ch669, token_req ch934 \u2192 out data ch813, token ch745"
+    ],
+    "errors": []
   },
   {
-    "id": "n71",
-    "sid": 71,
-    "operator": "Broadcast",
+    "id": "n138",
+    "sid": 138,
+    "operator": "RepeatStatic",
     "ct": "DF",
     "ct_s": "DF",
-    "ops": "Broadcast",
+    "ops": "RepeatStatic",
     "coord": "",
     "order_index": 0,
     "total": 0,
@@ -2011,46 +1947,13 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [519] \u2192 out [496, 525, 482]"
-    ]
+      "in [745] \u2192 out [934]"
+    ],
+    "errors": []
   },
   {
-    "id": "n72",
-    "sid": 72,
-    "operator": "Broadcast",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "Broadcast",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [542] \u2192 out [575, 608, 476]"
-    ]
-  },
-  {
-    "id": "n140",
-    "sid": 140,
-    "operator": "AccumBigTile",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "AccumBigTile",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [525, 572] \u2192 out [563, 573]"
-    ]
-  },
-  {
-    "id": "n141",
-    "sid": 141,
+    "id": "n139",
+    "sid": 139,
     "operator": "Bufferize",
     "ct": "DF",
     "ct_s": "DF",
@@ -2062,12 +1965,31 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [563, 472] \u2192 out [572, 472]"
-    ]
+      "in data ch877, token_req ch666 \u2192 out data ch871, token ch814"
+    ],
+    "errors": []
   },
   {
-    "id": "n52",
-    "sid": 52,
+    "id": "n140",
+    "sid": 140,
+    "operator": "RepeatStatic",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "RepeatStatic",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [814] \u2192 out [666]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n34",
+    "sid": 34,
     "operator": "Map",
     "ct": "DF",
     "ct_s": "DF",
@@ -2079,12 +2001,31 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [482, 504] \u2192 out [596]"
-    ]
+      "in [813, 871] \u2192 out [668]"
+    ],
+    "errors": []
   },
   {
-    "id": "n46",
-    "sid": 46,
+    "id": "n141",
+    "sid": 141,
+    "operator": "Accum",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Accum",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [668] \u2192 out [741]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n142",
+    "sid": 142,
     "operator": "Bufferize",
     "ct": "DF",
     "ct_s": "DF",
@@ -2096,25 +2037,9 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [496, 599] \u2192 out [620, 599]"
-    ]
-  },
-  {
-    "id": "n142",
-    "sid": 142,
-    "operator": "Passthrough",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "Passthrough",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [573] \u2192 out [509]"
-    ]
+      "in data ch787, token_req ch780 \u2192 out data ch779, token ch720"
+    ],
+    "errors": []
   },
   {
     "id": "n143",
@@ -2130,12 +2055,49 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [509] \u2192 out [456]"
-    ]
+      "in [720] \u2192 out [780]"
+    ],
+    "errors": []
   },
   {
     "id": "n144",
     "sid": 144,
+    "operator": "Bufferize",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Bufferize",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in data ch776, token_req ch881 \u2192 out data ch931, token ch746"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n145",
+    "sid": 145,
+    "operator": "RepeatStatic",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "RepeatStatic",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [746] \u2192 out [881]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n37",
+    "sid": 37,
     "operator": "Map",
     "ct": "DF",
     "ct_s": "DF",
@@ -2147,16 +2109,269 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [456] \u2192 out [543]"
-    ]
+      "in [779, 931] \u2192 out [901]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n146",
+    "sid": 146,
+    "operator": "Accum",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Accum",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [901] \u2192 out [782]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n38",
+    "sid": 38,
+    "operator": "Broadcast",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Broadcast",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [782] \u2192 out [878, 790]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n203",
+    "sid": 203,
+    "operator": "Map",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Map",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [878] \u2192 out [876]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n204",
+    "sid": 204,
+    "operator": "Broadcast",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Broadcast",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [876] \u2192 out [759, 916, 807]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n208",
+    "sid": 208,
+    "operator": "Map",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Map",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [759] \u2192 out [861]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n209",
+    "sid": 209,
+    "operator": "Map",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Map",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [916, 807] \u2192 out [709]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n210",
+    "sid": 210,
+    "operator": "Map",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Map",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [709] \u2192 out [702]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n211",
+    "sid": 211,
+    "operator": "Map",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Map",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [861, 702] \u2192 out [827]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n205",
+    "sid": 205,
+    "operator": "Map",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Map",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [827] \u2192 out [875]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n206",
+    "sid": 206,
+    "operator": "Map",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Map",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [875] \u2192 out [904]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n207",
+    "sid": 207,
+    "operator": "Map",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Map",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [790, 904] \u2192 out [943]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n39",
+    "sid": 39,
+    "operator": "Map",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Map",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [741, 943] \u2192 out [890]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n42",
+    "sid": 42,
+    "operator": "Map",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Map",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [890, 947] \u2192 out [749]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n43",
+    "sid": 43,
+    "operator": "Accum",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Accum",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [749] \u2192 out [694]"
+    ],
+    "errors": []
   },
   {
     "id": "n147",
     "sid": 147,
-    "operator": "AccumBigTile",
+    "operator": "Rotate",
     "ct": "DF",
     "ct_s": "DF",
-    "ops": "AccumBigTile",
+    "ops": "Rotate",
     "coord": "",
     "order_index": 0,
     "total": 0,
@@ -2164,12 +2379,31 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [596, 495] \u2192 out [597, 548]"
-    ]
+      "in [694] \u2192 out [865, 729]"
+    ],
+    "errors": []
   },
   {
     "id": "n148",
     "sid": 148,
+    "operator": "PromoteOuter",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "PromoteOuter",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [865, 729] \u2192 out [815]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n72",
+    "sid": 72,
     "operator": "Bufferize",
     "ct": "DF",
     "ct_s": "DF",
@@ -2181,80 +2415,13 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [597, 474] \u2192 out [495, 474]"
-    ]
+      "in data ch815, token_req ch917 \u2192 out data ch833, token ch917"
+    ],
+    "errors": []
   },
   {
-    "id": "n50",
-    "sid": 50,
-    "operator": "Map",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "Map",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [543] \u2192 out [475]"
-    ]
-  },
-  {
-    "id": "n149",
-    "sid": 149,
-    "operator": "Passthrough",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "Passthrough",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [548] \u2192 out [538]"
-    ]
-  },
-  {
-    "id": "n150",
-    "sid": 150,
-    "operator": "RepeatStatic",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "RepeatStatic",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [538] \u2192 out [497]"
-    ]
-  },
-  {
-    "id": "n151",
-    "sid": 151,
-    "operator": "Map",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "Map",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [497] \u2192 out [592]"
-    ]
-  },
-  {
-    "id": "n152",
-    "sid": 152,
+    "id": "n45",
+    "sid": 45,
     "operator": "Bufferize",
     "ct": "DF",
     "ct_s": "DF",
@@ -2266,16 +2433,17 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [475, 615] \u2192 out [542, 611]"
-    ]
+      "in data ch833, token_req ch792 \u2192 out data ch923, token ch792"
+    ],
+    "errors": []
   },
   {
-    "id": "n153",
-    "sid": 153,
-    "operator": "RepeatStatic",
+    "id": "n49",
+    "sid": 49,
+    "operator": "Flatten",
     "ct": "DF",
     "ct_s": "DF",
-    "ops": "RepeatStatic",
+    "ops": "Flatten",
     "coord": "",
     "order_index": 0,
     "total": 0,
@@ -2283,16 +2451,71 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [611] \u2192 out [615]"
-    ]
+      "in [923] \u2192 out [662]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n52",
+    "sid": 52,
+    "operator": "Partition",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Partition",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [683, 951] \u2192 out [949, 767, 664]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n53",
+    "sid": 53,
+    "operator": "Partition",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Partition",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [674, 671] \u2192 out [751, 849, 843]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n54",
+    "sid": 54,
+    "operator": "Partition",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Partition",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [756, 857] \u2192 out [734, 793]"
+    ],
+    "errors": []
   },
   {
     "id": "n55",
     "sid": 55,
-    "operator": "Map",
+    "operator": "Broadcast",
     "ct": "DF",
     "ct_s": "DF",
-    "ops": "Map",
+    "ops": "Broadcast",
     "coord": "",
     "order_index": 0,
     "total": 0,
@@ -2300,12 +2523,394 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [592] \u2192 out [574]"
-    ]
+      "in [662] \u2192 out [951, 671, 857]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n56",
+    "sid": 56,
+    "operator": "Broadcast",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Broadcast",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [723] \u2192 out [683, 674, 756]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n149",
+    "sid": 149,
+    "operator": "Rotate",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Rotate",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [949] \u2192 out [851, 783]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n150",
+    "sid": 150,
+    "operator": "PromoteOuter",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "PromoteOuter",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [851, 783] \u2192 out [685]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n151",
+    "sid": 151,
+    "operator": "Rotate",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Rotate",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [767] \u2192 out [854, 794]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n152",
+    "sid": 152,
+    "operator": "PromoteOuter",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "PromoteOuter",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [854, 794] \u2192 out [821]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n153",
+    "sid": 153,
+    "operator": "Rotate",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Rotate",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [664] \u2192 out [773, 735]"
+    ],
+    "errors": []
   },
   {
     "id": "n154",
     "sid": 154,
+    "operator": "PromoteOuter",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "PromoteOuter",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [773, 735] \u2192 out [822]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n155",
+    "sid": 155,
+    "operator": "Rotate",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Rotate",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [751] \u2192 out [758, 828]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n156",
+    "sid": 156,
+    "operator": "PromoteOuter",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "PromoteOuter",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [758, 828] \u2192 out [708]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n157",
+    "sid": 157,
+    "operator": "Rotate",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Rotate",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [849] \u2192 out [788, 896]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n158",
+    "sid": 158,
+    "operator": "PromoteOuter",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "PromoteOuter",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [788, 896] \u2192 out [747]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n159",
+    "sid": 159,
+    "operator": "Rotate",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Rotate",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [843] \u2192 out [906, 942]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n160",
+    "sid": 160,
+    "operator": "PromoteOuter",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "PromoteOuter",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [906, 942] \u2192 out [831]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n161",
+    "sid": 161,
+    "operator": "Rotate",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Rotate",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [734] \u2192 out [952, 944]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n162",
+    "sid": 162,
+    "operator": "PromoteOuter",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "PromoteOuter",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [952, 944] \u2192 out [817]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n163",
+    "sid": 163,
+    "operator": "Rotate",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Rotate",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [793] \u2192 out [769, 948]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n164",
+    "sid": 164,
+    "operator": "PromoteOuter",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "PromoteOuter",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [769, 948] \u2192 out [774]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n168",
+    "sid": 168,
+    "operator": "TiledRetileStreamify",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "TiledRetileStreamify",
+    "coord": "",
+    "order_index": 0,
+    "total": 4,
+    "status": "pending",
+    "pid_lines": [
+      "ch802: 4? \u23f3  data:3 end:1  t0\u20133"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 802,
+        "shape": [],
+        "shape_s": "4?",
+        "n_complete": 0,
+        "pending": 4,
+        "n_data": 3,
+        "n_end": 1,
+        "total": 4,
+        "first_tick": 0,
+        "last_tick": 3,
+        "end_tail": [
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    ],
+    "targets": [
+      "in [763, 802] \u2192 out [696]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n166",
+    "sid": 166,
+    "operator": "RepeatStatic",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "RepeatStatic",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [830] \u2192 out [690]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n167",
+    "sid": 167,
+    "operator": "Flatten",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Flatten",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [918] \u2192 out [763]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n165",
+    "sid": 165,
     "operator": "Bufferize",
     "ct": "DF",
     "ct_s": "DF",
@@ -2317,12 +2922,52 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [574, 602] \u2192 out [583, 589]"
-    ]
+      "in data ch685, token_req ch690 \u2192 out data ch918, token ch830"
+    ],
+    "errors": []
   },
   {
-    "id": "n155",
-    "sid": 155,
+    "id": "n172",
+    "sid": 172,
+    "operator": "TiledRetileStreamify",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "TiledRetileStreamify",
+    "coord": "",
+    "order_index": 0,
+    "total": 4,
+    "status": "pending",
+    "pid_lines": [
+      "ch670: 4? \u23f3  data:3 end:1  t0\u20133"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 670,
+        "shape": [],
+        "shape_s": "4?",
+        "n_complete": 0,
+        "pending": 4,
+        "n_data": 3,
+        "n_end": 1,
+        "total": 4,
+        "first_tick": 0,
+        "last_tick": 3,
+        "end_tail": [
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    ],
+    "targets": [
+      "in [728, 670] \u2192 out [770]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n170",
+    "sid": 170,
     "operator": "RepeatStatic",
     "ct": "DF",
     "ct_s": "DF",
@@ -2334,29 +2979,13 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [589] \u2192 out [602]"
-    ]
+      "in [739] \u2192 out [939]"
+    ],
+    "errors": []
   },
   {
-    "id": "n156",
-    "sid": 156,
-    "operator": "RepeatStatic",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "RepeatStatic",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [575] \u2192 out [604]"
-    ]
-  },
-  {
-    "id": "n157",
-    "sid": 157,
+    "id": "n171",
+    "sid": 171,
     "operator": "Flatten",
     "ct": "DF",
     "ct_s": "DF",
@@ -2368,16 +2997,17 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [604] \u2192 out [493]"
-    ]
+      "in [883] \u2192 out [728]"
+    ],
+    "errors": []
   },
   {
-    "id": "n57",
-    "sid": 57,
-    "operator": "Map",
+    "id": "n169",
+    "sid": 169,
+    "operator": "Bufferize",
     "ct": "DF",
     "ct_s": "DF",
-    "ops": "Map",
+    "ops": "Bufferize",
     "coord": "",
     "order_index": 0,
     "total": 0,
@@ -2385,63 +3015,52 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [620, 493] \u2192 out [505]"
-    ]
+      "in data ch821, token_req ch939 \u2192 out data ch883, token ch739"
+    ],
+    "errors": []
   },
   {
-    "id": "n58",
-    "sid": 58,
-    "operator": "Map",
+    "id": "n176",
+    "sid": 176,
+    "operator": "TiledRetileStreamify",
     "ct": "DF",
     "ct_s": "DF",
-    "ops": "Map",
+    "ops": "TiledRetileStreamify",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 4,
+    "status": "pending",
+    "pid_lines": [
+      "ch818: 4? \u23f3  data:3 end:1  t0\u20133"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 818,
+        "shape": [],
+        "shape_s": "4?",
+        "n_complete": 0,
+        "pending": 4,
+        "n_data": 3,
+        "n_end": 1,
+        "total": 4,
+        "first_tick": 0,
+        "last_tick": 3,
+        "end_tail": [
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    ],
     "targets": [
-      "in [608, 476] \u2192 out [576]"
-    ]
+      "in [752, 818] \u2192 out [834]"
+    ],
+    "errors": []
   },
   {
-    "id": "n59",
-    "sid": 59,
-    "operator": "Map",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "Map",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [583, 576] \u2192 out [455]"
-    ]
-  },
-  {
-    "id": "n60",
-    "sid": 60,
-    "operator": "Map",
-    "ct": "DF",
-    "ct_s": "DF",
-    "ops": "Map",
-    "coord": "",
-    "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
-    "targets": [
-      "in [455] \u2192 out [545]"
-    ]
-  },
-  {
-    "id": "n158",
-    "sid": 158,
+    "id": "n174",
+    "sid": 174,
     "operator": "RepeatStatic",
     "ct": "DF",
     "ct_s": "DF",
@@ -2453,12 +3072,13 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [545] \u2192 out [513]"
-    ]
+      "in [866] \u2192 out [753]"
+    ],
+    "errors": []
   },
   {
-    "id": "n159",
-    "sid": 159,
+    "id": "n175",
+    "sid": 175,
     "operator": "Flatten",
     "ct": "DF",
     "ct_s": "DF",
@@ -2470,29 +3090,617 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [513] \u2192 out [511]"
-    ]
+      "in [837] \u2192 out [752]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n173",
+    "sid": 173,
+    "operator": "Bufferize",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Bufferize",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in data ch822, token_req ch753 \u2192 out data ch837, token ch866"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n180",
+    "sid": 180,
+    "operator": "TiledRetileStreamify",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "TiledRetileStreamify",
+    "coord": "",
+    "order_index": 0,
+    "total": 4,
+    "status": "pending",
+    "pid_lines": [
+      "ch730: 4? \u23f3  data:3 end:1  t0\u20133"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 730,
+        "shape": [],
+        "shape_s": "4?",
+        "n_complete": 0,
+        "pending": 4,
+        "n_data": 3,
+        "n_end": 1,
+        "total": 4,
+        "first_tick": 0,
+        "last_tick": 3,
+        "end_tail": [
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    ],
+    "targets": [
+      "in [703, 730] \u2192 out [912]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n178",
+    "sid": 178,
+    "operator": "RepeatStatic",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "RepeatStatic",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [941] \u2192 out [860]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n179",
+    "sid": 179,
+    "operator": "Flatten",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Flatten",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [829] \u2192 out [703]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n177",
+    "sid": 177,
+    "operator": "Bufferize",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Bufferize",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in data ch708, token_req ch860 \u2192 out data ch829, token ch941"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n184",
+    "sid": 184,
+    "operator": "TiledRetileStreamify",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "TiledRetileStreamify",
+    "coord": "",
+    "order_index": 0,
+    "total": 4,
+    "status": "pending",
+    "pid_lines": [
+      "ch908: 4? \u23f3  data:3 end:1  t0\u20133"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 908,
+        "shape": [],
+        "shape_s": "4?",
+        "n_complete": 0,
+        "pending": 4,
+        "n_data": 3,
+        "n_end": 1,
+        "total": 4,
+        "first_tick": 0,
+        "last_tick": 3,
+        "end_tail": [
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    ],
+    "targets": [
+      "in [711, 908] \u2192 out [850]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n182",
+    "sid": 182,
+    "operator": "RepeatStatic",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "RepeatStatic",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [932] \u2192 out [887]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n183",
+    "sid": 183,
+    "operator": "Flatten",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Flatten",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [697] \u2192 out [711]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n181",
+    "sid": 181,
+    "operator": "Bufferize",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Bufferize",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in data ch747, token_req ch887 \u2192 out data ch697, token ch932"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n188",
+    "sid": 188,
+    "operator": "TiledRetileStreamify",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "TiledRetileStreamify",
+    "coord": "",
+    "order_index": 0,
+    "total": 4,
+    "status": "pending",
+    "pid_lines": [
+      "ch902: 4? \u23f3  data:3 end:1  t0\u20133"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 902,
+        "shape": [],
+        "shape_s": "4?",
+        "n_complete": 0,
+        "pending": 4,
+        "n_data": 3,
+        "n_end": 1,
+        "total": 4,
+        "first_tick": 0,
+        "last_tick": 3,
+        "end_tail": [
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    ],
+    "targets": [
+      "in [874, 902] \u2192 out [706]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n186",
+    "sid": 186,
+    "operator": "RepeatStatic",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "RepeatStatic",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [898] \u2192 out [665]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n187",
+    "sid": 187,
+    "operator": "Flatten",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Flatten",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [826] \u2192 out [874]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n185",
+    "sid": 185,
+    "operator": "Bufferize",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Bufferize",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in data ch831, token_req ch665 \u2192 out data ch826, token ch898"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n192",
+    "sid": 192,
+    "operator": "TiledRetileStreamify",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "TiledRetileStreamify",
+    "coord": "",
+    "order_index": 0,
+    "total": 4,
+    "status": "pending",
+    "pid_lines": [
+      "ch819: 4? \u23f3  data:3 end:1  t0\u20133"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 819,
+        "shape": [],
+        "shape_s": "4?",
+        "n_complete": 0,
+        "pending": 4,
+        "n_data": 3,
+        "n_end": 1,
+        "total": 4,
+        "first_tick": 0,
+        "last_tick": 3,
+        "end_tail": [
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    ],
+    "targets": [
+      "in [844, 819] \u2192 out [695]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n190",
+    "sid": 190,
+    "operator": "RepeatStatic",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "RepeatStatic",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [924] \u2192 out [686]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n191",
+    "sid": 191,
+    "operator": "Flatten",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Flatten",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [713] \u2192 out [844]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n189",
+    "sid": 189,
+    "operator": "Bufferize",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Bufferize",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in data ch817, token_req ch686 \u2192 out data ch713, token ch924"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n196",
+    "sid": 196,
+    "operator": "TiledRetileStreamify",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "TiledRetileStreamify",
+    "coord": "",
+    "order_index": 0,
+    "total": 4,
+    "status": "pending",
+    "pid_lines": [
+      "ch781: 4? \u23f3  data:3 end:1  t0\u20133"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 781,
+        "shape": [],
+        "shape_s": "4?",
+        "n_complete": 0,
+        "pending": 4,
+        "n_data": 3,
+        "n_end": 1,
+        "total": 4,
+        "first_tick": 0,
+        "last_tick": 3,
+        "end_tail": [
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    ],
+    "targets": [
+      "in [785, 781] \u2192 out [872]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n194",
+    "sid": 194,
+    "operator": "RepeatStatic",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "RepeatStatic",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [823] \u2192 out [795]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n195",
+    "sid": 195,
+    "operator": "Flatten",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Flatten",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [698] \u2192 out [785]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n193",
+    "sid": 193,
+    "operator": "Bufferize",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Bufferize",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in data ch774, token_req ch795 \u2192 out data ch698, token ch823"
+    ],
+    "errors": []
   },
   {
     "id": "n61",
     "sid": 61,
-    "operator": "Map",
+    "operator": "Reassemble",
     "ct": "DF",
     "ct_s": "DF",
-    "ops": "Map",
+    "ops": "Reassemble",
     "coord": "",
     "order_index": 0,
-    "total": 0,
-    "status": "idle",
-    "pid_lines": [],
-    "channel_summaries": [],
+    "total": 2,
+    "status": "active",
+    "pid_lines": [
+      "ch873: [2,1\u00d71] \u2026  data:2 end:0  t2\u20133"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 873,
+        "shape": [
+          1,
+          1
+        ],
+        "shape_s": "[2,1\u00d71]",
+        "n_complete": 2,
+        "pending": 0,
+        "n_data": 2,
+        "n_end": 0,
+        "total": 2,
+        "first_tick": 2,
+        "last_tick": 3,
+        "end_tail": [
+          2,
+          2
+        ]
+      }
+    ],
     "targets": [
-      "in [505, 511] \u2192 out [479]"
-    ]
+      "in [696, 770, 834, 873] \u2192 out [891]"
+    ],
+    "errors": []
   },
   {
-    "id": "n62",
-    "sid": 62,
+    "id": "n63",
+    "sid": 63,
+    "operator": "Reassemble",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Reassemble",
+    "coord": "",
+    "order_index": 0,
+    "total": 3,
+    "status": "active",
+    "pid_lines": [
+      "ch680: [3,1\u00d71] \u2026  data:3 end:0  t1\u20133"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 680,
+        "shape": [
+          1,
+          1
+        ],
+        "shape_s": "[3,1\u00d71]",
+        "n_complete": 3,
+        "pending": 0,
+        "n_data": 3,
+        "n_end": 0,
+        "total": 3,
+        "first_tick": 1,
+        "last_tick": 3,
+        "end_tail": [
+          2,
+          2,
+          2
+        ]
+      }
+    ],
+    "targets": [
+      "in [695, 872, 680] \u2192 out [913]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n64",
+    "sid": 64,
+    "operator": "Reassemble",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Reassemble",
+    "coord": "",
+    "order_index": 0,
+    "total": 2,
+    "status": "active",
+    "pid_lines": [
+      "ch820: [2,1\u00d71] \u2026  data:2 end:0  t1\u20132"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 820,
+        "shape": [
+          1,
+          1
+        ],
+        "shape_s": "[2,1\u00d71]",
+        "n_complete": 2,
+        "pending": 0,
+        "n_data": 2,
+        "n_end": 0,
+        "total": 2,
+        "first_tick": 1,
+        "last_tick": 2,
+        "end_tail": [
+          2,
+          2
+        ]
+      }
+    ],
+    "targets": [
+      "in [891, 914, 913, 820] \u2192 out [764]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n65",
+    "sid": 65,
     "operator": "AddressWriter",
     "ct": "DF",
     "ct_s": "DF",
@@ -2504,8 +3712,81 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [479] \u2192 out [557]"
-    ]
+      "in [699] \u2192 out [893]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n199",
+    "sid": 199,
+    "operator": "AccumBigTile",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "AccumBigTile",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [764, 784] \u2192 out [907, 687]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n200",
+    "sid": 200,
+    "operator": "Bufferize",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Bufferize",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in data ch907, token_req ch736 \u2192 out data ch784, token ch736"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n201",
+    "sid": 201,
+    "operator": "Bufferize",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "Bufferize",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in data ch687, token_req ch946 \u2192 out data ch699, token ch903"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n202",
+    "sid": 202,
+    "operator": "RepeatStatic",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "RepeatStatic",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [903] \u2192 out [946]"
+    ],
+    "errors": []
   },
   {
     "id": "n900000000",
@@ -2521,8 +3802,9 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [557] \u2192 out []"
-    ]
+      "in [893] \u2192 out []"
+    ],
+    "errors": []
   },
   {
     "id": "n900000001",
@@ -2538,8 +3820,9 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [] \u2192 out [486]"
-    ]
+      "in [] \u2192 out [846]"
+    ],
+    "errors": []
   },
   {
     "id": "n900000002",
@@ -2555,8 +3838,9 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [] \u2192 out [539]"
-    ]
+      "in [] \u2192 out [777]"
+    ],
+    "errors": []
   },
   {
     "id": "n900000003",
@@ -2572,1165 +3856,2375 @@ const nodes = [
     "pid_lines": [],
     "channel_summaries": [],
     "targets": [
-      "in [] \u2192 out [462]"
-    ]
+      "in [] \u2192 out [802]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n900000004",
+    "sid": 900000004,
+    "operator": "SyntheticInputBurst",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "SyntheticInputBurst",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [] \u2192 out [670]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n900000005",
+    "sid": 900000005,
+    "operator": "SyntheticInputBurst",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "SyntheticInputBurst",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [] \u2192 out [818]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n900000006",
+    "sid": 900000006,
+    "operator": "SyntheticInputBurst",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "SyntheticInputBurst",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [] \u2192 out [730]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n900000007",
+    "sid": 900000007,
+    "operator": "SyntheticInputBurst",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "SyntheticInputBurst",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [] \u2192 out [908]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n900000008",
+    "sid": 900000008,
+    "operator": "SyntheticInputBurst",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "SyntheticInputBurst",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [] \u2192 out [902]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n900000009",
+    "sid": 900000009,
+    "operator": "SyntheticInputBurst",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "SyntheticInputBurst",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [] \u2192 out [819]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n900000010",
+    "sid": 900000010,
+    "operator": "SyntheticInputBurst",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "SyntheticInputBurst",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [] \u2192 out [781]"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n900000011",
+    "sid": 900000011,
+    "operator": "OrphanOutPrinter",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "OrphanOutPrinter",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [715] \u2192 out []"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n900000012",
+    "sid": 900000012,
+    "operator": "OrphanOutPrinter",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "OrphanOutPrinter",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [701] \u2192 out []"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n900000013",
+    "sid": 900000013,
+    "operator": "OrphanOutPrinter",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "OrphanOutPrinter",
+    "coord": "",
+    "order_index": 0,
+    "total": 2,
+    "status": "active",
+    "pid_lines": [
+      "ch755: [2,1\u00d71] \u2026  data:2 end:0  t2\u20133"
+    ],
+    "channel_summaries": [
+      {
+        "ch": 755,
+        "shape": [
+          1,
+          1
+        ],
+        "shape_s": "[2,1\u00d71]",
+        "n_complete": 2,
+        "pending": 0,
+        "n_data": 2,
+        "n_end": 0,
+        "total": 2,
+        "first_tick": 2,
+        "last_tick": 3,
+        "end_tail": [
+          2,
+          2
+        ]
+      }
+    ],
+    "targets": [
+      "in [755] \u2192 out []"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n900000014",
+    "sid": 900000014,
+    "operator": "OrphanOutPrinter",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "OrphanOutPrinter",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [672] \u2192 out []"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n900000015",
+    "sid": 900000015,
+    "operator": "OrphanOutPrinter",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "OrphanOutPrinter",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [800] \u2192 out []"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n900000016",
+    "sid": 900000016,
+    "operator": "OrphanOutPrinter",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "OrphanOutPrinter",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [717] \u2192 out []"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n900000017",
+    "sid": 900000017,
+    "operator": "OrphanOutPrinter",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "OrphanOutPrinter",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [852] \u2192 out []"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n900000018",
+    "sid": 900000018,
+    "operator": "OrphanOutPrinter",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "OrphanOutPrinter",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [824] \u2192 out []"
+    ],
+    "errors": []
+  },
+  {
+    "id": "n900000019",
+    "sid": 900000019,
+    "operator": "OrphanOutPrinter",
+    "ct": "DF",
+    "ct_s": "DF",
+    "ops": "OrphanOutPrinter",
+    "coord": "",
+    "order_index": 0,
+    "total": 0,
+    "status": "idle",
+    "pid_lines": [],
+    "channel_summaries": [],
+    "targets": [
+      "in [762] \u2192 out []"
+    ],
+    "errors": []
   }
 ];
 const edges = [
   {
-    "src": "n64",
-    "dst": "n83",
-    "out_pid": 450,
-    "dst_pid": 450,
-    "flits": 64
-  },
-  {
-    "src": "n91",
-    "dst": "n90",
-    "out_pid": 451,
-    "dst_pid": 451,
+    "src": "n69",
+    "dst": "n69",
+    "out_pid": 661,
+    "dst_pid": 661,
     "flits": 0
   },
   {
-    "src": "n85",
-    "dst": "n86",
-    "out_pid": 452,
-    "dst_pid": 452,
-    "flits": 0
-  },
-  {
-    "src": "n8",
-    "dst": "n92",
-    "out_pid": 453,
-    "dst_pid": 453,
-    "flits": 0
-  },
-  {
-    "src": "n137",
-    "dst": "n136",
-    "out_pid": 454,
-    "dst_pid": 454,
-    "flits": 0
-  },
-  {
-    "src": "n59",
-    "dst": "n60",
-    "out_pid": 455,
-    "dst_pid": 455,
-    "flits": 0
-  },
-  {
-    "src": "n143",
-    "dst": "n144",
-    "out_pid": 456,
-    "dst_pid": 456,
-    "flits": 0
-  },
-  {
-    "src": "n110",
-    "dst": "n109",
-    "out_pid": 457,
-    "dst_pid": 457,
-    "flits": 0
-  },
-  {
-    "src": "n162",
-    "dst": "n163",
-    "out_pid": 458,
-    "dst_pid": 458,
-    "flits": 0
-  },
-  {
-    "src": "n99",
-    "dst": "n74",
-    "out_pid": 459,
-    "dst_pid": 459,
-    "flits": 0
-  },
-  {
-    "src": "n83",
-    "dst": "n4",
-    "out_pid": 460,
-    "dst_pid": 460,
-    "flits": 0
-  },
-  {
-    "src": "n90",
-    "dst": "n8",
-    "out_pid": 461,
-    "dst_pid": 461,
-    "flits": 0
-  },
-  {
-    "src": "n900000003",
-    "dst": "n32",
-    "out_pid": 462,
-    "dst_pid": 462,
-    "flits": 4
-  },
-  {
-    "src": "n76",
-    "dst": "n29",
-    "out_pid": 464,
-    "dst_pid": 464,
-    "flits": 0
-  },
-  {
-    "src": "n78",
-    "dst": "n79",
-    "out_pid": 465,
-    "dst_pid": 465,
-    "flits": 0
-  },
-  {
-    "src": "n80",
-    "dst": "n81",
-    "out_pid": 466,
-    "dst_pid": 466,
-    "flits": 0
-  },
-  {
-    "src": "n70",
-    "dst": "n77",
-    "out_pid": 467,
-    "dst_pid": 467,
-    "flits": 0
-  },
-  {
-    "src": "n123",
-    "dst": "n125",
-    "out_pid": 468,
-    "dst_pid": 468,
-    "flits": 0
-  },
-  {
-    "src": "n39",
-    "dst": "n128",
-    "out_pid": 469,
-    "dst_pid": 469,
-    "flits": 0
-  },
-  {
-    "src": "n136",
-    "dst": "n137",
-    "out_pid": 470,
-    "dst_pid": 470,
-    "flits": 0
-  },
-  {
-    "src": "n21",
-    "dst": "n161",
-    "out_pid": 471,
-    "dst_pid": 471,
-    "flits": 0
-  },
-  {
-    "src": "n127",
-    "dst": "n38",
-    "out_pid": 473,
-    "dst_pid": 473,
-    "flits": 0
-  },
-  {
-    "src": "n50",
-    "dst": "n152",
-    "out_pid": 475,
-    "dst_pid": 475,
-    "flits": 0
-  },
-  {
-    "src": "n72",
-    "dst": "n58",
-    "out_pid": 476,
-    "dst_pid": 476,
-    "flits": 0
-  },
-  {
-    "src": "n77",
-    "dst": "n33",
-    "out_pid": 477,
-    "dst_pid": 477,
-    "flits": 0
-  },
-  {
-    "src": "n33",
-    "dst": "n77",
-    "out_pid": 478,
-    "dst_pid": 478,
-    "flits": 3
-  },
-  {
-    "src": "n61",
-    "dst": "n62",
-    "out_pid": 479,
-    "dst_pid": 479,
-    "flits": 0
-  },
-  {
-    "src": "n92",
-    "dst": "n103",
-    "out_pid": 480,
-    "dst_pid": 480,
-    "flits": 0
-  },
-  {
-    "src": "n68",
-    "dst": "n124",
-    "out_pid": 481,
-    "dst_pid": 481,
-    "flits": 0
-  },
-  {
-    "src": "n71",
-    "dst": "n52",
-    "out_pid": 482,
-    "dst_pid": 482,
-    "flits": 0
-  },
-  {
-    "src": "n104",
-    "dst": "n103",
-    "out_pid": 483,
-    "dst_pid": 483,
-    "flits": 0
-  },
-  {
-    "src": "n131",
-    "dst": "n132",
-    "out_pid": 484,
-    "dst_pid": 484,
-    "flits": 0
-  },
-  {
-    "src": "n900000001",
-    "dst": "n0",
-    "out_pid": 486,
-    "dst_pid": 486,
-    "flits": 4
-  },
-  {
-    "src": "n99",
-    "dst": "n100",
-    "out_pid": 487,
-    "dst_pid": 487,
+    "src": "n49",
+    "dst": "n55",
+    "out_pid": 662,
+    "dst_pid": 662,
     "flits": 0
   },
   {
     "src": "n129",
     "dst": "n130",
-    "out_pid": 488,
-    "dst_pid": 488,
+    "out_pid": 663,
+    "dst_pid": 663,
     "flits": 0
   },
   {
-    "src": "n107",
-    "dst": "n108",
-    "out_pid": 489,
-    "dst_pid": 489,
+    "src": "n52",
+    "dst": "n153",
+    "out_pid": 664,
+    "dst_pid": 664,
     "flits": 0
   },
   {
-    "src": "n14",
-    "dst": "n107",
-    "out_pid": 490,
-    "dst_pid": 490,
-    "flits": 0
-  },
-  {
-    "src": "n122",
-    "dst": "n123",
-    "out_pid": 491,
-    "dst_pid": 491,
-    "flits": 0
-  },
-  {
-    "src": "n121",
-    "dst": "n122",
-    "out_pid": 492,
-    "dst_pid": 492,
-    "flits": 0
-  },
-  {
-    "src": "n157",
-    "dst": "n57",
-    "out_pid": 493,
-    "dst_pid": 493,
-    "flits": 0
-  },
-  {
-    "src": "n148",
-    "dst": "n147",
-    "out_pid": 495,
-    "dst_pid": 495,
-    "flits": 0
-  },
-  {
-    "src": "n71",
-    "dst": "n46",
-    "out_pid": 496,
-    "dst_pid": 496,
-    "flits": 0
-  },
-  {
-    "src": "n150",
-    "dst": "n151",
-    "out_pid": 497,
-    "dst_pid": 497,
-    "flits": 0
-  },
-  {
-    "src": "n90",
-    "dst": "n91",
-    "out_pid": 498,
-    "dst_pid": 498,
-    "flits": 0
-  },
-  {
-    "src": "n103",
-    "dst": "n75",
-    "out_pid": 499,
-    "dst_pid": 499,
-    "flits": 0
-  },
-  {
-    "src": "n88",
-    "dst": "n8",
-    "out_pid": 500,
-    "dst_pid": 500,
-    "flits": 0
-  },
-  {
-    "src": "n65",
-    "dst": "n14",
-    "out_pid": 501,
-    "dst_pid": 501,
-    "flits": 0
-  },
-  {
-    "src": "n95",
-    "dst": "n96",
-    "out_pid": 502,
-    "dst_pid": 502,
-    "flits": 0
-  },
-  {
-    "src": "n66",
-    "dst": "n106",
-    "out_pid": 503,
-    "dst_pid": 503,
-    "flits": 0
-  },
-  {
-    "src": "n72",
-    "dst": "n52",
-    "out_pid": 504,
-    "dst_pid": 504,
-    "flits": 0
-  },
-  {
-    "src": "n57",
-    "dst": "n61",
-    "out_pid": 505,
-    "dst_pid": 505,
-    "flits": 0
-  },
-  {
-    "src": "n82",
-    "dst": "n95",
-    "out_pid": 506,
-    "dst_pid": 506,
-    "flits": 0
-  },
-  {
-    "src": "n106",
-    "dst": "n14",
-    "out_pid": 507,
-    "dst_pid": 507,
-    "flits": 0
-  },
-  {
-    "src": "n128",
-    "dst": "n39",
-    "out_pid": 508,
-    "dst_pid": 508,
-    "flits": 0
-  },
-  {
-    "src": "n142",
-    "dst": "n143",
-    "out_pid": 509,
-    "dst_pid": 509,
-    "flits": 0
-  },
-  {
-    "src": "n108",
-    "dst": "n107",
-    "out_pid": 510,
-    "dst_pid": 510,
-    "flits": 0
-  },
-  {
-    "src": "n159",
-    "dst": "n61",
-    "out_pid": 511,
-    "dst_pid": 511,
-    "flits": 0
-  },
-  {
-    "src": "n81",
-    "dst": "n80",
-    "out_pid": 512,
-    "dst_pid": 512,
-    "flits": 0
-  },
-  {
-    "src": "n158",
-    "dst": "n159",
-    "out_pid": 513,
-    "dst_pid": 513,
-    "flits": 0
-  },
-  {
-    "src": "n105",
-    "dst": "n10",
-    "out_pid": 514,
-    "dst_pid": 514,
-    "flits": 0
-  },
-  {
-    "src": "n78",
-    "dst": "n36",
-    "out_pid": 515,
-    "dst_pid": 515,
-    "flits": 0
-  },
-  {
-    "src": "n29",
-    "dst": "n76",
-    "out_pid": 517,
-    "dst_pid": 517,
-    "flits": 0
-  },
-  {
-    "src": "n29",
-    "dst": "n70",
-    "out_pid": 518,
-    "dst_pid": 518,
-    "flits": 0
-  },
-  {
-    "src": "n72",
-    "dst": "n71",
-    "out_pid": 519,
-    "dst_pid": 519,
-    "flits": 0
-  },
-  {
-    "src": "n84",
-    "dst": "n83",
-    "out_pid": 520,
-    "dst_pid": 520,
-    "flits": 0
-  },
-  {
-    "src": "n66",
-    "dst": "n17",
-    "out_pid": 521,
-    "dst_pid": 521,
-    "flits": 0
-  },
-  {
-    "src": "n88",
-    "dst": "n89",
-    "out_pid": 522,
-    "dst_pid": 522,
-    "flits": 0
-  },
-  {
-    "src": "n85",
-    "dst": "n4",
-    "out_pid": 523,
-    "dst_pid": 523,
-    "flits": 0
-  },
-  {
-    "src": "n71",
-    "dst": "n140",
-    "out_pid": 525,
-    "dst_pid": 525,
-    "flits": 0
-  },
-  {
-    "src": "n67",
-    "dst": "n118",
-    "out_pid": 527,
-    "dst_pid": 527,
-    "flits": 0
-  },
-  {
-    "src": "n86",
-    "dst": "n85",
-    "out_pid": 528,
-    "dst_pid": 528,
-    "flits": 0
-  },
-  {
-    "src": "n74",
-    "dst": "n6",
-    "out_pid": 529,
-    "dst_pid": 529,
-    "flits": 0
-  },
-  {
-    "src": "n109",
-    "dst": "n19",
-    "out_pid": 530,
-    "dst_pid": 530,
-    "flits": 0
-  },
-  {
-    "src": "n161",
-    "dst": "n162",
-    "out_pid": 531,
-    "dst_pid": 531,
-    "flits": 0
-  },
-  {
-    "src": "n10",
-    "dst": "n66",
-    "out_pid": 532,
-    "dst_pid": 532,
-    "flits": 0
-  },
-  {
-    "src": "n124",
-    "dst": "n123",
-    "out_pid": 533,
-    "dst_pid": 533,
-    "flits": 0
-  },
-  {
-    "src": "n69",
-    "dst": "n39",
-    "out_pid": 534,
-    "dst_pid": 534,
-    "flits": 0
-  },
-  {
-    "src": "n107",
-    "dst": "n19",
-    "out_pid": 535,
-    "dst_pid": 535,
-    "flits": 0
-  },
-  {
-    "src": "n131",
-    "dst": "n44",
-    "out_pid": 536,
-    "dst_pid": 536,
-    "flits": 0
-  },
-  {
-    "src": "n73",
-    "dst": "n38",
-    "out_pid": 537,
-    "dst_pid": 537,
-    "flits": 0
-  },
-  {
-    "src": "n149",
-    "dst": "n150",
-    "out_pid": 538,
-    "dst_pid": 538,
-    "flits": 0
-  },
-  {
-    "src": "n900000002",
-    "dst": "n28",
-    "out_pid": 539,
-    "dst_pid": 539,
-    "flits": 4
-  },
-  {
-    "src": "n80",
-    "dst": "n36",
-    "out_pid": 540,
-    "dst_pid": 540,
-    "flits": 0
-  },
-  {
-    "src": "n83",
-    "dst": "n84",
-    "out_pid": 541,
-    "dst_pid": 541,
-    "flits": 0
-  },
-  {
-    "src": "n152",
-    "dst": "n72",
-    "out_pid": 542,
-    "dst_pid": 542,
-    "flits": 0
-  },
-  {
-    "src": "n144",
-    "dst": "n50",
-    "out_pid": 543,
-    "dst_pid": 543,
-    "flits": 0
-  },
-  {
-    "src": "n10",
-    "dst": "n105",
-    "out_pid": 544,
-    "dst_pid": 544,
-    "flits": 0
-  },
-  {
-    "src": "n60",
-    "dst": "n158",
-    "out_pid": 545,
-    "dst_pid": 545,
-    "flits": 0
-  },
-  {
-    "src": "n68",
-    "dst": "n27",
-    "out_pid": 546,
-    "dst_pid": 546,
-    "flits": 0
-  },
-  {
-    "src": "n147",
-    "dst": "n149",
-    "out_pid": 548,
-    "dst_pid": 548,
-    "flits": 0
-  },
-  {
-    "src": "n44",
-    "dst": "n133",
-    "out_pid": 549,
-    "dst_pid": 549,
-    "flits": 0
-  },
-  {
-    "src": "n118",
-    "dst": "n119",
-    "out_pid": 550,
-    "dst_pid": 550,
-    "flits": 0
-  },
-  {
-    "src": "n100",
-    "dst": "n99",
-    "out_pid": 551,
-    "dst_pid": 551,
-    "flits": 0
-  },
-  {
-    "src": "n75",
-    "dst": "n10",
-    "out_pid": 552,
-    "dst_pid": 552,
-    "flits": 0
-  },
-  {
-    "src": "n114",
-    "dst": "n115",
-    "out_pid": 553,
-    "dst_pid": 553,
-    "flits": 0
-  },
-  {
-    "src": "n123",
-    "dst": "n124",
-    "out_pid": 555,
-    "dst_pid": 555,
-    "flits": 0
-  },
-  {
-    "src": "n62",
-    "dst": "n900000000",
-    "out_pid": 557,
-    "dst_pid": 557,
-    "flits": 0
-  },
-  {
-    "src": "n21",
-    "dst": "n160",
-    "out_pid": 558,
-    "dst_pid": 558,
-    "flits": 0
-  },
-  {
-    "src": "n38",
-    "dst": "n127",
-    "out_pid": 559,
-    "dst_pid": 559,
-    "flits": 0
-  },
-  {
-    "src": "n28",
-    "dst": "n29",
-    "out_pid": 560,
-    "dst_pid": 560,
-    "flits": 32
-  },
-  {
-    "src": "n125",
-    "dst": "n126",
-    "out_pid": 562,
-    "dst_pid": 562,
+    "src": "n186",
+    "dst": "n185",
+    "out_pid": 665,
+    "dst_pid": 665,
     "flits": 0
   },
   {
     "src": "n140",
+    "dst": "n139",
+    "out_pid": 666,
+    "dst_pid": 666,
+    "flits": 0
+  },
+  {
+    "src": "n2",
+    "dst": "n77",
+    "out_pid": 667,
+    "dst_pid": 667,
+    "flits": 0
+  },
+  {
+    "src": "n34",
     "dst": "n141",
-    "out_pid": 563,
-    "dst_pid": 563,
-    "flits": 0
-  },
-  {
-    "src": "n27",
-    "dst": "n69",
-    "out_pid": 564,
-    "dst_pid": 564,
-    "flits": 0
-  },
-  {
-    "src": "n129",
-    "dst": "n44",
-    "out_pid": 565,
-    "dst_pid": 565,
-    "flits": 0
-  },
-  {
-    "src": "n70",
-    "dst": "n80",
-    "out_pid": 566,
-    "dst_pid": 566,
-    "flits": 0
-  },
-  {
-    "src": "n39",
-    "dst": "n129",
-    "out_pid": 567,
-    "dst_pid": 567,
+    "out_pid": 668,
+    "dst_pid": 668,
     "flits": 0
   },
   {
     "src": "n67",
-    "dst": "n24",
-    "out_pid": 568,
-    "dst_pid": 568,
+    "dst": "n137",
+    "out_pid": 669,
+    "dst_pid": 669,
     "flits": 0
   },
   {
-    "src": "n132",
-    "dst": "n131",
-    "out_pid": 569,
-    "dst_pid": 569,
+    "src": "n900000004",
+    "dst": "n172",
+    "out_pid": 670,
+    "dst_pid": 670,
+    "flits": 4
+  },
+  {
+    "src": "n55",
+    "dst": "n53",
+    "out_pid": 671,
+    "dst_pid": 671,
+    "flits": 0
+  },
+  {
+    "src": "n93",
+    "dst": "n900000014",
+    "out_pid": 672,
+    "dst_pid": 672,
+    "flits": 0
+  },
+  {
+    "src": "n213",
+    "dst": "n216",
+    "out_pid": 673,
+    "dst_pid": 673,
+    "flits": 0
+  },
+  {
+    "src": "n56",
+    "dst": "n53",
+    "out_pid": 674,
+    "dst_pid": 674,
+    "flits": 0
+  },
+  {
+    "src": "n22",
+    "dst": "n22",
+    "out_pid": 675,
+    "dst_pid": 675,
+    "flits": 0
+  },
+  {
+    "src": "n6",
+    "dst": "n3",
+    "out_pid": 676,
+    "dst_pid": 676,
+    "flits": 6
+  },
+  {
+    "src": "n3",
+    "dst": "n6",
+    "out_pid": 677,
+    "dst_pid": 677,
+    "flits": 64
+  },
+  {
+    "src": "n107",
+    "dst": "n213",
+    "out_pid": 678,
+    "dst_pid": 678,
     "flits": 0
   },
   {
     "src": "n32",
     "dst": "n33",
-    "out_pid": 570,
-    "dst_pid": 570,
-    "flits": 64
-  },
-  {
-    "src": "n36",
-    "dst": "n82",
-    "out_pid": 571,
-    "dst_pid": 571,
+    "out_pid": 679,
+    "dst_pid": 679,
     "flits": 0
   },
   {
-    "src": "n141",
-    "dst": "n140",
-    "out_pid": 572,
-    "dst_pid": 572,
-    "flits": 0
-  },
-  {
-    "src": "n140",
-    "dst": "n142",
-    "out_pid": 573,
-    "dst_pid": 573,
-    "flits": 0
-  },
-  {
-    "src": "n55",
-    "dst": "n154",
-    "out_pid": 574,
-    "dst_pid": 574,
-    "flits": 0
-  },
-  {
-    "src": "n72",
-    "dst": "n156",
-    "out_pid": 575,
-    "dst_pid": 575,
-    "flits": 0
-  },
-  {
-    "src": "n58",
-    "dst": "n59",
-    "out_pid": 576,
-    "dst_pid": 576,
-    "flits": 0
-  },
-  {
-    "src": "n14",
-    "dst": "n106",
-    "out_pid": 577,
-    "dst_pid": 577,
-    "flits": 0
-  },
-  {
-    "src": "n96",
-    "dst": "n95",
-    "out_pid": 578,
-    "dst_pid": 578,
-    "flits": 0
-  },
-  {
-    "src": "n17",
-    "dst": "n109",
-    "out_pid": 579,
-    "dst_pid": 579,
-    "flits": 0
-  },
-  {
-    "src": "n118",
-    "dst": "n120",
-    "out_pid": 580,
-    "dst_pid": 580,
-    "flits": 0
-  },
-  {
-    "src": "n89",
-    "dst": "n88",
-    "out_pid": 581,
-    "dst_pid": 581,
-    "flits": 0
-  },
-  {
-    "src": "n154",
-    "dst": "n59",
-    "out_pid": 583,
-    "dst_pid": 583,
-    "flits": 0
-  },
-  {
-    "src": "n1",
-    "dst": "n64",
-    "out_pid": 584,
-    "dst_pid": 584,
-    "flits": 64
-  },
-  {
-    "src": "n0",
+    "src": "n66",
     "dst": "n63",
-    "out_pid": 585,
-    "dst_pid": 585,
-    "flits": 128
+    "out_pid": 680,
+    "dst_pid": 680,
+    "flits": 3
   },
   {
-    "src": "n120",
-    "dst": "n121",
-    "out_pid": 586,
-    "dst_pid": 586,
+    "src": "n79",
+    "dst": "n80",
+    "out_pid": 681,
+    "dst_pid": 681,
     "flits": 0
   },
   {
-    "src": "n114",
-    "dst": "n21",
-    "out_pid": 587,
-    "dst_pid": 587,
+    "src": "n30",
+    "dst": "n31",
+    "out_pid": 682,
+    "dst_pid": 682,
     "flits": 0
   },
   {
-    "src": "n154",
-    "dst": "n155",
-    "out_pid": 589,
-    "dst_pid": 589,
+    "src": "n56",
+    "dst": "n52",
+    "out_pid": 683,
+    "dst_pid": 683,
     "flits": 0
   },
   {
-    "src": "n3",
-    "dst": "n85",
-    "out_pid": 590,
-    "dst_pid": 590,
-    "flits": 256
-  },
-  {
-    "src": "n151",
-    "dst": "n55",
-    "out_pid": 592,
-    "dst_pid": 592,
+    "src": "n100",
+    "dst": "n100",
+    "out_pid": 684,
+    "dst_pid": 684,
     "flits": 0
   },
   {
-    "src": "n136",
-    "dst": "n72",
-    "out_pid": 593,
-    "dst_pid": 593,
+    "src": "n150",
+    "dst": "n165",
+    "out_pid": 685,
+    "dst_pid": 685,
     "flits": 0
   },
   {
-    "src": "n115",
-    "dst": "n114",
-    "out_pid": 594,
-    "dst_pid": 594,
+    "src": "n190",
+    "dst": "n189",
+    "out_pid": 686,
+    "dst_pid": 686,
     "flits": 0
   },
   {
-    "src": "n63",
-    "dst": "n7",
-    "out_pid": 595,
-    "dst_pid": 595,
-    "flits": 128
+    "src": "n199",
+    "dst": "n201",
+    "out_pid": 687,
+    "dst_pid": 687,
+    "flits": 0
   },
   {
-    "src": "n52",
+    "src": "n127",
+    "dst": "n215",
+    "out_pid": 688,
+    "dst_pid": 688,
+    "flits": 0
+  },
+  {
+    "src": "n5",
+    "dst": "n3",
+    "out_pid": 689,
+    "dst_pid": 689,
+    "flits": 1
+  },
+  {
+    "src": "n166",
+    "dst": "n165",
+    "out_pid": 690,
+    "dst_pid": 690,
+    "flits": 0
+  },
+  {
+    "src": "n69",
+    "dst": "n22",
+    "out_pid": 691,
+    "dst_pid": 691,
+    "flits": 0
+  },
+  {
+    "src": "n65",
+    "dst": "n62",
+    "out_pid": 692,
+    "dst_pid": 692,
+    "flits": 2
+  },
+  {
+    "src": "n131",
+    "dst": "n132",
+    "out_pid": 693,
+    "dst_pid": 693,
+    "flits": 0
+  },
+  {
+    "src": "n43",
     "dst": "n147",
-    "out_pid": 596,
-    "dst_pid": 596,
+    "out_pid": 694,
+    "dst_pid": 694,
+    "flits": 0
+  },
+  {
+    "src": "n192",
+    "dst": "n63",
+    "out_pid": 695,
+    "dst_pid": 695,
+    "flits": 0
+  },
+  {
+    "src": "n168",
+    "dst": "n61",
+    "out_pid": 696,
+    "dst_pid": 696,
+    "flits": 0
+  },
+  {
+    "src": "n181",
+    "dst": "n183",
+    "out_pid": 697,
+    "dst_pid": 697,
+    "flits": 0
+  },
+  {
+    "src": "n193",
+    "dst": "n195",
+    "out_pid": 698,
+    "dst_pid": 698,
+    "flits": 0
+  },
+  {
+    "src": "n201",
+    "dst": "n65",
+    "out_pid": 699,
+    "dst_pid": 699,
+    "flits": 0
+  },
+  {
+    "src": "n217",
+    "dst": "n218",
+    "out_pid": 700,
+    "dst_pid": 700,
+    "flits": 0
+  },
+  {
+    "src": "n91",
+    "dst": "n900000012",
+    "out_pid": 701,
+    "dst_pid": 701,
+    "flits": 0
+  },
+  {
+    "src": "n210",
+    "dst": "n211",
+    "out_pid": 702,
+    "dst_pid": 702,
+    "flits": 0
+  },
+  {
+    "src": "n179",
+    "dst": "n180",
+    "out_pid": 703,
+    "dst_pid": 703,
+    "flits": 0
+  },
+  {
+    "src": "n66",
+    "dst": "n30",
+    "out_pid": 704,
+    "dst_pid": 704,
+    "flits": 0
+  },
+  {
+    "src": "n133",
+    "dst": "n134",
+    "out_pid": 705,
+    "dst_pid": 705,
+    "flits": 0
+  },
+  {
+    "src": "n188",
+    "dst": "n62",
+    "out_pid": 706,
+    "dst_pid": 706,
+    "flits": 0
+  },
+  {
+    "src": "n104",
+    "dst": "n104",
+    "out_pid": 707,
+    "dst_pid": 707,
+    "flits": 0
+  },
+  {
+    "src": "n156",
+    "dst": "n177",
+    "out_pid": 708,
+    "dst_pid": 708,
+    "flits": 0
+  },
+  {
+    "src": "n209",
+    "dst": "n210",
+    "out_pid": 709,
+    "dst_pid": 709,
+    "flits": 0
+  },
+  {
+    "src": "n85",
+    "dst": "n86",
+    "out_pid": 710,
+    "dst_pid": 710,
+    "flits": 0
+  },
+  {
+    "src": "n183",
+    "dst": "n184",
+    "out_pid": 711,
+    "dst_pid": 711,
+    "flits": 0
+  },
+  {
+    "src": "n68",
+    "dst": "n35",
+    "out_pid": 712,
+    "dst_pid": 712,
+    "flits": 0
+  },
+  {
+    "src": "n189",
+    "dst": "n191",
+    "out_pid": 713,
+    "dst_pid": 713,
+    "flits": 0
+  },
+  {
+    "src": "n80",
+    "dst": "n92",
+    "out_pid": 714,
+    "dst_pid": 714,
+    "flits": 0
+  },
+  {
+    "src": "n90",
+    "dst": "n900000011",
+    "out_pid": 715,
+    "dst_pid": 715,
+    "flits": 0
+  },
+  {
+    "src": "n77",
+    "dst": "n78",
+    "out_pid": 716,
+    "dst_pid": 716,
+    "flits": 0
+  },
+  {
+    "src": "n94",
+    "dst": "n900000016",
+    "out_pid": 717,
+    "dst_pid": 717,
+    "flits": 0
+  },
+  {
+    "src": "n87",
+    "dst": "n88",
+    "out_pid": 718,
+    "dst_pid": 718,
+    "flits": 0
+  },
+  {
+    "src": "n24",
+    "dst": "n28",
+    "out_pid": 719,
+    "dst_pid": 719,
+    "flits": 0
+  },
+  {
+    "src": "n142",
+    "dst": "n143",
+    "out_pid": 720,
+    "dst_pid": 720,
+    "flits": 0
+  },
+  {
+    "src": "n87",
+    "dst": "n88",
+    "out_pid": 721,
+    "dst_pid": 721,
+    "flits": 0
+  },
+  {
+    "src": "n68",
+    "dst": "n32",
+    "out_pid": 722,
+    "dst_pid": 722,
+    "flits": 0
+  },
+  {
+    "src": "n51",
+    "dst": "n56",
+    "out_pid": 723,
+    "dst_pid": 723,
+    "flits": 0
+  },
+  {
+    "src": "n92",
+    "dst": "n111",
+    "out_pid": 724,
+    "dst_pid": 724,
+    "flits": 0
+  },
+  {
+    "src": "n116",
+    "dst": "n115",
+    "out_pid": 725,
+    "dst_pid": 725,
+    "flits": 0
+  },
+  {
+    "src": "n123",
+    "dst": "n124",
+    "out_pid": 726,
+    "dst_pid": 726,
+    "flits": 0
+  },
+  {
+    "src": "n111",
+    "dst": "n213",
+    "out_pid": 727,
+    "dst_pid": 727,
+    "flits": 0
+  },
+  {
+    "src": "n171",
+    "dst": "n172",
+    "out_pid": 728,
+    "dst_pid": 728,
     "flits": 0
   },
   {
     "src": "n147",
     "dst": "n148",
-    "out_pid": 597,
-    "dst_pid": 597,
+    "out_pid": 729,
+    "dst_pid": 729,
     "flits": 0
   },
   {
-    "src": "n130",
-    "dst": "n129",
-    "out_pid": 598,
-    "dst_pid": 598,
+    "src": "n900000006",
+    "dst": "n180",
+    "out_pid": 730,
+    "dst_pid": 730,
+    "flits": 4
+  },
+  {
+    "src": "n99",
+    "dst": "n212",
+    "out_pid": 731,
+    "dst_pid": 731,
     "flits": 0
   },
   {
-    "src": "n111",
-    "dst": "n114",
-    "out_pid": 600,
-    "dst_pid": 600,
+    "src": "n73",
+    "dst": "n74",
+    "out_pid": 732,
+    "dst_pid": 732,
     "flits": 0
   },
   {
-    "src": "n24",
-    "dst": "n68",
-    "out_pid": 601,
-    "dst_pid": 601,
+    "src": "n135",
+    "dst": "n136",
+    "out_pid": 733,
+    "dst_pid": 733,
     "flits": 0
   },
   {
-    "src": "n155",
-    "dst": "n154",
-    "out_pid": 602,
-    "dst_pid": 602,
-    "flits": 0
-  },
-  {
-    "src": "n21",
+    "src": "n54",
     "dst": "n161",
-    "out_pid": 603,
-    "dst_pid": 603,
+    "out_pid": 734,
+    "dst_pid": 734,
     "flits": 0
   },
   {
-    "src": "n156",
-    "dst": "n157",
-    "out_pid": 604,
-    "dst_pid": 604,
+    "src": "n153",
+    "dst": "n154",
+    "out_pid": 735,
+    "dst_pid": 735,
     "flits": 0
   },
   {
-    "src": "n109",
-    "dst": "n110",
-    "out_pid": 605,
-    "dst_pid": 605,
+    "src": "n200",
+    "dst": "n200",
+    "out_pid": 736,
+    "dst_pid": 736,
     "flits": 0
   },
   {
-    "src": "n64",
-    "dst": "n88",
-    "out_pid": 606,
-    "dst_pid": 606,
-    "flits": 64
+    "src": "n62",
+    "dst": "n66",
+    "out_pid": 737,
+    "dst_pid": 737,
+    "flits": 30
   },
   {
-    "src": "n6",
-    "dst": "n65",
-    "out_pid": 607,
-    "dst_pid": 607,
+    "src": "n119",
+    "dst": "n120",
+    "out_pid": 738,
+    "dst_pid": 738,
     "flits": 0
   },
   {
-    "src": "n72",
-    "dst": "n58",
-    "out_pid": 608,
-    "dst_pid": 608,
+    "src": "n169",
+    "dst": "n170",
+    "out_pid": 739,
+    "dst_pid": 739,
     "flits": 0
   },
   {
-    "src": "n87",
-    "dst": "n99",
-    "out_pid": 609,
-    "dst_pid": 609,
+    "src": "n123",
+    "dst": "n215",
+    "out_pid": 740,
+    "dst_pid": 740,
+    "flits": 0
+  },
+  {
+    "src": "n141",
+    "dst": "n39",
+    "out_pid": 741,
+    "dst_pid": 741,
+    "flits": 0
+  },
+  {
+    "src": "n136",
+    "dst": "n71",
+    "out_pid": 742,
+    "dst_pid": 742,
+    "flits": 0
+  },
+  {
+    "src": "n217",
+    "dst": "n218",
+    "out_pid": 743,
+    "dst_pid": 743,
+    "flits": 0
+  },
+  {
+    "src": "n1",
+    "dst": "n5",
+    "out_pid": 744,
+    "dst_pid": 744,
+    "flits": 8
+  },
+  {
+    "src": "n137",
+    "dst": "n138",
+    "out_pid": 745,
+    "dst_pid": 745,
+    "flits": 0
+  },
+  {
+    "src": "n144",
+    "dst": "n145",
+    "out_pid": 746,
+    "dst_pid": 746,
+    "flits": 0
+  },
+  {
+    "src": "n158",
+    "dst": "n181",
+    "out_pid": 747,
+    "dst_pid": 747,
+    "flits": 0
+  },
+  {
+    "src": "n84",
+    "dst": "n94",
+    "out_pid": 748,
+    "dst_pid": 748,
+    "flits": 0
+  },
+  {
+    "src": "n42",
+    "dst": "n43",
+    "out_pid": 749,
+    "dst_pid": 749,
+    "flits": 0
+  },
+  {
+    "src": "n26",
+    "dst": "n133",
+    "out_pid": 750,
+    "dst_pid": 750,
+    "flits": 0
+  },
+  {
+    "src": "n53",
+    "dst": "n155",
+    "out_pid": 751,
+    "dst_pid": 751,
+    "flits": 0
+  },
+  {
+    "src": "n175",
+    "dst": "n176",
+    "out_pid": 752,
+    "dst_pid": 752,
+    "flits": 0
+  },
+  {
+    "src": "n174",
+    "dst": "n173",
+    "out_pid": 753,
+    "dst_pid": 753,
+    "flits": 0
+  },
+  {
+    "src": "n31",
+    "dst": "n68",
+    "out_pid": 754,
+    "dst_pid": 754,
     "flits": 0
   },
   {
     "src": "n65",
-    "dst": "n105",
-    "out_pid": 610,
-    "dst_pid": 610,
+    "dst": "n900000013",
+    "out_pid": 755,
+    "dst_pid": 755,
+    "flits": 2
+  },
+  {
+    "src": "n56",
+    "dst": "n54",
+    "out_pid": 756,
+    "dst_pid": 756,
     "flits": 0
   },
   {
-    "src": "n152",
-    "dst": "n153",
-    "out_pid": 611,
-    "dst_pid": 611,
+    "src": "n216",
+    "dst": "n218",
+    "out_pid": 757,
+    "dst_pid": 757,
     "flits": 0
   },
   {
-    "src": "n38",
-    "dst": "n131",
-    "out_pid": 612,
-    "dst_pid": 612,
+    "src": "n155",
+    "dst": "n156",
+    "out_pid": 758,
+    "dst_pid": 758,
+    "flits": 0
+  },
+  {
+    "src": "n204",
+    "dst": "n208",
+    "out_pid": 759,
+    "dst_pid": 759,
     "flits": 0
   },
   {
     "src": "n4",
-    "dst": "n87",
-    "out_pid": 613,
-    "dst_pid": 613,
+    "dst": "n85",
+    "out_pid": 760,
+    "dst_pid": 760,
+    "flits": 0
+  },
+  {
+    "src": "n112",
+    "dst": "n111",
+    "out_pid": 761,
+    "dst_pid": 761,
+    "flits": 0
+  },
+  {
+    "src": "n89",
+    "dst": "n900000019",
+    "out_pid": 762,
+    "dst_pid": 762,
+    "flits": 0
+  },
+  {
+    "src": "n167",
+    "dst": "n168",
+    "out_pid": 763,
+    "dst_pid": 763,
+    "flits": 0
+  },
+  {
+    "src": "n64",
+    "dst": "n199",
+    "out_pid": 764,
+    "dst_pid": 764,
+    "flits": 0
+  },
+  {
+    "src": "n129",
+    "dst": "n130",
+    "out_pid": 765,
+    "dst_pid": 765,
+    "flits": 0
+  },
+  {
+    "src": "n68",
+    "dst": "n40",
+    "out_pid": 766,
+    "dst_pid": 766,
+    "flits": 0
+  },
+  {
+    "src": "n52",
+    "dst": "n151",
+    "out_pid": 767,
+    "dst_pid": 767,
+    "flits": 0
+  },
+  {
+    "src": "n3",
+    "dst": "n79",
+    "out_pid": 768,
+    "dst_pid": 768,
+    "flits": 0
+  },
+  {
+    "src": "n163",
+    "dst": "n164",
+    "out_pid": 769,
+    "dst_pid": 769,
+    "flits": 0
+  },
+  {
+    "src": "n172",
+    "dst": "n61",
+    "out_pid": 770,
+    "dst_pid": 770,
+    "flits": 0
+  },
+  {
+    "src": "n111",
+    "dst": "n112",
+    "out_pid": 771,
+    "dst_pid": 771,
+    "flits": 0
+  },
+  {
+    "src": "n214",
+    "dst": "n217",
+    "out_pid": 772,
+    "dst_pid": 772,
+    "flits": 0
+  },
+  {
+    "src": "n153",
+    "dst": "n154",
+    "out_pid": 773,
+    "dst_pid": 773,
+    "flits": 0
+  },
+  {
+    "src": "n164",
+    "dst": "n193",
+    "out_pid": 774,
+    "dst_pid": 774,
+    "flits": 0
+  },
+  {
+    "src": "n83",
+    "dst": "n84",
+    "out_pid": 775,
+    "dst_pid": 775,
+    "flits": 0
+  },
+  {
+    "src": "n36",
+    "dst": "n144",
+    "out_pid": 776,
+    "dst_pid": 776,
+    "flits": 0
+  },
+  {
+    "src": "n900000002",
+    "dst": "n62",
+    "out_pid": 777,
+    "dst_pid": 777,
     "flits": 0
   },
   {
     "src": "n103",
     "dst": "n104",
-    "out_pid": 614,
-    "dst_pid": 614,
+    "out_pid": 778,
+    "dst_pid": 778,
     "flits": 0
   },
   {
-    "src": "n153",
-    "dst": "n152",
-    "out_pid": 615,
-    "dst_pid": 615,
+    "src": "n142",
+    "dst": "n37",
+    "out_pid": 779,
+    "dst_pid": 779,
     "flits": 0
   },
   {
-    "src": "n160",
-    "dst": "n163",
-    "out_pid": 616,
-    "dst_pid": 616,
+    "src": "n143",
+    "dst": "n142",
+    "out_pid": 780,
+    "dst_pid": 780,
     "flits": 0
   },
   {
-    "src": "n33",
-    "dst": "n78",
-    "out_pid": 617,
-    "dst_pid": 617,
+    "src": "n900000010",
+    "dst": "n196",
+    "out_pid": 781,
+    "dst_pid": 781,
+    "flits": 4
+  },
+  {
+    "src": "n146",
+    "dst": "n38",
+    "out_pid": 782,
+    "dst_pid": 782,
     "flits": 0
   },
   {
-    "src": "n69",
+    "src": "n149",
+    "dst": "n150",
+    "out_pid": 783,
+    "dst_pid": 783,
+    "flits": 0
+  },
+  {
+    "src": "n200",
+    "dst": "n199",
+    "out_pid": 784,
+    "dst_pid": 784,
+    "flits": 0
+  },
+  {
+    "src": "n195",
+    "dst": "n196",
+    "out_pid": 785,
+    "dst_pid": 785,
+    "flits": 0
+  },
+  {
+    "src": "n96",
     "dst": "n127",
-    "out_pid": 618,
-    "dst_pid": 618,
+    "out_pid": 786,
+    "dst_pid": 786,
     "flits": 0
   },
   {
-    "src": "n163",
-    "dst": "n67",
-    "out_pid": 619,
-    "dst_pid": 619,
+    "src": "n67",
+    "dst": "n142",
+    "out_pid": 787,
+    "dst_pid": 787,
     "flits": 0
   },
   {
-    "src": "n46",
-    "dst": "n57",
-    "out_pid": 620,
-    "dst_pid": 620,
+    "src": "n157",
+    "dst": "n158",
+    "out_pid": 788,
+    "dst_pid": 788,
+    "flits": 0
+  },
+  {
+    "src": "n128",
+    "dst": "n128",
+    "out_pid": 789,
+    "dst_pid": 789,
+    "flits": 0
+  },
+  {
+    "src": "n38",
+    "dst": "n207",
+    "out_pid": 790,
+    "dst_pid": 790,
+    "flits": 0
+  },
+  {
+    "src": "n71",
+    "dst": "n71",
+    "out_pid": 791,
+    "dst_pid": 791,
+    "flits": 0
+  },
+  {
+    "src": "n45",
+    "dst": "n45",
+    "out_pid": 792,
+    "dst_pid": 792,
+    "flits": 0
+  },
+  {
+    "src": "n54",
+    "dst": "n163",
+    "out_pid": 793,
+    "dst_pid": 793,
+    "flits": 0
+  },
+  {
+    "src": "n151",
+    "dst": "n152",
+    "out_pid": 794,
+    "dst_pid": 794,
+    "flits": 0
+  },
+  {
+    "src": "n194",
+    "dst": "n193",
+    "out_pid": 795,
+    "dst_pid": 795,
+    "flits": 0
+  },
+  {
+    "src": "n6",
+    "dst": "n2",
+    "out_pid": 796,
+    "dst_pid": 796,
+    "flits": 6
+  },
+  {
+    "src": "n81",
+    "dst": "n82",
+    "out_pid": 797,
+    "dst_pid": 797,
     "flits": 0
   },
   {
     "src": "n119",
-    "dst": "n118",
-    "out_pid": 621,
-    "dst_pid": 621,
+    "dst": "n214",
+    "out_pid": 798,
+    "dst_pid": 798,
+    "flits": 0
+  },
+  {
+    "src": "n5",
+    "dst": "n2",
+    "out_pid": 799,
+    "dst_pid": 799,
+    "flits": 2
+  },
+  {
+    "src": "n96",
+    "dst": "n900000015",
+    "out_pid": 800,
+    "dst_pid": 800,
+    "flits": 0
+  },
+  {
+    "src": "n214",
+    "dst": "n217",
+    "out_pid": 801,
+    "dst_pid": 801,
+    "flits": 0
+  },
+  {
+    "src": "n900000003",
+    "dst": "n168",
+    "out_pid": 802,
+    "dst_pid": 802,
+    "flits": 4
+  },
+  {
+    "src": "n66",
+    "dst": "n65",
+    "out_pid": 803,
+    "dst_pid": 803,
+    "flits": 0
+  },
+  {
+    "src": "n108",
+    "dst": "n107",
+    "out_pid": 804,
+    "dst_pid": 804,
+    "flits": 0
+  },
+  {
+    "src": "n70",
+    "dst": "n70",
+    "out_pid": 805,
+    "dst_pid": 805,
+    "flits": 0
+  },
+  {
+    "src": "n28",
+    "dst": "n66",
+    "out_pid": 806,
+    "dst_pid": 806,
+    "flits": 0
+  },
+  {
+    "src": "n204",
+    "dst": "n209",
+    "out_pid": 807,
+    "dst_pid": 807,
+    "flits": 0
+  },
+  {
+    "src": "n3",
+    "dst": "n81",
+    "out_pid": 808,
+    "dst_pid": 808,
+    "flits": 0
+  },
+  {
+    "src": "n120",
+    "dst": "n120",
+    "out_pid": 809,
+    "dst_pid": 809,
+    "flits": 0
+  },
+  {
+    "src": "n24",
+    "dst": "n24",
+    "out_pid": 810,
+    "dst_pid": 810,
+    "flits": 0
+  },
+  {
+    "src": "n130",
+    "dst": "n69",
+    "out_pid": 811,
+    "dst_pid": 811,
+    "flits": 0
+  },
+  {
+    "src": "n86",
+    "dst": "n95",
+    "out_pid": 812,
+    "dst_pid": 812,
+    "flits": 0
+  },
+  {
+    "src": "n137",
+    "dst": "n34",
+    "out_pid": 813,
+    "dst_pid": 813,
+    "flits": 0
+  },
+  {
+    "src": "n139",
+    "dst": "n140",
+    "out_pid": 814,
+    "dst_pid": 814,
+    "flits": 0
+  },
+  {
+    "src": "n148",
+    "dst": "n72",
+    "out_pid": 815,
+    "dst_pid": 815,
     "flits": 0
   },
   {
     "src": "n79",
-    "dst": "n78",
-    "out_pid": 622,
-    "dst_pid": 622,
+    "dst": "n80",
+    "out_pid": 816,
+    "dst_pid": 816,
+    "flits": 0
+  },
+  {
+    "src": "n162",
+    "dst": "n189",
+    "out_pid": 817,
+    "dst_pid": 817,
+    "flits": 0
+  },
+  {
+    "src": "n900000005",
+    "dst": "n176",
+    "out_pid": 818,
+    "dst_pid": 818,
+    "flits": 4
+  },
+  {
+    "src": "n900000009",
+    "dst": "n192",
+    "out_pid": 819,
+    "dst_pid": 819,
+    "flits": 4
+  },
+  {
+    "src": "n66",
+    "dst": "n64",
+    "out_pid": 820,
+    "dst_pid": 820,
+    "flits": 2
+  },
+  {
+    "src": "n152",
+    "dst": "n169",
+    "out_pid": 821,
+    "dst_pid": 821,
+    "flits": 0
+  },
+  {
+    "src": "n154",
+    "dst": "n173",
+    "out_pid": 822,
+    "dst_pid": 822,
+    "flits": 0
+  },
+  {
+    "src": "n193",
+    "dst": "n194",
+    "out_pid": 823,
+    "dst_pid": 823,
+    "flits": 0
+  },
+  {
+    "src": "n92",
+    "dst": "n900000018",
+    "out_pid": 824,
+    "dst_pid": 824,
+    "flits": 0
+  },
+  {
+    "src": "n124",
+    "dst": "n124",
+    "out_pid": 825,
+    "dst_pid": 825,
+    "flits": 0
+  },
+  {
+    "src": "n185",
+    "dst": "n187",
+    "out_pid": 826,
+    "dst_pid": 826,
+    "flits": 0
+  },
+  {
+    "src": "n211",
+    "dst": "n205",
+    "out_pid": 827,
+    "dst_pid": 827,
+    "flits": 0
+  },
+  {
+    "src": "n155",
+    "dst": "n156",
+    "out_pid": 828,
+    "dst_pid": 828,
+    "flits": 0
+  },
+  {
+    "src": "n177",
+    "dst": "n179",
+    "out_pid": 829,
+    "dst_pid": 829,
+    "flits": 0
+  },
+  {
+    "src": "n165",
+    "dst": "n166",
+    "out_pid": 830,
+    "dst_pid": 830,
+    "flits": 0
+  },
+  {
+    "src": "n160",
+    "dst": "n185",
+    "out_pid": 831,
+    "dst_pid": 831,
+    "flits": 0
+  },
+  {
+    "src": "n85",
+    "dst": "n86",
+    "out_pid": 832,
+    "dst_pid": 832,
+    "flits": 0
+  },
+  {
+    "src": "n72",
+    "dst": "n45",
+    "out_pid": 833,
+    "dst_pid": 833,
+    "flits": 0
+  },
+  {
+    "src": "n176",
+    "dst": "n61",
+    "out_pid": 834,
+    "dst_pid": 834,
+    "flits": 0
+  },
+  {
+    "src": "n73",
+    "dst": "n74",
+    "out_pid": 835,
+    "dst_pid": 835,
+    "flits": 0
+  },
+  {
+    "src": "n66",
+    "dst": "n135",
+    "out_pid": 836,
+    "dst_pid": 836,
+    "flits": 0
+  },
+  {
+    "src": "n173",
+    "dst": "n175",
+    "out_pid": 837,
+    "dst_pid": 837,
+    "flits": 0
+  },
+  {
+    "src": "n2",
+    "dst": "n75",
+    "out_pid": 838,
+    "dst_pid": 838,
+    "flits": 0
+  },
+  {
+    "src": "n115",
+    "dst": "n116",
+    "out_pid": 839,
+    "dst_pid": 839,
+    "flits": 0
+  },
+  {
+    "src": "n93",
+    "dst": "n115",
+    "out_pid": 840,
+    "dst_pid": 840,
+    "flits": 0
+  },
+  {
+    "src": "n213",
+    "dst": "n216",
+    "out_pid": 841,
+    "dst_pid": 841,
+    "flits": 0
+  },
+  {
+    "src": "n94",
+    "dst": "n119",
+    "out_pid": 842,
+    "dst_pid": 842,
+    "flits": 0
+  },
+  {
+    "src": "n53",
+    "dst": "n159",
+    "out_pid": 843,
+    "dst_pid": 843,
+    "flits": 0
+  },
+  {
+    "src": "n191",
+    "dst": "n192",
+    "out_pid": 844,
+    "dst_pid": 844,
+    "flits": 0
+  },
+  {
+    "src": "n47",
+    "dst": "n47",
+    "out_pid": 845,
+    "dst_pid": 845,
+    "flits": 0
+  },
+  {
+    "src": "n900000001",
+    "dst": "n3",
+    "out_pid": 846,
+    "dst_pid": 846,
+    "flits": 0
+  },
+  {
+    "src": "n99",
+    "dst": "n100",
+    "out_pid": 847,
+    "dst_pid": 847,
+    "flits": 0
+  },
+  {
+    "src": "n127",
+    "dst": "n128",
+    "out_pid": 848,
+    "dst_pid": 848,
+    "flits": 0
+  },
+  {
+    "src": "n53",
+    "dst": "n157",
+    "out_pid": 849,
+    "dst_pid": 849,
+    "flits": 0
+  },
+  {
+    "src": "n184",
+    "dst": "n62",
+    "out_pid": 850,
+    "dst_pid": 850,
+    "flits": 0
+  },
+  {
+    "src": "n149",
+    "dst": "n150",
+    "out_pid": 851,
+    "dst_pid": 851,
     "flits": 0
   },
   {
     "src": "n95",
-    "dst": "n73",
-    "out_pid": 623,
-    "dst_pid": 623,
+    "dst": "n900000017",
+    "out_pid": 852,
+    "dst_pid": 852,
     "flits": 0
   },
   {
-    "src": "n7",
-    "dst": "n90",
-    "out_pid": 624,
-    "dst_pid": 624,
-    "flits": 256
+    "src": "n215",
+    "dst": "n217",
+    "out_pid": 853,
+    "dst_pid": 853,
+    "flits": 0
   },
   {
-    "src": "n126",
-    "dst": "n27",
-    "out_pid": 625,
-    "dst_pid": 625,
+    "src": "n151",
+    "dst": "n152",
+    "out_pid": 854,
+    "dst_pid": 854,
+    "flits": 0
+  },
+  {
+    "src": "n218",
+    "dst": "n129",
+    "out_pid": 855,
+    "dst_pid": 855,
+    "flits": 0
+  },
+  {
+    "src": "n128",
+    "dst": "n127",
+    "out_pid": 856,
+    "dst_pid": 856,
+    "flits": 0
+  },
+  {
+    "src": "n55",
+    "dst": "n54",
+    "out_pid": 857,
+    "dst_pid": 857,
+    "flits": 0
+  },
+  {
+    "src": "n212",
+    "dst": "n216",
+    "out_pid": 858,
+    "dst_pid": 858,
+    "flits": 0
+  },
+  {
+    "src": "n40",
+    "dst": "n41",
+    "out_pid": 859,
+    "dst_pid": 859,
+    "flits": 0
+  },
+  {
+    "src": "n178",
+    "dst": "n177",
+    "out_pid": 860,
+    "dst_pid": 860,
+    "flits": 0
+  },
+  {
+    "src": "n208",
+    "dst": "n211",
+    "out_pid": 861,
+    "dst_pid": 861,
+    "flits": 0
+  },
+  {
+    "src": "n91",
+    "dst": "n107",
+    "out_pid": 862,
+    "dst_pid": 862,
+    "flits": 0
+  },
+  {
+    "src": "n5",
+    "dst": "n4",
+    "out_pid": 863,
+    "dst_pid": 863,
+    "flits": 1
+  },
+  {
+    "src": "n215",
+    "dst": "n217",
+    "out_pid": 864,
+    "dst_pid": 864,
+    "flits": 0
+  },
+  {
+    "src": "n147",
+    "dst": "n148",
+    "out_pid": 865,
+    "dst_pid": 865,
+    "flits": 0
+  },
+  {
+    "src": "n173",
+    "dst": "n174",
+    "out_pid": 866,
+    "dst_pid": 866,
+    "flits": 0
+  },
+  {
+    "src": "n0",
+    "dst": "n1",
+    "out_pid": 867,
+    "dst_pid": 867,
+    "flits": 98
+  },
+  {
+    "src": "n2",
+    "dst": "n73",
+    "out_pid": 868,
+    "dst_pid": 868,
+    "flits": 0
+  },
+  {
+    "src": "n75",
+    "dst": "n76",
+    "out_pid": 869,
+    "dst_pid": 869,
+    "flits": 0
+  },
+  {
+    "src": "n216",
+    "dst": "n218",
+    "out_pid": 870,
+    "dst_pid": 870,
+    "flits": 0
+  },
+  {
+    "src": "n139",
+    "dst": "n34",
+    "out_pid": 871,
+    "dst_pid": 871,
+    "flits": 0
+  },
+  {
+    "src": "n196",
+    "dst": "n63",
+    "out_pid": 872,
+    "dst_pid": 872,
+    "flits": 0
+  },
+  {
+    "src": "n65",
+    "dst": "n61",
+    "out_pid": 873,
+    "dst_pid": 873,
+    "flits": 2
+  },
+  {
+    "src": "n187",
+    "dst": "n188",
+    "out_pid": 874,
+    "dst_pid": 874,
+    "flits": 0
+  },
+  {
+    "src": "n205",
+    "dst": "n206",
+    "out_pid": 875,
+    "dst_pid": 875,
+    "flits": 0
+  },
+  {
+    "src": "n203",
+    "dst": "n204",
+    "out_pid": 876,
+    "dst_pid": 876,
+    "flits": 0
+  },
+  {
+    "src": "n33",
+    "dst": "n139",
+    "out_pid": 877,
+    "dst_pid": 877,
+    "flits": 0
+  },
+  {
+    "src": "n38",
+    "dst": "n203",
+    "out_pid": 878,
+    "dst_pid": 878,
+    "flits": 0
+  },
+  {
+    "src": "n71",
+    "dst": "n47",
+    "out_pid": 879,
+    "dst_pid": 879,
+    "flits": 0
+  },
+  {
+    "src": "n83",
+    "dst": "n84",
+    "out_pid": 880,
+    "dst_pid": 880,
+    "flits": 0
+  },
+  {
+    "src": "n145",
+    "dst": "n144",
+    "out_pid": 881,
+    "dst_pid": 881,
+    "flits": 0
+  },
+  {
+    "src": "n131",
+    "dst": "n132",
+    "out_pid": 882,
+    "dst_pid": 882,
+    "flits": 0
+  },
+  {
+    "src": "n169",
+    "dst": "n171",
+    "out_pid": 883,
+    "dst_pid": 883,
+    "flits": 0
+  },
+  {
+    "src": "n115",
+    "dst": "n214",
+    "out_pid": 884,
+    "dst_pid": 884,
+    "flits": 0
+  },
+  {
+    "src": "n103",
+    "dst": "n212",
+    "out_pid": 885,
+    "dst_pid": 885,
+    "flits": 0
+  },
+  {
+    "src": "n6",
+    "dst": "n4",
+    "out_pid": 886,
+    "dst_pid": 886,
+    "flits": 6
+  },
+  {
+    "src": "n182",
+    "dst": "n181",
+    "out_pid": 887,
+    "dst_pid": 887,
+    "flits": 0
+  },
+  {
+    "src": "n47",
+    "dst": "n51",
+    "out_pid": 888,
+    "dst_pid": 888,
+    "flits": 0
+  },
+  {
+    "src": "n4",
+    "dst": "n87",
+    "out_pid": 889,
+    "dst_pid": 889,
+    "flits": 0
+  },
+  {
+    "src": "n39",
+    "dst": "n42",
+    "out_pid": 890,
+    "dst_pid": 890,
+    "flits": 0
+  },
+  {
+    "src": "n61",
+    "dst": "n64",
+    "out_pid": 891,
+    "dst_pid": 891,
     "flits": 0
   },
   {
     "src": "n133",
+    "dst": "n67",
+    "out_pid": 892,
+    "dst_pid": 892,
+    "flits": 0
+  },
+  {
+    "src": "n65",
+    "dst": "n900000000",
+    "out_pid": 893,
+    "dst_pid": 893,
+    "flits": 0
+  },
+  {
+    "src": "n218",
+    "dst": "n131",
+    "out_pid": 894,
+    "dst_pid": 894,
+    "flits": 0
+  },
+  {
+    "src": "n132",
+    "dst": "n70",
+    "out_pid": 895,
+    "dst_pid": 895,
+    "flits": 0
+  },
+  {
+    "src": "n157",
+    "dst": "n158",
+    "out_pid": 896,
+    "dst_pid": 896,
+    "flits": 0
+  },
+  {
+    "src": "n120",
+    "dst": "n119",
+    "out_pid": 897,
+    "dst_pid": 897,
+    "flits": 0
+  },
+  {
+    "src": "n185",
+    "dst": "n186",
+    "out_pid": 898,
+    "dst_pid": 898,
+    "flits": 0
+  },
+  {
+    "src": "n90",
+    "dst": "n103",
+    "out_pid": 899,
+    "dst_pid": 899,
+    "flits": 0
+  },
+  {
+    "src": "n88",
+    "dst": "n96",
+    "out_pid": 900,
+    "dst_pid": 900,
+    "flits": 0
+  },
+  {
+    "src": "n37",
+    "dst": "n146",
+    "out_pid": 901,
+    "dst_pid": 901,
+    "flits": 0
+  },
+  {
+    "src": "n900000008",
+    "dst": "n188",
+    "out_pid": 902,
+    "dst_pid": 902,
+    "flits": 4
+  },
+  {
+    "src": "n201",
+    "dst": "n202",
+    "out_pid": 903,
+    "dst_pid": 903,
+    "flits": 0
+  },
+  {
+    "src": "n206",
+    "dst": "n207",
+    "out_pid": 904,
+    "dst_pid": 904,
+    "flits": 0
+  },
+  {
+    "src": "n112",
+    "dst": "n112",
+    "out_pid": 905,
+    "dst_pid": 905,
+    "flits": 0
+  },
+  {
+    "src": "n159",
+    "dst": "n160",
+    "out_pid": 906,
+    "dst_pid": 906,
+    "flits": 0
+  },
+  {
+    "src": "n199",
+    "dst": "n200",
+    "out_pid": 907,
+    "dst_pid": 907,
+    "flits": 0
+  },
+  {
+    "src": "n900000007",
+    "dst": "n184",
+    "out_pid": 908,
+    "dst_pid": 908,
+    "flits": 4
+  },
+  {
+    "src": "n81",
+    "dst": "n82",
+    "out_pid": 909,
+    "dst_pid": 909,
+    "flits": 0
+  },
+  {
+    "src": "n95",
+    "dst": "n123",
+    "out_pid": 910,
+    "dst_pid": 910,
+    "flits": 0
+  },
+  {
+    "src": "n212",
+    "dst": "n216",
+    "out_pid": 911,
+    "dst_pid": 911,
+    "flits": 0
+  },
+  {
+    "src": "n180",
+    "dst": "n62",
+    "out_pid": 912,
+    "dst_pid": 912,
+    "flits": 0
+  },
+  {
+    "src": "n63",
+    "dst": "n64",
+    "out_pid": 913,
+    "dst_pid": 913,
+    "flits": 0
+  },
+  {
+    "src": "n62",
+    "dst": "n64",
+    "out_pid": 914,
+    "dst_pid": 914,
+    "flits": 0
+  },
+  {
+    "src": "n77",
+    "dst": "n78",
+    "out_pid": 915,
+    "dst_pid": 915,
+    "flits": 0
+  },
+  {
+    "src": "n204",
+    "dst": "n209",
+    "out_pid": 916,
+    "dst_pid": 916,
+    "flits": 0
+  },
+  {
+    "src": "n72",
+    "dst": "n72",
+    "out_pid": 917,
+    "dst_pid": 917,
+    "flits": 0
+  },
+  {
+    "src": "n165",
+    "dst": "n167",
+    "out_pid": 918,
+    "dst_pid": 918,
+    "flits": 0
+  },
+  {
+    "src": "n74",
+    "dst": "n89",
+    "out_pid": 919,
+    "dst_pid": 919,
+    "flits": 0
+  },
+  {
+    "src": "n3",
+    "dst": "n83",
+    "out_pid": 920,
+    "dst_pid": 920,
+    "flits": 0
+  },
+  {
+    "src": "n116",
+    "dst": "n116",
+    "out_pid": 921,
+    "dst_pid": 921,
+    "flits": 0
+  },
+  {
+    "src": "n134",
+    "dst": "n133",
+    "out_pid": 922,
+    "dst_pid": 922,
+    "flits": 0
+  },
+  {
+    "src": "n45",
+    "dst": "n49",
+    "out_pid": 923,
+    "dst_pid": 923,
+    "flits": 0
+  },
+  {
+    "src": "n189",
+    "dst": "n190",
+    "out_pid": 924,
+    "dst_pid": 924,
+    "flits": 0
+  },
+  {
+    "src": "n89",
+    "dst": "n99",
+    "out_pid": 925,
+    "dst_pid": 925,
+    "flits": 0
+  },
+  {
+    "src": "n104",
+    "dst": "n103",
+    "out_pid": 926,
+    "dst_pid": 926,
+    "flits": 0
+  },
+  {
+    "src": "n76",
+    "dst": "n90",
+    "out_pid": 927,
+    "dst_pid": 927,
+    "flits": 0
+  },
+  {
+    "src": "n82",
+    "dst": "n93",
+    "out_pid": 928,
+    "dst_pid": 928,
+    "flits": 0
+  },
+  {
+    "src": "n70",
+    "dst": "n24",
+    "out_pid": 929,
+    "dst_pid": 929,
+    "flits": 0
+  },
+  {
+    "src": "n135",
     "dst": "n136",
-    "out_pid": 626,
-    "dst_pid": 626,
+    "out_pid": 930,
+    "dst_pid": 930,
     "flits": 0
   },
   {
-    "src": "n63",
-    "dst": "n1",
-    "out_pid": 627,
-    "dst_pid": 627,
-    "flits": 128
-  },
-  {
-    "src": "n19",
-    "dst": "n111",
-    "out_pid": 628,
-    "dst_pid": 628,
+    "src": "n144",
+    "dst": "n37",
+    "out_pid": 931,
+    "dst_pid": 931,
     "flits": 0
   },
   {
-    "src": "n63",
-    "dst": "n3",
-    "out_pid": 629,
-    "dst_pid": 629,
-    "flits": 128
+    "src": "n181",
+    "dst": "n182",
+    "out_pid": 932,
+    "dst_pid": 932,
+    "flits": 0
+  },
+  {
+    "src": "n100",
+    "dst": "n99",
+    "out_pid": 933,
+    "dst_pid": 933,
+    "flits": 0
+  },
+  {
+    "src": "n138",
+    "dst": "n137",
+    "out_pid": 934,
+    "dst_pid": 934,
+    "flits": 0
+  },
+  {
+    "src": "n108",
+    "dst": "n108",
+    "out_pid": 935,
+    "dst_pid": 935,
+    "flits": 0
+  },
+  {
+    "src": "n124",
+    "dst": "n123",
+    "out_pid": 936,
+    "dst_pid": 936,
+    "flits": 0
+  },
+  {
+    "src": "n22",
+    "dst": "n26",
+    "out_pid": 937,
+    "dst_pid": 937,
+    "flits": 0
+  },
+  {
+    "src": "n107",
+    "dst": "n108",
+    "out_pid": 938,
+    "dst_pid": 938,
+    "flits": 0
+  },
+  {
+    "src": "n170",
+    "dst": "n169",
+    "out_pid": 939,
+    "dst_pid": 939,
+    "flits": 0
+  },
+  {
+    "src": "n35",
+    "dst": "n36",
+    "out_pid": 940,
+    "dst_pid": 940,
+    "flits": 0
+  },
+  {
+    "src": "n177",
+    "dst": "n178",
+    "out_pid": 941,
+    "dst_pid": 941,
+    "flits": 0
+  },
+  {
+    "src": "n159",
+    "dst": "n160",
+    "out_pid": 942,
+    "dst_pid": 942,
+    "flits": 0
+  },
+  {
+    "src": "n207",
+    "dst": "n39",
+    "out_pid": 943,
+    "dst_pid": 943,
+    "flits": 0
+  },
+  {
+    "src": "n161",
+    "dst": "n162",
+    "out_pid": 944,
+    "dst_pid": 944,
+    "flits": 0
+  },
+  {
+    "src": "n78",
+    "dst": "n91",
+    "out_pid": 945,
+    "dst_pid": 945,
+    "flits": 0
+  },
+  {
+    "src": "n202",
+    "dst": "n201",
+    "out_pid": 946,
+    "dst_pid": 946,
+    "flits": 0
+  },
+  {
+    "src": "n41",
+    "dst": "n42",
+    "out_pid": 947,
+    "dst_pid": 947,
+    "flits": 0
+  },
+  {
+    "src": "n163",
+    "dst": "n164",
+    "out_pid": 948,
+    "dst_pid": 948,
+    "flits": 0
+  },
+  {
+    "src": "n52",
+    "dst": "n149",
+    "out_pid": 949,
+    "dst_pid": 949,
+    "flits": 0
+  },
+  {
+    "src": "n75",
+    "dst": "n76",
+    "out_pid": 950,
+    "dst_pid": 950,
+    "flits": 0
+  },
+  {
+    "src": "n55",
+    "dst": "n52",
+    "out_pid": 951,
+    "dst_pid": 951,
+    "flits": 0
+  },
+  {
+    "src": "n161",
+    "dst": "n162",
+    "out_pid": 952,
+    "dst_pid": 952,
+    "flits": 0
   }
 ];
 
 const nodeById = {};
 nodes.forEach(n => nodeById[n.id] = n);
 
-const g = new dagre.graphlib.Graph();
+// Multigraph: Bufferize (and others) can have two DAM edges between the same
+// (producer, consumer) — data + token. graphlib's default graph overwrites
+// duplicate endpoints; unique edge names keep every channel visible.
+const g = new dagre.graphlib.Graph({ multigraph: true });
 g.setGraph({ rankdir:'TB', nodesep:22, ranksep:55, marginx:30, marginy:30 });
 g.setDefaultEdgeLabel(() => ({}));
 
@@ -3742,17 +6236,24 @@ nodes.forEach(n => {
   g.setNode(n.id, { width: w, height: h, ...n });
 });
 edges.forEach(e => {
-  if (e.src !== e.dst) {
-    g.setEdge(e.src, e.dst, { ...e });
-  }
+  const edgeName = 'ch' + e.out_pid;
+  g.setEdge(e.src, e.dst, { ...e }, edgeName);
 });
 dagre.layout(g);
 
 const svg = document.getElementById('dag-svg');
 const graph = g.graph();
-svg.setAttribute('width', graph.width + 60);
-svg.setAttribute('height', graph.height + 60);
-svg.setAttribute('viewBox', `0 0 ${graph.width+60} ${graph.height+60}`);
+const GW = graph.width + 60, GH = graph.height + 60;
+svg.setAttribute('viewBox', `0 0 ${GW} ${GH}`);
+svg.setAttribute('width', '100%');
+svg.removeAttribute('height');
+svg.setAttribute('preserveAspectRatio', 'xMinYMin meet');
+const initialVB = { x: 0, y: 0, w: GW, h: GH };
+let syncPanCursor = () => {};
+function setViewBox(vb) {
+  svg.setAttribute('viewBox', `${vb.x} ${vb.y} ${vb.w} ${vb.h}`);
+  syncPanCursor();
+}
 
 svg.innerHTML = `<defs>
   <marker id="arr" viewBox="0 0 10 6" refX="10" refY="3" markerWidth="7" markerHeight="5"
@@ -3765,11 +6266,18 @@ svg.innerHTML = `<defs>
     <feComposite in2="b" operator="in"/>
     <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
   </filter>
+  <filter id="glow-err" x="-30%" y="-30%" width="160%" height="160%">
+    <feGaussianBlur stdDeviation="5" result="b"/>
+    <feFlood flood-color="#ef5350" flood-opacity="0.35"/>
+    <feComposite in2="b" operator="in"/>
+    <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+  </filter>
 </defs>`;
 
-g.edges().forEach(e => {
-  const ed = g.edge(e);
+g.edges().forEach(edgeObj => {
+  const ed = g.edge(edgeObj);
   const pts = ed.points;
+  if (!pts || !pts.length) return;
   const d = pts.map((p,j) => (j===0?'M':'L')+p.x.toFixed(1)+','+p.y.toFixed(1)).join(' ');
   const hasFlits = ed.flits > 0;
   const path = document.createElementNS(NS, 'path');
@@ -3780,8 +6288,8 @@ g.edges().forEach(e => {
   path.setAttribute('opacity', hasFlits ? '0.65' : '0.25');
   path.setAttribute('marker-end', hasFlits ? 'url(#arr-active)' : 'url(#arr)');
   path.classList.add('dag-edge');
-  path.dataset.src = e.v;
-  path.dataset.dst = e.w;
+  path.dataset.src = edgeObj.v;
+  path.dataset.dst = edgeObj.w;
   svg.appendChild(path);
 
   const mp = pts[Math.floor(pts.length/2)];
@@ -3794,8 +6302,8 @@ g.edges().forEach(e => {
   lbl.setAttribute('pointer-events', 'none');
   lbl.textContent = `ch${ed.out_pid}→ch${ed.dst_pid}` + (ed.flits ? ` [${ed.flits}]` : '');
   lbl.classList.add('dag-edge-lbl');
-  lbl.dataset.src = e.v;
-  lbl.dataset.dst = e.w;
+  lbl.dataset.src = edgeObj.v;
+  lbl.dataset.dst = edgeObj.w;
   svg.appendChild(lbl);
 });
 
@@ -3815,12 +6323,13 @@ g.nodes().forEach(id => {
   rect.setAttribute('rx', '8'); rect.setAttribute('fill', sc.bg);
   rect.setAttribute('stroke', sc.stroke); rect.setAttribute('stroke-width', '1.5');
   if (n.status === 'pending') rect.setAttribute('filter', 'url(#glow-pend)');
+  if (n.status === 'error') rect.setAttribute('filter', 'url(#glow-err)');
   grp.appendChild(rect);
 
   const title = document.createElementNS(NS, 'text');
   title.setAttribute('x', x + 12); title.setAttribute('y', y + 16);
   title.setAttribute('font-size', '12'); title.setAttribute('font-weight', '700');
-  title.setAttribute('fill', '#7ec8e3'); title.setAttribute('pointer-events', 'none');
+  title.setAttribute('fill', n.status === 'error' ? '#ffcdd2' : '#7ec8e3'); title.setAttribute('pointer-events', 'none');
   title.setAttribute('font-family', "monospace");
   title.textContent = `${n.operator}  (n${n.sid})`;
   grp.appendChild(title);
@@ -3837,7 +6346,7 @@ g.nodes().forEach(id => {
     const t = document.createElementNS(NS, 'text');
     t.setAttribute('x', x + 12); t.setAttribute('y', y + 44 + i * 13);
     t.setAttribute('font-size', '9');
-    t.setAttribute('fill', line.includes('⏳') ? '#ffc107' : (line.includes('✓') ? '#7ec8e3' : '#666'));
+    t.setAttribute('fill', line.startsWith('ERROR:') ? '#ef5350' : (line.includes('⏳') ? '#ffc107' : (line.includes('✓') ? '#7ec8e3' : '#666')));
     t.setAttribute('pointer-events', 'none');
     t.setAttribute('font-family', "monospace");
     t.textContent = line;
@@ -3869,6 +6378,242 @@ g.nodes().forEach(id => {
 
   svg.appendChild(grp);
 });
+
+// Box zoom after graph exists so SVG layout + getScreenCTM() are valid.
+const graphViewport = document.getElementById('graph-viewport');
+const zoomMarquee = document.getElementById('zoom-marquee');
+const btnBoxZoom = document.getElementById('btn-box-zoom');
+const btnResetView = document.getElementById('btn-reset-view');
+const zoomHint = document.getElementById('zoom-hint');
+
+const ENHANCE_SPLASH = [
+  '🔍 ENHANCE!! 🕵️‍♀️',
+  '✨ E N H A N C E ✨ (CSI MODE)',
+  '🔬 ENHANCE… ENHANCE… 📡✨ MOAR PIXELS',
+  '🖥️ ENHANCE! 🎬 *beep boop*',
+  '⬆️ ENHANCE ⬆️ 🔎 (yes, really)',
+  '🤖 🔥 ENHANCE-9000 ULTRA PLUS',
+  '🧪 ZOOMY ZOOM ENHANCE GO BRRR',
+  '👁️ I CAN SEE THE FLITS NOW 👁️',
+  '📼 ENHANCE TRACK 7… ENHANCE TRACK 7…',
+  '🐕‍🦺 good boy detected… ENHANCE',
+  '🌈 MAXIMUM GOOFY ENHANCE 🌈',
+];
+
+const ENHANCE_DEBRIS = ['✨', '🧪', '📼', '👁️', '🐕', '💾', '🔊', '❗', '🎺', '⭐'];
+
+function flashEnhance() {
+  const el = document.getElementById('zoom-enhance-flash');
+  if (!el) return;
+  const msg = ENHANCE_SPLASH[(Math.random() * ENHANCE_SPLASH.length) | 0];
+  const spin = (Math.random() * 28 - 14).toFixed(1);
+  const skew = (Math.random() * 14 - 7).toFixed(1);
+  const xPct = 30 + Math.random() * 40;
+  const yPct = 22 + Math.random() * 28;
+  el.style.setProperty('--ze-spin', spin + 'deg');
+  el.style.setProperty('--ze-skew', skew + 'deg');
+  el.style.setProperty('--ze-skew-inv', (-parseFloat(skew)).toFixed(1) + 'deg');
+  el.style.setProperty('--ze-x', xPct + '%');
+  el.style.setProperty('--ze-y', yPct + '%');
+  el.replaceChildren();
+  const stack = document.createElement('span');
+  stack.className = 'ze-stack';
+  const back = document.createElement('span');
+  back.className = 'ze-back';
+  back.textContent = msg;
+  const front = document.createElement('span');
+  front.className = 'ze-front';
+  front.textContent = msg;
+  stack.appendChild(back);
+  stack.appendChild(front);
+  el.appendChild(stack);
+  const nDebris = 5 + ((Math.random() * 4) | 0);
+  for (let i = 0; i < nDebris; i++) {
+    const d = document.createElement('span');
+    d.className = 'ze-debris';
+    d.textContent = ENHANCE_DEBRIS[(Math.random() * ENHANCE_DEBRIS.length) | 0];
+    const ang = (Math.PI * 2 * i) / nDebris + Math.random();
+    const dist = 80 + Math.random() * 100;
+    d.style.setProperty('--ox', Math.cos(ang) * dist + 'px');
+    d.style.setProperty('--oy', Math.sin(ang) * dist + 'px');
+    d.style.left = '50%';
+    d.style.top = '50%';
+    d.style.marginLeft = '-0.5em';
+    d.style.marginTop = '-0.5em';
+    el.appendChild(d);
+  }
+  el.classList.remove('show');
+  void el.offsetWidth;
+  el.classList.add('show');
+  setTimeout(() => {
+    el.classList.remove('show');
+    el.replaceChildren();
+  }, 1720);
+}
+
+function clientToSvgRectFallback(clientX, clientY) {
+  const r = svg.getBoundingClientRect();
+  const vb = svg.viewBox.baseVal;
+  if (r.width < 1e-6 || r.height < 1e-6) return null;
+  return {
+    x: vb.x + (clientX - r.left) * (vb.width / r.width),
+    y: vb.y + (clientY - r.top) * (vb.height / r.height),
+  };
+}
+
+function clientToSvg(clientX, clientY) {
+  try {
+    const pt = svg.createSVGPoint();
+    pt.x = clientX;
+    pt.y = clientY;
+    const ctm = svg.getScreenCTM();
+    if (!ctm) return clientToSvgRectFallback(clientX, clientY);
+    const p = pt.matrixTransform(ctm.inverse());
+    return { x: p.x, y: p.y };
+  } catch (_) {
+    return clientToSvgRectFallback(clientX, clientY);
+  }
+}
+
+let boxZoomOn = false;
+let marqueeDrag = null;
+let panDrag = null;
+
+function readViewBox() {
+  const vb = svg.viewBox.baseVal;
+  return { x: vb.x, y: vb.y, w: vb.width, h: vb.height };
+}
+
+function isAtFullExtent() {
+  const v = readViewBox();
+  return (
+    Math.abs(v.x - initialVB.x) < 0.5 &&
+    Math.abs(v.y - initialVB.y) < 0.5 &&
+    Math.abs(v.w - initialVB.w) < 0.5 &&
+    Math.abs(v.h - initialVB.h) < 0.5
+  );
+}
+
+function setBoxZoomMode(on) {
+  boxZoomOn = on;
+  if (btnBoxZoom) btnBoxZoom.classList.toggle('active', on);
+  if (graphViewport) graphViewport.classList.toggle('box-zoom-on', on);
+  syncPanCursor();
+}
+
+function syncMarqueeClient(cx0, cy0, cx1, cy1) {
+  if (!graphViewport || !zoomMarquee) return;
+  const r = graphViewport.getBoundingClientRect();
+  zoomMarquee.style.left = `${Math.min(cx0, cx1) - r.left}px`;
+  zoomMarquee.style.top = `${Math.min(cy0, cy1) - r.top}px`;
+  zoomMarquee.style.width = `${Math.abs(cx1 - cx0)}px`;
+  zoomMarquee.style.height = `${Math.abs(cy1 - cy0)}px`;
+  zoomMarquee.removeAttribute('hidden');
+}
+
+function hideMarquee() {
+  if (zoomMarquee) zoomMarquee.setAttribute('hidden', '');
+}
+
+function onBoxZoomMouseUp(ev) {
+  if (!marqueeDrag) return;
+  const { x0, y0 } = marqueeDrag;
+  marqueeDrag = null;
+  hideMarquee();
+  const dx = Math.abs(ev.clientX - x0);
+  const dy = Math.abs(ev.clientY - y0);
+  if (dx < 12 || dy < 12) return;
+  const p0 = clientToSvg(x0, y0);
+  const p1 = clientToSvg(ev.clientX, ev.clientY);
+  if (!p0 || !p1) return;
+  let zx = Math.min(p0.x, p1.x), zy = Math.min(p0.y, p1.y);
+  let zw = Math.abs(p1.x - p0.x), zh = Math.abs(p1.y - p0.y);
+  if (zw < 4 || zh < 4) return;
+  zx = Math.max(0, Math.min(zx, GW - zw));
+  zy = Math.max(0, Math.min(zy, GH - zh));
+  zw = Math.min(zw, GW - zx);
+  zh = Math.min(zh, GH - zy);
+  setViewBox({ x: zx, y: zy, w: zw, h: zh });
+  flashEnhance();
+  setBoxZoomMode(false);
+}
+
+if (graphViewport && zoomMarquee && btnBoxZoom && btnResetView && zoomHint) {
+  syncPanCursor = function () {
+    if (graphViewport) {
+      graphViewport.classList.toggle('pan-ready', !isAtFullExtent() && !boxZoomOn);
+    }
+    if (zoomHint) {
+      if (boxZoomOn) zoomHint.textContent = 'Drag a rectangle on the graph to zoom in.';
+      else if (!isAtFullExtent()) zoomHint.textContent = 'Drag to pan the graph.';
+      else zoomHint.textContent = '';
+    }
+  };
+
+  btnBoxZoom.addEventListener('click', () => setBoxZoomMode(!boxZoomOn));
+  btnResetView.addEventListener('click', () => {
+    setBoxZoomMode(false);
+    if (graphViewport) graphViewport.classList.remove('panning');
+    panDrag = null;
+    setViewBox({ ...initialVB });
+  });
+  graphViewport.addEventListener('mousedown', (ev) => {
+    if (ev.button !== 0) return;
+    if (boxZoomOn) {
+      ev.preventDefault();
+      marqueeDrag = { x0: ev.clientX, y0: ev.clientY };
+      syncMarqueeClient(ev.clientX, ev.clientY, ev.clientX, ev.clientY);
+      return;
+    }
+    if (!isAtFullExtent()) {
+      ev.preventDefault();
+      panDrag = { x0: ev.clientX, y0: ev.clientY, vb: readViewBox() };
+      graphViewport.classList.add('panning');
+    }
+  });
+  window.addEventListener('mousemove', (ev) => {
+    if (marqueeDrag) {
+      syncMarqueeClient(marqueeDrag.x0, marqueeDrag.y0, ev.clientX, ev.clientY);
+      return;
+    }
+    if (!panDrag) return;
+    ev.preventDefault();
+    const rect = svg.getBoundingClientRect();
+    if (rect.width < 1e-6 || rect.height < 1e-6) return;
+    const sx = panDrag.vb.w / rect.width;
+    const sy = panDrag.vb.h / rect.height;
+    let nx = panDrag.vb.x - (ev.clientX - panDrag.x0) * sx;
+    let ny = panDrag.vb.y - (ev.clientY - panDrag.y0) * sy;
+    nx = Math.max(0, Math.min(nx, GW - panDrag.vb.w));
+    ny = Math.max(0, Math.min(ny, GH - panDrag.vb.h));
+    setViewBox({ x: nx, y: ny, w: panDrag.vb.w, h: panDrag.vb.h });
+  });
+  window.addEventListener('mouseup', (ev) => {
+    if (marqueeDrag) {
+      onBoxZoomMouseUp(ev);
+      return;
+    }
+    if (panDrag) {
+      graphViewport.classList.remove('panning');
+      panDrag = null;
+      syncPanCursor();
+    }
+  });
+  window.addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Escape') return;
+    if (marqueeDrag) {
+      marqueeDrag = null;
+      hideMarquee();
+    }
+    if (panDrag) {
+      graphViewport.classList.remove('panning');
+      panDrag = null;
+    }
+    setBoxZoomMode(false);
+    syncPanCursor();
+  });
+  syncPanCursor();
+}
 
 const tip = document.getElementById('tooltip');
 const allEdges = document.querySelectorAll('.dag-edge');
@@ -3909,6 +6654,11 @@ allNodes.forEach(el => {
       });
     }
     if (n.targets && n.targets.length) html += '\n\n' + n.targets.join(' · ');
+    const errs = n.errors || [];
+    if (errs.length) {
+      html += '\n\nErrors (' + errs.length + '):';
+      errs.forEach(e => { html += '\n  ' + (e.code||'?') + ' @t' + e.tick + ': ' + (e.detail||''); });
+    }
     tip.textContent = html;
     tip.style.display = 'block';
     highlight(el.dataset.id);
@@ -3922,12 +6672,16 @@ allNodes.forEach(el => {
 
 const cardsDiv = document.getElementById('cards');
 nodes.forEach(n => {
-  const color = '#4a90d9';
+  const color = n.status === 'error' ? '#c62828' : '#4a90d9';
   const sc = n.status;
   let pidHtml = '';
   const pids = n.pid_lines || [];
   if (pids.length) {
-    pidHtml = pids.map(l => `<tr><td colspan="4" style="font-size:12px;color:#bbb;padding:3px 8px"><code>${l.replace(/</g,'&lt;')}</code></td></tr>`).join('');
+    pidHtml = pids.map(l => {
+      const err = l.startsWith('ERROR:');
+      const col = err ? '#ffcdd2' : '#bbb';
+      return `<tr><td colspan="4" style="font-size:12px;color:${col};padding:3px 8px"><code>${l.replace(/</g,'&lt;')}</code></td></tr>`;
+    }).join('');
   } else {
     pidHtml = '<tr><td colspan="4" class="no-trace">No inbound trace</td></tr>';
   }

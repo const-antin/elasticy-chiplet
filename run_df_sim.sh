@@ -4,12 +4,17 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 
 TIMEOUT=${1:-15}
 TEST=${2:-pb_pnr::test::attention_layernorm_phased_3phase}
+# Args from $3 onward go to the test harness (e.g. `--ignored` for tests marked #[ignore]).
+EXTRA_TEST_ARGS=("${@:3}")
+# Output artifact names follow the test (the script used to always write attention_layernorm paths).
+TEST_SLUG=$(printf '%s' "$TEST" | tr ':' '_')
+OUT_STEM="examples/df_prepack_${TEST_SLUG}"
 OUT_DIR=$(mktemp -d)
 TRACE="$OUT_DIR/trace.jsonl"
 GRAPH="$OUT_DIR/graph.json"
-VIZ="examples/df_prepack_attention_layernorm_p1_viz.html"
-TRACE_OUT="examples/df_prepack_attention_layernorm_p1_trace.jsonl"
-GRAPH_OUT="examples/df_prepack_attention_layernorm_p1_graph.json"
+VIZ="${OUT_STEM}_viz.html"
+TRACE_OUT="${OUT_STEM}_trace.jsonl"
+GRAPH_OUT="${OUT_STEM}_graph.json"
 
 echo "=== hwsim-df sim: test=$TEST  timeout=${TIMEOUT}s ==="
 echo "    trace  → $TRACE"
@@ -23,7 +28,7 @@ HWSIM_DF_TRACE=jsonl \
 HWSIM_DF_TRACE_FILE="$TRACE" \
 HWSIM_DF_GRAPH_JSON="$GRAPH" \
 HWSIM_DF_SIM_TIMEOUT_SECS="$TIMEOUT" \
-cargo test -p hwsim --lib -- --exact "$TEST" --nocapture
+cargo test -p hwsim --lib -- --exact "$TEST" ${EXTRA_TEST_ARGS[@]+"${EXTRA_TEST_ARGS[@]}"} --nocapture
 
 echo
 echo "=== trace: $(wc -l < "$TRACE") events ==="

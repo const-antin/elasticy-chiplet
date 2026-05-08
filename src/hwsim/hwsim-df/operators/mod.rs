@@ -2,9 +2,11 @@
 //! See `crate::hwsim::hwsim_df::data::Message` — wire format stays minimal.
 
 mod address_readers;
+mod one_hot_routing;
 mod accum;
 mod accum_big_tile;
 mod accum_retile;
+mod big_accum_retile;
 mod binary_map;
 mod broadcast;
 mod deparallelize;
@@ -21,6 +23,7 @@ mod passthrough;
 mod printer;
 mod promote;
 mod promote_outer;
+mod inline_outer_end;
 mod repeat_ref;
 mod repeat_static;
 mod reassemble;
@@ -39,6 +42,7 @@ pub use address_readers::{DynamicAddressReader, LinearAddressReader, RandomAddre
 pub use accum::Accum;
 pub use accum_big_tile::AccumBigTile;
 pub use accum_retile::AccumRetile;
+pub use big_accum_retile::BigAccumRetile;
 pub use binary_map::BinaryMap;
 pub use broadcast::Broadcast;
 pub use deparallelize::Deparallelize;
@@ -54,6 +58,7 @@ pub use passthrough::Passthrough;
 pub use printer::Printer;
 pub use promote::Promote;
 pub use promote_outer::PromoteOuter;
+pub use inline_outer_end::InlineOuterEnd;
 pub use repeat_ref::RepeatRef;
 pub use repeat_static::RepeatStatic;
 pub use reshape::Reshape;

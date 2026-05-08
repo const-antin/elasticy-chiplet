@@ -73,6 +73,7 @@ impl Context for ExpandRef {
                             end: tr.end,
                             dealloc: if consume { r.dealloc } else { false },
                         }),
+                        Message::End => Message::End,
                     };
                     enqueue_now(&self.time, &self.output, out);
                     // BSV: ref always advances on output ack; data only when consume_data.

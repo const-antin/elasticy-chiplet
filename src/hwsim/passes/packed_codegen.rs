@@ -50,6 +50,8 @@ pub enum MetaCfg {
     StreamifyMeta { input_idx: i32, output_idx: i32 },
     ParallelizeMeta { input_idx: i32, output_idx: Vec<Option<u32>>, par_factor: u32 },
     PromoteOuterMeta { input_idx: [i32; 2], output_idx: i32 },
+    /// Same port wiring as [`MetaCfg::PromoteOuterMeta`]; no Bluespec `Tag_*` yet — emit panics.
+    InlineOuterEndMeta { input_idx: [i32; 2], output_idx: i32 },
     ReshapeMeta { input_idx: i32, output_idx: i32 },
     RepeatDynamic { input_idx: i32, count_idx: i32, output_idx: i32 },
     RepeatRefMeta { input_data: i32, input_ref: i32, output_idx: i32, rank: u32 },
@@ -188,10 +190,29 @@ pub fn collect_meta_cfg_for_group(
             m.insert(id, MetaCfg::RetileStreamify{ filter_mask: rs.filter_mask.is_some(), split_row: rs.split_row, input_idx: ii as i32, output_idx: oo as i32 });
             continue;
         }
+        if let Some(ar) = n.as_any().downcast_ref::<nodes::AccumRetile>() {
+            let ii = *ch_k.get(&ar.get_inputs()[0]).expect("port missing") as u32;
+            let oo = *ch_k.get(&ar.get_outputs()[0]).expect("port missing") as u32;
+            m.insert(
+                id,
+                MetaCfg::AccumRetile {
+                    rank: ar.rank as u32,
+                    input_idx: ii as i32,
+                    output_idx: oo as i32,
+                },
+            );
+            continue;
+        }
         if let Some(ar) = n.as_any().downcast_ref::<nodes::AccumBigTile>() {
             let ii = *ch_k.get(&ar.get_inputs()[0]).expect("port missing") as u32;
             let oo = *ch_k.get(&ar.get_outputs()[0]).expect("port missing") as u32;
             m.insert(id, MetaCfg::AccumRetile{ rank: ar.rank as u32, input_idx: ii as i32, output_idx: oo as i32 });
+            continue;
+        }
+        if let Some(bar) = n.as_any().downcast_ref::<nodes::BigAccumRetile>() {
+            let ii = *ch_k.get(&bar.get_inputs()[0]).expect("port missing") as u32;
+            let oo = *ch_k.get(&bar.get_outputs()[1]).expect("port missing") as u32;
+            m.insert(id, MetaCfg::AccumRetile{ rank: bar.rank as u32, input_idx: ii as i32, output_idx: oo as i32 });
             continue;
         }
         if let Some(cc) = n.as_any().downcast_ref::<nodes::Concatenate>() {
@@ -249,6 +270,13 @@ pub fn collect_meta_cfg_for_group(
             let di = *ch_k.get(&po.get_inputs()[1]).expect("port missing") as i32;
             let oo = *ch_k.get(&po.get_outputs()[0]).expect("port missing") as i32;
             m.insert(id, MetaCfg::PromoteOuterMeta{ input_idx: [ii, di], output_idx: oo });
+            continue;
+        }
+        if let Some(ioe) = n.as_any().downcast_ref::<nodes::InlineOuterEnd>() {
+            let ii = *ch_k.get(&ioe.get_inputs()[0]).expect("port missing") as i32;
+            let di = *ch_k.get(&ioe.get_inputs()[1]).expect("port missing") as i32;
+            let oo = *ch_k.get(&ioe.get_outputs()[0]).expect("port missing") as i32;
+            m.insert(id, MetaCfg::InlineOuterEndMeta{ input_idx: [ii, di], output_idx: oo });
             continue;
         }
         if let Some(rs) = n.as_any().downcast_ref::<nodes::Reshape>() {
@@ -906,6 +934,11 @@ fn emit_meta_union(meta: &MetaCfg) -> (String, bool) {
             format!("tagged Valid (tagged Tag_PromoteOuter PromoteOuterConfig {{ input_idx: vecFromListPad({}, 0), output_idx: {} }})",
                 in_lst, bsv_i32(*output_idx))
         }
+        MetaCfg::InlineOuterEndMeta { .. } => {
+            panic!(
+                "PackedConfigs.bsv: InlineOuterEnd has no hardware Tag_* yet; use df_sim or add BSV support"
+            )
+        }
         MetaCfg::ReshapeMeta{input_idx, output_idx} =>
             format!("tagged Valid (tagged Tag_Reshape ReshapeConfig {{ input_idx: {}, output_idx: {} }})",
                 bsv_i32(*input_idx), bsv_i32(*output_idx)),
@@ -1082,9 +1115,12 @@ impl ConvertPackedToDynamicBluespecPass {
         || n.as_any().downcast_ref::<nodes::Deparallelize>().is_some()
         || n.as_any().downcast_ref::<nodes::Threshold>().is_some()
         || n.as_any().downcast_ref::<nodes::PromoteOuter>().is_some()
+        || n.as_any().downcast_ref::<nodes::InlineOuterEnd>().is_some()
         || n.as_any().downcast_ref::<nodes::Reshape>().is_some()
         || n.as_any().downcast_ref::<nodes::Repeat>().is_some()
         || n.as_any().downcast_ref::<nodes::RepeatRef>().is_some()
+        || n.as_any().downcast_ref::<nodes::AccumRetile>().is_some()
+        || n.as_any().downcast_ref::<nodes::BigAccumRetile>().is_some()
     }
     fn is_compute(n:&Box<dyn Node>)->bool{
         if let Some(m) = n.as_any().downcast_ref::<nodes::Map>() {

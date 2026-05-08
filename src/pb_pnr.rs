@@ -2478,13 +2478,30 @@ attachHover(origNodeEls, el => {{
         run_phased_placement_with_options(pb_file, par_factor, phases, GraphLoadOptions::default())
     }
 
+    /// Path to the MoE 8-expert resource-sharing protobuf for phased pre-pack DF sim tests.
+    ///
+    /// Default: `examples/moe_8_expert_resource_sharing/graph.pb`.
+    /// Set **`HWSIM_MOE_PHASED_DF_SIM_PB`** to a full path (e.g. SmallerMixtral `dyn_tile/graph_dyn_tile.pb`)
+    /// to run the same pipeline against an external export.
+    fn moe_8_expert_resource_sharing_pb_path_for_df_sim() -> String {
+        std::env::var("HWSIM_MOE_PHASED_DF_SIM_PB").unwrap_or_else(|_| {
+            "examples/moe_8_expert_resource_sharing/graph.pb".to_string()
+        })
+    }
+
     /// Same streaming graph as phased PnR tests (post tree passes, **before** `run_packing`),
     /// then attach and run the decoupled [`prepack_df_sim`] DAM program (no fabric placement, no Bluespec).
+    ///
+    /// When `apply_cross_phase_boundary_prelude` is false, skips pre-downtile
+    /// `push_straddling_bufferize_to_consumer`, `push_straddling_broadcast_to_consumer`,
+    /// and `insert_rank3_bufferize_at_phase_boundaries` (experiment / A-B).
     fn run_phased_hwsim_df_sim(
         pb_file: &str,
         par_factor: usize,
         phases: &[(&str, Vec<usize>)],
         options: GraphLoadOptions,
+        apply_cross_phase_boundary_prelude: bool,
+        cut_after_flatten_ids: Option<&[usize]>,
     ) {
         let hardware_tile_size = 16;
 
@@ -2496,15 +2513,27 @@ attachHover(origNodeEls, el => {{
             load_graph_before_downtile_with_groups_and_options(pb_file, options);
         apply_protobuf_colors(&mut nodes, &op_groups);
 
-        push_straddling_bufferize_to_consumer(&mut nodes, phases);
-        push_straddling_broadcast_to_consumer(&mut nodes, phases);
-        let n_r3 = insert_rank3_bufferize_at_phase_boundaries(&mut nodes, phases);
-        println!(
-            "Inserted {} rank-3 Bufferize nodes at phase boundaries (pre-downtile)",
-            n_r3
-        );
+        if apply_cross_phase_boundary_prelude {
+            push_straddling_bufferize_to_consumer(&mut nodes, phases);
+            push_straddling_broadcast_to_consumer(&mut nodes, phases);
+            let n_r3 = insert_rank3_bufferize_at_phase_boundaries(&mut nodes, phases);
+            println!(
+                "Inserted {} rank-3 Bufferize nodes at phase boundaries (pre-downtile)",
+                n_r3
+            );
+        } else {
+            println!(
+                "Skipped cross-phase boundary prelude (straddling Bufferize/Broadcast + rank-3 Bufferize insertion)"
+            );
+        }
 
+        let base = pb_file.replace(".pb", "");
         let mut graph = Downtiler::downtile(nodes, hardware_tile_size, par_factor);
+        {
+            let dot_path = format!("{base}_p{par_factor}_phased_df_sim_post_downtile_only.dot");
+            DotGenerator::write_dot_graph(&graph, None, &dot_path, false);
+            println!("Strict post-downtile DOT → {dot_path}");
+        }
         graph = SiluToExpPass::run(graph);
         graph = ExpToTaylorPass::run(graph);
         let max_fan = 3;
@@ -2515,14 +2544,45 @@ attachHover(origNodeEls, el => {{
 
         propagate_contexts(&mut graph);
         println!("Post-passes (pre-pack): {} nodes", graph.len());
+        {
+            let dot_path = format!("{base}_p{par_factor}_phased_df_sim_prepack.dot");
+            DotGenerator::write_dot_graph(&graph, None, &dot_path, false);
+            println!("Pre-prepack graph (downtile + tree passes) DOT → {dot_path}");
+        }
+
+        let mut cut_ids: Vec<usize> = cut_after_flatten_ids
+            .map(|s| s.to_vec())
+            .unwrap_or_default();
+        if let Ok(s) = std::env::var("HWSIM_PREPACK_DF_SIM_CUT_AFTER_FLATTEN_IDS") {
+            let t = s.trim();
+            if !t.is_empty() {
+                cut_ids = t
+                    .split(',')
+                    .filter_map(|p| p.trim().parse().ok())
+                    .collect();
+            }
+        }
+        let reader_hex_base_dir =
+            std::path::Path::new(pb_file).parent().map(|p| p.to_path_buf());
+        let mut cfg = prepack_df_sim::PrepackDfSimConfig {
+            reader_hex_base_dir,
+            ..prepack_df_sim::PrepackDfSimConfig::default()
+        };
+        if !cut_ids.is_empty() {
+            let (g, labels) =
+                prepack_df_sim::cut_graph_after_flattens_with_printers(graph, &cut_ids);
+            graph = g;
+            cfg.df_printer_edge_labels = labels;
+            println!(
+                "Pre-pack graph after Flatten cut + printers: {} nodes (cut Flatten ids {:?})",
+                graph.len(),
+                cut_ids
+            );
+        }
 
         let mut pb = ProgramBuilder::default();
-        prepack_df_sim::attach_prepack_df_simulation(
-            &mut pb,
-            &graph,
-            prepack_df_sim::PrepackDfSimConfig::default(),
-        )
-        .unwrap_or_else(|e| panic!("hwsim-df prepack attach failed: {e}"));
+        prepack_df_sim::attach_prepack_df_simulation(&mut pb, &graph, cfg)
+            .unwrap_or_else(|e| panic!("hwsim-df prepack attach failed: {e}"));
 
         // `run()` only finishes when every context exits (channels close / steady drain). The
         // pre-pack graph uses placeholder streams and often does not reach a quiescent state, so
@@ -3100,6 +3160,56 @@ attachHover(origNodeEls, el => {{
             1,
             &phases,
             GraphLoadOptions::default(),
+            true,
+            None,
+        );
+    }
+
+    /// Same pre-pack DAM path as `attention_layernorm_phased_3phase`, for MoE resource-sharing IR.
+    ///
+    /// `cargo test -p hwsim --lib pb_pnr::test::moe_8_expert_resource_sharing_phased_df_sim -- --exact --nocapture`
+    /// or `./run_df_sim.sh 60 pb_pnr::test::moe_8_expert_resource_sharing_phased_df_sim`
+    ///
+    /// Alternate protobuf: set `HWSIM_MOE_PHASED_DF_SIM_PB` / use `./tools/run_df_sim_moe_export_dir.sh`.
+    #[test]
+    fn moe_8_expert_resource_sharing_phased_df_sim() {
+        let pb_file = moe_8_expert_resource_sharing_pb_path_for_df_sim();
+        let phases: Vec<(&str, Vec<usize>)> = vec![
+            ("ctx0", vec![0]),
+            ("ctx1", vec![1]),
+            ("ctx2", vec![2]),
+        ];
+        // Experiment: omit cross-phase straddling fixups + boundary Bufferize insertion
+        // (see `run_phased_hwsim_df_sim` / `apply_cross_phase_boundary_prelude`).
+        run_phased_hwsim_df_sim(
+            &pb_file,
+            1,
+            &phases,
+            GraphLoadOptions::default(),
+            false,
+            None,
+        );
+    }
+
+    /// Like `moe_8_expert_resource_sharing_phased_df_sim`, but cuts the graph after Flatten IR
+    /// nodes **33 / 36 / 41** (the flattens immediately **before** Map **34 / 37 / 42** in
+    /// `examples/df_prepack_pb_pnr__test__moe_8_expert_resource_sharing_phased_df_sim_graph.json`)
+    /// and attaches graph `Printer` nodes on the new edges. Run with `HWSIM_PREPACK_DF_SIM_RUN=1`.
+    #[test]
+    fn moe_8_expert_resource_sharing_phased_df_sim_flatten_cut_printers() {
+        let pb_file = moe_8_expert_resource_sharing_pb_path_for_df_sim();
+        let phases: Vec<(&str, Vec<usize>)> = vec![
+            ("ctx0", vec![0]),
+            ("ctx1", vec![1]),
+            ("ctx2", vec![2]),
+        ];
+        run_phased_hwsim_df_sim(
+            &pb_file,
+            1,
+            &phases,
+            GraphLoadOptions::default(),
+            false,
+            Some(&[33, 36, 41]),
         );
     }
 

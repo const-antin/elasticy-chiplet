@@ -187,6 +187,10 @@ impl NodeVisitor for Lowered {
         Box::new(())
     }
 
+    fn visit_accum_retile(&mut self, _node: &AccumRetile) -> Box<dyn Any> {
+        panic!("hop_lower: AccumRetile is not implemented (use df-sim / packed meta path)");
+    }
+
     fn visit_accum_big_tile(&mut self, accum: &AccumBigTile) -> Box<dyn Any> {
         let op = get_fold_op(accum.fold.operations[0].0.clone());
 

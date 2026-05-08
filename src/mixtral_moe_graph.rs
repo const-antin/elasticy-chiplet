@@ -59,12 +59,12 @@ pub fn write_pre_downtile_dot(pb_path: &str, dot_path: &str, only_struct_names: 
     n
 }
 
-/// Same as [`write_pre_downtile_dot`], but fills each node by phase (`group_id` → context).
-/// Colors: see [`DotGenerator::fillcolor_for_proto_context`].
+/// Same graph as [`write_pre_downtile_dot`], written to a second path (historically phase-colored DOT;
+/// current [`DotGenerator`] emits the same structure as [`write_pre_downtile_dot`]).
 pub fn write_pre_downtile_dot_phases(pb_path: &str, dot_path: &str, only_struct_names: bool) -> usize {
     let (nodes, _op_groups) = load_graph_before_downtile_with_groups(pb_path);
     let n = nodes.len();
-    DotGenerator::write_dot_graph_colored_by_proto_context(&nodes, None, dot_path, only_struct_names);
+    DotGenerator::write_dot_graph(&nodes, None, dot_path, only_struct_names);
     n
 }
 
@@ -244,7 +244,7 @@ pub fn write_post_passes_dot(
     }
     let n = graph.len();
     DotGenerator::write_dot_graph(&graph, None, dot_path, only_struct_names);
-    DotGenerator::write_dot_graph_colored_by_proto_context(&graph, None, dot_path_phases, only_struct_names);
+    DotGenerator::write_dot_graph(&graph, None, dot_path_phases, only_struct_names);
     n
 }
 

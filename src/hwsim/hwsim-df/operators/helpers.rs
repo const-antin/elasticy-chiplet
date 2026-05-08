@@ -8,6 +8,17 @@ use crate::hwsim::hwsim_df::{
     operators::trace::trace_channel_send,
 };
 
+/// Stop-token rank on the inner data stream (`tpl_2` in BSV `Tag_Inner`).
+/// `Message::End` is treated as a boundary so the selector can always commit.
+#[inline]
+pub fn message_stop_rank(msg: &Message) -> u8 {
+    match msg {
+        Message::Tile(t) => t.st,
+        Message::Ref(r) => r.st,
+        Message::End => u8::MAX,
+    }
+}
+
 /// Advance local time until `el_time` is not after the context tick.
 pub fn wait_until(time: &TimeManager, el_time: Time) {
     let tick = time.tick();

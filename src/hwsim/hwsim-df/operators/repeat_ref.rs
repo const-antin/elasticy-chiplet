@@ -55,7 +55,7 @@ impl Context for RepeatRef {
                     wait_until(&self.time, ed.time.max(er.time));
                     let d_head = ed.data;
                     let Message::Tile(tr) = er.data else {
-                        self.rf.dequeue(&self.time).unwrap();
+                        // Ref or End on the ref channel — skip.
                         self.time.incr_cycles(1);
                         continue;
                     };
@@ -72,11 +72,13 @@ impl Context for RepeatRef {
                                 Message::Tile(td)
                             }
                             Message::Ref(mut r) => {
+                                r.st = 0;
                                 r.stop = false;
                                 r.end = false;
-                                r.dealloc = false; // data not dequeued yet
+                                r.dealloc = false;
                                 Message::Ref(r)
                             }
+                            Message::End => Message::End,
                         };
                         enqueue_now(&self.time, &self.output, out);
                         self.rf.dequeue(&self.time).unwrap();
@@ -90,9 +92,11 @@ impl Context for RepeatRef {
                                 Message::Tile(td)
                             }
                             Message::Ref(mut r) => {
+                                r.st = r.st.saturating_add(1);
                                 r.stop = true;
                                 Message::Ref(r)
                             }
+                            Message::End => Message::End,
                         };
                         enqueue_now(&self.time, &self.output, out);
                     }

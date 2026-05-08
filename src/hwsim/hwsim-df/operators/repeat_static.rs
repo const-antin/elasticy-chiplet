@@ -76,7 +76,6 @@ impl Context for RepeatStatic {
                             rr.end = r.end;
                             rr.st = r.st.saturating_add(1);
                             rr.dealloc = r.dealloc;
-                            // dealloc only on final repeat (input was dequeued into `held` once).
                         } else {
                             rr.stop = false;
                             rr.end = false;
@@ -85,6 +84,7 @@ impl Context for RepeatStatic {
                         }
                         Message::Ref(rr)
                     }
+                    Message::End => Message::End,
                 };
                 enqueue_now(&self.time, &self.output, out);
                 self.repeat_idx = self.repeat_idx.saturating_add(1);

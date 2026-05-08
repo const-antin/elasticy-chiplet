@@ -11,16 +11,28 @@
 //!   placeholder tile/`Ref` semantics usually do **not** drive the graph to completion, so `run`
 //!   can block indefinitely until every DAM context returns.
 //! - `HWSIM_DF_GRAPH_JSON=<path>` — write a DAG description (DAM `dam_ch` ids) for `tools/visualize_df_sim.py` at the repo root.
+//!   For `AddressReaderRef`, each DF JSON node includes `ir_out_shape_tiled` vs `df_sim_out_shape_tiled` (leading `1` prepended for DAM).
+//!   **DOT exports of the streaming graph are IR-only**; they do not show DAM-only shape tweaks from attach.
 //! - `HWSIM_DF_TRACE` / `HWSIM_DF_TRACE_FILE` — see [`crate::hwsim::hwsim_df::operators::trace`].
+//! - `HWSIM_PREPACK_DF_SIM_CUT_AFTER_FLATTEN_IDS` — comma-separated IR `Flatten` [`Node::get_id`] values:
+//!   for each, splice a graph [`Printer`] on a fresh output edge and delete all nodes downstream of
+//!   the old output (see [`cut_graph_after_flattens_with_printers`]). Non-empty env overrides the
+//!   optional slice passed into the phased df-sim harness (`run_phased_hwsim_df_sim`).
 //!
 //! ## Limitations (v1)
-//! - **Placeholder payloads**: [`crate::hwsim::hwsim_df::data::Tile`] is empty; **address readers** emit
-//!   the correct **tile count** and **stop / end** flags from `out_shape_tiled` (see [`super::prepack_reader_plan`]).
-//!   Other ops still pass empty tiles through where modeled as [`UnaryMap`].
+//! - **Tile payload**: [`crate::hwsim::hwsim_df::data::Tile`] carries a 128-bit `data` field. **Linear address
+//!   readers** optionally load `{file_path_id}.hex` (one hex word per line) when `file_path_id != 0`.
+//!   Paths are resolved under [`PrepackDfSimConfig::reader_hex_base_dir`] when set; otherwise relative to the process cwd.
+//!   **Partition** uses **multi-hot** masks in `Tile.data` (each set bit selects an output).
+//!   **Reassemble** expects a **one-hot** selector (`Tile.data`).
+//!   Other ops often still use zero payloads where modeled as stubs ([`UnaryMap`], etc.).
 //! - **Subset of ops**: unlisted node types become [`crate::hwsim::hwsim_df::operators::Passthrough`] only when they are **single-input single-output**; otherwise attach fails with [`PrepackDfSimError::UnsupportedTopology`].
 //! - **`Map`**: unary uses [`UnaryMap`]; two inputs use a stub [`BinaryMap`] (first tile only).
+//! - **`Accum`** (single input stream): [`crate::hwsim::hwsim_df::operators::Accum`] with the same placeholder merge as other pre-pack stubs on empty [`Tile`] payloads.
+//! - **`Flatten`**: each [`crate::hwsim::hwsim_df::operators::Flatten`] handles one stop-rank; if `ranks.len() > 1`, prepack wires a **chain** of DF flattens in **IR list order** (deduped), with synthetic graph edges between stages. The DF graph JSON uses the IR node id for the **first** stage and fresh synthetic ids for later stages so each stage shows as its own node in `tools/visualize_df_sim.py`.
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 
 use serde_json::json;
 
@@ -35,13 +47,19 @@ use dam::{
 use crate::hwsim::{
     graph::{
         nodes::{
-            AccumBigTile, AddressReader, AddressReaderRef, AddressWriter, Broadcast as GraphBroadcast,
+            Accum as GraphAccum, AccumBigTile, AccumRetile as GraphAccumRetile,
+            BigAccumRetile as GraphBigAccumRetile, AddressReader,
+            AddressReaderRef, AddressWriter,
+            Broadcast as GraphBroadcast,
             Bufferize, EagerMerge as GraphEagerMerge, ExpandRef as GraphExpandRef, Flatten, Map,
             MatmulT, Node,
             ParallelSync as GraphParallelSync, Partition as GraphPartition, Printer, Promote,
-            PromoteOuter as GraphPromoteOuter, RandomAddressReader, Repeat, RepeatRef,
-            RepeatStatic as GraphRepeatStatic, Reassemble as GraphReassemble,
+            InlineOuterEnd as GraphInlineOuterEnd, PromoteOuter as GraphPromoteOuter,
+            RandomAddressReader, Repeat, RepeatRef,
+            RepeatStatic as GraphRepeatStatic, Reassemble as GraphReassemble, Rotate,
+            SelectGen, TiledReshape, TiledRetileStreamify,
         },
+        tile::SymTileDim,
     },
     hwsim_df::{
         data::{Message, TaggedTile, Tile},
@@ -49,7 +67,10 @@ use crate::hwsim::{
         operators::{
             helpers::enqueue_now,
             trace::dam_channel_index,
+            Accum as DfAccum,
             AccumBigTile as DfAccumBigTile,
+            AccumRetile as DfAccumRetile,
+            BigAccumRetile as DfBigAccumRetile,
             BinaryMap as DfBinaryMap,
             Broadcast as DfBroadcast,
             EagerMerge as DfEagerMerge,
@@ -60,21 +81,90 @@ use crate::hwsim::{
             Passthrough,
             Printer as DfPrinter,
             Promote as DfPromote,
+            InlineOuterEnd as DfInlineOuterEnd,
             PromoteOuter as DfPromoteOuter,
             RepeatRef as DfRepeatRef,
             RepeatStatic as DfRepeatStatic,
             Reassemble as DfReassemble,
             DynamicAddressReader, LinearAddressReader, RandomAddressReaderSim,
             UnaryMap,
+            Rotate as DfRotate,
+            TiledReshape as DfTiledReshape,
+            TiledRetileStreamify as DfTiledRetileStreamify,
         },
     },
 };
 
 use super::prepack_reader_plan::{validate_reader_shape, ReaderPlanError};
 
+/// `Tile.data` for [`SyntheticTileBurst`] on an orphan edge: plain zeros are invalid on
+/// **Partition** / **Reassemble** selector ports (see `one_hot_routing` / DF operators).
+fn synthetic_tile_data_for_orphan_input(edge: ChannelID, nodes: &[Box<dyn Node>]) -> u128 {
+    for n in nodes {
+        if let Some(p) = n.as_any().downcast_ref::<GraphPartition>() {
+            if p.sel == edge {
+                let g = p.min_sel_idx.min(127);
+                return 1u128 << g;
+            }
+        }
+        if let Some(r) = n.as_any().downcast_ref::<GraphReassemble>() {
+            if r.sel == edge {
+                let global_bit = if r.partition_indices.len() == r.inputs.len()
+                    && !r.partition_indices.is_empty()
+                {
+                    r.partition_indices[0]
+                } else {
+                    r.idx_lo
+                };
+                let g = global_bit.min(127);
+                return 1u128 << g;
+            }
+        }
+    }
+    0u128
+}
+
+fn tiled_reshape_dim_u8(dim: SymTileDim, what: &'static str) -> u8 {
+    match dim {
+        SymTileDim::Static(v) => u8::try_from(v).unwrap_or_else(|_| {
+            panic!("TiledReshape {what}: dimension {v} does not fit in u8")
+        }),
+        SymTileDim::Dynamic(_) => {
+            panic!("TiledReshape {what}: dynamic extent unsupported in df sim")
+        }
+    }
+}
+
+fn tiled_reshape_pad_tile(elem: Option<crate::hwsim::scalar::Scalar>) -> Tile {
+    use crate::hwsim::scalar::Scalar;
+    let data = match elem {
+        Some(Scalar::I32(v)) => v as u128,
+        Some(Scalar::U32(v)) => v as u128,
+        Some(Scalar::U64(v)) => v as u128,
+        Some(Scalar::FP32(f)) => f.to_bits() as u128,
+        None => 0u128,
+    };
+    Tile { data }
+}
+
+/// When `Some(dir)`, linear readers load `{dir}/{file_path_id}.hex` instead of `{file_path_id}.hex` from cwd.
+fn resolve_reader_hex_path(base_dir: &Option<PathBuf>, file_path_id: usize) -> Option<PathBuf> {
+    if file_path_id == 0 {
+        return None;
+    }
+    let name = format!("{}.hex", file_path_id);
+    Some(match base_dir {
+        Some(dir) => dir.join(&name),
+        None => PathBuf::from(name),
+    })
+}
+
 /// Configuration for [`attach_prepack_df_simulation`].
 #[derive(Clone, Debug)]
 pub struct PrepackDfSimConfig {
+    /// Directory containing sidecar `{file_path_id}.hex` files for graph `AddressReader` / `SelectGen`.
+    /// Should be the protobuf’s parent folder (e.g. `examples/.../` next to `graph.pb`).
+    pub reader_hex_base_dir: Option<PathBuf>,
     /// Bounded channel depth between DF contexts.
     pub channel_capacity: usize,
     /// Reserved for future synthetic token sources (e.g. bootstrapping an orphan trigger edge).
@@ -83,17 +173,115 @@ pub struct PrepackDfSimConfig {
     pub reader_dynamic_extent: usize,
     /// Upper bound on linear reader burst length (product of static/dynamic extents); attach fails above this.
     pub max_reader_tiles: usize,
+    /// Labels for [`Printer`] / orphan drains keyed by the **graph** edge id consumed by the printer.
+    pub df_printer_edge_labels: HashMap<ChannelID, String>,
 }
 
 impl Default for PrepackDfSimConfig {
     fn default() -> Self {
         Self {
-            channel_capacity: 8,
+            reader_hex_base_dir: None,
+            channel_capacity: 1024,
             fallback_tile_count: 4,
             reader_dynamic_extent: 8,
             max_reader_tiles: 16 * 1024 * 1024,
+            df_printer_edge_labels: HashMap::new(),
         }
     }
+}
+
+/// See module docs (`HWSIM_PREPACK_DF_SIM_CUT_AFTER_FLATTEN_IDS`).
+pub fn cut_graph_after_flattens_with_printers(
+    mut nodes: Vec<Box<dyn crate::hwsim::graph::nodes::Node>>,
+    flatten_ids: &[usize],
+) -> (
+    Vec<Box<dyn crate::hwsim::graph::nodes::Node>>,
+    HashMap<ChannelID, String>,
+) {
+    let id_set: HashSet<usize> = flatten_ids.iter().copied().collect();
+    let mut splices: Vec<(usize, ChannelID)> = Vec::new();
+    for (i, n) in nodes.iter().enumerate() {
+        if let Some(f) = n.as_any().downcast_ref::<Flatten>() {
+            if id_set.contains(&f.id) {
+                splices.push((i, f.output));
+            }
+        }
+    }
+    if splices.is_empty() && !flatten_ids.is_empty() {
+        panic!(
+            "cut_graph_after_flattens_with_printers: no Flatten matched ids {:?}",
+            flatten_ids
+        );
+    }
+    if splices.len() != flatten_ids.len() {
+        eprintln!(
+            "cut_graph_after_flattens_with_printers: requested {} id(s), matched {} Flatten node(s) for {:?}",
+            flatten_ids.len(),
+            splices.len(),
+            flatten_ids
+        );
+    }
+
+    let mut labels: HashMap<ChannelID, String> = HashMap::new();
+    let mut old_outputs: Vec<ChannelID> = Vec::new();
+    for (idx, old_out) in splices {
+        let new_out = ChannelID::new();
+        let f = nodes[idx]
+            .as_any_mut()
+            .downcast_mut::<Flatten>()
+            .expect("splice index must be Flatten");
+        f.output = new_out;
+        old_outputs.push(old_out);
+        labels.insert(
+            new_out,
+            format!("Printer after Flatten id {}", f.id),
+        );
+        nodes.push(Box::new(Printer::new(new_out)));
+    }
+
+    let cmap = edge_to_consumer_indices(&nodes);
+    let remove = downstream_indices_from_edges(&nodes, &old_outputs, &cmap);
+    let out: Vec<Box<dyn crate::hwsim::graph::nodes::Node>> = nodes
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, n)| if remove.contains(&i) { None } else { Some(n) })
+        .collect();
+    (out, labels)
+}
+
+fn edge_to_consumer_indices(nodes: &[Box<dyn crate::hwsim::graph::nodes::Node>]) -> HashMap<ChannelID, Vec<usize>> {
+    let mut m: HashMap<ChannelID, Vec<usize>> = HashMap::new();
+    for (i, n) in nodes.iter().enumerate() {
+        for e in n.get_inputs() {
+            m.entry(e).or_default().push(i);
+        }
+    }
+    m
+}
+
+fn downstream_indices_from_edges(
+    nodes: &[Box<dyn crate::hwsim::graph::nodes::Node>],
+    start_edges: &[ChannelID],
+    cmap: &HashMap<ChannelID, Vec<usize>>,
+) -> HashSet<usize> {
+    let mut remove: HashSet<usize> = HashSet::new();
+    let mut stack: Vec<usize> = Vec::new();
+    for e in start_edges {
+        if let Some(idxs) = cmap.get(e) {
+            stack.extend_from_slice(idxs.as_slice());
+        }
+    }
+    while let Some(i) = stack.pop() {
+        if !remove.insert(i) {
+            continue;
+        }
+        for o in nodes[i].get_outputs() {
+            if let Some(idxs) = cmap.get(&o) {
+                stack.extend_from_slice(idxs.as_slice());
+            }
+        }
+    }
+    remove
 }
 
 #[derive(Debug, Clone)]
@@ -195,6 +383,10 @@ fn binary_stub_first_tile(a: Tile, _b: Tile) -> Tile {
 fn prepack_unhandled_kind(n: &dyn Node) -> &'static str {
     if n.as_any().downcast_ref::<AccumBigTile>().is_some() {
         "AccumBigTile"
+    } else if n.as_any().downcast_ref::<GraphAccumRetile>().is_some() {
+        "AccumRetile"
+    } else if n.as_any().downcast_ref::<GraphAccum>().is_some() {
+        "Accum"
     } else if n.as_any().downcast_ref::<MatmulT>().is_some() {
         "MatmulT"
     } else {
@@ -303,6 +495,26 @@ fn build_edge_slots<'a>(
         .collect()
 }
 
+/// Synthetic edge for intra-node chains (e.g. multi-rank [`Flatten`]); not in the IR graph.
+fn alloc_internal_edge<'a>(
+    pb: &mut ProgramBuilder<'a>,
+    slots: &mut HashMap<ChannelID, EdgeHalves>,
+    cap: usize,
+) -> ChannelID {
+    let ch = ChannelID::new();
+    let (s, r) = pb.bounded(cap);
+    let dam_ch = dam_channel_index(s.id());
+    slots.insert(
+        ch,
+        EdgeHalves {
+            dam_ch,
+            send: Some(s),
+            recv: Some(r),
+        },
+    );
+    ch
+}
+
 /// Build bounded `Message` channels for every edge, validate single-producer wiring, then attach
 /// lightweight DF [`dam::context::Context`] children to `program_builder`.
 ///
@@ -355,7 +567,6 @@ pub fn attach_prepack_df_simulation<'a>(
                 "in_channels": [i],
                 "out_channels": [o],
             }));
-            let rcv = take_recv(&mut slots, ar.input)?;
             let snd = take_send(&mut slots, ar.output)?;
             validate_reader_shape(
                 &ar.out_shape_tiled,
@@ -367,11 +578,13 @@ pub fn attach_prepack_df_simulation<'a>(
                 node_id: id,
                 err: e,
             })?;
+            // `file_path_id == 0` is reserved in some graphs (no sidecar); otherwise load `{id}.hex`.
+            let hex_path = resolve_reader_hex_path(&cfg.reader_hex_base_dir, ar.file_path_id);
             program_builder.add_child(LinearAddressReader::new(
                 ar.out_shape_tiled.clone(),
                 cfg.reader_dynamic_extent,
-                rcv,
                 snd,
+                hex_path,
             ));
             if !consumer_inputs.contains(&ar.output) {
                 let o = dam_of(&slots, ar.output);
@@ -383,19 +596,16 @@ pub fn attach_prepack_df_simulation<'a>(
                     "out_channels": [],
                 }));
                 let drain = take_recv(&mut slots, ar.output)?;
-                program_builder.add_child(DfPrinter::new(drain));
+                program_builder.add_child(DfPrinter::new_labeled(
+                    drain,
+                    cfg.df_printer_edge_labels.get(&ar.output).cloned(),
+                ));
             }
             continue;
         }
         if let Some(ar) = n.as_any().downcast_ref::<AddressReaderRef>() {
             let i = dam_of(&slots, ar.input);
             let o = dam_of(&slots, ar.output);
-            df_nodes.push(json!({
-                "graph_node_id": id,
-                "operator": "AddressReaderRef",
-                "in_channels": [i],
-                "out_channels": [o],
-            }));
             let rcv = take_recv(&mut slots, ar.input)?;
             let snd = take_send(&mut slots, ar.output)?;
             validate_reader_shape(
@@ -409,8 +619,22 @@ pub fn attach_prepack_df_simulation<'a>(
                 err: e,
             })?;
             let trigger_rank = ar.trigger_rank.min(255) as u8;
+            // DF sim only: prepend outer singleton so burst walking matches linear AR / BSV layout.
+            let mut df_out_shape = ar.out_shape_tiled.clone();
+            let ir_shape: Vec<String> =
+                ar.out_shape_tiled.iter().map(|d| d.to_string()).collect();
+            let df_shape: Vec<String> = df_out_shape.iter().map(|d| d.to_string()).collect();
+            df_nodes.push(json!({
+                "graph_node_id": id,
+                "operator": "AddressReaderRef",
+                "in_channels": [i],
+                "out_channels": [o],
+                "ir_out_shape_tiled": ir_shape,
+                "df_sim_out_shape_tiled": df_shape,
+                "trigger_rank": trigger_rank,
+            }));
             program_builder.add_child(DynamicAddressReader::new(
-                ar.out_shape_tiled.clone(),
+                df_out_shape,
                 cfg.reader_dynamic_extent,
                 trigger_rank,
                 rcv,
@@ -426,7 +650,10 @@ pub fn attach_prepack_df_simulation<'a>(
                     "out_channels": [],
                 }));
                 let drain = take_recv(&mut slots, ar.output)?;
-                program_builder.add_child(DfPrinter::new(drain));
+                program_builder.add_child(DfPrinter::new_labeled(
+                    drain,
+                    cfg.df_printer_edge_labels.get(&ar.output).cloned(),
+                ));
             }
             continue;
         }
@@ -474,7 +701,10 @@ pub fn attach_prepack_df_simulation<'a>(
                     "out_channels": [],
                 }));
                 let drain = take_recv(&mut slots, ar.output)?;
-                program_builder.add_child(DfPrinter::new(drain));
+                program_builder.add_child(DfPrinter::new_labeled(
+                    drain,
+                    cfg.df_printer_edge_labels.get(&ar.output).cloned(),
+                ));
             }
             continue;
         }
@@ -501,7 +731,10 @@ pub fn attach_prepack_df_simulation<'a>(
                         "out_channels": [],
                     }));
                     let drain = take_recv(&mut slots, w.output)?;
-                    program_builder.add_child(DfPrinter::new(drain));
+                    program_builder.add_child(DfPrinter::new_labeled(
+                        drain,
+                        cfg.df_printer_edge_labels.get(&w.output).cloned(),
+                    ));
                 }
             } else {
                 return Err(PrepackDfSimError::UnsupportedTopology {
@@ -510,6 +743,59 @@ pub fn attach_prepack_df_simulation<'a>(
                     inputs: w.get_inputs().len(),
                     outputs: w.get_outputs().len(),
                 });
+            }
+            continue;
+        }
+
+        if let Some(sg) = n.as_any().downcast_ref::<SelectGen>() {
+            let i = dam_of(&slots, sg.input);
+            let o = dam_of(&slots, sg.output);
+            df_nodes.push(json!({
+                "graph_node_id": id,
+                "operator": "SelectGen",
+                "in_channels": [i],
+                "out_channels": [o],
+            }));
+            let snd = take_send(&mut slots, sg.output)?;
+            let drain = take_recv(&mut slots, sg.input)?;
+            program_builder.add_child(DfPrinter::new_labeled(
+                drain,
+                cfg.df_printer_edge_labels.get(&sg.input).cloned(),
+            ));
+            let shape = sg.tensor_shape_tiled.as_ref().unwrap_or_else(|| {
+                panic!("SelectGen node id {} has no tensor_shape_tiled", id)
+            });
+            validate_reader_shape(
+                shape,
+                cfg.reader_dynamic_extent,
+                cfg.max_reader_tiles,
+            )
+            .map_err(|e| PrepackDfSimError::ReaderTilePlan {
+                operator: "SelectGen",
+                node_id: id,
+                err: e,
+            })?;
+            let hex_path = resolve_reader_hex_path(&cfg.reader_hex_base_dir, sg.file_path_id);
+            program_builder.add_child(LinearAddressReader::new(
+                shape.clone(),
+                cfg.reader_dynamic_extent,
+                snd,
+                hex_path,
+            ));
+            if !consumer_inputs.contains(&sg.output) {
+                let o = dam_of(&slots, sg.output);
+                df_nodes.push(json!({
+                    "graph_node_id": take_df_viz_aux_id(&mut df_viz_aux_seq),
+                    "operator": "OrphanOutPrinter",
+                    "note": "SelectGen output has no graph consumer",
+                    "in_channels": [o],
+                    "out_channels": [],
+                }));
+                let drain = take_recv(&mut slots, sg.output)?;
+                program_builder.add_child(DfPrinter::new_labeled(
+                    drain,
+                    cfg.df_printer_edge_labels.get(&sg.output).cloned(),
+                ));
             }
             continue;
         }
@@ -534,9 +820,9 @@ pub fn attach_prepack_df_simulation<'a>(
                 "out_channels": [o0, o1],
             }));
             let recv_ext = take_recv(&mut slots, abt.input_in)?;
-            let send_ext = take_send(&mut slots, abt.output_partial_sum)?;
+            let send_ext = take_send(&mut slots, abt.sum)?;
             let recv_pmu = take_recv(&mut slots, abt.input_partial_sum)?;
-            let send_pmu = take_send(&mut slots, abt.sum)?;
+            let send_pmu = take_send(&mut slots, abt.output_partial_sum)?;
             let rank = abt.rank.min(255) as u8;
             program_builder.add_child(DfAccumBigTile::new(
                 rank,
@@ -546,6 +832,91 @@ pub fn attach_prepack_df_simulation<'a>(
                 recv_pmu,
                 send_pmu,
             ));
+            continue;
+        }
+
+        if let Some(ar) = n.as_any().downcast_ref::<GraphAccumRetile>() {
+            if inps.len() != 1 || outs.len() != 1 {
+                return Err(PrepackDfSimError::UnsupportedTopology {
+                    node_type: "AccumRetile",
+                    node_id: id,
+                    inputs: inps.len(),
+                    outputs: outs.len(),
+                });
+            }
+            let i = dam_of(&slots, ar.input);
+            let o = dam_of(&slots, ar.output);
+            df_nodes.push(json!({
+                "graph_node_id": id,
+                "operator": "AccumRetile",
+                "in_channels": [i],
+                "out_channels": [o],
+            }));
+            let rank = ar.rank.min(255) as u8;
+            let col_limit = ar.col_limit.max(1).min(255) as u8;
+            let rcv = take_recv(&mut slots, ar.input)?;
+            let snd = take_send(&mut slots, ar.output)?;
+            program_builder.add_child(DfAccumRetile::new(rank, col_limit, rcv, snd));
+            continue;
+        }
+
+        if let Some(bar) = n.as_any().downcast_ref::<GraphBigAccumRetile>() {
+            if inps.len() != 2 || outs.len() != 2 {
+                return Err(PrepackDfSimError::UnsupportedTopology {
+                    node_type: "BigAccumRetile",
+                    node_id: id,
+                    inputs: inps.len(),
+                    outputs: outs.len(),
+                });
+            }
+            let i0 = dam_of(&slots, bar.input_in);
+            let i1 = dam_of(&slots, bar.input_partial);
+            let o0 = dam_of(&slots, bar.output_partial);
+            let o1 = dam_of(&slots, bar.output);
+            df_nodes.push(json!({
+                "graph_node_id": id,
+                "operator": "BigAccumRetile",
+                "in_channels": [i0, i1],
+                "out_channels": [o0, o1],
+            }));
+            let recv_ext = take_recv(&mut slots, bar.input_in)?;
+            let send_ext = take_send(&mut slots, bar.output)?;
+            let recv_pmu = take_recv(&mut slots, bar.input_partial)?;
+            let send_pmu = take_send(&mut slots, bar.output_partial)?;
+            let rank = bar.rank.min(255) as u8;
+            let col_limit = bar.col_limit.max(1).min(255) as u8;
+            program_builder.add_child(DfBigAccumRetile::new(
+                rank,
+                col_limit,
+                recv_ext,
+                send_ext,
+                recv_pmu,
+                send_pmu,
+            ));
+            continue;
+        }
+
+        if let Some(ac) = n.as_any().downcast_ref::<GraphAccum>() {
+            if ac.inputs.len() != 1 || inps.len() != 1 || outs.len() != 1 {
+                return Err(PrepackDfSimError::UnsupportedTopology {
+                    node_type: "Accum",
+                    node_id: id,
+                    inputs: ac.inputs.len(),
+                    outputs: outs.len(),
+                });
+            }
+            let i = dam_of(&slots, ac.inputs[0]);
+            let o = dam_of(&slots, ac.output);
+            df_nodes.push(json!({
+                "graph_node_id": id,
+                "operator": "Accum",
+                "in_channels": [i],
+                "out_channels": [o],
+            }));
+            let rank = ac.rank.min(255) as u8;
+            let rcv = take_recv(&mut slots, ac.inputs[0])?;
+            let snd = take_send(&mut slots, ac.output)?;
+            program_builder.add_child(DfAccum::new(rank, binary_stub_first_tile, rcv, snd));
             continue;
         }
 
@@ -600,7 +971,13 @@ pub fn attach_prepack_df_simulation<'a>(
                     let r0 = take_recv(&mut slots, m.inputs[0])?;
                     let r1 = take_recv(&mut slots, m.inputs[1])?;
                     let snd = take_send(&mut slots, m.output)?;
-                    program_builder.add_child(DfBinaryMap::new(binary_stub_first_tile, r0, r1, snd));
+                    program_builder.add_child(DfBinaryMap::new(
+                        binary_stub_first_tile,
+                        Some(id as u64),
+                        r0,
+                        r1,
+                        snd,
+                    ));
                 }
                 n => return Err(PrepackDfSimError::MapArity(n)),
             }
@@ -637,18 +1014,51 @@ pub fn attach_prepack_df_simulation<'a>(
                     outputs: outs.len(),
                 });
             }
-            let i = dam_of(&slots, f.input);
-            let o = dam_of(&slots, f.output);
-            df_nodes.push(json!({
-                "graph_node_id": id,
-                "operator": "Flatten",
-                "in_channels": [i],
-                "out_channels": [o],
-            }));
-            let rcv = take_recv(&mut slots, f.input)?;
-            let snd = take_send(&mut slots, f.output)?;
-            let rank = f.ranks.first().copied().unwrap_or(0) as u8;
-            program_builder.add_child(DfFlatten::new(rank, rcv, snd));
+            let mut ranks: Vec<usize> = Vec::new();
+            let mut seen: HashSet<usize> = HashSet::new();
+            for &r in &f.ranks {
+                if seen.insert(r) {
+                    ranks.push(r);
+                }
+            }
+            if ranks.is_empty() {
+                ranks.push(0);
+            }
+
+            let chain_internal: Vec<ChannelID> = (0..ranks.len().saturating_sub(1))
+                .map(|_| alloc_internal_edge(program_builder, &mut slots, cfg.channel_capacity))
+                .collect();
+
+            for (k, &rank) in ranks.iter().enumerate() {
+                let in_edge = if k == 0 {
+                    f.input
+                } else {
+                    chain_internal[k - 1]
+                };
+                let out_edge = if k + 1 == ranks.len() {
+                    f.output
+                } else {
+                    chain_internal[k]
+                };
+                let rank_u8 = rank.min(u8::MAX as usize) as u8;
+                let i = dam_of(&slots, in_edge);
+                let o = dam_of(&slots, out_edge);
+                let graph_node_id = if ranks.len() <= 1 || k == 0 {
+                    id
+                } else {
+                    take_df_viz_aux_id(&mut df_viz_aux_seq)
+                };
+                df_nodes.push(json!({
+                    "graph_node_id": graph_node_id,
+                    "operator": "Flatten",
+                    "rank": rank,
+                    "in_channels": [i],
+                    "out_channels": [o],
+                }));
+                let rcv = take_recv(&mut slots, in_edge)?;
+                let snd = take_send(&mut slots, out_edge)?;
+                program_builder.add_child(DfFlatten::new(rank_u8, rcv, snd));
+            }
             continue;
         }
         if let Some(p) = n.as_any().downcast_ref::<Printer>() {
@@ -668,7 +1078,10 @@ pub fn attach_prepack_df_simulation<'a>(
                 "out_channels": [],
             }));
             let rcv = take_recv(&mut slots, p.input)?;
-            program_builder.add_child(DfPrinter::new(rcv));
+            program_builder.add_child(DfPrinter::new_labeled(
+                rcv,
+                cfg.df_printer_edge_labels.get(&p.input).cloned(),
+            ));
             continue;
         }
 
@@ -859,6 +1272,31 @@ pub fn attach_prepack_df_simulation<'a>(
             continue;
         }
 
+        if let Some(ioe) = n.as_any().downcast_ref::<GraphInlineOuterEnd>() {
+            if ioe.inputs.len() != 2 || outs.len() != 1 {
+                return Err(PrepackDfSimError::UnsupportedTopology {
+                    node_type: "InlineOuterEnd",
+                    node_id: id,
+                    inputs: ioe.inputs.len(),
+                    outputs: outs.len(),
+                });
+            }
+            let i0 = dam_of(&slots, ioe.inputs[0]);
+            let i1 = dam_of(&slots, ioe.inputs[1]);
+            let o = dam_of(&slots, ioe.output);
+            df_nodes.push(json!({
+                "graph_node_id": id,
+                "operator": "InlineOuterEnd",
+                "in_channels": [i0, i1],
+                "out_channels": [o],
+            }));
+            let r0 = take_recv(&mut slots, ioe.inputs[0])?;
+            let r1 = take_recv(&mut slots, ioe.inputs[1])?;
+            let snd = take_send(&mut slots, ioe.output)?;
+            program_builder.add_child(DfInlineOuterEnd::new(r0, r1, snd));
+            continue;
+        }
+
         if let Some(ps) = n.as_any().downcast_ref::<GraphParallelSync>() {
             if inps.len() != 2 || outs.len() != 2 {
                 return Err(PrepackDfSimError::UnsupportedTopology {
@@ -945,15 +1383,20 @@ pub fn attach_prepack_df_simulation<'a>(
             }
             let sel = take_recv(&mut slots, re.sel)?;
             let out = take_send(&mut slots, re.output)?;
-            program_builder.add_child(DfReassemble::new(ins, sel, out));
+            let hold_rank = re.in_stream_rank.min(255) as u8;
+            program_builder.add_child(DfReassemble::new(
+                ins,
+                sel,
+                out,
+                re.partition_indices.clone(),
+                re.idx_lo,
+                hold_rank,
+            ));
             continue;
         }
 
         if let Some(em) = n.as_any().downcast_ref::<GraphEagerMerge>() {
-
-            panic!("EagerMerge not implemented correctly yet");
-
-            if em.inputs.len() != 2 || em.selector_inputs.iter().any(|s| s.is_some()) {
+            if em.inputs.len() != 2 {
                 return Err(PrepackDfSimError::UnsupportedTopology {
                     node_type: "EagerMerge",
                     node_id: id,
@@ -961,47 +1404,176 @@ pub fn attach_prepack_df_simulation<'a>(
                     outputs: outs.len(),
                 });
             }
-            let i0 = dam_of(&slots, em.inputs[0]);
-            let i1 = dam_of(&slots, em.inputs[1]);
+            let mut in_ch: Vec<u64> = em.inputs.iter().map(|e| dam_of(&slots, *e)).collect();
+            for si in &em.selector_inputs {
+                if let Some(ch) = si {
+                    in_ch.push(dam_of(&slots, *ch));
+                }
+            }
             let o0 = dam_of(&slots, em.output);
             let o1 = dam_of(&slots, em.index_output);
             df_nodes.push(json!({
                 "graph_node_id": id,
                 "operator": "EagerMerge",
-                "in_channels": [i0, i1],
+                "in_channels": in_ch,
                 "out_channels": [o0, o1],
             }));
+            if em.selector_inputs.len() > 2 {
+                return Err(PrepackDfSimError::UnsupportedTopology {
+                    node_type: "EagerMerge",
+                    node_id: id,
+                    inputs: em.selector_inputs.len(),
+                    outputs: 2,
+                });
+            }
+            let s0 = em.selector_inputs.get(0).copied().flatten();
+            let s1 = em.selector_inputs.get(1).copied().flatten();
+            let sel0 = match s0 {
+                Some(ch) => Some(take_recv(&mut slots, ch)?),
+                None => None,
+            };
+            let sel1 = match s1 {
+                Some(ch) => Some(take_recv(&mut slots, ch)?),
+                None => None,
+            };
             let in0 = take_recv(&mut slots, em.inputs[0])?;
             let in1 = take_recv(&mut slots, em.inputs[1])?;
             let out_data = take_send(&mut slots, em.output)?;
             let out_index = take_send(&mut slots, em.index_output)?;
-            let (s_fork, r_fork) = program_builder.bounded(cfg.channel_capacity);
+            let input_offsets = em.input_offsets.unwrap_or([0, 0]);
+            let expect_selector = [s0.is_some(), s1.is_some()];
+            let merge_rank = em.input_rank.min(255) as u8;
             program_builder.add_child(DfEagerMerge::new(
-                em.input_rank.min(255) as u8,
+                merge_rank,
                 in0,
                 in1,
-                s_fork,
-            ));
-            program_builder.add_child(DfBroadcast::new(
-                vec![true, true],
-                r_fork,
-                vec![out_data, out_index],
+                sel0,
+                sel1,
+                out_data,
+                out_index,
+                input_offsets,
+                expect_selector,
             ));
             continue;
         }
 
-        if inps.len() == 1 && outs.len() == 1 {
-            let i = dam_of(&slots, inps[0]);
-            let o = dam_of(&slots, outs[0]);
+        if let Some(tr) = n.as_any().downcast_ref::<TiledReshape>() {
+            let di = dam_of(&slots, tr.input);
+            let mo = dam_of(&slots, tr.output);
+            match tr.pad_stream {
+                None => {
+                    df_nodes.push(json!({
+                        "graph_node_id": id,
+                        "operator": "TiledReshape",
+                        "in_channels": [di],
+                        "out_channels": [mo],
+                    }));
+                    let rcv = take_recv(&mut slots, tr.input)?;
+                    let snd = take_send(&mut slots, tr.output)?;
+                    let chunk_u8 = u8::try_from(tr.chunk_size).expect("TiledReshape chunk_size fits in u8");
+                    let num_cols = tiled_reshape_dim_u8(tr.rank_1_elements.clone(), "num_cols");
+                    let num_rows = tiled_reshape_dim_u8(tr.rank_2_elements.clone(), "num_rows");
+                    let pad_tile = tiled_reshape_pad_tile(tr.elem);
+                    program_builder.add_child(DfTiledReshape::new(
+                        chunk_u8,
+                        num_cols,
+                        num_rows,
+                        pad_tile,
+                        rcv,
+                        snd,
+                    ));
+                }
+                Some(pad) => {
+                    let dp = dam_of(&slots, pad);
+                    df_nodes.push(json!({
+                        "graph_node_id": id,
+                        "operator": "TiledReshape",
+                        "in_channels": [di],
+                        "out_channels": [mo, dp],
+                    }));
+                    let rcv = take_recv(&mut slots, tr.input)?;
+                    let (s_reshape, r_reshape) = program_builder.bounded(cfg.channel_capacity);
+                    let (s_pad, r_pad) = program_builder.bounded(cfg.channel_capacity);
+                    program_builder.add_child(DfBroadcast::new(
+                        vec![true, true],
+                        rcv,
+                        vec![s_reshape, s_pad],
+                    ));
+                    let snd_main = take_send(&mut slots, tr.output)?;
+                    let chunk_u8 = u8::try_from(tr.chunk_size).expect("TiledReshape chunk_size fits in u8");
+                    let num_cols = tiled_reshape_dim_u8(tr.rank_1_elements.clone(), "num_cols");
+                    let num_rows = tiled_reshape_dim_u8(tr.rank_2_elements.clone(), "num_rows");
+                    let pad_tile = tiled_reshape_pad_tile(tr.elem);
+                    program_builder.add_child(DfTiledReshape::new(
+                        chunk_u8,
+                        num_cols,
+                        num_rows,
+                        pad_tile,
+                        r_reshape,
+                        snd_main,
+                    ));
+                    let snd_pad = take_send(&mut slots, pad)?;
+                    program_builder.add_child(Passthrough::new(r_pad, snd_pad));
+                }
+            }
+            continue;
+        }
+
+        if let Some(trs) = n.as_any().downcast_ref::<TiledRetileStreamify>() {
+            let di = dam_of(&slots, trs.input);
+            let dout = dam_of(&slots, trs.output);
+            if let Some(mask) = trs.filter_mask {
+                let dm = dam_of(&slots, mask);
+                df_nodes.push(json!({
+                    "graph_node_id": id,
+                    "operator": "TiledRetileStreamify",
+                    "in_channels": [di, dm],
+                    "out_channels": [dout],
+                }));
+                let mask_rcv = take_recv(&mut slots, mask)?;
+                program_builder.add_child(DfPrinter::new_labeled(
+                    mask_rcv,
+                    cfg.df_printer_edge_labels.get(&mask).cloned(),
+                ));
+                let data = take_recv(&mut slots, trs.input)?;
+                let out = take_send(&mut slots, trs.output)?;
+                program_builder.add_child(DfTiledRetileStreamify::new(0, data, out));
+            } else {
+                df_nodes.push(json!({
+                    "graph_node_id": id,
+                    "operator": "TiledRetileStreamify",
+                    "in_channels": [di],
+                    "out_channels": [dout],
+                }));
+                let data = take_recv(&mut slots, trs.input)?;
+                let out = take_send(&mut slots, trs.output)?;
+                program_builder.add_child(DfTiledRetileStreamify::new(0, data, out));
+            }
+            continue;
+        }
+
+        if let Some(ro) = n.as_any().downcast_ref::<Rotate>() {
+            if ro.outputs.len() != 2 {
+                return Err(PrepackDfSimError::UnsupportedTopology {
+                    node_type: "Rotate",
+                    node_id: id,
+                    inputs: inps.len(),
+                    outputs: outs.len(),
+                });
+            }
+            let di = dam_of(&slots, ro.input);
+            let o0 = dam_of(&slots, ro.outputs[0]);
+            let o1 = dam_of(&slots, ro.outputs[1]);
             df_nodes.push(json!({
                 "graph_node_id": id,
-                "operator": "Passthrough",
-                "in_channels": [i],
-                "out_channels": [o],
+                "operator": "Rotate",
+                "in_channels": [di],
+                "out_channels": [o0, o1],
             }));
-            let rcv = take_recv(&mut slots, inps[0])?;
-            let snd = take_send(&mut slots, outs[0])?;
-            program_builder.add_child(Passthrough::new(rcv, snd));
+            let rcv = take_recv(&mut slots, ro.input)?;
+            let s0 = take_send(&mut slots, ro.outputs[0])?;
+            let s1 = take_send(&mut slots, ro.outputs[1])?;
+            program_builder.add_child(DfRotate::new(rcv, s0, s1));
             continue;
         }
 
@@ -1035,9 +1607,46 @@ pub fn attach_prepack_df_simulation<'a>(
                 "out_channels": [dam],
                 "tile_count": cfg.fallback_tile_count,
             }));
+            let tile_data = synthetic_tile_data_for_orphan_input(inp, nodes);
             let snd = take_send(&mut slots, inp)?;
-            program_builder.add_child(SyntheticTileBurst::new(cfg.fallback_tile_count, snd));
+            program_builder.add_child(SyntheticTileBurst::new(
+                cfg.fallback_tile_count,
+                tile_data,
+                snd,
+            ));
         }
+    }
+
+    // Outputs with no downstream consumer: drain their recv half so attach does not
+    // report a dangling channel.
+    let mut orphan_outputs: HashSet<ChannelID> = HashSet::new();
+    for n in nodes {
+        for o in n.get_outputs() {
+            if !consumer_inputs.contains(&o) {
+                orphan_outputs.insert(o);
+            }
+        }
+    }
+    for edge in orphan_outputs {
+        let recv_still_here = slots
+            .get(&edge)
+            .map(|h| h.recv.is_some())
+            .unwrap_or(false);
+        if !recv_still_here {
+            continue;
+        }
+        let dam = dam_of(&slots, edge);
+        df_nodes.push(json!({
+            "graph_node_id": take_df_viz_aux_id(&mut df_viz_aux_seq),
+            "operator": "OrphanOutPrinter",
+            "in_channels": [dam],
+            "out_channels": [],
+        }));
+        let drain = take_recv(&mut slots, edge)?;
+        program_builder.add_child(DfPrinter::new_labeled(
+            drain,
+            cfg.df_printer_edge_labels.get(&edge).cloned(),
+        ));
     }
 
     for (edge, h) in &slots {
@@ -1107,13 +1716,15 @@ pub fn run_prepack_df_simulation<'a>(
 #[context_macro]
 struct SyntheticTileBurst {
     remaining: usize,
+    tile_data: u128,
     out: Sender<Message>,
 }
 
 impl SyntheticTileBurst {
-    fn new(count: usize, out: Sender<Message>) -> Self {
+    fn new(count: usize, tile_data: u128, out: Sender<Message>) -> Self {
         let s = Self {
             remaining: count,
+            tile_data,
             out,
             context_info: ContextInfo::default(),
         };
@@ -1135,7 +1746,9 @@ impl Context for SyntheticTileBurst {
                 &self.time,
                 &self.out,
                 Message::Tile(TaggedTile {
-                    tile: Tile::default(),
+                    tile: Tile {
+                        data: self.tile_data,
+                    },
                     st: 0,
                     end: last,
                 }),

@@ -100,6 +100,14 @@ impl NodeVisitor for NodeTypeVisitor {
         Box::new(NodeType::ElementWise)
     }
 
+    fn visit_accum_retile(&mut self, _node: &nodes::AccumRetile) -> Box<dyn Any> {
+        Box::new(NodeType::Meta)
+    }
+
+    fn visit_big_accum_retile(&mut self, _node: &nodes::BigAccumRetile) -> Box<dyn Any> {
+        Box::new(NodeType::ElementWise)
+    }
+
     fn visit_broadcast(&mut self, _node: &nodes::Broadcast) -> Box<dyn Any> {
         Box::new(NodeType::Meta)
     }
@@ -262,6 +270,10 @@ impl NodeVisitor for NodeTypeVisitor {
     }
 
     fn visit_promote_outer(&mut self, _node: &nodes::PromoteOuter) -> Box<dyn Any> {
+        Box::new(NodeType::Meta)
+    }
+
+    fn visit_inline_outer_end(&mut self, _node: &nodes::InlineOuterEnd) -> Box<dyn Any> {
         Box::new(NodeType::Meta)
     }
 

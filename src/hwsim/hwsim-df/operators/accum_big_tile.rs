@@ -21,6 +21,22 @@ enum AccumBigPhase {
     Drain,
 }
 
+fn msg_st(m: &Message) -> u8 {
+    match m {
+        Message::Tile(t) => t.st,
+        Message::Ref(r) => r.st,
+        Message::End => 0,
+    }
+}
+
+fn set_msg_st(m: &mut Message, st: u8) {
+    match m {
+        Message::Tile(t) => t.st = st,
+        Message::Ref(r) => r.st = st,
+        Message::End => {}
+    }
+}
+
 #[context_macro]
 pub struct AccumBigTile {
     rank: u8,
@@ -63,18 +79,18 @@ impl Context for AccumBigTile {
     fn init(&mut self) {}
 
     fn run(&mut self) {
+        eprintln!("[ABT] rank={}", self.rank);
         loop {
             match self.phase {
                 AccumBigPhase::Fill => match self.recv_ext.peek() {
                     PeekResult::Something(el) => {
                         wait_until(&self.time, el.time);
                         let m = self.recv_ext.dequeue(&self.time).unwrap().data;
-                        if let Message::Tile(t) = m {
-                            if t.st >= self.rank {
-                                self.phase = AccumBigPhase::Drain;
-                            } else if t.st == 2 {
-                                self.phase = AccumBigPhase::Accum;
-                            }
+                        let st = msg_st(&m);
+                        if st >= self.rank {
+                            self.phase = AccumBigPhase::Drain;
+                        } else if st == 2 {
+                            self.phase = AccumBigPhase::Accum;
                         }
                         enqueue_now(&self.time, &self.send_pmu, m);
                         self.time.incr_cycles(1);
@@ -101,41 +117,37 @@ impl Context for AccumBigTile {
                     wait_until(&self.time, a.time.max(b.time));
                     let ma = self.recv_ext.dequeue(&self.time).unwrap().data;
                     let mb = self.recv_pmu.dequeue(&self.time).unwrap().data;
-                    if let (Message::Tile(ta), Message::Tile(tb)) = (ma, mb) {
-                        let out_tile = (self.f)(ta.tile, tb.tile);
-                        if ta.st >= self.rank {
-                            self.phase = AccumBigPhase::Drain;
-                        }
-                        enqueue_now(
-                            &self.time,
-                            &self.send_pmu,
-                            Message::Tile(TaggedTile {
-                                tile: out_tile,
-                                st: ta.st,
-                                end: ta.end,
-                            }),
-                        );
+                    let st = msg_st(&ma);
+                    if st >= self.rank {
+                        self.phase = AccumBigPhase::Drain;
                     }
+                    let out = if let (Message::Tile(ta), Message::Tile(tb)) = (ma, mb) {
+                        Message::Tile(TaggedTile {
+                            tile: (self.f)(ta.tile, tb.tile),
+                            st: ta.st,
+                            end: ta.end,
+                        })
+                    } else {
+                        ma
+                    };
+                    enqueue_now(&self.time, &self.send_pmu, out);
                     self.time.incr_cycles(1);
                 }
                 AccumBigPhase::Drain => match self.recv_pmu.peek() {
                     PeekResult::Something(el) => {
                         wait_until(&self.time, el.time);
-                        let m = self.recv_pmu.dequeue(&self.time).unwrap().data;
-                        if let Message::Tile(mut t) = m {
-                            let out_st = if t.st >= self.rank {
-                                t.st - self.rank + 2
-                            } else {
-                                t.st
-                            };
-                            t.st = out_st;
-                            if t.st >= self.rank {
-                                self.phase = AccumBigPhase::Fill;
-                            }
-                            enqueue_now(&self.time, &self.send_ext, Message::Tile(t));
+                        let mut m = self.recv_pmu.dequeue(&self.time).unwrap().data;
+                        let original_st = msg_st(&m);
+                        let out_st = if original_st >= self.rank {
+                            original_st - self.rank + 2
                         } else {
-                            enqueue_now(&self.time, &self.send_ext, m);
+                            original_st
+                        };
+                        set_msg_st(&mut m, out_st);
+                        if original_st >= self.rank {
+                            self.phase = AccumBigPhase::Fill;
                         }
+                        enqueue_now(&self.time, &self.send_ext, m);
                         self.time.incr_cycles(1);
                     }
                     PeekResult::Nothing(t) => advance_on_nothing(&self.time, t),

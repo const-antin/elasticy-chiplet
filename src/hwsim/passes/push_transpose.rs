@@ -201,6 +201,13 @@ impl<'a> NodeVisitor for PushTranspose<'a> {
         Box::new(propagate_up!(self, node.input_in, node.sum))
     }
 
+    fn visit_accum_retile(
+        &mut self,
+        node: &crate::hwsim::graph::nodes::AccumRetile,
+    ) -> Box<dyn std::any::Any> {
+        Box::new(propagate_up!(self, node.input, node.output))
+    }
+
     fn visit_address_reader(
         &mut self,
         node: &crate::hwsim::graph::nodes::AddressReader,

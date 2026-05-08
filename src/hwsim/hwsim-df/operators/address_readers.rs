@@ -5,6 +5,8 @@
 //! Shape walking (`derive_meta` / `stop_of` / `bump` / `will_be_done`) mirrors the BSV 8-D
 //! counter logic exactly.  Credits are **not** modeled (functional tile counts only).
 
+use std::path::{Path, PathBuf};
+
 use dam::{
     channel::{PeekResult, Receiver, Sender},
     context::Context,
@@ -22,6 +24,33 @@ use crate::hwsim::{
 
 // BSV MAX_RANK = 8
 const MAX_RANK: usize = 8;
+
+/// One 128-bit word per non-empty line (optional `0x` prefix); max 32 hex digits per line.
+pub fn load_hex_u128_lines(path: &Path) -> Result<Vec<u128>, String> {
+    let s =
+        std::fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    let mut out = Vec::new();
+    for line in s.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let line = if let Some(rest) = line.strip_prefix("0x") {
+            rest
+        } else if let Some(rest) = line.strip_prefix("0X") {
+            rest
+        } else {
+            line
+        };
+        if line.len() > 32 {
+            return Err(format!("hex line exceeds 128 bits: {line:?}"));
+        }
+        let v = u128::from_str_radix(line, 16)
+            .map_err(|e| format!("invalid hex {line:?}: {e}"))?;
+        out.push(v);
+    }
+    Ok(out)
+}
 
 // ---------------------------------------------------------------------------
 // BSV `derive_meta`: from `out_shape`, compute extent / active / lastDim.
@@ -144,50 +173,81 @@ fn stop_for(r: u32, c: u32, sr: u32, sc: u32) -> u8 {
 pub struct LinearAddressReader {
     out_shape: Vec<SymTileDim>,
     dynamic_default: usize,
-    input: Receiver<Message>,
+    /// When set, `init` loads `{path}` and checks line count vs tile count.
+    hex_path: Option<PathBuf>,
+    payloads: Vec<u128>,
     output: Sender<Message>,
 }
 
 impl LinearAddressReader {
     pub fn new(
-        out_shape: Vec<SymTileDim>,
+        mut out_shape: Vec<SymTileDim>,
         dynamic_default: usize,
-        input: Receiver<Message>,
         output: Sender<Message>,
+        hex_path: Option<PathBuf>,
     ) -> Self {
+        let last = &out_shape[out_shape.len() - 1];
+        let last_extent_gt_1 = match last {
+            SymTileDim::Static(n) => *n > 1,
+            SymTileDim::Dynamic(_) => dynamic_default.max(1) > 1,
+        };
+        if last_extent_gt_1 {
+            // Ensure trailing singleton dimension for proper shape walking.
+            out_shape.insert(0, SymTileDim::Static(1));
+        }
         let s = Self {
             out_shape,
             dynamic_default,
-            input,
+            hex_path,
+            payloads: Vec::new(),
             output,
             context_info: ContextInfo::default(),
         };
-        s.input.attach_receiver(&s);
         s.output.attach_sender(&s);
         s
     }
 }
 
 impl Context for LinearAddressReader {
-    fn init(&mut self) {}
+    fn init(&mut self) {
+        if let Some(ref p) = self.hex_path {
+            self.payloads = load_hex_u128_lines(p).unwrap_or_else(|e| {
+                panic!("LinearAddressReader: failed to load {}: {e}", p.display())
+            });
+            let meta = derive_meta(&self.out_shape, self.dynamic_default);
+            let n = meta.total_tiles as usize;
+            if self.payloads.len() != n {
+                panic!(
+                    "LinearAddressReader: {} has {} non-empty hex lines but out_shape implies {} tiles",
+                    p.display(),
+                    self.payloads.len(),
+                    n
+                );
+            }
+        }
+    }
 
     fn run(&mut self) {
         // BSV derive_meta
         let meta = derive_meta(&self.out_shape, self.dynamic_default);
         let mut idx = [0u32; MAX_RANK];
+        let mut tile_i: usize = 0;
 
         // BSV run rule — walk indices, emit tiles
         loop {
             let st = stop_of(&idx, &meta.extent, &meta.active);
             let at_fin = at_final_pos(&idx, &meta.extent, &meta.active);
             // BSV: Bool willBeDone = ((st == lastDim && lastDim != 0) || atFinalPos);
-            let will_done = (meta.last_dim != 0 && st == meta.last_dim) || at_fin;
+            let will_done = at_fin;
+
+            let data = self.payloads.get(tile_i).copied().unwrap_or(0);
+            tile_i += 1;
 
             enqueue_now(
                 &self.time,
                 &self.output,
                 Message::Tile(TaggedTile {
-                    tile: Tile::default(),
+                    tile: Tile { data },
                     st,
                     end: will_done,
                 }),
@@ -199,19 +259,6 @@ impl Context for LinearAddressReader {
             }
             if bump(&mut idx, &meta.extent, &meta.active) {
                 break;
-            }
-        }
-
-        // Drain input so the upstream sender does not deadlock (see module doc).
-        loop {
-            match self.input.peek() {
-                PeekResult::Closed => break,
-                PeekResult::Nothing(t) => advance_on_nothing(&self.time, t),
-                PeekResult::Something(el) => {
-                    wait_until(&self.time, el.time);
-                    let _ = self.input.dequeue(&self.time);
-                    self.time.incr_cycles(1);
-                }
             }
         }
     }
@@ -265,6 +312,10 @@ impl Context for DynamicAddressReader {
 
     fn run(&mut self) {
         let meta = derive_meta(&self.out_shape, self.dynamic_default);
+        eprintln!(
+            "[DAR] trigger_rank={} last_dim={} total_tiles={} out_shape={:?}",
+            self.trigger_rank, meta.last_dim, meta.total_tiles, self.out_shape
+        );
 
         loop {
             // BSV: wait for qualifying pulse (st >= trigger_rank)
@@ -288,6 +339,7 @@ impl Context for DynamicAddressReader {
                                     break (r.st, r.end);
                                 }
                             }
+                            Message::End => {}
                         }
                     }
                 }
@@ -296,6 +348,7 @@ impl Context for DynamicAddressReader {
             // BSV: emit full burst (totalTiles tiles), walking the shape
             let mut idx = [0u32; MAX_RANK];
             let mut emitted: u32 = 0;
+            eprintln!("[DAR] burst start: input_st={} input_end={}", input_st, input_end);
 
             loop {
                 let st = stop_of(&idx, &meta.extent, &meta.active);
@@ -311,6 +364,9 @@ impl Context for DynamicAddressReader {
 
                 // BSV: EndToken end_token = (isLast && tpl_4(inner_tuple) == 1) ? 1 : 0;
                 let out_end = is_last && input_end;
+                if is_last {
+                    eprintln!("[DAR] burst end: stop_of={} out_st={} out_end={}", st, out_st, out_end);
+                }
 
                 enqueue_now(
                     &self.time,
@@ -407,5 +463,38 @@ impl Context for RandomAddressReaderSim {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod hex_load_tests {
+    use std::path::PathBuf;
+
+    use super::load_hex_u128_lines;
+
+    fn temp_hex_path(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "hwsim_{}_{}.hex",
+            name,
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn load_hex_u128_lines_parses_words() {
+        let p = temp_hex_path("parse");
+        std::fs::write(&p, "1\n0xa\n0Xf\n\n  ff  \n").unwrap();
+        let v = load_hex_u128_lines(&p).unwrap();
+        let _ = std::fs::remove_file(&p);
+        assert_eq!(v, vec![1u128, 10, 15, 255]);
+    }
+
+    #[test]
+    fn load_hex_u128_rejects_too_long() {
+        let p = temp_hex_path("long");
+        std::fs::write(&p, format!("{}\n", "1".repeat(33))).unwrap();
+        let r = load_hex_u128_lines(&p);
+        let _ = std::fs::remove_file(&p);
+        assert!(r.is_err());
     }
 }

@@ -1,5 +1,8 @@
 use crate::hwsim::graph::nodes::{
-    next_id, Accum, AddressReader, AddressReaderRef, AddressWriter, Broadcast, Bufferize, EagerMerge, ExpandRef, FlatmapCounter, Flatten, Map, MetaDataGen, Partition, Promote, PromoteOuter, RandomAddressReader, RandomAddressWriter, Reassemble, RepeatRef, RepeatStatic, Reshape, RetileStreamify, SelectGen, Streamify
+    next_id, Accum, AccumRetile, AccumRetileAxis, AddressReader, AddressReaderRef, AddressWriter,
+    Broadcast, Bufferize, EagerMerge, ExpandRef, FlatmapCounter, Flatten, Map, MetaDataGen,
+    Partition, Promote, PromoteOuter, RandomAddressReader, RandomAddressWriter, Reassemble,
+    RepeatRef, RepeatStatic, Reshape, RetileStreamify, SelectGen, Streamify,
 };
 use crate::proto_driver::proto_headers::step_perf_ir_proto::{
     self as step_perf_ir_proto, data_type::Type, DimShape, ProgramGraph,
@@ -176,12 +179,25 @@ fn apply_address_reader_tensor_ragged_overrides(
     }
 }
 
+/// `RandomOffChipLoad` is parsed from `tile_row` / `tile_col`, `tensor_shape_tiled`, etc.
+/// The protobuf `out_stream_shape` is ignored for now (can carry large dynamic expressions).
+fn strip_random_off_chip_load_out_stream_shapes(graph: &mut ProgramGraph) {
+    use step_perf_ir_proto::operation::OpType;
+    for op in graph.operators.iter_mut() {
+        if matches!(op.op_type.as_ref(), Some(OpType::RandomOffChipLoad(_))) {
+            op.out_stream_shape.clear();
+        }
+    }
+}
+
 fn decode_program_graph(file_name: &str) -> ProgramGraph {
     use prost::Message;
     use std::fs;
 
     let file_contents = fs::read(file_name).expect("failed to read pb");
-    ProgramGraph::decode(file_contents.as_slice()).expect("failed to decode ProgramGraph")
+    let mut graph = ProgramGraph::decode(file_contents.as_slice()).expect("failed to decode ProgramGraph");
+    strip_random_off_chip_load_out_stream_shapes(&mut graph);
+    graph
 }
 
 fn finish_pre_downtile_load(mut nodes: NodeVec) -> NodeVec {
@@ -825,6 +841,34 @@ fn parse_to_nodes_graph_inner(
                 // Output channel
                 let output_channel = get_or_create_output!(operation.id, 0);
 
+                match accum.func.as_ref().unwrap().accum_fn.as_ref().unwrap() {
+                    step_perf_ir_proto::accum_func::AccumFn::RetileRow(_retile_row) => {
+                        let col_limit = accum.tile_col.max(1).min(255) as usize;
+                        nodes.push(Box::new(AccumRetile::new_with_tile_size(
+                            input_channel,
+                            output_channel,
+                            accum.rank as usize,
+                            col_limit,
+                            AccumRetileAxis::Row,
+                            to_symbolic(&accum.dtype_b),
+                        )));
+                        continue;
+                    }
+                    step_perf_ir_proto::accum_func::AccumFn::RetileCol(_retile_col) => {
+                        let col_limit = accum.tile_row.max(1).min(255) as usize;
+                        nodes.push(Box::new(AccumRetile::new_with_tile_size(
+                            input_channel,
+                            output_channel,
+                            accum.rank as usize,
+                            col_limit,
+                            AccumRetileAxis::Col,
+                            to_symbolic(&accum.dtype_b),
+                        )));
+                        continue;
+                    }
+                    _ => {}
+                }
+
                 // Create an Accum node
                 let func = match accum.func.as_ref().unwrap().accum_fn.as_ref().unwrap() {
                     step_perf_ir_proto::accum_func::AccumFn::Add(_add) => TypelessFunction {
@@ -867,35 +911,6 @@ fn parse_to_nodes_graph_inner(
                         n_inputs: 2,
                         n_outputs: 1,
                     },
-                    step_perf_ir_proto::accum_func::AccumFn::RetileCol(_retile_col) => {
-                        TypelessFunction {
-                            operations: vec![(
-                                crate::hwsim::graph::function::Operation::RetileCol(
-                                    BaseOp::Variable(0, ValueType::Float),
-                                ),
-                                vec![0],
-                            )],
-                            n_inputs: 1,
-                            n_outputs: 1,
-                        }
-                    }
-                    step_perf_ir_proto::accum_func::AccumFn::RetileRow(_retile_row) => {
-                        println!(
-                            "Retiling: Tile/Row: {}, Tile/Col: {}",
-                            accum.tile_row, accum.tile_col
-                        );
-                        println!("Input: {:?}, Output: {:?}", accum.input_id, operation.id);
-                        TypelessFunction {
-                            operations: vec![(
-                                crate::hwsim::graph::function::Operation::RetileRow(
-                                    BaseOp::Variable(0, ValueType::Float),
-                                ),
-                                vec![0],
-                            )],
-                            n_inputs: 1,
-                            n_outputs: 1,
-                        }
-                    }
                     _ => {
                         panic!(
                             "Unsupported accum operation: {:?}",
@@ -1077,11 +1092,13 @@ fn parse_to_nodes_graph_inner(
                     }
                 };
                 // TEMPORARY: build AddressReaderRef instead of RandomAddressReader
-                let shape_tiled: Vec<SymTileDim> = random_load
+                let shape_tiled: Vec<SymTileDim> = vec![SymTileDim::Static(0)];
+                /*random_load
                     .tensor_shape_tiled
                     .iter()
                     .map(|&dim| SymTileDim::Static(dim as usize))
                     .collect();
+                */
                 nodes.push(Box::new(AddressReaderRef::new_with_tile_size(
                     input_channel,
                     output_channel,
@@ -1090,7 +1107,7 @@ fn parse_to_nodes_graph_inner(
                         SymTileDim::Static(random_load.tile_row as usize),
                         SymTileDim::Static(random_load.tile_col as usize),
                     ],
-                    false,
+                    random_load.transposed,
                     shape_tiled.clone(),
                     shape_tiled.clone(),
                     shape_tiled,
@@ -1483,11 +1500,20 @@ fn parse_to_nodes_graph_inner(
                         .iter()
                         .map(|&dim| SymTileDim::Static(dim as usize))
                         .collect::<Vec<_>>(),
-                    load_ref
+                    {
+                        
+                        println!("Old x: {:?}", load_ref.out_shape_tiled);
+                        let x = load_ref
                         .out_shape_tiled
                         .iter()
+                        .take(load_ref.tensor_shape_tiled.len())
                         .map(|&dim| SymTileDim::Static(dim as usize))
-                        .collect::<Vec<_>>(),
+                        .collect::<Vec<_>>();
+
+                        println!("x: {:?}", x);
+                        x
+                    },
+       
                     load_ref.trigger_rank as usize,
                     dtype,
                 )))
@@ -1619,31 +1645,13 @@ fn parse_to_nodes_graph_inner(
 
         // Set out_shape from explicit proto out_stream_shape on the last node
         if !operation.out_stream_shape.is_empty() && nodes.len() > nodes_before {
-            let shape = dim_shapes_to_sym(&operation.out_stream_shape);
-            let last = nodes.last_mut().unwrap();
-            last.get_meta_mut().out_shape = Some(shape.clone());
-
-            // The protobuf load.out_shape_tiled may be missing leading
-            // dimensions that are present in operation.out_stream_shape.
-            // Prepend them so the hardware generates the correct number of
-            // stop-token nesting levels.
-            let fix_ar_shape = |out: &mut Vec<SymTileDim>,
-                                stride: &mut Vec<SymTileDim>,
-                                full: &[SymTileDim]| {
-                if full.len() > out.len() {
-                    let extra = full.len() - out.len();
-                    let mut new_out = full[..extra].to_vec();
-                    new_out.append(out);
-                    *out = new_out;
-                    let mut new_stride = vec![SymTileDim::Static(0); extra];
-                    new_stride.append(stride);
-                    *stride = new_stride;
-                }
-            };
-            if let Some(ar) = last.as_any_mut().downcast_mut::<AddressReader>() {
-                fix_ar_shape(&mut ar.out_shape_tiled, &mut ar.stride_tiled, &shape);
-            } else if let Some(ar) = last.as_any_mut().downcast_mut::<AddressReaderRef>() {
-                fix_ar_shape(&mut ar.out_shape_tiled, &mut ar.stride_tiled, &shape);
+            if !matches!(
+                operation.op_type.as_ref(),
+                Some(step_perf_ir_proto::operation::OpType::RandomOffChipLoad(_))
+            ) {
+                let shape = dim_shapes_to_sym(&operation.out_stream_shape);
+                let last = nodes.last_mut().unwrap();
+                last.get_meta_mut().out_shape = Some(shape);
             }
         }
     }

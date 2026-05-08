@@ -1,7 +1,10 @@
 use dam::types::StaticallySized;
 
+/// Opaque 128-bit payload carried on dataflow tiles (e.g. hex sidecars, one-hot select).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Tile {}
+pub struct Tile {
+    pub data: u128,
+}
 
 type StopToken = u8;
 
@@ -26,6 +29,8 @@ pub struct Ref {
 pub enum Message {
     Tile(TaggedTile),
     Ref(Ref),
+    /// End-of-sub-stream delimiter (carries no data payload).
+    End,
 }
 
 impl Default for Message {

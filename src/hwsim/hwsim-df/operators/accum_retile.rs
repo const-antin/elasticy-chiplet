@@ -49,28 +49,35 @@ impl Context for AccumRetile {
     fn init(&mut self) {}
 
     fn run(&mut self) {
+        let shift = 128u32 / self.col_limit as u32;
         loop {
             match self.input.peek() {
                 PeekResult::Something(el) => {
                     wait_until(&self.time, el.time);
                     let data = self.input.dequeue(&self.time).unwrap().data;
                     if let Message::Tile(tin) = data {
-                        self.acc_tile = tin.tile;
-                        let is_last = self.col + 1 >= self.col_limit || tin.st >= self.rank;
+                        let novel = tin.tile.data << (shift * self.col as u32);
+                        let newtile = self.acc_tile.data | novel;
+
+                        let is_last =
+                            self.col + 1 >= self.col_limit || tin.st >= self.rank;
+
                         if is_last {
-                            let out_st = tin.st.saturating_sub(self.rank);
+                            let out_st = tin.st - self.rank;
                             enqueue_now(
                                 &self.time,
                                 &self.output,
                                 Message::Tile(TaggedTile {
-                                    tile: self.acc_tile,
+                                    tile: Tile { data: newtile },
                                     st: out_st,
                                     end: tin.end,
                                 }),
                             );
                             self.col = 0;
+                            self.acc_tile = Tile::default();
                         } else {
-                            self.col = self.col.saturating_add(1);
+                            self.col += 1;
+                            self.acc_tile = Tile { data: newtile };
                         }
                     }
                     self.time.incr_cycles(1);

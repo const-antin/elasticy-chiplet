@@ -288,12 +288,12 @@ pub fn emit_mixtral_dots_from_export_dir(
             post_passes_error: None,
         }),
         Err(e) => {
-            let msg = if let Some(s) = e.downcast_ref::<&str>() {
-                (*s).to_string()
-            } else if let Some(s) = e.downcast_ref::<String>() {
-                s.clone()
-            } else {
-                "downtile/post-passes panicked (this graph may need downtiler fixes; pre-downtile DOTs are still valid). Try RUST_BACKTRACE=1".to_string()
+            let msg = match e.downcast::<String>() {
+                Ok(s) => *s,
+                Err(e) => match e.downcast::<&'static str>() {
+                    Ok(s) => (*s).to_string(),
+                    Err(_) => "downtile/post-passes panicked (this graph may need downtiler fixes; pre-downtile DOTs are still valid). Try RUST_BACKTRACE=1".to_string(),
+                },
             };
             Ok(EmitMixtralDotsResult {
                 graph_pb,

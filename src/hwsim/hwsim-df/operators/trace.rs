@@ -3,12 +3,15 @@
 //! ## Environment
 //! - `HWSIM_DF_TRACE=1` or `text` — human-readable line per [`crate::hwsim::hwsim_df::operators::helpers::enqueue_now`].
 //! - `HWSIM_DF_TRACE=jsonl` — one JSON object per line (see repo `tools/visualize_df_sim.py`).
+//! - Error lines use `"dir":"error"` with optional `graph_node_id` (matches graph JSON) for viz.
 
 use std::{
     io::Write,
     str::FromStr,
     sync::{Mutex, OnceLock},
 };
+
+use serde_json::json;
 
 use dam::channel::ChannelID;
 
@@ -62,26 +65,38 @@ pub fn dam_channel_index(ch: ChannelID) -> u64 {
     h.finish()
 }
 
+/// Tile payload as JSON string: fixed `0x` + 32 lowercase hex digits (128-bit).
+fn tile_data_hex_json(data: u128) -> String {
+    format!("\"0x{:032x}\"", data)
+}
+
 fn message_json_summary(m: &Message) -> String {
     match m {
         Message::Tile(t) => format!(
-            r#"{{"kind":"Tile","st":{},"end":{}}}"#,
-            t.st, t.end
+            r#"{{"kind":"Tile","st":{},"end":{},"data":{}}}"#,
+            t.st,
+            t.end,
+            tile_data_hex_json(t.tile.data)
         ),
         Message::Ref(r) => format!(
             r#"{{"kind":"Ref","id":{},"st":{},"stop":{},"end":{},"dealloc":{}}}"#,
             r.id, r.st, r.stop, r.end, r.dealloc
         ),
+        Message::End => r#"{"kind":"End"}"#.to_string(),
     }
 }
 
 fn message_text_summary(m: &Message) -> String {
     match m {
-        Message::Tile(t) => format!("Tile(st={},end={})", t.st, t.end),
+        Message::Tile(t) => format!(
+            "Tile(st={},end={},data=0x{:032x})",
+            t.st, t.end, t.tile.data
+        ),
         Message::Ref(r) => format!(
             "Ref(id={},st={},stop={},end={},dealloc={})",
             r.id, r.st, r.stop, r.end, r.dealloc
         ),
+        Message::End => "End".to_string(),
     }
 }
 
@@ -94,6 +109,37 @@ fn emit_line(line: &str) {
         }
     }
     eprintln!("{}", line);
+}
+
+/// Simulation-time error marker for DF trace / HTML viz (`dir: "error"`).
+///
+/// No-op when tracing is off. When JSONL tracing is on, emits one line before a possible panic.
+pub fn trace_df_error(tick: u64, graph_node_id: Option<u64>, code: &str, detail: &str) {
+    let mode = trace_mode();
+    if mode == DfTraceMode::Off {
+        return;
+    }
+    match mode {
+        DfTraceMode::Text => {
+            let line = format!(
+                "[hwsim-df-trace] tick={} ERROR code={} graph_node_id={:?} {}",
+                tick, code, graph_node_id, detail
+            );
+            emit_line(&line);
+        }
+        DfTraceMode::Jsonl => {
+            let line = serde_json::to_string(&json!({
+                "tick": tick,
+                "dir": "error",
+                "code": code,
+                "detail": detail,
+                "graph_node_id": graph_node_id,
+            }))
+            .unwrap_or_else(|_| "{}".into());
+            emit_line(&line);
+        }
+        DfTraceMode::Off => {}
+    }
 }
 
 /// Called from [`super::helpers::enqueue_now`] for every token sent on a channel.
