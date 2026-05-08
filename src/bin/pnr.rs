@@ -276,6 +276,11 @@ fn run_pipeline(pb_file: &str, out_dir: &str, par_factor: usize, dfsim: bool) {
     graph = BroadcastToTreePass::run(graph, max_fan);
     println!("Post-passes: {} nodes", graph.len());
 
+    // Write post-downtile graph dot
+    let downtiled_dot = format!("{}/graph_downtiled.dot", out_dir);
+    DotGenerator::write_dot_graph(&graph, None, &downtiled_dot, false);
+    println!("Wrote downtiled graph → {downtiled_dot}");
+
     // Optional dfsim (DAM dataflow simulation before packing)
     if dfsim {
         println!("\n--- Pre-pack dataflow simulation ---");
