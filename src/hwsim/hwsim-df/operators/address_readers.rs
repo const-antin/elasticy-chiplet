@@ -87,6 +87,14 @@ fn derive_meta(out_shape: &[SymTileDim], dynamic_default: usize) -> ReaderMeta {
     ReaderMeta { extent, active, last_dim, total_tiles }
 }
 
+/// Tile count for a linear address reader burst (matches [`LinearAddressReader`] / BSV `derive_meta`).
+pub fn linear_address_reader_tile_count(
+    out_shape: &[SymTileDim],
+    dynamic_default: usize,
+) -> u32 {
+    derive_meta(out_shape, dynamic_default).total_tiles
+}
+
 // ---------------------------------------------------------------------------
 // BSV `stopOf` — dim MAX_RANK-1 fastest (PyTorch order).
 // ---------------------------------------------------------------------------

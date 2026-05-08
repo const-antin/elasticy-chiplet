@@ -152,9 +152,6 @@ fn tiled_reshape_pad_tile(elem: Option<crate::hwsim::scalar::Scalar>) -> Tile {
 /// If that file is missing, returns [`None`] so [`crate::hwsim::hwsim_df::operators::LinearAddressReader`]
 /// emits zero payloads (pre-pack dfsim placeholder mode). Real runs should place sidecars next to the `.pb`.
 fn resolve_reader_hex_path(base_dir: &Option<PathBuf>, file_path_id: usize) -> Option<PathBuf> {
-    if file_path_id == 0 {
-        return None;
-    }
     let name = format!("{}.hex", file_path_id);
     let path = match base_dir {
         Some(dir) => dir.join(&name),
@@ -586,7 +583,7 @@ pub fn attach_prepack_df_simulation<'a>(
                 node_id: id,
                 err: e,
             })?;
-            // `file_path_id == 0` is reserved in some graphs (no sidecar); otherwise load `{id}.hex`.
+            // Load `{file_path_id}.hex` when present beside the `.pb`; missing file → zero payloads.
             let hex_path = resolve_reader_hex_path(&cfg.reader_hex_base_dir, ar.file_path_id);
             program_builder.add_child(LinearAddressReader::new(
                 ar.out_shape_tiled.clone(),

@@ -285,6 +285,60 @@ fn run_pipeline(pb_file: &str, out_dir: &str, par_factor: usize, dfsim: bool, df
     // process::exit in the DAM timeout is safe here because we ARE the subprocess.
     if dfsim_only {
         println!("\n--- Pre-pack dataflow simulation (dfsim-only mode) ---");
+        let dyn_extent =
+            hwsim::hwsim::passes::prepack_df_sim::PrepackDfSimConfig::default()
+                .reader_dynamic_extent;
+        let pb_parent = std::path::Path::new(pb_file)
+            .parent()
+            .expect("pb file must have a parent directory");
+        let plan: Vec<serde_json::Value> = graph
+            .iter()
+            .filter_map(|n| {
+                n.as_any()
+                    .downcast_ref::<hwsim::hwsim::graph::nodes::AddressReader>()
+            })
+            .map(|ar| {
+                serde_json::json!({
+                    "file_path_id": ar.file_path_id,
+                    "total_tiles": hwsim::hwsim::hwsim_df::operators::linear_address_reader_tile_count(
+                        &ar.out_shape_tiled,
+                        dyn_extent,
+                    ),
+                })
+            })
+            .collect();
+        let plan_path = pb_parent.join("dfsim_reader_hex_plan.json");
+        let plan_json = serde_json::to_string_pretty(&plan)
+            .unwrap_or_else(|e| panic!("dfsim_reader_hex_plan json: {e}"));
+        std::fs::write(&plan_path, &plan_json)
+            .unwrap_or_else(|e| panic!("write {}: {e}", plan_path.display()));
+        println!(
+            "Wrote dfsim reader hex plan → {} ({} AddressReaders)",
+            plan_path.display(),
+            plan.len()
+        );
+
+        let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("CARGO_MANIFEST_DIR must have parent (workspace root)")
+            .to_path_buf();
+        let emit_script = workspace_root.join("scripts").join("emit_dfsim_reader_hex.py");
+        let py = env::var("PYTHON").unwrap_or_else(|_| "python3".into());
+        let st = std::process::Command::new(&py)
+            .arg(&emit_script)
+            .arg("--out-dir")
+            .arg(pb_parent.as_os_str())
+            .arg("--pb")
+            .arg(pb_file)
+            .arg("--plan")
+            .arg(&plan_path)
+            .status()
+            .unwrap_or_else(|e| panic!("spawn emit_dfsim_reader_hex.py: {e}"));
+        if !st.success() {
+            eprintln!("emit_dfsim_reader_hex.py failed: {st}");
+            process::exit(1);
+        }
+
         let reader_hex_base_dir =
             std::path::Path::new(pb_file).parent().map(|p| p.to_path_buf());
         let cfg = hwsim::hwsim::passes::prepack_df_sim::PrepackDfSimConfig {
