@@ -6,7 +6,6 @@ from step_py.functions import accum_fn, map_fn, init_fn, map_accum_fn
 from proto import datatype_pb2, func_pb2, graph_pb2, ops_pb2
 from step_py.datatype import *
 import numpy as np
-import step_perf
 
 
 @dataclass
@@ -35,6 +34,8 @@ def simulate(
     protobuf_file: str,
     db_name: Optional[str] = None,
 ):
+    import step_perf  # pylint: disable=import-outside-toplevel
+
     serialize(graph, protobuf_file, sim_config.functional_sim)
 
     cycles = 0

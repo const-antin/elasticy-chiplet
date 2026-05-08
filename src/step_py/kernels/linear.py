@@ -26,21 +26,32 @@ def Linear(
     comp_bw: int,
     write_back_mu: bool,
     par_dispatch: int = 4,
+    weight_transposed: bool = True,
 ) -> StepOps:
+    """
+    Tiled linear (matmul + accumulate).
+
+    weight_transposed=True  → weight shape [N, K] (hwsim-compatible, default)
+    weight_transposed=False → weight shape [K, N]
+    """
     # ================= (Load) & Format the input stream =================
     formatted_input = None
     outer_dims = ()
 
     weight_tensor_shape = tuple(weight.shape)
     assert len(weight_tensor_shape) == 2
-    K = weight_tensor_shape[0]
-    N = weight_tensor_shape[1]
+    if weight_transposed:
+        N = weight_tensor_shape[0]
+        K = weight_tensor_shape[1]
+    else:
+        K = weight_tensor_shape[0]
+        N = weight_tensor_shape[1]
 
     if isinstance(input, torch.Tensor):
         # Loading from off-chip
         input_tensor_shape = tuple(input.shape)
         assert len(input_tensor_shape) >= 2
-        formatted_input = OffChipLoad(
+        formatted_input = LinearOffChipLoad(
             underlying=input,
             stride=(K // tile_config.k, 0, 1),
             out_shape_tiled=input_tensor_shape[:-2]
@@ -60,7 +71,6 @@ def Linear(
     elif isinstance(input, (StepOps, Tuple)):
         outer_dims = get_stream(input).shape[1:-1]
         if N == tile_config.n:  # TileM / TileMK (Not tiling N)
-            # formatted_input = Promote(graph=step_graph, input=input, promote_rank=1)
             formatted_input = Reshape(
                 graph=step_graph,
                 input=input,
@@ -77,18 +87,32 @@ def Linear(
 
     # ================= Load weight =================
 
-    formatted_weight = OffChipLoad(
-        underlying=weight,
-        stride=(0,) * len(outer_dims) + (1, N // tile_config.n),
-        out_shape_tiled=outer_dims  # type:ignore
-        + (
-            N // tile_config.n,
-            K // tile_config.k,
-        ),
-        tile_row=tile_config.k,
-        tile_col=tile_config.n,
-        par_dispatch=par_dispatch,
-    )
+    if weight_transposed:
+        formatted_weight = LinearOffChipLoad(
+            underlying=weight,
+            stride=(0,) * len(outer_dims) + (1, N // tile_config.n),
+            out_shape_tiled=outer_dims  # type:ignore
+            + (
+                N // tile_config.n,
+                K // tile_config.k,
+            ),
+            tile_row=tile_config.n,
+            tile_col=tile_config.k,
+            par_dispatch=par_dispatch,
+        )
+    else:
+        formatted_weight = LinearOffChipLoad(
+            underlying=weight,
+            stride=(0,) * len(outer_dims) + (1, N // tile_config.n),
+            out_shape_tiled=outer_dims  # type:ignore
+            + (
+                N // tile_config.n,
+                K // tile_config.k,
+            ),
+            tile_row=tile_config.k,
+            tile_col=tile_config.n,
+            par_dispatch=par_dispatch,
+        )
     print(f"Weight shape: {formatted_weight.stream.shape}")
 
     # ================= Computation =================
@@ -96,7 +120,7 @@ def Linear(
         graph=step_graph,
         in1=formatted_input,
         in2=formatted_weight,
-        fn=map_accum_fn.Matmul(),
+        fn=map_accum_fn.Matmul(weight_transposed=weight_transposed),
         init_fn=init_fn.Zero(
             shape=(tile_config.m, tile_config.n),
             dtype=Float32(),
