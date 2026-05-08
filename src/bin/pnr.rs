@@ -270,14 +270,28 @@ fn run_pipeline(pb_file: &str, out_dir: &str, par_factor: usize, dfsim: bool) {
     graph = BroadcastToTreePass::run(graph, max_fan);
     println!("Post-passes: {} nodes", graph.len());
 
-    // Optional dfsim
+    // Optional dfsim (DAM dataflow simulation before packing)
     if dfsim {
-        env::set_var("HWSIM_PREPACK_DF_SIM", "1");
-        env::set_var("HWSIM_PREPACK_DF_SIM_RUN", "1");
+        println!("\n--- Pre-pack dataflow simulation ---");
+        let mut pb = dam::simulation::ProgramBuilder::default();
+        match hwsim::hwsim::passes::prepack_df_sim::attach_prepack_df_simulation(
+            &mut pb,
+            &graph,
+            hwsim::hwsim::passes::prepack_df_sim::PrepackDfSimConfig::default(),
+        ) {
+            Ok(()) => {
+                println!("DF sim: attached {} DAM contexts", pb.num_children());
+                match hwsim::hwsim::passes::prepack_df_sim::run_prepack_df_simulation(pb) {
+                    Ok(cycles) => println!("DF sim: elapsed cycles = {:?}", cycles),
+                    Err(e) => eprintln!("DF sim run failed: {:?}", e),
+                }
+            }
+            Err(e) => eprintln!("DF sim attach failed: {}", e),
+        }
     }
 
     // Pack
-    let (nodes, packed_groups) = run_packing(graph, "packing_sweep_results.csv");
+    let (nodes, packed_groups) = run_packing(graph, "packing_sweep_results_multi_detailed.csv");
     let n_packed = packed_groups.len();
     let safe_packed = ensure_port_safe(&nodes, packed_groups);
     println!(
