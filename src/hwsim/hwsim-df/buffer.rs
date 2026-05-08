@@ -132,6 +132,17 @@ impl Context for BufferNode {
                 }
                 return;
             }
+            // Self-loop termination: if data_input is closed and there is no
+            // pending work, terminate even if token_request hasn't closed (handles
+            // self-loop buffers where the buffer owns both ends of the token channel).
+            if matches!(dp, PeekResult::Closed)
+                && self.current_chunk.is_empty()
+                && self.pending_refs.is_empty()
+                && self.buffers.is_empty()
+                && self.drain.is_none()
+            {
+                return;
+            }
 
             let mut progressed = false;
 
@@ -148,9 +159,9 @@ impl Context for BufferNode {
                         let st_out = if last_tile {
                             t.st.saturating_add(token_st)
                         } else {
-                            self.buffer_rank
+                            t.st
                         };
-                        let end = t.end && last_tile;
+                        let end = t.end && last_tile && dealloc;
                         enqueue_now(
                             &self.time,
                             &self.data_output,

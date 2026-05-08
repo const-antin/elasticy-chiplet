@@ -86,7 +86,6 @@ impl Context for RepeatStatic {
                         Message::Ref(rr)
                     }
                 };
-                println!("RepeatStatic: emitting tile: {:?}", out);
                 enqueue_now(&self.time, &self.output, out);
                 self.repeat_idx = self.repeat_idx.saturating_add(1);
                 if last {

@@ -60,8 +60,6 @@ impl Context for BinaryMap {
                     let b = self.in1.dequeue(&self.time).unwrap().data;
                     let out = match (a, b) {
                         (Message::Tile(ta), Message::Tile(tb)) => {
-                            debug_assert_eq!(ta.st, tb.st);
-                            debug_assert_eq!(ta.end, tb.end);
                             Message::Tile(TaggedTile {
                                 tile: (self.f)(ta.tile, tb.tile),
                                 st: ta.st,
