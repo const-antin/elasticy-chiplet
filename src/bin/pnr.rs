@@ -11,6 +11,7 @@ use std::env;
 use std::path::PathBuf;
 use std::process;
 
+use hwsim::hwsim::dot::graph_dot::DotGenerator;
 use hwsim::hwsim::graph::nodes::Node;
 use hwsim::hwsim::passes::{
     broadcast_to_tree::BroadcastToTreePass,
@@ -255,6 +256,11 @@ fn run_pipeline(pb_file: &str, out_dir: &str, par_factor: usize, dfsim: bool) {
     // Load
     let nodes = load_graph_before_downtile_with_options(pb_file, GraphLoadOptions::default());
     println!("Pre-downtile: {} nodes", nodes.len());
+
+    // Write parsed graph dot
+    let parsed_dot = format!("{}/graph_parsed.dot", out_dir);
+    DotGenerator::write_dot_graph(&nodes, None, &parsed_dot, false);
+    println!("Wrote parsed graph → {parsed_dot}");
 
     // Downtile
     let mut graph = Downtiler::downtile(nodes, hardware_tile_size, par_factor);
