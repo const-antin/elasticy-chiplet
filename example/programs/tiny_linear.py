@@ -25,7 +25,7 @@ def build_graph(seed: int = DEFAULT_SEED) -> MultiDiGraph:
 
     m, n, k = 32, 32, 32
     model = torch.nn.Linear(k, n, bias=False)
-    inp = torch.randn(1, m, k)
+    inp = torch.randn(m, k)
     weight = model.weight.detach().clone().contiguous()  # shape [N, K] (transposed)
 
     step_graph: MultiDiGraph = MultiDiGraph()

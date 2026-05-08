@@ -2,17 +2,18 @@
 """
 End-to-end flow orchestrator for STeP → hwsim → elasticy.
 
-Flags (combine freely, no flags = run all):
+Flags (combine freely, no flags = run all except -d):
   -c  compile    STeP program → graph.pb + .npy tensors
   -s  simulate   Run step_perf golden simulation → golden.json
   -p  pnr        hwsim place-and-route → PackedConfigs.bsv
-  -d  dfsim      Enable DAM dataflow simulation during PnR
+  -d  dfsim      DAM dataflow simulation (downtile + passes only, no PnR)
   -x  hex        Convert .npy → .hex for elasticy IO
   -e  elasticy   Run Bluesim (Phase A: instructions.hex, Phase B: full system)
 
 Examples:
-  python3 scripts/run_flow.py tiny_linear          # full flow
+  python3 scripts/run_flow.py tiny_linear          # full flow (c+s+p+x+e)
   python3 scripts/run_flow.py tiny_linear -cs      # compile + simulate only
+  python3 scripts/run_flow.py tiny_linear -csd     # compile + simulate + dfsim
   python3 scripts/run_flow.py tiny_linear -pe      # PnR + elasticy only
   python3 scripts/run_flow.py tiny_linear -cspxe   # everything explicit
 """
@@ -20,6 +21,7 @@ Examples:
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
 import os
 import subprocess
@@ -28,15 +30,47 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
+_log_file = None
+
+
+class _TeeStream:
+    """Write to multiple streams simultaneously."""
+
+    def __init__(self, *streams):
+        self.streams = streams
+
+    def write(self, data: str) -> int:
+        for s in self.streams:
+            s.write(data)
+            s.flush()
+        return len(data)
+
+    def flush(self) -> None:
+        for s in self.streams:
+            s.flush()
+
+    def fileno(self):
+        return self.streams[0].fileno()
+
+    def isatty(self) -> bool:
+        return False
+
 
 def run(cmd: list[str], cwd: Path | None = None, env: dict | None = None) -> int:
-    """Run a subprocess, streaming output. Returns exit code."""
+    """Run a subprocess, streaming output to both terminal and log file. Returns exit code."""
     merged_env = {**os.environ, **(env or {})}
     print(f"  $ {' '.join(cmd)}")
-    result = subprocess.run(cmd, cwd=cwd, env=merged_env)
-    if result.returncode != 0:
-        print(f"  FAILED (exit {result.returncode})", file=sys.stderr)
-    return result.returncode
+    proc = subprocess.Popen(
+        cmd, cwd=cwd, env=merged_env,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, bufsize=1,
+    )
+    for line in proc.stdout:
+        sys.stdout.write(line)
+    proc.wait()
+    if proc.returncode != 0:
+        print(f"  FAILED (exit {proc.returncode})", file=sys.stderr)
+    return proc.returncode
 
 
 def step_tl_env() -> dict:
@@ -69,18 +103,75 @@ def stage_simulate(program: str, out_dir: Path, seed: int) -> bool:
     return rc == 0
 
 
-def stage_pnr(out_dir: Path, dfsim: bool) -> bool:
-    """Stage -p: hwsim place-and-route."""
-    print("\n[stage: place-and-route]")
+def _resolve_pb(out_dir: Path) -> Path | None:
+    """Return the .pb path from config.json, or None on error."""
     config_path = out_dir / "config.json"
     if not config_path.exists():
         print(f"  error: {config_path} missing (run -c first)", file=sys.stderr)
-        return False
+        return None
     config = json.loads(config_path.read_text())
-    stem = config["stem"]
-    pb_path = out_dir / f"{stem}.pb"
+    pb_path = out_dir / f"{config['stem']}.pb"
     if not pb_path.exists():
         print(f"  error: {pb_path} missing (run -c first)", file=sys.stderr)
+        return None
+    return pb_path
+
+
+def stage_dfsim(out_dir: Path) -> bool:
+    """Stage -d: DAM dataflow simulation (graph load + downtile + passes + dfsim, no PnR)."""
+    print("\n[stage: dfsim]")
+    pb_path = _resolve_pb(out_dir)
+    if pb_path is None:
+        return False
+
+    hwsim_out = out_dir / "hwsim"
+    hwsim_out.mkdir(parents=True, exist_ok=True)
+
+    trace_file = hwsim_out / "dfsim_trace.jsonl"
+    graph_file = hwsim_out / "dfsim_graph.json"
+
+    for f in (trace_file, graph_file):
+        if f.exists():
+            f.unlink()
+
+    rc = run(
+        ["cargo", "run", "--bin", "pnr", "-p", "hwsim", "--",
+         "--pb", str(pb_path),
+         "--out-dir", str(hwsim_out),
+         "--dfsim-only"],
+        cwd=REPO_ROOT / "hwsim",
+        env={
+            "HWSIM_DF_TRACE": "jsonl",
+            "HWSIM_DF_TRACE_FILE": str(trace_file),
+            "HWSIM_DF_GRAPH_JSON": str(graph_file),
+        },
+    )
+    if rc == 0:
+        for f in (trace_file, graph_file):
+            if f.exists():
+                print(f"  [dfsim] wrote {f}")
+
+        viz_script = REPO_ROOT / "hwsim" / "tools" / "visualize_df_sim.py"
+        viz_html = hwsim_out / "dfsim_viz.html"
+        if viz_script.exists() and trace_file.exists() and graph_file.exists():
+            print("  [dfsim] generating visualization …")
+            rc_viz = run(
+                [sys.executable, str(viz_script),
+                 "--graph", str(graph_file),
+                 "--trace", str(trace_file),
+                 "-o", str(viz_html)],
+            )
+            if rc_viz == 0 and viz_html.exists():
+                print(f"  [dfsim] wrote {viz_html}")
+
+    return rc == 0
+
+
+def stage_pnr(out_dir: Path, dfsim: bool) -> bool:
+    """Stage -p: hwsim place-and-route."""
+    print("\n[stage: place-and-route]")
+    pb_path = _resolve_pb(out_dir)
+    if pb_path is None:
         return False
 
     hwsim_out = out_dir / "hwsim"
@@ -153,17 +244,31 @@ def main() -> None:
     parser.add_argument("-c", action="store_true", help="compile: STeP → .pb + .npy")
     parser.add_argument("-s", action="store_true", help="simulate: step_perf golden sim")
     parser.add_argument("-p", action="store_true", help="pnr: hwsim place-and-route")
-    parser.add_argument("-d", action="store_true", help="dfsim: DAM dataflow sim in PnR")
+    parser.add_argument("-d", action="store_true", help="dfsim: DAM dataflow sim (downtile only, no PnR)")
     parser.add_argument("-x", action="store_true", help="hex: .npy → .hex conversion")
     parser.add_argument("-e", action="store_true", help="elasticy: Bluesim simulation")
     parser.add_argument("--seed", type=int, default=42, help="RNG seed (default: 42)")
     parser.add_argument("--out-dir", type=Path, default=None, help="Output directory")
     args = parser.parse_args()
 
+    global _log_file
     out_dir = args.out_dir or (REPO_ROOT / "example" / "out" / args.program)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    log_path = out_dir / "run_flow.log"
+    _log_file = open(log_path, "w")
+    _original_stdout = sys.stdout
+    _original_stderr = sys.stderr
+    sys.stdout = _TeeStream(_original_stdout, _log_file)
+    sys.stderr = _TeeStream(_original_stderr, _log_file)
+
+    timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    flags = "".join(f for f in "cspdxe" if getattr(args, f))
+    print(f"[run_flow] {timestamp}  program={args.program}  flags=-{flags or '(all)'}  seed={args.seed}")
+    print(f"[run_flow] log → {log_path}")
 
     # No flags = run all (except -d which is opt-in)
-    run_all = not any([args.c, args.s, args.p, args.x, args.e])
+    run_all = not any([args.c, args.s, args.p, args.d, args.x, args.e])
 
     ok = True
 
@@ -173,8 +278,11 @@ def main() -> None:
     if run_all or args.s:
         ok = stage_simulate(args.program, out_dir, args.seed) and ok
 
+    if args.d:
+        ok = stage_dfsim(out_dir) and ok
+
     if run_all or args.p:
-        ok = stage_pnr(out_dir, dfsim=(run_all and args.d) or args.d) and ok
+        ok = stage_pnr(out_dir, dfsim=False) and ok
 
     if run_all or args.x:
         ok = stage_hex(out_dir) and ok
@@ -186,6 +294,13 @@ def main() -> None:
         print(f"\nAll stages completed successfully → {out_dir}")
     else:
         print("\nSome stages failed.", file=sys.stderr)
+
+    print(f"[run_flow] full log saved → {log_path}")
+    sys.stdout = _original_stdout
+    sys.stderr = _original_stderr
+    _log_file.close()
+
+    if not ok:
         sys.exit(1)
 
 
