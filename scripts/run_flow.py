@@ -6,7 +6,9 @@ Flags (combine freely, no flags = run all except -d):
   -c  compile    STeP program → graph.pb + .npy tensors
   -s  simulate   Run step_perf golden simulation → golden.json
   -p  pnr        hwsim place-and-route → PackedConfigs.bsv
-  -d  dfsim      DAM dataflow simulation (downtile + passes only, no PnR)
+  -d  dfsim      DAM dataflow simulation (downtile + passes only, no PnR).
+                 pnr writes dfsim_reader_hex_plan.json and refreshes `{id}.hex`
+                 from LinearOffChipLoad_{id}.npy next to the .pb (needs prior -c).
   -x  hex        Convert .npy → .hex for elasticy IO
   -e  elasticy   Run Bluesim (Phase A: instructions.hex, Phase B: full system)
 
