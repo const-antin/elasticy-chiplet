@@ -243,7 +243,7 @@ fn build_fabric(demand: &HashMap<TileType, usize>) -> CgraFabric {
     fabric
 }
 
-fn run_pipeline(pb_file: &str, out_dir: &str, par_factor: usize, dfsim: bool) {
+fn run_pipeline(pb_file: &str, out_dir: &str, par_factor: usize, dfsim: bool, dfsim_only: bool) {
     let hardware_tile_size = 16;
     let output_name = format!("{}/graph", out_dir);
 
@@ -281,25 +281,100 @@ fn run_pipeline(pb_file: &str, out_dir: &str, par_factor: usize, dfsim: bool) {
     DotGenerator::write_dot_graph(&graph, None, &downtiled_dot, false);
     println!("Wrote downtiled graph → {downtiled_dot}");
 
-    // Optional dfsim (DAM dataflow simulation before packing)
-    if dfsim {
-        println!("\n--- Pre-pack dataflow simulation ---");
+    // --dfsim-only: run DAM simulation and exit (used by the subprocess path below).
+    // process::exit in the DAM timeout is safe here because we ARE the subprocess.
+    if dfsim_only {
+        println!("\n--- Pre-pack dataflow simulation (dfsim-only mode) ---");
+        let reader_hex_base_dir =
+            std::path::Path::new(pb_file).parent().map(|p| p.to_path_buf());
+        let cfg = hwsim::hwsim::passes::prepack_df_sim::PrepackDfSimConfig {
+            reader_hex_base_dir,
+            ..Default::default()
+        };
         let mut pb = dam::simulation::ProgramBuilder::default();
         match hwsim::hwsim::passes::prepack_df_sim::attach_prepack_df_simulation(
             &mut pb,
             &graph,
-            hwsim::hwsim::passes::prepack_df_sim::PrepackDfSimConfig::default(),
+            cfg,
         ) {
             Ok(()) => {
                 println!("DF sim: attached {} DAM contexts", pb.num_children());
                 match hwsim::hwsim::passes::prepack_df_sim::run_prepack_df_simulation(pb) {
                     Ok(cycles) => println!("DF sim: elapsed cycles = {:?}", cycles),
-                    Err(e) => eprintln!("DF sim run failed: {:?}", e),
+                    Err(e) => {
+                        eprintln!("DF sim run failed: {:?}", e);
+                        process::exit(1);
+                    }
                 }
             }
-            Err(e) => eprintln!("DF sim attach failed: {}", e),
+            Err(e) => {
+                eprintln!("DF sim attach failed: {}", e);
+                process::exit(1);
+            }
         }
+        return;
     }
+
+    // Optional dfsim (DAM dataflow simulation before packing).
+    // The simulation's internal timeout calls process::exit which would kill the
+    // whole PnR pipeline, so we run it in a subprocess.  The child re-loads the
+    // graph (fast for small models) and is free to exit on timeout without
+    // affecting packing / placement / codegen.
+    let dfsim_result: Option<String> = if dfsim {
+        println!("\n--- Pre-pack dataflow simulation (subprocess) ---");
+        let exe = std::env::current_exe().expect("cannot determine pnr executable path");
+        let timeout_secs: u64 = std::env::var("HWSIM_DF_SIM_TIMEOUT_SECS")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(15);
+
+        let mut child = std::process::Command::new(&exe)
+            .args([
+                "--pb", pb_file,
+                "--out-dir", out_dir,
+                "--dfsim-only",
+            ])
+            .env("HWSIM_DF_SIM_TIMEOUT_SECS", timeout_secs.to_string())
+            .spawn()
+            .expect("failed to spawn dfsim subprocess");
+
+        let soft_deadline = std::time::Duration::from_secs(timeout_secs + 5);
+        let start = std::time::Instant::now();
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(s)) => break Some(s),
+                Ok(None) => {
+                    if start.elapsed() > soft_deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break None;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                }
+                Err(e) => {
+                    eprintln!("dfsim subprocess error: {e}");
+                    break None;
+                }
+            }
+        };
+
+        let elapsed = start.elapsed();
+        let msg = match status {
+            Some(s) if s.success() => {
+                format!("DF sim subprocess finished in {:.1}s (exit 0)", elapsed.as_secs_f64())
+            }
+            Some(s) => {
+                format!("DF sim subprocess exited with {} in {:.1}s", s, elapsed.as_secs_f64())
+            }
+            None => {
+                format!("DF sim subprocess killed after {:.1}s soft deadline", elapsed.as_secs_f64())
+            }
+        };
+        println!("{msg}");
+        Some(msg)
+    } else {
+        None
+    };
 
     // Pack
     let (nodes, packed_groups) = run_packing(graph, "packing_sweep_results_multi_detailed.csv");
@@ -343,6 +418,10 @@ fn run_pipeline(pb_file: &str, out_dir: &str, par_factor: usize, dfsim: bool) {
         Err(e) => eprintln!("Codegen failed (non-fatal): {:?}", e),
     }
 
+    if let Some(ref summary) = dfsim_result {
+        println!("\n[dfsim summary] {summary}");
+    }
+
     println!("\nDone: {out_dir}");
 }
 
@@ -353,6 +432,7 @@ fn main() {
     let mut out_dir: Option<String> = None;
     let mut par_factor: usize = 1;
     let mut dfsim = false;
+    let mut dfsim_only = false;
 
     let mut i = 1;
     while i < args.len() {
@@ -384,6 +464,9 @@ fn main() {
             "--dfsim" => {
                 dfsim = true;
             }
+            "--dfsim-only" => {
+                dfsim_only = true;
+            }
             "--help" | "-h" => {
                 println!(
                     "Usage: pnr --pb <input.pb> --out-dir <dir> [--par-factor N] [--dfsim]\n\n\
@@ -414,5 +497,5 @@ fn main() {
         process::exit(1);
     }
 
-    run_pipeline(&pb_file, &out_dir, par_factor, dfsim);
+    run_pipeline(&pb_file, &out_dir, par_factor, dfsim, dfsim_only);
 }

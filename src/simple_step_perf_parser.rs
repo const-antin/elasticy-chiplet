@@ -1921,11 +1921,17 @@ pub fn prepare_graph_for_packing(file_name: &str) -> NodeVec {
     nodes = BroadcastToTreePass::run(nodes, max_fan);
 
     if std::env::var("HWSIM_PREPACK_DF_SIM").as_deref() == Ok("1") {
+        let reader_hex_base_dir =
+            std::path::Path::new(file_name).parent().map(|p| p.to_path_buf());
+        let cfg = crate::hwsim::passes::prepack_df_sim::PrepackDfSimConfig {
+            reader_hex_base_dir,
+            ..Default::default()
+        };
         let mut pb = dam::simulation::ProgramBuilder::default();
         match crate::hwsim::passes::prepack_df_sim::attach_prepack_df_simulation(
             &mut pb,
             &nodes,
-            crate::hwsim::passes::prepack_df_sim::PrepackDfSimConfig::default(),
+            cfg,
         ) {
             Ok(()) => {
                 eprintln!(

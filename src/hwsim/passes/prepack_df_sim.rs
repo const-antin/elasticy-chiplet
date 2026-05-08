@@ -147,16 +147,24 @@ fn tiled_reshape_pad_tile(elem: Option<crate::hwsim::scalar::Scalar>) -> Tile {
     Tile { data }
 }
 
-/// When `Some(dir)`, linear readers load `{dir}/{file_path_id}.hex` instead of `{file_path_id}.hex` from cwd.
+/// When `Some(dir)`, linear readers look for `{dir}/{file_path_id}.hex` instead of `{file_path_id}.hex` from cwd.
+///
+/// If that file is missing, returns [`None`] so [`crate::hwsim::hwsim_df::operators::LinearAddressReader`]
+/// emits zero payloads (pre-pack dfsim placeholder mode). Real runs should place sidecars next to the `.pb`.
 fn resolve_reader_hex_path(base_dir: &Option<PathBuf>, file_path_id: usize) -> Option<PathBuf> {
     if file_path_id == 0 {
         return None;
     }
     let name = format!("{}.hex", file_path_id);
-    Some(match base_dir {
+    let path = match base_dir {
         Some(dir) => dir.join(&name),
         None => PathBuf::from(name),
-    })
+    };
+    if path.is_file() {
+        Some(path)
+    } else {
+        None
+    }
 }
 
 /// Configuration for [`attach_prepack_df_simulation`].
