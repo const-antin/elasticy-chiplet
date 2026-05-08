@@ -75,6 +75,9 @@ def compile_program(program_name: str, out_dir: Path, seed: int) -> Path:
         pb_path = out_dir / f"{stem}.pb"
         serialize(graph, str(pb_path), True)
         print(f"[compile] wrote {pb_path}")
+
+        from utils.draw_graph import save_graph_format  # noqa: PLC0415
+        save_graph_format(graph, str(out_dir / stem), ["svg", "dot"])
     finally:
         os.chdir(prev_cwd)
 
