@@ -109,11 +109,16 @@ def simulate_program(pb_path: Path, out_dir: Path) -> None:
     )
     sim_config = SimConfig(channel_depth=1, functional_sim=True, mock_bf16=False)
 
-    t0 = time.time()
-    result, cycles, duration_ms, duration_s = step_perf.run_graph(
-        str(pb_path), False, hbm_config, sim_config, None
-    )
-    elapsed = time.time() - t0
+    prev_cwd = os.getcwd()
+    os.chdir(str(out_dir))
+    try:
+        t0 = time.time()
+        result, cycles, duration_ms, duration_s = step_perf.run_graph(
+            str(pb_path), False, hbm_config, sim_config, None
+        )
+        elapsed = time.time() - t0
+    finally:
+        os.chdir(prev_cwd)
 
     golden = {
         "result": result,
