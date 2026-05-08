@@ -22,6 +22,7 @@
 //! ## Limitations (v1)
 //! - **Tile payload**: [`crate::hwsim::hwsim_df::data::Tile`] carries a 128-bit `data` field. **Linear address
 //!   readers** optionally load `{file_path_id}.hex` (one hex word per line) when `file_path_id != 0`.
+//!   Paths are resolved under [`PrepackDfSimConfig::reader_hex_base_dir`] when set; otherwise relative to the process cwd.
 //!   **Partition** uses **multi-hot** masks in `Tile.data` (each set bit selects an output).
 //!   **Reassemble** expects a **one-hot** selector (`Tile.data`).
 //!   Other ops often still use zero payloads where modeled as stubs ([`UnaryMap`], etc.).
@@ -31,6 +32,7 @@
 //! - **`Flatten`**: each [`crate::hwsim::hwsim_df::operators::Flatten`] handles one stop-rank; if `ranks.len() > 1`, prepack wires a **chain** of DF flattens in **IR list order** (deduped), with synthetic graph edges between stages. The DF graph JSON uses the IR node id for the **first** stage and fresh synthetic ids for later stages so each stage shows as its own node in `tools/visualize_df_sim.py`.
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 
 use serde_json::json;
 
@@ -45,7 +47,9 @@ use dam::{
 use crate::hwsim::{
     graph::{
         nodes::{
-            Accum as GraphAccum, AccumBigTile, AddressReader, AddressReaderRef, AddressWriter,
+            Accum as GraphAccum, AccumBigTile, AccumRetile as GraphAccumRetile,
+            BigAccumRetile as GraphBigAccumRetile, AddressReader,
+            AddressReaderRef, AddressWriter,
             Broadcast as GraphBroadcast,
             Bufferize, EagerMerge as GraphEagerMerge, ExpandRef as GraphExpandRef, Flatten, Map,
             MatmulT, Node,
@@ -65,6 +69,8 @@ use crate::hwsim::{
             trace::dam_channel_index,
             Accum as DfAccum,
             AccumBigTile as DfAccumBigTile,
+            AccumRetile as DfAccumRetile,
+            BigAccumRetile as DfBigAccumRetile,
             BinaryMap as DfBinaryMap,
             Broadcast as DfBroadcast,
             EagerMerge as DfEagerMerge,
@@ -141,9 +147,24 @@ fn tiled_reshape_pad_tile(elem: Option<crate::hwsim::scalar::Scalar>) -> Tile {
     Tile { data }
 }
 
+/// When `Some(dir)`, linear readers load `{dir}/{file_path_id}.hex` instead of `{file_path_id}.hex` from cwd.
+fn resolve_reader_hex_path(base_dir: &Option<PathBuf>, file_path_id: usize) -> Option<PathBuf> {
+    if file_path_id == 0 {
+        return None;
+    }
+    let name = format!("{}.hex", file_path_id);
+    Some(match base_dir {
+        Some(dir) => dir.join(&name),
+        None => PathBuf::from(name),
+    })
+}
+
 /// Configuration for [`attach_prepack_df_simulation`].
 #[derive(Clone, Debug)]
 pub struct PrepackDfSimConfig {
+    /// Directory containing sidecar `{file_path_id}.hex` files for graph `AddressReader` / `SelectGen`.
+    /// Should be the protobuf’s parent folder (e.g. `examples/.../` next to `graph.pb`).
+    pub reader_hex_base_dir: Option<PathBuf>,
     /// Bounded channel depth between DF contexts.
     pub channel_capacity: usize,
     /// Reserved for future synthetic token sources (e.g. bootstrapping an orphan trigger edge).
@@ -159,6 +180,7 @@ pub struct PrepackDfSimConfig {
 impl Default for PrepackDfSimConfig {
     fn default() -> Self {
         Self {
+            reader_hex_base_dir: None,
             channel_capacity: 1024,
             fallback_tile_count: 4,
             reader_dynamic_extent: 8,
@@ -361,6 +383,8 @@ fn binary_stub_first_tile(a: Tile, _b: Tile) -> Tile {
 fn prepack_unhandled_kind(n: &dyn Node) -> &'static str {
     if n.as_any().downcast_ref::<AccumBigTile>().is_some() {
         "AccumBigTile"
+    } else if n.as_any().downcast_ref::<GraphAccumRetile>().is_some() {
+        "AccumRetile"
     } else if n.as_any().downcast_ref::<GraphAccum>().is_some() {
         "Accum"
     } else if n.as_any().downcast_ref::<MatmulT>().is_some() {
@@ -555,8 +579,7 @@ pub fn attach_prepack_df_simulation<'a>(
                 err: e,
             })?;
             // `file_path_id == 0` is reserved in some graphs (no sidecar); otherwise load `{id}.hex`.
-            let hex_path = (ar.file_path_id != 0)
-                .then(|| std::path::PathBuf::from(format!("{}.hex", ar.file_path_id)));
+            let hex_path = resolve_reader_hex_path(&cfg.reader_hex_base_dir, ar.file_path_id);
             program_builder.add_child(LinearAddressReader::new(
                 ar.out_shape_tiled.clone(),
                 cfg.reader_dynamic_extent,
@@ -752,8 +775,7 @@ pub fn attach_prepack_df_simulation<'a>(
                 node_id: id,
                 err: e,
             })?;
-            let hex_path = (sg.file_path_id != 0)
-                .then(|| std::path::PathBuf::from(format!("{}.hex", sg.file_path_id)));
+            let hex_path = resolve_reader_hex_path(&cfg.reader_hex_base_dir, sg.file_path_id);
             program_builder.add_child(LinearAddressReader::new(
                 shape.clone(),
                 cfg.reader_dynamic_extent,
@@ -805,6 +827,67 @@ pub fn attach_prepack_df_simulation<'a>(
             program_builder.add_child(DfAccumBigTile::new(
                 rank,
                 binary_stub_first_tile,
+                recv_ext,
+                send_ext,
+                recv_pmu,
+                send_pmu,
+            ));
+            continue;
+        }
+
+        if let Some(ar) = n.as_any().downcast_ref::<GraphAccumRetile>() {
+            if inps.len() != 1 || outs.len() != 1 {
+                return Err(PrepackDfSimError::UnsupportedTopology {
+                    node_type: "AccumRetile",
+                    node_id: id,
+                    inputs: inps.len(),
+                    outputs: outs.len(),
+                });
+            }
+            let i = dam_of(&slots, ar.input);
+            let o = dam_of(&slots, ar.output);
+            df_nodes.push(json!({
+                "graph_node_id": id,
+                "operator": "AccumRetile",
+                "in_channels": [i],
+                "out_channels": [o],
+            }));
+            let rank = ar.rank.min(255) as u8;
+            let col_limit = ar.col_limit.max(1).min(255) as u8;
+            let rcv = take_recv(&mut slots, ar.input)?;
+            let snd = take_send(&mut slots, ar.output)?;
+            program_builder.add_child(DfAccumRetile::new(rank, col_limit, rcv, snd));
+            continue;
+        }
+
+        if let Some(bar) = n.as_any().downcast_ref::<GraphBigAccumRetile>() {
+            if inps.len() != 2 || outs.len() != 2 {
+                return Err(PrepackDfSimError::UnsupportedTopology {
+                    node_type: "BigAccumRetile",
+                    node_id: id,
+                    inputs: inps.len(),
+                    outputs: outs.len(),
+                });
+            }
+            let i0 = dam_of(&slots, bar.input_in);
+            let i1 = dam_of(&slots, bar.input_partial);
+            let o0 = dam_of(&slots, bar.output_partial);
+            let o1 = dam_of(&slots, bar.output);
+            df_nodes.push(json!({
+                "graph_node_id": id,
+                "operator": "BigAccumRetile",
+                "in_channels": [i0, i1],
+                "out_channels": [o0, o1],
+            }));
+            let recv_ext = take_recv(&mut slots, bar.input_in)?;
+            let send_ext = take_send(&mut slots, bar.output)?;
+            let recv_pmu = take_recv(&mut slots, bar.input_partial)?;
+            let send_pmu = take_send(&mut slots, bar.output_partial)?;
+            let rank = bar.rank.min(255) as u8;
+            let col_limit = bar.col_limit.max(1).min(255) as u8;
+            program_builder.add_child(DfBigAccumRetile::new(
+                rank,
+                col_limit,
                 recv_ext,
                 send_ext,
                 recv_pmu,

@@ -196,6 +196,14 @@ impl NodeVisitor for ThroughputIsles {
         return Box::new(());
     }
 
+    fn visit_accum_retile(
+        &mut self,
+        node: &crate::hwsim::graph::nodes::AccumRetile,
+    ) -> Box<dyn std::any::Any> {
+        self.less_throughput_arcs.push((node.output, node.input));
+        return Box::new(());
+    }
+
     fn visit_bufferize(&mut self, node: &crate::hwsim::graph::nodes::Bufferize) -> Box<dyn std::any::Any> {
         node.token_requests.iter().zip(node.data_outputs.iter()).for_each(|(r, d)| self.less_throughput_arcs.push((*r, *d)));
         node.token_outputs.iter().zip(node.data_inputs.iter()).for_each(|(o, i)| self.less_throughput_arcs.push((*o, *i)));

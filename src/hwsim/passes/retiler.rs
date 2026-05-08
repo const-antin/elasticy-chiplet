@@ -193,6 +193,10 @@ impl NodeVisitor for Retiler {
         Box::new(self.clone_to_par_factor(self.par_factor, node))
     }
 
+    fn visit_accum_retile(&mut self, node: &nodes::AccumRetile) -> Box<dyn std::any::Any> {
+        Box::new(self.clone_to_par_factor(self.par_factor, node))
+    }
+
     fn visit_broadcast(&mut self, node: &nodes::Broadcast) -> Box<dyn std::any::Any> {
         Box::new(self.clone_to_par_factor(self.par_factor, node))
     }

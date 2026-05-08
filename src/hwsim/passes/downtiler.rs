@@ -40,6 +40,10 @@ pub struct Downtiler<'a> {
 /// - Bufferize: token_output seeds reference.  token_request *consumes*
 ///   reference (stops propagation).  data_input → data_output propagates
 ///   reference type.
+/// - EagerMerge: `index_output` (selector / per-block index stream) is seeded
+///   as token-type like Bufferize tokens.  Selector inputs propagate reference
+///   only to `index_output`; data inputs do **not** propagate reference to
+///   either output (merged data is not a token stream).
 /// - RepeatRef: only the data input (`input`) propagates its type to
 ///   `output`.  The ref/count input type does NOT propagate.
 /// - All other nodes: any reference input propagates to all outputs.
@@ -61,6 +65,16 @@ pub fn compute_token_channels(nodes: &[Box<dyn Node>]) -> HashSet<ChannelID> {
                 if ref_chs.insert(*ch) {
                     queue.push(*ch);
                 }
+            }
+        }
+    }
+
+    // Seed: EagerMerge index_output (protobuf stream 1) carries token-type
+    // pulses for downstream dynamic readers — same ref rank space as tokens.
+    for n in nodes.iter() {
+        if let Some(em) = n.as_any().downcast_ref::<EagerMerge>() {
+            if ref_chs.insert(em.index_output) {
+                queue.push(em.index_output);
             }
         }
     }
@@ -92,6 +106,25 @@ pub fn compute_token_channels(nodes: &[Box<dyn Node>]) -> HashSet<ChannelID> {
                 }
             }
             // count (ref) input type does NOT propagate.
+        } else if let Some(em) = consumer.as_any().downcast_ref::<EagerMerge>() {
+            let is_data = em.inputs.iter().any(|e| *e == ch);
+            let is_selector = em
+                .selector_inputs
+                .iter()
+                .any(|si| si.as_ref() == Some(&ch));
+            if is_selector {
+                if ref_chs.insert(em.index_output) {
+                    queue.push(em.index_output);
+                }
+            } else if !is_data {
+                // Unrecognized port: fall back to generic propagation.
+                for out_ch in consumer.get_outputs() {
+                    if ref_chs.insert(out_ch) {
+                        queue.push(out_ch);
+                    }
+                }
+            }
+            // Data inputs: merged tensor output is not token-carrying; do not propagate.
         } else {
             // All other nodes: propagate to every output.
             for out_ch in consumer.get_outputs() {
@@ -122,6 +155,8 @@ pub fn compute_token_channels(nodes: &[Box<dyn Node>]) -> HashSet<ChannelID> {
 /// - Partition: STOP (sel is consumed here).
 /// - Reassemble: STOP (sel is consumed here).
 /// - EagerMerge: STOP at selector_inputs (consumed).
+/// - AddressReader / AddressReaderRef: STOP — ref/trigger input may be select-adjacent but
+///   the read **data** output is not select-carrying; do not mark downstream Flatten etc. as select-skip.
 /// - Default: propagate to all outputs.
 pub fn compute_select_channels(nodes: &[Box<dyn Node>]) -> HashSet<ChannelID> {
     let mut ch_to_consumer: HashMap<ChannelID, usize> = HashMap::new();
@@ -169,6 +204,12 @@ pub fn compute_select_channels(nodes: &[Box<dyn Node>]) -> HashSet<ChannelID> {
             continue;
         } else if consumer.as_any().downcast_ref::<nodes::Reassemble>().is_some() {
             // Reassemble consumes select at `sel` — stop propagation.
+            continue;
+        } else if consumer.as_any().downcast_ref::<nodes::AddressReader>().is_some()
+            || consumer.as_any().downcast_ref::<nodes::AddressReaderRef>().is_some()
+        {
+            // Dyn/ref reader input can sit on the same channel graph as select tokens; the tensor
+            // stream out of the reader is not “select carrying” for downtiler skip logic.
             continue;
         } else if let Some(em) = consumer.as_any().downcast_ref::<EagerMerge>() {
             // selector_inputs are consumed — stop propagation.
@@ -257,6 +298,7 @@ impl<'a> Downtiler<'a> {
 
             let must_downtile =
                 n.as_any().downcast_ref::<nodes::PromoteOuter>().is_some()
+                || n.as_any().downcast_ref::<nodes::InlineOuterEnd>().is_some()
                 || n.as_any().downcast_ref::<nodes::Partition>().is_some()
                 || n.as_any().downcast_ref::<nodes::Reassemble>().is_some()
                 || n.as_any().downcast_ref::<nodes::AddressReader>().is_some()
@@ -1385,6 +1427,50 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         todo!()
     }
 
+    fn visit_accum_retile(&mut self, node: &nodes::AccumRetile) -> Box<dyn std::any::Any> {
+        let tile_size = node.get_tile_size().unwrap();
+        let new_dim = self.scale_shape(&tile_size);
+
+        assert_eq!(new_dim.len(), tile_size.len() + 2);
+
+        let feedback_loop = ChannelID::new();
+        let intermediate = ChannelID::new();
+
+        let accumulator = nodes::BigAccumRetile::new_with_tile_size(
+            node.input,
+            feedback_loop,
+            intermediate,
+            node.output,
+            node.rank + 2,
+            self.hardware_tile_size,
+            node.axis,
+            Downtiler::crop_shape(&new_dim),
+        );
+
+        let bufferize_loop = ChannelID::new();
+        let mut partial_sum = nodes::Bufferize::new_inlined_streamify_with_tile_size(
+            vec![intermediate],
+            vec![bufferize_loop],
+            vec![bufferize_loop],
+            vec![feedback_loop],
+            2,
+            vec![],
+            false,
+            None,
+            next_id(),
+            [
+                new_dim[new_dim.len() - 2].clone() * new_dim[new_dim.len() - 1].clone(),
+                SymTileDim::Static(self.hardware_tile_size),
+            ],
+        );
+        partial_sum.evict_priority = Some(partial_sum.rank as u8 + 2);
+
+        Box::new(vec![
+            Box::new(accumulator) as Box<dyn Node>,
+            Box::new(partial_sum) as Box<dyn Node>,
+        ])
+    }
+
     fn visit_accum(&mut self, node: &nodes::Accum) -> Box<dyn std::any::Any> {
         // This node actually requires state now, since we're accumulating over a matrix
         // and not just a hardware tile.
@@ -1516,6 +1602,32 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             Downtiler::crop_shape(&new_dim),
         );
         Box::new(vec![Box::new(rotate) as Box<dyn Node>, Box::new(promote) as Box<dyn Node>])
+    }
+
+    fn visit_inline_outer_end(&mut self, node: &nodes::InlineOuterEnd) -> Box<dyn std::any::Any> {
+        assert!(
+            node.inputs.len() == 1,
+            "InlineOuterEnd should have exactly one input at this point"
+        );
+
+        let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
+
+        let i1 = ChannelID::new();
+        let i2 = ChannelID::new();
+
+        let rotate = nodes::Rotate::new_with_tile_size(
+            node.inputs[0],
+            vec![i1, i2],
+            None,
+            Downtiler::crop_shape(&new_dim),
+        );
+
+        let inline = nodes::InlineOuterEnd::new_with_tile_size(
+            vec![i1, i2],
+            node.output,
+            Downtiler::crop_shape(&new_dim),
+        );
+        Box::new(vec![Box::new(rotate) as Box<dyn Node>, Box::new(inline) as Box<dyn Node>])
     }
 
     fn visit_address_writer(&mut self, node: &nodes::AddressWriter) -> Box<dyn std::any::Any> {
@@ -1660,13 +1772,13 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                 new_tile_size.clone(),
             );
 
-            let promote = nodes::PromoteOuter::new_with_tile_size(
+            let inline_end = nodes::InlineOuterEnd::new_with_tile_size(
                 vec![i1, i2],
                 node.outputs[i],
                 new_tile_size.clone(),
             );
             extra.push(Box::new(rotate) as Box<dyn Node>);
-            extra.push(Box::new(promote) as Box<dyn Node>);
+            extra.push(Box::new(inline_end) as Box<dyn Node>);
             my_partition.outputs[i] = partition_to_rotate;
         }
 

@@ -66,7 +66,10 @@ impl Context for Reassemble {
         }
         loop {
             match self.sel.peek() {
-                PeekResult::Closed => return,
+                PeekResult::Closed => {
+                    enqueue_now(&self.time, &self.output, Message::End);
+                    return;
+                }
                 PeekResult::Nothing(t) => advance_on_nothing(&self.time, t),
                 PeekResult::Something(el_sel) => {
                     let ports = match &el_sel.data {
@@ -103,13 +106,13 @@ impl Context for Reassemble {
                     }
                     // Wait for at least one port to be ready before consuming selector.
                     match self.inputs[ports[0]].peek() {
-                        PeekResult::Closed => return,
+                        PeekResult::Closed => {
+                            enqueue_now(&self.time, &self.output, Message::End);
+                            return;
+                        }
                         PeekResult::Nothing(t2) => advance_on_nothing(&self.time, t2),
                         PeekResult::Something(el_first) => {
                             wait_until(&self.time, el_sel.time.max(el_first.time));
-                            // Drain each hot port's sub-stream (until st >= hold_rank),
-                            // ordered by readiness. Dequeue selector only at hold-rank boundary
-                            // (or every token when hold_rank == 0), matching Partition semantics.
                             let mut pending = ports;
                             let mut sel_dequeued = false;
                             while !pending.is_empty() {
@@ -118,7 +121,14 @@ impl Context for Reassemble {
                                 while i < pending.len() {
                                     let port = pending[i];
                                     match self.inputs[port].peek() {
-                                        PeekResult::Closed => return,
+                                        PeekResult::Closed => {
+                                            enqueue_now(
+                                                &self.time,
+                                                &self.output,
+                                                Message::End,
+                                            );
+                                            return;
+                                        }
                                         PeekResult::Something(el_d) => {
                                             wait_until(&self.time, el_d.time);
                                             if !sel_dequeued {
@@ -139,12 +149,16 @@ impl Context for Reassemble {
                                                 Message::Ref(r) => r.st >= self.hold_rank,
                                                 Message::End => true,
                                             };
-                                            enqueue_now(&self.time, &self.output, m);
-                                            self.time.incr_cycles(1);
-                                            if done {
+                                            if matches!(m, Message::End) {
                                                 pending.swap_remove(i);
                                             } else {
-                                                i += 1;
+                                                enqueue_now(&self.time, &self.output, m);
+                                                self.time.incr_cycles(1);
+                                                if done {
+                                                    pending.swap_remove(i);
+                                                } else {
+                                                    i += 1;
+                                                }
                                             }
                                             advanced = true;
                                         }

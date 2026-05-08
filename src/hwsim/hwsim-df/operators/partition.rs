@@ -89,15 +89,25 @@ impl Context for Partition {
                             panic!("Partition: selector must be Tile with multi-hot data, got Ref/End")
                         }
                     };
-                    let sel_end = matches!(selm, Message::Tile(t) if t.end);
+                    let d = match d {
+                        Message::Tile(mut t) if t.st > self.hold_rank => {
+                            t.st = self.hold_rank;
+                            Message::Tile(t)
+                        }
+                        Message::Ref(mut r) if r.st > self.hold_rank => {
+                            r.st = self.hold_rank;
+                            Message::Ref(r)
+                        }
+                        other => other,
+                    };
                     let data_end = matches!(d, Message::Tile(t) if t.end);
-                    let is_end = sel_end || data_end;
                     for &port in &ports {
                         enqueue_now(&self.time, &self.outputs[port], d);
                     }
-                    // When either stream ends, signal all OTHER ports so
-                    // downstream TiledReshape can fire-through.
-                    if is_end {
+                    // When the data stream ends, signal all outputs so downstream
+                    // TiledReshape can fire-through. Selector `end` alone does not
+                    // broadcast `Message::End` (selector marks routing, not completion).
+                    if data_end {
                         for (_i, o) in self.outputs.iter().enumerate() {
                             enqueue_now(&self.time, o, Message::End);
                         }

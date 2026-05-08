@@ -74,6 +74,70 @@ impl<'a> DetermineTileSize<'a> {
             }
         }
     }
+
+    fn accum_retile_row_shape(
+        &mut self,
+        input: ChannelID,
+        output: ChannelID,
+    ) -> Box<dyn std::any::Any> {
+        if !self.size_map.contains_key(&input) {
+            return Box::new(false);
+        }
+        let x = self.size_map.get(&input).unwrap()[1];
+        let mut runner = self.output_to_node.get(&input).unwrap();
+        while runner
+            .as_any()
+            .downcast_ref::<crate::hwsim::graph::nodes::Reshape>()
+            .is_none()
+        {
+            runner = self.output_to_node.get(&runner.get_inputs()[0]).unwrap_or_else(|| {
+                panic!(
+                    "tried to find reshape node that corresponds to retilerow, but didn't find any. {:?}",
+                    runner
+                )
+            });
+        }
+        let reshape_node = runner
+            .as_any()
+            .downcast_ref::<crate::hwsim::graph::nodes::Reshape>()
+            .unwrap();
+        let new_dim = reshape_node.chunk_sizes[0];
+        let new_shape = [new_dim, x];
+        self.size_map.insert(output, new_shape);
+        Box::new(true)
+    }
+
+    fn accum_retile_col_shape(
+        &mut self,
+        input: ChannelID,
+        output: ChannelID,
+    ) -> Box<dyn std::any::Any> {
+        if !self.size_map.contains_key(&input) {
+            return Box::new(false);
+        }
+        let x = self.size_map.get(&input).unwrap()[0];
+        let mut runner = self.output_to_node.get(&input).unwrap();
+        while runner
+            .as_any()
+            .downcast_ref::<crate::hwsim::graph::nodes::Reshape>()
+            .is_none()
+        {
+            runner = self.output_to_node.get(&runner.get_inputs()[0]).unwrap_or_else(|| {
+                panic!(
+                    "tried to find reshape node that corresponds to retilecol, but didn't find any. {:?}",
+                    runner
+                )
+            });
+        }
+        let reshape_node = runner
+            .as_any()
+            .downcast_ref::<crate::hwsim::graph::nodes::Reshape>()
+            .unwrap();
+        let new_dim = reshape_node.chunk_sizes[0];
+        let new_shape = [x, new_dim];
+        self.size_map.insert(output, new_shape);
+        Box::new(true)
+    }
 }
 
 impl<'a> NodeVisitor for DetermineTileSize<'a> {
@@ -94,71 +158,26 @@ impl<'a> NodeVisitor for DetermineTileSize<'a> {
         match &node.fold.operations[0].0 {
             Operation::RetileRow(_base_op) => {
                 println!("RetileRow: {:?}", node);
-                // TODO: This is somewhat of a hack. Does not work for every program.
-                if !self.size_map.contains_key(&node.inputs[0]) {
-                    return Box::new(false);
-                }
-                let x = self.size_map.get(&node.inputs[0]).unwrap()[1];
-
-                {
-                    // todo: This is a hack. At some point, for the graphs we saw, there always was a Reshape node.
-                    // This is not the case for all graphs. We should fix this by making sure that all graphs have a Reshape node.
-                    // For now, we just check if the input node is a Reshape and if so, we use the chunk_sizes.
-                    let mut runner = self.output_to_node.get(&node.get_inputs()[0]).unwrap();
-                    while runner
-                        .as_any()
-                        .downcast_ref::<crate::hwsim::graph::nodes::Reshape>()
-                        .is_none()
-                    {
-                        runner = self.output_to_node.get(&runner.get_inputs()[0]).unwrap_or_else(
-                            || panic!("tried to find reshape node that corresponds to retilerow, but didn't find any. {:?}", runner)
-                        );
-                    }
-                    let reshape_node = runner
-                        .as_any()
-                        .downcast_ref::<crate::hwsim::graph::nodes::Reshape>()
-                        .unwrap();
-                    let new_dim = reshape_node.chunk_sizes[0];
-                    let new_shape = [new_dim, x];
-                    // println!("RetileRow: {:?}, new_dim: {:?}, x: {:?}, end shape: {:?}", node, new_dim, x, new_shape);
-                    self.size_map.insert(node.output, new_shape);
-                    return Box::new(true);
-                }
-                // return Box::new(false);
+                return self.accum_retile_row_shape(node.inputs[0], node.output);
             }
             Operation::RetileCol(_base_op) => {
-                // TODO: This is somewhat of a hack. Does not work for every program.
-                if !self.size_map.contains_key(&node.inputs[0]) {
-                    return Box::new(false);
-                }
-                let x = self.size_map.get(&node.inputs[0]).unwrap()[0];
-
-                {
-                    // todo: This is a hack. At some point, for the graphs we saw, there always was a Reshape node.
-                    // This is not the case for all graphs. We should fix this by making sure that all graphs have a Reshape node.
-                    // For now, we just check if the input node is a Reshape and if so, we use the chunk_sizes.
-                    let mut runner = self.output_to_node.get(&node.get_inputs()[0]).unwrap();
-                    while runner
-                        .as_any()
-                        .downcast_ref::<crate::hwsim::graph::nodes::Reshape>()
-                        .is_none()
-                    {
-                        runner = self.output_to_node.get(&runner.get_inputs()[0]).unwrap_or_else(
-                            || panic!("tried to find reshape node that corresponds to retilecol, but didn't find any. {:?}", runner)
-                        );
-                    }
-                    let reshape_node = runner
-                        .as_any()
-                        .downcast_ref::<crate::hwsim::graph::nodes::Reshape>()
-                        .unwrap();
-                    let new_dim = reshape_node.chunk_sizes[0];
-                    let new_shape = [x, new_dim];
-                    self.size_map.insert(node.output, new_shape);
-                    return Box::new(true);
-                }
-                // return Box::new(false)
+                return self.accum_retile_col_shape(node.inputs[0], node.output);
             }
             _ => return Box::new(simple_propagation!(self, node.inputs[0], node.output)),
+        }
+    }
+
+    fn visit_accum_retile(
+        &mut self,
+        node: &crate::hwsim::graph::nodes::AccumRetile,
+    ) -> Box<dyn std::any::Any> {
+        match node.axis {
+            crate::hwsim::graph::nodes::AccumRetileAxis::Row => {
+                self.accum_retile_row_shape(node.input, node.output)
+            }
+            crate::hwsim::graph::nodes::AccumRetileAxis::Col => {
+                self.accum_retile_col_shape(node.input, node.output)
+            }
         }
     }
 

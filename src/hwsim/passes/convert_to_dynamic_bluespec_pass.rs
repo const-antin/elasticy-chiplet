@@ -177,12 +177,34 @@ pub fn collect_meta_cfg_for_group(
             continue;
         }
 
-        // AccumRetile (if you have it as a node)
+        if let Some(ar) = n.as_any().downcast_ref::<nodes::AccumRetile>() {
+            let ii = *group_local_in.get(&ar.get_inputs()[0]).unwrap_or(&0);
+            let oo = *group_local_out.get(&ar.get_outputs()[0]).unwrap_or(&0);
+            m.insert(id, MetaCfg::AccumRetile {
+                rank: ar.rank as u32,
+                input_idx: ii as i32,
+                output_idx: oo as i32,
+            });
+            continue;
+        }
+
+        // AccumBigTile uses the same meta tag as hardware AccumRetile gather.
         if let Some(ar) = n.as_any().downcast_ref::<nodes::AccumBigTile>() {
             let ii = *group_local_in.get(&ar.get_inputs()[0]).unwrap_or(&0);
             let oo = *group_local_out.get(&ar.get_outputs()[0]).unwrap_or(&0);
             m.insert(id, MetaCfg::AccumRetile{
                 rank: ar.rank as u32,
+                input_idx: ii as i32,
+                output_idx: oo as i32
+            });
+            continue;
+        }
+
+        if let Some(bar) = n.as_any().downcast_ref::<nodes::BigAccumRetile>() {
+            let ii = *group_local_in.get(&bar.get_inputs()[0]).unwrap_or(&0);
+            let oo = *group_local_out.get(&bar.get_outputs()[1]).unwrap_or(&0);
+            m.insert(id, MetaCfg::AccumRetile{
+                rank: bar.rank as u32,
                 input_idx: ii as i32,
                 output_idx: oo as i32
             });
@@ -1266,6 +1288,19 @@ impl NodeVisitor for ConvertToDynamicBluespecPass {
         self.bluespec_code.push_str(format!(
             "    Empty {name} <- mkAccumBigTile({id}, {function}, {rank}, {ports});\n",
             rank = node.rank
+        ).as_str());
+        self.bluespec_code.push_str(rules.as_str());
+        Box::new(())
+    }
+
+    fn visit_accum_retile(&mut self, node: &nodes::AccumRetile) -> Box<dyn any::Any> {
+        let (name, id) = self.get_next_module_name_and_id(node.get_id());
+        let (ports, rules) =
+            self.make_port_code(node.get_id(), &node.get_inputs(), &node.get_outputs());
+        self.bluespec_code.push_str(format!(
+            "    Empty {name} <- mkAccumRetile({id}, {rank}, {col_limit}, {ports});\n",
+            rank = node.rank,
+            col_limit = node.col_limit
         ).as_str());
         self.bluespec_code.push_str(rules.as_str());
         Box::new(())

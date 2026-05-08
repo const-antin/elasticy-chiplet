@@ -815,6 +815,184 @@ impl Node for Accum {
     }
 }
 
+/// IR axis for protobuf [`step_perf_ir_proto::accum_func::AccumFn`] `RetileRow` / `RetileCol`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AccumRetileAxis {
+    Row,
+    Col,
+}
+
+/// Single-stream retile accumulator (hardware `AccumRetile` / column gather), not a binary [`Accum`].
+#[derive(Debug, Clone)]
+pub struct AccumRetile {
+    pub input: EdgeID,
+    pub output: EdgeID,
+    pub rank: usize,
+    /// Width of the gather window (from protobuf `tile_col` for row retile, `tile_row` for col retile).
+    pub col_limit: usize,
+    pub axis: AccumRetileAxis,
+    pub id: usize,
+    pub meta: NodeMeta,
+    pub tile_size: Option<[SymTileDim; 2]>,
+}
+
+impl AccumRetile {
+    pub fn new(
+        input: EdgeID,
+        output: EdgeID,
+        rank: usize,
+        col_limit: usize,
+        axis: AccumRetileAxis,
+    ) -> Self {
+        Self {
+            input,
+            output,
+            rank,
+            col_limit,
+            axis,
+            id: next_id(),
+            meta: NodeMeta::default(),
+            tile_size: None,
+        }
+    }
+
+    pub fn new_with_tile_size(
+        input: EdgeID,
+        output: EdgeID,
+        rank: usize,
+        col_limit: usize,
+        axis: AccumRetileAxis,
+        tile_size: [SymTileDim; 2],
+    ) -> Self {
+        Self {
+            input,
+            output,
+            rank,
+            col_limit,
+            axis,
+            id: next_id(),
+            meta: NodeMeta::default(),
+            tile_size: Some(tile_size),
+        }
+    }
+}
+
+impl Node for AccumRetile {
+    impl_default_functions!(visit_accum_retile);
+
+    fn get_inputs(&self) -> Vec<EdgeID> {
+        vec![self.input]
+    }
+
+    fn get_outputs(&self) -> Vec<EdgeID> {
+        vec![self.output]
+    }
+
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.input, old_source, new_sources)
+    }
+
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.output, old_target, new_targets)
+    }
+
+    fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
+        self.tile_size.clone()
+    }
+}
+
+/// PMU-backed retile accumulator (the "big" version of [`AccumRetile`]).
+/// Uses a buffer to accumulate `col_limit` sub-tiles into one big tile by
+/// stacking rows, analogous to how [`AccumBigTile`] wraps [`crate::hwsim::graph::nodes::Accum`].
+#[derive(Debug, Clone)]
+pub struct BigAccumRetile {
+    pub input_in: EdgeID,
+    pub input_partial: EdgeID,
+    pub output_partial: EdgeID,
+    pub output: EdgeID,
+    pub rank: usize,
+    pub col_limit: usize,
+    pub axis: AccumRetileAxis,
+    pub id: usize,
+    pub meta: NodeMeta,
+    pub tile_size: Option<[SymTileDim; 2]>,
+}
+
+impl BigAccumRetile {
+    pub fn new(
+        input_in: EdgeID,
+        input_partial: EdgeID,
+        output_partial: EdgeID,
+        output: EdgeID,
+        rank: usize,
+        col_limit: usize,
+        axis: AccumRetileAxis,
+    ) -> Self {
+        Self {
+            input_in,
+            input_partial,
+            output_partial,
+            output,
+            rank,
+            col_limit,
+            axis,
+            id: next_id(),
+            meta: NodeMeta::default(),
+            tile_size: None,
+        }
+    }
+
+    pub fn new_with_tile_size(
+        input_in: EdgeID,
+        input_partial: EdgeID,
+        output_partial: EdgeID,
+        output: EdgeID,
+        rank: usize,
+        col_limit: usize,
+        axis: AccumRetileAxis,
+        tile_size: [SymTileDim; 2],
+    ) -> Self {
+        Self {
+            input_in,
+            input_partial,
+            output_partial,
+            output,
+            rank,
+            col_limit,
+            axis,
+            id: next_id(),
+            meta: NodeMeta::default(),
+            tile_size: Some(tile_size),
+        }
+    }
+}
+
+impl Node for BigAccumRetile {
+    impl_default_functions!(visit_big_accum_retile);
+
+    fn get_inputs(&self) -> Vec<EdgeID> {
+        vec![self.input_in, self.input_partial]
+    }
+
+    fn get_outputs(&self) -> Vec<EdgeID> {
+        vec![self.output_partial, self.output]
+    }
+
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.input_in, old_source, new_sources)
+            || rewrite_port!(self.input_partial, old_source, new_sources)
+    }
+
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.output_partial, old_target, new_targets)
+            || rewrite_port!(self.output, old_target, new_targets)
+    }
+
+    fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
+        self.tile_size.clone()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Broadcast {
     pub input: EdgeID,
@@ -2119,6 +2297,59 @@ impl Node for PromoteOuter {
     }
 }
 
+#[derive(Debug, Clone, Hash, Eq, PartialEq)]
+pub struct InlineOuterEnd {
+    pub inputs: Vec<EdgeID>,
+    pub output: EdgeID,
+    pub id: usize,
+    pub meta: NodeMeta,
+    pub tile_size: Option<[SymTileDim; 2]>,
+}
+
+impl InlineOuterEnd {
+    pub fn new(inputs: Vec<EdgeID>, output: EdgeID) -> Self {
+        Self {
+            inputs,
+            output,
+            id: next_id(),
+            meta: NodeMeta::default(),
+            tile_size: None,
+        }
+    }
+    pub fn new_with_tile_size(
+        inputs: Vec<EdgeID>,
+        output: EdgeID,
+        tile_size: [SymTileDim; 2],
+    ) -> Self {
+        Self {
+            inputs,
+            output,
+            id: next_id(),
+            meta: NodeMeta::default(),
+            tile_size: Some(tile_size),
+        }
+    }
+}
+
+impl Node for InlineOuterEnd {
+    impl_default_functions!(visit_inline_outer_end);
+    fn get_inputs(&self) -> Vec<EdgeID> {
+        self.inputs.clone()
+    }
+    fn get_outputs(&self) -> Vec<EdgeID> {
+        vec![self.output]
+    }
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
+        rewrite_vec!(self.inputs, old_source, new_sources)
+    }
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.output, old_target, new_targets)
+    }
+    fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
+        self.tile_size.clone()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Reassemble {
     pub inputs: Vec<EdgeID>,
@@ -2211,8 +2442,8 @@ impl Node for Reassemble {
 /// Merge multiple input streams along `input_rank` without a separate routing/select stream
 /// (protobuf `EagerMerge` in `ops.proto`).
 ///
-/// Two outputs: stream 0 = merged **data**; stream 1 = **source index** (which input each token
-/// came from), same timing as the data stream.
+/// Two outputs: stream 0 = merged **data**; stream 1 = **source index** (which input each merged
+/// **block** came from), emitted once per block at the block boundary (matches RTL `send_index`).
 #[derive(Debug, Clone)]
 pub struct EagerMerge {
     pub inputs: Vec<EdgeID>,

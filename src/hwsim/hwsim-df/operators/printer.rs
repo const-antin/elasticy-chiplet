@@ -17,12 +17,18 @@ use crate::hwsim::hwsim_df::{
 
 #[context_macro]
 pub struct Printer {
+    label: Option<String>,
     input: Receiver<Message>,
 }
 
 impl Printer {
     pub fn new(input: Receiver<Message>) -> Self {
+        Self::new_labeled(input, None)
+    }
+
+    pub fn new_labeled(input: Receiver<Message>, label: Option<String>) -> Self {
         let s = Self {
+            label,
             input,
             context_info: ContextInfo::default(),
         };
@@ -40,7 +46,8 @@ impl Context for Printer {
                 PeekResult::Something(el) => {
                     wait_until(&self.time, el.time);
                     let m = self.input.dequeue(&self.time).unwrap().data;
-                    eprintln!("[hwsim-df Printer] {:?}", m);
+                    let tag = self.label.as_deref().unwrap_or("Printer");
+                    eprintln!("[hwsim-df {tag}] {:?}", m);
                     self.time.incr_cycles(1);
                 }
                 PeekResult::Nothing(t) => advance_on_nothing(&self.time, t),

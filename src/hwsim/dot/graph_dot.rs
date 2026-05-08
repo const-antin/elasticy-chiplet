@@ -206,6 +206,16 @@ pub fn concise_label(node: &dyn Node) -> String {
             a.id, a.rank, fmt_tile(&a.tile_size),
         );
     }
+    if let Some(a) = any.downcast_ref::<nodes::AccumRetile>() {
+        return format!(
+            "AccumRetile(id={}, rank={}, col_limit={}, axis={:?}, tile={})",
+            a.id,
+            a.rank,
+            a.col_limit,
+            a.axis,
+            fmt_tile(&a.tile_size),
+        );
+    }
     if let Some(m) = any.downcast_ref::<nodes::Map>() {
         let ops: Vec<String> = m.func.operations.iter()
             .map(|(op, _)| format!("{:?}", op).split('(').next().unwrap_or("?").to_string())
