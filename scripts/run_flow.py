@@ -14,6 +14,7 @@ Flags (combine freely, no flags = run all except -d):
                  from LinearOffChipLoad_{id}.npy next to the .pb (needs prior -c).
   -x  hex        Convert .npy → .hex for elasticy IO
   -e  elasticy   Run Bluesim (Phase A: instructions.hex, Phase B: full system)
+  -a  analysis   Cross-sim IO report (analyze_cross_sim_io → analysis/analysis_report.json)
 
 Examples:
   python3 scripts/run_flow.py tiny_linear          # full flow (c+s+p+x+e)
@@ -21,6 +22,7 @@ Examples:
   python3 scripts/run_flow.py tiny_linear -csd     # compile + simulate + dfsim
   python3 scripts/run_flow.py tiny_linear -pe      # PnR + elasticy only
   python3 scripts/run_flow.py tiny_linear -cspxe   # everything explicit
+  python3 scripts/run_flow.py tiny_linear -csda    # compile + sim + dfsim + analysis
 """
 
 from __future__ import annotations
@@ -38,7 +40,7 @@ _SCRIPTS = Path(__file__).resolve().parent
 if str(_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS))
 
-from example_out_layout import hex_dir, hwsim_dir, step_dir
+from example_out_layout import analysis_dir, hex_dir, hwsim_dir, step_dir
 
 _log_file = None
 
@@ -218,6 +220,27 @@ def stage_hex(out_dir: Path) -> bool:
     return rc == 0
 
 
+def stage_analysis(out_dir: Path, hw_tile: str) -> bool:
+    """Stage -a: cross-simulator IO analysis (step_perf + dfsim [+ optional elasticy log])."""
+    print("\n[stage: cross-sim analysis]")
+    report_path = analysis_dir(out_dir) / "analysis_report.json"
+    rc = run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts" / "analyze_cross_sim_io.py"),
+            "--out-dir",
+            str(out_dir),
+            "--hw-tile",
+            hw_tile,
+            "--report-json",
+            str(report_path),
+        ],
+    )
+    if rc == 0 and report_path.exists():
+        print(f"  [analysis] wrote {report_path}")
+    return rc == 0
+
+
 def stage_elasticy(out_dir: Path) -> bool:
     """Stage -e: run elasticy Bluesim (Phase A + Phase B)."""
     print("\n[stage: elasticy]")
@@ -266,6 +289,17 @@ def main() -> None:
     parser.add_argument("-d", action="store_true", help="dfsim: DAM dataflow sim (downtile only, no PnR)")
     parser.add_argument("-x", action="store_true", help="hex: .npy → .hex conversion")
     parser.add_argument("-e", action="store_true", help="elasticy: Bluesim simulation")
+    parser.add_argument(
+        "-a",
+        action="store_true",
+        help="analysis: analyze_cross_sim_io (needs -s traces; -d for dfsim correlation)",
+    )
+    parser.add_argument(
+        "--hw-tile",
+        type=str,
+        default="16,16",
+        help="PR,PC for analysis shape normalization (used with -a only; default: 16,16)",
+    )
     parser.add_argument("--seed", type=int, default=42, help="RNG seed (default: 42)")
     parser.add_argument("--out-dir", type=Path, default=None, help="Output directory")
     args = parser.parse_args()
@@ -282,12 +316,12 @@ def main() -> None:
     sys.stderr = _TeeStream(_original_stderr, _log_file)
 
     timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    flags = "".join(f for f in "cspdxe" if getattr(args, f))
+    flags = "".join(f for f in "cspdxea" if getattr(args, f))
     print(f"[run_flow] {timestamp}  program={args.program}  flags=-{flags or '(all)'}  seed={args.seed}")
     print(f"[run_flow] log → {log_path}")
 
     # No flags = run all (except -d which is opt-in)
-    run_all = not any([args.c, args.s, args.p, args.d, args.x, args.e])
+    run_all = not any([args.c, args.s, args.p, args.d, args.x, args.e, args.a])
 
     ok = True
 
@@ -308,6 +342,9 @@ def main() -> None:
 
     if run_all or args.e:
         ok = stage_elasticy(out_dir) and ok
+
+    if args.a and ok:
+        ok = stage_analysis(out_dir, args.hw_tile) and ok
 
     if ok:
         print(f"\nAll stages completed successfully → {out_dir}")
