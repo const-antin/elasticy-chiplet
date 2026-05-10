@@ -23,6 +23,12 @@ import StmtFSM::*;
 `define DEBUG_RECONFIGURABLEIOUNIT_DISPLAY(args) if (False) $display args
 `endif
 
+`ifdef DEBUG_AW_TRACE
+`define AW_TRACE_DISPLAY(args) $display args
+`else
+`define AW_TRACE_DISPLAY(args) if (False) $display args
+`endif
+
 // TODO SOMEDAY: If we can read select gen and meta data gen, we should presumably be able to write them as well. 
 
 typedef 4 NUM_INPUTS;
@@ -929,6 +935,13 @@ module mkAW_Linear#(
                 input_used.send();
                 seen <= seen + 1;
 
+                let t <- get_time();
+                `AW_TRACE_DISPLAY(("[AW_TRACE CC:%0d file_path_id:%0d tensor_shape:%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d st:%0d end:%0d]",
+                    t, file_path_id,
+                    tensor_shape[0], tensor_shape[1], tensor_shape[2], tensor_shape[3],
+                    tensor_shape[4], tensor_shape[5], tensor_shape[6], tensor_shape[7],
+                    st, end_token));
+
                 if (seen + 1 == totalNeeded) begin
                     `ifndef SYNTHESIS
                     $fclose(fh);
@@ -1104,6 +1117,13 @@ module mkAW_Random#(
                     data_in_used.send();
                     seen     <= seen + 1;
                     blkCount <= blkCount + 1;
+
+                    let t <- get_time();
+                    `AW_TRACE_DISPLAY(("[AW_TRACE CC:%0d file_path_id:%0d tensor_shape:%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d st:%0d end:%0d]",
+                        t, file_path_id,
+                        tensor_shape[0], tensor_shape[1], tensor_shape[2], tensor_shape[3],
+                        tensor_shape[4], tensor_shape[5], tensor_shape[6], tensor_shape[7],
+                        st, end_token));
 
                     if (blkCount + 1 == blkTiles) begin
                         haveAddr <= False;
