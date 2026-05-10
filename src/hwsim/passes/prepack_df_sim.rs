@@ -717,9 +717,17 @@ pub fn attach_prepack_df_simulation<'a>(
             if w.get_inputs().len() == 1 && w.get_outputs().len() == 1 {
                 let i = dam_of(&slots, w.input);
                 let o = dam_of(&slots, w.output);
+                let shape_strs: Vec<String> = w.tensor_shape_tiled.iter()
+                    .map(|d| match d {
+                        crate::hwsim::graph::tile::SymTileDim::Static(v) => v.to_string(),
+                        crate::hwsim::graph::tile::SymTileDim::Dynamic(a) => format!("dyn({})", a),
+                    })
+                    .collect();
                 df_nodes.push(json!({
                     "graph_node_id": id,
                     "operator": "AddressWriter",
+                    "file_path_id": w.file_path_id,
+                    "tensor_shape_tiled": shape_strs,
                     "in_channels": [i],
                     "out_channels": [o],
                 }));
@@ -732,6 +740,7 @@ pub fn attach_prepack_df_simulation<'a>(
                         "graph_node_id": take_df_viz_aux_id(&mut df_viz_aux_seq),
                         "operator": "OrphanOutPrinter",
                         "note": "AddressWriter output has no graph consumer",
+                        "parent_file_path_id": w.file_path_id,
                         "in_channels": [o],
                         "out_channels": [],
                     }));
