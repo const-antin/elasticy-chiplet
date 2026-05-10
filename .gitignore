@@ -2,3 +2,22 @@ example/out/
 __pycache__/
 *.pyc
 .venv/
+
+# macOS / Windows junk
+.DS_Store
+**/.DS_Store
+.AppleDouble
+.LSOverride
+Thumbs.db
+Desktop.ini
+
+# Python tooling caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+
+# Editor / backup files
+*~
+*.swp
+*.swo
