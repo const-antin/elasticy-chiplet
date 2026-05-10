@@ -1032,7 +1032,8 @@ fn emit_pmu_union(c: &PMUCfg) -> String {
             format!("tagged Valid (tagged Tag_Bufferize BufferizeConfig {{ \
                 rank: {rk}, data_input_idx: {di}, token_output_idx: {to}, \
                 token_input_idx: {ti}, data_output_idx: {do_}, \
-                storage_limit: {sl}, evict_priority: {ep} }})",
+                storage_limit: {sl}, evict_priority: {ep}, \
+                accum_rank: tagged Invalid, self_loop_repeat: 0 }})",
                 rk  = bsv_u32(*rank),
                 di  = bsv_i32(*data_input_idx),
                 to  = bsv_i32(*token_output_idx),
@@ -1364,7 +1365,7 @@ impl ConvertPackedToDynamicBluespecPass {
                                 match cc {
                                     MMUCfg::BinaryMap{lhs_idx, rhs_idx, out_idx} => {
                                         let ins = bsv_list(&[bsv_i32(*lhs_idx), bsv_i32(*rhs_idx)]);
-                                        format!("tagged Valid (tagged Tag_BinaryMap BinaryMapConfig {{ input_idx: vecFromListPad({}, 0), output_idx: {} }})",
+                                        format!("tagged Valid (tagged Tag_BinaryMap BinaryMapConfig {{ opc: ADD_BF16, input_idx: vecFromListPad({}, 0), output_idx: {} }})",
                                                 ins, bsv_i32(*out_idx))
                                     }
                                     MMUCfg::GemmNode {
