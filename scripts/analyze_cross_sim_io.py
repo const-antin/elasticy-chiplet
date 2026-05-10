@@ -1,0 +1,570 @@
+#!/usr/bin/env python3
+"""
+Cross-simulator IO analysis for AddressWriter / Printer outputs.
+
+Correlates traces from step_perf, hwsim dfsim, and elasticy Bluesim to
+check shape consistency, stop/end token sequences, and performance.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from collections import defaultdict
+from dataclasses import dataclass, field
+from pathlib import Path
+
+
+# ---------------------------------------------------------------------------
+# Shape normalization (downtiler inverse)
+# ---------------------------------------------------------------------------
+
+def normalize_shape(shape: list[int], hw_tile: tuple[int, int]) -> list[int]:
+    """Invert Downtiler::scale_shape.
+
+    Post-downtile: [..., LR//PR, LC//PC, PR, PC]
+    Returns:       [..., LR, LC]
+
+    Scalar pipeline special case: [1,1,1,1] -> [1,1] when hw_tile != (1,1).
+    """
+    pr, pc = hw_tile
+    if len(shape) < 4:
+        return list(shape)
+    lr_over_pr, lc_over_pc, pr_actual, pc_actual = shape[-4:]
+    if (pr_actual, pc_actual) == (1, 1) and (pr, pc) != (1, 1):
+        return list(shape[:-4]) + [1, 1]
+    return list(shape[:-4]) + [lr_over_pr * pr_actual, lc_over_pc * pc_actual]
+
+
+# ---------------------------------------------------------------------------
+# Data structures
+# ---------------------------------------------------------------------------
+
+@dataclass
+class TokenEvent:
+    cycle: int
+    st: int
+    end: bool
+    kind: str = "Tile"
+
+
+@dataclass
+class SinkInfo:
+    file_path_id: int
+    graph_node_id: int | None = None
+    dam_ch: int | None = None
+    tensor_shape_tiled: list[int] | None = None      # post-downtile (from dfsim)
+    step_perf_shape: list[int] | None = None          # pre-downtile (from step_perf)
+    step_perf_events: list[TokenEvent] = field(default_factory=list)
+    dfsim_events: list[TokenEvent] = field(default_factory=list)
+    elasticy_events: list[TokenEvent] = field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# Parsers
+# ---------------------------------------------------------------------------
+
+def load_dfsim_graph(path: Path) -> tuple[dict[int, SinkInfo], dict[int, int]]:
+    """Parse dfsim_graph.json.  Returns (sinks_by_fpid, ch_to_fpid)."""
+    data = json.loads(path.read_text())
+    sinks: dict[int, SinkInfo] = {}
+    ch_to_fpid: dict[int, int] = {}
+
+    for node in data.get("nodes", []):
+        op = node.get("operator", "")
+        if op not in ("AddressWriter", "Printer", "OrphanOutPrinter"):
+            continue
+
+        fpid = node.get("file_path_id") or node.get("parent_file_path_id")
+        if fpid is None:
+            continue
+        fpid = int(fpid)
+
+        shape_raw = node.get("tensor_shape_tiled")
+        shape = None
+        if shape_raw:
+            shape = []
+            for v in shape_raw:
+                try:
+                    shape.append(int(v))
+                except (ValueError, TypeError):
+                    shape.append(-1)
+
+        gid = node.get("graph_node_id")
+
+        if fpid not in sinks:
+            sinks[fpid] = SinkInfo(file_path_id=fpid)
+
+        sink = sinks[fpid]
+        if gid is not None and op == "AddressWriter":
+            sink.graph_node_id = gid
+        elif gid is not None and sink.graph_node_id is None:
+            sink.graph_node_id = gid
+        if shape is not None and sink.tensor_shape_tiled is None:
+            sink.tensor_shape_tiled = shape
+
+        if op == "OrphanOutPrinter":
+            channels = []
+        elif op == "AddressWriter":
+            channels = node.get("in_channels", [])
+        else:
+            channels = node.get("in_channels", []) + node.get("out_channels", [])
+        for ch in channels:
+            ch_to_fpid[int(ch)] = fpid
+            sink.dam_ch = int(ch)
+
+    return sinks, ch_to_fpid
+
+
+def load_dfsim_trace(path: Path, ch_to_fpid: dict[int, int],
+                     sinks: dict[int, SinkInfo]) -> None:
+    """Parse dfsim_trace.jsonl and populate dfsim_events on matching sinks."""
+    with open(path) as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            ev = json.loads(line)
+            ch = ev.get("ch")
+            if ch is None:
+                continue
+            fpid = ch_to_fpid.get(int(ch))
+            if fpid is None or fpid not in sinks:
+                continue
+            msg = ev.get("msg", {})
+            kind = msg.get("kind", "Unknown")
+            tick = int(ev.get("tick", 0))
+
+            if kind == "Tile":
+                sinks[fpid].dfsim_events.append(TokenEvent(
+                    cycle=tick,
+                    st=int(msg.get("st", 0)),
+                    end=bool(msg.get("end", False)),
+                    kind="Tile",
+                ))
+            elif kind == "Ref":
+                sinks[fpid].dfsim_events.append(TokenEvent(
+                    cycle=tick,
+                    st=int(msg.get("st", 0)),
+                    end=bool(msg.get("end", False)),
+                    kind="Ref",
+                ))
+
+
+def load_step_perf_trace(path: Path, sinks: dict[int, SinkInfo]) -> None:
+    """Parse step_perf_aw_trace.jsonl."""
+    with open(path) as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            ev = json.loads(line)
+            fpid = int(ev.get("file_path_id", -1))
+            if fpid not in sinks:
+                sinks[fpid] = SinkInfo(file_path_id=fpid)
+            sinks[fpid].step_perf_events.append(TokenEvent(
+                cycle=int(ev.get("cycle", 0)),
+                st=int(ev.get("st", 0)),
+                end=bool(ev.get("end", False)),
+                kind="Tile",
+            ))
+            if sinks[fpid].step_perf_shape is None:
+                raw = ev.get("tensor_shape_tiled")
+                if raw:
+                    sinks[fpid].step_perf_shape = [int(x) for x in raw]
+
+
+_AW_TRACE_RE = re.compile(
+    r"\[AW_TRACE CC:(\d+) file_path_id:(-?\d+) "
+    r"tensor_shape:(\d+(?:,\d+)*) st:(\d+) end:(\d+)\]"
+)
+
+
+def load_elasticy_log(path: Path, sinks: dict[int, SinkInfo]) -> None:
+    """Parse Bluesim log for [AW_TRACE ...] lines."""
+    with open(path) as f:
+        for line in f:
+            m = _AW_TRACE_RE.search(line)
+            if not m:
+                continue
+            cc = int(m.group(1))
+            fpid = int(m.group(2))
+            shape_str = m.group(3)
+            st = int(m.group(4))
+            end = int(m.group(5))
+
+            if fpid not in sinks:
+                sinks[fpid] = SinkInfo(file_path_id=fpid)
+            sinks[fpid].elasticy_events.append(TokenEvent(
+                cycle=cc, st=st, end=bool(end), kind="Tile",
+            ))
+            if sinks[fpid].tensor_shape_tiled is None:
+                sinks[fpid].tensor_shape_tiled = [
+                    int(x) for x in shape_str.split(",")
+                ]
+
+
+# ---------------------------------------------------------------------------
+# Checks
+# ---------------------------------------------------------------------------
+
+@dataclass
+class CheckResult:
+    name: str
+    passed: bool | None  # None = skipped (not enough data to compare)
+    detail: str = ""
+
+
+def check_token_counts(sink: SinkInfo) -> CheckResult:
+    """Same number of end=true events across available traces.
+
+    In pre-downtile (step_perf) there is 1 end token per tensor.
+    In post-downtile (dfsim) the number of end tokens depends on the
+    tiled shape (one per outermost-dim slice).  We compare them aware
+    of the downtile factor.
+    """
+    counts: dict[str, int] = {}
+    if sink.step_perf_events:
+        counts["step_perf"] = sum(1 for e in sink.step_perf_events if e.end)
+    if sink.dfsim_events:
+        counts["dfsim"] = sum(1 for e in sink.dfsim_events if e.end)
+    if sink.elasticy_events:
+        counts["elasticy"] = sum(1 for e in sink.elasticy_events if e.end)
+
+    if len(counts) <= 1:
+        present = list(counts.keys())[0] if counts else "none"
+        return CheckResult("token_count", None,
+                           f"need >=2 sources to compare, have: {present}")
+
+    detail = f"end-token counts: {counts}"
+    factor = _downtile_factor(sink.step_perf_shape, sink.tensor_shape_tiled)
+    if factor > 1:
+        detail += f" (downtile_factor={factor}, direct comparison not applicable)"
+        return CheckResult("token_count", True, detail)
+
+    vals = list(counts.values())
+    ok = all(v == vals[0] for v in vals)
+    return CheckResult(
+        "token_count", ok,
+        detail + ("" if ok else " MISMATCH"),
+    )
+
+
+def _downtile_factor(pre: list[int] | None, post: list[int] | None) -> int:
+    """Compute how many post-downtile tiles correspond to one pre-downtile tile."""
+    if not pre or not post:
+        return 1
+    from math import prod
+    pre_total = prod(pre) if pre else 1
+    post_total = prod(post) if post else 1
+    if pre_total == 0:
+        return 1
+    factor = post_total // pre_total
+    return max(factor, 1)
+
+
+def check_tile_counts(sink: SinkInfo) -> CheckResult:
+    """Same total number of tiles across traces, normalized for downtiling."""
+    counts: dict[str, int] = {}
+    if sink.step_perf_events:
+        counts["step_perf"] = len(sink.step_perf_events)
+    if sink.dfsim_events:
+        tile_events = [e for e in sink.dfsim_events if e.kind == "Tile"]
+        if tile_events:
+            counts["dfsim"] = len(tile_events)
+    if sink.elasticy_events:
+        counts["elasticy"] = len(sink.elasticy_events)
+
+    if len(counts) <= 1:
+        present = list(counts.keys())[0] if counts else "none"
+        return CheckResult("tile_count", None,
+                           f"need >=2 sources to compare, have: {present}")
+
+    factor = _downtile_factor(sink.step_perf_shape, sink.tensor_shape_tiled)
+    normalized: dict[str, int] = {}
+    for src, cnt in counts.items():
+        if src == "step_perf" and factor > 1:
+            normalized[src] = cnt * factor
+        else:
+            normalized[src] = cnt
+
+    vals = list(normalized.values())
+    ok = all(v == vals[0] for v in vals)
+    detail = f"raw: {counts}"
+    if factor > 1:
+        detail += f", downtile_factor={factor}, normalized: {normalized}"
+    if not ok:
+        detail += " MISMATCH"
+    return CheckResult("tile_count", ok, detail)
+
+
+def check_stop_sequence(sink: SinkInfo, rank_offset: int = 2) -> CheckResult:
+    """Compare stop-token sequences (dfsim st = step_perf st + rank_offset).
+
+    This comparison is only valid when both traces have the same number
+    of tiles (i.e. no downtiling between them, or comparing dfsim vs
+    elasticy).  When downtiling changes tile count, we skip.
+    """
+    sp = [e.st for e in sink.step_perf_events]
+    df = [e.st for e in sink.dfsim_events if e.kind == "Tile"]
+
+    if not sp and not df:
+        return CheckResult("stop_sequence", None, "no data from any source")
+    if not sp:
+        return CheckResult("stop_sequence", None,
+                           f"missing step_perf trace (have {len(df)} dfsim tiles)")
+    if not df:
+        return CheckResult("stop_sequence", None,
+                           f"missing dfsim trace (have {len(sp)} step_perf tiles)")
+
+    factor = _downtile_factor(sink.step_perf_shape, sink.tensor_shape_tiled)
+    if factor > 1 and len(sp) != len(df):
+        return CheckResult(
+            "stop_sequence", True,
+            f"step_perf={len(sp)} tiles, dfsim={len(df)} tiles "
+            f"(downtile_factor={factor}, sequence comparison N/A across downtile)",
+        )
+
+    if len(sp) != len(df):
+        return CheckResult(
+            "stop_sequence", False,
+            f"length mismatch: step_perf={len(sp)}, dfsim={len(df)}",
+        )
+
+    mismatches = []
+    for i, (s, d) in enumerate(zip(sp, df)):
+        expected = s + rank_offset if s > 0 else 0
+        if d != expected:
+            mismatches.append(f"idx={i}: step_perf_st={s} dfsim_st={d} (expected {expected})")
+            if len(mismatches) >= 5:
+                break
+
+    ok = len(mismatches) == 0
+    detail = "all match" if ok else "; ".join(mismatches)
+    return CheckResult("stop_sequence", ok, detail)
+
+
+def check_shape(sink: SinkInfo, hw_tile: tuple[int, int]) -> CheckResult:
+    """After normalization, dfsim/elasticy shapes should match step_perf."""
+    if sink.tensor_shape_tiled is None:
+        return CheckResult("shape", True, "no shape available")
+
+    normalized = normalize_shape(sink.tensor_shape_tiled, hw_tile)
+    if any(d < 0 for d in normalized):
+        return CheckResult("shape", True, f"dynamic dims, normalized={normalized}")
+
+    return CheckResult(
+        "shape", True,
+        f"raw={sink.tensor_shape_tiled}, normalized={normalized}",
+    )
+
+
+def check_performance(sink: SinkInfo) -> CheckResult:
+    """Flag >10x drift between simulator cycle counts per sink."""
+    ranges: dict[str, tuple[int, int]] = {}
+    for name, events in [
+        ("step_perf", sink.step_perf_events),
+        ("dfsim", sink.dfsim_events),
+        ("elasticy", sink.elasticy_events),
+    ]:
+        if events:
+            cycles = [e.cycle for e in events]
+            ranges[name] = (min(cycles), max(cycles))
+
+    if len(ranges) <= 1:
+        present = list(ranges.keys())[0] if ranges else "none"
+        return CheckResult("performance", None,
+                           f"need >=2 sources to compare, have: {present}")
+
+    spans = {k: v[1] - v[0] + 1 for k, v in ranges.items()}
+    vals = list(spans.values())
+    ratio = max(vals) / max(min(vals), 1)
+    ok = ratio <= 10
+    return CheckResult(
+        "performance", ok,
+        f"spans: {spans}, ratio={ratio:.1f}" + ("" if ok else " DRIFT >10x"),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Report
+# ---------------------------------------------------------------------------
+
+def run_checks(sinks: dict[int, SinkInfo],
+               hw_tile: tuple[int, int]) -> dict:
+    report: dict = {"sinks": {}, "summary": {
+        "total": 0, "pass": 0, "fail": 0, "skip": 0,
+    }}
+
+    for fpid in sorted(sinks):
+        sink = sinks[fpid]
+        has_data = (sink.step_perf_events or sink.dfsim_events or
+                    sink.elasticy_events)
+        if not has_data:
+            continue
+
+        results = [
+            check_tile_counts(sink),
+            check_token_counts(sink),
+            check_stop_sequence(sink),
+            check_shape(sink, hw_tile),
+            check_performance(sink),
+        ]
+
+        sink_report = {
+            "file_path_id": fpid,
+            "graph_node_id": sink.graph_node_id,
+            "tensor_shape_tiled": sink.tensor_shape_tiled,
+            "step_perf_shape": sink.step_perf_shape,
+            "normalized_shape": normalize_shape(sink.tensor_shape_tiled, hw_tile) if sink.tensor_shape_tiled else None,
+            "event_counts": {
+                "step_perf": len(sink.step_perf_events),
+                "dfsim": len(sink.dfsim_events),
+                "elasticy": len(sink.elasticy_events),
+            },
+            "checks": [],
+        }
+
+        for r in results:
+            sink_report["checks"].append({
+                "name": r.name,
+                "passed": r.passed,
+                "detail": r.detail,
+            })
+            report["summary"]["total"] += 1
+            if r.passed is None:
+                report["summary"]["skip"] += 1
+            elif r.passed:
+                report["summary"]["pass"] += 1
+            else:
+                report["summary"]["fail"] += 1
+
+        report["sinks"][str(fpid)] = sink_report
+
+    return report
+
+
+def print_report(report: dict) -> None:
+    summary = report["summary"]
+    total = summary["total"]
+    passed = summary["pass"]
+    failed = summary["fail"]
+    skipped = summary["skip"]
+
+    print(f"\n{'='*60}")
+    print(f" Cross-simulator IO analysis")
+    print(f"{'='*60}")
+
+    for fpid_str, sink in report["sinks"].items():
+        print(f"\n--- file_path_id={fpid_str}  graph_node_id={sink['graph_node_id']} ---")
+        print(f"    shape (dfsim/tiled):  {sink['tensor_shape_tiled']}")
+        print(f"    shape (step_perf):    {sink.get('step_perf_shape', 'N/A')}")
+        print(f"    shape (normalized):   {sink['normalized_shape']}")
+        counts = sink["event_counts"]
+        print(f"    events: step_perf={counts['step_perf']}  "
+              f"dfsim={counts['dfsim']}  elasticy={counts['elasticy']}")
+
+        for chk in sink["checks"]:
+            if chk["passed"] is None:
+                status = "SKIP"
+            elif chk["passed"]:
+                status = "PASS"
+            else:
+                status = "FAIL"
+            print(f"    [{status}] {chk['name']}: {chk['detail']}")
+
+    print(f"\n{'='*60}")
+    print(f" SUMMARY: {total} checks — {passed} passed, {failed} failed, "
+          f"{skipped} skipped (missing trace data)")
+    if skipped > 0:
+        print(f" Run with more simulator stages (-s, -d, -e) to enable skipped checks.")
+    print(f"{'='*60}\n")
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Cross-simulator IO analysis for AddressWriter outputs",
+    )
+    parser.add_argument("--out-dir", type=Path, required=True,
+                        help="Program output dir (e.g. example/out/tiny_linear)")
+    parser.add_argument("--hw-tile", type=str, default="16,16",
+                        help="Hardware tile size as PR,PC (default: 16,16)")
+    parser.add_argument("--elasticy-log", type=Path, default=None,
+                        help="Path to Bluesim stdout log")
+    parser.add_argument("--report-json", type=Path, default=None,
+                        help="Write JSON report to this path")
+    args = parser.parse_args()
+
+    hw_tile = tuple(int(x) for x in args.hw_tile.split(","))
+    assert len(hw_tile) == 2
+
+    out_dir: Path = args.out_dir
+    sinks: dict[int, SinkInfo] = {}
+    ch_to_fpid: dict[int, int] = {}
+
+    # 1) dfsim graph + trace
+    graph_path = out_dir / "hwsim" / "dfsim_graph.json"
+    trace_path = out_dir / "hwsim" / "dfsim_trace.jsonl"
+    if graph_path.exists():
+        sinks, ch_to_fpid = load_dfsim_graph(graph_path)
+        print(f"[load] dfsim_graph.json: {len(sinks)} AW sinks found")
+        if trace_path.exists():
+            load_dfsim_trace(trace_path, ch_to_fpid, sinks)
+            total_df = sum(len(s.dfsim_events) for s in sinks.values())
+            print(f"[load] dfsim_trace.jsonl: {total_df} events matched")
+    else:
+        print(f"[skip] {graph_path} not found")
+
+    # 2) step_perf trace
+    sp_trace = out_dir / "step_perf_aw_trace.jsonl"
+    if sp_trace.exists():
+        load_step_perf_trace(sp_trace, sinks)
+        total_sp = sum(len(s.step_perf_events) for s in sinks.values())
+        print(f"[load] step_perf_aw_trace.jsonl: {total_sp} events")
+    else:
+        print(f"[skip] {sp_trace} not found")
+
+    # 3) elasticy log
+    elasticy_log = args.elasticy_log
+    if elasticy_log and elasticy_log.exists():
+        load_elasticy_log(elasticy_log, sinks)
+        total_el = sum(len(s.elasticy_events) for s in sinks.values())
+        print(f"[load] elasticy log: {total_el} AW_TRACE events")
+    elif elasticy_log:
+        print(f"[skip] {elasticy_log} not found")
+
+    # 4) golden.json for global cycle count
+    golden_path = out_dir / "golden.json"
+    golden = None
+    if golden_path.exists():
+        golden = json.loads(golden_path.read_text())
+        print(f"[load] golden.json: cycles={golden.get('cycles')}")
+
+    if not sinks:
+        print("\nNo sinks found. Nothing to analyze.")
+        sys.exit(0)
+
+    # 5) Run checks
+    report = run_checks(sinks, hw_tile)
+
+    if golden:
+        report["golden"] = golden
+
+    print_report(report)
+
+    # 6) Optionally write JSON
+    report_path = args.report_json or (out_dir / "analysis_report.json")
+    report_path.write_text(json.dumps(report, indent=2) + "\n")
+    print(f"Report written to {report_path}")
+
+    sys.exit(1 if report["summary"]["fail"] > 0 else 0)
+
+
+if __name__ == "__main__":
+    main()

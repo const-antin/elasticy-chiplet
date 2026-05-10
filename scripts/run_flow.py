@@ -97,11 +97,16 @@ def stage_compile(program: str, out_dir: Path, seed: int) -> bool:
 def stage_simulate(program: str, out_dir: Path, seed: int) -> bool:
     """Stage -s: run step_perf golden simulation."""
     print("\n[stage: simulate]")
+    trace_file = out_dir / "step_perf_aw_trace.jsonl"
+    env = step_tl_env()
+    env["STEP_PERF_AW_TRACE_FILE"] = str(trace_file)
     rc = run(
         [sys.executable, str(REPO_ROOT / "scripts" / "build_and_simulate.py"),
          program, "--out-dir", str(out_dir), "--seed", str(seed), "--simulate"],
-        env=step_tl_env(),
+        env=env,
     )
+    if rc == 0 and trace_file.exists():
+        print(f"  [simulate] wrote {trace_file}")
     return rc == 0
 
 
