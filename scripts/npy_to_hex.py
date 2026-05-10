@@ -9,7 +9,7 @@ This script applies hwsim-style retiling (logical tile → hw tile) and writes
 the resulting .hex files that elasticy can consume alongside PackedConfigs.
 
 Usage:
-  python3 scripts/npy_to_hex.py --npy-dir example/out/tiny_linear/ --out-dir example/out/tiny_linear/
+  python3 scripts/npy_to_hex.py --npy-dir example/out/tiny_linear/step/ --out-dir example/out/tiny_linear/hex/
   python3 scripts/npy_to_hex.py --npy-dir ... --hw-tile-size 4 --out-dir ...
 """
 

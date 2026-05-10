@@ -16,6 +16,12 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
+_SCRIPTS = Path(__file__).resolve().parent
+if str(_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS))
+
+from example_out_layout import analysis_dir, hwsim_dir, step_dir
+
 
 # ---------------------------------------------------------------------------
 # Shape normalization (downtiler inverse)
@@ -509,8 +515,9 @@ def main() -> None:
     ch_to_fpid: dict[int, int] = {}
 
     # 1) dfsim graph + trace
-    graph_path = out_dir / "hwsim" / "dfsim_graph.json"
-    trace_path = out_dir / "hwsim" / "dfsim_trace.jsonl"
+    hw = hwsim_dir(out_dir)
+    graph_path = hw / "dfsim_graph.json"
+    trace_path = hw / "dfsim_trace.jsonl"
     if graph_path.exists():
         sinks, ch_to_fpid = load_dfsim_graph(graph_path)
         print(f"[load] dfsim_graph.json: {len(sinks)} AW sinks found")
@@ -522,7 +529,7 @@ def main() -> None:
         print(f"[skip] {graph_path} not found")
 
     # 2) step_perf trace
-    sp_trace = out_dir / "step_perf_aw_trace.jsonl"
+    sp_trace = step_dir(out_dir) / "step_perf_aw_trace.jsonl"
     if sp_trace.exists():
         load_step_perf_trace(sp_trace, sinks)
         total_sp = sum(len(s.step_perf_events) for s in sinks.values())
@@ -540,7 +547,7 @@ def main() -> None:
         print(f"[skip] {elasticy_log} not found")
 
     # 4) golden.json for global cycle count
-    golden_path = out_dir / "golden.json"
+    golden_path = step_dir(out_dir) / "golden.json"
     golden = None
     if golden_path.exists():
         golden = json.loads(golden_path.read_text())
@@ -559,7 +566,8 @@ def main() -> None:
     print_report(report)
 
     # 6) Optionally write JSON
-    report_path = args.report_json or (out_dir / "analysis_report.json")
+    report_path = args.report_json or (analysis_dir(out_dir) / "analysis_report.json")
+    report_path.parent.mkdir(parents=True, exist_ok=True)
     report_path.write_text(json.dumps(report, indent=2) + "\n")
     print(f"Report written to {report_path}")
 

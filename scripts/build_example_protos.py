@@ -9,6 +9,8 @@ Usage (from repository root, with dependencies from step_tl/environment.yml):
   python3 scripts/build_example_protos.py
 
 Or: make example-protos
+
+Each program is written to <out-dir>/<module>/step/<stem>.pb (same layout as run_flow).
 """
 
 from __future__ import annotations
@@ -22,6 +24,13 @@ from pathlib import Path
 
 def _repo_root() -> Path:
     return Path(__file__).resolve().parent.parent
+
+
+_scripts = Path(__file__).resolve().parent
+if str(_scripts) not in sys.path:
+    sys.path.insert(0, str(_scripts))
+
+from example_out_layout import step_dir  # noqa: E402
 
 
 def _ensure_step_tl_paths() -> Path:
@@ -99,7 +108,9 @@ def main() -> None:
             print(f"skip {name}: no build_graph()", file=sys.stderr)
             continue
         stem = getattr(mod, "OUTPUT_STEM", name)
-        out_pb = out_dir / f"{stem}.pb"
+        sd = step_dir(out_dir / name)
+        sd.mkdir(parents=True, exist_ok=True)
+        out_pb = sd / f"{stem}.pb"
         graph = mod.build_graph()
         serialize(graph, str(out_pb), args.functional)
         print(f"wrote {out_pb}")

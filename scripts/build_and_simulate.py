@@ -6,6 +6,7 @@ Called by run_flow.py for stages -c (compile) and -s (simulate).
 
 Usage:
   python3 scripts/build_and_simulate.py tiny_linear --out-dir example/out/tiny_linear
+  # Writes under <out-dir>/step/ (see scripts/example_out_layout.py).
   python3 scripts/build_and_simulate.py tiny_linear --out-dir ... --simulate --seed 42
 """
 
@@ -18,6 +19,12 @@ import os
 import sys
 import time
 from pathlib import Path
+
+_scripts = Path(__file__).resolve().parent
+if str(_scripts) not in sys.path:
+    sys.path.insert(0, str(_scripts))
+
+from example_out_layout import step_dir, step_graph_dir
 
 
 def _repo_root() -> Path:
@@ -60,9 +67,13 @@ def compile_program(program_name: str, out_dir: Path, seed: int) -> Path:
 
     stem = getattr(mod, "OUTPUT_STEM", program_name)
     out_dir.mkdir(parents=True, exist_ok=True)
+    sd = step_dir(out_dir)
+    sd.mkdir(parents=True, exist_ok=True)
+    graph_dir = step_graph_dir(out_dir)
+    graph_dir.mkdir(parents=True, exist_ok=True)
 
     prev_cwd = os.getcwd()
-    os.chdir(str(out_dir))
+    os.chdir(str(sd))
     try:
         import inspect
         sig = inspect.signature(mod.build_graph)
@@ -72,17 +83,17 @@ def compile_program(program_name: str, out_dir: Path, seed: int) -> Path:
             graph = mod.build_graph()
 
         from sim import serialize  # noqa: PLC0415
-        pb_path = out_dir / f"{stem}.pb"
+        pb_path = sd / f"{stem}.pb"
         serialize(graph, str(pb_path), True)
         print(f"[compile] wrote {pb_path}")
 
         from utils.draw_graph import save_graph_format  # noqa: PLC0415
-        save_graph_format(graph, str(out_dir / stem), ["svg", "dot"])
+        save_graph_format(graph, str(graph_dir / stem), ["svg", "dot"])
     finally:
         os.chdir(prev_cwd)
 
     config = {"program": program_name, "seed": seed, "stem": stem}
-    config_path = out_dir / "config.json"
+    config_path = sd / "config.json"
     config_path.write_text(json.dumps(config, indent=2) + "\n")
     return pb_path
 
@@ -112,8 +123,9 @@ def simulate_program(pb_path: Path, out_dir: Path) -> None:
     )
     sim_config = SimConfig(channel_depth=1, functional_sim=True, mock_bf16=False)
 
+    sd = step_dir(out_dir)
     prev_cwd = os.getcwd()
-    os.chdir(str(out_dir))
+    os.chdir(str(sd))
     try:
         t0 = time.time()
         result, cycles, duration_ms, duration_s = step_perf.run_graph(
@@ -130,7 +142,7 @@ def simulate_program(pb_path: Path, out_dir: Path) -> None:
         "duration_s": duration_s,
         "host_elapsed_s": elapsed,
     }
-    golden_path = out_dir / "golden.json"
+    golden_path = sd / "golden.json"
     golden_path.write_text(json.dumps(golden, indent=2) + "\n")
     print(f"[simulate] cycles={cycles}  duration={duration_ms:.2f}ms  → {golden_path}")
 

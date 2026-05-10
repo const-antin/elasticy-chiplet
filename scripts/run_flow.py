@@ -2,6 +2,9 @@
 """
 End-to-end flow orchestrator for STeP → hwsim → elasticy.
 
+Artifacts under --out-dir (default example/out/<program>/): step/ (STeP .pb, .npy,
+sim outputs, graph viz), hex/ (npy_to_hex), hwsim/ (PnR/dfsim). See scripts/example_out_layout.py.
+
 Flags (combine freely, no flags = run all except -d):
   -c  compile    STeP program → graph.pb + .npy tensors
   -s  simulate   Run step_perf golden simulation → golden.json
@@ -31,6 +34,11 @@ import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+_SCRIPTS = Path(__file__).resolve().parent
+if str(_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS))
+
+from example_out_layout import hex_dir, hwsim_dir, step_dir
 
 _log_file = None
 
@@ -97,7 +105,7 @@ def stage_compile(program: str, out_dir: Path, seed: int) -> bool:
 def stage_simulate(program: str, out_dir: Path, seed: int) -> bool:
     """Stage -s: run step_perf golden simulation."""
     print("\n[stage: simulate]")
-    trace_file = out_dir / "step_perf_aw_trace.jsonl"
+    trace_file = step_dir(out_dir) / "step_perf_aw_trace.jsonl"
     env = step_tl_env()
     env["STEP_PERF_AW_TRACE_FILE"] = str(trace_file)
     rc = run(
@@ -112,12 +120,13 @@ def stage_simulate(program: str, out_dir: Path, seed: int) -> bool:
 
 def _resolve_pb(out_dir: Path) -> Path | None:
     """Return the .pb path from config.json, or None on error."""
-    config_path = out_dir / "config.json"
+    sd = step_dir(out_dir)
+    config_path = sd / "config.json"
     if not config_path.exists():
         print(f"  error: {config_path} missing (run -c first)", file=sys.stderr)
         return None
     config = json.loads(config_path.read_text())
-    pb_path = out_dir / f"{config['stem']}.pb"
+    pb_path = sd / f"{config['stem']}.pb"
     if not pb_path.exists():
         print(f"  error: {pb_path} missing (run -c first)", file=sys.stderr)
         return None
@@ -131,7 +140,7 @@ def stage_dfsim(out_dir: Path) -> bool:
     if pb_path is None:
         return False
 
-    hwsim_out = out_dir / "hwsim"
+    hwsim_out = hwsim_dir(out_dir)
     hwsim_out.mkdir(parents=True, exist_ok=True)
 
     trace_file = hwsim_out / "dfsim_trace.jsonl"
@@ -181,7 +190,7 @@ def stage_pnr(out_dir: Path, dfsim: bool) -> bool:
     if pb_path is None:
         return False
 
-    hwsim_out = out_dir / "hwsim"
+    hwsim_out = hwsim_dir(out_dir)
     hwsim_out.mkdir(parents=True, exist_ok=True)
 
     cmd = [
@@ -199,9 +208,12 @@ def stage_pnr(out_dir: Path, dfsim: bool) -> bool:
 def stage_hex(out_dir: Path) -> bool:
     """Stage -x: convert .npy to .hex."""
     print("\n[stage: hex-convert]")
+    sd = step_dir(out_dir)
+    hd = hex_dir(out_dir)
+    hd.mkdir(parents=True, exist_ok=True)
     rc = run(
         [sys.executable, str(REPO_ROOT / "scripts" / "npy_to_hex.py"),
-         "--npy-dir", str(out_dir), "--out-dir", str(out_dir)],
+         "--npy-dir", str(sd), "--out-dir", str(hd)],
     )
     return rc == 0
 
@@ -209,7 +221,7 @@ def stage_hex(out_dir: Path) -> bool:
 def stage_elasticy(out_dir: Path) -> bool:
     """Stage -e: run elasticy Bluesim (Phase A + Phase B)."""
     print("\n[stage: elasticy]")
-    hwsim_out = out_dir / "hwsim"
+    hwsim_out = hwsim_dir(out_dir)
     packed_bsv = hwsim_out / "PackedConfigs.bsv"
     if not packed_bsv.exists():
         print(f"  error: {packed_bsv} missing (run -p first)", file=sys.stderr)

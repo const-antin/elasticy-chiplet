@@ -67,13 +67,23 @@ Add a file under `example/programs/` exposing `build_graph(seed=42) -> MultiDiGr
 
 ```
 example/out/<program>/
-├── config.json
-├── <stem>.pb
-├── *.npy
-├── golden.json
-├── *.hex / *_metadata.hex
+├── run_flow.log
+├── step/
+│   ├── config.json
+│   ├── <stem>.pb
+│   ├── *.npy
+│   ├── golden.json
+│   ├── step_perf_aw_trace.jsonl   # when simulated
+│   ├── graph/                     # timestamped .svg / .dot from compile
+│   ├── dfsim_reader_hex_plan.json  # after dfsim / PnR with dfsim
+│   └── *.hex                      # reader hex emitted next to the .pb
+├── hex/
+│   └── *.hex / *_metadata.hex     # tensor hex from npy_to_hex (-x)
+├── analysis/
+│   └── analysis_report.json       # analyze_cross_sim_io default
 └── hwsim/
-    └── PackedConfigs.bsv
+    ├── PackedConfigs.bsv
+    └── …
 ```
 
 ## Makefile targets
