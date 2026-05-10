@@ -180,6 +180,8 @@ pub struct PrepackDfSimConfig {
     pub max_reader_tiles: usize,
     /// Labels for [`Printer`] / orphan drains keyed by the **graph** edge id consumed by the printer.
     pub df_printer_edge_labels: HashMap<ChannelID, String>,
+    /// Hardware tile size used during downtiling; emitted into `HWSIM_DF_GRAPH_JSON` for downstream analysis.
+    pub hardware_tile_size: Option<usize>,
 }
 
 impl Default for PrepackDfSimConfig {
@@ -191,6 +193,7 @@ impl Default for PrepackDfSimConfig {
             reader_dynamic_extent: 8,
             max_reader_tiles: 16 * 1024 * 1024,
             df_printer_edge_labels: HashMap::new(),
+            hardware_tile_size: None,
         }
     }
 }
@@ -1675,11 +1678,14 @@ pub fn attach_prepack_df_simulation<'a>(
     if let Ok(path) = std::env::var("HWSIM_DF_GRAPH_JSON") {
         let path = path.trim();
         if !path.is_empty() {
-            let doc = json!({
+            let mut doc = json!({
                 "edges": edge_table,
                 "nodes": df_nodes,
                 "trace_hint": "Run with HWSIM_DF_TRACE=jsonl; field `ch` matches `dam_ch` here.",
             });
+            if let Some(hts) = cfg.hardware_tile_size {
+                doc["hardware_tile_size"] = json!(hts);
+            }
             if let Ok(s) = serde_json::to_string_pretty(&doc) {
                 let _ = std::fs::write(path, s);
             }

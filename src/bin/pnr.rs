@@ -343,6 +343,7 @@ fn run_pipeline(pb_file: &str, out_dir: &str, par_factor: usize, dfsim: bool, df
             std::path::Path::new(pb_file).parent().map(|p| p.to_path_buf());
         let cfg = hwsim::hwsim::passes::prepack_df_sim::PrepackDfSimConfig {
             reader_hex_base_dir,
+            hardware_tile_size: Some(hardware_tile_size),
             ..Default::default()
         };
         let mut pb = dam::simulation::ProgramBuilder::default();
