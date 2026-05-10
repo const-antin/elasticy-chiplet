@@ -93,9 +93,36 @@ def compile_program(program_name: str, out_dir: Path, seed: int) -> Path:
         os.chdir(prev_cwd)
 
     config = {"program": program_name, "seed": seed, "stem": stem}
+
+    tile_info = _extract_tile_info(graph)
+    if tile_info:
+        config.update(tile_info)
+
     config_path = sd / "config.json"
     config_path.write_text(json.dumps(config, indent=2) + "\n")
     return pb_path
+
+
+def _extract_tile_info(graph) -> dict:
+    """Walk graph nodes to find BinaryMapAccum → extract tile sizes and compute_bw."""
+    from step_py.ops import BinaryMapAccum, get_stream  # noqa: PLC0415
+
+    for node, _data in graph.nodes(data=True):
+        if not isinstance(node, BinaryMapAccum):
+            continue
+        info: dict = {"compute_bw": node.compute_bw}
+        try:
+            in1_shape = get_stream(node.in1).stream_dtype.shape  # (m, k)
+            in2_shape = get_stream(node.in2).stream_dtype.shape  # (k, n)
+            info["step_tile_sizes"] = {
+                "m": in1_shape[0],
+                "k": in1_shape[1],
+                "n": in2_shape[1],
+            }
+        except Exception:
+            pass
+        return info
+    return {}
 
 
 def simulate_program(pb_path: Path, out_dir: Path) -> None:

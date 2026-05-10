@@ -16,13 +16,15 @@ Flags (combine freely, no flags = run all except -d):
   -e  elasticy   Run Bluesim (Phase A: instructions.hex, Phase B: full system)
   -a  analysis   Cross-sim IO report (analyze_cross_sim_io → analysis/analysis_report.json);
                  included in the default no-flag flow (use explicit flags to skip it)
+  -v  visualize  Cross-sim visualizations (timeline, heatmap, waterfall, roofline → analysis/*.html);
+                 included in the default no-flag flow
 
 Examples:
-  python3 scripts/run_flow.py tiny_linear          # full flow (c+s+p+x+e+a)
+  python3 scripts/run_flow.py tiny_linear          # full flow (c+s+p+x+e+a+v)
   python3 scripts/run_flow.py tiny_linear -cs      # compile + simulate only
   python3 scripts/run_flow.py tiny_linear -csd     # compile + simulate + dfsim
   python3 scripts/run_flow.py tiny_linear -pe      # PnR + elasticy only
-  python3 scripts/run_flow.py tiny_linear -cspxea  # everything explicit (incl. analysis)
+  python3 scripts/run_flow.py tiny_linear -cspxeav # everything explicit (incl. analysis + viz)
   python3 scripts/run_flow.py tiny_linear -csda    # compile + sim + dfsim + analysis
 """
 
@@ -256,6 +258,17 @@ def stage_analysis(out_dir: Path, hw_tile: str,
     return rc == 0
 
 
+def stage_visualize(out_dir: Path) -> bool:
+    """Stage -v: cross-simulator visualizations (timeline, heatmap, waterfall, roofline)."""
+    print("\n[stage: visualize]")
+    rc = run(
+        [sys.executable,
+         str(REPO_ROOT / "scripts" / "visualize_cross_sim.py"),
+         "--out-dir", str(out_dir)],
+    )
+    return rc == 0
+
+
 _BLUESIM_ERROR_RE = re.compile(r"^ERROR:\s*(.+)", re.MULTILINE)
 
 
@@ -332,6 +345,11 @@ def main() -> None:
         help="analysis: analyze_cross_sim_io (default when no stage flags; needs -s traces; -d for dfsim correlation)",
     )
     parser.add_argument(
+        "-v",
+        action="store_true",
+        help="visualize: cross-sim visualizations (timeline, heatmap, waterfall, roofline)",
+    )
+    parser.add_argument(
         "--hw-tile",
         type=str,
         default="16,16",
@@ -353,12 +371,12 @@ def main() -> None:
     sys.stderr = _TeeStream(_original_stderr, _log_file)
 
     timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    flags = "".join(f for f in "cspdxea" if getattr(args, f))
+    flags = "".join(f for f in "cspdxeav" if getattr(args, f))
     print(f"[run_flow] {timestamp}  program={args.program}  flags=-{flags or '(all)'}  seed={args.seed}")
     print(f"[run_flow] log → {log_path}")
 
     # No flags = run all (except -d which is opt-in)
-    run_all = not any([args.c, args.s, args.p, args.d, args.x, args.e, args.a])
+    run_all = not any([args.c, args.s, args.p, args.d, args.x, args.e, args.a, args.v])
 
     ok = True
     elasticy_log: Path | None = None
@@ -386,6 +404,9 @@ def main() -> None:
     # the report captures what went wrong.
     if run_all or args.a:
         ok = stage_analysis(out_dir, args.hw_tile, elasticy_log=elasticy_log) and ok
+
+    if run_all or args.v:
+        ok = stage_visualize(out_dir) and ok
 
     if ok:
         print(f"\nAll stages completed successfully → {out_dir}")
