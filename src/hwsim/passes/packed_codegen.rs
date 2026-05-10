@@ -818,13 +818,6 @@ fn bsv_ragged(flags: &[bool]) -> String {
     format!("vecFromListPad({}, {})", list, bsv_bool(false))
 }
 
-fn bsv_ragged_from_sym(items: &[SymTileDim]) -> String {
-    let list = bsv_list(&items.iter().map(|d| {
-        bsv_bool(matches!(d, SymTileDim::Dynamic(_)))
-    }).collect::<Vec<_>>());
-    format!("vecFromListPad({}, {})", list, bsv_bool(false))
-}
-
 // -------------------- EMITTERS FOR UNIONS (CODEGEN) --------------------
 
 fn emit_meta_union(meta: &MetaCfg) -> (String, bool) {
@@ -1012,8 +1005,8 @@ fn emit_io_union(c: &IOCfg) -> (String, bool) {
             format!("tagged Valid (tagged Tag_AR_Random AR_RandCfg{{output_idx: {}, addr_in_idx: {}, transposed: {}, base_addr: {}, file_path_id: {}, scale_row: {}, scale_col: {}}})",
                 bsv_i32(*output_idx), bsv_i32(*addr_in_idx), bsv_bool(*transposed), bsv_i32(*base_addr), bsv_i32(*file_path_id), bsv_i32(*scale_row), bsv_i32(*scale_col)),
         IOCfg::AWLinear{input_idx, tensor_shape, file_path_id} =>
-            format!("tagged Valid (tagged Tag_AW_Linear AW_LinearCfg{{input_idx: {}, tensor_shape: {}, file_path_id: {}, ragged: {}}})",
-                bsv_i32(*input_idx), bsv_vec_sym(&tensor_shape), bsv_i32(*file_path_id), bsv_ragged_from_sym(&tensor_shape)),
+            format!("tagged Valid (tagged Tag_AW_Linear AW_LinearCfg{{input_idx: {}, tensor_shape: {}, file_path_id: {}}})",
+                bsv_i32(*input_idx), bsv_vec_sym(&tensor_shape), bsv_i32(*file_path_id)),
         IOCfg::AWRandom{input_data_idx, input_addr_idx, tensor_shape, base_addr, file_path_id, scale_row, scale_col} =>
             format!("tagged Valid (tagged Tag_AW_Random AW_RandomCfg{{input_data_idx: {}, input_addr_idx: {}, tensor_shape: {}, base_addr: {}, file_path_id: {}, scale_row: {}, scale_col: {}}})",
                 bsv_i32(*input_data_idx), bsv_i32(*input_addr_idx), bsv_vec_i32(&tensor_shape), bsv_i32(*base_addr), bsv_i32(*file_path_id), bsv_i32(*scale_row), bsv_i32(*scale_col)),
