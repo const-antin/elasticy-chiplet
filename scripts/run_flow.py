@@ -245,7 +245,8 @@ def stage_elasticy(out_dir: Path) -> bool:
     """Stage -e: run elasticy Bluesim (Phase A + Phase B)."""
     print("\n[stage: elasticy]")
     hwsim_out = hwsim_dir(out_dir)
-    packed_bsv = hwsim_out / "PackedConfigs.bsv"
+    # pnr uses output_name = {out_dir}/graph for codegen (see hwsim/src/bin/pnr.rs).
+    packed_bsv = hwsim_out / "graph" / "PackedConfigs.bsv"
     if not packed_bsv.exists():
         print(f"  error: {packed_bsv} missing (run -p first)", file=sys.stderr)
         return False
