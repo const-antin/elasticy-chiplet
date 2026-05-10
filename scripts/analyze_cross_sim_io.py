@@ -186,30 +186,50 @@ _AW_TRACE_RE = re.compile(
     r"\[AW_TRACE CC:(\d+) file_path_id:(-?\d+) "
     r"tensor_shape:(\d+(?:,\d+)*) st:(\d+) end:(\d+)\]"
 )
+_BLUESIM_ERROR_RE = re.compile(r"^(ERROR:\s*.+)", re.MULTILINE)
 
 
-def load_elasticy_log(path: Path, sinks: dict[int, SinkInfo]) -> None:
-    """Parse Bluesim log for [AW_TRACE ...] lines."""
-    with open(path) as f:
-        for line in f:
-            m = _AW_TRACE_RE.search(line)
-            if not m:
-                continue
-            cc = int(m.group(1))
-            fpid = int(m.group(2))
-            shape_str = m.group(3)
-            st = int(m.group(4))
-            end = int(m.group(5))
+@dataclass
+class ElasticyStatus:
+    """Tracks whether elasticy was run and what happened."""
+    ran: bool = False
+    errors: list[str] = field(default_factory=list)
+    trace_events: int = 0
 
-            if fpid not in sinks:
-                sinks[fpid] = SinkInfo(file_path_id=fpid)
-            sinks[fpid].elasticy_events.append(TokenEvent(
-                cycle=cc, st=st, end=bool(end), kind="Tile",
-            ))
-            if sinks[fpid].tensor_shape_tiled is None:
-                sinks[fpid].tensor_shape_tiled = [
-                    int(x) for x in shape_str.split(",")
-                ]
+    @property
+    def crashed(self) -> bool:
+        return self.ran and bool(self.errors)
+
+
+def load_elasticy_log(path: Path, sinks: dict[int, SinkInfo]) -> ElasticyStatus:
+    """Parse Bluesim log for [AW_TRACE ...] lines and ERROR: lines."""
+    status = ElasticyStatus(ran=True)
+    text = path.read_text()
+
+    status.errors = _BLUESIM_ERROR_RE.findall(text)
+
+    for line in text.splitlines():
+        m = _AW_TRACE_RE.search(line)
+        if not m:
+            continue
+        cc = int(m.group(1))
+        fpid = int(m.group(2))
+        shape_str = m.group(3)
+        st = int(m.group(4))
+        end = int(m.group(5))
+
+        if fpid not in sinks:
+            sinks[fpid] = SinkInfo(file_path_id=fpid)
+        sinks[fpid].elasticy_events.append(TokenEvent(
+            cycle=cc, st=st, end=bool(end), kind="Tile",
+        ))
+        if sinks[fpid].tensor_shape_tiled is None:
+            sinks[fpid].tensor_shape_tiled = [
+                int(x) for x in shape_str.split(",")
+            ]
+        status.trace_events += 1
+
+    return status
 
 
 # ---------------------------------------------------------------------------
@@ -394,15 +414,39 @@ def check_performance(sink: SinkInfo) -> CheckResult:
     )
 
 
+def check_elasticy_completeness(sink: SinkInfo,
+                                elasticy_status: ElasticyStatus) -> CheckResult:
+    """FAIL when elasticy was run but produced no trace events (likely crashed)."""
+    if not elasticy_status.ran:
+        return CheckResult("elasticy_completeness", None, "elasticy stage was not run")
+    if elasticy_status.crashed and not sink.elasticy_events:
+        detail = f"Bluesim crashed with 0 AW_TRACE events; {elasticy_status.errors[0]}"
+        return CheckResult("elasticy_completeness", False, detail)
+    if not sink.elasticy_events:
+        return CheckResult("elasticy_completeness", False,
+                           "elasticy ran but produced 0 AW_TRACE events for this sink")
+    return CheckResult("elasticy_completeness", True,
+                       f"{len(sink.elasticy_events)} events")
+
+
 # ---------------------------------------------------------------------------
 # Report
 # ---------------------------------------------------------------------------
 
 def run_checks(sinks: dict[int, SinkInfo],
-               hw_tile: tuple[int, int]) -> dict:
+               hw_tile: tuple[int, int],
+               elasticy_status: ElasticyStatus | None = None) -> dict:
+    es = elasticy_status or ElasticyStatus()
     report: dict = {"sinks": {}, "summary": {
         "total": 0, "pass": 0, "fail": 0, "skip": 0,
     }}
+    if es.ran:
+        report["elasticy"] = {
+            "ran": True,
+            "crashed": es.crashed,
+            "errors": es.errors[:10],
+            "trace_events": es.trace_events,
+        }
 
     for fpid in sorted(sinks):
         sink = sinks[fpid]
@@ -418,6 +462,8 @@ def run_checks(sinks: dict[int, SinkInfo],
             check_shape(sink, hw_tile),
             check_performance(sink),
         ]
+        if es.ran:
+            results.append(check_elasticy_completeness(sink, es))
 
         sink_report = {
             "file_path_id": fpid,
@@ -462,6 +508,14 @@ def print_report(report: dict) -> None:
     print(f"\n{'='*60}")
     print(f" Cross-simulator IO analysis")
     print(f"{'='*60}")
+
+    el = report.get("elasticy")
+    if el and el.get("crashed"):
+        print(f"\n{'!'*60}")
+        print(f" ELASTICY BLUESIM CRASHED — {len(el['errors'])} error(s)")
+        for err in el["errors"][:5]:
+            print(f"   {err}")
+        print(f"{'!'*60}")
 
     for fpid_str, sink in report["sinks"].items():
         print(f"\n--- file_path_id={fpid_str}  graph_node_id={sink['graph_node_id']} ---")
@@ -539,10 +593,13 @@ def main() -> None:
 
     # 3) elasticy log
     elasticy_log = args.elasticy_log
+    elasticy_status: ElasticyStatus | None = None
     if elasticy_log and elasticy_log.exists():
-        load_elasticy_log(elasticy_log, sinks)
+        elasticy_status = load_elasticy_log(elasticy_log, sinks)
         total_el = sum(len(s.elasticy_events) for s in sinks.values())
         print(f"[load] elasticy log: {total_el} AW_TRACE events")
+        if elasticy_status.crashed:
+            print(f"[load] elasticy log: {len(elasticy_status.errors)} ERROR(s) detected")
     elif elasticy_log:
         print(f"[skip] {elasticy_log} not found")
 
@@ -558,7 +615,7 @@ def main() -> None:
         sys.exit(0)
 
     # 5) Run checks
-    report = run_checks(sinks, hw_tile)
+    report = run_checks(sinks, hw_tile, elasticy_status=elasticy_status)
 
     if golden:
         report["golden"] = golden

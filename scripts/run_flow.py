@@ -14,14 +14,15 @@ Flags (combine freely, no flags = run all except -d):
                  from LinearOffChipLoad_{id}.npy next to the .pb (needs prior -c).
   -x  hex        Convert .npy → .hex for elasticy IO
   -e  elasticy   Run Bluesim (Phase A: instructions.hex, Phase B: full system)
-  -a  analysis   Cross-sim IO report (analyze_cross_sim_io → analysis/analysis_report.json)
+  -a  analysis   Cross-sim IO report (analyze_cross_sim_io → analysis/analysis_report.json);
+                 included in the default no-flag flow (use explicit flags to skip it)
 
 Examples:
-  python3 scripts/run_flow.py tiny_linear          # full flow (c+s+p+x+e)
+  python3 scripts/run_flow.py tiny_linear          # full flow (c+s+p+x+e+a)
   python3 scripts/run_flow.py tiny_linear -cs      # compile + simulate only
   python3 scripts/run_flow.py tiny_linear -csd     # compile + simulate + dfsim
   python3 scripts/run_flow.py tiny_linear -pe      # PnR + elasticy only
-  python3 scripts/run_flow.py tiny_linear -cspxe   # everything explicit
+  python3 scripts/run_flow.py tiny_linear -cspxea  # everything explicit (incl. analysis)
   python3 scripts/run_flow.py tiny_linear -csda    # compile + sim + dfsim + analysis
 """
 
@@ -31,6 +32,7 @@ import argparse
 import datetime
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -68,18 +70,29 @@ class _TeeStream:
         return False
 
 
-def run(cmd: list[str], cwd: Path | None = None, env: dict | None = None) -> int:
-    """Run a subprocess, streaming output to both terminal and log file. Returns exit code."""
+def run(cmd: list[str], cwd: Path | None = None, env: dict | None = None,
+        capture_file: Path | None = None) -> int:
+    """Run a subprocess, streaming output to both terminal and log file. Returns exit code.
+
+    If *capture_file* is given, subprocess output is additionally written there.
+    """
     merged_env = {**os.environ, **(env or {})}
     print(f"  $ {' '.join(cmd)}")
-    proc = subprocess.Popen(
-        cmd, cwd=cwd, env=merged_env,
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        text=True, bufsize=1,
-    )
-    for line in proc.stdout:
-        sys.stdout.write(line)
-    proc.wait()
+    cap = open(capture_file, "w") if capture_file else None
+    try:
+        proc = subprocess.Popen(
+            cmd, cwd=cwd, env=merged_env,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, bufsize=1,
+        )
+        for line in proc.stdout:
+            sys.stdout.write(line)
+            if cap:
+                cap.write(line)
+        proc.wait()
+    finally:
+        if cap:
+            cap.close()
     if proc.returncode != 0:
         print(f"  FAILED (exit {proc.returncode})", file=sys.stderr)
     return proc.returncode
@@ -220,38 +233,49 @@ def stage_hex(out_dir: Path) -> bool:
     return rc == 0
 
 
-def stage_analysis(out_dir: Path, hw_tile: str) -> bool:
-    """Stage -a: cross-simulator IO analysis (step_perf + dfsim [+ optional elasticy log])."""
+def stage_analysis(out_dir: Path, hw_tile: str,
+                   elasticy_log: Path | None = None) -> bool:
+    """Stage -a: cross-simulator IO analysis (step_perf + dfsim + elasticy)."""
     print("\n[stage: cross-sim analysis]")
     report_path = analysis_dir(out_dir) / "analysis_report.json"
-    rc = run(
-        [
-            sys.executable,
-            str(REPO_ROOT / "scripts" / "analyze_cross_sim_io.py"),
-            "--out-dir",
-            str(out_dir),
-            "--hw-tile",
-            hw_tile,
-            "--report-json",
-            str(report_path),
-        ],
-    )
+    cmd = [
+        sys.executable,
+        str(REPO_ROOT / "scripts" / "analyze_cross_sim_io.py"),
+        "--out-dir",
+        str(out_dir),
+        "--hw-tile",
+        hw_tile,
+        "--report-json",
+        str(report_path),
+    ]
+    if elasticy_log and elasticy_log.exists():
+        cmd += ["--elasticy-log", str(elasticy_log)]
+    rc = run(cmd)
     if rc == 0 and report_path.exists():
         print(f"  [analysis] wrote {report_path}")
     return rc == 0
 
 
-def stage_elasticy(out_dir: Path) -> bool:
-    """Stage -e: run elasticy Bluesim (Phase A + Phase B)."""
+_BLUESIM_ERROR_RE = re.compile(r"^ERROR:\s*(.+)", re.MULTILINE)
+
+
+def stage_elasticy(out_dir: Path) -> tuple[bool, Path | None]:
+    """Stage -e: run elasticy Bluesim (Phase A + Phase B).
+
+    Returns (success, bluesim_log_path).  The log is written to
+    ``hwsim/elasticy_bluesim.log`` so the analysis stage can parse it
+    for [AW_TRACE …] lines.  Bluesim sometimes exits 0 despite
+    simulation errors, so we also scan the log for ``ERROR:`` lines.
+    """
     print("\n[stage: elasticy]")
     hwsim_out = hwsim_dir(out_dir)
-    # pnr uses output_name = {out_dir}/graph for codegen (see hwsim/src/bin/pnr.rs).
     packed_bsv = hwsim_out / "graph" / "PackedConfigs.bsv"
     if not packed_bsv.exists():
         print(f"  error: {packed_bsv} missing (run -p first)", file=sys.stderr)
-        return False
+        return False, None
 
     elasticy_dir = REPO_ROOT / "elasticy"
+    bluesim_log = hwsim_out / "elasticy_bluesim.log"
 
     # Phase A: generate instructions.hex
     print("  Phase A: generating instructions.hex")
@@ -263,9 +287,9 @@ def stage_elasticy(out_dir: Path) -> bool:
         env={"LC_ALL": "C", "LANG": "C"},
     )
     if rc != 0:
-        return False
+        return False, None
 
-    # Phase B: full system simulation
+    # Phase B: full system simulation — capture output for [AW_TRACE …] parsing
     print("  Phase B: full system simulation")
     rc = run(
         ["make", "b_sim",
@@ -273,8 +297,20 @@ def stage_elasticy(out_dir: Path) -> bool:
          "TOPMODULE=mkModernHeteroSystemTest"],
         cwd=elasticy_dir,
         env={"LC_ALL": "C", "LANG": "C"},
+        capture_file=bluesim_log,
     )
-    return rc == 0
+
+    ok = rc == 0
+    if bluesim_log.exists():
+        errors = _BLUESIM_ERROR_RE.findall(bluesim_log.read_text())
+        if errors:
+            ok = False
+            print(f"  [elasticy] Bluesim reported {len(errors)} error(s):", file=sys.stderr)
+            for e in errors[:5]:
+                print(f"    ERROR: {e}", file=sys.stderr)
+        print(f"  [elasticy] wrote {bluesim_log}")
+
+    return ok, bluesim_log
 
 
 def main() -> None:
@@ -293,13 +329,13 @@ def main() -> None:
     parser.add_argument(
         "-a",
         action="store_true",
-        help="analysis: analyze_cross_sim_io (needs -s traces; -d for dfsim correlation)",
+        help="analysis: analyze_cross_sim_io (default when no stage flags; needs -s traces; -d for dfsim correlation)",
     )
     parser.add_argument(
         "--hw-tile",
         type=str,
         default="16,16",
-        help="PR,PC for analysis shape normalization (used with -a only; default: 16,16)",
+        help="PR,PC for analysis shape normalization (analysis stage; default: 16,16)",
     )
     parser.add_argument("--seed", type=int, default=42, help="RNG seed (default: 42)")
     parser.add_argument("--out-dir", type=Path, default=None, help="Output directory")
@@ -325,6 +361,7 @@ def main() -> None:
     run_all = not any([args.c, args.s, args.p, args.d, args.x, args.e, args.a])
 
     ok = True
+    elasticy_log: Path | None = None
 
     if run_all or args.c:
         ok = stage_compile(args.program, out_dir, args.seed) and ok
@@ -342,10 +379,13 @@ def main() -> None:
         ok = stage_hex(out_dir) and ok
 
     if run_all or args.e:
-        ok = stage_elasticy(out_dir) and ok
+        e_ok, elasticy_log = stage_elasticy(out_dir)
+        ok = e_ok and ok
 
-    if args.a and ok:
-        ok = stage_analysis(out_dir, args.hw_tile) and ok
+    # Analysis is a reporting stage: run it even when elasticy crashed so
+    # the report captures what went wrong.
+    if run_all or args.a:
+        ok = stage_analysis(out_dir, args.hw_tile, elasticy_log=elasticy_log) and ok
 
     if ok:
         print(f"\nAll stages completed successfully → {out_dir}")
