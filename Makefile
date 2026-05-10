@@ -1,4 +1,4 @@
-.PHONY: submodules submodules-remote doctor step-tl-proto example-protos flow flow-compile flow-pnr flow-elasticy
+.PHONY: submodules submodules-remote doctor step-tl-proto step-perf-install example-protos flow flow-compile flow-pnr flow-elasticy
 
 submodules:
 	./scripts/bootstrap.sh
@@ -19,6 +19,11 @@ step-tl-proto:
 	@test -d step_tl/step_perf_ir/proto || (echo "error: step_tl/step_perf_ir/proto missing — init/update the step_tl submodule" >&2; exit 1)
 	cd step_tl/step_perf_ir/proto && mkdir -p ../../src/proto && \
 		protoc --python_out=../../src/proto/ graph.proto ops.proto datatype.proto func.proto
+
+# maturin develop requires an active venv; this path does not — build a cp311 wheel and pip-install it.
+step-perf-install:
+	cd step_tl/step-perf && maturin build -i python3.11 && \
+		python3.11 -m pip install --force-reinstall target/wheels/step_perf-*-cp311-*.whl
 
 # STeP graphs in example/programs -> protobuf under example/out (needs step_tl conda env / deps; run step-tl-proto if src/proto is empty)
 example-protos:
