@@ -393,13 +393,19 @@ fn run_pipeline(pb_file: &str, out_dir: &str, par_factor: usize, dfsim: bool, df
             .spawn()
             .expect("failed to spawn dfsim subprocess");
 
-        let soft_deadline = std::time::Duration::from_secs(timeout_secs + 5);
+        // Match child semantics: 0 = no wall-clock cap. Otherwise allow a few seconds
+        // past the child's internal deadline before SIGKILL from the parent.
+        let soft_deadline: Option<std::time::Duration> = if timeout_secs == 0 {
+            None
+        } else {
+            Some(std::time::Duration::from_secs(timeout_secs.saturating_add(5)))
+        };
         let start = std::time::Instant::now();
         let status = loop {
             match child.try_wait() {
                 Ok(Some(s)) => break Some(s),
                 Ok(None) => {
-                    if start.elapsed() > soft_deadline {
+                    if soft_deadline.is_some_and(|dl| start.elapsed() > dl) {
                         let _ = child.kill();
                         let _ = child.wait();
                         break None;
