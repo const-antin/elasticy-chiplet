@@ -357,8 +357,9 @@ def build_waterfall(out_dir: Path, dest: Path) -> None:
 def _classify_dfsim_operator(op: str) -> str:
     """Return 'matmul', 'elementwise', or 'none'.
 
-    Map performs a tile matmul (outer-product) → tile_size^3 FLOPs per tile pair.
-    Accum / AccumBigTile perform elementwise reduction adds → tile_size^2 FLOPs per tile.
+    Map performs a tile matmul → 2·tile_size^3 FLOPs per tile (MAC-style, matches step_perf 2mnk).
+    Peak ceiling: 2·tile_size^3 FLOPs/cycle when the Map is active every cycle.
+    Accum / AccumBigTile → tile_size^2 FLOPs per tile (elementwise).
     """
     if op == "Map":
         return "matmul"
@@ -367,6 +368,16 @@ def _classify_dfsim_operator(op: str) -> str:
     return "none"
 
 
+def _canonical_compute_input_ch(node: dict) -> int | None:
+    """Input channel to count for achieved FLOPs (one credit per operator firing).
+
+    Binary ops (Map, AccumBigTile) receive one Tile per input channel per firing;
+    attributing full FLOPs on every input channel double-counts work.
+    """
+    ins = [int(c) for c in node.get("in_channels", [])]
+    if not ins:
+        return None
+    return min(ins)
 
 
 def _dfsim_roofline(graph_data: dict, events: list[dict]) -> dict:
@@ -385,7 +396,7 @@ def _dfsim_roofline(graph_data: dict, events: list[dict]) -> dict:
         op = n["operator"]
         kind = _classify_dfsim_operator(op)
         if kind == "matmul":
-            peak_compute += tile_size ** 3
+            peak_compute += 2 * (tile_size ** 3)
         elif kind == "elementwise":
             peak_compute += tile_size ** 2
         if op == "AddressReader":
@@ -405,8 +416,13 @@ def _dfsim_roofline(graph_data: dict, events: list[dict]) -> dict:
         if node is None:
             continue
         kind = _classify_dfsim_operator(node["operator"])
+        if kind == "none":
+            continue
+        canon = _canonical_compute_input_ch(node)
+        if canon is None or int(ch) != canon:
+            continue
         if kind == "matmul":
-            total_flops += tile_size ** 3
+            total_flops += 2 * (tile_size ** 3)
         elif kind == "elementwise":
             total_flops += tile_size ** 2
 
@@ -459,7 +475,8 @@ def _step_roofline(config: dict, golden: dict, sp_events: list[dict]) -> dict:
     ts = get_step_tile_sizes(config)
     m, k, n = ts["m"], ts["k"], ts["n"]
 
-    hbm_channels = 8
+    # Must match scripts/build_and_simulate.py HBMConfig (step_perf sim).
+    hbm_channels = 48
     addr_offset = 64
     init_interval = 2
     per_ch_bw = addr_offset / init_interval
@@ -507,7 +524,8 @@ def _elasticy_roofline(graph_data: dict, dfsim_events: list[dict],
     num_pmus_y = 2 * grid_n + 1
     num_pmu = num_pmus_x * num_pmus_y
 
-    per_mmu_group = tile_size ** 3 + tile_size ** 2  # matmul + 1 CU
+    # MMU matmul: 2·tile^3 FLOPs/cycle (same convention as dfsim Map); + one CU at tile^2.
+    per_mmu_group = 2 * (tile_size ** 3) + tile_size ** 2
     per_cu_group = 2 * (tile_size ** 2)               # 2 CUs
     per_pmu_group = tile_size ** 2                     # 1 CU
 
@@ -541,8 +559,13 @@ def _elasticy_roofline(graph_data: dict, dfsim_events: list[dict],
         if node is None:
             continue
         kind = _classify_dfsim_operator(node["operator"])
+        if kind == "none":
+            continue
+        canon = _canonical_compute_input_ch(node)
+        if canon is None or int(ch) != canon:
+            continue
         if kind == "matmul":
-            total_flops += tile_size ** 3
+            total_flops += 2 * (tile_size ** 3)
         elif kind == "elementwise":
             total_flops += tile_size ** 2
 

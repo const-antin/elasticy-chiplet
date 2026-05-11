@@ -140,9 +140,11 @@ def simulate_program(pb_path: Path, out_dir: Path) -> None:
     from sim import HBMConfig, SimConfig  # noqa: PLC0415
     import step_perf  # noqa: PLC0415
 
+    # Peak off-chip BW ≈ channel_num * (addr_offset / per_channel_init_interval) B/cycle.
+    # 48 * (64/2) = 1536, aligned with elasticy roofline (1024 B/c read + 512 B/c write).
     hbm_config = HBMConfig(
         addr_offset=64,
-        channel_num=8,
+        channel_num=48,
         per_channel_latency=2,
         per_channel_init_interval=2,
         per_channel_outstanding=1,

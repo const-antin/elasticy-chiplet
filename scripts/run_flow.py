@@ -5,13 +5,16 @@ End-to-end flow orchestrator for STeP → hwsim → elasticy.
 Artifacts under --out-dir (default example/out/<program>/): step/ (STeP .pb, .npy,
 sim outputs, graph viz), hex/ (npy_to_hex), hwsim/ (PnR/dfsim). See scripts/example_out_layout.py.
 
-Flags (combine freely, no flags = run all except -d):
+Flags (combine freely, no flags = run full pipeline including dfsim):
   -c  compile    STeP program → graph.pb + .npy tensors
   -s  simulate   Run step_perf golden simulation → golden.json
   -p  pnr        hwsim place-and-route → PackedConfigs.bsv
   -d  dfsim      DAM dataflow simulation (downtile + passes only, no PnR).
-                 pnr writes dfsim_reader_hex_plan.json and refreshes `{id}.hex`
+                 Writes dfsim_graph.json / dfsim_trace.jsonl; refreshes `{id}.hex`
                  from LinearOffChipLoad_{id}.npy next to the .pb (needs prior -c).
+                 Runs by default with no flags; use explicit stage flags to omit it.
+                 Wall-clock cap: env HWSIM_DF_SIM_TIMEOUT_SECS (default 15 in Rust), or
+                 0 for no deadline; or pass --dfsim-timeout-secs from this script.
   -x  hex        Convert .npy → .hex for elasticy IO
   -e  elasticy   Run Bluesim (Phase A: instructions.hex, Phase B: full system)
   -a  analysis   Cross-sim IO report (analyze_cross_sim_io → analysis/analysis_report.json);
@@ -20,11 +23,11 @@ Flags (combine freely, no flags = run all except -d):
                  included in the default no-flag flow
 
 Examples:
-  python3 scripts/run_flow.py tiny_linear          # full flow (c+s+p+x+e+a+v)
-  python3 scripts/run_flow.py tiny_linear -cs      # compile + simulate only
-  python3 scripts/run_flow.py tiny_linear -csd     # compile + simulate + dfsim
+  python3 scripts/run_flow.py tiny_linear          # full flow (c+s+d+p+x+e+a+v)
+  python3 scripts/run_flow.py tiny_linear -cs      # compile + simulate only (no dfsim)
+  python3 scripts/run_flow.py tiny_linear -cspxea  # through analysis, skip dfsim
   python3 scripts/run_flow.py tiny_linear -pe      # PnR + elasticy only
-  python3 scripts/run_flow.py tiny_linear -cspxeav # everything explicit (incl. analysis + viz)
+  python3 scripts/run_flow.py tiny_linear -cspdxeav # all stages named explicitly
   python3 scripts/run_flow.py tiny_linear -csda    # compile + sim + dfsim + analysis
 """
 
@@ -150,8 +153,13 @@ def _resolve_pb(out_dir: Path) -> Path | None:
     return pb_path
 
 
-def stage_dfsim(out_dir: Path) -> bool:
-    """Stage -d: DAM dataflow simulation (graph load + downtile + passes + dfsim, no PnR)."""
+def stage_dfsim(out_dir: Path, timeout_secs: int | None = None) -> bool:
+    """Stage -d: DAM dataflow simulation (graph load + downtile + passes + dfsim, no PnR).
+
+    *timeout_secs* sets ``HWSIM_DF_SIM_TIMEOUT_SECS`` for the pnr child: wall-clock seconds
+    before dfsim stops and keeps the trace (Rust default 15 if unset). Use ``0`` for no deadline.
+    If *timeout_secs* is None, the environment variable is left as-is (if set) or Rust default applies.
+    """
     print("\n[stage: dfsim]")
     pb_path = _resolve_pb(out_dir)
     if pb_path is None:
@@ -167,17 +175,21 @@ def stage_dfsim(out_dir: Path) -> bool:
         if f.exists():
             f.unlink()
 
+    dfsim_env: dict[str, str] = {
+        "HWSIM_DF_TRACE": "jsonl",
+        "HWSIM_DF_TRACE_FILE": str(trace_file),
+        "HWSIM_DF_GRAPH_JSON": str(graph_file),
+    }
+    if timeout_secs is not None:
+        dfsim_env["HWSIM_DF_SIM_TIMEOUT_SECS"] = str(timeout_secs)
+
     rc = run(
         ["cargo", "run", "--bin", "pnr", "-p", "hwsim", "--",
          "--pb", str(pb_path),
          "--out-dir", str(hwsim_out),
          "--dfsim-only"],
         cwd=REPO_ROOT / "hwsim",
-        env={
-            "HWSIM_DF_TRACE": "jsonl",
-            "HWSIM_DF_TRACE_FILE": str(trace_file),
-            "HWSIM_DF_GRAPH_JSON": str(graph_file),
-        },
+        env=dfsim_env,
     )
     if rc == 0:
         for f in (trace_file, graph_file):
@@ -336,13 +348,17 @@ def main() -> None:
     parser.add_argument("-c", action="store_true", help="compile: STeP → .pb + .npy")
     parser.add_argument("-s", action="store_true", help="simulate: step_perf golden sim")
     parser.add_argument("-p", action="store_true", help="pnr: hwsim place-and-route")
-    parser.add_argument("-d", action="store_true", help="dfsim: DAM dataflow sim (downtile only, no PnR)")
+    parser.add_argument(
+        "-d",
+        action="store_true",
+        help="dfsim: DAM dataflow sim (downtile only, no PnR); also runs in default no-flag flow",
+    )
     parser.add_argument("-x", action="store_true", help="hex: .npy → .hex conversion")
     parser.add_argument("-e", action="store_true", help="elasticy: Bluesim simulation")
     parser.add_argument(
         "-a",
         action="store_true",
-        help="analysis: analyze_cross_sim_io (default when no stage flags; needs -s traces; -d for dfsim correlation)",
+        help="analysis: analyze_cross_sim_io (default when no stage flags; needs -s; full flow refreshes dfsim for correlation)",
     )
     parser.add_argument(
         "-v",
@@ -357,6 +373,16 @@ def main() -> None:
     )
     parser.add_argument("--seed", type=int, default=42, help="RNG seed (default: 42)")
     parser.add_argument("--out-dir", type=Path, default=None, help="Output directory")
+    parser.add_argument(
+        "--dfsim-timeout-secs",
+        type=int,
+        default=None,
+        metavar="N",
+        help=(
+            "dfsim wall-clock cap (sets HWSIM_DF_SIM_TIMEOUT_SECS for pnr). "
+            "0 = run until the graph finishes (no deadline). Omit for Rust default (15)."
+        ),
+    )
     args = parser.parse_args()
 
     global _log_file
@@ -375,7 +401,7 @@ def main() -> None:
     print(f"[run_flow] {timestamp}  program={args.program}  flags=-{flags or '(all)'}  seed={args.seed}")
     print(f"[run_flow] log → {log_path}")
 
-    # No flags = run all (except -d which is opt-in)
+    # No flags = run all stages (including dfsim)
     run_all = not any([args.c, args.s, args.p, args.d, args.x, args.e, args.a, args.v])
 
     ok = True
@@ -387,8 +413,8 @@ def main() -> None:
     if run_all or args.s:
         ok = stage_simulate(args.program, out_dir, args.seed) and ok
 
-    if args.d:
-        ok = stage_dfsim(out_dir) and ok
+    if run_all or args.d:
+        ok = stage_dfsim(out_dir, timeout_secs=args.dfsim_timeout_secs) and ok
 
     if run_all or args.p:
         ok = stage_pnr(out_dir, dfsim=False) and ok
