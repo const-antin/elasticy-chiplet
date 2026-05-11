@@ -42,11 +42,13 @@ class StepOps(ABC):
     _counter: int = 0
     instance_id: int
     group_id: int
+    parallel_factor: int
 
-    def __init__(self, group_id: int = 0):
+    def __init__(self, group_id: int = 0, parallel_factor: int = 1):
         self.instance_id = StepOps._counter
         StepOps._counter += 1
         self.group_id = group_id
+        self.parallel_factor = parallel_factor
 
     @property
     @abstractmethod
@@ -547,8 +549,9 @@ class LinearOffChipLoad(StepOps):
         save_npy: bool = False,
         transposed: bool = False,
         group_id: int = 0,
+        parallel_factor: int = 1,
     ):
-        super().__init__(group_id=group_id)
+        super().__init__(group_id=group_id, parallel_factor=parallel_factor)
 
         self.underlying = underlying
         self.tensor_shape_tiled = tuple(
@@ -1367,9 +1370,10 @@ class BinaryMapAccum(StepOps):
         write_back_mu: bool,
         compute_bw: int,
         group_id: int = 0,
+        parallel_factor: int = 1,
     ):
 
-        super().__init__(group_id=group_id)
+        super().__init__(group_id=group_id, parallel_factor=parallel_factor)
 
         self.in1 = in1
         self.in2 = in2
@@ -2126,7 +2130,7 @@ class Parallelize(StepOps):
         write_back_mu: bool = False,
         group_id: int = 0,
     ):
-        super().__init__(group_id=group_id)
+        super().__init__(group_id=group_id, parallel_factor=num_consumers)
         self._input = input
         self.parallelize_rank = parallelize_rank
         self.num_consumers = num_consumers

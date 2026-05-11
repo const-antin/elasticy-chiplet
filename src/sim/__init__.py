@@ -8,6 +8,14 @@ from step_py.datatype import *
 import numpy as np
 
 
+def stamp_operation_parallelism(operator, op) -> None:
+    """Set Operation-level parallel_factor on every serialized operator."""
+    pf = op.parallel_factor
+    if pf is None or pf <= 0:
+        pf = 1
+    operator.parallel_factor = pf
+
+
 @dataclass
 class HBMConfig:
     addr_offset: int
@@ -1354,6 +1362,8 @@ def serialize(
 
         else:
             raise ValueError(f"Unsupported operation type: {type(op)}")
+
+        stamp_operation_parallelism(operator, op)
 
     serialized_data = prog_graph.SerializeToString()
 

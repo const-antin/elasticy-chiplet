@@ -10,6 +10,7 @@ import step_perf
 import struct
 from sim import (
     skip_stream_shape,
+    stamp_operation_parallelism,
     to_pb_datatype,
     to_pb_dim_shape,
     to_pb_elem_to_elem_func,
@@ -1128,6 +1129,8 @@ def serialize(
 
         else:
             raise ValueError(f"Unsupported operation type: {type(op)}")
+
+        stamp_operation_parallelism(operator, op)
 
     serialized_data = prog_graph.SerializeToString()
 

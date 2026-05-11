@@ -27,6 +27,8 @@ def Linear(
     write_back_mu: bool,
     par_dispatch: int = 4,
     weight_transposed: bool = True,
+    load_parallel_factor: int = 1,
+    matmul_parallel_factor: int = 1,
 ) -> StepOps:
     """
     Tiled linear (matmul + accumulate).
@@ -63,6 +65,7 @@ def Linear(
             tile_row=tile_config.m,
             tile_col=tile_config.k,
             par_dispatch=par_dispatch,
+            parallel_factor=load_parallel_factor,
         )
         outer_dims = input_tensor_shape[:-2] + (
             input_tensor_shape[-2] // tile_config.m,
@@ -99,6 +102,7 @@ def Linear(
             tile_row=tile_config.n,
             tile_col=tile_config.k,
             par_dispatch=par_dispatch,
+            parallel_factor=load_parallel_factor,
         )
     else:
         formatted_weight = LinearOffChipLoad(
@@ -112,6 +116,7 @@ def Linear(
             tile_row=tile_config.k,
             tile_col=tile_config.n,
             par_dispatch=par_dispatch,
+            parallel_factor=load_parallel_factor,
         )
     print(f"Weight shape: {formatted_weight.stream.shape}")
 
@@ -128,6 +133,7 @@ def Linear(
         rank=1,
         write_back_mu=write_back_mu,
         compute_bw=comp_bw,
+        parallel_factor=matmul_parallel_factor,
     )
 
     return result
