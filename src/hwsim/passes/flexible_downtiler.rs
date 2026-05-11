@@ -181,12 +181,12 @@ fn build_flexible_gemm(
     };
 
     // Downtile both paths
-    let lo_all = Downtiler::downtile(
+    let lo_all = Downtiler::downtile_uniform(
         make_base_gemm(),
         config.hardware_tile_size,
         config.lo_par_factor,
     );
-    let hi_all = Downtiler::downtile(
+    let hi_all = Downtiler::downtile_uniform(
         make_base_gemm(),
         config.hardware_tile_size,
         config.hi_par_factor,

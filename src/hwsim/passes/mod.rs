@@ -17,6 +17,7 @@ pub mod packing;
 pub mod packing_sweep;
 pub mod packed_packing;
 pub mod partition_to_tree;
+pub mod parallelism_adapters;
 pub mod port_assignment;
 mod prepack_reader_plan;
 pub mod prepack_df_sim;

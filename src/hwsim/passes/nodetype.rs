@@ -253,6 +253,10 @@ impl NodeVisitor for NodeTypeVisitor {
         Box::new(NodeType::Meta)
     }
 
+    fn visit_parallelism_rescale(&mut self, _node: &nodes::ParallelismRescale) -> Box<dyn Any> {
+        Box::new(NodeType::Meta)
+    }
+
     fn visit_parallel_helper(&mut self, _node: &nodes::ParallelHelper) -> Box<dyn Any> {
         Box::new(NodeType::Meta)
     }

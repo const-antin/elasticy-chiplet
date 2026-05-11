@@ -1633,6 +1633,17 @@ fn parse_to_nodes_graph_inner(
             }
         }
 
+        // Operation-level parallel_factor (proto field 48) onto new nodes
+        let pf = if operation.parallel_factor == 0 {
+            1
+        } else {
+            operation.parallel_factor
+        };
+        for node in &mut nodes[nodes_before..] {
+            let meta = node.get_meta_mut();
+            meta.parallel_factor = pf;
+        }
+
         // Stamp group_id as context on all nodes created by this operation
         if let Some(groups) = op_groups {
             if let Some(&gid) = groups.get(&operation.id) {

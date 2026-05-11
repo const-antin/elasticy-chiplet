@@ -25,6 +25,7 @@ use hwsim::hwsim::passes::{
     placer::{self, CgraFabric, TileType},
     port_assignment,
     reassemble_to_tree::ReassembleToTreePass,
+    throughput_ilses::ThroughputIsles,
 };
 use hwsim::simple_step_perf_parser::{
     load_graph_before_downtile_with_options, GraphLoadOptions, PackedGroups,
@@ -243,14 +244,25 @@ fn build_fabric(demand: &HashMap<TileType, usize>) -> CgraFabric {
     fabric
 }
 
-fn run_pipeline(pb_file: &str, out_dir: &str, par_factor: usize, dfsim: bool, dfsim_only: bool) {
+fn run_pipeline(
+    pb_file: &str,
+    out_dir: &str,
+    par_factor: Option<usize>,
+    dfsim: bool,
+    dfsim_only: bool,
+    throughput_isles_dot: bool,
+) {
     let hardware_tile_size = 16;
     let output_name = format!("{}/graph", out_dir);
 
     std::fs::create_dir_all(out_dir).expect("failed to create output directory");
 
+    let par_label = match par_factor {
+        Some(pf) => format!("{pf} (uniform override)"),
+        None => "per-node (from protobuf)".to_string(),
+    };
     println!("\n========================================");
-    println!("PnR: {pb_file}  par_factor={par_factor}  dfsim={dfsim}");
+    println!("PnR: {pb_file}  par_factor={par_label}  dfsim={dfsim}");
     println!("========================================");
 
     // Load
@@ -262,8 +274,22 @@ fn run_pipeline(pb_file: &str, out_dir: &str, par_factor: usize, dfsim: bool, df
     DotGenerator::write_dot_graph(&nodes, None, &parsed_dot, false);
     println!("Wrote parsed graph → {parsed_dot}");
 
-    // Downtile
-    let mut graph = Downtiler::downtile(nodes, hardware_tile_size, par_factor);
+    if throughput_isles_dot {
+        let isles = ThroughputIsles::run(&nodes);
+        let annotations: HashMap<_, _> = isles
+            .iter()
+            .map(|(ch, g)| (*ch, format!("isle {}", g)))
+            .collect();
+        let path = format!("{}/graph_throughput_isles_pre_downtile.dot", out_dir);
+        DotGenerator::write_dot_graph(&nodes, Some(&annotations), &path, false);
+        println!("Wrote throughput-isles (pre-downtile) graph → {path}");
+    }
+
+    // Downtile: use per-node parallel_factor from protobuf unless overridden
+    let mut graph = match par_factor {
+        Some(pf) => Downtiler::downtile(nodes, hardware_tile_size, pf),
+        None => Downtiler::downtile_heterogeneous(nodes, hardware_tile_size),
+    };
     println!("Post-downtile: {} nodes", graph.len());
 
     // Cleanup passes
@@ -491,9 +517,10 @@ fn main() {
 
     let mut pb_file: Option<String> = None;
     let mut out_dir: Option<String> = None;
-    let mut par_factor: usize = 1;
+    let mut par_factor: Option<usize> = None;
     let mut dfsim = false;
     let mut dfsim_only = false;
+    let mut throughput_isles_dot = false;
 
     let mut i = 1;
     while i < args.len() {
@@ -514,13 +541,13 @@ fn main() {
             }
             "--par-factor" => {
                 i += 1;
-                par_factor = args
+                par_factor = Some(args
                     .get(i)
                     .and_then(|s| s.parse().ok())
                     .unwrap_or_else(|| {
                         eprintln!("--par-factor requires an integer");
                         process::exit(1);
-                    });
+                    }));
             }
             "--dfsim" => {
                 dfsim = true;
@@ -528,11 +555,15 @@ fn main() {
             "--dfsim-only" => {
                 dfsim_only = true;
             }
+            "--throughput-isles-dot" => {
+                throughput_isles_dot = true;
+            }
             "--help" | "-h" => {
                 println!(
-                    "Usage: pnr --pb <input.pb> --out-dir <dir> [--par-factor N] [--dfsim]\n\n\
+                    "Usage: pnr --pb <input.pb> --out-dir <dir> [--par-factor N] [--dfsim] [--throughput-isles-dot]\n\n\
                      Place-and-route a STeP protobuf through the hwsim pipeline.\n\
-                     Outputs PackedConfigs.bsv + placement artifacts to --out-dir."
+                     Outputs PackedConfigs.bsv + placement artifacts to --out-dir.\n\
+                     --throughput-isles-dot: also emit graph_throughput_isles_pre_downtile.dot (channel → equal-throughput isle id on edges)."
                 );
                 process::exit(0);
             }
@@ -558,5 +589,12 @@ fn main() {
         process::exit(1);
     }
 
-    run_pipeline(&pb_file, &out_dir, par_factor, dfsim, dfsim_only);
+    run_pipeline(
+        &pb_file,
+        &out_dir,
+        par_factor,
+        dfsim,
+        dfsim_only,
+        throughput_isles_dot,
+    );
 }

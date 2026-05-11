@@ -1104,6 +1104,7 @@ impl ConvertPackedToDynamicBluespecPass {
         || n.as_any().downcast_ref::<nodes::Rotate>().is_some()
         || n.as_any().downcast_ref::<nodes::Streamify>().is_some()
         || n.as_any().downcast_ref::<nodes::Parallelize>().is_some()
+        || n.as_any().downcast_ref::<nodes::ParallelismRescale>().is_some()
         || n.as_any().downcast_ref::<nodes::ParallelHelper>().is_some()
         || n.as_any().downcast_ref::<nodes::ParallelSync>().is_some()
         || n.as_any().downcast_ref::<nodes::Deparallelize>().is_some()

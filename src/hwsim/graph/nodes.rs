@@ -1,4 +1,4 @@
-use std::{any::Any, fmt::Debug};
+use std::{any::Any, collections::HashMap, fmt::Debug};
 
 use dam::channel::ChannelID;
 
@@ -20,7 +20,7 @@ use crate::hwsim::graph::tile::SymTileDim;
 ///
 /// `placement_group`: nodes across different contexts that share the same
 /// placement_group MUST be placed at the same physical tile.
-#[derive(Clone, Default, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct NodeMeta {
     pub context: Option<usize>,
     pub placement_group: Option<usize>,
@@ -28,6 +28,20 @@ pub struct NodeMeta {
     /// Populated during parsing and extended by the downtiler.
     pub out_shape: Option<Vec<SymTileDim>>,
     pub merge_isolated_region: bool,
+    /// Copied from protobuf `Operation.parallel_factor` (default 1 when unset on wire).
+    pub parallel_factor: u32,
+}
+
+impl Default for NodeMeta {
+    fn default() -> Self {
+        Self {
+            context: None,
+            placement_group: None,
+            out_shape: None,
+            merge_isolated_region: false,
+            parallel_factor: 1,
+        }
+    }
 }
 
 // Convention: tile_size is [rows, cols].
@@ -141,6 +155,30 @@ pub trait Node: Any + Debug + Send + Sync {
     fn get_meta_mut(&mut self) -> &mut NodeMeta {
         panic!("Node {:?} does not support mutable meta", self);
     }
+
+    /// Producer `parallel_factor` for each input, in the same order as [`Node::get_inputs`].
+    ///
+    /// Build `lookup` once per graph with [`channel_parallelism_lookup`]. Missing channels
+    /// (e.g. dummy / unconnected) default to `1`.
+    fn input_parallel_factors(&self, lookup: &HashMap<ChannelID, u32>) -> Vec<u32> {
+        self.get_inputs()
+            .iter()
+            .map(|ch| lookup.get(ch).copied().unwrap_or(1))
+            .collect()
+    }
+}
+
+/// Maps each output channel to the **`parallel_factor`** of the node that produces it
+/// ([`NodeMeta::parallel_factor`] on the producer).
+pub fn channel_parallelism_lookup(nodes: &[Box<dyn Node>]) -> HashMap<ChannelID, u32> {
+    let mut map = HashMap::new();
+    for n in nodes {
+        let pf = n.get_meta().parallel_factor;
+        for ch in n.get_outputs() {
+            map.insert(ch, pf);
+        }
+    }
+    map
 }
 
 impl Clone for Box<dyn Node> {
@@ -154,6 +192,7 @@ static DEFAULT_META: NodeMeta = NodeMeta {
     placement_group: None,
     out_shape: None,
     merge_isolated_region: false,
+    parallel_factor: 1,
 };
 
 /// File IO:
@@ -2054,7 +2093,10 @@ pub struct Parallelize {
     pub parallelized_dim: usize,
     pub id: usize,
     pub meta: NodeMeta,
+    /// Physical tile (rows, cols) for downstream tiling / codegen.
     pub tile_size: Option<[SymTileDim; 2]>,
+    /// Optional logical tile shape (same convention as `tile_size` when set).
+    pub logical_tile_size: Option<[SymTileDim; 2]>,
 }
 
 impl Parallelize {
@@ -2067,6 +2109,7 @@ impl Parallelize {
             id: next_id(),
             meta: NodeMeta::default(),
             tile_size: None,
+            logical_tile_size: None,
         }
     }
 
@@ -2085,6 +2128,7 @@ impl Parallelize {
             id: next_id(),
             meta: NodeMeta::default(),
             tile_size: Some(tile_size),
+            logical_tile_size: None,
         }
     }
 }
@@ -3901,7 +3945,10 @@ pub struct Deparallelize {
     pub output: EdgeID,
     pub id: usize,
     pub meta: NodeMeta,
+    /// Physical tile (rows, cols).
     pub tile_size: Option<[SymTileDim; 2]>,
+    /// Optional logical tile shape.
+    pub logical_tile_size: Option<[SymTileDim; 2]>,
 }
 
 impl Deparallelize {
@@ -3912,6 +3959,7 @@ impl Deparallelize {
             id: next_id(),
             meta: NodeMeta::default(),
             tile_size: None,
+            logical_tile_size: None,
         }
     }
     pub fn new_with_tile_size(
@@ -3925,6 +3973,7 @@ impl Deparallelize {
             id: next_id(),
             meta: NodeMeta::default(),
             tile_size: Some(tile_size),
+            logical_tile_size: None,
         }
     }
 }
@@ -3952,6 +4001,102 @@ impl Node for Deparallelize {
     }
     fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
         self.tile_size.clone()
+    }
+}
+
+/// 1-input / 1-output shim when producer [`NodeMeta::parallel_factor`] ≠ consumer’s.
+///
+/// [`Parallelize`] / [`Deparallelize`] change fan-out / fan-in; operators like [`Map`] with
+/// multiple operands cannot absorb that without replication or a different lowering.
+/// This node keeps **one** logical stream per edge while recording the parallelism step
+/// and tile sizes for codegen or a later expansion pass.
+#[derive(Debug, Clone)]
+pub struct ParallelismRescale {
+    pub input: EdgeID,
+    pub output: EdgeID,
+    pub from_parallel_factor: u32,
+    pub to_parallel_factor: u32,
+    pub logical_tile_size: Option<[SymTileDim; 2]>,
+    pub physical_tile_size: Option<[SymTileDim; 2]>,
+    pub id: usize,
+    pub meta: NodeMeta,
+}
+
+impl ParallelismRescale {
+    pub fn new(
+        input: EdgeID,
+        output: EdgeID,
+        from_parallel_factor: u32,
+        to_parallel_factor: u32,
+        logical_tile_size: Option<[SymTileDim; 2]>,
+        physical_tile_size: Option<[SymTileDim; 2]>,
+    ) -> Self {
+        let mut meta = NodeMeta::default();
+        meta.parallel_factor = to_parallel_factor;
+        Self {
+            input,
+            output,
+            from_parallel_factor,
+            to_parallel_factor,
+            logical_tile_size,
+            physical_tile_size,
+            id: next_id(),
+            meta,
+        }
+    }
+}
+
+impl Node for ParallelismRescale {
+    fn accept(&self, visitor: &mut dyn NodeVisitor) -> Box<dyn Any> {
+        visitor.visit_parallelism_rescale(self)
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+
+    fn clone_box(&self) -> Box<dyn Node> {
+        Box::new(self.clone())
+    }
+
+    fn get_inputs(&self) -> Vec<EdgeID> {
+        vec![self.input]
+    }
+
+    fn get_outputs(&self) -> Vec<EdgeID> {
+        vec![self.output]
+    }
+
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.input, old_source, new_sources)
+    }
+
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.output, old_target, new_targets)
+    }
+
+    fn get_id(&self) -> NodeID {
+        self.id
+    }
+
+    fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
+        self.physical_tile_size.clone()
+    }
+
+    fn set_tile_size(&mut self, tile_size: [SymTileDim; 2]) {
+        self.physical_tile_size = Some(tile_size);
+    }
+
+    fn get_meta(&self) -> &NodeMeta {
+        &self.meta
+    }
+
+    fn get_meta_mut(&mut self) -> &mut NodeMeta {
+        &mut self.meta
     }
 }
 

@@ -748,6 +748,12 @@ impl NodeVisitor for Lowered {
         Box::new(())
     }
 
+    fn visit_parallelism_rescale(&mut self, node: &ParallelismRescale) -> Box<dyn Any> {
+        // Passthrough: IR carries (from,to) parallelism; use Promote rank-0 until a dedicated HW op exists.
+        todo!("ParallelismRescale is not supported yet");
+        Box::new(())
+    }
+
     fn visit_promote(&mut self, node: &Promote) -> Box<dyn Any> {
         let hw_config = pcu::HwConfig {
             stage_configs: vec![StageHwConfig {
