@@ -83,6 +83,48 @@ function Bool reqDataNotLocal(PMUReqDataBits raw, PMUCoord mx, PMUCoord my);
     return m.hdr.target_x != mx || m.hdr.target_y != my;
 endfunction
 
+typedef TAdd#(TLog#(FRAMES_PER_SET), 1) LB_CNT_W;
+
+module mkCRegSizedFIFOF(FIFOF#(t))
+    provisos (Bits#(t, tsz));
+    Integer n = valueOf(FRAMES_PER_SET);
+    RegFile#(Bit#(TLog#(FRAMES_PER_SET)), t) storage <- mkRegFileFull;
+    Reg#(Bit#(TLog#(FRAMES_PER_SET))) rHead <- mkReg(0);
+    Reg#(Bit#(TLog#(FRAMES_PER_SET))) rTail <- mkReg(0);
+    Reg#(UInt#(LB_CNT_W)) cnt <- mkReg(0);
+    PulseWire pwEnq <- mkPulseWire;
+    PulseWire pwDeq <- mkPulseWire;
+
+    rule updateCnt if (pwEnq || pwDeq);
+        UInt#(LB_CNT_W) next = cnt;
+        if (pwEnq) next = next + 1;
+        if (pwDeq) next = next - 1;
+        cnt <= next;
+    endrule
+
+    method Bool notFull  = (cnt < fromInteger(n));
+    method Bool notEmpty = (cnt > 0);
+
+    method t first if (cnt > 0);
+        return storage.sub(rHead);
+    endmethod
+
+    method Action enq(t x) if (cnt < fromInteger(n));
+        storage.upd(rTail, x);
+        rTail <= rTail + 1;
+        pwEnq.send();
+    endmethod
+
+    method Action deq if (cnt > 0);
+        rHead <= rHead + 1;
+        pwDeq.send();
+    endmethod
+
+    method Action clear;
+        rHead <= 0; rTail <= 0; cnt <= 0;
+    endmethod
+endmodule
+
 module mkBSV_PMU#(
         PMUCoord px,
         PMUCoord py,
@@ -219,7 +261,7 @@ module mkBSV_PMU#(
     Wire#(Bool) oc_rd_grant_w <- mkDWire(False);
     Wire#(Bool) oc_wr_grant_w <- mkDWire(False);
 
-    FIFOF#(LoadBufEntryBits) load_buf <- mkSizedFIFOF(fromInteger(valueOf(FRAMES_PER_SET)));
+    FIFOF#(LoadBufEntryBits) load_buf <- mkCRegSizedFIFOF;
 
     FIFOF#(LinkUpdBits) link_upd_fifo <- mkSizedFIFOF(8);
 
