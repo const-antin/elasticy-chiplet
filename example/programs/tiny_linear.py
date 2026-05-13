@@ -37,7 +37,7 @@ def build_graph(seed: int = DEFAULT_SEED) -> MultiDiGraph:
         comp_bw=1024,
         write_back_mu=True,
         par_dispatch=4,
-        load_parallel_factor=1,
+        load_parallel_factor=4,
         matmul_parallel_factor=4,
     )
     OffChipStore(
