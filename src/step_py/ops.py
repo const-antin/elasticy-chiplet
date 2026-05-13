@@ -1240,9 +1240,10 @@ class BinaryMap(StepOps):
         write_back_mu: bool,
         compute_bw: int,
         group_id: int = 0,
+        parallel_factor: int = 1,
     ):
 
-        super().__init__(group_id=group_id)
+        super().__init__(group_id=group_id, parallel_factor=parallel_factor)
 
         self.in1 = in1
         self.in2 = in2
@@ -1561,8 +1562,17 @@ class OffChipStore(StepOps):
         par_dispatch: int,
         store_file_name: str = "output",
         group_id: int = 0,
+        parallel_factor: Optional[int] = None,
     ):
-        super().__init__(group_id=group_id)
+        input_node = input if isinstance(input, StepOps) else input[0]
+        pf = (
+            parallel_factor
+            if parallel_factor is not None
+            else input_node.parallel_factor
+        )
+        if pf < 1:
+            pf = 1
+        super().__init__(group_id=group_id, parallel_factor=pf)
 
         self._input = input
         in_stream: Stream = get_stream(input)
@@ -1573,7 +1583,6 @@ class OffChipStore(StepOps):
         self.store_file_name = store_file_name
         self.par_dispatch = par_dispatch
 
-        input_node = input if isinstance(input, StepOps) else input[0]
         graph.add_edge(input_node, self)
 
     @property
@@ -1663,8 +1672,17 @@ class DynOffChipStore(StepOps):
         par_dispatch: int,
         store_file_name: str = "output",
         group_id: int = 0,
+        parallel_factor: Optional[int] = None,
     ):
-        super().__init__(group_id=group_id)
+        input_node = input if isinstance(input, StepOps) else input[0]
+        pf = (
+            parallel_factor
+            if parallel_factor is not None
+            else input_node.parallel_factor
+        )
+        if pf < 1:
+            pf = 1
+        super().__init__(group_id=group_id, parallel_factor=pf)
 
         self._input = input
         in_stream: Stream = get_stream(input)
@@ -1675,7 +1693,6 @@ class DynOffChipStore(StepOps):
         self.store_file_name = store_file_name
         self.par_dispatch = par_dispatch
 
-        input_node = input if isinstance(input, StepOps) else input[0]
         graph.add_edge(input_node, self)
 
     @property
