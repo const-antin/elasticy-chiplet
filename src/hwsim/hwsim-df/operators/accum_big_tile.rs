@@ -125,6 +125,7 @@ impl Context for AccumBigTile {
                         Message::Tile(TaggedTile {
                             tile: (self.f)(ta.tile, tb.tile),
                             st: ta.st,
+                            t_st: ta.t_st,
                             end: ta.end,
                         })
                     } else {

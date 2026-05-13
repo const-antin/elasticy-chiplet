@@ -602,7 +602,31 @@ pub enum PMUCfg {
         rank:            u32,
         storage_limit: u32,
         evict_priority: u8,
+        accum_rank: Option<u32>,
+        self_loop_repeat: u8,
     },
+}
+
+/// If `Bufferize.self_loop_repeat` is zero, match a [`RepeatStatic`] that closes the PMU token
+/// loop (`token_out` → repeat → `token_request`) inside the same packed group.
+fn token_loop_repeat_static_count(
+    nodes: &[Box<dyn Node>],
+    node_ids: &[usize],
+    b: &nodes::Bufferize,
+) -> u8 {
+    if b.token_outputs.len() != 1 || b.token_requests.len() != 1 {
+        return 0;
+    }
+    let t_out = &b.token_outputs[0];
+    let t_in = &b.token_requests[0];
+    for &idx in node_ids {
+        if let Some(rs) = nodes[idx].as_any().downcast_ref::<nodes::RepeatStatic>() {
+            if &rs.input == t_out && &rs.output == t_in {
+                return rs.count.min(255) as u8;
+            }
+        }
+    }
+    0
 }
 
 pub fn collect_pmu_cfg_for_group(
@@ -623,9 +647,17 @@ pub fn collect_pmu_cfg_for_group(
             let to = ch_k.get(&b.get_outputs()[0]).copied().unwrap_or(reserved_neighbor_port as u32) as i32;
             let rk = b.rank as u32;
             let ep = b.evict_priority.unwrap_or(b.rank as u8);
+            let token_repeat = token_loop_repeat_static_count(nodes, node_ids, b);
+            let self_loop_repeat = if b.self_loop_repeat > 0 {
+                b.self_loop_repeat
+            } else {
+                token_repeat
+            };
+            let storage_limit = b.storage_limit.unwrap_or(5);
+            let accum_rank = b.accum_rank.map(|v| v as u32);
 
-            eprintln!("Group {} Bufferize node {}: data_in={:?}->port {}, data_out={:?}->port {}, token_in={:?}->port {}, token_out={:?}->port {}, evict_priority={}",
-                sid, id, b.get_inputs()[0], di, b.get_outputs()[1], do_, b.get_inputs()[1], ti, b.get_outputs()[0], to, ep);
+            eprintln!("Group {} Bufferize node {}: data_in={:?}->port {}, data_out={:?}->port {}, token_in={:?}->port {}, token_out={:?}->port {}, evict_priority={}, storage_limit={}, accum_rank={:?}, self_loop_repeat={} (token_repeat_static={})",
+                sid, id, b.get_inputs()[0], di, b.get_outputs()[1], do_, b.get_inputs()[1], ti, b.get_outputs()[0], to, ep, storage_limit, accum_rank, self_loop_repeat, token_repeat);
 
             m.insert(id, PMUCfg::Bufferize{
                 data_input_idx: di,
@@ -633,8 +665,10 @@ pub fn collect_pmu_cfg_for_group(
                 token_input_idx: ti,
                 token_output_idx: to,
                 rank: rk,
-                storage_limit: 5, // random value for now, this can change or become dynamic later.
+                storage_limit,
                 evict_priority: ep,
+                accum_rank,
+                self_loop_repeat,
             });
         }
     }
@@ -1028,19 +1062,21 @@ fn emit_io_union(c: &IOCfg) -> (String, bool) {
 
 fn emit_pmu_union(c: &PMUCfg) -> String {
     match c {
-        PMUCfg::Bufferize{ data_input_idx, data_output_idx, token_input_idx, token_output_idx, rank , storage_limit, evict_priority} =>
+        PMUCfg::Bufferize{ data_input_idx, data_output_idx, token_input_idx, token_output_idx, rank , storage_limit, evict_priority, accum_rank, self_loop_repeat} =>
             format!("tagged Valid (tagged Tag_Bufferize BufferizeConfig {{ \
                 rank: {rk}, data_input_idx: {di}, token_output_idx: {to}, \
                 token_input_idx: {ti}, data_output_idx: {do_}, \
                 storage_limit: {sl}, evict_priority: {ep}, \
-                accum_rank: tagged Invalid, self_loop_repeat: 0 }})",
+                accum_rank: {ar}, self_loop_repeat: {slr} }})",
                 rk  = bsv_u32(*rank),
                 di  = bsv_i32(*data_input_idx),
                 to  = bsv_i32(*token_output_idx),
                 ti  = bsv_i32(*token_input_idx),
                 do_ = bsv_i32(*data_output_idx),
                 sl  = bsv_u32(*storage_limit),
-                ep  = format!("tagged Valid {}", bsv_u32(*evict_priority as u32))),
+                ep  = format!("tagged Valid {}", bsv_u32(*evict_priority as u32)),
+                ar  = bsv_maybe_u32(*accum_rank),
+                slr = *self_loop_repeat),
     }
 }
 

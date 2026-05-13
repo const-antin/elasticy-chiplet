@@ -257,6 +257,7 @@ impl Context for LinearAddressReader {
                 Message::Tile(TaggedTile {
                     tile: Tile { data },
                     st,
+                    t_st: 0,
                     end: will_done,
                 }),
             );
@@ -382,6 +383,7 @@ impl Context for DynamicAddressReader {
                     Message::Tile(TaggedTile {
                         tile: Tile::default(),
                         st: out_st,
+                        t_st: 0,
                         end: out_end,
                     }),
                 );
@@ -464,6 +466,7 @@ impl Context for RandomAddressReaderSim {
                         Message::Tile(TaggedTile {
                             tile: Tile::default(),
                             st,
+                            t_st: 0,
                             end: is_last,
                         }),
                     );

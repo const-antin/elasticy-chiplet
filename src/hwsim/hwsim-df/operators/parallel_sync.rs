@@ -65,6 +65,7 @@ impl Context for ParallelSync {
                             Message::Tile(TaggedTile {
                                 tile: ta.tile,
                                 st: tb.st,
+                                t_st: ta.t_st,
                                 end: tb.end,
                             }),
                         );
@@ -74,6 +75,7 @@ impl Context for ParallelSync {
                             Message::Tile(TaggedTile {
                                 tile: tb.tile,
                                 st: tb.st,
+                                t_st: tb.t_st,
                                 end: tb.end,
                             }),
                         );

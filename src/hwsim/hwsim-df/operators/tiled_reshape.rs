@@ -81,6 +81,7 @@ impl TiledReshape {
             let out = TaggedTile {
                 tile: h.data,
                 st,
+                t_st: 0,
                 end: et,
             };
             let next_col = if self.col_rank + 1 == self.num_cols {
@@ -112,6 +113,7 @@ impl TiledReshape {
                 TaggedTile {
                     tile: h.data,
                     st: out_st,
+                    t_st: 0,
                     end: false,
                 },
                 true,
@@ -128,6 +130,7 @@ impl TiledReshape {
                 let out = TaggedTile {
                     tile: h.data,
                     st: st.saturating_add(1),
+                    t_st: 0,
                     end: et,
                 };
                 self.col_rank = 0;
@@ -139,6 +142,7 @@ impl TiledReshape {
             let out = TaggedTile {
                 tile: h.data,
                 st: 2,
+                t_st: 0,
                 end: false,
             };
             if self.col_rank + 1 < self.num_cols {
@@ -172,6 +176,7 @@ impl TiledReshape {
             let out = TaggedTile {
                 tile: pad,
                 st: st.saturating_add(1),
+                t_st: 0,
                 end: et,
             };
             return (out, true);
@@ -182,6 +187,7 @@ impl TiledReshape {
                 TaggedTile {
                     tile: pad,
                     st: 0,
+                    t_st: 0,
                     end: false,
                 },
                 false,
@@ -194,6 +200,7 @@ impl TiledReshape {
                 TaggedTile {
                     tile: pad,
                     st: 1,
+                    t_st: 0,
                     end: false,
                 },
                 false,
@@ -207,6 +214,7 @@ impl TiledReshape {
                 TaggedTile {
                     tile: pad,
                     st: 2,
+                    t_st: 0,
                     end: false,
                 },
                 false,

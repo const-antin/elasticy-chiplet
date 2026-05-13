@@ -140,6 +140,7 @@ impl Context for BigAccumRetile {
                         Message::Tile(TaggedTile {
                             tile: Tile { data: newtile },
                             st: ta.st,
+                            t_st: ta.t_st,
                             end: ta.end,
                         })
                     } else {

@@ -181,6 +181,13 @@ impl EliminateStreamify {
 
             let evict_priority = bufferizes.iter().find_map(|b| b.evict_priority);
             let tile_size = bufferizes.iter().find_map(|b| b.tile_size.clone());
+            let accum_rank = bufferizes.first().map(|b| b.accum_rank).unwrap_or(None);
+            let self_loop_repeat = bufferizes
+                .iter()
+                .map(|b| b.self_loop_repeat)
+                .max()
+                .unwrap_or(0);
+            let storage_limit = bufferizes.iter().find_map(|b| b.storage_limit);
             let permute = bufferizes.remove(0).permute;
 
             // Create a new bufferize node with the token outputs and data outputs
@@ -197,6 +204,9 @@ impl EliminateStreamify {
             );
             new_bufferize.evict_priority = evict_priority;
             new_bufferize.tile_size = tile_size;
+            new_bufferize.accum_rank = accum_rank;
+            new_bufferize.self_loop_repeat = self_loop_repeat;
+            new_bufferize.storage_limit = storage_limit;
 
             // Replace the old bufferize node with the new one
             rest.push(Box::new(new_bufferize));

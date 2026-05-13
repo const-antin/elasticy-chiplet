@@ -66,6 +66,7 @@ impl Context for Accum {
                             let msg = Message::Tile(TaggedTile {
                                 tile: new_acc_tile,
                                 st: out_st,
+                                t_st: tin.t_st,
                                 end: tin.end,
                             });
                             enqueue_now(&self.time, &self.output, msg);

@@ -28,6 +28,14 @@ struct DrainState {
     dealloc: bool,
 }
 
+/// In-flight expansion of one `Ref` into `token_ref_repeats` messages (same semantics as
+/// `repeat_static::RepeatStatic` for `Message::Ref`).
+#[derive(Debug, Clone)]
+struct RefRepeatState {
+    base: Ref,
+    repeat_idx: u8,
+}
+
 #[context_macro]
 pub struct BufferNode {
     buffer_rank: u8,
@@ -35,6 +43,10 @@ pub struct BufferNode {
     data_output: Sender<Message>,
     token_request: Receiver<Message>,
     token_response: Sender<Message>,
+    /// When > 1, each `Ref` from `pending_refs` is emitted on `token_response` this many times
+    /// with the same stop-token progression as `RepeatStatic` (PMU `self_loop_repeat`).
+    token_ref_repeats: u8,
+    ref_repeat: Option<RefRepeatState>,
     next_id: usize,
     current_chunk: Vec<TaggedTile>,
     buffers: HashMap<usize, Vec<TaggedTile>>,
@@ -51,13 +63,17 @@ impl BufferNode {
         data_output: Sender<Message>,
         token_request: Receiver<Message>,
         token_response: Sender<Message>,
+        token_ref_repeats: u8,
     ) -> Self {
+        let token_ref_repeats = token_ref_repeats.max(1);
         let s = Self {
             buffer_rank,
             data_input,
             data_output,
             token_request,
             token_response,
+            token_ref_repeats,
+            ref_repeat: None,
             next_id: 0,
             current_chunk: Vec::new(),
             buffers: HashMap::new(),
@@ -86,6 +102,7 @@ impl BufferNode {
         self.pending_refs.push_back(Ref {
             id,
             st: last.st.saturating_sub(self.buffer_rank),
+            t_st: 0,
             stop: true,
             end: last.end,
             dealloc: true,
@@ -151,6 +168,23 @@ impl BufferNode {
         any
     }
 
+    fn ref_message_for_repeat(base: &Ref, repeat_idx: u8, num_repeats: u8) -> Message {
+        let last = repeat_idx.saturating_add(1) >= num_repeats;
+        let mut rr = base.clone();
+        if last {
+            rr.stop = true;
+            rr.end = base.end;
+            rr.st = base.st.saturating_add(1);
+            rr.dealloc = base.dealloc;
+        } else {
+            rr.stop = false;
+            rr.end = false;
+            rr.dealloc = false;
+            rr.st = 0;
+        }
+        Message::Ref(rr)
+    }
+
     /// Expand every pending drain into concrete replay tiles in `output_queue`.
     fn materialize_drains(&mut self) {
         while let Some(d) = self.pending_drains.pop_front() {
@@ -172,6 +206,7 @@ impl BufferNode {
                 self.output_queue.push_back(Message::Tile(TaggedTile {
                     tile: t.tile,
                     st: st_out,
+                    t_st: t.t_st,
                     end,
                 }));
             }
@@ -193,9 +228,30 @@ impl Context for BufferNode {
             // ---- Phase 2: turn pending drains into output tiles (local only) ----
             self.materialize_drains();
 
-            // ---- Phase 3: send one pending Ref (may block; then re-accept) ----
+            // ---- Phase 3: send pending Ref(s) on token_response (may block; then re-accept) ----
+            if let Some(st) = self.ref_repeat.as_ref() {
+                let n = self.token_ref_repeats;
+                let msg = Self::ref_message_for_repeat(&st.base, st.repeat_idx, n);
+                enqueue_now(&self.time, &self.token_response, msg);
+            }
+            if let Some(st) = self.ref_repeat.as_mut() {
+                let n = self.token_ref_repeats;
+                st.repeat_idx = st.repeat_idx.saturating_add(1);
+                if st.repeat_idx >= n {
+                    self.ref_repeat = None;
+                }
+                self.time.incr_cycles(1);
+                continue;
+            }
             if let Some(r) = self.pending_refs.pop_front() {
-                enqueue_now(&self.time, &self.token_response, Message::Ref(r));
+                if self.token_ref_repeats <= 1 {
+                    enqueue_now(&self.time, &self.token_response, Message::Ref(r));
+                } else {
+                    self.ref_repeat = Some(RefRepeatState {
+                        base: r,
+                        repeat_idx: 0,
+                    });
+                }
                 self.time.incr_cycles(1);
                 continue;
             }
@@ -211,9 +267,35 @@ impl Context for BufferNode {
             let dp = self.data_input.peek();
             let tp = self.token_request.peek();
             if matches!(dp, PeekResult::Closed) && matches!(tp, PeekResult::Closed) {
+                // Complete in-flight ref expansion
+                while self.ref_repeat.is_some() {
+                    let (msg, done) = {
+                        let st = self.ref_repeat.as_ref().unwrap();
+                        let n = self.token_ref_repeats;
+                        let msg = Self::ref_message_for_repeat(&st.base, st.repeat_idx, n);
+                        let next_idx = st.repeat_idx.saturating_add(1);
+                        let done = next_idx >= n;
+                        (msg, done)
+                    };
+                    enqueue_now(&self.time, &self.token_response, msg);
+                    if done {
+                        self.ref_repeat = None;
+                    } else if let Some(st) = self.ref_repeat.as_mut() {
+                        st.repeat_idx = st.repeat_idx.saturating_add(1);
+                    }
+                    self.time.incr_cycles(1);
+                }
                 // Flush remaining Refs.
                 while let Some(r) = self.pending_refs.pop_front() {
-                    enqueue_now(&self.time, &self.token_response, Message::Ref(r));
+                    let n = self.token_ref_repeats;
+                    if n <= 1 {
+                        enqueue_now(&self.time, &self.token_response, Message::Ref(r));
+                    } else {
+                        for repeat_idx in 0..n {
+                            let msg = Self::ref_message_for_repeat(&r, repeat_idx, n);
+                            enqueue_now(&self.time, &self.token_response, msg);
+                        }
+                    }
                     self.time.incr_cycles(1);
                 }
                 // Flush remaining output.

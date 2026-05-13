@@ -12,6 +12,7 @@ type StopToken = u8;
 pub struct TaggedTile {
     pub tile: Tile,
     pub st: StopToken,
+    pub t_st: StopToken,
     pub end: bool,
 }
 
@@ -20,6 +21,7 @@ pub struct Ref {
     pub id: usize,
     /// Stop-token rank carried on ref messages (round-trip with bufferize).
     pub st: u8,
+    pub t_st: u8,
     pub stop: bool,
     pub end: bool,
     pub dealloc: bool,

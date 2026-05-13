@@ -69,6 +69,7 @@ impl Context for Threshold {
                                 Message::Tile(TaggedTile {
                                     tile: Tile::default(),
                                     st: pred_tile,
+                                    t_st: t.t_st,
                                     end: t.end,
                                 }),
                             );

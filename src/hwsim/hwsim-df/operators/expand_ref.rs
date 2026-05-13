@@ -64,11 +64,13 @@ impl Context for ExpandRef {
                         Message::Tile(td) => Message::Tile(TaggedTile {
                             tile: td.tile,
                             st: tr.st,
+                            t_st: td.t_st,
                             end: tr.end,
                         }),
                         Message::Ref(r) => Message::Ref(Ref {
                             id: r.id,
                             st: r.st,
+                            t_st: r.t_st,
                             stop: consume,
                             end: tr.end,
                             dealloc: if consume { r.dealloc } else { false },

@@ -70,6 +70,7 @@ impl Context for AccumRetile {
                                 Message::Tile(TaggedTile {
                                     tile: Tile { data: newtile },
                                     st: out_st,
+                                    t_st: tin.t_st,
                                     end: tin.end,
                                 }),
                             );

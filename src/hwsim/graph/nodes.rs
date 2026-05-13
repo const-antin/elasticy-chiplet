@@ -1106,6 +1106,13 @@ pub struct Bufferize {
     pub tile_size: Option<[SymTileDim; 2]>,
     /// Cache eviction priority. `None` means "use rank as default".
     pub evict_priority: Option<u8>,
+    /// BSV `BufferizeConfig.accum_rank`: stop-token threshold for accum-fill (PMU).
+    pub accum_rank: Option<u8>,
+    /// BSV `BufferizeConfig.self_loop_repeat`. When zero, packed BSV codegen may infer this
+    /// from a [`RepeatStatic`] on the token loop in the same group.
+    pub self_loop_repeat: u8,
+    /// BSV `BufferizeConfig.storage_limit`. `None` keeps the previous packed-codegen default.
+    pub storage_limit: Option<u32>,
 }
 
 impl Bufferize {
@@ -1123,6 +1130,9 @@ impl Bufferize {
             transpose: false,
             tile_size: None,
             evict_priority: None,
+            accum_rank: None,
+            self_loop_repeat: 0,
+            storage_limit: None,
         }
     }
 
@@ -1145,6 +1155,9 @@ impl Bufferize {
             transpose: false,
             tile_size: Some(tile_size),
             evict_priority: None,
+            accum_rank: None,
+            self_loop_repeat: 0,
+            storage_limit: None,
         }
     }
 
@@ -1172,6 +1185,9 @@ impl Bufferize {
             transpose,
             tile_size: None,
             evict_priority: None,
+            accum_rank: None,
+            self_loop_repeat: 0,
+            storage_limit: None,
         }
     }
 
@@ -1200,6 +1216,9 @@ impl Bufferize {
             transpose,
             tile_size: Some(tile_size),
             evict_priority: None,
+            accum_rank: None,
+            self_loop_repeat: 0,
+            storage_limit: None,
         }
     }
 }
@@ -2095,19 +2114,21 @@ pub struct Parallelize {
     pub meta: NodeMeta,
     /// Physical tile (rows, cols) for downstream tiling / codegen.
     pub tile_size: Option<[SymTileDim; 2]>,
-    /// Optional logical tile shape (same convention as `tile_size` when set).
+    /// Logical-over-physical tile ratio per axis (see downtiler `adapter_logical_over_physical_tile`).
     pub logical_tile_size: Option<[SymTileDim; 2]>,
 }
 
 impl Parallelize {
     pub fn new(input: EdgeID, outputs: Vec<EdgeID>, rank: usize, dim: usize) -> Self {
+        let mut meta = NodeMeta::default();
+        meta.parallel_factor = outputs.len().max(1) as u32;
         Self {
             input,
             outputs,
             par_factor: rank,
             parallelized_dim: dim,
             id: next_id(),
-            meta: NodeMeta::default(),
+            meta,
             tile_size: None,
             logical_tile_size: None,
         }
@@ -2119,16 +2140,19 @@ impl Parallelize {
         rank: usize,
         dim: usize,
         tile_size: [SymTileDim; 2],
+        logical_tile_size: Option<[SymTileDim; 2]>,
     ) -> Self {
+        let mut meta = NodeMeta::default();
+        meta.parallel_factor = outputs.len().max(1) as u32;
         Self {
             input,
             outputs,
             par_factor: rank,
             parallelized_dim: dim,
             id: next_id(),
-            meta: NodeMeta::default(),
+            meta,
             tile_size: Some(tile_size),
-            logical_tile_size: None,
+            logical_tile_size,
         }
     }
 }
@@ -3947,17 +3971,19 @@ pub struct Deparallelize {
     pub meta: NodeMeta,
     /// Physical tile (rows, cols).
     pub tile_size: Option<[SymTileDim; 2]>,
-    /// Optional logical tile shape.
+    /// Logical-over-physical tile ratio per axis (downtiler).
     pub logical_tile_size: Option<[SymTileDim; 2]>,
 }
 
 impl Deparallelize {
     pub fn new(inputs: Vec<EdgeID>, output: EdgeID) -> Self {
+        let mut meta = NodeMeta::default();
+        meta.parallel_factor = inputs.len().max(1) as u32;
         Self {
             inputs,
             output,
             id: next_id(),
-            meta: NodeMeta::default(),
+            meta,
             tile_size: None,
             logical_tile_size: None,
         }
@@ -3966,14 +3992,17 @@ impl Deparallelize {
         inputs: Vec<EdgeID>,
         output: EdgeID,
         tile_size: [SymTileDim; 2],
+        logical_tile_size: Option<[SymTileDim; 2]>,
     ) -> Self {
+        let mut meta = NodeMeta::default();
+        meta.parallel_factor = inputs.len().max(1) as u32;
         Self {
             inputs,
             output,
             id: next_id(),
-            meta: NodeMeta::default(),
+            meta,
             tile_size: Some(tile_size),
-            logical_tile_size: None,
+            logical_tile_size,
         }
     }
 }

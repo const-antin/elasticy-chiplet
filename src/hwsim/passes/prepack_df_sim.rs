@@ -26,7 +26,7 @@
 //!   **Partition** uses **multi-hot** masks in `Tile.data` (each set bit selects an output).
 //!   **Reassemble** expects a **one-hot** selector (`Tile.data`).
 //!   Other ops often still use zero payloads where modeled as stubs ([`UnaryMap`], etc.).
-//! - **Subset of ops**: unlisted node types become [`crate::hwsim::hwsim_df::operators::Passthrough`] only when they are **single-input single-output**; otherwise attach fails with [`PrepackDfSimError::UnsupportedTopology`].
+//! - **Subset of ops**: unlisted node types become [`crate::hwsim::hwsim_df::operators::Passthrough`] only when they are **single-input single-output**; otherwise attach fails with [`PrepackDfSimError::UnsupportedTopology`]. IR `Parallelize` attaches to DAM `Parallelize`; IR `Deparallelize` attaches to DAM `Serialize` (lockstep per-row merge, matching `parallelize_then_serialize` in `parallelize.rs` tests).
 //! - **`Map`**: unary uses [`UnaryMap`]; two inputs use a stub [`BinaryMap`] (first tile only).
 //! - **`Accum`** (single input stream): [`crate::hwsim::hwsim_df::operators::Accum`] with the same placeholder merge as other pre-pack stubs on empty [`Tile`] payloads.
 //! - **`Flatten`**: each [`crate::hwsim::hwsim_df::operators::Flatten`] handles one stop-rank; if `ranks.len() > 1`, prepack wires a **chain** of DF flattens in **IR list order** (deduped), with synthetic graph edges between stages. The DF graph JSON uses the IR node id for the **first** stage and fresh synthetic ids for later stages so each stage shows as its own node in `tools/visualize_df_sim.py`.
@@ -51,9 +51,10 @@ use crate::hwsim::{
             BigAccumRetile as GraphBigAccumRetile, AddressReader,
             AddressReaderRef, AddressWriter,
             Broadcast as GraphBroadcast,
-            Bufferize, EagerMerge as GraphEagerMerge, ExpandRef as GraphExpandRef, Flatten, Map,
-            MatmulT, Node,
-            ParallelSync as GraphParallelSync, Partition as GraphPartition, Printer, Promote,
+            Bufferize, Deparallelize as IrDeparallelize, EagerMerge as GraphEagerMerge,
+            ExpandRef as GraphExpandRef, Flatten, Map, MatmulT, Node,
+            ParallelSync as GraphParallelSync, Parallelize as IrParallelize,
+            Partition as GraphPartition, Printer, Promote,
             InlineOuterEnd as GraphInlineOuterEnd, PromoteOuter as GraphPromoteOuter,
             RandomAddressReader, Repeat, RepeatRef,
             RepeatStatic as GraphRepeatStatic, Reassemble as GraphReassemble, Rotate,
@@ -77,7 +78,9 @@ use crate::hwsim::{
             ExpandRef as DfExpandRef,
             Flatten as DfFlatten,
             ParallelSync as DfParallelSync,
+            Parallelize as DfParallelize,
             Partition as DfPartition,
+            GemmNode as DfGemmNode,
             Passthrough,
             Printer as DfPrinter,
             Promote as DfPromote,
@@ -89,6 +92,7 @@ use crate::hwsim::{
             DynamicAddressReader, LinearAddressReader, RandomAddressReaderSim,
             UnaryMap,
             Rotate as DfRotate,
+            Serialize as DfSerialize,
             TiledReshape as DfTiledReshape,
             TiledRetileStreamify as DfTiledRetileStreamify,
         },
@@ -122,6 +126,25 @@ fn synthetic_tile_data_for_orphan_input(edge: ChannelID, nodes: &[Box<dyn Node>]
         }
     }
     0u128
+}
+
+/// `logical_tile_size` for [`DfParallelize`] when IR [`IrParallelize::logical_tile_size`] is unset.
+fn ir_parallelize_logical_tile_size(
+    pa: &IrParallelize,
+    reader_dynamic_extent: usize,
+) -> usize {
+    let dim_extent = |d: &SymTileDim| -> usize {
+        match d {
+            SymTileDim::Static(0) => 1,
+            SymTileDim::Static(n) => (*n as usize).max(1),
+            SymTileDim::Dynamic(_) => reader_dynamic_extent.max(1),
+        }
+    };
+    if let Some(lt) = &pa.logical_tile_size {
+        (dim_extent(&lt[0]) * dim_extent(&lt[1])).max(1)
+    } else {
+        pa.par_factor.max(2)
+    }
 }
 
 fn tiled_reshape_dim_u8(dim: SymTileDim, what: &'static str) -> u8 {
@@ -576,8 +599,15 @@ pub fn attach_prepack_df_simulation<'a>(
                 "out_channels": [o],
             }));
             let snd = take_send(&mut slots, ar.output)?;
+            // Same walk as `dfsim_reader_hex_plan.json` / `pnr --dfsim-only`: prefer tensor grid,
+            // else full `out_shape_tiled`.
+            let walk_shape = if !ar.tensor_shape_tiled.is_empty() {
+                ar.tensor_shape_tiled.clone()
+            } else {
+                ar.out_shape_tiled.clone()
+            };
             validate_reader_shape(
-                &ar.out_shape_tiled,
+                &walk_shape,
                 cfg.reader_dynamic_extent,
                 cfg.max_reader_tiles,
             )
@@ -589,7 +619,7 @@ pub fn attach_prepack_df_simulation<'a>(
             // Load `{file_path_id}.hex` when present beside the `.pb`; missing file → zero payloads.
             let hex_path = resolve_reader_hex_path(&cfg.reader_hex_base_dir, ar.file_path_id);
             program_builder.add_child(LinearAddressReader::new(
-                ar.out_shape_tiled.clone(),
+                walk_shape,
                 cfg.reader_dynamic_extent,
                 snd,
                 hex_path,
@@ -937,27 +967,78 @@ pub fn attach_prepack_df_simulation<'a>(
             continue;
         }
 
-        // 2×2 MatmulT (no psum input; exactly one of a_out/b_out plus psum_out): use ParallelSync as
-        // a same-arity barrier placeholder — not numerically correct GEMM.
         if let Some(mm) = n.as_any().downcast_ref::<MatmulT>() {
-            if mm.psum_in.is_none() && inps.len() == 2 && outs.len() == 2 {
-                let ia = dam_of(&slots, inps[0]);
-                let ib = dam_of(&slots, inps[1]);
-                let oa = dam_of(&slots, outs[0]);
-                let ob = dam_of(&slots, outs[1]);
-                df_nodes.push(json!({
-                    "graph_node_id": id,
-                    "operator": "MatmulT_stub_parallel_sync",
-                    "in_channels": [ia, ib],
-                    "out_channels": [oa, ob],
-                }));
-                let in_a = take_recv(&mut slots, inps[0])?;
-                let in_b = take_recv(&mut slots, inps[1])?;
-                let out_a = take_send(&mut slots, outs[0])?;
-                let out_b = take_send(&mut slots, outs[1])?;
-                panic!("MatmulT_stub_parallel_sync not implemented");
-            }
-            panic!("MatmulT_stub_parallel_sync not implemented");
+            let is_left = mm.psum_in.is_none();
+            let is_top = mm.a_out.is_none();
+            let num_weight_loads = (mm.num_rows - mm.row_position) as u8;
+
+            let in_dam_ids: Vec<u64> = [mm.a_in, mm.b_in]
+                .iter()
+                .chain(mm.psum_in.iter())
+                .map(|e| dam_of(&slots, *e))
+                .collect();
+            let out_dam_ids: Vec<u64> = mm
+                .a_out
+                .iter()
+                .chain(mm.b_out.iter())
+                .chain(std::iter::once(&mm.psum_out))
+                .map(|e| dam_of(&slots, *e))
+                .collect();
+            df_nodes.push(json!({
+                "graph_node_id": id,
+                "operator": "GemmNode",
+                "in_channels": in_dam_ids,
+                "out_channels": out_dam_ids,
+                "num_weight_loads": num_weight_loads,
+                "is_left": is_left,
+                "is_top": is_top,
+            }));
+
+            let recv_a = take_recv(&mut slots, mm.a_in)?;
+            let recv_b = take_recv(&mut slots, mm.b_in)?;
+            let send_psum = take_send(&mut slots, mm.psum_out)?;
+
+            let recv_c = if let Some(psum_in) = mm.psum_in {
+                take_recv(&mut slots, psum_in)?
+            } else {
+                let dead = alloc_internal_edge(program_builder, &mut slots, 1);
+                let dead_send = take_send(&mut slots, dead)?;
+                program_builder.add_child(SyntheticTileBurst::new(0, 0, dead_send));
+                take_recv(&mut slots, dead)?
+            };
+
+            let send_a = if let Some(a_out) = mm.a_out {
+                take_send(&mut slots, a_out)?
+            } else {
+                let dead = alloc_internal_edge(program_builder, &mut slots, 1);
+                let dead_recv = take_recv(&mut slots, dead)?;
+                program_builder.add_child(DfPrinter::new(dead_recv));
+                take_send(&mut slots, dead)?
+            };
+
+            let send_b = if let Some(b_out) = mm.b_out {
+                take_send(&mut slots, b_out)?
+            } else {
+                let dead = alloc_internal_edge(program_builder, &mut slots, 1);
+                let dead_recv = take_recv(&mut slots, dead)?;
+                program_builder.add_child(DfPrinter::new(dead_recv));
+                take_send(&mut slots, dead)?
+            };
+
+            program_builder.add_child(DfGemmNode::new(
+                binary_stub_first_tile,
+                binary_stub_first_tile,
+                num_weight_loads,
+                is_left,
+                is_top,
+                recv_a,
+                recv_b,
+                recv_c,
+                send_a,
+                send_b,
+                send_psum,
+            ));
+            continue;
         }
 
         if let Some(m) = n.as_any().downcast_ref::<Map>() {
@@ -1192,12 +1273,14 @@ pub fn attach_prepack_df_simulation<'a>(
                 let token_request = take_recv(&mut slots, buf.token_requests[0])?;
                 let token_response = take_send(&mut slots, buf.token_outputs[0])?;
                 let rank = buf.rank.min(255) as u8;
+                let token_ref_repeats = buf.self_loop_repeat.max(1);
                 program_builder.add_child(BufferNode::new(
                     rank,
                     data_in,
                     data_out,
                     token_request,
                     token_response,
+                    token_ref_repeats,
                 ));
             } else {
                 return Err(PrepackDfSimError::UnsupportedTopology {
@@ -1569,6 +1652,68 @@ pub fn attach_prepack_df_simulation<'a>(
             continue;
         }
 
+        if let Some(pa) = n.as_any().downcast_ref::<IrParallelize>() {
+            if pa.outputs.len() != pa.par_factor {
+                return Err(PrepackDfSimError::UnsupportedTopology {
+                    node_type: "Parallelize",
+                    node_id: id,
+                    inputs: inps.len(),
+                    outputs: outs.len(),
+                });
+            }
+            let di = dam_of(&slots, pa.input);
+            let out_d: Vec<u64> = pa.outputs.iter().map(|e| dam_of(&slots, *e)).collect();
+            df_nodes.push(json!({
+                "graph_node_id": id,
+                "operator": "Parallelize",
+                "in_channels": [di],
+                "out_channels": out_d,
+                "par_factor": pa.par_factor,
+            }));
+            let rcv = take_recv(&mut slots, pa.input)?;
+            let mut snds: Vec<Sender<Message>> = Vec::new();
+            for e in &pa.outputs {
+                snds.push(take_send(&mut slots, *e)?);
+            }
+            let logical = ir_parallelize_logical_tile_size(pa, cfg.reader_dynamic_extent);
+            program_builder.add_child(DfParallelize::new(
+                rcv,
+                snds,
+                pa.par_factor,
+                logical,
+            ));
+            continue;
+        }
+
+        if let Some(dp) = n.as_any().downcast_ref::<IrDeparallelize>() {
+            let pf = dp.inputs.len();
+            if pf < 2 {
+                return Err(PrepackDfSimError::UnsupportedTopology {
+                    node_type: "Deparallelize",
+                    node_id: id,
+                    inputs: inps.len(),
+                    outputs: outs.len(),
+                });
+            }
+            let in_d: Vec<u64> = dp.inputs.iter().map(|e| dam_of(&slots, *e)).collect();
+            let o = dam_of(&slots, dp.output);
+            df_nodes.push(json!({
+                "graph_node_id": id,
+                "operator": "Serialize",
+                "note": "IR Deparallelize",
+                "in_channels": in_d,
+                "out_channels": [o],
+                "parallel_factor": pf,
+            }));
+            let mut recvs: Vec<Receiver<Message>> = Vec::new();
+            for e in &dp.inputs {
+                recvs.push(take_recv(&mut slots, *e)?);
+            }
+            let s = take_send(&mut slots, dp.output)?;
+            program_builder.add_child(DfSerialize::new(recvs, s, pf));
+            continue;
+        }
+
         if let Some(ro) = n.as_any().downcast_ref::<Rotate>() {
             if ro.outputs.len() != 2 {
                 return Err(PrepackDfSimError::UnsupportedTopology {
@@ -1770,6 +1915,7 @@ impl Context for SyntheticTileBurst {
                         data: self.tile_data,
                     },
                     st: 0,
+                    t_st: 0,
                     end: last,
                 }),
             );

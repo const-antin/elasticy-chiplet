@@ -261,6 +261,7 @@ impl EagerMerge {
                 Message::Tile(TaggedTile {
                     tile: Tile { data: base },
                     st: 0,
+                    t_st: 0,
                     end: out_end,
                 }),
             );
@@ -294,6 +295,7 @@ impl EagerMerge {
                 Message::Tile(TaggedTile {
                     tile: Tile { data: base },
                     st: 0,
+                    t_st: 0,
                     end: out_end,
                 }),
             );
