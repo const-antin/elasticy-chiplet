@@ -35,7 +35,8 @@ mod tiled_retile_streamify;
 mod threshold;
 pub mod trace;
 mod unary_map;
-
+mod parallelize;
+mod serialize;
 mod types;
 
 pub use address_readers::{
@@ -56,6 +57,7 @@ pub use gemm_node::GemmNode;
 pub use hw_sim_counter::HwSimCounter;
 pub use parallel_helper::ParallelHelper;
 pub use parallel_sync::ParallelSync;
+pub use parallelize::Parallelize;
 pub use partition::Partition;
 pub use passthrough::Passthrough;
 pub use printer::Printer;
@@ -67,6 +69,7 @@ pub use repeat_static::RepeatStatic;
 pub use reshape::Reshape;
 pub use rotate::Rotate;
 pub use scan::Scan;
+pub use serialize::Serialize;
 pub use tiled_reshape::TiledReshape;
 pub use tiled_retile_streamify::TiledRetileStreamify;
 pub use threshold::Threshold;
