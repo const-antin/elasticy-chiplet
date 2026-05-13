@@ -281,7 +281,7 @@ module mkMemoryUnit#(
         if (new_cfg matches tagged Valid .cfg2 &&& cfg2 matches tagged Tag_Bufferize .b2
             &&& b2.self_loop_repeat > 1)
             pmu_internal_repeat = b2.self_loop_repeat;
-        let _pmu_st <- pmu.reconfigure(new_rank, new_evict_priority, new_accum_rank, pmu_internal_repeat);
+        pmu.reconfigure(new_rank, new_evict_priority, new_accum_rank, pmu_internal_repeat);
     endmethod
 
     interface pmu_out_req_space = pmu.out_req_space;

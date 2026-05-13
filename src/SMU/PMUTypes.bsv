@@ -68,10 +68,6 @@ function Bool vpLocIsLocal(VPStorageLoc loc, PMUCoord px, PMUCoord py);
     return loc.x == px && loc.y == py;
 endfunction
 
-function Bool vpRefIsLocal(VPReference vr, PMUCoord px, PMUCoord py);
-    return vr.x == px && vr.y == py;
-endfunction
-
 function VPReference vpLocToRef(VPStorageLoc loc);
     return VPReference { x: loc.x, y: loc.y, vp: loc.vp };
 endfunction
@@ -79,18 +75,6 @@ endfunction
 function VPStorageLoc vpRefToLoc(VPReference vr, PMUFrameId idx);
     return VPStorageLoc { x: vr.x, y: vr.y, vp: vr.vp, idx: idx };
 endfunction
-
-// ============================================================================
-// PMUStorageLoc -- physical address (retained for internal physical addressing)
-// ============================================================================
-
-typedef struct {
-    LocKind    kind;
-    PMUCoord   x;
-    PMUCoord   y;
-    PMUSetId   set;
-    PMUFrameId idx;
-} PMUStorageLoc deriving (Bits, Eq, FShow);
 
 typedef struct {
     PMUCoord       x;
@@ -100,20 +84,6 @@ typedef struct {
     Bool           dealloc;
     StopToken      st;
 } PMUReadReq deriving (Bits, Eq, FShow);
-
-function PMUStorageLoc makeLoc(LocKind kind, PMUCoord x, PMUCoord y,
-                               PMUSetId set, PMUFrameId idx);
-    return PMUStorageLoc { kind: kind, x: x, y: y, set: set, idx: idx };
-endfunction
-
-function Bool locIsLocal(PMUStorageLoc loc, PMUCoord px, PMUCoord py);
-    return loc.x == px && loc.y == py;
-endfunction
-
-function Bool locEq(PMUStorageLoc a, PMUStorageLoc b);
-    return a.kind == b.kind && a.x == b.x && a.y == b.y
-        && a.set == b.set && a.idx == b.idx;
-endfunction
 
 // ============================================================================
 // NextKind -- chain metadata per frame
@@ -133,15 +103,6 @@ typedef enum {
 typedef enum { DIR_N, DIR_S, DIR_W, DIR_E } PMUDir deriving (Bits, Eq, FShow);
 
 typedef 4 NUM_DIRS;
-
-function PMUDir oppositeDir(PMUDir d);
-    case (d)
-        DIR_N: return DIR_S;
-        DIR_S: return DIR_N;
-        DIR_W: return DIR_E;
-        DIR_E: return DIR_W;
-    endcase
-endfunction
 
 function Maybe#(PMUDir) routingDirection(PMUCoord fx, PMUCoord fy,
                                           PMUCoord tx, PMUCoord ty);
@@ -196,7 +157,6 @@ typedef struct {
     PMUTaggedTile        data;
     VPStorageLoc         loc;
     Maybe#(VPStorageLoc) next;
-    UInt#(32)            epoch;
     Bool                 dealloc;
 } LoadBufEntry deriving (Bits, Eq, FShow);
 
@@ -225,14 +185,12 @@ typedef struct {
     PMUTaggedTile        data;
     VPStorageLoc         loc;
     Maybe#(VPStorageLoc) next;
-    UInt#(32)            epoch;
     Bool                 eos;
     StopToken            store_rank;
 } MsgStoreLoad deriving (Bits, Eq, FShow);
 
 typedef struct {
     VPStorageLoc loc;
-    UInt#(32)    epoch;
 } MsgReqLoad deriving (Bits, Eq, FShow);
 
 typedef struct {
@@ -313,17 +271,17 @@ function PMUNocMsg msgStore(PMUCoord ox, PMUCoord oy,
                             StopToken rank);
     return PMUNocMsg {
         hdr: mkHdr(ox, oy, tx, ty), is_load: False,
-        body: MsgStoreLoad { data: data, loc: loc, next: next, epoch: 0, eos: eos, store_rank: rank }
+        body: MsgStoreLoad { data: data, loc: loc, next: next, eos: eos, store_rank: rank }
     };
 endfunction
 
 function PMUNocMsg msgLoad(PMUCoord ox, PMUCoord oy,
                            VPStorageLoc loc, PMUTaggedTile data,
                            Maybe#(VPStorageLoc) next,
-                           PMUCoord tx, PMUCoord ty, UInt#(32) epoch);
+                           PMUCoord tx, PMUCoord ty);
     return PMUNocMsg {
         hdr: mkHdr(ox, oy, tx, ty), is_load: True,
-        body: MsgStoreLoad { data: data, loc: loc, next: next, epoch: epoch, eos: False, store_rank: 0 }
+        body: MsgStoreLoad { data: data, loc: loc, next: next, eos: False, store_rank: 0 }
     };
 endfunction
 
@@ -367,23 +325,13 @@ function PMUUpdMsg msgUpdNext(PMUCoord ox, PMUCoord oy,
 endfunction
 
 function PMUReqDataMsg msgReqLoad(PMUCoord ox, PMUCoord oy,
-                                  VPStorageLoc loc, UInt#(32) epoch,
+                                  VPStorageLoc loc,
                                   PMUCoord tx, PMUCoord ty);
     return PMUReqDataMsg {
         hdr: mkHdr(ox, oy, tx, ty),
-        body: MsgReqLoad { loc: loc, epoch: epoch }
+        body: MsgReqLoad { loc: loc }
     };
 endfunction
 
-// ============================================================================
-// PMUSavedState -- preemption state for reconfigure/restore (VP-based)
-// ============================================================================
-
-typedef struct {
-    Maybe#(VPStorageLoc) last_written;
-    Maybe#(PMUReadReq)   next_to_dequeue;
-    Maybe#(VPReference)  head;
-    Maybe#(TokenOut)     pending_token_out;
-} PMUSavedState deriving (Bits, Eq, FShow);
 
 endpackage

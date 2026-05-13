@@ -43,7 +43,7 @@ BDPI_C_SRC ?=              # e.g. src/BankedMemory/c_mem.c
 BDPI_OBJ ?=                # e.g. c_mem.o
 
 BDPI := 1
-BDPI_SRCS := $(wildcard src/C_PMU/*.c) $(wildcard src/C_PMU_v2/*.c) $(wildcard dpi/*.c)
+BDPI_SRCS := $(wildcard dpi/*.c)
 
 # Extra defs passed to bsc compile/link (for -D BDPI_MEM)
 BSC_DEFS :=
@@ -98,8 +98,6 @@ BSC_LINK_FLAGS ?= $(BSC_LINK_FLAGS_FASTEST)
 BSC_VERILOG_FLAGS = -aggressive-conditions -no-warn-action-shadowing \
 	-show-range-conflict -steps-max-intervals 100000000000 +RTS -K3G -RTS -cpp
 
-# BSC_PATHS = -p src:src/SCU/Groups:src/SCU/elements:src/Interconnect:src/SMU:src/C_PMU:src/hwsim_small_mixtral_n16_graph:src/OffChip:$(RESOURCES_DIR):+
-#
 # NOTE: some tests keep helper packages under `test/` (e.g. `MultipleMetaNodes_Imports.bsv`),
 # so include `test/` in the package search path as well.
 # We include all `test/**` directories so tests can live in a tree mirroring `src/`.
@@ -155,12 +153,11 @@ B_SIM_EXE = $(BIN_DIR)/$(TOPMODULE)_b_sim
 
 # BDPI objects and flags (must be after build directories are defined)
 BDPI_OBJS := $(patsubst %.c,$(B_SIM_BUILD_DIR)/%.o,$(BDPI_SRCS))
-BDPI_CFLAGS ?= -fPIC -O1 -std=c11 -I$(BLUESPECDIR)/Include -Isrc/C_PMU -Isrc/C_PMU_v2 -Idpi
-C_PMU_HEADERS := $(wildcard src/C_PMU/*.h) $(wildcard src/C_PMU_v2/*.h)
+BDPI_CFLAGS ?= -fPIC -O1 -std=c11 -I$(BLUESPECDIR)/Include -Idpi
 
 # BDPI object compilation pattern rule
 ifeq ($(BDPI),1)
-$(B_SIM_BUILD_DIR)/%.o : %.c $(C_PMU_HEADERS)
+$(B_SIM_BUILD_DIR)/%.o : %.c
 	@mkdir -p $(dir $@)
 	$(CC) -c $(BDPI_CFLAGS) $< -o $@
 endif
@@ -267,7 +264,7 @@ V_SIM_EXE = $(BIN_DIR)/$(TOPMODULE)_v_sim
 # Verilog sim also needs the BDPI/DPI C objects linked (e.g. for `import "BDPI" ...`),
 # otherwise the external simulator link step fails with undefined symbols.
 V_DPI_OBJS := $(patsubst %.c,$(V_BUILD_DIR)/%.o,$(BDPI_SRCS))
-V_DPI_CFLAGS ?= -O1 -std=c11 -I$(BLUESPECDIR)/Include -Isrc/C_PMU -Isrc/C_PMU_v2 -Idpi
+V_DPI_CFLAGS ?= -O1 -std=c11 -I$(BLUESPECDIR)/Include -Idpi
 
 ifeq ($(BDPI),1)
 $(V_BUILD_DIR)/%.o : %.c

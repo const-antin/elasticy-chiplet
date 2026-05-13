@@ -14,7 +14,6 @@ import StmtFSM::*;
 import TestBase::*;
 import Configs::*;
 import Reconfigurable_Any::*;
-import SchedulerToPreemptionTypes::*;
 import HandshakeTypes::*;
 
 typedef 10 NUM_ENTRIES;

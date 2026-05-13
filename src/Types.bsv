@@ -3,8 +3,6 @@ import Vector::*;
 import FloatingPoint::*;
 import Reconfigurable_Any::*;
 import PMUTypes::*;
-// #include "src/C_PMU/types.h";
-
 // CMsgBits width must stay consistent with channel message packing (PMUTypes / fabric).
 typedef Bit#(CmsgBitsWidth) CMsgBits; 
 

@@ -1,4 +1,14 @@
-#include "C_PMU_v2/common_types.h"
+#define TILE_SIZE_C   4
+#define SETS_C        128
+#define FRPS_C        8
+#define SCALAR_C      16
+#define STOP_TOKEN_C  8
+#define CMsgBitsWidth_C         416
+#define NOC_CH_HEADER_WORDS_C   15
+#define OFFCHIP_FRPS_C  8
+#define OFFCHIP_SETS_C  1024
+#define BFS_DEPTH_C     2
+#define OFFCHIP_LATENCY_C  4
 typedef TILE_SIZE_C TILE_SIZE;
 typedef FRPS_C FRAMES_PER_SET;
 typedef SETS_C SETS;

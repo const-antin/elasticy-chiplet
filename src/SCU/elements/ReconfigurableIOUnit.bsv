@@ -5,7 +5,6 @@ import FIFO::*;
 import Types::*;
 import Parameters::*;
 import StmtFSM::*;
-import PreemptionTable::*;
 import ConfigReg::*;
 import IOHelper::*;
 import SelectGenHelper::*;

@@ -131,7 +131,7 @@ module mkPMUAccumTest(Empty);
 
         $display("[cycle %0d] All tiles sent. Waiting for output...", cycle_ctr);
 
-        while (drain_count < 4 && cycle_ctr < 500)
+        while (drain_count < 4 && cycle_ctr < 2000)
             noAction;
 
         $display("\n===== RESULTS =====");

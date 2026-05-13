@@ -13,7 +13,6 @@ import StmtFSM::*;
 import TestBase::*;
 import Configs::*;
 import Reconfigurable_Any::*;
-import SchedulerToPreemptionTypes::*;
 import HandshakeTypes::*;
 
 typedef 1 NUM_TEST_RESOURCES;
