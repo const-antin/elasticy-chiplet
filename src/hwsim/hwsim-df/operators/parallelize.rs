@@ -1,23 +1,20 @@
-//! [`Parallelize`] — streaming retag of each input [`Message::Tile`]: output carries the same
-//! `st` and a derived **offset** in [`Tile::data`], then **broadcasts** that tile to every output
-//! channel.
-//!
-//! The offset rule matches a small odometer (`i`, `j`) over one **dimension** of length
-//! `logical_tile_size` (the modulus for `i` and `j`; same structure as `stream_parallelize`
-//! in the project’s `tmp.py`):
+//! [`Parallelize`] — each tile goes to one output (`i % parallel_factor`). **`t_st`** is forwarded
+//! unchanged. **`st`** on the output is a small tag derived from odometer indices **`i`** (row)
+//! and **`j`** (column) in `0..logical_tile_size`:
 //!
 //! ```text
-//! offset = 0
+//! output_st = 0
 //! if i + parallel_factor >= logical_tile_size:
-//!     offset += 1
-//!     if j + 1 == parallel_factor:
-//!         offset += 1 + st
+//!     output_st = 1
+//!     if j + 1 == logical_tile_size:
+//!         output_st = t_st + 2   (input tile t_st)
 //! j = (j + (1 if i + 1 == logical_tile_size else 0)) % logical_tile_size
 //! i = (i + 1) % logical_tile_size
 //! ```
 //!
-//! Input tile payload `hi` (existing [`Tile::data`]) does not affect the offset; only `st` does.
-//! State between cycles is **`i`** and **`j`** (integer counters) plus channel wiring.
+//! Comparison is **`>=`** so the boundary `i + parallel_factor == logical_tile_size` is
+//! included (with strict `>`, almost no steps would see `output_st = 1` for typical `l`, `pf`).
+//! State between cycles is **`i`** and **`j`**.
 
 use dam::{
     channel::PeekResult,
@@ -35,20 +32,20 @@ fn send_msg(
     time: &TimeManager,
     sender: &dam::channel::Sender<Message>,
     offset: u8,
-    orig_st: u8,
+    orig_t_st: u8,
     data: Message,
 ) {
     let msg = match data {
         Message::Tile(t) => Message::Tile(TaggedTile {
             tile: Tile { data: t.tile.data },
             st: offset,
-            t_st: orig_st,
+            t_st: orig_t_st,
             end: t.end,
         }),
         Message::Ref(r) => Message::Ref(Ref {
             id: r.id,
             st: offset,
-            t_st: orig_st,
+            t_st: orig_t_st,
             stop: r.stop,
             end: r.end,
             dealloc: r.dealloc,
@@ -103,23 +100,23 @@ impl Parallelize {
         s
     }
 
-    /// Next `(offset, i', j')` from current `(i, j)` and this tile’s `st` (Python `tmp.py`).
-    fn step_odometer(&self, st: u8) -> (u128, usize, usize) {
+    /// Next `(output_st, i', j')` from `(i, j)` and this tile’s input **`t_st`** (column-end tag).
+    fn step_odometer(&self, t_st: u8) -> (u128, usize, usize) {
         let l = self.logical_tile_size;
         let pf = self.parallel_factor;
         let i = self.i;
         let j = self.j;
 
-        let mut offset: u32 = 0;
+        let mut output_st: u32 = 0;
         if i + pf >= l {
-            offset += 1;
+            output_st = 1;
             if j + 1 == l {
-                offset = offset.saturating_add(1u32.saturating_add(u32::from(st)));
+                output_st = u32::from(t_st).saturating_add(2);
             }
         }
         let j_new = (j + usize::from(i + 1 == l)) % l;
         let i_new = (i + 1) % l;
-        (u128::from(offset), i_new, j_new)
+        (u128::from(output_st), i_new, j_new)
     }
 
 }
@@ -135,12 +132,12 @@ impl Context for Parallelize {
                 PeekResult::Nothing(t) => advance_on_nothing(&self.time, t),
                 PeekResult::Something(el) => {
                     wait_until(&self.time, el.time);
-                    let orig_st = match &el.data {
-                        Message::Tile(t) => t.st,
-                        Message::Ref(r) => r.st,
+                    let orig_t_st = match &el.data {
+                        Message::Tile(t) => t.t_st,
+                        Message::Ref(r) => r.t_st,
                         Message::End => 0,
                     };
-                    let (offset, i_new, j_new) = self.step_odometer(orig_st);
+                    let (offset, i_new, j_new) = self.step_odometer(orig_t_st);
                     self.i = i_new;
                     self.j = j_new;
                     let m = self.data_input.dequeue(&self.time).unwrap().data;
@@ -149,7 +146,7 @@ impl Context for Parallelize {
                         &self.time,
                         &self.outputs[output],
                         offset_u8,
-                        orig_st,
+                        orig_t_st,
                         m,
                     );
                     self.time.incr_cycles(1);
@@ -189,6 +186,38 @@ mod tests {
                 assert_eq!(t.tile.data, u128::from(hi), "hi mismatch");
             }
             _ => panic!("expected Tile"),
+        }
+    }
+
+    fn tile_full(st: u8, t_st: u8, end: bool, data: u128) -> Message {
+        Message::Tile(TaggedTile {
+            tile: Tile { data },
+            st,
+            t_st,
+            end,
+        })
+    }
+
+    fn print_parallelize_outputs(label: &str, ch0: &[Message], ch1: &[Message]) {
+        println!("{label} ch0 ({} msgs):", ch0.len());
+        for (tick, m) in ch0.iter().enumerate() {
+            match m {
+                Message::Tile(t) => println!(
+                    "  {label} tick={tick} ch=0 Tile st={} t_st={} end={} data=0x{:032x}",
+                    t.st, t.t_st, t.end, t.tile.data
+                ),
+                _ => println!("  {label} tick={tick} ch=0 {m:?}"),
+            }
+        }
+        println!("{label} ch1 ({} msgs):", ch1.len());
+        for (tick, m) in ch1.iter().enumerate() {
+            match m {
+                Message::Tile(t) => println!(
+                    "  {label} tick={tick} ch=1 Tile st={} t_st={} end={} data=0x{:032x}",
+                    t.st, t.t_st, t.end, t.tile.data
+                ),
+                _ => println!("  {label} tick={tick} ch=1 {m:?}"),
+            }
         }
     }
 
@@ -308,8 +337,8 @@ mod tests {
 
         let v0 = c0.lock().unwrap();
         let v1 = c1.lock().unwrap();
-        let expect_v0: [(u8, u8, u8); 2] = [(1, 1, 0), (3, 1, 0)];
-        let expect_v1: [(u8, u8, u8); 2] = [(1, 1, 1), (3, 1, 2)];
+        let expect_v0: [(u8, u8, u8); 2] = [(1, 0, 0), (2, 0, 0)];
+        let expect_v1: [(u8, u8, u8); 2] = [(1, 0, 1), (2, 0, 2)];
         assert_eq!(v0.len(), expect_v0.len());
         assert_eq!(v1.len(), expect_v1.len());
         for (i, &(st, t_st, hi)) in expect_v0.iter().enumerate() {
@@ -358,8 +387,8 @@ mod tests {
 
         let v0 = c0.lock().unwrap();
         let v1 = c1.lock().unwrap();
-        let expect_v0: [(u8, u8, u8); 4] = [(0, 4, 0), (1, 4, 0), (0, 4, 0), (1, 4, 0)];
-        let expect_v1: [(u8, u8, u8); 4] = [(0, 4, 0), (1, 4, 1), (0, 4, 0), (1, 4, 2)];
+        let expect_v0: [(u8, u8, u8); 4] = [(0, 0, 0), (1, 0, 0), (0, 0, 0), (1, 0, 0)];
+        let expect_v1: [(u8, u8, u8); 4] = [(0, 0, 0), (1, 0, 1), (0, 0, 0), (1, 0, 2)];
         assert_eq!(v0.len(), expect_v0.len());
         assert_eq!(v1.len(), expect_v1.len());
         for (i, &(st, t_st, hi)) in expect_v0.iter().enumerate() {
@@ -537,5 +566,63 @@ mod tests {
         for (i, &(st, t_st, hi)) in expect.iter().enumerate() {
             assert_tile(&v[i], st, t_st, hi);
         }
+    }
+
+    /// Replay of trace lines from `terminals/9.txt` ticks 0–15 (ch 21): 16 tiles with `t_st: 3` on
+    /// input (forwarded on output). Output `st` is the odometer offset. `logical_tile_size` 4,
+    /// `parallel_factor` 2 (see [`Self::parallelize_grid_4x4_pf2_streaming`]).
+    #[test]
+    fn parallelize_channel21_trace_tiny_linear_4x4_pf2() {
+        let t_st = 3u8;
+        let inputs: Vec<Message> = vec![
+            tile_full(0, t_st, false, 0x0000_0000_0000_0000_0000_0000_3e9c03e1),
+            tile_full(0, t_st, false, 0x0000_0000_0000_0000_0000_0000_bf851e33),
+            tile_full(0, t_st, false, 0x0000_0000_0000_0000_0000_0000_3f401d92),
+            tile_full(1, t_st, false, 0x0000_0000_0000_0000_0000_0000_3f70c8d9),
+            tile_full(0, t_st, false, 0x0000_0000_0000_0000_0000_0000_bff9bb85),
+            tile_full(0, t_st, false, 0x0000_0000_0000_0000_0000_0000_bfa6add1),
+            tile_full(0, t_st, false, 0x0000_0000_0000_0000_0000_0000_3e02e898),
+            tile_full(1, t_st, false, 0x0000_0000_0000_0000_0000_0000_bea1ea8d),
+            tile_full(0, t_st, false, 0x0000_0000_0000_0000_0000_0000_bc89a295),
+            tile_full(0, t_st, false, 0x0000_0000_0000_0000_0000_0000_bf5a6116),
+            tile_full(0, t_st, false, 0x0000_0000_0000_0000_0000_0000_3f61203a),
+            tile_full(1, t_st, false, 0x0000_0000_0000_0000_0000_0000_3f471d5f),
+            tile_full(0, t_st, false, 0x0000_0000_0000_0000_0000_0000_3d873b1a),
+            tile_full(0, t_st, false, 0x0000_0000_0000_0000_0000_0000_3f904971),
+            tile_full(0, t_st, false, 0x0000_0000_0000_0000_0000_0000_3eef5d62),
+            tile_full(5, t_st, true, 0x0000_0000_0000_0000_0000_0000_bf5bfa97),
+        ];
+
+        let mut pb = ProgramBuilder::default();
+        let (s_in, r_in) = pb.unbounded();
+        let (s0, r0) = pb.unbounded();
+        let (s1, r1) = pb.unbounded();
+
+        pb.add_child(GeneratorContext::new(
+            move || Box::new(inputs.clone().into_iter()),
+            s_in,
+        ));
+
+        let c0 = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let c1 = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        pb.add_child(Collector::new(r0, c0.clone()));
+        pb.add_child(Collector::new(r1, c1.clone()));
+        let logical_tile_size = 4usize;
+        let parallel_factor = 2usize;
+        pb.add_child(Parallelize::new(
+            r_in,
+            vec![s0, s1],
+            parallel_factor,
+            logical_tile_size,
+        ));
+
+        let initialized = pb
+            .initialize(InitializationOptionsBuilder::default().build().unwrap())
+            .unwrap();
+        let _ = initialized.run(RunOptions::default());
+
+        let v0 = c0.lock().unwrap().clone();
+        let v1 = c1.lock().unwrap().clone();
+        print_parallelize_outputs("parallelize_channel21_trace", &v0, &v1);
     }
 }
