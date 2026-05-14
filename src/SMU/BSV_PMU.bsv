@@ -250,7 +250,7 @@ module mkBSV_PMU#(
     Reg#(Bool) rg_emit_cooldown <- mkConfigReg(False);
 
     PulseWire w_restoring    <- mkPulseWire;
-    PulseWire w_reconfiguring <- mkPulseWire;
+    Wire#(Bool) w_reconfiguring <- mkDWire(False);
 
     Reg#(Bool)          oc_read_active   <- mkConfigReg(False);
     Reg#(UInt#(8))      oc_read_lat_rem  <- mkReg(0);
@@ -363,6 +363,15 @@ module mkBSV_PMU#(
     function VPMapping resolveVP(VirtualPointer vp) =
         fromMaybe(unpack(0), virtual_to_physical[vp]);
 
+    // ================================================================
+    // Shared VP resolution (avoid duplicate 1152:1 MUX trees)
+    // ================================================================
+    VPMapping w_nf_vp_map = resolveVP(fromMaybe(unpack(0), rg_next_free).vp);
+    VPMapping w_pending_load_vp_map = resolveVP(fromMaybe(unpack(0), rg_next_pending_load).vp);
+
+    // ================================================================
+    // Apply buffered reconfiguration
+    // ================================================================
     // ================================================================
     // Apply link updates
     // ================================================================
@@ -498,10 +507,10 @@ module mkBSV_PMU#(
     rule phase6b_prefer_onchip (rg_next_free matches tagged Valid .nf
                                 &&& nf.idx == 0
                                 &&& vpLocIsLocal(nf, px, py)
-                                &&& resolveVP(nf.vp).kind == LOC_OFFCHIP
+                                &&& w_nf_vp_map.kind == LOC_OFFCHIP
                                 &&& !freelist.is_empty()
                                 &&& !isValid(rg_next_to_dequeue));
-        VPMapping nf_map = resolveVP(nf.vp);
+        VPMapping nf_map = w_nf_vp_map;
         `PMU_L2(("[%0t] PMU[%0d,%0d] OFFCHIP->ONCHIP: returning unused offchip set=%0d",
                  $time, px, py, nf_map.set));
         oc_freelist.free_safe(nf_map.set);
@@ -540,7 +549,7 @@ module mkBSV_PMU#(
 
         Bool token_blocked = se.emit && !is_accum_fill && isValid(rg_pending_token_out[0]);
         Bool is_local = vpLocIsLocal(loc, px, py);
-        VPMapping loc_map = is_local ? resolveVP(loc.vp)
+        VPMapping loc_map = is_local ? w_nf_vp_map
                                      : VPMapping { kind: LOC_ONCHIP, set: 0 };
 
         Bool need_remote_upd = False;
@@ -881,7 +890,7 @@ module mkBSV_PMU#(
 
         VPStorageLoc loc = fromMaybe(?, rg_next_pending_load);
         Bool is_local = vpLocIsLocal(loc, px, py);
-        VPMapping loc_map = is_local ? resolveVP(loc.vp)
+        VPMapping loc_map = is_local ? w_pending_load_vp_map
                                      : VPMapping { kind: LOC_ONCHIP, set: 0 };
 
         if (is_local && loc_map.kind == LOC_ONCHIP) begin
@@ -1084,7 +1093,7 @@ module mkBSV_PMU#(
     rule phase9_offchip_local (oc_read_active &&& oc_read_lat_rem == 0
                                &&& rg_next_pending_load matches tagged Valid .loc
                                &&& !isValid(rg_oc_nbr_loc));
-        VPMapping loc_map = resolveVP(loc.vp);
+        VPMapping loc_map = w_pending_load_vp_map;
         PMUTaggedTile tt = oc_data.sub(ocAddr(loc_map.set, loc.idx));
         NextKind nk_val  = oc_nk.sub(ocAddr(loc_map.set, loc.idx));
         Maybe#(VPStorageLoc) nxt = tagged Invalid;
@@ -1426,7 +1435,7 @@ module mkBSV_PMU#(
                 if (!vpLocIsLocal(nf, px, py))
                     nf_is_onchip = True;
                 else
-                    nf_is_onchip = resolveVP(nf.vp).kind == LOC_ONCHIP;
+                    nf_is_onchip = w_nf_vp_map.kind == LOC_ONCHIP;
             end
 
             if (isBusyStoring()) begin
@@ -1669,7 +1678,7 @@ module mkBSV_PMU#(
                                    &&& !rg_space_req_in_flight
                                    &&& !rg_evicting
                                    &&& !isValid(rg_next_to_dequeue)
-                                   &&& (vpLocIsLocal(nf, px, py) ? resolveVP(nf.vp).kind != LOC_ONCHIP : True)
+                                   &&& (vpLocIsLocal(nf, px, py) ? w_nf_vp_map.kind != LOC_ONCHIP : True)
                                    &&& rg_repoll_timer == 0);
 
         if (!freelist.is_empty() && !vp_freelist.is_empty()) begin
@@ -1681,7 +1690,7 @@ module mkBSV_PMU#(
                             $time, px, py, nf.vp, s, v));
                     virtual_to_physical[v] <= tagged Valid VPMapping { kind: LOC_ONCHIP, set: s };
                     if (vpLocIsLocal(nf, px, py)) begin
-                        VPMapping nf_map = resolveVP(nf.vp);
+                        VPMapping nf_map = w_nf_vp_map;
                         if (nf_map.kind == LOC_OFFCHIP)
                             oc_freelist.free_safe(nf_map.set);
                         // $display("[%0t] DBG PMU[%0d,%0d] VP_ENQ(repoll_local): vp=%0d", $time, px, py, nf.vp);
@@ -1694,7 +1703,7 @@ module mkBSV_PMU#(
                     rg_space_found_dir <= tagged Invalid;
                 end
             end
-        end else if (vpLocIsLocal(nf, px, py) && resolveVP(nf.vp).kind == LOC_OFFCHIP && valueOf(BFS_DEPTH) > 0) begin
+        end else if (vpLocIsLocal(nf, px, py) && w_nf_vp_map.kind == LOC_OFFCHIP && valueOf(BFS_DEPTH) > 0) begin
             Bool s0 = neighbors[0] && fifo_out_req_space[0].notFull;
             Bool s1 = neighbors[1] && fifo_out_req_space[1].notFull;
             Bool s2 = neighbors[2] && fifo_out_req_space[2].notFull;
@@ -1710,7 +1719,7 @@ module mkBSV_PMU#(
                 rg_space_req_in_flight <= True;
                 rg_space_resps_pending <= num_sent;
                 rg_got_space_yes <= False;
-                VPMapping nf_map = resolveVP(nf.vp);
+                VPMapping nf_map = w_nf_vp_map;
                 oc_freelist.free_safe(nf_map.set);
                 cnt_oc_sets_freed_repoll <= cnt_oc_sets_freed_repoll + 1;
                 // $display("[%0t] DBG PMU[%0d,%0d] VP_ENQ(repoll_bfs): vp=%0d", $time, px, py, nf.vp);
@@ -1755,11 +1764,11 @@ module mkBSV_PMU#(
     rule start_eviction (rg_next_free matches tagged Valid .nf
                          &&& nf.idx == 0
                          &&& vpLocIsLocal(nf, px, py)
-                         &&& resolveVP(nf.vp).kind == LOC_OFFCHIP
+                         &&& w_nf_vp_map.kind == LOC_OFFCHIP
                          &&& isValid(w_data_in_msg)
                          &&& !rg_evicting
                          &&& findEvictCandidate() matches tagged Valid .cand_set);
-        VPMapping nf_map = resolveVP(nf.vp);
+        VPMapping nf_map = w_nf_vp_map;
         EvictListEntry cand = evict_chain[cand_set];
 
         `PMU_L1(("[%0t] PMU[%0d,%0d] EVICT_START: src_set=%0d vp=%0d rank=%0d -> dst_oc_set=%0d",
@@ -2040,7 +2049,7 @@ module mkBSV_PMU#(
         if (isValid(rg_next_pending_load) && !oc_read_active && configured == CONFIGURED) begin
             VPStorageLoc loc = fromMaybe(?, rg_next_pending_load);
             if (vpLocIsLocal(loc, px, py)) begin
-                VPMapping loc_map = resolveVP(loc.vp);
+                VPMapping loc_map = w_pending_load_vp_map;
                 rd_w = (loc_map.kind == LOC_OFFCHIP);
             end
         end
@@ -2051,7 +2060,7 @@ module mkBSV_PMU#(
             &&& configured == CONFIGURED) begin
             VPStorageLoc loc = nf_guard;
             Bool is_local = vpLocIsLocal(loc, px, py);
-            VPMapping loc_map = is_local ? resolveVP(loc.vp)
+            VPMapping loc_map = is_local ? w_nf_vp_map
                                          : VPMapping { kind: LOC_ONCHIP, set: 0 };
             wr_w = is_local && loc_map.kind == LOC_OFFCHIP;
         end
@@ -2127,8 +2136,8 @@ module mkBSV_PMU#(
     interface noc_in  = toPut(noc_in_fifo);
 
     method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(8) internal_repeat) if (!rg_pending_ack_data[0] && !rg_load_bram_pending[1] && !rg_nbr_bram_pending && !rg_accum_bram_pending[1]);
+        w_reconfiguring <= True;
         rg_internal_repeat_max <= internal_repeat;
-        w_reconfiguring.send();
 
         if (new_rank matches tagged Valid .r) begin
             configured <= CONFIGURED;
