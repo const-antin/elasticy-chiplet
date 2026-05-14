@@ -1091,6 +1091,23 @@ impl Node for Broadcast {
     }
 }
 
+/// Multi-head retile configuration for a [`Bufferize`] node.
+///
+/// When present, the buffer operates as a retile unit: incoming data is stored
+/// in per-row chains and read back using `n_heads` independent head pointers,
+/// each reading `burst` elements before switching to the next head.
+#[derive(Debug, Clone, Copy)]
+pub struct RetileConfig {
+    /// Number of active read heads (1, 2, or 4).
+    pub n_heads: u8,
+    /// Elements to read from each head before switching to the next.
+    pub burst: u8,
+    /// Source tile dimension (e.g. 1 for 1x1 untiled rows).
+    pub source_tile: u8,
+    /// Target tile dimension (e.g. 2 for 2x2 tiles).
+    pub target_tile: u8,
+}
+
 #[derive(Debug, Clone)]
 pub struct Bufferize {
     pub data_inputs: Vec<EdgeID>,
@@ -1113,6 +1130,9 @@ pub struct Bufferize {
     pub self_loop_repeat: u8,
     /// BSV `BufferizeConfig.storage_limit`. `None` keeps the previous packed-codegen default.
     pub storage_limit: Option<u32>,
+    /// When set, the buffer operates as a multi-head retile unit instead of a
+    /// simple chunk-and-replay PMU buffer.
+    pub retile: Option<RetileConfig>,
 }
 
 impl Bufferize {
@@ -1133,6 +1153,7 @@ impl Bufferize {
             accum_rank: None,
             self_loop_repeat: 0,
             storage_limit: None,
+            retile: None,
         }
     }
 
@@ -1158,6 +1179,7 @@ impl Bufferize {
             accum_rank: None,
             self_loop_repeat: 0,
             storage_limit: None,
+            retile: None,
         }
     }
 
@@ -1188,6 +1210,7 @@ impl Bufferize {
             accum_rank: None,
             self_loop_repeat: 0,
             storage_limit: None,
+            retile: None,
         }
     }
 
@@ -1219,6 +1242,7 @@ impl Bufferize {
             accum_rank: None,
             self_loop_repeat: 0,
             storage_limit: None,
+            retile: None,
         }
     }
 }

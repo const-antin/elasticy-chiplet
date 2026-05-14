@@ -16,9 +16,12 @@ use dam::{
     structures::ContextInfo,
 };
 
-use crate::hwsim::hwsim_df::{
-    data::{Message, Ref, TaggedTile},
-    operators::helpers::{advance_on_nothing, enqueue_now, wait_until},
+use crate::hwsim::{
+    graph::nodes::RetileConfig,
+    hwsim_df::{
+        data::{Message, Ref, TaggedTile},
+        operators::helpers::{advance_on_nothing, enqueue_now, wait_until},
+    },
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -54,6 +57,15 @@ pub struct BufferNode {
     pending_refs: VecDeque<Ref>,
     /// Replay tiles / End tokens waiting to be sent on `data_output`.
     output_queue: VecDeque<Message>,
+
+    // --- Retile mode state ---
+    retile_config: Option<RetileConfig>,
+    /// Per-row storage of ingested tiles (populated during retile ingest).
+    row_chains: Vec<Vec<TaggedTile>>,
+    /// Tiles being accumulated for the current row during retile ingest.
+    retile_current_row: Vec<TaggedTile>,
+    /// Whether the input stream carried an `End` message.
+    retile_saw_end: bool,
 }
 
 impl BufferNode {
@@ -64,6 +76,7 @@ impl BufferNode {
         token_request: Receiver<Message>,
         token_response: Sender<Message>,
         token_ref_repeats: u8,
+        retile_config: Option<RetileConfig>,
     ) -> Self {
         let token_ref_repeats = token_ref_repeats.max(1);
         let s = Self {
@@ -80,6 +93,10 @@ impl BufferNode {
             pending_drains: VecDeque::new(),
             pending_refs: VecDeque::new(),
             output_queue: VecDeque::new(),
+            retile_config,
+            row_chains: Vec::new(),
+            retile_current_row: Vec::new(),
+            retile_saw_end: false,
             context_info: ContextInfo::default(),
         };
         s.data_input.attach_receiver(&s);
@@ -215,12 +232,132 @@ impl BufferNode {
             }
         }
     }
+
+    // -----------------------------------------------------------------------
+    // Retile mode
+    // -----------------------------------------------------------------------
+
+    /// Ingest one tile into per-row storage. When a row is complete (signalled
+    /// by `st >= buffer_rank`), finalize it and push to `row_chains`.
+    fn retile_ingest(&mut self, t: TaggedTile) {
+        self.retile_current_row.push(t);
+        if t.st >= self.buffer_rank {
+            let row = std::mem::take(&mut self.retile_current_row);
+            self.row_chains.push(row);
+        }
+    }
+
+    /// After all rows have been ingested, reorder tiles according to the retile
+    /// config and populate `output_queue` with the retiled stream.
+    fn retile_emit(&mut self) {
+        let cfg = self.retile_config.expect("retile_emit without config");
+        let n_heads = cfg.n_heads as usize;
+        let burst = cfg.burst as usize;
+        let n_rows = self.row_chains.len();
+        if n_rows == 0 {
+            return;
+        }
+        let n_cols = self.row_chains[0].len();
+
+        let total_tiles = n_rows * n_cols;
+        let mut emitted = 0usize;
+
+        for tile_row_start in (0..n_rows).step_by(n_heads) {
+            for col_start in (0..n_cols).step_by(burst) {
+                for head in 0..n_heads {
+                    let row = tile_row_start + head;
+                    if row >= n_rows {
+                        break;
+                    }
+                    for b in 0..burst {
+                        let col = col_start + b;
+                        if col >= n_cols {
+                            break;
+                        }
+                        emitted += 1;
+                        let orig = self.row_chains[row][col];
+                        let last_in_tile =
+                            head == n_heads - 1 && b == burst - 1;
+                        let last_in_tile_row =
+                            last_in_tile && col_start + burst >= n_cols;
+                        let last_overall = emitted == total_tiles;
+
+                        let st = if last_overall {
+                            self.buffer_rank.saturating_add(1)
+                        } else if last_in_tile_row {
+                            self.buffer_rank.saturating_add(1)
+                        } else if last_in_tile {
+                            self.buffer_rank
+                        } else {
+                            0
+                        };
+
+                        self.output_queue.push_back(Message::Tile(TaggedTile {
+                            tile: orig.tile,
+                            st,
+                            t_st: 0,
+                            end: last_overall && self.retile_saw_end,
+                        }));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Main loop for retile mode: ingest all input, retile, emit.
+    fn run_retile(&mut self) {
+        // Phase 1: ingest all tiles into row_chains
+        loop {
+            match self.data_input.peek() {
+                PeekResult::Something(el) => {
+                    wait_until(&self.time, el.time);
+                    let m = self.data_input.dequeue(&self.time).unwrap().data;
+                    match m {
+                        Message::Tile(t) => self.retile_ingest(t),
+                        Message::End => {
+                            self.retile_saw_end = true;
+                        }
+                        Message::Ref(_) => {
+                            panic!("BufferNode retile: unexpected Ref on data_input")
+                        }
+                    }
+                    self.time.incr_cycles(1);
+                }
+                PeekResult::Nothing(t) => {
+                    advance_on_nothing(&self.time, t);
+                }
+                PeekResult::Closed => break,
+            }
+        }
+
+        // Flush any partial row that wasn't terminated by a stop token
+        if !self.retile_current_row.is_empty() {
+            let row = std::mem::take(&mut self.retile_current_row);
+            self.row_chains.push(row);
+        }
+
+        // Phase 2: produce retiled output
+        self.retile_emit();
+
+        // Phase 3: drain output
+        while let Some(msg) = self.output_queue.pop_front() {
+            enqueue_now(&self.time, &self.data_output, msg);
+            self.time.incr_cycles(1);
+        }
+        if self.retile_saw_end {
+            enqueue_now(&self.time, &self.data_output, Message::End);
+            self.time.incr_cycles(1);
+        }
+    }
 }
 
 impl Context for BufferNode {
     fn init(&mut self) {}
 
     fn run(&mut self) {
+        if self.retile_config.is_some() {
+            return self.run_retile();
+        }
         loop {
             // ---- Phase 1: greedily accept all available inputs (never blocks) ----
             self.accept_all_inputs();
@@ -334,5 +471,377 @@ impl Context for BufferNode {
                 self.time.incr_cycles(1);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dam::simulation::{ProgramBuilder, RunOptions};
+    use dam::utility_contexts::GeneratorContext;
+    use crate::hwsim::hwsim_df::data::Tile;
+
+    fn tile_msg(val: u128, st: u8, end: bool) -> Message {
+        Message::Tile(TaggedTile {
+            tile: Tile { data: val },
+            st,
+            t_st: 0,
+            end,
+        })
+    }
+
+    #[dam::dam_macros::context_macro]
+    struct Collector {
+        input: Receiver<Message>,
+        collected: std::sync::Arc<std::sync::Mutex<Vec<Message>>>,
+    }
+
+    impl Collector {
+        fn new(
+            input: Receiver<Message>,
+            collected: std::sync::Arc<std::sync::Mutex<Vec<Message>>>,
+        ) -> Self {
+            let s = Self {
+                input,
+                collected,
+                context_info: ContextInfo::default(),
+            };
+            s.input.attach_receiver(&s);
+            s
+        }
+    }
+
+    impl dam::context::Context for Collector {
+        fn init(&mut self) {}
+        fn run(&mut self) {
+            loop {
+                match self.input.dequeue(&self.time) {
+                    Ok(el) => {
+                        self.collected.lock().unwrap().push(el.data);
+                        self.time.incr_cycles(1);
+                    }
+                    Err(_) => return,
+                }
+            }
+        }
+    }
+
+    fn dead_sender(pb: &mut ProgramBuilder, s: Sender<Message>) {
+        pb.add_child(GeneratorContext::new(
+            || Box::new(std::iter::empty::<Message>()),
+            s,
+        ));
+    }
+
+    fn dead_receiver(pb: &mut ProgramBuilder, r: Receiver<Message>) {
+        let sink = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        pb.add_child(Collector::new(r, sink));
+    }
+
+    fn extract_tiles(results: &[Message]) -> Vec<u128> {
+        results
+            .iter()
+            .filter_map(|m| match m {
+                Message::Tile(t) => Some(t.tile.data),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Feed a 4x4 matrix as row-major 1x1 tiles, retile to 2x2.
+    /// Input rows (buffer_rank=1, st=1 at row end):
+    ///   row0: 0,1,2,3  row1: 4,5,6,7  row2: 8,9,10,11  row3: 12,13,14,15
+    /// Expected output (2 heads, burst 2):
+    ///   tile(0,0): 0,1,4,5  tile(0,1): 2,3,6,7
+    ///   tile(1,0): 8,9,12,13  tile(1,1): 10,11,14,15
+    #[test]
+    fn retile_1x1_to_2x2() {
+        let mut pb = ProgramBuilder::default();
+        let (s_data, r_data) = pb.unbounded::<Message>();
+        let (s_out, r_out) = pb.unbounded::<Message>();
+        let (s_tok_req, r_tok_req) = pb.unbounded::<Message>();
+        let (s_tok_rsp, r_tok_rsp) = pb.unbounded::<Message>();
+
+        let mut input_msgs: Vec<Message> = Vec::new();
+        for row in 0..4u128 {
+            for col in 0..4u128 {
+                let val = row * 4 + col;
+                let st = if col == 3 { 1 } else { 0 };
+                let end = row == 3 && col == 3;
+                input_msgs.push(tile_msg(val, st, end));
+            }
+        }
+
+        pb.add_child(GeneratorContext::new(
+            move || Box::new(input_msgs.into_iter()),
+            s_data,
+        ));
+
+        let results = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        pb.add_child(Collector::new(r_out, results.clone()));
+
+        dead_sender(&mut pb, s_tok_req);
+        dead_receiver(&mut pb, r_tok_rsp);
+
+        pb.add_child(BufferNode::new(
+            1,
+            r_data,
+            s_out,
+            r_tok_req,
+            s_tok_rsp,
+            1,
+            Some(RetileConfig {
+                n_heads: 2,
+                burst: 2,
+                source_tile: 1,
+                target_tile: 2,
+            }),
+        ));
+
+        let executed = pb.initialize(Default::default()).unwrap().run(RunOptions::default());
+        executed.elapsed_cycles();
+        let res = results.lock().unwrap();
+        let got = extract_tiles(&res);
+
+        // tile(0,0): rows 0,1 cols 0,1 → 0,1,4,5
+        // tile(0,1): rows 0,1 cols 2,3 → 2,3,6,7
+        // tile(1,0): rows 2,3 cols 0,1 → 8,9,12,13
+        // tile(1,1): rows 2,3 cols 2,3 → 10,11,14,15
+        assert_eq!(got, vec![0, 1, 4, 5, 2, 3, 6, 7, 8, 9, 12, 13, 10, 11, 14, 15]);
+    }
+
+    /// Feed a 4x4 matrix as row-major 1x1 tiles, retile to 4x4 (single tile).
+    #[test]
+    fn retile_1x1_to_4x4() {
+        let mut pb = ProgramBuilder::default();
+        let (s_data, r_data) = pb.unbounded::<Message>();
+        let (s_out, r_out) = pb.unbounded::<Message>();
+        let (s_tok_req, r_tok_req) = pb.unbounded::<Message>();
+        let (s_tok_rsp, r_tok_rsp) = pb.unbounded::<Message>();
+
+        let mut input_msgs: Vec<Message> = Vec::new();
+        for row in 0..4u128 {
+            for col in 0..4u128 {
+                let val = row * 4 + col;
+                let st = if col == 3 { 1 } else { 0 };
+                let end = row == 3 && col == 3;
+                input_msgs.push(tile_msg(val, st, end));
+            }
+        }
+
+        pb.add_child(GeneratorContext::new(
+            move || Box::new(input_msgs.into_iter()),
+            s_data,
+        ));
+
+        let results = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        pb.add_child(Collector::new(r_out, results.clone()));
+        dead_sender(&mut pb, s_tok_req);
+        dead_receiver(&mut pb, r_tok_rsp);
+
+        pb.add_child(BufferNode::new(
+            1,
+            r_data,
+            s_out,
+            r_tok_req,
+            s_tok_rsp,
+            1,
+            Some(RetileConfig {
+                n_heads: 4,
+                burst: 4,
+                source_tile: 1,
+                target_tile: 4,
+            }),
+        ));
+
+        let executed = pb.initialize(Default::default()).unwrap().run(RunOptions::default());
+        executed.elapsed_cycles();
+        let res = results.lock().unwrap();
+        let got = extract_tiles(&res);
+
+        // 4 heads × 4 burst = entire matrix row-interleaved:
+        // head0(row0): 0,1,2,3  head1(row1): 4,5,6,7
+        // head2(row2): 8,9,10,11  head3(row3): 12,13,14,15
+        assert_eq!(got, (0..16).collect::<Vec<u128>>());
+    }
+
+    /// Simulate an address-reader streaming a [64, 64] matrix row-by-row,
+    /// then retile into 4×4 tiles.
+    ///
+    /// Input: 64 rows × 64 cols = 4096 elements, row-major, st=1 at each row end.
+    /// Output shape: [16, 16, 4, 4] — 16 tile-rows × 16 tile-cols, each 4×4.
+    ///
+    /// The retile unit reads 4 rows simultaneously (n_heads=4) and 4 elements
+    /// per head (burst=4). For tile-row `tr` and tile-col `tc`, the output tile
+    /// contains elements `matrix[tr*4+h][tc*4+b]` for h in 0..4, b in 0..4.
+    #[test]
+    fn retile_64x64_to_tile4() {
+        const N: usize = 64;
+        const T: usize = 4;
+        const TILES_PER_DIM: usize = N / T; // 16
+
+        let mut pb = ProgramBuilder::default();
+        let (s_data, r_data) = pb.unbounded::<Message>();
+        let (s_out, r_out) = pb.unbounded::<Message>();
+        let (s_tok_req, r_tok_req) = pb.unbounded::<Message>();
+        let (s_tok_rsp, r_tok_rsp) = pb.unbounded::<Message>();
+
+        let mut input_msgs: Vec<Message> = Vec::new();
+        for row in 0..N {
+            for col in 0..N {
+                let val = (row * N + col) as u128;
+                let st = if col == N - 1 { 1 } else { 0 };
+                let end = row == N - 1 && col == N - 1;
+                input_msgs.push(tile_msg(val, st, end));
+            }
+        }
+        assert_eq!(input_msgs.len(), N * N);
+
+        pb.add_child(GeneratorContext::new(
+            move || Box::new(input_msgs.into_iter()),
+            s_data,
+        ));
+
+        let results = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        pb.add_child(Collector::new(r_out, results.clone()));
+        dead_sender(&mut pb, s_tok_req);
+        dead_receiver(&mut pb, r_tok_rsp);
+
+        pb.add_child(BufferNode::new(
+            1, // buffer_rank: st >= 1 means end-of-row
+            r_data,
+            s_out,
+            r_tok_req,
+            s_tok_rsp,
+            1,
+            Some(RetileConfig {
+                n_heads: T as u8,
+                burst: T as u8,
+                source_tile: 1,
+                target_tile: T as u8,
+            }),
+        ));
+
+        let executed = pb.initialize(Default::default()).unwrap().run(RunOptions::default());
+        executed.elapsed_cycles();
+        let res = results.lock().unwrap();
+        let got = extract_tiles(&res);
+
+        assert_eq!(got.len(), N * N, "total element count must be preserved");
+
+        // Build the expected output: iterate tile-rows, tile-cols, then
+        // within each tile iterate heads (sub-rows) then burst (sub-cols).
+        let mut expected = Vec::with_capacity(N * N);
+        for tr in 0..TILES_PER_DIM {
+            for tc in 0..TILES_PER_DIM {
+                for h in 0..T {
+                    for b in 0..T {
+                        let row = tr * T + h;
+                        let col = tc * T + b;
+                        expected.push((row * N + col) as u128);
+                    }
+                }
+            }
+        }
+
+        assert_eq!(got, expected, "retiled [64,64] → [16,16,4,4] mismatch");
+    }
+
+    /// Round-trip: [64,64] → retile to [16,16,4,4] → retile back to [64,64].
+    ///
+    /// Two chained BufferNodes in one DAM simulation:
+    ///   Generator(row-major) → Retile(gather 1x1→4x4) → Retile(scatter 4x4→1x1) → Collector
+    ///
+    /// The scatter step uses n_heads=16 (one head per tile in a tile-row)
+    /// and burst=4 (sub-row width), which reconstructs full 64-element rows
+    /// from the 16-element tiles.
+    #[test]
+    fn retile_64x64_roundtrip() {
+        const N: usize = 64;
+        const T: usize = 4;
+        const TILES_PER_DIM: usize = N / T; // 16
+
+        let mut pb = ProgramBuilder::default();
+
+        // Generator → buf1 (gather 1x1→4x4) → buf2 (scatter 4x4→1x1) → Collector
+        let (s_in, r_in) = pb.unbounded::<Message>();
+        let (s_mid, r_mid) = pb.unbounded::<Message>();
+        let (s_out, r_out) = pb.unbounded::<Message>();
+
+        // Dead token channels for both buffers (unused in retile mode)
+        let (s_tok1_req, r_tok1_req) = pb.unbounded::<Message>();
+        let (s_tok1_rsp, r_tok1_rsp) = pb.unbounded::<Message>();
+        let (s_tok2_req, r_tok2_req) = pb.unbounded::<Message>();
+        let (s_tok2_rsp, r_tok2_rsp) = pb.unbounded::<Message>();
+
+        // Input: 64×64 row-major, st=1 at row end
+        let mut input_msgs: Vec<Message> = Vec::new();
+        for row in 0..N {
+            for col in 0..N {
+                let val = (row * N + col) as u128;
+                let st = if col == N - 1 { 1 } else { 0 };
+                let end = row == N - 1 && col == N - 1;
+                input_msgs.push(tile_msg(val, st, end));
+            }
+        }
+
+        pb.add_child(GeneratorContext::new(
+            move || Box::new(input_msgs.into_iter()),
+            s_in,
+        ));
+
+        // Buffer 1: gather 1x1 → 4x4
+        // buffer_rank=1 → st≥1 delimits input rows (64 elements each)
+        // n_heads=4, burst=4 → read 4 rows × 4 cols = 16-element tiles
+        pb.add_child(BufferNode::new(
+            1,
+            r_in,
+            s_mid,
+            r_tok1_req,
+            s_tok1_rsp,
+            1,
+            Some(RetileConfig {
+                n_heads: T as u8,
+                burst: T as u8,
+                source_tile: 1,
+                target_tile: T as u8,
+            }),
+        ));
+        dead_sender(&mut pb, s_tok1_req);
+        dead_receiver(&mut pb, r_tok1_rsp);
+
+        // Buffer 2: scatter 4x4 → 1x1
+        // buffer_rank=1 → st≥1 delimits tiles (16 elements each) from buf1
+        // n_heads=16 (one per tile in a tile-row), burst=4 (sub-row width)
+        // Reading burst=4 from each of 16 heads reconstructs one full 64-col row.
+        pb.add_child(BufferNode::new(
+            1,
+            r_mid,
+            s_out,
+            r_tok2_req,
+            s_tok2_rsp,
+            1,
+            Some(RetileConfig {
+                n_heads: TILES_PER_DIM as u8,
+                burst: T as u8,
+                source_tile: T as u8,
+                target_tile: 1,
+            }),
+        ));
+        dead_sender(&mut pb, s_tok2_req);
+        dead_receiver(&mut pb, r_tok2_rsp);
+
+        let results = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        pb.add_child(Collector::new(r_out, results.clone()));
+
+        let executed = pb.initialize(Default::default()).unwrap().run(RunOptions::default());
+        executed.elapsed_cycles();
+        let res = results.lock().unwrap();
+        let got = extract_tiles(&res);
+
+        // After round-trip we should recover the original row-major order
+        let expected: Vec<u128> = (0..(N * N) as u128).collect();
+        assert_eq!(got.len(), expected.len(), "element count mismatch");
+        assert_eq!(got, expected, "round-trip [64,64] → [16,16,4,4] → [64,64] failed");
     }
 }

@@ -140,8 +140,8 @@ fn ir_parallelize_logical_tile_size(
             SymTileDim::Dynamic(_) => reader_dynamic_extent.max(1),
         }
     };
-    if let Some(lt) = &pa.logical_tile_size {
-        (dim_extent(&lt[0]) * dim_extent(&lt[1])).max(1)
+    if let Some(_lt) = &pa.logical_tile_size {
+        pa.par_factor.max(2)
     } else {
         pa.par_factor.max(2)
     }
@@ -1281,6 +1281,7 @@ pub fn attach_prepack_df_simulation<'a>(
                     token_request,
                     token_response,
                     token_ref_repeats,
+                    buf.retile,
                 ));
             } else {
                 return Err(PrepackDfSimError::UnsupportedTopology {
