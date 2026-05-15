@@ -653,62 +653,71 @@ impl NodeVisitor for Lowered {
     }
 
     fn visit_matmul_t(&mut self, node: &MatmulT) -> Box<dyn Any> {
-        let hw_config = pcu::HwConfig {
-            stage_configs: vec![StageHwConfig {
-                supported_ops: HashSet::from([StageHwOp::SPATIAL_MATMUL_T]),
-            }],
-            tile_size: self.tile_size,
-            num_register_sets: 1,
-            num_vector_input_ports: 3,
-            num_vector_outputs: 3,
-        };
+        self.push_spatial_matmul_t(node);
+        Box::new(())
+    }
 
-        let inputs = std::iter::once(&node.a_in)
-            .chain(std::iter::once(&node.b_in))
-            .chain(node.psum_in.iter())
-            .collect::<Vec<_>>();
-        let outputs = node
-            .a_out
-            .iter()
-            .chain(node.b_out.iter())
-            .chain(std::iter::once(&node.psum_out))
-            .collect::<Vec<_>>();
+    fn visit_systolic_array(&mut self, sa: &SystolicArray) -> Box<dyn Any> {
+        let p = sa.n;
+        assert_eq!(sa.a_inputs.len(), p);
+        assert_eq!(sa.w_inputs.len(), p);
+        assert_eq!(sa.c_outputs.len(), p);
 
-        let cid_to_input = inputs
-            .iter()
-            .enumerate()
-            .map(|(i, cid)| (*cid, i))
-            .collect::<HashMap<_, _>>();
-        let cid_to_output = outputs
-            .iter()
-            .enumerate()
-            .map(|(i, cid)| (*cid, i))
-            .collect::<HashMap<_, _>>();
+        let mut a_out_ch: Vec<Vec<Option<ChannelID>>> = vec![vec![None; p]; p];
+        let mut b_out_ch: Vec<Vec<Option<ChannelID>>> = vec![vec![None; p]; p];
+        let mut psum_out_ch: Vec<Vec<ChannelID>> = vec![vec![ChannelID::new(); p]; p];
 
-        let rt_config = pcu::RtConfig {
-            stage_configs: vec![StageRtConfig(StageRtOp::SPATIAL_MATMUL_T {
-                a_in: cid_to_input[&node.a_in],
-                a_out: node.a_out.and_then(|x| Some(cid_to_output[&x])),
-                psum_in: node.psum_in.and_then(|x| Some(cid_to_input[&x])),
-                psum_out: cid_to_output[&node.psum_out],
-                b_in: cid_to_input[&node.b_in],
-                b_out: node.b_out.and_then(|x| Some(cid_to_output[&x])),
-                row_position: node.row_position,
-                num_rows: node.num_rows,
-                bottom_right: node.bottom_right,
-                id: node.get_id(),
-            })],
-            dequeue_from_inputs: cid_to_input.values().cloned().collect::<HashSet<_>>(),
-            enqueue_to_outputs: cid_to_output.values().cloned().collect::<HashSet<_>>(),
-            debug_id: node.get_id(),
-        };
+        for m in 0..p {
+            for n in 0..p {
+                if m > 0 {
+                    a_out_ch[m][n] = Some(ChannelID::new());
+                }
+                if m < p - 1 {
+                    b_out_ch[m][n] = Some(ChannelID::new());
+                }
+                if n < p - 1 {
+                    psum_out_ch[m][n] = ChannelID::new();
+                } else {
+                    psum_out_ch[m][n] = sa.c_outputs[m];
+                }
+            }
+        }
 
-        self.pcu_instructions.push(PCUInstruction::new(
-            hw_config.clone(),
-            rt_config.clone(),
-            node.get_inputs(),
-            node.get_outputs(),
-        ));
+        for m in 0..p {
+            for n in 0..p {
+                let a_in = if m == p - 1 {
+                    sa.a_inputs[n]
+                } else {
+                    a_out_ch[m + 1][n].unwrap()
+                };
+                let a_out = a_out_ch[m][n];
+                let w_in = if m == 0 {
+                    sa.w_inputs[n]
+                } else {
+                    b_out_ch[m - 1][n].unwrap()
+                };
+                let w_out = b_out_ch[m][n];
+                let psum_in = if n == 0 {
+                    None
+                } else {
+                    Some(psum_out_ch[m][n - 1])
+                };
+                let psum_out = psum_out_ch[m][n];
+
+                let pe = MatmulT::new(
+                    a_in,
+                    a_out,
+                    psum_in,
+                    psum_out,
+                    w_in,
+                    w_out,
+                    m,
+                    p,
+                    m == p - 1 && n == p - 1,
+                );
+                self.push_spatial_matmul_t(&pe);
+            }
+        }
         Box::new(())
     }
 
@@ -1094,6 +1103,65 @@ pub fn get_generic_pcu_config(configs: Vec<&pcu::HwConfig>, tile_size: usize) ->
 }
 
 impl<'a> Lowered {
+    fn push_spatial_matmul_t(&mut self, node: &MatmulT) {
+        let hw_config = pcu::HwConfig {
+            stage_configs: vec![StageHwConfig {
+                supported_ops: HashSet::from([StageHwOp::SPATIAL_MATMUL_T]),
+            }],
+            tile_size: self.tile_size,
+            num_register_sets: 1,
+            num_vector_input_ports: 3,
+            num_vector_outputs: 3,
+        };
+
+        let inputs = std::iter::once(&node.a_in)
+            .chain(std::iter::once(&node.b_in))
+            .chain(node.psum_in.iter())
+            .collect::<Vec<_>>();
+        let outputs = node
+            .a_out
+            .iter()
+            .chain(node.b_out.iter())
+            .chain(std::iter::once(&node.psum_out))
+            .collect::<Vec<_>>();
+
+        let cid_to_input = inputs
+            .iter()
+            .enumerate()
+            .map(|(i, cid)| (*cid, i))
+            .collect::<HashMap<_, _>>();
+        let cid_to_output = outputs
+            .iter()
+            .enumerate()
+            .map(|(i, cid)| (*cid, i))
+            .collect::<HashMap<_, _>>();
+
+        let rt_config = pcu::RtConfig {
+            stage_configs: vec![StageRtConfig(StageRtOp::SPATIAL_MATMUL_T {
+                a_in: cid_to_input[&node.a_in],
+                a_out: node.a_out.and_then(|x| Some(cid_to_output[&x])),
+                psum_in: node.psum_in.and_then(|x| Some(cid_to_input[&x])),
+                psum_out: cid_to_output[&node.psum_out],
+                b_in: cid_to_input[&node.b_in],
+                b_out: node.b_out.and_then(|x| Some(cid_to_output[&x])),
+                row_position: node.row_position,
+                num_rows: node.num_rows,
+                bottom_right: node.bottom_right,
+                id: node.get_id(),
+            })],
+            dequeue_from_inputs: cid_to_input.values().cloned().collect::<HashSet<_>>(),
+            enqueue_to_outputs: cid_to_output.values().cloned().collect::<HashSet<_>>(),
+            debug_id: node.get_id(),
+        };
+
+        self.pcu_instructions.push(PCUInstruction::new(
+            hw_config.clone(),
+            rt_config.clone(),
+            node.get_inputs(),
+            node.get_outputs(),
+        ));
+    }
+
     pub fn new(
         nodes: &Vec<Box<dyn Node>>,
         tile_size: usize,

@@ -73,14 +73,15 @@ fn tile_data_hex_json(data: u128) -> String {
 fn message_json_summary(m: &Message) -> String {
     match m {
         Message::Tile(t) => format!(
-            r#"{{"kind":"Tile","st":{},"end":{},"data":{}}}"#,
+            r#"{{"kind":"Tile","st":{},"t_st":{},"end":{},"data":{}}}"#,
             t.st,
+            t.t_st,
             t.end,
             tile_data_hex_json(t.tile.data)
         ),
         Message::Ref(r) => format!(
-            r#"{{"kind":"Ref","id":{},"st":{},"stop":{},"end":{},"dealloc":{}}}"#,
-            r.id, r.st, r.stop, r.end, r.dealloc
+            r#"{{"kind":"Ref","id":{},"st":{},"t_st":{},"stop":{},"end":{},"dealloc":{}}}"#,
+            r.id, r.st, r.t_st, r.stop, r.end, r.dealloc
         ),
         Message::End => r#"{"kind":"End"}"#.to_string(),
     }

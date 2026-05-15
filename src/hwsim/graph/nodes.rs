@@ -1106,6 +1106,15 @@ pub struct RetileConfig {
     pub source_tile: u8,
     /// Target tile dimension (e.g. 2 for 2x2 tiles).
     pub target_tile: u8,
+    /// When `false` (default), the retile is a *gather*: 2 inner stop-token
+    /// levels are added to the stream (turning `[R, C]` into
+    /// `[R/n_heads, C/burst, n_heads, burst]`).
+    ///
+    /// When `true`, the retile is a *scatter* (inverse gather): `orig.st` is
+    /// passed through with the 2 inner stop-token levels stripped, undoing a
+    /// prior gather and turning `[R/n_heads, C/burst, n_heads, burst]` back
+    /// into `[R, C]`.
+    pub inverse: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -2049,31 +2058,33 @@ impl Node for MatmulT {
     }
 }
 
-/// A par_factor x par_factor systolic matrix multiply (transposed).
-/// Takes par_factor A streams and par_factor B streams and produces par_factor outputs.
+/// `n × n` weight-stationary systolic matmul (transposed B), exposed as **`n` logical ports**:
+/// `a_inputs[0..n]`, `w_inputs[0..n]` (weights), and `c_outputs[0..n]` (partial-sum columns).
+///
+/// Internal `MatmulT` mesh wiring is lowered in [`crate::hwsim::passes::hop_lower`] and
+/// [`crate::hwsim::passes::prepack_df_sim`], not repeated as `n²` IR tiles after downtiling.
 #[derive(Debug, Clone)]
-pub struct SystolicMatmulT {
+pub struct SystolicArray {
+    /// Systolic extent: `n` rows and `n` columns of PEs; each port vector has length `n`.
+    pub n: usize,
     pub a_inputs: Vec<EdgeID>,
-    pub b_inputs: Vec<EdgeID>,
-    pub outputs: Vec<EdgeID>,
-    pub par_factor: usize,
+    pub w_inputs: Vec<EdgeID>,
+    pub c_outputs: Vec<EdgeID>,
     pub id: usize,
     pub meta: NodeMeta,
     pub tile_size: Option<[SymTileDim; 2]>,
 }
 
-impl SystolicMatmulT {
-    pub fn new(
-        a_inputs: Vec<EdgeID>,
-        b_inputs: Vec<EdgeID>,
-        outputs: Vec<EdgeID>,
-        par_factor: usize,
-    ) -> Self {
+impl SystolicArray {
+    pub fn new(a_inputs: Vec<EdgeID>, w_inputs: Vec<EdgeID>, c_outputs: Vec<EdgeID>, n: usize) -> Self {
+        debug_assert_eq!(a_inputs.len(), n);
+        debug_assert_eq!(w_inputs.len(), n);
+        debug_assert_eq!(c_outputs.len(), n);
         Self {
+            n,
             a_inputs,
-            b_inputs,
-            outputs,
-            par_factor,
+            w_inputs,
+            c_outputs,
             id: next_id(),
             meta: NodeMeta::default(),
             tile_size: None,
@@ -2082,16 +2093,19 @@ impl SystolicMatmulT {
 
     pub fn new_with_tile_size(
         a_inputs: Vec<EdgeID>,
-        b_inputs: Vec<EdgeID>,
-        outputs: Vec<EdgeID>,
-        par_factor: usize,
+        w_inputs: Vec<EdgeID>,
+        c_outputs: Vec<EdgeID>,
+        n: usize,
         tile_size: [SymTileDim; 2],
     ) -> Self {
+        debug_assert_eq!(a_inputs.len(), n);
+        debug_assert_eq!(w_inputs.len(), n);
+        debug_assert_eq!(c_outputs.len(), n);
         Self {
+            n,
             a_inputs,
-            b_inputs,
-            outputs,
-            par_factor,
+            w_inputs,
+            c_outputs,
             id: next_id(),
             meta: NodeMeta::default(),
             tile_size: Some(tile_size),
@@ -2099,28 +2113,28 @@ impl SystolicMatmulT {
     }
 }
 
-impl Node for SystolicMatmulT {
-    impl_default_functions!(visit_systolic_matmul_t);
+impl Node for SystolicArray {
+    impl_default_functions!(visit_systolic_array);
 
     fn get_inputs(&self) -> Vec<EdgeID> {
         self.a_inputs
             .iter()
-            .chain(self.b_inputs.iter())
+            .chain(self.w_inputs.iter())
             .copied()
             .collect()
     }
 
     fn get_outputs(&self) -> Vec<EdgeID> {
-        self.outputs.clone()
+        self.c_outputs.clone()
     }
 
     fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
         rewrite_vec!(self.a_inputs, old_source, new_sources)
-            || rewrite_vec!(self.b_inputs, old_source, new_sources)
+            || rewrite_vec!(self.w_inputs, old_source, new_sources)
     }
 
     fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
-        rewrite_vec!(self.outputs, old_target, new_targets)
+        rewrite_vec!(self.c_outputs, old_target, new_targets)
     }
 
     fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {

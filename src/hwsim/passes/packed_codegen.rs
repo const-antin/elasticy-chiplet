@@ -1172,6 +1172,7 @@ impl ConvertPackedToDynamicBluespecPass {
     fn is_pmu(n:&Box<dyn Node>)->bool{ n.as_any().downcast_ref::<nodes::Bufferize>().is_some() }
     fn is_matmul(n:&Box<dyn Node>)->bool{
         if n.as_any().downcast_ref::<nodes::MatmulT>().is_some() { return true; }
+        if n.as_any().downcast_ref::<nodes::SystolicArray>().is_some() { return true; }
         if let Some(m) = n.as_any().downcast_ref::<nodes::Map>() { return map_is_matmul(m); }
         false
     }

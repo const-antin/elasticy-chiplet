@@ -241,9 +241,40 @@ impl Context for LinearAddressReader {
         let mut idx = [0u32; MAX_RANK];
         let mut tile_i: usize = 0;
 
+        // The two innermost (highest-indexed) active dims form the physical
+        // tile; everything else is the logical-tile iteration whose stop
+        // token we broadcast across every element of the physical tile.
+        let mut is_inner = [false; MAX_RANK];
+        let mut inner_count = 0u32;
+        for d in (0..MAX_RANK).rev() {
+            if meta.active[d] && inner_count < 2 {
+                is_inner[d] = true;
+                inner_count += 1;
+            }
+        }
+        let mut lt_extent = [1u32; MAX_RANK];
+        let mut lt_active = [false; MAX_RANK];
+        for d in 0..MAX_RANK {
+            if !is_inner[d] {
+                lt_extent[d] = meta.extent[d];
+                lt_active[d] = meta.active[d];
+            }
+        }
+
         // BSV run rule — walk indices, emit tiles
         loop {
             let st = stop_of(&idx, &meta.extent, &meta.active);
+
+            let lt_stop = {
+                let mut lt_idx = [0u32; MAX_RANK];
+                for d in 0..MAX_RANK {
+                    if !is_inner[d] {
+                        lt_idx[d] = idx[d];
+                    }
+                }
+                stop_of(&lt_idx, &lt_extent, &lt_active)
+            };
+            
             let at_fin = at_final_pos(&idx, &meta.extent, &meta.active);
             // BSV: Bool willBeDone = ((st == lastDim && lastDim != 0) || atFinalPos);
             let will_done = at_fin;
@@ -257,7 +288,7 @@ impl Context for LinearAddressReader {
                 Message::Tile(TaggedTile {
                     tile: Tile { data },
                     st,
-                    t_st: 0,
+                    t_st: lt_stop,
                     end: will_done,
                 }),
             );

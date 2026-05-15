@@ -303,9 +303,9 @@ impl NodeVisitor for EliminateStreamify{
         Box::new(())
     }
 
-    fn visit_systolic_matmul_t(
+    fn visit_systolic_array(
         &mut self,
-        node: &crate::hwsim::graph::nodes::SystolicMatmulT,
+        node: &crate::hwsim::graph::nodes::SystolicArray,
     ) -> Box<dyn std::any::Any> {
         let outs = node.get_outputs();
         for input in node.get_inputs() {
