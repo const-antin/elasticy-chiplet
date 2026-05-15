@@ -194,17 +194,11 @@ module mkBSV_PMU#(
     PMUFreeList#(OFFCHIP_SETS) oc_freelist <- mkPMUOffChipFreeList;
 
     // VP layer: 6 shadow RegFiles (store, load, misc, evict-search hi/lo, dealloc-dirs)
-    (* ram_style = "distributed" *)
     RegFile#(Bit#(VP_SZ), Maybe#(VPMapping)) v2p_A <- mkRegFileFull;
-    (* ram_style = "distributed" *)
     RegFile#(Bit#(VP_SZ), Maybe#(VPMapping)) v2p_B <- mkRegFileFull;
-    (* ram_style = "distributed" *)
     RegFile#(Bit#(VP_SZ), Maybe#(VPMapping)) v2p_C <- mkRegFileFull;
-    (* ram_style = "distributed" *)
     RegFile#(Bit#(VP_SZ), Maybe#(VPMapping)) v2p_D <- mkRegFileFull;
-    (* ram_style = "distributed" *)
     RegFile#(Bit#(VP_SZ), Maybe#(VPMapping)) v2p_E <- mkRegFileFull;
-    (* ram_style = "distributed" *)
     RegFile#(Bit#(VP_SZ), Maybe#(VPMapping)) v2p_F <- mkRegFileFull;
 
     Reg#(Bool) rg_v2p_inited <- mkReg(False);
@@ -224,13 +218,9 @@ module mkBSV_PMU#(
     endfunction
 
     // Eviction tracking: 4 shadow RegFiles (ops, start, search-hi, search-lo)
-    (* ram_style = "distributed" *)
     RegFile#(Bit#(SETS_LOG), EvictListEntry) ec_A <- mkRegFileFull;
-    (* ram_style = "distributed" *)
     RegFile#(Bit#(SETS_LOG), EvictListEntry) ec_B <- mkRegFileFull;
-    (* ram_style = "distributed" *)
     RegFile#(Bit#(SETS_LOG), EvictListEntry) ec_C <- mkRegFileFull;
-    (* ram_style = "distributed" *)
     RegFile#(Bit#(SETS_LOG), EvictListEntry) ec_D <- mkRegFileFull;
 
     Wire#(Maybe#(Tuple2#(Bit#(SETS_LOG), EvictListEntry))) w_ec_write_req <- mkDWire(tagged Invalid);
