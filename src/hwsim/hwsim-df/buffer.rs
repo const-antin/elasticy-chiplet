@@ -39,6 +39,25 @@ struct RefRepeatState {
     repeat_idx: u8,
 }
 
+/// Whether this buffer fuses retile with the PMU chunk-and-replay path.
+///
+/// Today's two-node downtiler subgraphs can be lowered to a single fused
+/// [`BufferNode`]:
+///
+/// * `GatherThenPmu`: forward retile (gather) feeds chunk-and-replay PMU.
+///   External `data_input` → retile (forward) → internal bridge → PMU →
+///   external `data_output`. `accum_rank` must be `None`.
+/// * `PmuThenScatter`: PMU (optionally with accum) feeds inverse retile
+///   (scatter). External `data_input` → PMU → internal bridge → retile
+///   (inverse) → external `data_output`. `accum_rank` may be set.
+/// * `None`: pure PMU **or** pure retile (today's behavior).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FusedMode {
+    None,
+    GatherThenPmu,
+    PmuThenScatter,
+}
+
 #[context_macro]
 pub struct BufferNode {
     buffer_rank: u8,
@@ -70,6 +89,10 @@ pub struct BufferNode {
 
     // --- Retile mode state ---
     retile_config: Option<RetileConfig>,
+    /// Retile-phase rank: row closes when `t.st >= retile_rank`, and the
+    /// gather emit adds levels at `retile_rank`, `retile_rank+1`,
+    /// `retile_rank+2`. Equals `retile_config.rank` when retile is active.
+    retile_rank: u8,
     /// Per-row storage of ingested tiles (populated during retile ingest).
     row_chains: Vec<Vec<TaggedTile>>,
     /// Tiles being accumulated for the current row during retile ingest.
@@ -81,20 +104,58 @@ pub struct BufferNode {
     /// `n_heads`-row blocks can be emitted as soon as we have rows beyond
     /// them (so we know they are not the final block).
     retile_emit_row_start: usize,
+
+    // --- Fused-mode state ---
+    /// Fusion mode (derived at construction from retile/accum/self_loop fields).
+    fused: FusedMode,
+    /// Bridge queue between phases when `fused != None`. The producer phase
+    /// pushes Tile/End messages here; the consumer phase pops them as if they
+    /// were `data_input`. Unused (always empty) when `fused == None`.
+    retile_bridge: VecDeque<Message>,
+    /// Set once the producer phase has forwarded its terminating `End` token
+    /// into `retile_bridge`. Used by both fused directions to drive
+    /// termination of the consumer phase.
+    bridge_end_forwarded: bool,
 }
 
 impl BufferNode {
+    /// Construct a new buffer node.
+    ///
+    /// * `buffer_rank` — PMU/chunk rank (`st >= buffer_rank` closes a chunk).
+    ///   Ignored by the retile sub-phase; that phase uses `retile_config.rank`.
+    /// * `self_loop_repeat` — number of times to replay each `Ref` on
+    ///   `token_response`. `0` means "no PMU replay activity"; any value
+    ///   `>= 1` means PMU replay is active (and the value `1` is the
+    ///   identity, one Ref per token request, same as today's `.max(1)`).
+    /// * `retile_config` — when set, a retile sub-phase runs. When also
+    ///   combined with active PMU (`self_loop_repeat > 0` or
+    ///   `accum_rank.is_some()`), the node enters **fused** mode and the
+    ///   direction follows `retile_config.inverse`.
+    /// * `accum_rank` — when set, PMU runs in accumulation mode. Only
+    ///   permitted together with retile when `retile_config.inverse == true`
+    ///   (the PmuThenScatter direction).
     pub fn new(
         buffer_rank: u8,
         data_input: Receiver<Message>,
         data_output: Sender<Message>,
         token_request: Receiver<Message>,
         token_response: Sender<Message>,
-        token_ref_repeats: u8,
+        self_loop_repeat: u8,
         retile_config: Option<RetileConfig>,
         accum_rank: Option<u8>,
     ) -> Self {
-        let token_ref_repeats = token_ref_repeats.max(1);
+        let token_ref_repeats = self_loop_repeat.max(1);
+        let retile_rank = retile_config.map_or(0, |c| c.rank);
+        let pmu_active = self_loop_repeat > 0 || accum_rank.is_some();
+        let fused = match retile_config {
+            Some(cfg) if pmu_active && !cfg.inverse => FusedMode::GatherThenPmu,
+            Some(cfg) if pmu_active && cfg.inverse => FusedMode::PmuThenScatter,
+            _ => FusedMode::None,
+        };
+        debug_assert!(
+            !(matches!(fused, FusedMode::GatherThenPmu) && accum_rank.is_some()),
+            "BufferNode: GatherThenPmu does not support accum_rank in v1"
+        );
         let s = Self {
             buffer_rank,
             data_input,
@@ -113,10 +174,14 @@ impl BufferNode {
             accum_buf: Vec::new(),
             accum_pos: 0,
             retile_config,
+            retile_rank,
             row_chains: Vec::new(),
             retile_current_row: Vec::new(),
             retile_saw_end: false,
             retile_emit_row_start: 0,
+            fused,
+            retile_bridge: VecDeque::new(),
+            bridge_end_forwarded: false,
             context_info: ContextInfo::default(),
         };
         s.data_input.attach_receiver(&s);
@@ -185,8 +250,17 @@ impl BufferNode {
 
     /// Greedily accept every available message on `data_input` and
     /// `token_request` without touching any sender (so this never blocks).
+    ///
+    /// In PmuThenScatter mode, `Message::End` from `data_input` is *not*
+    /// forwarded immediately — it's deferred until the PMU producer is
+    /// fully drained (otherwise the bridge would interleave End with later
+    /// replay tiles emitted by `materialize_drains`). The run loop handles
+    /// the deferred End push. We just record that data_input saw End via
+    /// `retile_saw_end`. In all other modes, `End` goes to `output_queue`
+    /// as before.
     fn accept_all_inputs(&mut self) -> bool {
         let mut any = false;
+        let pmu_to_bridge = matches!(self.fused, FusedMode::PmuThenScatter);
         loop {
             let mut progressed = false;
 
@@ -205,11 +279,83 @@ impl BufferNode {
                         }
                     }
                     Message::End => {
-                        self.output_queue.push_back(Message::End);
+                        if pmu_to_bridge {
+                            // Defer: PmuThenScatter forwards End only after
+                            // PMU is fully drained (see run_pmu_then_scatter).
+                            // We detect EOF via `data_input.peek() == Closed`
+                            // once End has been consumed, so no flag here.
+                        } else {
+                            self.output_queue.push_back(Message::End);
+                        }
                     }
                     Message::Ref(_) => panic!("BufferNode: unexpected Ref on data_input"),
                 }
                 self.time.incr_cycles(1);
+                progressed = true;
+            }
+
+            if let PeekResult::Something(el) = self.token_request.peek() {
+                wait_until(&self.time, el.time);
+                let m = self.token_request.dequeue(&self.time).unwrap().data;
+                match m {
+                    Message::Ref(r) => {
+                        if !self.buffers.contains_key(&r.id) {
+                            panic!(
+                                "BufferNode: token_request Ref id {} not in buffers",
+                                r.id
+                            );
+                        }
+                        self.pending_drains.push_back(DrainState {
+                            id: r.id,
+                            token_st: r.st,
+                            dealloc: r.dealloc,
+                        });
+                    }
+                    Message::Tile(_) | Message::End => {
+                        panic!("BufferNode: unexpected Tile/End on token_request")
+                    }
+                }
+                self.time.incr_cycles(1);
+                progressed = true;
+            }
+
+            if !progressed {
+                break;
+            }
+            any = true;
+        }
+        any
+    }
+
+    /// Variant of [`Self::accept_all_inputs`] used by GatherThenPmu fused mode:
+    /// the PMU consumer reads its data tiles from the internal `retile_bridge`
+    /// (filled by the retile sub-phase) instead of `data_input`. Token requests
+    /// are still drained from `token_request`. Bridge reads do not advance time
+    /// (the bridge is in-memory); only `token_request` reads incur a cycle.
+    fn accept_all_inputs_from_bridge(&mut self) -> bool {
+        let mut any = false;
+        loop {
+            let mut progressed = false;
+
+            if let Some(m) = self.retile_bridge.pop_front() {
+                match m {
+                    Message::Tile(t) => {
+                        if let Some(ar) = self.accum_rank {
+                            self.accum_ingest(t, ar);
+                        } else {
+                            self.current_chunk.push(t);
+                            if t.st >= self.buffer_rank {
+                                self.finalize_chunk();
+                            }
+                        }
+                    }
+                    Message::End => {
+                        self.output_queue.push_back(Message::End);
+                    }
+                    Message::Ref(_) => {
+                        panic!("BufferNode (GatherThenPmu): unexpected Ref on bridge")
+                    }
+                }
                 progressed = true;
             }
 
@@ -263,15 +409,29 @@ impl BufferNode {
         Message::Ref(rr)
     }
 
-    /// Expand every pending drain into concrete replay tiles in `output_queue`.
+    /// Expand every pending drain into concrete replay tiles. The destination
+    /// is `output_queue` in pure-PMU / GatherThenPmu modes, and `retile_bridge`
+    /// in PmuThenScatter mode (so the scatter retile sub-phase can consume
+    /// them as if from `data_input`).
     fn materialize_drains(&mut self) {
+        let to_bridge = matches!(self.fused, FusedMode::PmuThenScatter);
         while let Some(d) = self.pending_drains.pop_front() {
-            let vec = self.buffers.get(&d.id).unwrap_or_else(|| {
-                panic!("BufferNode: drain id {} not in buffers", d.id)
-            });
+            // Take ownership of the chunk so the borrow on `self.buffers`
+            // doesn't conflict with the mutable push into the sink below.
+            let vec: Vec<TaggedTile> = if d.dealloc {
+                self.buffers.remove(&d.id).unwrap_or_else(|| {
+                    panic!("BufferNode: drain id {} not in buffers", d.id)
+                })
+            } else {
+                self.buffers
+                    .get(&d.id)
+                    .unwrap_or_else(|| {
+                        panic!("BufferNode: drain id {} not in buffers", d.id)
+                    })
+                    .clone()
+            };
             let len = vec.len();
-            for idx in 0..len {
-                let t = vec[idx];
+            for (idx, t) in vec.iter().enumerate() {
                 let last_tile = idx == len - 1;
                 let st_out = if last_tile && d.dealloc {
                     self.buffer_rank.saturating_add(d.token_st)
@@ -281,15 +441,17 @@ impl BufferNode {
                     t.st
                 };
                 let end = t.end && last_tile && d.dealloc;
-                self.output_queue.push_back(Message::Tile(TaggedTile {
+                let msg = Message::Tile(TaggedTile {
                     tile: t.tile,
                     st: st_out,
                     t_st: t.t_st,
                     end,
-                }));
-            }
-            if d.dealloc {
-                self.buffers.remove(&d.id);
+                });
+                if to_bridge {
+                    self.retile_bridge.push_back(msg);
+                } else {
+                    self.output_queue.push_back(msg);
+                }
             }
         }
     }
@@ -299,22 +461,37 @@ impl BufferNode {
     // -----------------------------------------------------------------------
 
     /// Ingest one tile into per-row storage. When a row is complete (signalled
-    /// by `st >= buffer_rank`), finalize it and push to `row_chains`.
+    /// by `st >= retile_rank`), finalize it and push to `row_chains`.
     fn retile_ingest(&mut self, t: TaggedTile) {
         self.retile_current_row.push(t);
-        if t.st >= self.buffer_rank {
+        if t.st >= self.retile_rank {
             let row = std::mem::take(&mut self.retile_current_row);
             self.row_chains.push(row);
         }
     }
 
     /// Streaming retile-emit: push as many ready blocks as possible into
-    /// `output_queue` without waiting for the full input to arrive. A block
-    /// of `n_heads` rows is "ready" once we've ingested at least one row
-    /// beyond it (so we know it isn't the final block). When `finalize` is
-    /// `true`, also emit any remaining/partial trailing block, applying the
-    /// `last_overall` st override on the very last tile.
+    /// `output_queue` without waiting for the full input to arrive. See
+    /// [`Self::try_retile_emit_pending_into`] for the implementation.
     fn try_retile_emit_pending(&mut self, finalize: bool) {
+        // Take output_queue out so we can pass &mut to the inner fn alongside
+        // &self.row_chains.
+        let mut sink = std::mem::take(&mut self.output_queue);
+        self.try_retile_emit_pending_into(&mut sink, finalize);
+        self.output_queue = sink;
+    }
+
+    /// Same as [`Self::try_retile_emit_pending`] but pushes the produced
+    /// tiles into the caller-provided `sink` instead of `self.output_queue`.
+    ///
+    /// Used by fused mode to route the retile sub-phase's emit into the
+    /// internal `retile_bridge` (GatherThenPmu) or into `output_queue`
+    /// (pure retile / PmuThenScatter).
+    fn try_retile_emit_pending_into(
+        &mut self,
+        sink: &mut VecDeque<Message>,
+        finalize: bool,
+    ) {
         let cfg = match self.retile_config {
             Some(c) => c,
             None => return,
@@ -326,6 +503,7 @@ impl BufferNode {
         // true`): pass `orig.st` through with those 2 levels *stripped*, undoing
         // a prior gather.
         let is_inverse = cfg.inverse;
+        let retile_rank = self.retile_rank;
 
         loop {
             let total_rows = self.row_chains.len();
@@ -372,41 +550,27 @@ impl BufferNode {
                         let st = if is_inverse {
                             // Strip the 2 inner stop-token levels that the
                             // forward retile added. The forward emits the inner
-                            // "tile-end" level at `buffer_rank + 1` and the
+                            // "tile-end" level at `retile_rank + 1` and the
                             // outer "tile-row-end"/`last_overall` levels at
-                            // `buffer_rank + 2` / `orig.st + 2`. We undo that
-                            // by subtracting 1 when `orig.st >= buffer_rank + 1`
-                            // and an additional 1 when `orig.st >= buffer_rank + 3`
-                            // (i.e. when the original token also carried a
-                            // higher outer boundary that the forward shifted up).
+                            // `retile_rank + 2` / `orig.st + 2`. We undo that
+                            // by subtracting 3 from `orig.st` and adding back
+                            // 1 at the block tail.
                             let mut s = orig.st;
-                            // println!("id: {}, orig.st: {}", self.id, orig.st);
-                            // println!("block size: {}", block_size);
-                            // println!("burst: {}", burst);
-                            if (head+1) % block_size == 0 {
+                            if (head + 1) % block_size == 0 {
                                 s = s.saturating_sub(3);
                                 s = s.saturating_add(1);
                             } else {
                                 s = s.saturating_sub(3);
                             }
-                            println!("id: {}, s: {}", self.id, s);
-                            s // orig.st.saturating_sub(3) + (head % block_size == 0 ? 1 : 0)
-                            
-                            // if orig.st >= self.buffer_rank + 1 {
-                            //     s = s.saturating_sub(1);
-                            // }
-                            // if orig.st >= self.buffer_rank + 3 {
-                            //     s = s.saturating_sub(1);
-                            // }
-                            // s
+                            s
                         } else if last_overall {
                             orig.st + 2
                         } else if last_in_tile_row {
-                            self.buffer_rank + 2
+                            retile_rank + 2
                         } else if last_in_tile {
-                            self.buffer_rank + 1
+                            retile_rank + 1
                         } else if last_in_burst {
-                            self.buffer_rank
+                            retile_rank
                         } else {
                             0
                         };
@@ -417,7 +581,7 @@ impl BufferNode {
                             last_overall && self.retile_saw_end
                         };
 
-                        self.output_queue.push_back(Message::Tile(TaggedTile {
+                        sink.push_back(Message::Tile(TaggedTile {
                             tile: orig.tile,
                             st,
                             t_st: orig.t_st,
@@ -431,9 +595,8 @@ impl BufferNode {
         }
     }
 
-    /// Main loop for retile mode: incrementally ingest and emit so that
-    /// downstream consumers see retiled tiles as soon as enough rows have
-    /// been buffered, rather than waiting for `data_input` to close.
+    /// Main loop for **pure retile** mode (today's behavior):
+    /// `data_input` → retile → `data_output`.
     fn run_retile(&mut self) {
         loop {
             // ---- Phase 1: greedily ingest all available tiles ----
@@ -503,15 +666,11 @@ impl BufferNode {
             }
         }
     }
-}
 
-impl Context for BufferNode {
-    fn init(&mut self) {}
-
-    fn run(&mut self) {
-        if self.retile_config.is_some() {
-            return self.run_retile();
-        }
+    /// Pure-PMU main loop (today's behavior): drains `data_input` and
+    /// `token_request`, finalizes chunks, replays via `materialize_drains`,
+    /// and emits to `data_output` / `token_response`.
+    fn run_pmu(&mut self) {
         loop {
             // ---- Phase 1: greedily accept all available inputs (never blocks) ----
             self.accept_all_inputs();
@@ -520,30 +679,7 @@ impl Context for BufferNode {
             self.materialize_drains();
 
             // ---- Phase 3: send pending Ref(s) on token_response (may block; then re-accept) ----
-            if let Some(st) = self.ref_repeat.as_ref() {
-                let n = self.token_ref_repeats;
-                let msg = Self::ref_message_for_repeat(&st.base, st.repeat_idx, n);
-                enqueue_now(&self.time, &self.token_response, msg);
-            }
-            if let Some(st) = self.ref_repeat.as_mut() {
-                let n = self.token_ref_repeats;
-                st.repeat_idx = st.repeat_idx.saturating_add(1);
-                if st.repeat_idx >= n {
-                    self.ref_repeat = None;
-                }
-                self.time.incr_cycles(1);
-                continue;
-            }
-            if let Some(r) = self.pending_refs.pop_front() {
-                if self.token_ref_repeats <= 1 {
-                    enqueue_now(&self.time, &self.token_response, Message::Ref(r));
-                } else {
-                    self.ref_repeat = Some(RefRepeatState {
-                        base: r,
-                        repeat_idx: 0,
-                    });
-                }
-                self.time.incr_cycles(1);
+            if self.try_send_one_ref_or_repeat() {
                 continue;
             }
 
@@ -563,50 +699,9 @@ impl Context for BufferNode {
             // outstanding work, we can terminate without waiting on
             // token_request to close (it never closes when token_response is
             // wired back to it through the same channel).
-            let internal_idle = self.current_chunk.is_empty()
-                && self.accum_buf.is_empty()
-                && self.buffers.is_empty()
-                && self.pending_refs.is_empty()
-                && self.pending_drains.is_empty()
-                && self.output_queue.is_empty()
-                && self.ref_repeat.is_none();
+            let internal_idle = self.pmu_internal_idle();
             if dp_closed && (tp_closed || internal_idle) {
-                // Complete in-flight ref expansion
-                while self.ref_repeat.is_some() {
-                    let (msg, done) = {
-                        let st = self.ref_repeat.as_ref().unwrap();
-                        let n = self.token_ref_repeats;
-                        let msg = Self::ref_message_for_repeat(&st.base, st.repeat_idx, n);
-                        let next_idx = st.repeat_idx.saturating_add(1);
-                        let done = next_idx >= n;
-                        (msg, done)
-                    };
-                    enqueue_now(&self.time, &self.token_response, msg);
-                    if done {
-                        self.ref_repeat = None;
-                    } else if let Some(st) = self.ref_repeat.as_mut() {
-                        st.repeat_idx = st.repeat_idx.saturating_add(1);
-                    }
-                    self.time.incr_cycles(1);
-                }
-                // Flush remaining Refs.
-                while let Some(r) = self.pending_refs.pop_front() {
-                    let n = self.token_ref_repeats;
-                    if n <= 1 {
-                        enqueue_now(&self.time, &self.token_response, Message::Ref(r));
-                    } else {
-                        for repeat_idx in 0..n {
-                            let msg = Self::ref_message_for_repeat(&r, repeat_idx, n);
-                            enqueue_now(&self.time, &self.token_response, msg);
-                        }
-                    }
-                    self.time.incr_cycles(1);
-                }
-                // Flush remaining output.
-                while let Some(msg) = self.output_queue.pop_front() {
-                    enqueue_now(&self.time, &self.data_output, msg);
-                    self.time.incr_cycles(1);
-                }
+                self.flush_pmu_on_terminate();
                 if !self.current_chunk.is_empty() {
                     panic!("BufferNode: data_input closed with partial chunk");
                 }
@@ -637,6 +732,351 @@ impl Context for BufferNode {
             } else {
                 self.time.incr_cycles(1);
             }
+        }
+    }
+
+    /// True iff PMU sub-state holds no in-flight work.
+    fn pmu_internal_idle(&self) -> bool {
+        self.current_chunk.is_empty()
+            && self.accum_buf.is_empty()
+            && self.buffers.is_empty()
+            && self.pending_refs.is_empty()
+            && self.pending_drains.is_empty()
+            && self.output_queue.is_empty()
+            && self.ref_repeat.is_none()
+    }
+
+    /// Try to send one Ref (or one step of an in-flight ref repeat) on
+    /// `token_response`. Returns `true` if something was sent (caller should
+    /// `continue` the main loop) or `false` if there were no pending refs.
+    fn try_send_one_ref_or_repeat(&mut self) -> bool {
+        if let Some(st) = self.ref_repeat.as_ref() {
+            let n = self.token_ref_repeats;
+            let msg = Self::ref_message_for_repeat(&st.base, st.repeat_idx, n);
+            enqueue_now(&self.time, &self.token_response, msg);
+        }
+        if let Some(st) = self.ref_repeat.as_mut() {
+            let n = self.token_ref_repeats;
+            st.repeat_idx = st.repeat_idx.saturating_add(1);
+            if st.repeat_idx >= n {
+                self.ref_repeat = None;
+            }
+            self.time.incr_cycles(1);
+            return true;
+        }
+        if let Some(r) = self.pending_refs.pop_front() {
+            if self.token_ref_repeats <= 1 {
+                enqueue_now(&self.time, &self.token_response, Message::Ref(r));
+            } else {
+                self.ref_repeat = Some(RefRepeatState {
+                    base: r,
+                    repeat_idx: 0,
+                });
+            }
+            self.time.incr_cycles(1);
+            return true;
+        }
+        false
+    }
+
+    /// Drain any remaining refs / output messages on termination (mirrors
+    /// the trailing work block of the original pure-PMU loop).
+    fn flush_pmu_on_terminate(&mut self) {
+        // Complete in-flight ref expansion.
+        while self.ref_repeat.is_some() {
+            let (msg, done) = {
+                let st = self.ref_repeat.as_ref().unwrap();
+                let n = self.token_ref_repeats;
+                let msg = Self::ref_message_for_repeat(&st.base, st.repeat_idx, n);
+                let next_idx = st.repeat_idx.saturating_add(1);
+                let done = next_idx >= n;
+                (msg, done)
+            };
+            enqueue_now(&self.time, &self.token_response, msg);
+            if done {
+                self.ref_repeat = None;
+            } else if let Some(st) = self.ref_repeat.as_mut() {
+                st.repeat_idx = st.repeat_idx.saturating_add(1);
+            }
+            self.time.incr_cycles(1);
+        }
+        // Flush remaining Refs.
+        while let Some(r) = self.pending_refs.pop_front() {
+            let n = self.token_ref_repeats;
+            if n <= 1 {
+                enqueue_now(&self.time, &self.token_response, Message::Ref(r));
+            } else {
+                for repeat_idx in 0..n {
+                    let msg = Self::ref_message_for_repeat(&r, repeat_idx, n);
+                    enqueue_now(&self.time, &self.token_response, msg);
+                }
+            }
+            self.time.incr_cycles(1);
+        }
+        // Flush remaining output to data_output (pure-PMU / GatherThenPmu).
+        while let Some(msg) = self.output_queue.pop_front() {
+            enqueue_now(&self.time, &self.data_output, msg);
+            self.time.incr_cycles(1);
+        }
+    }
+
+    /// Fused **GatherThenPmu**: retile (forward) feeds PMU chunk-and-replay.
+    ///
+    /// External `data_input` → retile (forward) → `retile_bridge` → PMU →
+    /// external `data_output`. `token_request` / `token_response` are the
+    /// real external channels driving the PMU self-loop.
+    fn run_gather_then_pmu(&mut self) {
+        loop {
+            // ---- Phase A: drain data_input into retile rows ----
+            loop {
+                match self.data_input.peek() {
+                    PeekResult::Something(el) => {
+                        wait_until(&self.time, el.time);
+                        let m = self.data_input.dequeue(&self.time).unwrap().data;
+                        match m {
+                            Message::Tile(t) => self.retile_ingest(t),
+                            Message::End => self.retile_saw_end = true,
+                            Message::Ref(_) => {
+                                panic!("BufferNode (GatherThenPmu): unexpected Ref on data_input")
+                            }
+                        }
+                        self.time.incr_cycles(1);
+                    }
+                    PeekResult::Nothing(_) | PeekResult::Closed => break,
+                }
+            }
+
+            let dp = self.data_input.peek();
+            let dp_closed = matches!(dp, PeekResult::Closed);
+            if dp_closed && !self.retile_current_row.is_empty() {
+                let row = std::mem::take(&mut self.retile_current_row);
+                self.row_chains.push(row);
+            }
+
+            // ---- Phase B: emit ready retile blocks into the bridge ----
+            let mut bridge = std::mem::take(&mut self.retile_bridge);
+            self.try_retile_emit_pending_into(&mut bridge, dp_closed);
+            self.retile_bridge = bridge;
+            if dp_closed
+                && self.retile_emit_row_start == self.row_chains.len()
+                && self.retile_saw_end
+                && !self.bridge_end_forwarded
+            {
+                self.retile_bridge.push_back(Message::End);
+                self.bridge_end_forwarded = true;
+            }
+
+            // ---- Phase C: PMU consumes from the bridge + token_request ----
+            self.accept_all_inputs_from_bridge();
+            self.materialize_drains();
+
+            // ---- Phase D: send a Ref or one output tile (may block) ----
+            if self.try_send_one_ref_or_repeat() {
+                continue;
+            }
+            if let Some(msg) = self.output_queue.pop_front() {
+                enqueue_now(&self.time, &self.data_output, msg);
+                self.time.incr_cycles(1);
+                continue;
+            }
+
+            // ---- Termination ----
+            let tp = self.token_request.peek();
+            let tp_closed = matches!(tp, PeekResult::Closed);
+            let producer_drained = dp_closed
+                && self.retile_emit_row_start == self.row_chains.len()
+                && self.retile_current_row.is_empty();
+            let bridge_drained = self.retile_bridge.is_empty();
+            let pmu_idle = self.pmu_internal_idle();
+            if producer_drained && bridge_drained && (tp_closed || pmu_idle) {
+                self.flush_pmu_on_terminate();
+                if !self.current_chunk.is_empty() {
+                    panic!(
+                        "BufferNode (GatherThenPmu): data_input closed with partial chunk"
+                    );
+                }
+                if !self.buffers.is_empty() {
+                    panic!(
+                        "BufferNode (GatherThenPmu): channels closed with {} unreplayed buffer(s)",
+                        self.buffers.len()
+                    );
+                }
+                return;
+            }
+
+            // ---- Idle: advance time toward earliest external proof ----
+            let mut proof = None;
+            if let PeekResult::Nothing(t) = dp {
+                proof = Some(t);
+            }
+            if let PeekResult::Nothing(t) = tp {
+                proof = Some(match proof {
+                    Some(u) => if u.time() <= t.time() { u } else { t },
+                    None => t,
+                });
+            }
+            if let Some(t) = proof {
+                advance_on_nothing(&self.time, t);
+            } else if dp_closed && tp_closed {
+                return;
+            } else {
+                self.time.incr_cycles(1);
+            }
+        }
+    }
+
+    /// Drain `retile_bridge` into retile-phase row chains. Bridge reads are
+    /// time-free (in-memory). End on the bridge sets `retile_saw_end` but
+    /// does *not* re-set `bridge_end_forwarded` — only the producer side
+    /// flips that flag.
+    fn retile_drain_bridge(&mut self) {
+        while let Some(m) = self.retile_bridge.pop_front() {
+            match m {
+                Message::Tile(t) => self.retile_ingest(t),
+                Message::End => self.retile_saw_end = true,
+                Message::Ref(_) => {
+                    panic!("BufferNode (PmuThenScatter): unexpected Ref on bridge")
+                }
+            }
+        }
+    }
+
+    /// True iff PMU sub-state holds no in-flight producer work. Stricter
+    /// than [`Self::pmu_internal_idle`] only insofar as it also requires
+    /// `pending_refs` to be drained (i.e. all chunks have already been
+    /// announced via Refs). Output_queue is *not* checked because in
+    /// PmuThenScatter mode the PMU sub-phase emits into `retile_bridge`,
+    /// not `output_queue`.
+    fn pmu_producer_idle(&self) -> bool {
+        self.current_chunk.is_empty()
+            && self.accum_buf.is_empty()
+            && self.buffers.is_empty()
+            && self.pending_refs.is_empty()
+            && self.pending_drains.is_empty()
+            && self.ref_repeat.is_none()
+    }
+
+    /// Fused **PmuThenScatter**: PMU (with optional accum) feeds inverse retile.
+    ///
+    /// External `data_input` → PMU (chunk/accum + replay) → `retile_bridge`
+    /// → retile (inverse / scatter) → external `data_output`. The PMU
+    /// `token_request` / `token_response` are the real external channels
+    /// driving the PMU self-loop; the retile phase sees the bridge in place
+    /// of `data_input`.
+    fn run_pmu_then_scatter(&mut self) {
+        loop {
+            // ---- Phase A: PMU consumes data_input + token_request ----
+            self.accept_all_inputs();
+            self.materialize_drains();
+
+            // ---- Phase B: send refs (token_response) ----
+            if self.try_send_one_ref_or_repeat() {
+                continue;
+            }
+
+            // ---- Phase B': flag bridge EOF once the PMU producer is fully
+            //                drained. We do NOT push Message::End into the
+            //                bridge: the pre-fusion two-node setup also did
+            //                not emit `Message::End` on `psum_out_targets[m]`
+            //                (the scatter input channel simply closed). The
+            //                `bridge_end_forwarded` flag plays the role of
+            //                "sender side dropped" so the retile sub-phase
+            //                knows no more tiles will arrive.
+            let dp_closed = matches!(self.data_input.peek(), PeekResult::Closed);
+            if dp_closed && self.pmu_producer_idle() && !self.bridge_end_forwarded {
+                self.bridge_end_forwarded = true;
+            }
+
+            // ---- Phase C: scatter retile consumes the bridge ----
+            self.retile_drain_bridge();
+            // The bridge is "EOF" once the PMU has marked it so AND it's
+            // empty. Because the End is now pushed only after PMU is fully
+            // idle, no more replay tiles can arrive after End.
+            let bridge_eof = self.bridge_end_forwarded && self.retile_bridge.is_empty();
+            if bridge_eof && !self.retile_current_row.is_empty() {
+                let row = std::mem::take(&mut self.retile_current_row);
+                self.row_chains.push(row);
+            }
+
+            // ---- Phase D: emit ready retile blocks into output_queue ----
+            let mut sink = std::mem::take(&mut self.output_queue);
+            self.try_retile_emit_pending_into(&mut sink, bridge_eof);
+            self.output_queue = sink;
+
+            // ---- Phase E: send one output tile (may block; then re-accept) ----
+            if let Some(msg) = self.output_queue.pop_front() {
+                enqueue_now(&self.time, &self.data_output, msg);
+                self.time.incr_cycles(1);
+                continue;
+            }
+
+            // ---- Termination ----
+            let dp = self.data_input.peek();
+            let tp = self.token_request.peek();
+            let dp_closed = matches!(dp, PeekResult::Closed);
+            let tp_closed = matches!(tp, PeekResult::Closed);
+            let producer_idle = self.pmu_producer_idle();
+            let retile_drained = self.retile_emit_row_start == self.row_chains.len()
+                && self.retile_current_row.is_empty();
+            if dp_closed
+                && producer_idle
+                && self.bridge_end_forwarded
+                && self.retile_bridge.is_empty()
+                && retile_drained
+                && self.output_queue.is_empty()
+                && (tp_closed || producer_idle)
+            {
+                // Note: we deliberately do *not* emit `Message::End` on
+                // data_output here. The pre-fusion two-node baseline did
+                // not emit End on the scatter's data_output either — the
+                // channel simply closed when the context returned. Mirror
+                // that behavior so downstream consumers see byte-identical
+                // streams.
+                if !self.current_chunk.is_empty() {
+                    panic!(
+                        "BufferNode (PmuThenScatter): data_input closed with partial chunk"
+                    );
+                }
+                if !self.buffers.is_empty() {
+                    panic!(
+                        "BufferNode (PmuThenScatter): channels closed with {} unreplayed buffer(s)",
+                        self.buffers.len()
+                    );
+                }
+                return;
+            }
+
+            // ---- Idle: advance time toward earliest external proof ----
+            let mut proof = None;
+            if let PeekResult::Nothing(t) = dp {
+                proof = Some(t);
+            }
+            if let PeekResult::Nothing(t) = tp {
+                proof = Some(match proof {
+                    Some(u) => if u.time() <= t.time() { u } else { t },
+                    None => t,
+                });
+            }
+            if let Some(t) = proof {
+                advance_on_nothing(&self.time, t);
+            } else if dp_closed && tp_closed {
+                return;
+            } else {
+                self.time.incr_cycles(1);
+            }
+        }
+    }
+}
+
+impl Context for BufferNode {
+    fn init(&mut self) {}
+
+    fn run(&mut self) {
+        match self.fused {
+            FusedMode::None if self.retile_config.is_some() => self.run_retile(),
+            FusedMode::None => self.run_pmu(),
+            FusedMode::GatherThenPmu => self.run_gather_then_pmu(),
+            FusedMode::PmuThenScatter => self.run_pmu_then_scatter(),
         }
     }
 }
@@ -766,13 +1206,14 @@ mod tests {
             s_out,
             r_tok_req,
             s_tok_rsp,
-            1,
+            0,
             Some(RetileConfig {
                 n_heads: 2,
                 burst: 2,
                 source_tile: 1,
                 target_tile: 2,
                 inverse: false,
+                rank: 1,
             }),
             None,
         ));
@@ -824,13 +1265,14 @@ mod tests {
             s_out,
             r_tok_req,
             s_tok_rsp,
-            1,
+            0,
             Some(RetileConfig {
                 n_heads: 4,
                 burst: 4,
                 source_tile: 1,
                 target_tile: 4,
                 inverse: false,
+                rank: 1,
             }),
             None,
         ));
@@ -894,13 +1336,14 @@ mod tests {
             s_out,
             r_tok_req,
             s_tok_rsp,
-            1,
+            0,
             Some(RetileConfig {
                 n_heads: T as u8,
                 burst: T as u8,
                 source_tile: 1,
                 target_tile: T as u8,
                 inverse: false,
+                rank: 1,
             }),
             None,
         ));
@@ -982,13 +1425,14 @@ mod tests {
             s_mid,
             r_tok1_req,
             s_tok1_rsp,
-            1,
+            0,
             Some(RetileConfig {
                 n_heads: T as u8,
                 burst: T as u8,
                 source_tile: 1,
                 target_tile: T as u8,
                 inverse: false,
+                rank: 1,
             }),
             None,
         ));
@@ -1006,13 +1450,14 @@ mod tests {
             s_out,
             r_tok2_req,
             s_tok2_rsp,
-            1,
+            0,
             Some(RetileConfig {
                 n_heads: TILES_PER_DIM as u8,
                 burst: T as u8,
                 source_tile: T as u8,
                 target_tile: 1,
                 inverse: false,
+                rank: 2,
             }),
             None,
         ));
@@ -1085,13 +1530,14 @@ mod tests {
             s_out,
             r_tok_req,
             s_tok_rsp,
-            1,
+            0,
             Some(RetileConfig {
                 n_heads: N_HEADS as u8,
                 burst: BURST as u8,
                 source_tile: 1,
                 target_tile: N_HEADS as u8,
                 inverse: false,
+                rank: 1,
             }),
             None,
         ));
@@ -1180,13 +1626,14 @@ mod tests {
             s_out,
             r_tok_req,
             s_tok_rsp,
-            1,
+            0,
             Some(RetileConfig {
                 n_heads: N_HEADS as u8,
                 burst: BURST as u8,
                 source_tile: 1,
                 target_tile: N_HEADS as u8,
                 inverse: false,
+                rank: 1,
             }),
             None,
         ));
@@ -1314,13 +1761,14 @@ mod tests {
             s_out,
             r_tok, // token_request: receives from the self-loop
             s_tok, // token_response: feeds the self-loop
-            1,
+            0,
             Some(RetileConfig {
                 n_heads: 2,
                 burst: 2,
                 source_tile: 2,
                 target_tile: 1,
                 inverse: false,
+                rank: 1,
             }),
             None,
         ));
@@ -1458,5 +1906,271 @@ mod tests {
 
         assert_eq!(got.len(), 8, "output should be 2×2×2 = 8 tiles");
         assert_eq!(got, expected, "accum_rank=3 on [2,3,2,2] mismatch");
+    }
+
+    // -----------------------------------------------------------------------
+    // Fused-mode equivalence tests
+    //
+    // These tests build two pipelines:
+    //   * a "two-node" baseline matching today's downtiler subgraph, and
+    //   * a single fused `BufferNode` configured with the equivalent
+    //     `RetileConfig` + PMU settings,
+    // feed both with identical inputs, and assert their outputs match.
+    // -----------------------------------------------------------------------
+
+    /// Run one pipeline (no fission of `input_msgs`) and return the collected
+    /// `(data, st, end)` tuples emitted on the data_output channel.
+    fn run_one_buffer(
+        buffer_rank: u8,
+        self_loop_repeat: u8,
+        retile: Option<RetileConfig>,
+        accum_rank: Option<u8>,
+        input_msgs: Vec<Message>,
+    ) -> Vec<(u128, u8, bool)> {
+        let mut pb = ProgramBuilder::default();
+        let (s_data, r_data) = pb.unbounded::<Message>();
+        let (s_out, r_out) = pb.unbounded::<Message>();
+        let (s_tok, r_tok) = pb.unbounded::<Message>();
+        pb.add_child(GeneratorContext::new(
+            move || Box::new(input_msgs.into_iter()),
+            s_data,
+        ));
+        let results = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        pb.add_child(Collector::new(r_out, results.clone()));
+        pb.add_child(BufferNode::new(
+            buffer_rank,
+            r_data,
+            s_out,
+            r_tok,
+            s_tok,
+            self_loop_repeat,
+            retile,
+            accum_rank,
+        ));
+        let executed = pb
+            .initialize(Default::default())
+            .unwrap()
+            .run(RunOptions::default());
+        executed.elapsed_cycles();
+        let res = results.lock().unwrap();
+        res.iter()
+            .filter_map(|m| match m {
+                Message::Tile(t) => Some((t.tile.data, t.st, t.end)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Run a two-node pipeline: Generator → Buffer_A (retile only) →
+    /// mid_ch → Buffer_B (PMU chunk-and-replay) → Collector.
+    fn run_two_node_gather_then_pmu(
+        retile_buffer_rank: u8,
+        retile: RetileConfig,
+        pmu_buffer_rank: u8,
+        pmu_self_loop_repeat: u8,
+        input_msgs: Vec<Message>,
+    ) -> Vec<(u128, u8, bool)> {
+        let mut pb = ProgramBuilder::default();
+        let (s_in, r_in) = pb.unbounded::<Message>();
+        let (s_mid, r_mid) = pb.unbounded::<Message>();
+        let (s_out, r_out) = pb.unbounded::<Message>();
+        let (s_tok_a, r_tok_a) = pb.unbounded::<Message>();
+        let (s_tok_a_rsp, r_tok_a_rsp) = pb.unbounded::<Message>();
+        let (s_tok_b, r_tok_b) = pb.unbounded::<Message>();
+        pb.add_child(GeneratorContext::new(
+            move || Box::new(input_msgs.into_iter()),
+            s_in,
+        ));
+        let results = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        pb.add_child(Collector::new(r_out, results.clone()));
+        dead_sender(&mut pb, s_tok_a);
+        dead_receiver(&mut pb, r_tok_a_rsp);
+        // A: pure retile
+        pb.add_child(BufferNode::new(
+            retile_buffer_rank,
+            r_in,
+            s_mid,
+            r_tok_a,
+            s_tok_a_rsp,
+            0, // self_loop_repeat=0 → pure retile
+            Some(retile),
+            None,
+        ));
+        // B: pure PMU chunk-and-replay (self-loop token channel)
+        pb.add_child(BufferNode::new(
+            pmu_buffer_rank,
+            r_mid,
+            s_out,
+            r_tok_b,
+            s_tok_b,
+            pmu_self_loop_repeat,
+            None,
+            None,
+        ));
+        let executed = pb
+            .initialize(Default::default())
+            .unwrap()
+            .run(RunOptions::default());
+        executed.elapsed_cycles();
+        let res = results.lock().unwrap();
+        res.iter()
+            .filter_map(|m| match m {
+                Message::Tile(t) => Some((t.tile.data, t.st, t.end)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Run a two-node pipeline: Generator → Buffer_A (PMU accum + replay) →
+    /// mid_ch → Buffer_B (inverse retile) → Collector.
+    fn run_two_node_pmu_then_scatter(
+        pmu_buffer_rank: u8,
+        pmu_self_loop_repeat: u8,
+        pmu_accum_rank: Option<u8>,
+        scatter_buffer_rank: u8,
+        scatter: RetileConfig,
+        input_msgs: Vec<Message>,
+    ) -> Vec<(u128, u8, bool)> {
+        let mut pb = ProgramBuilder::default();
+        let (s_in, r_in) = pb.unbounded::<Message>();
+        let (s_mid, r_mid) = pb.unbounded::<Message>();
+        let (s_out, r_out) = pb.unbounded::<Message>();
+        let (s_tok_a, r_tok_a) = pb.unbounded::<Message>();
+        let (s_tok_b, r_tok_b) = pb.unbounded::<Message>();
+        let (s_tok_b_rsp, r_tok_b_rsp) = pb.unbounded::<Message>();
+        pb.add_child(GeneratorContext::new(
+            move || Box::new(input_msgs.into_iter()),
+            s_in,
+        ));
+        let results = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        pb.add_child(Collector::new(r_out, results.clone()));
+        dead_sender(&mut pb, s_tok_b);
+        dead_receiver(&mut pb, r_tok_b_rsp);
+        // A: PMU chunk-and-replay (with optional accum), self-loop
+        pb.add_child(BufferNode::new(
+            pmu_buffer_rank,
+            r_in,
+            s_mid,
+            r_tok_a,
+            s_tok_a,
+            pmu_self_loop_repeat,
+            None,
+            pmu_accum_rank,
+        ));
+        // B: pure scatter retile
+        pb.add_child(BufferNode::new(
+            scatter_buffer_rank,
+            r_mid,
+            s_out,
+            r_tok_b,
+            s_tok_b_rsp,
+            0, // self_loop_repeat=0 → pure retile
+            Some(scatter),
+            None,
+        ));
+        let executed = pb
+            .initialize(Default::default())
+            .unwrap()
+            .run(RunOptions::default());
+        executed.elapsed_cycles();
+        let res = results.lock().unwrap();
+        res.iter()
+            .filter_map(|m| match m {
+                Message::Tile(t) => Some((t.tile.data, t.st, t.end)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// GatherThenPmu fusion is functionally equivalent to two cascaded nodes:
+    /// pure forward retile followed by pure PMU chunk-and-replay.
+    #[test]
+    fn fused_gather_then_pmu_matches_two_node() {
+        // 4×4 input grid, row-major, with st=1 at row ends and st=8 at the
+        // very last element (mimics what address_readers produces for tiny
+        // 4D shapes). Retile gathers 2×2 tiles; PMU chunks at st≥3 (which is
+        // what the gather emits at tile-row ends) and replays each chunk
+        // twice (so the replays are tagged with the post-PMU st pattern).
+        let mut input: Vec<Message> = Vec::new();
+        for row in 0..4 {
+            for col in 0..4 {
+                let val = (row * 4 + col) as u128;
+                let end = row == 3 && col == 3;
+                let st: u8 = if end {
+                    8
+                } else if col == 3 {
+                    1
+                } else {
+                    0
+                };
+                input.push(tile_msg(val, st, 0, end));
+            }
+        }
+
+        let retile = RetileConfig {
+            n_heads: 2,
+            burst: 2,
+            source_tile: 1,
+            target_tile: 2,
+            inverse: false,
+            rank: 1,
+        };
+
+        let two = run_two_node_gather_then_pmu(1, retile, 3, 2, input.clone());
+        let one = run_one_buffer(3, 2, Some(retile), None, input);
+
+        assert_eq!(one.len(), two.len(), "tile count mismatch");
+        assert_eq!(one, two, "fused GatherThenPmu must match two-node baseline");
+    }
+
+    /// PmuThenScatter fusion is functionally equivalent to two cascaded nodes:
+    /// PMU (with accum) followed by pure inverse retile.
+    #[test]
+    fn fused_pmu_then_scatter_matches_two_node() {
+        // 8 sub-pieces of 4 elements each, mimicking the output side of the
+        // downtiler: many tiles per "row", accum_rank=5 closes a chunk.
+        //
+        // Stop tokens form an [N, 4]-style hierarchy: st=0 within a 4-element
+        // sub-piece, st=4 at the end of each sub-piece, and st=5 at the very
+        // last element (forces accum drain).
+        const N_SUBPIECES: u32 = 8;
+        const SUBPIECE_LEN: u32 = 4;
+        let total = N_SUBPIECES * SUBPIECE_LEN;
+        let mut input: Vec<Message> = Vec::new();
+        for i in 0..total {
+            let in_sub = i % SUBPIECE_LEN;
+            let last_in_sub = in_sub + 1 == SUBPIECE_LEN;
+            let last_overall = i + 1 == total;
+            let st: u8 = if last_overall {
+                5
+            } else if last_in_sub {
+                4
+            } else {
+                0
+            };
+            input.push(tile_msg(i as u128, st, 0, last_overall));
+        }
+
+        let scatter = RetileConfig {
+            n_heads: 2,
+            burst: 1,
+            source_tile: 4,
+            target_tile: 1,
+            inverse: true,
+            rank: 1,
+        };
+
+        let two = run_two_node_pmu_then_scatter(
+            2,           // PMU buffer_rank
+            1,           // self_loop_repeat
+            Some(5),     // accum_rank
+            1,           // scatter buffer_rank (ignored: retile_rank is from cfg)
+            scatter,
+            input.clone(),
+        );
+        let one = run_one_buffer(2, 1, Some(scatter), Some(5), input);
+
+        assert_eq!(one.len(), two.len(), "tile count mismatch");
+        assert_eq!(one, two, "fused PmuThenScatter must match two-node baseline");
     }
 }

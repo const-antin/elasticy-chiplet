@@ -1115,6 +1115,14 @@ pub struct RetileConfig {
     /// prior gather and turning `[R/n_heads, C/burst, n_heads, burst]` back
     /// into `[R, C]`.
     pub inverse: bool,
+    /// Stop-token rank consumed by the retile phase: a row closes when
+    /// `t.st >= rank`, and the gather emit adds levels at `rank`, `rank+1`,
+    /// `rank+2`.
+    ///
+    /// When the enclosing [`Bufferize`] is in **fused** mode (retile + PMU
+    /// chunk-and-replay in one node), this is the retile-phase rank and is
+    /// distinct from [`Bufferize::rank`] which holds the PMU chunk rank.
+    pub rank: u8,
 }
 
 #[derive(Debug, Clone)]

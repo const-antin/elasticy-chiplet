@@ -1130,89 +1130,60 @@ impl<'a> NodeVisitor for Downtiler<'a> {
 
                     let needs_input_retile = needs_a_retile || needs_b_retile;
 
-                    // --- Optional retile gather ---
-                    let a_into_buf: Vec<ChannelID>;
-                    let b_into_buf: Vec<ChannelID>;
-
-                    if needs_a_retile {
-                        let mut a_retiled: Vec<ChannelID> = vec![];
-                        for lane in 0..p {
-                            let retile_out = ChannelID::new();
-                            let retile_tok = ChannelID::new();
-                            let mut retile_buf = nodes::Bufferize::new_inlined_streamify_with_tile_size(
-                                vec![a_all[lane]], vec![retile_tok], vec![retile_tok],
-                                vec![retile_out], 1, vec![], false, None, next_id(),
-                                Downtiler::crop_shape(&a_shape),
-                            );
-                            retile_buf.retile = Some(RetileConfig {
-                                n_heads: p as u8,
-                                burst: 1,
-                                source_tile: 1,
-                                target_tile: p as u8,
-                                inverse: false,
-                            });
-                            println!("Retile buffer: {:?}", retile_buf);
-                            all_nodes.push(Box::new(retile_buf) as Box<dyn Node>);
-                            a_retiled.push(retile_out);
-                        }
-                        a_into_buf = a_retiled;
-                    } else {
-                        a_into_buf = a_all.clone();
-                    }
-
-                    if needs_b_retile {
-                        let mut b_retiled: Vec<ChannelID> = vec![];
-                        for lane in 0..p {
-                            let retile_out = ChannelID::new();
-                            let retile_tok = ChannelID::new();
-                            let mut retile_buf = nodes::Bufferize::new_inlined_streamify_with_tile_size(
-                                vec![b_all[lane]], vec![retile_tok], vec![retile_tok],
-                                vec![retile_out], 1, vec![], false, None, next_id(),
-                                Downtiler::crop_shape(&b_shape),
-                            );
-                            retile_buf.retile = Some(RetileConfig {
-                                n_heads: p as u8,
-                                burst: 1,
-                                source_tile: 1,
-                                target_tile: p as u8,
-                                inverse: false,
-                            });
-                            all_nodes.push(Box::new(retile_buf) as Box<dyn Node>);
-                            b_retiled.push(retile_out);
-                        }
-                        b_into_buf = b_retiled;
-                    } else {
-                        b_into_buf = b_all.clone();
-                    }
-
-                    // --- A chunk-and-replay Bufferize ---
+                    // --- A: chunk-and-replay Bufferize, optionally fused with a gather retile ---
+                    //
+                    // When `needs_a_retile`, a single fused `Bufferize` per lane performs:
+                    //   external `data_input` → retile (gather, rank=1) → internal bridge →
+                    //   PMU chunk-and-replay (rank=3, `self_loop_repeat = a_self_loop_repeat`)
+                    //   → systolic input.
+                    // When `!needs_a_retile`, this is the same single chunk-and-replay node as before.
                     let mut a_formatted: Vec<ChannelID> = vec![];
                     for lane in 0..p {
                         let a_tok_loop = ChannelID::new();
                         let a_rpt_out = ChannelID::new();
                         let mut a_buf = nodes::Bufferize::new_inlined_streamify_with_tile_size(
-                            vec![a_into_buf[lane]], vec![a_tok_loop], vec![a_tok_loop],
+                            vec![a_all[lane]], vec![a_tok_loop], vec![a_tok_loop],
                             vec![a_rpt_out], 3, vec![], false, None, next_id(),
                             Downtiler::crop_shape(&a_shape),
                         );
                         a_buf.evict_priority = Some(a_buf.rank as u8 + 2);
                         a_buf.self_loop_repeat = a_self_loop_repeat;
+                        if needs_a_retile {
+                            a_buf.retile = Some(RetileConfig {
+                                n_heads: p as u8,
+                                burst: 1,
+                                source_tile: 1,
+                                target_tile: p as u8,
+                                inverse: false,
+                                rank: 1,
+                            });
+                        }
                         all_nodes.push(Box::new(a_buf) as Box<dyn Node>);
                         a_formatted.push(a_rpt_out);
                     }
 
-                    // --- B chunk-and-replay Bufferize ---
+                    // --- B: chunk-and-replay Bufferize, optionally fused with a gather retile ---
                     let mut b_formatted: Vec<ChannelID> = vec![];
                     for lane in 0..p {
                         let b_tok_loop = ChannelID::new();
                         let b_rpt_out = ChannelID::new();
                         let mut b_buf = nodes::Bufferize::new_inlined_streamify_with_tile_size(
-                            vec![b_into_buf[lane]], vec![b_tok_loop], vec![b_tok_loop],
+                            vec![b_all[lane]], vec![b_tok_loop], vec![b_tok_loop],
                             vec![b_rpt_out], 4, vec![], false, None, next_id(),
                             Downtiler::crop_shape(&b_shape),
                         );
                         b_buf.evict_priority = Some(b_buf.rank as u8 + 2);
                         b_buf.self_loop_repeat = b_self_loop_repeat;
+                        if needs_b_retile {
+                            b_buf.retile = Some(RetileConfig {
+                                n_heads: p as u8,
+                                burst: 1,
+                                source_tile: 1,
+                                target_tile: p as u8,
+                                inverse: false,
+                                rank: 1,
+                            });
+                        }
                         all_nodes.push(Box::new(b_buf) as Box<dyn Node>);
                         b_formatted.push(b_rpt_out);
                     }
@@ -1229,20 +1200,30 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                     );
                     all_nodes.push(Box::new(systolic) as Box<dyn Node>);
 
-                    // --- Output accumulation + conditional scatter retile ---
-                    let psum_out_targets = if needs_input_retile {
-                        (0..p).map(|_| ChannelID::new()).collect::<Vec<_>>()
+                    // --- Output accumulation, optionally fused with scatter retile ---
+                    //
+                    // When `needs_input_retile`, a single fused `Bufferize` per lane performs:
+                    //   systolic_out → PMU accum (rank=2, accum_rank=5, self_loop_repeat=1)
+                    //   → internal bridge → retile (scatter, rank=1, inverse=true) → out_all[m].
+                    // Otherwise this is the same accumulating partial-sum node as before,
+                    // writing directly to out_all[m].
+                    let scatter_n_heads = if needs_input_retile {
+                        match repeat_n {
+                            SymTileDim::Static(n) => (*n / p).min(255) as u8,
+                            SymTileDim::Dynamic(_) => {
+                                panic!("Dynamic N dim not supported in scatter retile")
+                            }
+                        }
                     } else {
-                        out_all.clone()
+                        0
                     };
-
                     for m in 0..p {
                         let bufferize_loop = ChannelID::new();
                         let mut partial_sum = nodes::Bufferize::new_inlined_streamify_with_tile_size(
                             vec![systolic_outs[m]],
                             vec![bufferize_loop],
                             vec![bufferize_loop],
-                            vec![psum_out_targets[m]],
+                            vec![out_all[m]],
                             2,
                             vec![],
                             false,
@@ -1258,32 +1239,17 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                         partial_sum.accum_rank = Some(partial_sum.rank as u8 + 3);
                         partial_sum.storage_limit = Some(10);
                         partial_sum.self_loop_repeat = 1;
-
-                        all_nodes.push(Box::new(partial_sum) as Box<dyn Node>);
-                    }
-
-                    if needs_input_retile {
-                        let scatter_n_heads = match repeat_n {
-                            SymTileDim::Static(n) => (*n / p).min(255) as u8,
-                            SymTileDim::Dynamic(_) => panic!("Dynamic N dim not supported in scatter retile"),
-                        };
-                        for m in 0..p {
-                            let scatter_tok = ChannelID::new();
-                            let mut scatter_buf = nodes::Bufferize::new_inlined_streamify_with_tile_size(
-                                vec![psum_out_targets[m]], vec![scatter_tok], vec![scatter_tok],
-                                vec![out_all[m]], 1, vec![], false, None, next_id(),
-                                cropped.clone(),
-                            );
-                            scatter_buf.retile = Some(RetileConfig {
+                        if needs_input_retile {
+                            partial_sum.retile = Some(RetileConfig {
                                 n_heads: scatter_n_heads,
                                 burst: 1,
                                 source_tile: p as u8,
                                 target_tile: 1,
                                 inverse: true,
+                                rank: 1,
                             });
-                            all_nodes.push(Box::new(scatter_buf) as Box<dyn Node>);
                         }
-                        
+                        all_nodes.push(Box::new(partial_sum) as Box<dyn Node>);
                     }
 
                     result.extend(all_nodes);

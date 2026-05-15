@@ -1254,7 +1254,6 @@ pub fn attach_prepack_df_simulation<'a>(
                 let token_request = take_recv(&mut slots, buf.token_requests[0])?;
                 let token_response = take_send(&mut slots, buf.token_outputs[0])?;
                 let rank = buf.rank.min(255) as u8;
-                let token_ref_repeats = buf.self_loop_repeat.max(1);
                 let accum_rank = buf.accum_rank.map(|a| a.min(255) as u8);
                 program_builder.add_child(BufferNode::new(
                     rank,
@@ -1262,7 +1261,7 @@ pub fn attach_prepack_df_simulation<'a>(
                     data_out,
                     token_request,
                     token_response,
-                    token_ref_repeats,
+                    buf.self_loop_repeat,
                     buf.retile,
                     accum_rank,
                 ));
