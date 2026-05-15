@@ -3,13 +3,7 @@ import Vector::*;
 import FloatingPoint::*;
 import Reconfigurable_Any::*;
 import PMUTypes::*;
-// CMsgBits width must stay consistent with channel message packing (PMUTypes / fabric).
-typedef Bit#(CmsgBitsWidth) CMsgBits; 
-
-typedef Vector#(TILE_SIZE, Vector#(TILE_SIZE, FloatingPoint#(8, 7))) BF16Tile;
-
 typedef 16 SCALAR_W;       // bits per Scalar (e.g., Int#(32))
-typedef 8 STOPTOKEN_W;    // bits in StopToken
 
 typedef Bit#(2) Dir;
 

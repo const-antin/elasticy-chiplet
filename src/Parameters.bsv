@@ -3,8 +3,6 @@
 #define FRPS_C        8
 #define SCALAR_C      16
 #define STOP_TOKEN_C  8
-#define CMsgBitsWidth_C         416
-#define NOC_CH_HEADER_WORDS_C   15
 #define OFFCHIP_FRPS_C  8
 #define OFFCHIP_SETS_C  1024
 #define BFS_DEPTH_C     2
@@ -15,8 +13,6 @@ typedef SETS_C SETS;
 typedef 4 GRID_N;
 typedef GRID_N NUM_PMUS_X;
 typedef TAdd#(TMul#(2, GRID_N), 1) NUM_PMUS_Y;
-typedef CMsgBitsWidth_C CmsgBitsWidth;
-typedef NOC_CH_HEADER_WORDS_C NOC_CH_HEADER_WORDS;
 
 typedef Int#(SCALAR_C) Scalar;
 typedef UInt#(STOP_TOKEN_C) StopToken;
