@@ -55,7 +55,7 @@ interface BSV_PMU_IFC;
     method Action offchip_write_credit_grant(Bool g);
 endinterface
 
-typedef 4 FIFO_CAP;
+typedef 2 FIFO_CAP;
 
 typedef TMul#(OFFCHIP_SETS, OFFCHIP_FRPS) OC_TOTAL_ENTRIES;
 typedef TLog#(OC_TOTAL_ENTRIES) OC_ADDR_W;
@@ -230,9 +230,9 @@ module mkBSV_PMU#(
     function EvictListEntry ec_read_A(PMUSetId idx) = ec_A.sub(ec_idx(idx));
     function EvictListEntry ec_read_B(PMUSetId idx) = ec_B.sub(ec_idx(idx));
     Vector#(NUM_EVICT_RANKS, Reg#(Maybe#(PMUSetId))) evict_head <- replicateM(mkReg(tagged Invalid));
-    FIFOF#(Tuple2#(PMUSetId, Maybe#(PMUSetId))) fifo_evict_prev_upd <- mkSizedFIFOF(4);
-    FIFOF#(PMUSetId)                            fifo_evict_remove   <- mkSizedFIFOF(4);
-    FIFOF#(Tuple3#(PMUSetId, StopToken, VirtualPointer)) fifo_nbr_evict_insert <- mkSizedFIFOF(4);
+    FIFOF#(Tuple2#(PMUSetId, Maybe#(PMUSetId))) fifo_evict_prev_upd <- mkSizedFIFOF(2);
+    FIFOF#(PMUSetId)                            fifo_evict_remove   <- mkSizedFIFOF(2);
+    FIFOF#(Tuple3#(PMUSetId, StopToken, VirtualPointer)) fifo_nbr_evict_insert <- mkSizedFIFOF(2);
 
     // Eviction state machine
     Reg#(Bool)           rg_evicting       <- mkReg(False);
@@ -311,8 +311,8 @@ module mkBSV_PMU#(
     FIFOF#(PMUDeallocMsg) fifo_pending_remote_dealloc <- mkFIFOF;
     FIFOF#(PMUDeallocMsg) fifo_ack_remote_dealloc    <- mkFIFOF;
 
-    FIFOF#(VirtualPointer)                   fifo_pending_ack_dealloc  <- mkSizedFIFOF(4);
-    FIFOF#(VirtualPointer)                   fifo_pending_vp_free      <- mkSizedFIFOF(4);
+    FIFOF#(VirtualPointer)                   fifo_pending_ack_dealloc  <- mkSizedFIFOF(2);
+    FIFOF#(VirtualPointer)                   fifo_pending_vp_free      <- mkSizedFIFOF(2);
     FIFOF#(VirtualPointer)                   fifo_staged_dealloc       <- mkPipelineFIFOF;
 
     // ================================================================
