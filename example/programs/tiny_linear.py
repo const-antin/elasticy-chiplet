@@ -38,7 +38,7 @@ def build_graph(seed: int = DEFAULT_SEED) -> MultiDiGraph:
         write_back_mu=True,
         par_dispatch=2,
         load_parallel_factor=1,
-        matmul_parallel_factor=2,
+        matmul_parallel_factor=4,
     )
     OffChipStore(
         graph=step_graph,
