@@ -16,8 +16,8 @@ import PMUFreeList::*;
 import VPFreeList::*;
 
 `include "DebugFlags.bsv"
-`define DEBUG_PMU_L1 1
-`define DEBUG_PMU_L2 1
+`define DEBUG_PMU_L1 0
+`define DEBUG_PMU_L2 0
 
 `define PMU_L1(args) if (`DEBUG_PMU_L1 != 0) $display args
 `define PMU_L2(args) if (`DEBUG_PMU_L2 != 0) $display args
@@ -171,7 +171,6 @@ module mkBSV_PMU#(
     Reg#(Maybe#(StopToken)) rg_accum_rank  <- mkConfigReg(tagged Invalid);
     Reg#(Bool)              rg_accum_filled <- mkConfigReg(False);
     Reg#(UInt#(8))          rg_accum_pos   <- mkConfigReg(0);
-    Integer max_accum_sets = 16;
     Vector#(16, Reg#(PMUSetId)) rg_accum_sets <- replicateM(mkConfigReg(0));
     Reg#(UInt#(5))          rg_accum_set_count <- mkConfigReg(0);
     Reg#(VPReference)       rg_accum_head  <- mkConfigReg(unpack(0));
@@ -193,13 +192,10 @@ module mkBSV_PMU#(
     RegFile#(Bit#(TLog#(OFFCHIP_SETS)), VPReference) oc_np <- mkRegFileFull;
     PMUFreeList#(OFFCHIP_SETS) oc_freelist <- mkPMUOffChipFreeList;
 
-    // VP layer: 6 shadow RegFiles (store, load, misc, evict-search hi/lo, dealloc-dirs)
+    // VP layer: 3 shadow RegFiles (store, load, misc+dealloc-dirs)
     RegFile#(Bit#(VP_SZ), Maybe#(VPMapping)) v2p_A <- mkRegFileFull;
     RegFile#(Bit#(VP_SZ), Maybe#(VPMapping)) v2p_B <- mkRegFileFull;
     RegFile#(Bit#(VP_SZ), Maybe#(VPMapping)) v2p_C <- mkRegFileFull;
-    RegFile#(Bit#(VP_SZ), Maybe#(VPMapping)) v2p_D <- mkRegFileFull;
-    RegFile#(Bit#(VP_SZ), Maybe#(VPMapping)) v2p_E <- mkRegFileFull;
-    RegFile#(Bit#(VP_SZ), Maybe#(VPMapping)) v2p_F <- mkRegFileFull;
 
     Reg#(Bool) rg_v2p_inited <- mkReg(False);
     Reg#(Bit#(VP_SZ)) rg_v2p_init_idx <- mkReg(0);
@@ -217,11 +213,9 @@ module mkBSV_PMU#(
         endaction
     endfunction
 
-    // Eviction tracking: 4 shadow RegFiles (ops, start, search-hi, search-lo)
+    // Eviction tracking: 2 shadow RegFiles (ops, start_eviction)
     RegFile#(Bit#(SETS_LOG), EvictListEntry) ec_A <- mkRegFileFull;
     RegFile#(Bit#(SETS_LOG), EvictListEntry) ec_B <- mkRegFileFull;
-    RegFile#(Bit#(SETS_LOG), EvictListEntry) ec_C <- mkRegFileFull;
-    RegFile#(Bit#(SETS_LOG), EvictListEntry) ec_D <- mkRegFileFull;
 
     Wire#(Maybe#(Tuple2#(Bit#(SETS_LOG), EvictListEntry))) w_ec_write_req <- mkDWire(tagged Invalid);
 
@@ -235,8 +229,6 @@ module mkBSV_PMU#(
 
     function EvictListEntry ec_read_A(PMUSetId idx) = ec_A.sub(ec_idx(idx));
     function EvictListEntry ec_read_B(PMUSetId idx) = ec_B.sub(ec_idx(idx));
-    function EvictListEntry ec_read_C(PMUSetId idx) = ec_C.sub(ec_idx(idx));
-    function EvictListEntry ec_read_D(PMUSetId idx) = ec_D.sub(ec_idx(idx));
     Vector#(NUM_EVICT_RANKS, Reg#(Maybe#(PMUSetId))) evict_head <- replicateM(mkReg(tagged Invalid));
     FIFOF#(Tuple2#(PMUSetId, Maybe#(PMUSetId))) fifo_evict_prev_upd <- mkSizedFIFOF(4);
     FIFOF#(PMUSetId)                            fifo_evict_remove   <- mkSizedFIFOF(4);
@@ -299,7 +291,7 @@ module mkBSV_PMU#(
 
     FIFOF#(LoadBufEntryBits) load_buf <- mkCRegSizedFIFOF;
 
-    FIFOF#(LinkUpdBits) link_upd_fifo <- mkSizedFIFOF(8);
+    FIFOF#(LinkUpdBits) link_upd_fifo <- mkSizedFIFOF(4);
 
     Vector#(NUM_DIRS, FIFOF#(PMUReqSpaceBits)) fifo_in_req_space  <- replicateM(mkSizedFIFOF(valueOf(FIFO_CAP)));
     Vector#(NUM_DIRS, FIFOF#(PMURspSpaceBits)) fifo_in_rsp_space  <- replicateM(mkSizedFIFOF(valueOf(FIFO_CAP)));
@@ -319,8 +311,8 @@ module mkBSV_PMU#(
     FIFOF#(PMUDeallocMsg) fifo_pending_remote_dealloc <- mkFIFOF;
     FIFOF#(PMUDeallocMsg) fifo_ack_remote_dealloc    <- mkFIFOF;
 
-    FIFOF#(VirtualPointer)                   fifo_pending_ack_dealloc  <- mkSizedFIFOF(8);
-    FIFOF#(VirtualPointer)                   fifo_pending_vp_free      <- mkSizedFIFOF(8);
+    FIFOF#(VirtualPointer)                   fifo_pending_ack_dealloc  <- mkSizedFIFOF(4);
+    FIFOF#(VirtualPointer)                   fifo_pending_vp_free      <- mkSizedFIFOF(4);
 
     // ================================================================
     // Performance counters
@@ -401,9 +393,6 @@ module mkBSV_PMU#(
         v2p_A.upd(idx, tagged Invalid);
         v2p_B.upd(idx, tagged Invalid);
         v2p_C.upd(idx, tagged Invalid);
-        v2p_D.upd(idx, tagged Invalid);
-        v2p_E.upd(idx, tagged Invalid);
-        v2p_F.upd(idx, tagged Invalid);
         if (idx == fromInteger(valueOf(TOTAL_VP_SPACE) - 1))
             rg_v2p_inited <= True;
         rg_v2p_init_idx <= idx + 1;
@@ -413,9 +402,6 @@ module mkBSV_PMU#(
         v2p_A.upd(tpl_1(wr), tpl_2(wr));
         v2p_B.upd(tpl_1(wr), tpl_2(wr));
         v2p_C.upd(tpl_1(wr), tpl_2(wr));
-        v2p_D.upd(tpl_1(wr), tpl_2(wr));
-        v2p_E.upd(tpl_1(wr), tpl_2(wr));
-        v2p_F.upd(tpl_1(wr), tpl_2(wr));
     endrule
 
     EvictListEntry ec_default = EvictListEntry {
@@ -426,8 +412,6 @@ module mkBSV_PMU#(
         let idx = rg_ec_init_idx;
         ec_A.upd(idx, ec_default);
         ec_B.upd(idx, ec_default);
-        ec_C.upd(idx, ec_default);
-        ec_D.upd(idx, ec_default);
         if (idx == fromInteger(valueOf(SETS) - 1))
             rg_ec_inited <= True;
         rg_ec_init_idx <= idx + 1;
@@ -436,8 +420,6 @@ module mkBSV_PMU#(
     rule apply_ec_write (rg_ec_inited &&& w_ec_write_req matches tagged Valid .wr);
         ec_A.upd(tpl_1(wr), tpl_2(wr));
         ec_B.upd(tpl_1(wr), tpl_2(wr));
-        ec_C.upd(tpl_1(wr), tpl_2(wr));
-        ec_D.upd(tpl_1(wr), tpl_2(wr));
     endrule
 
     // ================================================================
@@ -450,13 +432,6 @@ module mkBSV_PMU#(
     function VPMapping resolveA(VirtualPointer vp) = fromMaybe(unpack(0), v2p_read_A(vp));
     function VPMapping resolveB(VirtualPointer vp) = fromMaybe(unpack(0), v2p_read_B(vp));
     function VPMapping resolveC(VirtualPointer vp) = fromMaybe(unpack(0), v2p_read_C(vp));
-
-    function Maybe#(VPMapping) v2p_read_D(VirtualPointer vp) = v2p_D.sub(pack(vp));
-    function Maybe#(VPMapping) v2p_read_E(VirtualPointer vp) = v2p_E.sub(pack(vp));
-    function VPMapping resolveD(VirtualPointer vp) = fromMaybe(unpack(0), v2p_read_D(vp));
-    function VPMapping resolveE(VirtualPointer vp) = fromMaybe(unpack(0), v2p_read_E(vp));
-
-    function VPMapping resolveF(VirtualPointer vp) = fromMaybe(unpack(0), v2p_F.sub(pack(vp)));
 
     // Shared VP resolution wires
     VPMapping w_nf_vp_map = resolveA(fromMaybe(unpack(0), rg_next_free).vp);
@@ -1364,7 +1339,7 @@ module mkBSV_PMU#(
             if (m.hdr.target_x == px && m.hdr.target_y == py) begin
                 fifo_in_dealloc[d].deq;
                 VPReference dref = m.body.loc;
-                VPMapping dref_map = resolveF(dref.vp);
+                VPMapping dref_map = resolveC(dref.vp);
                 // $display("[%0t] DBG PMU[%0d,%0d] DEALLOC_RECV: vp=%0d %s set=%0d (from %0d,%0d)",
                 //          $time, px, py, dref.vp,
                         //  dref_map.kind == LOC_OFFCHIP ? "offchip" : "onchip",
@@ -1847,19 +1822,8 @@ module mkBSV_PMU#(
         Maybe#(PMUSetId) candidate = tagged Invalid;
         for (Integer r = valueOf(NUM_EVICT_RANKS) - 1; r >= 0; r = r - 1) begin
             if (!isValid(candidate) && fromInteger(r) > my_evict_rank) begin
-                if (evict_head[r] matches tagged Valid .phys_set) begin
-                    EvictListEntry entry;
-                    VPMapping vp_map;
-                    if (r >= valueOf(NUM_EVICT_RANKS) / 2) begin
-                        entry = ec_read_C(phys_set);
-                        vp_map = resolveD(entry.vp);
-                    end else begin
-                        entry = ec_read_D(phys_set);
-                        vp_map = resolveE(entry.vp);
-                    end
-                    if (vp_map.kind == LOC_ONCHIP && vp_map.set == phys_set)
-                        candidate = tagged Valid phys_set;
-                end
+                if (evict_head[r] matches tagged Valid .phys_set)
+                    candidate = tagged Valid phys_set;
             end
         end
         return candidate;
@@ -1879,35 +1843,41 @@ module mkBSV_PMU#(
                          &&& isValid(w_data_in_msg)
                          &&& !rg_evicting
                          &&& findEvictCandidate() matches tagged Valid .cand_set);
-        VPMapping nf_map = w_nf_vp_map;
         EvictListEntry cand = ec_read_B(cand_set);
+        VPMapping cand_map = resolveA(cand.vp);
 
-        `PMU_L1(("[%0t] PMU[%0d,%0d] EVICT_START: src_set=%0d vp=%0d rank=%0d -> dst_oc_set=%0d",
-                 $time, px, py, cand_set, cand.vp, cand.rank, nf_map.set));
+        if (cand_map.kind == LOC_ONCHIP && cand_map.set == cand_set) begin
+            VPMapping nf_map = w_nf_vp_map;
 
-        rg_evicting <= True;
-        rg_evict_src_set <= cand_set;
-        rg_evict_dst_set <= nf_map.set;
-        rg_evict_vp <= cand.vp;
-        rg_evict_nf_vp <= nf.vp;
-        rg_evict_idx <= 0;
-        rg_evict_phase <= 0;
-        rg_next_free <= tagged Invalid;
-        rg_current_vp_ref <= tagged Invalid;
+            `PMU_L1(("[%0t] PMU[%0d,%0d] EVICT_START: src_set=%0d vp=%0d rank=%0d -> dst_oc_set=%0d",
+                     $time, px, py, cand_set, cand.vp, cand.rank, nf_map.set));
 
-        // Unlink from evict_chain head
-        if (!isValid(cand.prev_set))
+            rg_evicting <= True;
+            rg_evict_src_set <= cand_set;
+            rg_evict_dst_set <= nf_map.set;
+            rg_evict_vp <= cand.vp;
+            rg_evict_nf_vp <= nf.vp;
+            rg_evict_idx <= 0;
+            rg_evict_phase <= 0;
+            rg_next_free <= tagged Invalid;
+            rg_current_vp_ref <= tagged Invalid;
+
+            if (!isValid(cand.prev_set))
+                evict_head[cand.rank] <= cand.next_set;
+
+            if (cand.prev_set matches tagged Valid .prev) begin
+                EvictListEntry prev_entry = ec_read_B(prev);
+                ec_write(prev, EvictListEntry {
+                    vp: prev_entry.vp, rank: prev_entry.rank,
+                    next_set: cand.next_set, prev_set: prev_entry.prev_set
+                });
+            end
+            if (cand.next_set matches tagged Valid .nxt)
+                fifo_evict_prev_upd.enq(tuple2(nxt, cand.prev_set));
+        end else begin
+            // Stale head — advance past it
             evict_head[cand.rank] <= cand.next_set;
-
-        if (cand.prev_set matches tagged Valid .prev) begin
-            EvictListEntry prev_entry = ec_read_B(prev);
-            ec_write(prev, EvictListEntry {
-                vp: prev_entry.vp, rank: prev_entry.rank,
-                next_set: cand.next_set, prev_set: prev_entry.prev_set
-            });
         end
-        if (cand.next_set matches tagged Valid .nxt)
-            fifo_evict_prev_upd.enq(tuple2(nxt, cand.prev_set));
     endrule
 
     (* preempts = "phase7_accum_rmw_req, do_eviction_step" *)
