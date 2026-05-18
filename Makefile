@@ -91,3 +91,7 @@ test_systolic_4x4_pipeline:
 .PHONY: test_ic_contention
 test_ic_contention:
 	$(MAKE) TOPFILE=test/Interconnect/ICContentionTest.bsv TOPMODULE=mkICContentionTest b_all
+
+.PHONY: vgen
+vgen:
+	$(MAKE) TOPFILE=src/System/ModernHeteroSystem.bsv TOPMODULE=mkModernHeteroSystemTest v_compile

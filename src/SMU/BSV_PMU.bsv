@@ -192,11 +192,10 @@ module mkBSV_PMU#(
     RegFile#(Bit#(TLog#(OFFCHIP_SETS)), VPReference) oc_np <- mkRegFileFull;
     PMUFreeList#(OFFCHIP_SETS) oc_freelist <- mkPMUOffChipFreeList;
 
-    // VP layer: 4 shadow RegFiles (store, load, misc, dealloc-dirs)
+    // VP layer: 3 shadow RegFiles (store, load, misc+dealloc)
     RegFile#(Bit#(VP_SZ), Maybe#(VPMapping)) v2p_A <- mkRegFileFull;
     RegFile#(Bit#(VP_SZ), Maybe#(VPMapping)) v2p_B <- mkRegFileFull;
     RegFile#(Bit#(VP_SZ), Maybe#(VPMapping)) v2p_C <- mkRegFileFull;
-    RegFile#(Bit#(VP_SZ), Maybe#(VPMapping)) v2p_F <- mkRegFileFull;
 
     Reg#(Bool) rg_v2p_inited <- mkReg(False);
     Reg#(Bit#(VP_SZ)) rg_v2p_init_idx <- mkReg(0);
@@ -314,6 +313,7 @@ module mkBSV_PMU#(
 
     FIFOF#(VirtualPointer)                   fifo_pending_ack_dealloc  <- mkSizedFIFOF(4);
     FIFOF#(VirtualPointer)                   fifo_pending_vp_free      <- mkSizedFIFOF(4);
+    FIFOF#(VirtualPointer)                   fifo_staged_dealloc       <- mkPipelineFIFOF;
 
     // ================================================================
     // Performance counters
@@ -394,7 +394,6 @@ module mkBSV_PMU#(
         v2p_A.upd(idx, tagged Invalid);
         v2p_B.upd(idx, tagged Invalid);
         v2p_C.upd(idx, tagged Invalid);
-        v2p_F.upd(idx, tagged Invalid);
         if (idx == fromInteger(valueOf(TOTAL_VP_SPACE) - 1))
             rg_v2p_inited <= True;
         rg_v2p_init_idx <= idx + 1;
@@ -404,7 +403,6 @@ module mkBSV_PMU#(
         v2p_A.upd(tpl_1(wr), tpl_2(wr));
         v2p_B.upd(tpl_1(wr), tpl_2(wr));
         v2p_C.upd(tpl_1(wr), tpl_2(wr));
-        v2p_F.upd(tpl_1(wr), tpl_2(wr));
     endrule
 
     EvictListEntry ec_default = EvictListEntry {
@@ -435,7 +433,6 @@ module mkBSV_PMU#(
     function VPMapping resolveA(VirtualPointer vp) = fromMaybe(unpack(0), v2p_read_A(vp));
     function VPMapping resolveB(VirtualPointer vp) = fromMaybe(unpack(0), v2p_read_B(vp));
     function VPMapping resolveC(VirtualPointer vp) = fromMaybe(unpack(0), v2p_read_C(vp));
-    function VPMapping resolveF(VirtualPointer vp) = fromMaybe(unpack(0), v2p_F.sub(pack(vp)));
 
     // Shared VP resolution wires
     VPMapping w_nf_vp_map = resolveA(fromMaybe(unpack(0), rg_next_free).vp);
@@ -1342,20 +1339,7 @@ module mkBSV_PMU#(
             PMUDeallocMsg m = unpack(fifo_in_dealloc[d].first);
             if (m.hdr.target_x == px && m.hdr.target_y == py) begin
                 fifo_in_dealloc[d].deq;
-                VPReference dref = m.body.loc;
-                VPMapping dref_map = resolveF(dref.vp);
-                // $display("[%0t] DBG PMU[%0d,%0d] DEALLOC_RECV: vp=%0d %s set=%0d (from %0d,%0d)",
-                //          $time, px, py, dref.vp,
-                        //  dref_map.kind == LOC_OFFCHIP ? "offchip" : "onchip",
-                        //  dref_map.set, m.hdr.origin_x, m.hdr.origin_y);
-                if (dref_map.kind == LOC_OFFCHIP) begin
-                    oc_freelist.free_safe(dref_map.set);
-                end else begin
-                    freelist.free_safe(dref_map.set);
-                    mem_nk.upd(onAddr(dref_map.set, 0), NEXT_PENDING);
-                end
-                // $display("[%0t] DBG PMU[%0d,%0d] VP_ENQ(dealloc): vp=%0d", $time, px, py, dref.vp);
-                fifo_pending_vp_free.enq(dref.vp);
+                fifo_staged_dealloc.enq(m.body.loc.vp);
             end else begin
                 let next_dir = routingDirection(px, py, m.hdr.target_x, m.hdr.target_y);
                 if (next_dir matches tagged Valid .dd &&& fifo_out_dealloc[pack(dd)].notFull) begin
@@ -1389,6 +1373,19 @@ module mkBSV_PMU#(
             end
         endrule
     end
+
+    rule process_staged_dealloc;
+        let vp = fifo_staged_dealloc.first;
+        fifo_staged_dealloc.deq;
+        VPMapping dref_map = resolveC(vp);
+        if (dref_map.kind == LOC_OFFCHIP) begin
+            oc_freelist.free_safe(dref_map.set);
+        end else begin
+            freelist.free_safe(dref_map.set);
+            mem_nk.upd(onAddr(dref_map.set, 0), NEXT_PENDING);
+        end
+        fifo_pending_vp_free.enq(vp);
+    endrule
 
     // ================================================================
     // Handle neighbor load requests (BRAM: split into req + rsp using portB)
