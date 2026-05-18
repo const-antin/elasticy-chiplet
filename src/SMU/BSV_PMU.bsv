@@ -192,10 +192,11 @@ module mkBSV_PMU#(
     RegFile#(Bit#(TLog#(OFFCHIP_SETS)), VPReference) oc_np <- mkRegFileFull;
     PMUFreeList#(OFFCHIP_SETS) oc_freelist <- mkPMUOffChipFreeList;
 
-    // VP layer: 3 shadow RegFiles (store, load, misc+dealloc-dirs)
+    // VP layer: 4 shadow RegFiles (store, load, misc, dealloc-dirs)
     RegFile#(Bit#(VP_SZ), Maybe#(VPMapping)) v2p_A <- mkRegFileFull;
     RegFile#(Bit#(VP_SZ), Maybe#(VPMapping)) v2p_B <- mkRegFileFull;
     RegFile#(Bit#(VP_SZ), Maybe#(VPMapping)) v2p_C <- mkRegFileFull;
+    RegFile#(Bit#(VP_SZ), Maybe#(VPMapping)) v2p_F <- mkRegFileFull;
 
     Reg#(Bool) rg_v2p_inited <- mkReg(False);
     Reg#(Bit#(VP_SZ)) rg_v2p_init_idx <- mkReg(0);
@@ -393,6 +394,7 @@ module mkBSV_PMU#(
         v2p_A.upd(idx, tagged Invalid);
         v2p_B.upd(idx, tagged Invalid);
         v2p_C.upd(idx, tagged Invalid);
+        v2p_F.upd(idx, tagged Invalid);
         if (idx == fromInteger(valueOf(TOTAL_VP_SPACE) - 1))
             rg_v2p_inited <= True;
         rg_v2p_init_idx <= idx + 1;
@@ -402,6 +404,7 @@ module mkBSV_PMU#(
         v2p_A.upd(tpl_1(wr), tpl_2(wr));
         v2p_B.upd(tpl_1(wr), tpl_2(wr));
         v2p_C.upd(tpl_1(wr), tpl_2(wr));
+        v2p_F.upd(tpl_1(wr), tpl_2(wr));
     endrule
 
     EvictListEntry ec_default = EvictListEntry {
@@ -432,6 +435,7 @@ module mkBSV_PMU#(
     function VPMapping resolveA(VirtualPointer vp) = fromMaybe(unpack(0), v2p_read_A(vp));
     function VPMapping resolveB(VirtualPointer vp) = fromMaybe(unpack(0), v2p_read_B(vp));
     function VPMapping resolveC(VirtualPointer vp) = fromMaybe(unpack(0), v2p_read_C(vp));
+    function VPMapping resolveF(VirtualPointer vp) = fromMaybe(unpack(0), v2p_F.sub(pack(vp)));
 
     // Shared VP resolution wires
     VPMapping w_nf_vp_map = resolveA(fromMaybe(unpack(0), rg_next_free).vp);
@@ -1339,7 +1343,7 @@ module mkBSV_PMU#(
             if (m.hdr.target_x == px && m.hdr.target_y == py) begin
                 fifo_in_dealloc[d].deq;
                 VPReference dref = m.body.loc;
-                VPMapping dref_map = resolveC(dref.vp);
+                VPMapping dref_map = resolveF(dref.vp);
                 // $display("[%0t] DBG PMU[%0d,%0d] DEALLOC_RECV: vp=%0d %s set=%0d (from %0d,%0d)",
                 //          $time, px, py, dref.vp,
                         //  dref_map.kind == LOC_OFFCHIP ? "offchip" : "onchip",
