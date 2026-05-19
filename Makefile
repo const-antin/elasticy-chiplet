@@ -49,6 +49,10 @@ test_bsv_pmu_all: test_bsv_pmu test_bsv_pmu_multiset
 test_switchbox:
 	$(MAKE) TOPFILE=test/Interconnect/SwitchBoxTest.bsv TOPMODULE=mkSwitchBoxTest b_all
 
+.PHONY: test_switchbox_full
+test_switchbox_full:
+	$(MAKE) TOPFILE=test/Interconnect/SwitchBoxFullTest.bsv TOPMODULE=mkSwitchBoxFullTest b_all
+
 .PHONY: test_ic_throughput
 test_ic_throughput:
 	$(MAKE) TOPFILE=test/Interconnect/VCInterconnectThroughputTest.bsv TOPMODULE=mkVCInterconnectThroughputTest b_all
