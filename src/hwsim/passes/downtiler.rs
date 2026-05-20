@@ -529,6 +529,124 @@ impl<'a> Downtiler<'a> {
         node.get_meta().parallel_factor.max(1) as usize
     }
 
+    /// Find the producer node's `parallel_factor` for an output channel.
+    /// Returns `None` if no node in the input graph produces this channel
+    /// (e.g. a top-level external input).
+    fn find_producer_par(&self, ch: ChannelID) -> Option<usize> {
+        self.nodes
+            .iter()
+            .find(|n| n.get_outputs().contains(&ch))
+            .map(|n| n.get_meta().parallel_factor.max(1) as usize)
+    }
+
+    /// Look up the per-partition channel IDs for `input` in `channel_map`,
+    /// lazily pre-allocating them if the producer has not yet been visited.
+    ///
+    /// This is what makes feedback edges through cycles (e.g. Bufferize
+    /// `token_request` fed by a downstream RepeatStatic / RepeatRef whose
+    /// input is the same Bufferize's `token_output`) survive downtiling:
+    /// when we visit the consumer side of the cycle first, we still allocate
+    /// the producer's per-partition channels at the producer's own par_factor
+    /// and register them so the producer's later visit picks them up.
+    fn get_or_alloc_channels(&mut self, input: ChannelID) -> Vec<ChannelID> {
+        if let Some(chs) = self.channel_map.get(&input) {
+            return chs.clone();
+        }
+        let Some(producer_par) = self.find_producer_par(input) else {
+            return vec![input];
+        };
+        let pre_alloc: Vec<ChannelID> = (0..producer_par).map(|_| ChannelID::new()).collect();
+        self.channel_map.insert(input, pre_alloc.clone());
+        self.channel_par.insert(input, producer_par);
+        if let Some(ts) = self.original_tile_sizes.get(&input).cloned() {
+            for &ch in &pre_alloc {
+                self.original_tile_sizes.entry(ch).or_insert(ts.clone());
+            }
+        }
+        pre_alloc
+    }
+
+    /// Adapt one input channel from its producer's par_factor to `target_par`.
+    fn adapt_one_input(
+        &mut self,
+        input: ChannelID,
+        target_par: usize,
+        tile_size: [SymTileDim; 2],
+        adapter_nodes: &mut Vec<Box<dyn Node>>,
+    ) -> Vec<ChannelID> {
+        let from_channels = self.get_or_alloc_channels(input);
+        let from_par = from_channels.len();
+
+        if from_par == target_par {
+            from_channels
+        } else if from_par < target_par {
+            assert!(
+                target_par % from_par == 0,
+                "Cannot scale par {} -> {}: not divisible",
+                from_par,
+                target_par
+            );
+            let factor = target_par / from_par;
+            let mut scattered: Vec<Vec<ChannelID>> = Vec::new();
+            for &ch in &from_channels {
+                let outputs: Vec<ChannelID> = (0..factor).map(|_| ChannelID::new()).collect();
+                let logical_ratio = self
+                    .get_original_shape_of_input(ch)
+                    .map(|orig| Self::adapter_logical_over_physical_tile(&orig, &tile_size));
+                adapter_nodes.push(Box::new(Parallelize::new_with_tile_size(
+                    ch,
+                    outputs.clone(),
+                    factor,
+                    0,
+                    tile_size.clone(),
+                    logical_ratio,
+                )) as Box<dyn Node>);
+                if let Some(ts) = self.original_tile_sizes.get(&ch).cloned() {
+                    for &o in &outputs {
+                        self.original_tile_sizes.entry(o).or_insert(ts.clone());
+                    }
+                }
+                scattered.push(outputs);
+            }
+            let mut interleaved = Vec::with_capacity(target_par);
+            for j in 0..factor {
+                for i in 0..from_par {
+                    interleaved.push(scattered[i][j]);
+                }
+            }
+            interleaved
+        } else {
+            assert!(
+                from_par % target_par == 0,
+                "Cannot scale par {} -> {}: not divisible",
+                from_par,
+                target_par
+            );
+            let factor = from_par / target_par;
+            let mut result = Vec::with_capacity(target_par);
+            for i in 0..target_par {
+                let group: Vec<ChannelID> = (0..factor)
+                    .map(|j| from_channels[i + j * target_par])
+                    .collect();
+                let out = ChannelID::new();
+                let logical_ratio = self
+                    .get_original_shape_of_input(from_channels[i])
+                    .map(|orig| Self::adapter_logical_over_physical_tile(&orig, &tile_size));
+                adapter_nodes.push(Box::new(Deparallelize::new_with_tile_size(
+                    group,
+                    out,
+                    tile_size.clone(),
+                    logical_ratio,
+                )) as Box<dyn Node>);
+                if let Some(ts) = self.original_tile_sizes.get(&from_channels[i]).cloned() {
+                    self.original_tile_sizes.entry(out).or_insert(ts);
+                }
+                result.push(out);
+            }
+            result
+        }
+    }
+
     /// Adapt input channels from their producer's par_factor to `target_par`.
     /// Returns `(adapted_per_input, adapter_nodes)` where `adapted_per_input[i]`
     /// has exactly `target_par` channel IDs for the i-th original input.
@@ -542,90 +660,72 @@ impl<'a> Downtiler<'a> {
         let mut adapter_nodes: Vec<Box<dyn Node>> = Vec::new();
 
         for &input in original_inputs {
-            let from_channels = self
-                .channel_map
-                .get(&input)
-                .cloned()
-                .unwrap_or_else(|| vec![input]);
-            let from_par = from_channels.len();
-
-            if from_par == target_par {
-                adapted.push(from_channels);
-            } else if from_par < target_par {
-                assert!(
-                    target_par % from_par == 0,
-                    "Cannot scale par {} -> {}: not divisible",
-                    from_par,
-                    target_par
-                );
-                let factor = target_par / from_par;
-                let mut scattered: Vec<Vec<ChannelID>> = Vec::new();
-                for &ch in &from_channels {
-                    let outputs: Vec<ChannelID> =
-                        (0..factor).map(|_| ChannelID::new()).collect();
-                    let logical_ratio = self
-                        .get_original_shape_of_input(ch)
-                        .map(|orig| Self::adapter_logical_over_physical_tile(&orig, &tile_size));
-                    adapter_nodes.push(Box::new(Parallelize::new_with_tile_size(
-                        ch,
-                        outputs.clone(),
-                        factor,
-                        0,
-                        tile_size.clone(),
-                        logical_ratio,
-                    )) as Box<dyn Node>);
-                    if let Some(ts) = self.original_tile_sizes.get(&ch).cloned() {
-                        for &o in &outputs {
-                            self.original_tile_sizes.entry(o).or_insert(ts.clone());
-                        }
-                    }
-                    scattered.push(outputs);
-                }
-                let mut interleaved = Vec::with_capacity(target_par);
-                for j in 0..factor {
-                    for i in 0..from_par {
-                        interleaved.push(scattered[i][j]);
-                    }
-                }
-                adapted.push(interleaved);
-            } else {
-                assert!(
-                    from_par % target_par == 0,
-                    "Cannot scale par {} -> {}: not divisible",
-                    from_par,
-                    target_par
-                );
-                let factor = from_par / target_par;
-                let mut result = Vec::with_capacity(target_par);
-                for i in 0..target_par {
-                    let group: Vec<ChannelID> = (0..factor)
-                        .map(|j| from_channels[i + j * target_par])
-                        .collect();
-                    let out = ChannelID::new();
-                    let rep_ch = from_channels[i];
-                    let logical_ratio = self
-                        .get_original_shape_of_input(rep_ch)
-                        .map(|orig| Self::adapter_logical_over_physical_tile(&orig, &tile_size));
-                    adapter_nodes.push(Box::new(Deparallelize::new_with_tile_size(
-                        group,
-                        out,
-                        tile_size.clone(),
-                        logical_ratio,
-                    )) as Box<dyn Node>);
-                    if let Some(ts) = self.original_tile_sizes.get(&from_channels[i]).cloned() {
-                        self.original_tile_sizes.entry(out).or_insert(ts);
-                    }
-                    result.push(out);
-                }
-                adapted.push(result);
-            }
+            adapted.push(self.adapt_one_input(input, target_par, tile_size.clone(), &mut adapter_nodes));
         }
 
         (adapted, adapter_nodes)
     }
 
-    /// Set up replication context: adapt inputs, pre-allocate output channels,
-    /// and register them in `channel_map` / `channel_par`.
+    /// Allocate per-partition output channels for `node`, reusing any entries
+    /// already in `channel_map` (pre-allocated by an earlier consumer that sat
+    /// on a back-edge), and register them in `channel_map` / `channel_par` /
+    /// `original_tile_sizes`.
+    fn alloc_outputs_for(
+        &mut self,
+        node: &dyn Node,
+        pf: usize,
+    ) -> Vec<Vec<ChannelID>> {
+        let orig_outputs = node.get_outputs();
+        let output_channels: Vec<Vec<ChannelID>> = orig_outputs
+            .iter()
+            .map(|out_ch| {
+                self.channel_map
+                    .get(out_ch)
+                    .cloned()
+                    .unwrap_or_else(|| (0..pf).map(|_| ChannelID::new()).collect())
+            })
+            .collect();
+
+        for (k, orig_out) in orig_outputs.iter().enumerate() {
+            assert!(
+                output_channels[k].len() == pf,
+                "Pre-allocated channel count {} for {:?} disagrees with par_factor {} of producer {:?}",
+                output_channels[k].len(), orig_out, pf, node,
+            );
+            self.channel_map.insert(*orig_out, output_channels[k].clone());
+            self.channel_par.insert(*orig_out, pf);
+        }
+
+        if let Some(ts) = node.get_tile_size() {
+            for out_chs in &output_channels {
+                for &ch in out_chs {
+                    self.original_tile_sizes.entry(ch).or_insert(ts.clone());
+                }
+            }
+        }
+
+        output_channels
+    }
+
+    /// Set up replication context: pre-allocate (or pick up pre-allocated)
+    /// output channels, adapt inputs, and register mappings in `channel_map` /
+    /// `channel_par`.
+    ///
+    /// Two flavors of feedback edge are handled implicitly:
+    ///
+    /// - **Self-loop on one node** (e.g. Bufferize where `token_outputs[i]` ==
+    ///   `token_requests[j]`, the same `ChannelID`): outputs are allocated and
+    ///   registered first, so when we adapt the matching input, `channel_map`
+    ///   already returns the node's own per-partition output channels and the
+    ///   loop survives.
+    /// - **Cycle through another node** (e.g. Bufferize.token_output →
+    ///   RepeatStatic.input, RepeatStatic.output → Bufferize.token_request):
+    ///   when the consumer (Bufferize) is visited before the producer
+    ///   (RepeatStatic), `adapt_one_input` lazily pre-allocates the producer's
+    ///   per-partition channels at the producer's true `parallel_factor` and
+    ///   registers them. When the producer is later visited, it picks those
+    ///   channels back up here.
+    ///
     /// Returns `(ctx, adapter_nodes)` so adapter nodes can be consumed without
     /// partially moving the context.
     fn begin_visit(
@@ -637,27 +737,10 @@ impl<'a> Downtiler<'a> {
         let orig_inputs = node.get_inputs();
         let orig_outputs = node.get_outputs();
 
+        let output_channels = self.alloc_outputs_for(node, pf);
+
         let (adapted_inputs, adapter_nodes) =
             self.adapt_inputs(&orig_inputs, pf, tile_size.clone());
-
-        let output_channels: Vec<Vec<ChannelID>> = orig_outputs
-            .iter()
-            .map(|_| (0..pf).map(|_| ChannelID::new()).collect())
-            .collect();
-
-        for (k, orig_out) in orig_outputs.iter().enumerate() {
-            self.channel_map
-                .insert(*orig_out, output_channels[k].clone());
-            self.channel_par.insert(*orig_out, pf);
-        }
-
-        if let Some(ts) = node.get_tile_size() {
-            for out_chs in &output_channels {
-                for &ch in out_chs {
-                    self.original_tile_sizes.entry(ch).or_insert(ts.clone());
-                }
-            }
-        }
 
         (VisitContext {
             pf,
@@ -790,14 +873,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         let tile_dims = &new_dim[0..new_dim.len() - 2];
 
         let orig_outputs = node.get_outputs();
-        let output_channels: Vec<Vec<ChannelID>> = orig_outputs
-            .iter()
-            .map(|_| (0..pf).map(|_| ChannelID::new()).collect())
-            .collect();
-        for (k, orig_out) in orig_outputs.iter().enumerate() {
-            self.channel_map.insert(*orig_out, output_channels[k].clone());
-            self.channel_par.insert(*orig_out, pf);
-        }
+        let output_channels = self.alloc_outputs_for(node, pf);
 
         let mut result: Vec<Box<dyn Node>> = Vec::new();
         for par_idx in 0..pf {
@@ -1817,14 +1893,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         let cropped = Downtiler::crop_shape(&new_dim);
 
         let orig_outputs = node.get_outputs();
-        let output_channels: Vec<Vec<ChannelID>> = orig_outputs
-            .iter()
-            .map(|_| (0..pf).map(|_| ChannelID::new()).collect())
-            .collect();
-        for (k, orig_out) in orig_outputs.iter().enumerate() {
-            self.channel_map.insert(*orig_out, output_channels[k].clone());
-            self.channel_par.insert(*orig_out, pf);
-        }
+        let output_channels = self.alloc_outputs_for(node, pf);
 
         // Also adapt the trigger input
         let (adapted_inputs, mut result) = self.adapt_inputs(
@@ -1889,13 +1958,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         };
 
         let orig_outputs = node.get_outputs();
-        let output_channels: Vec<Vec<ChannelID>> = orig_outputs.iter()
-            .map(|_| (0..pf).map(|_| ChannelID::new()).collect())
-            .collect();
-        for (k, orig_out) in orig_outputs.iter().enumerate() {
-            self.channel_map.insert(*orig_out, output_channels[k].clone());
-            self.channel_par.insert(*orig_out, pf);
-        }
+        let output_channels = self.alloc_outputs_for(node, pf);
 
         let mut result: Vec<Box<dyn Node>> = Vec::new();
         for par_idx in 0..pf {
