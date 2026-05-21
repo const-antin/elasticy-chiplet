@@ -31,7 +31,7 @@ def build_graph(seed: int = DEFAULT_SEED) -> MultiDiGraph:
     b = torch.randn(_ROWS, _COLS, dtype=torch.float32)
 
     # Tiled traversal: (rows // tile_row, cols // tile_col) logical tiles.
-    out_shape_tiled = (_ROWS, _COLS)
+    out_shape_tiled = (1, 1)
     stride = (1, 1)
 
     load_a = LinearOffChipLoad(

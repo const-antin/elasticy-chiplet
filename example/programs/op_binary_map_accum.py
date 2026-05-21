@@ -19,6 +19,7 @@ from step_py.utility_ops import SelectGen
 from programs._op_test_common import (
     COLS,
     DEFAULT_SEED,
+    LAYOUT_4X1,
     ROWS,
     TILE_COL,
     TILE_ROW,
@@ -44,7 +45,7 @@ def build_graph(seed: int = DEFAULT_SEED) -> MultiDiGraph:
         step_graph,
         load_a,
         load_b,
-        map_accum_fn.Matmul(weight_transposed=False),
+        map_accum_fn.Matmul(weight_transposed=True),
         init_fn=init_fn.Zero(shape=(TILE_ROW, TILE_COL), dtype=Float32()),
         rank=1,
         write_back_mu=True,
