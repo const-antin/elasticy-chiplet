@@ -211,24 +211,38 @@ b_link: $(BDPI_OBJS)
 	fi
 	@echo Linking for Bluesim finished
 
-# Interpose pthread_create to give Bluesim worker threads a 64MB stack (default 512KB overflows on large designs)
+# Interpose pthread_create to give Bluesim worker threads a 64MB stack
+# (Bluesim's default 512KB overflows on large designs). Cross-platform:
+#   macOS  -> .dylib + DYLD_INSERT_LIBRARIES (Apple clang, -arch flags)
+#   Linux  -> .so    + LD_PRELOAD            (gcc/clang, -shared -fPIC)
 STACKFIX_SRC := $(TUTORIAL)/dpi/stackfix.c
-STACKFIX     := $(TUTORIAL)/dpi/stackfix.dylib
+ifeq ($(OS),Darwin)
+  STACKFIX_EXT    := dylib
+  STACKFIX_CFLAGS := -shared -arch arm64e -arch arm64
+  STACKFIX_LIBS   := -lpthread
+  STACKFIX_LD_VAR := DYLD_INSERT_LIBRARIES
+else
+  STACKFIX_EXT    := so
+  STACKFIX_CFLAGS := -shared -fPIC
+  STACKFIX_LIBS   := -lpthread -ldl
+  STACKFIX_LD_VAR := LD_PRELOAD
+endif
+STACKFIX := $(TUTORIAL)/dpi/stackfix.$(STACKFIX_EXT)
 
 $(STACKFIX): $(STACKFIX_SRC)
-	@echo Building stackfix interposer ...
-	$(CC) -shared -arch arm64e -arch arm64 -o $@ $< -lpthread
+	@echo Building stackfix interposer for $(OS) ...
+	$(CC) $(STACKFIX_CFLAGS) -o $@ $< $(STACKFIX_LIBS)
 
 .PHONY: b_sim
 b_sim: $(STACKFIX)
 	@echo Bluesim simulation ...
-	DYLD_INSERT_LIBRARIES=$(STACKFIX) LD_LIBRARY_PATH=. $(B_SIM_EXE)
+	$(STACKFIX_LD_VAR)=$(STACKFIX) LD_LIBRARY_PATH=. $(B_SIM_EXE)
 	@echo Bluesim simulation finished
 
 .PHONY: b_sim_vcd
 b_sim_vcd: $(STACKFIX)
 	@echo Bluesim simulation and dumping VCD in $(BUILD_DIR)/dump.vcd ...
-	DYLD_INSERT_LIBRARIES=$(STACKFIX) LD_LIBRARY_PATH=. $(B_SIM_EXE) -V
+	$(STACKFIX_LD_VAR)=$(STACKFIX) LD_LIBRARY_PATH=. $(B_SIM_EXE) -V
 	@echo Bluesim simulation and dumping VCD in $(BUILD_DIR)/dump.vcd finished
 
 # ================================================================
