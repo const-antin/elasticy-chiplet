@@ -270,7 +270,8 @@ def stage_hex(out_dir: Path) -> bool:
 
 
 def stage_analysis(out_dir: Path, hw_tile: str,
-                   elasticy_log: Path | None = None) -> bool:
+                   elasticy_log: Path | None = None,
+                   ignore_performance: bool = False) -> bool:
     """Stage -a: cross-simulator IO analysis (step_perf + dfsim + elasticy)."""
     print("\n[stage: cross-sim analysis]")
     report_path = analysis_dir(out_dir) / "analysis_report.json"
@@ -286,6 +287,8 @@ def stage_analysis(out_dir: Path, hw_tile: str,
     ]
     if elasticy_log and elasticy_log.exists():
         cmd += ["--elasticy-log", str(elasticy_log)]
+    if ignore_performance:
+        cmd.append("--ignore-performance")
     rc = run(cmd)
     if rc == 0 and report_path.exists():
         print(f"  [analysis] wrote {report_path}")
@@ -405,6 +408,11 @@ def main() -> None:
             "0 = run until the graph finishes (no deadline). Omit for Rust default (15)."
         ),
     )
+    parser.add_argument(
+        "--ignore-performance",
+        action="store_true",
+        help="Analysis: do not fail on cross-simulator cycle-span drift",
+    )
     args = parser.parse_args()
 
     global _log_file
@@ -451,7 +459,12 @@ def main() -> None:
     # Analysis is a reporting stage: run it even when elasticy crashed so
     # the report captures what went wrong.
     if run_all or args.a:
-        ok = stage_analysis(out_dir, args.hw_tile, elasticy_log=elasticy_log) and ok
+        ok = stage_analysis(
+            out_dir,
+            args.hw_tile,
+            elasticy_log=elasticy_log,
+            ignore_performance=args.ignore_performance,
+        ) and ok
 
     if run_all or args.v:
         ok = stage_visualize(out_dir) and ok

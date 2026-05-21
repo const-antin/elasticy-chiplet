@@ -435,7 +435,8 @@ def check_elasticy_completeness(sink: SinkInfo,
 
 def run_checks(sinks: dict[int, SinkInfo],
                hw_tile: tuple[int, int],
-               elasticy_status: ElasticyStatus | None = None) -> dict:
+               elasticy_status: ElasticyStatus | None = None,
+               ignore_performance: bool = False) -> dict:
     es = elasticy_status or ElasticyStatus()
     report: dict = {"sinks": {}, "summary": {
         "total": 0, "pass": 0, "fail": 0, "skip": 0,
@@ -480,6 +481,8 @@ def run_checks(sinks: dict[int, SinkInfo],
         }
 
         for r in results:
+            if ignore_performance and r.name == "performance" and r.passed is False:
+                r = CheckResult(r.name, None, f"(ignored) {r.detail}")
             sink_report["checks"].append({
                 "name": r.name,
                 "passed": r.passed,
@@ -559,6 +562,11 @@ def main() -> None:
                         help="Path to Bluesim stdout log")
     parser.add_argument("--report-json", type=Path, default=None,
                         help="Write JSON report to this path")
+    parser.add_argument(
+        "--ignore-performance",
+        action="store_true",
+        help="Do not fail on >10x cycle-span drift between simulators (report as SKIP)",
+    )
     args = parser.parse_args()
 
     hw_tile = tuple(int(x) for x in args.hw_tile.split(","))
@@ -615,7 +623,12 @@ def main() -> None:
         sys.exit(0)
 
     # 5) Run checks
-    report = run_checks(sinks, hw_tile, elasticy_status=elasticy_status)
+    report = run_checks(
+        sinks,
+        hw_tile,
+        elasticy_status=elasticy_status,
+        ignore_performance=args.ignore_performance,
+    )
 
     if golden:
         report["golden"] = golden
