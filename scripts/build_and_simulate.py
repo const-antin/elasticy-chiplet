@@ -153,8 +153,22 @@ def simulate_program(pb_path: Path, out_dir: Path) -> None:
     sim_config = SimConfig(channel_depth=1, functional_sim=True, mock_bf16=False)
 
     sd = step_dir(out_dir)
+    aw_trace = sd / "step_perf_aw_trace.jsonl"
+    full_trace = sd / "step_perf_trace.jsonl"
     prev_cwd = os.getcwd()
+    graph_json = sd / "step_perf_graph.json"
+    trace_keys = (
+        "STEP_PERF_AW_TRACE_FILE",
+        "STEP_PERF_TRACE",
+        "STEP_PERF_TRACE_FILE",
+        "STEP_PERF_GRAPH_JSON",
+    )
+    prev_trace_env = {k: os.environ.get(k) for k in trace_keys}
     os.chdir(str(sd))
+    os.environ["STEP_PERF_AW_TRACE_FILE"] = str(aw_trace.resolve())
+    os.environ["STEP_PERF_TRACE"] = "jsonl"
+    os.environ["STEP_PERF_TRACE_FILE"] = str(full_trace.resolve())
+    os.environ["STEP_PERF_GRAPH_JSON"] = str(graph_json.resolve())
     try:
         t0 = time.time()
         result, cycles, duration_ms, duration_s = step_perf.run_graph(
@@ -162,6 +176,11 @@ def simulate_program(pb_path: Path, out_dir: Path) -> None:
         )
         elapsed = time.time() - t0
     finally:
+        for k, v in prev_trace_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
         os.chdir(prev_cwd)
 
     golden = {
@@ -174,6 +193,19 @@ def simulate_program(pb_path: Path, out_dir: Path) -> None:
     golden_path = sd / "golden.json"
     golden_path.write_text(json.dumps(golden, indent=2) + "\n")
     print(f"[simulate] cycles={cycles}  duration={duration_ms:.2f}ms  → {golden_path}")
+
+    viz_script = _repo_root() / "scripts" / "visualize_step_perf.py"
+    full_trace = Path(os.environ.get("STEP_PERF_TRACE_FILE", str(sd / "step_perf_trace.jsonl")))
+    if viz_script.is_file() and full_trace.is_file():
+        import subprocess
+
+        viz_html = sd / "step_perf_viz.html"
+        rc = subprocess.run(
+            [sys.executable, str(viz_script), "--pb", str(pb_path), "--trace", str(full_trace), "-o", str(viz_html)],
+            check=False,
+        ).returncode
+        if rc == 0:
+            print(f"[simulate] wrote {viz_html}")
 
 
 def main() -> None:

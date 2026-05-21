@@ -7,7 +7,7 @@ sim outputs, graph viz), hex/ (npy_to_hex), hwsim/ (PnR/dfsim). See scripts/exam
 
 Flags (combine freely, no flags = run full pipeline including dfsim):
   -c  compile    STeP program → graph.pb + .npy tensors
-  -s  simulate   Run step_perf golden simulation → golden.json
+  -s  simulate   Run step_perf golden simulation → golden.json + step_perf_viz.html
   -p  pnr        hwsim place-and-route → PackedConfigs.bsv
   -d  dfsim      DAM dataflow simulation (downtile + passes only, no PnR).
                  Writes dfsim_graph.json / dfsim_trace.jsonl; refreshes `{id}.hex`
@@ -126,15 +126,37 @@ def stage_simulate(program: str, out_dir: Path, seed: int) -> bool:
     """Stage -s: run step_perf golden simulation."""
     print("\n[stage: simulate]")
     trace_file = step_dir(out_dir) / "step_perf_aw_trace.jsonl"
+    full_trace_file = step_dir(out_dir) / "step_perf_trace.jsonl"
+    graph_json_file = step_dir(out_dir) / "step_perf_graph.json"
     env = step_tl_env()
     env["STEP_PERF_AW_TRACE_FILE"] = str(trace_file)
+    env["STEP_PERF_TRACE"] = "jsonl"
+    env["STEP_PERF_TRACE_FILE"] = str(full_trace_file)
+    env["STEP_PERF_GRAPH_JSON"] = str(graph_json_file)
     rc = run(
         [sys.executable, str(REPO_ROOT / "scripts" / "build_and_simulate.py"),
          program, "--out-dir", str(out_dir), "--seed", str(seed), "--simulate"],
         env=env,
     )
-    if rc == 0 and trace_file.exists():
-        print(f"  [simulate] wrote {trace_file}")
+    if rc == 0:
+        if trace_file.exists():
+            print(f"  [simulate] wrote {trace_file}")
+        if full_trace_file.exists():
+            n = sum(1 for _ in open(full_trace_file))
+            print(f"  [simulate] wrote {full_trace_file} ({n} lines)")
+
+    if rc == 0:
+        pb_path = _resolve_pb(out_dir)
+        viz_script = REPO_ROOT / "scripts" / "visualize_step_perf.py"
+        viz_html = step_dir(out_dir) / "step_perf_viz.html"
+        if viz_script.exists() and pb_path is not None and pb_path.exists():
+            print("  [simulate] generating step_perf visualization …")
+            rc_viz = run(
+                [sys.executable, str(viz_script), "--out-dir", str(out_dir)],
+            )
+            if rc_viz == 0 and viz_html.exists():
+                print(f"  [simulate] wrote {viz_html}")
+
     return rc == 0
 
 

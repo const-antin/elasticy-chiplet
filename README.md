@@ -26,7 +26,7 @@ cd elasticy-integrated
 |-----------|---------------|
 | Python | Conda env from `step_tl/environment.yml` |
 | step_tl protos | `make step-tl-proto` (needs `protoc`) |
-| step_perf | `cd step_tl/step-perf && cargo build && maturin develop` |
+| step_perf | `cd step_tl/step-perf && maturin build -i python3.11 && pip install target/wheels/step_perf-*.whl --force-reinstall` |
 | hwsim | `cargo build -p hwsim` (needs Rust + SSH to Hop) |
 | elasticy | `bsc` on PATH + Ramulator2 built |
 
@@ -43,7 +43,7 @@ Pick which stages to run with single-character flags (combine freely):
 | Flag | Stage |
 |------|-------|
 | `-c` | **c**ompile: STeP → `graph.pb` + `.npy` |
-| `-s` | **s**imulate: step_perf → `golden.json` |
+| `-s` | **s**imulate: step_perf → `golden.json` + `step_perf_viz.html` |
 | `-p` | **p**lace-and-route: hwsim → `PackedConfigs.bsv` |
 | `-d` | **d**fsim: DAM dataflow sim during PnR |
 | `-x` | he**x**: `.npy` → `.hex` for elasticy IO |
@@ -73,7 +73,9 @@ example/out/<program>/
 │   ├── <stem>.pb
 │   ├── *.npy
 │   ├── golden.json
-│   ├── step_perf_aw_trace.jsonl   # when simulated
+│   ├── step_perf_aw_trace.jsonl   # when simulated (OffChipStore sinks)
+│   ├── step_perf_trace.jsonl      # full channel trace (dfsim-compatible JSONL)
+│   ├── step_perf_viz.html         # DAG + trace viz (after -s)
 │   ├── graph/                     # timestamped .svg / .dot from compile
 │   ├── dfsim_reader_hex_plan.json  # after dfsim / PnR with dfsim
 │   └── *.hex                      # reader hex emitted next to the .pb
