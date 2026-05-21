@@ -16,8 +16,8 @@ import PMUFreeList::*;
 import VPFreeList::*;
 
 `include "DebugFlags.bsv"
-`define DEBUG_PMU_L1 0
-`define DEBUG_PMU_L2 0
+`define DEBUG_PMU_L1 1
+`define DEBUG_PMU_L2 1
 
 `define PMU_L1(args) if (`DEBUG_PMU_L1 != 0) $display args
 `define PMU_L2(args) if (`DEBUG_PMU_L2 != 0) $display args
@@ -960,6 +960,7 @@ module mkBSV_PMU#(
                             &&& !rg_load_bram_pending[1]
                             &&& !rg_accum_bram_pending[1]
                             &&& !rg_nbr_bram_pending
+                            &&& !rg_evict_bram_pending
                             &&& load_buf.notFull
                             &&& !w_reconfiguring &&& !oc_read_active &&& configured == CONFIGURED);
 
@@ -1395,6 +1396,7 @@ module mkBSV_PMU#(
     (* preempts = "phase8_issue_load_req, phase4_handle_req_data" *)
     rule phase4_handle_req_data (!isValid(rg_oc_nbr_loc) &&& !rg_evicting
                                 &&& !rg_nbr_bram_pending
+                                &&& !rg_load_bram_pending[1]
                                 &&& (fifo_in_req_data[0].notEmpty || fifo_in_req_data[1].notEmpty
                                   || fifo_in_req_data[2].notEmpty || fifo_in_req_data[3].notEmpty));
         Maybe#(Bit#(2)) found_dir = tagged Invalid;
@@ -1885,6 +1887,7 @@ module mkBSV_PMU#(
     (* preempts = "phase7_accum_drain_req, do_eviction_step" *)
     (* preempts = "phase8_issue_load_req, do_eviction_step" *)
     rule do_eviction_step (rg_evicting &&& !rg_evict_bram_pending
+                           &&& !rg_load_bram_pending[1]
                            &&& rg_evict_phase <= extend(evict_max_phase));
         mem_bram.portB.request.put(BRAMRequest {
             write: False, responseOnWrite: False,
