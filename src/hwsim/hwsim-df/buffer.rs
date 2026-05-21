@@ -79,8 +79,8 @@ pub struct BufferNode {
 
     // --- Accumulation mode state ---
     /// When set, tiles are accumulated (element-wise sum) across sub-pieces
-    /// until the terminating tile's st >= accum_rank, then the sum is emitted
-    /// with st decremented by 1 (removing one hierarchy level).
+    /// until the terminating tile's st reaches the effective accum threshold
+    /// (see `accum_ingest`), then the sum is emitted with st decremented by 1.
     accum_rank: Option<u8>,
     /// Running accumulator: tiles summed so far for the current accum group.
     accum_buf: Vec<TaggedTile>,
@@ -217,14 +217,23 @@ impl BufferNode {
 
     /// Ingest one tile in accumulation mode.
     ///
-    /// *Fill*:  the first sub-piece (tiles until `st >= accum_rank - 1`) is
+    /// Configured `accum_rank` is one above the stop-token thresholds (same as
+    /// BSV PMU `rg_accum_rank`: fill while `st < ar`, drain when `st >= ar` after
+    /// the first sub-piece is stored). Comparisons use `ar - 1` so e.g.
+    /// `accum_rank = 2` matches the old sim behavior of `accum_rank = 1`.
+    ///
+    /// *Fill*:  the first sub-piece (tiles until the sub-piece boundary) is
     ///          stored verbatim in `accum_buf`.
     /// *RMW*:   subsequent sub-pieces are element-wise added into `accum_buf`
     ///          at the same positions (position wraps at sub-piece boundaries).
-    /// *Drain*: when `st >= accum_rank`, the last tile is added, its `st` is
-    ///          set to `st - 1` (removing one hierarchy level), and the
-    ///          accumulated chunk is finalized through the normal buffer path.
+    /// *Drain*: when the drain threshold is reached, the last tile is added,
+    ///          its `st` is set to `st - 1`, and the chunk is finalized.
     fn accum_ingest(&mut self, t: TaggedTile, ar: u8) {
+        let eff = ar.saturating_sub(1);
+        // eff=0 only when ar=1; keep drain at st>=1 so we do not drain every tile.
+        let drain_at = if eff == 0 { 1 } else { eff };
+        let subpiece_at = drain_at.saturating_sub(1);
+
         if self.accum_pos < self.accum_buf.len() {
             self.accum_buf[self.accum_pos].tile.data =
                 self.accum_buf[self.accum_pos].tile.data.wrapping_add(t.tile.data);
@@ -232,7 +241,7 @@ impl BufferNode {
             self.accum_buf.push(t);
         }
 
-        if t.st >= ar {
+        if t.st >= drain_at {
             // Drain: set the output st to (incoming_st - 1) and finalize.
             let last = self.accum_buf.last_mut().expect("accum_buf non-empty");
             last.st = t.st - 1;
@@ -240,7 +249,7 @@ impl BufferNode {
             self.current_chunk = std::mem::take(&mut self.accum_buf);
             self.finalize_chunk();
             self.accum_pos = 0;
-        } else if t.st >= ar.saturating_sub(1) {
+        } else if t.st >= subpiece_at {
             // Sub-piece boundary: wrap position back to 0 for the next piece.
             self.accum_pos = 0;
         } else {
@@ -1807,7 +1816,9 @@ mod tests {
     /// Output: 2×2×2 = 8 tiles (the size-3 dim at rank 3 is summed away)
     ///
     /// buffer_rank = 2  →  chunks of 2×2 = 4 tiles
-    /// accum_rank  = 3  →  sub-piece boundary at st ≥ 2, drain at st ≥ 3
+    /// accum_rank  = 4  →  effective sub-piece boundary at st ≥ 2, drain at st ≥ 3
+    ///   (configured rank is one above the stop-token level being folded; see
+    ///   `accum_ingest`).
     ///
     /// Sub-piece size = 2×2 = 4 tiles.  Each accum group has 3 sub-pieces
     /// (summed element-wise).  2 groups total (outer dim = 2).
@@ -1822,7 +1833,7 @@ mod tests {
     ///   [2] = 14+18+22 = 54,  [3] = 15+19+23 = 57
     ///   last tile st = 4-1 = 3  (drain at st=4, output st=3)
     #[test]
-    fn accum_rank3_shape_2_3_2_2() {
+    fn accum_rank4_shape_2_3_2_2() {
         const SHAPE: [u32; 4] = [2, 3, 2, 2];
         let total: u32 = SHAPE.iter().product();
         assert_eq!(total, 24);
@@ -1882,7 +1893,7 @@ mod tests {
             s_tok,       // self-loop token_response
             1,
             None,        // no retile
-            Some(3),     // accum_rank = 3
+            Some(4),     // accum_rank = 4 (fold stop level 3)
         ));
 
         let executed = pb
@@ -1905,7 +1916,7 @@ mod tests {
         ];
 
         assert_eq!(got.len(), 8, "output should be 2×2×2 = 8 tiles");
-        assert_eq!(got, expected, "accum_rank=3 on [2,3,2,2] mismatch");
+        assert_eq!(got, expected, "accum_rank=4 on [2,3,2,2] mismatch");
     }
 
     // -----------------------------------------------------------------------
@@ -2128,11 +2139,11 @@ mod tests {
     #[test]
     fn fused_pmu_then_scatter_matches_two_node() {
         // 8 sub-pieces of 4 elements each, mimicking the output side of the
-        // downtiler: many tiles per "row", accum_rank=5 closes a chunk.
+        // downtiler-style hierarchy: accum_rank=6 drains when st ≥ 5 (configured
+        // rank is one above the stop level under test).
         //
-        // Stop tokens form an [N, 4]-style hierarchy: st=0 within a 4-element
-        // sub-piece, st=4 at the end of each sub-piece, and st=5 at the very
-        // last element (forces accum drain).
+        // Stop tokens: st=0 within a 4-element sub-piece, st=4 at each sub-piece
+        // end, and st=5 on the last element (accum drain).
         const N_SUBPIECES: u32 = 8;
         const SUBPIECE_LEN: u32 = 4;
         let total = N_SUBPIECES * SUBPIECE_LEN;
@@ -2163,12 +2174,12 @@ mod tests {
         let two = run_two_node_pmu_then_scatter(
             2,           // PMU buffer_rank
             1,           // self_loop_repeat
-            Some(5),     // accum_rank
+            Some(6),     // accum_rank (drain at st ≥ 5)
             1,           // scatter buffer_rank (ignored: retile_rank is from cfg)
             scatter,
             input.clone(),
         );
-        let one = run_one_buffer(2, 1, Some(scatter), Some(5), input);
+        let one = run_one_buffer(2, 1, Some(scatter), Some(6), input);
 
         assert_eq!(one.len(), two.len(), "tile count mismatch");
         assert_eq!(one, two, "fused PmuThenScatter must match two-node baseline");
