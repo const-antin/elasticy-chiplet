@@ -218,9 +218,8 @@ module mkBSV_PMU#(
         endaction
     endfunction
 
-    // Eviction tracking: 2 shadow RegFiles (ops, start_eviction)
+    // Eviction tracking: single RegFile (merged ec_A/ec_B)
     RegFile#(Bit#(SETS_LOG), EvictListEntry) ec_A <- mkRegFileFull;
-    RegFile#(Bit#(SETS_LOG), EvictListEntry) ec_B <- mkRegFileFull;
 
     Wire#(Maybe#(Tuple2#(Bit#(SETS_LOG), EvictListEntry))) w_ec_write_req <- mkDWire(tagged Invalid);
 
@@ -233,9 +232,9 @@ module mkBSV_PMU#(
     endfunction
 
     function EvictListEntry ec_read_A(PMUSetId idx) = ec_A.sub(ec_idx(idx));
-    function EvictListEntry ec_read_B(PMUSetId idx) = ec_B.sub(ec_idx(idx));
     Vector#(NUM_EVICT_RANKS, Reg#(Maybe#(PMUSetId))) evict_head <- replicateM(mkReg(tagged Invalid));
-    FIFOF#(Tuple2#(PMUSetId, Maybe#(PMUSetId))) fifo_evict_prev_upd <- mkSizedFIFOF(2);
+    FIFOF#(EcPatchBits) fifo_ec_patch <- mkSizedFIFOF(4);
+    Reg#(Maybe#(EcPatchBits)) rg_ec_patch_overflow <- mkReg(tagged Invalid);
     FIFOF#(PMUSetId)                            fifo_evict_remove   <- mkSizedFIFOF(2);
     FIFOF#(Tuple3#(PMUSetId, StopToken, VirtualPointer)) fifo_nbr_evict_insert <- mkSizedFIFOF(2);
 
@@ -427,7 +426,6 @@ module mkBSV_PMU#(
     rule init_ec (!rg_ec_inited);
         let idx = rg_ec_init_idx;
         ec_A.upd(idx, ec_default);
-        ec_B.upd(idx, ec_default);
         if (idx == fromInteger(valueOf(SETS) - 1))
             rg_ec_inited <= True;
         rg_ec_init_idx <= idx + 1;
@@ -435,7 +433,6 @@ module mkBSV_PMU#(
 
     rule apply_ec_write (rg_ec_inited &&& w_ec_write_req matches tagged Valid .wr);
         ec_A.upd(tpl_1(wr), tpl_2(wr));
-        ec_B.upd(tpl_1(wr), tpl_2(wr));
     endrule
 
     // ================================================================
@@ -508,17 +505,24 @@ module mkBSV_PMU#(
     endrule
 
     // ================================================================
-    // Apply deferred evict_chain prev_set updates
+    // Drain overflow register into patch FIFO (from start_eviction's 2nd patch)
     // ================================================================
-    rule apply_evict_prev_upd (fifo_evict_prev_upd.notEmpty);
-        let upd = fifo_evict_prev_upd.first;
-        fifo_evict_prev_upd.deq;
-        PMUSetId target = tpl_1(upd);
-        Maybe#(PMUSetId) new_prev = tpl_2(upd);
-        EvictListEntry entry = ec_read_A(target);
-        ec_write(target, EvictListEntry {
-            vp: entry.vp, rank: entry.rank, next_set: entry.next_set,
-            prev_set: new_prev
+    rule drain_ec_patch_overflow (rg_ec_patch_overflow matches tagged Valid .bits);
+        fifo_ec_patch.enq(bits);
+        rg_ec_patch_overflow <= tagged Invalid;
+    endrule
+
+    // ================================================================
+    // Apply deferred evict_chain field patches (prev_set and/or next_set)
+    // ================================================================
+    rule apply_ec_patch (fifo_ec_patch.notEmpty);
+        EcPatch patch = unpack(fifo_ec_patch.first);
+        fifo_ec_patch.deq;
+        EvictListEntry entry = ec_read_A(patch.target);
+        ec_write(patch.target, EvictListEntry {
+            vp: entry.vp, rank: entry.rank,
+            next_set: isValid(patch.new_next_set) ? fromMaybe(?, patch.new_next_set) : entry.next_set,
+            prev_set: isValid(patch.new_prev_set) ? fromMaybe(?, patch.new_prev_set) : entry.prev_set
         });
     endrule
 
@@ -529,7 +533,8 @@ module mkBSV_PMU#(
     // ================================================================
     // Eagerly unlink a freed on-chip set from the eviction chain
     // ================================================================
-    (* preempts = "apply_evict_remove, apply_evict_prev_upd" *)
+    (* preempts = "apply_evict_remove, apply_ec_patch" *)
+    (* preempts = "apply_evict_remove, drain_ec_patch_overflow" *)
     rule apply_evict_remove (fifo_evict_remove.notEmpty);
         PMUSetId s = fifo_evict_remove.first;
         fifo_evict_remove.deq;
@@ -547,14 +552,19 @@ module mkBSV_PMU#(
         end
 
         if (entry.next_set matches tagged Valid .nxt)
-            fifo_evict_prev_upd.enq(tuple2(nxt, entry.prev_set));
+            fifo_ec_patch.enq(pack(EcPatch {
+                target: nxt,
+                new_prev_set: tagged Valid entry.prev_set,
+                new_next_set: tagged Invalid
+            }));
     endrule
 
     // ================================================================
     // Insert neighbor-stored sets into eviction chain (deferred)
     // ================================================================
     (* preempts = "apply_evict_remove, apply_nbr_evict_insert" *)
-    (* preempts = "apply_nbr_evict_insert, apply_evict_prev_upd" *)
+    (* preempts = "apply_nbr_evict_insert, apply_ec_patch" *)
+    (* preempts = "apply_nbr_evict_insert, drain_ec_patch_overflow" *)
     rule apply_nbr_evict_insert (fifo_nbr_evict_insert.notEmpty);
         let tup = fifo_nbr_evict_insert.first;
         fifo_nbr_evict_insert.deq;
@@ -569,7 +579,11 @@ module mkBSV_PMU#(
                 prev_set: tagged Invalid
             });
             if (evict_head[evict_rank] matches tagged Valid .old_head)
-                fifo_evict_prev_upd.enq(tuple2(old_head, tagged Valid phys_set));
+                fifo_ec_patch.enq(pack(EcPatch {
+                    target: old_head,
+                    new_prev_set: tagged Valid (tagged Valid phys_set),
+                    new_next_set: tagged Invalid
+                }));
             evict_head[evict_rank] <= tagged Valid phys_set;
         end
     endrule
@@ -616,7 +630,8 @@ module mkBSV_PMU#(
     (* preempts = "phase7_store, phase6b_prefer_onchip" *)
     (* preempts = "phase7_store, apply_evict_remove" *)
     (* preempts = "phase7_store, apply_nbr_evict_insert" *)
-    (* preempts = "phase7_store, apply_evict_prev_upd" *)
+    (* preempts = "phase7_store, apply_ec_patch" *)
+    (* preempts = "phase7_store, drain_ec_patch_overflow" *)
     (* preempts = "phase7_store, apply_pending_nk_none" *)
     rule phase7_store (w_data_in_msg matches tagged Valid .cm
                        &&& cm.body matches tagged Tag_Inner {.inner_data, .st_val, .inner_count, .end_tok}
@@ -836,7 +851,11 @@ module mkBSV_PMU#(
                         prev_set: tagged Invalid
                     });
                     if (evict_head[evict_rank] matches tagged Valid .old_head)
-                        fifo_evict_prev_upd.enq(tuple2(old_head, tagged Valid loc_map.set));
+                        fifo_ec_patch.enq(pack(EcPatch {
+                            target: old_head,
+                            new_prev_set: tagged Valid (tagged Valid loc_map.set),
+                            new_next_set: tagged Invalid
+                        }));
                     evict_head[evict_rank] <= tagged Valid loc_map.set;
                 end
             end
@@ -1877,7 +1896,8 @@ module mkBSV_PMU#(
     (* preempts = "start_eviction, phase6e_repoll" *)
     (* preempts = "start_eviction, phase6b_prefer_onchip" *)
     (* preempts = "start_eviction, apply_nbr_evict_insert" *)
-    (* preempts = "start_eviction, apply_evict_prev_upd" *)
+    (* preempts = "start_eviction, apply_ec_patch" *)
+    (* preempts = "start_eviction, drain_ec_patch_overflow" *)
     rule start_eviction (rg_next_free matches tagged Valid .nf
                          &&& nf.idx == 0
                          &&& vpLocIsLocal(nf, px, py)
@@ -1885,7 +1905,7 @@ module mkBSV_PMU#(
                          &&& isValid(w_data_in_msg)
                          &&& !rg_evicting
                          &&& findEvictCandidate() matches tagged Valid .cand_set);
-        EvictListEntry cand = ec_read_B(cand_set);
+        EvictListEntry cand = ec_read_A(cand_set);
         VPMapping cand_map = resolveA(cand.vp);
 
         if (cand_map.kind == LOC_ONCHIP && cand_map.set == cand_set) begin
@@ -1907,15 +1927,18 @@ module mkBSV_PMU#(
             if (!isValid(cand.prev_set))
                 evict_head[cand.rank] <= cand.next_set;
 
-            if (cand.prev_set matches tagged Valid .prev) begin
-                EvictListEntry prev_entry = ec_read_B(prev);
-                ec_write(prev, EvictListEntry {
-                    vp: prev_entry.vp, rank: prev_entry.rank,
-                    next_set: cand.next_set, prev_set: prev_entry.prev_set
+            if (cand.prev_set matches tagged Valid .prev)
+                rg_ec_patch_overflow <= tagged Valid pack(EcPatch {
+                    target: prev,
+                    new_prev_set: tagged Invalid,
+                    new_next_set: tagged Valid cand.next_set
                 });
-            end
             if (cand.next_set matches tagged Valid .nxt)
-                fifo_evict_prev_upd.enq(tuple2(nxt, cand.prev_set));
+                fifo_ec_patch.enq(pack(EcPatch {
+                    target: nxt,
+                    new_prev_set: tagged Valid cand.prev_set,
+                    new_next_set: tagged Invalid
+                }));
         end else begin
             // Stale head — advance past it
             evict_head[cand.rank] <= cand.next_set;

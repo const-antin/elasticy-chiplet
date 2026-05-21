@@ -56,6 +56,14 @@ typedef struct {
     Maybe#(PMUSetId) prev_set;
 } EvictListEntry deriving (Bits, Eq, FShow);
 
+typedef struct {
+    PMUSetId                 target;
+    Maybe#(Maybe#(PMUSetId)) new_prev_set;
+    Maybe#(Maybe#(PMUSetId)) new_next_set;
+} EcPatch deriving (Bits, Eq, FShow);
+
+typedef Bit#(SizeOf#(EcPatch)) EcPatchBits;
+
 function VPReference makeVPRef(PMUCoord x, PMUCoord y, VirtualPointer vp);
     return VPReference { x: x, y: y, vp: vp };
 endfunction
