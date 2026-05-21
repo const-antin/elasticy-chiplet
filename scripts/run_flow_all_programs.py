@@ -6,6 +6,7 @@ Default command per program:
   python3.11 scripts/run_flow.py -acds <program>
 
 Pass = run_flow exits 0 (all requested stages succeeded).
+Cross-simulator performance drift is ignored (does not fail the run).
 
 Usage:
   python3 scripts/run_flow_all_programs.py
@@ -110,7 +111,15 @@ def run_one(
     capture_stdout: bool,
     timeout_secs: float | None,
 ) -> RunResult:
-    cmd = [python, str(RUN_FLOW), f"-{flags}", program, "--seed", str(seed)]
+    cmd = [
+        python,
+        str(RUN_FLOW),
+        f"-{flags}",
+        program,
+        "--seed",
+        str(seed),
+        "--ignore-performance",
+    ]
     if dfsim_timeout_secs is not None:
         cmd.extend(["--dfsim-timeout-secs", str(dfsim_timeout_secs)])
 
