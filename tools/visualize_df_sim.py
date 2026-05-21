@@ -263,7 +263,22 @@ def merge_trace(node_map: dict, trace_recs: list, error_recs: Optional[list] = N
 # ── HTML (dagre layout, adapted from PackedConfigs interconnect viz) ───────
 
 
-def generate_html(node_map: dict, dag_edges: list, summary: dict) -> str:
+def generate_html(
+    node_map: dict,
+    dag_edges: list,
+    summary: dict,
+    *,
+    title: str = "hwsim-df simulation — DAG + trace",
+    subtitle: str = (
+        "Graph from <code>HWSIM_DF_GRAPH_JSON</code> · Trace from "
+        "<code>HWSIM_DF_TRACE=jsonl</code> · Layout dagre.js · "
+        "Shape from <code>msg.st</code> sequence per inbound channel: "
+        "<code>[n_complete, dim_outer, …, dim_inner]</code> (same nesting inference as interconnect viz)"
+    ),
+    legend_operator: str = "DF operator",
+    badge_label: str = "DF",
+    page_title: str = "hwsim-df DAG + trace",
+) -> str:
     nodes_json = []
     for nid, n in node_map.items():
         ns = summary.get(nid, {})
@@ -318,8 +333,8 @@ def generate_html(node_map: dict, dag_edges: list, summary: dict) -> str:
                 "id": nid,
                 "sid": n.get("graph_node_id"),
                 "operator": op,
-                "ct": "DF",
-                "ct_s": "DF",
+                "ct": badge_label,
+                "ct_s": badge_label,
                 "ops": op,
                 "coord": "",
                 "order_index": 0,
@@ -348,13 +363,20 @@ def generate_html(node_map: dict, dag_edges: list, summary: dict) -> str:
             }
         )
 
-    return HTML_TEMPLATE.replace("/*__NODES__*/", json.dumps(nodes_json, indent=2)).replace(
+    html = HTML_TEMPLATE.replace("/*__NODES__*/", json.dumps(nodes_json, indent=2)).replace(
         "/*__EDGES__*/", json.dumps(edges_json, indent=2)
     )
+    html = (
+        html.replace("/*__PAGE_TITLE__*/", page_title)
+        .replace("/*__HEADER_TITLE__*/", title)
+        .replace("/*__HEADER_SUBTITLE__*/", subtitle)
+        .replace("/*__LEGEND_OPERATOR__*/", legend_operator)
+    )
+    return html
 
 
 HTML_TEMPLATE = r"""<!DOCTYPE html>
-<html><head><meta charset="utf-8"><title>hwsim-df DAG + trace</title>
+<html><head><meta charset="utf-8"><title>/*__PAGE_TITLE__*/</title>
 <script src="https://cdn.jsdelivr.net/npm/dagre@0.8.5/dist/dagre.min.js"></script>
 <style>
 * { box-sizing: border-box; }
@@ -474,14 +496,10 @@ h3 { font-size:16px; color:#ccc; margin:0 24px 12px; }
 .no-trace { color:#555; font-style:italic; text-align:center; }
 </style></head><body>
 <div class="header">
-<h2>hwsim-df simulation — DAG + trace</h2>
-<p class="subtitle">
-  Graph from <code>HWSIM_DF_GRAPH_JSON</code> · Trace from <code>HWSIM_DF_TRACE=jsonl</code> · Layout dagre.js ·
-  Shape from <code>msg.st</code> sequence per inbound channel:
-  <code>[n_complete, dim_outer, …, dim_inner]</code> (same nesting inference as interconnect viz)
-</p>
+<h2>/*__HEADER_TITLE__*/</h2>
+<p class="subtitle">/*__HEADER_SUBTITLE__*/</p>
 <div class="legend">
-  <span><span class="sw" style="background:#4a90d9"></span>DF operator</span>
+  <span><span class="sw" style="background:#4a90d9"></span>/*__LEGEND_OPERATOR__*/</span>
   <span style="margin-left:16px"><span class="sw" style="background:#ffc107;border-color:#ffc107"></span>Pending</span>
   <span><span class="sw" style="background:#52b788;border-color:#52b788"></span>Terminated</span>
   <span><span class="sw" style="background:#7ec8e3;border-color:#7ec8e3"></span>Active</span>
