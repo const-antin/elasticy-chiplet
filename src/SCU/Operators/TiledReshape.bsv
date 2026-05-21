@@ -171,19 +171,19 @@ module mkTiledReshape#(
                 input_used <= v;
             end
             if (next_count_this_rank.wget() matches tagged Valid .v) begin
-                $display("Setting count_this_rank to %d", v);
+                // $display("Setting count_this_rank to %d", v);
                 count_this_rank <= v;
             end
             if (next_row_this_rank.wget() matches tagged Valid .v) begin
-                $display("Setting row_this_rank to %d", v);
+                // $display("Setting row_this_rank to %d", v);
                 row_this_rank <= v;
             end
             if (next_col_this_rank.wget() matches tagged Valid .v) begin
-                $display("Setting col_this_rank to %d", v);
+                // $display("Setting col_this_rank to %d", v);
                 col_this_rank <= v;
             end
             if (next_started_padding.wget() matches tagged Valid .v) begin
-                $display("Setting started_padding to %d", v);
+                // $display("Setting started_padding to %d", v);
                 started_padding <= v;
             end
 

@@ -72,7 +72,7 @@ module mkPartition#(
     rule compute if (!reconfiguring &&& configured == CONFIGURED &&& input_message.body matches tagged Tag_Inner .inner_tuple &&& 
                     selector_message.body matches tagged Tag_Inner .selector_tuple &&& tpl_1(selector_tuple) matches tagged Tag_Tile .selector); 
 
-        $display("Running compute rule");
+        // $display("Running compute rule");
 
         Bit#(PARTITION_SEL_WIDTH) sel_mask = truncate(selector);             // Selector is Bit#(SELW)
         Bit#(PARTITION_NUM_OUTPUTS) local_mask = truncate(sel_mask >> min_sel_idx) & pack(active_local_outputs);

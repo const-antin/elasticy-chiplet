@@ -11,7 +11,6 @@ import ConfigReg::*;
 
 `include "DebugFlags.bsv"
 
-`define DEBUG_GEMMNODE 1
 `ifdef DEBUG_GEMMNODE
 `define DEBUG_GEMMNODE_DISPLAY(args) $display args
 `else
@@ -114,16 +113,28 @@ module mkGemmNode#(
                     stored_weight <= tagged Valid b_tile;
                     dequeue_b.send();
                     load_weights_ctr[0] <= 0;
-                    if (end_token != 0)
+                    if (end_token != 0) begin
                         rg_end_b[0] <= True;
+                        `DEBUG_GEMMNODE_DISPLAY(("[%0t] GemmNode[%0d] ET: rg_end_b set True (weight store, et=%0d)", $time, stage_position, end_token));
+                    end
                 end else if (wb_count[0] < fromInteger(weight_buf_depth)) begin
                     weight_buf[wb_wr] <= tagged Valid b_tile;
                     wb_wr <= wb_wr + 1;
                     wb_count[0] <= wb_count[0] + 1;
                     dequeue_b.send();
                     load_weights_ctr[0] <= 0;
-                    if (end_token != 0)
+                    if (end_token != 0) begin
                         rg_end_b[0] <= True;
+                        `DEBUG_GEMMNODE_DISPLAY(("[%0t] GemmNode[%0d] ET: rg_end_b set True (weight buf, et=%0d)", $time, stage_position, end_token));
+                    end
+                end else if (rg_end_c[0]) begin
+                    // Computation done, drain excess weights to clear backpressure
+                    dequeue_b.send();
+                    load_weights_ctr[0] <= 0;
+                    if (end_token != 0) begin
+                        rg_end_b[0] <= True;
+                        `DEBUG_GEMMNODE_DISPLAY(("[%0t] GemmNode[%0d] ET: rg_end_b set True (drain, et=%0d)", $time, stage_position, end_token));
+                    end
                 end
             end
         end
@@ -273,6 +284,7 @@ module mkGemmNode#(
         method Action ack();
             if (maybe_channel_inner_stream_end(output_a)) begin
                 rg_end_a[1] <= True;
+                `DEBUG_GEMMNODE_DISPLAY(("[%0t] GemmNode[%0d] ET: rg_end_a set True", $time, stage_position));
             end
             a_has_been_dequeued[1] <= True;
         endmethod
@@ -285,6 +297,7 @@ module mkGemmNode#(
         method Action ack();
             if (maybe_channel_inner_stream_end(output_b)) begin
                 rg_end_b[1] <= True;
+                `DEBUG_GEMMNODE_DISPLAY(("[%0t] GemmNode[%0d] ET: rg_end_b set True (via ack)", $time, stage_position));
             end
             dequeue_b.send();
             load_weights_ctr[1] <= load_weights_ctr[1] + 1;
@@ -298,6 +311,7 @@ module mkGemmNode#(
         method Action ack();
             if (maybe_channel_inner_stream_end(output_c)) begin
                 rg_end_c[1] <= True;
+                `DEBUG_GEMMNODE_DISPLAY(("[%0t] GemmNode[%0d] ET: rg_end_c set True", $time, stage_position));
             end
             c_has_been_dequeued[1] <= True;
         endmethod

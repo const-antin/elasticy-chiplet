@@ -12,6 +12,8 @@ import PMUTypes::*;
 import BSV_PMU::*;
 import ConfigReg::*;
 
+`include "DebugFlags.bsv"
+
 typedef 4 NUM_INPUTS;
 typedef 4 NUM_OUTPUTS;
 
@@ -191,25 +193,34 @@ module mkMemoryUnit#(
                     pmu.token_out.ack;
                     ChannelMessage ref_cm = unpack(pmu.token_out.dataout.Valid);
                     ref_cm.id = fromMaybe(ref_cm.id, my_id);
-                    if (channel_message_inner_stream_end(ref_cm)) rg_ref_end_token_acked[1] <= True;
+                    if (channel_message_inner_stream_end(ref_cm)) begin
+                        rg_ref_end_token_acked[1] <= True;
+                        if (`DEBUG_RMU != 0) $display("[%0t] RMU[%0d,%0d] ET: rg_ref_end_token_acked set True (self-loop)", $time, x, y);
+                    end
                     rg_self_loop_token <= pack(ref_cm);
                     rg_self_loop_active <= True;
                     rg_self_loop_counter <= 0;
-                    $display("[%0t] RMU[%0d,%0d] SELF_LOOP: captured token_out, repeat=%0d", $time, x, y, rg_self_loop_repeat);
+                    if (`DEBUG_RMU != 0) $display("[%0t] RMU[%0d,%0d] SELF_LOOP: captured token_out, repeat=%0d", $time, x, y, rg_self_loop_repeat);
                 end else if (has_ref_out && rg_self_loop_repeat == 0) begin 
                     pmu.token_out.ack;
                     ChannelMessage ref_cm = unpack(pmu.token_out.dataout.Valid);
                     ref_cm.id = fromMaybe(ref_cm.id, my_id);
-                    if (channel_message_inner_stream_end(ref_cm)) rg_ref_end_token_acked[1] <= True;
+                    if (channel_message_inner_stream_end(ref_cm)) begin
+                        rg_ref_end_token_acked[1] <= True;
+                        if (`DEBUG_RMU != 0) $display("[%0t] RMU[%0d,%0d] ET: rg_ref_end_token_acked set True (direct)", $time, x, y);
+                    end
                     output_fifos[i].enq(pack(ref_cm));
-                    $display("[%0t] RMU[%0d,%0d] TOKEN_OUT: enqueued ref to output_fifos[%0d]", $time, x, y, i);
+                    if (`DEBUG_RMU != 0) $display("[%0t] RMU[%0d,%0d] TOKEN_OUT: enqueued ref to output_fifos[%0d]", $time, x, y, i);
                 end else if (has_tile_out) begin 
                     pmu.data_out.ack;
                     ChannelMessage tile_cm = unpack(pmu.data_out.dataout.Valid);
                     tile_cm.id = fromMaybe(tile_cm.id, my_id);
-                    if (channel_message_inner_stream_end(tile_cm)) rg_data_end_token_acked[1] <= True;
+                    if (channel_message_inner_stream_end(tile_cm)) begin
+                        rg_data_end_token_acked[1] <= True;
+                        if (`DEBUG_RMU != 0) $display("[%0t] RMU[%0d,%0d] ET: rg_data_end_token_acked set True", $time, x, y);
+                    end
                     output_fifos[i].enq(pack(tile_cm));
-                    $display("[%0t] RMU[%0d,%0d] DATA_OUT: enqueued tile to output_fifos[%0d]", $time, x, y, i);
+                    if (`DEBUG_RMU != 0) $display("[%0t] RMU[%0d,%0d] DATA_OUT: enqueued tile to output_fifos[%0d]", $time, x, y, i);
                 end 
 
             end else if (input_fifos[i].notEmpty && output_fifos[i].notFull) begin 
@@ -243,7 +254,7 @@ module mkMemoryUnit#(
         if (new_cfg matches tagged Valid .cfg) begin
             case (cfg) matches
                 tagged Tag_Bufferize .buff: begin
-                    $display("For sid: %d, pid: %d, storing rank_count[0] to %d", fromMaybe(?, my_id).sid.id, fromMaybe(?, my_id).pid, rank_count[0]);
+                    if (`DEBUG_RMU != 0) $display("For sid: %d, pid: %d, storing rank_count[0] to %d", fromMaybe(?, my_id).sid.id, fromMaybe(?, my_id).pid, rank_count[0]);
                     rg_data_in_idx   <= buff.data_input_idx;
                     rg_token_in_idx  <= buff.token_input_idx;
                     rg_token_out_idx <= buff.token_output_idx;

@@ -41,8 +41,8 @@ module mkPrinter#(
     rule compute if (!reconfiguring &&& configured == CONFIGURED);
         let inmsg = input_message;
         if (inmsg.body matches tagged Tag_Inner .inner_tuple) begin
-            let t <- get_time();
-            $display("[CC: %d] Printer received message: ", t, fshow(inmsg));
+            // let t <- get_time();
+            // $display("[CC: %d] Printer received message: ", t, fshow(inmsg));
             dequeued.send();
         end
     endrule

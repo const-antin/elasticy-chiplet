@@ -81,7 +81,7 @@ module mkRepeatRef#(
                     may_dequeue_ref <= True;
                 end
             end else begin 
-                $display("Dropping repeatRef message of rank %d", ref_st);
+                // $display("Dropping repeatRef message of rank %d", ref_st);
                 go_dequeue_ref <= True;
             end 
         end

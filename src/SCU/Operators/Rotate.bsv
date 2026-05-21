@@ -75,14 +75,14 @@ module mkRotate#(
         if (input_1.body matches tagged Tag_Inner .inner_tuple) begin
             let {inner_data, st, inner_count, end_token} = inner_tuple;
             if (current_output == Output1) begin
-                $display("Sending message to output 1");
+                // $display("Sending message to output 1");
                 output_message_1 <= tagged Valid ChannelMessage {
                     body: tagged Tag_Inner tuple4(inner_data, st, inner_count + 1, end_token),
                     id: input_1.id,
                     ctr: input_1.ctr
                 };
             end else begin 
-                $display("Sending message to output 2");
+                // $display("Sending message to output 2");
                 output_message_2 <= tagged Valid ChannelMessage {
                     body: tagged Tag_Inner tuple4(inner_data, st, inner_count + 1, end_token),
                     id: input_1.id,
@@ -93,7 +93,7 @@ module mkRotate#(
     endrule
 
     rule activity_and_flip if ((dequeued_1 || dequeued_2) && !reconfiguring &&& input_1.body matches tagged Tag_Inner .inner_tuple);
-        $display("Activity and flip");
+        // $display("Activity and flip");
         current_output <= flip_current_output(current_output);
     endrule 
 

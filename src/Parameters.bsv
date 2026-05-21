@@ -4,7 +4,7 @@
 #define SCALAR_C      16
 #define STOP_TOKEN_C  8
 #define OFFCHIP_FRPS_C  8
-#define OFFCHIP_SETS_C  1024
+#define OFFCHIP_SETS_C  512
 #define BFS_DEPTH_C     2
 #define OFFCHIP_LATENCY_C  4
 typedef TILE_SIZE_C TILE_SIZE;

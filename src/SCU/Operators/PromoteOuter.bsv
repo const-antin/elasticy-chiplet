@@ -80,7 +80,7 @@ module mkPromoteOuter#(
                 end else if (input_2.body matches tagged Tag_Inner {.data, .st_input, .inner_count_input, .end_token_input} 
                 &&& data matches tagged Tag_EndToken) begin
 
-                    $display("Case a");
+                    // $display("Case a");
                     deq_both.send();
                     output_message <= tagged Valid ChannelMessage {
                         body: tagged Tag_Inner tuple4(inner_data, st + 1, inner_count + 1, end_token_input),
@@ -88,7 +88,7 @@ module mkPromoteOuter#(
                         ctr: input_1.ctr
                     };
                 end else begin 
-                    $display("Case b");
+                    // $display("Case b");
                     output_message <= tagged Valid ChannelMessage {
                         body: tagged Tag_Inner tuple4(inner_data, st, inner_count + 1, end_token),
                         id: input_1.id,
@@ -107,7 +107,7 @@ module mkPromoteOuter#(
                     };
                 end else if (input_1.body matches tagged Tag_Inner {.data, .st_input, .inner_count_input, .end_token_input}
                     &&& data matches tagged Tag_EndToken) begin
-                    $display("Case c");
+                    // $display("Case c");
                     deq_both.send();
                     output_message <= tagged Valid ChannelMessage {
                         body: tagged Tag_Inner tuple4(inner_data, st + 1, inner_count + 1, end_token_input),
@@ -115,7 +115,7 @@ module mkPromoteOuter#(
                         ctr: input_2.ctr
                     };
                 end else if (input_1.body matches tagged Tag_Inner {.data, .st_input, .inner_count_input, .end_token_input}) begin
-                    $display("Case d");
+                    // $display("Case d");
                     output_message <= tagged Valid ChannelMessage {
                         body: tagged Tag_Inner tuple4(inner_data, st, inner_count + 1, end_token),
                         id: input_2.id,

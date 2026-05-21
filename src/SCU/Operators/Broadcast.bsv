@@ -84,9 +84,9 @@ module mkBroadcast#(
             end
         end 
 
-        $display("BC_DBG accept: all_deq=%d nd[0]=%d nd[1]=%d d[0]=%d d[1]=%d act[0]=%d act[1]=%d",
-            all_dequeued, new_dequeued[0], new_dequeued[1], dequeued[0], dequeued[1],
-            active_local_outputs[0], active_local_outputs[1]);
+        // $display("BC_DBG accept: all_deq=%d nd[0]=%d nd[1]=%d d[0]=%d d[1]=%d act[0]=%d act[1]=%d",
+        //     all_dequeued, new_dequeued[0], new_dequeued[1], dequeued[0], dequeued[1],
+        //     active_local_outputs[0], active_local_outputs[1]);
     endrule
 
     function SendCommit#(Maybe#(ChannelMessageBits)) mkSendInterface(Integer i);

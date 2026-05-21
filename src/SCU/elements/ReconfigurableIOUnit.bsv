@@ -370,7 +370,10 @@ module mkAR_Linear#(
         endmethod
 
         method Action ack();
-            if (maybe_channel_inner_stream_end(output_message)) rg_outputs_end_token_acked[1] <= True;
+            if (maybe_channel_inner_stream_end(output_message)) begin
+                rg_outputs_end_token_acked[1] <= True;
+                `DEBUG_RECONFIGURABLEIOUNIT_DISPLAY(("[%0t] AR_Linear ET_ACK: end token acked!", $time));
+            end
             if (nextIdxStaged matches tagged Valid .v) begin
                 idxV <= v;
             end
@@ -955,7 +958,10 @@ module mkAW_Linear#(
 
     interface RecvCommit recv_data;
         method Action datain(ChannelMessageBits msg_bits);
-            if (maybe_channel_inner_stream_end(tagged Valid unpack(msg_bits))) rg_outputs_end_token_acked[1] <= True;
+            if (maybe_channel_inner_stream_end(tagged Valid unpack(msg_bits))) begin
+                rg_outputs_end_token_acked[1] <= True;
+                `DEBUG_RECONFIGURABLEIOUNIT_DISPLAY(("[%0t] AW_Linear ET_ACK: end token received!", $time));
+            end
             data_in <= unpack(msg_bits);
         endmethod
         method Bool accept();

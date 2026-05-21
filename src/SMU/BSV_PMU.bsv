@@ -16,8 +16,6 @@ import PMUFreeList::*;
 import VPFreeList::*;
 
 `include "DebugFlags.bsv"
-`define DEBUG_PMU_L1 1
-`define DEBUG_PMU_L2 1
 
 `define PMU_L1(args) if (`DEBUG_PMU_L1 != 0) $display args
 `define PMU_L2(args) if (`DEBUG_PMU_L2 != 0) $display args
@@ -186,16 +184,23 @@ module mkBSV_PMU#(
     RegFile#(Bit#(TLog#(SETS)), VPReference)  mem_np   <- mkRegFileFull;
     PMUFreeList#(SETS) freelist <- mkPMUOnChipFreeList;
 
-    // Off-chip storage: RegFile (flat indexed)
-    RegFile#(Bit#(OC_ADDR_W), PMUTaggedTile) oc_data <- mkRegFileFull;
+    // Off-chip storage: BRAM for data, RegFile for metadata
+    BRAM_Configure oc_bram_cfg = defaultValue;
+    oc_bram_cfg.memorySize = valueOf(OC_TOTAL_ENTRIES);
+    BRAM2Port#(Bit#(OC_ADDR_W), PMUTaggedTile) oc_bram <- mkBRAM2Server(oc_bram_cfg);
     RegFile#(Bit#(OC_ADDR_W), NextKind)      oc_nk   <- mkRegFileFull;
     RegFile#(Bit#(TLog#(OFFCHIP_SETS)), VPReference) oc_np <- mkRegFileFull;
     PMUFreeList#(OFFCHIP_SETS) oc_freelist <- mkPMUOffChipFreeList;
 
-    // VP layer: 3 shadow RegFiles (store, load, misc+dealloc)
+    // VP layer: 3 shadow RegFiles (store+eviction, load+neighbor, link+dealloc)
     RegFile#(Bit#(VP_SZ), Maybe#(VPMapping)) v2p_A <- mkRegFileFull;
     RegFile#(Bit#(VP_SZ), Maybe#(VPMapping)) v2p_B <- mkRegFileFull;
     RegFile#(Bit#(VP_SZ), Maybe#(VPMapping)) v2p_C <- mkRegFileFull;
+
+    // Cached v2p results to reduce read ports
+    Reg#(VPMapping) rg_oc_nbr_cached_map     <- mkRegU;
+    Reg#(VPMapping) rg_nbr_saved_map          <- mkRegU;
+    Reg#(VPMapping) rg_prefetch_free_map      <- mkReg(unpack(0));
 
     Reg#(Bool) rg_v2p_inited <- mkReg(False);
     Reg#(Bit#(VP_SZ)) rg_v2p_init_idx <- mkReg(0);
@@ -357,7 +362,7 @@ module mkBSV_PMU#(
             cnt_peak_onchip_sets <= onchip_in_use;
         if (offchip_in_use > cnt_peak_offchip_sets)
             cnt_peak_offchip_sets <= offchip_in_use;
-        if (pack(cnt_total_cycles)[7:0] == 0) begin
+        if (`DEBUG_PMU_STATS != 0 && pack(cnt_total_cycles)[7:0] == 0) begin
             $display("PMU_SNAP[%0d,%0d] cc=%0d onchip=%0d/%0d oc_tiles_w=%0d oc_tiles_r=%0d evicted=%0d",
                      px, py, cnt_total_cycles, onchip_in_use, valueOf(SETS),
                      cnt_offchip_tiles_written, cnt_offchip_tiles_read, cnt_evicted_tiles_written);
@@ -365,6 +370,16 @@ module mkBSV_PMU#(
                      isValid(rg_next_pending_load), isValid(rg_next_to_dequeue),
                      cnt_tiles_loaded, cnt_data_out);
         end
+    endrule
+
+    Reg#(UInt#(32)) cnt_vp_stall_cycles <- mkReg(0);
+
+    rule detect_vp_exhaustion (!isValid(rg_next_free)
+                               && vp_freelist.is_empty());
+        cnt_vp_stall_cycles <= cnt_vp_stall_cycles + 1;
+        if (`DEBUG_PMU_WATCH != 0 && pack(cnt_vp_stall_cycles)[7:0] == 0)
+            $display("[%0t] WARNING PMU[%0d,%0d] VP EXHAUSTION: stalled %0d cycles, oc_free=%0d",
+                     $time, px, py, cnt_vp_stall_cycles, oc_freelist.num_free());
     endrule
 
     Reg#(UInt#(8)) rg_space_resps_pending     <- mkReg(0);
@@ -432,7 +447,6 @@ module mkBSV_PMU#(
 
     function VPMapping resolveA(VirtualPointer vp) = fromMaybe(unpack(0), v2p_read_A(vp));
     function VPMapping resolveB(VirtualPointer vp) = fromMaybe(unpack(0), v2p_read_B(vp));
-    function VPMapping resolveC(VirtualPointer vp) = fromMaybe(unpack(0), v2p_read_C(vp));
 
     // Shared VP resolution wires
     VPMapping w_nf_vp_map = resolveA(fromMaybe(unpack(0), rg_next_free).vp);
@@ -675,7 +689,10 @@ module mkBSV_PMU#(
                 updated_mem = True;
             end else begin
                 if (oc_wr_grant_w) begin
-                    oc_data.upd(ocAddr(loc_map.set, loc.idx), tt);
+                    oc_bram.portA.request.put(BRAMRequest {
+                        write: True, responseOnWrite: False,
+                        address: ocAddr(loc_map.set, loc.idx), datain: tt
+                    });
                     rg_pending_nk_none_oc[1] <= tagged Valid ocAddr(loc_map.set, loc.idx);
 
                     if (loc.idx > 0) begin
@@ -1163,14 +1180,33 @@ module mkBSV_PMU#(
     endrule
 
     // ================================================================
-    // Off-chip read pipeline
+    // Off-chip read pipeline — BRAM issue (1 cycle before phase9 consumes)
+    // ================================================================
+    rule phase9_offchip_bram_issue (oc_read_active &&& oc_read_lat_rem == 1);
+        Bit#(OC_ADDR_W) addr;
+        if (rg_oc_nbr_loc matches tagged Valid .nbr_loc) begin
+            VPMapping nbr_map = resolveB(nbr_loc.vp);
+            rg_oc_nbr_cached_map <= nbr_map;
+            addr = ocAddr(nbr_map.set, nbr_loc.idx);
+        end else begin
+            VPStorageLoc loc = fromMaybe(?, rg_next_pending_load);
+            addr = ocAddr(w_pending_load_vp_map.set, loc.idx);
+        end
+        oc_bram.portB.request.put(BRAMRequest {
+            write: False, responseOnWrite: False,
+            address: addr, datain: ?
+        });
+    endrule
+
+    // ================================================================
+    // Off-chip read pipeline — consume BRAM response
     // ================================================================
     (* preempts = "(phase9_offchip_local, phase9_offchip_neighbor), phase8_issue_load_req" *)
     rule phase9_offchip_local (oc_read_active &&& oc_read_lat_rem == 0
                                &&& rg_next_pending_load matches tagged Valid .loc
                                &&& !isValid(rg_oc_nbr_loc));
         VPMapping loc_map = w_pending_load_vp_map;
-        PMUTaggedTile tt = oc_data.sub(ocAddr(loc_map.set, loc.idx));
+        PMUTaggedTile tt <- oc_bram.portB.response.get();
         NextKind nk_val  = oc_nk.sub(ocAddr(loc_map.set, loc.idx));
         Maybe#(VPStorageLoc) nxt = tagged Invalid;
         Bool done_with_set = True;
@@ -1221,8 +1257,8 @@ module mkBSV_PMU#(
 
     rule phase9_offchip_neighbor (oc_read_active &&& oc_read_lat_rem == 0
                                   &&& rg_oc_nbr_loc matches tagged Valid .loc);
-        VPMapping loc_map = resolveB(loc.vp);
-        PMUTaggedTile tt = oc_data.sub(ocAddr(loc_map.set, loc.idx));
+        VPMapping loc_map = rg_oc_nbr_cached_map;
+        PMUTaggedTile tt <- oc_bram.portB.response.get();
         NextKind nk_val  = oc_nk.sub(ocAddr(loc_map.set, loc.idx));
         Maybe#(VPStorageLoc) nxt = tagged Invalid;
         Bool done_with_set = True;
@@ -1276,7 +1312,7 @@ module mkBSV_PMU#(
         noc_in_fifo.deq;
         MsgStoreLoad sl = m.body;
         VPStorageLoc loc = sl.loc;
-        VPMapping loc_map = resolveC(loc.vp);
+        VPMapping loc_map = resolveB(loc.vp);
         mem_bram.portA.request.put(BRAMRequest {
             write: True, responseOnWrite: False,
             address: onAddr(loc_map.set, loc.idx),
@@ -1378,7 +1414,7 @@ module mkBSV_PMU#(
     rule process_staged_dealloc;
         let vp = fifo_staged_dealloc.first;
         fifo_staged_dealloc.deq;
-        VPMapping dref_map = resolveC(vp);
+        VPMapping dref_map = resolveA(vp);
         if (dref_map.kind == LOC_OFFCHIP) begin
             oc_freelist.free_safe(dref_map.set);
         end else begin
@@ -1416,6 +1452,7 @@ module mkBSV_PMU#(
             VPStorageLoc loc = fromMaybe(found_msg.body.loc, rg_next_neighbor_load);
             MsgReqLoad rl = found_msg.body;
             VPMapping loc_map = resolveB(loc.vp);
+            rg_nbr_saved_map <= loc_map;
 
             if (loc_map.kind == LOC_ONCHIP) begin
                 NextKind nk_val = mem_nk.sub(onAddr(loc_map.set, loc.idx));
@@ -1462,7 +1499,7 @@ module mkBSV_PMU#(
         NextKind nk_val = rg_nbr_saved_nk;
         PMUReqDataMsg found_msg = rg_nbr_saved_msg;
         MsgReqLoad rl = found_msg.body;
-        VPMapping loc_map = resolveB(loc.vp);
+        VPMapping loc_map = rg_nbr_saved_map;
 
         `PMU_L2(("[%0t] PMU[%0d,%0d] LOAD NEIGHBOR RSP: for (%0d,%0d) vp=%0d idx=%0d tile=%h nk=%0d",
                     $time, px, py, found_msg.hdr.origin_x, found_msg.hdr.origin_y, loc.vp, loc.idx, tt.t, nk_val));
@@ -1734,9 +1771,11 @@ module mkBSV_PMU#(
             Maybe#(VirtualPointer) alloc_vp <- vp_freelist.alloc();
             if (alloc_vp matches tagged Valid .v) begin
                 `PMU_L2(("[%0t] PMU[%0d,%0d] PREFETCH_ALLOC: onchip set=%0d vp=%0d", $time, px, py, s, v));
-                v2p_write(pack(v), tagged Valid VPMapping { kind: LOC_ONCHIP, set: s });
+                VPMapping pf_map = VPMapping { kind: LOC_ONCHIP, set: s };
+                v2p_write(pack(v), tagged Valid pf_map);
                 rg_prefetch_free <= tagged Valid makeVPLoc(px, py, v, 0);
                 rg_prefetch_vp_ref <= tagged Valid makeVPRef(px, py, v);
+                rg_prefetch_free_map <= pf_map;
             end
         end
     endrule
@@ -1905,7 +1944,10 @@ module mkBSV_PMU#(
         PMUTaggedTile tt = unpack(raw);
         NextKind nk = rg_evict_saved_nk;
 
-        oc_data.upd(ocAddr(rg_evict_dst_set, rg_evict_idx), tt);
+        oc_bram.portA.request.put(BRAMRequest {
+            write: True, responseOnWrite: False,
+            address: ocAddr(rg_evict_dst_set, rg_evict_idx), datain: tt
+        });
         oc_nk.upd(ocAddr(rg_evict_dst_set, rg_evict_idx), nk);
 
         if (nk == NEXT_SET) begin
@@ -2109,7 +2151,7 @@ module mkBSV_PMU#(
         rg_load_buf_entry[1] <= tagged Invalid;
     endrule
 
-    rule display_fifo_pending_ack_dealloc_full if (!fifo_pending_ack_dealloc.notFull);
+    rule display_fifo_pending_ack_dealloc_full if (`DEBUG_PMU_WATCH != 0 && !fifo_pending_ack_dealloc.notFull);
         $display("PMU[%0d,%0d] FIFO_PENDING_ACK_DEALLOC is full", px, py);
     endrule 
 
@@ -2252,7 +2294,7 @@ module mkBSV_PMU#(
             rg_current_vp_ref <= tagged Invalid;
         end
         if (rg_prefetch_free matches tagged Valid .pf) begin
-            let pf_map = resolveA(pf.vp);
+            let pf_map = rg_prefetch_free_map;
             if (pf_map.kind == LOC_ONCHIP)
                 freelist.free_safe(pf_map.set);
             else
