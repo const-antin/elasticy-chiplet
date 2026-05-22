@@ -40,8 +40,8 @@ mod serialize;
 mod types;
 
 pub use address_readers::{
-    linear_address_reader_tile_count, DynamicAddressReader, LinearAddressReader,
-    RandomAddressReaderSim,
+    linear_address_reader_tile_count, normalize_reader_out_shape, DynamicAddressReader,
+    LinearAddressReader, RandomAddressReaderSim,
 };
 pub use accum::Accum;
 pub use accum_big_tile::AccumBigTile;

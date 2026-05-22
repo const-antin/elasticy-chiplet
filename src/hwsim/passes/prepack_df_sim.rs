@@ -134,18 +134,18 @@ fn synthetic_tile_data_for_orphan_input(edge: ChannelID, nodes: &[Box<dyn Node>]
 fn ir_parallelize_logical_tile_size(
     pa: &IrParallelize,
     reader_dynamic_extent: usize,
-) -> usize {
+) -> (usize, usize) {
     let dim_extent = |d: &SymTileDim| -> usize {
         match d {
             SymTileDim::Static(0) => 1,
-            SymTileDim::Static(n) => (*n as usize).max(1),
-            SymTileDim::Dynamic(_) => reader_dynamic_extent.max(1),
+            SymTileDim::Static(n) => (*n as usize),
+            SymTileDim::Dynamic(_) => reader_dynamic_extent,
         }
     };
     if let Some(lt) = &pa.logical_tile_size {
-        dim_extent(&lt[pa.parallelized_dim])
+        (dim_extent(&lt[0]), dim_extent(&lt[1]))
     } else {
-        pa.par_factor.max(2)
+        panic!("Could not find logical tile size for Parallelize node");
     }
 }
 
@@ -1707,7 +1707,7 @@ pub fn attach_prepack_df_simulation<'a>(
                 rcv,
                 snds,
                 pa.par_factor,
-                logical,
+                [logical.0, logical.1],
             ));
             continue;
         }

@@ -1,19 +1,22 @@
 //! [`Parallelize`] — each tile goes to one output (`i % parallel_factor`). **`t_st`** is forwarded
-//! unchanged. **`st`** on the output is a small tag derived from odometer indices **`i`** (row)
-//! and **`j`** (column) in `0..logical_tile_size`:
+//! unchanged. **`st`** on the output is a small tag derived from odometer indices over a
+//! row-major **R×C** logical tile grid (`logical_tile_size = [R, C]`):
+//!
+//! - **`i`** — column index within the current row (`0..C`)
+//! - **`j`** — row index (`0..R`)
 //!
 //! ```text
 //! output_st = 0
-//! if i + parallel_factor >= logical_tile_size:
+//! if i + parallel_factor >= C:
 //!     output_st = 1
-//!     if j + 1 == logical_tile_size:
+//!     if j + 1 == R:
 //!         output_st = t_st + 2   (input tile t_st)
-//! j = (j + (1 if i + 1 == logical_tile_size else 0)) % logical_tile_size
-//! i = (i + 1) % logical_tile_size
+//! j = (j + (1 if i + 1 == C else 0)) % R
+//! i = (i + 1) % C
 //! ```
 //!
-//! Comparison is **`>=`** so the boundary `i + parallel_factor == logical_tile_size` is
-//! included (with strict `>`, almost no steps would see `output_st = 1` for typical `l`, `pf`).
+//! Comparison is **`>=`** so the boundary `i + parallel_factor == C` is included (with strict
+//! `>`, almost no steps would see `output_st = 1` for typical `C`, `pf`).
 //! State between cycles is **`i`** and **`j`**.
 
 use dam::{
@@ -60,12 +63,11 @@ pub struct Parallelize {
     data_input: dam::channel::Receiver<Message>,
     outputs: Vec<dam::channel::Sender<Message>>,
     parallel_factor: usize,
-    /// Odometer dimension: both `i` and `j` wrap in `0..logical_tile_size` (not the micro-tile
-    /// count along the full tensor).
-    logical_tile_size: usize,
-    /// Odometer `i` in `0..logical_tile_size` (see module doc).
+    /// Logical tile grid `[rows, cols]` for the odometer (not micro-tile element counts).
+    logical_tile_size: [usize; 2],
+    /// Column index within the current row (`0..logical_tile_size[1]`).
     i: usize,
-    /// Odometer `j` in `0..logical_tile_size`.
+    /// Row index (`0..logical_tile_size[0]`).
     j: usize,
 }
 
@@ -74,7 +76,7 @@ impl Parallelize {
         data_input: dam::channel::Receiver<Message>,
         outputs: Vec<dam::channel::Sender<Message>>,
         parallel_factor: usize,
-        logical_tile_size: usize,
+        logical_tile_size: [usize; 2],
     ) -> Self {
         assert!(parallel_factor >= 2, "Parallelize: parallel_factor must be >= 2");
         assert_eq!(
@@ -83,8 +85,9 @@ impl Parallelize {
             "Parallelize: outputs.len() must equal parallel_factor"
         );
         assert!(
-            logical_tile_size >= 1,
-            "Parallelize: logical_tile_size must be >= 1"
+            logical_tile_size[0] >= 1 && logical_tile_size[1] >= 1,
+            "Parallelize: logical_tile_size [rows, cols] must both be >= 1, got {:?}",
+            logical_tile_size
         );
         let s = Self {
             data_input,
@@ -102,20 +105,21 @@ impl Parallelize {
 
     /// Next `(output_st, i', j')` from `(i, j)` and this tile’s input **`t_st`** (column-end tag).
     fn step_odometer(&self, t_st: u8) -> (u128, usize, usize) {
-        let l = self.logical_tile_size;
+        let rows = self.logical_tile_size[0];
+        let cols = self.logical_tile_size[1];
         let pf = self.parallel_factor;
         let i = self.i;
         let j = self.j;
 
         let mut output_st: u32 = 0;
-        if i + pf >= l {
+        if i + pf >= cols {
             output_st = 1;
-            if j + 1 == l {
+            if j + 1 == rows {
                 output_st = u32::from(t_st).saturating_add(2);
             }
         }
-        let j_new = (j + usize::from(i + 1 == l)) % l;
-        let i_new = (i + 1) % l;
+        let j_new = (j + usize::from(i + 1 == cols)) % rows;
+        let i_new = (i + 1) % cols;
         (u128::from(output_st), i_new, j_new)
     }
 
@@ -282,7 +286,7 @@ mod tests {
         let c1 = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         pb.add_child(Collector::new(r0, c0.clone()));
         pb.add_child(Collector::new(r1, c1.clone()));
-        pb.add_child(Parallelize::new(r_in, vec![s0, s1], 2, 2));
+        pb.add_child(Parallelize::new(r_in, vec![s0, s1], 2, [2, 2]));
 
         let initialized = pb
             .initialize(InitializationOptionsBuilder::default().build().unwrap())
@@ -328,7 +332,7 @@ mod tests {
         let c1 = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         pb.add_child(Collector::new(r0, c0.clone()));
         pb.add_child(Collector::new(r1, c1.clone()));
-        pb.add_child(Parallelize::new(r_in, vec![s0, s1], 2, 2));
+        pb.add_child(Parallelize::new(r_in, vec![s0, s1], 2, [2, 2]));
 
         let initialized = pb
             .initialize(InitializationOptionsBuilder::default().build().unwrap())
@@ -378,7 +382,7 @@ mod tests {
         let c1 = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         pb.add_child(Collector::new(r0, c0.clone()));
         pb.add_child(Collector::new(r1, c1.clone()));
-        pb.add_child(Parallelize::new(r_in, vec![s0, s1], 2, 4));
+        pb.add_child(Parallelize::new(r_in, vec![s0, s1], 2, [4, 4]));
 
         let initialized = pb
             .initialize(InitializationOptionsBuilder::default().build().unwrap())
@@ -400,10 +404,48 @@ mod tests {
     }
 
     #[test]
-    fn parallelize_grid_4x4_pf2_streaming() {
+    fn parallelize_grid_2x4_pf2_streaming() {
+        let mut pb = ProgramBuilder::default();
+        let (s_in, r_in) = pb.unbounded();
+        let (s0, r0) = pb.unbounded();
+        let (s1, r1) = pb.unbounded();
 
-        // KH: I still have doubts here. I'm not 100% sure if this is correct.
-        
+        let row0 = vec![pair(0, 0), pair(0, 0), pair(0, 0), pair(0, 1)];
+        let row1 = vec![pair(0, 0), pair(0, 0), pair(0, 0), pair(0, 2)];
+        let logical: Vec<_> = row0.into_iter().chain(row1).collect();
+
+        pb.add_child(GeneratorContext::new(
+            move || Box::new(logical.clone().into_iter()),
+            s_in,
+        ));
+
+        let c0 = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let c1 = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        pb.add_child(Collector::new(r0, c0.clone()));
+        pb.add_child(Collector::new(r1, c1.clone()));
+        pb.add_child(Parallelize::new(r_in, vec![s0, s1], 2, [2, 4]));
+
+        let initialized = pb
+            .initialize(InitializationOptionsBuilder::default().build().unwrap())
+            .unwrap();
+        let _ = initialized.run(RunOptions::default());
+
+        let v0 = c0.lock().unwrap();
+        let v1 = c1.lock().unwrap();
+        let expect_v0: [(u8, u8, u8); 4] = [(0, 0, 0), (1, 0, 0), (0, 0, 0), (2, 0, 0)];
+        let expect_v1: [(u8, u8, u8); 4] = [(0, 0, 0), (1, 0, 1), (0, 0, 0), (2, 0, 2)];
+        assert_eq!(v0.len(), expect_v0.len());
+        assert_eq!(v1.len(), expect_v1.len());
+        for (i, &(st, t_st, hi)) in expect_v0.iter().enumerate() {
+            assert_tile(&v0[i], st, t_st, hi);
+        }
+        for (i, &(st, t_st, hi)) in expect_v1.iter().enumerate() {
+            assert_tile(&v1[i], st, t_st, hi);
+        }
+    }
+
+    #[test]
+    fn parallelize_grid_4x4_pf2_streaming() {
         let mut pb = ProgramBuilder::default();
         let (s_in, r_in) = pb.unbounded();
         let (s0, r0) = pb.unbounded();
@@ -426,7 +468,7 @@ mod tests {
         let c1 = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         pb.add_child(Collector::new(r0, c0.clone()));
         pb.add_child(Collector::new(r1, c1.clone()));
-        pb.add_child(Parallelize::new(r_in, vec![s0, s1], 2, 4));
+        pb.add_child(Parallelize::new(r_in, vec![s0, s1], 2, [4, 4]));
 
         let initialized = pb
             .initialize(InitializationOptionsBuilder::default().build().unwrap())
@@ -487,7 +529,7 @@ mod tests {
         let merged = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         pb.add_child(Collector::new(r_m, merged.clone()));
         pb.add_child(Serialize::new(vec![r0, r1], s_m, 2));
-        pb.add_child(Parallelize::new(r_in, vec![s0, s1], 2, 2));
+        pb.add_child(Parallelize::new(r_in, vec![s0, s1], 2, [2, 2]));
 
         let initialized = pb
             .initialize(InitializationOptionsBuilder::default().build().unwrap())
@@ -496,6 +538,50 @@ mod tests {
 
         let v = merged.lock().unwrap();
         let expect: [(u8, u8, u8); 4] = [(0, 0, 0), (1, 0, 1), (0, 0, 0), (2, 0, 2)];
+        assert_eq!(v.len(), expect.len());
+        for (i, &(st, t_st, hi)) in expect.iter().enumerate() {
+            assert_tile(&v[i], st, t_st, hi);
+        }
+    }
+
+    #[test]
+    fn parallelize_then_serialize_pf2_logical_tile_size_2x4() {
+        let mut pb = ProgramBuilder::default();
+        let (s_in, r_in) = pb.unbounded();
+        let (s0, r0) = pb.unbounded();
+        let (s1, r1) = pb.unbounded();
+        let (s_m, r_m) = pb.unbounded();
+
+        let row0 = vec![pair(0, 0), pair(0, 0), pair(0, 0), pair(0, 1)];
+        let row1 = vec![pair(0, 0), pair(0, 0), pair(0, 0), pair(0, 2)];
+        let logical: Vec<_> = row0.into_iter().chain(row1).collect();
+
+        pb.add_child(GeneratorContext::new(
+            move || Box::new(logical.clone().into_iter()),
+            s_in,
+        ));
+
+        let merged = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        pb.add_child(Collector::new(r_m, merged.clone()));
+        pb.add_child(Serialize::new(vec![r0, r1], s_m, 2));
+        pb.add_child(Parallelize::new(r_in, vec![s0, s1], 2, [2, 4]));
+
+        let initialized = pb
+            .initialize(InitializationOptionsBuilder::default().build().unwrap())
+            .unwrap();
+        let _ = initialized.run(RunOptions::default());
+
+        let v = merged.lock().unwrap();
+        let expect: [(u8, u8, u8); 8] = [
+            (0, 0, 0),
+            (0, 0, 0),
+            (0, 0, 0),
+            (1, 0, 1),
+            (0, 0, 0),
+            (0, 0, 0),
+            (0, 0, 0),
+            (2, 0, 2),
+        ];
         assert_eq!(v.len(), expect.len());
         for (i, &(st, t_st, hi)) in expect.iter().enumerate() {
             assert_tile(&v[i], st, t_st, hi);
@@ -536,7 +622,7 @@ mod tests {
         let merged = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         pb.add_child(Collector::new(r_m, merged.clone()));
         pb.add_child(Serialize::new(vec![r0, r1], s_m, 2));
-        pb.add_child(Parallelize::new(r_in, vec![s0, s1], 2, 4));
+        pb.add_child(Parallelize::new(r_in, vec![s0, s1], 2, [4, 4]));
 
         let initialized = pb
             .initialize(InitializationOptionsBuilder::default().build().unwrap())
@@ -569,7 +655,7 @@ mod tests {
     }
 
     /// Replay of trace lines from `terminals/9.txt` ticks 0–15 (ch 21): 16 tiles with `t_st: 3` on
-    /// input (forwarded on output). Output `st` is the odometer offset. `logical_tile_size` 4,
+    /// input (forwarded on output). Output `st` is the odometer offset. `logical_tile_size` [4, 4],
     /// `parallel_factor` 2 (see [`Self::parallelize_grid_4x4_pf2_streaming`]).
     #[test]
     fn parallelize_channel21_trace_tiny_linear_4x4_pf2() {
@@ -607,7 +693,7 @@ mod tests {
         let c1 = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         pb.add_child(Collector::new(r0, c0.clone()));
         pb.add_child(Collector::new(r1, c1.clone()));
-        let logical_tile_size = 4usize;
+        let logical_tile_size = [4usize, 4];
         let parallel_factor = 2usize;
         pb.add_child(Parallelize::new(
             r_in,

@@ -95,6 +95,27 @@ pub fn linear_address_reader_tile_count(
     derive_meta(out_shape, dynamic_default).total_tiles
 }
 
+/// DF-sim out shape: when the last tiled axis has extent > 1, prepend a leading `1` so DAM
+/// `derive_meta` / stop-token walking matches BSV (same rule as [`LinearAddressReader::new`]).
+pub fn normalize_reader_out_shape(
+    mut out_shape: Vec<SymTileDim>,
+    dynamic_default: usize,
+) -> Vec<SymTileDim> {
+    if out_shape.is_empty() {
+        return out_shape;
+    }
+    let last = &out_shape[out_shape.len() - 1];
+    let last_extent_gt_1 = match last {
+        SymTileDim::Static(0) => false,
+        SymTileDim::Static(n) => *n > 1,
+        SymTileDim::Dynamic(_) => dynamic_default.max(1) > 1,
+    };
+    if last_extent_gt_1 {
+        out_shape.insert(0, SymTileDim::Static(1));
+    }
+    out_shape
+}
+
 // ---------------------------------------------------------------------------
 // BSV `stopOf` — dim MAX_RANK-1 fastest (PyTorch order).
 // ---------------------------------------------------------------------------
@@ -189,20 +210,12 @@ pub struct LinearAddressReader {
 
 impl LinearAddressReader {
     pub fn new(
-        mut out_shape: Vec<SymTileDim>,
+        out_shape: Vec<SymTileDim>,
         dynamic_default: usize,
         output: Sender<Message>,
         hex_path: Option<PathBuf>,
     ) -> Self {
-        let last = &out_shape[out_shape.len() - 1];
-        let last_extent_gt_1 = match last {
-            SymTileDim::Static(n) => *n > 1,
-            SymTileDim::Dynamic(_) => dynamic_default.max(1) > 1,
-        };
-        if last_extent_gt_1 {
-            // Ensure trailing singleton dimension for proper shape walking.
-            out_shape.insert(0, SymTileDim::Static(1));
-        }
+        let out_shape = normalize_reader_out_shape(out_shape, dynamic_default);
         let s = Self {
             out_shape,
             dynamic_default,

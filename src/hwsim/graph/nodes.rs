@@ -2160,7 +2160,9 @@ pub struct Parallelize {
     pub meta: NodeMeta,
     /// Physical tile (rows, cols) for downstream tiling / codegen.
     pub tile_size: Option<[SymTileDim; 2]>,
-    /// Logical-over-physical tile ratio per axis (see downtiler `adapter_logical_over_physical_tile`).
+    /// Logical-over-physical tile ratio per axis: `[rows, cols]` of the tile grid used by
+    /// DF [`Parallelize`](crate::hwsim::hwsim_df::operators::Parallelize) for stop-rank odometer
+    /// (see downtiler `adapter_logical_over_physical_tile`).
     pub logical_tile_size: Option<[SymTileDim; 2]>,
 }
 
@@ -4017,7 +4019,7 @@ pub struct Deparallelize {
     pub meta: NodeMeta,
     /// Physical tile (rows, cols).
     pub tile_size: Option<[SymTileDim; 2]>,
-    /// Logical-over-physical tile ratio per axis (downtiler).
+    /// Logical tile grid `[rows, cols]` (paired with [`Parallelize::logical_tile_size`]).
     pub logical_tile_size: Option<[SymTileDim; 2]>,
 }
 

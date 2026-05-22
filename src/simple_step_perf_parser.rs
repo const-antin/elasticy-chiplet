@@ -996,16 +996,17 @@ fn parse_to_nodes_graph_inner(
                         panic!("Unsupported dtype for OffChipLoad: {:?}", e);
                     }
                 };
+
                 // Create an AddressReader node for OffChipLoad
                 nodes.push(Box::new(AddressReader::new_with_tile_size(
                     ChannelID::new(), // Dummy input (load doesn't have input)
                     output_channel,
                     // load.npy_path.clone(),
                     operation.id as usize,
-                    [
-                        SymTileDim::Static(load.tile_row as usize),
-                        SymTileDim::Static(load.tile_col as usize),
-                    ], // TODO: Could be wrong way around.
+                        [
+                            SymTileDim::Static(load.tile_row as usize),
+                            SymTileDim::Static(load.tile_col as usize),
+                        ],
                     load.tensor_shape_tiled
                         .iter()
                         .map(|&dim| SymTileDim::Static(dim as usize))
@@ -1103,10 +1104,17 @@ fn parse_to_nodes_graph_inner(
                     input_channel,
                     output_channel,
                     operation.id as usize,
-                    [
-                        SymTileDim::Static(random_load.tile_row as usize),
-                        SymTileDim::Static(random_load.tile_col as usize),
-                    ],
+                    if (random_load.transposed) {
+                        [
+                            SymTileDim::Static(random_load.tile_col as usize),
+                            SymTileDim::Static(random_load.tile_row as usize),
+                        ]
+                    } else {
+                        [
+                            SymTileDim::Static(random_load.tile_row as usize),
+                            SymTileDim::Static(random_load.tile_col as usize),
+                        ]
+                    },
                     random_load.transposed,
                     shape_tiled.clone(),
                     shape_tiled.clone(),
