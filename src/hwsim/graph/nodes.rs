@@ -353,11 +353,12 @@ impl Debug for AddressReader {
         write!(
             f,
             "AddressReader {{ input: {:?}, output: {:?}, id: {}, \
-          tensor_shape_tiled: {:?}, tile_size: {:?} }}",
+          tensor_shape_tiled: {:?}, out_shape_tiled: {:?}, tile_size: {:?} }}",
             self.input,
             self.output,
             self.id,
             self.tensor_shape_tiled,
+            self.out_shape_tiled,
             self.tile_size
         )
     }

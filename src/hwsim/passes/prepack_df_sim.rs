@@ -11,6 +11,7 @@
 //!   placeholder tile/`Ref` semantics usually do **not** drive the graph to completion, so `run`
 //!   can block indefinitely until every DAM context returns.
 //! - `HWSIM_DF_GRAPH_JSON=<path>` — write a DAG description (DAM `dam_ch` ids) for `tools/visualize_df_sim.py` at the repo root.
+//!   Each `Map` node includes `map_ops` (IR `func.operations` labels, e.g. `MatmulT`, `Mul`) for roofline FLOP accounting.
 //!   For `AddressReaderRef`, each DF JSON node includes `ir_out_shape_tiled` vs `df_sim_out_shape_tiled` (leading `1` prepended for DAM).
 //!   **DOT exports of the streaming graph are IR-only**; they do not show DAM-only shape tweaks from attach.
 //! - `HWSIM_DF_TRACE` / `HWSIM_DF_TRACE_FILE` — see [`crate::hwsim::hwsim_df::operators::trace`].
@@ -46,6 +47,7 @@ use dam::{
 
 use crate::hwsim::{
     graph::{
+        function::Operation,
         nodes::{
             Accum as GraphAccum, AccumBigTile, AccumRetile as GraphAccumRetile,
             BigAccumRetile as GraphBigAccumRetile, AddressReader,
@@ -408,6 +410,50 @@ fn identity_tile(t: Tile) -> Tile {
 /// Stub for dynamic [`Repeat`] / 2-input [`Map`]: advance both streams, pass first tile.
 fn binary_stub_first_tile(a: Tile, _b: Tile) -> Tile {
     a
+}
+
+/// Stable label for each [`Operation`] variant (serialized as `map_ops` on DF `Map` nodes).
+fn operation_label(op: &Operation) -> &'static str {
+    match op {
+        Operation::Add(_, _) => "Add",
+        Operation::Sub(_, _) => "Sub",
+        Operation::Mul(_, _) => "Mul",
+        Operation::Div(_, _) => "Div",
+        Operation::Max(_, _) => "Max",
+        Operation::Min(_, _) => "Min",
+        Operation::Lt(_, _) => "Lt",
+        Operation::Leq(_, _) => "Leq",
+        Operation::Negate(_) => "Negate",
+        Operation::ScaleAdd(_, _, _) => "ScaleAdd",
+        Operation::Exp(_) => "Exp",
+        Operation::Square(_) => "Square",
+        Operation::Pow(_, _) => "Pow",
+        Operation::Sin(_) => "Sin",
+        Operation::Cos(_) => "Cos",
+        Operation::Tanh(_) => "Tanh",
+        Operation::Silu(_) => "Silu",
+        Operation::Identity(_) => "Identity",
+        Operation::Modulo(_, _) => "Modulo",
+        Operation::Matmul(_, _) => "Matmul",
+        Operation::MatmulT(_, _) => "MatmulT",
+        Operation::RowWiseSum(_) => "RowWiseSum",
+        Operation::Rsqrt(_) => "Rsqrt",
+        Operation::IsEqual(_, _) => "IsEqual",
+        Operation::MaskRow(_) => "MaskRow",
+        Operation::RepeatStatic(_) => "RepeatStatic",
+        Operation::ExpandStatic(_, _) => "ExpandStatic",
+        Operation::Permute { .. } => "Permute",
+        Operation::RetileRow(_) => "RetileRow",
+        Operation::RetileCol(_) => "RetileCol",
+    }
+}
+
+fn map_ops_json(m: &Map) -> Vec<&'static str> {
+    m.func
+        .operations
+        .iter()
+        .map(|(op, _)| operation_label(op))
+        .collect()
 }
 
 /// For [`PrepackDfSimError::UnknownOperator`]: `dyn Node` erases concrete types for `type_name_of_val`.
@@ -1026,6 +1072,7 @@ pub fn attach_prepack_df_simulation<'a>(
                     df_nodes.push(json!({
                         "graph_node_id": id,
                         "operator": "Map",
+                        "map_ops": map_ops_json(m),
                         "in_channels": [i],
                         "out_channels": [o],
                     }));
@@ -1040,6 +1087,7 @@ pub fn attach_prepack_df_simulation<'a>(
                     df_nodes.push(json!({
                         "graph_node_id": id,
                         "operator": "Map",
+                        "map_ops": map_ops_json(m),
                         "in_channels": [i0, i1],
                         "out_channels": [o],
                     }));
@@ -1900,5 +1948,59 @@ impl Context for SyntheticTileBurst {
             );
             self.time.incr_cycles(1);
         }
+    }
+}
+
+#[cfg(test)]
+mod map_ops_tests {
+    use super::{map_ops_json, operation_label};
+    use crate::hwsim::graph::{
+        function::{BaseOp, Operation, TypelessFunction, ValueType},
+        nodes::Map,
+        tile::SymTileDim,
+    };
+    use dam::channel::ChannelID;
+
+    #[test]
+    fn operation_label_matmul_t_and_mul() {
+        let matmul_t = Operation::MatmulT(
+            BaseOp::Variable(0, ValueType::Float),
+            BaseOp::Variable(1, ValueType::Float),
+        );
+        assert_eq!(operation_label(&matmul_t), "MatmulT");
+        let mul = Operation::Mul(
+            BaseOp::Variable(0, ValueType::Float),
+            BaseOp::Variable(1, ValueType::Float),
+        );
+        assert_eq!(operation_label(&mul), "Mul");
+    }
+
+    #[test]
+    fn map_ops_json_fused_chain() {
+        let func = TypelessFunction {
+            operations: vec![
+                (
+                    Operation::Mul(
+                        BaseOp::Variable(0, ValueType::Float),
+                        BaseOp::Variable(1, ValueType::Float),
+                    ),
+                    vec![0],
+                ),
+                (
+                    Operation::Add(
+                        BaseOp::Variable(0, ValueType::Float),
+                        BaseOp::Variable(1, ValueType::Float),
+                    ),
+                    vec![0],
+                ),
+            ],
+            n_inputs: 2,
+            n_outputs: 1,
+        };
+        let m = Map::new_with_tile_size(vec![], ChannelID::new(), func, [
+            SymTileDim::Static(16),
+            SymTileDim::Static(16),
+        ]);
+        assert_eq!(map_ops_json(&m), vec!["Mul", "Add"]);
     }
 }
