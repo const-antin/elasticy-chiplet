@@ -109,6 +109,7 @@ def build_graph(seed: int = DEFAULT_SEED) -> MultiDiGraph:
         write_back_mu=True,
         compute_bw=1024,
         group_id=QK_GEN,
+        parallel_factor=1,
     )
 
     # bufferzie q
@@ -150,6 +151,7 @@ def build_graph(seed: int = DEFAULT_SEED) -> MultiDiGraph:
         write_back_mu=True,
         compute_bw=1024,
         group_id=QK_GEN,
+        parallel_factor=1,
     )
 
     # bufferzie k
@@ -210,6 +212,7 @@ def build_graph(seed: int = DEFAULT_SEED) -> MultiDiGraph:
         write_back_mu=True,
         compute_bw=1024,
         group_id=QKT,
+        parallel_factor=1,
     )
 
     # ========================= softmax(qkt) =========================
@@ -352,6 +355,7 @@ def build_graph(seed: int = DEFAULT_SEED) -> MultiDiGraph:
         write_back_mu=True,
         compute_bw=1024,
         group_id=V_GEN,
+        parallel_factor=1,
     )
 
     # Bufferize
@@ -403,6 +407,7 @@ def build_graph(seed: int = DEFAULT_SEED) -> MultiDiGraph:
         write_back_mu=True,
         compute_bw=1024,
         group_id=MUL_V,
+        parallel_factor=1
     )
 
     # ========================= LayerNorm =========================
