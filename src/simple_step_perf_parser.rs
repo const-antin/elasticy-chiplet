@@ -1493,10 +1493,17 @@ fn parse_to_nodes_graph_inner(
                     input_channel,
                     output_channel,
                     operation.id as usize,
-                    [
-                        SymTileDim::Static(load_ref.tile_row as usize),
-                        SymTileDim::Static(load_ref.tile_col as usize),
-                    ],
+                    if (load_ref.transposed) {
+                        [
+                            SymTileDim::Static(load_ref.tile_col as usize),
+                            SymTileDim::Static(load_ref.tile_row as usize),
+                        ]
+                    } else {
+                        [
+                            SymTileDim::Static(load_ref.tile_row as usize),
+                            SymTileDim::Static(load_ref.tile_col as usize),
+                        ]
+                    },
                     load_ref.transposed,
                     load_ref
                         .tensor_shape_tiled

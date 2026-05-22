@@ -19,11 +19,10 @@ Optional error lines: {"tick": <u64>, "dir": "error", "code": <str>, "detail": <
 ``n0``…``n{N-1}`` by array index; IR ``graph_node_id`` may repeat across nodes).
 
 `msg` uses the same nesting rank `st` as the BSV flit trace (`ChannelMessage` stop-token rank).
-The visualizer reconstructs tensor shape from the `st` sequence per inbound channel,
+The visualizer reconstructs tensor shape **only** from the `st` sequence per inbound channel,
 matching `visualize_interconnect.py` (shape = [n_complete, dim_outer, …, dim_inner]).
-For ``AddressReader`` outputs, ``walk_shape_tiled`` from ``dfsim_graph.json`` is used instead:
-linear AR emits one flit per physical element (inner 16×16) with ``st≈0``, which would
-mis-reconstruct as an extra logical dimension if inferred from ``st`` alone.
+When ``n_complete × ∏dims ≠`` observed flit count (terminated stream), the HTML page plays
+an alarm and marks the channel.
 """
 
 from __future__ import annotations
@@ -179,27 +178,34 @@ def load_trace_jsonl(path: str) -> tuple[list[dict], list[dict]]:
     return recs, errors
 
 
-def _shape_from_node_fields(n: dict) -> list[int] | None:
-    """IR walk shape from prepack (AddressReader / AddressReaderRef metadata)."""
-    for key in ("walk_shape_tiled", "df_sim_out_shape_tiled", "ir_out_shape_tiled"):
-        raw = n.get(key)
-        if not raw:
-            continue
-        try:
-            return [int(x) for x in raw]
-        except (TypeError, ValueError):
-            continue
-    return None
+def _shape_volume(nc: int, shape: list[int]) -> int:
+    if not shape:
+        return 0
+    vol = max(1, nc)
+    for d in shape:
+        vol *= d
+    return vol
+
+
+def _shape_consistency(
+    nc: int, shape: list[int], total: int, pending: int
+) -> tuple[bool, int, str]:
+    """Return (ok, expected_flits, detail). Only flags terminated streams."""
+    if not shape or total == 0 or pending > 0:
+        return True, _shape_volume(nc, shape), ""
+    expected = _shape_volume(nc, shape)
+    if expected == total:
+        return True, expected, ""
+    return (
+        False,
+        expected,
+        f"expected {expected} flits from [n_complete,dims], got {total}",
+    )
 
 
 def merge_trace(node_map: dict, trace_recs: list, error_recs: Optional[list] = None) -> dict:
     """Per logical node id (n42), aggregate flits on inbound DAM channels and trace errors."""
     error_recs = error_recs or []
-    ch_to_src: dict[int, str] = {}
-    for nid, n in node_map.items():
-        for c in n.get("out_channels") or []:
-            if c is not None:
-                ch_to_src[int(c)] = nid
 
     ir_id_to_nids: dict[int, list[str]] = defaultdict(list)
     for nid, n in node_map.items():
@@ -232,26 +238,14 @@ def merge_trace(node_map: dict, trace_recs: list, error_recs: Optional[list] = N
     for nid, n in node_map.items():
         ports = by_node.get(nid, {})
         pids = {}
+        shape_anomaly_lines: list[str] = []
         for ch, recs in sorted(ports.items()):
             el = [int(r["st"]) for r in recs]
-            trace_shape, nc_trace, pend = reconstruct_shape(el)
+            shape, nc, pend = reconstruct_shape(el)
             mx_el = max(el, default=0)
             nd = sum(1 for r in recs if r["end_flag"] == 0)
             ne = sum(1 for r in recs if r["end_flag"] != 0)
-            producer_nid = ch_to_src.get(ch)
-            ir_shape = (
-                _shape_from_node_fields(node_map[producer_nid])
-                if producer_nid
-                else None
-            )
-            # Linear AR walks physical inner dims with st≈0 on most flits; reconstructing
-            # from st invents extra axes. Prefer the producer's downtiled walk shape.
-            if ir_shape is not None:
-                shape = ir_shape
-                nc = max(1, ne) if ne else 1
-            else:
-                shape = trace_shape
-                nc = nc_trace
+            ok, expected, detail = _shape_consistency(nc, shape, len(recs), pend)
             if shape:
                 shape_s = f'[{nc},{"×".join(str(s) for s in shape)}]'
             elif recs and mx_el == 0:
@@ -267,12 +261,18 @@ def merge_trace(node_map: dict, trace_recs: list, error_recs: Optional[list] = N
                 "n_data": nd,
                 "n_end": ne,
                 "total": len(recs),
+                "expected_flits": expected,
+                "shape_ok": ok,
+                "shape_detail": detail,
                 "first_tick": recs[0]["tick"] if recs else None,
                 "last_tick": recs[-1]["tick"] if recs else None,
                 "end_tail": end_tail,
             }
+            if not ok:
+                shape_anomaly_lines.append(f"SHAPE! ch{ch}: {detail}")
         total = sum(p["total"] for p in pids.values())
         has_pending = any(p["pending"] > 0 for p in pids.values())
+        has_shape_anomaly = len(shape_anomaly_lines) > 0
         terminated = (
             total > 0
             and all(p["n_end"] > 0 for p in pids.values())
@@ -288,10 +288,12 @@ def merge_trace(node_map: dict, trace_recs: list, error_recs: Optional[list] = N
             "total": total,
             "has_trace": total > 0,
             "has_pending": has_pending,
+            "has_shape_anomaly": has_shape_anomaly,
             "terminated": terminated,
             "errors": errs,
             "has_error": len(errs) > 0,
             "error_lines": error_lines,
+            "shape_anomaly_lines": shape_anomaly_lines,
         }
     return summary
 
@@ -331,6 +333,7 @@ def generate_html(
         pid_lines = []
         channel_summaries = []
         pid_lines.extend(ns.get("error_lines", []))
+        pid_lines.extend(ns.get("shape_anomaly_lines", []))
         for ch_s, p in sorted(ns.get("pids", {}).items(), key=lambda x: int(x[0])):
             icon = "⏳" if p["pending"] > 0 else ("✓" if p["n_end"] > 0 else "…")
             t0, t1 = p["first_tick"], p["last_tick"]
@@ -349,6 +352,9 @@ def generate_html(
                     "n_data": p["n_data"],
                     "n_end": p["n_end"],
                     "total": p["total"],
+                    "expected_flits": p.get("expected_flits", 0),
+                    "shape_ok": p.get("shape_ok", True),
+                    "shape_detail": p.get("shape_detail", ""),
                     "first_tick": p["first_tick"],
                     "last_tick": p["last_tick"],
                     "end_tail": p["end_tail"],
@@ -356,6 +362,8 @@ def generate_html(
             )
         if ns.get("has_error"):
             status = "error"
+        elif ns.get("has_shape_anomaly"):
+            status = "shape_bad"
         elif ns.get("has_pending"):
             status = "pending"
         elif ns.get("terminated"):
@@ -376,6 +384,7 @@ def generate_html(
                 "order_index": 0,
                 "total": ns.get("total", 0),
                 "status": status,
+                "has_shape_anomaly": ns.get("has_shape_anomaly", False),
                 "pid_lines": pid_lines,
                 "channel_summaries": channel_summaries,
                 "targets": [tgt_line],
@@ -399,8 +408,11 @@ def generate_html(
             }
         )
 
+    shape_alarm_ids = [n["id"] for n in nodes_json if n.get("has_shape_anomaly")]
     html = HTML_TEMPLATE.replace("/*__NODES__*/", json.dumps(nodes_json, indent=2)).replace(
         "/*__EDGES__*/", json.dumps(edges_json, indent=2)
+    ).replace(
+        "/*__SHAPE_ALARM_IDS__*/", json.dumps(shape_alarm_ids)
     )
     html = (
         html.replace("/*__PAGE_TITLE__*/", page_title)
@@ -523,6 +535,7 @@ h3 { font-size:16px; color:#ccc; margin:0 24px 12px; }
 .card.st-idle { opacity:.55; }
 .card.st-active { box-shadow:0 0 0 1px rgba(126,200,227,.35); }
 .card.st-error { box-shadow:0 0 0 1px rgba(239,83,80,.55); opacity:1; }
+.card.st-shape_bad { box-shadow:0 0 0 1px rgba(255,183,77,.55); }
 .card-hdr { display:flex; align-items:center; gap:10px; margin-bottom:4px; }
 .ct-badge { color:#fff; font-weight:700; font-size:11px; padding:2px 8px; border-radius:4px; background:#4a90d9; }
 .sid-lbl { font-weight:700; font-size:15px; }
@@ -541,6 +554,7 @@ h3 { font-size:16px; color:#ccc; margin:0 24px 12px; }
   <span><span class="sw" style="background:#7ec8e3;border-color:#7ec8e3"></span>Active</span>
   <span><span class="sw" style="background:#333;border-color:#555"></span>Idle</span>
   <span><span class="sw" style="background:#c62828;border-color:#ef5350"></span>Error</span>
+  <span><span class="sw" style="background:#ff6f00;border-color:#ffb74d"></span>Shape ≠ flits (alarm)</span>
 </div>
 </div>
 <div id="tooltip" class="tooltip"></div>
@@ -563,11 +577,37 @@ h3 { font-size:16px; color:#ccc; margin:0 24px 12px; }
 const NS = 'http://www.w3.org/2000/svg';
 const statusColors = {
   error: {stroke:'#ef5350', bg:'#2a1010'},
+  shape_bad: {stroke:'#ffb74d', bg:'#2a1808'},
   pending: {stroke:'#ffc107', bg:'#2a2200'},
   terminated: {stroke:'#52b788', bg:'#152218'},
   active: {stroke:'#7ec8e3', bg:'#162236'},
   idle: {stroke:'#333', bg:'#1a1a30'},
 };
+
+const shapeAlarmIds = new Set(/*__SHAPE_ALARM_IDS__*/);
+
+function playShapeAlarm() {
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return;
+    const ctx = new Ctx();
+    const beep = (freq, t0, dur) => {
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.type = 'square';
+      o.frequency.value = freq;
+      g.gain.setValueAtTime(0.18, ctx.currentTime + t0);
+      g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + t0 + dur);
+      o.connect(g);
+      g.connect(ctx.destination);
+      o.start(ctx.currentTime + t0);
+      o.stop(ctx.currentTime + t0 + dur);
+    };
+    beep(880, 0, 0.1);
+    beep(554, 0.12, 0.1);
+    beep(880, 0.24, 0.14);
+  } catch (_) {}
+}
 
 const nodes = /*__NODES__*/;
 const edges = /*__EDGES__*/;
@@ -626,6 +666,12 @@ svg.innerHTML = `<defs>
     <feComposite in2="b" operator="in"/>
     <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
   </filter>
+  <filter id="glow-shape" x="-30%" y="-30%" width="160%" height="160%">
+    <feGaussianBlur stdDeviation="5" result="b"/>
+    <feFlood flood-color="#ffb74d" flood-opacity="0.4"/>
+    <feComposite in2="b" operator="in"/>
+    <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+  </filter>
 </defs>`;
 
 g.edges().forEach(edgeObj => {
@@ -678,12 +724,13 @@ g.nodes().forEach(id => {
   rect.setAttribute('stroke', sc.stroke); rect.setAttribute('stroke-width', '1.5');
   if (n.status === 'pending') rect.setAttribute('filter', 'url(#glow-pend)');
   if (n.status === 'error') rect.setAttribute('filter', 'url(#glow-err)');
+  if (n.status === 'shape_bad') rect.setAttribute('filter', 'url(#glow-shape)');
   grp.appendChild(rect);
 
   const title = document.createElementNS(NS, 'text');
   title.setAttribute('x', x + 12); title.setAttribute('y', y + 16);
   title.setAttribute('font-size', '12'); title.setAttribute('font-weight', '700');
-  title.setAttribute('fill', n.status === 'error' ? '#ffcdd2' : '#7ec8e3'); title.setAttribute('pointer-events', 'none');
+  title.setAttribute('fill', n.status === 'error' ? '#ffcdd2' : (n.status === 'shape_bad' ? '#ffe0b2' : '#7ec8e3')); title.setAttribute('pointer-events', 'none');
   title.setAttribute('font-family', "monospace");
   title.textContent = `${n.operator}  (n${n.sid})`;
   grp.appendChild(title);
@@ -700,7 +747,7 @@ g.nodes().forEach(id => {
     const t = document.createElementNS(NS, 'text');
     t.setAttribute('x', x + 12); t.setAttribute('y', y + 44 + i * 13);
     t.setAttribute('font-size', '9');
-    t.setAttribute('fill', line.startsWith('ERROR:') ? '#ef5350' : (line.includes('⏳') ? '#ffc107' : (line.includes('✓') ? '#7ec8e3' : '#666')));
+    t.setAttribute('fill', line.startsWith('ERROR:') ? '#ef5350' : (line.startsWith('SHAPE!') ? '#ffb74d' : (line.includes('⏳') ? '#ffc107' : (line.includes('✓') ? '#7ec8e3' : '#666'))));
     t.setAttribute('pointer-events', 'none');
     t.setAttribute('font-family', "monospace");
     t.textContent = line;
@@ -997,6 +1044,7 @@ allNodes.forEach(el => {
   el.addEventListener('mouseenter', ev => {
     const n = nodeById[el.dataset.id];
     if (!n) return;
+    if (n.has_shape_anomaly) playShapeAlarm();
     let html = `${n.operator}  n${n.sid}\n`;
     html += `Status: ${n.status}  |  ${n.total} flits\n`;
     if (n.pid_lines.length) html += '\n' + n.pid_lines.join('\n');
@@ -1005,6 +1053,9 @@ allNodes.forEach(el => {
       html += '\n';
       cs.forEach(c => {
         html += `\nst tail ch${c.ch}: [${(c.end_tail||[]).join(', ')}]`;
+        if (c.shape_ok === false && c.shape_detail) {
+          html += `\n  ⚠ ${c.shape_detail}`;
+        }
       });
     }
     if (n.targets && n.targets.length) html += '\n\n' + n.targets.join(' · ');
@@ -1026,14 +1077,15 @@ allNodes.forEach(el => {
 
 const cardsDiv = document.getElementById('cards');
 nodes.forEach(n => {
-  const color = n.status === 'error' ? '#c62828' : '#4a90d9';
+  const color = n.status === 'error' ? '#c62828' : (n.status === 'shape_bad' ? '#e65100' : '#4a90d9');
   const sc = n.status;
   let pidHtml = '';
   const pids = n.pid_lines || [];
   if (pids.length) {
     pidHtml = pids.map(l => {
       const err = l.startsWith('ERROR:');
-      const col = err ? '#ffcdd2' : '#bbb';
+      const shapeBad = l.startsWith('SHAPE!');
+      const col = err ? '#ffcdd2' : (shapeBad ? '#ffe0b2' : '#bbb');
       return `<tr><td colspan="4" style="font-size:12px;color:${col};padding:3px 8px"><code>${l.replace(/</g,'&lt;')}</code></td></tr>`;
     }).join('');
   } else {
@@ -1053,6 +1105,13 @@ nodes.forEach(n => {
   `;
   cardsDiv.appendChild(card);
 });
+
+if (shapeAlarmIds.size > 0) {
+  playShapeAlarm();
+  if (zoomHint) {
+    zoomHint.textContent = `Shape alarm: ${shapeAlarmIds.size} node(s) where n_complete×dims ≠ flit count.`;
+  }
+}
 </script>
 </body></html>"""
 
@@ -1110,10 +1169,16 @@ def main() -> int:
         if not v["has_trace"] and not v.get("has_error")
     )
     err_nodes = sum(1 for v in summary.values() if v.get("has_error"))
+    shape_bad = sum(1 for v in summary.values() if v.get("has_shape_anomaly"))
     print(
-        f"Trace overlay: {active} active, {terminated} terminated, {pending} pending, {idle} idle, {err_nodes} error",
+        f"Trace overlay: {active} active, {terminated} terminated, {pending} pending, "
+        f"{idle} idle, {err_nodes} error, {shape_bad} shape≠flits",
         file=sys.stderr,
     )
+    if shape_bad:
+        for nid, v in sorted(summary.items()):
+            for line in v.get("shape_anomaly_lines", []):
+                print(f"  {nid}: {line}", file=sys.stderr)
     html = generate_html(node_map, dag_edges, summary)
     with open(args.output, "w") as f:
         f.write(html)

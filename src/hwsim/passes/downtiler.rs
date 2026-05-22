@@ -1960,14 +1960,14 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                 SymTileDim::Static(1),
             ]);
 
-            if r.transposed_read {
-                let len = r.stride_tiled.len();
-                if len >= 2 { r.stride_tiled.swap(len - 2, len - 1); }
-                let len = r.out_shape_tiled.len();
-                if len >= 2 { r.out_shape_tiled.swap(len - 2, len - 1); }
-                let len = r.tensor_shape_tiled.len();
-                if len >= 2 { r.tensor_shape_tiled.swap(len - 2, len - 1); }
-            }
+            // if r.transposed_read {
+            //     let len = r.stride_tiled.len();
+            //     if len >= 2 { r.stride_tiled.swap(len - 2, len - 1); }
+            //     let len = r.out_shape_tiled.len();
+            //     if len >= 2 { r.out_shape_tiled.swap(len - 2, len - 1); }
+            //     let len = r.tensor_shape_tiled.len();
+            //     if len >= 2 { r.tensor_shape_tiled.swap(len - 2, len - 1); }
+            // }
 
             if !self.token_channels.contains(&node.input) {
                 r.trigger_rank += 2;

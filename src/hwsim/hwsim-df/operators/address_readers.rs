@@ -193,6 +193,38 @@ fn stop_for(r: u32, c: u32, sr: u32, sc: u32) -> u8 {
     else { 0 }
 }
 
+/// Stop token over logical (non-inner) dimensions: the two innermost active dims form the
+/// physical tile; outer dims share one logical-tile stop broadcast across the physical tile.
+fn logical_tile_stop(
+    idx: &[u32; MAX_RANK],
+    extent: &[u32; MAX_RANK],
+    active: &[bool; MAX_RANK],
+) -> u8 {
+    let mut is_inner = [false; MAX_RANK];
+    let mut inner_count = 0u32;
+    for d in (0..MAX_RANK).rev() {
+        if active[d] && inner_count < 2 {
+            is_inner[d] = true;
+            inner_count += 1;
+        }
+    }
+    let mut lt_extent = [1u32; MAX_RANK];
+    let mut lt_active = [false; MAX_RANK];
+    for d in 0..MAX_RANK {
+        if !is_inner[d] {
+            lt_extent[d] = extent[d];
+            lt_active[d] = active[d];
+        }
+    }
+    let mut lt_idx = [0u32; MAX_RANK];
+    for d in 0..MAX_RANK {
+        if !is_inner[d] {
+            lt_idx[d] = idx[d];
+        }
+    }
+    stop_of(&lt_idx, &lt_extent, &lt_active)
+}
+
 // ============================= AR_Linear ====================================
 
 /// BSV `mkAR_Linear`: parameterized by `out_shape`, walks the shape emitting tiles
@@ -254,39 +286,10 @@ impl Context for LinearAddressReader {
         let mut idx = [0u32; MAX_RANK];
         let mut tile_i: usize = 0;
 
-        // The two innermost (highest-indexed) active dims form the physical
-        // tile; everything else is the logical-tile iteration whose stop
-        // token we broadcast across every element of the physical tile.
-        let mut is_inner = [false; MAX_RANK];
-        let mut inner_count = 0u32;
-        for d in (0..MAX_RANK).rev() {
-            if meta.active[d] && inner_count < 2 {
-                is_inner[d] = true;
-                inner_count += 1;
-            }
-        }
-        let mut lt_extent = [1u32; MAX_RANK];
-        let mut lt_active = [false; MAX_RANK];
-        for d in 0..MAX_RANK {
-            if !is_inner[d] {
-                lt_extent[d] = meta.extent[d];
-                lt_active[d] = meta.active[d];
-            }
-        }
-
         // BSV run rule — walk indices, emit tiles
         loop {
             let st = stop_of(&idx, &meta.extent, &meta.active);
-
-            let lt_stop = {
-                let mut lt_idx = [0u32; MAX_RANK];
-                for d in 0..MAX_RANK {
-                    if !is_inner[d] {
-                        lt_idx[d] = idx[d];
-                    }
-                }
-                stop_of(&lt_idx, &lt_extent, &lt_active)
-            };
+            let lt_stop = logical_tile_stop(&idx, &meta.extent, &meta.active);
             
             let at_fin = at_final_pos(&idx, &meta.extent, &meta.active);
             // BSV: Bool willBeDone = ((st == lastDim && lastDim != 0) || atFinalPos);
@@ -372,7 +375,7 @@ impl Context for DynamicAddressReader {
 
         loop {
             // BSV: wait for qualifying pulse (st >= trigger_rank)
-            let (input_st, input_end) = loop {
+            let (input_t_st, input_st, input_end) = loop {
                 match self.input.peek() {
                     PeekResult::Closed => return,
                     PeekResult::Nothing(t) => advance_on_nothing(&self.time, t),
@@ -383,13 +386,13 @@ impl Context for DynamicAddressReader {
                         match m {
                             Message::Tile(t) => {
                                 if t.st >= self.trigger_rank {
-                                    break (t.st, t.end);
+                                    break (t.t_st, t.st, t.end);
                                 }
                                 // below trigger_rank: consumed, no burst (BSV: accept, no emit)
                             }
                             Message::Ref(r) => {
                                 if r.stop || r.st >= self.trigger_rank {
-                                    break (r.st, r.end);
+                                    break (r.t_st, r.st, r.end);
                                 }
                             }
                             Message::End => {}
@@ -401,10 +404,12 @@ impl Context for DynamicAddressReader {
             // BSV: emit full burst (totalTiles tiles), walking the shape
             let mut idx = [0u32; MAX_RANK];
             let mut emitted: u32 = 0;
-            eprintln!("[DAR] burst start: input_st={} input_end={}", input_st, input_end);
+            eprintln!("[DAR] burst start: input_t_st={}, input_st={}, input_end={}", input_t_st, input_st, input_end);
 
             loop {
                 let st = stop_of(&idx, &meta.extent, &meta.active);
+                let lt_stop = logical_tile_stop(&idx, &meta.extent, &meta.active);
+                
                 emitted += 1;
                 let is_last = emitted == meta.total_tiles;
 
@@ -417,9 +422,16 @@ impl Context for DynamicAddressReader {
 
                 // BSV: EndToken end_token = (isLast && tpl_4(inner_tuple) == 1) ? 1 : 0;
                 let out_end = is_last && input_end;
-                if is_last {
-                    eprintln!("[DAR] burst end: stop_of={} out_st={} out_end={}", st, out_st, out_end);
-                }
+                let lt_out_st = if is_last {
+                    let lt_out_st = lt_stop.wrapping_add(input_t_st).wrapping_sub(self.trigger_rank - 2);
+                    eprintln!(
+                        "[DAR] burst end: stop_of={} lt_stop={} out_st={} out_end={}",
+                        st, lt_out_st, out_st, out_end
+                    );
+                    lt_out_st
+                } else {
+                    lt_stop
+                };
 
                 enqueue_now(
                     &self.time,
@@ -427,7 +439,7 @@ impl Context for DynamicAddressReader {
                     Message::Tile(TaggedTile {
                         tile: Tile::default(),
                         st: out_st,
-                        t_st: 0,
+                        t_st: lt_out_st,
                         end: out_end,
                     }),
                 );
