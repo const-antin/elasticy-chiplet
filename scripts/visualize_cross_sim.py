@@ -8,6 +8,9 @@ Generates self-contained HTML files using Plotly.js CDN:
   3. Dataflow waterfall  (dagre.js graph with per-node timing bands)
   4. Roofline model      (log-log chart, three simulator envelopes + operating points)
 
+dfsim Map FLOPs use ``map_ops`` from ``dfsim_graph.json`` (``MatmulT``/``Matmul`` → 2·tile³;
+``Mul``/``Add``/… → tile² each). Re-run dfsim after upgrading hwsim so the graph JSON includes ``map_ops``.
+
 Usage:
   python3 scripts/visualize_cross_sim.py --out-dir example/out/tiny_linear
 """
@@ -354,18 +357,35 @@ def build_waterfall(out_dir: Path, dest: Path) -> None:
 # Visualization 4: Cross-Simulator Roofline
 # ===================================================================
 
-def _classify_dfsim_operator(op: str) -> str:
-    """Return 'matmul', 'elementwise', or 'none'.
+_MATMUL_MAP_OPS = frozenset({"MatmulT", "Matmul"})
 
-    Map performs a tile matmul → 2·tile_size^3 FLOPs per tile (MAC-style, matches step_perf 2mnk).
-    Peak ceiling: 2·tile_size^3 FLOPs/cycle when the Map is active every cycle.
-    Accum / AccumBigTile → tile_size^2 FLOPs per tile (elementwise).
+
+def _map_flops_per_tile(node: dict, tile_size: int) -> int:
+    """FLOPs for one Map tile firing from ``map_ops`` in dfsim_graph.json.
+
+    ``MatmulT`` / ``Matmul`` → 2·tile_size³ (MAC-style).  All other ops (``Mul``, ``Add``, …)
+    → tile_size² each.  Fused chains sum per op.  Missing ``map_ops`` defaults to tile_size².
     """
+    ops = node.get("map_ops")
+    if not ops:
+        return tile_size ** 2
+    total = 0
+    for op in ops:
+        if op in _MATMUL_MAP_OPS:
+            total += 2 * (tile_size ** 3)
+        else:
+            total += tile_size ** 2
+    return total
+
+
+def _dfsim_flops_per_tile(node: dict, tile_size: int) -> int:
+    """FLOPs credited per compute firing (peak ceiling and achieved trace)."""
+    op = node.get("operator", "")
     if op == "Map":
-        return "matmul"
+        return _map_flops_per_tile(node, tile_size)
     if op in ("Accum", "AccumBigTile"):
-        return "elementwise"
-    return "none"
+        return tile_size ** 2
+    return 0
 
 
 def _canonical_compute_input_ch(node: dict) -> int | None:
@@ -393,13 +413,8 @@ def _dfsim_roofline(graph_data: dict, events: list[dict]) -> dict:
     num_readers = 0
     peak_compute = 0
     for n in nodes:
-        op = n["operator"]
-        kind = _classify_dfsim_operator(op)
-        if kind == "matmul":
-            peak_compute += 2 * (tile_size ** 3)
-        elif kind == "elementwise":
-            peak_compute += tile_size ** 2
-        if op == "AddressReader":
+        peak_compute += _dfsim_flops_per_tile(n, tile_size)
+        if n.get("operator") == "AddressReader":
             num_readers += 1
 
     peak_bw = num_readers * (tile_size ** 2) * 2  # BF16 = 2 bytes/element
@@ -415,16 +430,13 @@ def _dfsim_roofline(graph_data: dict, events: list[dict]) -> dict:
         node = ch_to_node.get(int(ch))
         if node is None:
             continue
-        kind = _classify_dfsim_operator(node["operator"])
-        if kind == "none":
+        flops = _dfsim_flops_per_tile(node, tile_size)
+        if flops == 0:
             continue
         canon = _canonical_compute_input_ch(node)
         if canon is None or int(ch) != canon:
             continue
-        if kind == "matmul":
-            total_flops += 2 * (tile_size ** 3)
-        elif kind == "elementwise":
-            total_flops += tile_size ** 2
+        total_flops += flops
 
     max_tick = max((e.get("tick", 0) for e in events), default=1)
     if max_tick == 0:
@@ -558,16 +570,13 @@ def _elasticy_roofline(graph_data: dict, dfsim_events: list[dict],
         node = ch_to_node.get(int(ch))
         if node is None:
             continue
-        kind = _classify_dfsim_operator(node["operator"])
-        if kind == "none":
+        flops = _dfsim_flops_per_tile(node, tile_size)
+        if flops == 0:
             continue
         canon = _canonical_compute_input_ch(node)
         if canon is None or int(ch) != canon:
             continue
-        if kind == "matmul":
-            total_flops += 2 * (tile_size ** 3)
-        elif kind == "elementwise":
-            total_flops += tile_size ** 2
+        total_flops += flops
 
     max_cc = max((e["cc"] for e in el_events), default=1)
     if max_cc == 0:

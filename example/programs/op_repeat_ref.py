@@ -37,8 +37,20 @@ def build_graph(seed: int = DEFAULT_SEED) -> MultiDiGraph:
 
     data = rand_matrix(seed)
     step_graph: MultiDiGraph = MultiDiGraph()
-    ref = address_reader(data, out_shape_tiled=(1, 1, 2), stride=(1, 1, 1))
-    token = address_reader(torch.ones(1, 1), out_shape_tiled=(1, 1), tile_row=1, tile_col=1)
+    ref = address_reader(
+        data,
+        out_shape_tiled=(1, 1, 2),
+        stride=(1, 1, 1),
+        tile_row=TILE_ROW,
+        tile_col=TILE_COL,
+    )
+    # Token is 1×1 underlying: use 1×1 tiles (32×32 tiles ⇒ tensor_shape_tiled (0,0) in STeP).
+    token = address_reader(
+        torch.ones(1, 1),
+        out_shape_tiled=(1, 1),
+        tile_row=1,
+        tile_col=1,
+    )
     repeated = RepeatRef(step_graph, token, ref)
     address_writer(step_graph, repeated)
 
