@@ -498,12 +498,8 @@ impl<'a> Downtiler<'a> {
     /// step_perf: `tensor_shape_tiled` / `out_shape_tiled` trailing axes are **tile counts**
     /// (e.g. `[1, 1]` for one 64×64 tile), not element extents.  Physical fold comes from
     /// [`Self::scale_shape`] on the node's logical [`TileSizeable::get_tile_size`], same as
-    /// [`Self::visit_address_writer`]: append the `[LR//PR, LC//PC]` prefix and keep
-    /// `tile_size = [PR, PC]`.
-    ///
-    /// Stream walk when the stream's trailing 2D grid matches the tensor's: extend both.
-    /// Otherwise only extend `tensor_shape_tiled` (memory); leave `out_shape_tiled` for
-    /// ops like RepeatRef that add outer stream axes.
+    /// [`Self::visit_address_writer`]: append the `[LR//PR, LC//PC]` prefix to both shapes and
+    /// keep `tile_size = [PR, PC]`.
     fn downtile_address_reader_shapes(
         &self,
         out_shape: &[SymTileDim],
@@ -516,16 +512,8 @@ impl<'a> Downtiler<'a> {
         let mut new_tensor = tensor_shape.to_vec();
         new_tensor.extend_from_slice(grid_fold);
 
-        let new_out = if out_shape.len() >= 2
-            && tensor_shape.len() >= 2
-            && out_shape[out_shape.len() - 2..] == tensor_shape[tensor_shape.len() - 2..]
-        {
-            let mut o = out_shape.to_vec();
-            o.extend_from_slice(grid_fold);
-            o
-        } else {
-            out_shape.to_vec()
-        };
+        let mut new_out = out_shape.to_vec();
+        new_out.extend_from_slice(grid_fold);
         (new_out, new_tensor)
     }
 
