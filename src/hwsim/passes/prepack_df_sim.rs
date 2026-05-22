@@ -594,22 +594,18 @@ pub fn attach_prepack_df_simulation<'a>(
         if let Some(ar) = n.as_any().downcast_ref::<AddressReader>() {
             let i = dam_of(&slots, ar.input);
             let o = dam_of(&slots, ar.output);
+            let walk_shape: Vec<String> =
+                ar.out_shape_tiled.iter().map(|d| d.to_string()).collect();
             df_nodes.push(json!({
                 "graph_node_id": id,
                 "operator": "AddressReader",
                 "in_channels": [i],
                 "out_channels": [o],
+                "walk_shape_tiled": walk_shape,
             }));
             let snd = take_send(&mut slots, ar.output)?;
-            // Same walk as `dfsim_reader_hex_plan.json` / `pnr --dfsim-only`: prefer tensor grid,
-            // else full `out_shape_tiled`.
-            println!("ar.tensor_shape_tiled: {:?}", ar.tensor_shape_tiled);
-            println!("ar.out_shape_tiled: {:?}", ar.out_shape_tiled);
-            let walk_shape = if !ar.tensor_shape_tiled.is_empty() {
-                ar.tensor_shape_tiled.clone()
-            } else {
-                ar.out_shape_tiled.clone()
-            };
+            // Stream walk matches step_perf `LinearOffChipLoad`: `out_shape_tiled` only.
+            let walk_shape = ar.out_shape_tiled.clone();
             validate_reader_shape(
                 &walk_shape,
                 cfg.reader_dynamic_extent,

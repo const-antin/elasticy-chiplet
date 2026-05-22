@@ -324,13 +324,8 @@ fn run_pipeline(
                     .downcast_ref::<hwsim::hwsim::graph::nodes::AddressReader>()
             })
             .map(|ar| {
-                // Must match `attach_prepack_df_simulation`: `LinearAddressReader` walks
-                // `tensor_shape_tiled` when non-empty, else `out_shape_tiled`.
-                let walk_shape = if !ar.tensor_shape_tiled.is_empty() {
-                    ar.tensor_shape_tiled.as_slice()
-                } else {
-                    ar.out_shape_tiled.as_slice()
-                };
+                // Must match step_perf / `attach_prepack_df_simulation`: walk `out_shape_tiled`.
+                let walk_shape = ar.out_shape_tiled.as_slice();
                 serde_json::json!({
                     "file_path_id": ar.file_path_id,
                     "total_tiles": hwsim::hwsim::hwsim_df::operators::linear_address_reader_tile_count(

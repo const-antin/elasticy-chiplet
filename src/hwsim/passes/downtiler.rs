@@ -482,6 +482,53 @@ impl<'a> Downtiler<'a> {
         new_dim
     }
 
+    /// Apply [`Self::scale_shape`] to the last two entries of `shape` (logical LR/LC in
+    /// tile units), preserving any outer stream / memory prefix.
+    fn scale_shape_last_two(&self, shape: &[SymTileDim]) -> Vec<SymTileDim> {
+        if shape.len() < 2 {
+            return shape.to_vec();
+        }
+        let prefix = &shape[..shape.len() - 2];
+        let scaled_tail = self.scale_shape(&shape[shape.len() - 2..]);
+        let mut out = prefix.to_vec();
+        out.extend(scaled_tail);
+        out
+    }
+
+    /// step_perf: `tensor_shape_tiled` / `out_shape_tiled` trailing axes are **tile counts**
+    /// (e.g. `[1, 1]` for one 64×64 tile), not element extents.  Physical fold comes from
+    /// [`Self::scale_shape`] on the node's logical [`TileSizeable::get_tile_size`], same as
+    /// [`Self::visit_address_writer`]: append the `[LR//PR, LC//PC]` prefix and keep
+    /// `tile_size = [PR, PC]`.
+    ///
+    /// Stream walk when the stream's trailing 2D grid matches the tensor's: extend both.
+    /// Otherwise only extend `tensor_shape_tiled` (memory); leave `out_shape_tiled` for
+    /// ops like RepeatRef that add outer stream axes.
+    fn downtile_address_reader_shapes(
+        &self,
+        out_shape: &[SymTileDim],
+        tensor_shape: &[SymTileDim],
+        logical_tile: &[SymTileDim; 2],
+    ) -> (Vec<SymTileDim>, Vec<SymTileDim>) {
+        let scaled_tile = self.scale_shape(logical_tile);
+        let grid_fold = &scaled_tile[..scaled_tile.len().saturating_sub(2)];
+
+        let mut new_tensor = tensor_shape.to_vec();
+        new_tensor.extend_from_slice(grid_fold);
+
+        let new_out = if out_shape.len() >= 2
+            && tensor_shape.len() >= 2
+            && out_shape[out_shape.len() - 2..] == tensor_shape[tensor_shape.len() - 2..]
+        {
+            let mut o = out_shape.to_vec();
+            o.extend_from_slice(grid_fold);
+            o
+        } else {
+            out_shape.to_vec()
+        };
+        (new_out, new_tensor)
+    }
+
     fn get_original_shape_of_input(&self, channel_id: ChannelID) -> Option<[SymTileDim; 2]> {
         self.original_tile_sizes.get(&channel_id).cloned()
     }
@@ -867,10 +914,10 @@ impl<'a> Downtiler<'a> {
 impl<'a> NodeVisitor for Downtiler<'a> {
     fn visit_address_reader(&mut self, node: &nodes::AddressReader) -> Box<dyn std::any::Any> {
         let pf = self.get_node_par_factor(node);
-        let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
-        let logical_physical_scale = new_dim[0].clone() * new_dim[1].clone();
-        let cropped = Downtiler::crop_shape(&new_dim);
-        let tile_dims = &new_dim[0..new_dim.len() - 2];
+        let logical_tile = node.get_tile_size().unwrap();
+        let physical_scaled = self.scale_shape(&logical_tile);
+        let logical_physical_scale = physical_scaled[0].clone() * physical_scaled[1].clone();
+        let cropped = Downtiler::crop_shape(&physical_scaled);
 
         let orig_outputs = node.get_outputs();
         let output_channels = self.alloc_outputs_for(node, pf);
@@ -878,22 +925,30 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         let mut result: Vec<Box<dyn Node>> = Vec::new();
         for par_idx in 0..pf {
             let mut my_reader = node.clone();
+            let orig_out_len = my_reader.out_shape_tiled.len();
+            let orig_tensor_len = my_reader.tensor_shape_tiled.len();
             my_reader.tile_size = Some(cropped.clone());
-            println!("tile_dims: {:?}", tile_dims);
-            my_reader.tensor_shape_tiled.extend(tile_dims.to_vec());
-            if my_reader.out_shape_tiled.len() >= 2 {
-                my_reader.out_shape_tiled.truncate(my_reader.out_shape_tiled.len() - 2);
-            }
-            my_reader.out_shape_tiled.extend(tile_dims.to_vec());
-       
-            my_reader.ragged.extend(vec![false; tile_dims.len()]);
+            (my_reader.out_shape_tiled, my_reader.tensor_shape_tiled) =
+                self.downtile_address_reader_shapes(
+                    &my_reader.out_shape_tiled,
+                    &my_reader.tensor_shape_tiled,
+                    &logical_tile,
+                );
+            let out_extra = my_reader.out_shape_tiled.len().saturating_sub(orig_out_len);
+            let tensor_extra = my_reader
+                .tensor_shape_tiled
+                .len()
+                .saturating_sub(orig_tensor_len);
+            my_reader
+                .ragged
+                .extend(vec![false; out_extra.max(tensor_extra)]);
             my_reader.stride_tiled = my_reader
                 .stride_tiled
                 .iter()
                 .map(|dim| dim.clone() * logical_physical_scale.clone())
                 .collect();
             my_reader.stride_tiled.extend(vec![
-                new_dim[new_dim.len() - 1].clone(),
+                physical_scaled[physical_scaled.len() - 1].clone(),
                 SymTileDim::Static(1),
             ]);
 
@@ -1888,9 +1943,10 @@ impl<'a> NodeVisitor for Downtiler<'a> {
 
     fn visit_address_reader_ref(&mut self, node: &nodes::AddressReaderRef) -> Box<dyn std::any::Any> {
         let pf = self.get_node_par_factor(node);
-        let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
-        let logical_physical_scale = new_dim[0].clone() * new_dim[1].clone();
-        let cropped = Downtiler::crop_shape(&new_dim);
+        let logical_tile = node.get_tile_size().unwrap();
+        let physical_scaled = self.scale_shape(&logical_tile);
+        let logical_physical_scale = physical_scaled[0].clone() * physical_scaled[1].clone();
+        let cropped = Downtiler::crop_shape(&physical_scaled);
 
         let orig_outputs = node.get_outputs();
         let output_channels = self.alloc_outputs_for(node, pf);
@@ -1903,12 +1959,18 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         for par_idx in 0..pf {
             let mut r = node.clone();
             r.tile_size = Some(cropped.clone());
-            r.tensor_shape_tiled.extend(new_dim[0..new_dim.len() - 2].to_vec());
-            r.out_shape_tiled.extend(new_dim[0..new_dim.len() - 2].to_vec());
+            (r.out_shape_tiled, r.tensor_shape_tiled) = self.downtile_address_reader_shapes(
+                &r.out_shape_tiled,
+                &r.tensor_shape_tiled,
+                &logical_tile,
+            );
             r.stride_tiled = r.stride_tiled.iter()
                 .map(|dim| dim.clone() * logical_physical_scale.clone())
                 .collect();
-            r.stride_tiled.extend([new_dim[1].clone(), SymTileDim::Static(1)].to_vec());
+            r.stride_tiled.extend(vec![
+                physical_scaled[physical_scaled.len() - 1].clone(),
+                SymTileDim::Static(1),
+            ]);
 
             if r.transposed_read {
                 let len = r.stride_tiled.len();

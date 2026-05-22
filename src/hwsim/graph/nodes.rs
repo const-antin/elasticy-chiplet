@@ -353,11 +353,10 @@ impl Debug for AddressReader {
         write!(
             f,
             "AddressReader {{ input: {:?}, output: {:?}, id: {}, \
-          shape: {:?}, tile_size: {:?} }}",
+          tensor_shape_tiled: {:?}, tile_size: {:?} }}",
             self.input,
             self.output,
             self.id,
-            // self.data.as_ref().map(|x| x.shape()),
             self.tensor_shape_tiled,
             self.tile_size
         )

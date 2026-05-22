@@ -19,8 +19,11 @@ Optional error lines: {"tick": <u64>, "dir": "error", "code": <str>, "detail": <
 ``n0``…``n{N-1}`` by array index; IR ``graph_node_id`` may repeat across nodes).
 
 `msg` uses the same nesting rank `st` as the BSV flit trace (`ChannelMessage` stop-token rank).
-The visualizer reconstructs logical tensor shape from the `st` sequence per inbound channel,
+The visualizer reconstructs tensor shape from the `st` sequence per inbound channel,
 matching `visualize_interconnect.py` (shape = [n_complete, dim_outer, …, dim_inner]).
+For ``AddressReader`` outputs, ``walk_shape_tiled`` from ``dfsim_graph.json`` is used instead:
+linear AR emits one flit per physical element (inner 16×16) with ``st≈0``, which would
+mis-reconstruct as an extra logical dimension if inferred from ``st`` alone.
 """
 
 from __future__ import annotations
@@ -176,9 +179,28 @@ def load_trace_jsonl(path: str) -> tuple[list[dict], list[dict]]:
     return recs, errors
 
 
+def _shape_from_node_fields(n: dict) -> list[int] | None:
+    """IR walk shape from prepack (AddressReader / AddressReaderRef metadata)."""
+    for key in ("walk_shape_tiled", "df_sim_out_shape_tiled", "ir_out_shape_tiled"):
+        raw = n.get(key)
+        if not raw:
+            continue
+        try:
+            return [int(x) for x in raw]
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
 def merge_trace(node_map: dict, trace_recs: list, error_recs: Optional[list] = None) -> dict:
     """Per logical node id (n42), aggregate flits on inbound DAM channels and trace errors."""
     error_recs = error_recs or []
+    ch_to_src: dict[int, str] = {}
+    for nid, n in node_map.items():
+        for c in n.get("out_channels") or []:
+            if c is not None:
+                ch_to_src[int(c)] = nid
+
     ir_id_to_nids: dict[int, list[str]] = defaultdict(list)
     for nid, n in node_map.items():
         gid = n.get("graph_node_id")
@@ -212,10 +234,24 @@ def merge_trace(node_map: dict, trace_recs: list, error_recs: Optional[list] = N
         pids = {}
         for ch, recs in sorted(ports.items()):
             el = [int(r["st"]) for r in recs]
-            shape, nc, pend = reconstruct_shape(el)
+            trace_shape, nc_trace, pend = reconstruct_shape(el)
             mx_el = max(el, default=0)
             nd = sum(1 for r in recs if r["end_flag"] == 0)
             ne = sum(1 for r in recs if r["end_flag"] != 0)
+            producer_nid = ch_to_src.get(ch)
+            ir_shape = (
+                _shape_from_node_fields(node_map[producer_nid])
+                if producer_nid
+                else None
+            )
+            # Linear AR walks physical inner dims with st≈0 on most flits; reconstructing
+            # from st invents extra axes. Prefer the producer's downtiled walk shape.
+            if ir_shape is not None:
+                shape = ir_shape
+                nc = max(1, ne) if ne else 1
+            else:
+                shape = trace_shape
+                nc = nc_trace
             if shape:
                 shape_s = f'[{nc},{"×".join(str(s) for s in shape)}]'
             elif recs and mx_el == 0:
