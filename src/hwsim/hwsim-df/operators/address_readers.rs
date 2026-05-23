@@ -195,11 +195,12 @@ fn stop_for(r: u32, c: u32, sr: u32, sc: u32) -> u8 {
 
 /// Stop token over logical (non-inner) dimensions: the two innermost active dims form the
 /// physical tile; outer dims share one logical-tile stop broadcast across the physical tile.
+/// Returns `(st, is_last_logical_tile)`.
 fn logical_tile_stop(
     idx: &[u32; MAX_RANK],
     extent: &[u32; MAX_RANK],
     active: &[bool; MAX_RANK],
-) -> u8 {
+) -> (u8, bool) {
     let mut is_inner = [false; MAX_RANK];
     let mut inner_count = 0u32;
     for d in (0..MAX_RANK).rev() {
@@ -222,7 +223,10 @@ fn logical_tile_stop(
             lt_idx[d] = idx[d];
         }
     }
-    stop_of(&lt_idx, &lt_extent, &lt_active)
+    (
+        stop_of(&lt_idx, &lt_extent, &lt_active),
+        at_final_pos(&lt_idx, &lt_extent, &lt_active),
+    )
 }
 
 // ============================= AR_Linear ====================================
@@ -289,8 +293,9 @@ impl Context for LinearAddressReader {
         // BSV run rule — walk indices, emit tiles
         loop {
             let st = stop_of(&idx, &meta.extent, &meta.active);
-            let lt_stop = logical_tile_stop(&idx, &meta.extent, &meta.active);
-            
+            let (lt_stop, _is_last_logical_tile) =
+                logical_tile_stop(&idx, &meta.extent, &meta.active);
+
             let at_fin = at_final_pos(&idx, &meta.extent, &meta.active);
             // BSV: Bool willBeDone = ((st == lastDim && lastDim != 0) || atFinalPos);
             let will_done = at_fin;
@@ -408,8 +413,9 @@ impl Context for DynamicAddressReader {
 
             loop {
                 let st = stop_of(&idx, &meta.extent, &meta.active);
-                let lt_stop = logical_tile_stop(&idx, &meta.extent, &meta.active);
-                
+                let (lt_stop, is_last_logical_tile) =
+                    logical_tile_stop(&idx, &meta.extent, &meta.active);
+
                 emitted += 1;
                 let is_last = emitted == meta.total_tiles;
 
@@ -422,13 +428,10 @@ impl Context for DynamicAddressReader {
 
                 // BSV: EndToken end_token = (isLast && tpl_4(inner_tuple) == 1) ? 1 : 0;
                 let out_end = is_last && input_end;
-                let lt_out_st = if is_last {
-                    let lt_out_st = lt_stop.wrapping_add(input_t_st).wrapping_sub(self.trigger_rank - 2);
-                    eprintln!(
-                        "[DAR] burst end: stop_of={} lt_stop={} out_st={} out_end={}",
-                        st, lt_out_st, out_st, out_end
-                    );
-                    lt_out_st
+                let lt_out_st = if is_last_logical_tile {
+                    lt_stop
+                        .wrapping_add(input_t_st)
+                        .wrapping_sub(self.trigger_rank.saturating_sub(2))
                 } else {
                     lt_stop
                 };
