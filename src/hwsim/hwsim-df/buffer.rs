@@ -560,9 +560,11 @@ impl BufferNode {
                             // Strip the 2 inner stop-token levels that the
                             // forward retile added. The forward emits the inner
                             // "tile-end" level at `retile_rank + 1` and the
-                            // outer "tile-row-end"/`last_overall` levels at
-                            // `retile_rank + 2` / `orig.st + 2`. We undo that
-                            // by subtracting 3 from `orig.st` and adding back
+                            // outer "tile-row-end" level at `orig.st + 2`
+                            // (which equals `retile_rank + 2` for inner-only
+                            // row ends and is larger when the input row also
+                            // closed higher-level dims). We undo that by
+                            // subtracting 3 from `orig.st` and adding back
                             // 1 at the block tail.
                             let mut s = orig.st;
                             if (head + 1) % block_size == 0 {
@@ -572,10 +574,21 @@ impl BufferNode {
                                 s = s.saturating_sub(3);
                             }
                             s
-                        } else if last_overall {
-                            orig.st + 2
                         } else if last_in_tile_row {
-                            retile_rank + 2
+                            // Preserve higher-level stop-token structure from
+                            // the input. The last col of the last row in a
+                            // block carries the row terminator's `st` (>=
+                            // `retile_rank`); shifting by +2 accounts for the
+                            // two inner levels added by the gather. For an
+                            // inner-only row end this yields `retile_rank +
+                            // 2` (no change). For row ends that also close
+                            // higher dims, this propagates those extra wrap
+                            // levels — without this, all intermediate higher
+                            // boundaries are flattened into a single "super-
+                            // row" dim in the downstream shape inference.
+                            // `.max` is defensive against rows flushed without
+                            // a terminator on a closing `data_input`.
+                            orig.st.max(retile_rank) + 2
                         } else if last_in_tile {
                             retile_rank + 1
                         } else if last_in_burst {
@@ -676,9 +689,13 @@ impl BufferNode {
         }
     }
 
-    /// Pure-PMU main loop (today's behavior): drains `data_input` and
-    /// `token_request`, finalizes chunks, replays via `materialize_drains`,
-    /// and emits to `data_output` / `token_response`.
+    /// Pure-PMU main loop: drains `data_input` and `token_request`,
+    /// finalizes chunks, replays via `materialize_drains`, and emits to
+    /// `data_output` / `token_response`.
+    ///
+    /// Refs and output tiles are drained in bulk after each input batch so
+    /// that accumulated results flow concurrently with ongoing upstream
+    /// compute (rather than queuing until the input stream ends).
     fn run_pmu(&mut self) {
         loop {
             // ---- Phase 1: greedily accept all available inputs (never blocks) ----
@@ -687,15 +704,21 @@ impl BufferNode {
             // ---- Phase 2: turn pending drains into output tiles (local only) ----
             self.materialize_drains();
 
-            // ---- Phase 3: send pending Ref(s) on token_response (may block; then re-accept) ----
-            if self.try_send_one_ref_or_repeat() {
-                continue;
-            }
+            // ---- Phase 3: drain ALL pending Refs on token_response ----
+            while self.try_send_one_ref_or_repeat() {}
 
-            // ---- Phase 4: send one output tile (may block; then re-accept) ----
-            if let Some(msg) = self.output_queue.pop_front() {
+            // ---- Phase 4: accept Refs that arrived via self-loop, materialize ----
+            self.accept_all_inputs();
+            self.materialize_drains();
+
+            // ---- Phase 5: drain ALL pending output tiles ----
+            let mut sent_output = false;
+            while let Some(msg) = self.output_queue.pop_front() {
                 enqueue_now(&self.time, &self.data_output, msg);
                 self.time.incr_cycles(1);
+                sent_output = true;
+            }
+            if sent_output {
                 continue;
             }
 
@@ -1173,6 +1196,150 @@ mod tests {
             })
             .collect()
     }
+
+    fn extract_st(results: &[Message]) -> Vec<u8> {
+        results
+            .iter()
+            .filter_map(|m| match m {
+                Message::Tile(t) => Some(t.st),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Accumulate along the rank-3 dimension (size 5) of a `[4, 5, 4, 4]`
+    /// input, cutting that dim out of the stream entirely.
+    ///
+    /// Input:  4×5×4×4 = 320 tiles, data = flat index 0..319
+    /// Output: 4×4×4   =  64 tiles (the size-5 dim at rank 3 is summed away)
+    ///
+    /// `buffer_rank = 2` → PMU chunks of 4×4 = 16 tiles (one inner
+    /// sub-piece). `accum_rank = 4` → effective sub-piece boundary at
+    /// `st ≥ 2`, drain at `st ≥ 3` (the configured rank is one above the
+    /// stop-token level being folded; see `accum_ingest`).
+    ///
+    /// Sub-piece size = 4×4 = 16 tiles.  Each accum group has 5 sub-pieces
+    /// (summed element-wise into the same `accum_buf` positions).  4 groups
+    /// total (outer dim = 4).
+    ///
+    /// Output stop tokens reflect the post-fold shape `[4, 4, 4]`:
+    ///   st=1 every 4 tiles (inner dim), st=2 every 16 tiles (mid dim),
+    ///   st=3 at the very last tile (outer dim end, bumped by the final
+    ///   drain).
+    #[test]
+    fn accum_higher_order() {
+        const SHAPE: [u32; 4] = [4, 5, 4, 4];
+        let total: u32 = SHAPE.iter().product();
+        assert_eq!(total, 320);
+
+        fn stop_of(idx: &[u32; 4], shape: &[u32; 4]) -> u8 {
+            let mut st: u8 = 0;
+            let mut carry = true;
+            let mut seen: u8 = 0;
+            for d in (0..4).rev() {
+                seen += 1;
+                let end_d = idx[d] + 1 == shape[d];
+                if carry && end_d {
+                    st = seen;
+                }
+                carry &= end_d;
+            }
+            st
+        }
+
+        fn bump(idx: &mut [u32; 4], shape: &[u32; 4]) {
+            for d in (0..4).rev() {
+                if idx[d] + 1 < shape[d] {
+                    idx[d] += 1;
+                    return;
+                }
+                idx[d] = 0;
+            }
+        }
+
+        let mut input_msgs: Vec<Message> = Vec::with_capacity(total as usize);
+        let mut idx = [0u32; 4];
+        for i in 0..total {
+            let st = stop_of(&idx, &SHAPE);
+            let end = i + 1 == total;
+            input_msgs.push(tile_msg(i as u128, st, 0, end));
+            bump(&mut idx, &SHAPE);
+        }
+
+        let mut pb = ProgramBuilder::default();
+        let (s_data, r_data) = pb.unbounded::<Message>();
+        let (s_out, r_out) = pb.unbounded::<Message>();
+        let (s_tok, r_tok) = pb.unbounded::<Message>();
+
+        pb.add_child(GeneratorContext::new(
+            move || Box::new(input_msgs.into_iter()),
+            s_data,
+        ));
+
+        let results = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        pb.add_child(Collector::new(r_out, results.clone()));
+
+        pb.add_child(BufferNode::new(
+            2,           // buffer_rank
+            r_data,
+            s_out,
+            r_tok,       // self-loop token_request
+            s_tok,       // self-loop token_response
+            1,           // self_loop_repeat = 1 (one replay per drain)
+            None,        // no retile
+            Some(4),     // accum_rank = 4 (fold stop level 3)
+        ));
+
+        let executed = pb
+            .initialize(Default::default())
+            .unwrap()
+            .run(RunOptions::default());
+        executed.elapsed_cycles();
+
+        let res = results.lock().unwrap();
+        let got = extract_tiles_with_st(&res);
+
+        // Build the expected stream programmatically. Each accum group sums
+        // 5 sub-pieces of 16 tiles, replayed once. The chunk's last tile
+        // (position 15 within the chunk) gets its st bumped on replay:
+        //   * groups 0..2: drain trigger `st = 3`, `last.st = 3-1 = 2`,
+        //     `Ref.st = 2 - buffer_rank = 0`, replay last `st = 2 + 0 = 2`
+        //     — coincides with the interior `st=2` so no visible change.
+        //   * group 3: drain trigger `st = 4` (also closes the outer dim),
+        //     `last.st = 4-1 = 3`, `Ref.st = 3 - buffer_rank = 1`, replay
+        //     last `st = 2 + 1 = 3` — the only `st = 3` in the whole
+        //     output, encoding the outer `[4, ...]` dim boundary.
+        const SUBPIECE: u32 = 16;
+        const ACCUM: u32 = 5;
+        const GROUPS: u32 = 4;
+        let mut expected: Vec<(u128, u8)> = Vec::with_capacity((GROUPS * SUBPIECE) as usize);
+        for g in 0..GROUPS {
+            for k in 0..SUBPIECE {
+                let mut data: u128 = 0;
+                for j in 0..ACCUM {
+                    let pos = g * ACCUM * SUBPIECE + j * SUBPIECE + k;
+                    data = data.wrapping_add(pos as u128);
+                }
+                let st: u8 = if k + 1 == SUBPIECE {
+                    // Last tile of chunk: drain-bumped to encode the
+                    // mid-dim end (st=2) or, for the final group, the
+                    // outer-dim end (st=3).
+                    if g + 1 == GROUPS { 3 } else { 2 }
+                } else if (k + 1) % 4 == 0 {
+                    // Inner-dim (size 4) boundary, preserved from the
+                    // first sub-piece's push into accum_buf.
+                    1
+                } else {
+                    0
+                };
+                expected.push((data, st));
+            }
+        }
+
+        assert_eq!(got.len(), 64, "output should be 4×4×4 = 64 tiles");
+        assert_eq!(got, expected, "accum on [4,5,4,4] → [4,4,4] mismatch");
+    }
+
 
     /// Feed a 4x4 matrix as row-major 1x1 tiles, retile to 2x2.
     /// Input rows (buffer_rank=1, st=1 at row end):
@@ -1701,11 +1868,22 @@ mod tests {
     ///     - position 1 (head=0, b=1, end of burst): `st = buffer_rank = 1`
     ///     - position 2 (head=1, b=0): `st = 0`
     ///     - position 3 (head=1, b=1, end of tile *and* end of tile-row,
-    ///       since `n_cols = burst = 2`): `st = buffer_rank + 2 = 3`
-    ///     - the very last element of the stream uses
-    ///       `st = orig.st + 2`. With the rank-8 carry running all the way
-    ///       up the singleton dims, `orig.st = 8`, so the last output
-    ///       element gets `st = 10`.
+    ///       since `n_cols = burst = 2`): `st = orig.st + 2`, where `orig`
+    ///       is the last input tile of the block's last row (input position
+    ///       `4k + 3` for block `k`). This propagates higher-level
+    ///       boundaries from the input — without it, all intermediate
+    ///       higher-dim closes would be flattened to a single
+    ///       `buffer_rank + 2 = 3`, collapsing the upstream tensor
+    ///       hierarchy in downstream shape inference.
+    ///     - For the rank-8 input with shape `[1,1,1,4,2,8,2,2]` this
+    ///       yields the following `st_last` per block `k` (each block
+    ///       consumes 2 rows × 2 cols = 4 input tiles):
+    ///         * `st_last = 4` for ordinary blocks (only `d6` and `d7`
+    ///           wrap at `pos = 4k+3`)
+    ///         * `st_last = 5` every 8 blocks when `d5` also wraps
+    ///         * `st_last = 6` every 16 blocks when `d4` also wraps
+    ///         * `st_last = 10` for the very final block, which carries
+    ///           the full singleton-dim carry (`orig.st = 8`).
     #[test]
     fn retile_rank8_stream_self_loop_tokens() {
         const SHAPE: [u32; 8] = [1, 1, 1, 4, 2, 8, 2, 2];
@@ -1791,15 +1969,29 @@ mod tests {
         let res = results.lock().unwrap();
         let got = extract_tiles_with_st(&res);
 
-        // 64 tiles × 4 elements; identity values; st pattern [0,1,0,3]
-        // per tile, with the very last element bumped to orig.st + 2 = 10.
+        // 64 tiles × 4 elements; identity values; st pattern [0,1,0,X]
+        // per tile, where X is the block's `last_in_tile_row` st. With the
+        // higher-dim-preserving emit semantics, X = orig.st + 2 where orig
+        // is the input tile at position `4k + 3` for block `k` (the last
+        // col of the last row consumed by that block).
         let mut expected: Vec<(u128, u8)> = Vec::with_capacity(256);
         for tile in 0..64u128 {
             let base = tile * 4;
             expected.push((base, 0));
             expected.push((base + 1, 1));
             expected.push((base + 2, 0));
-            let st_last = if tile == 63 { 10 } else { 3 };
+            // Recompute the input tile's st at position 4k+3 by unfolding
+            // the position back into multi-dim indices. We reuse `stop_of`
+            // / `SHAPE` so the expected stays in lock-step with whatever
+            // input the generator above produced.
+            let mut idx = [0u32; 8];
+            let mut p = (tile as u32) * 4 + 3;
+            for d in (0..8).rev() {
+                idx[d] = p % SHAPE[d];
+                p /= SHAPE[d];
+            }
+            let orig_st = stop_of(&idx, &SHAPE);
+            let st_last = orig_st + 2;
             expected.push((base + 3, st_last));
         }
 
