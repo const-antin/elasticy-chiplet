@@ -18,11 +18,15 @@ Optional error lines: {"tick": <u64>, "dir": "error", "code": <str>, "detail": <
 "graph_node_id": <int or null>} — matched to every JSON node with that IR id (DAG keys are
 ``n0``…``n{N-1}`` by array index; IR ``graph_node_id`` may repeat across nodes).
 
-`msg` uses the same nesting rank `st` as the BSV flit trace (`ChannelMessage` stop-token rank).
-The visualizer reconstructs tensor shape **only** from the `st` sequence per inbound channel,
-matching `visualize_interconnect.py` (shape = [n_complete, dim_outer, …, dim_inner]).
+`msg` carries nesting rank ``st`` (BSV flit trace) and logical stop token ``t_st``.
+The visualizer reconstructs tensor shape per inbound channel (shape =
+[n_complete, dim_outer, …, dim_inner]), matching `visualize_interconnect.py`:
+
+- ``st``: all data flits on the channel.
+- ``t_st``: only flits with nesting rank ``st >= 2`` (logical stop token on those flits).
+
 When ``n_complete × ∏dims ≠`` observed flit count (terminated stream), the HTML page plays
-an alarm and marks the channel.
+an alarm and marks the channel (separately for ``st`` and ``t_st``).
 """
 
 from __future__ import annotations
@@ -103,8 +107,8 @@ def reconstruct_shape(end_levels: list[int]) -> tuple[list[int], int, int]:
     return out_shape, dims[mx], dims[0]
 
 
-def _msg_st_and_end_flag(msg: Any) -> tuple[int, int]:
-    """Return (st_rank, end_flag).
+def _msg_st_t_st_and_end_flag(msg: Any) -> tuple[int, int, int]:
+    """Return (st_rank, t_st logical stop token, end_flag).
 
     Under the post-refactor contract, stream termination is signalled by a
     standalone ``Message::End`` token rather than an in-band ``end: true`` field
@@ -114,21 +118,25 @@ def _msg_st_and_end_flag(msg: Any) -> tuple[int, int]:
     On token paths, ``stop`` / ``dealloc`` / ``qual`` are protocol pulses and
     must NOT be treated as ``end`` — e.g. Bufferize emits ``stop: true`` on
     every ``token_response`` Ref.
+
+    Missing ``t_st`` falls back to ``st`` so older traces still visualize.
     """
     if not isinstance(msg, dict):
-        return 0, 1
+        return 0, 0, 1
     kind = msg.get("kind")
     if kind == "Tile":
         st = int(msg.get("st", 0))
+        t_st = int(msg.get("t_st", st))
         legacy_end = bool(msg.get("end", False))
-        return st, 1 if legacy_end else 0
+        return st, t_st, 1 if legacy_end else 0
     if kind == "Ref":
         st = int(msg.get("st", 0))
+        t_st = int(msg.get("t_st", st))
         legacy_end = bool(msg.get("end", False))
-        return st, 1 if legacy_end else 0
+        return st, t_st, 1 if legacy_end else 0
     if kind == "End":
-        return 0, 1
-    return 0, 1
+        return 0, 0, 1
+    return 0, 0, 1
 
 
 # ── Trace ───────────────────────────────────────────────────────────────────
@@ -156,13 +164,14 @@ def load_trace_jsonl(path: str) -> tuple[list[dict], list[dict]]:
                 if "ch" not in o or "tick" not in o:
                     continue
                 msg = o.get("msg")
-                st, end_flag = _msg_st_and_end_flag(msg)
+                st, t_st, end_flag = _msg_st_t_st_and_end_flag(msg)
                 recs.append(
                     {
                         "tick": int(o["tick"]),
                         "ch": int(o["ch"]),
                         "msg": msg,
                         "st": st,
+                        "t_st": t_st,
                         "end_flag": end_flag,
                     }
                 )
@@ -208,6 +217,76 @@ def _shape_consistency(
         expected,
         f"expected {expected} flits from [n_complete,dims], got {total}",
     )
+
+
+def _format_shape_label(shape: list[int], nc: int, n_data_flits: int, mx_el: int) -> str:
+    if shape:
+        return f'[{nc},{"×".join(str(s) for s in shape)}]'
+    if n_data_flits > 0 and mx_el == 0:
+        return f"{n_data_flits}?"
+    return "—"
+
+
+def _data_token_recs(recs: list[dict]) -> list[dict]:
+    """Flits used for ``st`` / ``t_st`` shape and tails (no standalone ``Message::End``)."""
+    out: list[dict] = []
+    for r in recs:
+        msg = r.get("msg")
+        if isinstance(msg, dict) and msg.get("kind") == "End":
+            continue
+        out.append(r)
+    return out
+
+
+def _channel_token_summary(recs: list[dict], token_key: str) -> dict:
+    """Infer shape + consistency from a stop-token sequence (``st`` or ``t_st``)."""
+    data_recs = _data_token_recs(recs)
+    el = [int(r[token_key]) for r in data_recs]
+    shape, nc, pend = reconstruct_shape(el)
+    mx_el = max(el, default=0)
+    ok, expected, detail = _shape_consistency(nc, shape, len(data_recs), pend)
+    return {
+        "shape": shape,
+        "shape_s": _format_shape_label(shape, nc, len(data_recs), mx_el),
+        "n_complete": nc,
+        "pending": pend,
+        "expected_flits": expected,
+        "shape_ok": ok,
+        "shape_detail": detail,
+        "token_tail": el[-8:],
+    }
+
+
+def _channel_t_st_summary(recs: list[dict]) -> dict:
+    """Infer logical shape from ``t_st`` on data flits with nesting rank ``st >= 2`` only."""
+    filtered = [r for r in recs if r["end_flag"] == 0 and int(r["st"]) >= 2]
+    if not filtered:
+        return {
+            "shape": [],
+            "shape_s": "—",
+            "n_complete": 0,
+            "pending": 0,
+            "expected_flits": 0,
+            "shape_ok": True,
+            "shape_detail": "",
+            "token_tail": [],
+            "filtered_count": 0,
+        }
+    el = [int(r["t_st"]) for r in filtered]
+    shape, nc, pend = reconstruct_shape(el)
+    mx_el = max(el, default=0)
+    ok, expected, detail = _shape_consistency(nc, shape, len(filtered), pend)
+    return {
+        "shape": shape,
+        "shape_s": _format_shape_label(shape, nc, len(filtered), mx_el),
+        "n_complete": nc,
+        "pending": pend,
+        "expected_flits": expected,
+        "shape_ok": ok,
+        "shape_detail": detail,
+        "token_tail": el[-8:],
+        "filtered_count": len(filtered),
+    }
 
 
 def merge_trace(node_map: dict, trace_recs: list, error_recs: Optional[list] = None) -> dict:
@@ -262,38 +341,42 @@ def merge_trace(node_map: dict, trace_recs: list, error_recs: Optional[list] = N
         pids = {}
         shape_anomaly_lines: list[str] = []
         for ch, recs in sorted(ports.items()):
-            el = [int(r["st"]) for r in recs]
-            shape, nc, pend = reconstruct_shape(el)
-            mx_el = max(el, default=0)
+            st_sum = _channel_token_summary(recs, "st")
+            t_sum = _channel_t_st_summary(recs)
             nd = sum(1 for r in recs if r["end_flag"] == 0)
             ne = sum(1 for r in recs if r["end_flag"] != 0)
-            ok, expected, detail = _shape_consistency(nc, shape, len(recs), pend)
-            if shape:
-                shape_s = f'[{nc},{"×".join(str(s) for s in shape)}]'
-            elif recs and mx_el == 0:
-                shape_s = f"{len(recs)}?"
-            else:
-                shape_s = "—"
-            end_tail = el[-8:]
             pids[str(ch)] = {
-                "shape": shape,
-                "shape_s": shape_s,
-                "n_complete": nc,
-                "pending": pend,
+                "shape": st_sum["shape"],
+                "shape_s": st_sum["shape_s"],
+                "n_complete": st_sum["n_complete"],
+                "pending": st_sum["pending"],
                 "n_data": nd,
                 "n_end": ne,
                 "total": len(recs),
-                "expected_flits": expected,
-                "shape_ok": ok,
-                "shape_detail": detail,
+                "expected_flits": st_sum["expected_flits"],
+                "shape_ok": st_sum["shape_ok"],
+                "shape_detail": st_sum["shape_detail"],
                 "first_tick": recs[0]["tick"] if recs else None,
                 "last_tick": recs[-1]["tick"] if recs else None,
-                "end_tail": end_tail,
+                "end_tail": st_sum["token_tail"],
+                "t_shape": t_sum["shape"],
+                "t_shape_s": t_sum["shape_s"],
+                "t_n_complete": t_sum["n_complete"],
+                "t_pending": t_sum["pending"],
+                "t_expected_flits": t_sum["expected_flits"],
+                "t_shape_ok": t_sum["shape_ok"],
+                "t_shape_detail": t_sum["shape_detail"],
+                "t_st_tail": t_sum["token_tail"],
+                "t_st_filtered_count": t_sum.get("filtered_count", 0),
             }
-            if not ok:
-                shape_anomaly_lines.append(f"SHAPE! ch{ch}: {detail}")
+            if not st_sum["shape_ok"]:
+                shape_anomaly_lines.append(f"SHAPE! ch{ch} st: {st_sum['shape_detail']}")
+            if not t_sum["shape_ok"]:
+                shape_anomaly_lines.append(f"SHAPE! ch{ch} t_st: {t_sum['shape_detail']}")
         total = sum(p["total"] for p in pids.values())
-        has_pending = any(p["pending"] > 0 for p in pids.values())
+        has_pending = any(
+            p["pending"] > 0 or p.get("t_pending", 0) > 0 for p in pids.values()
+        )
         has_shape_anomaly = len(shape_anomaly_lines) > 0
         # A node is "terminated" the moment every inbound channel has delivered
         # its trailing `Message::End` (n_end > 0). Pending stop-token state and
@@ -347,7 +430,8 @@ def generate_html(
     subtitle: str = (
         "Graph from <code>HWSIM_DF_GRAPH_JSON</code> · Trace from "
         "<code>HWSIM_DF_TRACE=jsonl</code> · Layout dagre.js · "
-        "Shape from <code>msg.st</code> sequence per inbound channel: "
+        "Shape from <code>msg.st</code> (all flits) and <code>msg.t_st</code> (flits with "
+        "<code>st≥2</code>) per inbound channel: "
         "<code>[n_complete, dim_outer, …, dim_inner]</code> · "
         "Nodes turn <span style=\"color:#52b788\">green</span> once every inbound "
         "channel has delivered its trailing <code>Message::End</code> (sources: "
@@ -375,13 +459,15 @@ def generate_html(
         pid_lines.extend(ns.get("error_lines", []))
         pid_lines.extend(ns.get("shape_anomaly_lines", []))
         for ch_s, p in sorted(ns.get("pids", {}).items(), key=lambda x: int(x[0])):
-            icon = "⏳" if p["pending"] > 0 else ("✓" if p["n_end"] > 0 else "…")
+            pend = p["pending"] > 0 or p.get("t_pending", 0) > 0
+            icon = "⏳" if pend else ("✓" if p["n_end"] > 0 else "…")
             t0, t1 = p["first_tick"], p["last_tick"]
             tick_s = f"t{t0}–{t1}" if t0 is not None and t1 is not None else ""
             pid_lines.append(
-                f"ch{ch_s}: {p['shape_s']} {icon}  "
+                f"ch{ch_s}: st={p['shape_s']} {icon}  "
                 f"data:{p['n_data']} end:{p['n_end']}  {tick_s}".rstrip()
             )
+            pid_lines.append(f"       t_st={p.get('t_shape_s', '—')}")
             channel_summaries.append(
                 {
                     "ch": int(ch_s),
@@ -398,6 +484,15 @@ def generate_html(
                     "first_tick": p["first_tick"],
                     "last_tick": p["last_tick"],
                     "end_tail": p["end_tail"],
+                    "t_shape": p.get("t_shape", []),
+                    "t_shape_s": p.get("t_shape_s", "—"),
+                    "t_n_complete": p.get("t_n_complete", 0),
+                    "t_pending": p.get("t_pending", 0),
+                    "t_expected_flits": p.get("t_expected_flits", 0),
+                    "t_shape_ok": p.get("t_shape_ok", True),
+                    "t_shape_detail": p.get("t_shape_detail", ""),
+                    "t_st_tail": p.get("t_st_tail", []),
+                    "t_st_filtered_count": p.get("t_st_filtered_count", 0),
                 }
             )
         if ns.get("has_error"):
@@ -1092,9 +1187,14 @@ allNodes.forEach(el => {
     if (cs.length) {
       html += '\n';
       cs.forEach(c => {
-        html += `\nst tail ch${c.ch}: [${(c.end_tail||[]).join(', ')}]`;
+        html += `\nst tail ch${c.ch}: [${(c.end_tail||[]).join(', ')}]  shape ${c.shape_s||'—'}`;
         if (c.shape_ok === false && c.shape_detail) {
-          html += `\n  ⚠ ${c.shape_detail}`;
+          html += `\n  ⚠ st: ${c.shape_detail}`;
+        }
+        html += '\n';
+        html += `\nt_st tail ch${c.ch} (st≥2, n=${c.t_st_filtered_count||0}): [${(c.t_st_tail||[]).join(', ')}]  shape ${c.t_shape_s||'—'}`;
+        if (c.t_shape_ok === false && c.t_shape_detail) {
+          html += `\n  ⚠ t_st: ${c.t_shape_detail}`;
         }
       });
     }
