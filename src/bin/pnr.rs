@@ -12,166 +12,26 @@ use std::path::PathBuf;
 use std::process;
 
 use hwsim::hwsim::dot::graph_dot::DotGenerator;
-use hwsim::hwsim::graph::nodes::Node;
 use hwsim::hwsim::passes::{
     broadcast_to_tree::BroadcastToTreePass,
     downtiler::Downtiler,
     eager_merge_to_tree::EagerMergeToTreePass,
     exp_silu_pass::SiluToExpPass,
     exp_taylor_pass::ExpToTaylorPass,
-    nodetype::NodeType,
-    packed_packing::node_to_nodetype,
+    fabric_capacity_check::FabricCapacityCheck,
     partition_to_tree::PartitionToTreePass,
     placer::{self, CgraFabric, TileType},
-    port_assignment,
     reassemble_to_tree::ReassembleToTreePass,
     throughput_ilses::ThroughputIsles,
 };
-use hwsim::simple_step_perf_parser::{
-    load_graph_before_downtile_with_options, GraphLoadOptions, PackedGroups,
-    run_bluespec_codegen, run_packing, run_placement_with_fabric,
-    write_packing_dot, write_packing_summary,
+use hwsim::phased_pnr::{
+    apply_protobuf_colors, ensure_port_safe, propagate_contexts, read_phases_from_pb,
+    run_phased_placement,
 };
-
-const MAX_PORTS: u32 = 4;
-
-fn ensure_port_safe(
-    nodes: &Vec<Box<dyn Node>>,
-    mut groups: PackedGroups,
-) -> PackedGroups {
-    use dam::channel::ChannelID;
-
-    let group_degrees = |nodes: &[Box<dyn Node>], groups: &PackedGroups| -> (Vec<usize>, Vec<usize>) {
-        let mut node_to_group: HashMap<usize, usize> = HashMap::new();
-        for (gi, (_, nids, _)) in groups.iter().enumerate() {
-            for &nid in nids {
-                node_to_group.insert(nid, gi);
-            }
-        }
-        let mut ch_producer: HashMap<ChannelID, usize> = HashMap::new();
-        for (i, n) in nodes.iter().enumerate() {
-            for ch in n.get_outputs() {
-                ch_producer.insert(ch, i);
-            }
-        }
-        let mut ch_consumer: HashMap<ChannelID, usize> = HashMap::new();
-        for (i, n) in nodes.iter().enumerate() {
-            for ch in n.get_inputs() {
-                ch_consumer.insert(ch, i);
-            }
-        }
-        let ng = groups.len();
-        let mut deg_in = vec![0usize; ng];
-        let mut deg_out = vec![0usize; ng];
-        for (i, n) in nodes.iter().enumerate() {
-            let my_g = match node_to_group.get(&i) {
-                Some(&g) => g,
-                None => continue,
-            };
-            for ch in n.get_inputs() {
-                if let Some(&prod) = ch_producer.get(&ch) {
-                    if let Some(&pg) = node_to_group.get(&prod) {
-                        if pg != my_g {
-                            deg_in[my_g] += 1;
-                        }
-                    }
-                }
-            }
-            for ch in n.get_outputs() {
-                if let Some(&cons) = ch_consumer.get(&ch) {
-                    if let Some(&cg) = node_to_group.get(&cons) {
-                        if cg != my_g {
-                            deg_out[my_g] += 1;
-                        }
-                    }
-                }
-            }
-        }
-        (deg_in, deg_out)
-    };
-
-    loop {
-        let (deg_in, deg_out) = group_degrees(nodes, &groups);
-        let port_limit = MAX_PORTS as usize;
-        let any_over = deg_in.iter().any(|&d| d > port_limit)
-            || deg_out.iter().any(|&d| d > port_limit);
-        if !any_over {
-            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                port_assignment::assign_ports(nodes, &groups, MAX_PORTS);
-            })) {
-                Ok(_) => return groups,
-                Err(e) => {
-                    let msg = e
-                        .downcast_ref::<String>()
-                        .map(|s| s.as_str())
-                        .or_else(|| e.downcast_ref::<&str>().copied())
-                        .unwrap_or("");
-                    let fail_gid = msg
-                        .split("group ")
-                        .nth(1)
-                        .and_then(|s| s.split_whitespace().next())
-                        .and_then(|s| s.parse::<usize>().ok());
-                    if let Some(gid) = fail_gid {
-                        if groups[gid].1.len() > 1 {
-                            let nids = &mut groups[gid].1;
-                            let evicted_nid = nids.pop().unwrap();
-                            let actual_nt = node_to_nodetype(&nodes[evicted_nid]);
-                            let singleton = if matches!(actual_nt, NodeType::Meta) {
-                                (
-                                    "PMU_3META_COMPUTE".to_string(),
-                                    vec![evicted_nid],
-                                    vec![
-                                        NodeType::PMU,
-                                        NodeType::Meta,
-                                        NodeType::Meta,
-                                        NodeType::Meta,
-                                        NodeType::ElementWise,
-                                    ],
-                                )
-                            } else {
-                                (actual_nt.name().to_string(), vec![evicted_nid], vec![actual_nt])
-                            };
-                            groups.push(singleton);
-                            continue;
-                        }
-                    }
-                    std::panic::resume_unwind(e);
-                }
-            }
-        }
-
-        // Trim oversized groups
-        let mut changed = false;
-        for gi in 0..groups.len() {
-            if deg_in[gi] > port_limit || deg_out[gi] > port_limit {
-                if groups[gi].1.len() > 1 {
-                    let evicted_nid = groups[gi].1.pop().unwrap();
-                    let actual_nt = node_to_nodetype(&nodes[evicted_nid]);
-                    let singleton = if matches!(actual_nt, NodeType::Meta) {
-                        (
-                            "PMU_3META_COMPUTE".to_string(),
-                            vec![evicted_nid],
-                            vec![
-                                NodeType::PMU,
-                                NodeType::Meta,
-                                NodeType::Meta,
-                                NodeType::Meta,
-                                NodeType::ElementWise,
-                            ],
-                        )
-                    } else {
-                        (actual_nt.name().to_string(), vec![evicted_nid], vec![actual_nt])
-                    };
-                    groups.push(singleton);
-                    changed = true;
-                }
-            }
-        }
-        if !changed {
-            return groups;
-        }
-    }
-}
+use hwsim::simple_step_perf_parser::{
+    load_graph_before_downtile_with_groups_and_options, run_bluespec_codegen, run_packing,
+    run_placement_with_fabric, write_packing_dot, write_packing_summary, GraphLoadOptions,
+};
 
 fn build_fabric(demand: &HashMap<TileType, usize>) -> CgraFabric {
     use TileType::*;
@@ -251,7 +111,34 @@ fn run_pipeline(
     dfsim: bool,
     dfsim_only: bool,
     throughput_isles_dot: bool,
+    check_fabric_only: bool,
 ) {
+    // Auto-detect phases from the .pb. When present we route through the
+    // phased PnR pipeline; otherwise we fall back to the monolithic one.
+    // --dfsim-only is intentionally NOT routed through phased mode: dfsim
+    // runs the unified post-downtile graph regardless of phase splits
+    // (data dependencies between phases naturally serialize the trace).
+    let phases = read_phases_from_pb(pb_file);
+    if !phases.is_empty() && !dfsim_only {
+        println!(
+            "[pnr] detected {} phase(s) in {pb_file}: {:?}",
+            phases.len(),
+            phases.iter().map(|p| p.name.as_str()).collect::<Vec<_>>()
+        );
+        // Phased mode requires a uniform par_factor today (the per-phase
+        // annealer reservation math hasn't been generalized to per-node).
+        let pf = par_factor.unwrap_or(1);
+        run_phased_placement(
+            pb_file,
+            pf,
+            &phases,
+            GraphLoadOptions::default(),
+            out_dir,
+            check_fabric_only,
+        );
+        return;
+    }
+
     let hardware_tile_size = 16;
     let output_name = format!("{}/graph", out_dir);
 
@@ -265,8 +152,16 @@ fn run_pipeline(
     println!("PnR: {pb_file}  par_factor={par_label}  dfsim={dfsim}");
     println!("========================================");
 
-    // Load
-    let nodes = load_graph_before_downtile_with_options(pb_file, GraphLoadOptions::default());
+    // Load. We use the `_with_groups` variant even in monolithic mode so
+    // that `meta.context` reflects the protobuf `group_id` on every parsed
+    // node; downstream consumers (e.g. `dfsim_graph.json`) can then group
+    // by context, which lets the roofline partition work by phase even
+    // when phases aren't being honored for placement.
+    let (mut nodes, op_groups) = load_graph_before_downtile_with_groups_and_options(
+        pb_file,
+        GraphLoadOptions::default(),
+    );
+    apply_protobuf_colors(&mut nodes, &op_groups);
     println!("Pre-downtile: {} nodes", nodes.len());
 
     // Write parsed graph dot
@@ -300,7 +195,36 @@ fn run_pipeline(
     graph = ReassembleToTreePass::run(graph, max_fan);
     graph = EagerMergeToTreePass::run(graph, 2);
     graph = BroadcastToTreePass::run(graph, max_fan);
+    // BFS-propagate `meta.context` from protobuf-coloured nodes to nodes
+    // synthesized by downtile / tree passes so `dfsim_graph.json` carries
+    // a per-node phase tag.
+    propagate_contexts(&mut graph);
     println!("Post-passes: {} nodes", graph.len());
+
+    // Pre-pack fabric capacity check. If the .pb declared phases (we only
+    // reach this branch when `dfsim_only` forced us out of the phased
+    // path), forward them so the check reports per-phase demand instead
+    // of summing across phases — otherwise dfsim of any phased program
+    // would always fail capacity even though the fabric is sized for
+    // serial reconfiguration.
+    {
+        let fabric_ref = placer::default_fabric();
+        match FabricCapacityCheck::run_from_default_csv(&graph, &fabric_ref, &phases) {
+            Ok(report) => report.print_summary(),
+            Err(report) => {
+                report.print_summary();
+                eprintln!(
+                    "FabricCapacityCheck FAILED: {} tile-type shortage(s) on default_fabric()",
+                    report.shortages.len()
+                );
+                process::exit(1);
+            }
+        }
+        if check_fabric_only {
+            println!("--check-fabric-only set; stopping after capacity check.");
+            return;
+        }
+    }
 
     // Write post-downtile graph dot
     let downtiled_dot = format!("{}/graph_downtiled.dot", out_dir);
@@ -524,6 +448,8 @@ fn main() {
     let mut dfsim = false;
     let mut dfsim_only = false;
     let mut throughput_isles_dot = false;
+    let mut check_fabric_only = false;
+    let mut fabric_path: Option<String> = None;
 
     let mut i = 1;
     while i < args.len() {
@@ -561,12 +487,26 @@ fn main() {
             "--throughput-isles-dot" => {
                 throughput_isles_dot = true;
             }
+            "--check-fabric-only" => {
+                check_fabric_only = true;
+            }
+            "--fabric" => {
+                i += 1;
+                fabric_path = Some(args.get(i).cloned().unwrap_or_else(|| {
+                    eprintln!("--fabric requires a path to a fabric JSON file");
+                    process::exit(1);
+                }));
+            }
             "--help" | "-h" => {
                 println!(
-                    "Usage: pnr --pb <input.pb> --out-dir <dir> [--par-factor N] [--dfsim] [--throughput-isles-dot]\n\n\
+                    "Usage: pnr --pb <input.pb> --out-dir <dir> [--par-factor N] [--dfsim] \n\
+                     [--throughput-isles-dot] [--check-fabric-only] [--fabric <path.json>]\n\n\
                      Place-and-route a STeP protobuf through the hwsim pipeline.\n\
                      Outputs PackedConfigs.bsv + placement artifacts to --out-dir.\n\
-                     --throughput-isles-dot: also emit graph_throughput_isles_pre_downtile.dot (channel → equal-throughput isle id on edges)."
+                     --throughput-isles-dot: also emit graph_throughput_isles_pre_downtile.dot.\n\
+                     --check-fabric-only: run downtile + cleanup + fabric-capacity check, then exit.\n\
+                     --fabric <path.json>: use a custom CGRA fabric instead of the bundled default.\n\
+                       (Equivalent to setting the HWSIM_FABRIC env var; child processes inherit it.)"
                 );
                 process::exit(0);
             }
@@ -576,6 +516,14 @@ fn main() {
             }
         }
         i += 1;
+    }
+
+    // Propagate --fabric to default_fabric() (and to any spawned subprocesses).
+    if let Some(ref p) = fabric_path {
+        let abs = PathBuf::from(p)
+            .canonicalize()
+            .unwrap_or_else(|e| panic!("--fabric path {p}: {e}"));
+        env::set_var("HWSIM_FABRIC", abs);
     }
 
     let pb_file = pb_file.unwrap_or_else(|| {
@@ -599,5 +547,6 @@ fn main() {
         dfsim,
         dfsim_only,
         throughput_isles_dot,
+        check_fabric_only,
     );
 }

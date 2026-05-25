@@ -10,6 +10,7 @@ pub mod my_parallel_gemms;
 pub mod kernel_oc_kernel;
 pub mod par_gemm;
 pub mod pb_pnr;
+pub mod phased_pnr;
 
 #[cfg(test)]
 mod prepack_df_sim_graph_examples;

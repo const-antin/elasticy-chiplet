@@ -29,6 +29,8 @@ pub mod eager_merge_to_tree;
 pub mod throughput_ilses;
 pub mod template_gen;
 pub mod placer;
+pub mod fabric_io;
+pub mod fabric_capacity_check;
 pub mod exp_taylor_pass;
 pub mod exp_silu_pass;
 pub mod insert_extra_bufferizes;
