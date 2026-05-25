@@ -57,7 +57,9 @@ impl Context for BinaryMap {
     fn run(&mut self) {
         loop {
             match (self.in0.peek(), self.in1.peek()) {
-                (PeekResult::Closed, _) | (_, PeekResult::Closed) => return,
+                (PeekResult::Closed, _) | (_, PeekResult::Closed) => {
+                    panic!("BinaryMap: input channel closed without Message::End");
+                }
                 (PeekResult::Nothing(ta), _) => advance_on_nothing(&self.time, ta),
                 (_, PeekResult::Nothing(tb)) => advance_on_nothing(&self.time, tb),
                 (PeekResult::Something(ea), PeekResult::Something(eb)) => {
@@ -66,25 +68,37 @@ impl Context for BinaryMap {
                     let a = self.in0.dequeue(&self.time).unwrap().data;
                     let b = self.in1.dequeue(&self.time).unwrap().data;
                     let out = match (a, b) {
+                        (Message::End, Message::End) => {
+                            enqueue_now(&self.time, &self.output, Message::End);
+                            self.time.incr_cycles(1);
+                            return;
+                        }
+                        (Message::End, _) | (_, Message::End) => {
+                            trace_df_error(
+                                self.time.tick().time(),
+                                self.graph_trace_id,
+                                "binary_map_end_desync",
+                                "one input ended before the other",
+                            );
+                            panic!("BinaryMap: streams desynchronised at End");
+                        }
                         (Message::Tile(ta), Message::Tile(tb)) => {
-                            if ta.st != tb.st || ta.end != tb.end {
+                            if ta.st != tb.st {
                                 trace_df_error(
                                     self.time.tick().time(),
                                     self.graph_trace_id,
                                     "binary_map_tile_meta_mismatch",
                                     &format!(
-                                        "st {} vs {}, end {} vs {}",
-                                        ta.st, tb.st, ta.end, tb.end
+                                        "st {} vs {}",
+                                        ta.st, tb.st
                                     ),
                                 );
                             }
                             debug_assert_eq!(ta.st, tb.st);
-                            debug_assert_eq!(ta.end, tb.end);
                             Message::Tile(TaggedTile {
                                 tile: (self.f)(ta.tile, tb.tile),
                                 st: ta.st,
                                 t_st: ta.t_st,
-                                end: ta.end,
                             })
                         }
                         (a, _) => a,

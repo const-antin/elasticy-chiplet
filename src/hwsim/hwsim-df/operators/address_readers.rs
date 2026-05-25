@@ -310,7 +310,6 @@ impl Context for LinearAddressReader {
                     tile: Tile { data },
                     st,
                     t_st: lt_stop,
-                    end: will_done,
                 }),
             );
             self.time.incr_cycles(1);
@@ -322,6 +321,10 @@ impl Context for LinearAddressReader {
                 break;
             }
         }
+
+        // Emit trailing End token after all data tiles.
+        enqueue_now(&self.time, &self.output, Message::End);
+        self.time.incr_cycles(1);
     }
 }
 
@@ -380,9 +383,11 @@ impl Context for DynamicAddressReader {
 
         loop {
             // BSV: wait for qualifying pulse (st >= trigger_rank)
-            let (input_t_st, input_st, input_end) = loop {
+            let (input_t_st, input_st) = loop {
                 match self.input.peek() {
-                    PeekResult::Closed => return,
+                    PeekResult::Closed => {
+                        panic!("DynamicAddressReader: input channel closed without Message::End");
+                    }
                     PeekResult::Nothing(t) => advance_on_nothing(&self.time, t),
                     PeekResult::Something(el) => {
                         wait_until(&self.time, el.time);
@@ -391,16 +396,21 @@ impl Context for DynamicAddressReader {
                         match m {
                             Message::Tile(t) => {
                                 if t.st >= self.trigger_rank {
-                                    break (t.t_st, t.st, t.end);
+                                    break (t.t_st, t.st);
                                 }
                                 // below trigger_rank: consumed, no burst (BSV: accept, no emit)
                             }
                             Message::Ref(r) => {
                                 if r.stop || r.st >= self.trigger_rank {
-                                    break (r.t_st, r.st, r.end);
+                                    break (r.t_st, r.st);
                                 }
                             }
-                            Message::End => {}
+                            Message::End => {
+                                // No partial burst should be in flight at end-of-stream.
+                                enqueue_now(&self.time, &self.output, Message::End);
+                                self.time.incr_cycles(1);
+                                return;
+                            }
                         }
                     }
                 }
@@ -409,7 +419,7 @@ impl Context for DynamicAddressReader {
             // BSV: emit full burst (totalTiles tiles), walking the shape
             let mut idx = [0u32; MAX_RANK];
             let mut emitted: u32 = 0;
-            eprintln!("[DAR] burst start: input_t_st={}, input_st={}, input_end={}", input_t_st, input_st, input_end);
+            eprintln!("[DAR] burst start: input_t_st={}, input_st={}", input_t_st, input_st);
 
             loop {
                 let st = stop_of(&idx, &meta.extent, &meta.active);
@@ -426,8 +436,6 @@ impl Context for DynamicAddressReader {
                     st
                 };
 
-                // BSV: EndToken end_token = (isLast && tpl_4(inner_tuple) == 1) ? 1 : 0;
-                let out_end = is_last && input_end;
                 let lt_out_st = if is_last_logical_tile {
                     lt_stop
                         .wrapping_add(input_t_st)
@@ -443,7 +451,6 @@ impl Context for DynamicAddressReader {
                         tile: Tile::default(),
                         st: out_st,
                         t_st: lt_out_st,
-                        end: out_end,
                     }),
                 );
                 self.time.incr_cycles(1);
@@ -501,15 +508,22 @@ impl Context for RandomAddressReaderSim {
         loop {
             // BSV: wait for address input
             match self.input.peek() {
-                PeekResult::Closed => return,
+                PeekResult::Closed => {
+                    panic!("RandomAddressReaderSim: input channel closed without Message::End");
+                }
                 PeekResult::Nothing(t) => {
                     advance_on_nothing(&self.time, t);
                     continue;
                 }
                 PeekResult::Something(el) => {
                     wait_until(&self.time, el.time);
-                    let _ = self.input.dequeue(&self.time);
+                    let m = self.input.dequeue(&self.time).unwrap().data;
                     self.time.incr_cycles(1);
+                    if matches!(m, Message::End) {
+                        enqueue_now(&self.time, &self.output, Message::End);
+                        self.time.incr_cycles(1);
+                        return;
+                    }
                 }
             }
 
@@ -517,7 +531,7 @@ impl Context for RandomAddressReaderSim {
             for r in 0..sr {
                 for c in 0..sc {
                     let st = stop_for(r, c, sr, sc);
-                    let is_last = (r + 1 == sr) && (c + 1 == sc);
+                    let _ = (r + 1 == sr) && (c + 1 == sc);
 
                     enqueue_now(
                         &self.time,
@@ -526,7 +540,6 @@ impl Context for RandomAddressReaderSim {
                             tile: Tile::default(),
                             st,
                             t_st: 0,
-                            end: is_last,
                         }),
                     );
                     self.time.incr_cycles(1);

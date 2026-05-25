@@ -46,15 +46,21 @@ impl Context for Broadcast {
                 PeekResult::Something(el) => {
                     wait_until(&self.time, el.time);
                     let m = self.input.dequeue(&self.time).unwrap().data;
+                    let is_end = matches!(m, Message::End);
                     for (i, o) in self.outputs.iter().enumerate() {
                         if self.active.get(i).copied().unwrap_or(false) {
                             enqueue_now(&self.time, o, m);
                         }
                     }
                     self.time.incr_cycles(1);
+                    if is_end {
+                        return;
+                    }
                 }
                 PeekResult::Nothing(t) => advance_on_nothing(&self.time, t),
-                PeekResult::Closed => return,
+                PeekResult::Closed => {
+                    panic!("Broadcast: input channel closed without Message::End");
+                }
             }
         }
     }

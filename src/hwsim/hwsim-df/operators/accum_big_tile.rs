@@ -80,12 +80,22 @@ impl Context for AccumBigTile {
 
     fn run(&mut self) {
         eprintln!("[ABT] rank={}", self.rank);
+        let mut ext_ended = false;
         loop {
             match self.phase {
                 AccumBigPhase::Fill => match self.recv_ext.peek() {
                     PeekResult::Something(el) => {
                         wait_until(&self.time, el.time);
                         let m = self.recv_ext.dequeue(&self.time).unwrap().data;
+                        if matches!(m, Message::End) {
+                            // Forward End downstream to the PMU loop; then wait for
+                            // the PMU's response End in the Drain phase.
+                            enqueue_now(&self.time, &self.send_pmu, Message::End);
+                            self.time.incr_cycles(1);
+                            ext_ended = true;
+                            self.phase = AccumBigPhase::Drain;
+                            continue;
+                        }
                         let st = msg_st(&m);
                         if st >= self.rank {
                             self.phase = AccumBigPhase::Drain;
@@ -96,13 +106,15 @@ impl Context for AccumBigTile {
                         self.time.incr_cycles(1);
                     }
                     PeekResult::Nothing(t) => advance_on_nothing(&self.time, t),
-                    PeekResult::Closed => return,
+                    PeekResult::Closed => {
+                        panic!("AccumBigTile: recv_ext closed without Message::End");
+                    }
                 },
                 AccumBigPhase::Accum => {
                     if matches!(self.recv_ext.peek(), PeekResult::Closed)
                         || matches!(self.recv_pmu.peek(), PeekResult::Closed)
                     {
-                        return;
+                        panic!("AccumBigTile: channel closed without Message::End");
                     }
                     let ea = self.recv_ext.peek();
                     let eb = self.recv_pmu.peek();
@@ -117,6 +129,15 @@ impl Context for AccumBigTile {
                     wait_until(&self.time, a.time.max(b.time));
                     let ma = self.recv_ext.dequeue(&self.time).unwrap().data;
                     let mb = self.recv_pmu.dequeue(&self.time).unwrap().data;
+                    if matches!(ma, Message::End) {
+                        debug_assert!(matches!(mb, Message::End),
+                            "AccumBigTile: recv_ext End without recv_pmu End");
+                        enqueue_now(&self.time, &self.send_pmu, Message::End);
+                        self.time.incr_cycles(1);
+                        ext_ended = true;
+                        self.phase = AccumBigPhase::Drain;
+                        continue;
+                    }
                     let st = msg_st(&ma);
                     if st >= self.rank {
                         self.phase = AccumBigPhase::Drain;
@@ -126,7 +147,6 @@ impl Context for AccumBigTile {
                             tile: (self.f)(ta.tile, tb.tile),
                             st: ta.st,
                             t_st: ta.t_st,
-                            end: ta.end,
                         })
                     } else {
                         ma
@@ -138,6 +158,13 @@ impl Context for AccumBigTile {
                     PeekResult::Something(el) => {
                         wait_until(&self.time, el.time);
                         let mut m = self.recv_pmu.dequeue(&self.time).unwrap().data;
+                        if matches!(m, Message::End) {
+                            debug_assert!(ext_ended,
+                                "AccumBigTile: recv_pmu End before recv_ext End");
+                            enqueue_now(&self.time, &self.send_ext, Message::End);
+                            self.time.incr_cycles(1);
+                            return;
+                        }
                         let original_st = msg_st(&m);
                         let out_st = if original_st >= self.rank {
                             original_st - self.rank + 2
@@ -145,14 +172,16 @@ impl Context for AccumBigTile {
                             original_st
                         };
                         set_msg_st(&mut m, out_st);
-                        if original_st >= self.rank {
+                        if original_st >= self.rank && !ext_ended {
                             self.phase = AccumBigPhase::Fill;
                         }
                         enqueue_now(&self.time, &self.send_ext, m);
                         self.time.incr_cycles(1);
                     }
                     PeekResult::Nothing(t) => advance_on_nothing(&self.time, t),
-                    PeekResult::Closed => return,
+                    PeekResult::Closed => {
+                        panic!("AccumBigTile: recv_pmu closed without Message::End");
+                    }
                 },
             }
         }

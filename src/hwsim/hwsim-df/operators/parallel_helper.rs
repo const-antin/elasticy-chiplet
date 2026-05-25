@@ -50,6 +50,12 @@ impl Context for ParallelHelper {
                 PeekResult::Something(el) => {
                     wait_until(&self.time, el.time);
                     let m = self.input.dequeue(&self.time).unwrap().data;
+                    if matches!(m, Message::End) {
+                        enqueue_now(&self.time, &self.out_a, Message::End);
+                        enqueue_now(&self.time, &self.out_b, Message::End);
+                        self.time.incr_cycles(1);
+                        return;
+                    }
                     let snd = if self.flip {
                         &self.out_a
                     } else {
@@ -60,7 +66,9 @@ impl Context for ParallelHelper {
                     self.time.incr_cycles(1);
                 }
                 PeekResult::Nothing(t) => advance_on_nothing(&self.time, t),
-                PeekResult::Closed => return,
+                PeekResult::Closed => {
+                    panic!("ParallelHelper: input channel closed without Message::End");
+                }
             }
         }
     }

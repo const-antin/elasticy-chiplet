@@ -97,8 +97,20 @@ pub struct BufferNode {
     row_chains: Vec<Vec<TaggedTile>>,
     /// Tiles being accumulated for the current row during retile ingest.
     retile_current_row: Vec<TaggedTile>,
-    /// Whether the input stream carried an `End` message.
+    /// Whether the retile sub-phase has observed `Message::End` on its input
+    /// source (real `data_input` in pure retile / GatherThenPmu, or the
+    /// internal bridge in PmuThenScatter).
     retile_saw_end: bool,
+    /// Whether the PMU sub-phase has observed `Message::End` on its input
+    /// source (real `data_input` in pure PMU / PmuThenScatter, or the internal
+    /// bridge in GatherThenPmu).
+    data_input_ended: bool,
+    /// Whether the `token_request` stream has delivered its trailing `Message::End`.
+    token_request_ended: bool,
+    /// Whether the trailing `Message::End` has already been pushed to `token_response`.
+    token_response_end_emitted: bool,
+    /// Whether the trailing `Message::End` has already been pushed to `data_output`.
+    data_output_end_emitted: bool,
     /// Index of the next tile-row in `row_chains` that still needs to be
     /// retile-emitted. Used by the streaming retile path so that completed
     /// `n_heads`-row blocks can be emitted as soon as we have rows beyond
@@ -178,6 +190,10 @@ impl BufferNode {
             row_chains: Vec::new(),
             retile_current_row: Vec::new(),
             retile_saw_end: false,
+            data_input_ended: false,
+            token_request_ended: false,
+            token_response_end_emitted: false,
+            data_output_end_emitted: false,
             retile_emit_row_start: 0,
             fused,
             retile_bridge: VecDeque::new(),
@@ -206,7 +222,6 @@ impl BufferNode {
             st: last.st.saturating_sub(self.buffer_rank),
             t_st: 0,
             stop: true,
-            end: last.end,
             dealloc: true,
         });
     }
@@ -245,7 +260,6 @@ impl BufferNode {
             // Drain: set the output st to (incoming_st - 1) and finalize.
             let last = self.accum_buf.last_mut().expect("accum_buf non-empty");
             last.st = t.st - 1;
-            last.end = t.end;
             self.current_chunk = std::mem::take(&mut self.accum_buf);
             self.finalize_chunk();
             self.accum_pos = 0;
@@ -260,72 +274,82 @@ impl BufferNode {
     /// Greedily accept every available message on `data_input` and
     /// `token_request` without touching any sender (so this never blocks).
     ///
-    /// In PmuThenScatter mode, `Message::End` from `data_input` is *not*
-    /// forwarded immediately — it's deferred until the PMU producer is
-    /// fully drained (otherwise the bridge would interleave End with later
-    /// replay tiles emitted by `materialize_drains`). The run loop handles
-    /// the deferred End push. We just record that data_input saw End via
-    /// `retile_saw_end`. In all other modes, `End` goes to `output_queue`
-    /// as before.
+    /// `Message::End` on `data_input` flips [`Self::data_input_ended`] and is
+    /// otherwise dropped (it is the operator's responsibility to emit the
+    /// trailing End on `data_output` / the bridge once all downstream work
+    /// is flushed). `Message::End` on `token_request` flips
+    /// [`Self::token_request_ended`].
     fn accept_all_inputs(&mut self) -> bool {
         let mut any = false;
-        let pmu_to_bridge = matches!(self.fused, FusedMode::PmuThenScatter);
         loop {
             let mut progressed = false;
 
-            if let PeekResult::Something(el) = self.data_input.peek() {
-                wait_until(&self.time, el.time);
-                let m = self.data_input.dequeue(&self.time).unwrap().data;
-                match m {
-                    Message::Tile(t) => {
-                        if let Some(ar) = self.accum_rank {
-                            self.accum_ingest(t, ar);
-                        } else {
-                            self.current_chunk.push(t);
-                            if t.st >= self.buffer_rank {
-                                self.finalize_chunk();
+            if !self.data_input_ended {
+                if let PeekResult::Something(el) = self.data_input.peek() {
+                    wait_until(&self.time, el.time);
+                    let m = self.data_input.dequeue(&self.time).unwrap().data;
+                    match m {
+                        Message::Tile(t) => {
+                            if let Some(ar) = self.accum_rank {
+                                self.accum_ingest(t, ar);
+                            } else {
+                                self.current_chunk.push(t);
+                                if t.st >= self.buffer_rank {
+                                    self.finalize_chunk();
+                                }
                             }
                         }
-                    }
-                    Message::End => {
-                        if pmu_to_bridge {
-                            // Defer: PmuThenScatter forwards End only after
-                            // PMU is fully drained (see run_pmu_then_scatter).
-                            // We detect EOF via `data_input.peek() == Closed`
-                            // once End has been consumed, so no flag here.
-                        } else {
-                            self.output_queue.push_back(Message::End);
+                        Message::End => {
+                            self.data_input_ended = true;
+                            // Unterminated partial chunk on close is a graph error.
+                            if !self.current_chunk.is_empty() {
+                                panic!(
+                                    "BufferNode: data_input ended with {} pending tiles in current chunk (no terminating st >= buffer_rank)",
+                                    self.current_chunk.len()
+                                );
+                            }
+                            if !self.accum_buf.is_empty() {
+                                panic!(
+                                    "BufferNode: data_input ended with {} pending tiles in accum buffer",
+                                    self.accum_buf.len()
+                                );
+                            }
                         }
+                        Message::Ref(_) => panic!("BufferNode: unexpected Ref on data_input"),
                     }
-                    Message::Ref(_) => panic!("BufferNode: unexpected Ref on data_input"),
+                    self.time.incr_cycles(1);
+                    progressed = true;
                 }
-                self.time.incr_cycles(1);
-                progressed = true;
             }
 
-            if let PeekResult::Something(el) = self.token_request.peek() {
-                wait_until(&self.time, el.time);
-                let m = self.token_request.dequeue(&self.time).unwrap().data;
-                match m {
-                    Message::Ref(r) => {
-                        if !self.buffers.contains_key(&r.id) {
-                            panic!(
-                                "BufferNode: token_request Ref id {} not in buffers",
-                                r.id
-                            );
+            if !self.token_request_ended {
+                if let PeekResult::Something(el) = self.token_request.peek() {
+                    wait_until(&self.time, el.time);
+                    let m = self.token_request.dequeue(&self.time).unwrap().data;
+                    match m {
+                        Message::Ref(r) => {
+                            if !self.buffers.contains_key(&r.id) {
+                                panic!(
+                                    "BufferNode: token_request Ref id {} not in buffers",
+                                    r.id
+                                );
+                            }
+                            self.pending_drains.push_back(DrainState {
+                                id: r.id,
+                                token_st: r.st,
+                                dealloc: r.dealloc,
+                            });
                         }
-                        self.pending_drains.push_back(DrainState {
-                            id: r.id,
-                            token_st: r.st,
-                            dealloc: r.dealloc,
-                        });
+                        Message::End => {
+                            self.token_request_ended = true;
+                        }
+                        Message::Tile(_) => {
+                            panic!("BufferNode: unexpected Tile on token_request")
+                        }
                     }
-                    Message::Tile(_) | Message::End => {
-                        panic!("BufferNode: unexpected Tile/End on token_request")
-                    }
+                    self.time.incr_cycles(1);
+                    progressed = true;
                 }
-                self.time.incr_cycles(1);
-                progressed = true;
             }
 
             if !progressed {
@@ -359,7 +383,7 @@ impl BufferNode {
                         }
                     }
                     Message::End => {
-                        self.output_queue.push_back(Message::End);
+                        self.data_input_ended = true;
                     }
                     Message::Ref(_) => {
                         panic!("BufferNode (GatherThenPmu): unexpected Ref on bridge")
@@ -368,29 +392,34 @@ impl BufferNode {
                 progressed = true;
             }
 
-            if let PeekResult::Something(el) = self.token_request.peek() {
-                wait_until(&self.time, el.time);
-                let m = self.token_request.dequeue(&self.time).unwrap().data;
-                match m {
-                    Message::Ref(r) => {
-                        if !self.buffers.contains_key(&r.id) {
-                            panic!(
-                                "BufferNode: token_request Ref id {} not in buffers",
-                                r.id
-                            );
+            if !self.token_request_ended {
+                if let PeekResult::Something(el) = self.token_request.peek() {
+                    wait_until(&self.time, el.time);
+                    let m = self.token_request.dequeue(&self.time).unwrap().data;
+                    match m {
+                        Message::Ref(r) => {
+                            if !self.buffers.contains_key(&r.id) {
+                                panic!(
+                                    "BufferNode: token_request Ref id {} not in buffers",
+                                    r.id
+                                );
+                            }
+                            self.pending_drains.push_back(DrainState {
+                                id: r.id,
+                                token_st: r.st,
+                                dealloc: r.dealloc,
+                            });
                         }
-                        self.pending_drains.push_back(DrainState {
-                            id: r.id,
-                            token_st: r.st,
-                            dealloc: r.dealloc,
-                        });
+                        Message::End => {
+                            self.token_request_ended = true;
+                        }
+                        Message::Tile(_) => {
+                            panic!("BufferNode: unexpected Tile on token_request")
+                        }
                     }
-                    Message::Tile(_) | Message::End => {
-                        panic!("BufferNode: unexpected Tile/End on token_request")
-                    }
+                    self.time.incr_cycles(1);
+                    progressed = true;
                 }
-                self.time.incr_cycles(1);
-                progressed = true;
             }
 
             if !progressed {
@@ -406,12 +435,10 @@ impl BufferNode {
         let mut rr = base.clone();
         if last {
             rr.stop = true;
-            rr.end = base.end;
             rr.st = base.st.saturating_add(1);
             rr.dealloc = base.dealloc;
         } else {
             rr.stop = false;
-            rr.end = false;
             rr.dealloc = false;
             rr.st = 0;
         }
@@ -449,12 +476,10 @@ impl BufferNode {
                 } else {
                     t.st
                 };
-                let end = t.end && last_tile && d.dealloc;
                 let msg = Message::Tile(TaggedTile {
                     tile: t.tile,
                     st: st_out,
                     t_st: t.t_st,
-                    end,
                 });
                 if to_bridge {
                     self.retile_bridge.push_back(msg);
@@ -597,17 +622,12 @@ impl BufferNode {
                             0
                         };
 
-                        let end = if is_inverse {
-                            orig.end
-                        } else {
-                            last_overall && self.retile_saw_end
-                        };
+                        let _ = last_overall;
 
                         sink.push_back(Message::Tile(TaggedTile {
                             tile: orig.tile,
                             st,
                             t_st: orig.t_st,
-                            end,
                         }));
                     }
                 }
@@ -623,6 +643,9 @@ impl BufferNode {
         loop {
             // ---- Phase 1: greedily ingest all available tiles ----
             loop {
+                if self.retile_saw_end {
+                    break;
+                }
                 match self.data_input.peek() {
                     PeekResult::Something(el) => {
                         wait_until(&self.time, el.time);
@@ -638,22 +661,22 @@ impl BufferNode {
                         }
                         self.time.incr_cycles(1);
                     }
-                    PeekResult::Nothing(_) | PeekResult::Closed => break,
+                    PeekResult::Nothing(_) => break,
+                    PeekResult::Closed => {
+                        panic!("BufferNode retile: data_input closed without Message::End");
+                    }
                 }
             }
 
-            let dp = self.data_input.peek();
-            let dp_closed = matches!(dp, PeekResult::Closed);
-
-            // On close, flush any partial row that didn't get a terminating
-            // stop token. (Mirrors the original run_retile behaviour.)
-            if dp_closed && !self.retile_current_row.is_empty() {
+            // On End, flush any partial row that didn't get a terminating
+            // stop token before emitting trailers.
+            if self.retile_saw_end && !self.retile_current_row.is_empty() {
                 let row = std::mem::take(&mut self.retile_current_row);
                 self.row_chains.push(row);
             }
 
             // ---- Phase 2: emit any blocks that are now ready ----
-            self.try_retile_emit_pending(dp_closed);
+            self.try_retile_emit_pending(self.retile_saw_end);
 
             // ---- Phase 3: send one output tile per iteration (may block) ----
             if let Some(msg) = self.output_queue.pop_front() {
@@ -662,27 +685,26 @@ impl BufferNode {
                 continue;
             }
 
-            // ---- Termination: input closed and everything emitted ----
-            if dp_closed
+            // ---- Termination: input ended and everything emitted ----
+            if self.retile_saw_end
                 && self.retile_emit_row_start == self.row_chains.len()
                 && self.output_queue.is_empty()
             {
-                if self.retile_saw_end {
+                if !self.data_output_end_emitted {
                     enqueue_now(&self.time, &self.data_output, Message::End);
+                    self.data_output_end_emitted = true;
                     self.time.incr_cycles(1);
                 }
                 return;
             }
 
             // ---- Idle: advance time toward earliest proof ----
-            if let PeekResult::Nothing(t) = dp {
-                advance_on_nothing(&self.time, t);
-            } else if dp_closed {
-                // Input closed but we still have pending row_chains we
-                // can't emit yet (e.g., n_heads > total rows). Step a
-                // single cycle to keep the loop alive; the next iteration
-                // will emit via finalize and terminate.
-                self.time.incr_cycles(1);
+            if !self.retile_saw_end {
+                if let PeekResult::Nothing(t) = self.data_input.peek() {
+                    advance_on_nothing(&self.time, t);
+                } else {
+                    self.time.incr_cycles(1);
+                }
             } else {
                 self.time.incr_cycles(1);
             }
@@ -707,6 +729,18 @@ impl BufferNode {
             // ---- Phase 3: drain ALL pending Refs on token_response ----
             while self.try_send_one_ref_or_repeat() {}
 
+            // Once data_input has ended AND every Ref / repeat has been emitted,
+            // push the trailing End on token_response.
+            if self.data_input_ended
+                && self.pending_refs.is_empty()
+                && self.ref_repeat.is_none()
+                && !self.token_response_end_emitted
+            {
+                enqueue_now(&self.time, &self.token_response, Message::End);
+                self.token_response_end_emitted = true;
+                self.time.incr_cycles(1);
+            }
+
             // ---- Phase 4: accept Refs that arrived via self-loop, materialize ----
             self.accept_all_inputs();
             self.materialize_drains();
@@ -723,44 +757,61 @@ impl BufferNode {
             }
 
             // ---- Termination ----
-            let dp = self.data_input.peek();
-            let tp = self.token_request.peek();
-            let dp_closed = matches!(dp, PeekResult::Closed);
-            let tp_closed = matches!(tp, PeekResult::Closed);
-            // Self-loop friendliness: if data_input is closed and we have no
-            // outstanding work, we can terminate without waiting on
-            // token_request to close (it never closes when token_response is
-            // wired back to it through the same channel).
             let internal_idle = self.pmu_internal_idle();
-            if dp_closed && (tp_closed || internal_idle) {
-                self.flush_pmu_on_terminate();
+            if self.data_input_ended && self.token_request_ended && internal_idle {
+                if !self.token_response_end_emitted {
+                    enqueue_now(&self.time, &self.token_response, Message::End);
+                    self.token_response_end_emitted = true;
+                    self.time.incr_cycles(1);
+                }
+                if !self.data_output_end_emitted {
+                    enqueue_now(&self.time, &self.data_output, Message::End);
+                    self.data_output_end_emitted = true;
+                    self.time.incr_cycles(1);
+                }
                 if !self.current_chunk.is_empty() {
-                    panic!("BufferNode: data_input closed with partial chunk");
+                    panic!("BufferNode: terminated with partial chunk");
                 }
                 if !self.buffers.is_empty() {
                     panic!(
-                        "BufferNode: channels closed with {} unreplayed buffer(s)",
+                        "BufferNode: terminated with {} unreplayed buffer(s)",
                         self.buffers.len()
                     );
                 }
                 return;
             }
+            // Self-loop friendliness: if data_input has ended and the PMU
+            // is fully idle, terminate even when `token_request` hasn't
+            // observed its End yet (the self-loop is closed at this point
+            // because token_response has already emitted End).
+            if self.data_input_ended && internal_idle && self.token_response_end_emitted {
+                if !self.data_output_end_emitted {
+                    enqueue_now(&self.time, &self.data_output, Message::End);
+                    self.data_output_end_emitted = true;
+                    self.time.incr_cycles(1);
+                }
+                return;
+            }
 
             // ---- Idle: advance time toward earliest proof ----
+            let dp = self.data_input.peek();
+            let tp = self.token_request.peek();
             let mut proof = None;
-            if let PeekResult::Nothing(t) = dp {
-                proof = Some(t);
+            if !self.data_input_ended {
+                if let PeekResult::Nothing(t) = dp {
+                    proof = Some(t);
+                }
             }
-            if let PeekResult::Nothing(t) = tp {
-                proof = Some(match proof {
-                    Some(u) => if u.time() <= t.time() { u } else { t },
-                    None => t,
-                });
+            if !self.token_request_ended {
+                if let PeekResult::Nothing(t) = tp {
+                    proof = Some(match proof {
+                        Some(u) => if u.time() <= t.time() { u } else { t },
+                        None => t,
+                    });
+                }
             }
             if let Some(t) = proof {
                 advance_on_nothing(&self.time, t);
-            } else if matches!(dp, PeekResult::Closed) && matches!(tp, PeekResult::Closed) {
-                return;
             } else {
                 self.time.incr_cycles(1);
             }
@@ -811,47 +862,6 @@ impl BufferNode {
         false
     }
 
-    /// Drain any remaining refs / output messages on termination (mirrors
-    /// the trailing work block of the original pure-PMU loop).
-    fn flush_pmu_on_terminate(&mut self) {
-        // Complete in-flight ref expansion.
-        while self.ref_repeat.is_some() {
-            let (msg, done) = {
-                let st = self.ref_repeat.as_ref().unwrap();
-                let n = self.token_ref_repeats;
-                let msg = Self::ref_message_for_repeat(&st.base, st.repeat_idx, n);
-                let next_idx = st.repeat_idx.saturating_add(1);
-                let done = next_idx >= n;
-                (msg, done)
-            };
-            enqueue_now(&self.time, &self.token_response, msg);
-            if done {
-                self.ref_repeat = None;
-            } else if let Some(st) = self.ref_repeat.as_mut() {
-                st.repeat_idx = st.repeat_idx.saturating_add(1);
-            }
-            self.time.incr_cycles(1);
-        }
-        // Flush remaining Refs.
-        while let Some(r) = self.pending_refs.pop_front() {
-            let n = self.token_ref_repeats;
-            if n <= 1 {
-                enqueue_now(&self.time, &self.token_response, Message::Ref(r));
-            } else {
-                for repeat_idx in 0..n {
-                    let msg = Self::ref_message_for_repeat(&r, repeat_idx, n);
-                    enqueue_now(&self.time, &self.token_response, msg);
-                }
-            }
-            self.time.incr_cycles(1);
-        }
-        // Flush remaining output to data_output (pure-PMU / GatherThenPmu).
-        while let Some(msg) = self.output_queue.pop_front() {
-            enqueue_now(&self.time, &self.data_output, msg);
-            self.time.incr_cycles(1);
-        }
-    }
-
     /// Fused **GatherThenPmu**: retile (forward) feeds PMU chunk-and-replay.
     ///
     /// External `data_input` → retile (forward) → `retile_bridge` → PMU →
@@ -861,6 +871,9 @@ impl BufferNode {
         loop {
             // ---- Phase A: drain data_input into retile rows ----
             loop {
+                if self.retile_saw_end {
+                    break;
+                }
                 match self.data_input.peek() {
                     PeekResult::Something(el) => {
                         wait_until(&self.time, el.time);
@@ -874,24 +887,24 @@ impl BufferNode {
                         }
                         self.time.incr_cycles(1);
                     }
-                    PeekResult::Nothing(_) | PeekResult::Closed => break,
+                    PeekResult::Nothing(_) => break,
+                    PeekResult::Closed => panic!(
+                        "BufferNode (GatherThenPmu): data_input closed without Message::End"
+                    ),
                 }
             }
 
-            let dp = self.data_input.peek();
-            let dp_closed = matches!(dp, PeekResult::Closed);
-            if dp_closed && !self.retile_current_row.is_empty() {
+            if self.retile_saw_end && !self.retile_current_row.is_empty() {
                 let row = std::mem::take(&mut self.retile_current_row);
                 self.row_chains.push(row);
             }
 
             // ---- Phase B: emit ready retile blocks into the bridge ----
             let mut bridge = std::mem::take(&mut self.retile_bridge);
-            self.try_retile_emit_pending_into(&mut bridge, dp_closed);
+            self.try_retile_emit_pending_into(&mut bridge, self.retile_saw_end);
             self.retile_bridge = bridge;
-            if dp_closed
+            if self.retile_saw_end
                 && self.retile_emit_row_start == self.row_chains.len()
-                && self.retile_saw_end
                 && !self.bridge_end_forwarded
             {
                 self.retile_bridge.push_back(Message::End);
@@ -906,6 +919,18 @@ impl BufferNode {
             if self.try_send_one_ref_or_repeat() {
                 continue;
             }
+            // Push the trailing End on token_response once all Refs have
+            // drained and the PMU sub-phase's input has ended.
+            if self.data_input_ended
+                && self.pending_refs.is_empty()
+                && self.ref_repeat.is_none()
+                && !self.token_response_end_emitted
+            {
+                enqueue_now(&self.time, &self.token_response, Message::End);
+                self.token_response_end_emitted = true;
+                self.time.incr_cycles(1);
+                continue;
+            }
             if let Some(msg) = self.output_queue.pop_front() {
                 enqueue_now(&self.time, &self.data_output, msg);
                 self.time.incr_cycles(1);
@@ -913,23 +938,31 @@ impl BufferNode {
             }
 
             // ---- Termination ----
-            let tp = self.token_request.peek();
-            let tp_closed = matches!(tp, PeekResult::Closed);
-            let producer_drained = dp_closed
+            let producer_drained = self.retile_saw_end
                 && self.retile_emit_row_start == self.row_chains.len()
                 && self.retile_current_row.is_empty();
             let bridge_drained = self.retile_bridge.is_empty();
             let pmu_idle = self.pmu_internal_idle();
-            if producer_drained && bridge_drained && (tp_closed || pmu_idle) {
-                self.flush_pmu_on_terminate();
+            let token_done = self.token_request_ended || pmu_idle;
+            if producer_drained && bridge_drained && self.data_input_ended && token_done {
+                if !self.token_response_end_emitted {
+                    enqueue_now(&self.time, &self.token_response, Message::End);
+                    self.token_response_end_emitted = true;
+                    self.time.incr_cycles(1);
+                }
+                if !self.data_output_end_emitted {
+                    enqueue_now(&self.time, &self.data_output, Message::End);
+                    self.data_output_end_emitted = true;
+                    self.time.incr_cycles(1);
+                }
                 if !self.current_chunk.is_empty() {
                     panic!(
-                        "BufferNode (GatherThenPmu): data_input closed with partial chunk"
+                        "BufferNode (GatherThenPmu): terminated with partial chunk"
                     );
                 }
                 if !self.buffers.is_empty() {
                     panic!(
-                        "BufferNode (GatherThenPmu): channels closed with {} unreplayed buffer(s)",
+                        "BufferNode (GatherThenPmu): terminated with {} unreplayed buffer(s)",
                         self.buffers.len()
                     );
                 }
@@ -938,19 +971,21 @@ impl BufferNode {
 
             // ---- Idle: advance time toward earliest external proof ----
             let mut proof = None;
-            if let PeekResult::Nothing(t) = dp {
-                proof = Some(t);
+            if !self.retile_saw_end {
+                if let PeekResult::Nothing(t) = self.data_input.peek() {
+                    proof = Some(t);
+                }
             }
-            if let PeekResult::Nothing(t) = tp {
-                proof = Some(match proof {
-                    Some(u) => if u.time() <= t.time() { u } else { t },
-                    None => t,
-                });
+            if !self.token_request_ended {
+                if let PeekResult::Nothing(t) = self.token_request.peek() {
+                    proof = Some(match proof {
+                        Some(u) => if u.time() <= t.time() { u } else { t },
+                        None => t,
+                    });
+                }
             }
             if let Some(t) = proof {
                 advance_on_nothing(&self.time, t);
-            } else if dp_closed && tp_closed {
-                return;
             } else {
                 self.time.incr_cycles(1);
             }
@@ -1005,34 +1040,37 @@ impl BufferNode {
             if self.try_send_one_ref_or_repeat() {
                 continue;
             }
+            // Push the trailing End on token_response once all Refs have
+            // drained and the PMU sub-phase's input (data_input) has ended.
+            if self.data_input_ended
+                && self.pending_refs.is_empty()
+                && self.ref_repeat.is_none()
+                && !self.token_response_end_emitted
+            {
+                enqueue_now(&self.time, &self.token_response, Message::End);
+                self.token_response_end_emitted = true;
+                self.time.incr_cycles(1);
+                continue;
+            }
 
-            // ---- Phase B': flag bridge EOF once the PMU producer is fully
-            //                drained. We do NOT push Message::End into the
-            //                bridge: the pre-fusion two-node setup also did
-            //                not emit `Message::End` on `psum_out_targets[m]`
-            //                (the scatter input channel simply closed). The
-            //                `bridge_end_forwarded` flag plays the role of
-            //                "sender side dropped" so the retile sub-phase
-            //                knows no more tiles will arrive.
-            let dp_closed = matches!(self.data_input.peek(), PeekResult::Closed);
-            if dp_closed && self.pmu_producer_idle() && !self.bridge_end_forwarded {
+            // ---- Phase B': push Message::End into the bridge once the PMU
+            //                producer is fully drained, so the scatter
+            //                sub-phase knows no more tiles will arrive.
+            if self.data_input_ended && self.pmu_producer_idle() && !self.bridge_end_forwarded {
+                self.retile_bridge.push_back(Message::End);
                 self.bridge_end_forwarded = true;
             }
 
             // ---- Phase C: scatter retile consumes the bridge ----
             self.retile_drain_bridge();
-            // The bridge is "EOF" once the PMU has marked it so AND it's
-            // empty. Because the End is now pushed only after PMU is fully
-            // idle, no more replay tiles can arrive after End.
-            let bridge_eof = self.bridge_end_forwarded && self.retile_bridge.is_empty();
-            if bridge_eof && !self.retile_current_row.is_empty() {
+            if self.retile_saw_end && !self.retile_current_row.is_empty() {
                 let row = std::mem::take(&mut self.retile_current_row);
                 self.row_chains.push(row);
             }
 
             // ---- Phase D: emit ready retile blocks into output_queue ----
             let mut sink = std::mem::take(&mut self.output_queue);
-            self.try_retile_emit_pending_into(&mut sink, bridge_eof);
+            self.try_retile_emit_pending_into(&mut sink, self.retile_saw_end);
             self.output_queue = sink;
 
             // ---- Phase E: send one output tile (may block; then re-accept) ----
@@ -1043,35 +1081,36 @@ impl BufferNode {
             }
 
             // ---- Termination ----
-            let dp = self.data_input.peek();
-            let tp = self.token_request.peek();
-            let dp_closed = matches!(dp, PeekResult::Closed);
-            let tp_closed = matches!(tp, PeekResult::Closed);
             let producer_idle = self.pmu_producer_idle();
             let retile_drained = self.retile_emit_row_start == self.row_chains.len()
                 && self.retile_current_row.is_empty();
-            if dp_closed
+            let token_done = self.token_request_ended || producer_idle;
+            if self.data_input_ended
                 && producer_idle
-                && self.bridge_end_forwarded
+                && self.retile_saw_end
                 && self.retile_bridge.is_empty()
                 && retile_drained
                 && self.output_queue.is_empty()
-                && (tp_closed || producer_idle)
+                && token_done
             {
-                // Note: we deliberately do *not* emit `Message::End` on
-                // data_output here. The pre-fusion two-node baseline did
-                // not emit End on the scatter's data_output either — the
-                // channel simply closed when the context returned. Mirror
-                // that behavior so downstream consumers see byte-identical
-                // streams.
+                if !self.token_response_end_emitted {
+                    enqueue_now(&self.time, &self.token_response, Message::End);
+                    self.token_response_end_emitted = true;
+                    self.time.incr_cycles(1);
+                }
+                if !self.data_output_end_emitted {
+                    enqueue_now(&self.time, &self.data_output, Message::End);
+                    self.data_output_end_emitted = true;
+                    self.time.incr_cycles(1);
+                }
                 if !self.current_chunk.is_empty() {
                     panic!(
-                        "BufferNode (PmuThenScatter): data_input closed with partial chunk"
+                        "BufferNode (PmuThenScatter): terminated with partial chunk"
                     );
                 }
                 if !self.buffers.is_empty() {
                     panic!(
-                        "BufferNode (PmuThenScatter): channels closed with {} unreplayed buffer(s)",
+                        "BufferNode (PmuThenScatter): terminated with {} unreplayed buffer(s)",
                         self.buffers.len()
                     );
                 }
@@ -1080,19 +1119,21 @@ impl BufferNode {
 
             // ---- Idle: advance time toward earliest external proof ----
             let mut proof = None;
-            if let PeekResult::Nothing(t) = dp {
-                proof = Some(t);
+            if !self.data_input_ended {
+                if let PeekResult::Nothing(t) = self.data_input.peek() {
+                    proof = Some(t);
+                }
             }
-            if let PeekResult::Nothing(t) = tp {
-                proof = Some(match proof {
-                    Some(u) => if u.time() <= t.time() { u } else { t },
-                    None => t,
-                });
+            if !self.token_request_ended {
+                if let PeekResult::Nothing(t) = self.token_request.peek() {
+                    proof = Some(match proof {
+                        Some(u) => if u.time() <= t.time() { u } else { t },
+                        None => t,
+                    });
+                }
             }
             if let Some(t) = proof {
                 advance_on_nothing(&self.time, t);
-            } else if dp_closed && tp_closed {
-                return;
             } else {
                 self.time.incr_cycles(1);
             }
@@ -1120,13 +1161,27 @@ mod tests {
     use dam::utility_contexts::GeneratorContext;
     use crate::hwsim::hwsim_df::data::Tile;
 
-    fn tile_msg(val: u128, st: u8, t_st: u8, end: bool) -> Message {
+    fn tile_msg(val: u128, st: u8, t_st: u8, _end: bool) -> Message {
         Message::Tile(TaggedTile {
             tile: Tile { data: val },
             st,
             t_st,
-            end,
         })
+    }
+
+    /// Append a trailing `Message::End` to a sequence of data messages.
+    fn data_then_end(mut data: Vec<Message>) -> Vec<Message> {
+        data.push(Message::End);
+        data
+    }
+
+    /// Strip a single trailing `Message::End` from a collected stream so
+    /// existing data-only assertions keep working under the new contract.
+    fn strip_trailing_end(mut msgs: Vec<Message>) -> Vec<Message> {
+        if matches!(msgs.last(), Some(Message::End)) {
+            msgs.pop();
+        }
+        msgs
     }
 
     #[dam::dam_macros::context_macro]
@@ -1272,7 +1327,7 @@ mod tests {
         let (s_tok, r_tok) = pb.unbounded::<Message>();
 
         pb.add_child(GeneratorContext::new(
-            move || Box::new(input_msgs.into_iter()),
+            move || Box::new(data_then_end(input_msgs).into_iter()),
             s_data,
         ));
 
@@ -1366,7 +1421,7 @@ mod tests {
         }
 
         pb.add_child(GeneratorContext::new(
-            move || Box::new(input_msgs.into_iter()),
+            move || Box::new(data_then_end(input_msgs).into_iter()),
             s_data,
         ));
 
@@ -1426,7 +1481,7 @@ mod tests {
         }
 
         pb.add_child(GeneratorContext::new(
-            move || Box::new(input_msgs.into_iter()),
+            move || Box::new(data_then_end(input_msgs).into_iter()),
             s_data,
         ));
 
@@ -1497,7 +1552,7 @@ mod tests {
         assert_eq!(input_msgs.len(), N * N);
 
         pb.add_child(GeneratorContext::new(
-            move || Box::new(input_msgs.into_iter()),
+            move || Box::new(data_then_end(input_msgs).into_iter()),
             s_data,
         ));
 
@@ -1588,7 +1643,7 @@ mod tests {
         }
 
         pb.add_child(GeneratorContext::new(
-            move || Box::new(input_msgs.into_iter()),
+            move || Box::new(data_then_end(input_msgs).into_iter()),
             s_in,
         ));
 
@@ -1691,7 +1746,7 @@ mod tests {
         }
 
         pb.add_child(GeneratorContext::new(
-            move || Box::new(input_msgs.into_iter()),
+            move || Box::new(data_then_end(input_msgs).into_iter()),
             s_data,
         ));
 
@@ -1787,7 +1842,7 @@ mod tests {
         }
 
         pb.add_child(GeneratorContext::new(
-            move || Box::new(input_msgs.into_iter()),
+            move || Box::new(data_then_end(input_msgs).into_iter()),
             s_data,
         ));
 
@@ -1925,7 +1980,7 @@ mod tests {
             bump(&mut idx, &SHAPE);
         }
         // Sanity: last input element hit the full carry up the singleton dims.
-        assert!(matches!(input_msgs.last(), Some(Message::Tile(t)) if t.st == 8 && t.end));
+        assert!(matches!(input_msgs.last(), Some(Message::Tile(t)) if t.st == 8));
 
         let mut pb = ProgramBuilder::default();
         let (s_data, r_data) = pb.unbounded::<Message>();
@@ -1935,7 +1990,7 @@ mod tests {
         let (s_tok, r_tok) = pb.unbounded::<Message>();
 
         pb.add_child(GeneratorContext::new(
-            move || Box::new(input_msgs.into_iter()),
+            move || Box::new(data_then_end(input_msgs).into_iter()),
             s_data,
         ));
 
@@ -2070,7 +2125,7 @@ mod tests {
         let (s_tok, r_tok) = pb.unbounded::<Message>();
 
         pb.add_child(GeneratorContext::new(
-            move || Box::new(input_msgs.into_iter()),
+            move || Box::new(data_then_end(input_msgs).into_iter()),
             s_data,
         ));
 
@@ -2129,13 +2184,13 @@ mod tests {
         retile: Option<RetileConfig>,
         accum_rank: Option<u8>,
         input_msgs: Vec<Message>,
-    ) -> Vec<(u128, u8, bool)> {
+    ) -> Vec<(u128, u8)> {
         let mut pb = ProgramBuilder::default();
         let (s_data, r_data) = pb.unbounded::<Message>();
         let (s_out, r_out) = pb.unbounded::<Message>();
         let (s_tok, r_tok) = pb.unbounded::<Message>();
         pb.add_child(GeneratorContext::new(
-            move || Box::new(input_msgs.into_iter()),
+            move || Box::new(data_then_end(input_msgs).into_iter()),
             s_data,
         ));
         let results = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -2158,7 +2213,7 @@ mod tests {
         let res = results.lock().unwrap();
         res.iter()
             .filter_map(|m| match m {
-                Message::Tile(t) => Some((t.tile.data, t.st, t.end)),
+                Message::Tile(t) => Some((t.tile.data, t.st)),
                 _ => None,
             })
             .collect()
@@ -2172,7 +2227,7 @@ mod tests {
         pmu_buffer_rank: u8,
         pmu_self_loop_repeat: u8,
         input_msgs: Vec<Message>,
-    ) -> Vec<(u128, u8, bool)> {
+    ) -> Vec<(u128, u8)> {
         let mut pb = ProgramBuilder::default();
         let (s_in, r_in) = pb.unbounded::<Message>();
         let (s_mid, r_mid) = pb.unbounded::<Message>();
@@ -2181,7 +2236,7 @@ mod tests {
         let (s_tok_a_rsp, r_tok_a_rsp) = pb.unbounded::<Message>();
         let (s_tok_b, r_tok_b) = pb.unbounded::<Message>();
         pb.add_child(GeneratorContext::new(
-            move || Box::new(input_msgs.into_iter()),
+            move || Box::new(data_then_end(input_msgs).into_iter()),
             s_in,
         ));
         let results = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -2218,7 +2273,7 @@ mod tests {
         let res = results.lock().unwrap();
         res.iter()
             .filter_map(|m| match m {
-                Message::Tile(t) => Some((t.tile.data, t.st, t.end)),
+                Message::Tile(t) => Some((t.tile.data, t.st)),
                 _ => None,
             })
             .collect()
@@ -2233,7 +2288,7 @@ mod tests {
         scatter_buffer_rank: u8,
         scatter: RetileConfig,
         input_msgs: Vec<Message>,
-    ) -> Vec<(u128, u8, bool)> {
+    ) -> Vec<(u128, u8)> {
         let mut pb = ProgramBuilder::default();
         let (s_in, r_in) = pb.unbounded::<Message>();
         let (s_mid, r_mid) = pb.unbounded::<Message>();
@@ -2242,7 +2297,7 @@ mod tests {
         let (s_tok_b, r_tok_b) = pb.unbounded::<Message>();
         let (s_tok_b_rsp, r_tok_b_rsp) = pb.unbounded::<Message>();
         pb.add_child(GeneratorContext::new(
-            move || Box::new(input_msgs.into_iter()),
+            move || Box::new(data_then_end(input_msgs).into_iter()),
             s_in,
         ));
         let results = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -2279,7 +2334,7 @@ mod tests {
         let res = results.lock().unwrap();
         res.iter()
             .filter_map(|m| match m {
-                Message::Tile(t) => Some((t.tile.data, t.st, t.end)),
+                Message::Tile(t) => Some((t.tile.data, t.st)),
                 _ => None,
             })
             .collect()

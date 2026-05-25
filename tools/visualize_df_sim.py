@@ -106,21 +106,28 @@ def reconstruct_shape(end_levels: list[int]) -> tuple[list[int], int, int]:
 def _msg_st_and_end_flag(msg: Any) -> tuple[int, int]:
     """Return (st_rank, end_flag).
 
-    `end_flag` counts **stream termination** only (`msg.end`), same for Tile and Ref.
-    On token paths, `stop` / `dealloc` / `qual` are protocol pulses and must not be
-    treated as `end` — e.g. Bufferize emits `stop: true` on every token_response Ref.
+    Under the post-refactor contract, stream termination is signalled by a
+    standalone ``Message::End`` token rather than an in-band ``end: true`` field
+    on Tile/Ref. Legacy traces that still carry ``msg.end`` are honoured for
+    backwards compatibility.
+
+    On token paths, ``stop`` / ``dealloc`` / ``qual`` are protocol pulses and
+    must NOT be treated as ``end`` — e.g. Bufferize emits ``stop: true`` on
+    every ``token_response`` Ref.
     """
     if not isinstance(msg, dict):
         return 0, 1
     kind = msg.get("kind")
     if kind == "Tile":
         st = int(msg.get("st", 0))
-        end = bool(msg.get("end", False))
-        return st, 0 if not end else 1
+        legacy_end = bool(msg.get("end", False))
+        return st, 1 if legacy_end else 0
     if kind == "Ref":
         st = int(msg.get("st", 0))
-        end = bool(msg.get("end", False))
-        return st, 0 if not end else 1
+        legacy_end = bool(msg.get("end", False))
+        return st, 1 if legacy_end else 0
+    if kind == "End":
+        return 0, 1
     return 0, 1
 
 
@@ -222,17 +229,32 @@ def merge_trace(node_map: dict, trace_recs: list, error_recs: Optional[list] = N
         for nid in ir_id_to_nids.get(gi, []):
             err_by_nid[nid].append(ev)
 
-    # ch -> set of consumer node ids that list ch as input
+    # ch -> consumer node ids (input side)
     ch_to_consumers: dict[int, list[str]] = defaultdict(list)
+    # ch -> producer node id (output side); used to mark sources "terminated"
+    # once every outbound channel has emitted a `Message::End`.
+    ch_to_producer: dict[int, str] = {}
     for nid, n in node_map.items():
         for c in n.get("in_channels") or []:
             ch_to_consumers[int(c)].append(nid)
+        for c in n.get("out_channels") or []:
+            if c is not None:
+                ch_to_producer[int(c)] = nid
 
     by_node = defaultdict(lambda: defaultdict(list))
+    # outbound end / send counts per (producer node, channel) — used to detect
+    # source activity & termination when there's no inbound traffic to track.
+    out_end_by_node: dict[str, dict[int, int]] = defaultdict(lambda: defaultdict(int))
+    out_total_by_node: dict[str, int] = defaultdict(int)
     for r in trace_recs:
         ch = r["ch"]
         for nid in ch_to_consumers.get(ch, []):
             by_node[nid][ch].append(r)
+        src = ch_to_producer.get(ch)
+        if src is not None:
+            out_total_by_node[src] += 1
+            if r["end_flag"]:
+                out_end_by_node[src][ch] += 1
 
     summary = {}
     for nid, n in node_map.items():
@@ -273,20 +295,35 @@ def merge_trace(node_map: dict, trace_recs: list, error_recs: Optional[list] = N
         total = sum(p["total"] for p in pids.values())
         has_pending = any(p["pending"] > 0 for p in pids.values())
         has_shape_anomaly = len(shape_anomaly_lines) > 0
-        terminated = (
-            total > 0
-            and all(p["n_end"] > 0 for p in pids.values())
-            and not has_pending
-        )
+        # A node is "terminated" the moment every inbound channel has delivered
+        # its trailing `Message::End` (n_end > 0). Pending stop-token state and
+        # shape mismatches are kept around in the per-channel detail but no
+        # longer suppress the green status — End arrival wins.
+        #
+        # Source operators (no inbound channels) are terminated when they have
+        # emitted `End` on every outbound channel they declare.
+        if len(pids) > 0:
+            terminated = all(p["n_end"] > 0 for p in pids.values())
+        else:
+            declared_outs = [int(c) for c in (n.get("out_channels") or []) if c is not None]
+            ends_on_outs = out_end_by_node.get(nid, {})
+            terminated = (
+                len(declared_outs) > 0
+                and all(ends_on_outs.get(c, 0) > 0 for c in declared_outs)
+            )
         errs = err_by_nid.get(nid, [])
         error_lines = [
             f"ERROR: {e.get('code', '?')}: {str(e.get('detail', ''))[:140]}"
             for e in errs
         ]
+        # `has_trace` is "this node participated in the trace at all" — true
+        # for both consumers (inbound flits seen) and sources (outbound sends).
+        out_total = out_total_by_node.get(nid, 0)
         summary[nid] = {
             "pids": pids,
             "total": total,
-            "has_trace": total > 0,
+            "out_total": out_total,
+            "has_trace": total > 0 or out_total > 0,
             "has_pending": has_pending,
             "has_shape_anomaly": has_shape_anomaly,
             "terminated": terminated,
@@ -311,7 +348,10 @@ def generate_html(
         "Graph from <code>HWSIM_DF_GRAPH_JSON</code> · Trace from "
         "<code>HWSIM_DF_TRACE=jsonl</code> · Layout dagre.js · "
         "Shape from <code>msg.st</code> sequence per inbound channel: "
-        "<code>[n_complete, dim_outer, …, dim_inner]</code> (same nesting inference as interconnect viz)"
+        "<code>[n_complete, dim_outer, …, dim_inner]</code> · "
+        "Nodes turn <span style=\"color:#52b788\">green</span> once every inbound "
+        "channel has delivered its trailing <code>Message::End</code> (sources: "
+        "every outbound channel)."
     ),
     legend_operator: str = "DF operator",
     badge_label: str = "DF",
@@ -362,12 +402,12 @@ def generate_html(
             )
         if ns.get("has_error"):
             status = "error"
+        elif ns.get("terminated"):
+            status = "terminated"
         elif ns.get("has_shape_anomaly"):
             status = "shape_bad"
         elif ns.get("has_pending"):
             status = "pending"
-        elif ns.get("terminated"):
-            status = "terminated"
         elif ns.get("has_trace"):
             status = "active"
         else:

@@ -1930,10 +1930,11 @@ impl Context for SyntheticTileBurst {
 
     fn run(&mut self) {
         if self.remaining == 0 {
+            enqueue_now(&self.time, &self.out, Message::End);
+            self.time.incr_cycles(1);
             return;
         }
-        for i in 0..self.remaining {
-            let last = i + 1 == self.remaining;
+        for _ in 0..self.remaining {
             enqueue_now(
                 &self.time,
                 &self.out,
@@ -1943,11 +1944,12 @@ impl Context for SyntheticTileBurst {
                     },
                     st: 0,
                     t_st: 0,
-                    end: last,
                 }),
             );
             self.time.incr_cycles(1);
         }
+        enqueue_now(&self.time, &self.out, Message::End);
+        self.time.incr_cycles(1);
     }
 }
 

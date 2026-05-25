@@ -13,7 +13,6 @@ pub struct TaggedTile {
     pub tile: Tile,
     pub st: StopToken,
     pub t_st: StopToken,
-    pub end: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -23,7 +22,6 @@ pub struct Ref {
     pub st: u8,
     pub t_st: u8,
     pub stop: bool,
-    pub end: bool,
     pub dealloc: bool,
 }
 

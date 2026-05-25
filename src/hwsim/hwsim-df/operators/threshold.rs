@@ -58,6 +58,17 @@ impl Context for Threshold {
                 PeekResult::Something(el) => {
                     wait_until(&self.time, el.time);
                     let m = self.input.dequeue(&self.time).unwrap().data;
+                    if matches!(m, Message::End) {
+                        debug_assert!(
+                            self.cur == 0,
+                            "Threshold: End arrived mid-count (cur={})",
+                            self.cur
+                        );
+                        enqueue_now(&self.time, &self.out_data, Message::End);
+                        enqueue_now(&self.time, &self.out_pred, Message::End);
+                        self.time.incr_cycles(1);
+                        return;
+                    }
                     enqueue_now(&self.time, &self.out_data, m);
                     if let Message::Tile(t) = m {
                         if t.st >= self.rank {
@@ -70,7 +81,6 @@ impl Context for Threshold {
                                     tile: Tile::default(),
                                     st: pred_tile,
                                     t_st: t.t_st,
-                                    end: t.end,
                                 }),
                             );
                             self.cur = 0;
@@ -81,7 +91,9 @@ impl Context for Threshold {
                     self.time.incr_cycles(1);
                 }
                 PeekResult::Nothing(t) => advance_on_nothing(&self.time, t),
-                PeekResult::Closed => return,
+                PeekResult::Closed => {
+                    panic!("Threshold: input channel closed without Message::End");
+                }
             }
         }
     }

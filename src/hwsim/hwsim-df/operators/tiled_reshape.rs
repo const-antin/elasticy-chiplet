@@ -21,7 +21,6 @@ use crate::hwsim::hwsim_df::{
 struct HeldTile {
     data: Tile,
     orig_st: u8,
-    orig_end: bool,
 }
 
 #[context_macro]
@@ -74,15 +73,13 @@ impl TiledReshape {
     /// `consume_input` mirrors BSV `next_dequeue_input`: clear [`Self::held`] when true.
     fn step_held(&mut self, h: &HeldTile) -> (TaggedTile, bool) {
         let st = h.orig_st;
-        let et = h.orig_end;
 
-        // BSV: st == 0 || st == 1 — always before chunk / padding (even if et is set).
+        // BSV: st == 0 || st == 1 — always before chunk / padding.
         if st == 0 || st == 1 {
             let out = TaggedTile {
                 tile: h.data,
                 st,
                 t_st: 0,
-                end: et,
             };
             let next_col = if self.col_rank + 1 == self.num_cols {
                 0
@@ -99,8 +96,8 @@ impl TiledReshape {
             return (out, true);
         }
 
-        // BSV: st == 2 && et == 0 — chunk counter; reset row/col each such message.
-        if st == 2 && !et {
+        // BSV: st == 2 — chunk counter; reset row/col each such message.
+        if st == 2 {
             self.row_rank = 0;
             self.col_rank = 0;
             let (out_st, next_count) = if self.count_rank + 1 == self.chunk_size {
@@ -114,13 +111,12 @@ impl TiledReshape {
                     tile: h.data,
                     st: out_st,
                     t_st: 0,
-                    end: false,
                 },
                 true,
             );
         }
 
-        // BSV: st > 2 || et > 0 — padding / partial-tile walk.
+        // BSV: st > 2 — padding / partial-tile walk.
         if !self.started_padding {
             let corner_a = self.col_rank == 0 && self.row_rank == 0 && self.count_rank == 0;
             let corner_b = self.col_rank + 1 == self.num_cols
@@ -131,7 +127,6 @@ impl TiledReshape {
                     tile: h.data,
                     st: st.saturating_add(1),
                     t_st: 0,
-                    end: et,
                 };
                 self.col_rank = 0;
                 self.row_rank = 0;
@@ -143,7 +138,6 @@ impl TiledReshape {
                 tile: h.data,
                 st: 2,
                 t_st: 0,
-                end: false,
             };
             if self.col_rank + 1 < self.num_cols {
                 self.col_rank += 1;
@@ -177,7 +171,6 @@ impl TiledReshape {
                 tile: pad,
                 st: st.saturating_add(1),
                 t_st: 0,
-                end: et,
             };
             return (out, true);
         }
@@ -188,7 +181,6 @@ impl TiledReshape {
                     tile: pad,
                     st: 0,
                     t_st: 0,
-                    end: false,
                 },
                 false,
             );
@@ -201,7 +193,6 @@ impl TiledReshape {
                     tile: pad,
                     st: 1,
                     t_st: 0,
-                    end: false,
                 },
                 false,
             );
@@ -215,7 +206,6 @@ impl TiledReshape {
                     tile: pad,
                     st: 2,
                     t_st: 0,
-                    end: false,
                 },
                 false,
             );
@@ -247,8 +237,16 @@ impl Context for TiledReshape {
                                 self.held = Some(HeldTile {
                                     data: t.tile,
                                     orig_st: t.st,
-                                    orig_end: t.end,
                                 });
+                            }
+                            Message::End => {
+                                debug_assert!(
+                                    !self.started_padding && self.held.is_none(),
+                                    "TiledReshape: End arrived mid-padding"
+                                );
+                                enqueue_now(&self.time, &self.output, Message::End);
+                                self.time.incr_cycles(1);
+                                return;
                             }
                             other => {
                                 enqueue_now(&self.time, &self.output, other);
@@ -261,7 +259,9 @@ impl Context for TiledReshape {
                         advance_on_nothing(&self.time, t);
                         continue;
                     }
-                    PeekResult::Closed => return,
+                    PeekResult::Closed => {
+                        panic!("TiledReshape: input channel closed without Message::End");
+                    }
                 }
             }
 

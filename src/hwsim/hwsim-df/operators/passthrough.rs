@@ -43,11 +43,17 @@ impl Context for Passthrough {
                 PeekResult::Something(el) => {
                     wait_until(&self.time, el.time);
                     let m = self.input.dequeue(&self.time).unwrap().data;
+                    let is_end = matches!(m, Message::End);
                     enqueue_now(&self.time, &self.output, m);
                     self.time.incr_cycles(1);
+                    if is_end {
+                        return;
+                    }
                 }
                 PeekResult::Nothing(t) => advance_on_nothing(&self.time, t),
-                PeekResult::Closed => return,
+                PeekResult::Closed => {
+                    panic!("Passthrough: input channel closed without Message::End");
+                }
             }
         }
     }

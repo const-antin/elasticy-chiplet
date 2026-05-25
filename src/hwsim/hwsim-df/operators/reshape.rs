@@ -54,9 +54,19 @@ impl Context for Reshape {
                 PeekResult::Something(el) => {
                     wait_until(&self.time, el.time);
                     let m = self.input.dequeue(&self.time).unwrap().data;
+                    if matches!(m, Message::End) {
+                        debug_assert!(
+                            self.counter == 0,
+                            "Reshape: End arrived mid-chunk (counter={})",
+                            self.counter
+                        );
+                        enqueue_now(&self.time, &self.output, Message::End);
+                        self.time.incr_cycles(1);
+                        return;
+                    }
                     if self.split_dim == 0 {
                         if let Message::Tile(mut t) = m {
-                            if t.st == 0 && !t.end {
+                            if t.st == 0 {
                                 self.counter = self.counter.saturating_add(1);
                                 if self.counter == self.chunk_size {
                                     t.st = 1;
@@ -96,7 +106,9 @@ impl Context for Reshape {
                     self.time.incr_cycles(1);
                 }
                 PeekResult::Nothing(t) => advance_on_nothing(&self.time, t),
-                PeekResult::Closed => return,
+                PeekResult::Closed => {
+                    panic!("Reshape: input channel closed without Message::End");
+                }
             }
         }
     }

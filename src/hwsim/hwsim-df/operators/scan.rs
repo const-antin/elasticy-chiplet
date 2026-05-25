@@ -48,11 +48,33 @@ impl Context for Scan {
                 PeekResult::Something(el) => {
                     wait_until(&self.time, el.time);
                     let m = self.in0.dequeue(&self.time).unwrap().data;
+                    let is_end = matches!(m, Message::End);
                     enqueue_now(&self.time, &self.output, m);
                     self.time.incr_cycles(1);
+                    if is_end {
+                        // Drain in1 to its End (sink).
+                        loop {
+                            match self.in1.peek() {
+                                PeekResult::Something(el) => {
+                                    wait_until(&self.time, el.time);
+                                    let m1 = self.in1.dequeue(&self.time).unwrap().data;
+                                    self.time.incr_cycles(1);
+                                    if matches!(m1, Message::End) {
+                                        return;
+                                    }
+                                }
+                                PeekResult::Nothing(t) => advance_on_nothing(&self.time, t),
+                                PeekResult::Closed => {
+                                    panic!("Scan: in1 closed without Message::End");
+                                }
+                            }
+                        }
+                    }
                 }
                 PeekResult::Nothing(t) => advance_on_nothing(&self.time, t),
-                PeekResult::Closed => return,
+                PeekResult::Closed => {
+                    panic!("Scan: in0 closed without Message::End");
+                }
             }
         }
     }

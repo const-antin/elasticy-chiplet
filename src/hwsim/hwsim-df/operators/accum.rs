@@ -56,6 +56,15 @@ impl Context for Accum {
                 PeekResult::Something(el) => {
                     wait_until(&self.time, el.time);
                     let data = self.input.dequeue(&self.time).unwrap().data;
+                    if matches!(data, Message::End) {
+                        debug_assert!(
+                            self.acc.is_none(),
+                            "Accum: End arrived with non-empty accumulator"
+                        );
+                        enqueue_now(&self.time, &self.output, Message::End);
+                        self.time.incr_cycles(1);
+                        return;
+                    }
                     if let Message::Tile(tin) = data {
                         let new_acc_tile = match self.acc {
                             Some(prev) => (self.f)(prev, tin.tile),
@@ -67,7 +76,6 @@ impl Context for Accum {
                                 tile: new_acc_tile,
                                 st: out_st,
                                 t_st: tin.t_st,
-                                end: tin.end,
                             });
                             enqueue_now(&self.time, &self.output, msg);
                             self.acc = None;
@@ -78,7 +86,9 @@ impl Context for Accum {
                     self.time.incr_cycles(1);
                 }
                 PeekResult::Nothing(t) => advance_on_nothing(&self.time, t),
-                PeekResult::Closed => return,
+                PeekResult::Closed => {
+                    panic!("Accum: input channel closed without Message::End");
+                }
             }
         }
     }

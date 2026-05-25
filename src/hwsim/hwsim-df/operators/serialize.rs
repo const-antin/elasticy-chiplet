@@ -83,6 +83,7 @@ impl Context for Serialize {
         let last_in = pf - 1;
         'outer: loop {
             let mut max_t: Option<Time> = None;
+            let mut end_count: usize = 0;
             for k in 0..pf {
                 match self.data_inputs[k].dequeue(&self.time) {
                     Ok(mut e) => {
@@ -90,6 +91,10 @@ impl Context for Serialize {
                             None => e.time,
                             Some(m) => m.max(e.time),
                         });
+                        if matches!(e.data, Message::End) {
+                            end_count += 1;
+                            continue;
+                        }
                         if (k == last_in) {
                             enqueue_now(&self.time, &self.output, with_stop_rank(e.data, message_st(&e.data).expect("Serialize: Tile/Ref must carry stop rank")));
                         } else {
@@ -101,8 +106,21 @@ impl Context for Serialize {
                             enqueue_now(&self.time, &self.output, e);
                         }
                     }
-                    Err(_) => return,
+                    Err(_) => {
+                        panic!("Serialize: input lane {} closed without Message::End", k);
+                    }
                 }
+            }
+            if end_count == pf {
+                enqueue_now(&self.time, &self.output, Message::End);
+                return;
+            }
+            if end_count != 0 {
+                panic!(
+                    "Serialize: {} of {} input lanes delivered End in the same row \
+                     (per-row alignment violation)",
+                    end_count, pf
+                );
             }
         }
     }
@@ -123,8 +141,16 @@ mod tests {
             tile: Tile { data },
             st,
             t_st: 0,
-            end: false,
         })
+    }
+
+    fn strip_trailing_end(msgs: &[Message]) -> Vec<Message> {
+        assert!(matches!(msgs.last(), Some(Message::End)));
+        msgs[..msgs.len() - 1].to_vec()
+    }
+
+    fn data_then_end(data: Vec<Message>) -> Box<dyn Iterator<Item = Message>> {
+        Box::new(data.into_iter().chain(std::iter::once(Message::End)))
     }
 
     fn tile_st(m: &Message) -> u8 {
@@ -179,21 +205,11 @@ mod tests {
         let (s_out, r_out) = pb.unbounded();
 
         pb.add_child(GeneratorContext::new(
-            move || {
-                Box::new(
-                    vec![tile_msg(1, 1), tile_msg(1, 2)]
-                        .into_iter(),
-                )
-            },
+            move || data_then_end(vec![tile_msg(1, 1), tile_msg(1, 2)]),
             s0,
         ));
         pb.add_child(GeneratorContext::new(
-            move || {
-                Box::new(
-                    vec![tile_msg(1, 2), tile_msg(1, 2)]
-                        .into_iter(),
-                )
-            },
+            move || data_then_end(vec![tile_msg(1, 2), tile_msg(1, 2)]),
             s1,
         ));
 
@@ -206,7 +222,7 @@ mod tests {
             .unwrap();
         let _ = initialized.run(RunOptions::default());
 
-        let v = got.lock().unwrap();
+        let v = strip_trailing_end(&got.lock().unwrap());
         assert_eq!(v.len(), 4);
         assert_eq!(tile_st(&v[0]), 0);
         assert_eq!(tile_st(&v[1]), 2);
@@ -231,12 +247,12 @@ mod tests {
         pb.add_child(GeneratorContext::new(
             {
                 let row = row.clone();
-                move || Box::new(row.clone().into_iter())
+                move || data_then_end(row.clone())
             },
             s0,
         ));
         pb.add_child(GeneratorContext::new(
-            move || Box::new(row.into_iter()),
+            move || data_then_end(row.clone()),
             s1,
         ));
 
@@ -249,7 +265,7 @@ mod tests {
             .unwrap();
         let _ = initialized.run(RunOptions::default());
 
-        let v = got.lock().unwrap();
+        let v = strip_trailing_end(&got.lock().unwrap());
         assert_eq!(v.len(), 8);
         let expect = [0u8, 0, 0, 1, 0, 0, 0, 2];
         for (i, &e) in expect.iter().enumerate() {

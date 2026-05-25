@@ -90,6 +90,12 @@ impl Context for GemmNode {
                 PeekResult::Something(el) => {
                     wait_until(&self.time, el.time);
                     let m = self.in_b.dequeue(&self.time).unwrap().data;
+                    if matches!(m, Message::End) {
+                        panic!(
+                            "GemmNode: in_b ended with {} loads still pending",
+                            self.loads_left
+                        );
+                    }
                     if let Message::Tile(t) = m {
                         self.loads_left = self.loads_left.saturating_sub(1);
                         if self.loads_left == 0 {
@@ -102,7 +108,9 @@ impl Context for GemmNode {
                     }
                 }
                 PeekResult::Nothing(t) => advance_on_nothing(&self.time, t),
-                PeekResult::Closed => return,
+                PeekResult::Closed => {
+                    panic!("GemmNode: in_b closed without Message::End");
+                }
             }
             self.time.incr_cycles(1);
         }
@@ -111,13 +119,13 @@ impl Context for GemmNode {
             return;
         }
 
-        // Phase 2: Compute.
-        // For each activation A: product = A * weight.
-        // If !is_left: accumulate product with partial sum from C input.
-        // If !is_top: forward A to the PE above via out_a.
+        // Phase 2: Compute. When all three inputs end, broadcast End on all
+        // three outputs and exit.
         loop {
             match self.in_a.peek() {
-                PeekResult::Closed => return,
+                PeekResult::Closed => {
+                    panic!("GemmNode: in_a closed without Message::End");
+                }
                 PeekResult::Nothing(t) => {
                     advance_on_nothing(&self.time, t);
                     continue;
@@ -125,6 +133,72 @@ impl Context for GemmNode {
                 PeekResult::Something(ea) => {
                     wait_until(&self.time, ea.time);
                     let ma = self.in_a.dequeue(&self.time).unwrap().data;
+                    if matches!(ma, Message::End) {
+                        // Forward `End` on outputs that bubble back to other
+                        // PEs *before* draining the cascade inputs. Otherwise
+                        // we'd deadlock with upstream PEs that are blocked
+                        // waiting on `in_a` / `in_c` for their own `End`.
+                        if !self.is_top {
+                            enqueue_now(&self.time, &self.out_a, Message::End);
+                        }
+                        enqueue_now(&self.time, &self.out_c, Message::End);
+
+                        // Drain in_b for its End trailer.
+                        loop {
+                            match self.in_b.peek() {
+                                PeekResult::Closed => {
+                                    panic!("GemmNode: in_b closed without Message::End");
+                                }
+                                PeekResult::Nothing(t) => advance_on_nothing(&self.time, t),
+                                PeekResult::Something(e) => {
+                                    wait_until(&self.time, e.time);
+                                    let m = self.in_b.dequeue(&self.time).unwrap().data;
+                                    if matches!(m, Message::End) {
+                                        break;
+                                    } else {
+                                        panic!(
+                                            "GemmNode: in_a ended but in_b still has data: {:?}",
+                                            m
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        if !self.is_left {
+                            loop {
+                                match self.in_c.peek() {
+                                    PeekResult::Closed => {
+                                        panic!("GemmNode: in_c closed without Message::End");
+                                    }
+                                    PeekResult::Nothing(t) => advance_on_nothing(&self.time, t),
+                                    PeekResult::Something(e) => {
+                                        wait_until(&self.time, e.time);
+                                        let m = self.in_c.dequeue(&self.time).unwrap().data;
+                                        if matches!(m, Message::End) {
+                                            break;
+                                        } else {
+                                            panic!(
+                                                "GemmNode: in_a ended but in_c still has data: {:?}",
+                                                m
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        // Forward `End` on out_b after the in_b drain so any
+                        // downstream PE in the column observes it after all
+                        // weight tiles have flowed through.
+                        enqueue_now(&self.time, &self.out_b, Message::End);
+                        if self.is_top {
+                            // is_top PEs never wrote to out_a above; still
+                            // need to emit the trailer.
+                            enqueue_now(&self.time, &self.out_a, Message::End);
+                        }
+                        self.time.incr_cycles(1);
+                        return;
+                    }
+
                     let w = self.weight.unwrap();
 
                     if let Message::Tile(ta) = ma {
@@ -138,13 +212,14 @@ impl Context for GemmNode {
                                     tile: pres,
                                     st: ta.st,
                                     t_st: ta.t_st,
-                                    end: ta.end,
                                 }),
                             );
                         } else {
                             let output = loop {
                                 match self.in_c.peek() {
-                                    PeekResult::Closed => return,
+                                    PeekResult::Closed => {
+                                        panic!("GemmNode: in_c closed without Message::End");
+                                    }
                                     PeekResult::Nothing(t) => {
                                         advance_on_nothing(&self.time, t);
                                     }
@@ -152,6 +227,9 @@ impl Context for GemmNode {
                                         wait_until(&self.time, ec.time);
                                         let mc =
                                             self.in_c.dequeue(&self.time).unwrap().data;
+                                        if matches!(mc, Message::End) {
+                                            panic!("GemmNode: in_c ended before in_a");
+                                        }
                                         if let Message::Tile(tc) = mc {
                                             let acc =
                                                 (self.accumulate)(pres, tc.tile);
@@ -159,7 +237,6 @@ impl Context for GemmNode {
                                                 tile: acc,
                                                 st: tc.st,
                                                 t_st: tc.t_st,
-                                                end: tc.end,
                                             });
                                         }
                                         break mc;
@@ -177,7 +254,6 @@ impl Context for GemmNode {
                                     tile: ta.tile,
                                     st: ta.st,
                                     t_st: ta.t_st,
-                                    end: ta.end,
                                 }),
                             );
                         }
@@ -200,8 +276,20 @@ mod tests {
             tile: Tile { data: v },
             st: 0,
             t_st: 0,
-            end: false,
         })
+    }
+
+    fn data_then_end(data: Vec<Message>) -> Box<dyn Iterator<Item = Message>> {
+        Box::new(data.into_iter().chain(std::iter::once(Message::End)))
+    }
+
+    fn strip_trailing_end(msgs: &[Message]) -> Vec<Message> {
+        assert!(
+            matches!(msgs.last(), Some(Message::End)),
+            "expected trailing Message::End, got {:?}",
+            msgs.last()
+        );
+        msgs[..msgs.len() - 1].to_vec()
     }
 
     fn product_fn(a: Tile, b: Tile) -> Tile {
@@ -253,10 +341,11 @@ mod tests {
         }
     }
 
-    /// Attach a no-op generator (empty stream) to a sender so DAM sees it as connected.
+    /// Attach a no-op generator that only emits a single `Message::End` so the
+    /// downstream GemmNode sees a properly terminated stream.
     fn dead_sender(pb: &mut ProgramBuilder, s: Sender<Message>) {
         pb.add_child(GeneratorContext::new(
-            || Box::new(std::iter::empty::<Message>()),
+            || Box::new(std::iter::once(Message::End)),
             s,
         ));
     }
@@ -286,11 +375,11 @@ mod tests {
         let a2: u128 = 7;
 
         pb.add_child(GeneratorContext::new(
-            move || Box::new(vec![tile(w)].into_iter()),
+            move || data_then_end(vec![tile(w)]),
             s_b,
         ));
         pb.add_child(GeneratorContext::new(
-            move || Box::new(vec![tile(a1), tile(a2)].into_iter()),
+            move || data_then_end(vec![tile(a1), tile(a2)]),
             s_a,
         ));
         dead_sender(&mut pb, s_c);
@@ -321,13 +410,15 @@ mod tests {
             .unwrap();
         let executed = initialized.run(RunOptions::default());
 
-        let c_out = c_results.lock().unwrap();
+        let c_out = strip_trailing_end(&c_results.lock().unwrap());
         assert_eq!(c_out.len(), 2, "expected 2 product outputs on C");
         assert_eq!(c_out[0], tile(a1.wrapping_mul(w)));
         assert_eq!(c_out[1], tile(a2.wrapping_mul(w)));
 
-        // single weight load: last tile stored, not forwarded
-        assert!(b_results.lock().unwrap().is_empty(), "single load should not forward B");
+        // single weight load: last tile stored, not forwarded; only End remains
+        let b_msgs = b_results.lock().unwrap();
+        assert_eq!(b_msgs.len(), 1);
+        assert!(matches!(b_msgs[0], Message::End));
 
         assert!(executed.elapsed_cycles().is_some());
     }
@@ -395,11 +486,11 @@ mod tests {
         let w11: u128 = 7;
 
         pb.add_child(GeneratorContext::new(
-            move || Box::new(vec![tile(w00), tile(w10)].into_iter()),
+            move || data_then_end(vec![tile(w00), tile(w10)]),
             s_b0,
         ));
         pb.add_child(GeneratorContext::new(
-            move || Box::new(vec![tile(w01), tile(w11)].into_iter()),
+            move || data_then_end(vec![tile(w01), tile(w11)]),
             s_b1,
         ));
 
@@ -408,11 +499,11 @@ mod tests {
         let act1: u128 = 20;
 
         pb.add_child(GeneratorContext::new(
-            move || Box::new(vec![tile(act0)].into_iter()),
+            move || data_then_end(vec![tile(act0)]),
             s_a0,
         ));
         pb.add_child(GeneratorContext::new(
-            move || Box::new(vec![tile(act1)].into_iter()),
+            move || data_then_end(vec![tile(act1)]),
             s_a1,
         ));
 
@@ -465,7 +556,7 @@ mod tests {
         // Row 0: PE(0,0) product(10, 5)=50 -> PE(0,1) product(20, 7)=140, acc(140, 50) = 190
         // Row 1: PE(1,0) product(10, 2)=20 -> PE(1,1) product(20, 3)=60, acc(60, 20) = 80
 
-        let r0 = out0_results.lock().unwrap();
+        let r0 = strip_trailing_end(&out0_results.lock().unwrap());
         assert_eq!(r0.len(), 1, "row 0 should produce 1 output");
         if let Message::Tile(t) = r0[0] {
             assert_eq!(t.tile.data, 190, "row 0: acc(prod(20,7), prod(10,5))");
@@ -473,7 +564,7 @@ mod tests {
             panic!("expected Tile message");
         }
 
-        let r1 = out1_results.lock().unwrap();
+        let r1 = strip_trailing_end(&out1_results.lock().unwrap());
         assert_eq!(r1.len(), 1, "row 1 should produce 1 output");
         if let Message::Tile(t) = r1[0] {
             assert_eq!(t.tile.data, 80, "row 1: acc(prod(20,3), prod(10,2))");

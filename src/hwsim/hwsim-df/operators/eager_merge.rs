@@ -181,29 +181,27 @@ impl EagerMerge {
         }
     }
 
-    fn handle_closed(&mut self, idx: u8) -> bool {
+    /// Mark lane `idx` as ended (via in-band `Message::End`). Returns `true`
+    /// when both lanes have ended and the operator should terminate.
+    fn mark_lane_ended(&mut self, idx: u8) -> bool {
         self.input_ended[idx as usize] = true;
         if self.locked == Some(idx) {
             self.locked = None;
         }
         self.held_index_valid = false;
-        let other = 1 - idx;
-        if self.input_ended[other as usize] {
+        if self.input_ended[(1 - idx) as usize] {
             return true;
         }
         self.rr = !self.rr;
         false
     }
 
-    fn apply_after_send(&mut self, idx: u8, at_boundary: bool, this_ends: bool) {
-        if at_boundary || this_ends {
+    fn apply_after_send(&mut self, idx: u8, at_boundary: bool) {
+        if at_boundary {
             self.locked = None;
             self.rr = !self.rr;
         } else {
             self.locked = Some(idx);
-        }
-        if this_ends {
-            self.input_ended[idx as usize] = true;
         }
     }
 
@@ -220,8 +218,8 @@ impl EagerMerge {
         base
     }
 
-    fn will_emit_index_tile(&self, st_in: u8, this_ends: bool, first_of_block: bool) -> bool {
-        let block_ends = st_in >= self.rank || this_ends;
+    fn will_emit_index_tile(&self, st_in: u8, first_of_block: bool) -> bool {
+        let block_ends = st_in >= self.rank;
         if first_of_block && block_ends {
             true
         } else {
@@ -230,7 +228,7 @@ impl EagerMerge {
     }
 
     fn will_emit_index_ref(&self, st_in: u8, r: &Ref, first_of_block: bool) -> bool {
-        let block_ends = st_in >= self.rank || r.stop || r.end;
+        let block_ends = st_in >= self.rank || r.stop;
         if first_of_block && block_ends {
             true
         } else {
@@ -240,16 +238,12 @@ impl EagerMerge {
 
     fn forward_tile(&mut self, idx: u8, mut t: TaggedTile, will_emit_index: bool, sel_msg: Option<Message>) {
         let st_in = t.st;
-        let this_ends = t.end;
-        let all_others_consumed = self.input_ended[(1 - idx) as usize];
-        let out_end = this_ends && all_others_consumed;
         // Emit `st == rank` on inner-boundary flits so downstream merges (same rank)
         // still see `st_in >= rank`; `rank-1` would hide every child chunk boundary.
-        if st_in >= self.rank && !out_end && self.rank > 0 {
+        if st_in >= self.rank && self.rank > 0 {
             t.st = self.rank;
         }
-        t.end = out_end;
-        let at_boundary = st_in >= self.rank || this_ends;
+        let at_boundary = st_in >= self.rank;
 
         enqueue_now(&self.time, &self.out_data, Message::Tile(t));
 
@@ -262,28 +256,23 @@ impl EagerMerge {
                     tile: Tile { data: base },
                     st: 0,
                     t_st: 0,
-                    end: out_end,
                 }),
             );
         }
 
-        self.apply_after_send(idx, at_boundary, this_ends);
+        self.apply_after_send(idx, at_boundary);
     }
 
     fn forward_ref(&mut self, idx: u8, mut r: Ref, will_emit_index: bool, sel_msg: Option<Message>) {
         let st_in = r.st;
-        let this_ends = r.end;
         let stop_in = r.stop;
-        let all_others_consumed = self.input_ended[(1 - idx) as usize];
-        let out_end = this_ends && all_others_consumed;
-        if st_in >= self.rank && !out_end && self.rank > 0 {
+        if st_in >= self.rank && self.rank > 0 {
             r.st = self.rank;
         }
-        r.end = out_end;
         if stop_in && st_in < self.rank {
             r.stop = false;
         }
-        let at_boundary = st_in >= self.rank || stop_in || this_ends;
+        let at_boundary = st_in >= self.rank || stop_in;
 
         enqueue_now(&self.time, &self.out_data, Message::Ref(r));
 
@@ -296,35 +285,65 @@ impl EagerMerge {
                     tile: Tile { data: base },
                     st: 0,
                     t_st: 0,
-                    end: out_end,
                 }),
             );
         }
 
-        self.apply_after_send(idx, at_boundary, this_ends);
+        self.apply_after_send(idx, at_boundary);
     }
 
-    fn forward_end(&mut self) {
-        self.held_index_valid = false;
-        enqueue_now(&self.time, &self.out_data, Message::End);
-        self.locked = None;
-        self.rr = !self.rr;
+    fn forward_end(&mut self, idx: u8) -> bool {
+        let both_ended = self.mark_lane_ended(idx);
+        if both_ended {
+            // Drain any selector channels for their trailing End before emitting.
+            for k in 0u8..2 {
+                let sr_opt = self.recv_sel(k);
+                if sr_opt.is_some() {
+                    loop {
+                        let sr = self.recv_sel(k).unwrap();
+                        match sr.peek() {
+                            PeekResult::Closed => {
+                                panic!("EagerMerge: selector {} closed without Message::End", k);
+                            }
+                            PeekResult::Nothing(t) => advance_on_nothing(&self.time, t),
+                            PeekResult::Something(el) => {
+                                wait_until(&self.time, el.time);
+                                let m = sr.dequeue(&self.time).unwrap().data;
+                                if matches!(m, Message::End) {
+                                    break;
+                                } else {
+                                    panic!(
+                                        "EagerMerge: stray selector token after data End: {:?}",
+                                        m
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            enqueue_now(&self.time, &self.out_data, Message::End);
+            enqueue_now(&self.time, &self.out_index, Message::End);
+            return true;
+        }
+        false
     }
 
     /// One **step** on lane `idx`: optional selector/index handshake for a block-ending head, then
     /// one data dequeue + forward. This is the sequential realisation of “`lock_on_x`” over time:
     /// while [`Self::locked`] stays `Some(idx)`, the outer loop keeps calling this for the same
-    /// lane until the chunk boundary clears the lock.
-    fn lock_on_lane_step(&mut self, idx: u8) {
+    /// lane until the chunk boundary clears the lock. Returns `true` when the operator should
+    /// terminate (both lanes ended).
+    fn lock_on_lane_step(&mut self, idx: u8) -> bool {
         let recv = self.recv_data(idx);
         let PeekResult::Something(el) = recv.peek() else {
             self.advance_wait_nothing();
-            return;
+            return false;
         };
 
         let first_of_block = self.locked.is_none();
         let will_emit_index = match &el.data {
-            Message::Tile(t) => self.will_emit_index_tile(t.st, t.end, first_of_block),
+            Message::Tile(t) => self.will_emit_index_tile(t.st, first_of_block),
             Message::Ref(r) => self.will_emit_index_ref(r.st, r, first_of_block),
             Message::End => false,
         };
@@ -333,7 +352,7 @@ impl EagerMerge {
                 match sr.peek() {
                     PeekResult::Nothing(t) => {
                         advance_on_nothing(&self.time, t);
-                        return;
+                        return false;
                     }
                     PeekResult::Closed => {
                         panic!("EagerMerge: selector stream closed while a selector token is required");
@@ -343,9 +362,9 @@ impl EagerMerge {
                         wait_until(&self.time, t_ready);
                         let sel_m = sr.dequeue(&self.time).unwrap().data;
                         let m = recv.dequeue(&self.time).unwrap().data;
-                        self.process_chosen(idx, m, Some(sel_m));
+                        let terminate = self.process_chosen(idx, m, Some(sel_m));
                         self.time.incr_cycles(1);
-                        return;
+                        return terminate;
                     }
                 }
             }
@@ -353,19 +372,20 @@ impl EagerMerge {
 
         wait_until(&self.time, el.time);
         let m = recv.dequeue(&self.time).unwrap().data;
-        self.process_chosen(idx, m, None);
+        let terminate = self.process_chosen(idx, m, None);
         self.time.incr_cycles(1);
+        terminate
     }
 
     /// Process the next flit from `idx` after data is dequeued. If `sel_pre` is `Some`, the selector
     /// flit was already dequeued (stall path); otherwise dequeue here when index emission needs it.
-    fn process_chosen(&mut self, idx: u8, m: Message, sel_pre: Option<Message>) {
+    /// Returns `true` when the operator should terminate (both lanes ended).
+    fn process_chosen(&mut self, idx: u8, m: Message, sel_pre: Option<Message>) -> bool {
         match m {
             Message::Tile(t) => {
                 let st_in = t.st;
-                let this_ends = t.end;
                 let first_of_block = self.locked.is_none();
-                let block_ends = st_in >= self.rank || this_ends;
+                let block_ends = st_in >= self.rank;
 
                 let will_emit_index = if first_of_block && block_ends {
                     true
@@ -393,11 +413,12 @@ impl EagerMerge {
                 }
 
                 self.forward_tile(idx, t, will_emit_index, sel_msg);
+                false
             }
             Message::Ref(r) => {
                 let st_in = r.st;
                 let first_of_block = self.locked.is_none();
-                let block_ends = st_in >= self.rank || r.stop || r.end;
+                let block_ends = st_in >= self.rank || r.stop;
 
                 let will_emit_index = if first_of_block && block_ends {
                     true
@@ -425,8 +446,9 @@ impl EagerMerge {
                 }
 
                 self.forward_ref(idx, r, will_emit_index, sel_msg);
+                false
             }
-            Message::End => self.forward_end(),
+            Message::End => self.forward_end(idx),
         }
     }
 }
@@ -442,21 +464,17 @@ impl Context for EagerMerge {
                 self.locked = None;
             }
 
-            let mut saw_closed = false;
+            // Under the new contract, closed-without-End is a graph-shape error.
             for idx in 0u8..2 {
                 if self.input_ended[idx as usize] {
                     continue;
                 }
                 if matches!(self.recv_data(idx).peek(), PeekResult::Closed) {
-                    if self.handle_closed(idx) {
-                        return;
-                    }
-                    saw_closed = true;
-                    break;
+                    panic!(
+                        "EagerMerge: data input {} closed without Message::End",
+                        idx
+                    );
                 }
-            }
-            if saw_closed {
-                continue;
             }
 
             let Some(idx) = self.choose_input() else {
@@ -467,7 +485,9 @@ impl Context for EagerMerge {
                 continue;
             };
 
-            self.lock_on_lane_step(idx);
+            if self.lock_on_lane_step(idx) {
+                return;
+            }
         }
     }
 }

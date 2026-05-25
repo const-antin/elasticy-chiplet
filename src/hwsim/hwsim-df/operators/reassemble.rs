@@ -64,14 +64,46 @@ impl Context for Reassemble {
         if self.inputs.is_empty() {
             return;
         }
+        let mut ended: Vec<bool> = vec![false; self.inputs.len()];
+        let mut sel_ended = false;
+
+        // Helper: check whether all data inputs have finished. Once true and
+        // the selector channel is also ended, emit End and exit the run loop.
         loop {
+            // First absorb any End that may already be sitting on a data input,
+            // so a closed-after-End check happens deterministically.
+            for k in 0..self.inputs.len() {
+                if ended[k] {
+                    continue;
+                }
+                if let PeekResult::Something(el) = self.inputs[k].peek() {
+                    if matches!(el.data, Message::End) {
+                        wait_until(&self.time, el.time);
+                        self.inputs[k].dequeue(&self.time).unwrap();
+                        ended[k] = true;
+                        self.time.incr_cycles(1);
+                    }
+                }
+            }
+            if ended.iter().all(|&b| b) && sel_ended {
+                enqueue_now(&self.time, &self.output, Message::End);
+                self.time.incr_cycles(1);
+                return;
+            }
+
             match self.sel.peek() {
                 PeekResult::Closed => {
-                    enqueue_now(&self.time, &self.output, Message::End);
-                    return;
+                    panic!("Reassemble: sel channel closed without Message::End");
                 }
                 PeekResult::Nothing(t) => advance_on_nothing(&self.time, t),
                 PeekResult::Something(el_sel) => {
+                    if matches!(el_sel.data, Message::End) {
+                        wait_until(&self.time, el_sel.time);
+                        self.sel.dequeue(&self.time).unwrap();
+                        sel_ended = true;
+                        self.time.incr_cycles(1);
+                        continue;
+                    }
                     let ports = match &el_sel.data {
                         Message::Tile(t) => {
                             let bits = t.tile.data;
@@ -87,16 +119,17 @@ impl Context for Reassemble {
                                     g,
                                     self.inputs.len(),
                                     &self.partition_indices,
-                                    self.idx_lo, 
+                                    self.idx_lo,
                                 ) {
                                     ps.push(p);
                                 }
                             }
                             ps
                         }
-                        Message::Ref(_) | Message::End => {
-                            panic!("Reassemble: selector must be Tile with one-hot data, got Ref/End")
+                        Message::Ref(_) => {
+                            panic!("Reassemble: selector must be Tile with one-hot data, got Ref")
                         }
+                        Message::End => unreachable!(),
                     };
                     if ports.is_empty() {
                         wait_until(&self.time, el_sel.time);
@@ -107,8 +140,7 @@ impl Context for Reassemble {
                     // Wait for at least one port to be ready before consuming selector.
                     match self.inputs[ports[0]].peek() {
                         PeekResult::Closed => {
-                            enqueue_now(&self.time, &self.output, Message::End);
-                            return;
+                            panic!("Reassemble: data input {} closed without Message::End", ports[0]);
                         }
                         PeekResult::Nothing(t2) => advance_on_nothing(&self.time, t2),
                         PeekResult::Something(el_first) => {
@@ -122,12 +154,7 @@ impl Context for Reassemble {
                                     let port = pending[i];
                                     match self.inputs[port].peek() {
                                         PeekResult::Closed => {
-                                            enqueue_now(
-                                                &self.time,
-                                                &self.output,
-                                                Message::End,
-                                            );
-                                            return;
+                                            panic!("Reassemble: data input {} closed without Message::End", port);
                                         }
                                         PeekResult::Something(el_d) => {
                                             wait_until(&self.time, el_d.time);
@@ -150,6 +177,7 @@ impl Context for Reassemble {
                                                 Message::End => true,
                                             };
                                             if matches!(m, Message::End) {
+                                                ended[port] = true;
                                                 pending.swap_remove(i);
                                             } else {
                                                 enqueue_now(&self.time, &self.output, m);

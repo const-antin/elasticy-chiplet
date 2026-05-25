@@ -55,6 +55,17 @@ impl Context for AccumRetile {
                 PeekResult::Something(el) => {
                     wait_until(&self.time, el.time);
                     let data = self.input.dequeue(&self.time).unwrap().data;
+                    if matches!(data, Message::End) {
+                        debug_assert!(
+                            self.col == 0 && self.acc_tile == Tile::default(),
+                            "AccumRetile: End arrived mid-accumulation (col={}, acc=0x{:032x})",
+                            self.col,
+                            self.acc_tile.data
+                        );
+                        enqueue_now(&self.time, &self.output, Message::End);
+                        self.time.incr_cycles(1);
+                        return;
+                    }
                     if let Message::Tile(tin) = data {
                         let novel = tin.tile.data << (shift * self.col as u32);
                         let newtile = self.acc_tile.data | novel;
@@ -71,7 +82,6 @@ impl Context for AccumRetile {
                                     tile: Tile { data: newtile },
                                     st: out_st,
                                     t_st: tin.t_st,
-                                    end: tin.end,
                                 }),
                             );
                             self.col = 0;
@@ -84,7 +94,9 @@ impl Context for AccumRetile {
                     self.time.incr_cycles(1);
                 }
                 PeekResult::Nothing(t) => advance_on_nothing(&self.time, t),
-                PeekResult::Closed => return,
+                PeekResult::Closed => {
+                    panic!("AccumRetile: input channel closed without Message::End");
+                }
             }
         }
     }

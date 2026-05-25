@@ -43,14 +43,12 @@ fn send_msg(
             tile: Tile { data: t.tile.data },
             st: offset,
             t_st: orig_t_st,
-            end: t.end,
         }),
         Message::Ref(r) => Message::Ref(Ref {
             id: r.id,
             st: offset,
             t_st: orig_t_st,
             stop: r.stop,
-            end: r.end,
             dealloc: r.dealloc,
         }),
         Message::End => Message::End,
@@ -120,6 +118,8 @@ impl Parallelize {
         }
         let j_new = (j + usize::from(i + 1 == cols)) % rows;
         let i_new = (i + 1) % cols;
+        println!("Parallelize: step_odometer: output_st={output_st}, i_new={i_new}, j_new={j_new}, t_st={t_st}");
+        println!("Parallelize: output stop token, data={output_st}");
         (u128::from(output_st), i_new, j_new)
     }
 
@@ -132,10 +132,21 @@ impl Context for Parallelize {
         loop {
             let output = self.i % self.parallel_factor;
             match self.data_input.peek() {
-                PeekResult::Closed => return,
+                PeekResult::Closed => {
+                    panic!("Parallelize: data_input closed without Message::End");
+                }
                 PeekResult::Nothing(t) => advance_on_nothing(&self.time, t),
                 PeekResult::Something(el) => {
+                    println!("Parallelize: input: {:?}", el.data);
                     wait_until(&self.time, el.time);
+                    if matches!(el.data, Message::End) {
+                        let _ = self.data_input.dequeue(&self.time).unwrap();
+                        for o in &self.outputs {
+                            enqueue_now(&self.time, o, Message::End);
+                        }
+                        self.time.incr_cycles(1);
+                        return;
+                    }
                     let orig_t_st = match &el.data {
                         Message::Tile(t) => t.t_st,
                         Message::Ref(r) => r.t_st,
@@ -178,7 +189,6 @@ mod tests {
             },
             st,
             t_st: 0,
-            end: false,
         })
     }
 
@@ -193,12 +203,11 @@ mod tests {
         }
     }
 
-    fn tile_full(st: u8, t_st: u8, end: bool, data: u128) -> Message {
+    fn tile_full(st: u8, t_st: u8, _end: bool, data: u128) -> Message {
         Message::Tile(TaggedTile {
             tile: Tile { data },
             st,
             t_st,
-            end,
         })
     }
 
@@ -207,8 +216,8 @@ mod tests {
         for (tick, m) in ch0.iter().enumerate() {
             match m {
                 Message::Tile(t) => println!(
-                    "  {label} tick={tick} ch=0 Tile st={} t_st={} end={} data=0x{:032x}",
-                    t.st, t.t_st, t.end, t.tile.data
+                    "  {label} tick={tick} ch=0 Tile st={} t_st={} data=0x{:032x}",
+                    t.st, t.t_st, t.tile.data
                 ),
                 _ => println!("  {label} tick={tick} ch=0 {m:?}"),
             }
@@ -217,8 +226,8 @@ mod tests {
         for (tick, m) in ch1.iter().enumerate() {
             match m {
                 Message::Tile(t) => println!(
-                    "  {label} tick={tick} ch=1 Tile st={} t_st={} end={} data=0x{:032x}",
-                    t.st, t.t_st, t.end, t.tile.data
+                    "  {label} tick={tick} ch=1 Tile st={} t_st={} data=0x{:032x}",
+                    t.st, t.t_st, t.tile.data
                 ),
                 _ => println!("  {label} tick={tick} ch=1 {m:?}"),
             }
@@ -261,6 +270,22 @@ mod tests {
         }
     }
 
+    /// Strip the trailing `Message::End` (which the new End-as-trailer convention
+    /// guarantees on every channel) and return the data prefix.
+    fn strip_trailing_end(msgs: &[Message]) -> Vec<Message> {
+        assert!(
+            matches!(msgs.last(), Some(Message::End)),
+            "expected trailing Message::End, got {:?}",
+            msgs.last()
+        );
+        msgs[..msgs.len() - 1].to_vec()
+    }
+
+    /// Build an iterator over `data` followed by exactly one trailing `Message::End`.
+    fn data_then_end(data: Vec<Message>) -> Box<dyn Iterator<Item = Message>> {
+        Box::new(data.into_iter().chain(std::iter::once(Message::End)))
+    }
+
     #[test]
     fn parallelize_matches_tmp_py_st0() {
 
@@ -278,7 +303,7 @@ mod tests {
             pair(0, 2),
         ];
         pb.add_child(GeneratorContext::new(
-            move || Box::new(logical.clone().into_iter()),
+            move || data_then_end(logical.clone()),
             s_in,
         ));
 
@@ -293,8 +318,8 @@ mod tests {
             .unwrap();
         let _ = initialized.run(RunOptions::default());
 
-        let v0 = c0.lock().unwrap();
-        let v1 = c1.lock().unwrap();
+        let v0 = strip_trailing_end(&c0.lock().unwrap());
+        let v1 = strip_trailing_end(&c1.lock().unwrap());
         let expect_v0: [(u8, u8, u8); 2] = [(1, 0, 0), (2, 0, 0)];
         let expect_v1: [(u8, u8, u8); 2] = [(1, 0, 1), (2, 0, 2)];
         assert_eq!(v0.len(), expect_v0.len());
@@ -324,7 +349,7 @@ mod tests {
             pair(1, 2),
         ];
         pb.add_child(GeneratorContext::new(
-            move || Box::new(logical.clone().into_iter()),
+            move || data_then_end(logical.clone()),
             s_in,
         ));
 
@@ -339,8 +364,8 @@ mod tests {
             .unwrap();
         let _ = initialized.run(RunOptions::default());
 
-        let v0 = c0.lock().unwrap();
-        let v1 = c1.lock().unwrap();
+        let v0 = strip_trailing_end(&c0.lock().unwrap());
+        let v1 = strip_trailing_end(&c1.lock().unwrap());
         let expect_v0: [(u8, u8, u8); 2] = [(1, 0, 0), (2, 0, 0)];
         let expect_v1: [(u8, u8, u8); 2] = [(1, 0, 1), (2, 0, 2)];
         assert_eq!(v0.len(), expect_v0.len());
@@ -374,7 +399,7 @@ mod tests {
             pair(4, 2),
         ];
         pb.add_child(GeneratorContext::new(
-            move || Box::new(logical.clone().into_iter()),
+            move || data_then_end(logical.clone()),
             s_in,
         ));
 
@@ -389,8 +414,8 @@ mod tests {
             .unwrap();
         let _ = initialized.run(RunOptions::default());
 
-        let v0 = c0.lock().unwrap();
-        let v1 = c1.lock().unwrap();
+        let v0 = strip_trailing_end(&c0.lock().unwrap());
+        let v1 = strip_trailing_end(&c1.lock().unwrap());
         let expect_v0: [(u8, u8, u8); 4] = [(0, 0, 0), (1, 0, 0), (0, 0, 0), (1, 0, 0)];
         let expect_v1: [(u8, u8, u8); 4] = [(0, 0, 0), (1, 0, 1), (0, 0, 0), (1, 0, 2)];
         assert_eq!(v0.len(), expect_v0.len());
@@ -415,7 +440,7 @@ mod tests {
         let logical: Vec<_> = row0.into_iter().chain(row1).collect();
 
         pb.add_child(GeneratorContext::new(
-            move || Box::new(logical.clone().into_iter()),
+            move || data_then_end(logical.clone()),
             s_in,
         ));
 
@@ -430,8 +455,8 @@ mod tests {
             .unwrap();
         let _ = initialized.run(RunOptions::default());
 
-        let v0 = c0.lock().unwrap();
-        let v1 = c1.lock().unwrap();
+        let v0 = strip_trailing_end(&c0.lock().unwrap());
+        let v1 = strip_trailing_end(&c1.lock().unwrap());
         let expect_v0: [(u8, u8, u8); 4] = [(0, 0, 0), (1, 0, 0), (0, 0, 0), (2, 0, 0)];
         let expect_v1: [(u8, u8, u8); 4] = [(0, 0, 0), (1, 0, 1), (0, 0, 0), (2, 0, 2)];
         assert_eq!(v0.len(), expect_v0.len());
@@ -460,7 +485,7 @@ mod tests {
         logical.extend(row2.iter().cloned());
 
         pb.add_child(GeneratorContext::new(
-            move || Box::new(logical.clone().into_iter()),
+            move || data_then_end(logical.clone()),
             s_in,
         ));
 
@@ -475,8 +500,8 @@ mod tests {
             .unwrap();
         let _ = initialized.run(RunOptions::default());
 
-        let v0 = c0.lock().unwrap();
-        let v1 = c1.lock().unwrap();
+        let v0 = strip_trailing_end(&c0.lock().unwrap());
+        let v1 = strip_trailing_end(&c1.lock().unwrap());
         let expect_v0: [(u8, u8, u8); 8] = [
             (0, 0, 0),
             (1, 0, 0),
@@ -522,7 +547,7 @@ mod tests {
             pair(0, 2),
         ];
         pb.add_child(GeneratorContext::new(
-            move || Box::new(logical.clone().into_iter()),
+            move || data_then_end(logical.clone()),
             s_in,
         ));
 
@@ -536,7 +561,7 @@ mod tests {
             .unwrap();
         let _ = initialized.run(RunOptions::default());
 
-        let v = merged.lock().unwrap();
+        let v = strip_trailing_end(&merged.lock().unwrap());
         let expect: [(u8, u8, u8); 4] = [(0, 0, 0), (1, 0, 1), (0, 0, 0), (2, 0, 2)];
         assert_eq!(v.len(), expect.len());
         for (i, &(st, t_st, hi)) in expect.iter().enumerate() {
@@ -557,7 +582,7 @@ mod tests {
         let logical: Vec<_> = row0.into_iter().chain(row1).collect();
 
         pb.add_child(GeneratorContext::new(
-            move || Box::new(logical.clone().into_iter()),
+            move || data_then_end(logical.clone()),
             s_in,
         ));
 
@@ -571,7 +596,7 @@ mod tests {
             .unwrap();
         let _ = initialized.run(RunOptions::default());
 
-        let v = merged.lock().unwrap();
+        let v = strip_trailing_end(&merged.lock().unwrap());
         let expect: [(u8, u8, u8); 8] = [
             (0, 0, 0),
             (0, 0, 0),
@@ -615,7 +640,7 @@ mod tests {
             pair(0, 2),
         ];
         pb.add_child(GeneratorContext::new(
-            move || Box::new(logical.clone().into_iter()),
+            move || data_then_end(logical.clone()),
             s_in,
         ));
 
@@ -629,7 +654,7 @@ mod tests {
             .unwrap();
         let _ = initialized.run(RunOptions::default());
 
-        let v = merged.lock().unwrap();
+        let v = strip_trailing_end(&merged.lock().unwrap());
         let expect: [(u8, u8, u8); 16] = [
             (0, 0, 0),
             (0, 0, 0),
@@ -685,7 +710,7 @@ mod tests {
         let (s1, r1) = pb.unbounded();
 
         pb.add_child(GeneratorContext::new(
-            move || Box::new(inputs.clone().into_iter()),
+            move || data_then_end(inputs.clone()),
             s_in,
         ));
 

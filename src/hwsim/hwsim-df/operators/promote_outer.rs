@@ -2,13 +2,13 @@
 
 //! DAM [`Context`] — PromoteOuter operator.
 //!
-//! Emulates Bluespec peek-next via Rotate feeding two inputs.
-//! The "delayed" input carries data; the other (lookahead) may carry `Message::End`
-//! tokens injected by Partition.  When the lookahead is an End token, the data
-//! tile's `st` is promoted by +1 and both inputs are consumed.
-//!
-//! If the delayed head is already a tile with in-band `end`, the lookahead input is
-//! not peeked (avoids deadlock when lookahead is not yet available).
+//! Emulates Bluespec peek-next via Rotate feeding two inputs. The "delayed"
+//! input carries data; the other (lookahead) carries the next flit. When the
+//! lookahead head is [`Message::End`] (the sole stream terminator under the new
+//! End-token contract), the delayed data tile's `st` is promoted by +1 before
+//! being forwarded. The lookahead `End` is *not* consumed here — the next loop
+//! iteration swaps roles and consumes it as a primary, which terminates the
+//! operator.
 use dam::{
     channel::{PeekResult, Receiver, Sender},
     context::Context,
@@ -30,7 +30,6 @@ enum Delayed {
 #[context_macro]
 pub struct PromoteOuter {
     delayed: Delayed,
-    seen_end: bool,
     in1: Receiver<Message>,
     in2: Receiver<Message>,
     output: Sender<Message>,
@@ -44,7 +43,6 @@ impl PromoteOuter {
     ) -> Self {
         let s = Self {
             delayed: Delayed::In1,
-            seen_end: false,
             in1,
             in2,
             output,
@@ -54,20 +52,6 @@ impl PromoteOuter {
         s.in2.attach_receiver(&s);
         s.output.attach_sender(&s);
         s
-    }
-
-    fn primary(&self) -> &Receiver<Message> {
-        match self.delayed {
-            Delayed::In1 => &self.in1,
-            Delayed::In2 => &self.in2,
-        }
-    }
-
-    fn lookahead(&self) -> &Receiver<Message> {
-        match self.delayed {
-            Delayed::In1 => &self.in2,
-            Delayed::In2 => &self.in1,
-        }
     }
 
     fn finish_step(&mut self) {
@@ -94,54 +78,73 @@ impl Context for PromoteOuter {
             };
 
             match primary.peek() {
-                PeekResult::Closed => return,
+                PeekResult::Closed => {
+                    panic!("PromoteOuter: primary closed without Message::End");
+                }
                 PeekResult::Nothing(t) => {
                     advance_on_nothing(&self.time, t);
                     continue;
                 }
                 PeekResult::Something(ep) => match &ep.data {
-                    Message::Tile(t) if t.end => {
-                        wait_until(&self.time, ep.time);
-                        let cur = primary.dequeue(&self.time).unwrap().data;
-                        if let Message::Tile(mut t) = cur {
-                            t.st = t.st.saturating_add(1);
-                            t.end = true;
-                            enqueue_now(&self.time, &self.output, Message::Tile(t));
-                        }
-                        self.finish_step();
-                    }
                     Message::Tile(_) => match secondary.peek() {
-                        PeekResult::Closed => return,
+                        PeekResult::Closed => {
+                            panic!("PromoteOuter: secondary closed without Message::End");
+                        }
                         PeekResult::Nothing(t) => {
                             advance_on_nothing(&self.time, t);
                             continue;
                         }
                         PeekResult::Something(es) => {
-                            let next_is_end = es.data == Message::End;
+                            let next_is_end = matches!(es.data, Message::End);
                             wait_until(&self.time, ep.time.max(es.time));
                             let cur = primary.dequeue(&self.time).unwrap().data;
-                            if next_is_end {
-                                secondary.dequeue(&self.time).unwrap();
-                            }
+                            // Leave the `End` on `secondary`; the next loop
+                            // iteration swaps the roles and consumes it as a
+                            // primary `End`, terminating the operator.
                             if let Message::Tile(mut t) = cur {
-                                if t.end || next_is_end {
+                                if next_is_end {
                                     t.st = t.st.saturating_add(1);
-                                    t.end = true;
                                 }
                                 enqueue_now(&self.time, &self.output, Message::Tile(t));
                             }
                             self.finish_step();
                         }
                     },
-                    Message::End | Message::Ref(_) => {
+                    Message::End => {
+                        // Primary delivered End. Drain secondary for its End,
+                        // then forward End and return.
+                        wait_until(&self.time, ep.time);
+                        primary.dequeue(&self.time).unwrap();
+                        loop {
+                            match secondary.peek() {
+                                PeekResult::Closed => {
+                                    panic!("PromoteOuter: secondary closed without Message::End");
+                                }
+                                PeekResult::Nothing(t) => advance_on_nothing(&self.time, t),
+                                PeekResult::Something(es) => {
+                                    wait_until(&self.time, es.time);
+                                    let m = secondary.dequeue(&self.time).unwrap().data;
+                                    if matches!(m, Message::End) {
+                                        break;
+                                    }
+                                    // Any non-End message after the primary's
+                                    // End is a graph-shape bug.
+                                    panic!(
+                                        "PromoteOuter: secondary delivered {:?} after primary End",
+                                        m
+                                    );
+                                }
+                            }
+                        }
+                        enqueue_now(&self.time, &self.output, Message::End);
+                        self.time.incr_cycles(1);
+                        return;
+                    }
+                    Message::Ref(_) => {
                         wait_until(&self.time, ep.time);
                         let cur = primary.dequeue(&self.time).unwrap().data;
-                        match cur {
-                            Message::End => {}
-                            Message::Ref(r) => {
-                                enqueue_now(&self.time, &self.output, Message::Ref(r));
-                            }
-                            Message::Tile(_) => {}
+                        if let Message::Ref(r) = cur {
+                            enqueue_now(&self.time, &self.output, Message::Ref(r));
                         }
                         self.finish_step();
                     }

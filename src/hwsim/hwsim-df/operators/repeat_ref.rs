@@ -48,14 +48,63 @@ impl Context for RepeatRef {
     fn run(&mut self) {
         loop {
             match (self.data.peek(), self.rf.peek()) {
-                (PeekResult::Closed, _) | (_, PeekResult::Closed) => return,
+                (PeekResult::Closed, _) | (_, PeekResult::Closed) => {
+                    panic!("RepeatRef: input channel closed without Message::End");
+                }
                 (PeekResult::Nothing(t), _) => advance_on_nothing(&self.time, t),
                 (_, PeekResult::Nothing(t)) => advance_on_nothing(&self.time, t),
                 (PeekResult::Something(ed), PeekResult::Something(er)) => {
                     wait_until(&self.time, ed.time.max(er.time));
+                    if matches!(ed.data, Message::End) || matches!(er.data, Message::End) {
+                        // Drain both streams until each delivers End, then
+                        // forward a single End and return.
+                        let mut data_done = false;
+                        let mut rf_done = false;
+                        if matches!(ed.data, Message::End) {
+                            self.data.dequeue(&self.time).unwrap();
+                            data_done = true;
+                        }
+                        if matches!(er.data, Message::End) {
+                            self.rf.dequeue(&self.time).unwrap();
+                            rf_done = true;
+                        }
+                        while !data_done {
+                            match self.data.peek() {
+                                PeekResult::Closed => {
+                                    panic!("RepeatRef: data closed without Message::End");
+                                }
+                                PeekResult::Nothing(t) => advance_on_nothing(&self.time, t),
+                                PeekResult::Something(e) => {
+                                    wait_until(&self.time, e.time);
+                                    let m = self.data.dequeue(&self.time).unwrap().data;
+                                    if matches!(m, Message::End) {
+                                        data_done = true;
+                                    }
+                                }
+                            }
+                        }
+                        while !rf_done {
+                            match self.rf.peek() {
+                                PeekResult::Closed => {
+                                    panic!("RepeatRef: rf closed without Message::End");
+                                }
+                                PeekResult::Nothing(t) => advance_on_nothing(&self.time, t),
+                                PeekResult::Something(e) => {
+                                    wait_until(&self.time, e.time);
+                                    let m = self.rf.dequeue(&self.time).unwrap().data;
+                                    if matches!(m, Message::End) {
+                                        rf_done = true;
+                                    }
+                                }
+                            }
+                        }
+                        enqueue_now(&self.time, &self.output, Message::End);
+                        self.time.incr_cycles(1);
+                        return;
+                    }
                     let d_head = ed.data;
                     let Message::Tile(tr) = er.data else {
-                        // Ref or End on the ref channel — skip.
+                        // Ref on the ref channel — skip.
                         self.time.incr_cycles(1);
                         continue;
                     };
@@ -68,13 +117,11 @@ impl Context for RepeatRef {
                         let out = match d_head {
                             Message::Tile(mut td) => {
                                 td.st = 0;
-                                td.end = false;
                                 Message::Tile(td)
                             }
                             Message::Ref(mut r) => {
                                 r.st = 0;
                                 r.stop = false;
-                                r.end = false;
                                 r.dealloc = false;
                                 Message::Ref(r)
                             }
