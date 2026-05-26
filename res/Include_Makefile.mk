@@ -209,6 +209,10 @@ b_link: $(BDPI_OBJS)
 	  echo "Moving $(notdir $(B_SIM_EXE)).so -> $(B_SIM_EXE).so"; \
 	  mv "$(notdir $(B_SIM_EXE)).so" "$(B_SIM_EXE).so"; \
 	fi
+ifeq ($(OS),Darwin)
+	@codesign --sign - --force "$(B_SIM_EXE).so" 2>/dev/null || true
+	@codesign --sign - --force "$(B_SIM_EXE)" 2>/dev/null || true
+endif
 	@echo Linking for Bluesim finished
 
 # Interpose pthread_create to give Bluesim worker threads a 64MB stack

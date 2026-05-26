@@ -30,6 +30,7 @@ typedef TMax#(1, TLog#(TOTAL_VP_SPACE)) VP_SZ;
 typedef UInt#(VP_SZ) VirtualPointer;
 
 typedef 8 NUM_EVICT_RANKS;
+typedef UInt#(TMax#(1, TLog#(NUM_EVICT_RANKS))) EvictRank;
 
 typedef struct {
     LocKind  kind;
@@ -178,6 +179,13 @@ typedef struct {
     NextKind     kind;
 } LinkUpd deriving (Bits, Eq, FShow);
 
+typedef struct {
+    VirtualPointer prev_vp;
+    PMUFrameId     prev_idx;
+    VPReference    next_ref;
+    NextKind       kind;
+} LinkUpdLocal deriving (Bits, Eq, FShow);
+
 // ============================================================================
 // Inter-PMU message inner types (VP-based)
 // ============================================================================
@@ -261,7 +269,7 @@ typedef Bit#(SizeOf#(PMUNocMsg)) PMUNocBits;
 // ============================================================================
 
 typedef Bit#(SizeOf#(LoadBufEntry)) LoadBufEntryBits;
-typedef Bit#(SizeOf#(LinkUpd)) LinkUpdBits;
+typedef Bit#(SizeOf#(LinkUpdLocal)) LinkUpdBits;
 
 // ============================================================================
 // Message constructors

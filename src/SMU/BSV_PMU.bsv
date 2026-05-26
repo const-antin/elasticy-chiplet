@@ -244,7 +244,7 @@ module mkBSV_PMU#(
     FIFOF#(EcPatchBits) fifo_ec_patch <- mkSizedFIFOF(4);
     Reg#(Maybe#(EcPatchBits)) rg_ec_patch_overflow <- mkReg(tagged Invalid);
     FIFOF#(PMUSetId)                            fifo_evict_remove   <- mkSizedFIFOF(2);
-    FIFOF#(Tuple3#(PMUSetId, StopToken, VirtualPointer)) fifo_nbr_evict_insert <- mkSizedFIFOF(2);
+    FIFOF#(Tuple3#(PMUSetId, EvictRank, VirtualPointer)) fifo_nbr_evict_insert <- mkSizedFIFOF(2);
 
     // Eviction state machine
     Reg#(Bool)           rg_evicting       <- mkReg(False);
@@ -320,8 +320,8 @@ module mkBSV_PMU#(
     FIFOF#(PMUNocBits) noc_in_fifo  <- mkSizedFIFOF(valueOf(FIFO_CAP));
     FIFOF#(PMUNocBits) noc_out_fifo <- mkSizedFIFOF(valueOf(FIFO_CAP));
 
-    FIFOF#(PMUDeallocMsg) fifo_pending_remote_dealloc <- mkFIFOF;
-    FIFOF#(PMUDeallocMsg) fifo_ack_remote_dealloc    <- mkFIFOF;
+    FIFOF#(VPReference) fifo_pending_remote_dealloc <- mkFIFOF;
+    FIFOF#(VPReference) fifo_ack_remote_dealloc    <- mkFIFOF;
 
     FIFOF#(VirtualPointer)                   fifo_pending_ack_dealloc  <- mkSizedFIFOF(2);
     FIFOF#(VirtualPointer)                   fifo_pending_vp_free      <- mkSizedFIFOF(2);
@@ -465,18 +465,16 @@ module mkBSV_PMU#(
     // Apply link updates
     // ================================================================
     rule apply_link_update (link_upd_fifo.notEmpty);
-        LinkUpd u = unpack(link_upd_fifo.first);
+        LinkUpdLocal u = unpack(link_upd_fifo.first);
         link_upd_fifo.deq;
-        let prev_entry = v2p_read_C(u.prev.vp);
+        let prev_entry = v2p_read_C(u.prev_vp);
         if (!isValid(prev_entry))
-            $fatal(1, "PMU[%0d,%0d] apply_link_update: unmapped VP %0d", px, py, u.prev.vp);
+            $fatal(1, "PMU[%0d,%0d] apply_link_update: unmapped VP %0d", px, py, u.prev_vp);
         VPMapping prev_map = fromMaybe(unpack(0), prev_entry);
-        // $display("[%0t] DBG PMU[%0d,%0d] LINK_UPD: vp=%0d set=%0d idx=%0d kind=%0d",
-        //          $time, px, py, u.prev.vp, prev_map.set, u.prev.idx, u.kind);
         if (prev_map.kind == LOC_OFFCHIP) begin
             oc_nk_bram.portA.request.put(BRAMRequest {
                 write: True, responseOnWrite: False,
-                address: ocAddr(prev_map.set, u.prev.idx), datain: u.kind
+                address: ocAddr(prev_map.set, u.prev_idx), datain: u.kind
             });
             if (u.kind == NEXT_SET)
                 oc_np_bram.portA.request.put(BRAMRequest {
@@ -484,7 +482,7 @@ module mkBSV_PMU#(
                     address: truncate(pack(prev_map.set)), datain: u.next_ref
                 });
         end else begin
-            mem_nk.upd(onAddr(prev_map.set, u.prev.idx), u.kind);
+            mem_nk.upd(onAddr(prev_map.set, u.prev_idx), u.kind);
 
             if (u.kind == NEXT_SET) begin
                 mem_np.upd(truncate(pack(prev_map.set)), u.next_ref);
@@ -589,7 +587,7 @@ module mkBSV_PMU#(
         let tup = fifo_nbr_evict_insert.first;
         fifo_nbr_evict_insert.deq;
         PMUSetId phys_set = tpl_1(tup);
-        StopToken evict_rank = tpl_2(tup);
+        StopToken evict_rank = unpack(extend(pack(tpl_2(tup))));
         VirtualPointer vp = tpl_3(tup);
         if (evict_rank < fromInteger(valueOf(NUM_EVICT_RANKS))) begin
             ec_write(phys_set, EvictListEntry {
@@ -1393,13 +1391,13 @@ module mkBSV_PMU#(
         if (sl.eos)
             rg_pending_nk_none_on[1] <= tagged Valid onAddr(loc_map.set, loc.idx);
         if (loc.idx > 0)
-            link_upd_fifo.enq(pack(LinkUpd {
-                prev: makeVPLoc(loc.x, loc.y, loc.vp, loc.idx - 1),
+            link_upd_fifo.enq(pack(LinkUpdLocal {
+                prev_vp: loc.vp, prev_idx: loc.idx - 1,
                 next_ref: vpLocToRef(loc), kind: NEXT_FRAME
             }));
         Bool nbr_set_done = sl.eos || loc.idx == frpsMaxIdx(loc_map.kind);
         if (nbr_set_done && loc_map.kind == LOC_ONCHIP && fifo_nbr_evict_insert.notFull)
-            fifo_nbr_evict_insert.enq(tuple3(loc_map.set, sl.store_rank, loc.vp));
+            fifo_nbr_evict_insert.enq(tuple3(loc_map.set, unpack(truncate(pack(sl.store_rank))), loc.vp));
     endrule
 
     // ================================================================
@@ -1461,7 +1459,7 @@ module mkBSV_PMU#(
             PMUUpdMsg m = unpack(fifo_in_upd[d].first);
             if (m.hdr.target_x == px && m.hdr.target_y == py) begin
                 fifo_in_upd[d].deq;
-                link_upd_fifo.enq(pack(LinkUpd { prev: m.body.prev, next_ref: m.body.next_ref, kind: NEXT_SET }));
+                link_upd_fifo.enq(pack(LinkUpdLocal { prev_vp: m.body.prev.vp, prev_idx: m.body.prev.idx, next_ref: m.body.next_ref, kind: NEXT_SET }));
             end else begin
                 let next_dir = routingDirection(px, py, m.hdr.target_x, m.hdr.target_y);
                 if (next_dir matches tagged Valid .dd) begin
@@ -1716,7 +1714,7 @@ module mkBSV_PMU#(
         end
 
         Bool need_pending = False;
-        PMUDeallocMsg pending_msg = ?;
+        VPReference pending_ref = ?;
 
         if (dealloc_ref_0 matches tagged Valid .ref0) begin
             let ddir = routingDirection(px, py, ref0.x, ref0.y);
@@ -1725,16 +1723,16 @@ module mkBSV_PMU#(
                     msgDealloc(px, py, ref0, ref0.x, ref0.y)));
                 if (dealloc_ref_1 matches tagged Valid .ref1) begin
                     need_pending = True;
-                    pending_msg = msgDealloc(px, py, ref1, ref1.x, ref1.y);
+                    pending_ref = ref1;
                 end
             end else begin
                 need_pending = True;
-                pending_msg = msgDealloc(px, py, ref0, ref0.x, ref0.y);
+                pending_ref = ref0;
             end
         end
 
         if (need_pending)
-            fifo_pending_remote_dealloc.enq(pending_msg);
+            fifo_pending_remote_dealloc.enq(pending_ref);
 
         if (rg_space_resps_pending <= num_responses) begin
             rg_space_req_in_flight <= False;
@@ -1887,7 +1885,7 @@ module mkBSV_PMU#(
                         // $display("[%0t] DBG PMU[%0d,%0d] VP_ENQ(repoll_local): vp=%0d", $time, px, py, nf.vp);
                         fifo_pending_vp_free.enq(nf.vp);
                     end else begin
-                        fifo_pending_remote_dealloc.enq(msgDealloc(px, py, vpLocToRef(nf), nf.x, nf.y));
+                        fifo_pending_remote_dealloc.enq(vpLocToRef(nf));
                     end
                     rg_next_free <= tagged Valid makeVPLoc(px, py, v, 0);
                     rg_current_vp_ref <= tagged Valid makeVPRef(px, py, v);
@@ -2056,19 +2054,19 @@ module mkBSV_PMU#(
     // Drain pending remote dealloc
     // ================================================================
     rule drain_pending_dealloc;
-        PMUDeallocMsg dm = fifo_pending_remote_dealloc.first;
-        let dir = routingDirection(px, py, dm.hdr.target_x, dm.hdr.target_y);
+        VPReference vr = fifo_pending_remote_dealloc.first;
+        let dir = routingDirection(px, py, vr.x, vr.y);
         if (dir matches tagged Valid .dd) begin
-            fifo_out_dealloc[pack(dd)].enq(pack(dm));
+            fifo_out_dealloc[pack(dd)].enq(pack(msgDealloc(px, py, vr, vr.x, vr.y)));
             fifo_pending_remote_dealloc.deq;
         end
     endrule
 
     rule drain_ack_remote_dealloc;
-        PMUDeallocMsg dm = fifo_ack_remote_dealloc.first;
-        let dir = routingDirection(px, py, dm.hdr.target_x, dm.hdr.target_y);
+        VPReference vr = fifo_ack_remote_dealloc.first;
+        let dir = routingDirection(px, py, vr.x, vr.y);
         if (dir matches tagged Valid .dd) begin
-            fifo_out_dealloc[pack(dd)].enq(pack(dm));
+            fifo_out_dealloc[pack(dd)].enq(pack(msgDealloc(px, py, vr, vr.x, vr.y)));
             fifo_ack_remote_dealloc.deq;
         end
     endrule
@@ -2207,7 +2205,7 @@ module mkBSV_PMU#(
             if (last_frame && e_local) begin
                 fifo_pending_ack_dealloc.enq(e.loc.vp);
             end else if (last_frame && !e_local) begin
-                fifo_ack_remote_dealloc.enq(msgDealloc(px, py, vpLocToRef(e.loc), e.loc.x, e.loc.y));
+                fifo_ack_remote_dealloc.enq(vpLocToRef(e.loc));
             end
         end
 
