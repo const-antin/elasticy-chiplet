@@ -31,16 +31,28 @@ OUTPUT_STEM = "elasticy_attention_layernorm"
 
 DEFAULT_SEED = 42
 
+# Execution phases (group_id == phase index). The fabric reconfigures
+# between phases at runtime; phase boundaries are derived from group_id.
+PHASE_QKV = 1
+PHASE_ATTN = 2
+
+PHASE_NAMES: dict[int, str] = {
+    PHASE_QKV: "qkv",
+    PHASE_ATTN: "attn_layernorm",
+}
+
 
 def build_graph(seed: int = DEFAULT_SEED) -> MultiDiGraph:
     torch.manual_seed(seed)
     np.random.seed(seed)
-    QK_GEN = 1
-    V_GEN = 2
-    QKT = 3
-    SOFTMAX = 4
-    MUL_V = 5
-    LAYERNORM = 6
+    # Backwards-compat aliases so the structure of the body reads naturally;
+    # all of these map onto the two execution phases declared above.
+    QK_GEN = PHASE_QKV
+    V_GEN = PHASE_QKV
+    QKT = PHASE_ATTN
+    SOFTMAX = PHASE_ATTN
+    MUL_V = PHASE_ATTN
+    LAYERNORM = PHASE_ATTN
 
     # Input configuration
     n = 64  # We can vary this and use it for the same configuration
