@@ -3,7 +3,8 @@
 End-to-end flow orchestrator for STeP → hwsim → elasticy.
 
 Artifacts under --out-dir (default example/out/<program>/): step/ (STeP .pb, .npy,
-sim outputs, graph viz), hex/ (npy_to_hex), hwsim/ (PnR/dfsim). See scripts/example_out_layout.py.
+sim outputs, graph viz, step_perf_gantt.html), hex/ (npy_to_hex), hwsim/ (PnR/dfsim,
+dfsim_gantt.html). See scripts/example_out_layout.py.
 
 Flags (combine freely, no flags = run full pipeline including dfsim):
   -c  compile    STeP program → graph.pb + .npy tensors
@@ -17,10 +18,12 @@ Flags (combine freely, no flags = run full pipeline including dfsim):
                  0 for no deadline; or pass --dfsim-timeout-secs from this script.
   -x  hex        Convert .npy → .hex for elasticy IO
   -e  elasticy   Run Bluesim (Phase A: instructions.hex, Phase B: full system)
-  -a  analysis   Cross-sim IO report (analyze_cross_sim_io → analysis/analysis_report.json);
+  -a  analysis   Cross-sim IO report (analyze_cross_sim_io → analysis/analysis_report.json)
+                 plus roofline HTML (analysis/roofline.html);
                  included in the default no-flag flow (use explicit flags to skip it)
-  -v  visualize  Cross-sim visualizations (timeline, heatmap, waterfall, roofline → analysis/*.html);
-                 included in the default no-flag flow
+  -v  visualize  Roofline plot only (analysis/roofline.html); same as -a today
+  Gantt charts (step/step_perf_gantt.html, hwsim/dfsim_gantt.html) are built automatically
+  after -s / -d when trace JSON exists, and refreshed on -a / -v / default full flow.
 
 Examples:
   python3 scripts/run_flow.py tiny_linear          # full flow (c+s+d+p+x+e+a+v)
@@ -28,7 +31,9 @@ Examples:
   python3 scripts/run_flow.py tiny_linear -cspxea  # through analysis, skip dfsim
   python3 scripts/run_flow.py tiny_linear -pe      # PnR + elasticy only
   python3 scripts/run_flow.py tiny_linear -cspdxeav # all stages named explicitly
-  python3 scripts/run_flow.py tiny_linear -csda    # compile + sim + dfsim + analysis
+  python3 scripts/run_flow.py tiny_linear -csda    # compile + sim + dfsim + analysis (+ roofline)
+  python3 scripts/run_flow.py tiny_linear -cs -dv --dfsim-timeout-secs 60
+  python3 scripts/run_flow.py tiny_linear -cs -dv --dfsim-timeout-secs 60 --detailed-step-perf
 """
 
 from __future__ import annotations
@@ -122,7 +127,13 @@ def stage_compile(program: str, out_dir: Path, seed: int) -> bool:
     return rc == 0
 
 
-def stage_simulate(program: str, out_dir: Path, seed: int) -> bool:
+def stage_simulate(
+    program: str,
+    out_dir: Path,
+    seed: int,
+    *,
+    detailed_step_perf: bool = False,
+) -> bool:
     """Stage -s: run step_perf golden simulation."""
     print("\n[stage: simulate]")
     trace_file = step_dir(out_dir) / "step_perf_aw_trace.jsonl"
@@ -133,11 +144,19 @@ def stage_simulate(program: str, out_dir: Path, seed: int) -> bool:
     env["STEP_PERF_TRACE"] = "jsonl"
     env["STEP_PERF_TRACE_FILE"] = str(full_trace_file)
     env["STEP_PERF_GRAPH_JSON"] = str(graph_json_file)
-    rc = run(
-        [sys.executable, str(REPO_ROOT / "scripts" / "build_and_simulate.py"),
-         program, "--out-dir", str(out_dir), "--seed", str(seed), "--simulate"],
-        env=env,
-    )
+    cmd = [
+        sys.executable,
+        str(REPO_ROOT / "scripts" / "build_and_simulate.py"),
+        program,
+        "--out-dir",
+        str(out_dir),
+        "--seed",
+        str(seed),
+        "--simulate",
+    ]
+    if detailed_step_perf:
+        cmd.append("--detailed-step-perf")
+    rc = run(cmd, env=env)
     if rc == 0:
         if trace_file.exists():
             print(f"  [simulate] wrote {trace_file}")
@@ -173,6 +192,45 @@ def _resolve_pb(out_dir: Path) -> Path | None:
         print(f"  error: {pb_path} missing (run -c first)", file=sys.stderr)
         return None
     return pb_path
+
+
+def refresh_dfsim_viz(out_dir: Path) -> bool:
+    """Build hwsim/dfsim_viz.html from existing dfsim_graph.json + dfsim_trace.jsonl."""
+    hwsim_out = hwsim_dir(out_dir)
+    trace_file = hwsim_out / "dfsim_trace.jsonl"
+    graph_file = hwsim_out / "dfsim_graph.json"
+    viz_script = REPO_ROOT / "hwsim" / "tools" / "visualize_df_sim.py"
+    viz_html = hwsim_out / "dfsim_viz.html"
+
+    if not viz_script.exists():
+        print("  [dfsim-viz] skipped: visualize_df_sim.py not found", file=sys.stderr)
+        return False
+    if not trace_file.exists() or not graph_file.exists():
+        print(
+            "  [dfsim-viz] skipped: missing dfsim_trace.jsonl or dfsim_graph.json "
+            f"(run -d / dfsim stage for {out_dir.name})",
+            file=sys.stderr,
+        )
+        return False
+
+    print("  [dfsim-viz] generating visualization …")
+    rc_viz = run(
+        [
+            sys.executable,
+            str(viz_script),
+            "--graph",
+            str(graph_file),
+            "--trace",
+            str(trace_file),
+            "-o",
+            str(viz_html),
+        ],
+    )
+    if rc_viz == 0 and viz_html.exists():
+        print(f"  [dfsim-viz] wrote {viz_html}")
+        return True
+    print("  [dfsim-viz] visualization failed", file=sys.stderr)
+    return False
 
 
 def stage_dfsim(out_dir: Path, timeout_secs: int | None = None) -> bool:
@@ -217,19 +275,7 @@ def stage_dfsim(out_dir: Path, timeout_secs: int | None = None) -> bool:
         for f in (trace_file, graph_file):
             if f.exists():
                 print(f"  [dfsim] wrote {f}")
-
-        viz_script = REPO_ROOT / "hwsim" / "tools" / "visualize_df_sim.py"
-        viz_html = hwsim_out / "dfsim_viz.html"
-        if viz_script.exists() and trace_file.exists() and graph_file.exists():
-            print("  [dfsim] generating visualization …")
-            rc_viz = run(
-                [sys.executable, str(viz_script),
-                 "--graph", str(graph_file),
-                 "--trace", str(trace_file),
-                 "-o", str(viz_html)],
-            )
-            if rc_viz == 0 and viz_html.exists():
-                print(f"  [dfsim] wrote {viz_html}")
+        refresh_dfsim_viz(out_dir)
 
     return rc == 0
 
@@ -296,13 +342,40 @@ def stage_analysis(out_dir: Path, hw_tile: str,
 
 
 def stage_visualize(out_dir: Path) -> bool:
-    """Stage -v: cross-simulator visualizations (timeline, heatmap, waterfall, roofline)."""
+    """Stage -v: cross-simulator roofline plot (analysis/roofline.html)."""
     print("\n[stage: visualize]")
     rc = run(
         [sys.executable,
          str(REPO_ROOT / "scripts" / "visualize_cross_sim.py"),
          "--out-dir", str(out_dir)],
     )
+    return rc == 0
+
+
+def stage_gantt(out_dir: Path) -> bool:
+    """Build filtered Gantt HTML from step_perf / dfsim trace JSONL (non-fatal if traces missing)."""
+    print("\n[stage: gantt]")
+    script = REPO_ROOT / "scripts" / "gantt_from_trace.py"
+    if not script.is_file():
+        print("  [gantt] skipped: gantt_from_trace.py not found", file=sys.stderr)
+        return True
+
+    sd = step_dir(out_dir)
+    hd = hwsim_dir(out_dir)
+    has_step = (sd / "step_perf_trace.jsonl").is_file() and (sd / "step_perf_graph.json").is_file()
+    has_dfsim = (hd / "dfsim_trace.jsonl").is_file() and (hd / "dfsim_graph.json").is_file()
+    if not has_step and not has_dfsim:
+        print("  [gantt] skipped: no trace/graph JSON (run -s and/or -d first)")
+        return True
+
+    rc = run(
+        [sys.executable, str(script), "--out-dir", str(out_dir)],
+    )
+    if rc == 0:
+        if has_step and (sd / "step_perf_gantt.html").is_file():
+            print(f"  [gantt] wrote {sd / 'step_perf_gantt.html'}")
+        if has_dfsim and (hd / "dfsim_gantt.html").is_file():
+            print(f"  [gantt] wrote {hd / 'dfsim_gantt.html'}")
     return rc == 0
 
 
@@ -383,12 +456,12 @@ def main() -> None:
     parser.add_argument(
         "-a",
         action="store_true",
-        help="analysis: analyze_cross_sim_io (default when no stage flags; needs -s; full flow refreshes dfsim for correlation)",
+        help="analysis: analyze_cross_sim_io + roofline HTML (default when no stage flags; needs -s for step_perf roofline point)",
     )
     parser.add_argument(
         "-v",
         action="store_true",
-        help="visualize: cross-sim visualizations (timeline, heatmap, waterfall, roofline)",
+        help="visualize: roofline plot (analysis/roofline.html)",
     )
     parser.add_argument(
         "--hw-tile",
@@ -397,6 +470,14 @@ def main() -> None:
         help="PR,PC for analysis shape normalization (analysis stage; default: 16,16)",
     )
     parser.add_argument("--seed", type=int, default=42, help="RNG seed (default: 42)")
+    parser.add_argument(
+        "--detailed-step-perf",
+        action="store_true",
+        help=(
+            "With -s: step_perf numerical golden checking (slow). "
+            "Without this flag, -s uses perf-only step_perf (functional_sim=False)."
+        ),
+    )
     parser.add_argument("--out-dir", type=Path, default=None, help="Output directory")
     parser.add_argument(
         "--dfsim-timeout-secs",
@@ -429,6 +510,8 @@ def main() -> None:
     timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     flags = "".join(f for f in "cspdxeav" if getattr(args, f))
     print(f"[run_flow] {timestamp}  program={args.program}  flags=-{flags or '(all)'}  seed={args.seed}")
+    if args.detailed_step_perf:
+        print("[run_flow] step_perf: detailed (functional_sim=True)")
     print(f"[run_flow] log → {log_path}")
 
     # No flags = run all stages (including dfsim)
@@ -436,15 +519,26 @@ def main() -> None:
 
     ok = True
     elasticy_log: Path | None = None
+    ran_dfsim = False
 
     if run_all or args.c:
         ok = stage_compile(args.program, out_dir, args.seed) and ok
 
     if run_all or args.s:
-        ok = stage_simulate(args.program, out_dir, args.seed) and ok
+        ok = stage_simulate(
+            args.program,
+            out_dir,
+            args.seed,
+            detailed_step_perf=args.detailed_step_perf,
+        ) and ok
+        if ok:
+            stage_gantt(out_dir)
 
     if run_all or args.d:
+        ran_dfsim = True
         ok = stage_dfsim(out_dir, timeout_secs=args.dfsim_timeout_secs) and ok
+        if ok:
+            stage_gantt(out_dir)
 
     if run_all or args.p:
         ok = stage_pnr(out_dir, dfsim=False) and ok
@@ -466,8 +560,20 @@ def main() -> None:
             ignore_performance=args.ignore_performance,
         ) and ok
 
-    if run_all or args.v:
+  # Visualizations (roofline, etc.) run with -a or -v, or in the default full flow.
+    if run_all or args.a or args.v:
         ok = stage_visualize(out_dir) and ok
+
+    # Gantt charts from trace JSONL; refresh when -a/-v without re-running -s/-d.
+    if run_all or args.a or args.v:
+        stage_gantt(out_dir)
+
+    # dfsim_viz.html is only written by visualize_df_sim.py (not -a/-v roofline).
+    # Refresh when trace exists but this run did not re-run dfsim (e.g. -a only after
+    # editing the visualizer, or opening another program's stale HTML).
+    if not ran_dfsim and (run_all or args.a or args.v):
+        print("\n[stage: dfsim-viz refresh]")
+        refresh_dfsim_viz(out_dir)
 
     if ok:
         print(f"\nAll stages completed successfully → {out_dir}")
