@@ -51,7 +51,8 @@ def _ensure_step_tl_paths() -> Path:
             file=sys.stderr,
         )
         sys.exit(1)
-    for p in (st, st / "step_py", st / "sim", st / "proto"):
+    st_root = root / "step_tl"
+    for p in (st, st / "step_py", st / "sim", st / "proto", st_root):
         s = str(p)
         if s not in sys.path:
             sys.path.insert(0, s)

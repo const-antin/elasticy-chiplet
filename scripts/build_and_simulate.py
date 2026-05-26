@@ -48,7 +48,8 @@ def _ensure_step_tl_paths() -> None:
             file=sys.stderr,
         )
         sys.exit(1)
-    for p in (st, st / "step_py", st / "sim", st / "proto"):
+    st_root = root / "step_tl"
+    for p in (st, st / "step_py", st / "sim", st / "proto", st_root):
         s = str(p)
         if s not in sys.path:
             sys.path.insert(0, s)
@@ -84,8 +85,20 @@ def compile_program(program_name: str, out_dir: Path, seed: int) -> Path:
 
         from sim import serialize  # noqa: PLC0415
         pb_path = sd / f"{stem}.pb"
-        serialize(graph, str(pb_path), True)
-        print(f"[compile] wrote {pb_path}")
+        phase_names = getattr(mod, "PHASE_NAMES", None)
+        if phase_names is not None:
+            if not isinstance(phase_names, dict) or not all(
+                isinstance(k, int) and isinstance(v, str) for k, v in phase_names.items()
+            ):
+                raise TypeError(
+                    f"PHASE_NAMES in programs.{program_name} must be dict[int, str]; "
+                    f"got {phase_names!r}"
+                )
+        serialize(graph, str(pb_path), True, phases=phase_names)
+        print(
+            f"[compile] wrote {pb_path}"
+            + (f"  (phases: {list(phase_names.values())})" if phase_names else "")
+        )
 
         from utils.draw_graph import save_graph_format  # noqa: PLC0415
         save_graph_format(graph, str(graph_dir / stem), ["svg", "dot"])
@@ -94,6 +107,11 @@ def compile_program(program_name: str, out_dir: Path, seed: int) -> Path:
 
     config = {"program": program_name, "seed": seed, "stem": stem}
 
+    if phase_names:
+        config["phases"] = [
+            {"group_id": gid, "name": name} for gid, name in phase_names.items()
+        ]
+
     tile_info = _extract_tile_info(graph)
     if tile_info:
         config.update(tile_info)
@@ -101,6 +119,16 @@ def compile_program(program_name: str, out_dir: Path, seed: int) -> Path:
     config_path = sd / "config.json"
     config_path.write_text(json.dumps(config, indent=2) + "\n")
     return pb_path
+
+
+def _json_safe_dim(dim) -> int | str:
+    """Tile dims may be int or DynDim; config.json must be JSON-serializable."""
+    if isinstance(dim, int):
+        return dim
+    try:
+        return int(dim)
+    except (TypeError, ValueError):
+        return str(dim)
 
 
 def _extract_tile_info(graph) -> dict:
@@ -115,9 +143,9 @@ def _extract_tile_info(graph) -> dict:
             in1_shape = get_stream(node.in1).stream_dtype.shape  # (m, k)
             in2_shape = get_stream(node.in2).stream_dtype.shape  # (k, n)
             info["step_tile_sizes"] = {
-                "m": in1_shape[0],
-                "k": in1_shape[1],
-                "n": in2_shape[1],
+                "m": _json_safe_dim(in1_shape[0]),
+                "k": _json_safe_dim(in1_shape[1]),
+                "n": _json_safe_dim(in2_shape[1]),
             }
         except Exception:
             pass
@@ -125,7 +153,7 @@ def _extract_tile_info(graph) -> dict:
     return {}
 
 
-def simulate_program(pb_path: Path, out_dir: Path) -> None:
+def simulate_program(pb_path: Path, out_dir: Path, *, detailed_step_perf: bool = False) -> None:
     """Run step_perf simulation and write golden.json."""
     try:
         import step_perf  # noqa: F401, PLC0415
@@ -150,7 +178,10 @@ def simulate_program(pb_path: Path, out_dir: Path) -> None:
         per_channel_outstanding=1,
         per_channel_start_up_time=14,
     )
-    sim_config = SimConfig(channel_depth=1, functional_sim=True, mock_bf16=False)
+    functional_sim = detailed_step_perf
+    sim_config = SimConfig(channel_depth=1, functional_sim=functional_sim, mock_bf16=False)
+    mode = "detailed (functional_sim=True)" if functional_sim else "fast (functional_sim=False)"
+    print(f"[simulate] step_perf mode: {mode}")
 
     sd = step_dir(out_dir)
     aw_trace = sd / "step_perf_aw_trace.jsonl"
@@ -189,6 +220,7 @@ def simulate_program(pb_path: Path, out_dir: Path) -> None:
         "duration_ms": duration_ms,
         "duration_s": duration_s,
         "host_elapsed_s": elapsed,
+        "functional_sim": functional_sim,
     }
     golden_path = sd / "golden.json"
     golden_path.write_text(json.dumps(golden, indent=2) + "\n")
@@ -214,13 +246,18 @@ def main() -> None:
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--simulate", action="store_true", help="Also run step_perf simulation")
+    parser.add_argument(
+        "--detailed-step-perf",
+        action="store_true",
+        help="Numerical golden checking in step_perf (default: perf-only)",
+    )
     args = parser.parse_args()
 
     _ensure_step_tl_paths()
     pb_path = compile_program(args.program, args.out_dir, args.seed)
 
     if args.simulate:
-        simulate_program(pb_path, args.out_dir)
+        simulate_program(pb_path, args.out_dir, detailed_step_perf=args.detailed_step_perf)
 
 
 if __name__ == "__main__":

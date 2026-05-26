@@ -63,6 +63,21 @@ Options: `--seed 42`, `--out-dir <path>`.
 
 Add a file under `example/programs/` exposing `build_graph(seed=42) -> MultiDiGraph`. See `tiny_linear.py`.
 
+### MoE integration tests (smaller Mixtral)
+
+Static and dynamic tiling + config time-multiplexing live under `tests/` (see `tests/README.md`):
+
+```bash
+make test-mixtral-timeshare
+# or: pytest tests/test_smaller_mixtral_timeshare.py -s --mixtral-hw-serialize
+
+# Full integrated flow (compile + dfsim + analysis):
+python3.11 scripts/run_flow.py test_elasticy_timeshare_mixtral -cda
+
+# MoE dfsim with real SelectGen / tensor hex (not random placeholders):
+python3.11 scripts/run_flow.py test_elasticy_timeshare_mixtral -cda --dfsim-real-hex
+```
+
 ### Output
 
 ```
