@@ -188,7 +188,7 @@ impl Default for PrepackDfSimConfig {
     fn default() -> Self {
         Self {
             reader_hex_base_dir: None,
-            channel_capacity: 1024,
+            channel_capacity: 4096,
             fallback_tile_count: 4,
             reader_dynamic_extent: 8,
             max_reader_tiles: 16 * 1024 * 1024,
@@ -1407,7 +1407,9 @@ pub fn attach_prepack_df_simulation<'a>(
                 out,
                 re.partition_indices.clone(),
                 re.idx_lo,
+                re.idx_hi,
                 hold_rank,
+                id,
             ));
             continue;
         }

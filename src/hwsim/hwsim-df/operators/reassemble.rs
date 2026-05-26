@@ -1,9 +1,40 @@
 #![allow(unused_imports)]
 
 //! DAM [`Context`] — see crate-level `operators` docs.
-//! Selector `Tile.data` must be **one-hot** (exactly one bit set); see [`super::one_hot_routing`].
-//! When `hold_rank > 0`, the selector is only dequeued when an input token’s stop rank is `>= hold_rank`
-//! (symmetric to [`super::Partition`] / BSV `sel_accept_wire`).
+//!
+//! ## Per-port locking semantics
+//!
+//! Each selector iteration runs the equivalent of:
+//!
+//! ```text
+//! let sel = selector.deq();
+//! for port in sel.selected_ports() {
+//!     while inputs[port].peek().st <= hold_rank {
+//!         let out_st = min(in.st, hold_rank);
+//!         output.enq(in with st = out_st);
+//!         if in.st >= hold_rank { break; }
+//!     }
+//! }
+//! ```
+//!
+//! Concretely:
+//!
+//! 1. **Dequeue the selector first.** The selector `Tile.data` may be
+//!    multi-hot; every set bit `g` whose
+//!    [`super::one_hot_routing::reassemble_port`] resolves inside this node
+//!    becomes a selected port. Bits that resolve elsewhere are ignored.
+//! 2. **For each selected port (in ascending bit order)**, lock onto that
+//!    single input and drain it. Each dequeued flit is emitted with its `st`
+//!    capped at `hold_rank` (`out_st = st.min(hold_rank)`). The drain stops
+//!    after the boundary flit (`st >= hold_rank`) is emitted, or when the
+//!    port produces an in-band [`Message::End`].
+//! 3. **No clamp-to-`hold_rank-1`**, no held-by-one buffer: every per-port
+//!    boundary stays at `st = hold_rank` in the output. A downstream
+//!    Reassemble will see one boundary per drained port, in lock order.
+//!
+//! The selector is dequeued at the **start** of the iteration, so the upstream
+//! broadcast is freed immediately and the lock state lives entirely inside the
+//! `for` loop above.
 use dam::{
     channel::{PeekResult, Receiver, Sender},
     context::Context,
@@ -12,12 +43,30 @@ use dam::{
 };
 
 use crate::hwsim::hwsim_df::{
-    data::Message,
+    data::{Message, Ref, TaggedTile},
     operators::{
-        helpers::{advance_on_nothing, enqueue_now, message_stop_rank, wait_until},
-        one_hot_routing::{global_one_hot_index, reassemble_port},
+        helpers::{advance_on_nothing, enqueue_now, wait_until},
+        one_hot_routing::reassemble_port,
     },
 };
+
+/// Cap a data flit's `st` at `hold_rank` so per-port boundary tokens land at
+/// exactly `st = hold_rank` regardless of how the upstream tagged them. Used
+/// once per dequeued data flit on the lock-and-drain path. `Message::End` is
+/// never produced through here.
+fn cap_out_st(msg: Message, hold_rank: u8) -> Message {
+    match msg {
+        Message::Tile(t) => Message::Tile(TaggedTile {
+            st: t.st.min(hold_rank),
+            ..t
+        }),
+        Message::Ref(r) => Message::Ref(Ref {
+            st: r.st.min(hold_rank),
+            ..r
+        }),
+        Message::End => Message::End,
+    }
+}
 
 #[context_macro]
 pub struct Reassemble {
@@ -26,18 +75,31 @@ pub struct Reassemble {
     output: Sender<Message>,
     partition_indices: Vec<usize>,
     idx_lo: usize,
+    /// Inclusive upper bound of the selector-bit range owned by this
+    /// Reassemble. Combined with `idx_lo` and `partition_indices` this
+    /// gives each input port a contiguous half-open `[lo, hi)` range of
+    /// global selector bits — see [`reassemble_port`]. Required so that
+    /// at hierarchical inner levels (where `partition_indices` is sparse
+    /// because `stride > 1`) interior bits resolve correctly via range
+    /// match instead of exact match.
+    idx_hi: usize,
     /// Drain selected port until `st >= hold_rank`, then consume next selector.
     hold_rank: u8,
+    /// IR graph node id, used purely as a label in instrumentation prints.
+    id: usize,
 }
 
 impl Reassemble {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         inputs: Vec<Receiver<Message>>,
         sel: Receiver<Message>,
         output: Sender<Message>,
         partition_indices: Vec<usize>,
         idx_lo: usize,
+        idx_hi: usize,
         hold_rank: u8,
+        id: usize,
     ) -> Self {
         let s = Self {
             inputs,
@@ -45,7 +107,9 @@ impl Reassemble {
             output,
             partition_indices,
             idx_lo,
+            idx_hi,
             hold_rank,
+            id,
             context_info: ContextInfo::default(),
         };
         for i in &s.inputs {
@@ -54,6 +118,19 @@ impl Reassemble {
         s.sel.attach_receiver(&s);
         s.output.attach_sender(&s);
         s
+    }
+
+    /// Reverse of [`super::one_hot_routing::reassemble_port`]: local port → global
+    /// selector bit, derived from the metadata baked into this Reassemble.
+    fn global_index_for_port(&self, port: usize) -> Option<usize> {
+        let n = self.inputs.len();
+        if self.partition_indices.len() == n {
+            self.partition_indices.get(port).copied()
+        } else if port == 0 {
+            Some(self.idx_lo)
+        } else {
+            self.partition_indices.get(port - 1).copied()
+        }
     }
 }
 
@@ -64,14 +141,83 @@ impl Context for Reassemble {
         if self.inputs.is_empty() {
             return;
         }
+        let n_inputs = self.inputs.len();
+        let mut ended: Vec<bool> = vec![false; n_inputs];
+        let mut sel_ended = false;
+        // Per-input counter of completed full logical tiles (each time the leaf
+        // drains a selected input from a token whose `st >= hold_rank`).
+        let mut tiles_per_port: Vec<usize> = vec![0; n_inputs];
+        let mut sel_iterations: usize = 0;
+        println!(
+            "[Reassemble n{}] start: inputs={} idx_lo={} idx_hi={} partition_indices={:?} hold_rank={}",
+            self.id,
+            n_inputs,
+            self.idx_lo,
+            self.idx_hi,
+            self.partition_indices,
+            self.hold_rank
+        );
+
+        // Helper: check whether all data inputs have finished. Once true and
+        // the selector channel is also ended, emit End and exit the run loop.
         loop {
+            // First absorb any End that may already be sitting on a data input,
+            // so a closed-after-End check happens deterministically.
+            for k in 0..self.inputs.len() {
+                if ended[k] {
+                    continue;
+                }
+                if let PeekResult::Something(el) = self.inputs[k].peek() {
+                    if matches!(el.data, Message::End) {
+                        wait_until(&self.time, el.time);
+                        self.inputs[k].dequeue(&self.time).unwrap();
+                        ended[k] = true;
+                        let g = self
+                            .global_index_for_port(k)
+                            .map(|g| g.to_string())
+                            .unwrap_or_else(|| "?".to_string());
+                        println!(
+                            "[Reassemble n{}] input[{}] (global={}) END after {} full tiles",
+                            self.id, k, g, tiles_per_port[k]
+                        );
+                        self.time.incr_cycles(1);
+                    }
+                }
+            }
+            if ended.iter().all(|&b| b) && sel_ended {
+                println!(
+                    "[Reassemble n{}] DONE after {} selector iterations; tiles_per_input={:?}",
+                    self.id, sel_iterations, tiles_per_port
+                );
+                enqueue_now(&self.time, &self.output, Message::End);
+                self.time.incr_cycles(1);
+                return;
+            }
+
             match self.sel.peek() {
                 PeekResult::Closed => {
-                    enqueue_now(&self.time, &self.output, Message::End);
-                    return;
+                    if sel_ended {
+                        // Selector channel was drained earlier (we dequeued `End`).
+                        // The remaining work is to wait for the data inputs' Ends
+                        // and then emit our own trailing End above.
+                        self.time.incr_cycles(1);
+                        continue;
+                    }
+                    panic!("Reassemble: sel channel closed without Message::End");
                 }
                 PeekResult::Nothing(t) => advance_on_nothing(&self.time, t),
                 PeekResult::Something(el_sel) => {
+                    if matches!(el_sel.data, Message::End) {
+                        wait_until(&self.time, el_sel.time);
+                        self.sel.dequeue(&self.time).unwrap();
+                        sel_ended = true;
+                        self.time.incr_cycles(1);
+                        continue;
+                    }
+                    let sel_mask: u128 = match &el_sel.data {
+                        Message::Tile(t) => t.tile.data,
+                        _ => 0,
+                    };
                     let ports = match &el_sel.data {
                         Message::Tile(t) => {
                             let bits = t.tile.data;
@@ -87,96 +233,113 @@ impl Context for Reassemble {
                                     g,
                                     self.inputs.len(),
                                     &self.partition_indices,
-                                    self.idx_lo, 
+                                    self.idx_lo,
+                                    self.idx_hi,
                                 ) {
                                     ps.push(p);
                                 }
                             }
                             ps
                         }
-                        Message::Ref(_) | Message::End => {
-                            panic!("Reassemble: selector must be Tile with one-hot data, got Ref/End")
+                        Message::Ref(_) => {
+                            panic!("Reassemble: selector must be Tile with one-hot data, got Ref")
                         }
+                        Message::End => unreachable!(),
                     };
+                    let sel_time = el_sel.time;
+
+                    // Dequeue the selector up front (pseudocode step 1:
+                    // `let sel = selector.deq()`). The lock state lives
+                    // entirely inside the `for` loop below.
+                    wait_until(&self.time, sel_time);
+                    self.sel.dequeue(&self.time).unwrap();
+                    sel_iterations += 1;
+
                     if ports.is_empty() {
-                        wait_until(&self.time, el_sel.time);
-                        self.sel.dequeue(&self.time).unwrap();
+                        // No bits map to local ports — selector consumed,
+                        // move on to the next iteration.
                         self.time.incr_cycles(1);
                         continue;
                     }
-                    // Wait for at least one port to be ready before consuming selector.
-                    match self.inputs[ports[0]].peek() {
-                        PeekResult::Closed => {
-                            enqueue_now(&self.time, &self.output, Message::End);
-                            return;
+
+                    // Per-port lock-and-drain.
+                    //
+                    //   for port in ports {
+                    //     while peek(port).st <= hold_rank {
+                    //       enqueue with st = min(in.st, hold_rank);
+                    //       if in.st >= hold_rank { break; }
+                    //     }
+                    //   }
+                    //
+                    // While locked we never peek any other input — we just
+                    // wait if the locked port has nothing. Each per-port
+                    // boundary keeps `st = hold_rank` in the output (no
+                    // clamp-to-`hold_rank - 1`, no held-by-one buffer).
+                    for &port in &ports {
+                        if ended[port] {
+                            panic!(
+                                "Reassemble n{}: selector mask 0x{:x} selects port {} (global {:?}) but that input has already ended",
+                                self.id,
+                                sel_mask,
+                                port,
+                                self.global_index_for_port(port)
+                            );
                         }
-                        PeekResult::Nothing(t2) => advance_on_nothing(&self.time, t2),
-                        PeekResult::Something(el_first) => {
-                            wait_until(&self.time, el_sel.time.max(el_first.time));
-                            let mut pending = ports;
-                            let mut sel_dequeued = false;
-                            while !pending.is_empty() {
-                                let mut advanced = false;
-                                let mut i = 0;
-                                while i < pending.len() {
-                                    let port = pending[i];
-                                    match self.inputs[port].peek() {
-                                        PeekResult::Closed => {
-                                            enqueue_now(
-                                                &self.time,
-                                                &self.output,
-                                                Message::End,
-                                            );
-                                            return;
-                                        }
-                                        PeekResult::Something(el_d) => {
-                                            wait_until(&self.time, el_d.time);
-                                            if !sel_dequeued {
-                                                let at_boundary = self.hold_rank == 0
-                                                    || message_stop_rank(&el_d.data)
-                                                        >= self.hold_rank;
-                                                if at_boundary {
-                                                    self.sel.dequeue(&self.time).unwrap();
-                                                    sel_dequeued = true;
-                                                }
-                                            }
-                                            let m = self.inputs[port]
-                                                .dequeue(&self.time)
-                                                .unwrap()
-                                                .data;
-                                            let done = match &m {
-                                                Message::Tile(t) => t.st >= self.hold_rank,
-                                                Message::Ref(r) => r.st >= self.hold_rank,
-                                                Message::End => true,
-                                            };
-                                            if matches!(m, Message::End) {
-                                                pending.swap_remove(i);
-                                            } else {
-                                                enqueue_now(&self.time, &self.output, m);
-                                                self.time.incr_cycles(1);
-                                                if done {
-                                                    pending.swap_remove(i);
-                                                } else {
-                                                    i += 1;
-                                                }
-                                            }
-                                            advanced = true;
-                                        }
-                                        PeekResult::Nothing(_) => {
-                                            i += 1;
-                                        }
-                                    }
+                        let mut port_done = false;
+                        while !port_done {
+                            match self.inputs[port].peek() {
+                                PeekResult::Closed => {
+                                    panic!(
+                                        "Reassemble n{}: data input {} closed without Message::End",
+                                        self.id, port
+                                    );
                                 }
-                                if !advanced {
-                                    let min_t = pending
-                                        .iter()
-                                        .filter_map(|&p| match self.inputs[p].peek() {
-                                            PeekResult::Nothing(t) => Some(t),
-                                            _ => None,
-                                        })
-                                        .min();
-                                    if let Some(t) = min_t {
-                                        advance_on_nothing(&self.time, t);
+                                PeekResult::Nothing(t2) => {
+                                    advance_on_nothing(&self.time, t2);
+                                }
+                                PeekResult::Something(el_d) => {
+                                    wait_until(&self.time, el_d.time);
+                                    let m = self.inputs[port]
+                                        .dequeue(&self.time)
+                                        .unwrap()
+                                        .data;
+                                    if matches!(m, Message::End) {
+                                        ended[port] = true;
+                                        let g = self
+                                            .global_index_for_port(port)
+                                            .map(|g| g.to_string())
+                                            .unwrap_or_else(|| "?".to_string());
+                                        println!(
+                                            "[Reassemble n{}] input[{}] (global={}) END mid-drain after {} full tiles",
+                                            self.id, port, g, tiles_per_port[port]
+                                        );
+                                        // Locked port ended without a
+                                        // boundary — release the lock and
+                                        // continue with the next selected
+                                        // port.
+                                        port_done = true;
+                                        continue;
+                                    }
+                                    let in_st = match &m {
+                                        Message::Tile(t) => t.st,
+                                        Message::Ref(r) => r.st,
+                                        Message::End => unreachable!(),
+                                    };
+                                    let done = in_st >= self.hold_rank;
+                                    let out_msg = cap_out_st(m, self.hold_rank);
+                                    enqueue_now(&self.time, &self.output, out_msg);
+                                    self.time.incr_cycles(1);
+                                    if done {
+                                        tiles_per_port[port] += 1;
+                                        let g = self
+                                            .global_index_for_port(port)
+                                            .map(|g| g.to_string())
+                                            .unwrap_or_else(|| "?".to_string());
+                                        println!(
+                                            "[Reassemble n{}] full tile complete: input[{}] (global={}) count={} sel_iter={} sel_mask=0x{:x}",
+                                            self.id, port, g, tiles_per_port[port], sel_iterations, sel_mask
+                                        );
+                                        port_done = true;
                                     }
                                 }
                             }
