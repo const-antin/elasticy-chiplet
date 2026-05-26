@@ -7,7 +7,7 @@ Exposes build_graph(seed) -> MultiDiGraph for example tooling.
 from networkx import MultiDiGraph
 
 from rewrite.broadcast import infer_broadcast
-from step_py.ops import Bufferize, Streamify
+from step_py.ops import Bufferize, RepeatStatic, Streamify
 
 from programs._op_test_common import (
     DEFAULT_SEED,
@@ -30,7 +30,8 @@ def build_graph(seed: int = DEFAULT_SEED) -> MultiDiGraph:
     step_graph: MultiDiGraph = MultiDiGraph()
     load = address_reader_grid(seed, layout=STREAM_LAYOUT)
     buff = Bufferize(step_graph, load, rank=1)
-    tiles = Streamify(step_graph, buff, [], rank=1)
+    rpt = RepeatStatic(step_graph, buff, 4)
+    tiles = Streamify(step_graph, rpt, [], rank=1)
     address_writer(step_graph, tiles)
 
     return infer_broadcast(step_graph)
