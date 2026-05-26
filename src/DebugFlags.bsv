@@ -73,5 +73,6 @@ endfunction
 `define DEBUG_PROMOTE_OUTER 0
 `define DEBUG_ROTATE 0
 `define DEBUG_RMU 0
+`define PMU_PERF_COUNTERS_DISPLAY 0
 
 `endif // __HWSIM_BLUESPEC_DEBUGFLAGS_BSV__

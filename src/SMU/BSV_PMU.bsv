@@ -184,12 +184,20 @@ module mkBSV_PMU#(
     RegFile#(Bit#(TLog#(SETS)), VPReference)  mem_np   <- mkRegFileFull;
     PMUFreeList#(SETS) freelist <- mkPMUOnChipFreeList;
 
-    // Off-chip storage: BRAM for data, RegFile for metadata
+    // Off-chip storage: all BRAM
     BRAM_Configure oc_bram_cfg = defaultValue;
     oc_bram_cfg.memorySize = valueOf(OC_TOTAL_ENTRIES);
     BRAM2Port#(Bit#(OC_ADDR_W), PMUTaggedTile) oc_bram <- mkBRAM2Server(oc_bram_cfg);
-    RegFile#(Bit#(OC_ADDR_W), NextKind)      oc_nk   <- mkRegFileFull;
-    RegFile#(Bit#(TLog#(OFFCHIP_SETS)), VPReference) oc_np <- mkRegFileFull;
+
+    BRAM_Configure oc_nk_cfg = defaultValue;
+    oc_nk_cfg.memorySize = valueOf(OC_TOTAL_ENTRIES);
+    oc_nk_cfg.latency = 1;
+    BRAM2Port#(Bit#(OC_ADDR_W), NextKind) oc_nk_bram <- mkBRAM2Server(oc_nk_cfg);
+
+    BRAM_Configure oc_np_cfg = defaultValue;
+    oc_np_cfg.memorySize = valueOf(OFFCHIP_SETS);
+    oc_np_cfg.latency = 1;
+    BRAM2Port#(Bit#(TLog#(OFFCHIP_SETS)), VPReference) oc_np_bram <- mkBRAM2Server(oc_np_cfg);
     PMUFreeList#(OFFCHIP_SETS) oc_freelist <- mkPMUOffChipFreeList;
 
     // VP layer: 3 shadow RegFiles (store+eviction, load+neighbor, link+dealloc)
@@ -322,41 +330,42 @@ module mkBSV_PMU#(
     // ================================================================
     // Performance counters
     // ================================================================
-    Reg#(UInt#(32)) cnt_tiles_stored_onchip    <- mkReg(0);
-    Reg#(UInt#(32)) cnt_tiles_sent_neighbor     <- mkReg(0);
-    Reg#(UInt#(32)) cnt_tiles_recv_neighbor     <- mkReg(0);
-    Reg#(UInt#(32)) cnt_tiles_loaded      <- mkReg(0);
+    Reg#(UInt#(16)) cnt_tiles_stored_onchip    <- mkReg(0);
+    Reg#(UInt#(16)) cnt_tiles_sent_neighbor     <- mkReg(0);
+    Reg#(UInt#(16)) cnt_tiles_recv_neighbor     <- mkReg(0);
+    Reg#(UInt#(16)) cnt_tiles_loaded      <- mkReg(0);
 
-    Reg#(UInt#(32)) cnt_lines_written     <- mkReg(0);
-    Reg#(UInt#(32)) cnt_lines_read        <- mkReg(0);
-    Reg#(UInt#(32)) cnt_local_lines_written   <- mkReg(0);
-    Reg#(UInt#(32)) cnt_local_lines_read      <- mkReg(0);
-    Reg#(UInt#(32)) cnt_offchip_lines_written <- mkReg(0);
-    Reg#(UInt#(32)) cnt_offchip_lines_read    <- mkReg(0);
-    Reg#(UInt#(32)) cnt_offchip_tiles_written <- mkReg(0);
-    Reg#(UInt#(32)) cnt_offchip_tiles_read    <- mkReg(0);
-    Reg#(UInt#(32)) cnt_neighbor_lines_written <- mkReg(0);
-    Reg#(UInt#(32)) cnt_neighbor_lines_read    <- mkReg(0);
+    Reg#(UInt#(16)) cnt_lines_written     <- mkReg(0);
+    Reg#(UInt#(16)) cnt_lines_read        <- mkReg(0);
+    Reg#(UInt#(16)) cnt_local_lines_written   <- mkReg(0);
+    Reg#(UInt#(16)) cnt_local_lines_read      <- mkReg(0);
+    Reg#(UInt#(16)) cnt_offchip_lines_written <- mkReg(0);
+    Reg#(UInt#(16)) cnt_offchip_lines_read    <- mkReg(0);
+    Reg#(UInt#(16)) cnt_offchip_tiles_written <- mkReg(0);
+    Reg#(UInt#(16)) cnt_offchip_tiles_read    <- mkReg(0);
+    Reg#(UInt#(16)) cnt_neighbor_lines_written <- mkReg(0);
+    Reg#(UInt#(16)) cnt_neighbor_lines_read    <- mkReg(0);
 
-    Reg#(UInt#(32)) cnt_sets_allocated    <- mkReg(0);
-    Reg#(UInt#(32)) cnt_sets_freed        <- mkReg(0);
-    Reg#(UInt#(32)) cnt_oc_sets_allocated <- mkReg(0);
-    Reg#(UInt#(32)) cnt_oc_sets_freed     <- mkReg(0);
-    Reg#(UInt#(32)) cnt_oc_sets_freed_repoll <- mkReg(0);
-    Reg#(UInt#(32)) cnt_evictions              <- mkReg(0);
-    Reg#(UInt#(32)) cnt_evicted_tiles_written  <- mkReg(0);
+    Reg#(UInt#(16)) cnt_sets_allocated    <- mkReg(0);
+    Reg#(UInt#(16)) cnt_sets_freed        <- mkReg(0);
+    Reg#(UInt#(16)) cnt_oc_sets_allocated <- mkReg(0);
+    Reg#(UInt#(16)) cnt_oc_sets_freed     <- mkReg(0);
+    Reg#(UInt#(16)) cnt_oc_sets_freed_repoll <- mkReg(0);
+    Reg#(UInt#(16)) cnt_evictions              <- mkReg(0);
+    Reg#(UInt#(16)) cnt_evicted_tiles_written  <- mkReg(0);
 
-    Reg#(UInt#(32)) cnt_tokens_in         <- mkReg(0);
-    Reg#(UInt#(32)) cnt_tokens_out        <- mkReg(0);
-    Reg#(UInt#(32)) cnt_data_out          <- mkReg(0);
-    Reg#(UInt#(32)) cnt_total_cycles      <- mkReg(0);
-    Reg#(UInt#(32)) cnt_peak_onchip_sets  <- mkReg(0);
-    Reg#(UInt#(32)) cnt_peak_offchip_sets <- mkReg(0);
+    Reg#(UInt#(16)) cnt_tokens_in         <- mkReg(0);
+    Reg#(UInt#(16)) cnt_tokens_out        <- mkReg(0);
+    Reg#(UInt#(16)) cnt_data_out          <- mkReg(0);
+    Reg#(UInt#(16)) cnt_total_cycles      <- mkReg(0);
+    Reg#(UInt#(16)) cnt_peak_onchip_sets  <- mkReg(0);
+    Reg#(UInt#(16)) cnt_peak_offchip_sets <- mkReg(0);
+    Reg#(UInt#(16)) cnt_vp_stall_cycles   <- mkReg(0);
 
-    rule count_cycles;
+    rule count_cycles if (`PMU_PERF_COUNTERS_DISPLAY != 0);
         cnt_total_cycles <= cnt_total_cycles + 1;
-        UInt#(32) onchip_in_use = fromInteger(valueOf(SETS)) - extend(freelist.num_free());
-        UInt#(32) offchip_in_use = fromInteger(valueOf(OFFCHIP_SETS)) - extend(oc_freelist.num_free());
+        UInt#(16) onchip_in_use = fromInteger(valueOf(SETS)) - extend(freelist.num_free());
+        UInt#(16) offchip_in_use = fromInteger(valueOf(OFFCHIP_SETS)) - extend(oc_freelist.num_free());
         if (onchip_in_use > cnt_peak_onchip_sets)
             cnt_peak_onchip_sets <= onchip_in_use;
         if (offchip_in_use > cnt_peak_offchip_sets)
@@ -371,10 +380,9 @@ module mkBSV_PMU#(
         end
     endrule
 
-    Reg#(UInt#(32)) cnt_vp_stall_cycles <- mkReg(0);
-
-    rule detect_vp_exhaustion (!isValid(rg_next_free)
-                               && vp_freelist.is_empty());
+    rule detect_vp_exhaustion if (`PMU_PERF_COUNTERS_DISPLAY != 0
+                                  && !isValid(rg_next_free)
+                                  && vp_freelist.is_empty());
         cnt_vp_stall_cycles <= cnt_vp_stall_cycles + 1;
         if (`DEBUG_PMU_WATCH != 0 && pack(cnt_vp_stall_cycles)[7:0] == 0)
             $display("[%0t] WARNING PMU[%0d,%0d] VP EXHAUSTION: stalled %0d cycles, oc_free=%0d",
@@ -466,9 +474,15 @@ module mkBSV_PMU#(
         // $display("[%0t] DBG PMU[%0d,%0d] LINK_UPD: vp=%0d set=%0d idx=%0d kind=%0d",
         //          $time, px, py, u.prev.vp, prev_map.set, u.prev.idx, u.kind);
         if (prev_map.kind == LOC_OFFCHIP) begin
-            oc_nk.upd(ocAddr(prev_map.set, u.prev.idx), u.kind);
+            oc_nk_bram.portA.request.put(BRAMRequest {
+                write: True, responseOnWrite: False,
+                address: ocAddr(prev_map.set, u.prev.idx), datain: u.kind
+            });
             if (u.kind == NEXT_SET)
-                oc_np.upd(truncate(pack(prev_map.set)), u.next_ref);
+                oc_np_bram.portA.request.put(BRAMRequest {
+                    write: True, responseOnWrite: False,
+                    address: truncate(pack(prev_map.set)), datain: u.next_ref
+                });
         end else begin
             mem_nk.upd(onAddr(prev_map.set, u.prev.idx), u.kind);
 
@@ -484,7 +498,10 @@ module mkBSV_PMU#(
             rg_pending_nk_none_on[0] <= tagged Invalid;
         end
         if (rg_pending_nk_none_oc[0] matches tagged Valid .addr) begin
-            oc_nk.upd(addr, NEXT_NONE);
+            oc_nk_bram.portA.request.put(BRAMRequest {
+                write: True, responseOnWrite: False,
+                address: addr, datain: NEXT_NONE
+            });
             rg_pending_nk_none_oc[0] <= tagged Invalid;
         end
         rg_emit_cooldown <= False;
@@ -499,7 +516,10 @@ module mkBSV_PMU#(
             rg_pending_nk_none_on[0] <= tagged Invalid;
         end
         if (rg_pending_nk_none_oc[0] matches tagged Valid .addr) begin
-            oc_nk.upd(addr, NEXT_NONE);
+            oc_nk_bram.portA.request.put(BRAMRequest {
+                write: True, responseOnWrite: False,
+                address: addr, datain: NEXT_NONE
+            });
             rg_pending_nk_none_oc[0] <= tagged Invalid;
         end
     endrule
@@ -691,8 +711,14 @@ module mkBSV_PMU#(
                             mem_nk.upd(onAddr(lw_map.set, lw.idx), NEXT_SET);
                             mem_np.upd(truncate(pack(lw_map.set)), vpLocToRef(loc));
                         end else begin
-                            oc_nk.upd(ocAddr(lw_map.set, lw.idx), NEXT_SET);
-                            oc_np.upd(truncate(pack(lw_map.set)), vpLocToRef(loc));
+                            oc_nk_bram.portA.request.put(BRAMRequest {
+                                write: True, responseOnWrite: False,
+                                address: ocAddr(lw_map.set, lw.idx), datain: NEXT_SET
+                            });
+                            oc_np_bram.portA.request.put(BRAMRequest {
+                                write: True, responseOnWrite: False,
+                                address: truncate(pack(lw_map.set)), datain: vpLocToRef(loc)
+                            });
                         end
                     end else begin
                         let udir = routingDirection(px, py, lw.x, lw.y);
@@ -711,7 +737,10 @@ module mkBSV_PMU#(
                     rg_pending_nk_none_oc[1] <= tagged Valid ocAddr(loc_map.set, loc.idx);
 
                     if (loc.idx > 0) begin
-                        oc_nk.upd(ocAddr(loc_map.set, loc.idx - 1), NEXT_FRAME);
+                        oc_nk_bram.portA.request.put(BRAMRequest {
+                            write: True, responseOnWrite: False,
+                            address: ocAddr(loc_map.set, loc.idx - 1), datain: NEXT_FRAME
+                        });
                     end else if (rg_last_written matches tagged Valid .lw) begin
                         if (vpLocIsLocal(lw, px, py)) begin
                             VPMapping lw_map = w_lw_vp_map;
@@ -719,8 +748,14 @@ module mkBSV_PMU#(
                                 mem_nk.upd(onAddr(lw_map.set, lw.idx), NEXT_SET);
                                 mem_np.upd(truncate(pack(lw_map.set)), vpLocToRef(loc));
                             end else begin
-                                oc_nk.upd(ocAddr(lw_map.set, lw.idx), NEXT_SET);
-                                oc_np.upd(truncate(pack(lw_map.set)), vpLocToRef(loc));
+                                oc_nk_bram.portA.request.put(BRAMRequest {
+                                    write: True, responseOnWrite: False,
+                                    address: ocAddr(lw_map.set, lw.idx), datain: NEXT_SET
+                                });
+                                oc_np_bram.portA.request.put(BRAMRequest {
+                                    write: True, responseOnWrite: False,
+                                    address: truncate(pack(lw_map.set)), datain: vpLocToRef(loc)
+                                });
                             end
                         end else begin
                             let udir = routingDirection(px, py, lw.x, lw.y);
@@ -741,8 +776,14 @@ module mkBSV_PMU#(
                         mem_nk.upd(onAddr(lw_map.set, lw.idx), NEXT_SET);
                         mem_np.upd(truncate(pack(lw_map.set)), vpLocToRef(loc));
                     end else begin
-                        oc_nk.upd(ocAddr(lw_map.set, lw.idx), NEXT_SET);
-                        oc_np.upd(truncate(pack(lw_map.set)), vpLocToRef(loc));
+                        oc_nk_bram.portA.request.put(BRAMRequest {
+                            write: True, responseOnWrite: False,
+                            address: ocAddr(lw_map.set, lw.idx), datain: NEXT_SET
+                        });
+                        oc_np_bram.portA.request.put(BRAMRequest {
+                            write: True, responseOnWrite: False,
+                            address: truncate(pack(lw_map.set)), datain: vpLocToRef(loc)
+                        });
                     end
                 end else begin
                     let udir = routingDirection(px, py, lw.x, lw.y);
@@ -1203,17 +1244,28 @@ module mkBSV_PMU#(
     // ================================================================
     rule phase9_offchip_bram_issue (oc_read_active &&& oc_read_lat_rem == 1);
         Bit#(OC_ADDR_W) addr;
+        Bit#(TLog#(OFFCHIP_SETS)) set_addr;
         if (rg_oc_nbr_loc matches tagged Valid .nbr_loc) begin
             VPMapping nbr_map = resolveB(nbr_loc.vp);
             rg_oc_nbr_cached_map <= nbr_map;
             addr = ocAddr(nbr_map.set, nbr_loc.idx);
+            set_addr = truncate(pack(nbr_map.set));
         end else begin
             VPStorageLoc loc = fromMaybe(?, rg_next_pending_load);
             addr = ocAddr(w_pending_load_vp_map.set, loc.idx);
+            set_addr = truncate(pack(w_pending_load_vp_map.set));
         end
         oc_bram.portB.request.put(BRAMRequest {
             write: False, responseOnWrite: False,
             address: addr, datain: ?
+        });
+        oc_nk_bram.portB.request.put(BRAMRequest {
+            write: False, responseOnWrite: False,
+            address: addr, datain: ?
+        });
+        oc_np_bram.portB.request.put(BRAMRequest {
+            write: False, responseOnWrite: False,
+            address: set_addr, datain: ?
         });
     endrule
 
@@ -1226,7 +1278,8 @@ module mkBSV_PMU#(
                                &&& !isValid(rg_oc_nbr_loc));
         VPMapping loc_map = w_pending_load_vp_map;
         PMUTaggedTile tt <- oc_bram.portB.response.get();
-        NextKind nk_val  = oc_nk.sub(ocAddr(loc_map.set, loc.idx));
+        NextKind nk_val  <- oc_nk_bram.portB.response.get();
+        VPReference np_ref <- oc_np_bram.portB.response.get();
         Maybe#(VPStorageLoc) nxt = tagged Invalid;
         Bool done_with_set = True;
 
@@ -1234,7 +1287,6 @@ module mkBSV_PMU#(
             nxt = tagged Valid makeVPLoc(loc.x, loc.y, loc.vp, loc.idx + 1);
             done_with_set = False;
         end else if (nk_val == NEXT_SET) begin
-            VPReference np_ref = oc_np.sub(truncate(pack(loc_map.set)));
             nxt = tagged Valid vpRefToLoc(np_ref, 0);
         end
 
@@ -1278,7 +1330,8 @@ module mkBSV_PMU#(
                                   &&& rg_oc_nbr_loc matches tagged Valid .loc);
         VPMapping loc_map = rg_oc_nbr_cached_map;
         PMUTaggedTile tt <- oc_bram.portB.response.get();
-        NextKind nk_val  = oc_nk.sub(ocAddr(loc_map.set, loc.idx));
+        NextKind nk_val  <- oc_nk_bram.portB.response.get();
+        VPReference np_ref <- oc_np_bram.portB.response.get();
         Maybe#(VPStorageLoc) nxt = tagged Invalid;
         Bool done_with_set = True;
 
@@ -1286,7 +1339,6 @@ module mkBSV_PMU#(
             nxt = tagged Valid makeVPLoc(loc.x, loc.y, loc.vp, loc.idx + 1);
             done_with_set = False;
         end else if (nk_val == NEXT_SET) begin
-            VPReference np_ref = oc_np.sub(truncate(pack(loc_map.set)));
             nxt = tagged Valid vpRefToLoc(np_ref, 0);
         end
 
@@ -1971,11 +2023,17 @@ module mkBSV_PMU#(
             write: True, responseOnWrite: False,
             address: ocAddr(rg_evict_dst_set, rg_evict_idx), datain: tt
         });
-        oc_nk.upd(ocAddr(rg_evict_dst_set, rg_evict_idx), nk);
+        oc_nk_bram.portA.request.put(BRAMRequest {
+            write: True, responseOnWrite: False,
+            address: ocAddr(rg_evict_dst_set, rg_evict_idx), datain: nk
+        });
 
         if (nk == NEXT_SET) begin
             VPReference np_val = mem_np.sub(truncate(pack(rg_evict_src_set)));
-            oc_np.upd(truncate(pack(rg_evict_dst_set)), np_val);
+            oc_np_bram.portA.request.put(BRAMRequest {
+                write: True, responseOnWrite: False,
+                address: truncate(pack(rg_evict_dst_set)), datain: np_val
+            });
         end
 
         cnt_evicted_tiles_written <= cnt_evicted_tiles_written + 1;
@@ -1992,25 +2050,6 @@ module mkBSV_PMU#(
         fifo_pending_vp_free.enq(rg_evict_nf_vp);
         cnt_evictions <= cnt_evictions + 1;
         rg_evicting <= False;
-    endrule
-
-    // ================================================================
-    // Lazy cleanup of stale evict_chain heads
-    // Scans one rank per cycle; if the head entry's VP no longer maps
-    // to the expected on-chip set, advance the head to the next entry.
-    // ================================================================
-    Reg#(UInt#(3)) rg_evict_cleanup_rank <- mkReg(0);
-
-    (* preempts = "phase7_store, cleanup_stale_evict_heads" *)
-    rule cleanup_stale_evict_heads (!rg_evicting);
-        UInt#(3) r = rg_evict_cleanup_rank;
-        if (evict_head[r] matches tagged Valid .phys_set) begin
-            EvictListEntry entry = ec_read_A(phys_set);
-            VPMapping vp_map = resolveA(entry.vp);
-            if (vp_map.kind != LOC_ONCHIP || vp_map.set != phys_set)
-                evict_head[r] <= entry.next_set;
-        end
-        rg_evict_cleanup_rank <= (r == fromInteger(valueOf(NUM_EVICT_RANKS) - 1)) ? 0 : r + 1;
     endrule
 
     // ================================================================
@@ -2062,7 +2101,10 @@ module mkBSV_PMU#(
             VPMapping vp_map = fromMaybe(unpack(0), vp_entry);
             if (vp_map.kind == LOC_OFFCHIP) begin
                 oc_freelist.free_safe(vp_map.set);
-                oc_nk.upd(ocAddr(vp_map.set, 0), NEXT_PENDING);
+                oc_nk_bram.portA.request.put(BRAMRequest {
+                    write: True, responseOnWrite: False,
+                    address: ocAddr(vp_map.set, 0), datain: NEXT_PENDING
+                });
                 cnt_oc_sets_freed <= cnt_oc_sets_freed + 1;
             end else begin
                 freelist.free_safe(vp_map.set);
@@ -2174,7 +2216,7 @@ module mkBSV_PMU#(
         rg_load_buf_entry[1] <= tagged Invalid;
     endrule
 
-    rule display_fifo_pending_ack_dealloc_full if (`DEBUG_PMU_WATCH != 0 && !fifo_pending_ack_dealloc.notFull);
+    rule display_fifo_pending_ack_dealloc_full if (`PMU_PERF_COUNTERS_DISPLAY != 0 && `DEBUG_PMU_WATCH != 0 && !fifo_pending_ack_dealloc.notFull);
         $display("PMU[%0d,%0d] FIFO_PENDING_ACK_DEALLOC is full", px, py);
     endrule 
 
@@ -2345,34 +2387,36 @@ module mkBSV_PMU#(
     endmethod
 
     method Action print_stats();
-        UInt#(32) onchip_in_use = fromInteger(valueOf(SETS)) - extend(freelist.num_free());
-        UInt#(32) offchip_in_use = fromInteger(valueOf(OFFCHIP_SETS)) - extend(oc_freelist.num_free());
-        $display("+----------------------------------------------------------");
-        $display("| PMU [%0d,%0d]  (%0d on-chip sets, %0d off-chip sets, %0d tiles/set)",
-                 px, py, valueOf(SETS), valueOf(OFFCHIP_SETS), valueOf(FRAMES_PER_SET));
-        $display("+----------------------------------------------------------");
-        $display("| Lines written:    %0d  (local: %0d, offchip: %0d, neighbor: %0d)",
-                 cnt_lines_written, cnt_local_lines_written, cnt_offchip_lines_written, cnt_neighbor_lines_written);
-        $display("| Lines read:       %0d  (local: %0d, offchip: %0d, neighbor: %0d)",
-                 cnt_lines_read, cnt_local_lines_read, cnt_offchip_lines_read, cnt_neighbor_lines_read);
-        UInt#(32) total_stored = cnt_tiles_stored_onchip + cnt_offchip_tiles_written
-                               + cnt_tiles_sent_neighbor + cnt_tiles_recv_neighbor;
-        $display("| Tiles stored:     %0d  (onchip: %0d, offchip: %0d, sent_nbr: %0d, recv_nbr: %0d)",
-                 total_stored, cnt_tiles_stored_onchip, cnt_offchip_tiles_written,
-                 cnt_tiles_sent_neighbor, cnt_tiles_recv_neighbor);
-        $display("| Tiles loaded:     %0d", cnt_tiles_loaded);
-        $display("| Off-chip tiles:   %0d written, %0d read", cnt_offchip_tiles_written, cnt_offchip_tiles_read);
-        $display("| Evictions:        %0d  (evicted tiles: %0d)", cnt_evictions, cnt_evicted_tiles_written);
-        $display("| Data out (acks):  %0d", cnt_data_out);
-        $display("+--");
-        $display("| On-chip sets allocated: %0d   freed: %0d   in-use (now): %0d   peak: %0d / %0d",
-                 cnt_sets_allocated, cnt_sets_freed, onchip_in_use,
-                 cnt_peak_onchip_sets, valueOf(SETS));
-        $display("| Off-chip sets allocated: %0d  freed: %0d   in-use (now): %0d   peak: %0d / %0d",
-                 cnt_oc_sets_allocated, cnt_oc_sets_freed + cnt_oc_sets_freed_repoll, offchip_in_use,
-                 cnt_peak_offchip_sets, valueOf(OFFCHIP_SETS));
-        $display("| Total cycles: %0d", cnt_total_cycles);
-        $display("+----------------------------------------------------------");
+        if (`PMU_PERF_COUNTERS_DISPLAY != 0) begin
+            UInt#(16) onchip_in_use = fromInteger(valueOf(SETS)) - extend(freelist.num_free());
+            UInt#(16) offchip_in_use = fromInteger(valueOf(OFFCHIP_SETS)) - extend(oc_freelist.num_free());
+            $display("+----------------------------------------------------------");
+            $display("| PMU [%0d,%0d]  (%0d on-chip sets, %0d off-chip sets, %0d tiles/set)",
+                     px, py, valueOf(SETS), valueOf(OFFCHIP_SETS), valueOf(FRAMES_PER_SET));
+            $display("+----------------------------------------------------------");
+            $display("| Lines written:    %0d  (local: %0d, offchip: %0d, neighbor: %0d)",
+                     cnt_lines_written, cnt_local_lines_written, cnt_offchip_lines_written, cnt_neighbor_lines_written);
+            $display("| Lines read:       %0d  (local: %0d, offchip: %0d, neighbor: %0d)",
+                     cnt_lines_read, cnt_local_lines_read, cnt_offchip_lines_read, cnt_neighbor_lines_read);
+            UInt#(16) total_stored = cnt_tiles_stored_onchip + cnt_offchip_tiles_written
+                                   + cnt_tiles_sent_neighbor + cnt_tiles_recv_neighbor;
+            $display("| Tiles stored:     %0d  (onchip: %0d, offchip: %0d, sent_nbr: %0d, recv_nbr: %0d)",
+                     total_stored, cnt_tiles_stored_onchip, cnt_offchip_tiles_written,
+                     cnt_tiles_sent_neighbor, cnt_tiles_recv_neighbor);
+            $display("| Tiles loaded:     %0d", cnt_tiles_loaded);
+            $display("| Off-chip tiles:   %0d written, %0d read", cnt_offchip_tiles_written, cnt_offchip_tiles_read);
+            $display("| Evictions:        %0d  (evicted tiles: %0d)", cnt_evictions, cnt_evicted_tiles_written);
+            $display("| Data out (acks):  %0d", cnt_data_out);
+            $display("+--");
+            $display("| On-chip sets allocated: %0d   freed: %0d   in-use (now): %0d   peak: %0d / %0d",
+                     cnt_sets_allocated, cnt_sets_freed, onchip_in_use,
+                     cnt_peak_onchip_sets, valueOf(SETS));
+            $display("| Off-chip sets allocated: %0d  freed: %0d   in-use (now): %0d   peak: %0d / %0d",
+                     cnt_oc_sets_allocated, cnt_oc_sets_freed + cnt_oc_sets_freed_repoll, offchip_in_use,
+                     cnt_peak_offchip_sets, valueOf(OFFCHIP_SETS));
+            $display("| Total cycles: %0d", cnt_total_cycles);
+            $display("+----------------------------------------------------------");
+        end
     endmethod
 
     method Bool offchip_read_credit_wanted() = rg_oc_rd_want_snap;
