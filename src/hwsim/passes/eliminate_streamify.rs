@@ -202,10 +202,20 @@ impl EliminateStreamify {
                 None,
                 id
             );
+            // Preserve t_st-promotion intent from any source Bufferize in the
+            // merged WCC. The auto-annotation pass typically runs after this
+            // pass on the post-merge graph, but if it ran earlier (or it was
+            // set manually on a per-node basis), we don't want to silently
+            // drop it during the streamify merge.
+            let token_promotes_t_st_level = bufferizes
+                .iter()
+                .any(|b| b.token_promotes_t_st_level);
+
             new_bufferize.evict_priority = evict_priority;
             new_bufferize.tile_size = tile_size;
             new_bufferize.accum_rank = accum_rank;
             new_bufferize.self_loop_repeat = self_loop_repeat;
+            new_bufferize.token_promotes_t_st_level = token_promotes_t_st_level;
             new_bufferize.storage_limit = storage_limit;
 
             // Replace the old bufferize node with the new one

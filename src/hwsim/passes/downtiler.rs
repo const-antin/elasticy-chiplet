@@ -1584,6 +1584,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             partial_sum.evict_priority = Some(partial_sum.rank as u8 + 2);
             partial_sum.accum_rank = Some(partial_sum.rank as u8 + 2);
             partial_sum.storage_limit = Some(10);
+            partial_sum.accum_reduces_t_st_level = true;
 
             result.push(Box::new(partial_sum) as Box<dyn Node>);
         }
@@ -1916,6 +1917,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                     next_id(), cropped.clone(),
                 );
                 buf.evict_priority = Some(buf.rank as u8 + 2);
+                buf.token_promotes_t_st_level = true;
                 let rpt = nodes::RepeatStatic::new_with_tile_size(
                     buf_to_rpt, par_node.count, rpt_to_buf, cropped.clone(),
                 );

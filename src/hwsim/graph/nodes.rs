@@ -1142,6 +1142,24 @@ pub struct Bufferize {
     pub evict_priority: Option<u8>,
     /// BSV `BufferizeConfig.accum_rank`: stop-token threshold for accum-fill (PMU).
     pub accum_rank: Option<u8>,
+    /// When `accum_rank` is set and this is true, the dim collapsed by the
+    /// accumulator corresponds to a *logical* (t_st-level) dim — typically
+    /// the `K_log` reduction inside `BinaryMapAccum` lowered via
+    /// `Downtiler::visit_accum`. The PMU drain then decrements `t_st` on the
+    /// drained tile so the reduced level disappears from the inferred logical
+    /// shape downstream. Leave `false` for purely physical reductions (e.g.
+    /// the K_hw partial-sum loop inside `visit_matmul`).
+    pub accum_reduces_t_st_level: bool,
+    /// When true, the chunk-and-replay drain path promotes the drained last
+    /// tile's `t_st` by the triggering Ref's `token_st` (same delta the `st`
+    /// receives), so an outer logical iteration on the token loop — e.g. a
+    /// user-authored `RepeatRef` replaying Q over the N iteration of K —
+    /// shows up as a new logical level downstream. Default `false` so the
+    /// purely physical scatter/replay inserted by `Downtiler::visit_matmul`
+    /// / `visit_accum` is unaffected. Set `true` from the IR builder
+    /// (`AnnotateBufferTokenPromotion` pass) for any Bufferize whose token
+    /// loop is closed by a Repeat\* node.
+    pub token_promotes_t_st_level: bool,
     /// BSV `BufferizeConfig.self_loop_repeat`. When zero, packed BSV codegen may infer this
     /// from a [`RepeatStatic`] on the token loop in the same group.
     pub self_loop_repeat: u8,
@@ -1168,6 +1186,8 @@ impl Bufferize {
             tile_size: None,
             evict_priority: None,
             accum_rank: None,
+            accum_reduces_t_st_level: false,
+            token_promotes_t_st_level: false,
             self_loop_repeat: 0,
             storage_limit: None,
             retile: None,
@@ -1194,6 +1214,8 @@ impl Bufferize {
             tile_size: Some(tile_size),
             evict_priority: None,
             accum_rank: None,
+            accum_reduces_t_st_level: false,
+            token_promotes_t_st_level: false,
             self_loop_repeat: 0,
             storage_limit: None,
             retile: None,
@@ -1225,6 +1247,8 @@ impl Bufferize {
             tile_size: None,
             evict_priority: None,
             accum_rank: None,
+            accum_reduces_t_st_level: false,
+            token_promotes_t_st_level: false,
             self_loop_repeat: 0,
             storage_limit: None,
             retile: None,
@@ -1257,6 +1281,8 @@ impl Bufferize {
             tile_size: Some(tile_size),
             evict_priority: None,
             accum_rank: None,
+            accum_reduces_t_st_level: false,
+            token_promotes_t_st_level: false,
             self_loop_repeat: 0,
             storage_limit: None,
             retile: None,

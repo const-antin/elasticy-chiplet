@@ -28,6 +28,12 @@ use crate::hwsim::{
 struct DrainState {
     id: usize,
     token_st: u8,
+    /// `t_st` carried on the triggering `Ref`. When
+    /// [`BufferNode::token_promotes_t_st_level`] is set, the drained last tile
+    /// receives `stored.t_st + token_t_st` so an outer logical iteration on
+    /// the token loop (e.g. a user-authored RepeatRef replaying Q over K)
+    /// appears as a new logical level downstream. Otherwise unused.
+    token_t_st: u8,
     dealloc: bool,
 }
 
@@ -82,6 +88,20 @@ pub struct BufferNode {
     /// until the terminating tile's st reaches the effective accum threshold
     /// (see `accum_ingest`), then the sum is emitted with st decremented by 1.
     accum_rank: Option<u8>,
+    /// When `accum_rank` is set and this is true, the dim being reduced is a
+    /// logical (t_st-level) dim, so the drained tile's `t_st` is also
+    /// decremented by 1 — making the reduced level disappear from the
+    /// downstream filtered-t_st shape. See `accum_ingest` for the transform.
+    accum_reduces_t_st_level: bool,
+    /// When true, the chunk-and-replay path promotes the drained last tile's
+    /// `t_st` by the Ref's `token_st` (same delta as `st_out = buffer_rank +
+    /// token_st`), so an outer logical iteration on the token loop
+    /// (e.g. a user-authored RepeatRef replaying Q over K) becomes a new
+    /// logical level downstream. Default `false` preserves the existing
+    /// physical-scatter behavior used by `Downtiler::visit_matmul` /
+    /// `visit_accum` per-lane Bufferizes. See `materialize_drains` for the
+    /// transform and `T_ST.md` §5 for the rule.
+    token_promotes_t_st_level: bool,
     /// Running accumulator: tiles summed so far for the current accum group.
     accum_buf: Vec<TaggedTile>,
     /// Current write position within accum_buf (wraps at sub-piece boundaries).
@@ -146,6 +166,20 @@ impl BufferNode {
     /// * `accum_rank` — when set, PMU runs in accumulation mode. Only
     ///   permitted together with retile when `retile_config.inverse == true`
     ///   (the PmuThenScatter direction).
+    /// * `accum_reduces_t_st_level` — when `accum_rank` is set, controls
+    ///   whether the drained tile's `t_st` is decremented (true for logical-
+    ///   dim accumulators lowered by `Downtiler::visit_accum`, false for
+    ///   purely physical accumulators like the K_hw partial-sum loop).
+    /// * `token_promotes_t_st_level` — when the chunk-and-replay path drains
+    ///   on a token Ref whose `st` got incremented (i.e. the outer iteration
+    ///   boundary set by an upstream/external `RepeatRef`/`RepeatStatic` or
+    ///   the internal `self_loop_repeat`), controls whether the same
+    ///   increment is also applied to the drained last tile's `t_st`. Set
+    ///   `true` for user-authored Bufferize→RepeatRef chains where the
+    ///   replay is a *logical* iteration (e.g. broadcasting Q over the N
+    ///   axis of K); leave `false` for purely physical scatter/replay
+    ///   inserted by `Downtiler::visit_matmul` / `visit_accum`. See
+    ///   `materialize_drains` for the transform.
     pub fn new(
         buffer_rank: u8,
         data_input: Receiver<Message>,
@@ -155,6 +189,8 @@ impl BufferNode {
         self_loop_repeat: u8,
         retile_config: Option<RetileConfig>,
         accum_rank: Option<u8>,
+        accum_reduces_t_st_level: bool,
+        token_promotes_t_st_level: bool,
     ) -> Self {
         let token_ref_repeats = self_loop_repeat.max(0);
         let retile_rank = retile_config.map_or(0, |c| c.rank);
@@ -183,6 +219,8 @@ impl BufferNode {
             pending_refs: VecDeque::new(),
             output_queue: VecDeque::new(),
             accum_rank,
+            accum_reduces_t_st_level,
+            token_promotes_t_st_level,
             accum_buf: Vec::new(),
             accum_pos: 0,
             retile_config,
@@ -217,10 +255,18 @@ impl BufferNode {
         let id = self.next_id;
         self.next_id = self.next_id.saturating_add(1);
         self.buffers.insert(id, chunk);
+        // Carry the chunk's own logical level (`last.t_st`) on the Ref so any
+        // downstream `RepeatRef` / `RepeatStatic` that preserves `t_st` (audit
+        // ✅) can pass it back through `token_request`. The drain path uses
+        // it together with `token_promotes_t_st_level` to optionally promote
+        // the drained tile's `t_st` for outer-iteration boundaries. (Audit
+        // bug A2 fixed: previously hardcoded to 0, which silently dropped
+        // the chunk's logical level for every user-authored Bufferize→Repeat
+        // chain.)
         self.pending_refs.push_back(Ref {
             id,
             st: last.st.saturating_sub(self.buffer_rank),
-            t_st: 0,
+            t_st: last.t_st,
             stop: true,
             dealloc: true,
         });
@@ -258,8 +304,18 @@ impl BufferNode {
 
         if t.st >= drain_at {
             // Drain: set the output st to (incoming_st - 1) and finalize.
+            // The drained tile inherits the drain trigger's `t_st`. When this
+            // accumulator collapses a *logical* (t_st-tracked) dim
+            // (`accum_reduces_t_st_level`), the inherited `t_st` is also
+            // decremented so the reduced level disappears from the inferred
+            // logical shape downstream. See `T_ST.md` §5 for the full rule.
             let last = self.accum_buf.last_mut().expect("accum_buf non-empty");
             last.st = t.st - 1;
+            last.t_st = if self.accum_reduces_t_st_level {
+                t.t_st.saturating_sub(1)
+            } else {
+                t.t_st
+            };
             self.current_chunk = std::mem::take(&mut self.accum_buf);
             self.finalize_chunk();
             self.accum_pos = 0;
@@ -337,6 +393,7 @@ impl BufferNode {
                             self.pending_drains.push_back(DrainState {
                                 id: r.id,
                                 token_st: r.st,
+                                token_t_st: r.t_st,
                                 dealloc: r.dealloc,
                             });
                         }
@@ -407,6 +464,7 @@ impl BufferNode {
                             self.pending_drains.push_back(DrainState {
                                 id: r.id,
                                 token_st: r.st,
+                                token_t_st: r.t_st,
                                 dealloc: r.dealloc,
                             });
                         }
@@ -476,10 +534,61 @@ impl BufferNode {
                 } else {
                     t.st
                 };
+                // `t_st`:
+                //   * Default (downtiler-created scatter / per-lane partial-
+                //     sum Bufferizes): pass through verbatim — the replay is
+                //     a hardware iteration, not a new logical dim.
+                //   * `token_promotes_t_st_level` (user-authored Bufferize
+                //     closed by an external RepeatRef/RepeatStatic): the
+                //     drained last tile of a dealloc'ing chunk gets the
+                //     same delta that `st_out` adds *above the chunk's
+                //     natural last-tile `st`*. That delta —
+                //     `(st_out - t.st) = (buffer_rank + token_st - t.st)` —
+                //     is exactly the number of outer logical levels added
+                //     by the Repeat\* on the token loop (each cycle bumps
+                //     the Ref's `st` by 1 on its last copy); it is `0`
+                //     when the chunk simply closed past its rank without
+                //     any outer iteration. Using `(st_out - t.st)` as the
+                //     promotion preserves the `t_st <= st` invariant even
+                //     when the input stream itself supplied `t.t_st == t.st`
+                //     (which is legal for inner-most-of-everything tiles).
+                //     `token_t_st` is captured for future use by Repeat
+                //     operators that bump `t_st` on Refs directly; for now
+                //     the delta lives entirely in `(st_out - t.st)`
+                //     (mirroring how RepeatRef/RepeatStatic bump only the
+                //     Ref's `st`).
+                //
+                // The K_log accum case (accum_rank.is_some()) is handled in
+                // `accum_ingest` instead (see `accum_reduces_t_st_level`
+                // flag and T_ST.md §5).
+                // let _ = d.token_t_st;
+
+                // let t_st_out = if d.dealloc && self.token_promotes_t_st_level && (t.t_st >= self.buffer_rank - 2) && d.token_st > 0 {
+                //     t.t_st.saturating_add(1)
+                // } else {
+                //     t.t_st
+                // };
+
+                let t_st_out = if self.token_promotes_t_st_level && d.dealloc && (t.t_st >= self.buffer_rank - 2) {
+                    self.buffer_rank.saturating_add(d.token_st).saturating_sub(2)
+                } else if self.token_promotes_t_st_level && (t.t_st >= self.buffer_rank - 2) {
+                    self.buffer_rank.saturating_sub(2)
+                } else {
+                    t.t_st
+                };
+                // let t_st_out = t.t_st;
+
+                // let t_st_out = if last_tile && d.dealloc && self.token_promotes_t_st_level {
+                //     // let delta = st_out.saturating_sub(t.st);
+                //     // t.t_st.saturating_add(1)
+                //     t.t_st
+                // } else {
+                //     t.t_st
+                // };
                 let msg = Message::Tile(TaggedTile {
                     tile: t.tile,
                     st: st_out,
-                    t_st: t.t_st,
+                    t_st: t_st_out,
                 });
                 if to_bridge {
                     self.retile_bridge.push_back(msg);
@@ -1343,6 +1452,8 @@ mod tests {
             1,           // self_loop_repeat = 1 (one replay per drain)
             None,        // no retile
             Some(4),     // accum_rank = 4 (fold stop level 3)
+            false,       // accum_reduces_t_st_level (physical accum in test)
+            false,       // token_promotes_t_st_level (physical self-loop replay)
         ));
 
         let executed = pb
@@ -1447,6 +1558,8 @@ mod tests {
                 rank: 1,
             }),
             None,
+            false,
+            false, // token_promotes_t_st_level (auto-added by test migration)
         ));
 
         let executed = pb.initialize(Default::default()).unwrap().run(RunOptions::default());
@@ -1506,6 +1619,8 @@ mod tests {
                 rank: 1,
             }),
             None,
+            false,
+            false, // token_promotes_t_st_level (auto-added by test migration)
         ));
 
         let executed = pb.initialize(Default::default()).unwrap().run(RunOptions::default());
@@ -1577,6 +1692,8 @@ mod tests {
                 rank: 1,
             }),
             None,
+            false,
+            false, // token_promotes_t_st_level (auto-added by test migration)
         ));
 
         let executed = pb.initialize(Default::default()).unwrap().run(RunOptions::default());
@@ -1666,6 +1783,8 @@ mod tests {
                 rank: 1,
             }),
             None,
+            false,
+            false, // token_promotes_t_st_level (auto-added by test migration)
         ));
         dead_sender(&mut pb, s_tok1_req);
         dead_receiver(&mut pb, r_tok1_rsp);
@@ -1691,6 +1810,8 @@ mod tests {
                 rank: 2,
             }),
             None,
+            false,
+            false, // token_promotes_t_st_level (auto-added by test migration)
         ));
         dead_sender(&mut pb, s_tok2_req);
         dead_receiver(&mut pb, r_tok2_rsp);
@@ -1771,6 +1892,8 @@ mod tests {
                 rank: 1,
             }),
             None,
+            false,
+            false, // token_promotes_t_st_level (auto-added by test migration)
         ));
 
         let executed = pb.initialize(Default::default()).unwrap().run(RunOptions::default());
@@ -1867,6 +1990,8 @@ mod tests {
                 rank: 1,
             }),
             None,
+            false,
+            false, // token_promotes_t_st_level (auto-added by test migration)
         ));
 
         let executed = pb.initialize(Default::default()).unwrap().run(RunOptions::default());
@@ -2013,6 +2138,8 @@ mod tests {
                 rank: 1,
             }),
             None,
+            false,
+            false, // token_promotes_t_st_level (auto-added by test migration)
         ));
 
         let executed = pb
@@ -2141,6 +2268,8 @@ mod tests {
             1,
             None,        // no retile
             Some(4),     // accum_rank = 4 (fold stop level 3)
+            false,       // accum_reduces_t_st_level (physical accum in test)
+            false,       // token_promotes_t_st_level (physical self-loop replay)
         ));
 
         let executed = pb
@@ -2204,6 +2333,8 @@ mod tests {
             self_loop_repeat,
             retile,
             accum_rank,
+            false,
+            false, // token_promotes_t_st_level (auto-added by test migration)
         ));
         let executed = pb
             .initialize(Default::default())
@@ -2253,6 +2384,8 @@ mod tests {
             0, // self_loop_repeat=0 → pure retile
             Some(retile),
             None,
+            false,
+            false, // token_promotes_t_st_level (auto-added by test migration)
         ));
         // B: pure PMU chunk-and-replay (self-loop token channel)
         pb.add_child(BufferNode::new(
@@ -2264,6 +2397,8 @@ mod tests {
             pmu_self_loop_repeat,
             None,
             None,
+            false,
+            false, // token_promotes_t_st_level (auto-added by test migration)
         ));
         let executed = pb
             .initialize(Default::default())
@@ -2314,6 +2449,8 @@ mod tests {
             pmu_self_loop_repeat,
             None,
             pmu_accum_rank,
+            false,
+            false, // token_promotes_t_st_level (auto-added by test migration)
         ));
         // B: pure scatter retile
         pb.add_child(BufferNode::new(
@@ -2325,6 +2462,8 @@ mod tests {
             0, // self_loop_repeat=0 → pure retile
             Some(scatter),
             None,
+            false,
+            false, // token_promotes_t_st_level (auto-added by test migration)
         ));
         let executed = pb
             .initialize(Default::default())

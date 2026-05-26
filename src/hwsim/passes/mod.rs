@@ -1,3 +1,4 @@
+pub mod annotate_buffer_token_promotion;
 pub mod construct_reconfigurable_fabric;
 // pub mod convert_to_static_bluespec_pass;
 pub mod broadcast_to_tree;

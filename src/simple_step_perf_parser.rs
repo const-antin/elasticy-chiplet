@@ -202,6 +202,14 @@ fn decode_program_graph(file_name: &str) -> ProgramGraph {
 
 fn finish_pre_downtile_load(mut nodes: NodeVec) -> NodeVec {
     nodes = crate::hwsim::passes::eliminate_streamify::EliminateStreamify::run(nodes);
+    // After Streamify is folded out of the token loop, each Bufferize's
+    // `token_requests` edges are produced directly by Repeat\* nodes (for
+    // user-authored Bufferize→Repeat chains). Mark those Bufferizes so the
+    // runtime drain path promotes `t_st` alongside `st` on the dealloc'ing
+    // last tile of each replay. The downtiler's per-lane scatter buffers
+    // are inserted later and leave the flag at its default `false`, so
+    // their physical-only replay semantics are unchanged.
+    nodes = crate::hwsim::passes::annotate_buffer_token_promotion::AnnotateBufferTokenPromotion::run(nodes);
     let mut nodes = topological_sort_nodes(nodes);
     propagate_out_shapes(&mut nodes);
     nodes

@@ -71,6 +71,23 @@ impl Context for Accum {
                             None => tin.tile,
                         };
                         if tin.st >= self.rank {
+                            // Drain: emit the accumulated tile with the
+                            // trigger's `t_st` passed through. The IR
+                            // `nodes::Accum` represents a logical reduction,
+                            // but the drain trigger's `t_st` may already
+                            // correspond to either the reduced level or an
+                            // inner level (depending on how upstream operators
+                            // have shaped the logical hierarchy). We therefore
+                            // do NOT unconditionally decrement here —
+                            // decrementing inner boundaries (t_st < reduced
+                            // level) would erase inner-dim structure for
+                            // downstream consumers. The K_log accum case
+                            // where decrement IS required is handled by
+                            // `BufferNode::accum_ingest` via the
+                            // `accum_reduces_t_st_level` flag — see
+                            // `T_ST.md` §5. Standalone `Accum` is the
+                            // pre-downtile path and keeps the passthrough
+                            // semantics consumers expect.
                             let out_st = tin.st - self.rank;
                             let msg = Message::Tile(TaggedTile {
                                 tile: new_acc_tile,

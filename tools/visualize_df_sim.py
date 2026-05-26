@@ -23,7 +23,11 @@ The visualizer reconstructs tensor shape per inbound channel (shape =
 [n_complete, dim_outer, …, dim_inner]), matching `visualize_interconnect.py`:
 
 - ``st``: all data flits on the channel.
-- ``t_st``: only flits with nesting rank ``st >= 2`` (logical stop token on those flits).
+- ``t_st``: only flits with nesting rank ``st >= 2`` for shape inference (the
+  iterative reconstruction needs uniform-cycle data; outer flits are reliable).
+  We additionally report the full-stream ``t_st`` value-count distribution so
+  that activity on inner flits (e.g. post-Accum streams marked as "all zero"
+  by the filtered shape) is still visible.
 
 When ``n_complete × ∏dims ≠`` observed flit count (terminated stream), the HTML page plays
 an alarm and marks the channel (separately for ``st`` and ``t_st``).
@@ -35,7 +39,7 @@ import argparse
 import json
 import re
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from typing import Any, Optional
 
 # ── Load graph ─────────────────────────────────────────────────────────────
@@ -86,7 +90,7 @@ def build_dag(nodes: list, edge_rows: list) -> tuple[dict, list]:
 
 
 def reconstruct_shape(end_levels: list[int]) -> tuple[list[int], int, int]:
-    """Infer [dim_outer,…,dim_inner] from a sequence of stop-token ranks `st` per flit."""
+    """Infer [dim_outer,…,dim_inner] from a sequence of stop-token ranks `el` per flit."""
     if not end_levels:
         return [], 0, 0
     mx = max(end_levels)
@@ -105,6 +109,21 @@ def reconstruct_shape(end_levels: list[int]) -> tuple[list[int], int, int]:
     rev = list(reversed(shape))
     out_shape = [s for s in rev if s is not None]
     return out_shape, dims[mx], dims[0]
+
+
+def _level_count_summary(end_levels: list[int]) -> str:
+    """Compact ``t_st`` value-count distribution: ``{0:60, 1:62, 2:2, 3:2, 4:2}``.
+
+    Always accurate — independent of the iterative shape reconstruction, which
+    needs uniform-cycle data to produce a clean ``[d_outer,…,d_inner]``. When
+    the operator emits double-flits, degenerate first groups, or otherwise
+    irregular cycles, the inferred shape can be misleading; the count summary
+    still tells the user exactly how many flits close each logical level.
+    """
+    if not end_levels:
+        return ""
+    c = Counter(end_levels)
+    return "{" + ", ".join(f"{k}:{c[k]}" for k in sorted(c)) + "}"
 
 
 def _msg_st_t_st_and_end_flag(msg: Any) -> tuple[int, int, int]:
@@ -258,8 +277,27 @@ def _channel_token_summary(recs: list[dict], token_key: str) -> dict:
 
 
 def _channel_t_st_summary(recs: list[dict]) -> dict:
-    """Infer logical shape from ``t_st`` on data flits with nesting rank ``st >= 2`` only."""
-    filtered = [r for r in recs if r["end_flag"] == 0 and int(r["st"]) >= 2]
+    """Infer logical shape from ``t_st`` on data flits with nesting rank ``st >= 2``.
+
+    The shape reconstruction algorithm assumes a uniform nested-loop emission
+    pattern, which is reliably true for the "outer" flits (``st >= 2``) where
+    higher-rank boundaries align across nested loops. Lower-``st`` flits often
+    encode the same logical level via ``t_st`` markers but with non-uniform
+    cycle lengths (double-flit broadcasts, degenerate first groups, etc.) that
+    confuse the iterative reconstructor.
+
+    We therefore feed the filtered sequence through ``reconstruct_shape`` for
+    the headline "t_st" shape — matching the long-standing behaviour and
+    keeping the previously-correct shapes intact — and *also* surface the
+    full-stream level-count distribution via ``token_count_summary``. That
+    second view exposes ``t_st`` activity on the lower-``st`` flits so that
+    "all zero" headlines on substantial streams stop being mysterious.
+    """
+    data_recs = _data_token_recs(recs)
+    all_el = [int(r["t_st"]) for r in data_recs]
+    count_summary = _level_count_summary(all_el)
+
+    filtered = [r for r in data_recs if int(r["st"]) >= 2]
     if not filtered:
         return {
             "shape": [],
@@ -271,6 +309,8 @@ def _channel_t_st_summary(recs: list[dict]) -> dict:
             "shape_detail": "",
             "token_tail": [],
             "filtered_count": 0,
+            "token_count_summary": count_summary,
+            "all_flit_count": len(data_recs),
         }
     el = [int(r["t_st"]) for r in filtered]
     shape, nc, pend = reconstruct_shape(el)
@@ -286,6 +326,8 @@ def _channel_t_st_summary(recs: list[dict]) -> dict:
         "shape_detail": detail,
         "token_tail": el[-8:],
         "filtered_count": len(filtered),
+        "token_count_summary": count_summary,
+        "all_flit_count": len(data_recs),
     }
 
 
@@ -368,6 +410,8 @@ def merge_trace(node_map: dict, trace_recs: list, error_recs: Optional[list] = N
                 "t_shape_detail": t_sum["shape_detail"],
                 "t_st_tail": t_sum["token_tail"],
                 "t_st_filtered_count": t_sum.get("filtered_count", 0),
+                "t_st_count_summary": t_sum.get("token_count_summary", ""),
+                "t_st_all_flit_count": t_sum.get("all_flit_count", 0),
             }
             if not st_sum["shape_ok"]:
                 shape_anomaly_lines.append(f"SHAPE! ch{ch} st: {st_sum['shape_detail']}")
@@ -431,7 +475,7 @@ def generate_html(
         "Graph from <code>HWSIM_DF_GRAPH_JSON</code> · Trace from "
         "<code>HWSIM_DF_TRACE=jsonl</code> · Layout dagre.js · "
         "Shape from <code>msg.st</code> (all flits) and <code>msg.t_st</code> (flits with "
-        "<code>st≥2</code>) per inbound channel: "
+        "<code>st≥2</code>; full-stream <code>t_st</code> dist also shown) per inbound channel: "
         "<code>[n_complete, dim_outer, …, dim_inner]</code> · "
         "Nodes turn <span style=\"color:#52b788\">green</span> once every inbound "
         "channel has delivered its trailing <code>Message::End</code> (sources: "
@@ -467,7 +511,11 @@ def generate_html(
                 f"ch{ch_s}: st={p['shape_s']} {icon}  "
                 f"data:{p['n_data']} end:{p['n_end']}  {tick_s}".rstrip()
             )
-            pid_lines.append(f"       t_st={p.get('t_shape_s', '—')}")
+            t_line = f"       t_st={p.get('t_shape_s', '—')}"
+            t_cs = p.get("t_st_count_summary", "")
+            if t_cs:
+                t_line += f"  dist{t_cs}"
+            pid_lines.append(t_line)
             channel_summaries.append(
                 {
                     "ch": int(ch_s),
@@ -493,6 +541,8 @@ def generate_html(
                     "t_shape_detail": p.get("t_shape_detail", ""),
                     "t_st_tail": p.get("t_st_tail", []),
                     "t_st_filtered_count": p.get("t_st_filtered_count", 0),
+                    "t_st_count_summary": p.get("t_st_count_summary", ""),
+                    "t_st_all_flit_count": p.get("t_st_all_flit_count", 0),
                 }
             )
         if ns.get("has_error"):
@@ -1195,6 +1245,9 @@ allNodes.forEach(el => {
         html += `\nt_st tail ch${c.ch} (st≥2, n=${c.t_st_filtered_count||0}): [${(c.t_st_tail||[]).join(', ')}]  shape ${c.t_shape_s||'—'}`;
         if (c.t_shape_ok === false && c.t_shape_detail) {
           html += `\n  ⚠ t_st: ${c.t_shape_detail}`;
+        }
+        if (c.t_st_count_summary) {
+          html += `\n  t_st dist (all flits, n=${c.t_st_all_flit_count||0}): ${c.t_st_count_summary}`;
         }
       });
     }

@@ -1308,6 +1308,8 @@ pub fn attach_prepack_df_simulation<'a>(
                     buf.self_loop_repeat,
                     buf.retile,
                     accum_rank,
+                    buf.accum_reduces_t_st_level,
+                    buf.token_promotes_t_st_level,
                 ));
             } else {
                 return Err(PrepackDfSimError::UnsupportedTopology {
