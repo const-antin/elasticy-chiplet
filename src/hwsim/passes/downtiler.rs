@@ -1355,9 +1355,8 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                             ],
                         );
                         partial_sum.evict_priority = Some(partial_sum.rank as u8 + 3);
-                        partial_sum.accum_rank = Some(partial_sum.rank as u8 + 3);
+                        partial_sum.accum_rank = Some(partial_sum.rank as u8 + 2);
                         partial_sum.storage_limit = Some(10);
-                        partial_sum.self_loop_repeat = 1;
                         if needs_input_retile {
                             partial_sum.retile = Some(RetileConfig {
                                 n_heads: scatter_n_heads,
@@ -1548,7 +1547,6 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             partial_sum.evict_priority = Some(partial_sum.rank as u8 + 2);
             partial_sum.accum_rank = Some(partial_sum.rank as u8 + 2);
             partial_sum.storage_limit = Some(10);
-            partial_sum.self_loop_repeat = 1;
 
             result.push(Box::new(accumulator) as Box<dyn Node>);
             result.push(Box::new(partial_sum) as Box<dyn Node>);
@@ -1586,7 +1584,6 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             partial_sum.evict_priority = Some(partial_sum.rank as u8 + 2);
             partial_sum.accum_rank = Some(partial_sum.rank as u8 + 2);
             partial_sum.storage_limit = Some(10);
-            partial_sum.self_loop_repeat = 1;
 
             result.push(Box::new(partial_sum) as Box<dyn Node>);
         }

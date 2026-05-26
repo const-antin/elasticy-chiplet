@@ -156,7 +156,7 @@ impl BufferNode {
         retile_config: Option<RetileConfig>,
         accum_rank: Option<u8>,
     ) -> Self {
-        let token_ref_repeats = self_loop_repeat.max(1);
+        let token_ref_repeats = self_loop_repeat.max(0);
         let retile_rank = retile_config.map_or(0, |c| c.rank);
         let pmu_active = self_loop_repeat > 0 || accum_rank.is_some();
         let fused = match retile_config {
@@ -848,7 +848,7 @@ impl BufferNode {
             return true;
         }
         if let Some(r) = self.pending_refs.pop_front() {
-            if self.token_ref_repeats <= 1 {
+            if self.token_ref_repeats == 0 {
                 enqueue_now(&self.time, &self.token_response, Message::Ref(r));
             } else {
                 self.ref_repeat = Some(RefRepeatState {
