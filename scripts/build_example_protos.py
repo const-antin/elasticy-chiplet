@@ -113,7 +113,8 @@ def main() -> None:
         sd.mkdir(parents=True, exist_ok=True)
         out_pb = sd / f"{stem}.pb"
         graph = mod.build_graph()
-        serialize(graph, str(out_pb), args.functional)
+        phase_names = getattr(mod, "PHASE_NAMES", None)
+        serialize(graph, str(out_pb), args.functional, phases=phase_names)
         print(f"wrote {out_pb}")
         built += 1
 
