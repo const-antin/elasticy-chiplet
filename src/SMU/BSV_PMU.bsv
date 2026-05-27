@@ -2295,7 +2295,7 @@ module mkBSV_PMU#(
     interface SendCommit token_out;
         method Maybe#(ChannelMessageBits) dataout();
             if (rg_pending_token_out[1] matches tagged Valid .tok) begin
-                Bit#(64) ref_bits = zeroExtend(pack(tok.head));
+                Ref_Inner ref_bits = zeroExtend(pack(tok.head));
                 ChannelMessage tok_cm = ChannelMessage {
                     body: tagged Tag_Inner tuple4(
                         tagged Tag_Ref tuple2(ref_bits, True),
