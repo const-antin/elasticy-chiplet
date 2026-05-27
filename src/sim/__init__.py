@@ -447,9 +447,16 @@ def serialize(
     graph: MultiDiGraph,
     protobuf_file: str,
     functional: bool,
+    phases: Optional[Dict[int, str]] = None,
 ):
     prog_graph = graph_pb2.ProgramGraph()  # pylint: disable=no-member
     prog_graph.name = ""
+
+    if phases:
+        for group_id in sorted(phases):
+            phase_pb = prog_graph.phases.add()
+            phase_pb.group_id = group_id
+            phase_pb.name = phases[group_id]
 
     for op_node in graph.nodes(data=True):
         operator = prog_graph.operators.add()
