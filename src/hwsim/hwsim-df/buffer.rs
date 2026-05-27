@@ -327,6 +327,32 @@ impl BufferNode {
         }
     }
 
+    /// Force-finalize the running accumulator when the data input ends with
+    /// data still buffered. Mirrors [`Self::accum_ingest`]'s drain branch as
+    /// if a virtual trigger tile with `st = accum_rank` (one rank higher than
+    /// the regular drain threshold `ar - 1`, with `data = 0` so it does not
+    /// perturb the running sum) had just arrived: the last buffered tile's
+    /// `st` is bumped to `ar - 1` and `t_st` is decremented when this
+    /// accumulator collapses a logical (t_st-tracked) dim. The chunk is
+    /// then promoted into `current_chunk` and finalised so the partial
+    /// result is emitted on `data_output` instead of being lost.
+    ///
+    /// No-op when not in accum mode or when the accumulator is already empty.
+    fn force_drain_accum_on_close(&mut self) {
+        let Some(ar) = self.accum_rank else { return };
+        if self.accum_buf.is_empty() {
+            return;
+        }
+        let last = self.accum_buf.last_mut().expect("accum_buf non-empty");
+        last.st = ar.saturating_sub(1);
+        if self.accum_reduces_t_st_level {
+            last.t_st = last.t_st.saturating_sub(1);
+        }
+        self.current_chunk = std::mem::take(&mut self.accum_buf);
+        self.finalize_chunk();
+        self.accum_pos = 0;
+    }
+
     /// Greedily accept every available message on `data_input` and
     /// `token_request` without touching any sender (so this never blocks).
     ///
@@ -357,7 +383,19 @@ impl BufferNode {
                         }
                         Message::End => {
                             self.data_input_ended = true;
-                            // Unterminated partial chunk on close is a graph error.
+                            // In accum mode, an end-of-stream while the
+                            // running accumulator still has unflushed data is
+                            // treated like a virtual drain trigger with
+                            // `st = accum_rank` (one rank higher than the
+                            // configured drain threshold `ar - 1`). The
+                            // partial accumulator is finalised and emitted —
+                            // see [`Self::force_drain_accum_on_close`] —
+                            // mirroring what would have happened if the
+                            // upstream had sent a real drain token before
+                            // closing.
+                            self.force_drain_accum_on_close();
+                            // Unterminated partial chunk on close is still a
+                            // graph error in non-accum mode.
                             if !self.current_chunk.is_empty() {
                                 panic!(
                                     "BufferNode: data_input ended with {} pending tiles in current chunk (no terminating st >= buffer_rank)",
