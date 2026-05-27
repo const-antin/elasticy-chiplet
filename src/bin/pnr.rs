@@ -33,6 +33,17 @@ use hwsim::simple_step_perf_parser::{
     run_placement_with_fabric, write_packing_dot, write_packing_summary, GraphLoadOptions,
 };
 
+/// When set (e.g. by `run_flow.py --dfsim-real-hex`), dfsim emits `{id}.hex` from
+/// compile-time `.npy` sidecars (including SelectGen multihot masks) instead of random f32.
+fn dfsim_real_hex_enabled() -> bool {
+    env::var("HWSIM_DFSIM_REAL_HEX")
+        .map(|v| {
+            let t = v.trim();
+            !t.is_empty() && t != "0" && !t.eq_ignore_ascii_case("false")
+        })
+        .unwrap_or(false)
+}
+
 fn build_fabric(demand: &HashMap<TileType, usize>) -> CgraFabric {
     use TileType::*;
     let sw = Reserved;
@@ -241,33 +252,53 @@ fn run_pipeline(
         let pb_parent = std::path::Path::new(pb_file)
             .parent()
             .expect("pb file must have a parent directory");
-        let plan: Vec<serde_json::Value> = graph
+        let real_hex = dfsim_real_hex_enabled();
+        let mut plan: Vec<serde_json::Value> = graph
             .iter()
             .filter_map(|n| {
-                n.as_any()
-                    .downcast_ref::<hwsim::hwsim::graph::nodes::AddressReader>()
-            })
-            .map(|ar| {
-                // Must match step_perf / `attach_prepack_df_simulation`: walk `out_shape_tiled`.
-                let walk_shape = ar.out_shape_tiled.as_slice();
-                serde_json::json!({
-                    "file_path_id": ar.file_path_id,
+                if let Some(ar) = n.as_any().downcast_ref::<hwsim::hwsim::graph::nodes::AddressReader>() {
+                    let walk_shape = ar.out_shape_tiled.as_slice();
+                    return Some(serde_json::json!({
+                        "file_path_id": ar.file_path_id,
+                        "total_tiles": hwsim::hwsim::hwsim_df::operators::linear_address_reader_tile_count(
+                            walk_shape,
+                            dyn_extent,
+                        ),
+                        "reader_kind": "address_reader",
+                    }));
+                }
+                if !real_hex {
+                    return None;
+                }
+                let sg = n.as_any().downcast_ref::<hwsim::hwsim::graph::nodes::SelectGen>()?;
+                let shape = sg.tensor_shape_tiled.as_ref()?;
+                Some(serde_json::json!({
+                    "file_path_id": sg.file_path_id,
                     "total_tiles": hwsim::hwsim::hwsim_df::operators::linear_address_reader_tile_count(
-                        walk_shape,
+                        shape,
                         dyn_extent,
                     ),
-                })
+                    "reader_kind": "select_gen",
+                }))
             })
             .collect();
+        plan.sort_by_key(|e| e["file_path_id"].as_u64().unwrap_or(0));
         let plan_path = pb_parent.join("dfsim_reader_hex_plan.json");
         let plan_json = serde_json::to_string_pretty(&plan)
             .unwrap_or_else(|e| panic!("dfsim_reader_hex_plan json: {e}"));
         std::fs::write(&plan_path, &plan_json)
             .unwrap_or_else(|e| panic!("write {}: {e}", plan_path.display()));
+        let n_addr = plan.iter().filter(|e| e["reader_kind"] == "address_reader").count();
+        let n_sel = plan.iter().filter(|e| e["reader_kind"] == "select_gen").count();
         println!(
-            "Wrote dfsim reader hex plan → {} ({} AddressReaders)",
+            "Wrote dfsim reader hex plan → {} ({} AddressReaders{})",
             plan_path.display(),
-            plan.len()
+            n_addr,
+            if real_hex {
+                format!(", {n_sel} SelectGens")
+            } else {
+                String::new()
+            },
         );
 
         let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -276,15 +307,22 @@ fn run_pipeline(
             .to_path_buf();
         let emit_script = workspace_root.join("scripts").join("emit_dfsim_reader_hex.py");
         let py = env::var("PYTHON").unwrap_or_else(|_| "python3".into());
-        let st = std::process::Command::new(&py)
+        let mut emit_cmd = std::process::Command::new(&py);
+        emit_cmd
             .arg(&emit_script)
             .arg("--out-dir")
             .arg(pb_parent.as_os_str())
             .arg("--pb")
             .arg(pb_file)
             .arg("--plan")
-            .arg(&plan_path)
-            .arg("--random")
+            .arg(&plan_path);
+        if real_hex {
+            emit_cmd.arg("--from-npy");
+            println!("emit_dfsim_reader_hex: loading compile-time .npy sidecars");
+        } else {
+            emit_cmd.arg("--random");
+        }
+        let st = emit_cmd
             .status()
             .unwrap_or_else(|e| panic!("spawn emit_dfsim_reader_hex.py: {e}"));
         if !st.success() {

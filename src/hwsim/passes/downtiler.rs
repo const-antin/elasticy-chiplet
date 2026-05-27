@@ -1545,7 +1545,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                 ],
             );
             partial_sum.evict_priority = Some(partial_sum.rank as u8 + 2);
-            partial_sum.accum_rank = Some(partial_sum.rank as u8 + 2);
+            // partial_sum.accum_rank = Some(partial_sum.rank as u8 + 2);
             partial_sum.storage_limit = Some(10);
 
             result.push(Box::new(accumulator) as Box<dyn Node>);
