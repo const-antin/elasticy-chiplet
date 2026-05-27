@@ -14,6 +14,12 @@ dfsim Map FLOPs use ``map_ops`` from ``dfsim_graph.json`` (``MatmulT``/``Matmul`
 dfsim roofline off-chip bytes count ``AddressReader``, ``AddressReaderRef``, and
 ``RandomAddressReader`` output tiles (plus ``AddressWriter`` inputs).
 
+step_perf roofline uses the full program (``.pb`` + ``step_perf_graph.json`` +
+``step_perf_trace.jsonl``): FLOPs and bytes are summed from trace tile events with
+per-operator accounting from the protobuf (same scope as dfsim). Off-chip bytes
+use BF16 (2 bytes/element), matching dfsim roofline convention. Peak compute is
+the sum of each operator's ``compute_bw`` from the ``.pb`` graph.
+
 Usage:
   python3 scripts/visualize_cross_sim.py --out-dir example/out/tiny_linear
 """
@@ -651,33 +657,257 @@ def _dfsim_roofline(graph_data: dict, events: list[dict]) -> dict:
     }
 
 
-def _step_roofline(config: dict, golden: dict, sp_events: list[dict]) -> dict:
-    """Compute step_perf roofline parameters."""
+_STEP_PROTO_DIR = REPO_ROOT / "step_tl" / "src" / "proto"
+_STEP_OFFCHIP_LOAD_OPS = frozenset({"LinearOffChipLoad", "LinearOffChipLoadRef"})
+_STEP_COMPUTE_OPS = frozenset({
+    "BinaryMapAccum",
+    "UnaryMap",
+    "BinaryMap",
+    "Accum",
+})
+
+# Roofline byte accounting (aligned with dfsim BF16 tiles, not IR f32 elem size).
+_STEP_ROOFLINE_BYTES_PER_ELEM = 2
+
+
+def _ensure_step_proto() -> None:
+    if not (_STEP_PROTO_DIR / "graph_pb2.py").is_file():
+        raise FileNotFoundError(
+            f"step_tl proto missing at {_STEP_PROTO_DIR}; run: make step-tl-proto"
+        )
+    s = str(_STEP_PROTO_DIR)
+    if s not in sys.path:
+        sys.path.insert(0, s)
+
+
+def _f32_static_tile_shape(dtype_msg) -> tuple[int, int]:
+    """Element tile (M, N) from ``DataType`` protobuf (``f32`` oneof)."""
+    if dtype_msg.HasField("f32"):
+        d = dtype_msg.f32
+        return int(d.row_static), int(d.col_static)
+    if dtype_msg.HasField("f16"):
+        d = dtype_msg.f16
+        return int(d.row_static), int(d.col_static)
+    return 0, 0
+
+
+def _step_bytes_per_tile(dtype_msg) -> int:
+    """Bytes per off-chip tile (BF16 for roofline; shape from protobuf)."""
+    m, n = _f32_static_tile_shape(dtype_msg)
+    return m * n * _STEP_ROOFLINE_BYTES_PER_ELEM
+
+
+def _step_peak_compute_bw(pg) -> int:
+    """Peak compute (FLOPs/cycle): sum of ``compute_bw`` on all graph operators."""
+    total = 0
+    for op in pg.operators:
+        t = op.WhichOneof("op_type")
+        if not t:
+            continue
+        inner = getattr(op, t)
+        if "compute_bw" not in inner.DESCRIPTOR.fields_by_name:
+            continue
+        total += int(inner.compute_bw)
+    return total
+
+
+def _step_flops_per_tile_firing(op) -> int:
+    """FLOPs for one tile firing; matches step_perf map / map_accum / accum functions."""
+    t = op.WhichOneof("op_type")
+    if t == "binarymap_accum":
+        inner = op.binarymap_accum
+        m, k = _f32_static_tile_shape(inner.dtype_a)
+        if inner.HasField("func") and inner.func.HasField("matmul"):
+            wt = inner.func.matmul.weight_transposed
+            if wt:
+                n = _f32_static_tile_shape(inner.dtype_b)[0]
+            else:
+                n = _f32_static_tile_shape(inner.dtype_b)[1]
+            return 2 * m * k * n
+        out_m, out_n = _f32_static_tile_shape(inner.dtype_a)
+        return out_m * out_n
+    if t in ("unarymap", "binarymap", "accum"):
+        inner = getattr(op, t)
+        m, n = _f32_static_tile_shape(inner.dtype_a)
+        return m * n
+    return 0
+
+
+def _step_bytes_per_tile_offchip(op) -> int:
+    """Bytes moved per off-chip tile for load / store operators."""
+    t = op.WhichOneof("op_type")
+    if t == "linear_off_chip_load":
+        return _step_bytes_per_tile(op.linear_off_chip_load.dtype)
+    if t == "linear_off_chip_load_ref":
+        return _step_bytes_per_tile(op.linear_off_chip_load_ref.dtype)
+    if t == "off_chip_store":
+        return _step_bytes_per_tile(op.off_chip_store.dtype)
+    return 0
+
+
+def load_step_perf_graph(path: Path) -> dict:
+    return json.loads(path.read_text())
+
+
+def _step_pb_path(step_root: Path, config: dict) -> Path | None:
+    stem = config.get("stem") or config.get("program")
+    if stem:
+        candidate = step_root / f"{stem}.pb"
+        if candidate.is_file():
+            return candidate
+    for pb in sorted(step_root.glob("*.pb")):
+        return pb
+    return None
+
+
+def _step_roofline_from_trace(
+    config: dict,
+    golden: dict,
+    graph_data: dict,
+    events: list[dict],
+    pb_path: Path,
+) -> dict:
+    """Full-graph roofline from step_perf trace + protobuf tile metadata."""
+    _ensure_step_proto()
+    from graph_pb2 import ProgramGraph  # noqa: PLC0415
+
+    pg = ProgramGraph()
+    pg.ParseFromString(pb_path.read_bytes())
+    peak_compute = _step_peak_compute_bw(pg)
+    if peak_compute == 0:
+        peak_compute = get_compute_bw(config)
+
+    flops_by_gid = {int(op.id): _step_flops_per_tile_firing(op) for op in pg.operators}
+    bytes_by_gid = {int(op.id): _step_bytes_per_tile_offchip(op) for op in pg.operators}
+
+    nodes = graph_data.get("nodes", [])
+    ch_to_node: dict[int, dict] = {}
+    for n in nodes:
+        for ch in n.get("in_channels", []) or []:
+            ch_to_node[int(ch)] = n
+
+    load_out_chs: set[int] = set()
+    store_in_chs: set[int] = set()
+    ch_bytes: dict[int, int] = {}
+    for n in nodes:
+        gid = int(n["graph_node_id"])
+        op_name = n.get("operator", "")
+        bpt = bytes_by_gid.get(gid, 0)
+        if op_name in _STEP_OFFCHIP_LOAD_OPS:
+            for ch in n.get("out_channels", []) or []:
+                c = int(ch)
+                load_out_chs.add(c)
+                ch_bytes[c] = bpt
+        elif op_name == "OffChipStore" and bpt:
+            for ch in n.get("in_channels", []) or []:
+                c = int(ch)
+                store_in_chs.add(c)
+                ch_bytes[c] = bpt
+
+    hbm_channels = 48
+    addr_offset = 64
+    init_interval = 2
+    peak_hbm_bw = hbm_channels * (addr_offset / init_interval)
+    # Memory roof uses chip HBM peak (same as legacy step_perf roofline).
+    peak_bw = peak_hbm_bw
+
+    total_flops = 0
+    max_tile_dim = 0
+    for e in events:
+        if e.get("dir") != "send":
+            continue
+        msg = e.get("msg", {})
+        if msg.get("kind") != "Tile":
+            continue
+        ch = e.get("ch")
+        if ch is None:
+            continue
+        node = ch_to_node.get(int(ch))
+        if node is None or node.get("operator") not in _STEP_COMPUTE_OPS:
+            continue
+        gid = int(node["graph_node_id"])
+        flops = flops_by_gid.get(gid, 0)
+        if flops == 0:
+            continue
+        canon = _canonical_compute_input_ch(node)
+        if canon is None or int(ch) != canon:
+            continue
+        total_flops += flops
+        for pb_op in pg.operators:
+            if int(pb_op.id) != gid:
+                continue
+            inner = getattr(pb_op, pb_op.WhichOneof("op_type"))
+            m, n = _f32_static_tile_shape(inner.dtype_a)
+            max_tile_dim = max(max_tile_dim, m, n)
+            break
+
+    read_bytes = 0
+    write_bytes = 0
+    for e in events:
+        if e.get("dir") != "send":
+            continue
+        if e.get("msg", {}).get("kind") != "Tile":
+            continue
+        ch = e.get("ch")
+        if ch is None:
+            continue
+        c = int(ch)
+        bpt = ch_bytes.get(c, 0)
+        if not bpt:
+            continue
+        if c in load_out_chs:
+            read_bytes += bpt
+        if c in store_in_chs:
+            write_bytes += bpt
+    total_bytes = read_bytes + write_bytes
+
+    max_tick = max((int(e.get("tick", 0)) for e in events), default=1)
+    if max_tick == 0:
+        max_tick = 1
+    cycles = golden.get("cycles", max_tick)
+    if cycles == 0:
+        cycles = 1
+
+    achieved = total_flops / cycles
+    oi = total_flops / total_bytes if total_bytes > 0 else float("inf")
+    utilization = (
+        (achieved / peak_compute * 100.0) if peak_compute > 0 else 0.0
+    )
+
+    return {
+        "name": "step_perf",
+        "tile_size": max_tile_dim or get_dfsim_tile_size({}),
+        "peak_compute": peak_compute,
+        "peak_bw": peak_bw,
+        "total_flops": total_flops,
+        "total_bytes": total_bytes,
+        "cycles": cycles,
+        "achieved": achieved,
+        "oi": oi,
+        "utilization_pct": utilization,
+    }
+
+
+def _step_roofline_legacy(config: dict, golden: dict) -> dict:
+    """Fallback: first BinaryMapAccum GEMM closed form (deprecated)."""
     compute_bw = get_compute_bw(config)
     ts = get_step_tile_sizes(config)
     m, k, n = ts["m"], ts["k"], ts["n"]
 
-    # Must match scripts/build_and_simulate.py HBMConfig (step_perf sim).
     hbm_channels = 48
     addr_offset = 64
     init_interval = 2
-    per_ch_bw = addr_offset / init_interval
-    peak_hbm_bw = hbm_channels * per_ch_bw
+    peak_hbm_bw = hbm_channels * (addr_offset / init_interval)
 
     total_flops = 2 * m * k * n
-    cycles = golden.get("cycles", 1)
-    if cycles == 0:
-        cycles = 1
-
-    total_bytes_read = (m * k + k * n) * 2  # BF16
-    total_bytes_write = m * n * 2
-    total_bytes = total_bytes_read + total_bytes_write
-
+    cycles = golden.get("cycles", 1) or 1
+    total_bytes = (m * k + k * n + m * n) * 2
     achieved = total_flops / cycles
     oi = total_flops / total_bytes if total_bytes > 0 else float("inf")
+    utilization = (achieved / compute_bw * 100.0) if compute_bw > 0 else 0.0
 
     return {
-        "name": "step_perf",
+        "name": "step_perf (legacy)",
         "tile_size": max(m, k, n),
         "peak_compute": compute_bw,
         "peak_bw": peak_hbm_bw,
@@ -686,7 +916,32 @@ def _step_roofline(config: dict, golden: dict, sp_events: list[dict]) -> dict:
         "cycles": cycles,
         "achieved": achieved,
         "oi": oi,
+        "utilization_pct": utilization,
     }
+
+
+def _step_roofline(
+    config: dict, golden: dict, sp_events: list[dict], out_dir: Path
+) -> dict:
+    """Compute step_perf roofline parameters."""
+    step_root = step_dir(out_dir)
+    graph_path = step_root / "step_perf_graph.json"
+    trace_path = step_root / "step_perf_trace.jsonl"
+    pb_path = _step_pb_path(step_root, config)
+
+    if graph_path.is_file() and trace_path.is_file() and pb_path is not None:
+        try:
+            return _step_roofline_from_trace(
+                config,
+                golden,
+                load_step_perf_graph(graph_path),
+                load_step_perf_trace(trace_path),
+                pb_path,
+            )
+        except FileNotFoundError as exc:
+            print(f"  [viz] step_perf full-graph roofline skipped: {exc}")
+
+    return _step_roofline_legacy(config, golden)
 
 
 def _elasticy_roofline(graph_data: dict, dfsim_events: list[dict],
@@ -776,6 +1031,7 @@ def _elasticy_roofline(graph_data: dict, dfsim_events: list[dict],
 
     achieved = total_flops / max_cc
     oi = total_flops / total_bytes if total_bytes > 0 else float("inf")
+    utilization = (achieved / peak_compute * 100.0) if peak_compute > 0 else 0.0
 
     return {
         "name": "elasticy",
@@ -787,6 +1043,7 @@ def _elasticy_roofline(graph_data: dict, dfsim_events: list[dict],
         "cycles": max_cc,
         "achieved": achieved,
         "oi": oi,
+        "utilization_pct": utilization,
     }
 
 
@@ -809,7 +1066,7 @@ def build_roofline(out_dir: Path, dest: Path) -> None:
     simulators = []
 
     if golden:
-        simulators.append(_step_roofline(config, golden, sp_events))
+        simulators.append(_step_roofline(config, golden, sp_events, out_dir))
 
     if df_events:
         simulators.append(_dfsim_roofline(graph_data, df_events))
