@@ -13,6 +13,10 @@ Flags (combine freely, no flags = run full pipeline including dfsim):
   -d  dfsim      DAM dataflow simulation (downtile + passes only, no PnR).
                  Writes dfsim_graph.json / dfsim_trace.jsonl; refreshes `{id}.hex`
                  from LinearOffChipLoad_{id}.npy next to the .pb (needs prior -c).
+                 Default dfsim hex uses random f32 placeholders for AddressReaders.
+                 Pass --dfsim-real-hex to load compile-time .npy sidecars (including
+                 SelectGen multihot masks) instead — required for MoE routing graphs.
+                 Pass --skip-fabric-capacity-check to bypass pre-pack fabric validation.
                  Runs by default with no flags; use explicit stage flags to omit it.
                  Wall-clock cap: env HWSIM_DF_SIM_TIMEOUT_SECS (default 15 in Rust), or
                  0 for no deadline; or pass --dfsim-timeout-secs from this script.
@@ -233,12 +237,21 @@ def refresh_dfsim_viz(out_dir: Path) -> bool:
     return False
 
 
-def stage_dfsim(out_dir: Path, timeout_secs: int | None = None) -> bool:
+def stage_dfsim(
+    out_dir: Path,
+    timeout_secs: int | None = None,
+    *,
+    real_hex: bool = False,
+    skip_fabric_capacity_check: bool = False,
+) -> bool:
     """Stage -d: DAM dataflow simulation (graph load + downtile + passes + dfsim, no PnR).
 
     *timeout_secs* sets ``HWSIM_DF_SIM_TIMEOUT_SECS`` for the pnr child: wall-clock seconds
     before dfsim stops and keeps the trace (Rust default 15 if unset). Use ``0`` for no deadline.
     If *timeout_secs* is None, the environment variable is left as-is (if set) or Rust default applies.
+
+    *real_hex* sets ``HWSIM_DFSIM_REAL_HEX=1`` so dfsim loads tensor / SelectGen sidecars
+    instead of random AddressReader placeholders.
     """
     print("\n[stage: dfsim]")
     pb_path = _resolve_pb(out_dir)
@@ -262,12 +275,15 @@ def stage_dfsim(out_dir: Path, timeout_secs: int | None = None) -> bool:
     }
     if timeout_secs is not None:
         dfsim_env["HWSIM_DF_SIM_TIMEOUT_SECS"] = str(timeout_secs)
+    if real_hex:
+        dfsim_env["HWSIM_DFSIM_REAL_HEX"] = "1"
+        print("  [dfsim] real hex: loading .npy sidecars (SelectGen + tensors)")
 
     rc = run(
         ["cargo", "run", "--bin", "pnr", "-p", "hwsim", "--",
          "--pb", str(pb_path),
          "--out-dir", str(hwsim_out),
-         "--dfsim-only"],
+         "--dfsim-only"] + (["--skip-fabric-capacity-check"] if skip_fabric_capacity_check else []),
         cwd=REPO_ROOT / "hwsim",
         env=dfsim_env,
     )
@@ -280,7 +296,7 @@ def stage_dfsim(out_dir: Path, timeout_secs: int | None = None) -> bool:
     return rc == 0
 
 
-def stage_pnr(out_dir: Path, dfsim: bool) -> bool:
+def stage_pnr(out_dir: Path, dfsim: bool, *, skip_fabric_capacity_check: bool = False) -> bool:
     """Stage -p: hwsim place-and-route."""
     print("\n[stage: place-and-route]")
     pb_path = _resolve_pb(out_dir)
@@ -297,6 +313,8 @@ def stage_pnr(out_dir: Path, dfsim: bool) -> bool:
     ]
     if dfsim:
         cmd.append("--dfsim")
+    if skip_fabric_capacity_check:
+        cmd.append("--skip-fabric-capacity-check")
 
     rc = run(cmd, cwd=REPO_ROOT / "hwsim")
     return rc == 0
@@ -490,6 +508,22 @@ def main() -> None:
         ),
     )
     parser.add_argument(
+        "--dfsim-real-hex",
+        action="store_true",
+        help=(
+            "dfsim: emit {id}.hex from compile-time .npy sidecars (SelectGen multihot + "
+            "tensor loads) instead of random AddressReader placeholders"
+        ),
+    )
+    parser.add_argument(
+        "--skip-fabric-capacity-check",
+        action="store_true",
+        help=(
+            "Skip pre-pack fabric capacity validation in hwsim pnr/dfsim "
+            "(for graphs that exceed default_fabric() but still need dfsim)"
+        ),
+    )
+    parser.add_argument(
         "--ignore-performance",
         action="store_true",
         help="Analysis: do not fail on cross-simulator cycle-span drift",
@@ -514,6 +548,9 @@ def main() -> None:
         print("[run_flow] step_perf: detailed (functional_sim=True)")
     print(f"[run_flow] log → {log_path}")
 
+    if args.skip_fabric_capacity_check:
+        print("[run_flow] skipping fabric capacity check")
+
     # No flags = run all stages (including dfsim)
     run_all = not any([args.c, args.s, args.p, args.d, args.x, args.e, args.a, args.v])
 
@@ -536,12 +573,21 @@ def main() -> None:
 
     if run_all or args.d:
         ran_dfsim = True
-        ok = stage_dfsim(out_dir, timeout_secs=args.dfsim_timeout_secs) and ok
+        ok = stage_dfsim(
+            out_dir,
+            timeout_secs=args.dfsim_timeout_secs,
+            real_hex=args.dfsim_real_hex,
+            skip_fabric_capacity_check=args.skip_fabric_capacity_check,
+        ) and ok
         if ok:
             stage_gantt(out_dir)
 
     if run_all or args.p:
-        ok = stage_pnr(out_dir, dfsim=False) and ok
+        ok = stage_pnr(
+            out_dir,
+            dfsim=False,
+            skip_fabric_capacity_check=args.skip_fabric_capacity_check,
+        ) and ok
 
     if run_all or args.x:
         ok = stage_hex(out_dir) and ok
