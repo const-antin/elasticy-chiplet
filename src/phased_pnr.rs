@@ -554,6 +554,7 @@ pub fn run_phased_placement(
     options: GraphLoadOptions,
     out_dir: &str,
     check_fabric_only: bool,
+    skip_fabric_capacity_check: bool,
 ) {
     assert!(!phases.is_empty(), "run_phased_placement called with empty phases");
     let hardware_tile_size = 16;
@@ -595,7 +596,9 @@ pub fn run_phased_placement(
     // Pre-pack fabric capacity check: prove every phase fits on the fabric
     // (with cross-phase carryover) before we spend time on packing /
     // annealing. Fail fast if the demand exceeds supply.
-    {
+    if skip_fabric_capacity_check {
+        println!("Skipping FabricCapacityCheck (--skip-fabric-capacity-check).");
+    } else {
         let fabric_ref = placer::default_fabric();
         match crate::hwsim::passes::fabric_capacity_check::FabricCapacityCheck::run_from_default_csv(
             &graph, &fabric_ref, phases,
@@ -610,10 +613,10 @@ pub fn run_phased_placement(
                 std::process::exit(1);
             }
         }
-        if check_fabric_only {
-            println!("--check-fabric-only set; stopping after capacity check.");
-            return;
-        }
+    }
+    if check_fabric_only {
+        println!("--check-fabric-only set; stopping after capacity check.");
+        return;
     }
 
     {

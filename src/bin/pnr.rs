@@ -123,6 +123,7 @@ fn run_pipeline(
     dfsim_only: bool,
     throughput_isles_dot: bool,
     check_fabric_only: bool,
+    skip_fabric_capacity_check: bool,
 ) {
     // Auto-detect phases from the .pb. When present we route through the
     // phased PnR pipeline; otherwise we fall back to the monolithic one.
@@ -146,6 +147,7 @@ fn run_pipeline(
             GraphLoadOptions::default(),
             out_dir,
             check_fabric_only,
+            skip_fabric_capacity_check,
         );
         return;
     }
@@ -218,7 +220,9 @@ fn run_pipeline(
     // of summing across phases — otherwise dfsim of any phased program
     // would always fail capacity even though the fabric is sized for
     // serial reconfiguration.
-    {
+    if skip_fabric_capacity_check {
+        println!("Skipping FabricCapacityCheck (--skip-fabric-capacity-check).");
+    } else {
         let fabric_ref = placer::default_fabric();
         match FabricCapacityCheck::run_from_default_csv(&graph, &fabric_ref, &phases) {
             Ok(report) => report.print_summary(),
@@ -231,10 +235,10 @@ fn run_pipeline(
                 process::exit(1);
             }
         }
-        if check_fabric_only {
-            println!("--check-fabric-only set; stopping after capacity check.");
-            return;
-        }
+    }
+    if check_fabric_only {
+        println!("--check-fabric-only set; stopping after capacity check.");
+        return;
     }
 
     // Write post-downtile graph dot
@@ -487,6 +491,7 @@ fn main() {
     let mut dfsim_only = false;
     let mut throughput_isles_dot = false;
     let mut check_fabric_only = false;
+    let mut skip_fabric_capacity_check = false;
     let mut fabric_path: Option<String> = None;
 
     let mut i = 1;
@@ -528,6 +533,9 @@ fn main() {
             "--check-fabric-only" => {
                 check_fabric_only = true;
             }
+            "--skip-fabric-capacity-check" => {
+                skip_fabric_capacity_check = true;
+            }
             "--fabric" => {
                 i += 1;
                 fabric_path = Some(args.get(i).cloned().unwrap_or_else(|| {
@@ -538,11 +546,13 @@ fn main() {
             "--help" | "-h" => {
                 println!(
                     "Usage: pnr --pb <input.pb> --out-dir <dir> [--par-factor N] [--dfsim] \n\
-                     [--throughput-isles-dot] [--check-fabric-only] [--fabric <path.json>]\n\n\
+                     [--throughput-isles-dot] [--check-fabric-only] [--skip-fabric-capacity-check]\n\
+                     [--fabric <path.json>]\n\n\
                      Place-and-route a STeP protobuf through the hwsim pipeline.\n\
                      Outputs PackedConfigs.bsv + placement artifacts to --out-dir.\n\
                      --throughput-isles-dot: also emit graph_throughput_isles_pre_downtile.dot.\n\
                      --check-fabric-only: run downtile + cleanup + fabric-capacity check, then exit.\n\
+                     --skip-fabric-capacity-check: skip pre-pack fabric capacity validation.\n\
                      --fabric <path.json>: use a custom CGRA fabric instead of the bundled default.\n\
                        (Equivalent to setting the HWSIM_FABRIC env var; child processes inherit it.)"
                 );
@@ -586,5 +596,6 @@ fn main() {
         dfsim_only,
         throughput_isles_dot,
         check_fabric_only,
+        skip_fabric_capacity_check,
     );
 }
