@@ -854,3 +854,75 @@ pub fn run_phased_placement(
     // Suppress "unused" warnings for fields read above when feature-gated paths shrink.
     let _ = phase_pairs;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::proto_driver::proto_headers::step_perf_ir_proto::{Phase, ProgramGraph};
+    use prost::Message;
+    use std::path::PathBuf;
+
+    fn write_temp_pb(pg: &ProgramGraph, name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "hwsim_phase_test_{}_{}",
+            std::process::id(),
+            name
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join(format!("{name}.pb"));
+        std::fs::write(&path, pg.encode_to_vec()).expect("write pb");
+        path
+    }
+
+    #[test]
+    fn read_phases_from_pb_decodes_phases_field() {
+        let mut pg = ProgramGraph::default();
+        pg.phases.push(Phase {
+            group_id: 1,
+            name: "lin1".into(),
+        });
+        pg.phases.push(Phase {
+            group_id: 2,
+            name: "lin2".into(),
+        });
+
+        let path = write_temp_pb(&pg, "two_phase");
+        let specs = read_phases_from_pb(path.to_str().expect("utf-8 path"));
+
+        assert_eq!(specs.len(), 2);
+        assert_eq!(specs[0].name, "lin1");
+        assert_eq!(specs[0].group_ids, vec![1]);
+        assert_eq!(specs[1].name, "lin2");
+        assert_eq!(specs[1].group_ids, vec![2]);
+    }
+
+    #[test]
+    fn read_phases_from_pb_empty_when_unset() {
+        let pg = ProgramGraph::default();
+        let path = write_temp_pb(&pg, "monolithic");
+        let specs = read_phases_from_pb(path.to_str().expect("utf-8 path"));
+        assert!(specs.is_empty());
+    }
+
+    /// End-to-end: protobuf emitted by `sim.serialize(..., phases=PHASE_NAMES)`.
+    #[test]
+    fn read_phases_from_serialized_example_pb() {
+        let pb = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
+            "../example/out/tiny_phased_double_linear/step/tiny_phased_double_linear.pb",
+        );
+        if !pb.exists() {
+            eprintln!(
+                "skip read_phases_from_serialized_example_pb: build with \
+                 `python3 scripts/run_flow.py tiny_phased_double_linear -c` first"
+            );
+            return;
+        }
+
+        let specs = read_phases_from_pb(pb.to_str().expect("utf-8 path"));
+        assert_eq!(specs.len(), 2);
+        assert_eq!(specs[0].name, "lin1");
+        assert_eq!(specs[0].group_ids, vec![1]);
+        assert_eq!(specs[1].name, "lin2");
+        assert_eq!(specs[1].group_ids, vec![2]);
+    }
+}
