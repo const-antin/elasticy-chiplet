@@ -11,6 +11,9 @@ Generates self-contained HTML files using Plotly.js CDN:
 dfsim Map FLOPs use ``map_ops`` from ``dfsim_graph.json`` (``MatmulT``/``Matmul`` → 2·tile³;
 ``Mul``/``Add``/… → tile² each). Re-run dfsim after upgrading hwsim so the graph JSON includes ``map_ops``.
 
+dfsim roofline off-chip bytes count ``AddressReader``, ``AddressReaderRef``, and
+``RandomAddressReader`` output tiles (plus ``AddressWriter`` inputs).
+
 Usage:
   python3 scripts/visualize_cross_sim.py --out-dir example/out/tiny_linear
 """
@@ -359,6 +362,35 @@ def build_waterfall(out_dir: Path, dest: Path) -> None:
 
 _MATMUL_MAP_OPS = frozenset({"MatmulT", "Matmul"})
 
+# DF graph operators that emit off-chip tiles (see prepack_df_sim attach).
+_DFSIM_OFFCHIP_READER_OPS = frozenset({
+    "AddressReader",
+    "AddressReaderRef",
+    "RandomAddressReader",
+})
+
+
+def _dfsim_offchip_reader_out_channels(nodes: list[dict]) -> set[int]:
+    """Output DAM channels for all off-chip tile readers (achieved read bytes)."""
+    chs: set[int] = set()
+    for n in nodes:
+        if n.get("operator") in _DFSIM_OFFCHIP_READER_OPS:
+            for ch in n.get("out_channels", []) or []:
+                chs.add(int(ch))
+    return chs
+
+
+def _dfsim_offchip_readers_per_context(nodes: list[dict]) -> dict[int, int]:
+    """Count off-chip readers per ``context`` (phased peak BW)."""
+    per_ctx: dict[int, int] = {}
+    for n in nodes:
+        if n.get("operator") not in _DFSIM_OFFCHIP_READER_OPS:
+            continue
+        ctx = n.get("context")
+        if ctx is not None:
+            per_ctx[ctx] = per_ctx.get(ctx, 0) + 1
+    return per_ctx
+
 
 def _map_flops_per_tile(node: dict, tile_size: int) -> int:
     """FLOPs for one Map tile firing from ``map_ops`` in dfsim_graph.json.
@@ -385,7 +417,129 @@ def _dfsim_flops_per_tile(node: dict, tile_size: int) -> int:
         return _map_flops_per_tile(node, tile_size)
     if op in ("Accum", "AccumBigTile"):
         return tile_size ** 2
+    if op == "SystolicArray":
+        n = node.get("n", 1)
+        return 2 * (tile_size ** 3) * (n * n)
     return 0
+
+
+def _channel_maps(nodes: list[dict]) -> tuple[dict[int, list[int]], dict[int, int]]:
+    ch_to_consumers: dict[int, list[int]] = defaultdict(list)
+    ch_to_producer: dict[int, int] = {}
+    for n in nodes:
+        gid = int(n["graph_node_id"])
+        for c in n.get("in_channels") or []:
+            ch_to_consumers[int(c)].append(gid)
+        for c in n.get("out_channels") or []:
+            ch_to_producer[int(c)] = gid
+    return ch_to_consumers, ch_to_producer
+
+
+def _node_activity_spans(
+    nodes: list[dict], events: list[dict]
+) -> dict[int, list[int | None]]:
+    ch_to_consumers, ch_to_producer = _channel_maps(nodes)
+    meta = {int(n["graph_node_id"]): n for n in nodes}
+    span: dict[int, list[int | None]] = {gid: [None, None] for gid in meta}
+
+    def touch(gid: int, tick: int) -> None:
+        lo, hi = span[gid]
+        span[gid][0] = tick if lo is None else min(lo, tick)
+        span[gid][1] = tick if hi is None else max(hi, tick)
+
+    for rec in events:
+        if rec.get("msg", {}).get("kind") != "Tile":
+            continue
+        ch = int(rec["ch"])
+        tick = int(rec["tick"])
+        for gid in ch_to_consumers.get(ch, []):
+            touch(gid, tick)
+        prod = ch_to_producer.get(ch)
+        if prod is not None:
+            touch(prod, tick)
+    return span
+
+
+def _backfill_context_from_events(graph_data: dict, events: list[dict]) -> bool:
+    """Infer ``context`` on nodes when missing (for max-per-phase roofline ceilings)."""
+    nodes = graph_data.get("nodes", [])
+    if any(n.get("context") is not None for n in nodes):
+        return False
+    if not events:
+        return False
+
+    spans = _node_activity_spans(nodes, events)
+    systolic = [
+        (int(n["graph_node_id"]), spans[int(n["graph_node_id"])][0])
+        for n in nodes
+        if n.get("operator") == "SystolicArray"
+        and spans[int(n["graph_node_id"])][0] is not None
+    ]
+    if len(systolic) < 2:
+        return False
+
+    systolic.sort(key=lambda x: x[1])
+    gaps = [
+        systolic[i + 1][1] - systolic[i][1] for i in range(len(systolic) - 1)
+    ]
+    best_gap = max(gaps) if gaps else 0
+    split_idx = len(systolic) - 1
+    for i, gap in enumerate(gaps):
+        if gap >= best_gap * 0.5:
+            split_idx = i + 1
+            break
+
+    phase_ids = (1, 2)
+    phase1_ends = [
+        spans[gid][1]
+        for gid, _ in systolic[:split_idx]
+        if spans[gid][1] is not None
+    ]
+    phase2_starts = [
+        spans[gid][0]
+        for gid, _ in systolic[split_idx:]
+        if spans[gid][0] is not None
+    ]
+    if phase1_ends and phase2_starts:
+        threshold = (max(phase1_ends) + min(phase2_starts)) / 2.0
+    else:
+        threshold = float(systolic[split_idx][1])
+
+    gid_to_node = {int(n["graph_node_id"]): n for n in nodes}
+    for i, (gid, _) in enumerate(systolic):
+        gid_to_node[gid]["context"] = phase_ids[0] if i < split_idx else phase_ids[1]
+
+    for gid, n in gid_to_node.items():
+        if n.get("context") is not None:
+            continue
+        lo, hi = spans[gid]
+        if lo is None or hi is None:
+            continue
+        mid = (lo + hi) / 2.0
+        n["context"] = phase_ids[0] if mid < threshold else phase_ids[1]
+
+    graph_data["context_inferred"] = True
+    return True
+
+
+def _dfsim_peak_compute(graph_data: dict) -> tuple[int, int, bool, bool, dict[int, int]]:
+    """Return (max_phase_peak, sum_all_nodes_peak, has_phases, inferred, per_ctx)."""
+    tile_size = get_dfsim_tile_size(graph_data)
+    nodes = graph_data.get("nodes", [])
+
+    peak_sum = 0
+    per_ctx: dict[int, int] = {}
+    for n in nodes:
+        fpt = _dfsim_flops_per_tile(n, tile_size)
+        peak_sum += fpt
+        ctx = n.get("context")
+        if ctx is not None and fpt:
+            per_ctx[ctx] = per_ctx.get(ctx, 0) + fpt
+
+    has_phases = bool(per_ctx)
+    inferred = bool(graph_data.get("context_inferred"))
+    peak = max(per_ctx.values(), default=peak_sum) if has_phases else peak_sum
+    return peak, peak_sum, has_phases, inferred, per_ctx
 
 
 def _canonical_compute_input_ch(node: dict) -> int | None:
@@ -402,6 +556,7 @@ def _canonical_compute_input_ch(node: dict) -> int | None:
 
 def _dfsim_roofline(graph_data: dict, events: list[dict]) -> dict:
     """Compute dfsim roofline parameters from graph + trace."""
+    context_inferred = _backfill_context_from_events(graph_data, events)
     tile_size = get_dfsim_tile_size(graph_data)
     nodes = graph_data.get("nodes", [])
 
@@ -410,14 +565,20 @@ def _dfsim_roofline(graph_data: dict, events: list[dict]) -> dict:
         for ch in n.get("in_channels", []):
             ch_to_node[int(ch)] = n
 
-    num_readers = 0
-    peak_compute = 0
-    for n in nodes:
-        peak_compute += _dfsim_flops_per_tile(n, tile_size)
-        if n.get("operator") == "AddressReader":
-            num_readers += 1
+    peak_compute, peak_compute_sum, has_phases, _, per_ctx = _dfsim_peak_compute(
+        graph_data
+    )
 
-    peak_bw = num_readers * (tile_size ** 2) * 2  # BF16 = 2 bytes/element
+    per_ctx_readers = _dfsim_offchip_readers_per_context(nodes)
+    num_readers = sum(
+        1 for n in nodes if n.get("operator") in _DFSIM_OFFCHIP_READER_OPS
+    )
+    bytes_per_tile = (tile_size ** 2) * 2  # BF16
+
+    if has_phases and per_ctx_readers:
+        peak_bw = max(per_ctx_readers.values()) * bytes_per_tile
+    else:
+        peak_bw = num_readers * bytes_per_tile
 
     total_flops = 0
     for e in events:
@@ -442,14 +603,11 @@ def _dfsim_roofline(graph_data: dict, events: list[dict]) -> dict:
     if max_tick == 0:
         max_tick = 1
 
-    reader_out_chs: set[int] = set()
+    reader_out_chs = _dfsim_offchip_reader_out_channels(nodes)
     writer_in_chs: set[int] = set()
     for n in nodes:
-        if n["operator"] == "AddressReader":
-            for ch in n.get("out_channels", []):
-                reader_out_chs.add(int(ch))
-        elif n["operator"] == "AddressWriter":
-            for ch in n.get("in_channels", []):
+        if n["operator"] == "AddressWriter":
+            for ch in n.get("in_channels", []) or []:
                 writer_in_chs.add(int(ch))
 
     total_read_bytes = 0
@@ -459,25 +617,37 @@ def _dfsim_roofline(graph_data: dict, events: list[dict]) -> dict:
         if ch is None or e.get("msg", {}).get("kind") != "Tile":
             continue
         if int(ch) in reader_out_chs:
-            total_read_bytes += (tile_size ** 2) * 2
+            total_read_bytes += bytes_per_tile
         if int(ch) in writer_in_chs:
-            total_write_bytes += (tile_size ** 2) * 2
+            total_write_bytes += bytes_per_tile
 
     total_off_chip_bytes = total_read_bytes + total_write_bytes
 
     achieved_flops_per_cycle = total_flops / max_tick if max_tick > 0 else 0
     oi = total_flops / total_off_chip_bytes if total_off_chip_bytes > 0 else float("inf")
+    utilization = (
+        (achieved_flops_per_cycle / peak_compute * 100.0) if peak_compute > 0 else 0.0
+    )
+
+    if has_phases:
+        name = "dfsim (phased, inferred)" if context_inferred else "dfsim (phased)"
+    else:
+        name = "dfsim"
 
     return {
-        "name": "dfsim",
+        "name": name,
         "tile_size": tile_size,
         "peak_compute": peak_compute,
+        "peak_compute_sum": peak_compute_sum,
         "peak_bw": peak_bw,
         "total_flops": total_flops,
         "total_bytes": total_off_chip_bytes,
         "cycles": max_tick,
         "achieved": achieved_flops_per_cycle,
         "oi": oi,
+        "phased": has_phases,
+        "utilization_pct": utilization,
+        "per_ctx_compute": per_ctx,
     }
 
 
@@ -582,16 +752,14 @@ def _elasticy_roofline(graph_data: dict, dfsim_events: list[dict],
     if max_cc == 0:
         max_cc = 1
 
-    reader_out_chs: set[int] = set()
+    reader_out_chs = _dfsim_offchip_reader_out_channels(nodes)
     writer_in_chs: set[int] = set()
     for n in nodes:
-        if n["operator"] == "AddressReader":
-            for ch in n.get("out_channels", []):
-                reader_out_chs.add(int(ch))
         if n["operator"] == "AddressWriter":
-            for ch in n.get("in_channels", []):
+            for ch in n.get("in_channels", []) or []:
                 writer_in_chs.add(int(ch))
 
+    bytes_per_tile = (tile_size ** 2) * 2
     read_bytes = 0
     write_bytes = 0
     for e in dfsim_events:
@@ -601,9 +769,9 @@ def _elasticy_roofline(graph_data: dict, dfsim_events: list[dict],
         if e.get("msg", {}).get("kind") != "Tile":
             continue
         if int(ch) in reader_out_chs:
-            read_bytes += (tile_size ** 2) * 2
+            read_bytes += bytes_per_tile
         if int(ch) in writer_in_chs:
-            write_bytes += (tile_size ** 2) * 2
+            write_bytes += bytes_per_tile
     total_bytes = read_bytes + write_bytes
 
     achieved = total_flops / max_cc
@@ -655,6 +823,15 @@ def build_roofline(out_dir: Path, dest: Path) -> None:
 
     colors = {"step_perf": "#1f77b4", "dfsim": "#ff7f0e", "elasticy": "#2ca02c"}
 
+    def _sim_color(name: str) -> str:
+        if name.startswith("step_perf"):
+            return colors["step_perf"]
+        if name.startswith("dfsim"):
+            return colors["dfsim"]
+        if name.startswith("elasticy"):
+            return colors["elasticy"]
+        return "#999"
+
     all_oi = [s["oi"] for s in simulators if s["oi"] != float("inf")]
     if not all_oi:
         print("  [viz] skipping roofline: no valid OI data")
@@ -673,7 +850,7 @@ def build_roofline(out_dir: Path, dest: Path) -> None:
     annotations_js = []
 
     for sim in simulators:
-        col = colors.get(sim["name"], "#999")
+        col = _sim_color(sim["name"])
         pc = sim["peak_compute"]
         bw = sim["peak_bw"]
         ridge = pc / bw if bw > 0 else oi_max
@@ -722,15 +899,27 @@ def build_roofline(out_dir: Path, dest: Path) -> None:
 
     table_rows = ""
     for sim in simulators:
+        peak_cell = f"{sim['peak_compute']}"
+        if sim.get("phased") and sim.get("peak_compute_sum"):
+            peak_cell += (
+                f"<br><span style=\"font-size:11px;color:#666\">"
+                f"(sum all nodes: {sim['peak_compute_sum']})</span>"
+            )
+        util_cell = (
+            f"{sim['utilization_pct']:.1f}%"
+            if sim.get("utilization_pct") is not None
+            else ""
+        )
         table_rows += f"""<tr>
   <td><b>{sim['name']}</b></td>
   <td>{sim['tile_size']}</td>
-  <td>{sim['peak_compute']}</td>
+  <td>{peak_cell}</td>
   <td>{sim['peak_bw']:.0f}</td>
   <td>{sim['total_flops']:,}</td>
   <td>{sim['total_bytes']:,}</td>
   <td>{sim['cycles']}</td>
   <td>{sim['achieved']:.1f}</td>
+  <td>{util_cell}</td>
   <td>{sim['oi']:.2f}</td>
 </tr>"""
 
@@ -742,7 +931,7 @@ Plotly.newPlot('roofline', [{",".join(traces_js)}], {layout});
 <h3>Roofline Summary</h3>
 <table border="1" cellpadding="6" cellspacing="0" style="border-collapse:collapse;font-size:14px">
 <tr><th>Simulator</th><th>Tile Size</th><th>Peak Compute<br>(F/cycle)</th><th>Peak BW<br>(B/cycle)</th>
-<th>Total FLOPs</th><th>Total Bytes</th><th>Cycles</th><th>Achieved<br>(F/cycle)</th><th>OI<br>(F/byte)</th></tr>
+<th>Total FLOPs</th><th>Total Bytes</th><th>Cycles</th><th>Achieved<br>(F/cycle)</th><th>Util vs peak</th><th>OI<br>(F/byte)</th></tr>
 {table_rows}
 </table>"""
     dest.write_text(_html_wrap("Roofline Model", body))
