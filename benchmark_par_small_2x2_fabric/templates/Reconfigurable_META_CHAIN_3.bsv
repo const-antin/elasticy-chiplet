@@ -27,8 +27,8 @@ typedef struct {
     Maybe#(ReconfigurableMetaUnitState) mu2;
     Maybe#(ReconfigurableMetaUnitState) mu3;
     Vector#(NUM_STAGES, Vector#(NUM_PORTS, Maybe#(ChannelMessage))) fifo_state;
-    Vector#(NUM_PORTS, MessageCtr) input_counters;
-    Vector#(NUM_PORTS, MessageCtr) output_counters;
+    Vector#(NUM_PORTS) input_counters;
+    Vector#(NUM_PORTS) output_counters;
 } ReconfigurableMETA_CHAIN_3_State deriving (Bits, FShow);
 
 typedef Tuple2#(ReconfigurableMETA_CHAIN_3_Config, ReconfigurableMETA_CHAIN_3_State) ReconfigurableMETA_CHAIN_3_Snapshot;
@@ -116,7 +116,7 @@ module mkReconfigurableMETA_CHAIN_3(ReconfigurableMETA_CHAIN_3);
     let mu2 <- mkReconfigurableMetaUnit(map(reconfigurationFIFOToFIFOF, internal_fifos[0]), map(reconfigurationFIFOToFIFOF, internal_fifos[1]), 1);
     let mu3 <- mkReconfigurableMetaUnit(map(reconfigurationFIFOToFIFOF, internal_fifos[1]), map(outputUnitToFIFOF, output_units), 2);
 
-    function ActionValue#(Tuple2#(MessageCtr, Bool)) configure_output(StreamID id, Tuple3#(MessageCtr, Maybe#(GlobalPortID), OutputUnit_IFC) x) = tpl_3(x).configure(id, tpl_1(x), tpl_2(x));
+    function ActionValue#(Bool) configure_output(StreamID id, Tuple2#(Maybe#(GlobalPortID), OutputUnit_IFC) x) = tpl_2(x).configure(id, tpl_1(x));
 
     function isFull(FIFOF#(ChannelMessage) c) = !c.notFull;
 

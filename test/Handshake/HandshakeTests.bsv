@@ -13,9 +13,8 @@ import TestBase::*;
 
 function ChannelMessageBody mk_scalar_inner_body(Scalar s);
     StopToken st = 0;
-    InnerPosition pos = 0;
     EndToken et = 0;
-    return tagged Tag_Inner tuple4(tagged Tag_Scalar s, st, pos, et);
+    return tagged Tag_Inner tuple3(tagged Tag_Scalar s, st, et);
 endfunction
 
 // ----------------------------------------------------------------
@@ -82,7 +81,7 @@ module mkOutputHandshakeTest (Test);
             dut.reconfigure(tagged Valid t0);
             $display("Reconfigured to 0");
             action
-                send_payload <= ChannelMessage { body: mk_scalar_inner_body(0), id: t0, ctr: 0 };
+                send_payload <= ChannelMessage { body: mk_scalar_inner_body(0), id: t0};
                 sending <= True;
             endaction
             $display("Data enqueued");
@@ -109,7 +108,7 @@ module mkOutputHandshakeTest (Test);
             dut.reconfigure(tagged Valid t1);
             $display("Reconfigured to 1");
             action
-                send_payload <= ChannelMessage { body: mk_scalar_inner_body(1), id: t1, ctr: 0 };
+                send_payload <= ChannelMessage { body: mk_scalar_inner_body(1), id: t1};
                 sending <= True;
             endaction
             $display("Data enqueued");
@@ -192,8 +191,8 @@ module mkPairCheck (Test);
 
     function ChannelMessage rq_to_data(RequestChannel rq);
         case (rq) matches
-            tagged Tag_Request .rid: return ChannelMessage { body: tagged Tag_Request, id: rid, ctr: 0 };
-            tagged Tag_Divider .rid: return ChannelMessage { body: tagged Tag_Divider, id: rid, ctr: 0 };
+            tagged Tag_Request .rid: return ChannelMessage { body: tagged Tag_Request, id: rid};
+            tagged Tag_Divider .rid: return ChannelMessage { body: tagged Tag_Divider, id: rid};
         endcase
     endfunction
 
@@ -213,12 +212,12 @@ module mkPairCheck (Test);
             source.reconfigure(tagged Valid src1);
 
             action
-                send_payload <= ChannelMessage { body: mk_scalar_inner_body(1), id: tgt2, ctr: 0 };
+                send_payload <= ChannelMessage { body: mk_scalar_inner_body(1), id: tgt2};
                 sending <= True;
             endaction
 
             // Manually pause drain (old test: divider 1) then send request token from source
-            data_in_second.enq(ChannelMessage { body: tagged Tag_Divider, id: src1, ctr: 0 });
+            data_in_second.enq(ChannelMessage { body: tagged Tag_Divider, id: src1});
             while (!source.has_next_request_to_scheduler()) noAction();
             action
                 let rq <- source.get_next_request_to_scheduler();
@@ -246,7 +245,7 @@ module mkPairCheck (Test);
             endaction
 
             action
-                send_payload <= ChannelMessage { body: mk_scalar_inner_body(2), id: tgt2, ctr: 0 };
+                send_payload <= ChannelMessage { body: mk_scalar_inner_body(2), id: tgt2};
                 sending <= True;
             endaction
 

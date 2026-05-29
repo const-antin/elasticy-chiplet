@@ -131,8 +131,6 @@ module mkBSV_PMU#(
 
     Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
 
-    InnerPosition my_stage = unpack(zeroExtend(stage_position));
-
     Reg#(Maybe#(VPStorageLoc)) rg_last_written         <- mkConfigReg(tagged Invalid);
     Reg#(Maybe#(PMUReadReq))   rg_next_to_dequeue      <- mkConfigReg(tagged Invalid);
     Reg#(Maybe#(VPStorageLoc)) rg_next_pending_load    <- mkConfigReg(tagged Invalid);
@@ -652,7 +650,7 @@ module mkBSV_PMU#(
     (* preempts = "phase7_store, drain_ec_patch_overflow" *)
     (* preempts = "phase7_store, apply_pending_nk_none" *)
     rule phase7_store (w_data_in_msg matches tagged Valid .cm
-                       &&& cm.body matches tagged Tag_Inner {.inner_data, .st_val, .inner_count, .end_tok}
+                       &&& cm.body matches tagged Tag_Inner {.inner_data, .st_val, .end_tok}
                        &&& inner_data matches tagged Tag_Tile .tile_data
                        &&& rg_next_free matches tagged Valid .nf_guard
                        &&& !rg_evicting
@@ -909,7 +907,7 @@ module mkBSV_PMU#(
     (* preempts = "phase7_accum_rmw_req, phase7_store" *)
     (* preempts = "phase7_accum_rmw_req, phase6b_prefer_onchip" *)
     rule phase7_accum_rmw_req (w_data_in_msg matches tagged Valid .cm
-                           &&& cm.body matches tagged Tag_Inner {.inner_data, .st_val, .inner_count, .end_tok}
+                           &&& cm.body matches tagged Tag_Inner {.inner_data, .st_val, .end_tok}
                            &&& inner_data matches tagged Tag_Tile .tile_data
                            &&& rg_accum_rank matches tagged Valid .ar
                            &&& rg_accum_filled
@@ -964,7 +962,7 @@ module mkBSV_PMU#(
     (* preempts = "phase7_accum_drain_req, phase6b_prefer_onchip" *)
     (* preempts = "phase7_accum_drain_req, apply_pending_nk_none" *)
     rule phase7_accum_drain_req (w_data_in_msg matches tagged Valid .cm
-                             &&& cm.body matches tagged Tag_Inner {.inner_data, .st_val, .inner_count, .end_tok}
+                             &&& cm.body matches tagged Tag_Inner {.inner_data, .st_val, .end_tok}
                              &&& inner_data matches tagged Tag_Tile .tile_data
                              &&& rg_accum_rank matches tagged Valid .ar
                              &&& rg_accum_filled
@@ -1169,7 +1167,7 @@ module mkBSV_PMU#(
     rule phase8_accept_token (!isValid(rg_next_to_dequeue)
                               && !repeat_in_progress
                               &&& w_token_in_msg matches tagged Valid .cm
-                              &&& cm.body matches tagged Tag_Inner {.inner_data, .st_val, .inner_count, .end_tok}
+                              &&& cm.body matches tagged Tag_Inner {.inner_data, .st_val, .end_tok}
                               &&& inner_data matches tagged Tag_Ref {.addr, .dealloc});
         VPReference head_ref = unpack(truncate(addr));
         `PMU_L1(("[%0t] PMU[%0d,%0d] TOKEN_IN: head vp=%0d at (%0d,%0d) st=%0d dealloc=%0d",
@@ -1197,7 +1195,7 @@ module mkBSV_PMU#(
             (isValid(rg_next_to_dequeue) || repeat_in_progress)
             && !isValid(rg_token_lookahead_loc)
             &&& w_token_in_msg matches tagged Valid .cm
-            &&& cm.body matches tagged Tag_Inner {.inner_data, .st_val, .inner_count, .end_tok}
+            &&& cm.body matches tagged Tag_Inner {.inner_data, .st_val, .end_tok}
             &&& inner_data matches tagged Tag_Ref {.addr, .dealloc}
             &&& !w_reconfiguring
             &&& configured == CONFIGURED);
@@ -2123,11 +2121,9 @@ module mkBSV_PMU#(
         LoadBufEntry e = unpack(load_buf.first);
         EndToken out_et = e.dealloc ? e.data.et : 0;
         w_data_out_msg <= tagged Valid pack(ChannelMessage {
-            body: tagged Tag_Inner tuple4(
-                tagged Tag_Tile e.data.t,
-                e.data.st, my_stage + 1, out_et),
-            id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 },
-            ctr: 0
+            body: tagged Tag_Inner tuple3(
+                tagged Tag_Tile e.data.t, e.data.st, out_et),
+            id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }
         });
     endrule
 
@@ -2297,11 +2293,9 @@ module mkBSV_PMU#(
             if (rg_pending_token_out[1] matches tagged Valid .tok) begin
                 Ref_Inner ref_bits = zeroExtend(pack(tok.head));
                 ChannelMessage tok_cm = ChannelMessage {
-                    body: tagged Tag_Inner tuple4(
-                        tagged Tag_Ref tuple2(ref_bits, True),
-                        tok.st, my_stage + 1, tok.et),
-                    id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 },
-                    ctr: 0
+                    body: tagged Tag_Inner tuple3(
+                        tagged Tag_Ref tuple2(ref_bits, True), tok.st, tok.et),
+                    id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }
                 };
                 return tagged Valid pack(tok_cm);
             end else

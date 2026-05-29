@@ -107,8 +107,7 @@ TRACE_RE = re.compile(
     r"\s*(\d+),"
     r"\s*'h([0-9a-fA-F]+)>"
     r".*?sid:\s*StreamID\s*\{\s*id:\s*(\d+),\s*compute_type:\s*(\w+)\s*\}"
-    r".*?pid:\s*(\d+)"
-    r".*?ctr:\s*(\d+)")
+    r".*?pid:\s*(\d+)")
 
 
 def parse_trace(path):

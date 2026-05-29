@@ -172,7 +172,6 @@ module mkReconfigurableComputeUnit#(
                     &&& cm_idx.body matches tagged Tag_Inner .inner_tuple
                     &&& isValid(my_id)
                     &&& cm_idx.id.sid == my_id.Valid.sid
-                    &&& tpl_3(inner_tuple) == unpack(zeroExtend(id))
                 ) begin
                     r = False;
                 end
@@ -198,10 +197,9 @@ module mkReconfigurableComputeUnit#(
                 if (not_for_unit_i &&& outputs[i].notFull &&&
                     cm_i.body matches tagged Tag_Inner .inner_tuple
                     &&& isValid(my_id)
-                    &&& cm_i.id.sid == my_id.Valid.sid
-                    &&& tpl_3(inner_tuple) == unpack(zeroExtend(id))) begin
-                    let {inner_data, st, inner_count, end_token} = inner_tuple;
-                    let next_tuple = tuple4(inner_data, st, inner_count + 1, end_token);
+                    &&& cm_i.id.sid == my_id.Valid.sid) begin
+                    let {inner_data, st, end_token} = inner_tuple;
+                    let next_tuple = tuple3(inner_data, st, end_token);
                     outputs[i].enq(pack(ChannelMessage { body: tagged Tag_Inner next_tuple, id: cm_i.id }));
                     passed_through[i] <= True;
                 end else if (sel_inverse[i] matches tagged Valid .logical

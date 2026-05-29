@@ -60,14 +60,14 @@ module mkPMUTest(Test);
                 cfg.targets[1] = tagged Valid GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 1 };
                 pmu_unit.reconfigure_me(cfg);
             endaction
-            input_adapters[0].fifof.enq(pack(ChannelMessage { body: tagged Tag_Data tuple3(tagged Tag_Tile 0, 0, 0), id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }, ctr: 0 }));
-            input_adapters[0].fifof.enq(pack(ChannelMessage { body: tagged Tag_Data tuple3(tagged Tag_Tile 0, 1, 0), id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }, ctr: 0 }));
+            input_adapters[0].fifof.enq(pack(ChannelMessage { body: tagged Tag_Data tuple3(tagged Tag_Tile 0, 0, 0), id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }}));
+            input_adapters[0].fifof.enq(pack(ChannelMessage { body: tagged Tag_Data tuple3(tagged Tag_Tile 0, 1, 0), id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }}));
             action
                 let dpt = output_adapters[1].fifof.first;
                 output_adapters[1].fifof.deq;
                 ChannelMessage msg = unpack(dpt.data);
                 let x = msg.body;
-                data_message <= ChannelMessage { body: x, id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 1 }, ctr: 0 };
+                data_message <= ChannelMessage { body: x, id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 1 }};
                 $display("output: ", fshow(msg.body));
             endaction
             action

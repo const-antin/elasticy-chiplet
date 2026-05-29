@@ -131,9 +131,8 @@ module mkPMUSetBoundaryGapTest(Empty);
     function ChannelMessage make_tile(UInt#(32) idx, StopToken st);
         Tile data = extend(pack(idx));
         return ChannelMessage {
-            body: tagged Tag_Inner tuple4(tagged Tag_Tile data, st, 0, 0),
-            id: wt_gid,
-            ctr: 0
+            body: tagged Tag_Inner tuple3(tagged Tag_Tile data, st, 0),
+            id: wt_gid
         };
     endfunction
 

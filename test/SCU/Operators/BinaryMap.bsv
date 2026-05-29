@@ -19,12 +19,12 @@ module mkBinaryMapTest (Test);
     let bm <- mkBinaryMap(add_bf16, 0);
 
     let dummy_message1 = ChannelMessage {
-        body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 0, 0, 0),
+        body: tagged Tag_Inner tuple3(tagged Tag_Tile 0, 0, 0),
         id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_CU }, pid: 0 }
     };
 
     let dummy_message2 = ChannelMessage {
-        body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 0, 0, 0),
+        body: tagged Tag_Inner tuple3(tagged Tag_Tile 0, 0, 0),
         id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_CU }, pid: 0 }
     };
 
@@ -92,11 +92,11 @@ module mkBinaryMapTest (Test);
                 let expected = add_tile(tile1, tile2);
                 
                 let msg1 = ChannelMessage {
-                    body: tagged Tag_Inner tuple4(tagged Tag_Tile tile1, 0, 0, 0),
+                    body: tagged Tag_Inner tuple3(tagged Tag_Tile tile1, 0, 0),
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_CU }, pid: 0 }
                 };
                 let msg2 = ChannelMessage {
-                    body: tagged Tag_Inner tuple4(tagged Tag_Tile tile2, 0, 0, 0),
+                    body: tagged Tag_Inner tuple3(tagged Tag_Tile tile2, 0, 0),
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_CU }, pid: 0 }
                 };
                 input_message1 <= tagged Valid msg1;
@@ -126,11 +126,11 @@ module mkBinaryMapTest (Test);
                 let tile4 = scalar_to_tile(3);
                 
                 let msg1 = ChannelMessage {
-                    body: tagged Tag_Inner tuple4(tagged Tag_Tile tile3, 1, 0, 0),
+                    body: tagged Tag_Inner tuple3(tagged Tag_Tile tile3, 1, 0),
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_CU }, pid: 0 }
                 };
                 let msg2 = ChannelMessage {
-                    body: tagged Tag_Inner tuple4(tagged Tag_Tile tile4, 1, 0, 0),
+                    body: tagged Tag_Inner tuple3(tagged Tag_Tile tile4, 1, 0),
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_CU }, pid: 0 }
                 };
                 input_message1 <= tagged Valid msg1;

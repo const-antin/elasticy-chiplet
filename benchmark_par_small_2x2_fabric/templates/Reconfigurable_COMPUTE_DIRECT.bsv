@@ -25,8 +25,6 @@ typedef struct {
     Maybe#(ReconfigurableComputeUnitState) cu1;
     Maybe#(ReconfigurableComputeUnitState) cu2;
     Vector#(NUM_STAGES, Vector#(NUM_PORTS, Maybe#(ChannelMessage))) fifo_state;
-    Vector#(NUM_PORTS, MessageCtr) input_counters;
-    Vector#(NUM_PORTS, MessageCtr) output_counters;
 } ReconfigurableCOMPUTE_DIRECT_State deriving (Bits, FShow);
 
 typedef Tuple2#(ReconfigurableCOMPUTE_DIRECT_Config, ReconfigurableCOMPUTE_DIRECT_State) ReconfigurableCOMPUTE_DIRECT_Snapshot;
@@ -111,7 +109,7 @@ module mkReconfigurableCOMPUTE_DIRECT(ReconfigurableCOMPUTE_DIRECT);
         let cu1 <- mkReconfigurableComputeUnit(map(inputAdapterToFIFOF, input_adapters), map(reconfigurationFIFOToFIFOF, internal_fifos[0]), 0);
     let cu2 <- mkReconfigurableComputeUnit(map(reconfigurationFIFOToFIFOF, internal_fifos[0]), map(outputUnitToFIFOF, output_units), 1);
 
-    function ActionValue#(Tuple2#(MessageCtr, Bool)) configure_output(StreamID id, Tuple3#(MessageCtr, Maybe#(GlobalPortID), OutputUnit_IFC) x) = tpl_3(x).configure(id, tpl_1(x), tpl_2(x));
+    function ActionValue#(Bool) configure_output(StreamID id, Tuple2#(Maybe#(GlobalPortID), OutputUnit_IFC) x) = tpl_2(x).configure(id, tpl_1(x));
 
     function isFull(FIFOF#(ChannelMessage) c) = !c.notFull;
 

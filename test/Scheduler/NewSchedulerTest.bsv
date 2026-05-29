@@ -44,8 +44,7 @@ endfunction
 function RequestChannel mkTagRequest(UInt#(16) sid_id, PortID pid, XLoc lx, YLoc ly);
     return tagged Tag_Request RequestType {
         request_id: mkGPID(sid_id, pid),
-        location: Location { x: lx, y: ly },
-        ctr: 0
+        location: Location { x: lx, y: ly }
     };
 endfunction
 
@@ -554,8 +553,7 @@ module mkSchedulerComputeTypeFilterTest (Test);
             };
             RequestChannel rq = tagged Tag_Request RequestType {
                 request_id: wrong_gpid,
-                location: Location { x: 0, y: 0 },
-                ctr: 0
+                location: Location { x: 0, y: 0 }
             };
             request_from_ic.enq(tuple2(Location { x: 0, y: 0 }, rq));
             $display("[CC %0d] Injected wrong-type request (IO)", cycle_ctr);

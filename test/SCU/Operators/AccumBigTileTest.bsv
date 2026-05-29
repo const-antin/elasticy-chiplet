@@ -94,7 +94,7 @@ module mkAccumBigTileTest(Test);
     for (Int#(32) i = 0; i < 16; i = i + 1) begin 
         rule send (state == i);
             let tile = Tag_Tile(1);
-            input_ext.enq(ChannelMessage {body: tagged Tag_Inner tuple4(tile, state_to_st(i), 0, 0), id: GlobalPortID{ sid: StreamID{ id: 0, compute_type: ComputeType_MU }, pid: 0 }});
+            input_ext.enq(ChannelMessage {body: tagged Tag_Inner tuple3(tile, state_to_st(i), 0), id: GlobalPortID{ sid: StreamID{ id: 0, compute_type: ComputeType_MU }, pid: 0 }});
             state <= state + 1;
         endrule
     end

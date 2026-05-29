@@ -80,7 +80,7 @@ module mkTiledRetileStreamifyTest (Test);
             action 
                 // Test 1: Send a message before configuration - should not process
                 let dummy_message = ChannelMessage {
-                    body: tagged Tag_Inner tuple4(tagged Tag_Tile test_tile, 0, 0, 0),
+                    body: tagged Tag_Inner tuple3(tagged Tag_Tile test_tile, 0, 0),
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }
                 };
                 input_message <= tagged Valid dummy_message;
@@ -108,7 +108,7 @@ module mkTiledRetileStreamifyTest (Test);
             action 
                 // Test 3: Send a message with st=0, col_idx=0, should extract column 0
                 let test_msg = ChannelMessage {
-                    body: tagged Tag_Inner tuple4(tagged Tag_Tile test_tile, 0, 0, 0),
+                    body: tagged Tag_Inner tuple3(tagged Tag_Tile test_tile, 0, 0),
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }
                 };
                 input_message <= tagged Valid test_msg;
@@ -118,7 +118,7 @@ module mkTiledRetileStreamifyTest (Test);
                 let x = t.send.dataout();
                 `DEBUG_TILEDRETILESTREAMIFY_DISPLAY(("Test 3: Output message: ", fshow(x)));
                 if (x.Valid.body matches tagged Tag_Inner .inner_tuple) begin
-                    let {inner_data, st, inner_count, end_token} = inner_tuple;
+                    let {inner_data, st, end_token} = inner_tuple;
                     if (inner_data matches tagged Tag_Tile .tile) begin
                         // With col_idx=0, should extract scalar at position 0 (value 1)
                         let expected = extract_scalar_as_tile(test_tile, 0);
@@ -126,10 +126,6 @@ module mkTiledRetileStreamifyTest (Test);
                             `DEBUG_TILEDRETILESTREAMIFY_DISPLAY(("ERROR: Output tile does not match expected column 0 extraction"));
                             test_failure();
                         end
-                    end
-                    if (inner_count != 1) begin
-                        `DEBUG_TILEDRETILESTREAMIFY_DISPLAY(("ERROR: Inner count is not 1, got %0d", inner_count));
-                        test_failure();
                     end
                     if (st != 0) begin
                         `DEBUG_TILEDRETILESTREAMIFY_DISPLAY(("ERROR: Stop token is not 0, got %0d", st));
@@ -142,7 +138,7 @@ module mkTiledRetileStreamifyTest (Test);
             action 
                 // Test 4: Send a message with st=1, should promote to st=2 and increment col_idx
                 let test_msg = ChannelMessage {
-                    body: tagged Tag_Inner tuple4(tagged Tag_Tile test_tile, 1, 0, 0),
+                    body: tagged Tag_Inner tuple3(tagged Tag_Tile test_tile, 1, 0),
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }
                 };
                 input_message <= tagged Valid test_msg;
@@ -152,7 +148,7 @@ module mkTiledRetileStreamifyTest (Test);
                 let x = t.send.dataout();
                 `DEBUG_TILEDRETILESTREAMIFY_DISPLAY(("Test 4: Output message: ", fshow(x)));
                 if (x.Valid.body matches tagged Tag_Inner .inner_tuple) begin
-                    let {inner_data, st, inner_count, end_token} = inner_tuple;
+                    let {inner_data, st, end_token} = inner_tuple;
                     if (inner_data matches tagged Tag_Tile .tile) begin
                         // Should extract scalar at position 0 (current col_idx)
                         let expected = extract_scalar_as_tile(test_tile, 0);
@@ -160,10 +156,6 @@ module mkTiledRetileStreamifyTest (Test);
                             `DEBUG_TILEDRETILESTREAMIFY_DISPLAY(("ERROR: Output tile does not match expected column 0 extraction"));
                             test_failure();
                         end
-                    end
-                    if (inner_count != 1) begin
-                        `DEBUG_TILEDRETILESTREAMIFY_DISPLAY(("ERROR: Inner count is not 1, got %0d", inner_count));
-                        test_failure();
                     end
                     if (st != 2) begin
                         `DEBUG_TILEDRETILESTREAMIFY_DISPLAY(("ERROR: Stop token should be promoted from 1 to 2, got %0d", st));
@@ -176,7 +168,7 @@ module mkTiledRetileStreamifyTest (Test);
             action 
                 // Test 5: Send another message with st=1, should now extract column 1 (col_idx was incremented)
                 let test_msg = ChannelMessage {
-                    body: tagged Tag_Inner tuple4(tagged Tag_Tile test_tile, 1, 0, 0),
+                    body: tagged Tag_Inner tuple3(tagged Tag_Tile test_tile, 1, 0),
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }
                 };
                 input_message <= tagged Valid test_msg;
@@ -186,7 +178,7 @@ module mkTiledRetileStreamifyTest (Test);
                 let x = t.send.dataout();
                 `DEBUG_TILEDRETILESTREAMIFY_DISPLAY(("Test 5: Output message: ", fshow(x)));
                 if (x.Valid.body matches tagged Tag_Inner .inner_tuple) begin
-                    let {inner_data, st, inner_count, end_token} = inner_tuple;
+                    let {inner_data, st, end_token} = inner_tuple;
                     if (inner_data matches tagged Tag_Tile .tile) begin
                         // Should extract scalar at position 1 (col_idx was incremented)
                         let expected = extract_scalar_as_tile(test_tile, 1);
@@ -206,7 +198,7 @@ module mkTiledRetileStreamifyTest (Test);
             action 
                 // Test 6: Send a message with end_token=1, should reset col_idx to 0
                 let test_msg = ChannelMessage {
-                    body: tagged Tag_Inner tuple4(tagged Tag_Tile test_tile, 0, 0, 1),
+                    body: tagged Tag_Inner tuple3(tagged Tag_Tile test_tile, 0, 1),
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }
                 };
                 input_message <= tagged Valid test_msg;
@@ -216,7 +208,7 @@ module mkTiledRetileStreamifyTest (Test);
                 let x = t.send.dataout();
                 `DEBUG_TILEDRETILESTREAMIFY_DISPLAY(("Test 6: Output message: ", fshow(x)));
                 if (x.Valid.body matches tagged Tag_Inner .inner_tuple) begin
-                    let {inner_data, st, inner_count, end_token} = inner_tuple;
+                    let {inner_data, st, end_token} = inner_tuple;
                     if (inner_data matches tagged Tag_Tile .tile) begin
                         // Should extract scalar at position 2 (current col_idx before reset)
                         let expected = extract_scalar_as_tile(test_tile, 2);
@@ -236,7 +228,7 @@ module mkTiledRetileStreamifyTest (Test);
             action 
                 // Test 7: After reset, next message should extract column 0 again
                 let test_msg = ChannelMessage {
-                    body: tagged Tag_Inner tuple4(tagged Tag_Tile test_tile, 1, 0, 0),
+                    body: tagged Tag_Inner tuple3(tagged Tag_Tile test_tile, 1, 0),
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }
                 };
                 input_message <= tagged Valid test_msg;
@@ -246,7 +238,7 @@ module mkTiledRetileStreamifyTest (Test);
                 let x = t.send.dataout();
                 `DEBUG_TILEDRETILESTREAMIFY_DISPLAY(("Test 7: Output message: ", fshow(x)));
                 if (x.Valid.body matches tagged Tag_Inner .inner_tuple) begin
-                    let {inner_data, st, inner_count, end_token} = inner_tuple;
+                    let {inner_data, st, end_token} = inner_tuple;
                     if (inner_data matches tagged Tag_Tile .tile) begin
                         // Should extract scalar at position 0 (col_idx was reset)
                         let expected = extract_scalar_as_tile(test_tile, 0);
@@ -262,7 +254,7 @@ module mkTiledRetileStreamifyTest (Test);
             action 
                 // Test 8: Send a message with st>=2, should reset col_idx but not promote
                 let test_msg = ChannelMessage {
-                    body: tagged Tag_Inner tuple4(tagged Tag_Tile test_tile, 2, 0, 0),
+                    body: tagged Tag_Inner tuple3(tagged Tag_Tile test_tile, 2, 0),
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }
                 };
                 input_message <= tagged Valid test_msg;
@@ -272,7 +264,7 @@ module mkTiledRetileStreamifyTest (Test);
                 let x = t.send.dataout();
                 `DEBUG_TILEDRETILESTREAMIFY_DISPLAY(("Test 8: Output message: ", fshow(x)));
                 if (x.Valid.body matches tagged Tag_Inner .inner_tuple) begin
-                    let {inner_data, st, inner_count, end_token} = inner_tuple;
+                    let {inner_data, st, end_token} = inner_tuple;
                     if (inner_data matches tagged Tag_Tile .tile) begin
                         // Should extract scalar at position 1 (current col_idx before reset)
                         let expected = extract_scalar_as_tile(test_tile, 1);
@@ -292,7 +284,7 @@ module mkTiledRetileStreamifyTest (Test);
             action 
                 // Test 9: Verify col_idx was reset after st>=2
                 let test_msg = ChannelMessage {
-                    body: tagged Tag_Inner tuple4(tagged Tag_Tile test_tile, 1, 0, 0),
+                    body: tagged Tag_Inner tuple3(tagged Tag_Tile test_tile, 1, 0),
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }
                 };
                 input_message <= tagged Valid test_msg;
@@ -302,7 +294,7 @@ module mkTiledRetileStreamifyTest (Test);
                 let x = t.send.dataout();
                 `DEBUG_TILEDRETILESTREAMIFY_DISPLAY(("Test 9: Output message: ", fshow(x)));
                 if (x.Valid.body matches tagged Tag_Inner .inner_tuple) begin
-                    let {inner_data, st, inner_count, end_token} = inner_tuple;
+                    let {inner_data, st, end_token} = inner_tuple;
                     if (inner_data matches tagged Tag_Tile .tile) begin
                         // Should extract scalar at position 0 (col_idx was reset)
                         let expected = extract_scalar_as_tile(test_tile, 0);

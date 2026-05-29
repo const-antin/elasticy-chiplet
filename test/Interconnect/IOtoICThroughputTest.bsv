@@ -121,14 +121,21 @@ module mkIOtoICThroughputTest(Empty);
         order_index: 0
     };
 
-    ChannelMessageBits cfg_bits = pack(ChannelMessage {
-        body: tagged Tag_Reconfigurable_Any_Config pack(tagged Tag_IO_3META io_cfg),
-        id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_IO }, pid: 0 }, ctr: 0
-    });
+    Vector#(MaxReconfigFragments, ChannelMessage) cfg_frags =
+        splitReconfigToFragments(tagged Tag_IO_3META io_cfg,
+                                 GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_IO }, pid: 0 },
+                                 0);
+    Reg#(UInt#(8)) cfg_frag_idx <- mkReg(0);
 
-    rule send_cfg if (cc >= 2 && !config_sent); io.recvs[0].datain(cfg_bits); endrule
+    rule send_cfg if (cc >= 2 && !config_sent);
+        io.recvs[0].datain(pack(cfg_frags[cfg_frag_idx]));
+    endrule
     rule ack_cfg if (cc >= 2 && !config_sent && io.recvs[0].accept());
-        config_sent <= True; $display("[CC %0d] IO configured", cc);
+        if (cfg_frag_idx + 1 == fromInteger(valueOf(MaxReconfigFragments))) begin
+            config_sent <= True;
+            $display("[CC %0d] IO configured (all %0d fragments)", cc, cfg_frag_idx + 1);
+        end
+        cfg_frag_idx <= cfg_frag_idx + 1;
     endrule
 
     rule drain;
@@ -242,10 +249,11 @@ module mkIOtoICToPMUThroughputTest(Empty);
         order_index: 0
     };
 
-    ChannelMessageBits io_cfg_bits = pack(ChannelMessage {
-        body: tagged Tag_Reconfigurable_Any_Config pack(tagged Tag_IO_3META io_cfg),
-        id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_IO }, pid: 0 }, ctr: 0
-    });
+    Vector#(MaxReconfigFragments, ChannelMessage) io_cfg_frags =
+        splitReconfigToFragments(tagged Tag_IO_3META io_cfg,
+                                 GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_IO }, pid: 0 },
+                                 0);
+    Reg#(UInt#(8)) io_cfg_frag_idx <- mkReg(0);
 
     ReconfigurablePMU_3META_COMPUTE_Config pmu_cfg = ReconfigurablePMU_3META_COMPUTE_Config {
         pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig {
@@ -263,19 +271,18 @@ module mkIOtoICToPMUThroughputTest(Empty);
         order_index: 0
     };
 
-    ChannelMessageBits pmu_cfg_bits = pack(ChannelMessage {
-        body: tagged Tag_Reconfigurable_Any_Config pack(tagged Tag_PMU_3META_COMPUTE pmu_cfg),
-        id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }, ctr: 0
-    });
+    Vector#(MaxReconfigFragments, ChannelMessage) pmu_cfg_frags =
+        splitReconfigToFragments(tagged Tag_PMU_3META_COMPUTE pmu_cfg,
+                                 GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 },
+                                 0);
+    Reg#(UInt#(8)) pmu_cfg_frag_idx <- mkReg(0);
 
     // Tag_Request to activate the PMU's InputHandshake on port 0
     ChannelMessageBits pmu_req_bits = pack(ChannelMessage {
         body: tagged Tag_Request ChannelMessageRequestType {
-            location: Location { x: 1, y: 0 },
-            ctr: 0
+            location: Location { x: 1, y: 0 }
         },
-        id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 },
-        ctr: 0
+        id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }
     });
 
     // ---- IO sends[0] -> IC recv at (1,0) port 0 ----
@@ -287,21 +294,30 @@ module mkIOtoICToPMUThroughputTest(Empty);
         io.sends[0].ack();
     endrule
 
-    // ---- IO config: send directly to io.recvs[0] ----
-    rule send_io_cfg if (cc >= 2 && !io_cfg_sent); io.recvs[0].datain(io_cfg_bits); endrule
+    // ---- IO config: send fragments directly to io.recvs[0] ----
+    rule send_io_cfg if (cc >= 2 && !io_cfg_sent);
+        io.recvs[0].datain(pack(io_cfg_frags[io_cfg_frag_idx]));
+    endrule
     rule ack_io_cfg if (cc >= 2 && !io_cfg_sent && io.recvs[0].accept());
-        io_cfg_sent <= True; $display("[CC %0d] IO configured", cc);
+        if (io_cfg_frag_idx + 1 == fromInteger(valueOf(MaxReconfigFragments))) begin
+            io_cfg_sent <= True;
+            $display("[CC %0d] IO configured (all %0d fragments)", cc, io_cfg_frag_idx + 1);
+        end
+        io_cfg_frag_idx <= io_cfg_frag_idx + 1;
     endrule
 
     // ---- Drive pmu.recvs[0]: config -> request -> IC data ----
-    // Phase 1: Send PMU config
+    // Phase 1: Send PMU config fragments
     (* preempts = "send_pmu_cfg, (send_pmu_req, forward_ic_to_pmu)" *)
     rule send_pmu_cfg if (!pmu_cfg_sent);
-        pmu.recvs[0].datain(pmu_cfg_bits);
+        pmu.recvs[0].datain(pack(pmu_cfg_frags[pmu_cfg_frag_idx]));
     endrule
     rule send_pmu_cfg_ack if (!pmu_cfg_sent && pmu.recvs[0].accept());
-        pmu_cfg_sent <= True;
-        $display("[CC %0d] PMU configured", cc);
+        if (pmu_cfg_frag_idx + 1 == fromInteger(valueOf(MaxReconfigFragments))) begin
+            pmu_cfg_sent <= True;
+            $display("[CC %0d] PMU configured (all %0d fragments)", cc, pmu_cfg_frag_idx + 1);
+        end
+        pmu_cfg_frag_idx <= pmu_cfg_frag_idx + 1;
     endrule
 
     // Phase 2: Inject Tag_Request to activate InputHandshake on port 0

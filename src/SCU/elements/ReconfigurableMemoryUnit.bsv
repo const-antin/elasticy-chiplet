@@ -89,13 +89,10 @@ module mkMemoryUnit#(
         pmu.offchip_write_credit_grant(oc_wr_grant_w);
     endrule
 
-    InnerPosition my_stage = unpack(zeroExtend(stage_position));
-
     function Bool isMyTile(ChannelMessage cm);
-        if (cm.body matches tagged Tag_Inner {.d, .st, .ic, .et}
+        if (cm.body matches tagged Tag_Inner {.d, .st, .et}
             &&& isValid(my_id)
             &&& cm.id.sid == fromMaybe(?, my_id).sid
-            &&& ic == my_stage
             &&& d matches tagged Tag_Tile .t)
             return True;
         else
@@ -103,10 +100,9 @@ module mkMemoryUnit#(
     endfunction
 
     function Bool isMyRef(ChannelMessage cm);
-        if (cm.body matches tagged Tag_Inner {.d, .st, .ic, .et}
+        if (cm.body matches tagged Tag_Inner {.d, .st, .et}
             &&& isValid(my_id)
             &&& cm.id.sid == fromMaybe(?, my_id).sid
-            &&& ic == my_stage
             &&& d matches tagged Tag_Ref .r)
             return True;
         else
@@ -127,16 +123,15 @@ module mkMemoryUnit#(
 
             if (rg_self_loop_active && configured == CONFIGURED && fromInteger(i) == rg_token_in_idx) begin
                 ChannelMessage cm = unpack(rg_self_loop_token);
-                if (cm.body matches tagged Tag_Inner {.inner_data, .st, .sp, .et}
+                if (cm.body matches tagged Tag_Inner {.inner_data, .st, .et}
                     &&& inner_data matches tagged Tag_Ref {.addr, .old_dealloc}) begin
                     Bool is_last = (rg_self_loop_counter == rg_self_loop_repeat - 1);
                     Data new_data = tagged Tag_Ref tuple2(addr, is_last);
                     StopToken new_st = is_last ? st + 1 : 0;
                     EndToken new_et = is_last ? et : 0;
                     ChannelMessage new_cm = ChannelMessage {
-                        body: tagged Tag_Inner tuple4(new_data, new_st, sp, new_et),
-                        id: cm.id,
-                        ctr: cm.ctr
+                        body: tagged Tag_Inner tuple3(new_data, new_st, new_et),
+                        id: cm.id
                     };
                     pmu.token_in.datain(pack(new_cm));
                 end
@@ -164,7 +159,7 @@ module mkMemoryUnit#(
                 
                 if (is_for_tile_in && pmu.data_in.accept) begin
                     ChannelMessage cm = unpack(input_fifos[i].first);
-                    if (cm.body matches tagged Tag_Inner {.inner_data, .st, .sp, .end_token} &&& st >= rank) begin
+                    if (cm.body matches tagged Tag_Inner {.inner_data, .st, .end_token} &&& st >= rank) begin
                         Bool is_accum_fill = False;
                         if (rg_accum_rank matches tagged Valid .ar &&& st < ar)
                             is_accum_fill = True;
@@ -176,14 +171,14 @@ module mkMemoryUnit#(
                     if (rg_self_loop_counter == rg_self_loop_repeat - 1) begin
                         rg_self_loop_active <= False;
                         ChannelMessage orig_cm = unpack(rg_self_loop_token);
-                        if (orig_cm.body matches tagged Tag_Inner {.inner_data, .st, .sp, .et}
+                        if (orig_cm.body matches tagged Tag_Inner {.inner_data, .st, .et}
                             &&& inner_data matches tagged Tag_Ref {.r, .deallocate} &&& deallocate)
                             new_rank_count = new_rank_count - 1;
                     end
                     rg_self_loop_counter <= rg_self_loop_counter + 1;
                 end else if (is_for_ref_in && pmu.token_in.accept) begin 
                     ChannelMessage cm = unpack(input_fifos[i].first);
-                    if (cm.body matches tagged Tag_Inner {.inner_data, .st, .sp, .end_token} &&& inner_data matches tagged Tag_Ref {.r, .deallocate} &&& deallocate) begin 
+                    if (cm.body matches tagged Tag_Inner {.inner_data, .st, .end_token} &&& inner_data matches tagged Tag_Ref {.r, .deallocate} &&& deallocate) begin 
                         new_rank_count = new_rank_count - 1;
                     end 
                     input_fifos[i].deq;
@@ -225,17 +220,7 @@ module mkMemoryUnit#(
 
             end else if (input_fifos[i].notEmpty && output_fifos[i].notFull) begin 
                 input_fifos[i].deq;
-                ChannelMessage cm_i = unpack(input_fifos[i].first);
-                if (cm_i.body matches tagged Tag_Inner {.inner_data, .st, .sp, .end_token} 
-                &&& isValid(my_id) &&& cm_i.id.sid == my_id.Valid.sid &&& sp == my_stage) begin
-                    let next_tuple = tuple4(inner_data, st, my_stage + 1, end_token);
-                    output_fifos[i].enq(pack(ChannelMessage {
-                        body: tagged Tag_Inner next_tuple,
-                        id: my_id.Valid
-                    }));
-                end else begin 
-                    output_fifos[i].enq(input_fifos[i].first);
-                end 
+                output_fifos[i].enq(input_fifos[i].first);
             end
         end
 

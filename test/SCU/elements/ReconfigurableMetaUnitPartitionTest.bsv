@@ -64,23 +64,21 @@ module mkReconfigurableMetaUnitSmokeTest (Test);
             action 
                 inputs[0].enq(
                     ChannelMessage {
-                        body: tagged Tag_Inner tuple4(tagged Tag_Tile 2, 0, 0, 0), 
-                        id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0},
-                        ctr: 0
+                        body: tagged Tag_Inner tuple3(tagged Tag_Tile 2, 0, 0), 
+                        id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0}
                     }
                 );
                 inputs[1].enq(
                     ChannelMessage {
-                        body: tagged Tag_Inner tuple4(tagged Tag_Tile 55555, 0, 0, 0), 
-                        id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 1},
-                        ctr: 0
+                        body: tagged Tag_Inner tuple3(tagged Tag_Tile 55555, 0, 0), 
+                        id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 1}
                     }
                 );
                 $display("Enqueued input 1");
             endaction 
             action 
-                inputs[0].enq(ChannelMessage { body: tagged Tag_Data tuple3(tagged Tag_Tile 1, 0, 0), id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0}, ctr: 0 });
-                inputs[1].enq(ChannelMessage { body: tagged Tag_Data tuple3(tagged Tag_Tile 66666, 0, 0), id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 1}, ctr: 0 });
+                inputs[0].enq(ChannelMessage { body: tagged Tag_Data tuple3(tagged Tag_Tile 1, 0, 0), id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0}});
+                inputs[1].enq(ChannelMessage { body: tagged Tag_Data tuple3(tagged Tag_Tile 66666, 0, 0), id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 1}});
                 $display("Enqueued data to input 0 and 1");
             endaction 
             await(received_output == 2);

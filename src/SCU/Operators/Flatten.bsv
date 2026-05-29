@@ -40,7 +40,7 @@ module mkFlatten#(
         // Handle input for selected slot
         let inmsg = input_message;
         if (inmsg.body matches tagged Tag_Inner .inner_tuple) begin
-            let {inner_data, st, inner_count, end_token} = inner_tuple;
+            let {inner_data, st, end_token} = inner_tuple;
             
             StopToken out_st;
             if (st == rank) begin
@@ -52,7 +52,7 @@ module mkFlatten#(
             end
 
             output_message <= tagged Valid ChannelMessage {
-                body: tagged Tag_Inner tuple4(inner_data, out_st, inner_count + 1, end_token),
+                body: tagged Tag_Inner tuple3(inner_data, out_st, end_token),
                 id: inmsg.id
             };
         end

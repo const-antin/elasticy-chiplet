@@ -40,7 +40,7 @@ src/Misc/README.md             ← utility modules
 
 ## Key Facts (from READMEs, avoid re-investigating)
 
-- Data flows as `ChannelMessage` containing `Tag_Inner(Data, StopToken, InnerPosition, EndToken)`
+- Data flows as `ChannelMessage` containing `Tag_Inner(Data, StopToken, EndToken)`
 - `StopToken` encodes hierarchical stream boundaries; `EndToken` marks phase completion
 - All operators use `CommitIfc` (SendCommit/RecvCommit) handshake
 - Elements use the 3-rule pattern: `attach_inputs` / `enqueue_outputs` / `dequeue_inputs`

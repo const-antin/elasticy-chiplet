@@ -46,7 +46,7 @@ module mkRepeatStatic#(
         // Handle input for selected slot
         if (c < unpack(pack(num_repeats))) begin
             if (input_message.body matches tagged Tag_Inner .inner_tuple) begin
-                let {inner_data, st, inner_count, end_token} = inner_tuple;
+                let {inner_data, st, end_token} = inner_tuple;
                 Data to_send = inner_data;
                 StopToken out_st = st + 1;
                 EndToken out_end_token = end_token;
@@ -66,7 +66,7 @@ module mkRepeatStatic#(
                 end
 
                 output_message <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Inner tuple4(to_send, out_st, inner_count + 1, out_end_token),
+                    body: tagged Tag_Inner tuple3(to_send, out_st, out_end_token),
                     id: input_message.id
                 };
                 next_count <= tagged Valid (c + 1);

@@ -50,9 +50,8 @@ module mkPMUSelfLoopThroughputTest(Empty);
     function ChannelMessage make_tile_msg(UInt#(32) idx, StopToken st);
         Tile data = extend(pack(idx));
         return ChannelMessage {
-            body: tagged Tag_Inner tuple4(tagged Tag_Tile data, st, 0, 0),
-            id: gid,
-            ctr: 0
+            body: tagged Tag_Inner tuple3(tagged Tag_Tile data, st, 0),
+            id: gid
         };
     endfunction
 
@@ -88,7 +87,7 @@ module mkPMUSelfLoopThroughputTest(Empty);
         end
 
         ChannelMessage cm = unpack(out_fifos[1].first);
-        if (cm.body matches tagged Tag_Inner {.d, .st, .ic, .et})
+        if (cm.body matches tagged Tag_Inner {.d, .st, .et})
             $display("[cycle %0d] DATA_OUT tile %0d st=%0d", cycle_ctr, tile_count, st);
     endrule
 

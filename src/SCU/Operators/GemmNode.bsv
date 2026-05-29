@@ -101,13 +101,12 @@ module mkGemmNode#(
         input_b matches tagged Valid .b_msg
     );
         if (b_msg.body matches tagged Tag_Inner .inner_tuple) begin
-            let {inner_data, st, inner_count, end_token} = inner_tuple;
+            let {inner_data, st, end_token} = inner_tuple;
             if (inner_data matches tagged Tag_Tile .b_tile) begin
                 if (load_weights_ctr[0] + 1 < num_weight_loads_reg) begin
                     output_b <= tagged Valid ChannelMessage {
-                        body: tagged Tag_Inner tuple4(inner_data, st, inner_count + 1, end_token),
-                        id: b_msg.id,
-                        ctr: 0
+                        body: tagged Tag_Inner tuple3(inner_data, st, end_token),
+                        id: b_msg.id
                     };
                 end else if (!isValid(stored_weight)) begin
                     stored_weight <= tagged Valid b_tile;
@@ -149,37 +148,34 @@ module mkGemmNode#(
     );
         let cur_a = input_a.Valid;
         if (cur_a.body matches tagged Tag_Inner .inner_tuple_a) begin
-            let {a_data, a_st, a_inner_count, a_end_token} = inner_tuple_a;
+            let {a_data, a_st, a_end_token} = inner_tuple_a;
             if (a_data matches tagged Tag_Tile .a_tile) begin
                 let pres = compute_product(a_tile, sw_tile);
 
                 if (is_left_reg) begin
                     if (!c_has_been_dequeued[0]) begin
                         output_c <= tagged Valid ChannelMessage {
-                            body: tagged Tag_Inner tuple4(tagged Tag_Tile pres, a_st, a_inner_count + 1, a_end_token),
-                            id: cur_a.id,
-                            ctr: 0
+                            body: tagged Tag_Inner tuple3(tagged Tag_Tile pres, a_st, a_end_token),
+                            id: cur_a.id
                         };
                     end
                 end else if (input_c matches tagged Valid .c_msg &&&
                              c_msg.body matches tagged Tag_Inner .inner_tuple_c) begin
-                    let {c_data, c_st, c_inner_count, c_end_token} = inner_tuple_c;
+                    let {c_data, c_st, c_end_token} = inner_tuple_c;
                     if (c_data matches tagged Tag_Tile .c_tile) begin
                         let out_tile = accumulate(pres, c_tile);
                         if (!c_has_been_dequeued[0])
                             output_c <= tagged Valid ChannelMessage {
-                                body: tagged Tag_Inner tuple4(tagged Tag_Tile out_tile, c_st, c_inner_count + 1, c_end_token),
-                                id: c_msg.id,
-                                ctr: 0
+                                body: tagged Tag_Inner tuple3(tagged Tag_Tile out_tile, c_st, c_end_token),
+                                id: c_msg.id
                             };
                     end
                 end
 
                 if (!is_top_reg && !a_has_been_dequeued[0]) begin
                     output_a <= tagged Valid ChannelMessage {
-                        body: tagged Tag_Inner tuple4(a_data, a_st, a_inner_count + 1, a_end_token),
-                        id: cur_a.id,
-                        ctr: cur_a.ctr
+                        body: tagged Tag_Inner tuple3(a_data, a_st, a_end_token),
+                        id: cur_a.id
                     };
                 end else begin
                     a_has_been_dequeued[0] <= True;

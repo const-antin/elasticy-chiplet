@@ -116,9 +116,8 @@ module mkPMUChainStopTokenTest(Empty);
     function ChannelMessage make_tile(GlobalPortID gid, UInt#(32) idx, StopToken st);
         Tile data = extend(pack(idx));
         return ChannelMessage {
-            body: tagged Tag_Inner tuple4(tagged Tag_Tile data, st, 0, 0),
-            id: gid,
-            ctr: 0
+            body: tagged Tag_Inner tuple3(tagged Tag_Tile data, st, 0),
+            id: gid
         };
     endfunction
 
@@ -128,11 +127,10 @@ module mkPMUChainStopTokenTest(Empty);
     rule connect_a_to_b (a_out[1].notEmpty);
         ChannelMessage cm = unpack(a_out[1].first);
         a_out[1].deq;
-        if (cm.body matches tagged Tag_Inner {.d, .st, .ic, .et}) begin
+        if (cm.body matches tagged Tag_Inner {.d, .st, .et}) begin
             ChannelMessage forwarded = ChannelMessage {
-                body: tagged Tag_Inner tuple4(d, st, 0, et),
-                id: gid_b,
-                ctr: 0
+                body: tagged Tag_Inner tuple3(d, st, et),
+                id: gid_b
             };
             b_in[0].enq(pack(forwarded));
         end
@@ -165,16 +163,15 @@ module mkPMUChainStopTokenTest(Empty);
 
     rule r1_emit (r1_active);
         ChannelMessage cm = unpack(r1_saved);
-        if (cm.body matches tagged Tag_Inner {.inner_data, .st, .ic, .et}
+        if (cm.body matches tagged Tag_Inner {.inner_data, .st, .et}
             &&& inner_data matches tagged Tag_Ref {.addr, .old_dealloc}) begin
             Bool is_last = (r1_count == 1); // N=2, last is index 1
             Data new_data = tagged Tag_Ref tuple2(addr, is_last ? old_dealloc : False);
             StopToken new_st = is_last ? st + 1 : 0;
             EndToken new_et = is_last ? et : 0;
             ChannelMessage out_cm = ChannelMessage {
-                body: tagged Tag_Inner tuple4(new_data, new_st, ic + 1, new_et),
-                id: cm.id,
-                ctr: cm.ctr
+                body: tagged Tag_Inner tuple3(new_data, new_st, new_et),
+                id: cm.id
             };
             fifo_r1_out.enq(pack(out_cm));
             if (is_last)
@@ -198,16 +195,15 @@ module mkPMUChainStopTokenTest(Empty);
 
     rule r2_emit (r2_active);
         ChannelMessage cm = unpack(r2_saved);
-        if (cm.body matches tagged Tag_Inner {.inner_data, .st, .ic, .et}
+        if (cm.body matches tagged Tag_Inner {.inner_data, .st, .et}
             &&& inner_data matches tagged Tag_Ref {.addr, .old_dealloc}) begin
             Bool is_last = (r2_count == 2); // N=3, last is index 2
             Data new_data = tagged Tag_Ref tuple2(addr, is_last ? old_dealloc : False);
             StopToken new_st = is_last ? st + 1 : 0;
             EndToken new_et = is_last ? et : 0;
             ChannelMessage out_cm = ChannelMessage {
-                body: tagged Tag_Inner tuple4(new_data, new_st, ic + 1, new_et),
-                id: cm.id,
-                ctr: cm.ctr
+                body: tagged Tag_Inner tuple3(new_data, new_st, new_et),
+                id: cm.id
             };
             fifo_r2_out.enq(pack(out_cm));
             if (is_last)
@@ -222,11 +218,10 @@ module mkPMUChainStopTokenTest(Empty);
         ChannelMessage cm = unpack(fifo_r2_out.first);
         fifo_r2_out.deq;
         // Reset stage to 0 so PMU_D recognizes it via isMyRef
-        if (cm.body matches tagged Tag_Inner {.d, .st, .ic, .et}) begin
+        if (cm.body matches tagged Tag_Inner {.d, .st, .et}) begin
             ChannelMessage fixed = ChannelMessage {
-                body: tagged Tag_Inner tuple4(d, st, 0, et),
-                id: gid_d,
-                ctr: 0
+                body: tagged Tag_Inner tuple3(d, st, et),
+                id: gid_d
             };
             d_in[1].enq(pack(fixed));
         end
@@ -241,7 +236,7 @@ module mkPMUChainStopTokenTest(Empty);
     rule drain_chain_output (b_out[1].notEmpty);
         b_out[1].deq;
         ChannelMessage cm = unpack(b_out[1].first);
-        if (cm.body matches tagged Tag_Inner {.d, .st, .ic, .et}) begin
+        if (cm.body matches tagged Tag_Inner {.d, .st, .et}) begin
             UInt#(32) word_in_tile = chain_count % fromInteger(valueOf(WORDS_PER_STREAM));
             $display("[cycle %0d] CHAIN out[%0d] word %0d: st=%0d",
                      cycle_ctr, chain_count, word_in_tile, st);
@@ -252,7 +247,7 @@ module mkPMUChainStopTokenTest(Empty);
     rule drain_tokrpt_output (d_out[1].notEmpty);
         d_out[1].deq;
         ChannelMessage cm = unpack(d_out[1].first);
-        if (cm.body matches tagged Tag_Inner {.d, .st, .ic, .et}) begin
+        if (cm.body matches tagged Tag_Inner {.d, .st, .et}) begin
             UInt#(32) word_in_tile = tokrpt_count % fromInteger(valueOf(WORDS_PER_STREAM));
             $display("[cycle %0d] TOKRPT out[%0d] word %0d: st=%0d",
                      cycle_ctr, tokrpt_count, word_in_tile, st);

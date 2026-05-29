@@ -61,15 +61,15 @@ module mkAccumBigTile#(
 
     rule compute if (configured == CONFIGURED && !reconfiguring);
         if (input_from_ext matches tagged Valid .cur &&& cur.body matches tagged Tag_Inner .inner_tuple &&& state == AccumBigTile_Fill) begin 
-            let {inner_data, st, inner_count, end_token} = inner_tuple;
+            let {inner_data, st, end_token} = inner_tuple;
             if (st >= rank) begin
                 next_state <= AccumBigTile_Drain;
             end else if (st == 2) begin 
                 next_state <= AccumBigTile_Accum;
             end
 
-            // `DEBUG_ACCUMBIGTILE_DISPLAY(("Forwarding to PMU: ", fshow(ChannelMessage {body: tagged Tag_Inner tuple4(inner_data, st, inner_count + 1, end_token), id: cur.id})));
-            output_to_pmu <= tagged Valid ChannelMessage {body: tagged Tag_Inner tuple4(inner_data, st, inner_count + 1, end_token), id: cur.id};
+            // `DEBUG_ACCUMBIGTILE_DISPLAY(("Forwarding to PMU: ", fshow(ChannelMessage {body: tagged Tag_Inner tuple3(inner_data, st, end_token), id: cur.id})));
+            output_to_pmu <= tagged Valid ChannelMessage {body: tagged Tag_Inner tuple3(inner_data, st, end_token), id: cur.id};
         end // accumulate 
         else if (
             input_from_ext matches tagged Valid .cur &&& cur.body matches tagged Tag_Inner .cur_inner &&&
@@ -84,13 +84,13 @@ module mkAccumBigTile#(
 
             // `DEBUG_ACCUMBIGTILE_DISPLAY(("Input 1: ", fshow(tpl_1(cur_inner))));
             // `DEBUG_ACCUMBIGTILE_DISPLAY(("Input 2: ", fshow(tpl_1(acc_inner))));
-            // `DEBUG_ACCUMBIGTILE_DISPLAY(("Accumulating: ", fshow(ChannelMessage {body: tagged Tag_Inner tuple4(tagged Tag_Tile out, st, tpl_3(cur_inner) + 1, tpl_4(cur_inner)), id: cur.id})));
-            output_to_pmu <= tagged Valid ChannelMessage {body: tagged Tag_Inner tuple4(tagged Tag_Tile out, st, tpl_3(cur_inner) + 1, tpl_4(cur_inner)), id: cur.id};
+            // `DEBUG_ACCUMBIGTILE_DISPLAY(("Accumulating: ", fshow(ChannelMessage {body: tagged Tag_Inner tuple3(tagged Tag_Tile out, st, tpl_3(cur_inner)), id: cur.id})));
+            output_to_pmu <= tagged Valid ChannelMessage {body: tagged Tag_Inner tuple3(tagged Tag_Tile out, st, tpl_3(cur_inner)), id: cur.id};
         end // drain
         else if (
             input_from_pmu matches tagged Valid .cur &&& cur.body matches tagged Tag_Inner .cur_inner &&&
             state == AccumBigTile_Drain) begin 
-            let {inner_data, st, inner_count, end_token} = cur_inner;
+            let {inner_data, st, end_token} = cur_inner;
 
             StopToken out_st;
             if (st >= rank) begin
@@ -103,8 +103,8 @@ module mkAccumBigTile#(
                 next_state <= AccumBigTile_Fill;
             end
 
-            // `DEBUG_ACCUMBIGTILE_DISPLAY(("Draining: ", fshow(ChannelMessage {body: tagged Tag_Inner tuple4(inner_data, out_st, inner_count + 1, end_token), id: cur.id})));
-            output_to_ext <= tagged Valid ChannelMessage {body: tagged Tag_Inner tuple4(inner_data, out_st, inner_count + 1, end_token), id: cur.id};
+            // `DEBUG_ACCUMBIGTILE_DISPLAY(("Draining: ", fshow(ChannelMessage {body: tagged Tag_Inner tuple3(inner_data, out_st, end_token), id: cur.id})));
+            output_to_ext <= tagged Valid ChannelMessage {body: tagged Tag_Inner tuple3(inner_data, out_st, end_token), id: cur.id};
         end
     endrule
 

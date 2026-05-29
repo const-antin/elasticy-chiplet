@@ -17,16 +17,14 @@ import TestBase::*;
 function ChannelMessage mk_data_msg(GlobalPortID target, Scalar s, EndToken et);
     return ChannelMessage {
         body: tagged Tag_Data tuple3(tagged Tag_Scalar s, 0, et),
-        id: target,
-        ctr: 0
+        id: target
     };
 endfunction
 
 function ChannelMessage mk_inner_msg(GlobalPortID target, Scalar s, EndToken et);
     return ChannelMessage {
-        body: tagged Tag_Inner tuple4(tagged Tag_Scalar s, 0, 0, et),
-        id: target,
-        ctr: 0
+        body: tagged Tag_Inner tuple3(tagged Tag_Scalar s, 0, et),
+        id: target
     };
 endfunction
 
@@ -34,8 +32,7 @@ endfunction
 function ChannelMessage mk_end_token_msg(GlobalPortID target);
     return ChannelMessage {
         body: tagged Tag_Data tuple3(tagged Tag_EndToken, 0, 0),
-        id: target,
-        ctr: 0
+        id: target
     };
 endfunction
 
@@ -264,7 +261,7 @@ module mkHandshakeEndTokenPairTest (Test);
             ChannelMessage cm = unpack(raw);
             $display("[CC %0d] Sink received data 1: ", cycle_count, fshow(cm));
             if (cm.body matches tagged Tag_Inner .t) begin
-                if (tpl_4(t) != 0) begin
+                if (tpl_3(t) != 0) begin
                     $display("FAIL: unexpected end token on data 1");
                     test_failure();
                 end
@@ -303,7 +300,7 @@ module mkHandshakeEndTokenPairTest (Test);
             ChannelMessage cm = unpack(raw);
             $display("[CC %0d] Sink received data 3 (end token): ", cycle_count, fshow(cm));
             if (cm.body matches tagged Tag_Inner .t) begin
-                if (tpl_4(t) != 1) begin
+                if (tpl_3(t) != 1) begin
                     $display("FAIL: expected end token == 1");
                     test_failure();
                 end
@@ -367,7 +364,7 @@ module mkHandshakeEndTokenPairTest (Test);
             ChannelMessage cm = unpack(raw);
             $display("[CC %0d] Sink received data 100 on new stream: ", cycle_count, fshow(cm));
             if (cm.body matches tagged Tag_Inner .t) begin
-                if (tpl_4(t) != 1) begin
+                if (tpl_3(t) != 1) begin
                     $display("FAIL: expected end token on new stream");
                     test_failure();
                 end

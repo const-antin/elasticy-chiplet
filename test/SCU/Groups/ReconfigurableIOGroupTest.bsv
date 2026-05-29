@@ -61,7 +61,7 @@ module mkReconfigurableIOGroupTest(Test);
             endaction 
             action 
                 for (Integer i = 0; i < 4; i = i + 1) begin
-                    inputs[i].enq(ChannelMessage { body: tagged Tag_Divider, id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_IO }, pid: fromInteger(i)}, ctr: 0 });
+                    inputs[i].enq(ChannelMessage { body: tagged Tag_Divider, id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_IO }, pid: fromInteger(i)}});
                 end
             endaction 
             action 

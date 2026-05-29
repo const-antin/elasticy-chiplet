@@ -7,7 +7,7 @@ Each file in this directory defines a **reconfigurable element**: a hardware uni
 ## Key Concepts
 
 - **Logical vs. physical ports**: Each element has `NUM_PORTS` (4) physical input/output FIFOs shared with the interconnect. Configuration maps logical operator ports (e.g., "A input", "B input") to physical FIFO indices via `input_selector` / `output_selector` vectors. This allows flexible port assignment without hardware changes.
-- **Stage position and message routing**: Each element has a `stage_position` (a 4-bit ID). Messages carry an `InnerPosition` counter (`inner_count`) that is compared against `stage_position` to determine if a message is addressed to this element. Messages not for this element are passed through with an incremented counter.
+- **Stage position**: Each operator is instantiated with a `stage_position` (4-bit ID) used at configuration time. Message routing within elements is handled by port selectors, not by a field in `Tag_Inner`.
 - **End-token tracking**: All elements track whether an end token has been produced and acknowledged on each output, exposed via `all_outputs_end_token_dequeued()`. The scheduler uses this to know when a computation phase is complete and the element can be reconfigured.
 - **Operator-always-instantiated pattern**: All operator variants are instantiated regardless of which is active. Only the configured one's `accept` signal fires, so inactive operators are quiescent. This avoids dynamic instantiation but costs area.
 

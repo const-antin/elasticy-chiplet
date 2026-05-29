@@ -48,7 +48,7 @@ module mkInputHandshake#(
     function Bool is_end_token_cm(ChannelMessage m);
         case (m.body) matches
             tagged Tag_Data .d: return tpl_3(d) == 1;
-            tagged Tag_Inner .d: return tpl_4(d) == 1;
+            tagged Tag_Inner .d: return tpl_3(d) == 1;
             default: return False;
         endcase
     endfunction
@@ -71,7 +71,7 @@ module mkInputHandshake#(
                     if (state == Idle &&& isValid(current_config) &&& current_config.Valid.sid == data.id.sid) begin
                         `DEBUG_HANDSHAKEINPUT_DISPLAY(("Got request, moving from Idle to Active. Request details: ", fshow(rq)));
                         response_fifo.enq(tagged Tag_Response Response {
-                            request: RequestType {request_id: data.id, location: rq.location, ctr: rq.ctr},
+                            request: RequestType {request_id: data.id, location: rq.location},
                             location: location
                         });
                         state <= Active;
@@ -79,7 +79,7 @@ module mkInputHandshake#(
                     end else if (state == Idle &&& (!isValid(current_config) || current_config.Valid.sid != data.id.sid)) begin 
                         `DEBUG_HANDSHAKEINPUT_DISPLAY(("Caching this request", fshow(rq)));
                         input_data.deq();
-                        request_type <= tagged Valid RequestType {request_id: data.id, location: rq.location, ctr: rq.ctr};
+                        request_type <= tagged Valid RequestType {request_id: data.id, location: rq.location};
                     end
                 end
                 default: begin

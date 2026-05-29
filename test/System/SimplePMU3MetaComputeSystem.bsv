@@ -49,7 +49,7 @@ module mkPMUNocBridge#(Integer xi, Integer yi) (PMUNocBridgeIfc);
             NoCPayload p = decodeNoCPayload(bits);
             ChannelMessage msg = ChannelMessage { body: tagged Tag_NoC p,
                                                   id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 },
-                                                  ctr: 0 };
+                                                };
             out_fifo.enq(msg);
             $display("PMUNocBridge (%0d,%0d) sourced from C NoC: ", xi, yi, fshow(msg));
         end
@@ -325,8 +325,7 @@ module mkSimplePMU3MetaComputeSystemTest (Test);
                 };
                 let msg = ChannelMessage {
                     body: tagged Tag_NoC payload,
-                    id: GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_PMU }, pid: 0 },
-                    ctr: 0
+                    id: GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_PMU }, pid: 0 }
                 };
                 let dwt = DataWithTarget { data: msg, x: 0, y: 2 };
                 neighbor_interconnect.recv[1][0].datain(dwt);
@@ -346,8 +345,7 @@ module mkSimplePMU3MetaComputeSystemTest (Test);
                 };
                 let msg2 = ChannelMessage {
                     body: tagged Tag_NoC payload2,
-                    id: GlobalPortID { sid: StreamID { id: 2, compute_type: ComputeType_PMU }, pid: 0 },
-                    ctr: 0
+                    id: GlobalPortID { sid: StreamID { id: 2, compute_type: ComputeType_PMU }, pid: 0 }
                 };
                 let dwt2 = DataWithTarget { data: msg2, x: 3, y: 3 };
                 neighbor_interconnect.recv[1][0].datain(dwt2);

@@ -25,8 +25,7 @@ module mkReconfigurableMetaUnitSmokeTest (Test);
             inputs[0].enq(
                 ChannelMessage {
                     body: tagged Tag_Data tuple3(tagged Tag_Tile 0, 0, 0), 
-                    id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0},
-                    ctr: 0
+                    id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0}
                 }
             );
             `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Put input"));
@@ -42,9 +41,8 @@ module mkReconfigurableMetaUnitSmokeTest (Test);
             action 
                 inputs[0].enq(
                     ChannelMessage {
-                        body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 0, 0, 0), 
-                        id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0},
-                        ctr: 0
+                        body: tagged Tag_Inner tuple3(tagged Tag_Tile 0, 0, 0), 
+                        id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0}
                     }
                 );
             endaction 
@@ -155,7 +153,7 @@ module mkReconfigurableMetaUnitPassthroughTest (Test);
                 `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Set config: ", fshow(x)));
             endaction 
             action 
-                inputs[2].enq(ChannelMessage { body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 0, 0, 0), id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 2}, ctr: 0 });
+                inputs[2].enq(ChannelMessage { body: tagged Tag_Inner tuple3(tagged Tag_Tile 0, 0, 0), id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 2}});
             endaction 
             action 
                 `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Output: ", fshow(outputs[2].first)));
@@ -163,7 +161,7 @@ module mkReconfigurableMetaUnitPassthroughTest (Test);
                     `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Output matches expected value"));
                 end else begin 
                     `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Fatal: Output does not match expected value"));
-                    `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Expected: ", fshow(tagged Tag_Inner tuple4(tagged Tag_Tile 0, 0, 1, 0))));
+                    `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Expected: ", fshow(tagged Tag_Inner tuple3(tagged Tag_Tile 0, 0, 0))));
                     `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Got: ", fshow(outputs[2].first)));
                     test_failure();
                 end 
@@ -232,19 +230,19 @@ module mkReconfigurableMetaUnitBroadcastTest (Test);
             par 
             seq 
                 action 
-                    inputs[0].enq(ChannelMessage { body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 0, 0, 0), id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 2}, ctr: 0 });
+                    inputs[0].enq(ChannelMessage { body: tagged Tag_Inner tuple3(tagged Tag_Tile 0, 0, 0), id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 2}});
                     `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Sent input 0"));
                 endaction 
                 action 
-                    inputs[0].enq(ChannelMessage { body: tagged Tag_Inner tuple4(tagged Tag_Tile 1, 0, 0, 0), id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 2}, ctr: 0 });
+                    inputs[0].enq(ChannelMessage { body: tagged Tag_Inner tuple3(tagged Tag_Tile 1, 0, 0), id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 2}});
                     `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Sent input 1"));
                 endaction 
                 action 
-                    inputs[0].enq(ChannelMessage { body: tagged Tag_Inner tuple4(tagged Tag_Tile 2, 0, 0, 0), id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 2}, ctr: 0 });
+                    inputs[0].enq(ChannelMessage { body: tagged Tag_Inner tuple3(tagged Tag_Tile 2, 0, 0), id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 2}});
                     `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Sent input 2"));
                 endaction 
                 action 
-                    inputs[0].enq(ChannelMessage { body: tagged Tag_Inner tuple4(tagged Tag_Tile 3, 0, 0, 0), id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 2}, ctr: 0 });
+                    inputs[0].enq(ChannelMessage { body: tagged Tag_Inner tuple3(tagged Tag_Tile 3, 0, 0), id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 2}});
                     `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Sent input 3"));
                 endaction 
             endseq 

@@ -89,7 +89,9 @@ interface ReconfigurablePMU_3META_COMPUTE;
     method Action offchip_read_credit_grant(Bool g);
     (* always_ready, always_enabled *)
     method Action offchip_write_credit_grant(Bool g);
-endinterface 
+    (* always_ready *)
+    method Bool reconfig_applied();
+endinterface
 
 (* synthesize *)
 module mkReconfigurablePMU_3META_COMPUTE#(
@@ -133,6 +135,13 @@ module mkReconfigurablePMU_3META_COMPUTE#(
     Reg#(Bool) configured <- mkConfigReg(False);
     FIFOF#(Bool) done_fifo <- mkFIFOF;
     Reg#(Bool) done_sent <- mkReg(True);
+
+    // Reassembly state for multi-fragment reconfig.
+    Reg#(Vector#(MaxReconfigFragments, Bit#(ReconfigFragmentBits))) reasm_vec
+        <- mkReg(replicate(0));
+    Reg#(UInt#(8)) frags_received <- mkReg(0);
+    Reg#(UInt#(8)) frags_expected <- mkReg(0);
+    PulseWire reconfig_applied_pulse <- mkPulseWire;
 
     // Convenience: convert `Location` coords to BDPI-friendly ints
     Int#(32) x = unpack(zeroExtend(pack(neighbor_location.x)));
@@ -188,6 +197,7 @@ module mkReconfigurablePMU_3META_COMPUTE#(
     Reg#(Bit#(32)) dbg_done_ctr <- mkReg(0);
     rule dbg_done_status if (configured && !done_sent);
         dbg_done_ctr <= dbg_done_ctr + 1;
+`ifndef SYNTHESIS
         if (dbg_done_ctr[7:0] == 0)
             $display("DONE_DBG PMC loc=(%0d,%0d) pmu=%0d mu1=%0d mu2=%0d mu3=%0d cu1=%0d",
                 location.x, location.y,
@@ -196,6 +206,7 @@ module mkReconfigurablePMU_3META_COMPUTE#(
                 mu2.all_outputs_end_token_dequeued(),
                 mu3.all_outputs_end_token_dequeued(),
                 cu1.all_outputs_end_token_dequeued());
+`endif
     endrule
 
     rule detect_done if (configured && !done_sent
@@ -211,7 +222,7 @@ module mkReconfigurablePMU_3META_COMPUTE#(
     function Bool is_configuration(ChannelMessageBits raw);
         ChannelMessage cm = unpack(raw);
         case (cm.body) matches
-            tagged Tag_Reconfigurable_Any_Config ._: return True;
+            tagged Tag_Reconfig_Fragment ._: return True;
             default: return False;
         endcase
     endfunction
@@ -222,26 +233,50 @@ module mkReconfigurablePMU_3META_COMPUTE#(
         let raw = frominterconnect_fifof[0].fifof.first;
         frominterconnect_fifof[0].fifof.deq;
         ChannelMessage cm = unpack(raw);
-        if (cm.body matches tagged Tag_Reconfigurable_Any_Config .cfg_bits) begin
-            Reconfigurable_Any_Config any_cfg = unpack(cfg_bits);
-            if (any_cfg matches tagged Tag_PMU_3META_COMPUTE .cfg) begin
-                targets <= cfg.targets;
-                let new_id = GlobalPortID { sid: cfg.id, pid: 0 };
-                id <= tagged Valid new_id;
-                pmu1.set_new_config(cfg.pmu1);
-                mu1.set_new_config(cfg.mu1, new_id.sid);
-                mu2.set_new_config(cfg.mu2, new_id.sid);
-                mu3.set_new_config(cfg.mu3, new_id.sid);
-                cu1.set_new_config(cfg.cu1);
-                for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1)
-                    output_handshakes[i].reconfigure(cfg.targets[i]);
-                for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1)
-                    input_handshakes[i].reconfigure(GlobalPortID { sid: new_id.sid, pid: fromInteger(i) });
-                reconfiguring.send();
-                configured <= True;
-                done_sent <= False;
+
+        Vector#(MaxReconfigFragments, Bit#(ReconfigFragmentBits)) next_vec = reasm_vec;
+        UInt#(8) next_received = frags_received;
+        UInt#(8) next_expected = frags_expected;
+        Bool do_apply = False;
+
+        if (cm.body matches tagged Tag_Reconfig_Fragment .frag) begin
+            Bool idx_ok = frag.idx < fromInteger(valueOf(MaxReconfigFragments));
+            let restart = idx_ok && (frag.idx == 0);
+            next_vec = restart ? replicate(0) : reasm_vec;
+            if (idx_ok)
+                next_vec[frag.idx] = frag.payload;
+            next_received = !idx_ok ? frags_received :
+                            restart ? 1 : (frags_received + 1);
+            next_expected = !idx_ok ? frags_expected :
+                            restart ? frag.total : frags_expected;
+            Bool apply_now_frag = idx_ok && (next_received == next_expected) && (next_expected != 0);
+            if (apply_now_frag) begin
+                do_apply = True;
+                Reconfigurable_Any_Config any_cfg = unpack(truncate(pack(next_vec)));
+                if (any_cfg matches tagged Tag_PMU_3META_COMPUTE .cfg) begin
+                    targets <= cfg.targets;
+                    let new_id = GlobalPortID { sid: cfg.id, pid: 0 };
+                    id <= tagged Valid new_id;
+                    pmu1.set_new_config(cfg.pmu1);
+                    mu1.set_new_config(cfg.mu1, new_id.sid);
+                    mu2.set_new_config(cfg.mu2, new_id.sid);
+                    mu3.set_new_config(cfg.mu3, new_id.sid);
+                    cu1.set_new_config(cfg.cu1);
+                    for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1)
+                        output_handshakes[i].reconfigure(cfg.targets[i]);
+                    for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1)
+                        input_handshakes[i].reconfigure(GlobalPortID { sid: new_id.sid, pid: fromInteger(i) });
+                    reconfiguring.send();
+                    configured <= True;
+                    done_sent <= False;
+                    reconfig_applied_pulse.send();
+                end
             end
         end
+
+        reasm_vec      <= next_vec;
+        frags_received <= do_apply ? 0 : next_received;
+        frags_expected <= do_apply ? 0 : next_expected;
     endrule
 
     rule forward_port_0 (!is_configuration(frominterconnect_fifof[0].fifof.first) && !reconfiguring);
@@ -258,7 +293,7 @@ module mkReconfigurablePMU_3META_COMPUTE#(
                     let cm = as_channel_message(raw_msg);
                     ChannelMessageBits enq_msg = raw_msg;
                     if (cm.body matches tagged Tag_Data .d &&& isValid(id) &&& cm.id.sid == id.Valid.sid) begin // TODO: This will at some point also have to include Tag_EndToken
-                        enq_msg = pack(ChannelMessage { body: tagged Tag_Inner tuple4(tpl_1(d), tpl_2(d), 0, tpl_3(d)), id: cm.id, ctr: cm.ctr });
+                        enq_msg = pack(ChannelMessage { body: tagged Tag_Inner tuple3(tpl_1(d), tpl_2(d), tpl_3(d)), id: cm.id });
                     end
                     internal_fifos[0][i].enq(enq_msg);
                     input_fifos[i].deq;
@@ -272,8 +307,8 @@ module mkReconfigurablePMU_3META_COMPUTE#(
         for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin 
             if (output_fifo[i].notEmpty &&& targets[i] matches tagged Valid .tgt) begin 
                 ChannelMessage out_cm = unpack(output_fifo[i].first);
-                if (out_cm.body matches tagged Tag_Inner .data &&& out_cm.id.sid == id.Valid.sid &&& tpl_3(data) == fromInteger(valueOf(NUM_STAGES))) begin 
-                    let element = pack(ChannelMessage { body: tagged Tag_Data tuple3(tpl_1(data), tpl_2(data), tpl_4(data)), id: tgt, ctr: out_cm.ctr });
+                if (out_cm.body matches tagged Tag_Inner .data &&& out_cm.id.sid == id.Valid.sid) begin 
+                    let element = pack(ChannelMessage { body: tagged Tag_Data tuple3(tpl_1(data), tpl_2(data), tpl_3(data)), id: tgt });
                     output_handshakes[i].rcv.datain(element);
                 end
             end 
@@ -299,7 +334,7 @@ module mkReconfigurablePMU_3META_COMPUTE#(
                 ChannelMessage out_cm = unpack(output_fifo[i].first);
                 case (out_cm.body) matches
                     tagged Tag_Inner .data:
-                        if (out_cm.id.sid != id.Valid.sid || tpl_3(data) != fromInteger(valueOf(NUM_STAGES)))
+                        if (out_cm.id.sid != id.Valid.sid)
                             output_fifo[i].deq;
                     default: output_fifo[i].deq;
                 endcase
@@ -348,6 +383,9 @@ module mkReconfigurablePMU_3META_COMPUTE#(
     endmethod
     method Action offchip_write_credit_grant(Bool g);
         oc_wr_grant_w <= g;
+    endmethod
+    method Bool reconfig_applied();
+        return reconfig_applied_pulse;
     endmethod
 
 endmodule

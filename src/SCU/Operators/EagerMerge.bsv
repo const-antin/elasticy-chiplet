@@ -79,7 +79,7 @@ module mkEagerMerge#(
         Vector#(2, Bool) has_end = replicate(False);
         for (Integer i = 0; i < 2; i = i + 1)
             if (data_in[i] matches tagged Valid .m &&& m.body matches tagged Tag_Inner .t)
-                has_end[i] = (tpl_4(t) == 1);
+                has_end[i] = (tpl_3(t) == 1);
 
         Vector#(2, Bool) done = replicate(False);
         for (Integer i = 0; i < 2; i = i + 1)
@@ -111,7 +111,7 @@ module mkEagerMerge#(
             data_in[idx] matches tagged Valid .msg &&&
             msg.body matches tagged Tag_Inner .inner_tuple) begin
 
-            let {data, st, inner_count, end_token} = inner_tuple;
+            let {data, st, end_token} = inner_tuple;
             Bool this_ends = (end_token == 1);
             Bool all_others_consumed = rg_input_ended[1 - idx];
             EndToken out_end_token = (this_ends && all_others_consumed) ? 1 : 0;
@@ -124,9 +124,8 @@ module mkEagerMerge#(
 
             // Data output (every element)
             data_out_message <= tagged Valid ChannelMessage {
-                body: tagged Tag_Inner tuple4(data, st, inner_count + 1, out_end_token),
-                id: msg.id,
-                ctr: msg.ctr
+                body: tagged Tag_Inner tuple3(data, st, out_end_token),
+                id: msg.id
             };
 
             // Index output: emit on the first element of a block only
@@ -144,9 +143,8 @@ module mkEagerMerge#(
                             base = unpack(truncate(sel_tile));
                     end
                     index_out_message <= tagged Valid ChannelMessage {
-                        body: tagged Tag_Inner tuple4(tagged Tag_Tile zeroExtend(pack(base)), 0, inner_count + 1, out_end_token),
-                        id: msg.id,
-                        ctr: msg.ctr
+                        body: tagged Tag_Inner tuple3(tagged Tag_Tile resize(pack(base)), 0, out_end_token),
+                        id: msg.id
                     };
                 end else begin
                     w_waiting_for_selector <= True;
@@ -167,11 +165,10 @@ module mkEagerMerge#(
             // Both inputs have bare end tokens; pick one to emit
             if (data_in[rg_rr] matches tagged Valid .msg &&&
                 msg.body matches tagged Tag_Inner .inner_tuple) begin
-                let {data, st, inner_count, end_token} = inner_tuple;
+                let {data, st, end_token} = inner_tuple;
                 data_out_message <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Inner tuple4(data, st, inner_count + 1, 1),
-                    id: msg.id,
-                    ctr: msg.ctr
+                    body: tagged Tag_Inner tuple3(data, st, 1),
+                    id: msg.id
                 };
                 w_cur_idx <= tagged Valid rg_rr;
                 w_this_ends <= True;

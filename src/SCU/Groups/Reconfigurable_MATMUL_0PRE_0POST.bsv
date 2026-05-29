@@ -45,7 +45,9 @@ interface ReconfigurableMATMUL_0PRE_0POST;
     interface Vector#(NUM_PORTS, GetPortResponse) get_port_responses;
     interface Vector#(NUM_PORTS, PublicOutputHandshake) public_output_handshakes;
     interface FIFOF#(Bool) done;
-endinterface 
+    (* always_ready *)
+    method Bool reconfig_applied();
+endinterface
 
 // Avoid `CommitIfc`'s `fire_when_enabled` mkConnection assertions by using an
 // explicit link module (one instance per connection).
@@ -110,6 +112,13 @@ module mkReconfigurableMATMUL_0PRE_0POST#(Location location) (ReconfigurableMATM
     FIFOF#(Bool) done_fifo <- mkFIFOF;
     Reg#(Bool) done_sent <- mkReg(True);
 
+    // Reassembly state for multi-fragment reconfig.
+    Reg#(Vector#(MaxReconfigFragments, Bit#(ReconfigFragmentBits))) reasm_vec
+        <- mkReg(replicate(0));
+    Reg#(UInt#(8)) frags_received <- mkReg(0);
+    Reg#(UInt#(8)) frags_expected <- mkReg(0);
+    PulseWire reconfig_applied_pulse <- mkPulseWire;
+
     /****** Internal Units ******/
     // Stages (always instantiated)
     let mmu1 <- mkReconfigurableMatmulUnit(internal_fifos[0], internal_fifos[1], id, 0);
@@ -143,11 +152,13 @@ module mkReconfigurableMATMUL_0PRE_0POST#(Location location) (ReconfigurableMATM
     Reg#(Bit#(32)) dbg_done_ctr <- mkReg(0);
     rule dbg_done_status if (configured && !done_sent);
         dbg_done_ctr <= dbg_done_ctr + 1;
+`ifndef SYNTHESIS
         if (dbg_done_ctr[7:0] == 0)
             $display("DONE_DBG MMU loc=(%0d,%0d) mmu1=%0d cu1=%0d",
                 location.x, location.y,
                 mmu1.all_outputs_end_token_dequeued(),
                 cu1.all_outputs_end_token_dequeued());
+`endif
     endrule
 
     rule detect_done if (configured && !done_sent
@@ -160,7 +171,7 @@ module mkReconfigurableMATMUL_0PRE_0POST#(Location location) (ReconfigurableMATM
     function Bool is_configuration(ChannelMessageBits raw);
         ChannelMessage cm = unpack(raw);
         case (cm.body) matches
-            tagged Tag_Reconfigurable_Any_Config ._: return True;
+            tagged Tag_Reconfig_Fragment ._: return True;
             default: return False;
         endcase
     endfunction
@@ -169,23 +180,47 @@ module mkReconfigurableMATMUL_0PRE_0POST#(Location location) (ReconfigurableMATM
         let raw = frominterconnect_fifof[0].fifof.first;
         frominterconnect_fifof[0].fifof.deq;
         ChannelMessage cm = unpack(raw);
-        if (cm.body matches tagged Tag_Reconfigurable_Any_Config .cfg_bits) begin
-            Reconfigurable_Any_Config any_cfg = unpack(cfg_bits);
-            if (any_cfg matches tagged Tag_MATMUL_0PRE_0POST .cfg) begin
-                targets <= cfg.targets;
-                let new_id = GlobalPortID { sid: cfg.id, pid: 0 };
-                id <= tagged Valid new_id;
-                mmu1.set_new_config(cfg.mmu1);
-                cu1.set_new_config(cfg.cu1);
-                for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1)
-                    output_handshakes[i].reconfigure(cfg.targets[i]);
-                for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1)
-                    input_handshakes[i].reconfigure(GlobalPortID { sid: new_id.sid, pid: fromInteger(i) });
-                reconfiguring.send();
-                configured <= True;
-                done_sent <= False;
+
+        Vector#(MaxReconfigFragments, Bit#(ReconfigFragmentBits)) next_vec = reasm_vec;
+        UInt#(8) next_received = frags_received;
+        UInt#(8) next_expected = frags_expected;
+        Bool do_apply = False;
+
+        if (cm.body matches tagged Tag_Reconfig_Fragment .frag) begin
+            Bool idx_ok = frag.idx < fromInteger(valueOf(MaxReconfigFragments));
+            let restart = idx_ok && (frag.idx == 0);
+            next_vec = restart ? replicate(0) : reasm_vec;
+            if (idx_ok)
+                next_vec[frag.idx] = frag.payload;
+            next_received = !idx_ok ? frags_received :
+                            restart ? 1 : (frags_received + 1);
+            next_expected = !idx_ok ? frags_expected :
+                            restart ? frag.total : frags_expected;
+            Bool apply_now_frag = idx_ok && (next_received == next_expected) && (next_expected != 0);
+            if (apply_now_frag) begin
+                do_apply = True;
+                Reconfigurable_Any_Config any_cfg = unpack(truncate(pack(next_vec)));
+                if (any_cfg matches tagged Tag_MATMUL_0PRE_0POST .cfg) begin
+                    targets <= cfg.targets;
+                    let new_id = GlobalPortID { sid: cfg.id, pid: 0 };
+                    id <= tagged Valid new_id;
+                    mmu1.set_new_config(cfg.mmu1);
+                    cu1.set_new_config(cfg.cu1);
+                    for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1)
+                        output_handshakes[i].reconfigure(cfg.targets[i]);
+                    for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1)
+                        input_handshakes[i].reconfigure(GlobalPortID { sid: new_id.sid, pid: fromInteger(i) });
+                    reconfiguring.send();
+                    configured <= True;
+                    done_sent <= False;
+                    reconfig_applied_pulse.send();
+                end
             end
         end
+
+        reasm_vec      <= next_vec;
+        frags_received <= do_apply ? 0 : next_received;
+        frags_expected <= do_apply ? 0 : next_expected;
     endrule
 
     rule forward_port_0 (!is_configuration(frominterconnect_fifof[0].fifof.first) && !reconfiguring);
@@ -202,7 +237,7 @@ module mkReconfigurableMATMUL_0PRE_0POST#(Location location) (ReconfigurableMATM
                     let cm = as_channel_message(raw_msg);
                     ChannelMessageBits enq_msg = raw_msg;
                     if (cm.body matches tagged Tag_Data .d &&& isValid(id) &&& cm.id.sid == id.Valid.sid) begin // TODO: This will at some point also have to include Tag_EndToken
-                        enq_msg = pack(ChannelMessage { body: tagged Tag_Inner tuple4(tpl_1(d), tpl_2(d), 0, tpl_3(d)), id: cm.id, ctr: cm.ctr });
+                        enq_msg = pack(ChannelMessage { body: tagged Tag_Inner tuple3(tpl_1(d), tpl_2(d), tpl_3(d)), id: cm.id });
                     end
                     internal_fifos[0][i].enq(enq_msg);
                     input_fifos[i].deq;
@@ -216,8 +251,8 @@ module mkReconfigurableMATMUL_0PRE_0POST#(Location location) (ReconfigurableMATM
         for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin 
             if (output_fifo[i].notEmpty &&& targets[i] matches tagged Valid .tgt) begin 
                 ChannelMessage out_cm = unpack(output_fifo[i].first);
-                if (out_cm.body matches tagged Tag_Inner .data &&& out_cm.id.sid == id.Valid.sid &&& tpl_3(data) == fromInteger(valueOf(NUM_STAGES))) begin 
-                    let element = pack(ChannelMessage { body: tagged Tag_Data tuple3(tpl_1(data), tpl_2(data), tpl_4(data)), id: tgt, ctr: out_cm.ctr });
+                if (out_cm.body matches tagged Tag_Inner .data &&& out_cm.id.sid == id.Valid.sid) begin 
+                    let element = pack(ChannelMessage { body: tagged Tag_Data tuple3(tpl_1(data), tpl_2(data), tpl_3(data)), id: tgt });
                     output_handshakes[i].rcv.datain(element);
                 end
             end 
@@ -236,7 +271,9 @@ module mkReconfigurableMATMUL_0PRE_0POST#(Location location) (ReconfigurableMATM
                     `DEBUG_RECONFIGURABLE_MATMUL_0PRE_0POST_DISPLAY(("FATAL: Output fifo is empty, but it should not be"));
                 end
             end else if (!isValid(targets[i]) && output_fifo[i].notEmpty) begin
+`ifndef SYNTHESIS
                 $display("WARN MMU loc=(%0d,%0d) port=%0d: draining output to Invalid target", location.x, location.y, i);
+`endif
                 output_fifo[i].deq;
             end
         end
@@ -247,6 +284,9 @@ module mkReconfigurableMATMUL_0PRE_0POST#(Location location) (ReconfigurableMATM
     interface get_port_responses = genWith(mkGetPortResponse);
     interface public_output_handshakes = map(get_public_output_handshake, output_handshakes);
     interface done = done_fifo;
+    method Bool reconfig_applied();
+        return reconfig_applied_pulse;
+    endmethod
 endmodule
 
 endpackage

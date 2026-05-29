@@ -26,11 +26,11 @@ endinterface
 function DataWithPTarget ch_to_ptarget(ChannelMessage m);
     XLoc tx = 0; YLoc ty = 0;
     case (m.body) matches
-        tagged Tag_NoC .p: begin
-            // Resize Coords (NUM_PMUS) → Location (IC_MAX_*).
-            tx = unpack(resize(pack(p.target.x)));
-            ty = unpack(resize(pack(p.target.y)));
-        end
+        // tagged Tag_NoC .p: begin
+        //     // Resize Coords (NUM_PMUS) → Location (IC_MAX_*).
+        //     tx = unpack(resize(pack(p.target.x)));
+        //     ty = unpack(resize(pack(p.target.y)));
+        // end
         tagged Tag_Terminate .rc: begin
             tx = rc.location.x; ty = rc.location.y;
         end

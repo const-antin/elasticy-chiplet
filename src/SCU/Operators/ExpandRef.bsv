@@ -53,8 +53,8 @@ module mkExpandRef#(
     rule compute if (!reconfiguring &&& configured == CONFIGURED);
         if (input_data_message.body matches tagged Tag_Inner .data_tuple &&&
             input_ref_message.body matches tagged Tag_Inner .ref_tuple) begin
-            let {inner_data, st_data, inner_count, et_data} = data_tuple;
-            let {ref_data, st_ref, ref_inner_count, et_ref} = ref_tuple;
+            let {inner_data, st_data, et_data} = data_tuple;
+            let {ref_data, st_ref, et_ref} = ref_tuple;
 
             StopToken expand_rank_st = unpack(resize(pack(expand_rank)));
             Bool consume_data = (st_ref >= expand_rank_st) || (et_ref > 0);
@@ -65,7 +65,7 @@ module mkExpandRef#(
             end
 
             output_message <= tagged Valid ChannelMessage {
-                body: tagged Tag_Inner tuple4(out_data, st_ref, inner_count + 1, et_ref),
+                body: tagged Tag_Inner tuple3(out_data, st_ref, et_ref),
                 id: input_data_message.id
             };
 

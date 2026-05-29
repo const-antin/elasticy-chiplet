@@ -73,20 +73,18 @@ module mkRotate#(
     rule compute if (!reconfiguring &&& configured == CONFIGURED);
         // Handle input for selected slot
         if (input_1.body matches tagged Tag_Inner .inner_tuple) begin
-            let {inner_data, st, inner_count, end_token} = inner_tuple;
+            let {inner_data, st, end_token} = inner_tuple;
             if (current_output == Output1) begin
                 // $display("Sending message to output 1");
                 output_message_1 <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Inner tuple4(inner_data, st, inner_count + 1, end_token),
-                    id: input_1.id,
-                    ctr: input_1.ctr
+                    body: tagged Tag_Inner tuple3(inner_data, st, end_token),
+                    id: input_1.id
                 };
             end else begin 
                 // $display("Sending message to output 2");
                 output_message_2 <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Inner tuple4(inner_data, st, inner_count + 1, end_token),
-                    id: input_1.id,
-                    ctr: input_1.ctr
+                    body: tagged Tag_Inner tuple3(inner_data, st, end_token),
+                    id: input_1.id
                 };
             end 
         end 

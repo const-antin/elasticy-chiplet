@@ -338,7 +338,7 @@ module mkAR_Linear#(
             EndToken end_token = willBeDone ? 1 : 0;
             
             output_message <= tagged Valid ChannelMessage {
-                body: tagged Tag_Inner tuple4(tagged Tag_Tile t, st, unpack(zeroExtend(stage_position)) + 1, end_token),
+                body: tagged Tag_Inner tuple3(tagged Tag_Tile t, st, end_token),
                 id: id
             };
 
@@ -574,7 +574,6 @@ module mkAR_Dynamic#(
     // ---------- Main compute ----------
     rule compute (configured == CONFIGURED && opened && metaReady && !doneReading && !reconfiguring
                   &&& recv_msg.body matches tagged Tag_Inner .inner_tuple
-                  &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))
                   &&& tpl_2(inner_tuple) >= rg_trigger_rank);
         // Pulse-driven emit on pulse_in
         let base_addr = 0;
@@ -586,13 +585,10 @@ module mkAR_Dynamic#(
             let newEmitted = emitted + 1;
             Bool isLast = (newEmitted == totalTiles);
             StopToken new_st = isLast ? st + tpl_2(inner_tuple) - rg_trigger_rank : st;
-            EndToken end_token = (isLast && tpl_4(inner_tuple) == 1) ? 1 : 0;
+            EndToken end_token = (isLast && tpl_3(inner_tuple) == 1) ? 1 : 0;
 
             data_out <= tagged Valid ChannelMessage {
-                body: tagged Tag_Inner tuple4(tagged Tag_Tile t,
-                                                new_st,
-                                                unpack(zeroExtend(stage_position)) + 1,
-                                                end_token),
+                body: tagged Tag_Inner tuple3(tagged Tag_Tile t, new_st, end_token),
                                                 id: id
             };
         end
@@ -752,9 +748,8 @@ module mkAR_Random#(
     rule compute (configured == CONFIGURED && opened && metaReady && !reconfiguring);
         // Latch next logical address if we don't have a request
         if (!haveReq[0]
-            &&& addr_in.body matches tagged Tag_Inner .inner_tuple
-            &&& tpl_3(inner_tuple) == unpack(zeroExtend(stage_position))) begin
-            let {inner_data, st, inner_count, end_token} = inner_tuple;
+            &&& addr_in.body matches tagged Tag_Inner .inner_tuple) begin
+            let {inner_data, st, end_token} = inner_tuple;
             if (inner_data matches tagged Tag_Scalar .s) begin
                 logicalAddr <= s;
                 blockBase   <= toU32(base_addr);
@@ -773,7 +768,7 @@ module mkAR_Random#(
                 Bool isLast = (c[0] + 1 == sc_u) && (r[0] + 1 == sr_u);
                 EndToken end_token = isLast ? 1 : 0;
                 data_out <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Inner tuple4(tagged Tag_Tile tile, st, unpack(zeroExtend(stage_position)) + 1, end_token),
+                    body: tagged Tag_Inner tuple3(tagged Tag_Tile tile, st, end_token),
                     id: id
                 };
             end
@@ -929,7 +924,7 @@ module mkAW_Linear#(
 
         // Handle input for selected slot
         if (data_in.body matches tagged Tag_Inner .inner_tuple) begin
-            let {inner_data, st, inner_count, end_token} = inner_tuple;
+            let {inner_data, st, end_token} = inner_tuple;
             if (inner_data matches tagged Tag_Tile .tile) begin
                 `ifndef SYNTHESIS
                 $fdisplay(fh, "%064h", tile);        // write 256b as hex, 1 line
@@ -1093,7 +1088,7 @@ module mkAW_Random#(
         // Latch next logical address if we don't have one
         if (!haveAddr) begin
             if (addr_in.body matches tagged Tag_Inner .inner_tuple) begin
-                let {inner_data, st, inner_count, end_token} = inner_tuple;
+                let {inner_data, st, end_token} = inner_tuple;
                 if (inner_data matches tagged Tag_Scalar .addr) begin
                     curAddr  <= unpack(zeroExtend(pack(addr)));
                     haveAddr <= True;
@@ -1106,7 +1101,7 @@ module mkAW_Random#(
         // Consume tiles for current block
         else if (haveAddr) begin
             if (data_in.body matches tagged Tag_Inner .inner_tuple) begin
-                let {inner_data, st, inner_count, end_token} = inner_tuple;
+                let {inner_data, st, end_token} = inner_tuple;
                 if (inner_data matches tagged Tag_Tile .tile) begin
                     let row  = blkCount / sc_u;
                     let col  = blkCount % sc_u;
@@ -1312,7 +1307,7 @@ module mkSelectGen#(
         StopToken st = (nextIdx == lastIdx) ? 4 : 3;
         EndToken end_token = (nextIdx == lastIdx) ? 1 : 0;
         output_message <= tagged Valid ChannelMessage { 
-            body: tagged Tag_Inner tuple4(tagged Tag_Tile tile, st, unpack(zeroExtend(stage_position)) + 1, end_token),
+            body: tagged Tag_Inner tuple3(tagged Tag_Tile tile, st, end_token),
             id: id
         };
         nextIdxStaged <= tagged Valid (nextIdx + 1);
@@ -1411,7 +1406,7 @@ module mkMetaDataGen#(
         StopToken st = (nextIdx == 63) ? 4 : 3;
         EndToken end_token = (nextIdx == 63) ? 1 : 0;
         output_message <= tagged Valid ChannelMessage { 
-            body: tagged Tag_Inner tuple4(tagged Tag_Tile tile, st, unpack(zeroExtend(stage_position)) + 1, end_token),
+            body: tagged Tag_Inner tuple3(tagged Tag_Tile tile, st, end_token),
             id: id
         };
         nextIdxStaged <= tagged Valid (nextIdx + 1);
@@ -1586,8 +1581,7 @@ Bit#(4) id
                     v == fromInteger(idx) 
                     &&& cm_idx.body matches tagged Tag_Inner .inner_tuple 
                     &&& isValid(my_id) 
-                    &&& cm_idx.id.sid == my_id.Valid.sid 
-                    &&& tpl_3(inner_tuple) == unpack(zeroExtend(id))
+                    &&& cm_idx.id.sid == my_id.Valid.sid
                     ) 
                     begin
                     r = False;
@@ -1615,9 +1609,9 @@ Bit#(4) id
                 Bool not_for_unit_i = notForUnit(i);
                 ChannelMessage cm_i = unpack(inputs[i].first);
                 if (not_for_unit_i &&& outputs[i].notFull &&&
-                    cm_i.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& cm_i.id.sid == my_id.Valid.sid &&& tpl_3(inner_tuple) == unpack(zeroExtend(id))) begin
-                    let {inner_data, st, inner_count, end_token} = inner_tuple;
-                    let next_tuple = tuple4(inner_data, st, inner_count + 1, end_token);
+                    cm_i.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& cm_i.id.sid == my_id.Valid.sid) begin
+                    let {inner_data, st, end_token} = inner_tuple;
+                    let next_tuple = tuple3(inner_data, st, end_token);
                     let to_enq = pack(ChannelMessage {
                         body: tagged Tag_Inner next_tuple,
                         id: cm_i.id

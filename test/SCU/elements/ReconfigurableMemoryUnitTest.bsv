@@ -30,7 +30,7 @@ module mkReconfigurableMemoryUnitTest(Test);
                 $display("my_id: ", fshow(my_id));
             endaction
             action
-                input_fifos[0].enq(pack(ChannelMessage { body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 0, 0, 0), id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0}, ctr: 0 }));
+                input_fifos[0].enq(pack(ChannelMessage { body: tagged Tag_Inner tuple3(tagged Tag_Tile 0, 0, 0), id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0}}));
                 $display("input_fifos[0]: ");
             endaction 
             action 
@@ -52,7 +52,7 @@ module mkReconfigurableMemoryUnitTest(Test);
             action 
             endaction 
             action 
-                input_fifos[0].enq(pack(ChannelMessage { body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 4, 0, 0), id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0}, ctr: 0 }));
+                input_fifos[0].enq(pack(ChannelMessage { body: tagged Tag_Inner tuple3(tagged Tag_Tile 0, 4, 0), id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0}}));
             endaction 
             action 
                 ChannelMessage out1 = unpack(output_fifos[1].first);
@@ -60,8 +60,8 @@ module mkReconfigurableMemoryUnitTest(Test);
             endaction 
             action 
                 ChannelMessage tk_input = unpack(output_fifos[1].first);
-                let {inner_data, st, inner_count, end_tok} = tk_input.body.Tag_Inner;
-                tk_input.body = tagged Tag_Inner tuple4(inner_data, st, 0, end_tok);
+                let {inner_data, st, end_tok} = tk_input.body.Tag_Inner;
+                tk_input.body = tagged Tag_Inner tuple3(inner_data, st, end_tok);
                 input_fifos[1].enq(pack(tk_input));
                 output_fifos[1].deq;
                 $display("Looped token back to input");
@@ -72,7 +72,7 @@ module mkReconfigurableMemoryUnitTest(Test);
                 output_fifos[0].deq;
             endaction 
             action 
-                input_fifos[2].enq(pack(ChannelMessage { body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 4, 0, 0), id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0}, ctr: 0 }));
+                input_fifos[2].enq(pack(ChannelMessage { body: tagged Tag_Inner tuple3(tagged Tag_Tile 0, 4, 0), id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0}}));
             endaction 
             action 
                 ChannelMessage out2 = unpack(output_fifos[2].first);

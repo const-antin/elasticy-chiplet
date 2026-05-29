@@ -24,7 +24,7 @@ module mkSimpleInterconnectTest(Test);
     mkConnection(input_fifo, interconnect.recv[0][0]);
     mkConnection(interconnect.get[1][1], output_fifo);
 
-    let msg_in = DataWithTarget { data: ChannelMessage { id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 }, body: unpack(0), ctr: 0 }, x: 1, y: 1 };
+    let msg_in = DataWithTarget { data: ChannelMessage { id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 }, body: unpack(0)}, x: 1, y: 1 };
 
     let fsm <- mkAutoFSM(seq
         input_fifo.enq(msg_in);

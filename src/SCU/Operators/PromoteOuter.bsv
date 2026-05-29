@@ -70,56 +70,50 @@ module mkPromoteOuter#(
         // Handle input for selected slot
         if (delayed_input == DelayedIn1) begin
             if (input_1.body matches tagged Tag_Inner .inner_tuple) begin
-                let {inner_data, st, inner_count, end_token} = inner_tuple;
+                let {inner_data, st, end_token} = inner_tuple;
                 if (end_token == 1) begin
                     output_message <= tagged Valid ChannelMessage {
-                        body: tagged Tag_Inner tuple4(inner_data, st + 1, inner_count + 1, end_token),
-                        id: input_1.id,
-                        ctr: input_1.ctr
+                        body: tagged Tag_Inner tuple3(inner_data, st + 1, end_token),
+                        id: input_1.id
                     };
-                end else if (input_2.body matches tagged Tag_Inner {.data, .st_input, .inner_count_input, .end_token_input} 
+                end else if (input_2.body matches tagged Tag_Inner {.data, .st_input, .end_token_input} 
                 &&& data matches tagged Tag_EndToken) begin
 
                     // $display("Case a");
                     deq_both.send();
                     output_message <= tagged Valid ChannelMessage {
-                        body: tagged Tag_Inner tuple4(inner_data, st + 1, inner_count + 1, end_token_input),
-                        id: input_1.id,
-                        ctr: input_1.ctr
+                        body: tagged Tag_Inner tuple3(inner_data, st + 1, end_token_input),
+                        id: input_1.id
                     };
                 end else begin 
                     // $display("Case b");
                     output_message <= tagged Valid ChannelMessage {
-                        body: tagged Tag_Inner tuple4(inner_data, st, inner_count + 1, end_token),
-                        id: input_1.id,
-                        ctr: input_1.ctr
+                        body: tagged Tag_Inner tuple3(inner_data, st, end_token),
+                        id: input_1.id
                     };
                 end 
             end 
         end else begin 
             if (input_2.body matches tagged Tag_Inner .inner_tuple) begin
-                let {inner_data, st, inner_count, end_token} = inner_tuple;
+                let {inner_data, st, end_token} = inner_tuple;
                 if (end_token == 1) begin
                     output_message <= tagged Valid ChannelMessage {
-                        body: tagged Tag_Inner tuple4(inner_data, st + 1, inner_count + 1, end_token),
-                        id: input_2.id,
-                        ctr: input_2.ctr
+                        body: tagged Tag_Inner tuple3(inner_data, st + 1, end_token),
+                        id: input_2.id
                     };
-                end else if (input_1.body matches tagged Tag_Inner {.data, .st_input, .inner_count_input, .end_token_input}
+                end else if (input_1.body matches tagged Tag_Inner {.data, .st_input, .end_token_input}
                     &&& data matches tagged Tag_EndToken) begin
                     // $display("Case c");
                     deq_both.send();
                     output_message <= tagged Valid ChannelMessage {
-                        body: tagged Tag_Inner tuple4(inner_data, st + 1, inner_count + 1, end_token_input),
-                        id: input_2.id,
-                        ctr: input_2.ctr
+                        body: tagged Tag_Inner tuple3(inner_data, st + 1, end_token_input),
+                        id: input_2.id
                     };
-                end else if (input_1.body matches tagged Tag_Inner {.data, .st_input, .inner_count_input, .end_token_input}) begin
+                end else if (input_1.body matches tagged Tag_Inner {.data, .st_input, .end_token_input}) begin
                     // $display("Case d");
                     output_message <= tagged Valid ChannelMessage {
-                        body: tagged Tag_Inner tuple4(inner_data, st, inner_count + 1, end_token),
-                        id: input_2.id,
-                        ctr: input_2.ctr
+                        body: tagged Tag_Inner tuple3(inner_data, st, end_token),
+                        id: input_2.id
                     };
                 end 
             end 

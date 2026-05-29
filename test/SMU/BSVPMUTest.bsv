@@ -36,8 +36,8 @@ module mkBSVPMUTest(Test);
 
     function ChannelMessage makeTileMsg(Tile t, StopToken st);
         return ChannelMessage {
-            body: tagged Tag_Inner tuple4(tagged Tag_Tile t, st, 0, 0),
-            id: gid, ctr: 0
+            body: tagged Tag_Inner tuple3(tagged Tag_Tile t, st, 0),
+            id: gid
         };
     endfunction
 
@@ -85,8 +85,8 @@ module mkBSVPMUTest(Test);
         action
             ChannelMessage tok = token_message;
             if (tok.body matches tagged Tag_Inner .it) begin
-                let {inner_data, st, inner_count, end_tok} = it;
-                tok.body = tagged Tag_Inner tuple4(inner_data, st + 1, 0, end_tok);
+                let {inner_data, st, end_tok} = it;
+                tok.body = tagged Tag_Inner tuple3(inner_data, st + 1, end_tok);
             end
             $display("[%0t] TEST: Feeding token back for load", $time);
             input_fifos[1].enq(pack(tok));
@@ -158,8 +158,8 @@ module mkBSVPMUMultiSetTest(Test);
                 ? unpack(truncate(pack(total_tiles))) : 0;
             Tile t = extend(pack(tiles_stored));
             ChannelMessage msg = ChannelMessage {
-                body: tagged Tag_Inner tuple4(tagged Tag_Tile t, st, 0, 0),
-                id: gid, ctr: 0
+                body: tagged Tag_Inner tuple3(tagged Tag_Tile t, st, 0),
+                id: gid
             };
             if (input_fifos[0].notFull) begin
                 input_fifos[0].enq(pack(msg));
@@ -182,8 +182,8 @@ module mkBSVPMUMultiSetTest(Test);
         action
             ChannelMessage tok = token_message;
             if (tok.body matches tagged Tag_Inner .it) begin
-                let {inner_data, st, inner_count, end_tok} = it;
-                tok.body = tagged Tag_Inner tuple4(inner_data, st, 0, end_tok);
+                let {inner_data, st, end_tok} = it;
+                tok.body = tagged Tag_Inner tuple3(inner_data, st, end_tok);
             end
             input_fifos[1].enq(pack(tok));
         endaction

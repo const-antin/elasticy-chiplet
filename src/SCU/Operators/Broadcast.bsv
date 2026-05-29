@@ -48,12 +48,12 @@ module mkBroadcast#(
 
     rule compute if (!setting_config &&& configured == CONFIGURED);
         if (input_message.body matches tagged Tag_Inner .inner_tuple) begin
-            let {inner_data, st, inner_count, end_token} = inner_tuple;
+            let {inner_data, st, end_token} = inner_tuple;
             // Broadcast to all active local outputs
             for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
                 if (active_local_outputs[i]) begin
                     output_messages[i] <= tagged Valid ChannelMessage {
-                        body: tagged Tag_Inner tuple4(inner_data, st, inner_count + 1, end_token),
+                        body: tagged Tag_Inner tuple3(inner_data, st, end_token),
                         id: input_message.id
                     };
                 end

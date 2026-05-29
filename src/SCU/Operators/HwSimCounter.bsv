@@ -57,7 +57,7 @@ module mkCounter#(
         StopToken st_to_use = last_st;
         EndToken end_to_use = last_end;
 
-        if (!isValid(cur_idx_to_use) &&& triggered &&& input_message.body matches tagged Tag_Inner {.inner_data, .st_input, .inner_count, .end_token}) begin 
+        if (!isValid(cur_idx_to_use) &&& triggered &&& input_message.body matches tagged Tag_Inner {.inner_data, .st_input, .end_token}) begin 
             may_dequeue_input <= True;
             cur_idx_to_use = tagged Valid 0;
             st_to_use = st_input + 1;
@@ -81,9 +81,8 @@ module mkCounter#(
 
             GlobalPortID gen_id = isValid(my_id) ? my_id.Valid : GlobalPortID{sid: StreamID{id: 0, compute_type: ComputeType_MU}, pid: 0};
             output_message <= tagged Valid ChannelMessage {
-                body: tagged Tag_Inner tuple4(tagged Tag_Tile extend(pack(cur_idx_to_use.Valid)), out_st, unpack(zeroExtend(stage_position)) + 1, out_end),
-                id: gen_id,
-                ctr: 0
+                body: tagged Tag_Inner tuple3(tagged Tag_Tile resize(pack(cur_idx_to_use.Valid)), out_st, out_end),
+                id: gen_id
             };
             
             `DEBUG_HWSIMCOUNTER_DISPLAY(("Counter computed output. Cur_idx is ", fshow(cur_idx_to_use.Valid), " and max_idx is ", fshow(max_idx.Valid)));

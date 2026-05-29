@@ -47,9 +47,8 @@ module mkPMUAccumTest(Empty);
 
     function ChannelMessage make_tile_msg(Tile t, StopToken st, EndToken et);
         return ChannelMessage {
-            body: tagged Tag_Inner tuple4(tagged Tag_Tile t, st, 0, et),
-            id: gid,
-            ctr: 0
+            body: tagged Tag_Inner tuple3(tagged Tag_Tile t, st, et),
+            id: gid
         };
     endfunction
 
@@ -70,7 +69,7 @@ module mkPMUAccumTest(Empty);
             if (inner_data matches tagged Tag_Ref .r) begin
                 Ref_Inner ref_val = tpl_1(r);
                 ChannelMessage out_m = m;
-                out_m.body = tagged Tag_Inner tuple4(tagged Tag_Ref tuple2(ref_val, True), st, 0, end_tok);
+                out_m.body = tagged Tag_Inner tuple3(tagged Tag_Ref tuple2(ref_val, True), 0, end_tok);
                 in_fifos[1].enq(pack(out_m));
                 $display("[cycle %0d] TOKEN LOOP: ref back with dealloc, st=%0d", cycle_ctr, st);
             end

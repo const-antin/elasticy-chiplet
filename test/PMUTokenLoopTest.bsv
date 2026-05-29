@@ -48,9 +48,8 @@ module mkPMUTokenLoopTest(Empty);
     function ChannelMessage make_tile_msg(UInt#(32) idx, StopToken st);
         Tile data = extend(pack(idx));
         return ChannelMessage {
-            body: tagged Tag_Inner tuple4(tagged Tag_Tile data, st, 0, 0),
-            id: gid,
-            ctr: 0
+            body: tagged Tag_Inner tuple3(tagged Tag_Tile data, st, 0),
+            id: gid
         };
     endfunction
 
@@ -73,11 +72,9 @@ module mkPMUTokenLoopTest(Empty);
             if (inner_data matches tagged Tag_Ref .r) begin
                 Ref_Inner ref_val = tpl_1(r);
                 ChannelMessage fixed = ChannelMessage {
-                    body: tagged Tag_Inner tuple4(
-                        tagged Tag_Ref tuple2(ref_val, False),
-                        st, 0, end_tok),
-                    id: gid,
-                    ctr: 0
+                    body: tagged Tag_Inner tuple3(
+                        tagged Tag_Ref tuple2(ref_val, False), 0, end_tok),
+                    id: gid
                 };
                 saved_token <= tagged Valid pack(fixed);
                 $display("[cycle %0d] Captured store-complete token", cycle_ctr);

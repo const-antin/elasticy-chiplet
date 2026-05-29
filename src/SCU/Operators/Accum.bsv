@@ -60,7 +60,7 @@ module mkAccum#(
             if (tpl_2(inner_tuple) >= rank) begin
                 let out_rank = tpl_2(inner_tuple) - rank;
                 output_message <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Inner tuple4(tagged Tag_Tile new_acc, out_rank, tpl_3(inner_tuple) + 1, tpl_4(inner_tuple)),
+                    body: tagged Tag_Inner tuple3(tagged Tag_Tile new_acc, out_rank, tpl_3(inner_tuple)),
                     id: input_message.id
                 };
                 next_acc <= tagged Invalid;

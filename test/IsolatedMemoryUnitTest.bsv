@@ -24,9 +24,9 @@ module mkIsolatedMemoryUnitTest(Test);
     rule tk_loopback;
         ChannelMessage tk = unpack(fifos_out[0].first);
         let {data, st, stage, endt} = tk.body.Tag_Inner;
-        let x = tuple4(data, st, 0, endt);
+        let x = tuple3(data, st, endt);
         $display("tk_loopback: ", fshow(x));
-        fifos_in[0].enq(pack(ChannelMessage { body: tagged Tag_Inner x, id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }, ctr: 0 }));
+        fifos_in[0].enq(pack(ChannelMessage { body: tagged Tag_Inner x, id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }}));
         fifos_out[0].deq;
     endrule 
 
@@ -56,10 +56,9 @@ module mkIsolatedMemoryUnitTest(Test);
                         action
                             Tile data = extend(pack(gen_ctr));
                             StopToken st = gen_ctr + 1 == num_tiles ? 1 : 0;
-                            InnerPosition stage = 0;
                             EndToken endt = 0;
-                            let x = tuple4(tagged Tag_Tile data, st, stage, endt);
-                            fifos_in[0].enq(pack(ChannelMessage { body: tagged Tag_Inner x, id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }, ctr: 0 }));
+                            let x = tuple3(tagged Tag_Tile data, st, endt);
+                            fifos_in[0].enq(pack(ChannelMessage { body: tagged Tag_Inner x, id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }}));
                             gen_ctr <= gen_ctr + 1;
                             $display("generated tile: ", fshow(x));
                         endaction 

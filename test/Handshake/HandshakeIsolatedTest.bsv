@@ -15,8 +15,7 @@ import CommitIfc::*;
 function ChannelMessageBits mk_data_msg(GlobalPortID target, Scalar s, EndToken et);
     return pack(ChannelMessage {
         body: tagged Tag_Data tuple3(tagged Tag_Scalar s, 0, et),
-        id: target,
-        ctr: 0
+        id: target
     });
 endfunction
 
@@ -64,10 +63,9 @@ module mkHandshakeIsolatedTest(Empty);
             tagged Tag_Request .rt: begin
                 ChannelMessage req_cm = ChannelMessage {
                     body: tagged Tag_Request ChannelMessageRequestType {
-                        location: rt.location, ctr: rt.ctr
+                        location: rt.location
                     },
-                    id: rt.request_id,
-                    ctr: 0
+                    id: rt.request_id
                 };
                 sink_from_ic.enq(pack(req_cm));
             end

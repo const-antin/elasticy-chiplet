@@ -46,7 +46,7 @@ module mkSimpleMemorySystemTest(Test);
 
     rule buf_feedback;
         let {data, st, stage, endt} = mmu_out[0][0][1].first.body.Tag_Inner;
-        mmu_in[0][0][1].enq(ChannelMessage { body: tagged Tag_Inner tuple4(data, st, 0, endt), id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }, ctr: 0 });
+        mmu_in[0][0][1].enq(ChannelMessage { body: tagged Tag_Inner tuple3(data, st, endt), id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }});
         mmu_out[0][0][1].deq;
     endrule 
 
@@ -73,11 +73,11 @@ module mkSimpleMemorySystemTest(Test);
             endaction 
             repeat(50) 
                 action 
-                    let msg = ChannelMessage { body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 0, 0, 0), id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }, ctr: 0 };
+                    let msg = ChannelMessage { body: tagged Tag_Inner tuple3(tagged Tag_Tile 0, 0, 0), id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }};
                     mmu_in[0][0][0].enq(msg);
                 endaction 
             action 
-                let msg = ChannelMessage { body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 5, 0, 0), id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }, ctr: 0 };
+                let msg = ChannelMessage { body: tagged Tag_Inner tuple3(tagged Tag_Tile 0, 5, 0), id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }};
                 mmu_in[0][0][0].enq(msg);
             endaction 
             await(received_output == 51);

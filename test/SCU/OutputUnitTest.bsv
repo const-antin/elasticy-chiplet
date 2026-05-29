@@ -18,15 +18,13 @@ module mkOutputUnitTest (Test);
     StreamID sid1 = StreamID { id: 1, compute_type: ComputeType_MU };
 
     ChannelMessage input_one = ChannelMessage {
-        body: tagged Tag_Inner tuple4(tagged Tag_Scalar 0, 0, 0, 0),
-        id: t0,
-        ctr: 0
+        body: tagged Tag_Inner tuple3(tagged Tag_Scalar 0, 0, 0),
+        id: t0
     };
 
     ChannelMessage end_token_msg = ChannelMessage {
-        body: tagged Tag_Inner tuple4(tagged Tag_Scalar 0, 0, 0, 1),
-        id: t0,
-        ctr: 0
+        body: tagged Tag_Inner tuple3(tagged Tag_Scalar 0, 0, 1),
+        id: t0
     };
 
     Reg#(Tuple2#(ChannelMessageBits, Bool)) cur_msg <- mkRegU;

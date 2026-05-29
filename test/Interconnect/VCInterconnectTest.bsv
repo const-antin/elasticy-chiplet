@@ -21,8 +21,7 @@ endmodule
 function ChannelMessage make_msg(UInt#(8) ctr_val);
     return ChannelMessage {
         id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 },
-        body: unpack(0),
-        ctr: ctr_val
+        body: unpack(0)
     };
 endfunction
 

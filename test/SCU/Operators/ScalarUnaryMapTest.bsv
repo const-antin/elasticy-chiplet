@@ -31,7 +31,7 @@ module mkUnaryMapTest (Test);
     let test_tile_2 = create_test_tile(2);
 
     let dummy_message = ChannelMessage {
-        body: tagged Tag_Inner tuple4(tagged Tag_Tile test_tile_1, 0, 0, 0),
+        body: tagged Tag_Inner tuple3(tagged Tag_Tile test_tile_1, 0, 0),
         id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_CU }, pid: 0 }
     };
 
@@ -82,17 +82,13 @@ module mkUnaryMapTest (Test);
                 let x = u.send.dataout();
                 `DEBUG_UNARYMAP_DISPLAY(("Output message: ", fshow(x)));
                 if (x.Valid.body matches tagged Tag_Inner .inner_tuple) begin
-                    let {inner_data, st, inner_count, end_token} = inner_tuple;
+                    let {inner_data, st, end_token} = inner_tuple;
                     if (inner_data matches tagged Tag_Tile .tile) begin
                         // With ID opcode, output should equal input
                         if (tile != test_tile_1) begin
                             `DEBUG_UNARYMAP_DISPLAY(("ERROR: Output tile does not match input tile for ID opcode"));
                             test_failure();
                         end
-                    end
-                    if (inner_count != 1) begin
-                        `DEBUG_UNARYMAP_DISPLAY(("ERROR: Inner count is not 1, got %0d", inner_count));
-                        test_failure();
                     end
                     if (st != 0) begin
                         `DEBUG_UNARYMAP_DISPLAY(("ERROR: Stop token is not 0, got %0d", st));
@@ -103,7 +99,7 @@ module mkUnaryMapTest (Test);
             endaction 
             action 
                 let cmsg_negate = ChannelMessage {
-                    body: tagged Tag_Inner tuple4(tagged Tag_Tile test_tile_2, 1, 0, 0),
+                    body: tagged Tag_Inner tuple3(tagged Tag_Tile test_tile_2, 1, 0),
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_CU }, pid: 0 }
                 };
                 input_message <= tagged Valid cmsg_negate;
@@ -112,17 +108,13 @@ module mkUnaryMapTest (Test);
                 let x = u.send.dataout();
                 `DEBUG_UNARYMAP_DISPLAY(("Output message: ", fshow(x)));
                 if (x.Valid.body matches tagged Tag_Inner .inner_tuple) begin
-                    let {inner_data, st, inner_count, end_token} = inner_tuple;
+                    let {inner_data, st, end_token} = inner_tuple;
                     if (inner_data matches tagged Tag_Tile .tile) begin
                         // With ID opcode, output should still equal input (not negated)
                         if (tile != test_tile_2) begin
                             `DEBUG_UNARYMAP_DISPLAY(("ERROR: Output tile does not match input tile for ID opcode"));
                             test_failure();
                         end
-                    end
-                    if (inner_count != 1) begin
-                        `DEBUG_UNARYMAP_DISPLAY(("ERROR: Inner count is not 1, got %0d", inner_count));
-                        test_failure();
                     end
                     if (st != 1) begin
                         `DEBUG_UNARYMAP_DISPLAY(("ERROR: Stop token is not 1, got %0d", st));
@@ -148,7 +140,7 @@ module mkUnaryMapTest (Test);
             endaction
             action 
                 let cmsg_negate_test = ChannelMessage {
-                    body: tagged Tag_Inner tuple4(tagged Tag_Tile test_tile_1, 2, 0, 1),
+                    body: tagged Tag_Inner tuple3(tagged Tag_Tile test_tile_1, 2, 1),
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_CU }, pid: 0 }
                 };
                 input_message <= tagged Valid cmsg_negate_test;
@@ -157,7 +149,7 @@ module mkUnaryMapTest (Test);
                 let x = u.send.dataout();
                 `DEBUG_UNARYMAP_DISPLAY(("Output message: ", fshow(x)));
                 if (x.Valid.body matches tagged Tag_Inner .inner_tuple) begin
-                    let {inner_data, st, inner_count, end_token} = inner_tuple;
+                    let {inner_data, st, end_token} = inner_tuple;
                     if (inner_data matches tagged Tag_Tile .tile) begin
                         // With NEGATE_BF16 opcode, output should be negated
                         let expected = negate_tile(test_tile_1);
@@ -165,10 +157,6 @@ module mkUnaryMapTest (Test);
                             `DEBUG_UNARYMAP_DISPLAY(("ERROR: Output tile is not negated correctly"));
                             test_failure();
                         end
-                    end
-                    if (inner_count != 1) begin
-                        `DEBUG_UNARYMAP_DISPLAY(("ERROR: Inner count is not 1, got %0d", inner_count));
-                        test_failure();
                     end
                     if (st != 2) begin
                         `DEBUG_UNARYMAP_DISPLAY(("ERROR: Stop token is not 2, got %0d", st));

@@ -50,8 +50,7 @@ module mkBroadcastTest (Empty);
                 // Send one data tile on input port 0
                 ChannelMessage input_msg = ChannelMessage {
                     body: tagged Tag_Inner tuple3(tagged Tag_Tile 0, 0, 0),
-                    id: my_id.Valid,
-                    ctr: 0
+                    id: my_id.Valid
                 };
                 input_fifos[0].enq(input_msg);
                 $display("Sent input tile to Broadcast input 0");

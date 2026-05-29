@@ -43,7 +43,7 @@ module mkSchedulerCore#(
     function UInt#(TLog#(num_resources)) coord_to_idx(Location loc),
     ComputeType my_compute_type
 ) (Scheduler#(num_resources, num_slots, config_type)) provisos
-    (Add#(a__, TLog#(num_slots), 16),
+    (Add#(a__, TLog#(num_slots), TLog#(MAX_STREAM_IDS_PER_TYPE)),
      Add#(b__, TLog#(num_resources), 32),
      FShow#(config_type),
      Bits#(config_type, c__),
@@ -69,16 +69,9 @@ module mkSchedulerCore#(
         return coord_to_idx(loc);
     endfunction
 
-    function DataWithTarget packReconfigurableAnyConfig(config_type cfg, XLoc dx, YLoc dy);
-        return DataWithTarget {
-            x: dx,
-            y: dy,
-            data: pack(ChannelMessage {
-                body: tagged Tag_Reconfigurable_Any_Config pack(toReconfigurableAnyConfig(cfg)),
-                id: GlobalPortID { sid: getStreamID(cfg), pid: 0 },
-                ctr: 0
-            })
-        };
+    function Vector#(MaxReconfigFragments, ChannelMessage) splitConfigToFrags(config_type cfg);
+        let gpid = GlobalPortID { sid: getStreamID(cfg), pid: 0 };
+        return splitReconfigToFragments(toReconfigurableAnyConfig(cfg), gpid);
     endfunction
 
     function DataWithTarget packRequest(RequestType rq, XLoc dx, YLoc dy);
@@ -86,9 +79,8 @@ module mkSchedulerCore#(
             x: dx, y: dy,
             data: pack(ChannelMessage {
                 body: tagged Tag_Request ChannelMessageRequestType {
-                    location: rq.location, ctr: rq.ctr },
-                id: rq.request_id,
-                ctr: 0
+                    location: rq.location },
+                id: rq.request_id
             })
         };
     endfunction
@@ -115,6 +107,15 @@ module mkSchedulerCore#(
     // State machine for flushing pending requests one port at a time after scheduling.
     // Stores (resource_idx, sid_slot, next_port_to_check).
     Reg#(Maybe#(Tuple3#(UInt#(TLog#(num_resources)), UInt#(TLog#(num_slots)), UInt#(TLog#(NUM_PORTS))))) flush_state <- mkReg(tagged Invalid);
+
+    // Multi-fragment reconfig emission state.
+    Reg#(Bool) sched_frag_pending <- mkReg(False);
+    Reg#(UInt#(8)) sched_frag_idx <- mkReg(0);
+    Reg#(Vector#(MaxReconfigFragments, ChannelMessage)) sched_frag_buf <- mkRegU;
+    Reg#(XLoc) sched_frag_dx <- mkRegU;
+    Reg#(YLoc) sched_frag_dy <- mkRegU;
+    // Pending flush_state to apply when the last fragment is enqueued.
+    Reg#(Maybe#(Tuple2#(UInt#(TLog#(num_resources)), UInt#(TLog#(num_slots))))) sched_frag_flush <- mkReg(tagged Invalid);
 
     // Per-slot order index (0 = unconstrained). Written at config time.
     RegFile#(UInt#(TLog#(num_slots)), OrderIndex) sid_order_index <- mkRegFileFull;
@@ -223,14 +224,14 @@ module mkSchedulerCore#(
     endrule
 
     (* descending_urgency = "flush_pending_requests, schedule_execute" *)
-    rule schedule_execute if (started &&& !isValid(flush_state) &&& !isValid(promote_state) &&& w_has_ready_pick);
+    rule schedule_execute if (started &&& !isValid(flush_state) &&& !isValid(promote_state) &&& !sched_frag_pending &&& w_has_ready_pick);
         UInt#(TLog#(num_resources)) idx = truncate(w_pick_ri32);
         GlobalPortID next_node = unpack(w_pick_gpid_bits);
         let allocated = findMappedResourceIdx(next_node.sid, presently_mapped);
         if (allocated matches tagged Valid .v) begin
             `DEBUG_SCHEDULER_DISPLAY(("schedule_execute: node already allocated ", fshow(next_node)));
         end else begin
-            UInt#(16) sid_id = next_node.sid.id;
+            let sid_id = next_node.sid.id;
             case (configs.sub(truncate(sid_id))) matches
                 tagged Valid .next_config: begin
                     ready_fifos[idx].deq;
@@ -239,10 +240,18 @@ module mkSchedulerCore#(
                     new_presently_mapped[idx] = tagged Valid (next_node.sid);
                     presently_mapped <= new_presently_mapped;
                     `DEBUG_SCHEDULER_DISPLAY(("Next config: ", fshow(next_config)));
-                    to_fabric_fifo.enq(packReconfigurableAnyConfig(next_config, tpl_1(unit_coords(idx)), tpl_2(unit_coords(idx))));
+                    // Set up multi-fragment burst (replaces single-shot enqueue).
+                    sched_frag_buf <= splitConfigToFrags(next_config);
+                    sched_frag_dx <= tpl_1(unit_coords(idx));
+                    sched_frag_dy <= tpl_2(unit_coords(idx));
+                    sched_frag_idx <= 0;
+                    sched_frag_pending <= True;
                     resource_busy[idx] <= True;
                     UInt#(TLog#(num_slots)) sid_slot = truncate(sid_id);
-                    flush_state <= tagged Valid tuple3(idx, sid_slot, 0);
+                    // Defer flush_state until the last fragment is enqueued, so
+                    // flush_pending_requests cannot interleave Tag_Requests in
+                    // the middle of the fragment burst.
+                    sched_frag_flush <= tagged Valid tuple2(idx, sid_slot);
 
                     let z = w_pick_order_idx;
                     if (z >= resource_order_level[idx]) begin
@@ -256,6 +265,24 @@ module mkSchedulerCore#(
                 end
             endcase
         end
+    endrule
+
+    rule push_reconfig_frag if (sched_frag_pending);
+        let frag = sched_frag_buf[sched_frag_idx];
+        to_fabric_fifo.enq(DataWithTarget {
+            x: sched_frag_dx,
+            y: sched_frag_dy,
+            data: pack(frag)
+        });
+        if (sched_frag_idx + 1 == fromInteger(valueOf(MaxReconfigFragments))) begin
+            sched_frag_pending <= False;
+            sched_frag_idx <= 0;
+            // Promote the pending flush request now that the burst is complete.
+            if (sched_frag_flush matches tagged Valid .f)
+                flush_state <= tagged Valid tuple3(tpl_1(f), tpl_2(f), 0);
+            sched_frag_flush <= tagged Invalid;
+        end else
+            sched_frag_idx <= sched_frag_idx + 1;
     endrule
 
     rule flush_pending_requests if (flush_state matches tagged Valid .fs);
@@ -308,7 +335,8 @@ module mkSchedulerCore#(
     (* descending_urgency = "handle_request, schedule_execute" *)
     (* descending_urgency = "promote_order_waiting, handle_request" *)
     (* descending_urgency = "handle_request, compute_free_order_slots" *)
-    rule handle_request if (started &&& request_from_ic.notEmpty &&& is_for_me(tpl_2(request_from_ic.first)));
+    (* descending_urgency = "push_reconfig_frag, handle_request" *)
+    rule handle_request if (started &&& !sched_frag_pending &&& request_from_ic.notEmpty &&& is_for_me(tpl_2(request_from_ic.first)));
         `DEBUG_SCHEDULER_DISPLAY(("handle_request ", fshow(request_from_ic.first)));
         let req_tup = request_from_ic.first;
         let rq = tpl_2(req_tup);

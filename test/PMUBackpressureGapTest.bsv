@@ -53,9 +53,8 @@ module mkPMUBackpressureGapTest(Empty);
     function ChannelMessage make_tile_msg(UInt#(32) idx, StopToken st);
         Tile data = extend(pack(idx));
         return ChannelMessage {
-            body: tagged Tag_Inner tuple4(tagged Tag_Tile data, st, 0, 0),
-            id: gid,
-            ctr: 0
+            body: tagged Tag_Inner tuple3(tagged Tag_Tile data, st, 0),
+            id: gid
         };
     endfunction
 

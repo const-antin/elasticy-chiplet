@@ -59,7 +59,7 @@ module mkAccumRetile#(
         configured == CONFIGURED &&& 
         input_message.body matches tagged Tag_Inner .inner_tuple
     );
-        let {inner_data, st, inner_count, end_token} = inner_tuple;
+        let {inner_data, st, end_token} = inner_tuple;
         if (inner_data matches tagged Tag_Tile .tile) begin
             let shift = (valueOf(SizeOf#(Scalar)) * valueOf(TILE_SIZE));
             let novel = tile << (fromInteger(shift) * col_ptr);
@@ -70,7 +70,7 @@ module mkAccumRetile#(
             if (is_last) begin
                 let out_rank = st - rank;
                 output_message <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Inner tuple4(tagged Tag_Tile newtile, out_rank, inner_count + 1, end_token),
+                    body: tagged Tag_Inner tuple3(tagged Tag_Tile newtile, out_rank, end_token),
                     id: input_message.id
                 };
                 next_col_ptr <= 0;

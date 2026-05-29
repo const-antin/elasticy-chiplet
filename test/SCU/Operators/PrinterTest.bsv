@@ -35,7 +35,7 @@ module mkPrinterTest (Test);
     let test_tile_2 = create_test_tile(2);
 
     let dummy_message = ChannelMessage {
-        body: tagged Tag_Inner tuple4(tagged Tag_Tile test_tile_1, 0, 0, 0),
+        body: tagged Tag_Inner tuple3(tagged Tag_Tile test_tile_1, 0, 0),
         id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 }
     };
 
@@ -68,7 +68,7 @@ module mkPrinterTest (Test);
             endaction 
             action 
                 let cmsg_2 = ChannelMessage {
-                    body: tagged Tag_Inner tuple4(tagged Tag_Tile test_tile_2, 1, 0, 0),
+                    body: tagged Tag_Inner tuple3(tagged Tag_Tile test_tile_2, 1, 0),
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 }
                 };
                 input_message <= tagged Valid cmsg_2;
@@ -124,12 +124,11 @@ module mkPrinterTest2(Test);
     // Send 4 messages to the printer's input port (they will be consumed/printed)
     rule send_to_printer if (configured && sent_count < 4);
         ChannelMessage msg = ChannelMessage {
-            body: tagged Tag_Inner tuple4(tagged Tag_Tile extend(pack(sent_count)), 0, 0, 0),  // Stage position 0 matches printer's stage
+            body: tagged Tag_Inner tuple3(tagged Tag_Tile extend(pack(sent_count)), 0, 0),  // Stage position 0 matches printer's stage
             id: GlobalPortID {
                 sid: StreamID {id: 0, compute_type: ComputeType_MU},  // Matches printer's stream ID
                 pid: 0
-            },
-            ctr: 0
+            }
         };
         input_fifos[0].enq(msg);
         sent_count <= sent_count + 1;

@@ -34,9 +34,9 @@ module mkParallelHelper#(
 
     rule compute if (!reconfiguring &&& configured == CONFIGURED);
         if (input_message.body matches tagged Tag_Inner .inner_tuple) begin
-            let {inner_data, st, inner_count, end_token} = inner_tuple;
+            let {inner_data, st, end_token} = inner_tuple;
             let out_msg = tagged Valid ChannelMessage {
-                body: tagged Tag_Inner tuple4(inner_data, st, inner_count + 1, end_token),
+                body: tagged Tag_Inner tuple3(inner_data, st, end_token),
                 id: input_message.id
             };
             if (flip) begin
