@@ -43,7 +43,7 @@ module mkSchedulerCore#(
     function UInt#(TLog#(num_resources)) coord_to_idx(Location loc),
     ComputeType my_compute_type
 ) (Scheduler#(num_resources, num_slots, config_type)) provisos
-    (Add#(a__, TLog#(num_slots), TLog#(MAX_STREAM_IDS_PER_TYPE)),
+    (Add#(a__, TLog#(num_slots), 16),
      Add#(b__, TLog#(num_resources), 32),
      FShow#(config_type),
      Bits#(config_type, c__),
