@@ -8,6 +8,7 @@ import Connectable::*;
 import CommitIfc::*;
 import RegFile::*;
 import BRAM::*;
+import DirectBRAM2Port::*;
 import ConfigReg::*;
 import Parameters::*;
 import Types::*;
@@ -171,11 +172,14 @@ module mkBSV_PMU#(
     Reg#(UInt#(5))          rg_accum_set_count <- mkConfigReg(0);
     Reg#(VPReference)       rg_accum_head  <- mkConfigReg(unpack(0));
 
-    // On-chip tile data: BRAM (1-cycle read latency)
+    // On-chip tile data: BRAM (1-cycle read latency).
+    // mkDirectBRAM2Port (not mkBRAM2Server): portB uses explicit req/rsp rules
+    // (load, accum RMW, neighbor load, eviction). mkBRAM2Server adds a wide
+    // serverAdapterB_outData_ff (~5K LUTs) that duplicates that pipeline.
     BRAM_Configure bram_cfg = defaultValue;
     bram_cfg.memorySize = valueOf(ON_TOTAL_ENTRIES);
     bram_cfg.latency    = 1;
-    BRAM2Port#(Bit#(ON_ADDR_W), Bit#(SizeOf#(PMUTaggedTile))) mem_bram <- mkBRAM2Server(bram_cfg);
+    BRAM2Port#(Bit#(ON_ADDR_W), Bit#(SizeOf#(PMUTaggedTile))) mem_bram <- mkDirectBRAM2Port(bram_cfg);
 
     // On-chip metadata: RegFile (combinational reads)
     RegFile#(Bit#(ON_ADDR_W), NextKind)      mem_nk   <- mkRegFileFull;
