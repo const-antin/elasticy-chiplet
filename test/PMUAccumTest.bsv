@@ -38,7 +38,8 @@ module mkPMUAccumTest(Empty);
         storage_limit: 10,
         evict_priority: tagged Valid 4,
         accum_rank: tagged Valid 2,
-        self_loop_repeat: 0
+        self_loop_repeat: 0,
+        self_loop_promotes: True
     };
 
     Tile tile_fill = scalar_to_tile(unpack(16'h3F80));

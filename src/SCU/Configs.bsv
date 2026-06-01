@@ -504,4 +504,5 @@ typedef struct {
     Maybe#(UInt#(8)) evict_priority;
     Maybe#(StopToken) accum_rank;
     UInt#(8) self_loop_repeat;
+    Bool self_loop_promotes;
 } BufferizeConfig deriving (Bits, FShow, Eq);

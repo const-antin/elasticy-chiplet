@@ -182,7 +182,8 @@ module mkGemmPassthroughLatencyTest(Empty);
         storage_limit: 10,
         evict_priority: tagged Invalid,
         accum_rank: tagged Invalid,
-        self_loop_repeat: fromInteger(valueOf(SELF_LOOP_REPEAT))
+        self_loop_repeat: fromInteger(valueOf(SELF_LOOP_REPEAT)),
+        self_loop_promotes: True
     };
 
     function ChannelMessage make_tile(UInt#(32) idx, StopToken st);

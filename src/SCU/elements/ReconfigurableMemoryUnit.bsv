@@ -76,6 +76,7 @@ module mkMemoryUnit#(
     Reg#(UInt#(8)) rg_self_loop_repeat <- mkReg(0);
     Reg#(UInt#(8)) rg_self_loop_counter <- mkReg(0);
     Reg#(Bool) rg_self_loop_active <- mkReg(False);
+    Reg#(Bool) rg_self_loop_promotes <- mkReg(True);
     Reg#(ChannelMessageBits) rg_self_loop_token <- mkRegU;
 
     Wire#(Bool) oc_rd_grant_w <- mkDWire(False);
@@ -127,7 +128,7 @@ module mkMemoryUnit#(
                     &&& inner_data matches tagged Tag_Ref {.addr, .old_dealloc}) begin
                     Bool is_last = (rg_self_loop_counter == rg_self_loop_repeat - 1);
                     Data new_data = tagged Tag_Ref tuple2(addr, is_last);
-                    StopToken new_st = is_last ? st + 1 : 0;
+                    StopToken new_st = is_last ? (rg_self_loop_promotes ? st + 1 : st) : 0;
                     EndToken new_et = is_last ? et : 0;
                     ChannelMessage new_cm = ChannelMessage {
                         body: tagged Tag_Inner tuple3(new_data, new_st, new_et),
@@ -258,6 +259,7 @@ module mkMemoryUnit#(
                         rg_self_loop_repeat <= buff.self_loop_repeat;
                     end
                     rg_self_loop_active <= False;
+                    rg_self_loop_promotes <= buff.self_loop_promotes;
 
                     rank_count[0] <= 0;
                     configured <= CONFIGURED;

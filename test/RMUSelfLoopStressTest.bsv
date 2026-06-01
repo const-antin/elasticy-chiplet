@@ -46,7 +46,8 @@ module mkRMUSelfLoopStressTest(Empty);
         storage_limit: 100,
         evict_priority: tagged Invalid,
         accum_rank: tagged Invalid,
-        self_loop_repeat: fromInteger(valueOf(SELF_LOOP_REPEATS))
+        self_loop_repeat: fromInteger(valueOf(SELF_LOOP_REPEATS)),
+        self_loop_promotes: True
     };
 
     function ChannelMessage make_tile_msg(UInt#(32) idx, StopToken st, EndToken et);
