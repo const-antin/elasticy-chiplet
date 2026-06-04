@@ -46,6 +46,8 @@ interface ModernHeteroSystem;
     interface Scheduler#(NUM_PMU, MAX_STREAM_IDS_PER_TYPE, ReconfigurablePMU_3META_COMPUTE_Config) sched_pmu;
     method Bool is_initialized;
     method Action print_all_pmu_stats();
+    method Action trigger_all_pmu_stats_emit();
+    method Bool all_pmu_stats_emitted();
 endinterface
 
 Integer n_io  = valueOf(NUM_IO);
@@ -439,12 +441,32 @@ module mkModernHeteroSystem (ModernHeteroSystem);
         end
     endrule
 
-    // Fabric injection at (0,0): arbitrate all scheduler fabric_out FIFOs
-    FIFO_Nto1_IFC#(4, DataWithTarget) fabric_inject_arb <- mkFIFO_Nto1;
+    // ================================================================
+    // Stats collection: gather stats fragments from all PMUs
+    // ================================================================
+    XLoc stats_target_x = 1;  // Placeholder target (TBD)
+    YLoc stats_target_y = 0;
+
+    FIFO_Nto1_IFC#(NUM_PMU, DataWithTarget) stats_arb <- mkFIFO_Nto1;
+
+    for (Integer i = 0; i < valueOf(NUM_PMU); i = i + 1) begin
+        rule collect_pmu_stats;
+            let raw <- pmu_units[i].stats_out.get();
+            stats_arb.inputs_fifo[i].enq(DataWithTarget {
+                x: stats_target_x,
+                y: stats_target_y,
+                data: raw
+            });
+        endrule
+    end
+
+    // Fabric injection at (0,0): arbitrate all scheduler fabric_out FIFOs + stats
+    FIFO_Nto1_IFC#(5, DataWithTarget) fabric_inject_arb <- mkFIFO_Nto1;
     mkConnection(toGet(fabric_out_io),  toPut(fabric_inject_arb.inputs_fifo[0]));
     mkConnection(toGet(fabric_out_cu),  toPut(fabric_inject_arb.inputs_fifo[1]));
     mkConnection(toGet(fabric_out_mmu), toPut(fabric_inject_arb.inputs_fifo[2]));
     mkConnection(toGet(fabric_out_pmu), toPut(fabric_inject_arb.inputs_fifo[3]));
+    mkConnection(toGet(stats_arb.out),  toPut(fabric_inject_arb.inputs_fifo[4]));
 
     rule inject_to_fabric if (fabric_inject_arb.out.notEmpty);
         let dwt = fabric_inject_arb.out.first;
@@ -608,6 +630,18 @@ module mkModernHeteroSystem (ModernHeteroSystem);
             pmu_units[i].print_pmu_stats();
     endmethod
 
+    method Action trigger_all_pmu_stats_emit();
+        for (Integer i = 0; i < fromInteger(valueOf(NUM_PMU)); i = i + 1)
+            pmu_units[i].trigger_stats_emit();
+    endmethod
+
+    method Bool all_pmu_stats_emitted();
+        Bool all_done = True;
+        for (Integer i = 0; i < fromInteger(valueOf(NUM_PMU)); i = i + 1)
+            all_done = all_done && pmu_units[i].stats_emit_done();
+        return all_done;
+    endmethod
+
 endmodule
 
 // [timeout_minutes=0.00001]
@@ -646,9 +680,17 @@ module mkModernHeteroSystemTest (Empty);
 
         repeat (1000) noAction;
 
+`ifndef SYNTHESIS
         action
             sys.print_all_pmu_stats();
         endaction
+`endif
+
+        action
+            sys.trigger_all_pmu_stats_emit();
+        endaction
+
+        await(sys.all_pmu_stats_emitted());
 
         $display("Test complete");
 

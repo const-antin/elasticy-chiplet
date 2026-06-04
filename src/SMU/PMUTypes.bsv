@@ -350,4 +350,36 @@ function PMUReqDataMsg msgReqLoad(PMUCoord ox, PMUCoord oy,
 endfunction
 
 
+// ============================================================================
+// Stats fragment definitions (FPGA packetized stats export)
+// ============================================================================
+
+typedef 24 NUM_PMU_STATS_COUNTERS;
+typedef TMul#(NUM_PMU_STATS_COUNTERS, 2) NUM_PMU_STATS_FRAGMENTS;
+
+typedef 0  STAT_IDX_TILES_STORED_ONCHIP;
+typedef 1  STAT_IDX_TILES_SENT_NEIGHBOR;
+typedef 2  STAT_IDX_TILES_RECV_NEIGHBOR;
+typedef 3  STAT_IDX_TILES_LOADED;
+typedef 4  STAT_IDX_LINES_WRITTEN;
+typedef 5  STAT_IDX_LOCAL_LINES_WRITTEN;
+typedef 6  STAT_IDX_LINES_READ;
+typedef 7  STAT_IDX_LOCAL_LINES_READ;
+typedef 8  STAT_IDX_OFFCHIP_LINES_WRITTEN;
+typedef 9  STAT_IDX_OFFCHIP_LINES_READ;
+typedef 10 STAT_IDX_OFFCHIP_TILES_WRITTEN;
+typedef 11 STAT_IDX_OFFCHIP_TILES_READ;
+typedef 12 STAT_IDX_NEIGHBOR_LINES_WRITTEN;
+typedef 13 STAT_IDX_NEIGHBOR_LINES_READ;
+typedef 14 STAT_IDX_SETS_ALLOCATED;
+typedef 15 STAT_IDX_SETS_FREED;
+typedef 16 STAT_IDX_OC_SETS_ALLOCATED;
+typedef 17 STAT_IDX_OC_SETS_FREED;
+typedef 18 STAT_IDX_OC_SETS_FREED_REPOLL;
+typedef 19 STAT_IDX_EVICTIONS;
+typedef 20 STAT_IDX_EVICTED_TILES_WRITTEN;
+typedef 21 STAT_IDX_TOKENS_IN;
+typedef 22 STAT_IDX_TOKENS_OUT;
+typedef 23 STAT_IDX_DATA_OUT;
+
 endpackage

@@ -98,7 +98,8 @@ typedef enum {
     ComputeType_PMU, 
     ComputeType_MMU, 
     ComputeType_CU,
-    ComputeType_MU
+    ComputeType_MU,
+    ComputeType_Stats
 } ComputeType deriving (Bits, Eq, FShow);
 
 // StreamID 

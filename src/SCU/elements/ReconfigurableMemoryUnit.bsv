@@ -44,6 +44,10 @@ interface MemoryUnit;
     method Action offchip_read_credit_grant(Bool g);
     (* always_ready, always_enabled *)
     method Action offchip_write_credit_grant(Bool g);
+
+    method Action trigger_stats_emit();
+    method Bool stats_emit_done();
+    interface Get#(ChannelMessageBits) stats_out;
 endinterface
 
 module mkMemoryUnit#(
@@ -317,6 +321,10 @@ module mkMemoryUnit#(
     method Action offchip_write_credit_grant(Bool g);
         oc_wr_grant_w <= g;
     endmethod
+
+    method Action trigger_stats_emit() = pmu.trigger_stats_emit();
+    method Bool stats_emit_done() = pmu.stats_emit_done();
+    interface stats_out = pmu.stats_out;
 endmodule
 
 endpackage

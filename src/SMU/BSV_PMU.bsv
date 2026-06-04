@@ -52,6 +52,10 @@ interface BSV_PMU_IFC;
     method Action offchip_read_credit_grant(Bool g);
     (* always_ready, always_enabled *)
     method Action offchip_write_credit_grant(Bool g);
+
+    method Action trigger_stats_emit();
+    method Bool stats_emit_done();
+    interface Get#(ChannelMessageBits) stats_out;
 endinterface
 
 typedef 2 FIFO_CAP;
@@ -389,6 +393,73 @@ module mkBSV_PMU#(
         if (`DEBUG_PMU_WATCH != 0 && pack(cnt_vp_stall_cycles)[7:0] == 0)
             $display("[%0t] WARNING PMU[%0d,%0d] VP EXHAUSTION: stalled %0d cycles, oc_free=%0d",
                      $time, px, py, cnt_vp_stall_cycles, oc_freelist.num_free());
+    endrule
+
+    // ================================================================
+    // Stats emission FSM
+    // ================================================================
+    Reg#(Bool)     rg_stats_active   <- mkReg(False);
+    Reg#(UInt#(8)) rg_stats_frag_idx <- mkReg(0);
+    FIFOF#(ChannelMessageBits) stats_out_fifo <- mkFIFOF;
+
+    UInt#(8) stats_total_frags = fromInteger(valueOf(NUM_PMU_STATS_FRAGMENTS));
+    UInt#(8) pmu_lin_wide = extend(py) * fromInteger(valueOf(NUM_PMUS_X)) + extend(px);
+    UInt#(7) pmu_linear_id = truncate(pmu_lin_wide);
+
+    function UInt#(16) stats_counter_by_idx(UInt#(8) ci);
+        case (ci)
+            0:  return cnt_tiles_stored_onchip;
+            1:  return cnt_tiles_sent_neighbor;
+            2:  return cnt_tiles_recv_neighbor;
+            3:  return cnt_tiles_loaded;
+            4:  return cnt_lines_written;
+            5:  return cnt_local_lines_written;
+            6:  return cnt_lines_read;
+            7:  return cnt_local_lines_read;
+            8:  return cnt_offchip_lines_written;
+            9:  return cnt_offchip_lines_read;
+            10: return cnt_offchip_tiles_written;
+            11: return cnt_offchip_tiles_read;
+            12: return cnt_neighbor_lines_written;
+            13: return cnt_neighbor_lines_read;
+            14: return cnt_sets_allocated;
+            15: return cnt_sets_freed;
+            16: return cnt_oc_sets_allocated;
+            17: return cnt_oc_sets_freed;
+            18: return cnt_oc_sets_freed_repoll;
+            19: return cnt_evictions;
+            20: return cnt_evicted_tiles_written;
+            21: return cnt_tokens_in;
+            22: return cnt_tokens_out;
+            23: return cnt_data_out;
+            default: return 0;
+        endcase
+    endfunction
+
+    rule stats_emit if (rg_stats_active && rg_stats_frag_idx < stats_total_frags);
+        UInt#(8) counter_idx = rg_stats_frag_idx >> 1;
+        Bit#(16) counter_val = pack(stats_counter_by_idx(counter_idx));
+        Bit#(8) payload_byte = (pack(rg_stats_frag_idx)[0] == 0)
+                                ? counter_val[15:8]
+                                : counter_val[7:0];
+
+        ChannelMessage cm = ChannelMessage {
+            body: tagged Tag_Reconfig_Fragment ReconfigFragment {
+                idx:     rg_stats_frag_idx,
+                total:   stats_total_frags,
+                payload: payload_byte
+            },
+            id: GlobalPortID {
+                sid: StreamID { id: pmu_linear_id, compute_type: ComputeType_Stats },
+                pid: 0
+            }
+        };
+        stats_out_fifo.enq(pack(cm));
+        rg_stats_frag_idx <= rg_stats_frag_idx + 1;
+    endrule
+
+    rule stats_emit_finish if (rg_stats_active && rg_stats_frag_idx >= stats_total_frags);
+        rg_stats_active <= False;
     endrule
 
     Reg#(UInt#(8)) rg_space_resps_pending     <- mkReg(0);
@@ -2424,6 +2495,17 @@ module mkBSV_PMU#(
     method Action offchip_write_credit_grant(Bool g);
         oc_wr_grant_w <= g;
     endmethod
+
+    method Action trigger_stats_emit() if (!rg_stats_active);
+        rg_stats_active   <= True;
+        rg_stats_frag_idx <= 0;
+    endmethod
+
+    method Bool stats_emit_done();
+        return !rg_stats_active && !stats_out_fifo.notEmpty;
+    endmethod
+
+    interface stats_out = toGet(stats_out_fifo);
 
 endmodule
 
