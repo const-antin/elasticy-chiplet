@@ -403,8 +403,7 @@ module mkBSV_PMU#(
     FIFOF#(ChannelMessageBits) stats_out_fifo <- mkFIFOF;
 
     UInt#(8) stats_total_frags = fromInteger(valueOf(NUM_PMU_STATS_FRAGMENTS));
-    UInt#(8) pmu_lin_wide = extend(py) * fromInteger(valueOf(NUM_PMUS_X)) + extend(px);
-    UInt#(7) pmu_linear_id = truncate(pmu_lin_wide);
+    UInt#(16) pmu_linear_id = extend(py) * fromInteger(valueOf(NUM_PMUS_X)) + extend(px);
 
     function UInt#(16) stats_counter_by_idx(UInt#(8) ci);
         case (ci)
