@@ -74,6 +74,55 @@ test_evict:
 	$(MAKE) TOPFILE=test/EvictTest.bsv TOPMODULE=mkEvictTest b_all
 
 # ================================================================
+# Parallel Read Tests
+# ================================================================
+.PHONY: test_parallel_l2b
+test_parallel_l2b:
+	$(MAKE) TOPFILE=test/PMUParallelL2BTest.bsv TOPMODULE=mkPMUParallelL2BTest b_all
+
+.PHONY: test_parallel_b2l
+test_parallel_b2l:
+	$(MAKE) TOPFILE=test/PMUParallelB2LTest.bsv TOPMODULE=mkPMUParallelB2LTest b_all
+
+.PHONY: test_parallel_repeat
+test_parallel_repeat:
+	$(MAKE) TOPFILE=test/PMUParallelRepeatTest.bsv TOPMODULE=mkPMUParallelRepeatTest b_all
+
+.PHONY: test_parallel_l2b_8x8
+test_parallel_l2b_8x8:
+	$(MAKE) TOPFILE=test/PMUParallelTestSuite.bsv TOPMODULE=mkPMUParL2B_8x8_n4m4 b_all
+
+.PHONY: test_parallel_l2b_nonsquare
+test_parallel_l2b_nonsquare:
+	$(MAKE) TOPFILE=test/PMUParallelTestSuite.bsv TOPMODULE=mkPMUParL2B_16x8_n4m2 b_all
+
+.PHONY: test_parallel_l2b_n1m1
+test_parallel_l2b_n1m1:
+	$(MAKE) TOPFILE=test/PMUParallelTestSuite.bsv TOPMODULE=mkPMUParL2B_n1m1 b_all
+
+.PHONY: test_parallel_l2b_single_row
+test_parallel_l2b_single_row:
+	$(MAKE) TOPFILE=test/PMUParallelTestSuite.bsv TOPMODULE=mkPMUParL2B_1x8_n2m1 b_all
+
+.PHONY: test_parallel_l2b_single_col
+test_parallel_l2b_single_col:
+	$(MAKE) TOPFILE=test/PMUParallelTestSuite.bsv TOPMODULE=mkPMUParL2B_8x1_n1m2 b_all
+
+.PHONY: test_parallel_promotes
+test_parallel_promotes:
+	$(MAKE) TOPFILE=test/PMUParallelTestSuite.bsv TOPMODULE=mkPMUParRepeatPromotes b_all
+
+.PHONY: test_parallel_b2l_8x8
+test_parallel_b2l_8x8:
+	$(MAKE) TOPFILE=test/PMUParallelTestSuite.bsv TOPMODULE=mkPMUParB2L_8x8_n2m2 b_all
+
+.PHONY: test_parallel_all
+test_parallel_all: test_parallel_l2b test_parallel_b2l test_parallel_repeat \
+	test_parallel_l2b_8x8 test_parallel_l2b_nonsquare test_parallel_l2b_n1m1 \
+	test_parallel_l2b_single_row test_parallel_l2b_single_col \
+	test_parallel_promotes test_parallel_b2l_8x8
+
+# ================================================================
 # GemmNode / Systolic Array Throughput Tests
 # ================================================================
 .PHONY: test_gemmnode

@@ -123,6 +123,7 @@ typedef union tagged {
     void Tag_EndToken;
 } Data deriving (Bits, FShow, Eq);
 
+
 typedef struct {
   UInt#(32)       tag;
   Coords       origin;

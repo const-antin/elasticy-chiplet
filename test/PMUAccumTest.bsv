@@ -38,8 +38,8 @@ module mkPMUAccumTest(Empty);
         storage_limit: 10,
         evict_priority: tagged Valid 4,
         accum_rank: tagged Valid 2,
-        self_loop_repeat: 0,
-        self_loop_promotes: True
+        repeat_cfg: RepeatConfig { count: 0, rank: 1, promotes: True },
+        parallel: tagged Invalid
     };
 
     Tile tile_fill = scalar_to_tile(unpack(16'h3F80));
@@ -66,7 +66,7 @@ module mkPMUAccumTest(Empty);
         loop_buf.deq;
         ChannelMessage m = unpack(raw);
         if (m.body matches tagged Tag_Inner .inner_tuple) begin
-            let {inner_data, st, pos, end_tok} = inner_tuple;
+            let {inner_data, st, end_tok} = inner_tuple;
             if (inner_data matches tagged Tag_Ref .r) begin
                 Ref_Inner ref_val = tpl_1(r);
                 ChannelMessage out_m = m;

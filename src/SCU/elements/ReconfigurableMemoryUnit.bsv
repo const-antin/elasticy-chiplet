@@ -45,9 +45,6 @@ interface MemoryUnit;
     (* always_ready, always_enabled *)
     method Action offchip_write_credit_grant(Bool g);
 
-    method Action trigger_stats_emit();
-    method Bool stats_emit_done();
-    interface Get#(ChannelMessageBits) stats_out;
 endinterface
 
 module mkMemoryUnit#(
@@ -255,15 +252,13 @@ module mkMemoryUnit#(
                     new_rank          = tagged Valid buff.rank;
                     new_accum_rank    = buff.accum_rank;
                     rg_accum_rank     <= buff.accum_rank;
-                    // If self_loop_repeat > 1, move repeat logic into BSV_PMU
-                    // RMU only needs 1 injection to trigger the first read
-                    if (buff.self_loop_repeat > 1) begin
+                    if (buff.repeat_cfg.count > 1) begin
                         rg_self_loop_repeat <= 1;
                     end else begin
-                        rg_self_loop_repeat <= buff.self_loop_repeat;
+                        rg_self_loop_repeat <= buff.repeat_cfg.count;
                     end
                     rg_self_loop_active <= False;
-                    rg_self_loop_promotes <= buff.self_loop_promotes;
+                    rg_self_loop_promotes <= buff.repeat_cfg.promotes;
 
                     rank_count[0] <= 0;
                     configured <= CONFIGURED;
@@ -280,10 +275,15 @@ module mkMemoryUnit#(
         end
 
         UInt#(8) pmu_internal_repeat = 0;
-        if (new_cfg matches tagged Valid .cfg2 &&& cfg2 matches tagged Tag_Bufferize .b2
-            &&& b2.self_loop_repeat > 1)
-            pmu_internal_repeat = b2.self_loop_repeat;
-        pmu.reconfigure(new_rank, new_evict_priority, new_accum_rank, pmu_internal_repeat);
+        StopToken pmu_repeat_rank = 0;
+        Maybe#(ParallelConfig) pmu_parallel = tagged Invalid;
+        if (new_cfg matches tagged Valid .cfg2 &&& cfg2 matches tagged Tag_Bufferize .b2) begin
+            if (b2.repeat_cfg.count > 1)
+                pmu_internal_repeat = b2.repeat_cfg.count;
+            pmu_repeat_rank = b2.repeat_cfg.rank;
+            pmu_parallel = b2.parallel;
+        end
+        pmu.reconfigure(new_rank, new_evict_priority, new_accum_rank, pmu_internal_repeat, pmu_repeat_rank, pmu_parallel);
     endmethod
 
     interface pmu_out_req_space = pmu.out_req_space;
@@ -322,9 +322,6 @@ module mkMemoryUnit#(
         oc_wr_grant_w <= g;
     endmethod
 
-    method Action trigger_stats_emit() = pmu.trigger_stats_emit();
-    method Bool stats_emit_done() = pmu.stats_emit_done();
-    interface stats_out = pmu.stats_out;
 endmodule
 
 endpackage

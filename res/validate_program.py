@@ -105,6 +105,49 @@ _GPID_RE = re.compile(
     r"\s*compute_type:\s*(ComputeType_\w+)\s*\}\s*,\s*pid:\s*(\d+)\s*\}"
 )
 
+_PARALLEL_RE = re.compile(
+    r"parallel:\s*tagged\s+Valid\s+ParallelConfig\s*\{\s*"
+    r"n:\s*(\d+)\s*,\s*m:\s*(\d+)\s*,\s*mode:\s*(\w+)\s*\}"
+)
+_ACCUM_RANK_RE = re.compile(r"accum_rank:\s*tagged\s+Valid\s+(\d+)")
+_BUFFERIZE_RANK_RE = re.compile(r"BufferizeConfig\s*\{[^}]*rank:\s*(\d+)")
+_REPEAT_CFG_RE = re.compile(
+    r"repeat_cfg:\s*RepeatConfig\s*\{\s*"
+    r"count:\s*(\d+)\s*,\s*rank:\s*(\d+)\s*,\s*promotes:\s*(\w+)\s*\}"
+)
+
+
+def parse_bufferize_configs(body):
+    """Extract BufferizeConfig details from a config body string."""
+    results = []
+    for m in re.finditer(r"Tag_Bufferize\s+BufferizeConfig\s*\{(.+?)\}\s*\)", body):
+        full_text = m.group(0)
+        buf_body = m.group(1)
+        cfg = {}
+
+        rank_m = re.search(r"(?<!\w)rank:\s*(\d+)", buf_body)
+        cfg["rank"] = int(rank_m.group(1)) if rank_m else None
+
+        par_m = _PARALLEL_RE.search(full_text)
+        if par_m:
+            cfg["parallel_n"] = int(par_m.group(1))
+            cfg["parallel_m"] = int(par_m.group(2))
+            cfg["parallel_mode"] = par_m.group(3)
+        else:
+            cfg["parallel_n"] = None
+            cfg["parallel_m"] = None
+            cfg["parallel_mode"] = None
+
+        accum_m = _ACCUM_RANK_RE.search(buf_body)
+        cfg["accum_rank"] = int(accum_m.group(1)) if accum_m else None
+
+        rep_m = _REPEAT_CFG_RE.search(full_text)
+        cfg["repeat_count"] = int(rep_m.group(1)) if rep_m else 0
+        cfg["repeat_rank"] = int(rep_m.group(2)) if rep_m else 0
+
+        results.append(cfg)
+    return results
+
 
 def parse_targets(body):
     m = re.search(r"^\s*targets:\s*(.+)$", body, re.MULTILINE)
@@ -158,6 +201,7 @@ def parse_configs(text):
         cfg["order_index"] = int(order_m.group(1)) if order_m else 0
 
         cfg["targets"] = parse_targets(body)
+        cfg["bufferize_configs"] = parse_bufferize_configs(body)
         configs.append(cfg)
     return configs
 
@@ -226,6 +270,33 @@ def check_placements(configs, n):
     return errors
 
 
+def check_parallel_configs(configs):
+    errors = []
+    for cfg in configs:
+        for buf in cfg.get("bufferize_configs", []):
+            n = buf.get("parallel_n")
+            m = buf.get("parallel_m")
+            if n is None:
+                continue
+
+            label = f"line {cfg['line']}: {cfg['name']}"
+
+            if n < 1 or n > 8:
+                errors.append(
+                    f"ERROR [parallel] {label}: parallel_n={n} must be 1..8"
+                )
+            if m < 1 or m > 8:
+                errors.append(
+                    f"ERROR [parallel] {label}: parallel_m={m} must be 1..8"
+                )
+            if (n > 1 or m > 1) and buf.get("accum_rank") is not None:
+                errors.append(
+                    f"ERROR [parallel] {label}: parallel mode (n={n}, m={m}) "
+                    f"is mutually exclusive with accum_rank"
+                )
+    return errors
+
+
 def check_ports(configs):
     errors = []
     for cfg in configs:
@@ -272,7 +343,11 @@ def main():
         )
         sys.exit(0)
 
-    errors = check_placements(configs, GRID_N) + check_ports(configs)
+    errors = (
+        check_placements(configs, GRID_N)
+        + check_ports(configs)
+        + check_parallel_configs(configs)
+    )
 
     if errors:
         print(f"\n=== Program validation FAILED for {filepath} ===\n")

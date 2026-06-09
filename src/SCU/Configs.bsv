@@ -494,6 +494,25 @@ typedef union tagged {
     MetaDataGenCfg  Tag_MetaDataGen;
 } ReconfigurableIOUnitConfig deriving (Bits, FShow, Eq);
 
+typedef enum {
+    Linear_To_Blocked,
+    Blocked_To_Linear
+} ParallelMode deriving (Bits, Eq, FShow);
+
+typedef struct {
+    UInt#(8)     n;
+    UInt#(8)     m;
+    UInt#(8)     rows_per_mgroup;   // = rows/m, pre-computed by compiler
+    UInt#(8)     cols_per_chunk;    // = cols/n, pre-computed by compiler
+    ParallelMode mode;
+} ParallelConfig deriving (Bits, Eq, FShow);
+
+typedef struct {
+    UInt#(8)  count;
+    StopToken rank;
+    Bool      promotes;
+} RepeatConfig deriving (Bits, Eq, FShow);
+
 typedef struct {
     UInt#(TLog#(NUM_PORTS))  data_input_idx;
     StopToken rank;
@@ -503,6 +522,6 @@ typedef struct {
     UInt#(TLog#(NUM_PORTS))  data_output_idx;
     Maybe#(UInt#(8)) evict_priority;
     Maybe#(StopToken) accum_rank;
-    UInt#(8) self_loop_repeat;
-    Bool self_loop_promotes;
+    RepeatConfig repeat_cfg;
+    Maybe#(ParallelConfig) parallel;
 } BufferizeConfig deriving (Bits, FShow, Eq);

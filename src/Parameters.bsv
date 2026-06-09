@@ -17,10 +17,7 @@ typedef TAdd#(TMul#(2, GRID_N), 1) NUM_PMUS_Y;
 typedef Int#(SCALAR_C) Scalar;
 typedef UInt#(STOP_TOKEN_C) StopToken;
 
-// Multi-flit reconfiguration: a full Reconfigurable_Any_Config is split
-// into ceil(SizeOf(Reconfigurable_Any_Config) / ReconfigFragmentBits)
-// fragments, each carrying ReconfigFragmentBits bits of payload.
-typedef 8 ReconfigFragmentBits;
+typedef 16 ReconfigFragmentBits;
 
 typedef TMul#(TILE_SIZE, TILE_SIZE) TILE_SIZE_SQUARE;
 typedef Bit#(TMul#(TILE_SIZE, TMul#(TILE_SIZE, SizeOf#(Scalar)))) Tile;

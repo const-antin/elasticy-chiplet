@@ -11,7 +11,7 @@ import GetPut::*;
 import ConfigReg::*;
 
 // Test: demonstrates the token lookahead by storing multiple streams and using
-// self_loop_repeat=2 (internal_repeat=2). The PMU reads each stream twice.
+// repeat_count=2 (internal_repeat=2). The PMU reads each stream twice.
 // While reading, the next stream's token arrives via the self-loop mechanism.
 // The lookahead should buffer it, eliminating the gap between streams.
 // Without lookahead: expect 3+ cycle gap between stream batches.
@@ -39,7 +39,7 @@ module mkPMUMultiStreamGapTest(Empty);
         pid: 0
     };
 
-    // self_loop_repeat=2: RMU sets rg_self_loop_repeat=1, passes internal_repeat=2 to PMU.
+    // repeat_count=2: RMU sets rg_repeat_count=1, passes internal_repeat=2 to PMU.
     // Each self-loop injection reads the stream twice via internal repeat.
     // Token/data on separate ports to avoid port conflict (testing lookahead only).
     ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig {
@@ -51,8 +51,8 @@ module mkPMUMultiStreamGapTest(Empty);
         storage_limit: 100,
         evict_priority: tagged Invalid,
         accum_rank: tagged Invalid,
-        self_loop_repeat: fromInteger(valueOf(INTERNAL_REPEAT)),
-        self_loop_promotes: True
+        repeat_cfg: RepeatConfig { count: fromInteger(valueOf(INTERNAL_REPEAT)), rank: 1, promotes: True },
+        parallel: tagged Invalid
     };
 
     function ChannelMessage make_tile_msg(UInt#(32) idx, StopToken st);
@@ -128,7 +128,7 @@ module mkPMUMultiStreamGapTest(Empty);
             my_id <= tagged Valid gid;
             rmu.set_new_config(tagged Valid buf_cfg);
         endaction
-        $display("[cycle %0d] Configured (self_loop_repeat=%0d)", cycle_ctr,
+        $display("[cycle %0d] Configured (repeat_count=%0d)", cycle_ctr,
                  valueOf(INTERNAL_REPEAT));
 
         // Step 2: Store all streams back-to-back. Each stream generates a token.

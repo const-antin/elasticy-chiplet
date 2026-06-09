@@ -13,7 +13,7 @@ import ConfigReg::*;
 `include "src/SCU/Operators/GemmNode.bsv"
 
 // Test 1: Single GemmNode fed by a weight PMU with the same configuration
-// as the full system (rank=2, 7 chained sets of 8 tiles, self_loop_repeat=4).
+// as the full system (rank=2, 7 chained sets of 8 tiles, repeat_count=4).
 // Activation supply is PERFECT (always available from a large FIFO).
 // C output and B passthrough are immediately consumed (infinite sink).
 //
@@ -159,7 +159,7 @@ module mkGemmPMUIsolationTest(Empty);
     };
 
     // Weight PMU config: rank=2 (st hits 2 every 4 tiles), 7 chained sets,
-    // self_loop_repeat=4 → internal_repeat=4 → reads stream 4x
+    // repeat_count=4 → internal_repeat=4 → reads stream 4x
     ReconfigurableMemoryUnitConfig wt_cfg = tagged Tag_Bufferize BufferizeConfig {
         rank: 2,
         data_input_idx: 0,
@@ -169,8 +169,8 @@ module mkGemmPMUIsolationTest(Empty);
         storage_limit: 10,
         evict_priority: tagged Invalid,
         accum_rank: tagged Invalid,
-        self_loop_repeat: fromInteger(valueOf(SELF_LOOP_REPEAT)),
-        self_loop_promotes: True
+        repeat_cfg: RepeatConfig { count: fromInteger(valueOf(SELF_LOOP_REPEAT)), rank: 2, promotes: True },
+        parallel: tagged Invalid
     };
 
     function ChannelMessage make_tile(UInt#(32) idx, StopToken st);
@@ -197,7 +197,7 @@ module mkGemmPMUIsolationTest(Empty);
 
     mkAutoFSM(seq
         $display("\n===== GemmNode + PMU Isolation Test =====");
-        $display("Weight PMU: rank=2, %0d sets x %0d tiles, self_loop_repeat=%0d",
+        $display("Weight PMU: rank=2, %0d sets x %0d tiles, repeat_count=%0d",
                  valueOf(NUM_SETS), valueOf(FRAMES_PER_SET_T), valueOf(SELF_LOOP_REPEAT));
         $display("GemmNode: size=%0d, num_weight_loads=%0d, is_top=True, is_left=True",
                  valueOf(GEMM_SIZE), valueOf(GEMM_SIZE));

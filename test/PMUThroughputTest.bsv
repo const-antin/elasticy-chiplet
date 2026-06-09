@@ -15,9 +15,9 @@ import ConfigReg::*;
 // PMU throughput test — based on working GemmPMUIsolationTest but with
 // GemmNode configured as size=1, num_weight_loads=1 so it accepts B
 // at 1 tile/cycle (near-zero backpressure). This measures the raw PMU
-// delivery rate through the self_loop_repeat mechanism.
+// delivery rate through the repeat_count mechanism.
 //
-// Config: 7 chained sets x 8 tiles, self_loop_repeat=4, rank=2
+// Config: 7 chained sets x 8 tiles, repeat_count=4, rank=2
 // Total expected: 224 tiles output
 // With size=1: each B tile → 1 C tile. So 224 C tiles expected.
 
@@ -151,8 +151,8 @@ module mkPMUThroughputTest(Empty);
         storage_limit: 10,
         evict_priority: tagged Invalid,
         accum_rank: tagged Invalid,
-        self_loop_repeat: fromInteger(valueOf(SELF_LOOP_REPEAT)),
-        self_loop_promotes: True
+        repeat_cfg: RepeatConfig { count: fromInteger(valueOf(SELF_LOOP_REPEAT)), rank: 2, promotes: True },
+        parallel: tagged Invalid
     };
 
     function ChannelMessage make_tile(UInt#(32) idx, StopToken st);
@@ -171,7 +171,7 @@ module mkPMUThroughputTest(Empty);
 
     mkAutoFSM(seq
         $display("\n===== PMU Throughput Test (size=1 GemmNode, minimal backpressure) =====");
-        $display("PMU: %0d sets x %0d tiles, self_loop_repeat=%0d, rank=2",
+        $display("PMU: %0d sets x %0d tiles, repeat_count=%0d, rank=2",
                  valueOf(NUM_SETS), valueOf(FRAMES_PER_SET_T), valueOf(SELF_LOOP_REPEAT));
         $display("GemmNode: size=1, num_weight_loads=1 (accepts B at ~1/cycle)");
         $display("Expected C output: %0d tiles", total_expected);

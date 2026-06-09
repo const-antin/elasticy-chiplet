@@ -41,8 +41,8 @@ module mkPMURepeatCountTest(Empty);
         storage_limit: 100,
         evict_priority: tagged Invalid,
         accum_rank: tagged Invalid,
-        self_loop_repeat: fromInteger(valueOf(SELF_LOOP_REPEATS)),
-        self_loop_promotes: True
+        repeat_cfg: RepeatConfig { count: fromInteger(valueOf(SELF_LOOP_REPEATS)), rank: 1, promotes: True },
+        parallel: tagged Invalid
     };
 
     function ChannelMessage make_tile_msg(UInt#(32) idx, StopToken st, EndToken et);

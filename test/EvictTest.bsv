@@ -142,8 +142,8 @@ module mkEvictTest(Test);
                 storage_limit: 65535,
                 evict_priority: tagged Invalid,
                 accum_rank: tagged Invalid,
-                self_loop_repeat: 0,
-                self_loop_promotes: True
+                repeat_cfg: RepeatConfig { count: 0, rank: 2, promotes: True },
+                parallel: tagged Invalid
             };
             let _st <- pmu10.set_new_config(cfg);
         endaction
@@ -181,8 +181,8 @@ module mkEvictTest(Test);
                 storage_limit: 65535,
                 evict_priority: tagged Invalid,
                 accum_rank: tagged Invalid,
-                self_loop_repeat: 0,
-                self_loop_promotes: True
+                repeat_cfg: RepeatConfig { count: 0, rank: 1, promotes: True },
+                parallel: tagged Invalid
             };
             let _st <- pmu00.set_new_config(cfg);
         endaction

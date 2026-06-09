@@ -92,9 +92,6 @@ interface ReconfigurablePMU_3META_COMPUTE;
     (* always_ready *)
     method Bool reconfig_applied();
 
-    method Action trigger_stats_emit();
-    method Bool stats_emit_done();
-    interface Get#(ChannelMessageBits) stats_out;
 endinterface
 
 (* synthesize *)
@@ -392,9 +389,6 @@ module mkReconfigurablePMU_3META_COMPUTE#(
         return reconfig_applied_pulse;
     endmethod
 
-    method Action trigger_stats_emit() = pmu1.trigger_stats_emit();
-    method Bool stats_emit_done() = pmu1.stats_emit_done();
-    interface stats_out = pmu1.stats_out;
 
 endmodule
 endpackage

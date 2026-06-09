@@ -33,7 +33,7 @@ module mkPMUSelfLoopThroughputTest(Empty);
         pid: 0
     };
 
-    // Configure with self_loop_repeat — the RMU will automatically re-inject
+    // Configure with repeat_count — the RMU will automatically re-inject
     // the read token N times after the initial read completes.
     ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig {
         rank: 1,
@@ -44,8 +44,8 @@ module mkPMUSelfLoopThroughputTest(Empty);
         storage_limit: 100,
         evict_priority: tagged Invalid,
         accum_rank: tagged Invalid,
-        self_loop_repeat: fromInteger(valueOf(SELF_LOOP_REPEATS)),
-        self_loop_promotes: True
+        repeat_cfg: RepeatConfig { count: fromInteger(valueOf(SELF_LOOP_REPEATS)), rank: 1, promotes: True },
+        parallel: tagged Invalid
     };
 
     function ChannelMessage make_tile_msg(UInt#(32) idx, StopToken st);
@@ -121,12 +121,12 @@ module mkPMUSelfLoopThroughputTest(Empty);
                  (fromInteger(valueOf(TILES_PER_STREAM)) * 100) /
                  (fromInteger(valueOf(TILES_PER_STREAM)) + 3));
 
-        // Step 1: Configure with self_loop_repeat
+        // Step 1: Configure with repeat_count
         action
             my_id <= tagged Valid gid;
             rmu.set_new_config(tagged Valid buf_cfg);
         endaction
-        $display("[cycle %0d] Configured with self_loop_repeat=%0d", cycle_ctr,
+        $display("[cycle %0d] Configured with repeat_count=%0d", cycle_ctr,
                  valueOf(SELF_LOOP_REPEATS));
 
         // Step 2: Load tiles (one stream worth)
@@ -137,8 +137,8 @@ module mkPMUSelfLoopThroughputTest(Empty);
             endaction
         $display("[cycle %0d] Loaded %0d tiles", cycle_ctr, valueOf(TILES_PER_STREAM));
 
-        // Step 3: Wait for store-complete token to appear and trigger self_loop
-        // The self_loop_repeat mechanism in the RMU will automatically capture
+        // Step 3: Wait for store-complete token to appear and trigger repeat
+        // The repeat_count mechanism in the RMU will automatically capture
         // the token_out and re-inject it as token_in.
         while (tile_count < expected_tiles && cycle_ctr < 10000)
             noAction;

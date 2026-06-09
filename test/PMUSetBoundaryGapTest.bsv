@@ -19,7 +19,7 @@ import ConfigReg::*;
 // tile and restarts rg_next_pending_load.
 //
 // Setup:
-//   - Weight PMU: rank=2, 7 chained sets x 8 tiles, self_loop_repeat=4
+//   - Weight PMU: rank=2, 7 chained sets x 8 tiles, repeat_count=4
 //   - Consumer: accepts EVERY cycle (1 tile/cycle, zero backpressure)
 //   - Output FIFO: depth 1 (minimal buffering beyond load_buf)
 //
@@ -125,8 +125,8 @@ module mkPMUSetBoundaryGapTest(Empty);
         storage_limit: 10,
         evict_priority: tagged Invalid,
         accum_rank: tagged Invalid,
-        self_loop_repeat: fromInteger(valueOf(SELF_LOOP_REPEAT)),
-        self_loop_promotes: True
+        repeat_cfg: RepeatConfig { count: fromInteger(valueOf(SELF_LOOP_REPEAT)), rank: 2, promotes: True },
+        parallel: tagged Invalid
     };
 
     function ChannelMessage make_tile(UInt#(32) idx, StopToken st);
@@ -145,7 +145,7 @@ module mkPMUSetBoundaryGapTest(Empty);
 
     mkAutoFSM(seq
         $display("\n===== PMU Set Boundary Gap Test =====");
-        $display("Config: rank=2, %0d sets x %0d tiles, self_loop_repeat=%0d",
+        $display("Config: rank=2, %0d sets x %0d tiles, repeat_count=%0d",
                  valueOf(NUM_SETS), valueOf(FRAMES_PER_SET_T), valueOf(SELF_LOOP_REPEAT));
         $display("Expected tiles: %0d", total_tiles);
         $display("Set boundaries per pass: %0d", valueOf(NUM_SETS) - 1);

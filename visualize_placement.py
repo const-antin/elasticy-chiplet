@@ -23,7 +23,7 @@ TARGET_RE = re.compile(
     r"tagged\s+Valid\s+GlobalPortID\s*\{\s*"
     r"sid:\s*StreamID\s*\{\s*id:\s*(\d+),\s*compute_type:\s*(\w+)\s*\},\s*"
     r"pid:\s*(\d+)\s*\}")
-SELF_LOOP_RE = re.compile(r"self_loop_repeat:\s*(\d+)")
+SELF_LOOP_RE = re.compile(r"repeat_cfg:\s*RepeatConfig\s*\{\s*count:\s*(\d+)")
 
 CT_SHORT = {
     "ComputeType_MMU": "MMU", "ComputeType_PMU": "PMU",

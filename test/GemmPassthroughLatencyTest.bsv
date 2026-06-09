@@ -16,7 +16,7 @@ import ConfigReg::*;
 // throughput degradation at the GemmNode.
 //
 // Setup:
-//   - Weight PMU: same as full system (7 sets, 8 tiles, self_loop_repeat=4, rank=2)
+//   - Weight PMU: same as full system (7 sets, 8 tiles, repeat_count=4, rank=2)
 //   - GemmNode: num_weight_loads=4, size=4 (same as full system)
 //   - Activations: unlimited supply at 1/cycle
 //   - send_b path: routed through a DELAY PIPELINE (simulates IC round-trip)
@@ -182,8 +182,8 @@ module mkGemmPassthroughLatencyTest(Empty);
         storage_limit: 10,
         evict_priority: tagged Invalid,
         accum_rank: tagged Invalid,
-        self_loop_repeat: fromInteger(valueOf(SELF_LOOP_REPEAT)),
-        self_loop_promotes: True
+        repeat_cfg: RepeatConfig { count: fromInteger(valueOf(SELF_LOOP_REPEAT)), rank: 2, promotes: True },
+        parallel: tagged Invalid
     };
 
     function ChannelMessage make_tile(UInt#(32) idx, StopToken st);
@@ -205,7 +205,7 @@ module mkGemmPassthroughLatencyTest(Empty);
         $display("\n===== GemmNode Pass-Through Latency Test =====");
         $display("B_PASS_LATENCY = %0d cycles (simulated IC round-trip)", valueOf(B_PASS_LATENCY));
         $display("GemmNode: size=%0d, num_weight_loads=%0d", valueOf(GEMM_SIZE), valueOf(GEMM_SIZE));
-        $display("PMU: %0d sets x %0d tiles, self_loop_repeat=%0d",
+        $display("PMU: %0d sets x %0d tiles, repeat_count=%0d",
                  valueOf(NUM_SETS), valueOf(FRAMES_PER_SET_T), valueOf(SELF_LOOP_REPEAT));
         $display("Expected C: %0d tiles", expected_c);
         $display("If latency=0: expect ~100%% utilization");

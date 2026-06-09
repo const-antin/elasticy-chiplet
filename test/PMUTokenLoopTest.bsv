@@ -42,8 +42,8 @@ module mkPMUTokenLoopTest(Empty);
         storage_limit: 100,
         evict_priority: tagged Invalid,
         accum_rank: tagged Invalid,
-        self_loop_repeat: 0,
-        self_loop_promotes: True
+        repeat_cfg: RepeatConfig { count: 0, rank: 1, promotes: True },
+        parallel: tagged Invalid
     };
 
     function ChannelMessage make_tile_msg(UInt#(32) idx, StopToken st);
@@ -69,7 +69,7 @@ module mkPMUTokenLoopTest(Empty);
         out_fifos[0].deq;
         ChannelMessage m = unpack(out_fifos[0].first);
         if (m.body matches tagged Tag_Inner .inner_tuple) begin
-            let {inner_data, st, pos, end_tok} = inner_tuple;
+            let {inner_data, st, end_tok} = inner_tuple;
             if (inner_data matches tagged Tag_Ref .r) begin
                 Ref_Inner ref_val = tpl_1(r);
                 ChannelMessage fixed = ChannelMessage {

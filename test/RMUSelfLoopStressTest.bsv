@@ -12,7 +12,7 @@ import ConfigReg::*;
 
 // Number of rank-boundary sets to feed (each tile = 1 set for rank=1)
 typedef 128 NUM_SETS;
-// Internal repeat count (self_loop_repeat config value)
+// Internal repeat count (repeat_count config value)
 typedef 4 SELF_LOOP_REPEATS;
 // Tiles per set (frames before stop-token fires)
 typedef 1 TILES_PER_SET;
@@ -46,8 +46,8 @@ module mkRMUSelfLoopStressTest(Empty);
         storage_limit: 100,
         evict_priority: tagged Invalid,
         accum_rank: tagged Invalid,
-        self_loop_repeat: fromInteger(valueOf(SELF_LOOP_REPEATS)),
-        self_loop_promotes: True
+        repeat_cfg: RepeatConfig { count: fromInteger(valueOf(SELF_LOOP_REPEATS)), rank: 1, promotes: True },
+        parallel: tagged Invalid
     };
 
     function ChannelMessage make_tile_msg(UInt#(32) idx, StopToken st, EndToken et);

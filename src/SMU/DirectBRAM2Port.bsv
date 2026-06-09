@@ -4,14 +4,18 @@ import BRAM::*;
 import BRAMCore::*;
 import ClientServer::*;
 import GetPut::*;
+import FIFOF::*;
+import SpecialFIFOs::*;
 
-// mkBRAM2Server wraps both ports with mkBRAMAdapter (default outFIFODepth=3).
-// PMU portB is read-only with explicit req/rsp rules and at most one
-// outstanding read, so the adapter FIFO is redundant (~5K LUTs on wide tiles).
-// PortA is write-only (responseOnWrite=False), so it needs no adapter either.
+// Area-reduced BRAM2Port wrapper.
 //
-// Uses a CReg to match mkBRAM2Server's 1-cycle latency and same-cycle
-// put/get overlap (PMU CReg pending flags rely on this).
+// mkBRAM2Server wraps both ports with mkBRAMAdapter (default outFIFODepth=3),
+// adding ~5K LUTs for the wide portB output FIFO on tile-sized data.
+//
+// This wrapper uses a 1-deep pipeline FIFO on portB responses instead,
+// allowing 2 outstanding reads (one in BRAM pipeline + one buffered).
+// PortA is write-only (no response tracking).
+//
 // Requires latency=1 (no BRAM output register).
 module mkDirectBRAM2Port#(BRAM_Configure cfg)(BRAM2Port#(addr, data))
     provisos(Bits#(addr, addr_sz), Bits#(data, data_sz));
@@ -27,10 +31,16 @@ module mkDirectBRAM2Port#(BRAM_Configure cfg)(BRAM2Port#(addr, data))
     BRAM_DUAL_PORT#(addr, data) memory <- mkSyncBRAMCore2(
         memSize, False, clk, rst, clk, rst);
 
-    // Port [0]: response side (get clears it)
-    // Port [1]: request side (put checks/sets it)
-    // CReg ordering: get's clear at [0] is visible to put's check at [1] same cycle
-    Array#(Reg#(Bool)) rg_b_pending <- mkCReg(2, False);
+    // Track whether a portB read is in the BRAM pipeline (issued but not yet captured)
+    Array#(Reg#(Bool)) rg_b_inflight <- mkCReg(2, False);
+
+    // 2-deep response FIFO: allows 3 outstanding reads (1 in BRAM + 2 buffered)
+    FIFOF#(data) resp_fifo <- mkSizedFIFOF(2);
+
+    rule capture_b_response if (rg_b_inflight[0]);
+        resp_fifo.enq(memory.b.read);
+        rg_b_inflight[0] <= False;
+    endrule
 
     interface Server portA;
         interface Put request;
@@ -45,22 +55,23 @@ module mkDirectBRAM2Port#(BRAM_Configure cfg)(BRAM2Port#(addr, data))
 
     interface Server portB;
         interface Put request;
-            method Action put(BRAMRequest#(addr, data) req) if (!rg_b_pending[1]);
+            method Action put(BRAMRequest#(addr, data) req) if (!rg_b_inflight[1]);
                 memory.b.put(req.write, req.address, req.datain);
-                rg_b_pending[1] <= True;
+                rg_b_inflight[1] <= True;
             endmethod
         endinterface
         interface Get response;
-            method ActionValue#(data) get if (rg_b_pending[0]);
-                rg_b_pending[0] <= False;
-                return memory.b.read;
+            method ActionValue#(data) get;
+                resp_fifo.deq;
+                return resp_fifo.first;
             endmethod
         endinterface
     endinterface
 
     method Action portAClear = noAction;
     method Action portBClear = (action
-        rg_b_pending[1] <= False;
+        rg_b_inflight[1] <= False;
+        resp_fifo.clear;
     endaction);
 endmodule
 

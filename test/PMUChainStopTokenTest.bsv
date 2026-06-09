@@ -84,8 +84,8 @@ module mkPMUChainStopTokenTest(Empty);
         storage_limit: 100,
         evict_priority: tagged Invalid,
         accum_rank: tagged Invalid,
-        self_loop_repeat: 2,
-        self_loop_promotes: True
+        repeat_cfg: RepeatConfig { count: 2, rank: 2, promotes: True },
+        parallel: tagged Invalid
     };
 
     // PMU_B: rank=2, repeat=3
@@ -98,8 +98,8 @@ module mkPMUChainStopTokenTest(Empty);
         storage_limit: 100,
         evict_priority: tagged Invalid,
         accum_rank: tagged Invalid,
-        self_loop_repeat: 3,
-        self_loop_promotes: True
+        repeat_cfg: RepeatConfig { count: 3, rank: 2, promotes: True },
+        parallel: tagged Invalid
     };
 
     // PMU_D: rank=2, NO self-loop repeat (token goes external)
@@ -112,8 +112,8 @@ module mkPMUChainStopTokenTest(Empty);
         storage_limit: 100,
         evict_priority: tagged Invalid,
         accum_rank: tagged Invalid,
-        self_loop_repeat: 0,
-        self_loop_promotes: True
+        repeat_cfg: RepeatConfig { count: 0, rank: 2, promotes: True },
+        parallel: tagged Invalid
     };
 
     function ChannelMessage make_tile(GlobalPortID gid, UInt#(32) idx, StopToken st);
