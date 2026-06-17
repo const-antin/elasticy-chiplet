@@ -28,13 +28,13 @@ module mkPartitionTest (Test);
     FIFOF#(ChannelMessage) selector_fifo <- mkFIFOF;
     Vector#(PARTITION_NUM_OUTPUTS, FIFOF#(ChannelMessage)) output_fifos <- replicateM(mkFIFOF);
 
-    let inmsg_1 = ChannelMessage {body: tagged Tag_Inner tuple3(tagged Tag_Tile 0, 0, 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0}};
-    let inmsg_2 = ChannelMessage {body: tagged Tag_Inner tuple3(tagged Tag_Tile 4, 0, 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0}};
-    let sel_1 = ChannelMessage {body: tagged Tag_Inner tuple3(tagged Tag_Tile 5, 0, 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0}};
-    let sel_2 = ChannelMessage {body: tagged Tag_Inner tuple3(tagged Tag_Tile 1, 0, 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0}};
+    let inmsg_1 = ChannelMessage {body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 0, 0, 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0}};
+    let inmsg_2 = ChannelMessage {body: tagged Tag_Inner tuple4(tagged Tag_Tile 4, 0, 0, 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0}};
+    let sel_1 = ChannelMessage {body: tagged Tag_Inner tuple4(tagged Tag_Tile 5, 0, 0, 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0}};
+    let sel_2 = ChannelMessage {body: tagged Tag_Inner tuple4(tagged Tag_Tile 1, 0, 0, 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0}};
 
-    let exp_1 = ChannelMessage {body: tagged Tag_Inner tuple3(tagged Tag_Tile 0, 0, 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0}};
-    let exp_2 = ChannelMessage {body: tagged Tag_Inner tuple3(tagged Tag_Tile 4, 0, 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0}};
+    let exp_1 = ChannelMessage {body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 0, 0, 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0}};
+    let exp_2 = ChannelMessage {body: tagged Tag_Inner tuple4(tagged Tag_Tile 4, 0, 0, 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0}};
     
     for (Integer i = 0; i < valueOf(PARTITION_NUM_OUTPUTS); i = i + 1) begin
         rule put_output if (partition.send_outputs[i].dataout() matches tagged Valid .msg);
@@ -116,10 +116,10 @@ module mkPartitionSkewedInputTest (Test);
 
     Vector#(PARTITION_NUM_OUTPUTS, Reg#(UInt#(32))) output_counts <- replicateM(mkReg(0));
 
-    let sel_to_0 = ChannelMessage {body: tagged Tag_Inner tuple3(tagged Tag_Tile 1, 0, 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0}};
-    let sel_to_1 = ChannelMessage {body: tagged Tag_Inner tuple3(tagged Tag_Tile 2, 0, 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0}};
-    let inp_a   = ChannelMessage {body: tagged Tag_Inner tuple3(tagged Tag_Tile 'hA, 0, 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0}};
-    let inp_b   = ChannelMessage {body: tagged Tag_Inner tuple3(tagged Tag_Tile 'hB, 0, 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0}};
+    let sel_to_0 = ChannelMessage {body: tagged Tag_Inner tuple4(tagged Tag_Tile 1, 0, 0, 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0}};
+    let sel_to_1 = ChannelMessage {body: tagged Tag_Inner tuple4(tagged Tag_Tile 2, 0, 0, 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0}};
+    let inp_a   = ChannelMessage {body: tagged Tag_Inner tuple4(tagged Tag_Tile 'hA, 0, 0, 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0}};
+    let inp_b   = ChannelMessage {body: tagged Tag_Inner tuple4(tagged Tag_Tile 'hB, 0, 0, 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0}};
 
     for (Integer i = 0; i < valueOf(PARTITION_NUM_OUTPUTS); i = i + 1) begin
         rule drain_output if (partition.send_outputs[i].dataout() matches tagged Valid .msg);

@@ -29,8 +29,11 @@ def main():
                     if pkg not in pkg_to_file:
                         pkg_to_file[pkg] = os.path.join(root, f)
 
+    # The root file always wins its package name: checked-in test programs
+    # (e.g. test/attention_*/PackedConfigs.bsv) must not shadow a generated
+    # TOPFILE that shares the package name.
     root_pkg_name = os.path.basename(root_file).replace('.bsv', '')
-    if root_pkg_name not in pkg_to_file and os.path.isfile(root_file):
+    if os.path.isfile(root_file):
         pkg_to_file[root_pkg_name] = root_file
 
     import_cache = {}

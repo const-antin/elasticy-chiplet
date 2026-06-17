@@ -14,7 +14,7 @@ import CommitIfc::*;
 
 function ChannelMessageBits mk_data_msg(GlobalPortID target, Scalar s, EndToken et);
     return pack(ChannelMessage {
-        body: tagged Tag_Data tuple3(tagged Tag_Scalar s, 0, et),
+        body: tagged Tag_Data tuple4(tagged Tag_Scalar s, 0, et, 0),
         id: target
     });
 endfunction

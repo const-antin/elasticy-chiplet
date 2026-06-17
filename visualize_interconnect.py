@@ -22,6 +22,118 @@ TARGET_RE = re.compile(
 OPERATOR_RE = re.compile(r"tagged\s+Valid\s+\(tagged\s+(Tag_\w+)\s")
 READY_RE = re.compile(r"ready:\s*(True|False)")
 ORDER_INDEX_RE = re.compile(r"order_index:\s*(\d+)")
+# An operator slot: `<slot>: tagged Valid (tagged Tag_X XCfg{ ... })`. The
+# `(tagged Tag_` guard skips non-operator slots like `placement`/`id`.
+SLOT_RE = re.compile(r"(\w+):\s*tagged\s+Valid\s+\(tagged\s+(Tag_\w+)\s+\w+\s*\{")
+_INT_RE = re.compile(r"-?\d+$")
+_STRUCT_RE = re.compile(r"^\w+\s*\{(.*)\}$", re.DOTALL)
+_FROM_INTEGER_RE = re.compile(r"^fromInteger\(\s*(-?\d+)\s*\)$")
+
+
+def _matching_brace(text, open_pos, open_ch="{", close_ch="}"):
+    """Index of the brace matching ``text[open_pos]`` (which must be ``open_ch``)."""
+    depth = 0
+    for i in range(open_pos, len(text)):
+        c = text[i]
+        if c == open_ch:
+            depth += 1
+        elif c == close_ch:
+            depth -= 1
+            if depth == 0:
+                return i
+    return -1
+
+
+def _split_top_level(text, sep=","):
+    """Split ``text`` on ``sep`` at brace/paren/angle depth zero."""
+    parts, depth, start = [], 0, 0
+    openers, closers = "({[<", ")}]>"
+    for i, c in enumerate(text):
+        if c in openers:
+            depth += 1
+        elif c in closers:
+            depth -= 1
+        elif c == sep and depth == 0:
+            parts.append(text[start:i])
+            start = i + 1
+    parts.append(text[start:])
+    return parts
+
+
+def _decode_cons_list(text):
+    """``Cons(a, Cons(b, Nil))`` → ``[a, b]`` (decoded); ``Nil`` → ``[]``."""
+    text = text.strip()
+    if text == "Nil":
+        return []
+    if text.startswith("Cons(") and text.endswith(")"):
+        inner = text[len("Cons("):-1]
+        head, tail = _split_top_level(inner, ",")[:2] if "," in inner else (inner, "Nil")
+        return [decode_bsv_value(head)] + _decode_cons_list(tail)
+    return [decode_bsv_value(text)]
+
+
+def decode_bsv_value(text):
+    """Decode a BSV value into a readable Python value.
+
+    Handles the idioms found in ``PackedConfigs.bsv``; anything unrecognized is
+    returned as its trimmed source string so the decoder never raises.
+    """
+    text = text.strip()
+    if not text:
+        return ""
+    if text == "True":
+        return True
+    if text == "False":
+        return False
+    if text == "tagged Invalid":
+        return None
+    if text.startswith("tagged Valid "):
+        return decode_bsv_value(text[len("tagged Valid "):])
+    if text.startswith("vecFromListPad(") and text.endswith(")"):
+        args = _split_top_level(text[len("vecFromListPad("):-1], ",")
+        return _decode_cons_list(args[0])  # drop the trailing pad arg
+    fi = _FROM_INTEGER_RE.match(text)
+    if fi:
+        return int(fi.group(1))
+    if _INT_RE.match(text):
+        return int(text)
+    m = _STRUCT_RE.match(text)
+    if m:
+        return parse_struct_fields(m.group(1))
+    return text
+
+
+def parse_struct_fields(body):
+    """Split a struct body into a ``{key: decoded_value}`` dict (nesting-aware)."""
+    fields = {}
+    for piece in _split_top_level(body, ","):
+        piece = re.sub(r"/\*.*?\*/", "", piece, flags=re.DOTALL).strip()
+        if ":" not in piece:
+            continue
+        key, _, value = piece.partition(":")
+        key = key.strip()
+        if key:
+            fields[key] = decode_bsv_value(value)
+    return fields
+
+
+def parse_slot_configs(body):
+    """Decode every operator slot in a config block body.
+
+    Returns ``[{"slot", "tag", "fields"}, ...]`` in source order.
+    """
+    out = []
+    for m in SLOT_RE.finditer(body):
+        brace = body.index("{", m.start())
+        end = _matching_brace(body, brace)
+        if end < 0:
+            continue
+        out.append({
+            "slot": m.group(1),
+            "tag": m.group(2)[len("Tag_"):],
+            "fields": parse_struct_fields(body[brace + 1:end]),
+        })
+    return out
 
 OP_SHORT = {
     "Tag_Bufferize": "Buf", "Tag_BinaryMap": "BinMap", "Tag_UnaryMap": "UMap",
@@ -77,7 +189,8 @@ def parse_bsv_configs(path):
         order_index = int(oi_m.group(1)) if oi_m else 0
         configs.append({"sid": sid, "ct": ct, "coord": coord,
                         "targets": targets, "ops": ops, "ready": ready,
-                        "order_index": order_index})
+                        "order_index": order_index,
+                        "configs": parse_slot_configs(body)})
     return configs
 
 
@@ -105,7 +218,8 @@ TRACE_RE = re.compile(
     r"\s*body:\s*tagged\s+Tag_Data\s+<tagged\s+(Tag_Tile|Tag_Ref)\s+"
     r"(.*?),"
     r"\s*(\d+),"
-    r"\s*'h([0-9a-fA-F]+)>"
+    r"\s*'h([0-9a-fA-F]+)"
+    r"(?:,\s*\d+)?>"  # optional trailing t_st (tuple4 flit layout)
     r".*?sid:\s*StreamID\s*\{\s*id:\s*(\d+),\s*compute_type:\s*(\w+)\s*\}"
     r".*?pid:\s*(\d+)")
 
@@ -207,6 +321,7 @@ def generate_html(node_map, dag_edges, summary):
             "total": ns.get("total", 0),
             "status": status,
             "pid_lines": pid_lines,
+            "configs": cfg.get("configs", []),
             "targets": [f'p{t["out_pid"]}→{CT_SHORT.get(t["dst_ct"],t["dst_ct"])} s{t["dst_sid"]}.p{t["dst_pid"]}'
                         for t in cfg["targets"]],
         })
@@ -265,6 +380,14 @@ h3 { font-size:16px; color:#ccc; margin:0 24px 12px; }
 .ops-lbl { color:#aaa; font-size:11px; font-style:italic; }
 .flit-cnt { margin-left:auto; color:#888; font-size:12px; }
 .tgt-row { color:#777; font-size:11px; margin-bottom:8px; }
+.cfg-block { margin:4px 0 8px; }
+.cfg-slot { margin-bottom:4px; }
+.cfg-tag { color:#7fd1ff; font-weight:600; }
+.cfg-slotname { color:#888; font-size:10px; }
+.cfg-tbl { width:100%; border-collapse:collapse; margin:2px 0 0; }
+.cfg-tbl td { padding:1px 8px 1px 0; font-size:10.5px; vertical-align:top; }
+.cfg-k { color:#9aa; white-space:nowrap; }
+.cfg-v { color:#d7d7e0; font-family:monospace; word-break:break-word; }
 table { width:100%; border-collapse:collapse; font-size:12px; }
 th { text-align:left; color:#888; font-weight:500; padding:4px 8px; border-bottom:1px solid #2a2a4a; }
 td { padding:4px 8px; border-bottom:1px solid #1e1e3a; vertical-align:middle; }
@@ -522,6 +645,36 @@ function unhighlight() {
   allEdgeLbls.forEach(el => el.style.display = '');
 }
 
+// ====== Config formatting (decoded from PackedConfigs.bsv) ======
+function fmtCfgVal(v) {
+  if (v === null) return 'Invalid';
+  if (Array.isArray(v)) return '[' + v.map(fmtCfgVal).join(', ') + ']';
+  if (typeof v === 'object') return '{' + Object.entries(v).map(([k, x]) => k + ': ' + fmtCfgVal(x)).join(', ') + '}';
+  return String(v);
+}
+function cfgTextLines(n) {
+  if (!n.configs || !n.configs.length) return '';
+  let s = '\n\nConfig:';
+  n.configs.forEach(c => {
+    s += `\n  ${c.slot}: ${c.tag}`;
+    Object.entries(c.fields || {}).forEach(([k, v]) => { s += `\n    ${k} = ${fmtCfgVal(v)}`; });
+  });
+  return s;
+}
+function cfgHtml(n) {
+  if (!n.configs || !n.configs.length) return '';
+  const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;');
+  let s = '<div class="cfg-block">';
+  n.configs.forEach(c => {
+    s += `<div class="cfg-slot"><span class="cfg-tag">${esc(c.tag)}</span> <span class="cfg-slotname">${esc(c.slot)}</span>`;
+    const fs = Object.entries(c.fields || {});
+    if (fs.length) s += '<table class="cfg-tbl">' + fs.map(([k, v]) =>
+      `<tr><td class="cfg-k">${esc(k)}</td><td class="cfg-v">${esc(fmtCfgVal(v))}</td></tr>`).join('') + '</table>';
+    s += '</div>';
+  });
+  return s + '</div>';
+}
+
 allNodes.forEach(el => {
   el.addEventListener('mouseenter', ev => {
     const n = nodeById[el.dataset.id];
@@ -529,6 +682,7 @@ allNodes.forEach(el => {
     let html = `<b>${n.ct_s} s${n.sid}</b>  ${n.coord}  ${n.ops}\n`;
     html += `Status: ${n.status}  |  ${n.total} flits  |  order: ${n.order_index}\n`;
     if (n.pid_lines.length) html += '\n' + n.pid_lines.join('\n');
+    html += cfgTextLines(n);
     if (n.targets.length) html += '\n\nTargets: ' + n.targets.join(' · ');
     tip.textContent = html;
     tip.style.display = 'block';
@@ -574,6 +728,7 @@ nodes.forEach(n => {
       <span class="flit-cnt">${n.total} flits</span>
     </div>
     <div class="tgt-row">→ ${n.targets.length ? n.targets.join(' · ') : '— (sink)'}</div>
+    ${cfgHtml(n)}
     <table><tbody>${pidHtml}</tbody></table>
   `;
   cardsDiv.appendChild(card);

@@ -262,7 +262,7 @@ module mkIOtoICToPMUThroughputTest(Empty);
             storage_limit: 200, evict_priority: tagged Invalid,
             accum_rank: tagged Invalid,
             repeat_cfg: RepeatConfig { count: 0, rank: 1, promotes: True },
-            parallel: tagged Invalid
+            parallel: tagged Invalid, accum_reduces_t_st_level: False, token_promotes_t_st_level: False
         }),
         mu1: tagged Invalid, mu2: tagged Invalid, mu3: tagged Invalid,
         cu1: tagged Invalid,

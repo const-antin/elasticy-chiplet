@@ -46,8 +46,8 @@ module mkBinaryMap#(
 
     rule compute if (!reconfiguring &&& configured == CONFIGURED); 
         if (input_messages[0].body matches tagged Tag_Inner .inner_tuple1 &&& input_messages[1].body matches tagged Tag_Inner .inner_tuple2) begin
-            let {inner_data1, st1, end_token1} = inner_tuple1;
-            let {inner_data2, st2, end_token2} = inner_tuple2;
+            let {inner_data1, st1, end_token1, t_st1} = inner_tuple1;
+            let {inner_data2, st2, end_token2, t_st2} = inner_tuple2;
 
             if (st1 != st2) begin
                 `DEBUG_BINARYMAP_DISPLAY(("ERROR: BinaryMap received inputs with different stop tokens"));
@@ -66,7 +66,7 @@ module mkBinaryMap#(
             if (inner_data1 matches tagged Tag_Tile .tile1 &&& inner_data2 matches tagged Tag_Tile .tile2) begin
                 let out = compute_binary(tile1, tile2, opc);
                 output_message <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Inner tuple3(tagged Tag_Tile out, st1, end_token1),
+                    body: tagged Tag_Inner tuple4(tagged Tag_Tile out, st1, end_token1, t_st1),
                     id: input_messages[0].id
                 };
             end

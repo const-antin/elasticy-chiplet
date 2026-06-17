@@ -44,11 +44,11 @@ module mkUnaryMap#(
 
     rule compute if (!reconfiguring &&& configured == CONFIGURED); 
         if (input_message.body matches tagged Tag_Inner .inner_tuple) begin
-            let {inner_data, st, end_token} = inner_tuple;
+            let {inner_data, st, end_token, t_st} = inner_tuple;
             if (inner_data matches tagged Tag_Tile .in_tile) begin
                 let out = compute_unary(in_tile, opc);
                 output_message <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Inner tuple3(tagged Tag_Tile out, st, end_token),
+                    body: tagged Tag_Inner tuple4(tagged Tag_Tile out, st, end_token, t_st),
                     id: input_message.id
                 };
             end

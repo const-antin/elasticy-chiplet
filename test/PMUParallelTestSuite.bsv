@@ -112,13 +112,13 @@ module mkGenericL2BTest#(
             rows_per_mgroup: truncate(rows / m_val),
             cols_per_chunk:  truncate(cols / n_val),
             mode: Linear_To_Blocked
-        }
+        }, accum_reduces_t_st_level: False, token_promotes_t_st_level: False
     };
 
     function ChannelMessage make_tile(UInt#(32) idx, StopToken st);
         Tile data = extend(pack(idx));
         return ChannelMessage {
-            body: tagged Tag_Inner tuple3(tagged Tag_Tile data, st, 0),
+            body: tagged Tag_Inner tuple4(tagged Tag_Tile data, st, 0, 0),
             id: gid
         };
     endfunction
@@ -131,7 +131,7 @@ module mkGenericL2BTest#(
     rule drain_data (out_fifos[1].notEmpty && !done);
         out_fifos[1].deq;
         ChannelMessage cm = unpack(out_fifos[1].first);
-        if (cm.body matches tagged Tag_Inner {.d, .st, .et}
+        if (cm.body matches tagged Tag_Inner {.d, .st, .et, .*}
             &&& d matches tagged Tag_Tile .tile_data) begin
             UInt#(32) idx = unpack(truncate(pack(tile_data)));
             UInt#(32) exp_idx = l2b_idx(tile_count, n_val, m_val, cols, rows);
@@ -234,13 +234,13 @@ module mkGenericB2LTest#(
             rows_per_mgroup: truncate(rows / m_val),
             cols_per_chunk:  truncate(cols / n_val),
             mode: Blocked_To_Linear
-        }
+        }, accum_reduces_t_st_level: False, token_promotes_t_st_level: False
     };
 
     function ChannelMessage make_tile(UInt#(32) idx, StopToken st);
         Tile data = extend(pack(idx));
         return ChannelMessage {
-            body: tagged Tag_Inner tuple3(tagged Tag_Tile data, st, 0),
+            body: tagged Tag_Inner tuple4(tagged Tag_Tile data, st, 0, 0),
             id: gid
         };
     endfunction
@@ -253,7 +253,7 @@ module mkGenericB2LTest#(
     rule drain_data (out_fifos[1].notEmpty && !done);
         out_fifos[1].deq;
         ChannelMessage cm = unpack(out_fifos[1].first);
-        if (cm.body matches tagged Tag_Inner {.d, .st, .et}
+        if (cm.body matches tagged Tag_Inner {.d, .st, .et, .*}
             &&& d matches tagged Tag_Tile .tile_data) begin
             UInt#(32) idx = unpack(truncate(pack(tile_data)));
             UInt#(32) exp_idx = tile_count;
@@ -363,13 +363,13 @@ module mkGenericL2BRepeatPromotesTest#(
             rows_per_mgroup: truncate(rows / m_val),
             cols_per_chunk:  truncate(cols / n_val),
             mode: Linear_To_Blocked
-        }
+        }, accum_reduces_t_st_level: False, token_promotes_t_st_level: False
     };
 
     function ChannelMessage make_tile(UInt#(32) idx, StopToken st);
         Tile data = extend(pack(idx));
         return ChannelMessage {
-            body: tagged Tag_Inner tuple3(tagged Tag_Tile data, st, 0),
+            body: tagged Tag_Inner tuple4(tagged Tag_Tile data, st, 0, 0),
             id: gid
         };
     endfunction
@@ -381,7 +381,7 @@ module mkGenericL2BRepeatPromotesTest#(
     rule drain_data (out_fifos[1].notEmpty && !done);
         out_fifos[1].deq;
         ChannelMessage cm = unpack(out_fifos[1].first);
-        if (cm.body matches tagged Tag_Inner {.d, .st, .et}
+        if (cm.body matches tagged Tag_Inner {.d, .st, .et, .*}
             &&& d matches tagged Tag_Tile .tile_data) begin
             UInt#(32) idx = unpack(truncate(pack(tile_data)));
             $display("[cc %0d] OUT[%0d]: idx=%0d st=%0d et=%0d",

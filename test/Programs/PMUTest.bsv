@@ -59,7 +59,7 @@ Vector#(NUM_PORTS, Maybe#(GlobalPortID)) targets_pmu = replicate(tagged Invalid)
 targets_pmu[2] = tagged Valid GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_IO }, pid: 2 };
 targets_pmu[1] = tagged Valid GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_PMU }, pid: 1 };
 ReconfigurablePMU_3META_COMPUTE_Config config_1 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid tagged Tag_Bufferize BufferizeConfig { rank: fromInteger(2), data_input_idx: fromInteger(0), token_output_idx: fromInteger(1), token_input_idx: fromInteger(1), data_output_idx: fromInteger(2) },
+    pmu1: tagged Valid tagged Tag_Bufferize BufferizeConfig { rank: fromInteger(2), data_input_idx: fromInteger(0), token_output_idx: fromInteger(1), token_input_idx: fromInteger(1), data_output_idx: fromInteger(2), accum_reduces_t_st_level: False, token_promotes_t_st_level: False },
     mu1: tagged Valid tagged Tag_Printer PrinterConfig {input_idx: fromInteger(2)}, // Valid tagged Tag_Counter CounterConfig {output_idx: 0, max: 128, my_id: GlobalPortID {sid: StreamID{ id:0, compute_type: ComputeType_IO }, pid: 0}} /* no meta node in group */,,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,

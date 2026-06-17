@@ -232,6 +232,32 @@ module mkAR_Linear#(
         return o;
     endfunction
 
+    // Stop token over logical (non-inner) dims: the two innermost active dims
+    // form the physical tile; outer dims share one logical-tile stop
+    // (dfsim address_readers.rs logical_tile_stop — ragged is ignored there).
+    function TileSt logicalTileStop(Vector#(8, UInt#(32)) iV, Vector#(8, UInt#(32)) extV, Vector#(8, Bool) actV);
+        Vector#(8, Bool) isInner = replicate(False);
+        UInt#(4) innerCount = 0;
+        for (Integer d = 7; d >= 0; d = d - 1) begin
+            if (actV[d] && innerCount < 2) begin
+                isInner[d] = True;
+                innerCount = innerCount + 1;
+            end
+        end
+        Vector#(8, UInt#(32)) ltExt = replicate(1);
+        Vector#(8, Bool)      ltAct = replicate(False);
+        Vector#(8, UInt#(32)) ltIdx = replicate(0);
+        for (Integer d = 0; d < 8; d = d + 1) begin
+            if (!isInner[d]) begin
+                ltExt[d] = extV[d];
+                ltAct[d] = actV[d];
+                ltIdx[d] = iV[d];
+            end
+        end
+        StopToken lt = stopOf(ltIdx, ltExt, ltAct, replicate(False), mkDefaultRaggedExtents());
+        return unpack(pack(lt));
+    endfunction
+
     // ---- open once (you already had something like this) ----4
     rule init (!opened && configured == CONFIGURED && !reconfiguring);
         doneReading <= False;
@@ -316,6 +342,7 @@ module mkAR_Linear#(
         let mt = tagged Valid inc_tile;
         if (mt matches tagged Valid .tile) begin
             let st = stopOf(idxV, extent, activeReg, ragged, raggedExtents);
+            let lt_stop = logicalTileStop(idxV, extent, activeReg);
 
             let t = transposed ? transpose_tile(tile) : tile;
 
@@ -338,7 +365,7 @@ module mkAR_Linear#(
             EndToken end_token = willBeDone ? 1 : 0;
             
             output_message <= tagged Valid ChannelMessage {
-                body: tagged Tag_Inner tuple3(tagged Tag_Tile t, st, end_token),
+                body: tagged Tag_Inner tuple4(tagged Tag_Tile t, st, end_token, lt_stop),
                 id: id
             };
 
@@ -536,6 +563,37 @@ module mkAR_Dynamic#(
         return o;
     endfunction
 
+    // Stop token over logical (non-inner) dims plus "at final logical tile"
+    // flag (dfsim address_readers.rs logical_tile_stop).
+    function Tuple2#(TileSt, Bool) logicalTileStop(Vector#(8, UInt#(32)) iV,
+                                                   Vector#(8, UInt#(32)) extV,
+                                                   Vector#(8, Bool)      actV);
+        Vector#(8, Bool) isInner = replicate(False);
+        UInt#(4) innerCount = 0;
+        for (Integer d = 7; d >= 0; d = d - 1) begin
+            if (actV[d] && innerCount < 2) begin
+                isInner[d] = True;
+                innerCount = innerCount + 1;
+            end
+        end
+        Vector#(8, UInt#(32)) ltExt = replicate(1);
+        Vector#(8, Bool)      ltAct = replicate(False);
+        Vector#(8, UInt#(32)) ltIdx = replicate(0);
+        for (Integer d = 0; d < 8; d = d + 1) begin
+            if (!isInner[d]) begin
+                ltExt[d] = extV[d];
+                ltAct[d] = actV[d];
+                ltIdx[d] = iV[d];
+            end
+        end
+        StopToken lt = stopOf(ltIdx, ltExt, ltAct, replicate(False));
+        Bool atFinal = True;
+        for (Integer d = 0; d < 8; d = d + 1) begin
+            if (ltAct[d]) atFinal = atFinal && (ltIdx[d] + 1 == ltExt[d]);
+        end
+        return tuple2(unpack(pack(lt)), atFinal);
+    endfunction
+
     // ---------- Open / meta ----------
     rule init (!opened && configured == CONFIGURED && !reconfiguring);
         opened      <= True;
@@ -581,22 +639,43 @@ module mkAR_Dynamic#(
         let mt = tagged Valid mkHelloIOTile(); // stubbed tile
         if (mt matches tagged Valid .tile) begin
             let st = stopOf(idxV, extent, activeReg, replicate(False));
+            match {.lt_stop, .isLastLogical} = logicalTileStop(idxV, extent, activeReg);
             let t  = transposed ? transpose_tile(tile) : tile;
             let newEmitted = emitted + 1;
             Bool isLast = (newEmitted == totalTiles);
             StopToken new_st = isLast ? st + tpl_2(inner_tuple) - rg_trigger_rank : st;
             EndToken end_token = (isLast && tpl_3(inner_tuple) == 1) ? 1 : 0;
+            // dfsim: last logical tile lifts the trigger's t_st onto the burst
+            // (lt_stop + input_t_st - max(trigger_rank - 2, 0)).
+            TileSt trig_adj = (rg_trigger_rank > 2) ? unpack(pack(rg_trigger_rank - 2)) : 0;
+            TileSt lt_out = isLastLogical ? lt_stop + tpl_4(inner_tuple) - trig_adj : lt_stop;
 
             data_out <= tagged Valid ChannelMessage {
-                body: tagged Tag_Inner tuple3(tagged Tag_Tile t, new_st, end_token),
+                body: tagged Tag_Inner tuple4(tagged Tag_Tile t, new_st, end_token, lt_out),
                                                 id: id
             };
         end
     endrule
 
+    // TEMP deadlock-debug: track the max pulse st this dynamic reader sees vs
+    // its trigger_rank — confirms whether the trigger threshold is ever met.
+    `ifndef SYNTHESIS
+    Reg#(Bool) dbg_seen_any <- mkReg(False);
+    Reg#(StopToken) dbg_max_pulse_st <- mkReg(0);
+    `endif
+
     interface RecvCommit recv_pulse;
         method Action datain(ChannelMessageBits msg_bits);
-            recv_msg <= unpack(msg_bits);
+            let m = unpack(msg_bits);
+            recv_msg <= m;
+            `ifndef SYNTHESIS
+            if (m.body matches tagged Tag_Inner .it &&& (!dbg_seen_any || tpl_2(it) > dbg_max_pulse_st)) begin
+                dbg_seen_any <= True;
+                dbg_max_pulse_st <= tpl_2(it);
+                $display("ARDYN_PULSE sid=%0d new_max_pulse_st=%0d trigger_rank=%0d qualifies=%0d et=%0d",
+                    id.sid.id, tpl_2(it), rg_trigger_rank, tpl_2(it) >= rg_trigger_rank, tpl_3(it));
+            end
+            `endif
         endmethod
         method Bool accept();
             Bool below_rank = False;
@@ -749,7 +828,7 @@ module mkAR_Random#(
         // Latch next logical address if we don't have a request
         if (!haveReq[0]
             &&& addr_in.body matches tagged Tag_Inner .inner_tuple) begin
-            let {inner_data, st, end_token} = inner_tuple;
+            let {inner_data, st, end_token, t_st_in} = inner_tuple;
             if (inner_data matches tagged Tag_Scalar .s) begin
                 logicalAddr <= s;
                 blockBase   <= toU32(base_addr);
@@ -767,8 +846,9 @@ module mkAR_Random#(
                 let st = stopFor(r[0], c[0], sr_u, sc_u);
                 Bool isLast = (c[0] + 1 == sc_u) && (r[0] + 1 == sr_u);
                 EndToken end_token = isLast ? 1 : 0;
+                // dfsim AR_Random emits t_st = 0 on every tile.
                 data_out <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Inner tuple3(tagged Tag_Tile tile, st, end_token),
+                    body: tagged Tag_Inner tuple4(tagged Tag_Tile tile, st, end_token, 0),
                     id: id
                 };
             end
@@ -897,7 +977,9 @@ module mkAW_Linear#(
         `ifndef SYNTHESIS
         String mode = append_mode ? "a" : "w";
         let f <- $fopen(pathForId(file_path_id), mode);
-        if (f == InvalidFile) $fatal(1, "AW_Linear: open %0s failed", pathForId(file_path_id));
+        // No valid output path (unmapped file_path_id / -1 sentinel): skip
+        // writing instead of $fatal. The writer still drains its input; the
+        // $fdisplay/$fclose below are guarded on `fh != InvalidFile`.
         fh         <= f;
         `endif
         opened     <= True;
@@ -924,10 +1006,10 @@ module mkAW_Linear#(
 
         // Handle input for selected slot
         if (data_in.body matches tagged Tag_Inner .inner_tuple) begin
-            let {inner_data, st, end_token} = inner_tuple;
+            let {inner_data, st, end_token, t_st} = inner_tuple;
             if (inner_data matches tagged Tag_Tile .tile) begin
                 `ifndef SYNTHESIS
-                $fdisplay(fh, "%064h", tile);        // write 256b as hex, 1 line
+                if (fh != InvalidFile) $fdisplay(fh, "%064h", tile);  // write 256b as hex, 1 line
                 `endif
                 input_used.send();
                 seen <= seen + 1;
@@ -941,7 +1023,7 @@ module mkAW_Linear#(
 
                 if (seen + 1 == totalNeeded) begin
                     `ifndef SYNTHESIS
-                    $fclose(fh);
+                    if (fh != InvalidFile) $fclose(fh);
                     `endif
                     doneWriting <= True;
                     `DEBUG_RECONFIGURABLEIOUNIT_DISPLAY(("AW_Linear: wrote %0d tiles", totalNeeded));
@@ -968,7 +1050,7 @@ module mkAW_Linear#(
         reconfiguring.send();
         if (opened && configured == CONFIGURED) begin
             `ifndef SYNTHESIS
-            $fclose(fh);
+            if (fh != InvalidFile) $fclose(fh);
             `endif
             opened <= False;
         end
@@ -1088,7 +1170,7 @@ module mkAW_Random#(
         // Latch next logical address if we don't have one
         if (!haveAddr) begin
             if (addr_in.body matches tagged Tag_Inner .inner_tuple) begin
-                let {inner_data, st, end_token} = inner_tuple;
+                let {inner_data, st, end_token, t_st} = inner_tuple;
                 if (inner_data matches tagged Tag_Scalar .addr) begin
                     curAddr  <= unpack(zeroExtend(pack(addr)));
                     haveAddr <= True;
@@ -1101,7 +1183,7 @@ module mkAW_Random#(
         // Consume tiles for current block
         else if (haveAddr) begin
             if (data_in.body matches tagged Tag_Inner .inner_tuple) begin
-                let {inner_data, st, end_token} = inner_tuple;
+                let {inner_data, st, end_token, t_st} = inner_tuple;
                 if (inner_data matches tagged Tag_Tile .tile) begin
                     let row  = blkCount / sc_u;
                     let col  = blkCount % sc_u;
@@ -1306,8 +1388,8 @@ module mkSelectGen#(
         Int#(32) lastIdx = numLines - 1;
         StopToken st = (nextIdx == lastIdx) ? 4 : 3;
         EndToken end_token = (nextIdx == lastIdx) ? 1 : 0;
-        output_message <= tagged Valid ChannelMessage { 
-            body: tagged Tag_Inner tuple3(tagged Tag_Tile tile, st, end_token),
+        output_message <= tagged Valid ChannelMessage {
+            body: tagged Tag_Inner tuple4(tagged Tag_Tile tile, st, end_token, 0),
             id: id
         };
         nextIdxStaged <= tagged Valid (nextIdx + 1);
@@ -1405,8 +1487,8 @@ module mkMetaDataGen#(
         Bit#(256) tile = zeroExtend(pack(sel128));
         StopToken st = (nextIdx == 63) ? 4 : 3;
         EndToken end_token = (nextIdx == 63) ? 1 : 0;
-        output_message <= tagged Valid ChannelMessage { 
-            body: tagged Tag_Inner tuple3(tagged Tag_Tile tile, st, end_token),
+        output_message <= tagged Valid ChannelMessage {
+            body: tagged Tag_Inner tuple4(tagged Tag_Tile tile, st, end_token, 0),
             id: id
         };
         nextIdxStaged <= tagged Valid (nextIdx + 1);
@@ -1610,8 +1692,8 @@ Bit#(4) id
                 ChannelMessage cm_i = unpack(inputs[i].first);
                 if (not_for_unit_i &&& outputs[i].notFull &&&
                     cm_i.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& cm_i.id.sid == my_id.Valid.sid) begin
-                    let {inner_data, st, end_token} = inner_tuple;
-                    let next_tuple = tuple3(inner_data, st, end_token);
+                    let {inner_data, st, end_token, t_st} = inner_tuple;
+                    let next_tuple = tuple4(inner_data, st, end_token, t_st);
                     let to_enq = pack(ChannelMessage {
                         body: tagged Tag_Inner next_tuple,
                         id: cm_i.id

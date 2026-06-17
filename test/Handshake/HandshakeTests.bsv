@@ -14,7 +14,7 @@ import TestBase::*;
 function ChannelMessageBody mk_scalar_inner_body(Scalar s);
     StopToken st = 0;
     EndToken et = 0;
-    return tagged Tag_Inner tuple3(tagged Tag_Scalar s, st, et);
+    return tagged Tag_Inner tuple4(tagged Tag_Scalar s, st, et, 0);
 endfunction
 
 // ----------------------------------------------------------------

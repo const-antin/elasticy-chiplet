@@ -16,14 +16,14 @@ import TestBase::*;
 
 function ChannelMessage mk_data_msg(GlobalPortID target, Scalar s, EndToken et);
     return ChannelMessage {
-        body: tagged Tag_Data tuple3(tagged Tag_Scalar s, 0, et),
+        body: tagged Tag_Data tuple4(tagged Tag_Scalar s, 0, et, 0),
         id: target
     };
 endfunction
 
 function ChannelMessage mk_inner_msg(GlobalPortID target, Scalar s, EndToken et);
     return ChannelMessage {
-        body: tagged Tag_Inner tuple3(tagged Tag_Scalar s, 0, et),
+        body: tagged Tag_Inner tuple4(tagged Tag_Scalar s, 0, et, 0),
         id: target
     };
 endfunction
@@ -31,7 +31,7 @@ endfunction
 // End token via the Tag_EndToken Data variant (inside Tag_Data)
 function ChannelMessage mk_end_token_msg(GlobalPortID target);
     return ChannelMessage {
-        body: tagged Tag_Data tuple3(tagged Tag_EndToken, 0, 0),
+        body: tagged Tag_Data tuple4(tagged Tag_EndToken, 0, 0, 0),
         id: target
     };
 endfunction

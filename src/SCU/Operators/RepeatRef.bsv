@@ -34,7 +34,7 @@ module mkRepeatRef#(
     PulseWire reconfiguring <- mkPulseWireOR;
     
     Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
-    Reg#(UInt#(8)) rank <- mkReg(0);
+    Reg#(StopToken) rank <- mkReg(0);
     
     Wire#(ChannelMessage) input_data_message <- mkWire;
     Wire#(ChannelMessage) input_ref_message <- mkWire;
@@ -50,8 +50,8 @@ module mkRepeatRef#(
         // Handle input for selected slot
         if (input_data_message.body matches tagged Tag_Inner .data_tuple &&&
             input_ref_message.body matches tagged Tag_Inner .ref_tuple) begin
-            let {inner_data, st, end_token} = data_tuple;
-            let {ref_data, ref_st, ref_end_token} = ref_tuple;
+            let {inner_data, st, end_token, t_st} = data_tuple;
+            let {ref_data, ref_st, ref_end_token, ref_t_st} = ref_tuple;
 
             Data to_send = inner_data;
 
@@ -60,7 +60,7 @@ module mkRepeatRef#(
                     to_send = tagged Tag_Ref tuple2(tpl_1(r), False);
                 end
                 output_message <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Inner tuple3(to_send, 0, 0),
+                    body: tagged Tag_Inner tuple4(to_send, 0, 0, t_st),
                     id: input_data_message.id
                 };
                 may_dequeue_ref <= True;
@@ -74,7 +74,7 @@ module mkRepeatRef#(
                         to_send = tagged Tag_Ref tuple2(tpl_1(r), True);
                     end
                     output_message <= tagged Valid ChannelMessage {
-                        body: tagged Tag_Inner tuple3(to_send, st + 1, end_token),
+                        body: tagged Tag_Inner tuple4(to_send, st + 1, end_token, t_st),
                         id: input_data_message.id
                     };
                     may_dequeue_data <= True;

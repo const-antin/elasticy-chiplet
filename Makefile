@@ -69,6 +69,10 @@ test_io_ic_pmu_throughput:
 test_pmu_accum:
 	$(MAKE) TOPFILE=test/PMUAccumTest.bsv TOPMODULE=mkPMUAccumTest b_all
 
+.PHONY: test_pmu_accum_singleton
+test_pmu_accum_singleton:
+	$(MAKE) TOPFILE=test/PMUAccumSingletonTest.bsv TOPMODULE=mkPMUAccumSingletonTest b_all
+
 .PHONY: test_evict
 test_evict:
 	$(MAKE) TOPFILE=test/EvictTest.bsv TOPMODULE=mkEvictTest b_all

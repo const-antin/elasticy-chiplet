@@ -48,7 +48,7 @@ module mkPMUThroughputTest(Empty);
     rule gen_activations if (a_gen_active && a_fifo.notFull);
         Tile t = extend(pack(a_gen_idx));
         ChannelMessage cm = ChannelMessage {
-            body: tagged Tag_Inner tuple3(tagged Tag_Tile t, 0, 0),
+            body: tagged Tag_Inner tuple4(tagged Tag_Tile t, 0, 0, 0),
             id: GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_CU }, pid: 0 }
         };
         a_fifo.enq(pack(cm));
@@ -152,13 +152,13 @@ module mkPMUThroughputTest(Empty);
         evict_priority: tagged Invalid,
         accum_rank: tagged Invalid,
         repeat_cfg: RepeatConfig { count: fromInteger(valueOf(SELF_LOOP_REPEAT)), rank: 2, promotes: True },
-        parallel: tagged Invalid
+        parallel: tagged Invalid, accum_reduces_t_st_level: False, token_promotes_t_st_level: False
     };
 
     function ChannelMessage make_tile(UInt#(32) idx, StopToken st);
         Tile data = extend(pack(idx));
         return ChannelMessage {
-            body: tagged Tag_Inner tuple3(tagged Tag_Tile data, st, 0),
+            body: tagged Tag_Inner tuple4(tagged Tag_Tile data, st, 0, 0),
             id: wt_gid
         };
     endfunction

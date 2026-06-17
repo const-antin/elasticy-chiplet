@@ -59,7 +59,7 @@ module mkIOPassthroughTest (Test);
                 in[0].enq(ChannelMessage { body: tagged Tag_Request ChannelMessageRequestType { location: Location { x: 0, y: 0 }}, id: GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_IO }, pid: 0 }});
             endaction 
             action 
-                in[0].enq(ChannelMessage { body: tagged Tag_Data tuple3(tagged Tag_Tile 0, 0, 0), id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_IO }, pid: 0 }});
+                in[0].enq(ChannelMessage { body: tagged Tag_Data tuple4(tagged Tag_Tile 0, 0, 0, 0), id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_IO }, pid: 0 }});
             endaction 
             action 
                 let request = response_fifo.first;

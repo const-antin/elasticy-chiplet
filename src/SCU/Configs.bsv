@@ -156,6 +156,16 @@ typedef struct {
     UInt#(TLog#(NUM_PORTS)) output_idx;
 } DeparallelizeConfig deriving (Bits, FShow, Eq);
 
+// Parallelize: odometer over the logical tile grid [grid_rows, grid_cols],
+// routing tile i to output lane (i % par_factor) — dfsim parallelize.rs.
+typedef struct {
+    UInt#(TLog#(NUM_PORTS)) input_idx;
+    Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))) output_idx;
+    UInt#(8)  par_factor;
+    UInt#(16) grid_rows;
+    UInt#(16) grid_cols;
+} ParallelizeConfig deriving (Bits, FShow, Eq);
+
 typedef struct {
     UInt#(TLog#(NUM_PORTS)) input_idx;
     UInt#(TLog#(NUM_PORTS)) data_output_idx;
@@ -183,6 +193,7 @@ typedef union tagged {
     PrinterConfig Tag_Printer;
     ParallelHelperConfig Tag_ParallelHelper;
     ParallelSyncConfig Tag_ParallelSync;
+    ParallelizeConfig Tag_Parallelize;
     DeparallelizeConfig Tag_Deparallelize;
     ThresholdConfig Tag_Threshold;
     EagerMerge2 Tag_EagerMerge;
@@ -281,6 +292,10 @@ function Tuple2#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))), Vector#(NU
             input_indices[1] = tagged Valid x.input_idx[1];
             output_indices[0] = tagged Valid x.output_idx[0];
             output_indices[1] = tagged Valid x.output_idx[1];
+        end
+        tagged Tag_Parallelize .x: begin
+            input_indices[0] = tagged Valid x.input_idx;
+            output_indices = x.output_idx;
         end
         tagged Tag_Deparallelize .x: begin
             input_indices[0] = tagged Valid x.input_idx[0];
@@ -401,13 +416,26 @@ typedef enum {
     MATMUL_BF16,
     MATMUL_T_BF16,
     SCALE_ADD_BF16,
-    SILU_BF16
+    SILU_BF16,
+    // Constant-operand variants and reductions emitted by the packed codegen
+    // (the bluesim ALU is a dataflow stub, so these are config metadata).
+    ADD_CONST_BF16,
+    SUB_CONST_BF16,
+    MUL_CONST_BF16,
+    DIV_CONST_BF16,
+    ROWWISE_SUM_BF16,
+    ISEQUAL_BF16,
+    MASK_ROW_BF16,
+    RETILE_ROW_BF16,
+    UNKNOWN_OP
 } Opcode deriving (Bits, FShow, Eq);
 
 typedef struct {
     Opcode opc;
     UInt#(TLog#(NUM_PORTS)) input_idx;
     UInt#(TLog#(NUM_PORTS)) output_idx;
+    // bf16 immediate for the *_CONST_* opcodes.
+    Bit#(16) constant;
 } UnaryMapConfig deriving (Bits, FShow, Eq);
 
 typedef struct {
@@ -524,4 +552,7 @@ typedef struct {
     Maybe#(StopToken) accum_rank;
     RepeatConfig repeat_cfg;
     Maybe#(ParallelConfig) parallel;
+    // t_st (logical tile stop) behavior, mirroring dfsim BufferNode flags.
+    Bool accum_reduces_t_st_level;
+    Bool token_promotes_t_st_level;
 } BufferizeConfig deriving (Bits, FShow, Eq);

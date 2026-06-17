@@ -687,10 +687,10 @@ module mkVCInputUnit#(Integer initial_credit, Int#(32) x, Int#(32) y, VCID vc_id
         is_new_target = (lx != data_attached.x || ly != data_attached.y);
 
     rule handle_input if (credit_reg[1] > 0 || (x == 0 && y == 0) || !is_non_zero_dest || vc_data_is_credit_free(data_attached.data) || is_new_target);
-        // `ifdef DEBUG_INTERCONNECT
+        `ifdef DEBUG_INTERCONNECT
         let t <- get_time();
         dbg.log_cu_to_ic(data_attached.data, t, port_id, x, y, unpack(zeroExtend(pack(data_attached.x))), unpack(zeroExtend(pack(data_attached.y))));
-        // `endif
+        `endif
         if (is_credit_relevant) begin
             if (is_new_target) begin
                 credit_reg[1] <= fromInteger(initial_credit) - 1;

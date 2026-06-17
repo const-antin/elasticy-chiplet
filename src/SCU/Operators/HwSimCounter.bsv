@@ -30,6 +30,7 @@ module mkCounter#(
     Reg#(Bool) triggered <- mkReg(False);
     Reg#(StopToken) last_st <- mkReg(0);
     Reg#(EndToken) last_end <- mkReg(0);
+    Reg#(TileSt) last_t_st <- mkReg(0);
     PulseWire deq_input <- mkPulseWireOR;
 
     PulseWire reconfiguring <- mkPulseWireOR;
@@ -40,6 +41,7 @@ module mkCounter#(
 
     Wire#(StopToken) next_last_st <- mkDWire(0);
     Wire#(EndToken) next_last_end <- mkDWire(0);
+    Wire#(TileSt) next_last_t_st <- mkDWire(0);
     PulseWire trigger_fired <- mkPulseWire;
     
     Reg#(Maybe#(UInt#(16))) max_idx <- mkReg(tagged Invalid);
@@ -56,16 +58,19 @@ module mkCounter#(
         Maybe#(UInt#(16)) cur_idx_to_use = cur_idx[0];
         StopToken st_to_use = last_st;
         EndToken end_to_use = last_end;
+        TileSt t_st_to_use = last_t_st;
 
-        if (!isValid(cur_idx_to_use) &&& triggered &&& input_message.body matches tagged Tag_Inner {.inner_data, .st_input, .end_token}) begin 
+        if (!isValid(cur_idx_to_use) &&& triggered &&& input_message.body matches tagged Tag_Inner {.inner_data, .st_input, .end_token, .t_st_input}) begin
             may_dequeue_input <= True;
             cur_idx_to_use = tagged Valid 0;
             st_to_use = st_input + 1;
             end_to_use = end_token;
+            t_st_to_use = t_st_input;
             next_last_st <= st_to_use;
             next_last_end <= end_to_use;
+            next_last_t_st <= t_st_to_use;
             trigger_fired.send();
-        end 
+        end
 
         if (isValid(cur_idx_to_use) &&& cur_idx_to_use.Valid < max_idx.Valid) begin
             Bool is_last = (cur_idx_to_use.Valid + 1 == max_idx.Valid);
@@ -80,8 +85,10 @@ module mkCounter#(
             EndToken out_end = is_last ? end_to_use : 0;
 
             GlobalPortID gen_id = isValid(my_id) ? my_id.Valid : GlobalPortID{sid: StreamID{id: 0, compute_type: ComputeType_MU}, pid: 0};
+            // dfsim hw_sim_counter.rs mutates the trigger tile in place, so
+            // the trigger's t_st rides on every emitted index.
             output_message <= tagged Valid ChannelMessage {
-                body: tagged Tag_Inner tuple3(tagged Tag_Tile resize(pack(cur_idx_to_use.Valid)), out_st, out_end),
+                body: tagged Tag_Inner tuple4(tagged Tag_Tile resize(pack(cur_idx_to_use.Valid)), out_st, out_end, t_st_to_use),
                 id: gen_id
             };
             
@@ -109,6 +116,7 @@ module mkCounter#(
             if (trigger_fired) begin
                 last_st <= next_last_st;
                 last_end <= next_last_end;
+                last_t_st <= next_last_t_st;
             end
             if (may_dequeue_input) begin 
                 deq_input.send();

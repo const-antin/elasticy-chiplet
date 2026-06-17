@@ -232,6 +232,12 @@ module mkModernHeteroSystem (ModernHeteroSystem);
         if (oc_mon_cc % 1024 == 0)
             $display("[OC_CREDIT] cc=%0d rd_grants=%0d rd_stalls=%0d wr_grants=%0d wr_stalls=%0d",
                 oc_mon_cc, oc_cnt_rd_grant, oc_cnt_rd_stall, oc_cnt_wr_grant, oc_cnt_wr_stall);
+        // TEMP deadlock-debug cycle cap: terminate after the pipeline has had
+        // ample time to drain (reads plateau by ~40k cycles).
+        if (oc_mon_cc == 80000) begin
+            $display("[CYCLE_CAP] reached cc=%0d without completion; finishing for diagnosis", oc_mon_cc);
+            $finish(0);
+        end
     endrule
 
     // Done signal vectors from group units

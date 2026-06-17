@@ -60,8 +60,8 @@ module mkPartitionTest (Empty);
             // --- Round 1: selector targets the lower partition (selector = 1) ---
             action
                 $display("--- Round 1: selector=1 (lower partition) ---");
-                ChannelMessage sel1 = ChannelMessage { body: tagged Tag_Data tuple2(tagged Tag_Selector 1, 0), id: my_id.Valid};
-                ChannelMessage data1 = ChannelMessage { body: tagged Tag_Data tuple2(tagged Tag_Tile 111, 0), id: my_id.Valid};
+                ChannelMessage sel1 = ChannelMessage { body: tagged Tag_Data tuple4(tagged Tag_Selector 1, 0, 0, 0), id: my_id.Valid};
+                ChannelMessage data1 = ChannelMessage { body: tagged Tag_Data tuple4(tagged Tag_Tile 111, 0, 0, 0), id: my_id.Valid};
 
                 // Enqueue selector then data
                 input_and_sel_fifos[1].enq(sel1);
@@ -80,8 +80,8 @@ module mkPartitionTest (Empty);
                 Selector sel_mask = 0;
                 sel_mask[3] = 1'b1;
                 sel_mask[4] = 1'b1;
-                ChannelMessage sel2 = ChannelMessage { body: tagged Tag_Data tuple2(tagged Tag_Selector sel_mask, 0), id: my_id.Valid};
-                ChannelMessage data2 = ChannelMessage { body: tagged Tag_Data tuple2(tagged Tag_Tile 222, 0), id: my_id.Valid};
+                ChannelMessage sel2 = ChannelMessage { body: tagged Tag_Data tuple4(tagged Tag_Selector sel_mask, 0, 0, 0), id: my_id.Valid};
+                ChannelMessage data2 = ChannelMessage { body: tagged Tag_Data tuple4(tagged Tag_Tile 222, 0, 0, 0), id: my_id.Valid};
 
                 input_and_sel_fifos[1].enq(sel2);
                 input_and_sel_fifos[0].enq(data2);

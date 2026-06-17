@@ -50,7 +50,7 @@ module mkPackedConfigsSmoke(Empty);
  };
 
  ReconfigurableCOMPUTE_DIRECT_Config config_1 = ReconfigurableCOMPUTE_DIRECT_Config {
-    cu1: tagged Valid tagged Tag_UnaryMap UnaryMapConfig { opc: NEGATE_BF16, input_idx: fromInteger(0), output_idx: fromInteger(1) } /* no compute node in group */,
+    cu1: tagged Valid tagged Tag_UnaryMap UnaryMapConfig { opc: NEGATE_BF16, input_idx: fromInteger(0), output_idx: fromInteger(1), constant: 0 } /* no compute node in group */,
     cu2: tagged Invalid /* no compute node in group */,
     id: StreamID{ id:0, compute_type: ComputeType_CU },
     targets: replicate(tagged Valid GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_MU }, pid: 1 }),

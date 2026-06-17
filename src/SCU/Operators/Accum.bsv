@@ -59,8 +59,11 @@ module mkAccum#(
             // If the stage counter >= rank, produce output and clear accumulator
             if (tpl_2(inner_tuple) >= rank) begin
                 let out_rank = tpl_2(inner_tuple) - rank;
+                // t_st passes through from the drain-triggering flit; any
+                // logical-level decrement happens in the PMU bufferize
+                // (accum_reduces_t_st_level), mirroring dfsim accum.rs.
                 output_message <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Inner tuple3(tagged Tag_Tile new_acc, out_rank, tpl_3(inner_tuple)),
+                    body: tagged Tag_Inner tuple4(tagged Tag_Tile new_acc, out_rank, tpl_3(inner_tuple), tpl_4(inner_tuple)),
                     id: input_message.id
                 };
                 next_acc <= tagged Invalid;

@@ -237,7 +237,7 @@ module mkReconfigurableMATMUL_0PRE_0POST#(Location location) (ReconfigurableMATM
                     let cm = as_channel_message(raw_msg);
                     ChannelMessageBits enq_msg = raw_msg;
                     if (cm.body matches tagged Tag_Data .d &&& isValid(id) &&& cm.id.sid == id.Valid.sid) begin // TODO: This will at some point also have to include Tag_EndToken
-                        enq_msg = pack(ChannelMessage { body: tagged Tag_Inner tuple3(tpl_1(d), tpl_2(d), tpl_3(d)), id: cm.id });
+                        enq_msg = pack(ChannelMessage { body: tagged Tag_Inner tuple4(tpl_1(d), tpl_2(d), tpl_3(d), tpl_4(d)), id: cm.id });
                     end
                     internal_fifos[0][i].enq(enq_msg);
                     input_fifos[i].deq;
@@ -252,7 +252,7 @@ module mkReconfigurableMATMUL_0PRE_0POST#(Location location) (ReconfigurableMATM
             if (output_fifo[i].notEmpty &&& targets[i] matches tagged Valid .tgt) begin 
                 ChannelMessage out_cm = unpack(output_fifo[i].first);
                 if (out_cm.body matches tagged Tag_Inner .data &&& out_cm.id.sid == id.Valid.sid) begin 
-                    let element = pack(ChannelMessage { body: tagged Tag_Data tuple3(tpl_1(data), tpl_2(data), tpl_3(data)), id: tgt });
+                    let element = pack(ChannelMessage { body: tagged Tag_Data tuple4(tpl_1(data), tpl_2(data), tpl_3(data), tpl_4(data)), id: tgt });
                     output_handshakes[i].rcv.datain(element);
                 end
             end 

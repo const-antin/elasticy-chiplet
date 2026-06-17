@@ -53,8 +53,8 @@ module mkExpandRef#(
     rule compute if (!reconfiguring &&& configured == CONFIGURED);
         if (input_data_message.body matches tagged Tag_Inner .data_tuple &&&
             input_ref_message.body matches tagged Tag_Inner .ref_tuple) begin
-            let {inner_data, st_data, et_data} = data_tuple;
-            let {ref_data, st_ref, et_ref} = ref_tuple;
+            let {inner_data, st_data, et_data, t_st_data} = data_tuple;
+            let {ref_data, st_ref, et_ref, t_st_ref} = ref_tuple;
 
             StopToken expand_rank_st = unpack(resize(pack(expand_rank)));
             Bool consume_data = (st_ref >= expand_rank_st) || (et_ref > 0);
@@ -64,8 +64,9 @@ module mkExpandRef#(
                 out_data = tagged Tag_Ref tuple2(tpl_1(r), consume_data);
             end
 
+            // t_st comes from the data input (dfsim expand_ref.rs: td.t_st / r.t_st).
             output_message <= tagged Valid ChannelMessage {
-                body: tagged Tag_Inner tuple3(out_data, st_ref, et_ref),
+                body: tagged Tag_Inner tuple4(out_data, st_ref, et_ref, t_st_data),
                 id: input_data_message.id
             };
 
@@ -112,7 +113,7 @@ module mkExpandRef#(
         reconfiguring.send();
         ConfiguredState next_configured = NOT_SELECTED;
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_ExpandRef .x) begin
-            expand_rank <= x.rank;
+            expand_rank <= unpack(extend(pack(x.rank)));
             next_configured = CONFIGURED;
             rg_outputs_end_token_acked[0] <= False;
         end else begin

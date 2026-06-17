@@ -2,7 +2,7 @@
 #define SETS_C        128
 #define FRPS_C        8
 #define SCALAR_C      16
-#define STOP_TOKEN_C  8
+#define STOP_TOKEN_C  4
 #define OFFCHIP_FRPS_C  8
 #define OFFCHIP_SETS_C  512
 #define BFS_DEPTH_C     2
@@ -16,6 +16,9 @@ typedef TAdd#(TMul#(2, GRID_N), 1) NUM_PMUS_Y;
 
 typedef Int#(SCALAR_C) Scalar;
 typedef UInt#(STOP_TOKEN_C) StopToken;
+// Logical tile stop token (t_st): closes logical-tile levels, unaffected by
+// physical churn (downtiling, scatter, lane merges). Same width as StopToken.
+typedef UInt#(STOP_TOKEN_C) TileSt;
 
 typedef 16 ReconfigFragmentBits;
 

@@ -23,8 +23,8 @@ module mkIsolatedMemoryUnitTest(Test);
 
     rule tk_loopback;
         ChannelMessage tk = unpack(fifos_out[0].first);
-        let {data, st, stage, endt} = tk.body.Tag_Inner;
-        let x = tuple3(data, st, endt);
+        let {data, st, endt, tst} = tk.body.Tag_Inner;
+        let x = tuple4(data, st, endt, tst);
         $display("tk_loopback: ", fshow(x));
         fifos_in[0].enq(pack(ChannelMessage { body: tagged Tag_Inner x, id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }}));
         fifos_out[0].deq;
@@ -44,7 +44,7 @@ module mkIsolatedMemoryUnitTest(Test);
                     token_input_idx: 1,
                     token_output_idx: 1,
                     data_output_idx: 0,
-                    storage_limit: 4096
+                    storage_limit: 4096, accum_reduces_t_st_level: False, token_promotes_t_st_level: False
                 });
                 $display("x: ", fshow(x));
             endaction 
@@ -57,7 +57,7 @@ module mkIsolatedMemoryUnitTest(Test);
                             Tile data = extend(pack(gen_ctr));
                             StopToken st = gen_ctr + 1 == num_tiles ? 1 : 0;
                             EndToken endt = 0;
-                            let x = tuple3(tagged Tag_Tile data, st, endt);
+                            let x = tuple4(tagged Tag_Tile data, st, endt, 0);
                             fifos_in[0].enq(pack(ChannelMessage { body: tagged Tag_Inner x, id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }}));
                             gen_ctr <= gen_ctr + 1;
                             $display("generated tile: ", fshow(x));

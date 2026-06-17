@@ -111,7 +111,7 @@ module mkEagerMerge#(
             data_in[idx] matches tagged Valid .msg &&&
             msg.body matches tagged Tag_Inner .inner_tuple) begin
 
-            let {data, st, end_token} = inner_tuple;
+            let {data, st, end_token, t_st} = inner_tuple;
             Bool this_ends = (end_token == 1);
             Bool all_others_consumed = rg_input_ended[1 - idx];
             EndToken out_end_token = (this_ends && all_others_consumed) ? 1 : 0;
@@ -124,7 +124,7 @@ module mkEagerMerge#(
 
             // Data output (every element)
             data_out_message <= tagged Valid ChannelMessage {
-                body: tagged Tag_Inner tuple3(data, st, out_end_token),
+                body: tagged Tag_Inner tuple4(data, st, out_end_token, t_st),
                 id: msg.id
             };
 
@@ -142,8 +142,9 @@ module mkEagerMerge#(
                             tpl_1(sel_inner) matches tagged Tag_Tile .sel_tile)
                             base = unpack(truncate(sel_tile));
                     end
+                    // Synthesized index pulse: t_st = 0 (dfsim eager_merge.rs).
                     index_out_message <= tagged Valid ChannelMessage {
-                        body: tagged Tag_Inner tuple3(tagged Tag_Tile resize(pack(base)), 0, out_end_token),
+                        body: tagged Tag_Inner tuple4(tagged Tag_Tile resize(pack(base)), 0, out_end_token, 0),
                         id: msg.id
                     };
                 end else begin
@@ -165,9 +166,9 @@ module mkEagerMerge#(
             // Both inputs have bare end tokens; pick one to emit
             if (data_in[rg_rr] matches tagged Valid .msg &&&
                 msg.body matches tagged Tag_Inner .inner_tuple) begin
-                let {data, st, end_token} = inner_tuple;
+                let {data, st, end_token, t_st} = inner_tuple;
                 data_out_message <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Inner tuple3(data, st, 1),
+                    body: tagged Tag_Inner tuple4(data, st, 1, t_st),
                     id: msg.id
                 };
                 w_cur_idx <= tagged Valid rg_rr;

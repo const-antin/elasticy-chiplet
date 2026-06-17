@@ -253,15 +253,11 @@ def check_placements(configs, n):
             continue
         orders = [c["order_index"] for c in cfgs]
         names = [c["name"] for c in cfgs]
-        if any(o == 0 for o in orders):
-            zero = [c["name"] for c in cfgs if c["order_index"] == 0]
-            errors.append(
-                f"ERROR [placement] line {cfgs[0]['line']}: multiple configs at "
-                f"({xy[0]}, {xy[1]}): {', '.join(names)} -- "
-                f"{', '.join(zero)} have order_index=0 "
-                f"(must specify ordering when sharing a tile)"
-            )
-        elif len(orders) != len(set(orders)):
+        # Scheduler convention: order_index 0 is the first/unordered phase
+        # (always eligible); later phases use 1, 2, ... gated by
+        # resource_order_level. Sharing a tile therefore requires DISTINCT
+        # order indices, with 0 allowed for exactly one config.
+        if len(orders) != len(set(orders)):
             errors.append(
                 f"ERROR [placement] line {cfgs[0]['line']}: multiple configs at "
                 f"({xy[0]}, {xy[1]}): {', '.join(names)} have duplicate "

@@ -45,8 +45,8 @@ module mkSimpleMemorySystemTest(Test);
     end
 
     rule buf_feedback;
-        let {data, st, stage, endt} = mmu_out[0][0][1].first.body.Tag_Inner;
-        mmu_in[0][0][1].enq(ChannelMessage { body: tagged Tag_Inner tuple3(data, st, endt), id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }});
+        let {data, st, endt, tst} = mmu_out[0][0][1].first.body.Tag_Inner;
+        mmu_in[0][0][1].enq(ChannelMessage { body: tagged Tag_Inner tuple4(data, st, endt, tst), id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }});
         mmu_out[0][0][1].deq;
     endrule 
 
@@ -67,17 +67,17 @@ module mkSimpleMemorySystemTest(Test);
                     token_input_idx: 1,
                     token_output_idx: 1,
                     data_output_idx: 0
-                    storage_limit: 2
+                    storage_limit: 2, accum_reduces_t_st_level: False, token_promotes_t_st_level: False
                 });
                 my_id[0][0] <= tagged Valid GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 };
             endaction 
             repeat(50) 
                 action 
-                    let msg = ChannelMessage { body: tagged Tag_Inner tuple3(tagged Tag_Tile 0, 0, 0), id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }};
+                    let msg = ChannelMessage { body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 0, 0, 0), id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }};
                     mmu_in[0][0][0].enq(msg);
                 endaction 
             action 
-                let msg = ChannelMessage { body: tagged Tag_Inner tuple3(tagged Tag_Tile 0, 5, 0), id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }};
+                let msg = ChannelMessage { body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 5, 0, 0), id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }};
                 mmu_in[0][0][0].enq(msg);
             endaction 
             await(received_output == 51);

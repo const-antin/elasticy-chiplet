@@ -154,10 +154,10 @@ typedef struct {
 } ReconfigFragment deriving (Bits, FShow, Eq);
 
 typedef union tagged {
-  Tuple3#(Data, StopToken, EndToken)                Tag_Data;
+  Tuple4#(Data, StopToken, EndToken, TileSt)        Tag_Data;
   Instruction_Ptr                                   Tag_Instruction;
   StreamID                                          Tag_Unblock;
-  Tuple3#(Data, StopToken, EndToken) Tag_Inner;
+  Tuple4#(Data, StopToken, EndToken, TileSt) Tag_Inner;
   ChannelMessageRequestType                         Tag_Request;
   ChannelMessageRequestType                         Tag_Terminate;
   void                                              Tag_Divider;

@@ -43,7 +43,7 @@ interface BSV_PMU_IFC;
     interface Get#(PMUNocBits) noc_out;
     interface Put#(PMUNocBits) noc_in;
 
-    method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(8) internal_repeat, StopToken repeat_rank_in, Maybe#(ParallelConfig) parallel_cfg);
+    method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(8) internal_repeat, StopToken repeat_rank_in, Maybe#(ParallelConfig) parallel_cfg, Bool accum_reduces_t_st_level, Bool token_promotes_t_st_level);
     method Action set_default();
     method Bool is_active();
     method Action print_stats();
@@ -82,6 +82,25 @@ endfunction
 function Bool reqDataNotLocal(PMUReqDataBits raw, PMUCoord mx, PMUCoord my);
     PMUReqDataMsg m = unpack(raw);
     return m.hdr.target_x != mx || m.hdr.target_y != my;
+endfunction
+
+function TileSt satSubTileSt(TileSt a, TileSt b);
+    return (a > b) ? a - b : 0;
+endfunction
+
+// dfsim buffer.rs materialize_drains: when the token loop promotes a logical
+// level, drained tiles at/above the buffer's logical floor (rank - 2) are
+// lifted to rank + token_st - 2 (dealloc pass) / rank - 2 (replay pass).
+function TileSt drainTileSt(Bool promotes, Bool dealloc, StopToken rank, StopToken token_st, TileSt t_st_in);
+    TileSt rank_t = unpack(pack(rank));
+    TileSt tok_t  = unpack(pack(token_st));
+    TileSt thr    = satSubTileSt(rank_t, 2);
+    TileSt result = t_st_in;
+    if (promotes && dealloc && t_st_in >= thr)
+        result = satSubTileSt(rank_t + tok_t, 2);
+    else if (promotes && t_st_in >= thr)
+        result = thr;
+    return result;
 endfunction
 
 typedef TAdd#(TLog#(FRAMES_PER_SET), 1) LB_CNT_W;
@@ -161,6 +180,10 @@ module mkBSV_PMU#(
     Reg#(StopToken) rg_repeat_st <- mkConfigReg(0);
     Reg#(Bool) rg_repeat_dealloc <- mkConfigReg(False);
     Reg#(StopToken) rg_repeat_rank <- mkConfigReg(0);
+
+    // t_st (logical tile stop) behavior flags, mirroring dfsim BufferNode
+    Reg#(Bool) rg_accum_reduces_t_st <- mkConfigReg(False);
+    Reg#(Bool) rg_token_promotes_t_st <- mkConfigReg(False);
 
     // Parallel read/write state
     Reg#(Bool) rg_parallel_active <- mkConfigReg(False);
@@ -312,6 +335,7 @@ module mkBSV_PMU#(
     Reg#(Bit#(ON_ADDR_W))  rg_accum_bram_addr[2]    <- mkCRegU(2);
     Reg#(Tile)              rg_accum_incoming_tile[2] <- mkCRegU(2);
     Reg#(StopToken)         rg_accum_saved_st     <- mkRegU;
+    Reg#(TileSt)            rg_accum_saved_t_st   <- mkRegU;
     Reg#(EndToken)          rg_accum_saved_et     <- mkRegU;
     Reg#(Bool)              rg_accum_is_drain[2]     <- mkCReg(2, False);
 
@@ -672,7 +696,7 @@ module mkBSV_PMU#(
         fifo_pending_vp_free.enq(nf.vp);
     endrule
 
-    function StopToken effectiveEvictRank() = isValid(rg_priority) ? fromMaybe(0, rg_priority) : rg_rank;
+    function StopToken effectiveEvictRank() = isValid(rg_priority) ? unpack(truncate(pack(fromMaybe(0, rg_priority)))) : rg_rank;
 
     // ================================================================
     // Store tile
@@ -684,7 +708,7 @@ module mkBSV_PMU#(
     (* preempts = "phase7_store, drain_ec_patch_overflow" *)
     (* preempts = "phase7_store, apply_pending_nk_none" *)
     rule phase7_store (w_data_in_msg matches tagged Valid .cm
-                       &&& cm.body matches tagged Tag_Inner {.inner_data, .st_val, .end_tok}
+                       &&& cm.body matches tagged Tag_Inner {.inner_data, .st_val, .end_tok, .t_st_val}
                        &&& inner_data matches tagged Tag_Tile .tile_data
                        &&& rg_next_free matches tagged Valid .nf_guard
                        &&& !rg_evicting
@@ -692,12 +716,43 @@ module mkBSV_PMU#(
                        &&& !(isValid(rg_accum_rank) && rg_accum_filled)
                        &&& !w_reconfiguring &&& !w_restoring);
         Tile store_tile = tile_data;
-        StopToken store_st = st_val;
 
         Bool is_accum_fill = isValid(rg_accum_rank) && !rg_accum_filled && st_val < fromMaybe(0, rg_accum_rank);
 
+        // Singleton accumulation group: a reduced dimension with a single
+        // sub-piece whose terminator closes the accum dim directly
+        // (st_val >= accum_rank). The fill never "completes" (rg_accum_filled
+        // stays False, since that requires a sub-piece boundary with
+        // st < accum_rank), so the reducing drain rule
+        // (phase7_accum_drain_req, guarded on rg_accum_filled) never fires and
+        // the terminator falls through to this plain store/emit path. dfsim's
+        // accum_ingest collapses such groups unconditionally; mirror its
+        // reduction here so the singleton level is actually removed: apply the
+        // same stop-token transform as phase7_accum_drain_{req,rsp}
+        // (st -> st - accum_rank + 2; and, when the accumulator collapses a
+        // logical dim, t_st -> t_st - 1). Without this the singleton level
+        // survives downstream (observed [1,2,16,1,2,2] not reduced to
+        // [1,2,16,2,2], which then mismatches a BinaryMap operand and $fatals).
+        // Singleton accumulation group: a reduced axis with a single sub-piece
+        // whose terminator closes the accum dim directly (st_val >= accum_rank).
+        // The fill never "completes" (rg_accum_filled stays False), so the
+        // reducing drain (phase7_accum_drain_req) never fires and the terminator
+        // falls through this plain store/emit path. Collapse the reduced level
+        // here so a size-1 axis reduces just like a size>1 one: reduce the rank
+        // by one (st -> st_val - 1) and, when this accumulator collapses a
+        // logical dim, t_st -> t_st - 1.
+        Bool singleton_accum_term =
+            isValid(rg_accum_rank) && !rg_accum_filled
+            && st_val >= fromMaybe(0, rg_accum_rank);
+        StopToken store_st = singleton_accum_term
+                                ? (st_val - 1)
+                                : st_val;
+        TileSt store_t_st = (singleton_accum_term && rg_accum_reduces_t_st)
+                                ? satSubTileSt(t_st_val, 1)
+                                : t_st_val;
+
         VPStorageLoc loc = nf_guard;
-        PMUTaggedTile tt = PMUTaggedTile { t: store_tile, st: store_st, et: unpack(end_tok) };
+        PMUTaggedTile tt = PMUTaggedTile { t: store_tile, st: store_st, t_st: store_t_st, et: unpack(end_tok) };
         StopEval se = processStopToken(store_st, rg_rank);
         tt.st = se.new_st;
 
@@ -879,7 +934,7 @@ module mkBSV_PMU#(
                     if (extend(next_in_mg) == heads_per_mg) begin
                         rg_par_head_in_mgroup <= 0;
                         rg_pending_token_out[0] <= tagged Valid TokenOut {
-                            head: tok_head, st: se.new_st, et: end_tok };
+                            head: tok_head, st: se.new_st, t_st: store_t_st, et: end_tok };
                         cnt_tokens_out <= cnt_tokens_out + 1;
                         rg_parallel_mgroup_idx <= rg_parallel_mgroup_idx + 1;
                         `PMU_L1(("[%0t] PMU[%0d,%0d] PAR: m-group %0d complete, emitting first ref",
@@ -888,8 +943,11 @@ module mkBSV_PMU#(
                         rg_par_head_in_mgroup <= next_in_mg;
                     end
                 end else begin
+                    // dfsim finalize_chunk: the Ref carries the chunk's own
+                    // logical level (last tile's t_st) — reduced for a
+                    // singleton accumulation terminator (see store_t_st above).
                     rg_pending_token_out[0] <= tagged Valid TokenOut {
-                        head: tok_head, st: se.new_st, et: end_tok };
+                        head: tok_head, st: se.new_st, t_st: store_t_st, et: end_tok };
                     cnt_tokens_out <= cnt_tokens_out + 1;
                 end
 
@@ -964,7 +1022,7 @@ module mkBSV_PMU#(
     (* preempts = "phase7_accum_rmw_req, phase7_store" *)
     (* preempts = "phase7_accum_rmw_req, phase6b_prefer_onchip" *)
     rule phase7_accum_rmw_req (w_data_in_msg matches tagged Valid .cm
-                           &&& cm.body matches tagged Tag_Inner {.inner_data, .st_val, .end_tok}
+                           &&& cm.body matches tagged Tag_Inner {.inner_data, .st_val, .end_tok, .*}
                            &&& inner_data matches tagged Tag_Tile .tile_data
                            &&& rg_accum_rank matches tagged Valid .ar
                            &&& rg_accum_filled
@@ -1006,7 +1064,7 @@ module mkBSV_PMU#(
         mem_bram.portA.request.put(BRAMRequest {
             write: True, responseOnWrite: False,
             address: rg_accum_bram_addr[0],
-            datain: pack(PMUTaggedTile { t: new_t, st: old_tt.st, et: old_tt.et })
+            datain: pack(PMUTaggedTile { t: new_t, st: old_tt.st, t_st: old_tt.t_st, et: old_tt.et })
         });
         rg_accum_bram_pending[0] <= False;
     endrule
@@ -1019,7 +1077,7 @@ module mkBSV_PMU#(
     (* preempts = "phase7_accum_drain_req, phase6b_prefer_onchip" *)
     (* preempts = "phase7_accum_drain_req, apply_pending_nk_none" *)
     rule phase7_accum_drain_req (w_data_in_msg matches tagged Valid .cm
-                             &&& cm.body matches tagged Tag_Inner {.inner_data, .st_val, .end_tok}
+                             &&& cm.body matches tagged Tag_Inner {.inner_data, .st_val, .end_tok, .t_st_val}
                              &&& inner_data matches tagged Tag_Tile .tile_data
                              &&& rg_accum_rank matches tagged Valid .ar
                              &&& rg_accum_filled
@@ -1042,6 +1100,7 @@ module mkBSV_PMU#(
         rg_accum_bram_addr[1]     <= addr;
         rg_accum_incoming_tile[1] <= tile_data;
         rg_accum_saved_st      <= st_val;
+        rg_accum_saved_t_st    <= t_st_val;
         rg_accum_saved_et      <= unpack(end_tok);
         rg_accum_bram_pending[1] <= True;
         rg_accum_is_drain[1]      <= True;
@@ -1063,16 +1122,19 @@ module mkBSV_PMU#(
 
         StopToken drain_st = rg_accum_saved_st - fromMaybe(0, rg_accum_rank) + 2;
         StopEval se = processStopToken(drain_st, rg_rank);
+        // dfsim accum_ingest: drained tile inherits the trigger's t_st,
+        // decremented when the accumulator collapses a logical dim.
+        TileSt drain_t_st = rg_accum_reduces_t_st ? satSubTileSt(rg_accum_saved_t_st, 1) : rg_accum_saved_t_st;
         mem_bram.portA.request.put(BRAMRequest {
             write: True, responseOnWrite: False,
             address: rg_accum_bram_addr[0],
-            datain: pack(PMUTaggedTile { t: new_t, st: se.new_st, et: rg_accum_saved_et })
+            datain: pack(PMUTaggedTile { t: new_t, st: se.new_st, t_st: drain_t_st, et: rg_accum_saved_et })
         });
 
         `PMU_L1(("[%0t] PMU[%0d,%0d] ACCUM DRAIN RSP drain_st=%0d emit_st=%0d",
                  $time, px, py, drain_st, se.new_st));
 
-        rg_pending_token_out[0] <= tagged Valid TokenOut { head: rg_accum_head, st: se.new_st, et: pack(rg_accum_saved_et) };
+        rg_pending_token_out[0] <= tagged Valid TokenOut { head: rg_accum_head, st: se.new_st, t_st: drain_t_st, et: pack(rg_accum_saved_et) };
         rg_emit_cooldown <= True;
         cnt_tokens_out <= cnt_tokens_out + 1;
         rg_accum_bram_pending[0] <= False;
@@ -1259,8 +1321,12 @@ module mkBSV_PMU#(
                 else
                     tt.st = 0;
             end
-        end else if (nk_val == NEXT_NONE) begin
-            tt.st = rg_rank + load_st;
+        end else begin
+            if (nk_val == NEXT_NONE)
+                tt.st = rg_rank + load_st;
+            // Parallel reads forward the stored t_st unchanged; otherwise
+            // apply the dfsim drain promotion.
+            tt.t_st = drainTileSt(rg_token_promotes_t_st, load_dealloc, rg_rank, load_st, tt.t_st);
         end
 
         LoadBufEntry entry = LoadBufEntry {
@@ -1327,7 +1393,7 @@ module mkBSV_PMU#(
                               && !repeat_in_progress
                               && !rg_pr_reading
                               &&& w_token_in_msg matches tagged Valid .cm
-                              &&& cm.body matches tagged Tag_Inner {.inner_data, .st_val, .end_tok}
+                              &&& cm.body matches tagged Tag_Inner {.inner_data, .st_val, .end_tok, .*}
                               &&& inner_data matches tagged Tag_Ref {.addr, .dealloc});
         VPReference head_ref = unpack(truncate(addr));
         `PMU_L1(("[%0t] PMU[%0d,%0d] TOKEN_IN: head vp=%0d at (%0d,%0d) st=%0d dealloc=%0d",
@@ -1389,7 +1455,7 @@ module mkBSV_PMU#(
             (isValid(rg_next_to_dequeue) || repeat_in_progress)
             && !isValid(rg_token_lookahead_loc)
             &&& w_token_in_msg matches tagged Valid .cm
-            &&& cm.body matches tagged Tag_Inner {.inner_data, .st_val, .end_tok}
+            &&& cm.body matches tagged Tag_Inner {.inner_data, .st_val, .end_tok, .*}
             &&& inner_data matches tagged Tag_Ref {.addr, .dealloc}
             &&& !w_reconfiguring
             &&& configured == CONFIGURED);
@@ -1525,6 +1591,7 @@ module mkBSV_PMU#(
 
         if (nk_val == NEXT_NONE)
             tt.st = rg_rank + load_st;
+        tt.t_st = drainTileSt(rg_token_promotes_t_st, load_dealloc, rg_rank, load_st, tt.t_st);
         LoadBufEntry entry = LoadBufEntry {
             data: tt, loc: loc, next: nxt,
             dealloc: load_dealloc
@@ -1647,6 +1714,7 @@ module mkBSV_PMU#(
 
         if (!isValid(sl.next))
             rsp_data.st = rg_rank + nbr_load_st;
+        rsp_data.t_st = drainTileSt(rg_token_promotes_t_st, nbr_load_dealloc, rg_rank, nbr_load_st, rsp_data.t_st);
         if (frame_done) begin
             cnt_neighbor_lines_read <= cnt_neighbor_lines_read + 1;
             cnt_lines_read <= cnt_lines_read + 1;
@@ -2344,8 +2412,8 @@ module mkBSV_PMU#(
         LoadBufEntry e = unpack(load_buf.first);
         EndToken out_et = e.dealloc ? e.data.et : 0;
         w_data_out_msg <= tagged Valid pack(ChannelMessage {
-            body: tagged Tag_Inner tuple3(
-                tagged Tag_Tile e.data.t, e.data.st, out_et),
+            body: tagged Tag_Inner tuple4(
+                tagged Tag_Tile e.data.t, e.data.st, out_et, e.data.t_st),
             id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }
         });
     endrule
@@ -2393,7 +2461,7 @@ module mkBSV_PMU#(
                         rg_pr_chunk_col <= next_cc;
                         VPStorageLoc first_head = rg_parallel_heads[0];
                         rg_par_pending_token <= tagged Valid TokenOut {
-                            head: vpLocToRef(first_head), st: 0, et: 0 };
+                            head: vpLocToRef(first_head), st: 0, t_st: 0, et: 0 };
                         `PMU_L1(("[%0t] PMU[%0d,%0d] PAR_READ: sub-block done, emitting ref for chunk_col %0d",
                                  $time, px, py, next_cc));
                     end else begin
@@ -2558,8 +2626,8 @@ module mkBSV_PMU#(
             if (tok_val matches tagged Valid .tok) begin
                 Ref_Inner ref_bits = zeroExtend(pack(tok.head));
                 ChannelMessage tok_cm = ChannelMessage {
-                    body: tagged Tag_Inner tuple3(
-                        tagged Tag_Ref tuple2(ref_bits, True), tok.st, tok.et),
+                    body: tagged Tag_Inner tuple4(
+                        tagged Tag_Ref tuple2(ref_bits, True), tok.st, tok.et, tok.t_st),
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }
                 };
                 return tagged Valid pack(tok_cm);
@@ -2586,10 +2654,12 @@ module mkBSV_PMU#(
     interface noc_out = toGet(noc_out_fifo);
     interface noc_in  = toPut(noc_in_fifo);
 
-    method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(8) internal_repeat, StopToken repeat_rank_in, Maybe#(ParallelConfig) parallel_cfg) if (rg_v2p_inited && rg_ec_inited && !rg_pending_ack_data[0] && !rg_load_bram_pending[1] && !rg_nbr_bram_pending && !rg_accum_bram_pending[1]);
+    method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(8) internal_repeat, StopToken repeat_rank_in, Maybe#(ParallelConfig) parallel_cfg, Bool accum_reduces_t_st_level, Bool token_promotes_t_st_level) if (rg_v2p_inited && rg_ec_inited && !rg_pending_ack_data[0] && !rg_load_bram_pending[1] && !rg_nbr_bram_pending && !rg_accum_bram_pending[1]);
         w_reconfiguring <= True;
         rg_internal_repeat_max <= internal_repeat;
         rg_repeat_rank <= repeat_rank_in;
+        rg_accum_reduces_t_st <= accum_reduces_t_st_level;
+        rg_token_promotes_t_st <= token_promotes_t_st_level;
 
         if (parallel_cfg matches tagged Valid .pcfg) begin
             rg_parallel_active <= True;

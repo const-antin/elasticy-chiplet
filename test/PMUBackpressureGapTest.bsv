@@ -48,13 +48,13 @@ module mkPMUBackpressureGapTest(Empty);
         evict_priority: tagged Invalid,
         accum_rank: tagged Invalid,
         repeat_cfg: RepeatConfig { count: fromInteger(valueOf(SELF_LOOP_REPEATS)), rank: 1, promotes: True },
-        parallel: tagged Invalid
+        parallel: tagged Invalid, accum_reduces_t_st_level: False, token_promotes_t_st_level: False
     };
 
     function ChannelMessage make_tile_msg(UInt#(32) idx, StopToken st);
         Tile data = extend(pack(idx));
         return ChannelMessage {
-            body: tagged Tag_Inner tuple3(tagged Tag_Tile data, st, 0),
+            body: tagged Tag_Inner tuple4(tagged Tag_Tile data, st, 0, 0),
             id: gid
         };
     endfunction

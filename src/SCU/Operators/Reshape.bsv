@@ -68,7 +68,7 @@ module mkReshape#(
     Wire#(Maybe#(ChannelMessage)) output_message <- mkDWire(tagged Invalid);
 
     rule compute if (configured == CONFIGURED &&& !reconfiguring &&&
-                     input_message.body matches tagged Tag_Inner {.inner_data, .st, .et});
+                     input_message.body matches tagged Tag_Inner {.inner_data, .st, .et, .t_st});
 
         if (split_dim == 0) begin
             if (is_padding) begin
@@ -78,7 +78,7 @@ module mkReshape#(
                     if (pad_remaining == 1) begin
                         // Last pad: attach the promoted stop and preserved end token
                         output_message <= tagged Valid ChannelMessage {
-                            body: tagged Tag_Inner tuple3(pad_data, held_stop, held_end_token),
+                            body: tagged Tag_Inner tuple4(pad_data, held_stop, held_end_token, 0),
                             id: input_message.id
                         };
                         next_dequeue_input.wset(True);
@@ -86,7 +86,7 @@ module mkReshape#(
                         next_pad_remaining.wset(0);
                     end else begin
                         output_message <= tagged Valid ChannelMessage {
-                            body: tagged Tag_Inner tuple3(pad_data, 0, 0),
+                            body: tagged Tag_Inner tuple4(pad_data, 0, 0, 0),
                             id: input_message.id
                         };
                         next_pad_remaining.wset(pad_remaining - 1);
@@ -99,13 +99,13 @@ module mkReshape#(
                     // Val(x): count and insert chunk-boundary stop when full
                     if (new_counter == chunk_size) begin
                         output_message <= tagged Valid ChannelMessage {
-                            body: tagged Tag_Inner tuple3(inner_data, 1, 0),
+                            body: tagged Tag_Inner tuple4(inner_data, 1, 0, t_st),
                             id: input_message.id
                         };
                         next_counter.wset(0);
                     end else begin
                         output_message <= tagged Valid ChannelMessage {
-                            body: tagged Tag_Inner tuple3(inner_data, 0, 0),
+                            body: tagged Tag_Inner tuple4(inner_data, 0, 0, t_st),
                             id: input_message.id
                         };
                         next_counter.wset(new_counter);
@@ -116,7 +116,7 @@ module mkReshape#(
                     if (new_counter == chunk_size) begin
                         // Chunk exactly full: promote the stop by one level
                         output_message <= tagged Valid ChannelMessage {
-                            body: tagged Tag_Inner tuple3(inner_data, st + 1, et),
+                            body: tagged Tag_Inner tuple4(inner_data, st + 1, et, t_st),
                             id: input_message.id
                         };
                         next_counter.wset(0);
@@ -124,7 +124,7 @@ module mkReshape#(
                     end else begin
                         // Chunk not full: strip stop, output data, then pad
                         output_message <= tagged Valid ChannelMessage {
-                            body: tagged Tag_Inner tuple3(inner_data, 0, 0),
+                            body: tagged Tag_Inner tuple4(inner_data, 0, 0, t_st),
                             id: input_message.id
                         };
                         next_is_padding.wset(True);
@@ -140,7 +140,7 @@ module mkReshape#(
             // split_dim > 0: count stops at or above split_dim, promote at chunk boundary
             if (st == 0) begin
                 output_message <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Inner tuple3(inner_data, 0, et),
+                    body: tagged Tag_Inner tuple4(inner_data, 0, et, t_st),
                     id: input_message.id
                 };
             end else begin
@@ -149,20 +149,20 @@ module mkReshape#(
                     let new_counter = counter + 1;
                     if (new_counter == chunk_size) begin
                         output_message <= tagged Valid ChannelMessage {
-                            body: tagged Tag_Inner tuple3(inner_data, st + 1, et),
+                            body: tagged Tag_Inner tuple4(inner_data, st + 1, et, t_st),
                             id: input_message.id
                         };
                         next_counter.wset(0);
                     end else begin
                         output_message <= tagged Valid ChannelMessage {
-                            body: tagged Tag_Inner tuple3(inner_data, st, et),
+                            body: tagged Tag_Inner tuple4(inner_data, st, et, t_st),
                             id: input_message.id
                         };
                         next_counter.wset(new_counter);
                     end
                 end else begin
                     output_message <= tagged Valid ChannelMessage {
-                        body: tagged Tag_Inner tuple3(inner_data, st, et),
+                        body: tagged Tag_Inner tuple4(inner_data, st, et, t_st),
                         id: input_message.id
                     };
                 end

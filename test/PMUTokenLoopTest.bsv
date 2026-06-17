@@ -43,13 +43,13 @@ module mkPMUTokenLoopTest(Empty);
         evict_priority: tagged Invalid,
         accum_rank: tagged Invalid,
         repeat_cfg: RepeatConfig { count: 0, rank: 1, promotes: True },
-        parallel: tagged Invalid
+        parallel: tagged Invalid, accum_reduces_t_st_level: False, token_promotes_t_st_level: False
     };
 
     function ChannelMessage make_tile_msg(UInt#(32) idx, StopToken st);
         Tile data = extend(pack(idx));
         return ChannelMessage {
-            body: tagged Tag_Inner tuple3(tagged Tag_Tile data, st, 0),
+            body: tagged Tag_Inner tuple4(tagged Tag_Tile data, st, 0, 0),
             id: gid
         };
     endfunction
@@ -69,12 +69,12 @@ module mkPMUTokenLoopTest(Empty);
         out_fifos[0].deq;
         ChannelMessage m = unpack(out_fifos[0].first);
         if (m.body matches tagged Tag_Inner .inner_tuple) begin
-            let {inner_data, st, end_tok} = inner_tuple;
+            let {inner_data, st, end_tok, t_st} = inner_tuple;
             if (inner_data matches tagged Tag_Ref .r) begin
                 Ref_Inner ref_val = tpl_1(r);
                 ChannelMessage fixed = ChannelMessage {
-                    body: tagged Tag_Inner tuple3(
-                        tagged Tag_Ref tuple2(ref_val, False), 0, end_tok),
+                    body: tagged Tag_Inner tuple4(
+                        tagged Tag_Ref tuple2(ref_val, False), 0, end_tok, t_st),
                     id: gid
                 };
                 saved_token <= tagged Valid pack(fixed);

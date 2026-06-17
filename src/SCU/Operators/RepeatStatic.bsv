@@ -42,11 +42,33 @@ module mkRepeatStatic#(
     Wire#(Bool) dequeued <- mkDWire(False);
     Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, True);
 
+    // TEMP deadlock-debug: report stuck state (input-starved vs output-blocked).
+    `ifndef SYNTHESIS
+    Reg#(Bit#(32)) rs_dbg_cc <- mkReg(0);
+    Wire#(Bool) w_input_is_inner <- mkDWire(False);
+    Wire#(Bool) w_output_pending <- mkDWire(False);
+    Wire#(Bool) w_output_is_end <- mkDWire(False);
+    rule rs_dbg if (configured == CONFIGURED && !rg_outputs_end_token_acked[1]);
+        rs_dbg_cc <= rs_dbg_cc + 1;
+        if (rs_dbg_cc[11:0] == 0)
+            $display("RS_DBG stage=%0d count_valid=%0d count=%0d num_repeats=%0d input_inner=%0d out_pending=%0d out_is_end=%0d dequeued=%0d",
+                stage_position, isValid(count), fromMaybe(0, count), num_repeats,
+                w_input_is_inner, w_output_pending, w_output_is_end, dequeued);
+    endrule
+    rule rs_dbg_probe;
+        Bool ii = False;
+        if (input_message.body matches tagged Tag_Inner .*) ii = True;
+        w_input_is_inner <= ii;
+        w_output_pending <= isValid(output_message);
+        w_output_is_end <= maybe_channel_inner_stream_end(output_message);
+    endrule
+    `endif
+
     rule compute if (!reconfiguring &&& configured == CONFIGURED &&& count matches tagged Valid .c);
         // Handle input for selected slot
         if (c < unpack(pack(num_repeats))) begin
             if (input_message.body matches tagged Tag_Inner .inner_tuple) begin
-                let {inner_data, st, end_token} = inner_tuple;
+                let {inner_data, st, end_token, t_st} = inner_tuple;
                 Data to_send = inner_data;
                 StopToken out_st = st + 1;
                 EndToken out_end_token = end_token;
@@ -66,7 +88,7 @@ module mkRepeatStatic#(
                 end
 
                 output_message <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Inner tuple3(to_send, out_st, out_end_token),
+                    body: tagged Tag_Inner tuple4(to_send, out_st, out_end_token, t_st),
                     id: input_message.id
                 };
                 next_count <= tagged Valid (c + 1);

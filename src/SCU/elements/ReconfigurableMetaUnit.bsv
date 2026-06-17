@@ -28,6 +28,7 @@ import TiledRetileStreamify::*;
 import TiledReshape::*;
 import ParallelHelper::*;
 import ParallelSync::*;
+import Parallelize::*;
 import Deparallelize::*;
 import Threshold::*;
 import EagerMerge::*;
@@ -73,6 +74,7 @@ module mkReconfigurableMetaUnit#(
     let tiledretilestreamify <- mkTiledRetileStreamify(id);
     // let parallel_helper <- mkParallelHelper(id); // TEMPORARILY COMMENTED OUT
     let parallel_sync <- mkParallelSync(id);
+    let parallelize <- mkParallelize(id);
     let deparallelize <- mkDeparallelize(id);
     let threshold_node <- mkThreshold(id);
     let eager_merge <- mkEagerMerge(id);
@@ -112,6 +114,7 @@ module mkReconfigurableMetaUnit#(
             tiledreshape.recv.datain(v);
             // parallel_helper.recv.datain(v);
             parallel_sync.recv_a.datain(v);
+            parallelize.recv.datain(v);
             deparallelize.recv_a.datain(v);
             threshold_node.recv.datain(v);
             eager_merge.recv_data_inputs[0].datain(v);
@@ -172,6 +175,8 @@ module mkReconfigurableMetaUnit#(
             //     r = tagged Valid tuple2(v, parallel_helper.send()[0].ack);
             end else if (parallel_sync.send[0].dataout() matches tagged Valid .v) begin
                 r = tagged Valid tuple2(v, parallel_sync.send[0].ack);
+            end else if (parallelize.send[0].dataout() matches tagged Valid .v) begin
+                r = tagged Valid tuple2(v, parallelize.send[0].ack);
             end else if (deparallelize.send.dataout() matches tagged Valid .v) begin
                 r = tagged Valid tuple2(v, deparallelize.send.ack);
             end else if (threshold_node.send_data.dataout() matches tagged Valid .v) begin
@@ -190,6 +195,8 @@ module mkReconfigurableMetaUnit#(
             //     r = tagged Valid tuple2(v, parallel_helper.send()[1].ack);
             end else if (parallel_sync.send[1].dataout() matches tagged Valid .v) begin
                 r = tagged Valid tuple2(v, parallel_sync.send[1].ack);
+            end else if (parallelize.send[1].dataout() matches tagged Valid .v) begin
+                r = tagged Valid tuple2(v, parallelize.send[1].ack);
             end else if (threshold_node.send_pred.dataout() matches tagged Valid .v) begin
                 r = tagged Valid tuple2(v, threshold_node.send_pred.ack);
             end else if (eager_merge.send_index.dataout() matches tagged Valid .v) begin
@@ -249,8 +256,8 @@ module mkReconfigurableMetaUnit#(
                 ChannelMessage cm_i = unpack(inputs[i].first);
                 if (not_for_unit_i &&& outputs[i].notFull &&&
                     cm_i.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& cm_i.id.sid == my_id.Valid.sid) begin
-                    let {inner_data, st, end_token} = inner_tuple;
-                    let next_tuple = tuple3(inner_data, st, end_token);
+                    let {inner_data, st, end_token, t_st} = inner_tuple;
+                    let next_tuple = tuple4(inner_data, st, end_token, t_st);
                     let to_enq = pack(ChannelMessage {
                         body: tagged Tag_Inner next_tuple,
                         id: cm_i.id
@@ -294,6 +301,7 @@ module mkReconfigurableMetaUnit#(
             tiledreshape.recv.accept ||
             // parallel_helper.recv.accept ||
             parallel_sync.recv_a.accept ||
+            parallelize.recv.accept ||
             deparallelize.recv_a.accept ||
             threshold_node.recv.accept ||
             eager_merge.recv_data_inputs[0].accept;
@@ -369,6 +377,7 @@ module mkReconfigurableMetaUnit#(
         tiledreshape.set_new_config(new_config);
         // parallel_helper.set_new_config(new_config);
         parallel_sync.set_new_config(new_config);
+        parallelize.set_new_config(new_config);
         deparallelize.set_new_config(new_config);
         threshold_node.set_new_config(new_config);
         eager_merge.set_new_config(new_config);
@@ -394,6 +403,7 @@ module mkReconfigurableMetaUnit#(
         tiledretilestreamify.all_outputs_end_token_dequeued() &&
         // parallel_helper.all_outputs_end_token_dequeued() &&
         parallel_sync.all_outputs_end_token_dequeued() &&
+        parallelize.all_outputs_end_token_dequeued() &&
         deparallelize.all_outputs_end_token_dequeued() &&
         threshold_node.all_outputs_end_token_dequeued() &&
         eager_merge.all_outputs_end_token_dequeued();

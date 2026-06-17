@@ -318,7 +318,7 @@ module mkSimplePMU3MetaComputeSystemTest (Test);
                     tag: 0,
                     origin: origin,
                     target: target,
-                    data: PMUTaggedTile { t: 0, st: 0 },
+                    data: PMUTaggedTile { t: 0, st: 0, t_st: 0, et: 0 },
                     loc: loc,
                     has_next: False,
                     next: loc
@@ -338,7 +338,7 @@ module mkSimplePMU3MetaComputeSystemTest (Test);
                     tag: 0,
                     origin: origin,
                     target: target2,
-                    data: PMUTaggedTile { t: 0, st: 0 },
+                    data: PMUTaggedTile { t: 0, st: 0, t_st: 0, et: 0 },
                     loc: loc2,
                     has_next: False,
                     next: loc2

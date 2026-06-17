@@ -40,14 +40,15 @@ module mkParallelSync#(
     rule compute if (!reconfiguring &&& configured == CONFIGURED &&&
                     input_a_message.body matches tagged Tag_Inner .a_tuple &&&
                     input_b_message.body matches tagged Tag_Inner .b_tuple);
-        let {a_data, a_st, a_end} = a_tuple;
-        let {b_data, b_st, b_end} = b_tuple;
+        let {a_data, a_st, a_end, a_t_st} = a_tuple;
+        let {b_data, b_st, b_end, b_t_st} = b_tuple;
+        // Each lane forwards its own t_st (dfsim parallel_sync.rs).
         output_messages[0] <= tagged Valid ChannelMessage {
-            body: tagged Tag_Inner tuple3(a_data, b_st, b_end),
+            body: tagged Tag_Inner tuple4(a_data, b_st, b_end, a_t_st),
             id: input_a_message.id
         };
         output_messages[1] <= tagged Valid ChannelMessage {
-            body: tagged Tag_Inner tuple3(b_data, b_st, b_end),
+            body: tagged Tag_Inner tuple4(b_data, b_st, b_end, b_t_st),
             id: input_b_message.id
         };
     endrule

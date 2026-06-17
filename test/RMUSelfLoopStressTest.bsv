@@ -47,15 +47,14 @@ module mkRMUSelfLoopStressTest(Empty);
         evict_priority: tagged Invalid,
         accum_rank: tagged Invalid,
         repeat_cfg: RepeatConfig { count: fromInteger(valueOf(SELF_LOOP_REPEATS)), rank: 1, promotes: True },
-        parallel: tagged Invalid
+        parallel: tagged Invalid, accum_reduces_t_st_level: False, token_promotes_t_st_level: False
     };
 
     function ChannelMessage make_tile_msg(UInt#(32) idx, StopToken st, EndToken et);
         Tile data = extend(pack(idx));
         return ChannelMessage {
-            body: tagged Tag_Inner tuple4(tagged Tag_Tile data, st, 0, et),
-            id: gid,
-            ctr: 0
+            body: tagged Tag_Inner tuple4(tagged Tag_Tile data, st, et, 0),
+            id: gid
         };
     endfunction
 
@@ -83,7 +82,7 @@ module mkRMUSelfLoopStressTest(Empty);
         tile_count <= tile_count + 1;
 
         ChannelMessage cm = unpack(out_fifos[1].first);
-        if (cm.body matches tagged Tag_Inner {.d, .st, .ic, .et}) begin
+        if (cm.body matches tagged Tag_Inner {.d, .st, .et, .*}) begin
             if (tile_count < 10 || tile_count >= expected_tiles - 2 || et != 0)
                 $display("[cycle %0d] DATA_OUT tile %0d  st=%0d  et=%0d",
                          cycle_ctr, tile_count, st, et);

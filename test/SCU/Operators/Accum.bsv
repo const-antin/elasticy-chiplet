@@ -67,7 +67,7 @@ module mkAccumTest (Test);
             // Step 1: Attach first input
             action
                 let first_msg = ChannelMessage {
-                    body: tagged Tag_Inner tuple3(tagged Tag_Tile test_tile_1, 0, 0),
+                    body: tagged Tag_Inner tuple4(tagged Tag_Tile test_tile_1, 0, 0, 0),
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_CU }, pid: 0 }
                 };
                 input_message <= tagged Valid first_msg;
@@ -98,7 +98,7 @@ module mkAccumTest (Test);
             // Send tiles with stop_token < rank so they accumulate but don't output
             action
                 let fill_msg_1 = ChannelMessage {
-                    body: tagged Tag_Inner tuple3(tagged Tag_Tile test_tile_1, 0, 0),
+                    body: tagged Tag_Inner tuple4(tagged Tag_Tile test_tile_1, 0, 0, 0),
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_CU }, pid: 0 }
                 };
                 input_message <= tagged Valid fill_msg_1;
@@ -108,7 +108,7 @@ module mkAccumTest (Test);
             while (isValid(input_message)) noAction;
             action
                 let fill_msg_2 = ChannelMessage {
-                    body: tagged Tag_Inner tuple3(tagged Tag_Tile test_tile_2, 1, 0),
+                    body: tagged Tag_Inner tuple4(tagged Tag_Tile test_tile_2, 1, 0, 0),
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_CU }, pid: 0 }
                 };
                 input_message <= tagged Valid fill_msg_2;
@@ -125,7 +125,7 @@ module mkAccumTest (Test);
             // Step 6: Attach inputs, check nothing goes through
             action
                 let test_msg = ChannelMessage {
-                    body: tagged Tag_Inner tuple3(tagged Tag_Tile test_tile_3, 0, 0),
+                    body: tagged Tag_Inner tuple4(tagged Tag_Tile test_tile_3, 0, 0, 0),
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_CU }, pid: 0 }
                 };
                 input_message <= tagged Valid test_msg;
@@ -159,7 +159,7 @@ module mkAccumTest (Test);
             // Send more tiles with stop_token < rank
             action
                 let continue_msg = ChannelMessage {
-                    body: tagged Tag_Inner tuple3(tagged Tag_Tile test_tile_3, 1, 0),
+                    body: tagged Tag_Inner tuple4(tagged Tag_Tile test_tile_3, 1, 0, 0),
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_CU }, pid: 0 }
                 };
                 input_message <= tagged Valid continue_msg;
@@ -173,7 +173,7 @@ module mkAccumTest (Test);
             action
                 let final_input_stop_token = 2 * accum_rank + 1;
                 let final_msg = ChannelMessage {
-                    body: tagged Tag_Inner tuple3(tagged Tag_Tile test_tile_1, final_input_stop_token, 1),
+                    body: tagged Tag_Inner tuple4(tagged Tag_Tile test_tile_1, final_input_stop_token, 1, 0),
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_CU }, pid: 0 }
                 };
                 input_message <= tagged Valid final_msg;
@@ -193,7 +193,7 @@ module mkAccumTest (Test);
                 `DEBUG_ACCUM_DISPLAY(("Step 10: Received output message: ", fshow(out_msg)));
                 // Verify the message is valid
                 if (out_msg.Valid.body matches tagged Tag_Inner .inner_tuple) begin
-                    let {inner_data, st, end_token} = inner_tuple;
+                    let {inner_data, st, end_token, t_st} = inner_tuple;
                     // Check stop token: user expects rank+1
                     `DEBUG_ACCUM_DISPLAY(("Output stop_token: %0d, expected: %0d (rank+1)", st, accum_rank + 1));
                     if (st != (accum_rank + 1)) begin

@@ -39,7 +39,7 @@ endfunction
 (* synthesize *)
 module mkPackedConfigsSmoke(Test);
   ReconfigurableMETA_CHAIN_3_Config meta_source = ReconfigurableMETA_CHAIN_3_Config {
-    mu1: tagged Valid tagged Tag_Counter CounterConfig {output_idx: 0, max: 64}, // tagged Valid (tagged Tag_UnaryMap UnaryMapConfig { opc: ADD_BF16, input_idx: fromInteger(0), output_idx: fromInteger(0) }),
+    mu1: tagged Valid tagged Tag_Counter CounterConfig {output_idx: 0, max: 64}, // tagged Valid (tagged Tag_UnaryMap UnaryMapConfig { opc: ADD_BF16, input_idx: fromInteger(0), output_idx: fromInteger(0), constant: 0 }),
     mu2: tagged Invalid, //Valid tagged Tag_Printer PrinterConfig {input_idx: fromInteger(0)},
     mu3: tagged Invalid,
     id: StreamID{ id:0, compute_type: ComputeType_MU },
@@ -47,7 +47,7 @@ module mkPackedConfigsSmoke(Test);
     ready: True
  };
  ReconfigurableMETA_CHAIN_3_Config promote_1 = ReconfigurableMETA_CHAIN_3_Config {
-    mu1: tagged Valid tagged Tag_Promote PromoteConfig {input_idx: 0, output_idx: 0, rank: 0}, // tagged Valid (tagged Tag_UnaryMap UnaryMapConfig { opc: ADD_BF16, input_idx: fromInteger(0), output_idx: fromInteger(0) }),
+    mu1: tagged Valid tagged Tag_Promote PromoteConfig {input_idx: 0, output_idx: 0, rank: 0}, // tagged Valid (tagged Tag_UnaryMap UnaryMapConfig { opc: ADD_BF16, input_idx: fromInteger(0), output_idx: fromInteger(0), constant: 0 }),
     mu2: tagged Invalid, //Valid tagged Tag_Printer PrinterConfig {input_idx: fromInteger(0)},
     mu3: tagged Invalid,
     id: StreamID{ id:1, compute_type: ComputeType_MU },
@@ -55,7 +55,7 @@ module mkPackedConfigsSmoke(Test);
     ready: False
  };
  ReconfigurableMETA_CHAIN_3_Config promote_2 = ReconfigurableMETA_CHAIN_3_Config {
-    mu1: tagged Valid tagged Tag_Promote PromoteConfig {input_idx: 0, output_idx: 0, rank: 0}, // tagged Valid (tagged Tag_UnaryMap UnaryMapConfig { opc: ADD_BF16, input_idx: fromInteger(0), output_idx: fromInteger(0) }),
+    mu1: tagged Valid tagged Tag_Promote PromoteConfig {input_idx: 0, output_idx: 0, rank: 0}, // tagged Valid (tagged Tag_UnaryMap UnaryMapConfig { opc: ADD_BF16, input_idx: fromInteger(0), output_idx: fromInteger(0), constant: 0 }),
     mu2: tagged Invalid, //Valid tagged Tag_Printer PrinterConfig {input_idx: fromInteger(0)},
     mu3: tagged Invalid,
     id: StreamID{ id:2, compute_type: ComputeType_MU },
@@ -63,7 +63,7 @@ module mkPackedConfigsSmoke(Test);
     ready: False
  };
  ReconfigurableMETA_CHAIN_3_Config promote_3 = ReconfigurableMETA_CHAIN_3_Config {
-    mu1: tagged Valid tagged Tag_Promote PromoteConfig {input_idx: 0, output_idx: 0, rank: 0}, // tagged Valid (tagged Tag_UnaryMap UnaryMapConfig { opc: ADD_BF16, input_idx: fromInteger(0), output_idx: fromInteger(0) }),
+    mu1: tagged Valid tagged Tag_Promote PromoteConfig {input_idx: 0, output_idx: 0, rank: 0}, // tagged Valid (tagged Tag_UnaryMap UnaryMapConfig { opc: ADD_BF16, input_idx: fromInteger(0), output_idx: fromInteger(0), constant: 0 }),
     mu2: tagged Invalid, //Valid tagged Tag_Printer PrinterConfig {input_idx: fromInteger(0)},
     mu3: tagged Invalid,
     id: StreamID{ id:3, compute_type: ComputeType_MU },
@@ -72,7 +72,7 @@ module mkPackedConfigsSmoke(Test);
  };
  ReconfigurableMETA_CHAIN_3_Config meta_sink = ReconfigurableMETA_CHAIN_3_Config {
     mu1: tagged Valid tagged Tag_Printer PrinterConfig {input_idx: fromInteger(0)},
-    mu2: tagged Invalid, // tagged Valid tagged Tag_Counter CounterConfig {output_idx: 0, max: 16, my_id: GlobalPortID{ sid: StreamID{ id:0, compute_type: ComputeType_MU }, pid: 0 }}, // tagged Valid (tagged Tag_UnaryMap UnaryMapConfig { opc: ADD_BF16, input_idx: fromInteger(0), output_idx: fromInteger(0) }),
+    mu2: tagged Invalid, // tagged Valid tagged Tag_Counter CounterConfig {output_idx: 0, max: 16, my_id: GlobalPortID{ sid: StreamID{ id:0, compute_type: ComputeType_MU }, pid: 0 }}, // tagged Valid (tagged Tag_UnaryMap UnaryMapConfig { opc: ADD_BF16, input_idx: fromInteger(0), output_idx: fromInteger(0), constant: 0 }),
     mu3: tagged Invalid,
     id: StreamID{ id:4, compute_type: ComputeType_MU },
     targets: replicate(tagged Invalid),

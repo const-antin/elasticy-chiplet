@@ -29,7 +29,7 @@ module mkDeparallelizeTest (Test);
     let default_id = GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0};
 
     function ChannelMessageBits mkMsg(Data d, StopToken st, EndToken et);
-        return pack(ChannelMessage {body: tagged Tag_Inner tuple3(d, st, et), id: default_id});
+        return pack(ChannelMessage {body: tagged Tag_Inner tuple4(d, st, et, 0), id: default_id});
     endfunction
 
     FIFOF#(ChannelMessageBits) input_a_fifo <- mkSizedFIFOF(8);
@@ -58,7 +58,7 @@ module mkDeparallelizeTest (Test);
     function Tuple3#(Data, StopToken, EndToken) extractDSE(ChannelMessageBits bits);
         ChannelMessage cm = unpack(bits);
         case (cm.body) matches
-            tagged Tag_Inner {.d, .st, .et}: return tuple3(d, st, et);
+            tagged Tag_Inner {.d, .st, .et, .*}: return tuple3(d, st, et);
             default: return tuple3(?, ?, ?);
         endcase
     endfunction

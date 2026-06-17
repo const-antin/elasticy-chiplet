@@ -55,7 +55,7 @@ ReconfigurableIO_3META_Config config_1 = ReconfigurableIO_3META_Config {
  };
 
   ReconfigurableMETA_CHAIN_3_Config config_6 = ReconfigurableMETA_CHAIN_3_Config {
-    mu1: tagged Valid tagged Tag_Promote PromoteConfig { input_idx: fromInteger(1), output_idx: fromInteger(1), rank: fromInteger(2) }, // tagged Valid (tagged Tag_UnaryMap UnaryMapConfig { opc: ADD_BF16, input_idx: fromInteger(0), output_idx: fromInteger(0) }),
+    mu1: tagged Valid tagged Tag_Promote PromoteConfig { input_idx: fromInteger(1), output_idx: fromInteger(1), rank: fromInteger(2) }, // tagged Valid (tagged Tag_UnaryMap UnaryMapConfig { opc: ADD_BF16, input_idx: fromInteger(0), output_idx: fromInteger(0), constant: 0 }),
     mu2: tagged Valid tagged Tag_Printer PrinterConfig {input_idx: fromInteger(1)},
     mu3: tagged Invalid,
     id: StreamID{ id:0, compute_type: ComputeType_MU },

@@ -92,7 +92,7 @@ module mkMemoryUnit#(
     endrule
 
     function Bool isMyTile(ChannelMessage cm);
-        if (cm.body matches tagged Tag_Inner {.d, .st, .et}
+        if (cm.body matches tagged Tag_Inner {.d, .st, .et, .*}
             &&& isValid(my_id)
             &&& cm.id.sid == fromMaybe(?, my_id).sid
             &&& d matches tagged Tag_Tile .t)
@@ -102,7 +102,7 @@ module mkMemoryUnit#(
     endfunction
 
     function Bool isMyRef(ChannelMessage cm);
-        if (cm.body matches tagged Tag_Inner {.d, .st, .et}
+        if (cm.body matches tagged Tag_Inner {.d, .st, .et, .*}
             &&& isValid(my_id)
             &&& cm.id.sid == fromMaybe(?, my_id).sid
             &&& d matches tagged Tag_Ref .r)
@@ -125,14 +125,14 @@ module mkMemoryUnit#(
 
             if (rg_self_loop_active && configured == CONFIGURED && fromInteger(i) == rg_token_in_idx) begin
                 ChannelMessage cm = unpack(rg_self_loop_token);
-                if (cm.body matches tagged Tag_Inner {.inner_data, .st, .et}
+                if (cm.body matches tagged Tag_Inner {.inner_data, .st, .et, .t_st}
                     &&& inner_data matches tagged Tag_Ref {.addr, .old_dealloc}) begin
                     Bool is_last = (rg_self_loop_counter == rg_self_loop_repeat - 1);
                     Data new_data = tagged Tag_Ref tuple2(addr, is_last);
                     StopToken new_st = is_last ? (rg_self_loop_promotes ? st + 1 : st) : 0;
                     EndToken new_et = is_last ? et : 0;
                     ChannelMessage new_cm = ChannelMessage {
-                        body: tagged Tag_Inner tuple3(new_data, new_st, new_et),
+                        body: tagged Tag_Inner tuple4(new_data, new_st, new_et, t_st),
                         id: cm.id
                     };
                     pmu.token_in.datain(pack(new_cm));
@@ -161,7 +161,7 @@ module mkMemoryUnit#(
                 
                 if (is_for_tile_in && pmu.data_in.accept) begin
                     ChannelMessage cm = unpack(input_fifos[i].first);
-                    if (cm.body matches tagged Tag_Inner {.inner_data, .st, .end_token} &&& st >= rank) begin
+                    if (cm.body matches tagged Tag_Inner {.inner_data, .st, .end_token, .*} &&& st >= rank) begin
                         Bool is_accum_fill = False;
                         if (rg_accum_rank matches tagged Valid .ar &&& st < ar)
                             is_accum_fill = True;
@@ -173,14 +173,14 @@ module mkMemoryUnit#(
                     if (rg_self_loop_counter == rg_self_loop_repeat - 1) begin
                         rg_self_loop_active <= False;
                         ChannelMessage orig_cm = unpack(rg_self_loop_token);
-                        if (orig_cm.body matches tagged Tag_Inner {.inner_data, .st, .et}
+                        if (orig_cm.body matches tagged Tag_Inner {.inner_data, .st, .et, .*}
                             &&& inner_data matches tagged Tag_Ref {.r, .deallocate} &&& deallocate)
                             new_rank_count = new_rank_count - 1;
                     end
                     rg_self_loop_counter <= rg_self_loop_counter + 1;
                 end else if (is_for_ref_in && pmu.token_in.accept) begin 
                     ChannelMessage cm = unpack(input_fifos[i].first);
-                    if (cm.body matches tagged Tag_Inner {.inner_data, .st, .end_token} &&& inner_data matches tagged Tag_Ref {.r, .deallocate} &&& deallocate) begin 
+                    if (cm.body matches tagged Tag_Inner {.inner_data, .st, .end_token, .*} &&& inner_data matches tagged Tag_Ref {.r, .deallocate} &&& deallocate) begin 
                         new_rank_count = new_rank_count - 1;
                     end 
                     input_fifos[i].deq;
@@ -277,13 +277,17 @@ module mkMemoryUnit#(
         UInt#(8) pmu_internal_repeat = 0;
         StopToken pmu_repeat_rank = 0;
         Maybe#(ParallelConfig) pmu_parallel = tagged Invalid;
+        Bool pmu_accum_reduces_t_st = False;
+        Bool pmu_token_promotes_t_st = False;
         if (new_cfg matches tagged Valid .cfg2 &&& cfg2 matches tagged Tag_Bufferize .b2) begin
             if (b2.repeat_cfg.count > 1)
                 pmu_internal_repeat = b2.repeat_cfg.count;
             pmu_repeat_rank = b2.repeat_cfg.rank;
             pmu_parallel = b2.parallel;
+            pmu_accum_reduces_t_st = b2.accum_reduces_t_st_level;
+            pmu_token_promotes_t_st = b2.token_promotes_t_st_level;
         end
-        pmu.reconfigure(new_rank, new_evict_priority, new_accum_rank, pmu_internal_repeat, pmu_repeat_rank, pmu_parallel);
+        pmu.reconfigure(new_rank, new_evict_priority, new_accum_rank, pmu_internal_repeat, pmu_repeat_rank, pmu_parallel, pmu_accum_reduces_t_st, pmu_token_promotes_t_st);
     endmethod
 
     interface pmu_out_req_space = pmu.out_req_space;

@@ -119,7 +119,7 @@ module mkIsolatedPMUTest(Test);
                         token_output_idx: 1,
                         data_output_idx: 0,
                         storage_limit: 4096,
-                        prevLocation: tagged Invalid
+                        accum_reduces_t_st_level: False, token_promotes_t_st_level: False
                     },
                     mu1: tagged Invalid,
                     mu2: tagged Invalid,
@@ -167,7 +167,7 @@ module mkIsolatedPMUTest(Test);
                             StopToken st = gen_ctr + 1 == num_tiles ? 2 : 1;
                             EndToken endt = 0;
                             inputs[0].enq(ChannelMessage {
-                                body: tagged Tag_Data tuple3(tagged Tag_Tile data, st, endt),
+                                body: tagged Tag_Data tuple4(tagged Tag_Tile data, st, endt, 0),
                                 id: GlobalPortID { sid: test_sid, pid: 0 }
                             });
                             gen_ctr <= gen_ctr + 1;

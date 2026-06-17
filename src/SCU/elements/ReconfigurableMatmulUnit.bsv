@@ -174,8 +174,8 @@ module mkReconfigurableMatmulUnit#(
                     cm_i.body matches tagged Tag_Inner .inner_tuple
                     &&& isValid(my_id)
                     &&& cm_i.id.sid == my_id.Valid.sid) begin
-                    let {inner_data, st, end_token} = inner_tuple;
-                    let next_tuple = tuple3(inner_data, st, end_token);
+                    let {inner_data, st, end_token, t_st} = inner_tuple;
+                    let next_tuple = tuple4(inner_data, st, end_token, t_st);
                     outputs[i].enq(pack(ChannelMessage { body: tagged Tag_Inner next_tuple, id: cm_i.id }));
                     passed_through[i] <= True;
                 end else if (sel_inverse[i] matches tagged Valid .logical

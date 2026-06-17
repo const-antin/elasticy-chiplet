@@ -87,7 +87,7 @@ module mkPackedConfigsSmoke(Empty);
   targets_pmu_0[2] = tagged Valid GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_PMU }, pid: 2 };
   targets_pmu_0[3] = tagged Valid GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_PMU }, pid: 3 };
   ReconfigurablePMU_3META_COMPUTE_Config config_1 = ReconfigurablePMU_3META_COMPUTE_Config {
-      pmu1: tagged Valid tagged Tag_Bufferize BufferizeConfig { data_input_idx: fromInteger(3), rank: fromInteger(2), storage_limit: 999999, token_output_idx: fromInteger(1), token_input_idx: fromInteger(1), data_output_idx: fromInteger(0) },
+      pmu1: tagged Valid tagged Tag_Bufferize BufferizeConfig { data_input_idx: fromInteger(3), rank: fromInteger(2), storage_limit: 999999, token_output_idx: fromInteger(1), token_input_idx: fromInteger(1), data_output_idx: fromInteger(0), accum_reduces_t_st_level: False, token_promotes_t_st_level: False },
       mu1: tagged Invalid, //tagged Valid tagged Tag_Printer PrinterConfig {input_idx: fromInteger(2)}, // Valid tagged Tag_Counter CounterConfig {output_idx: 0, max: 128, my_id: GlobalPortID {sid: StreamID{ id:0, compute_type: ComputeType_IO }, pid: 0}} /* no meta node in group */,,
       mu2: tagged Invalid /* no meta node in group */,
       mu3: tagged Invalid /* no meta node in group */,

@@ -89,7 +89,7 @@ module mkPMUGroupReconfigTest(Test);
             token_output_idx: 1,
             data_output_idx: 0,
             storage_limit: 4096,
-            prevLocation: tagged Invalid
+            accum_reduces_t_st_level: False, token_promotes_t_st_level: False
         },
         mu1: tagged Invalid, mu2: tagged Invalid,
         mu3: tagged Invalid, cu1: tagged Invalid,
@@ -106,7 +106,7 @@ module mkPMUGroupReconfigTest(Test);
             token_output_idx: 1,
             data_output_idx: 0,
             storage_limit: 4096,
-            prevLocation: tagged Invalid
+            accum_reduces_t_st_level: False, token_promotes_t_st_level: False
         },
         mu1: tagged Invalid, mu2: tagged Invalid,
         mu3: tagged Invalid, cu1: tagged Invalid,
@@ -321,7 +321,7 @@ module mkPMUGroupReconfigTest(Test);
                 Tile data = extend(pack(gen_ctr_a));
                 StopToken st = (gen_ctr_a + 1 == num_tiles_a) ? 2 : 1;
                 inputs[0].enq(ChannelMessage {
-                    body: tagged Tag_Data tuple3(tagged Tag_Tile data, st, 0),
+                    body: tagged Tag_Data tuple4(tagged Tag_Tile data, st, 0, 0),
                     id: GlobalPortID { sid: sid_a, pid: 0 }
                 });
                 gen_ctr_a <= gen_ctr_a + 1;
@@ -405,7 +405,7 @@ module mkPMUGroupReconfigTest(Test);
                     Tile data = extend(pack(gen_ctr_b + 100));
                     StopToken st = (gen_ctr_b + 1 == num_tiles_b) ? 2 : 1;
                     inputs[0].enq(ChannelMessage {
-                        body: tagged Tag_Data tuple3(tagged Tag_Tile data, st, 0),
+                        body: tagged Tag_Data tuple4(tagged Tag_Tile data, st, 0, 0),
                         id: GlobalPortID { sid: sid_b, pid: 0 }
                     });
                     gen_ctr_b <= gen_ctr_b + 1;

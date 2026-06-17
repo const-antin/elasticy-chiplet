@@ -43,33 +43,33 @@ module mkReassembleTest (Test);
     endfunction
 
     let selector_msg_3 = ChannelMessage {
-        body: tagged Tag_Inner tuple3(tagged Tag_Tile(make_onehot(3)), 0, 0),
+        body: tagged Tag_Inner tuple4(tagged Tag_Tile(make_onehot(3)), 0, 0, 0),
         id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 }
     };
 
     let selector_msg_4 = ChannelMessage {
-        body: tagged Tag_Inner tuple3(tagged Tag_Tile(make_onehot(4)), 0, 0),
+        body: tagged Tag_Inner tuple4(tagged Tag_Tile(make_onehot(4)), 0, 0, 0),
         id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 }
     };
 
     let selector_msg_5 = ChannelMessage {
-        body: tagged Tag_Inner tuple3(tagged Tag_Tile(make_onehot(5)), 0, 0),
+        body: tagged Tag_Inner tuple4(tagged Tag_Tile(make_onehot(5)), 0, 0, 0),
         id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 }
     };
 
     // Create input messages for different ports
     let input_msg_0 = ChannelMessage {
-        body: tagged Tag_Inner tuple3(tagged Tag_Tile test_tile_0, 0, 0),
+        body: tagged Tag_Inner tuple4(tagged Tag_Tile test_tile_0, 0, 0, 0),
         id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 }
     };
 
     let input_msg_1 = ChannelMessage {
-        body: tagged Tag_Inner tuple3(tagged Tag_Tile test_tile_1, 0, 0),
+        body: tagged Tag_Inner tuple4(tagged Tag_Tile test_tile_1, 0, 0, 0),
         id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 }
     };
 
     let input_msg_2 = ChannelMessage {
-        body: tagged Tag_Inner tuple3(tagged Tag_Tile test_tile_2, 0, 0),
+        body: tagged Tag_Inner tuple4(tagged Tag_Tile test_tile_2, 0, 0, 0),
         id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 }
     };
 
@@ -162,7 +162,7 @@ module mkReassembleTest (Test);
                 let out_msg = r.send.dataout();
                 `DEBUG_REASSEMBLE_DISPLAY(("Got output message: ", fshow(out_msg)));
                 if (out_msg.Valid.body matches tagged Tag_Inner .inner_tuple) begin
-                    let {inner_data, st, end_token} = inner_tuple;
+                    let {inner_data, st, end_token, t_st} = inner_tuple;
                     if (inner_data matches tagged Tag_Tile .tile) begin
                         if (tile != test_tile_0) begin
                             `DEBUG_REASSEMBLE_DISPLAY(("ERROR: Expected tile from input port 0 (value 10), got different tile"));
@@ -189,7 +189,7 @@ module mkReassembleTest (Test);
                 let out_msg = r.send.dataout();
                 `DEBUG_REASSEMBLE_DISPLAY(("Got output message: ", fshow(out_msg)));
                 if (out_msg.Valid.body matches tagged Tag_Inner .inner_tuple) begin
-                    let {inner_data, st, end_token} = inner_tuple;
+                    let {inner_data, st, end_token, t_st} = inner_tuple;
                     if (inner_data matches tagged Tag_Tile .tile) begin
                         if (tile != test_tile_1) begin
                             `DEBUG_REASSEMBLE_DISPLAY(("ERROR: Expected tile from input port 1 (value 20), got different tile"));
@@ -216,7 +216,7 @@ module mkReassembleTest (Test);
                 let out_msg = r.send.dataout();
                 `DEBUG_REASSEMBLE_DISPLAY(("Got output message: ", fshow(out_msg)));
                 if (out_msg.Valid.body matches tagged Tag_Inner .inner_tuple) begin
-                    let {inner_data, st, end_token} = inner_tuple;
+                    let {inner_data, st, end_token, t_st} = inner_tuple;
                     if (inner_data matches tagged Tag_Tile .tile) begin
                         if (tile != test_tile_2) begin
                             `DEBUG_REASSEMBLE_DISPLAY(("ERROR: Expected tile from input port 2 (value 30), got different tile"));

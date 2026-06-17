@@ -49,7 +49,7 @@ module mkTiledRetileStreamify#(
     rule compute if (configured == CONFIGURED && !reconfiguring);
         // Handle input for selected slot
         if (input_message.body matches tagged Tag_Inner .inner_tuple) begin
-            let {inner_data, st, end_token} = inner_tuple;
+            let {inner_data, st, end_token, t_st} = inner_tuple;
             if (inner_data matches tagged Tag_Tile .in_tile) begin
                 StopToken out_st = st;
                 if (end_token == 1) begin 
@@ -70,7 +70,7 @@ module mkTiledRetileStreamify#(
                 Tile row = in_tile[bits_hi : bits_lo];
                 
                 compute_output <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Inner tuple3(tagged Tag_Tile row, out_st, end_token),
+                    body: tagged Tag_Inner tuple4(tagged Tag_Tile row, out_st, end_token, t_st),
                     id: input_message.id
                 };
             end

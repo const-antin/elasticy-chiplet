@@ -38,9 +38,11 @@ module mkDeparallelize#(
 
     rule compute_a if (!reconfiguring &&& configured == CONFIGURED &&& do_a);
         if (input_a_message.body matches tagged Tag_Inner .inner_tuple) begin
-            let {inner_data, st, end_token} = inner_tuple;
+            // Non-last lane: physical st zeroed, logical t_st forwarded
+            // (dfsim serialize.rs: every lane keeps the tile's logical identity).
+            let {inner_data, st, end_token, t_st} = inner_tuple;
             output_message <= tagged Valid ChannelMessage {
-                body: tagged Tag_Inner tuple3(inner_data, 0, 0),
+                body: tagged Tag_Inner tuple4(inner_data, 0, 0, t_st),
                 id: input_a_message.id
             };
         end
@@ -48,9 +50,9 @@ module mkDeparallelize#(
 
     rule compute_b if (!reconfiguring &&& configured == CONFIGURED &&& !do_a);
         if (input_b_message.body matches tagged Tag_Inner .inner_tuple) begin
-            let {inner_data, st, end_token} = inner_tuple;
+            let {inner_data, st, end_token, t_st} = inner_tuple;
             output_message <= tagged Valid ChannelMessage {
-                body: tagged Tag_Inner tuple3(inner_data, st, end_token),
+                body: tagged Tag_Inner tuple4(inner_data, st, end_token, t_st),
                 id: input_b_message.id
             };
         end

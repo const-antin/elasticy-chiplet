@@ -45,10 +45,10 @@ module mkPromote#(
         // Handle input for selected slot
         let inmsg = input_message;
         if (inmsg.body matches tagged Tag_Inner .inner_tuple) begin
-            let {inner_data, st, end_token} = inner_tuple;
+            let {inner_data, st, end_token, t_st} = inner_tuple;
             let st_out = (st >= rank) ? st + 1 : st;
             output_message <= tagged Valid ChannelMessage {
-                body: tagged Tag_Inner tuple3(inner_data, st_out, end_token),
+                body: tagged Tag_Inner tuple4(inner_data, st_out, end_token, t_st),
                 id: inmsg.id
             };
         end

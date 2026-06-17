@@ -53,7 +53,7 @@ module mkARLinearStopTokenTest(Empty);
         if (ar_linear.send_data.dataout() matches tagged Valid .msg) begin
             ChannelMessage cm = unpack(msg);
             if (cm.body matches tagged Tag_Inner .inner_tuple) begin
-                let {inner_data, st, stage, end_token} = inner_tuple;
+                let {inner_data, st, end_token, t_st} = inner_tuple;
                 let tc = tile_count + 1;
                 tile_count <= tc;
                 $display("[Tile %0d] st=%0d end=%0d", tc, st, end_token);

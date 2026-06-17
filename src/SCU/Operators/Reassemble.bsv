@@ -126,9 +126,9 @@ module mkReassemble#(
             `DEBUG_REASSEMBLE_DISPLAY(("np: ", fshow(np)));
             next_port <= tagged Valid np;
             if (input_messages[np] matches tagged Valid .msg &&& msg.body matches tagged Tag_Inner .inner_tuple) begin
-                let {inner_data, st, end_token} = inner_tuple;
+                let {inner_data, st, end_token, t_st} = inner_tuple;
                 output_message <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Inner tuple3(inner_data, st, end_token),
+                    body: tagged Tag_Inner tuple4(inner_data, st, end_token, t_st),
                     id: msg.id
                 };
             end 

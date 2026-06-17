@@ -85,7 +85,7 @@ ReconfigurableIO_3META_Config config_0 = ReconfigurableIO_3META_Config {
  };
 
  ReconfigurableCOMPUTE_DIRECT_Config config_5 = ReconfigurableCOMPUTE_DIRECT_Config {
-    cu1: tagged Valid tagged Tag_UnaryMap UnaryMapConfig { opc: NEGATE_BF16, input_idx: 0, output_idx: 0 }, /* no compute node in group */
+    cu1: tagged Valid tagged Tag_UnaryMap UnaryMapConfig { opc: NEGATE_BF16, input_idx: 0, output_idx: 0, constant: 0 }, /* no compute node in group */
     cu2: tagged Invalid /* no compute node in group */,
     id: StreamID{ id:2, compute_type: ComputeType_CU },
     targets: replicate(tagged Valid GlobalPortID{ sid: StreamID{ id:3, compute_type:ComputeType_CU }, pid: 0 }),
@@ -93,7 +93,7 @@ ReconfigurableIO_3META_Config config_0 = ReconfigurableIO_3META_Config {
  };
 
  ReconfigurableCOMPUTE_DIRECT_Config config_7 = ReconfigurableCOMPUTE_DIRECT_Config {
-    cu1: tagged Valid tagged Tag_UnaryMap UnaryMapConfig { opc: NEGATE_BF16, input_idx: 0, output_idx: 0 }, /* no compute node in group */
+    cu1: tagged Valid tagged Tag_UnaryMap UnaryMapConfig { opc: NEGATE_BF16, input_idx: 0, output_idx: 0, constant: 0 }, /* no compute node in group */
     cu2: tagged Invalid /* no compute node in group */,
     id: StreamID{ id:3, compute_type: ComputeType_CU },
     targets: replicate(tagged Valid GlobalPortID{ sid: StreamID{ id:4, compute_type:ComputeType_CU }, pid: 0 }),
@@ -101,7 +101,7 @@ ReconfigurableIO_3META_Config config_0 = ReconfigurableIO_3META_Config {
  };
 
  ReconfigurableCOMPUTE_DIRECT_Config config_8 = ReconfigurableCOMPUTE_DIRECT_Config {
-    cu1: tagged Valid tagged Tag_UnaryMap UnaryMapConfig { opc: NEGATE_BF16, input_idx: 0, output_idx: 0 }, /* no compute node in group */
+    cu1: tagged Valid tagged Tag_UnaryMap UnaryMapConfig { opc: NEGATE_BF16, input_idx: 0, output_idx: 0, constant: 0 }, /* no compute node in group */
     cu2: tagged Invalid /* no compute node in group */,
     id: StreamID{ id:4, compute_type: ComputeType_CU },
     targets: replicate(tagged Valid GlobalPortID{ sid: StreamID{ id:5, compute_type:ComputeType_CU }, pid: 0 }),
@@ -109,7 +109,7 @@ ReconfigurableIO_3META_Config config_0 = ReconfigurableIO_3META_Config {
  };
 
  ReconfigurableCOMPUTE_DIRECT_Config config_9 = ReconfigurableCOMPUTE_DIRECT_Config {
-    cu1: tagged Valid tagged Tag_UnaryMap UnaryMapConfig { opc: NEGATE_BF16, input_idx: 0, output_idx: 0 }, /* no compute node in group */
+    cu1: tagged Valid tagged Tag_UnaryMap UnaryMapConfig { opc: NEGATE_BF16, input_idx: 0, output_idx: 0, constant: 0 }, /* no compute node in group */
     cu2: tagged Invalid /* no compute node in group */,
     id: StreamID{ id:4, compute_type: ComputeType_CU },
     targets: replicate(tagged Valid GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_MU }, pid: 0 }),
