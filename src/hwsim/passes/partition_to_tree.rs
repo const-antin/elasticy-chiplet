@@ -41,6 +41,9 @@ impl PartitionToTreePass {
         for (i, chunk) in outputs.chunks(max_fanout).enumerate() {
             let intermediate_input = ChannelID::new();
             let intermediate_sel = ChannelID::new();
+            // Tree relays carry the same logical data / selector streams.
+            crate::hwsim::graph::channel_provenance::inherit(input, intermediate_input);
+            crate::hwsim::graph::channel_provenance::inherit(sel, intermediate_sel);
             partition_inputs.push(intermediate_input);
             partition_selectors.push(intermediate_sel);
             nodes_vec.push(Box::new(Partition {

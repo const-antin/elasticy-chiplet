@@ -364,7 +364,12 @@ pub fn insert_rank3_bufferize_at_phase_boundaries(
         let tok_loop = ChannelID::new();
 
         let is_select = select_chs.contains(ch);
-        let rank = if is_select { 1 } else { 3 };
+        // Downtiler::visit_bufferize unconditionally bumps every Bufferize rank
+        // by +2 (the two physical tile dims). Insert one rank lower here so the
+        // post-downtile staging buffer lands at rank 4 (not 5); a rank-5 drain
+        // (st >= 5) is too deep for the cross-phase data and never fires,
+        // wedging the phase-1 -> phase-2 handoff.
+        let rank = if is_select { 1 } else { 2 };
 
         let mut buf = Bufferize::new_inlined_streamify_with_tile_size(
             vec![*ch],
@@ -549,7 +554,7 @@ pub fn ensure_port_safe(nodes: &Vec<Box<dyn Node>>, mut groups: PackedGroups) ->
 /// `PackedConfigs.bsv` (same layout as the monolithic binary).
 pub fn run_phased_placement(
     pb_file: &str,
-    par_factor: usize,
+    par_factor: Option<usize>,
     phases: &[PhaseSpec],
     options: GraphLoadOptions,
     out_dir: &str,
@@ -561,9 +566,13 @@ pub fn run_phased_placement(
     let output_name = format!("{out_dir}/graph");
     std::fs::create_dir_all(out_dir).expect("failed to create output directory");
 
+    let par_label = match par_factor {
+        Some(pf) => format!("{pf} (uniform override)"),
+        None => "per-node (from protobuf)".to_string(),
+    };
     println!("\n========================================");
     println!(
-        "Phased PnR: {pb_file}  par_factor={par_factor}  phases={:?}",
+        "Phased PnR: {pb_file}  par_factor={par_label}  phases={:?}",
         phases.iter().map(|p| &p.name).collect::<Vec<_>>()
     );
     println!("========================================");
@@ -581,7 +590,14 @@ pub fn run_phased_placement(
         "Inserted {n_r3} rank-3 Bufferize nodes at phase boundaries (pre-downtile)"
     );
 
-    let mut graph = Downtiler::downtile(nodes, hardware_tile_size, par_factor);
+    // With a uniform override every node gets the same factor; otherwise
+    // honor the per-node `parallel_factor` from the protobuf (same as the
+    // dfsim path), so Parallelize/Deparallelize adapters appear at
+    // parallelism boundaries.
+    let mut graph = match par_factor {
+        Some(pf) => Downtiler::downtile(nodes, hardware_tile_size, pf),
+        None => Downtiler::downtile_heterogeneous(nodes, hardware_tile_size),
+    };
     graph = SiluToExpPass::run(graph);
     graph = ExpToTaylorPass::run(graph);
     let max_fan = 3;
@@ -633,6 +649,25 @@ pub fn run_phased_placement(
         "Groups after port-safe splitting: {} (was {n_packed})",
         safe_packed.len()
     );
+
+    if std::env::var_os("HWSIM_DEBUG_GROUPS").is_some() {
+        for (gi, (name, node_ids, nts)) in safe_packed.iter().enumerate() {
+            if placer::node_type_to_tile_type(nts) == placer::TileType::PMU {
+                let ctx = node_ids.iter()
+                    .filter_map(|&nid| all_nodes[nid].get_meta().context)
+                    .next()
+                    .unwrap_or(0);
+                let labels: Vec<String> = node_ids.iter()
+                    .map(|&nid| {
+                        let dbg = format!("{:?}", all_nodes[nid]);
+                        let kind = dbg.split([' ', '{']).next().unwrap_or("?").to_string();
+                        format!("{}#{}", kind, all_nodes[nid].get_id())
+                    })
+                    .collect();
+                println!("  PMU group {gi} ctx={ctx} ({name}): {:?}", labels);
+            }
+        }
+    }
 
     let (groups, connections) = placer::extract_problem(&all_nodes, &safe_packed);
 
@@ -800,12 +835,24 @@ pub fn run_phased_placement(
             })
             .collect();
 
-        println!(
-            "Phase '{phase_name}' (ctxs {:?}): {} native, {} carry-over reserved",
-            ctx_set,
-            native_indices.len(),
-            reserved_positions.len()
-        );
+        {
+            let mut per_type: HashMap<placer::TileType, usize> = HashMap::new();
+            for g in &phase_groups {
+                *per_type.entry(g.tile_type).or_default() += 1;
+            }
+            let mut reserved_per_type: HashMap<placer::TileType, usize> = HashMap::new();
+            for &(_, _, ty) in &reserved_positions {
+                *reserved_per_type.entry(ty).or_default() += 1;
+            }
+            println!(
+                "Phase '{phase_name}' (ctxs {:?}): {} native, {} carry-over reserved; native per type: {:?}; reserved per type: {:?}",
+                ctx_set,
+                native_indices.len(),
+                reserved_positions.len(),
+                per_type,
+                reserved_per_type
+            );
+        }
 
         let output_name_phase = format!("{out_dir}/graph_phase_{phase_name}");
 

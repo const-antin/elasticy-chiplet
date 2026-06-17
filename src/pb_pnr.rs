@@ -4362,7 +4362,10 @@ attachHover(origNodeEls, el => {{
             let tok_loop = ChannelID::new();
 
             let is_select = select_chs.contains(ch);
-            let rank = if is_select { 1 } else { 3 };
+            // Downtiler bumps every Bufferize rank by +2; insert one lower so
+            // the post-downtile staging buffer is rank 4, not 5 (see
+            // phased_pnr.rs::insert_rank3_bufferize_at_phase_boundaries).
+            let rank = if is_select { 1 } else { 2 };
 
             let mut buf = Bufferize::new_inlined_streamify_with_tile_size(
                 vec![*ch],          // data_inputs

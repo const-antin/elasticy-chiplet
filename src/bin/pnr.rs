@@ -131,18 +131,28 @@ fn run_pipeline(
     // runs the unified post-downtile graph regardless of phase splits
     // (data dependencies between phases naturally serialize the trace).
     let phases = read_phases_from_pb(pb_file);
+    // TEMP: HWSIM_FLAT forces the monolithic (flat, single-phase) path even
+    // when the .pb declares phases — skips phase splitting AND the
+    // phase-boundary rank-3 Bufferize insertion. Used to test whether the
+    // phasing machinery is the deadlock culprit.
+    let force_flat = std::env::var_os("HWSIM_FLAT").is_some();
+    if force_flat {
+        println!("[pnr] HWSIM_FLAT set: forcing monolithic (flat) placement, ignoring {} phase(s)", phases.len());
+    }
+    // When flat is forced, drop phases so the monolithic path below treats the
+    // graph as single-phase (no phase-boundary buffers, no per-phase capacity).
+    let phases = if force_flat { Vec::new() } else { phases };
     if !phases.is_empty() && !dfsim_only {
         println!(
             "[pnr] detected {} phase(s) in {pb_file}: {:?}",
             phases.len(),
             phases.iter().map(|p| p.name.as_str()).collect::<Vec<_>>()
         );
-        // Phased mode requires a uniform par_factor today (the per-phase
-        // annealer reservation math hasn't been generalized to per-node).
-        let pf = par_factor.unwrap_or(1);
+        // None → honor per-node parallel_factor from the protobuf
+        // (heterogeneous downtile, same as the dfsim path).
         run_phased_placement(
             pb_file,
-            pf,
+            par_factor,
             &phases,
             GraphLoadOptions::default(),
             out_dir,

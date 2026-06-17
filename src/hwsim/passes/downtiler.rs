@@ -598,6 +598,9 @@ impl<'a> Downtiler<'a> {
                 self.original_tile_sizes.entry(ch).or_insert(ts.clone());
             }
         }
+        for &ch in &pre_alloc {
+            crate::hwsim::graph::channel_provenance::inherit(input, ch);
+        }
         pre_alloc
     }
 
@@ -641,6 +644,9 @@ impl<'a> Downtiler<'a> {
                         self.original_tile_sizes.entry(o).or_insert(ts.clone());
                     }
                 }
+                for &o in &outputs {
+                    crate::hwsim::graph::channel_provenance::inherit(ch, o);
+                }
                 scattered.push(outputs);
             }
             let mut interleaved = Vec::with_capacity(target_par);
@@ -676,6 +682,7 @@ impl<'a> Downtiler<'a> {
                 if let Some(ts) = self.original_tile_sizes.get(&from_channels[i]).cloned() {
                     self.original_tile_sizes.entry(out).or_insert(ts);
                 }
+                crate::hwsim::graph::channel_provenance::inherit(from_channels[i], out);
                 result.push(out);
             }
             result
@@ -729,6 +736,9 @@ impl<'a> Downtiler<'a> {
             );
             self.channel_map.insert(*orig_out, output_channels[k].clone());
             self.channel_par.insert(*orig_out, pf);
+            for &ch in &output_channels[k] {
+                crate::hwsim::graph::channel_provenance::inherit(*orig_out, ch);
+            }
         }
 
         if let Some(ts) = node.get_tile_size() {
@@ -1260,6 +1270,8 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                     for lane in 0..p {
                         let a_tok_loop = ChannelID::new();
                         let a_rpt_out = ChannelID::new();
+                        // Replayed/retiled A operand still carries the matmul's A input edge.
+                        crate::hwsim::graph::channel_provenance::inherit(a_all[lane], a_rpt_out);
                         let mut a_buf = nodes::Bufferize::new_inlined_streamify_with_tile_size(
                             vec![a_all[lane]], vec![a_tok_loop], vec![a_tok_loop],
                             vec![a_rpt_out], 3, vec![], false, None, next_id(),
@@ -1286,6 +1298,8 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                     for lane in 0..p {
                         let b_tok_loop = ChannelID::new();
                         let b_rpt_out = ChannelID::new();
+                        // Replayed/retiled B operand still carries the matmul's B input edge.
+                        crate::hwsim::graph::channel_provenance::inherit(b_all[lane], b_rpt_out);
                         let mut b_buf = nodes::Bufferize::new_inlined_streamify_with_tile_size(
                             vec![b_all[lane]], vec![b_tok_loop], vec![b_tok_loop],
                             vec![b_rpt_out], 4, vec![], false, None, next_id(),
@@ -1309,6 +1323,12 @@ impl<'a> NodeVisitor for Downtiler<'a> {
 
                     let systolic_outs: Vec<ChannelID> =
                         (0..p).map(|_| ChannelID::new()).collect();
+                    // Each systolic lane output carries the matmul's output edge.
+                    for (m, &so) in systolic_outs.iter().enumerate() {
+                        if let Some(&dst) = out_all.get(m) {
+                            crate::hwsim::graph::channel_provenance::inherit(dst, so);
+                        }
+                    }
 
                     let systolic = nodes::SystolicArray::new_with_tile_size(
                         a_formatted.clone(),

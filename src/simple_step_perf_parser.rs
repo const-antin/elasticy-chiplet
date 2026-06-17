@@ -251,6 +251,9 @@ fn parse_to_nodes_graph_inner(
                 || input_channels.get(&($id, $idx)).unwrap().is_empty()
             {
                 let cid = ChannelID::new();
+                // Record the protobuf origin (producer_op_id, out_stream_idx)
+                // for cross-simulator correlation. See channel_provenance.
+                crate::hwsim::graph::channel_provenance::record(cid, $id, $idx);
                 output_channels
                     .entry(($id, $idx))
                     .or_insert(Vec::new())
@@ -268,6 +271,9 @@ fn parse_to_nodes_graph_inner(
                 || output_channels.get(&($id, $idx)).unwrap().is_empty()
             {
                 let cid = ChannelID::new();
+                // Record the protobuf origin (producer_op_id, out_stream_idx)
+                // for cross-simulator correlation. See channel_provenance.
+                crate::hwsim::graph::channel_provenance::record(cid, $id, $idx);
                 input_channels
                     .entry(($id, $idx))
                     .or_insert(Vec::new())

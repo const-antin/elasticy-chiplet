@@ -625,6 +625,9 @@ pub fn attach_prepack_df_simulation<'a>(
             json!({
                 "graph_edge": format!("{:?}", k),
                 "dam_ch": v.dam_ch,
+                // Cross-simulator correlation tag "{op_id}:{out_idx}"; null for
+                // synthetic edges minted by tree passes / downtiling.
+                "corr_key": crate::hwsim::graph::channel_provenance::corr_key(k),
             })
         })
         .collect();

@@ -935,14 +935,21 @@ pub fn pack_graph_with_templates_ctx(
         groups_for_return.push((tpl.name.clone(), vec![i], tpl.types.clone()));
     }
 
-    // Promote Meta-only groups to PMU_3META_COMPUTE, splitting
-    // multi-node chains into one PMU per Meta node.
-    let pmu_types = vec![NodeType::PMU, NodeType::Meta, NodeType::Meta, NodeType::Meta, NodeType::ElementWise];
+    // Promote Meta-only groups to COMPUTE_DIRECT (CU tile hosts one meta in
+    // its mu1 slot), splitting multi-node chains into one CU per Meta node.
+    // CU tiles are far less contended than PMU tiles; hosting stray metas on
+    // PMU_3META_COMPUTE burns a whole PMU tile per meta and can run the
+    // placer out of PMU tiles on parallelized graphs.
+    let cu_types = vec![NodeType::ElementWise, NodeType::ElementWise, NodeType::Meta];
     let mut promoted: Vec<(String, Vec<usize>, Vec<NodeType>)> = Vec::new();
     for entry in groups_for_return.drain(..) {
-        if entry.2.iter().all(|t| matches!(t, NodeType::Meta)) {
+        // Judge by the ACTUAL node types in the group, not the template's
+        // slot types (a lone Meta packed into PMU_3META_COMPUTE still wastes
+        // a PMU tile).
+        let all_meta = entry.1.iter().all(|&nid| ctx.node_types[nid] == NodeType::Meta);
+        if all_meta {
             for nid in entry.1 {
-                promoted.push(("PMU_3META_COMPUTE".to_string(), vec![nid], pmu_types.clone()));
+                promoted.push(("COMPUTE_DIRECT".to_string(), vec![nid], cu_types.clone()));
             }
         } else {
             promoted.push(entry);
