@@ -1,19 +1,20 @@
 #!/usr/bin/env python3
 """
-Emit `{file_path_id}.hex` for hwsim pre-pack LinearAddressReader.
+Emit `{file_path_id}.hex` for hwsim pre-pack LinearAddressReader / SelectGen.
 
 With `--plan` (written by `pnr --dfsim-only` from the post-downtile graph), each
-file has `total_tiles` lines of big-endian float32 hex (8 chars / line), matching
-Rust `load_hex_u128_lines` + `derive_meta`.
-
-Without `--plan`, derives tile counts from protobuf `out_shape_tiled` only; that
-can disagree with downtiling — prefer `--plan` for dfsim.
+entry has `file_path_id`, `total_tiles`, and optional `reader_kind`:
+  - `address_reader` (default): f32 big-endian hex from `LinearOffChipLoad_{id}.npy`
+  - `select_gen`: u128 multihot hex from `SelectGen_{id}.npy`
 
 Usage:
   python3 scripts/emit_dfsim_reader_hex.py --out-dir DIR --pb graph.pb --plan dfsim_reader_hex_plan.json
 
-  # Decoupled from LinearOffChipLoad_*.npy length (e.g. post-downtile tile count ≫ tensor size):
-  python3 scripts/emit_dfsim_reader_hex.py ... --plan PLAN.json --random [--random-seed 42]
+  # Random f32 placeholders (default when neither --from-npy nor --random given):
+  python3 scripts/emit_dfsim_reader_hex.py ... --plan PLAN.json --random
+
+  # Real compile-time sidecars (run_flow --dfsim-real-hex / HWSIM_DFSIM_REAL_HEX=1):
+  python3 scripts/emit_dfsim_reader_hex.py ... --plan PLAN.json --from-npy
 """
 
 from __future__ import annotations
@@ -25,6 +26,9 @@ import sys
 from pathlib import Path
 
 import numpy as np
+
+# 128-bit multihot selectors (matches hwsim_ser select_gen_hex_len = 128 // 4).
+SELECT_GEN_HEX_WIDTH = 32
 
 
 def _repo_root() -> Path:
@@ -70,6 +74,83 @@ def _random_f32_tiles(n_tiles: int, seed: int, oid: int) -> np.ndarray:
     return rng.standard_normal(n_tiles).astype(np.float32)
 
 
+def _npy_path_for_reader(out_dir: Path, oid: int, reader_kind: str) -> Path:
+    if reader_kind == "select_gen":
+        return out_dir / f"SelectGen_{oid}.npy"
+    return out_dir / f"LinearOffChipLoad_{oid}.npy"
+
+
+def _multihot_row_to_hex(row: np.ndarray, hex_width: int = SELECT_GEN_HEX_WIDTH) -> str:
+    bits = "".join("1" if int(v) > 0 else "0" for v in row.ravel())
+    value = int(bits, 2) if bits else 0
+    return f"{value:0{hex_width}x}"
+
+
+def _multihot_npy_to_hex_lines(arr: np.ndarray, n_tiles: int, oid: int) -> list[str]:
+    if arr.ndim == 1:
+        rows = arr.reshape(1, -1)
+    else:
+        rows = arr.reshape(arr.shape[0], -1)
+    if rows.shape[0] < n_tiles:
+        raise ValueError(
+            f"SelectGen id={oid}: plan needs {n_tiles} tiles but npy has {rows.shape[0]} rows"
+        )
+    return [_multihot_row_to_hex(rows[i]) for i in range(n_tiles)]
+
+
+def _emit_spec(
+    out_dir: Path,
+    spec: dict,
+    *,
+    random_readers: bool,
+    random_seed: int,
+) -> Path | None:
+    oid = int(spec["file_path_id"])
+    n_tiles = int(spec["total_tiles"])
+    reader_kind = spec.get("reader_kind", "address_reader")
+    hex_path = out_dir / f"{oid}.hex"
+
+    if random_readers:
+        if reader_kind == "select_gen":
+            print(
+                f"[emit_dfsim_reader_hex] skip id={oid}: SelectGen needs --from-npy "
+                "(random multihot not supported)",
+                file=sys.stderr,
+            )
+            return None
+        vals_f = _random_f32_tiles(n_tiles, random_seed, oid)
+        lines = [_f32_hex_line(float(v)) for v in vals_f]
+        src = "random"
+    else:
+        npy_path = _npy_path_for_reader(out_dir, oid, reader_kind)
+        if not npy_path.is_file():
+            print(
+                f"[emit_dfsim_reader_hex] skip id={oid}: missing {npy_path.name}",
+                file=sys.stderr,
+            )
+            return None
+        arr = np.load(npy_path)
+        if reader_kind == "select_gen":
+            lines = _multihot_npy_to_hex_lines(arr, n_tiles, oid)
+            src = npy_path.name
+        elif arr.dtype == np.uint64:
+            flat = arr.astype(np.uint64).ravel().astype(np.float64)
+            vals_f = _values_for_n_tiles(flat, n_tiles, oid).astype(np.float32)
+            lines = [_f32_hex_line(float(v)) for v in vals_f]
+            src = npy_path.name
+        else:
+            flat = arr.astype(np.float32).ravel()
+            vals_f = _values_for_n_tiles(flat, n_tiles, oid)
+            lines = [_f32_hex_line(float(v)) for v in vals_f]
+            src = npy_path.name
+
+    if len(lines) != n_tiles:
+        raise RuntimeError(f"id={oid}: expected {n_tiles} lines, got {len(lines)}")
+    hex_path.write_text("\n".join(lines) + "\n")
+    print(f"[emit_dfsim_reader_hex] {src} → {hex_path.name} ({n_tiles} tiles)")
+    return hex_path
+
+
 def emit_from_plan(
     out_dir: Path,
     plan_path: Path,
@@ -82,38 +163,14 @@ def emit_from_plan(
         raise ValueError("plan must be a JSON array")
     written: list[Path] = []
     for spec in specs:
-        oid = int(spec["file_path_id"])
-        n_tiles = int(spec["total_tiles"])
-        npy_path = out_dir / f"LinearOffChipLoad_{oid}.npy"
-        if random_readers:
-            vals_f = _random_f32_tiles(n_tiles, random_seed, oid)
-            src = "random"
-        else:
-            if not npy_path.is_file():
-                print(
-                    f"[emit_dfsim_reader_hex] skip id={oid}: missing {npy_path.name}",
-                    file=sys.stderr,
-                )
-                continue
-            arr = np.load(npy_path)
-            if arr.dtype == np.uint64:
-                flat = arr.astype(np.uint64).ravel().astype(np.float64)
-                vals_f = _values_for_n_tiles(flat, n_tiles, oid).astype(np.float32)
-            else:
-                flat = arr.astype(np.float32).ravel()
-                vals_f = _values_for_n_tiles(flat, n_tiles, oid)
-
-        hex_path = out_dir / f"{oid}.hex"
-        lines = [_f32_hex_line(float(v)) for v in vals_f]
-        if len(lines) != n_tiles:
-            raise RuntimeError(f"id={oid}: expected {n_tiles} lines, got {len(lines)}")
-        hex_path.write_text("\n".join(lines) + "\n")
-        written.append(hex_path)
-        print(
-            f"[emit_dfsim_reader_hex] {src} → {hex_path.name} ({n_tiles} tiles)"
-            if random_readers
-            else f"[emit_dfsim_reader_hex] {npy_path.name} → {hex_path.name} ({n_tiles} tiles)"
+        path = _emit_spec(
+            out_dir,
+            spec,
+            random_readers=random_readers,
+            random_seed=random_seed,
         )
+        if path is not None:
+            written.append(path)
     return written
 
 
@@ -136,41 +193,37 @@ def emit_from_pb(
     graph.ParseFromString(pb_path.read_bytes())
     written: list[Path] = []
     for op in graph.operators:
-        if op.WhichOneof("op_type") != "linear_off_chip_load":
-            continue
-        load = op.linear_off_chip_load
-        oid = int(op.id)
-        out_shape = [int(x) for x in load.out_shape_tiled]
-        n_tiles = _total_tiles_from_out_shape(out_shape)
-        npy_path = out_dir / f"LinearOffChipLoad_{oid}.npy"
-        if random_readers:
-            vals_f = _random_f32_tiles(n_tiles, random_seed, oid)
-            src = "random"
+        op_type = op.WhichOneof("op_type")
+        if op_type == "linear_off_chip_load":
+            load = op.linear_off_chip_load
+            oid = int(op.id)
+            out_shape = [int(x) for x in load.out_shape_tiled]
+            n_tiles = _total_tiles_from_out_shape(out_shape)
+            spec = {
+                "file_path_id": oid,
+                "total_tiles": n_tiles,
+                "reader_kind": "address_reader",
+            }
+        elif op_type == "select_gen" and not random_readers:
+            sg = op.select_gen
+            oid = int(op.id)
+            out_shape = [int(x) for x in sg.tensor_shape_tiled]
+            n_tiles = _total_tiles_from_out_shape(out_shape)
+            spec = {
+                "file_path_id": oid,
+                "total_tiles": n_tiles,
+                "reader_kind": "select_gen",
+            }
         else:
-            if not npy_path.is_file():
-                print(
-                    f"[emit_dfsim_reader_hex] skip op id={oid}: missing {npy_path.name}",
-                    file=sys.stderr,
-                )
-                continue
-            arr = np.load(npy_path)
-            if arr.dtype == np.uint64:
-                flat = arr.astype(np.uint64).ravel().astype(np.float64)
-                vals_f = _values_for_n_tiles(flat, n_tiles, oid).astype(np.float32)
-            else:
-                flat = arr.astype(np.float32).ravel()
-                vals_f = _values_for_n_tiles(flat, n_tiles, oid)
-        hex_path = out_dir / f"{oid}.hex"
-        lines = [_f32_hex_line(float(v)) for v in vals_f]
-        if len(lines) != n_tiles:
-            raise RuntimeError(f"id={oid}: expected {n_tiles} lines, got {len(lines)}")
-        hex_path.write_text("\n".join(lines) + "\n")
-        written.append(hex_path)
-        print(
-            f"[emit_dfsim_reader_hex] {src} → {hex_path.name} ({n_tiles} tiles)"
-            if random_readers
-            else f"[emit_dfsim_reader_hex] {npy_path.name} → {hex_path.name} ({n_tiles} tiles)"
+            continue
+        path = _emit_spec(
+            out_dir,
+            spec,
+            random_readers=random_readers,
+            random_seed=random_seed,
         )
+        if path is not None:
+            written.append(path)
     return written
 
 
@@ -205,7 +258,7 @@ def emit_dfsim_reader_hex(
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Emit {id}.hex for LinearOffChipLoad (dfsim / LinearAddressReader)"
+        description="Emit {id}.hex for dfsim LinearAddressReader / SelectGen"
     )
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--pb", type=Path, required=True)
@@ -218,7 +271,12 @@ def main() -> None:
     parser.add_argument(
         "--random",
         action="store_true",
-        help="Ignore tensor .npy; emit N(0,1) f32 samples (one per post-downtile stream tile)",
+        help="Ignore tensor .npy; emit N(0,1) f32 samples for AddressReaders only",
+    )
+    parser.add_argument(
+        "--from-npy",
+        action="store_true",
+        help="Load compile-time .npy sidecars (LinearOffChipLoad + SelectGen multihot)",
     )
     parser.add_argument(
         "--random-seed",
@@ -227,14 +285,19 @@ def main() -> None:
         help="Base RNG seed when --random (per reader id is mixed in)",
     )
     args = parser.parse_args()
+    if args.random and args.from_npy:
+        print("error: --random and --from-npy are mutually exclusive", file=sys.stderr)
+        sys.exit(1)
     if not args.pb.is_file():
         print(f"error: missing {args.pb}", file=sys.stderr)
         sys.exit(1)
+    # Default to --random when neither flag given (backward compatible).
+    random_readers = args.random or not args.from_npy
     emit_dfsim_reader_hex(
         args.out_dir.resolve(),
         args.pb.resolve(),
         args.plan,
-        random_readers=args.random,
+        random_readers=random_readers,
         random_seed=args.random_seed,
     )
 

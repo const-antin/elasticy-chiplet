@@ -528,6 +528,18 @@ def _backfill_context_from_events(graph_data: dict, events: list[dict]) -> bool:
     return True
 
 
+def _canonical_compute_input_ch(node: dict) -> int | None:
+    """Input channel to count for achieved FLOPs (one credit per operator firing).
+
+    Binary ops (Map, AccumBigTile) receive one Tile per input channel per firing;
+    attributing full FLOPs on every input channel double-counts work.
+    """
+    ins = [int(c) for c in node.get("in_channels", [])]
+    if not ins:
+        return None
+    return min(ins)
+
+
 def _dfsim_peak_compute(graph_data: dict) -> tuple[int, int, bool, bool, dict[int, int]]:
     """Return (max_phase_peak, sum_all_nodes_peak, has_phases, inferred, per_ctx)."""
     tile_size = get_dfsim_tile_size(graph_data)
@@ -546,18 +558,6 @@ def _dfsim_peak_compute(graph_data: dict) -> tuple[int, int, bool, bool, dict[in
     inferred = bool(graph_data.get("context_inferred"))
     peak = max(per_ctx.values(), default=peak_sum) if has_phases else peak_sum
     return peak, peak_sum, has_phases, inferred, per_ctx
-
-
-def _canonical_compute_input_ch(node: dict) -> int | None:
-    """Input channel to count for achieved FLOPs (one credit per operator firing).
-
-    Binary ops (Map, AccumBigTile) receive one Tile per input channel per firing;
-    attributing full FLOPs on every input channel double-counts work.
-    """
-    ins = [int(c) for c in node.get("in_channels", [])]
-    if not ins:
-        return None
-    return min(ins)
 
 
 def _dfsim_roofline(graph_data: dict, events: list[dict]) -> dict:
@@ -642,6 +642,7 @@ def _dfsim_roofline(graph_data: dict, events: list[dict]) -> dict:
 
     return {
         "name": name,
+        "sim_key": "dfsim",
         "tile_size": tile_size,
         "peak_compute": peak_compute,
         "peak_compute_sum": peak_compute_sum,
@@ -876,6 +877,7 @@ def _step_roofline_from_trace(
 
     return {
         "name": "step_perf",
+        "sim_key": "step_perf",
         "tile_size": max_tile_dim or get_dfsim_tile_size({}),
         "peak_compute": peak_compute,
         "peak_bw": peak_bw,
@@ -908,6 +910,7 @@ def _step_roofline_legacy(config: dict, golden: dict) -> dict:
 
     return {
         "name": "step_perf (legacy)",
+        "sim_key": "step_perf",
         "tile_size": max(m, k, n),
         "peak_compute": compute_bw,
         "peak_bw": peak_hbm_bw,
@@ -1035,6 +1038,7 @@ def _elasticy_roofline(graph_data: dict, dfsim_events: list[dict],
 
     return {
         "name": "elasticy",
+        "sim_key": "elasticy",
         "tile_size": tile_size,
         "peak_compute": peak_compute,
         "peak_bw": peak_bw,
@@ -1044,6 +1048,119 @@ def _elasticy_roofline(graph_data: dict, dfsim_events: list[dict],
         "achieved": achieved,
         "oi": oi,
         "utilization_pct": utilization,
+    }
+
+
+_ROOFLINE_COLORS = {"step_perf": "#1f77b4", "dfsim": "#ff7f0e", "elasticy": "#2ca02c"}
+
+
+def _roofline_sim_color(name: str) -> str:
+    if name.startswith("step_perf"):
+        return _ROOFLINE_COLORS["step_perf"]
+    if name.startswith("dfsim"):
+        return _ROOFLINE_COLORS["dfsim"]
+    if name.startswith("elasticy"):
+        return _ROOFLINE_COLORS["elasticy"]
+    return "#999"
+
+
+def _roofline_ceiling_xy(
+    peak_compute: float, peak_bw: float, oi_min: float, oi_max: float
+) -> tuple[list[float], list[float]]:
+    ridge = peak_compute / peak_bw if peak_bw > 0 else oi_max
+    xs: list[float] = []
+    ys: list[float] = []
+    x = oi_min
+    while x < ridge:
+        xs.append(x)
+        ys.append(peak_bw * x)
+        x *= 1.2
+    xs.append(ridge)
+    ys.append(peak_compute)
+    x = ridge * 1.2
+    while x <= oi_max:
+        xs.append(x)
+        ys.append(peak_compute)
+        x *= 1.2
+    return xs, ys
+
+
+def _roofline_trace_pair(
+    sim: dict, oi_min: float, oi_max: float
+) -> list[dict]:
+    col = _roofline_sim_color(sim["name"])
+    xs, ys = _roofline_ceiling_xy(sim["peak_compute"], sim["peak_bw"], oi_min, oi_max)
+    traces = [{
+        "x": xs, "y": ys, "mode": "lines",
+        "name": f"{sim['name']} ceiling",
+        "line": {"color": col, "width": 2, "dash": "dash"},
+        "type": "scatter",
+    }]
+    if sim["oi"] != float("inf"):
+        traces.append({
+            "x": [sim["oi"]], "y": [sim["achieved"]],
+            "mode": "markers+text",
+            "name": f"{sim['name']} achieved",
+            "marker": {"color": col, "size": 12, "symbol": "star"},
+            "text": [f"{sim['name']}<br>{sim['achieved']:.1f} F/c"],
+            "textposition": "top center",
+            "type": "scatter",
+        })
+    return traces
+
+
+def _roofline_table_row(sim: dict) -> str:
+    peak_cell = f"{sim['peak_compute']}"
+    if sim.get("phased") and sim.get("peak_compute_sum"):
+        peak_cell += (
+            f"<br><span style=\"font-size:11px;color:#666\">"
+            f"(sum all nodes: {sim['peak_compute_sum']})</span>"
+        )
+    util_cell = (
+        f"{sim['utilization_pct']:.1f}%"
+        if sim.get("utilization_pct") is not None
+        else ""
+    )
+    oi_cell = f"{sim['oi']:.2f}" if sim["oi"] != float("inf") else "∞"
+    return f"""<tr data-sim-key="{sim.get('sim_key', '')}">
+  <td><b>{sim['name']}</b></td>
+  <td>{sim['tile_size']}</td>
+  <td>{peak_cell}</td>
+  <td>{sim['peak_bw']:.0f}</td>
+  <td>{sim['total_flops']:,}</td>
+  <td>{sim['total_bytes']:,}</td>
+  <td>{sim['cycles']}</td>
+  <td>{sim['achieved']:.1f}</td>
+  <td>{util_cell}</td>
+  <td>{oi_cell}</td>
+</tr>"""
+
+
+def _serialize_roofline_payload(
+    simulators: list[dict], oi_min: float, oi_max: float
+) -> dict:
+    payload_sims = []
+    for sim in simulators:
+        payload_sims.append({
+            "name": sim["name"],
+            "sim_key": sim.get("sim_key", ""),
+            "tile_size": sim["tile_size"],
+            "peak_compute": sim["peak_compute"],
+            "peak_compute_sum": sim.get("peak_compute_sum"),
+            "peak_bw": sim["peak_bw"],
+            "total_flops": sim["total_flops"],
+            "total_bytes": sim["total_bytes"],
+            "cycles": sim["cycles"],
+            "achieved": sim["achieved"],
+            "oi": None if sim["oi"] == float("inf") else sim["oi"],
+            "utilization_pct": sim.get("utilization_pct"),
+            "phased": sim.get("phased", False),
+        })
+    return {
+        "simulators": payload_sims,
+        "oi_min": oi_min,
+        "oi_max": oi_max,
+        "colors": _ROOFLINE_COLORS,
     }
 
 
@@ -1078,17 +1195,6 @@ def build_roofline(out_dir: Path, dest: Path) -> None:
         print("  [viz] skipping roofline: no simulator data")
         return
 
-    colors = {"step_perf": "#1f77b4", "dfsim": "#ff7f0e", "elasticy": "#2ca02c"}
-
-    def _sim_color(name: str) -> str:
-        if name.startswith("step_perf"):
-            return colors["step_perf"]
-        if name.startswith("dfsim"):
-            return colors["dfsim"]
-        if name.startswith("elasticy"):
-            return colors["elasticy"]
-        return "#999"
-
     all_oi = [s["oi"] for s in simulators if s["oi"] != float("inf")]
     if not all_oi:
         print("  [viz] skipping roofline: no valid OI data")
@@ -1103,90 +1209,147 @@ def build_roofline(out_dir: Path, dest: Path) -> None:
 
     oi_min = max(oi_min, 0.01)
 
-    traces_js = []
-    annotations_js = []
-
+    traces: list[dict] = []
     for sim in simulators:
-        col = _sim_color(sim["name"])
-        pc = sim["peak_compute"]
-        bw = sim["peak_bw"]
-        ridge = pc / bw if bw > 0 else oi_max
+        traces.extend(_roofline_trace_pair(sim, oi_min, oi_max))
 
-        xs = []
-        ys = []
-
-        x = oi_min
-        while x < ridge:
-            xs.append(x)
-            ys.append(bw * x)
-            x *= 1.2
-        xs.append(ridge)
-        ys.append(pc)
-        x = ridge * 1.2
-        while x <= oi_max:
-            xs.append(x)
-            ys.append(pc)
-            x *= 1.2
-
-        traces_js.append(json.dumps({
-            "x": xs, "y": ys, "mode": "lines",
-            "name": f"{sim['name']} ceiling",
-            "line": {"color": col, "width": 2, "dash": "dash"},
-            "type": "scatter",
-        }))
-
-        if sim["oi"] != float("inf"):
-            traces_js.append(json.dumps({
-                "x": [sim["oi"]], "y": [sim["achieved"]],
-                "mode": "markers+text",
-                "name": f"{sim['name']} achieved",
-                "marker": {"color": col, "size": 12, "symbol": "star"},
-                "text": [f"{sim['name']}<br>{sim['achieved']:.1f} F/c"],
-                "textposition": "top center",
-                "type": "scatter",
-            }))
-
-    layout = json.dumps({
+    layout = {
         "title": "Cross-Simulator Roofline Model",
         "xaxis": {"title": "Operational Intensity (FLOPs/byte)", "type": "log"},
         "yaxis": {"title": "Performance (FLOPs/cycle)", "type": "log"},
         "hovermode": "closest",
         "legend": {"x": 0.01, "y": 0.99},
-    })
+    }
 
     table_rows = ""
     for sim in simulators:
-        peak_cell = f"{sim['peak_compute']}"
-        if sim.get("phased") and sim.get("peak_compute_sum"):
-            peak_cell += (
-                f"<br><span style=\"font-size:11px;color:#666\">"
-                f"(sum all nodes: {sim['peak_compute_sum']})</span>"
-            )
-        util_cell = (
-            f"{sim['utilization_pct']:.1f}%"
-            if sim.get("utilization_pct") is not None
-            else ""
-        )
-        table_rows += f"""<tr>
-  <td><b>{sim['name']}</b></td>
-  <td>{sim['tile_size']}</td>
-  <td>{peak_cell}</td>
-  <td>{sim['peak_bw']:.0f}</td>
-  <td>{sim['total_flops']:,}</td>
-  <td>{sim['total_bytes']:,}</td>
-  <td>{sim['cycles']}</td>
-  <td>{sim['achieved']:.1f}</td>
-  <td>{util_cell}</td>
-  <td>{sim['oi']:.2f}</td>
-</tr>"""
+        table_rows += _roofline_table_row(sim)
 
-    body = f"""<div id="roofline" style="width:100%;height:600px"></div>
+    payload = _serialize_roofline_payload(simulators, oi_min, oi_max)
+    payload_json = json.dumps(payload)
+
+    sim_checks = []
+    sim_labels = {"step_perf": "step_perf", "dfsim": "dfsim", "elasticy": "elasticy"}
+    for sim in simulators:
+        key = sim.get("sim_key", "")
+        label = sim_labels.get(key, sim["name"])
+        color = _ROOFLINE_COLORS.get(key, "#999")
+        sim_checks.append(
+            f'<label class="sim-toggle">'
+            f'<input type="checkbox" class="sim-cb" data-sim-key="{key}" checked> '
+            f'<span class="sim-swatch" style="background:{color}"></span>'
+            f'<span>{label}</span>'
+            f"</label>"
+        )
+    sim_panel = f"""
+<div class="sim-panel">
+  <span class="sim-panel-label">Show simulators:</span>
+  {"".join(sim_checks)}
+</div>"""
+
+    body = f"""{sim_panel}
+<div id="roofline" style="width:100%;height:600px"></div>
 <script src="{PLOTLY_CDN}"></script>
 <script>
-Plotly.newPlot('roofline', [{",".join(traces_js)}], {layout});
+const ROOFLINE = {payload_json};
+
+function simColor(name) {{
+  if (name.startsWith('step_perf')) return ROOFLINE.colors.step_perf;
+  if (name.startsWith('dfsim')) return ROOFLINE.colors.dfsim;
+  if (name.startsWith('elasticy')) return ROOFLINE.colors.elasticy;
+  return '#999';
+}}
+
+function selectedSimKeys() {{
+  return new Set(
+    Array.from(document.querySelectorAll('.sim-cb:checked')).map(el => el.dataset.simKey)
+  );
+}}
+
+function ceilingXY(peakCompute, peakBw, oiMin, oiMax) {{
+  const ridge = peakBw > 0 ? peakCompute / peakBw : oiMax;
+  const xs = [], ys = [];
+  let x = oiMin;
+  while (x < ridge) {{
+    xs.push(x);
+    ys.push(peakBw * x);
+    x *= 1.2;
+  }}
+  xs.push(ridge);
+  ys.push(peakCompute);
+  x = ridge * 1.2;
+  while (x <= oiMax) {{
+    xs.push(x);
+    ys.push(peakCompute);
+    x *= 1.2;
+  }}
+  return {{xs, ys}};
+}}
+
+function buildTraces() {{
+  const selected = selectedSimKeys();
+  const traces = [];
+  ROOFLINE.simulators.forEach(sim => {{
+    if (!selected.has(sim.sim_key)) return;
+    const col = simColor(sim.name);
+    const {{xs, ys}} = ceilingXY(sim.peak_compute, sim.peak_bw, ROOFLINE.oi_min, ROOFLINE.oi_max);
+    traces.push({{
+      x: xs, y: ys, mode: 'lines',
+      name: sim.name + ' ceiling',
+      line: {{color: col, width: 2, dash: 'dash'}},
+      type: 'scatter',
+    }});
+    if (sim.oi != null && isFinite(sim.oi)) {{
+      traces.push({{
+        x: [sim.oi], y: [sim.achieved],
+        mode: 'markers+text',
+        name: sim.name + ' achieved',
+        marker: {{color: col, size: 12, symbol: 'star'}},
+        text: [sim.name + '<br>' + sim.achieved.toFixed(1) + ' F/c'],
+        textposition: 'top center',
+        type: 'scatter',
+      }});
+    }}
+  }});
+  return traces;
+}}
+
+function refreshRoofline() {{
+  const selected = selectedSimKeys();
+  Plotly.react('roofline', buildTraces(), {{
+    title: 'Cross-Simulator Roofline Model',
+    xaxis: {{title: 'Operational Intensity (FLOPs/byte)', type: 'log'}},
+    yaxis: {{title: 'Performance (FLOPs/cycle)', type: 'log'}},
+    hovermode: 'closest',
+    legend: {{x: 0.01, y: 0.99}},
+  }});
+  document.querySelectorAll('#summary-table tr[data-sim-key]').forEach(row => {{
+    row.style.display = selected.has(row.dataset.simKey) ? '' : 'none';
+  }});
+}}
+
+Plotly.newPlot('roofline', {json.dumps(traces)}, {json.dumps(layout)});
+document.querySelectorAll('.sim-cb').forEach(cb => {{
+  cb.addEventListener('change', refreshRoofline);
+}});
 </script>
+<style>
+.sim-panel {{
+  display:flex; flex-wrap:wrap; align-items:center; gap:12px 20px;
+  margin-bottom:14px; padding:10px 12px;
+  border:1px solid #ddd; border-radius:6px; background:#fff;
+}}
+.sim-panel-label {{ font-weight:600; font-size:14px; }}
+.sim-toggle {{
+  display:inline-flex; align-items:center; gap:6px;
+  font-size:14px; cursor:pointer;
+}}
+.sim-swatch {{
+  width:14px; height:14px; border-radius:3px; border:1px solid #999;
+}}
+</style>
 <h3>Roofline Summary</h3>
-<table border="1" cellpadding="6" cellspacing="0" style="border-collapse:collapse;font-size:14px">
+<table id="summary-table" border="1" cellpadding="6" cellspacing="0" style="border-collapse:collapse;font-size:14px">
 <tr><th>Simulator</th><th>Tile Size</th><th>Peak Compute<br>(F/cycle)</th><th>Peak BW<br>(B/cycle)</th>
 <th>Total FLOPs</th><th>Total Bytes</th><th>Cycles</th><th>Achieved<br>(F/cycle)</th><th>Util vs peak</th><th>OI<br>(F/byte)</th></tr>
 {table_rows}

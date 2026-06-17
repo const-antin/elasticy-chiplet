@@ -430,7 +430,20 @@ def stage_elasticy(out_dir: Path) -> tuple[bool, Path | None]:
     if rc != 0:
         return False, None
 
-    # Phase B: full system simulation — capture output for [AW_TRACE …] parsing
+    # Phase B: full system simulation — capture output for [AW_TRACE …] parsing.
+    # `make b_sim` only RUNS the binary; build it first (incremental no-op
+    # when up to date, and required after a clean build tree).
+    print("  Phase B: building full system simulator")
+    rc = run(
+        ["make", "b_compile", "b_link",
+         "TOPFILE=src/System/ModernHeteroSystem.bsv",
+         "TOPMODULE=mkModernHeteroSystemTest"],
+        cwd=elasticy_dir,
+        env={"LC_ALL": "C", "LANG": "C"},
+    )
+    if rc != 0:
+        return False, None
+
     print("  Phase B: full system simulation")
     rc = run(
         ["make", "b_sim",

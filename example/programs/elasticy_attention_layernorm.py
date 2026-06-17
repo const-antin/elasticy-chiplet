@@ -6,6 +6,8 @@ Exposes build_graph(seed) -> MultiDiGraph for example tooling (see tiny_linear.p
 
 from __future__ import annotations
 
+import os
+
 import numpy as np
 import torch
 from networkx import MultiDiGraph
@@ -31,6 +33,14 @@ OUTPUT_STEM = "elasticy_attention_layernorm"
 
 DEFAULT_SEED = 42
 
+# Parallelization factor for the matmul stages; override with
+# ATTN_PARALLEL_FACTOR=1 to build the unparallelized graph.
+PARALLEL_FACTOR = int(os.environ.get("ATTN_PARALLEL_FACTOR", "2"))
+
+# ATTN_SMALL_DIMS=1 switches to the small problem size (n=64, tile_n=32)
+# so Bluesim runs finish quickly; default keeps the large dims below.
+SMALL_DIMS = os.environ.get("ATTN_SMALL_DIMS", "0") == "1"
+
 # Execution phases (group_id == phase index). The fabric reconfigures
 # between phases at runtime; phase boundaries are derived from group_id.
 PHASE_QKV = 1
@@ -55,13 +65,22 @@ def build_graph(seed: int = DEFAULT_SEED) -> MultiDiGraph:
     LAYERNORM = PHASE_ATTN
 
     # Input configuration
-    n = 64  # We can vary this and use it for the same configuration
-    d = 512
-    d_qkv = 512
+    if SMALL_DIMS:
+        n = 64
+        d = 512
+        d_qkv = 512
 
-    tile_n = 32
-    tile_d = d
-    tile_d_qkv = 32
+        tile_n = 32
+        tile_d = d
+        tile_d_qkv = 32
+    else:
+        n = 1024  # We can vary this and use it for the same configuration
+        d = 1024
+        d_qkv = 1024
+
+        tile_n = 512
+        tile_d = 512
+        tile_d_qkv = 512
 
     # Input & Weight creation
     x_tensor = torch.randn(n, d)
@@ -121,7 +140,7 @@ def build_graph(seed: int = DEFAULT_SEED) -> MultiDiGraph:
         write_back_mu=True,
         compute_bw=1024,
         group_id=QK_GEN,
-        parallel_factor=2,
+        parallel_factor=PARALLEL_FACTOR,
     )
 
     # bufferzie q
@@ -163,7 +182,7 @@ def build_graph(seed: int = DEFAULT_SEED) -> MultiDiGraph:
         write_back_mu=True,
         compute_bw=1024,
         group_id=QK_GEN,
-        parallel_factor=2,
+        parallel_factor=PARALLEL_FACTOR,
     )
 
     # bufferzie k
@@ -224,7 +243,7 @@ def build_graph(seed: int = DEFAULT_SEED) -> MultiDiGraph:
         write_back_mu=True,
         compute_bw=1024,
         group_id=QKT,
-        parallel_factor=2,
+        parallel_factor=PARALLEL_FACTOR,
     )
 
     # ========================= softmax(qkt) =========================
@@ -367,7 +386,7 @@ def build_graph(seed: int = DEFAULT_SEED) -> MultiDiGraph:
         write_back_mu=True,
         compute_bw=1024,
         group_id=V_GEN,
-        parallel_factor=2,
+        parallel_factor=PARALLEL_FACTOR,
     )
 
     # Bufferize
@@ -419,7 +438,7 @@ def build_graph(seed: int = DEFAULT_SEED) -> MultiDiGraph:
         write_back_mu=True,
         compute_bw=1024,
         group_id=MUL_V,
-        parallel_factor=2
+        parallel_factor=PARALLEL_FACTOR
     )
 
     # ========================= LayerNorm =========================
