@@ -108,8 +108,9 @@ module mkHandshakeFabricBridgeTest(Empty);
     SendCommit#(ChannelMessageBits) fabric_get = fifoSource(fabric_out_src);
 
     // ---- Device under test ----
+    // Large chip dimensions so the single-chip target maps to scheduler corner (0,0).
     Empty bridge <- mkHandshakeFabricBridge(
-        my_loc, 2,
+        my_loc, 2, 100, 100,
         unit_send, unit_recv,
         all_poh, gpr,
         fabric_recv, fabric_get);
@@ -134,7 +135,8 @@ module mkHandshakeFabricBridgeTest(Empty);
         // ---------- Leg A: output handshake request -> Tag_Request to (0,0) ----------
         action
             req_src[2].enq(tagged Tag_Request RequestType {
-                request_id: target, location: requester_loc, ctr: 5, requester_port: 0 });
+                request_id: target, location: requester_loc, ctr: 5, requester_port: 0,
+                target_location: Location { x: 7, y: 1 } });
         endaction
         while (!fabric_in_cap.notEmpty) noAction;
         action

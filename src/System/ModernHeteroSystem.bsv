@@ -47,6 +47,16 @@ interface ModernHeteroSystem;
     interface Scheduler#(NUM_PMU, MAX_STREAM_IDS_PER_TYPE, ReconfigurablePMU_3META_COMPUTE_Config) sched_pmu;
     method Bool is_initialized;
     method Action print_all_pmu_stats();
+    // Cross-chip boundary edge ports (data + credit), re-exported from the interconnect
+    // so mkMultiChipSystem can wire neighbor tiles through FIFOs.
+    interface Vector#(HETERO_IC_HEIGHT, VCRouterEdge#(ChannelMessageBits)) data_edge_left;
+    interface Vector#(HETERO_IC_HEIGHT, VCRouterEdge#(ChannelMessageBits)) data_edge_right;
+    interface Vector#(HETERO_IC_WIDTH,  VCRouterEdge#(ChannelMessageBits)) data_edge_top;
+    interface Vector#(HETERO_IC_WIDTH,  VCRouterEdge#(ChannelMessageBits)) data_edge_bottom;
+    interface Vector#(HETERO_IC_HEIGHT, VCRouterEdge#(Credit)) credit_edge_left;
+    interface Vector#(HETERO_IC_HEIGHT, VCRouterEdge#(Credit)) credit_edge_right;
+    interface Vector#(HETERO_IC_WIDTH,  VCRouterEdge#(Credit)) credit_edge_top;
+    interface Vector#(HETERO_IC_WIDTH,  VCRouterEdge#(Credit)) credit_edge_bottom;
 endinterface
 
 Integer n_io  = valueOf(NUM_IO);
@@ -61,10 +71,20 @@ function FIFOF#(Bool) get_done_cu(ReconfigurableCOMPUTE_DIRECT x) = x.done;
 function FIFOF#(Bool) get_done_mmu(ReconfigurableMATMUL_0PRE_0POST x) = x.done;
 function FIFOF#(Bool) get_done_pmu(ReconfigurablePMU_3META_COMPUTE x) = x.done;
 
+// x_off/y_off place this tile into the larger multi-chip absolute coordinate grid.
+// Interconnect array indices stay local (0..width/height-1); unit identities, bridge
+// locations, scheduler reconfig targets, and router coordinates are all absolute.
 (* synthesize *)
-module mkModernHeteroSystem (ModernHeteroSystem);
+module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSystem);
 
     Integer n = valueOf(GRID_N);
+
+    // Add the chip offset to a locally-computed coordinate to get its absolute coordinate.
+    function XLoc abs_x(XLoc lx) = lx + truncate(x_off);
+    function YLoc abs_y(YLoc ly) = ly + truncate(y_off);
+    // Per-chip dimensions, used by the bridges to find the owning chip's scheduler corner.
+    UInt#(32) chip_w = fromInteger(valueOf(HETERO_IC_WIDTH));
+    UInt#(32) chip_h = fromInteger(valueOf(HETERO_IC_HEIGHT));
     Integer n_io  = valueOf(NUM_IO);
     Integer n_cu  = valueOf(NUM_CU);
     Integer n_mu  = valueOf(NUM_MU);
@@ -74,7 +94,7 @@ module mkModernHeteroSystem (ModernHeteroSystem);
     Integer n_resources = valueOf(NUM_RESOURCES);
     Integer n_oci = valueOf(OFFCHIP_CREDIT_CLIENTS);
 
-    VCInterconnectIfc#(HETERO_IC_WIDTH, HETERO_IC_HEIGHT, NUM_PORTS) vc_interconnect <- mkVCInterconnect_ModernHeteroSystem;
+    VCInterconnectIfc#(HETERO_IC_WIDTH, HETERO_IC_HEIGHT, NUM_PORTS) vc_interconnect <- mkVCInterconnect_ModernHeteroSystem(x_off, y_off);
     NeighborInterconnectIfc#(NUM_PMUS_X, NUM_PMUS_Y) neighbor_interconnect <- mkNeighborInterconnect_PMUGrid;
     InstructionDecoder#(AnyGroupConfig, NUM_MAX_INSTRUCTIONS) instruction_decoder <- mkInstructionDecoder;
 
@@ -139,19 +159,19 @@ module mkModernHeteroSystem (ModernHeteroSystem);
     // IO units (off-chip credit client ids 0 .. n_io-1)
     Vector#(NUM_IO, ReconfigurableIO_3META) io_units = newVector;
     for (Integer i = 0; i < valueOf(NUM_IO); i = i + 1) begin
-        io_units[i] <- mkReconfigurableIO_3META(Location { x: to_xloc(io_x(fromInteger(i))), y: to_yloc(io_y(fromInteger(i))) });
+        io_units[i] <- mkReconfigurableIO_3META(Location { x: abs_x(to_xloc(io_x(fromInteger(i)))), y: abs_y(to_yloc(io_y(fromInteger(i)))) });
     end
 
     // CU (Compute) units
     Vector#(NUM_CU, ReconfigurableCOMPUTE_DIRECT) compute_units = newVector;
     for (Integer i = 0; i < valueOf(NUM_CU); i = i + 1) begin
-        compute_units[i] <- mkReconfigurableCOMPUTE_DIRECT(Location { x: to_xloc(cu_x(fromInteger(i))), y: to_yloc(cu_y(fromInteger(i))) });
+        compute_units[i] <- mkReconfigurableCOMPUTE_DIRECT(Location { x: abs_x(to_xloc(cu_x(fromInteger(i)))), y: abs_y(to_yloc(cu_y(fromInteger(i)))) });
     end
 
     // MMU (Matmul) units
     Vector#(NUM_MMU, ReconfigurableMATMUL_0PRE_0POST) matmul_units = newVector;
     for (Integer i = 0; i < valueOf(NUM_MMU); i = i + 1) begin
-        matmul_units[i] <- mkReconfigurableMATMUL_0PRE_0POST(Location { x: to_xloc(mmu_x(fromInteger(i))), y: to_yloc(mmu_y(fromInteger(i))) });
+        matmul_units[i] <- mkReconfigurableMATMUL_0PRE_0POST(Location { x: abs_x(to_xloc(mmu_x(fromInteger(i)))), y: abs_y(to_yloc(mmu_y(fromInteger(i)))) });
     end
 
     // PMU units
@@ -167,7 +187,7 @@ module mkModernHeteroSystem (ModernHeteroSystem);
         Vector#(NUM_DIRS, Bool) nflags = newVector;
         nflags[0] = has_n; nflags[1] = has_s; nflags[2] = has_w; nflags[3] = has_e;
         pmu_units[i] <- mkReconfigurablePMU_3META_COMPUTE(
-            Location { x: to_xloc(pmu_gx(fromInteger(i))), y: to_yloc(pmu_gy(fromInteger(i))) },
+            Location { x: abs_x(to_xloc(pmu_gx(fromInteger(i)))), y: abs_y(to_yloc(pmu_gy(fromInteger(i)))) },
             Location { x: fromInteger(nx_i), y: fromInteger(ny_i) },
             pack(nflags)
         );
@@ -281,10 +301,10 @@ module mkModernHeteroSystem (ModernHeteroSystem);
     endrule
 
     // Schedulers (using mkSchedulerCore with pre-built synth sub-modules)
-    let scheduler_io <- mkIOScheduler;
-    let scheduler_compute <- mkCUScheduler;
-    let scheduler_matmul <- mkMMUScheduler;
-    let scheduler_pmu <- mkPMUScheduler;
+    let scheduler_io <- mkIOScheduler(x_off, y_off);
+    let scheduler_compute <- mkCUScheduler(x_off, y_off);
+    let scheduler_matmul <- mkMMUScheduler(x_off, y_off);
+    let scheduler_pmu <- mkPMUScheduler(x_off, y_off);
 
     // Fabric-out FIFOs: scheduler request messages to inject at (0,0)
     FIFOF#(DataWithTarget) fabric_out_io <- mkPipelineFIFOF;
@@ -355,9 +375,9 @@ module mkModernHeteroSystem (ModernHeteroSystem);
     // Each bridge carries data transparently and additionally injects/intercepts the
     // handshake request/response control packets over the fabric (see mkHandshakeFabricBridge).
     for (Integer i = 0; i < fromInteger(valueOf(NUM_IO)); i = i + 1) begin
-        Location loc = Location { x: to_xloc(io_x(fromInteger(i))), y: to_yloc(io_y(fromInteger(i))) };
+        Location loc = Location { x: abs_x(to_xloc(io_x(fromInteger(i)))), y: abs_y(to_yloc(io_y(fromInteger(i)))) };
         for (Integer p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
-            mkHandshakeFabricBridge(loc, p,
+            mkHandshakeFabricBridge(loc, p, chip_w, chip_h,
                 io_units[i].sends[p], io_units[i].recvs[p],
                 io_units[i].public_output_handshakes, io_units[i].get_port_responses[p],
                 vc_interconnect.recv[io_y(fromInteger(i))][io_x(fromInteger(i))][p],
@@ -365,9 +385,9 @@ module mkModernHeteroSystem (ModernHeteroSystem);
         end
     end
     for (Integer i = 0; i < fromInteger(valueOf(NUM_CU)); i = i + 1) begin
-        Location loc = Location { x: to_xloc(cu_x(fromInteger(i))), y: to_yloc(cu_y(fromInteger(i))) };
+        Location loc = Location { x: abs_x(to_xloc(cu_x(fromInteger(i)))), y: abs_y(to_yloc(cu_y(fromInteger(i)))) };
         for (Integer p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
-            mkHandshakeFabricBridge(loc, p,
+            mkHandshakeFabricBridge(loc, p, chip_w, chip_h,
                 compute_units[i].sends[p], compute_units[i].recvs[p],
                 compute_units[i].public_output_handshakes, compute_units[i].get_port_responses[p],
                 vc_interconnect.recv[cu_y(fromInteger(i))][cu_x(fromInteger(i))][p],
@@ -375,9 +395,9 @@ module mkModernHeteroSystem (ModernHeteroSystem);
         end
     end
     for (Integer i = 0; i < fromInteger(valueOf(NUM_MMU)); i = i + 1) begin
-        Location loc = Location { x: to_xloc(mmu_x(fromInteger(i))), y: to_yloc(mmu_y(fromInteger(i))) };
+        Location loc = Location { x: abs_x(to_xloc(mmu_x(fromInteger(i)))), y: abs_y(to_yloc(mmu_y(fromInteger(i)))) };
         for (Integer p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
-            mkHandshakeFabricBridge(loc, p,
+            mkHandshakeFabricBridge(loc, p, chip_w, chip_h,
                 matmul_units[i].sends[p], matmul_units[i].recvs[p],
                 matmul_units[i].public_output_handshakes, matmul_units[i].get_port_responses[p],
                 vc_interconnect.recv[mmu_y(fromInteger(i))][mmu_x(fromInteger(i))][p],
@@ -385,9 +405,9 @@ module mkModernHeteroSystem (ModernHeteroSystem);
         end
     end
     for (Integer i = 0; i < fromInteger(valueOf(NUM_PMU)); i = i + 1) begin
-        Location loc = Location { x: to_xloc(pmu_gx(fromInteger(i))), y: to_yloc(pmu_gy(fromInteger(i))) };
+        Location loc = Location { x: abs_x(to_xloc(pmu_gx(fromInteger(i)))), y: abs_y(to_yloc(pmu_gy(fromInteger(i)))) };
         for (Integer p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
-            mkHandshakeFabricBridge(loc, p,
+            mkHandshakeFabricBridge(loc, p, chip_w, chip_h,
                 pmu_units[i].sends[p], pmu_units[i].recvs[p],
                 pmu_units[i].public_output_handshakes, pmu_units[i].get_port_responses[p],
                 vc_interconnect.recv[pmu_gy(fromInteger(i))][pmu_gx(fromInteger(i))][p],
@@ -522,6 +542,16 @@ module mkModernHeteroSystem (ModernHeteroSystem);
     interface sched_compute = scheduler_compute;
     interface sched_matmul = scheduler_matmul;
     interface sched_pmu = scheduler_pmu;
+
+    interface data_edge_left   = vc_interconnect.data_edge_left;
+    interface data_edge_right  = vc_interconnect.data_edge_right;
+    interface data_edge_top    = vc_interconnect.data_edge_top;
+    interface data_edge_bottom = vc_interconnect.data_edge_bottom;
+    interface credit_edge_left   = vc_interconnect.credit_edge_left;
+    interface credit_edge_right  = vc_interconnect.credit_edge_right;
+    interface credit_edge_top    = vc_interconnect.credit_edge_top;
+    interface credit_edge_bottom = vc_interconnect.credit_edge_bottom;
+
     method Bool is_initialized = True;
 
     method Action print_all_pmu_stats();
@@ -535,7 +565,7 @@ endmodule
 // [timeout_minutes=0.00001]
 module mkModernHeteroSystemTest (Empty);
 
-    ModernHeteroSystem sys <- mkModernHeteroSystem;
+    ModernHeteroSystem sys <- mkModernHeteroSystem(0, 0);
 
     mkAutoFSM(seq
         while (sys.decoder.hasMore) action

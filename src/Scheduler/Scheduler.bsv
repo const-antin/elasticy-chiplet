@@ -38,7 +38,12 @@ interface Scheduler#(numeric type num_resources, numeric type num_slots, type co
 endinterface
 
 // Variant that accepts pre-built (potentially synthesized) sub-modules.
+// x_off/y_off shift this scheduler's resources into the larger absolute coordinate
+// grid: reconfig destinations are emitted at (local coords + offset), and incoming
+// absolute target locations are mapped back to local resource indices (loc - offset).
 module mkSchedulerCore#(
+    UInt#(32) x_off,
+    UInt#(32) y_off,
     function Tuple2#(XLoc, YLoc) unit_coords(UInt#(TLog#(num_resources)) idx),
     function UInt#(TLog#(num_resources)) coord_to_idx(Location loc),
     ComputeType my_compute_type
@@ -62,11 +67,14 @@ module mkSchedulerCore#(
     Vector#(num_resources, FIFOF#(SchedulerReadyEntry)) ready_fifos <- replicateM(mkSizedFIFOF(valueOf(5)));
 
     function Tuple2#(XLoc, YLoc) idToGlobalCoords(UInt#(TLog#(num_resources)) idx);
-        return unit_coords(idx);
+        let c = unit_coords(idx);
+        return tuple2(tpl_1(c) + truncate(x_off), tpl_2(c) + truncate(y_off));
     endfunction
 
     function UInt#(TLog#(num_resources)) locationToResourceIdx(Location loc);
-        return coord_to_idx(loc);
+        // Incoming target locations are absolute; map back into this chip's local frame.
+        Location local_loc = Location { x: loc.x - truncate(x_off), y: loc.y - truncate(y_off) };
+        return coord_to_idx(local_loc);
     endfunction
 
     function Vector#(MaxReconfigFragments, ChannelMessage) splitConfigToFrags(config_type cfg);
@@ -244,8 +252,8 @@ module mkSchedulerCore#(
                     `DEBUG_SCHEDULER_DISPLAY(("Next config: ", fshow(next_config)));
                     // Set up multi-fragment burst (replaces single-shot enqueue).
                     sched_frag_buf <= splitConfigToFrags(next_config);
-                    sched_frag_dx <= tpl_1(unit_coords(idx));
-                    sched_frag_dy <= tpl_2(unit_coords(idx));
+                    sched_frag_dx <= tpl_1(idToGlobalCoords(idx));
+                    sched_frag_dy <= tpl_2(idToGlobalCoords(idx));
                     sched_frag_idx <= 0;
                     sched_frag_pending <= True;
                     resource_busy[idx] <= True;

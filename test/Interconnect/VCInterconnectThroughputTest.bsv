@@ -17,7 +17,7 @@ typedef 200 NUM_TILES;
 
 (* synthesize *)
 module mkVCInterconnectThroughputTest(Empty);
-    VCInterconnectIfc#(TEST_WIDTH, TEST_HEIGHT, TEST_PORTS) ic <- mkVCInterconnect(valueOf(TEST_CREDITS));
+    VCInterconnectIfc#(TEST_WIDTH, TEST_HEIGHT, TEST_PORTS) ic <- mkVCInterconnect(valueOf(TEST_CREDITS), 0, 0);
 
     Reg#(UInt#(32)) cc <- mkReg(0);
     Reg#(UInt#(32)) inject_count <- mkReg(0);

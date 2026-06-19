@@ -32,6 +32,8 @@ endfunction
 module mkHandshakeFabricBridge#(
     Location loc,
     Integer p_int,
+    UInt#(32) chip_w,
+    UInt#(32) chip_h,
     SendCommit#(DataWithPTarget) unit_send,
     RecvCommit#(ChannelMessageBits) unit_recv,
     Vector#(NUM_PORTS, PublicOutputHandshake) all_poh,
@@ -39,6 +41,16 @@ module mkHandshakeFabricBridge#(
     RecvCommit#(DataWithTarget) fabric_recv,
     SendCommit#(ChannelMessageBits) fabric_get
 ) (Empty);
+
+    // Owning-chip scheduler corner for an absolute target location: requests are
+    // addressed there so the chip that contains the target maps/schedules it.
+    function Tuple2#(XLoc, YLoc) scheduler_corner(Location tloc);
+        UInt#(32) tx = extend(tloc.x);
+        UInt#(32) ty = extend(tloc.y);
+        XLoc cx = truncate((tx / chip_w) * chip_w);
+        YLoc cy = truncate((ty / chip_h) * chip_h);
+        return tuple2(cx, cy);
+    endfunction
 
     PortID p = fromInteger(p_int);
     PublicOutputHandshake poh = all_poh[p_int];
@@ -68,7 +80,9 @@ module mkHandshakeFabricBridge#(
         ChannelMessage cm = ChannelMessage {
             body: terminate ? tagged Tag_Terminate crt : tagged Tag_Request crt,
             id: tgt };
-        ctrl_out.enq(DataWithTarget { x: 0, y: 0, data: pack(cm) });
+        // Address the request to the scheduler corner of the chip that owns the target.
+        match { .corner_x, .corner_y } = scheduler_corner(tloc);
+        ctrl_out.enq(DataWithTarget { x: corner_x, y: corner_y, data: pack(cm) });
     endrule
 
     // Leg C (egress): target input handshake -> requester.

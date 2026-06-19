@@ -49,7 +49,7 @@ endfunction
 (* synthesize *)
 module mkIOtoICThroughputTest(Empty);
     ReconfigurableIO_3META io <- mkReconfigurableIO_3META(Location { x: 1, y: 0 });
-    VCInterconnectIfc#(2, 1, 4) ic <- mkVCInterconnect(14);
+    VCInterconnectIfc#(2, 1, 4) ic <- mkVCInterconnect(14, 0, 0);
 
     // Scheduler stub for IO
     Vector#(4, Reg#(Maybe#(RequestChannel))) io_pq <- replicateM(mkReg(tagged Invalid));
@@ -163,7 +163,7 @@ endmodule
 (* synthesize *)
 module mkIOtoICToPMUThroughputTest(Empty);
     ReconfigurableIO_3META io <- mkReconfigurableIO_3META(Location { x: 1, y: 0 });
-    VCInterconnectIfc#(2, 1, 4) ic <- mkVCInterconnect(14);
+    VCInterconnectIfc#(2, 1, 4) ic <- mkVCInterconnect(14, 0, 0);
     ReconfigurablePMU_3META_COMPUTE pmu <- mkReconfigurablePMU_3META_COMPUTE(
         Location { x: 0, y: 0 },
         Location { x: 0, y: 0 },
