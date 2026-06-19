@@ -1700,9 +1700,13 @@ impl ConvertPackedToDynamicBluespecPass {
                     }
 
                     let typed_sid = global_to_typed_sid[&dg];
+                    // Embed the target's physical location so the scheduler no longer needs a
+                    // sid->location table; placement maps group id -> (row, col).
+                    let &(drow, dcol) = placement.get(&dg)
+                        .unwrap_or_else(|| panic!("target group {} (from group {}) has no placement", dg, sid));
                     *slot = format!(
-                        "tagged Valid GlobalPortID{{ sid: StreamID{{ id:{}, compute_type:{} }}, pid: {} }}",
-                        typed_sid, group_ctoks[dg], dst_pid
+                        "tagged Valid TargetLoc{{ gpid: GlobalPortID{{ sid: StreamID{{ id:{}, compute_type:{} }}, pid: {} }}, location: Location{{ x: fromInteger({}), y: fromInteger({}) }} }}",
+                        typed_sid, group_ctoks[dg], dst_pid, dcol, drow
                     );
 
                     // Record the destination GlobalPortID -> correlation tag so
