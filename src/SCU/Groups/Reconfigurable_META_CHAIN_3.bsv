@@ -37,16 +37,7 @@ typedef TSub#(NUM_STAGES, 1) NUM_PIPE;
     `define DEBUG_META_CHAIN_3_DISPLAY(args) if (False) $display args
 `endif
 
-interface GetPortResponse;
-    method ActionValue#(ResponseChannel) get_port_response();
-    method Bool has_port_response();
-endinterface
-
-interface PublicOutputHandshake;
-    method Action put_response(ResponseChannel response);
-    method ActionValue#(RequestChannel) get_next_request_to_scheduler();
-    method Bool has_next_request_to_scheduler();
-endinterface 
+// GetPortResponse and PublicOutputHandshake are defined in HandshakeTypes.
 
 interface ReconfigurableMETA_CHAIN_3;
     interface Vector#(NUM_PORTS, RecvCommit#(ChannelMessageBits)) recvs;

@@ -77,7 +77,8 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
                     state[0] <= tagged WaitingForResponse;
                     `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Output State transition: Idle -> WaitingForResponse"));
                     current_config <= tagged Valid as_channel_message(in).id;
-                    request_to_scheduler.enq(tagged Tag_Request RequestType { request_id: as_channel_message(in).id, location: location });
+                    // requester_port is stamped by the group-level control injector (which knows this handshake's port index).
+                    request_to_scheduler.enq(tagged Tag_Request RequestType { request_id: as_channel_message(in).id, location: location, ctr: 0, requester_port: 0 });
                     `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Enqueued request for target %d", as_channel_message(in).id));
                 end
             end

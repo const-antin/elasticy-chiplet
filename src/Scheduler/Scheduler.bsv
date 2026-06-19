@@ -79,7 +79,9 @@ module mkSchedulerCore#(
             x: dx, y: dy,
             data: pack(ChannelMessage {
                 body: tagged Tag_Request ChannelMessageRequestType {
-                    location: rq.location },
+                    location: rq.location,
+                    ctr: rq.ctr,
+                    requester_port: rq.requester_port },
                 id: rq.request_id
             })
         };

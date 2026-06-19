@@ -44,16 +44,7 @@ function FIFOF#(ChannelMessageBits) as_bits_fifof(FIFOF#(ChannelMessage) f);
     endinterface;
 endfunction
 
-interface GetPortResponse;
-    method ActionValue#(ResponseChannel) get_port_response();
-    method Bool has_port_response();
-endinterface
-
-interface PublicOutputHandshake;
-    method Action put_response(ResponseChannel response);
-    method ActionValue#(RequestChannel) get_next_request_to_scheduler();
-    method Bool has_next_request_to_scheduler();
-endinterface 
+// GetPortResponse and PublicOutputHandshake are defined in HandshakeTypes.
 
 typedef 5 NUM_STAGES;
 typedef TSub#(NUM_STAGES, 1) NUM_PIPE;
