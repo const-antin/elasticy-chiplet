@@ -496,12 +496,12 @@ module mkModernHeteroSystem (ModernHeteroSystem);
             case (cm.body) matches
                 tagged Tag_Request .rq: begin
                     sched_ingress_arb.inputs_fifo[p].enq(tuple2(rq.location,
-                        tagged Tag_Request RequestType { request_id: cm.id, location: rq.location, ctr: rq.ctr, requester_port: rq.requester_port }));
+                        tagged Tag_Request RequestType { request_id: cm.id, location: rq.location, ctr: rq.ctr, requester_port: rq.requester_port, target_location: rq.target_location }));
                     vc_interconnect.get[0][0][p].ack();
                 end
                 tagged Tag_Terminate .rq: begin
                     sched_ingress_arb.inputs_fifo[p].enq(tuple2(rq.location,
-                        tagged Tag_Terminate RequestType { request_id: cm.id, location: rq.location, ctr: rq.ctr, requester_port: rq.requester_port }));
+                        tagged Tag_Terminate RequestType { request_id: cm.id, location: rq.location, ctr: rq.ctr, requester_port: rq.requester_port, target_location: rq.target_location }));
                     vc_interconnect.get[0][0][p].ack();
                 end
                 default: begin

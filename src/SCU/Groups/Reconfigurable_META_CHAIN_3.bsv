@@ -79,7 +79,7 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
 
     /****** Configuration State ******/
     // Configuration State
-    Reg#(Vector#(NUM_PORTS, Maybe#(GlobalPortID))) targets <- mkReg(replicate(tagged Invalid));
+    Reg#(Vector#(NUM_PORTS, Maybe#(TargetLoc))) targets <- mkReg(replicate(tagged Invalid));
     Reg#(Maybe#(GlobalPortID)) id <- mkReg(tagged Invalid);
     PulseWire reconfiguring <- mkPulseWire;
     Reg#(Bool) configured <- mkConfigReg(False);
@@ -216,7 +216,7 @@ module mkReconfigurableMETA_CHAIN_3#(Location location) (ReconfigurableMETA_CHAI
             if (output_fifo[i].notEmpty &&& targets[i] matches tagged Valid .tgt) begin 
                 ChannelMessage out_cm = unpack(output_fifo[i].first);
                 if (out_cm.body matches tagged Tag_Inner .data &&& out_cm.id.sid == id.Valid.sid) begin 
-                    let element = pack(ChannelMessage { body: tagged Tag_Data tuple4(tpl_1(data), tpl_2(data), tpl_3(data), tpl_4(data)), id: tgt });
+                    let element = pack(ChannelMessage { body: tagged Tag_Data tuple4(tpl_1(data), tpl_2(data), tpl_3(data), tpl_4(data)), id: tgt.gpid });
                     output_handshakes[i].rcv.datain(element);
                 end
             end 

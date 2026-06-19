@@ -14,6 +14,7 @@ typedef struct {
     Location location;
     RequestCtrType ctr;
     PortID requester_port; // output port of the requesting unit (for direct response dispatch)
+    Location target_location; // physical location of the target (from the requester's config target)
 } RequestType deriving (Bits, Eq, FShow);
 
 typedef union tagged {

@@ -146,6 +146,14 @@ typedef struct {
     YLoc y;
 } Location deriving (Bits, Eq, FShow);
 
+// A connection target: the destination GlobalPortID plus its physical location.
+// The location is filled in at compile time so the scheduler no longer needs to
+// store a sid->location table.
+typedef struct {
+    GlobalPortID gpid;
+    Location location;
+} TargetLoc deriving (Bits, Eq, FShow);
+
 typedef 80 MAX_STREAM_IDS_PER_TYPE;
 
 typedef OFFCHIP_FRPS_C    OFFCHIP_FRPS;

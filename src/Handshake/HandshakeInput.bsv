@@ -71,7 +71,7 @@ module mkInputHandshake#(
                     if (state == Idle &&& isValid(current_config) &&& current_config.Valid.sid == data.id.sid) begin
                         `DEBUG_HANDSHAKEINPUT_DISPLAY(("Got request, moving from Idle to Active. Request details: ", fshow(rq)));
                         response_fifo.enq(tagged Tag_Response Response {
-                            request: RequestType {request_id: data.id, location: rq.location, ctr: rq.ctr, requester_port: rq.requester_port},
+                            request: RequestType {request_id: data.id, location: rq.location, ctr: rq.ctr, requester_port: rq.requester_port, target_location: rq.target_location},
                             location: location
                         });
                         state <= Active;
@@ -79,7 +79,7 @@ module mkInputHandshake#(
                     end else if (state == Idle &&& (!isValid(current_config) || current_config.Valid.sid != data.id.sid)) begin 
                         `DEBUG_HANDSHAKEINPUT_DISPLAY(("Caching this request", fshow(rq)));
                         input_data.deq();
-                        request_type <= tagged Valid RequestType {request_id: data.id, location: rq.location, ctr: rq.ctr, requester_port: rq.requester_port};
+                        request_type <= tagged Valid RequestType {request_id: data.id, location: rq.location, ctr: rq.ctr, requester_port: rq.requester_port, target_location: rq.target_location};
                     end
                 end
                 default: begin

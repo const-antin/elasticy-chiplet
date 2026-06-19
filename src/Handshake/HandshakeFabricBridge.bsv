@@ -59,11 +59,12 @@ module mkHandshakeFabricBridge#(
         GlobalPortID tgt = ?;
         UInt#(8) c = 0;
         Bool terminate = False;
+        Location tloc = Location { x: 0, y: 0 };
         case (rc) matches
-            tagged Tag_Request .r:   begin tgt = r.request_id; c = r.ctr; end
-            tagged Tag_Terminate .r: begin tgt = r.request_id; c = r.ctr; terminate = True; end
+            tagged Tag_Request .r:   begin tgt = r.request_id; c = r.ctr; tloc = r.target_location; end
+            tagged Tag_Terminate .r: begin tgt = r.request_id; c = r.ctr; terminate = True; tloc = r.target_location; end
         endcase
-        ChannelMessageRequestType crt = ChannelMessageRequestType { location: loc, ctr: c, requester_port: p };
+        ChannelMessageRequestType crt = ChannelMessageRequestType { location: loc, ctr: c, requester_port: p, target_location: tloc };
         ChannelMessage cm = ChannelMessage {
             body: terminate ? tagged Tag_Terminate crt : tagged Tag_Request crt,
             id: tgt };
@@ -98,7 +99,7 @@ module mkHandshakeFabricBridge#(
         ChannelMessage cm = unpack(fabric_get.dataout());
         if (cm.body matches tagged Tag_Response .rsp)
             all_poh[rsp.requester_port].put_response(tagged Tag_Response Response {
-                request: RequestType { request_id: cm.id, location: loc, ctr: 0, requester_port: rsp.requester_port },
+                request: RequestType { request_id: cm.id, location: loc, ctr: 0, requester_port: rsp.requester_port, target_location: loc },
                 location: rsp.responder_location });
         fabric_get.ack();
     endrule

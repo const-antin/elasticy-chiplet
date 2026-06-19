@@ -138,6 +138,7 @@ typedef struct {
   Location location;
   UInt#(8) ctr;
   PortID requester_port; // output port of the requesting unit (for direct response dispatch)
+  Location target_location; // physical location of the target (from the requester's config target)
 } ChannelMessageRequestType deriving (Bits, Eq, FShow);
 
 typedef struct {
