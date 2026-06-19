@@ -43,7 +43,7 @@ interface BSV_PMU_IFC;
     interface Get#(PMUNocBits) noc_out;
     interface Put#(PMUNocBits) noc_in;
 
-    method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(8) internal_repeat, StopToken repeat_rank_in, Maybe#(ParallelConfig) parallel_cfg, Bool accum_reduces_t_st_level, Bool token_promotes_t_st_level);
+    method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(8) internal_repeat, StopToken repeat_rank_in, Bool repeat_promotes_in, Maybe#(ParallelConfig) parallel_cfg, Bool accum_reduces_t_st_level, Bool token_promotes_t_st_level);
     method Action set_default();
     method Bool is_active();
     method Action print_stats();
@@ -180,6 +180,7 @@ module mkBSV_PMU#(
     Reg#(StopToken) rg_repeat_st <- mkConfigReg(0);
     Reg#(Bool) rg_repeat_dealloc <- mkConfigReg(False);
     Reg#(StopToken) rg_repeat_rank <- mkConfigReg(0);
+    Reg#(Bool) rg_repeat_promotes <- mkConfigReg(False);
 
     // t_st (logical tile stop) behavior flags, mirroring dfsim BufferNode
     Reg#(Bool) rg_accum_reduces_t_st <- mkConfigReg(False);
@@ -197,6 +198,35 @@ module mkBSV_PMU#(
     Reg#(UInt#(4)) rg_par_head_in_mgroup <- mkConfigReg(0);
     Reg#(Vector#(8, VPStorageLoc)) rg_parallel_heads <- mkConfigReg(replicate(unpack(0)));
     Reg#(UInt#(8)) rg_parallel_mgroup_idx <- mkConfigReg(0);
+    // One matrix (m m-groups) fully stored, awaiting read drain. While set,
+    // phase7_store is gated off so input backpressures: this keeps the read's
+    // head-table footprint (vr_all_row_heads, 64 entries) and the monotonic read
+    // index bounded to a single matrix regardless of total stream length.
+    Reg#(Bool) rg_par_matrix_buffered <- mkConfigReg(False);
+    // Read state captured at the start of the current repeat SECTION (the unit
+    // delimited by st >= rg_repeat_rank). On a section boundary with repeats
+    // remaining, the read replays from this snapshot. Snapshotted whenever a new
+    // section begins.
+    Reg#(Vector#(8, VPStorageLoc)) rg_sect_start_heads <- mkConfigReg(replicate(unpack(0)));
+    Reg#(UInt#(8)) rg_sect_start_chunk_col <- mkConfigReg(0);
+    Reg#(UInt#(8)) rg_sect_start_mgroup <- mkConfigReg(0);
+    // True when the next sub-block read begins a fresh repeat section; consumed
+    // (and the section-start snapshot taken) when that sub-block is launched.
+    Reg#(Bool) rg_par_new_section <- mkConfigReg(True);
+    // Latched matrix-boundary metadata for the matrix in flight, captured ONCE at
+    // store time from the final m-group's emitted token (phase7_store, when
+    // rg_parallel_mgroup_idx+1 >= rg_parallel_m). The store sees the input stream
+    // in order, so this token's stop level (se.new_st) carries the matrix's
+    // outer-dimension boundary and its et carries the stream end. Sourcing both
+    // from the store (rather than the read trigger) makes them immune to every
+    // read-side synthetic path that would otherwise drive st/et = 0: matrix-level
+    // (rank>=4) replays, m-group self-issue (rank-3 multi-m-group transitions),
+    // and chunk self-loops. Re-summed onto / stamped on the matrix terminator of
+    // the last repeat. Both reset per matrix when the read drains it.
+    Reg#(EndToken) rg_par_matrix_et <- mkConfigReg(0);
+    // Reduced outer-dimension stop level for the matrix terminator (se.new_st of
+    // the final m-group's store token). outer_boost = max(0, this - eff_rank).
+    Reg#(StopToken) rg_par_matrix_head_st <- mkConfigReg(0);
 
     // Parallel read FSM state
     Reg#(UInt#(8)) rg_pr_chunk_col <- mkConfigReg(0);
@@ -212,11 +242,15 @@ module mkBSV_PMU#(
     Reg#(UInt#(8)) rg_pr_saved_chunk_col <- mkConfigReg(0);
     Reg#(UInt#(8)) rg_pr_saved_mgroup_idx <- mkConfigReg(0);
     Reg#(Bool) rg_pr_saved_reading <- mkConfigReg(False);
+    // (The matrix outer-dimension stop level and stream end token are now latched
+    // once at store time into rg_par_matrix_head_st / rg_par_matrix_et, so the old
+    // read-side per-m-group capture registers are gone.)
 
     // Token lookahead: accept next token while current stream is being read
     Reg#(Maybe#(VPStorageLoc)) rg_token_lookahead_loc <- mkConfigReg(tagged Invalid);
     Reg#(StopToken) rg_token_lookahead_st <- mkConfigReg(0);
     Reg#(Bool) rg_token_lookahead_dealloc <- mkConfigReg(False);
+    Reg#(EndToken) rg_token_lookahead_et <- mkConfigReg(0);
 
     Reg#(StopToken) rg_rank  <- mkConfigReg(1);
     Reg#(Maybe#(UInt#(8))) rg_priority <- mkConfigReg(tagged Invalid);
@@ -714,6 +748,7 @@ module mkBSV_PMU#(
                        &&& !rg_evicting
                        &&& !rg_emit_cooldown
                        &&& !(isValid(rg_accum_rank) && rg_accum_filled)
+                       &&& !(rg_parallel_active && rg_par_matrix_buffered)
                        &&& !w_reconfiguring &&& !w_restoring);
         Tile store_tile = tile_data;
 
@@ -753,7 +788,14 @@ module mkBSV_PMU#(
 
         VPStorageLoc loc = nf_guard;
         PMUTaggedTile tt = PMUTaggedTile { t: store_tile, st: store_st, t_st: store_t_st, et: unpack(end_tok) };
-        StopEval se = processStopToken(store_st, rg_rank);
+        // Parallel PMUs must capture a head at the reblock head-unit boundary,
+        // not at the configured bufferize rank: a row (st>=1) for linear->blocked
+        // and a sub-block (st>=2) for blocked->linear. Using the configured rank
+        // (e.g. 3) under-captures heads and the strided read deadlocks.
+        StopToken eff_rank = rg_parallel_active
+                                 ? (rg_parallel_linear_to_blocked ? 1 : 2)
+                                 : rg_rank;
+        StopEval se = processStopToken(store_st, eff_rank);
         tt.st = se.new_st;
 
         Bool token_blocked = se.emit && !is_accum_fill && isValid(rg_pending_token_out[0]);
@@ -937,6 +979,17 @@ module mkBSV_PMU#(
                             head: tok_head, st: se.new_st, t_st: store_t_st, et: end_tok };
                         cnt_tokens_out <= cnt_tokens_out + 1;
                         rg_parallel_mgroup_idx <= rg_parallel_mgroup_idx + 1;
+                        // One matrix fully stored: stop accepting input until the
+                        // read drains it (then do_ack resets the counters/table).
+                        // Latch this final m-group token's outer stop level and
+                        // stream end token so the read terminator re-sums/stamps
+                        // them on every repeat, regardless of how the read side
+                        // re-drives m-groups (external token, self-issue, replay).
+                        if (rg_parallel_mgroup_idx + 1 >= rg_parallel_m) begin
+                            rg_par_matrix_buffered <= True;
+                            rg_par_matrix_head_st <= se.new_st;
+                            rg_par_matrix_et <= end_tok;
+                        end
                         `PMU_L1(("[%0t] PMU[%0d,%0d] PAR: m-group %0d complete, emitting first ref",
                                  $time, px, py, rg_parallel_mgroup_idx));
                     end else begin
@@ -1180,7 +1233,19 @@ module mkBSV_PMU#(
                 Bool req_load_dealloc;
                 StopToken req_load_st;
                 if (rg_pr_reading) begin
-                    req_load_dealloc = False;
+                    // Free storage incrementally AS the parallel read drains:
+                    // a row's frames live in one set, so once a read reaches the
+                    // row's last frame (nk != NEXT_FRAME -> end-of-set/stream) on
+                    // the LAST repeat (earlier repeats must keep the data for
+                    // replay), mark dealloc so do_ack frees that set. Deferring
+                    // the dealloc to only the very last element of the matrix
+                    // (the previous behavior) leaves every other row resident,
+                    // which under one-matrix-at-a-time backpressure wedges the
+                    // store waiting for space that is never reclaimed.
+                    Bool last_rpt_pr = (rg_internal_repeat_max == 0)
+                                       || (rg_internal_repeat_ctr + 1 >= rg_internal_repeat_max);
+                    Bool row_set_ends = (nk_val != NEXT_FRAME);
+                    req_load_dealloc = last_rpt_pr && row_set_ends;
                     req_load_st = 0;
                 end else if (rg_internal_repeat_max > 0) begin
                     Bool is_last_repeat_load = (rg_loads_initiated == rg_internal_repeat_max);
@@ -1300,11 +1365,36 @@ module mkBSV_PMU#(
             Bool is_last_cc = (rg_pr_saved_chunk_col + 1 ==
                                (rg_parallel_linear_to_blocked ? rg_parallel_n
                                                               : rg_par_rows_per_mgroup));
-            Bool is_last_mg = (rg_pr_saved_mgroup_idx + 1 == rg_parallel_m);
+            // The m-group index increments globally across every block (matrix)
+            // in the stream and is used as-is for head addressing. "Last m-group"
+            // must be evaluated PER BLOCK, otherwise it only ever fires for the
+            // first block and every subsequent matrix loses its terminator
+            // (observed: block 0 ends st=4, later blocks max out at st=3, the
+            // stream-end token never appears, and the consumer deadlocks).
+            UInt#(8) mg_in_block = (rg_parallel_m == 0)
+                                       ? rg_pr_saved_mgroup_idx
+                                       : (rg_pr_saved_mgroup_idx % rg_parallel_m);
+            Bool is_last_mg = (mg_in_block + 1 == rg_parallel_m);
+
+            // Re-sum the outer-dimension stop token onto the block terminator.
+            // The reblock's internal terminator (st=4 for L2B, st=2 for B2L)
+            // already represents the matrix boundary. The matrix-boundary head
+            // carries that same boundary at level == eff_rank, plus one extra
+            // level for every outer dimension that also closes here. So the
+            // additional outer levels to re-sum are head_st - eff_rank (a pure
+            // matrix boundary contributes 0; the stream end and higher outer
+            // boundaries contribute 1, 2, ...). eff_rank is the parallel
+            // head-capture rank (1 for L2B, 2 for B2L), matching phase7_store.
+            StopToken eff_rank = rg_parallel_linear_to_blocked ? 1 : 2;
+            // Outer boost is sourced from the store-latched matrix outer level so
+            // it survives every read-side synthetic re-drive (replay/self-issue),
+            // which would otherwise present st=0 for the terminator's m-group.
+            StopToken outer_boost = (rg_par_matrix_head_st >= eff_rank)
+                                        ? (rg_par_matrix_head_st - eff_rank) : 0;
 
             if (rg_parallel_linear_to_blocked) begin
                 if (is_last_tile_in_chunk && is_last_head && is_last_cc && is_last_mg)
-                    tt.st = 4;
+                    tt.st = 4 + outer_boost;
                 else if (is_last_tile_in_chunk && is_last_head && is_last_cc)
                     tt.st = 3;
                 else if (is_last_tile_in_chunk && is_last_head)
@@ -1314,13 +1404,37 @@ module mkBSV_PMU#(
                 else
                     tt.st = 0;
             end else begin
+                // Blocked-to-linear: row-major output, matrix terminator is
+                // st=2 (st=1 = end of row). Same per-block + outer re-summing
+                // logic as L2B: is_last_mg is block-relative and the outer
+                // boundary level is re-added on the matrix terminator.
                 if (is_last_tile_in_chunk && is_last_head && is_last_cc && is_last_mg)
-                    tt.st = 2;
+                    tt.st = 2 + outer_boost;
                 else if (is_last_tile_in_chunk && is_last_head)
                     tt.st = 1;
                 else
                     tt.st = 0;
             end
+
+            Bool is_terminator =
+                is_last_tile_in_chunk && is_last_head && is_last_cc && is_last_mg;
+            Bool is_last_repeat = (rg_internal_repeat_max == 0)
+                || (rg_internal_repeat_ctr + 1 >= rg_internal_repeat_max);
+
+            // Repeat-promote: on the LAST repeat of a section, the section
+            // terminator (the tile carrying st >= rg_repeat_rank; every interior
+            // tile of a section has st < rg_repeat_rank) is promoted by one
+            // level. Mirrors the golden model apply_repeat().
+            if (rg_repeat_promotes && is_last_repeat && tt.st >= rg_repeat_rank)
+                tt.st = tt.st + 1;
+
+            // Stamp the data-path end token on the true final tile of the
+            // stream: the matrix terminator (all is_last_* true), on the last
+            // repeat. Use the latched stream et (rg_par_matrix_et) because
+            // matrix-level replays re-drive m-groups with et=0. Every other
+            // parallel tile is forced to et=0, overriding any stored et that
+            // landed on a permuted tile when the data was stored.
+            tt.et = (is_terminator && is_last_repeat) ? rg_par_matrix_et : 0;
         end else begin
             if (nk_val == NEXT_NONE)
                 tt.st = rg_rank + load_st;
@@ -1331,7 +1445,8 @@ module mkBSV_PMU#(
 
         LoadBufEntry entry = LoadBufEntry {
             data: tt, loc: loc, next: nxt,
-            dealloc: load_dealloc
+            dealloc: load_dealloc,
+            par_read: rg_pr_saved_reading
         };
         load_buf.enq(pack(entry));
         rg_load_bram_pending[0] <= False;
@@ -1348,9 +1463,14 @@ module mkBSV_PMU#(
     // ================================================================
     // Accept token
     // ================================================================
+    // Non-parallel repeat uses the restart rule + token gating below. Parallel
+    // (section) repeat instead replays through the normal token path (do_ack
+    // re-emits the section-start ref), so it must NOT gate accept_token; exclude
+    // it here.
     Bool repeat_in_progress = (rg_internal_repeat_max > 0
                                && rg_internal_repeat_ctr > 0
-                               && rg_internal_repeat_ctr < rg_internal_repeat_max);
+                               && rg_internal_repeat_ctr < rg_internal_repeat_max
+                               && !rg_parallel_active);
 
     rule phase8_internal_repeat_restart (!isValid(rg_next_to_dequeue)
                                          && repeat_in_progress
@@ -1368,26 +1488,10 @@ module mkBSV_PMU#(
         rg_loads_initiated <= rg_loads_initiated + 1;
     endrule
 
-    rule phase8_parallel_repeat_restart (!isValid(rg_next_to_dequeue)
-                                          && !rg_pr_reading
-                                          && repeat_in_progress
-                                          && rg_parallel_active
-                                          && !w_reconfiguring);
-        Vector#(8, VPStorageLoc) heads = rg_pr_saved_heads;
-        rg_parallel_heads <= heads;
-        VPStorageLoc first_head = heads[0];
-        rg_next_pending_load <= tagged Valid first_head;
-        rg_next_to_dequeue <= tagged Valid PMUReadReq {
-            x: first_head.x, y: first_head.y, vp: first_head.vp, idx: 0,
-            dealloc: False, st: 0
-        };
-        rg_pr_reading <= True;
-        rg_pr_row_in_mgroup <= 0;
-        rg_pr_tile_in_chunk <= 0;
-        rg_pr_need_row_switch <= False;
-        `PMU_L1(("[%0t] PMU[%0d,%0d] PAR_REPEAT: restarting sub-block (repeat %0d/%0d)",
-                 $time, px, py, rg_internal_repeat_ctr, rg_internal_repeat_max));
-    endrule
+    // Parallel section repeats are driven through the normal token path: when a
+    // section boundary with repeats remaining is hit, do_ack restores the read
+    // cursor to the section start and re-emits the section-start ref (self-loop),
+    // which the accept-token rules below consume to replay the section.
 
     rule phase8_accept_token (!isValid(rg_next_to_dequeue)
                               && !repeat_in_progress
@@ -1429,6 +1533,16 @@ module mkBSV_PMU#(
             rg_pr_tile_in_chunk <= 0;
             rg_pr_need_row_switch <= False;
             rg_pr_saved_heads <= heads;
+            // Snapshot the start of a fresh repeat section so it can be replayed.
+            if (rg_par_new_section) begin
+                rg_sect_start_heads <= heads;
+                rg_sect_start_chunk_col <= rg_pr_chunk_col;
+                rg_sect_start_mgroup <= rg_pr_read_mgroup_idx;
+                rg_par_new_section <= False;
+            end
+            // (Matrix outer stop level and stream end token are latched at store
+            // time into rg_par_matrix_head_st / rg_par_matrix_et; the read side
+            // no longer captures them, so synthetic re-drives cannot zero them.)
             `PMU_L1(("[%0t] PMU[%0d,%0d] PAR_READ: starting m-group %0d, chunk_col %0d",
                      $time, px, py, rg_pr_read_mgroup_idx, rg_pr_chunk_col));
         end else begin
@@ -1464,6 +1578,7 @@ module mkBSV_PMU#(
         rg_token_lookahead_loc <= tagged Valid head_loc;
         rg_token_lookahead_st <= st_val;
         rg_token_lookahead_dealloc <= dealloc;
+        rg_token_lookahead_et <= end_tok;
         `PMU_L1(("[%0t] PMU[%0d,%0d] TOKEN_LOOKAHEAD: vp=%0d at (%0d,%0d) st=%0d",
                  $time, px, py, head_ref.vp, head_ref.x, head_ref.y, st_val));
         w_token_in_accept <= True;
@@ -1484,12 +1599,32 @@ module mkBSV_PMU#(
             UInt#(8) base_wide = rg_pr_read_mgroup_idx * heads_per_mg;
             UInt#(7) base = truncate(base_wide);
 
-            Vector#(8, VPStorageLoc) heads = replicate(?);
-            for (Integer i = 0; i < 8; i = i + 1)
-                if (fromInteger(i) < heads_per_mg)
-                    heads[i] = vr_all_row_heads[base + fromInteger(i)];
-            rg_parallel_heads <= heads;
+            // chunk_col 0 starts a fresh m-group: (re)load the head table. For
+            // chunk_col > 0 the running cursor in rg_parallel_heads already points
+            // at this chunk's first frame (it advances as frames are read), so
+            // preserve it -- reloading from vr_all_row_heads here would reset the
+            // cursor back to idx 0 and re-read chunk_col 0's data. (Mirrors
+            // phase8_accept_token; required for chunk_col>0 section replays that
+            // flow through the lookahead path.)
+            Vector#(8, VPStorageLoc) heads;
+            if (rg_pr_chunk_col == 0) begin
+                heads = replicate(?);
+                for (Integer i = 0; i < 8; i = i + 1)
+                    if (fromInteger(i) < heads_per_mg)
+                        heads[i] = vr_all_row_heads[base + fromInteger(i)];
+                rg_parallel_heads <= heads;
+            end else begin
+                heads = rg_parallel_heads;
+            end
             rg_pr_saved_heads <= heads;
+            // Snapshot the start of a fresh repeat section so it can be replayed.
+            if (rg_par_new_section) begin
+                rg_sect_start_heads <= heads;
+                rg_sect_start_chunk_col <= rg_pr_chunk_col;
+                rg_sect_start_mgroup <= rg_pr_read_mgroup_idx;
+                rg_par_new_section <= False;
+            end
+            // (rg_par_matrix_head_st / rg_par_matrix_et are latched at store time.)
 
             VPStorageLoc first_head = heads[0];
             rg_next_pending_load <= tagged Valid first_head;
@@ -1594,7 +1729,8 @@ module mkBSV_PMU#(
         tt.t_st = drainTileSt(rg_token_promotes_t_st, load_dealloc, rg_rank, load_st, tt.t_st);
         LoadBufEntry entry = LoadBufEntry {
             data: tt, loc: loc, next: nxt,
-            dealloc: load_dealloc
+            dealloc: load_dealloc,
+            par_read: False
         };
         load_buf.enq(pack(entry));
         if (done_with_set) begin
@@ -1721,7 +1857,8 @@ module mkBSV_PMU#(
         end
         LoadBufEntry entry = LoadBufEntry {
             data: rsp_data, loc: sl.loc, next: sl.next,
-            dealloc: nbr_load_dealloc
+            dealloc: nbr_load_dealloc,
+            par_read: False
         };
         load_buf.enq(pack(entry));
     endrule
@@ -2410,7 +2547,11 @@ module mkBSV_PMU#(
         LoadBufEntry attach_e = unpack(load_buf.first);
         rg_load_buf_entry[0] <= tagged Valid attach_e;
         LoadBufEntry e = unpack(load_buf.first);
-        EndToken out_et = e.dealloc ? e.data.et : 0;
+        // For parallel reads the et in data is authoritative (set only on the
+        // true final tile), so emit it directly. Non-parallel reads keep the
+        // dealloc gating, which marks the last read of a (possibly repeated)
+        // stored tile.
+        EndToken out_et = (e.par_read || e.dealloc) ? e.data.et : 0;
         w_data_out_msg <= tagged Valid pack(ChannelMessage {
             body: tagged Tag_Inner tuple4(
                 tagged Tag_Tile e.data.t, e.data.st, out_et, e.data.t_st),
@@ -2445,18 +2586,46 @@ module mkBSV_PMU#(
                 rg_pr_reading <= False;
                 rg_next_to_dequeue <= tagged Invalid;
 
-                if (rg_internal_repeat_max > 0
-                    && rg_internal_repeat_ctr + 1 < rg_internal_repeat_max) begin
+                UInt#(8) n_chunks = rg_parallel_linear_to_blocked
+                                        ? rg_parallel_n
+                                        : rg_par_rows_per_mgroup;
+                UInt#(8) heads_per_mg = rg_parallel_linear_to_blocked
+                                            ? rg_par_rows_per_mgroup
+                                            : rg_parallel_n;
+                Bool last_cc = (rg_pr_chunk_col + 1 >= n_chunks);
+                Bool last_mg = (rg_pr_read_mgroup_idx + 1 >= rg_parallel_m);
+                // Output stop-token level this just-finished sub-block terminates
+                // on (mirrors phase8_issue_load_rsp / golden model). A repeat
+                // SECTION is the run of sub-blocks up to and including the one
+                // whose level reaches rg_repeat_rank.
+                StopToken sect_st = rg_parallel_linear_to_blocked
+                    ? ((last_cc && last_mg) ? 4 : (last_cc ? 3 : 2))
+                    : ((last_cc && last_mg) ? 2 : 1);
+                Bool is_section_end = (sect_st >= rg_repeat_rank);
+                Bool repeats_remain = (rg_internal_repeat_max > 0
+                    && rg_internal_repeat_ctr + 1 < rg_internal_repeat_max);
+
+                if (is_section_end && repeats_remain) begin
+                    // Replay the whole st>=repeat_rank section: restore the read
+                    // cursor to the section start and re-emit its head ref. The
+                    // accept-token path consumes it and re-reads the section
+                    // (chunk_col / m-group advances within the section then flow
+                    // normally, including rank>=4 m-group self-issue below).
                     rg_internal_repeat_ctr <= rg_internal_repeat_ctr + 1;
-                    `PMU_L1(("[%0t] PMU[%0d,%0d] PAR_READ: sub-block done, scheduling repeat %0d/%0d",
-                             $time, px, py, rg_internal_repeat_ctr + 1, rg_internal_repeat_max));
+                    rg_parallel_heads <= rg_sect_start_heads;
+                    rg_pr_chunk_col <= rg_sect_start_chunk_col;
+                    rg_pr_read_mgroup_idx <= rg_sect_start_mgroup;
+                    VPStorageLoc sect_head = rg_sect_start_heads[0];
+                    rg_par_pending_token <= tagged Valid TokenOut {
+                        head: vpLocToRef(sect_head), st: 0, t_st: 0, et: 0 };
+                    `PMU_L1(("[%0t] PMU[%0d,%0d] PAR_READ: section done (st=%0d), repeat %0d/%0d",
+                             $time, px, py, sect_st, rg_internal_repeat_ctr + 1, rg_internal_repeat_max));
                 end else begin
-                    if (rg_internal_repeat_max > 0)
+                    if (is_section_end) begin
                         rg_internal_repeat_ctr <= 0;
+                        rg_par_new_section <= True;
+                    end
                     UInt#(8) next_cc = rg_pr_chunk_col + 1;
-                    UInt#(8) n_chunks = rg_parallel_linear_to_blocked
-                                            ? rg_parallel_n
-                                            : rg_par_rows_per_mgroup;
                     if (next_cc < n_chunks) begin
                         rg_pr_chunk_col <= next_cc;
                         VPStorageLoc first_head = rg_parallel_heads[0];
@@ -2467,9 +2636,54 @@ module mkBSV_PMU#(
                     end else begin
                         rg_pr_chunk_col <= 0;
                         UInt#(8) next_mg = rg_pr_read_mgroup_idx + 1;
-                        rg_pr_read_mgroup_idx <= next_mg;
-                        `PMU_L1(("[%0t] PMU[%0d,%0d] PAR_READ: m-group %0d complete",
-                                 $time, px, py, rg_pr_read_mgroup_idx));
+                        if (next_mg >= rg_parallel_m) begin
+                            // Matrix fully read on its last repeat: reset the
+                            // parallel counters/head-table cursor and release the
+                            // input backpressure for the next matrix.
+                            rg_pr_read_mgroup_idx <= 0;
+                            rg_all_row_head_count <= 0;
+                            rg_par_head_in_mgroup <= 0;
+                            rg_parallel_mgroup_idx <= 0;
+                            rg_par_matrix_buffered <= False;
+                            rg_par_matrix_et <= 0;
+                            rg_par_matrix_head_st <= 0;
+                            // rg_par_new_section is already set True above (matrix
+                            // completion is a section end: st=4 >= repeat_rank), so
+                            // do not write it again here -- a second write to the
+                            // same register in one rule is illegal (G0004).
+                            //
+                            // Drop any stale read-side self-loop token left in the
+                            // lookahead / pending slots from this matrix's final
+                            // sub-block. Otherwise phase8_consume_lookahead would
+                            // fire on it after the reset and re-issue an m-group-0
+                            // load from vr_all_row_heads[0] -- but those heads have
+                            // just been deallocated (last-repeat set frees), and the
+                            // next matrix has not been stored yet (one-matrix-at-a-
+                            // time blocks the store during the read), so the load
+                            // targets freed memory and deadlocks. Clearing them makes
+                            // the read wait for the next matrix's store-emitted head
+                            // token (consumed via phase8_accept_token), exactly like
+                            // the rank-4 matrix-to-matrix transition. The one-matrix
+                            // backpressure guarantees the lookahead slot cannot hold
+                            // a real next-matrix token here, so nothing is lost.
+                            rg_token_lookahead_loc <= tagged Invalid;
+                            rg_par_pending_token <= tagged Invalid;
+                            `PMU_L1(("[%0t] PMU[%0d,%0d] PAR_READ: matrix complete, resetting parallel state",
+                                     $time, px, py));
+                        end else begin
+                            rg_pr_read_mgroup_idx <= next_mg;
+                            // During a matrix-level (rank>=4) replay the store's
+                            // m-group tokens do not re-arrive; self-issue the next
+                            // m-group's head from the (still-resident) table.
+                            if (rg_internal_repeat_ctr > 0) begin
+                                UInt#(7) nmg_base = truncate(next_mg * heads_per_mg);
+                                VPStorageLoc nmg_head = vr_all_row_heads[nmg_base];
+                                rg_par_pending_token <= tagged Valid TokenOut {
+                                    head: vpLocToRef(nmg_head), st: 0, t_st: 0, et: 0 };
+                            end
+                            `PMU_L1(("[%0t] PMU[%0d,%0d] PAR_READ: m-group %0d complete",
+                                     $time, px, py, rg_pr_read_mgroup_idx));
+                        end
                     end
                 end
             end
@@ -2521,16 +2735,29 @@ module mkBSV_PMU#(
 
         if (e.dealloc) begin
             Bool e_local = vpLocIsLocal(e.loc, px, py);
-            VPMapping e_map = e_local ? resolveB(e.loc.vp)
-                                      : VPMapping { kind: LOC_ONCHIP, set: 0 };
-            PMUFrameId max_idx = frpsMaxIdx(e_map.kind);
-            Bool last_frame = (e.loc.idx == max_idx)
-                || !isValid(e.next)
-                || (isValid(e.next) && fromMaybe(?, e.next).vp != e.loc.vp);
-            if (last_frame && e_local) begin
-                fifo_pending_ack_dealloc.enq(e.loc.vp);
-            end else if (last_frame && !e_local) begin
-                fifo_ack_remote_dealloc.enq(vpLocToRef(e.loc));
+            if (e.par_read) begin
+                // Parallel reads overload e.next for sub-block traversal control,
+                // so the generic last_frame heuristic below does not apply. The
+                // load-issue stage already set dealloc exactly on the read that
+                // consumed a row's last frame (set boundary) on the last repeat,
+                // so free that row's set now. (Each row is its own VP; freeing it
+                // reclaims all of the row's frames at once.)
+                if (e_local)
+                    fifo_pending_ack_dealloc.enq(e.loc.vp);
+                else
+                    fifo_ack_remote_dealloc.enq(vpLocToRef(e.loc));
+            end else begin
+                VPMapping e_map = e_local ? resolveB(e.loc.vp)
+                                          : VPMapping { kind: LOC_ONCHIP, set: 0 };
+                PMUFrameId max_idx = frpsMaxIdx(e_map.kind);
+                Bool last_frame = (e.loc.idx == max_idx)
+                    || !isValid(e.next)
+                    || (isValid(e.next) && fromMaybe(?, e.next).vp != e.loc.vp);
+                if (last_frame && e_local) begin
+                    fifo_pending_ack_dealloc.enq(e.loc.vp);
+                end else if (last_frame && !e_local) begin
+                    fifo_ack_remote_dealloc.enq(vpLocToRef(e.loc));
+                end
             end
         end
 
@@ -2557,8 +2784,17 @@ module mkBSV_PMU#(
     PulseWire ack_token_out <- mkPulseWire;
     (* fire_when_enabled *)
     rule do_ack_token_out if (ack_token_out);
-        rg_pending_token_out[1] <= tagged Invalid;
-        rg_par_pending_token <= tagged Invalid;
+        // dataout() emits only ONE token, prioritizing the store-side
+        // rg_pending_token_out over the read-side rg_par_pending_token. Clear
+        // only the one that was actually emitted; clearing both would silently
+        // drop the lower-priority read self-loop ref when the two contend in the
+        // same cycle (store m-group head vs read chunk-col/section ref), stalling
+        // the parallel read. This collision happens once one-matrix-at-a-time
+        // backpressure makes the store run concurrently with the read.
+        if (isValid(rg_pending_token_out[1]))
+            rg_pending_token_out[1] <= tagged Invalid;
+        else
+            rg_par_pending_token <= tagged Invalid;
         w_token_out_activity <= True;
     endrule
 
@@ -2654,10 +2890,11 @@ module mkBSV_PMU#(
     interface noc_out = toGet(noc_out_fifo);
     interface noc_in  = toPut(noc_in_fifo);
 
-    method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(8) internal_repeat, StopToken repeat_rank_in, Maybe#(ParallelConfig) parallel_cfg, Bool accum_reduces_t_st_level, Bool token_promotes_t_st_level) if (rg_v2p_inited && rg_ec_inited && !rg_pending_ack_data[0] && !rg_load_bram_pending[1] && !rg_nbr_bram_pending && !rg_accum_bram_pending[1]);
+    method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(8) internal_repeat, StopToken repeat_rank_in, Bool repeat_promotes_in, Maybe#(ParallelConfig) parallel_cfg, Bool accum_reduces_t_st_level, Bool token_promotes_t_st_level) if (rg_v2p_inited && rg_ec_inited && !rg_pending_ack_data[0] && !rg_load_bram_pending[1] && !rg_nbr_bram_pending && !rg_accum_bram_pending[1]);
         w_reconfiguring <= True;
         rg_internal_repeat_max <= internal_repeat;
         rg_repeat_rank <= repeat_rank_in;
+        rg_repeat_promotes <= repeat_promotes_in;
         rg_accum_reduces_t_st <= accum_reduces_t_st_level;
         rg_token_promotes_t_st <= token_promotes_t_st_level;
 
@@ -2682,6 +2919,14 @@ module mkBSV_PMU#(
         rg_pr_row_in_mgroup <= 0;
         rg_pr_tile_in_chunk <= 0;
         rg_pr_reading <= False;
+        rg_token_lookahead_et <= 0;
+        rg_pr_read_mgroup_idx <= 0;
+        rg_par_matrix_buffered <= False;
+        rg_par_new_section <= True;
+        rg_par_matrix_et <= 0;
+        rg_par_matrix_head_st <= 0;
+        rg_sect_start_chunk_col <= 0;
+        rg_sect_start_mgroup <= 0;
 
         if (new_rank matches tagged Valid .r) begin
             configured <= CONFIGURED;
