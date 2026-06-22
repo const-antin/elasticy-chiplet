@@ -136,13 +136,30 @@ test_parallel_repeat_promote_rank4:
 test_parallel_b2l_8x8:
 	$(MAKE) TOPFILE=test/PMUParallelTestSuite.bsv TOPMODULE=mkPMUParB2L_8x8_n2m2 b_all
 
+.PHONY: test_accum_b2l
+test_accum_b2l:
+	$(MAKE) TOPFILE=test/PMUAccumB2LTest.bsv TOPMODULE=mkPMUAccumB2LTest b_all
+
+.PHONY: test_accum_b2l_repeat
+test_accum_b2l_repeat:
+	$(MAKE) TOPFILE=test/PMUAccumB2LTest.bsv TOPMODULE=mkPMUAccumB2LRepeatTest b_all
+
+.PHONY: test_accum_b2l_m3
+test_accum_b2l_m3:
+	$(MAKE) TOPFILE=test/PMUAccumB2LTest.bsv TOPMODULE=mkPMUAccumB2L_m3Test b_all
+
+.PHONY: test_accum_b2l_n4
+test_accum_b2l_n4:
+	$(MAKE) TOPFILE=test/PMUAccumB2LTest.bsv TOPMODULE=mkPMUAccumB2L_n4Test b_all
+
 .PHONY: test_parallel_all
 test_parallel_all: test_parallel_l2b test_parallel_b2l test_parallel_repeat \
 	test_parallel_l2b_8x8 test_parallel_l2b_nonsquare test_parallel_l2b_n1m1 \
 	test_parallel_l2b_single_row test_parallel_l2b_single_col \
 	test_parallel_promotes test_parallel_repeat_promote_rank3 \
 	test_parallel_repeat_promote_rank4 \
-	test_parallel_multiblock test_parallel_b2l_multiblock test_parallel_b2l_8x8
+	test_parallel_multiblock test_parallel_b2l_multiblock test_parallel_b2l_8x8 \
+	test_accum_b2l test_accum_b2l_repeat test_accum_b2l_m3 test_accum_b2l_n4
 
 # ================================================================
 # GemmNode / Systolic Array Throughput Tests
