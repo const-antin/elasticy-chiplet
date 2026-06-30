@@ -9,6 +9,9 @@ import ReconfigurableMemoryUnit::*;
 import PMUTypes::*;
 import GetPut::*;
 import ConfigReg::*;
+import RegFile::*;
+import CommitIfc::*;
+import Deparallelize::*;
 
 // ============================================================================
 // Accumulate + Blocked-to-Linear (PmuThenScatter) unit test.
@@ -86,6 +89,10 @@ function Bit#(16) bf16_of_int(Integer n);
         42: r = 16'h4228;
         44: r = 16'h4230;
         46: r = 16'h4238;
+        48: r = 16'h4240;
+        52: r = 16'h4250;
+        56: r = 16'h4260;
+        60: r = 16'h4270;
         default: r = 16'h0000;
     endcase
     return r;
@@ -263,6 +270,577 @@ module mkPMUAccumB2LTest(Empty);
 
     rule timeout if (cycle_ctr > 20000);
         $display("HARD TIMEOUT at cycle %0d, tiles=%0d", cycle_ctr, tile_count);
+        $finish(1);
+    endrule
+endmodule
+
+// ============================================================================
+// Module 1b: accum + B2L with a LEVEL ABOVE THE REDUCE AXIS (outer dim).
+//
+// Regression for the tiny_linear deadlock: when an accumulator's input carries
+// stop-token levels ABOVE the reduce axis, those outer levels must survive onto
+// the reduced B2L output so a DOWNSTREAM reducer can find its drain terminator.
+// Previously the parallel accum+B2L read pinned the matrix close to the B2L
+// positional max (st=2) and dropped every outer level -> the next-stage
+// accumulator (config_12) never saw st>=3 and filled forever (deadlock).
+//
+// Contract (buffer.rs accum_ingest): an accumulator collapses exactly the
+// reduce level and passes everything above through (out_st = in_st - 1 at the
+// drain trigger). So with the reduce axis at st=5 and an outer "matrix group"
+// level at st=6:
+//   * reduce group 0 closes at input st=5 -> reduced matrix terminator st=2
+//   * reduce group 1 closes at input st=6 (outer close) -> terminator st=3
+//
+// Four copies (two reduce groups of K=2). Each output matrix = element-wise sum
+// of its two copies (= bf16(2*i)). This also exercises the multi-drain path
+// (two reduce groups back-to-back) for parallel accum + B2L.
+// ============================================================================
+module mkPMUAccumB2L_outerTest(Empty);
+
+    Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits))  in_fifos  <- replicateM(mkFIFOF);
+    Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) out_fifos <- replicateM(mkBypassFIFOF);
+    FIFOF#(ChannelMessageBits) nb_in  <- mkFIFOF;
+    FIFOF#(ChannelMessageBits) nb_out <- mkFIFOF;
+    Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Invalid);
+    let rmu <- mkMemoryUnit(in_fifos, out_fifos, my_id, 0, 0, 0, nb_in, nb_out, replicate(False));
+
+    Reg#(UInt#(32)) cycle_ctr <- mkReg(0);
+    (* no_implicit_conditions, fire_when_enabled *)
+    rule count_cycles; cycle_ctr <= cycle_ctr + 1; endrule
+
+    GlobalPortID gid = GlobalPortID {
+        sid: StreamID { id: 0, compute_type: ComputeType_PMU },
+        pid: 0
+    };
+
+    // accum_rank=5 : reduce axis one above the per-copy matrix close (st=4).
+    // Inputs additionally carry an outer level (st=6) on the LAST reduce group.
+    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig {
+        rank: 2,
+        data_input_idx: 0,
+        token_input_idx: 1,
+        token_output_idx: 0,
+        data_output_idx: 1,
+        storage_limit: 30,
+        evict_priority: tagged Invalid,
+        accum_rank: tagged Valid 5,
+        repeat_cfg: RepeatConfig { count: 1, rank: 2, promotes: False },
+        parallel: tagged Valid ParallelConfig {
+            n: 2,
+            m: 2,
+            rows_per_mgroup: 2,
+            cols_per_chunk: 2,
+            mode: Blocked_To_Linear
+        }, accum_reduces_t_st_level: False, token_promotes_t_st_level: False
+    };
+
+    Vector#(16, Tile) logical_tile  = genWith(logical_tile_f);
+    Vector#(16, Tile) expected_tile = genWith(expected_tile_f);
+
+    function ChannelMessage make_tile(Tile d, StopToken st, EndToken et);
+        return ChannelMessage {
+            body: tagged Tag_Inner tuple4(tagged Tag_Tile d, st, et, 0),
+            id: gid
+        };
+    endfunction
+
+    // 32 outputs: two reduced matrices. Within each, pure B2L (st=1 row end).
+    // Matrix 0 closes at st=2 (interior reduce group); matrix 1 closes at st=3
+    // (the outer level above the reduce axis survives). et=1 only on the last.
+    function StopToken expected_st(UInt#(32) j);
+        UInt#(32) i = j % 16;
+        UInt#(32) col = i % 4;
+        StopToken matrix_close = (j >= 16) ? 3 : 2;
+        return (i == 15) ? matrix_close : ((col == 3) ? 1 : 0);
+    endfunction
+    function EndToken expected_et(UInt#(32) j) = (j == 31) ? 1 : 0;
+
+    Reg#(UInt#(32)) tile_count <- mkReg(0);
+    Reg#(UInt#(32)) fail_count <- mkReg(0);
+    Reg#(UInt#(32)) gen_idx <- mkReg(0);
+    Reg#(Bool) done <- mkReg(False);
+
+    rule drain_data (out_fifos[1].notEmpty && !done);
+        out_fifos[1].deq;
+        ChannelMessage cm = unpack(out_fifos[1].first);
+        if (cm.body matches tagged Tag_Inner {.d, .st, .et, .*}
+            &&& d matches tagged Tag_Tile .tile_data) begin
+            Tile exp_d = expected_tile[tile_count % 16];
+            StopToken exp_st = expected_st(tile_count);
+            EndToken  exp_et = expected_et(tile_count);
+            Bool d_bad  = (tile_data != exp_d);
+            Bool st_bad = (st != exp_st);
+            Bool et_bad = (et != exp_et);
+
+            $display("[cc %0d] OUT[%0d]: data=%h st=%0d et=%0d  (expect data=%h st=%0d et=%0d)%s%s%s",
+                     cycle_ctr, tile_count, tile_data, st, et, exp_d, exp_st, exp_et,
+                     d_bad  ? " DATA_MISMATCH" : "",
+                     st_bad ? " ST_MISMATCH"   : "",
+                     et_bad ? " ET_MISMATCH"   : "");
+
+            if (d_bad || st_bad || et_bad) fail_count <= fail_count + 1;
+            tile_count <= tile_count + 1;
+        end
+    endrule
+
+    rule drain_token_out (out_fifos[0].notEmpty);
+        out_fifos[0].deq;
+        $display("[cc %0d] TOKEN_OUT captured", cycle_ctr);
+    endrule
+
+    for (Integer dd = 0; dd < valueOf(NUM_DIRS); dd = dd + 1) begin
+        rule drain_req_space;  let _ <- rmu.pmu_out_req_space[dd].get(); endrule
+        rule drain_rsp_space;  let _ <- rmu.pmu_out_rsp_space[dd].get(); endrule
+        rule drain_dealloc;    let _ <- rmu.pmu_out_dealloc[dd].get();   endrule
+        rule drain_upd;        let _ <- rmu.pmu_out_upd[dd].get();       endrule
+        rule drain_req_data;   let _ <- rmu.pmu_out_req_data[dd].get();  endrule
+    end
+    rule drain_noc (nb_out.notEmpty); nb_out.deq; endrule
+
+    // Send one 16-tile copy in blocked order. matrix_st overrides the final
+    // tile's stop token (the per-copy / reduce / outer terminator); last_et
+    // sets the stream end token on the final tile.
+    function Stmt send_copy(StopToken matrix_st, EndToken last_et) =
+        seq
+            for (gen_idx <= 0; gen_idx < 16; gen_idx <= gen_idx + 1)
+                action
+                    StopToken st = (gen_idx == 15) ? matrix_st : blocked_st(gen_idx);
+                    EndToken  et = (gen_idx == 15) ? last_et : 0;
+                    in_fifos[0].enq(pack(make_tile(logical_tile[blocked_logical_idx(gen_idx)], st, et)));
+                endaction
+        endseq;
+
+    mkAutoFSM(seq
+        $display("\n===== PMU Accum + B2L Outer-Level Test (4x4, n=2, m=2, 2 reduce groups) =====");
+
+        action
+            my_id <= tagged Valid gid;
+            rmu.set_new_config(tagged Valid buf_cfg);
+        endaction
+        $display("[cc %0d] Configured (rank=2, accum_rank=5, outer level at st=6)", cycle_ctr);
+
+        // Reduce group 0: copy 0 (matrix close st=4, fill) + copy 1 (st=5 reduce)
+        send_copy(4, 0);
+        send_copy(5, 0);
+        $display("[cc %0d] Sent reduce group 0 (closes at st=5 -> matrix st=2)", cycle_ctr);
+
+        // Reduce group 1: copy 2 (st=4 fill) + copy 3 (st=6 reduce + outer, et=1)
+        send_copy(4, 0);
+        send_copy(6, 1);
+        $display("[cc %0d] Sent reduce group 1 (closes at st=6 outer -> matrix st=3, et=1)", cycle_ctr);
+
+        while (tile_count < 32 && cycle_ctr < 20000) noAction;
+
+        action
+            done <= True;
+            $display("\n===== RESULTS =====");
+            $display("Tiles received: %0d / 32", tile_count);
+            $display("Failures:       %0d", fail_count);
+            if (tile_count >= 32 && fail_count == 0)
+                $display("PASSED");
+            else if (tile_count < 32)
+                $display("FAILED: timeout (got %0d tiles)", tile_count);
+            else
+                $display("FAILED: %0d mismatches", fail_count);
+        endaction
+    endseq);
+
+    rule timeout if (cycle_ctr > 20000);
+        $display("HARD TIMEOUT at cycle %0d, tiles=%0d", cycle_ctr, tile_count);
+        $finish(1);
+    endrule
+endmodule
+
+// ============================================================================
+// Module 1c: accum + B2L, MULTI-MATRIX under OUTPUT BACKPRESSURE (config_10 repro)
+//
+// In tiny_linear, config_10 (accum + B2L, n=4 m=2 shape) produces ONE 16-tile
+// matrix and then wedges right at the matrix-1 -> matrix-2 boundary. The earlier
+// unit tests all passed because their output drain fires EVERY cycle: the B2L
+// read keeps pace with the reduce drains, so the two phases never overlap across
+// a matrix boundary. The real pipeline backpressures config_10's output (config_12
+// is slow), so config_10's read lags ~170 cycles behind its drains, and the
+// cross-matrix handoff corrupts.
+//
+// This test recreates that condition: feed THREE reduce groups (-> 3 output
+// matrices) using config_10's exact parallel shape (n=4, m=2, cols_per_chunk=1),
+// but THROTTLE the output drain to one tile every 8 cycles. That forces the read
+// to lag behind the drains and exercises the matrix->matrix transition under
+// sustained backpressure -- the path that deadlocks in the full system.
+//
+// Reduce groups (K=2 each, accum_rank=5):
+//   group 0: copy st=4 (fill) + copy st=5 (reduce)        -> matrix 0, st=2 close
+//   group 1: copy st=4 (fill) + copy st=5 (reduce)        -> matrix 1, st=2 close
+//   group 2: copy st=4 (fill) + copy st=6 (outer, et=1)   -> matrix 2, st=3 close
+// 48 outputs total. Each output matrix = bf16(2*i) elementwise.
+// ============================================================================
+module mkPMUAccumB2L_throttledTest(Empty);
+
+    Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits))  in_fifos  <- replicateM(mkFIFOF);
+    Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) out_fifos <- replicateM(mkBypassFIFOF);
+    FIFOF#(ChannelMessageBits) nb_in  <- mkFIFOF;
+    FIFOF#(ChannelMessageBits) nb_out <- mkFIFOF;
+    Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Invalid);
+    let rmu <- mkMemoryUnit(in_fifos, out_fifos, my_id, 0, 0, 0, nb_in, nb_out, replicate(False));
+
+    Reg#(UInt#(32)) cycle_ctr <- mkReg(0);
+    (* no_implicit_conditions, fire_when_enabled *)
+    rule count_cycles; cycle_ctr <= cycle_ctr + 1; endrule
+
+    GlobalPortID gid = GlobalPortID {
+        sid: StreamID { id: 0, compute_type: ComputeType_PMU },
+        pid: 0
+    };
+
+    // config_10's parallel shape: n=4 column chunks of 1 col, m=2 row groups of 2.
+    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig {
+        rank: 2,
+        data_input_idx: 0,
+        token_input_idx: 1,
+        token_output_idx: 0,
+        data_output_idx: 1,
+        storage_limit: 40,
+        evict_priority: tagged Invalid,
+        accum_rank: tagged Valid 5,
+        repeat_cfg: RepeatConfig { count: 1, rank: 2, promotes: False },
+        parallel: tagged Valid ParallelConfig {
+            n: 4,
+            m: 2,
+            rows_per_mgroup: 2,
+            cols_per_chunk: 1,
+            mode: Blocked_To_Linear
+        }, accum_reduces_t_st_level: False, token_promotes_t_st_level: False
+    };
+
+    Vector#(16, Tile) logical_tile  = genWith(logical_tile_f);
+    Vector#(48, Tile) expected_tile = genWith(expected_tile_f);
+
+    function ChannelMessage make_tile(Tile d, StopToken st, EndToken et);
+        return ChannelMessage {
+            body: tagged Tag_Inner tuple4(tagged Tag_Tile d, st, et, 0),
+            id: gid
+        };
+    endfunction
+
+    // 48 outputs (3 matrices). Within each: st=1 at row end. Matrix close: st=2
+    // for the first two reduce groups, st=3 for the last (outer level survives).
+    function StopToken thr_expected_st(UInt#(32) j);
+        UInt#(32) i = j % 16;
+        UInt#(32) col = i % 4;
+        StopToken matrix_close = (j >= 32) ? 3 : 2;
+        return (i == 15) ? matrix_close : ((col == 3) ? 1 : 0);
+    endfunction
+    function EndToken thr_expected_et(UInt#(32) j) = (j == 47) ? 1 : 0;
+
+    Reg#(UInt#(32)) tile_count <- mkReg(0);
+    Reg#(UInt#(32)) fail_count <- mkReg(0);
+    Reg#(UInt#(32)) gen_idx <- mkReg(0);
+    Reg#(Bool) done <- mkReg(False);
+
+    // THROTTLE: only let the output drain once every 8 cycles. This is the whole
+    // point of the test -- it backpressures the B2L read so it lags the drains.
+    rule drain_data (out_fifos[1].notEmpty && !done && (cycle_ctr % 8 == 0));
+        out_fifos[1].deq;
+        ChannelMessage cm = unpack(out_fifos[1].first);
+        if (cm.body matches tagged Tag_Inner {.d, .st, .et, .*}
+            &&& d matches tagged Tag_Tile .tile_data) begin
+            Tile exp_d = expected_tile[tile_count % 16];
+            StopToken exp_st = thr_expected_st(tile_count);
+            EndToken  exp_et = thr_expected_et(tile_count);
+            Bool d_bad  = (tile_data != exp_d);
+            Bool st_bad = (st != exp_st);
+            Bool et_bad = (et != exp_et);
+
+            $display("[cc %0d] OUT[%0d]: data=%h st=%0d et=%0d  (expect data=%h st=%0d et=%0d)%s%s%s",
+                     cycle_ctr, tile_count, tile_data, st, et, exp_d, exp_st, exp_et,
+                     d_bad  ? " DATA_MISMATCH" : "",
+                     st_bad ? " ST_MISMATCH"   : "",
+                     et_bad ? " ET_MISMATCH"   : "");
+
+            if (d_bad || st_bad || et_bad) fail_count <= fail_count + 1;
+            tile_count <= tile_count + 1;
+        end
+    endrule
+
+    rule drain_token_out (out_fifos[0].notEmpty);
+        out_fifos[0].deq;
+        $display("[cc %0d] TOKEN_OUT captured", cycle_ctr);
+    endrule
+
+    for (Integer dd = 0; dd < valueOf(NUM_DIRS); dd = dd + 1) begin
+        rule drain_req_space;  let _ <- rmu.pmu_out_req_space[dd].get(); endrule
+        rule drain_rsp_space;  let _ <- rmu.pmu_out_rsp_space[dd].get(); endrule
+        rule drain_dealloc;    let _ <- rmu.pmu_out_dealloc[dd].get();   endrule
+        rule drain_upd;        let _ <- rmu.pmu_out_upd[dd].get();       endrule
+        rule drain_req_data;   let _ <- rmu.pmu_out_req_data[dd].get();  endrule
+    end
+    rule drain_noc (nb_out.notEmpty); nb_out.deq; endrule
+
+    // Send one 16-tile copy (n=4 blocked order). matrix_st overrides the final
+    // tile's terminator; last_et sets the stream end token on the final tile.
+    function Stmt send_copy(StopToken matrix_st, EndToken last_et) =
+        seq
+            for (gen_idx <= 0; gen_idx < 16; gen_idx <= gen_idx + 1)
+                action
+                    StopToken st = (gen_idx == 15) ? matrix_st : blk_n4_st(gen_idx);
+                    EndToken  et = (gen_idx == 15) ? last_et : 0;
+                    in_fifos[0].enq(pack(make_tile(logical_tile[blk_n4_logical_idx(gen_idx)], st, et)));
+                endaction
+        endseq;
+
+    mkAutoFSM(seq
+        $display("\n===== PMU Accum + B2L THROTTLED Multi-Matrix Test (n=4, m=2, 3 matrices) =====");
+
+        action
+            my_id <= tagged Valid gid;
+            rmu.set_new_config(tagged Valid buf_cfg);
+        endaction
+        $display("[cc %0d] Configured (accum_rank=5, B2L n=4 m=2, output throttled 1/8cyc)", cycle_ctr);
+
+        send_copy(4, 0); send_copy(5, 0);   // matrix 0 -> st=2
+        send_copy(4, 0); send_copy(5, 0);   // matrix 1 -> st=2
+        send_copy(4, 0); send_copy(6, 1);   // matrix 2 -> st=3, et=1
+        $display("[cc %0d] Sent 3 reduce groups (6 copies)", cycle_ctr);
+
+        while (tile_count < 48 && cycle_ctr < 20000) noAction;
+
+        action
+            done <= True;
+            $display("\n===== RESULTS =====");
+            $display("Tiles received: %0d / 48", tile_count);
+            $display("Failures:       %0d", fail_count);
+            if (tile_count >= 48 && fail_count == 0)
+                $display("PASSED");
+            else if (tile_count < 48)
+                $display("FAILED: timeout (got %0d tiles)", tile_count);
+            else
+                $display("FAILED: %0d mismatches", fail_count);
+        endaction
+    endseq);
+
+    rule timeout if (cycle_ctr > 20000);
+        $display("HARD TIMEOUT at cycle %0d, tiles=%0d", cycle_ctr, tile_count);
+        $finish(1);
+    endrule
+endmodule
+
+// ============================================================================
+// Module 1d: FAITHFUL config_10 repro -- accum_rank=3, PER-SUB-BLOCK K-interleave,
+//            multi-level reduce-close, MULTIPLE matrices, THROTTLED output.
+//
+// The 1c throttled test passed because it (a) used accum_rank=5 and (b) reduced
+// whole-matrix-by-whole-matrix (all of copy0, then all of copy1). The REAL
+// config_10 (tiny_linear9.txt) does something different and that is where it
+// wedges:
+//   * accum_rank=3 (reduce axis one above the B2L matrix close st=2)
+//   * reduces PER SUB-BLOCK with the two K-copies ADJACENT:
+//         fill set0(k0) -> RMW/drain set0(k1) -> fill set1(k0) -> drain set1(k1) ...
+//     i.e. 8 fill+drain pairs per output matrix, not one big fill then one drain.
+//   * the per-sub-block reduce-close stop token VARIES: observed drain-REQ st
+//     pattern [3,4,4,5] per m-group (sub-block that also closes a higher axis
+//     carries a higher terminator).
+//
+// Observed in the system (matrix 1, 8 sub-blocks):
+//   set: 0   1   2   3   4   5   6   7
+//   in : 3   4   4   5   3   4   4   5   (drain-REQ st = k1 sub-block close)
+//
+// Each sub-block is 2 tiles (rows_per_mgroup=2 x cols_per_chunk=1). Per copy:
+//   tile0 st=1 (intra sub-block), tile1 st=<close>.
+//   k0 (fill, not reduce-last): close = 2 (matrix level)
+//   k1 (drain, reduce-last):    close = pattern[set]
+//
+// This test sends TWO such matrices back-to-back and throttles the output to
+// 1 tile / 8 cycles so the B2L read lags the drains -- exactly the condition
+// under which config_10 wedges at the matrix-1 -> matrix-2 boundary.
+//
+// Success = 32 output tiles (2 matrices) with correct reduced data + final et.
+// (Output stop-token shape under this multi-level input is not asserted here;
+// the point of this test is to catch the cross-matrix WEDGE.)
+// ============================================================================
+module mkPMUAccumB2L_subblkThrottledTest(Empty);
+
+    Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits))  in_fifos  <- replicateM(mkFIFOF);
+    Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) out_fifos <- replicateM(mkBypassFIFOF);
+    FIFOF#(ChannelMessageBits) nb_in  <- mkFIFOF;
+    FIFOF#(ChannelMessageBits) nb_out <- mkFIFOF;
+    Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Invalid);
+    let rmu <- mkMemoryUnit(in_fifos, out_fifos, my_id, 0, 0, 0, nb_in, nb_out, replicate(False));
+
+    Reg#(UInt#(32)) cycle_ctr <- mkReg(0);
+    (* no_implicit_conditions, fire_when_enabled *)
+    rule count_cycles; cycle_ctr <= cycle_ctr + 1; endrule
+
+    GlobalPortID gid = GlobalPortID {
+        sid: StreamID { id: 0, compute_type: ComputeType_PMU },
+        pid: 0
+    };
+
+    // EXACT config_10 config (accum_rank=3, n=4 m=2 cols_per_chunk=1 B2L).
+    // config_10 routes token_out -> token_in (same port, count=0 => no internal
+    // self-loop). We replicate that external loopback in the harness (port 2).
+    ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig {
+        rank: 2,
+        data_input_idx: 0,
+        token_input_idx: 2,
+        token_output_idx: 2,
+        data_output_idx: 1,
+        storage_limit: 510,
+        evict_priority: tagged Valid 5,
+        accum_rank: tagged Valid 3,
+        repeat_cfg: RepeatConfig { count: 0, rank: 2, promotes: False },
+        parallel: tagged Valid ParallelConfig {
+            n: 4,
+            m: 2,
+            rows_per_mgroup: 2,
+            cols_per_chunk: 1,
+            mode: Blocked_To_Linear
+        }, accum_reduces_t_st_level: False, token_promotes_t_st_level: False
+    };
+
+    Vector#(16, Tile) logical_tile  = genWith(logical_tile_f);
+    Vector#(16, Tile) expected_tile = genWith(expected_tile_f);
+
+    function ChannelMessage make_tile(Tile d, StopToken st, EndToken et);
+        return ChannelMessage {
+            body: tagged Tag_Inner tuple4(tagged Tag_Tile d, st, et, 0),
+            id: gid
+        };
+    endfunction
+
+    // observed per-sub-block reduce-close (drain-REQ) st pattern.
+    function StopToken subblk_drain_st(UInt#(32) s);
+        case (s % 4)
+            0: return 3;
+            1: return 4;
+            2: return 4;
+            default: return 5;   // s%4 == 3
+        endcase
+    endfunction
+
+    Reg#(UInt#(32)) tile_count <- mkReg(0);
+    Reg#(UInt#(32)) fail_count <- mkReg(0);
+    Reg#(UInt#(32)) sb        <- mkReg(0);
+    Reg#(Bool) done <- mkReg(False);
+
+    // THROTTLE output to 1 tile / 8 cycles (recreates config_12 backpressure).
+    rule drain_data (out_fifos[1].notEmpty && !done && (cycle_ctr % 8 == 0));
+        out_fifos[1].deq;
+        ChannelMessage cm = unpack(out_fifos[1].first);
+        if (cm.body matches tagged Tag_Inner {.d, .st, .et, .*}
+            &&& d matches tagged Tag_Tile .tile_data) begin
+            Tile exp_d = expected_tile[tile_count % 16];
+            EndToken  exp_et = (tile_count == 31) ? 1 : 0;
+            Bool d_bad  = (tile_data != exp_d);
+            Bool et_bad = (et != exp_et);
+
+            $display("[cc %0d] OUT[%0d]: data=%h st=%0d et=%0d  (expect data=%h et=%0d)%s%s",
+                     cycle_ctr, tile_count, tile_data, st, et, exp_d, exp_et,
+                     d_bad  ? " DATA_MISMATCH" : "",
+                     et_bad ? " ET_MISMATCH"   : "");
+
+            if (d_bad || et_bad) fail_count <= fail_count + 1;
+            tile_count <= tile_count + 1;
+        end
+    endrule
+
+    // External token loopback (port 2): replicate config_10's token_out -> token_in
+    // routing (count=0 => no internal self-loop; read driven by refs coming back).
+    // A 1-cycle buffer stage breaks the combinational cycle that would otherwise
+    // form because the RMU handles token_out and token_in on the SAME port in one
+    // rule (config_10 sets token_in_idx == token_out_idx). The real interconnect
+    // provides this latency.
+    FIFOF#(ChannelMessageBits) loop_buf <- mkFIFOF;
+    // The parallel accum read is driven by ONE trigger token per matrix, which is
+    // also the only token_out the PMU emits. The stream end token MUST ride on the
+    // final matrix's trigger (token_out) -- the RMU sets rg_ref_end_token_acked off
+    // it and the PMC reports done only when BOTH the data AND ref end tokens are
+    // seen. Watch the token loopback for a ref carrying et=1 and require it for PASS;
+    // without it the full system wedges even though all 32 data tiles arrive.
+    Reg#(Bool) saw_ref_et <- mkReg(False);
+    rule loop_capture (out_fifos[2].notEmpty && loop_buf.notFull);
+        out_fifos[2].deq;
+        ChannelMessage tcm = unpack(out_fifos[2].first);
+        if (tcm.body matches tagged Tag_Inner {.*, .*, .tet, .*} &&& tet == 1)
+            saw_ref_et <= True;
+        loop_buf.enq(out_fifos[2].first);
+    endrule
+    rule loop_deliver (loop_buf.notEmpty && in_fifos[2].notFull);
+        loop_buf.deq;
+        in_fifos[2].enq(loop_buf.first);
+    endrule
+
+    for (Integer dd = 0; dd < valueOf(NUM_DIRS); dd = dd + 1) begin
+        rule drain_req_space;  let _ <- rmu.pmu_out_req_space[dd].get(); endrule
+        rule drain_rsp_space;  let _ <- rmu.pmu_out_rsp_space[dd].get(); endrule
+        rule drain_dealloc;    let _ <- rmu.pmu_out_dealloc[dd].get();   endrule
+        rule drain_upd;        let _ <- rmu.pmu_out_upd[dd].get();       endrule
+        rule drain_req_data;   let _ <- rmu.pmu_out_req_data[dd].get();  endrule
+    end
+    rule drain_noc (nb_out.notEmpty); nb_out.deq; endrule
+
+    // Send one copy (2 tiles) of sub-block s. close_st = stop token on the
+    // sub-block's 2nd tile; is_last marks the very last tile of the stream (et).
+    function Stmt send_subblk_copy(UInt#(32) s, StopToken close_st, Bool is_last) =
+        seq
+            action
+                in_fifos[0].enq(pack(make_tile(
+                    logical_tile[blk_n4_logical_idx(2*s)], 1, 0)));
+            endaction
+            action
+                in_fifos[0].enq(pack(make_tile(
+                    logical_tile[blk_n4_logical_idx(2*s + 1)], close_st,
+                    (is_last ? 1 : 0))));
+            endaction
+        endseq;
+
+    // One matrix = 8 sub-blocks, each fill(k0 close=2) then drain(k1 close=pattern).
+    function Stmt send_matrix(Bool last_matrix) =
+        seq
+            for (sb <= 0; sb < 8; sb <= sb + 1)
+                seq
+                    send_subblk_copy(sb, 2, False);                       // k0 fill
+                    send_subblk_copy(sb, subblk_drain_st(sb),
+                                     last_matrix && (sb == 7));          // k1 drain
+                endseq
+        endseq;
+
+    mkAutoFSM(seq
+        $display("\n===== PMU Accum + B2L config_10 FAITHFUL repro (accum_rank=3, per-subblk, 2 matrices, throttled) =====");
+
+        action
+            my_id <= tagged Valid gid;
+            rmu.set_new_config(tagged Valid buf_cfg);
+        endaction
+        $display("[cc %0d] Configured", cycle_ctr);
+
+        send_matrix(False);
+        $display("[cc %0d] Sent matrix 0", cycle_ctr);
+        send_matrix(True);
+        $display("[cc %0d] Sent matrix 1 (et on last)", cycle_ctr);
+
+        // Allow a few extra cycles after the last data tile for the final
+        // matrix's trigger token (carrying the ref end token) to loop back.
+        while ((tile_count < 32 || !saw_ref_et) && cycle_ctr < 20000) noAction;
+
+        action
+            done <= True;
+            $display("\n===== RESULTS =====");
+            $display("Tiles received: %0d / 32", tile_count);
+            $display("Data/et failures: %0d", fail_count);
+            $display("Ref end token seen on token_out: %0d", saw_ref_et);
+            if (tile_count >= 32 && fail_count == 0 && saw_ref_et)
+                $display("PASSED");
+            else if (tile_count < 32)
+                $display("FAILED: WEDGE/timeout (got %0d tiles) -- reproduced the deadlock", tile_count);
+            else if (!saw_ref_et)
+                $display("FAILED: data complete but NO ref end token on token_out -- PMU would wedge the PMC");
+            else
+                $display("FAILED: %0d data/et mismatches", fail_count);
+        endaction
+    endseq);
+
+    rule timeout if (cycle_ctr > 20000);
+        $display("HARD TIMEOUT at cycle %0d, tiles=%0d -- WEDGE reproduced", cycle_ctr, tile_count);
         $finish(1);
     endrule
 endmodule
@@ -787,4 +1365,715 @@ module mkPMUAccumB2L_n4Test(Empty);
         $display("HARD TIMEOUT at cycle %0d, tiles=%0d", cycle_ctr, tile_count);
         $finish(1);
     endrule
+endmodule
+
+// ============================================================================
+// Module: TWO-STAGE accum repro  (tiny_linear config_10 -> config_12 tail)
+//
+// Reproduces the tiny_linear10.txt wedge at the back of the pipeline:
+//   stage 1 = config_10 EXACT: parallel accum+B2L (accum_rank=3, n4 m2 cpc1,
+//             per-sub-block K=2 reduce, token self-loop). Produces reduced,
+//             B2L-scattered matrices in linear (row-major) order.
+//   stage 2 = config_12 EXACT: NON-parallel accum (rank=2, accum_rank=3,
+//             accum_reduces_t_st_level=True, token self-loop). Must REDUCE
+//             ACROSS stage-1 matrices (sum element-wise) and read out ONE
+//             final matrix carrying the end token.
+//
+// Data flow:  feeder -> stage1.in[0]
+//             stage1.out[1] (data)  -> stage2.in[2]
+//             stage1.out[2] (token) -> stage1.in[2]   (self-loop, 1c buffered)
+//             stage2.out[0] (token) -> stage2.in[0]   (self-loop, 1c buffered)
+//             stage2.out[1] (data)  -> harness "writer" (THROTTLED)
+//
+// We send the proven 2-matrix per-sub-block input that the single-stage subblk
+// repro already drains cleanly (two 16-tile matrices, each tile = bf16(2*k)).
+// Stage 2 must sum the two matrices into one 16-tile result, tile k =
+// bf16(4*k), with et=1 on the last tile.
+//
+// PASS  = 16 stage-2 tiles, data bf16(4*k), et on last, no wedge.
+// WEDGE = stage 2 drains per-sub-block (config_10 leaks reduce-axis stop levels
+//         3/4/5 onto its B2L output) and strands the end token behind undrained
+//         copies -- exactly the tiny_linear tail deadlock.
+//
+// Stage-1 output (st/et) is PRINTED so we can read off the exact stop-token
+// contract config_10 hands config_12.
+// ============================================================================
+module mkPMUAccumB2L_twoStageTest(Empty);
+
+    // ---- stage 1 (config_10) ----
+    Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits))  in1  <- replicateM(mkFIFOF);
+    Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) out1 <- replicateM(mkBypassFIFOF);
+    FIFOF#(ChannelMessageBits) nb_in1  <- mkFIFOF;
+    FIFOF#(ChannelMessageBits) nb_out1 <- mkFIFOF;
+    Reg#(Maybe#(GlobalPortID)) id1 <- mkReg(tagged Invalid);
+    let rmu1 <- mkMemoryUnit(in1, out1, id1, 0, 0, 0, nb_in1, nb_out1, replicate(False));
+
+    // ---- stage 2 (config_12) ----
+    Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits))  in2  <- replicateM(mkFIFOF);
+    Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) out2 <- replicateM(mkBypassFIFOF);
+    FIFOF#(ChannelMessageBits) nb_in2  <- mkFIFOF;
+    FIFOF#(ChannelMessageBits) nb_out2 <- mkFIFOF;
+    Reg#(Maybe#(GlobalPortID)) id2 <- mkReg(tagged Invalid);
+    let rmu2 <- mkMemoryUnit(in2, out2, id2, 1, 1, 0, nb_in2, nb_out2, replicate(False));
+
+    Reg#(UInt#(32)) cycle_ctr <- mkReg(0);
+    (* no_implicit_conditions, fire_when_enabled *)
+    rule count_cycles_2stage; cycle_ctr <= cycle_ctr + 1; endrule
+
+    GlobalPortID gid1 = GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 };
+    GlobalPortID gid2 = GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_PMU }, pid: 0 };
+
+    // config_10 exact
+    ReconfigurableMemoryUnitConfig cfg1 = tagged Tag_Bufferize BufferizeConfig {
+        rank: 2, data_input_idx: 0, token_input_idx: 2, token_output_idx: 2, data_output_idx: 1,
+        storage_limit: 510, evict_priority: tagged Valid 5, accum_rank: tagged Valid 3,
+        repeat_cfg: RepeatConfig { count: 0, rank: 2, promotes: False },
+        parallel: tagged Valid ParallelConfig { n: 4, m: 2, rows_per_mgroup: 2, cols_per_chunk: 1, mode: Blocked_To_Linear },
+        accum_reduces_t_st_level: False, token_promotes_t_st_level: False
+    };
+    // config_12 exact
+    ReconfigurableMemoryUnitConfig cfg2 = tagged Tag_Bufferize BufferizeConfig {
+        rank: 2, data_input_idx: 2, token_input_idx: 0, token_output_idx: 0, data_output_idx: 1,
+        storage_limit: 510, evict_priority: tagged Valid 4, accum_rank: tagged Valid 3,
+        repeat_cfg: RepeatConfig { count: 0, rank: 2, promotes: False },
+        parallel: tagged Invalid,
+        accum_reduces_t_st_level: True, token_promotes_t_st_level: False
+    };
+
+    Vector#(16, Tile) logical_tile = genWith(logical_tile_f);
+    // stage-2 expected: sum of two stage-1 matrices, tile k = bf16(4*k)
+    function Tile expected4_f(Integer k) = scalar_to_tile(unpack(bf16_of_int(4 * k)));
+    Vector#(16, Tile) expected4 = genWith(expected4_f);
+
+    function ChannelMessage mk_tile(GlobalPortID g, Tile d, StopToken st, EndToken et);
+        return ChannelMessage { body: tagged Tag_Inner tuple4(tagged Tag_Tile d, st, et, 0), id: g };
+    endfunction
+
+    function StopToken subblk_drain_st(UInt#(32) s);
+        case (s % 4)
+            0: return 3; 1: return 4; 2: return 4; default: return 5;
+        endcase
+    endfunction
+
+    Reg#(UInt#(32)) tile_count <- mkReg(0);
+    Reg#(UInt#(32)) fail_count <- mkReg(0);
+    Reg#(UInt#(32)) sb <- mkReg(0);
+    Reg#(Bool) done <- mkReg(False);
+
+    // ---- stage1.data_out[1] -> stage2.data_in[2], with stop-token logging ----
+    rule s1_to_s2 (out1[1].notEmpty && in2[2].notFull);
+        out1[1].deq;
+        in2[2].enq(out1[1].first);
+        ChannelMessage cm = unpack(out1[1].first);
+        if (cm.body matches tagged Tag_Inner {.d, .st, .et, .*}
+            &&& d matches tagged Tag_Tile .td)
+            $display("[cc %0d]  S1->S2: data=%h st=%0d et=%0d", cycle_ctr, td, st, et);
+    endrule
+
+    // ---- stage 1 token self-loop (port 2, 1c buffered) ----
+    FIFOF#(ChannelMessageBits) loop1 <- mkFIFOF;
+    rule l1_cap (out1[2].notEmpty && loop1.notFull); out1[2].deq; loop1.enq(out1[2].first); endrule
+    rule l1_del (loop1.notEmpty && in1[2].notFull);  loop1.deq;  in1[2].enq(loop1.first);   endrule
+
+    // ---- stage 2 token self-loop (port 0, 1c buffered) ----
+    FIFOF#(ChannelMessageBits) loop2 <- mkFIFOF;
+    rule l2_cap (out2[0].notEmpty && loop2.notFull); out2[0].deq; loop2.enq(out2[0].first); endrule
+    rule l2_del (loop2.notEmpty && in2[0].notFull);  loop2.deq;  in2[0].enq(loop2.first);   endrule
+
+    // ---- final "writer": THROTTLED drain of stage2.data_out[1] (1 tile / 4 cyc) ----
+    rule drain_writer (out2[1].notEmpty && !done && (cycle_ctr % 4 == 0));
+        out2[1].deq;
+        ChannelMessage cm = unpack(out2[1].first);
+        if (cm.body matches tagged Tag_Inner {.d, .st, .et, .*}
+            &&& d matches tagged Tag_Tile .td) begin
+            Tile exp_d = expected4[tile_count % 16];
+            EndToken exp_et = (tile_count == 15) ? 1 : 0;
+            Bool d_bad  = (td != exp_d);
+            Bool et_bad = (et != exp_et);
+            $display("[cc %0d] WRITER[%0d]: data=%h st=%0d et=%0d  (expect data=%h et=%0d)%s%s",
+                     cycle_ctr, tile_count, td, st, et, exp_d, exp_et,
+                     d_bad ? " DATA_MISMATCH" : "", et_bad ? " ET_MISMATCH" : "");
+            if (d_bad || et_bad) fail_count <= fail_count + 1;
+            tile_count <= tile_count + 1;
+        end
+    endrule
+
+    // drain GetPut side-channels + noc for BOTH stages
+    for (Integer dd = 0; dd < valueOf(NUM_DIRS); dd = dd + 1) begin
+        rule d1_rqs; let _ <- rmu1.pmu_out_req_space[dd].get(); endrule
+        rule d1_rss; let _ <- rmu1.pmu_out_rsp_space[dd].get(); endrule
+        rule d1_dea; let _ <- rmu1.pmu_out_dealloc[dd].get();   endrule
+        rule d1_upd; let _ <- rmu1.pmu_out_upd[dd].get();       endrule
+        rule d1_rqd; let _ <- rmu1.pmu_out_req_data[dd].get();  endrule
+        rule d2_rqs; let _ <- rmu2.pmu_out_req_space[dd].get(); endrule
+        rule d2_rss; let _ <- rmu2.pmu_out_rsp_space[dd].get(); endrule
+        rule d2_dea; let _ <- rmu2.pmu_out_dealloc[dd].get();   endrule
+        rule d2_upd; let _ <- rmu2.pmu_out_upd[dd].get();       endrule
+        rule d2_rqd; let _ <- rmu2.pmu_out_req_data[dd].get();  endrule
+    end
+    rule drain_noc1 (nb_out1.notEmpty); nb_out1.deq; endrule
+    rule drain_noc2 (nb_out2.notEmpty); nb_out2.deq; endrule
+
+    // feed one K-copy (2 tiles) of sub-block s into stage 1
+    function Stmt send_subblk_copy(UInt#(32) s, StopToken close_st, Bool is_last) =
+        seq
+            action in1[0].enq(pack(mk_tile(gid1, logical_tile[blk_n4_logical_idx(2*s)],     1,        0))); endaction
+            action in1[0].enq(pack(mk_tile(gid1, logical_tile[blk_n4_logical_idx(2*s + 1)], close_st, (is_last ? 1 : 0)))); endaction
+        endseq;
+
+    function Stmt send_matrix(Bool last_matrix) =
+        seq
+            for (sb <= 0; sb < 8; sb <= sb + 1)
+                seq
+                    send_subblk_copy(sb, 2, False);                                     // k0 fill
+                    send_subblk_copy(sb, subblk_drain_st(sb), last_matrix && (sb == 7)); // k1 drain
+                endseq
+        endseq;
+
+    mkAutoFSM(seq
+        $display("\n===== TWO-STAGE accum repro: config_10 -> config_12 (tiny_linear tail) =====");
+        action
+            id1 <= tagged Valid gid1; rmu1.set_new_config(tagged Valid cfg1);
+            id2 <= tagged Valid gid2; rmu2.set_new_config(tagged Valid cfg2);
+        endaction
+        $display("[cc %0d] Both stages configured", cycle_ctr);
+
+        send_matrix(False);
+        $display("[cc %0d] Sent stage-1 input matrix 0", cycle_ctr);
+        send_matrix(True);
+        $display("[cc %0d] Sent stage-1 input matrix 1 (et on last)", cycle_ctr);
+
+        while (tile_count < 16 && cycle_ctr < 20000) noAction;
+
+        action
+            done <= True;
+            $display("\n===== RESULTS =====");
+            $display("Stage-2 (writer) tiles: %0d / 16", tile_count);
+            $display("Data/et failures:       %0d", fail_count);
+            if (tile_count >= 16 && fail_count == 0)
+                $display("PASSED");
+            else if (tile_count < 16)
+                $display("FAILED: WEDGE/timeout (got %0d tiles) -- reproduced tail deadlock", tile_count);
+            else
+                $display("FAILED: %0d data/et mismatches", fail_count);
+        endaction
+    endseq);
+
+    rule timeout_2stage if (cycle_ctr > 20000);
+        $display("HARD TIMEOUT at cycle %0d, stage2 tiles=%0d -- WEDGE reproduced", cycle_ctr, tile_count);
+        $finish(1);
+    endrule
+endmodule
+
+// ============================================================================
+// Module: config_12 REPLAY test  (faithful tail repro from tiny_linear10.txt)
+//
+// Replays config_10's EXACT 512-tile output stream (captured from
+// tiny_linear10.txt, interconnect flits (5,4)->(5,2)) into a standalone
+// config_12 (the non-parallel 2nd-axis accumulator). This removes all
+// guesswork about stage-1: config_12 sees byte-for-byte what it saw in the
+// full system.
+//
+// Trace file test/c10_trace.hex: 512 lines, each a packed 40-bit word
+//   { scalar[15:0], st[7:0], et[7:0], t_st[7:0] }  (10 hex digits).
+// Input structure: st in {0,1,4,5,6,8}, et=1 only on the final tile.
+//
+// ORACLE (buffer.rs accum_ingest, ported in test/golden_model/accum_oracle.py).
+// CONVENTION: codegen emits accum_rank one HIGHER for buffer.rs than for BSV,
+// so BSV config accum_rank=3 == buffer.rs accum_rank=4. Run the oracle with
+// ar=4 to model config_12. At ar=4 the sub-piece boundary is st>=2 and the
+// drain is st>=3; config_10's trace has no st=2 boundaries, so config_12 does
+// NOT reduce -- it correctly passes all 512 tiles through with et=1 on the
+// last. (regen: python3 test/golden_model/accum_oracle.py test/c10_trace.hex
+// 4 true test/c12_expected.hex)
+//
+// config_12 config (PackedConfigs.bsv): rank=2, data_in=2, token_in=token_out=0
+// (self-loop), data_out=1, accum_rank=3, parallel=Invalid,
+// accum_reduces_t_st_level=True.
+//
+// This test asserts the BSV output against the oracle (count==512 + per-tile
+// st + end token). It PASSES -- config_12 is correct; the tiny_linear tail
+// wedge is DOWNSTREAM (config_13 / Deparallelize / writer).
+// ============================================================================
+module mkPMUC12ReplayTest(Empty);
+
+    Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits))  in_fifos  <- replicateM(mkFIFOF);
+    Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) out_fifos <- replicateM(mkBypassFIFOF);
+    FIFOF#(ChannelMessageBits) nb_in  <- mkFIFOF;
+    FIFOF#(ChannelMessageBits) nb_out <- mkFIFOF;
+    Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Invalid);
+    let rmu <- mkMemoryUnit(in_fifos, out_fifos, my_id, 0, 0, 0, nb_in, nb_out, replicate(False));
+
+    // 512-entry captured config_10 output trace.
+    RegFile#(Bit#(9), Bit#(40)) trace <- mkRegFileLoad("test/c10_trace.hex", 0, 511);
+    // 512-entry ORACLE-expected output structure { st[7:0], et[7:0], t_st[7:0] },
+    // from accum_oracle.py run at ar=4 (= BSV config accum_rank 3 + 1). If the
+    // oracle output changes, regen the file and update expCount below.
+    RegFile#(Bit#(9), Bit#(24)) expected <- mkRegFileLoad("test/c12_expected.hex", 0, 511);
+    Integer expCount = 512;
+
+    Reg#(UInt#(32)) cycle_ctr <- mkReg(0);
+    (* no_implicit_conditions, fire_when_enabled *)
+    rule count_cycles_replay; cycle_ctr <= cycle_ctr + 1; endrule
+
+    GlobalPortID gid = GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 };
+
+    ReconfigurableMemoryUnitConfig cfg = tagged Tag_Bufferize BufferizeConfig {
+        rank: 2, data_input_idx: 2, token_input_idx: 0, token_output_idx: 0, data_output_idx: 1,
+        storage_limit: 510, evict_priority: tagged Valid 4, accum_rank: tagged Valid 3,
+        repeat_cfg: RepeatConfig { count: 0, rank: 2, promotes: False },
+        parallel: tagged Invalid,
+        accum_reduces_t_st_level: True, token_promotes_t_st_level: False
+    };
+
+    function ChannelMessage mk_tile(Tile d, StopToken st, EndToken et, TileSt tst);
+        return ChannelMessage { body: tagged Tag_Inner tuple4(tagged Tag_Tile d, st, et, tst), id: gid };
+    endfunction
+
+    Reg#(UInt#(32)) tile_count <- mkReg(0);
+    Reg#(Bool) saw_et <- mkReg(False);
+    Reg#(UInt#(16)) gi <- mkReg(0);
+    Reg#(Bool) done <- mkReg(False);
+    Reg#(UInt#(32)) st_mismatch <- mkReg(0);
+
+    // FREE drain of config_12 data output (port 1). Compare structure (st)
+    // against the oracle for the first expCount tiles.
+    rule drain_data (out_fifos[1].notEmpty && !done);
+        out_fifos[1].deq;
+        ChannelMessage cm = unpack(out_fifos[1].first);
+        if (cm.body matches tagged Tag_Inner {.d, .st, .et, .tst}
+            &&& d matches tagged Tag_Tile .td) begin
+            if (et == 1) saw_et <= True;
+            Bit#(8) bsv_st = zeroExtend(pack(st));
+            Bit#(8) exp_st = (tile_count < fromInteger(expCount))
+                                 ? expected.sub(truncate(pack(tile_count)))[23:16]
+                                 : 8'hFF;
+            Bool st_bad = (tile_count < fromInteger(expCount)) && (bsv_st != exp_st);
+            if (st_bad) st_mismatch <= st_mismatch + 1;
+            if (tile_count < 8 || et == 1 || st >= 2)
+                $display("[cc %0d] C12_OUT[%0d]: data=%h st=%0d (exp_st=%0d) et=%0d tst=%0d%s",
+                         cycle_ctr, tile_count, td, st, exp_st, et, tst,
+                         st_bad ? " ST_MISMATCH" : "");
+            tile_count <= tile_count + 1;
+        end
+    endrule
+
+    // token self-loop (port 0, 1c buffered) -- config_12 drives its own reads.
+    FIFOF#(ChannelMessageBits) loopb <- mkFIFOF;
+    rule lb_cap (out_fifos[0].notEmpty && loopb.notFull); out_fifos[0].deq; loopb.enq(out_fifos[0].first); endrule
+    rule lb_del (loopb.notEmpty && in_fifos[0].notFull);  loopb.deq;  in_fifos[0].enq(loopb.first);        endrule
+
+    for (Integer dd = 0; dd < valueOf(NUM_DIRS); dd = dd + 1) begin
+        rule drain_req_space;  let _ <- rmu.pmu_out_req_space[dd].get(); endrule
+        rule drain_rsp_space;  let _ <- rmu.pmu_out_rsp_space[dd].get(); endrule
+        rule drain_dealloc;    let _ <- rmu.pmu_out_dealloc[dd].get();   endrule
+        rule drain_upd;        let _ <- rmu.pmu_out_upd[dd].get();       endrule
+        rule drain_req_data;   let _ <- rmu.pmu_out_req_data[dd].get();  endrule
+    end
+    rule drain_noc (nb_out.notEmpty); nb_out.deq; endrule
+
+    mkAutoFSM(seq
+        $display("\n===== config_12 REPLAY (512-tile config_10 trace from tiny_linear10) =====");
+        action
+            my_id <= tagged Valid gid;
+            rmu.set_new_config(tagged Valid cfg);
+        endaction
+        $display("[cc %0d] Configured (config_12: rank2 accum_rank3 non-parallel)", cycle_ctr);
+
+        for (gi <= 0; gi < 512; gi <= gi + 1)
+            action
+                Bit#(40) w = trace.sub(truncate(pack(gi)));
+                Bit#(16) sc = w[39:24];
+                StopToken st = unpack(truncate(w[23:16]));
+                EndToken  et = unpack(truncate(w[15:8]));
+                TileSt    ts = unpack(truncate(w[7:0]));
+                in_fifos[2].enq(pack(mk_tile(scalar_to_tile(unpack(sc)), st, et, ts)));
+            endaction
+        $display("[cc %0d] Sent all 512 trace tiles", cycle_ctr);
+
+        while (!saw_et && cycle_ctr < 40000) noAction;
+        // let any trailing tiles settle so an over-producing (buggy) run shows
+        // its full count, not just up to the first et.
+        delay(50);
+
+        action
+            done <= True;
+            $display("\n===== RESULTS =====");
+            $display("config_12 output tiles: %0d  (oracle expects %0d)", tile_count, expCount);
+            $display("end token propagated:   %0d", saw_et ? 1 : 0);
+            $display("st mismatches vs oracle: %0d", st_mismatch);
+            if (tile_count == fromInteger(expCount) && saw_et && st_mismatch == 0)
+                $display("PASSED: config_12 reduced to oracle count with matching stop tokens + end token");
+            else if (tile_count != fromInteger(expCount))
+                $display("FAILED: config_12 emitted %0d tiles, oracle says %0d -- accum off-by-one (no reduction)", tile_count, expCount);
+            else
+                $display("FAILED: count ok but %0d st mismatches / saw_et=%0d", st_mismatch, saw_et ? 1 : 0);
+        endaction
+    endseq);
+
+    rule timeout_replay if (cycle_ctr > 40000);
+        $display("HARD TIMEOUT at cycle %0d, c12 tiles=%0d saw_et=%0d -- WEDGE in config_12", cycle_ctr, tile_count, saw_et ? 1 : 0);
+        $finish(1);
+    endrule
+endmodule
+
+// ============================================================================
+// Module: config_12 + config_13 + Deparallelize JOIN test
+//   (faithful tail repro of the tiny_linear10 wedge)
+//
+// Reconstructs the exact tail topology that deadlocks in the full system:
+//
+//   c10_trace --> [PMU_A = config_12 accum] --(lane A)--> recv_a \
+//                                                                  mkDeparallelize --> drain (writer)
+//   c11_trace --> [PMU_B = config_13 accum] --(lane B)--> recv_b /
+//
+// Both PMUs are real mkMemoryUnit instances with the SAME accum config the
+// program uses (rank2, accum_rank3, reduces_t_st=True, self-loop tokens). They
+// are fed the FAITHFUL captured outputs of config_10 / config_11 (identical
+// structure: st in {0,1,4,5,6,8}, et on the last tile). In isolation each PMU
+// emits the full 512-tile stream + et (see mkPMUC12ReplayTest).
+//
+// The Deparallelize strictly alternates A,B,A,B... and only LANE B carries the
+// end token (lane A's st/et are zeroed). This test wires the two real PMUs into
+// a real mkDeparallelize so the join's backpressure interacts with each PMU's
+// self-loop-token-driven read path exactly as in the system.
+//
+// PASS  = deparallelize drains both lanes and propagates the end token.
+// FAIL  = HARD TIMEOUT (the wedge is reproduced) -> use the per-lane consume
+//         counts (ackA/ackB) and last outputs to localize the stall.
+//
+// KNOWN HARNESS LIMITATION (do not trust this test yet):
+//   A 2nd standalone mkMemoryUnit instance does NOT bootstrap its self-loop
+//   reads here -- only PMU_A ever receives a token (TOKEN_IN=1 total; PMU_B
+//   stays fully inert regardless of x/y coords or port layout). A bufferize
+//   PMU's read loop is kicked off by its own store-tokens looping back, and the
+//   second instance never starts in this hand-wired setup. Result: lane B
+//   produces 0 tiles, so the deparallelize stalls after 1 output -- this is a
+//   harness artifact, NOT the tiny_linear join bug. To get a trustworthy repro,
+//   instantiate the REAL composed PMC element for config_13 (PMU+Meta with the
+//   element's internal token/deparallelize wiring) instead of two bare PMUs.
+// ============================================================================
+module mkPMUDeparJoinTest(Empty);
+
+    // ---- PMU A = config_12 (data_in 2, data_out 1, token self-loop port 0) ----
+    // Deep input FIFOs: the real system buffers the producer's stream in the
+    // interconnect; size-2 here would starve a PMU's read bootstrap and create a
+    // false stall. We want to study the JOIN, not input backpressure.
+    Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits))  inA  <- replicateM(mkSizedFIFOF(520));
+    Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) outA <- replicateM(mkBypassFIFOF);
+    FIFOF#(ChannelMessageBits) nbAin <- mkFIFOF;  FIFOF#(ChannelMessageBits) nbAout <- mkFIFOF;
+    Reg#(Maybe#(GlobalPortID)) idA <- mkReg(tagged Invalid);
+    let pmuA <- mkMemoryUnit(inA, outA, idA, 0, 0, 0, nbAin, nbAout, replicate(False));
+
+    // ---- PMU B = config_13 (data_in 3, data_out 0, token self-loop port 2) ----
+    Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits))  inB  <- replicateM(mkSizedFIFOF(520));
+    Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) outB <- replicateM(mkBypassFIFOF);
+    FIFOF#(ChannelMessageBits) nbBin <- mkFIFOF;  FIFOF#(ChannelMessageBits) nbBout <- mkFIFOF;
+    Reg#(Maybe#(GlobalPortID)) idB <- mkReg(tagged Invalid);
+    let pmuB <- mkMemoryUnit(inB, outB, idB, 0, 0, 0, nbBin, nbBout, replicate(False));
+
+    // ---- Deparallelize join ----
+    let dp <- mkDeparallelize(0);
+
+    RegFile#(Bit#(9), Bit#(40)) traceA <- mkRegFileLoad("test/c10_trace.hex", 0, 511);
+    RegFile#(Bit#(9), Bit#(40)) traceB <- mkRegFileLoad("test/c11_trace.hex", 0, 511);
+
+    Reg#(UInt#(32)) cycle_ctr <- mkReg(0);
+    (* no_implicit_conditions, fire_when_enabled *)
+    rule count_cycles_join; cycle_ctr <= cycle_ctr + 1; endrule
+
+    GlobalPortID gidA = GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 };
+    GlobalPortID gidB = GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_PMU }, pid: 0 };
+
+    ReconfigurableMemoryUnitConfig cfgA = tagged Tag_Bufferize BufferizeConfig {
+        rank: 2, data_input_idx: 2, token_input_idx: 0, token_output_idx: 0, data_output_idx: 1,
+        storage_limit: 510, evict_priority: tagged Valid 4, accum_rank: tagged Valid 3,
+        repeat_cfg: RepeatConfig { count: 0, rank: 2, promotes: False },
+        parallel: tagged Invalid, accum_reduces_t_st_level: True, token_promotes_t_st_level: False };
+    // Same accum semantics as config_13, but using config_12's port layout
+    // (token self-loop port 0, data_in 2, data_out 1) so it self-bootstraps in
+    // this standalone harness. Port numbers don't affect accumulator/join
+    // semantics; this keeps lane B a faithful reducing accumulator.
+    ReconfigurableMemoryUnitConfig cfgB = tagged Tag_Bufferize BufferizeConfig {
+        rank: 2, data_input_idx: 2, token_input_idx: 0, token_output_idx: 0, data_output_idx: 1,
+        storage_limit: 510, evict_priority: tagged Valid 4, accum_rank: tagged Valid 3,
+        repeat_cfg: RepeatConfig { count: 0, rank: 2, promotes: False },
+        parallel: tagged Invalid, accum_reduces_t_st_level: True, token_promotes_t_st_level: False };
+
+    function ChannelMessage mk_tile_j(Tile d, StopToken st, EndToken et, TileSt tst);
+        return ChannelMessage { body: tagged Tag_Inner tuple4(tagged Tag_Tile d, st, et, tst), id: gidA };
+    endfunction
+
+    Reg#(UInt#(32)) out_count <- mkReg(0);
+    Reg#(UInt#(32)) ackA_count <- mkReg(0);
+    Reg#(UInt#(32)) ackB_count <- mkReg(0);
+    Reg#(Bool) saw_et <- mkReg(False);
+    Reg#(Bool) started <- mkReg(False);
+    Reg#(UInt#(16)) giA <- mkReg(0);
+    Reg#(UInt#(16)) giB <- mkReg(0);
+
+    // Independent feeders (decoupled so neither lane can starve the other's input).
+    rule feedA (started && giA < 512 && inA[2].notFull);
+        Bit#(40) wa = traceA.sub(truncate(pack(giA)));
+        inA[2].enq(pack(mk_tile_j(scalar_to_tile(unpack(wa[39:24])), unpack(truncate(wa[23:16])), unpack(truncate(wa[15:8])), unpack(truncate(wa[7:0])))));
+        giA <= giA + 1;
+    endrule
+    rule feedB (started && giB < 512 && inB[2].notFull);
+        Bit#(40) wb = traceB.sub(truncate(pack(giB)));
+        inB[2].enq(pack(mk_tile_j(scalar_to_tile(unpack(wb[39:24])), unpack(truncate(wb[23:16])), unpack(truncate(wb[15:8])), unpack(truncate(wb[7:0])))));
+        giB <= giB + 1;
+    endrule
+
+    // ---- token self-loops (1c buffered) ----
+    FIFOF#(ChannelMessageBits) loopA <- mkFIFOF;
+    rule lbA_cap (outA[0].notEmpty && loopA.notFull); outA[0].deq; loopA.enq(outA[0].first); endrule
+    rule lbA_del (loopA.notEmpty && inA[0].notFull);  loopA.deq;  inA[0].enq(loopA.first);   endrule
+    FIFOF#(ChannelMessageBits) loopB <- mkFIFOF;
+    rule lbB_cap (outB[0].notEmpty && loopB.notFull); outB[0].deq; loopB.enq(outB[0].first); endrule
+    rule lbB_del (loopB.notEmpty && inB[0].notFull);  loopB.deq;  inB[0].enq(loopB.first);   endrule
+
+    // ---- lane A: PMU_A data out (port 1) -> deparallelize recv_a ----
+    rule sendA (outA[1].notEmpty); dp.recv_a.datain(outA[1].first); endrule
+    rule ackA  (outA[1].notEmpty && dp.recv_a.accept); outA[1].deq; ackA_count <= ackA_count + 1; endrule
+    // ---- lane B: PMU_B data out (port 1) -> deparallelize recv_b ----
+    rule sendB (outB[1].notEmpty); dp.recv_b.datain(outB[1].first); endrule
+    rule ackB  (outB[1].notEmpty && dp.recv_b.accept); outB[1].deq; ackB_count <= ackB_count + 1; endrule
+
+    // ---- drain deparallelize output (the "writer") ----
+    rule drain_join (dp.send.dataout() matches tagged Valid .mb);
+        dp.send.ack();
+        ChannelMessage cm = unpack(mb);
+        if (cm.body matches tagged Tag_Inner {.d, .st, .et, .tst}) begin
+            if (et == 1) saw_et <= True;
+            if (out_count < 12 || et == 1 || st >= 2)
+                $display("[cc %0d] JOIN_OUT[%0d]: st=%0d et=%0d tst=%0d (ackA=%0d ackB=%0d)",
+                         cycle_ctr, out_count, st, et, tst, ackA_count, ackB_count);
+        end
+        out_count <= out_count + 1;
+    endrule
+
+    // ---- drain both PMUs' side channels ----
+    for (Integer dd = 0; dd < valueOf(NUM_DIRS); dd = dd + 1) begin
+        rule dA_reqsp;  let _ <- pmuA.pmu_out_req_space[dd].get(); endrule
+        rule dA_rspsp;  let _ <- pmuA.pmu_out_rsp_space[dd].get(); endrule
+        rule dA_deall;  let _ <- pmuA.pmu_out_dealloc[dd].get();   endrule
+        rule dA_upd;    let _ <- pmuA.pmu_out_upd[dd].get();       endrule
+        rule dA_reqdt;  let _ <- pmuA.pmu_out_req_data[dd].get();  endrule
+        rule dB_reqsp;  let _ <- pmuB.pmu_out_req_space[dd].get(); endrule
+        rule dB_rspsp;  let _ <- pmuB.pmu_out_rsp_space[dd].get(); endrule
+        rule dB_deall;  let _ <- pmuB.pmu_out_dealloc[dd].get();   endrule
+        rule dB_upd;    let _ <- pmuB.pmu_out_upd[dd].get();       endrule
+        rule dB_reqdt;  let _ <- pmuB.pmu_out_req_data[dd].get();  endrule
+    end
+    rule drain_nbA (nbAout.notEmpty); nbAout.deq; endrule
+    rule drain_nbB (nbBout.notEmpty); nbBout.deq; endrule
+
+    mkAutoFSM(seq
+        $display("\n===== config_12 + config_13 + Deparallelize JOIN (faithful tail repro) =====");
+        action
+            idA <= tagged Valid gidA;  pmuA.set_new_config(tagged Valid cfgA);
+            idB <= tagged Valid gidB;  pmuB.set_new_config(tagged Valid cfgB);
+            dp.set_new_config(tagged Valid (tagged Tag_Deparallelize DeparallelizeConfig {
+                input_idx: cons(0, cons(1, nil)), output_idx: 0 }));
+        endaction
+        $display("[cc %0d] Configured both PMUs + deparallelize", cycle_ctr);
+
+        started <= True;
+        while ((giA < 512 || giB < 512) && cycle_ctr < 80000) noAction;
+        $display("[cc %0d] Fed both traces (A=%0d B=%0d)", cycle_ctr, giA, giB);
+
+        while (!saw_et && cycle_ctr < 80000) noAction;
+        delay(50);
+
+        action
+            $display("\n===== RESULTS =====");
+            $display("deparallelize outputs: %0d", out_count);
+            $display("lane A consumed:       %0d", ackA_count);
+            $display("lane B consumed:       %0d", ackB_count);
+            $display("end token propagated:  %0d", saw_et ? 1 : 0);
+            if (saw_et)
+                $display("PASSED: join drained both lanes and propagated end token");
+            else
+                $display("FAILED: no end token (count=%0d) -- join did not complete", out_count);
+        endaction
+    endseq);
+
+    rule timeout_join if (cycle_ctr > 80000);
+        $display("\n[cc %0d] HARD TIMEOUT -- WEDGE REPRODUCED", cycle_ctr);
+        $display("  deparallelize outputs: %0d", out_count);
+        $display("  lane A consumed: %0d   lane B consumed: %0d", ackA_count, ackB_count);
+        $display("  outA[1].notEmpty=%0d  outB[0].notEmpty=%0d  saw_et=%0d",
+                 outA[1].notEmpty ? 1 : 0, outB[0].notEmpty ? 1 : 0, saw_et ? 1 : 0);
+        $finish(1);
+    endrule
+endmodule
+
+// ============================================================================
+// PARAMETRIC non-parallel accumulator oracle test  (mkAccumNonParReplay)
+//
+// Drives a single NON-PARALLEL accumulator PMU (rank=2, the config_12 port
+// layout: data_in 2, token self-loop port 0, data_out 1) with a synthetic
+// fully-nested input trace, and checks its output COUNT + per-tile (st, et,
+// t_st) against the buffer.rs oracle.
+//
+// The input/expected file pairs are produced by
+// test/golden_model/gen_accum_cases.py, which builds a hierarchical-stop-token
+// tensor and runs accum_oracle.AccumOracle at the case's accum_rank. So this
+// test pins BSV directly to the oracle across accum_rank values:
+//   ar=2 collapses the inner axis, ar=3 the next, ar=4 the next, ... The
+//   sub-piece (cursor-rewind) boundary is at st>=max(ar-2,0) and the drain
+//   (finalize) boundary at st>=max(ar-1,1) -- INDEPENDENT of rank/rg_rank.
+//
+// Files (per case <name>):
+//   test/acc_<name>_in.hex  : 40-bit {scalar st et t_st}, inHi = inCount-1
+//   test/acc_<name>_exp.hex : 24-bit {st et t_st},        expCount entries
+//
+// Params: traceF/inHi (input), expF/expCount (oracle output), ar (BSV
+// accum_rank), reduces (accum_reduces_t_st_level).
+// ============================================================================
+module mkAccumNonParReplay#( String traceF, Integer inHi,
+                             String expF, Integer expCount,
+                             StopToken ar, Bool reduces )(Empty);
+
+    Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits))  in_fifos  <- replicateM(mkSizedFIFOF(640));
+    Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) out_fifos <- replicateM(mkBypassFIFOF);
+    FIFOF#(ChannelMessageBits) nb_in  <- mkFIFOF;
+    FIFOF#(ChannelMessageBits) nb_out <- mkFIFOF;
+    Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Invalid);
+    let rmu <- mkMemoryUnit(in_fifos, out_fifos, my_id, 0, 0, 0, nb_in, nb_out, replicate(False));
+
+    RegFile#(Bit#(10), Bit#(40)) trace    <- mkRegFileLoad(traceF, 0, fromInteger(inHi));
+    RegFile#(Bit#(10), Bit#(24)) expected <- mkRegFileLoad(expF, 0, fromInteger(expCount - 1));
+
+    Reg#(UInt#(32)) cycle_ctr <- mkReg(0);
+    (* no_implicit_conditions, fire_when_enabled *)
+    rule count_cycles_npr; cycle_ctr <= cycle_ctr + 1; endrule
+
+    GlobalPortID gid = GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 };
+
+    ReconfigurableMemoryUnitConfig cfg = tagged Tag_Bufferize BufferizeConfig {
+        rank: 2, data_input_idx: 2, token_input_idx: 0, token_output_idx: 0, data_output_idx: 1,
+        storage_limit: 638, evict_priority: tagged Valid 4, accum_rank: tagged Valid ar,
+        repeat_cfg: RepeatConfig { count: 0, rank: 2, promotes: False },
+        parallel: tagged Invalid,
+        accum_reduces_t_st_level: reduces, token_promotes_t_st_level: False
+    };
+
+    function ChannelMessage mk_tile(Tile d, StopToken st, EndToken et, TileSt tst);
+        return ChannelMessage { body: tagged Tag_Inner tuple4(tagged Tag_Tile d, st, et, tst), id: gid };
+    endfunction
+
+    Reg#(UInt#(32)) tile_count  <- mkReg(0);
+    Reg#(UInt#(32)) st_mismatch <- mkReg(0);
+    Reg#(UInt#(32)) et_mismatch <- mkReg(0);
+    Reg#(UInt#(32)) ts_mismatch <- mkReg(0);
+    Reg#(Bool) saw_et <- mkReg(False);
+    Reg#(UInt#(16)) gi <- mkReg(0);
+    Reg#(Bool) done <- mkReg(False);
+
+    rule drain_data (out_fifos[1].notEmpty && !done);
+        out_fifos[1].deq;
+        ChannelMessage cm = unpack(out_fifos[1].first);
+        if (cm.body matches tagged Tag_Inner {.d, .st, .et, .tst}
+            &&& d matches tagged Tag_Tile .td) begin
+            if (et == 1) saw_et <= True;
+            Bool in_range = (tile_count < fromInteger(expCount));
+            Bit#(24) e = in_range ? expected.sub(truncate(pack(tile_count))) : 24'hFFFFFF;
+            Bit#(8) exp_st  = e[23:16];
+            Bit#(8) exp_et  = e[15:8];
+            Bit#(8) exp_ts  = e[7:0];
+            Bit#(8) bsv_st  = zeroExtend(pack(st));
+            Bit#(8) bsv_et  = zeroExtend(pack(et));
+            Bit#(8) bsv_ts  = zeroExtend(pack(tst));
+            Bool st_bad = in_range && (bsv_st != exp_st);
+            Bool et_bad = in_range && (bsv_et != exp_et);
+            Bool ts_bad = in_range && (bsv_ts != exp_ts);
+            if (st_bad) st_mismatch <= st_mismatch + 1;
+            if (et_bad) et_mismatch <= et_mismatch + 1;
+            if (ts_bad) ts_mismatch <= ts_mismatch + 1;
+            if (tile_count < 8 || et == 1 || st_bad || et_bad || ts_bad)
+                $display("[cc %0d] OUT[%0d]: st=%0d et=%0d tst=%0d  (exp st=%0d et=%0d tst=%0d)%s%s%s",
+                         cycle_ctr, tile_count, st, et, tst, exp_st, exp_et, exp_ts,
+                         st_bad ? " ST_MISMATCH" : "", et_bad ? " ET_MISMATCH" : "",
+                         ts_bad ? " TST_MISMATCH" : "");
+            tile_count <= tile_count + 1;
+        end
+    endrule
+
+    // token self-loop (port 0, 1c buffered) -- the PMU drives its own reads.
+    FIFOF#(ChannelMessageBits) loopb <- mkFIFOF;
+    rule lb_cap (out_fifos[0].notEmpty && loopb.notFull); out_fifos[0].deq; loopb.enq(out_fifos[0].first); endrule
+    rule lb_del (loopb.notEmpty && in_fifos[0].notFull);  loopb.deq;  in_fifos[0].enq(loopb.first);        endrule
+
+    for (Integer dd = 0; dd < valueOf(NUM_DIRS); dd = dd + 1) begin
+        rule drain_req_space;  let _ <- rmu.pmu_out_req_space[dd].get(); endrule
+        rule drain_rsp_space;  let _ <- rmu.pmu_out_rsp_space[dd].get(); endrule
+        rule drain_dealloc;    let _ <- rmu.pmu_out_dealloc[dd].get();   endrule
+        rule drain_upd;        let _ <- rmu.pmu_out_upd[dd].get();       endrule
+        rule drain_req_data;   let _ <- rmu.pmu_out_req_data[dd].get();  endrule
+    end
+    rule drain_noc (nb_out.notEmpty); nb_out.deq; endrule
+
+    mkAutoFSM(seq
+        $display("\n===== NON-PARALLEL accum oracle replay: ar=%0d reduces=%0d in=%0d exp=%0d =====",
+                 ar, reduces ? 1 : 0, inHi + 1, expCount);
+        action
+            my_id <= tagged Valid gid;
+            rmu.set_new_config(tagged Valid cfg);
+        endaction
+
+        for (gi <= 0; gi <= fromInteger(inHi); gi <= gi + 1)
+            action
+                Bit#(40) w = trace.sub(truncate(pack(gi)));
+                in_fifos[2].enq(pack(mk_tile(scalar_to_tile(unpack(w[39:24])),
+                                             unpack(truncate(w[23:16])),
+                                             unpack(truncate(w[15:8])),
+                                             unpack(truncate(w[7:0])))));
+            endaction
+        $display("[cc %0d] Sent all %0d input tiles", cycle_ctr, inHi + 1);
+
+        while (!saw_et && cycle_ctr < 40000) noAction;
+        delay(100);  // let any trailing (over-produced) tiles settle
+
+        action
+            done <= True;
+            $display("\n===== RESULTS =====");
+            $display("output tiles:  %0d  (oracle expects %0d)", tile_count, expCount);
+            $display("end token:     %0d", saw_et ? 1 : 0);
+            $display("st mismatches: %0d", st_mismatch);
+            $display("et mismatches: %0d", et_mismatch);
+            $display("tst mismatches:%0d", ts_mismatch);
+            if (tile_count == fromInteger(expCount) && saw_et
+                && st_mismatch == 0 && et_mismatch == 0 && ts_mismatch == 0)
+                $display("PASSED");
+            else if (tile_count != fromInteger(expCount))
+                $display("FAILED: wrong count (%0d vs %0d) -- accumulator did not reduce on the right axis", tile_count, expCount);
+            else
+                $display("FAILED: count ok but st=%0d et=%0d tst=%0d mismatches / saw_et=%0d",
+                         st_mismatch, et_mismatch, ts_mismatch, saw_et ? 1 : 0);
+        endaction
+    endseq);
+
+    rule timeout_npr if (cycle_ctr > 40000);
+        $display("HARD TIMEOUT at cycle %0d, tiles=%0d saw_et=%0d", cycle_ctr, tile_count, saw_et ? 1 : 0);
+        $finish(1);
+    endrule
+endmodule
+
+// Per-case top modules (gen_accum_cases.py: [3,4,5,2] -> in=120; counts vary).
+module mkAccumNP_d3452_ar2(Empty);
+    Empty _e <- mkAccumNonParReplay("test/acc_d3452_ar2_in.hex", 119,
+                                    "test/acc_d3452_ar2_exp.hex", 60, 2, True);
+endmodule
+module mkAccumNP_d3452_ar3(Empty);
+    Empty _e <- mkAccumNonParReplay("test/acc_d3452_ar3_in.hex", 119,
+                                    "test/acc_d3452_ar3_exp.hex", 24, 3, True);
+endmodule
+module mkAccumNP_d3452_ar4(Empty);
+    Empty _e <- mkAccumNonParReplay("test/acc_d3452_ar4_in.hex", 119,
+                                    "test/acc_d3452_ar4_exp.hex", 30, 4, True);
+endmodule
+module mkAccumNP_d3452_ar3_nored(Empty);
+    Empty _e <- mkAccumNonParReplay("test/acc_d3452_ar3_nored_in.hex", 119,
+                                    "test/acc_d3452_ar3_nored_exp.hex", 24, 3, False);
 endmodule
