@@ -1989,6 +1989,9 @@ pub fn prepare_graph_for_packing(file_name: &str) -> NodeVec {
         }
     }
 
+    // Expand abstract SystolicArray nodes into n² MatmulT PE meshes for packing + BSV codegen.
+    nodes = crate::hwsim::passes::expand_systolic_array::ExpandSystolicArrayPass::run(nodes);
+
     nodes
 }
 

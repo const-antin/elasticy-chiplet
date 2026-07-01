@@ -685,6 +685,18 @@ pub fn collect_compute_cfg_for_group(
 }
 
 // -------------------- PMU CFG --------------------
+
+/// BSV ParallelConfig fields derived from a Bufferize node's RetileConfig + tile_size.
+/// Maps to `ParallelConfig` in `elasticy/src/SCU/Configs.bsv`.
+#[derive(Clone, Debug)]
+pub struct ParallelCfg {
+    pub n:               u8,   // number of column chunks  (= cols / cols_per_chunk)
+    pub m:               u8,   // number of mgroups        (= rows / rows_per_mgroup)
+    pub rows_per_mgroup: u8,   // = RetileConfig::n_heads  (rows per mgroup = rows/m)
+    pub cols_per_chunk:  u8,   // = RetileConfig::burst    (cols per chunk  = cols/n)
+    pub is_l2b:          bool, // true → Linear_To_Blocked (gather), false → Blocked_To_Linear (scatter)
+}
+
 #[derive(Clone, Debug)]
 pub enum PMUCfg {
     Bufferize {
@@ -707,6 +719,9 @@ pub enum PMUCfg {
         repeat_promotes: bool,
         accum_reduces_t_st_level: bool,
         token_promotes_t_st_level: bool,
+        /// Set when the Bufferize IR node carries a RetileConfig (SystolicArray gather/scatter).
+        /// Drives `BufferizeConfig.parallel` in the emitted BSV.
+        parallel: Option<ParallelCfg>,
     },
 }
 
@@ -766,8 +781,36 @@ pub fn collect_pmu_cfg_for_group(
             // PMU drain threshold and drained-tile st match dfsim.
             let accum_rank = b.accum_rank.map(|v| if v <= 1 { 1u32 } else { (v as u32) - 1 });
 
-            eprintln!("Group {} Bufferize node {}: data_in={:?}->port {}, data_out={:?}->port {}, token_in={:?}->port {}, token_out={:?}->port {}, evict_priority={}, storage_limit={}, accum_rank={:?}, repeat_count={} (token_repeat_static={}), accum_reduces_t_st={}, token_promotes_t_st={}",
-                sid, id, b.get_inputs()[0], di, b.get_outputs()[1], do_, b.get_inputs()[1], ti, b.get_outputs()[0], to, ep, storage_limit, accum_rank, repeat_count, token_repeat, b.accum_reduces_t_st_level, b.token_promotes_t_st_level);
+            // Emit the BSV ParallelConfig verbatim from the resolved geometry the
+            // downtiler captured: `retile_tile_dims` ([tile_rows, tile_cols], in
+            // hw-tile units — NOT the physical inner `tile_size`) and
+            // `parallel_reorder` (rows_per_mgroup, cols_per_chunk, direction).
+            // codegen does no geometry inference; it only divides to get n/m.
+            let parallel: Option<ParallelCfg> =
+                match (b.parallel_reorder, b.retile_tile_dims) {
+                    (Some(pr), Some([tile_rows, tile_cols])) => {
+                        let rpm  = pr.rows_per_mgroup as usize;
+                        let cpc  = pr.cols_per_chunk  as usize;
+                        let rows = tile_rows as usize;
+                        let cols = tile_cols as usize;
+                        if rpm == 0 || cpc == 0 || rows % rpm != 0 || cols % cpc != 0 {
+                            eprintln!("packed_codegen: Bufferize {} parallel dims not evenly divisible (rows={rows}, cols={cols}, rows_per_mgroup={rpm}, cols_per_chunk={cpc}), skipping parallel cfg", id);
+                            None
+                        } else {
+                            Some(ParallelCfg {
+                                n:               (cols / cpc) as u8,
+                                m:               (rows / rpm) as u8,
+                                rows_per_mgroup: pr.rows_per_mgroup,
+                                cols_per_chunk:  pr.cols_per_chunk,
+                                is_l2b:          pr.linear_to_blocked,
+                            })
+                        }
+                    }
+                    _ => None,
+                };
+
+            eprintln!("Group {} Bufferize node {}: data_in={:?}->port {}, data_out={:?}->port {}, token_in={:?}->port {}, token_out={:?}->port {}, evict_priority={}, storage_limit={}, accum_rank={:?}, repeat_count={} (token_repeat_static={}), accum_reduces_t_st={}, token_promotes_t_st={}, parallel={:?}",
+                sid, id, b.get_inputs()[0], di, b.get_outputs()[1], do_, b.get_inputs()[1], ti, b.get_outputs()[0], to, ep, storage_limit, accum_rank, repeat_count, token_repeat, b.accum_reduces_t_st_level, b.token_promotes_t_st_level, parallel);
 
             m.insert(id, PMUCfg::Bufferize{
                 data_input_idx: di,
@@ -794,6 +837,7 @@ pub fn collect_pmu_cfg_for_group(
                 repeat_promotes: repeat_count > 0,
                 accum_reduces_t_st_level: b.accum_reduces_t_st_level,
                 token_promotes_t_st_level: b.token_promotes_t_st_level,
+                parallel,
             });
         }
     }
@@ -1187,14 +1231,23 @@ fn emit_io_union(c: &IOCfg) -> (String, bool) {
 
 fn emit_pmu_union(c: &PMUCfg) -> String {
     match c {
-        PMUCfg::Bufferize{ data_input_idx, data_output_idx, token_input_idx, token_output_idx, rank , storage_limit, evict_priority, accum_rank, repeat_count, repeat_rank, repeat_promotes, accum_reduces_t_st_level, token_promotes_t_st_level} =>
+        PMUCfg::Bufferize{ data_input_idx, data_output_idx, token_input_idx, token_output_idx, rank , storage_limit, evict_priority, accum_rank, repeat_count, repeat_rank, repeat_promotes, accum_reduces_t_st_level, token_promotes_t_st_level, parallel} => {
+            let par_str = match parallel {
+                Some(pc) => format!(
+                    "tagged Valid ParallelConfig {{ n: {}, m: {}, rows_per_mgroup: {}, \
+                     cols_per_chunk: {}, mode: {} }}",
+                    pc.n, pc.m, pc.rows_per_mgroup, pc.cols_per_chunk,
+                    if pc.is_l2b { "Linear_To_Blocked" } else { "Blocked_To_Linear" }
+                ),
+                None => "tagged Invalid".to_string(),
+            };
             format!("tagged Valid (tagged Tag_Bufferize BufferizeConfig {{ \
                 rank: {rk}, data_input_idx: {di}, token_output_idx: {to}, \
                 token_input_idx: {ti}, data_output_idx: {do_}, \
                 storage_limit: {sl}, evict_priority: {ep}, \
                 accum_rank: {ar}, \
                 repeat_cfg: RepeatConfig {{ count: {rc}, rank: {rrk}, promotes: {rp} }}, \
-                parallel: tagged Invalid, \
+                parallel: {par}, \
                 accum_reduces_t_st_level: {art}, token_promotes_t_st_level: {tpt} }})",
                 rk  = bsv_u32(*rank),
                 rrk = bsv_u32(*repeat_rank),
@@ -1207,8 +1260,10 @@ fn emit_pmu_union(c: &PMUCfg) -> String {
                 ar  = bsv_maybe_u32(*accum_rank),
                 rc  = *repeat_count,
                 rp  = bsv_bool(*repeat_promotes),
+                par = par_str,
                 art = bsv_bool(*accum_reduces_t_st_level),
-                tpt = bsv_bool(*token_promotes_t_st_level)),
+                tpt = bsv_bool(*token_promotes_t_st_level))
+        },
     }
 }
 

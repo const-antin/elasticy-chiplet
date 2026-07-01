@@ -18,6 +18,7 @@ use hwsim::hwsim::passes::{
     eager_merge_to_tree::EagerMergeToTreePass,
     exp_silu_pass::SiluToExpPass,
     exp_taylor_pass::ExpToTaylorPass,
+    expand_systolic_array::ExpandSystolicArrayPass,
     fabric_capacity_check::FabricCapacityCheck,
     partition_to_tree::PartitionToTreePass,
     placer::{self, CgraFabric, TileType},
@@ -222,6 +223,9 @@ fn run_pipeline(
     // synthesized by downtile / tree passes so `dfsim_graph.json` carries
     // a per-node phase tag.
     propagate_contexts(&mut graph);
+    // Expand abstract SystolicArray nodes into n² MatmulT PE meshes so that
+    // packing and BSV codegen see the explicit node grid they expect.
+    graph = ExpandSystolicArrayPass::run(graph);
     println!("Post-passes: {} nodes", graph.len());
 
     // Pre-pack fabric capacity check. If the .pb declared phases (we only

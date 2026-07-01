@@ -1125,6 +1125,29 @@ pub struct RetileConfig {
     pub rank: u8,
 }
 
+/// Fully-resolved parallel-reorder geometry for a retile [`Bufferize`], computed
+/// by the downtiler (where the systolic parallel factor `p` and operand shapes
+/// are known) and consumed verbatim by packed_codegen to emit a BSV
+/// `ParallelConfig`. Stored on the node so codegen does no geometry inference.
+///
+/// Combined with [`Bufferize::retile_tile_dims`] (`[tile_rows, tile_cols]`):
+/// `n = tile_cols / cols_per_chunk`, `m = tile_rows / rows_per_mgroup`.
+///
+/// This is independent of [`RetileConfig`]: dfsim's spatial reorder is driven
+/// solely by `RetileConfig::{n_heads, burst}`, while the BSV parallel reorder
+/// (esp. the inverse/scatter `Blocked_To_Linear`, whose `p` factor lives in
+/// `source_tile`, not `n_heads`) needs the resolved values captured here.
+#[derive(Debug, Clone, Copy)]
+pub struct ParallelReorder {
+    /// BSV `ParallelConfig.rows_per_mgroup` (= rows / m).
+    pub rows_per_mgroup: u8,
+    /// BSV `ParallelConfig.cols_per_chunk` (= cols / n).
+    pub cols_per_chunk: u8,
+    /// `true` → `Linear_To_Blocked` (forward gather); `false` →
+    /// `Blocked_To_Linear` (inverse scatter).
+    pub linear_to_blocked: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct Bufferize {
     pub data_inputs: Vec<EdgeID>,
@@ -1168,6 +1191,18 @@ pub struct Bufferize {
     /// When set, the buffer operates as a multi-head retile unit instead of a
     /// simple chunk-and-replay PMU buffer.
     pub retile: Option<RetileConfig>,
+    /// Tile-grid extents (in hw-tile units) of the region this node's `retile`
+    /// reorders: `[tile_rows, tile_cols]` = `[tile_size_y, tile_size_x]`.
+    /// Set by the downtiler at SystolicArray gather/scatter sites; `None`
+    /// elsewhere. packed_codegen derives BSV `ParallelConfig` as
+    /// `n = tile_cols / burst`, `m = tile_rows / n_heads`,
+    /// `rows_per_mgroup = n_heads`, `cols_per_chunk = burst`.
+    pub retile_tile_dims: Option<[u8; 2]>,
+    /// Fully-resolved BSV parallel-reorder geometry for this retile node (gather
+    /// `Linear_To_Blocked` or scatter `Blocked_To_Linear`). Set by the downtiler
+    /// alongside `retile_tile_dims`; `None` elsewhere (and for trivial
+    /// passthrough retiles that need no reorder).
+    pub parallel_reorder: Option<ParallelReorder>,
 }
 
 impl Bufferize {
@@ -1191,6 +1226,8 @@ impl Bufferize {
             self_loop_repeat: 0,
             storage_limit: None,
             retile: None,
+            retile_tile_dims: None,
+            parallel_reorder: None,
         }
     }
 
@@ -1219,6 +1256,8 @@ impl Bufferize {
             self_loop_repeat: 0,
             storage_limit: None,
             retile: None,
+            retile_tile_dims: None,
+            parallel_reorder: None,
         }
     }
 
@@ -1252,6 +1291,8 @@ impl Bufferize {
             self_loop_repeat: 0,
             storage_limit: None,
             retile: None,
+            retile_tile_dims: None,
+            parallel_reorder: None,
         }
     }
 
@@ -1286,6 +1327,8 @@ impl Bufferize {
             self_loop_repeat: 0,
             storage_limit: None,
             retile: None,
+            retile_tile_dims: None,
+            parallel_reorder: None,
         }
     }
 }

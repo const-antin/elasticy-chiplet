@@ -535,6 +535,39 @@ impl<'a> Downtiler<'a> {
         ]
     }
 
+    /// Resolve a static [`SymTileDim`] to a `u8`, returning `None` (with a skip
+    /// log) for dynamic dims or values that overflow `u8`. Used to capture the
+    /// retile tile-grid extents (`Bufferize::retile_tile_dims`) for parallel
+    /// ParallelConfig codegen.
+    fn outer_dim_u8(dim: &SymTileDim, what: &str) -> Option<u8> {
+        Self::outer_dim_div_u8(dim, 1, what)
+    }
+
+    /// Like [`Self::outer_dim_u8`] but first divides the extent by `div` (the
+    /// parallel factor `p` for axes the upstream `Parallelize` splits across
+    /// lanes — each lane only sees `extent/p` tiles along that axis). Returns
+    /// `None` (with a skip log) for dynamic dims, non-divisible extents, or u8
+    /// overflow.
+    fn outer_dim_div_u8(dim: &SymTileDim, div: usize, what: &str) -> Option<u8> {
+        let v = match dim {
+            SymTileDim::Static(v) => *v,
+            SymTileDim::Dynamic(_) => {
+                eprintln!("downtiler: retile {what} extent is dynamic, skipping parallel cfg");
+                return None;
+            }
+        };
+        if div == 0 || v % div != 0 {
+            eprintln!("downtiler: retile {what} extent {v} not divisible by parallel factor {div}, skipping parallel cfg");
+            return None;
+        }
+        let q = v / div;
+        if q > u8::MAX as usize {
+            eprintln!("downtiler: retile {what} extent {q} overflows u8, skipping parallel cfg");
+            return None;
+        }
+        Some(q as u8)
+    }
+
     /// Per-axis ceil division of logical tile `L` (pre-downtile, from [`Self::original_tile_sizes`])
     /// by physical inner tile `P` (cropped `tile_size`).
     fn adapter_logical_over_physical_tile(
@@ -1288,6 +1321,27 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                                 inverse: false,
                                 rank: 1,
                             });
+                            // a_shape outer fold = [M_outer, K_outer, M_inner, K_inner].
+                            // M (rows) is split across the p lanes (rows_per_mgroup=p);
+                            // K (cols) is the chunk dim (cols_per_chunk=1). Forward
+                            // gather → Linear_To_Blocked.
+                            // K (cols / n axis) is split across the p lanes by the
+                            // upstream Parallelize, so each lane sees only K_outer/p
+                            // tiles → divide. M (rows) is bundled by rows_per_mgroup=p,
+                            // not split, so it stays full.
+                            let m_outer = &a_shape[a_shape.len() - 4];
+                            let k_outer = &a_shape[a_shape.len() - 3];
+                            if let (Some(tr), Some(tc)) = (
+                                Downtiler::outer_dim_u8(m_outer, "A-gather rows (M_outer)"),
+                                Downtiler::outer_dim_div_u8(k_outer, p, "A-gather cols (K_outer/p)"),
+                            ) {
+                                a_buf.retile_tile_dims = Some([tr, tc]);
+                                a_buf.parallel_reorder = Some(nodes::ParallelReorder {
+                                    rows_per_mgroup: p as u8,
+                                    cols_per_chunk: 1,
+                                    linear_to_blocked: true,
+                                });
+                            }
                         }
                         all_nodes.push(Box::new(a_buf) as Box<dyn Node>);
                         a_formatted.push(a_rpt_out);
@@ -1316,6 +1370,29 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                                 inverse: false,
                                 rank: 1,
                             });
+                            // b_shape outer fold = [N_outer, K_outer, ...] (untransposed)
+                            // or [K_outer, N_outer, ...] (transposed) — same indexing
+                            // convention used for `repeat_n`. N (rows) is split across
+                            // the p lanes (rows_per_mgroup=p); K (cols) is the chunk dim.
+                            // Forward gather → Linear_To_Blocked.
+                            let (n_outer, k_outer) = if b_transposed {
+                                (&b_shape[b_shape.len() - 3], &b_shape[b_shape.len() - 4])
+                            } else {
+                                (&b_shape[b_shape.len() - 4], &b_shape[b_shape.len() - 3])
+                            };
+                            // K (cols / n axis) is split across the p lanes; N (rows) is
+                            // bundled by rows_per_mgroup=p, not split.
+                            if let (Some(tr), Some(tc)) = (
+                                Downtiler::outer_dim_u8(n_outer, "B-gather rows (N_outer)"),
+                                Downtiler::outer_dim_div_u8(k_outer, p, "B-gather cols (K_outer/p)"),
+                            ) {
+                                b_buf.retile_tile_dims = Some([tr, tc]);
+                                b_buf.parallel_reorder = Some(nodes::ParallelReorder {
+                                    rows_per_mgroup: p as u8,
+                                    cols_per_chunk: 1,
+                                    linear_to_blocked: true,
+                                });
+                            }
                         }
                         all_nodes.push(Box::new(b_buf) as Box<dyn Node>);
                         b_formatted.push(b_rpt_out);
@@ -1386,6 +1463,31 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                                 inverse: true,
                                 rank: 1,
                             });
+                            // The scatter is the inverse of the input gather: it
+                            // un-blocks the M dimension the p lanes were split over
+                            // (rows=M_outer, rows_per_mgroup=p) and the N dimension
+                            // (cols=N_outer, cols_per_chunk=1).
+                            // Inverse → Blocked_To_Linear.
+                            //
+                            // `new_dim` is derived from `node.get_tile_size() = [M, K]`
+                            // (A-input dimensions), so new_dim[-3] = K_outer, NOT N_outer.
+                            // The correct N_outer is `repeat_n` (the N dimension of the
+                            // matmul output, already computed above).
+                            //
+                            // Each lane computes the FULL [M_outer × N_outer] output tile
+                            // (it only accumulates a K/p partial sum); no /p division here.
+                            let m_outer = &new_dim[new_dim.len() - 4];
+                            if let (Some(tr), Some(tc)) = (
+                                Downtiler::outer_dim_u8(m_outer, "scatter rows (M_outer)"),
+                                Downtiler::outer_dim_u8(repeat_n, "scatter cols (N_outer)"),
+                            ) {
+                                partial_sum.retile_tile_dims = Some([tr, tc]);
+                                partial_sum.parallel_reorder = Some(nodes::ParallelReorder {
+                                    rows_per_mgroup: p as u8,
+                                    cols_per_chunk: 1,
+                                    linear_to_blocked: false,
+                                });
+                            }
                         }
                         all_nodes.push(Box::new(partial_sum) as Box<dyn Node>);
                     }

@@ -31,6 +31,7 @@ use crate::hwsim::passes::{
     eager_merge_to_tree::EagerMergeToTreePass,
     exp_silu_pass::SiluToExpPass,
     exp_taylor_pass::ExpToTaylorPass,
+    expand_systolic_array::ExpandSystolicArrayPass,
     nodetype::NodeType,
     packed_packing::node_to_nodetype,
     partition_to_tree::PartitionToTreePass,
@@ -640,6 +641,12 @@ pub fn run_phased_placement(
         DotGenerator::write_dot_graph(&graph, None, &downtiled_dot, false);
         println!("Wrote downtiled graph → {downtiled_dot}");
     }
+
+    // Expand abstract SystolicArray nodes into n² MatmulT PE meshes before
+    // packing + BSV codegen (mirrors the monolithic path in pnr.rs:228).
+    // Must run AFTER propagate_contexts (so phase tags carry through) and
+    // AFTER any prepack_df_sim hook (which expects SystolicArray, not MatmulT).
+    let graph = ExpandSystolicArrayPass::run(graph);
 
     let (all_nodes, packed_groups) =
         run_packing(graph, "packing_sweep_results_multi_detailed.csv");
