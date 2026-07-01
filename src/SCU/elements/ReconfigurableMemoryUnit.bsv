@@ -276,6 +276,7 @@ module mkMemoryUnit#(
 
         UInt#(8) pmu_internal_repeat = 0;
         StopToken pmu_repeat_rank = 0;
+        Bool pmu_repeat_promotes = False;
         Maybe#(ParallelConfig) pmu_parallel = tagged Invalid;
         Bool pmu_accum_reduces_t_st = False;
         Bool pmu_token_promotes_t_st = False;
@@ -283,11 +284,12 @@ module mkMemoryUnit#(
             if (b2.repeat_cfg.count > 1)
                 pmu_internal_repeat = b2.repeat_cfg.count;
             pmu_repeat_rank = b2.repeat_cfg.rank;
+            pmu_repeat_promotes = b2.repeat_cfg.promotes;
             pmu_parallel = b2.parallel;
             pmu_accum_reduces_t_st = b2.accum_reduces_t_st_level;
             pmu_token_promotes_t_st = b2.token_promotes_t_st_level;
         end
-        pmu.reconfigure(new_rank, new_evict_priority, new_accum_rank, pmu_internal_repeat, pmu_repeat_rank, pmu_parallel, pmu_accum_reduces_t_st, pmu_token_promotes_t_st);
+        pmu.reconfigure(new_rank, new_evict_priority, new_accum_rank, pmu_internal_repeat, pmu_repeat_rank, pmu_repeat_promotes, pmu_parallel, pmu_accum_reduces_t_st, pmu_token_promotes_t_st);
     endmethod
 
     interface pmu_out_req_space = pmu.out_req_space;

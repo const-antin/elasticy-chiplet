@@ -37,7 +37,12 @@ module mkPMUAccumTest(Empty);
         data_output_idx: 1,
         storage_limit: 10,
         evict_priority: tagged Valid 4,
-        accum_rank: tagged Valid 2,
+        // accum_rank=3 (buffer.rs convention): collapse the level-2 axis -- the
+        // fill sub-piece closes at st=1 and the reduce drains at st=2, matching
+        // the input below. (Was accum_rank=2 under the old drain-at-rank
+        // convention; bumped +1 when the non-parallel accum was aligned to
+        // buffer.rs: drain at max(ar-1,1), sub-piece rewind at max(ar-2,0).)
+        accum_rank: tagged Valid 3,
         repeat_cfg: RepeatConfig { count: 0, rank: 1, promotes: True },
         parallel: tagged Invalid, accum_reduces_t_st_level: False, token_promotes_t_st_level: False
     };
@@ -98,7 +103,7 @@ module mkPMUAccumTest(Empty);
 
     mkAutoFSM(seq
         $display("\n===== PMU Multi-Tile Accum Test =====");
-        $display("Config: rank=1, accum_rank=2, data_in=0, token_out=0, token_in=1, data_out=1");
+        $display("Config: rank=1, accum_rank=3, data_in=0, token_out=0, token_in=1, data_out=1");
         $display("Fill: 4 tiles of 1.0 (st=0,0,0,1)");
         $display("Accum+Drain: 4 tiles of 2.0 (st=0,0,0,2)");
         $display("Expected: 4 output tiles of 3.0");

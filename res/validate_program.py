@@ -6,6 +6,11 @@ Checks:
   1a) Placement type: config is placed on correct tile type for its group tag
   1b) Placement conflict: no two configs at the same (x,y) without distinct order_index
   2)  Port matching: for every external target, targets[i].pid must equal i
+  3)  Parallel config sanity (n/m ranges, accum mutual exclusion)
+  4)  Dataflow: every configured (non-Invalid) unit's input port must have a
+      producer (an external target feeding it, or an upstream unit in the same
+      group writing it). Catches dead units (e.g. a Printer tapping a port that
+      nothing fills) that never receive an end token and hang the program.
 
 Self-gates: silently exits 0 if the file does not contain writeInstruction.
 """
@@ -194,6 +199,34 @@ def parse_targets(body):
     return results
 
 
+def strip_comments(text):
+    """Blank out // line comments and /* */ block comments by replacing them
+    with spaces (newlines preserved), so character offsets and line numbers are
+    unchanged. Prevents commented-out config fields from being parsed."""
+    out = []
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        if c == "/" and nxt == "/":
+            while i < n and text[i] != "\n":
+                out.append(" ")
+                i += 1
+        elif c == "/" and nxt == "*":
+            out.append("  ")
+            i += 2
+            while i < n and not (text[i] == "*" and i + 1 < n and text[i + 1] == "/"):
+                out.append("\n" if text[i] == "\n" else " ")
+                i += 1
+            if i < n:
+                out.append("  ")
+                i += 2
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
 def parse_configs(text):
     configs = []
     for m in _CONFIG_RE.finditer(text):
@@ -207,6 +240,7 @@ def parse_configs(text):
             "tag": tag_name,
             "tile_type": TAG_TO_TILE.get(tag_name, "UNKNOWN"),
             "line": line_no,
+            "body": body,
         }
 
         sid_m = _SID_RE.search(body)
@@ -337,6 +371,321 @@ def check_ports(configs):
 
 
 # ---------------------------------------------------------------------------
+# Intra-group dataflow model
+#
+# A group is a fixed pipeline of slots: each slot reads its config's input
+# port(s) from the previous stage's port FIFOs and writes its output port(s)
+# to the next stage. Ports a slot does not touch pass through unchanged; a port
+# a slot consumes is absorbed (single-consumer FIFO) and no longer available
+# downstream. Stage 0's ports are seeded by every external target that points
+# at this group's stream (incl. its own self-loop targets).
+#
+# A configured (non-Invalid) slot whose input port has no producer -- neither
+# an external feed nor an upstream slot's output on that port -- can never
+# receive data or an end token, so it never reports done and wedges the whole
+# program. (Exactly the dead-printer bug: a Printer tapping the PMU's
+# data_input port, which the PMU consumes, so the printer's port is empty.)
+# ---------------------------------------------------------------------------
+
+# Slot order per group tag (matches the internal_fifos[k] -> [k+1] pipeline in
+# the Reconfigurable_*.bsv group modules).
+PIPELINE = {
+    "IO_3META":          ["io1", "mu1", "mu2", "mu3"],
+    "PMU_3META_COMPUTE": ["pmu1", "mu1", "mu2", "mu3", "cu1"],
+    "MATMUL_0PRE_0POST": ["mmu1", "cu1"],
+    "META_CHAIN_3":      ["mu1", "mu2", "mu3"],
+    "COMPUTE_DIRECT":    ["cu1", "cu2", "mu1"],
+}
+
+_SLOT_NAMES = ["io1", "pmu1", "mmu1", "mu1", "mu2", "mu3", "cu1", "cu2"]
+
+# For each unit tag: (input port fields, output port fields). Each field is
+# ("scalar"|"maybe"|"vec", field_name). Mirrors decode*Indices in Configs.bsv.
+UNIT_PORTS = {
+    # Memory
+    "Bufferize":   ([("scalar", "data_input_idx"), ("scalar", "token_input_idx")],
+                    [("scalar", "data_output_idx"), ("scalar", "token_output_idx")]),
+    # Meta
+    "AccumRetile": ([("scalar", "input_idx")], [("scalar", "output_idx")]),
+    "Broadcast":   ([("scalar", "input_idx")], [("vec", "output_idx")]),
+    "Flatten":     ([("scalar", "input_idx")], [("scalar", "output_idx")]),
+    "ExpandRef":   ([("scalar", "input_data"), ("scalar", "input_ref")], [("scalar", "output_idx")]),
+    "Partition":   ([("scalar", "sel_idx"), ("scalar", "input_idx")], [("vec", "output_idx")]),
+    "Promote":     ([("scalar", "input_idx")], [("scalar", "output_idx")]),
+    "PromoteOuter": ([("vec", "input_idx")], [("scalar", "output_idx")]),
+    "Reassemble":  ([("scalar", "sel_fifo_idx"), ("vec", "input_idx")], [("scalar", "output_idx")]),
+    "RepeatStatic": ([("scalar", "input_idx")], [("scalar", "output_idx")]),
+    "RepeatRef":   ([("scalar", "input_data"), ("scalar", "input_ref")], [("scalar", "output_idx")]),
+    "Reshape":     ([("scalar", "input_idx")], [("scalar", "output_idx")]),
+    "Rotate":      ([("scalar", "input_idx")], [("vec", "output_idx")]),
+    "TiledReshape": ([("scalar", "input_idx")], [("scalar", "output_idx")]),
+    "RetileStreamify": ([("scalar", "input_idx")], [("scalar", "output_idx")]),
+    "Counter":     ([("maybe", "input_idx")], [("scalar", "output_idx")]),
+    "Printer":     ([("scalar", "input_idx")], []),
+    "ParallelHelper": ([("scalar", "input_idx")], [("vec", "output_idx")]),
+    "ParallelSync": ([("vec", "input_idx")], [("vec", "output_idx")]),
+    "Parallelize": ([("scalar", "input_idx")], [("vec", "output_idx")]),
+    "Deparallelize": ([("vec", "input_idx")], [("scalar", "output_idx")]),
+    "Threshold":   ([("scalar", "input_idx")], [("scalar", "data_output_idx"), ("scalar", "pred_output_idx")]),
+    "EagerMerge":  ([("vec", "data_inputs"), ("vec", "selector_inputs")],
+                    [("scalar", "output_idx"), ("scalar", "selector_output_idx")]),
+    # IO
+    "AR_Linear":   ([], [("scalar", "output_idx")]),
+    "AR_Dynamic":  ([("scalar", "pulse_in_idx")], [("scalar", "output_idx")]),
+    "AR_Random":   ([("scalar", "addr_in_idx")], [("scalar", "output_idx")]),
+    "AW_Linear":   ([("scalar", "input_idx")], []),
+    "AW_Random":   ([("scalar", "input_addr_idx"), ("scalar", "input_data_idx")], []),
+    "SelectGen":   ([], [("scalar", "output_idx")]),
+    "MetaDataGen": ([], [("scalar", "output_idx")]),
+    # Compute
+    "UnaryMap":    ([("scalar", "input_idx")], [("scalar", "output_idx")]),
+    "BinaryMap":   ([("vec", "input_idx")], [("scalar", "output_idx")]),
+    "AccumBigTile": ([("scalar", "input_idx"), ("scalar", "partial_input_idx")],
+                     [("scalar", "output_idx"), ("scalar", "partial_output_idx")]),
+    "Accum":       ([("scalar", "input_idx")], [("scalar", "output_idx")]),
+    # Matmul
+    "GemmNode":    ([("scalar", "a_input_idx"), ("scalar", "b_input_idx"), ("scalar", "c_input_idx")],
+                    [("scalar", "a_output_idx"), ("scalar", "b_output_idx"), ("scalar", "c_output_idx")]),
+}
+
+# Units whose inputs are NOT required to have an in-fabric producer: GemmNode
+# boundary PEs (is_top/is_left) take their a/b/c operands from systolic edges
+# or zero-initialized partials, so requiring a feed would be a false positive.
+_EXEMPT_INPUT_TAGS = {"GemmNode"}
+# Per-field input exemptions: the AccumBigTile partial-sum port is a feedback
+# lane that may be looped back externally or zero-initialized.
+_EXEMPT_INPUT_FIELDS = {
+    "AccumBigTile": {"partial_input_idx"},
+}
+
+
+# Fallback map: some configs write a slot as `tagged Valid (XxxConfig {...})`
+# without the union's `tagged Tag_Xxx` prefix (notably matmul mmu1 BinaryMap).
+# Recognize the operator by its config struct name in that case.
+_CONFIG_STRUCT_TO_TAG = {
+    "BufferizeConfig": "Bufferize",
+    "AccumRetileConfig": "AccumRetile",
+    "BroadcastConfig": "Broadcast",
+    "ExpandRefConfig": "ExpandRef",
+    "FlattenConfig": "Flatten",
+    "PartitionConfig": "Partition",
+    "PromoteConfig": "Promote",
+    "PromoteOuterConfig": "PromoteOuter",
+    "ReassembleConfig": "Reassemble",
+    "RepeatStaticConfig": "RepeatStatic",
+    "RepeatRefConfig": "RepeatRef",
+    "ReshapeConfig": "Reshape",
+    "RotateConfig": "Rotate",
+    "TiledReshapeConfig": "TiledReshape",
+    "TiledRetileStreamifyConfig": "RetileStreamify",
+    "CounterConfig": "Counter",
+    "PrinterConfig": "Printer",
+    "ParallelHelperConfig": "ParallelHelper",
+    "ParallelSyncConfig": "ParallelSync",
+    "ParallelizeConfig": "Parallelize",
+    "DeparallelizeConfig": "Deparallelize",
+    "ThresholdConfig": "Threshold",
+    "EagerMerge2": "EagerMerge",
+    "UnaryMapConfig": "UnaryMap",
+    "BinaryMapConfig": "BinaryMap",
+    "AccumulateBigTileConfig": "AccumBigTile",
+    "AccumulateConfig": "Accum",
+    "GemmNodeConfig": "GemmNode",
+    "AR_LinearCfg": "AR_Linear",
+    "AR_DynCfg": "AR_Dynamic",
+    "AR_RandCfg": "AR_Random",
+    "AW_LinearCfg": "AW_Linear",
+    "AW_RandCfg": "AW_Random",
+    "SelectGenCfg": "SelectGen",
+    "MetaDataGenCfg": "MetaDataGen",
+}
+
+
+def _scalar_field(seg, name):
+    m = re.search(r"(?<!\w)" + re.escape(name) + r"\s*:\s*(?:fromInteger\()?\s*(\d+)", seg)
+    return int(m.group(1)) if m else None
+
+
+def _maybe_field(seg, name):
+    m = re.search(
+        r"(?<!\w)" + re.escape(name) + r"\s*:\s*tagged\s+Valid\s+(?:fromInteger\()?\s*(\d+)",
+        seg,
+    )
+    return int(m.group(1)) if m else None
+
+
+def _vec_field(seg, name, full_text=""):
+    """Extract port indices from a vector field: vecFromListPad([Cc]ons(..[Nn]il),
+    pad), a bare [Cc]ons(..) literal, or a named variable holding one (resolved
+    from full_text). Handles `tagged Valid N` (Maybe vectors) and bare `N`."""
+    m = re.search(r"(?<!\w)" + re.escape(name) + r"\s*:\s*", seg)
+    if not m:
+        return []
+    rest = seg[m.end():]
+    # If the value is a bare identifier (a named Vector variable), resolve it to
+    # its `ident = ...;` definition elsewhere in the file.
+    id_m = re.match(r"\s*([A-Za-z_]\w*)\s*[,)}\]]", rest)
+    if id_m:
+        dm = re.search(
+            r"(?<!\w)" + re.escape(id_m.group(1)) + r"\s*=\s*([^;]*);", full_text
+        )
+        if dm:
+            rest = dm.group(1)
+    cm = re.search(r"[Cc]ons\(.*?[Nn]il", rest, re.DOTALL)
+    if not cm:
+        return []
+    chunk = cm.group(0)
+    ports = [int(x) for x in re.findall(r"tagged\s+Valid\s+(?:fromInteger\()?\s*(\d+)", chunk)]
+    if not ports:
+        ports = [int(x) for x in re.findall(r"\b(\d+)\b", chunk)]
+    return ports
+
+
+def _collect_ports(seg, specs, full_text=""):
+    ports = []
+    for kind, name in specs:
+        if kind == "scalar":
+            v = _scalar_field(seg, name)
+            if v is not None:
+                ports.append((name, v))
+        elif kind == "maybe":
+            v = _maybe_field(seg, name)
+            if v is not None:
+                ports.append((name, v))
+        elif kind == "vec":
+            for v in _vec_field(seg, name, full_text):
+                ports.append((name, v))
+    return ports
+
+
+def parse_slots(body, pipeline):
+    """Return [(slot_name, unit_tag_or_None, slot_text)] in pipeline order.
+    unit_tag is None for Invalid slots."""
+    positions = []
+    for sn in _SLOT_NAMES:
+        m = re.search(r"(?<!\w)" + sn + r"\s*:\s*tagged\s+(Valid|Invalid)", body)
+        if m:
+            positions.append((m.start(), sn, m.group(1), m.end()))
+    positions.sort()
+
+    info = {}
+    for i, (start, sn, validity, mend) in enumerate(positions):
+        seg_end = positions[i + 1][0] if i + 1 < len(positions) else len(body)
+        info[sn] = (validity, body[mend:seg_end])
+
+    result = []
+    for sn in pipeline:
+        if sn not in info:
+            continue
+        validity, seg = info[sn]
+        if validity == "Invalid":
+            result.append((sn, None, ""))
+        else:
+            tag_m = re.search(r"tagged\s+Tag_(\w+)", seg)
+            if tag_m:
+                tag = tag_m.group(1)
+            else:
+                tag = None
+                for sname, t in _CONFIG_STRUCT_TO_TAG.items():
+                    if re.search(r"(?<!\w)" + sname + r"\s*\{", seg):
+                        tag = t
+                        break
+            result.append((sn, tag, seg))
+    return result
+
+
+def check_unit_inputs(configs, full_text):
+    """Producer/consumer pairing for every configured operator, in two levels:
+
+      Level 1 (between groups): each external target feeds the destination
+        group's input port (= the target's pid). These seed the group's
+        head-of-pipeline ports.
+
+      Level 2 (within a group): the slots form an ordered pipeline. Walking it
+        in order, each operator's input port must be available -- produced by
+        an upstream slot, fed from outside, or by the operator's own output (an
+        in-place/feedback self-loop). A consumed port is absorbed; produced
+        ports become available to later slots (so op2 reading port 0 after op1
+        consumed-and-rewrote port 0 is fine, but op2 reading a port op1 merely
+        consumed is not).
+
+    A consumer with no matching producer is a dead unit: it never receives data
+    or an end token and hangs the program (the dead-printer bug).
+    """
+    errors = []
+
+    # ----- Level 1: between groups -------------------------------------------
+    # A target's GlobalPortID fully specifies its destination (sid/type/pid) no
+    # matter how the targets vector is written (inline list, `targets[i] = ...`
+    # assignments, replicate(...)), so scan every GlobalPortID literal in the
+    # file: the consumer's fed input port is the target's pid.
+    external_in = defaultdict(set)
+    for m in _GPID_RE.finditer(full_text):
+        sid = int(m.group(1))
+        ctype = CT_MAP.get(m.group(2), m.group(2))
+        external_in[(sid, ctype)].add(int(m.group(3)))
+
+    # ----- Level 2: within each group (ordered operator pipeline) ------------
+    for cfg in configs:
+        pipeline = PIPELINE.get(cfg["tag"])
+        if pipeline is None:
+            continue
+
+        slots = parse_slots(cfg["body"], pipeline)
+
+        # If the group contains an operator type this validator doesn't know
+        # (e.g. a removed/renamed op like CacheBufferize in stale programs), we
+        # cannot model its produced/consumed ports, so skip the whole group
+        # rather than emit false positives for downstream slots.
+        if any(tag is not None and tag not in UNIT_PORTS for _, tag, _ in slots):
+            continue
+
+        fed = set(external_in.get((cfg["stream_id"], cfg["compute_type"]), set()))
+
+        for slot_name, tag, seg in slots:
+            if tag is None:
+                continue  # Invalid slot: ports pass through untouched
+            spec = UNIT_PORTS.get(tag)
+            in_specs, out_specs = spec
+            in_ports = _collect_ports(seg, in_specs, full_text)    # [(field, port)]
+            out_ports = _collect_ports(seg, out_specs, full_text)  # [(field, port)]
+
+            # A PMU whose repeat count >= 1 self-loops its token INTERNALLY
+            # (rg_self_loop_repeat > 0 in ReconfigurableMemoryUnit.bsv): the
+            # token in/out ports carry no inter-operator data and are not wired
+            # through the fabric, so drop both. (count == 0 uses external
+            # interconnect loopback, so the token ports are real and kept.)
+            if tag == "Bufferize":
+                count = _scalar_field(seg, "count")
+                if count is not None and count >= 1:
+                    in_ports = [(f, p) for f, p in in_ports if f != "token_input_idx"]
+                    out_ports = [(f, p) for f, p in out_ports if f != "token_output_idx"]
+
+            own_out = {p for _, p in out_ports}
+
+            if tag not in _EXEMPT_INPUT_TAGS:
+                exempt_fields = _EXEMPT_INPUT_FIELDS.get(tag, set())
+                for field_name, port in in_ports:
+                    if field_name in exempt_fields:
+                        continue
+                    if port not in fed and port not in own_out:
+                        errors.append(
+                            f"ERROR [dataflow] line {cfg['line']}: {cfg['name']} "
+                            f"{slot_name} (Tag_{tag}) reads input port {port} "
+                            f"({field_name}), but nothing produces data on that "
+                            f"port -- no external target feeds it and no upstream "
+                            f"unit in the group writes it. This unit can never "
+                            f"receive an end token and will hang the program."
+                        )
+
+            # Consumed ports are absorbed; produced ports become available to
+            # later stages.
+            fed = (fed - {p for _, p in in_ports}) | own_out
+
+    return errors
+
+
+# ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 
@@ -356,6 +705,10 @@ def main():
     if "writeInstruction" not in text:
         sys.exit(0)
 
+    # Blank comments so commented-out config fields are not parsed (offsets and
+    # line numbers are preserved by strip_comments).
+    text = strip_comments(text)
+
     configs = parse_configs(text)
     if not configs:
         print(
@@ -368,6 +721,7 @@ def main():
         check_placements(configs, GRID_N)
         + check_ports(configs)
         + check_parallel_configs(configs)
+        + check_unit_inputs(configs, text)
     )
 
     if errors:

@@ -55,8 +55,8 @@ ReconfigurableIO_3META_Config config_1 = ReconfigurableIO_3META_Config {
     order_index: 0
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_2 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 3, data_input_idx: 0, token_output_idx: 1, token_input_idx: 1, data_output_idx: 3, storage_limit: 5, evict_priority: tagged Valid 5, accum_rank: tagged Invalid, repeat_cfg: RepeatConfig { count: 2, rank: 3, promotes: True }, parallel: tagged Valid ParallelConfig { n: 2, m: 2, rows_per_mgroup: 2, cols_per_chunk: 1, mode: Linear_To_Blocked }, accum_reduces_t_st_level: False, token_promotes_t_st_level: False }),
-    mu1: tagged Valid tagged Tag_Printer PrinterConfig { input_idx: 3 } /* no meta node in group */,
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 3, data_input_idx: 0, token_output_idx: 1, token_input_idx: 1, data_output_idx: 3, storage_limit: 55, evict_priority: tagged Valid 5, accum_rank: tagged Invalid, repeat_cfg: RepeatConfig { count: 2, rank: 3, promotes: True }, parallel: tagged Valid ParallelConfig { n: 2, m: 2, rows_per_mgroup: 2, cols_per_chunk: 1, mode: Linear_To_Blocked }, accum_reduces_t_st_level: False, token_promotes_t_st_level: False }),
+    mu1: tagged Invalid /* printer removed: route PMU data out to GEMM target */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     cu1: tagged Invalid /* no compute node in group */,
@@ -67,8 +67,8 @@ ReconfigurablePMU_3META_COMPUTE_Config config_2 = ReconfigurablePMU_3META_COMPUT
     order_index: 0
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_3 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 3, data_input_idx: 1, token_output_idx: 0, token_input_idx: 0, data_output_idx: 2, storage_limit: 5, evict_priority: tagged Valid 5, accum_rank: tagged Invalid, repeat_cfg: RepeatConfig { count: 2, rank: 3, promotes: True }, parallel: tagged Valid ParallelConfig { n: 2, m: 2, rows_per_mgroup: 2, cols_per_chunk: 1, mode: Linear_To_Blocked }, accum_reduces_t_st_level: False, token_promotes_t_st_level: False }),
-    mu1: tagged Valid tagged Tag_Printer PrinterConfig { input_idx: 2 } /* no meta node in group */,
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 3, data_input_idx: 1, token_output_idx: 0, token_input_idx: 0, data_output_idx: 2, storage_limit: 55, evict_priority: tagged Valid 5, accum_rank: tagged Invalid, repeat_cfg: RepeatConfig { count: 2, rank: 3, promotes: True }, parallel: tagged Valid ParallelConfig { n: 2, m: 2, rows_per_mgroup: 2, cols_per_chunk: 1, mode: Linear_To_Blocked }, accum_reduces_t_st_level: False, token_promotes_t_st_level: False }),
+    mu1: tagged Invalid /* printer removed: route PMU data out to GEMM target */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     cu1: tagged Invalid /* no compute node in group */,
@@ -79,8 +79,8 @@ ReconfigurablePMU_3META_COMPUTE_Config config_3 = ReconfigurablePMU_3META_COMPUT
     order_index: 0
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_4 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 4, data_input_idx: 2, token_output_idx: 0, token_input_idx: 0, data_output_idx: 1, storage_limit: 5, evict_priority: tagged Valid 6, accum_rank: tagged Invalid, repeat_cfg: RepeatConfig { count: 2, rank: 4, promotes: True }, parallel: tagged Valid ParallelConfig { n: 2, m: 2, rows_per_mgroup: 2, cols_per_chunk: 1, mode: Linear_To_Blocked }, accum_reduces_t_st_level: False, token_promotes_t_st_level: False }),
-    mu1: tagged Valid tagged Tag_Printer PrinterConfig { input_idx: 1 } /* no meta node in group */,
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 4, data_input_idx: 2, token_output_idx: 0, token_input_idx: 0, data_output_idx: 1, storage_limit: 55, evict_priority: tagged Valid 6, accum_rank: tagged Invalid, repeat_cfg: RepeatConfig { count: 2, rank: 4, promotes: True }, parallel: tagged Valid ParallelConfig { n: 2, m: 2, rows_per_mgroup: 2, cols_per_chunk: 1, mode: Linear_To_Blocked }, accum_reduces_t_st_level: False, token_promotes_t_st_level: False }),
+    mu1: tagged Invalid /* printer removed: route PMU data out to GEMM target */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     cu1: tagged Invalid /* no compute node in group */,
@@ -91,8 +91,8 @@ ReconfigurablePMU_3META_COMPUTE_Config config_4 = ReconfigurablePMU_3META_COMPUT
     order_index: 0
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_5 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 4, data_input_idx: 3, token_output_idx: 0, token_input_idx: 0, data_output_idx: 1, storage_limit: 5, evict_priority: tagged Valid 6, accum_rank: tagged Invalid, repeat_cfg: RepeatConfig { count: 2, rank: 4, promotes: True }, parallel: tagged Valid ParallelConfig { n: 2, m: 2, rows_per_mgroup: 2, cols_per_chunk: 1, mode: Linear_To_Blocked }, accum_reduces_t_st_level: False, token_promotes_t_st_level: False }),
-    mu1: tagged Valid tagged Tag_Printer PrinterConfig { input_idx: 1 } /* no meta node in group */,
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 4, data_input_idx: 3, token_output_idx: 0, token_input_idx: 0, data_output_idx: 1, storage_limit: 55, evict_priority: tagged Valid 6, accum_rank: tagged Invalid, repeat_cfg: RepeatConfig { count: 2, rank: 4, promotes: True }, parallel: tagged Valid ParallelConfig { n: 2, m: 2, rows_per_mgroup: 2, cols_per_chunk: 1, mode: Linear_To_Blocked }, accum_reduces_t_st_level: False, token_promotes_t_st_level: False }),
+    mu1: tagged Invalid /* printer removed: route PMU data out to GEMM target */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     cu1: tagged Invalid /* no compute node in group */,
@@ -139,8 +139,8 @@ ReconfigurableMATMUL_0PRE_0POST_Config config_9 = ReconfigurableMATMUL_0PRE_0POS
     order_index: 0
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_10 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Invalid, // Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 3, token_output_idx: 0, token_input_idx: 0, data_output_idx: 2, storage_limit: 10, evict_priority: tagged Valid 5, accum_rank: tagged Valid 3, repeat_cfg: RepeatConfig { count: 0, rank: 2, promotes: False }, parallel: tagged Valid ParallelConfig { n: 4, m: 2, rows_per_mgroup: 2, cols_per_chunk: 1, mode: Blocked_To_Linear }, accum_reduces_t_st_level: False, token_promotes_t_st_level: False }),
-    mu1: tagged Valid tagged Tag_Printer PrinterConfig { input_idx: 3 } /* no meta node in group */,
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 3, token_output_idx: 0, token_input_idx: 0, data_output_idx: 2, storage_limit: 510, evict_priority: tagged Valid 5, accum_rank: tagged Valid 3, repeat_cfg: RepeatConfig { count: 0, rank: 2, promotes: False }, parallel: tagged Valid ParallelConfig { n: 4, m: 2, rows_per_mgroup: 2, cols_per_chunk: 1, mode: Blocked_To_Linear }, accum_reduces_t_st_level: False, token_promotes_t_st_level: False }),
+    mu1: tagged Invalid /* printer removed: it tapped input_idx=3 but the PMU emits on data_output_idx=2 (-> config_12), so it never received data and blocked termination */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     cu1: tagged Invalid /* no compute node in group */,
@@ -151,8 +151,8 @@ ReconfigurablePMU_3META_COMPUTE_Config config_10 = ReconfigurablePMU_3META_COMPU
     order_index: 0
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_11 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Invalid, // Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 1, token_output_idx: 0, token_input_idx: 0, data_output_idx: 3, storage_limit: 10, evict_priority: tagged Valid 5, accum_rank: tagged Valid 3, repeat_cfg: RepeatConfig { count: 0, rank: 2, promotes: False }, parallel: tagged Valid ParallelConfig { n: 4, m: 2, rows_per_mgroup: 2, cols_per_chunk: 1, mode: Blocked_To_Linear }, accum_reduces_t_st_level: False, token_promotes_t_st_level: False }),
-    mu1: tagged Valid tagged Tag_Printer PrinterConfig { input_idx: 1 } /* no meta node in group */,
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 1, token_output_idx: 0, token_input_idx: 0, data_output_idx: 3, storage_limit: 510, evict_priority: tagged Valid 5, accum_rank: tagged Valid 3, repeat_cfg: RepeatConfig { count: 0, rank: 2, promotes: False }, parallel: tagged Valid ParallelConfig { n: 4, m: 2, rows_per_mgroup: 2, cols_per_chunk: 1, mode: Blocked_To_Linear }, accum_reduces_t_st_level: False, token_promotes_t_st_level: False }),
+    mu1: tagged Invalid /* printer removed: it tapped input_idx=1 but the PMU emits on data_output_idx=3 (-> config_13), so it never received data and blocked termination */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     cu1: tagged Invalid /* no compute node in group */,
@@ -163,7 +163,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_11 = ReconfigurablePMU_3META_COMPU
     order_index: 0
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_12 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 2, token_output_idx: 0, token_input_idx: 0, data_output_idx: 1, storage_limit: 10, evict_priority: tagged Valid 4, accum_rank: tagged Valid 3, repeat_cfg: RepeatConfig { count: 0, rank: 2, promotes: False }, parallel: tagged Invalid, accum_reduces_t_st_level: True, token_promotes_t_st_level: False }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 2, token_output_idx: 0, token_input_idx: 0, data_output_idx: 1, storage_limit: 510, evict_priority: tagged Valid 4, accum_rank: tagged Valid 3, repeat_cfg: RepeatConfig { count: 0, rank: 2, promotes: False }, parallel: tagged Invalid, accum_reduces_t_st_level: True, token_promotes_t_st_level: False }),
     mu1: tagged Invalid /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -175,7 +175,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_12 = ReconfigurablePMU_3META_COMPU
     order_index: 0
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_13 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 3, token_output_idx: 2, token_input_idx: 2, data_output_idx: 0, storage_limit: 10, evict_priority: tagged Valid 4, accum_rank: tagged Valid 3, repeat_cfg: RepeatConfig { count: 0, rank: 2, promotes: False }, parallel: tagged Invalid, accum_reduces_t_st_level: True, token_promotes_t_st_level: False }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 3, token_output_idx: 2, token_input_idx: 2, data_output_idx: 0, storage_limit: 510, evict_priority: tagged Valid 4, accum_rank: tagged Valid 3, repeat_cfg: RepeatConfig { count: 0, rank: 2, promotes: False }, parallel: tagged Invalid, accum_reduces_t_st_level: True, token_promotes_t_st_level: False }),
     mu1: tagged Valid (tagged Tag_Deparallelize DeparallelizeConfig { input_idx: vecFromListPad(Cons(1, Cons(0, Nil)), 0), output_idx: 0 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -187,8 +187,10 @@ ReconfigurablePMU_3META_COMPUTE_Config config_13 = ReconfigurablePMU_3META_COMPU
     order_index: 0
  };
 ReconfigurableIO_3META_Config config_14 = ReconfigurableIO_3META_Config {
-    io1: tagged Valid (tagged Tag_AW_Linear AW_LinearCfg{input_idx: 0, tensor_shape: vecFromListPad(Cons(4, Cons(4, Cons(4, Cons(4, Nil)))), 0), file_path_id: 3}),
-    mu1: tagged Invalid /* no meta node in group */,
+    // io1: tagged Valid (tagged Tag_AW_Linear AW_LinearCfg{input_idx: 0, tensor_shape: vecFromListPad(Cons(4, Cons(4, Cons(4, Cons(4, Nil)))), 0), file_path_id: 3}),
+    io1: tagged Invalid,
+    mu1: tagged Valid (tagged Tag_Printer PrinterConfig { input_idx: 0 }),
+    // mu1: tagged Invalid /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:2, compute_type: ComputeType_IO },

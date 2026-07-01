@@ -92,6 +92,14 @@ test_parallel_b2l:
 test_parallel_repeat:
 	$(MAKE) TOPFILE=test/PMUParallelRepeatTest.bsv TOPMODULE=mkPMUParallelRepeatTest b_all
 
+.PHONY: test_parallel_multiblock
+test_parallel_multiblock:
+	$(MAKE) TOPFILE=test/PMUParallelMultiBlockTest.bsv TOPMODULE=mkPMUParallelMultiBlockTest b_all
+
+.PHONY: test_parallel_b2l_multiblock
+test_parallel_b2l_multiblock:
+	$(MAKE) TOPFILE=test/PMUParallelB2LMultiBlockTest.bsv TOPMODULE=mkPMUParallelB2LMultiBlockTest b_all
+
 .PHONY: test_parallel_l2b_8x8
 test_parallel_l2b_8x8:
 	$(MAKE) TOPFILE=test/PMUParallelTestSuite.bsv TOPMODULE=mkPMUParL2B_8x8_n4m4 b_all
@@ -116,15 +124,86 @@ test_parallel_l2b_single_col:
 test_parallel_promotes:
 	$(MAKE) TOPFILE=test/PMUParallelTestSuite.bsv TOPMODULE=mkPMUParRepeatPromotes b_all
 
+.PHONY: test_parallel_repeat_promote_rank3
+test_parallel_repeat_promote_rank3:
+	$(MAKE) TOPFILE=test/PMUParallelRepeatPromoteTest.bsv TOPMODULE=mkPMUParallelRepeatPromoteTest b_all
+
+.PHONY: test_parallel_repeat_promote_rank4
+test_parallel_repeat_promote_rank4:
+	$(MAKE) TOPFILE=test/PMUParallelRepeatPromoteRank4Test.bsv TOPMODULE=mkPMUParallelRepeatPromoteRank4Test b_all
+
 .PHONY: test_parallel_b2l_8x8
 test_parallel_b2l_8x8:
 	$(MAKE) TOPFILE=test/PMUParallelTestSuite.bsv TOPMODULE=mkPMUParB2L_8x8_n2m2 b_all
+
+.PHONY: test_accum_b2l
+test_accum_b2l:
+	$(MAKE) TOPFILE=test/PMUAccumB2LTest.bsv TOPMODULE=mkPMUAccumB2LTest b_all
+
+.PHONY: test_accum_b2l_repeat
+test_accum_b2l_repeat:
+	$(MAKE) TOPFILE=test/PMUAccumB2LTest.bsv TOPMODULE=mkPMUAccumB2LRepeatTest b_all
+
+.PHONY: test_accum_b2l_m3
+test_accum_b2l_m3:
+	$(MAKE) TOPFILE=test/PMUAccumB2LTest.bsv TOPMODULE=mkPMUAccumB2L_m3Test b_all
+
+.PHONY: test_accum_b2l_n4
+test_accum_b2l_n4:
+	$(MAKE) TOPFILE=test/PMUAccumB2LTest.bsv TOPMODULE=mkPMUAccumB2L_n4Test b_all
+
+.PHONY: test_accum_b2l_outer
+test_accum_b2l_outer:
+	$(MAKE) TOPFILE=test/PMUAccumB2LTest.bsv TOPMODULE=mkPMUAccumB2L_outerTest b_all
+
+.PHONY: test_accum_b2l_throttled
+test_accum_b2l_throttled:
+	$(MAKE) TOPFILE=test/PMUAccumB2LTest.bsv TOPMODULE=mkPMUAccumB2L_throttledTest b_all
+
+.PHONY: test_accum_b2l_subblk
+test_accum_b2l_subblk:
+	$(MAKE) TOPFILE=test/PMUAccumB2LTest.bsv TOPMODULE=mkPMUAccumB2L_subblkThrottledTest b_all
+
+.PHONY: test_accum_b2l_twostage
+test_accum_b2l_twostage:
+	$(MAKE) TOPFILE=test/PMUAccumB2LTest.bsv TOPMODULE=mkPMUAccumB2L_twoStageTest b_all
+
+.PHONY: test_c12_replay
+test_c12_replay:
+	$(MAKE) TOPFILE=test/PMUAccumB2LTest.bsv TOPMODULE=mkPMUC12ReplayTest b_all
+
+.PHONY: test_depar_join
+test_depar_join:
+	$(MAKE) TOPFILE=test/PMUAccumB2LTest.bsv TOPMODULE=mkPMUDeparJoinTest b_all
+
+.PHONY: test_accum_np_ar2
+test_accum_np_ar2:
+	$(MAKE) TOPFILE=test/PMUAccumB2LTest.bsv TOPMODULE=mkAccumNP_d3452_ar2 b_all
+
+.PHONY: test_accum_np_ar3
+test_accum_np_ar3:
+	$(MAKE) TOPFILE=test/PMUAccumB2LTest.bsv TOPMODULE=mkAccumNP_d3452_ar3 b_all
+
+.PHONY: test_accum_np_ar4
+test_accum_np_ar4:
+	$(MAKE) TOPFILE=test/PMUAccumB2LTest.bsv TOPMODULE=mkAccumNP_d3452_ar4 b_all
+
+.PHONY: test_accum_np_ar3_nored
+test_accum_np_ar3_nored:
+	$(MAKE) TOPFILE=test/PMUAccumB2LTest.bsv TOPMODULE=mkAccumNP_d3452_ar3_nored b_all
+
+.PHONY: test_accum_np_all
+test_accum_np_all: test_accum_np_ar2 test_accum_np_ar3 test_accum_np_ar4 test_accum_np_ar3_nored
 
 .PHONY: test_parallel_all
 test_parallel_all: test_parallel_l2b test_parallel_b2l test_parallel_repeat \
 	test_parallel_l2b_8x8 test_parallel_l2b_nonsquare test_parallel_l2b_n1m1 \
 	test_parallel_l2b_single_row test_parallel_l2b_single_col \
-	test_parallel_promotes test_parallel_b2l_8x8
+	test_parallel_promotes test_parallel_repeat_promote_rank3 \
+	test_parallel_repeat_promote_rank4 \
+	test_parallel_multiblock test_parallel_b2l_multiblock test_parallel_b2l_8x8 \
+	test_accum_b2l test_accum_b2l_repeat test_accum_b2l_m3 test_accum_b2l_n4 \
+	test_accum_b2l_outer test_accum_b2l_throttled test_accum_b2l_subblk
 
 # ================================================================
 # GemmNode / Systolic Array Throughput Tests

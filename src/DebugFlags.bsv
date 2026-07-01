@@ -65,14 +65,14 @@ endfunction
 `define DEBUG_EagerMerge 0
 `define DEBUG_IC_STATS 0
 `define DEBUG_AW_TRACE 0
-`define DEBUG_PMU_L1 0
+`define DEBUG_PMU_L1 1
 `define DEBUG_PMU_L2 0
 `define DEBUG_PMU_STATS 0
-`define DEBUG_PMU_WATCH 0
+`define DEBUG_PMU_WATCH 1
 `define DEBUG_GEMMNODE 0
 `define DEBUG_PROMOTE_OUTER 0
 `define DEBUG_ROTATE 0
-`define DEBUG_RMU 0
+`define DEBUG_RMU 1
 `define PMU_PERF_COUNTERS_DISPLAY 0
 
 `endif // __HWSIM_BLUESPEC_DEBUGFLAGS_BSV__

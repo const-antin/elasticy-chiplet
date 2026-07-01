@@ -169,6 +169,12 @@ typedef struct {
     VPStorageLoc         loc;
     Maybe#(VPStorageLoc) next;
     Bool                 dealloc;
+    // True when this entry was produced by a parallel (reblock) read. For such
+    // entries the et stamped in `data` is authoritative (set only on the true
+    // final tile of the stream), so the output end token is emitted directly
+    // from data.et rather than being gated behind dealloc (which, in parallel
+    // mode, lands on the sub-block head rather than the last tile).
+    Bool                 par_read;
 } LoadBufEntry deriving (Bits, Eq, FShow);
 
 // ============================================================================
