@@ -252,7 +252,9 @@ module mkMemoryUnit#(
                     new_rank          = tagged Valid buff.rank;
                     new_accum_rank    = buff.accum_rank;
                     rg_accum_rank     <= buff.accum_rank;
-                    if (buff.repeat_cfg.count > 1) begin
+                    if (buff.passthrough) begin
+                        rg_self_loop_repeat <= 0;
+                    end else if (buff.repeat_cfg.count > 1) begin
                         rg_self_loop_repeat <= 1;
                     end else begin
                         rg_self_loop_repeat <= buff.repeat_cfg.count;
@@ -263,7 +265,13 @@ module mkMemoryUnit#(
                     rank_count[0] <= 0;
                     configured <= CONFIGURED;
                     rg_data_end_token_acked[0] <= False;
-                    rg_ref_end_token_acked[0] <= False;
+                    // A passthrough bufferize is a data-only self-draining FIFO: the
+                    // PMU suppresses store-side token emit and the self-read drains
+                    // solely through data_out, so no ref/token stream (and thus no ref
+                    // end token) is ever produced. Pre-ack it here so the unit's done
+                    // gate depends only on the data end token; otherwise done never
+                    // asserts and the scheduler hangs waiting on this unit.
+                    rg_ref_end_token_acked[0] <= buff.passthrough;
                 end
             endcase
         end else begin
@@ -280,16 +288,22 @@ module mkMemoryUnit#(
         Maybe#(ParallelConfig) pmu_parallel = tagged Invalid;
         Bool pmu_accum_reduces_t_st = False;
         Bool pmu_token_promotes_t_st = False;
+        Bool pmu_passthrough = False;
         if (new_cfg matches tagged Valid .cfg2 &&& cfg2 matches tagged Tag_Bufferize .b2) begin
-            if (b2.repeat_cfg.count > 1)
-                pmu_internal_repeat = b2.repeat_cfg.count;
-            pmu_repeat_rank = b2.repeat_cfg.rank;
-            pmu_repeat_promotes = b2.repeat_cfg.promotes;
-            pmu_parallel = b2.parallel;
-            pmu_accum_reduces_t_st = b2.accum_reduces_t_st_level;
-            pmu_token_promotes_t_st = b2.token_promotes_t_st_level;
+            pmu_passthrough = b2.passthrough;
+            // In passthrough mode all transform features are forced off so the PMU
+            // acts as a plain self-draining elastic FIFO (only end tokens matter).
+            if (!b2.passthrough) begin
+                if (b2.repeat_cfg.count > 1)
+                    pmu_internal_repeat = b2.repeat_cfg.count;
+                pmu_repeat_rank = b2.repeat_cfg.rank;
+                pmu_repeat_promotes = b2.repeat_cfg.promotes;
+                pmu_parallel = b2.parallel;
+                pmu_accum_reduces_t_st = b2.accum_reduces_t_st_level;
+                pmu_token_promotes_t_st = b2.token_promotes_t_st_level;
+            end
         end
-        pmu.reconfigure(new_rank, new_evict_priority, new_accum_rank, pmu_internal_repeat, pmu_repeat_rank, pmu_repeat_promotes, pmu_parallel, pmu_accum_reduces_t_st, pmu_token_promotes_t_st);
+        pmu.reconfigure(new_rank, new_evict_priority, new_accum_rank, pmu_internal_repeat, pmu_repeat_rank, pmu_repeat_promotes, pmu_parallel, pmu_accum_reduces_t_st, pmu_token_promotes_t_st, pmu_passthrough);
     endmethod
 
     interface pmu_out_req_space = pmu.out_req_space;

@@ -254,10 +254,19 @@ module mkReconfigurablePMU_3META_COMPUTE#(
                     mu2.set_new_config(cfg.mu2, new_id.sid);
                     mu3.set_new_config(cfg.mu3, new_id.sid);
                     cu1.set_new_config(cfg.cu1);
+                    // A passthrough bufferize is a fixed "ingress" absorber for a
+                    // credit-less cross-chip stream: its producer (the source-side egress)
+                    // forwards data to this static location with no request/response, so the
+                    // input ports must accept unsolicited data (always-active, no handshake).
+                    Bool ingress_always_active = False;
+                    if (cfg.pmu1 matches tagged Valid (tagged Tag_Bufferize .bcfg) &&& bcfg.passthrough)
+                        ingress_always_active = True;
                     for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1)
                         output_handshakes[i].reconfigure(cfg.targets[i]);
-                    for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1)
+                    for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
                         input_handshakes[i].reconfigure(GlobalPortID { sid: new_id.sid, pid: fromInteger(i) });
+                        input_handshakes[i].set_always_active(ingress_always_active);
+                    end
                     reconfiguring.send();
                     configured <= True;
                     done_sent <= False;

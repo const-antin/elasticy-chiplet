@@ -555,4 +555,10 @@ typedef struct {
     // t_st (logical tile stop) behavior, mirroring dfsim BufferNode flags.
     Bool accum_reduces_t_st_level;
     Bool token_promotes_t_st_level;
+    // Passthrough (cut-through streaming) mode: the bufferize forwards data to its
+    // target as fast as the output accepts, using the unbounded spill hierarchy only
+    // as overflow so it never backpressures its producer (credit-less cross-chip use).
+    // In this mode stop-token/rank/repeat/parallel/accum are all ignored; only
+    // end-token semantics are preserved. See CrossChipCompilerRequirements.md.
+    Bool passthrough;
 } BufferizeConfig deriving (Bits, FShow, Eq);

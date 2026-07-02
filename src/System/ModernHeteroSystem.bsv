@@ -11,6 +11,7 @@ import Configs::*;
 import Reconfigurable_COMPUTE_DIRECT::*;
 import Reconfigurable_MATMUL_0PRE_0POST::*;
 import Reconfigurable_PMU_3META_COMPUTE::*;
+import Reconfigurable_EGRESS::*;
 import Reconfigurable_IO_3META::*;
 import Routing::*;
 import SpecialFIFOs::*;
@@ -135,26 +136,28 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
         fnOcWriteCost
     );
 
-    // Grid position helpers (derived from GRID_N)
+    // Grid position helpers (derived from GRID_N). Interior placements are shifted by
+    // (+1,+1) to leave the border ring (x in {0,2N+2}, y in {0,2N+3}) free for edge
+    // ingress/egress tiles. Must stay in lockstep with ModernHeteroSystemImports.bsv.
     function XLoc io_x(Integer i);
-        if (i < n)       return fromInteger(2*i + 1);
-        else if (i < 2*n) return 0;
-        else              return fromInteger(2*(i - 2*n) + 1);
+        if (i < n)       return fromInteger(2*i + 2);
+        else if (i < 2*n) return 1;
+        else              return fromInteger(2*(i - 2*n) + 2);
     endfunction
     function YLoc io_y(Integer i);
-        if (i < n)        return 0;
-        else if (i < 2*n) return fromInteger(2*(i - n) + 1);
-        else              return fromInteger(2*n + 1);
+        if (i < n)        return 1;
+        else if (i < 2*n) return fromInteger(2*(i - n) + 2);
+        else              return fromInteger(2*n + 2);
     endfunction
 
-    function XLoc mmu_x(Integer i);  return fromInteger(2*(i % n) + 1);  endfunction
-    function YLoc mmu_y(Integer i);  return fromInteger(2*(i / n) + 1);  endfunction
+    function XLoc mmu_x(Integer i);  return fromInteger(2*(i % n) + 2);  endfunction
+    function YLoc mmu_y(Integer i);  return fromInteger(2*(i / n) + 2);  endfunction
 
-    function XLoc mu_x(Integer i);   return fromInteger(2*(i % n) + 1);  endfunction
-    function YLoc mu_y(Integer i);   return fromInteger(2*(i / n) + 2);  endfunction
+    function XLoc mu_x(Integer i);   return fromInteger(2*(i % n) + 2);  endfunction
+    function YLoc mu_y(Integer i);   return fromInteger(2*(i / n) + 3);  endfunction
 
-    function XLoc cu_x(Integer i);   return fromInteger(2*(i % n) + 2);  endfunction
-    function YLoc cu_y(Integer i);   return fromInteger(2*(i / n) + 2);  endfunction
+    function XLoc cu_x(Integer i);   return fromInteger(2*(i % n) + 3);  endfunction
+    function YLoc cu_y(Integer i);   return fromInteger(2*(i / n) + 3);  endfunction
 
     // IO units (off-chip credit client ids 0 .. n_io-1)
     Vector#(NUM_IO, ReconfigurableIO_3META) io_units = newVector;
@@ -174,23 +177,46 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
         matmul_units[i] <- mkReconfigurableMATMUL_0PRE_0POST(Location { x: abs_x(to_xloc(mmu_x(fromInteger(i)))), y: abs_y(to_yloc(mmu_y(fromInteger(i)))) });
     end
 
-    // PMU units
+    // PMU units. Indices [0, NUM_PMU_GRID) are the interior checkerboard grid wired into
+    // the neighbor/BFS mesh. Indices [NUM_PMU_GRID, NUM_PMU) are the 8 edge PMUs on the border
+    // ring (4 ingress + 4 egress): standalone (no neighbor mesh, no NoC), spilling off-chip
+    // only. Ingress tiles are configured as passthrough bufferizes; egress tiles as all-Invalid
+    // forwarders onto the credit-less cross-chip link. Their fabric Location comes from pmu_gx/gy.
     Vector#(NUM_PMU, ReconfigurablePMU_3META_COMPUTE) pmu_units = newVector;
     for (Integer i = 0; i < valueOf(NUM_PMU); i = i + 1) begin
         Integer npx = valueOf(NUM_PMUS_X);
-        Integer nx_i = i % npx;
-        Integer ny_i = i / npx;
-        Bool has_n = ny_i < valueOf(NUM_PMUS_Y) - 1;
-        Bool has_s = ny_i > 0;
-        Bool has_w = nx_i > 0;
-        Bool has_e = nx_i < valueOf(NUM_PMUS_X) - 1;
-        Vector#(NUM_DIRS, Bool) nflags = newVector;
-        nflags[0] = has_n; nflags[1] = has_s; nflags[2] = has_w; nflags[3] = has_e;
-        pmu_units[i] <- mkReconfigurablePMU_3META_COMPUTE(
-            Location { x: abs_x(to_xloc(pmu_gx(fromInteger(i)))), y: abs_y(to_yloc(pmu_gy(fromInteger(i)))) },
-            Location { x: fromInteger(nx_i), y: fromInteger(ny_i) },
-            pack(nflags)
-        );
+        if (i < valueOf(NUM_PMU_GRID)) begin
+            Integer nx_i = i % npx;
+            Integer ny_i = i / npx;
+            Bool has_n = ny_i < valueOf(NUM_PMUS_Y) - 1;
+            Bool has_s = ny_i > 0;
+            Bool has_w = nx_i > 0;
+            Bool has_e = nx_i < valueOf(NUM_PMUS_X) - 1;
+            Vector#(NUM_DIRS, Bool) nflags = newVector;
+            nflags[0] = has_n; nflags[1] = has_s; nflags[2] = has_w; nflags[3] = has_e;
+            pmu_units[i] <- mkReconfigurablePMU_3META_COMPUTE(
+                Location { x: abs_x(to_xloc(pmu_gx(fromInteger(i)))), y: abs_y(to_yloc(pmu_gy(fromInteger(i)))) },
+                Location { x: fromInteger(nx_i), y: fromInteger(ny_i) },
+                pack(nflags)
+            );
+        end else if (i < valueOf(NUM_PMU_GRID) + valueOf(NUM_INGRESS_PMU)) begin
+            // Ingress: full passthrough bufferize PMU on the border (off-chip spill only).
+            Vector#(NUM_DIRS, Bool) nflags = replicate(False);
+            pmu_units[i] <- mkReconfigurablePMU_3META_COMPUTE(
+                Location { x: abs_x(to_xloc(pmu_gx(fromInteger(i)))), y: abs_y(to_yloc(pmu_gy(fromInteger(i)))) },
+                Location { x: 0, y: 0 },
+                pack(nflags)
+            );
+        end else begin
+            // Egress: lean single-meta-node forwarder (same interface, tiny area) that drains
+            // onto the credit-less cross-chip link toward the neighbor chip's ingress.
+            Vector#(NUM_DIRS, Bool) nflags = replicate(False);
+            pmu_units[i] <- mkReconfigurableEgressForwarder(
+                Location { x: abs_x(to_xloc(pmu_gx(fromInteger(i)))), y: abs_y(to_yloc(pmu_gy(fromInteger(i)))) },
+                Location { x: 0, y: 0 },
+                pack(nflags)
+            );
+        end
     end
 
     // One rule per client: sampling all wants in a single rule makes BSC schedule/codegen a
@@ -459,7 +485,9 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
 
     // PMU NoC: shared bus with per-destination delivery
     FIFOF#(PMUNocBits) noc_bus <- mkSizedFIFOF(16);
-    Vector#(TMul#(NUM_PMUS_X, NUM_PMUS_Y), FIFOF#(PMUNocBits)) noc_dst <- replicateM(mkSizedFIFOF(8));
+    // Sized to NUM_PMU (>= grid): interior grid PMUs use indices [0,NUM_PMU_GRID); the edge
+    // ingress PMUs occupy the tail slots and never send/receive NoC traffic.
+    Vector#(NUM_PMU, FIFOF#(PMUNocBits)) noc_dst <- replicateM(mkSizedFIFOF(8));
 
     for (Integer i = 0; i < fromInteger(valueOf(NUM_PMU)); i = i + 1) begin
         mkConnection(toGet(noc_dst[i]), pmu_units[i].bfs_noc_in);

@@ -718,7 +718,7 @@ interface VCInputUnitIfc;
     method UInt#(32) stats_blocked_count;
 endinterface
 
-module mkVCInputUnit#(Integer initial_credit, Int#(32) x, Int#(32) y, Int#(32) corner_x, Int#(32) corner_y, VCID vc_id, Bit#(4) port_id) (VCInputUnitIfc);
+module mkVCInputUnit#(Integer initial_credit, Int#(32) x, Int#(32) y, Int#(32) corner_x, Int#(32) corner_y, UInt#(32) chip_x0, UInt#(32) chip_y0, UInt#(32) chip_w, UInt#(32) chip_h, VCID vc_id, Bit#(4) port_id) (VCInputUnitIfc);
     XLoc xl = unpack(truncate(pack(x)));
     YLoc yl = unpack(truncate(pack(y)));
 
@@ -737,13 +737,25 @@ module mkVCInputUnit#(Integer initial_credit, Int#(32) x, Int#(32) y, Int#(32) c
     Reg#(UInt#(32)) stats_blocked <- mkConfigReg(0);
 
     Bool is_non_zero_dest = (data_attached.x != 0 || data_attached.y != 0);
-    Bool is_credit_relevant = !is_corner && is_non_zero_dest && !vc_data_is_credit_free(data_attached.data);
+
+    // Credit-less cross-chip streaming: a flit whose target lies outside THIS chip's
+    // absolute coordinate window is not credit-controlled (no credit is spent here and,
+    // symmetrically, the destination output unit on the other chip emits no return credit).
+    // This is what lets MultiChipSystem drop the cross-chip credit-edge bridge safely: no
+    // credit flit ever needs to traverse a chip boundary. On-chip streams are unaffected.
+    UInt#(32) tgt_x = unpack(zeroExtend(pack(data_attached.x)));
+    UInt#(32) tgt_y = unpack(zeroExtend(pack(data_attached.y)));
+    Bool is_off_chip_target = is_non_zero_dest &&
+        ((tgt_x < chip_x0) || (tgt_x >= chip_x0 + chip_w) ||
+         (tgt_y < chip_y0) || (tgt_y >= chip_y0 + chip_h));
+
+    Bool is_credit_relevant = !is_corner && is_non_zero_dest && !vc_data_is_credit_free(data_attached.data) && !is_off_chip_target;
 
     Bool is_new_target = False;
     if (is_credit_relevant &&& last_target matches tagged Valid {.lx, .ly})
         is_new_target = (lx != data_attached.x || ly != data_attached.y);
 
-    rule handle_input if (credit_reg[1] > 0 || is_corner || !is_non_zero_dest || vc_data_is_credit_free(data_attached.data) || is_new_target);
+    rule handle_input if (credit_reg[1] > 0 || is_corner || !is_non_zero_dest || vc_data_is_credit_free(data_attached.data) || is_off_chip_target || is_new_target);
         `ifdef DEBUG_INTERCONNECT
         let t <- get_time();
         dbg.log_cu_to_ic(data_attached.data, t, port_id, x, y, unpack(zeroExtend(pack(data_attached.x))), unpack(zeroExtend(pack(data_attached.y))));
@@ -811,7 +823,7 @@ interface VCOutputUnitIfc;
     method UInt#(32) stats_credit_stall_count;
 endinterface
 
-module mkVCOutputUnit#(Int#(32) x, Int#(32) y, Integer num_credits, VCID vc_id, Bit#(4) port_id) (VCOutputUnitIfc);
+module mkVCOutputUnit#(Int#(32) x, Int#(32) y, Integer num_credits, UInt#(32) chip_x0, UInt#(32) chip_y0, UInt#(32) chip_w, UInt#(32) chip_h, VCID vc_id, Bit#(4) port_id) (VCOutputUnitIfc);
     XLoc xl = unpack(truncate(pack(x)));
     YLoc yl = unpack(truncate(pack(y)));
 
@@ -835,7 +847,15 @@ module mkVCOutputUnit#(Int#(32) x, Int#(32) y, Integer num_credits, VCID vc_id, 
         dbg.log_ic_to_cu(data.data, t, port_id, unpack(zeroExtend(pack(data.src_x))), unpack(zeroExtend(pack(data.src_y))), x, y);
         `endif
         data_out.deq;
-        if (!vc_data_is_credit_free(data.data))
+        // Symmetric to the input unit's off-chip check: if this flit originated on another
+        // chip, its source spent no credit, so we must emit no return credit (otherwise a
+        // credit flit would need to cross the boundary that MultiChipSystem no longer bridges).
+        UInt#(32) src_x = unpack(zeroExtend(pack(data.src_x)));
+        UInt#(32) src_y = unpack(zeroExtend(pack(data.src_y)));
+        Bool off_chip_source =
+            (src_x < chip_x0) || (src_x >= chip_x0 + chip_w) ||
+            (src_y < chip_y0) || (src_y >= chip_y0 + chip_h);
+        if (!vc_data_is_credit_free(data.data) && !off_chip_source)
             credit_fifo.enq(VCCreditFlit {
                 vc: vc_id, src_x: xl, src_y: yl,
                 x: data.src_x, y: data.src_y, data: ?
@@ -963,8 +983,8 @@ module mkVCInterconnect#(Integer initial_credit, UInt#(32) x_off, UInt#(32) y_of
             for (Int#(32) p = 0; p < nports; p = p + 1) begin
                 VCID vc = truncate(pack(p));
                 Bit#(4) pid = truncate(pack(p));
-                input_units[y][x][p] <- mkVCInputUnit(initial_credit, abs_x, abs_y, corner_x, corner_y, vc, pid);
-                output_units[y][x][p] <- mkVCOutputUnit(abs_x, abs_y, initial_credit, vc, pid);
+                input_units[y][x][p] <- mkVCInputUnit(initial_credit, abs_x, abs_y, corner_x, corner_y, x_off, y_off, fromInteger(valueOf(width)), fromInteger(valueOf(height)), vc, pid);
+                output_units[y][x][p] <- mkVCOutputUnit(abs_x, abs_y, initial_credit, x_off, y_off, fromInteger(valueOf(width)), fromInteger(valueOf(height)), vc, pid);
 
                 rule connect_iu_to_dr;
                     let flit <- input_units[y][x][p].get_next();

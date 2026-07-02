@@ -43,7 +43,7 @@ interface BSV_PMU_IFC;
     interface Get#(PMUNocBits) noc_out;
     interface Put#(PMUNocBits) noc_in;
 
-    method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(8) internal_repeat, StopToken repeat_rank_in, Bool repeat_promotes_in, Maybe#(ParallelConfig) parallel_cfg, Bool accum_reduces_t_st_level, Bool token_promotes_t_st_level);
+    method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(8) internal_repeat, StopToken repeat_rank_in, Bool repeat_promotes_in, Maybe#(ParallelConfig) parallel_cfg, Bool accum_reduces_t_st_level, Bool token_promotes_t_st_level, Bool passthrough_in);
     method Action set_default();
     method Bool is_active();
     method Action print_stats();
@@ -185,6 +185,20 @@ module mkBSV_PMU#(
     // t_st (logical tile stop) behavior flags, mirroring dfsim BufferNode
     Reg#(Bool) rg_accum_reduces_t_st <- mkConfigReg(False);
     Reg#(Bool) rg_token_promotes_t_st <- mkConfigReg(False);
+
+    // Passthrough (cut-through streaming) mode. When set, the PMU self-drains stored
+    // streams to data_out without an external read token, ignoring stop-token/rank/
+    // repeat/parallel/accum transforms; only end-token semantics are preserved.
+    // The store side appends every tile to one continuous linked list (no per-chunk
+    // emit); the read side self-triggers from rg_head and follows the list, stalling
+    // on the not-yet-linked tail (NEXT_NONE while rg_pt_end_stored is False) and
+    // terminating only once the end-token tile has been stored (rg_pt_end_stored).
+    Reg#(Bool) rg_passthrough <- mkConfigReg(False);
+    // True once a self-triggered passthrough read is in flight (prevents re-trigger).
+    Reg#(Bool) rg_pt_reading <- mkReg(False);
+    // True once the end-token tile of the current passthrough stream has been stored,
+    // so a NEXT_NONE link marks the real end rather than a still-growing tail.
+    Reg#(Bool) rg_pt_end_stored <- mkReg(False);
 
     // Parallel read/write state
     Reg#(Bool) rg_parallel_active <- mkConfigReg(False);
@@ -850,7 +864,12 @@ module mkBSV_PMU#(
         // (oracle out_st = in_st - 1), independent of eff_rank's re-reduction.
         if (singleton_accum_term) tt.st = (st_val >= 1) ? (st_val - 1) : 0;
 
-        Bool token_blocked = se.emit && !is_accum_fill && isValid(rg_pending_token_out[0]);
+        // Passthrough appends one continuous linked list: never "emit" a chunk (so the
+        // stream is not chopped into per-rank sub-streams and never gates on the token
+        // slot). set_complete then follows only the natural set-full boundary below.
+        Bool emit_now = se.emit && !rg_passthrough;
+
+        Bool token_blocked = emit_now && !is_accum_fill && isValid(rg_pending_token_out[0]);
         Bool is_local = vpLocIsLocal(loc, px, py);
         VPMapping loc_map = is_local ? w_nf_vp_map
                                      : VPMapping { kind: LOC_ONCHIP, set: 0 };
@@ -985,7 +1004,13 @@ module mkBSV_PMU#(
                 cnt_tiles_sent_neighbor <= cnt_tiles_sent_neighbor + 1;
 
             PMUFrameId max_idx = frpsMaxIdx(loc_map.kind);
-            Bool set_complete = se.emit || loc.idx >= max_idx;
+            Bool set_complete = emit_now || loc.idx >= max_idx;
+
+            // Passthrough: record that the terminating (end-token) tile is now stored,
+            // so the read side treats the trailing NEXT_NONE link as the true stream
+            // end rather than a still-growing tail.
+            if (rg_passthrough && unpack(end_tok))
+                rg_pt_end_stored <= True;
 
             // Record each sub-block's set so the RMW/drain passes can find the
             // stored frames. Non-parallel uses is_accum_fill; parallel records
@@ -1003,7 +1028,7 @@ module mkBSV_PMU#(
             if (par_accum && accum_fill_pass)
                 rg_accum_reducing <= True;
 
-            if (se.emit && is_accum_fill) begin
+            if (emit_now && is_accum_fill) begin
                 `PMU_L1(("[%0t] PMU[%0d,%0d] ACCUM FILL COMPLETE, pos: %0d", $time, px, py, rg_accum_pos));
                 rg_accum_head <= fromMaybe(vpLocToRef(loc), rg_head);
                 rg_accum_filled <= True;
@@ -1025,7 +1050,7 @@ module mkBSV_PMU#(
                     cnt_offchip_lines_written <= cnt_offchip_lines_written + 1;
                 else
                     cnt_neighbor_lines_written <= cnt_neighbor_lines_written + 1;
-            end else if (se.emit && !is_accum_fill) begin
+            end else if (emit_now && !is_accum_fill) begin
                 `PMU_L1(("[%0t] PMU[%0d,%0d] EMITTING, se.new_st: %0d", $time, px, py, se.new_st));
                 VPReference tok_head = fromMaybe(vpLocToRef(loc), rg_head);
 
@@ -1394,7 +1419,21 @@ module mkBSV_PMU#(
 
         if (is_local && loc_map.kind == LOC_ONCHIP) begin
             NextKind nk_val = mem_nk.sub(onAddr(loc_map.set, loc.idx));
-            if (nk_val != NEXT_PENDING) begin
+            // Passthrough tail guard: never read the current tail frame
+            // (rg_last_written) while the stream is still growing -- its NextKind is
+            // written by a deferred update and would race the concurrent store. Only
+            // once the end-token tile is stored AND the tail's link has settled to
+            // NEXT_NONE do we read the final frame (which terminates the read). All
+            // non-tail frames are already fully linked (a later frame linked them), so
+            // reading them is race-free.
+            Bool pt_is_tail = rg_passthrough
+                && (!isValid(rg_last_written)
+                    || (rg_last_written.Valid.x == loc.x
+                        && rg_last_written.Valid.y == loc.y
+                        && rg_last_written.Valid.vp == loc.vp
+                        && rg_last_written.Valid.idx == loc.idx));
+            Bool pt_stall = pt_is_tail && !(rg_pt_end_stored && nk_val == NEXT_NONE);
+            if (nk_val != NEXT_PENDING && !pt_stall) begin
                 mem_bram.portB.request.put(BRAMRequest {
                     write: False, responseOnWrite: False,
                     address: onAddr(loc_map.set, loc.idx), datain: ?
@@ -1683,6 +1722,7 @@ module mkBSV_PMU#(
                               && !repeat_in_progress
                               && !rg_pr_reading
                               && !rg_accum_reducing
+                              && !rg_passthrough
                               &&& w_token_in_msg matches tagged Valid .cm
                               &&& cm.body matches tagged Tag_Inner {.inner_data, .st_val, .end_tok, .*}
                               &&& inner_data matches tagged Tag_Ref {.addr, .dealloc});
@@ -1756,6 +1796,7 @@ module mkBSV_PMU#(
             (isValid(rg_next_to_dequeue) || repeat_in_progress)
             && !isValid(rg_token_lookahead_loc)
             && !rg_accum_reducing
+            && !rg_passthrough
             &&& w_token_in_msg matches tagged Valid .cm
             &&& cm.body matches tagged Tag_Inner {.inner_data, .st_val, .end_tok, .*}
             &&& inner_data matches tagged Tag_Ref {.addr, .dealloc}
@@ -1773,10 +1814,34 @@ module mkBSV_PMU#(
         cnt_tokens_in <= cnt_tokens_in + 1;
     endrule
 
+    // Passthrough self-trigger: with no external read token, start draining the
+    // continuous linked list from rg_head as soon as any tile is stored. rg_head is
+    // set once (first store) and, because passthrough suppresses per-chunk emit, is
+    // never reset until this stream ends (do_ack), so this fires exactly once per
+    // stream. dealloc=True frees sets behind the reader (recycling storage as it
+    // drains), keeping the buffer unbounded.
+    rule phase8_passthrough_self_read (rg_passthrough
+                                       && !isValid(rg_next_to_dequeue)
+                                       && !rg_pt_reading
+                                       &&& rg_head matches tagged Valid .head_ref
+                                       &&& !w_reconfiguring
+                                       &&& configured == CONFIGURED);
+        VPStorageLoc head_loc = vpRefToLoc(head_ref, 0);
+        rg_next_pending_load <= tagged Valid head_loc;
+        rg_next_to_dequeue <= tagged Valid PMUReadReq {
+            x: head_ref.x, y: head_ref.y, vp: head_ref.vp, idx: 0,
+            dealloc: True, st: 0
+        };
+        rg_pt_reading <= True;
+        `PMU_L1(("[%0t] PMU[%0d,%0d] PASSTHROUGH: self-read start head vp=%0d at (%0d,%0d)",
+                 $time, px, py, head_ref.vp, head_ref.x, head_ref.y));
+    endrule
+
     rule phase8_consume_lookahead (!isValid(rg_next_to_dequeue)
                                    && !repeat_in_progress
                                    && !rg_pr_reading
                                    && !rg_accum_reducing
+                                   && !rg_passthrough
                                    &&& rg_token_lookahead_loc matches tagged Valid .head_loc
                                    &&& !w_reconfiguring
                                    &&& configured == CONFIGURED
@@ -3107,13 +3172,16 @@ module mkBSV_PMU#(
     interface noc_out = toGet(noc_out_fifo);
     interface noc_in  = toPut(noc_in_fifo);
 
-    method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(8) internal_repeat, StopToken repeat_rank_in, Bool repeat_promotes_in, Maybe#(ParallelConfig) parallel_cfg, Bool accum_reduces_t_st_level, Bool token_promotes_t_st_level) if (rg_v2p_inited && rg_ec_inited && !rg_pending_ack_data[0] && !rg_load_bram_pending[1] && !rg_nbr_bram_pending && !rg_accum_bram_pending[1]);
+    method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(8) internal_repeat, StopToken repeat_rank_in, Bool repeat_promotes_in, Maybe#(ParallelConfig) parallel_cfg, Bool accum_reduces_t_st_level, Bool token_promotes_t_st_level, Bool passthrough_in) if (rg_v2p_inited && rg_ec_inited && !rg_pending_ack_data[0] && !rg_load_bram_pending[1] && !rg_nbr_bram_pending && !rg_accum_bram_pending[1]);
         w_reconfiguring <= True;
         rg_internal_repeat_max <= internal_repeat;
         rg_repeat_rank <= repeat_rank_in;
         rg_repeat_promotes <= repeat_promotes_in;
         rg_accum_reduces_t_st <= accum_reduces_t_st_level;
         rg_token_promotes_t_st <= token_promotes_t_st_level;
+        rg_passthrough <= passthrough_in;
+        rg_pt_reading <= False;
+        rg_pt_end_stored <= False;
 
         if (parallel_cfg matches tagged Valid .pcfg) begin
             rg_parallel_active <= True;

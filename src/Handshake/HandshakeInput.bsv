@@ -23,6 +23,14 @@ interface InputHandshake_IFC;
     method Bool has_response();
 
     method Bool ready_for_new_data();
+
+    // Always-active mode: when set, this port accepts incoming data WITHOUT first
+    // receiving a Tag_Request (no request/response round trip). Used by fixed border
+    // "ingress" units that absorb credit-less cross-chip streams: the source-side
+    // egress forwards data straight to the ingress's static location, so there is no
+    // handshake response to wait on (which would otherwise be head-of-line blocked
+    // behind the very data it is meant to unblock). Normal ports leave this False.
+    method Action set_always_active(Bool b);
 endinterface
 
 typedef enum {
@@ -38,6 +46,9 @@ module mkInputHandshake#(
     PulseWire reconfigure_pulse <- mkPulseWire;
 
     Reg#(InputState) state <- mkReg(Idle);
+
+    // When True, data is forwarded regardless of handshake state (no request needed).
+    Reg#(Bool) always_active <- mkReg(False);
 
     Reg#(Maybe#(GlobalPortID)) current_config <- mkReg(tagged Invalid);
 
@@ -83,11 +94,13 @@ module mkInputHandshake#(
                     end
                 end
                 default: begin
-                    if (state == Active) begin
+                    if (state == Active || always_active) begin
                         if (output_data.notFull) begin
                             output_data.enq(pack(data));
                             input_data.deq();
-                            if (is_end_token_cm(data)) begin
+                            // In always-active mode there is no per-stream request to
+                            // re-arm, so the end token does not gate future data.
+                            if (!always_active && is_end_token_cm(data)) begin
                                 `DEBUG_HANDSHAKEINPUT_DISPLAY(("End token received, moving from Active to Idle"));
                                 state <= Idle;
                             end
@@ -115,5 +128,9 @@ module mkInputHandshake#(
 
     method Bool ready_for_new_data();
         return state == Idle;
+    endmethod
+
+    method Action set_always_active(Bool b);
+        always_active <= b;
     endmethod
 endmodule

@@ -3,9 +3,10 @@ package MultiChipSystem;
 // Multi-chip top: arranges a CHIPS_X x CHIPS_Y grid of mkModernHeteroSystem tiles
 // into one large absolute coordinate grid. Each tile is offset by (cx*HETERO_IC_WIDTH,
 // cy*HETERO_IC_HEIGHT). Adjacent tiles are coupled through cross-chip FIFOs that bridge
-// the data and credit router edges, so XY routing and credit flow control extend across
-// chip boundaries. Per-chip decoder/scheduler interfaces are exposed as vectors so a
-// testbench can load a program onto each tile.
+// ONLY the data router edges, so XY routing extends across chip boundaries while flow
+// control stays credit-less across the boundary (no credit edges are bridged; the
+// interconnect exempts off-chip-targeted traffic from credits). Per-chip decoder/scheduler
+// interfaces are exposed as vectors so a testbench can load a program onto each tile.
 
 import Vector::*;
 import FIFOF::*;
@@ -75,6 +76,15 @@ module mkMultiChipSystem (MultiChipSystem);
             chips[idx] <- mkModernHeteroSystem(fromInteger(cx * w), fromInteger(cy * h));
         end
 
+    // Credit-less cross-chip links: only the DATA edges are bridged. The credit edges are
+    // deliberately left unbridged so no credit flit ever crosses a chip boundary ("no credits
+    // physically move between chips"). This is safe because the interconnect exempts any flit
+    // whose target/source is off-chip from credit flow control (see mkVCInputUnit /
+    // mkVCOutputUnit in VCInterconnect.bsv), so the injecting source never waits on a
+    // cross-chip credit and the receiving side emits none. Cross-chip data still gets ordinary
+    // hop-by-hop FIFO backpressure through the data edge; unbounded absorption is provided by
+    // the ingress passthrough bufferize on the receiving chip.
+
     // Horizontal links: tile (cx,cy) right edge <-> tile (cx+1,cy) left edge.
     for (Integer cy = 0; cy < cy_n; cy = cy + 1)
         for (Integer cx = 0; cx + 1 < cx_n; cx = cx + 1) begin
@@ -82,7 +92,6 @@ module mkMultiChipSystem (MultiChipSystem);
             Integer b = cy * cx_n + (cx + 1);
             for (Integer y = 0; y < h; y = y + 1) begin
                 mkVCEdgeFifoLink(chips[a].data_edge_right[y],   chips[b].data_edge_left[y]);
-                mkVCEdgeFifoLink(chips[a].credit_edge_right[y], chips[b].credit_edge_left[y]);
             end
         end
 
@@ -93,7 +102,6 @@ module mkMultiChipSystem (MultiChipSystem);
             Integer b = (cy + 1) * cx_n + cx;
             for (Integer x = 0; x < w; x = x + 1) begin
                 mkVCEdgeFifoLink(chips[a].data_edge_bottom[x],   chips[b].data_edge_top[x]);
-                mkVCEdgeFifoLink(chips[a].credit_edge_bottom[x], chips[b].credit_edge_top[x]);
             end
         end
 

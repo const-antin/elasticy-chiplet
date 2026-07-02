@@ -32,12 +32,15 @@ CHIPS_Y = 1
 # Fabric model  (mirrors ModernHeteroSystemImports.bsv for GRID_N)
 # ---------------------------------------------------------------------------
 
+# Per-chip fabric has a 1-tile border ring on all four sides (for edge ingress/egress PMU
+# tiles). The old (2N+1)x(2N+2) interior is shifted by (+1,+1) into x in [1..2N+1],
+# y in [1..2N+2]; the border ring occupies x in {0, 2N+2} and y in {0, 2N+3}.
 def per_chip_width(n):
-    return 2 * n + 1
+    return 2 * n + 3
 
 
 def per_chip_height(n):
-    return 2 * n + 2
+    return 2 * n + 4
 
 
 def expand_multichip(base_coords, n):
@@ -52,13 +55,14 @@ def expand_multichip(base_coords, n):
     return out
 
 def gen_io_coords(n):
+    # All interior placements are shifted by (+1,+1) vs the pre-border layout.
     coords = set()
     for i in range(n):
-        coords.add((2 * i + 1, 0))            # top row
+        coords.add((2 * i + 2, 1))            # top row
     for i in range(n):
-        coords.add((0, 2 * i + 1))            # left column
+        coords.add((1, 2 * i + 2))            # left column
     for i in range(n):
-        coords.add((2 * i + 1, 2 * n + 1))   # bottom row
+        coords.add((2 * i + 2, 2 * n + 2))    # bottom row
     return coords
 
 
@@ -66,22 +70,37 @@ def gen_mmu_coords(n):
     coords = set()
     for row in range(n):
         for col in range(n):
-            coords.add((2 * col + 1, 2 * row + 1))
+            coords.add((2 * col + 2, 2 * row + 2))
     return coords
+
+
+def gen_pmu_edge_coords(n):
+    """The 8 border-ring PMU tiles: one ingress (inner coord N+1) and one egress
+    (inner coord N+2) per side (N, S, W, E). Mirrors pmu_gx/gy in
+    ModernHeteroSystemImports.bsv for indices [NUM_PMU_GRID, NUM_PMU)."""
+    return {
+        (n + 1, 0),          (n + 2, 0),          # North: ingress, egress
+        (n + 1, 2 * n + 3),  (n + 2, 2 * n + 3),  # South: ingress, egress
+        (0, n + 1),          (0, n + 2),          # West:  ingress, egress
+        (2 * n + 2, n + 1),  (2 * n + 2, n + 2),  # East:  ingress, egress
+    }
 
 
 def gen_pmu_coords(n):
     coords = set()
-    num_pmu = n * (2 * n + 1)
-    for i in range(num_pmu):
+    # Interior grid PMUs (NUM_PMUS_X = n, NUM_PMUS_Y = 2N+1). Shifted checkerboard.
+    num_pmu_grid = n * (2 * n + 1)
+    for i in range(num_pmu_grid):
         r = i % n
         q = i // n
         if q % 2 == 0:
-            x = 2 * r + 2
+            x = 2 * r + 3
         else:
-            x = 2 * r + 1
-        y = q + 1
+            x = 2 * r + 2
+        y = q + 2
         coords.add((x, y))
+    # Border-ring ingress/egress PMU tiles (schedulable, same pool).
+    coords |= gen_pmu_edge_coords(n)
     return coords
 
 
@@ -89,7 +108,7 @@ def gen_cu_coords(n):
     coords = set()
     for row in range(n):
         for col in range(n):
-            coords.add((2 * col + 2, 2 * row + 2))
+            coords.add((2 * col + 3, 2 * row + 3))
     return coords
 
 
@@ -114,7 +133,7 @@ CT_MAP = {
 # ---------------------------------------------------------------------------
 
 _CONFIG_RE = re.compile(
-    r"Reconfigurable(\w+)_Config\s+(config_\d+)\s*="
+    r"Reconfigurable(\w+)_Config\s+(config_\w+)\s*="
     r"\s*Reconfigurable\1_Config\s*\{([^;]*)\};",
     re.DOTALL,
 )
@@ -349,6 +368,67 @@ def check_parallel_configs(configs):
                     f"ERROR [parallel] {label}: parallel mode (n={n}, m={m}) "
                     f"is mutually exclusive with accum_rank"
                 )
+    return errors
+
+
+def check_cross_edge_budget(configs, n):
+    """Credit-less cross-chip streaming budget (see CrossChipCompilerRequirements.md).
+
+    Only the DATA edges are bridged between chips and each chip edge has a single
+    egress/ingress tile pair, so at most ONE concurrent cross-edge stream is allowed per
+    edge per phase (order_index). A stream "crosses" when a config targets another config
+    whose placement lands on a different chip. We also flag non-adjacent (multi-hop)
+    crossings, which the fabric cannot do in a single hop -- they must be relayed through
+    an egress/ingress pair on every intermediate chip.
+    """
+    errors = []
+    w, h = per_chip_width(n), per_chip_height(n)
+
+    def chip_of(xy):
+        return (xy[0] // w, xy[1] // h)
+
+    place = {}
+    for cfg in configs:
+        if cfg["placement"] is not None:
+            place[(cfg["stream_id"], cfg["compute_type"])] = cfg["placement"]
+
+    counts = defaultdict(list)
+    for cfg in configs:
+        src = cfg["placement"]
+        if src is None:
+            continue
+        src_chip = chip_of(src)
+        for t in cfg["targets"]:
+            tkey = (t["target_sid"], t["target_type"])
+            if tkey == (cfg["stream_id"], cfg["compute_type"]):
+                continue  # self-loop
+            tpos = place.get(tkey)
+            if tpos is None:
+                continue
+            tgt_chip = chip_of(tpos)
+            if tgt_chip == src_chip:
+                continue
+            dcx = tgt_chip[0] - src_chip[0]
+            dcy = tgt_chip[1] - src_chip[1]
+            if abs(dcx) + abs(dcy) != 1:
+                errors.append(
+                    f"ERROR [cross-edge] line {cfg['line']}: {cfg['name']} targets "
+                    f"{t['target_type']}:{t['target_sid']} on non-adjacent chip "
+                    f"{tgt_chip} from {src_chip}; single-hop crossing impossible -- "
+                    f"relay through an egress/ingress pair on each intermediate chip."
+                )
+                continue
+            edge = ("E" if dcx == 1 else "W" if dcx == -1 else "S" if dcy == 1 else "N")
+            counts[(src_chip, edge, cfg["order_index"])].append(cfg["name"])
+
+    for (chip, edge, phase), names in counts.items():
+        if len(names) > 1:
+            errors.append(
+                f"ERROR [cross-edge] chip {chip} edge {edge} phase {phase}: "
+                f"{len(names)} concurrent cross-chip streams ({', '.join(names)}), "
+                f"but each edge supports at most 1 per phase (single egress/ingress "
+                f"pair). Use a different edge, a different phase, or a placement change."
+            )
     return errors
 
 
@@ -721,6 +801,7 @@ def main():
         check_placements(configs, GRID_N)
         + check_ports(configs)
         + check_parallel_configs(configs)
+        + check_cross_edge_budget(configs, GRID_N)
         + check_unit_inputs(configs, text)
     )
 
