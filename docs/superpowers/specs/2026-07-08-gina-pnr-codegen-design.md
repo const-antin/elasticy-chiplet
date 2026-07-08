@@ -1,0 +1,141 @@
+# Gina graphs through the real pb_pnr flow, to Bluespec codegen
+
+## Problem
+
+`hwsim/src/test/parse_updated_graphs_from_gina.rs` parses Gina-exported `.pb`
+graphs and runs them through `load → PushTranspose → Downtiler::downtile →
+prepack dataflow simulation → viz.html`. It never exercises packing,
+placement, or Bluespec codegen, so it gives no signal on whether these graphs
+can actually reach `PackedConfigs.bsv` — the real deliverable of the
+`pb_pnr` flow (`hwsim/src/bin/pnr.rs`).
+
+## Goal
+
+Get one Gina graph through the full pipeline as far as `run_bluespec_codegen`
+writing `PackedConfigs.bsv` to disk. Success is Rust-side only: the codegen
+call completes without panicking and the file exists and looks like real BSV.
+No `bsc` compilation, no wiring into the `elasticy-*` hardware repos — that is
+explicitly out of scope for this pass.
+
+Placement in the real design relies on folding multiple graph phases onto
+the same physical tiles over time (via `order_idx` per phase) to keep the
+fabric small. That folding logic doesn't exist yet. For this pass we run the
+whole graph as a single, unfolded phase and accept an oversized fabric as a
+result — this is a known, temporary simplification to unblock pipe-cleaning
+the flow end to end; phase folding is future work, not part of this change.
+
+## Non-goals
+
+- Phase folding / `order_idx` assignment.
+- Compiling the emitted `.bsv` with `bsc`.
+- Running this for all 12 existing `dfsim_test!` examples (start with one).
+- Changing dfsim/visualization behavior in any way.
+
+## Design
+
+### 1. Promote two helpers to shared, public functions
+
+Two pieces of logic needed for packing/placement currently exist as private,
+diverging copies:
+
+- `ensure_port_safe` — a simple version private to `bin/pnr.rs`, and a more
+  thorough version (handles meta-singleton repair and post-trim
+  elementwise consolidation) private to `pb_pnr.rs`'s test module.
+- `build_fabric` — private to `bin/pnr.rs`, auto-sizes a `CgraFabric` to fit
+  a `HashMap<TileType, usize>` demand. Because it computes demand by giving
+  every packed group its own tile (no context/phase sharing), it already
+  produces the "unfolded, oversized" fabric this pass needs — no separate
+  oversizing hack required.
+
+Action: move the thorough `ensure_port_safe` and the existing `build_fabric`
+into `hwsim/src/simple_step_perf_parser.rs` as `pub fn`s, alongside
+`run_packing` / `run_placement_with_fabric` / `run_bluespec_codegen`. Update
+`bin/pnr.rs` to call the shared versions and delete its private copies. This
+ends the copy-drift between the two `ensure_port_safe` implementations.
+
+### 2. New test entry point
+
+Add to `hwsim/src/test/parse_updated_graphs_from_gina.rs`:
+
+```
+fn pnr_codegen_example_pb(pb_path: &str) {
+    // load → PushTranspose → downtile (mirrors parse_downtile_dfsim_and_emit_viz)
+    let nodes = load_graph_before_downtile(pb_path);
+    let nodes = PushTranspose::push_transpose(nodes);
+    let graph = Downtiler::downtile(nodes, hardware_tile_size, par_factor);
+
+    // cleanup / tree passes (matches bin/pnr.rs::run_pipeline)
+    let graph = SiluToExpPass::run(graph);
+    let graph = ExpToTaylorPass::run(graph);
+    let graph = PartitionToTreePass::run(graph, max_fan);
+    let graph = ReassembleToTreePass::run(graph, max_fan);
+    let graph = EagerMergeToTreePass::run(graph, 2);
+    let graph = BroadcastToTreePass::run(graph, max_fan);
+
+    // pack
+    let (nodes, packed_groups) = run_packing(graph, csv_path);
+    let safe_packed = ensure_port_safe(&nodes, packed_groups);
+
+    // fabric + placement, falling back to no-placement codegen if it doesn't fit
+    let (groups, _) = placer::extract_problem(&nodes, &safe_packed);
+    let mut demand: HashMap<TileType, usize> = HashMap::new();
+    for g in &groups {
+        *demand.entry(g.tile_type).or_insert(0) += 1;
+    }
+    let fabric = build_fabric(&demand);
+    let placement = std::panic::catch_unwind(|| {
+        run_placement_with_fabric(&output_name, &nodes, &safe_packed, Some(fabric))
+    });
+
+    // codegen — always runs; uses real positions if placement succeeded,
+    // otherwise None (codegen emits `tagged Invalid` for every group)
+    let positions = placement.as_ref().ok().map(|p| &p.state.pos);
+    run_bluespec_codegen(&output_name, hardware_tile_size, &nodes, &safe_packed, positions);
+
+    let bsv_path = format!("{output_name}/PackedConfigs.bsv");
+    assert!(std::path::Path::new(&bsv_path).exists(), "...");
+    let contents = std::fs::read_to_string(&bsv_path).unwrap();
+    assert!(contents.contains("package PackedConfigs;"), "...");
+}
+```
+
+This runs in-process — unlike the dfsim path, none of `run_packing`,
+`ensure_port_safe`, `run_placement_with_fabric`, or `run_bluespec_codegen`
+call `process::exit`, so no subprocess isolation is needed here.
+
+### 3. One test, one example
+
+```
+#[test]
+#[ignore]
+fn parse_pnr_codegen_full_decode_stitched_tile_d_32() {
+    pnr_codegen_example_pb("../examples/full_decode_stitched/tile_d_32/full_decoder_tile_d_32.pb");
+}
+```
+
+Same `#[ignore]` convention as the existing `dfsim_test!` entries (run via
+`cargo test -- --ignored <name>`). Independent of the existing dfsim test for
+the same graph — a codegen regression and a simulation regression should be
+able to fail independently. Extending to the other 11 examples is a
+follow-up once this one is proven out.
+
+## Error handling
+
+`run_placement_with_fabric` panics (via `assert!`) if the fabric doesn't
+have enough tiles of some type. Since we're deliberately not solving the
+folding problem in this pass, that panic is a real possibility on some
+graphs even with the unfolded `build_fabric`. Wrapping the call in
+`catch_unwind` and falling back to `placement = None` keeps the test's goal
+(reach `PackedConfigs.bsv`) achievable independent of whether placement
+itself succeeds — `run_bluespec_codegen` explicitly supports `None` and
+emits `tagged Invalid` for every group in that case.
+
+## Testing
+
+- `cargo test --test <bin> -- --ignored parse_pnr_codegen_full_decode_stitched_tile_d_32 --nocapture`
+  (exact invocation depends on how the test binary is named/located).
+- Confirms `PackedConfigs.bsv` is written under
+  `target/parse_updated_graphs_from_gina/full_decode_stitched/tile_d_32/`
+  and contains `package PackedConfigs;`.
+- Existing `dfsim_test!` tests and `push_transpose_rewrites_matmul_and_flips_address_readers`
+  are unaffected.
