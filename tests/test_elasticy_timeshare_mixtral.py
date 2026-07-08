@@ -70,14 +70,17 @@ def test_gemm_revet_sweep():
         expert_indices_npz["data"]
     )  # [B, n_activated_experts]
 
+    print(f"expert_indices: \n{expert_indices}\n\n")
+
     # expert_counts: [n_routed_experts] (bincount across all batches)
     expert_counts = torch.bincount(
         expert_indices.flatten(), minlength=model_config.n_routed_experts
     )
-    print(f"Expert counts: {expert_counts}")
+    print(f"Expert counts: \n{expert_counts}\n\n")
 
     # ------------ Input generation -----------
     B = expert_indices.shape[0]
+    print(f"batch size: \n{B}\n\n")
 
     # Set the random seed
     seed = 5
@@ -113,7 +116,7 @@ def test_gemm_revet_sweep():
                 input_tensor=input_tensor,
                 expert_indices=expert_indices,
                 model_config=model_config,
-                simulate_rust="hw_serialize",  # "full", "timing", "serialize", "hw_serialize"
+                simulate_rust="timing",  # "full", "timing", "serialize", "hw_serialize"
                 gold_check=False,
                 save_graph=True,
                 n_par_region=n_par_region,

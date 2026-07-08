@@ -57,11 +57,19 @@ def timeshare_mn_mk_gemm_reshape_fixed_fanout_revet(
     padded_count = [
         tile_N - (i % tile_N) if i % tile_N != 0 else 0 for i in expert_count
     ]
+
+    print(f"static tile size: \n{tile_N}\n\n")
+
+    print(f"expert_count: \n{expert_count}\n\n")
+    print(f"padded_count: \n{padded_count}\n\n")
+    print(f"total_count: \n{[i+j for (i,j) in zip(expert_count,padded_count)]}\n\n")
+
     num_extra_rows = max(padded_count)
     num_experts = len(expert_count)
 
     # Build [max(padded_count), len(expert_count)]
     extra = torch.zeros((num_extra_rows, num_experts), dtype=expert_multihot.dtype)
+    print(f"extra: \n{extra}\n\n")
 
     # expert_multihot: [B, n_routed_experts]
     # tensor([[0, 0, 1, 0, 0, 0, 1, 0],
@@ -76,6 +84,8 @@ def timeshare_mn_mk_gemm_reshape_fixed_fanout_revet(
     # Concatenate vertically: [B + max(padded_count), len(expert_count)]
     padded_expert_multihot = torch.cat([expert_multihot, extra], dim=0)
     final_batch_size = batch + num_extra_rows
+    print(f"padded_expert_multihot: \n{padded_expert_multihot}\n\n")
+    print(f"final_batch_size: \n{final_batch_size}\n\n")
 
     allocated_comp_flops = 0
     per_expert_accum_unit_on_chip = 0
@@ -893,6 +903,8 @@ def run_timeshare_mn_mk_gemm_reshape_fixed_fanout_revet(
     expert_onehot = topk_to_onehot(
         expert_indices, model_config.n_routed_experts
     )  # [B, n_activated_experts, n_routed_experts]
+
+    print(f"expert_multihot: \n{expert_multihot}\n\n")
 
     # Expert routing weights
     # Apply softmax to normalize the weights
