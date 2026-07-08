@@ -12,165 +12,21 @@ use std::path::PathBuf;
 use std::process;
 
 use hwsim::hwsim::dot::graph_dot::DotGenerator;
-use hwsim::hwsim::graph::nodes::Node;
 use hwsim::hwsim::passes::{
     broadcast_to_tree::BroadcastToTreePass,
     downtiler::Downtiler,
     eager_merge_to_tree::EagerMergeToTreePass,
     exp_silu_pass::SiluToExpPass,
     exp_taylor_pass::ExpToTaylorPass,
-    nodetype::NodeType,
-    packed_packing::node_to_nodetype,
     partition_to_tree::PartitionToTreePass,
     placer::{self, CgraFabric, TileType},
-    port_assignment,
     reassemble_to_tree::ReassembleToTreePass,
 };
 use hwsim::simple_step_perf_parser::{
-    load_graph_before_downtile_with_options, GraphLoadOptions, PackedGroups,
+    ensure_port_safe, load_graph_before_downtile_with_options, GraphLoadOptions,
     run_bluespec_codegen, run_packing, run_placement_with_fabric,
     write_packing_dot, write_packing_summary,
 };
-
-const MAX_PORTS: u32 = 4;
-
-fn ensure_port_safe(
-    nodes: &Vec<Box<dyn Node>>,
-    mut groups: PackedGroups,
-) -> PackedGroups {
-    use dam::channel::ChannelID;
-
-    let group_degrees = |nodes: &[Box<dyn Node>], groups: &PackedGroups| -> (Vec<usize>, Vec<usize>) {
-        let mut node_to_group: HashMap<usize, usize> = HashMap::new();
-        for (gi, (_, nids, _)) in groups.iter().enumerate() {
-            for &nid in nids {
-                node_to_group.insert(nid, gi);
-            }
-        }
-        let mut ch_producer: HashMap<ChannelID, usize> = HashMap::new();
-        for (i, n) in nodes.iter().enumerate() {
-            for ch in n.get_outputs() {
-                ch_producer.insert(ch, i);
-            }
-        }
-        let mut ch_consumer: HashMap<ChannelID, usize> = HashMap::new();
-        for (i, n) in nodes.iter().enumerate() {
-            for ch in n.get_inputs() {
-                ch_consumer.insert(ch, i);
-            }
-        }
-        let ng = groups.len();
-        let mut deg_in = vec![0usize; ng];
-        let mut deg_out = vec![0usize; ng];
-        for (i, n) in nodes.iter().enumerate() {
-            let my_g = match node_to_group.get(&i) {
-                Some(&g) => g,
-                None => continue,
-            };
-            for ch in n.get_inputs() {
-                if let Some(&prod) = ch_producer.get(&ch) {
-                    if let Some(&pg) = node_to_group.get(&prod) {
-                        if pg != my_g {
-                            deg_in[my_g] += 1;
-                        }
-                    }
-                }
-            }
-            for ch in n.get_outputs() {
-                if let Some(&cons) = ch_consumer.get(&ch) {
-                    if let Some(&cg) = node_to_group.get(&cons) {
-                        if cg != my_g {
-                            deg_out[my_g] += 1;
-                        }
-                    }
-                }
-            }
-        }
-        (deg_in, deg_out)
-    };
-
-    loop {
-        let (deg_in, deg_out) = group_degrees(nodes, &groups);
-        let port_limit = MAX_PORTS as usize;
-        let any_over = deg_in.iter().any(|&d| d > port_limit)
-            || deg_out.iter().any(|&d| d > port_limit);
-        if !any_over {
-            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                port_assignment::assign_ports(nodes, &groups, MAX_PORTS);
-            })) {
-                Ok(_) => return groups,
-                Err(e) => {
-                    let msg = e
-                        .downcast_ref::<String>()
-                        .map(|s| s.as_str())
-                        .or_else(|| e.downcast_ref::<&str>().copied())
-                        .unwrap_or("");
-                    let fail_gid = msg
-                        .split("group ")
-                        .nth(1)
-                        .and_then(|s| s.split_whitespace().next())
-                        .and_then(|s| s.parse::<usize>().ok());
-                    if let Some(gid) = fail_gid {
-                        if groups[gid].1.len() > 1 {
-                            let nids = &mut groups[gid].1;
-                            let evicted_nid = nids.pop().unwrap();
-                            let actual_nt = node_to_nodetype(&nodes[evicted_nid]);
-                            let singleton = if matches!(actual_nt, NodeType::Meta) {
-                                (
-                                    "PMU_3META_COMPUTE".to_string(),
-                                    vec![evicted_nid],
-                                    vec![
-                                        NodeType::PMU,
-                                        NodeType::Meta,
-                                        NodeType::Meta,
-                                        NodeType::Meta,
-                                        NodeType::ElementWise,
-                                    ],
-                                )
-                            } else {
-                                (actual_nt.name().to_string(), vec![evicted_nid], vec![actual_nt])
-                            };
-                            groups.push(singleton);
-                            continue;
-                        }
-                    }
-                    std::panic::resume_unwind(e);
-                }
-            }
-        }
-
-        // Trim oversized groups
-        let mut changed = false;
-        for gi in 0..groups.len() {
-            if deg_in[gi] > port_limit || deg_out[gi] > port_limit {
-                if groups[gi].1.len() > 1 {
-                    let evicted_nid = groups[gi].1.pop().unwrap();
-                    let actual_nt = node_to_nodetype(&nodes[evicted_nid]);
-                    let singleton = if matches!(actual_nt, NodeType::Meta) {
-                        (
-                            "PMU_3META_COMPUTE".to_string(),
-                            vec![evicted_nid],
-                            vec![
-                                NodeType::PMU,
-                                NodeType::Meta,
-                                NodeType::Meta,
-                                NodeType::Meta,
-                                NodeType::ElementWise,
-                            ],
-                        )
-                    } else {
-                        (actual_nt.name().to_string(), vec![evicted_nid], vec![actual_nt])
-                    };
-                    groups.push(singleton);
-                    changed = true;
-                }
-            }
-        }
-        if !changed {
-            return groups;
-        }
-    }
-}
 
 fn build_fabric(demand: &HashMap<TileType, usize>) -> CgraFabric {
     use TileType::*;
