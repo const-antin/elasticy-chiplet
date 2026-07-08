@@ -73,26 +73,25 @@ fn pnr_codegen_example_pb(pb_path: &str) {
     let graph = BroadcastToTreePass::run(graph, max_fan);
 
     // pack
-    let (nodes, packed_groups) = run_packing(graph, csv_path);
+    let (nodes, packed_groups) = run_packing(graph, "packing_sweep_results_multi_detailed.csv");
     let safe_packed = ensure_port_safe(&nodes, packed_groups);
 
-    // fabric + placement, falling back to no-placement codegen if it doesn't fit
+    // fabric + placement — unguarded, matching bin/pnr.rs and
+    // run_pb_pnr_with_options (only codegen is treated as best-effort there,
+    // never placement); see "Error handling" below
     let (groups, _) = placer::extract_problem(&nodes, &safe_packed);
     let mut demand: HashMap<TileType, usize> = HashMap::new();
     for g in &groups {
         *demand.entry(g.tile_type).or_insert(0) += 1;
     }
     let fabric = build_fabric(&demand);
-    let placement = std::panic::catch_unwind(|| {
-        run_placement_with_fabric(&output_name, &nodes, &safe_packed, Some(fabric))
-    });
+    let placement = run_placement_with_fabric(&output_name, &nodes, &safe_packed, Some(fabric));
 
-    // codegen — always runs; uses real positions if placement succeeded,
-    // otherwise None (codegen emits `tagged Invalid` for every group)
-    let positions = placement.as_ref().ok().map(|p| &p.state.pos);
-    run_bluespec_codegen(&output_name, hardware_tile_size, &nodes, &safe_packed, positions);
+    // codegen — also unguarded: this test's whole point is verifying codegen
+    // succeeds, so a panic here should fail the test directly
+    run_bluespec_codegen(&output_name, hardware_tile_size, &nodes, &safe_packed, Some(&placement.state.pos));
 
-    let bsv_path = format!("{output_name}/PackedConfigs.bsv");
+    let bsv_path = out_dir.join("PackedConfigs.bsv");
     assert!(std::path::Path::new(&bsv_path).exists(), "...");
     let contents = std::fs::read_to_string(&bsv_path).unwrap();
     assert!(contents.contains("package PackedConfigs;"), "...");
@@ -162,10 +161,14 @@ for (ty, &need) in &demand {
 
 ## Testing
 
-- `cargo test --test <bin> -- --ignored parse_pnr_codegen_full_decode_stitched_tile_d_32 --nocapture`
-  (exact invocation depends on how the test binary is named/located).
+- `cargo test -p hwsim --lib -- --ignored --exact parse_updated_graphs_from_gina::parse_updated_graphs_from_gina::parse_pnr_codegen_full_decode_stitched_tile_d_32 --nocapture`
+  (the module is nested twice — see the existing `dfsim_test!` macro's comment
+  in the same file for why).
 - Confirms `PackedConfigs.bsv` is written under
-  `target/parse_updated_graphs_from_gina/full_decode_stitched/tile_d_32/`
-  and contains `package PackedConfigs;`.
+  `target/parse_updated_graphs_from_gina/tile_d_32/full_decoder_tile_d_32/`
+  (keyed on the `.pb`'s immediate parent directory name + file stem, not its
+  full example-family path) and contains `package PackedConfigs;`. Verified:
+  a real run produced a 136,435-byte, 1597-line file with 126 packed group
+  configs.
 - Existing `dfsim_test!` tests and `push_transpose_rewrites_matmul_and_flips_address_readers`
   are unaffected.
