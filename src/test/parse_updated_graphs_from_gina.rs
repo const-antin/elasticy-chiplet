@@ -1,16 +1,26 @@
 #[cfg(test)]
 mod parse_updated_graphs_from_gina {
-	use std::{env, fs, path::PathBuf, process::Command};
+	use std::{collections::HashMap, env, fs, path::PathBuf, process::Command};
 
 	use dam::simulation::ProgramBuilder;
 
 	use crate::hwsim::dot::graph_dot::DotGenerator;
 	use crate::hwsim::passes::{
+		broadcast_to_tree::BroadcastToTreePass,
 		downtiler::Downtiler,
+		eager_merge_to_tree::EagerMergeToTreePass,
+		exp_silu_pass::SiluToExpPass,
+		exp_taylor_pass::ExpToTaylorPass,
+		partition_to_tree::PartitionToTreePass,
+		placer::{self, TileType},
 		prepack_df_sim::{attach_prepack_df_simulation, run_prepack_df_simulation, PrepackDfSimConfig},
 		push_transpose::PushTranspose,
+		reassemble_to_tree::ReassembleToTreePass,
 	};
-	use crate::simple_step_perf_parser::load_graph_before_downtile;
+	use crate::simple_step_perf_parser::{
+		build_fabric, ensure_port_safe, load_graph_before_downtile, run_bluespec_codegen,
+		run_packing, run_placement_with_fabric,
+	};
 
 	/// Keeps only the last `max_len` bytes of a byte stream, decoding lossily so a
 	/// truncation cut mid-codepoint can't panic. Used to bound how much child
@@ -310,5 +320,117 @@ mod parse_updated_graphs_from_gina {
 			exercised_a_flip,
 			"none of the Gina examples contained a non-transposed matmul; nothing exercised the push_transpose flip"
 		);
+	}
+
+	/// Run one Gina `.pb` example all the way through the real pb_pnr flow
+	/// (packing, port-safety, placement, Bluespec codegen), stopping once
+	/// `PackedConfigs.bsv` is written. Mirrors `bin/pnr.rs`'s `run_pipeline`
+	/// and `pb_pnr.rs`'s `run_pb_pnr_with_options`, with two differences:
+	/// Gina's `PushTranspose` fixup runs before downtiling (Gina can still
+	/// emit non-transposed matmuls, which `Downtiler` panics on), and the
+	/// fabric is deliberately unfolded (one physical tile per packed group,
+	/// no context/phase sharing) since phase-folding is future work — see
+	/// docs/superpowers/specs/2026-07-08-gina-pnr-codegen-design.md.
+	fn pnr_codegen_example_pb(pb_path: &str) {
+		let pb_path_buf = PathBuf::from(pb_path);
+		let stem = pb_path_buf
+			.file_stem()
+			.and_then(|s| s.to_str())
+			.unwrap_or("example");
+		let parent = pb_path_buf.parent().unwrap_or_else(|| std::path::Path::new("."));
+		let out_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+			.join("target")
+			.join("parse_updated_graphs_from_gina")
+			.join(parent.file_name().and_then(|s| s.to_str()).unwrap_or("example"))
+			.join(stem);
+		fs::create_dir_all(&out_dir)
+			.unwrap_or_else(|e| panic!("failed to create output directory {}: {}", out_dir.display(), e));
+		let output_name = out_dir.to_string_lossy().into_owned();
+
+		let hardware_tile_size = 16;
+		let par_factor = 1;
+
+		// load -> PushTranspose (Gina fixup) -> downtile, matching parse_downtile_dfsim_and_emit_viz
+		let nodes = load_graph_before_downtile(pb_path);
+		let nodes = PushTranspose::push_transpose(nodes);
+		let mut graph = Downtiler::downtile(nodes, hardware_tile_size, par_factor);
+		println!("Post-downtile: {} nodes", graph.len());
+
+		// cleanup / tree passes, matching bin/pnr.rs's run_pipeline
+		graph = SiluToExpPass::run(graph);
+		graph = ExpToTaylorPass::run(graph);
+		let max_fan = 3;
+		graph = PartitionToTreePass::run(graph, max_fan);
+		graph = ReassembleToTreePass::run(graph, max_fan);
+		graph = EagerMergeToTreePass::run(graph, 2);
+		graph = BroadcastToTreePass::run(graph, max_fan);
+		println!("Post-passes: {} nodes", graph.len());
+
+		// pack, then make the packing port-safe
+		let (nodes, packed_groups) = run_packing(graph, "packing_sweep_results_multi_detailed.csv");
+		let n_packed = packed_groups.len();
+		let safe_packed = ensure_port_safe(&nodes, packed_groups);
+		println!(
+			"Groups after port-safe splitting: {} (was {})",
+			safe_packed.len(),
+			n_packed
+		);
+
+		// fabric: unfolded (one tile per group) until phase-folding lands, then
+		// print demand-vs-capacity utilization per tile type
+		let (groups, _) = placer::extract_problem(&nodes, &safe_packed);
+		let mut demand: HashMap<TileType, usize> = HashMap::new();
+		for g in &groups {
+			*demand.entry(g.tile_type).or_insert(0) += 1;
+		}
+		let fabric = build_fabric(&demand);
+		let capacity = fabric.type_counts();
+		println!("=== Tile utilization ({} groups) ===", groups.len());
+		for (ty, &need) in &demand {
+			let have = capacity.get(ty).copied().unwrap_or(0);
+			println!(
+				"  {:?}: {}/{} tiles ({:.0}%)",
+				ty,
+				need,
+				have,
+				100.0 * need as f64 / have as f64
+			);
+		}
+
+		// place
+		let placement = run_placement_with_fabric(&output_name, &nodes, &safe_packed, Some(fabric));
+
+		// codegen — not wrapped in catch_unwind: unlike bin/pnr.rs and
+		// run_pb_pnr_with_options (which run codegen best-effort across many
+		// graphs in one sweep), this test's entire point is verifying codegen
+		// succeeds, so a codegen panic should fail the test directly.
+		run_bluespec_codegen(
+			&output_name,
+			hardware_tile_size,
+			&nodes,
+			&safe_packed,
+			Some(&placement.state.pos),
+		);
+
+		let bsv_path = out_dir.join("PackedConfigs.bsv");
+		assert!(
+			bsv_path.exists(),
+			"expected {} to exist after run_bluespec_codegen",
+			bsv_path.display()
+		);
+		let contents = fs::read_to_string(&bsv_path)
+			.unwrap_or_else(|e| panic!("failed to read {}: {}", bsv_path.display(), e));
+		assert!(
+			contents.contains("package PackedConfigs;"),
+			"{} does not look like generated BSV (missing 'package PackedConfigs;')",
+			bsv_path.display()
+		);
+		println!("Wrote {}", bsv_path.display());
+	}
+
+	#[test]
+	#[ignore]
+	fn parse_pnr_codegen_full_decode_stitched_tile_d_32() {
+		pnr_codegen_example_pb("../examples/full_decode_stitched/tile_d_32/full_decoder_tile_d_32.pb");
 	}
 }
