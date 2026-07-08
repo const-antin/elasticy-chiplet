@@ -25,6 +25,7 @@ mod test {
 
     use crate::hwsim::passes::nodetype::NodeType;
     use crate::hwsim::passes::prepack_df_sim;
+    use crate::hwsim::passes::push_transpose::PushTranspose;
     use dam::channel::ChannelID;
     use dam::simulation::ProgramBuilder;
 
@@ -2095,6 +2096,113 @@ attachHover(origNodeEls, el => {{
         topological_color_order(&all_colors, &color_edges);
     }
 
+    /// Build the dependency DAG over a step program's colors (contexts) and
+    /// derive a valid phase order from it — one color per phase, in
+    /// topological order — instead of requiring `phases` to be hand-written.
+    ///
+    /// Runs the same load -> downtile -> cleanup passes -> pack ->
+    /// ensure_port_safe prefix `run_phased_placement_with_options` uses
+    /// internally, but WITHOUT its `push_straddling_bufferize_to_consumer` /
+    /// `push_straddling_broadcast_to_consumer` /
+    /// `insert_rank3_bufferize_at_phase_boundaries` prelude — those need a
+    /// phases list already, which is exactly what this function is
+    /// computing. Skipping them means the derived order is based on
+    /// "unsmoothed" cross-context edges; `run_phased_placement_with_options`'s
+    /// own cross-phase verification printout is the check that this
+    /// assumption held once the derived phases are fed back through the
+    /// real, prelude-adjusted pipeline.
+    fn derive_topological_phases(
+        pb_file: &str,
+        par_factor: usize,
+        options: GraphLoadOptions,
+    ) -> Vec<(String, Vec<usize>)> {
+        let hardware_tile_size = 16;
+
+        let (mut nodes, op_groups) = load_graph_before_downtile_with_groups_and_options(pb_file, options);
+        apply_protobuf_colors(&mut nodes, &op_groups);
+
+        // Gina can emit non-transposed matmuls; normalize them to MatmulT
+        // (flipping the feeding AddressReader/AddressReaderRef to a
+        // transposed physical read) before downtiling, which only supports
+        // MatmulT. No-op for graphs with no plain Matmul nodes.
+        let nodes = PushTranspose::push_transpose(nodes);
+
+        let mut graph = Downtiler::downtile(nodes, hardware_tile_size, par_factor);
+        graph = SiluToExpPass::run(graph);
+        graph = ExpToTaylorPass::run(graph);
+        let max_fan = 3;
+        graph = PartitionToTreePass::run(graph, max_fan);
+        graph = ReassembleToTreePass::run(graph, max_fan);
+        graph = EagerMergeToTreePass::run(graph, 2);
+        graph = BroadcastToTreePass::run(graph, max_fan);
+        propagate_contexts(&mut graph);
+
+        let (all_nodes, packed_groups) = run_packing(graph, "packing_sweep_results_multi_detailed.csv");
+        let safe_packed = ensure_port_safe(&all_nodes, packed_groups);
+
+        let group_ctxs: Vec<usize> = safe_packed.iter().map(|(_, nids, _)| {
+            nids.iter()
+                .filter_map(|&nid| all_nodes[nid].get_meta().context)
+                .next()
+                .unwrap_or(0)
+        }).collect();
+
+        let group_context_map: HashMap<usize, usize> = group_ctxs.iter()
+            .enumerate()
+            .map(|(gid, &ctx)| (gid, ctx))
+            .collect();
+
+        let cross_blocked = placer::detect_cross_context_blocking(&all_nodes, &safe_packed, &group_context_map);
+
+        // Collapse group-level blocking into color-level edges: color A ->
+        // color B iff some group whose context is A blocks a group whose
+        // context is B.
+        let all_colors: HashSet<usize> = group_ctxs.iter().copied().collect();
+        let mut color_edges: HashMap<usize, HashSet<usize>> = HashMap::new();
+        for (&gid, blocked_ctxs) in &cross_blocked {
+            let src_color = group_ctxs[gid];
+            for &dst_color in blocked_ctxs {
+                if dst_color != src_color {
+                    color_edges.entry(src_color).or_default().insert(dst_color);
+                }
+            }
+        }
+
+        println!(
+            "\nDerived color DAG: {} colors, {} cross-color edges",
+            all_colors.len(),
+            color_edges.values().map(|d| d.len()).sum::<usize>(),
+        );
+
+        let order = topological_color_order(&all_colors, &color_edges);
+        println!("Topological phase order: {:?}", order);
+
+        order.into_iter().map(|c| (format!("color_{c}"), vec![c])).collect()
+    }
+
+    /// Automatically derive a phase order from the graph's own color
+    /// dependency DAG (see `derive_topological_phases`) and place it onto
+    /// `placer::default_fabric()` via the existing, unmodified
+    /// `run_phased_placement_with_options` — no hand-written `phases` list
+    /// required. Also produces `run_phased_placement_with_options`'s
+    /// existing `write_phase_graph_html` visualization as a side effect.
+    fn run_dag_scheduled_placement(pb_file: &str, par_factor: usize, options: GraphLoadOptions) {
+        let owned_phases = derive_topological_phases(pb_file, par_factor, options.clone());
+        let phases: Vec<(&str, Vec<usize>)> = owned_phases.iter()
+            .map(|(name, ctxs)| (name.as_str(), ctxs.clone()))
+            .collect();
+        run_phased_placement_with_options(pb_file, par_factor, &phases, options);
+    }
+
+    #[test]
+    fn dag_scheduled_placement_full_decode_stitched_tile_d_32() {
+        run_dag_scheduled_placement(
+            "../examples/full_decode_stitched/tile_d_32/full_decoder_tile_d_32.pb",
+            1,
+            GraphLoadOptions::default(),
+        );
+    }
+
     /// Run per-phase placement: group protobuf contexts into phases,
     /// then place each phase independently on the given fabric.
     ///
@@ -2255,6 +2363,13 @@ attachHover(origNodeEls, el => {{
 
         let (mut nodes, op_groups) = load_graph_before_downtile_with_groups_and_options(pb_file, options);
         apply_protobuf_colors(&mut nodes, &op_groups);
+
+        // Gina can emit non-transposed matmuls; normalize them to MatmulT
+        // (flipping the feeding AddressReader/AddressReaderRef to a
+        // transposed physical read) before downtiling, which only supports
+        // MatmulT. No-op for graphs with no plain Matmul nodes (all other
+        // existing callers of this function).
+        let mut nodes = PushTranspose::push_transpose(nodes);
 
         push_straddling_bufferize_to_consumer(&mut nodes, &phases);
         push_straddling_broadcast_to_consumer(&mut nodes, &phases);
