@@ -1948,6 +1948,125 @@ attachHover(origNodeEls, el => {{
         assert_eq!(blocked.get(&0).cloned(), Some([1usize].into_iter().collect()));
     }
 
+    /// Topologically sort a directed graph of "colors" (contexts) using
+    /// Kahn's algorithm, breaking ties among simultaneously-ready colors by
+    /// ascending color id so the result is deterministic — a DAG generally
+    /// has many valid linear extensions, and non-deterministic output would
+    /// be a bad property for a research artifact.
+    ///
+    /// Panics if `color_edges` isn't actually acyclic (some colors never
+    /// become ready), naming the stuck colors and one example edge between
+    /// them.
+    fn topological_color_order(
+        all_colors: &HashSet<usize>,
+        color_edges: &HashMap<usize, HashSet<usize>>,
+    ) -> Vec<usize> {
+        use std::collections::BTreeSet;
+
+        let mut in_degree: HashMap<usize, usize> = all_colors.iter().map(|&c| (c, 0)).collect();
+        for dsts in color_edges.values() {
+            for &dst in dsts {
+                *in_degree.entry(dst).or_insert(0) += 1;
+            }
+        }
+
+        let mut ready: BTreeSet<usize> = in_degree.iter()
+            .filter(|(_, &deg)| deg == 0)
+            .map(|(&c, _)| c)
+            .collect();
+
+        let mut order: Vec<usize> = Vec::new();
+        while let Some(&color) = ready.iter().next() {
+            ready.remove(&color);
+            order.push(color);
+            if let Some(dsts) = color_edges.get(&color) {
+                let mut sorted_dsts: Vec<usize> = dsts.iter().copied().collect();
+                sorted_dsts.sort_unstable();
+                for dst in sorted_dsts {
+                    let deg = in_degree.get_mut(&dst).expect("edge target missing from all_colors");
+                    *deg -= 1;
+                    if *deg == 0 {
+                        ready.insert(dst);
+                    }
+                }
+            }
+        }
+
+        if order.len() != all_colors.len() {
+            let placed: HashSet<usize> = order.iter().copied().collect();
+            let mut stuck: Vec<usize> = all_colors.iter().copied()
+                .filter(|c| !placed.contains(c))
+                .collect();
+            stuck.sort_unstable();
+            let example_edge = color_edges.iter()
+                .filter(|(src, _)| stuck.contains(src))
+                .find_map(|(&src, dsts)| {
+                    dsts.iter().copied().find(|d| stuck.contains(d)).map(|dst| (src, dst))
+                });
+            panic!(
+                "topological_color_order: colors {:?} do not form a DAG (cycle detected){}",
+                stuck,
+                example_edge
+                    .map(|(a, b)| format!(" — example edge: color {a} -> color {b}"))
+                    .unwrap_or_default(),
+            );
+        }
+
+        order
+    }
+
+    #[test]
+    fn topological_color_order_sorts_a_simple_chain() {
+        let all_colors: HashSet<usize> = [0usize, 1, 2].into_iter().collect();
+        let color_edges: HashMap<usize, HashSet<usize>> = [
+            (0usize, [1usize].into_iter().collect()),
+            (1usize, [2usize].into_iter().collect()),
+        ].into_iter().collect();
+
+        assert_eq!(topological_color_order(&all_colors, &color_edges), vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn topological_color_order_is_deterministic_for_a_diamond() {
+        // 0 -> 1, 0 -> 2, 1 -> 3, 2 -> 3: both 1 and 2 become ready at the
+        // same time after 0 is placed; the smaller id (1) must come first.
+        let all_colors: HashSet<usize> = [0usize, 1, 2, 3].into_iter().collect();
+        let color_edges: HashMap<usize, HashSet<usize>> = [
+            (0usize, [1usize, 2].into_iter().collect()),
+            (1usize, [3usize].into_iter().collect()),
+            (2usize, [3usize].into_iter().collect()),
+        ].into_iter().collect();
+
+        assert_eq!(topological_color_order(&all_colors, &color_edges), vec![0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn topological_color_order_includes_isolated_colors() {
+        // Color 5 has no edges at all; it must still appear in the output.
+        let all_colors: HashSet<usize> = [0usize, 1, 5].into_iter().collect();
+        let color_edges: HashMap<usize, HashSet<usize>> = [
+            (0usize, [1usize].into_iter().collect()),
+        ].into_iter().collect();
+
+        let order = topological_color_order(&all_colors, &color_edges);
+        assert_eq!(order.len(), 3);
+        assert!(order.contains(&5));
+        // 0 must still come before 1.
+        assert!(order.iter().position(|&c| c == 0) < order.iter().position(|&c| c == 1));
+    }
+
+    #[test]
+    #[should_panic(expected = "do not form a DAG")]
+    fn topological_color_order_panics_on_cycle() {
+        let all_colors: HashSet<usize> = [0usize, 1].into_iter().collect();
+        let color_edges: HashMap<usize, HashSet<usize>> = [
+            (0usize, [1usize].into_iter().collect()),
+            (1usize, [0usize].into_iter().collect()),
+        ].into_iter().collect();
+
+        topological_color_order(&all_colors, &color_edges);
+    }
+
     /// Run per-phase placement: group protobuf contexts into phases,
     /// then place each phase independently on the given fabric.
     ///
