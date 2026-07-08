@@ -130,6 +130,27 @@ graphs even with the unfolded `build_fabric`. Wrapping the call in
 itself succeeds — `run_bluespec_codegen` explicitly supports `None` and
 emits `tagged Invalid` for every group in that case.
 
+## Resource utilization reporting
+
+Most of this already exists and just needs to be surfaced, not built:
+`build_fabric` prints the fabric's actual per-type tile capacity
+(`CU=N, MMU=N, PMU=N, MU=N, IO=N`), and `run_placement_with_fabric` prints
+type demand, an ASCII placement grid (`PlacementResult::print_ascii`), a
+per-link congestion heatmap (`print_congestion_heatmap`), and the annealing
+cost convergence (`print_cost_history`) — all via `println!`, so they show up
+whenever the test is run with `--nocapture`.
+
+The one thing not already computed is demand-vs-capacity utilization per
+tile type. `pnr_codegen_example_pb` will print that explicitly right after
+sizing the fabric:
+
+```
+for (ty, &need) in &demand {
+    let have = fabric.type_counts().get(ty).copied().unwrap_or(0);
+    println!("  {:?}: {}/{} tiles ({:.0}%)", ty, need, have, 100.0 * need as f64 / have as f64);
+}
+```
+
 ## Testing
 
 - `cargo test --test <bin> -- --ignored parse_pnr_codegen_full_decode_stitched_tile_d_32 --nocapture`
