@@ -2096,21 +2096,157 @@ attachHover(origNodeEls, el => {{
         topological_color_order(&all_colors, &color_edges);
     }
 
+    /// Contract any strongly-connected components in a color dependency
+    /// graph into single merged "super-color" groups, so the resulting
+    /// condensation graph is always a DAG (an SCC condensation is provably
+    /// acyclic — if a set of colors weren't already merged, that means they
+    /// don't all mutually reach each other, so the condensation can't loop
+    /// back through them). Colors that aren't part of any cycle end up in
+    /// their own singleton group, unchanged. Returns the groups (each a
+    /// sorted `Vec` of one or more original colors) and the condensed edges
+    /// between group indices (`0..groups.len()`).
+    fn contract_color_cycles(
+        all_colors: &HashSet<usize>,
+        color_edges: &HashMap<usize, HashSet<usize>>,
+    ) -> (Vec<Vec<usize>>, HashMap<usize, HashSet<usize>>) {
+        // reachable[c] = every color reachable from c (including c itself).
+        let mut reachable: HashMap<usize, HashSet<usize>> = HashMap::new();
+        for &start in all_colors {
+            let mut visited: HashSet<usize> = HashSet::new();
+            let mut stack = vec![start];
+            visited.insert(start);
+            while let Some(u) = stack.pop() {
+                if let Some(dsts) = color_edges.get(&u) {
+                    for &v in dsts {
+                        if visited.insert(v) {
+                            stack.push(v);
+                        }
+                    }
+                }
+            }
+            reachable.insert(start, visited);
+        }
+
+        // Two colors are in the same strongly-connected component iff each
+        // reaches the other.
+        let mut sorted_colors: Vec<usize> = all_colors.iter().copied().collect();
+        sorted_colors.sort_unstable();
+
+        let mut color_to_group: HashMap<usize, usize> = HashMap::new();
+        let mut groups: Vec<Vec<usize>> = Vec::new();
+        for &c in &sorted_colors {
+            if color_to_group.contains_key(&c) {
+                continue;
+            }
+            let mut group = vec![c];
+            for &other in &sorted_colors {
+                if other == c || color_to_group.contains_key(&other) {
+                    continue;
+                }
+                if reachable[&c].contains(&other) && reachable[&other].contains(&c) {
+                    group.push(other);
+                }
+            }
+            group.sort_unstable();
+            let gi = groups.len();
+            for &member in &group {
+                color_to_group.insert(member, gi);
+            }
+            groups.push(group);
+        }
+
+        let mut condensed_edges: HashMap<usize, HashSet<usize>> = HashMap::new();
+        for (&src, dsts) in color_edges {
+            let src_g = color_to_group[&src];
+            for &dst in dsts {
+                let dst_g = color_to_group[&dst];
+                if src_g != dst_g {
+                    condensed_edges.entry(src_g).or_default().insert(dst_g);
+                }
+            }
+        }
+
+        (groups, condensed_edges)
+    }
+
+    #[test]
+    fn contract_color_cycles_leaves_an_acyclic_graph_untouched() {
+        let all_colors: HashSet<usize> = [0usize, 1, 2].into_iter().collect();
+        let color_edges: HashMap<usize, HashSet<usize>> = [
+            (0usize, [1usize].into_iter().collect()),
+            (1usize, [2usize].into_iter().collect()),
+        ].into_iter().collect();
+
+        let (groups, condensed_edges) = contract_color_cycles(&all_colors, &color_edges);
+
+        assert_eq!(groups, vec![vec![0], vec![1], vec![2]]);
+        let order = topological_color_order(&(0..groups.len()).collect(), &condensed_edges);
+        assert_eq!(order, vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn contract_color_cycles_merges_a_bidirectional_pair() {
+        // 0 <-> 1, and 1 -> 2: {0,1} must merge into one group; 2 stays
+        // separate and comes after.
+        let all_colors: HashSet<usize> = [0usize, 1, 2].into_iter().collect();
+        let color_edges: HashMap<usize, HashSet<usize>> = [
+            (0usize, [1usize].into_iter().collect()),
+            (1usize, [0usize, 2].into_iter().collect()),
+        ].into_iter().collect();
+
+        let (groups, condensed_edges) = contract_color_cycles(&all_colors, &color_edges);
+
+        assert_eq!(groups.len(), 2);
+        let merged = groups.iter().find(|g| g.len() == 2).expect("expected a merged group");
+        assert_eq!(merged, &vec![0, 1]);
+        let singleton = groups.iter().find(|g| g.len() == 1).expect("expected a singleton group");
+        assert_eq!(singleton, &vec![2]);
+
+        let merged_gi = groups.iter().position(|g| g == merged).unwrap();
+        let singleton_gi = groups.iter().position(|g| g == singleton).unwrap();
+        let order = topological_color_order(&(0..groups.len()).collect(), &condensed_edges);
+        assert_eq!(order, vec![merged_gi, singleton_gi]);
+    }
+
+    #[test]
+    fn contract_color_cycles_merges_a_longer_cycle() {
+        // 0 -> 1 -> 2 -> 0: all three form one SCC.
+        let all_colors: HashSet<usize> = [0usize, 1, 2].into_iter().collect();
+        let color_edges: HashMap<usize, HashSet<usize>> = [
+            (0usize, [1usize].into_iter().collect()),
+            (1usize, [2usize].into_iter().collect()),
+            (2usize, [0usize].into_iter().collect()),
+        ].into_iter().collect();
+
+        let (groups, condensed_edges) = contract_color_cycles(&all_colors, &color_edges);
+
+        assert_eq!(groups, vec![vec![0, 1, 2]]);
+        assert!(condensed_edges.is_empty());
+    }
+
     /// Build the dependency DAG over a step program's colors (contexts) and
-    /// derive a valid phase order from it — one color per phase, in
-    /// topological order — instead of requiring `phases` to be hand-written.
+    /// derive a valid phase order from it, instead of requiring `phases` to
+    /// be hand-written. One color per phase in the common case; colors that
+    /// turn out to be mutually dependent share a single merged phase
+    /// instead (see `contract_color_cycles`).
     ///
     /// Runs the same load -> downtile -> cleanup passes -> pack ->
     /// ensure_port_safe prefix `run_phased_placement_with_options` uses
-    /// internally, but WITHOUT its `push_straddling_bufferize_to_consumer` /
+    /// internally. Before downtiling, it also runs the same
+    /// `push_straddling_bufferize_to_consumer` /
     /// `push_straddling_broadcast_to_consumer` /
-    /// `insert_rank3_bufferize_at_phase_boundaries` prelude — those need a
-    /// phases list already, which is exactly what this function is
-    /// computing. Skipping them means the derived order is based on
-    /// "unsmoothed" cross-context edges; `run_phased_placement_with_options`'s
-    /// own cross-phase verification printout is the check that this
-    /// assumption held once the derived phases are fed back through the
-    /// real, prelude-adjusted pipeline.
+    /// `insert_rank3_bufferize_at_phase_boundaries` prelude that function
+    /// runs, using a placeholder phase list (one color per phase, ascending
+    /// color id) since the real order isn't known yet. That smoothing
+    /// matters: without it, boundary-straddling nodes (e.g. a `Bufferize`'s
+    /// own internal token-feedback loop landing in a different color than
+    /// the `Bufferize` itself) show up as spurious bidirectional
+    /// cross-color edges that aren't real data dependencies between
+    /// phases — confirmed directly against this function's own first test
+    /// graph, where skipping this smoothing produced 9 bidirectional color
+    /// pairs and a false cycle, and running it dropped that to zero.
+    /// `contract_color_cycles` is the safety net for any cycle that turns
+    /// out to be genuine even after smoothing.
     fn derive_topological_phases(
         pb_file: &str,
         par_factor: usize,
@@ -2125,7 +2261,23 @@ attachHover(origNodeEls, el => {{
         // (flipping the feeding AddressReader/AddressReaderRef to a
         // transposed physical read) before downtiling, which only supports
         // MatmulT. No-op for graphs with no plain Matmul nodes.
-        let nodes = PushTranspose::push_transpose(nodes);
+        let mut nodes = PushTranspose::push_transpose(nodes);
+
+        // Placeholder phases (one color per phase, ascending color id) just
+        // to drive the boundary-smoothing prelude below — the real order
+        // isn't known until after we've computed the color DAG from the
+        // smoothed graph.
+        let mut raw_colors: Vec<usize> = nodes.iter().filter_map(|n| n.get_meta().context).collect();
+        raw_colors.sort_unstable();
+        raw_colors.dedup();
+        let placeholder_names: Vec<String> = raw_colors.iter().map(|c| format!("color_{c}")).collect();
+        let placeholder_phases: Vec<(&str, Vec<usize>)> = raw_colors.iter().enumerate()
+            .map(|(i, &c)| (placeholder_names[i].as_str(), vec![c]))
+            .collect();
+
+        push_straddling_bufferize_to_consumer(&mut nodes, &placeholder_phases);
+        push_straddling_broadcast_to_consumer(&mut nodes, &placeholder_phases);
+        insert_rank3_bufferize_at_phase_boundaries(&mut nodes, &placeholder_phases);
 
         let mut graph = Downtiler::downtile(nodes, hardware_tile_size, par_factor);
         graph = SiluToExpPass::run(graph);
@@ -2174,10 +2326,28 @@ attachHover(origNodeEls, el => {{
             color_edges.values().map(|d| d.len()).sum::<usize>(),
         );
 
-        let order = topological_color_order(&all_colors, &color_edges);
-        println!("Topological phase order: {:?}", order);
+        let (groups, condensed_edges) = contract_color_cycles(&all_colors, &color_edges);
+        if groups.iter().any(|g| g.len() > 1) {
+            println!("Contracted cycles into merged phases:");
+            for (gi, g) in groups.iter().enumerate() {
+                if g.len() > 1 {
+                    println!("  group {gi}: colors {:?}", g);
+                }
+            }
+        }
 
-        order.into_iter().map(|c| (format!("color_{c}"), vec![c])).collect()
+        let group_indices: HashSet<usize> = (0..groups.len()).collect();
+        let group_order = topological_color_order(&group_indices, &condensed_edges);
+        println!(
+            "Topological phase order: {:?}",
+            group_order.iter().map(|&gi| &groups[gi]).collect::<Vec<_>>()
+        );
+
+        group_order.into_iter().map(|gi| {
+            let colors = groups[gi].clone();
+            let name = colors.iter().map(|c| format!("color_{c}")).collect::<Vec<_>>().join("_");
+            (name, colors)
+        }).collect()
     }
 
     /// Automatically derive a phase order from the graph's own color
