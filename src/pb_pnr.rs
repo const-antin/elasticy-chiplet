@@ -1963,6 +1963,19 @@ attachHover(origNodeEls, el => {{
     ) -> Vec<usize> {
         use std::collections::BTreeSet;
 
+        for (&src, dsts) in color_edges {
+            assert!(
+                all_colors.contains(&src),
+                "topological_color_order: color_edges references color {src} not present in all_colors"
+            );
+            for &dst in dsts {
+                assert!(
+                    all_colors.contains(&dst),
+                    "topological_color_order: color_edges references color {dst} not present in all_colors"
+                );
+            }
+        }
+
         let mut in_degree: HashMap<usize, usize> = all_colors.iter().map(|&c| (c, 0)).collect();
         for dsts in color_edges.values() {
             for &dst in dsts {
@@ -2062,6 +2075,21 @@ attachHover(origNodeEls, el => {{
         let color_edges: HashMap<usize, HashSet<usize>> = [
             (0usize, [1usize].into_iter().collect()),
             (1usize, [0usize].into_iter().collect()),
+        ].into_iter().collect();
+
+        topological_color_order(&all_colors, &color_edges);
+    }
+
+    #[test]
+    #[should_panic(expected = "not present in all_colors")]
+    fn topological_color_order_panics_on_out_of_range_color() {
+        // 99 is referenced as an edge destination but is not a member of
+        // all_colors. The graph restricted to all_colors ({0, 1}) is
+        // acyclic, so this must be diagnosed as an out-of-range reference,
+        // not misreported as a cycle ("do not form a DAG").
+        let all_colors: HashSet<usize> = [0usize, 1].into_iter().collect();
+        let color_edges: HashMap<usize, HashSet<usize>> = [
+            (0usize, [1usize, 99].into_iter().collect()),
         ].into_iter().collect();
 
         topological_color_order(&all_colors, &color_edges);
