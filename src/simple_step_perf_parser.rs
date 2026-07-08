@@ -2518,6 +2518,85 @@ pub fn ensure_port_safe(
     }
 }
 
+use crate::hwsim::passes::placer::{CgraFabric, TileType};
+
+/// Auto-size a CGRA fabric grid to fit at least `demand` tiles of each type,
+/// using the same fixed row layout (IO top/bottom rows, alternating
+/// MMU/PMU and PMU/CU row pairs) as the rest of hwsim's fabrics. Does not
+/// account for context/phase sharing — every group in `demand` is assumed
+/// to need its own dedicated tile, so this intentionally over-provisions
+/// until phase-folding lands.
+pub fn build_fabric(demand: &std::collections::HashMap<TileType, usize>) -> CgraFabric {
+    use TileType::*;
+    let sw = Reserved;
+
+    let need = |t: TileType| *demand.get(&t).unwrap_or(&0);
+
+    let fits = |nc: usize, nr: usize| -> bool {
+        nc * nr >= need(CU)
+            && nc * nr >= need(MMU)
+            && nc * (2 * nr + 1) >= need(PMU) + need(MU)
+            && 2 * nc + nr >= need(IO)
+    };
+
+    let mut n_cols = 4usize;
+    let mut n_row_pairs = 4usize;
+    while !fits(n_cols, n_row_pairs) {
+        if n_row_pairs <= n_cols {
+            n_row_pairs += 1;
+        } else {
+            n_cols += 1;
+        }
+    }
+
+    let width = 1 + 2 * n_cols;
+
+    let mut top_io = vec![sw; width];
+    for c in 0..n_cols {
+        top_io[1 + 2 * c] = IO;
+    }
+
+    let mut bot_io = vec![sw; width];
+    for c in 0..n_cols {
+        let base = 1 + 2 * c;
+        bot_io[base] = IO;
+        bot_io[base + 1] = PMU;
+    }
+
+    let mut grid = vec![top_io];
+    for _ in 0..n_row_pairs {
+        let mut row_a = vec![IO; width];
+        for c in 0..n_cols {
+            let base = 1 + 2 * c;
+            row_a[base] = MMU;
+            row_a[base + 1] = PMU;
+        }
+        let mut row_b = vec![sw; width];
+        for c in 0..n_cols {
+            let base = 1 + 2 * c;
+            row_b[base] = PMU;
+            row_b[base + 1] = CU;
+        }
+        grid.push(row_a);
+        grid.push(row_b);
+    }
+    grid.push(bot_io);
+
+    let fabric = CgraFabric::new(grid);
+    let counts = fabric.type_counts();
+    println!(
+        "Auto-sized fabric: {}x{} — CU={}, MMU={}, PMU={}, MU={}, IO={}",
+        fabric.rows(),
+        fabric.cols(),
+        counts.get(&CU).unwrap_or(&0),
+        counts.get(&MMU).unwrap_or(&0),
+        counts.get(&PMU).unwrap_or(&0),
+        counts.get(&MU).unwrap_or(&0),
+        counts.get(&IO).unwrap_or(&0),
+    );
+    fabric
+}
+
 /// Run the packing pass on a prepared graph.
 /// Returns the (possibly modified) nodes and the packed groups.
 pub fn run_packing(nodes: NodeVec, csv_filename: &str) -> (NodeVec, PackedGroups) {

@@ -17,7 +17,7 @@ mod test {
         },
     };
     use crate::simple_step_perf_parser::{
-        ensure_port_safe, load_graph_before_downtile_with_options, load_graph_before_downtile_with_groups_and_options,
+        build_fabric, ensure_port_safe, load_graph_before_downtile_with_options, load_graph_before_downtile_with_groups_and_options,
         GraphLoadOptions, LinearLoadShapeOverride,
         run_bluespec_codegen, run_packing,
         run_placement_with_fabric, write_packing_dot, write_packing_summary,
@@ -1296,85 +1296,6 @@ attachHover(origNodeEls, el => {{
             let _ = std::fs::write(path, out.join("\n") + "\n");
             println!("  AW→Printer rewrite: {rewrites} config(s) in {path}");
         }
-    }
-
-    // ========================== Fabric builder ==========================
-
-    /// Build a fabric that satisfies tile-type demand, following the
-    /// standard plasticine layout from `default_fabric`.
-    ///
-    /// Tile counts for `n_cols` column-pairs × `n_row_pairs` row-pairs:
-    ///   CU = MMU = n_cols × n_row_pairs
-    ///   PMU = n_cols × (2 × n_row_pairs + 1)
-    ///   IO  = 2 × n_cols + n_row_pairs
-    fn build_fabric(demand: &HashMap<TileType, usize>) -> CgraFabric {
-        use TileType::*;
-        let sw = Reserved;
-
-        let need = |t: TileType| *demand.get(&t).unwrap_or(&0);
-
-        let fits = |nc: usize, nr: usize| -> bool {
-            nc * nr >= need(CU)
-                && nc * nr >= need(MMU)
-                && nc * (2 * nr + 1) >= need(PMU) + need(MU)
-                && 2 * nc + nr >= need(IO)
-        };
-
-        let mut n_cols = 4usize;
-        let mut n_row_pairs = 4usize;
-        while !fits(n_cols, n_row_pairs) {
-            if n_row_pairs <= n_cols {
-                n_row_pairs += 1;
-            } else {
-                n_cols += 1;
-            }
-        }
-
-        let width = 1 + 2 * n_cols;
-
-        let mut top_io = vec![sw; width];
-        for c in 0..n_cols {
-            top_io[1 + 2 * c] = IO;
-        }
-
-        let mut bot_io = vec![sw; width];
-        for c in 0..n_cols {
-            let base = 1 + 2 * c;
-            bot_io[base] = IO;
-            bot_io[base + 1] = PMU;
-        }
-
-        let mut grid = vec![top_io];
-        for _ in 0..n_row_pairs {
-            let mut row_a = vec![IO; width];
-            for c in 0..n_cols {
-                let base = 1 + 2 * c;
-                row_a[base] = MMU;
-                row_a[base + 1] = PMU;
-            }
-            let mut row_b = vec![sw; width];
-            for c in 0..n_cols {
-                let base = 1 + 2 * c;
-                row_b[base] = PMU;
-                row_b[base + 1] = CU;
-            }
-            grid.push(row_a);
-            grid.push(row_b);
-        }
-        grid.push(bot_io);
-
-        let fabric = CgraFabric::new(grid);
-        let counts = fabric.type_counts();
-        println!(
-            "Auto-sized fabric: {}×{} — CU={}, MMU={}, PMU={}, MU={}, IO={}",
-            fabric.rows(), fabric.cols(),
-            counts.get(&CU).unwrap_or(&0),
-            counts.get(&MMU).unwrap_or(&0),
-            counts.get(&PMU).unwrap_or(&0),
-            counts.get(&MU).unwrap_or(&0),
-            counts.get(&IO).unwrap_or(&0),
-        );
-        fabric
     }
 
     // ========================== Context marking ==========================
