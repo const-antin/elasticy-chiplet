@@ -122,13 +122,22 @@ follow-up once this one is proven out.
 ## Error handling
 
 `run_placement_with_fabric` panics (via `assert!`) if the fabric doesn't
-have enough tiles of some type. Since we're deliberately not solving the
-folding problem in this pass, that panic is a real possibility on some
-graphs even with the unfolded `build_fabric`. Wrapping the call in
-`catch_unwind` and falling back to `placement = None` keeps the test's goal
-(reach `PackedConfigs.bsv`) achievable independent of whether placement
-itself succeeds — `run_bluespec_codegen` explicitly supports `None` and
-emits `tagged Invalid` for every group in that case.
+have enough tiles of some type — a real possibility on some graphs even
+with the unfolded `build_fabric`, since we're deliberately not solving the
+folding problem in this pass. Both existing reference implementations
+(`bin/pnr.rs`'s `run_pipeline` and `pb_pnr.rs`'s `run_pb_pnr_with_options`)
+let that panic propagate uncaught and only wrap the *codegen* call in
+`catch_unwind`, treating codegen (not placement) as the best-effort step.
+This design follows that same convention: placement runs unguarded, and
+since this test's whole purpose is confirming codegen succeeds, codegen
+also runs unguarded rather than being made best-effort — a codegen panic
+should fail the test directly with a clear message, not be swallowed.
+
+If a real Gina example's demand doesn't fit even the unfolded fabric, the
+documented escape hatch is to catch that specific panic and call
+`run_bluespec_codegen` with `placement: None` (codegen explicitly supports
+this, emitting `tagged Invalid` for every group) — add this only if a test
+actually hits the problem, not speculatively.
 
 ## Resource utilization reporting
 
