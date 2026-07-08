@@ -104,9 +104,9 @@ impl<'a> PushTranspose<'a> {
                         node.as_any_mut()
                             .downcast_mut::<crate::hwsim::graph::nodes::AddressReaderRef>()
                     {
-                        node.transposed_read = true;
-                        let tile_size = node.tile_size.clone().unwrap();
-                        node.tile_size = Some([tile_size[1].clone(), tile_size[0].clone()]);
+                        node.transposed_read = !node.transposed_read;
+                        // let tile_size = node.tile_size.clone().unwrap();
+                        // node.tile_size = Some([tile_size[1].clone(), tile_size[0].clone()]);
                         transposed_ids.insert(
                             channels_to_transpose
                                 .get(&output)
@@ -119,9 +119,9 @@ impl<'a> PushTranspose<'a> {
                         node.as_any_mut()
                             .downcast_mut::<crate::hwsim::graph::nodes::AddressReader>()
                     {
-                        node.transposed_read = true;
-                        let tile_size = node.tile_size.clone().unwrap();
-                        node.tile_size = Some([tile_size[1].clone(), tile_size[0].clone()]);
+                        node.transposed_read = !node.transposed_read;
+                        // let tile_size = node.tile_size.clone().unwrap();
+                        // node.tile_size = Some([tile_size[1].clone(), tile_size[0].clone()]);
                         transposed_ids.insert(
                             channels_to_transpose
                                 .get(&output)

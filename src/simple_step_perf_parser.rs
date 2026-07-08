@@ -1,7 +1,7 @@
 use crate::hwsim::graph::nodes::{
-    next_id, Accum, AccumRetile, AccumRetileAxis, AddressReader, AddressReaderRef, AddressWriter,
+    Accum, AccumRetile, AccumRetileAxis, AddressReader, AddressReaderRef, AddressWriter,
     Broadcast, Bufferize, EagerMerge, ExpandRef, FlatmapCounter, Flatten, Map, MetaDataGen,
-    Partition, Promote, PromoteOuter, RandomAddressReader, RandomAddressWriter, Reassemble,
+    Partition, Promote, PromoteOuter, RandomAddressWriter, Reassemble,
     RepeatRef, RepeatStatic, Reshape, RetileStreamify, SelectGen, Streamify,
 };
 use crate::proto_driver::proto_headers::step_perf_ir_proto::{
@@ -200,7 +200,42 @@ fn decode_program_graph(file_name: &str) -> ProgramGraph {
     graph
 }
 
+/// Rewrites `Reshape(split_dim, chunk_size=1)` nodes into `Promote(rank=split_dim)` nodes.
+/// Splitting a dimension into chunks of size 1 just inserts a unit dimension, which is
+/// exactly what Promote does, and Promote is cheaper to simulate/lower than a general Reshape.
+/// Only plain reshapes (no pad stream, no fill element) are rewritten.
+fn rewrite_reshape_chunk1_to_promote(nodes: NodeVec) -> NodeVec {
+    nodes
+        .into_iter()
+        .map(|node| {
+            if let Some(reshape) = node.as_any().downcast_ref::<Reshape>() {
+                if reshape.pad_stream.is_none()
+                    && reshape.elem.is_none()
+                    && reshape.split_dims.len() == 1
+                    && reshape.chunk_sizes == [1]
+                {
+                    return match reshape.tile_size.clone() {
+                        Some(tile_size) => Box::new(Promote::new_with_tile_size(
+                            reshape.input,
+                            reshape.output,
+                            reshape.split_dims[0],
+                            tile_size,
+                        )) as Box<dyn crate::hwsim::graph::nodes::Node>,
+                        None => Box::new(Promote::new(
+                            reshape.input,
+                            reshape.output,
+                            reshape.split_dims[0],
+                        )),
+                    };
+                }
+            }
+            node
+        })
+        .collect()
+}
+
 fn finish_pre_downtile_load(mut nodes: NodeVec) -> NodeVec {
+    nodes = rewrite_reshape_chunk1_to_promote(nodes);
     nodes = crate::hwsim::passes::eliminate_streamify::EliminateStreamify::run(nodes);
     let mut nodes = topological_sort_nodes(nodes);
     propagate_out_shapes(&mut nodes);
@@ -562,7 +597,17 @@ fn parse_to_nodes_graph_inner(
                                         n_outputs: 1,
                                     }
                                 } else {
-                                    panic!("Non-transposed matmul not supported yet!");
+                                    TypelessFunction {
+                                        operations: vec![(
+                                            crate::hwsim::graph::function::Operation::Matmul(
+                                                BaseOp::Variable(0, ValueType::Float),
+                                                BaseOp::Variable(1, ValueType::Float),
+                                            ),
+                                            vec![0],
+                                        )],
+                                        n_inputs: 2,
+                                        n_outputs: 1,
+                                    }
                                 }
                             }
                             step_perf_ir_proto::elemto_elem_func::ElemElemFn::Mul(_mul) => {
@@ -765,6 +810,7 @@ fn parse_to_nodes_graph_inner(
                 if reshape.add_outer_dim {
                     panic!("No support for add_outer_dim = True!");
                 }
+                println!("Building a classic reshape node: {:?}.", reshape);
 
                 // Input channel
                 let input_channel =
@@ -792,6 +838,9 @@ fn parse_to_nodes_graph_inner(
                 nodes.push(Box::new(reshape_node))
             }
             Some(step_perf_ir_proto::operation::OpType::ReshapePadStream(rs_pad)) => {
+
+                println!("Building a ReshapePadStream variant of Reshape: {:?}.", rs_pad);
+
                 // Input channel
                 let input_channel =
                     get_or_create_input!(rs_pad.input_id, rs_pad.stream_idx.unwrap_or(0));
@@ -1167,7 +1216,17 @@ fn parse_to_nodes_graph_inner(
                                     n_inputs: 2,
                                     n_outputs: 1,
                                 },
-                                false => panic!("Non-transposed matmul not supported yet!"),
+                                false => TypelessFunction {
+                                    operations: vec![(
+                                        crate::hwsim::graph::function::Operation::Matmul(
+                                            BaseOp::Variable(0, ValueType::Float),
+                                            BaseOp::Variable(1, ValueType::Float),
+                                        ),
+                                        vec![0],
+                                    )],
+                                    n_inputs: 2,
+                                    n_outputs: 1,
+                                },
                             };
                             (
                                 map_fn_matmul,
@@ -1330,18 +1389,43 @@ fn parse_to_nodes_graph_inner(
                 let input_channel =
                     get_or_create_input!(streamify.input_id, streamify.stream_idx.unwrap_or(0));
                 let output_channel = get_or_create_output!(operation.id, 0);
-                nodes.push(Box::new(Streamify::new_with_tile_size(
-                    input_channel,
-                    output_channel,
-                    to_symbolic(&streamify.dtype),
-                )))
+
+                assert!(
+                    streamify.repeat_factor.len() <= 1,
+                    "Streamify.repeat_factor is expected to have at most one entry, got {:?}",
+                    streamify.repeat_factor
+                );
+                let repeat_factor = streamify.repeat_factor.first().copied().unwrap_or(1);
+
+                if repeat_factor != 1 {
+                    // Splice a RepeatStatic in front of the Streamify: input -> RepeatStatic -> Streamify -> output.
+                    let repeated_channel = ChannelID::new();
+                    nodes.push(Box::new(RepeatStatic::new_with_tile_size(
+                        input_channel,
+                        repeat_factor as usize,
+                        repeated_channel,
+                        to_symbolic(&streamify.dtype),
+                    )));
+                    nodes.push(Box::new(Streamify::new_with_tile_size(
+                        repeated_channel,
+                        output_channel,
+                        to_symbolic(&streamify.dtype),
+                    )))
+                } else {
+                    nodes.push(Box::new(Streamify::new_with_tile_size(
+                        input_channel,
+                        output_channel,
+                        to_symbolic(&streamify.dtype),
+                    )))
+                }
             }
             Some(step_perf_ir_proto::operation::OpType::FlatmapFilterRowStreamify(streamify)) => {
                 // Input channel
                 let input_channel =
                     get_or_create_input!(streamify.input_id, streamify.stream_idx.unwrap_or(0));
-                let mask_channel =
-                    get_or_create_input!(streamify.mask_id, streamify.mask_stream_idx.unwrap_or(0));
+                let mask_channel = streamify.mask_id.map(|mask_id| {
+                    get_or_create_input!(mask_id, streamify.mask_stream_idx.unwrap_or(0))
+                });
                 // Output channel
                 let output_channel = get_or_create_output!(operation.id, 0);
                 // println!("Mask id: {:?}", streamify.mask_id);
@@ -1351,7 +1435,7 @@ fn parse_to_nodes_graph_inner(
                     input_channel,
                     output_channel,
                     true,
-                    Some(mask_channel),
+                    mask_channel,
                     to_symbolic(&streamify.dtype),
                 )))
             }
@@ -2120,7 +2204,7 @@ pub fn run_placement_with_fabric(
     custom_fabric: Option<crate::hwsim::passes::placer::CgraFabric>,
 ) -> crate::hwsim::passes::placer::PlacementResult {
     use crate::hwsim::passes::placer::{
-        self, AnnealConfig, GroupInfo, PlacementProblem, PlacementResult, TileType,
+        self, AnnealConfig, PlacementProblem, TileType,
     };
 
     // Determine per-group context and placement_group
@@ -2139,7 +2223,7 @@ pub fn run_placement_with_fabric(
 
     // For multi-context: place the context with the most groups (handles
     // asymmetric programs), then assign co-located positions to others.
-    let primary_ctx = {
+    let _primary_ctx = {
         let mut ctx_counts: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
         for c in &group_ctx { if let Some(c) = c { *ctx_counts.entry(*c).or_default() += 1; } }
         ctx_counts.into_iter().max_by_key(|&(_, count)| count).map(|(ctx, _)| ctx)
@@ -2431,7 +2515,9 @@ mod test {
                 Some(OpType::Streamify(s)) => add(s.input_id),
                 Some(OpType::FlatmapFilterRowStreamify(s)) => {
                     add(s.input_id);
-                    add(s.mask_id);
+                    if let Some(mask_id) = s.mask_id {
+                        add(mask_id);
+                    }
                 }
                 Some(OpType::DynStreamify(d)) => {
                     add(d.input_id);

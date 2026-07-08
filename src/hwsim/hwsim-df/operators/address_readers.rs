@@ -304,7 +304,7 @@ impl DynamicAddressReader {
         let s = Self {
             out_shape,
             dynamic_default,
-            trigger_rank,
+            trigger_rank: trigger_rank,
             input,
             output,
             context_info: ContextInfo::default(),

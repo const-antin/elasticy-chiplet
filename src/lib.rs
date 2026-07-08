@@ -13,4 +13,7 @@ pub mod pb_pnr;
 
 #[cfg(test)]
 mod prepack_df_sim_graph_examples;
+#[cfg(test)]
+#[path = "test/parse_updated_graphs_from_gina.rs"]
+mod parse_updated_graphs_from_gina;
 // pub mod test;
