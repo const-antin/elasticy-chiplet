@@ -704,24 +704,25 @@ def test_swiglu():
         input=down,
         par_dispatch=par_dispatch,
         store_file_name="output",
+        group_id=DOWN_LINEAR
     )
 
     step_graph = infer_broadcast(step_graph)
 
     # ================ Print the STeP Graph ================
     OUTPUT_FILENAME = "elasticy_data/rebuttal/swiglu"
-    # save_graph_format(step_graph, OUTPUT_FILENAME, ["svg", "png"], add_timestamp=False)
+    save_graph_format(step_graph, OUTPUT_FILENAME, ["svg", "png"], add_timestamp=False)
 
-    # serialize(step_graph, 
-    #     "elasticy_data/rebuttal/swiglu.pb", sim_config.functional_sim)
+    serialize(step_graph, 
+        "elasticy_data/rebuttal/swiglu.pb", sim_config.functional_sim)
 
-    cycles, duration_ms, duration_s = simulate(
-        step_graph,
-        False,  # logging
-        hbm_config,
-        sim_config,
-        "graph.pb",
-    )
+    # cycles, duration_ms, duration_s = simulate(
+    #     step_graph,
+    #     False,  # logging
+    #     hbm_config,
+    #     sim_config,
+    #     "graph.pb",
+    # )
     
 
 
@@ -817,6 +818,7 @@ def test_simple_decoder():
         input=down,
         par_dispatch=par_dispatch,
         store_file_name="output",
+        group_id=DOWN_LINEAR
     )
 
     step_graph = infer_broadcast(step_graph)

@@ -54,6 +54,7 @@ def Linear(
             tile_row=tile_config.m,
             tile_col=tile_config.k,
             par_dispatch=par_dispatch,
+            group_id=group_id
         )
         outer_dims = input_tensor_shape[:-2] + (
             input_tensor_shape[-2] // tile_config.m,
