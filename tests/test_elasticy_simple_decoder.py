@@ -14,12 +14,15 @@ from torch import nn
 
 # Input configuration
 n = 64  # We can vary this and use it for the same configuration
-d = 512
-d_qkv = 512
-intermediate_dim = 512
+
+size = 512
+
+d = size
+d_qkv = size
+intermediate_dim = size
 
 tile_n = 32
-tile_d = d
+tile_d = 32
 tile_d_qkv = 32
 tile_intermediate = 32
 
@@ -457,6 +460,7 @@ def build_prefill_attention(step_graph: MultiDiGraph, input_stream, input_stream
     )
 
 
+
     # ========================= v =========================
     # Load w_v (underlying: [d, d_qkv])
     # out: [1, d_qkv // tile_d_qkv, d // tile_d] (tile: [tile_d_qkv, tile_d])
@@ -476,15 +480,9 @@ def build_prefill_attention(step_graph: MultiDiGraph, input_stream, input_stream
     # out: [1] (buff: [n//tile_n, d // tile_d]) (tile: [tile_n, tile_d])
     xt_buff = Bufferize(step_graph, input_stream_t, 2, group_id=V_GEN)
 
-    # in: [1] (buff: [n//tile_n, d // tile_d]) (tile: [tile_n, tile_d])
-    # out: [1, d_qkv // tile_d_qkv] (buff: [n//tile_n, d // tile_d]) (tile: [tile_n, tile_d])
-    xt_repeat_buff = RepeatStatic(
-        step_graph, xt_buff, d_qkv // tile_d_qkv, group_id=V_GEN
-    )
-
     # in: [1, d_qkv // tile_d_qkv] (buff: [n//tile_n, d // tile_d]) (tile: [tile_n, tile_d])
     # out: [1, d_qkv // tile_d_qkv, n//tile_n, d // tile_d] (tile: [tile_n, tile_d])
-    xt_streamify = Streamify(step_graph, xt_repeat_buff, [], 2, group_id=V_GEN)
+    xt_streamify = Streamify(step_graph, xt_buff, [d_qkv // tile_d_qkv], 2, group_id=V_GEN)
 
     # ========================= Broadcast V =========================
     # in: [1, d_qkv // tile_d_qkv, d // tile_d] (tile: [tile_d_qkv, tile_d])
@@ -500,6 +498,11 @@ def build_prefill_attention(step_graph: MultiDiGraph, input_stream, input_stream
     # out: [1, d_qkv // tile_d_qkv, n//tile_n, d // tile_d] (tile: [tile_d_qkv, tile_d])
     w_v_streamify = Streamify(step_graph, w_v_repeat_buff, [], 1, group_id=V_GEN)
 
+    # To avoid deadlock as xt_streamify was used as a ref in w_v_repeat_buff with trigger_rank 1
+    b_w = Bufferize(step_graph,xt_streamify,1, group_id=V_GEN)
+    s_b_w = Streamify(step_graph, b_w,[],1,group_id=V_GEN)
+
+
     # ========================= vT = W_v * xT = (x * W_vT)T =========================
     # in1 (w_v): [1, d_qkv // tile_d_qkv, n//tile_n, d // tile_d] (tile: [tile_d_qkv, tile_d])
     # in2 (xt):  [1, d_qkv // tile_d_qkv, n//tile_n, d // tile_d] (tile: [tile_n, tile_d])
@@ -507,7 +510,7 @@ def build_prefill_attention(step_graph: MultiDiGraph, input_stream, input_stream
     vt = BinaryMapAccum(
         graph=step_graph,
         in1=w_v_streamify,
-        in2=xt_streamify,
+        in2=s_b_w,
         fn=map_accum_fn.Matmul(weight_transposed=True),
         init_fn=init_fn.Zero(shape=(tile_d_qkv, tile_n), dtype=Float32()),
         rank=1,
@@ -523,24 +526,7 @@ def build_prefill_attention(step_graph: MultiDiGraph, input_stream, input_stream
 
     # ========================= a =========================
     # a = softmax(qkt) * vT
-
-    # ---------- broadcast a ----------
-    # in: [1, n//tile_n, n//tile_n]  (tile: [tile_n, tile_n])
-    # out: [1, n//tile_n] (buff: [n//tile_n]) (tile: [tile_n, tile_n])
-    buff_1d_qkt = Bufferize(step_graph, softmax_qkt, 1, group_id=MUL_V)
-
-    # in: [1, n//tile_n, n//tile_n]  (tile: [tile_n, tile_n])
-    # out: [1, n//tile_n, d_qkv // tile_d_qkv] (buff: [n//tile_n]) (tile: [tile_n, tile_n])
-    repeat_buff_1d_qkt = RepeatStatic(
-        step_graph, buff_1d_qkt, d_qkv // tile_d_qkv, group_id=MUL_V
-    )
-
-    # in: [1, n//tile_n, d_qkv // tile_d_qkv] (buff: [n//tile_n]) (tile: [tile_n, tile_n])
-    # out: [1, n//tile_n, d_qkv // tile_d_qkv, n//tile_n] (tile: [tile_n, tile_n])
-    repeat_streamify_1d_qkt = Streamify(
-        step_graph, repeat_buff_1d_qkt, [], 1, group_id=MUL_V
-    )
-
+    
     # ---------- broadcast vT ----------
     # in: [1] (buff: [d_qkv // tile_d_qkv, n//tile_n]) (tile: [tile_d_qkv, tile_n])
     # ref: [1, n//tile_n, n//tile_n]  (tile: [tile_n, tile_n])
@@ -551,6 +537,18 @@ def build_prefill_attention(step_graph: MultiDiGraph, input_stream, input_stream
     # out: [1, n//tile_n, d_qkv // tile_d_qkv, n//tile_n] (tile: [tile_d_qkv, tile_n])
     repeat_streamify_vT = Streamify(step_graph, vT_repeat_buff, [], 2, group_id=MUL_V)
 
+    # ---------- broadcast a ----------
+    # in: [1, n//tile_n, n//tile_n]  (tile: [tile_n, tile_n])
+    # out: [1, n//tile_n] (buff: [n//tile_n]) (tile: [tile_n, tile_n])
+    buff_1d_qkt = Bufferize(step_graph, softmax_qkt, 1, group_id=MUL_V)
+
+    # in: [1, n//tile_n, d_qkv // tile_d_qkv] (buff: [n//tile_n]) (tile: [tile_n, tile_n])
+    # out: [1, n//tile_n, d_qkv // tile_d_qkv, n//tile_n] (tile: [tile_n, tile_n])
+    repeat_streamify_1d_qkt = Streamify(
+        step_graph, buff_1d_qkt, [d_qkv // tile_d_qkv], 1, group_id=MUL_V
+    )
+
+    
     # ---------- compute ----------
     # in1 (repeat_streamify_1d_qkt): [1, n//tile_n, d_qkv // tile_d_qkv, n//tile_n] (tile: [tile_n, tile_n])
     # in2 (repeat_streamify_vT): [1, n//tile_n, d_qkv // tile_d_qkv, n//tile_n] (tile: [tile_d_qkv, tile_n])
@@ -569,7 +567,6 @@ def build_prefill_attention(step_graph: MultiDiGraph, input_stream, input_stream
 
     div_z_mean = build_layernorm(step_graph, matmul_qkt_vT, False, LAYERNORM)
     
-
     return div_z_mean
 
 
@@ -615,7 +612,7 @@ def test_attention():
     # ============================= Attention ===================
     div_z_mean = build_prefill_attention(step_graph, x, load_xt)
     
-
+    # output=ConsumerContext(step_graph, div_z_mean)
     output = OffChipStore(step_graph, div_z_mean, 4, group_id=LAYERNORM)
 
     # ========================= gold calculation =========================
@@ -635,21 +632,22 @@ def test_attention():
     step_graph = infer_broadcast(step_graph)
 
     # ================ Print the STeP Graph ================
-    OUTPUT_FILENAME = "elasticy_data/rebuttal/attention_layernorm"
+    test_name=f"attention_layernorm_tile_d_{tile_d}"
+    OUTPUT_FILENAME = f"elasticy_data/rebuttal/{test_name}"
     save_graph_format(step_graph, OUTPUT_FILENAME, ["svg", "png"], add_timestamp=False)
 
 
     serialize(step_graph, 
-        "elasticy_data/rebuttal/attention_layernorm.pb", sim_config.functional_sim)
+        f"elasticy_data/rebuttal/{test_name}.pb", sim_config.functional_sim)
 
     # ================ Simulate & Check the output ================
-    # cycles, duration_ms, duration_s = simulate(
-    #     step_graph,
-    #     False,  # logging
-    #     hbm_config,
-    #     sim_config,
-    #     "graph.pb",
-    # )
+    cycles, duration_ms, duration_s = simulate(
+        step_graph,
+        False,  # logging
+        hbm_config,
+        sim_config,
+        "graph.pb",
+    )
 
     # check_gold_tensor("output", gold)
 
@@ -710,19 +708,20 @@ def test_swiglu():
     step_graph = infer_broadcast(step_graph)
 
     # ================ Print the STeP Graph ================
-    OUTPUT_FILENAME = "elasticy_data/rebuttal/swiglu"
+    test_name = f"swiglu_tile_d_{tile_d}"
+    OUTPUT_FILENAME = f"elasticy_data/rebuttal/{test_name}"
     save_graph_format(step_graph, OUTPUT_FILENAME, ["svg", "png"], add_timestamp=False)
 
     serialize(step_graph, 
-        "elasticy_data/rebuttal/swiglu.pb", sim_config.functional_sim)
+        f"elasticy_data/rebuttal/{test_name}.pb", sim_config.functional_sim)
 
-    # cycles, duration_ms, duration_s = simulate(
-    #     step_graph,
-    #     False,  # logging
-    #     hbm_config,
-    #     sim_config,
-    #     "graph.pb",
-    # )
+    cycles, duration_ms, duration_s = simulate(
+        step_graph,
+        False,  # logging
+        hbm_config,
+        sim_config,
+        "graph.pb",
+    )
     
 
 
@@ -824,18 +823,18 @@ def test_simple_decoder():
     step_graph = infer_broadcast(step_graph)
 
     # ================ Print the STeP Graph ================
-    test_name = "simple_decoder"
+    test_name = f"simple_decoder_tile_d_{tile_d}"
     OUTPUT_FILENAME = f"elasticy_data/rebuttal/{test_name}"
     save_graph_format(step_graph, OUTPUT_FILENAME, ["svg", "png"], add_timestamp=False)
 
     serialize(step_graph, 
         f"elasticy_data/rebuttal/{test_name}.pb", sim_config.functional_sim)
 
-    # cycles, duration_ms, duration_s = simulate(
-    #     step_graph,
-    #     False,  # logging
-    #     hbm_config,
-    #     sim_config,
-    #     "graph.pb",
-    # )
+    cycles, duration_ms, duration_s = simulate(
+        step_graph,
+        False,  # logging
+        hbm_config,
+        sim_config,
+        "graph.pb",
+    )
     
