@@ -1257,6 +1257,13 @@ impl ConvertPackedToDynamicBluespecPass {
         // Per-location order_index: at each (row,col), rank groups by their
         // derived phase index ascending when known (phase_of_context),
         // falling back to raw context ascending otherwise.
+        match phase_of_context {
+            Some(m) => println!(
+                "order_index: ranking by derived phase_of_context ({} contexts mapped)",
+                m.len()
+            ),
+            None => println!("order_index: no phase_of_context given, ranking by raw context number"),
+        }
         let order_index_map: HashMap<usize, usize> = {
             let mut loc_groups: HashMap<(usize, usize), Vec<(usize, usize)>> = HashMap::new();
             for (sid, (_, node_ids, _)) in groups.iter().enumerate() {
