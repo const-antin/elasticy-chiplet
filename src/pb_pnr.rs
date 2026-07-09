@@ -2224,11 +2224,168 @@ attachHover(origNodeEls, el => {{
         assert!(condensed_edges.is_empty());
     }
 
+    /// Greedily concatenate consecutive topologically-sorted phases into
+    /// fewer, larger phases — the "left-edge" packing algorithm: walk
+    /// `phases` in their given order, accumulating each into the current
+    /// merged phase as long as the merged phase's cumulative tile-type
+    /// demand still fits within `fabric_capacity`. Once adding the next
+    /// phase would overflow some tile type, close out the current merged
+    /// phase and start a new one with it.
+    ///
+    /// Never reorders phases, only merges adjacent ones, so the DAG's
+    /// dependency order is preserved. A single phase whose own demand
+    /// already exceeds `fabric_capacity` is passed through unchanged as its
+    /// own group rather than dropped or silently truncated — downstream
+    /// placement is responsible for failing loudly on it, same as today.
+    fn phase_concat(
+        phases: &[(String, Vec<usize>)],
+        demand_per_color: &HashMap<usize, HashMap<TileType, usize>>,
+        fabric_capacity: &HashMap<TileType, usize>,
+    ) -> Vec<(String, Vec<usize>)> {
+        fn phase_demand(
+            colors: &[usize],
+            demand_per_color: &HashMap<usize, HashMap<TileType, usize>>,
+        ) -> HashMap<TileType, usize> {
+            let mut d: HashMap<TileType, usize> = HashMap::new();
+            for &c in colors {
+                if let Some(cd) = demand_per_color.get(&c) {
+                    for (&ty, &cnt) in cd {
+                        *d.entry(ty).or_insert(0) += cnt;
+                    }
+                }
+            }
+            d
+        }
+
+        fn merged_name(colors: &[usize]) -> String {
+            colors.iter().map(|c| format!("color_{c}")).collect::<Vec<_>>().join("_")
+        }
+
+        let mut result: Vec<(String, Vec<usize>)> = Vec::new();
+        let mut current_colors: Vec<usize> = Vec::new();
+        let mut current_demand: HashMap<TileType, usize> = HashMap::new();
+
+        for (_, colors) in phases {
+            let this_demand = phase_demand(colors, demand_per_color);
+
+            let mut trial = current_demand.clone();
+            for (&ty, &cnt) in &this_demand {
+                *trial.entry(ty).or_insert(0) += cnt;
+            }
+            let overflow = trial.iter().any(|(ty, &need)| {
+                need > fabric_capacity.get(ty).copied().unwrap_or(0)
+            });
+
+            if overflow && !current_colors.is_empty() {
+                result.push((merged_name(&current_colors), std::mem::take(&mut current_colors)));
+                current_demand = HashMap::new();
+            }
+
+            current_colors.extend(colors.iter().copied());
+            for (&ty, &cnt) in &this_demand {
+                *current_demand.entry(ty).or_insert(0) += cnt;
+            }
+        }
+
+        if !current_colors.is_empty() {
+            result.push((merged_name(&current_colors), current_colors));
+        }
+
+        result
+    }
+
+    #[test]
+    fn phase_concat_merges_phases_that_fit_together() {
+        let phases = vec![
+            ("color_1".to_string(), vec![1usize]),
+            ("color_2".to_string(), vec![2usize]),
+        ];
+        let demand_per_color: HashMap<usize, HashMap<TileType, usize>> = [
+            (1usize, [(TileType::CU, 2usize)].into_iter().collect()),
+            (2usize, [(TileType::CU, 3usize)].into_iter().collect()),
+        ].into_iter().collect();
+        let fabric_capacity: HashMap<TileType, usize> = [(TileType::CU, 10usize)].into_iter().collect();
+
+        let merged = phase_concat(&phases, &demand_per_color, &fabric_capacity);
+
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].1, vec![1, 2]);
+    }
+
+    #[test]
+    fn phase_concat_starts_a_new_phase_when_the_fabric_would_overflow() {
+        let phases = vec![
+            ("color_1".to_string(), vec![1usize]),
+            ("color_2".to_string(), vec![2usize]),
+            ("color_3".to_string(), vec![3usize]),
+        ];
+        let demand_per_color: HashMap<usize, HashMap<TileType, usize>> = [
+            (1usize, [(TileType::CU, 4usize)].into_iter().collect()),
+            (2usize, [(TileType::CU, 4usize)].into_iter().collect()),
+            (3usize, [(TileType::CU, 4usize)].into_iter().collect()),
+        ].into_iter().collect();
+        // capacity 8: phases 1+2 fit (4+4=8); phase 3 would overflow (8+4=12>8).
+        let fabric_capacity: HashMap<TileType, usize> = [(TileType::CU, 8usize)].into_iter().collect();
+
+        let merged = phase_concat(&phases, &demand_per_color, &fabric_capacity);
+
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].1, vec![1, 2]);
+        assert_eq!(merged[1].1, vec![3]);
+    }
+
+    #[test]
+    fn phase_concat_never_reorders_phases() {
+        // Even though color 3 alone would fit alongside color 1 (small
+        // demand), phase_concat only ever merges ADJACENT phases in the
+        // given order — it must not skip color 2 to combine 1 and 3.
+        let phases = vec![
+            ("color_1".to_string(), vec![1usize]),
+            ("color_2".to_string(), vec![2usize]),
+            ("color_3".to_string(), vec![3usize]),
+        ];
+        let demand_per_color: HashMap<usize, HashMap<TileType, usize>> = [
+            (1usize, [(TileType::CU, 5usize)].into_iter().collect()),
+            (2usize, [(TileType::CU, 5usize)].into_iter().collect()),
+            (3usize, [(TileType::CU, 1usize)].into_iter().collect()),
+        ].into_iter().collect();
+        let fabric_capacity: HashMap<TileType, usize> = [(TileType::CU, 6usize)].into_iter().collect();
+
+        let merged = phase_concat(&phases, &demand_per_color, &fabric_capacity);
+
+        // 1 alone (5) fits; 1+2 (10) overflows 6, so 2 starts a new phase;
+        // 2+3 (5+1=6) fits exactly.
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].1, vec![1]);
+        assert_eq!(merged[1].1, vec![2, 3]);
+    }
+
+    #[test]
+    fn phase_concat_keeps_an_over_capacity_phase_as_its_own_group() {
+        // A single phase whose own demand already exceeds the fabric is
+        // passed through unchanged, not dropped or silently truncated —
+        // downstream placement is responsible for failing loudly on it.
+        let phases = vec![
+            ("color_1".to_string(), vec![1usize]),
+        ];
+        let demand_per_color: HashMap<usize, HashMap<TileType, usize>> = [
+            (1usize, [(TileType::CU, 100usize)].into_iter().collect()),
+        ].into_iter().collect();
+        let fabric_capacity: HashMap<TileType, usize> = [(TileType::CU, 8usize)].into_iter().collect();
+
+        let merged = phase_concat(&phases, &demand_per_color, &fabric_capacity);
+
+        assert_eq!(merged, vec![("color_1".to_string(), vec![1usize])]);
+    }
+
     /// Build the dependency DAG over a step program's colors (contexts) and
     /// derive a valid phase order from it, instead of requiring `phases` to
     /// be hand-written. One color per phase in the common case; colors that
     /// turn out to be mutually dependent share a single merged phase
-    /// instead (see `contract_color_cycles`).
+    /// instead (see `contract_color_cycles`). Also returns each color's
+    /// tile-type demand (summed over its packed groups), so a caller can
+    /// reason about fabric fit — e.g. `phase_concat` — without re-deriving
+    /// it from the graph a second time.
     ///
     /// Runs the same load -> downtile -> cleanup passes -> pack ->
     /// ensure_port_safe prefix `run_phased_placement_with_options` uses
@@ -2251,7 +2408,7 @@ attachHover(origNodeEls, el => {{
         pb_file: &str,
         par_factor: usize,
         options: GraphLoadOptions,
-    ) -> Vec<(String, Vec<usize>)> {
+    ) -> (Vec<(String, Vec<usize>)>, HashMap<usize, HashMap<TileType, usize>>) {
         let hardware_tile_size = 16;
 
         let (mut nodes, op_groups) = load_graph_before_downtile_with_groups_and_options(pb_file, options);
@@ -2306,6 +2463,15 @@ attachHover(origNodeEls, el => {{
 
         let cross_blocked = placer::detect_cross_context_blocking(&all_nodes, &safe_packed, &group_context_map);
 
+        // Each color's tile-type demand, summed over its packed groups —
+        // returned to the caller for fabric-fit reasoning (e.g. phase_concat).
+        let (extracted_groups, _) = placer::extract_problem(&all_nodes, &safe_packed);
+        let mut demand_per_color: HashMap<usize, HashMap<TileType, usize>> = HashMap::new();
+        for (gid, gi) in extracted_groups.iter().enumerate() {
+            let color = group_ctxs[gid];
+            *demand_per_color.entry(color).or_default().entry(gi.tile_type).or_insert(0) += 1;
+        }
+
         // Collapse group-level blocking into color-level edges: color A ->
         // color B iff some group whose context is A blocks a group whose
         // context is B.
@@ -2343,11 +2509,13 @@ attachHover(origNodeEls, el => {{
             group_order.iter().map(|&gi| &groups[gi]).collect::<Vec<_>>()
         );
 
-        group_order.into_iter().map(|gi| {
+        let phases = group_order.into_iter().map(|gi| {
             let colors = groups[gi].clone();
             let name = colors.iter().map(|c| format!("color_{c}")).collect::<Vec<_>>().join("_");
             (name, colors)
-        }).collect()
+        }).collect();
+
+        (phases, demand_per_color)
     }
 
     /// Automatically derive a phase order from the graph's own color
@@ -2357,16 +2525,50 @@ attachHover(origNodeEls, el => {{
     /// required. Also produces `run_phased_placement_with_options`'s
     /// existing `write_phase_graph_html` visualization as a side effect.
     fn run_dag_scheduled_placement(pb_file: &str, par_factor: usize, options: GraphLoadOptions) {
-        let owned_phases = derive_topological_phases(pb_file, par_factor, options.clone());
+        let (owned_phases, _demand_per_color) = derive_topological_phases(pb_file, par_factor, options.clone());
         let phases: Vec<(&str, Vec<usize>)> = owned_phases.iter()
             .map(|(name, ctxs)| (name.as_str(), ctxs.clone()))
             .collect();
-        run_phased_placement_with_options(pb_file, par_factor, &phases, options);
+        run_phased_placement_with_options(pb_file, par_factor, &phases, options, "_phased");
     }
 
     #[test]
     fn dag_scheduled_placement_full_decode_stitched_tile_d_32() {
         run_dag_scheduled_placement(
+            "../examples/full_decode_stitched/tile_d_32/full_decoder_tile_d_32.pb",
+            1,
+            GraphLoadOptions::default(),
+        );
+    }
+
+    /// Like `run_dag_scheduled_placement`, but first runs `phase_concat` on
+    /// the derived topological phase order to greedily merge consecutive
+    /// phases that still fit together on `placer::default_fabric()`,
+    /// reducing the total phase count before placement. Writes to a
+    /// distinct `_phased_concat` output so it never overwrites
+    /// `run_dag_scheduled_placement`'s own (unconcatenated) output for the
+    /// same graph.
+    fn run_concat_scheduled_placement(pb_file: &str, par_factor: usize, options: GraphLoadOptions) {
+        let (phases, demand_per_color) = derive_topological_phases(pb_file, par_factor, options.clone());
+        let fabric_capacity = placer::default_fabric().type_counts();
+        let concatenated = phase_concat(&phases, &demand_per_color, &fabric_capacity);
+
+        println!(
+            "\nphase_concat: {} phases -> {} phases ({} fewer)",
+            phases.len(),
+            concatenated.len(),
+            phases.len() - concatenated.len(),
+        );
+
+        let phases_ref: Vec<(&str, Vec<usize>)> = concatenated.iter()
+            .map(|(name, ctxs)| (name.as_str(), ctxs.clone()))
+            .collect();
+        run_phased_placement_with_options(pb_file, par_factor, &phases_ref, options, "_phased_concat");
+    }
+
+    #[test]
+    fn concat_scheduled_placement_full_decode_stitched_tile_d_32() {
+        run_concat_scheduled_placement(
             "../examples/full_decode_stitched/tile_d_32/full_decoder_tile_d_32.pb",
             1,
             GraphLoadOptions::default(),
@@ -2385,7 +2587,7 @@ attachHover(origNodeEls, el => {{
         par_factor: usize,
         phases: &[(&str, Vec<usize>)],
     ) {
-        run_phased_placement_with_options(pb_file, par_factor, phases, GraphLoadOptions::default())
+        run_phased_placement_with_options(pb_file, par_factor, phases, GraphLoadOptions::default(), "_phased")
     }
 
     /// Path to the MoE 8-expert resource-sharing protobuf for phased pre-pack DF sim tests.
@@ -2521,6 +2723,7 @@ attachHover(origNodeEls, el => {{
         par_factor: usize,
         phases: &[(&str, Vec<usize>)],
         options: GraphLoadOptions,
+        output_suffix: &str,
     ) {
         use std::collections::HashSet;
 
@@ -2878,7 +3081,7 @@ attachHover(origNodeEls, el => {{
                 continue;
             }
 
-            let output_name = format!("{base}_p{par_factor}_phase_{phase_name}");
+            let output_name = format!("{base}_p{par_factor}{output_suffix}_{phase_name}");
 
             let cluster_membership = placer::single_cluster(&phase_groups);
             let problem = placer::PlacementProblem {
@@ -3025,7 +3228,7 @@ attachHover(origNodeEls, el => {{
 
         // Phase cluster graph visualization
         write_phase_graph_html(
-            &format!("{base}_p{par_factor}_phase_graph.html"),
+            &format!("{base}_p{par_factor}{output_suffix}_graph.html"),
             phases,
             &groups,
             &connections,
@@ -3040,7 +3243,7 @@ attachHover(origNodeEls, el => {{
 
         // Full-graph codegen using combined placement from all phases.
         let combined_placement: HashMap<usize, (usize, usize)> = placed_positions;
-        let output_name = format!("{base}_p{par_factor}_phased");
+        let output_name = format!("{base}_p{par_factor}{output_suffix}");
         println!("\n--- Bluespec codegen (full graph, combined placement) ---");
 
         let codegen_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -3195,6 +3398,7 @@ attachHover(origNodeEls, el => {{
             //         },
             //     ],
             // },
+            "_phased",
         );
     }
 
