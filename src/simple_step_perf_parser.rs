@@ -2932,6 +2932,23 @@ pub fn run_bluespec_codegen(
     packed_groups: &PackedGroups,
     placement: Option<&std::collections::HashMap<usize, (usize, usize)>>,
 ) {
+    run_bluespec_codegen_with_phases(file_name, hardware_tile_size, nodes, packed_groups, placement, None)
+}
+
+/// Like [`run_bluespec_codegen`], but also threads through a derived
+/// context -> phase-index mapping (`phase_of_context`) so generated
+/// `order_index` fields rank configs sharing a tile by actual phase
+/// execution order, not just raw context number ascending. Pass `None` for
+/// single-phase / non-phased callers (matches `run_bluespec_codegen`'s
+/// existing behavior exactly).
+pub fn run_bluespec_codegen_with_phases(
+    file_name: &str,
+    hardware_tile_size: usize,
+    nodes: &NodeVec,
+    packed_groups: &PackedGroups,
+    placement: Option<&std::collections::HashMap<usize, (usize, usize)>>,
+    phase_of_context: Option<&std::collections::HashMap<usize, usize>>,
+) {
     use crate::hwsim::passes::{
         packed_codegen::ConvertPackedToDynamicBluespecPass,
         template_gen::GenerateTemplatesPass,
@@ -2948,7 +2965,7 @@ pub fn run_bluespec_codegen(
         hardware_tile_size,
         file_name.replace(".pb", "").to_string() + "/",
     );
-    packed_pass.convert_to_bluespec(nodes, packed_groups, placement);
+    packed_pass.convert_to_bluespec_with_phases(nodes, packed_groups, placement, phase_of_context);
 }
 
 

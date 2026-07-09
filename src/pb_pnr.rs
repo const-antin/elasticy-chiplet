@@ -19,7 +19,7 @@ mod test {
     use crate::simple_step_perf_parser::{
         build_fabric, ensure_port_safe, load_graph_before_downtile_with_options, load_graph_before_downtile_with_groups_and_options,
         GraphLoadOptions, LinearLoadShapeOverride,
-        run_bluespec_codegen, run_packing,
+        run_bluespec_codegen, run_bluespec_codegen_with_phases, run_packing,
         run_placement_with_fabric, write_packing_dot, write_packing_summary,
     };
 
@@ -3044,12 +3044,13 @@ attachHover(origNodeEls, el => {{
         println!("\n--- Bluespec codegen (full graph, combined placement) ---");
 
         let codegen_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            run_bluespec_codegen(
+            run_bluespec_codegen_with_phases(
                 &output_name,
                 hardware_tile_size,
                 &all_nodes,
                 &safe_packed,
                 Some(&combined_placement),
+                Some(&ctx_to_phase),
             );
         }));
         match &codegen_result {

@@ -1140,6 +1140,24 @@ impl ConvertPackedToDynamicBluespecPass {
     }
 
     pub fn convert_to_bluespec(&mut self, nodes: &Vec<Box<dyn Node>>, groups: &Vec<(String, Vec<usize>, Vec<NodeType>)>, placement: &HashMap<usize, (usize, usize)>) {
+        self.convert_to_bluespec_with_phases(nodes, groups, placement, None)
+    }
+
+    /// Like [`Self::convert_to_bluespec`], but ranks `order_index` by each
+    /// group's derived phase index (`phase_of_context`, mapping context ->
+    /// phase index) instead of its raw context number when one is given.
+    /// Raw-context ranking only coincides with true phase execution order
+    /// when contexts happen to be numbered in phase order already; a real
+    /// topological reorder, or two contexts merged into one phase by cycle
+    /// contraction (which must share a single order_index at any tile they
+    /// both land on), need the actual derived mapping.
+    pub fn convert_to_bluespec_with_phases(
+        &mut self,
+        nodes: &Vec<Box<dyn Node>>,
+        groups: &Vec<(String, Vec<usize>, Vec<NodeType>)>,
+        placement: &HashMap<usize, (usize, usize)>,
+        phase_of_context: Option<&HashMap<usize, usize>>,
+    ) {
         // Normalize every group to one of the 4 canonical hardware tile templates:
         //   PMU  = PMU_3META_COMPUTE  [PMU, Meta, Meta, Meta, ElementWise]
         //   IO   = IO_3META           [IO, Meta, Meta, Meta]
@@ -1236,7 +1254,9 @@ impl ConvertPackedToDynamicBluespecPass {
             *counter += 1;
         }
 
-        // Per-location order_index: at each (row,col), rank groups by context ascending.
+        // Per-location order_index: at each (row,col), rank groups by their
+        // derived phase index ascending when known (phase_of_context),
+        // falling back to raw context ascending otherwise.
         let order_index_map: HashMap<usize, usize> = {
             let mut loc_groups: HashMap<(usize, usize), Vec<(usize, usize)>> = HashMap::new();
             for (sid, (_, node_ids, _)) in groups.iter().enumerate() {
@@ -1245,14 +1265,30 @@ impl ConvertPackedToDynamicBluespecPass {
                         .filter_map(|&nid| nodes[nid].get_meta().context)
                         .next()
                         .unwrap_or(0);
-                    loc_groups.entry(pos).or_default().push((ctx, sid));
+                    let rank_key = phase_of_context
+                        .and_then(|m| m.get(&ctx))
+                        .copied()
+                        .unwrap_or(ctx);
+                    loc_groups.entry(pos).or_default().push((rank_key, sid));
                 }
             }
             let mut map = HashMap::new();
             for entries in loc_groups.values_mut() {
                 entries.sort();
-                for (rank, &(_, sid)) in entries.iter().enumerate() {
+                // Entries sharing the same rank_key (i.e. contexts merged
+                // into one phase by cycle contraction) get the same
+                // order_index — they run together, as one phase — instead
+                // of being split further by insertion order.
+                let mut rank = 0usize;
+                let mut last_key: Option<usize> = None;
+                for &(key, sid) in entries.iter() {
+                    if let Some(lk) = last_key {
+                        if key != lk {
+                            rank += 1;
+                        }
+                    }
                     map.insert(sid, rank);
+                    last_key = Some(key);
                 }
             }
             map
