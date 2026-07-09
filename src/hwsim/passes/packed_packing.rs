@@ -910,15 +910,39 @@ pub fn pack_graph_with_templates_ctx(
 
         if packed.contains(&anchor) { continue; }
 
-        let group = build_group_for_anchor(ctx, templates, a, &packed, max_ports)
+        // Use `anchor`, not `a`: when `a` is a Meta node with a mutual-loop
+        // PMU neighbor, `anchor` is that PMU (found above). Anchoring on the
+        // Meta node itself is never viable -- no template starts with
+        // NodeType::Meta -- and previously fell straight through to the
+        // single-node PMU-labeled-but-Meta-occupied fallback below,
+        // silently mis-slotting the node (and losing the chance to actually
+        // co-locate it with its PMU loop partner in the correct, PMU-first
+        // stage order that hardware requires).
+        let group = build_group_for_anchor(ctx, templates, anchor, &packed, max_ports)
             .unwrap_or_else(|| {
-                let tpl = pick_min_len_template_starting(templates, ctx.node_types[a])
-                    .or_else(|| pick_min_len_template_starting(templates, NodeType::PMU))
-                    .expect("no template starts with anchor type and no PMU fallback");
-                CandidateGroup {
-                    template: tpl.clone(),
-                    slots: vec![Some(a)],
-                    nodes_in_slot_order: vec![a],
+                match pick_min_len_template_starting(templates, ctx.node_types[anchor]) {
+                    Some(tpl) => CandidateGroup {
+                        template: tpl,
+                        slots: vec![Some(anchor)],
+                        nodes_in_slot_order: vec![anchor],
+                    },
+                    // No template starts with this anchor's own type -- true
+                    // only for NodeType::Meta. Slot it into the Meta
+                    // position (not position 0, which would be PMU) of the
+                    // PMU_3META_COMPUTE shape, matching how an all-Meta group
+                    // is split below: a lone Meta node with no PMU/IO/Matmul/
+                    // ElementWise home must still land in a `mu*` field, or
+                    // packed_codegen's PMU-first field iteration silently
+                    // drops it (its own type never gets visited).
+                    None => CandidateGroup {
+                        template: GroupTemplate {
+                            name: "PMU_3META_COMPUTE".to_string(),
+                            types: vec![NodeType::PMU, NodeType::Meta, NodeType::Meta, NodeType::Meta, NodeType::ElementWise],
+                            connections: vec![],
+                        },
+                        slots: vec![None, Some(anchor), None, None, None],
+                        nodes_in_slot_order: vec![anchor],
+                    },
                 }
             });
 

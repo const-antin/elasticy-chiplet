@@ -3,6 +3,53 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use dam::channel::ChannelID;
 use crate::hwsim::graph::nodes::Node;
 use crate::hwsim::passes::nodetype::NodeType;
+use crate::hwsim::passes::packed_packing::node_to_nodetype;
+
+/// Reorders a group's `node_ids` to match its ACTUAL fixed physical
+/// pipeline stage sequence, per `nts` (the group's canonical role-type
+/// sequence, e.g. `[PMU, Meta, Meta, Meta, ElementWise]` for a
+/// PMU_3META_COMPUTE tile). See `Reconfigurable_PMU_3META_COMPUTE.bsv`:
+/// pmu1/mu1/mu2/mu3/cu1 are wired as a FIXED 5-stage pipeline
+/// (`internal_fifos[0]->pmu1->[1]->mu1->[2]->mu2->[3]->mu3->[4]->cu1->[5]`),
+/// regardless of the order nodes were inserted into the group during
+/// packing.
+///
+/// `node_ids`' own order reflects packing-time insertion order (the anchor
+/// node first, then whichever slot got filled next -- see
+/// `packed_packing::build_group_for_anchor`) -- NOT the hardware's stage
+/// order. This buckets `node_ids` by `NodeType` (preserving each bucket's
+/// relative order) and re-emits them in the order `nts` visits each type,
+/// exactly mirroring how `packed_codegen.rs` pulls from per-type queues
+/// (q_pmu/q_meta/q_cu/...) to fill the pmu1/mu1/mu2/mu3/cu1 template
+/// fields. Every position-sensitive computation in `assign_ports` (which
+/// port is "occupied" when, what a forward edge may safely reuse) must
+/// agree with this same order, or it reasons about the wrong stage.
+fn canonical_stage_order(
+    nodes: &[Box<dyn Node>],
+    node_ids: &[usize],
+    nts: &[NodeType],
+) -> Vec<usize> {
+    let mut by_type: HashMap<NodeType, Vec<usize>> = HashMap::new();
+    for &nid in node_ids {
+        by_type.entry(node_to_nodetype(&nodes[nid])).or_default().push(nid);
+    }
+    let mut cursors: HashMap<NodeType, usize> = HashMap::new();
+    let mut order = Vec::with_capacity(node_ids.len());
+    for &t in nts {
+        let cursor = cursors.entry(t).or_insert(0);
+        if let Some(&nid) = by_type.get(&t).and_then(|b| b.get(*cursor)) {
+            order.push(nid);
+            *cursor += 1;
+        }
+    }
+    assert_eq!(
+        order.len(), node_ids.len(),
+        "canonical_stage_order: {} of {} nodes in this group have a NodeType \
+         not present in its template's role sequence {:?}",
+        node_ids.len() - order.len(), node_ids.len(), nts,
+    );
+    order
+}
 
 pub struct PortAssignment {
     /// Channel -> chosen port index.
@@ -542,6 +589,84 @@ fn kempe_chain_swap(edges: &mut Vec<Edge>, start_eidx: usize, c: u32, d: u32) {
     }
 }
 
+/// Left-edge liveness check: within each group, no two distinct channels
+/// sharing a port number may have overlapping liveness intervals -- i.e. no
+/// two unrelated values may ever be driven onto the same physical port at
+/// overlapping times.
+///
+/// A channel's interval is [start, end] in terms of its group's stage
+/// order (`stage_order`, NOT raw node_ids -- see `canonical_stage_order`):
+///   - If the consumer is a different node in the same group, the interval
+///     is [producer_pos, consumer_pos] (freed exactly when consumed,
+///     reusable from then on) -- or, for a backedge (producer_pos >=
+///     consumer_pos, a genuine cross-activation wraparound), the pair
+///     [0, consumer_pos] and [producer_pos, last].
+///   - Otherwise (no consumer, or consumer outside this group) the value is
+///     "forwarded all the way to the output": [producer_pos, last].
+///
+/// This runs unconditionally (not just under `debug_assertions`) as part of
+/// the normal pass, so a future regression is caught immediately rather
+/// than silently miscompiled.
+fn validate_port_intervals(
+    nodes: &[Box<dyn Node>],
+    groups: &[(String, Vec<usize>, Vec<NodeType>)],
+    stage_order: &[Vec<usize>],
+    ch_to_port: &HashMap<ChannelID, u32>,
+    ch_consumer: &HashMap<ChannelID, usize>,
+    node_to_group: &HashMap<usize, usize>,
+    node_to_pos: &HashMap<usize, usize>,
+) {
+    for (gid, order) in stage_order.iter().enumerate() {
+        if order.is_empty() { continue; }
+        let last = order.len() - 1;
+        let gname = &groups[gid].0;
+
+        let mut intervals: Vec<(u32, usize, usize, ChannelID)> = Vec::new();
+        for &nid in order {
+            let ppos = node_to_pos[&nid];
+            for ch in nodes[nid].get_outputs() {
+                let Some(&port) = ch_to_port.get(&ch) else { continue; };
+                match ch_consumer.get(&ch) {
+                    Some(&cidx) if node_to_group.get(&cidx) == Some(&gid) => {
+                        let cpos = node_to_pos[&cidx];
+                        if ppos < cpos {
+                            intervals.push((port, ppos, cpos, ch));
+                        } else {
+                            // Backedge: wraps from this cycle's tail to the next cycle's head.
+                            intervals.push((port, 0, cpos, ch.clone()));
+                            intervals.push((port, ppos, last, ch));
+                        }
+                    }
+                    _ => intervals.push((port, ppos, last, ch)),
+                }
+            }
+        }
+
+        let mut by_port: HashMap<u32, Vec<(usize, usize, ChannelID)>> = HashMap::new();
+        for (port, s, e, ch) in intervals {
+            by_port.entry(port).or_default().push((s, e, ch));
+        }
+
+        for (port, ivs) in by_port {
+            for i in 0..ivs.len() {
+                for j in (i + 1)..ivs.len() {
+                    let (s0, e0, ref ch0) = ivs[i];
+                    let (s1, e1, ref ch1) = ivs[j];
+                    if ch0 == ch1 { continue; }
+                    if s0 < e1 && s1 < e0 {
+                        panic!(
+                            "port_assignment: group {} ({}) port {} has overlapping channels \
+                             {:?} [{}..{}] and {:?} [{}..{}] -- two unrelated values would be \
+                             driven onto the same physical port at overlapping times",
+                            gid, gname, port, ch0, s0, e0, ch1, s1, e1,
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub fn assign_ports(
     nodes: &[Box<dyn Node>],
     groups: &[(String, Vec<usize>, Vec<NodeType>)],
@@ -558,10 +683,18 @@ pub fn assign_ports(
         }
     }
 
-    // node -> position in its group's node_ids (defines "forward" vs "backedge")
+    // Each group's node_ids reordered to match its actual fixed hardware
+    // pipeline stage sequence (see `canonical_stage_order`) -- every
+    // position-sensitive computation below uses THIS order, never the raw
+    // `node_ids` insertion order.
+    let stage_order: Vec<Vec<usize>> = groups.iter()
+        .map(|(_, node_ids, nts)| canonical_stage_order(nodes, node_ids, nts))
+        .collect();
+
+    // node -> position in its group's stage order (defines "forward" vs "backedge")
     let mut node_to_pos: HashMap<usize, usize> = HashMap::new();
-    for (_gid, (_, node_ids, _)) in groups.iter().enumerate() {
-        for (pos, &nid) in node_ids.iter().enumerate() {
+    for order in &stage_order {
+        for (pos, &nid) in order.iter().enumerate() {
             node_to_pos.insert(nid, pos);
         }
     }
@@ -703,6 +836,11 @@ pub fn assign_ports(
     // via group-level edges and forbid those for forward internal edges
     // that span across them.
     for (gid, (_, node_ids, _)) in groups.iter().enumerate() {
+        // Shadow the raw insertion-order node_ids with this group's actual
+        // hardware stage order for every position-sensitive computation
+        // below (see `canonical_stage_order`).
+        let node_ids = &stage_order[gid];
+
         // Pre-compute group-level I/O ports per position within the group.
         // These are ports committed by the bipartite coloring that cannot
         // be moved. A forward internal edge from pos P to pos C must not
@@ -816,6 +954,10 @@ pub fn assign_ports(
             }
         }
     }
+
+    validate_port_intervals(
+        nodes, groups, &stage_order, &ch_to_port, &ch_consumer, &node_to_group, &node_to_pos,
+    );
 
     PortAssignment { ch_to_port, ch_to_dst }
 }
