@@ -2391,13 +2391,15 @@ attachHover(origNodeEls, el => {{
     /// ensure_port_safe prefix `run_phased_placement_with_options` uses
     /// internally. Before downtiling, it also runs the same
     /// `push_straddling_bufferize_to_consumer` /
-    /// `push_straddling_broadcast_to_consumer` /
-    /// `insert_rank3_bufferize_at_phase_boundaries` prelude that function
-    /// runs, using a placeholder phase list (one color per phase, ascending
-    /// color id) since the real order isn't known yet. That smoothing
-    /// matters: without it, boundary-straddling nodes (e.g. a `Bufferize`'s
-    /// own internal token-feedback loop landing in a different color than
-    /// the `Bufferize` itself) show up as spurious bidirectional
+    /// `push_straddling_broadcast_to_consumer` prelude that function runs
+    /// (no longer including `insert_rank3_bufferize_at_phase_boundaries` —
+    /// that boundary-Bufferize insertion isn't needed now that
+    /// `order_index`/carryover tile reservation handle cross-phase timing
+    /// directly), using a placeholder phase list (one color per phase,
+    /// ascending color id) since the real order isn't known yet. That
+    /// smoothing matters: without it, boundary-straddling nodes (e.g. a
+    /// `Bufferize`'s own internal token-feedback loop landing in a
+    /// different color than the `Bufferize` itself) show up as spurious bidirectional
     /// cross-color edges that aren't real data dependencies between
     /// phases — confirmed directly against this function's own first test
     /// graph, where skipping this smoothing produced 9 bidirectional color
@@ -2434,7 +2436,6 @@ attachHover(origNodeEls, el => {{
 
         push_straddling_bufferize_to_consumer(&mut nodes, &placeholder_phases);
         push_straddling_broadcast_to_consumer(&mut nodes, &placeholder_phases);
-        insert_rank3_bufferize_at_phase_boundaries(&mut nodes, &placeholder_phases);
 
         let mut graph = Downtiler::downtile(nodes, hardware_tile_size, par_factor);
         graph = SiluToExpPass::run(graph);
@@ -2767,8 +2768,6 @@ attachHover(origNodeEls, el => {{
 
         push_straddling_bufferize_to_consumer(&mut nodes, &phases);
         push_straddling_broadcast_to_consumer(&mut nodes, &phases);
-        let n_r3 = insert_rank3_bufferize_at_phase_boundaries(&mut nodes, &phases);
-        println!("Inserted {} rank-3 Bufferize nodes at phase boundaries (pre-downtile)", n_r3);
 
         let pre_dt = PreDowntileGraph::extract(&nodes);
 
