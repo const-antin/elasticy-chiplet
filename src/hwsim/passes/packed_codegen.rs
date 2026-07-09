@@ -979,7 +979,7 @@ fn emit_meta_union(meta: &MetaCfg) -> (String, bool) {
 fn emit_compute_union(c: &ComputeCfg) -> String {
     match c {
         ComputeCfg::UnaryMap{opc_tok,input_idx,output_idx, constant} =>
-            format!("tagged Valid (tagged Tag_UnaryMap UnaryMapConfig {{ opc: {}, input_idx: {}, output_idx: {}, constant: {} }})", opc_tok, bsv_i32(*input_idx), bsv_i32(*output_idx), bsv_bf16(*constant)),
+            format!("tagged Valid (tagged Tag_UnaryMap UnaryMapConfig {{ input_idx: {}, output_idx: {} }})", bsv_i32(*input_idx), bsv_i32(*output_idx)),
         ComputeCfg::BinaryMap{opc_tok,input_idx,output_idx} => {
             let lst = bsv_list(&[bsv_i32(input_idx[0]), bsv_i32(input_idx[1])]);
             format!("tagged Valid (tagged Tag_BinaryMap BinaryMapConfig {{ opc: {}, input_idx: vecFromListPad({}, 0), output_idx: {} }})", opc_tok, lst, bsv_i32(*output_idx))
@@ -996,13 +996,13 @@ fn emit_compute_union(c: &ComputeCfg) -> String {
 fn emit_io_union(c: &IOCfg) -> (String, bool) {
     let result = match c {
         IOCfg::ARLinear{output_idx, tensor_shape, out_shape, stride, transposed, file_path_id, ragged, ragged_file_path_id} =>
-            format!("tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{{ output_idx: {}, tensor_shape: {}, out_shape: {}, stride: {}, transposed: false, file_path_id: {}, ragged: {}, ragged_file_path_id: {}}})",
+            format!("tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{{ output_idx: {}, tensor_shape: {}, out_shape: {}, stride: {}, transposed: False, file_path_id: {}, ragged: {}, ragged_file_path_id: {}}})",
                 bsv_i32(*output_idx), bsv_vec_sym(&tensor_shape), bsv_vec_sym(&out_shape), bsv_vec_sym(&stride), bsv_i32(*file_path_id), bsv_ragged(&ragged), bsv_i32(*ragged_file_path_id)),
         IOCfg::ARDynamic{output_idx, pulse_in_idx, tensor_shape, out_shape, stride, transposed, file_path_id, trigger_rank} =>
             format!("tagged Valid (tagged Tag_AR_Dynamic AR_DynCfg{{output_idx: {}, pulse_in_idx: {}, tensor_shape: {}, out_shape: {}, stride: {}, transposed: false, file_path_id: {}, trigger_rank: {}}})",
                 bsv_i32(*output_idx), bsv_i32(*pulse_in_idx), bsv_vec_sym(&tensor_shape), bsv_vec_sym(&out_shape), bsv_vec_sym(&stride), bsv_i32(*file_path_id), bsv_i32(*trigger_rank)),
         IOCfg::ARRandom{output_idx, addr_in_idx, transposed, base_addr, file_path_id, scale_row, scale_col} =>
-            format!("tagged Valid (tagged Tag_AR_Random AR_RandCfg{{output_idx: {}, addr_in_idx: {}, transposed: false, base_addr: {}, file_path_id: {}, scale_row: {}, scale_col: {}}})",
+            format!("tagged Valid (tagged Tag_AR_Random AR_RandCfg{{output_idx: {}, addr_in_idx: {}, transposed: False, base_addr: {}, file_path_id: {}, scale_row: {}, scale_col: {}}})",
                 bsv_i32(*output_idx), bsv_i32(*addr_in_idx), bsv_i32(*base_addr), bsv_i32(*file_path_id), bsv_i32(*scale_row), bsv_i32(*scale_col)),
         IOCfg::AWLinear{input_idx, tensor_shape, file_path_id} =>
             format!("tagged Valid (tagged Tag_AW_Linear AW_LinearCfg{{input_idx: {}, tensor_shape: {}, file_path_id: {}}})",
@@ -1032,8 +1032,7 @@ fn emit_pmu_union(c: &PMUCfg) -> String {
             format!("tagged Valid (tagged Tag_Bufferize BufferizeConfig {{ \
                 rank: {rk}, data_input_idx: {di}, token_output_idx: {to}, \
                 token_input_idx: {ti}, data_output_idx: {do_}, \
-                storage_limit: {sl}, evict_priority: {ep}, \
-                accum_rank: tagged Invalid, self_loop_repeat: 0 }})",
+                storage_limit: {sl}, evict_priority: {ep}}})",
                 rk  = bsv_u32(*rank),
                 di  = bsv_i32(*data_input_idx),
                 to  = bsv_i32(*token_output_idx),
@@ -1463,10 +1462,15 @@ impl ConvertPackedToDynamicBluespecPass {
                 }
             }
 
-            // node index -> position within its group (must match port_assignment’s rule)
+            // node index -> position within its group. MUST use the same
+            // canonical hardware-stage order as port_assignment::assign_ports
+            // (raw node_ids reflects packing-time insertion order, not the
+            // template's fixed role sequence -- see canonical_stage_order),
+            // or a same-group self-loop/backedge can be misclassified as a
+            // purely-internal edge and silently dropped from `targets`.
             let mut node_to_pos: HashMap<usize, usize> = HashMap::new();
-            for (_gid, (_, node_ids, _)) in groups.iter().enumerate() {
-                for (pos, &nid) in node_ids.iter().enumerate() {
+            for (_gid, (_, node_ids, group_nts)) in groups.iter().enumerate() {
+                for (pos, &nid) in port_assignment::canonical_stage_order(nodes, node_ids, group_nts).iter().enumerate() {
                     node_to_pos.insert(nid, pos);
                 }
             }

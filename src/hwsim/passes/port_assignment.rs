@@ -24,7 +24,7 @@ use crate::hwsim::passes::packed_packing::node_to_nodetype;
 /// fields. Every position-sensitive computation in `assign_ports` (which
 /// port is "occupied" when, what a forward edge may safely reuse) must
 /// agree with this same order, or it reasons about the wrong stage.
-fn canonical_stage_order(
+pub fn canonical_stage_order(
     nodes: &[Box<dyn Node>],
     node_ids: &[usize],
     nts: &[NodeType],
