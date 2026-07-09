@@ -2232,15 +2232,40 @@ attachHover(origNodeEls, el => {{
     /// phase would overflow some tile type, close out the current merged
     /// phase and start a new one with it.
     ///
+    /// `carry_over_intervals` are the tiles a merge decision here can't see
+    /// otherwise: each `(start_pos, end_pos, tile_type)` is one group whose
+    /// value is produced at pre-merge phase index `start_pos` and still
+    /// needed (directly or transitively, per `expand_blocked_phases`'s same
+    /// "physically resident on its tile the whole time" reasoning) at
+    /// `end_pos` — so it occupies a tile of `tile_type` in every merged
+    /// phase from wherever `start_pos` lands through wherever `end_pos`
+    /// lands, not just its own native demand. Without this, merging greedily
+    /// against `fabric_capacity` alone can size a phase right up to the
+    /// limit using only native demand, and then a carry-over tile arriving
+    /// from an earlier phase pushes it over — discovered only at placement
+    /// time, once earlier phases are already placed, by which point the
+    /// whole phase has to be dropped rather than resized. Since which colors
+    /// block into which others is known upfront from the graph (independent
+    /// of how phases end up merged), folding it into the merge decision
+    /// itself avoids ever proposing an infeasible phase.
+    ///
+    /// A phase-start position's carry-over load only depends on where the
+    /// phase *starts* (which earlier-originated intervals are still open at
+    /// that point), not on how far it's later extended — an interval that
+    /// starts before this phase and ends after it started needs the tile
+    /// reserved for this phase's entire eventual span regardless. So it's
+    /// computed once when a new phase opens and held fixed while it grows.
+    ///
     /// Never reorders phases, only merges adjacent ones, so the DAG's
-    /// dependency order is preserved. A single phase whose own demand
-    /// already exceeds `fabric_capacity` is passed through unchanged as its
-    /// own group rather than dropped or silently truncated — downstream
-    /// placement is responsible for failing loudly on it, same as today.
+    /// dependency order is preserved. A single phase whose own demand (native
+    /// + carry-over) already exceeds `fabric_capacity` is passed through
+    /// unchanged as its own group rather than dropped or silently truncated
+    /// — downstream placement is responsible for failing loudly on it.
     fn phase_concat(
         phases: &[(String, Vec<usize>)],
         demand_per_color: &HashMap<usize, HashMap<TileType, usize>>,
         fabric_capacity: &HashMap<TileType, usize>,
+        carry_over_intervals: &[(usize, usize, TileType)],
     ) -> Vec<(String, Vec<usize>)> {
         fn phase_demand(
             colors: &[usize],
@@ -2261,29 +2286,49 @@ attachHover(origNodeEls, el => {{
             colors.iter().map(|c| format!("color_{c}")).collect::<Vec<_>>().join("_")
         }
 
+        // Per-type count of carry-over tiles a phase starting at pre-merge
+        // index `s` inherits: intervals that originated strictly before `s`
+        // (an earlier, already-closed phase) and aren't yet fully consumed
+        // (end_pos >= s).
+        fn carry_over_arriving(
+            s: usize,
+            carry_over_intervals: &[(usize, usize, TileType)],
+        ) -> HashMap<TileType, usize> {
+            let mut d: HashMap<TileType, usize> = HashMap::new();
+            for &(start, end, ty) in carry_over_intervals {
+                if start < s && end >= s {
+                    *d.entry(ty).or_insert(0) += 1;
+                }
+            }
+            d
+        }
+
         let mut result: Vec<(String, Vec<usize>)> = Vec::new();
         let mut current_colors: Vec<usize> = Vec::new();
-        let mut current_demand: HashMap<TileType, usize> = HashMap::new();
+        let mut current_native_demand: HashMap<TileType, usize> = HashMap::new();
+        let mut phase_start_pos: usize = 0;
 
-        for (_, colors) in phases {
+        for (pos, (_, colors)) in phases.iter().enumerate() {
             let this_demand = phase_demand(colors, demand_per_color);
 
-            let mut trial = current_demand.clone();
+            let mut trial_native = current_native_demand.clone();
             for (&ty, &cnt) in &this_demand {
-                *trial.entry(ty).or_insert(0) += cnt;
+                *trial_native.entry(ty).or_insert(0) += cnt;
             }
-            let overflow = trial.iter().any(|(ty, &need)| {
-                need > fabric_capacity.get(ty).copied().unwrap_or(0)
+            let carry = carry_over_arriving(phase_start_pos, carry_over_intervals);
+            let overflow = trial_native.iter().any(|(ty, &need)| {
+                need + carry.get(ty).copied().unwrap_or(0) > fabric_capacity.get(ty).copied().unwrap_or(0)
             });
 
             if overflow && !current_colors.is_empty() {
                 result.push((merged_name(&current_colors), std::mem::take(&mut current_colors)));
-                current_demand = HashMap::new();
+                current_native_demand = HashMap::new();
+                phase_start_pos = pos;
             }
 
             current_colors.extend(colors.iter().copied());
             for (&ty, &cnt) in &this_demand {
-                *current_demand.entry(ty).or_insert(0) += cnt;
+                *current_native_demand.entry(ty).or_insert(0) += cnt;
             }
         }
 
@@ -2306,7 +2351,7 @@ attachHover(origNodeEls, el => {{
         ].into_iter().collect();
         let fabric_capacity: HashMap<TileType, usize> = [(TileType::CU, 10usize)].into_iter().collect();
 
-        let merged = phase_concat(&phases, &demand_per_color, &fabric_capacity);
+        let merged = phase_concat(&phases, &demand_per_color, &fabric_capacity, &[]);
 
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0].1, vec![1, 2]);
@@ -2327,7 +2372,7 @@ attachHover(origNodeEls, el => {{
         // capacity 8: phases 1+2 fit (4+4=8); phase 3 would overflow (8+4=12>8).
         let fabric_capacity: HashMap<TileType, usize> = [(TileType::CU, 8usize)].into_iter().collect();
 
-        let merged = phase_concat(&phases, &demand_per_color, &fabric_capacity);
+        let merged = phase_concat(&phases, &demand_per_color, &fabric_capacity, &[]);
 
         assert_eq!(merged.len(), 2);
         assert_eq!(merged[0].1, vec![1, 2]);
@@ -2351,7 +2396,7 @@ attachHover(origNodeEls, el => {{
         ].into_iter().collect();
         let fabric_capacity: HashMap<TileType, usize> = [(TileType::CU, 6usize)].into_iter().collect();
 
-        let merged = phase_concat(&phases, &demand_per_color, &fabric_capacity);
+        let merged = phase_concat(&phases, &demand_per_color, &fabric_capacity, &[]);
 
         // 1 alone (5) fits; 1+2 (10) overflows 6, so 2 starts a new phase;
         // 2+3 (5+1=6) fits exactly.
@@ -2373,9 +2418,56 @@ attachHover(origNodeEls, el => {{
         ].into_iter().collect();
         let fabric_capacity: HashMap<TileType, usize> = [(TileType::CU, 8usize)].into_iter().collect();
 
-        let merged = phase_concat(&phases, &demand_per_color, &fabric_capacity);
+        let merged = phase_concat(&phases, &demand_per_color, &fabric_capacity, &[]);
 
         assert_eq!(merged, vec![("color_1".to_string(), vec![1usize])]);
+    }
+
+    #[test]
+    fn phase_concat_accounts_for_carry_over_when_deciding_to_merge() {
+        // Colors 1..4, each demanding 4 CU on an 8-CU fabric. Without any
+        // carry-over, native demand alone would greedily merge 1+2 (8, fits
+        // exactly) then 3+4 (8, fits exactly) — two phases.
+        //
+        // But a group native to color 1's phase blocks all the way through
+        // to color 3 (pre-merge position 2): once colors 1+2 close out as a
+        // phase starting at position 0, any phase starting at position 1
+        // (color 2 alone, if not merged with 1) or later up through position
+        // 2 must additionally reserve 1 CU tile for that carry-over. Here
+        // colors 1+2 merge fine (the carry-over's own interval starts AT
+        // position 0, so it isn't "arriving" into that phase at all — it's
+        // native there). The next phase, starting at position 2 (color 3),
+        // inherits it: 4 (color 3's own demand) + 1 (carry-over) + color 4's
+        // 4 would be 9 > 8, so 3 and 4 must NOT merge, even though native
+        // demand alone (4+4=8) would fit.
+        let phases = vec![
+            ("color_1".to_string(), vec![1usize]),
+            ("color_2".to_string(), vec![2usize]),
+            ("color_3".to_string(), vec![3usize]),
+            ("color_4".to_string(), vec![4usize]),
+        ];
+        let demand_per_color: HashMap<usize, HashMap<TileType, usize>> = [
+            (1usize, [(TileType::CU, 4usize)].into_iter().collect()),
+            (2usize, [(TileType::CU, 4usize)].into_iter().collect()),
+            (3usize, [(TileType::CU, 4usize)].into_iter().collect()),
+            (4usize, [(TileType::CU, 4usize)].into_iter().collect()),
+        ].into_iter().collect();
+        let fabric_capacity: HashMap<TileType, usize> = [(TileType::CU, 8usize)].into_iter().collect();
+        // A group native to pre-merge position 0 (color 1) blocks through to
+        // pre-merge position 2 (color 3).
+        let carry_over_intervals: Vec<(usize, usize, TileType)> = vec![(0, 2, TileType::CU)];
+
+        let merged = phase_concat(&phases, &demand_per_color, &fabric_capacity, &carry_over_intervals);
+
+        assert_eq!(merged.len(), 3);
+        assert_eq!(merged[0].1, vec![1, 2]);
+        assert_eq!(merged[1].1, vec![3]);
+        assert_eq!(merged[2].1, vec![4]);
+
+        // Sanity check: without the carry-over interval, 3+4 would merge.
+        let merged_no_carry = phase_concat(&phases, &demand_per_color, &fabric_capacity, &[]);
+        assert_eq!(merged_no_carry.len(), 2);
+        assert_eq!(merged_no_carry[1].1, vec![3, 4]);
     }
 
     /// Build the dependency DAG over a step program's colors (contexts) and
@@ -2410,7 +2502,7 @@ attachHover(origNodeEls, el => {{
         pb_file: &str,
         par_factor: usize,
         options: GraphLoadOptions,
-    ) -> (Vec<(String, Vec<usize>)>, HashMap<usize, HashMap<TileType, usize>>) {
+    ) -> (Vec<(String, Vec<usize>)>, HashMap<usize, HashMap<TileType, usize>>, Vec<(usize, usize, TileType)>) {
         let hardware_tile_size = 16;
 
         let (mut nodes, op_groups) = load_graph_before_downtile_with_groups_and_options(pb_file, options);
@@ -2510,13 +2602,34 @@ attachHover(origNodeEls, el => {{
             group_order.iter().map(|&gi| &groups[gi]).collect::<Vec<_>>()
         );
 
-        let phases = group_order.into_iter().map(|gi| {
+        let phases: Vec<(String, Vec<usize>)> = group_order.into_iter().map(|gi| {
             let colors = groups[gi].clone();
             let name = colors.iter().map(|c| format!("color_{c}")).collect::<Vec<_>>().join("_");
             (name, colors)
         }).collect();
 
-        (phases, demand_per_color)
+        // For phase_concat: which pre-merge phase index each color lands in,
+        // and, per group that directly blocks into another color, the
+        // interval [home_pos, furthest_blocked_pos] its tile must stay
+        // reserved across -- independent of how phase_concat later merges
+        // phases together (see phase_concat's own doc comment).
+        let ctx_to_phase_pos: HashMap<usize, usize> = phases.iter().enumerate()
+            .flat_map(|(pos, (_, colors))| colors.iter().map(move |&c| (c, pos)))
+            .collect();
+        let mut carry_over_intervals: Vec<(usize, usize, TileType)> = Vec::new();
+        for (&gid, blocked_ctxs) in &cross_blocked {
+            let Some(&home_pos) = ctx_to_phase_pos.get(&group_ctxs[gid]) else { continue };
+            let furthest_pos = blocked_ctxs.iter()
+                .filter_map(|bc| ctx_to_phase_pos.get(bc).copied())
+                .filter(|&bp| bp != home_pos)
+                .max();
+            if let Some(fp) = furthest_pos {
+                let (lo, hi) = if home_pos < fp { (home_pos, fp) } else { (fp, home_pos) };
+                carry_over_intervals.push((lo, hi, extracted_groups[gid].tile_type));
+            }
+        }
+
+        (phases, demand_per_color, carry_over_intervals)
     }
 
     /// Automatically derive a phase order from the graph's own color
@@ -2526,7 +2639,7 @@ attachHover(origNodeEls, el => {{
     /// required. Also produces `run_phased_placement_with_options`'s
     /// existing `write_phase_graph_html` visualization as a side effect.
     fn run_dag_scheduled_placement(pb_file: &str, par_factor: usize, options: GraphLoadOptions) {
-        let (owned_phases, _demand_per_color) = derive_topological_phases(pb_file, par_factor, options.clone());
+        let (owned_phases, _demand_per_color, _carry_over_intervals) = derive_topological_phases(pb_file, par_factor, options.clone());
         let phases: Vec<(&str, Vec<usize>)> = owned_phases.iter()
             .map(|(name, ctxs)| (name.as_str(), ctxs.clone()))
             .collect();
@@ -2550,9 +2663,9 @@ attachHover(origNodeEls, el => {{
     /// `run_dag_scheduled_placement`'s own (unconcatenated) output for the
     /// same graph.
     fn run_concat_scheduled_placement(pb_file: &str, par_factor: usize, options: GraphLoadOptions) {
-        let (phases, demand_per_color) = derive_topological_phases(pb_file, par_factor, options.clone());
+        let (phases, demand_per_color, carry_over_intervals) = derive_topological_phases(pb_file, par_factor, options.clone());
         let fabric_capacity = placer::default_fabric().type_counts();
-        let concatenated = phase_concat(&phases, &demand_per_color, &fabric_capacity);
+        let concatenated = phase_concat(&phases, &demand_per_color, &fabric_capacity, &carry_over_intervals);
 
         println!(
             "\nphase_concat: {} phases -> {} phases ({} fewer)",
@@ -3085,7 +3198,15 @@ attachHover(origNodeEls, el => {{
                 );
             }
 
-            // Verify native groups fit on the reduced fabric
+            // Verify native groups fit on the reduced fabric. This should
+            // never trigger for a phase list that came out of phase_concat
+            // (it now accounts for exactly this carry-over when deciding
+            // whether to merge colors together — see phase_concat's doc
+            // comment) or a hand-written phases list sized against the raw
+            // fabric only. If it does, some upstream phase boundary is
+            // wrong: fail loudly rather than silently dropping this phase's
+            // groups (they'd end up with no placement and `tagged Invalid`
+            // in the generated Bluespec, which is far harder to notice).
             let reduced_counts = phase_fabric.type_counts();
             let mut fits = true;
             for (&ty, &need) in &native_demand {
@@ -3097,8 +3218,13 @@ attachHover(origNodeEls, el => {{
                 }
             }
             if !fits {
-                println!("  SKIPPING — phase doesn't fit on reduced fabric");
-                continue;
+                panic!(
+                    "Phase '{phase_name}' (contexts {:?}) does not fit on the reduced fabric \
+                     (native demand {:?}, {} carry-over tile(s) reserved from earlier phases). \
+                     This phase's boundary should have been rejected before placement -- \
+                     see phase_concat.",
+                    ctx_set, native_demand, reserved_positions.len(),
+                );
             }
 
             let output_name = format!("{base}_p{par_factor}{output_suffix}_{phase_name}");
