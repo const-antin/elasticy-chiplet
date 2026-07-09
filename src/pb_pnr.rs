@@ -4260,24 +4260,36 @@ attachHover(origNodeEls, el => {{
 
     // ========================== AW/AR phase-boundary variant ==============
 
-    /// Replace cross-phase direct channel connections with AW → AR pairs
-    /// Move Bufferize nodes (and their token-loop partners) that straddle
-    /// phase boundaries into the consumer's phase.  Must run before
-    /// `propagate_out_shapes` so that the AR shapes reflect the pre-Bufferize
-    /// stream, and before `insert_aw_ar_at_phase_boundaries`.
+    /// Detects Bufferize nodes whose data output feeds a consumer in a
+    /// different phase than the Bufferize's own (creation) phase, and
+    /// reports them — but does NOT reassign their context.
+    ///
+    /// A Bufferize holds a value from whenever its producer writes it (its
+    /// own creation phase) until whenever its consumer actually reads it,
+    /// however much later that is. This function used to push a straddling
+    /// Bufferize's context forward to match its consumer's phase, which
+    /// breaks exactly the property that matters: the Bufferize would then
+    /// have no placement slot during its own creation phase (when the
+    /// write actually happens), and `detect_cross_context_blocking` would
+    /// end up flagging the *producer's* tile as needing cross-phase
+    /// reservation instead of the Bufferize's own tile — the one actually
+    /// holding the long-lived value. Confirmed against a real case in the
+    /// swiglu example: a Bufferize created in the first phase and drained
+    /// in the last phase was getting pushed all the way to the last phase,
+    /// leaving nothing reserved for it during the first phase or any phase
+    /// in between. Keeping it anchored at its creation phase instead lets
+    /// `expand_blocked_phases`'s existing transitive reservation cover the
+    /// full interval, from creation through to wherever it's drained.
     fn push_straddling_bufferize_to_consumer(
         graph: &mut Vec<Box<dyn Node>>,
         phases: &[(&str, Vec<usize>)],
     ) {
         use crate::hwsim::graph::nodes::Bufferize;
-        use crate::hwsim::passes::downtiler::compute_token_channels;
 
         let mut ctx_to_phase: HashMap<usize, usize> = HashMap::new();
         for (pi, (_, ctxs)) in phases.iter().enumerate() {
             for &c in ctxs { ctx_to_phase.insert(c, pi); }
         }
-
-        let token_chs = compute_token_channels(graph.as_slice());
 
         let mut ch_to_consumer: HashMap<ChannelID, usize> = HashMap::new();
         for (i, n) in graph.iter().enumerate() {
@@ -4285,8 +4297,6 @@ attachHover(origNodeEls, el => {{
                 ch_to_consumer.insert(ch, i);
             }
         }
-
-        let mut reassignments: Vec<(usize, usize)> = Vec::new();
 
         for (buf_idx, node) in graph.iter().enumerate() {
             let buf = match node.as_any().downcast_ref::<Bufferize>() {
@@ -4297,52 +4307,19 @@ attachHover(origNodeEls, el => {{
             let buf_phase = ctx_to_phase.get(&buf_ctx).copied().unwrap_or(usize::MAX);
             if buf_phase == usize::MAX { continue; }
 
-            let mut consumer_ctx = None;
             for ch in &buf.data_outputs {
                 if let Some(&cidx) = ch_to_consumer.get(ch) {
                     let cctx = graph[cidx].get_meta().context.unwrap_or(0);
                     let cphase = ctx_to_phase.get(&cctx).copied().unwrap_or(usize::MAX);
                     if cphase != buf_phase && cphase != usize::MAX {
-                        consumer_ctx = Some(cctx);
+                        println!(
+                            "  Bufferize {} stays anchored at its creation phase {} (ctx {}) — spans forward to consumer phase {} (ctx {}); expand_blocked_phases reserves the tile for the full interval",
+                            buf_idx, buf_phase, buf_ctx, cphase, cctx,
+                        );
                         break;
                     }
                 }
             }
-
-            let target_ctx = match consumer_ctx {
-                Some(c) => c,
-                None => continue,
-            };
-
-            println!(
-                "  Bufferize push: Bufferize {} (ctx {}) straddles into consumer ctx {} — reassigning",
-                buf_idx, buf_ctx, target_ctx,
-            );
-            reassignments.push((buf_idx, target_ctx));
-
-            let mut queue: Vec<ChannelID> = buf.token_outputs.clone();
-            let mut visited: std::collections::HashSet<usize> = std::collections::HashSet::new();
-            while let Some(ch) = queue.pop() {
-                if !token_chs.contains(&ch) { continue; }
-                if let Some(&cidx) = ch_to_consumer.get(&ch) {
-                    if !visited.insert(cidx) { continue; }
-                    if graph[cidx].as_any().downcast_ref::<Bufferize>().is_some() {
-                        continue;
-                    }
-                    println!(
-                        "    also reassigning token-loop node {} (ctx {:?}) → ctx {}",
-                        cidx, graph[cidx].get_meta().context, target_ctx,
-                    );
-                    reassignments.push((cidx, target_ctx));
-                    for out_ch in graph[cidx].get_outputs() {
-                        queue.push(out_ch);
-                    }
-                }
-            }
-        }
-
-        for (idx, new_ctx) in reassignments {
-            graph[idx].get_meta_mut().context = Some(new_ctx);
         }
     }
 
