@@ -2575,6 +2575,27 @@ attachHover(origNodeEls, el => {{
         );
     }
 
+    macro_rules! concat_scheduled_placement_test {
+        ($name:ident, $pb:expr) => {
+            #[test]
+            fn $name() {
+                run_concat_scheduled_placement($pb, 1, GraphLoadOptions::default());
+            }
+        };
+    }
+
+    concat_scheduled_placement_test!(concat_scheduled_placement_full_decode_stitched_tile_d_512, "../examples/full_decode_stitched/tile_d_512/full_decoder_tile_d_512.pb");
+    concat_scheduled_placement_test!(concat_scheduled_placement_full_decode_unstitched_attention_tile_d_32, "../examples/full_decode_unstitched/tile_d_32/full_attention_tile_d_32.pb");
+    concat_scheduled_placement_test!(concat_scheduled_placement_full_decode_unstitched_swiglu_tile_d_32, "../examples/full_decode_unstitched/tile_d_32/full_swiglu_tile_d_32.pb");
+    concat_scheduled_placement_test!(concat_scheduled_placement_full_decode_unstitched_layernorm_first_two_tile_d_32, "../examples/full_decode_unstitched/tile_d_32/layernorm_first_two_tile_d_32.pb");
+    concat_scheduled_placement_test!(concat_scheduled_placement_full_decode_unstitched_attention_tile_d_512, "../examples/full_decode_unstitched/tile_d_512/full_attention_tile_d_512.pb");
+    concat_scheduled_placement_test!(concat_scheduled_placement_full_decode_unstitched_swiglu_tile_d_512, "../examples/full_decode_unstitched/tile_d_512/full_swiglu_tile_d_512.pb");
+    concat_scheduled_placement_test!(concat_scheduled_placement_full_decode_unstitched_layernorm_first_two_tile_d_512, "../examples/full_decode_unstitched/tile_d_512/layernorm_first_two_tile_d_512.pb");
+    concat_scheduled_placement_test!(concat_scheduled_placement_simple_decode_unstitched_attention_layernorm_tile_d_32, "../examples/simple_decode_unstitched/tile_d_32/attention_layernorm_tile_d_32.pb");
+    concat_scheduled_placement_test!(concat_scheduled_placement_simple_decode_unstitched_swiglu_tile_d_32, "../examples/simple_decode_unstitched/tile_d_32/swiglu_tile_d_32.pb");
+    concat_scheduled_placement_test!(concat_scheduled_placement_simple_decode_unstitched_attention_layernorm_tile_d_512, "../examples/simple_decode_unstitched/tile_d_512/attention_layernorm_tile_d_512.pb");
+    concat_scheduled_placement_test!(concat_scheduled_placement_simple_decode_unstitched_swiglu_tile_d_512, "../examples/simple_decode_unstitched/tile_d_512/swiglu_tile_d_512.pb");
+
     /// Run per-phase placement: group protobuf contexts into phases,
     /// then place each phase independently on the given fabric.
     ///
