@@ -767,8 +767,11 @@ module mkVCInputUnit#(Integer initial_credit, Int#(32) x, Int#(32) y, Int#(32) c
 
     method ActionValue#(VCDataFlit) get_next();
         data_in.deq;
+        ChannelMessage cm = unpack(data_in.first.data);
         return VCDataFlit {
-            vc: vc_id, data: data_in.first.data,
+            vc: vc_id,                        // source output port i (unchanged)
+            eject_port: pack(cm.id.pid),      // destination input port j = target gpid.pid
+            data: data_in.first.data,
             src_x: xl, src_y: yl,
             x: data_in.first.x, y: data_in.first.y
         };
@@ -837,7 +840,9 @@ module mkVCOutputUnit#(Int#(32) x, Int#(32) y, Integer num_credits, VCID vc_id, 
         data_out.deq;
         if (!vc_data_is_credit_free(data.data))
             credit_fifo.enq(VCCreditFlit {
-                vc: vc_id, src_x: xl, src_y: yl,
+                vc: vc_id,
+                eject_port: data.vc,   // return credit to the source's output port i (data flit's vc)
+                src_x: xl, src_y: yl,
                 x: data.src_x, y: data.src_y, data: ?
             });
         stats_active <= True;
