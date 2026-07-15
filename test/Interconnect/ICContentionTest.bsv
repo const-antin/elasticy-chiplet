@@ -29,7 +29,7 @@ typedef 500 N_TILES;
 
 (* synthesize *)
 module mkICContentionTest(Empty);
-    VCInterconnectIfc#(IC_W, IC_H, IC_P) ic <- mkVCInterconnect(valueOf(IC_CR));
+    VCInterconnectIfc#(IC_W, IC_H, IC_P) ic <- mkVCInterconnect(valueOf(IC_CR), 0, 0);
 
     Reg#(UInt#(32)) cc <- mkReg(0);
     rule tick; cc <= cc + 1; endrule

@@ -38,7 +38,12 @@ interface Scheduler#(numeric type num_resources, numeric type num_slots, type co
 endinterface
 
 // Variant that accepts pre-built (potentially synthesized) sub-modules.
+// x_off/y_off shift this scheduler's resources into the larger absolute coordinate
+// grid: reconfig destinations are emitted at (local coords + offset), and incoming
+// absolute target locations are mapped back to local resource indices (loc - offset).
 module mkSchedulerCore#(
+    UInt#(32) x_off,
+    UInt#(32) y_off,
     function Tuple2#(XLoc, YLoc) unit_coords(UInt#(TLog#(num_resources)) idx),
     function UInt#(TLog#(num_resources)) coord_to_idx(Location loc),
     ComputeType my_compute_type
@@ -62,11 +67,14 @@ module mkSchedulerCore#(
     Vector#(num_resources, FIFOF#(SchedulerReadyEntry)) ready_fifos <- replicateM(mkSizedFIFOF(valueOf(5)));
 
     function Tuple2#(XLoc, YLoc) idToGlobalCoords(UInt#(TLog#(num_resources)) idx);
-        return unit_coords(idx);
+        let c = unit_coords(idx);
+        return tuple2(tpl_1(c) + truncate(x_off), tpl_2(c) + truncate(y_off));
     endfunction
 
     function UInt#(TLog#(num_resources)) locationToResourceIdx(Location loc);
-        return coord_to_idx(loc);
+        // Incoming target locations are absolute; map back into this chip's local frame.
+        Location local_loc = Location { x: loc.x - truncate(x_off), y: loc.y - truncate(y_off) };
+        return coord_to_idx(local_loc);
     endfunction
 
     function Vector#(MaxReconfigFragments, ChannelMessage) splitConfigToFrags(config_type cfg);
@@ -79,7 +87,10 @@ module mkSchedulerCore#(
             x: dx, y: dy,
             data: pack(ChannelMessage {
                 body: tagged Tag_Request ChannelMessageRequestType {
-                    location: rq.location },
+                    location: rq.location,
+                    ctr: rq.ctr,
+                    requester_port: rq.requester_port,
+                    target_location: rq.target_location },
                 id: rq.request_id
             })
         };
@@ -93,7 +104,6 @@ module mkSchedulerCore#(
 
     RegFile#(UInt#(TLog#(num_slots)), Maybe#(config_type)) configs <- mkRegFileFull;
     RegFile#(UInt#(TLog#(num_slots)), Bool) marked_as_ready <- mkRegFileFull;
-    RegFile#(UInt#(TLog#(num_slots)), Maybe#(Location)) placements <- mkRegFileFull;
 
     Vector#(num_resources, Reg#(Bool)) resource_busy <- replicateM(mkReg(False));
 
@@ -242,8 +252,8 @@ module mkSchedulerCore#(
                     `DEBUG_SCHEDULER_DISPLAY(("Next config: ", fshow(next_config)));
                     // Set up multi-fragment burst (replaces single-shot enqueue).
                     sched_frag_buf <= splitConfigToFrags(next_config);
-                    sched_frag_dx <= tpl_1(unit_coords(idx));
-                    sched_frag_dy <= tpl_2(unit_coords(idx));
+                    sched_frag_dx <= tpl_1(idToGlobalCoords(idx));
+                    sched_frag_dy <= tpl_2(idToGlobalCoords(idx));
                     sched_frag_idx <= 0;
                     sched_frag_pending <= True;
                     resource_busy[idx] <= True;
@@ -289,11 +299,11 @@ module mkSchedulerCore#(
         let ri = tpl_1(fs);
         let slot = tpl_2(fs);
         let port = tpl_3(fs);
-        let coords = idToGlobalCoords(ri);
 
         if (pending_request[port].sub(slot) matches tagged Valid .rq) begin
-            `DEBUG_SCHEDULER_DISPLAY(("flush_pending: forwarding buffered request port ", port, " to (", tpl_1(coords), ",", tpl_2(coords), ")"));
-            pending_flush_fifo.enq(packRequest(rq, tpl_1(coords), tpl_2(coords)));
+            // Forward to the target location carried in the buffered request.
+            `DEBUG_SCHEDULER_DISPLAY(("flush_pending: forwarding buffered request port ", port, " to (", rq.target_location.x, ",", rq.target_location.y, ")"));
+            pending_flush_fifo.enq(packRequest(rq, rq.target_location.x, rq.target_location.y));
             pending_request[port].upd(slot, tagged Invalid);
         end
 
@@ -351,31 +361,29 @@ module mkSchedulerCore#(
                 if (allocated matches tagged Valid .v) begin
                     if (to_fabric_fifo.notFull) begin
                         request_from_ic.deq;
-                        let coords = idToGlobalCoords(v);
-                        to_fabric_fifo.enq(packRequest(rq_type, tpl_1(coords), tpl_2(coords)));
+                        // Route to the target location carried in the request (from the requester's config target).
+                        to_fabric_fifo.enq(packRequest(rq_type, rq_type.target_location.x, rq_type.target_location.y));
                     end
                 end else begin
                     request_from_ic.deq;
                     pending_request[id.pid].upd(sid_slot, tagged Valid rq_type);
                     if (!is_ready) begin
                         marked_as_ready.upd(truncate(id.sid.id), True);
-                        let placement = placements.sub(truncate(id.sid.id));
                         let z = sid_order_index.sub(sid_slot);
                         let entry = tuple3(id, ready_counter, z);
                         ready_counter <= ready_counter + 1;
-                        if (placement matches tagged Valid .loc) begin
-                            let ri = locationToResourceIdx(loc);
-                            if (order_eligible(ri, z)) begin
-                                if (ready_fifos[ri].notFull)
-                                    ready_fifos[ri].enq(entry);
-                            end else begin
-                                if (free_order_slot[ri] matches tagged Valid .j) begin
-                                    order_waiting[ri][j] <= tagged Valid entry;
-                                    order_waiting_count <= order_waiting_count + 1;
-                                    `DEBUG_SCHEDULER_DISPLAY(("handle_request: SID ", id.sid.id, " order-blocked on resource ", ri, ", buffered in order_waiting[", j, "]"));
-                                end else
-                                    `DEBUG_SCHEDULER_DISPLAY(("FATAL: order_waiting full for resource ", ri));
-                            end
+                        // Target location comes from the request (the requester's config target).
+                        let ri = locationToResourceIdx(rq_type.target_location);
+                        if (order_eligible(ri, z)) begin
+                            if (ready_fifos[ri].notFull)
+                                ready_fifos[ri].enq(entry);
+                        end else begin
+                            if (free_order_slot[ri] matches tagged Valid .j) begin
+                                order_waiting[ri][j] <= tagged Valid entry;
+                                order_waiting_count <= order_waiting_count + 1;
+                                `DEBUG_SCHEDULER_DISPLAY(("handle_request: SID ", id.sid.id, " order-blocked on resource ", ri, ", buffered in order_waiting[", j, "]"));
+                            end else
+                                `DEBUG_SCHEDULER_DISPLAY(("FATAL: order_waiting full for resource ", ri));
                         end
                     end
                 end
@@ -402,7 +410,6 @@ module mkSchedulerCore#(
         configs.upd(id, tagged Valid cfg);
         marked_as_ready.upd(id, is_ready);
         let placement = getPlacement(cfg);
-        placements.upd(id, placement);
         let z = getOrderIndex(cfg);
         sid_order_index.upd(id, z);
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1)

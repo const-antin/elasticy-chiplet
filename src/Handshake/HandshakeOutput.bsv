@@ -32,8 +32,8 @@ endfunction
 
 interface OutputHandshake_IFC;
 
-    // Important: This one has to be called with the ID of the TARGET, not with the ID of the unit itself.
-    method Action reconfigure(Maybe#(GlobalPortID) new_id);
+    // Important: This one has to be called with the TARGET (gpid + location), not with the unit itself.
+    method Action reconfigure(Maybe#(TargetLoc) new_target);
     method Action put_response(ResponseChannel response);
 
     method ActionValue#(RequestChannel) get_next_request_to_scheduler();
@@ -63,6 +63,8 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
 
     Reg#(OutputUnitState) state[2] <- mkCReg(2, Idle);
     Reg#(Maybe#(GlobalPortID)) current_config <- mkReg(tagged Invalid);
+    // Physical location of the target, supplied at compile time via the config target.
+    Reg#(Location) target_loc <- mkReg(Location { x: 0, y: 0 });
     Reg#(Bool) saw_end_token <- mkReg(False);
     Reg#(Bool) completed <- mkReg(False);
 
@@ -77,7 +79,9 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
                     state[0] <= tagged WaitingForResponse;
                     `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Output State transition: Idle -> WaitingForResponse"));
                     current_config <= tagged Valid as_channel_message(in).id;
-                    request_to_scheduler.enq(tagged Tag_Request RequestType { request_id: as_channel_message(in).id, location: location });
+                    // requester_port is stamped by the group-level control injector (which knows this handshake's port index).
+                    // target_location comes from the config target so the scheduler can route without a stored sid->location table.
+                    request_to_scheduler.enq(tagged Tag_Request RequestType { request_id: as_channel_message(in).id, location: location, ctr: 0, requester_port: 0, target_location: target_loc });
                     `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Enqueued request for target %d", as_channel_message(in).id));
                 end
             end
@@ -85,11 +89,12 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
                 if (response_fifo.notEmpty &&&
                     response_fifo.first matches tagged Tag_Response .resp &&&
                     resp.request.request_id == current_config.Valid) begin
-                    `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Processing response for request %d to location %d", resp.request.request_id, resp.request.location));
-                    state[0] <= tagged Configured resp.location;
+                    `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Processing response (readiness ack) for request %d", resp.request.request_id));
+                    // The response is now only a readiness ack; route to the config-provided target location.
+                    state[0] <= tagged Configured target_loc;
                     `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Output State transition: WaitingForResponse -> Configured"));
                     if (input_wire matches tagged Valid .in) begin
-                        output_wire <= tagged Valid DataWithPTarget { data: pack(in), x: resp.location.x, y: resp.location.y };
+                        output_wire <= tagged Valid DataWithPTarget { data: pack(in), x: target_loc.x, y: target_loc.y };
                     end
                     response_fifo.deq();
                 end
@@ -116,11 +121,17 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
         `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Output State transition: Configured -> Idle (end token, output drained)"));
     endrule
 
-    method Action reconfigure(Maybe#(GlobalPortID) new_id) if (state[0] == Idle);
-        current_config <= new_id;
+    method Action reconfigure(Maybe#(TargetLoc) new_target) if (state[0] == Idle);
+        case (new_target) matches
+            tagged Valid .t: begin
+                current_config <= tagged Valid t.gpid;
+                target_loc <= t.location;
+            end
+            tagged Invalid: current_config <= tagged Invalid;
+        endcase
         saw_end_token <= False;
         completed <= False;
-        `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Reconfigured output handshake. New target: ", fshow(new_id)));
+        `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Reconfigured output handshake. New target: ", fshow(new_target)));
     endmethod
 
     method Action put_response(ResponseChannel response);

@@ -14,7 +14,7 @@ import Vector::*;
 
 (* synthesize *)
 module mkVCIC_2x2(VCInterconnectIfc#(2, 2, 4));
-    let ic <- mkVCInterconnect(12);
+    let ic <- mkVCInterconnect(12, 0, 0);
     return ic;
 endmodule
 

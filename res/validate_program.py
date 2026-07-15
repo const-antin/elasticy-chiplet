@@ -20,11 +20,36 @@ import sys
 import os
 from collections import defaultdict
 
-GRID_N = 4
+GRID_N = 2
+
+# Multi-chip arrangement (mirrors Parameters.bsv). The fabric is a CHIPS_X x CHIPS_Y
+# grid of GRID_N tiles laid into one absolute coordinate space; each chip is offset by
+# (cx * per-chip-width, cy * per-chip-height).
+CHIPS_X = 2
+CHIPS_Y = 1
 
 # ---------------------------------------------------------------------------
 # Fabric model  (mirrors ModernHeteroSystemImports.bsv for GRID_N)
 # ---------------------------------------------------------------------------
+
+def per_chip_width(n):
+    return 2 * n + 1
+
+
+def per_chip_height(n):
+    return 2 * n + 2
+
+
+def expand_multichip(base_coords, n):
+    """Replicate per-chip local coords across the CHIPS_X x CHIPS_Y chip grid."""
+    w = per_chip_width(n)
+    h = per_chip_height(n)
+    out = set()
+    for (x, y) in base_coords:
+        for cx in range(CHIPS_X):
+            for cy in range(CHIPS_Y):
+                out.add((x + cx * w, y + cy * h))
+    return out
 
 def gen_io_coords(n):
     coords = set()
@@ -247,10 +272,10 @@ def parse_configs(text):
 def check_placements(configs, n):
     errors = []
     valid = {
-        "IO":  gen_io_coords(n),
-        "PMU": gen_pmu_coords(n),
-        "MMU": gen_mmu_coords(n),
-        "CU":  gen_cu_coords(n),
+        "IO":  expand_multichip(gen_io_coords(n), n),
+        "PMU": expand_multichip(gen_pmu_coords(n), n),
+        "MMU": expand_multichip(gen_mmu_coords(n), n),
+        "CU":  expand_multichip(gen_cu_coords(n), n),
     }
     coord_types = {}
     for tile_type, coords in valid.items():

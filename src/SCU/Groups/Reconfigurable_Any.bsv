@@ -11,7 +11,7 @@ typedef struct {
     Maybe#(ReconfigurableMetaUnitConfig) mu3;
     StreamID id;
     Bool ready;
-    Vector#(NUM_PORTS, Maybe#(GlobalPortID)) targets;
+    Vector#(NUM_PORTS, Maybe#(TargetLoc)) targets;
     Maybe#(Location) placement;
     OrderIndex order_index;
 } ReconfigurableIO_3META_Config deriving (Bits, FShow, Eq);
@@ -22,7 +22,7 @@ typedef struct {
     Maybe#(ReconfigurableMetaUnitConfig) mu3;
     StreamID id;
     Bool ready;
-    Vector#(NUM_PORTS, Maybe#(GlobalPortID)) targets;
+    Vector#(NUM_PORTS, Maybe#(TargetLoc)) targets;
     Maybe#(Location) placement;
     OrderIndex order_index;
 } ReconfigurableMETA_CHAIN_3_Config deriving (Bits, FShow, Eq);
@@ -35,7 +35,7 @@ typedef struct {
     Maybe#(ReconfigurableComputeUnitConfig) cu1;
     StreamID id;
     Bool ready;
-    Vector#(NUM_PORTS, Maybe#(GlobalPortID)) targets;
+    Vector#(NUM_PORTS, Maybe#(TargetLoc)) targets;
     Maybe#(Location) placement;
     OrderIndex order_index;
 } ReconfigurablePMU_3META_COMPUTE_Config deriving (Bits, FShow, Eq);
@@ -45,7 +45,7 @@ typedef struct {
     Maybe#(ReconfigurableComputeUnitConfig) cu1;
     StreamID id;
     Bool ready;
-    Vector#(NUM_PORTS, Maybe#(GlobalPortID)) targets;
+    Vector#(NUM_PORTS, Maybe#(TargetLoc)) targets;
     Maybe#(Location) placement;
     OrderIndex order_index;
 } ReconfigurableMATMUL_0PRE_0POST_Config deriving (Bits, FShow, Eq);
@@ -56,7 +56,7 @@ typedef struct {
     Maybe#(ReconfigurableMetaUnitConfig) mu1;
     StreamID id;
     Bool ready;
-    Vector#(NUM_PORTS, Maybe#(GlobalPortID)) targets;
+    Vector#(NUM_PORTS, Maybe#(TargetLoc)) targets;
     Maybe#(Location) placement;
     OrderIndex order_index;
 } ReconfigurableCOMPUTE_DIRECT_Config deriving (Bits, FShow, Eq);

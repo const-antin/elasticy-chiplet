@@ -31,16 +31,7 @@ typedef 4 NUM_STAGES;
 typedef TSub#(NUM_STAGES, 1) NUM_PIPE;
 
 
-interface GetPortResponse;
-    method ActionValue#(ResponseChannel) get_port_response();
-    method Bool has_port_response();
-endinterface
-
-interface PublicOutputHandshake;
-    method Action put_response(ResponseChannel response);
-    method ActionValue#(RequestChannel) get_next_request_to_scheduler();
-    method Bool has_next_request_to_scheduler();
-endinterface 
+// GetPortResponse and PublicOutputHandshake are defined in HandshakeTypes.
 
 interface ReconfigurableIO_3META;
     interface Vector#(NUM_PORTS, RecvCommit#(ChannelMessageBits)) recvs;
@@ -93,7 +84,7 @@ module mkReconfigurableIO_3META#(Location location)(ReconfigurableIO_3META);
 
     /****** Configuration State ******/
     // Configuration State
-    Reg#(Vector#(NUM_PORTS, Maybe#(GlobalPortID))) targets <- mkReg(replicate(tagged Invalid));
+    Reg#(Vector#(NUM_PORTS, Maybe#(TargetLoc))) targets <- mkReg(replicate(tagged Invalid));
     Reg#(Maybe#(GlobalPortID)) id <- mkReg(tagged Invalid);
     PulseWire reconfiguring <- mkPulseWire;
     Reg#(Bool) configured <- mkConfigReg(False);
@@ -268,7 +259,7 @@ module mkReconfigurableIO_3META#(Location location)(ReconfigurableIO_3META);
             if (output_fifo[i].notEmpty &&& targets[i] matches tagged Valid .tgt) begin 
                 ChannelMessage out_cm = unpack(output_fifo[i].first);
                 if (out_cm.body matches tagged Tag_Inner .data &&& out_cm.id.sid == id.Valid.sid) begin 
-                    let element = pack(ChannelMessage { body: tagged Tag_Data tuple4(tpl_1(data), tpl_2(data), tpl_3(data), tpl_4(data)), id: tgt });
+                    let element = pack(ChannelMessage { body: tagged Tag_Data tuple4(tpl_1(data), tpl_2(data), tpl_3(data), tpl_4(data)), id: tgt.gpid });
                     output_handshakes[i].rcv.datain(element);
                 end
             end 
