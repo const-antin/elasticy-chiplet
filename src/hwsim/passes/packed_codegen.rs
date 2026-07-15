@@ -66,7 +66,8 @@ pub enum MetaCfg {
 
 pub fn collect_meta_cfg_for_group(
     nodes: &Vec<Box<dyn Node>>, node_ids: &[usize],
-    ch_k: &HashMap<ChannelID,u32>,
+    ch_k: &HashMap<ChannelID,u32>,      // node OUTPUT lanes (producer output ports)
+    in_lane: &HashMap<ChannelID,u32>,   // node INPUT lanes (consumer arrival ports)
 ) -> HashMap<usize, MetaCfg> {
     let mut m = HashMap::new();
     for &idx in node_ids {
@@ -74,59 +75,59 @@ pub fn collect_meta_cfg_for_group(
         let id = n.get_id();
 
         if let Some(rt) = n.as_any().downcast_ref::<nodes::RepeatStatic>() {
-            let ii = *ch_k.get(&rt.get_inputs()[0]).expect("port missing") as i32;
+            let ii = *in_lane.get(&rt.get_inputs()[0]).expect("port missing") as i32;
             let oo = *ch_k.get(&rt.get_outputs()[0]).expect("port missing") as i32;
-            eprintln!("  RepeatStatic node {}: input {:?}->port {}, output {:?}->port {}", 
+            eprintln!("  RepeatStatic node {}: input {:?}->port {}, output {:?}->port {}",
                 id, rt.get_inputs()[0], ii, rt.get_outputs()[0], oo);
             m.insert(id, MetaCfg::RepeatStatic{ input_idx: ii as i32, output_idx: oo as i32, num_repeats: rt.count as i32 });
             continue;
         }
         if let Some(bc) = n.as_any().downcast_ref::<nodes::Broadcast>() {
-            let ii = *ch_k.get(&bc.get_inputs()[0]).unwrap_or(&0) as i32;
+            let ii = *in_lane.get(&bc.get_inputs()[0]).unwrap_or(&0) as i32;
             let outs = bc.get_outputs().iter().map(|ch| ch_k.get(ch).cloned().map(|v| v as u32)).collect();
             m.insert(id, MetaCfg::Broadcast{ input_idx: ii as i32, output_idx: outs });
             continue;
         }
         if let Some(fl) = n.as_any().downcast_ref::<nodes::Flatten>() {
-            let ii = *ch_k.get(&fl.get_inputs()[0]).expect("port missing") as i32;
+            let ii = *in_lane.get(&fl.get_inputs()[0]).expect("port missing") as i32;
             let oo = *ch_k.get(&fl.get_outputs()[0]).expect("port missing") as i32;
             m.insert(id, MetaCfg::Flatten{ input_idx: ii as i32, output_idx: oo as i32, rank: fl.ranks[0] as u32 });
             continue;
         }
         if let Some(pm) = n.as_any().downcast_ref::<nodes::Promote>() {
-            let ii = *ch_k.get(&pm.get_inputs()[0]).expect("port missing") as i32;
+            let ii = *in_lane.get(&pm.get_inputs()[0]).expect("port missing") as i32;
             let oo = *ch_k.get(&pm.get_outputs()[0]).expect("port missing") as i32;
             m.insert(id, MetaCfg::Promote{ input_idx: ii as i32, output_idx: oo as i32, rank: pm.rank as u32 });
             continue;
         }
         if let Some(pt) = n.as_any().downcast_ref::<nodes::Partition>() {
-            let ii = *ch_k.get(&pt.get_inputs()[0]).expect("port missing") as u32;
-            let ss = *ch_k.get(&pt.get_inputs()[1]).expect("port missing") as u32;
+            let ii = *in_lane.get(&pt.get_inputs()[0]).expect("port missing") as u32;
+            let ss = *in_lane.get(&pt.get_inputs()[1]).expect("port missing") as u32;
             let outs = pt.get_outputs().iter().map(|ch| ch_k.get(ch).cloned().map(|v| v as u32)).collect();
             m.insert(id, MetaCfg::Partition{ input_idx: ii, sel_idx: ss, output_idx: outs, hold_rank: pt.rank as u32, min_sel_idx: pt.min_sel_idx as i32 });
             continue;
         }
         if let Some(pt) = n.as_any().downcast_ref::<nodes::FlatmapCounter>() {
-            let ii = *ch_k.get(&pt.get_inputs()[0]).expect("port missing") as i32;
+            let ii = *in_lane.get(&pt.get_inputs()[0]).expect("port missing") as i32;
             let oo = *ch_k.get(&pt.get_outputs()[0]).expect("port missing") as i32;
             m.insert(id, MetaCfg::FlatMapCounter{ input_idx: ii, output_idx: oo });
             continue;
         }
         if let Some(ct) = n.as_any().downcast_ref::<nodes::Counter>() {
-            let input_idx = ct.input.map(|ch| *ch_k.get(&ch).expect("port missing") as i32);
+            let input_idx = ct.input.map(|ch| *in_lane.get(&ch).expect("port missing") as i32);
             let oo = *ch_k.get(&ct.output).expect("port missing") as i32;
             m.insert(id, MetaCfg::Counter{ input_idx, output_idx: oo, max: ct.max as u32 });
             continue;
         }
         if let Some(pr) = n.as_any().downcast_ref::<nodes::Printer>() {
-            let ii = *ch_k.get(&pr.input).expect("port missing") as i32;
+            let ii = *in_lane.get(&pr.input).expect("port missing") as i32;
             m.insert(id, MetaCfg::Printer{ input_idx: ii });
             continue;
         }
         if let Some(ra) = n.as_any().downcast_ref::<nodes::Reassemble>() {
-            let inputs  = ra.inputs.iter().map(|ch| ch_k.get(ch).cloned().map(|v| v as u32)).collect();
+            let inputs  = ra.inputs.iter().map(|ch| in_lane.get(ch).cloned().map(|v| v as u32)).collect();
             let out_idx = *ch_k.get(&ra.get_outputs()[0]).unwrap_or(&0) as u32;
-            let sel_idx = *ch_k.get(&ra.sel).unwrap_or(&0) as u32;
+            let sel_idx = *in_lane.get(&ra.sel).unwrap_or(&0) as u32;
             m.insert(id, MetaCfg::Reassemble{
                 input_idx: inputs,
                 output_idx: out_idx,
@@ -144,11 +145,11 @@ pub fn collect_meta_cfg_for_group(
                  run EagerMergeToTreePass with max_fanout=2 first", em.id, em.inputs.len());
             let data_inputs: Vec<Option<u32>> = em.inputs
                 .iter()
-                .map(|ch| ch_k.get(ch).cloned().map(|v| v as u32))
+                .map(|ch| in_lane.get(ch).cloned().map(|v| v as u32))
                 .collect();
             let selector_inputs: Vec<Option<u32>> = em.selector_inputs
                 .iter()
-                .map(|si| si.and_then(|ch| ch_k.get(&ch).cloned().map(|v| v as u32)))
+                .map(|si| si.and_then(|ch| in_lane.get(&ch).cloned().map(|v| v as u32)))
                 .collect();
             let output_idx = *ch_k.get(&em.output).expect("EagerMerge data output port missing") as u32;
             let selector_output_idx = ch_k.get(&em.index_output).map(|&v| v as u32);
@@ -167,7 +168,7 @@ pub fn collect_meta_cfg_for_group(
             continue;
         }
         if let Some(tr) = n.as_any().downcast_ref::<nodes::TiledReshape>() {
-            let ii = *ch_k.get(&tr.get_inputs()[0]).expect("port missing") as i32;
+            let ii = *in_lane.get(&tr.get_inputs()[0]).expect("port missing") as i32;
             let oo = *ch_k.get(&tr.get_outputs()[0]).expect("port missing") as i32;
             let pad = match tr.elem { Some(crate::hwsim::scalar::Scalar::I32(v)) => Some(v as i64), _ => None };
             m.insert(id, MetaCfg::TiledReshape{
@@ -179,19 +180,19 @@ pub fn collect_meta_cfg_for_group(
             continue;
         }
         if let Some(rs) = n.as_any().downcast_ref::<nodes::TiledRetileStreamify>() {
-            let ii = *ch_k.get(&rs.get_inputs()[0]).expect("port missing") as i32;
+            let ii = *in_lane.get(&rs.get_inputs()[0]).expect("port missing") as i32;
             let oo = *ch_k.get(&rs.get_outputs()[0]).expect("port missing") as i32;
             m.insert(id, MetaCfg::RetileStreamify{ filter_mask: rs.filter_mask.is_some(), split_row: rs.split_row, input_idx: ii as i32, output_idx: oo as i32 });
             continue;
         }
         if let Some(rs) = n.as_any().downcast_ref::<nodes::RetileStreamify>() {
-            let ii = *ch_k.get(&rs.get_inputs()[0]).expect("port missing") as i32;
+            let ii = *in_lane.get(&rs.get_inputs()[0]).expect("port missing") as i32;
             let oo = *ch_k.get(&rs.get_outputs()[0]).expect("port missing") as i32;
             m.insert(id, MetaCfg::RetileStreamify{ filter_mask: rs.filter_mask.is_some(), split_row: rs.split_row, input_idx: ii as i32, output_idx: oo as i32 });
             continue;
         }
         if let Some(ar) = n.as_any().downcast_ref::<nodes::AccumRetile>() {
-            let ii = *ch_k.get(&ar.get_inputs()[0]).expect("port missing") as u32;
+            let ii = *in_lane.get(&ar.get_inputs()[0]).expect("port missing") as u32;
             let oo = *ch_k.get(&ar.get_outputs()[0]).expect("port missing") as u32;
             m.insert(
                 id,
@@ -204,111 +205,111 @@ pub fn collect_meta_cfg_for_group(
             continue;
         }
         if let Some(ar) = n.as_any().downcast_ref::<nodes::AccumBigTile>() {
-            let ii = *ch_k.get(&ar.get_inputs()[0]).expect("port missing") as u32;
+            let ii = *in_lane.get(&ar.get_inputs()[0]).expect("port missing") as u32;
             let oo = *ch_k.get(&ar.get_outputs()[0]).expect("port missing") as u32;
             m.insert(id, MetaCfg::AccumRetile{ rank: ar.rank as u32, input_idx: ii as i32, output_idx: oo as i32 });
             continue;
         }
         if let Some(bar) = n.as_any().downcast_ref::<nodes::BigAccumRetile>() {
-            let ii = *ch_k.get(&bar.get_inputs()[0]).expect("port missing") as u32;
+            let ii = *in_lane.get(&bar.get_inputs()[0]).expect("port missing") as u32;
             let oo = *ch_k.get(&bar.get_outputs()[1]).expect("port missing") as u32;
             m.insert(id, MetaCfg::AccumRetile{ rank: bar.rank as u32, input_idx: ii as i32, output_idx: oo as i32 });
             continue;
         }
         if let Some(cc) = n.as_any().downcast_ref::<nodes::Concatenate>() {
-            let ins = cc.get_inputs().iter().map(|ch| ch_k.get(ch).cloned().map(|v| v as u32)).collect();
+            let ins = cc.get_inputs().iter().map(|ch| in_lane.get(ch).cloned().map(|v| v as u32)).collect();
             let oo = *ch_k.get(&cc.get_outputs()[0]).expect("port missing") as i32;
             m.insert(id, MetaCfg::Concatenate{ input_idx: ins, output_idx: oo, rank: cc.rank as u32 });
             continue;
         }
         if let Some(en) = n.as_any().downcast_ref::<nodes::Enumerate>() {
-            let ins = en.get_inputs().iter().map(|ch| ch_k.get(ch).cloned().map(|v| v as u32)).collect();
+            let ins = en.get_inputs().iter().map(|ch| in_lane.get(ch).cloned().map(|v| v as u32)).collect();
             let outs = en.get_outputs().iter().map(|ch| ch_k.get(ch).cloned().map(|v| v as u32)).collect();
             m.insert(id, MetaCfg::Enumerate{ input_idx: ins, output_idx: outs, rank: en.rank as u32 });
             continue;
         }
         if let Some(er) = n.as_any().downcast_ref::<nodes::ExpandRef>() {
-            let ii = *ch_k.get(&er.get_inputs()[0]).expect("port missing") as i32;
-            let ri = *ch_k.get(&er.get_inputs()[1]).expect("port missing") as i32;
+            let ii = *in_lane.get(&er.get_inputs()[0]).expect("port missing") as i32;
+            let ri = *in_lane.get(&er.get_inputs()[1]).expect("port missing") as i32;
             let oo = *ch_k.get(&er.get_outputs()[0]).expect("port missing") as i32;
             m.insert(id, MetaCfg::ExpandRefMeta{ input_idx: ii, ref_idx: ri, output_idx: oo, expand_rank: er.expand_rank as u32 });
             continue;
         }
         if let Some(fm) = n.as_any().downcast_ref::<nodes::FlatMap>() {
-            let ins = fm.get_inputs().iter().map(|ch| ch_k.get(ch).cloned().map(|v| v as u32)).collect();
+            let ins = fm.get_inputs().iter().map(|ch| in_lane.get(ch).cloned().map(|v| v as u32)).collect();
             let outs = fm.get_outputs().iter().map(|ch| ch_k.get(ch).cloned().map(|v| v as u32)).collect();
             m.insert(id, MetaCfg::FlatMapMeta{ input_idx: ins, output_idx: outs, rank: fm.rank as u32 });
             continue;
         }
         if let Some(fi) = n.as_any().downcast_ref::<nodes::Filter>() {
-            let ins = fi.get_inputs().iter().map(|ch| ch_k.get(ch).cloned().map(|v| v as u32)).collect();
+            let ins = fi.get_inputs().iter().map(|ch| in_lane.get(ch).cloned().map(|v| v as u32)).collect();
             let oo = *ch_k.get(&fi.get_outputs()[0]).expect("port missing") as i32;
             m.insert(id, MetaCfg::FilterMeta{ input_idx: ins, output_idx: oo });
             continue;
         }
         if let Some(ro) = n.as_any().downcast_ref::<nodes::Rotate>() {
-            let ii = *ch_k.get(&ro.get_inputs()[0]).unwrap_or_else(||
+            let ii = *in_lane.get(&ro.get_inputs()[0]).unwrap_or_else(||
                 panic!("port missing for Rotate node {} input {:?} in group", id, ro.get_inputs()[0])) as i32;
             let outs = ro.get_outputs().iter().map(|ch| ch_k.get(ch).cloned().map(|v| v as u32)).collect();
             m.insert(id, MetaCfg::RotateMeta{ input_idx: ii, output_idx: outs, reset_rank: ro.reset_rank.map(|v| v as u32) });
             continue;
         }
         if let Some(st) = n.as_any().downcast_ref::<nodes::Streamify>() {
-            let ii = *ch_k.get(&st.get_inputs()[0]).expect("port missing") as i32;
+            let ii = *in_lane.get(&st.get_inputs()[0]).expect("port missing") as i32;
             let oo = *ch_k.get(&st.get_outputs()[0]).expect("port missing") as i32;
             m.insert(id, MetaCfg::StreamifyMeta{ input_idx: ii, output_idx: oo });
             continue;
         }
         if let Some(pa) = n.as_any().downcast_ref::<nodes::Parallelize>() {
-            let ii = *ch_k.get(&pa.get_inputs()[0]).expect("port missing") as i32;
+            let ii = *in_lane.get(&pa.get_inputs()[0]).expect("port missing") as i32;
             let outs = pa.get_outputs().iter().map(|ch| ch_k.get(ch).cloned().map(|v| v as u32)).collect();
             m.insert(id, MetaCfg::ParallelizeMeta{ input_idx: ii, output_idx: outs, par_factor: pa.par_factor as u32 });
             continue;
         }
         if let Some(po) = n.as_any().downcast_ref::<nodes::PromoteOuter>() {
-            let ii = *ch_k.get(&po.get_inputs()[0]).expect("port missing") as i32;
-            let di = *ch_k.get(&po.get_inputs()[1]).expect("port missing") as i32;
+            let ii = *in_lane.get(&po.get_inputs()[0]).expect("port missing") as i32;
+            let di = *in_lane.get(&po.get_inputs()[1]).expect("port missing") as i32;
             let oo = *ch_k.get(&po.get_outputs()[0]).expect("port missing") as i32;
             m.insert(id, MetaCfg::PromoteOuterMeta{ input_idx: [ii, di], output_idx: oo });
             continue;
         }
         if let Some(ioe) = n.as_any().downcast_ref::<nodes::InlineOuterEnd>() {
-            let ii = *ch_k.get(&ioe.get_inputs()[0]).expect("port missing") as i32;
-            let di = *ch_k.get(&ioe.get_inputs()[1]).expect("port missing") as i32;
+            let ii = *in_lane.get(&ioe.get_inputs()[0]).expect("port missing") as i32;
+            let di = *in_lane.get(&ioe.get_inputs()[1]).expect("port missing") as i32;
             let oo = *ch_k.get(&ioe.get_outputs()[0]).expect("port missing") as i32;
             m.insert(id, MetaCfg::InlineOuterEndMeta{ input_idx: [ii, di], output_idx: oo });
             continue;
         }
         if let Some(rs) = n.as_any().downcast_ref::<nodes::Reshape>() {
-            let ii = *ch_k.get(&rs.get_inputs()[0]).expect("port missing") as i32;
+            let ii = *in_lane.get(&rs.get_inputs()[0]).expect("port missing") as i32;
             let oo = *ch_k.get(&rs.get_outputs()[0]).expect("port missing") as i32;
             m.insert(id, MetaCfg::ReshapeMeta{ input_idx: ii, output_idx: oo });
             continue;
         }
         if let Some(rp) = n.as_any().downcast_ref::<nodes::Repeat>() {
-            let ii = *ch_k.get(&rp.get_inputs()[0]).expect("port missing") as i32;
-            let ci = *ch_k.get(&rp.get_inputs()[1]).expect("port missing") as i32;
+            let ii = *in_lane.get(&rp.get_inputs()[0]).expect("port missing") as i32;
+            let ci = *in_lane.get(&rp.get_inputs()[1]).expect("port missing") as i32;
             let oo = *ch_k.get(&rp.get_outputs()[0]).expect("port missing") as i32;
             m.insert(id, MetaCfg::RepeatDynamic{ input_idx: ii, count_idx: ci, output_idx: oo });
             continue;
         }
         if let Some(rr) = n.as_any().downcast_ref::<nodes::RepeatRef>() {
-            let ii = *ch_k.get(&rr.get_inputs()[0]).expect("port missing") as i32;
-            let ci = *ch_k.get(&rr.get_inputs()[1]).expect("port missing") as i32;
+            let ii = *in_lane.get(&rr.get_inputs()[0]).expect("port missing") as i32;
+            let ci = *in_lane.get(&rr.get_inputs()[1]).expect("port missing") as i32;
             let oo = *ch_k.get(&rr.get_outputs()[0]).expect("port missing") as i32;
             m.insert(id, MetaCfg::RepeatRefMeta{ input_data: ii, input_ref: ci, output_idx: oo, rank: rr.rank as u32 });
             continue;
         }
         if let Some(ph) = n.as_any().downcast_ref::<nodes::ParallelHelper>() {
-            let ii = *ch_k.get(&ph.input).expect("port missing") as i32;
+            let ii = *in_lane.get(&ph.input).expect("port missing") as i32;
             let oa = *ch_k.get(&ph.output_a).expect("port missing") as i32;
             let ob = *ch_k.get(&ph.output_b).expect("port missing") as i32;
             m.insert(id, MetaCfg::ParallelHelperMeta{ input_idx: ii, output_idx: [oa, ob] });
             continue;
         }
         if let Some(ps) = n.as_any().downcast_ref::<nodes::ParallelSync>() {
-            let ia = *ch_k.get(&ps.input_a).expect("port missing") as i32;
-            let ib = *ch_k.get(&ps.input_b).expect("port missing") as i32;
+            let ia = *in_lane.get(&ps.input_a).expect("port missing") as i32;
+            let ib = *in_lane.get(&ps.input_b).expect("port missing") as i32;
             let oa = *ch_k.get(&ps.output_a).expect("port missing") as i32;
             let ob = *ch_k.get(&ps.output_b).expect("port missing") as i32;
             m.insert(id, MetaCfg::ParallelSyncMeta{ input_idx: [ia, ib], output_idx: [oa, ob] });
@@ -316,14 +317,14 @@ pub fn collect_meta_cfg_for_group(
         }
         if let Some(dp) = n.as_any().downcast_ref::<nodes::Deparallelize>() {
             let input_idx: Vec<i32> = dp.inputs.iter()
-                .map(|ch| *ch_k.get(ch).expect("port missing") as i32)
+                .map(|ch| *in_lane.get(ch).expect("port missing") as i32)
                 .collect();
             let oo = *ch_k.get(&dp.output).expect("port missing") as i32;
             m.insert(id, MetaCfg::DeparallelizeMeta{ input_idx, output_idx: oo });
             continue;
         }
         if let Some(th) = n.as_any().downcast_ref::<nodes::Threshold>() {
-            let ii = *ch_k.get(&th.input).expect("port missing") as i32;
+            let ii = *in_lane.get(&th.input).expect("port missing") as i32;
             let do_ = *ch_k.get(&th.output).expect("port missing") as i32;
             let po = *ch_k.get(&th.threshold_output).expect("port missing") as i32;
             m.insert(id, MetaCfg::ThresholdMeta{ input_idx: ii, data_output_idx: do_, pred_output_idx: po, rank: th.rank as u32, threshold: th.threshold as u32 });
@@ -351,13 +352,20 @@ pub enum IOCfg {
 
 pub fn collect_io_cfg_for_group(
     nodes: &Vec<Box<dyn Node>>, node_ids: &[usize],
-    ch_k: &HashMap<ChannelID,u32>,
+    ch_k: &HashMap<ChannelID,u32>,      // node OUTPUT lanes (producer output ports)
+    in_lane: &HashMap<ChannelID,u32>,   // node INPUT lanes (consumer arrival ports)
     ch_to_dst: &HashMap<dam::channel::ChannelID,(usize,u32)>,   // (group_sid, port)
     this_sid: usize,
 ) -> HashMap<usize, IOCfg> {
     let mut m = HashMap::new();
+    // Output ports (values this node produces).
     let port_or = |ch: &ChannelID| -> i32 {
         ch_k.get(ch).copied().unwrap_or(MAX_PORTS) as i32
+    };
+    // Input ports (values this node consumes) -- the consumer's arrival lane,
+    // which may differ from the producer's output lane after decoupling.
+    let in_port_or = |ch: &ChannelID| -> i32 {
+        in_lane.get(ch).copied().unwrap_or(MAX_PORTS) as i32
     };
 
     let pick_target = |n: &Box<dyn Node>| -> (u32,u32) {
@@ -390,7 +398,7 @@ pub fn collect_io_cfg_for_group(
         }
         if let Some(dl) = n.as_any().downcast_ref::<nodes::AddressReaderRef>() {
             let oo = port_or(&dl.get_outputs()[0]);
-            let pulse_i = port_or(&dl.get_inputs()[0]);
+            let pulse_i = in_port_or(&dl.get_inputs()[0]);
             m.insert(id, IOCfg::ARDynamic{
                 output_idx: oo, pulse_in_idx: pulse_i,
                 tensor_shape: dl.tensor_shape_tiled.clone(),
@@ -404,7 +412,7 @@ pub fn collect_io_cfg_for_group(
         }
         if let Some(dl) = n.as_any().downcast_ref::<nodes::RandomAddressReader>() {
             let oo = port_or(&dl.get_outputs()[0]);
-            let address_i = port_or(&dl.get_inputs()[0]);
+            let address_i = in_port_or(&dl.get_inputs()[0]);
             m.insert(id, IOCfg::ARRandom{
                 output_idx: oo, addr_in_idx: address_i,
                 transposed:  dl.transposed_read,
@@ -416,7 +424,7 @@ pub fn collect_io_cfg_for_group(
             continue;
         }
         if let Some(aw) = n.as_any().downcast_ref::<nodes::AddressWriter>() {
-            let i1 = port_or(&aw.get_inputs()[0]);
+            let i1 = in_port_or(&aw.get_inputs()[0]);
             m.insert(id, IOCfg::AWLinear{
                 input_idx: i1,
                 tensor_shape: aw.tensor_shape_tiled.clone(),
@@ -425,8 +433,8 @@ pub fn collect_io_cfg_for_group(
             continue;
         }
         if let Some(aw) = n.as_any().downcast_ref::<nodes::RandomAddressWriter>() {
-            let i0 = port_or(&aw.get_inputs()[0]);
-            let i1 = port_or(&aw.get_inputs()[1]);
+            let i0 = in_port_or(&aw.get_inputs()[0]);
+            let i1 = in_port_or(&aw.get_inputs()[1]);
             m.insert(id, IOCfg::AWRandom{
                 input_data_idx: i0, input_addr_idx: i1,
                 tensor_shape: to_usize_vec(&aw.tensor_shape_tiled).unwrap(),
@@ -543,7 +551,8 @@ fn extract_constant_from_typeless(f: &TypelessFunction) -> f32 {
 
 pub fn collect_compute_cfg_for_group(
     nodes: &Vec<Box<dyn Node>>, node_ids: &[usize],
-    ch_k: &HashMap<ChannelID,u32>,
+    ch_k: &HashMap<ChannelID,u32>,      // node OUTPUT lanes
+    in_lane: &HashMap<ChannelID,u32>,   // node INPUT lanes
 ) -> HashMap<usize, ComputeCfg> {
     let mut m = HashMap::new();
     for &idx in node_ids {
@@ -554,29 +563,29 @@ pub fn collect_compute_cfg_for_group(
             if map_is_matmul(u) { continue; }
             let opc = opcode_tok(&u.func.operations[0].0).to_string();
             if n.get_inputs().len() == 1 {   
-                let ii = *ch_k.get(&u.get_inputs()[0]).expect("port missing") as i32;
+                let ii = *in_lane.get(&u.get_inputs()[0]).expect("port missing") as i32;
                 let oo = *ch_k.get(&u.get_outputs()[0]).expect("port missing") as i32;
                 let constant = extract_constant_from_typeless(&u.func);
                 m.insert(id, ComputeCfg::UnaryMap{ opc_tok: opc, input_idx: ii, output_idx: oo, constant: constant });
                 continue;
             } else if n.get_inputs().len() == 2 {
-                let i0 = *ch_k.get(&u.get_inputs()[0]).expect("port missing") as i32;
-                let i1 = *ch_k.get(&u.get_inputs()[1]).expect("port missing") as i32;
+                let i0 = *in_lane.get(&u.get_inputs()[0]).expect("port missing") as i32;
+                let i1 = *in_lane.get(&u.get_inputs()[1]).expect("port missing") as i32;
                 let oo = *ch_k.get(&u.get_outputs()[0]).expect("port missing") as i32;
                 m.insert(id, ComputeCfg::BinaryMap{ opc_tok: opc, input_idx: [i0,i1], output_idx: oo });
                 continue;
             }
         }
         if let Some(a) = n.as_any().downcast_ref::<nodes::Accum>() {
-            let ii = *ch_k.get(&a.get_inputs()[0]).expect("port missing") as i32;
+            let ii = *in_lane.get(&a.get_inputs()[0]).expect("port missing") as i32;
             let oo = *ch_k.get(&a.get_outputs()[0]).expect("port missing") as i32;
             let opc = opcode_tok(&a.fold.operations[0].0).to_string();
             m.insert(id, ComputeCfg::Accum{ opc_tok: opc, rank: a.rank as u32, input_idx: ii, output_idx: oo });
             continue;
         }
         if let Some(abt) = n.as_any().downcast_ref::<nodes::AccumBigTile>() {
-            let main_i = *ch_k.get(&abt.get_inputs()[0]).expect("port missing") as i32;
-            let part_i = *ch_k.get(&abt.get_inputs()[1]).expect("port missing") as i32;
+            let main_i = *in_lane.get(&abt.get_inputs()[0]).expect("port missing") as i32;
+            let part_i = *in_lane.get(&abt.get_inputs()[1]).expect("port missing") as i32;
             let part_o = *ch_k.get(&abt.get_outputs()[0]).expect("port missing") as i32;
             let sum_o  = *ch_k.get(&abt.get_outputs()[1]).expect("port missing") as i32;
             let opc = opcode_tok(&abt.fold.operations[0].0).to_string();
@@ -607,7 +616,9 @@ pub enum PMUCfg {
 
 pub fn collect_pmu_cfg_for_group(
     nodes: &Vec<Box<dyn Node>>, node_ids: &[usize],
-    ch_k: &HashMap<ChannelID,u32>, sid: usize,
+    ch_k: &HashMap<ChannelID,u32>,      // node OUTPUT lanes
+    in_lane: &HashMap<ChannelID,u32>,   // node INPUT lanes
+    sid: usize,
 ) -> HashMap<usize, PMUCfg> {
     let mut m = HashMap::new();
     // Use the same reserved neighbor port index as port assignment: highest valid port
@@ -616,10 +627,10 @@ pub fn collect_pmu_cfg_for_group(
         let n = &nodes[idx];
         let id = n.get_id();
         if let Some(b) = n.as_any().downcast_ref::<nodes::Bufferize>() {
-            let di = ch_k.get(&b.get_inputs()[0]).copied().unwrap_or(reserved_neighbor_port as u32) as i32;
+            let di = in_lane.get(&b.get_inputs()[0]).copied().unwrap_or(reserved_neighbor_port as u32) as i32;
             let do_ = ch_k.get(&b.get_outputs()[1]).copied().unwrap_or(reserved_neighbor_port as u32) as i32;
 
-            let ti = ch_k.get(&b.get_inputs()[1]).copied().unwrap_or(reserved_neighbor_port as u32) as i32;
+            let ti = in_lane.get(&b.get_inputs()[1]).copied().unwrap_or(reserved_neighbor_port as u32) as i32;
             let to = ch_k.get(&b.get_outputs()[0]).copied().unwrap_or(reserved_neighbor_port as u32) as i32;
             let rk = b.rank as u32;
             let ep = b.evict_priority.unwrap_or(b.rank as u8);
@@ -1207,6 +1218,22 @@ impl ConvertPackedToDynamicBluespecPass {
         let ch_k = port_assignment.ch_to_port;
         let ch_to_dst = port_assignment.ch_to_dst;
 
+        // Per-channel INPUT lane (the port a consumer reads from). Since source
+        // output ports and destination input ports are now assigned
+        // independently (see `port_assignment`), a cross-group channel's input
+        // lane (`ch_to_dst`.1) may differ from its producer's output lane
+        // (`ch_k`). Config builders therefore look up a node's *output*
+        // channels in `ch_k` and its *input* channels in `in_lane`. Start from
+        // `ch_k` and override every consumed channel with its arrival lane;
+        // internal (same-tile) channels are identical in both maps.
+        let in_lane: HashMap<ChannelID, u32> = {
+            let mut m = ch_k.clone();
+            for (ch, &(_, port)) in ch_to_dst.iter() {
+                m.insert(ch.clone(), port);
+            }
+            m
+        };
+
         // Diagnose orphaned input channels (inputs with no producer)
         {
             let mut all_outputs: HashSet<ChannelID> = HashSet::new();
@@ -1323,10 +1350,10 @@ impl ConvertPackedToDynamicBluespecPass {
         pkg.push_str("\n// Group Configurations\n");
         for (sid, (gname, node_ids, nts)) in groups.iter().enumerate() {
             let mut ready_signal = false;
-            let meta_by = collect_meta_cfg_for_group(nodes, node_ids, &ch_k);
-            let comp_by = collect_compute_cfg_for_group(nodes, node_ids, &ch_k);
-            let io_by   = collect_io_cfg_for_group(nodes, node_ids, &ch_k, &ch_to_dst, sid);
-            let pmu_by  = collect_pmu_cfg_for_group(nodes, node_ids, &ch_k, sid);
+            let meta_by = collect_meta_cfg_for_group(nodes, node_ids, &ch_k, &in_lane);
+            let comp_by = collect_compute_cfg_for_group(nodes, node_ids, &ch_k, &in_lane);
+            let io_by   = collect_io_cfg_for_group(nodes, node_ids, &ch_k, &in_lane, &ch_to_dst, sid);
+            let pmu_by  = collect_pmu_cfg_for_group(nodes, node_ids, &ch_k, &in_lane, sid);
             let mmu_by  = collect_mmu_cfg_for_group(nodes, node_ids, &ch_k, &ch_to_dst, sid);
 
             // queues by type
