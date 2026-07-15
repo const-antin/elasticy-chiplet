@@ -1,15 +1,26 @@
-#include "C_PMU_v2/common_types.h"
+#define TILE_SIZE_C   4
+#define SETS_C        128
+#define FRPS_C        8
+#define SCALAR_C      16
+#define STOP_TOKEN_C  4
+#define OFFCHIP_FRPS_C  8
+#define OFFCHIP_SETS_C  512
+#define BFS_DEPTH_C     2
+#define OFFCHIP_LATENCY_C  4
 typedef TILE_SIZE_C TILE_SIZE;
 typedef FRPS_C FRAMES_PER_SET;
 typedef SETS_C SETS;
-typedef 2 GRID_N;
+typedef 4 GRID_N;
 typedef GRID_N NUM_PMUS_X;
-typedef TAdd#(GRID_N, 1) NUM_PMUS_Y;
-typedef CMsgBitsWidth_C CmsgBitsWidth;
-typedef NOC_CH_HEADER_WORDS_C NOC_CH_HEADER_WORDS;
+typedef TAdd#(TMul#(2, GRID_N), 1) NUM_PMUS_Y;
 
 typedef Int#(SCALAR_C) Scalar;
 typedef UInt#(STOP_TOKEN_C) StopToken;
+// Logical tile stop token (t_st): closes logical-tile levels, unaffected by
+// physical churn (downtiling, scatter, lane merges). Same width as StopToken.
+typedef UInt#(STOP_TOKEN_C) TileSt;
+
+typedef 16 ReconfigFragmentBits;
 
 typedef TMul#(TILE_SIZE, TILE_SIZE) TILE_SIZE_SQUARE;
 typedef Bit#(TMul#(TILE_SIZE, TMul#(TILE_SIZE, SizeOf#(Scalar)))) Tile;
@@ -87,7 +98,8 @@ typedef enum {
     ComputeType_PMU, 
     ComputeType_MMU, 
     ComputeType_CU,
-    ComputeType_MU
+    ComputeType_MU,
+    ComputeType_Stats
 } ComputeType deriving (Bits, Eq, FShow);
 
 // StreamID 
@@ -122,7 +134,7 @@ typedef struct {
     Coords coords;
 } StorageAddr deriving(Bits, Eq, FShow);
 
-// Interconnect Parameters
+// Interconnect Parameters (must cover grid-derived coordinates; see ModernHeteroSystem layout)
 typedef 20 IC_MAX_WIDTH;
 typedef 20 IC_MAX_HEIGHT;
 
@@ -134,10 +146,11 @@ typedef struct {
     YLoc y;
 } Location deriving (Bits, Eq, FShow);
 
-typedef 20 MAX_STREAM_IDS_PER_TYPE;
+typedef 80 MAX_STREAM_IDS_PER_TYPE;
 
 typedef OFFCHIP_FRPS_C    OFFCHIP_FRPS;
 typedef OFFCHIP_SETS_C    OFFCHIP_SETS;
 typedef BFS_DEPTH_C       BFS_DEPTH;
 typedef OFFCHIP_LATENCY_C OFFCHIP_LATENCY;
 
+typedef Bit#(1) EndToken;

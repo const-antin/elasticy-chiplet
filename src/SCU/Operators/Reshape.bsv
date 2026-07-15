@@ -26,13 +26,11 @@ import FShow::*;
 //   stops have been seen, the triggering stop is promoted by one level.
 
 interface Reshape_IFC;
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
-    method Action set_state(ReconfigurableMetaUnitState state);
-    method Action set_default_config();
-    method Bool active();
+    method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
 
     interface RecvCommit#(ChannelMessageBits) recv;
     interface SendCommit#(Maybe#(ChannelMessageBits)) send;
+    method Bool all_outputs_end_token_dequeued();
 endinterface
 
 (* synthesize *)
@@ -63,14 +61,14 @@ module mkReshape#(
     RWire#(EndToken) next_held_end_token <- mkRWire();
     RWire#(Bool) next_dequeue_input <- mkRWire();
 
-    Wire#(Bool) activityWire <- mkDWire(False);
     Wire#(Bool) input_used <- mkDWire(False);
+    Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, True);
 
     Wire#(ChannelMessage) input_message <- mkWire;
     Wire#(Maybe#(ChannelMessage)) output_message <- mkDWire(tagged Invalid);
 
     rule compute if (configured == CONFIGURED &&& !reconfiguring &&&
-                     input_message.body matches tagged Tag_Inner {.inner_data, .st, .inner_count, .et});
+                     input_message.body matches tagged Tag_Inner {.inner_data, .st, .et, .t_st});
 
         if (split_dim == 0) begin
             if (is_padding) begin
@@ -80,7 +78,7 @@ module mkReshape#(
                     if (pad_remaining == 1) begin
                         // Last pad: attach the promoted stop and preserved end token
                         output_message <= tagged Valid ChannelMessage {
-                            body: tagged Tag_Inner tuple4(pad_data, held_stop, inner_count + 1, held_end_token),
+                            body: tagged Tag_Inner tuple4(pad_data, held_stop, held_end_token, 0),
                             id: input_message.id
                         };
                         next_dequeue_input.wset(True);
@@ -88,7 +86,7 @@ module mkReshape#(
                         next_pad_remaining.wset(0);
                     end else begin
                         output_message <= tagged Valid ChannelMessage {
-                            body: tagged Tag_Inner tuple4(pad_data, 0, inner_count + 1, 0),
+                            body: tagged Tag_Inner tuple4(pad_data, 0, 0, 0),
                             id: input_message.id
                         };
                         next_pad_remaining.wset(pad_remaining - 1);
@@ -101,13 +99,13 @@ module mkReshape#(
                     // Val(x): count and insert chunk-boundary stop when full
                     if (new_counter == chunk_size) begin
                         output_message <= tagged Valid ChannelMessage {
-                            body: tagged Tag_Inner tuple4(inner_data, 1, inner_count + 1, 0),
+                            body: tagged Tag_Inner tuple4(inner_data, 1, 0, t_st),
                             id: input_message.id
                         };
                         next_counter.wset(0);
                     end else begin
                         output_message <= tagged Valid ChannelMessage {
-                            body: tagged Tag_Inner tuple4(inner_data, 0, inner_count + 1, 0),
+                            body: tagged Tag_Inner tuple4(inner_data, 0, 0, t_st),
                             id: input_message.id
                         };
                         next_counter.wset(new_counter);
@@ -118,7 +116,7 @@ module mkReshape#(
                     if (new_counter == chunk_size) begin
                         // Chunk exactly full: promote the stop by one level
                         output_message <= tagged Valid ChannelMessage {
-                            body: tagged Tag_Inner tuple4(inner_data, st + 1, inner_count + 1, et),
+                            body: tagged Tag_Inner tuple4(inner_data, st + 1, et, t_st),
                             id: input_message.id
                         };
                         next_counter.wset(0);
@@ -126,7 +124,7 @@ module mkReshape#(
                     end else begin
                         // Chunk not full: strip stop, output data, then pad
                         output_message <= tagged Valid ChannelMessage {
-                            body: tagged Tag_Inner tuple4(inner_data, 0, inner_count + 1, 0),
+                            body: tagged Tag_Inner tuple4(inner_data, 0, 0, t_st),
                             id: input_message.id
                         };
                         next_is_padding.wset(True);
@@ -142,7 +140,7 @@ module mkReshape#(
             // split_dim > 0: count stops at or above split_dim, promote at chunk boundary
             if (st == 0) begin
                 output_message <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Inner tuple4(inner_data, 0, inner_count + 1, et),
+                    body: tagged Tag_Inner tuple4(inner_data, 0, et, t_st),
                     id: input_message.id
                 };
             end else begin
@@ -151,20 +149,20 @@ module mkReshape#(
                     let new_counter = counter + 1;
                     if (new_counter == chunk_size) begin
                         output_message <= tagged Valid ChannelMessage {
-                            body: tagged Tag_Inner tuple4(inner_data, st + 1, inner_count + 1, et),
+                            body: tagged Tag_Inner tuple4(inner_data, st + 1, et, t_st),
                             id: input_message.id
                         };
                         next_counter.wset(0);
                     end else begin
                         output_message <= tagged Valid ChannelMessage {
-                            body: tagged Tag_Inner tuple4(inner_data, st, inner_count + 1, et),
+                            body: tagged Tag_Inner tuple4(inner_data, st, et, t_st),
                             id: input_message.id
                         };
                         next_counter.wset(new_counter);
                     end
                 end else begin
                     output_message <= tagged Valid ChannelMessage {
-                        body: tagged Tag_Inner tuple4(inner_data, st, inner_count + 1, et),
+                        body: tagged Tag_Inner tuple4(inner_data, st, et, t_st),
                         id: input_message.id
                     };
                 end
@@ -173,59 +171,28 @@ module mkReshape#(
         end
     endrule
 
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
+    method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
         reconfiguring.send();
-        let prev_configured = configured;
 
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_Reshape .x) begin
             split_dim <= x.split_dim;
             chunk_size <= x.chunk_size;
             pad_value <= x.pad_value;
-            configured <= SELECTED_BUT_NOT_CONFIGURED;
-        end else begin
-            configured <= NOT_SELECTED;
-        end
-
-        Maybe#(ReconfigurableMetaUnitState) state = tagged Invalid;
-        if (prev_configured == CONFIGURED) begin
-            state = tagged Valid tagged Tag_Reshape ReshapeState {
-                counter: counter,
-                padding: is_padding,
-                pad_remaining: pad_remaining,
-                held_stop: held_stop,
-                held_end_token: held_end_token
-            };
-        end
-        return state;
-    endmethod
-
-    method Action set_state(ReconfigurableMetaUnitState state);
-        reconfiguring.send();
-        if (state matches tagged Tag_Reshape .s &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin
-            counter <= s.counter;
-            is_padding <= s.padding;
-            pad_remaining <= s.pad_remaining;
-            held_stop <= s.held_stop;
-            held_end_token <= s.held_end_token;
-            configured <= CONFIGURED;
-        end
-    endmethod
-
-    method Action set_default_config();
-        reconfiguring.send();
-        if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
             counter <= 0;
             is_padding <= False;
             pad_remaining <= 0;
             held_stop <= 0;
             held_end_token <= 0;
             configured <= CONFIGURED;
+            rg_outputs_end_token_acked[0] <= False;
+        end else begin
+            configured <= NOT_SELECTED;
+            rg_outputs_end_token_acked[0] <= True;
         end
     endmethod
 
-    method Bool active();
-        return activityWire;
-    endmethod
+
+
 
     interface RecvCommit recv;
         method Action datain(ChannelMessageBits msg_bits);
@@ -239,7 +206,7 @@ module mkReshape#(
 
     interface SendCommit send;
         method Action ack();
-            activityWire <= True;
+            if (maybe_channel_inner_stream_end(output_message)) rg_outputs_end_token_acked[1] <= True;
 
             if (next_dequeue_input.wget() matches tagged Valid .v) begin
                 input_used <= v;
@@ -265,4 +232,8 @@ module mkReshape#(
             return fmap(pack, output_message);
         endmethod
     endinterface
+
+    method Bool all_outputs_end_token_dequeued();
+        return rg_outputs_end_token_acked[1];
+    endmethod
 endmodule

@@ -40,8 +40,7 @@ module mkUnaryMapTest (Test);
     Maybe#(ReconfigurableComputeUnitConfig) initial_config = tagged Valid tagged Tag_UnaryMap UnaryMapConfig {
         input_idx: 0,
         output_idx: 0,
-        opc: ID
-    };
+        opc: ID, constant: 0 };
 
     Reg#(Maybe#(ChannelMessage)) input_message <- mkReg(tagged Invalid);
 
@@ -82,17 +81,13 @@ module mkUnaryMapTest (Test);
                 let x = u.send.dataout();
                 `DEBUG_UNARYMAP_DISPLAY(("Output message: ", fshow(x)));
                 if (x.Valid.body matches tagged Tag_Inner .inner_tuple) begin
-                    let {inner_data, st, inner_count, end_token} = inner_tuple;
+                    let {inner_data, st, end_token, t_st} = inner_tuple;
                     if (inner_data matches tagged Tag_Tile .tile) begin
                         // With ID opcode, output should equal input
                         if (tile != test_tile_1) begin
                             `DEBUG_UNARYMAP_DISPLAY(("ERROR: Output tile does not match input tile for ID opcode"));
                             test_failure();
                         end
-                    end
-                    if (inner_count != 1) begin
-                        `DEBUG_UNARYMAP_DISPLAY(("ERROR: Inner count is not 1, got %0d", inner_count));
-                        test_failure();
                     end
                     if (st != 0) begin
                         `DEBUG_UNARYMAP_DISPLAY(("ERROR: Stop token is not 0, got %0d", st));
@@ -112,17 +107,13 @@ module mkUnaryMapTest (Test);
                 let x = u.send.dataout();
                 `DEBUG_UNARYMAP_DISPLAY(("Output message: ", fshow(x)));
                 if (x.Valid.body matches tagged Tag_Inner .inner_tuple) begin
-                    let {inner_data, st, inner_count, end_token} = inner_tuple;
+                    let {inner_data, st, end_token, t_st} = inner_tuple;
                     if (inner_data matches tagged Tag_Tile .tile) begin
                         // With ID opcode, output should still equal input (not negated)
                         if (tile != test_tile_2) begin
                             `DEBUG_UNARYMAP_DISPLAY(("ERROR: Output tile does not match input tile for ID opcode"));
                             test_failure();
                         end
-                    end
-                    if (inner_count != 1) begin
-                        `DEBUG_UNARYMAP_DISPLAY(("ERROR: Inner count is not 1, got %0d", inner_count));
-                        test_failure();
                     end
                     if (st != 1) begin
                         `DEBUG_UNARYMAP_DISPLAY(("ERROR: Stop token is not 1, got %0d", st));
@@ -136,8 +127,7 @@ module mkUnaryMapTest (Test);
                 Maybe#(ReconfigurableComputeUnitConfig) negate_config = tagged Valid tagged Tag_UnaryMap UnaryMapConfig {
                     opc: NEGATE_BF16,
                     input_idx: 0,
-                    output_idx: 0
-                };
+                    output_idx: 0, constant: 0 };
                 let x <- u.set_new_config(negate_config);
                 `DEBUG_UNARYMAP_DISPLAY(("Reconfigured UnaryMap with NEGATE_BF16 opcode"));
             endaction
@@ -148,7 +138,7 @@ module mkUnaryMapTest (Test);
             endaction
             action 
                 let cmsg_negate_test = ChannelMessage {
-                    body: tagged Tag_Inner tuple4(tagged Tag_Tile test_tile_1, 2, 0, 1),
+                    body: tagged Tag_Inner tuple4(tagged Tag_Tile test_tile_1, 2, 1, 0),
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_CU }, pid: 0 }
                 };
                 input_message <= tagged Valid cmsg_negate_test;
@@ -157,7 +147,7 @@ module mkUnaryMapTest (Test);
                 let x = u.send.dataout();
                 `DEBUG_UNARYMAP_DISPLAY(("Output message: ", fshow(x)));
                 if (x.Valid.body matches tagged Tag_Inner .inner_tuple) begin
-                    let {inner_data, st, inner_count, end_token} = inner_tuple;
+                    let {inner_data, st, end_token, t_st} = inner_tuple;
                     if (inner_data matches tagged Tag_Tile .tile) begin
                         // With NEGATE_BF16 opcode, output should be negated
                         let expected = negate_tile(test_tile_1);
@@ -165,10 +155,6 @@ module mkUnaryMapTest (Test);
                             `DEBUG_UNARYMAP_DISPLAY(("ERROR: Output tile is not negated correctly"));
                             test_failure();
                         end
-                    end
-                    if (inner_count != 1) begin
-                        `DEBUG_UNARYMAP_DISPLAY(("ERROR: Inner count is not 1, got %0d", inner_count));
-                        test_failure();
                     end
                     if (st != 2) begin
                         `DEBUG_UNARYMAP_DISPLAY(("ERROR: Stop token is not 2, got %0d", st));

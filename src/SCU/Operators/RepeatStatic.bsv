@@ -18,13 +18,11 @@ typedef 4 REPEAT_STATIC_OUTPUTS;
 
 // RepeatStatic
 interface RepeatStatic_IFC;
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
-    method Action set_state(ReconfigurableMetaUnitState state);
-    method Action set_default_config();
-    method Bool active();
+    method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
 
     interface RecvCommit#(ChannelMessageBits) recv;
     interface SendCommit#(Maybe#(ChannelMessageBits)) send;
+    method Bool all_outputs_end_token_dequeued();
 endinterface
 
 (* synthesize *)
@@ -36,19 +34,41 @@ module mkRepeatStatic#(
     
     Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
     Reg#(UInt#(8)) num_repeats <- mkRegU;
-    Wire#(Bool) activityWire <- mkDWire(False);
     Reg#(Maybe#(UInt#(8))) count <- mkReg(tagged Invalid);
     Wire#(Maybe#(UInt#(8))) next_count <- mkDWire(tagged Invalid);
     
     Wire#(ChannelMessage) input_message <- mkWire;
     Wire#(Maybe#(ChannelMessage)) output_message <- mkDWire(tagged Invalid);
     Wire#(Bool) dequeued <- mkDWire(False);
+    Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, True);
+
+    // TEMP deadlock-debug: report stuck state (input-starved vs output-blocked).
+    `ifndef SYNTHESIS
+    Reg#(Bit#(32)) rs_dbg_cc <- mkReg(0);
+    Wire#(Bool) w_input_is_inner <- mkDWire(False);
+    Wire#(Bool) w_output_pending <- mkDWire(False);
+    Wire#(Bool) w_output_is_end <- mkDWire(False);
+    rule rs_dbg if (configured == CONFIGURED && !rg_outputs_end_token_acked[1]);
+        rs_dbg_cc <= rs_dbg_cc + 1;
+        if (rs_dbg_cc[11:0] == 0)
+            $display("RS_DBG stage=%0d count_valid=%0d count=%0d num_repeats=%0d input_inner=%0d out_pending=%0d out_is_end=%0d dequeued=%0d",
+                stage_position, isValid(count), fromMaybe(0, count), num_repeats,
+                w_input_is_inner, w_output_pending, w_output_is_end, dequeued);
+    endrule
+    rule rs_dbg_probe;
+        Bool ii = False;
+        if (input_message.body matches tagged Tag_Inner .*) ii = True;
+        w_input_is_inner <= ii;
+        w_output_pending <= isValid(output_message);
+        w_output_is_end <= maybe_channel_inner_stream_end(output_message);
+    endrule
+    `endif
 
     rule compute if (!reconfiguring &&& configured == CONFIGURED &&& count matches tagged Valid .c);
         // Handle input for selected slot
         if (c < unpack(pack(num_repeats))) begin
             if (input_message.body matches tagged Tag_Inner .inner_tuple) begin
-                let {inner_data, st, inner_count, end_token} = inner_tuple;
+                let {inner_data, st, end_token, t_st} = inner_tuple;
                 Data to_send = inner_data;
                 StopToken out_st = st + 1;
                 EndToken out_end_token = end_token;
@@ -68,17 +88,19 @@ module mkRepeatStatic#(
                 end
 
                 output_message <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Inner tuple4(to_send, out_st, inner_count + 1, out_end_token),
+                    body: tagged Tag_Inner tuple4(to_send, out_st, out_end_token, t_st),
                     id: input_message.id
                 };
                 next_count <= tagged Valid (c + 1);
-                activityWire <= True;
             end
         end
     endrule
 
     interface SendCommit send; 
         method Action ack();
+            if (maybe_channel_inner_stream_end(output_message)) begin
+                rg_outputs_end_token_acked[1] <= True;
+            end
             if (isValid(next_count) &&& next_count == tagged Valid num_repeats) begin
                 count <= tagged Valid 0;
                 dequeued <= True;
@@ -105,39 +127,23 @@ module mkRepeatStatic#(
         endmethod
     endinterface 
 
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
+    method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
         reconfiguring.send();
-        let prev_configured = configured;
         ConfiguredState next_configured = NOT_SELECTED;
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_RepeatStatic .x) begin 
             num_repeats <= x.num_repeats;
-            next_configured = SELECTED_BUT_NOT_CONFIGURED;
+            count <= tagged Valid 0;
+            next_configured = CONFIGURED;
+            rg_outputs_end_token_acked[0] <= False;
+        end else begin
+            rg_outputs_end_token_acked[0] <= True;
         end
         configured <= next_configured;
-        Maybe#(ReconfigurableMetaUnitState) state = tagged Invalid;
-        if (prev_configured == CONFIGURED &&& count matches tagged Valid .c) begin
-            state = tagged Valid tagged Tag_RepeatStatic RepeatStaticState {count: c};
-        end
-        return state;
     endmethod
     
-    method Action set_state(ReconfigurableMetaUnitState state);
-        reconfiguring.send();
-        if (state matches tagged Tag_RepeatStatic .s &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin 
-            count <= tagged Valid s.count;
-            configured <= CONFIGURED;
-        end 
-    endmethod
 
-    method Action set_default_config();
-        reconfiguring.send();
-        if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
-            count <= tagged Valid 0;
-            configured <= CONFIGURED;
-        end
-    endmethod
     
-    method Bool active();
-        return activityWire;
+    method Bool all_outputs_end_token_dequeued();
+        return rg_outputs_end_token_acked[1];
     endmethod
 endmodule

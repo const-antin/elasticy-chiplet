@@ -6,6 +6,7 @@ import FIFOF::*;
 import Configs::*;
 import CommitIfc::*;
 import StmtFSM::*;
+import Connectable::*;
 
 `include "DebugFlags.bsv"
 `ifdef DEBUG_ACCUM
@@ -18,10 +19,9 @@ interface Accum_IFC;
     interface RecvCommit#(ChannelMessageBits) recv;
     interface SendCommit#(Maybe#(ChannelMessageBits)) send;
 
-    method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
-    method Action set_state(ReconfigurableComputeUnitState state);
-    method Action set_default_config();
-    method Bool active();
+    method Bool all_outputs_end_token_dequeued();
+
+    method Action set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
 endinterface
 
 module mkAccum#(
@@ -38,13 +38,11 @@ module mkAccum#(
     Reg#(Maybe#(Tile)) acc <- mkReg(tagged Invalid);
     Wire#(Maybe#(Tile)) next_acc <- mkWire;
 
-    Wire#(Bool) activityWire <- mkDWire(False);
-    PulseWire activity <- mkPulseWireOR;
-
     PulseWire input_used <- mkPulseWireOR;
 
     Wire#(ChannelMessage) input_message <- mkWire;
     Wire#(Maybe#(ChannelMessage)) output_message <- mkDWire(tagged Invalid);
+    Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, True);
 
     rule run_accum if (!reconfiguring &&& configured == CONFIGURED);
         // Only operate on our selected input port)
@@ -61,15 +59,17 @@ module mkAccum#(
             // If the stage counter >= rank, produce output and clear accumulator
             if (tpl_2(inner_tuple) >= rank) begin
                 let out_rank = tpl_2(inner_tuple) - rank;
+                // t_st passes through from the drain-triggering flit; any
+                // logical-level decrement happens in the PMU bufferize
+                // (accum_reduces_t_st_level), mirroring dfsim accum.rs.
                 output_message <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Inner tuple4(tagged Tag_Tile new_acc, out_rank, tpl_3(inner_tuple) + 1, tpl_4(inner_tuple)),
+                    body: tagged Tag_Inner tuple4(tagged Tag_Tile new_acc, out_rank, tpl_3(inner_tuple), tpl_4(inner_tuple)),
                     id: input_message.id
                 };
                 next_acc <= tagged Invalid;
             end else begin
                 next_acc <= tagged Valid new_acc;
                 input_used.send();
-                activity.send();
             end
         end
     endrule 
@@ -78,51 +78,27 @@ module mkAccum#(
         acc <= next_acc;
     endrule
 
-    rule update_activity; 
-        activityWire <= activity;
-    endrule 
-
-    method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
+    method Action set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
         reconfiguring.send();
-        let prev_configured = configured;
         
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_Accum .x) begin 
             rank <= x.rank; opc <= x.opc;
-            configured <= SELECTED_BUT_NOT_CONFIGURED;
-        end else begin 
-            configured <= NOT_SELECTED;
-        end 
-        Maybe#(ReconfigurableComputeUnitState) state = tagged Invalid;
-        if (prev_configured == CONFIGURED) begin 
-            state = tagged Valid tagged Tag_Accum AccumulateState { acc: acc };
-        end
-        return state;
-    endmethod 
-
-    method Action set_state(ReconfigurableComputeUnitState state);
-        reconfiguring.send();
-        if (state matches tagged Tag_Accum .s &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin 
-            acc <= s.acc;
-            configured <= CONFIGURED;
-        end 
-    endmethod
-
-    method Action set_default_config();
-        reconfiguring.send();
-        if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
             acc <= tagged Invalid;
             configured <= CONFIGURED;
-        end
-    endmethod
-    
-    method Bool active();
-        return activityWire;
-    endmethod
+            rg_outputs_end_token_acked[0] <= False;
+        end else begin 
+            configured <= NOT_SELECTED;
+            rg_outputs_end_token_acked[0] <= True;
+        end 
+    endmethod 
+
 
     interface SendCommit send;
         method Action ack();
+            if (maybe_channel_inner_stream_end(output_message)) begin
+                rg_outputs_end_token_acked[1] <= True;
+            end
             input_used.send();
-            activity.send();
         endmethod
 
         method Maybe#(ChannelMessageBits) dataout();
@@ -139,6 +115,10 @@ module mkAccum#(
             return input_used;
         endmethod
     endinterface
+
+    method Bool all_outputs_end_token_dequeued();
+        return rg_outputs_end_token_acked[1];
+    endmethod
 endmodule
 
 function Tile addBF16(Tile x, Tile y, Opcode opc);

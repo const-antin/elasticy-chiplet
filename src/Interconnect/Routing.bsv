@@ -83,10 +83,10 @@ module mkRoutingTranslator#(
         Bool is_noc = False;
         Coords noc_target = unpack(0);
         case (cm.body) matches
-            tagged Tag_NoC .p: begin
-                is_noc = True;
-                noc_target = p.target;
-            end
+            // tagged Tag_NoC .p: begin
+            //     is_noc = True;
+            //     noc_target = p.target;
+            // end
             default: noAction;
         endcase
 
@@ -139,7 +139,8 @@ module mkRoutingTranslator#(
 
     interface Get get;
         method ActionValue#(DataWithTarget) get if (
-            in.snd || is_entry(in.fst) || (case (unpack(in.fst).body) matches tagged Tag_NoC .p: True; default: False; endcase));
+            // in.snd || is_entry(in.fst) || (case (unpack(in.fst).body) matches tagged Tag_NoC .p: True; default: False; endcase));
+            in.snd || is_entry(in.fst));
             accepted <= True;
             `DEBUG_ROUTING_DISPLAY(("Accepting data.."));
 
@@ -149,9 +150,9 @@ module mkRoutingTranslator#(
                 return DataWithTarget {data: in.fst, x: 0, y: 0};
             end 
             // Explicit NoC neighbor-to-neighbor routing
-            else if (cm.body matches tagged Tag_NoC .p) begin
-                return DataWithTarget {data: in.fst, x: unpack(resize(pack(p.target.x))), y: unpack(resize(pack(p.target.y)))};
-            end 
+            // else if (cm.body matches tagged Tag_NoC .p) begin
+            //     return DataWithTarget {data: in.fst, x: unpack(resize(pack(p.target.x))), y: unpack(resize(pack(p.target.y)))};
+            // end 
             // Normal stream-based routing via lookup
             else begin
                 return DataWithTarget {data: in.fst, x: store_target.Tag_Entry.x, y: store_target.Tag_Entry.y};

@@ -6,7 +6,6 @@ import FIFO::*;
 import Types::*;
 import Parameters::*;
 import StmtFSM::*;
-import PreemptionTable::*;
 import Operation::*;
 import ConfigReg::*;
 import Configs::*;
@@ -38,8 +37,8 @@ module mkReconfigurableIOUnitSmokeTest (Test);
                 let _ <- x.set_new_config(tagged Invalid);
             endaction 
             my_id <= tagged Valid GlobalPortID {sid: StreamID { id: 1, compute_type: ComputeType_IO }, pid: 0};
-            inputs[0].enq(ChannelMessage { body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 0, 0, 0), id: GlobalPortID {sid: StreamID { id: 1, compute_type: ComputeType_IO }, pid: 0}, ctr: 0 });
-            inputs[0].enq(ChannelMessage { body: tagged Tag_Inner tuple4(tagged Tag_Tile 1, 0, 0, 0), id: GlobalPortID {sid: StreamID { id: 1, compute_type: ComputeType_IO }, pid: 0}, ctr: 0 });
+            inputs[0].enq(ChannelMessage { body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 0, 0, 0), id: GlobalPortID {sid: StreamID { id: 1, compute_type: ComputeType_IO }, pid: 0}});
+            inputs[0].enq(ChannelMessage { body: tagged Tag_Inner tuple4(tagged Tag_Tile 1, 0, 0, 0), id: GlobalPortID {sid: StreamID { id: 1, compute_type: ComputeType_IO }, pid: 0}});
         endseq
     );
 endmodule
@@ -139,7 +138,6 @@ module mkARLinearTest(Test);
 
     Reg#(Bool) didConfig <- mkReg(False);
     rule do_config (!didConfig && didAlloc);
-        dut.set_default_config();
         didConfig <= True;
     endrule
 
@@ -265,7 +263,6 @@ module mkARDynamicTest(Test);
     endrule
 
     rule do_config (!didConfig && didAlloc);
-        dut.set_default_config();
         didConfig <= True;
     endrule
 
@@ -406,7 +403,6 @@ module mkARRandomTest(Test);
 
     Reg#(Bool) didConfig <- mkReg(False);
     rule do_config (!didConfig && didAlloc);
-        dut.set_default_config();
         didConfig <= True;
     endrule
 
@@ -581,7 +577,6 @@ module mkLinearWriterTest(Test);
 
     Reg#(Bool) didConfig <- mkReg(False);
     rule do_config (!didConfig && didAlloc);
-        dut.set_default_config();
         didConfig <= True;
     endrule
 
@@ -644,7 +639,6 @@ module mkAWRandomAddrTest(Test);
 
   Reg#(Bool) didConfig <- mkReg(False);
   rule do_config (!didConfig && didAlloc);
-    dut.set_default_config();
     didConfig <= True;
   endrule
 
@@ -858,7 +852,6 @@ module mkSelectGenTest(Test);
 
   rule do_config (cc == 2);
     $display("Set default config");
-    sg.set_default_config();
   endrule
 
   // 3) Drain 64 outputs from outQ
@@ -975,7 +968,6 @@ module mkMetaDataGenTest(Test);
 
   rule do_config (cc == 2);
     $display("Set default config");
-    mdg.set_default_config();
   endrule
 
   // 3) Drain 64 outputs from out

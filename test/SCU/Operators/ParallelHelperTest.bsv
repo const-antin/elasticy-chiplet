@@ -29,7 +29,7 @@ module mkParallelHelperTest (Test);
     let default_id = GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0};
 
     function ChannelMessageBits mkMsg(Data d, StopToken st);
-        return pack(ChannelMessage {body: tagged Tag_Inner tuple4(d, st, 0, 0), id: default_id, ctr: 0});
+        return pack(ChannelMessage {body: tagged Tag_Inner tuple4(d, st, 0, 0), id: default_id});
     endfunction
 
     FIFOF#(ChannelMessageBits) input_fifo <- mkSizedFIFOF(8);
@@ -53,7 +53,7 @@ module mkParallelHelperTest (Test);
     function Data extractData(ChannelMessageBits bits);
         ChannelMessage cm = unpack(bits);
         case (cm.body) matches
-            tagged Tag_Inner {.d, .st, .cnt, .et}: return d;
+            tagged Tag_Inner {.d, .st, .et, .*}: return d;
             default: return ?;
         endcase
     endfunction
@@ -65,7 +65,6 @@ module mkParallelHelperTest (Test);
                 output_idx: cons(0, cons(1, nil))
             });
         endaction
-        action ph.set_default_config(); endaction
 
         // flip=True initially: first goes to output 0, second to output 1, etc.
         action input_fifo.enq(mkMsg(tagged Tag_Tile 10, 0)); endaction

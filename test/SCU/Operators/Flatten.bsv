@@ -59,7 +59,6 @@ module mkFlattenTest (Test);
                 `DEBUG_FLATTEN_DISPLAY(("Configured Flatten"));
             endaction 
             action 
-                f.set_default_config();
             endaction 
             await(isValid(f.send.dataout()));
             action 
@@ -93,7 +92,7 @@ module mkFlattenTest (Test);
             endaction
             action 
                 let cmsg_st_2 = ChannelMessage {
-                    body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 3, 0, 1),
+                    body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 3, 1, 0),
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 }
                 };
                 input_fifo.enq(cmsg_st_2);
@@ -123,4 +122,3 @@ module mkFlattenTest (Test);
         endseq 
     );
 endmodule
-

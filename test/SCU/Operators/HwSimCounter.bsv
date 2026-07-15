@@ -39,7 +39,7 @@ module mkCounterTest (Test);
         if (go_dequeue && !done_dequeue) begin
             // Extract the counter value from the message
             if (msg.Valid.body matches tagged Tag_Inner .inner) begin
-                match {.data, .st, .inner_count, .end_token} = inner;
+                match {.data, .st, .end_token, .*} = inner;
                 if (data matches tagged Tag_Tile .val) begin
                     UInt#(32) counter_val = unpack(truncate(val));
                     `DEBUG_HWSIMCOUNTER_DISPLAY(("Dequeued counter value: %d (expected: %d)", counter_val, expected_value));
@@ -87,7 +87,6 @@ module mkCounterTest (Test);
                 `DEBUG_HWSIMCOUNTER_DISPLAY(("Configured Counter to count up to 10"));
             endaction 
             action 
-                c.set_default_config();
             endaction 
             // Dequeue 4 elements (0, 1, 2, 3)
             action

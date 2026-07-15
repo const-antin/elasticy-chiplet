@@ -88,7 +88,6 @@ module mkAccumBigTileTest(Test);
     endrule
 
     rule set_state_accum if (!set_state && configured);
-        accum.set_default_config();
         set_state <= True;
     endrule
 

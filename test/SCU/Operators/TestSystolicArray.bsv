@@ -41,18 +41,17 @@ module mkSystolicArrayTest(Test);
     Integer num_batches = 4;
 
     // B weight FIFOs (one per column, fed into top row)
-    FIFOF#(ChannelMessage) b_fifo_0 <- mkSizedFIFOF(32);
-    FIFOF#(ChannelMessage) b_fifo_1 <- mkSizedFIFOF(32);
+    FIFOF#(ChannelMessageBits) b_fifo_0 <- mkSizedFIFOF(32);
+    FIFOF#(ChannelMessageBits) b_fifo_1 <- mkSizedFIFOF(32);
     // A activation FIFOs (one per column, fed into bottom row)
-    FIFOF#(ChannelMessage) a_fifo_0 <- mkSizedFIFOF(64);
-    FIFOF#(ChannelMessage) a_fifo_1 <- mkSizedFIFOF(64);
+    FIFOF#(ChannelMessageBits) a_fifo_0 <- mkSizedFIFOF(64);
+    FIFOF#(ChannelMessageBits) a_fifo_1 <- mkSizedFIFOF(64);
 
-    function ChannelMessage make_msg(Tile t, StopToken st);
-        return ChannelMessage {
+    function ChannelMessageBits make_msg(Tile t, StopToken st);
+        return pack(ChannelMessage {
             body: tagged Tag_Inner tuple4(tagged Tag_Tile t, st, 0, 0),
             id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_CU }, pid: 0 },
-            ctr: 0
-        };
+        });
     endfunction
 
     // ======== External input driving ========
@@ -74,12 +73,12 @@ module mkSystolicArrayTest(Test);
     // This avoids circular scheduling dependencies in the mesh topology.
     // Adds 1 cycle latency per hop but preserves 1 activation/cycle steady-state throughput.
 
-    FIFOF#(ChannelMessage) fifo_b_col0 <- mkSizedFIFOF(2);
-    FIFOF#(ChannelMessage) fifo_b_col1 <- mkSizedFIFOF(2);
-    FIFOF#(ChannelMessage) fifo_a_col0 <- mkSizedFIFOF(2);
-    FIFOF#(ChannelMessage) fifo_a_col1 <- mkSizedFIFOF(2);
-    FIFOF#(ChannelMessage) fifo_c_row0 <- mkSizedFIFOF(2);
-    FIFOF#(ChannelMessage) fifo_c_row1 <- mkSizedFIFOF(2);
+    FIFOF#(ChannelMessageBits) fifo_b_col0 <- mkSizedFIFOF(2);
+    FIFOF#(ChannelMessageBits) fifo_b_col1 <- mkSizedFIFOF(2);
+    FIFOF#(ChannelMessageBits) fifo_a_col0 <- mkSizedFIFOF(2);
+    FIFOF#(ChannelMessageBits) fifo_a_col1 <- mkSizedFIFOF(2);
+    FIFOF#(ChannelMessageBits) fifo_c_row0 <- mkSizedFIFOF(2);
+    FIFOF#(ChannelMessageBits) fifo_c_row1 <- mkSizedFIFOF(2);
 
     // B flows down: top row → FIFO → bottom row
     rule enq_b_col0 if (node_00.send_b.dataout() matches tagged Valid .msg);
@@ -181,10 +180,6 @@ module mkSystolicArrayTest(Test);
                 });
             endaction
             action
-                node_00.set_default_config();
-                node_01.set_default_config();
-                node_10.set_default_config();
-                node_11.set_default_config();
             endaction
 
             // Enqueue B weights: 2 per batch per column = num_batches*2 per column

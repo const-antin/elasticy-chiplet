@@ -18,13 +18,11 @@ typedef 4 ACCUM_TILED_RETILE_NUM_OUTPUTS;
 
 // TiledReshape
 interface TileReshape_IFC;
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
-    method Action set_state(ReconfigurableMetaUnitState state);
-    method Action set_default_config();
-    method Bool active();
+    method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
 
     interface RecvCommit#(ChannelMessageBits) recv;
     interface SendCommit#(Maybe#(ChannelMessageBits)) send;
+    method Bool all_outputs_end_token_dequeued();
 endinterface
 
 (* synthesize *)
@@ -51,16 +49,16 @@ module mkTiledReshape#(
     RWire#(Bool) next_dequeue_input <- mkRWire();
     RWire#(Bool) next_started_padding <- mkRWire();
     
-    Wire#(Bool) activityWire <- mkDWire(False);
     Wire#(Bool) input_used <- mkDWire(False);
+    Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, True);
 
     Wire#(ChannelMessage) input_message <- mkWire;
     Wire#(Maybe#(ChannelMessage)) output_message <- mkDWire(tagged Invalid);
 
-    rule compute if (configured == CONFIGURED &&& !reconfiguring &&& input_message.body matches tagged Tag_Inner {.inner_data, .st, .inner_count, .et});
+    rule compute if (configured == CONFIGURED &&& !reconfiguring &&& input_message.body matches tagged Tag_Inner {.inner_data, .st, .et, .t_st});
         if (st == 0 || st == 1) begin 
             next_dequeue_input.wset(True);
-            output_message <= tagged Valid ChannelMessage {body: input_message.body, id: input_message.id};
+            output_message <= tagged Valid ChannelMessage {body: tagged Tag_Inner tuple4(inner_data, st, et, 0), id: input_message.id};
             next_col_this_rank.wset(col_this_rank + 1 == num_cols ? 0 : col_this_rank + 1);
             next_row_this_rank.wset(st == 1 ? row_this_rank + 1 : row_this_rank);
         
@@ -78,15 +76,16 @@ module mkTiledReshape#(
                 st_ = st;
                 next_count_this_rank.wset(count_this_rank + 1);
             end 
-            output_message <= tagged Valid ChannelMessage {body: tagged Tag_Inner tuple4(inner_data, st_, inner_count + 1, et), id: input_message.id};
+            output_message <= tagged Valid ChannelMessage {body: tagged Tag_Inner tuple4(inner_data, st_, et, 0), id: input_message.id};
         end else if (st > 2 || et > 0) begin 
             if (!started_padding) begin 
-                if (col_this_rank + 1 == num_cols && row_this_rank + 1 == num_rows && count_this_rank + 1 == chunk_size) begin 
+                if ((col_this_rank == 0 && row_this_rank == 0 && count_this_rank == 0) ||
+                    (col_this_rank + 1 == num_cols && row_this_rank + 1 == num_rows && count_this_rank + 1 == chunk_size)) begin 
                     next_dequeue_input.wset(True);
                     next_col_this_rank.wset(0);
                     next_row_this_rank.wset(0);
                     next_count_this_rank.wset(0);
-                    output_message <= tagged Valid ChannelMessage {body: tagged Tag_Inner tuple4(inner_data, st + 1, inner_count + 1, et), id: input_message.id};
+                    output_message <= tagged Valid ChannelMessage {body: tagged Tag_Inner tuple4(inner_data, st + 1, et, 0), id: input_message.id};
                 end else begin 
                     next_started_padding.wset(True);
                     if (col_this_rank + 1 < num_cols) begin 
@@ -99,7 +98,7 @@ module mkTiledReshape#(
                         next_row_this_rank.wset(0);
                         next_count_this_rank.wset(count_this_rank + 1);
                     end
-                    output_message <= tagged Valid ChannelMessage {body: tagged Tag_Inner tuple4(inner_data, 2, inner_count + 1, 0), id: input_message.id};
+                    output_message <= tagged Valid ChannelMessage {body: tagged Tag_Inner tuple4(inner_data, 2, 0, 0), id: input_message.id};
                 end 
             end else begin 
                 if (started_padding &&& pad_value matches tagged Valid .v) begin 
@@ -108,19 +107,19 @@ module mkTiledReshape#(
                     if (col_this_rank + 1 == num_cols && row_this_rank + 1 == num_rows && count_this_rank + 1 == chunk_size) begin 
                         next_dequeue_input.wset(True);
                         next_started_padding.wset(False);
-                        output_message <= tagged Valid ChannelMessage {body: tagged Tag_Inner tuple4(pad, st + 1, inner_count + 1, et), id: input_message.id};
+                        output_message <= tagged Valid ChannelMessage {body: tagged Tag_Inner tuple4(pad, st + 1, et, 0), id: input_message.id};
                         next_col_this_rank.wset(0);
                         next_row_this_rank.wset(0);
                         next_count_this_rank.wset(0);
                     end else if (col_this_rank + 1 < num_cols) begin 
-                        output_message <= tagged Valid ChannelMessage {body: tagged Tag_Inner tuple4(pad, 0, inner_count + 1, 0), id: input_message.id};
+                        output_message <= tagged Valid ChannelMessage {body: tagged Tag_Inner tuple4(pad, 0, 0, 0), id: input_message.id};
                         next_col_this_rank.wset(col_this_rank + 1);
                     end else if (col_this_rank + 1 == num_cols && row_this_rank + 1 < num_rows) begin 
-                        output_message <= tagged Valid ChannelMessage {body: tagged Tag_Inner tuple4(pad, 1, inner_count + 1, 0), id: input_message.id};
+                        output_message <= tagged Valid ChannelMessage {body: tagged Tag_Inner tuple4(pad, 1, 0, 0), id: input_message.id};
                         next_col_this_rank.wset(0);
                         next_row_this_rank.wset(row_this_rank + 1);
                     end else if (col_this_rank + 1 == num_cols && row_this_rank + 1 == num_rows) begin 
-                        output_message <= tagged Valid ChannelMessage {body: tagged Tag_Inner tuple4(pad, 2, inner_count + 1, 0), id: input_message.id};
+                        output_message <= tagged Valid ChannelMessage {body: tagged Tag_Inner tuple4(pad, 2, 0, 0), id: input_message.id};
                         next_col_this_rank.wset(0);
                         next_row_this_rank.wset(0);
                         next_count_this_rank.wset(count_this_rank + 1);
@@ -137,55 +136,23 @@ module mkTiledReshape#(
         end 
     endrule
 
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
+    method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
         reconfiguring.send();
-        let prev_configured = configured;
 
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_TiledReshape .x) begin 
             chunk_size <= x.chunk_size; num_cols <= x.num_cols; num_rows <= x.num_rows; pad_value <= x.pad_value;
-            configured <= SELECTED_BUT_NOT_CONFIGURED;
-        end else begin 
-            configured <= NOT_SELECTED;
-        end 
-
-
-        Maybe#(ReconfigurableMetaUnitState) state = tagged Invalid;
-        if (prev_configured == CONFIGURED) begin 
-            state = tagged Valid tagged Tag_TiledReshape TiledReshapeState {
-                col_this_rank: col_this_rank,
-                count_this_rank: count_this_rank,
-                row_this_rank: row_this_rank,
-                started_padding: started_padding
-            };
-        end
-        return state;
-    endmethod
-    
-    method Action set_state(ReconfigurableMetaUnitState state);
-        if (state matches tagged Tag_TiledReshape .s &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin 
-            col_this_rank <= s.col_this_rank;
-            count_this_rank <= s.count_this_rank;
-            row_this_rank <= s.row_this_rank;
-            started_padding <= s.started_padding;
-            configured <= CONFIGURED;
-        end
-        reconfiguring.send();
-    endmethod
-
-    method Action set_default_config();
-        if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
+            rg_outputs_end_token_acked[0] <= False;
             col_this_rank <= 0;
             count_this_rank <= 0;
             row_this_rank <= 0;
             started_padding <= False;
             configured <= CONFIGURED;
-        end
-        reconfiguring.send();
+        end else begin 
+            configured <= NOT_SELECTED;
+            rg_outputs_end_token_acked[0] <= True;
+        end 
     endmethod
-
-    method Bool active();
-        return activityWire;
-    endmethod
+    
 
     interface RecvCommit recv;
         method Action datain(ChannelMessageBits msg_bits);
@@ -199,26 +166,29 @@ module mkTiledReshape#(
 
     interface SendCommit send;
         method Action ack();
-            activityWire <= True;
 
             if (next_dequeue_input.wget() matches tagged Valid .v) begin
                 input_used <= v;
             end
             if (next_count_this_rank.wget() matches tagged Valid .v) begin
-                $display("Setting count_this_rank to %d", v);
+                // $display("Setting count_this_rank to %d", v);
                 count_this_rank <= v;
             end
             if (next_row_this_rank.wget() matches tagged Valid .v) begin
-                $display("Setting row_this_rank to %d", v);
+                // $display("Setting row_this_rank to %d", v);
                 row_this_rank <= v;
             end
             if (next_col_this_rank.wget() matches tagged Valid .v) begin
-                $display("Setting col_this_rank to %d", v);
+                // $display("Setting col_this_rank to %d", v);
                 col_this_rank <= v;
             end
             if (next_started_padding.wget() matches tagged Valid .v) begin
-                $display("Setting started_padding to %d", v);
+                // $display("Setting started_padding to %d", v);
                 started_padding <= v;
+            end
+
+            if (maybe_channel_inner_stream_end(output_message)) begin
+                rg_outputs_end_token_acked[1] <= True;
             end
         endmethod
 
@@ -226,4 +196,8 @@ module mkTiledReshape#(
             return fmap(pack, output_message);
         endmethod
     endinterface
+
+    method Bool all_outputs_end_token_dequeued();
+        return rg_outputs_end_token_acked[1];
+    endmethod
 endmodule

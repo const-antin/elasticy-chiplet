@@ -1,7 +1,6 @@
 import TestBase::*;
 import ReconfigurableMemoryUnit::*;
-import CPMUGrid::*;
-import PMU::*;
+import OffChipCredit::*;
 import Types::*;
 import Parameters::*;
 import Configs::*;
@@ -13,22 +12,21 @@ import Vector::*;
 
 module mkMemoryUnitPassthroughTest(Test);
 
-    Vector#(NUM_PMUS_Y, Vector#(NUM_PMUS_X, PMU_IFC)) pmus <- mkCPMUGrid;
-
     Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits)) fifos_in <- replicateM(mkFIFOF);
     Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) fifos_out <- replicateM(mkFIFOF);
     
     FIFOF#(ChannelMessageBits) neighbor_in <- mkFIFOF;
     FIFOF#(ChannelMessageBits) neighbor_out <- mkFIFOF;
     Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Valid GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 });
-    let memory_unit <- mkMemoryUnit(fifos_in, fifos_out, my_id, 0, 0, 0, neighbor_in, neighbor_out, replicate(False));
+    OffChipCreditHubIfc oc_hub <- mkOffChipCreditMultiBypass;
+    let memory_unit <- mkMemoryUnit(fifos_in, fifos_out, my_id, 0, 0, 0, neighbor_in, neighbor_out, replicate(False), oc_hub, 0);
 
     rule tk_loopback;
         ChannelMessage tk = unpack(fifos_out[1].first);
-        let {data, st, stage, endt} = tk.body.Tag_Inner;
-        let x = tuple4(data, st, 0, endt);
+        let {data, st, endt, tst} = tk.body.Tag_Inner;
+        let x = tuple4(data, st, endt, tst);
         $display("tk_loopback: ", fshow(x));
-        fifos_in[1].enq(pack(ChannelMessage { body: tagged Tag_Inner x, id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }, ctr: 0 }));
+        fifos_in[1].enq(pack(ChannelMessage { body: tagged Tag_Inner x, id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }}));
         fifos_out[1].deq;
     endrule 
 
@@ -46,12 +44,11 @@ module mkMemoryUnitPassthroughTest(Test);
                     token_input_idx: 1,
                     token_output_idx: 1,
                     data_output_idx: 0,
-                    storage_limit: 4096
+                    storage_limit: 4096, accum_reduces_t_st_level: False, token_promotes_t_st_level: False
                 });
                 $display("x: ", fshow(x));
             endaction 
             action 
-                memory_unit.set_default_config();
             endaction 
             par 
                 seq 
@@ -60,10 +57,9 @@ module mkMemoryUnitPassthroughTest(Test);
                             action
                                 Tile data = extend(pack(gen_ctr));
                                 StopToken st = gen_ctr + 1 == num_tiles ? 1 : 0;
-                                InnerPosition stage = 0;
                                 EndToken endt = 0;
-                                let x = tuple4(tagged Tag_Tile data, st, stage, endt);
-                                fifos_in[0].enq(pack(ChannelMessage { body: tagged Tag_Inner x, id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }, ctr: 0 }));
+                                let x = tuple4(tagged Tag_Tile data, st, endt, 0);
+                                fifos_in[0].enq(pack(ChannelMessage { body: tagged Tag_Inner x, id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }}));
                                 gen_ctr <= gen_ctr + 1;
                                 $display("generated tile: ", fshow(x));
                             endaction 
@@ -75,12 +71,11 @@ module mkMemoryUnitPassthroughTest(Test);
                             token_input_idx: 1,
                             token_output_idx: 1,
                             data_output_idx: 0,
-                            storage_limit: 4096
+                            storage_limit: 4096, accum_reduces_t_st_level: False, token_promotes_t_st_level: False
                         });
                         my_id <= tagged Valid GlobalPortID { sid: StreamID { id: 5, compute_type: ComputeType_PMU }, pid: 1 };
                     endaction 
                     action
-                        memory_unit.set_default_config();
                     endaction 
                     while (gen_ctr < num_tiles)
                         seq
@@ -88,14 +83,14 @@ module mkMemoryUnitPassthroughTest(Test);
                                 Tile data = extend(pack(gen_ctr));
                                 StopToken st = gen_ctr + 1 == num_tiles ? 1 : 0;
                                 EndToken endt = 0;
-                                let x = tuple3(tagged Tag_Tile data, st, endt);
-                                fifos_in[0].enq(pack(ChannelMessage { body: tagged Tag_Data x, id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }, ctr: 0 }));
+                                let x = tuple4(tagged Tag_Tile data, st, endt, 0);
+                                fifos_in[0].enq(pack(ChannelMessage { body: tagged Tag_Data x, id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }}));
                                 gen_ctr <= gen_ctr + 1;
                                 $display("generated tile: ", fshow(x));
                             endaction 
                         endseq 
                     action 
-                        fifos_in[0].enq(pack(ChannelMessage { body: tagged Tag_Divider, id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }, ctr: 0 }));
+                        fifos_in[0].enq(pack(ChannelMessage { body: tagged Tag_Divider, id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }}));
                     endaction 
                 endseq 
                 while (recv_ctr < num_tiles)

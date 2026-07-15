@@ -2,9 +2,8 @@ package PMUGroupReconfigTest;
 
 import TestBase::*;
 import Reconfigurable_PMU_3META_COMPUTE::*;
+import OffChipCredit::*;
 import Reconfigurable_Any::*;
-import CPMUGrid::*;
-import PMU::*;
 import Types::*;
 import Parameters::*;
 import Configs::*;
@@ -39,10 +38,11 @@ import GetPut::*;
 module mkPMUGroupReconfigTest(Test);
 
     // ===================== Hardware =====================
-    Vector#(NUM_PMUS_Y, Vector#(NUM_PMUS_X, PMU_IFC)) pmus <- mkCPMUGrid;
-
+    OffChipCreditHubIfc oc_hub <- mkOffChipCreditMultiBypass;
     let pmu_unit <- mkReconfigurablePMU_3META_COMPUTE(
-        Location { x: 0, y: 0 }, Location { x: 0, y: 0 }, 0
+        Location { x: 0, y: 0 }, Location { x: 0, y: 0 }, 0,
+        oc_hub,
+        0
     );
 
     // FIFO bridges: inputs → recvs, sends → outputs
@@ -89,7 +89,7 @@ module mkPMUGroupReconfigTest(Test);
             token_output_idx: 1,
             data_output_idx: 0,
             storage_limit: 4096,
-            prevLocation: tagged Invalid
+            accum_reduces_t_st_level: False, token_promotes_t_st_level: False
         },
         mu1: tagged Invalid, mu2: tagged Invalid,
         mu3: tagged Invalid, cu1: tagged Invalid,
@@ -106,7 +106,7 @@ module mkPMUGroupReconfigTest(Test);
             token_output_idx: 1,
             data_output_idx: 0,
             storage_limit: 4096,
-            prevLocation: tagged Invalid
+            accum_reduces_t_st_level: False, token_promotes_t_st_level: False
         },
         mu1: tagged Invalid, mu2: tagged Invalid,
         mu3: tagged Invalid, cu1: tagged Invalid,
@@ -128,8 +128,8 @@ module mkPMUGroupReconfigTest(Test);
         if (rq matches tagged Tag_Request .req)
             inputs[1].enq(ChannelMessage {
                 body: tagged Tag_Request ChannelMessageRequestType {
-                    location: req.location, ctr: req.ctr },
-                id: req.request_id, ctr: 0
+                    location: req.location },
+                id: req.request_id
             });
     endrule
 
@@ -290,8 +290,7 @@ module mkPMUGroupReconfigTest(Test);
             for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1)
                 inputs[i].enq(ChannelMessage {
                     body: tagged Tag_Divider,
-                    id: GlobalPortID { sid: sid_a, pid: fromInteger(i) },
-                    ctr: 0
+                    id: GlobalPortID { sid: sid_a, pid: fromInteger(i) }
                 });
             $display("Sent dividers to all inputs");
         endaction
@@ -300,9 +299,8 @@ module mkPMUGroupReconfigTest(Test);
         action
             inputs[0].enq(ChannelMessage {
                 body: tagged Tag_Request ChannelMessageRequestType {
-                    location: Location { x: 0, y: 0 }, ctr: 0 },
-                id: GlobalPortID { sid: sid_a, pid: 0 },
-                ctr: 0
+                    location: Location { x: 0, y: 0 }},
+                id: GlobalPortID { sid: sid_a, pid: 0 }
             });
         endaction
 
@@ -323,9 +321,8 @@ module mkPMUGroupReconfigTest(Test);
                 Tile data = extend(pack(gen_ctr_a));
                 StopToken st = (gen_ctr_a + 1 == num_tiles_a) ? 2 : 1;
                 inputs[0].enq(ChannelMessage {
-                    body: tagged Tag_Data tuple3(tagged Tag_Tile data, st, 0),
-                    id: GlobalPortID { sid: sid_a, pid: 0 },
-                    ctr: 0
+                    body: tagged Tag_Data tuple4(tagged Tag_Tile data, st, 0, 0),
+                    id: GlobalPortID { sid: sid_a, pid: 0 }
                 });
                 gen_ctr_a <= gen_ctr_a + 1;
                 $display("[GEN-A] Tile %0d (st=%0d)", gen_ctr_a, st);
@@ -354,9 +351,8 @@ module mkPMUGroupReconfigTest(Test);
         action
             inputs[0].enq(ChannelMessage {
                 body: tagged Tag_Terminate ChannelMessageRequestType {
-                    location: Location { x: 0, y: 0 }, ctr: 0 },
-                id: GlobalPortID { sid: sid_a, pid: 0 },
-                ctr: 0
+                    location: Location { x: 0, y: 0 }},
+                id: GlobalPortID { sid: sid_a, pid: 0 }
             });
             $display("Sent Tag_Terminate on port 0");
         endaction
@@ -371,8 +367,7 @@ module mkPMUGroupReconfigTest(Test);
             for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1)
                 inputs[i].enq(ChannelMessage {
                     body: tagged Tag_Divider,
-                    id: GlobalPortID { sid: sid_b, pid: fromInteger(i) },
-                    ctr: 0
+                    id: GlobalPortID { sid: sid_b, pid: fromInteger(i) }
                 });
             $display("Sent dividers for config B");
         endaction
@@ -393,9 +388,8 @@ module mkPMUGroupReconfigTest(Test);
         action
             inputs[0].enq(ChannelMessage {
                 body: tagged Tag_Request ChannelMessageRequestType {
-                    location: Location { x: 0, y: 0 }, ctr: 0 },
-                id: GlobalPortID { sid: sid_b, pid: 0 },
-                ctr: 0
+                    location: Location { x: 0, y: 0 }},
+                id: GlobalPortID { sid: sid_b, pid: 0 }
             });
         endaction
 
@@ -411,9 +405,8 @@ module mkPMUGroupReconfigTest(Test);
                     Tile data = extend(pack(gen_ctr_b + 100));
                     StopToken st = (gen_ctr_b + 1 == num_tiles_b) ? 2 : 1;
                     inputs[0].enq(ChannelMessage {
-                        body: tagged Tag_Data tuple3(tagged Tag_Tile data, st, 0),
-                        id: GlobalPortID { sid: sid_b, pid: 0 },
-                        ctr: 0
+                        body: tagged Tag_Data tuple4(tagged Tag_Tile data, st, 0, 0),
+                        id: GlobalPortID { sid: sid_b, pid: 0 }
                     });
                     gen_ctr_b <= gen_ctr_b + 1;
                     $display("[GEN-B] Tile %0d", gen_ctr_b);
@@ -444,9 +437,8 @@ module mkPMUGroupReconfigTest(Test);
         action
             inputs[0].enq(ChannelMessage {
                 body: tagged Tag_Terminate ChannelMessageRequestType {
-                    location: Location { x: 0, y: 0 }, ctr: 0 },
-                id: GlobalPortID { sid: sid_b, pid: 0 },
-                ctr: 0
+                    location: Location { x: 0, y: 0 }},
+                id: GlobalPortID { sid: sid_b, pid: 0 }
             });
             $display("Sent Tag_Terminate on port 0");
         endaction
@@ -484,8 +476,7 @@ module mkPMUGroupReconfigTest(Test);
             for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1)
                 inputs[i].enq(ChannelMessage {
                     body: tagged Tag_Divider,
-                    id: GlobalPortID { sid: sid_a, pid: fromInteger(i) },
-                    ctr: 0
+                    id: GlobalPortID { sid: sid_a, pid: fromInteger(i) }
                 });
             $display("Sent dividers for restored config A");
         endaction
@@ -499,9 +490,8 @@ module mkPMUGroupReconfigTest(Test);
         action
             inputs[0].enq(ChannelMessage {
                 body: tagged Tag_Request ChannelMessageRequestType {
-                    location: Location { x: 0, y: 0 }, ctr: 0 },
-                id: GlobalPortID { sid: sid_a, pid: 0 },
-                ctr: 0
+                    location: Location { x: 0, y: 0 }},
+                id: GlobalPortID { sid: sid_a, pid: 0 }
             });
         endaction
 

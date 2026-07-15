@@ -21,12 +21,10 @@ import ConfigReg::*;
 interface Broadcast_IFC;
 
     interface RecvCommit#(ChannelMessageBits) recv;
-    method Vector#(NUM_PORTS, SendCommit#(Maybe#(ChannelMessageBits))) send();
+    interface Vector#(NUM_PORTS, SendCommit#(Maybe#(ChannelMessageBits))) send;
 
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
-    method Action set_state(ReconfigurableMetaUnitState state);
-    method Action set_default_config();
-    method Bool active();
+    method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
+    method Bool all_outputs_end_token_dequeued();
 endinterface
 
 (* synthesize *)
@@ -35,13 +33,12 @@ module mkBroadcast#(
     ) (Broadcast_IFC);
 
     PulseWire setting_config <- mkPulseWireOR;
-    PulseWire setting_state <- mkPulseWireOR;
     
     // Track which local outputs are active (from config)
     // Maps local output index (0 to NUM_BROADCAST_OUTPUTS-1) to whether it's active
     Reg#(Vector#(NUM_PORTS, Bool)) active_local_outputs <- mkReg(replicate(False));
+    Vector#(NUM_PORTS, Reg#(Bool)) rg_output_end_acked <- replicateM(mkConfigReg(True));
     
-    Wire#(Bool) activityWire <- mkDWire(False);
     Wire#(ChannelMessage) input_message <- mkWire;
     Vector#(NUM_PORTS, Wire#(Maybe#(ChannelMessage))) output_messages <- replicateM(mkDWire(tagged Invalid));
     Vector#(NUM_PORTS, Wire#(Bool)) new_dequeued <- replicateM(mkDWire(False));
@@ -49,14 +46,14 @@ module mkBroadcast#(
     Wire#(Bool) accept_wire <- mkDWire(False);
     Reg#(ConfiguredState) configured <- mkConfigReg(NOT_SELECTED);
 
-    rule compute if (!setting_config &&& !setting_state &&& configured == CONFIGURED);
+    rule compute if (!setting_config &&& configured == CONFIGURED);
         if (input_message.body matches tagged Tag_Inner .inner_tuple) begin
-            let {inner_data, st, inner_count, end_token} = inner_tuple;
+            let {inner_data, st, end_token, t_st} = inner_tuple;
             // Broadcast to all active local outputs
             for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
                 if (active_local_outputs[i]) begin
                     output_messages[i] <= tagged Valid ChannelMessage {
-                        body: tagged Tag_Inner tuple4(inner_data, st, inner_count + 1, end_token),
+                        body: tagged Tag_Inner tuple4(inner_data, st, end_token, t_st),
                         id: input_message.id
                     };
                 end
@@ -65,17 +62,13 @@ module mkBroadcast#(
     endrule
 
     (* no_implicit_conditions *)
-    rule accept if (!setting_config &&& !setting_state &&& configured == CONFIGURED);
+    rule accept if (!setting_config &&& configured == CONFIGURED);
         Bool all_dequeued = True;
         // Only check accept for the active local outputs
         for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
             if (active_local_outputs[i]) begin
                 all_dequeued = all_dequeued && (new_dequeued[i] || dequeued[i]);
             end
-        end
-
-        if (pack(readVReg(new_dequeued)) != 0) begin
-            activityWire <= True;
         end
 
         accept_wire <= all_dequeued;
@@ -91,11 +84,27 @@ module mkBroadcast#(
             end
         end 
 
-        // $display("Running accept. All dequeued: %d", fshow(all_dequeued));
-        // $display("New dequeued: %d", fshow(readVReg(new_dequeued)));
-        // $display("Dequeued: %d", fshow(readVReg(dequeued)));
-        // $display("Active local outputs: %d", fshow(active_local_outputs));
+        // $display("BC_DBG accept: all_deq=%d nd[0]=%d nd[1]=%d d[0]=%d d[1]=%d act[0]=%d act[1]=%d",
+        //     all_dequeued, new_dequeued[0], new_dequeued[1], dequeued[0], dequeued[1],
+        //     active_local_outputs[0], active_local_outputs[1]);
     endrule
+
+    function SendCommit#(Maybe#(ChannelMessageBits)) mkSendInterface(Integer i);
+        return (interface SendCommit;
+            method Action ack();
+                if (maybe_channel_inner_stream_end(output_messages[i])) rg_output_end_acked[i] <= True;
+                new_dequeued[i] <= True;
+            endmethod
+
+            method Maybe#(ChannelMessageBits) dataout();
+                Maybe#(ChannelMessage) r = tagged Invalid;
+                if (!dequeued[i]) begin
+                    r = output_messages[i];
+                end
+                return fmap(pack, r);
+            endmethod
+        endinterface);
+    endfunction
 
     interface RecvCommit recv;
         method Action datain(ChannelMessageBits msg_bits);
@@ -107,31 +116,10 @@ module mkBroadcast#(
         endmethod
     endinterface
 
-    method Vector#(NUM_PORTS, SendCommit#(Maybe#(ChannelMessageBits))) send();
-        function SendCommit#(Maybe#(ChannelMessageBits)) mkSendInterface(Integer i);
-            return (interface SendCommit;
-                method Action ack();
-                    // `DEBUG_BROADCAST_DISPLAY(("Acking output %d", i));
-                    new_dequeued[i] <= True;
-                endmethod
+    interface send = genWith(mkSendInterface);
 
-                method Maybe#(ChannelMessageBits) dataout();
-                    Maybe#(ChannelMessage) r = tagged Invalid;
-                    if (!dequeued[i]) begin
-                        r = output_messages[i];
-                    end
-                    return fmap(pack, r);
-                endmethod
-            endinterface);
-        endfunction
-
-        Vector#(NUM_PORTS, SendCommit#(Maybe#(ChannelMessageBits))) send_vec = genWith(mkSendInterface);
-        return send_vec;
-    endmethod
-
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
+    method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
         setting_config.send();
-        let prev_configured = configured;
         ConfiguredState next_configured = NOT_SELECTED;
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_Broadcast .x) begin 
             // Map the first NUM_BROADCAST_OUTPUTS active outputs from config to local outputs
@@ -144,37 +132,21 @@ module mkBroadcast#(
                 end
             end
             active_local_outputs <= local_active;
-            next_configured = SELECTED_BUT_NOT_CONFIGURED;
-        end
-        configured <= next_configured;
-        Maybe#(ReconfigurableMetaUnitState) state = tagged Invalid;
-        if (prev_configured == CONFIGURED) begin
-            state = tagged Valid tagged Tag_Broadcast BroadcastState { dequeued: readVReg(dequeued)};
-        end
-        return state;
-    endmethod
-    
-    method Action set_state(ReconfigurableMetaUnitState state);
-        setting_state.send();
-        // Broadcast currently has no internal state to restore
-        if (state matches tagged Tag_Broadcast .x &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin
-            function Action set_reg(Tuple2#(Reg#(Bool), Bool) x) = action x.fst <= x.snd; endaction;
-            mapM_(set_reg, zip(dequeued, x.dequeued));
-            configured <= CONFIGURED;
-        end
-    endmethod
-
-    method Action set_default_config();
-        setting_config.send();
-        // Broadcast has no internal state to reset
-        if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
             function Action set_false(Reg#(Bool) x) = action x <= False; endaction;
             mapM_(set_false, dequeued);
-            configured <= CONFIGURED;
+            for (Integer j = 0; j < valueOf(NUM_PORTS); j = j + 1)
+                rg_output_end_acked[j] <= !local_active[j];
+            next_configured = CONFIGURED;
+        end else begin
+            function Action set_true(Reg#(Bool) x) = action x <= True; endaction;
+            mapM_(set_true, rg_output_end_acked);
         end
+        configured <= next_configured;
     endmethod
-    
-    method Bool active();
-        return activityWire;
+    method Bool all_outputs_end_token_dequeued();
+        Bool all_done = True;
+        for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1)
+            all_done = all_done && rg_output_end_acked[i];
+        return all_done;
     endmethod
 endmodule

@@ -58,19 +58,14 @@ module mkRotateTest (Test);
         stage <= stage + 1;
     endrule
 
-    rule set_default_config if (stage == 1);
-        r.set_default_config();
-        stage <= stage + 1;
-    endrule 
 
     Reg#(UInt#(64)) sent_count <- mkReg(0);
     rule send_message if (stage == 2 && sent_count < 10);
         Bool last = sent_count == 9;
 
         ChannelMessage cmsg = ChannelMessage {
-            body: tagged Tag_Inner tuple4(tagged Tag_Tile extend(pack(sent_count)), last ? 1 : 0, 0, last ? 1 : 0),
-            id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 },
-            ctr: 0
+            body: tagged Tag_Inner tuple4(tagged Tag_Tile extend(pack(sent_count)), last ? 1 : 0, last ? 1 : 0, 0),
+            id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 }
         };
         fifo_in_0.enq(cmsg);
         // $display("sent: ", fshow(cmsg));
@@ -82,9 +77,9 @@ module mkRotateTest (Test);
     rule recv_a if (stage == 2 && recv_a_count < 5);
         let cmsg = fifo_out_1.first;
         fifo_out_1.deq;
-        if (cmsg.body matches tagged Tag_Inner {.inner_data, .st, .inner_count, .end_token} 
+        if (cmsg.body matches tagged Tag_Inner {.inner_data, .st, .end_token, .*} 
         &&& inner_data matches tagged Tag_Tile .tile &&& tile == (2 * extend(pack(recv_a_count)))
-        &&& st == 0 &&& inner_count == 1 &&& end_token == 0) begin 
+        &&& st == 0 &&& end_token == 0) begin 
 
             $display("Received correct message at a");
         end else begin 
@@ -101,18 +96,18 @@ module mkRotateTest (Test);
         // 5th message (recv_b_count==4) is tile 9 with st=1, end_token=1 (last message)
         let is_last = (recv_b_count == 4);
         if (!is_last) begin
-            if (cmsg.body matches tagged Tag_Inner {.inner_data, .st, .inner_count, .end_token}
+            if (cmsg.body matches tagged Tag_Inner {.inner_data, .st, .end_token, .*}
             &&& inner_data matches tagged Tag_Tile .tile &&& tile == (2 * extend(pack(recv_b_count)) + 1)
-            &&& st == 0 &&& inner_count == 1 &&& end_token == 0) begin
+            &&& st == 0 &&& end_token == 0) begin
                 $display("Received correct message at b");
             end else begin
                 $display("ERROR: recv at b: ", fshow(cmsg));
                 test_failure();
             end
         end else begin
-            if (cmsg.body matches tagged Tag_Inner {.inner_data, .st, .inner_count, .end_token}
+            if (cmsg.body matches tagged Tag_Inner {.inner_data, .st, .end_token, .*}
             &&& inner_data matches tagged Tag_Tile .tile &&& tile == 9
-            &&& st == 1 &&& inner_count == 1 &&& end_token == 1) begin
+            &&& st == 1 &&& end_token == 1) begin
                 $display("Received correct message at b");
             end else begin
                 $display("ERROR: recv at b: ", fshow(cmsg));

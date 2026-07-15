@@ -159,7 +159,7 @@ module mkAccumRetileTest (Test);
                 let x = a.send.dataout();
                 `DEBUG_ACCUMRETILE_DISPLAY(("Test 6: Output message: ", fshow(x)));
                 if (x.Valid.body matches tagged Tag_Inner .inner_tuple) begin
-                    let {inner_data, st, inner_count, end_token} = inner_tuple;
+                    let {inner_data, st, end_token, t_st} = inner_tuple;
                     if (inner_data matches tagged Tag_Tile .tile) begin
                         // Expected: combine all 4 tiles at their respective column positions
                         let expected = combine_tiles(
@@ -179,15 +179,11 @@ module mkAccumRetileTest (Test);
                             test_failure();
                         end
                     end
-                    if (inner_count != 1) begin
-                        `DEBUG_ACCUMRETILE_DISPLAY(("ERROR: Inner count is not 1, got %0d", inner_count));
-                        test_failure();
-                    end
                     // When col_ptr reaches TILE_SIZE, we output with out_rank = st - rank
-                    // If st < rank, this wraps (e.g., 0 - 2 = 254 for UInt#(8))
-                    // For st=0, rank=2: out_rank = 254 (wrapping)
-                    if (st != 254) begin
-                        `DEBUG_ACCUMRETILE_DISPLAY(("ERROR: Stop token should be 254 (st - rank = 0 - 2 wraps to 254), got %0d", st));
+                    // If st < rank, this wraps (e.g., 0 - 2 = 14 for UInt#(4))
+                    // For st=0, rank=2: out_rank = 14 (wrapping)
+                    if (st != 14) begin
+                        `DEBUG_ACCUMRETILE_DISPLAY(("ERROR: Stop token should be 14 (st - rank = 0 - 2 wraps to 14), got %0d", st));
                         test_failure();
                     end
                 end
@@ -211,7 +207,7 @@ module mkAccumRetileTest (Test);
                 let x = a.send.dataout();
                 `DEBUG_ACCUMRETILE_DISPLAY(("Test 7: Output message: ", fshow(x)));
                 if (x.Valid.body matches tagged Tag_Inner .inner_tuple) begin
-                    let {inner_data, st, inner_count, end_token} = inner_tuple;
+                    let {inner_data, st, end_token, t_st} = inner_tuple;
                     if (inner_data matches tagged Tag_Tile .tile) begin
                         // Should just be the input tile (col_ptr was reset to 0, so no accumulation)
                         let expected = create_tile_at_column(1, 0);
@@ -246,7 +242,7 @@ module mkAccumRetileTest (Test);
                 let x = a.send.dataout();
                 `DEBUG_ACCUMRETILE_DISPLAY(("Test 8: Output message: ", fshow(x)));
                 if (x.Valid.body matches tagged Tag_Inner .inner_tuple) begin
-                    let {inner_data, st, inner_count, end_token} = inner_tuple;
+                    let {inner_data, st, end_token, t_st} = inner_tuple;
                     if (st != 1) begin
                         `DEBUG_ACCUMRETILE_DISPLAY(("ERROR: Stop token should be 1 (st - rank = 3 - 2 = 1), got %0d", st));
                         test_failure();
@@ -311,7 +307,7 @@ module mkAccumRetileTest (Test);
                 let x = a.send.dataout();
                 `DEBUG_ACCUMRETILE_DISPLAY(("Test 9: Output message: ", fshow(x)));
                 if (x.Valid.body matches tagged Tag_Inner .inner_tuple) begin
-                    let {inner_data, st, inner_count, end_token} = inner_tuple;
+                    let {inner_data, st, end_token, t_st} = inner_tuple;
                     if (inner_data matches tagged Tag_Tile .tile) begin
                         // Expected: combine tiles 1 and 2 at positions 0 and 1
                         let expected = combine_tiles(
@@ -348,4 +344,3 @@ module mkAccumRetileTest (Test);
         endseq 
     );
 endmodule
-

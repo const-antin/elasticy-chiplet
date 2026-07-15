@@ -23,8 +23,8 @@ module mkHandshakeTest(Test);
     RecvCommitToFIFOF#(DataWithPTarget) out_recv <- mkRecvCommitToFIFOF;
     mkConnection(source.snd, out_recv.recv);
 
-    FIFOF#(ChannelMessage) sink_in <- mkFIFOF;
-    FIFOF#(ChannelMessage) sink_out <- mkFIFOF;
+    FIFOF#(ChannelMessageBits) sink_in <- mkFIFOF;
+    FIFOF#(ChannelMessageBits) sink_out <- mkFIFOF;
     InputHandshake_IFC sink <- mkInputHandshake(sink_in, sink_out, Location { x: 1, y: 1 });
 
     GlobalPortID tid = GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 };

@@ -173,7 +173,7 @@ module mkAccumTest (Test);
             action
                 let final_input_stop_token = 2 * accum_rank + 1;
                 let final_msg = ChannelMessage {
-                    body: tagged Tag_Inner tuple4(tagged Tag_Tile test_tile_1, final_input_stop_token, 0, 1),
+                    body: tagged Tag_Inner tuple4(tagged Tag_Tile test_tile_1, final_input_stop_token, 1, 0),
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_CU }, pid: 0 }
                 };
                 input_message <= tagged Valid final_msg;
@@ -193,7 +193,7 @@ module mkAccumTest (Test);
                 `DEBUG_ACCUM_DISPLAY(("Step 10: Received output message: ", fshow(out_msg)));
                 // Verify the message is valid
                 if (out_msg.Valid.body matches tagged Tag_Inner .inner_tuple) begin
-                    let {inner_data, st, inner_count, end_token} = inner_tuple;
+                    let {inner_data, st, end_token, t_st} = inner_tuple;
                     // Check stop token: user expects rank+1
                     `DEBUG_ACCUM_DISPLAY(("Output stop_token: %0d, expected: %0d (rank+1)", st, accum_rank + 1));
                     if (st != (accum_rank + 1)) begin
@@ -207,12 +207,7 @@ module mkAccumTest (Test);
                         test_failure();
                     end
                     `DEBUG_ACCUM_DISPLAY(("Verified end_token = 1"));
-                    // Check inner_count
-                    if (inner_count != 1) begin
-                        `DEBUG_ACCUM_DISPLAY(("ERROR: Inner count is %0d, expected 1", inner_count));
-                        test_failure();
-                    end
-                    // Verify the accumulated result
+                                        // Verify the accumulated result
                     if (inner_data matches tagged Tag_Tile .tile) begin
                         // We accumulated: test_tile_1 (stop_token=0) + test_tile_2 (stop_token=1) + test_tile_3 (stop_token=1) + test_tile_1 (final)
                         // Expected: 1 + 2 + 3 + 1 = 7

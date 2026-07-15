@@ -17,7 +17,7 @@ module mkBroadcastTest (Test);
     Maybe#(ReconfigurableMetaUnitConfig) b_config = tagged Valid tagged Tag_Broadcast BroadcastConfig { input_idx: 0, output_idx: cons(tagged Valid 0, cons(tagged Valid 1, cons(tagged Valid 2, cons(tagged Valid 3, nil)))) };
     Reg#(Maybe#(ReconfigurableMetaUnitConfig)) b_config_intermediate <- mkReg(tagged Invalid);
 
-    let data = ChannelMessage { body: tagged Tag_Data tuple3(tagged Tag_Tile 0, 0, 0), id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 } };
+    let data = ChannelMessage { body: tagged Tag_Data tuple4(tagged Tag_Tile 0, 0, 0, 0), id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 } };
 
     let b <- mkBroadcast(0);
 
@@ -55,7 +55,6 @@ module mkBroadcastTest (Test);
                 `DEBUG_BROADCAST_DISPLAY(("Configured Broadcast"));
             endaction 
             action 
-                b.set_default_config();
             endaction 
             data_input <= tagged Valid data;
             go_dequeue[0] <= True;

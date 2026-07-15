@@ -113,28 +113,18 @@ module mkPartitionRotatePromoteOuterTest (Test);
         stage <= stage + 1;
     endrule 
 
-    rule set_default_config if (stage == 1);
-        partition.set_default_config();
-        rotate[0].set_default_config();
-        rotate[1].set_default_config();
-        promote_outer[0].set_default_config();
-        promote_outer[1].set_default_config();
-        stage <= stage + 1;
-    endrule 
 
     Reg#(UInt#(64)) sent <- mkReg(0);
     rule put_input_messages if (stage == 2 && sent < 10);
         Bool last = sent == 9;
         partition_input_fifos[0].enq(ChannelMessage {
-            body: tagged Tag_Inner tuple4(tagged Tag_Tile extend(pack(sent)), last ? 1 : 0, 0, last ? 1 : 0),
-            id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 },
-            ctr: 0
+            body: tagged Tag_Inner tuple4(tagged Tag_Tile extend(pack(sent)), last ? 1 : 0, last ? 1 : 0, 0),
+            id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 }
         });
         Bit#(2) selector = (sent % 2 == 0 ? 1 : 2);
         partition_input_fifos[1].enq(ChannelMessage {
-            body: tagged Tag_Inner tuple4(tagged Tag_Tile extend(pack(selector)), last ? 1 : 0, 0, last ? 1 : 0),
-            id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 },
-            ctr: 0
+            body: tagged Tag_Inner tuple4(tagged Tag_Tile extend(pack(selector)), last ? 1 : 0, last ? 1 : 0, 0),
+            id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 }
         });
         sent <= sent + 1;
     endrule 

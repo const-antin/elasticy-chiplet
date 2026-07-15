@@ -65,7 +65,6 @@ module mkPrinterTest (Test);
                 `DEBUG_PRINTER_DISPLAY(("Configured Printer"));
             endaction 
             action 
-                p.set_default_config();
             endaction 
             action 
                 let cmsg_2 = ChannelMessage {
@@ -119,7 +118,6 @@ module mkPrinterTest2(Test);
     endrule
 
     rule set_state_printer if (!set_state && configured);
-        printer.set_default_config();
         set_state <= True;
     endrule
     
@@ -130,8 +128,7 @@ module mkPrinterTest2(Test);
             id: GlobalPortID {
                 sid: StreamID {id: 0, compute_type: ComputeType_MU},  // Matches printer's stream ID
                 pid: 0
-            },
-            ctr: 0
+            }
         };
         input_fifos[0].enq(msg);
         sent_count <= sent_count + 1;
@@ -148,4 +145,3 @@ module mkPrinterTest2(Test);
     endrule
     
 endmodule
-

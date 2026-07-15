@@ -25,7 +25,7 @@ module mkSimpleInterconnectTest(Test);
     mkConnection(input_fifo, interconnect.recv[1][0]);
     mkConnection(interconnect.get[5][0], toPut(output_fifo));
 
-    let msg_in = DataWithTarget { data: ChannelMessage { id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 }, body: unpack(0), ctr: 0 }, x: 0, y: 5 };
+    let msg_in = DataWithTarget { data: ChannelMessage { id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 }, body: unpack(0)}, x: 0, y: 5 };
 
     Reg#(UInt#(32)) rcv_count <- mkReg(0);
     Reg#(UInt#(32)) snd_count <- mkReg(0);

@@ -52,7 +52,7 @@ ReconfigurableIO_3META_Config kernel_1_io_0 = ReconfigurableIO_3META_Config {
         tensor_shape: vecFromListPad(Cons(fromInteger(1), Cons(fromInteger(64), Cons(fromInteger(64), Nil))), fromInteger(0)), 
         out_shape: vecFromListPad(Cons(fromInteger(1), Cons(fromInteger(64), Cons(fromInteger(64), Nil))), fromInteger(0)), 
         stride: vecFromListPad(Cons(fromInteger(1), Cons(fromInteger(64), Cons(fromInteger(64), Nil))), fromInteger(0)), 
-        transposed: False, file_path_id: fromInteger(0), ragged: replicate(False)}),
+        transposed: False, file_path_id: fromInteger(0), ragged: replicate(False), ragged_file_path_id: -1}),
     mu1: tagged Invalid /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -67,7 +67,7 @@ ReconfigurableIO_3META_Config kernel_1_io_1 = ReconfigurableIO_3META_Config {
         tensor_shape: vecFromListPad(Cons(fromInteger(1), Cons(fromInteger(64), Cons(fromInteger(64), Nil))), fromInteger(0)), 
         out_shape: vecFromListPad(Cons(fromInteger(1), Cons(fromInteger(64), Cons(fromInteger(64), Nil))), fromInteger(0)), 
         stride: vecFromListPad(Cons(fromInteger(1), Cons(fromInteger(64), Cons(fromInteger(64), Nil))), fromInteger(0)), 
-        transposed: False, file_path_id: fromInteger(0), ragged: replicate(False)}),
+        transposed: False, file_path_id: fromInteger(0), ragged: replicate(False), ragged_file_path_id: -1}),
     mu1: tagged Invalid /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -78,7 +78,7 @@ ReconfigurableIO_3META_Config kernel_1_io_1 = ReconfigurableIO_3META_Config {
  };
 
  ReconfigurablePMU_3META_COMPUTE_Config kernel_1_pmu_0 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: fromInteger(1), data_input_idx: fromInteger(0), token_output_idx: fromInteger(0), token_input_idx: fromInteger(2), data_output_idx: fromInteger(2), storage_limit: fromInteger(999) }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: fromInteger(1), data_input_idx: fromInteger(0), token_output_idx: fromInteger(0), token_input_idx: fromInteger(2), data_output_idx: fromInteger(2), storage_limit: fromInteger(999), accum_reduces_t_st_level: False, token_promotes_t_st_level: False }),
     mu1: tagged Invalid,
     mu2: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: fromInteger(0), output_idx: fromInteger(0), num_repeats: fromInteger(64) }),
     mu3: tagged Invalid, // Valid (tagged Tag_Printer PrinterConfig {input_idx: fromInteger(2)}), /* no meta node in group */
@@ -93,7 +93,7 @@ ReconfigurableIO_3META_Config kernel_1_io_1 = ReconfigurableIO_3META_Config {
     ready: False
  };
  ReconfigurablePMU_3META_COMPUTE_Config kernel_1_pmu_1 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: fromInteger(2), data_input_idx: fromInteger(0), token_output_idx: fromInteger(0), token_input_idx: fromInteger(2), data_output_idx: fromInteger(2), storage_limit: fromInteger(999) }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: fromInteger(2), data_input_idx: fromInteger(0), token_output_idx: fromInteger(0), token_input_idx: fromInteger(2), data_output_idx: fromInteger(2), storage_limit: fromInteger(999), accum_reduces_t_st_level: False, token_promotes_t_st_level: False }),
     mu1: tagged Invalid,
     mu2: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: fromInteger(0), output_idx: fromInteger(0), num_repeats: fromInteger(64) }),
     mu3: tagged Invalid, // Valid (tagged Tag_Printer PrinterConfig {input_idx: fromInteger(2)}), /* no meta node in group */
@@ -118,7 +118,7 @@ ReconfigurableMATMUL_0PRE_0POST_Config kernel_1_mmu_0 = ReconfigurableMATMUL_0PR
  };
 
  ReconfigurablePMU_3META_COMPUTE_Config kernel_1_pmu_2 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: fromInteger(1), data_input_idx: fromInteger(0), token_output_idx: fromInteger(0), token_input_idx: fromInteger(2), data_output_idx: fromInteger(2), storage_limit: fromInteger(999) }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: fromInteger(1), data_input_idx: fromInteger(0), token_output_idx: fromInteger(0), token_input_idx: fromInteger(2), data_output_idx: fromInteger(2), storage_limit: fromInteger(999), accum_reduces_t_st_level: False, token_promotes_t_st_level: False }),
     mu1: tagged Invalid,
     mu2: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: fromInteger(0), output_idx: fromInteger(0), num_repeats: fromInteger(64) }),
     mu3: tagged Invalid, // Valid (tagged Tag_Printer PrinterConfig {input_idx: fromInteger(2)}), /* no meta node in group */
@@ -140,7 +140,7 @@ ReconfigurableMATMUL_0PRE_0POST_Config kernel_1_mmu_0 = ReconfigurableMATMUL_0PR
         tensor_shape: vecFromListPad(Cons(fromInteger(1), Cons(fromInteger(64), Cons(fromInteger(64), Nil))), fromInteger(0)), 
         out_shape: vecFromListPad(Cons(fromInteger(1), Cons(fromInteger(64), Cons(fromInteger(64), Nil))), fromInteger(0)), 
         stride: vecFromListPad(Cons(fromInteger(1), Cons(fromInteger(64), Cons(fromInteger(64), Nil))), fromInteger(0)), 
-        transposed: False, file_path_id: fromInteger(0), ragged: replicate(False)}),
+        transposed: False, file_path_id: fromInteger(0), ragged: replicate(False), ragged_file_path_id: -1}),
     mu1: tagged Invalid /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -150,7 +150,7 @@ ReconfigurableMATMUL_0PRE_0POST_Config kernel_1_mmu_0 = ReconfigurableMATMUL_0PR
     placement: tagged Valid Location{ x: fromInteger(3), y: fromInteger(0) }
  };
    ReconfigurablePMU_3META_COMPUTE_Config kernel_2_pmu_0 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: fromInteger(1), data_input_idx: fromInteger(0), token_output_idx: fromInteger(0), token_input_idx: fromInteger(2), data_output_idx: fromInteger(2), storage_limit: fromInteger(999) }),
+    pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: fromInteger(1), data_input_idx: fromInteger(0), token_output_idx: fromInteger(0), token_input_idx: fromInteger(2), data_output_idx: fromInteger(2), storage_limit: fromInteger(999), accum_reduces_t_st_level: False, token_promotes_t_st_level: False }),
     mu1: tagged Invalid,
     mu2: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: fromInteger(0), output_idx: fromInteger(0), num_repeats: fromInteger(64) }),
     mu3: tagged Invalid, // Valid (tagged Tag_Printer PrinterConfig {input_idx: fromInteger(2)}), /* no meta node in group */
@@ -204,7 +204,7 @@ ReconfigurableIO_3META_Config kernel_3_io_0 = ReconfigurableIO_3META_Config {
     stride: vecFromListPad(Cons(fromInteger(96), Cons(fromInteger(96), Cons(fromInteger(2), Cons(fromInteger(2), Nil)))), fromInteger(0)), 
     transposed: False, 
     file_path_id: fromInteger(1), 
-    ragged: replicate(False)}),
+    ragged: replicate(False), ragged_file_path_id: -1}),
     mu1: tagged Invalid /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
@@ -218,7 +218,7 @@ ReconfigurableIO_3META_Config kernel_3_io_1 = ReconfigurableIO_3META_Config {
     tensor_shape: vecFromListPad(Cons(fromInteger(96), Cons(fromInteger(96), Cons(fromInteger(2), Cons(fromInteger(2), Nil)))), fromInteger(0)), 
     out_shape: vecFromListPad(Cons(fromInteger(96), Cons(fromInteger(96), Cons(fromInteger(2), Cons(fromInteger(2), Nil)))), fromInteger(0)), 
     stride: vecFromListPad(Cons(fromInteger(96), Cons(fromInteger(96), Cons(fromInteger(2), Cons(fromInteger(2), Nil)))), fromInteger(0)), 
-    transposed: False, file_path_id: fromInteger(1), ragged: replicate(False)}),
+    transposed: False, file_path_id: fromInteger(1), ragged: replicate(False), ragged_file_path_id: -1}),
     mu1: tagged Invalid /* no meta node in group */,
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,

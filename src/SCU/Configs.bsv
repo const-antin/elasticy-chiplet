@@ -12,6 +12,13 @@ typeclass HasPlacement#(type t);
     function Maybe#(Location) getPlacement(t x);
 endtypeclass
 
+typedef 4 MAX_ORDER_LEVEL;
+typedef UInt#(TLog#(TAdd#(MAX_ORDER_LEVEL, 1))) OrderIndex;
+
+typeclass HasOrderIndex#(type t);
+    function OrderIndex getOrderIndex(t x);
+endtypeclass
+
 // Optional destination coordinate override for routing
 
 // Definition of Meta-Node Configs
@@ -53,6 +60,15 @@ typedef struct {
     UInt#(TLog#(NUM_PORTS)) output_idx;
     StopToken rank;
 } PromoteConfig deriving (Bits, FShow, Eq);
+
+typedef struct {
+    Vector#(2, UInt#(TLog#(NUM_PORTS))) data_inputs;
+    Vector#(2, Maybe#(UInt#(TLog#(NUM_PORTS)))) selector_inputs;
+    UInt#(TLog#(NUM_PORTS)) output_idx;
+    UInt#(TLog#(NUM_PORTS)) selector_output_idx;
+    StopToken merge_rank;
+    Vector#(2, UInt#(8)) input_offsets;
+} EagerMerge2 deriving (Bits, FShow, Eq);
 
 typedef 4 MAX_FANIN;
 typedef 4 REASSEMBLE_MAX_NUM_INPUTS;
@@ -140,6 +156,16 @@ typedef struct {
     UInt#(TLog#(NUM_PORTS)) output_idx;
 } DeparallelizeConfig deriving (Bits, FShow, Eq);
 
+// Parallelize: odometer over the logical tile grid [grid_rows, grid_cols],
+// routing tile i to output lane (i % par_factor) — dfsim parallelize.rs.
+typedef struct {
+    UInt#(TLog#(NUM_PORTS)) input_idx;
+    Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))) output_idx;
+    UInt#(8)  par_factor;
+    UInt#(16) grid_rows;
+    UInt#(16) grid_cols;
+} ParallelizeConfig deriving (Bits, FShow, Eq);
+
 typedef struct {
     UInt#(TLog#(NUM_PORTS)) input_idx;
     UInt#(TLog#(NUM_PORTS)) data_output_idx;
@@ -167,110 +193,11 @@ typedef union tagged {
     PrinterConfig Tag_Printer;
     ParallelHelperConfig Tag_ParallelHelper;
     ParallelSyncConfig Tag_ParallelSync;
+    ParallelizeConfig Tag_Parallelize;
     DeparallelizeConfig Tag_Deparallelize;
     ThresholdConfig Tag_Threshold;
+    EagerMerge2 Tag_EagerMerge;
 } ReconfigurableMetaUnitConfig deriving (Bits, FShow, Eq);
-
-// Definition of Meta-Node State 
-typedef struct {
-    Tile acc;
-    UInt#(TAdd#(TLog#(TMul#(TILE_SIZE, SizeOf#(Scalar))), 1)) col_ptr;
-} AccumRetileState deriving (Bits, FShow, Eq);
-
-typedef struct {
-    Vector#(NUM_PORTS, Bool) dequeued;
-} BroadcastState deriving (Bits, FShow, Eq);
-
-typedef struct {UInt#(16) cur; UInt#(8) st;} CounterState deriving (Bits, FShow, Eq);
-
-typedef struct {} ExpandRefState deriving (Bits, FShow, Eq);
-
-typedef struct {} FlattenState deriving (Bits, FShow, Eq);
-
-typedef struct {
-    Vector#(NUM_PORTS, Bool) dequeued;
-} PartitionState deriving (Bits, FShow, Eq);
-
-typedef struct {} PromoteState deriving (Bits, FShow, Eq);
-
-typedef struct {
-    Bool delayed_input_1;  // True = first input delayed, False = second
-} PromoteOuterState deriving (Bits, FShow, Eq);
-
-typedef struct {} PrinterState deriving (Bits, FShow, Eq);
-
-typedef struct {} ReassembleState deriving (Bits, FShow, Eq);
-
-typedef struct {
-    UInt#(8) count;
-} RepeatStaticState deriving (Bits, FShow, Eq);
-
-typedef struct {} RepeatRefState deriving (Bits, FShow, Eq);
-
-// EndToken is Bit#(1) in Types.bsv; avoid importing Types here (circular deps)
-typedef struct {
-    UInt#(16) counter;
-    Bool padding;
-    UInt#(16) pad_remaining;
-    StopToken held_stop;
-    Bit#(1) held_end_token;  // same as Types::EndToken
-} ReshapeState deriving (Bits, FShow, Eq);
-
-typedef struct {
-    Bool current_output;
-} RotateState deriving (Bits, FShow, Eq);
-
-typedef struct {
-    UInt#(8) col_this_rank;
-    UInt#(8) count_this_rank;
-    UInt#(8) row_this_rank;
-    Bool started_padding;
-} TiledReshapeState deriving (Bits, FShow, Eq);
-
-typedef struct {
-    UInt#(TAdd#(TLog#(TILE_SIZE), 1)) col_idx;
-} TiledRetileStreamifyState deriving (Bits, FShow, Eq);
-
-typedef struct {
-    Bool flip;
-} ParallelHelperState deriving (Bits, FShow, Eq);
-
-typedef struct {} ParallelSyncState deriving (Bits, FShow, Eq);
-
-typedef struct {
-    Bool do_a;
-} DeparallelizeState deriving (Bits, FShow, Eq);
-
-typedef struct {
-    UInt#(32) cur_count;
-    Bool last_pred;
-} ThresholdState deriving (Bits, FShow, Eq);
-
-typedef union tagged {
-    AccumRetileState Tag_AccumRetile;
-    BroadcastState Tag_Broadcast;
-    FlattenState Tag_Flatten;
-    ExpandRefState Tag_ExpandRef;
-    PartitionState Tag_Partition;
-    PromoteState Tag_Promote;
-    PromoteOuterState Tag_PromoteOuter;
-    ReassembleState Tag_Reassemble;
-    RepeatStaticState Tag_RepeatStatic;
-    RepeatRefState Tag_RepeatRef;
-    ReshapeState Tag_Reshape;
-    RotateState Tag_Rotate;
-    TiledReshapeState Tag_TiledReshape;
-    TiledRetileStreamifyState Tag_RetileStreamify;
-    CounterState Tag_Counter;
-    PrinterState Tag_Printer;
-    ParallelHelperState Tag_ParallelHelper;
-    ParallelSyncState Tag_ParallelSync;
-    DeparallelizeState Tag_Deparallelize;
-    ThresholdState Tag_Threshold;
-} ReconfigurableMetaUnitState deriving (Bits, FShow, Eq);
-
-// All data required to preempt/resume a meta-node
-typedef Tuple2#(Maybe#(ReconfigurableMetaUnitConfig), Maybe#(ReconfigurableMetaUnitState)) ReconfigurableMetaUnitSnapshot;
 
 // Universal decode function that extracts input and output indices from any metaunit config
 // Returns: (input_indices, output_indices) where each is Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS))))
@@ -366,6 +293,10 @@ function Tuple2#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))), Vector#(NU
             output_indices[0] = tagged Valid x.output_idx[0];
             output_indices[1] = tagged Valid x.output_idx[1];
         end
+        tagged Tag_Parallelize .x: begin
+            input_indices[0] = tagged Valid x.input_idx;
+            output_indices = x.output_idx;
+        end
         tagged Tag_Deparallelize .x: begin
             input_indices[0] = tagged Valid x.input_idx[0];
             input_indices[1] = tagged Valid x.input_idx[1];
@@ -375,6 +306,15 @@ function Tuple2#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))), Vector#(NU
             input_indices[0] = tagged Valid x.input_idx;
             output_indices[0] = tagged Valid x.data_output_idx;
             output_indices[1] = tagged Valid x.pred_output_idx;
+        end
+        tagged Tag_EagerMerge .x: begin
+            input_indices[0] = tagged Valid x.data_inputs[0];
+            input_indices[1] = tagged Valid x.data_inputs[1];
+            for (Integer i = 0; i < 2; i = i + 1)
+                if (x.selector_inputs[i] matches tagged Valid .si)
+                    input_indices[2 + i] = tagged Valid si;
+            output_indices[0] = tagged Valid x.output_idx;
+            output_indices[1] = tagged Valid x.selector_output_idx;
         end
     endcase
 
@@ -476,13 +416,26 @@ typedef enum {
     MATMUL_BF16,
     MATMUL_T_BF16,
     SCALE_ADD_BF16,
-    SILU_BF16
+    SILU_BF16,
+    // Constant-operand variants and reductions emitted by the packed codegen
+    // (the bluesim ALU is a dataflow stub, so these are config metadata).
+    ADD_CONST_BF16,
+    SUB_CONST_BF16,
+    MUL_CONST_BF16,
+    DIV_CONST_BF16,
+    ROWWISE_SUM_BF16,
+    ISEQUAL_BF16,
+    MASK_ROW_BF16,
+    RETILE_ROW_BF16,
+    UNKNOWN_OP
 } Opcode deriving (Bits, FShow, Eq);
 
 typedef struct {
     Opcode opc;
     UInt#(TLog#(NUM_PORTS)) input_idx;
     UInt#(TLog#(NUM_PORTS)) output_idx;
+    // bf16 immediate for the *_CONST_* opcodes.
+    Bit#(16) constant;
 } UnaryMapConfig deriving (Bits, FShow, Eq);
 
 typedef struct {
@@ -515,31 +468,6 @@ typedef union tagged {
     BinaryMapConfig Tag_BinaryMap;
 } ReconfigurableComputeUnitConfig deriving (Bits, FShow, Eq);
 
-typedef struct {
-} BinaryMapState deriving (Bits, FShow, Eq);
-
-typedef struct {
-} UnaryMapState deriving (Bits, FShow, Eq);
-
-typedef enum {
-    AccumBigTile_Fill,
-    AccumBigTile_Accum,
-    AccumBigTile_Drain
-} AccumBigTileState deriving (Bits, FShow, Eq);
-
-typedef struct {
-    Maybe#(Tile) acc;
-} AccumulateState deriving (Bits, FShow, Eq);
-
-typedef union tagged {
-    AccumBigTileState Tag_AccumBigTile;
-    AccumulateState Tag_Accum;
-    UnaryMapState Tag_UnaryMap;
-    BinaryMapState Tag_BinaryMap;
-} ReconfigurableComputeUnitState deriving (Bits, FShow, Eq);
-
-// All data required to preempt/resume a compute-node
-typedef Tuple2#(Maybe#(ReconfigurableComputeUnitConfig), Maybe#(ReconfigurableComputeUnitState)) ReconfigurableComputeUnitSnapshot;
 
 // GemmNode: systolic GEMM processing element
 typedef struct {
@@ -555,36 +483,15 @@ typedef struct {
     Bool is_top;
 } GemmNodeConfig deriving (Bits, FShow, Eq);
 
-typedef struct {
-    UInt#(8) phase;
-    Maybe#(Tile) stored_weight;
-    UInt#(8) load_weights_ctr;
-    Bool a_dequeued;
-    Bool c_dequeued;
-} GemmNodeState deriving (Bits, FShow, Eq);
-
 typedef union tagged {
     BinaryMapConfig Tag_BinaryMap;
     GemmNodeConfig  Tag_GemmNode;
 } ReconfigurableMatmulUnitConfig deriving (Bits, FShow, Eq);
 
 typedef union tagged {
-    BinaryMapState Tag_BinaryMap;
-    GemmNodeState  Tag_GemmNode;
-} ReconfigurableMatmulUnitState deriving (Bits, FShow, Eq);
-
-typedef Tuple2#(Maybe#(ReconfigurableMatmulUnitConfig), Maybe#(ReconfigurableMatmulUnitState)) ReconfigurableMatmulUnitSnapshot;
-
-typedef union tagged {
     BufferizeConfig Tag_Bufferize;
 } ReconfigurableMemoryUnitConfig deriving (Bits, FShow, Eq);
 
-typedef union tagged {
-    BufferizeState Tag_Bufferize;
-} ReconfigurableMemoryUnitState deriving (Bits, FShow, Eq);
-
-typedef Tuple2#(Maybe#(ReconfigurableMemoryUnitConfig), Maybe#(ReconfigurableMemoryUnitState))
-    ReconfigurableMemoryUnitSnapshot;
 
 // Per-mode cfgs
 typedef struct { PortID output_idx; 
@@ -594,8 +501,9 @@ Vector#(8, UInt#(32)) stride;
 Bool transposed; 
 Int#(32) file_path_id;
 Vector#(8, Bool) ragged;
+Int#(32) ragged_file_path_id;
 } AR_LinearCfg deriving (Bits, FShow, Eq);
-typedef struct { PortID output_idx; PortID pulse_in_idx; Vector#(8, UInt#(32)) tensor_shape; Vector#(8, UInt#(32)) out_shape; Vector#(8, UInt#(32)) stride; Bool transposed; Int#(32) file_path_id;} AR_DynCfg deriving (Bits, FShow, Eq);
+typedef struct { PortID output_idx; PortID pulse_in_idx; Vector#(8, UInt#(32)) tensor_shape; Vector#(8, UInt#(32)) out_shape; Vector#(8, UInt#(32)) stride; Bool transposed; Int#(32) file_path_id; StopToken trigger_rank;} AR_DynCfg deriving (Bits, FShow, Eq);
 // Must expand address (given in logical terms) to physical address here using scale factors
 typedef struct { PortID output_idx; PortID addr_in_idx; Bool transposed; Int#(32) base_addr; Int#(32) file_path_id; Int#(32) scale_row; Int#(32) scale_col; } AR_RandCfg deriving (Bits, FShow, Eq);
 typedef struct { PortID input_idx; Vector#(8, UInt#(32)) tensor_shape; Int#(32) file_path_id;} AW_LinearCfg deriving (Bits, FShow, Eq);
@@ -603,14 +511,6 @@ typedef struct { PortID input_data_idx; PortID input_addr_idx; Vector#(8, UInt#(
 typedef struct { PortID output_idx; Vector#(8, UInt#(32)) tensor_shape; Int#(32) file_path_id; } SelectGenCfg deriving (Bits, FShow, Eq);
 typedef struct { PortID output_idx; Vector#(8, UInt#(32)) tensor_shape; Int#(32) file_path_id; } MetaDataGenCfg deriving (Bits, FShow, Eq);
 
-// Per-mode States
-typedef struct { Vector#(8, UInt#(32)) extent; Vector#(8, Bool) activeReg; Vector#(8, UInt#(32)) idxV; UInt#(4) lastDim; } AR_LinearState deriving (Bits, FShow, Eq);
-typedef struct { Vector#(8, UInt#(32)) extent; Vector#(8, Bool) activeReg; Vector#(8, UInt#(32)) idxV; UInt#(4) lastDim; UInt#(32) totalTiles; UInt#(32) emitted; } AR_DynState deriving (Bits, FShow, Eq);
-typedef struct { UInt#(32) r; UInt#(32) c; } AR_RandState deriving (Bits, FShow, Eq);
-typedef struct { UInt#(32) seen; } AW_LinearState deriving (Bits, FShow, Eq);
-typedef struct { UInt#(32) seen; UInt#(32) curAddr; } AW_RandState deriving (Bits, FShow, Eq);
-typedef struct { Int#(32) nextIdx; } SelectGenState deriving (Bits, FShow, Eq);
-typedef struct { Int#(32) nextIdx; } MetaDataGenState deriving (Bits, FShow, Eq);
 
 typedef union tagged {
     AR_LinearCfg    Tag_AR_Linear;
@@ -622,15 +522,24 @@ typedef union tagged {
     MetaDataGenCfg  Tag_MetaDataGen;
 } ReconfigurableIOUnitConfig deriving (Bits, FShow, Eq);
 
-typedef union tagged {
-    AR_LinearState    Tag_AR_Linear;
-    AR_DynState       Tag_AR_Dynamic;
-    AR_RandState      Tag_AR_Random;
-    AW_LinearState    Tag_AW_Linear;
-    AW_RandState      Tag_AW_Random;
-    SelectGenState    Tag_SelectGen;
-    MetaDataGenState  Tag_MetaDataGen;
-} ReconfigurableIOUnitState deriving (Bits, FShow, Eq);
+typedef enum {
+    Linear_To_Blocked,
+    Blocked_To_Linear
+} ParallelMode deriving (Bits, Eq, FShow);
+
+typedef struct {
+    UInt#(8)     n;
+    UInt#(8)     m;
+    UInt#(8)     rows_per_mgroup;   // = rows/m, pre-computed by compiler
+    UInt#(8)     cols_per_chunk;    // = cols/n, pre-computed by compiler
+    ParallelMode mode;
+} ParallelConfig deriving (Bits, Eq, FShow);
+
+typedef struct {
+    UInt#(8)  count;
+    StopToken rank;
+    Bool      promotes;
+} RepeatConfig deriving (Bits, Eq, FShow);
 
 typedef struct {
     UInt#(TLog#(NUM_PORTS))  data_input_idx;
@@ -640,9 +549,10 @@ typedef struct {
     UInt#(TLog#(NUM_PORTS))  token_input_idx;
     UInt#(TLog#(NUM_PORTS))  data_output_idx;
     Maybe#(UInt#(8)) evict_priority;
+    Maybe#(StopToken) accum_rank;
+    RepeatConfig repeat_cfg;
+    Maybe#(ParallelConfig) parallel;
+    // t_st (logical tile stop) behavior, mirroring dfsim BufferNode flags.
+    Bool accum_reduces_t_st_level;
+    Bool token_promotes_t_st_level;
 } BufferizeConfig deriving (Bits, FShow, Eq);
-
-typedef struct {
-    Int#(32) rank_count;
-    PMUSavedState pmu_state;  // includes next_free
-} BufferizeState deriving (Bits, FShow, Eq);

@@ -283,7 +283,7 @@ module mkReconfigurableMETA_CHAIN_CounterBroadcastTest(Test);
         action
             g.recvs[0].datain(ChannelMessage { body: tagged Tag_Divider
                                             , id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 }
-                                            , ctr: 0 });
+                                            });
         endaction
         while (!g.recvs[0].accept()) noAction;
 
@@ -298,5 +298,4 @@ module mkReconfigurableMETA_CHAIN_CounterBroadcastTest(Test);
 endmodule
 */
 endpackage
-
 

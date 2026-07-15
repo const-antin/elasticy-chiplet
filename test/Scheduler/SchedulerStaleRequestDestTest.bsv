@@ -13,7 +13,6 @@ import StmtFSM::*;
 import TestBase::*;
 import Configs::*;
 import Reconfigurable_Any::*;
-import SchedulerToPreemptionTypes::*;
 import HandshakeTypes::*;
 
 typedef 1 NUM_TEST_RESOURCES;
@@ -91,7 +90,7 @@ module mkSchedulerStaleRequestDestTest(Test);
         action
             scheduler.request_from_ic_fifo.enq(tuple2(loc_req, tagged Tag_Request RequestType {
                 request_id: GlobalPortID { sid: sid0, pid: 0 },
-                location: loc_req, ctr: 0
+                location: loc_req
             }));
             $display("[%d] Sent Request ctr=0 for SID 0 port 0", cyc);
         endaction
@@ -104,7 +103,7 @@ module mkSchedulerStaleRequestDestTest(Test);
         action
             scheduler.request_from_ic_fifo.enq(tuple2(loc_req, tagged Tag_Request RequestType {
                 request_id: GlobalPortID { sid: sid1, pid: 1 },
-                location: loc_req, ctr: 0
+                location: loc_req
             }));
             $display("[%d] Sent Request for SID 1 port 1 (makes SID 1 ready)", cyc);
         endaction
@@ -118,7 +117,7 @@ module mkSchedulerStaleRequestDestTest(Test);
         action
             scheduler.request_from_ic_fifo.enq(tuple2(loc_req, tagged Tag_Request RequestType {
                 request_id: GlobalPortID { sid: sid0, pid: 0 },
-                location: loc_req, ctr: 1
+                location: loc_req
             }));
             $display("[%d] Sent Request ctr=1 for SID 0 port 0 (should be buffered)", cyc);
         endaction
@@ -129,7 +128,7 @@ module mkSchedulerStaleRequestDestTest(Test);
         action
             scheduler.request_from_ic_fifo.enq(tuple2(loc_req, tagged Tag_Terminate RequestType {
                 request_id: GlobalPortID { sid: sid0, pid: 0 },
-                location: loc_req, ctr: 1
+                location: loc_req
             }));
             $display("[%d] Sent Terminate ctr=1 for SID 0 port 0", cyc);
         endaction

@@ -54,7 +54,7 @@ module mkRepeatStaticTest (Test);
             action 
                 `DEBUG_REPEATSTATIC_DISPLAY(("Test 1: Checking that RepeatStatic doesn't pass through data before configuration"));
                 input_message <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Inner tuple4(tagged Tag_Tile 100, 2, 0, 1),
+                    body: tagged Tag_Inner tuple4(tagged Tag_Tile 100, 2, 1, 0),
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 }
                 };
             endaction
@@ -78,7 +78,6 @@ module mkRepeatStaticTest (Test);
                 `DEBUG_REPEATSTATIC_DISPLAY(("Configured RepeatStatic with 10 repeats"));
             endaction
             action
-                r.set_default_config();
             endaction
             noAction;
             noAction;
@@ -96,7 +95,7 @@ module mkRepeatStaticTest (Test);
                     let expected_stop = (expected_repeat_count == 9 ? 3 : 0);
                     let msg = r.send.dataout();
                     if (msg.Valid.body matches tagged Tag_Inner .inner) begin
-                        match {.data, .st, .inner_count, .end_token} = inner;
+                        match {.data, .st, .end_token, .*} = inner;
                         `DEBUG_REPEATSTATIC_DISPLAY(("Dequeued repeat %d, stop_token: %d (expected: %d)", 
                                  expected_repeat_count, st, expected_stop));
                         
@@ -170,7 +169,7 @@ module mkRepeatStaticTest (Test);
                     let expected_stop = (expected_repeat_count == 9 ? 3 : 0);
                     let msg = r.send.dataout();
                     if (msg.Valid.body matches tagged Tag_Inner .inner) begin
-                        match {.data, .st, .inner_count, .end_token} = inner;
+                        match {.data, .st, .end_token, .*} = inner;
                         `DEBUG_REPEATSTATIC_DISPLAY(("Dequeued repeat %d, stop_token: %d (expected: %d)", 
                                  expected_repeat_count, st, expected_stop));
                         
@@ -213,4 +212,3 @@ module mkRepeatStaticTest (Test);
         endseq 
     );
 endmodule
-

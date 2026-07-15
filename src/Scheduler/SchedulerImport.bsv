@@ -3,6 +3,8 @@ package SchedulerImport;
 import Types::*;
 import Parameters::*;
 import Vector::*;
+import Scheduler::*;
+import Reconfigurable_Any::*;
 import ModernHeteroSystemImports::*;
 
 // ================================================================
@@ -57,5 +59,37 @@ function Vector#(NUM_PMU, Tuple2#(XLoc, YLoc)) pmuCoordVec();
         v[n * n + col] = tuple2(fromInteger(2*col+2), fromInteger(2*n+1));
     return v;
 endfunction
+
+(* synthesize *)
+module mkIOScheduler(Scheduler#(NUM_IO, MAX_STREAM_IDS_PER_TYPE, ReconfigurableIO_3META_Config));
+    let sc <- mkSchedulerCore(
+        io_id_to_coords, io_coords_to_id, ComputeType_IO
+    );
+    return sc;
+endmodule
+
+(* synthesize *)
+module mkCUScheduler(Scheduler#(NUM_CU, MAX_STREAM_IDS_PER_TYPE, ReconfigurableCOMPUTE_DIRECT_Config));
+    let sc <- mkSchedulerCore(
+        cu_id_to_coords, cu_coords_to_id, ComputeType_CU
+    );
+    return sc;
+endmodule
+
+(* synthesize *)
+module mkMMUScheduler(Scheduler#(NUM_MMU, MAX_STREAM_IDS_PER_TYPE, ReconfigurableMATMUL_0PRE_0POST_Config));
+    let sc <- mkSchedulerCore(
+        mmu_id_to_coords, mmu_coords_to_id, ComputeType_MMU
+    );
+    return sc;
+endmodule
+
+(* synthesize *)
+module mkPMUScheduler(Scheduler#(NUM_PMU, MAX_STREAM_IDS_PER_TYPE, ReconfigurablePMU_3META_COMPUTE_Config));
+    let sc <- mkSchedulerCore(
+        pmu_id_to_coords, pmu_coords_to_id, ComputeType_PMU
+    );
+    return sc;
+endmodule
 
 endpackage

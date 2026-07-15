@@ -271,15 +271,6 @@ module mkSimpleMetaSystemTest (Test);
             end
         end
     endrule
-
-    /////////// ACTIVITY UPDATE RULES ///////////
-    (* no_implicit_conditions *)
-    rule save_activity_meta;
-        for (Integer i = 0; i < 3; i = i + 1) begin 
-            scheduler_meta.activity_in_registers[i] <= meta_units[i].get_activity();
-        end
-    endrule 
 endmodule
-
 
 

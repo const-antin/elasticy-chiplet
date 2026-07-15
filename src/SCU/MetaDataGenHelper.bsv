@@ -25,7 +25,6 @@ interface MetaDataGenReader;
   method ActionValue#(Int#(32)) read(Int#(32) i);    // read table[i] after open completes
   method Action close();                             // invalidate table
   method Bool ready();                               // true once fully loaded
-  method Bool active();                              // true while loading
 endinterface
 
 // ========================= Encoder ============================
@@ -176,9 +175,6 @@ module mkMetaDataGenReader (MetaDataGenReader);
     return (isOpen && !loading);
   endmethod
 
-  method Bool active();
-    return loading;
-  endmethod
 endmodule
 
 endpackage

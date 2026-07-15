@@ -9,20 +9,20 @@ import Configs::*;
 import Types::*;
 import Parameters::*;
 import Reconfigurable_PMU_3META_COMPUTE::*;
+import OffChipCredit::*;
 import Reconfigurable_Any::*;
-import CPMUGrid::*;
-import PMU::*;
 import TestBase::*;
 import HandshakeTypes::*;
 import InterconnectTypes::*;
 
 module mkPMUTest(Test);
 
-    Vector#(NUM_PMUS_Y, Vector#(NUM_PMUS_X, PMU_IFC)) pmus <- mkCPMUGrid;
-
+    OffChipCreditHubIfc oc_hub <- mkOffChipCreditMultiBypass;
     let pmu_unit <- mkReconfigurablePMU_3META_COMPUTE(
         Location { x: 0, y: 0 },
         Location { x: 1, y: 0 },
+        0,
+        oc_hub,
         0
     );
 
@@ -46,7 +46,7 @@ module mkPMUTest(Test);
                         token_input_idx: 1,
                         token_output_idx: 1,
                         data_output_idx: 0,
-                        storage_limit: 1024
+                        storage_limit: 1024, accum_reduces_t_st_level: False, token_promotes_t_st_level: False
                     },
                     mu1: tagged Invalid,
                     mu2: tagged Invalid,
@@ -58,16 +58,16 @@ module mkPMUTest(Test);
                 };
                 cfg.targets[0] = tagged Valid GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 };
                 cfg.targets[1] = tagged Valid GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 1 };
-                let x <- pmu_unit.reconfigure_me(cfg, 0);
+                pmu_unit.reconfigure_me(cfg);
             endaction
-            input_adapters[0].fifof.enq(pack(ChannelMessage { body: tagged Tag_Data tuple3(tagged Tag_Tile 0, 0, 0), id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }, ctr: 0 }));
-            input_adapters[0].fifof.enq(pack(ChannelMessage { body: tagged Tag_Data tuple3(tagged Tag_Tile 0, 1, 0), id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }, ctr: 0 }));
+            input_adapters[0].fifof.enq(pack(ChannelMessage { body: tagged Tag_Data tuple4(tagged Tag_Tile 0, 0, 0, 0), id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }}));
+            input_adapters[0].fifof.enq(pack(ChannelMessage { body: tagged Tag_Data tuple4(tagged Tag_Tile 0, 1, 0, 0), id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }}));
             action
                 let dpt = output_adapters[1].fifof.first;
                 output_adapters[1].fifof.deq;
                 ChannelMessage msg = unpack(dpt.data);
                 let x = msg.body;
-                data_message <= ChannelMessage { body: x, id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 1 }, ctr: 0 };
+                data_message <= ChannelMessage { body: x, id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 1 }};
                 $display("output: ", fshow(msg.body));
             endaction
             action

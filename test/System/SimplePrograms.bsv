@@ -52,7 +52,7 @@ module mkSimpleProgramEncoder(Test);
     AnyGroupConfig compute_unit_2 = tagged Tag_COMPUTE_DIRECT compute_unit_2_cfg;
 
     let compute_unit_3_cfg = createEmptyReconfigurableCOMPUTE_DIRECT_Config(StreamID {id: 2, compute_type: ComputeType_CU});
-    compute_unit_3_cfg.cu1 = tagged Valid tagged Tag_UnaryMap UnaryMapConfig {opc: NEGATE_BF16, input_idx: 0, output_idx: 0};
+    compute_unit_3_cfg.cu1 = tagged Valid tagged Tag_UnaryMap UnaryMapConfig {opc: NEGATE_BF16, input_idx: 0, output_idx: 0, constant: 0 };
     compute_unit_3_cfg.targets[0] = tagged Valid GlobalPortID { sid: StreamID {id: 2, compute_type: ComputeType_MU}, pid: 0 };
     AnyGroupConfig compute_unit_3 = tagged Tag_COMPUTE_DIRECT compute_unit_3_cfg;
 
@@ -129,7 +129,7 @@ endmodule
 //     let generator = tagged Tag_META_CHAIN_3 generator_cfg;
 
 //     let pmu_cfg = createEmptyReconfigurablePMU_3META_COMPUTE_Config(StreamID {id: 0, compute_type: ComputeType_PMU});
-//     pmu_cfg.pmu1 = tagged Valid tagged Tag_Bufferize BufferizeConfig {rank: 1, data_input_idx: 0, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, prevLocation: tagged Invalid};
+//     pmu_cfg.pmu1 = tagged Valid tagged Tag_Bufferize BufferizeConfig {rank: 1, data_input_idx: 0, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, prevLocation: tagged Invalid, accum_reduces_t_st_level: False, token_promotes_t_st_level: False};
 //     pmu_cfg.targets[0] = tagged Valid GlobalPortID {sid: StreamID {id: 1, compute_type: ComputeType_MU}, pid: 0};
 //     pmu_cfg.targets[1] = tagged Valid GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_PMU}, pid: 1};
 //     let pmu = tagged Tag_PMU_3META_COMPUTE pmu_cfg;
@@ -161,7 +161,7 @@ endmodule
 // 
 //     // Instruction 2: UnaryMap on cu1, getting input from id 0, outputting to id 2
 //     let instr_2_cfg = createEmptyReconfigurableCOMPUTE_DIRECT_Config(StreamID {id: 1, compute_type: ComputeType_CU});
-//     instr_2_cfg.cu1 = tagged Valid tagged Tag_UnaryMap UnaryMapConfig {opc: NEGATE_BF16, input_idx: 0, output_idx: 0};
+//     instr_2_cfg.cu1 = tagged Valid tagged Tag_UnaryMap UnaryMapConfig {opc: NEGATE_BF16, input_idx: 0, output_idx: 0, constant: 0 };
 //     instr_2_cfg.targets[0] = tagged Valid GlobalPortID {sid: StreamID {id: 2, compute_type: ComputeType_CU}, pid: 0};
 //     let instr_2 = tagged Tag_COMPUTE_DIRECT instr_2_cfg;
 // 
@@ -236,7 +236,7 @@ endmodule
 //     let instr_1 = tagged Tag_MetaGroup instr_1_cfg;
 // 
 //     let instr_2_cfg = createEmptyReconfigurableMemoryGroupConfig(StreamID {id: 0, compute_type: ComputeType_PMU});
-//     instr_2_cfg.memu1 = tagged Valid tagged Tag_Bufferize BufferizeConfig {rank: 1, data_input_idx: 0, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, prevLocation: tagged Invalid};
+//     instr_2_cfg.memu1 = tagged Valid tagged Tag_Bufferize BufferizeConfig {rank: 1, data_input_idx: 0, token_output_idx: 1, token_input_idx: 1, data_output_idx: 0, prevLocation: tagged Invalid, accum_reduces_t_st_level: False, token_promotes_t_st_level: False};
 //     instr_2_cfg.targets[0] = tagged Valid GlobalPortID {sid: StreamID {id: 1, compute_type: ComputeType_MU}, pid: 0};
 //     instr_2_cfg.targets[1] = tagged Valid GlobalPortID {sid: StreamID {id: 1, compute_type: ComputeType_MU}, pid: 1};
 //     let instr_2 = tagged Tag_MemoryGroup instr_2_cfg;

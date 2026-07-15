@@ -45,8 +45,7 @@ module mkReconfigurableMatmulUnitTest(Test);
             id: GlobalPortID {
                 sid: StreamID { id: 0, compute_type: ComputeType_CU },
                 pid: 0
-            },
-            ctr: 0
+            }
         };
     endfunction
 
@@ -74,7 +73,6 @@ module mkReconfigurableMatmulUnitTest(Test);
                     is_left: True, is_top: True
                 });
             endaction
-            mu.set_default_config();
 
             // Enqueue weights: 1 per batch (num_weight_loads=1)
             action enq_idx <= 0; endaction

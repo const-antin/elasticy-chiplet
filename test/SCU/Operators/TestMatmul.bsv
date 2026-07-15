@@ -3,13 +3,12 @@ package TestMatmul;
 import Vector::*;
 import FIFO::*;
 import StmtFSM::*;
-import TestTypes::*;
 import Matmul::*;
 import Types::*;
 import Parameters::*;
 
 // Test 1: Basic Matrix Multiplication Test
-module mkTestBasicMatmul(TestRunner);
+module mkTestBasicMatmul(Empty);
     Matmul_IFC matmul <- mkSpatialMatmulT(0, 1, False, False);
     
     Reg#(Int#(32)) cycle_count <- mkReg(0);
@@ -74,7 +73,7 @@ module mkTestBasicMatmul(TestRunner);
 endmodule
 
 // Test 2: Partial Sum Accumulation Test
-module mkTestPartialSum(TestRunner);
+module mkTestPartialSum(Empty);
     Matmul_IFC matmul <- mkSpatialMatmulT(0, 1, True, False);
     
     Reg#(Int#(32)) cycle_count <- mkReg(0);
@@ -141,7 +140,7 @@ module mkTestPartialSum(TestRunner);
 endmodule
 
 // Test 3: Weight Forwarding Test
-module mkTestWeightForwarding(TestRunner);
+module mkTestWeightForwarding(Empty);
     Matmul_IFC matmul <- mkSpatialMatmulT(2, 1, False, False); // row_position = 2
     
     Reg#(Int#(32)) cycle_count <- mkReg(0);
@@ -203,7 +202,7 @@ module mkTestWeightForwarding(TestRunner);
 endmodule
 
 // Test 4: Multiple Row Processing Test
-module mkTestMultipleRows(TestRunner);
+module mkTestMultipleRows(Empty);
     Matmul_IFC matmul <- mkSpatialMatmulT(0, 3, False, False); // num_rows = 3
     
     Reg#(Int#(32)) cycle_count <- mkReg(0);
@@ -279,7 +278,7 @@ module mkTestMultipleRows(TestRunner);
 endmodule
 
 // Test 5: Stop Token Propagation Test
-module mkTestStopToken(TestRunner);
+module mkTestStopToken(Empty);
     Matmul_IFC matmul <- mkSpatialMatmulT(0, 1, False, True); // bottom_right = True
     
     Reg#(Int#(32)) cycle_count <- mkReg(0);

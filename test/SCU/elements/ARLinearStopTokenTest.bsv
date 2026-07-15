@@ -38,7 +38,9 @@ module mkARLinearStopTokenTest(Empty);
         out_shape: out_shape_v,
         stride: stride_v,
         transposed: True,
-        file_path_id: fromInteger(3)
+        file_path_id: fromInteger(3),
+        ragged: replicate(False), ragged_file_path_id: -1,
+        ragged_file_path_id: -1
     };
 
     Bit#(4) stage_position = 3;
@@ -51,7 +53,7 @@ module mkARLinearStopTokenTest(Empty);
         if (ar_linear.send_data.dataout() matches tagged Valid .msg) begin
             ChannelMessage cm = unpack(msg);
             if (cm.body matches tagged Tag_Inner .inner_tuple) begin
-                let {inner_data, st, stage, end_token} = inner_tuple;
+                let {inner_data, st, end_token, t_st} = inner_tuple;
                 let tc = tile_count + 1;
                 tile_count <= tc;
                 $display("[Tile %0d] st=%0d end=%0d", tc, st, end_token);
@@ -66,7 +68,6 @@ module mkARLinearStopTokenTest(Empty);
             let _ <- ar_linear.set_new_config(io_cfg, StreamID{ id: 1, compute_type: ComputeType_IO });
         endaction
         action
-            ar_linear.set_default_config();
         endaction
         await(done);
         action

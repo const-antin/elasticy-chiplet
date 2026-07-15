@@ -56,7 +56,6 @@ module mkTiledReshapeTest (Test);
                 });
             endaction 
             action 
-                tiledreshape.set_default_config();
             endaction 
             while (runner < 4) action 
                 let i = runner % 2;
@@ -66,8 +65,8 @@ module mkTiledReshapeTest (Test);
                 let st2 = runner == 3 ? 2 : 0;
                 let st = st1 + st2;
 
-                input_fifo.enq(ChannelMessage {body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, st, 0, runner == 3 ? 1 : 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0}, ctr: 0});
-                $display("Enqueued message: %s", fshow(ChannelMessage {body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, st, 0, runner == 3 ? 1 : 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0}, ctr: 0}));
+                input_fifo.enq(ChannelMessage {body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, st, runner == 3 ? 1 : 0, 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0}});
+                $display("Enqueued message: %s", fshow(ChannelMessage {body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, st, runner == 3 ? 1 : 0, 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0}}));
                 runner <= runner + 1;
             endaction 
         endseq 

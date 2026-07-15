@@ -13,7 +13,6 @@ import StmtFSM::*;
 import TestBase::*;
 import Configs::*;
 import Reconfigurable_Any::*;
-import SchedulerToPreemptionTypes::*;
 import HandshakeTypes::*;
 
 typedef 4 NUM_RESOURCES;
@@ -78,8 +77,7 @@ module mkSchedulerRequestRoutingTest(Test);
         action
             let rq = RequestType {
                 request_id: GlobalPortID { sid: sid0, pid: 0 },
-                location: loc_requestor,
-                ctr: 0
+                location: loc_requestor
             };
             scheduler.request_from_ic_fifo.enq(tuple2(loc_requestor, tagged Tag_Request rq));
             $display("Enqueued Request for SID 0 port 0");
@@ -103,8 +101,7 @@ module mkSchedulerRequestRoutingTest(Test);
         action
             let rq = RequestType {
                 request_id: GlobalPortID { sid: sid0, pid: 0 },
-                location: loc_requestor,
-                ctr: 0
+                location: loc_requestor
             };
             scheduler.request_from_ic_fifo.enq(tuple2(loc_requestor, tagged Tag_Terminate rq));
             $display("Enqueued Terminate for SID 0 port 0");
@@ -130,8 +127,7 @@ module mkSchedulerRequestRoutingTest(Test);
         action
             let rq = RequestType {
                 request_id: GlobalPortID { sid: sid0, pid: 1 },
-                location: loc_requestor,
-                ctr: 0
+                location: loc_requestor
             };
             scheduler.request_from_ic_fifo.enq(tuple2(loc_requestor, tagged Tag_Terminate rq));
             $display("Enqueued Terminate for SID 0 port 1 (never requested)");

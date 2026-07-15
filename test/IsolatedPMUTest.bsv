@@ -1,8 +1,7 @@
 import TestBase::*;
 import Reconfigurable_PMU_3META_COMPUTE::*;
+import OffChipCredit::*;
 import Reconfigurable_Any::*;
-import CPMUGrid::*;
-import PMU::*;
 import Types::*;
 import Parameters::*;
 import Configs::*;
@@ -22,10 +21,13 @@ import GetPut::*;
 module mkIsolatedPMUTest(Test);
 
     // C PMU grid (needed for BDPI tick)
-    Vector#(NUM_PMUS_Y, Vector#(NUM_PMUS_X, PMU_IFC)) pmus <- mkCPMUGrid;
-
     // Unit under test
-    let pmu_unit <- mkReconfigurablePMU_3META_COMPUTE(Location { x: 0, y: 0 }, Location { x: 0, y: 0 }, 0);
+    OffChipCreditHubIfc oc_hub <- mkOffChipCreditMultiBypass;
+    let pmu_unit <- mkReconfigurablePMU_3META_COMPUTE(
+        Location { x: 0, y: 0 }, Location { x: 0, y: 0 }, 0,
+        oc_hub,
+        0
+    );
 
     // FIFO bridges to recvs/sends
     Vector#(NUM_PORTS, FIFOF#(ChannelMessage)) inputs <- replicateM(mkPipelineFIFOF());
@@ -51,9 +53,8 @@ module mkIsolatedPMUTest(Test);
         $display("Port 1 output request: ", fshow(rq));
         if (rq matches tagged Tag_Request .req) begin
             inputs[1].enq(ChannelMessage {
-                body: tagged Tag_Request ChannelMessageRequestType { location: req.location, ctr: req.ctr },
-                id: req.request_id,
-                ctr: 0
+                body: tagged Tag_Request ChannelMessageRequestType { location: req.location},
+                id: req.request_id
             });
         end
     endrule
@@ -118,7 +119,7 @@ module mkIsolatedPMUTest(Test);
                         token_output_idx: 1,
                         data_output_idx: 0,
                         storage_limit: 4096,
-                        prevLocation: tagged Invalid
+                        accum_reduces_t_st_level: False, token_promotes_t_st_level: False
                     },
                     mu1: tagged Invalid,
                     mu2: tagged Invalid,
@@ -136,8 +137,7 @@ module mkIsolatedPMUTest(Test);
                 for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
                     inputs[i].enq(ChannelMessage {
                         body: tagged Tag_Divider,
-                        id: GlobalPortID { sid: test_sid, pid: fromInteger(i) },
-                        ctr: 0
+                        id: GlobalPortID { sid: test_sid, pid: fromInteger(i) }
                     });
                 end
                 $display("Sent dividers to all inputs");
@@ -146,9 +146,8 @@ module mkIsolatedPMUTest(Test);
             // Step 2b: Send Tag_Request on port 0 to move InputHandshake from Paused -> Active
             action
                 inputs[0].enq(ChannelMessage {
-                    body: tagged Tag_Request ChannelMessageRequestType { location: Location { x: 0, y: 0 }, ctr: 0 },
-                    id: GlobalPortID { sid: test_sid, pid: 0 },
-                    ctr: 0
+                    body: tagged Tag_Request ChannelMessageRequestType { location: Location { x: 0, y: 0 }},
+                    id: GlobalPortID { sid: test_sid, pid: 0 }
                 });
                 $display("Sent Tag_Request on port 0");
             endaction
@@ -168,9 +167,8 @@ module mkIsolatedPMUTest(Test);
                             StopToken st = gen_ctr + 1 == num_tiles ? 2 : 1;
                             EndToken endt = 0;
                             inputs[0].enq(ChannelMessage {
-                                body: tagged Tag_Data tuple3(tagged Tag_Tile data, st, endt),
-                                id: GlobalPortID { sid: test_sid, pid: 0 },
-                                ctr: 0
+                                body: tagged Tag_Data tuple4(tagged Tag_Tile data, st, endt, 0),
+                                id: GlobalPortID { sid: test_sid, pid: 0 }
                             });
                             gen_ctr <= gen_ctr + 1;
                             $display("generated tile %0d", gen_ctr);

@@ -28,13 +28,13 @@ module mkPartitionTest (Test);
     FIFOF#(ChannelMessage) selector_fifo <- mkFIFOF;
     Vector#(PARTITION_NUM_OUTPUTS, FIFOF#(ChannelMessage)) output_fifos <- replicateM(mkFIFOF);
 
-    let inmsg_1 = ChannelMessage {body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 0, 0, 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0}, ctr: 0};
-    let inmsg_2 = ChannelMessage {body: tagged Tag_Inner tuple4(tagged Tag_Tile 4, 0, 0, 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0}, ctr: 0};
-    let sel_1 = ChannelMessage {body: tagged Tag_Inner tuple4(tagged Tag_Tile 5, 0, 0, 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0}, ctr: 0};
-    let sel_2 = ChannelMessage {body: tagged Tag_Inner tuple4(tagged Tag_Tile 1, 0, 0, 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0}, ctr: 0};
+    let inmsg_1 = ChannelMessage {body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 0, 0, 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0}};
+    let inmsg_2 = ChannelMessage {body: tagged Tag_Inner tuple4(tagged Tag_Tile 4, 0, 0, 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0}};
+    let sel_1 = ChannelMessage {body: tagged Tag_Inner tuple4(tagged Tag_Tile 5, 0, 0, 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0}};
+    let sel_2 = ChannelMessage {body: tagged Tag_Inner tuple4(tagged Tag_Tile 1, 0, 0, 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0}};
 
-    let exp_1 = ChannelMessage {body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 0, 1, 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0}, ctr: 0};
-    let exp_2 = ChannelMessage {body: tagged Tag_Inner tuple4(tagged Tag_Tile 4, 0, 1, 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0}, ctr: 0};
+    let exp_1 = ChannelMessage {body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 0, 0, 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0}};
+    let exp_2 = ChannelMessage {body: tagged Tag_Inner tuple4(tagged Tag_Tile 4, 0, 0, 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0}};
     
     for (Integer i = 0; i < valueOf(PARTITION_NUM_OUTPUTS); i = i + 1) begin
         rule put_output if (partition.send_outputs[i].dataout() matches tagged Valid .msg);
@@ -55,7 +55,6 @@ module mkPartitionTest (Test);
             $display("Set config: %s", fshow(x));
         endaction 
         action
-            partition.set_default_config();
         endaction 
         action
             $display("Sending input and selector messages");
@@ -117,10 +116,10 @@ module mkPartitionSkewedInputTest (Test);
 
     Vector#(PARTITION_NUM_OUTPUTS, Reg#(UInt#(32))) output_counts <- replicateM(mkReg(0));
 
-    let sel_to_0 = ChannelMessage {body: tagged Tag_Inner tuple4(tagged Tag_Tile 1, 0, 0, 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0}, ctr: 0};
-    let sel_to_1 = ChannelMessage {body: tagged Tag_Inner tuple4(tagged Tag_Tile 2, 0, 0, 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0}, ctr: 0};
-    let inp_a   = ChannelMessage {body: tagged Tag_Inner tuple4(tagged Tag_Tile 'hA, 0, 0, 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0}, ctr: 0};
-    let inp_b   = ChannelMessage {body: tagged Tag_Inner tuple4(tagged Tag_Tile 'hB, 0, 0, 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0}, ctr: 0};
+    let sel_to_0 = ChannelMessage {body: tagged Tag_Inner tuple4(tagged Tag_Tile 1, 0, 0, 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0}};
+    let sel_to_1 = ChannelMessage {body: tagged Tag_Inner tuple4(tagged Tag_Tile 2, 0, 0, 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0}};
+    let inp_a   = ChannelMessage {body: tagged Tag_Inner tuple4(tagged Tag_Tile 'hA, 0, 0, 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0}};
+    let inp_b   = ChannelMessage {body: tagged Tag_Inner tuple4(tagged Tag_Tile 'hB, 0, 0, 0), id: GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0}};
 
     for (Integer i = 0; i < valueOf(PARTITION_NUM_OUTPUTS); i = i + 1) begin
         rule drain_output if (partition.send_outputs[i].dataout() matches tagged Valid .msg);
@@ -136,7 +135,6 @@ module mkPartitionSkewedInputTest (Test);
         action
             let _ <- partition.set_new_config(tagged Valid tagged Tag_Partition PartitionConfig { min_sel_idx: 0, output_idx: cons(tagged Valid 0, cons(tagged Valid 1, cons(tagged Valid 2, cons(tagged Valid 3, nil)))), hold_rank: 0});
         endaction
-        action partition.set_default_config(); endaction
 
         // Enqueue both selectors BEFORE any input data is available.
         // With the bug, these would be consumed and discarded in the next

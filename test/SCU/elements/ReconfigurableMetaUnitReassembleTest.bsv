@@ -65,29 +65,25 @@ module mkReconfigurableMetaUnitSmokeTest (Test);
                 `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Set config: ", fshow(x)));
             endaction 
             action 
-                meta_unit.set_default_config();
                 $display("Set default config");
             endaction 
             action 
                 inputs[0].enq(
                     ChannelMessage {
                         body: tagged Tag_Inner tuple4(tagged Tag_Tile 2, 0, 0, 0), 
-                        id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0},
-                        ctr: 0
+                        id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0}
                     }
                 );
                 inputs[1].enq(
                     ChannelMessage {
                         body: tagged Tag_Inner tuple4(tagged Tag_Tile 1, 0, 0, 0), 
-                        id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 1},
-                        ctr: 0
+                        id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 1}
                     }
                 );
                 inputs[2].enq(
                     ChannelMessage {
                         body: tagged Tag_Inner tuple4(tagged Tag_Tile 5, 0, 0, 0), 
-                        id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 2},
-                        ctr: 0
+                        id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 2}
                     }
                 );
                 $display("Enqueued input 1");
@@ -98,8 +94,7 @@ module mkReconfigurableMetaUnitSmokeTest (Test);
                     inputs[0].enq(
                         ChannelMessage {
                             body: tagged Tag_Inner tuple4(tagged Tag_Tile 1, 0, 0, 0), 
-                            id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0},
-                            ctr: 0
+                            id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0}
                         }
                     );
                 end

@@ -34,4 +34,3 @@ typedef ChannelMessageBody Data;
 typedef ChannelMessageBits DataWithVTarget;
 typedef DataWithTarget DataWithPTarget;
 
-

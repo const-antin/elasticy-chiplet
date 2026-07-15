@@ -30,7 +30,7 @@ module mkReshapeTest (Test);
         par
             seq 
                 action 
-                    input_fifo.enq(tagged Tag_Data tuple3(tagged Tag_Tile 0, 0, 0));
+                    input_fifo.enq(tagged Tag_Data tuple4(tagged Tag_Tile 0, 0, 0, 0));
                 endaction 
                 // repeat (16) seq
                 //     repeat (511) 

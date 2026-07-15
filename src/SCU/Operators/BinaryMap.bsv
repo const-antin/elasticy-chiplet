@@ -4,6 +4,7 @@ import Vector::*;
 import Parameters::*;
 import FIFOF::*;
 import CommitIfc::*;
+import Connectable::*;
 import Configs::*;
 import FShow::*;
 import StmtFSM::*;
@@ -19,12 +20,10 @@ interface BinaryMap_IFC;
     interface Vector#(2, RecvCommit#(ChannelMessageBits)) recv;
     interface SendCommit#(Maybe#(ChannelMessageBits)) send;
     
-    method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
-    method Action set_state(ReconfigurableComputeUnitState state);
-    method ActionValue#(Maybe#(BinaryMapState)) set_new_config_raw(Maybe#(BinaryMapConfig) new_config);
-    method Action set_state_raw(Maybe#(BinaryMapState) state);
-    method Action set_default_config();
-    method Bool active();
+    method Action set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
+    method Action set_new_config_raw(Maybe#(BinaryMapConfig) new_config);
+
+    method Bool all_outputs_end_token_dequeued();
 endinterface
 
 module mkBinaryMap#(
@@ -42,13 +41,13 @@ module mkBinaryMap#(
     Reg#(UInt#(TLog#(NUM_PORTS))) output_idx <- mkReg(0);
     PulseWire output_enqueued <- mkPulseWire;
     
-    Wire#(Bool) activityWire <- mkDWire(False);
     Wire#(Maybe#(ChannelMessage)) output_message <- mkDWire(tagged Invalid);
+    Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, True);
 
     rule compute if (!reconfiguring &&& configured == CONFIGURED); 
         if (input_messages[0].body matches tagged Tag_Inner .inner_tuple1 &&& input_messages[1].body matches tagged Tag_Inner .inner_tuple2) begin
-            let {inner_data1, st1, inner_count1, end_token1} = inner_tuple1;
-            let {inner_data2, st2, inner_count2, end_token2} = inner_tuple2;
+            let {inner_data1, st1, end_token1, t_st1} = inner_tuple1;
+            let {inner_data2, st2, end_token2, t_st2} = inner_tuple2;
 
             if (st1 != st2) begin
                 `DEBUG_BINARYMAP_DISPLAY(("ERROR: BinaryMap received inputs with different stop tokens"));
@@ -67,7 +66,7 @@ module mkBinaryMap#(
             if (inner_data1 matches tagged Tag_Tile .tile1 &&& inner_data2 matches tagged Tag_Tile .tile2) begin
                 let out = compute_binary(tile1, tile2, opc);
                 output_message <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Inner tuple4(tagged Tag_Tile out, st1, inner_count1 + 1, end_token1),
+                    body: tagged Tag_Inner tuple4(tagged Tag_Tile out, st1, end_token1, t_st1),
                     id: input_messages[0].id
                 };
             end
@@ -85,68 +84,39 @@ module mkBinaryMap#(
         endinterface);
     endfunction
 
-    method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
+    method Action set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
         reconfiguring.send();
-        let prev_configured = configured;
         
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_BinaryMap .x) begin 
             input_idx <= x.input_idx; output_idx <= x.output_idx; opc <= x.opc;
-            configured <= SELECTED_BUT_NOT_CONFIGURED;
+            configured <= CONFIGURED;
+            rg_outputs_end_token_acked[0] <= False;
         end else begin 
             configured <= NOT_SELECTED;
+            rg_outputs_end_token_acked[0] <= True;
         end 
-
-        Maybe#(ReconfigurableComputeUnitState) state = tagged Invalid;
-        if (prev_configured == CONFIGURED) begin 
-            state = tagged Valid tagged Tag_BinaryMap BinaryMapState {};
-        end
-        return state;
     endmethod 
     
-    method Action set_state(ReconfigurableComputeUnitState state);
-        // BinaryMap currently has no internal state to restore
-        reconfiguring.send();
-        if (state matches tagged Tag_BinaryMap .* &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin
-            configured <= CONFIGURED;
-        end
-    endmethod
-    
-    method ActionValue#(Maybe#(BinaryMapState)) set_new_config_raw(Maybe#(BinaryMapConfig) new_config);
+    method Action set_new_config_raw(Maybe#(BinaryMapConfig) new_config);
         reconfiguring.send();
         
         if (new_config matches tagged Valid .x) begin 
             opc <= x.opc;
-            configured <= SELECTED_BUT_NOT_CONFIGURED;
+            configured <= CONFIGURED;
+            rg_outputs_end_token_acked[0] <= False;
         end else begin 
             configured <= NOT_SELECTED;
+            rg_outputs_end_token_acked[0] <= True;
         end 
-        return tagged Invalid;
     endmethod 
     
-    method Action set_state_raw(Maybe#(BinaryMapState) state);
-        reconfiguring.send();
-        // No state to restore for BinaryMap
-        if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
-            configured <= CONFIGURED;
-        end
-    endmethod
-
-    method Action set_default_config();
-        reconfiguring.send();
-        // BinaryMap has no internal state to reset
-        if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
-            configured <= CONFIGURED;
-        end
-    endmethod
-
-    method Bool active();
-        return activityWire;
-    endmethod
 
     interface SendCommit send; 
         method Action ack();
             let _unused = `DEBUG_BINARYMAP_DISPLAY(("BinaryMap: ack"));
-            activityWire <= True;
+            if (maybe_channel_inner_stream_end(output_message)) begin
+                rg_outputs_end_token_acked[1] <= True;
+            end
             output_enqueued.send();
         endmethod 
 
@@ -157,10 +127,13 @@ module mkBinaryMap#(
 
     interface recv = genWith(generate_recv_commit);
 
+    method Bool all_outputs_end_token_dequeued();
+        return rg_outputs_end_token_acked[1];
+    endmethod
+
 endmodule
 
 // Helper function for testing - wraps add_tile to match compute_binary signature
 function Tile add_bf16(Tile x, Tile y, Opcode opc);
     return add_tile(x, y);
 endfunction
-

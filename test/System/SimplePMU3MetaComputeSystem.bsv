@@ -27,8 +27,7 @@ import HandshakeOutput::*;
 import SchedulerToPreemptionTypes::*;
 
 import Reconfigurable_PMU_3META_COMPUTE::*;
-import CPMUGrid::*;
-import PMU::*;
+import OffChipCredit::*;
 import TestBase::*;
 
 // Interface for bridging PMU neighbor mesh to/from the C NoC
@@ -50,7 +49,7 @@ module mkPMUNocBridge#(Integer xi, Integer yi) (PMUNocBridgeIfc);
             NoCPayload p = decodeNoCPayload(bits);
             ChannelMessage msg = ChannelMessage { body: tagged Tag_NoC p,
                                                   id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 },
-                                                  ctr: 0 };
+                                                };
             out_fifo.enq(msg);
             $display("PMUNocBridge (%0d,%0d) sourced from C NoC: ", xi, yi, fshow(msg));
         end
@@ -156,8 +155,6 @@ module mkSimplePMU3MetaComputeSystemTest (Test);
 
     // Instantiate the C grid to ensure the tick rule runs
     // This is necessary for the C-side PMU processing to work
-    Vector#(NUM_PMUS_Y, Vector#(NUM_PMUS_X, PMU_IFC)) pmus <- mkCPMUGrid;
-
     // Create multiple interconnects (one per port)
     Vector#(NUM_PORTS, InterconnectIfc#(1, 4)) interconnect = newVector;
     for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
@@ -165,12 +162,16 @@ module mkSimplePMU3MetaComputeSystemTest (Test);
     end
 
     NeighborInterconnectIfc#(NUM_PMUS_X, NUM_PMUS_Y) neighbor_interconnect <- mkNeighborInterconnect_PMUGrid;
+
+    OffChipCreditHubIfc oc_hub <- mkOffChipCreditMultiBypass;
     
     // Instantiate PMU_3META_COMPUTE units
     Vector#(3, ReconfigurablePMU_3META_COMPUTE) pmu_units = newVector;
     for (YLoc i = 0; i < 3; i = i + 1) begin
         pmu_units[i] <- mkReconfigurablePMU_3META_COMPUTE(
-            Location { x: 0, y: i + 1 }, Location { x: 0, y: i }, 0
+            Location { x: 0, y: i + 1 }, Location { x: 0, y: i }, 0,
+            oc_hub,
+            truncate(pack(i))
         );
     end
     
@@ -317,15 +318,14 @@ module mkSimplePMU3MetaComputeSystemTest (Test);
                     tag: 0,
                     origin: origin,
                     target: target,
-                    data: PMUTaggedTile { t: 0, st: 0 },
+                    data: PMUTaggedTile { t: 0, st: 0, t_st: 0, et: 0 },
                     loc: loc,
                     has_next: False,
                     next: loc
                 };
                 let msg = ChannelMessage {
                     body: tagged Tag_NoC payload,
-                    id: GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_PMU }, pid: 0 },
-                    ctr: 0
+                    id: GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_PMU }, pid: 0 }
                 };
                 let dwt = DataWithTarget { data: msg, x: 0, y: 2 };
                 neighbor_interconnect.recv[1][0].datain(dwt);
@@ -338,15 +338,14 @@ module mkSimplePMU3MetaComputeSystemTest (Test);
                     tag: 0,
                     origin: origin,
                     target: target2,
-                    data: PMUTaggedTile { t: 0, st: 0 },
+                    data: PMUTaggedTile { t: 0, st: 0, t_st: 0, et: 0 },
                     loc: loc2,
                     has_next: False,
                     next: loc2
                 };
                 let msg2 = ChannelMessage {
                     body: tagged Tag_NoC payload2,
-                    id: GlobalPortID { sid: StreamID { id: 2, compute_type: ComputeType_PMU }, pid: 0 },
-                    ctr: 0
+                    id: GlobalPortID { sid: StreamID { id: 2, compute_type: ComputeType_PMU }, pid: 0 }
                 };
                 let dwt2 = DataWithTarget { data: msg2, x: 3, y: 3 };
                 neighbor_interconnect.recv[1][0].datain(dwt2);
@@ -415,11 +414,4 @@ module mkSimplePMU3MetaComputeSystemTest (Test);
     endrule 
 
     /////////// ACTIVITY UPDATE RULES ///////////
-    (* no_implicit_conditions *)
-    rule save_activity_pmu;
-        for (Int#(32) i = 0; i < 3; i = i + 1) begin
-            scheduler_pmu.activity_in_registers[i] <= pmu_units[i].get_activity();
-        end
-    endrule 
 endmodule
-

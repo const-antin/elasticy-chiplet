@@ -17,10 +17,7 @@ interface Scan_IFC;
     interface Vector#(2, RecvCommit#(ChannelMessage)) recv;
     interface SendCommit#(ChannelMessage) send;
 
-    method ActionValue#(Maybe#(ReconfigurableComputeUnitState)) set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
-    method Action set_state(ReconfigurableComputeUnitState state);
-    method Action set_default_config();
-    method Bool active();
+    method Action set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
 endinterface
 
 // TODO: Implement Scan

@@ -2,8 +2,6 @@ import Types::*;
 import Parameters::*;
 import Reconfigurable_IO_3META::*;
 import Reconfigurable_Any::*;
-import CPMUGrid::*;
-import PMU::*;
 import FIFOF::*;
 import SpecialFIFOs::*;
 import CommitToFIFO::*;
@@ -54,14 +52,14 @@ module mkIOPassthroughTest (Test);
             endaction 
             action 
                 for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
-                    in[i].enq(ChannelMessage { body: tagged Tag_Divider, id: GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_PMU }, pid: truncate(i) }, ctr: 0 });
+                    in[i].enq(ChannelMessage { body: tagged Tag_Divider, id: GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_PMU }, pid: truncate(i) }});
                 end
             endaction 
             action 
-                in[0].enq(ChannelMessage { body: tagged Tag_Request ChannelMessageRequestType { location: Location { x: 0, y: 0 }, ctr: 0 }, id: GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_IO }, pid: 0 }, ctr: 0 });
+                in[0].enq(ChannelMessage { body: tagged Tag_Request ChannelMessageRequestType { location: Location { x: 0, y: 0 }}, id: GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_IO }, pid: 0 }});
             endaction 
             action 
-                in[0].enq(ChannelMessage { body: tagged Tag_Data tuple3(tagged Tag_Tile 0, 0, 0), id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_IO }, pid: 0 }, ctr: 0 });
+                in[0].enq(ChannelMessage { body: tagged Tag_Data tuple4(tagged Tag_Tile 0, 0, 0, 0), id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_IO }, pid: 0 }});
             endaction 
             action 
                 let request = response_fifo.first;

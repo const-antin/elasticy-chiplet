@@ -24,14 +24,12 @@ typedef 4 PROMOTE_NUM_OUTPUTS;
 // If the promote outer just dequeues one of the inputs initially, this allows for PromoteOuter to emulate peek_next behavior.
 
 interface Rotate_IFC;
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
-    method Action set_state(ReconfigurableMetaUnitState state);
-    method Action set_default_config();
-    method Bool active();
+    method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
 
     interface RecvCommit#(ChannelMessageBits) recv;
     interface SendCommit#(Maybe#(ChannelMessageBits)) send_1;
     interface SendCommit#(Maybe#(ChannelMessageBits)) send_2;
+    method Bool all_outputs_end_token_dequeued();
 endinterface
 
 typedef enum {
@@ -53,9 +51,14 @@ module mkRotate#(
 
     PulseWire reconfiguring <- mkPulseWireOR;
         
-    Wire#(Bool) activityWire <- mkDWire(False);
-
     Reg#(CurrentOutput) current_output <- mkReg(Output1);
+    Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, True);
+    PulseWire end_token_pulse_a <- mkPulseWire;
+    PulseWire end_token_pulse_b <- mkPulseWire;
+
+    rule latch_end_token if (end_token_pulse_a || end_token_pulse_b);
+        rg_outputs_end_token_acked[1] <= True;
+    endrule
 
     Wire#(ChannelMessage) input_1 <- mkWire;
 
@@ -70,34 +73,31 @@ module mkRotate#(
     rule compute if (!reconfiguring &&& configured == CONFIGURED);
         // Handle input for selected slot
         if (input_1.body matches tagged Tag_Inner .inner_tuple) begin
-            let {inner_data, st, inner_count, end_token} = inner_tuple;
+            let {inner_data, st, end_token, t_st} = inner_tuple;
             if (current_output == Output1) begin
-                $display("Sending message to output 1");
+                // $display("Sending message to output 1");
                 output_message_1 <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Inner tuple4(inner_data, st, inner_count + 1, end_token),
-                    id: input_1.id,
-                    ctr: input_1.ctr
+                    body: tagged Tag_Inner tuple4(inner_data, st, end_token, t_st),
+                    id: input_1.id
                 };
-            end else begin 
-                $display("Sending message to output 2");
+            end else begin
+                // $display("Sending message to output 2");
                 output_message_2 <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Inner tuple4(inner_data, st, inner_count + 1, end_token),
-                    id: input_1.id,
-                    ctr: input_1.ctr
+                    body: tagged Tag_Inner tuple4(inner_data, st, end_token, t_st),
+                    id: input_1.id
                 };
-            end 
+            end
         end 
     endrule
 
     rule activity_and_flip if ((dequeued_1 || dequeued_2) && !reconfiguring &&& input_1.body matches tagged Tag_Inner .inner_tuple);
-        $display("Activity and flip");
-        activityWire <= True;
+        // $display("Activity and flip");
         current_output <= flip_current_output(current_output);
     endrule 
 
     interface SendCommit send_1; 
         method Action ack();
-            $display("Acking send 1");
+            if (maybe_channel_inner_stream_end(output_message_1)) end_token_pulse_a.send();
             dequeued_1.send();
         endmethod 
 
@@ -108,7 +108,7 @@ module mkRotate#(
 
     interface SendCommit send_2; 
         method Action ack();
-            $display("Acking send 2");
+            if (maybe_channel_inner_stream_end(output_message_2)) end_token_pulse_b.send();
             dequeued_2.send();
         endmethod 
 
@@ -127,41 +127,21 @@ module mkRotate#(
         endmethod
     endinterface 
 
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
+    method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
         reconfiguring.send();
-        let prev_configured = configured;
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_Rotate .x) begin 
-            configured <= SELECTED_BUT_NOT_CONFIGURED;
+            current_output <= Output1;
+            configured <= CONFIGURED;
+            rg_outputs_end_token_acked[0] <= False;
         end else begin 
             configured <= NOT_SELECTED;
+            rg_outputs_end_token_acked[0] <= True;
         end 
-        Maybe#(ReconfigurableMetaUnitState) state = tagged Invalid;
-        if (prev_configured == CONFIGURED) begin
-            Bool current_output_1 = (current_output == Output1);
-            state = tagged Valid tagged Tag_Rotate RotateState {current_output: current_output_1};
-        end
-        return state;
     endmethod
     
-    method Action set_state(ReconfigurableMetaUnitState state);
-        reconfiguring.send();
-        // Promote currently has no internal state to restore
-        if (state matches tagged Tag_Rotate .rotate_state &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin
-            configured <= CONFIGURED;
-            current_output <= (rotate_state.current_output ? Output1 : Output2);
-        end
-    endmethod
 
-    method Action set_default_config();
-        reconfiguring.send();
-        // Rotate has no internal state to reset
-        if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
-            configured <= CONFIGURED;
-            current_output <= Output1;
-        end
-    endmethod
     
-    method Bool active();
-        return activityWire;
+    method Bool all_outputs_end_token_dequeued();
+        return rg_outputs_end_token_acked[1];
     endmethod
 endmodule

@@ -30,6 +30,7 @@ typedef TMax#(1, TLog#(TOTAL_VP_SPACE)) VP_SZ;
 typedef UInt#(VP_SZ) VirtualPointer;
 
 typedef 8 NUM_EVICT_RANKS;
+typedef UInt#(TMax#(1, TLog#(NUM_EVICT_RANKS))) EvictRank;
 
 typedef struct {
     LocKind  kind;
@@ -56,6 +57,14 @@ typedef struct {
     Maybe#(PMUSetId) prev_set;
 } EvictListEntry deriving (Bits, Eq, FShow);
 
+typedef struct {
+    PMUSetId                 target;
+    Maybe#(Maybe#(PMUSetId)) new_prev_set;
+    Maybe#(Maybe#(PMUSetId)) new_next_set;
+} EcPatch deriving (Bits, Eq, FShow);
+
+typedef Bit#(SizeOf#(EcPatch)) EcPatchBits;
+
 function VPReference makeVPRef(PMUCoord x, PMUCoord y, VirtualPointer vp);
     return VPReference { x: x, y: y, vp: vp };
 endfunction
@@ -68,10 +77,6 @@ function Bool vpLocIsLocal(VPStorageLoc loc, PMUCoord px, PMUCoord py);
     return loc.x == px && loc.y == py;
 endfunction
 
-function Bool vpRefIsLocal(VPReference vr, PMUCoord px, PMUCoord py);
-    return vr.x == px && vr.y == py;
-endfunction
-
 function VPReference vpLocToRef(VPStorageLoc loc);
     return VPReference { x: loc.x, y: loc.y, vp: loc.vp };
 endfunction
@@ -79,18 +84,6 @@ endfunction
 function VPStorageLoc vpRefToLoc(VPReference vr, PMUFrameId idx);
     return VPStorageLoc { x: vr.x, y: vr.y, vp: vr.vp, idx: idx };
 endfunction
-
-// ============================================================================
-// PMUStorageLoc -- physical address (retained for internal physical addressing)
-// ============================================================================
-
-typedef struct {
-    LocKind    kind;
-    PMUCoord   x;
-    PMUCoord   y;
-    PMUSetId   set;
-    PMUFrameId idx;
-} PMUStorageLoc deriving (Bits, Eq, FShow);
 
 typedef struct {
     PMUCoord       x;
@@ -100,20 +93,6 @@ typedef struct {
     Bool           dealloc;
     StopToken      st;
 } PMUReadReq deriving (Bits, Eq, FShow);
-
-function PMUStorageLoc makeLoc(LocKind kind, PMUCoord x, PMUCoord y,
-                               PMUSetId set, PMUFrameId idx);
-    return PMUStorageLoc { kind: kind, x: x, y: y, set: set, idx: idx };
-endfunction
-
-function Bool locIsLocal(PMUStorageLoc loc, PMUCoord px, PMUCoord py);
-    return loc.x == px && loc.y == py;
-endfunction
-
-function Bool locEq(PMUStorageLoc a, PMUStorageLoc b);
-    return a.kind == b.kind && a.x == b.x && a.y == b.y
-        && a.set == b.set && a.idx == b.idx;
-endfunction
 
 // ============================================================================
 // NextKind -- chain metadata per frame
@@ -134,15 +113,6 @@ typedef enum { DIR_N, DIR_S, DIR_W, DIR_E } PMUDir deriving (Bits, Eq, FShow);
 
 typedef 4 NUM_DIRS;
 
-function PMUDir oppositeDir(PMUDir d);
-    case (d)
-        DIR_N: return DIR_S;
-        DIR_S: return DIR_N;
-        DIR_W: return DIR_E;
-        DIR_E: return DIR_W;
-    endcase
-endfunction
-
 function Maybe#(PMUDir) routingDirection(PMUCoord fx, PMUCoord fy,
                                           PMUCoord tx, PMUCoord ty);
     if (ty > fy)      return tagged Valid DIR_N;
@@ -159,6 +129,8 @@ endfunction
 typedef struct {
     Tile      t;
     StopToken st;
+    TileSt    t_st;
+    EndToken  et;
 } PMUTaggedTile deriving (Bits, Eq, FShow);
 
 // ============================================================================
@@ -184,6 +156,8 @@ endfunction
 typedef struct {
     VPReference head;
     StopToken   st;
+    TileSt      t_st;
+    EndToken    et;
 } TokenOut deriving (Bits, Eq, FShow);
 
 // ============================================================================
@@ -194,8 +168,13 @@ typedef struct {
     PMUTaggedTile        data;
     VPStorageLoc         loc;
     Maybe#(VPStorageLoc) next;
-    UInt#(32)            epoch;
     Bool                 dealloc;
+    // True when this entry was produced by a parallel (reblock) read. For such
+    // entries the et stamped in `data` is authoritative (set only on the true
+    // final tile of the stream), so the output end token is emitted directly
+    // from data.et rather than being gated behind dealloc (which, in parallel
+    // mode, lands on the sub-block head rather than the last tile).
+    Bool                 par_read;
 } LoadBufEntry deriving (Bits, Eq, FShow);
 
 // ============================================================================
@@ -207,6 +186,13 @@ typedef struct {
     VPReference  next_ref;
     NextKind     kind;
 } LinkUpd deriving (Bits, Eq, FShow);
+
+typedef struct {
+    VirtualPointer prev_vp;
+    PMUFrameId     prev_idx;
+    VPReference    next_ref;
+    NextKind       kind;
+} LinkUpdLocal deriving (Bits, Eq, FShow);
 
 // ============================================================================
 // Inter-PMU message inner types (VP-based)
@@ -223,14 +209,12 @@ typedef struct {
     PMUTaggedTile        data;
     VPStorageLoc         loc;
     Maybe#(VPStorageLoc) next;
-    UInt#(32)            epoch;
     Bool                 eos;
     StopToken            store_rank;
 } MsgStoreLoad deriving (Bits, Eq, FShow);
 
 typedef struct {
     VPStorageLoc loc;
-    UInt#(32)    epoch;
 } MsgReqLoad deriving (Bits, Eq, FShow);
 
 typedef struct {
@@ -293,7 +277,7 @@ typedef Bit#(SizeOf#(PMUNocMsg)) PMUNocBits;
 // ============================================================================
 
 typedef Bit#(SizeOf#(LoadBufEntry)) LoadBufEntryBits;
-typedef Bit#(SizeOf#(LinkUpd)) LinkUpdBits;
+typedef Bit#(SizeOf#(LinkUpdLocal)) LinkUpdBits;
 
 // ============================================================================
 // Message constructors
@@ -311,17 +295,17 @@ function PMUNocMsg msgStore(PMUCoord ox, PMUCoord oy,
                             StopToken rank);
     return PMUNocMsg {
         hdr: mkHdr(ox, oy, tx, ty), is_load: False,
-        body: MsgStoreLoad { data: data, loc: loc, next: next, epoch: 0, eos: eos, store_rank: rank }
+        body: MsgStoreLoad { data: data, loc: loc, next: next, eos: eos, store_rank: rank }
     };
 endfunction
 
 function PMUNocMsg msgLoad(PMUCoord ox, PMUCoord oy,
                            VPStorageLoc loc, PMUTaggedTile data,
                            Maybe#(VPStorageLoc) next,
-                           PMUCoord tx, PMUCoord ty, UInt#(32) epoch);
+                           PMUCoord tx, PMUCoord ty);
     return PMUNocMsg {
         hdr: mkHdr(ox, oy, tx, ty), is_load: True,
-        body: MsgStoreLoad { data: data, loc: loc, next: next, epoch: epoch, eos: False, store_rank: 0 }
+        body: MsgStoreLoad { data: data, loc: loc, next: next, eos: False, store_rank: 0 }
     };
 endfunction
 
@@ -365,23 +349,45 @@ function PMUUpdMsg msgUpdNext(PMUCoord ox, PMUCoord oy,
 endfunction
 
 function PMUReqDataMsg msgReqLoad(PMUCoord ox, PMUCoord oy,
-                                  VPStorageLoc loc, UInt#(32) epoch,
+                                  VPStorageLoc loc,
                                   PMUCoord tx, PMUCoord ty);
     return PMUReqDataMsg {
         hdr: mkHdr(ox, oy, tx, ty),
-        body: MsgReqLoad { loc: loc, epoch: epoch }
+        body: MsgReqLoad { loc: loc }
     };
 endfunction
 
+
 // ============================================================================
-// PMUSavedState -- preemption state for reconfigure/restore (VP-based)
+// Stats fragment definitions (FPGA packetized stats export)
 // ============================================================================
 
-typedef struct {
-    Maybe#(VPStorageLoc) last_written;
-    Maybe#(PMUReadReq)   next_to_dequeue;
-    Maybe#(VPReference)  head;
-    Maybe#(TokenOut)     pending_token_out;
-} PMUSavedState deriving (Bits, Eq, FShow);
+typedef 24 NUM_PMU_STATS_COUNTERS;
+typedef TMul#(NUM_PMU_STATS_COUNTERS, 2) NUM_PMU_STATS_FRAGMENTS;
+
+typedef 0  STAT_IDX_TILES_STORED_ONCHIP;
+typedef 1  STAT_IDX_TILES_SENT_NEIGHBOR;
+typedef 2  STAT_IDX_TILES_RECV_NEIGHBOR;
+typedef 3  STAT_IDX_TILES_LOADED;
+typedef 4  STAT_IDX_LINES_WRITTEN;
+typedef 5  STAT_IDX_LOCAL_LINES_WRITTEN;
+typedef 6  STAT_IDX_LINES_READ;
+typedef 7  STAT_IDX_LOCAL_LINES_READ;
+typedef 8  STAT_IDX_OFFCHIP_LINES_WRITTEN;
+typedef 9  STAT_IDX_OFFCHIP_LINES_READ;
+typedef 10 STAT_IDX_OFFCHIP_TILES_WRITTEN;
+typedef 11 STAT_IDX_OFFCHIP_TILES_READ;
+typedef 12 STAT_IDX_NEIGHBOR_LINES_WRITTEN;
+typedef 13 STAT_IDX_NEIGHBOR_LINES_READ;
+typedef 14 STAT_IDX_SETS_ALLOCATED;
+typedef 15 STAT_IDX_SETS_FREED;
+typedef 16 STAT_IDX_OC_SETS_ALLOCATED;
+typedef 17 STAT_IDX_OC_SETS_FREED;
+typedef 18 STAT_IDX_OC_SETS_FREED_REPOLL;
+typedef 19 STAT_IDX_EVICTIONS;
+typedef 20 STAT_IDX_EVICTED_TILES_WRITTEN;
+typedef 21 STAT_IDX_TOKENS_IN;
+typedef 22 STAT_IDX_TOKENS_OUT;
+typedef 23 STAT_IDX_DATA_OUT;
 
 endpackage

@@ -116,7 +116,7 @@ module mkReassembleTest (Empty);
                 // Create a selector mask that selects global index 0 (one-hot)
                 Selector sel_mask_left = 0;
                 sel_mask_left[0] = 1'b1;
-                ChannelMessage sel_msg = ChannelMessage { body: tagged Tag_Data tuple2(tagged Tag_Selector sel_mask_left, 0), id: my_id.Valid, ctr: 0 };
+                ChannelMessage sel_msg = ChannelMessage { body: tagged Tag_Data tuple4(tagged Tag_Selector sel_mask_left, 0, 0, 0), id: my_id.Valid};
 
                 // Send the selector to top-left, top-right and bottom (their sel_fifo index is 3)
                 topL_in_fifos[3].enq(sel_msg);
@@ -127,7 +127,7 @@ module mkReassembleTest (Empty);
 
             // Enqueue data: one piece to left and one to right
             action
-                ChannelMessage dataL = ChannelMessage { body: tagged Tag_Data tuple2(tagged Tag_Tile 111, 0), id: my_id.Valid, ctr: 0 };
+                ChannelMessage dataL = ChannelMessage { body: tagged Tag_Data tuple4(tagged Tag_Tile 111, 0, 0, 0), id: my_id.Valid};
 
                 // Enqueue into input 0 of each top reassemble
                 topL_in_fifos[0].enq(dataL);
@@ -171,7 +171,7 @@ module mkReassembleTest (Empty);
                 // Create a selector mask that selects global index 4 (one-hot)
                 Selector sel_mask_right = 0;
                 sel_mask_right[4] = 1'b1;
-                ChannelMessage sel_msg = ChannelMessage { body: tagged Tag_Data tuple2(tagged Tag_Selector sel_mask_right, 0), id: my_id.Valid, ctr: 0 };
+                ChannelMessage sel_msg = ChannelMessage { body: tagged Tag_Data tuple4(tagged Tag_Selector sel_mask_right, 0, 0, 0), id: my_id.Valid};
 
                 // Send the selector to top-left, top-right and bottom (their sel_fifo index is 3)
                 topL_in_fifos[3].enq(sel_msg);
@@ -181,7 +181,7 @@ module mkReassembleTest (Empty);
             endaction
 
             action
-                ChannelMessage dataR = ChannelMessage { body: tagged Tag_Data tuple2(tagged Tag_Tile 444, 0), id: my_id.Valid, ctr: 0 };
+                ChannelMessage dataR = ChannelMessage { body: tagged Tag_Data tuple4(tagged Tag_Tile 444, 0, 0, 0), id: my_id.Valid};
 
                 // Enqueue into input 0 of each top reassemble
                 topR_in_fifos[1].enq(dataR);

@@ -29,7 +29,7 @@ module mkThresholdTest (Test);
     let default_id = GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0};
 
     function ChannelMessageBits mkMsg(Data d, StopToken st);
-        return pack(ChannelMessage {body: tagged Tag_Inner tuple4(d, st, 0, 0), id: default_id, ctr: 0});
+        return pack(ChannelMessage {body: tagged Tag_Inner tuple4(d, st, 0, 0), id: default_id});
     endfunction
 
     FIFOF#(ChannelMessageBits) input_fifo <- mkSizedFIFOF(8);
@@ -57,7 +57,7 @@ module mkThresholdTest (Test);
     function Data extractData(ChannelMessageBits bits);
         ChannelMessage cm = unpack(bits);
         case (cm.body) matches
-            tagged Tag_Inner {.d, .st, .cnt, .et}: return d;
+            tagged Tag_Inner {.d, .st, .et, .*}: return d;
             default: return ?;
         endcase
     endfunction
@@ -72,7 +72,6 @@ module mkThresholdTest (Test);
                 threshold: 4
             });
         endaction
-        action th.set_default_config(); endaction
 
         // Group 1: 3 items st=0, then 1 item st=1 (rank boundary)
         // Count at boundary = 3+1 = 4 >= threshold=4 => over => bitmask=2

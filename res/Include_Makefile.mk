@@ -34,13 +34,16 @@ TOPFILE ?= src/Top.$(SRC_EXT)
 TOPMODULE ?= mkTop
 NPROC := $(shell nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
 
+# Derive BLUESPECDIR from bsc location if not set
+BLUESPECDIR ?= $(shell dirname $$(dirname $$(which bsc)))/lib
+
 # ---------- BDPI toggle ----------
 BDPI ?= 0                  # set to 1 to enable fast C backend
 BDPI_C_SRC ?=              # e.g. src/BankedMemory/c_mem.c
 BDPI_OBJ ?=                # e.g. c_mem.o
 
 BDPI := 1
-BDPI_SRCS := $(wildcard src/C_PMU/*.c) $(wildcard src/C_PMU_v2/*.c) $(wildcard dpi/*.c)
+BDPI_SRCS := $(wildcard dpi/*.c)
 
 # Extra defs passed to bsc compile/link (for -D BDPI_MEM)
 BSC_DEFS :=
@@ -95,8 +98,6 @@ BSC_LINK_FLAGS ?= $(BSC_LINK_FLAGS_FASTEST)
 BSC_VERILOG_FLAGS = -aggressive-conditions -no-warn-action-shadowing \
 	-show-range-conflict -steps-max-intervals 100000000000 +RTS -K3G -RTS -cpp
 
-# BSC_PATHS = -p src:src/SCU/Groups:src/SCU/elements:src/Interconnect:src/SMU:src/C_PMU:src/hwsim_small_mixtral_n16_graph:src/OffChip:$(RESOURCES_DIR):+
-#
 # NOTE: some tests keep helper packages under `test/` (e.g. `MultipleMetaNodes_Imports.bsv`),
 # so include `test/` in the package search path as well.
 # We include all `test/**` directories so tests can live in a tree mirroring `src/`.
@@ -132,8 +133,10 @@ default: dev
 # ================================================================
 # Bluesim
 # ================================================================
-# Extract base name from source file (without path and extension)
-TOPFILE_BASE = $(basename $(notdir $(TOPFILE)))
+# Build key derived from TOPFILE: include full path (slashes → underscores)
+# so that identically-named files in different directories get distinct build dirs
+# (e.g. ctx1/PackedConfigs.bsv vs fused/PackedConfigs.bsv).
+TOPFILE_BASE = $(subst /,_,$(basename $(TOPFILE)))
 
 # All build artifacts live under this directory.
 BUILD_ROOT ?= build
@@ -150,12 +153,11 @@ B_SIM_EXE = $(BIN_DIR)/$(TOPMODULE)_b_sim
 
 # BDPI objects and flags (must be after build directories are defined)
 BDPI_OBJS := $(patsubst %.c,$(B_SIM_BUILD_DIR)/%.o,$(BDPI_SRCS))
-BDPI_CFLAGS ?= -fPIC -O1 -std=c11 -I$(BLUESPECDIR)/Include -Isrc/C_PMU -Isrc/C_PMU_v2 -Idpi
-C_PMU_HEADERS := $(wildcard src/C_PMU/*.h) $(wildcard src/C_PMU_v2/*.h)
+BDPI_CFLAGS ?= -fPIC -O1 -std=c11 -I$(BLUESPECDIR)/Include -Idpi
 
 # BDPI object compilation pattern rule
 ifeq ($(BDPI),1)
-$(B_SIM_BUILD_DIR)/%.o : %.c $(C_PMU_HEADERS)
+$(B_SIM_BUILD_DIR)/%.o : %.c
 	@mkdir -p $(dir $@)
 	$(CC) -c $(BDPI_CFLAGS) $< -o $@
 endif
@@ -163,14 +165,23 @@ endif
 .PHONY: b_all
 b_all: b_compile b_link b_sim
 
+# ================================================================
+# Schedule function splitting (ARM64 linker fix + parallel compile)
+# BSC compiles model_*.cxx via the CXX wrapper, which detects large
+# model files, splits the schedule function, compiles parts in parallel,
+# and combines them with ld -r. Transparent to the rest of the build.
+# ================================================================
+BSC_CXX_WRAPPER = $(RESOURCES_DIR)/bsc_cxx_wrapper.sh
+
 BSC_BASE = bsc -Xcpp -Wno-invalid-pp-token -u -sim $(B_SIM_DIRS) $(BSC_COMP_FLAGS) $(BSC_DEFS) $(BSC_PATHS)
 BSC_SINGLE = bsc -Xcpp -Wno-invalid-pp-token -sim $(B_SIM_DIRS) $(BSC_COMP_FLAGS) $(BSC_DEFS) $(BSC_PATHS)
 
 .PHONY: b_compile
 b_compile:
 	mkdir -p $(B_SIM_BUILD_DIR) $(BIN_DIR)
+	@python3 $(RESOURCES_DIR)/validate_program.py $(TOPFILE)
 	@echo "=== Generating dependency graph ==="
-	@python3 $(RESOURCES_DIR)/gen_bsv_deps.py $(B_SIM_BUILD_DIR) $(TOPFILE) src > $(B_SIM_BUILD_DIR)/bsv_deps.mk
+	@python3 $(RESOURCES_DIR)/gen_bsv_deps.py $(B_SIM_BUILD_DIR) $(TOPFILE) src test --top $(TOPMODULE) > $(B_SIM_BUILD_DIR)/bsv_deps.mk
 	@echo "=== Dependency graph written to $(B_SIM_BUILD_DIR)/bsv_deps.mk ==="
 	@echo "=== Compiling with dependency-aware parallelism ==="
 	@$(MAKE) -j$(NPROC) -f $(B_SIM_BUILD_DIR)/bsv_deps.mk 'BSC_CMD=$(BSC_SINGLE)' all
@@ -190,7 +201,7 @@ BSC_LD_OBJS := $(foreach o,$(BDPI_OBJS),-Xl $(o))
 .PHONY: b_link
 b_link: $(BDPI_OBJS)
 	@echo Linking for Bluesim ...
-	bsc -e $(TOPMODULE) -sim -o $(B_SIM_EXE) $(B_SIM_DIRS) \
+	CXX="$(BSC_CXX_WRAPPER)" bsc -e $(TOPMODULE) -sim -o $(B_SIM_EXE) $(B_SIM_DIRS) \
 	    $(BSC_LINK_FLAGS) $(BSC_DEFS) $(BSC_PATHS) $(BSC_LD_OBJS)
 	@# On some setups bsc writes the launcher to -o, but the .so to CWD.
 	@# Ensure the runtime-shared object sits next to the launcher in $(BIN_DIR).
@@ -198,18 +209,44 @@ b_link: $(BDPI_OBJS)
 	  echo "Moving $(notdir $(B_SIM_EXE)).so -> $(B_SIM_EXE).so"; \
 	  mv "$(notdir $(B_SIM_EXE)).so" "$(B_SIM_EXE).so"; \
 	fi
+ifeq ($(OS),Darwin)
+	@codesign --sign - --force "$(B_SIM_EXE).so" 2>/dev/null || true
+	@codesign --sign - --force "$(B_SIM_EXE)" 2>/dev/null || true
+endif
 	@echo Linking for Bluesim finished
 
+# Interpose pthread_create to give Bluesim worker threads a 64MB stack
+# (Bluesim's default 512KB overflows on large designs). Cross-platform:
+#   macOS  -> .dylib + DYLD_INSERT_LIBRARIES (Apple clang, -arch flags)
+#   Linux  -> .so    + LD_PRELOAD            (gcc/clang, -shared -fPIC)
+STACKFIX_SRC := $(TUTORIAL)/dpi/stackfix.c
+ifeq ($(OS),Darwin)
+  STACKFIX_EXT    := dylib
+  STACKFIX_CFLAGS := -shared -arch arm64e -arch arm64
+  STACKFIX_LIBS   := -lpthread
+  STACKFIX_LD_VAR := DYLD_INSERT_LIBRARIES
+else
+  STACKFIX_EXT    := so
+  STACKFIX_CFLAGS := -shared -fPIC
+  STACKFIX_LIBS   := -lpthread -ldl
+  STACKFIX_LD_VAR := LD_PRELOAD
+endif
+STACKFIX := $(TUTORIAL)/dpi/stackfix.$(STACKFIX_EXT)
+
+$(STACKFIX): $(STACKFIX_SRC)
+	@echo Building stackfix interposer for $(OS) ...
+	$(CC) $(STACKFIX_CFLAGS) -o $@ $< $(STACKFIX_LIBS)
+
 .PHONY: b_sim
-b_sim:
+b_sim: $(STACKFIX)
 	@echo Bluesim simulation ...
-	LD_LIBRARY_PATH=. $(B_SIM_EXE)
+	$(STACKFIX_LD_VAR)=$(STACKFIX) LD_LIBRARY_PATH=. $(B_SIM_EXE)
 	@echo Bluesim simulation finished
 
 .PHONY: b_sim_vcd
-b_sim_vcd:
+b_sim_vcd: $(STACKFIX)
 	@echo Bluesim simulation and dumping VCD in $(BUILD_DIR)/dump.vcd ...
-	LD_LIBRARY_PATH=. $(B_SIM_EXE) -V
+	$(STACKFIX_LD_VAR)=$(STACKFIX) LD_LIBRARY_PATH=. $(B_SIM_EXE) -V
 	@echo Bluesim simulation and dumping VCD in $(BUILD_DIR)/dump.vcd finished
 
 # ================================================================
@@ -245,7 +282,7 @@ V_SIM_EXE = $(BIN_DIR)/$(TOPMODULE)_v_sim
 # Verilog sim also needs the BDPI/DPI C objects linked (e.g. for `import "BDPI" ...`),
 # otherwise the external simulator link step fails with undefined symbols.
 V_DPI_OBJS := $(patsubst %.c,$(V_BUILD_DIR)/%.o,$(BDPI_SRCS))
-V_DPI_CFLAGS ?= -O1 -std=c11 -I$(BLUESPECDIR)/Include -Isrc/C_PMU -Isrc/C_PMU_v2 -Idpi
+V_DPI_CFLAGS ?= -O1 -std=c11 -I$(BLUESPECDIR)/Include -Idpi
 
 ifeq ($(BDPI),1)
 $(V_BUILD_DIR)/%.o : %.c

@@ -25,14 +25,12 @@ typedef 4 PROMOTE_NUM_OUTPUTS;
 // If the promote outer just dequeues one of the inputs initially, this allows for PromoteOuter to emulate peek_next behavior.
 
 interface PromoteOuter_IFC;
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
-    method Action set_state(ReconfigurableMetaUnitState state);
-    method Action set_default_config();
-    method Bool active();
+    method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
 
     interface RecvCommit#(ChannelMessageBits) recv_1;
     interface RecvCommit#(ChannelMessageBits) recv_2;
     interface SendCommit#(Maybe#(ChannelMessageBits)) send;
+    method Bool all_outputs_end_token_dequeued();
 endinterface
 
 typedef enum {
@@ -54,7 +52,6 @@ module mkPromoteOuter#(
 
     PulseWire reconfiguring <- mkPulseWireOR;
         
-    Wire#(Bool) activityWire <- mkDWire(False);
 
     Reg#(DelayedInput) delayed_input <- mkConfigReg(DelayedIn1);
 
@@ -62,6 +59,7 @@ module mkPromoteOuter#(
     Wire#(ChannelMessage) input_2 <- mkWire;
 
     Wire#(Maybe#(ChannelMessage)) output_message <- mkDWire(tagged Invalid);
+    Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, True);
     
     PulseWire dequeued <- mkPulseWireOR;
     PulseWire deq_both <- mkPulseWireOR;
@@ -72,67 +70,61 @@ module mkPromoteOuter#(
         // Handle input for selected slot
         if (delayed_input == DelayedIn1) begin
             if (input_1.body matches tagged Tag_Inner .inner_tuple) begin
-                let {inner_data, st, inner_count, end_token} = inner_tuple;
+                let {inner_data, st, end_token, t_st} = inner_tuple;
                 if (end_token == 1) begin
                     output_message <= tagged Valid ChannelMessage {
-                        body: tagged Tag_Inner tuple4(inner_data, st + 1, inner_count + 1, end_token),
-                        id: input_1.id,
-                        ctr: input_1.ctr
+                        body: tagged Tag_Inner tuple4(inner_data, st + 1, end_token, t_st),
+                        id: input_1.id
                     };
-                end else if (input_2.body matches tagged Tag_Inner {.data, .st_input, .inner_count_input, .end_token_input} 
+                end else if (input_2.body matches tagged Tag_Inner {.data, .st_input, .end_token_input, .t_st_input}
                 &&& data matches tagged Tag_EndToken) begin
 
-                    $display("Case a");
+                    // $display("Case a");
                     deq_both.send();
                     output_message <= tagged Valid ChannelMessage {
-                        body: tagged Tag_Inner tuple4(inner_data, st + 1, inner_count + 1, end_token_input),
-                        id: input_1.id,
-                        ctr: input_1.ctr
+                        body: tagged Tag_Inner tuple4(inner_data, st + 1, end_token_input, t_st),
+                        id: input_1.id
                     };
-                end else begin 
-                    $display("Case b");
+                end else begin
+                    // $display("Case b");
                     output_message <= tagged Valid ChannelMessage {
-                        body: tagged Tag_Inner tuple4(inner_data, st, inner_count + 1, end_token),
-                        id: input_1.id,
-                        ctr: input_1.ctr
+                        body: tagged Tag_Inner tuple4(inner_data, st, end_token, t_st),
+                        id: input_1.id
                     };
-                end 
-            end 
+                end
+            end
         end else begin 
             if (input_2.body matches tagged Tag_Inner .inner_tuple) begin
-                let {inner_data, st, inner_count, end_token} = inner_tuple;
+                let {inner_data, st, end_token, t_st} = inner_tuple;
                 if (end_token == 1) begin
                     output_message <= tagged Valid ChannelMessage {
-                        body: tagged Tag_Inner tuple4(inner_data, st + 1, inner_count + 1, end_token),
-                        id: input_2.id,
-                        ctr: input_2.ctr
+                        body: tagged Tag_Inner tuple4(inner_data, st + 1, end_token, t_st),
+                        id: input_2.id
                     };
-                end else if (input_1.body matches tagged Tag_Inner {.data, .st_input, .inner_count_input, .end_token_input}
+                end else if (input_1.body matches tagged Tag_Inner {.data, .st_input, .end_token_input, .t_st_input}
                     &&& data matches tagged Tag_EndToken) begin
-                    $display("Case c");
+                    // $display("Case c");
                     deq_both.send();
                     output_message <= tagged Valid ChannelMessage {
-                        body: tagged Tag_Inner tuple4(inner_data, st + 1, inner_count + 1, end_token_input),
-                        id: input_2.id,
-                        ctr: input_2.ctr
+                        body: tagged Tag_Inner tuple4(inner_data, st + 1, end_token_input, t_st),
+                        id: input_2.id
                     };
-                end else if (input_1.body matches tagged Tag_Inner {.data, .st_input, .inner_count_input, .end_token_input}) begin
-                    $display("Case d");
+                end else if (input_1.body matches tagged Tag_Inner {.data, .st_input, .end_token_input, .t_st_input}) begin
+                    // $display("Case d");
                     output_message <= tagged Valid ChannelMessage {
-                        body: tagged Tag_Inner tuple4(inner_data, st, inner_count + 1, end_token),
-                        id: input_2.id,
-                        ctr: input_2.ctr
+                        body: tagged Tag_Inner tuple4(inner_data, st, end_token, t_st),
+                        id: input_2.id
                     };
-                end 
-            end 
+                end
+            end
         end 
     endrule
 
     interface SendCommit send; 
         method Action ack();
+            if (maybe_channel_inner_stream_end(output_message)) rg_outputs_end_token_acked[1] <= True;
             dequeued.send();
             delayed_input <= flip_delayed_input(delayed_input);
-            activityWire <= True;
         endmethod 
 
         method Maybe#(ChannelMessageBits) dataout();
@@ -160,40 +152,21 @@ module mkPromoteOuter#(
         endmethod
     endinterface 
 
-    method ActionValue#(Maybe#(ReconfigurableMetaUnitState)) set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
+    method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
         reconfiguring.send();
-        let prev_configured = configured;
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_PromoteOuter .x) begin 
-            configured <= SELECTED_BUT_NOT_CONFIGURED;
+            delayed_input <= DelayedIn1;
+            configured <= CONFIGURED;
+            rg_outputs_end_token_acked[0] <= False;
         end else begin 
             configured <= NOT_SELECTED;
+            rg_outputs_end_token_acked[0] <= True;
         end 
-        Maybe#(ReconfigurableMetaUnitState) state = tagged Invalid;
-        if (prev_configured == CONFIGURED) begin
-            state = tagged Valid tagged Tag_PromoteOuter PromoteOuterState {delayed_input_1: (delayed_input == DelayedIn1)};
-        end
-        return state;
     endmethod
     
-    method Action set_state(ReconfigurableMetaUnitState state);
-        reconfiguring.send();
-        // Promote currently has no internal state to restore
-        if (state matches tagged Tag_PromoteOuter .promote_outer_state &&& configured == SELECTED_BUT_NOT_CONFIGURED) begin
-            configured <= CONFIGURED;
-            delayed_input <= promote_outer_state.delayed_input_1 ? DelayedIn1 : DelayedIn2;
-        end
-    endmethod
 
-    method Action set_default_config();
-        reconfiguring.send();
-        // PromoteOuter has no internal state to reset
-        if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
-            configured <= CONFIGURED;
-            delayed_input <= DelayedIn1;
-        end
-    endmethod
     
-    method Bool active();
-        return activityWire;
+    method Bool all_outputs_end_token_dequeued();
+        return rg_outputs_end_token_acked[1];
     endmethod
 endmodule

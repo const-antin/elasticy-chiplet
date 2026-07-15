@@ -53,7 +53,7 @@ module mkReconfigurableIOUnitPauseResumeTest(Test);
         rcvd <= rcvd + 1;
         
         case (msg.body) matches
-            tagged Tag_Inner {.tile_msg, .st, .stage}: begin
+            tagged Tag_Inner {.tile_msg, .st, .*, .*}: begin
                 case (tile_msg) matches
                     tagged Tag_Tile .t: begin
                         $display("[%0t] Phase 0: Received tile #%0d, ST=%0d, tile=0x%064h", 
@@ -109,7 +109,7 @@ module mkReconfigurableIOUnitPauseResumeTest(Test);
         rcvd <= rcvd + 1;
         
         case (msg.body) matches
-            tagged Tag_Inner {.tile_msg, .st, .stage}: begin
+            tagged Tag_Inner {.tile_msg, .st, .*, .*}: begin
                 case (tile_msg) matches
                     tagged Tag_Tile .t: begin
                         $display("[%0t] Phase 5: Received tile #%0d, ST=%0d (expected #%0d), tile=0x%064h", 
@@ -143,7 +143,7 @@ module mkReconfigurableIOUnitPauseResumeTest(Test);
         cycles <= cycles + 1;
         if (cycles % 1000 == 0) begin
             $display("[%0t] Status: phase=%0d, rcvd=%0d, active=%0d", 
-                $time, phase, rcvd, dut.active() ? 1 : 0);
+                $time, phase, rcvd, 0);
         end
         if (cycles > 100000) begin
             $display("[%0t] TIMEOUT - Test did not complete", $time);
@@ -179,4 +179,3 @@ module mkReconfigurableIOUnitPauseResumeTest(Test);
 endmodule
 
 endpackage
-

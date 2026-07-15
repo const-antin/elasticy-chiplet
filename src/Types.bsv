@@ -3,15 +3,7 @@ import Vector::*;
 import FloatingPoint::*;
 import Reconfigurable_Any::*;
 import PMUTypes::*;
-// #include "src/C_PMU/types.h";
-
-// THIS MUST BE CHANGED IN SYNC WITH CPMUGrid.bsv AND grid.c AND types.h
-typedef Bit#(CmsgBitsWidth) CMsgBits; 
-
-typedef Vector#(TILE_SIZE, Vector#(TILE_SIZE, FloatingPoint#(8, 7))) BF16Tile;
-
 typedef 16 SCALAR_W;       // bits per Scalar (e.g., Int#(32))
-typedef 8 STOPTOKEN_W;    // bits in StopToken
 
 typedef Bit#(2) Dir;
 
@@ -131,6 +123,7 @@ typedef union tagged {
     void Tag_EndToken;
 } Data deriving (Bits, FShow, Eq);
 
+
 typedef struct {
   UInt#(32)       tag;
   Coords       origin;
@@ -141,24 +134,34 @@ typedef struct {
   StorageAddr  next;
 } NoCPayload deriving (Bits, FShow, Eq);
 
-typedef Bit#(1) EndToken;
-typedef Bit#(8) InnerPosition;
-
 typedef struct {
   Location location;
   UInt#(8) ctr;
 } ChannelMessageRequestType deriving (Bits, Eq, FShow);
 
+// Total bits in a reassembled config (largest variant of Reconfigurable_Any_Config).
+typedef SizeOf#(Reconfigurable_Any_Config) ReconfigurableAnyConfigBits;
+
+// Number of fragments required to carry a full reconfig (ceiling division).
+typedef TDiv#(TAdd#(ReconfigurableAnyConfigBits, TSub#(ReconfigFragmentBits, 1)),
+              ReconfigFragmentBits)
+        MaxReconfigFragments;
+
+typedef struct {
+    UInt#(8)                    idx;
+    UInt#(8)                    total;
+    Bit#(ReconfigFragmentBits)  payload;
+} ReconfigFragment deriving (Bits, FShow, Eq);
+
 typedef union tagged {
-  Tuple3#(Data, StopToken, EndToken)                Tag_Data;
+  Tuple4#(Data, StopToken, EndToken, TileSt)        Tag_Data;
   Instruction_Ptr                                   Tag_Instruction;
   StreamID                                          Tag_Unblock;
-  Tuple4#(Data, StopToken, InnerPosition, EndToken) Tag_Inner;
-  AnyGroupState                                     Tag_State;
-  ChannelMessageRequestType                         Tag_Request;  // This is to start a new connection.
-  ChannelMessageRequestType                         Tag_Terminate;   // This is to cancel a connection.
+  Tuple4#(Data, StopToken, EndToken, TileSt) Tag_Inner;
+  ChannelMessageRequestType                         Tag_Request;
+  ChannelMessageRequestType                         Tag_Terminate;
   void                                              Tag_Divider;
-  NoCPayload                                        Tag_NoC;
+  ReconfigFragment                                  Tag_Reconfig_Fragment;
 } ChannelMessageBody deriving (Bits, FShow, Eq);
 
 typedef struct {
@@ -181,12 +184,48 @@ typedef enum {
     West
 } Direction deriving(Bits, Eq, FShow);
 
-typedef UInt#(8) MessageCtr;
-
 typedef struct { 
     ChannelMessageBody body;
     GlobalPortID id;
-    MessageCtr ctr;
 } ChannelMessage deriving (Bits, FShow, Eq);
 
 typedef Bit#(SizeOf#(ChannelMessage)) ChannelMessageBits;
+
+// Split a packed Reconfigurable_Any_Config into MaxReconfigFragments
+// ChannelMessages.  The receiver re-assembles via the Tag_Reconfig_Fragment
+// path; last fragment is zero-padded if the config does not divide evenly.
+function Vector#(MaxReconfigFragments, ChannelMessage)
+    splitReconfigToFragments(Reconfigurable_Any_Config cfg,
+                             GlobalPortID id);
+    Bit#(TMul#(MaxReconfigFragments, ReconfigFragmentBits)) padded =
+        zeroExtend(pack(cfg));
+    Vector#(MaxReconfigFragments, Bit#(ReconfigFragmentBits)) chunks =
+        unpack(padded);
+    UInt#(8) total = fromInteger(valueOf(MaxReconfigFragments));
+    Vector#(MaxReconfigFragments, ChannelMessage) frags = newVector;
+    for (Integer i = 0; i < valueOf(MaxReconfigFragments); i = i + 1)
+        frags[i] = ChannelMessage {
+            body: tagged Tag_Reconfig_Fragment ReconfigFragment {
+                idx:     fromInteger(i),
+                total:   total,
+                payload: chunks[i]
+            },
+            id:  id
+        };
+    return frags;
+endfunction
+
+function Bool channel_message_inner_stream_end(ChannelMessage m);
+    if (m.body matches tagged Tag_Inner .t &&& tpl_3(t) == 1)
+        return True;
+    else
+        return False;
+endfunction
+
+function Bool maybe_channel_inner_stream_end(Maybe#(ChannelMessage) mo);
+    if (mo matches tagged Valid .m) begin
+        return channel_message_inner_stream_end(m);
+    end else begin
+        return False;
+    end
+endfunction

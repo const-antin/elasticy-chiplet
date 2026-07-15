@@ -13,6 +13,7 @@ typedef struct {
     Bool ready;
     Vector#(NUM_PORTS, Maybe#(GlobalPortID)) targets;
     Maybe#(Location) placement;
+    OrderIndex order_index;
 } ReconfigurableIO_3META_Config deriving (Bits, FShow, Eq);
 
 typedef struct {
@@ -23,6 +24,7 @@ typedef struct {
     Bool ready;
     Vector#(NUM_PORTS, Maybe#(GlobalPortID)) targets;
     Maybe#(Location) placement;
+    OrderIndex order_index;
 } ReconfigurableMETA_CHAIN_3_Config deriving (Bits, FShow, Eq);
 
 typedef struct {
@@ -35,6 +37,7 @@ typedef struct {
     Bool ready;
     Vector#(NUM_PORTS, Maybe#(GlobalPortID)) targets;
     Maybe#(Location) placement;
+    OrderIndex order_index;
 } ReconfigurablePMU_3META_COMPUTE_Config deriving (Bits, FShow, Eq);
 
 typedef struct {
@@ -44,48 +47,20 @@ typedef struct {
     Bool ready;
     Vector#(NUM_PORTS, Maybe#(GlobalPortID)) targets;
     Maybe#(Location) placement;
+    OrderIndex order_index;
 } ReconfigurableMATMUL_0PRE_0POST_Config deriving (Bits, FShow, Eq);
 
 typedef struct {
     Maybe#(ReconfigurableComputeUnitConfig) cu1;
     Maybe#(ReconfigurableComputeUnitConfig) cu2;
+    Maybe#(ReconfigurableMetaUnitConfig) mu1;
     StreamID id;
     Bool ready;
     Vector#(NUM_PORTS, Maybe#(GlobalPortID)) targets;
     Maybe#(Location) placement;
+    OrderIndex order_index;
 } ReconfigurableCOMPUTE_DIRECT_Config deriving (Bits, FShow, Eq);
 
-// Centralized state structs for all reconfigurable groups
-typedef struct {
-    Maybe#(ReconfigurableIOUnitState) io1;
-    Maybe#(ReconfigurableMetaUnitState) mu1;
-    Maybe#(ReconfigurableMetaUnitState) mu2;
-    Maybe#(ReconfigurableMetaUnitState) mu3;
-} ReconfigurableIO_3META_State deriving (Bits, FShow, Eq);
-
-typedef struct {
-    Maybe#(ReconfigurableMetaUnitState) mu1;
-    Maybe#(ReconfigurableMetaUnitState) mu2;
-    Maybe#(ReconfigurableMetaUnitState) mu3;
-} ReconfigurableMETA_CHAIN_3_State deriving (Bits, FShow, Eq);
-
-typedef struct {
-    Maybe#(ReconfigurableMemoryUnitState) pmu1;
-    Maybe#(ReconfigurableMetaUnitState) mu1;
-    Maybe#(ReconfigurableMetaUnitState) mu2;
-    Maybe#(ReconfigurableMetaUnitState) mu3;
-    Maybe#(ReconfigurableComputeUnitState) cu1;
-} ReconfigurablePMU_3META_COMPUTE_State deriving (Bits, FShow, Eq);
-
-typedef struct {
-    Maybe#(ReconfigurableMatmulUnitState) mmu1;
-    Maybe#(ReconfigurableComputeUnitState) cu1;
-} ReconfigurableMATMUL_0PRE_0POST_State deriving (Bits, FShow, Eq);
-
-typedef struct {
-    Maybe#(ReconfigurableComputeUnitState) cu1;
-    Maybe#(ReconfigurableComputeUnitState) cu2;
-} ReconfigurableCOMPUTE_DIRECT_State deriving (Bits, FShow, Eq);
 
 typedef union tagged {
   ReconfigurableIO_3META_Config Tag_IO_3META;
@@ -95,13 +70,11 @@ typedef union tagged {
   ReconfigurableCOMPUTE_DIRECT_Config Tag_COMPUTE_DIRECT;
 } AnyGroupConfig deriving (Bits, FShow, Eq);
 
-typedef union tagged {
-  ReconfigurableIO_3META_State Tag_IO_3META;
-  ReconfigurableMETA_CHAIN_3_State Tag_META_CHAIN_3;
-  ReconfigurablePMU_3META_COMPUTE_State Tag_PMU_3META_COMPUTE;
-  ReconfigurableMATMUL_0PRE_0POST_State Tag_MATMUL_0PRE_0POST;
-  ReconfigurableCOMPUTE_DIRECT_State Tag_COMPUTE_DIRECT;
-} AnyGroupState deriving (Bits, FShow, Eq);
+typedef AnyGroupConfig Reconfigurable_Any_Config;
+
+typeclass ToReconfigurableAnyConfig#(type t);
+    function Reconfigurable_Any_Config toReconfigurableAnyConfig(t x);
+endtypeclass
 
 instance HasStreamID#(AnyGroupConfig);
     function StreamID getStreamID(AnyGroupConfig x);
@@ -163,46 +136,70 @@ instance HasPlacement#(ReconfigurableCOMPUTE_DIRECT_Config);
     function Maybe#(Location) getPlacement(ReconfigurableCOMPUTE_DIRECT_Config x) = x.placement;
 endinstance
 
-function ReconfigurableMETA_CHAIN_3_Config createEmptyReconfigurableMETA_CHAIN_3_Config(StreamID id);
-    return ReconfigurableMETA_CHAIN_3_Config {
-        mu1: tagged Invalid,
-        mu2: tagged Invalid,
-        mu3: tagged Invalid,
-        id: id,
-        ready: False,
-        targets: replicate(tagged Invalid),
-        placement: tagged Invalid
-    };
-endfunction 
+instance HasOrderIndex#(ReconfigurableIO_3META_Config);
+    function OrderIndex getOrderIndex(ReconfigurableIO_3META_Config x) = x.order_index;
+endinstance
 
-function ReconfigurableMETA_CHAIN_3_State createEmptyReconfigurableMETA_CHAIN_3_State();
-    return ReconfigurableMETA_CHAIN_3_State {
-        mu1: tagged Invalid,
-        mu2: tagged Invalid,
-        mu3: tagged Invalid
-    };
-endfunction 
+instance HasOrderIndex#(ReconfigurableMETA_CHAIN_3_Config);
+    function OrderIndex getOrderIndex(ReconfigurableMETA_CHAIN_3_Config x) = x.order_index;
+endinstance
+
+instance HasOrderIndex#(ReconfigurablePMU_3META_COMPUTE_Config);
+    function OrderIndex getOrderIndex(ReconfigurablePMU_3META_COMPUTE_Config x) = x.order_index;
+endinstance
+
+instance HasOrderIndex#(ReconfigurableMATMUL_0PRE_0POST_Config);
+    function OrderIndex getOrderIndex(ReconfigurableMATMUL_0PRE_0POST_Config x) = x.order_index;
+endinstance
+
+instance HasOrderIndex#(ReconfigurableCOMPUTE_DIRECT_Config);
+    function OrderIndex getOrderIndex(ReconfigurableCOMPUTE_DIRECT_Config x) = x.order_index;
+endinstance
+
+instance HasOrderIndex#(AnyGroupConfig);
+    function OrderIndex getOrderIndex(AnyGroupConfig x);
+        case (x) matches
+            tagged Tag_IO_3META .cfg: return cfg.order_index;
+            tagged Tag_META_CHAIN_3 .cfg: return cfg.order_index;
+            tagged Tag_PMU_3META_COMPUTE .cfg: return cfg.order_index;
+            tagged Tag_MATMUL_0PRE_0POST .cfg: return cfg.order_index;
+            tagged Tag_COMPUTE_DIRECT .cfg: return cfg.order_index;
+        endcase
+    endfunction
+endinstance
+
+instance ToReconfigurableAnyConfig#(ReconfigurableMETA_CHAIN_3_Config);
+    function Reconfigurable_Any_Config toReconfigurableAnyConfig(ReconfigurableMETA_CHAIN_3_Config x);
+        return tagged Tag_META_CHAIN_3 x;
+    endfunction
+endinstance
+
+instance ToReconfigurableAnyConfig#(ReconfigurableIO_3META_Config);
+    function Reconfigurable_Any_Config toReconfigurableAnyConfig(ReconfigurableIO_3META_Config x);
+        return tagged Tag_IO_3META x;
+    endfunction
+endinstance
+
+instance ToReconfigurableAnyConfig#(ReconfigurablePMU_3META_COMPUTE_Config);
+    function Reconfigurable_Any_Config toReconfigurableAnyConfig(ReconfigurablePMU_3META_COMPUTE_Config x);
+        return tagged Tag_PMU_3META_COMPUTE x;
+    endfunction
+endinstance
+
+instance ToReconfigurableAnyConfig#(ReconfigurableMATMUL_0PRE_0POST_Config);
+    function Reconfigurable_Any_Config toReconfigurableAnyConfig(ReconfigurableMATMUL_0PRE_0POST_Config x);
+        return tagged Tag_MATMUL_0PRE_0POST x;
+    endfunction
+endinstance
+
+instance ToReconfigurableAnyConfig#(ReconfigurableCOMPUTE_DIRECT_Config);
+    function Reconfigurable_Any_Config toReconfigurableAnyConfig(ReconfigurableCOMPUTE_DIRECT_Config x);
+        return tagged Tag_COMPUTE_DIRECT x;
+    endfunction
+endinstance
 
 instance HasStreamID#(ReconfigurableCOMPUTE_DIRECT_Config);
     function StreamID getStreamID(ReconfigurableCOMPUTE_DIRECT_Config x) = x.id;
-endinstance
-
-function ReconfigurableCOMPUTE_DIRECT_Config createEmptyReconfigurableCOMPUTE_DIRECT_Config(StreamID id);
-    return ReconfigurableCOMPUTE_DIRECT_Config {
-        cu1: tagged Invalid,
-        cu2: tagged Invalid,
-        id: id,
-        ready: False,
-        targets: replicate(tagged Invalid),
-        placement: tagged Invalid
-    };
-endfunction 
-
-function ReconfigurableCOMPUTE_DIRECT_State createEmptyReconfigurableCOMPUTE_DIRECT_State();
-    return ReconfigurableCOMPUTE_DIRECT_State {
-        cu1: tagged Invalid,
-        cu2: tagged Invalid
-    };
-endfunction 
+endinstance 
 
 endpackage

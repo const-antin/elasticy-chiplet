@@ -33,8 +33,8 @@ module mkModernComputeUnitTest (Test);
             seq 
             action 
                 let cd_config = ReconfigurableCOMPUTE_DIRECT_Config {
-                    cu1: tagged Valid tagged Tag_UnaryMap UnaryMapConfig {opc: NEGATE_BF16, input_idx: 0, output_idx: 0},
-                    cu2: tagged Valid tagged Tag_UnaryMap UnaryMapConfig {opc: NEGATE_BF16, input_idx: 0, output_idx: 0},
+                    cu1: tagged Valid tagged Tag_UnaryMap UnaryMapConfig {opc: NEGATE_BF16, input_idx: 0, output_idx: 0, constant: 0 },
+                    cu2: tagged Valid tagged Tag_UnaryMap UnaryMapConfig {opc: NEGATE_BF16, input_idx: 0, output_idx: 0, constant: 0 },
                     id: StreamID { id: 0, compute_type: ComputeType_CU },
                     ready: False,
                     targets: replicate(tagged Valid  GlobalPortID{sid: StreamID { id: 1, compute_type: ComputeType_CU }, pid:0})
@@ -42,10 +42,10 @@ module mkModernComputeUnitTest (Test);
                 let y <- compute_direct.reconfigure_me(cd_config);
                 $display("y: ", fshow(y));
             endaction 
-            inputs[0].fifof.enq(ChannelMessage{body: tagged Tag_Data tuple2(tagged Tag_Tile 0, 0), id: GlobalPortID{sid: StreamID { id: 0, compute_type: ComputeType_CU }, pid:0}});
-            inputs[0].fifof.enq(ChannelMessage{body: tagged Tag_Data tuple2(tagged Tag_Tile 1, 0), id: GlobalPortID{sid: StreamID { id: 2, compute_type: ComputeType_CU }, pid:0}});
-            inputs[0].fifof.enq(ChannelMessage{body: tagged Tag_Inner tuple3(tagged Tag_Tile 2, 0, 1), id: GlobalPortID{sid: StreamID { id: 0, compute_type: ComputeType_CU }, pid:0}});
-            inputs[0].fifof.enq(ChannelMessage{body: tagged Tag_Data tuple2(tagged Tag_Tile 3, 0), id: GlobalPortID{sid: StreamID { id: 1, compute_type: ComputeType_CU }, pid:1}});
+            inputs[0].fifof.enq(ChannelMessage{body: tagged Tag_Data tuple4(tagged Tag_Tile 0, 0, 0, 0), id: GlobalPortID{sid: StreamID { id: 0, compute_type: ComputeType_CU }, pid:0}});
+            inputs[0].fifof.enq(ChannelMessage{body: tagged Tag_Data tuple4(tagged Tag_Tile 1, 0, 0, 0), id: GlobalPortID{sid: StreamID { id: 2, compute_type: ComputeType_CU }, pid:0}});
+            inputs[0].fifof.enq(ChannelMessage{body: tagged Tag_Inner tuple4(tagged Tag_Tile 2, 0, 1, 0), id: GlobalPortID{sid: StreamID { id: 0, compute_type: ComputeType_CU }, pid:0}});
+            inputs[0].fifof.enq(ChannelMessage{body: tagged Tag_Data tuple4(tagged Tag_Tile 3, 0, 0, 0), id: GlobalPortID{sid: StreamID { id: 1, compute_type: ComputeType_CU }, pid:1}});
             $display("put all inputs");
             endseq 
             seq 
