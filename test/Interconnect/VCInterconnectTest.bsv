@@ -20,7 +20,7 @@ endmodule
 
 function ChannelMessage make_msg(UInt#(8) ctr_val);
     return ChannelMessage {
-        id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 },
+        id: GlobalPortID { sid: StreamID { id: zeroExtend(ctr_val), compute_type: ComputeType_MU }, pid: 0 },
         body: unpack(0)
     };
 endfunction
@@ -49,8 +49,8 @@ module mkVCSimpleRoutingTest(Test);
         action
             ChannelMessage x = unpack_cm(output_fifo.first());
             output_fifo.deq();
-            if (x.ctr != 42) begin
-                $display("ERROR: Got ctr=%d, expected 42", x.ctr);
+            if (x.id.sid.id != 42) begin
+                $display("ERROR: Got ctr=%d, expected 42", x.id.sid.id);
                 test_failure();
             end
         endaction
@@ -91,13 +91,13 @@ module mkVCMultiVCTest(Test);
     rule recv_vc0;
         out0.deq;
         rcvd0 <= rcvd0 + 1;
-        $display("VC0 recv: ctr=%d", unpack_cm(out0.first).ctr);
+        $display("VC0 recv: ctr=%d", unpack_cm(out0.first).id.sid.id);
     endrule
 
     rule recv_vc1;
         out1.deq;
         rcvd1 <= rcvd1 + 1;
-        $display("VC1 recv: ctr=%d", unpack_cm(out1.first).ctr);
+        $display("VC1 recv: ctr=%d", unpack_cm(out1.first).id.sid.id);
     endrule
 
     let fsm <- mkAutoFSM(seq
@@ -196,8 +196,8 @@ module mkVCBackpressureTest(Test);
     rule drain if (!stall);
         ChannelMessage cm = unpack_cm(out0.first);
         out0.deq;
-        if (cm.ctr != expected_ctr) begin
-            $display("ERROR: expected ctr=%d, got ctr=%d", expected_ctr, cm.ctr);
+        if (cm.id.sid.id != zeroExtend(expected_ctr)) begin
+            $display("ERROR: expected ctr=%d, got ctr=%d", expected_ctr, cm.id.sid.id);
             test_failure();
         end
         expected_ctr <= expected_ctr + 1;
