@@ -1,11 +1,26 @@
-// This pass eliminates Zipped Channels from IR. 
-// Zipped channels can result from Zip and Enumerate operations.
-// Unzip is a todo.
+/*
+ * This pass rewrites this                      
+ *                                              
+ *      ┌──────────────┐                        
+ * ────►│  FlatMap(f)  ┼───►                    
+ *      └───┬──────▲───┘                        
+ *        ┌─▼──────┴─┐                          
+ *        │ Function │                          
+ *        └──────────┘                          
+ *                                              
+ * into this.                                   
+ *                                              
+ *     ┌───────┐  ┌───────┐                     
+ * ───►│Function ─►FlatMap┼──►                  
+ *     └───────┘  └───────┘                     
+ *                                              
+ * The latter represents the actual dataflow in hardware, while the input graph
+ * describes the modeling of a flatmap in STeP                
+ */
 
 use std::collections::HashMap;
-
 use dam::channel::ChannelID;
-use hop::hop::graph::{node_visitor::NodeVisitor, nodes::Node};
+use crate::hwsim::graph::{node_visitor::NodeVisitor, nodes::Node};
 
 pub struct RewriteFlatmap {
     id_map: HashMap<ChannelID, Vec<ChannelID>>
@@ -25,16 +40,15 @@ impl RewriteFlatmap {
         // Remove header input/output from flatmap nodes.
         let mut nodes: Vec<_> = nodes.into_iter().map(move |node| {
             // If node is flatmap
-            if let Some(flatmap) = node.as_any().downcast_ref::<hop::hop::graph::nodes::FlatMap>() {
-                // Remove header input/output
-                let new_flatmap = hop::hop::graph::nodes::FlatMap {
-                    in_stream: None,
-                    fn_send: None,
-                    fn_rcv: flatmap.fn_rcv,
-                    out_stream: flatmap.out_stream,
-                    rank: flatmap.rank,
-                };
-                Box::new(new_flatmap)
+            if let Some(flatmap) = node.as_any()
+                .downcast_ref::<crate::hwsim::graph::nodes::FlatMap>() {
+                    // Remove header input/output
+                    let new_flatmap = crate::hwsim::graph::nodes::FlatMap::new_no_send(
+                        flatmap.fn_rcv,
+                        flatmap.out_stream,
+                        flatmap.rank
+                    );
+                    Box::new(new_flatmap)
             } else {
                 node
             }
@@ -45,15 +59,21 @@ impl RewriteFlatmap {
             // Rewrite targets
             for old_output in node.get_outputs() {
                 if visitor.id_map.contains_key(&old_output) {
-                    let new_outputs = visitor.id_map.get(&old_output).unwrap();
-                    node.rewrite_target(old_output, new_outputs.clone());
+                    let new_outputs = visitor
+                        .id_map.get(&old_output).unwrap();
+                    node.rewrite_target(
+                        old_output,
+                        new_outputs.clone());
                 }
             }
             
             for old_inputs in node.get_inputs() {
                 if visitor.id_map.contains_key(&old_inputs) {
-                    let new_inputs = visitor.id_map.get(&old_inputs).unwrap();
-                    node.rewrite_source(old_inputs, new_inputs.clone());
+                    let new_inputs = visitor
+                        .id_map.get(&old_inputs).unwrap();
+                    node.rewrite_source(
+                        old_inputs,
+                        new_inputs.clone());
                 }
             }
         });
@@ -62,12 +82,16 @@ impl RewriteFlatmap {
 }
 
 impl NodeVisitor for RewriteFlatmap {
-    fn visit_flatmap(&mut self, node: &hop::hop::graph::nodes::FlatMap) {
-        // We remove the header portion of flatmap and connect its input directly to the body part.
-        let in_stream = node.in_stream.unwrap();
-        let fn_send = node.fn_send.unwrap();
+    fn visit_flatmap(&mut self, node: &crate::hwsim::graph::nodes::FlatMap) -> Box<dyn std::any::Any> {
+        // We remove the header portion of flatmap and connect its input
+        // directly to the body part.
+        if node.in_stream.is_some() {
+            let in_stream = node.in_stream.unwrap();
+            let fn_send = node.fn_send.unwrap();
 
-        // Connect the input stream to the body of the flatmap.
-        self.id_map.insert(in_stream, vec![fn_send]);
+            // Connect the input stream to the body of the flatmap.
+            self.id_map.insert(in_stream, vec![fn_send]);
+        }
+        return Box::new(());
     }
 }

@@ -1,0 +1,49 @@
+\documentclass[tikz,border=2mm]{standalone}
+
+% TikZ libraries (optional, load as needed)
+\usetikzlibrary{arrows.meta, shapes.geometric, positioning}
+
+\begin{document}
+
+\begin{tikzpicture}[node distance=2cm, auto]
+
+    % PCU and internal connections 
+    \node [minimum width = 10cm, minimum height = 5cm, draw] (pcu) {};
+    \node (pcu_label) [above=-0.5cm of pcu] {PCU};
+
+    \node [draw, minimum width = 4cm, minimum height = 1cm, rotate=90] (s0) at ([xshift=-4cm, yshift=-0.25cm]pcu) {Reconfig Head};
+    \node [draw, minimum width = 4cm, minimum height = 1cm, rotate=90] (s1) at ([xshift=-2cm, yshift=-0.25cm]pcu) {Stage 1};
+    \node [draw, minimum width = 4cm, minimum height = 1cm, rotate=90] (s2) at ([xshift=-0cm, yshift=-0.25cm]pcu) {Stage 2};
+    \node [draw, minimum width = 4cm, minimum height = 1cm, rotate=90] (s3) at ([xshift= 2cm, yshift=-0.25cm]pcu) {Stage 3};
+    \node [draw, minimum width = 4cm, minimum height = 1cm, rotate=90] (s4) at ([xshift= 4cm, yshift=-0.25cm]pcu) {Reconfig Tail};
+
+    \foreach \y in {-1.5cm, -0.5cm, 0.5cm, 1.5cm} {
+        \draw ([yshift=\y]s0.south) -- ([yshift=\y]s1.north);
+        \draw ([yshift=\y]s1.south) -- ([yshift=\y]s2.north);
+        \draw ([yshift=\y]s2.south) -- ([yshift=\y]s3.north);
+        \draw ([yshift=\y]s3.south) -- ([yshift=\y]s4.north);
+        \draw ([yshift=\y]s0.north) -- ++(-1, 0) node [left, align=center] {\footnotesize \texttt{InstructionIdx,}\\\footnotesize\texttt{Data}};
+    }
+
+    \draw [->] (s0.east) -- ++(0, 0.25cm) -| (s4);
+    \draw [<-] (s1.east) -- ++(0, 0.25cm);
+    \draw [<-] (s2.east) -- ++(0, 0.25cm);
+    \draw [<-] (s3.east) -- ++(0, 0.25cm);
+    \draw [<-] (s4.east) -- ++(0, 0.25cm);
+
+    \node[anchor=south] at ([yshift=0.25cm]s0.east) {\footnotesize Configuration};
+
+    \node [minimum width = 4cm, minimum height = 1cm, draw] (instr_table) at ([yshift=-4cm]pcu) {Instruction Table};
+    \draw [<-] ([yshift=0.25cm]instr_table.east) -| (s4) node [midway, anchor=south east] {\footnotesize \texttt{deallocate()}};
+    \draw [<->] (s0) |- (instr_table.west) node [midway, anchor=east] {\footnotesize \texttt{get\_config()}};
+
+    % Draw interconnect
+    \node [draw, minimum width = 4cm, minimum height = 1cm, rotate=90] (interconnect) at ([xshift=8cm]pcu) {Interconnect};
+    \foreach \y in {-1.5cm, -0.5cm, 0.5cm, 1.5cm} {
+        \draw[-] ([yshift=\y]s4.south) -- ([yshift=\y, xshift=3cm]s4.south) node [midway, anchor=south, align=center, xshift=.25cm] {\footnotesize \texttt{InstructionIdx,}\\\footnotesize\texttt{Data, Port}};
+    }
+
+    \draw [<->] (interconnect.west) |- ([yshift=-0.25cm]instr_table.east) node [midway, anchor=south east] {\footnotesize \texttt{get\_alloc\_pcu()}};
+\end{tikzpicture}
+
+\end{document}

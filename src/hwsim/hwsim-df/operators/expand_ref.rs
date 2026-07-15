@@ -1,0 +1,89 @@
+#![allow(unused_imports)]
+
+//! DAM [`Context`] — see crate-level `operators` docs.
+use dam::{
+    channel::{PeekResult, Receiver, Sender},
+    context::Context,
+    dam_macros::context_macro,
+    structures::ContextInfo,
+};
+
+use crate::hwsim::hwsim_df::{
+    data::{Message, Ref, TaggedTile, Tile},
+    operators::helpers::{advance_on_nothing, enqueue_now, wait_until},
+};
+
+#[context_macro]
+pub struct ExpandRef {
+    expand_rank: u8,
+    data: Receiver<Message>,
+    rf: Receiver<Message>,
+    output: Sender<Message>,
+}
+
+impl ExpandRef {
+    pub fn new(
+        expand_rank: u8,
+        data: Receiver<Message>,
+        rf: Receiver<Message>,
+        output: Sender<Message>,
+    ) -> Self {
+        let s = Self {
+            expand_rank,
+            data,
+            rf,
+            output,
+            context_info: ContextInfo::default(),
+        };
+        s.data.attach_receiver(&s);
+        s.rf.attach_receiver(&s);
+        s.output.attach_sender(&s);
+        s
+    }
+}
+
+impl Context for ExpandRef {
+    fn init(&mut self) {}
+
+    fn run(&mut self) {
+        loop {
+            match (self.data.peek(), self.rf.peek()) {
+                (PeekResult::Closed, _) | (_, PeekResult::Closed) => return,
+                (PeekResult::Nothing(t), _) => advance_on_nothing(&self.time, t),
+                (_, PeekResult::Nothing(t)) => advance_on_nothing(&self.time, t),
+                (PeekResult::Something(ed), PeekResult::Something(er)) => {
+                    wait_until(&self.time, ed.time.max(er.time));
+                    let d_head = ed.data;
+                    let Message::Tile(tr) = er.data else {
+                        self.rf.dequeue(&self.time).unwrap();
+                        self.time.incr_cycles(1);
+                        continue;
+                    };
+                    let consume = tr.st >= self.expand_rank || tr.end;
+                    let out = match d_head {
+                        Message::Tile(td) => Message::Tile(TaggedTile {
+                            tile: td.tile,
+                            st: tr.st,
+                            end: tr.end,
+                        }),
+                        Message::Ref(r) => Message::Ref(Ref {
+                            id: r.id,
+                            st: r.st,
+                            stop: consume,
+                            end: tr.end,
+                            dealloc: if consume { r.dealloc } else { false },
+                        }),
+                        Message::End => Message::End,
+                    };
+                    enqueue_now(&self.time, &self.output, out);
+                    // BSV: ref always advances on output ack; data only when consume_data.
+                    self.rf.dequeue(&self.time).unwrap();
+                    if consume {
+                        self.data.dequeue(&self.time).unwrap();
+                    }
+                    self.time.incr_cycles(1);
+                }
+            }
+        }
+    }
+}

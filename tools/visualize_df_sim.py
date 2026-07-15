@@ -1,0 +1,1071 @@
+#!/usr/bin/env python3
+"""Visualize hwsim-df pre-pack simulation: DAG + trace overlay.
+
+Usage:
+  python3 tools/visualize_df_sim.py --graph df_graph.json -o df_viz.html
+  python3 tools/visualize_df_sim.py --graph df_graph.json --trace trace.jsonl -o df_viz.html
+
+Graph JSON is emitted when attaching the pre-pack pass with env:
+  HWSIM_DF_GRAPH_JSON=/path/to/df_graph.json
+
+Trace JSONL lines are emitted with:
+  HWSIM_DF_TRACE=jsonl
+  optional: HWSIM_DF_TRACE_FILE=/path/to/trace.jsonl
+
+Each trace line is a JSON object: {"tick": <u64>, "dir": "send", "ch": <u64>, "msg": {...}}
+
+Optional error lines: {"tick": <u64>, "dir": "error", "code": <str>, "detail": <str>,
+"graph_node_id": <int or null>} — matched to every JSON node with that IR id (DAG keys are
+``n0``…``n{N-1}`` by array index; IR ``graph_node_id`` may repeat across nodes).
+
+`msg` uses the same nesting rank `st` as the BSV flit trace (`ChannelMessage` stop-token rank).
+The visualizer reconstructs logical tensor shape from the `st` sequence per inbound channel,
+matching `visualize_interconnect.py` (shape = [n_complete, dim_outer, …, dim_inner]).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from collections import defaultdict
+from typing import Any, Optional
+
+# ── Load graph ─────────────────────────────────────────────────────────────
+
+
+def load_graph(path: str) -> dict:
+    with open(path) as f:
+        return json.load(f)
+
+
+def build_dag(nodes: list, edge_rows: list) -> tuple[dict, list]:
+    """Return node_map keyed by ``n0``…``n{n-1}`` (JSON array index).
+
+    ``graph_node_id`` is the IR/protobuf id and may repeat across distinct nodes; using it
+    as the DAG key would merge unrelated operators and drop or mis-route edges (e.g. missing
+    a Partition selector arc).
+    """
+    node_map = {f"n{i}": n for i, n in enumerate(nodes)}
+
+    ch_to_src: dict[int, str] = {}
+    ch_to_dsts: dict[int, list[str]] = defaultdict(list)
+
+    for i, n in enumerate(nodes):
+        nid = f"n{i}"
+        for c in n.get("out_channels") or []:
+            if c is not None:
+                ch_to_src[int(c)] = nid
+        for c in n.get("in_channels") or []:
+            if c is not None:
+                ch_to_dsts[int(c)].append(nid)
+
+    dag_edges = []
+    seen = set()
+    for ch, src in sorted(ch_to_src.items()):
+        for dst in ch_to_dsts.get(ch, []):
+            key = (src, dst, ch)
+            if key in seen:
+                continue
+            seen.add(key)
+            dag_edges.append({"src": src, "dst": dst, "ch": ch})
+
+    # edge_rows only used for legend / orphan channels
+    _ = edge_rows
+    return node_map, dag_edges
+
+
+# ── Shape reconstruction (same algorithm as visualize_interconnect.py) ─────
+
+
+def reconstruct_shape(end_levels: list[int]) -> tuple[list[int], int, int]:
+    """Infer [dim_outer,…,dim_inner] from a sequence of stop-token ranks `st` per flit."""
+    if not end_levels:
+        return [], 0, 0
+    mx = max(end_levels)
+    if mx == 0:
+        return [], 0, len(end_levels)
+    dims = [0] * (mx + 1)
+    shape: list[int | None] = [None] * mx
+    for el in end_levels:
+        dims[0] += 1
+        if el > 0:
+            for lv in range(el):
+                if shape[lv] is None:
+                    shape[lv] = dims[lv]
+                dims[lv + 1] += 1
+                dims[lv] = 0
+    rev = list(reversed(shape))
+    out_shape = [s for s in rev if s is not None]
+    return out_shape, dims[mx], dims[0]
+
+
+def _msg_st_and_end_flag(msg: Any) -> tuple[int, int]:
+    """Return (st_rank, end_flag).
+
+    `end_flag` counts **stream termination** only (`msg.end`), same for Tile and Ref.
+    On token paths, `stop` / `dealloc` / `qual` are protocol pulses and must not be
+    treated as `end` — e.g. Bufferize emits `stop: true` on every token_response Ref.
+    """
+    if not isinstance(msg, dict):
+        return 0, 1
+    kind = msg.get("kind")
+    if kind == "Tile":
+        st = int(msg.get("st", 0))
+        end = bool(msg.get("end", False))
+        return st, 0 if not end else 1
+    if kind == "Ref":
+        st = int(msg.get("st", 0))
+        end = bool(msg.get("end", False))
+        return st, 0 if not end else 1
+    return 0, 1
+
+
+# ── Trace ───────────────────────────────────────────────────────────────────
+
+TRACE_JSON_RE = re.compile(r"^\s*\{.*\}\s*$")
+
+
+def load_trace_jsonl(path: str) -> tuple[list[dict], list[dict]]:
+    """Return (send_records, error_records)."""
+    recs: list[dict] = []
+    errors: list[dict] = []
+    with open(path) as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if not TRACE_JSON_RE.match(line):
+                continue
+            try:
+                o = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            d = o.get("dir")
+            if d == "send":
+                if "ch" not in o or "tick" not in o:
+                    continue
+                msg = o.get("msg")
+                st, end_flag = _msg_st_and_end_flag(msg)
+                recs.append(
+                    {
+                        "tick": int(o["tick"]),
+                        "ch": int(o["ch"]),
+                        "msg": msg,
+                        "st": st,
+                        "end_flag": end_flag,
+                    }
+                )
+            elif d == "error":
+                if "tick" not in o:
+                    continue
+                gid = o.get("graph_node_id")
+                if gid is not None and not isinstance(gid, (int, float)):
+                    gid = None
+                if isinstance(gid, float):
+                    gid = int(gid)
+                errors.append(
+                    {
+                        "tick": int(o["tick"]),
+                        "code": str(o.get("code", "")),
+                        "detail": str(o.get("detail", "")),
+                        "graph_node_id": int(gid) if isinstance(gid, int) else None,
+                    }
+                )
+    return recs, errors
+
+
+def merge_trace(node_map: dict, trace_recs: list, error_recs: Optional[list] = None) -> dict:
+    """Per logical node id (n42), aggregate flits on inbound DAM channels and trace errors."""
+    error_recs = error_recs or []
+    ir_id_to_nids: dict[int, list[str]] = defaultdict(list)
+    for nid, n in node_map.items():
+        gid = n.get("graph_node_id")
+        if isinstance(gid, (int, float)):
+            ir_id_to_nids[int(gid)].append(nid)
+
+    err_by_nid: dict[str, list[dict]] = defaultdict(list)
+    for ev in error_recs:
+        gid = ev.get("graph_node_id")
+        if gid is None:
+            continue
+        gi = int(gid)
+        for nid in ir_id_to_nids.get(gi, []):
+            err_by_nid[nid].append(ev)
+
+    # ch -> set of consumer node ids that list ch as input
+    ch_to_consumers: dict[int, list[str]] = defaultdict(list)
+    for nid, n in node_map.items():
+        for c in n.get("in_channels") or []:
+            ch_to_consumers[int(c)].append(nid)
+
+    by_node = defaultdict(lambda: defaultdict(list))
+    for r in trace_recs:
+        ch = r["ch"]
+        for nid in ch_to_consumers.get(ch, []):
+            by_node[nid][ch].append(r)
+
+    summary = {}
+    for nid, n in node_map.items():
+        ports = by_node.get(nid, {})
+        pids = {}
+        for ch, recs in sorted(ports.items()):
+            el = [int(r["st"]) for r in recs]
+            shape, nc, pend = reconstruct_shape(el)
+            mx_el = max(el, default=0)
+            nd = sum(1 for r in recs if r["end_flag"] == 0)
+            ne = sum(1 for r in recs if r["end_flag"] != 0)
+            if shape:
+                shape_s = f'[{nc},{"×".join(str(s) for s in shape)}]'
+            elif recs and mx_el == 0:
+                shape_s = f"{len(recs)}?"
+            else:
+                shape_s = "—"
+            end_tail = el[-8:]
+            pids[str(ch)] = {
+                "shape": shape,
+                "shape_s": shape_s,
+                "n_complete": nc,
+                "pending": pend,
+                "n_data": nd,
+                "n_end": ne,
+                "total": len(recs),
+                "first_tick": recs[0]["tick"] if recs else None,
+                "last_tick": recs[-1]["tick"] if recs else None,
+                "end_tail": end_tail,
+            }
+        total = sum(p["total"] for p in pids.values())
+        has_pending = any(p["pending"] > 0 for p in pids.values())
+        terminated = (
+            total > 0
+            and all(p["n_end"] > 0 for p in pids.values())
+            and not has_pending
+        )
+        errs = err_by_nid.get(nid, [])
+        error_lines = [
+            f"ERROR: {e.get('code', '?')}: {str(e.get('detail', ''))[:140]}"
+            for e in errs
+        ]
+        summary[nid] = {
+            "pids": pids,
+            "total": total,
+            "has_trace": total > 0,
+            "has_pending": has_pending,
+            "terminated": terminated,
+            "errors": errs,
+            "has_error": len(errs) > 0,
+            "error_lines": error_lines,
+        }
+    return summary
+
+
+# ── HTML (dagre layout, adapted from PackedConfigs interconnect viz) ───────
+
+
+def generate_html(node_map: dict, dag_edges: list, summary: dict) -> str:
+    nodes_json = []
+    for nid, n in node_map.items():
+        ns = summary.get(nid, {})
+        op = n.get("operator", "?")
+        ins = n.get("in_channels") or []
+        outs = n.get("out_channels") or []
+        if op == "Bufferize" and len(ins) >= 2 and len(outs) >= 2:
+            tgt_line = (
+                f"in data ch{ins[0]}, token_req ch{ins[1]} "
+                f"→ out data ch{outs[0]}, token ch{outs[1]}"
+            )
+        else:
+            tgt_line = f"in {ins} → out {outs}"
+        pid_lines = []
+        channel_summaries = []
+        pid_lines.extend(ns.get("error_lines", []))
+        for ch_s, p in sorted(ns.get("pids", {}).items(), key=lambda x: int(x[0])):
+            icon = "⏳" if p["pending"] > 0 else ("✓" if p["n_end"] > 0 else "…")
+            t0, t1 = p["first_tick"], p["last_tick"]
+            tick_s = f"t{t0}–{t1}" if t0 is not None and t1 is not None else ""
+            pid_lines.append(
+                f"ch{ch_s}: {p['shape_s']} {icon}  "
+                f"data:{p['n_data']} end:{p['n_end']}  {tick_s}".rstrip()
+            )
+            channel_summaries.append(
+                {
+                    "ch": int(ch_s),
+                    "shape": p["shape"],
+                    "shape_s": p["shape_s"],
+                    "n_complete": p["n_complete"],
+                    "pending": p["pending"],
+                    "n_data": p["n_data"],
+                    "n_end": p["n_end"],
+                    "total": p["total"],
+                    "first_tick": p["first_tick"],
+                    "last_tick": p["last_tick"],
+                    "end_tail": p["end_tail"],
+                }
+            )
+        if ns.get("has_error"):
+            status = "error"
+        elif ns.get("has_pending"):
+            status = "pending"
+        elif ns.get("terminated"):
+            status = "terminated"
+        elif ns.get("has_trace"):
+            status = "active"
+        else:
+            status = "idle"
+        nodes_json.append(
+            {
+                "id": nid,
+                "sid": n.get("graph_node_id"),
+                "operator": op,
+                "ct": "DF",
+                "ct_s": "DF",
+                "ops": op,
+                "coord": "",
+                "order_index": 0,
+                "total": ns.get("total", 0),
+                "status": status,
+                "pid_lines": pid_lines,
+                "channel_summaries": channel_summaries,
+                "targets": [tgt_line],
+                "errors": ns.get("errors", []),
+            }
+        )
+
+    edges_json = []
+    for e in dag_edges:
+        dst_sum = summary.get(e["dst"], {})
+        ch_k = str(e["ch"])
+        pi = dst_sum.get("pids", {}).get(ch_k)
+        flits = pi["total"] if pi else 0
+        edges_json.append(
+            {
+                "src": e["src"],
+                "dst": e["dst"],
+                "out_pid": e["ch"],
+                "dst_pid": e["ch"],
+                "flits": flits,
+            }
+        )
+
+    return HTML_TEMPLATE.replace("/*__NODES__*/", json.dumps(nodes_json, indent=2)).replace(
+        "/*__EDGES__*/", json.dumps(edges_json, indent=2)
+    )
+
+
+HTML_TEMPLATE = r"""<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>hwsim-df DAG + trace</title>
+<script src="https://cdn.jsdelivr.net/npm/dagre@0.8.5/dist/dagre.min.js"></script>
+<style>
+* { box-sizing: border-box; }
+body { margin:0; font-family: 'SF Mono','Menlo','Consolas', monospace; background:#0e0e1f; color:#e0e0e0; }
+.header { padding:16px 24px 8px; }
+.header h2 { margin:0 0 6px; font-size:20px; color:#fff; }
+.subtitle { color:#888; font-size:12px; line-height:1.6; margin-bottom:8px; }
+.legend { display:flex; gap:16px; font-size:12px; flex-wrap:wrap; margin-bottom:12px; }
+.legend span { display:inline-flex; align-items:center; gap:5px; }
+.legend .sw { width:14px; height:14px; border-radius:3px; border:1px solid #555; }
+.graph-wrap { overflow:auto; border:1px solid #333; border-radius:8px; margin:0 24px 24px;
+              background:#0a0a18; }
+.graph-zoom-bar { display:flex; align-items:center; gap:10px; flex-wrap:wrap; padding:8px 12px;
+                  background:#12122a; border-bottom:1px solid #333; }
+.graph-zoom-bar button { font-family:inherit; font-size:12px; padding:6px 12px; border-radius:6px;
+                         border:1px solid #444; background:#1e1e36; color:#ddd; cursor:pointer; }
+.graph-zoom-bar button:hover { background:#2a2a48; }
+.graph-zoom-bar button.active { border-color:#7ec8e3; color:#7ec8e3; background:#162236; }
+.graph-zoom-hint { color:#888; font-size:11px; }
+.graph-viewport { position:relative; display:block; }
+.graph-viewport.box-zoom-on { cursor:crosshair; }
+.graph-viewport.box-zoom-on .node-g { cursor:crosshair; }
+.graph-viewport.pan-ready:not(.box-zoom-on) { cursor:grab; }
+.graph-viewport.pan-ready:not(.box-zoom-on).panning { cursor:grabbing; user-select:none; }
+.graph-viewport.panning * { user-select:none; }
+.zoom-marquee { position:absolute; pointer-events:none; border:2px dashed #7ec8e3;
+                background:rgba(126,200,227,0.12); box-sizing:border-box; z-index:10; }
+.zoom-enhance-flash {
+  --ze-skew-inv: 0deg;
+  position:fixed; left:var(--ze-x, 50%); top:var(--ze-y, 36%); z-index:250;
+  transform:translate(-50%, -50%) rotate(var(--ze-spin, 0deg)) skewX(var(--ze-skew, 0deg));
+  pointer-events:none; opacity:0; white-space:nowrap; text-align:center;
+  filter:saturate(1.4);
+}
+.zoom-enhance-flash.show {
+  animation:ze-goofy-pop 1.65s cubic-bezier(.25, 1.15, .4, 1) forwards;
+}
+@keyframes ze-goofy-pop {
+  0%   { opacity:0; transform:translate(-50%, -50%) rotate(var(--ze-spin)) skewX(var(--ze-skew)) scale(0.08); filter:blur(10px) hue-rotate(0deg); }
+  6%   { opacity:1; transform:translate(-50%, -50%) rotate(calc(var(--ze-spin) - 5deg)) skewX(var(--ze-skew)) scale(1.18); filter:blur(0) hue-rotate(90deg); }
+  14%  { opacity:1; transform:translate(-50%, -50%) rotate(calc(var(--ze-spin) + 8deg)) skewX(var(--ze-skew-inv)) scale(0.95); filter:hue-rotate(180deg); }
+  22%  { opacity:1; transform:translate(-50%, -50%) rotate(var(--ze-spin)) skewX(var(--ze-skew)) scale(1.06); filter:hue-rotate(240deg) contrast(1.15); }
+  72%  { opacity:1; transform:translate(-50%, -50%) rotate(var(--ze-spin)) skewX(var(--ze-skew)) scale(1.04); filter:hue-rotate(300deg); }
+  100% { opacity:0; transform:translate(-50%, -50%) rotate(calc(var(--ze-spin) + 14deg)) skewX(var(--ze-skew)) scale(1.85) translateY(-22px); filter:blur(5px) hue-rotate(360deg); }
+}
+.zoom-enhance-flash .ze-stack {
+  position:relative; display:inline-block;
+  animation:ze-jitter 90ms steps(2, end) 12;
+}
+@keyframes ze-jitter {
+  0%, 100% { transform:translate(0, 0) rotate(0deg); }
+  50% { transform:translate(3px, -4px) rotate(-3deg); }
+}
+.zoom-enhance-flash .ze-back {
+  position:absolute; left:0; top:0; right:0; bottom:0;
+  display:flex; align-items:center; justify-content:center;
+  font-family:"Comic Sans MS","Comic Neue",Chalkboard SE,"Trebuchet MS",fantasy,cursive;
+  font-size:clamp(34px, 8vw, 78px); font-weight:900; letter-spacing:0.08em;
+  color:#0b0b12;
+  -webkit-text-stroke:2px #ff00cc;
+  text-shadow:5px 5px 0 #00fff2, -4px -4px 0 #fff700, 0 0 24px #fff, 3px -2px 0 #ff6600;
+  transform:translate(6px, 6px) rotate(-2deg);
+  z-index:0;
+}
+.zoom-enhance-flash .ze-front {
+  position:relative; z-index:1;
+  font-family:"Comic Sans MS","Comic Neue",Chalkboard SE,"Trebuchet MS",fantasy,cursive;
+  font-size:clamp(34px, 8vw, 78px); font-weight:900; letter-spacing:0.12em;
+  background:linear-gradient(105deg, #ff00cc, #00fff2, #fff700, #ff6600, #ff00cc);
+  background-size:300% 100%;
+  -webkit-background-clip:text;
+  background-clip:text;
+  color:transparent;
+  animation:ze-rainbow 1.2s linear infinite;
+  filter:drop-shadow(0 0 8px rgba(255,255,255,.9));
+}
+@keyframes ze-rainbow { to { background-position:300% 0; } }
+.zoom-enhance-flash .ze-debris {
+  position:absolute; font-size:clamp(22px, 4vw, 40px);
+  animation:ze-orbit 1.65s ease-out forwards;
+  opacity:0;
+}
+.zoom-enhance-flash.show .ze-debris { opacity:1; }
+@keyframes ze-orbit {
+  0%   { transform:translate(0,0) rotate(0deg) scale(0); }
+  30%  { transform:translate(var(--ox), var(--oy)) rotate(180deg) scale(1.2); }
+  100% { transform:translate(calc(var(--ox) * 2.2), calc(var(--oy) * 2.2)) rotate(520deg) scale(0.3); }
+}
+#dag-svg { display:block; width:100%; height:auto; max-width:100%; vertical-align:top; }
+.tooltip { position:fixed; padding:10px 14px; background:#1e1e2e; color:#e0e0e0; font-size:11px;
+           border-radius:6px; pointer-events:none; display:none; z-index:100; white-space:pre-line;
+           max-width:420px; line-height:1.5; box-shadow:0 4px 16px rgba(0,0,0,.5);
+           border:1px solid #333; }
+.node-g { cursor:pointer; }
+.node-g:hover rect.node-bg { stroke-width:2.5; filter:brightness(1.2); }
+.edge-highlight { stroke:#ffc107 !important; stroke-width:2.5 !important; opacity:1 !important; }
+.node-dim rect.node-bg { opacity:0.15; }
+.node-dim text { opacity:0.15; }
+.node-dim circle { opacity:0.15; }
+.edge-dim { opacity:0.04 !important; }
+
+h3 { font-size:16px; color:#ccc; margin:0 24px 12px; }
+.cards { display:grid; grid-template-columns:repeat(auto-fill,minmax(520px,1fr)); gap:12px;
+         padding:0 24px 32px; }
+.card { background:#16213e; border-radius:8px; padding:12px 14px; border-left:4px solid #888; }
+.card.st-pending { box-shadow:0 0 0 1px rgba(255,193,7,.4); }
+.card.st-terminated { box-shadow:0 0 0 1px rgba(82,183,136,.3); }
+.card.st-idle { opacity:.55; }
+.card.st-active { box-shadow:0 0 0 1px rgba(126,200,227,.35); }
+.card.st-error { box-shadow:0 0 0 1px rgba(239,83,80,.55); opacity:1; }
+.card-hdr { display:flex; align-items:center; gap:10px; margin-bottom:4px; }
+.ct-badge { color:#fff; font-weight:700; font-size:11px; padding:2px 8px; border-radius:4px; background:#4a90d9; }
+.sid-lbl { font-weight:700; font-size:15px; }
+.ops-lbl { color:#aaa; font-size:11px; font-style:italic; }
+.flit-cnt { margin-left:auto; color:#888; font-size:12px; }
+.tgt-row { color:#777; font-size:11px; margin-bottom:8px; }
+.no-trace { color:#555; font-style:italic; text-align:center; }
+</style></head><body>
+<div class="header">
+<h2>hwsim-df simulation — DAG + trace</h2>
+<p class="subtitle">
+  Graph from <code>HWSIM_DF_GRAPH_JSON</code> · Trace from <code>HWSIM_DF_TRACE=jsonl</code> · Layout dagre.js ·
+  Shape from <code>msg.st</code> sequence per inbound channel:
+  <code>[n_complete, dim_outer, …, dim_inner]</code> (same nesting inference as interconnect viz)
+</p>
+<div class="legend">
+  <span><span class="sw" style="background:#4a90d9"></span>DF operator</span>
+  <span style="margin-left:16px"><span class="sw" style="background:#ffc107;border-color:#ffc107"></span>Pending</span>
+  <span><span class="sw" style="background:#52b788;border-color:#52b788"></span>Terminated</span>
+  <span><span class="sw" style="background:#7ec8e3;border-color:#7ec8e3"></span>Active</span>
+  <span><span class="sw" style="background:#333;border-color:#555"></span>Idle</span>
+  <span><span class="sw" style="background:#c62828;border-color:#ef5350"></span>Error</span>
+</div>
+</div>
+<div id="tooltip" class="tooltip"></div>
+<div id="zoom-enhance-flash" class="zoom-enhance-flash" aria-hidden="true"></div>
+<div class="graph-wrap">
+  <div class="graph-zoom-bar">
+    <button type="button" id="btn-box-zoom" title="Then drag on the graph to zoom into a region">Box zoom</button>
+    <button type="button" id="btn-reset-view" title="Restore full graph">Reset view</button>
+    <span class="graph-zoom-hint" id="zoom-hint"></span>
+  </div>
+  <div class="graph-viewport" id="graph-viewport">
+    <svg id="dag-svg"></svg>
+    <div id="zoom-marquee" class="zoom-marquee" hidden></div>
+  </div>
+</div>
+<h3>Node detail</h3>
+<div id="cards" class="cards"></div>
+
+<script>
+const NS = 'http://www.w3.org/2000/svg';
+const statusColors = {
+  error: {stroke:'#ef5350', bg:'#2a1010'},
+  pending: {stroke:'#ffc107', bg:'#2a2200'},
+  terminated: {stroke:'#52b788', bg:'#152218'},
+  active: {stroke:'#7ec8e3', bg:'#162236'},
+  idle: {stroke:'#333', bg:'#1a1a30'},
+};
+
+const nodes = /*__NODES__*/;
+const edges = /*__EDGES__*/;
+
+const nodeById = {};
+nodes.forEach(n => nodeById[n.id] = n);
+
+// Multigraph: Bufferize (and others) can have two DAM edges between the same
+// (producer, consumer) — data + token. graphlib's default graph overwrites
+// duplicate endpoints; unique edge names keep every channel visible.
+const g = new dagre.graphlib.Graph({ multigraph: true });
+g.setGraph({ rankdir:'TB', nodesep:22, ranksep:55, marginx:30, marginy:30 });
+g.setDefaultEdgeLabel(() => ({}));
+
+nodes.forEach(n => {
+  const nPids = n.pid_lines.length;
+  const maxPid = n.pid_lines.reduce((m, s) => Math.max(m, s.length), 0);
+  const w = Math.max(240, 14 + Math.max(n.ops.length, maxPid, ('n'+n.sid).length) * 7.2);
+  const h = 52 + Math.max(0, nPids - 1) * 13;
+  g.setNode(n.id, { width: w, height: h, ...n });
+});
+edges.forEach(e => {
+  const edgeName = 'ch' + e.out_pid;
+  g.setEdge(e.src, e.dst, { ...e }, edgeName);
+});
+dagre.layout(g);
+
+const svg = document.getElementById('dag-svg');
+const graph = g.graph();
+const GW = graph.width + 60, GH = graph.height + 60;
+svg.setAttribute('viewBox', `0 0 ${GW} ${GH}`);
+svg.setAttribute('width', '100%');
+svg.removeAttribute('height');
+svg.setAttribute('preserveAspectRatio', 'xMinYMin meet');
+const initialVB = { x: 0, y: 0, w: GW, h: GH };
+let syncPanCursor = () => {};
+function setViewBox(vb) {
+  svg.setAttribute('viewBox', `${vb.x} ${vb.y} ${vb.w} ${vb.h}`);
+  syncPanCursor();
+}
+
+svg.innerHTML = `<defs>
+  <marker id="arr" viewBox="0 0 10 6" refX="10" refY="3" markerWidth="7" markerHeight="5"
+          orient="auto-start-reverse"><path d="M0,0 L10,3 L0,6z" fill="#6a8"/></marker>
+  <marker id="arr-active" viewBox="0 0 10 6" refX="10" refY="3" markerWidth="7" markerHeight="5"
+          orient="auto-start-reverse"><path d="M0,0 L10,3 L0,6z" fill="#7ec8e3"/></marker>
+  <filter id="glow-pend" x="-30%" y="-30%" width="160%" height="160%">
+    <feGaussianBlur stdDeviation="5" result="b"/>
+    <feFlood flood-color="#ffc107" flood-opacity="0.25"/>
+    <feComposite in2="b" operator="in"/>
+    <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+  </filter>
+  <filter id="glow-err" x="-30%" y="-30%" width="160%" height="160%">
+    <feGaussianBlur stdDeviation="5" result="b"/>
+    <feFlood flood-color="#ef5350" flood-opacity="0.35"/>
+    <feComposite in2="b" operator="in"/>
+    <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+  </filter>
+</defs>`;
+
+g.edges().forEach(edgeObj => {
+  const ed = g.edge(edgeObj);
+  const pts = ed.points;
+  if (!pts || !pts.length) return;
+  const d = pts.map((p,j) => (j===0?'M':'L')+p.x.toFixed(1)+','+p.y.toFixed(1)).join(' ');
+  const hasFlits = ed.flits > 0;
+  const path = document.createElementNS(NS, 'path');
+  path.setAttribute('d', d);
+  path.setAttribute('fill', 'none');
+  path.setAttribute('stroke', hasFlits ? '#4a7a6a' : '#2a2a3a');
+  path.setAttribute('stroke-width', hasFlits ? Math.min(3, 1 + Math.log1p(ed.flits)/3).toFixed(1) : '0.8');
+  path.setAttribute('opacity', hasFlits ? '0.65' : '0.25');
+  path.setAttribute('marker-end', hasFlits ? 'url(#arr-active)' : 'url(#arr)');
+  path.classList.add('dag-edge');
+  path.dataset.src = edgeObj.v;
+  path.dataset.dst = edgeObj.w;
+  svg.appendChild(path);
+
+  const mp = pts[Math.floor(pts.length/2)];
+  const lbl = document.createElementNS(NS, 'text');
+  lbl.setAttribute('x', mp.x + 6);
+  lbl.setAttribute('y', mp.y - 4);
+  lbl.setAttribute('font-size', '8');
+  lbl.setAttribute('fill', hasFlits ? '#5a8a7a' : '#3a3a5a');
+  lbl.setAttribute('font-family', "monospace");
+  lbl.setAttribute('pointer-events', 'none');
+  lbl.textContent = `ch${ed.out_pid}→ch${ed.dst_pid}` + (ed.flits ? ` [${ed.flits}]` : '');
+  lbl.classList.add('dag-edge-lbl');
+  lbl.dataset.src = edgeObj.v;
+  lbl.dataset.dst = edgeObj.w;
+  svg.appendChild(lbl);
+});
+
+g.nodes().forEach(id => {
+  const n = g.node(id);
+  const x = n.x - n.width/2, y = n.y - n.height/2;
+  const sc = statusColors[n.status] || statusColors.idle;
+
+  const grp = document.createElementNS(NS, 'g');
+  grp.classList.add('node-g');
+  grp.dataset.id = n.id;
+
+  const rect = document.createElementNS(NS, 'rect');
+  rect.classList.add('node-bg');
+  rect.setAttribute('x', x); rect.setAttribute('y', y);
+  rect.setAttribute('width', n.width); rect.setAttribute('height', n.height);
+  rect.setAttribute('rx', '8'); rect.setAttribute('fill', sc.bg);
+  rect.setAttribute('stroke', sc.stroke); rect.setAttribute('stroke-width', '1.5');
+  if (n.status === 'pending') rect.setAttribute('filter', 'url(#glow-pend)');
+  if (n.status === 'error') rect.setAttribute('filter', 'url(#glow-err)');
+  grp.appendChild(rect);
+
+  const title = document.createElementNS(NS, 'text');
+  title.setAttribute('x', x + 12); title.setAttribute('y', y + 16);
+  title.setAttribute('font-size', '12'); title.setAttribute('font-weight', '700');
+  title.setAttribute('fill', n.status === 'error' ? '#ffcdd2' : '#7ec8e3'); title.setAttribute('pointer-events', 'none');
+  title.setAttribute('font-family', "monospace");
+  title.textContent = `${n.operator}  (n${n.sid})`;
+  grp.appendChild(title);
+
+  const sub = document.createElementNS(NS, 'text');
+  sub.setAttribute('x', x + 12); sub.setAttribute('y', y + 30);
+  sub.setAttribute('font-size', '9'); sub.setAttribute('fill', '#888');
+  sub.setAttribute('pointer-events', 'none');
+  sub.setAttribute('font-family', "monospace");
+  sub.textContent = (n.targets && n.targets[0]) || '';
+  grp.appendChild(sub);
+
+  n.pid_lines.forEach((line, i) => {
+    const t = document.createElementNS(NS, 'text');
+    t.setAttribute('x', x + 12); t.setAttribute('y', y + 44 + i * 13);
+    t.setAttribute('font-size', '9');
+    t.setAttribute('fill', line.startsWith('ERROR:') ? '#ef5350' : (line.includes('⏳') ? '#ffc107' : (line.includes('✓') ? '#7ec8e3' : '#666')));
+    t.setAttribute('pointer-events', 'none');
+    t.setAttribute('font-family', "monospace");
+    t.textContent = line;
+    grp.appendChild(t);
+  });
+
+  if (!n.pid_lines.length) {
+    const t = document.createElementNS(NS, 'text');
+    t.setAttribute('x', x + 12); t.setAttribute('y', y + 44);
+    t.setAttribute('font-size', '9'); t.setAttribute('fill', '#444');
+    t.setAttribute('font-style', 'italic'); t.setAttribute('pointer-events', 'none');
+    t.textContent = 'no inbound trace';
+    grp.appendChild(t);
+  }
+
+  if (n.total > 0) {
+    const fc = document.createElementNS(NS, 'text');
+    fc.setAttribute('x', x + n.width - 20); fc.setAttribute('y', y + 15);
+    fc.setAttribute('font-size', '8'); fc.setAttribute('fill', '#666');
+    fc.setAttribute('text-anchor', 'end'); fc.setAttribute('pointer-events', 'none');
+    fc.textContent = n.total + 'f';
+    grp.appendChild(fc);
+  }
+
+  const dot = document.createElementNS(NS, 'circle');
+  dot.setAttribute('cx', x + n.width - 10); dot.setAttribute('cy', y + 12);
+  dot.setAttribute('r', '4'); dot.setAttribute('fill', sc.stroke);
+  grp.appendChild(dot);
+
+  svg.appendChild(grp);
+});
+
+// Box zoom after graph exists so SVG layout + getScreenCTM() are valid.
+const graphViewport = document.getElementById('graph-viewport');
+const zoomMarquee = document.getElementById('zoom-marquee');
+const btnBoxZoom = document.getElementById('btn-box-zoom');
+const btnResetView = document.getElementById('btn-reset-view');
+const zoomHint = document.getElementById('zoom-hint');
+
+const ENHANCE_SPLASH = [
+  '🔍 ENHANCE!! 🕵️‍♀️',
+  '✨ E N H A N C E ✨ (CSI MODE)',
+  '🔬 ENHANCE… ENHANCE… 📡✨ MOAR PIXELS',
+  '🖥️ ENHANCE! 🎬 *beep boop*',
+  '⬆️ ENHANCE ⬆️ 🔎 (yes, really)',
+  '🤖 🔥 ENHANCE-9000 ULTRA PLUS',
+  '🧪 ZOOMY ZOOM ENHANCE GO BRRR',
+  '👁️ I CAN SEE THE FLITS NOW 👁️',
+  '📼 ENHANCE TRACK 7… ENHANCE TRACK 7…',
+  '🐕‍🦺 good boy detected… ENHANCE',
+  '🌈 MAXIMUM GOOFY ENHANCE 🌈',
+];
+
+const ENHANCE_DEBRIS = ['✨', '🧪', '📼', '👁️', '🐕', '💾', '🔊', '❗', '🎺', '⭐'];
+
+function flashEnhance() {
+  const el = document.getElementById('zoom-enhance-flash');
+  if (!el) return;
+  const msg = ENHANCE_SPLASH[(Math.random() * ENHANCE_SPLASH.length) | 0];
+  const spin = (Math.random() * 28 - 14).toFixed(1);
+  const skew = (Math.random() * 14 - 7).toFixed(1);
+  const xPct = 30 + Math.random() * 40;
+  const yPct = 22 + Math.random() * 28;
+  el.style.setProperty('--ze-spin', spin + 'deg');
+  el.style.setProperty('--ze-skew', skew + 'deg');
+  el.style.setProperty('--ze-skew-inv', (-parseFloat(skew)).toFixed(1) + 'deg');
+  el.style.setProperty('--ze-x', xPct + '%');
+  el.style.setProperty('--ze-y', yPct + '%');
+  el.replaceChildren();
+  const stack = document.createElement('span');
+  stack.className = 'ze-stack';
+  const back = document.createElement('span');
+  back.className = 'ze-back';
+  back.textContent = msg;
+  const front = document.createElement('span');
+  front.className = 'ze-front';
+  front.textContent = msg;
+  stack.appendChild(back);
+  stack.appendChild(front);
+  el.appendChild(stack);
+  const nDebris = 5 + ((Math.random() * 4) | 0);
+  for (let i = 0; i < nDebris; i++) {
+    const d = document.createElement('span');
+    d.className = 'ze-debris';
+    d.textContent = ENHANCE_DEBRIS[(Math.random() * ENHANCE_DEBRIS.length) | 0];
+    const ang = (Math.PI * 2 * i) / nDebris + Math.random();
+    const dist = 80 + Math.random() * 100;
+    d.style.setProperty('--ox', Math.cos(ang) * dist + 'px');
+    d.style.setProperty('--oy', Math.sin(ang) * dist + 'px');
+    d.style.left = '50%';
+    d.style.top = '50%';
+    d.style.marginLeft = '-0.5em';
+    d.style.marginTop = '-0.5em';
+    el.appendChild(d);
+  }
+  el.classList.remove('show');
+  void el.offsetWidth;
+  el.classList.add('show');
+  setTimeout(() => {
+    el.classList.remove('show');
+    el.replaceChildren();
+  }, 1720);
+}
+
+function clientToSvgRectFallback(clientX, clientY) {
+  const r = svg.getBoundingClientRect();
+  const vb = svg.viewBox.baseVal;
+  if (r.width < 1e-6 || r.height < 1e-6) return null;
+  return {
+    x: vb.x + (clientX - r.left) * (vb.width / r.width),
+    y: vb.y + (clientY - r.top) * (vb.height / r.height),
+  };
+}
+
+function clientToSvg(clientX, clientY) {
+  try {
+    const pt = svg.createSVGPoint();
+    pt.x = clientX;
+    pt.y = clientY;
+    const ctm = svg.getScreenCTM();
+    if (!ctm) return clientToSvgRectFallback(clientX, clientY);
+    const p = pt.matrixTransform(ctm.inverse());
+    return { x: p.x, y: p.y };
+  } catch (_) {
+    return clientToSvgRectFallback(clientX, clientY);
+  }
+}
+
+let boxZoomOn = false;
+let marqueeDrag = null;
+let panDrag = null;
+
+function readViewBox() {
+  const vb = svg.viewBox.baseVal;
+  return { x: vb.x, y: vb.y, w: vb.width, h: vb.height };
+}
+
+function isAtFullExtent() {
+  const v = readViewBox();
+  return (
+    Math.abs(v.x - initialVB.x) < 0.5 &&
+    Math.abs(v.y - initialVB.y) < 0.5 &&
+    Math.abs(v.w - initialVB.w) < 0.5 &&
+    Math.abs(v.h - initialVB.h) < 0.5
+  );
+}
+
+function setBoxZoomMode(on) {
+  boxZoomOn = on;
+  if (btnBoxZoom) btnBoxZoom.classList.toggle('active', on);
+  if (graphViewport) graphViewport.classList.toggle('box-zoom-on', on);
+  syncPanCursor();
+}
+
+function syncMarqueeClient(cx0, cy0, cx1, cy1) {
+  if (!graphViewport || !zoomMarquee) return;
+  const r = graphViewport.getBoundingClientRect();
+  zoomMarquee.style.left = `${Math.min(cx0, cx1) - r.left}px`;
+  zoomMarquee.style.top = `${Math.min(cy0, cy1) - r.top}px`;
+  zoomMarquee.style.width = `${Math.abs(cx1 - cx0)}px`;
+  zoomMarquee.style.height = `${Math.abs(cy1 - cy0)}px`;
+  zoomMarquee.removeAttribute('hidden');
+}
+
+function hideMarquee() {
+  if (zoomMarquee) zoomMarquee.setAttribute('hidden', '');
+}
+
+function onBoxZoomMouseUp(ev) {
+  if (!marqueeDrag) return;
+  const { x0, y0 } = marqueeDrag;
+  marqueeDrag = null;
+  hideMarquee();
+  const dx = Math.abs(ev.clientX - x0);
+  const dy = Math.abs(ev.clientY - y0);
+  if (dx < 12 || dy < 12) return;
+  const p0 = clientToSvg(x0, y0);
+  const p1 = clientToSvg(ev.clientX, ev.clientY);
+  if (!p0 || !p1) return;
+  let zx = Math.min(p0.x, p1.x), zy = Math.min(p0.y, p1.y);
+  let zw = Math.abs(p1.x - p0.x), zh = Math.abs(p1.y - p0.y);
+  if (zw < 4 || zh < 4) return;
+  zx = Math.max(0, Math.min(zx, GW - zw));
+  zy = Math.max(0, Math.min(zy, GH - zh));
+  zw = Math.min(zw, GW - zx);
+  zh = Math.min(zh, GH - zy);
+  setViewBox({ x: zx, y: zy, w: zw, h: zh });
+  flashEnhance();
+  setBoxZoomMode(false);
+}
+
+if (graphViewport && zoomMarquee && btnBoxZoom && btnResetView && zoomHint) {
+  syncPanCursor = function () {
+    if (graphViewport) {
+      graphViewport.classList.toggle('pan-ready', !isAtFullExtent() && !boxZoomOn);
+    }
+    if (zoomHint) {
+      if (boxZoomOn) zoomHint.textContent = 'Drag a rectangle on the graph to zoom in.';
+      else if (!isAtFullExtent()) zoomHint.textContent = 'Drag to pan the graph.';
+      else zoomHint.textContent = '';
+    }
+  };
+
+  btnBoxZoom.addEventListener('click', () => setBoxZoomMode(!boxZoomOn));
+  btnResetView.addEventListener('click', () => {
+    setBoxZoomMode(false);
+    if (graphViewport) graphViewport.classList.remove('panning');
+    panDrag = null;
+    setViewBox({ ...initialVB });
+  });
+  graphViewport.addEventListener('mousedown', (ev) => {
+    if (ev.button !== 0) return;
+    if (boxZoomOn) {
+      ev.preventDefault();
+      marqueeDrag = { x0: ev.clientX, y0: ev.clientY };
+      syncMarqueeClient(ev.clientX, ev.clientY, ev.clientX, ev.clientY);
+      return;
+    }
+    if (!isAtFullExtent()) {
+      ev.preventDefault();
+      panDrag = { x0: ev.clientX, y0: ev.clientY, vb: readViewBox() };
+      graphViewport.classList.add('panning');
+    }
+  });
+  window.addEventListener('mousemove', (ev) => {
+    if (marqueeDrag) {
+      syncMarqueeClient(marqueeDrag.x0, marqueeDrag.y0, ev.clientX, ev.clientY);
+      return;
+    }
+    if (!panDrag) return;
+    ev.preventDefault();
+    const rect = svg.getBoundingClientRect();
+    if (rect.width < 1e-6 || rect.height < 1e-6) return;
+    const sx = panDrag.vb.w / rect.width;
+    const sy = panDrag.vb.h / rect.height;
+    let nx = panDrag.vb.x - (ev.clientX - panDrag.x0) * sx;
+    let ny = panDrag.vb.y - (ev.clientY - panDrag.y0) * sy;
+    nx = Math.max(0, Math.min(nx, GW - panDrag.vb.w));
+    ny = Math.max(0, Math.min(ny, GH - panDrag.vb.h));
+    setViewBox({ x: nx, y: ny, w: panDrag.vb.w, h: panDrag.vb.h });
+  });
+  window.addEventListener('mouseup', (ev) => {
+    if (marqueeDrag) {
+      onBoxZoomMouseUp(ev);
+      return;
+    }
+    if (panDrag) {
+      graphViewport.classList.remove('panning');
+      panDrag = null;
+      syncPanCursor();
+    }
+  });
+  window.addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Escape') return;
+    if (marqueeDrag) {
+      marqueeDrag = null;
+      hideMarquee();
+    }
+    if (panDrag) {
+      graphViewport.classList.remove('panning');
+      panDrag = null;
+    }
+    setBoxZoomMode(false);
+    syncPanCursor();
+  });
+  syncPanCursor();
+}
+
+const tip = document.getElementById('tooltip');
+const allEdges = document.querySelectorAll('.dag-edge');
+const allEdgeLbls = document.querySelectorAll('.dag-edge-lbl');
+const allNodes = document.querySelectorAll('.node-g');
+
+function highlight(nodeId) {
+  const connected = new Set([nodeId]);
+  edges.forEach(e => { if (e.src === nodeId || e.dst === nodeId) { connected.add(e.src); connected.add(e.dst); }});
+  allNodes.forEach(el => el.classList.toggle('node-dim', !connected.has(el.dataset.id)));
+  allEdges.forEach(el => {
+    const match = el.dataset.src === nodeId || el.dataset.dst === nodeId;
+    el.classList.toggle('edge-dim', !match);
+    el.classList.toggle('edge-highlight', match);
+  });
+  allEdgeLbls.forEach(el => {
+    el.style.display = (el.dataset.src === nodeId || el.dataset.dst === nodeId) ? '' : 'none';
+  });
+}
+function unhighlight() {
+  allNodes.forEach(el => el.classList.remove('node-dim'));
+  allEdges.forEach(el => { el.classList.remove('edge-dim'); el.classList.remove('edge-highlight'); });
+  allEdgeLbls.forEach(el => el.style.display = '');
+}
+
+allNodes.forEach(el => {
+  el.addEventListener('mouseenter', ev => {
+    const n = nodeById[el.dataset.id];
+    if (!n) return;
+    let html = `${n.operator}  n${n.sid}\n`;
+    html += `Status: ${n.status}  |  ${n.total} flits\n`;
+    if (n.pid_lines.length) html += '\n' + n.pid_lines.join('\n');
+    const cs = n.channel_summaries || [];
+    if (cs.length) {
+      html += '\n';
+      cs.forEach(c => {
+        html += `\nst tail ch${c.ch}: [${(c.end_tail||[]).join(', ')}]`;
+      });
+    }
+    if (n.targets && n.targets.length) html += '\n\n' + n.targets.join(' · ');
+    const errs = n.errors || [];
+    if (errs.length) {
+      html += '\n\nErrors (' + errs.length + '):';
+      errs.forEach(e => { html += '\n  ' + (e.code||'?') + ' @t' + e.tick + ': ' + (e.detail||''); });
+    }
+    tip.textContent = html;
+    tip.style.display = 'block';
+    highlight(el.dataset.id);
+  });
+  el.addEventListener('mousemove', ev => {
+    tip.style.left = (ev.clientX + 14) + 'px';
+    tip.style.top = (ev.clientY + 14) + 'px';
+  });
+  el.addEventListener('mouseleave', () => { tip.style.display = 'none'; unhighlight(); });
+});
+
+const cardsDiv = document.getElementById('cards');
+nodes.forEach(n => {
+  const color = n.status === 'error' ? '#c62828' : '#4a90d9';
+  const sc = n.status;
+  let pidHtml = '';
+  const pids = n.pid_lines || [];
+  if (pids.length) {
+    pidHtml = pids.map(l => {
+      const err = l.startsWith('ERROR:');
+      const col = err ? '#ffcdd2' : '#bbb';
+      return `<tr><td colspan="4" style="font-size:12px;color:${col};padding:3px 8px"><code>${l.replace(/</g,'&lt;')}</code></td></tr>`;
+    }).join('');
+  } else {
+    pidHtml = '<tr><td colspan="4" class="no-trace">No inbound trace</td></tr>';
+  }
+  const card = document.createElement('div');
+  card.className = `card st-${sc}`;
+  card.style.borderLeftColor = color;
+  card.innerHTML = `
+    <div class="card-hdr">
+      <span class="ct-badge">${n.operator}</span>
+      <span class="sid-lbl">${n.id} · IR id ${n.sid ?? '—'}</span>
+      <span class="flit-cnt">${n.total} flits</span>
+    </div>
+    <div class="tgt-row">${(n.targets && n.targets[0]) || ''}</div>
+    <table><tbody>${pidHtml}</tbody></table>
+  `;
+  cardsDiv.appendChild(card);
+});
+</script>
+</body></html>"""
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--graph", "-g", required=True, help="JSON from HWSIM_DF_GRAPH_JSON")
+    ap.add_argument(
+        "--trace",
+        "-t",
+        default="",
+        help="JSONL trace (optional; use empty for graph-only viz)",
+    )
+    ap.add_argument("-o", "--output", default="df_sim_viz.html")
+    args = ap.parse_args()
+
+    doc = load_graph(args.graph)
+    nodes = doc.get("nodes") or []
+    edge_rows = doc.get("edges") or []
+    node_map, dag_edges = build_dag(nodes, edge_rows)
+    print(f"Graph: {len(node_map)} nodes, {len(dag_edges)} edges", file=sys.stderr)
+
+    if args.trace.strip():
+        trace, trace_errors = load_trace_jsonl(args.trace)
+        print(
+            f"Trace: {len(trace)} send records, {len(trace_errors)} error record(s)",
+            file=sys.stderr,
+        )
+        graph_ir_ids = {
+            int(n["graph_node_id"])
+            for n in nodes
+            if isinstance(n.get("graph_node_id"), (int, float))
+        }
+        orphan_err = sum(
+            1
+            for e in trace_errors
+            if e.get("graph_node_id") is None
+            or int(e["graph_node_id"]) not in graph_ir_ids
+        )
+        if orphan_err:
+            print(
+                f"  ({orphan_err} error line(s) not matched to a graph node id)",
+                file=sys.stderr,
+            )
+    else:
+        trace, trace_errors = [], []
+
+    summary = merge_trace(node_map, trace, trace_errors)
+    active = sum(1 for v in summary.values() if v["has_trace"])
+    terminated = sum(1 for v in summary.values() if v["terminated"])
+    pending = sum(1 for v in summary.values() if v["has_pending"])
+    idle = sum(
+        1
+        for v in summary.values()
+        if not v["has_trace"] and not v.get("has_error")
+    )
+    err_nodes = sum(1 for v in summary.values() if v.get("has_error"))
+    print(
+        f"Trace overlay: {active} active, {terminated} terminated, {pending} pending, {idle} idle, {err_nodes} error",
+        file=sys.stderr,
+    )
+    html = generate_html(node_map, dag_edges, summary)
+    with open(args.output, "w") as f:
+        f.write(html)
+    print(f"Written {args.output}", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

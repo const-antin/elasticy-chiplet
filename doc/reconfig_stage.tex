@@ -1,0 +1,66 @@
+\documentclass[tikz,border=2mm]{standalone}
+
+% TikZ libraries (optional, load as needed)
+\usetikzlibrary{arrows.meta, shapes.geometric, positioning}
+
+\begin{document}
+
+\begin{tikzpicture}[node distance=2cm, auto]
+
+    % PCU and internal connections 
+    \node [minimum width = 6cm, minimum height = 5cm, draw] (stage) {};
+    \node (pcu_label) [below=0cm of stage] {Stage};
+    
+    \node[draw,  minimum height=.5cm] (alu) at ([yshift=-0.3cm]stage.north) {\footnotesize ALU};
+    \draw ([xshift=-.25cm]alu.south) -- ([xshift=-.25cm, yshift=0.5cm]stage.south) node [below] {\footnotesize $i_0$};
+    \draw ([xshift= .0cm]alu.south) -- ([xshift= .0cm, yshift=0.5cm]stage.south) node [below] {\footnotesize $i_1$};
+    \draw ([xshift= .25cm]alu.south) -- ([xshift= .25cm, yshift=0.5cm]stage.south) node [below] {\footnotesize $o$};
+    
+    \foreach \i [count=\n from 1] in {-1.5cm, -0.5cm, 0.5cm, 1.5cm} {
+        \coordinate (target\n) at ([xshift=1cm, yshift=\i]stage.west);
+        \draw ([xshift=-1cm, yshift=\i]stage.west) -- (target\n) node [midway, anchor=east, yshift=.2cm] {\footnotesize \texttt{data}};
+        \node[circle, fill=black, inner sep=0pt, minimum size=2pt] (branch\n) at (target\n) {};
+
+        \node[circle, fill=black, inner sep=0pt, minimum size=2pt] (branch\n_top) at ([xshift=.5cm, yshift=.25cm]target\n) {};
+        \node[circle, fill=black, inner sep=0pt, minimum size=2pt] (branch\n_mid) at ([xshift=.5cm, yshift=0cm]target\n) {};
+        \node[circle, fill=black, inner sep=0pt, minimum size=2pt] (branch\n_bot) at ([xshift=.5cm, yshift=-.25cm]target\n) {};
+
+        \draw[dotted] (branch\n) -- (branch\n_top);
+        \draw[dotted] (branch\n) -- (branch\n_mid);
+        \draw[dotted] (branch\n) -- (branch\n_bot);
+
+        \draw (branch\n_top) -| ([xshift=-.25cm]alu |- branch\n_top);
+        \draw (branch\n_mid) -| ([xshift=.0]alu |- branch\n_mid);
+        
+        \coordinate (source\n) at ([xshift=-1cm, yshift=\i]stage.east);
+        \draw ([xshift=1cm, yshift=\i]stage.east) -- (source\n);
+        \node[circle, fill=black, inner sep=0pt, minimum size=2pt] (target_branch\n) at (source\n) {};
+
+        \node[circle, fill=black, inner sep=0pt, minimum size=2pt] (target_branch\n_top) at ([xshift=-.5cm, yshift=.25cm]source\n) {};
+        \node[circle, fill=black, inner sep=0pt, minimum size=2pt] (target_branch\n_mid) at ([xshift=-.5cm, yshift= 0.00cm]source\n) {};
+        \node[circle, fill=black, inner sep=0pt, minimum size=2pt] (target_branch\n_bot) at ([xshift=-.5cm, yshift=-0.25cm]source\n) {};
+
+        \draw[dotted] (target_branch\n) -- (target_branch\n_top);
+        \draw[dotted] (target_branch\n) -- (target_branch\n_mid);
+        \draw[dotted] (target_branch\n) -- (target_branch\n_bot);
+
+        \draw (target_branch\n_mid) -| ([xshift=.25cm]alu |- target_branch\n_mid);
+        \draw (branch\n_bot) -- (target_branch\n_bot);
+    }
+    
+    \node[draw, align=center, minimum height=.5cm] (in_switch) at ([yshift=-0.3cm, xshift=-1.75cm]stage.north) {\footnotesize Input Switch};
+    \node[draw, align=center, minimum height=.5cm] (out_switch) at ([yshift=-0.3cm, xshift= 1.75cm]stage.north) {\footnotesize Output Switch};
+
+    \draw [dashed] (branch1) -- (in_switch.south -| branch3);
+    \draw [dashed] (target_branch1) -- (out_switch.south -| target_branch1);
+    
+    \node [draw, minimum width = 4cm, minimum height = .5cm] (config) at ([yshift=1cm]stage.north) {\footnotesize Configuration FIFO};
+    \draw[<->] (config.south) -- (alu.north) node [midway, align=center, anchor=center] {\tiny Load Each Upon End Token};
+    \draw[<->] (config.south-|in_switch) -- (in_switch.north);
+    \draw[<->] (config.south-|out_switch) -- (out_switch.north);
+
+    \draw[->] ([xshift=-1cm] config.west) node [anchor=east] {\tiny to header config} -- (config.west);
+
+\end{tikzpicture}
+
+\end{document}

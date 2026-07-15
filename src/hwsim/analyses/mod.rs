@@ -1,2 +1,5 @@
-pub mod max_fp_analyses;
+// pub mod hardware_metrics;
 pub mod roofline_gen;
+// pub mod area_estimator;
+pub mod fold_nodes;
+pub mod logger;

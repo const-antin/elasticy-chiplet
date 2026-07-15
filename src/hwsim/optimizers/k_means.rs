@@ -1,3 +1,7 @@
+/// Implementation of the K-Means clustering algorithm.
+/// Example Usage: Can be used to determine for which channels SIMD width should be increased
+///                in a hardware design by clustering the channels based on their utilization.
+
 use rand::seq::SliceRandom;
 use rand::thread_rng;
 
@@ -72,6 +76,8 @@ pub(crate) fn k_means(data: &[Vec<f64>], k: usize, max_iters: usize) -> (Vec<Vec
 // Input: Tuples of (f64, T). 
 // Process: Data is partitioned into two clusters. 
 // Output: Returns the values of the cluster with the larger centroid value.
+
+#[allow(dead_code)]
 pub(crate) fn get_values_in_larger_cluster<T>(data: &[(f64, T)]) -> Vec<&T> {
     let k = 2;
     let max_iters = 100;
@@ -88,7 +94,7 @@ pub(crate) fn get_values_in_larger_cluster<T>(data: &[(f64, T)]) -> Vec<&T> {
     // Collect all usize values belonging to the larger cluster
     data.into_iter()
         .zip(clusters.iter())
-        .filter_map(|((value, label), &cluster)| {
+        .filter_map(|((_value, label), &cluster)| {
             if cluster == larger_cluster_index {
                 Some(label)
             } else {

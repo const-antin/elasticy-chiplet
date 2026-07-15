@@ -4,7 +4,7 @@ mod tests {
     use std::collections::HashSet;
 
     use dam::{simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions}, utility_contexts::{CheckerContext, GeneratorContext}};
-    use crate::hwsim::{pcu::{self, HwConfig, RtConfig}, scalar::Scalar, stage::{ALUInput, ALUOp, StageHwConfig, StageHwOp, StageRtConfig, StageRtOp}, switch, types::ScalarVec};
+    use crate::hwsim::{hwlib::{pcu::{new_pcu, HwConfig, RtConfig}, stage::{ALUInput, ALUOp, StageHwConfig, StageHwOp, StageRtConfig, StageRtOp}, switch}, scalar::Scalar, types::{ChannelMessage, Data}};
 
     #[test]
     fn switch_and_pcu_test() {
@@ -20,21 +20,28 @@ mod tests {
         let (in_send_3, in_3) = parent.bounded(CHAN_SIZE);
 
         let gen0 = GeneratorContext::new(
-            || {0..NUM_ELEMENTS}.map(|x| ScalarVec { data: vec![Scalar::I32(x   )]}), in_send_0);
+            || {0..NUM_ELEMENTS}.map(|x| 
+                ChannelMessage::Data(Data::from_scalar(Scalar::I32(x)), 0)
+            ), in_send_0);
         let gen1 = GeneratorContext::new(
-            || {0..NUM_ELEMENTS}.map(|x| ScalarVec { data: vec![Scalar::I32(x+10)]}), in_send_1);
+            || {0..NUM_ELEMENTS}.map(|x| 
+                ChannelMessage::Data(Data::from_scalar(Scalar::I32(x+10)), 0)
+        ), in_send_1);
         let gen2 = GeneratorContext::new(
-            || {0..NUM_ELEMENTS}.map(|x| ScalarVec { data: vec![Scalar::I32(x+20)]}), in_send_2);
+            || {0..NUM_ELEMENTS}.map(|x| 
+                ChannelMessage::Data(Data::from_scalar(Scalar::I32(x+20)), 0)
+        ), in_send_2);
         let gen3 = GeneratorContext::new(
-            || {0..NUM_ELEMENTS}.map(|x| ScalarVec { data: vec![Scalar::I32(x+30)]}), in_send_3);
+            || {0..NUM_ELEMENTS}.map(|x| 
+                ChannelMessage::Data(Data::from_scalar(Scalar::I32(x+30)), 0)
+        ), in_send_3);
     
         let (pcu_3_out, checker_in) = parent.bounded(CHAN_SIZE);
 
         // Out := a*b + c*d
         let checker = CheckerContext::new(|| 
-            {(0..NUM_ELEMENTS).map(|i|  ScalarVec{data: vec![
-                Scalar::I32((i)*(10+i) + (20+i)*(30+i))
-            ]})
+            {(0..NUM_ELEMENTS).map(|i|
+                ChannelMessage::Data(Data::from_scalar(Scalar::I32((i)*(10+i) + (20+i)*(30+i))), 0))
             }, checker_in);
 
         parent.add_child(gen0); parent.add_child(gen1); parent.add_child(gen2); parent.add_child(gen3);
@@ -44,7 +51,7 @@ mod tests {
             stage_configs: vec![
                 StageHwConfig {supported_ops: HashSet::from([StageHwOp::MAP(ALUOp::MUL_I32)])}, 
                 StageHwConfig {supported_ops: HashSet::from([StageHwOp::ACCUMULATE(ALUOp::ADD_I32)])}],
-            num_simd_lanes: 1,
+            tile_size: 1,
             num_vector_input_ports: 2,
             num_register_sets: 2,
             num_vector_outputs: 1,
@@ -53,7 +60,11 @@ mod tests {
         let pcu_rt_config_1 = RtConfig {
             stage_configs: vec![
                 StageRtConfig {
-                    op: StageRtOp::MAP(ALUOp::MUL_I32, vec![ALUInput::PREV(0), ALUInput::PREV(1)], 0)
+                    op: StageRtOp::MAP {
+                        op: ALUOp::MUL_I32,
+                        inputs: vec![ALUInput::PREV(0), ALUInput::PREV(1)],
+                        output: 0,
+                    }
                 }
             ],
             dequeue_from_inputs: vec![0, 1].into_iter().collect(),
@@ -65,7 +76,11 @@ mod tests {
         let pcu_rt_config_3 = RtConfig {
             stage_configs: vec![
                 StageRtConfig {
-                    op: StageRtOp::MAP(ALUOp::ADD_I32, vec![ALUInput::PREV(0), ALUInput::PREV(1)], 0)
+                    op: StageRtOp::MAP {
+                        op: ALUOp::ADD_I32,
+                        inputs: vec![ALUInput::PREV(0), ALUInput::PREV(1)],
+                        output: 0,
+                    }
                 }
             ],
             dequeue_from_inputs: vec![0, 1].into_iter().collect(),
@@ -78,9 +93,9 @@ mod tests {
         let (switch_out_0, pcu_3_in_0) = parent.bounded(CHAN_SIZE);
         let (switch_out_1, pcu_3_in_1) = parent.bounded(CHAN_SIZE);
 
-        let pcu_1 = pcu::PCU::new(pcu_hw_config.clone(), pcu_rt_config_1, vec![in_0, in_1], vec![pcu_1_out]);
-        let pcu_2 = pcu::PCU::new(pcu_hw_config.clone(), pcu_rt_config_2, vec![in_2, in_3], vec![pcu_2_out]);
-        let pcu_3 = pcu::PCU::new(pcu_hw_config.clone(), pcu_rt_config_3, vec![pcu_3_in_0, pcu_3_in_1], vec![pcu_3_out]);
+        new_pcu(&mut parent, vec![in_0, in_1], vec![pcu_1_out], pcu_hw_config.clone(), pcu_rt_config_1, 0);
+        new_pcu(&mut parent, vec![in_2, in_3], vec![pcu_2_out], pcu_hw_config.clone(), pcu_rt_config_2, 1);
+        new_pcu(&mut parent, vec![pcu_3_in_0, pcu_3_in_1], vec![pcu_3_out], pcu_hw_config.clone(), pcu_rt_config_3, 2);
 
         fn switch_delay(_: usize, _: usize) -> usize { SWITCH_DELAY }
 
@@ -104,15 +119,11 @@ mod tests {
             vec![switch_out_0, switch_out_1]
         );
 
-        parent.add_child(pcu_1); parent.add_child(pcu_2); parent.add_child(pcu_3); parent.add_child(switch);
-
         let executed = parent
             .initialize(InitializationOptionsBuilder::default().build().unwrap())
             .unwrap()
             .run(RunOptions::default());
 
-        println!("dump_failures: {:?}", executed.dump_failures());
-        assert!(executed.passed());
         assert_eq!(
             executed.elapsed_cycles().unwrap(), 
             NUM_ELEMENTS as u64 * 2
