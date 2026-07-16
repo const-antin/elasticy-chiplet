@@ -157,7 +157,7 @@ pub fn to_symbolic(datatype_pb: &Option<DataType>) -> [SymTileDim; 2] {
             let inner_dt = match buffer.r#type.unwrap() {
                 step_perf_ir_proto::buffer::Type::F32(f) => Type::F32(f),
                 step_perf_ir_proto::buffer::Type::F16(f) => Type::F16(f),
-                step_perf_ir_proto::buffer::Type::U64(u64) => Type::U64(u64),
+                step_perf_ir_proto::buffer::Type::U64(f) => Type::U64(f),
             };
             let wrapped = Some(DataType { r#type: Some(inner_dt) });
             to_symbolic(&wrapped)
