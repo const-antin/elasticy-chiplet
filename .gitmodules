@@ -1,6 +1,6 @@
-[submodule "external/ramulator2_wrapper"]
-	path = external/ramulator2_wrapper
-	url = git@github.com:lrubens/ramulator2_wrapper.git
 [submodule "step_perf_ir"]
 	path = step_perf_ir
 	url = https://github.com/stanford-ppl/step_perf_ir.git
+[submodule "bluespec"]
+	path = bluespec
+	url = git@github.com:const-antin/hwsim-bluespec.git
