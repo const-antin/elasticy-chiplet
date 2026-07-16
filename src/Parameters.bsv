@@ -18,7 +18,7 @@ typedef TAdd#(TMul#(2, GRID_N), 1) NUM_PMUS_Y;
 // Each tile keeps the per-chip GRID_N layout; tiles are offset into one large
 // absolute coordinate grid (see mkMultiChipSystem).
 typedef 2 CHIPS_X;
-typedef 1 CHIPS_Y;
+typedef 2 CHIPS_Y;
 typedef TMul#(CHIPS_X, CHIPS_Y) NUM_CHIPS;
 
 typedef Int#(SCALAR_C) Scalar;

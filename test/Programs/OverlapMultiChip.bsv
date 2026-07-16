@@ -20,8 +20,9 @@ package OverlapMultiChip;
 // the InstructionEncoder. Step 2 (mkMultiChipSystemTest in src/System/MultiChipSystem.bsv)
 // loads instructions.hex and dispatches each config to the chip that owns its placement.
 //
-// Layout (GRID_N=2 => per-chip 7x8 with a 1-tile border ring; CHIPS_X=2, CHIPS_Y=1):
-//   chip 0 covers absolute x in [0,6], chip 1 covers absolute x in [7,13].
+// Layout (GRID_N=2 => per-chip 7x8 with a 1-tile border ring; grid is CHIPS_X=2, CHIPS_Y=2):
+//   This program uses only the BOTTOM row (chips 0 and 1); chips 2 and 3 stay idle and
+//   report finished immediately. chip 0 covers absolute x in [0,6], chip 1 covers x in [7,13].
 //   IO      abs (1..) -> chip 0 : local (2,1)  [IO tile 0]
 //   EGRESS  abs (6,4) -> chip 0 : east-border egress PMU (local (6,4))
 //   INGRESS abs (7,3) -> chip 1 : west-border ingress PMU (local (0,3)); passthrough bufferize

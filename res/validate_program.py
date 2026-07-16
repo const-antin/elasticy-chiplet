@@ -26,7 +26,7 @@ GRID_N = 2
 # grid of GRID_N tiles laid into one absolute coordinate space; each chip is offset by
 # (cx * per-chip-width, cy * per-chip-height).
 CHIPS_X = 2
-CHIPS_Y = 1
+CHIPS_Y = 2
 
 # ---------------------------------------------------------------------------
 # Fabric model  (mirrors ModernHeteroSystemImports.bsv for GRID_N)

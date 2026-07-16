@@ -239,7 +239,13 @@ module mkSchedulerCore#(
         GlobalPortID next_node = unpack(w_pick_gpid_bits);
         let allocated = findMappedResourceIdx(next_node.sid, presently_mapped);
         if (allocated matches tagged Valid .v) begin
-            `DEBUG_SCHEDULER_DISPLAY(("schedule_execute: node already allocated ", fshow(next_node)));
+            // The winning ready entry refers to a node that is already mapped (e.g. a
+            // duplicate/late request for a shared consumer reached from multiple ports, or a
+            // node that has already run). Drop the stale entry -- if we leave it in the ready
+            // FIFO it never dispatches, so is_finished (which requires all ready FIFOs empty)
+            // can never assert and the whole program hangs after all data has drained.
+            ready_fifos[idx].deq;
+            `DEBUG_SCHEDULER_DISPLAY(("schedule_execute: node already allocated, dropping stale ready entry ", fshow(next_node)));
         end else begin
             let sid_id = next_node.sid.id;
             case (configs.sub(truncate(sid_id))) matches
@@ -403,6 +409,26 @@ module mkSchedulerCore#(
     endfunction
 
     function Bool not_done(FIFOF#(SchedulerReadyEntry) f) = f.notEmpty;
+
+`ifndef SYNTHESIS
+    // Periodic breakdown of why a scheduler is not yet finished. Fires while started but
+    // not finished, so a stuck ready entry / order_waiting / promote_state shows up in the
+    // log with the owning chip offset and compute type -- the fast way to localize a hang
+    // after all data has drained.
+    Reg#(UInt#(32)) dbg_fin_ctr <- mkReg(0);
+    rule dbg_not_finished if (started);
+        dbg_fin_ctr <= dbg_fin_ctr + 1;
+        Bit#(num_resources) busy_bits = pack(readVReg(resource_busy));
+        Bit#(num_resources) ready_ne  = pack(map(not_done, ready_fifos));
+        Bool fin = (busy_bits == 0) && (ready_ne == 0)
+                   && (order_waiting_count == 0) && !isValid(promote_state);
+        if (!fin && pack(dbg_fin_ctr)[9:0] == 0)
+            $display("SCHED_NOTFIN ct=", fshow(my_compute_type),
+                     " off=(%0d,%0d) busy=%b readyNE=%b ow=%0d promote=%0d",
+                     x_off, y_off, busy_bits, ready_ne, order_waiting_count,
+                     isValid(promote_state) ? 1 : 0);
+    endrule
+`endif
 
     method Action write_config(config_type cfg, Bool is_ready) if (!started);
         UInt#(TLog#(num_slots)) id = truncate(getStreamID(cfg).id);
