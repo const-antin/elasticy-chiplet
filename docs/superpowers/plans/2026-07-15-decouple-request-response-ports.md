@@ -213,36 +213,54 @@ function DataWithTarget make_data(XLoc tx, YLoc ty, UInt#(16) s, PortID j);
 endfunction
 
 // Inject at source port 1, target (x=1,y=0) with pid=0; expect ejection on dest port 0.
+// IMPORTANT: the test must be BOUNDED (cycle budget) and NON-BLOCKING. The RED case
+// (before the rewrite) ejects the flit on dest port 1, so dst_p0 never fills — a
+// blocking `dst_p0.first` in the FSM would hang the sim forever (looks like a stall,
+// not a clean failure). Drain both dest ports in free-running rules, latch what
+// happened, and let a cycle-budgeted FSM decide pass/fail.
 module mkVCEjectPortDecoupleTest(Test);
     VCInterconnectIfc#(2, 2, 4) ic <- mkVCIC_EjectTest;
 
     FIFOF#(DataWithTarget)     src_p1 <- mkFIFOF;     // source node (1,1), output port 1
     FIFOF#(ChannelMessageBits) dst_p0 <- mkFIFOF;     // dest node (1,0), input port 0
-    FIFOF#(ChannelMessageBits) dst_p1 <- mkFIFOF;     // dest node (1,0), input port 1 (must stay empty)
+    FIFOF#(ChannelMessageBits) dst_p1 <- mkFIFOF;     // dest node (1,0), input port 1
 
     mkConnection(src_p1, ic.recv[1][1][1]);           // recv[y][x][port]
     mkConnection(ic.get[0][1][0], toPut(dst_p0));     // get[y][x][port]
     mkConnection(ic.get[0][1][1], toPut(dst_p1));
 
-    Reg#(Bool) got_on_p1 <- mkReg(False);
-    rule flag_wrong_port; if (dst_p1.notEmpty) got_on_p1 <= True; dst_p1.deq; endrule
+    Reg#(Bool)      sent        <- mkReg(False);
+    Reg#(Bool)      got_p0      <- mkReg(False);
+    Reg#(Bool)      got_p0_bad  <- mkReg(False);
+    Reg#(Bool)      got_p1      <- mkReg(False);
+    Reg#(UInt#(32)) cyc         <- mkReg(0);
+
+    rule do_send if (!sent); src_p1.enq(make_data(1, 0, 77, 0)); sent <= True; endrule   // -> node (1,0), pid=0
+    rule tick; cyc <= cyc + 1; endrule
+    rule drain_p0 if (dst_p0.notEmpty);
+        ChannelMessage x = unpack(dst_p0.first); dst_p0.deq;
+        got_p0 <= True;
+        if (x.id.sid.id != 77) got_p0_bad <= True;
+    endrule
+    rule drain_p1 if (dst_p1.notEmpty); dst_p1.deq; got_p1 <= True; endrule
 
     let fsm <- mkAutoFSM(seq
-        src_p1.enq(make_data(1, 0, 77, 0));           // -> node (1,0), pid=0
+        await(got_p0 || got_p1 || cyc > 2000);
         action
-            ChannelMessage x = unpack(dst_p0.first);
-            dst_p0.deq;
-            if (x.id.sid.id != 77) begin
-                $display("ERROR: got sid=%d on dest port 0, expected 77", x.id.sid.id);
+            if (got_p1) begin
+                $display("ERROR: flit ejected on dest port 1, not port 0");
                 test_failure();
+            end else if (!got_p0) begin
+                $display("ERROR: flit never arrived on dest port 0 within budget (wrong-port ejection?)");
+                test_failure();
+            end else if (got_p0_bad) begin
+                $display("ERROR: wrong sid on dest port 0");
+                test_failure();
+            end else begin
+                $display("VCEjectPortDecoupleTest PASSED");
+                test_success();
             end
         endaction
-        if (got_on_p1) begin
-            $display("ERROR: flit was ejected on dest port 1, not port 0");
-            test_failure();
-        end
-        $display("VCEjectPortDecoupleTest PASSED");
-        test_success();
     endseq);
 endmodule
 ```
@@ -255,7 +273,9 @@ Run:
 make lightning TOPFILE=test/Interconnect/VCEjectPortTest.bsv TOPMODULE=mkVCEjectPortDecoupleTest b_all
 ```
 
-Expected: FAIL. The flit ejects on dest port 1 (VC-based ejection: source port 1 → dest port 1), so `dst_p0` never receives it — the FSM stalls (no PASS printed) or `got_on_p1` triggers. This confirms the same-port restriction is still active.
+Expected: FAIL **cleanly and quickly** — the flit ejects on dest port 1 (VC-based ejection: source port 1 → dest port 1), so `drain_p1` latches `got_p1`, the FSM's `await` completes, and it prints `ERROR: flit ejected on dest port 1, not port 0` then `test_failure()`. This confirms the same-port restriction is still active. (The test is cycle-budgeted, so it never hangs — a hang would indicate a build/env problem, not RED.)
+
+Run the sim under a shell `timeout` so any unexpected hang returns control promptly instead of tripping a stall watchdog, e.g. prefix the run or use `make b_sim` after building. If a `make lightning ... b_all` runs silently for a long time, that is the first-time full interconnect compile (expected, ~1-3 min), not a hang.
 
 - [ ] **Step 3: Add the `geEj` ejection predicate helper**
 
