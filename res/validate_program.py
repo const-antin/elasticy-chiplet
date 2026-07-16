@@ -5,9 +5,8 @@ Pre-compilation validator for BSV compiled programs.
 Checks:
   1a) Placement type: config is placed on correct tile type for its group tag
   1b) Placement conflict: no two configs at the same (x,y) without distinct order_index
-  2)  Port matching: for every external target, targets[i].pid must equal i
-  3)  Parallel config sanity (n/m ranges, accum mutual exclusion)
-  4)  Dataflow: every configured (non-Invalid) unit's input port must have a
+  2)  Parallel config sanity (n/m ranges, accum mutual exclusion)
+  3)  Dataflow: every configured (non-Invalid) unit's input port must have a
       producer (an external target feeding it, or an upstream unit in the same
       group writing it). Catches dead units (e.g. a Printer tapping a port that
       nothing fills) that never receive an end token and hang the program.
@@ -432,24 +431,6 @@ def check_cross_edge_budget(configs, n):
     return errors
 
 
-def check_ports(configs):
-    errors = []
-    for cfg in configs:
-        self_sid = (cfg["stream_id"], cfg["compute_type"])
-        for t in cfg["targets"]:
-            target_sid = (t["target_sid"], t["target_type"])
-            if target_sid == self_sid:
-                continue
-            if t["pid"] != t["port_idx"]:
-                errors.append(
-                    f"ERROR [port] line {cfg['line']}: {cfg['name']} "
-                    f"targets[{t['port_idx']}] -> {t['target_type']}:{t['target_sid']} "
-                    f"with pid={t['pid']}, but must be pid={t['port_idx']} "
-                    f"(output port index must match input port)"
-                )
-    return errors
-
-
 # ---------------------------------------------------------------------------
 # Intra-group dataflow model
 #
@@ -799,7 +780,6 @@ def main():
 
     errors = (
         check_placements(configs, GRID_N)
-        + check_ports(configs)
         + check_parallel_configs(configs)
         + check_cross_edge_budget(configs, GRID_N)
         + check_unit_inputs(configs, text)

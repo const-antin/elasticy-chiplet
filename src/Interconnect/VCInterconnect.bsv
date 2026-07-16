@@ -245,6 +245,9 @@ module mkVCRouter4#(UInt#(32) x_int, UInt#(32) y_int) (VCRouterIfc#(data_t, 4))
         return fifo.notEmpty && chk(fifo.first);
     endfunction
 
+    // Eject predicate: flit is at this node AND targets ext-port j.
+    function Bool geEj(Integer j, VCFlit#(data_t) f) = gE(f) && (f.eject_port == fromInteger(j));
+
     function Action enq_by_vc(FIFOF#(VCFlit#(data_t)) f0, FIFOF#(VCFlit#(data_t)) f1,
                               FIFOF#(VCFlit#(data_t)) f2, FIFOF#(VCFlit#(data_t)) f3,
                               VCFlit#(data_t) flit);
@@ -522,67 +525,205 @@ module mkVCRouter4#(UInt#(32) x_int, UInt#(32) y_int) (VCRouterIfc#(data_t, 4))
     endrule
 
     // ==== Ext routing rules (single flit, both sublanes eligible) ====
+    // Ejection now selects by eject_port across ALL VC buffers (not VC-j only):
+    // route_to_ext_j ejects a flit iff gE(f) && f.eject_port == j.
+    function Bool geEj0(VCFlit#(data_t) f) = geEj(0, f);
+    function Bool geEj1(VCFlit#(data_t) f) = geEj(1, f);
+    function Bool geEj2(VCFlit#(data_t) f) = geEj(2, f);
+    function Bool geEj3(VCFlit#(data_t) f) = geEj(3, f);
 
     (* fire_when_enabled *)
-    rule route_to_ext_0 if (ne(l0a,gE)||ne(l0b,gE)||ne(r0a,gE)||ne(r0b,gE)||ne(t0a,gE)||ne(t0b,gE)||ne(b0a,gE)||ne(b0b,gE)||ne(e0,gE));
+    rule route_to_ext_0 if (
+        ne(t0a,geEj0)||ne(t0b,geEj0)||ne(t1a,geEj0)||ne(t1b,geEj0)||ne(t2a,geEj0)||ne(t2b,geEj0)||ne(t3a,geEj0)||ne(t3b,geEj0)||
+        ne(b0a,geEj0)||ne(b0b,geEj0)||ne(b1a,geEj0)||ne(b1b,geEj0)||ne(b2a,geEj0)||ne(b2b,geEj0)||ne(b3a,geEj0)||ne(b3b,geEj0)||
+        ne(l0a,geEj0)||ne(l0b,geEj0)||ne(l1a,geEj0)||ne(l1b,geEj0)||ne(l2a,geEj0)||ne(l2b,geEj0)||ne(l3a,geEj0)||ne(l3b,geEj0)||
+        ne(r0a,geEj0)||ne(r0b,geEj0)||ne(r1a,geEj0)||ne(r1b,geEj0)||ne(r2a,geEj0)||ne(r2b,geEj0)||ne(r3a,geEj0)||ne(r3b,geEj0)||
+        ne(e0,geEj0)||ne(e1,geEj0)||ne(e2,geEj0)||ne(e3,geEj0)
+    );
         VCFlit#(data_t) d = ?; Bit#(6) s = ?;
-        if      (ne(l0a,gE)) begin d=l0a.first; s=16; end
-        else if (ne(l0b,gE)) begin d=l0b.first; s=17; end
-        else if (ne(r0a,gE)) begin d=r0a.first; s=24; end
-        else if (ne(r0b,gE)) begin d=r0b.first; s=25; end
-        else if (ne(t0a,gE)) begin d=t0a.first; s=0;  end
-        else if (ne(t0b,gE)) begin d=t0b.first; s=1;  end
-        else if (ne(b0a,gE)) begin d=b0a.first; s=8;  end
-        else if (ne(b0b,gE)) begin d=b0b.first; s=9;  end
-        else if (ne(e0,gE))  begin d=e0.first;  s=32; end
+        if      (ne(t0a,geEj0)) begin d=t0a.first; s=0;  end
+        else if (ne(t0b,geEj0)) begin d=t0b.first; s=1;  end
+        else if (ne(t1a,geEj0)) begin d=t1a.first; s=2;  end
+        else if (ne(t1b,geEj0)) begin d=t1b.first; s=3;  end
+        else if (ne(t2a,geEj0)) begin d=t2a.first; s=4;  end
+        else if (ne(t2b,geEj0)) begin d=t2b.first; s=5;  end
+        else if (ne(t3a,geEj0)) begin d=t3a.first; s=6;  end
+        else if (ne(t3b,geEj0)) begin d=t3b.first; s=7;  end
+        else if (ne(b0a,geEj0)) begin d=b0a.first; s=8;  end
+        else if (ne(b0b,geEj0)) begin d=b0b.first; s=9;  end
+        else if (ne(b1a,geEj0)) begin d=b1a.first; s=10; end
+        else if (ne(b1b,geEj0)) begin d=b1b.first; s=11; end
+        else if (ne(b2a,geEj0)) begin d=b2a.first; s=12; end
+        else if (ne(b2b,geEj0)) begin d=b2b.first; s=13; end
+        else if (ne(b3a,geEj0)) begin d=b3a.first; s=14; end
+        else if (ne(b3b,geEj0)) begin d=b3b.first; s=15; end
+        else if (ne(l0a,geEj0)) begin d=l0a.first; s=16; end
+        else if (ne(l0b,geEj0)) begin d=l0b.first; s=17; end
+        else if (ne(l1a,geEj0)) begin d=l1a.first; s=18; end
+        else if (ne(l1b,geEj0)) begin d=l1b.first; s=19; end
+        else if (ne(l2a,geEj0)) begin d=l2a.first; s=20; end
+        else if (ne(l2b,geEj0)) begin d=l2b.first; s=21; end
+        else if (ne(l3a,geEj0)) begin d=l3a.first; s=22; end
+        else if (ne(l3b,geEj0)) begin d=l3b.first; s=23; end
+        else if (ne(r0a,geEj0)) begin d=r0a.first; s=24; end
+        else if (ne(r0b,geEj0)) begin d=r0b.first; s=25; end
+        else if (ne(r1a,geEj0)) begin d=r1a.first; s=26; end
+        else if (ne(r1b,geEj0)) begin d=r1b.first; s=27; end
+        else if (ne(r2a,geEj0)) begin d=r2a.first; s=28; end
+        else if (ne(r2b,geEj0)) begin d=r2b.first; s=29; end
+        else if (ne(r3a,geEj0)) begin d=r3a.first; s=30; end
+        else if (ne(r3b,geEj0)) begin d=r3b.first; s=31; end
+        else if (ne(e0,geEj0))  begin d=e0.first;  s=32; end
+        else if (ne(e1,geEj0))  begin d=e1.first;  s=33; end
+        else if (ne(e2,geEj0))  begin d=e2.first;  s=34; end
+        else if (ne(e3,geEj0))  begin d=e3.first;  s=35; end
         out_ext0_rw.wset(d);
         out_ext0_sel.wset(s);
     endrule
 
     (* fire_when_enabled *)
-    rule route_to_ext_1 if (ne(l1a,gE)||ne(l1b,gE)||ne(r1a,gE)||ne(r1b,gE)||ne(t1a,gE)||ne(t1b,gE)||ne(b1a,gE)||ne(b1b,gE)||ne(e1,gE));
+    rule route_to_ext_1 if (
+        ne(t0a,geEj1)||ne(t0b,geEj1)||ne(t1a,geEj1)||ne(t1b,geEj1)||ne(t2a,geEj1)||ne(t2b,geEj1)||ne(t3a,geEj1)||ne(t3b,geEj1)||
+        ne(b0a,geEj1)||ne(b0b,geEj1)||ne(b1a,geEj1)||ne(b1b,geEj1)||ne(b2a,geEj1)||ne(b2b,geEj1)||ne(b3a,geEj1)||ne(b3b,geEj1)||
+        ne(l0a,geEj1)||ne(l0b,geEj1)||ne(l1a,geEj1)||ne(l1b,geEj1)||ne(l2a,geEj1)||ne(l2b,geEj1)||ne(l3a,geEj1)||ne(l3b,geEj1)||
+        ne(r0a,geEj1)||ne(r0b,geEj1)||ne(r1a,geEj1)||ne(r1b,geEj1)||ne(r2a,geEj1)||ne(r2b,geEj1)||ne(r3a,geEj1)||ne(r3b,geEj1)||
+        ne(e0,geEj1)||ne(e1,geEj1)||ne(e2,geEj1)||ne(e3,geEj1)
+    );
         VCFlit#(data_t) d = ?; Bit#(6) s = ?;
-        if      (ne(l1a,gE)) begin d=l1a.first; s=18; end
-        else if (ne(l1b,gE)) begin d=l1b.first; s=19; end
-        else if (ne(r1a,gE)) begin d=r1a.first; s=26; end
-        else if (ne(r1b,gE)) begin d=r1b.first; s=27; end
-        else if (ne(t1a,gE)) begin d=t1a.first; s=2;  end
-        else if (ne(t1b,gE)) begin d=t1b.first; s=3;  end
-        else if (ne(b1a,gE)) begin d=b1a.first; s=10; end
-        else if (ne(b1b,gE)) begin d=b1b.first; s=11; end
-        else if (ne(e1,gE))  begin d=e1.first;  s=33; end
+        if      (ne(t0a,geEj1)) begin d=t0a.first; s=0;  end
+        else if (ne(t0b,geEj1)) begin d=t0b.first; s=1;  end
+        else if (ne(t1a,geEj1)) begin d=t1a.first; s=2;  end
+        else if (ne(t1b,geEj1)) begin d=t1b.first; s=3;  end
+        else if (ne(t2a,geEj1)) begin d=t2a.first; s=4;  end
+        else if (ne(t2b,geEj1)) begin d=t2b.first; s=5;  end
+        else if (ne(t3a,geEj1)) begin d=t3a.first; s=6;  end
+        else if (ne(t3b,geEj1)) begin d=t3b.first; s=7;  end
+        else if (ne(b0a,geEj1)) begin d=b0a.first; s=8;  end
+        else if (ne(b0b,geEj1)) begin d=b0b.first; s=9;  end
+        else if (ne(b1a,geEj1)) begin d=b1a.first; s=10; end
+        else if (ne(b1b,geEj1)) begin d=b1b.first; s=11; end
+        else if (ne(b2a,geEj1)) begin d=b2a.first; s=12; end
+        else if (ne(b2b,geEj1)) begin d=b2b.first; s=13; end
+        else if (ne(b3a,geEj1)) begin d=b3a.first; s=14; end
+        else if (ne(b3b,geEj1)) begin d=b3b.first; s=15; end
+        else if (ne(l0a,geEj1)) begin d=l0a.first; s=16; end
+        else if (ne(l0b,geEj1)) begin d=l0b.first; s=17; end
+        else if (ne(l1a,geEj1)) begin d=l1a.first; s=18; end
+        else if (ne(l1b,geEj1)) begin d=l1b.first; s=19; end
+        else if (ne(l2a,geEj1)) begin d=l2a.first; s=20; end
+        else if (ne(l2b,geEj1)) begin d=l2b.first; s=21; end
+        else if (ne(l3a,geEj1)) begin d=l3a.first; s=22; end
+        else if (ne(l3b,geEj1)) begin d=l3b.first; s=23; end
+        else if (ne(r0a,geEj1)) begin d=r0a.first; s=24; end
+        else if (ne(r0b,geEj1)) begin d=r0b.first; s=25; end
+        else if (ne(r1a,geEj1)) begin d=r1a.first; s=26; end
+        else if (ne(r1b,geEj1)) begin d=r1b.first; s=27; end
+        else if (ne(r2a,geEj1)) begin d=r2a.first; s=28; end
+        else if (ne(r2b,geEj1)) begin d=r2b.first; s=29; end
+        else if (ne(r3a,geEj1)) begin d=r3a.first; s=30; end
+        else if (ne(r3b,geEj1)) begin d=r3b.first; s=31; end
+        else if (ne(e0,geEj1))  begin d=e0.first;  s=32; end
+        else if (ne(e1,geEj1))  begin d=e1.first;  s=33; end
+        else if (ne(e2,geEj1))  begin d=e2.first;  s=34; end
+        else if (ne(e3,geEj1))  begin d=e3.first;  s=35; end
         out_ext1_rw.wset(d);
         out_ext1_sel.wset(s);
     endrule
 
     (* fire_when_enabled *)
-    rule route_to_ext_2 if (ne(l2a,gE)||ne(l2b,gE)||ne(r2a,gE)||ne(r2b,gE)||ne(t2a,gE)||ne(t2b,gE)||ne(b2a,gE)||ne(b2b,gE)||ne(e2,gE));
+    rule route_to_ext_2 if (
+        ne(t0a,geEj2)||ne(t0b,geEj2)||ne(t1a,geEj2)||ne(t1b,geEj2)||ne(t2a,geEj2)||ne(t2b,geEj2)||ne(t3a,geEj2)||ne(t3b,geEj2)||
+        ne(b0a,geEj2)||ne(b0b,geEj2)||ne(b1a,geEj2)||ne(b1b,geEj2)||ne(b2a,geEj2)||ne(b2b,geEj2)||ne(b3a,geEj2)||ne(b3b,geEj2)||
+        ne(l0a,geEj2)||ne(l0b,geEj2)||ne(l1a,geEj2)||ne(l1b,geEj2)||ne(l2a,geEj2)||ne(l2b,geEj2)||ne(l3a,geEj2)||ne(l3b,geEj2)||
+        ne(r0a,geEj2)||ne(r0b,geEj2)||ne(r1a,geEj2)||ne(r1b,geEj2)||ne(r2a,geEj2)||ne(r2b,geEj2)||ne(r3a,geEj2)||ne(r3b,geEj2)||
+        ne(e0,geEj2)||ne(e1,geEj2)||ne(e2,geEj2)||ne(e3,geEj2)
+    );
         VCFlit#(data_t) d = ?; Bit#(6) s = ?;
-        if      (ne(l2a,gE)) begin d=l2a.first; s=20; end
-        else if (ne(l2b,gE)) begin d=l2b.first; s=21; end
-        else if (ne(r2a,gE)) begin d=r2a.first; s=28; end
-        else if (ne(r2b,gE)) begin d=r2b.first; s=29; end
-        else if (ne(t2a,gE)) begin d=t2a.first; s=4;  end
-        else if (ne(t2b,gE)) begin d=t2b.first; s=5;  end
-        else if (ne(b2a,gE)) begin d=b2a.first; s=12; end
-        else if (ne(b2b,gE)) begin d=b2b.first; s=13; end
-        else if (ne(e2,gE))  begin d=e2.first;  s=34; end
+        if      (ne(t0a,geEj2)) begin d=t0a.first; s=0;  end
+        else if (ne(t0b,geEj2)) begin d=t0b.first; s=1;  end
+        else if (ne(t1a,geEj2)) begin d=t1a.first; s=2;  end
+        else if (ne(t1b,geEj2)) begin d=t1b.first; s=3;  end
+        else if (ne(t2a,geEj2)) begin d=t2a.first; s=4;  end
+        else if (ne(t2b,geEj2)) begin d=t2b.first; s=5;  end
+        else if (ne(t3a,geEj2)) begin d=t3a.first; s=6;  end
+        else if (ne(t3b,geEj2)) begin d=t3b.first; s=7;  end
+        else if (ne(b0a,geEj2)) begin d=b0a.first; s=8;  end
+        else if (ne(b0b,geEj2)) begin d=b0b.first; s=9;  end
+        else if (ne(b1a,geEj2)) begin d=b1a.first; s=10; end
+        else if (ne(b1b,geEj2)) begin d=b1b.first; s=11; end
+        else if (ne(b2a,geEj2)) begin d=b2a.first; s=12; end
+        else if (ne(b2b,geEj2)) begin d=b2b.first; s=13; end
+        else if (ne(b3a,geEj2)) begin d=b3a.first; s=14; end
+        else if (ne(b3b,geEj2)) begin d=b3b.first; s=15; end
+        else if (ne(l0a,geEj2)) begin d=l0a.first; s=16; end
+        else if (ne(l0b,geEj2)) begin d=l0b.first; s=17; end
+        else if (ne(l1a,geEj2)) begin d=l1a.first; s=18; end
+        else if (ne(l1b,geEj2)) begin d=l1b.first; s=19; end
+        else if (ne(l2a,geEj2)) begin d=l2a.first; s=20; end
+        else if (ne(l2b,geEj2)) begin d=l2b.first; s=21; end
+        else if (ne(l3a,geEj2)) begin d=l3a.first; s=22; end
+        else if (ne(l3b,geEj2)) begin d=l3b.first; s=23; end
+        else if (ne(r0a,geEj2)) begin d=r0a.first; s=24; end
+        else if (ne(r0b,geEj2)) begin d=r0b.first; s=25; end
+        else if (ne(r1a,geEj2)) begin d=r1a.first; s=26; end
+        else if (ne(r1b,geEj2)) begin d=r1b.first; s=27; end
+        else if (ne(r2a,geEj2)) begin d=r2a.first; s=28; end
+        else if (ne(r2b,geEj2)) begin d=r2b.first; s=29; end
+        else if (ne(r3a,geEj2)) begin d=r3a.first; s=30; end
+        else if (ne(r3b,geEj2)) begin d=r3b.first; s=31; end
+        else if (ne(e0,geEj2))  begin d=e0.first;  s=32; end
+        else if (ne(e1,geEj2))  begin d=e1.first;  s=33; end
+        else if (ne(e2,geEj2))  begin d=e2.first;  s=34; end
+        else if (ne(e3,geEj2))  begin d=e3.first;  s=35; end
         out_ext2_rw.wset(d);
         out_ext2_sel.wset(s);
     endrule
 
     (* fire_when_enabled *)
-    rule route_to_ext_3 if (ne(l3a,gE)||ne(l3b,gE)||ne(r3a,gE)||ne(r3b,gE)||ne(t3a,gE)||ne(t3b,gE)||ne(b3a,gE)||ne(b3b,gE)||ne(e3,gE));
+    rule route_to_ext_3 if (
+        ne(t0a,geEj3)||ne(t0b,geEj3)||ne(t1a,geEj3)||ne(t1b,geEj3)||ne(t2a,geEj3)||ne(t2b,geEj3)||ne(t3a,geEj3)||ne(t3b,geEj3)||
+        ne(b0a,geEj3)||ne(b0b,geEj3)||ne(b1a,geEj3)||ne(b1b,geEj3)||ne(b2a,geEj3)||ne(b2b,geEj3)||ne(b3a,geEj3)||ne(b3b,geEj3)||
+        ne(l0a,geEj3)||ne(l0b,geEj3)||ne(l1a,geEj3)||ne(l1b,geEj3)||ne(l2a,geEj3)||ne(l2b,geEj3)||ne(l3a,geEj3)||ne(l3b,geEj3)||
+        ne(r0a,geEj3)||ne(r0b,geEj3)||ne(r1a,geEj3)||ne(r1b,geEj3)||ne(r2a,geEj3)||ne(r2b,geEj3)||ne(r3a,geEj3)||ne(r3b,geEj3)||
+        ne(e0,geEj3)||ne(e1,geEj3)||ne(e2,geEj3)||ne(e3,geEj3)
+    );
         VCFlit#(data_t) d = ?; Bit#(6) s = ?;
-        if      (ne(l3a,gE)) begin d=l3a.first; s=22; end
-        else if (ne(l3b,gE)) begin d=l3b.first; s=23; end
-        else if (ne(r3a,gE)) begin d=r3a.first; s=30; end
-        else if (ne(r3b,gE)) begin d=r3b.first; s=31; end
-        else if (ne(t3a,gE)) begin d=t3a.first; s=6;  end
-        else if (ne(t3b,gE)) begin d=t3b.first; s=7;  end
-        else if (ne(b3a,gE)) begin d=b3a.first; s=14; end
-        else if (ne(b3b,gE)) begin d=b3b.first; s=15; end
-        else if (ne(e3,gE))  begin d=e3.first;  s=35; end
+        if      (ne(t0a,geEj3)) begin d=t0a.first; s=0;  end
+        else if (ne(t0b,geEj3)) begin d=t0b.first; s=1;  end
+        else if (ne(t1a,geEj3)) begin d=t1a.first; s=2;  end
+        else if (ne(t1b,geEj3)) begin d=t1b.first; s=3;  end
+        else if (ne(t2a,geEj3)) begin d=t2a.first; s=4;  end
+        else if (ne(t2b,geEj3)) begin d=t2b.first; s=5;  end
+        else if (ne(t3a,geEj3)) begin d=t3a.first; s=6;  end
+        else if (ne(t3b,geEj3)) begin d=t3b.first; s=7;  end
+        else if (ne(b0a,geEj3)) begin d=b0a.first; s=8;  end
+        else if (ne(b0b,geEj3)) begin d=b0b.first; s=9;  end
+        else if (ne(b1a,geEj3)) begin d=b1a.first; s=10; end
+        else if (ne(b1b,geEj3)) begin d=b1b.first; s=11; end
+        else if (ne(b2a,geEj3)) begin d=b2a.first; s=12; end
+        else if (ne(b2b,geEj3)) begin d=b2b.first; s=13; end
+        else if (ne(b3a,geEj3)) begin d=b3a.first; s=14; end
+        else if (ne(b3b,geEj3)) begin d=b3b.first; s=15; end
+        else if (ne(l0a,geEj3)) begin d=l0a.first; s=16; end
+        else if (ne(l0b,geEj3)) begin d=l0b.first; s=17; end
+        else if (ne(l1a,geEj3)) begin d=l1a.first; s=18; end
+        else if (ne(l1b,geEj3)) begin d=l1b.first; s=19; end
+        else if (ne(l2a,geEj3)) begin d=l2a.first; s=20; end
+        else if (ne(l2b,geEj3)) begin d=l2b.first; s=21; end
+        else if (ne(l3a,geEj3)) begin d=l3a.first; s=22; end
+        else if (ne(l3b,geEj3)) begin d=l3b.first; s=23; end
+        else if (ne(r0a,geEj3)) begin d=r0a.first; s=24; end
+        else if (ne(r0b,geEj3)) begin d=r0b.first; s=25; end
+        else if (ne(r1a,geEj3)) begin d=r1a.first; s=26; end
+        else if (ne(r1b,geEj3)) begin d=r1b.first; s=27; end
+        else if (ne(r2a,geEj3)) begin d=r2a.first; s=28; end
+        else if (ne(r2b,geEj3)) begin d=r2b.first; s=29; end
+        else if (ne(r3a,geEj3)) begin d=r3a.first; s=30; end
+        else if (ne(r3b,geEj3)) begin d=r3b.first; s=31; end
+        else if (ne(e0,geEj3))  begin d=e0.first;  s=32; end
+        else if (ne(e1,geEj3))  begin d=e1.first;  s=33; end
+        else if (ne(e2,geEj3))  begin d=e2.first;  s=34; end
+        else if (ne(e3,geEj3))  begin d=e3.first;  s=35; end
         out_ext3_rw.wset(d);
         out_ext3_sel.wset(s);
     endrule
@@ -779,8 +920,11 @@ module mkVCInputUnit#(Integer initial_credit, Int#(32) x, Int#(32) y, Int#(32) c
 
     method ActionValue#(VCDataFlit) get_next();
         data_in.deq;
+        ChannelMessage cm = unpack(data_in.first.data);
         return VCDataFlit {
-            vc: vc_id, data: data_in.first.data,
+            vc: vc_id,                        // source output port i (unchanged)
+            eject_port: pack(cm.id.pid),      // destination input port j = target gpid.pid
+            data: data_in.first.data,
             src_x: xl, src_y: yl,
             x: data_in.first.x, y: data_in.first.y
         };
@@ -857,7 +1001,9 @@ module mkVCOutputUnit#(Int#(32) x, Int#(32) y, Integer num_credits, UInt#(32) ch
             (src_y < chip_y0) || (src_y >= chip_y0 + chip_h);
         if (!vc_data_is_credit_free(data.data) && !off_chip_source)
             credit_fifo.enq(VCCreditFlit {
-                vc: vc_id, src_x: xl, src_y: yl,
+                vc: vc_id,
+                eject_port: data.vc,   // return credit to the source's output port i (data flit's vc)
+                src_x: xl, src_y: yl,
                 x: data.src_x, y: data.src_y, data: ?
             });
         stats_active <= True;

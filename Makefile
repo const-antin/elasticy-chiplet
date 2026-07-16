@@ -45,6 +45,10 @@ test_bsv_pmu_multiset:
 .PHONY: test_bsv_pmu_all
 test_bsv_pmu_all: test_bsv_pmu test_bsv_pmu_multiset
 
+.PHONY: test_pmu0_retile_repro
+test_pmu0_retile_repro:
+	$(MAKE) TOPFILE=test/SMU/PMU0RetileReproTest.bsv TOPMODULE=mkPMU0RetileReproTest b_all
+
 .PHONY: test_switchbox
 test_switchbox:
 	$(MAKE) TOPFILE=test/Interconnect/SwitchBoxTest.bsv TOPMODULE=mkSwitchBoxTest b_all
