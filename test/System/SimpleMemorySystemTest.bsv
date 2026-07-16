@@ -29,8 +29,6 @@ module mkSimpleMemorySystemTest(Test);
     Vector#(NUM_PMUS_X, Vector#(NUM_PMUS_Y, FIFOF#(ChannelMessage))) neighbor_in <- replicateM(replicateM(mkFIFOF));
     Vector#(NUM_PMUS_X, Vector#(NUM_PMUS_Y, SendCommitToFIFOF#(DataWithPTarget))) neighborOutAdapter <- replicateM(replicateM(mkFIFOFToSendCommitDataWithPTarget));
 
-    OffChipCreditHubIfc oc_hub <- mkOffChipCreditMultiBypass;
-
     for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PMUS_Y)); i = i + 1) begin
         for (Int#(32) j = 0; j < fromInteger(valueOf(NUM_PMUS_X)); j = j + 1) begin
             mkConnection(neighbor_interconnect.get[i][j], neighbor_in[i][j]);
@@ -40,7 +38,14 @@ module mkSimpleMemorySystemTest(Test);
 
     for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PMUS_Y)); i = i + 1) begin
         for (Int#(32) j = 0; j < fromInteger(valueOf(NUM_PMUS_X)); j = j + 1) begin
-            mmu_units[i][j] <- mkMemoryUnit(mmu_in[i][j], mmu_out[i][j], my_id[i][j], i, j, 0, neighbor_in[i][j], neighborOutAdapter[i][j].fifof, replicate(False), oc_hub, 0);
+            mmu_units[i][j] <- mkMemoryUnit(mmu_in[i][j], mmu_out[i][j], my_id[i][j], i, j, 0, neighbor_in[i][j], neighborOutAdapter[i][j].fifof, replicate(False));
+
+            // Every PMU always gets its off-chip credits (no bandwidth contention to arbitrate).
+            (* no_implicit_conditions, fire_when_enabled *)
+            rule grant_offchip_credits;
+                mmu_units[i][j].offchip_read_credit_grant(True);
+                mmu_units[i][j].offchip_write_credit_grant(True);
+            endrule
         end
     end
 

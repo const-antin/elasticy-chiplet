@@ -20,8 +20,14 @@ module mkReconfigurableMemoryUnitTest(Test);
     FIFOF#(ChannelMessageBits) neighbor_in <- mkFIFOF;
     FIFOF#(ChannelMessageBits) neighbor_out <- mkFIFOF;
 
-    OffChipCreditHubIfc oc_hub <- mkOffChipCreditMultiBypass;
-    let memory_unit <- mkMemoryUnit(input_fifos, output_fifos, my_id, 0, 0, 0, neighbor_in, neighbor_out, replicate(False), oc_hub, 0);
+    let memory_unit <- mkMemoryUnit(input_fifos, output_fifos, my_id, 0, 0, 0, neighbor_in, neighbor_out, replicate(False));
+
+    // A lone PMU always gets its off-chip credits (no bandwidth contention to arbitrate).
+    (* no_implicit_conditions, fire_when_enabled *)
+    rule grant_offchip_credits;
+        memory_unit.offchip_read_credit_grant(True);
+        memory_unit.offchip_write_credit_grant(True);
+    endrule
 
     let fsm <- mkAutoFSM(
         seq

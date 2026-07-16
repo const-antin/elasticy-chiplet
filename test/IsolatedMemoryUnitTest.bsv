@@ -18,8 +18,14 @@ module mkIsolatedMemoryUnitTest(Test);
     FIFOF#(ChannelMessageBits) neighbor_in <- mkFIFOF;
     FIFOF#(ChannelMessageBits) neighbor_out <- mkFIFOF;
     Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Valid GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 });
-    OffChipCreditHubIfc oc_hub <- mkOffChipCreditMultiBypass;
-    let memory_unit <- mkMemoryUnit(fifos_in, fifos_out, my_id, 0, 0, 0, neighbor_in, neighbor_out, replicate(False), oc_hub, 0);
+    let memory_unit <- mkMemoryUnit(fifos_in, fifos_out, my_id, 0, 0, 0, neighbor_in, neighbor_out, replicate(False));
+
+    // A lone PMU always gets its off-chip credits (no bandwidth contention to arbitrate).
+    (* no_implicit_conditions, fire_when_enabled *)
+    rule grant_offchip_credits;
+        memory_unit.offchip_read_credit_grant(True);
+        memory_unit.offchip_write_credit_grant(True);
+    endrule
 
     rule tk_loopback;
         ChannelMessage tk = unpack(fifos_out[0].first);
