@@ -20,6 +20,10 @@ typedef 1 OFFCHIP_WRITE_OC_TILE_CREDITS;
 typedef TAdd#(TMul#(2, GRID_N), 1) HETERO_IC_WIDTH;
 typedef TAdd#(TMul#(2, GRID_N), 2) HETERO_IC_HEIGHT;
 
+// Total absolute-coordinate extent of the multi-chip grid (CHIPS_X x CHIPS_Y tiles).
+typedef TMul#(CHIPS_X, HETERO_IC_WIDTH)  TOTAL_IC_WIDTH;
+typedef TMul#(CHIPS_Y, HETERO_IC_HEIGHT) TOTAL_IC_HEIGHT;
+
 typedef TAdd#(NUM_IO, TAdd#(NUM_CU, TAdd#(NUM_MMU, NUM_PMU))) NUM_RESOURCES;
 typedef 4  NUM_PAGE_SIZE;
 typedef 800 NUM_TOTAL_PAGES;

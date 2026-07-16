@@ -61,33 +61,33 @@ function Vector#(NUM_PMU, Tuple2#(XLoc, YLoc)) pmuCoordVec();
 endfunction
 
 (* synthesize *)
-module mkIOScheduler(Scheduler#(NUM_IO, MAX_STREAM_IDS_PER_TYPE, ReconfigurableIO_3META_Config));
+module mkIOScheduler#(UInt#(32) x_off, UInt#(32) y_off)(Scheduler#(NUM_IO, MAX_STREAM_IDS_PER_TYPE, ReconfigurableIO_3META_Config));
     let sc <- mkSchedulerCore(
-        io_id_to_coords, io_coords_to_id, ComputeType_IO
+        x_off, y_off, io_id_to_coords, io_coords_to_id, ComputeType_IO
     );
     return sc;
 endmodule
 
 (* synthesize *)
-module mkCUScheduler(Scheduler#(NUM_CU, MAX_STREAM_IDS_PER_TYPE, ReconfigurableCOMPUTE_DIRECT_Config));
+module mkCUScheduler#(UInt#(32) x_off, UInt#(32) y_off)(Scheduler#(NUM_CU, MAX_STREAM_IDS_PER_TYPE, ReconfigurableCOMPUTE_DIRECT_Config));
     let sc <- mkSchedulerCore(
-        cu_id_to_coords, cu_coords_to_id, ComputeType_CU
+        x_off, y_off, cu_id_to_coords, cu_coords_to_id, ComputeType_CU
     );
     return sc;
 endmodule
 
 (* synthesize *)
-module mkMMUScheduler(Scheduler#(NUM_MMU, MAX_STREAM_IDS_PER_TYPE, ReconfigurableMATMUL_0PRE_0POST_Config));
+module mkMMUScheduler#(UInt#(32) x_off, UInt#(32) y_off)(Scheduler#(NUM_MMU, MAX_STREAM_IDS_PER_TYPE, ReconfigurableMATMUL_0PRE_0POST_Config));
     let sc <- mkSchedulerCore(
-        mmu_id_to_coords, mmu_coords_to_id, ComputeType_MMU
+        x_off, y_off, mmu_id_to_coords, mmu_coords_to_id, ComputeType_MMU
     );
     return sc;
 endmodule
 
 (* synthesize *)
-module mkPMUScheduler(Scheduler#(NUM_PMU, MAX_STREAM_IDS_PER_TYPE, ReconfigurablePMU_3META_COMPUTE_Config));
+module mkPMUScheduler#(UInt#(32) x_off, UInt#(32) y_off)(Scheduler#(NUM_PMU, MAX_STREAM_IDS_PER_TYPE, ReconfigurablePMU_3META_COMPUTE_Config));
     let sc <- mkSchedulerCore(
-        pmu_id_to_coords, pmu_coords_to_id, ComputeType_PMU
+        x_off, y_off, pmu_id_to_coords, pmu_coords_to_id, ComputeType_PMU
     );
     return sc;
 endmodule

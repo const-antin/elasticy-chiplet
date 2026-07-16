@@ -111,7 +111,7 @@ module mkSwitchBoxFullTest(Empty);
 
     // ---- Helpers ----
     function VCFlit#(ChannelMessageBits) mk(VCID vc, XLoc sx, YLoc sy, XLoc dx, YLoc dy);
-        return VCFlit { vc: vc, src_x: sx, src_y: sy, x: dx, y: dy, data: 0 };
+        return VCFlit { vc: vc, eject_port: vc, src_x: sx, src_y: sy, x: dx, y: dy, data: 0 };
     endfunction
 
     let fsm <- mkAutoFSM(seq

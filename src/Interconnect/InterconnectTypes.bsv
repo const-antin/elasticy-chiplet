@@ -28,7 +28,8 @@ typedef Flit#(Credit) CreditFlit;
 typedef Bit#(TLog#(NUM_PORTS)) VCID;
 
 typedef struct {
-    VCID vc;
+    VCID vc;         // source output port i: owns source-side credit counter + mesh buffer lane
+    VCID eject_port; // destination input port j: which ext-port to eject on at the destination node
     XLoc src_x;
     YLoc src_y;
     XLoc x;

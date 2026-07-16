@@ -62,7 +62,7 @@ module mkVCTile2x2#(Integer initial_credit, Integer x_offset, Integer y_offset)
             for (Int#(32) p = 0; p < 4; p = p + 1) begin
                 VCID vc = truncate(pack(p));
                 Bit#(4) pid = truncate(pack(p));
-                input_units[y][x][p] <- mkVCInputUnit(initial_credit, gx, gy, vc, pid);
+                input_units[y][x][p] <- mkVCInputUnit(initial_credit, gx, gy, 0, 0, vc, pid);
                 output_units[y][x][p] <- mkVCOutputUnit(gx, gy, initial_credit, vc, pid);
 
                 rule connect_iu_to_dr;
@@ -309,7 +309,7 @@ module mkTiledVCInterconnect5x4#(Integer initial_credit) (VCInterconnectIfc#(5, 
         for (Int#(32) p = 0; p < 4; p = p + 1) begin
             VCID vc = truncate(pack(p));
             Bit#(4) pid = truncate(pack(p));
-            col4_iu[y][p] <- mkVCInputUnit(initial_credit, 4, y, vc, pid);
+            col4_iu[y][p] <- mkVCInputUnit(initial_credit, 4, y, 0, 0, vc, pid);
             col4_ou[y][p] <- mkVCOutputUnit(4, y, initial_credit, vc, pid);
 
             rule connect_iu_to_dr;

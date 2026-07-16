@@ -5,9 +5,8 @@ Pre-compilation validator for BSV compiled programs.
 Checks:
   1a) Placement type: config is placed on correct tile type for its group tag
   1b) Placement conflict: no two configs at the same (x,y) without distinct order_index
-  2)  Port matching: for every external target, targets[i].pid must equal i
-  3)  Parallel config sanity (n/m ranges, accum mutual exclusion)
-  4)  Dataflow: every configured (non-Invalid) unit's input port must have a
+  2)  Parallel config sanity (n/m ranges, accum mutual exclusion)
+  3)  Dataflow: every configured (non-Invalid) unit's input port must have a
       producer (an external target feeding it, or an upstream unit in the same
       group writing it). Catches dead units (e.g. a Printer tapping a port that
       nothing fills) that never receive an end token and hang the program.
@@ -20,11 +19,36 @@ import sys
 import os
 from collections import defaultdict
 
-GRID_N = 4
+GRID_N = 2
+
+# Multi-chip arrangement (mirrors Parameters.bsv). The fabric is a CHIPS_X x CHIPS_Y
+# grid of GRID_N tiles laid into one absolute coordinate space; each chip is offset by
+# (cx * per-chip-width, cy * per-chip-height).
+CHIPS_X = 2
+CHIPS_Y = 1
 
 # ---------------------------------------------------------------------------
 # Fabric model  (mirrors ModernHeteroSystemImports.bsv for GRID_N)
 # ---------------------------------------------------------------------------
+
+def per_chip_width(n):
+    return 2 * n + 1
+
+
+def per_chip_height(n):
+    return 2 * n + 2
+
+
+def expand_multichip(base_coords, n):
+    """Replicate per-chip local coords across the CHIPS_X x CHIPS_Y chip grid."""
+    w = per_chip_width(n)
+    h = per_chip_height(n)
+    out = set()
+    for (x, y) in base_coords:
+        for cx in range(CHIPS_X):
+            for cy in range(CHIPS_Y):
+                out.add((x + cx * w, y + cy * h))
+    return out
 
 def gen_io_coords(n):
     coords = set()
@@ -247,10 +271,10 @@ def parse_configs(text):
 def check_placements(configs, n):
     errors = []
     valid = {
-        "IO":  gen_io_coords(n),
-        "PMU": gen_pmu_coords(n),
-        "MMU": gen_mmu_coords(n),
-        "CU":  gen_cu_coords(n),
+        "IO":  expand_multichip(gen_io_coords(n), n),
+        "PMU": expand_multichip(gen_pmu_coords(n), n),
+        "MMU": expand_multichip(gen_mmu_coords(n), n),
+        "CU":  expand_multichip(gen_cu_coords(n), n),
     }
     coord_types = {}
     for tile_type, coords in valid.items():
@@ -323,24 +347,6 @@ def check_parallel_configs(configs):
                 errors.append(
                     f"ERROR [parallel] {label}: parallel mode (n={n}, m={m}) "
                     f"is mutually exclusive with accum_rank"
-                )
-    return errors
-
-
-def check_ports(configs):
-    errors = []
-    for cfg in configs:
-        self_sid = (cfg["stream_id"], cfg["compute_type"])
-        for t in cfg["targets"]:
-            target_sid = (t["target_sid"], t["target_type"])
-            if target_sid == self_sid:
-                continue
-            if t["pid"] != t["port_idx"]:
-                errors.append(
-                    f"ERROR [port] line {cfg['line']}: {cfg['name']} "
-                    f"targets[{t['port_idx']}] -> {t['target_type']}:{t['target_sid']} "
-                    f"with pid={t['pid']}, but must be pid={t['port_idx']} "
-                    f"(output port index must match input port)"
                 )
     return errors
 
@@ -694,7 +700,6 @@ def main():
 
     errors = (
         check_placements(configs, GRID_N)
-        + check_ports(configs)
         + check_parallel_configs(configs)
         + check_unit_inputs(configs, text)
     )

@@ -14,19 +14,33 @@ import Vector::*;
 
 (* synthesize *)
 module mkVCIC_2x2(VCInterconnectIfc#(2, 2, 4));
-    let ic <- mkVCInterconnect(12);
+    let ic <- mkVCInterconnect(12, 0, 0);
     return ic;
 endmodule
 
 function ChannelMessage make_msg(UInt#(8) ctr_val);
     return ChannelMessage {
-        id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 },
+        id: GlobalPortID { sid: StreamID { id: zeroExtend(ctr_val), compute_type: ComputeType_MU }, pid: 0 },
         body: unpack(0)
     };
 endfunction
 
 function DataWithTarget make_data(XLoc tx, YLoc ty, UInt#(8) ctr_val);
     return DataWithTarget { data: pack(make_msg(ctr_val)), x: tx, y: ty };
+endfunction
+
+// pid-aware variants: the message's pid (= target input port j) now drives which
+// ext-port the flit ejects on at the destination. Used by the concurrent multi-VC /
+// multi-direction tests, where each stream targets a specific dest input port.
+function ChannelMessage make_msg_pid(UInt#(8) ctr_val, PortID j);
+    return ChannelMessage {
+        id: GlobalPortID { sid: StreamID { id: zeroExtend(ctr_val), compute_type: ComputeType_MU }, pid: j },
+        body: unpack(0)
+    };
+endfunction
+
+function DataWithTarget make_data_pid(XLoc tx, YLoc ty, UInt#(8) ctr_val, PortID j);
+    return DataWithTarget { data: pack(make_msg_pid(ctr_val, j)), x: tx, y: ty };
 endfunction
 
 function ChannelMessage unpack_cm(ChannelMessageBits b) = unpack(b);
@@ -49,8 +63,8 @@ module mkVCSimpleRoutingTest(Test);
         action
             ChannelMessage x = unpack_cm(output_fifo.first());
             output_fifo.deq();
-            if (x.ctr != 42) begin
-                $display("ERROR: Got ctr=%d, expected 42", x.ctr);
+            if (x.id.sid.id != 42) begin
+                $display("ERROR: Got ctr=%d, expected 42", x.id.sid.id);
                 test_failure();
             end
         endaction
@@ -78,26 +92,28 @@ module mkVCMultiVCTest(Test);
     Reg#(UInt#(8)) rcvd0 <- mkReg(0);
     Reg#(UInt#(8)) rcvd1 <- mkReg(0);
 
+    // in0 -> dest (0,1) input port 0; in1 -> dest (0,1) input port 1.
+    // pid = target input port so each stream ejects on its intended port.
     rule send_vc0 if (sent0 < 5);
-        in0.enq(make_data(0, 1, sent0));
+        in0.enq(make_data_pid(0, 1, sent0, 0));
         sent0 <= sent0 + 1;
     endrule
 
     rule send_vc1 if (sent1 < 5);
-        in1.enq(make_data(0, 1, 100 + sent1));
+        in1.enq(make_data_pid(0, 1, 100 + sent1, 1));
         sent1 <= sent1 + 1;
     endrule
 
     rule recv_vc0;
         out0.deq;
         rcvd0 <= rcvd0 + 1;
-        $display("VC0 recv: ctr=%d", unpack_cm(out0.first).ctr);
+        $display("VC0 recv: ctr=%d", unpack_cm(out0.first).id.sid.id);
     endrule
 
     rule recv_vc1;
         out1.deq;
         rcvd1 <= rcvd1 + 1;
-        $display("VC1 recv: ctr=%d", unpack_cm(out1.first).ctr);
+        $display("VC1 recv: ctr=%d", unpack_cm(out1.first).id.sid.id);
     endrule
 
     let fsm <- mkAutoFSM(seq
@@ -144,10 +160,12 @@ module mkVCMultiDirectionTest(Test);
     Reg#(UInt#(8)) r2 <- mkReg(0);
     Reg#(UInt#(8)) r3 <- mkReg(0);
 
-    rule send0 if (s0 < fromInteger(num_send)); in_00.enq(make_data(1,1, s0)); s0 <= s0+1; endrule
-    rule send1 if (s1 < fromInteger(num_send)); in_10.enq(make_data(1,1, 50+s1)); s1 <= s1+1; endrule
-    rule send2 if (s2 < fromInteger(num_send)); in_01.enq(make_data(1,1, 100+s2)); s2 <= s2+1; endrule
-    rule send3 if (s3 < fromInteger(num_send)); in_11.enq(make_data(1,1, 150+s3)); s3 <= s3+1; endrule
+    // Each sender targets a distinct input port at (1,1); pid = that port so the
+    // flit ejects there (was: relied on VC==source-port ejection, now removed).
+    rule send0 if (s0 < fromInteger(num_send)); in_00.enq(make_data_pid(1,1, s0, 0)); s0 <= s0+1; endrule
+    rule send1 if (s1 < fromInteger(num_send)); in_10.enq(make_data_pid(1,1, 50+s1, 1)); s1 <= s1+1; endrule
+    rule send2 if (s2 < fromInteger(num_send)); in_01.enq(make_data_pid(1,1, 100+s2, 2)); s2 <= s2+1; endrule
+    rule send3 if (s3 < fromInteger(num_send)); in_11.enq(make_data_pid(1,1, 150+s3, 3)); s3 <= s3+1; endrule
 
     rule rcv0; out0.deq; r0 <= r0+1; endrule
     rule rcv1; out1.deq; r1 <= r1+1; endrule
@@ -196,8 +214,8 @@ module mkVCBackpressureTest(Test);
     rule drain if (!stall);
         ChannelMessage cm = unpack_cm(out0.first);
         out0.deq;
-        if (cm.ctr != expected_ctr) begin
-            $display("ERROR: expected ctr=%d, got ctr=%d", expected_ctr, cm.ctr);
+        if (cm.id.sid.id != zeroExtend(expected_ctr)) begin
+            $display("ERROR: expected ctr=%d, got ctr=%d", expected_ctr, cm.id.sid.id);
             test_failure();
         end
         expected_ctr <= expected_ctr + 1;

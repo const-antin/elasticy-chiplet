@@ -137,7 +137,14 @@ typedef struct {
 typedef struct {
   Location location;
   UInt#(8) ctr;
+  PortID requester_port; // output port of the requesting unit (for direct response dispatch)
+  Location target_location; // physical location of the target (from the requester's config target)
 } ChannelMessageRequestType deriving (Bits, Eq, FShow);
+
+typedef struct {
+  Location responder_location; // physical location of the responding (target) unit
+  PortID requester_port;       // output port on the requester to deliver the response to
+} ChannelMessageResponseType deriving (Bits, Eq, FShow);
 
 // Total bits in a reassembled config (largest variant of Reconfigurable_Any_Config).
 typedef SizeOf#(Reconfigurable_Any_Config) ReconfigurableAnyConfigBits;
@@ -160,6 +167,7 @@ typedef union tagged {
   Tuple4#(Data, StopToken, EndToken, TileSt) Tag_Inner;
   ChannelMessageRequestType                         Tag_Request;
   ChannelMessageRequestType                         Tag_Terminate;
+  ChannelMessageResponseType                        Tag_Response;
   void                                              Tag_Divider;
   ReconfigFragment                                  Tag_Reconfig_Fragment;
 } ChannelMessageBody deriving (Bits, FShow, Eq);

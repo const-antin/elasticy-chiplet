@@ -6,6 +6,6 @@ import InterconnectTypes::*;
 
 (* synthesize *)
 module mkVCIC_Plain_4x4(VCInterconnectIfc#(4, 4, 4));
-    let ic <- mkVCInterconnect(14);
+    let ic <- mkVCInterconnect(14, 0, 0);
     return ic;
 endmodule
