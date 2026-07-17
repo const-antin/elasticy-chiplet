@@ -174,6 +174,7 @@ module mkGemmPassthroughLatencyTest(Empty);
     };
 
     ReconfigurableMemoryUnitConfig wt_cfg = tagged Tag_Bufferize BufferizeConfig {
+        passthrough: False,
         rank: 2,
         data_input_idx: 0,
         token_input_idx: 3,

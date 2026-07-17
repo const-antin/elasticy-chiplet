@@ -49,6 +49,7 @@ module mkPMUAccumSingletonTest(Empty);
 
     // Exactly the s11/s13 config: rank=2, accum_rank=3, reduces a logical dim.
     ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig {
+        passthrough: False,
         rank: 2,
         data_input_idx: 0,
         token_input_idx: 1,

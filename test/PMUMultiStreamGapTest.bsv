@@ -43,6 +43,7 @@ module mkPMUMultiStreamGapTest(Empty);
     // Each self-loop injection reads the stream twice via internal repeat.
     // Token/data on separate ports to avoid port conflict (testing lookahead only).
     ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig {
+        passthrough: False,
         rank: 1,
         data_input_idx: 0,
         token_input_idx: 1,

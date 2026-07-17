@@ -136,6 +136,7 @@ module mkEvictTest(Test);
         action
             id10 <= tagged Valid gid_spiller;
             Maybe#(ReconfigurableMemoryUnitConfig) cfg = tagged Valid tagged Tag_Bufferize BufferizeConfig {
+                passthrough: False,
                 rank: 2,
                 data_input_idx: 0, token_input_idx: 1,
                 token_output_idx: 1, data_output_idx: 0,
@@ -147,7 +148,6 @@ module mkEvictTest(Test);
             };
             let _st <- pmu10.set_new_config(cfg);
         endaction
-        action pmu10.set_default_config(); endaction
 
         $display("[%0t] EVICT: Phase 1 -- storing %0d tiles on PMU(1,0) at rank 2", $time, total_spill);
 
@@ -175,6 +175,7 @@ module mkEvictTest(Test);
             tiles_stored <= 0;
             id00 <= tagged Valid gid_victim;
             Maybe#(ReconfigurableMemoryUnitConfig) cfg = tagged Valid tagged Tag_Bufferize BufferizeConfig {
+                passthrough: False,
                 rank: 1,
                 data_input_idx: 0, token_input_idx: 1,
                 token_output_idx: 1, data_output_idx: 0,
@@ -186,7 +187,6 @@ module mkEvictTest(Test);
             };
             let _st <- pmu00.set_new_config(cfg);
         endaction
-        action pmu00.set_default_config(); endaction
 
         $display("[%0t] EVICT: Phase 2 -- storing %0d tiles on PMU(0,0) at rank 1 (should evict rank 2)",
                  $time, total_victim);

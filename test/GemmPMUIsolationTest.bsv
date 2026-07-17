@@ -161,6 +161,7 @@ module mkGemmPMUIsolationTest(Empty);
     // Weight PMU config: rank=2 (st hits 2 every 4 tiles), 7 chained sets,
     // repeat_count=4 → internal_repeat=4 → reads stream 4x
     ReconfigurableMemoryUnitConfig wt_cfg = tagged Tag_Bufferize BufferizeConfig {
+        passthrough: False,
         rank: 2,
         data_input_idx: 0,
         token_input_idx: 3,

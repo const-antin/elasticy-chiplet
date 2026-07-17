@@ -582,6 +582,7 @@ module mkPMU0RetileReproTest(Empty);
 
     // Exact production PMU0 config, transcribed from debug/PackedConfigs.bsv.
     ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig {
+        passthrough: False,
         rank: 3,
         data_input_idx: 0,
         token_output_idx: 1,

@@ -48,6 +48,7 @@ module mkPMUParallelB2LTest(Empty);
     };
 
     ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig {
+        passthrough: False,
         rank: 2,
         data_input_idx: 0,
         token_input_idx: 1,

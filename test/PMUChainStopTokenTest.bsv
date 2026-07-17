@@ -76,6 +76,7 @@ module mkPMUChainStopTokenTest(Empty);
 
     // PMU_A: rank=2, repeat=2
     ReconfigurableMemoryUnitConfig cfg_a = tagged Tag_Bufferize BufferizeConfig {
+        passthrough: False,
         rank: 2,
         data_input_idx: 0,
         token_input_idx: 1,
@@ -90,6 +91,7 @@ module mkPMUChainStopTokenTest(Empty);
 
     // PMU_B: rank=2, repeat=3
     ReconfigurableMemoryUnitConfig cfg_b = tagged Tag_Bufferize BufferizeConfig {
+        passthrough: False,
         rank: 2,
         data_input_idx: 0,
         token_input_idx: 1,
@@ -104,6 +106,7 @@ module mkPMUChainStopTokenTest(Empty);
 
     // PMU_D: rank=2, NO self-loop repeat (token goes external)
     ReconfigurableMemoryUnitConfig cfg_d = tagged Tag_Bufferize BufferizeConfig {
+        passthrough: False,
         rank: 2,
         data_input_idx: 0,
         token_input_idx: 1,

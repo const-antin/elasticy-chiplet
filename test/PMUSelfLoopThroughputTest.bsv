@@ -36,6 +36,7 @@ module mkPMUSelfLoopThroughputTest(Empty);
     // Configure with repeat_count — the RMU will automatically re-inject
     // the read token N times after the initial read completes.
     ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig {
+        passthrough: False,
         rank: 1,
         data_input_idx: 0,
         token_input_idx: 1,

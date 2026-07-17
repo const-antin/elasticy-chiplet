@@ -41,6 +41,7 @@ module mkPMUTest(Test);
             action
                 let cfg = ReconfigurablePMU_3META_COMPUTE_Config {
                     pmu1: tagged Valid tagged Tag_Bufferize BufferizeConfig {
+                        passthrough: False,
                         rank: 1,
                         data_input_idx: 0,
                         token_input_idx: 1,

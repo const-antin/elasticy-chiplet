@@ -52,12 +52,16 @@ module mkBSVPMUTest(Test);
             my_id <= tagged Valid gid;
             Maybe#(ReconfigurableMemoryUnitConfig) cfg = tagged Valid tagged Tag_Bufferize
                 BufferizeConfig {
+                    passthrough: False,
                     rank: 1,
                     data_input_idx: 0,
                     token_input_idx: 1,
                     token_output_idx: 1,
                     data_output_idx: 0,
-                    storage_limit: 4096, accum_reduces_t_st_level: False, token_promotes_t_st_level: False
+                    storage_limit: 4096, accum_reduces_t_st_level: False, token_promotes_t_st_level: False,
+                    evict_priority: tagged Invalid, accum_rank: tagged Invalid,
+                    repeat_cfg: RepeatConfig { count: 0, rank: 1, promotes: True },
+                    parallel: tagged Invalid
                 };
             let _st <- pmu_unit.set_new_config(cfg);
         endaction
@@ -151,12 +155,16 @@ module mkBSVPMUMultiSetTest(Test);
             my_id <= tagged Valid gid;
             Maybe#(ReconfigurableMemoryUnitConfig) cfg = tagged Valid tagged Tag_Bufferize
                 BufferizeConfig {
+                    passthrough: False,
                     rank: unpack(truncate(pack(total_tiles))),
                     data_input_idx: 0,
                     token_input_idx: 1,
                     token_output_idx: 1,
                     data_output_idx: 0,
-                    storage_limit: 4096, accum_reduces_t_st_level: False, token_promotes_t_st_level: False
+                    storage_limit: 4096, accum_reduces_t_st_level: False, token_promotes_t_st_level: False,
+                    evict_priority: tagged Invalid, accum_rank: tagged Invalid,
+                    repeat_cfg: RepeatConfig { count: 0, rank: 1, promotes: True },
+                    parallel: tagged Invalid
                 };
             let _st <- pmu_unit.set_new_config(cfg);
         endaction

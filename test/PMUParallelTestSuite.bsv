@@ -97,6 +97,7 @@ module mkGenericL2BTest#(
     };
 
     ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig {
+        passthrough: False,
         rank: 1,
         data_input_idx: 0,
         token_input_idx: 1,
@@ -219,6 +220,7 @@ module mkGenericB2LTest#(
     };
 
     ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig {
+        passthrough: False,
         rank: 2,
         data_input_idx: 0,
         token_input_idx: 1,
@@ -348,6 +350,7 @@ module mkGenericL2BRepeatPromotesTest#(
     };
 
     ReconfigurableMemoryUnitConfig buf_cfg = tagged Tag_Bufferize BufferizeConfig {
+        passthrough: False,
         rank: 1,
         data_input_idx: 0,
         token_input_idx: 1,

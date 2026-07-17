@@ -67,12 +67,16 @@ module mkSimpleMemorySystemTest(Test);
         seq 
             action 
                 let x <- mmu_units[0][0].set_new_config(tagged Valid tagged Tag_Bufferize BufferizeConfig {
+                    passthrough: False,
                     rank: 1,
                     data_input_idx: 0,
                     token_input_idx: 1,
                     token_output_idx: 1,
-                    data_output_idx: 0
-                    storage_limit: 2, accum_reduces_t_st_level: False, token_promotes_t_st_level: False
+                    data_output_idx: 0,
+                    storage_limit: 2, accum_reduces_t_st_level: False, token_promotes_t_st_level: False,
+                    evict_priority: tagged Invalid, accum_rank: tagged Invalid,
+                    repeat_cfg: RepeatConfig { count: 0, rank: 1, promotes: True },
+                    parallel: tagged Invalid
                 });
                 my_id[0][0] <= tagged Valid GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 };
             endaction 

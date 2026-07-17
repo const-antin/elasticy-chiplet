@@ -83,6 +83,7 @@ module mkPMUGroupReconfigTest(Test);
     // Config A: rank-1 Bufferize on the PMU, nothing on MU/CU stages
     let cfg_a = ReconfigurablePMU_3META_COMPUTE_Config {
         pmu1: tagged Valid tagged Tag_Bufferize BufferizeConfig {
+            passthrough: False,
             rank: 1,
             data_input_idx:  0,
             token_input_idx: 1,
@@ -100,6 +101,7 @@ module mkPMUGroupReconfigTest(Test);
     // Config B: same shape, different stream ID
     let cfg_b = ReconfigurablePMU_3META_COMPUTE_Config {
         pmu1: tagged Valid tagged Tag_Bufferize BufferizeConfig {
+            passthrough: False,
             rank: 1,
             data_input_idx:  0,
             token_input_idx: 1,
