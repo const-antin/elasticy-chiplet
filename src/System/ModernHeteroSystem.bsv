@@ -381,7 +381,8 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
                 io_units[i].sends[p], io_units[i].recvs[p],
                 io_units[i].public_output_handshakes, io_units[i].get_port_responses[p],
                 vc_interconnect.recv[io_y(fromInteger(i))][io_x(fromInteger(i))][p],
-                vc_interconnect.get[io_y(fromInteger(i))][io_x(fromInteger(i))][p]);
+                vc_interconnect.get[io_y(fromInteger(i))][io_x(fromInteger(i))][p],
+                vc_interconnect.get_ctrl[io_y(fromInteger(i))][io_x(fromInteger(i))][p]);
         end
     end
     for (Integer i = 0; i < fromInteger(valueOf(NUM_CU)); i = i + 1) begin
@@ -391,7 +392,8 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
                 compute_units[i].sends[p], compute_units[i].recvs[p],
                 compute_units[i].public_output_handshakes, compute_units[i].get_port_responses[p],
                 vc_interconnect.recv[cu_y(fromInteger(i))][cu_x(fromInteger(i))][p],
-                vc_interconnect.get[cu_y(fromInteger(i))][cu_x(fromInteger(i))][p]);
+                vc_interconnect.get[cu_y(fromInteger(i))][cu_x(fromInteger(i))][p],
+                vc_interconnect.get_ctrl[cu_y(fromInteger(i))][cu_x(fromInteger(i))][p]);
         end
     end
     for (Integer i = 0; i < fromInteger(valueOf(NUM_MMU)); i = i + 1) begin
@@ -401,7 +403,8 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
                 matmul_units[i].sends[p], matmul_units[i].recvs[p],
                 matmul_units[i].public_output_handshakes, matmul_units[i].get_port_responses[p],
                 vc_interconnect.recv[mmu_y(fromInteger(i))][mmu_x(fromInteger(i))][p],
-                vc_interconnect.get[mmu_y(fromInteger(i))][mmu_x(fromInteger(i))][p]);
+                vc_interconnect.get[mmu_y(fromInteger(i))][mmu_x(fromInteger(i))][p],
+                vc_interconnect.get_ctrl[mmu_y(fromInteger(i))][mmu_x(fromInteger(i))][p]);
         end
     end
     for (Integer i = 0; i < fromInteger(valueOf(NUM_PMU)); i = i + 1) begin
@@ -411,7 +414,8 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
                 pmu_units[i].sends[p], pmu_units[i].recvs[p],
                 pmu_units[i].public_output_handshakes, pmu_units[i].get_port_responses[p],
                 vc_interconnect.recv[pmu_gy(fromInteger(i))][pmu_gx(fromInteger(i))][p],
-                vc_interconnect.get[pmu_gy(fromInteger(i))][pmu_gx(fromInteger(i))][p]);
+                vc_interconnect.get[pmu_gy(fromInteger(i))][pmu_gx(fromInteger(i))][p],
+                vc_interconnect.get_ctrl[pmu_gy(fromInteger(i))][pmu_gx(fromInteger(i))][p]);
         end
     end
 

@@ -103,9 +103,11 @@ module mkHandshakeFabricBridgeTest(Empty);
 
     // ---- Mock fabric ports ----
     FIFOF#(DataWithTarget)     fabric_in_cap  <- mkSizedFIFOF(8); // packets injected by the bridge (captured)
-    FIFOF#(ChannelMessageBits) fabric_out_src <- mkSizedFIFOF(8); // packets the fabric delivers to the bridge
-    RecvCommit#(DataWithTarget)     fabric_recv <- mkCaptureRecv(fabric_in_cap);
-    SendCommit#(ChannelMessageBits) fabric_get = fifoSource(fabric_out_src);
+    FIFOF#(ChannelMessageBits) fabric_out_src <- mkSizedFIFOF(8); // data packets the fabric delivers to the bridge
+    FIFOF#(ChannelMessageBits) fabric_ctrl_out_src <- mkSizedFIFOF(8); // privileged (Tag_Response) egress lane
+    RecvCommit#(DataWithTarget)     fabric_recv     <- mkCaptureRecv(fabric_in_cap);
+    SendCommit#(ChannelMessageBits) fabric_get      = fifoSource(fabric_out_src);
+    SendCommit#(ChannelMessageBits) fabric_get_ctrl = fifoSource(fabric_ctrl_out_src);
 
     // ---- Device under test ----
     // Large chip dimensions so the single-chip target maps to scheduler corner (0,0).
@@ -113,7 +115,7 @@ module mkHandshakeFabricBridgeTest(Empty);
         my_loc, 2, 100, 100,
         unit_send, unit_recv,
         all_poh, gpr,
-        fabric_recv, fabric_get);
+        fabric_recv, fabric_get, fabric_get_ctrl);
 
     Reg#(UInt#(32)) cc <- mkReg(0);
     rule tick; cc <= cc + 1; endrule
@@ -176,12 +178,13 @@ module mkHandshakeFabricBridgeTest(Empty);
         endaction
 
         // ---------- Egress dispatch: incoming Tag_Response -> matching output handshake ----------
+        // Responses now arrive on the dedicated privileged lane (fabric_get_ctrl).
         action
             ChannelMessage rcm = ChannelMessage {
                 body: tagged Tag_Response ChannelMessageResponseType {
                     responder_location: Location { x: 9, y: 9 }, requester_port: 1 },
                 id: target };
-            fabric_out_src.enq(pack(rcm));
+            fabric_ctrl_out_src.enq(pack(rcm));
         endaction
         while (!resp_cap[1].notEmpty) noAction;
         action
@@ -231,6 +234,41 @@ module mkHandshakeFabricBridgeTest(Empty);
             end else
                 fail("data in: not Tag_Data");
             $display("[%0d] PASS data passthrough in", cc);
+        endaction
+
+        // ---------- Head-of-line regression: response bypasses stuck data ----------
+        // Backpressure the unit so a data flit on fabric_get cannot drain, then confirm a
+        // Tag_Response on the privileged lane (fabric_get_ctrl) is still delivered. Before
+        // the dedicated lane existed, the response shared the fabric egress FIFO with data
+        // and would be stuck behind the jammed data flit.
+        action $display("[%0d] HoL: backpressuring unit_recv (filling capture FIFO)", cc); endaction
+        while (unit_recv_cap.notFull)
+            unit_recv_cap.enq(?);
+        action
+            // Data flit on the data lane: jams at the head of fabric_out_src because
+            // unit_recv can no longer accept (capture FIFO is full).
+            ChannelMessage dcm = ChannelMessage {
+                body: tagged Tag_Data tuple4(tagged Tag_Scalar 5, 0, 0, 0), id: target };
+            fabric_out_src.enq(pack(dcm));
+        endaction
+        delay(3);  // give the bridge cycles to (fail to) drain the jammed data flit
+        if (!fabric_out_src.notEmpty) fail("HoL: data flit drained despite backpressure");
+        action
+            ChannelMessage rcm = ChannelMessage {
+                body: tagged Tag_Response ChannelMessageResponseType {
+                    responder_location: Location { x: 4, y: 4 }, requester_port: 3 },
+                id: target };
+            fabric_ctrl_out_src.enq(pack(rcm));
+        endaction
+        while (!resp_cap[3].notEmpty) noAction;
+        action
+            let r = resp_cap[3].first; resp_cap[3].deq;
+            if (!fabric_out_src.notEmpty) fail("HoL: data flit drained while proving bypass");
+            if (r matches tagged Tag_Response .resp) begin
+                if (resp.location != Location { x: 4, y: 4 }) fail("HoL: wrong responder location");
+            end else
+                fail("HoL: not a Tag_Response");
+            $display("[%0d] PASS HoL: response delivered while data is head-of-line blocked", cc);
         endaction
 
         $display("[%0d] === ALL TESTS PASSED ===", cc);

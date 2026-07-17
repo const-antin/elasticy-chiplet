@@ -33,6 +33,18 @@ function Bool vc_data_is_credit_free(ChannelMessageBits data);
     return is_credit_free;
 endfunction
 
+// Privileged control traffic that must be delivered out-of-band (a dedicated
+// egress lane) so it is never head-of-line blocked behind a stalled data flit.
+// Only Tag_Response today; it is credit-free (see vc_data_is_credit_free), so the
+// bypass lane needs no credit return.
+function Bool vc_data_is_privileged(ChannelMessageBits data);
+    ChannelMessage cm = unpack(data);
+    if (cm.body matches tagged Tag_Response .rsp)
+        return True;
+    else
+        return False;
+endfunction
+
 // ============================================================================
 // Debug display helper – wraps fshow(ChannelMessage) behind a synthesis boundary
 // so the expensive elaboration only happens once.
@@ -948,6 +960,9 @@ interface VCOutputUnitIfc;
     method Action put(VCDataFlit data);
     method ActionValue#(VCCreditFlit) get_credit();
     interface SendCommit#(ChannelMessageBits) send;
+    // Dedicated egress for privileged control traffic (Tag_Response) so it bypasses
+    // the in-order `data_out` FIFO and is never blocked behind stalled data.
+    interface SendCommit#(ChannelMessageBits) send_ctrl;
     interface SendCommit#(Maybe#(ChannelMessageBits)) send_maybe;
     method UInt#(32) stats_starved_count;
     method UInt#(32) stats_delivered_count;
@@ -961,7 +976,12 @@ module mkVCOutputUnit#(Int#(32) x, Int#(32) y, Integer num_credits, VCID vc_id, 
 
     FIFOF#(VCCreditFlit) credit_fifo <- mkPipelineFIFOF;
     FIFOF#(VCDataFlit) data_out <- mkSizedBypassFIFOF(num_credits + 10);
+    // Privileged control traffic (Tag_Response) is demuxed here at ingress so it
+    // never queues behind data in data_out. It is credit-free, so this lane needs
+    // no credit_fifo interaction.
+    FIFOF#(VCDataFlit) ctrl_out <- mkSizedBypassFIFOF(num_credits + 10);
     PulseWire ack_pulse <- mkPulseWire;
+    PulseWire ctrl_ack_pulse <- mkPulseWire;
 
     Reg#(Bool) stats_active <- mkConfigReg(False);
     Reg#(UInt#(32)) stats_starved <- mkConfigReg(0);
@@ -969,6 +989,9 @@ module mkVCOutputUnit#(Int#(32) x, Int#(32) y, Integer num_credits, VCID vc_id, 
 
     `ifdef DEBUG_INTERCONNECT
     VCDebugDisplayIfc dbg <- mkVCDebugDisplay;
+    // Separate instance so do_ack and do_ack_ctrl never contend for the same
+    // (synthesized) display method in a cycle.
+    VCDebugDisplayIfc dbg_ctrl <- mkVCDebugDisplay;
     `endif
 
     (* fire_when_enabled *)
@@ -990,6 +1013,19 @@ module mkVCOutputUnit#(Int#(32) x, Int#(32) y, Integer num_credits, VCID vc_id, 
         stats_delivered <= stats_delivered + 1;
     endrule
 
+    // Privileged-lane egress: drain ctrl_out on ack. Tag_Response is credit-free,
+    // so (unlike do_ack) no credit is returned. Kept off the shared stats regs to
+    // avoid a scheduling conflict with the fire_when_enabled do_ack.
+    (* fire_when_enabled *)
+    rule do_ack_ctrl if (ctrl_ack_pulse);
+        let data = ctrl_out.first;
+        `ifdef DEBUG_INTERCONNECT
+        let t <- get_time();
+        dbg_ctrl.log_ic_to_cu(data.data, t, port_id, unpack(zeroExtend(pack(data.src_x))), unpack(zeroExtend(pack(data.src_y))), x, y);
+        `endif
+        ctrl_out.deq;
+    endrule
+
     rule count_ou_starved if (stats_active && !data_out.notEmpty);
         stats_starved <= stats_starved + 1;
     endrule
@@ -1005,7 +1041,14 @@ module mkVCOutputUnit#(Int#(32) x, Int#(32) y, Integer num_credits, VCID vc_id, 
         if (`DEBUG_IC_STATS != 0) stats_credit_stall <= stats_credit_stall + 1;
     endrule
 
-    method Action put(VCDataFlit data) = data_out.enq(data);
+    // Demux privileged control (Tag_Response) onto the bypass lane at ingress, so
+    // it never sits behind data in data_out (the head-of-line block).
+    method Action put(VCDataFlit data);
+        if (vc_data_is_privileged(data.data))
+            ctrl_out.enq(data);
+        else
+            data_out.enq(data);
+    endmethod
 
     method ActionValue#(VCCreditFlit) get_credit();
         credit_fifo.deq;
@@ -1019,6 +1062,18 @@ module mkVCOutputUnit#(Int#(32) x, Int#(32) y, Integer num_credits, VCID vc_id, 
         method Action ack();
             if (data_out.notEmpty && credit_fifo.notFull)
                 ack_pulse.send();
+        endmethod
+    endinterface
+
+    // Privileged control lane: credit-free, so not gated on credit_fifo. Draining
+    // this is independent of data_out, eliminating head-of-line blocking.
+    interface SendCommit send_ctrl;
+        method ChannelMessageBits dataout() if (ctrl_out.notEmpty);
+            return ctrl_out.first.data;
+        endmethod
+        method Action ack();
+            if (ctrl_out.notEmpty)
+                ctrl_ack_pulse.send();
         endmethod
     endinterface
 
@@ -1048,6 +1103,9 @@ endmodule
 interface VCInterconnectIfc#(numeric type width, numeric type height, numeric type num_ports);
     interface Vector#(height, Vector#(width, Vector#(num_ports, RecvCommit#(DataWithTarget)))) recv;
     interface Vector#(height, Vector#(width, Vector#(num_ports, SendCommit#(ChannelMessageBits)))) get;
+    // Privileged control egress (Tag_Response), one per (node, port), separate from
+    // `get` so responses are never head-of-line blocked behind data.
+    interface Vector#(height, Vector#(width, Vector#(num_ports, SendCommit#(ChannelMessageBits)))) get_ctrl;
     interface Vector#(height, Vector#(width, Vector#(num_ports, SendCommit#(Maybe#(ChannelMessageBits))))) get_maybe;
     // Cross-chip boundary edge ports (data + credit networks, both VC sublanes).
     // left/right are indexed by row (height); top/bottom by column (width).
@@ -1287,6 +1345,7 @@ module mkVCInterconnect#(Integer initial_credit, UInt#(32) x_off, UInt#(32) y_of
 
     function RecvCommit#(DataWithTarget) do_recv(VCInputUnitIfc u) = u.recv;
     function SendCommit#(ChannelMessageBits) do_send(VCOutputUnitIfc u) = u.send;
+    function SendCommit#(ChannelMessageBits) do_send_ctrl(VCOutputUnitIfc u) = u.send_ctrl;
     function SendCommit#(Maybe#(ChannelMessageBits)) do_send_maybe(VCOutputUnitIfc u) = u.send_maybe;
 
     // Boundary edge constructors (pick the outermost router in each direction).
@@ -1304,6 +1363,7 @@ module mkVCInterconnect#(Integer initial_credit, UInt#(32) x_off, UInt#(32) y_of
 
     interface recv = map(map(map(do_recv)), input_units);
     interface get = map(map(map(do_send)), output_units);
+    interface get_ctrl = map(map(map(do_send_ctrl)), output_units);
     interface get_maybe = map(map(map(do_send_maybe)), output_units);
 
     interface data_edge_left   = genWith(d_left);

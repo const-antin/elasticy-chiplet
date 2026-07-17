@@ -7,10 +7,14 @@ package HandshakeFabricBridge;
 //            addressed to the scheduler corner (0,0), stamping this unit's location and
 //            output-port index (so the eventual response can be dispatched directly).
 //   - Leg C: injects each input handshake's location response as a Tag_Response packet
-//            addressed to the requester, and on egress intercepts Tag_Response packets and
-//            delivers them to the matching output handshake (by requester_port).
+//            addressed to the requester, and on egress takes Tag_Response packets off a
+//            dedicated privileged fabric lane (fabric_get_ctrl) and delivers them to the
+//            matching output handshake (by requester_port).
 // Control packets (Tag_Request/Tag_Response) are credit-exempt in the interconnect, and
 // take priority over data on injection so a response is never stuck behind a data stream.
+// On egress, responses ride a separate output lane (fabric_get_ctrl) out of the fabric
+// output unit so they are never head-of-line blocked behind a stalled data flit on
+// fabric_get (which now carries only data).
 
 import Types::*;
 import Parameters::*;
@@ -20,14 +24,6 @@ import CommitIfc::*;
 import FIFOF::*;
 import SpecialFIFOs::*;
 import Vector::*;
-
-function Bool is_tag_response(ChannelMessageBits raw);
-    ChannelMessage cm = unpack(raw);
-    case (cm.body) matches
-        tagged Tag_Response ._: return True;
-        default: return False;
-    endcase
-endfunction
 
 module mkHandshakeFabricBridge#(
     Location loc,
@@ -39,7 +35,10 @@ module mkHandshakeFabricBridge#(
     Vector#(NUM_PORTS, PublicOutputHandshake) all_poh,
     GetPortResponse gpr,
     RecvCommit#(DataWithTarget) fabric_recv,
-    SendCommit#(ChannelMessageBits) fabric_get
+    SendCommit#(ChannelMessageBits) fabric_get,
+    // Dedicated privileged egress lane out of the fabric output unit, carrying only
+    // Tag_Response so it bypasses head-of-line blocking behind data on fabric_get.
+    SendCommit#(ChannelMessageBits) fabric_get_ctrl
 ) (Empty);
 
     // Owning-chip scheduler corner for an absolute target location: requests are
@@ -108,19 +107,23 @@ module mkHandshakeFabricBridge#(
         else                   send_buf.deq;
     endrule
 
-    // Egress: divert Tag_Response to the right output handshake; everything else is data.
-    rule egress_response (is_tag_response(fabric_get.dataout()));
-        ChannelMessage cm = unpack(fabric_get.dataout());
+    // Egress control: Tag_Response arrives on the dedicated privileged lane, so it is
+    // delivered to the matching output handshake regardless of any data backpressure on
+    // fabric_get (the implicit guard on dataout() only fires when a response is present).
+    rule egress_response;
+        ChannelMessage cm = unpack(fabric_get_ctrl.dataout());
         if (cm.body matches tagged Tag_Response .rsp)
             all_poh[rsp.requester_port].put_response(tagged Tag_Response Response {
                 request: RequestType { request_id: cm.id, location: loc, ctr: 0, requester_port: rsp.requester_port, target_location: loc },
                 location: rsp.responder_location });
-        fabric_get.ack();
+        fabric_get_ctrl.ack();
     endrule
-    rule egress_data_present (!is_tag_response(fabric_get.dataout()));
+    // Egress data: fabric_get now carries only data (responses are demuxed off in the
+    // fabric output unit), so forward it straight to the unit.
+    rule egress_data_present;
         unit_recv.datain(fabric_get.dataout());
     endrule
-    rule egress_data_ack (!is_tag_response(fabric_get.dataout()) && unit_recv.accept());
+    rule egress_data_ack (unit_recv.accept());
         fabric_get.ack();
     endrule
 endmodule
