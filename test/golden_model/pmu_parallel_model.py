@@ -282,9 +282,32 @@ def read_blocked_to_linear(cfg: PMUConfig, stored: list[tuple[int, int, bool]]) 
 
 def apply_repeat(output: list[OutputTile], cfg: PMUConfig) -> list[OutputTile]:
     """
-    Apply repeat logic: when a stop token at repeat_rank is hit,
-    replay the section repeat_count times total.
-    On last repeat, if repeat_promotes, increment the final st by 1.
+    Apply repeat logic: sections delimited by a tile whose own stop token
+    reaches repeat_rank each independently replay repeat_count times, in
+    place, immediately (section0 pass1, section0 pass2, ..., then section1
+    pass1, section1 pass2, ... -- not interleaved across sections).
+
+    Promotion/flattening on a section's own terminator (the one tile whose
+    stop_token >= repeat_rank -- interior tiles are never touched):
+      - On every NON-final pass, the terminator is FLATTENED down to exactly
+        repeat_rank, even if its natural (no-repeat) value is higher. This
+        represents "this pass hasn't really finished the outer thing yet, so
+        don't claim it has" -- the section is about to repeat, so any outer
+        boundary this tile would have naturally closed must not be reported
+        early.
+      - On the FINAL pass, the terminator shows its true natural value + 1
+        (not flattened_value + 1) if repeat_promotes -- the +1 represents the
+        repeat dimension itself now also closing, layered on top of whatever
+        outer levels this tile's natural value already represented.
+
+    This matches elasticy-rust-sim's smu.rs
+    (parallel_l2b_repeat_promote_rank3_splits_intramatrix_sections), which is
+    itself verified byte-for-byte against hwsim-df's dfsim reference model
+    for PMU0's real production config (GitHub issue #3): mg0 (natural=rank)
+    goes 3,4; mg1 (natural=rank+1, i.e. it's also the outer matrix boundary)
+    goes 3 (flattened from 4), 5 -- NOT 4,5. An earlier version of this
+    function that left non-final passes at their unflattened natural value
+    reproduced neither this nor the buggy pre-fix BSV output.
     """
     if cfg.repeat_count <= 1:
         return output
@@ -298,9 +321,12 @@ def apply_repeat(output: list[OutputTile], cfg: PMUConfig) -> list[OutputTile]:
             for i, tile in enumerate(section):
                 st = tile.stop_token
                 et = tile.end_token
-                if i == len(section) - 1 and not is_last:
+                is_terminator = (i == len(section) - 1)
+                if is_terminator and not is_last:
                     et = 0
-                elif i == len(section) - 1 and is_last and cfg.repeat_promotes:
+                    if cfg.repeat_promotes:
+                        st = cfg.repeat_rank
+                elif is_terminator and is_last and cfg.repeat_promotes:
                     st += 1
                 result.append(OutputTile(tile.tile_index, st, et))
 

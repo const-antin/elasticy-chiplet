@@ -1638,12 +1638,27 @@ module mkBSV_PMU#(
             Bool is_last_repeat = (rg_internal_repeat_max == 0)
                 || (rg_internal_repeat_ctr + 1 >= rg_internal_repeat_max);
 
-            // Repeat-promote: on the LAST repeat of a section, the section
-            // terminator (the tile carrying st >= rg_repeat_rank; every interior
-            // tile of a section has st < rg_repeat_rank) is promoted by one
-            // level. Mirrors the golden model apply_repeat().
-            if (rg_repeat_promotes && is_last_repeat && tt.st >= rg_repeat_rank)
-                tt.st = tt.st + 1;
+            // Repeat-promote: a section terminator (the tile carrying
+            // st >= rg_repeat_rank; every interior tile of a section has
+            // st < rg_repeat_rank) is FLATTENED down to exactly rg_repeat_rank
+            // on every non-final pass -- even if its natural (no-repeat)
+            // value is higher, e.g. this section also closes an outer
+            // dimension (matrix boundary, outer_boost) -- because that outer
+            // closure hasn't really happened yet; the section is about to
+            // repeat. Only on the section's OWN FINAL pass does the
+            // terminator show its true natural value + 1, the +1
+            // representing the repeat dimension itself now also closing on
+            // top of whatever outer levels the natural value already
+            // represents. Mirrors elasticy-rust-sim's smu.rs
+            // (parallel_l2b_repeat_promote_rank3_splits_intramatrix_sections),
+            // itself verified byte-for-byte against hwsim-df's dfsim
+            // reference for this exact PMU0 production config.
+            if (rg_repeat_promotes && tt.st >= rg_repeat_rank) begin
+                if (is_last_repeat)
+                    tt.st = tt.st + 1;
+                else
+                    tt.st = rg_repeat_rank;
+            end
 
             // Stamp the data-path end token on the true final tile of the
             // stream: the matrix terminator (all is_last_* true), on the last

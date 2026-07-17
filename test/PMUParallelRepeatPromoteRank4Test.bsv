@@ -148,8 +148,14 @@ module mkPMUParallelRepeatPromoteRank4Test(Empty);
         Bool is_mg1 = pos16 >= 8;
         UInt#(32) pos8 = pos16 % 8;
         StopToken outer = matB ? 1 : 0;       // B is last matrix in outer dim
+        StopToken rank = 4;
         StopToken term = is_mg1 ? (4 + outer) : 3;
-        StopToken promoted = (last_rep && term >= 4) ? (term + 1) : term;
+        // Non-final repeats flatten a qualifying (term >= rank) terminator
+        // down to exactly rank -- matrix A's mg1 (term==rank) is a no-op
+        // here, but matrix B's mg1 (term=5, above rank) flattens to 4, not
+        // 5, on its first pass. Interior (non-qualifying) tiles like mg0's
+        // own term=3 pass through unchanged on every repeat.
+        StopToken promoted = (term < rank) ? term : (last_rep ? (term + 1) : rank);
         StopToken result = 0;
         case (pos8)
             1, 5:    result = 1;

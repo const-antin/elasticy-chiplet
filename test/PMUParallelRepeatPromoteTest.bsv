@@ -33,9 +33,15 @@ import ConfigReg::*;
 //
 // REPORTED (not gating): stop tokens. Within an m-group the L2B pattern is
 //   [0,1,0,2, 0,1,0,T] where T is the section terminator (st=3 for mg0, st=4
-//   for mg1 = matrix boundary). With promotes the terminator is +1 on the LAST
-//   repeat (mg0: 3->4 ; mg1: 4->5). Exact outer-dimension nesting is reported
-//   only, matching the other parallel tests.
+//   for mg1 = matrix boundary). With promotes, the terminator is FLATTENED to
+//   exactly rank (3) on the non-final repeat -- even for mg1, whose natural
+//   value (4) is above rank -- and shows its true natural value + 1 only on
+//   the LAST repeat (mg0: 3,4 ; mg1: 3(flattened from 4),5). Matches
+//   elasticy-rust-sim's smu.rs
+//   (parallel_l2b_repeat_promote_rank3_splits_intramatrix_sections), itself
+//   verified against hwsim-df for PMU0's real production config (GitHub
+//   issue #3). Exact outer-dimension nesting is reported only, matching the
+//   other parallel tests.
 
 typedef 16 INPUT_TILES;   // one 4x4 matrix
 typedef 32 OUT_TILES;     // 16 unique x2 repeats
@@ -125,17 +131,21 @@ module mkPMUParallelRepeatPromoteTest(Empty);
         return is_mg1 ? mg1_idx(pos) : mg0_idx(pos);
     endfunction
 
-    // Reported-only expected stop tokens (with promotion on the last repeat).
+    // Reported-only expected stop tokens: non-final repeats flatten the
+    // section terminator to exactly `rank` (3), even for mg1 whose natural
+    // value (4) is above rank; only the LAST repeat shows the true natural
+    // value + 1.
     function StopToken expected_st(UInt#(32) o);
         UInt#(32) pos = o % 8;
         Bool is_mg1   = (o >= 16);
         Bool last_rep = ((o / 8) % 2) == 1;   // 2nd of each pair
         StopToken term = is_mg1 ? 4 : 3;
+        StopToken rank = 3;
         StopToken result = 0;
         case (pos)
             1, 5:    result = 1;
             3:       result = 2;
-            7:       result = last_rep ? (term + 1) : term;
+            7:       result = last_rep ? (term + 1) : rank;
             default: result = 0;
         endcase
         return result;
