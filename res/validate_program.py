@@ -19,27 +19,24 @@ import sys
 import os
 from collections import defaultdict
 
-GRID_N = 2
+GRID_N = 4
 
 # Multi-chip arrangement (mirrors Parameters.bsv). The fabric is a CHIPS_X x CHIPS_Y
 # grid of GRID_N tiles laid into one absolute coordinate space; each chip is offset by
 # (cx * per-chip-width, cy * per-chip-height).
-CHIPS_X = 2
-CHIPS_Y = 2
+CHIPS_X = 1
+CHIPS_Y = 1
 
 # ---------------------------------------------------------------------------
 # Fabric model  (mirrors ModernHeteroSystemImports.bsv for GRID_N)
 # ---------------------------------------------------------------------------
 
-# Per-chip fabric has a 1-tile border ring on all four sides (for edge ingress/egress PMU
-# tiles). The old (2N+1)x(2N+2) interior is shifted by (+1,+1) into x in [1..2N+1],
-# y in [1..2N+2]; the border ring occupies x in {0, 2N+2} and y in {0, 2N+3}.
 def per_chip_width(n):
-    return 2 * n + 3
+    return 2 * n + 1
 
 
 def per_chip_height(n):
-    return 2 * n + 4
+    return 2 * n + 2
 
 
 def expand_multichip(base_coords, n):
@@ -54,14 +51,13 @@ def expand_multichip(base_coords, n):
     return out
 
 def gen_io_coords(n):
-    # All interior placements are shifted by (+1,+1) vs the pre-border layout.
     coords = set()
     for i in range(n):
-        coords.add((2 * i + 2, 1))            # top row
+        coords.add((2 * i + 1, 0))            # top row
     for i in range(n):
-        coords.add((1, 2 * i + 2))            # left column
+        coords.add((0, 2 * i + 1))            # left column
     for i in range(n):
-        coords.add((2 * i + 2, 2 * n + 2))    # bottom row
+        coords.add((2 * i + 1, 2 * n + 1))    # bottom row
     return coords
 
 
@@ -69,37 +65,22 @@ def gen_mmu_coords(n):
     coords = set()
     for row in range(n):
         for col in range(n):
-            coords.add((2 * col + 2, 2 * row + 2))
+            coords.add((2 * col + 1, 2 * row + 1))
     return coords
-
-
-def gen_pmu_edge_coords(n):
-    """The 8 border-ring PMU tiles: one ingress (inner coord N+1) and one egress
-    (inner coord N+2) per side (N, S, W, E). Mirrors pmu_gx/gy in
-    ModernHeteroSystemImports.bsv for indices [NUM_PMU_GRID, NUM_PMU)."""
-    return {
-        (n + 1, 0),          (n + 2, 0),          # North: ingress, egress
-        (n + 1, 2 * n + 3),  (n + 2, 2 * n + 3),  # South: ingress, egress
-        (0, n + 1),          (0, n + 2),          # West:  ingress, egress
-        (2 * n + 2, n + 1),  (2 * n + 2, n + 2),  # East:  ingress, egress
-    }
 
 
 def gen_pmu_coords(n):
     coords = set()
-    # Interior grid PMUs (NUM_PMUS_X = n, NUM_PMUS_Y = 2N+1). Shifted checkerboard.
-    num_pmu_grid = n * (2 * n + 1)
-    for i in range(num_pmu_grid):
+    num_pmu = n * (2 * n + 1)
+    for i in range(num_pmu):
         r = i % n
         q = i // n
         if q % 2 == 0:
-            x = 2 * r + 3
-        else:
             x = 2 * r + 2
-        y = q + 2
+        else:
+            x = 2 * r + 1
+        y = q + 1
         coords.add((x, y))
-    # Border-ring ingress/egress PMU tiles (schedulable, same pool).
-    coords |= gen_pmu_edge_coords(n)
     return coords
 
 
@@ -107,7 +88,7 @@ def gen_cu_coords(n):
     coords = set()
     for row in range(n):
         for col in range(n):
-            coords.add((2 * col + 3, 2 * row + 3))
+            coords.add((2 * col + 2, 2 * row + 2))
     return coords
 
 

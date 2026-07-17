@@ -10,15 +10,15 @@
 typedef TILE_SIZE_C TILE_SIZE;
 typedef FRPS_C FRAMES_PER_SET;
 typedef SETS_C SETS;
-typedef 2 GRID_N;
+typedef 4 GRID_N;
 typedef GRID_N NUM_PMUS_X;
 typedef TAdd#(TMul#(2, GRID_N), 1) NUM_PMUS_Y;
 
 // Multi-chip arrangement: a CHIPS_X x CHIPS_Y grid of ModernHeteroSystem tiles.
 // Each tile keeps the per-chip GRID_N layout; tiles are offset into one large
 // absolute coordinate grid (see mkMultiChipSystem).
-typedef 2 CHIPS_X;
-typedef 2 CHIPS_Y;
+typedef 1 CHIPS_X;
+typedef 1 CHIPS_Y;
 typedef TMul#(CHIPS_X, CHIPS_Y) NUM_CHIPS;
 
 typedef Int#(SCALAR_C) Scalar;
