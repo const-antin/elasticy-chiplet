@@ -20,6 +20,7 @@ import VCInterconnect::*;
 interface VCTile2x2Ifc#(numeric type num_ports);
     interface Vector#(2, Vector#(2, Vector#(num_ports, RecvCommit#(DataWithTarget)))) recv;
     interface Vector#(2, Vector#(2, Vector#(num_ports, SendCommit#(ChannelMessageBits)))) get;
+    interface Vector#(2, Vector#(2, Vector#(num_ports, SendCommit#(ChannelMessageBits)))) get_ctrl;
     interface Vector#(2, Vector#(2, Vector#(num_ports, SendCommit#(Maybe#(ChannelMessageBits))))) get_maybe;
 
     interface Vector#(2, Get#(VCDataFlit)) data_right_out;
@@ -129,10 +130,12 @@ module mkVCTile2x2#(Integer initial_credit, Integer x_offset, Integer y_offset)
 
     function RecvCommit#(DataWithTarget) do_recv(VCInputUnitIfc u) = u.recv;
     function SendCommit#(ChannelMessageBits) do_send(VCOutputUnitIfc u) = u.send;
+    function SendCommit#(ChannelMessageBits) do_send_ctrl(VCOutputUnitIfc u) = u.send_ctrl;
     function SendCommit#(Maybe#(ChannelMessageBits)) do_send_maybe(VCOutputUnitIfc u) = u.send_maybe;
 
     interface recv = map(map(map(do_recv)), input_units);
     interface get = map(map(map(do_send)), output_units);
+    interface get_ctrl = map(map(map(do_send_ctrl)), output_units);
     interface get_maybe = map(map(map(do_send_maybe)), output_units);
 
     interface data_right_out = cons(
@@ -244,6 +247,19 @@ module mkTiledVCInterconnect2x2#(Integer initial_credit) (VCInterconnectIfc#(4, 
         return genWith(fn);
     endfunction
 
+    function Vector#(4, SendCommit#(ChannelMessageBits)) get_send_ctrl_row(Integer gy, Integer gx);
+        function SendCommit#(ChannelMessageBits) fn(Integer p);
+            return tiles[gy/2][gx/2].get_ctrl[gy%2][gx%2][p];
+        endfunction
+        return genWith(fn);
+    endfunction
+    function Vector#(4, Vector#(4, SendCommit#(ChannelMessageBits))) get_send_ctrl_mat(Integer gy);
+        function Vector#(4, SendCommit#(ChannelMessageBits)) fn(Integer gx);
+            return get_send_ctrl_row(gy, gx);
+        endfunction
+        return genWith(fn);
+    endfunction
+
     function Vector#(4, SendCommit#(Maybe#(ChannelMessageBits))) get_send_maybe_row(Integer gy, Integer gx);
         function SendCommit#(Maybe#(ChannelMessageBits)) fn(Integer p);
             return tiles[gy/2][gx/2].get_maybe[gy%2][gx%2][p];
@@ -259,6 +275,7 @@ module mkTiledVCInterconnect2x2#(Integer initial_credit) (VCInterconnectIfc#(4, 
 
     interface recv = genWith(get_recv_mat);
     interface get = genWith(get_send_mat);
+    interface get_ctrl = genWith(get_send_ctrl_mat);
     interface get_maybe = genWith(get_send_maybe_mat);
 endmodule
 
@@ -411,6 +428,22 @@ module mkTiledVCInterconnect5x4#(Integer initial_credit) (VCInterconnectIfc#(5, 
         return genWith(fn);
     endfunction
 
+    function Vector#(4, SendCommit#(ChannelMessageBits)) get_send_ctrl_row(Integer gy, Integer gx);
+        function SendCommit#(ChannelMessageBits) fn(Integer p);
+            if (gx < 4)
+                return tiles[gy/2][gx/2].get_ctrl[gy%2][gx%2][p];
+            else
+                return col4_ou[gy][p].send_ctrl;
+        endfunction
+        return genWith(fn);
+    endfunction
+    function Vector#(5, Vector#(4, SendCommit#(ChannelMessageBits))) get_send_ctrl_mat(Integer gy);
+        function Vector#(4, SendCommit#(ChannelMessageBits)) fn(Integer gx);
+            return get_send_ctrl_row(gy, gx);
+        endfunction
+        return genWith(fn);
+    endfunction
+
     function Vector#(4, SendCommit#(Maybe#(ChannelMessageBits))) get_send_maybe_row(Integer gy, Integer gx);
         function SendCommit#(Maybe#(ChannelMessageBits)) fn(Integer p);
             if (gx < 4)
@@ -429,5 +462,6 @@ module mkTiledVCInterconnect5x4#(Integer initial_credit) (VCInterconnectIfc#(5, 
 
     interface recv = genWith(get_recv_mat);
     interface get = genWith(get_send_mat);
+    interface get_ctrl = genWith(get_send_ctrl_mat);
     interface get_maybe = genWith(get_send_maybe_mat);
 endmodule
