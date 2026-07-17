@@ -101,7 +101,7 @@ mod test {
 
         // 4. Run packing (after bufferize insertion)
         let (nodes, packed_groups) =
-            run_packing(nodes, "packing_sweep_results_multi_detailed.csv");
+            run_packing(nodes);
 
         // 5. Write packing visualizations
         write_packing_dot(file_name, &nodes, &packed_groups);

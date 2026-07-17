@@ -2599,11 +2599,11 @@ pub fn build_fabric(demand: &std::collections::HashMap<TileType, usize>) -> Cgra
 
 /// Run the packing pass on a prepared graph.
 /// Returns the (possibly modified) nodes and the packed groups.
-pub fn run_packing(nodes: NodeVec, csv_filename: &str) -> (NodeVec, PackedGroups) {
-    use crate::hwsim::passes::packed_packing::rescore_and_display;
+pub fn run_packing(nodes: NodeVec) -> (NodeVec, PackedGroups) {
+    use crate::hwsim::passes::packed_packing::{hardware_groups, pack_graph_with_best_templates};
 
-    println!("Running pack_graph...");
-    rescore_and_display(nodes, csv_filename)
+    println!("Running pack_graph with fixed hardware groups...");
+    pack_graph_with_best_templates(nodes, &hardware_groups())
 }
 
 /// Write a DOT graph with packed groups highlighted in unique colors.
@@ -2949,18 +2949,13 @@ pub fn run_bluespec_codegen_with_phases(
     placement: Option<&std::collections::HashMap<usize, (usize, usize)>>,
     phase_of_context: Option<&std::collections::HashMap<usize, usize>>,
 ) {
-    use crate::hwsim::passes::{
-        packed_codegen::ConvertPackedToDynamicBluespecPass,
-        template_gen::GenerateTemplatesPass,
-    };
+    use crate::hwsim::passes::packed_codegen::ConvertPackedToDynamicBluespecPass;
 
     let empty = std::collections::HashMap::new();
     let placement = placement.unwrap_or(&empty);
 
-    // Only regenerate templates when the packing changes
-    let tpl = GenerateTemplatesPass::new("");
-    tpl.run_if_changed_from_groups(packed_groups);
-
+    // Templates (Reconfigurable_*.bsv) are hand-maintained; only PackedConfigs.bsv
+    // is generated here.
     let mut packed_pass = ConvertPackedToDynamicBluespecPass::new(
         hardware_tile_size,
         file_name.replace(".pb", "").to_string() + "/",
@@ -3269,7 +3264,7 @@ mod test {
         }
 
         let (nodes, packed_groups) =
-            run_packing(nodes, "packing_sweep_results_multi_detailed.csv");
+            run_packing(nodes);
         write_packing_dot(file_name, &nodes, &packed_groups);
         write_packing_summary(file_name, &packed_groups);
         println!("Attention+layernorm: parsed, downtiled, and packed successfully ({} groups)", packed_groups.len());
@@ -3381,7 +3376,7 @@ mod test {
         }
 
         let (nodes, packed_groups) =
-            run_packing(nodes, "packing_sweep_results_multi_detailed.csv");
+            run_packing(nodes);
 
         write_packing_dot(output_name, &nodes, &packed_groups);
         write_packing_summary(output_name, &packed_groups);
@@ -3523,13 +3518,13 @@ mod test {
         // --- Program A: 4 serial GEMMs, par_factor=2 ---
         println!("=== Building Program A: 4-GEMM chain, par_factor=2 ===");
         let nodes_a = build_gemm_chain(4, 2, hardware_tile_size, "examples/gemm_chain_4x_par2.pb");
-        let (nodes_a, groups_a) = run_packing(nodes_a, "packing_sweep_results_multi_detailed.csv");
+        let (nodes_a, groups_a) = run_packing(nodes_a);
         write_packing_summary("examples/gemm_chain_4x_par2.pb", &groups_a);
 
         // --- Program B: 1 GEMM, par_factor=4 ---
         println!("\n=== Building Program B: single GEMM, par_factor=4 ===");
         let nodes_b = build_gemm_chain(1, 4, hardware_tile_size, "examples/gemm_single_par4.pb");
-        let (nodes_b, groups_b) = run_packing(nodes_b, "packing_sweep_results_multi_detailed.csv");
+        let (nodes_b, groups_b) = run_packing(nodes_b);
         write_packing_summary("examples/gemm_single_par4.pb", &groups_b);
 
         let (grps_a, conns_a) = placer::extract_problem(&nodes_a, &groups_a);
@@ -3761,7 +3756,7 @@ mod test {
         }
 
         let (nodes, packed_groups) =
-            run_packing(nodes, "packing_sweep_results_multi_detailed.csv");
+            run_packing(nodes);
 
         write_packing_dot(output_name, &nodes, &packed_groups);
         write_packing_summary(output_name, &packed_groups);
@@ -4078,7 +4073,7 @@ mod test {
 
         // Packing
         let (nodes, packed_groups) =
-            run_packing(nodes, "packing_sweep_results_multi_detailed.csv");
+            run_packing(nodes);
 
         // Write packing DOT + summary
         write_packing_dot(output_name, &nodes, &packed_groups);
@@ -4456,7 +4451,7 @@ mod test {
 
         // Packing + BSV codegen
         let (nodes, packed_groups) =
-            run_packing(nodes, "packing_sweep_results_multi_detailed.csv");
+            run_packing(nodes);
 
         write_packing_dot(output_name, &nodes, &packed_groups);
         write_packing_summary(output_name, &packed_groups);
@@ -4466,33 +4461,6 @@ mod test {
 
         println!("Flexible downtiler GEMM compiled successfully!");
         println!("BSV output: {}/PackedConfigs.bsv", output_name);
-    }
-
-    #[test]
-    fn sweep_templates_across_multiple_programs() {
-        // Pick the programs you care about for tuning
-        let files = &[
-            "examples/small_mixtral_dyn_tile_b64_1103.pb",
-            "examples/small_mixtral_static_16_b64_1103.pb",
-            // "examples/small_mixtral_static_64_b64_1103.pb",
-            "examples/attention_dynamic_seq_len.pb",
-            "examples/simple_gemm_hwsim_1103.pb",
-            "examples/simple_plot_example.pb",
-            "examples/simple_partition_1101.pb",
-            "examples/simple_reassemble_1101.pb",
-        ];
-
-        // Prepare all graphs (your existing helper)
-        let graphs: Vec<NodeVec> =
-            files.iter().map(|f| prepare_graph_for_packing(f)).collect();
-
-        use crate::hwsim::passes::packing_sweep::run_template_sweep_multi_with_threads;
-        let results = run_template_sweep_multi_with_threads(&graphs);
-
-        // If you want, you can still inspect top configs here.
-        let (best_names, best_metrics) = &results[0];
-        println!("Best templates across all graphs: {}", best_names.join(", "));
-        println!("Best aggregated score: {:.2}", -best_metrics.score());
     }
 
     fn parse_and_compile(file_name: &str) {
@@ -4510,7 +4478,7 @@ mod test {
 
         // 3. Run packing (intermediate result available here)
         let (nodes, packed_groups) =
-            run_packing(nodes, "packing_sweep_results_multi_detailed.csv");
+            run_packing(nodes);
 
         // 4. Write packing visualizations
         write_packing_dot(file_name, &nodes, &packed_groups);

@@ -1598,7 +1598,6 @@ attachHover(origNodeEls, el => {{
         // placement indices match codegen group indices.
         let (nodes, packed_groups) = run_packing(
             graph,
-            "packing_sweep_results_multi_detailed.csv",
         );
         let n_packed = packed_groups.len();
         let safe_packed = ensure_port_safe(&nodes, packed_groups);
@@ -1803,7 +1802,6 @@ attachHover(origNodeEls, el => {{
         // Pack the full graph once, then attribute groups to contexts
         let (all_nodes, all_packed) = run_packing(
             graph,
-            "packing_sweep_results_multi_detailed.csv",
         );
 
         let (groups, _) = placer::extract_problem(&all_nodes, &all_packed);
@@ -2539,7 +2537,7 @@ attachHover(origNodeEls, el => {{
         graph = BroadcastToTreePass::run(graph, max_fan);
         propagate_contexts(&mut graph);
 
-        let (all_nodes, packed_groups) = run_packing(graph, "packing_sweep_results_multi_detailed.csv");
+        let (all_nodes, packed_groups) = run_packing(graph);
         let safe_packed = ensure_port_safe(&all_nodes, packed_groups);
 
         let group_ctxs: Vec<usize> = safe_packed.iter().map(|(_, nids, _)| {
@@ -2929,7 +2927,6 @@ attachHover(origNodeEls, el => {{
 
         let (all_nodes, packed_groups) = run_packing(
             graph,
-            "packing_sweep_results_multi_detailed.csv",
         );
         let n_packed = packed_groups.len();
         let safe_packed = ensure_port_safe(&all_nodes, packed_groups);
@@ -3571,7 +3568,7 @@ attachHover(origNodeEls, el => {{
     /// `cargo test -p hwsim --lib moe_8_expert_phased_3phase -- --nocapture`
     #[test]
     fn moe_8_expert_phased_3phase() {
-        use crate::hwsim::passes::packed_packing::{pack_graph_with_best_templates, build_template_by_name};
+        use crate::hwsim::passes::packed_packing::{pack_graph_with_best_templates, hardware_groups};
 
         let pb_file = "examples/moe_8_expert_resource_sharing/graph.pb";
         let base = pb_file.replace(".pb", "");
@@ -3626,10 +3623,7 @@ attachHover(origNodeEls, el => {{
         }
 
         // Pack with explicit templates (skips slow CSV sweep)
-        let templates: Vec<_> = ["PMU_3META_COMPUTE", "IO_3META", "COMPUTE_DIRECT", "MATMUL_0PRE_0POST"]
-            .iter()
-            .filter_map(|n| build_template_by_name(n))
-            .collect();
+        let templates = hardware_groups();
         let (all_nodes, packed_groups) = pack_graph_with_best_templates(graph, &templates);
         let n_packed = packed_groups.len();
         let safe_packed = ensure_port_safe(&all_nodes, packed_groups);
@@ -3923,7 +3917,7 @@ attachHover(origNodeEls, el => {{
     /// `cargo test -p hwsim --lib smallermixtral_16_phased -- --nocapture`
     #[test]
     fn smallermixtral_16_phased() {
-        use crate::hwsim::passes::packed_packing::{pack_graph_with_best_templates, build_template_by_name};
+        use crate::hwsim::passes::packed_packing::{pack_graph_with_best_templates, hardware_groups};
 
         let pb_file = "examples/elasticy_data/smallermixtral_16/graph_moe_16.pb";
         let base = pb_file.replace(".pb", "");
@@ -3977,10 +3971,7 @@ attachHover(origNodeEls, el => {{
             println!("Post-downtile DOT written to {dot_path}");
         }
 
-        let templates: Vec<_> = ["PMU_3META_COMPUTE", "IO_3META", "COMPUTE_DIRECT", "MATMUL_0PRE_0POST"]
-            .iter()
-            .filter_map(|n| build_template_by_name(n))
-            .collect();
+        let templates = hardware_groups();
         let (all_nodes, packed_groups) = pack_graph_with_best_templates(graph, &templates);
         let n_packed = packed_groups.len();
         let safe_packed = ensure_port_safe(&all_nodes, packed_groups);
@@ -4268,7 +4259,7 @@ attachHover(origNodeEls, el => {{
 
     #[test]
     fn moe_partition_only_with_printers() {
-        use crate::hwsim::passes::packed_packing::{pack_graph_with_best_templates, build_template_by_name};
+        use crate::hwsim::passes::packed_packing::{pack_graph_with_best_templates, hardware_groups};
 
         let pb_file = "examples/moe_8_expert_resource_sharing/graph.pb";
         let base = "examples/moe_partition_only_printers";
@@ -4306,12 +4297,7 @@ attachHover(origNodeEls, el => {{
             println!("DOT written to {dot_path}");
         }
 
-        let templates: Vec<_> = [
-            "PMU_3META_COMPUTE", "IO_3META", "COMPUTE_DIRECT", "MATMUL_0PRE_0POST",
-        ]
-            .iter()
-            .filter_map(|n| build_template_by_name(n))
-            .collect();
+        let templates = hardware_groups();
 
         let (all_nodes, packed_groups) = pack_graph_with_best_templates(graph, &templates);
         let n_packed = packed_groups.len();
@@ -4898,7 +4884,7 @@ attachHover(origNodeEls, el => {{
         );
 
         let (all_nodes, all_packed) = run_packing(
-            graph, "packing_sweep_results_multi_detailed.csv",
+            graph,
         );
 
         write_detailed_dot_graph(

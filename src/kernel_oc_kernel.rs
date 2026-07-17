@@ -119,7 +119,7 @@ mod test {
         graph = BroadcastToTreePass::run(graph, max_fan);
 
         let (mut nodes, packed_groups) =
-            run_packing(graph, "packing_sweep_results_multi_detailed.csv");
+            run_packing(graph);
 
         // Post-packing: renumber pgs so each pg appears in at most ONE packed
         // group per context.  Cross-context pairs that must co-locate share

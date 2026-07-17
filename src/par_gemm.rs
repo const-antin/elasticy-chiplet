@@ -136,7 +136,7 @@ mod test {
         graph = BroadcastToTreePass::run(graph, max_fan);
 
         let (nodes, packed_groups) =
-            run_packing(graph, "packing_sweep_results_multi_detailed.csv");
+            run_packing(graph);
 
         write_packing_dot(output_name, &nodes, &packed_groups);
         write_packing_summary(output_name, &packed_groups);

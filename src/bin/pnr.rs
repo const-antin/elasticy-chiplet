@@ -223,7 +223,7 @@ fn run_pipeline(pb_file: &str, out_dir: &str, par_factor: usize, dfsim: bool, df
     };
 
     // Pack
-    let (nodes, packed_groups) = run_packing(graph, "packing_sweep_results_multi_detailed.csv");
+    let (nodes, packed_groups) = run_packing(graph);
     let n_packed = packed_groups.len();
     let safe_packed = ensure_port_safe(&nodes, packed_groups);
     println!(

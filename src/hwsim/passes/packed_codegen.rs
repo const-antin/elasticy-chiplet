@@ -1082,12 +1082,12 @@ impl ConvertPackedToDynamicBluespecPass {
         for t in templates {
             let f = dir.join(format!("Reconfigurable_{}.bsv", t));
             if !f.exists() {
-                panic!("Missing template {} — run GenerateTemplatesPass first.", f.display());
+                panic!("Missing template {} — Reconfigurable_*.bsv templates are hand-maintained and must exist.", f.display());
             }
         }
         let any = dir.join("Reconfigurable_Any.bsv");
         if !any.exists() {
-            panic!("Missing Reconfigurable_Any.bsv — run GenerateTemplatesPass first.");
+            panic!("Missing Reconfigurable_Any.bsv — the hand-maintained template files must exist.");
         }
     }
 

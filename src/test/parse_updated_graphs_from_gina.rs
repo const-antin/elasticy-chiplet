@@ -367,7 +367,7 @@ mod parse_updated_graphs_from_gina {
 		println!("Post-passes: {} nodes", graph.len());
 
 		// pack, then make the packing port-safe
-		let (nodes, packed_groups) = run_packing(graph, "packing_sweep_results_multi_detailed.csv");
+		let (nodes, packed_groups) = run_packing(graph);
 		let n_packed = packed_groups.len();
 		let safe_packed = ensure_port_safe(&nodes, packed_groups);
 		println!(
