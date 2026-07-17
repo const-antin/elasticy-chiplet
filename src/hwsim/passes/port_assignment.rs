@@ -104,15 +104,32 @@ struct LaneReq {
 
 /// Build the lane-occupancy requests for a single group `gid`.
 ///
+/// Positions are shifted into a coordinate system that separates the group's
+/// static boundary *ports* from its internal pipeline stages: a real stage
+/// position `p` in `0..n` maps to `p + 1`, leaving `entry = 0` strictly before
+/// the first stage and `exit = n + 1` strictly after the last. Every cross-group
+/// IN edge runs from `entry` to its consumer, and every OUT edge from its
+/// producer to `exit`. Because all IN edges then share the `entry` point and all
+/// OUT edges share the `exit` point, any two IN (resp. OUT) edges of a group
+/// always overlap and are therefore forced onto DISTINCT input (resp. output)
+/// ports. That is required: a group port routes to a single static destination
+/// (`targets[out_port]`), so it can never be time-multiplexed between two edges
+/// -- unlike an internal FIFO lane, which is freed the moment its value is
+/// consumed and may be reused. Without this separation a producer sitting at the
+/// group's last stage (in particular any singleton group, where `last == 0`)
+/// would emit zero-length `[last, last]` OUT intervals that the strict overlap
+/// test deems non-conflicting, silently collapsing a fan-out onto one port.
+///
 /// Each request is attributed to exactly the group where that lane physically
 /// lives, so the requests of different groups are fully independent:
 ///   - internal forward edge (both endpoints in `gid`, producer before
 ///     consumer): one `Internal` request `[ppos, cpos]`, from the producer;
 ///   - same-group backedge (producer at/after consumer): an `Out` request
-///     `[ppos, last]` plus an `In` request `[0, cpos]`, from the producer;
-///   - cross-group out edge: one `Out` request `[ppos, last]`, from the
+///     `[ppos, exit]` plus an `In` request `[entry, cpos]`, from the producer;
+///   - cross-group out edge: one `Out` request `[ppos, exit]`, from the
 ///     producer;
-///   - cross-group in edge: one `In` request `[0, cpos]`, from the consumer.
+///   - cross-group in edge: one `In` request `[entry, cpos]`, from the consumer.
+/// (all positions in the shifted coordinate system described above.)
 fn lane_requests_for_group(
     nodes: &[Box<dyn Node>],
     gid: usize,
@@ -126,28 +143,32 @@ fn lane_requests_for_group(
     if order.is_empty() {
         return reqs;
     }
-    let last = order.len() - 1;
+    // Boundary points sit strictly outside the real stage range 1..=n.
+    let n = order.len();
+    let entry = 0usize;
+    let exit = n + 1;
 
     for &nid in order {
-        let ppos = node_to_pos[&nid];
+        // Real stage position, shifted so entry (0) precedes every stage.
+        let ppos = node_to_pos[&nid] + 1;
 
         // Outgoing edges: internal forward, backedge, or cross-group out.
         for ch in nodes[nid].get_outputs() {
             let Some(&cidx) = ch_consumer.get(&ch) else { continue; }; // sink output
             let Some(&cgid) = node_to_group.get(&cidx) else { continue; };
             if cgid == gid {
-                let cpos = node_to_pos[&cidx];
+                let cpos = node_to_pos[&cidx] + 1;
                 if ppos < cpos {
                     reqs.push(LaneReq { ch: ch.clone(), role: LaneRole::Internal, start: ppos, end: cpos });
                 } else {
                     // Backedge: wraps from this activation's tail to the next
-                    // activation's head. Out half survives to the output stage,
-                    // in half is live from the input stage until consumed.
-                    reqs.push(LaneReq { ch: ch.clone(), role: LaneRole::Out, start: ppos, end: last });
-                    reqs.push(LaneReq { ch: ch.clone(), role: LaneRole::In, start: 0, end: cpos });
+                    // activation's head. Out half survives to the output port,
+                    // in half is live from the input port until consumed.
+                    reqs.push(LaneReq { ch: ch.clone(), role: LaneRole::Out, start: ppos, end: exit });
+                    reqs.push(LaneReq { ch: ch.clone(), role: LaneRole::In, start: entry, end: cpos });
                 }
             } else {
-                reqs.push(LaneReq { ch: ch.clone(), role: LaneRole::Out, start: ppos, end: last });
+                reqs.push(LaneReq { ch: ch.clone(), role: LaneRole::Out, start: ppos, end: exit });
             }
         }
 
@@ -159,8 +180,8 @@ fn lane_requests_for_group(
             if node_to_group.get(&pidx).copied() == Some(gid) {
                 continue;
             }
-            let cpos = node_to_pos[&nid];
-            reqs.push(LaneReq { ch: ch.clone(), role: LaneRole::In, start: 0, end: cpos });
+            let cpos = node_to_pos[&nid] + 1;
+            reqs.push(LaneReq { ch: ch.clone(), role: LaneRole::In, start: entry, end: cpos });
         }
     }
 
@@ -406,4 +427,60 @@ pub fn assign_ports(
     );
 
     PortAssignment { ch_to_port, ch_to_dst }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hwsim::graph::{nodes, tile::SymTileDim};
+
+    /// A singleton group whose only node fans out to two consumers in two
+    /// different groups must give those two out edges DISTINCT output ports.
+    /// The producer is the sole node (last stage == pos 0), so both out edges
+    /// have the zero-length liveness interval [0,0]; the interval coloring must
+    /// still separate them, because `targets[out_port]` is a single static
+    /// destination and cannot route one output port to two groups.
+    #[test]
+    fn fanout_from_singleton_group_gets_distinct_output_ports() {
+        let src = dam::channel::ChannelID::new();
+        let ch_a = dam::channel::ChannelID::new();
+        let ch_b = dam::channel::ChannelID::new();
+        let out_a = dam::channel::ChannelID::new();
+        let out_b = dam::channel::ChannelID::new();
+
+        let tile = [SymTileDim::Static(16), SymTileDim::Static(16)];
+
+        // Node 0: producer with two outputs (fan-out) -> Meta
+        let producer = nodes::Rotate::new_with_tile_size(src, vec![ch_a, ch_b], None, tile.clone());
+        // Node 1 / 2: the two consumers, each in its own group -> PMU
+        let cons_a = nodes::Bufferize::new_with_tile_size(ch_a, out_a, 0, tile.clone());
+        let cons_b = nodes::Bufferize::new_with_tile_size(ch_b, out_b, 0, tile.clone());
+
+        let nodes_vec: Vec<Box<dyn Node>> = vec![
+            Box::new(producer),
+            Box::new(cons_a),
+            Box::new(cons_b),
+        ];
+
+        let groups = vec![
+            ("PROD".to_string(), vec![0], vec![NodeType::Meta]),
+            ("CONS_A".to_string(), vec![1], vec![NodeType::PMU]),
+            ("CONS_B".to_string(), vec![2], vec![NodeType::PMU]),
+        ];
+
+        let pa = assign_ports(&nodes_vec, &groups, 4);
+
+        let pa_port = pa.ch_to_port.get(&ch_a).copied();
+        let pb_port = pa.ch_to_port.get(&ch_b).copied();
+        assert!(
+            pa_port.is_some() && pb_port.is_some(),
+            "both fan-out edges must be assigned an output port",
+        );
+        assert_ne!(
+            pa_port, pb_port,
+            "fan-out edges from a singleton group must get DISTINCT output ports \
+             (got {:?} and {:?}); targets[out_port] holds a single static destination",
+            pa_port, pb_port,
+        );
+    }
 }
