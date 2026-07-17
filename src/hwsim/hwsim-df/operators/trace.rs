@@ -73,14 +73,14 @@ fn tile_data_hex_json(data: u128) -> String {
 fn message_json_summary(m: &Message) -> String {
     match m {
         Message::Tile(t) => format!(
-            r#"{{"kind":"Tile","st":{},"end":{},"data":{}}}"#,
+            r#"{{"kind":"Tile","st":{},"t_st":{},"data":{}}}"#,
             t.st,
-            t.end,
+            t.t_st,
             tile_data_hex_json(t.tile.data)
         ),
         Message::Ref(r) => format!(
-            r#"{{"kind":"Ref","id":{},"st":{},"stop":{},"end":{},"dealloc":{}}}"#,
-            r.id, r.st, r.stop, r.end, r.dealloc
+            r#"{{"kind":"Ref","id":{},"st":{},"t_st":{},"stop":{},"dealloc":{}}}"#,
+            r.id, r.st, r.t_st, r.stop, r.dealloc
         ),
         Message::End => r#"{"kind":"End"}"#.to_string(),
     }
@@ -89,12 +89,12 @@ fn message_json_summary(m: &Message) -> String {
 fn message_text_summary(m: &Message) -> String {
     match m {
         Message::Tile(t) => format!(
-            "Tile(st={},end={},data=0x{:032x})",
-            t.st, t.end, t.tile.data
+            "Tile(st={},data=0x{:032x})",
+            t.st, t.tile.data
         ),
         Message::Ref(r) => format!(
-            "Ref(id={},st={},stop={},end={},dealloc={})",
-            r.id, r.st, r.stop, r.end, r.dealloc
+            "Ref(id={},st={},stop={},dealloc={})",
+            r.id, r.st, r.stop, r.dealloc
         ),
         Message::End => "End".to_string(),
     }

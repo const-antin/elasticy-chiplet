@@ -1,3 +1,4 @@
+pub mod annotate_buffer_token_promotion;
 pub mod construct_reconfigurable_fabric;
 // pub mod convert_to_static_bluespec_pass;
 pub mod broadcast_to_tree;
@@ -16,6 +17,7 @@ pub mod packed_codegen;
 pub mod packing;
 pub mod packed_packing;
 pub mod partition_to_tree;
+pub mod parallelism_adapters;
 pub mod port_assignment;
 mod prepack_reader_plan;
 pub mod prepack_df_sim;
@@ -26,10 +28,14 @@ pub mod rewrite_flatmap;
 pub mod eager_merge_to_tree;
 pub mod throughput_ilses;
 pub mod placer;
+pub mod fabric_io;
+pub mod fabric_capacity_check;
 pub mod exp_taylor_pass;
 pub mod exp_silu_pass;
+pub mod expand_systolic_array;
 pub mod insert_extra_bufferizes;
 pub mod moe_accelerator_placement;
+pub mod large_gemm;
 
 use std::collections::HashMap;
 

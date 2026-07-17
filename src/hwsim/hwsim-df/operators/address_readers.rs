@@ -95,6 +95,27 @@ pub fn linear_address_reader_tile_count(
     derive_meta(out_shape, dynamic_default).total_tiles
 }
 
+/// DF-sim out shape: when the last tiled axis has extent > 1, prepend a leading `1` so DAM
+/// `derive_meta` / stop-token walking matches BSV (same rule as [`LinearAddressReader::new`]).
+pub fn normalize_reader_out_shape(
+    mut out_shape: Vec<SymTileDim>,
+    dynamic_default: usize,
+) -> Vec<SymTileDim> {
+    if out_shape.is_empty() {
+        return out_shape;
+    }
+    let last = &out_shape[out_shape.len() - 1];
+    let last_extent_gt_1 = match last {
+        SymTileDim::Static(0) => false,
+        SymTileDim::Static(n) => *n > 1,
+        SymTileDim::Dynamic(_) => dynamic_default.max(1) > 1,
+    };
+    if last_extent_gt_1 {
+        out_shape.insert(0, SymTileDim::Static(1));
+    }
+    out_shape
+}
+
 // ---------------------------------------------------------------------------
 // BSV `stopOf` — dim MAX_RANK-1 fastest (PyTorch order).
 // ---------------------------------------------------------------------------
@@ -172,6 +193,42 @@ fn stop_for(r: u32, c: u32, sr: u32, sc: u32) -> u8 {
     else { 0 }
 }
 
+/// Stop token over logical (non-inner) dimensions: the two innermost active dims form the
+/// physical tile; outer dims share one logical-tile stop broadcast across the physical tile.
+/// Returns `(st, is_last_logical_tile)`.
+fn logical_tile_stop(
+    idx: &[u32; MAX_RANK],
+    extent: &[u32; MAX_RANK],
+    active: &[bool; MAX_RANK],
+) -> (u8, bool) {
+    let mut is_inner = [false; MAX_RANK];
+    let mut inner_count = 0u32;
+    for d in (0..MAX_RANK).rev() {
+        if active[d] && inner_count < 2 {
+            is_inner[d] = true;
+            inner_count += 1;
+        }
+    }
+    let mut lt_extent = [1u32; MAX_RANK];
+    let mut lt_active = [false; MAX_RANK];
+    for d in 0..MAX_RANK {
+        if !is_inner[d] {
+            lt_extent[d] = extent[d];
+            lt_active[d] = active[d];
+        }
+    }
+    let mut lt_idx = [0u32; MAX_RANK];
+    for d in 0..MAX_RANK {
+        if !is_inner[d] {
+            lt_idx[d] = idx[d];
+        }
+    }
+    (
+        stop_of(&lt_idx, &lt_extent, &lt_active),
+        at_final_pos(&lt_idx, &lt_extent, &lt_active),
+    )
+}
+
 // ============================= AR_Linear ====================================
 
 /// BSV `mkAR_Linear`: parameterized by `out_shape`, walks the shape emitting tiles
@@ -189,20 +246,12 @@ pub struct LinearAddressReader {
 
 impl LinearAddressReader {
     pub fn new(
-        mut out_shape: Vec<SymTileDim>,
+        out_shape: Vec<SymTileDim>,
         dynamic_default: usize,
         output: Sender<Message>,
         hex_path: Option<PathBuf>,
     ) -> Self {
-        let last = &out_shape[out_shape.len() - 1];
-        let last_extent_gt_1 = match last {
-            SymTileDim::Static(n) => *n > 1,
-            SymTileDim::Dynamic(_) => dynamic_default.max(1) > 1,
-        };
-        if last_extent_gt_1 {
-            // Ensure trailing singleton dimension for proper shape walking.
-            out_shape.insert(0, SymTileDim::Static(1));
-        }
+        let out_shape = normalize_reader_out_shape(out_shape, dynamic_default);
         let s = Self {
             out_shape,
             dynamic_default,
@@ -244,6 +293,9 @@ impl Context for LinearAddressReader {
         // BSV run rule — walk indices, emit tiles
         loop {
             let st = stop_of(&idx, &meta.extent, &meta.active);
+            let (lt_stop, _is_last_logical_tile) =
+                logical_tile_stop(&idx, &meta.extent, &meta.active);
+
             let at_fin = at_final_pos(&idx, &meta.extent, &meta.active);
             // BSV: Bool willBeDone = ((st == lastDim && lastDim != 0) || atFinalPos);
             let will_done = at_fin;
@@ -257,7 +309,7 @@ impl Context for LinearAddressReader {
                 Message::Tile(TaggedTile {
                     tile: Tile { data },
                     st,
-                    end: will_done,
+                    t_st: lt_stop,
                 }),
             );
             self.time.incr_cycles(1);
@@ -269,6 +321,10 @@ impl Context for LinearAddressReader {
                 break;
             }
         }
+
+        // Emit trailing End token after all data tiles.
+        enqueue_now(&self.time, &self.output, Message::End);
+        self.time.incr_cycles(1);
     }
 }
 
@@ -327,9 +383,11 @@ impl Context for DynamicAddressReader {
 
         loop {
             // BSV: wait for qualifying pulse (st >= trigger_rank)
-            let (input_st, input_end) = loop {
+            let (input_t_st, input_st) = loop {
                 match self.input.peek() {
-                    PeekResult::Closed => return,
+                    PeekResult::Closed => {
+                        panic!("DynamicAddressReader: input channel closed without Message::End");
+                    }
                     PeekResult::Nothing(t) => advance_on_nothing(&self.time, t),
                     PeekResult::Something(el) => {
                         wait_until(&self.time, el.time);
@@ -338,16 +396,21 @@ impl Context for DynamicAddressReader {
                         match m {
                             Message::Tile(t) => {
                                 if t.st >= self.trigger_rank {
-                                    break (t.st, t.end);
+                                    break (t.t_st, t.st);
                                 }
                                 // below trigger_rank: consumed, no burst (BSV: accept, no emit)
                             }
                             Message::Ref(r) => {
                                 if r.stop || r.st >= self.trigger_rank {
-                                    break (r.st, r.end);
+                                    break (r.t_st, r.st);
                                 }
                             }
-                            Message::End => {}
+                            Message::End => {
+                                // No partial burst should be in flight at end-of-stream.
+                                enqueue_now(&self.time, &self.output, Message::End);
+                                self.time.incr_cycles(1);
+                                return;
+                            }
                         }
                     }
                 }
@@ -356,10 +419,13 @@ impl Context for DynamicAddressReader {
             // BSV: emit full burst (totalTiles tiles), walking the shape
             let mut idx = [0u32; MAX_RANK];
             let mut emitted: u32 = 0;
-            eprintln!("[DAR] burst start: input_st={} input_end={}", input_st, input_end);
+            eprintln!("[DAR] burst start: input_t_st={}, input_st={}", input_t_st, input_st);
 
             loop {
                 let st = stop_of(&idx, &meta.extent, &meta.active);
+                let (lt_stop, is_last_logical_tile) =
+                    logical_tile_stop(&idx, &meta.extent, &meta.active);
+
                 emitted += 1;
                 let is_last = emitted == meta.total_tiles;
 
@@ -370,11 +436,13 @@ impl Context for DynamicAddressReader {
                     st
                 };
 
-                // BSV: EndToken end_token = (isLast && tpl_4(inner_tuple) == 1) ? 1 : 0;
-                let out_end = is_last && input_end;
-                if is_last {
-                    eprintln!("[DAR] burst end: stop_of={} out_st={} out_end={}", st, out_st, out_end);
-                }
+                let lt_out_st = if is_last_logical_tile {
+                    lt_stop
+                        .wrapping_add(input_t_st)
+                        .wrapping_sub(self.trigger_rank.saturating_sub(2))
+                } else {
+                    lt_stop
+                };
 
                 enqueue_now(
                     &self.time,
@@ -382,7 +450,7 @@ impl Context for DynamicAddressReader {
                     Message::Tile(TaggedTile {
                         tile: Tile::default(),
                         st: out_st,
-                        end: out_end,
+                        t_st: lt_out_st,
                     }),
                 );
                 self.time.incr_cycles(1);
@@ -440,15 +508,22 @@ impl Context for RandomAddressReaderSim {
         loop {
             // BSV: wait for address input
             match self.input.peek() {
-                PeekResult::Closed => return,
+                PeekResult::Closed => {
+                    panic!("RandomAddressReaderSim: input channel closed without Message::End");
+                }
                 PeekResult::Nothing(t) => {
                     advance_on_nothing(&self.time, t);
                     continue;
                 }
                 PeekResult::Something(el) => {
                     wait_until(&self.time, el.time);
-                    let _ = self.input.dequeue(&self.time);
+                    let m = self.input.dequeue(&self.time).unwrap().data;
                     self.time.incr_cycles(1);
+                    if matches!(m, Message::End) {
+                        enqueue_now(&self.time, &self.output, Message::End);
+                        self.time.incr_cycles(1);
+                        return;
+                    }
                 }
             }
 
@@ -456,7 +531,7 @@ impl Context for RandomAddressReaderSim {
             for r in 0..sr {
                 for c in 0..sc {
                     let st = stop_for(r, c, sr, sc);
-                    let is_last = (r + 1 == sr) && (c + 1 == sc);
+                    let _ = (r + 1 == sr) && (c + 1 == sc);
 
                     enqueue_now(
                         &self.time,
@@ -464,7 +539,7 @@ impl Context for RandomAddressReaderSim {
                         Message::Tile(TaggedTile {
                             tile: Tile::default(),
                             st,
-                            end: is_last,
+                            t_st: 0,
                         }),
                     );
                     self.time.incr_cycles(1);

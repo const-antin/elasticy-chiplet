@@ -237,6 +237,14 @@ fn rewrite_reshape_chunk1_to_promote(nodes: NodeVec) -> NodeVec {
 fn finish_pre_downtile_load(mut nodes: NodeVec) -> NodeVec {
     nodes = rewrite_reshape_chunk1_to_promote(nodes);
     nodes = crate::hwsim::passes::eliminate_streamify::EliminateStreamify::run(nodes);
+    // After Streamify is folded out of the token loop, each Bufferize's
+    // `token_requests` edges are produced directly by Repeat\* nodes (for
+    // user-authored Bufferize→Repeat chains). Mark those Bufferizes so the
+    // runtime drain path promotes `t_st` alongside `st` on the dealloc'ing
+    // last tile of each replay. The downtiler's per-lane scatter buffers
+    // are inserted later and leave the flag at its default `false`, so
+    // their physical-only replay semantics are unchanged.
+    nodes = crate::hwsim::passes::annotate_buffer_token_promotion::AnnotateBufferTokenPromotion::run(nodes);
     let mut nodes = topological_sort_nodes(nodes);
     propagate_out_shapes(&mut nodes);
     nodes
@@ -278,6 +286,9 @@ fn parse_to_nodes_graph_inner(
                 || input_channels.get(&($id, $idx)).unwrap().is_empty()
             {
                 let cid = ChannelID::new();
+                // Record the protobuf origin (producer_op_id, out_stream_idx)
+                // for cross-simulator correlation. See channel_provenance.
+                crate::hwsim::graph::channel_provenance::record(cid, $id, $idx);
                 output_channels
                     .entry(($id, $idx))
                     .or_insert(Vec::new())
@@ -295,6 +306,9 @@ fn parse_to_nodes_graph_inner(
                 || output_channels.get(&($id, $idx)).unwrap().is_empty()
             {
                 let cid = ChannelID::new();
+                // Record the protobuf origin (producer_op_id, out_stream_idx)
+                // for cross-simulator correlation. See channel_provenance.
+                crate::hwsim::graph::channel_provenance::record(cid, $id, $idx);
                 input_channels
                     .entry(($id, $idx))
                     .or_insert(Vec::new())
@@ -1045,16 +1059,17 @@ fn parse_to_nodes_graph_inner(
                         panic!("Unsupported dtype for OffChipLoad: {:?}", e);
                     }
                 };
+
                 // Create an AddressReader node for OffChipLoad
                 nodes.push(Box::new(AddressReader::new_with_tile_size(
                     ChannelID::new(), // Dummy input (load doesn't have input)
                     output_channel,
                     // load.npy_path.clone(),
                     operation.id as usize,
-                    [
-                        SymTileDim::Static(load.tile_row as usize),
-                        SymTileDim::Static(load.tile_col as usize),
-                    ], // TODO: Could be wrong way around.
+                        [
+                            SymTileDim::Static(load.tile_row as usize),
+                            SymTileDim::Static(load.tile_col as usize),
+                        ],
                     load.tensor_shape_tiled
                         .iter()
                         .map(|&dim| SymTileDim::Static(dim as usize))
@@ -1152,10 +1167,17 @@ fn parse_to_nodes_graph_inner(
                     input_channel,
                     output_channel,
                     operation.id as usize,
-                    [
-                        SymTileDim::Static(random_load.tile_row as usize),
-                        SymTileDim::Static(random_load.tile_col as usize),
-                    ],
+                    if (random_load.transposed) {
+                        [
+                            SymTileDim::Static(random_load.tile_col as usize),
+                            SymTileDim::Static(random_load.tile_row as usize),
+                        ]
+                    } else {
+                        [
+                            SymTileDim::Static(random_load.tile_row as usize),
+                            SymTileDim::Static(random_load.tile_col as usize),
+                        ]
+                    },
                     random_load.transposed,
                     shape_tiled.clone(),
                     shape_tiled.clone(),
@@ -1569,10 +1591,17 @@ fn parse_to_nodes_graph_inner(
                     input_channel,
                     output_channel,
                     operation.id as usize,
-                    [
-                        SymTileDim::Static(load_ref.tile_row as usize),
-                        SymTileDim::Static(load_ref.tile_col as usize),
-                    ],
+                    if (load_ref.transposed) {
+                        [
+                            SymTileDim::Static(load_ref.tile_col as usize),
+                            SymTileDim::Static(load_ref.tile_row as usize),
+                        ]
+                    } else {
+                        [
+                            SymTileDim::Static(load_ref.tile_row as usize),
+                            SymTileDim::Static(load_ref.tile_col as usize),
+                        ]
+                    },
                     load_ref.transposed,
                     load_ref
                         .tensor_shape_tiled
@@ -1715,6 +1744,17 @@ fn parse_to_nodes_graph_inner(
                 println!("Unsupported operation type: {:?}", operation.op_type);
                 // panic!("Unsupported operation type: {:?}", operation.op_type);
             }
+        }
+
+        // Operation-level parallel_factor (proto field 48) onto new nodes
+        let pf = if operation.parallel_factor == 0 {
+            1
+        } else {
+            operation.parallel_factor
+        };
+        for node in &mut nodes[nodes_before..] {
+            let meta = node.get_meta_mut();
+            meta.parallel_factor = pf;
         }
 
         // Stamp group_id as context on all nodes created by this operation
@@ -2032,6 +2072,9 @@ pub fn prepare_graph_for_packing(file_name: &str) -> NodeVec {
             Err(e) => eprintln!("[hwsim] prepack DF sim attach failed: {}", e),
         }
     }
+
+    // Expand abstract SystolicArray nodes into n² MatmulT PE meshes for packing + BSV codegen.
+    nodes = crate::hwsim::passes::expand_systolic_array::ExpandSystolicArrayPass::run(nodes);
 
     nodes
 }

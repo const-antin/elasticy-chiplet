@@ -51,32 +51,46 @@ impl Context for ParallelSync {
     fn run(&mut self) {
         loop {
             match (self.in_a.peek(), self.in_b.peek()) {
-                (PeekResult::Closed, _) | (_, PeekResult::Closed) => return,
+                (PeekResult::Closed, _) | (_, PeekResult::Closed) => {
+                    panic!("ParallelSync: input channel closed without Message::End");
+                }
                 (PeekResult::Nothing(ta), _) => advance_on_nothing(&self.time, ta),
                 (_, PeekResult::Nothing(tb)) => advance_on_nothing(&self.time, tb),
                 (PeekResult::Something(ea), PeekResult::Something(eb)) => {
                     wait_until(&self.time, ea.time.max(eb.time));
                     let a = self.in_a.dequeue(&self.time).unwrap().data;
                     let b = self.in_b.dequeue(&self.time).unwrap().data;
-                    if let (Message::Tile(ta), Message::Tile(tb)) = (a, b) {
-                        enqueue_now(
-                            &self.time,
-                            &self.out_a,
-                            Message::Tile(TaggedTile {
-                                tile: ta.tile,
-                                st: tb.st,
-                                end: tb.end,
-                            }),
-                        );
-                        enqueue_now(
-                            &self.time,
-                            &self.out_b,
-                            Message::Tile(TaggedTile {
-                                tile: tb.tile,
-                                st: tb.st,
-                                end: tb.end,
-                            }),
-                        );
+                    match (a, b) {
+                        (Message::End, Message::End) => {
+                            enqueue_now(&self.time, &self.out_a, Message::End);
+                            enqueue_now(&self.time, &self.out_b, Message::End);
+                            self.time.incr_cycles(1);
+                            return;
+                        }
+                        (Message::End, _) | (_, Message::End) => {
+                            panic!("ParallelSync: streams desynchronised at End");
+                        }
+                        (Message::Tile(ta), Message::Tile(tb)) => {
+                            enqueue_now(
+                                &self.time,
+                                &self.out_a,
+                                Message::Tile(TaggedTile {
+                                    tile: ta.tile,
+                                    st: tb.st,
+                                    t_st: ta.t_st,
+                                }),
+                            );
+                            enqueue_now(
+                                &self.time,
+                                &self.out_b,
+                                Message::Tile(TaggedTile {
+                                    tile: tb.tile,
+                                    st: tb.st,
+                                    t_st: tb.t_st,
+                                }),
+                            );
+                        }
+                        _ => {}
                     }
                     self.time.incr_cycles(1);
                 }

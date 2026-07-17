@@ -43,6 +43,7 @@ impl Context for Flatten {
                 PeekResult::Something(el) => {
                     wait_until(&self.time, el.time);
                     let data = self.input.dequeue(&self.time).unwrap().data;
+                    let is_end = matches!(data, Message::End);
                     let out = match data {
                         Message::Tile(mut t) => {
                             t.st = if t.st == self.rank || t.st > self.rank {
@@ -56,9 +57,14 @@ impl Context for Flatten {
                     };
                     enqueue_now(&self.time, &self.output, out);
                     self.time.incr_cycles(1);
+                    if is_end {
+                        return;
+                    }
                 }
                 PeekResult::Nothing(t) => advance_on_nothing(&self.time, t),
-                PeekResult::Closed => return,
+                PeekResult::Closed => {
+                    panic!("Flatten: input channel closed without Message::End");
+                }
             }
         }
     }

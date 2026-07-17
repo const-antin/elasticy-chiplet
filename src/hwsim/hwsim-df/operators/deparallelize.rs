@@ -16,6 +16,8 @@ use crate::hwsim::hwsim_df::{
 #[context_macro]
 pub struct Deparallelize {
     use_a: bool,
+    ended_a: bool,
+    ended_b: bool,
     in_a: Receiver<Message>,
     in_b: Receiver<Message>,
     output: Sender<Message>,
@@ -29,6 +31,8 @@ impl Deparallelize {
     ) -> Self {
         let s = Self {
             use_a: true,
+            ended_a: false,
+            ended_b: false,
             in_a,
             in_b,
             output,
@@ -51,11 +55,28 @@ impl Context for Deparallelize {
                 PeekResult::Something(el) => {
                     wait_until(&self.time, el.time);
                     let m = recv.dequeue(&self.time).unwrap().data;
+                    if matches!(m, Message::End) {
+                        if self.use_a {
+                            self.ended_a = true;
+                        } else {
+                            self.ended_b = true;
+                        }
+                        if self.ended_a && self.ended_b {
+                            enqueue_now(&self.time, &self.output, Message::End);
+                            self.time.incr_cycles(1);
+                            return;
+                        }
+                        // The opposite side has not ended yet — the alternating
+                        // contract is violated if data is expected from a closed
+                        // side. Drain the other for its End next.
+                        self.use_a = !self.use_a;
+                        self.time.incr_cycles(1);
+                        continue;
+                    }
                     let out = match m {
                         Message::Tile(mut t) => {
                             if self.use_a {
                                 t.st = 0;
-                                t.end = false;
                             }
                             Message::Tile(t)
                         }
@@ -66,7 +87,9 @@ impl Context for Deparallelize {
                     self.time.incr_cycles(1);
                 }
                 PeekResult::Nothing(t) => advance_on_nothing(&self.time, t),
-                PeekResult::Closed => return,
+                PeekResult::Closed => {
+                    panic!("Deparallelize: input channel closed without Message::End");
+                }
             }
         }
     }

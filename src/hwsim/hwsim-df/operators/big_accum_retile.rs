@@ -90,6 +90,7 @@ impl Context for BigAccumRetile {
 
     fn run(&mut self) {
         let shift = 128u32 / self.col_limit as u32;
+        let mut ext_ended = false;
         loop {
             match self.phase {
                 // Fill: forward tiles from ext into PMU until st >= 2 (one frame).
@@ -97,6 +98,13 @@ impl Context for BigAccumRetile {
                     PeekResult::Something(el) => {
                         wait_until(&self.time, el.time);
                         let m = self.recv_ext.dequeue(&self.time).unwrap().data;
+                        if matches!(m, Message::End) {
+                            enqueue_now(&self.time, &self.send_pmu, Message::End);
+                            self.time.incr_cycles(1);
+                            ext_ended = true;
+                            self.phase = Phase::Drain;
+                            continue;
+                        }
                         let st = msg_st(&m);
                         enqueue_now(&self.time, &self.send_pmu, m);
                         if st >= self.rank {
@@ -108,7 +116,9 @@ impl Context for BigAccumRetile {
                         self.time.incr_cycles(1);
                     }
                     PeekResult::Nothing(t) => advance_on_nothing(&self.time, t),
-                    PeekResult::Closed => return,
+                    PeekResult::Closed => {
+                        panic!("BigAccumRetile: recv_ext closed without Message::End");
+                    }
                 },
 
                 // Accum: read from ext + PMU, shift-OR at current row, write to PMU.
@@ -117,7 +127,7 @@ impl Context for BigAccumRetile {
                     if matches!(self.recv_ext.peek(), PeekResult::Closed)
                         || matches!(self.recv_pmu.peek(), PeekResult::Closed)
                     {
-                        return;
+                        panic!("BigAccumRetile: channel closed without Message::End");
                     }
                     let ea = self.recv_ext.peek();
                     let eb = self.recv_pmu.peek();
@@ -132,6 +142,15 @@ impl Context for BigAccumRetile {
                     wait_until(&self.time, a.time.max(b.time));
                     let ma = self.recv_ext.dequeue(&self.time).unwrap().data;
                     let mb = self.recv_pmu.dequeue(&self.time).unwrap().data;
+                    if matches!(ma, Message::End) {
+                        debug_assert!(matches!(mb, Message::End),
+                            "BigAccumRetile: recv_ext End without recv_pmu End");
+                        enqueue_now(&self.time, &self.send_pmu, Message::End);
+                        self.time.incr_cycles(1);
+                        ext_ended = true;
+                        self.phase = Phase::Drain;
+                        continue;
+                    }
                     let st = msg_st(&ma);
 
                     let out = if let (Message::Tile(ta), Message::Tile(tb)) = (ma, mb) {
@@ -140,7 +159,7 @@ impl Context for BigAccumRetile {
                         Message::Tile(TaggedTile {
                             tile: Tile { data: newtile },
                             st: ta.st,
-                            end: ta.end,
+                            t_st: ta.t_st,
                         })
                     } else {
                         ma
@@ -164,6 +183,13 @@ impl Context for BigAccumRetile {
                     PeekResult::Something(el) => {
                         wait_until(&self.time, el.time);
                         let mut m = self.recv_pmu.dequeue(&self.time).unwrap().data;
+                        if matches!(m, Message::End) {
+                            debug_assert!(ext_ended,
+                                "BigAccumRetile: recv_pmu End before recv_ext End");
+                            enqueue_now(&self.time, &self.send_ext, Message::End);
+                            self.time.incr_cycles(1);
+                            return;
+                        }
                         let original_st = msg_st(&m);
                         let out_st = if original_st >= 1 {
                             original_st - 1
@@ -172,14 +198,16 @@ impl Context for BigAccumRetile {
                         };
                         set_msg_st(&mut m, out_st);
                         enqueue_now(&self.time, &self.send_ext, m);
-                        if original_st >= 2 {
+                        if original_st >= 2 && !ext_ended {
                             self.phase = Phase::Fill;
                             self.col = 0;
                         }
                         self.time.incr_cycles(1);
                     }
                     PeekResult::Nothing(t) => advance_on_nothing(&self.time, t),
-                    PeekResult::Closed => return,
+                    PeekResult::Closed => {
+                        panic!("BigAccumRetile: recv_pmu closed without Message::End");
+                    }
                 },
             }
         }

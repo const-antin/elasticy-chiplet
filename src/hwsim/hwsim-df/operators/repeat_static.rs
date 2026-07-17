@@ -51,40 +51,46 @@ impl Context for RepeatStatic {
                 match self.input.peek() {
                     PeekResult::Something(el) => {
                         wait_until(&self.time, el.time);
-                        self.held = Some(self.input.dequeue(&self.time).unwrap().data);
+                        let m = self.input.dequeue(&self.time).unwrap().data;
+                        if matches!(m, Message::End) {
+                            enqueue_now(&self.time, &self.output, Message::End);
+                            self.time.incr_cycles(1);
+                            return;
+                        }
+                        self.held = Some(m);
                         self.repeat_idx = 0;
                     }
                     PeekResult::Nothing(t) => advance_on_nothing(&self.time, t),
-                    PeekResult::Closed => return,
+                    PeekResult::Closed => {
+                        panic!("RepeatStatic: input channel closed without Message::End");
+                    }
                 }
             }
             if let Some(base) = self.held.clone() {
-                let mut finish = false;
-
                 let last = self.repeat_idx + 1 >= self.num_repeats;
                 let out = match base {
                     Message::Tile(t) => {
                         let mut tt = t;
                         tt.st = if last { tt.st.saturating_add(1) } else { 0 };
-                        tt.end = if last { if (tt.end) { finish = true}; tt.end } else { false };
                         Message::Tile(tt)
                     }
                     Message::Ref(r) => {
                         let mut rr = r.clone();
                         if last {
                             rr.stop = true;
-                            rr.end = r.end;
                             rr.st = r.st.saturating_add(1);
                             rr.dealloc = r.dealloc;
                         } else {
                             rr.stop = false;
-                            rr.end = false;
                             rr.dealloc = false;
                             rr.st = 0;
                         }
                         Message::Ref(rr)
                     }
-                    Message::End => Message::End,
+                    Message::End => {
+                        debug_assert!(false, "RepeatStatic: held End is unreachable");
+                        Message::End
+                    }
                 };
                 enqueue_now(&self.time, &self.output, out);
                 self.repeat_idx = self.repeat_idx.saturating_add(1);
@@ -92,10 +98,6 @@ impl Context for RepeatStatic {
                     self.held = None;
                 }
                 self.time.incr_cycles(1);
-
-                if finish {
-                    return;
-                }
             }
         }
     }

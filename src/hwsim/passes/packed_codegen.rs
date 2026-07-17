@@ -48,7 +48,7 @@ pub enum MetaCfg {
     FilterMeta  { input_idx: Vec<Option<u32>>, output_idx: i32 },
     RotateMeta  { input_idx: i32, output_idx: Vec<Option<u32>>, reset_rank: Option<u32> },
     StreamifyMeta { input_idx: i32, output_idx: i32 },
-    ParallelizeMeta { input_idx: i32, output_idx: Vec<Option<u32>>, par_factor: u32 },
+    ParallelizeMeta { input_idx: i32, output_idx: Vec<Option<u32>>, par_factor: u32, grid_rows: u32, grid_cols: u32 },
     PromoteOuterMeta { input_idx: [i32; 2], output_idx: i32 },
     /// Same port wiring as [`MetaCfg::PromoteOuterMeta`]; no Bluespec `Tag_*` yet — emit panics.
     InlineOuterEndMeta { input_idx: [i32; 2], output_idx: i32 },
@@ -64,6 +64,32 @@ pub enum MetaCfg {
     Printer{ input_idx: i32 },
 }
 
+/// True if `rs` is the RepeatStatic that closes some Bufferize's PMU token loop
+/// (`token_out → repeat → token_request`) within the same packed group.
+///
+/// Such a RepeatStatic is folded into the Bufferize's internal `repeat_cfg`
+/// (see [`token_loop_repeat_static_count`]), so it must NOT *also* be emitted as
+/// a meta-unit. If it were, the Bufferize repeats internally and never drives the
+/// token loop, leaving the meta-unit input-starved: it never reaches
+/// `all_outputs_end_token_dequeued`, so the PMU group's `detect_done` never fires,
+/// the tile is never freed via `put_done`, and any stream time-multiplexed onto
+/// the same tile (higher `order_index`) is never scheduled — a deadlock.
+fn closes_bufferize_token_loop(
+    nodes: &[Box<dyn Node>],
+    node_ids: &[usize],
+    rs: &nodes::RepeatStatic,
+) -> bool {
+    for &idx in node_ids {
+        if let Some(b) = nodes[idx].as_any().downcast_ref::<nodes::Bufferize>() {
+            if b.token_outputs.len() == 1 && b.token_requests.len() == 1
+                && rs.input == b.token_outputs[0] && rs.output == b.token_requests[0] {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 pub fn collect_meta_cfg_for_group(
     nodes: &Vec<Box<dyn Node>>, node_ids: &[usize],
     ch_k: &HashMap<ChannelID,u32>,      // node OUTPUT lanes (producer output ports)
@@ -75,6 +101,12 @@ pub fn collect_meta_cfg_for_group(
         let id = n.get_id();
 
         if let Some(rt) = n.as_any().downcast_ref::<nodes::RepeatStatic>() {
+            // Folded into a Bufferize's repeat_cfg — emitting it as a meta-unit
+            // too would hang the PMU group's done signal (see fn docs).
+            if closes_bufferize_token_loop(nodes, node_ids, rt) {
+                eprintln!("  RepeatStatic node {}: folded into Bufferize repeat_cfg (PMU token loop) — not emitting redundant meta-unit", id);
+                continue;
+            }
             let ii = *in_lane.get(&rt.get_inputs()[0]).expect("port missing") as i32;
             let oo = *ch_k.get(&rt.get_outputs()[0]).expect("port missing") as i32;
             eprintln!("  RepeatStatic node {}: input {:?}->port {}, output {:?}->port {}",
@@ -263,7 +295,18 @@ pub fn collect_meta_cfg_for_group(
         if let Some(pa) = n.as_any().downcast_ref::<nodes::Parallelize>() {
             let ii = *in_lane.get(&pa.get_inputs()[0]).expect("port missing") as i32;
             let outs = pa.get_outputs().iter().map(|ch| ch_k.get(ch).cloned().map(|v| v as u32)).collect();
-            m.insert(id, MetaCfg::ParallelizeMeta{ input_idx: ii, output_idx: outs, par_factor: pa.par_factor as u32 });
+            let grid = pa.logical_tile_size.as_ref().unwrap_or_else(|| panic!(
+                "Parallelize node {} has no logical_tile_size; packed codegen needs a static [rows, cols] odometer grid", id));
+            let static_dim = |d: &crate::hwsim::graph::tile::SymTileDim, axis: &str| -> u32 {
+                match d {
+                    crate::hwsim::graph::tile::SymTileDim::Static(v) => *v as u32,
+                    other => panic!(
+                        "Parallelize node {} logical_tile_size {} is dynamic ({}); packed codegen needs static grid dims", id, axis, other),
+                }
+            };
+            let grid_rows = static_dim(&grid[0], "rows");
+            let grid_cols = static_dim(&grid[1], "cols");
+            m.insert(id, MetaCfg::ParallelizeMeta{ input_idx: ii, output_idx: outs, par_factor: pa.par_factor as u32, grid_rows, grid_cols });
             continue;
         }
         if let Some(po) = n.as_any().downcast_ref::<nodes::PromoteOuter>() {
@@ -334,6 +377,43 @@ pub fn collect_meta_cfg_for_group(
     m
 }
 
+/// Mirror dfsim `normalize_reader_out_shape` for the BSV linear address reader:
+/// when the last tiled axis has extent > 1, prepend a leading singleton dim so
+/// the BSV stop-token walk (`mkAR_Linear` derive_meta / stopOf) matches dfsim's
+/// `LinearAddressReader`. dfsim only touches out_shape; the BSV reader indexes
+/// out_shape / stride / tensor_shape / ragged together, so all four are shifted
+/// (leading dim: out_shape=1, tensor_shape=1, stride=0, ragged=false).
+fn normalize_ar_linear_shapes(
+    tensor_shape: Vec<SymTileDim>,
+    out_shape: Vec<SymTileDim>,
+    stride: Vec<SymTileDim>,
+    ragged: Vec<bool>,
+) -> (Vec<SymTileDim>, Vec<SymTileDim>, Vec<SymTileDim>, Vec<bool>) {
+    let last_extent_gt_1 = match out_shape.last() {
+        Some(SymTileDim::Static(0)) | None => false,
+        Some(SymTileDim::Static(n)) => *n > 1,
+        Some(SymTileDim::Dynamic(_)) => true, // dynamic extent treated as >1 (matches dfsim default)
+    };
+    if !last_extent_gt_1 {
+        return (tensor_shape, out_shape, stride, ragged);
+    }
+    let prepend = |v: Vec<SymTileDim>, head: SymTileDim| {
+        let mut nv = Vec::with_capacity(v.len() + 1);
+        nv.push(head);
+        nv.extend(v);
+        nv
+    };
+    let mut new_ragged = Vec::with_capacity(ragged.len() + 1);
+    new_ragged.push(false);
+    new_ragged.extend(ragged);
+    (
+        prepend(tensor_shape, SymTileDim::Static(1)),
+        prepend(out_shape, SymTileDim::Static(1)),
+        prepend(stride, SymTileDim::Static(0)),
+        new_ragged,
+    )
+}
+
 // -------------------- IO CFG --------------------
 #[derive(Clone, Debug)]
 pub enum IOCfg {
@@ -384,14 +464,27 @@ pub fn collect_io_cfg_for_group(
 
         if let Some(ar) = n.as_any().downcast_ref::<nodes::AddressReader>() {
             let oo = port_or(&ar.get_outputs()[0]);
+            // Match dfsim's `normalize_reader_out_shape` (applied inside
+            // `LinearAddressReader::new`): when the last tiled axis has extent
+            // > 1, prepend a leading singleton so the stop-token walk matches.
+            // dfsim only touches out_shape (it never uses stride); the BSV
+            // reader indexes out_shape / stride / tensor_shape / ragged
+            // together, so shift all four to keep them aligned (leading dim is
+            // extent 1, stride 0, not ragged).
+            let (tensor_shape, out_shape, stride, ragged) = normalize_ar_linear_shapes(
+                ar.tensor_shape_tiled.clone(),
+                ar.out_shape_tiled.clone(),
+                ar.stride_tiled.clone(),
+                ar.ragged.clone(),
+            );
             m.insert(id, IOCfg::ARLinear{
                 output_idx: oo,
-                tensor_shape: ar.tensor_shape_tiled.clone(),
-                out_shape:   ar.out_shape_tiled.clone(),
-                stride:      ar.stride_tiled.clone(),
+                tensor_shape,
+                out_shape,
+                stride,
                 transposed:  ar.transposed_read,
                 file_path_id: ar.file_path_id as i32,
-                ragged:      ar.ragged.clone(),
+                ragged,
                 ragged_file_path_id: ar.ragged_file_path_id,
             });
             continue;
@@ -601,6 +694,18 @@ pub fn collect_compute_cfg_for_group(
 }
 
 // -------------------- PMU CFG --------------------
+
+/// BSV ParallelConfig fields derived from a Bufferize node's RetileConfig + tile_size.
+/// Maps to `ParallelConfig` in `elasticy/src/SCU/Configs.bsv`.
+#[derive(Clone, Debug)]
+pub struct ParallelCfg {
+    pub n:               u8,   // number of column chunks  (= cols / cols_per_chunk)
+    pub m:               u8,   // number of mgroups        (= rows / rows_per_mgroup)
+    pub rows_per_mgroup: u8,   // = RetileConfig::n_heads  (rows per mgroup = rows/m)
+    pub cols_per_chunk:  u8,   // = RetileConfig::burst    (cols per chunk  = cols/n)
+    pub is_l2b:          bool, // true → Linear_To_Blocked (gather), false → Blocked_To_Linear (scatter)
+}
+
 #[derive(Clone, Debug)]
 pub enum PMUCfg {
     Bufferize {
@@ -611,7 +716,44 @@ pub enum PMUCfg {
         rank:            u32,
         storage_limit: u32,
         evict_priority: u8,
+        accum_rank: Option<u32>,
+        repeat_count: u8,
+        // Stop-token level the self-loop repeat replays at. A token-loop repeat
+        // replays the buffered *chunk* (closed at `rank`), so it must loop at the
+        // chunk/token level — i.e. the bufferize's own `rank` — not element level
+        // 0. The downstream `RepeatStatic` we fold carries no rank, and codegen
+        // used to hardcode 0, making the PMU replay individual elements instead
+        // of token groups.
+        repeat_rank: u32,
+        repeat_promotes: bool,
+        accum_reduces_t_st_level: bool,
+        token_promotes_t_st_level: bool,
+        /// Set when the Bufferize IR node carries a RetileConfig (SystolicArray gather/scatter).
+        /// Drives `BufferizeConfig.parallel` in the emitted BSV.
+        parallel: Option<ParallelCfg>,
     },
+}
+
+/// If `Bufferize.self_loop_repeat` is zero, match a [`RepeatStatic`] that closes the PMU token
+/// loop (`token_out` → repeat → `token_request`) inside the same packed group.
+fn token_loop_repeat_static_count(
+    nodes: &[Box<dyn Node>],
+    node_ids: &[usize],
+    b: &nodes::Bufferize,
+) -> u8 {
+    if b.token_outputs.len() != 1 || b.token_requests.len() != 1 {
+        return 0;
+    }
+    let t_out = &b.token_outputs[0];
+    let t_in = &b.token_requests[0];
+    for &idx in node_ids {
+        if let Some(rs) = nodes[idx].as_any().downcast_ref::<nodes::RepeatStatic>() {
+            if &rs.input == t_out && &rs.output == t_in {
+                return rs.count.min(255) as u8;
+            }
+        }
+    }
+    0
 }
 
 pub fn collect_pmu_cfg_for_group(
@@ -634,9 +776,52 @@ pub fn collect_pmu_cfg_for_group(
             let to = ch_k.get(&b.get_outputs()[0]).copied().unwrap_or(reserved_neighbor_port as u32) as i32;
             let rk = b.rank as u32;
             let ep = b.evict_priority.unwrap_or(b.rank as u8);
+            let token_repeat = token_loop_repeat_static_count(nodes, node_ids, b);
+            let repeat_count = if b.self_loop_repeat > 0 {
+                b.self_loop_repeat
+            } else {
+                token_repeat
+            };
+            let storage_limit = b.storage_limit.unwrap_or(5);
+            // accum_rank convention mismatch: dfsim's BufferNode drains the
+            // accumulator at `st >= accum_rank - 1` (buffer.rs: eff = ar-1,
+            // with the ar==1 edge case clamped to 1), but the BSV PMU drains at
+            // `st >= accum_rank`. Forwarding the IR value verbatim makes the
+            // PMU accumulate one stop-token level too deep (collapsing an extra
+            // dimension). Emit `ar-1` (clamped like dfsim's eff==0 case) so the
+            // PMU drain threshold and drained-tile st match dfsim.
+            let accum_rank = b.accum_rank.map(|v| if v <= 1 { 1u32 } else { (v as u32) - 1 });
 
-            eprintln!("Group {} Bufferize node {}: data_in={:?}->port {}, data_out={:?}->port {}, token_in={:?}->port {}, token_out={:?}->port {}, evict_priority={}",
-                sid, id, b.get_inputs()[0], di, b.get_outputs()[1], do_, b.get_inputs()[1], ti, b.get_outputs()[0], to, ep);
+            // Emit the BSV ParallelConfig verbatim from the resolved geometry the
+            // downtiler captured: `retile_tile_dims` ([tile_rows, tile_cols], in
+            // hw-tile units — NOT the physical inner `tile_size`) and
+            // `parallel_reorder` (rows_per_mgroup, cols_per_chunk, direction).
+            // codegen does no geometry inference; it only divides to get n/m.
+            let parallel: Option<ParallelCfg> =
+                match (b.parallel_reorder, b.retile_tile_dims) {
+                    (Some(pr), Some([tile_rows, tile_cols])) => {
+                        let rpm  = pr.rows_per_mgroup as usize;
+                        let cpc  = pr.cols_per_chunk  as usize;
+                        let rows = tile_rows as usize;
+                        let cols = tile_cols as usize;
+                        if rpm == 0 || cpc == 0 || rows % rpm != 0 || cols % cpc != 0 {
+                            eprintln!("packed_codegen: Bufferize {} parallel dims not evenly divisible (rows={rows}, cols={cols}, rows_per_mgroup={rpm}, cols_per_chunk={cpc}), skipping parallel cfg", id);
+                            None
+                        } else {
+                            Some(ParallelCfg {
+                                n:               (cols / cpc) as u8,
+                                m:               (rows / rpm) as u8,
+                                rows_per_mgroup: pr.rows_per_mgroup,
+                                cols_per_chunk:  pr.cols_per_chunk,
+                                is_l2b:          pr.linear_to_blocked,
+                            })
+                        }
+                    }
+                    _ => None,
+                };
+
+            eprintln!("Group {} Bufferize node {}: data_in={:?}->port {}, data_out={:?}->port {}, token_in={:?}->port {}, token_out={:?}->port {}, evict_priority={}, storage_limit={}, accum_rank={:?}, repeat_count={} (token_repeat_static={}), accum_reduces_t_st={}, token_promotes_t_st={}, parallel={:?}",
+                sid, id, b.get_inputs()[0], di, b.get_outputs()[1], do_, b.get_inputs()[1], ti, b.get_outputs()[0], to, ep, storage_limit, accum_rank, repeat_count, token_repeat, b.accum_reduces_t_st_level, b.token_promotes_t_st_level, parallel);
 
             m.insert(id, PMUCfg::Bufferize{
                 data_input_idx: di,
@@ -644,8 +829,26 @@ pub fn collect_pmu_cfg_for_group(
                 token_input_idx: ti,
                 token_output_idx: to,
                 rank: rk,
-                storage_limit: 5, // random value for now, this can change or become dynamic later.
+                storage_limit,
                 evict_priority: ep,
+                accum_rank,
+                repeat_count,
+                // The self-loop repeat replays whole chunks (closed at the
+                // bufferize rank), so it loops at the chunk/token level == `rk`,
+                // the bufferize's own rank. (dfsim repeats the tokens, not the
+                // elements; emitting 0 here made the PMU repeat at element level.)
+                repeat_rank: rk,
+                // A token-loop replay (self_loop_repeat / RepeatStatic) promotes the
+                // physical st by +1 on its last copy in dfsim (BufferNode
+                // `ref_message_for_repeat` and `RepeatStatic`, both unconditional).
+                // This is distinct from the t_st (logical) promotion below.
+                // Promote whenever a repeat exists: a `RepeatStatic` emits its last
+                // (only) copy at `st+1` even for count==1 (`c==0==num_repeats-1`),
+                // so the inlined buffer must promote too — `> 0`, not `> 1`.
+                repeat_promotes: repeat_count > 0,
+                accum_reduces_t_st_level: b.accum_reduces_t_st_level,
+                token_promotes_t_st_level: b.token_promotes_t_st_level,
+                parallel,
             });
         }
     }
@@ -928,10 +1131,10 @@ fn emit_meta_union(meta: &MetaCfg) -> (String, bool) {
         MetaCfg::StreamifyMeta{input_idx, output_idx} =>
             format!("tagged Valid (tagged Tag_Streamify StreamifyConfig {{ input_idx: {}, output_idx: {} }})",
                 bsv_i32(*input_idx), bsv_i32(*output_idx)),
-        MetaCfg::ParallelizeMeta{input_idx, output_idx, par_factor} => {
+        MetaCfg::ParallelizeMeta{input_idx, output_idx, par_factor, grid_rows, grid_cols} => {
             let out_lst = bsv_list(&output_idx.iter().map(|o| bsv_maybe_u32(*o)).collect::<Vec<_>>());
-            format!("tagged Valid (tagged Tag_Parallelize ParallelizeConfig {{ input_idx: {}, output_idx: vecFromListPad({}, tagged Invalid), par_factor: {} }})",
-                bsv_i32(*input_idx), out_lst, bsv_u32(*par_factor))
+            format!("tagged Valid (tagged Tag_Parallelize ParallelizeConfig {{ input_idx: {}, output_idx: vecFromListPad({}, tagged Invalid), par_factor: {}, grid_rows: {}, grid_cols: {} }})",
+                bsv_i32(*input_idx), out_lst, bsv_u32(*par_factor), bsv_u32(*grid_rows), bsv_u32(*grid_cols))
         }
         MetaCfg::PromoteOuterMeta{input_idx, output_idx} => {
             let in_lst = bsv_list(&[bsv_i32(input_idx[0]), bsv_i32(input_idx[1])]);
@@ -1039,18 +1242,39 @@ fn emit_io_union(c: &IOCfg) -> (String, bool) {
 
 fn emit_pmu_union(c: &PMUCfg) -> String {
     match c {
-        PMUCfg::Bufferize{ data_input_idx, data_output_idx, token_input_idx, token_output_idx, rank , storage_limit, evict_priority} =>
+        PMUCfg::Bufferize{ data_input_idx, data_output_idx, token_input_idx, token_output_idx, rank , storage_limit, evict_priority, accum_rank, repeat_count, repeat_rank, repeat_promotes, accum_reduces_t_st_level, token_promotes_t_st_level, parallel} => {
+            let par_str = match parallel {
+                Some(pc) => format!(
+                    "tagged Valid ParallelConfig {{ n: {}, m: {}, rows_per_mgroup: {}, \
+                     cols_per_chunk: {}, mode: {} }}",
+                    pc.n, pc.m, pc.rows_per_mgroup, pc.cols_per_chunk,
+                    if pc.is_l2b { "Linear_To_Blocked" } else { "Blocked_To_Linear" }
+                ),
+                None => "tagged Invalid".to_string(),
+            };
             format!("tagged Valid (tagged Tag_Bufferize BufferizeConfig {{ \
                 rank: {rk}, data_input_idx: {di}, token_output_idx: {to}, \
                 token_input_idx: {ti}, data_output_idx: {do_}, \
-                storage_limit: {sl}, evict_priority: {ep}}})",
+                storage_limit: {sl}, evict_priority: {ep}, \
+                accum_rank: {ar}, \
+                repeat_cfg: RepeatConfig {{ count: {rc}, rank: {rrk}, promotes: {rp} }}, \
+                parallel: {par}, \
+                accum_reduces_t_st_level: {art}, token_promotes_t_st_level: {tpt} }})",
                 rk  = bsv_u32(*rank),
+                rrk = bsv_u32(*repeat_rank),
                 di  = bsv_i32(*data_input_idx),
                 to  = bsv_i32(*token_output_idx),
                 ti  = bsv_i32(*token_input_idx),
                 do_ = bsv_i32(*data_output_idx),
                 sl  = bsv_u32(*storage_limit),
-                ep  = format!("tagged Valid {}", bsv_u32(*evict_priority as u32))),
+                ep  = format!("tagged Valid {}", bsv_u32(*evict_priority as u32)),
+                ar  = bsv_maybe_u32(*accum_rank),
+                rc  = *repeat_count,
+                rp  = bsv_bool(*repeat_promotes),
+                par = par_str,
+                art = bsv_bool(*accum_reduces_t_st_level),
+                tpt = bsv_bool(*token_promotes_t_st_level))
+        },
     }
 }
 
@@ -1114,6 +1338,7 @@ impl ConvertPackedToDynamicBluespecPass {
         || n.as_any().downcast_ref::<nodes::Rotate>().is_some()
         || n.as_any().downcast_ref::<nodes::Streamify>().is_some()
         || n.as_any().downcast_ref::<nodes::Parallelize>().is_some()
+        || n.as_any().downcast_ref::<nodes::ParallelismRescale>().is_some()
         || n.as_any().downcast_ref::<nodes::ParallelHelper>().is_some()
         || n.as_any().downcast_ref::<nodes::ParallelSync>().is_some()
         || n.as_any().downcast_ref::<nodes::Deparallelize>().is_some()
@@ -1145,6 +1370,7 @@ impl ConvertPackedToDynamicBluespecPass {
     fn is_pmu(n:&Box<dyn Node>)->bool{ n.as_any().downcast_ref::<nodes::Bufferize>().is_some() }
     fn is_matmul(n:&Box<dyn Node>)->bool{
         if n.as_any().downcast_ref::<nodes::MatmulT>().is_some() { return true; }
+        if n.as_any().downcast_ref::<nodes::SystolicArray>().is_some() { return true; }
         if let Some(m) = n.as_any().downcast_ref::<nodes::Map>() { return map_is_matmul(m); }
         false
     }
@@ -1348,6 +1574,10 @@ impl ConvertPackedToDynamicBluespecPass {
         
         // Group Configurations
         pkg.push_str("\n// Group Configurations\n");
+        // Sidecar: map each group-external interconnect edge's destination
+        // GlobalPortID (sid, compute_type, pid) back to its cross-simulator
+        // correlation tag. Written to bluesim_channel_map.json below.
+        let mut channel_map_entries: Vec<serde_json::Value> = Vec::new();
         for (sid, (gname, node_ids, nts)) in groups.iter().enumerate() {
             let mut ready_signal = false;
             let meta_by = collect_meta_cfg_for_group(nodes, node_ids, &ch_k, &in_lane);
@@ -1545,10 +1775,27 @@ impl ConvertPackedToDynamicBluespecPass {
                     }
 
                     let typed_sid = global_to_typed_sid[&dg];
+                    // Embed the target's physical location so the scheduler no longer needs a
+                    // sid->location table; placement maps group id -> (row, col).
+                    let &(drow, dcol) = placement.get(&dg)
+                        .unwrap_or_else(|| panic!("target group {} (from group {}) has no placement", dg, sid));
                     *slot = format!(
-                        "tagged Valid GlobalPortID{{ sid: StreamID{{ id:{}, compute_type:{} }}, pid: {} }}",
-                        typed_sid, group_ctoks[dg], dst_pid
+                        "tagged Valid TargetLoc{{ gpid: GlobalPortID{{ sid: StreamID{{ id:{}, compute_type:{} }}, pid: {} }}, location: Location{{ x: fromInteger({}), y: fromInteger({}) }} }}",
+                        typed_sid, group_ctoks[dg], dst_pid, dcol, drow
                     );
+
+                    // Record the destination GlobalPortID -> correlation tag so
+                    // bluesim interconnect flits (which carry dst sid/ct/pid) can
+                    // be matched back to dfsim edges by corr_key.
+                    channel_map_entries.push(serde_json::json!({
+                        "dst_sid": typed_sid,
+                        "dst_ct": group_ctoks[dg],
+                        "dst_pid": dst_pid,
+                        "corr_key": crate::hwsim::graph::channel_provenance::corr_key(&ch),
+                        "channel_id": format!("{:?}", ch),
+                        "src_gid": sid,
+                        "dst_gid": dg,
+                    }));
                 }
             }
 
@@ -1640,6 +1887,13 @@ endpackage
         pkg.push_str(&smoke);
 
         std::fs::write(format!("{}/PackedConfigs.bsv", self.name), pkg).unwrap();
+
+        // Cross-simulator correlation sidecar: destination GlobalPortID ->
+        // corr_key for every group-external interconnect edge.
+        let channel_map_doc = serde_json::json!({ "edges": channel_map_entries });
+        if let Ok(s) = serde_json::to_string_pretty(&channel_map_doc) {
+            let _ = std::fs::write(format!("{}/bluesim_channel_map.json", self.name), s);
+        }
     }
 }
 

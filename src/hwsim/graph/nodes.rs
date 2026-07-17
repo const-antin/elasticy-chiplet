@@ -1,4 +1,4 @@
-use std::{any::Any, fmt::Debug};
+use std::{any::Any, collections::HashMap, fmt::Debug};
 
 use dam::channel::ChannelID;
 
@@ -20,7 +20,7 @@ use crate::hwsim::graph::tile::SymTileDim;
 ///
 /// `placement_group`: nodes across different contexts that share the same
 /// placement_group MUST be placed at the same physical tile.
-#[derive(Clone, Default, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct NodeMeta {
     pub context: Option<usize>,
     pub placement_group: Option<usize>,
@@ -28,6 +28,20 @@ pub struct NodeMeta {
     /// Populated during parsing and extended by the downtiler.
     pub out_shape: Option<Vec<SymTileDim>>,
     pub merge_isolated_region: bool,
+    /// Copied from protobuf `Operation.parallel_factor` (default 1 when unset on wire).
+    pub parallel_factor: u32,
+}
+
+impl Default for NodeMeta {
+    fn default() -> Self {
+        Self {
+            context: None,
+            placement_group: None,
+            out_shape: None,
+            merge_isolated_region: false,
+            parallel_factor: 1,
+        }
+    }
 }
 
 // Convention: tile_size is [rows, cols].
@@ -141,6 +155,30 @@ pub trait Node: Any + Debug + Send + Sync {
     fn get_meta_mut(&mut self) -> &mut NodeMeta {
         panic!("Node {:?} does not support mutable meta", self);
     }
+
+    /// Producer `parallel_factor` for each input, in the same order as [`Node::get_inputs`].
+    ///
+    /// Build `lookup` once per graph with [`channel_parallelism_lookup`]. Missing channels
+    /// (e.g. dummy / unconnected) default to `1`.
+    fn input_parallel_factors(&self, lookup: &HashMap<ChannelID, u32>) -> Vec<u32> {
+        self.get_inputs()
+            .iter()
+            .map(|ch| lookup.get(ch).copied().unwrap_or(1))
+            .collect()
+    }
+}
+
+/// Maps each output channel to the **`parallel_factor`** of the node that produces it
+/// ([`NodeMeta::parallel_factor`] on the producer).
+pub fn channel_parallelism_lookup(nodes: &[Box<dyn Node>]) -> HashMap<ChannelID, u32> {
+    let mut map = HashMap::new();
+    for n in nodes {
+        let pf = n.get_meta().parallel_factor;
+        for ch in n.get_outputs() {
+            map.insert(ch, pf);
+        }
+    }
+    map
 }
 
 impl Clone for Box<dyn Node> {
@@ -154,6 +192,7 @@ static DEFAULT_META: NodeMeta = NodeMeta {
     placement_group: None,
     out_shape: None,
     merge_isolated_region: false,
+    parallel_factor: 1,
 };
 
 /// File IO:
@@ -314,12 +353,12 @@ impl Debug for AddressReader {
         write!(
             f,
             "AddressReader {{ input: {:?}, output: {:?}, id: {}, \
-          shape: {:?}, tile_size: {:?} }}",
+          tensor_shape_tiled: {:?}, out_shape_tiled: {:?}, tile_size: {:?} }}",
             self.input,
             self.output,
             self.id,
-            // self.data.as_ref().map(|x| x.shape()),
             self.tensor_shape_tiled,
+            self.out_shape_tiled,
             self.tile_size
         )
     }
@@ -1052,6 +1091,63 @@ impl Node for Broadcast {
     }
 }
 
+/// Multi-head retile configuration for a [`Bufferize`] node.
+///
+/// When present, the buffer operates as a retile unit: incoming data is stored
+/// in per-row chains and read back using `n_heads` independent head pointers,
+/// each reading `burst` elements before switching to the next head.
+#[derive(Debug, Clone, Copy)]
+pub struct RetileConfig {
+    /// Number of active read heads (1, 2, or 4).
+    pub n_heads: u8,
+    /// Elements to read from each head before switching to the next.
+    pub burst: u8,
+    /// Source tile dimension (e.g. 1 for 1x1 untiled rows).
+    pub source_tile: u8,
+    /// Target tile dimension (e.g. 2 for 2x2 tiles).
+    pub target_tile: u8,
+    /// When `false` (default), the retile is a *gather*: 2 inner stop-token
+    /// levels are added to the stream (turning `[R, C]` into
+    /// `[R/n_heads, C/burst, n_heads, burst]`).
+    ///
+    /// When `true`, the retile is a *scatter* (inverse gather): `orig.st` is
+    /// passed through with the 2 inner stop-token levels stripped, undoing a
+    /// prior gather and turning `[R/n_heads, C/burst, n_heads, burst]` back
+    /// into `[R, C]`.
+    pub inverse: bool,
+    /// Stop-token rank consumed by the retile phase: a row closes when
+    /// `t.st >= rank`, and the gather emit adds levels at `rank`, `rank+1`,
+    /// `rank+2`.
+    ///
+    /// When the enclosing [`Bufferize`] is in **fused** mode (retile + PMU
+    /// chunk-and-replay in one node), this is the retile-phase rank and is
+    /// distinct from [`Bufferize::rank`] which holds the PMU chunk rank.
+    pub rank: u8,
+}
+
+/// Fully-resolved parallel-reorder geometry for a retile [`Bufferize`], computed
+/// by the downtiler (where the systolic parallel factor `p` and operand shapes
+/// are known) and consumed verbatim by packed_codegen to emit a BSV
+/// `ParallelConfig`. Stored on the node so codegen does no geometry inference.
+///
+/// Combined with [`Bufferize::retile_tile_dims`] (`[tile_rows, tile_cols]`):
+/// `n = tile_cols / cols_per_chunk`, `m = tile_rows / rows_per_mgroup`.
+///
+/// This is independent of [`RetileConfig`]: dfsim's spatial reorder is driven
+/// solely by `RetileConfig::{n_heads, burst}`, while the BSV parallel reorder
+/// (esp. the inverse/scatter `Blocked_To_Linear`, whose `p` factor lives in
+/// `source_tile`, not `n_heads`) needs the resolved values captured here.
+#[derive(Debug, Clone, Copy)]
+pub struct ParallelReorder {
+    /// BSV `ParallelConfig.rows_per_mgroup` (= rows / m).
+    pub rows_per_mgroup: u8,
+    /// BSV `ParallelConfig.cols_per_chunk` (= cols / n).
+    pub cols_per_chunk: u8,
+    /// `true` → `Linear_To_Blocked` (forward gather); `false` →
+    /// `Blocked_To_Linear` (inverse scatter).
+    pub linear_to_blocked: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct Bufferize {
     pub data_inputs: Vec<EdgeID>,
@@ -1067,6 +1163,46 @@ pub struct Bufferize {
     pub tile_size: Option<[SymTileDim; 2]>,
     /// Cache eviction priority. `None` means "use rank as default".
     pub evict_priority: Option<u8>,
+    /// BSV `BufferizeConfig.accum_rank`: stop-token threshold for accum-fill (PMU).
+    pub accum_rank: Option<u8>,
+    /// When `accum_rank` is set and this is true, the dim collapsed by the
+    /// accumulator corresponds to a *logical* (t_st-level) dim — typically
+    /// the `K_log` reduction inside `BinaryMapAccum` lowered via
+    /// `Downtiler::visit_accum`. The PMU drain then decrements `t_st` on the
+    /// drained tile so the reduced level disappears from the inferred logical
+    /// shape downstream. Leave `false` for purely physical reductions (e.g.
+    /// the K_hw partial-sum loop inside `visit_matmul`).
+    pub accum_reduces_t_st_level: bool,
+    /// When true, the chunk-and-replay drain path promotes the drained last
+    /// tile's `t_st` by the triggering Ref's `token_st` (same delta the `st`
+    /// receives), so an outer logical iteration on the token loop — e.g. a
+    /// user-authored `RepeatRef` replaying Q over the N iteration of K —
+    /// shows up as a new logical level downstream. Default `false` so the
+    /// purely physical scatter/replay inserted by `Downtiler::visit_matmul`
+    /// / `visit_accum` is unaffected. Set `true` from the IR builder
+    /// (`AnnotateBufferTokenPromotion` pass) for any Bufferize whose token
+    /// loop is closed by a Repeat\* node.
+    pub token_promotes_t_st_level: bool,
+    /// BSV `BufferizeConfig.self_loop_repeat`. When zero, packed BSV codegen may infer this
+    /// from a [`RepeatStatic`] on the token loop in the same group.
+    pub self_loop_repeat: u8,
+    /// BSV `BufferizeConfig.storage_limit`. `None` keeps the previous packed-codegen default.
+    pub storage_limit: Option<u32>,
+    /// When set, the buffer operates as a multi-head retile unit instead of a
+    /// simple chunk-and-replay PMU buffer.
+    pub retile: Option<RetileConfig>,
+    /// Tile-grid extents (in hw-tile units) of the region this node's `retile`
+    /// reorders: `[tile_rows, tile_cols]` = `[tile_size_y, tile_size_x]`.
+    /// Set by the downtiler at SystolicArray gather/scatter sites; `None`
+    /// elsewhere. packed_codegen derives BSV `ParallelConfig` as
+    /// `n = tile_cols / burst`, `m = tile_rows / n_heads`,
+    /// `rows_per_mgroup = n_heads`, `cols_per_chunk = burst`.
+    pub retile_tile_dims: Option<[u8; 2]>,
+    /// Fully-resolved BSV parallel-reorder geometry for this retile node (gather
+    /// `Linear_To_Blocked` or scatter `Blocked_To_Linear`). Set by the downtiler
+    /// alongside `retile_tile_dims`; `None` elsewhere (and for trivial
+    /// passthrough retiles that need no reorder).
+    pub parallel_reorder: Option<ParallelReorder>,
 }
 
 impl Bufferize {
@@ -1084,6 +1220,14 @@ impl Bufferize {
             transpose: false,
             tile_size: None,
             evict_priority: None,
+            accum_rank: None,
+            accum_reduces_t_st_level: false,
+            token_promotes_t_st_level: false,
+            self_loop_repeat: 0,
+            storage_limit: None,
+            retile: None,
+            retile_tile_dims: None,
+            parallel_reorder: None,
         }
     }
 
@@ -1106,6 +1250,14 @@ impl Bufferize {
             transpose: false,
             tile_size: Some(tile_size),
             evict_priority: None,
+            accum_rank: None,
+            accum_reduces_t_st_level: false,
+            token_promotes_t_st_level: false,
+            self_loop_repeat: 0,
+            storage_limit: None,
+            retile: None,
+            retile_tile_dims: None,
+            parallel_reorder: None,
         }
     }
 
@@ -1133,6 +1285,14 @@ impl Bufferize {
             transpose,
             tile_size: None,
             evict_priority: None,
+            accum_rank: None,
+            accum_reduces_t_st_level: false,
+            token_promotes_t_st_level: false,
+            self_loop_repeat: 0,
+            storage_limit: None,
+            retile: None,
+            retile_tile_dims: None,
+            parallel_reorder: None,
         }
     }
 
@@ -1161,6 +1321,14 @@ impl Bufferize {
             transpose,
             tile_size: Some(tile_size),
             evict_priority: None,
+            accum_rank: None,
+            accum_reduces_t_st_level: false,
+            token_promotes_t_st_level: false,
+            self_loop_repeat: 0,
+            storage_limit: None,
+            retile: None,
+            retile_tile_dims: None,
+            parallel_reorder: None,
         }
     }
 }
@@ -1967,31 +2135,33 @@ impl Node for MatmulT {
     }
 }
 
-/// A par_factor x par_factor systolic matrix multiply (transposed).
-/// Takes par_factor A streams and par_factor B streams and produces par_factor outputs.
+/// `n × n` weight-stationary systolic matmul (transposed B), exposed as **`n` logical ports**:
+/// `a_inputs[0..n]`, `w_inputs[0..n]` (weights), and `c_outputs[0..n]` (partial-sum columns).
+///
+/// Internal `MatmulT` mesh wiring is lowered in [`crate::hwsim::passes::hop_lower`] and
+/// [`crate::hwsim::passes::prepack_df_sim`], not repeated as `n²` IR tiles after downtiling.
 #[derive(Debug, Clone)]
-pub struct SystolicMatmulT {
+pub struct SystolicArray {
+    /// Systolic extent: `n` rows and `n` columns of PEs; each port vector has length `n`.
+    pub n: usize,
     pub a_inputs: Vec<EdgeID>,
-    pub b_inputs: Vec<EdgeID>,
-    pub outputs: Vec<EdgeID>,
-    pub par_factor: usize,
+    pub w_inputs: Vec<EdgeID>,
+    pub c_outputs: Vec<EdgeID>,
     pub id: usize,
     pub meta: NodeMeta,
     pub tile_size: Option<[SymTileDim; 2]>,
 }
 
-impl SystolicMatmulT {
-    pub fn new(
-        a_inputs: Vec<EdgeID>,
-        b_inputs: Vec<EdgeID>,
-        outputs: Vec<EdgeID>,
-        par_factor: usize,
-    ) -> Self {
+impl SystolicArray {
+    pub fn new(a_inputs: Vec<EdgeID>, w_inputs: Vec<EdgeID>, c_outputs: Vec<EdgeID>, n: usize) -> Self {
+        debug_assert_eq!(a_inputs.len(), n);
+        debug_assert_eq!(w_inputs.len(), n);
+        debug_assert_eq!(c_outputs.len(), n);
         Self {
+            n,
             a_inputs,
-            b_inputs,
-            outputs,
-            par_factor,
+            w_inputs,
+            c_outputs,
             id: next_id(),
             meta: NodeMeta::default(),
             tile_size: None,
@@ -2000,16 +2170,19 @@ impl SystolicMatmulT {
 
     pub fn new_with_tile_size(
         a_inputs: Vec<EdgeID>,
-        b_inputs: Vec<EdgeID>,
-        outputs: Vec<EdgeID>,
-        par_factor: usize,
+        w_inputs: Vec<EdgeID>,
+        c_outputs: Vec<EdgeID>,
+        n: usize,
         tile_size: [SymTileDim; 2],
     ) -> Self {
+        debug_assert_eq!(a_inputs.len(), n);
+        debug_assert_eq!(w_inputs.len(), n);
+        debug_assert_eq!(c_outputs.len(), n);
         Self {
+            n,
             a_inputs,
-            b_inputs,
-            outputs,
-            par_factor,
+            w_inputs,
+            c_outputs,
             id: next_id(),
             meta: NodeMeta::default(),
             tile_size: Some(tile_size),
@@ -2017,28 +2190,28 @@ impl SystolicMatmulT {
     }
 }
 
-impl Node for SystolicMatmulT {
-    impl_default_functions!(visit_systolic_matmul_t);
+impl Node for SystolicArray {
+    impl_default_functions!(visit_systolic_array);
 
     fn get_inputs(&self) -> Vec<EdgeID> {
         self.a_inputs
             .iter()
-            .chain(self.b_inputs.iter())
+            .chain(self.w_inputs.iter())
             .copied()
             .collect()
     }
 
     fn get_outputs(&self) -> Vec<EdgeID> {
-        self.outputs.clone()
+        self.c_outputs.clone()
     }
 
     fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
         rewrite_vec!(self.a_inputs, old_source, new_sources)
-            || rewrite_vec!(self.b_inputs, old_source, new_sources)
+            || rewrite_vec!(self.w_inputs, old_source, new_sources)
     }
 
     fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
-        rewrite_vec!(self.outputs, old_target, new_targets)
+        rewrite_vec!(self.c_outputs, old_target, new_targets)
     }
 
     fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
@@ -2054,19 +2227,27 @@ pub struct Parallelize {
     pub parallelized_dim: usize,
     pub id: usize,
     pub meta: NodeMeta,
+    /// Physical tile (rows, cols) for downstream tiling / codegen.
     pub tile_size: Option<[SymTileDim; 2]>,
+    /// Logical-over-physical tile ratio per axis: `[rows, cols]` of the tile grid used by
+    /// DF [`Parallelize`](crate::hwsim::hwsim_df::operators::Parallelize) for stop-rank odometer
+    /// (see downtiler `adapter_logical_over_physical_tile`).
+    pub logical_tile_size: Option<[SymTileDim; 2]>,
 }
 
 impl Parallelize {
     pub fn new(input: EdgeID, outputs: Vec<EdgeID>, rank: usize, dim: usize) -> Self {
+        let mut meta = NodeMeta::default();
+        meta.parallel_factor = outputs.len().max(1) as u32;
         Self {
             input,
             outputs,
             par_factor: rank,
             parallelized_dim: dim,
             id: next_id(),
-            meta: NodeMeta::default(),
+            meta,
             tile_size: None,
+            logical_tile_size: None,
         }
     }
 
@@ -2076,15 +2257,19 @@ impl Parallelize {
         rank: usize,
         dim: usize,
         tile_size: [SymTileDim; 2],
+        logical_tile_size: Option<[SymTileDim; 2]>,
     ) -> Self {
+        let mut meta = NodeMeta::default();
+        meta.parallel_factor = outputs.len().max(1) as u32;
         Self {
             input,
             outputs,
             par_factor: rank,
             parallelized_dim: dim,
             id: next_id(),
-            meta: NodeMeta::default(),
+            meta,
             tile_size: Some(tile_size),
+            logical_tile_size,
         }
     }
 }
@@ -3901,30 +4086,40 @@ pub struct Deparallelize {
     pub output: EdgeID,
     pub id: usize,
     pub meta: NodeMeta,
+    /// Physical tile (rows, cols).
     pub tile_size: Option<[SymTileDim; 2]>,
+    /// Logical tile grid `[rows, cols]` (paired with [`Parallelize::logical_tile_size`]).
+    pub logical_tile_size: Option<[SymTileDim; 2]>,
 }
 
 impl Deparallelize {
     pub fn new(inputs: Vec<EdgeID>, output: EdgeID) -> Self {
+        let mut meta = NodeMeta::default();
+        meta.parallel_factor = inputs.len().max(1) as u32;
         Self {
             inputs,
             output,
             id: next_id(),
-            meta: NodeMeta::default(),
+            meta,
             tile_size: None,
+            logical_tile_size: None,
         }
     }
     pub fn new_with_tile_size(
         inputs: Vec<EdgeID>,
         output: EdgeID,
         tile_size: [SymTileDim; 2],
+        logical_tile_size: Option<[SymTileDim; 2]>,
     ) -> Self {
+        let mut meta = NodeMeta::default();
+        meta.parallel_factor = inputs.len().max(1) as u32;
         Self {
             inputs,
             output,
             id: next_id(),
-            meta: NodeMeta::default(),
+            meta,
             tile_size: Some(tile_size),
+            logical_tile_size,
         }
     }
 }
@@ -3952,6 +4147,102 @@ impl Node for Deparallelize {
     }
     fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
         self.tile_size.clone()
+    }
+}
+
+/// 1-input / 1-output shim when producer [`NodeMeta::parallel_factor`] ≠ consumer’s.
+///
+/// [`Parallelize`] / [`Deparallelize`] change fan-out / fan-in; operators like [`Map`] with
+/// multiple operands cannot absorb that without replication or a different lowering.
+/// This node keeps **one** logical stream per edge while recording the parallelism step
+/// and tile sizes for codegen or a later expansion pass.
+#[derive(Debug, Clone)]
+pub struct ParallelismRescale {
+    pub input: EdgeID,
+    pub output: EdgeID,
+    pub from_parallel_factor: u32,
+    pub to_parallel_factor: u32,
+    pub logical_tile_size: Option<[SymTileDim; 2]>,
+    pub physical_tile_size: Option<[SymTileDim; 2]>,
+    pub id: usize,
+    pub meta: NodeMeta,
+}
+
+impl ParallelismRescale {
+    pub fn new(
+        input: EdgeID,
+        output: EdgeID,
+        from_parallel_factor: u32,
+        to_parallel_factor: u32,
+        logical_tile_size: Option<[SymTileDim; 2]>,
+        physical_tile_size: Option<[SymTileDim; 2]>,
+    ) -> Self {
+        let mut meta = NodeMeta::default();
+        meta.parallel_factor = to_parallel_factor;
+        Self {
+            input,
+            output,
+            from_parallel_factor,
+            to_parallel_factor,
+            logical_tile_size,
+            physical_tile_size,
+            id: next_id(),
+            meta,
+        }
+    }
+}
+
+impl Node for ParallelismRescale {
+    fn accept(&self, visitor: &mut dyn NodeVisitor) -> Box<dyn Any> {
+        visitor.visit_parallelism_rescale(self)
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+
+    fn clone_box(&self) -> Box<dyn Node> {
+        Box::new(self.clone())
+    }
+
+    fn get_inputs(&self) -> Vec<EdgeID> {
+        vec![self.input]
+    }
+
+    fn get_outputs(&self) -> Vec<EdgeID> {
+        vec![self.output]
+    }
+
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.input, old_source, new_sources)
+    }
+
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.output, old_target, new_targets)
+    }
+
+    fn get_id(&self) -> NodeID {
+        self.id
+    }
+
+    fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
+        self.physical_tile_size.clone()
+    }
+
+    fn set_tile_size(&mut self, tile_size: [SymTileDim; 2]) {
+        self.physical_tile_size = Some(tile_size);
+    }
+
+    fn get_meta(&self) -> &NodeMeta {
+        &self.meta
+    }
+
+    fn get_meta_mut(&mut self) -> &mut NodeMeta {
+        &mut self.meta
     }
 }
 

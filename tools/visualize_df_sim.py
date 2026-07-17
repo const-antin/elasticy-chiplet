@@ -18,9 +18,19 @@ Optional error lines: {"tick": <u64>, "dir": "error", "code": <str>, "detail": <
 "graph_node_id": <int or null>} — matched to every JSON node with that IR id (DAG keys are
 ``n0``…``n{N-1}`` by array index; IR ``graph_node_id`` may repeat across nodes).
 
-`msg` uses the same nesting rank `st` as the BSV flit trace (`ChannelMessage` stop-token rank).
-The visualizer reconstructs logical tensor shape from the `st` sequence per inbound channel,
-matching `visualize_interconnect.py` (shape = [n_complete, dim_outer, …, dim_inner]).
+`msg` carries nesting rank ``st`` (BSV flit trace) and logical stop token ``t_st``.
+The visualizer reconstructs tensor shape per inbound channel (shape =
+[n_complete, dim_outer, …, dim_inner]), matching `visualize_interconnect.py`:
+
+- ``st``: all data flits on the channel.
+- ``t_st``: only flits with nesting rank ``st >= 2`` for shape inference (the
+  iterative reconstruction needs uniform-cycle data; outer flits are reliable).
+  We additionally report the full-stream ``t_st`` value-count distribution so
+  that activity on inner flits (e.g. post-Accum streams marked as "all zero"
+  by the filtered shape) is still visible.
+
+When ``n_complete × ∏dims ≠`` observed flit count (terminated stream), the HTML page plays
+an alarm and marks the channel (separately for ``st`` and ``t_st``).
 """
 
 from __future__ import annotations
@@ -29,7 +39,7 @@ import argparse
 import json
 import re
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from typing import Any, Optional
 
 # ── Load graph ─────────────────────────────────────────────────────────────
@@ -80,7 +90,7 @@ def build_dag(nodes: list, edge_rows: list) -> tuple[dict, list]:
 
 
 def reconstruct_shape(end_levels: list[int]) -> tuple[list[int], int, int]:
-    """Infer [dim_outer,…,dim_inner] from a sequence of stop-token ranks `st` per flit."""
+    """Infer [dim_outer,…,dim_inner] from a sequence of stop-token ranks `el` per flit."""
     if not end_levels:
         return [], 0, 0
     mx = max(end_levels)
@@ -101,25 +111,51 @@ def reconstruct_shape(end_levels: list[int]) -> tuple[list[int], int, int]:
     return out_shape, dims[mx], dims[0]
 
 
-def _msg_st_and_end_flag(msg: Any) -> tuple[int, int]:
-    """Return (st_rank, end_flag).
+def _level_count_summary(end_levels: list[int]) -> str:
+    """Compact ``t_st`` value-count distribution: ``{0:60, 1:62, 2:2, 3:2, 4:2}``.
 
-    `end_flag` counts **stream termination** only (`msg.end`), same for Tile and Ref.
-    On token paths, `stop` / `dealloc` / `qual` are protocol pulses and must not be
-    treated as `end` — e.g. Bufferize emits `stop: true` on every token_response Ref.
+    Always accurate — independent of the iterative shape reconstruction, which
+    needs uniform-cycle data to produce a clean ``[d_outer,…,d_inner]``. When
+    the operator emits double-flits, degenerate first groups, or otherwise
+    irregular cycles, the inferred shape can be misleading; the count summary
+    still tells the user exactly how many flits close each logical level.
+    """
+    if not end_levels:
+        return ""
+    c = Counter(end_levels)
+    return "{" + ", ".join(f"{k}:{c[k]}" for k in sorted(c)) + "}"
+
+
+def _msg_st_t_st_and_end_flag(msg: Any) -> tuple[int, int, int]:
+    """Return (st_rank, t_st logical stop token, end_flag).
+
+    Under the post-refactor contract, stream termination is signalled by a
+    standalone ``Message::End`` token rather than an in-band ``end: true`` field
+    on Tile/Ref. Legacy traces that still carry ``msg.end`` are honoured for
+    backwards compatibility.
+
+    On token paths, ``stop`` / ``dealloc`` / ``qual`` are protocol pulses and
+    must NOT be treated as ``end`` — e.g. Bufferize emits ``stop: true`` on
+    every ``token_response`` Ref.
+
+    Missing ``t_st`` falls back to ``st`` so older traces still visualize.
     """
     if not isinstance(msg, dict):
-        return 0, 1
+        return 0, 0, 1
     kind = msg.get("kind")
     if kind == "Tile":
         st = int(msg.get("st", 0))
-        end = bool(msg.get("end", False))
-        return st, 0 if not end else 1
+        t_st = int(msg.get("t_st", st))
+        legacy_end = bool(msg.get("end", False))
+        return st, t_st, 1 if legacy_end else 0
     if kind == "Ref":
         st = int(msg.get("st", 0))
-        end = bool(msg.get("end", False))
-        return st, 0 if not end else 1
-    return 0, 1
+        t_st = int(msg.get("t_st", st))
+        legacy_end = bool(msg.get("end", False))
+        return st, t_st, 1 if legacy_end else 0
+    if kind == "End":
+        return 0, 0, 1
+    return 0, 0, 1
 
 
 # ── Trace ───────────────────────────────────────────────────────────────────
@@ -147,13 +183,14 @@ def load_trace_jsonl(path: str) -> tuple[list[dict], list[dict]]:
                 if "ch" not in o or "tick" not in o:
                     continue
                 msg = o.get("msg")
-                st, end_flag = _msg_st_and_end_flag(msg)
+                st, t_st, end_flag = _msg_st_t_st_and_end_flag(msg)
                 recs.append(
                     {
                         "tick": int(o["tick"]),
                         "ch": int(o["ch"]),
                         "msg": msg,
                         "st": st,
+                        "t_st": t_st,
                         "end_flag": end_flag,
                     }
                 )
@@ -176,9 +213,128 @@ def load_trace_jsonl(path: str) -> tuple[list[dict], list[dict]]:
     return recs, errors
 
 
+def _shape_volume(nc: int, shape: list[int]) -> int:
+    if not shape:
+        return 0
+    vol = max(1, nc)
+    for d in shape:
+        vol *= d
+    return vol
+
+
+def _shape_consistency(
+    nc: int, shape: list[int], total: int, pending: int
+) -> tuple[bool, int, str]:
+    """Return (ok, expected_flits, detail). Only flags terminated streams."""
+    if not shape or total == 0 or pending > 0:
+        return True, _shape_volume(nc, shape), ""
+    expected = _shape_volume(nc, shape)
+    if expected == total:
+        return True, expected, ""
+    return (
+        False,
+        expected,
+        f"expected {expected} flits from [n_complete,dims], got {total}",
+    )
+
+
+def _format_shape_label(shape: list[int], nc: int, n_data_flits: int, mx_el: int) -> str:
+    if shape:
+        return f'[{nc},{"×".join(str(s) for s in shape)}]'
+    if n_data_flits > 0 and mx_el == 0:
+        return f"{n_data_flits}?"
+    return "—"
+
+
+def _data_token_recs(recs: list[dict]) -> list[dict]:
+    """Flits used for ``st`` / ``t_st`` shape and tails (no standalone ``Message::End``)."""
+    out: list[dict] = []
+    for r in recs:
+        msg = r.get("msg")
+        if isinstance(msg, dict) and msg.get("kind") == "End":
+            continue
+        out.append(r)
+    return out
+
+
+def _channel_token_summary(recs: list[dict], token_key: str) -> dict:
+    """Infer shape + consistency from a stop-token sequence (``st`` or ``t_st``)."""
+    data_recs = _data_token_recs(recs)
+    el = [int(r[token_key]) for r in data_recs]
+    shape, nc, pend = reconstruct_shape(el)
+    mx_el = max(el, default=0)
+    ok, expected, detail = _shape_consistency(nc, shape, len(data_recs), pend)
+    return {
+        "shape": shape,
+        "shape_s": _format_shape_label(shape, nc, len(data_recs), mx_el),
+        "n_complete": nc,
+        "pending": pend,
+        "expected_flits": expected,
+        "shape_ok": ok,
+        "shape_detail": detail,
+        "token_tail": el[-8:],
+    }
+
+
+def _channel_t_st_summary(recs: list[dict]) -> dict:
+    """Infer logical shape from ``t_st`` on data flits with nesting rank ``st >= 2``.
+
+    The shape reconstruction algorithm assumes a uniform nested-loop emission
+    pattern, which is reliably true for the "outer" flits (``st >= 2``) where
+    higher-rank boundaries align across nested loops. Lower-``st`` flits often
+    encode the same logical level via ``t_st`` markers but with non-uniform
+    cycle lengths (double-flit broadcasts, degenerate first groups, etc.) that
+    confuse the iterative reconstructor.
+
+    We therefore feed the filtered sequence through ``reconstruct_shape`` for
+    the headline "t_st" shape — matching the long-standing behaviour and
+    keeping the previously-correct shapes intact — and *also* surface the
+    full-stream level-count distribution via ``token_count_summary``. That
+    second view exposes ``t_st`` activity on the lower-``st`` flits so that
+    "all zero" headlines on substantial streams stop being mysterious.
+    """
+    data_recs = _data_token_recs(recs)
+    all_el = [int(r["t_st"]) for r in data_recs]
+    count_summary = _level_count_summary(all_el)
+
+    filtered = [r for r in data_recs if int(r["st"]) >= 2]
+    if not filtered:
+        return {
+            "shape": [],
+            "shape_s": "—",
+            "n_complete": 0,
+            "pending": 0,
+            "expected_flits": 0,
+            "shape_ok": True,
+            "shape_detail": "",
+            "token_tail": [],
+            "filtered_count": 0,
+            "token_count_summary": count_summary,
+            "all_flit_count": len(data_recs),
+        }
+    el = [int(r["t_st"]) for r in filtered]
+    shape, nc, pend = reconstruct_shape(el)
+    mx_el = max(el, default=0)
+    ok, expected, detail = _shape_consistency(nc, shape, len(filtered), pend)
+    return {
+        "shape": shape,
+        "shape_s": _format_shape_label(shape, nc, len(filtered), mx_el),
+        "n_complete": nc,
+        "pending": pend,
+        "expected_flits": expected,
+        "shape_ok": ok,
+        "shape_detail": detail,
+        "token_tail": el[-8:],
+        "filtered_count": len(filtered),
+        "token_count_summary": count_summary,
+        "all_flit_count": len(data_recs),
+    }
+
+
 def merge_trace(node_map: dict, trace_recs: list, error_recs: Optional[list] = None) -> dict:
     """Per logical node id (n42), aggregate flits on inbound DAM channels and trace errors."""
     error_recs = error_recs or []
+
     ir_id_to_nids: dict[int, list[str]] = defaultdict(list)
     for nid, n in node_map.items():
         gid = n.get("graph_node_id")
@@ -194,68 +350,114 @@ def merge_trace(node_map: dict, trace_recs: list, error_recs: Optional[list] = N
         for nid in ir_id_to_nids.get(gi, []):
             err_by_nid[nid].append(ev)
 
-    # ch -> set of consumer node ids that list ch as input
+    # ch -> consumer node ids (input side)
     ch_to_consumers: dict[int, list[str]] = defaultdict(list)
+    # ch -> producer node id (output side); used to mark sources "terminated"
+    # once every outbound channel has emitted a `Message::End`.
+    ch_to_producer: dict[int, str] = {}
     for nid, n in node_map.items():
         for c in n.get("in_channels") or []:
             ch_to_consumers[int(c)].append(nid)
+        for c in n.get("out_channels") or []:
+            if c is not None:
+                ch_to_producer[int(c)] = nid
 
     by_node = defaultdict(lambda: defaultdict(list))
+    # outbound end / send counts per (producer node, channel) — used to detect
+    # source activity & termination when there's no inbound traffic to track.
+    out_end_by_node: dict[str, dict[int, int]] = defaultdict(lambda: defaultdict(int))
+    out_total_by_node: dict[str, int] = defaultdict(int)
     for r in trace_recs:
         ch = r["ch"]
         for nid in ch_to_consumers.get(ch, []):
             by_node[nid][ch].append(r)
+        src = ch_to_producer.get(ch)
+        if src is not None:
+            out_total_by_node[src] += 1
+            if r["end_flag"]:
+                out_end_by_node[src][ch] += 1
 
     summary = {}
     for nid, n in node_map.items():
         ports = by_node.get(nid, {})
         pids = {}
+        shape_anomaly_lines: list[str] = []
         for ch, recs in sorted(ports.items()):
-            el = [int(r["st"]) for r in recs]
-            shape, nc, pend = reconstruct_shape(el)
-            mx_el = max(el, default=0)
+            st_sum = _channel_token_summary(recs, "st")
+            t_sum = _channel_t_st_summary(recs)
             nd = sum(1 for r in recs if r["end_flag"] == 0)
             ne = sum(1 for r in recs if r["end_flag"] != 0)
-            if shape:
-                shape_s = f'[{nc},{"×".join(str(s) for s in shape)}]'
-            elif recs and mx_el == 0:
-                shape_s = f"{len(recs)}?"
-            else:
-                shape_s = "—"
-            end_tail = el[-8:]
             pids[str(ch)] = {
-                "shape": shape,
-                "shape_s": shape_s,
-                "n_complete": nc,
-                "pending": pend,
+                "shape": st_sum["shape"],
+                "shape_s": st_sum["shape_s"],
+                "n_complete": st_sum["n_complete"],
+                "pending": st_sum["pending"],
                 "n_data": nd,
                 "n_end": ne,
                 "total": len(recs),
+                "expected_flits": st_sum["expected_flits"],
+                "shape_ok": st_sum["shape_ok"],
+                "shape_detail": st_sum["shape_detail"],
                 "first_tick": recs[0]["tick"] if recs else None,
                 "last_tick": recs[-1]["tick"] if recs else None,
-                "end_tail": end_tail,
+                "end_tail": st_sum["token_tail"],
+                "t_shape": t_sum["shape"],
+                "t_shape_s": t_sum["shape_s"],
+                "t_n_complete": t_sum["n_complete"],
+                "t_pending": t_sum["pending"],
+                "t_expected_flits": t_sum["expected_flits"],
+                "t_shape_ok": t_sum["shape_ok"],
+                "t_shape_detail": t_sum["shape_detail"],
+                "t_st_tail": t_sum["token_tail"],
+                "t_st_filtered_count": t_sum.get("filtered_count", 0),
+                "t_st_count_summary": t_sum.get("token_count_summary", ""),
+                "t_st_all_flit_count": t_sum.get("all_flit_count", 0),
             }
+            if not st_sum["shape_ok"]:
+                shape_anomaly_lines.append(f"SHAPE! ch{ch} st: {st_sum['shape_detail']}")
+            if not t_sum["shape_ok"]:
+                shape_anomaly_lines.append(f"SHAPE! ch{ch} t_st: {t_sum['shape_detail']}")
         total = sum(p["total"] for p in pids.values())
-        has_pending = any(p["pending"] > 0 for p in pids.values())
-        terminated = (
-            total > 0
-            and all(p["n_end"] > 0 for p in pids.values())
-            and not has_pending
+        has_pending = any(
+            p["pending"] > 0 or p.get("t_pending", 0) > 0 for p in pids.values()
         )
+        has_shape_anomaly = len(shape_anomaly_lines) > 0
+        # A node is "terminated" the moment every inbound channel has delivered
+        # its trailing `Message::End` (n_end > 0). Pending stop-token state and
+        # shape mismatches are kept around in the per-channel detail but no
+        # longer suppress the green status — End arrival wins.
+        #
+        # Source operators (no inbound channels) are terminated when they have
+        # emitted `End` on every outbound channel they declare.
+        if len(pids) > 0:
+            terminated = all(p["n_end"] > 0 for p in pids.values())
+        else:
+            declared_outs = [int(c) for c in (n.get("out_channels") or []) if c is not None]
+            ends_on_outs = out_end_by_node.get(nid, {})
+            terminated = (
+                len(declared_outs) > 0
+                and all(ends_on_outs.get(c, 0) > 0 for c in declared_outs)
+            )
         errs = err_by_nid.get(nid, [])
         error_lines = [
             f"ERROR: {e.get('code', '?')}: {str(e.get('detail', ''))[:140]}"
             for e in errs
         ]
+        # `has_trace` is "this node participated in the trace at all" — true
+        # for both consumers (inbound flits seen) and sources (outbound sends).
+        out_total = out_total_by_node.get(nid, 0)
         summary[nid] = {
             "pids": pids,
             "total": total,
-            "has_trace": total > 0,
+            "out_total": out_total,
+            "has_trace": total > 0 or out_total > 0,
             "has_pending": has_pending,
+            "has_shape_anomaly": has_shape_anomaly,
             "terminated": terminated,
             "errors": errs,
             "has_error": len(errs) > 0,
             "error_lines": error_lines,
+            "shape_anomaly_lines": shape_anomaly_lines,
         }
     return summary
 
@@ -263,7 +465,26 @@ def merge_trace(node_map: dict, trace_recs: list, error_recs: Optional[list] = N
 # ── HTML (dagre layout, adapted from PackedConfigs interconnect viz) ───────
 
 
-def generate_html(node_map: dict, dag_edges: list, summary: dict) -> str:
+def generate_html(
+    node_map: dict,
+    dag_edges: list,
+    summary: dict,
+    *,
+    title: str = "hwsim-df simulation — DAG + trace",
+    subtitle: str = (
+        "Graph from <code>HWSIM_DF_GRAPH_JSON</code> · Trace from "
+        "<code>HWSIM_DF_TRACE=jsonl</code> · Layout dagre.js · "
+        "Shape from <code>msg.st</code> (all flits) and <code>msg.t_st</code> (flits with "
+        "<code>st≥2</code>; full-stream <code>t_st</code> dist also shown) per inbound channel: "
+        "<code>[n_complete, dim_outer, …, dim_inner]</code> · "
+        "Nodes turn <span style=\"color:#52b788\">green</span> once every inbound "
+        "channel has delivered its trailing <code>Message::End</code> (sources: "
+        "every outbound channel)."
+    ),
+    legend_operator: str = "DF operator",
+    badge_label: str = "DF",
+    page_title: str = "hwsim-df DAG + trace",
+) -> str:
     nodes_json = []
     for nid, n in node_map.items():
         ns = summary.get(nid, {})
@@ -280,14 +501,21 @@ def generate_html(node_map: dict, dag_edges: list, summary: dict) -> str:
         pid_lines = []
         channel_summaries = []
         pid_lines.extend(ns.get("error_lines", []))
+        pid_lines.extend(ns.get("shape_anomaly_lines", []))
         for ch_s, p in sorted(ns.get("pids", {}).items(), key=lambda x: int(x[0])):
-            icon = "⏳" if p["pending"] > 0 else ("✓" if p["n_end"] > 0 else "…")
+            pend = p["pending"] > 0 or p.get("t_pending", 0) > 0
+            icon = "⏳" if pend else ("✓" if p["n_end"] > 0 else "…")
             t0, t1 = p["first_tick"], p["last_tick"]
             tick_s = f"t{t0}–{t1}" if t0 is not None and t1 is not None else ""
             pid_lines.append(
-                f"ch{ch_s}: {p['shape_s']} {icon}  "
+                f"ch{ch_s}: st={p['shape_s']} {icon}  "
                 f"data:{p['n_data']} end:{p['n_end']}  {tick_s}".rstrip()
             )
+            t_line = f"       t_st={p.get('t_shape_s', '—')}"
+            t_cs = p.get("t_st_count_summary", "")
+            if t_cs:
+                t_line += f"  dist{t_cs}"
+            pid_lines.append(t_line)
             channel_summaries.append(
                 {
                     "ch": int(ch_s),
@@ -298,17 +526,33 @@ def generate_html(node_map: dict, dag_edges: list, summary: dict) -> str:
                     "n_data": p["n_data"],
                     "n_end": p["n_end"],
                     "total": p["total"],
+                    "expected_flits": p.get("expected_flits", 0),
+                    "shape_ok": p.get("shape_ok", True),
+                    "shape_detail": p.get("shape_detail", ""),
                     "first_tick": p["first_tick"],
                     "last_tick": p["last_tick"],
                     "end_tail": p["end_tail"],
+                    "t_shape": p.get("t_shape", []),
+                    "t_shape_s": p.get("t_shape_s", "—"),
+                    "t_n_complete": p.get("t_n_complete", 0),
+                    "t_pending": p.get("t_pending", 0),
+                    "t_expected_flits": p.get("t_expected_flits", 0),
+                    "t_shape_ok": p.get("t_shape_ok", True),
+                    "t_shape_detail": p.get("t_shape_detail", ""),
+                    "t_st_tail": p.get("t_st_tail", []),
+                    "t_st_filtered_count": p.get("t_st_filtered_count", 0),
+                    "t_st_count_summary": p.get("t_st_count_summary", ""),
+                    "t_st_all_flit_count": p.get("t_st_all_flit_count", 0),
                 }
             )
         if ns.get("has_error"):
             status = "error"
-        elif ns.get("has_pending"):
-            status = "pending"
         elif ns.get("terminated"):
             status = "terminated"
+        elif ns.get("has_shape_anomaly"):
+            status = "shape_bad"
+        elif ns.get("has_pending"):
+            status = "pending"
         elif ns.get("has_trace"):
             status = "active"
         else:
@@ -318,13 +562,14 @@ def generate_html(node_map: dict, dag_edges: list, summary: dict) -> str:
                 "id": nid,
                 "sid": n.get("graph_node_id"),
                 "operator": op,
-                "ct": "DF",
-                "ct_s": "DF",
+                "ct": badge_label,
+                "ct_s": badge_label,
                 "ops": op,
                 "coord": "",
                 "order_index": 0,
                 "total": ns.get("total", 0),
                 "status": status,
+                "has_shape_anomaly": ns.get("has_shape_anomaly", False),
                 "pid_lines": pid_lines,
                 "channel_summaries": channel_summaries,
                 "targets": [tgt_line],
@@ -348,13 +593,23 @@ def generate_html(node_map: dict, dag_edges: list, summary: dict) -> str:
             }
         )
 
-    return HTML_TEMPLATE.replace("/*__NODES__*/", json.dumps(nodes_json, indent=2)).replace(
+    shape_alarm_ids = [n["id"] for n in nodes_json if n.get("has_shape_anomaly")]
+    html = HTML_TEMPLATE.replace("/*__NODES__*/", json.dumps(nodes_json, indent=2)).replace(
         "/*__EDGES__*/", json.dumps(edges_json, indent=2)
+    ).replace(
+        "/*__SHAPE_ALARM_IDS__*/", json.dumps(shape_alarm_ids)
     )
+    html = (
+        html.replace("/*__PAGE_TITLE__*/", page_title)
+        .replace("/*__HEADER_TITLE__*/", title)
+        .replace("/*__HEADER_SUBTITLE__*/", subtitle)
+        .replace("/*__LEGEND_OPERATOR__*/", legend_operator)
+    )
+    return html
 
 
 HTML_TEMPLATE = r"""<!DOCTYPE html>
-<html><head><meta charset="utf-8"><title>hwsim-df DAG + trace</title>
+<html><head><meta charset="utf-8"><title>/*__PAGE_TITLE__*/</title>
 <script src="https://cdn.jsdelivr.net/npm/dagre@0.8.5/dist/dagre.min.js"></script>
 <style>
 * { box-sizing: border-box; }
@@ -465,6 +720,7 @@ h3 { font-size:16px; color:#ccc; margin:0 24px 12px; }
 .card.st-idle { opacity:.55; }
 .card.st-active { box-shadow:0 0 0 1px rgba(126,200,227,.35); }
 .card.st-error { box-shadow:0 0 0 1px rgba(239,83,80,.55); opacity:1; }
+.card.st-shape_bad { box-shadow:0 0 0 1px rgba(255,183,77,.55); }
 .card-hdr { display:flex; align-items:center; gap:10px; margin-bottom:4px; }
 .ct-badge { color:#fff; font-weight:700; font-size:11px; padding:2px 8px; border-radius:4px; background:#4a90d9; }
 .sid-lbl { font-weight:700; font-size:15px; }
@@ -474,19 +730,16 @@ h3 { font-size:16px; color:#ccc; margin:0 24px 12px; }
 .no-trace { color:#555; font-style:italic; text-align:center; }
 </style></head><body>
 <div class="header">
-<h2>hwsim-df simulation — DAG + trace</h2>
-<p class="subtitle">
-  Graph from <code>HWSIM_DF_GRAPH_JSON</code> · Trace from <code>HWSIM_DF_TRACE=jsonl</code> · Layout dagre.js ·
-  Shape from <code>msg.st</code> sequence per inbound channel:
-  <code>[n_complete, dim_outer, …, dim_inner]</code> (same nesting inference as interconnect viz)
-</p>
+<h2>/*__HEADER_TITLE__*/</h2>
+<p class="subtitle">/*__HEADER_SUBTITLE__*/</p>
 <div class="legend">
-  <span><span class="sw" style="background:#4a90d9"></span>DF operator</span>
+  <span><span class="sw" style="background:#4a90d9"></span>/*__LEGEND_OPERATOR__*/</span>
   <span style="margin-left:16px"><span class="sw" style="background:#ffc107;border-color:#ffc107"></span>Pending</span>
   <span><span class="sw" style="background:#52b788;border-color:#52b788"></span>Terminated</span>
   <span><span class="sw" style="background:#7ec8e3;border-color:#7ec8e3"></span>Active</span>
   <span><span class="sw" style="background:#333;border-color:#555"></span>Idle</span>
   <span><span class="sw" style="background:#c62828;border-color:#ef5350"></span>Error</span>
+  <span><span class="sw" style="background:#ff6f00;border-color:#ffb74d"></span>Shape ≠ flits (alarm)</span>
 </div>
 </div>
 <div id="tooltip" class="tooltip"></div>
@@ -509,11 +762,37 @@ h3 { font-size:16px; color:#ccc; margin:0 24px 12px; }
 const NS = 'http://www.w3.org/2000/svg';
 const statusColors = {
   error: {stroke:'#ef5350', bg:'#2a1010'},
+  shape_bad: {stroke:'#ffb74d', bg:'#2a1808'},
   pending: {stroke:'#ffc107', bg:'#2a2200'},
   terminated: {stroke:'#52b788', bg:'#152218'},
   active: {stroke:'#7ec8e3', bg:'#162236'},
   idle: {stroke:'#333', bg:'#1a1a30'},
 };
+
+const shapeAlarmIds = new Set(/*__SHAPE_ALARM_IDS__*/);
+
+function playShapeAlarm() {
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return;
+    const ctx = new Ctx();
+    const beep = (freq, t0, dur) => {
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.type = 'square';
+      o.frequency.value = freq;
+      g.gain.setValueAtTime(0.18, ctx.currentTime + t0);
+      g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + t0 + dur);
+      o.connect(g);
+      g.connect(ctx.destination);
+      o.start(ctx.currentTime + t0);
+      o.stop(ctx.currentTime + t0 + dur);
+    };
+    beep(880, 0, 0.1);
+    beep(554, 0.12, 0.1);
+    beep(880, 0.24, 0.14);
+  } catch (_) {}
+}
 
 const nodes = /*__NODES__*/;
 const edges = /*__EDGES__*/;
@@ -572,6 +851,12 @@ svg.innerHTML = `<defs>
     <feComposite in2="b" operator="in"/>
     <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
   </filter>
+  <filter id="glow-shape" x="-30%" y="-30%" width="160%" height="160%">
+    <feGaussianBlur stdDeviation="5" result="b"/>
+    <feFlood flood-color="#ffb74d" flood-opacity="0.4"/>
+    <feComposite in2="b" operator="in"/>
+    <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+  </filter>
 </defs>`;
 
 g.edges().forEach(edgeObj => {
@@ -624,12 +909,13 @@ g.nodes().forEach(id => {
   rect.setAttribute('stroke', sc.stroke); rect.setAttribute('stroke-width', '1.5');
   if (n.status === 'pending') rect.setAttribute('filter', 'url(#glow-pend)');
   if (n.status === 'error') rect.setAttribute('filter', 'url(#glow-err)');
+  if (n.status === 'shape_bad') rect.setAttribute('filter', 'url(#glow-shape)');
   grp.appendChild(rect);
 
   const title = document.createElementNS(NS, 'text');
   title.setAttribute('x', x + 12); title.setAttribute('y', y + 16);
   title.setAttribute('font-size', '12'); title.setAttribute('font-weight', '700');
-  title.setAttribute('fill', n.status === 'error' ? '#ffcdd2' : '#7ec8e3'); title.setAttribute('pointer-events', 'none');
+  title.setAttribute('fill', n.status === 'error' ? '#ffcdd2' : (n.status === 'shape_bad' ? '#ffe0b2' : '#7ec8e3')); title.setAttribute('pointer-events', 'none');
   title.setAttribute('font-family', "monospace");
   title.textContent = `${n.operator}  (n${n.sid})`;
   grp.appendChild(title);
@@ -646,7 +932,7 @@ g.nodes().forEach(id => {
     const t = document.createElementNS(NS, 'text');
     t.setAttribute('x', x + 12); t.setAttribute('y', y + 44 + i * 13);
     t.setAttribute('font-size', '9');
-    t.setAttribute('fill', line.startsWith('ERROR:') ? '#ef5350' : (line.includes('⏳') ? '#ffc107' : (line.includes('✓') ? '#7ec8e3' : '#666')));
+    t.setAttribute('fill', line.startsWith('ERROR:') ? '#ef5350' : (line.startsWith('SHAPE!') ? '#ffb74d' : (line.includes('⏳') ? '#ffc107' : (line.includes('✓') ? '#7ec8e3' : '#666'))));
     t.setAttribute('pointer-events', 'none');
     t.setAttribute('font-family', "monospace");
     t.textContent = line;
@@ -943,6 +1229,7 @@ allNodes.forEach(el => {
   el.addEventListener('mouseenter', ev => {
     const n = nodeById[el.dataset.id];
     if (!n) return;
+    if (n.has_shape_anomaly) playShapeAlarm();
     let html = `${n.operator}  n${n.sid}\n`;
     html += `Status: ${n.status}  |  ${n.total} flits\n`;
     if (n.pid_lines.length) html += '\n' + n.pid_lines.join('\n');
@@ -950,7 +1237,18 @@ allNodes.forEach(el => {
     if (cs.length) {
       html += '\n';
       cs.forEach(c => {
-        html += `\nst tail ch${c.ch}: [${(c.end_tail||[]).join(', ')}]`;
+        html += `\nst tail ch${c.ch}: [${(c.end_tail||[]).join(', ')}]  shape ${c.shape_s||'—'}`;
+        if (c.shape_ok === false && c.shape_detail) {
+          html += `\n  ⚠ st: ${c.shape_detail}`;
+        }
+        html += '\n';
+        html += `\nt_st tail ch${c.ch} (st≥2, n=${c.t_st_filtered_count||0}): [${(c.t_st_tail||[]).join(', ')}]  shape ${c.t_shape_s||'—'}`;
+        if (c.t_shape_ok === false && c.t_shape_detail) {
+          html += `\n  ⚠ t_st: ${c.t_shape_detail}`;
+        }
+        if (c.t_st_count_summary) {
+          html += `\n  t_st dist (all flits, n=${c.t_st_all_flit_count||0}): ${c.t_st_count_summary}`;
+        }
       });
     }
     if (n.targets && n.targets.length) html += '\n\n' + n.targets.join(' · ');
@@ -972,14 +1270,15 @@ allNodes.forEach(el => {
 
 const cardsDiv = document.getElementById('cards');
 nodes.forEach(n => {
-  const color = n.status === 'error' ? '#c62828' : '#4a90d9';
+  const color = n.status === 'error' ? '#c62828' : (n.status === 'shape_bad' ? '#e65100' : '#4a90d9');
   const sc = n.status;
   let pidHtml = '';
   const pids = n.pid_lines || [];
   if (pids.length) {
     pidHtml = pids.map(l => {
       const err = l.startsWith('ERROR:');
-      const col = err ? '#ffcdd2' : '#bbb';
+      const shapeBad = l.startsWith('SHAPE!');
+      const col = err ? '#ffcdd2' : (shapeBad ? '#ffe0b2' : '#bbb');
       return `<tr><td colspan="4" style="font-size:12px;color:${col};padding:3px 8px"><code>${l.replace(/</g,'&lt;')}</code></td></tr>`;
     }).join('');
   } else {
@@ -999,6 +1298,13 @@ nodes.forEach(n => {
   `;
   cardsDiv.appendChild(card);
 });
+
+if (shapeAlarmIds.size > 0) {
+  playShapeAlarm();
+  if (zoomHint) {
+    zoomHint.textContent = `Shape alarm: ${shapeAlarmIds.size} node(s) where n_complete×dims ≠ flit count.`;
+  }
+}
 </script>
 </body></html>"""
 
@@ -1056,10 +1362,16 @@ def main() -> int:
         if not v["has_trace"] and not v.get("has_error")
     )
     err_nodes = sum(1 for v in summary.values() if v.get("has_error"))
+    shape_bad = sum(1 for v in summary.values() if v.get("has_shape_anomaly"))
     print(
-        f"Trace overlay: {active} active, {terminated} terminated, {pending} pending, {idle} idle, {err_nodes} error",
+        f"Trace overlay: {active} active, {terminated} terminated, {pending} pending, "
+        f"{idle} idle, {err_nodes} error, {shape_bad} shape≠flits",
         file=sys.stderr,
     )
+    if shape_bad:
+        for nid, v in sorted(summary.items()):
+            for line in v.get("shape_anomaly_lines", []):
+                print(f"  {nid}: {line}", file=sys.stderr)
     html = generate_html(node_map, dag_edges, summary)
     with open(args.output, "w") as f:
         f.write(html)

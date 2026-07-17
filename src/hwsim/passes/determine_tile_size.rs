@@ -475,6 +475,36 @@ impl<'a> NodeVisitor for DetermineTileSize<'a> {
         )
     }
 
+    fn visit_systolic_array(
+        &mut self,
+        node: &crate::hwsim::graph::nodes::SystolicArray,
+    ) -> Box<dyn std::any::Any> {
+        let p = node.n;
+        if node.a_inputs.len() != p || node.w_inputs.len() != p || node.c_outputs.len() != p {
+            panic!(
+                "SystolicArray: n={} incompatible with port counts a={}, w={}, c={}",
+                p,
+                node.a_inputs.len(),
+                node.w_inputs.len(),
+                node.c_outputs.len()
+            );
+        }
+        let mut changed = false;
+        if let (Some(sa), Some(sw)) = (
+            self.size_map.get(&node.a_inputs[0]),
+            self.size_map.get(&node.w_inputs[0]),
+        ) {
+            let shape = [sa[0], sw[0]];
+            for o in &node.c_outputs {
+                if !self.size_map.contains_key(o) {
+                    self.size_map.insert(*o, shape);
+                    changed = true;
+                }
+            }
+        }
+        Box::new(changed)
+    }
+
     fn visit_parallelize(
         &mut self,
         node: &crate::hwsim::graph::nodes::Parallelize,

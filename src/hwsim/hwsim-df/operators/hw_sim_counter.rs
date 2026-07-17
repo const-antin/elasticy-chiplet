@@ -45,6 +45,12 @@ impl Context for HwSimCounter {
                 PeekResult::Something(el) => {
                     wait_until(&self.time, el.time);
                     let m = self.input.dequeue(&self.time).unwrap().data;
+                    if matches!(m, Message::End) {
+                        debug_assert!(self.idx.is_none(), "HwSimCounter: End mid-count");
+                        enqueue_now(&self.time, &self.output, Message::End);
+                        self.time.incr_cycles(1);
+                        return;
+                    }
                     let start = self.idx.is_none();
                     let i = self.idx.unwrap_or(0);
                     if start {
@@ -53,7 +59,6 @@ impl Context for HwSimCounter {
                     let last = i + 1 >= self.max_idx;
                     if let Message::Tile(mut t) = m {
                         t.st = if last { t.st.saturating_add(1) } else { 0 };
-                        t.end = if last { t.end } else { false };
                         enqueue_now(&self.time, &self.output, Message::Tile(t));
                     }
                     if last {
@@ -64,7 +69,9 @@ impl Context for HwSimCounter {
                     self.time.incr_cycles(1);
                 }
                 PeekResult::Nothing(t) => advance_on_nothing(&self.time, t),
-                PeekResult::Closed => return,
+                PeekResult::Closed => {
+                    panic!("HwSimCounter: input channel closed without Message::End");
+                }
             }
         }
     }

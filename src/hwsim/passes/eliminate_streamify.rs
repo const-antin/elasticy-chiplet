@@ -181,6 +181,13 @@ impl EliminateStreamify {
 
             let evict_priority = bufferizes.iter().find_map(|b| b.evict_priority);
             let tile_size = bufferizes.iter().find_map(|b| b.tile_size.clone());
+            let accum_rank = bufferizes.first().map(|b| b.accum_rank).unwrap_or(None);
+            let self_loop_repeat = bufferizes
+                .iter()
+                .map(|b| b.self_loop_repeat)
+                .max()
+                .unwrap_or(0);
+            let storage_limit = bufferizes.iter().find_map(|b| b.storage_limit);
             let permute = bufferizes.remove(0).permute;
 
             // Create a new bufferize node with the token outputs and data outputs
@@ -195,8 +202,21 @@ impl EliminateStreamify {
                 None,
                 id
             );
+            // Preserve t_st-promotion intent from any source Bufferize in the
+            // merged WCC. The auto-annotation pass typically runs after this
+            // pass on the post-merge graph, but if it ran earlier (or it was
+            // set manually on a per-node basis), we don't want to silently
+            // drop it during the streamify merge.
+            let token_promotes_t_st_level = bufferizes
+                .iter()
+                .any(|b| b.token_promotes_t_st_level);
+
             new_bufferize.evict_priority = evict_priority;
             new_bufferize.tile_size = tile_size;
+            new_bufferize.accum_rank = accum_rank;
+            new_bufferize.self_loop_repeat = self_loop_repeat;
+            new_bufferize.token_promotes_t_st_level = token_promotes_t_st_level;
+            new_bufferize.storage_limit = storage_limit;
 
             // Replace the old bufferize node with the new one
             rest.push(Box::new(new_bufferize));
@@ -293,9 +313,9 @@ impl NodeVisitor for EliminateStreamify{
         Box::new(())
     }
 
-    fn visit_systolic_matmul_t(
+    fn visit_systolic_array(
         &mut self,
-        node: &crate::hwsim::graph::nodes::SystolicMatmulT,
+        node: &crate::hwsim::graph::nodes::SystolicArray,
     ) -> Box<dyn std::any::Any> {
         let outs = node.get_outputs();
         for input in node.get_inputs() {
@@ -374,6 +394,15 @@ impl NodeVisitor for EliminateStreamify{
     fn visit_parallelize(&mut self, node: &crate::hwsim::graph::nodes::Parallelize) -> Box<dyn std::any::Any> {
         self.input_channel_to_output_channel.insert(node.input.clone(), node.outputs.iter().map(|o| o.clone()).collect());
         return Box::new(());
+    }
+
+    fn visit_parallelism_rescale(
+        &mut self,
+        node: &crate::hwsim::graph::nodes::ParallelismRescale,
+    ) -> Box<dyn std::any::Any> {
+        self.input_channel_to_output_channel
+            .insert(node.input, vec![node.output]);
+        Box::new(())
     }
 
     fn visit_promote(&mut self, node: &crate::hwsim::graph::nodes::Promote) -> Box<dyn std::any::Any> {

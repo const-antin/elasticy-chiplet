@@ -228,4 +228,12 @@ impl NodeVisitor for ThroughputIsles {
         node.outputs.iter().for_each(|o| self.equal_throughput_arcs.push((node.input, *o)));
         return Box::new(());
     }
+
+    fn visit_parallelism_rescale(
+        &mut self,
+        node: &crate::hwsim::graph::nodes::ParallelismRescale,
+    ) -> Box<dyn std::any::Any> {
+        self.equal_throughput_arcs.push((node.input, node.output));
+        Box::new(())
+    }
 }

@@ -55,6 +55,12 @@ impl Context for Rotate {
                 PeekResult::Something(el) => {
                     wait_until(&self.time, el.time);
                     let m = self.input.dequeue(&self.time).unwrap().data;
+                    if matches!(m, Message::End) {
+                        enqueue_now(&self.time, &self.out_a, Message::End);
+                        enqueue_now(&self.time, &self.out_b, Message::End);
+                        self.time.incr_cycles(1);
+                        return;
+                    }
                     let snd = match self.side {
                         Side::A => &self.out_a,
                         Side::B => &self.out_b,
@@ -67,7 +73,9 @@ impl Context for Rotate {
                     self.time.incr_cycles(1);
                 }
                 PeekResult::Nothing(t) => advance_on_nothing(&self.time, t),
-                PeekResult::Closed => return,
+                PeekResult::Closed => {
+                    panic!("Rotate: input channel closed without Message::End");
+                }
             }
         }
     }

@@ -237,3 +237,193 @@ fn df_sim_ar_bufferize_r1_repeat8_printer_attaches() {
         },
     );
 }
+
+/// Verify the downtiler correctly handles a parallel MatmulT (systolic
+/// array) graph.  When input tiles are already at hardware granularity
+/// (not 1×1 scalars) the retile buffers should be omitted.  Builds a
+/// pre-downtile graph with `par=2`, runs `Downtiler::downtile`, and
+/// checks for valid prepack attachment.
+/// When tile == hw_tile (e.g. 4×4 with hw=4), outer dims are 1×1 so no retile.
+#[test]
+fn downtiled_matmul_t_no_retile_when_tiles_match() {
+    use crate::hwsim::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
+    use crate::hwsim::graph::nodes::{
+        AddressReader, Bufferize, Map, Node, Printer,
+    };
+    use crate::hwsim::graph::tile::SymTileDim;
+    use crate::hwsim::passes::downtiler::Downtiler;
+    use crate::hwsim::scalar::Scalar;
+    use dam::channel::ChannelID;
+
+    let tile = [SymTileDim::Static(4), SymTileDim::Static(4)];
+    let shape_mk = vec![SymTileDim::Static(4), SymTileDim::Static(4)];
+    let shape_nk = vec![SymTileDim::Static(4), SymTileDim::Static(4)];
+
+    let ar_a_in = ChannelID::new();
+    let ar_a_out = ChannelID::new();
+    let ar_b_in = ChannelID::new();
+    let ar_b_out = ChannelID::new();
+    let matmul_out = ChannelID::new();
+
+    let ar_a = AddressReader::new_with_tile_size(
+        ar_a_in, ar_a_out, 0, tile.clone(),
+        shape_mk.clone(), shape_mk.clone(), shape_mk.clone(),
+        false, Scalar::FP32(0.0),
+    );
+    let ar_b = AddressReader::new_with_tile_size(
+        ar_b_in, ar_b_out, 1, tile.clone(),
+        shape_nk.clone(), shape_nk.clone(), shape_nk.clone(),
+        false, Scalar::FP32(0.0),
+    );
+    let mut matmul = Map::new_with_tile_size(
+        vec![ar_a_out, ar_b_out],
+        matmul_out,
+        TypelessFunction {
+            operations: vec![(
+                Operation::MatmulT(
+                    BaseOp::Variable(0, ValueType::Float),
+                    BaseOp::Variable(1, ValueType::Float),
+                ),
+                vec![0],
+            )],
+            n_inputs: 2,
+            n_outputs: 1,
+        },
+        tile.clone(),
+    );
+    matmul.meta.parallel_factor = 2;
+
+    let printer = Printer::new_with_tile_size(matmul_out, tile.clone());
+
+    let graph: Vec<Box<dyn Node>> = vec![
+        Box::new(ar_a),
+        Box::new(ar_b),
+        Box::new(matmul),
+        Box::new(printer),
+    ];
+
+    // tile == hw_tile (4×4 with hw=4) => outer dims 1×1 => no retile
+    let downtiled = Downtiler::downtile_heterogeneous(graph, 4);
+
+    let retile_count: usize = downtiled
+        .iter()
+        .filter_map(|n| n.as_any().downcast_ref::<Bufferize>())
+        .filter(|buf| buf.retile.is_some())
+        .count();
+
+    assert_eq!(
+        retile_count, 0,
+        "no retile nodes expected when tile == hw_tile, got {retile_count}"
+    );
+
+    run_example(
+        "downtiled_matmul_t_no_retile",
+        downtiled,
+        RunOpts {
+            kind: RunKind::AttachOnly,
+            ..RunOpts::default()
+        },
+    );
+}
+
+/// When tile > hw_tile (16×16 with hw=4), outer dims are 4×4 so retile
+/// buffers must be inserted for both gather (inputs) and scatter (output).
+#[test]
+fn downtiled_matmul_t_has_retile_when_tile_larger_than_hw() {
+    use crate::hwsim::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
+    use crate::hwsim::graph::nodes::{
+        AddressReader, Bufferize, Map, Node, Printer,
+    };
+    use crate::hwsim::graph::tile::SymTileDim;
+    use crate::hwsim::passes::downtiler::Downtiler;
+    use crate::hwsim::scalar::Scalar;
+    use dam::channel::ChannelID;
+
+    let tile = [SymTileDim::Static(16), SymTileDim::Static(16)];
+    let shape_mk = vec![SymTileDim::Static(4), SymTileDim::Static(4)];
+    let shape_nk = vec![SymTileDim::Static(4), SymTileDim::Static(4)];
+
+    let ar_a_in = ChannelID::new();
+    let ar_a_out = ChannelID::new();
+    let ar_b_in = ChannelID::new();
+    let ar_b_out = ChannelID::new();
+    let matmul_out = ChannelID::new();
+
+    let ar_a = AddressReader::new_with_tile_size(
+        ar_a_in, ar_a_out, 0, tile.clone(),
+        shape_mk.clone(), shape_mk.clone(), shape_mk.clone(),
+        false, Scalar::FP32(0.0),
+    );
+    let ar_b = AddressReader::new_with_tile_size(
+        ar_b_in, ar_b_out, 1, tile.clone(),
+        shape_nk.clone(), shape_nk.clone(), shape_nk.clone(),
+        false, Scalar::FP32(0.0),
+    );
+    let mut matmul = Map::new_with_tile_size(
+        vec![ar_a_out, ar_b_out],
+        matmul_out,
+        TypelessFunction {
+            operations: vec![(
+                Operation::MatmulT(
+                    BaseOp::Variable(0, ValueType::Float),
+                    BaseOp::Variable(1, ValueType::Float),
+                ),
+                vec![0],
+            )],
+            n_inputs: 2,
+            n_outputs: 1,
+        },
+        tile.clone(),
+    );
+    matmul.meta.parallel_factor = 2;
+
+    let printer = Printer::new_with_tile_size(matmul_out, tile.clone());
+
+    let graph: Vec<Box<dyn Node>> = vec![
+        Box::new(ar_a),
+        Box::new(ar_b),
+        Box::new(matmul),
+        Box::new(printer),
+    ];
+
+    // tile=16 with hw=4 => outer 4×4 => retile needed
+    let downtiled = Downtiler::downtile_heterogeneous(graph, 4);
+
+    let retile_bufs: Vec<&Bufferize> = downtiled
+        .iter()
+        .filter_map(|n| n.as_any().downcast_ref::<Bufferize>())
+        .filter(|buf| buf.retile.is_some())
+        .collect();
+
+    // par=2 => 2 A gather + 2 B gather + 2 output scatter = 6
+    assert!(
+        retile_bufs.len() >= 4,
+        "expected at least 4 retile nodes (2 A + 2 B gather), got {}",
+        retile_bufs.len()
+    );
+
+    let gather_retiles: Vec<&&Bufferize> = retile_bufs
+        .iter()
+        .filter(|b| b.retile.as_ref().unwrap().source_tile == 1)
+        .collect();
+    assert_eq!(
+        gather_retiles.len(), 4,
+        "expected 4 gather retile nodes (2 A + 2 B), got {}",
+        gather_retiles.len()
+    );
+
+    for g in &gather_retiles {
+        let rc = g.retile.as_ref().unwrap();
+        assert_eq!(rc.n_heads, 4, "gather n_heads should be tile_dim/hw = 4");
+        assert_eq!(rc.burst, 4, "gather burst should be tile_dim/hw = 4");
+    }
+
+    run_example(
+        "downtiled_matmul_t_with_retile",
+        downtiled,
+        RunOpts {
+            kind: RunKind::AttachOnly,
+            ..RunOpts::default()
+        },
+    );
+}

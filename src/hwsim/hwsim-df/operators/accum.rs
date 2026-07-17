@@ -56,17 +56,43 @@ impl Context for Accum {
                 PeekResult::Something(el) => {
                     wait_until(&self.time, el.time);
                     let data = self.input.dequeue(&self.time).unwrap().data;
+                    if matches!(data, Message::End) {
+                        debug_assert!(
+                            self.acc.is_none(),
+                            "Accum: End arrived with non-empty accumulator"
+                        );
+                        enqueue_now(&self.time, &self.output, Message::End);
+                        self.time.incr_cycles(1);
+                        return;
+                    }
                     if let Message::Tile(tin) = data {
                         let new_acc_tile = match self.acc {
                             Some(prev) => (self.f)(prev, tin.tile),
                             None => tin.tile,
                         };
                         if tin.st >= self.rank {
+                            // Drain: emit the accumulated tile with the
+                            // trigger's `t_st` passed through. The IR
+                            // `nodes::Accum` represents a logical reduction,
+                            // but the drain trigger's `t_st` may already
+                            // correspond to either the reduced level or an
+                            // inner level (depending on how upstream operators
+                            // have shaped the logical hierarchy). We therefore
+                            // do NOT unconditionally decrement here —
+                            // decrementing inner boundaries (t_st < reduced
+                            // level) would erase inner-dim structure for
+                            // downstream consumers. The K_log accum case
+                            // where decrement IS required is handled by
+                            // `BufferNode::accum_ingest` via the
+                            // `accum_reduces_t_st_level` flag — see
+                            // `T_ST.md` §5. Standalone `Accum` is the
+                            // pre-downtile path and keeps the passthrough
+                            // semantics consumers expect.
                             let out_st = tin.st - self.rank;
                             let msg = Message::Tile(TaggedTile {
                                 tile: new_acc_tile,
                                 st: out_st,
-                                end: tin.end,
+                                t_st: tin.t_st,
                             });
                             enqueue_now(&self.time, &self.output, msg);
                             self.acc = None;
@@ -77,7 +103,9 @@ impl Context for Accum {
                     self.time.incr_cycles(1);
                 }
                 PeekResult::Nothing(t) => advance_on_nothing(&self.time, t),
-                PeekResult::Closed => return,
+                PeekResult::Closed => {
+                    panic!("Accum: input channel closed without Message::End");
+                }
             }
         }
     }

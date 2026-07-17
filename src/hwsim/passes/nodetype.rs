@@ -167,6 +167,10 @@ impl NodeVisitor for NodeTypeVisitor {
         Box::new(NodeType::Matmul)
     }
 
+    fn visit_systolic_array(&mut self, _node: &nodes::SystolicArray) -> Box<dyn Any> {
+        Box::new(NodeType::Matmul)
+    }
+
     fn visit_filter(&mut self, _node: &nodes::Filter) -> Box<dyn Any> {
         Box::new(NodeType::Meta)
     }
@@ -250,6 +254,10 @@ impl NodeVisitor for NodeTypeVisitor {
     }
 
     fn visit_parallelize(&mut self, _node: &nodes::Parallelize) -> Box<dyn Any> {
+        Box::new(NodeType::Meta)
+    }
+
+    fn visit_parallelism_rescale(&mut self, _node: &nodes::ParallelismRescale) -> Box<dyn Any> {
         Box::new(NodeType::Meta)
     }
 

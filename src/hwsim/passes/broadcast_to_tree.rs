@@ -35,6 +35,8 @@ impl BroadcastToTreePass {
                 moved_outputs.push(outputs.remove(0));
             }
             let intermediate = ChannelID::new();
+            // Relay in the broadcast tree carries the same logical stream as `input`.
+            crate::hwsim::graph::channel_provenance::inherit(input, intermediate);
             outputs.push(intermediate);
             nodes_vec.push(Box::new(Broadcast {
                 input: intermediate,

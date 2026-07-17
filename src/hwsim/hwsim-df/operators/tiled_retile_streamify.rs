@@ -45,13 +45,11 @@ impl Context for TiledRetileStreamify {
                 PeekResult::Something(el) => {
                     wait_until(&self.time, el.time);
                     let m = self.input.dequeue(&self.time).unwrap().data;
+                    let is_end = matches!(m, Message::End);
                     if let Message::Tile(mut t) = m {
                         if t.st == 1 {
                             t.st = t.st.saturating_add(1);
                             self.col = self.col.wrapping_add(1);
-                        }
-                        if t.end {
-                            self.col = 0;
                         }
                         let _ = self.stage_filter;
                         enqueue_now(&self.time, &self.output, Message::Tile(t));
@@ -59,9 +57,15 @@ impl Context for TiledRetileStreamify {
                         enqueue_now(&self.time, &self.output, m);
                     }
                     self.time.incr_cycles(1);
+                    if is_end {
+                        self.col = 0;
+                        return;
+                    }
                 }
                 PeekResult::Nothing(t) => advance_on_nothing(&self.time, t),
-                PeekResult::Closed => return,
+                PeekResult::Closed => {
+                    panic!("TiledRetileStreamify: input channel closed without Message::End");
+                }
             }
         }
     }

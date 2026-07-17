@@ -64,8 +64,57 @@ impl Context for Partition {
 
     fn run(&mut self) {
         loop {
+            // Look at the data side first so we can detect the trailing End
+            // independently of the selector channel.
+            match self.data.peek() {
+                PeekResult::Closed => {
+                    panic!("Partition: data channel closed without Message::End");
+                }
+                PeekResult::Nothing(td) => {
+                    advance_on_nothing(&self.time, td);
+                    continue;
+                }
+                PeekResult::Something(ed) => {
+                    if matches!(ed.data, Message::End) {
+                        wait_until(&self.time, ed.time);
+                        let _ = self.data.dequeue(&self.time).unwrap();
+                        // Drain the selector channel until its End — any
+                        // remaining selector token is a graph-shape bug because
+                        // the selector should run lockstep with data.
+                        loop {
+                            match self.sel.peek() {
+                                PeekResult::Closed => {
+                                    panic!("Partition: sel channel closed without Message::End");
+                                }
+                                PeekResult::Nothing(t) => advance_on_nothing(&self.time, t),
+                                PeekResult::Something(es) => {
+                                    wait_until(&self.time, es.time);
+                                    let sm = self.sel.dequeue(&self.time).unwrap().data;
+                                    if matches!(sm, Message::End) {
+                                        break;
+                                    } else {
+                                        panic!(
+                                            "Partition: selector token arrived after data End: {:?}",
+                                            sm
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        // Single trailing End to every output.
+                        for o in &self.outputs {
+                            enqueue_now(&self.time, o, Message::End);
+                        }
+                        self.time.incr_cycles(1);
+                        return;
+                    }
+                }
+            }
+
             match (self.sel.peek(), self.data.peek()) {
-                (PeekResult::Closed, _) | (_, PeekResult::Closed) => return,
+                (PeekResult::Closed, _) | (_, PeekResult::Closed) => {
+                    panic!("Partition: input channel closed unexpectedly");
+                }
                 (PeekResult::Nothing(ts), _) => advance_on_nothing(&self.time, ts),
                 (_, PeekResult::Nothing(td)) => advance_on_nothing(&self.time, td),
                 (PeekResult::Something(es), PeekResult::Something(ed)) => {
@@ -100,17 +149,8 @@ impl Context for Partition {
                         }
                         other => other,
                     };
-                    let data_end = matches!(d, Message::Tile(t) if t.end);
                     for &port in &ports {
                         enqueue_now(&self.time, &self.outputs[port], d);
-                    }
-                    // When the data stream ends, signal all outputs so downstream
-                    // TiledReshape can fire-through. Selector `end` alone does not
-                    // broadcast `Message::End` (selector marks routing, not completion).
-                    if data_end {
-                        for (_i, o) in self.outputs.iter().enumerate() {
-                            enqueue_now(&self.time, o, Message::End);
-                        }
                     }
                     self.time.incr_cycles(1);
                 }

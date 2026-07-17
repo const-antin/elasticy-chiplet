@@ -2,11 +2,11 @@
 
 //! DAM [`Context`] — InlineOuterEnd operator.
 //!
-//! Same control structure as [`super::PromoteOuter`]: delayed vs lookahead inputs,
-//! consume a trailing [`Message::End`] from the lookahead when the data tile does
-//! not already carry in-band `end`.  Unlike `PromoteOuter`, **does not** bump
-//! [`crate::hwsim::hwsim_df::data::Tile::st`]; it only marks `end` on the output tile
-//! when an outer end is folded in.
+//! Same control structure as [`super::PromoteOuter`]: delayed vs lookahead
+//! inputs. Under the new End-token contract, the `t.end` field no longer
+//! exists, so this operator reduces to a two-input draining passthrough whose
+//! only remaining role is to keep the dual-stream consumption pattern alive
+//! (matching the Rotate-fed shape that PromoteOuter uses).
 use dam::{
     channel::{PeekResult, Receiver, Sender},
     context::Context,
@@ -76,52 +76,64 @@ impl Context for InlineOuterEnd {
             };
 
             match primary.peek() {
-                PeekResult::Closed => return,
+                PeekResult::Closed => {
+                    panic!("InlineOuterEnd: primary closed without Message::End");
+                }
                 PeekResult::Nothing(t) => {
                     advance_on_nothing(&self.time, t);
                     continue;
                 }
                 PeekResult::Something(ep) => match &ep.data {
-                    Message::Tile(t) if t.end => {
-                        wait_until(&self.time, ep.time);
-                        let cur = primary.dequeue(&self.time).unwrap().data;
-                        if let Message::Tile(mut t) = cur {
-                            t.end = true;
-                            enqueue_now(&self.time, &self.output, Message::Tile(t));
-                        }
-                        self.finish_step();
-                    }
                     Message::Tile(_) => match secondary.peek() {
-                        PeekResult::Closed => return,
+                        PeekResult::Closed => {
+                            panic!("InlineOuterEnd: secondary closed without Message::End");
+                        }
                         PeekResult::Nothing(t) => {
                             advance_on_nothing(&self.time, t);
                             continue;
                         }
-                        PeekResult::Something(es) => {
-                            let next_is_end = es.data == Message::End;
-                            wait_until(&self.time, ep.time.max(es.time));
+                        PeekResult::Something(_es) => {
+                            wait_until(&self.time, ep.time.max(_es.time));
                             let cur = primary.dequeue(&self.time).unwrap().data;
-                            if next_is_end {
-                                secondary.dequeue(&self.time).unwrap();
-                            }
-                            if let Message::Tile(mut t) = cur {
-                                if t.end || next_is_end {
-                                    t.end = true;
-                                }
+                            // Leave any `End` on `secondary` for the next loop
+                            // iteration (where roles swap) to consume.
+                            if let Message::Tile(t) = cur {
                                 enqueue_now(&self.time, &self.output, Message::Tile(t));
                             }
                             self.finish_step();
                         }
                     },
-                    Message::End | Message::Ref(_) => {
+                    Message::End => {
+                        wait_until(&self.time, ep.time);
+                        primary.dequeue(&self.time).unwrap();
+                        loop {
+                            match secondary.peek() {
+                                PeekResult::Closed => {
+                                    panic!("InlineOuterEnd: secondary closed without Message::End");
+                                }
+                                PeekResult::Nothing(t) => advance_on_nothing(&self.time, t),
+                                PeekResult::Something(es) => {
+                                    wait_until(&self.time, es.time);
+                                    let m = secondary.dequeue(&self.time).unwrap().data;
+                                    if matches!(m, Message::End) {
+                                        break;
+                                    }
+                                    panic!(
+                                        "InlineOuterEnd: secondary delivered {:?} after primary End",
+                                        m
+                                    );
+                                }
+                            }
+                        }
+                        enqueue_now(&self.time, &self.output, Message::End);
+                        self.time.incr_cycles(1);
+                        return;
+                    }
+                    Message::Ref(_) => {
                         wait_until(&self.time, ep.time);
                         let cur = primary.dequeue(&self.time).unwrap().data;
-                        match cur {
-                            Message::End => {}
-                            Message::Ref(r) => {
-                                enqueue_now(&self.time, &self.output, Message::Ref(r));
-                            }
-                            Message::Tile(_) => {}
+                        if let Message::Ref(r) = cur {
+                            enqueue_now(&self.time, &self.output, Message::Ref(r));
                         }
                         self.finish_step();
                     }

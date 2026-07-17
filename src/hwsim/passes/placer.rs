@@ -19,6 +19,9 @@ pub enum TileType {
     MU,
     CU,
     MMU,
+    // Accept short codes when loading fabric JSON files (see hwsim/fabrics/).
+    // Canonical (serialised) form stays "Reserved" for backwards compatibility.
+    #[serde(alias = "Rsv", alias = "--")]
     Reserved,
 }
 
@@ -125,24 +128,41 @@ impl fmt::Display for CgraFabric {
     }
 }
 
-/// Standard 9×10 CGRA fabric matching the hardware VC interconnect mesh.
+/// Standard 10×9 CGRA fabric matching the hardware VC interconnect mesh.
+///
+/// Loads from `hwsim/fabrics/default.json` (bundled with the crate) by
+/// default. Set the **`HWSIM_FABRIC`** environment variable to an
+/// absolute path to override (the `pnr` binary's `--fabric <path>` flag
+/// just sets this for you). See [`default_fabric_hardcoded`] for the
+/// literal Rust grid that the bundled JSON mirrors (used in regression
+/// tests).
+///
+/// Default tile counts: 12 IO, 16 MMU, 36 PMU, 16 CU, 10 Reserved.
+pub fn default_fabric() -> CgraFabric {
+    let path = std::env::var_os("HWSIM_FABRIC")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(crate::hwsim::passes::fabric_io::default_fabric_path);
+    crate::hwsim::passes::fabric_io::load_fabric_from_json(&path)
+}
+
+/// Hand-written copy of the default fabric. Kept in lock-step with
+/// `hwsim/fabrics/default.json` and used as the regression oracle in
+/// `fabric_io::tests::json_matches_hardcoded_default`.
 ///
 /// ```text
 ///   x=  0    1    2    3    4    5    6    7    8
 /// y=0: Rsv  IO   Rsv  IO   Rsv  IO   Rsv  IO   Rsv    ← top IO edge
 /// y=1: IO   MMU  PMU  MMU  PMU  MMU  PMU  MMU  PMU
-/// y=2: Rsv  MU   CU   MU   CU   MU   CU   MU   CU
+/// y=2: Rsv  PMU  CU   PMU  CU   PMU  CU   PMU  CU
 /// y=3: IO   MMU  PMU  MMU  PMU  MMU  PMU  MMU  PMU
-/// y=4: Rsv  MU   CU   MU   CU   MU   CU   MU   CU     ← left IO edge
+/// y=4: Rsv  PMU  CU   PMU  CU   PMU  CU   PMU  CU
 /// y=5: IO   MMU  PMU  MMU  PMU  MMU  PMU  MMU  PMU
-/// y=6: Rsv  MU   CU   MU   CU   MU   CU   MU   CU
+/// y=6: Rsv  PMU  CU   PMU  CU   PMU  CU   PMU  CU
 /// y=7: IO   MMU  PMU  MMU  PMU  MMU  PMU  MMU  PMU
-/// y=8: Rsv  MU   CU   MU   CU   MU   CU   MU   CU
-/// y=9: Rsv  IO   PMU  IO   PMU  IO   PMU  IO   PMU     ← bottom IO edge
+/// y=8: Rsv  PMU  CU   PMU  CU   PMU  CU   PMU  CU
+/// y=9: Rsv  IO   PMU  IO   PMU  IO   PMU  IO   PMU    ← bottom IO edge
 /// ```
-///
-/// Tile counts: 12 IO, 16 MMU, 20 PMU, 16PMU, 16 CU, 10 Reserved (switch-only).
-pub fn default_fabric() -> CgraFabric {
+pub fn default_fabric_hardcoded() -> CgraFabric {
     use TileType::*;
     let sw = Reserved;
     CgraFabric::new(vec![
