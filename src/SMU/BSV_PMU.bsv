@@ -410,6 +410,10 @@ module mkBSV_PMU#(
     Reg#(Maybe#(Bit#(OC_ADDR_W))) rg_pending_nk_none_oc[2] <- mkCReg(2, tagged Invalid);
     Reg#(Bool) rg_emit_cooldown <- mkConfigReg(False);
 
+    // Asserted the cycle an accumulator writeback (RMW read-modify-write) commits
+    // to portA, so a same-cycle accum read is deferred and never sees stale data.
+    PulseWire w_accum_wb     <- mkPulseWire;
+
     PulseWire w_restoring    <- mkPulseWire;
     Wire#(Bool) w_reconfiguring <- mkDWire(False);
 
@@ -764,18 +768,19 @@ module mkBSV_PMU#(
 
     function StopToken effectiveEvictRank() = isValid(rg_priority) ? unpack(truncate(pack(fromMaybe(0, rg_priority)))) : rg_rank;
 
-    // NON-PARALLEL accumulator boundaries (buffer.rs accum_ingest contract,
-    // ported in test/golden_model/accum_oracle.py). An accumulator configured
-    // with accum_rank=ar collapses exactly the axis at nesting level ar-1:
-    //   * drain (finalize the running total) at st >= max(ar-1, 1)
+    // NON-PARALLEL accumulator boundaries. An accumulator configured with
+    // accum_rank=ar implements the direct-comparison contract:
+    //   * store (fill the running total) every tile with st <= ar
     //   * sub-piece rewind (reset the accumulate cursor onto the next slice to
-    //     sum) at st >= max(ar-2, 0)
-    // These are INDEPENDENT of the configured bufferize rank (rg_rank); using
-    // rg_rank (the old behavior) drained one level too high and reduced the
-    // wrong axis. Scoped to the non-parallel path: the parallel (PmuThenScatter)
-    // accum read keeps its own head-capture rank thresholds below.
-    function StopToken npDrain(StopToken ar) = (ar >= 2) ? (ar - 1) : 1;   // max(ar-1,1)
-    function StopToken npSub(StopToken ar)   = (ar >= 2) ? (ar - 2) : 0;   // max(ar-2,0)
+    //     sum) exactly at the group boundary st == ar
+    //   * drain (finalize and emit the accumulated stream) at st > ar
+    // i.e. drain at st >= ar+1 and rewind at st >= ar. These are INDEPENDENT of
+    // the configured bufferize rank (rg_rank). Scoped to the non-parallel path:
+    // the parallel (PmuThenScatter) accum read keeps its own head-capture rank
+    // thresholds below (matching that path on OUTPUT data+stop-token is a
+    // separate piece of logic not yet implemented).
+    function StopToken npDrain(StopToken ar) = ar + 1;   // fill while st <= ar; drain when st > ar
+    function StopToken npSub(StopToken ar)   = ar;       // rewind the positional fold at st == ar
 
     // ================================================================
     // Store tile
@@ -1191,6 +1196,13 @@ module mkBSV_PMU#(
                            &&& st_val < (rg_parallel_active ? ar : npDrain(ar))
                            &&& !rg_evicting
                            &&& !rg_accum_bram_pending[1]
+                           // All RMWs of a reduce group hit the SAME accumulator
+                           // frame. Issuing a portB read the same cycle the previous
+                           // tile's portA writeback commits returns the stale value
+                           // and silently drops one addend (visible only when input
+                           // pacing packs two RMWs into adjacent cycles). Block the
+                           // read in the exact cycle a writeback fires.
+                           &&& !w_accum_wb
                            &&& !w_reconfiguring &&& !w_restoring);
         // Parallel (blocked) layout walks (set_idx, frame); non-parallel keeps
         // the contiguous pos-based addressing. Non-parallel uses the oracle
@@ -1246,6 +1258,9 @@ module mkBSV_PMU#(
             datain: pack(PMUTaggedTile { t: new_t, st: old_tt.st, t_st: old_tt.t_st, et: old_tt.et })
         });
         rg_accum_bram_pending[0] <= False;
+        // Signal the writeback so a same-cycle accum read (which would see the
+        // stale pre-update value) is deferred one cycle. See phase7_accum_rmw_req.
+        w_accum_wb.send();
     endrule
 
     // ================================================================
@@ -1270,6 +1285,10 @@ module mkBSV_PMU#(
                              // drain token from that slot, so it keeps the guard).
                              &&& (rg_parallel_active || !isValid(rg_pending_token_out[0]))
                              &&& !rg_accum_bram_pending[1]
+                             // Same read-during-write hazard as phase7_accum_rmw_req:
+                             // the drain reads the accumulator frame the final RMW
+                             // just wrote back. Block in the cycle a writeback fires.
+                             &&& !w_accum_wb
                              &&& !w_reconfiguring &&& !w_restoring);
         UInt#(5) set_idx = rg_parallel_active ? rg_accum_set_idx
                                               : truncate(rg_accum_pos >> valueOf(TLog#(FRAMES_PER_SET)));
@@ -3123,7 +3142,8 @@ module mkBSV_PMU#(
     // ================================================================
     interface RecvCommit data_in;
         method Action datain(ChannelMessageBits bits) if (configured == CONFIGURED);
-            w_data_in_msg <= tagged Valid unpack(bits);
+            ChannelMessage cm_din = unpack(bits);
+            w_data_in_msg <= tagged Valid cm_din;
         endmethod
         method Bool accept();
             return w_data_in_accept;

@@ -162,8 +162,20 @@ module mkMemoryUnit#(
                 if (is_for_tile_in && pmu.data_in.accept) begin
                     ChannelMessage cm = unpack(input_fifos[i].first);
                     if (cm.body matches tagged Tag_Inner {.inner_data, .st, .end_token, .*} &&& st >= rank) begin
+                        // Accumulation reduces the accum_rank axis, so every input
+                        // sub-piece boundary up to and including st==accum_rank folds
+                        // into a single reduced result; only boundaries ABOVE the
+                        // reduced axis (st >= accum_rank+1) survive as distinct stored
+                        // output streams that later get read back + deallocated.
+                        // Counting every st>=accum_rank input tile therefore
+                        // over-counts (increments outrun deallocs), ratcheting
+                        // rank_count past storage_limit and wedging the input FIFO so
+                        // the drain-triggering terminator can never get in (GH #5).
+                        // Advance the counter only on the surviving output-group
+                        // boundary (accum_rank+1) so increments match dealloc
+                        // granularity and the storage limit stays functional.
                         Bool is_accum_fill = False;
-                        if (rg_accum_rank matches tagged Valid .ar &&& st < ar)
+                        if (rg_accum_rank matches tagged Valid .ar &&& st <= ar)
                             is_accum_fill = True;
                         if (!is_accum_fill)
                             new_rank_count = new_rank_count + 1;
