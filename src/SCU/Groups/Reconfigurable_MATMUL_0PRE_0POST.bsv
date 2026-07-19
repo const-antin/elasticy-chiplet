@@ -166,7 +166,6 @@ module mkReconfigurableMATMUL_0PRE_0POST#(Location location) (ReconfigurableMATM
             default: return False;
         endcase
     endfunction
-(* preempts = "intercept_config_port0, (attach_out, accept_deq)" *)
     rule intercept_config_port0 (is_configuration(frominterconnect_fifof[0].fifof.first));
         let raw = frominterconnect_fifof[0].fifof.first;
         frominterconnect_fifof[0].fifof.deq;
@@ -236,7 +235,7 @@ module mkReconfigurableMATMUL_0PRE_0POST#(Location location) (ReconfigurableMATM
             end
         end
     endrule
-    
+
     // Ensure block tokens have priority over regular data messages
     rule attach_out if (!reconfiguring && isValid(id)); 
         for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin 
@@ -253,6 +252,7 @@ module mkReconfigurableMATMUL_0PRE_0POST#(Location location) (ReconfigurableMATM
     // Drop messages once the output unit has acknowledged them (its recv.accept
     // goes high in the same cycle that send.ack is called downstream).
     // Also drain output FIFOs for ports whose target is Invalid (no downstream consumer).
+    (* preempts = "intercept_config_port0, (attach_out, accept_deq)" *)
     rule accept_deq;
         for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
             if (output_handshakes[i].rcv.accept()) begin

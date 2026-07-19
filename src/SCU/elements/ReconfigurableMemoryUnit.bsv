@@ -162,9 +162,17 @@ module mkMemoryUnit#(
                 if (is_for_tile_in && pmu.data_in.accept) begin
                     ChannelMessage cm = unpack(input_fifos[i].first);
                     if (cm.body matches tagged Tag_Inner {.inner_data, .st, .end_token, .*} &&& st >= rank) begin
-                        Bool is_accum_fill = False;
-                        if (rg_accum_rank matches tagged Valid .ar &&& st < ar)
-                            is_accum_fill = True;
+                        // Accumulation folds many input groups into far fewer output
+                        // groups, so counting input boundary tiles (st>=accum_rank)
+                        // toward the storage-limit gate over-counts: increments (one
+                        // per input boundary) outrun deallocs (one per read-back
+                        // output group), ratcheting rank_count past storage_limit and
+                        // wedging the input FIFO (the drain-triggering terminator can
+                        // then never get in). When accumulating, the PMU core's own
+                        // accept() bounds accumulator storage, so exempt ALL input
+                        // tiles from rank_count here (not just the st<accum_rank fill
+                        // tiles, which was the incomplete previous behavior).
+                        Bool is_accum_fill = isValid(rg_accum_rank);
                         if (!is_accum_fill)
                             new_rank_count = new_rank_count + 1;
                     end
