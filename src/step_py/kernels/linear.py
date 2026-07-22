@@ -81,6 +81,9 @@ def Linear(
 
     # ================= Load weight =================
 
+    # tensor: [K, N]
+    # stream: [M // tile_m, N // tile_n, K // tile_k]
+    # tile: [tile_n, tile_k]
     formatted_weight = OffChipLoad(
         underlying=weight,
         stride=(0,) * len(outer_dims) + (1, N // tile_config.n),
@@ -91,6 +94,7 @@ def Linear(
         ),
         tile_row=tile_config.k,
         tile_col=tile_config.n,
+        transposed=True,
         par_dispatch=par_dispatch,
         group_id=group_id
     )
@@ -101,7 +105,7 @@ def Linear(
         graph=step_graph,
         in1=formatted_input,
         in2=formatted_weight,
-        fn=map_accum_fn.Matmul(),
+        fn=map_accum_fn.Matmul(weight_transposed=True),
         init_fn=init_fn.Zero(
             shape=(tile_config.m, tile_config.n),
             dtype=Float32(),
