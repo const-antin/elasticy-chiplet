@@ -135,9 +135,15 @@ pub fn parse_downtile_dfsim_and_emit_viz(pb_path: &str, out_dir: &str, par_facto
 	let nodes = PushTranspose::push_transpose(nodes);
 
 	let hardware_tile_size = 16;
-	let graph = Downtiler::downtile(nodes, hardware_tile_size, par_factor);
+	let mut graph = Downtiler::downtile(nodes, hardware_tile_size, par_factor);
 	let downtiled_dot = out_dir.join("graph_downtiled.dot");
 	DotGenerator::write_dot_graph(&graph, None, downtiled_dot.to_str().unwrap(), false);
+
+	let max_fan = 3;
+	graph = PartitionToTreePass::run(graph, max_fan);
+	graph = ReassembleToTreePass::run(graph, max_fan);
+	graph = EagerMergeToTreePass::run(graph, 2);
+	graph = BroadcastToTreePass::run(graph, max_fan);
 
 	let graph_json = out_dir.join("df_graph.json");
 	let trace_path = out_dir.join("trace.jsonl");
