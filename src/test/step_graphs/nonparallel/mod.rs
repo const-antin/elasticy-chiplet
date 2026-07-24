@@ -6,7 +6,7 @@ pub mod mixtral_dynamic_tiling;
 pub mod mixtral_static_tiling;
 pub mod qwen_dynamic_tiling;
 pub mod qwen_static_tiling;
-pub mod stitched;
+pub mod full_stitched;
 pub mod swiglu;
 
 use std::{collections::HashMap, env, fs, path::PathBuf, process::Command};
