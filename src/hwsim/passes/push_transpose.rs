@@ -83,6 +83,7 @@ impl<'a> PushTranspose<'a> {
         let mut transposed_ids = HashSet::new();
         let transposed_nodes = nodes
             .into_iter()
+            .filter(|node| !node.get_outputs().is_empty())
             .map(|mut node| {
                 let output = node.get_outputs()[0];
 
