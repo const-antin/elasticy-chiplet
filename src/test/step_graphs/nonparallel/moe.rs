@@ -13,5 +13,5 @@ mod moe_tests {
 		};
 	}
 
-	dfsim_test!(parse_moe_timeshare, "src/test/step_graphs/nonparallel/testdata/moe_timeshare.pb");
+	dfsim_test!(parse_moe_timeshare, "src/test/step_graphs/nonparallel/testdata/moe_timeshare/moe_timeshare.pb");
 }
