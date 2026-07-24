@@ -445,6 +445,13 @@ fn operation_label(op: &Operation) -> &'static str {
         Operation::Permute { .. } => "Permute",
         Operation::RetileRow(_) => "RetileRow",
         Operation::RetileCol(_) => "RetileCol",
+        Operation::RowWiseAppend(_, _) => "RowWiseAppend",
+        Operation::SetOffset(_, _) => "SetOffset",
+        Operation::CacheWriteAddrGen(_, _) => "CacheWriteAddrGen",
+        Operation::SignalReqAllRead(_) => "SignalReqAllRead",
+        Operation::CacheReadAddrGen(_, _) => "CacheReadAddrGen",
+        Operation::FilterLastTile(_) => "FilterLastTile",
+        Operation::StaticReassemble(_) => "StaticReassemble",
     }
 }
 

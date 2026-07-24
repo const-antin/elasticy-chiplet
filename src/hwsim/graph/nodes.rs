@@ -2897,6 +2897,7 @@ pub struct Reshape {
     pub id: usize,
     pub meta: NodeMeta,
     pub tile_size: Option<[SymTileDim; 2]>,
+    pub add_outer_dim: bool,
 }
 
 impl Reshape {
@@ -2918,6 +2919,7 @@ impl Reshape {
             id: next_id(),
             meta: NodeMeta::default(),
             tile_size: None,
+            add_outer_dim: false,
         }
     }
     pub fn new_with_tile_size(
@@ -2939,6 +2941,7 @@ impl Reshape {
             id: next_id(),
             meta: NodeMeta::default(),
             tile_size: Some(tile_size),
+            add_outer_dim: false,
         }
     }
 }

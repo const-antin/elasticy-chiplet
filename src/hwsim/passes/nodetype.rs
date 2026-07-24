@@ -49,7 +49,12 @@ impl NodeTypeVisitor {
             | Operation::RowWiseSum(..)
             | Operation::Rsqrt(..)
             | Operation::Silu(_)
-            | Operation::IsEqual(_, _) => NodeType::ElementWise,
+            | Operation::IsEqual(_, _)
+            | Operation::RowWiseAppend(_, _)
+            | Operation::SetOffset(_, _)
+            | Operation::CacheWriteAddrGen(_, _)
+            | Operation::CacheReadAddrGen(_, _)
+            | Operation::SignalReqAllRead(_) => NodeType::ElementWise,
 
             Operation::Matmul(..) | Operation::MatmulT(..) => NodeType::Matmul,
 
@@ -60,7 +65,9 @@ impl NodeTypeVisitor {
             Operation::Permute { .. }
             | Operation::Identity(_)
             | Operation::RetileRow(_)
-            | Operation::RetileCol(_) => NodeType::Meta,
+            | Operation::RetileCol(_)
+            | Operation::FilterLastTile(_)
+            | Operation::StaticReassemble(_) => NodeType::Meta,
 
             // _ => {
             //     panic!("Node type not set for operation {:?}", op)

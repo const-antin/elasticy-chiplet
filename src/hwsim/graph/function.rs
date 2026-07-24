@@ -105,4 +105,13 @@ pub enum Operation {
 
     RetileRow(BaseOp),
     RetileCol(BaseOp),
+
+    // Cache and offset operations
+    RowWiseAppend(BaseOp, BaseOp),           // Row-wise concatenation of tensors
+    SetOffset(BaseOp, BaseOp),               // Apply offset to data (F32 data, U64 offset)
+    CacheWriteAddrGen(BaseOp, BaseOp),       // Generate cache write addresses (two U64 values)
+    SignalReqAllRead(BaseOp),                // Signal when all reads are complete (accumulation)
+    CacheReadAddrGen(BaseOp, BaseOp),        // Generate cache read addresses (index + seq_len)
+    FilterLastTile(BaseOp),                  // Filter based on sequence length
+    StaticReassemble(Vec<BaseOp>),           // Merge multiple static tile inputs
 }

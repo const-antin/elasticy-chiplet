@@ -1,3 +1,5 @@
+use std::println;
+
 use crate::hwsim::graph::nodes::{
     Accum, AccumRetile, AccumRetileAxis, AddressReader, AddressReaderRef, AddressWriter,
     Broadcast, Bufferize, EagerMerge, ExpandRef, FlatmapCounter, Flatten, Map, MetaDataGen,
@@ -684,6 +686,70 @@ fn parse_to_nodes_graph_inner(
                                     panic!("Non-transposed dynmatmul not supported yet!");
                                 }
                             }
+                            step_perf_ir_proto::elemto_elem_func::ElemElemFn::RowWiseAppend(_) => {
+                                println!("[BinaryMap] RowWiseAppend (F32, F32) -> F32 - row-wise concatenation");
+                                TypelessFunction {
+                                    operations: vec![(
+                                        crate::hwsim::graph::function::Operation::RowWiseAppend(
+                                            BaseOp::Variable(0, ValueType::Float),
+                                            BaseOp::Variable(1, ValueType::Float),
+                                        ),
+                                        vec![0],
+                                    )],
+                                    n_inputs: 2,
+                                    n_outputs: 1,
+                                }
+                            }
+                            step_perf_ir_proto::elemto_elem_func::ElemElemFn::SetOffset(_) => {
+                                println!("[BinaryMap] SetOffset (F32, F32) -> F32 - memory offset operation");
+                                TypelessFunction {
+                                    operations: vec![(
+                                        crate::hwsim::graph::function::Operation::SetOffset(
+                                            BaseOp::Variable(0, ValueType::Float),
+                                            BaseOp::Variable(1, ValueType::Float),
+                                        ),
+                                        vec![0],
+                                    )],
+                                    n_inputs: 2,
+                                    n_outputs: 1,
+                                }
+                            }
+                            e => {
+                                println!(
+                                    "[BinaryMap] Unsupported func ({:?}) for dtypes: {:?}, {:?} to {:?}",
+                                    e,
+                                    dtype_in1,
+                                    dtype_in2,
+                                    dtype_out
+                                );
+                                continue;
+                            }
+                        };
+                        func_typed
+                    }
+                    (Type::F32(dtype_in1), Type::U64(dtype_in2), Type::F32(dtype_out)) => {
+                        let func_typed = match binary
+                            .func
+                            .as_ref()
+                            .unwrap()
+                            .elem_elem_fn
+                            .as_ref()
+                            .unwrap()
+                        {
+                            step_perf_ir_proto::elemto_elem_func::ElemElemFn::SetOffset(_) => {
+                                println!("[BinaryMap] SetOffset (F32, U64) -> F32 - applies offset to F32 tensor using U64 offset");
+                                TypelessFunction {
+                                    operations: vec![(
+                                        crate::hwsim::graph::function::Operation::SetOffset(
+                                            BaseOp::Variable(0, ValueType::Float),
+                                            BaseOp::Variable(1, ValueType::UInt),
+                                        ),
+                                        vec![0],
+                                    )],
+                                    n_inputs: 2,
+                                    n_outputs: 1,
+                                }
+                            }
                             e => {
                                 println!(
                                     "[BinaryMap] Unsupported func ({:?}) for dtypes: {:?}, {:?} to {:?}",
@@ -710,6 +776,20 @@ fn parse_to_nodes_graph_inner(
                                 TypelessFunction {
                                     operations: vec![(
                                         crate::hwsim::graph::function::Operation::Add(
+                                            BaseOp::Variable(0, ValueType::UInt),
+                                            BaseOp::Variable(1, ValueType::UInt),
+                                        ),
+                                        vec![0],
+                                    )],
+                                    n_inputs: 2,
+                                    n_outputs: 1,
+                                }
+                            }
+                            step_perf_ir_proto::elemto_elem_func::ElemElemFn::CacheWriteAddrGen(cag) => {
+                                println!("[BinaryMap] CacheWriteAddrGen (U64, U64) -> U64 - generates write addresses for cache, offset_per_idx: {}", cag.offset_per_idx);
+                                TypelessFunction {
+                                    operations: vec![(
+                                        crate::hwsim::graph::function::Operation::CacheWriteAddrGen(
                                             BaseOp::Variable(0, ValueType::UInt),
                                             BaseOp::Variable(1, ValueType::UInt),
                                         ),
@@ -821,9 +901,6 @@ fn parse_to_nodes_graph_inner(
                 }
             }
             Some(step_perf_ir_proto::operation::OpType::Reshape(reshape)) => {
-                if reshape.add_outer_dim {
-                    panic!("No support for add_outer_dim = True!");
-                }
                 println!("Building a classic reshape node: {:?}.", reshape);
 
                 // Input channel
@@ -832,7 +909,7 @@ fn parse_to_nodes_graph_inner(
                 // Output channel
                 let output_channel = get_or_create_output!(operation.id, 0);
 
-                let reshape_node = Reshape::new_with_tile_size(
+                let mut reshape_node = Reshape::new_with_tile_size(
                     input_channel,
                     output_channel,
                     None,
@@ -842,9 +919,16 @@ fn parse_to_nodes_graph_inner(
                     to_symbolic(&reshape.dtype),
                 );
 
-                if let Some(_func) = reshape.pad_func.as_ref() {
-                    panic!("Found reshape with padding stream in graph that does not output padding stream.")
+                if reshape.add_outer_dim {
+                    println!("Reshape with add_outer_dim=True: marking for rank promotion");
+                    reshape_node.add_outer_dim = true;
                 }
+
+                if let Some(_func) = reshape.pad_func.as_ref() {
+                    println!("Found reshape with padding stream in graph that does not output padding stream.");
+                    println!("The padding function is {:?}", _func);
+                }
+
 
                 println!("Built a classic reshape node.");
 
@@ -973,6 +1057,19 @@ fn parse_to_nodes_graph_inner(
                         )],
                         n_inputs: 2,
                         n_outputs: 1,
+                    },
+                    step_perf_ir_proto::accum_func::AccumFn::SignalReqAllRead(_signal) => {
+                        println!("SignalReqAllRead accumulation operation");
+                        TypelessFunction {
+                            operations: vec![(
+                                crate::hwsim::graph::function::Operation::SignalReqAllRead(
+                                    BaseOp::Variable(0, ValueType::Float),
+                                ),
+                                vec![0],
+                            )],
+                            n_inputs: 1,
+                            n_outputs: 1,
+                        }
                     },
                     _ => {
                         panic!(
@@ -1738,6 +1835,100 @@ fn parse_to_nodes_graph_inner(
                     Scalar::FP32(0.0),
                     Scalar::FP32(0.0),
                     vec![None; n_inputs],
+                )))
+            }
+            Some(step_perf_ir_proto::operation::OpType::CacheReadAddrGen(cache_read)) => {
+                println!("CacheReadAddrGen: idx_id={}, seq_len_id={}, offset_per_idx={}",
+                    cache_read.idx_id, cache_read.seq_len_id, cache_read.offset_per_idx);
+                let idx_channel = get_or_create_input!(cache_read.idx_id, cache_read.idx_stream_idx.unwrap_or(0));
+                let seq_len_channel = get_or_create_input!(cache_read.seq_len_id, cache_read.seq_len_stream_idx.unwrap_or(0));
+                let output_channel = get_or_create_output!(operation.id, 0);
+
+                // Create a Binary Map node that combines index and sequence length to generate cache read addresses
+                nodes.push(Box::new(Map::new_with_tile_size(
+                    vec![idx_channel, seq_len_channel],
+                    output_channel,
+                    TypelessFunction {
+                        operations: vec![(
+                            crate::hwsim::graph::function::Operation::CacheReadAddrGen(
+                                BaseOp::Variable(0, ValueType::UInt),
+                                BaseOp::Variable(1, ValueType::UInt),
+                            ),
+                            vec![0],
+                        )],
+                        n_inputs: 2,
+                        n_outputs: 1,
+                    },
+                    [SymTileDim::Static(1), SymTileDim::Static(1)],
+                )))
+            }
+            Some(step_perf_ir_proto::operation::OpType::FilterLastTile(filter_last)) => {
+                println!("FilterLastTile: filtering based on sequence length");
+                let seq_len_channel = get_or_create_input!(filter_last.seq_len_id, filter_last.seq_len_stream_idx.unwrap_or(0));
+                let output_channel = get_or_create_output!(operation.id, 0);
+
+                // Create a unary Map node for FilterLastTile operation
+                nodes.push(Box::new(Map::new_with_tile_size(
+                    vec![seq_len_channel],
+                    output_channel,
+                    TypelessFunction {
+                        operations: vec![(
+                            crate::hwsim::graph::function::Operation::FilterLastTile(
+                                BaseOp::Variable(0, ValueType::UInt),
+                            ),
+                            vec![0],
+                        )],
+                        n_inputs: 1,
+                        n_outputs: 1,
+                    },
+                    [SymTileDim::Static(1), SymTileDim::Static(1)],
+                )))
+            }
+            Some(step_perf_ir_proto::operation::OpType::StaticReassemble(reassemble)) => {
+                println!("StaticReassemble: {} inputs, merge_rank={}",
+                    reassemble.input_id_list.len(), reassemble.merge_rank);
+                let input_channels: Vec<ChannelID> = reassemble
+                    .input_id_list
+                    .iter()
+                    .zip(reassemble.input_stream_idx_list.iter())
+                    .map(|(id, idx)| {
+                        let idx = if *idx < 0 { 0 } else { *idx as u32 };
+                        get_or_create_input!(*id, idx)
+                    })
+                    .collect();
+                let output_channel = get_or_create_output!(operation.id, 0);
+
+                // Create a Map node for StaticReassemble operation
+                let base_ops: Vec<BaseOp> = (0..input_channels.len())
+                    .map(|i| BaseOp::Variable(i, ValueType::Float))
+                    .collect();
+
+                nodes.push(Box::new(Map::new_with_tile_size(
+                    input_channels,
+                    output_channel,
+                    TypelessFunction {
+                        operations: vec![(
+                            crate::hwsim::graph::function::Operation::StaticReassemble(base_ops),
+                            (0..reassemble.input_id_list.len()).collect(),
+                        )],
+                        n_inputs: reassemble.input_id_list.len(),
+                        n_outputs: 1,
+                    },
+                    [SymTileDim::Static(1), SymTileDim::Static(1)],
+                )))
+            }
+            Some(step_perf_ir_proto::operation::OpType::RetileStreamify(retile)) => {
+                println!("RetileStreamify: input_id={}, split_row={}, filter_mask={}, chunk={}",
+                    retile.input_id, retile.split_row, retile.filter_mask, retile.chunk);
+                let input_channel = get_or_create_input!(retile.input_id, retile.stream_idx.unwrap_or(0));
+                let output_channel = get_or_create_output!(operation.id, 0);
+
+                // Create a RetileStreamify node
+                nodes.push(Box::new(RetileStreamify::new(
+                    input_channel,
+                    output_channel,
+                    retile.split_row,
+                    if retile.filter_mask { Some(get_or_create_output!(operation.id, 1)) } else { None },
                 )))
             }
             _ => {

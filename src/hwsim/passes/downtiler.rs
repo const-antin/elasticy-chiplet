@@ -1068,7 +1068,14 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             | Operation::IsEqual(_, _)
             | Operation::Identity(_)
             | Operation::MaskRow(_)
-            | Operation::Modulo(_, _) => {
+            | Operation::Modulo(_, _)
+            | Operation::RowWiseAppend(_, _)
+            | Operation::SetOffset(_, _)
+            | Operation::CacheWriteAddrGen(_, _)
+            | Operation::CacheReadAddrGen(_, _)
+            | Operation::FilterLastTile(_)
+            | Operation::SignalReqAllRead(_)
+            | Operation::StaticReassemble(_) => {
                 for par_idx in 0..ctx.pf {
                     let mut par_node = node.clone();
                     ctx.wire_copy(&mut par_node, par_idx);

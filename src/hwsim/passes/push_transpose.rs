@@ -322,7 +322,7 @@ impl<'a> NodeVisitor for PushTranspose<'a> {
         &mut self,
         _node: &crate::hwsim::graph::nodes::FnBlock,
     ) -> Box<dyn std::any::Any> {
-        panic!("We could implement this, but I don't think it will ever be needed.")
+        panic!("Push_transpose is not implemented for a fnblock node yet.")
     }
 
     fn visit_matmul_t(
@@ -336,14 +336,14 @@ impl<'a> NodeVisitor for PushTranspose<'a> {
         &mut self,
         _node: &crate::hwsim::graph::nodes::Parallelize,
     ) -> Box<dyn std::any::Any> {
-        panic!("We could implement this, but I don't think it will ever be needed.")
+        panic!("Push_transpose is not implemented for a parallelize node yet.")
     }
 
     fn visit_partition(
         &mut self,
         _node: &crate::hwsim::graph::nodes::Partition,
     ) -> Box<dyn std::any::Any> {
-        panic!("We could implement this, but I don't think it will ever be needed.")
+        panic!("Push_transpose is not implemented for a partition node yet.")
     }
 
     fn visit_promote(
@@ -357,7 +357,7 @@ impl<'a> NodeVisitor for PushTranspose<'a> {
         &mut self,
         _node: &crate::hwsim::graph::nodes::Reassemble,
     ) -> Box<dyn std::any::Any> {
-        panic!("We could implement this, but I don't think it will ever be needed.")
+        panic!("Push_transpose is not implemented for a reassemble node yet.")
     }
 
     fn visit_reshape(
