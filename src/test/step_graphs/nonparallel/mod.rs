@@ -2,6 +2,10 @@ pub mod attention;
 pub mod composite;
 pub mod layernorm;
 pub mod moe;
+pub mod mixtral_dynamic_tiling;
+pub mod mixtral_static_tiling;
+pub mod qwen_dynamic_tiling;
+pub mod qwen_static_tiling;
 pub mod stitched;
 pub mod swiglu;
 
