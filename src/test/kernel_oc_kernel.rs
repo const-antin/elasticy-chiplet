@@ -31,7 +31,7 @@ mod test {
         let in_ch = ChannelID::new();
         let out_ch = ChannelID::new();
         let a = AddressReader::new_with_tile_size(
-            in_ch, out_ch, 0, tile_size.clone(),
+            in_ch, 0, tile_size.clone(),
             shape.clone(), shape.clone(), shape.clone(),
             false, Scalar::FP32(0.0),
         );
@@ -77,7 +77,7 @@ mod test {
     fn gen_aw(in_ch: ChannelID, tile_size: [SymTileDim; 2]) -> (ChannelID, Box<dyn Node>) {
         let out_ch = ChannelID::new();
         let a = AddressWriter::new_with_tile_size(
-            in_ch, out_ch, 0, tile_size.clone(),
+            in_ch, 0, tile_size.clone(),
             vec![SymTileDim::Static(8)], Scalar::FP32(0.0),
         );
         (out_ch, Box::new(a))

@@ -140,7 +140,6 @@ pub mod graphs {
         let s = shape_888();
         let t = tile.clone();
         Box::new(AddressReader::new_with_tile_size(
-            ar_in,
             ar_out,
             0,
             t,
@@ -259,19 +258,17 @@ fn downtiled_matmul_t_no_retile_when_tiles_match() {
     let shape_mk = vec![SymTileDim::Static(4), SymTileDim::Static(4)];
     let shape_nk = vec![SymTileDim::Static(4), SymTileDim::Static(4)];
 
-    let ar_a_in = ChannelID::new();
     let ar_a_out = ChannelID::new();
-    let ar_b_in = ChannelID::new();
     let ar_b_out = ChannelID::new();
     let matmul_out = ChannelID::new();
 
     let ar_a = AddressReader::new_with_tile_size(
-        ar_a_in, ar_a_out, 0, tile.clone(),
+        ar_a_out, 0, tile.clone(),
         shape_mk.clone(), shape_mk.clone(), shape_mk.clone(),
         false, Scalar::FP32(0.0),
     );
     let ar_b = AddressReader::new_with_tile_size(
-        ar_b_in, ar_b_out, 1, tile.clone(),
+        ar_b_out, 1, tile.clone(),
         shape_nk.clone(), shape_nk.clone(), shape_nk.clone(),
         false, Scalar::FP32(0.0),
     );
@@ -343,19 +340,17 @@ fn downtiled_matmul_t_has_retile_when_tile_larger_than_hw() {
     let shape_mk = vec![SymTileDim::Static(4), SymTileDim::Static(4)];
     let shape_nk = vec![SymTileDim::Static(4), SymTileDim::Static(4)];
 
-    let ar_a_in = ChannelID::new();
     let ar_a_out = ChannelID::new();
-    let ar_b_in = ChannelID::new();
     let ar_b_out = ChannelID::new();
     let matmul_out = ChannelID::new();
 
     let ar_a = AddressReader::new_with_tile_size(
-        ar_a_in, ar_a_out, 0, tile.clone(),
+        ar_a_out, 0, tile.clone(),
         shape_mk.clone(), shape_mk.clone(), shape_mk.clone(),
         false, Scalar::FP32(0.0),
     );
     let ar_b = AddressReader::new_with_tile_size(
-        ar_b_in, ar_b_out, 1, tile.clone(),
+        ar_b_out, 1, tile.clone(),
         shape_nk.clone(), shape_nk.clone(), shape_nk.clone(),
         false, Scalar::FP32(0.0),
     );

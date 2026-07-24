@@ -155,12 +155,11 @@ fn build_flexible_gemm(
     let make_base_gemm = || -> Vec<Box<dyn Node>> {
         let mut a_clone = ar_a.clone();
         let a_out = ChannelID::new();
-        a_clone.input = ChannelID::new();
         a_clone.output = a_out;
 
         let mut b_clone = ar_b.clone();
         let b_out = ChannelID::new();
-        b_clone.input = ChannelID::new();
+        // b_clone.input = ChannelID::new();
         b_clone.output = b_out;
 
         let mut m_clone = matmul.clone();
@@ -170,7 +169,7 @@ fn build_flexible_gemm(
 
         let mut w_clone = aw.clone();
         w_clone.input = c_out;
-        w_clone.output = ChannelID::new();
+        // w_clone.output = ChannelID::new();
 
         vec![
             Box::new(a_clone) as Box<dyn Node>,

@@ -199,7 +199,6 @@ static DEFAULT_META: NodeMeta = NodeMeta {
 /// - We assume data is stored in `file_path_id.hex` and metadata in `file_path_id_metadata.hex`
 #[derive(Clone)]
 pub struct AddressReader {
-    pub input: EdgeID,
     pub output: EdgeID,
     pub id: usize,
     pub meta: NodeMeta,
@@ -225,7 +224,6 @@ pub struct AddressReader {
 impl AddressReader {
     pub fn new(input: EdgeID, output: EdgeID, file_path_id: usize, dtype: Scalar) -> Self {
         Self {
-            input,
             output,
             id: next_id(),
             meta: NodeMeta::default(),
@@ -266,7 +264,6 @@ impl AddressReader {
     // }
 
     pub fn new_with_tile_size(
-        input: EdgeID,
         output: EdgeID,
         file_path_id: usize,
         tile_size: [SymTileDim; 2],
@@ -278,7 +275,6 @@ impl AddressReader {
     ) -> Self {
         let n = out_shape_tiled.len();
         Self {
-            input,
             output,
             id: next_id(),
             meta: NodeMeta::default(),
@@ -335,7 +331,7 @@ impl Node for AddressReader {
     }
 
     fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
-        rewrite_port!(self.input, old_source, new_sources)
+        false
     }
 
     fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
@@ -352,9 +348,8 @@ impl Debug for AddressReader {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "AddressReader {{ input: {:?}, output: {:?}, id: {}, \
+            "AddressReader {{ output: {:?}, id: {}, \
           tensor_shape_tiled: {:?}, out_shape_tiled: {:?}, tile_size: {:?} }}",
-            self.input,
             self.output,
             self.id,
             self.tensor_shape_tiled,
@@ -506,7 +501,6 @@ impl Node for RandomAddressReader {
 #[derive(Debug, Clone)]
 pub struct AddressWriter {
     pub input: EdgeID,
-    pub output: EdgeID,
     pub id: usize,
     pub meta: NodeMeta,
     pub file_path_id: usize,
@@ -520,14 +514,12 @@ pub struct AddressWriter {
 impl AddressWriter {
     pub fn new(
         input: EdgeID,
-        output: EdgeID,
         file_path_id: usize,
         tensor_shape_tiled: Vec<SymTileDim>,
         dtype: Scalar,
     ) -> Self {
         Self {
             input,
-            output,
             id: next_id(),
             meta: NodeMeta::default(),
             file_path_id,
@@ -557,7 +549,6 @@ impl AddressWriter {
 
     pub fn new_with_tile_size(
         input: EdgeID,
-        output: EdgeID,
         file_path_id: usize,
         tile_size: [SymTileDim; 2],
         tensor_shape_tiled: Vec<SymTileDim>,
@@ -565,7 +556,6 @@ impl AddressWriter {
     ) -> Self {
         Self {
             input,
-            output,
             id: next_id(),
             meta: NodeMeta::default(),
             file_path_id,
@@ -585,7 +575,7 @@ impl Node for AddressWriter {
     }
 
     fn get_outputs(&self) -> Vec<EdgeID> {
-        vec![self.output]
+        vec![]
     }
 
     fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
@@ -593,7 +583,7 @@ impl Node for AddressWriter {
     }
 
     fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
-        rewrite_port!(self.output, old_target, new_targets)
+        false
     }
 
     fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
@@ -3373,7 +3363,6 @@ impl Node for ExpandRef {
 
 #[derive(Debug, Clone)]
 pub struct SelectGen {
-    pub input: EdgeID,
     pub output: EdgeID,
     pub id: usize,
     pub meta: NodeMeta,
@@ -3384,9 +3373,8 @@ pub struct SelectGen {
 }
 
 impl SelectGen {
-    pub fn new(input: EdgeID, output: EdgeID, file_path_id: usize) -> Self {
+    pub fn new(output: EdgeID, file_path_id: usize) -> Self {
         Self {
-            input,
             output,
             id: next_id(),
             meta: NodeMeta::default(),
@@ -3398,14 +3386,12 @@ impl SelectGen {
     }
 
     pub fn new_with_tile_size(
-        input: EdgeID,
         output: EdgeID,
         file_path_id: usize,
         tile_size: [SymTileDim; 2],
         tensor_shape_tiled: Vec<SymTileDim>,
     ) -> Self {
         Self {
-            input,
             output,
             id: next_id(),
             meta: NodeMeta::default(),
@@ -3420,13 +3406,13 @@ impl SelectGen {
 impl Node for SelectGen {
     impl_default_functions!(visit_select_gen);
     fn get_inputs(&self) -> Vec<EdgeID> {
-        vec![self.input]
+        vec![]
     }
     fn get_outputs(&self) -> Vec<EdgeID> {
         vec![self.output]
     }
     fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
-        rewrite_port!(self.input, old_source, new_sources)
+        false
     }
     fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
         rewrite_port!(self.output, old_target, new_targets)
@@ -3438,7 +3424,6 @@ impl Node for SelectGen {
 
 #[derive(Debug, Clone)]
 pub struct MetaDataGen {
-    pub input: EdgeID,
     pub output: EdgeID,
     pub id: usize,
     pub meta: NodeMeta,
@@ -3449,9 +3434,8 @@ pub struct MetaDataGen {
 }
 
 impl MetaDataGen {
-    pub fn new(input: EdgeID, output: EdgeID, file_path_id: usize) -> Self {
+    pub fn new(output: EdgeID, file_path_id: usize) -> Self {
         Self {
-            input,
             output,
             id: next_id(),
             meta: NodeMeta::default(),
@@ -3463,14 +3447,12 @@ impl MetaDataGen {
     }
 
     pub fn new_with_tile_size(
-        input: EdgeID,
         output: EdgeID,
         file_path_id: usize,
         tile_size: [SymTileDim; 2],
         tensor_shape_tiled: Vec<SymTileDim>,
     ) -> Self {
         Self {
-            input,
             output,
             id: next_id(),
             meta: NodeMeta::default(),
@@ -3485,13 +3467,13 @@ impl MetaDataGen {
 impl Node for MetaDataGen {
     impl_default_functions!(visit_meta_data_gen);
     fn get_inputs(&self) -> Vec<EdgeID> {
-        vec![self.input]
+        vec![]
     }
     fn get_outputs(&self) -> Vec<EdgeID> {
         vec![self.output]
     }
     fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
-        rewrite_port!(self.input, old_source, new_sources)
+        false
     }
     fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
         rewrite_port!(self.output, old_target, new_targets)

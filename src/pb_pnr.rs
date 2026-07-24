@@ -4694,7 +4694,7 @@ attachHover(origNodeEls, el => {{
 
             let aw_out = ChannelID::new();
             let mut aw = AddressWriter::new_with_tile_size(
-                *ch, aw_out, next_file_id,
+                *ch, next_file_id,
                 tile_size.clone(), shape.clone(), Scalar::FP32(0.0),
             );
             aw.meta.context = Some(prod_ctx);
@@ -4703,7 +4703,7 @@ attachHover(origNodeEls, el => {{
             let ar_in = ChannelID::new();
             let ar_out = ChannelID::new();
             let mut ar = AddressReader::new_with_tile_size(
-                ar_in, ar_out, next_file_id,
+                ar_in, next_file_id,
                 tile_size.clone(),
                 shape.clone(), stride, shape.clone(),
                 false, Scalar::FP32(0.0),

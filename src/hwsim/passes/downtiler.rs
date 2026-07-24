@@ -1000,7 +1000,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                     my_reader.stride_tiled[par_dim].clone() * pf;
                 my_reader.par_offset = par_idx;
                 if par_idx > 0 {
-                    my_reader.input = ChannelID::new();
+                    // my_reader.input = ChannelID::new();
                 }
             }
 
@@ -2584,10 +2584,8 @@ mod par_tests {
         let par_factor = 2;
 
         // A: [2, 32, 16] logical tile = [32, 16] (M=32, K=16)
-        let in_a = ChannelID::new();
         let out_a = ChannelID::new();
         let a = AddressReader::new_with_tile_size(
-            in_a,
             out_a,
             0,
             [SymTileDim::Static(32), SymTileDim::Static(16)],
@@ -2599,10 +2597,8 @@ mod par_tests {
         );
 
         // B: [2, 64, 16] logical tile = [64, 16] (N=64, K=16)
-        let in_b = ChannelID::new();
         let out_b = ChannelID::new();
         let b = AddressReader::new_with_tile_size(
-            in_b,
             out_b,
             1,
             [SymTileDim::Static(64), SymTileDim::Static(16)],
@@ -2633,10 +2629,8 @@ mod par_tests {
         );
 
         // Writer for C
-        let out_final = ChannelID::new();
         let writer = AddressWriter::new_with_tile_size(
             out_c,
-            out_final,
             2,
             [SymTileDim::Static(32), SymTileDim::Static(64)],
             vec![SymTileDim::Static(2)],
@@ -2674,10 +2668,8 @@ mod par_tests {
         let tile_size = 16;
         let par_factor = 3;
 
-        let in_a = ChannelID::new();
         let out_a = ChannelID::new();
         let a = AddressReader::new_with_tile_size(
-            in_a,
             out_a,
             0,
             [SymTileDim::Static(48), SymTileDim::Static(16)],
@@ -2688,10 +2680,8 @@ mod par_tests {
             Scalar::FP32(0.0),
         );
 
-        let in_b = ChannelID::new();
         let out_b = ChannelID::new();
         let b = AddressReader::new_with_tile_size(
-            in_b,
             out_b,
             1,
             [SymTileDim::Static(48), SymTileDim::Static(16)],
@@ -2722,7 +2712,6 @@ mod par_tests {
 
         let out_final = ChannelID::new();
         let writer = AddressWriter::new_with_tile_size(
-            out_c,
             out_final,
             2,
             [SymTileDim::Static(48), SymTileDim::Static(48)],

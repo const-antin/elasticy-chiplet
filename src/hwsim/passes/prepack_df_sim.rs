@@ -648,14 +648,14 @@ pub fn attach_prepack_df_simulation<'a>(
         let id = n.get_id();
 
         if let Some(ar) = n.as_any().downcast_ref::<AddressReader>() {
-            let i = dam_of(&slots, ar.input);
+            // let i = dam_of(&slots, ar.input);
             let o = dam_of(&slots, ar.output);
             let walk_shape: Vec<String> =
                 ar.out_shape_tiled.iter().map(|d| d.to_string()).collect();
             df_nodes.push(json!({
                 "graph_node_id": id,
                 "operator": "AddressReader",
-                "in_channels": [i],
+                // "in_channels": [i],
                 "out_channels": [o],
                 "walk_shape_tiled": walk_shape,
             }));
@@ -805,7 +805,6 @@ pub fn attach_prepack_df_simulation<'a>(
         if let Some(w) = n.as_any().downcast_ref::<AddressWriter>() {
             if w.get_inputs().len() == 1 && w.get_outputs().len() == 1 {
                 let i = dam_of(&slots, w.input);
-                let o = dam_of(&slots, w.output);
                 let shape_strs: Vec<String> = w.tensor_shape_tiled.iter()
                     .map(|d| match d {
                         crate::hwsim::graph::tile::SymTileDim::Static(v) => v.to_string(),
@@ -817,28 +816,13 @@ pub fn attach_prepack_df_simulation<'a>(
                     "operator": "AddressWriter",
                     "file_path_id": w.file_path_id,
                     "tensor_shape_tiled": shape_strs,
-                    "in_channels": [i],
-                    "out_channels": [o],
+                    "in_channels": [i]
                 }));
                 let rcv = take_recv(&mut slots, w.input)?;
-                let snd = take_send(&mut slots, w.output)?;
-                program_builder.add_child(Passthrough::new(rcv, snd));
-                if !consumer_inputs.contains(&w.output) {
-                    let o = dam_of(&slots, w.output);
-                    df_nodes.push(json!({
-                        "graph_node_id": take_df_viz_aux_id(&mut df_viz_aux_seq),
-                        "operator": "OrphanOutPrinter",
-                        "note": "AddressWriter output has no graph consumer",
-                        "parent_file_path_id": w.file_path_id,
-                        "in_channels": [o],
-                        "out_channels": [],
-                    }));
-                    let drain = take_recv(&mut slots, w.output)?;
-                    program_builder.add_child(DfPrinter::new_labeled(
-                        drain,
-                        cfg.df_printer_edge_labels.get(&w.output).cloned(),
+                program_builder.add_child(DfPrinter::new_labeled(
+                        rcv,
+                        cfg.df_printer_edge_labels.get(&w.input).cloned()
                     ));
-                }
             } else {
                 return Err(PrepackDfSimError::UnsupportedTopology {
                     node_type: "AddressWriter",
@@ -851,20 +835,14 @@ pub fn attach_prepack_df_simulation<'a>(
         }
 
         if let Some(sg) = n.as_any().downcast_ref::<SelectGen>() {
-            let i = dam_of(&slots, sg.input);
             let o = dam_of(&slots, sg.output);
             df_nodes.push(json!({
                 "graph_node_id": id,
                 "operator": "SelectGen",
-                "in_channels": [i],
+                "file_path_id": sg.file_path_id,
                 "out_channels": [o],
             }));
             let snd = take_send(&mut slots, sg.output)?;
-            let drain = take_recv(&mut slots, sg.input)?;
-            program_builder.add_child(DfPrinter::new_labeled(
-                drain,
-                cfg.df_printer_edge_labels.get(&sg.input).cloned(),
-            ));
             let shape = sg.tensor_shape_tiled.as_ref().unwrap_or_else(|| {
                 panic!("SelectGen node id {} has no tensor_shape_tiled", id)
             });

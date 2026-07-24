@@ -1159,7 +1159,6 @@ fn parse_to_nodes_graph_inner(
 
                 // Create an AddressReader node for OffChipLoad
                 nodes.push(Box::new(AddressReader::new_with_tile_size(
-                    ChannelID::new(), // Dummy input (load doesn't have input)
                     output_channel,
                     // load.npy_path.clone(),
                     operation.id as usize,
@@ -1299,7 +1298,6 @@ fn parse_to_nodes_graph_inner(
                 // Create an AddressWriter node for OffChipStore
                 nodes.push(Box::new(AddressWriter::new_with_tile_size(
                     input_channel,
-                    ChannelID::new(), // Dummy output (store doesn't have output)
                     operation.id as usize,
                     to_symbolic(&store.dtype),
                     store
@@ -1637,7 +1635,6 @@ fn parse_to_nodes_graph_inner(
 
                 // Create a SelectGen node
                 nodes.push(Box::new(SelectGen::new_with_tile_size(
-                    ChannelID::new(),
                     output_channel,
                     operation.id as usize,
                     to_symbolic(&select_gen.dtype),
@@ -1655,7 +1652,6 @@ fn parse_to_nodes_graph_inner(
 
                 // Create a MetadataGen node
                 nodes.push(Box::new(MetaDataGen::new_with_tile_size(
-                    ChannelID::new(),
                     output_channel,
                     operation.id as usize,
                     to_symbolic(&metadata_gen.dtype),
@@ -1923,12 +1919,17 @@ fn parse_to_nodes_graph_inner(
                 let input_channel = get_or_create_input!(retile.input_id, retile.stream_idx.unwrap_or(0));
                 let output_channel = get_or_create_output!(operation.id, 0);
 
+                // Note: filter_mask is an optional INPUT field in RetileStreamify, but the protobuf
+                // only provides a boolean flag with no specification of which operator produces it.
+                // Since we can't determine the producer, we leave filter_mask as None.
+                // If the mask is needed, the protobuf should be extended with mask_id and mask_stream_idx.
+
                 // Create a RetileStreamify node
                 nodes.push(Box::new(RetileStreamify::new(
                     input_channel,
                     output_channel,
                     retile.split_row,
-                    if retile.filter_mask { Some(get_or_create_output!(operation.id, 1)) } else { None },
+                    None,  // filter_mask not specified in protobuf
                 )))
             }
             Some(step_perf_ir_proto::operation::OpType::Parallelize(parallelize)) => {
@@ -1986,6 +1987,40 @@ fn parse_to_nodes_graph_inner(
                 let shape = dim_shapes_to_sym(&operation.out_stream_shape);
                 let last = nodes.last_mut().unwrap();
                 last.get_meta_mut().out_shape = Some(shape);
+            }
+        }
+    }
+
+    // Validate graph connectivity:
+    // 1. Each EdgeID must have exactly ONE producer
+    // 2. Each consumed EdgeID must have a producer
+    {
+        use std::collections::HashMap;
+        let mut edge_producers: HashMap<ChannelID, usize> = HashMap::new(); // EdgeID -> producer_node_idx
+
+        // Collect all producers and check for duplicates
+        for (node_idx, node) in nodes.iter().enumerate() {
+            for output in node.get_outputs() {
+                if let Some(prev_node_idx) = edge_producers.get(&output) {
+                    panic!(
+                        "EdgeID {:?} has multiple producers!\n  Producer 1: node {}\n  Producer 2: node {}",
+                        output, prev_node_idx, node_idx
+                    );
+                }
+                edge_producers.insert(output, node_idx);
+            }
+        }
+
+        // Check: every consumed EdgeID must have a producer
+        for (node_idx, node) in nodes.iter().enumerate() {
+            for input in node.get_inputs() {
+                if !edge_producers.contains_key(&input) {
+                    panic!(
+                        "EdgeID {:?} is consumed by node {} ({:?}) but has no producer!\n\
+                        This means an operator was either skipped/not implemented or called get_or_create_input with wrong parameters.",
+                        input, node_idx, node
+                    );
+                }
             }
         }
     }
@@ -3545,7 +3580,6 @@ mod test {
         let in_a = ChannelID::new();
         let out_a = ChannelID::new();
         let a = AddressReader::new_with_tile_size(
-            in_a,
             out_a,
             0,
             [SymTileDim::Static(32), SymTileDim::Static(16)],
@@ -3560,7 +3594,6 @@ mod test {
         let in_b = ChannelID::new();
         let out_b = ChannelID::new();
         let b = AddressReader::new_with_tile_size(
-            in_b,
             out_b,
             1,
             [SymTileDim::Static(32), SymTileDim::Static(16)],
@@ -3594,7 +3627,6 @@ mod test {
         let out_final = ChannelID::new();
         let writer = AddressWriter::new_with_tile_size(
             out_c,
-            out_final,
             2,
             [SymTileDim::Static(32), SymTileDim::Static(32)],
             vec![SymTileDim::Static(2)],
@@ -3673,7 +3705,7 @@ mod test {
         let in_a = ChannelID::new();
         let out_a = ChannelID::new();
         nodes.push(Box::new(AddressReader::new_with_tile_size(
-            in_a, out_a, 0,
+            out_a, 0,
             [tile.clone(), k_first.clone()],
             batch.clone(), stride.clone(), out_shape.clone(),
             false, Scalar::FP32(0.0),
@@ -3686,7 +3718,7 @@ mod test {
             let out_b = ChannelID::new();
             let b_k = if i == 0 { k_first.clone() } else { tile.clone() };
             nodes.push(Box::new(AddressReader::new_with_tile_size(
-                in_b, out_b, i + 1,
+                out_b, i + 1,
                 [tile.clone(), b_k],
                 batch.clone(), stride.clone(), out_shape.clone(),
                 false, Scalar::FP32(0.0),
@@ -3715,7 +3747,7 @@ mod test {
 
         let out_final = ChannelID::new();
         nodes.push(Box::new(AddressWriter::new_with_tile_size(
-            prev_output, out_final,
+            prev_output, 
             n_gemms + 1,
             [tile.clone(), tile.clone()],
             batch.clone(),
@@ -3926,7 +3958,6 @@ mod test {
         let in_a = ChannelID::new();
         let out_a = ChannelID::new();
         let a = AddressReader::new_with_tile_size(
-            in_a,
             out_a,
             0,
             [SymTileDim::Static(16), SymTileDim::Static(16)],
@@ -3941,7 +3972,6 @@ mod test {
         let in_b = ChannelID::new();
         let out_b = ChannelID::new();
         let b = AddressReader::new_with_tile_size(
-            in_b,
             out_b,
             1,
             [SymTileDim::Static(16), SymTileDim::Static(16)],
@@ -3972,10 +4002,8 @@ mod test {
         );
 
         // Writer for C: [M, N] = [16, 16]
-        let out_final = ChannelID::new();
         let writer = AddressWriter::new_with_tile_size(
             out_c,
-            out_final,
             2,
             [SymTileDim::Static(16), SymTileDim::Static(16)],
             vec![SymTileDim::Static(1)],
@@ -4058,7 +4086,7 @@ mod test {
         let in_x = ChannelID::new();
         let out_x = ChannelID::new();
         let load_x = AddressReader::new_with_tile_size(
-            in_x, out_x, 0,
+            out_x, 0,
             [s(d), s(tile_b)],
             vec![s(1), s(b / tile_b), s(d_ff / tile_inter), s(1)],
             vec![s(1), s(b / tile_b), s(d_ff / tile_inter), s(1)],
@@ -4080,7 +4108,7 @@ mod test {
         let in_wg = ChannelID::new();
         let out_wg = ChannelID::new();
         let load_w_gate = AddressReader::new_with_tile_size(
-            in_wg, out_wg, 1,
+            out_wg, 1,
             [s(d), s(tile_inter)],
             vec![s(1), s(b / tile_b), s(d_ff / tile_inter), s(1)],
             vec![s(1), s(b / tile_b), s(d_ff / tile_inter), s(1)],
@@ -4093,7 +4121,7 @@ mod test {
         let in_wu = ChannelID::new();
         let out_wu = ChannelID::new();
         let load_w_up = AddressReader::new_with_tile_size(
-            in_wu, out_wu, 2,
+            out_wu, 2,
             [s(d), s(tile_inter)],
             vec![s(1), s(b / tile_b), s(d_ff / tile_inter), s(1)],
             vec![s(1), s(b / tile_b), s(d_ff / tile_inter), s(1)],
@@ -4226,7 +4254,7 @@ mod test {
         let in_wd = ChannelID::new();
         let out_wd = ChannelID::new();
         let load_w_down = AddressReader::new_with_tile_size(
-            in_wd, out_wd, 3,
+            out_wd, 3,
             [s(d), s(tile_inter)],
             vec![s(1), s(b / tile_b), s(1), s(d_ff / tile_inter)],
             vec![s(1), s(b / tile_b), s(1), s(d_ff / tile_inter)],
@@ -4277,7 +4305,6 @@ mod test {
         let out_final = ChannelID::new();
         let writer = AddressWriter::new_with_tile_size(
             down_accum_out,
-            out_final,
             4,
             Downtiler::crop_shape(&[s(1), s(b / tile_b), s(1), s(d), s(tile_b)]),
             vec![s(1), s(b / tile_b), s(1)],
@@ -4368,7 +4395,7 @@ mod test {
             let in_a = ChannelID::new();
             let out_a = ChannelID::new();
             let a = AddressReader::new_with_tile_size(
-                in_a, out_a, 0,
+                out_a, 0,
                 [SymTileDim::Static(32), SymTileDim::Static(16)],
                 vec![SymTileDim::Static(2)],
                 vec![SymTileDim::Static(1)],
@@ -4378,7 +4405,7 @@ mod test {
             let in_b = ChannelID::new();
             let out_b = ChannelID::new();
             let b = AddressReader::new_with_tile_size(
-                in_b, out_b, 1,
+                out_b, 1,
                 [SymTileDim::Static(32), SymTileDim::Static(16)],
                 vec![SymTileDim::Static(2)],
                 vec![SymTileDim::Static(1)],
@@ -4402,7 +4429,7 @@ mod test {
             );
             let out_final = ChannelID::new();
             let writer = AddressWriter::new_with_tile_size(
-                out_c, out_final, 2,
+                out_c, 2,
                 [SymTileDim::Static(32), SymTileDim::Static(32)],
                 vec![SymTileDim::Static(2)],
                 Scalar::FP32(0.0),
@@ -4495,7 +4522,7 @@ mod test {
         let ar_a_in = ChannelID::new();
         let ar_a_out = ChannelID::new();
         let ar_a = AddressReader::new_with_tile_size(
-            ar_a_in, ar_a_out, 0,
+            ar_a_out, 0,
             [SymTileDim::Static(16), SymTileDim::Static(16)],
             vec![SymTileDim::Static(64)],
             vec![SymTileDim::Static(1)],
@@ -4506,7 +4533,7 @@ mod test {
         let ar_b_in = ChannelID::new();
         let ar_b_out = ChannelID::new();
         let ar_b = AddressReader::new_with_tile_size(
-            ar_b_in, ar_b_out, 1,
+            ar_b_out, 1,
             [SymTileDim::Static(16), SymTileDim::Static(16)],
             vec![SymTileDim::Static(64)],
             vec![SymTileDim::Static(1)],
@@ -4560,7 +4587,7 @@ mod test {
         // ===== OUTPUT WRITER =====
         let aw_out = ChannelID::new();
         let writer = AddressWriter::new_with_tile_size(
-            c_out, aw_out, 2,
+            c_out, 2,
             [SymTileDim::Static(16), SymTileDim::Static(16)],
             vec![SymTileDim::Static(64)],
             Scalar::FP32(0.0),
@@ -4621,7 +4648,7 @@ mod test {
         let ar_a_in = ChannelID::new();
         let ar_a_out = ChannelID::new();
         let ar_a = AddressReader::new_with_tile_size(
-            ar_a_in, ar_a_out, 0,
+            ar_a_out, 0,
             [SymTileDim::Static(32), SymTileDim::Static(16)],
             vec![SymTileDim::Static(64)],
             vec![SymTileDim::Static(1)],
@@ -4632,7 +4659,7 @@ mod test {
         let ar_b_in = ChannelID::new();
         let ar_b_out = ChannelID::new();
         let ar_b = AddressReader::new_with_tile_size(
-            ar_b_in, ar_b_out, 1,
+            ar_b_out, 1,
             [SymTileDim::Static(32), SymTileDim::Static(16)],
             vec![SymTileDim::Static(64)],
             vec![SymTileDim::Static(1)],
@@ -4658,7 +4685,7 @@ mod test {
 
         let aw_out = ChannelID::new();
         let writer = AddressWriter::new_with_tile_size(
-            out_c, aw_out, 2,
+            out_c, 2,
             [SymTileDim::Static(32), SymTileDim::Static(32)],
             vec![SymTileDim::Static(64)],
             Scalar::FP32(0.0),
