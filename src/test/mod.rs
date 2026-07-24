@@ -6,6 +6,7 @@ pub mod outputs_not_flipped;
 pub mod reconfig_pcu_test;
 mod scan;
 pub mod step_paper;
+pub mod step_graphs;
 pub mod tensor_to_step;
 pub mod testbench_utils;
 mod tiled_matmul_test;

@@ -15,6 +15,5 @@ pub mod phased_pnr;
 #[cfg(test)]
 mod prepack_df_sim_graph_examples;
 #[cfg(test)]
-#[path = "test/parse_updated_graphs_from_gina.rs"]
-mod parse_updated_graphs_from_gina;
-// pub mod test;
+#[path = "test/step_graphs/nonparallel/mod.rs"]
+mod full_system_tests;
