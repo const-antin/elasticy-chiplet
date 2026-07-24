@@ -1,4 +1,17 @@
 #[cfg(test)]
 mod moe_tests {
-	// MoE tests to be added here as examples become available
+	macro_rules! dfsim_test {
+		($name:ident, $pb:expr) => {
+			#[test]
+			#[ignore]
+			fn $name() {
+				let module_path = module_path!();
+				let qualified_module = module_path.split_once("::").map(|(_, rest)| rest).unwrap_or(module_path);
+				let full_test_name = format!("{qualified_module}::{}", stringify!($name));
+				$crate::full_system_tests::dfsim_example_pb(&full_test_name, $pb);
+			}
+		};
+	}
+
+	dfsim_test!(parse_moe_timeshare, "src/test/step_graphs/nonparallel/testdata/moe_timeshare.pb");
 }
