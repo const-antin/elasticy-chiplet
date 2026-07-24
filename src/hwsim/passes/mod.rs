@@ -1,5 +1,5 @@
 pub mod annotate_buffer_token_promotion;
-pub mod construct_reconfigurable_fabric;
+// pub mod construct_reconfigurable_fabric;  // Removed: depends on hwlib
 // pub mod convert_to_static_bluespec_pass;
 pub mod broadcast_to_tree;
 pub mod contract_experts;
@@ -11,7 +11,7 @@ pub mod eliminate_promote_flatmap;
 pub mod eliminate_streamify;
 pub mod eliminate_views;
 pub mod eliminate_zip;
-pub mod hop_lower;
+// pub mod hop_lower;  // Removed: depends on hwlib
 pub mod nodetype;
 pub mod packed_codegen;
 pub mod packing;
@@ -54,22 +54,20 @@ use eliminate_promote_flatmap::EliminatePromoteFlatMap;
 use eliminate_streamify::EliminateStreamify;
 use eliminate_views::EliminateViews;
 use eliminate_zip::EliminateZips;
-use hop_lower::Lowered;
+// use hop_lower::Lowered;  // Removed: depends on hwlib
 use push_concat::PushConcat;
 use rewrite_flatmap::RewriteFlatmap;
 use throughput_ilses::ThroughputIsles;
 
-use super::{
-    hwlib::instruction_table::{InstructionIdx, PortIdx},
-    types::ChannelMessage,
-};
+use super::types::ChannelMessage;
+
+// Removed hwlib types - InstructionIdx, PortIdx - they're no longer available
 
 // Return type:
 // (a) ProgramBuilder with the lowered program
-// (b) Map of input stream IDs to (InstructionIdx, PortIdx). The (InstructionIdx, PortIdx) has to be prefixed to the inputs so they are routed correctly.
+// (b) Map of input stream IDs to (usize, usize) - placeholder for removed hwlib types
 // (c) Input Ports
-// (d) Map of output stream IDs to (Receiver<ChannelMessage>). These are the outputs. Keep in mind that the first output is
-//     a instruction, and then the golden data arrives afterwards.
+// (d) Map of output stream IDs to (Receiver<ChannelMessage>). These are the outputs.
 pub fn run_all_passes<'a>(
     mut nodes: Vec<Box<dyn Node>>,
     program_builder: ProgramBuilder<'a>,
@@ -78,7 +76,7 @@ pub fn run_all_passes<'a>(
     dot_path: Option<&str>,
 ) -> (
     ProgramBuilder<'a>,
-    HashMap<EdgeID, (InstructionIdx, PortIdx)>,
+    HashMap<EdgeID, (usize, usize)>,
     Vec<Sender<ChannelMessage>>,
     HashMap<EdgeID, Receiver<ChannelMessage>>,
 ) {
@@ -204,119 +202,18 @@ pub fn run_all_passes<'a>(
 }
 
 pub fn to_hardware_and_simulate<'a>(
-    mut program_builder: ProgramBuilder<'a>,
-    nodes: Vec<Box<dyn Node>>,
-    tile_size: usize,
+    program_builder: ProgramBuilder<'a>,
+    _nodes: Vec<Box<dyn Node>>,
+    _tile_size: usize,
 ) -> (
     ProgramBuilder<'a>,
-    HashMap<EdgeID, (InstructionIdx, PortIdx)>,
+    HashMap<EdgeID, (usize, usize)>,
     Vec<Sender<ChannelMessage>>,
     HashMap<EdgeID, Receiver<ChannelMessage>>,
 ) {
-    // Export I/O elements
-    let (address_readers, nodes): (Vec<Box<dyn Node>>, Vec<Box<dyn Node>>) = nodes
-        .into_iter()
-        .partition(|n| n.as_any().downcast_ref::<AddressReader>().is_some());
-    let address_readers = address_readers
-        .into_iter()
-        .map(|n| n.as_any().downcast_ref::<AddressReader>().unwrap().clone())
-        .collect::<Vec<_>>();
-    let (address_writers, nodes): (Vec<Box<dyn Node>>, Vec<Box<dyn Node>>) = nodes
-        .into_iter()
-        .partition(|n| n.as_any().downcast_ref::<AddressWriter>().is_some());
-    let _address_writers = address_writers
-        .into_iter()
-        .map(|n| n.as_any().downcast_ref::<AddressWriter>().unwrap().clone())
-        .collect::<Vec<_>>();
-
-    let (hw_config, instruction_table, input_stream_map, output_stream_map) =
-        Lowered::new(&nodes, tile_size);
-
-    println!("Output Stream Map: {:#?}", output_stream_map);
-    println!("Instruction Table: {:#?}", instruction_table);
-
-    let num_pcus = instruction_table.total_pcus + 1;
-    let num_pmus = instruction_table.total_pmus;
-
-    let (receivers, senders) = construct_reconfigurable_fabric::construct_reconfigurable_fabric(
-        &mut program_builder,
-        input_stream_map.len(),
-        output_stream_map.len(),
-        instruction_table,
-        num_pcus,
-        hw_config.clone(),
-        num_pmus,
-    );
-
-    let mut receiver_map = receivers
-        .into_iter()
-        .enumerate()
-        .map(|(i, receiver)| (i, receiver))
-        .collect::<HashMap<_, _>>();
-    let outputs = output_stream_map
-        .into_iter()
-        .map(|(id, rcv)| (rcv, receiver_map.remove(&(id as usize)).unwrap()))
-        .collect::<HashMap<_, _>>();
-    assert!(
-        receiver_map.is_empty(),
-        "Not all receivers were consumed: {:?} are left",
-        receiver_map.len()
-    );
-
-    println!("Address Readers: {:#?}", address_readers);
-    println!("Input Stream Map: {:#?}", input_stream_map);
-    /*
-    for address_reader in address_readers.iter().filter(|n| n.data.is_some()) {
-        for (port_idx, port) in address_reader.get_outputs().iter().enumerate() {
-            let instruction_idx = input_stream_map.remove(port).unwrap();
-
-            let inner_data = tiled_tensor_to_step(
-                address_reader.data.as_ref().unwrap().view(),
-                format!("address_reader_{:?}", instruction_idx),
-            )
-            .into_iter()
-            .enumerate()
-            .filter_map(|(idx, msg)| {
-                if idx % address_reader.get_outputs().len() == port_idx {
-                    Some(msg)
-                } else {
-                    None
-                }
-            })
-            .collect::<Vec<_>>();
-
-            let tail = ChannelMessage::End;
-
-            let data: Vec<ChannelMessage> =
-                std::iter::once(ChannelMessage::Instruction(instruction_idx))
-                    .chain(inner_data)
-                    .chain(std::iter::once(tail))
-                    .collect();
-
-            println!("Address Reader Port {:?} will send {:?}", port, data);
-            program_builder.add_child(GeneratorContext::new(
-                move || {
-                    Box::new(data.into_iter())
-                        as Box<dyn Iterator<Item = ChannelMessage> + Send + Sync>
-                },
-                senders.remove(0),
-            ));
-            println!("Added generator for address reader port {:?}", port);
-        }
-    } */
-
-    // for address_writer in address_writers.iter().filter(|n| n.data.is_none()) {
-    //     let (output_snd, output_rcv) = program_builder.unbounded();
-    //     let merger = MergerContext::new(
-    //         address_writer.get_inputs().iter().map(|port| outputs.remove(&port).unwrap()).collect(),
-    //         output_snd,
-    //     );
-    //     let printer = PrinterContext::new(output_rcv);
-    //     program_builder.add_child(merger);
-    //     program_builder.add_child(printer);
-    // }
-
-    (program_builder, input_stream_map, senders, outputs)
+    // hwlib has been removed - this function is now a stub
+    // The hardware simulation functionality is no longer available
+    panic!("to_hardware_and_simulate is no longer available - hwlib has been removed");
 }
 
 // #[context_macro]
