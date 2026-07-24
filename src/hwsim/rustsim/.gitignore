@@ -1,0 +1,12 @@
+/target
+**/*.rs.bk
+*.dot
+*.svg
+Cargo.lock
+.DS_Store
+/venv
+/gen_bsv
+*.pb
+*.txt
+__pycache__/
+*.pyc

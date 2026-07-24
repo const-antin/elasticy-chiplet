@@ -1,0 +1,4222 @@
+use crate::hwsim::graph::nodes::{
+    next_id, Accum, AccumRetile, AccumRetileAxis, AddressReader, AddressReaderRef, AddressWriter,
+    Broadcast, Bufferize, EagerMerge, ExpandRef, FlatmapCounter, Flatten, Map, MetaDataGen,
+    Partition, Promote, PromoteOuter, RandomAddressReader, RandomAddressWriter, Reassemble,
+    RepeatRef, RepeatStatic, Reshape, RetileStreamify, SelectGen, Streamify,
+};
+use crate::proto_driver::proto_headers::step_perf_ir_proto::{
+    self as step_perf_ir_proto, data_type::Type, DimShape, ProgramGraph,
+};
+
+use crate::hwsim::graph::function::{BaseOp, TypelessFunction, Value, ValueType};
+use crate::hwsim::graph::tile::{to_symbolic, SymTileDim};
+use crate::hwsim::scalar::Scalar;
+use crate::hwsim::passes::{
+    broadcast_to_tree::BroadcastToTreePass, downtiler::Downtiler, exp_silu_pass::SiluToExpPass, exp_taylor_pass::ExpToTaylorPass, partition_to_tree::PartitionToTreePass, reassemble_to_tree::ReassembleToTreePass
+};
+
+use dam::channel::ChannelID;
+use symbolica::parse;
+
+fn dim_shapes_to_sym(shapes: &[DimShape]) -> Vec<SymTileDim> {
+    shapes
+        .iter()
+        .map(|ds| match ds.r#type.as_ref().unwrap() {
+            step_perf_ir_proto::dim_shape::Type::Static(v) => SymTileDim::Static(*v as usize),
+            step_perf_ir_proto::dim_shape::Type::Dynamic(s) => SymTileDim::Dynamic(parse!(s)),
+        })
+        .collect()
+}
+
+/// Options applied to the decoded [`ProgramGraph`] before any IR nodes are built
+/// (before streamify elimination, topological sort, and shape propagation).
+#[derive(Clone, Debug, Default)]
+pub struct GraphLoadOptions {
+    /// For each entry, replaces tiled shapes and stride on that `LinearOffChipLoad` id,
+    /// refreshes that operation's `out_stream_shape`, and optionally marks tensor axes as ragged
+    /// (see [`LinearLoadShapeOverride::tensor_ragged`]). Empty = no rewriting.
+    pub linear_load_shape_overrides: Vec<LinearLoadShapeOverride>,
+}
+
+/// Selects a `LinearOffChipLoad` by protobuf [`Operation::id`](step_perf_ir_proto::Operation)
+/// (e.g. activations load `0`, or another load such as `25`).
+///
+/// Each vector entry in [`GraphLoadOptions::linear_load_shape_overrides`] is independent: its own
+/// `tensor_shape_tiled`, `out_shape_tiled`, and optional ragged mask.
+#[derive(Clone, Debug)]
+pub struct LinearLoadShapeOverride {
+    pub op_id: u32,
+    pub tensor_shape_tiled: Vec<u32>,
+    pub out_shape_tiled: Vec<u32>,
+    /// Per-axis ragged flag, one per `out_shape_tiled` dimension.
+    /// Codegen emits `ragged: True` for each `true` entry.
+    /// Must match `out_shape_tiled.len()` when non-empty; empty means all axes static.
+    pub tensor_ragged: Vec<bool>,
+}
+
+impl LinearLoadShapeOverride {
+    pub fn new(op_id: u32, tensor_shape_tiled: Vec<u32>, out_shape_tiled: Vec<u32>) -> Self {
+        Self {
+            op_id,
+            tensor_shape_tiled,
+            out_shape_tiled,
+            tensor_ragged: Vec::new(),
+        }
+    }
+}
+
+/// Row-major strides (in elements) for a tensor with the given per-dimension sizes.
+fn row_major_stride_tiled(shape: &[u32]) -> Vec<u32> {
+    let n = shape.len();
+    let mut s = vec![0u32; n];
+    if n == 0 {
+        return s;
+    }
+    s[n - 1] = 1;
+    for i in (0..n - 1).rev() {
+        s[i] = s[i + 1] * shape[i + 1];
+    }
+    s
+}
+
+/// Mutates the [`LinearOffChipLoad`](step_perf_ir_proto::operation::OpType::LinearOffChipLoad)
+/// whose [`Operation::id`](step_perf_ir_proto::Operation) equals [`LinearLoadShapeOverride::op_id`].
+pub fn apply_linear_load_shape_override(
+    program_graph: &mut ProgramGraph,
+    o: &LinearLoadShapeOverride,
+) -> Result<(), String> {
+    use step_perf_ir_proto::dim_shape::Type as DimType;
+    use step_perf_ir_proto::operation::OpType;
+
+    if !o.tensor_ragged.is_empty() && o.tensor_ragged.len() != o.out_shape_tiled.len() {
+        return Err(format!(
+            "tensor_ragged length {} must equal out_shape_tiled length {}",
+            o.tensor_ragged.len(),
+            o.out_shape_tiled.len()
+        ));
+    }
+
+    let stride = row_major_stride_tiled(&o.tensor_shape_tiled);
+    if stride.len() != o.tensor_shape_tiled.len() {
+        return Err("row_major_stride_tiled length mismatch".to_string());
+    }
+
+    let mut found = false;
+    for op in program_graph.operators.iter_mut() {
+        if op.id != o.op_id {
+            continue;
+        }
+        if let Some(OpType::LinearOffChipLoad(load)) = op.op_type.as_mut() {
+            load.tensor_shape_tiled.clone_from(&o.tensor_shape_tiled);
+            load.out_shape_tiled.clone_from(&o.out_shape_tiled);
+            load.stride.clone_from(&stride);
+            op.out_stream_shape = o
+                .out_shape_tiled
+                .iter()
+                .map(|&d| DimShape {
+                    r#type: Some(DimType::Static(d)),
+                })
+                .collect();
+            found = true;
+            break;
+        }
+        return Err(format!(
+            "operation id {} is not a LinearOffChipLoad",
+            o.op_id
+        ));
+    }
+
+    if !found {
+        return Err(format!(
+            "no operation with id {}",
+            o.op_id
+        ));
+    }
+    Ok(())
+}
+
+/// Applies [`apply_linear_load_shape_override`] for each entry, in order.
+pub fn apply_linear_load_shape_overrides(
+    program_graph: &mut ProgramGraph,
+    overrides: &[LinearLoadShapeOverride],
+) -> Result<(), String> {
+    for o in overrides {
+        apply_linear_load_shape_override(program_graph, o)?;
+    }
+    Ok(())
+}
+
+/// After [`parse_to_nodes_graph`], copies [`LinearLoadShapeOverride::tensor_ragged`] into
+/// [`AddressReader::ragged`] for the matching `op_id`/`file_path_id`. Packed codegen reads
+/// `ragged` directly to emit per-axis `ragged: True/False` in Bluespec.
+fn apply_address_reader_tensor_ragged_overrides(
+    nodes: &mut NodeVec,
+    overrides: &[LinearLoadShapeOverride],
+) {
+    for o in overrides {
+        if o.tensor_ragged.is_empty() {
+            continue;
+        }
+        let id = o.op_id as usize;
+        for n in nodes.iter_mut() {
+            let Some(ar) = n.as_any_mut().downcast_mut::<AddressReader>() else {
+                continue;
+            };
+            if ar.file_path_id != id {
+                continue;
+            }
+            if ar.ragged.len() != o.tensor_ragged.len() {
+                panic!(
+                    "AddressReader op id {}: ragged len {} != override tensor_ragged len {}",
+                    o.op_id,
+                    ar.ragged.len(),
+                    o.tensor_ragged.len()
+                );
+            }
+            ar.ragged = o.tensor_ragged.clone();
+            break;
+        }
+    }
+}
+
+/// `RandomOffChipLoad` is parsed from `tile_row` / `tile_col`, `tensor_shape_tiled`, etc.
+/// The protobuf `out_stream_shape` is ignored for now (can carry large dynamic expressions).
+fn strip_random_off_chip_load_out_stream_shapes(graph: &mut ProgramGraph) {
+    use step_perf_ir_proto::operation::OpType;
+    for op in graph.operators.iter_mut() {
+        if matches!(op.op_type.as_ref(), Some(OpType::RandomOffChipLoad(_))) {
+            op.out_stream_shape.clear();
+        }
+    }
+}
+
+fn decode_program_graph(file_name: &str) -> ProgramGraph {
+    use prost::Message;
+    use std::fs;
+
+    let file_contents = fs::read(file_name).expect("failed to read pb");
+    let mut graph = ProgramGraph::decode(file_contents.as_slice()).expect("failed to decode ProgramGraph");
+    strip_random_off_chip_load_out_stream_shapes(&mut graph);
+    graph
+}
+
+fn finish_pre_downtile_load(mut nodes: NodeVec) -> NodeVec {
+    nodes = crate::hwsim::passes::eliminate_streamify::EliminateStreamify::run(nodes);
+    // After Streamify is folded out of the token loop, each Bufferize's
+    // `token_requests` edges are produced directly by Repeat\* nodes (for
+    // user-authored Bufferize→Repeat chains). Mark those Bufferizes so the
+    // runtime drain path promotes `t_st` alongside `st` on the dealloc'ing
+    // last tile of each replay. The downtiler's per-lane scatter buffers
+    // are inserted later and leave the flag at its default `false`, so
+    // their physical-only replay semantics are unchanged.
+    nodes = crate::hwsim::passes::annotate_buffer_token_promotion::AnnotateBufferTokenPromotion::run(nodes);
+    let mut nodes = topological_sort_nodes(nodes);
+    propagate_out_shapes(&mut nodes);
+    nodes
+}
+
+/// A graph of hardware simulation nodes.
+pub type NodeVec = Vec<Box<dyn crate::hwsim::graph::nodes::Node>>;
+
+/// Packing result: each group is (name, node indices, node types).
+pub type PackedGroups = Vec<(String, Vec<usize>, Vec<crate::hwsim::passes::nodetype::NodeType>)>;
+
+pub fn parse_to_nodes_graph(
+    program_graph: &ProgramGraph,
+) -> Vec<Box<dyn crate::hwsim::graph::nodes::Node>> {
+    parse_to_nodes_graph_inner(program_graph, None)
+}
+
+pub fn parse_to_nodes_graph_with_groups(
+    program_graph: &ProgramGraph,
+    op_groups: &std::collections::HashMap<u32, u32>,
+) -> Vec<Box<dyn crate::hwsim::graph::nodes::Node>> {
+    parse_to_nodes_graph_inner(program_graph, Some(op_groups))
+}
+
+fn parse_to_nodes_graph_inner(
+    program_graph: &ProgramGraph,
+    op_groups: Option<&std::collections::HashMap<u32, u32>>,
+) -> Vec<Box<dyn crate::hwsim::graph::nodes::Node>> {
+    let mut nodes: Vec<Box<dyn crate::hwsim::graph::nodes::Node>> = Vec::new();
+
+    let mut input_channels: std::collections::HashMap<(u32, u32), Vec<ChannelID>> =
+        std::collections::HashMap::new();
+    let mut output_channels: std::collections::HashMap<(u32, u32), Vec<ChannelID>> =
+        std::collections::HashMap::new();
+
+    macro_rules! get_or_create_input {
+        ($id:expr, $idx:expr) => {
+            if !input_channels.contains_key(&($id, $idx))
+                || input_channels.get(&($id, $idx)).unwrap().is_empty()
+            {
+                let cid = ChannelID::new();
+                // Record the protobuf origin (producer_op_id, out_stream_idx)
+                // for cross-simulator correlation. See channel_provenance.
+                crate::hwsim::graph::channel_provenance::record(cid, $id, $idx);
+                output_channels
+                    .entry(($id, $idx))
+                    .or_insert(Vec::new())
+                    .push(cid);
+                cid
+            } else {
+                input_channels.get_mut(&($id, $idx)).unwrap().pop().unwrap()
+            }
+        };
+    }
+
+    macro_rules! get_or_create_output {
+        ($id:expr, $idx:expr) => {
+            if !output_channels.contains_key(&($id, $idx))
+                || output_channels.get(&($id, $idx)).unwrap().is_empty()
+            {
+                let cid = ChannelID::new();
+                // Record the protobuf origin (producer_op_id, out_stream_idx)
+                // for cross-simulator correlation. See channel_provenance.
+                crate::hwsim::graph::channel_provenance::record(cid, $id, $idx);
+                input_channels
+                    .entry(($id, $idx))
+                    .or_insert(Vec::new())
+                    .push(cid);
+                cid
+            } else {
+                output_channels
+                    .get_mut(&($id, $idx))
+                    .unwrap()
+                    .pop()
+                    .unwrap()
+            }
+        };
+    }
+
+    // Pre-compute how many leading dims out_stream_shape has beyond
+    // out_shape_tiled for each AR/ARRef, then forward-propagate through
+    // transparent operations so RepeatRef can adjust its rank.
+    let ar_shape_deltas: std::collections::HashMap<u32, usize> = {
+        use step_perf_ir_proto::operation::OpType;
+        let mut deltas = std::collections::HashMap::<u32, usize>::new();
+        for op in program_graph.operators.iter() {
+            if op.out_stream_shape.is_empty() { continue; }
+            let oss_len = op.out_stream_shape.len();
+            match &op.op_type {
+                Some(OpType::LinearOffChipLoad(l)) if oss_len > l.out_shape_tiled.len() =>
+                    { deltas.insert(op.id, oss_len - l.out_shape_tiled.len()); }
+                Some(OpType::LinearOffChipLoadRef(l)) if oss_len > l.out_shape_tiled.len() =>
+                    { deltas.insert(op.id, oss_len - l.out_shape_tiled.len()); }
+                _ => {}
+            }
+        }
+        for _ in 0..20 {
+            let mut changed = false;
+            for op in program_graph.operators.iter() {
+                if deltas.contains_key(&op.id) { continue; }
+                let mut candidates: Vec<u32> = Vec::new();
+                match &op.op_type {
+                    Some(OpType::Broadcast(b))       => candidates.push(b.input_id),
+                    Some(OpType::Bufferize(b))       => candidates.push(b.input_id),
+                    Some(OpType::Flatten(f))          => candidates.push(f.input_id),
+                    Some(OpType::Promote(p))          => candidates.push(p.input_id),
+                    Some(OpType::PromoteOuter(p))     => candidates.push(p.input_id),
+                    Some(OpType::RepeatStatic(r))     => candidates.push(r.input_id),
+                    Some(OpType::Streamify(s))        => candidates.push(s.input_id),
+                    Some(OpType::Unarymap(u))         => candidates.push(u.input_id),
+                    Some(OpType::Accum(a))            => candidates.push(a.input_id),
+                    Some(OpType::Reshape(r))          => candidates.push(r.input_id),
+                    Some(OpType::OffChipStore(s))     => candidates.push(s.input_id),
+                    Some(OpType::Binarymap(b))        => candidates.push(b.input_id1),
+                    Some(OpType::BinarymapAccum(a))   => candidates.push(a.input_id1),
+                    Some(OpType::RepeatRef(r))        => candidates.push(r.input_id),
+                    Some(OpType::ExpandRef(e))        => candidates.push(e.input_id),
+                    Some(OpType::FlatmapCounter(f))   => candidates.push(f.input_id),
+                    Some(OpType::PrinterContext(p))   => candidates.push(p.input_id),
+                    Some(OpType::ConsumerContext(c))  => candidates.push(c.input_id),
+                    _ => {}
+                };
+                for id in candidates {
+                    if let Some(&d) = deltas.get(&id) {
+                        deltas.insert(op.id, d);
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+            if !changed { break; }
+        }
+        deltas
+    };
+
+    // First pass: create all channels based on operation IDs
+
+    for operation in program_graph.operators.iter() {
+        let nodes_before = nodes.len();
+        match &operation.op_type {
+            Some(step_perf_ir_proto::operation::OpType::Unarymap(unary)) => {
+                // Input channel
+                let input = get_or_create_input!(unary.input_id, unary.stream_idx.unwrap_or(0));
+                // Output channel
+                let output = get_or_create_output!(operation.id, 0);
+
+                macro_rules! skip_with_passthrough {
+                    () => {{
+                        input_channels.insert((operation.id, 0), vec![input]);
+                        continue;
+                    }};
+                }
+
+                let func = match (
+                    unary.dtype_a.clone().unwrap().r#type.clone().unwrap(),
+                    unary.dtype_b.clone().unwrap().r#type.clone().unwrap(),
+                ) {
+                    (Type::F32(_), Type::F32(_)) => {
+                        let func_typed =
+                            match unary.func.as_ref().unwrap().elem_elem_fn.as_ref().unwrap() {
+                                step_perf_ir_proto::elemto_elem_func::ElemElemFn::Silu(_) => {
+                                    TypelessFunction {
+                                        operations: vec![(
+                                            crate::hwsim::graph::function::Operation::Silu(
+                                                BaseOp::Variable(0, ValueType::Float),
+                                            ),
+                                            vec![0],
+                                        )],
+                                        n_inputs: 1,
+                                        n_outputs: 1,
+                                    }
+                                }
+                                step_perf_ir_proto::elemto_elem_func::ElemElemFn::Exp(_) => {
+                                    TypelessFunction {
+                                        operations: vec![(
+                                            crate::hwsim::graph::function::Operation::Exp(
+                                                BaseOp::Variable(0, ValueType::Float),
+                                            ),
+                                            vec![0],
+                                        )],
+                                        n_inputs: 1,
+                                        n_outputs: 1,
+                                    }
+                                }
+                                step_perf_ir_proto::elemto_elem_func::ElemElemFn::RowWiseSum(_) => {
+                                    TypelessFunction {
+                                        operations: vec![(
+                                            crate::hwsim::graph::function::Operation::RowWiseSum(
+                                                BaseOp::Variable(0, ValueType::Float),
+                                            ),
+                                            vec![0],
+                                        )],
+                                        n_inputs: 1,
+                                        n_outputs: 1,
+                                    }
+                                }
+                                step_perf_ir_proto::elemto_elem_func::ElemElemFn::MulConstant(
+                                    mul_constant,
+                                ) => {
+                                    let c = mul_constant.constant_float.unwrap_or(
+                                        mul_constant.constant.map(|v| v as f32).unwrap_or(1.0)
+                                    );
+                                    TypelessFunction {
+                                        operations: vec![(
+                                            crate::hwsim::graph::function::Operation::Mul(
+                                                BaseOp::Variable(0, ValueType::Float),
+                                                BaseOp::Constant(Value::Float(c)),
+                                            ),
+                                            vec![0],
+                                        )],
+                                        n_inputs: 1,
+                                        n_outputs: 1,
+                                    }
+                                }
+                                step_perf_ir_proto::elemto_elem_func::ElemElemFn::Rsqrt(_) => {
+                                    TypelessFunction {
+                                        operations: vec![(
+                                            crate::hwsim::graph::function::Operation::Rsqrt(
+                                                BaseOp::Variable(0, ValueType::Float),
+                                            ),
+                                            vec![0],
+                                        )],
+                                        n_inputs: 1,
+                                        n_outputs: 1,
+                                    }
+                                }
+                                _ => {
+                                    println!(
+                                    "Skipping unsupported unary op ({:?}) dtypes {:?}->{:?}, wiring input->output",
+                                    unary.func.as_ref().unwrap().elem_elem_fn.as_ref().unwrap(),
+                                    unary.dtype_a,
+                                    unary.dtype_b
+                                );
+                                    skip_with_passthrough!();
+                                }
+                            };
+                        func_typed
+                    }
+                    (Type::U64(_), Type::U64(_)) => {
+                        let func_typed =
+                            match unary.func.as_ref().unwrap().elem_elem_fn.as_ref().unwrap() {
+                                step_perf_ir_proto::elemto_elem_func::ElemElemFn::MulConstant(
+                                    mul_constant,
+                                ) => TypelessFunction {
+                                    operations: vec![(
+                                        crate::hwsim::graph::function::Operation::Mul(
+                                            BaseOp::Variable(0, ValueType::UInt),
+                                            BaseOp::Constant(Value::UInt(
+                                                mul_constant.constant.unwrap() as u32,
+                                            )),
+                                        ),
+                                        vec![0],
+                                    )],
+                                    n_inputs: 2,
+                                    n_outputs: 1,
+                                },
+                                step_perf_ir_proto::elemto_elem_func::ElemElemFn::SubConstant(
+                                    sub_constant,
+                                ) => TypelessFunction {
+                                    operations: vec![(
+                                        crate::hwsim::graph::function::Operation::Sub(
+                                            BaseOp::Variable(0, ValueType::UInt),
+                                            BaseOp::Constant(Value::UInt(
+                                                sub_constant.constant.unwrap() as u32,
+                                            )),
+                                        ),
+                                        vec![0],
+                                    )],
+                                    n_inputs: 2,
+                                    n_outputs: 1,
+                                },
+                                _ => {
+                                    println!(
+                                    "Skipping unsupported unary op ({:?}) dtypes {:?}->{:?}, wiring input->output",
+                                    unary.func.as_ref().unwrap().elem_elem_fn.as_ref().unwrap(),
+                                    unary.dtype_a,
+                                    unary.dtype_b
+                                );
+                                    skip_with_passthrough!();
+                                }
+                            };
+                        func_typed
+                    }
+                    (Type::U64(_), Type::F32(_)) => {
+                        let func_typed =
+                            match unary.func.as_ref().unwrap().elem_elem_fn.as_ref().unwrap() {
+                                step_perf_ir_proto::elemto_elem_func::ElemElemFn::MaskRow(_) => {
+                                    TypelessFunction {
+                                        operations: vec![(
+                                            crate::hwsim::graph::function::Operation::MaskRow(
+                                                BaseOp::Variable(0, ValueType::UInt),
+                                            ),
+                                            vec![0],
+                                        )],
+                                        n_inputs: 1,
+                                        n_outputs: 1,
+                                    }
+                                }
+                                _ => {
+                                    println!(
+                                    "Skipping unsupported unary op ({:?}) dtypes {:?}->{:?}, wiring input->output",
+                                    unary.func.as_ref().unwrap().elem_elem_fn.as_ref().unwrap(),
+                                    unary.dtype_a,
+                                    unary.dtype_b
+                                );
+                                    skip_with_passthrough!();
+                                }
+                            };
+                        func_typed
+                    }
+                    _ => {
+                        println!("func: {:?}", unary.func);
+                        println!(
+                            "Skipping unsupported unary op dtypes {:?}->{:?}, wiring input->output",
+                            unary.dtype_a, unary.dtype_b
+                        );
+                        skip_with_passthrough!();
+                    }
+                };
+
+                nodes.push(Box::new(Map::new_with_tile_size(
+                    vec![input],
+                    output,
+                    func,
+                    to_symbolic(&unary.dtype_b),
+                )))
+            }
+            Some(step_perf_ir_proto::operation::OpType::Binarymap(binary)) => {
+                // Input channels
+                let input_1 =
+                    get_or_create_input!(binary.input_id1, binary.stream_idx1.unwrap_or(0));
+                let input_2 =
+                    get_or_create_input!(binary.input_id2, binary.stream_idx2.unwrap_or(0));
+                // Output channel
+                // println!("Map {:?} output port: {:?}", binary, operation.id);
+                let output = get_or_create_output!(operation.id, 0);
+
+                let func = match (
+                    binary.dtype_a.clone().unwrap().r#type.unwrap(),
+                    binary.dtype_b.clone().unwrap().r#type.unwrap(),
+                    binary.dtype_out.clone().unwrap().r#type.unwrap(),
+                ) {
+                    (Type::F32(dtype_in1), Type::F32(dtype_in2), Type::F32(dtype_out)) => {
+                        let func_typed = match binary
+                            .func
+                            .as_ref()
+                            .unwrap()
+                            .elem_elem_fn
+                            .as_ref()
+                            .unwrap()
+                        {
+                            step_perf_ir_proto::elemto_elem_func::ElemElemFn::Matmul(matmul) => {
+                                println!("Matmul: Weight transposed? {}", matmul.weight_transposed);
+                                if matmul.weight_transposed {
+                                    TypelessFunction {
+                                        operations: vec![(
+                                            crate::hwsim::graph::function::Operation::MatmulT(
+                                                BaseOp::Variable(0, ValueType::Float),
+                                                BaseOp::Variable(1, ValueType::Float),
+                                            ),
+                                            vec![0],
+                                        )],
+                                        n_inputs: 2,
+                                        n_outputs: 1,
+                                    }
+                                } else {
+                                    panic!("Non-transposed matmul not supported yet!");
+                                }
+                            }
+                            step_perf_ir_proto::elemto_elem_func::ElemElemFn::Mul(_mul) => {
+                                TypelessFunction {
+                                    operations: vec![(
+                                        crate::hwsim::graph::function::Operation::Mul(
+                                            BaseOp::Variable(0, ValueType::Float),
+                                            BaseOp::Variable(1, ValueType::Float),
+                                        ),
+                                        vec![0],
+                                    )],
+                                    n_inputs: 2,
+                                    n_outputs: 1,
+                                }
+                            }
+                            step_perf_ir_proto::elemto_elem_func::ElemElemFn::Add(_add) => {
+                                TypelessFunction {
+                                    operations: vec![(
+                                        crate::hwsim::graph::function::Operation::Add(
+                                            BaseOp::Variable(0, ValueType::Float),
+                                            BaseOp::Variable(1, ValueType::Float),
+                                        ),
+                                        vec![0],
+                                    )],
+                                    n_inputs: 2,
+                                    n_outputs: 1,
+                                }
+                            }
+                            step_perf_ir_proto::elemto_elem_func::ElemElemFn::Div(_div) => {
+                                TypelessFunction {
+                                    operations: vec![(
+                                        crate::hwsim::graph::function::Operation::Div(
+                                            BaseOp::Variable(0, ValueType::Float),
+                                            BaseOp::Variable(1, ValueType::Float),
+                                        ),
+                                        vec![0],
+                                    )],
+                                    n_inputs: 2,
+                                    n_outputs: 1,
+                                }
+                            }
+                            step_perf_ir_proto::elemto_elem_func::ElemElemFn::DynMatmul(matmul) => {
+                                println!(
+                                    "DynMatmul: Weight transposed? {}",
+                                    matmul.weight_transposed
+                                );
+                                if matmul.weight_transposed {
+                                    TypelessFunction {
+                                        operations: vec![(
+                                            crate::hwsim::graph::function::Operation::MatmulT(
+                                                BaseOp::Variable(0, ValueType::Float),
+                                                BaseOp::Variable(1, ValueType::Float),
+                                            ),
+                                            vec![0],
+                                        )],
+                                        n_inputs: 2,
+                                        n_outputs: 1,
+                                    }
+                                } else {
+                                    panic!("Non-transposed dynmatmul not supported yet!");
+                                }
+                            }
+                            e => {
+                                println!(
+                                    "[BinaryMap] Unsupported func ({:?}) for dtypes: {:?}, {:?} to {:?}",
+                                    e,
+                                    dtype_in1,
+                                    dtype_in2,
+                                    dtype_out
+                                );
+                                continue;
+                            }
+                        };
+                        func_typed
+                    }
+                    (Type::U64(dtype_in1), Type::U64(dtype_in2), Type::U64(dtype_out)) => {
+                        let func_typed = match binary
+                            .func
+                            .as_ref()
+                            .unwrap()
+                            .elem_elem_fn
+                            .as_ref()
+                            .unwrap()
+                        {
+                            step_perf_ir_proto::elemto_elem_func::ElemElemFn::Add(_) => {
+                                TypelessFunction {
+                                    operations: vec![(
+                                        crate::hwsim::graph::function::Operation::Add(
+                                            BaseOp::Variable(0, ValueType::UInt),
+                                            BaseOp::Variable(1, ValueType::UInt),
+                                        ),
+                                        vec![0],
+                                    )],
+                                    n_inputs: 2,
+                                    n_outputs: 1,
+                                }
+                            }
+                            e => {
+                                println!(
+                                    "[BinaryMap] Unsupported func ({:?}) for dtypes: {:?}, {:?} to {:?}",
+                                    e,
+                                    dtype_in1,
+                                    dtype_in2,
+                                    dtype_out
+                                );
+                                continue;
+                            }
+                        };
+                        func_typed
+                    }
+                    (Type::U64(dtype_in1), Type::U64(dtype_in2), Type::MultiHot(dtype_out)) => {
+                        let func_typed = match binary
+                            .func
+                            .as_ref()
+                            .unwrap()
+                            .elem_elem_fn
+                            .as_ref()
+                            .unwrap()
+                        {
+                            step_perf_ir_proto::elemto_elem_func::ElemElemFn::IsEqual(_) => {
+                                TypelessFunction {
+                                    operations: vec![(
+                                        crate::hwsim::graph::function::Operation::IsEqual(
+                                            BaseOp::Variable(0, ValueType::UInt),
+                                            BaseOp::Variable(1, ValueType::UInt),
+                                        ),
+                                        vec![0],
+                                    )],
+                                    n_inputs: 2,
+                                    n_outputs: 1,
+                                }
+                            }
+                            e => {
+                                println!(
+                                    "[BinaryMap] Unsupported func ({:?}) for dtypes: {:?}, {:?} to {:?}",
+                                    e,
+                                    dtype_in1,
+                                    dtype_in2,
+                                    dtype_out
+                                );
+                                continue;
+                            }
+                        };
+                        func_typed
+                    }
+                    e => {
+                        println!(
+                            "Unsupported binary operation: func({:?}), dtypes: {:?}",
+                            binary.func.as_ref().unwrap().elem_elem_fn.as_ref().unwrap(),
+                            e
+                        );
+                        continue;
+                    }
+                };
+
+                nodes.push(Box::new(Map::new_with_tile_size(
+                    vec![input_1, input_2],
+                    output,
+                    func,
+                    to_symbolic(&binary.dtype_out),
+                )))
+            }
+            Some(step_perf_ir_proto::operation::OpType::Broadcast(broadcast)) => {
+                let input_channel =
+                    get_or_create_input!(broadcast.input_id, broadcast.stream_idx.unwrap_or(0));
+                let output_channels = (0..broadcast.num_consumers)
+                    .map(|x| get_or_create_output!(operation.id, x))
+                    .collect::<Vec<_>>();
+
+                nodes.push(Box::new(Broadcast::new_with_tile_size(
+                    input_channel,
+                    output_channels,
+                    to_symbolic(&broadcast.dtype),
+                )))
+            }
+            Some(step_perf_ir_proto::operation::OpType::Flatten(flatten)) => {
+                // Input channel
+                let input_channel =
+                    get_or_create_input!(flatten.input_id, flatten.stream_idx.unwrap_or(0));
+                // Output channel
+                let cur_output = get_or_create_output!(operation.id, 0);
+                let intermediates = (flatten.min_rank + 1..flatten.max_rank)
+                    .map(|_| ChannelID::new())
+                    .collect::<Vec<_>>();
+
+                let mut all_channels = intermediates.clone();
+                all_channels.insert(0, input_channel);
+                all_channels.push(cur_output);
+
+                for (i, rank) in (flatten.min_rank + 1..=flatten.max_rank).enumerate() {
+                    nodes.push(Box::new(Flatten::new_with_tile_size(
+                        all_channels[i],
+                        all_channels[i + 1],
+                        vec![rank as usize],
+                        to_symbolic(&flatten.dtype),
+                    )));
+                }
+            }
+            Some(step_perf_ir_proto::operation::OpType::Reshape(reshape)) => {
+                if reshape.add_outer_dim {
+                    panic!("No support for add_outer_dim = True!");
+                }
+
+                // Input channel
+                let input_channel =
+                    get_or_create_input!(reshape.input_id, reshape.stream_idx.unwrap_or(0));
+                // Output channel
+                let output_channel = get_or_create_output!(operation.id, 0);
+
+                let reshape_node = Reshape::new_with_tile_size(
+                    input_channel,
+                    output_channel,
+                    None,
+                    vec![reshape.split_dim as usize],
+                    vec![reshape.chunk_size as usize],
+                    None,
+                    to_symbolic(&reshape.dtype),
+                );
+
+                if let Some(_func) = reshape.pad_func.as_ref() {
+                    panic!("Found reshape with padding stream in graph that does not output padding stream.")
+                }
+
+                println!("Built a classic reshape node.");
+
+                // Create a Reshape node
+                nodes.push(Box::new(reshape_node))
+            }
+            Some(step_perf_ir_proto::operation::OpType::ReshapePadStream(rs_pad)) => {
+                // Input channel
+                let input_channel =
+                    get_or_create_input!(rs_pad.input_id, rs_pad.stream_idx.unwrap_or(0));
+                // Output channel
+                let output_channel = get_or_create_output!(operation.id, 0);
+                // println!("Stream idx of rs_pad: {:?}", rs_pad.stream_idx);
+                let pad_channel = rs_pad
+                    .pad_func
+                    .as_ref()
+                    .map(|_| get_or_create_output!(operation.id, 1));
+
+                let mut reshape_node = Reshape::new_with_tile_size(
+                    input_channel,
+                    output_channel,
+                    pad_channel,
+                    vec![rs_pad.split_dim as usize],
+                    vec![rs_pad.chunk_size as usize],
+                    None,
+                    to_symbolic(&rs_pad.dtype),
+                );
+
+                if let Some(func) = rs_pad.pad_func.as_ref() {
+                    if let Some(func) = func.init_fn.as_ref() {
+                        match func {
+                            step_perf_ir_proto::init_func::InitFn::Zero(_zero) => {
+                                reshape_node.elem = Some(Scalar::I32(0));
+                            }, 
+                            step_perf_ir_proto::init_func::InitFn::Empty(_empty) => {
+                                reshape_node.elem = None;
+                            },
+                            step_perf_ir_proto::init_func::InitFn::DynEmpty(_dyn_empty) => {
+                                panic!("Dynamic empty not supported yet!");
+                            },
+                        }
+                    }
+                }
+
+                // println!("Build a ReshapePadStream variant of Reshape");
+
+                // Create a Reshape node
+                nodes.push(Box::new(reshape_node))
+            }
+            Some(step_perf_ir_proto::operation::OpType::Accum(accum)) => {
+                // Input channel
+                let input_channel =
+                    get_or_create_input!(accum.input_id, accum.stream_idx.unwrap_or(0));
+                // Output channel
+                let output_channel = get_or_create_output!(operation.id, 0);
+
+                match accum.func.as_ref().unwrap().accum_fn.as_ref().unwrap() {
+                    step_perf_ir_proto::accum_func::AccumFn::RetileRow(_retile_row) => {
+                        let col_limit = accum.tile_col.max(1).min(255) as usize;
+                        nodes.push(Box::new(AccumRetile::new_with_tile_size(
+                            input_channel,
+                            output_channel,
+                            accum.rank as usize,
+                            col_limit,
+                            AccumRetileAxis::Row,
+                            to_symbolic(&accum.dtype_b),
+                        )));
+                        continue;
+                    }
+                    step_perf_ir_proto::accum_func::AccumFn::RetileCol(_retile_col) => {
+                        let col_limit = accum.tile_row.max(1).min(255) as usize;
+                        nodes.push(Box::new(AccumRetile::new_with_tile_size(
+                            input_channel,
+                            output_channel,
+                            accum.rank as usize,
+                            col_limit,
+                            AccumRetileAxis::Col,
+                            to_symbolic(&accum.dtype_b),
+                        )));
+                        continue;
+                    }
+                    _ => {}
+                }
+
+                // Create an Accum node
+                let func = match accum.func.as_ref().unwrap().accum_fn.as_ref().unwrap() {
+                    step_perf_ir_proto::accum_func::AccumFn::Add(_add) => TypelessFunction {
+                        operations: vec![(
+                            crate::hwsim::graph::function::Operation::Add(
+                                BaseOp::Variable(0, ValueType::Float),
+                                BaseOp::Variable(1, ValueType::Float),
+                            ),
+                            vec![0],
+                        )],
+                        n_inputs: 2,
+                        n_outputs: 1,
+                    },
+                    step_perf_ir_proto::accum_func::AccumFn::Matmul(matmul) => {
+                        println!("Matmul: Weight transposed: {}", matmul.weight_transposed);
+                        if matmul.weight_transposed {
+                            TypelessFunction {
+                                operations: vec![(
+                                    crate::hwsim::graph::function::Operation::MatmulT(
+                                        BaseOp::Variable(0, ValueType::Float),
+                                        BaseOp::Variable(1, ValueType::Float),
+                                    ),
+                                    vec![0],
+                                )],
+                                n_inputs: 2,
+                                n_outputs: 1,
+                            }
+                        } else {
+                            panic!("Non-transposed matmul not supported yet!");
+                        }
+                    }
+                    step_perf_ir_proto::accum_func::AccumFn::Mul(_mul) => TypelessFunction {
+                        operations: vec![(
+                            crate::hwsim::graph::function::Operation::Mul(
+                                BaseOp::Variable(0, ValueType::Float),
+                                BaseOp::Variable(1, ValueType::Float),
+                            ),
+                            vec![0],
+                        )],
+                        n_inputs: 2,
+                        n_outputs: 1,
+                    },
+                    _ => {
+                        panic!(
+                            "Unsupported accum operation: {:?}",
+                            accum.func.as_ref().unwrap().accum_fn.as_ref().unwrap()
+                        );
+                    }
+                };
+                nodes.push(Box::new(Accum::new_with_tile_size(
+                    vec![input_channel],
+                    output_channel,
+                    func,
+                    accum.rank as usize,
+                    Scalar::FP32(0.0),
+                    to_symbolic(&accum.dtype_b),
+                )))
+            }
+            Some(step_perf_ir_proto::operation::OpType::Promote(promote)) => {
+                // Input channel
+                let input_channel =
+                    get_or_create_input!(promote.input_id, promote.stream_idx.unwrap_or(0));
+                // Output channel
+                let output_channel = get_or_create_output!(operation.id, 0);
+
+                // Create a Promote node
+                nodes.push(Box::new(Promote::new_with_tile_size(
+                    input_channel,
+                    output_channel,
+                    promote.promote_rank as usize,
+                    to_symbolic(&promote.dtype),
+                )))
+            }
+            Some(step_perf_ir_proto::operation::OpType::PromoteOuter(promote)) => {
+                // Input channel
+                let input_channel =
+                    get_or_create_input!(promote.input_id, promote.stream_idx.unwrap_or(0));
+                // Output channel
+                let output_channel = get_or_create_output!(operation.id, 0);
+
+                println!("Creating PromoteOuter node...{}", operation.id);
+                println!("dtype: {:?}", promote.dtype);
+                // Create a Promote node
+                nodes.push(Box::new(PromoteOuter::new_with_tile_size(
+                    vec![input_channel],
+                    output_channel,
+                    to_symbolic(&promote.dtype),
+                )))
+            }
+            Some(step_perf_ir_proto::operation::OpType::Bufferize(bufferize)) => {
+                let input_channel =
+                    get_or_create_input!(bufferize.input_id, bufferize.stream_idx.unwrap_or(0));
+                let output_channel = get_or_create_output!(operation.id, 0);
+                nodes.push(Box::new(Bufferize::new_with_tile_size(
+                    input_channel,
+                    output_channel,
+                    bufferize.rank as usize,
+                    to_symbolic(&bufferize.dtype),
+                )))
+            }
+            Some(step_perf_ir_proto::operation::OpType::RepeatStatic(repeat)) => {
+                // Input channel
+                let input_channel =
+                    get_or_create_input!(repeat.input_id, repeat.stream_idx.unwrap_or(0));
+                // Output channel
+                let output_channel = get_or_create_output!(operation.id, 0);
+
+                // Create a RepeatStatic node
+                nodes.push(Box::new(RepeatStatic::new_with_tile_size(
+                    input_channel,
+                    repeat.repeat_factor as usize,
+                    output_channel,
+                    to_symbolic(&repeat.dtype),
+                )))
+            }
+            Some(step_perf_ir_proto::operation::OpType::LinearOffChipLoad(load)) => {
+                // Output channel (load produces output)
+                let output_channel = get_or_create_output!(operation.id, 0);
+
+                // The value is just a dummy value to specify the dtype
+                let dtype = match load.dtype.as_ref().unwrap().r#type.as_ref().unwrap() {
+                    Type::F32(_) => Scalar::FP32(0.0),
+                    Type::U64(_) => Scalar::U64(0),
+                    e => {
+                        panic!("Unsupported dtype for OffChipLoad: {:?}", e);
+                    }
+                };
+
+                // Create an AddressReader node for OffChipLoad
+                nodes.push(Box::new(AddressReader::new_with_tile_size(
+                    ChannelID::new(), // Dummy input (load doesn't have input)
+                    output_channel,
+                    // load.npy_path.clone(),
+                    operation.id as usize,
+                        [
+                            SymTileDim::Static(load.tile_row as usize),
+                            SymTileDim::Static(load.tile_col as usize),
+                        ],
+                    load.tensor_shape_tiled
+                        .iter()
+                        .map(|&dim| SymTileDim::Static(dim as usize))
+                        .collect::<Vec<_>>(),
+                    load.stride
+                        .iter()
+                        .map(|&dim| SymTileDim::Static(dim as usize))
+                        .collect::<Vec<_>>(),
+                    load.out_shape_tiled
+                        .iter()
+                        .map(|&dim| SymTileDim::Static(dim as usize))
+                        .collect::<Vec<_>>(),
+                    load.transposed,
+                    dtype,
+                )))
+            }
+            Some(step_perf_ir_proto::operation::OpType::RandomOffChipStore(random_store)) => {
+                let waddr_channel = get_or_create_input!(
+                    random_store.waddr_id,
+                    random_store.waddr_stream_idx.unwrap_or(0)
+                );
+                let wdata_channel = get_or_create_input!(
+                    random_store.wdata_id,
+                    random_store.wdata_stream_idx.unwrap_or(0)
+                );
+
+                // Output channel (load produces output)
+                let output_channel = if random_store.has_done_stream {
+                    get_or_create_output!(operation.id, 0)
+                } else {
+                    ChannelID::new() // Dummy output (store doesn't have output)
+                };
+
+                // The value is just a dummy value to specify the dtype
+                let dtype = match random_store
+                    .wdata_dtype
+                    .as_ref()
+                    .unwrap()
+                    .r#type
+                    .as_ref()
+                    .unwrap()
+                {
+                    Type::F32(_) => Scalar::FP32(0.0),
+                    Type::U64(_) => Scalar::U64(0),
+                    e => {
+                        panic!("Unsupported dtype for OffChipLoad: {:?}", e);
+                    }
+                };
+                // Create a RandomAddressWriter node for RandomOffChipStore
+                nodes.push(Box::new(RandomAddressWriter::new_with_tile_size(
+                    vec![wdata_channel, waddr_channel],
+                    output_channel,
+                    operation.id as usize,
+                    [
+                        SymTileDim::Static(random_store.tile_row as usize),
+                        SymTileDim::Static(random_store.tile_col as usize),
+                    ], // TODO: Could be wrong way around.
+                    random_store
+                        .tensor_shape_tiled
+                        .iter()
+                        .map(|&dim| SymTileDim::Static(dim as usize))
+                        .collect::<Vec<_>>(),
+                    random_store.base_addr_byte as usize,
+                    dtype,
+                    None,
+                    None,
+                )))
+            }
+            Some(step_perf_ir_proto::operation::OpType::RandomOffChipLoad(random_load)) => {
+                let input_channel = get_or_create_input!(
+                    random_load.raddr_id,
+                    random_load.raddr_stream_idx.unwrap_or(0)
+                );
+
+                // Output channel (load produces output)
+                let output_channel = get_or_create_output!(operation.id, 0);
+
+                // The value is just a dummy value to specify the dtype
+                let dtype = match random_load.dtype.as_ref().unwrap().r#type.as_ref().unwrap() {
+                    Type::F32(_) => Scalar::FP32(0.0),
+                    Type::U64(_) => Scalar::U64(0),
+                    e => {
+                        panic!("Unsupported dtype for OffChipLoad: {:?}", e);
+                    }
+                };
+                // TEMPORARY: build AddressReaderRef instead of RandomAddressReader
+                let shape_tiled: Vec<SymTileDim> = vec![SymTileDim::Static(0)];
+                /*random_load
+                    .tensor_shape_tiled
+                    .iter()
+                    .map(|&dim| SymTileDim::Static(dim as usize))
+                    .collect();
+                */
+                nodes.push(Box::new(AddressReaderRef::new_with_tile_size(
+                    input_channel,
+                    output_channel,
+                    operation.id as usize,
+                    if (random_load.transposed) {
+                        [
+                            SymTileDim::Static(random_load.tile_col as usize),
+                            SymTileDim::Static(random_load.tile_row as usize),
+                        ]
+                    } else {
+                        [
+                            SymTileDim::Static(random_load.tile_row as usize),
+                            SymTileDim::Static(random_load.tile_col as usize),
+                        ]
+                    },
+                    random_load.transposed,
+                    shape_tiled.clone(),
+                    shape_tiled.clone(),
+                    shape_tiled,
+                    0, // trigger_rank
+                    dtype,
+                )))
+            }
+            Some(step_perf_ir_proto::operation::OpType::OffChipStore(store)) => {
+                // Input channel (store consumes input)
+                let input_channel =
+                    get_or_create_input!(store.input_id, store.stream_idx.unwrap_or(0));
+
+                let dtype = match store.dtype.as_ref().unwrap().r#type.as_ref().unwrap() {
+                    Type::F32(_) => Scalar::FP32(0.0),
+                    Type::U64(_) => Scalar::U64(0),
+                    e => {
+                        panic!("Unsupported dtype for OffChipLoad: {:?}", e);
+                    }
+                };
+
+                // Create an AddressWriter node for OffChipStore
+                nodes.push(Box::new(AddressWriter::new_with_tile_size(
+                    input_channel,
+                    ChannelID::new(), // Dummy output (store doesn't have output)
+                    operation.id as usize,
+                    to_symbolic(&store.dtype),
+                    store
+                        .tensor_shape_tiled
+                        .iter()
+                        .map(|&dim| SymTileDim::Static(dim as usize))
+                        .collect::<Vec<_>>(),
+                    dtype,
+                )))
+            }
+            Some(step_perf_ir_proto::operation::OpType::BinarymapAccum(accum)) => {
+                // Input channels
+                let input_channel1 =
+                    get_or_create_input!(accum.input_id1, accum.stream_idx1.unwrap_or(0));
+                let input_channel2 =
+                    get_or_create_input!(accum.input_id2, accum.stream_idx2.unwrap_or(0));
+                // Output channel
+                let intermediate_channel = ChannelID::new();
+                let output_channel = get_or_create_output!(operation.id, 0);
+
+                let (map_fn, map_tile_size, accum_fn, accum_tile_size) =
+                    match accum.func.as_ref().unwrap().map_accum_fn.as_ref().unwrap() {
+                        step_perf_ir_proto::map_accum_func::MapAccumFn::Matmul(matmul) => {
+                            let map_fn_matmul = match matmul.weight_transposed {
+                                true => TypelessFunction {
+                                    operations: vec![(
+                                        crate::hwsim::graph::function::Operation::MatmulT(
+                                            BaseOp::Variable(0, ValueType::Float),
+                                            BaseOp::Variable(1, ValueType::Float),
+                                        ),
+                                        vec![0],
+                                    )],
+                                    n_inputs: 2,
+                                    n_outputs: 1,
+                                },
+                                false => panic!("Non-transposed matmul not supported yet!"),
+                            };
+                            (
+                                map_fn_matmul,
+                                to_symbolic(&accum.dtype_a),
+                                TypelessFunction {
+                                    operations: vec![(
+                                        crate::hwsim::graph::function::Operation::Add(
+                                            crate::hwsim::graph::function::BaseOp::Variable(
+                                                0,
+                                                crate::hwsim::graph::function::ValueType::Float,
+                                            ),
+                                            crate::hwsim::graph::function::BaseOp::Variable(
+                                                1,
+                                                crate::hwsim::graph::function::ValueType::Float,
+                                            ),
+                                        ),
+                                        vec![0],
+                                    )],
+                                    n_inputs: 2,
+                                    n_outputs: 1,
+                                },
+                                to_symbolic(&accum.dtype_b),
+                            )
+                        }
+                        step_perf_ir_proto::map_accum_func::MapAccumFn::DynMatmul(dyn_matmul) => {
+                            let map_accum_fn = match dyn_matmul.weight_transposed {
+                                true => TypelessFunction {
+                                    operations: vec![(
+                                        crate::hwsim::graph::function::Operation::MatmulT(
+                                            BaseOp::Variable(0, ValueType::Float),
+                                            BaseOp::Variable(1, ValueType::Float),
+                                        ),
+                                        vec![0],
+                                    )],
+                                    n_inputs: 2,
+                                    n_outputs: 1,
+                                },
+                                false => panic!("Non-transposed dynmatmul not supported yet!"),
+                            };
+
+                            (
+                                map_accum_fn,
+                                to_symbolic(&accum.dtype_a),
+                                TypelessFunction {
+                                    operations: vec![(
+                                        crate::hwsim::graph::function::Operation::Add(
+                                            crate::hwsim::graph::function::BaseOp::Variable(
+                                                0,
+                                                crate::hwsim::graph::function::ValueType::Float,
+                                            ),
+                                            crate::hwsim::graph::function::BaseOp::Variable(
+                                                1,
+                                                crate::hwsim::graph::function::ValueType::Float,
+                                            ),
+                                        ),
+                                        vec![0],
+                                    )],
+                                    n_inputs: 2,
+                                    n_outputs: 1,
+                                },
+                                to_symbolic(&accum.dtype_b),
+                            )
+                        }
+                        // _ => {
+                        //     panic!(
+                        //         "Unsupported map accum operation: {:?}",
+                        //         accum.func.as_ref().unwrap().map_accum_fn.as_ref().unwrap()
+                        //     );
+                        // }
+                    };
+
+                nodes.push(Box::new(Map::new_with_tile_size(
+                    vec![input_channel1, input_channel2],
+                    intermediate_channel,
+                    map_fn,
+                    map_tile_size,
+                )));
+                nodes.push(Box::new(Accum::new_with_tile_size(
+                    vec![intermediate_channel],
+                    output_channel,
+                    accum_fn,
+                    accum.rank as usize,
+                    Scalar::FP32(0.0),
+                    accum_tile_size,
+                )))
+
+                // println!("BinarymapAccum: Matmul weight transposed? {}", accum.func.as_ref().unwrap().map_accum_fn.as_ref().unwrap());
+            }
+            Some(step_perf_ir_proto::operation::OpType::FlatPartition(partition)) => {
+                // Input channel
+                let input_channel = get_or_create_input!(
+                    partition.input_id,
+                    partition.input_stream_idx.unwrap_or(0)
+                );
+                let sel_channel = get_or_create_input!(
+                    partition.control_id,
+                    partition.control_stream_idx.unwrap_or(0)
+                );
+                // Output channel
+                let output_channels = (0..partition.num_consumers)
+                    .map(|i| get_or_create_output!(operation.id, i))
+                    .collect::<Vec<_>>();
+
+                // Create a Partition node
+                nodes.push(Box::new(Partition::new_with_tile_size(
+                    input_channel,
+                    sel_channel,
+                    output_channels,
+                    partition.partition_rank as usize,
+                    to_symbolic(&partition.input_dtype),
+                    0,
+                )))
+            }
+            Some(step_perf_ir_proto::operation::OpType::FlatReassemble(reassemble)) => {
+                // Input channels (use first input from list)
+                let input_channels = reassemble
+                    .input_id_list
+                    .iter()
+                    .zip(reassemble.input_stream_idx_list.iter())
+                    .map(|(id, idx)| {
+                        let idx = if *idx < 0 { 0 } else { *idx };
+                        // println!("Reassemble from {id}, {idx}");
+                        get_or_create_input!(*id, idx as u32)
+                    })
+                    .collect::<Vec<_>>();
+                let select_channel = get_or_create_input!(
+                    reassemble.control_id,
+                    reassemble.control_stream_idx.unwrap_or(0)
+                );
+                let output_channel = get_or_create_output!(operation.id, 0);
+
+                let control_n = match reassemble
+                    .control_dtype
+                    .as_ref()
+                    .unwrap()
+                    .r#type
+                    .as_ref()
+                    .unwrap()
+                {
+                    Type::MultiHot(n) => n.width as usize,
+                    _ => {
+                        panic!("Unsupported control dtype for FlatReassemble")
+                    }
+                };
+
+                // Create a Reassemble node for FlatReassemble
+                nodes.push(Box::new(Reassemble::new_with_tile_size(
+                    input_channels,
+                    select_channel,
+                    output_channel,
+                    reassemble.reassemble_rank as usize,
+                    to_symbolic(&reassemble.input_dtype),
+                    3,
+                    vec![],
+                    0,
+                    control_n,
+                )))
+            }
+            Some(step_perf_ir_proto::operation::OpType::Streamify(streamify)) => {
+                let input_channel =
+                    get_or_create_input!(streamify.input_id, streamify.stream_idx.unwrap_or(0));
+                let output_channel = get_or_create_output!(operation.id, 0);
+                nodes.push(Box::new(Streamify::new_with_tile_size(
+                    input_channel,
+                    output_channel,
+                    to_symbolic(&streamify.dtype),
+                )))
+            }
+            Some(step_perf_ir_proto::operation::OpType::FlatmapFilterRowStreamify(streamify)) => {
+                // Input channel
+                let input_channel =
+                    get_or_create_input!(streamify.input_id, streamify.stream_idx.unwrap_or(0));
+                let mask_channel =
+                    get_or_create_input!(streamify.mask_id, streamify.mask_stream_idx.unwrap_or(0));
+                // Output channel
+                let output_channel = get_or_create_output!(operation.id, 0);
+                // println!("Mask id: {:?}", streamify.mask_id);
+
+                // Create a Streamify node
+                nodes.push(Box::new(RetileStreamify::new_with_tile_size(
+                    input_channel,
+                    output_channel,
+                    true,
+                    Some(mask_channel),
+                    to_symbolic(&streamify.dtype),
+                )))
+            }
+            /*
+            Some(step_perf_ir_proto::operation::OpType::DynStreamify(dyn_streamify)) => {
+                // Input channel
+                let input_channel = get_or_create_input!(
+                    dyn_streamify.input_id,
+                    dyn_streamify.ref_stream_idx.unwrap_or(0)
+                );
+                // Output channel
+                let output_channel = get_or_create_output!(operation.id, 0);
+
+                // Create a Streamify node
+                nodes.push(Box::new(Streamify::new(input_channel, output_channel)))
+            }
+            Some(step_perf_ir_proto::operation::OpType::PrinterContext(printer)) => {
+                // Input channel
+                let input_channel =
+                    get_or_create_input!(printer.input_id, printer.stream_idx.unwrap_or(0));
+
+                // Create a simple Map node for PrinterContext (just pass through)
+                let func = TypelessFunction {
+                    operations: vec![(
+                        crate::hwsim::graph::function::Operation::Add(
+                            crate::hwsim::graph::function::BaseOp::Variable(
+                                0,
+                                crate::hwsim::graph::function::ValueType::Float,
+                            ),
+                            crate::hwsim::graph::function::BaseOp::Variable(
+                                0,
+                                crate::hwsim::graph::function::ValueType::Float,
+                            ),
+                        ),
+                        vec![],
+                    )],
+                    n_inputs: 1,
+                    n_outputs: 1,
+                };
+                // TODO: tf?
+                nodes.push(Box::new(Map::new(
+                    vec![input_channel],
+                    ChannelID::new(), // Dummy output
+                    func,
+                )))
+            }
+            Some(step_perf_ir_proto::operation::OpType::ConsumerContext(consumer)) => {
+                let input_channel =
+                    get_or_create_input!(consumer.input_id, consumer.stream_idx.unwrap_or(0));
+
+                // Create a simple Map node for ConsumerContext (just pass through)
+                let func = TypelessFunction {
+                    operations: vec![(
+                        crate::hwsim::graph::function::Operation::Add(
+                            crate::hwsim::graph::function::BaseOp::Variable(
+                                0,
+                                crate::hwsim::graph::function::ValueType::Float,
+                            ),
+                            crate::hwsim::graph::function::BaseOp::Variable(
+                                0,
+                                crate::hwsim::graph::function::ValueType::Float,
+                            ),
+                        ),
+                        vec![],
+                    )],
+                    n_inputs: 1,
+                    n_outputs: 1,
+                };
+
+                nodes.push(Box::new(Map::new(
+                    vec![input_channel],
+                    ChannelID::new(), // Dummy output
+                    func,
+                )))
+            }*/
+            Some(step_perf_ir_proto::operation::OpType::SelectGen(select_gen)) => {
+                // SelectGen doesn't have input_id, skip for now
+                // Output channel
+                let output_channel = get_or_create_output!(operation.id, 0);
+
+                // Create a SelectGen node
+                nodes.push(Box::new(SelectGen::new_with_tile_size(
+                    ChannelID::new(),
+                    output_channel,
+                    operation.id as usize,
+                    to_symbolic(&select_gen.dtype),
+                    select_gen
+                        .tensor_shape_tiled
+                        .iter()
+                        .map(|&dim| SymTileDim::Static(dim as usize))
+                        .collect::<Vec<_>>(),
+                )))
+            }
+            Some(step_perf_ir_proto::operation::OpType::MetadataGen(metadata_gen)) => {
+                // MetadataGen doesn't have input_id, skip for now
+                // Output channel
+                let output_channel = get_or_create_output!(operation.id, 0);
+
+                // Create a MetadataGen node
+                nodes.push(Box::new(MetaDataGen::new_with_tile_size(
+                    ChannelID::new(),
+                    output_channel,
+                    operation.id as usize,
+                    to_symbolic(&metadata_gen.dtype),
+                    metadata_gen
+                        .tensor_shape_tiled
+                        .iter()
+                        .map(|&dim| SymTileDim::Static(dim as usize))
+                        .collect::<Vec<_>>(),
+                )))
+            }
+            Some(step_perf_ir_proto::operation::OpType::LinearOffChipLoadRef(load_ref)) => {
+                // Output channel
+                let input_channel =
+                    get_or_create_input!(load_ref.ref_id, load_ref.ref_stream_idx.unwrap_or(0));
+                let output_channel = get_or_create_output!(operation.id, 0);
+
+                // dyn_load.stride;
+                // dyn_load.tensor_shape_tiled;
+                // dyn_load.par_dispatch; // TODO: How many parallel requests between memory & hbm are allowed (probably can disregard this for now)
+                let dtype = match load_ref.dtype.as_ref().unwrap().r#type.as_ref().unwrap() {
+                    Type::F32(_) => Scalar::FP32(0.0),
+                    Type::U64(_) => Scalar::U64(0),
+                    e => {
+                        panic!("Unsupported dtype for OffChipLoad: {:?}", e);
+                    }
+                };
+
+                // Create an AddressReaderRef node for LinearOffChipLoadRef
+                nodes.push(Box::new(AddressReaderRef::new_with_tile_size(
+                    input_channel,
+                    output_channel,
+                    operation.id as usize,
+                    if (load_ref.transposed) {
+                        [
+                            SymTileDim::Static(load_ref.tile_col as usize),
+                            SymTileDim::Static(load_ref.tile_row as usize),
+                        ]
+                    } else {
+                        [
+                            SymTileDim::Static(load_ref.tile_row as usize),
+                            SymTileDim::Static(load_ref.tile_col as usize),
+                        ]
+                    },
+                    load_ref.transposed,
+                    load_ref
+                        .tensor_shape_tiled
+                        .iter()
+                        .map(|&dim| SymTileDim::Static(dim as usize))
+                        .collect::<Vec<_>>(),
+                    load_ref
+                        .stride
+                        .iter()
+                        .map(|&dim| SymTileDim::Static(dim as usize))
+                        .collect::<Vec<_>>(),
+                    {
+                        
+                        println!("Old x: {:?}", load_ref.out_shape_tiled);
+                        let x = load_ref
+                        .out_shape_tiled
+                        .iter()
+                        .take(load_ref.tensor_shape_tiled.len())
+                        .map(|&dim| SymTileDim::Static(dim as usize))
+                        .collect::<Vec<_>>();
+
+                        println!("x: {:?}", x);
+                        x
+                    },
+       
+                    load_ref.trigger_rank as usize,
+                    dtype,
+                )))
+            }
+            Some(step_perf_ir_proto::operation::OpType::ExpandRef(expand_ref)) => {
+                // Input channel
+                let input_channel =
+                    get_or_create_input!(expand_ref.input_id, expand_ref.stream_idx.unwrap_or(0));
+                let ref_channel =
+                    get_or_create_input!(expand_ref.ref_id, expand_ref.ref_stream_idx.unwrap_or(0));
+                // Output channel
+
+                let output_channel = get_or_create_output!(operation.id, 0);
+
+                // Create a ExpandRef node
+                nodes.push(Box::new(ExpandRef::new_with_tile_size(
+                    input_channel,
+                    ref_channel,
+                    expand_ref.expand_rank as usize,
+                    output_channel,
+                    to_symbolic(&expand_ref.dtype),
+                )))
+            }
+            Some(step_perf_ir_proto::operation::OpType::FlatmapCounter(flatmap_counter)) => {
+                // Input channel
+                let input_channel = get_or_create_input!(
+                    flatmap_counter.input_id,
+                    flatmap_counter.stream_idx.unwrap_or(0)
+                );
+                // Output channel
+                let output_channel = get_or_create_output!(operation.id, 0);
+
+                // Create a FlatmapCounter node
+                nodes.push(Box::new(FlatmapCounter::new_with_tile_size(
+                    input_channel,
+                    output_channel,
+                    [SymTileDim::Static(1), SymTileDim::Static(1)],
+                )))
+            }
+            Some(step_perf_ir_proto::operation::OpType::RepeatRef(repeat_ref)) => {
+                // Input channel
+                let input_channel = get_or_create_input!(
+                    repeat_ref.input_id,
+                    repeat_ref.input_stream_idx.unwrap_or(0)
+                );
+                let ref_channel =
+                    get_or_create_input!(repeat_ref.ref_id, repeat_ref.ref_stream_idx.unwrap_or(0));
+                // Output channel
+                let output_channel = get_or_create_output!(operation.id, 0);
+
+                nodes.push(Box::new(RepeatRef::new_with_tile_size(
+                    input_channel,
+                    ref_channel,
+                    output_channel,
+                    repeat_ref.rank as usize,
+                    to_symbolic(&repeat_ref.dtype),
+                )))
+            }
+            /*
+            Some(step_perf_ir_proto::operation::OpType::DynLinearOffChipLoad(dyn_load)) => {
+                todo!("TODO: This is an actual dynamic-shaped tensor. ")
+            }
+            Some(step_perf_ir_proto::operation::OpType::DynLinearOffChipLoad(dyn_load)) => {
+                todo!("TODO: This is an actual dynamic-shaped tensor. ")
+            }
+            Some(step_perf_ir_proto::operation::OpType::RetileStreamify(retile_streamify)) => {
+                // Input channel
+                let input_channel = get_or_create_input!(
+                    retile_streamify.input_id,
+                    retile_streamify.stream_idx.unwrap_or(0)
+                );
+                // Output channel
+                let output_channel = get_or_create_output!(operation.id, 0);
+                assert!(
+                    !retile_streamify.filter_mask,
+                    "If retilestreamify has a filter mask, it should have an extra output channel"
+                );
+
+                // Create a Streamify node
+                nodes.push(Box::new(RetileStreamify::new(
+                    input_channel,
+                    output_channel,
+                    retile_streamify.split_row,
+                    None,
+                )))
+            }*/
+            Some(step_perf_ir_proto::operation::OpType::EagerMerge(em)) => {
+                let input_channels: Vec<ChannelID> = em
+                    .input_id_list
+                    .iter()
+                    .zip(em.input_stream_idx_list.iter())
+                    .map(|(id, idx)| {
+                        let idx = if *idx < 0 { 0 } else { *idx };
+                        get_or_create_input!(*id, idx as u32)
+                    })
+                    .collect();
+                let output_channel = get_or_create_output!(operation.id, 0);
+                let index_output_channel = get_or_create_output!(operation.id, 1);
+                let n_inputs = input_channels.len();
+                let tile = to_symbolic(&em.dtype);
+
+                nodes.push(Box::new(EagerMerge::new_with_tile_size(
+                    input_channels,
+                    output_channel,
+                    index_output_channel,
+                    em.input_rank as usize,
+                    tile.clone(),
+                    tile,
+                    Scalar::FP32(0.0),
+                    Scalar::FP32(0.0),
+                    vec![None; n_inputs],
+                )))
+            }
+            _ => {
+                println!("Unsupported operation type: {:?}", operation.op_type);
+                // panic!("Unsupported operation type: {:?}", operation.op_type);
+            }
+        }
+
+        // Operation-level parallel_factor (proto field 48) onto new nodes
+        let pf = if operation.parallel_factor == 0 {
+            1
+        } else {
+            operation.parallel_factor
+        };
+        for node in &mut nodes[nodes_before..] {
+            let meta = node.get_meta_mut();
+            meta.parallel_factor = pf;
+        }
+
+        // Stamp group_id as context on all nodes created by this operation
+        if let Some(groups) = op_groups {
+            if let Some(&gid) = groups.get(&operation.id) {
+                for node in &mut nodes[nodes_before..] {
+                    let meta = node.get_meta_mut();
+                    meta.context = Some(gid as usize);
+                }
+            }
+        }
+
+        // Set out_shape from explicit proto out_stream_shape on the last node
+        if !operation.out_stream_shape.is_empty() && nodes.len() > nodes_before {
+            if !matches!(
+                operation.op_type.as_ref(),
+                Some(step_perf_ir_proto::operation::OpType::RandomOffChipLoad(_))
+            ) {
+                let shape = dim_shapes_to_sym(&operation.out_stream_shape);
+                let last = nodes.last_mut().unwrap();
+                last.get_meta_mut().out_shape = Some(shape);
+            }
+        }
+    }
+
+    nodes
+}
+
+fn topological_sort_nodes(nodes: NodeVec) -> NodeVec {
+    use std::collections::{HashMap, HashSet, VecDeque};
+    use crate::hwsim::graph::nodes::{Bufferize, EdgeID};
+
+    let n = nodes.len();
+    // Only map data_outputs (not token_outputs) for Bufferize to avoid
+    // feedback cycles from token_requests → data_outputs.
+    let mut output_to_node: HashMap<EdgeID, usize> = HashMap::new();
+    for (i, node) in nodes.iter().enumerate() {
+        if let Some(buf) = node.as_any().downcast_ref::<Bufferize>() {
+            for out in &buf.data_outputs {
+                output_to_node.insert(*out, i);
+            }
+            for out in &buf.token_outputs {
+                output_to_node.insert(*out, i);
+            }
+        } else {
+            for out in node.get_outputs() {
+                output_to_node.insert(out, i);
+            }
+        }
+    }
+
+    let mut in_degree = vec![0usize; n];
+    let mut adj: Vec<Vec<usize>> = vec![vec![]; n];
+    for (i, node) in nodes.iter().enumerate() {
+        // For Bufferize, only data_inputs are forward dependencies;
+        // token_requests are feedback and must not create edges.
+        let forward_inputs: Vec<EdgeID> = if let Some(buf) = node.as_any().downcast_ref::<Bufferize>() {
+            buf.data_inputs.clone()
+        } else {
+            node.get_inputs()
+        };
+        let mut deps: HashSet<usize> = HashSet::new();
+        for inp in forward_inputs {
+            if let Some(&producer) = output_to_node.get(&inp) {
+                if producer != i {
+                    deps.insert(producer);
+                }
+            }
+        }
+        in_degree[i] = deps.len();
+        for &dep in &deps {
+            adj[dep].push(i);
+        }
+    }
+
+    let mut queue: VecDeque<usize> = VecDeque::new();
+    for i in 0..n {
+        if in_degree[i] == 0 {
+            queue.push_back(i);
+        }
+    }
+
+    let mut order: Vec<usize> = Vec::with_capacity(n);
+    while let Some(idx) = queue.pop_front() {
+        order.push(idx);
+        for &next in &adj[idx] {
+            in_degree[next] -= 1;
+            if in_degree[next] == 0 {
+                queue.push_back(next);
+            }
+        }
+    }
+
+    // Nodes not reachable in topo order (cycles or disconnected) go at the end
+    if order.len() < n {
+        let in_order: HashSet<usize> = order.iter().cloned().collect();
+        for i in 0..n {
+            if !in_order.contains(&i) {
+                order.push(i);
+            }
+        }
+    }
+
+    let mut indexed: Vec<(usize, Box<dyn crate::hwsim::graph::nodes::Node>)> =
+        nodes.into_iter().enumerate().collect();
+    indexed.sort_by_key(|(i, _)| order.iter().position(|&o| o == *i).unwrap_or(*i));
+    indexed.into_iter().map(|(_, n)| n).collect()
+}
+
+/// Forward-propagate output stream shapes through a topologically-sorted graph.
+///
+/// IO source nodes (`AddressReader`, `AddressReaderRef`, `RandomAddressReader`,
+/// `SelectGen`, `MetaDataGen`) seed the shape from their stored
+/// `out_shape_tiled` / `tensor_shape_tiled`.  Compute nodes derive their
+/// output shape from their inputs:
+///
+/// * **Accum** — removes the inner `rank` dimensions.
+/// * **Flatten** — merges adjacent dimensions.
+/// * **RepeatStatic** — prepends the repeat dimension.
+/// * **ExpandRef / RepeatRef** — prepends a dimension.
+/// * **All others** (Map, Broadcast, Bufferize, Promote, etc.) — pass the
+///   first known input shape through.
+pub fn propagate_out_shapes(nodes: &mut [Box<dyn crate::hwsim::graph::nodes::Node>]) {
+    use crate::hwsim::graph::nodes;
+    use std::collections::HashMap;
+
+    let mut shapes: HashMap<ChannelID, Vec<SymTileDim>> = HashMap::new();
+
+    for _pass in 0..20 {
+        let mut changed = false;
+        for node in nodes.iter_mut() {
+            if node.get_meta().out_shape.is_some() {
+                for o in node.get_outputs() {
+                    if !shapes.contains_key(&o) {
+                        shapes.insert(o, node.get_meta().out_shape.clone().unwrap());
+                        changed = true;
+                    }
+                }
+                continue;
+            }
+
+            let outputs = node.get_outputs();
+
+            // --- IO sources: seed from stored fields ---
+            let maybe_shape: Option<Vec<SymTileDim>> = if let Some(ar) = node.as_any().downcast_ref::<nodes::AddressReader>() {
+                Some(ar.out_shape_tiled.clone())
+            } else if let Some(ar) = node.as_any().downcast_ref::<nodes::AddressReaderRef>() {
+                Some(ar.out_shape_tiled.clone())
+            } else if let Some(rar) = node.as_any().downcast_ref::<nodes::RandomAddressReader>() {
+                Some(rar.tensor_shape_tiled.clone())
+            } else if let Some(sg) = node.as_any().downcast_ref::<nodes::SelectGen>() {
+                sg.tensor_shape_tiled.clone()
+            } else if let Some(md) = node.as_any().downcast_ref::<nodes::MetaDataGen>() {
+                md.tensor_shape_tiled.clone()
+            } else if let Some(aw) = node.as_any().downcast_ref::<nodes::AddressWriter>() {
+                Some(aw.tensor_shape_tiled.clone())
+            } else if let Some(aw) = node.as_any().downcast_ref::<nodes::RandomAddressWriter>() {
+                Some(aw.tensor_shape_tiled.clone())
+            }
+            // --- Accum: remove inner `rank` dims ---
+            else if let Some(acc) = node.as_any().downcast_ref::<nodes::Accum>() {
+                let first_in = acc.inputs.first().and_then(|i| shapes.get(i));
+                first_in.map(|s| {
+                    let r = acc.rank;
+                    if s.len() > r { s[..s.len() - r].to_vec() } else { vec![] }
+                })
+            }
+            // --- Flatten: merge dimension at each rank ---
+            else if let Some(fl) = node.as_any().downcast_ref::<nodes::Flatten>() {
+                shapes.get(&fl.input).map(|s| {
+                    let mut out = s.clone();
+                    if fl.ranks.len() == 1 {
+                        let r = fl.ranks[0];
+                        if r > 0 && r < out.len() {
+                            let merged = out[r - 1].clone() * out[r].clone();
+                            out[r - 1] = merged;
+                            out.remove(r);
+                        }
+                    }
+                    out
+                })
+            }
+            // --- RepeatStatic: prepend repeat dimension ---
+            else if let Some(rs) = node.as_any().downcast_ref::<nodes::RepeatStatic>() {
+                shapes.get(&rs.input).map(|s| {
+                    let mut out = vec![SymTileDim::Static(rs.count)];
+                    out.extend(s.iter().cloned());
+                    out
+                })
+            }
+            // --- ExpandRef / RepeatRef: prepend a dimension from the ref stream ---
+            else if let Some(er) = node.as_any().downcast_ref::<nodes::ExpandRef>() {
+                shapes.get(&er.input).cloned()
+            }
+            else if let Some(rr) = node.as_any().downcast_ref::<nodes::RepeatRef>() {
+                shapes.get(&rr.input).cloned()
+            }
+            // --- Default: pass first known input shape through ---
+            else {
+                let inputs = node.get_inputs();
+                inputs.iter().find_map(|i| shapes.get(i)).cloned()
+            };
+
+            if let Some(shape) = maybe_shape {
+                node.get_meta_mut().out_shape = Some(shape.clone());
+                for o in &outputs {
+                    if !shapes.contains_key(o) {
+                        shapes.insert(*o, shape.clone());
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if !changed { break; }
+    }
+}
+
+/// Load protobuf, parse to nodes, eliminate streamify, topological sort — **before** [`Downtiler::downtile`].
+pub fn load_graph_before_downtile(file_name: &str) -> NodeVec {
+    load_graph_before_downtile_with_options(file_name, GraphLoadOptions::default())
+}
+
+/// Like [`load_graph_before_downtile`], with optional proto-level rewriting before IR is built.
+pub fn load_graph_before_downtile_with_options(
+    file_name: &str,
+    options: GraphLoadOptions,
+) -> NodeVec {
+    let mut program_graph = decode_program_graph(file_name);
+    if !options.linear_load_shape_overrides.is_empty() {
+        apply_linear_load_shape_overrides(&mut program_graph, &options.linear_load_shape_overrides)
+            .unwrap_or_else(|e| panic!("linear_load_shape_overrides: {e}"));
+    }
+    let mut nodes = parse_to_nodes_graph(&program_graph);
+    apply_address_reader_tensor_ragged_overrides(&mut nodes, &options.linear_load_shape_overrides);
+    finish_pre_downtile_load(nodes)
+}
+
+/// Like [`load_graph_before_downtile`] but also returns a map from
+/// protobuf operator `id` to its `group_id` (color / context label).
+pub fn load_graph_before_downtile_with_groups(
+    file_name: &str,
+) -> (NodeVec, std::collections::HashMap<u32, u32>) {
+    load_graph_before_downtile_with_groups_and_options(file_name, GraphLoadOptions::default())
+}
+
+/// Like [`load_graph_before_downtile_with_groups`], with optional proto-level rewriting before IR is built.
+pub fn load_graph_before_downtile_with_groups_and_options(
+    file_name: &str,
+    options: GraphLoadOptions,
+) -> (NodeVec, std::collections::HashMap<u32, u32>) {
+    let mut program_graph = decode_program_graph(file_name);
+    if !options.linear_load_shape_overrides.is_empty() {
+        apply_linear_load_shape_overrides(&mut program_graph, &options.linear_load_shape_overrides)
+            .unwrap_or_else(|e| panic!("linear_load_shape_overrides: {e}"));
+    }
+
+    let op_group: std::collections::HashMap<u32, u32> = program_graph
+        .operators
+        .iter()
+        .map(|op| (op.id, op.group_id))
+        .collect();
+
+    let mut nodes = parse_to_nodes_graph_with_groups(&program_graph, &op_group);
+    apply_address_reader_tensor_ragged_overrides(&mut nodes, &options.linear_load_shape_overrides);
+    (finish_pre_downtile_load(nodes), op_group)
+}
+
+/// Load a protobuf file, parse it, downtile, and run cleanup passes
+/// to produce a graph ready for packing.
+pub fn prepare_graph_for_packing(file_name: &str) -> NodeVec {
+    println!("Preparing graph for packing: {file_name}");
+
+    let mut nodes = load_graph_before_downtile(file_name);
+
+    // Transform into hardware tile size
+    let hardware_tile_size = 16;
+    let par_factor = 4;
+    nodes = Downtiler::downtile(nodes, hardware_tile_size, par_factor);
+
+    // Cleanup passes: replace silu/exp with Taylor expansions
+    nodes = SiluToExpPass::run(nodes);
+    nodes = ExpToTaylorPass::run(nodes);
+
+    // Reduce high fan-out/fan-in to tree structures
+    let max_fan = 3;
+    nodes = PartitionToTreePass::run(nodes, max_fan);
+    nodes = ReassembleToTreePass::run(nodes, max_fan);
+    nodes = BroadcastToTreePass::run(nodes, max_fan);
+
+    if std::env::var("HWSIM_PREPACK_DF_SIM").as_deref() == Ok("1") {
+        let reader_hex_base_dir =
+            std::path::Path::new(file_name).parent().map(|p| p.to_path_buf());
+        let cfg = crate::hwsim::passes::prepack_df_sim::PrepackDfSimConfig {
+            reader_hex_base_dir,
+            ..Default::default()
+        };
+        let mut pb = dam::simulation::ProgramBuilder::default();
+        match crate::hwsim::passes::prepack_df_sim::attach_prepack_df_simulation(
+            &mut pb,
+            &nodes,
+            cfg,
+        ) {
+            Ok(()) => {
+                eprintln!(
+                    "[hwsim] prepack DF sim: attached {} DAM contexts",
+                    pb.num_children()
+                );
+                if std::env::var("HWSIM_PREPACK_DF_SIM_RUN").as_deref() == Ok("1") {
+                    match crate::hwsim::passes::prepack_df_sim::run_prepack_df_simulation(pb) {
+                        Ok(cycles) => eprintln!("[hwsim] prepack DF sim: elapsed cycles = {:?}", cycles),
+                        Err(e) => eprintln!("[hwsim] prepack DF sim run failed: {:?}", e),
+                    }
+                }
+            }
+            Err(e) => eprintln!("[hwsim] prepack DF sim attach failed: {}", e),
+        }
+    }
+
+    // Expand abstract SystolicArray nodes into n² MatmulT PE meshes for packing + BSV codegen.
+    nodes = crate::hwsim::passes::expand_systolic_array::ExpandSystolicArrayPass::run(nodes);
+
+    nodes
+}
+
+/// Run the packing pass on a prepared graph.
+/// Returns the (possibly modified) nodes and the packed groups.
+pub fn run_packing(nodes: NodeVec, csv_filename: &str) -> (NodeVec, PackedGroups) {
+    use crate::hwsim::passes::packed_packing::rescore_and_display;
+
+    println!("Running pack_graph...");
+    rescore_and_display(nodes, csv_filename)
+}
+
+/// Write a DOT graph with packed groups highlighted in unique colors.
+pub fn write_packing_dot(file_name: &str, nodes: &NodeVec, packed_groups: &PackedGroups) {
+    use crate::hwsim::dot::graph_dot::DotGenerator;
+    use std::collections::HashMap;
+
+    let mut dot_gen = DotGenerator::new(false);
+    dot_gen.generate_dot_graph(nodes, None);
+    let mut dot_content = dot_gen.to_string();
+
+    // Generate a unique color for each group using HSV color space
+    fn generate_color(index: usize, total: usize) -> String {
+        let passes = vec![
+            (0.9, 0.95),
+            (0.7, 0.95),
+            (0.5, 0.95),
+            (0.95, 0.85),
+            (0.7, 0.85),
+            (0.5, 0.85),
+            (0.9, 0.7),
+            (0.7, 0.7),
+            (0.85, 0.6),
+            (0.6, 0.75),
+        ];
+
+        let pass_idx = index / (total / passes.len().max(1) + 1);
+        let (saturation, value) = passes[pass_idx % passes.len()];
+
+        let hues_per_pass = (total as f32 / passes.len() as f32).ceil() as usize;
+        let hue_idx = index % hues_per_pass;
+        let hue = (hue_idx as f32 * 360.0 / hues_per_pass as f32) % 360.0;
+
+        let c = value * saturation;
+        let x = c * (1.0 - ((hue / 60.0) % 2.0 - 1.0).abs());
+        let m = value - c;
+
+        let (r, g, b) = if hue < 60.0 {
+            (c, x, 0.0)
+        } else if hue < 120.0 {
+            (x, c, 0.0)
+        } else if hue < 180.0 {
+            (0.0, c, x)
+        } else if hue < 240.0 {
+            (0.0, x, c)
+        } else if hue < 300.0 {
+            (x, 0.0, c)
+        } else {
+            (c, 0.0, x)
+        };
+
+        let r = ((r + m) * 255.0) as u8;
+        let g = ((g + m) * 255.0) as u8;
+        let b = ((b + m) * 255.0) as u8;
+
+        format!("#{:02X}{:02X}{:02X}", r, g, b)
+    }
+
+    // Create a map of node_idx -> (group_idx, group_size)
+    let mut node_to_group: HashMap<usize, (usize, usize)> = HashMap::new();
+    for (group_idx, (_name, indices, _types)) in packed_groups.iter().enumerate() {
+        let group_size = indices.len();
+        for &idx in indices {
+            node_to_group.insert(idx, (group_idx, group_size));
+        }
+    }
+
+    println!(
+        "Highlighting {} packed nodes across {} groups...",
+        node_to_group.len(),
+        packed_groups.len()
+    );
+
+    // Count non-singleton groups for color generation
+    let non_singleton_groups: Vec<usize> = packed_groups
+        .iter()
+        .enumerate()
+        .filter(|(_, (_name, indices, _))| indices.len() > 1)
+        .map(|(idx, _)| idx)
+        .collect();
+
+    println!("Non-singleton groups: {}", non_singleton_groups.len());
+
+    // Modify the DOT content to highlight packed nodes
+    for (&node_idx, &(group_idx, group_size)) in &node_to_group {
+        let color = if group_size == 1 {
+            "lightgrey".to_string()
+        } else {
+            let position = non_singleton_groups
+                .iter()
+                .position(|&g| g == group_idx)
+                .unwrap();
+            generate_color(position, non_singleton_groups.len())
+        };
+
+        let search_pattern = format!("  {} [label=", node_idx);
+
+        if let Some(start_pos) = dot_content.find(&search_pattern) {
+            if let Some(relative_end) = dot_content[start_pos..].find("\"];") {
+                let end_pos = start_pos + relative_end;
+                let insertion_point = end_pos + 1;
+                let style_attrs =
+                    format!(", style=filled, fillcolor=\"{}\", penwidth=2", color);
+                dot_content.insert_str(insertion_point, &style_attrs);
+
+                if group_idx % 20 == 0 {
+                    println!(
+                        "  Highlighted node {} (group {}, size {})",
+                        node_idx, group_idx, group_size
+                    );
+                }
+            } else {
+                println!("  Could not find closing bracket for node {}", node_idx);
+            }
+        } else {
+            println!("  Could not find node {} in DOT content", node_idx);
+        }
+    }
+
+    println!("\nWriting highlighted DOT graph...");
+    let dot_path = format!("{}_packing.dot", file_name);
+    match std::fs::write(&dot_path, &dot_content) {
+        Ok(_) => println!("Successfully wrote {}", dot_path),
+        Err(e) => eprintln!("Failed to write {}: {}", dot_path, e),
+    }
+}
+
+/// Write a text summary of the packing groups to a file.
+pub fn write_packing_summary(file_name: &str, packed_groups: &PackedGroups) {
+    let packing_summary = packed_groups
+        .iter()
+        .enumerate()
+        .map(|(idx, (_name, indices, types))| {
+            format!("Group {}: {:?}\n  Nodes: {:?}", idx, types, indices)
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+
+    let summary_path = format!("{}_packing.txt", file_name);
+    match std::fs::write(&summary_path, packing_summary) {
+        Ok(_) => println!("Successfully wrote {}", summary_path),
+        Err(e) => eprintln!("Failed to write {}: {}", summary_path, e),
+    }
+}
+
+/// Run CGRA placement on packed groups and print results.
+pub fn run_placement(
+    file_name: &str,
+    nodes: &NodeVec,
+    packed_groups: &PackedGroups,
+) -> crate::hwsim::passes::placer::PlacementResult {
+    run_placement_with_fabric(file_name, nodes, packed_groups, None)
+}
+
+pub fn run_placement_with_fabric(
+    file_name: &str,
+    nodes: &NodeVec,
+    packed_groups: &PackedGroups,
+    custom_fabric: Option<crate::hwsim::passes::placer::CgraFabric>,
+) -> crate::hwsim::passes::placer::PlacementResult {
+    use crate::hwsim::passes::placer::{
+        self, AnnealConfig, GroupInfo, PlacementProblem, PlacementResult, TileType,
+    };
+
+    // Determine per-group context and placement_group
+    let group_ctx: Vec<Option<usize>> = packed_groups.iter().map(|(_, nids, _)| {
+        nids.iter().filter_map(|&nid| nodes[nid].get_meta().context).next()
+    }).collect();
+    let group_pg: Vec<Option<usize>> = packed_groups.iter().map(|(_, nids, _)| {
+        nids.iter().filter_map(|&nid| nodes[nid].get_meta().placement_group).next()
+    }).collect();
+
+    let mut contexts: Vec<usize> = group_ctx.iter().filter_map(|c| *c).collect();
+    contexts.sort_unstable();
+    contexts.dedup();
+
+    let multi_context = contexts.len() > 1;
+
+    // For multi-context: place the context with the most groups (handles
+    // asymmetric programs), then assign co-located positions to others.
+    let primary_ctx = {
+        let mut ctx_counts: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+        for c in &group_ctx { if let Some(c) = c { *ctx_counts.entry(*c).or_default() += 1; } }
+        ctx_counts.into_iter().max_by_key(|&(_, count)| count).map(|(ctx, _)| ctx)
+    };
+
+    let (all_groups, all_connections) = placer::extract_problem(nodes, packed_groups);
+    let fabric = custom_fabric.unwrap_or_else(placer::default_fabric);
+
+    if !multi_context {
+        // Single-context path (original behavior)
+        let cluster_membership = placer::single_cluster(&all_groups);
+        let mut demand: std::collections::HashMap<TileType, usize> = std::collections::HashMap::new();
+        for g in &all_groups { *demand.entry(g.tile_type).or_insert(0) += 1; }
+
+        let type_counts = fabric.type_counts();
+        for (&ty, &need) in &demand {
+            if ty == TileType::Reserved { continue; }
+            let have = type_counts.get(&ty).copied().unwrap_or(0);
+            assert!(have >= need, "Fabric has {} {:?} tiles but {} groups need it", have, ty, need);
+        }
+
+        println!("\n========================================");
+        println!("CGRA Placement for {}", file_name);
+        println!("========================================");
+        println!("Fabric: {}x{} ({} tiles)", fabric.rows(), fabric.cols(), fabric.rows() * fabric.cols());
+        println!("Type demand: {:?}", demand);
+
+        let problem = PlacementProblem {
+            fabric: fabric.clone(),
+            groups: all_groups.clone(),
+            connections: all_connections,
+            cluster_membership,
+            co_location_sets: Vec::new(),
+            group_context: std::collections::HashMap::new(),
+            blocked_contexts: std::collections::HashMap::new(),
+        };
+        let config = AnnealConfig { max_seconds: 300.0, fixed_fabric: true, ..Default::default() };
+        let result = placer::anneal_with_config(&problem, &config);
+
+        let final_fabric = result.final_fabric.as_ref().unwrap_or(&fabric);
+        result.print_ascii(final_fabric, &all_groups);
+        let mut viz_problem = problem.clone();
+        viz_problem.fabric = final_fabric.clone();
+        result.print_congestion_heatmap(&viz_problem);
+        result.print_cost_history();
+        let base = file_name.replace(".pb", "");
+        result.write_cost_csv(&format!("{}_placement_cost.csv", base));
+        result.write_dot_files(&format!("{}_placement", base), &viz_problem);
+        return result;
+    }
+
+    // --- Multi-context joint placement ---
+    // All groups from all contexts are placed simultaneously.  Groups sharing
+    // a placement_group across contexts are co-located on the same tile.
+    // Different-context groups may share tiles (one per context per tile).
+    println!("\n========================================");
+    println!("CGRA Multi-Context Joint Placement for {}", file_name);
+    println!("========================================");
+    println!("Contexts: {:?}, {} total groups", contexts, all_groups.len());
+
+    let (co_location_sets, group_context_map) =
+        placer::build_co_location_from_contexts(nodes, packed_groups);
+
+    println!("Co-location sets: {}", co_location_sets.len());
+    for (i, set) in co_location_sets.iter().enumerate() {
+        let ctxs: Vec<_> = set.iter().filter_map(|&gid| group_context_map.get(&gid)).collect();
+        println!("  Set {}: groups={:?}, contexts={:?}", i, set, ctxs);
+    }
+
+    let blocked_contexts = placer::detect_cross_context_blocking(nodes, packed_groups, &group_context_map);
+
+    // Per-context demand check: each context must fit on the fabric
+    // independently, counting groups that block additional contexts as
+    // consuming a tile in those contexts too.
+    for &ctx in &contexts {
+        let mut demand: std::collections::HashMap<TileType, usize> = std::collections::HashMap::new();
+        for g in &all_groups {
+            let is_primary = group_context_map.get(&g.id) == Some(&ctx);
+            let blocks_ctx = blocked_contexts.get(&g.id).map_or(false, |s| s.contains(&ctx));
+            if is_primary || blocks_ctx {
+                *demand.entry(g.tile_type).or_insert(0) += 1;
+            }
+        }
+        let type_counts = fabric.type_counts();
+        for (&ty, &need) in &demand {
+            if ty == TileType::Reserved { continue; }
+            let have = type_counts.get(&ty).copied().unwrap_or(0);
+            assert!(have >= need, "Fabric has {} {:?} tiles but context {} needs {}", have, ty, ctx, need);
+        }
+    }
+    println!("Fabric: {}x{} ({} tiles)", fabric.rows(), fabric.cols(), fabric.rows() * fabric.cols());
+
+    let all_cluster = placer::cluster_membership_from_contexts(nodes, packed_groups);
+    if !blocked_contexts.is_empty() {
+        println!("Cross-context blocking: {} groups block additional contexts", blocked_contexts.len());
+        for (&gid, ctxs) in &blocked_contexts {
+            println!("  Group {}: blocks contexts {:?}", gid, ctxs);
+        }
+    }
+    let problem = PlacementProblem {
+        fabric: fabric.clone(),
+        groups: all_groups.clone(),
+        connections: all_connections.clone(),
+        cluster_membership: all_cluster,
+        co_location_sets,
+        group_context: group_context_map,
+        blocked_contexts,
+    };
+    let config = AnnealConfig { max_seconds: 300.0, fixed_fabric: true, ..Default::default() };
+    let result = placer::anneal_with_config(&problem, &config);
+
+    let final_fabric = result.final_fabric.as_ref().unwrap_or(&fabric);
+    result.print_ascii(final_fabric, &all_groups);
+
+    println!("\n=== Multi-context position assignment ===");
+    for gid in 0..packed_groups.len() {
+        let ctx = group_ctx[gid];
+        let pg = group_pg[gid];
+        let pos = result.state.pos.get(&gid);
+        println!("  Group {}: ctx={:?}, pg={:?}, pos={:?}", gid, ctx, pg, pos);
+    }
+
+    let base = file_name.replace(".pb", "");
+    let viz_problem = PlacementProblem {
+        fabric: final_fabric.clone(),
+        groups: all_groups.clone(),
+        connections: all_connections,
+        cluster_membership: placer::cluster_membership_from_contexts(nodes, packed_groups),
+        co_location_sets: problem.co_location_sets.clone(),
+        group_context: problem.group_context.clone(),
+        blocked_contexts: problem.blocked_contexts.clone(),
+    };
+    result.write_dot_files(&format!("{}_placement", base), &viz_problem);
+    result.write_cost_csv(&format!("{}_placement_cost.csv", base));
+
+    result
+}
+
+/// Generate templates and emit Bluespec code from packed groups.
+/// `placement` is optional — pass `None` to emit `tagged Invalid` for all groups.
+pub fn run_bluespec_codegen(
+    file_name: &str,
+    hardware_tile_size: usize,
+    nodes: &NodeVec,
+    packed_groups: &PackedGroups,
+    placement: Option<&std::collections::HashMap<usize, (usize, usize)>>,
+) {
+    use crate::hwsim::passes::{
+        packed_codegen::ConvertPackedToDynamicBluespecPass,
+        template_gen::GenerateTemplatesPass,
+    };
+
+    let empty = std::collections::HashMap::new();
+    let placement = placement.unwrap_or(&empty);
+
+    // Only regenerate templates when the packing changes
+    let tpl = GenerateTemplatesPass::new("");
+    tpl.run_if_changed_from_groups(packed_groups);
+
+    let mut packed_pass = ConvertPackedToDynamicBluespecPass::new(
+        hardware_tile_size,
+        file_name.replace(".pb", "").to_string() + "/",
+    );
+    packed_pass.convert_to_bluespec(nodes, packed_groups, placement);
+}
+
+
+#[cfg(test)]
+mod test {
+    use std::fs;
+
+    use prost::Message;
+
+    use super::*;
+
+    // ======== Dynamic Tiling (MoE) ========
+    #[test]
+    fn parse_and_compile_mixtral_dynamic() {
+        // let file_name = "hwsim_small_mixtral_dyn_timing_tile_size_graph2.pb";
+
+        let file_name = "examples/small_mixtral_dyn_tile_b64_1103.pb";
+        // parse_and_compile(file_name);
+        // let hwtile_size = 16;
+        parse_and_compile(file_name);
+    }
+    
+    #[test]
+    fn parse_and_compile_small_mixtral_16_static() {
+        // let file_name = "hwsim_small_mixtral_dyn_timing_tile_size_graph2.pb";
+
+        let file_name = "examples/small_mixtral_static_16_b64_1103.pb";
+        // parse_and_compile(file_name);
+        // let hwtile_size = 16;
+        parse_and_compile(file_name);
+    }
+
+    #[test]
+    fn parse_and_compile_small_mixtral_64_static() {
+        // let file_name = "hwsim_small_mixtral_dyn_timing_tile_size_graph2.pb";
+
+        let file_name = "examples/small_mixtral_static_64_b64_1103.pb";
+        // parse_and_compile(file_name);
+        // let hwtile_size = 16;
+        parse_and_compile(file_name);
+    }
+
+    #[test]
+    fn parse_and_compile_attention_dynamic_seq_length() {
+        // let file_name = "hwsim_small_mixtral_dyn_timing_tile_size_graph2.pb";
+        let file_name = "examples/attention_dynamic_seq_len.pb";
+        // parse_and_compile(file_name);
+        // let hwtile_size = 16;
+        parse_and_compile(file_name);
+    }
+
+    /// Writes `examples/attention_dynamic_seq_len_pre_downtile.dot` (graph after parse + streamify elimination, before downtiling).
+    #[test]
+    fn write_attention_dynamic_seq_len_pre_downtile_dot() {
+        use crate::hwsim::dot::graph_dot::DotGenerator;
+        let file_name = "examples/attention_dynamic_seq_len.pb";
+        let nodes = load_graph_before_downtile(file_name);
+        let out = "examples/attention_dynamic_seq_len_pre_downtile.dot";
+        DotGenerator::write_dot_graph(&nodes, None, out, false);
+        println!("Wrote {out}");
+    }
+
+    /// Writes `examples/attention_layernorm_pre_downtile.dot`.
+    #[test]
+    fn write_attention_layernorm_pre_downtile_dot() {
+        use crate::hwsim::dot::graph_dot::DotGenerator;
+        let file_name = "examples/attention_layernorm.pb";
+        let nodes = load_graph_before_downtile(file_name);
+        let out = "examples/attention_layernorm_pre_downtile.dot";
+        DotGenerator::write_dot_graph(&nodes, None, out, false);
+        println!("Wrote {out}");
+    }
+
+    /// Operator-level weakly-connected components in the protobuf (decoded with proto3 defaults).
+    /// Each edge is (producer_op_id, consumer_op_id) for a data/control reference.
+    #[test]
+    fn attention_pb_operator_graph_components() {
+        use prost::Message;
+        use step_perf_ir_proto::operation::OpType;
+        let buf = std::fs::read("examples/attention_dynamic_seq_len.pb").unwrap();
+        let g = ProgramGraph::decode(buf.as_slice()).unwrap();
+
+        let mut refs: Vec<(u32, u32)> = Vec::new();
+        for op in &g.operators {
+            let dst = op.id;
+            let mut add = |src: u32| {
+                refs.push((src, dst));
+            };
+            match &op.op_type {
+                Some(OpType::Unarymap(u)) => add(u.input_id),
+                Some(OpType::Binarymap(b)) => {
+                    add(b.input_id1);
+                    add(b.input_id2);
+                }
+                Some(OpType::Broadcast(b)) => add(b.input_id),
+                Some(OpType::Flatten(f)) => add(f.input_id),
+                Some(OpType::Reshape(r)) => add(r.input_id),
+                Some(OpType::ReshapePadStream(r)) => add(r.input_id),
+                Some(OpType::Accum(a)) => add(a.input_id),
+                Some(OpType::Promote(p)) => add(p.input_id),
+                Some(OpType::PromoteOuter(p)) => add(p.input_id),
+                Some(OpType::Bufferize(b)) => add(b.input_id),
+                Some(OpType::RepeatStatic(r)) => add(r.input_id),
+                Some(OpType::LinearOffChipLoad(_)) => {}
+                Some(OpType::RandomOffChipStore(s)) => {
+                    add(s.waddr_id);
+                    add(s.wdata_id);
+                }
+                Some(OpType::RandomOffChipLoad(r)) => add(r.raddr_id),
+                Some(OpType::OffChipStore(s)) => add(s.input_id),
+                Some(OpType::BinarymapAccum(a)) => {
+                    add(a.input_id1);
+                    add(a.input_id2);
+                }
+                Some(OpType::FlatPartition(p)) => {
+                    add(p.input_id);
+                    add(p.control_id);
+                }
+                Some(OpType::FlatReassemble(r)) => {
+                    for &id in &r.input_id_list {
+                        add(id);
+                    }
+                    add(r.control_id);
+                }
+                Some(OpType::Streamify(s)) => add(s.input_id),
+                Some(OpType::FlatmapFilterRowStreamify(s)) => {
+                    add(s.input_id);
+                    add(s.mask_id);
+                }
+                Some(OpType::DynStreamify(d)) => {
+                    add(d.input_id);
+                    add(d.ref_id);
+                }
+                Some(OpType::SelectGen(_)) | Some(OpType::MetadataGen(_)) => {}
+                Some(OpType::LinearOffChipLoadRef(l)) => add(l.ref_id),
+                Some(OpType::ExpandRef(e)) => {
+                    add(e.input_id);
+                    add(e.ref_id);
+                }
+                Some(OpType::FlatmapCounter(f)) => add(f.input_id),
+                Some(OpType::RepeatRef(r)) => {
+                    add(r.input_id);
+                    add(r.ref_id);
+                }
+                Some(OpType::DynLinearOffChipLoad(_)) => {}
+                Some(OpType::DynOffChipStore(s)) => add(s.input_id),
+                Some(OpType::RetileStreamify(_)) => {}
+                Some(OpType::PrinterContext(p)) => add(p.input_id),
+                Some(OpType::ConsumerContext(c)) => add(c.input_id),
+                Some(OpType::EagerMerge(em)) => {
+                    for &id in &em.input_id_list {
+                        add(id);
+                    }
+                }
+                Some(OpType::ExpertAddrGen(_))
+                | Some(OpType::Parallelize(_))
+                | Some(OpType::CacheReadAddrGen(_))
+                | Some(OpType::FilterLastTile(_))
+                | Some(OpType::StaticReassemble(_)) => {}
+                None => {}
+            }
+        }
+
+        // DSU on op ids 0..=max_id
+        let max_id = g.operators.iter().map(|o| o.id).max().unwrap_or(0) as usize;
+        let mut parent: Vec<usize> = (0..=max_id).collect();
+        fn find(p: &mut [usize], mut x: usize) -> usize {
+            while p[x] != x {
+                p[x] = p[p[x]];
+                x = p[x];
+            }
+            x
+        }
+        fn union(p: &mut [usize], a: usize, b: usize) {
+            let (ra, rb) = (find(p, a), find(p, b));
+            if ra != rb {
+                p[ra] = rb;
+            }
+        }
+        for &(a, b) in &refs {
+            let (a, b) = (a as usize, b as usize);
+            if a <= max_id && b <= max_id {
+                union(&mut parent, a, b);
+            }
+        }
+        let mut sz: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+        for i in 0..=max_id {
+            *sz.entry(find(&mut parent, i)).or_insert(0) += 1;
+        }
+        let mut comps: Vec<usize> = sz.values().copied().collect();
+        comps.sort_by(|a, b| b.cmp(a));
+        println!(
+            "attention_dynamic_seq_len.pb: {} ops (max id {}), operator-level WCC sizes: {:?}",
+            g.operators.len(),
+            max_id,
+            comps
+        );
+    }
+
+    #[test]
+    fn parse_and_compile_simple_gemm() {
+        // cargo test --package hwsim --lib -- simple_step_perf_parser::test::parse_and_compile_simple_gemm --exact --show-output
+        let file_name = "examples/simple_gemm_hwsim_1103.pb";
+        parse_and_compile(file_name);
+    }
+
+    #[test]
+    fn parse_and_compile_paper_example() {
+        // cargo test --package hwsim --lib -- simple_step_perf_parser::test::parse_and_compile_simple_gemm --exact --show-output
+        let file_name = "examples/simple_plot_example.pb";
+        parse_and_compile(file_name);
+    }
+
+    #[test]
+    fn parse_and_compile_partition() {
+        // cargo test --package hwsim --lib -- simple_step_perf_parser::test::parse_and_compile_partition --exact --show-output
+        let file_name = "examples/simple_partition_1101.pb";
+        parse_and_compile(file_name);
+    }
+
+    #[test]
+    fn parse_and_compile_reassemble() {
+        // cargo test --package hwsim --lib -- simple_step_perf_parser::test::parse_and_compile_reassemble --exact --show-output
+        let file_name = "examples/simple_reassemble_1101.pb";
+        parse_and_compile(file_name);
+    }
+
+    #[test]
+    fn parse_and_compile_attention_layernorm() {
+        // cargo test --package hwsim --lib -- simple_step_perf_parser::test::parse_and_compile_attention_layernorm --exact --show-output
+        // Note: attention+layernorm at par_factor=4 exceeds single-context fabric capacity.
+        // This test validates parsing through packing; placement requires extra context buffers.
+        let file_name = "examples/attention_layernorm.pb";
+
+        let nodes = prepare_graph_for_packing(file_name);
+
+        {
+            use crate::hwsim::dot::graph_dot::DotGenerator;
+            DotGenerator::write_dot_graph(&nodes, None, &format!("{}.dot", file_name), false);
+        }
+
+        let (nodes, packed_groups) =
+            run_packing(nodes, "packing_sweep_results_multi_detailed.csv");
+        write_packing_dot(file_name, &nodes, &packed_groups);
+        write_packing_summary(file_name, &packed_groups);
+        println!("Attention+layernorm: parsed, downtiled, and packed successfully ({} groups)", packed_groups.len());
+    }
+
+    #[test]
+    fn compile_parallel_gemm_par2() {
+        // cargo test --package hwsim --lib -- simple_step_perf_parser::test::compile_parallel_gemm_par2 --exact --show-output
+        use dam::channel::ChannelID;
+        use crate::hwsim::{
+            graph::{
+                function::{BaseOp, Operation, TypelessFunction, ValueType},
+                nodes::{AddressReader, AddressWriter, Map, Node},
+                tile::SymTileDim,
+            },
+            passes::downtiler::Downtiler,
+            scalar::Scalar,
+        };
+
+        let hardware_tile_size = 16;
+        let par_factor = 2;
+        let output_name = "examples/parallel_gemm_par2.pb";
+
+        // A: logical tile [32, 16] (M=32, K=16), just 2 tiles in batch dim
+        let in_a = ChannelID::new();
+        let out_a = ChannelID::new();
+        let a = AddressReader::new_with_tile_size(
+            in_a,
+            out_a,
+            0,
+            [SymTileDim::Static(32), SymTileDim::Static(16)],
+            vec![SymTileDim::Static(2)],
+            vec![SymTileDim::Static(1)],
+            vec![SymTileDim::Static(2)],
+            false,
+            Scalar::FP32(0.0),
+        );
+
+        // B: logical tile [32, 16] (N=32, K=16), just 2 tiles in batch dim
+        let in_b = ChannelID::new();
+        let out_b = ChannelID::new();
+        let b = AddressReader::new_with_tile_size(
+            in_b,
+            out_b,
+            1,
+            [SymTileDim::Static(32), SymTileDim::Static(16)],
+            vec![SymTileDim::Static(2)],
+            vec![SymTileDim::Static(1)],
+            vec![SymTileDim::Static(2)],
+            false,
+            Scalar::FP32(0.0),
+        );
+
+        // MatmulT: C = A * B^T, output tile [32, 32]
+        let out_c = ChannelID::new();
+        let matmul = Map::new_with_tile_size(
+            vec![out_a, out_b],
+            out_c,
+            TypelessFunction {
+                operations: vec![(
+                    Operation::MatmulT(
+                        BaseOp::Variable(0, ValueType::Float),
+                        BaseOp::Variable(1, ValueType::Float),
+                    ),
+                    vec![0],
+                )],
+                n_inputs: 2,
+                n_outputs: 1,
+            },
+            [SymTileDim::Static(32), SymTileDim::Static(32)],
+        );
+
+        // Writer for C
+        let out_final = ChannelID::new();
+        let writer = AddressWriter::new_with_tile_size(
+            out_c,
+            out_final,
+            2,
+            [SymTileDim::Static(32), SymTileDim::Static(32)],
+            vec![SymTileDim::Static(2)],
+            Scalar::FP32(0.0),
+        );
+
+        let nodes: Vec<Box<dyn Node>> = vec![
+            Box::new(a),
+            Box::new(b),
+            Box::new(matmul),
+            Box::new(writer),
+        ];
+
+        // Downtile with par_factor=2
+        let mut nodes = Downtiler::downtile(nodes, hardware_tile_size, par_factor);
+
+        nodes = SiluToExpPass::run(nodes);
+        nodes = ExpToTaylorPass::run(nodes);
+        let max_fan = 3;
+        nodes = PartitionToTreePass::run(nodes, max_fan);
+        nodes = ReassembleToTreePass::run(nodes, max_fan);
+        nodes = BroadcastToTreePass::run(nodes, max_fan);
+
+        {
+            use crate::hwsim::dot::graph_dot::DotGenerator;
+            DotGenerator::write_dot_graph(
+                &nodes,
+                None,
+                &format!("{}_after_downtile.dot", output_name),
+                false,
+            );
+        }
+
+        let (nodes, packed_groups) =
+            run_packing(nodes, "packing_sweep_results_multi_detailed.csv");
+
+        write_packing_dot(output_name, &nodes, &packed_groups);
+        write_packing_summary(output_name, &packed_groups);
+
+        let placement = run_placement(output_name, &nodes, &packed_groups);
+
+        run_bluespec_codegen(output_name, hardware_tile_size, &nodes, &packed_groups, Some(&placement.state.pos));
+
+        println!("Parallel GEMM par2 compiled successfully!");
+        println!("BSV output: examples/parallel_gemm_par2/PackedConfigs.bsv");
+    }
+
+    /// Build a chain of `n_gemms` serial GEMMs, downtile with `par_factor`,
+    /// and run cleanup passes.  Returns the ready-to-pack node vec.
+    fn build_gemm_chain(
+        n_gemms: usize,
+        par_factor: usize,
+        hardware_tile_size: usize,
+        output_name: &str,
+    ) -> NodeVec {
+        use dam::channel::ChannelID;
+        use crate::hwsim::{
+            graph::{
+                function::{BaseOp, Operation, TypelessFunction, ValueType},
+                nodes::{AddressReader, AddressWriter, Map, Node},
+                tile::SymTileDim,
+            },
+            passes::downtiler::Downtiler,
+            scalar::Scalar,
+        };
+
+        let spatial = par_factor * hardware_tile_size;
+        let tile = SymTileDim::Static(spatial);
+        let k_first = SymTileDim::Static(hardware_tile_size);
+        let batch = vec![SymTileDim::Static(2)];
+        let stride = vec![SymTileDim::Static(1)];
+        let out_shape = vec![SymTileDim::Static(2)];
+
+        let mut nodes: Vec<Box<dyn Node>> = Vec::new();
+
+        let in_a = ChannelID::new();
+        let out_a = ChannelID::new();
+        nodes.push(Box::new(AddressReader::new_with_tile_size(
+            in_a, out_a, 0,
+            [tile.clone(), k_first.clone()],
+            batch.clone(), stride.clone(), out_shape.clone(),
+            false, Scalar::FP32(0.0),
+        )));
+
+        let mut prev_output = out_a;
+
+        for i in 0..n_gemms {
+            let in_b = ChannelID::new();
+            let out_b = ChannelID::new();
+            let b_k = if i == 0 { k_first.clone() } else { tile.clone() };
+            nodes.push(Box::new(AddressReader::new_with_tile_size(
+                in_b, out_b, i + 1,
+                [tile.clone(), b_k],
+                batch.clone(), stride.clone(), out_shape.clone(),
+                false, Scalar::FP32(0.0),
+            )));
+
+            let out_c = ChannelID::new();
+            nodes.push(Box::new(Map::new_with_tile_size(
+                vec![prev_output, out_b],
+                out_c,
+                TypelessFunction {
+                    operations: vec![(
+                        Operation::MatmulT(
+                            BaseOp::Variable(0, ValueType::Float),
+                            BaseOp::Variable(1, ValueType::Float),
+                        ),
+                        vec![0],
+                    )],
+                    n_inputs: 2,
+                    n_outputs: 1,
+                },
+                [tile.clone(), tile.clone()],
+            )));
+
+            prev_output = out_c;
+        }
+
+        let out_final = ChannelID::new();
+        nodes.push(Box::new(AddressWriter::new_with_tile_size(
+            prev_output, out_final,
+            n_gemms + 1,
+            [tile.clone(), tile.clone()],
+            batch.clone(),
+            Scalar::FP32(0.0),
+        )));
+
+        let mut nodes = Downtiler::downtile(nodes, hardware_tile_size, par_factor);
+
+        nodes = SiluToExpPass::run(nodes);
+        nodes = ExpToTaylorPass::run(nodes);
+        let max_fan = 3;
+        nodes = PartitionToTreePass::run(nodes, max_fan);
+        nodes = ReassembleToTreePass::run(nodes, max_fan);
+        nodes = BroadcastToTreePass::run(nodes, max_fan);
+
+        {
+            use crate::hwsim::dot::graph_dot::DotGenerator;
+            DotGenerator::write_dot_graph(
+                &nodes, None,
+                &format!("{}_after_downtile.dot", output_name),
+                false,
+            );
+        }
+
+        nodes
+    }
+
+    #[test]
+    fn build_gemm_programs_dot() {
+        // cargo test --package hwsim --lib -- simple_step_perf_parser::test::build_gemm_programs_dot --exact --show-output
+        let hardware_tile_size = 16;
+
+        println!("=== Building Program A: 4-GEMM chain, par_factor=2 ===");
+        let _nodes_a = build_gemm_chain(4, 2, hardware_tile_size, "examples/gemm_chain_4x_par2");
+
+        println!("\n=== Building Program B: single GEMM, par_factor=4 ===");
+        let _nodes_b = build_gemm_chain(1, 4, hardware_tile_size, "examples/gemm_single_par4");
+
+        println!("\nDOT files written. Convert with dot -Tpdf.");
+    }
+
+    #[test]
+    fn co_optimize_gemm_fabric_16() {
+        // cargo test --package hwsim --lib -- simple_step_perf_parser::test::co_optimize_gemm_fabric_16 --exact --show-output
+        use crate::hwsim::passes::placer::{
+            self, AnnealConfig, CgraFabric, PlacementProblem, TileType,
+        };
+        use TileType::*;
+        use std::collections::HashMap;
+
+        let hardware_tile_size = 16;
+
+        // --- Program A: 4 serial GEMMs, par_factor=2 ---
+        println!("=== Building Program A: 4-GEMM chain, par_factor=2 ===");
+        let nodes_a = build_gemm_chain(4, 2, hardware_tile_size, "examples/gemm_chain_4x_par2.pb");
+        let (nodes_a, groups_a) = run_packing(nodes_a, "packing_sweep_results_multi_detailed.csv");
+        write_packing_summary("examples/gemm_chain_4x_par2.pb", &groups_a);
+
+        // --- Program B: 1 GEMM, par_factor=4 ---
+        println!("\n=== Building Program B: single GEMM, par_factor=4 ===");
+        let nodes_b = build_gemm_chain(1, 4, hardware_tile_size, "examples/gemm_single_par4.pb");
+        let (nodes_b, groups_b) = run_packing(nodes_b, "packing_sweep_results_multi_detailed.csv");
+        write_packing_summary("examples/gemm_single_par4.pb", &groups_b);
+
+        let (grps_a, conns_a) = placer::extract_problem(&nodes_a, &groups_a);
+        let (grps_b, conns_b) = placer::extract_problem(&nodes_b, &groups_b);
+
+        let mut demand_a: HashMap<TileType, usize> = HashMap::new();
+        for g in &grps_a { *demand_a.entry(g.tile_type).or_default() += 1; }
+        let mut demand_b: HashMap<TileType, usize> = HashMap::new();
+        for g in &grps_b { *demand_b.entry(g.tile_type).or_default() += 1; }
+        println!("\nProgram A: {} groups, {} connections — {:?}", grps_a.len(), conns_a.len(), demand_a);
+        println!("Program B: {} groups, {} connections — {:?}", grps_b.len(), conns_b.len(), demand_b);
+
+        // Build initial fabric: square 9x9 = 81 tiles
+        let tile_types = [IO, CU, MU, MMU, PMU];
+        let grid_side = 9usize;
+        let total_tiles = grid_side * grid_side;
+        let mut min_needed: HashMap<TileType, usize> = HashMap::new();
+        for &ty in &tile_types {
+            let na = demand_a.get(&ty).copied().unwrap_or(0);
+            let nb = demand_b.get(&ty).copied().unwrap_or(0);
+            min_needed.insert(ty, na.max(nb));
+        }
+        let needed_sum: usize = min_needed.values().sum();
+        assert!(needed_sum <= total_tiles,
+            "Need {} tiles but only have {}", needed_sum, total_tiles);
+        let spare = total_tiles - needed_sum;
+        println!("\nSquare chip: {}x{} = {} tiles", grid_side, grid_side, total_tiles);
+        println!("Min tiles per type (max across programs): {:?}", min_needed);
+        println!("Spare tiles to distribute: {}", spare);
+
+        let mut flat_tiles: Vec<TileType> = Vec::with_capacity(total_tiles);
+        for &ty in &tile_types {
+            let n = min_needed[&ty];
+            flat_tiles.extend(std::iter::repeat(ty).take(n));
+        }
+        for i in 0..spare {
+            flat_tiles.push(tile_types[i % tile_types.len()]);
+        }
+        let grid: Vec<Vec<TileType>> = flat_tiles.chunks(grid_side)
+            .map(|chunk| chunk.to_vec())
+            .collect();
+        let fabric = CgraFabric::new(grid);
+        println!("Fabric: {}x{} = {} tiles", fabric.rows(), fabric.cols(),
+            fabric.rows() * fabric.cols());
+        let mut type_counts_init: HashMap<TileType, usize> = HashMap::new();
+        for row in &fabric.grid {
+            for &ty in row { *type_counts_init.entry(ty).or_default() += 1; }
+        }
+        println!("Initial distribution: {:?}", type_counts_init);
+
+        // Build a PlacementProblem per program, sharing the same initial fabric
+        let prob_a = PlacementProblem {
+            fabric: fabric.clone(),
+            groups: grps_a.clone(),
+            connections: conns_a.clone(),
+            cluster_membership: placer::single_cluster(&grps_a),
+            co_location_sets: Vec::new(),
+            group_context: HashMap::new(),
+            blocked_contexts: HashMap::new(),
+        };
+        let prob_b = PlacementProblem {
+            fabric: fabric.clone(),
+            groups: grps_b.clone(),
+            connections: conns_b.clone(),
+            cluster_membership: placer::single_cluster(&grps_b),
+            co_location_sets: Vec::new(),
+            group_context: HashMap::new(),
+            blocked_contexts: HashMap::new(),
+        };
+
+        let config = AnnealConfig {
+            max_seconds: 300.0,
+            fixed_fabric: false,
+            ..Default::default()
+        };
+
+        let result = placer::multi_program_co_optimize(
+            &fabric,
+            &[prob_a.clone(), prob_b.clone()],
+            &config,
+        );
+
+        // Print final fabric in detail
+        println!("\nFinal fabric ({} rows x {} cols):",
+            result.final_fabric.rows(), result.final_fabric.cols());
+        for (r, row) in result.final_fabric.grid.iter().enumerate() {
+            let row_str: Vec<&str> = row.iter().map(|t| t.short_name()).collect();
+            println!("  row {:2}: {}", r, row_str.join("  "));
+        }
+
+        let mut type_counts: HashMap<TileType, usize> = HashMap::new();
+        for row in &result.final_fabric.grid {
+            for &ty in row { *type_counts.entry(ty).or_default() += 1; }
+        }
+        println!("\nTile distribution: {:?}", type_counts);
+
+        // Final placement on best fabric for each program (30s each)
+        println!("\n--- Final placement on optimized fabric ---");
+        for (label, grps, conns) in [("ProgramA_4xGEMM_par2", &grps_a, &conns_a),
+                                     ("ProgramB_1xGEMM_par4", &grps_b, &conns_b)] {
+            let cluster = placer::single_cluster(grps);
+            let problem = PlacementProblem {
+                fabric: result.final_fabric.clone(),
+                groups: grps.clone(),
+                connections: conns.clone(),
+                cluster_membership: cluster,
+                co_location_sets: Vec::new(),
+                group_context: HashMap::new(),
+                blocked_contexts: HashMap::new(),
+            };
+            let cfg = AnnealConfig {
+                max_seconds: 30.0,
+                fixed_fabric: true,
+                ..Default::default()
+            };
+            let pr = placer::anneal_with_config(&problem, &cfg);
+            pr.print_ascii(&result.final_fabric, grps);
+            pr.write_dot_files(
+                &format!("examples/coopt_gemm_16_{}", label),
+                &problem,
+            );
+            println!("{}: initial={:.0}, final={:.0}", label, pr.initial_cost, pr.cost);
+        }
+    }
+
+    #[test]
+    fn compile_simple_gemm_8x8x8() {
+        // cargo test --package hwsim --lib -- simple_step_perf_parser::test::compile_simple_gemm_8x8x8 --exact --show-output
+        use dam::channel::ChannelID;
+        use crate::hwsim::{
+            graph::{
+                function::{BaseOp, Operation, TypelessFunction, ValueType},
+                nodes::{AddressReader, AddressWriter, Map, Node},
+                tile::SymTileDim,
+            },
+            passes::downtiler::Downtiler,
+            scalar::Scalar,
+        };
+
+        let hardware_tile_size = 8;
+        let par_factor = 2;
+        let output_name = "examples/simple_gemm_8x8x8_par2";
+
+        // GEMM: C[16,16] = A[16,16] * B[16,16]^T → tiled into 8x8 hw tiles
+        // A: [M, K] = [16, 16] → 2x2 hw tiles
+        let in_a = ChannelID::new();
+        let out_a = ChannelID::new();
+        let a = AddressReader::new_with_tile_size(
+            in_a,
+            out_a,
+            0,
+            [SymTileDim::Static(16), SymTileDim::Static(16)],
+            vec![SymTileDim::Static(1)],
+            vec![SymTileDim::Static(1)],
+            vec![SymTileDim::Static(1)],
+            false,
+            Scalar::FP32(0.0),
+        );
+
+        // B: [N, K] = [16, 16] → 2x2 hw tiles
+        let in_b = ChannelID::new();
+        let out_b = ChannelID::new();
+        let b = AddressReader::new_with_tile_size(
+            in_b,
+            out_b,
+            1,
+            [SymTileDim::Static(16), SymTileDim::Static(16)],
+            vec![SymTileDim::Static(1)],
+            vec![SymTileDim::Static(1)],
+            vec![SymTileDim::Static(1)],
+            false,
+            Scalar::FP32(0.0),
+        );
+
+        // MatmulT: C = A * B^T, output [M, N] = [16, 16] → 2x2 hw tiles
+        let out_c = ChannelID::new();
+        let matmul = Map::new_with_tile_size(
+            vec![out_a, out_b],
+            out_c,
+            TypelessFunction {
+                operations: vec![(
+                    Operation::MatmulT(
+                        BaseOp::Variable(0, ValueType::Float),
+                        BaseOp::Variable(1, ValueType::Float),
+                    ),
+                    vec![0],
+                )],
+                n_inputs: 2,
+                n_outputs: 1,
+            },
+            [SymTileDim::Static(16), SymTileDim::Static(16)],
+        );
+
+        // Writer for C: [M, N] = [16, 16]
+        let out_final = ChannelID::new();
+        let writer = AddressWriter::new_with_tile_size(
+            out_c,
+            out_final,
+            2,
+            [SymTileDim::Static(16), SymTileDim::Static(16)],
+            vec![SymTileDim::Static(1)],
+            Scalar::FP32(0.0),
+        );
+
+        let nodes: Vec<Box<dyn Node>> = vec![
+            Box::new(a),
+            Box::new(b),
+            Box::new(matmul),
+            Box::new(writer),
+        ];
+
+        let mut nodes = Downtiler::downtile(nodes, hardware_tile_size, par_factor);
+
+        nodes = SiluToExpPass::run(nodes);
+        nodes = ExpToTaylorPass::run(nodes);
+        let max_fan = 3;
+        nodes = PartitionToTreePass::run(nodes, max_fan);
+        nodes = ReassembleToTreePass::run(nodes, max_fan);
+        nodes = BroadcastToTreePass::run(nodes, max_fan);
+
+        {
+            use crate::hwsim::dot::graph_dot::DotGenerator;
+            DotGenerator::write_dot_graph(
+                &nodes,
+                None,
+                &format!("{}.dot", output_name),
+                false,
+            );
+        }
+
+        let (nodes, packed_groups) =
+            run_packing(nodes, "packing_sweep_results_multi_detailed.csv");
+
+        write_packing_dot(output_name, &nodes, &packed_groups);
+        write_packing_summary(output_name, &packed_groups);
+
+        let placement = run_placement(output_name, &nodes, &packed_groups);
+        run_bluespec_codegen(output_name, hardware_tile_size, &nodes, &packed_groups, Some(&placement.state.pos));
+
+        println!("Simple GEMM 8x8x8 par2 compiled successfully!");
+        println!("BSV output: examples/simple_gemm_8x8x8_par2/PackedConfigs.bsv");
+    }
+
+    #[test]
+    fn compile_swiglu_par1() {
+        // cargo test --package hwsim --lib -- simple_step_perf_parser::test::compile_swiglu_par1 --exact --show-output
+        use dam::channel::ChannelID;
+        use crate::hwsim::{
+            graph::{
+                function::{BaseOp, Operation, TypelessFunction, ValueType},
+                nodes::{Accum, AddressReader, AddressWriter, Broadcast, Map, Node, Promote},
+                tile::SymTileDim,
+            },
+            passes::downtiler::Downtiler,
+            scalar::Scalar,
+        };
+
+        let hardware_tile_size = 16;
+        let par_factor = 1;
+        let output_name = "examples/swiglu_par1";
+
+        // Match step_paper.rs dimensions exactly
+        let b = 64usize;
+        let d = 256usize;
+        let d_ff = 512usize;
+        let tile_b = 16usize;
+        let tile_inter = 16usize;
+
+        let s = |v: usize| SymTileDim::Static(v);
+
+        // Old working convention (commit 2f52874): last-2 dims are [K, M/N]
+        // x:      [1, b/tile_b, d_ff/tile_inter, 1, d, tile_b]  → crop → [d, tile_b]
+        // W_gate: [1, b/tile_b, d_ff/tile_inter, 1, d, tile_inter] → crop → [d, tile_inter]
+        // matmul: [1, b/tile_b, d_ff/tile_inter, 1, tile_inter, tile_b] → crop → [tile_inter, tile_b]
+        // accum:  [1, b/tile_b, d_ff/tile_inter, tile_inter, tile_b] → crop → [tile_inter, tile_b]
+
+        // --- Load x ---
+        let in_x = ChannelID::new();
+        let out_x = ChannelID::new();
+        let load_x = AddressReader::new_with_tile_size(
+            in_x, out_x, 0,
+            [s(d), s(tile_b)],
+            vec![s(1), s(b / tile_b), s(d_ff / tile_inter), s(1)],
+            vec![s(1), s(b / tile_b), s(d_ff / tile_inter), s(1)],
+            vec![s(1), s(b / tile_b), s(d_ff / tile_inter), s(1)],
+            false,
+            Scalar::FP32(0.0),
+        );
+
+        // --- Broadcast x ---
+        let bc_out_gate = ChannelID::new();
+        let bc_out_up = ChannelID::new();
+        let broadcast_x = Broadcast::new_with_tile_size(
+            out_x,
+            vec![bc_out_gate, bc_out_up],
+            Downtiler::crop_shape(&[s(1), s(b / tile_b), s(d_ff / tile_inter), s(1), s(d), s(tile_b)]),
+        );
+
+        // --- Load W_gate ---
+        let in_wg = ChannelID::new();
+        let out_wg = ChannelID::new();
+        let load_w_gate = AddressReader::new_with_tile_size(
+            in_wg, out_wg, 1,
+            [s(d), s(tile_inter)],
+            vec![s(1), s(b / tile_b), s(d_ff / tile_inter), s(1)],
+            vec![s(1), s(b / tile_b), s(d_ff / tile_inter), s(1)],
+            vec![s(1), s(b / tile_b), s(d_ff / tile_inter), s(1)],
+            true,
+            Scalar::FP32(0.0),
+        );
+
+        // --- Load W_up ---
+        let in_wu = ChannelID::new();
+        let out_wu = ChannelID::new();
+        let load_w_up = AddressReader::new_with_tile_size(
+            in_wu, out_wu, 2,
+            [s(d), s(tile_inter)],
+            vec![s(1), s(b / tile_b), s(d_ff / tile_inter), s(1)],
+            vec![s(1), s(b / tile_b), s(d_ff / tile_inter), s(1)],
+            vec![s(1), s(b / tile_b), s(d_ff / tile_inter), s(1)],
+            true,
+            Scalar::FP32(0.0),
+        );
+
+        // --- Gate matmul: x @ W_gate^T ---
+        let gate_matmul_out = ChannelID::new();
+        let gate_matmul = Map::new_with_tile_size(
+            vec![bc_out_gate, out_wg],
+            gate_matmul_out,
+            TypelessFunction {
+                operations: vec![(
+                    Operation::MatmulT(
+                        BaseOp::Variable(0, ValueType::Float),
+                        BaseOp::Variable(1, ValueType::Float),
+                    ),
+                    vec![0],
+                )],
+                n_inputs: 2,
+                n_outputs: 1,
+            },
+            Downtiler::crop_shape(&[s(1), s(b / tile_b), s(d_ff / tile_inter), s(1), s(tile_inter), s(tile_b)]),
+        );
+        let gate_accum_out = ChannelID::new();
+        let gate_accum = Accum::new_with_tile_size(
+            vec![gate_matmul_out],
+            gate_accum_out,
+            TypelessFunction {
+                operations: vec![(
+                    Operation::Add(
+                        BaseOp::Variable(0, ValueType::Float),
+                        BaseOp::Variable(1, ValueType::Float),
+                    ),
+                    vec![0],
+                )],
+                n_inputs: 2,
+                n_outputs: 1,
+            },
+            1,
+            Scalar::FP32(0.0),
+            Downtiler::crop_shape(&[s(1), s(b / tile_b), s(d_ff / tile_inter), s(tile_inter), s(tile_b)]),
+        );
+
+        // --- Up matmul: x @ W_up^T ---
+        let up_matmul_out = ChannelID::new();
+        let up_matmul = Map::new_with_tile_size(
+            vec![bc_out_up, out_wu],
+            up_matmul_out,
+            TypelessFunction {
+                operations: vec![(
+                    Operation::MatmulT(
+                        BaseOp::Variable(0, ValueType::Float),
+                        BaseOp::Variable(1, ValueType::Float),
+                    ),
+                    vec![0],
+                )],
+                n_inputs: 2,
+                n_outputs: 1,
+            },
+            Downtiler::crop_shape(&[s(1), s(b / tile_b), s(d_ff / tile_inter), s(1), s(tile_inter), s(tile_b)]),
+        );
+        let up_accum_out = ChannelID::new();
+        let up_accum = Accum::new_with_tile_size(
+            vec![up_matmul_out],
+            up_accum_out,
+            TypelessFunction {
+                operations: vec![(
+                    Operation::Add(
+                        BaseOp::Variable(0, ValueType::Float),
+                        BaseOp::Variable(1, ValueType::Float),
+                    ),
+                    vec![0],
+                )],
+                n_inputs: 2,
+                n_outputs: 1,
+            },
+            1,
+            Scalar::FP32(0.0),
+            Downtiler::crop_shape(&[s(1), s(b / tile_b), s(d_ff / tile_inter), s(tile_inter), s(tile_b)]),
+        );
+
+        // --- SiLU on gate path ---
+        let silu_out = ChannelID::new();
+        let silu = Map::new_with_tile_size(
+            vec![gate_accum_out],
+            silu_out,
+            TypelessFunction {
+                operations: vec![(
+                    Operation::Silu(BaseOp::Variable(0, ValueType::Float)),
+                    vec![0],
+                )],
+                n_inputs: 1,
+                n_outputs: 1,
+            },
+            Downtiler::crop_shape(&[s(1), s(b / tile_b), s(d_ff / tile_inter), s(1), s(tile_inter), s(tile_b)]),
+        );
+
+        // --- Element-wise multiply: SiLU(gate) * up ---
+        let mul_out = ChannelID::new();
+        let mul = Map::new_with_tile_size(
+            vec![silu_out, up_accum_out],
+            mul_out,
+            TypelessFunction {
+                operations: vec![(
+                    Operation::Mul(
+                        BaseOp::Variable(0, ValueType::Float),
+                        BaseOp::Variable(1, ValueType::Float),
+                    ),
+                    vec![0],
+                )],
+                n_inputs: 2,
+                n_outputs: 1,
+            },
+            Downtiler::crop_shape(&[s(1), s(b / tile_b), s(d_ff / tile_inter), s(1), s(tile_inter), s(tile_b)]),
+        );
+
+        // --- Promote for down projection ---
+        let promote_out = ChannelID::new();
+        let promote = Promote::new_with_tile_size(
+            mul_out,
+            promote_out,
+            1,
+            Downtiler::crop_shape(&[s(1), s(b / tile_b), s(1), s(d_ff / tile_inter), s(tile_inter), s(tile_b)]),
+        );
+
+        // --- Load W_down ---
+        let in_wd = ChannelID::new();
+        let out_wd = ChannelID::new();
+        let load_w_down = AddressReader::new_with_tile_size(
+            in_wd, out_wd, 3,
+            [s(d), s(tile_inter)],
+            vec![s(1), s(b / tile_b), s(1), s(d_ff / tile_inter)],
+            vec![s(1), s(b / tile_b), s(1), s(d_ff / tile_inter)],
+            vec![s(1), s(b / tile_b), s(1), s(d_ff / tile_inter)],
+            true,
+            Scalar::FP32(0.0),
+        );
+
+        // --- Down matmul: W_down @ promote^T (W_down as input[0] to match old convention) ---
+        let down_matmul_out = ChannelID::new();
+        let down_matmul = Map::new_with_tile_size(
+            vec![out_wd, promote_out],
+            down_matmul_out,
+            TypelessFunction {
+                operations: vec![(
+                    Operation::MatmulT(
+                        BaseOp::Variable(0, ValueType::Float),
+                        BaseOp::Variable(1, ValueType::Float),
+                    ),
+                    vec![0],
+                )],
+                n_inputs: 2,
+                n_outputs: 1,
+            },
+            Downtiler::crop_shape(&[s(1), s(b / tile_b), s(1), s(d_ff / tile_inter), s(d), s(tile_b)]),
+        );
+        let down_accum_out = ChannelID::new();
+        let down_accum = Accum::new_with_tile_size(
+            vec![down_matmul_out],
+            down_accum_out,
+            TypelessFunction {
+                operations: vec![(
+                    Operation::Add(
+                        BaseOp::Variable(0, ValueType::Float),
+                        BaseOp::Variable(1, ValueType::Float),
+                    ),
+                    vec![0],
+                )],
+                n_inputs: 2,
+                n_outputs: 1,
+            },
+            1,
+            Scalar::FP32(0.0),
+            Downtiler::crop_shape(&[s(1), s(b / tile_b), s(1), s(d), s(tile_b)]),
+        );
+
+        // --- Store output ---
+        let out_final = ChannelID::new();
+        let writer = AddressWriter::new_with_tile_size(
+            down_accum_out,
+            out_final,
+            4,
+            Downtiler::crop_shape(&[s(1), s(b / tile_b), s(1), s(d), s(tile_b)]),
+            vec![s(1), s(b / tile_b), s(1)],
+            Scalar::FP32(0.0),
+        );
+
+        let nodes: Vec<Box<dyn Node>> = vec![
+            Box::new(load_x),
+            Box::new(broadcast_x),
+            Box::new(load_w_gate),
+            Box::new(load_w_up),
+            Box::new(gate_matmul),
+            Box::new(gate_accum),
+            Box::new(up_matmul),
+            Box::new(up_accum),
+            Box::new(silu),
+            Box::new(mul),
+            Box::new(promote),
+            Box::new(load_w_down),
+            Box::new(down_matmul),
+            Box::new(down_accum),
+            Box::new(writer),
+        ];
+
+        // Downtile
+        let mut nodes = Downtiler::downtile(nodes, hardware_tile_size, par_factor);
+
+        // Cleanup passes
+        nodes = SiluToExpPass::run(nodes);
+        nodes = ExpToTaylorPass::run(nodes);
+        let max_fan = 3;
+        nodes = PartitionToTreePass::run(nodes, max_fan);
+        nodes = ReassembleToTreePass::run(nodes, max_fan);
+        nodes = BroadcastToTreePass::run(nodes, max_fan);
+
+        // Write pre-packing DOT
+        {
+            use crate::hwsim::dot::graph_dot::DotGenerator;
+            DotGenerator::write_dot_graph(
+                &nodes,
+                None,
+                &format!("{}.dot", output_name),
+                false,
+            );
+        }
+
+        // Packing
+        let (nodes, packed_groups) =
+            run_packing(nodes, "packing_sweep_results_multi_detailed.csv");
+
+        // Write packing DOT + summary
+        write_packing_dot(output_name, &nodes, &packed_groups);
+        write_packing_summary(output_name, &packed_groups);
+
+        // Placement + Bluespec codegen
+        let placement = run_placement(output_name, &nodes, &packed_groups);
+        run_bluespec_codegen(output_name, hardware_tile_size, &nodes, &packed_groups, Some(&placement.state.pos));
+
+        println!("SwiGLU par1 compiled successfully!");
+        println!("DOT graph: {}.dot", output_name);
+        println!("Packing DOT: {}_packing.dot", output_name);
+        println!("BSV output: {}/PackedConfigs.bsv", output_name);
+    }
+
+    #[test]
+    fn compile_dynamic_par_gemm() {
+        // cargo test --package hwsim --lib -- simple_step_perf_parser::test::compile_dynamic_par_gemm --exact --show-output
+        use dam::channel::ChannelID;
+        use crate::hwsim::{
+            graph::{
+                function::{BaseOp, Operation, TypelessFunction, ValueType},
+                nodes::{
+                    AddressReader, AddressWriter, Broadcast, Map, Node,
+                    Partition, Reassemble,
+                    Threshold, ParallelHelper, Deparallelize,
+                },
+                tile::SymTileDim,
+            },
+            passes::downtiler::Downtiler,
+            scalar::Scalar,
+        };
+
+        let output_name = "examples/dynamic_par_gemm";
+        let hardware_tile_size = 16;
+
+        // Build a base GEMM graph for downtiling (A*B^T)
+        let make_base_gemm = || -> Vec<Box<dyn Node>> {
+            let in_a = ChannelID::new();
+            let out_a = ChannelID::new();
+            let a = AddressReader::new_with_tile_size(
+                in_a, out_a, 0,
+                [SymTileDim::Static(32), SymTileDim::Static(16)],
+                vec![SymTileDim::Static(2)],
+                vec![SymTileDim::Static(1)],
+                vec![SymTileDim::Static(2)],
+                false, Scalar::FP32(0.0),
+            );
+            let in_b = ChannelID::new();
+            let out_b = ChannelID::new();
+            let b = AddressReader::new_with_tile_size(
+                in_b, out_b, 1,
+                [SymTileDim::Static(32), SymTileDim::Static(16)],
+                vec![SymTileDim::Static(2)],
+                vec![SymTileDim::Static(1)],
+                vec![SymTileDim::Static(2)],
+                false, Scalar::FP32(0.0),
+            );
+            let out_c = ChannelID::new();
+            let matmul = Map::new_with_tile_size(
+                vec![out_a, out_b], out_c,
+                TypelessFunction {
+                    operations: vec![(
+                        Operation::MatmulT(
+                            BaseOp::Variable(0, ValueType::Float),
+                            BaseOp::Variable(1, ValueType::Float),
+                        ),
+                        vec![0],
+                    )],
+                    n_inputs: 2, n_outputs: 1,
+                },
+                [SymTileDim::Static(32), SymTileDim::Static(32)],
+            );
+            let out_final = ChannelID::new();
+            let writer = AddressWriter::new_with_tile_size(
+                out_c, out_final, 2,
+                [SymTileDim::Static(32), SymTileDim::Static(32)],
+                vec![SymTileDim::Static(2)],
+                Scalar::FP32(0.0),
+            );
+            vec![Box::new(a), Box::new(b), Box::new(matmul), Box::new(writer)]
+        };
+
+        // Extract boundary channels and internal nodes from a downtiled GEMM
+        let extract_subgraph = |downtiled: Vec<Box<dyn Node>>| -> (
+            Vec<ChannelID>, Vec<ChannelID>, Vec<ChannelID>, Vec<Box<dyn Node>>
+        ) {
+            let mut a_ins = vec![];
+            let mut b_ins = vec![];
+            let mut c_outs = vec![];
+            let mut internal = vec![];
+            for n in downtiled {
+                if let Some(ar) = n.as_any().downcast_ref::<AddressReader>() {
+                    if ar.file_path_id == 0 { a_ins.push(ar.output); }
+                    else { b_ins.push(ar.output); }
+                } else if let Some(aw) = n.as_any().downcast_ref::<AddressWriter>() {
+                    c_outs.push(aw.input);
+                } else {
+                    internal.push(n);
+                }
+            }
+            (a_ins, b_ins, c_outs, internal)
+        };
+
+        // Build a ParallelHelper tree that splits 1 stream into N, outputting
+        // to the given target channels in the correct interleaved order.
+        // For N=1, rewires `input` directly to the single target (no nodes needed,
+        // but we return a Broadcast(1) to create the channel connection).
+        fn build_split_tree(input: ChannelID, targets: &[ChannelID]) -> Vec<Box<dyn Node>> {
+            let n = targets.len();
+            assert!(n >= 1 && n.is_power_of_two());
+            if n == 1 {
+                return vec![Box::new(Broadcast::new(input, vec![targets[0]]))];
+            }
+            if n == 2 {
+                return vec![Box::new(ParallelHelper::new(input, targets[0], targets[1]))];
+            }
+            let lo_out = ChannelID::new();
+            let hi_out = ChannelID::new();
+            let mut nodes: Vec<Box<dyn Node>> = vec![
+                Box::new(ParallelHelper::new(input, lo_out, hi_out)),
+            ];
+            let even: Vec<ChannelID> = targets.iter().step_by(2).copied().collect();
+            let odd: Vec<ChannelID> = targets.iter().skip(1).step_by(2).copied().collect();
+            nodes.extend(build_split_tree(lo_out, &even));
+            nodes.extend(build_split_tree(hi_out, &odd));
+            nodes
+        }
+
+        // Build a Deparallelize tree that merges N streams into 1.
+        // For N=1, returns the source directly (no nodes needed).
+        fn build_merge_tree(sources: &[ChannelID]) -> (ChannelID, Vec<Box<dyn Node>>) {
+            let n = sources.len();
+            assert!(n >= 1 && n.is_power_of_two());
+            if n == 1 {
+                return (sources[0], vec![]);
+            }
+            if n == 2 {
+                let out = ChannelID::new();
+                return (out, vec![Box::new(Deparallelize::new(vec![sources[0], sources[1]], out))]);
+            }
+            let even: Vec<ChannelID> = sources.iter().step_by(2).copied().collect();
+            let odd: Vec<ChannelID> = sources.iter().skip(1).step_by(2).copied().collect();
+            let (lo_merged, lo_nodes) = build_merge_tree(&even);
+            let (hi_merged, hi_nodes) = build_merge_tree(&odd);
+            let out = ChannelID::new();
+            let mut nodes = lo_nodes;
+            nodes.extend(hi_nodes);
+            nodes.push(Box::new(Deparallelize::new(vec![lo_merged, hi_merged], out)));
+            (out, nodes)
+        }
+
+        // ===== DOWNTILE both GEMM subgraphs =====
+        let par2_all = Downtiler::downtile(make_base_gemm(), hardware_tile_size, 1);
+        let par4_all = Downtiler::downtile(make_base_gemm(), hardware_tile_size, 2);
+
+        let (a2_ins, b2_ins, c2_outs, par2_internal) = extract_subgraph(par2_all);
+        let (a4_ins, b4_ins, c4_outs, par4_internal) = extract_subgraph(par4_all);
+
+        println!("Par=1 subgraph: {} internal nodes, {} A inputs, {} B inputs, {} C outputs",
+            par2_internal.len(), a2_ins.len(), b2_ins.len(), c2_outs.len());
+        println!("Par=2 subgraph: {} internal nodes, {} A inputs, {} B inputs, {} C outputs",
+            par4_internal.len(), a4_ins.len(), b4_ins.len(), c4_outs.len());
+
+        // ===== TOP-LEVEL INPUTS =====
+        let ar_a_in = ChannelID::new();
+        let ar_a_out = ChannelID::new();
+        let ar_a = AddressReader::new_with_tile_size(
+            ar_a_in, ar_a_out, 0,
+            [SymTileDim::Static(16), SymTileDim::Static(16)],
+            vec![SymTileDim::Static(64)],
+            vec![SymTileDim::Static(1)],
+            vec![SymTileDim::Static(64)],
+            false, Scalar::FP32(0.0),
+        );
+
+        let ar_b_in = ChannelID::new();
+        let ar_b_out = ChannelID::new();
+        let ar_b = AddressReader::new_with_tile_size(
+            ar_b_in, ar_b_out, 1,
+            [SymTileDim::Static(16), SymTileDim::Static(16)],
+            vec![SymTileDim::Static(64)],
+            vec![SymTileDim::Static(1)],
+            vec![SymTileDim::Static(64)],
+            false, Scalar::FP32(0.0),
+        );
+
+        // ===== THRESHOLD on A =====
+        let thresh_data = ChannelID::new();
+        let thresh_pred = ChannelID::new();
+        let threshold = Threshold::new(ar_a_out, thresh_data, thresh_pred, 1, 16);
+
+        // ===== BROADCAST pred → partition_a, partition_b, reassemble =====
+        let pred_a = ChannelID::new();
+        let pred_b = ChannelID::new();
+        let pred_reassemble = ChannelID::new();
+        let bc_pred = Broadcast::new(thresh_pred, vec![pred_a, pred_b, pred_reassemble]);
+
+        // ===== PARTITION A and B =====
+        let a_par2 = ChannelID::new();
+        let a_par4 = ChannelID::new();
+        let part_a = Partition::new(thresh_data, pred_a, vec![a_par2, a_par4], 2, 0);
+
+        let b_par2 = ChannelID::new();
+        let b_par4 = ChannelID::new();
+        let part_b = Partition::new(ar_b_out, pred_b, vec![b_par2, b_par4], 2, 0);
+
+        // ===== SPLIT trees: connect routing to downtiled subgraph entry channels =====
+        let split_a2 = build_split_tree(a_par2, &a2_ins);
+        let split_b2 = build_split_tree(b_par2, &b2_ins);
+        let split_a4 = build_split_tree(a_par4, &a4_ins);
+        let split_b4 = build_split_tree(b_par4, &b4_ins);
+
+        // ===== MERGE trees: connect downtiled subgraph exit channels to routing =====
+        let (c_par2, merge_2) = build_merge_tree(&c2_outs);
+        let (c_par4, merge_4) = build_merge_tree(&c4_outs);
+
+        // ===== FINAL REASSEMBLE (predicate-driven merge, same rank as Threshold) =====
+        let c_out = ChannelID::new();
+        let reassemble = Reassemble::new(
+            vec![c_par2, c_par4],
+            pred_reassemble,
+            c_out,
+            1,    // in_stream_rank — same rank as Threshold
+            2,    // max_fanin
+            vec![0, 1],
+            0,
+            1,
+        );
+
+        // ===== OUTPUT WRITER =====
+        let aw_out = ChannelID::new();
+        let writer = AddressWriter::new_with_tile_size(
+            c_out, aw_out, 2,
+            [SymTileDim::Static(16), SymTileDim::Static(16)],
+            vec![SymTileDim::Static(64)],
+            Scalar::FP32(0.0),
+        );
+
+        // ===== ASSEMBLE FULL GRAPH =====
+        let mut nodes: Vec<Box<dyn Node>> = vec![
+            Box::new(ar_a), Box::new(ar_b),
+            Box::new(threshold), Box::new(bc_pred),
+            Box::new(part_a), Box::new(part_b),
+        ];
+        nodes.extend(split_a2);
+        nodes.extend(split_b2);
+        nodes.extend(par2_internal);
+        nodes.extend(merge_2);
+        nodes.extend(split_a4);
+        nodes.extend(split_b4);
+        nodes.extend(par4_internal);
+        nodes.extend(merge_4);
+        nodes.push(Box::new(reassemble));
+        nodes.push(Box::new(writer));
+
+        // ===== GENERATE DOT GRAPH =====
+        {
+            use crate::hwsim::dot::graph_dot::DotGenerator;
+            DotGenerator::write_dot_graph(
+                &nodes, None,
+                &format!("{}.dot", output_name),
+                true,
+            );
+        }
+
+        println!("Dynamic parallelism GEMM graph written to {}.dot", output_name);
+        println!("Par=1 path: single MatmulT + Bufferize + AccumBigTile");
+        println!("Par=2 path: 2x2 systolic MatmulT grid (4 PEs) + Bufferize + AccumBigTile");
+    }
+
+
+    // intensity_dispatch_gemm and fusion_dispatch_gemm tests moved to src/dispatch_graphs.rs
+
+    #[test]
+    fn compile_flexible_downtiler_pass() {
+        use dam::channel::ChannelID;
+        use crate::hwsim::{
+            dot::graph_dot::DotGenerator,
+            graph::{
+                function::{BaseOp, Operation, TypelessFunction, ValueType},
+                nodes::{AddressReader, AddressWriter, Map, Node},
+                tile::SymTileDim,
+            },
+            passes::flexible_downtiler::{FlexibleDowntiler, FlexibleDowntilerConfig},
+            scalar::Scalar,
+        };
+
+        let output_name = "examples/flexible_downtiler_gemm";
+
+        // Build a simple GEMM graph: AR(A) → AR(B) → Map(MatmulT) → AW(C)
+        let ar_a_in = ChannelID::new();
+        let ar_a_out = ChannelID::new();
+        let ar_a = AddressReader::new_with_tile_size(
+            ar_a_in, ar_a_out, 0,
+            [SymTileDim::Static(32), SymTileDim::Static(16)],
+            vec![SymTileDim::Static(64)],
+            vec![SymTileDim::Static(1)],
+            vec![SymTileDim::Static(64)],
+            false, Scalar::FP32(0.0),
+        );
+
+        let ar_b_in = ChannelID::new();
+        let ar_b_out = ChannelID::new();
+        let ar_b = AddressReader::new_with_tile_size(
+            ar_b_in, ar_b_out, 1,
+            [SymTileDim::Static(32), SymTileDim::Static(16)],
+            vec![SymTileDim::Static(64)],
+            vec![SymTileDim::Static(1)],
+            vec![SymTileDim::Static(64)],
+            false, Scalar::FP32(0.0),
+        );
+
+        let out_c = ChannelID::new();
+        let matmul = Map::new_with_tile_size(
+            vec![ar_a_out, ar_b_out], out_c,
+            TypelessFunction {
+                operations: vec![(
+                    Operation::MatmulT(
+                        BaseOp::Variable(0, ValueType::Float),
+                        BaseOp::Variable(1, ValueType::Float),
+                    ),
+                    vec![0],
+                )],
+                n_inputs: 2, n_outputs: 1,
+            },
+            [SymTileDim::Static(32), SymTileDim::Static(32)],
+        );
+
+        let aw_out = ChannelID::new();
+        let writer = AddressWriter::new_with_tile_size(
+            out_c, aw_out, 2,
+            [SymTileDim::Static(32), SymTileDim::Static(32)],
+            vec![SymTileDim::Static(64)],
+            Scalar::FP32(0.0),
+        );
+
+        let graph: Vec<Box<dyn Node>> = vec![
+            Box::new(ar_a), Box::new(ar_b),
+            Box::new(matmul), Box::new(writer),
+        ];
+
+        println!("Input graph: {} nodes", graph.len());
+
+        // Run the flexible downtiler pass
+        let config = FlexibleDowntilerConfig {
+            hardware_tile_size: 16,
+            lo_par_factor: 1,
+            hi_par_factor: 2,
+            threshold_rank: 1,
+            threshold_value: 16,
+        };
+        let mut nodes = FlexibleDowntiler::run(graph, &config);
+        let hardware_tile_size = config.hardware_tile_size;
+
+        println!("Output graph: {} nodes", nodes.len());
+
+        // Cleanup passes
+        use crate::hwsim::passes::{
+            broadcast_to_tree::BroadcastToTreePass,
+            partition_to_tree::PartitionToTreePass,
+            reassemble_to_tree::ReassembleToTreePass,
+        };
+        let max_fan = 3;
+        nodes = PartitionToTreePass::run(nodes, max_fan);
+        nodes = ReassembleToTreePass::run(nodes, max_fan);
+        nodes = BroadcastToTreePass::run(nodes, max_fan);
+
+        DotGenerator::write_dot_graph(
+            &nodes, None,
+            &format!("{}.dot", output_name),
+            true,
+        );
+        println!("Flexible downtiler output written to {}.dot", output_name);
+
+        // Packing + BSV codegen
+        let (nodes, packed_groups) =
+            run_packing(nodes, "packing_sweep_results_multi_detailed.csv");
+
+        write_packing_dot(output_name, &nodes, &packed_groups);
+        write_packing_summary(output_name, &packed_groups);
+
+        let placement = run_placement(output_name, &nodes, &packed_groups);
+        run_bluespec_codegen(output_name, hardware_tile_size, &nodes, &packed_groups, Some(&placement.state.pos));
+
+        println!("Flexible downtiler GEMM compiled successfully!");
+        println!("BSV output: {}/PackedConfigs.bsv", output_name);
+    }
+
+    #[test]
+    fn sweep_templates_across_multiple_programs() {
+        // Pick the programs you care about for tuning
+        let files = &[
+            "examples/small_mixtral_dyn_tile_b64_1103.pb",
+            "examples/small_mixtral_static_16_b64_1103.pb",
+            // "examples/small_mixtral_static_64_b64_1103.pb",
+            "examples/attention_dynamic_seq_len.pb",
+            "examples/simple_gemm_hwsim_1103.pb",
+            "examples/simple_plot_example.pb",
+            "examples/simple_partition_1101.pb",
+            "examples/simple_reassemble_1101.pb",
+        ];
+
+        // Prepare all graphs (your existing helper)
+        let graphs: Vec<NodeVec> =
+            files.iter().map(|f| prepare_graph_for_packing(f)).collect();
+
+        use crate::hwsim::passes::packing_sweep::run_template_sweep_multi_with_threads;
+        let results = run_template_sweep_multi_with_threads(&graphs);
+
+        // If you want, you can still inspect top configs here.
+        let (best_names, best_metrics) = &results[0];
+        println!("Best templates across all graphs: {}", best_names.join(", "));
+        println!("Best aggregated score: {:.2}", -best_metrics.score());
+    }
+
+    fn parse_and_compile(file_name: &str) {
+        let hardware_tile_size = 16;
+        println!("Testing simple parser with {}...", file_name);
+
+        // 1. Load, parse, downtile, and run cleanup passes
+        let nodes = prepare_graph_for_packing(file_name);
+
+        // 2. Write pre-packing DOT graph
+        {
+            use crate::hwsim::dot::graph_dot::DotGenerator;
+            DotGenerator::write_dot_graph(&nodes, None, &format!("{}_after_contract_experts.dot", file_name), false);
+        }
+
+        // 3. Run packing (intermediate result available here)
+        let (nodes, packed_groups) =
+            run_packing(nodes, "packing_sweep_results_multi_detailed.csv");
+
+        // 4. Write packing visualizations
+        write_packing_dot(file_name, &nodes, &packed_groups);
+        write_packing_summary(file_name, &packed_groups);
+
+        // 5. Run CGRA placement
+        let placement = run_placement(file_name, &nodes, &packed_groups);
+
+        // 6. Generate templates + Bluespec codegen
+        run_bluespec_codegen(file_name, hardware_tile_size, &nodes, &packed_groups, Some(&placement.state.pos));
+
+        println!("Parser test completed successfully!");
+    }
+
+    #[allow(dead_code)]
+    fn test_parsing(file_name: &str) {
+        println!("Testing simple parser with {}...", file_name);
+
+        let write_dot_graph = false;
+
+        // Read the protobuf file
+        let file_contents = match fs::read(file_name) {
+            Ok(contents) => {
+                println!(
+                    "✓ Successfully read {} ({} bytes)",
+                    file_name,
+                    contents.len()
+                );
+                contents
+            }
+            Err(e) => {
+                eprintln!("✗ Failed to read {}: {}", file_name, e);
+                return;
+            }
+        };
+
+        // Try to decode the protobuf
+        let program_graph = match ProgramGraph::decode(file_contents.as_slice()) {
+            Ok(graph) => {
+                println!("✓ Successfully decoded protobuf");
+                println!("  - Program name: '{}'", graph.name);
+                println!("  - Number of operators: {}", graph.operators.len());
+                graph
+            }
+            Err(e) => {
+                eprintln!("✗ Failed to decode protobuf: {}", e);
+                return;
+            }
+        };
+
+        // Parse to nodes graph
+        let nodes = parse_to_nodes_graph(&program_graph);
+        println!("✓ Successfully parsed to {} nodes", nodes.len());
+
+        if write_dot_graph {
+            use crate::hwsim::dot::graph_dot::DotGenerator;
+            let mut dot_gen = DotGenerator::new(false);
+            dot_gen.generate_dot_graph(&nodes, None);
+            let dot_content = dot_gen.to_string();
+            match fs::write(format!("{}_original.dot", file_name), dot_content) {
+                Ok(_) => println!(
+                    "✓ Successfully wrote {}.dot (before shape annotation)",
+                    file_name
+                ),
+                Err(e) => eprintln!(
+                    "✗ Failed to write {}.dot (before shape annotation): {}",
+                    file_name, e
+                ),
+            }
+        }
+    }
+
+    #[allow(dead_code)]
+    fn test_parsing_downtile(file_name: &str, hardware_tile_size: usize, write_dot_graph: bool) {
+        println!("Testing simple parser with {}...", file_name);
+
+        // Read the protobuf file
+        let file_contents = match fs::read(file_name) {
+            Ok(contents) => {
+                println!(
+                    "✓ Successfully read {} ({} bytes)",
+                    file_name,
+                    contents.len()
+                );
+                contents
+            }
+            Err(e) => {
+                eprintln!("✗ Failed to read {}: {}", file_name, e);
+                return;
+            }
+        };
+
+        // Try to decode the protobuf
+        let program_graph = match ProgramGraph::decode(file_contents.as_slice()) {
+            Ok(graph) => {
+                println!("✓ Successfully decoded protobuf");
+                println!("  - Program name: '{}'", graph.name);
+                println!("  - Number of operators: {}", graph.operators.len());
+                graph
+            }
+            Err(e) => {
+                eprintln!("✗ Failed to decode protobuf: {}", e);
+                return;
+            }
+        };
+
+        // Parse to nodes graph
+        let mut nodes = parse_to_nodes_graph(&program_graph);
+        println!("✓ Successfully parsed to {} nodes", nodes.len());
+
+        // Transform into hardware tile size
+        nodes = Downtiler::downtile(nodes, hardware_tile_size, 1);
+
+        if write_dot_graph {
+            use crate::hwsim::dot::graph_dot::DotGenerator;
+            let mut dot_gen = DotGenerator::new(false);
+            dot_gen.generate_dot_graph(&nodes, None);
+            let dot_content = dot_gen.to_string();
+
+            // Write dot file
+            match fs::write(format!("{}.dot", file_name), dot_content) {
+                Ok(_) => println!("✓ Successfully wrote {}.dot", file_name),
+                Err(e) => eprintln!("✗ Failed to write {}.dot: {}", file_name, e),
+            }
+        }
+        print!(
+            "✓ Successfully downtiled the graph to hardware tile size {}\n",
+            hardware_tile_size
+        );
+    }
+
+    #[test]
+    fn linear_load_shape_override_roundtrip_op_id_zero() {
+        use step_perf_ir_proto::operation::OpType;
+
+        let mut g = super::decode_program_graph("examples/attention_layernorm.pb");
+        let ar = g
+            .operators
+            .iter()
+            .find(|op| op.id == 0)
+            .expect("examples/attention_layernorm.pb should have op id 0");
+        assert!(
+            matches!(ar.op_type, Some(OpType::LinearOffChipLoad(_))),
+            "op id 0 should be LinearOffChipLoad in this example"
+        );
+        let tensor_shape = match &ar.op_type {
+            Some(OpType::LinearOffChipLoad(l)) => l.tensor_shape_tiled.clone(),
+            _ => unreachable!(),
+        };
+        let out_shape = match &ar.op_type {
+            Some(OpType::LinearOffChipLoad(l)) => l.out_shape_tiled.clone(),
+            _ => unreachable!(),
+        };
+
+        super::apply_linear_load_shape_override(
+            &mut g,
+            &LinearLoadShapeOverride {
+                op_id: 0,
+                tensor_shape_tiled: tensor_shape.clone(),
+                out_shape_tiled: out_shape.clone(),
+                tensor_ragged: vec![],
+            },
+        )
+        .expect("override with identical shapes should succeed");
+
+        let load2 = g
+            .operators
+            .iter()
+            .find(|op| op.id == 0)
+            .and_then(|op| match &op.op_type {
+                Some(OpType::LinearOffChipLoad(l)) => Some(l),
+                _ => None,
+            })
+            .expect("reload op 0");
+        assert_eq!(load2.tensor_shape_tiled, tensor_shape);
+        assert_eq!(load2.out_shape_tiled, out_shape);
+        assert_eq!(load2.stride, super::row_major_stride_tiled(&tensor_shape));
+
+        assert!(super::apply_linear_load_shape_override(
+            &mut g,
+            &LinearLoadShapeOverride {
+                op_id: u32::MAX,
+                tensor_shape_tiled: tensor_shape.clone(),
+                out_shape_tiled: out_shape.clone(),
+                tensor_ragged: vec![],
+            },
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn linear_load_shape_override_roundtrip_op_id_25() {
+        use step_perf_ir_proto::operation::OpType;
+
+        let mut g = super::decode_program_graph("examples/attention_layernorm.pb");
+        let ar = g
+            .operators
+            .iter()
+            .find(|op| op.id == 25)
+            .expect("examples/attention_layernorm.pb should have op id 25");
+        assert!(
+            matches!(ar.op_type, Some(OpType::LinearOffChipLoad(_))),
+            "op id 25 should be LinearOffChipLoad in this example"
+        );
+        let tensor_shape = match &ar.op_type {
+            Some(OpType::LinearOffChipLoad(l)) => l.tensor_shape_tiled.clone(),
+            _ => unreachable!(),
+        };
+        let out_shape = match &ar.op_type {
+            Some(OpType::LinearOffChipLoad(l)) => l.out_shape_tiled.clone(),
+            _ => unreachable!(),
+        };
+
+        super::apply_linear_load_shape_override(
+            &mut g,
+            &LinearLoadShapeOverride {
+                op_id: 25,
+                tensor_shape_tiled: tensor_shape.clone(),
+                out_shape_tiled: out_shape.clone(),
+                tensor_ragged: vec![],
+            },
+        )
+        .expect("override with identical shapes should succeed");
+
+        let load2 = g
+            .operators
+            .iter()
+            .find(|op| op.id == 25)
+            .and_then(|op| match &op.op_type {
+                Some(OpType::LinearOffChipLoad(l)) => Some(l),
+                _ => None,
+            })
+            .expect("reload op 25");
+        assert_eq!(load2.tensor_shape_tiled, tensor_shape);
+        assert_eq!(load2.out_shape_tiled, out_shape);
+        assert_eq!(load2.stride, super::row_major_stride_tiled(&tensor_shape));
+    }
+
+    #[test]
+    fn linear_load_shape_overrides_apply_op_0_and_25_together() {
+        use step_perf_ir_proto::operation::OpType;
+
+        let mut g = super::decode_program_graph("examples/attention_layernorm.pb");
+        let mut overrides: Vec<LinearLoadShapeOverride> = Vec::new();
+        for id in [0u32, 25] {
+            let op = g
+                .operators
+                .iter()
+                .find(|o| o.id == id)
+                .unwrap_or_else(|| panic!("missing op id {id}"));
+            let (ts, os) = match &op.op_type {
+                Some(OpType::LinearOffChipLoad(l)) => {
+                    (l.tensor_shape_tiled.clone(), l.out_shape_tiled.clone())
+                }
+                _ => panic!("op id {id} should be LinearOffChipLoad"),
+            };
+            overrides.push(LinearLoadShapeOverride {
+                op_id: id,
+                tensor_shape_tiled: ts,
+                out_shape_tiled: os,
+                tensor_ragged: vec![],
+            });
+        }
+        super::apply_linear_load_shape_overrides(&mut g, &overrides).expect("both overrides");
+
+        for o in &overrides {
+            let l = g
+                .operators
+                .iter()
+                .find(|op| op.id == o.op_id)
+                .and_then(|op| match &op.op_type {
+                    Some(OpType::LinearOffChipLoad(l)) => Some(l),
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(l.tensor_shape_tiled, o.tensor_shape_tiled);
+            assert_eq!(l.out_shape_tiled, o.out_shape_tiled);
+        }
+    }
+
+    #[test]
+    fn linear_load_shape_override_propagates_to_address_reader() {
+        use crate::hwsim::graph::nodes::AddressReader;
+        use crate::hwsim::graph::tile::SymTileDim;
+        use step_perf_ir_proto::operation::OpType;
+
+        const X_LOAD_OP_ID: u32 = 0;
+
+        let path = "examples/attention_layernorm.pb";
+        let g = super::decode_program_graph(path);
+        let op = g
+            .operators
+            .iter()
+            .find(|op| op.id == X_LOAD_OP_ID)
+            .expect("op id 0");
+        assert!(
+            matches!(op.op_type, Some(OpType::LinearOffChipLoad(_))),
+            "op id 0 should be LinearOffChipLoad"
+        );
+        let (mut tensor_shape, out_shape) = match &op.op_type {
+            Some(OpType::LinearOffChipLoad(l)) => {
+                (l.tensor_shape_tiled.clone(), l.out_shape_tiled.clone())
+            }
+            _ => unreachable!(),
+        };
+        assert!(
+            !tensor_shape.is_empty(),
+            "need at least one tiled dim to tweak"
+        );
+        tensor_shape[0] = tensor_shape[0].wrapping_add(1);
+
+        let nodes = load_graph_before_downtile_with_options(
+            path,
+            GraphLoadOptions {
+                linear_load_shape_overrides: vec![LinearLoadShapeOverride {
+                    op_id: X_LOAD_OP_ID,
+                    tensor_shape_tiled: tensor_shape.clone(),
+                    out_shape_tiled: out_shape.clone(),
+                    tensor_ragged: vec![],
+                }],
+            },
+        );
+
+        let ar = nodes
+            .iter()
+            .find_map(|n| {
+                n.as_any()
+                    .downcast_ref::<AddressReader>()
+                    .filter(|ar| ar.file_path_id == X_LOAD_OP_ID as usize)
+            })
+            .expect("AddressReader for overridden op id");
+
+        let got: Vec<u32> = ar
+            .tensor_shape_tiled
+            .iter()
+            .map(|d| match d {
+                SymTileDim::Static(x) => *x as u32,
+                SymTileDim::Dynamic(_) => panic!("expected static SymTileDim in test"),
+            })
+            .collect();
+        assert_eq!(got, tensor_shape);
+    }
+
+    #[test]
+    fn linear_load_tensor_ragged_sets_flag_on_marked_axes() {
+        use crate::hwsim::graph::nodes::AddressReader;
+        use step_perf_ir_proto::operation::OpType;
+
+        let path = "examples/attention_layernorm.pb";
+        let g = super::decode_program_graph(path);
+        let op = g.operators.iter().find(|o| o.id == 0).expect("op 0");
+        let (ts, os) = match &op.op_type {
+            Some(OpType::LinearOffChipLoad(l)) => {
+                (l.tensor_shape_tiled.clone(), l.out_shape_tiled.clone())
+            }
+            _ => unreachable!(),
+        };
+        assert!(
+            os.len() >= 2,
+            "example graph should have at least 2 out dims for op 0"
+        );
+        let mut tensor_ragged = vec![false; os.len()];
+        tensor_ragged[0] = true;
+
+        let nodes = load_graph_before_downtile_with_options(
+            path,
+            GraphLoadOptions {
+                linear_load_shape_overrides: vec![LinearLoadShapeOverride {
+                    op_id: 0,
+                    tensor_shape_tiled: ts,
+                    out_shape_tiled: os,
+                    tensor_ragged,
+                }],
+            },
+        );
+
+        let ar = nodes
+            .iter()
+            .find_map(|n| {
+                n.as_any()
+                    .downcast_ref::<AddressReader>()
+                    .filter(|ar| ar.file_path_id == 0)
+            })
+            .expect("AddressReader op 0");
+        assert!(ar.ragged[0], "axis 0 should be ragged");
+        assert!(!ar.ragged[1], "axis 1 should not be ragged");
+        assert!(!ar.ragged[2], "axis 2 should not be ragged");
+    }
+}

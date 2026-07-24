@@ -1,0 +1,1306 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Fabric + Program Graph</title>
+<script src="https://cdn.jsdelivr.net/npm/dagre@0.8.5/dist/dagre.min.js"></script>
+<style>
+* { box-sizing: border-box; }
+body { margin:0; font-family: system-ui, -apple-system, sans-serif; background:#f4f4f5; }
+.header { padding:16px 24px 8px; }
+.header h2 { margin:0 0 6px; }
+.controls { display:flex; gap:18px; align-items:center; flex-wrap:wrap; padding:4px 0 6px; font-size:13px; }
+.controls label { display:inline-flex; align-items:center; gap:4px; cursor:pointer; }
+.controls select { font-size:13px; padding:2px 6px; border-radius:4px; border:1px solid #aaa; }
+.legend { display:flex; gap:14px; font-size:12px; flex-wrap:wrap; margin-top:4px; }
+.legend span { display:inline-flex; align-items:center; gap:4px; }
+.legend .sw { width:13px; height:13px; border-radius:3px; border:1px solid #555; }
+.panels { display:flex; gap:12px; padding:8px 24px 24px; align-items:flex-start; }
+.panel { background:white; border:1px solid #d4d4d8; border-radius:8px; overflow:auto; flex-shrink:0; }
+.panel-title { font-weight:600; font-size:13px; padding:8px 12px; border-bottom:1px solid #e4e4e7;
+               background:#fafafa; border-radius:8px 8px 0 0; }
+svg { display:block; }
+.fab-cell { cursor:pointer; }
+.fab-cell:hover rect.cell-bg { stroke:#111; stroke-width:2; }
+.pg-group { cursor:pointer; }
+.pg-group:hover rect.grp-bg { stroke:#111; stroke-width:2; }
+.pg-node { cursor:pointer; }
+.orig-node { cursor:pointer; }
+.orig-node:hover circle { stroke:#111; stroke-width:2; }
+.tooltip { position:fixed; padding:8px 12px; background:#1e1e2e; color:#fff; font-size:12px;
+           border-radius:6px; pointer-events:none; display:none; z-index:100; white-space:pre-line;
+           max-width:360px; line-height:1.4; box-shadow:0 4px 12px rgba(0,0,0,.25); }
+.edge-highlight { stroke:#ef4444 !important; stroke-width:2.5 !important; opacity:1 !important; }
+.node-highlight circle { stroke:#ef4444 !important; stroke-width:2.5 !important; }
+.grp-highlight rect.grp-bg { stroke:#ef4444 !important; stroke-width:2.5 !important; }
+.node-dim circle { opacity:0.15; }
+.node-dim text { opacity:0.15; }
+.grp-dim { opacity:0.15; }
+.edge-dim { opacity:0.04 !important; }
+.cell-dim rect.cell-bg { opacity:0.2; }
+.cell-dim text { opacity:0.2; }
+.cell-inactive rect.cell-bg { opacity:0.18; }
+.cell-inactive circle { opacity:0.18; }
+.cell-inactive text { opacity:0.18; }
+.cell-active rect.cell-bg { stroke-width:2.5 !important; }
+.cell-shared rect.cell-bg { stroke:#e11d48 !important; stroke-width:2.5 !important; stroke-dasharray:4,2; }
+.hidden { display:none !important; }
+</style></head><body>
+<div class="header">
+<h2>Placement Fabric + Program Graph</h2>
+<div class="controls">
+  <strong>Filter:</strong>
+  <select id="phase-sel"><option value="all">All phases</option>
+  <option value="0">ctx0</option>
+  <option value="1">ctx1</option>
+  <option value="2">ctx2</option>
+  </select>
+  <label><input type="checkbox" id="chk-cross" value="cross"> Cross-context edges only</label>
+  <label><input type="checkbox" class="ctx-chk" value="0" checked> Ctx 0</label>
+  <label><input type="checkbox" class="ctx-chk" value="1" checked> Ctx 1</label>
+  <label><input type="checkbox" class="ctx-chk" value="2" checked> Ctx 2</label>
+</div>
+<div class="legend">
+  <span><span class="sw" style="background:#5B9BD5"></span>IO</span>
+  <span><span class="sw" style="background:#E6C833"></span>PMU</span>
+  <span><span class="sw" style="background:#ED7D31"></span>CU</span>
+  <span><span class="sw" style="background:#B070CC"></span>MMU</span>
+  <span><span class="sw" style="background:#dbeafe;border-color:#3b82f6"></span>Phase: ctx0</span>
+  <span><span class="sw" style="background:#fef3c7;border-color:#f59e0b"></span>Phase: ctx1</span>
+  <span><span class="sw" style="background:#dcfce7;border-color:#22c55e"></span>Phase: ctx2</span>
+</div>
+</div>
+<div id="tooltip" class="tooltip"></div>
+<div class="panels">
+<div class="panel">
+<div class="panel-title">Fabric Placement</div>
+<svg id="fabric-svg" width="732" height="808" viewBox="0 0 732 808">
+<defs>
+<marker id="fab-arrow" viewBox="0 0 10 6" refX="10" refY="3" markerWidth="7" markerHeight="5" orient="auto-start-reverse"><path d="M0,0 L10,3 L0,6z" fill="#94a3b8"/></marker>
+<marker id="fab-arrow-cross" viewBox="0 0 10 6" refX="10" refY="3" markerWidth="7" markerHeight="5" orient="auto-start-reverse"><path d="M0,0 L10,3 L0,6z" fill="#ef4444"/></marker>
+</defs>
+<g class="fab-cell" data-r="0" data-c="0" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="25.0" y="25.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="28.0" y="36.0" font-size="9" fill="#999" pointer-events="none">--</text>
+</g>
+<g class="fab-cell" data-r="0" data-c="1" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="101.0" y="25.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="104.0" y="36.0" font-size="9" fill="#999" pointer-events="none">IO</text>
+</g>
+<g class="fab-cell" data-r="0" data-c="2" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="177.0" y="25.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="180.0" y="36.0" font-size="9" fill="#999" pointer-events="none">--</text>
+</g>
+<g class="fab-cell" data-r="0" data-c="3" data-gids="43" data-ctxs="1">
+<rect class="cell-bg" x="253.0" y="25.0" width="74.0" height="74.0" rx="4" fill="#fef3c7" stroke="#f59e0b" stroke-width="2"/>
+<text x="256.0" y="36.0" font-size="9" fill="#999" pointer-events="none">IO</text>
+<circle cx="290.0" cy="68.1" r="16" fill="#5B9BD5" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="290.0" y="71.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">43</text>
+<text x="256.0" y="96.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 1</text>
+</g>
+<g class="fab-cell" data-r="0" data-c="4" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="329.0" y="25.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="332.0" y="36.0" font-size="9" fill="#999" pointer-events="none">--</text>
+</g>
+<g class="fab-cell" data-r="0" data-c="5" data-gids="44" data-ctxs="1">
+<rect class="cell-bg" x="405.0" y="25.0" width="74.0" height="74.0" rx="4" fill="#fef3c7" stroke="#f59e0b" stroke-width="2"/>
+<text x="408.0" y="36.0" font-size="9" fill="#999" pointer-events="none">IO</text>
+<circle cx="442.0" cy="68.1" r="16" fill="#5B9BD5" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="442.0" y="71.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">44</text>
+<text x="408.0" y="96.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 1</text>
+</g>
+<g class="fab-cell" data-r="0" data-c="6" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="481.0" y="25.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="484.0" y="36.0" font-size="9" fill="#999" pointer-events="none">--</text>
+</g>
+<g class="fab-cell" data-r="0" data-c="7" data-gids="42" data-ctxs="1">
+<rect class="cell-bg" x="557.0" y="25.0" width="74.0" height="74.0" rx="4" fill="#fef3c7" stroke="#f59e0b" stroke-width="2"/>
+<text x="560.0" y="36.0" font-size="9" fill="#999" pointer-events="none">IO</text>
+<circle cx="594.0" cy="68.1" r="16" fill="#5B9BD5" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="594.0" y="71.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">42</text>
+<text x="560.0" y="96.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 1</text>
+</g>
+<g class="fab-cell" data-r="0" data-c="8" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="633.0" y="25.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="636.0" y="36.0" font-size="9" fill="#999" pointer-events="none">--</text>
+</g>
+<g class="fab-cell" data-r="1" data-c="0" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="25.0" y="101.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="28.0" y="112.0" font-size="9" fill="#999" pointer-events="none">IO</text>
+</g>
+<g class="fab-cell" data-r="1" data-c="1" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="101.0" y="101.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="104.0" y="112.0" font-size="9" fill="#999" pointer-events="none">MM</text>
+</g>
+<g class="fab-cell" data-r="1" data-c="2" data-gids="14,66" data-ctxs="0,2">
+<rect class="cell-bg" x="177.0" y="101.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="180.0" y="112.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="195.0" cy="144.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="195.0" y="147.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">14</text>
+<circle cx="233.0" cy="144.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="233.0" y="147.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">66</text>
+<text x="180.0" y="172.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 0,2</text>
+</g>
+<g class="fab-cell" data-r="1" data-c="3" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="253.0" y="101.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="256.0" y="112.0" font-size="9" fill="#999" pointer-events="none">MM</text>
+</g>
+<g class="fab-cell" data-r="1" data-c="4" data-gids="5,36" data-ctxs="0,1">
+<rect class="cell-bg" x="329.0" y="101.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="332.0" y="112.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="347.0" cy="144.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="347.0" y="147.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">5</text>
+<circle cx="385.0" cy="144.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="385.0" y="147.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">36</text>
+<text x="332.0" y="172.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 0,1</text>
+</g>
+<g class="fab-cell" data-r="1" data-c="5" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="405.0" y="101.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="408.0" y="112.0" font-size="9" fill="#999" pointer-events="none">MM</text>
+</g>
+<g class="fab-cell" data-r="1" data-c="6" data-gids="40" data-ctxs="1">
+<rect class="cell-bg" x="481.0" y="101.0" width="74.0" height="74.0" rx="4" fill="#fef3c7" stroke="#f59e0b" stroke-width="2"/>
+<text x="484.0" y="112.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="518.0" cy="144.1" r="16" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="518.0" y="147.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">40</text>
+<text x="484.0" y="172.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 1</text>
+</g>
+<g class="fab-cell" data-r="1" data-c="7" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="557.0" y="101.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="560.0" y="112.0" font-size="9" fill="#999" pointer-events="none">MM</text>
+</g>
+<g class="fab-cell" data-r="1" data-c="8" data-gids="16" data-ctxs="0">
+<rect class="cell-bg" x="633.0" y="101.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="636.0" y="112.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="670.0" cy="144.1" r="16" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="670.0" y="147.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">16</text>
+<text x="636.0" y="172.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 0</text>
+</g>
+<g class="fab-cell" data-r="2" data-c="0" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="25.0" y="177.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="28.0" y="188.0" font-size="9" fill="#999" pointer-events="none">--</text>
+</g>
+<g class="fab-cell" data-r="2" data-c="1" data-gids="11" data-ctxs="0">
+<rect class="cell-bg" x="101.0" y="177.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="104.0" y="188.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="138.0" cy="220.1" r="16" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="138.0" y="223.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">11</text>
+<text x="104.0" y="248.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 0</text>
+</g>
+<g class="fab-cell" data-r="2" data-c="2" data-gids="13,53" data-ctxs="0,1">
+<rect class="cell-bg" x="177.0" y="177.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="180.0" y="188.0" font-size="9" fill="#999" pointer-events="none">CU</text>
+<circle cx="195.0" cy="220.1" r="12" fill="#ED7D31" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="195.0" y="223.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">13</text>
+<circle cx="233.0" cy="220.1" r="12" fill="#ED7D31" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="233.0" y="223.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">53</text>
+<text x="180.0" y="248.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 0,1</text>
+</g>
+<g class="fab-cell" data-r="2" data-c="3" data-gids="41" data-ctxs="2">
+<rect class="cell-bg" x="253.0" y="177.0" width="74.0" height="74.0" rx="4" fill="#dcfce7" stroke="#22c55e" stroke-width="2"/>
+<text x="256.0" y="188.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="290.0" cy="220.1" r="16" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="290.0" y="223.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">41</text>
+<text x="256.0" y="248.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 2</text>
+</g>
+<g class="fab-cell" data-r="2" data-c="4" data-gids="55" data-ctxs="1">
+<rect class="cell-bg" x="329.0" y="177.0" width="74.0" height="74.0" rx="4" fill="#fef3c7" stroke="#f59e0b" stroke-width="2"/>
+<text x="332.0" y="188.0" font-size="9" fill="#999" pointer-events="none">CU</text>
+<circle cx="366.0" cy="220.1" r="16" fill="#ED7D31" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="366.0" y="223.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">55</text>
+<text x="332.0" y="248.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 1</text>
+</g>
+<g class="fab-cell" data-r="2" data-c="5" data-gids="33,39" data-ctxs="0,1">
+<rect class="cell-bg" x="405.0" y="177.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="408.0" y="188.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="423.0" cy="220.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="423.0" y="223.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">33</text>
+<circle cx="461.0" cy="220.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="461.0" y="223.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">39</text>
+<text x="408.0" y="248.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 0,1</text>
+</g>
+<g class="fab-cell" data-r="2" data-c="6" data-gids="15" data-ctxs="0">
+<rect class="cell-bg" x="481.0" y="177.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="484.0" y="188.0" font-size="9" fill="#999" pointer-events="none">CU</text>
+<circle cx="518.0" cy="220.1" r="16" fill="#ED7D31" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="518.0" y="223.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">15</text>
+<text x="484.0" y="248.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 0</text>
+</g>
+<g class="fab-cell" data-r="2" data-c="7" data-gids="46,75" data-ctxs="1,2">
+<rect class="cell-bg" x="557.0" y="177.0" width="74.0" height="74.0" rx="4" fill="#fef3c7" stroke="#f59e0b" stroke-width="2"/>
+<text x="560.0" y="188.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="575.0" cy="220.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="575.0" y="223.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">46</text>
+<circle cx="613.0" cy="220.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="613.0" y="223.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">75</text>
+<text x="560.0" y="248.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 1,2</text>
+</g>
+<g class="fab-cell" data-r="2" data-c="8" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="633.0" y="177.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="636.0" y="188.0" font-size="9" fill="#999" pointer-events="none">CU</text>
+</g>
+<g class="fab-cell" data-r="3" data-c="0" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="25.0" y="253.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="28.0" y="264.0" font-size="9" fill="#999" pointer-events="none">IO</text>
+</g>
+<g class="fab-cell" data-r="3" data-c="1" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="101.0" y="253.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="104.0" y="264.0" font-size="9" fill="#999" pointer-events="none">MM</text>
+</g>
+<g class="fab-cell" data-r="3" data-c="2" data-gids="24,62" data-ctxs="0,2">
+<rect class="cell-bg" x="177.0" y="253.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="180.0" y="264.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="195.0" cy="296.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="195.0" y="299.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">24</text>
+<circle cx="233.0" cy="296.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="233.0" y="299.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">62</text>
+<text x="180.0" y="324.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 0,2</text>
+</g>
+<g class="fab-cell" data-r="3" data-c="3" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="253.0" y="253.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="256.0" y="264.0" font-size="9" fill="#999" pointer-events="none">MM</text>
+</g>
+<g class="fab-cell" data-r="3" data-c="4" data-gids="18,38,69" data-ctxs="0,1,2">
+<rect class="cell-bg" x="329.0" y="253.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="332.0" y="264.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="347.0" cy="296.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="347.0" y="299.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">18</text>
+<circle cx="366.0" cy="296.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="366.0" y="299.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">38</text>
+<circle cx="385.0" cy="296.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="385.0" y="299.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">69</text>
+<text x="332.0" y="324.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 0,1,2</text>
+</g>
+<g class="fab-cell" data-r="3" data-c="5" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="405.0" y="253.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="408.0" y="264.0" font-size="9" fill="#999" pointer-events="none">MM</text>
+</g>
+<g class="fab-cell" data-r="3" data-c="6" data-gids="29,79" data-ctxs="0,2">
+<rect class="cell-bg" x="481.0" y="253.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="484.0" y="264.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="499.0" cy="296.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="499.0" y="299.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">29</text>
+<circle cx="537.0" cy="296.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="537.0" y="299.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">79</text>
+<text x="484.0" y="324.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 0,2</text>
+</g>
+<g class="fab-cell" data-r="3" data-c="7" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="557.0" y="253.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="560.0" y="264.0" font-size="9" fill="#999" pointer-events="none">MM</text>
+</g>
+<g class="fab-cell" data-r="3" data-c="8" data-gids="12,67" data-ctxs="0,2">
+<rect class="cell-bg" x="633.0" y="253.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="636.0" y="264.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="651.0" cy="296.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="651.0" y="299.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">12</text>
+<circle cx="689.0" cy="296.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="689.0" y="299.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">67</text>
+<text x="636.0" y="324.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 0,2</text>
+</g>
+<g class="fab-cell" data-r="4" data-c="0" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="25.0" y="329.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="28.0" y="340.0" font-size="9" fill="#999" pointer-events="none">--</text>
+</g>
+<g class="fab-cell" data-r="4" data-c="1" data-gids="32,83" data-ctxs="0,2">
+<rect class="cell-bg" x="101.0" y="329.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="104.0" y="340.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="119.0" cy="372.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="119.0" y="375.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">32</text>
+<circle cx="157.0" cy="372.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="157.0" y="375.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">83</text>
+<text x="104.0" y="400.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 0,2</text>
+</g>
+<g class="fab-cell" data-r="4" data-c="2" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="177.0" y="329.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="180.0" y="340.0" font-size="9" fill="#999" pointer-events="none">CU</text>
+</g>
+<g class="fab-cell" data-r="4" data-c="3" data-gids="31,64" data-ctxs="0,2">
+<rect class="cell-bg" x="253.0" y="329.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="256.0" y="340.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="271.0" cy="372.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="271.0" y="375.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">31</text>
+<circle cx="309.0" cy="372.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="309.0" y="375.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">64</text>
+<text x="256.0" y="400.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 0,2</text>
+</g>
+<g class="fab-cell" data-r="4" data-c="4" data-gids="17,52" data-ctxs="0,1">
+<rect class="cell-bg" x="329.0" y="329.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="332.0" y="340.0" font-size="9" fill="#999" pointer-events="none">CU</text>
+<circle cx="347.0" cy="372.1" r="12" fill="#ED7D31" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="347.0" y="375.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">17</text>
+<circle cx="385.0" cy="372.1" r="12" fill="#ED7D31" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="385.0" y="375.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">52</text>
+<text x="332.0" y="400.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 0,1</text>
+</g>
+<g class="fab-cell" data-r="4" data-c="5" data-gids="6,63" data-ctxs="0,2">
+<rect class="cell-bg" x="405.0" y="329.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="408.0" y="340.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="423.0" cy="372.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="423.0" y="375.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">6</text>
+<circle cx="461.0" cy="372.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="461.0" y="375.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">63</text>
+<text x="408.0" y="400.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 0,2</text>
+</g>
+<g class="fab-cell" data-r="4" data-c="6" data-gids="19,56" data-ctxs="0,1">
+<rect class="cell-bg" x="481.0" y="329.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="484.0" y="340.0" font-size="9" fill="#999" pointer-events="none">CU</text>
+<circle cx="499.0" cy="372.1" r="12" fill="#ED7D31" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="499.0" y="375.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">19</text>
+<circle cx="537.0" cy="372.1" r="12" fill="#ED7D31" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="537.0" y="375.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">56</text>
+<text x="484.0" y="400.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 0,1</text>
+</g>
+<g class="fab-cell" data-r="4" data-c="7" data-gids="20,60" data-ctxs="0,1">
+<rect class="cell-bg" x="557.0" y="329.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="560.0" y="340.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="575.0" cy="372.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="575.0" y="375.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">20</text>
+<circle cx="613.0" cy="372.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="613.0" y="375.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">60</text>
+<text x="560.0" y="400.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 0,1</text>
+</g>
+<g class="fab-cell" data-r="4" data-c="8" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="633.0" y="329.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="636.0" y="340.0" font-size="9" fill="#999" pointer-events="none">CU</text>
+</g>
+<g class="fab-cell" data-r="5" data-c="0" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="25.0" y="405.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="28.0" y="416.0" font-size="9" fill="#999" pointer-events="none">IO</text>
+</g>
+<g class="fab-cell" data-r="5" data-c="1" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="101.0" y="405.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="104.0" y="416.0" font-size="9" fill="#999" pointer-events="none">MM</text>
+</g>
+<g class="fab-cell" data-r="5" data-c="2" data-gids="61" data-ctxs="2">
+<rect class="cell-bg" x="177.0" y="405.0" width="74.0" height="74.0" rx="4" fill="#dcfce7" stroke="#22c55e" stroke-width="2"/>
+<text x="180.0" y="416.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="214.0" cy="448.1" r="16" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="214.0" y="451.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">61</text>
+<text x="180.0" y="476.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 2</text>
+</g>
+<g class="fab-cell" data-r="5" data-c="3" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="253.0" y="405.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="256.0" y="416.0" font-size="9" fill="#999" pointer-events="none">MM</text>
+</g>
+<g class="fab-cell" data-r="5" data-c="4" data-gids="28,65" data-ctxs="0,2">
+<rect class="cell-bg" x="329.0" y="405.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="332.0" y="416.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="347.0" cy="448.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="347.0" y="451.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">28</text>
+<circle cx="385.0" cy="448.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="385.0" y="451.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">65</text>
+<text x="332.0" y="476.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 0,2</text>
+</g>
+<g class="fab-cell" data-r="5" data-c="5" data-gids="58" data-ctxs="1">
+<rect class="cell-bg" x="405.0" y="405.0" width="74.0" height="74.0" rx="4" fill="#fef3c7" stroke="#f59e0b" stroke-width="2"/>
+<text x="408.0" y="416.0" font-size="9" fill="#999" pointer-events="none">MM</text>
+<circle cx="442.0" cy="448.1" r="16" fill="#B070CC" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="442.0" y="451.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">58</text>
+<text x="408.0" y="476.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 1</text>
+</g>
+<g class="fab-cell" data-r="5" data-c="6" data-gids="51,78" data-ctxs="1,2">
+<rect class="cell-bg" x="481.0" y="405.0" width="74.0" height="74.0" rx="4" fill="#fef3c7" stroke="#f59e0b" stroke-width="2"/>
+<text x="484.0" y="416.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="499.0" cy="448.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="499.0" y="451.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">51</text>
+<circle cx="537.0" cy="448.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="537.0" y="451.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">78</text>
+<text x="484.0" y="476.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 1,2</text>
+</g>
+<g class="fab-cell" data-r="5" data-c="7" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="557.0" y="405.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="560.0" y="416.0" font-size="9" fill="#999" pointer-events="none">MM</text>
+</g>
+<g class="fab-cell" data-r="5" data-c="8" data-gids="26,59,74" data-ctxs="0,1,2">
+<rect class="cell-bg" x="633.0" y="405.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="636.0" y="416.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="651.0" cy="448.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="651.0" y="451.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">26</text>
+<circle cx="670.0" cy="448.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="670.0" y="451.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">59</text>
+<circle cx="689.0" cy="448.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="689.0" y="451.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">74</text>
+<text x="636.0" y="476.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 0,1,2</text>
+</g>
+<g class="fab-cell" data-r="6" data-c="0" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="25.0" y="481.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="28.0" y="492.0" font-size="9" fill="#999" pointer-events="none">--</text>
+</g>
+<g class="fab-cell" data-r="6" data-c="1" data-gids="82" data-ctxs="2">
+<rect class="cell-bg" x="101.0" y="481.0" width="74.0" height="74.0" rx="4" fill="#dcfce7" stroke="#22c55e" stroke-width="2"/>
+<text x="104.0" y="492.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="138.0" cy="524.1" r="16" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="138.0" y="527.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">82</text>
+<text x="104.0" y="552.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 2</text>
+</g>
+<g class="fab-cell" data-r="6" data-c="2" data-gids="23" data-ctxs="0">
+<rect class="cell-bg" x="177.0" y="481.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="180.0" y="492.0" font-size="9" fill="#999" pointer-events="none">CU</text>
+<circle cx="214.0" cy="524.1" r="16" fill="#ED7D31" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="214.0" y="527.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">23</text>
+<text x="180.0" y="552.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 0</text>
+</g>
+<g class="fab-cell" data-r="6" data-c="3" data-gids="30,49,84" data-ctxs="0,1,2">
+<rect class="cell-bg" x="253.0" y="481.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="256.0" y="492.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="271.0" cy="524.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="271.0" y="527.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">30</text>
+<circle cx="290.0" cy="524.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="290.0" y="527.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">49</text>
+<circle cx="309.0" cy="524.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="309.0" y="527.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">84</text>
+<text x="256.0" y="552.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 0,1,2</text>
+</g>
+<g class="fab-cell" data-r="6" data-c="4" data-gids="27,54" data-ctxs="0,1">
+<rect class="cell-bg" x="329.0" y="481.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="332.0" y="492.0" font-size="9" fill="#999" pointer-events="none">CU</text>
+<circle cx="347.0" cy="524.1" r="12" fill="#ED7D31" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="347.0" y="527.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">27</text>
+<circle cx="385.0" cy="524.1" r="12" fill="#ED7D31" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="385.0" y="527.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">54</text>
+<text x="332.0" y="552.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 0,1</text>
+</g>
+<g class="fab-cell" data-r="6" data-c="5" data-gids="34,77" data-ctxs="0,2">
+<rect class="cell-bg" x="405.0" y="481.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="408.0" y="492.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="423.0" cy="524.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="423.0" y="527.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">34</text>
+<circle cx="461.0" cy="524.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="461.0" y="527.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">77</text>
+<text x="408.0" y="552.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 0,2</text>
+</g>
+<g class="fab-cell" data-r="6" data-c="6" data-gids="57" data-ctxs="1">
+<rect class="cell-bg" x="481.0" y="481.0" width="74.0" height="74.0" rx="4" fill="#fef3c7" stroke="#f59e0b" stroke-width="2"/>
+<text x="484.0" y="492.0" font-size="9" fill="#999" pointer-events="none">CU</text>
+<circle cx="518.0" cy="524.1" r="16" fill="#ED7D31" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="518.0" y="527.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">57</text>
+<text x="484.0" y="552.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 1</text>
+</g>
+<g class="fab-cell" data-r="6" data-c="7" data-gids="68" data-ctxs="2">
+<rect class="cell-bg" x="557.0" y="481.0" width="74.0" height="74.0" rx="4" fill="#dcfce7" stroke="#22c55e" stroke-width="2"/>
+<text x="560.0" y="492.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="594.0" cy="524.1" r="16" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="594.0" y="527.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">68</text>
+<text x="560.0" y="552.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 2</text>
+</g>
+<g class="fab-cell" data-r="6" data-c="8" data-gids="25" data-ctxs="0">
+<rect class="cell-bg" x="633.0" y="481.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="636.0" y="492.0" font-size="9" fill="#999" pointer-events="none">CU</text>
+<circle cx="670.0" cy="524.1" r="16" fill="#ED7D31" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="670.0" y="527.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">25</text>
+<text x="636.0" y="552.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 0</text>
+</g>
+<g class="fab-cell" data-r="7" data-c="0" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="25.0" y="557.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="28.0" y="568.0" font-size="9" fill="#999" pointer-events="none">IO</text>
+</g>
+<g class="fab-cell" data-r="7" data-c="1" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="101.0" y="557.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="104.0" y="568.0" font-size="9" fill="#999" pointer-events="none">MM</text>
+</g>
+<g class="fab-cell" data-r="7" data-c="2" data-gids="85" data-ctxs="2">
+<rect class="cell-bg" x="177.0" y="557.0" width="74.0" height="74.0" rx="4" fill="#dcfce7" stroke="#22c55e" stroke-width="2"/>
+<text x="180.0" y="568.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="214.0" cy="600.1" r="16" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="214.0" y="603.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">85</text>
+<text x="180.0" y="628.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 2</text>
+</g>
+<g class="fab-cell" data-r="7" data-c="3" data-gids="50" data-ctxs="1">
+<rect class="cell-bg" x="253.0" y="557.0" width="74.0" height="74.0" rx="4" fill="#fef3c7" stroke="#f59e0b" stroke-width="2"/>
+<text x="256.0" y="568.0" font-size="9" fill="#999" pointer-events="none">MM</text>
+<circle cx="290.0" cy="600.1" r="16" fill="#B070CC" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="290.0" y="603.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">50</text>
+<text x="256.0" y="628.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 1</text>
+</g>
+<g class="fab-cell" data-r="7" data-c="4" data-gids="10,73" data-ctxs="0,2">
+<rect class="cell-bg" x="329.0" y="557.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="332.0" y="568.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="347.0" cy="600.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="347.0" y="603.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">10</text>
+<circle cx="385.0" cy="600.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="385.0" y="603.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">73</text>
+<text x="332.0" y="628.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 0,2</text>
+</g>
+<g class="fab-cell" data-r="7" data-c="5" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="405.0" y="557.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="408.0" y="568.0" font-size="9" fill="#999" pointer-events="none">MM</text>
+</g>
+<g class="fab-cell" data-r="7" data-c="6" data-gids="8,48" data-ctxs="0,1">
+<rect class="cell-bg" x="481.0" y="557.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="484.0" y="568.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="499.0" cy="600.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="499.0" y="603.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">8</text>
+<circle cx="537.0" cy="600.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="537.0" y="603.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">48</text>
+<text x="484.0" y="628.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 0,1</text>
+</g>
+<g class="fab-cell" data-r="7" data-c="7" data-gids="47" data-ctxs="1">
+<rect class="cell-bg" x="557.0" y="557.0" width="74.0" height="74.0" rx="4" fill="#fef3c7" stroke="#f59e0b" stroke-width="2"/>
+<text x="560.0" y="568.0" font-size="9" fill="#999" pointer-events="none">MM</text>
+<circle cx="594.0" cy="600.1" r="16" fill="#B070CC" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="594.0" y="603.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">47</text>
+<text x="560.0" y="628.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 1</text>
+</g>
+<g class="fab-cell" data-r="7" data-c="8" data-gids="45,88" data-ctxs="1,2">
+<rect class="cell-bg" x="633.0" y="557.0" width="74.0" height="74.0" rx="4" fill="#fef3c7" stroke="#f59e0b" stroke-width="2"/>
+<text x="636.0" y="568.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="651.0" cy="600.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="651.0" y="603.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">45</text>
+<circle cx="689.0" cy="600.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="689.0" y="603.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">88</text>
+<text x="636.0" y="628.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 1,2</text>
+</g>
+<g class="fab-cell" data-r="8" data-c="0" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="25.0" y="633.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="28.0" y="644.0" font-size="9" fill="#999" pointer-events="none">--</text>
+</g>
+<g class="fab-cell" data-r="8" data-c="1" data-gids="22,71" data-ctxs="0,2">
+<rect class="cell-bg" x="101.0" y="633.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="104.0" y="644.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="119.0" cy="676.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="119.0" y="679.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">22</text>
+<circle cx="157.0" cy="676.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="157.0" y="679.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">71</text>
+<text x="104.0" y="704.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 0,2</text>
+</g>
+<g class="fab-cell" data-r="8" data-c="2" data-gids="21" data-ctxs="0">
+<rect class="cell-bg" x="177.0" y="633.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="180.0" y="644.0" font-size="9" fill="#999" pointer-events="none">CU</text>
+<circle cx="214.0" cy="676.1" r="16" fill="#ED7D31" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="214.0" y="679.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">21</text>
+<text x="180.0" y="704.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 0</text>
+</g>
+<g class="fab-cell" data-r="8" data-c="3" data-gids="4,70" data-ctxs="0,2">
+<rect class="cell-bg" x="253.0" y="633.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="256.0" y="644.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="271.0" cy="676.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="271.0" y="679.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">4</text>
+<circle cx="309.0" cy="676.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="309.0" y="679.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">70</text>
+<text x="256.0" y="704.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 0,2</text>
+</g>
+<g class="fab-cell" data-r="8" data-c="4" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="329.0" y="633.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="332.0" y="644.0" font-size="9" fill="#999" pointer-events="none">CU</text>
+</g>
+<g class="fab-cell" data-r="8" data-c="5" data-gids="3,89" data-ctxs="0,2">
+<rect class="cell-bg" x="405.0" y="633.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="408.0" y="644.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="423.0" cy="676.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="423.0" y="679.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">3</text>
+<circle cx="461.0" cy="676.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="461.0" y="679.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">89</text>
+<text x="408.0" y="704.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 0,2</text>
+</g>
+<g class="fab-cell" data-r="8" data-c="6" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="481.0" y="633.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="484.0" y="644.0" font-size="9" fill="#999" pointer-events="none">CU</text>
+</g>
+<g class="fab-cell" data-r="8" data-c="7" data-gids="37,81" data-ctxs="1,2">
+<rect class="cell-bg" x="557.0" y="633.0" width="74.0" height="74.0" rx="4" fill="#fef3c7" stroke="#f59e0b" stroke-width="2"/>
+<text x="560.0" y="644.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="575.0" cy="676.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="575.0" y="679.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">37</text>
+<circle cx="613.0" cy="676.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="613.0" y="679.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">81</text>
+<text x="560.0" y="704.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 1,2</text>
+</g>
+<g class="fab-cell" data-r="8" data-c="8" data-gids="87" data-ctxs="2">
+<rect class="cell-bg" x="633.0" y="633.0" width="74.0" height="74.0" rx="4" fill="#dcfce7" stroke="#22c55e" stroke-width="2"/>
+<text x="636.0" y="644.0" font-size="9" fill="#999" pointer-events="none">CU</text>
+<circle cx="670.0" cy="676.1" r="16" fill="#ED7D31" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="670.0" y="679.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">87</text>
+<text x="636.0" y="704.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 2</text>
+</g>
+<g class="fab-cell" data-r="9" data-c="0" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="25.0" y="709.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="28.0" y="720.0" font-size="9" fill="#999" pointer-events="none">--</text>
+</g>
+<g class="fab-cell" data-r="9" data-c="1" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="101.0" y="709.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="104.0" y="720.0" font-size="9" fill="#999" pointer-events="none">IO</text>
+</g>
+<g class="fab-cell" data-r="9" data-c="2" data-gids="7,72" data-ctxs="0,2">
+<rect class="cell-bg" x="177.0" y="709.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="180.0" y="720.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="195.0" cy="752.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="195.0" y="755.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">7</text>
+<circle cx="233.0" cy="752.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="233.0" y="755.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">72</text>
+<text x="180.0" y="780.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 0,2</text>
+</g>
+<g class="fab-cell" data-r="9" data-c="3" data-gids="0,2" data-ctxs="0,2">
+<rect class="cell-bg" x="253.0" y="709.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="256.0" y="720.0" font-size="9" fill="#999" pointer-events="none">IO</text>
+<circle cx="271.0" cy="752.1" r="12" fill="#5B9BD5" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="271.0" y="755.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">0</text>
+<circle cx="309.0" cy="752.1" r="12" fill="#5B9BD5" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="309.0" y="755.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">2</text>
+<text x="256.0" y="780.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 0,2</text>
+</g>
+<g class="fab-cell" data-r="9" data-c="4" data-gids="86" data-ctxs="2">
+<rect class="cell-bg" x="329.0" y="709.0" width="74.0" height="74.0" rx="4" fill="#dcfce7" stroke="#22c55e" stroke-width="2"/>
+<text x="332.0" y="720.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="366.0" cy="752.1" r="16" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="366.0" y="755.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">86</text>
+<text x="332.0" y="780.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 2</text>
+</g>
+<g class="fab-cell" data-r="9" data-c="5" data-gids="1" data-ctxs="0">
+<rect class="cell-bg" x="405.0" y="709.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="408.0" y="720.0" font-size="9" fill="#999" pointer-events="none">IO</text>
+<circle cx="442.0" cy="752.1" r="16" fill="#5B9BD5" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="442.0" y="755.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">1</text>
+<text x="408.0" y="780.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 0</text>
+</g>
+<g class="fab-cell" data-r="9" data-c="6" data-gids="35,76" data-ctxs="1,2">
+<rect class="cell-bg" x="481.0" y="709.0" width="74.0" height="74.0" rx="4" fill="#fef3c7" stroke="#f59e0b" stroke-width="2"/>
+<text x="484.0" y="720.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="499.0" cy="752.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="499.0" y="755.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">35</text>
+<circle cx="537.0" cy="752.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="537.0" y="755.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">76</text>
+<text x="484.0" y="780.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 1,2</text>
+</g>
+<g class="fab-cell" data-r="9" data-c="7" data-gids="90" data-ctxs="2">
+<rect class="cell-bg" x="557.0" y="709.0" width="74.0" height="74.0" rx="4" fill="#dcfce7" stroke="#22c55e" stroke-width="2"/>
+<text x="560.0" y="720.0" font-size="9" fill="#999" pointer-events="none">IO</text>
+<circle cx="594.0" cy="752.1" r="16" fill="#5B9BD5" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="594.0" y="755.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">90</text>
+<text x="560.0" y="780.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 2</text>
+</g>
+<g class="fab-cell" data-r="9" data-c="8" data-gids="9,80" data-ctxs="0,2">
+<rect class="cell-bg" x="633.0" y="709.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="636.0" y="720.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="651.0" cy="752.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="651.0" y="755.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">9</text>
+<circle cx="689.0" cy="752.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="689.0" y="755.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">80</text>
+<text x="636.0" y="780.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 0,2</text>
+</g>
+<!-- fabric edges -->
+<line class="fab-edge" data-eidx="0" data-src="56" data-dst="57" data-sctx="1" data-dctx="1" x1="518.0" y1="366.0" x2="518.0" y2="518.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="1" data-src="4" data-dst="7" data-sctx="0" data-dctx="0" x1="290.0" y1="670.0" x2="214.0" y2="746.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="2" data-src="78" data-dst="76" data-sctx="2" data-dctx="2" x1="518.0" y1="442.0" x2="518.0" y2="746.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="3" data-src="0" data-dst="3" data-sctx="0" data-dctx="0" x1="290.0" y1="746.0" x2="442.0" y2="670.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="4" data-src="32" data-dst="35" data-sctx="0" data-dctx="1" x1="138.0" y1="366.0" x2="518.0" y2="746.0" stroke="#ef4444" stroke-width="2" opacity="0.55" marker-end="url(#fab-arrow-cross)"/>
+<line class="fab-edge" data-eidx="5" data-src="22" data-dst="21" data-sctx="0" data-dctx="0" x1="138.0" y1="670.0" x2="214.0" y2="670.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="6" data-src="16" data-dst="15" data-sctx="0" data-dctx="0" x1="670.0" y1="138.0" x2="518.0" y2="214.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="7" data-src="61" data-dst="63" data-sctx="2" data-dctx="2" x1="214.0" y1="442.0" x2="442.0" y2="366.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="8" data-src="1" data-dst="9" data-sctx="0" data-dctx="0" x1="442.0" y1="746.0" x2="670.0" y2="746.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="9" data-src="37" data-dst="45" data-sctx="1" data-dctx="1" x1="594.0" y1="670.0" x2="670.0" y2="594.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="10" data-src="1" data-dst="10" data-sctx="0" data-dctx="0" x1="442.0" y1="746.0" x2="366.0" y2="594.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="11" data-src="88" data-dst="87" data-sctx="2" data-dctx="2" x1="670.0" y1="594.0" x2="670.0" y2="670.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="12" data-src="3" data-dst="11" data-sctx="0" data-dctx="0" x1="442.0" y1="670.0" x2="138.0" y2="214.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="13" data-src="41" data-dst="63" data-sctx="2" data-dctx="2" x1="290.0" y1="214.0" x2="442.0" y2="366.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="14" data-src="11" data-dst="13" data-sctx="0" data-dctx="0" x1="138.0" y1="214.0" x2="214.0" y2="214.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="15" data-src="34" data-dst="36" data-sctx="0" data-dctx="1" x1="442.0" y1="518.0" x2="366.0" y2="138.0" stroke="#ef4444" stroke-width="2" opacity="0.55" marker-end="url(#fab-arrow-cross)"/>
+<line class="fab-edge" data-eidx="16" data-src="5" data-dst="15" data-sctx="0" data-dctx="0" x1="366.0" y1="138.0" x2="518.0" y2="214.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="17" data-src="65" data-dst="73" data-sctx="2" data-dctx="2" x1="366.0" y1="442.0" x2="366.0" y2="594.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="18" data-src="77" data-dst="76" data-sctx="2" data-dctx="2" x1="442.0" y1="518.0" x2="518.0" y2="746.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="19" data-src="51" data-dst="52" data-sctx="1" data-dctx="1" x1="518.0" y1="442.0" x2="366.0" y2="366.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="20" data-src="42" data-dst="46" data-sctx="1" data-dctx="1" x1="594.0" y1="62.0" x2="594.0" y2="214.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="21" data-src="73" data-dst="72" data-sctx="2" data-dctx="2" x1="366.0" y1="594.0" x2="214.0" y2="746.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="22" data-src="79" data-dst="78" data-sctx="2" data-dctx="2" x1="518.0" y1="290.0" x2="518.0" y2="442.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="23" data-src="25" data-dst="26" data-sctx="0" data-dctx="0" x1="670.0" y1="518.0" x2="670.0" y2="442.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="24" data-src="23" data-dst="30" data-sctx="0" data-dctx="0" x1="214.0" y1="518.0" x2="290.0" y2="518.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="25" data-src="54" data-dst="55" data-sctx="1" data-dctx="1" x1="366.0" y1="518.0" x2="366.0" y2="214.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="26" data-src="40" data-dst="43" data-sctx="1" data-dctx="1" x1="518.0" y1="138.0" x2="290.0" y2="62.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="27" data-src="55" data-dst="56" data-sctx="1" data-dctx="1" x1="366.0" y1="214.0" x2="518.0" y2="366.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="28" data-src="25" data-dst="27" data-sctx="0" data-dctx="0" x1="670.0" y1="518.0" x2="366.0" y2="518.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="29" data-src="8" data-dst="23" data-sctx="0" data-dctx="0" x1="518.0" y1="594.0" x2="214.0" y2="518.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="30" data-src="3" data-dst="5" data-sctx="0" data-dctx="0" x1="442.0" y1="670.0" x2="366.0" y2="138.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="31" data-src="33" data-dst="34" data-sctx="0" data-dctx="0" x1="442.0" y1="214.0" x2="442.0" y2="518.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="32" data-src="27" data-dst="30" data-sctx="0" data-dctx="0" x1="366.0" y1="518.0" x2="290.0" y2="518.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="33" data-src="10" data-dst="27" data-sctx="0" data-dctx="0" x1="366.0" y1="594.0" x2="366.0" y2="518.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="34" data-src="4" data-dst="12" data-sctx="0" data-dctx="0" x1="290.0" y1="670.0" x2="670.0" y2="290.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="35" data-src="86" data-dst="87" data-sctx="2" data-dctx="2" x1="366.0" y1="746.0" x2="670.0" y2="670.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="36" data-src="6" data-dst="17" data-sctx="0" data-dctx="0" x1="442.0" y1="366.0" x2="366.0" y2="366.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="37" data-src="37" data-dst="48" data-sctx="1" data-dctx="1" x1="594.0" y1="670.0" x2="518.0" y2="594.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="38" data-src="57" data-dst="58" data-sctx="1" data-dctx="1" x1="518.0" y1="518.0" x2="442.0" y2="442.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="39" data-src="64" data-dst="69" data-sctx="2" data-dctx="2" x1="290.0" y1="366.0" x2="366.0" y2="290.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="40" data-src="13" data-dst="14" data-sctx="0" data-dctx="0" x1="214.0" y1="214.0" x2="214.0" y2="138.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="41" data-src="74" data-dst="70" data-sctx="2" data-dctx="2" x1="670.0" y1="442.0" x2="290.0" y2="670.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="42" data-src="26" data-dst="25" data-sctx="0" data-dctx="0" x1="670.0" y1="442.0" x2="670.0" y2="518.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="43" data-src="70" data-dst="86" data-sctx="2" data-dctx="2" x1="290.0" y1="670.0" x2="366.0" y2="746.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="44" data-src="84" data-dst="82" data-sctx="2" data-dctx="2" x1="290.0" y1="518.0" x2="138.0" y2="518.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="45" data-src="36" data-dst="40" data-sctx="1" data-dctx="1" x1="366.0" y1="138.0" x2="518.0" y2="138.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="46" data-src="53" data-dst="55" data-sctx="1" data-dctx="1" x1="214.0" y1="214.0" x2="366.0" y2="214.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="47" data-src="50" data-dst="51" data-sctx="1" data-dctx="1" x1="290.0" y1="594.0" x2="518.0" y2="442.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="48" data-src="38" data-dst="39" data-sctx="1" data-dctx="1" x1="366.0" y1="290.0" x2="442.0" y2="214.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="49" data-src="72" data-dst="70" data-sctx="2" data-dctx="2" x1="214.0" y1="746.0" x2="290.0" y2="670.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="50" data-src="23" data-dst="24" data-sctx="0" data-dctx="0" x1="214.0" y1="518.0" x2="214.0" y2="290.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="51" data-src="7" data-dst="21" data-sctx="0" data-dctx="0" x1="214.0" y1="746.0" x2="214.0" y2="670.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="52" data-src="3" data-dst="6" data-sctx="0" data-dctx="0" x1="442.0" y1="670.0" x2="442.0" y2="366.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="53" data-src="9" data-dst="25" data-sctx="0" data-dctx="0" x1="670.0" y1="746.0" x2="670.0" y2="518.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="54" data-src="14" data-dst="13" data-sctx="0" data-dctx="0" x1="214.0" y1="138.0" x2="214.0" y2="214.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="55" data-src="85" data-dst="84" data-sctx="2" data-dctx="2" x1="214.0" y1="594.0" x2="290.0" y2="518.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="56" data-src="76" data-dst="86" data-sctx="2" data-dctx="2" x1="518.0" y1="746.0" x2="366.0" y2="746.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="57" data-src="63" data-dst="67" data-sctx="2" data-dctx="2" x1="442.0" y1="366.0" x2="670.0" y2="290.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="58" data-src="28" data-dst="27" data-sctx="0" data-dctx="0" x1="366.0" y1="442.0" x2="366.0" y2="518.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="59" data-src="89" data-dst="90" data-sctx="2" data-dctx="2" x1="442.0" y1="670.0" x2="594.0" y2="746.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="60" data-src="52" data-dst="54" data-sctx="1" data-dctx="1" x1="366.0" y1="366.0" x2="366.0" y2="518.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="61" data-src="83" data-dst="82" data-sctx="2" data-dctx="2" x1="138.0" y1="366.0" x2="138.0" y2="518.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="62" data-src="47" data-dst="57" data-sctx="1" data-dctx="1" x1="594.0" y1="594.0" x2="518.0" y2="518.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="63" data-src="62" data-dst="65" data-sctx="2" data-dctx="2" x1="214.0" y1="290.0" x2="366.0" y2="442.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="64" data-src="52" data-dst="53" data-sctx="1" data-dctx="1" x1="366.0" y1="366.0" x2="214.0" y2="214.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="65" data-src="17" data-dst="19" data-sctx="0" data-dctx="0" x1="366.0" y1="366.0" x2="518.0" y2="366.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="66" data-src="45" data-dst="47" data-sctx="1" data-dctx="1" x1="670.0" y1="594.0" x2="594.0" y2="594.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="67" data-src="40" data-dst="44" data-sctx="1" data-dctx="1" x1="518.0" y1="138.0" x2="442.0" y2="62.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="68" data-src="67" data-dst="79" data-sctx="2" data-dctx="2" x1="670.0" y1="290.0" x2="518.0" y2="290.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="69" data-src="19" data-dst="29" data-sctx="0" data-dctx="0" x1="518.0" y1="366.0" x2="518.0" y2="290.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="70" data-src="68" data-dst="81" data-sctx="2" data-dctx="2" x1="594.0" y1="518.0" x2="594.0" y2="670.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="71" data-src="13" data-dst="15" data-sctx="0" data-dctx="0" x1="214.0" y1="214.0" x2="518.0" y2="214.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="72" data-src="62" data-dst="66" data-sctx="2" data-dctx="2" x1="214.0" y1="290.0" x2="214.0" y2="138.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="73" data-src="61" data-dst="64" data-sctx="2" data-dctx="2" x1="214.0" y1="442.0" x2="290.0" y2="366.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="74" data-src="48" data-dst="50" data-sctx="1" data-dctx="1" x1="518.0" y1="594.0" x2="290.0" y2="594.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="75" data-src="59" data-dst="60" data-sctx="1" data-dctx="1" x1="670.0" y1="442.0" x2="594.0" y2="366.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="76" data-src="46" data-dst="47" data-sctx="1" data-dctx="1" x1="594.0" y1="214.0" x2="594.0" y2="594.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="77" data-src="31" data-dst="32" data-sctx="0" data-dctx="0" x1="290.0" y1="366.0" x2="138.0" y2="366.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="78" data-src="0" data-dst="4" data-sctx="0" data-dctx="0" x1="290.0" y1="746.0" x2="290.0" y2="670.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="79" data-src="12" data-dst="19" data-sctx="0" data-dctx="0" x1="670.0" y1="290.0" x2="518.0" y2="366.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="80" data-src="80" data-dst="76" data-sctx="2" data-dctx="2" x1="670.0" y1="746.0" x2="518.0" y2="746.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="81" data-src="82" data-dst="86" data-sctx="2" data-dctx="2" x1="138.0" y1="518.0" x2="366.0" y2="746.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="82" data-src="71" data-dst="70" data-sctx="2" data-dctx="2" x1="138.0" y1="670.0" x2="290.0" y2="670.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="83" data-src="18" data-dst="17" data-sctx="0" data-dctx="0" x1="366.0" y1="290.0" x2="366.0" y2="366.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="84" data-src="58" data-dst="59" data-sctx="1" data-dctx="1" x1="442.0" y1="442.0" x2="670.0" y2="442.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="85" data-src="15" data-dst="16" data-sctx="0" data-dctx="0" x1="518.0" y1="214.0" x2="670.0" y2="138.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="86" data-src="35" data-dst="37" data-sctx="1" data-dctx="1" x1="518.0" y1="746.0" x2="594.0" y2="670.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="87" data-src="40" data-dst="42" data-sctx="1" data-dctx="1" x1="518.0" y1="138.0" x2="594.0" y2="62.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="88" data-src="63" data-dst="77" data-sctx="2" data-dctx="2" x1="442.0" y1="366.0" x2="442.0" y2="518.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="89" data-src="29" data-dst="31" data-sctx="0" data-dctx="0" x1="518.0" y1="290.0" x2="290.0" y2="366.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="90" data-src="2" data-dst="70" data-sctx="2" data-dctx="2" x1="290.0" y1="746.0" x2="290.0" y2="670.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="91" data-src="0" data-dst="1" data-sctx="0" data-dctx="0" x1="290.0" y1="746.0" x2="442.0" y2="746.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="92" data-src="2" data-dst="76" data-sctx="2" data-dctx="2" x1="290.0" y1="746.0" x2="518.0" y2="746.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="93" data-src="60" data-dst="61" data-sctx="1" data-dctx="2" x1="594.0" y1="366.0" x2="214.0" y2="442.0" stroke="#ef4444" stroke-width="2" opacity="0.55" marker-end="url(#fab-arrow-cross)"/>
+<line class="fab-edge" data-eidx="94" data-src="64" data-dst="83" data-sctx="2" data-dctx="2" x1="290.0" y1="366.0" x2="138.0" y2="366.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="95" data-src="20" data-dst="19" data-sctx="0" data-dctx="0" x1="594.0" y1="366.0" x2="518.0" y2="366.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="96" data-src="17" data-dst="18" data-sctx="0" data-dctx="0" x1="366.0" y1="366.0" x2="366.0" y2="290.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="97" data-src="31" data-dst="33" data-sctx="0" data-dctx="0" x1="290.0" y1="366.0" x2="442.0" y2="214.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="98" data-src="75" data-dst="74" data-sctx="2" data-dctx="2" x1="594.0" y1="214.0" x2="670.0" y2="442.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="99" data-src="21" data-dst="22" data-sctx="0" data-dctx="0" x1="214.0" y1="670.0" x2="138.0" y2="670.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="100" data-src="39" data-dst="41" data-sctx="1" data-dctx="2" x1="442.0" y1="214.0" x2="290.0" y2="214.0" stroke="#ef4444" stroke-width="2" opacity="0.55" marker-end="url(#fab-arrow-cross)"/>
+<line class="fab-edge" data-eidx="101" data-src="41" data-dst="62" data-sctx="2" data-dctx="2" x1="290.0" y1="214.0" x2="214.0" y2="290.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="102" data-src="30" data-dst="31" data-sctx="0" data-dctx="0" x1="290.0" y1="518.0" x2="290.0" y2="366.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="103" data-src="4" data-dst="8" data-sctx="0" data-dctx="0" x1="290.0" y1="670.0" x2="518.0" y2="594.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="104" data-src="87" data-dst="89" data-sctx="2" data-dctx="2" x1="670.0" y1="670.0" x2="442.0" y2="670.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="105" data-src="62" data-dst="71" data-sctx="2" data-dctx="2" x1="214.0" y1="290.0" x2="138.0" y2="670.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="106" data-src="69" data-dst="85" data-sctx="2" data-dctx="2" x1="366.0" y1="290.0" x2="214.0" y2="594.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="107" data-src="21" data-dst="23" data-sctx="0" data-dctx="0" x1="214.0" y1="670.0" x2="214.0" y2="518.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="108" data-src="36" data-dst="38" data-sctx="1" data-dctx="1" x1="366.0" y1="138.0" x2="366.0" y2="290.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="109" data-src="51" data-dst="56" data-sctx="1" data-dctx="1" x1="518.0" y1="442.0" x2="518.0" y2="366.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="110" data-src="41" data-dst="64" data-sctx="2" data-dctx="2" x1="290.0" y1="214.0" x2="290.0" y2="366.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="111" data-src="1" data-dst="3" data-sctx="0" data-dctx="0" x1="442.0" y1="746.0" x2="442.0" y2="670.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="112" data-src="24" data-dst="23" data-sctx="0" data-dctx="0" x1="214.0" y1="290.0" x2="214.0" y2="518.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="113" data-src="1" data-dst="4" data-sctx="0" data-dctx="0" x1="442.0" y1="746.0" x2="290.0" y2="670.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="114" data-src="66" data-dst="75" data-sctx="2" data-dctx="2" x1="214.0" y1="138.0" x2="594.0" y2="214.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="115" data-src="43" data-dst="49" data-sctx="1" data-dctx="1" x1="290.0" y1="62.0" x2="290.0" y2="518.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="116" data-src="2" data-dst="82" data-sctx="2" data-dctx="2" x1="290.0" y1="746.0" x2="138.0" y2="518.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="117" data-src="15" data-dst="29" data-sctx="0" data-dctx="0" x1="518.0" y1="214.0" x2="518.0" y2="290.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="118" data-src="63" data-dst="68" data-sctx="2" data-dctx="2" x1="442.0" y1="366.0" x2="594.0" y2="518.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="119" data-src="2" data-dst="86" data-sctx="2" data-dctx="2" x1="290.0" y1="746.0" x2="366.0" y2="746.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="120" data-src="81" data-dst="80" data-sctx="2" data-dctx="2" x1="594.0" y1="670.0" x2="670.0" y2="746.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="121" data-src="61" data-dst="62" data-sctx="2" data-dctx="2" x1="214.0" y1="442.0" x2="214.0" y2="290.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="122" data-src="87" data-dst="88" data-sctx="2" data-dctx="2" x1="670.0" y1="670.0" x2="670.0" y2="594.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="123" data-src="44" data-dst="58" data-sctx="1" data-dctx="1" x1="442.0" y1="62.0" x2="442.0" y2="442.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="124" data-src="19" data-dst="20" data-sctx="0" data-dctx="0" x1="518.0" y1="366.0" x2="594.0" y2="366.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="125" data-src="27" data-dst="28" data-sctx="0" data-dctx="0" x1="366.0" y1="518.0" x2="366.0" y2="442.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="126" data-src="49" data-dst="50" data-sctx="1" data-dctx="1" x1="290.0" y1="518.0" x2="290.0" y2="594.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+</svg>
+</div>
+<div class="panel" id="pg-panel">
+<div class="panel-title">Program Graph (packed groups)</div>
+<svg id="pg-svg"></svg>
+</div>
+<div class="panel" id="orig-panel">
+<div class="panel-title">Original Graph (pre-downtile)</div>
+<svg id="orig-svg"></svg>
+</div>
+</div>
+<script>
+const groupNids = {"0":[0,3,7],"1":[1,8,6],"2":[2,172,171],"3":[4,9,10],"4":[5,15,16],"5":[11,12,26],"6":[13,14,27],"7":[18,17,29],"8":[19,20,30],"9":[21,31,22],"10":[24,23,32],"11":[25],"12":[28],"13":[33],"14":[34],"15":[35,49],"16":[36],"17":[37],"18":[38],"19":[39,50],"20":[40],"21":[41],"22":[42],"23":[43,51],"24":[44],"25":[45],"26":[46],"27":[47,52],"28":[48],"29":[53],"30":[54],"31":[55,56,57],"32":[58],"33":[59,60],"34":[61],"35":[62,64],"36":[63,65,68,70],"37":[66,67,69],"38":[71,72],"39":[73],"40":[74,76],"41":[75,77,118],"42":[78,81],"43":[79,82],"44":[80,83],"45":[84,85],"46":[86,87],"47":[88,89],"48":[90,91],"49":[92,93],"50":[94,95],"51":[96],"52":[97,98],"53":[99],"54":[100,101],"55":[102,103],"56":[104,105],"57":[106],"58":[107,108],"59":[109,110],"60":[111],"61":[112,113,117],"62":[114,119,120],"63":[115,125,126],"64":[116,131,132],"65":[121,122],"66":[123,124],"67":[127,128],"68":[129,130],"69":[133,134],"70":[137,135,167],"71":[136,138],"72":[141,139],"73":[140,142],"74":[145,143],"75":[144,146],"76":[149,147,168],"77":[148,150],"78":[153,151],"79":[152,154],"80":[157,155],"81":[156,158],"82":[161,159,169],"83":[160,162],"84":[165,163],"85":[164,166],"86":[170],"87":[173],"88":[174],"89":[175,176],"90":[177]};
+const nodeLabels = {"0":"AddressReader","3":"Flatten","7":"Broadcast","1":"SelectGen","8":"Broadcast","6":"Partition","2":"SelectGen","172":"Broadcast","171":"Broadcast","4":"Partition","9":"Rotate","10":"PromoteOuter","5":"Partition","15":"Rotate","16":"PromoteOuter","11":"Rotate","12":"PromoteOuter","26":"TiledReshape","13":"Rotate","14":"PromoteOuter","27":"TiledReshape","18":"PromoteOuter","17":"Rotate","29":"TiledReshape","19":"Rotate","20":"PromoteOuter","30":"TiledReshape","21":"Rotate","31":"TiledReshape","22":"PromoteOuter","24":"PromoteOuter","23":"Rotate","32":"TiledReshape","25":"TiledReshape","28":"TiledReshape","33":"AccumBigTile","34":"Bufferize","35":"AccumBigTile","49":"EagerMerge","36":"Bufferize","37":"AccumBigTile","38":"Bufferize","39":"AccumBigTile","50":"EagerMerge","40":"Bufferize","41":"AccumBigTile","42":"Bufferize","43":"AccumBigTile","51":"EagerMerge","44":"Bufferize","45":"AccumBigTile","46":"Bufferize","47":"AccumBigTile","52":"EagerMerge","48":"Bufferize","53":"EagerMerge","54":"EagerMerge","55":"EagerMerge","56":"Rotate","57":"PromoteOuter","58":"Bufferize","59":"Rotate","60":"PromoteOuter","61":"Bufferize","62":"Bufferize","64":"Flatten","63":"Bufferize","65":"Flatten","68":"Broadcast","70":"RepeatStatic","66":"Bufferize","67":"RepeatStatic","69":"Broadcast","71":"Rotate","72":"PromoteOuter","73":"Bufferize","74":"RepeatStatic","76":"Broadcast","75":"Bufferize","77":"Flatten","118":"Broadcast","78":"AddressReaderRef","81":"Flatten","79":"AddressReaderRef","82":"Flatten","80":"AddressReaderRef","83":"Flatten","84":"Bufferize","85":"RepeatStatic","86":"Bufferize","87":"RepeatStatic","88":"Map","89":"Accum","90":"Bufferize","91":"RepeatStatic","92":"Bufferize","93":"RepeatStatic","94":"Map","95":"Accum","96":"Broadcast","97":"Map","98":"Broadcast","99":"Map","100":"Map","101":"Map","102":"Map","103":"Map","104":"Map","105":"Map","106":"Map","107":"Map","108":"Accum","109":"Rotate","110":"PromoteOuter","111":"Bufferize","112":"Bufferize","113":"Flatten","117":"Broadcast","114":"Partition","119":"Rotate","120":"PromoteOuter","115":"Partition","125":"Rotate","126":"PromoteOuter","116":"Partition","131":"Rotate","132":"PromoteOuter","121":"Rotate","122":"PromoteOuter","123":"Rotate","124":"PromoteOuter","127":"Rotate","128":"PromoteOuter","129":"Rotate","130":"PromoteOuter","133":"Rotate","134":"PromoteOuter","137":"Flatten","135":"TiledRetileStreamify","167":"Reassemble","136":"RepeatStatic","138":"Bufferize","141":"Flatten","139":"TiledRetileStreamify","140":"RepeatStatic","142":"Bufferize","145":"Flatten","143":"TiledRetileStreamify","144":"RepeatStatic","146":"Bufferize","149":"Flatten","147":"TiledRetileStreamify","168":"Reassemble","148":"RepeatStatic","150":"Bufferize","153":"Flatten","151":"TiledRetileStreamify","152":"RepeatStatic","154":"Bufferize","157":"Flatten","155":"TiledRetileStreamify","156":"RepeatStatic","158":"Bufferize","161":"Flatten","159":"TiledRetileStreamify","169":"Reassemble","160":"RepeatStatic","162":"Bufferize","165":"Flatten","163":"TiledRetileStreamify","164":"RepeatStatic","166":"Bufferize","170":"Reassemble","173":"AccumBigTile","174":"Bufferize","175":"Bufferize","176":"RepeatStatic","177":"AddressWriter"};
+const nodeGroup = {"48":28,"51":23,"38":18,"153":78,"63":36,"138":71,"52":27,"62":35,"75":41,"150":77,"66":37,"30":8,"102":55,"88":47,"21":9,"155":80,"175":89,"3":0,"4":3,"13":6,"28":12,"46":26,"111":60,"141":72,"149":76,"168":76,"92":49,"87":46,"89":47,"105":56,"143":74,"135":70,"166":85,"57":31,"146":75,"134":69,"32":10,"101":54,"79":43,"95":50,"68":36,"40":20,"142":73,"162":83,"25":11,"122":65,"55":31,"161":82,"93":49,"84":45,"131":64,"165":84,"6":1,"60":33,"67":37,"116":64,"2":2,"80":44,"140":73,"12":5,"172":2,"70":36,"47":27,"109":59,"120":62,"81":42,"117":61,"72":38,"99":53,"106":57,"82":43,"104":56,"34":14,"130":68,"173":87,"59":33,"124":66,"164":85,"49":15,"83":44,"121":65,"152":79,"90":48,"78":42,"91":48,"119":62,"157":80,"33":13,"58":32,"64":35,"97":52,"128":67,"177":90,"29":7,"10":3,"56":31,"61":34,"17":7,"158":81,"15":4,"43":23,"69":37,"42":22,"73":39,"65":36,"18":7,"26":5,"37":17,"14":6,"147":76,"133":69,"110":59,"16":4,"171":2,"11":5,"39":19,"145":74,"53":29,"23":10,"45":25,"123":66,"159":82,"108":58,"174":88,"22":9,"94":50,"96":51,"151":78,"103":55,"126":63,"136":71,"114":62,"77":41,"98":52,"31":9,"118":41,"139":72,"112":61,"154":79,"50":19,"1":1,"24":10,"71":38,"20":8,"100":54,"36":16,"86":46,"7":0,"19":8,"54":30,"137":70,"163":84,"9":3,"0":0,"74":40,"127":67,"176":89,"85":45,"132":64,"129":68,"107":58,"148":77,"169":82,"115":63,"27":6,"35":15,"160":83,"41":21,"113":61,"5":4,"125":63,"156":81,"8":1,"76":40,"167":70,"144":75,"170":86,"44":24};
+const conns = [[56,57,1],[4,7,1],[78,76,1],[0,3,1],[32,35,1],[22,21,1],[16,15,1],[61,63,1],[1,9,1],[37,45,1],[1,10,1],[88,87,1],[3,11,1],[41,63,1],[11,13,1],[34,36,1],[5,15,1],[65,73,1],[77,76,1],[51,52,1],[42,46,1],[73,72,1],[79,78,1],[25,26,1],[23,30,2],[54,55,1],[40,43,1],[55,56,1],[25,27,1],[8,23,1],[3,5,1],[33,34,1],[27,30,2],[10,27,1],[4,12,1],[86,87,1],[6,17,1],[37,48,1],[57,58,1],[64,69,1],[13,14,1],[74,70,1],[26,25,1],[70,86,1],[84,82,1],[36,40,1],[53,55,1],[50,51,1],[38,39,1],[72,70,1],[23,24,1],[7,21,1],[3,6,1],[9,25,1],[14,13,1],[85,84,1],[76,86,1],[63,67,1],[28,27,1],[89,90,1],[52,54,2],[83,82,1],[47,57,1],[62,65,1],[52,53,1],[17,19,1],[45,47,1],[40,44,1],[67,79,1],[19,29,2],[68,81,1],[13,15,1],[62,66,1],[61,64,1],[48,50,1],[59,60,1],[46,47,1],[31,32,1],[0,4,1],[12,19,1],[80,76,1],[82,86,1],[71,70,1],[18,17,1],[58,59,1],[15,16,1],[35,37,1],[40,42,1],[63,77,1],[29,31,2],[2,70,1],[0,1,1],[2,76,1],[60,61,1],[64,83,1],[20,19,1],[17,18,1],[31,33,1],[75,74,1],[21,22,1],[39,41,1],[41,62,1],[30,31,2],[4,8,1],[87,89,1],[62,71,1],[69,85,1],[21,23,1],[36,38,1],[51,56,1],[41,64,1],[1,3,1],[24,23,1],[1,4,1],[66,75,1],[43,49,1],[2,82,1],[15,29,2],[63,68,1],[2,86,1],[81,80,1],[61,62,1],[87,88,1],[44,58,1],[19,20,1],[27,28,1],[49,50,1]];
+const nodeEdges = [[15,16],[126,150],[149,147],[172,170],[48,47],[115,125],[175,177],[51,54],[37,50],[44,44],[68,71],[123,124],[24,32],[47,52],[105,106],[142,141],[174,174],[16,28],[80,83],[56,57],[5,19],[35,36],[38,37],[118,114],[31,45],[19,20],[101,102],[154,153],[155,168],[76,80],[161,159],[95,96],[40,39],[115,127],[69,90],[127,128],[106,107],[36,36],[118,116],[59,60],[91,90],[61,61],[103,104],[107,108],[5,17],[133,134],[49,53],[73,75],[76,78],[85,84],[114,119],[166,164],[59,60],[7,5],[72,73],[83,107],[84,85],[173,174],[22,31],[33,49],[135,167],[21,22],[48,48],[156,158],[90,91],[65,68],[6,23],[152,154],[90,94],[62,62],[13,14],[125,126],[39,50],[46,45],[113,117],[45,52],[39,40],[123,124],[138,137],[8,4],[147,168],[109,110],[87,86],[19,20],[144,146],[84,88],[46,46],[15,16],[114,123],[124,146],[162,160],[6,21],[11,12],[78,81],[170,173],[12,26],[28,39],[33,34],[82,92],[98,100],[117,116],[143,167],[137,135],[56,57],[43,44],[120,138],[117,115],[62,64],[26,35],[36,35],[154,152],[127,128],[173,175],[174,173],[142,140],[172,171],[104,105],[68,70],[96,97],[111,111],[112,112],[114,121],[14,27],[165,163],[13,14],[76,79],[17,18],[38,38],[73,73],[58,62],[88,89],[129,130],[64,66],[94,95],[34,34],[92,93],[34,33],[168,170],[2,172],[45,46],[141,139],[43,51],[115,129],[74,76],[0,3],[140,142],[30,43],[121,122],[49,53],[53,55],[134,166],[57,58],[145,143],[54,55],[171,168],[99,102],[159,169],[146,145],[163,169],[41,51],[128,154],[121,122],[133,134],[20,30],[61,63],[129,130],[139,167],[153,151],[44,43],[164,166],[70,74],[50,53],[3,7],[130,158],[162,161],[4,11],[7,6],[97,98],[112,113],[92,94],[11,12],[23,24],[25,33],[160,162],[138,136],[41,42],[17,18],[169,170],[119,120],[1,8],[150,149],[148,150],[9,10],[69,84],[109,110],[58,58],[29,41],[10,25],[18,29],[67,66],[118,115],[122,142],[158,156],[100,101],[89,106],[71,72],[63,65],[116,133],[93,92],[53,55],[108,109],[131,132],[146,144],[150,148],[4,9],[66,69],[27,37],[86,87],[119,120],[116,131],[7,4],[55,59],[98,99],[151,168],[35,49],[42,41],[167,170],[79,82],[125,126],[176,175],[9,10],[50,53],[42,42],[111,112],[172,169],[52,54],[81,86],[4,13],[110,111],[8,6],[166,165],[63,63],[52,54],[51,54],[60,61],[157,155],[37,38],[71,72],[131,132],[5,15],[158,157],[66,67],[96,105],[32,47],[132,162],[21,22],[136,138],[171,167],[75,75],[54,55],[175,176],[40,40],[86,88],[23,24],[117,114],[77,118],[98,100],[47,48],[8,5],[102,103],[55,56],[75,77]];
+const groupInfo = [[0,"IO",0,"IO_3META",0],[1,"IO",0,"IO_3META",0],[2,"IO",2,"IO_3META",2],[3,"PM",0,"PMU_3META_COMPUTE",0],[4,"PM",0,"PMU_3META_COMPUTE",0],[5,"PM",0,"PMU_3META_COMPUTE",0],[6,"PM",0,"PMU_3META_COMPUTE",0],[7,"PM",0,"PMU_3META_COMPUTE",0],[8,"PM",0,"PMU_3META_COMPUTE",0],[9,"PM",0,"PMU_3META_COMPUTE",0],[10,"PM",0,"PMU_3META_COMPUTE",0],[11,"PM",0,"PMU_3META_COMPUTE",0],[12,"PM",0,"PMU_3META_COMPUTE",0],[13,"CU",0,"COMPUTE_DIRECT",0],[14,"PM",0,"PMU_3META_COMPUTE",0],[15,"CU",0,"COMPUTE_DIRECT",0],[16,"PM",0,"PMU_3META_COMPUTE",0],[17,"CU",0,"COMPUTE_DIRECT",0],[18,"PM",0,"PMU_3META_COMPUTE",0],[19,"CU",0,"COMPUTE_DIRECT",0],[20,"PM",0,"PMU_3META_COMPUTE",0],[21,"CU",0,"COMPUTE_DIRECT",0],[22,"PM",0,"PMU_3META_COMPUTE",0],[23,"CU",0,"COMPUTE_DIRECT",0],[24,"PM",0,"PMU_3META_COMPUTE",0],[25,"CU",0,"COMPUTE_DIRECT",0],[26,"PM",0,"PMU_3META_COMPUTE",0],[27,"CU",0,"COMPUTE_DIRECT",0],[28,"PM",0,"PMU_3META_COMPUTE",0],[29,"PM",0,"PMU_3META_COMPUTE",0],[30,"PM",0,"PMU_3META_COMPUTE",0],[31,"PM",0,"PMU_3META_COMPUTE",0],[32,"PM",0,"PMU_3META_COMPUTE",0],[33,"PM",0,"PMU_3META_COMPUTE",0],[34,"PM",0,"PMU_3META_COMPUTE",0],[35,"PM",1,"PMU_3META_COMPUTE",1],[36,"PM",1,"PMU_3META_COMPUTE",1],[37,"PM",1,"PMU_3META_COMPUTE",1],[38,"PM",1,"PMU_3META_COMPUTE",1],[39,"PM",1,"PMU_3META_COMPUTE",1],[40,"PM",1,"PMU_3META_COMPUTE",1],[41,"PM",2,"PMU_3META_COMPUTE",2],[42,"IO",1,"IO_3META",1],[43,"IO",1,"IO_3META",1],[44,"IO",1,"IO_3META",1],[45,"PM",1,"PMU_3META_COMPUTE",1],[46,"PM",1,"PMU_3META_COMPUTE",1],[47,"MM",1,"MATMUL_0PRE_0POST",1],[48,"PM",1,"PMU_3META_COMPUTE",1],[49,"PM",1,"PMU_3META_COMPUTE",1],[50,"MM",1,"MATMUL_0PRE_0POST",1],[51,"PM",1,"PMU_3META_COMPUTE",1],[52,"CU",1,"COMPUTE_DIRECT",1],[53,"CU",1,"COMPUTE_DIRECT",1],[54,"CU",1,"COMPUTE_DIRECT",1],[55,"CU",1,"COMPUTE_DIRECT",1],[56,"CU",1,"COMPUTE_DIRECT",1],[57,"CU",1,"COMPUTE_DIRECT",1],[58,"MM",1,"MATMUL_0PRE_0POST",1],[59,"PM",1,"PMU_3META_COMPUTE",1],[60,"PM",1,"PMU_3META_COMPUTE",1],[61,"PM",2,"PMU_3META_COMPUTE",2],[62,"PM",2,"PMU_3META_COMPUTE",2],[63,"PM",2,"PMU_3META_COMPUTE",2],[64,"PM",2,"PMU_3META_COMPUTE",2],[65,"PM",2,"PMU_3META_COMPUTE",2],[66,"PM",2,"PMU_3META_COMPUTE",2],[67,"PM",2,"PMU_3META_COMPUTE",2],[68,"PM",2,"PMU_3META_COMPUTE",2],[69,"PM",2,"PMU_3META_COMPUTE",2],[70,"PM",2,"PMU_3META_COMPUTE",2],[71,"PM",2,"PMU_3META_COMPUTE",2],[72,"PM",2,"PMU_3META_COMPUTE",2],[73,"PM",2,"PMU_3META_COMPUTE",2],[74,"PM",2,"PMU_3META_COMPUTE",2],[75,"PM",2,"PMU_3META_COMPUTE",2],[76,"PM",2,"PMU_3META_COMPUTE",2],[77,"PM",2,"PMU_3META_COMPUTE",2],[78,"PM",2,"PMU_3META_COMPUTE",2],[79,"PM",2,"PMU_3META_COMPUTE",2],[80,"PM",2,"PMU_3META_COMPUTE",2],[81,"PM",2,"PMU_3META_COMPUTE",2],[82,"PM",2,"PMU_3META_COMPUTE",2],[83,"PM",2,"PMU_3META_COMPUTE",2],[84,"PM",2,"PMU_3META_COMPUTE",2],[85,"PM",2,"PMU_3META_COMPUTE",2],[86,"PM",2,"PMU_3META_COMPUTE",2],[87,"CU",2,"COMPUTE_DIRECT",2],[88,"PM",2,"PMU_3META_COMPUTE",2],[89,"PM",2,"PMU_3META_COMPUTE",2],[90,"IO",2,"IO_3META",2]];
+const origNodes = [[0,"AddressReader",0],[1,"SelectGen",0],[2,"SelectGen",2],[3,"Flatten",0],[4,"Partition",0],[5,"Reshape",0],[6,"Reshape",0],[7,"Reshape",0],[8,"Reshape",0],[9,"Reshape",0],[10,"Reshape",0],[11,"Reshape",0],[12,"Reshape",0],[13,"Accum",0],[14,"Accum",0],[15,"Accum",0],[16,"Accum",0],[17,"Accum",0],[18,"Accum",0],[19,"Accum",0],[20,"Accum",0],[21,"EagerMerge",0],[22,"PromoteOuter",0],[23,"Bufferize",0],[24,"PromoteOuter",0],[25,"Bufferize",0],[26,"Bufferize",1],[27,"Bufferize",1],[28,"Flatten",1],[29,"Flatten",1],[30,"RepeatStatic",1],[31,"Broadcast",1],[32,"Broadcast",1],[33,"RepeatStatic",1],[34,"PromoteOuter",1],[35,"Bufferize",1],[36,"RepeatStatic",1],[37,"Bufferize",2],[38,"Broadcast",1],[39,"Flatten",2],[40,"AddressReaderRef",1],[41,"AddressReaderRef",1],[42,"AddressReaderRef",1],[43,"Flatten",1],[44,"Flatten",1],[45,"Flatten",1],[46,"Map",1],[47,"Map",1],[48,"Map",1],[49,"Map",1],[50,"Map",1],[51,"Accum",1],[52,"PromoteOuter",1],[53,"Bufferize",1],[54,"Bufferize",2],[55,"Flatten",2],[56,"Partition",2],[57,"RetileStreamify",2],[58,"RetileStreamify",2],[59,"RetileStreamify",2],[60,"RetileStreamify",2],[61,"RetileStreamify",2],[62,"RetileStreamify",2],[63,"RetileStreamify",2],[64,"RetileStreamify",2],[65,"Reassemble",2],[66,"Accum",2],[67,"RepeatStatic",2],[68,"AddressWriter",2]];
+const origEdges = [[0,3],[1,4],[2,65],[3,4],[4,5],[4,6],[4,7],[4,8],[4,9],[4,10],[4,11],[4,12],[5,13],[6,14],[7,15],[8,16],[9,17],[10,18],[11,19],[12,20],[13,21],[14,21],[15,21],[16,21],[17,21],[18,21],[19,21],[20,21],[21,22],[21,24],[22,23],[23,23],[23,26],[24,25],[25,25],[25,27],[26,26],[26,28],[27,27],[27,29],[28,30],[29,31],[30,32],[31,33],[31,34],[32,46],[32,47],[33,36],[34,35],[35,35],[35,37],[36,38],[37,37],[37,39],[38,40],[38,41],[38,42],[39,56],[40,43],[41,44],[42,45],[43,46],[44,47],[45,50],[46,49],[47,48],[48,49],[49,50],[50,51],[51,52],[52,53],[53,53],[53,54],[54,54],[54,55],[55,56],[56,57],[56,58],[56,59],[56,60],[56,61],[56,62],[56,63],[56,64],[57,65],[58,65],[59,65],[60,65],[61,65],[62,65],[63,65],[64,65],[65,66],[66,67],[67,68]];
+const phaseCtxs = [[0,"ctx0",[0]],[1,"ctx1",[1]],[2,"ctx2",[2]]];
+const splitByPhase = false;
+
+const NS = 'http://www.w3.org/2000/svg';
+const tileColors = {IO:'#5B9BD5',PM:'#E6C833',CU:'#ED7D31',MM:'#B070CC'};
+const phaseBg = ['#dbeafe','#fef3c7','#dcfce7','#fce7f3','#e0e7ff'];
+const ctxColors = ['#3b82f6','#f59e0b','#22c55e','#ec4899','#6366f1','#14b8a6','#f97316','#8b5cf6','#ef4444','#06b6d4'];
+
+// ====== Dagre layout for packed-groups graph ======
+function renderPgGraphSingle(svgEl, filterPhase) {
+  const g = new dagre.graphlib.Graph();
+  g.setGraph({ rankdir:'TB', nodesep:18, ranksep:50, marginx:20, marginy:20 });
+  g.setDefaultEdgeLabel(() => ({}));
+
+  const gidSet = new Set();
+  groupInfo.forEach(([gid, ty, phase, name, ctx]) => {
+    if (filterPhase !== undefined && phase !== filterPhase) return;
+    const nids = groupNids[gid] || [];
+    const w = Math.max(50, nids.length * 22 + 20);
+    g.setNode('g'+gid, { width:w, height:40, gid, ty, phase, name, ctx, nids });
+    gidSet.add(gid);
+  });
+  conns.forEach(([s,d,w]) => {
+    if (!gidSet.has(s) || !gidSet.has(d)) return;
+    g.setEdge('g'+s, 'g'+d, { weight:w, sctx:groupInfo[s][4], dctx:groupInfo[d][4] });
+  });
+
+  dagre.layout(g);
+
+  const graph = g.graph();
+  svgEl.setAttribute('width', graph.width + 40);
+  svgEl.setAttribute('height', graph.height + 40);
+  svgEl.setAttribute('viewBox', `0 0 ${graph.width+40} ${graph.height+40}`);
+
+  const suffix = filterPhase !== undefined ? '-p'+filterPhase : '';
+  svgEl.innerHTML = `<defs>
+    <marker id="pg-arrow${suffix}" viewBox="0 0 10 6" refX="10" refY="3" markerWidth="7" markerHeight="5" orient="auto-start-reverse"><path d="M0,0 L10,3 L0,6z" fill="#64748b"/></marker>
+    <marker id="pg-arrow-cross${suffix}" viewBox="0 0 10 6" refX="10" refY="3" markerWidth="7" markerHeight="5" orient="auto-start-reverse"><path d="M0,0 L10,3 L0,6z" fill="#ef4444"/></marker>
+  </defs>`;
+
+  g.edges().forEach((e,i) => {
+    const ed = g.edge(e);
+    const pts = ed.points;
+    const d = pts.map((p,j) => (j===0?'M':'L')+p.x.toFixed(1)+','+p.y.toFixed(1)).join(' ');
+    const cross = ed.sctx !== ed.dctx;
+    const path = document.createElementNS(NS,'path');
+    path.setAttribute('d', d);
+    path.setAttribute('fill','none');
+    path.setAttribute('stroke', cross ? '#ef4444' : '#64748b');
+    path.setAttribute('stroke-width', cross ? '2' : '1.2');
+    path.setAttribute('opacity', cross ? '0.6' : '0.35');
+    path.setAttribute('marker-end', cross ? `url(#pg-arrow-cross${suffix})` : `url(#pg-arrow${suffix})`);
+    path.classList.add('pg-edge');
+    path.dataset.src = e.v.slice(1);
+    path.dataset.dst = e.w.slice(1);
+    path.dataset.sctx = ed.sctx;
+    path.dataset.dctx = ed.dctx;
+    svgEl.appendChild(path);
+  });
+
+  g.nodes().forEach(id => {
+    const n = g.node(id);
+    const x = n.x - n.width/2, y = n.y - n.height/2;
+    const bg = phaseBg[n.phase] || '#f5f5f5';
+    const color = tileColors[n.ty] || '#888';
+
+    const grp = document.createElementNS(NS,'g');
+    grp.classList.add('pg-group');
+    grp.dataset.gid = n.gid;
+    grp.dataset.ctx = n.ctx;
+
+    const rect = document.createElementNS(NS,'rect');
+    rect.classList.add('grp-bg');
+    rect.setAttribute('x',x); rect.setAttribute('y',y);
+    rect.setAttribute('width',n.width); rect.setAttribute('height',n.height);
+    rect.setAttribute('rx','6'); rect.setAttribute('fill',bg);
+    rect.setAttribute('stroke',color); rect.setAttribute('stroke-width','1.5');
+    grp.appendChild(rect);
+
+    const lbl = document.createElementNS(NS,'text');
+    lbl.setAttribute('x',x+4); lbl.setAttribute('y',y+12);
+    lbl.setAttribute('font-size','9'); lbl.setAttribute('font-weight','600');
+    lbl.setAttribute('fill','#444'); lbl.setAttribute('pointer-events','none');
+    lbl.textContent = `g${n.gid} (${n.ty})`;
+    grp.appendChild(lbl);
+
+    const nids = n.nids;
+    const sp = 20, pad = 10;
+    nids.forEach((nid, i) => {
+      const cx = x + pad + i*sp + sp/2;
+      const cy = n.y + 6;
+      const c = document.createElementNS(NS,'circle');
+      c.setAttribute('cx',cx); c.setAttribute('cy',cy); c.setAttribute('r','8');
+      c.setAttribute('fill',color); c.setAttribute('stroke','#444'); c.setAttribute('stroke-width','1');
+      const t = document.createElementNS(NS,'text');
+      t.setAttribute('x',cx); t.setAttribute('y',cy+3);
+      t.setAttribute('text-anchor','middle'); t.setAttribute('font-size','7');
+      t.setAttribute('fill','#333'); t.setAttribute('pointer-events','none');
+      t.textContent = nid;
+      const ng = document.createElementNS(NS,'g');
+      ng.classList.add('pg-node');
+      ng.dataset.nid = nid; ng.dataset.gid = n.gid;
+      ng.appendChild(c); ng.appendChild(t);
+      grp.appendChild(ng);
+    });
+
+    svgEl.appendChild(grp);
+  });
+}
+
+function renderPgGraph() {
+  if (splitByPhase) {
+    document.querySelectorAll('.pg-svg-phase').forEach(svg => {
+      const pi = +svg.dataset.phase;
+      renderPgGraphSingle(svg, pi);
+    });
+  } else {
+    renderPgGraphSingle(document.getElementById('pg-svg'));
+  }
+}
+
+// ====== Dagre layout for original pre-downtile graph ======
+function renderOrigGraph() {
+  const g = new dagre.graphlib.Graph();
+  g.setGraph({ rankdir:'TB', nodesep:16, ranksep:40, marginx:20, marginy:20 });
+  g.setDefaultEdgeLabel(() => ({}));
+
+  origNodes.forEach(([id, label, ctx]) => {
+    g.setNode('n'+id, { width:32, height:32, id, label, ctx });
+  });
+  origEdges.forEach(([s,d]) => {
+    g.setEdge('n'+s, 'n'+d, { sctx: origNodes[s][2], dctx: origNodes[d][2] });
+  });
+
+  dagre.layout(g);
+
+  const svg = document.getElementById('orig-svg');
+  const graph = g.graph();
+  svg.setAttribute('width', graph.width + 40);
+  svg.setAttribute('height', graph.height + 40);
+  svg.setAttribute('viewBox', `0 0 ${graph.width+40} ${graph.height+40}`);
+
+  svg.innerHTML = `<defs>
+    <marker id="orig-arrow" viewBox="0 0 10 6" refX="10" refY="3" markerWidth="7" markerHeight="5" orient="auto-start-reverse"><path d="M0,0 L10,3 L0,6z" fill="#64748b"/></marker>
+  </defs>`;
+
+  // Edges
+  g.edges().forEach(e => {
+    const ed = g.edge(e);
+    const pts = ed.points;
+    const d = pts.map((p,j) => (j===0?'M':'L')+p.x.toFixed(1)+','+p.y.toFixed(1)).join(' ');
+    const cross = ed.sctx !== ed.dctx;
+    const path = document.createElementNS(NS,'path');
+    path.setAttribute('d', d);
+    path.setAttribute('fill','none');
+    path.setAttribute('stroke', cross ? '#ef4444' : '#94a3b8');
+    path.setAttribute('stroke-width', cross ? '1.5' : '1');
+    path.setAttribute('opacity', cross ? '0.5' : '0.3');
+    path.setAttribute('marker-end','url(#orig-arrow)');
+    path.classList.add('orig-edge');
+    path.dataset.src = e.v.slice(1);
+    path.dataset.dst = e.w.slice(1);
+    path.dataset.sctx = ed.sctx;
+    path.dataset.dctx = ed.dctx;
+    svg.appendChild(path);
+  });
+
+  // Nodes
+  g.nodes().forEach(id => {
+    const n = g.node(id);
+    const color = ctxColors[n.ctx] || '#888';
+    const ng = document.createElementNS(NS,'g');
+    ng.classList.add('orig-node');
+    ng.dataset.nid = n.id; ng.dataset.ctx = n.ctx; ng.dataset.label = n.label;
+    const c = document.createElementNS(NS,'circle');
+    c.setAttribute('cx',n.x); c.setAttribute('cy',n.y); c.setAttribute('r','12');
+    c.setAttribute('fill',color); c.setAttribute('stroke','#444'); c.setAttribute('stroke-width','1');
+    c.setAttribute('opacity','0.85');
+    const t = document.createElementNS(NS,'text');
+    t.setAttribute('x',n.x); t.setAttribute('y',n.y+3);
+    t.setAttribute('text-anchor','middle'); t.setAttribute('font-size','7');
+    t.setAttribute('fill','#333'); t.setAttribute('pointer-events','none');
+    t.textContent = n.id;
+    ng.appendChild(c); ng.appendChild(t);
+    svg.appendChild(ng);
+  });
+}
+
+renderPgGraph();
+renderOrigGraph();
+
+// ====== Elements (queried after dagre render) ======
+const tip = document.getElementById('tooltip');
+const fabCells = document.querySelectorAll('.fab-cell');
+const fabEdges = document.querySelectorAll('.fab-edge');
+const pgGroups = document.querySelectorAll('.pg-group');
+const pgEdges = document.querySelectorAll('.pg-edge');
+const pgNodes = document.querySelectorAll('.pg-node');
+const origNodeEls = document.querySelectorAll('.orig-node');
+const origEdgeEls = document.querySelectorAll('.orig-edge');
+const ctxChecks = document.querySelectorAll('.ctx-chk');
+const crossCheck = document.getElementById('chk-cross');
+const phaseSel = document.getElementById('phase-sel');
+
+// ------ Phase selector ------
+phaseSel.addEventListener('change', () => {
+  const val = phaseSel.value;
+  if (val === 'all') {
+    ctxChecks.forEach(cb => { cb.checked = true; });
+  } else {
+    const pi = +val;
+    const phaseInfo = phaseCtxs[pi];
+    if (!phaseInfo) return;
+    const ctxSet = new Set(phaseInfo[2]);
+    ctxChecks.forEach(cb => { cb.checked = ctxSet.has(+cb.value); });
+  }
+  applyFilter();
+});
+
+// ------ Context filter ------
+function getVisibleCtxs() {
+  const s = new Set();
+  ctxChecks.forEach(cb => { if (cb.checked) s.add(+cb.value); });
+  return s;
+}
+
+function applyFilter() {
+  const vis = getVisibleCtxs();
+  const crossOnly = crossCheck.checked;
+
+  const allCtxChecked = ctxChecks.length > 0 && [...ctxChecks].every(cb => cb.checked);
+  fabCells.forEach(el => {
+    el.classList.remove('cell-inactive','cell-active','cell-shared');
+    const ctxs = el.dataset.ctxs.split(',').filter(s=>s).map(Number);
+    if (ctxs.length === 0 || allCtxChecked) return;  // empty tile or all selected
+    const matchCtxs = ctxs.filter(c => vis.has(c));
+    const otherCtxs = ctxs.filter(c => !vis.has(c));
+    if (matchCtxs.length === 0) {
+      el.classList.add('cell-inactive');
+    } else {
+      el.classList.add('cell-active');
+      if (otherCtxs.length > 0) el.classList.add('cell-shared');
+    }
+  });
+  fabEdges.forEach(el => {
+    const sc = +el.dataset.sctx, dc = +el.dataset.dctx;
+    let show = vis.has(sc) && vis.has(dc);
+    if (crossOnly) show = show && (sc !== dc);
+    el.classList.toggle('hidden', !show);
+  });
+  pgGroups.forEach(el => {
+    const ctx = +el.dataset.ctx;
+    el.classList.toggle('grp-dim', !allCtxChecked && !vis.has(ctx));
+  });
+  pgEdges.forEach(el => {
+    const sc = +el.dataset.sctx, dc = +el.dataset.dctx;
+    let show = vis.has(sc) && vis.has(dc);
+    if (crossOnly) show = show && (sc !== dc);
+    el.classList.toggle('edge-dim', !allCtxChecked && !show);
+  });
+  origNodeEls.forEach(el => {
+    const ctx = +el.dataset.ctx;
+    el.classList.toggle('node-dim', !allCtxChecked && !vis.has(ctx));
+  });
+  origEdgeEls.forEach(el => {
+    const sc = +el.dataset.sctx, dc = +el.dataset.dctx;
+    let show = vis.has(sc) && vis.has(dc);
+    if (crossOnly) show = show && (sc !== dc);
+    el.classList.toggle('edge-dim', !allCtxChecked && !show);
+  });
+}
+ctxChecks.forEach(cb => cb.addEventListener('change', () => {
+  phaseSel.value = 'all';
+  applyFilter();
+}));
+crossCheck.addEventListener('change', applyFilter);
+
+// ------ Sticky click + hover highlighting ------
+let stickyType = null;  // 'group' or 'origCtx'
+let stickyId = null;    // group id or context id
+
+function clearClasses() {
+  fabCells.forEach(el => el.classList.remove('cell-dim','cell-inactive','cell-active','cell-shared'));
+  fabEdges.forEach(el => el.classList.remove('edge-highlight','edge-dim'));
+  pgGroups.forEach(el => el.classList.remove('grp-highlight','grp-dim'));
+  pgEdges.forEach(el => el.classList.remove('edge-highlight','edge-dim'));
+  pgNodes.forEach(el => el.classList.remove('node-highlight','node-dim'));
+  origNodeEls.forEach(el => el.classList.remove('node-highlight','node-dim'));
+  origEdgeEls.forEach(el => el.classList.remove('edge-highlight','edge-dim'));
+  tip.style.display = 'none';
+}
+
+function clearHighlight() {
+  if (stickyType) return;  // don't clear while sticky
+  clearClasses();
+}
+
+function reapplySticky() {
+  if (!stickyType) return;
+  clearClasses();
+  if (stickyType === 'group') highlightGroup(stickyId);
+  else if (stickyType === 'origCtx') highlightOrigCtx(stickyId);
+}
+
+// Click on background clears sticky
+document.addEventListener('click', e => {
+  if (stickyType && !e.target.closest('.fab-cell,.pg-group,.pg-node,.orig-node')) {
+    stickyType = null; stickyId = null;
+    clearClasses();
+  }
+});
+
+function highlightGroup(gid) {
+  const connectedGids = new Set();
+  conns.forEach(([s,d]) => {
+    if (s === gid) connectedGids.add(d);
+    if (d === gid) connectedGids.add(s);
+  });
+
+  fabCells.forEach(el => {
+    if (el.classList.contains('hidden')) return;
+    const cellGids = el.dataset.gids.split(',').filter(s=>s).map(Number);
+    const hit = cellGids.some(g => g === gid);
+    const conn = cellGids.some(g => connectedGids.has(g));
+    if (!hit && !conn) el.classList.add('cell-dim');
+  });
+  fabEdges.forEach(el => {
+    if (el.classList.contains('hidden')) return;
+    const s = +el.dataset.src, d = +el.dataset.dst;
+    if (s === gid || d === gid) el.classList.add('edge-highlight');
+    else el.classList.add('edge-dim');
+  });
+  pgGroups.forEach(el => {
+    if (el.classList.contains('hidden')) return;
+    const g = +el.dataset.gid;
+    if (g === gid) el.classList.add('grp-highlight');
+    else if (!connectedGids.has(g)) el.classList.add('grp-dim');
+  });
+  pgEdges.forEach(el => {
+    if (el.classList.contains('hidden')) return;
+    const s = +el.dataset.src, d = +el.dataset.dst;
+    if (s === gid || d === gid) el.classList.add('edge-highlight');
+    else el.classList.add('edge-dim');
+  });
+  const nids = new Set(groupNids[gid] || []);
+  pgNodes.forEach(el => {
+    if (el.closest('.hidden')) return;
+    const nid = +el.dataset.nid;
+    if (nids.has(nid)) el.classList.add('node-highlight');
+  });
+
+  const info = groupInfo.find(g => g[0] === gid);
+  const ctx = info ? info[4] : -1;
+  origNodeEls.forEach(el => {
+    if (el.classList.contains('hidden')) return;
+    if (+el.dataset.ctx === ctx) el.classList.add('node-highlight');
+    else el.classList.add('node-dim');
+  });
+  origEdgeEls.forEach(el => {
+    if (el.classList.contains('hidden')) return;
+    const sc = +el.dataset.sctx, dc = +el.dataset.dctx;
+    if (sc === ctx || dc === ctx) el.classList.add('edge-highlight');
+    else el.classList.add('edge-dim');
+  });
+}
+
+function highlightOrigCtx(ctx) {
+  const matchingGids = new Set();
+  groupInfo.forEach(([gid,,,,c]) => { if (c === ctx) matchingGids.add(gid); });
+
+  fabCells.forEach(el => {
+    if (el.classList.contains('hidden')) return;
+    const cellGids = el.dataset.gids.split(',').filter(s=>s).map(Number);
+    if (!cellGids.some(g => matchingGids.has(g))) el.classList.add('cell-dim');
+  });
+  fabEdges.forEach(el => {
+    if (el.classList.contains('hidden')) return;
+    const s = +el.dataset.src, d = +el.dataset.dst;
+    if (matchingGids.has(s) || matchingGids.has(d)) el.classList.add('edge-highlight');
+    else el.classList.add('edge-dim');
+  });
+  pgGroups.forEach(el => {
+    if (el.classList.contains('hidden')) return;
+    if (matchingGids.has(+el.dataset.gid)) el.classList.add('grp-highlight');
+    else el.classList.add('grp-dim');
+  });
+  pgEdges.forEach(el => {
+    if (el.classList.contains('hidden')) return;
+    const s = +el.dataset.src, d = +el.dataset.dst;
+    if (matchingGids.has(s) || matchingGids.has(d)) el.classList.add('edge-highlight');
+    else el.classList.add('edge-dim');
+  });
+  pgNodes.forEach(el => {
+    if (el.closest('.hidden')) return;
+    if (matchingGids.has(+el.dataset.gid)) el.classList.add('node-highlight');
+    else el.classList.add('node-dim');
+  });
+  origNodeEls.forEach(el => {
+    if (el.classList.contains('hidden')) return;
+    if (+el.dataset.ctx === ctx) el.classList.add('node-highlight');
+    else el.classList.add('node-dim');
+  });
+  origEdgeEls.forEach(el => {
+    if (el.classList.contains('hidden')) return;
+    const sc = +el.dataset.sctx, dc = +el.dataset.dctx;
+    if (sc === ctx || dc === ctx) el.classList.add('edge-highlight');
+    else el.classList.add('edge-dim');
+  });
+}
+
+function buildTooltip(gid) {
+  const info = groupInfo.find(g => g[0] === gid);
+  if (!info) return '';
+  const [, tileType, phase, name, ctx] = info;
+  const nids = groupNids[gid] || [];
+  const nodeList = nids.map(n => `  ${n}: ${nodeLabels[n] || '?'}`).join('\n');
+  return `Group ${gid} (${tileType})\nTemplate: ${name}\nContext: ${ctx}\nPhase: ${phase}\n\nNodes (${nids.length}):\n${nodeList}`;
+}
+
+function buildOrigTooltip(nid) {
+  const info = origNodes[nid];
+  if (!info) return '';
+  return `Node ${info[0]}\nType: ${info[1]}\nContext: ${info[2]}`;
+}
+
+function attachHover(els, gidFn, stickyKind, tipFn) {
+  els.forEach(el => {
+    el.addEventListener('mouseenter', () => {
+      if (stickyType) return;  // don't hover while sticky
+      const id = gidFn(el);
+      if (id == null) return;
+      if (tipFn) tipFn(id); else highlightGroup(id);
+      tip.style.display = 'block';
+    });
+    el.addEventListener('mousemove', e => {
+      tip.style.left = (e.clientX + 14) + 'px';
+      tip.style.top = (e.clientY + 14) + 'px';
+    });
+    el.addEventListener('mouseleave', () => {
+      if (!stickyType) clearClasses();
+    });
+    el.addEventListener('click', e => {
+      e.stopPropagation();
+      const id = gidFn(el);
+      if (id == null) return;
+      if (stickyType === stickyKind && stickyId === id) {
+        stickyType = null; stickyId = null;
+        clearClasses();
+      } else {
+        stickyType = stickyKind; stickyId = id;
+        clearClasses();
+        if (tipFn) tipFn(id); else highlightGroup(id);
+        tip.style.display = 'block';
+      }
+    });
+  });
+}
+
+attachHover(fabCells, el => {
+  const gids = el.dataset.gids.split(',').filter(s=>s).map(Number);
+  if (!gids.length) return null;
+  tip.textContent = buildTooltip(gids[0]);
+  return gids[0];
+}, 'group');
+attachHover(pgGroups, el => {
+  const gid = +el.dataset.gid;
+  tip.textContent = buildTooltip(gid);
+  return gid;
+}, 'group');
+attachHover(pgNodes, el => {
+  const gid = +el.dataset.gid;
+  tip.textContent = buildTooltip(gid);
+  return gid;
+}, 'group');
+attachHover(origNodeEls, el => {
+  const ctx = +el.dataset.ctx;
+  const nid = +el.dataset.nid;
+  tip.textContent = buildOrigTooltip(nid);
+  return ctx;
+}, 'origCtx', ctx => highlightOrigCtx(ctx));
+</script>
+</body></html>
