@@ -1931,9 +1931,28 @@ fn parse_to_nodes_graph_inner(
                     if retile.filter_mask { Some(get_or_create_output!(operation.id, 1)) } else { None },
                 )))
             }
+            Some(step_perf_ir_proto::operation::OpType::Parallelize(parallelize)) => {
+                let input = get_or_create_input!(parallelize.input_id, parallelize.input_stream_idx.unwrap_or(0));
+                let outputs: Vec<ChannelID> = (0..parallelize.num_consumers)
+                    .map(|i| get_or_create_output!(operation.id, i))
+                    .collect();
+
+                nodes.push(Box::new(crate::hwsim::graph::nodes::Parallelize::new(
+                    input,
+                    outputs,
+                    parallelize.parallelize_rank as usize,
+                    0, // parallelized_dim
+                )))
+            }
+            Some(step_perf_ir_proto::operation::OpType::ConsumerContext(consumer)) => {
+                // ConsumerContext is a metadata node - pass through the input unchanged
+                let input = get_or_create_input!(consumer.input_id, consumer.stream_idx.unwrap_or(0));
+                let output = get_or_create_output!(operation.id, 0);
+                // Use Promote as a pass-through since ConsumerContext doesn't modify data
+                nodes.push(Box::new(crate::hwsim::graph::nodes::Promote::new(input, output, 0)))
+            }
             _ => {
-                println!("Unsupported operation type: {:?}", operation.op_type);
-                // panic!("Unsupported operation type: {:?}", operation.op_type);
+                panic!("Unsupported operation type: {:?}", operation.op_type);
             }
         }
 
