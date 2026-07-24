@@ -1,7 +1,14 @@
+mod dispatch_graphs;
+mod kernel_oc_kernel;
 mod matmul_dynamic_config_test;
 mod memory_free_attention;
+mod mixtral_moe_graph;
+mod overlap;
 pub mod outputs_not_flipped;
+mod par_gemm;
+mod prepack_df_sim_graph_examples;
 mod scan;
+mod smallermixtral_export_parse;
 pub mod step_paper;
 pub mod step_graphs;
 pub mod tensor_to_step;
