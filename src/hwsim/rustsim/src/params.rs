@@ -1,0 +1,158 @@
+//! Port of `src/Parameters.bsv` — compile-time architecture parameters.
+//!
+//! The BSV design is currently configured with `TILE_SIZE = 1` and
+//! `SCALAR_W = 1`, so a `Tile` is a single 1-bit scalar. These are kept as
+//! constants so the rest of the port reads like the BSV.
+
+/// `TILE_SIZE` — tiles are TILE_SIZE x TILE_SIZE scalars.
+pub const TILE_SIZE: usize = 1;
+/// `TILE_SIZE_SQUARE` — number of scalars in a tile.
+pub const TILE_SIZE_SQUARE: usize = TILE_SIZE * TILE_SIZE;
+/// `SCALAR_W` — bits per scalar (`Int#(SCALAR_W)`).
+/// The BSV hardware uses 1 for the 1-bit accumulate configuration; set to 64
+/// here so that the Rust sim exercises full i64 arithmetic (scalar_mask becomes
+/// identity) and GEMM examples produce verifiable multi-bit results.
+pub const SCALAR_W: u32 = 64;
+/// `STOP_TOKEN_C` — bits in a StopToken (`UInt#(8)`).
+pub const STOP_TOKEN_W: u32 = 8;
+
+/// `SETS` — on-chip storage sets.
+pub const SETS: usize = 128;
+/// `FRAMES_PER_SET`.
+pub const FRAMES_PER_SET: usize = 8;
+/// `OFFCHIP_SETS`.
+pub const OFFCHIP_SETS: usize = 256;
+/// `OFFCHIP_FRPS`.
+pub const OFFCHIP_FRPS: usize = 8;
+/// `MAX_ENTRIES` — total on-chip frames.
+pub const MAX_ENTRIES: usize = FRAMES_PER_SET * SETS;
+
+/// `GRID_N` — mesh size knob.
+pub const GRID_N: usize = 4;
+/// `NUM_PMUS_X`.
+pub const NUM_PMUS_X: usize = GRID_N;
+/// `NUM_PMUS_Y`.
+pub const NUM_PMUS_Y: usize = 2 * GRID_N + 1;
+/// `NUM_IO_X` / `NUM_IO_Y` — IO scheduler resource grid. `NUM_IO_X` is 2,
+/// not 1, so the IO scheduler has a valid placement other than `(0,0)`,
+/// which is reserved for scheduler control traffic (`Fabric::place`'s
+/// assertion).
+pub const NUM_IO_X: usize = 2;
+pub const NUM_IO_Y: usize = 1;
+/// `NUM_SCALAR_PCUS_X` / `NUM_SCALAR_PCUS_Y` — CU scheduler resource grid.
+pub const NUM_SCALAR_PCUS_X: usize = GRID_N;
+pub const NUM_SCALAR_PCUS_Y: usize = GRID_N;
+/// `NUM_MMUS_X` / `NUM_MMUS_Y` — MMU scheduler resource grid.
+pub const NUM_MMUS_X: usize = GRID_N;
+pub const NUM_MMUS_Y: usize = GRID_N;
+
+// ---- Multi-chip system parameters (`src/System/MultiChipSystem.bsv` +
+// `src/System/ModernHeteroSystemImports.bsv`). ----
+//
+// The single-chip [`GRID_N`] above stays 4 (existing single-chip programs are
+// authored against a 9x10 mesh). The multi-chip layout is described at runtime
+// by a [`crate::topology::ChipTopology`] (parameterizable to arbitrary chiplet
+// arrays); these constants document the default `multichip-example` shape and
+// derive the per-side edge-PMU counts.
+
+/// Per-chip `GRID_N` used by the default multi-chip layout (chip = 7x8).
+pub const MC_GRID_N: usize = 2;
+/// `CHIPS_X` — chiplet columns in the default multi-chip grid.
+pub const CHIPS_X: usize = 2;
+/// `CHIPS_Y` — chiplet rows in the default multi-chip grid.
+pub const CHIPS_Y: usize = 2;
+/// `NUM_CHIPS`.
+pub const NUM_CHIPS: usize = CHIPS_X * CHIPS_Y;
+/// `HETERO_IC_WIDTH = 2N+3` for the default multi-chip per-chip fabric.
+pub const HETERO_IC_WIDTH: usize = 2 * MC_GRID_N + 3;
+/// `HETERO_IC_HEIGHT = 2N+4` for the default multi-chip per-chip fabric.
+pub const HETERO_IC_HEIGHT: usize = 2 * MC_GRID_N + 4;
+/// `TOTAL_IC_WIDTH` — full absolute mesh width across all chips.
+pub const TOTAL_IC_WIDTH: usize = CHIPS_X * HETERO_IC_WIDTH;
+/// `TOTAL_IC_HEIGHT` — full absolute mesh height across all chips.
+pub const TOTAL_IC_HEIGHT: usize = CHIPS_Y * HETERO_IC_HEIGHT;
+/// `NUM_INGRESS_PMU` — one passthrough-bufferize ingress per side (N,S,W,E).
+pub const NUM_INGRESS_PMU: usize = 4;
+/// `NUM_EGRESS_PMU` — one static-forwarder egress per side (N,S,W,E).
+pub const NUM_EGRESS_PMU: usize = 4;
+/// `NUM_EDGE_PMU`.
+pub const NUM_EDGE_PMU: usize = NUM_INGRESS_PMU + NUM_EGRESS_PMU;
+
+/// `BFS_DEPTH` — neighbor search depth.
+pub const BFS_DEPTH: usize = 2;
+/// `OFFCHIP_LATENCY` — cycles.
+pub const OFFCHIP_LATENCY: usize = 4;
+
+/// `NUM_PORTS` — physical FIFOs per element.
+pub const NUM_PORTS: usize = 4;
+/// `NUM_STAGES` — pipeline stages per tile.
+pub const NUM_STAGES: usize = 4;
+
+/// `NUM_THREADS` — hardware thread contexts (register banks) per operator.
+/// Each operator hosts one register bank per thread; a [`bsv_runtime::SchedulerPolicy`]
+/// picks which thread to service each cycle.
+pub const NUM_THREADS: usize = 2;
+
+/// `ReconfigFragmentBits` — payload width of a reconfig fragment.
+pub const RECONFIG_FRAGMENT_BITS: usize = 8;
+
+/// Ragged regfile geometry.
+pub const NUM_RAGGED_STREAM_IDS: usize = 32;
+pub const RAGGED_ENTRIES: usize = 64;
+pub const RAGGED_WIDTH: usize = 16;
+
+/// SelectGen regfile geometry.
+pub const NUM_SELECTGEN_STREAM_IDS: usize = 32;
+pub const SELECTGEN_ENTRIES: usize = 128;
+pub const SELECTGEN_CHUNK_BITS: usize = 8;
+
+/// `MAX_STREAM_IDS_PER_TYPE`.
+pub const MAX_STREAM_IDS_PER_TYPE: usize = 80;
+
+/// Config-side fan-in / partition caps (`src/SCU/Configs.bsv`).
+pub const MAX_PARTITION: usize = 128;
+pub const MAX_FANIN: usize = 4;
+pub const REASSEMBLE_MAX_NUM_INPUTS: usize = 4;
+pub const REASSEMBLE_MAX_NUM_OUTPUTS: usize = 4;
+pub const MAX_ORDER_LEVEL: usize = 4;
+
+/// Interconnect coordinate bounds.
+pub const IC_MAX_WIDTH: usize = 15;
+pub const IC_MAX_HEIGHT: usize = 15;
+
+/// `INTERCONNECT_CREDIT_SLOTS` — per-VC credit capacity on each directed link
+/// (`Interconnect.bsv`'s `CreditCount = UInt#(4)` token bucket size).
+pub const INTERCONNECT_CREDIT_SLOTS: usize = 14;
+
+/// `CROSS_CHIP_LINK_DEPTH` — the receive-window depth of a **chip-boundary**
+/// link, i.e. how many un-drained flits a boundary hop may have outstanding
+/// toward one destination buffer before it backpressures the sender. This is
+/// the *single, named* quantity that governs cross-chip backpressure, kept
+/// separate from [`INTERCONNECT_CREDIT_SLOTS`] (the on-chip per-VC credit
+/// depth) precisely so the two are never conflated: an on-chip hop's
+/// backpressure is credit-based, a boundary hop's is this bounded receive
+/// window (the boundary is credit-*less* — no credit is ever spent or
+/// returned across it; see [`crate::interconnect`]'s backpressure audit).
+///
+/// It is the Rust analogue of BSV's `mkVCEdgeFifoLink` FIFO depth
+/// (`src/System/MultiChipSystem.bsv`): in BSV the boundary is a small
+/// `mkPipelineFIFOF`, so the two sims model boundary backpressure with the
+/// *same* mechanism (a bounded receive FIFO) rather than two divergent
+/// implicit ones. Set equal to [`INTERCONNECT_CREDIT_SLOTS`] today (behaviour
+/// unchanged); this is the one knob to turn if exact BSV depth-parity (a
+/// depth-2 pipeline FIFO) is ever wanted. Because the cross-chip ingress
+/// absorbs unboundedly (`BufferizeConfig::passthrough`), this window never
+/// actually fills in normal operation — it only bounds memory for a stalled
+/// receiver, and (once a coarse backpressure signal exists) marks where
+/// boundary backpressure would begin to propagate upstream.
+pub const CROSS_CHIP_LINK_DEPTH: usize = INTERCONNECT_CREDIT_SLOTS;
+/// `NUM_VC` — virtual channels per link. BSV ties this to `NUM_PORTS`
+/// (`VCID = Bit#(TLog#(NUM_PORTS))`): one VC per logical port.
+pub const NUM_VC: usize = NUM_PORTS;
+
+/// Mask `v` to a signed `SCALAR_W`-bit value (sign-extended).
+#[inline]
+pub fn scalar_mask(v: i64) -> i64 {
+    let shift = 64 - SCALAR_W;
+    (v << shift) >> shift
+}

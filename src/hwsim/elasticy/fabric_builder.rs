@@ -952,32 +952,37 @@ fn build_targets_for_group(
 ///
 /// # Arguments
 /// * `protobuf_path` - Path to the protobuf file containing the graph
-/// * `_tile_size` - Tile size parameter (reserved for future use)
+/// * `packed_groups` - Packed groups from run_packing (name, node_ids, node_types)
+/// * `placement_pos` - Placement result mapping group_idx -> Location
 ///
 /// # Returns
 /// A configured Simulation instance ready to run.
 pub fn load_and_build_simulation(
     protobuf_path: &str,
-    _tile_size: usize,
+    packed_groups: &crate::simple_step_perf_parser::PackedGroups,
+    placement_pos: &HashMap<usize, Location>,
 ) -> Simulation {
     // Load the graph from protobuf
-    let (_node_vec, _group_map) = crate::simple_step_perf_parser::load_graph_before_downtile_with_groups(protobuf_path);
+    let (node_vec, _group_map) = crate::simple_step_perf_parser::load_graph_before_downtile_with_groups(protobuf_path);
 
-    // Extract nodes, groups, placement, and port assignments
-    // TODO: Extract nodes from node_vec
-    // TODO: Extract groups from group_map
-    // TODO: Extract placement and port assignments from node connectivity
+    // node_vec is already Vec<Box<dyn Node>>
+    let all_nodes: Vec<Box<dyn Node>> = node_vec;
 
-    // For now, create a minimal simulation (stub implementation)
-    // Real implementation requires full data extraction pipeline
-    let all_nodes: Vec<Box<dyn Node>> = Vec::new();
-    let meta_by = Vec::new();
-    let comp_by = Vec::new();
-    let io_by = Vec::new();
-    let pmu_by = Vec::new();
-    let mmu_by = Vec::new();
-    let groups: Vec<(String, Vec<usize>, Vec<NodeType>)> = Vec::new();
-    let placement = HashMap::new();
+    // Extract configs for each node
+    // For now: empty config maps (configs would come from node analysis)
+    let meta_by: Vec<HashMap<usize, MetaCfg>> = vec![HashMap::new(); packed_groups.len()];
+    let comp_by: Vec<HashMap<usize, ComputeCfg>> = vec![HashMap::new(); packed_groups.len()];
+    let io_by: Vec<HashMap<usize, IOCfg>> = vec![HashMap::new(); packed_groups.len()];
+    let pmu_by: Vec<HashMap<usize, PMUCfg>> = vec![HashMap::new(); packed_groups.len()];
+    let mmu_by: Vec<HashMap<usize, MMUCfg>> = vec![HashMap::new(); packed_groups.len()];
+
+    // Use packed_groups directly (already in correct format)
+    let groups: Vec<(String, Vec<usize>, Vec<NodeType>)> = packed_groups.clone();
+
+    // Use provided placement
+    let placement = placement_pos.clone();
+
+    // Extract channel routing (empty for now - would need edge analysis)
     let ch_k = HashMap::new();
     let ch_to_dst = HashMap::new();
 
@@ -997,20 +1002,24 @@ pub fn load_and_build_simulation(
 
 /// Convenience function to load a graph from protobuf and run a simulation.
 ///
-/// This function loads the graph, builds a simulation, and runs it for the
-/// specified number of cycles.
+/// This function loads the graph, builds a simulation with the provided placement
+/// and packed groups, and runs it for the specified number of cycles.
 ///
 /// # Arguments
 /// * `protobuf_path` - Path to the protobuf file containing the graph
+/// * `packed_groups` - Packed groups from run_packing
+/// * `placement_pos` - Placement mapping from group_idx to Location
 /// * `max_cycles` - Maximum number of cycles to simulate
 ///
 /// # Returns
 /// The total number of cycles executed.
 pub fn simulate_fabric(
     protobuf_path: &str,
+    packed_groups: &crate::simple_step_perf_parser::PackedGroups,
+    placement_pos: &HashMap<usize, Location>,
     max_cycles: u64,
 ) -> u64 {
-    let mut sim = load_and_build_simulation(protobuf_path, 64);
+    let mut sim = load_and_build_simulation(protobuf_path, packed_groups, placement_pos);
 
     // Run the simulation for the specified number of cycles
     // The simulation is run using the bsv_runtime API

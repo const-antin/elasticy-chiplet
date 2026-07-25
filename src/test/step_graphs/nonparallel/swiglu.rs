@@ -120,10 +120,18 @@ mod swiglu_tests {
 		println!("Placement complete with {} groups", safe_packed.len());
 		println!("Placement state: {:?}", placement.state.pos.len());
 
-		// Step 6: Instantiate and run rustsim simulator
+		// Step 6: Instantiate and run rustsim simulator with placement
 		println!("Running rustsim simulator for {} cycles...", max_cycles);
 		use crate::hwsim::elasticy::fabric_builder::simulate_fabric;
-		let cycles_run = simulate_fabric(pb_path, max_cycles);
+		use crate::hwsim::elasticy::types::Location;
+
+		// Convert placement result to HashMap<usize, Location>
+		let mut placement_map = HashMap::new();
+		for (group_idx, (x, y)) in placement.state.pos.iter() {
+			placement_map.insert(*group_idx, Location { x: *x as u32, y: *y as u32 });
+		}
+
+		let cycles_run = simulate_fabric(pb_path, &safe_packed, &placement_map, max_cycles);
 		println!("Simulator completed: {} cycles executed", cycles_run);
 
 		assert_eq!(cycles_run, max_cycles, "Expected to run {} cycles", max_cycles);

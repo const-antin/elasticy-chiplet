@@ -1,0 +1,10 @@
+[package]
+name = "bsv_runtime"
+edition.workspace = true
+version.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+# Pure std, no dependencies.
+[dependencies]

@@ -8,3 +8,4 @@ pub mod analyses;
 pub mod optimizers;
 pub mod graph;
 pub mod proto;
+pub mod elasticy;

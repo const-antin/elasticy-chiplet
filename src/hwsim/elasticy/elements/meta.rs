@@ -1,0 +1,1616 @@
+//! `ReconfigurableMetaUnit` (`src/SCU/elements/ReconfigurableMetaUnit.bsv`).
+//!
+//! Stream-manipulation element. Selects one of the 22 BSV meta operators
+//! (`ReconfigurableMetaUnitConfig`'s variants) and routes logical ports to
+//! physical FIFOs.
+//!
+//! Multithreading: all per-stream state (repeat counter, counter, round-robin
+//! toggle, end-token flag) is banked per thread. Each cycle the element finds
+//! which threads can make progress on the configured operator, asks its
+//! [`SchedulerPolicy`] which one to run, and services that thread's head-most
+//! message using that thread's register bank.
+
+use super::super::configs::{ReassembleConfig, ReconfigurableMetaUnitConfig as Cfg};
+use super::super::params::{NUM_PORTS, NUM_THREADS, TILE_SIZE};
+use super::super::threading::head_per_thread;
+use super::super::types::{ChannelMessage, ChannelMessageBody, Data, GlobalPortID, Tile};
+use bsv_runtime::{
+    Availability, Fifo, Module, Reg, RoundRobin, SchedulerPolicy, Simulation, ThreadId,
+};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+fn reassemble_bucket_for(cfg: &ReassembleConfig, sel_pos: u8) -> Option<usize> {
+    if sel_pos < cfg.idx_lo || sel_pos > cfg.idx_hi {
+        return None;
+    }
+    let num_inputs = cfg.num_inputs as usize;
+    for b in 0..num_inputs {
+        let lo = if b == 0 {
+            cfg.idx_lo
+        } else {
+            cfg.partition_indices[b - 1]
+        };
+        let hi = if b + 1 < num_inputs {
+            cfg.partition_indices[b] - 1
+        } else {
+            cfg.idx_hi
+        };
+        if sel_pos >= lo && sel_pos <= hi {
+            return Some(b);
+        }
+    }
+    None
+}
+
+fn partition_active_outputs(output_idx: &[Option<usize>; NUM_PORTS]) -> Vec<usize> {
+    output_idx.iter().filter_map(|o| *o).collect()
+}
+
+/// Physical ports the currently-selected operator actually claims, as either
+/// an input or an output (`ReconfigurableMetaUnit.bsv`'s `input_selector`/
+/// `output_selector`). Every other physical port -- including every port
+/// when `cfg` is `None` -- is free for [`MetaUnit::eval`]'s generic
+/// passthrough (`notForUnit`/`enqueue_outputs`'s "not claimed by the active
+/// operator, forward the physical port unchanged" rule), so a group that
+/// only wires up some of its meta-unit stages doesn't stall data queued for
+/// an unconfigured or partially-used one.
+///
+/// BSV's `enqueue_outputs` actually lets an unclaimed *input* arriving on
+/// port `i` preempt the operator's own claimed *output* to that same port
+/// for one cycle (passthrough is tried before `sel_inverse`). Also treating
+/// output claims as exempt from passthrough gives up that narrow win-once
+/// case in exchange for never needing to arbitrate two writers of the same
+/// physical output FIFO in the same cycle.
+fn claimed_ports(cfg: &Cfg) -> [bool; NUM_PORTS] {
+    let mut claimed = [false; NUM_PORTS];
+    let mut mark = |i: usize| {
+        if i < NUM_PORTS {
+            claimed[i] = true;
+        }
+    };
+    match cfg {
+        Cfg::Broadcast(c) => {
+            mark(c.input_idx);
+            c.output_idx.iter().flatten().for_each(|&i| mark(i));
+        }
+        Cfg::Promote(c) => {
+            mark(c.input_idx);
+            mark(c.output_idx);
+        }
+        Cfg::Flatten(c) => {
+            mark(c.input_idx);
+            mark(c.output_idx);
+        }
+        Cfg::RepeatStatic(c) => {
+            mark(c.input_idx);
+            mark(c.output_idx);
+        }
+        Cfg::Printer(c) => mark(c.input_idx),
+        Cfg::Counter(c) => {
+            if let Some(i) = c.input_idx {
+                mark(i);
+            }
+            mark(c.output_idx);
+        }
+        Cfg::Rotate(c) => {
+            mark(c.input_idx);
+            c.output_idx.iter().for_each(|&i| mark(i));
+        }
+        Cfg::ParallelHelper(c) => {
+            mark(c.input_idx);
+            c.output_idx.iter().for_each(|&i| mark(i));
+        }
+        Cfg::Deparallelize(c) => {
+            c.input_idx.iter().for_each(|&i| mark(i));
+            mark(c.output_idx);
+        }
+        Cfg::ExpandRef(c) => {
+            mark(c.input_data);
+            mark(c.input_ref);
+            mark(c.output_idx);
+        }
+        Cfg::RepeatRef(c) => {
+            mark(c.input_data);
+            mark(c.input_ref);
+            mark(c.output_idx);
+        }
+        Cfg::PromoteOuter(c) => {
+            c.input_idx.iter().for_each(|&i| mark(i));
+            mark(c.output_idx);
+        }
+        Cfg::Reassemble(c) => {
+            c.input_idx.iter().flatten().for_each(|&i| mark(i));
+            mark(c.sel_fifo_idx);
+            mark(c.output_idx);
+        }
+        Cfg::ParallelSync(c) => {
+            c.input_idx.iter().for_each(|&i| mark(i));
+            c.output_idx.iter().for_each(|&i| mark(i));
+        }
+        Cfg::TiledRetileStreamify(c) => {
+            mark(c.input_idx);
+            mark(c.output_idx);
+        }
+        Cfg::AccumRetile(c) => {
+            mark(c.input_idx);
+            mark(c.output_idx);
+        }
+        Cfg::Threshold(c) => {
+            mark(c.input_idx);
+            mark(c.data_output_idx);
+            mark(c.pred_output_idx);
+        }
+        Cfg::Reshape(c) => {
+            mark(c.input_idx);
+            mark(c.output_idx);
+        }
+        Cfg::TiledReshape(c) => {
+            mark(c.input_idx);
+            mark(c.output_idx);
+        }
+        Cfg::Partition(c) => {
+            mark(c.input_idx);
+            mark(c.sel_idx);
+            c.output_idx.iter().flatten().for_each(|&i| mark(i));
+        }
+        Cfg::Parallelize(c) => {
+            mark(c.input_idx);
+            c.output_idx.iter().flatten().for_each(|&i| mark(i));
+        }
+        Cfg::EagerMerge(c) => {
+            c.data_inputs.iter().for_each(|&i| mark(i));
+            c.selector_inputs.iter().flatten().for_each(|&i| mark(i));
+            mark(c.output_idx);
+            mark(c.selector_output_idx);
+        }
+    }
+    claimed
+}
+
+/// Per-thread scratch state for the 13 meta operators ported after the
+/// initial 9 (`Cfg::Broadcast` .. `Cfg::Deparallelize`). Bundled into one
+/// struct so `MetaUnit::new()` takes one extra parameter instead of ~15 —
+/// see `docs/superpowers/specs/2026-06-30-missing-meta-units-design.md`.
+pub struct MetaUnitExtra {
+    pub accum_retile_acc: [Rc<Reg<Tile>>; NUM_THREADS],
+    pub accum_retile_col: [Rc<Reg<u8>>; NUM_THREADS],
+    pub partition_held_sel: [Rc<Reg<Option<u128>>>; NUM_THREADS],
+    pub reshape_counter: [Rc<Reg<u16>>; NUM_THREADS],
+    pub reshape_is_padding: [Rc<Reg<bool>>; NUM_THREADS],
+    pub reshape_pad_remaining: [Rc<Reg<u16>>; NUM_THREADS],
+    pub reshape_held_stop: [Rc<Reg<u8>>; NUM_THREADS],
+    pub reshape_held_end: [Rc<Reg<u8>>; NUM_THREADS],
+    pub tr_count: [Rc<Reg<u8>>; NUM_THREADS],
+    pub tr_row: [Rc<Reg<u8>>; NUM_THREADS],
+    pub tr_col: [Rc<Reg<u8>>; NUM_THREADS],
+    pub tr_started_padding: [Rc<Reg<bool>>; NUM_THREADS],
+    pub trs_col_idx: [Rc<Reg<u8>>; NUM_THREADS],
+    /// `(tile, st, t_st)` of the most recently routed flit per lane.
+    #[allow(clippy::type_complexity)]
+    pub par_held: [[Rc<Reg<Option<(Tile, u8, u8)>>>; NUM_PORTS]; NUM_THREADS],
+    pub par_i: [Rc<Reg<u16>>; NUM_THREADS],
+    pub par_j: [Rc<Reg<u16>>; NUM_THREADS],
+    pub par_flushing: [Rc<Reg<bool>>; NUM_THREADS],
+    pub threshold_count: [Rc<Reg<u32>>; NUM_THREADS],
+    pub em_locked_idx: [Rc<Reg<Option<u8>>>; NUM_THREADS],
+    pub em_rr: [Rc<Reg<bool>>; NUM_THREADS],
+    pub em_input_ended: [[Rc<Reg<bool>>; 2]; NUM_THREADS],
+    pub em_any_data_output: [Rc<Reg<bool>>; NUM_THREADS],
+}
+
+impl MetaUnitExtra {
+    pub fn new(sim: &mut Simulation) -> Self {
+        MetaUnitExtra {
+            accum_retile_acc: sim.reg_bank::<Tile, NUM_THREADS>(Tile::zero()),
+            accum_retile_col: sim.reg_bank::<u8, NUM_THREADS>(0),
+            partition_held_sel: sim.reg_bank::<Option<u128>, NUM_THREADS>(None),
+            reshape_counter: sim.reg_bank::<u16, NUM_THREADS>(0),
+            reshape_is_padding: sim.reg_bank::<bool, NUM_THREADS>(false),
+            reshape_pad_remaining: sim.reg_bank::<u16, NUM_THREADS>(0),
+            reshape_held_stop: sim.reg_bank::<u8, NUM_THREADS>(0),
+            reshape_held_end: sim.reg_bank::<u8, NUM_THREADS>(0),
+            tr_count: sim.reg_bank::<u8, NUM_THREADS>(0),
+            tr_row: sim.reg_bank::<u8, NUM_THREADS>(0),
+            tr_col: sim.reg_bank::<u8, NUM_THREADS>(0),
+            tr_started_padding: sim.reg_bank::<bool, NUM_THREADS>(false),
+            trs_col_idx: sim.reg_bank::<u8, NUM_THREADS>(0),
+            par_held: std::array::from_fn(|_| {
+                sim.reg_bank::<Option<(Tile, u8, u8)>, NUM_PORTS>(None)
+            }),
+            par_i: sim.reg_bank::<u16, NUM_THREADS>(0),
+            par_j: sim.reg_bank::<u16, NUM_THREADS>(0),
+            par_flushing: sim.reg_bank::<bool, NUM_THREADS>(false),
+            threshold_count: sim.reg_bank::<u32, NUM_THREADS>(0),
+            em_locked_idx: sim.reg_bank::<Option<u8>, NUM_THREADS>(None),
+            em_rr: sim.reg_bank::<bool, NUM_THREADS>(false),
+            em_input_ended: std::array::from_fn(|_| sim.reg_bank::<bool, 2>(false)),
+            em_any_data_output: sim.reg_bank::<bool, NUM_THREADS>(false),
+        }
+    }
+
+    fn reset(&self) {
+        for t in 0..NUM_THREADS {
+            self.accum_retile_acc[t].force(Tile::zero());
+            self.accum_retile_col[t].force(0);
+            self.partition_held_sel[t].force(None);
+            self.reshape_counter[t].force(0);
+            self.reshape_is_padding[t].force(false);
+            self.reshape_pad_remaining[t].force(0);
+            self.reshape_held_stop[t].force(0);
+            self.reshape_held_end[t].force(0);
+            self.tr_count[t].force(0);
+            self.tr_row[t].force(0);
+            self.tr_col[t].force(0);
+            self.tr_started_padding[t].force(false);
+            self.trs_col_idx[t].force(0);
+            for p in 0..NUM_PORTS {
+                self.par_held[t][p].force(None);
+            }
+            self.par_i[t].force(0);
+            self.par_j[t].force(0);
+            self.par_flushing[t].force(false);
+            self.threshold_count[t].force(0);
+            self.em_locked_idx[t].force(None);
+            self.em_rr[t].force(false);
+            self.em_input_ended[t][0].force(false);
+            self.em_input_ended[t][1].force(false);
+            self.em_any_data_output[t].force(false);
+        }
+    }
+}
+
+pub struct MetaUnit {
+    cfg: RefCell<Option<Cfg>>,
+    repeat_count: [Rc<Reg<u8>>; NUM_THREADS],
+    counter_next: [Rc<Reg<u16>>; NUM_THREADS],
+    toggle: [Rc<Reg<bool>>; NUM_THREADS],
+    end_seen: [Rc<Reg<bool>>; NUM_THREADS],
+    extra: MetaUnitExtra,
+    /// True once a thread has been serviced at least once. Unstarted threads
+    /// never block completion.
+    started: RefCell<[bool; NUM_THREADS]>,
+    inputs: Vec<Rc<Fifo<ChannelMessage>>>,
+    outputs: Vec<Rc<Fifo<ChannelMessage>>>,
+    /// Records elements consumed by a configured Printer.
+    pub printer_log: Rc<RefCell<Vec<ChannelMessage>>>,
+    id: RefCell<GlobalPortID>,
+    policy: Box<dyn SchedulerPolicy>,
+}
+
+impl MetaUnit {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        repeat_count: [Rc<Reg<u8>>; NUM_THREADS],
+        counter_next: [Rc<Reg<u16>>; NUM_THREADS],
+        toggle: [Rc<Reg<bool>>; NUM_THREADS],
+        end_seen: [Rc<Reg<bool>>; NUM_THREADS],
+        extra: MetaUnitExtra,
+        inputs: Vec<Rc<Fifo<ChannelMessage>>>,
+        outputs: Vec<Rc<Fifo<ChannelMessage>>>,
+        printer_log: Rc<RefCell<Vec<ChannelMessage>>>,
+        id: GlobalPortID,
+    ) -> Self {
+        MetaUnit {
+            cfg: RefCell::new(None),
+            repeat_count,
+            counter_next,
+            toggle,
+            end_seen,
+            extra,
+            started: RefCell::new([false; NUM_THREADS]),
+            inputs,
+            outputs,
+            printer_log,
+            id: RefCell::new(id),
+            policy: Box::new(RoundRobin::new()),
+        }
+    }
+
+    pub fn reconfigure(&self, cfg: Option<Cfg>) {
+        let selected = cfg.is_some();
+        *self.cfg.borrow_mut() = cfg;
+        for t in 0..NUM_THREADS {
+            self.repeat_count[t].force(0);
+            self.counter_next[t].force(0);
+            self.toggle[t].force(false);
+            self.end_seen[t].force(!selected);
+        }
+        self.extra.reset();
+        *self.started.borrow_mut() = [false; NUM_THREADS];
+    }
+
+    pub fn set_id(&self, id: GlobalPortID) {
+        *self.id.borrow_mut() = id;
+    }
+
+    /// Done iff: NOT_SELECTED, or the element has begun processing and every
+    /// started thread has seen its end token. See `ScalarUnit` for rationale.
+    pub fn all_outputs_end_token_dequeued(&self) -> bool {
+        if self.cfg.borrow().is_none() {
+            return true;
+        }
+        let started = self.started.borrow();
+        let any_started = (0..NUM_THREADS).any(|t| started[t]);
+        any_started && (0..NUM_THREADS).all(|t| !started[t] || self.end_seen[t].read())
+    }
+
+    fn mark_started(&self, t: ThreadId) {
+        self.started.borrow_mut()[t] = true;
+    }
+
+    fn note_end(&self, t: ThreadId, end: u8) {
+        if end == 1 {
+            self.end_seen[t].write(true);
+        }
+    }
+
+    /// Select a thread for a single-input operator reading `self.inputs[in_idx]`.
+    /// A thread is runnable iff `runnable(thread, head_message)` holds for its
+    /// head-most buffered message. Returns the chosen thread, its head index, and
+    /// the buffered snapshot (so the caller can read the message).
+    fn pick_single(
+        &self,
+        in_idx: usize,
+        runnable: impl Fn(ThreadId, &ChannelMessage) -> bool,
+    ) -> Option<(ThreadId, usize, Vec<ChannelMessage>)> {
+        let buf = self.inputs[in_idx].buffered();
+        let head = head_per_thread(&buf);
+        let mut avail = Availability::none();
+        for t in 0..NUM_THREADS {
+            if let Some(i) = head[t] {
+                if runnable(t, &buf[i]) {
+                    avail.set(t);
+                }
+            }
+        }
+        let t = self.policy.select(&avail)?;
+        let idx = head[t].expect("selected thread has a head message");
+        Some((t, idx, buf))
+    }
+}
+
+impl Module for MetaUnit {
+    fn eval(&self) {
+        let cfg = self.cfg.borrow().clone();
+        let claimed = match &cfg {
+            Some(c) => claimed_ports(c),
+            None => [false; NUM_PORTS],
+        };
+        let my_id = *self.id.borrow();
+        for i in 0..NUM_PORTS {
+            if claimed[i] || i >= self.inputs.len() || i >= self.outputs.len() {
+                continue;
+            }
+            if !self.inputs[i].not_empty() || !self.outputs[i].not_full() {
+                continue;
+            }
+            let msg = self.inputs[i].first();
+            if let ChannelMessageBody::Inner((_, _, end, _)) = &msg.body {
+                if msg.id.sid == my_id.sid {
+                    self.note_end(msg.thread, *end);
+                    self.mark_started(msg.thread);
+                    self.outputs[i].enq(msg);
+                    self.inputs[i].deq();
+                }
+            }
+        }
+        let cfg = match cfg {
+            Some(c) => c,
+            None => return,
+        };
+        match cfg {
+            Cfg::Broadcast(c) => {
+                let lanes: Vec<usize> = c.output_idx.iter().filter_map(|m| *m).collect();
+                if lanes.is_empty() {
+                    return;
+                }
+                let lanes_ok = lanes.iter().all(|&l| self.outputs[l].not_full());
+                let pick = self.pick_single(c.input_idx, |_t, m| {
+                    lanes_ok && matches!(m.body, ChannelMessageBody::Inner(_))
+                });
+                let (t, idx, buf) = match pick {
+                    Some(v) => v,
+                    None => return,
+                };
+                let v = &buf[idx];
+                if let ChannelMessageBody::Inner((_, _, end, _)) = &v.body {
+                    self.note_end(t, *end);
+                }
+                for &l in &lanes {
+                    self.outputs[l].enq(v.clone());
+                }
+                self.mark_started(t);
+                self.inputs[c.input_idx].deq_index(idx);
+            }
+            Cfg::Promote(c) => self.rewrite_st(c.input_idx, c.output_idx, |st| {
+                if st >= c.rank {
+                    st.wrapping_add(1)
+                } else {
+                    st
+                }
+            }),
+            Cfg::Flatten(c) => self.rewrite_st(c.input_idx, c.output_idx, |st| {
+                if st >= c.rank {
+                    st.wrapping_sub(1)
+                } else {
+                    st
+                }
+            }),
+            Cfg::RepeatStatic(c) => {
+                if c.num_repeats == 0 {
+                    return;
+                }
+                let out = &self.outputs[c.output_idx];
+                let out_ok = out.not_full();
+                let pick = self.pick_single(c.input_idx, |_t, m| {
+                    out_ok && matches!(m.body, ChannelMessageBody::Inner(_))
+                });
+                let (t, idx, buf) = match pick {
+                    Some(v) => v,
+                    None => return,
+                };
+                let msg = &buf[idx];
+                if let ChannelMessageBody::Inner((d, st, end, t_st)) = &msg.body {
+                    let count = self.repeat_count[t].read();
+                    let last = count + 1 >= c.num_repeats;
+                    let (os, oe) = if last { (*st, *end) } else { (0, 0) };
+                    if last {
+                        self.note_end(t, *end);
+                    }
+                    out.enq(ChannelMessage::inner(d.clone(), os, oe, *t_st, msg.id).with_thread(t));
+                    self.mark_started(t);
+                    if last {
+                        self.repeat_count[t].write(0);
+                        self.inputs[c.input_idx].deq_index(idx);
+                    } else {
+                        self.repeat_count[t].write(count + 1);
+                    }
+                }
+            }
+            Cfg::Printer(c) => {
+                let pick = self.pick_single(c.input_idx, |_t, _m| true);
+                let (t, idx, buf) = match pick {
+                    Some(v) => v,
+                    None => return,
+                };
+                let m = buf[idx].clone();
+                if let ChannelMessageBody::Inner((_, _, end, _)) = &m.body {
+                    self.note_end(t, *end);
+                }
+                self.printer_log.borrow_mut().push(m);
+                self.mark_started(t);
+                self.inputs[c.input_idx].deq_index(idx);
+            }
+            Cfg::Counter(c) => {
+                // Source: single-threaded (thread 0), no input to select on.
+                let out = &self.outputs[c.output_idx];
+                let i = self.counter_next[0].read();
+                if i >= c.max || !out.not_full() {
+                    return;
+                }
+                let end = if i + 1 >= c.max { 1u8 } else { 0 };
+                self.note_end(0, end);
+                out.enq(ChannelMessage::inner(
+                    Data::Tile(Tile::from_scalar(i as i64)),
+                    0,
+                    end,
+                    0,
+                    *self.id.borrow(),
+                ));
+                self.mark_started(0);
+                self.counter_next[0].write(i + 1);
+            }
+            // Rotate / ParallelHelper: alternate each input element between two
+            // outputs in flip-flop order (per thread).
+            Cfg::Rotate(c) => self.rotate(c.input_idx, c.output_idx),
+            Cfg::ParallelHelper(c) => self.rotate(c.input_idx, c.output_idx),
+            // Deparallelize: merge two inputs by strict alternation A,B,A,B
+            // (per thread). A's elements get stop token 0; B's preserve theirs.
+            Cfg::Deparallelize(c) => {
+                // A thread's needed input depends on its own toggle, so build
+                // availability per thread over the two inputs.
+                let bufs = [
+                    self.inputs[c.input_idx[0]].buffered(),
+                    self.inputs[c.input_idx[1]].buffered(),
+                ];
+                let heads = [head_per_thread(&bufs[0]), head_per_thread(&bufs[1])];
+                let out = &self.outputs[c.output_idx];
+                let out_ok = out.not_full();
+                let mut avail = Availability::none();
+                for t in 0..NUM_THREADS {
+                    let pick = self.toggle[t].read() as usize;
+                    if out_ok && heads[pick][t].is_some() {
+                        avail.set(t);
+                    }
+                }
+                let t = match self.policy.select(&avail) {
+                    Some(t) => t,
+                    None => return,
+                };
+                let pick = self.toggle[t].read() as usize;
+                let idx = heads[pick][t].expect("selected thread present in chosen input");
+                let msg = &bufs[pick][idx];
+                if let ChannelMessageBody::Inner((d, st, end, t_st)) = &msg.body {
+                    let (os, oe) = if pick == 0 { (0u8, 0u8) } else { (*st, *end) };
+                    self.note_end(t, oe);
+                    out.enq(ChannelMessage::inner(d.clone(), os, oe, *t_st, msg.id).with_thread(t));
+                }
+                self.mark_started(t);
+                self.inputs[c.input_idx[pick]].deq_index(idx);
+                self.toggle[t].write(pick == 0);
+            }
+            Cfg::ExpandRef(c) => {
+                let buf_data = self.inputs[c.input_data].buffered();
+                let buf_ref = self.inputs[c.input_ref].buffered();
+                let head_data = head_per_thread(&buf_data);
+                let head_ref = head_per_thread(&buf_ref);
+                let out = &self.outputs[c.output_idx];
+                let out_ok = out.not_full();
+                let mut avail = Availability::none();
+                for t in 0..NUM_THREADS {
+                    if out_ok && head_data[t].is_some() && head_ref[t].is_some() {
+                        avail.set(t);
+                    }
+                }
+                let t = match self.policy.select(&avail) {
+                    Some(t) => t,
+                    None => return,
+                };
+                let idata = head_data[t].expect("selected thread present in data input");
+                let iref = head_ref[t].expect("selected thread present in ref input");
+                let mdata = buf_data[idata].clone();
+                let mref = &buf_ref[iref];
+                if let (
+                    ChannelMessageBody::Inner((data, _, _, t_st_data)),
+                    ChannelMessageBody::Inner((_, st_ref, end_ref, _)),
+                ) = (&mdata.body, &mref.body)
+                {
+                    let consume_data = *st_ref >= c.rank || *end_ref == 1;
+                    let out_data = match data {
+                        Data::Ref((loc, _)) => Data::Ref((*loc, consume_data)),
+                        other => other.clone(),
+                    };
+                    self.note_end(t, *end_ref);
+                    out.enq(
+                        ChannelMessage::inner(out_data, *st_ref, *end_ref, *t_st_data, mref.id)
+                            .with_thread(t),
+                    );
+                    self.mark_started(t);
+                    self.inputs[c.input_ref].deq_index(iref);
+                    if consume_data {
+                        self.inputs[c.input_data].deq_index(idata);
+                    }
+                }
+            }
+            Cfg::RepeatRef(c) => {
+                let buf_data = self.inputs[c.input_data].buffered();
+                let buf_ref = self.inputs[c.input_ref].buffered();
+                let head_data = head_per_thread(&buf_data);
+                let head_ref = head_per_thread(&buf_ref);
+                let out = &self.outputs[c.output_idx];
+                let mut avail = Availability::none();
+                for t in 0..NUM_THREADS {
+                    if head_data[t].is_some() && head_ref[t].is_some() {
+                        avail.set(t);
+                    }
+                }
+                let t = match self.policy.select(&avail) {
+                    Some(t) => t,
+                    None => return,
+                };
+                let idata = head_data[t].expect("selected thread present in data input");
+                let iref = head_ref[t].expect("selected thread present in ref input");
+                let mdata = buf_data[idata].clone();
+                let mref = &buf_ref[iref];
+                if let (
+                    ChannelMessageBody::Inner((data, data_st, data_end, data_t_st)),
+                    ChannelMessageBody::Inner((_, ref_st, _, _)),
+                ) = (&mdata.body, &mref.body)
+                {
+                    use std::cmp::Ordering;
+                    match ref_st.cmp(&c.rank) {
+                        Ordering::Equal => {
+                            if !out.not_full() {
+                                return;
+                            }
+                            let out_data = match data {
+                                Data::Ref((loc, _)) => Data::Ref((*loc, false)),
+                                other => other.clone(),
+                            };
+                            out.enq(
+                                ChannelMessage::inner(out_data, 0, 0, *data_t_st, mref.id)
+                                    .with_thread(t),
+                            );
+                            self.mark_started(t);
+                            self.inputs[c.input_ref].deq_index(iref);
+                        }
+                        Ordering::Greater => {
+                            if !out.not_full() {
+                                return;
+                            }
+                            let out_data = match data {
+                                Data::Ref((loc, _)) => Data::Ref((*loc, true)),
+                                other => other.clone(),
+                            };
+                            self.note_end(t, *data_end);
+                            out.enq(
+                                ChannelMessage::inner(
+                                    out_data,
+                                    data_st.wrapping_add(1),
+                                    *data_end,
+                                    *data_t_st,
+                                    mdata.id,
+                                )
+                                .with_thread(t),
+                            );
+                            self.mark_started(t);
+                            self.inputs[c.input_data].deq_index(idata);
+                            self.inputs[c.input_ref].deq_index(iref);
+                        }
+                        Ordering::Less => {
+                            self.mark_started(t);
+                            self.inputs[c.input_ref].deq_index(iref);
+                        }
+                    }
+                }
+            }
+            Cfg::PromoteOuter(c) => {
+                let bufs = [
+                    self.inputs[c.input_idx[0]].buffered(),
+                    self.inputs[c.input_idx[1]].buffered(),
+                ];
+                let heads = [head_per_thread(&bufs[0]), head_per_thread(&bufs[1])];
+                let out = &self.outputs[c.output_idx];
+                let out_ok = out.not_full();
+                let mut avail = Availability::none();
+                for (t, toggle) in self.toggle.iter().enumerate() {
+                    let active = toggle.read() as usize;
+                    if out_ok && heads[active][t].is_some() {
+                        avail.set(t);
+                    }
+                }
+                let t = match self.policy.select(&avail) {
+                    Some(t) => t,
+                    None => return,
+                };
+                let active = self.toggle[t].read() as usize;
+                let other = 1 - active;
+                let iactive = heads[active][t].expect("selected thread present in active input");
+                let iother = heads[other][t];
+                let mactive = bufs[active][iactive].clone();
+                let other_msg = iother.map(|i| bufs[other][i].clone());
+
+                let (out_data, out_st, out_end, out_t_st, dequeue_other) =
+                    if let ChannelMessageBody::Inner((adata, ast, aend, a_t_st)) = &mactive.body {
+                        if *aend == 1 {
+                            (adata.clone(), ast.wrapping_add(1), 1u8, *a_t_st, false)
+                        } else if let Some(om) = &other_msg {
+                            if let ChannelMessageBody::Inner((Data::EndToken, _, oend, _)) =
+                                &om.body
+                            {
+                                (adata.clone(), ast.wrapping_add(1), *oend, *a_t_st, true)
+                            } else {
+                                (adata.clone(), *ast, *aend, *a_t_st, false)
+                            }
+                        } else {
+                            (adata.clone(), *ast, *aend, *a_t_st, false)
+                        }
+                    } else {
+                        return;
+                    };
+
+                self.note_end(t, out_end);
+                out.enq(
+                    ChannelMessage::inner(out_data, out_st, out_end, out_t_st, mactive.id)
+                        .with_thread(t),
+                );
+                self.mark_started(t);
+                self.inputs[c.input_idx[active]].deq_index(iactive);
+                if dequeue_other {
+                    self.inputs[c.input_idx[other]]
+                        .deq_index(iother.expect("dequeue_other implies other head present"));
+                }
+                self.toggle[t].write(active == 0);
+            }
+            Cfg::Reassemble(c) => {
+                let buf_sel = self.inputs[c.sel_fifo_idx].buffered();
+                let head_sel = head_per_thread(&buf_sel);
+                let out = &self.outputs[c.output_idx];
+                let out_ok = out.not_full();
+
+                let mut picked: [Option<(usize, usize, usize)>; NUM_THREADS] = [None; NUM_THREADS];
+                let mut avail = Availability::none();
+                for t in 0..NUM_THREADS {
+                    let isel = match head_sel[t] {
+                        Some(i) => i,
+                        None => continue,
+                    };
+                    let sel_pos = match &buf_sel[isel].body {
+                        ChannelMessageBody::Inner((Data::Mask128(mask), _, _, _)) if *mask != 0 => {
+                            mask.trailing_zeros() as u8
+                        }
+                        _ => continue,
+                    };
+                    let bucket = match reassemble_bucket_for(&c, sel_pos) {
+                        Some(b) => b,
+                        None => continue,
+                    };
+                    let phys = match c.input_idx[bucket] {
+                        Some(p) => p,
+                        None => continue,
+                    };
+                    let buf_data = self.inputs[phys].buffered();
+                    let idata = match head_per_thread(&buf_data)[t] {
+                        Some(i) => i,
+                        None => continue,
+                    };
+                    if out_ok {
+                        avail.set(t);
+                    }
+                    picked[t] = Some((isel, phys, idata));
+                }
+                let t = match self.policy.select(&avail) {
+                    Some(t) => t,
+                    None => return,
+                };
+                let (isel, phys, idata) = picked[t]
+                    .expect("availability only marks threads with a resolved (isel, phys, idata)");
+                let mdata = self.inputs[phys].buffered()[idata].clone();
+                if let ChannelMessageBody::Inner((data, st, end, t_st)) = &mdata.body {
+                    self.note_end(t, *end);
+                    out.enq(
+                        ChannelMessage::inner(data.clone(), *st, *end, *t_st, mdata.id)
+                            .with_thread(t),
+                    );
+                    self.mark_started(t);
+                    self.inputs[phys].deq_index(idata);
+                    self.inputs[c.sel_fifo_idx].deq_index(isel);
+                }
+            }
+            Cfg::ParallelSync(c) => {
+                let buf_a = self.inputs[c.input_idx[0]].buffered();
+                let buf_b = self.inputs[c.input_idx[1]].buffered();
+                let head_a = head_per_thread(&buf_a);
+                let head_b = head_per_thread(&buf_b);
+                let out0 = &self.outputs[c.output_idx[0]];
+                let out1 = &self.outputs[c.output_idx[1]];
+                let outs_ok = out0.not_full() && out1.not_full();
+                let mut avail = Availability::none();
+                for t in 0..NUM_THREADS {
+                    if outs_ok && head_a[t].is_some() && head_b[t].is_some() {
+                        avail.set(t);
+                    }
+                }
+                let t = match self.policy.select(&avail) {
+                    Some(t) => t,
+                    None => return,
+                };
+                let ia = head_a[t].expect("selected thread present in input A");
+                let ib = head_b[t].expect("selected thread present in input B");
+                let ma = &buf_a[ia];
+                let mb = &buf_b[ib];
+                if let (
+                    ChannelMessageBody::Inner((adata, _, _, a_t_st)),
+                    ChannelMessageBody::Inner((bdata, bst, bend, b_t_st)),
+                ) = (&ma.body, &mb.body)
+                {
+                    self.note_end(t, *bend);
+                    out0.enq(
+                        ChannelMessage::inner(adata.clone(), *bst, *bend, *a_t_st, ma.id)
+                            .with_thread(t),
+                    );
+                    out1.enq(
+                        ChannelMessage::inner(bdata.clone(), *bst, *bend, *b_t_st, mb.id)
+                            .with_thread(t),
+                    );
+                    self.mark_started(t);
+                    self.inputs[c.input_idx[0]].deq_index(ia);
+                    self.inputs[c.input_idx[1]].deq_index(ib);
+                }
+            }
+            Cfg::TiledRetileStreamify(c) => {
+                let out_ok = self.outputs[c.output_idx].not_full();
+                let pick = self.pick_single(c.input_idx, |_t, m| {
+                    out_ok && matches!(&m.body, ChannelMessageBody::Inner((Data::Tile(_), _, _, _)))
+                });
+                let (t, idx, buf) = match pick {
+                    Some(v) => v,
+                    None => return,
+                };
+                let msg = &buf[idx];
+                if let ChannelMessageBody::Inner((Data::Tile(tile), st, end, t_st)) = &msg.body {
+                    let col = self.extra.trs_col_idx[t].read();
+                    let extracted = Tile::from_scalar(tile.vals[col as usize]);
+                    let (out_st, next_col) = if *end == 1 || *st >= 2 {
+                        (*st, 0u8)
+                    } else if *st == 1 {
+                        (st.wrapping_add(1), (col + 1) % (TILE_SIZE as u8))
+                    } else {
+                        (*st, col)
+                    };
+                    self.note_end(t, *end);
+                    self.outputs[c.output_idx].enq(
+                        ChannelMessage::inner(Data::Tile(extracted), out_st, *end, *t_st, msg.id)
+                            .with_thread(t),
+                    );
+                    self.mark_started(t);
+                    self.extra.trs_col_idx[t].write(next_col);
+                    self.inputs[c.input_idx].deq_index(idx);
+                }
+            }
+            Cfg::AccumRetile(c) => {
+                let out_ok = self.outputs[c.output_idx].not_full();
+                let pick = self.pick_single(c.input_idx, |t, m| {
+                    if let ChannelMessageBody::Inner((Data::Tile(_), st, _, _)) = &m.body {
+                        let col = self.extra.accum_retile_col[t].read();
+                        let is_last = (col as usize) + 1 == TILE_SIZE || *st >= c.rank;
+                        !is_last || out_ok
+                    } else {
+                        false
+                    }
+                });
+                let (t, idx, buf) = match pick {
+                    Some(v) => v,
+                    None => return,
+                };
+                let msg = &buf[idx];
+                if let ChannelMessageBody::Inner((Data::Tile(tile), st, end, t_st)) = &msg.body {
+                    let col = self.extra.accum_retile_col[t].read();
+                    let mut acc = self.extra.accum_retile_acc[t].read();
+                    for row in 0..TILE_SIZE {
+                        acc.vals[row * TILE_SIZE + col as usize] = tile.vals[row * TILE_SIZE];
+                    }
+                    let is_last = (col as usize) + 1 == TILE_SIZE || *st >= c.rank;
+                    self.mark_started(t);
+                    if is_last {
+                        self.note_end(t, *end);
+                        self.outputs[c.output_idx].enq(
+                            ChannelMessage::inner(
+                                Data::Tile(acc),
+                                st.wrapping_sub(c.rank),
+                                *end,
+                                *t_st,
+                                msg.id,
+                            )
+                            .with_thread(t),
+                        );
+                        self.extra.accum_retile_acc[t].write(Tile::zero());
+                        self.extra.accum_retile_col[t].write(0);
+                    } else {
+                        self.extra.accum_retile_acc[t].write(acc);
+                        self.extra.accum_retile_col[t].write(col + 1);
+                    }
+                    self.inputs[c.input_idx].deq_index(idx);
+                }
+            }
+            Cfg::Threshold(c) => {
+                let data_out = &self.outputs[c.data_output_idx];
+                let pred_out = &self.outputs[c.pred_output_idx];
+                let pick = self.pick_single(c.input_idx, |_t, m| {
+                    if let ChannelMessageBody::Inner((_, st, _, _)) = &m.body {
+                        if !data_out.not_full() {
+                            return false;
+                        }
+                        if *st >= c.rank {
+                            pred_out.not_full()
+                        } else {
+                            true
+                        }
+                    } else {
+                        false
+                    }
+                });
+                let (t, idx, buf) = match pick {
+                    Some(v) => v,
+                    None => return,
+                };
+                let msg = &buf[idx];
+                if let ChannelMessageBody::Inner((data, st, end, t_st)) = &msg.body {
+                    self.note_end(t, *end);
+                    data_out.enq(
+                        ChannelMessage::inner(data.clone(), *st, *end, *t_st, msg.id)
+                            .with_thread(t),
+                    );
+                    let count = self.extra.threshold_count[t].read();
+                    if *st >= c.rank {
+                        let over = (count as u64) + 1 >= c.threshold as u64;
+                        let bitmask = if over { 2i64 } else { 1i64 };
+                        pred_out.enq(
+                            ChannelMessage::inner(
+                                Data::Tile(Tile::from_scalar(bitmask)),
+                                *st,
+                                *end,
+                                *t_st,
+                                msg.id,
+                            )
+                            .with_thread(t),
+                        );
+                        self.extra.threshold_count[t].write(0);
+                    } else {
+                        self.extra.threshold_count[t].write(count + 1);
+                    }
+                    self.mark_started(t);
+                    self.inputs[c.input_idx].deq_index(idx);
+                }
+            }
+            Cfg::Reshape(c) => {
+                let out = &self.outputs[c.output_idx];
+                let out_ok = out.not_full();
+                let buf = self.inputs[c.input_idx].buffered();
+                let head = head_per_thread(&buf);
+                let mut avail = Availability::none();
+                for (t, h) in head.iter().enumerate() {
+                    if !out_ok {
+                        continue;
+                    }
+                    if self.extra.reshape_is_padding[t].read() || h.is_some() {
+                        avail.set(t);
+                    }
+                }
+                let t = match self.policy.select(&avail) {
+                    Some(t) => t,
+                    None => return,
+                };
+
+                if self.extra.reshape_is_padding[t].read() {
+                    let pad_value = c
+                        .pad_value
+                        .expect("Reshape padding requires a configured pad_value");
+                    let remaining = self.extra.reshape_pad_remaining[t].read();
+                    let last = remaining <= 1;
+                    let (out_st, out_end) = if last {
+                        (
+                            self.extra.reshape_held_stop[t].read(),
+                            self.extra.reshape_held_end[t].read(),
+                        )
+                    } else {
+                        (0u8, 0u8)
+                    };
+                    self.note_end(t, out_end);
+                    out.enq(
+                        ChannelMessage::inner(
+                            Data::Tile(Tile::from_scalar(pad_value)),
+                            out_st,
+                            out_end,
+                            0,
+                            *self.id.borrow(),
+                        )
+                        .with_thread(t),
+                    );
+                    self.mark_started(t);
+                    if last {
+                        self.extra.reshape_is_padding[t].write(false);
+                        self.extra.reshape_pad_remaining[t].write(0);
+                        if let Some(i) = head[t] {
+                            self.inputs[c.input_idx].deq_index(i);
+                        }
+                    } else {
+                        self.extra.reshape_pad_remaining[t].write(remaining - 1);
+                    }
+                    return;
+                }
+
+                let idx = head[t].expect("selected thread has a head message");
+                let msg = &buf[idx];
+                let (data, st, end, t_st) = match &msg.body {
+                    ChannelMessageBody::Inner((d, st, end, t_st)) => (d.clone(), *st, *end, *t_st),
+                    _ => return,
+                };
+
+                if c.split_dim == 0 {
+                    let counter = self.extra.reshape_counter[t].read();
+                    let next = counter + 1;
+                    self.mark_started(t);
+                    if st == 0 && end == 0 {
+                        if next == c.chunk_size {
+                            out.enq(ChannelMessage::inner(data, 1, 0, t_st, msg.id).with_thread(t));
+                            self.extra.reshape_counter[t].write(0);
+                        } else {
+                            out.enq(ChannelMessage::inner(data, 0, 0, t_st, msg.id).with_thread(t));
+                            self.extra.reshape_counter[t].write(next);
+                        }
+                        self.inputs[c.input_idx].deq_index(idx);
+                    } else if next == c.chunk_size {
+                        self.note_end(t, end);
+                        out.enq(
+                            ChannelMessage::inner(data, st.wrapping_add(1), end, t_st, msg.id)
+                                .with_thread(t),
+                        );
+                        self.extra.reshape_counter[t].write(0);
+                        self.inputs[c.input_idx].deq_index(idx);
+                    } else {
+                        out.enq(ChannelMessage::inner(data, 0, 0, t_st, msg.id).with_thread(t));
+                        self.extra.reshape_counter[t].write(0);
+                        self.extra.reshape_is_padding[t].write(true);
+                        self.extra.reshape_pad_remaining[t].write(c.chunk_size - next);
+                        self.extra.reshape_held_stop[t].write(st.wrapping_add(1));
+                        self.extra.reshape_held_end[t].write(end);
+                    }
+                } else if st == 0 {
+                    self.note_end(t, end);
+                    out.enq(ChannelMessage::inner(data, 0, end, t_st, msg.id).with_thread(t));
+                    self.mark_started(t);
+                    self.inputs[c.input_idx].deq_index(idx);
+                } else if st >= c.split_dim {
+                    let counter = self.extra.reshape_counter[t].read();
+                    let next = counter + 1;
+                    self.mark_started(t);
+                    self.note_end(t, end);
+                    if next == c.chunk_size {
+                        out.enq(
+                            ChannelMessage::inner(data, st.wrapping_add(1), end, t_st, msg.id)
+                                .with_thread(t),
+                        );
+                        self.extra.reshape_counter[t].write(0);
+                    } else {
+                        out.enq(ChannelMessage::inner(data, st, end, t_st, msg.id).with_thread(t));
+                        self.extra.reshape_counter[t].write(next);
+                    }
+                    self.inputs[c.input_idx].deq_index(idx);
+                } else {
+                    self.note_end(t, end);
+                    out.enq(ChannelMessage::inner(data, st, end, t_st, msg.id).with_thread(t));
+                    self.mark_started(t);
+                    self.inputs[c.input_idx].deq_index(idx);
+                }
+            }
+            Cfg::TiledReshape(c) => {
+                let out = &self.outputs[c.output_idx];
+                let out_ok = out.not_full();
+                let buf = self.inputs[c.input_idx].buffered();
+                let head = head_per_thread(&buf);
+                let mut avail = Availability::none();
+                for (t, h) in head.iter().enumerate() {
+                    if !out_ok {
+                        continue;
+                    }
+                    if self.extra.tr_started_padding[t].read() || h.is_some() {
+                        avail.set(t);
+                    }
+                }
+                let t = match self.policy.select(&avail) {
+                    Some(t) => t,
+                    None => return,
+                };
+
+                let advance = |col: u8, row: u8, count: u8| -> (u8, u8, u8) {
+                    let mut col = col + 1;
+                    let mut row = row;
+                    let mut count = count;
+                    if col >= c.num_cols {
+                        col = 0;
+                        row += 1;
+                        if row >= c.num_rows {
+                            row = 0;
+                            count += 1;
+                        }
+                    }
+                    (col, row, count)
+                };
+
+                if self.extra.tr_started_padding[t].read() {
+                    let pad_value = c
+                        .pad_value
+                        .expect("TiledReshape padding requires a configured pad_value");
+                    let col = self.extra.tr_col[t].read();
+                    let row = self.extra.tr_row[t].read();
+                    let count = self.extra.tr_count[t].read();
+                    let (ncol, nrow, ncount) = advance(col, row, count);
+                    let is_final_cell = ncol + 1 == c.num_cols
+                        && nrow + 1 == c.num_rows
+                        && ncount + 1 == c.chunk_size;
+                    let out_st = if is_final_cell {
+                        3u8
+                    } else if ncol + 1 == c.num_cols && nrow + 1 == c.num_rows {
+                        2u8
+                    } else if ncol + 1 == c.num_cols {
+                        1u8
+                    } else {
+                        0u8
+                    };
+                    let out_end = if is_final_cell { 1u8 } else { 0u8 };
+                    self.note_end(t, out_end);
+                    out.enq(
+                        ChannelMessage::inner(
+                            Data::Tile(Tile::from_scalar(pad_value)),
+                            out_st,
+                            out_end,
+                            0,
+                            *self.id.borrow(),
+                        )
+                        .with_thread(t),
+                    );
+                    self.mark_started(t);
+                    self.extra.tr_col[t].write(ncol);
+                    self.extra.tr_row[t].write(nrow);
+                    self.extra.tr_count[t].write(ncount);
+                    if is_final_cell {
+                        self.extra.tr_started_padding[t].write(false);
+                        self.extra.tr_col[t].write(0);
+                        self.extra.tr_row[t].write(0);
+                        self.extra.tr_count[t].write(0);
+                        if let Some(i) = head[t] {
+                            self.inputs[c.input_idx].deq_index(i);
+                        }
+                    }
+                    return;
+                }
+
+                let idx = head[t].expect("selected thread has a head message");
+                let msg = &buf[idx];
+                let (data, st, end) = match &msg.body {
+                    ChannelMessageBody::Inner((d, st, end, _)) => (d.clone(), *st, *end),
+                    _ => return,
+                };
+                let col = self.extra.tr_col[t].read();
+                let row = self.extra.tr_row[t].read();
+                let count = self.extra.tr_count[t].read();
+
+                // TiledReshape always emits t_st=0, even for real (non-padding)
+                // data — mirrors `SCU/Operators/TiledReshape.bsv`, where every
+                // `tuple4(...)` output hardcodes the 4th field to 0 rather than
+                // forwarding the input's t_st (unlike `Reshape`).
+                self.mark_started(t);
+                if (st == 0 || st == 1) && end == 0 {
+                    out.enq(ChannelMessage::inner(data, st, end, 0, msg.id).with_thread(t));
+                    let ncol = if st == 1 { 0 } else { (col + 1) % c.num_cols };
+                    let nrow = if st == 1 { (row + 1) % c.num_rows } else { row };
+                    self.extra.tr_col[t].write(ncol);
+                    self.extra.tr_row[t].write(nrow);
+                    self.inputs[c.input_idx].deq_index(idx);
+                } else if st == 2 && end == 0 {
+                    let next_count = count + 1;
+                    let out_st = if next_count == c.chunk_size { 3u8 } else { 2u8 };
+                    out.enq(ChannelMessage::inner(data, out_st, end, 0, msg.id).with_thread(t));
+                    self.extra.tr_col[t].write(0);
+                    self.extra.tr_row[t].write(0);
+                    self.extra.tr_count[t].write(if next_count == c.chunk_size {
+                        0
+                    } else {
+                        next_count
+                    });
+                    self.inputs[c.input_idx].deq_index(idx);
+                } else {
+                    let at_natural_boundary = (col == 0 && row == 0 && count == 0)
+                        || (col + 1 == c.num_cols
+                            && row + 1 == c.num_rows
+                            && count + 1 == c.chunk_size);
+                    if at_natural_boundary {
+                        self.note_end(t, end);
+                        out.enq(
+                            ChannelMessage::inner(data, st.wrapping_add(1), end, 0, msg.id)
+                                .with_thread(t),
+                        );
+                        self.extra.tr_col[t].write(0);
+                        self.extra.tr_row[t].write(0);
+                        self.extra.tr_count[t].write(0);
+                        self.inputs[c.input_idx].deq_index(idx);
+                    } else {
+                        let (ncol, nrow, ncount) = advance(col, row, count);
+                        self.extra.tr_started_padding[t].write(true);
+                        self.extra.tr_col[t].write(ncol);
+                        self.extra.tr_row[t].write(nrow);
+                        self.extra.tr_count[t].write(ncount);
+                        out.enq(ChannelMessage::inner(data, 2, 0, 0, msg.id).with_thread(t));
+                    }
+                }
+            }
+            Cfg::Partition(c) => {
+                let active = partition_active_outputs(&c.output_idx);
+                let buf_data = self.inputs[c.input_idx].buffered();
+                let head_data = head_per_thread(&buf_data);
+                let buf_sel = self.inputs[c.sel_idx].buffered();
+                let head_sel = head_per_thread(&buf_sel);
+
+                #[allow(clippy::type_complexity)]
+                let mut plan: [Option<(usize, Option<usize>, u128, bool)>;
+                    NUM_THREADS] = [None; NUM_THREADS];
+                let mut avail = Availability::none();
+                for t in 0..NUM_THREADS {
+                    let idata = match head_data[t] {
+                        Some(i) => i,
+                        None => continue,
+                    };
+                    let held = self.extra.partition_held_sel[t].read();
+                    let (sel_value, isel) = match held {
+                        Some(v) => (v, None),
+                        None => match head_sel[t] {
+                            Some(i) => match &buf_sel[i].body {
+                                ChannelMessageBody::Inner((Data::Mask128(mask), _, _, _)) => {
+                                    (*mask, Some(i))
+                                }
+                                _ => continue,
+                            },
+                            None => continue,
+                        },
+                    };
+                    let is_end = matches!(
+                        &buf_data[idata].body,
+                        ChannelMessageBody::Inner((_, _, 1, _))
+                    );
+                    let width = active.len().min(NUM_PORTS) as u32;
+                    let local_mask = if width == 0 {
+                        0u128
+                    } else {
+                        (sel_value >> (c.min_sel_idx as u32)) & ((1u128 << width) - 1)
+                    };
+                    let room_ok = if is_end {
+                        active.iter().all(|&p| self.outputs[p].not_full())
+                    } else {
+                        (0..active.len()).all(|b| {
+                            (local_mask >> b) & 1 == 0 || self.outputs[active[b]].not_full()
+                        })
+                    };
+                    if room_ok {
+                        avail.set(t);
+                        plan[t] = Some((idata, isel, sel_value, is_end));
+                    }
+                }
+                let t = match self.policy.select(&avail) {
+                    Some(t) => t,
+                    None => return,
+                };
+                let (idata, isel, sel_value, is_end) =
+                    plan[t].expect("availability only marks threads with a resolved plan");
+                let mdata = buf_data[idata].clone();
+                let (data, st, end, t_st) = match &mdata.body {
+                    ChannelMessageBody::Inner((d, st, end, t_st)) => (d.clone(), *st, *end, *t_st),
+                    _ => return,
+                };
+                let width = active.len().min(NUM_PORTS) as u32;
+                let local_mask = if width == 0 {
+                    0u128
+                } else {
+                    (sel_value >> (c.min_sel_idx as u32)) & ((1u128 << width) - 1)
+                };
+
+                self.note_end(t, end);
+                for (b, &phys) in active.iter().enumerate() {
+                    let selected = (local_mask >> b) & 1 == 1;
+                    if is_end {
+                        if selected {
+                            self.outputs[phys].enq(
+                                ChannelMessage::inner(data.clone(), st, end, t_st, mdata.id)
+                                    .with_thread(t),
+                            );
+                        } else {
+                            self.outputs[phys].enq(
+                                ChannelMessage::inner(Data::EndToken, 0, 1, 0, mdata.id)
+                                    .with_thread(t),
+                            );
+                        }
+                    } else if selected {
+                        self.outputs[phys].enq(
+                            ChannelMessage::inner(data.clone(), st, end, t_st, mdata.id)
+                                .with_thread(t),
+                        );
+                    }
+                }
+                self.mark_started(t);
+                self.inputs[c.input_idx].deq_index(idata);
+                if let Some(i) = isel {
+                    self.inputs[c.sel_idx].deq_index(i);
+                }
+                if st >= c.hold_rank {
+                    self.extra.partition_held_sel[t].write(None);
+                } else {
+                    self.extra.partition_held_sel[t].write(Some(sel_value));
+                }
+            }
+            Cfg::Parallelize(c) => {
+                let par_factor = c.par_factor.max(1) as u16;
+                let buf = self.inputs[c.input_idx].buffered();
+                let head = head_per_thread(&buf);
+                let mut avail = Availability::none();
+                for (t, h) in head.iter().enumerate() {
+                    if self.extra.par_flushing[t].read() {
+                        let all_ok = (0..par_factor as usize)
+                            .filter_map(|lane| c.output_idx[lane])
+                            .all(|phys| self.outputs[phys].not_full());
+                        if all_ok {
+                            avail.set(t);
+                        }
+                    } else if let Some(idx) = *h {
+                        if matches!(&buf[idx].body, ChannelMessageBody::Inner(_)) {
+                            let i = self.extra.par_i[t].read();
+                            let lane = (i % par_factor) as usize;
+                            let room_ok = match c.output_idx[lane] {
+                                Some(phys) => {
+                                    self.extra.par_held[t][lane].read().is_none()
+                                        || self.outputs[phys].not_full()
+                                }
+                                None => false,
+                            };
+                            if room_ok {
+                                avail.set(t);
+                            }
+                        }
+                    }
+                }
+                let t = match self.policy.select(&avail) {
+                    Some(t) => t,
+                    None => return,
+                };
+
+                if self.extra.par_flushing[t].read() {
+                    self.mark_started(t);
+                    for lane in 0..par_factor as usize {
+                        if let Some(phys) = c.output_idx[lane] {
+                            if let Some((tile, st, t_st)) = self.extra.par_held[t][lane].read() {
+                                self.outputs[phys].enq(
+                                    ChannelMessage::inner(
+                                        Data::Tile(tile),
+                                        st,
+                                        1,
+                                        t_st,
+                                        *self.id.borrow(),
+                                    )
+                                    .with_thread(t),
+                                );
+                            }
+                            self.extra.par_held[t][lane].write(None);
+                        }
+                    }
+                    self.extra.par_flushing[t].write(false);
+                    self.note_end(t, 1);
+                    return;
+                }
+
+                let idx = head[t].expect("selected thread has a head message");
+                let msg = &buf[idx];
+                let (tile, end, t_st) = match &msg.body {
+                    ChannelMessageBody::Inner((Data::Tile(tile), _, end, t_st)) => {
+                        (tile.clone(), *end, *t_st)
+                    }
+                    ChannelMessageBody::Inner((_, _, end, t_st)) => (Tile::zero(), *end, *t_st),
+                    _ => return,
+                };
+                let i = self.extra.par_i[t].read();
+                let j = self.extra.par_j[t].read();
+                let lane = (i % par_factor) as usize;
+                let phys = c.output_idx[lane].expect("availability only marks configured lanes");
+
+                let row_end = i + par_factor >= c.grid_cols;
+                let grid_end = row_end && j + 1 >= c.grid_rows;
+                // Grid corner: physical st is re-derived from t_st (BSV
+                // `Parallelize.bsv`: "t_st + 2 at the final corner").
+                let out_st = if grid_end {
+                    t_st.wrapping_add(2)
+                } else if row_end {
+                    1u8
+                } else {
+                    0u8
+                };
+
+                if let Some((held_tile, held_st, held_t_st)) = self.extra.par_held[t][lane].read() {
+                    self.outputs[phys].enq(
+                        ChannelMessage::inner(Data::Tile(held_tile), held_st, 0, held_t_st, msg.id)
+                            .with_thread(t),
+                    );
+                }
+                self.extra.par_held[t][lane].write(Some((tile, out_st, t_st)));
+                self.mark_started(t);
+                self.inputs[c.input_idx].deq_index(idx);
+
+                let next_i = if i + 1 >= c.grid_cols { 0 } else { i + 1 };
+                let next_j = if i + 1 >= c.grid_cols {
+                    if j + 1 >= c.grid_rows {
+                        0
+                    } else {
+                        j + 1
+                    }
+                } else {
+                    j
+                };
+                self.extra.par_i[t].write(next_i);
+                self.extra.par_j[t].write(next_j);
+                if end == 1 {
+                    self.extra.par_flushing[t].write(true);
+                }
+            }
+            Cfg::EagerMerge(c) => {
+                let bufs = [
+                    self.inputs[c.data_inputs[0]].buffered(),
+                    self.inputs[c.data_inputs[1]].buffered(),
+                ];
+                let heads = [head_per_thread(&bufs[0]), head_per_thread(&bufs[1])];
+                let out = &self.outputs[c.output_idx];
+                let idx_out = &self.outputs[c.selector_output_idx];
+
+                // (chosen_side, optional pre-resolved selector-stream head index,
+                //  needs_index_pulse_this_cycle, is_bare_end_token_fallback)
+                #[allow(clippy::type_complexity)]
+                let mut plan: [Option<(usize, Option<usize>, bool, bool)>;
+                    NUM_THREADS] = [None; NUM_THREADS];
+                let mut avail = Availability::none();
+                for t in 0..NUM_THREADS {
+                    let input_ended = [
+                        self.extra.em_input_ended[t][0].read(),
+                        self.extra.em_input_ended[t][1].read(),
+                    ];
+                    let has_end = [
+                        heads[0][t].is_some_and(|h| {
+                            matches!(&bufs[0][h].body, ChannelMessageBody::Inner((_, _, 1, _)))
+                        }),
+                        heads[1][t].is_some_and(|h| {
+                            matches!(&bufs[1][h].body, ChannelMessageBody::Inner((_, _, 1, _)))
+                        }),
+                    ];
+                    let done = [input_ended[0] || has_end[0], input_ended[1] || has_end[1]];
+                    let selectable = [
+                        heads[0][t].is_some() && !input_ended[0] && (!has_end[0] || done[1]),
+                        heads[1][t].is_some() && !input_ended[1] && (!has_end[1] || done[0]),
+                    ];
+
+                    let stored_lock = self.extra.em_locked_idx[t].read();
+                    let locked = match stored_lock {
+                        Some(li) if has_end[li as usize] && !done[1 - li as usize] => None,
+                        other => other,
+                    };
+                    let rr = self.extra.em_rr[t].read() as usize;
+                    let chosen = match locked {
+                        Some(li) if selectable[li as usize] => Some(li as usize),
+                        _ if selectable[rr] => Some(rr),
+                        _ if selectable[1 - rr] => Some(1 - rr),
+                        _ => None,
+                    };
+
+                    if let Some(side) = chosen {
+                        let needs_index = locked.is_none();
+                        let mut sel_head: Option<usize> = None;
+                        let selector_ready = if !needs_index {
+                            true
+                        } else if let Some(sel_phys) = c.selector_inputs[side] {
+                            let buf_sel = self.inputs[sel_phys].buffered();
+                            sel_head = head_per_thread(&buf_sel)[t];
+                            sel_head.is_some()
+                        } else {
+                            true
+                        };
+                        let idx_ok = !needs_index || idx_out.not_full();
+                        if out.not_full() && idx_ok && selector_ready {
+                            avail.set(t);
+                            plan[t] = Some((side, sel_head, needs_index, false));
+                        }
+                    } else if !self.extra.em_any_data_output[t].read()
+                        && done[0]
+                        && done[1]
+                        && !input_ended[0]
+                        && !input_ended[1]
+                        && out.not_full()
+                    {
+                        avail.set(t);
+                        plan[t] = Some((rr, None, false, true));
+                    }
+                }
+
+                let t = match self.policy.select(&avail) {
+                    Some(t) => t,
+                    None => return,
+                };
+                let (side, sel_head, needs_index, is_bare_end_fallback) =
+                    plan[t].expect("availability only marks threads with a resolved plan");
+
+                if is_bare_end_fallback {
+                    self.note_end(t, 1);
+                    out.enq(
+                        ChannelMessage::inner(Data::EndToken, 0, 1, 0, *self.id.borrow())
+                            .with_thread(t),
+                    );
+                    self.extra.em_input_ended[t][0].write(true);
+                    self.extra.em_input_ended[t][1].write(true);
+                    self.extra.em_locked_idx[t].write(None);
+                    self.extra.em_rr[t].write(!self.extra.em_rr[t].read());
+                    self.mark_started(t);
+                    return;
+                }
+
+                let other = 1 - side;
+                let other_done = self.extra.em_input_ended[t][other].read();
+
+                let didx = heads[side][t].expect("selectable side has a head message");
+                let msg = bufs[side][didx].clone();
+                let (data, st, this_ends, t_st) = match &msg.body {
+                    ChannelMessageBody::Inner((d, st, end, t_st)) => {
+                        (d.clone(), *st, *end == 1, *t_st)
+                    }
+                    _ => return,
+                };
+                let out_end = if this_ends && other_done { 1u8 } else { 0u8 };
+                self.note_end(t, out_end);
+                out.enq(ChannelMessage::inner(data, st, out_end, t_st, msg.id).with_thread(t));
+                self.extra.em_any_data_output[t].write(true);
+
+                if needs_index {
+                    let idx_value = match c.selector_inputs[side] {
+                        Some(sel_phys) => {
+                            let hi = sel_head.expect("selector_ready guaranteed a selector head");
+                            let buf_sel = self.inputs[sel_phys].buffered();
+                            let v = match &buf_sel[hi].body {
+                                ChannelMessageBody::Inner((Data::Tile(tile), _, _, _)) => {
+                                    tile.vals[0]
+                                }
+                                _ => 0,
+                            };
+                            self.inputs[sel_phys].deq_index(hi);
+                            v
+                        }
+                        None => 1i64 << c.input_offsets[side],
+                    };
+                    // Synthesized index pulse: t_st = 0 (BSV `EagerMerge.bsv`).
+                    idx_out.enq(
+                        ChannelMessage::inner(
+                            Data::Tile(Tile::from_scalar(idx_value)),
+                            0,
+                            out_end,
+                            0,
+                            msg.id,
+                        )
+                        .with_thread(t),
+                    );
+                }
+
+                self.mark_started(t);
+                self.inputs[c.data_inputs[side]].deq_index(didx);
+                if this_ends {
+                    self.extra.em_input_ended[t][side].write(true);
+                }
+                if st >= c.merge_rank {
+                    self.extra.em_locked_idx[t].write(None);
+                    self.extra.em_rr[t].write(!self.extra.em_rr[t].read());
+                } else {
+                    self.extra.em_locked_idx[t].write(Some(side as u8));
+                }
+            }
+        }
+    }
+
+    fn name(&self) -> &str {
+        "MetaUnit"
+    }
+}
+
+impl MetaUnit {
+    /// Round-robin a single input across two outputs in flip-flop order, per
+    /// thread (each thread keeps its own A/B phase via `toggle[t]`).
+    fn rotate(&self, in_idx: usize, out_idx: [usize; 2]) {
+        let pick = self.pick_single(in_idx, |t, m| {
+            let lane = self.toggle[t].read() as usize;
+            self.outputs[out_idx[lane]].not_full() && matches!(m.body, ChannelMessageBody::Inner(_))
+        });
+        let (t, idx, buf) = match pick {
+            Some(v) => v,
+            None => return,
+        };
+        let lane = self.toggle[t].read() as usize;
+        let mut msg = buf[idx].clone();
+        if let ChannelMessageBody::Inner((_, _, end, _)) = &msg.body {
+            self.note_end(t, *end);
+        }
+        msg.thread = t;
+        self.outputs[out_idx[lane]].enq(msg);
+        self.mark_started(t);
+        self.inputs[in_idx].deq_index(idx);
+        self.toggle[t].write(lane == 0);
+    }
+
+    fn rewrite_st(&self, in_idx: usize, out_idx: usize, f: impl Fn(u8) -> u8) {
+        let out_ok = self.outputs[out_idx].not_full();
+        let pick = self.pick_single(in_idx, |_t, m| {
+            out_ok && matches!(m.body, ChannelMessageBody::Inner(_))
+        });
+        let (t, idx, buf) = match pick {
+            Some(v) => v,
+            None => return,
+        };
+        let msg = &buf[idx];
+        if let ChannelMessageBody::Inner((d, st, end, t_st)) = &msg.body {
+            self.note_end(t, *end);
+            self.outputs[out_idx]
+                .enq(ChannelMessage::inner(d.clone(), f(*st), *end, *t_st, msg.id).with_thread(t));
+        }
+        self.mark_started(t);
+        self.inputs[in_idx].deq_index(idx);
+    }
+}
