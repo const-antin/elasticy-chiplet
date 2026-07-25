@@ -20,10 +20,10 @@ use crate::hwsim::elasticy::configs::{
     SelectGenConfig, MetaDataGenConfig, BufferizeConfig, ParallelConfig,
     Opcode, GemmNodeConfig,
 };
-use crate::hwsim::elasticy::groups::{Io3MetaConfig, Pmu3MetaComputeConfig, Matmul0Pre0PostConfig};
-use crate::hwsim::elasticy::types::{ComputeType, Scalar};
+use crate::hwsim::elasticy::groups::{Io3MetaConfig, Pmu3MetaComputeConfig, Matmul0Pre0PostConfig, MetaChain3Config, ComputeDirectConfig};
+use crate::hwsim::elasticy::types::{ComputeType, GlobalPortID};
 use crate::hwsim::elasticy::fabric::Fabric;
-use crate::hwsim::elasticy::groups::ComputeDirect;
+use crate::hwsim::elasticy::groups::{ComputeDirect, Io3Meta, Pmu3MetaCompute, Matmul0Pre0Post, MetaChain3};
 use crate::hwsim::elasticy::types::{Location, StreamID};
 use crate::hwsim::graph::tile::SymTileDim;
 
@@ -663,27 +663,223 @@ pub fn build_group_from_configs(
 /// A configured Simulation instance ready to run.
 pub fn build_simulation_from_configs(
     _node_ids: Vec<usize>,
-    _meta_by: Vec<HashMap<usize, MetaCfg>>,
-    _comp_by: Vec<HashMap<usize, ComputeCfg>>,
-    _io_by: Vec<HashMap<usize, IOCfg>>,
-    _pmu_by: Vec<HashMap<usize, PMUCfg>>,
-    _mmu_by: Vec<HashMap<usize, MMUCfg>>,
-    _nodes: Vec<Vec<usize>>,
-    _placement: HashMap<usize, Location>,
+    meta_by: Vec<HashMap<usize, MetaCfg>>,
+    comp_by: Vec<HashMap<usize, ComputeCfg>>,
+    io_by: Vec<HashMap<usize, IOCfg>>,
+    pmu_by: Vec<HashMap<usize, PMUCfg>>,
+    mmu_by: Vec<HashMap<usize, MMUCfg>>,
+    nodes: Vec<Vec<usize>>,
+    placement: HashMap<usize, Location>,
     _ch_k: HashMap<usize, u32>,
-    _ch_to_dst: HashMap<usize, (usize, u32)>,
+    ch_to_dst: HashMap<usize, (usize, u32)>,
 ) -> Simulation {
-    // Stub implementation:
-    // 1. Create Simulation::new()
-    // 2. Create Fabric::build(&mut sim, width, height)
-    // 3. For each group:
-    //    - Build group using ComputeDirect::build() or specialized builder
-    //    - Place in fabric at specified location
-    //    - Dispatch configurations to fabric
-    // 4. Return sim
+    let mut sim = Simulation::new();
 
-    let sim = Simulation::new();
-    // Stub: return empty simulation
-    // TODO: implement full simulation building when converter functions are complete
+    // Infer GRID_SIZE from placement max coordinates
+    let grid_size = placement.values()
+        .map(|loc| std::cmp::max(loc.x, loc.y))
+        .max()
+        .unwrap_or(16) + 1;
+
+    let fabric = Fabric::build(&mut sim, grid_size as usize, grid_size as usize);
+
+    // Process each group
+    for group_idx in 0..nodes.len() {
+        let group_node_ids = &nodes[group_idx];
+
+        // Determine compute type and config based on which config maps have entries
+        let meta_map = meta_by.get(group_idx);
+        let comp_map = comp_by.get(group_idx);
+        let io_map = io_by.get(group_idx);
+        let pmu_map = pmu_by.get(group_idx);
+        let mmu_map = mmu_by.get(group_idx);
+
+        let has_io = group_node_ids.iter().any(|nid| io_map.map_or(false, |m| m.contains_key(nid)));
+        let has_pmu = group_node_ids.iter().any(|nid| pmu_map.map_or(false, |m| m.contains_key(nid)));
+        let has_compute = group_node_ids.iter().any(|nid| comp_map.map_or(false, |m| m.contains_key(nid)));
+        let has_mmu = group_node_ids.iter().any(|nid| mmu_map.map_or(false, |m| m.contains_key(nid)));
+        let has_meta = group_node_ids.iter().any(|nid| meta_map.map_or(false, |m| m.contains_key(nid)));
+
+        let location = placement.get(&(group_idx as usize)).copied().unwrap_or(Location { x: 0, y: 0 });
+        let targets = build_targets_for_group(group_idx, &ch_to_dst, &nodes);
+
+        // Build and place the group, then dispatch the config
+        if has_io {
+            // IO_3META
+            let stream_id = StreamID {
+                id: group_idx as u32,
+                compute_type: ComputeType::IO,
+            };
+
+            let io1 = group_node_ids.iter()
+                .find_map(|nid| io_map.and_then(|m| m.get(nid).map(io_cfg_to_config)))
+                .and_then(|cfg| match cfg {
+                    ReconfigurableAnyConfig::Io3Meta(c) => c.io1.clone(),
+                    _ => None,
+                });
+
+            let mu1 = group_node_ids.iter()
+                .find_map(|nid| meta_map.and_then(|m| m.get(nid).map(meta_cfg_to_mu_config)));
+
+            let group = Io3Meta::build(&mut sim);
+            fabric.place(&mut sim, location, group.recvs.clone(), group.sends.clone(), group.id.clone());
+
+            let cfg = ReconfigurableAnyConfig::Io3Meta(Io3MetaConfig {
+                id: stream_id,
+                targets,
+                io1,
+                mu1,
+                mu2: None,
+                mu3: None,
+                placement: Some(location),
+                order_index: 0,
+            });
+            fabric.dispatch(cfg, true);
+        } else if has_pmu {
+            // PMU_3META_COMPUTE
+            let stream_id = StreamID {
+                id: group_idx as u32,
+                compute_type: ComputeType::PMU,
+            };
+
+            let pmu1 = group_node_ids.iter()
+                .find_map(|nid| pmu_map.and_then(|m| m.get(nid)))
+                .map(pmu_cfg_to_config)
+                .and_then(|cfg| match cfg {
+                    ReconfigurableAnyConfig::Pmu3MetaCompute(c) => c.pmu1.clone(),
+                    _ => None,
+                });
+
+            let mu1 = group_node_ids.iter()
+                .find_map(|nid| meta_map.and_then(|m| m.get(nid).map(meta_cfg_to_mu_config)));
+
+            let cu1 = group_node_ids.iter()
+                .find_map(|nid| comp_map.and_then(|m| m.get(nid).map(compute_cfg_to_cu_config)));
+
+            let group = Pmu3MetaCompute::build(&mut sim);
+            fabric.place(&mut sim, location, group.recvs.clone(), group.sends.clone(), group.id.clone());
+
+            let cfg = ReconfigurableAnyConfig::Pmu3MetaCompute(Pmu3MetaComputeConfig {
+                id: stream_id,
+                targets,
+                pmu1,
+                mu1,
+                mu2: None,
+                mu3: None,
+                cu1,
+                placement: Some(location),
+                order_index: 0,
+            });
+            fabric.dispatch(cfg, true);
+        } else if has_mmu {
+            // MATMUL_0PRE_0POST
+            let stream_id = StreamID {
+                id: group_idx as u32,
+                compute_type: ComputeType::MMU,
+            };
+
+            let mm1 = group_node_ids.iter()
+                .find_map(|nid| mmu_map.and_then(|m| m.get(nid)))
+                .map(mmu_cfg_to_config)
+                .and_then(|cfg| match cfg {
+                    ReconfigurableAnyConfig::Matmul0Pre0Post(c) => c.mm1.clone(),
+                    _ => None,
+                });
+
+            let cu1 = group_node_ids.iter()
+                .find_map(|nid| comp_map.and_then(|m| m.get(nid).map(compute_cfg_to_cu_config)));
+
+            let group = Matmul0Pre0Post::build(&mut sim);
+            fabric.place(&mut sim, location, group.recvs.clone(), group.sends.clone(), group.id.clone());
+
+            let cfg = ReconfigurableAnyConfig::Matmul0Pre0Post(Matmul0Pre0PostConfig {
+                id: stream_id,
+                targets,
+                mm1,
+                cu1,
+                placement: Some(location),
+                order_index: 0,
+            });
+            fabric.dispatch(cfg, true);
+        } else if has_compute {
+            // COMPUTE_DIRECT
+            let stream_id = StreamID {
+                id: group_idx as u32,
+                compute_type: ComputeType::CU,
+            };
+
+            let cu1 = group_node_ids.iter()
+                .find_map(|nid| comp_map.and_then(|m| m.get(nid).map(compute_cfg_to_cu_config)));
+
+            let mu1 = group_node_ids.iter()
+                .find_map(|nid| meta_map.and_then(|m| m.get(nid).map(meta_cfg_to_mu_config)));
+
+            let group = ComputeDirect::build(&mut sim);
+            fabric.place(&mut sim, location, group.recvs.clone(), group.sends.clone(), group.id.clone());
+
+            let cfg = ReconfigurableAnyConfig::ComputeDirect(ComputeDirectConfig {
+                id: stream_id,
+                targets,
+                cu1,
+                cu2: None,
+                mu1,
+                placement: Some(location),
+                order_index: 0,
+            });
+            fabric.dispatch(cfg, true);
+        } else {
+            // META_CHAIN_3
+            let stream_id = StreamID {
+                id: group_idx as u32,
+                compute_type: ComputeType::MU,
+            };
+
+            let mu1 = group_node_ids.iter()
+                .find_map(|nid| meta_map.and_then(|m| m.get(nid).map(meta_cfg_to_mu_config)));
+
+            let group = MetaChain3::build(&mut sim);
+            fabric.place(&mut sim, location, group.recvs.clone(), group.sends.clone(), group.id.clone());
+
+            let cfg = ReconfigurableAnyConfig::MetaChain3(MetaChain3Config {
+                id: stream_id,
+                targets,
+                mu1,
+                mu2: None,
+                mu3: None,
+                placement: Some(location),
+                order_index: 0,
+            });
+            fabric.dispatch(cfg, true);
+        }
+    }
+
     sim
+}
+
+/// Helper function to build cross-group routing targets for a group.
+fn build_targets_for_group(
+    group_idx: usize,
+    ch_to_dst: &HashMap<usize, (usize, u32)>,
+    nodes: &Vec<Vec<usize>>,
+) -> [Option<GlobalPortID>; NUM_PORTS] {
+    let mut targets: [Option<GlobalPortID>; NUM_PORTS] = [None; NUM_PORTS];
+
+    // For each channel that originates from this group,
+    // determine its destination and add to targets
+    for (ch_id, (dst_group, dst_port)) in ch_to_dst.iter() {
+        // TODO: Determine source port from ch_id or ch_k
+        // For now, map channel directly to port
+        let src_port = *ch_id % NUM_PORTS;
+        if src_port < NUM_PORTS {
+            targets[src_port] = Some(GlobalPortID {
+                sid: StreamID {
+                    id: *dst_group as u32,
+                    compute_type: ComputeType::CU,
+                },
+                pid: *dst_port,
+            });
+        }
+    }
+
+    targets
 }
