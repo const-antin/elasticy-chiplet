@@ -107,6 +107,16 @@ impl Tracer {
     pub fn events(&self) -> Ref<'_, Vec<TraceEvent>> {
         self.events.borrow()
     }
+
+    /// Borrow the injections recorded so far.
+    pub fn injections(&self) -> Ref<'_, Vec<InjectEvent>> {
+        self.injections.borrow()
+    }
+
+    /// Borrow the deliveries recorded so far.
+    pub fn deliveries(&self) -> Ref<'_, Vec<DeliverEvent>> {
+        self.deliveries.borrow()
+    }
 }
 
 impl Default for Tracer {
@@ -199,7 +209,7 @@ mod tests {
         tracer.tick(); // cycle 2
         tracer.record_inject(5, 1, &test_msg);
 
-        let injections = tracer.injections.borrow();
+        let injections = tracer.injections();
         assert_eq!(injections.len(), 2);
         assert_eq!(injections[0].tick, 1);
         assert_eq!(injections[0].src_group, 3);
@@ -217,7 +227,7 @@ mod tests {
         tracer.tick(); // cycle 1
         tracer.record_deliver(7, 2, &test_msg);
 
-        let deliveries = tracer.deliveries.borrow();
+        let deliveries = tracer.deliveries();
         assert_eq!(deliveries.len(), 1);
         assert_eq!(deliveries[0].tick, 1);
         assert_eq!(deliveries[0].dst_group, 7);
