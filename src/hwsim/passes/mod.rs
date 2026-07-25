@@ -13,6 +13,7 @@ pub mod eliminate_views;
 pub mod eliminate_zip;
 // pub mod hop_lower;  // Removed: depends on hwlib
 pub mod nodetype;
+pub mod codegen_config;
 pub mod packed_codegen;
 pub mod packing;
 pub mod packed_packing;
