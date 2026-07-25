@@ -16,6 +16,7 @@
 use crate::primitives::Commit;
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::rc::Rc;
 
 /// Default FIFO depth used for inter-stage connections.
 pub const DEFAULT_DEPTH: usize = 2;
@@ -27,6 +28,8 @@ pub struct Fifo<T> {
     /// Index of the buffered item staged for removal this cycle (`None` = no
     /// dequeue). `Some(0)` is the ordinary front dequeue.
     staged_deq: RefCell<Option<usize>>,
+    /// Optional callback invoked when a flit is dequeued
+    on_deq: Option<Rc<dyn Fn()>>,
 }
 
 impl<T: Clone> Fifo<T> {
@@ -43,7 +46,13 @@ impl<T: Clone> Fifo<T> {
             cap,
             staged_enq: RefCell::new(None),
             staged_deq: RefCell::new(None),
+            on_deq: None,
         }
+    }
+
+    /// Set a callback to be invoked when a flit is dequeued.
+    pub fn set_deq_callback(&mut self, callback: Rc<dyn Fn()>) {
+        self.on_deq = Some(callback);
     }
 
     pub fn capacity(&self) -> usize {
@@ -139,6 +148,10 @@ impl<T: Clone> Commit for Fifo<T> {
         if let Some(i) = self.staged_deq.borrow_mut().take() {
             let removed = q.remove(i);
             debug_assert!(removed.is_some(), "deq_index out of range");
+            // Invoke dequeue callback if set (for flit counting, etc.)
+            if let Some(callback) = &self.on_deq {
+                callback();
+            }
         }
         if let Some(v) = self.staged_enq.borrow_mut().take() {
             q.push_back(v);

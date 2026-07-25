@@ -859,6 +859,10 @@ pub fn build_simulation_from_configs(
         }
     }
 
+    // CRITICAL: Start the fabric scheduler to transition from config-load
+    // mode to runtime mode, where configs are actually dispatched to modules.
+    fabric.start();
+
     sim
 }
 

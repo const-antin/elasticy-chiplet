@@ -27,7 +27,7 @@ pub struct Simulation {
     modules: Vec<Rc<dyn Module>>,
     state: Vec<Rc<dyn Commit>>,
     cycle: u64,
-    total_flits: Cell<u64>,
+    total_flits: Rc<Cell<u64>>,
 }
 
 impl Simulation {
@@ -36,7 +36,7 @@ impl Simulation {
             modules: Vec::new(),
             state: Vec::new(),
             cycle: 0,
-            total_flits: Cell::new(0),
+            total_flits: Rc::new(Cell::new(0)),
         }
     }
 
@@ -67,12 +67,24 @@ impl Simulation {
 
     /// Create and auto-register a FIFO of default depth (2).
     pub fn fifo<T: Clone + 'static>(&mut self) -> Rc<Fifo<T>> {
-        self.track(Rc::new(Fifo::<T>::new()))
+        let mut fifo = Fifo::<T>::new();
+        let flits = self.total_flits.clone();
+        let callback = Rc::new(move || {
+            flits.set(flits.get() + 1);
+        });
+        fifo.set_deq_callback(callback);
+        self.track(Rc::new(fifo))
     }
 
     /// Create and auto-register a FIFO of the given capacity.
     pub fn fifo_with_capacity<T: Clone + 'static>(&mut self, cap: usize) -> Rc<Fifo<T>> {
-        self.track(Rc::new(Fifo::<T>::with_capacity(cap)))
+        let mut fifo = Fifo::<T>::with_capacity(cap);
+        let flits = self.total_flits.clone();
+        let callback = Rc::new(move || {
+            flits.set(flits.get() + 1);
+        });
+        fifo.set_deq_callback(callback);
+        self.track(Rc::new(fifo))
     }
 
     /// Create and auto-register a register.
