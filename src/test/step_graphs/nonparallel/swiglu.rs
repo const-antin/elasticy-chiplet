@@ -131,7 +131,8 @@ mod swiglu_tests {
 			placement_map.insert(*group_idx, Location { x: *x as u32, y: *y as u32 });
 		}
 
-		let cycles_run = simulate_fabric(pb_path, &safe_packed, &placement_map, max_cycles);
+		// Pass the actual downtiled/packed nodes instead of reloading from protobuf
+		let cycles_run = simulate_fabric(&nodes, &safe_packed, &placement_map, max_cycles);
 		println!("Simulator completed: {} cycles executed", cycles_run);
 
 		assert_eq!(cycles_run, max_cycles, "Expected to run {} cycles", max_cycles);

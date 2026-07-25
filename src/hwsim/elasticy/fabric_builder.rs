@@ -944,37 +944,72 @@ fn build_targets_for_group(
     targets
 }
 
-/// Convenience function to load a graph from protobuf and build a simulation.
+/// Build a simulation from pre-processed graph nodes and groups.
 ///
-/// This function loads the graph from protobuf using the simple_step_perf_parser,
-/// extracts nodes, groups, placement, and port assignments, then calls
-/// `build_simulation_from_configs()` to create a ready-to-run Simulation.
+/// This function takes already-downtiled, packed, and placed nodes, extracts
+/// configurations for each group, and builds a ready-to-run Simulation.
 ///
 /// # Arguments
-/// * `protobuf_path` - Path to the protobuf file containing the graph
+/// * `all_nodes` - Graph nodes (already downtiled and packed)
 /// * `packed_groups` - Packed groups from run_packing (name, node_ids, node_types)
 /// * `placement_pos` - Placement result mapping group_idx -> Location
 ///
 /// # Returns
 /// A configured Simulation instance ready to run.
-pub fn load_and_build_simulation(
-    protobuf_path: &str,
+pub fn build_simulation_from_graph(
+    all_nodes: &[Box<dyn Node>],
     packed_groups: &crate::simple_step_perf_parser::PackedGroups,
     placement_pos: &HashMap<usize, Location>,
 ) -> Simulation {
-    // Load the graph from protobuf
-    let (node_vec, _group_map) = crate::simple_step_perf_parser::load_graph_before_downtile_with_groups(protobuf_path);
+    use crate::hwsim::passes::codegen_config::{
+        collect_meta_cfg_for_group, collect_io_cfg_for_group, collect_compute_cfg_for_group,
+        collect_pmu_cfg_for_group, collect_mmu_cfg_for_group,
+    };
 
-    // node_vec is already Vec<Box<dyn Node>>
-    let all_nodes: Vec<Box<dyn Node>> = node_vec;
+    // Convert slice to Vec for compatibility with collect functions
+    let all_nodes_vec: Vec<Box<dyn Node>> = all_nodes.iter().map(|n| n.clone_box()).collect();
 
-    // Extract configs for each node
-    // For now: empty config maps (configs would come from node analysis)
-    let meta_by: Vec<HashMap<usize, MetaCfg>> = vec![HashMap::new(); packed_groups.len()];
-    let comp_by: Vec<HashMap<usize, ComputeCfg>> = vec![HashMap::new(); packed_groups.len()];
-    let io_by: Vec<HashMap<usize, IOCfg>> = vec![HashMap::new(); packed_groups.len()];
-    let pmu_by: Vec<HashMap<usize, PMUCfg>> = vec![HashMap::new(); packed_groups.len()];
-    let mmu_by: Vec<HashMap<usize, MMUCfg>> = vec![HashMap::new(); packed_groups.len()];
+    // Build port mappings from edges to ports for each node
+    let mut ch_k: HashMap<ChannelID, u32> = HashMap::new();  // output lanes
+    let mut in_lane: HashMap<ChannelID, u32> = HashMap::new(); // input lanes
+
+    // For each node, map its input/output channels to port indices
+    for node in &all_nodes_vec {
+        for (out_idx, out_ch) in node.get_outputs().iter().enumerate() {
+            ch_k.insert(*out_ch, out_idx as u32);
+        }
+        for (in_idx, in_ch) in node.get_inputs().iter().enumerate() {
+            in_lane.insert(*in_ch, in_idx as u32);
+        }
+    }
+
+    // Build channel-to-destination mapping: for each channel, determine which group consumes it
+    let mut ch_to_dst: HashMap<ChannelID, (usize, u32)> = HashMap::new();
+    for (group_idx, (_group_name, node_ids, _node_types)) in packed_groups.iter().enumerate() {
+        for &node_idx in node_ids {
+            if node_idx < all_nodes.len() {
+                let node = &all_nodes[node_idx];
+                for (in_port_idx, in_ch) in node.get_inputs().iter().enumerate() {
+                    ch_to_dst.insert(*in_ch, (group_idx, in_port_idx as u32));
+                }
+            }
+        }
+    }
+
+    // Extract configs for each group by analyzing the nodes in that group
+    let mut meta_by: Vec<HashMap<usize, MetaCfg>> = Vec::new();
+    let mut comp_by: Vec<HashMap<usize, ComputeCfg>> = Vec::new();
+    let mut io_by: Vec<HashMap<usize, IOCfg>> = Vec::new();
+    let mut pmu_by: Vec<HashMap<usize, PMUCfg>> = Vec::new();
+    let mut mmu_by: Vec<HashMap<usize, MMUCfg>> = Vec::new();
+
+    for (group_idx, (_, node_ids, _)) in packed_groups.iter().enumerate() {
+        meta_by.push(collect_meta_cfg_for_group(&all_nodes_vec, node_ids, &ch_k, &in_lane));
+        comp_by.push(collect_compute_cfg_for_group(&all_nodes_vec, node_ids, &ch_k, &in_lane));
+        io_by.push(collect_io_cfg_for_group(&all_nodes_vec, node_ids, &ch_k, &in_lane, &ch_to_dst, group_idx));
+        pmu_by.push(collect_pmu_cfg_for_group(&all_nodes_vec, node_ids, &ch_k, &in_lane, group_idx));
+        mmu_by.push(collect_mmu_cfg_for_group(&all_nodes_vec, node_ids, &ch_k, &ch_to_dst, group_idx));
+    }
 
     // Use packed_groups directly (already in correct format)
     let groups: Vec<(String, Vec<usize>, Vec<NodeType>)> = packed_groups.clone();
@@ -982,12 +1017,8 @@ pub fn load_and_build_simulation(
     // Use provided placement
     let placement = placement_pos.clone();
 
-    // Extract channel routing (empty for now - would need edge analysis)
-    let ch_k = HashMap::new();
-    let ch_to_dst = HashMap::new();
-
     build_simulation_from_configs(
-        &all_nodes,
+        &all_nodes_vec,
         meta_by,
         comp_by,
         io_by,
@@ -1000,13 +1031,13 @@ pub fn load_and_build_simulation(
     )
 }
 
-/// Convenience function to load a graph from protobuf and run a simulation.
+/// Run a simulation from pre-processed graph nodes and groups.
 ///
-/// This function loads the graph, builds a simulation with the provided placement
-/// and packed groups, and runs it for the specified number of cycles.
+/// This function builds and runs a simulation from already-downtiled, packed,
+/// and placed nodes for the specified number of cycles.
 ///
 /// # Arguments
-/// * `protobuf_path` - Path to the protobuf file containing the graph
+/// * `all_nodes` - Graph nodes (already downtiled and packed)
 /// * `packed_groups` - Packed groups from run_packing
 /// * `placement_pos` - Placement mapping from group_idx to Location
 /// * `max_cycles` - Maximum number of cycles to simulate
@@ -1014,12 +1045,12 @@ pub fn load_and_build_simulation(
 /// # Returns
 /// The total number of cycles executed.
 pub fn simulate_fabric(
-    protobuf_path: &str,
+    all_nodes: &[Box<dyn Node>],
     packed_groups: &crate::simple_step_perf_parser::PackedGroups,
     placement_pos: &HashMap<usize, Location>,
     max_cycles: u64,
 ) -> u64 {
-    let mut sim = load_and_build_simulation(protobuf_path, packed_groups, placement_pos);
+    let mut sim = build_simulation_from_graph(all_nodes, packed_groups, placement_pos);
 
     // Run the simulation for the specified number of cycles
     // The simulation is run using the bsv_runtime API
