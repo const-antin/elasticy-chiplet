@@ -141,7 +141,7 @@ impl MultiChipSystem {
         id: Rc<RefCell<Option<StreamID>>>,
     ) {
         let corner = self.topo.sched_corner_of(loc);
-        place_group(sim, &self.mesh, corner, loc, recvs, sends, id);
+        place_group(sim, &self.mesh, corner, loc, recvs, sends, id, None);
     }
 
     /// Wire a cross-chip **ingress** at `loc` whose forward ports take their
@@ -168,7 +168,7 @@ impl MultiChipSystem {
         targets: Rc<RefCell<[Option<GlobalPortID>; NUM_PORTS]>>,
     ) {
         let corner = self.topo.sched_corner_of(loc);
-        place_group_static_ingress(sim, &self.mesh, corner, loc, recvs, sends, id, targets);
+        place_group_static_ingress(sim, &self.mesh, corner, loc, recvs, sends, id, targets, None);
     }
 
     /// Wire a static [`EgressForwarder`] at `loc`: ordinary input side (Demux +

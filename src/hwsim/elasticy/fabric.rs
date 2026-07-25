@@ -53,10 +53,27 @@ pub(crate) type TargetCache = Rc<RefCell<HashMap<GlobalPortID, Location>>>;
 pub(crate) struct SchedulerInjector {
     pub(crate) mesh: Rc<Mesh>,
     pub(crate) to_fabric: Rc<Fifo<Packet>>,
+    pub(crate) tracer: Option<Rc<Tracer>>,
 }
 impl SchedulerInjector {
     pub(crate) fn new(mesh: Rc<Mesh>, to_fabric: Rc<Fifo<Packet>>) -> Self {
-        SchedulerInjector { mesh, to_fabric }
+        SchedulerInjector {
+            mesh,
+            to_fabric,
+            tracer: None,
+        }
+    }
+
+    pub(crate) fn with_tracer(
+        mesh: Rc<Mesh>,
+        to_fabric: Rc<Fifo<Packet>>,
+        tracer: Rc<Tracer>,
+    ) -> Self {
+        SchedulerInjector {
+            mesh,
+            to_fabric,
+            tracer: Some(tracer),
+        }
     }
 }
 impl Module for SchedulerInjector {
@@ -70,6 +87,10 @@ impl Module for SchedulerInjector {
             .node_index(pkt.target.x as usize, pkt.target.y as usize);
         let lane = self.mesh.inject_toward(node, pkt.target);
         if lane.not_full() {
+            // Record inject event if tracer exists
+            if let Some(ref tracer) = self.tracer {
+                tracer.record_inject(pkt.msg.id.sid.id, pkt.msg.id.pid, &pkt.msg);
+            }
             lane.enq(pkt);
             self.to_fabric.deq();
         }
@@ -133,6 +154,7 @@ pub(crate) struct Uplink {
     pub(crate) outboxes: Vec<Rc<Fifo<Packet>>>,
     pub(crate) mesh: Rc<Mesh>,
     pub(crate) node: usize,
+    pub(crate) tracer: Option<Rc<Tracer>>,
 }
 impl Uplink {
     pub(crate) fn new(outboxes: Vec<Rc<Fifo<Packet>>>, mesh: Rc<Mesh>, node: usize) -> Self {
@@ -140,6 +162,21 @@ impl Uplink {
             outboxes,
             mesh,
             node,
+            tracer: None,
+        }
+    }
+
+    pub(crate) fn with_tracer(
+        outboxes: Vec<Rc<Fifo<Packet>>>,
+        mesh: Rc<Mesh>,
+        node: usize,
+        tracer: Rc<Tracer>,
+    ) -> Self {
+        Uplink {
+            outboxes,
+            mesh,
+            node,
+            tracer: Some(tracer),
         }
     }
 }
@@ -157,6 +194,10 @@ impl Module for Uplink {
             }
             let lane = self.mesh.inject_lane(self.node, out_idx);
             if lane.not_full() {
+                // Record inject event if tracer exists
+                if let Some(ref tracer) = self.tracer {
+                    tracer.record_inject(pkt.msg.id.sid.id, pkt.msg.id.pid, &pkt.msg);
+                }
                 lane.enq(pkt);
                 src.deq();
                 claimed[out_idx] = true;
@@ -373,6 +414,7 @@ pub(crate) fn place_group(
     recvs: Layer,
     sends: Layer,
     id: Rc<RefCell<Option<StreamID>>>,
+    tracer: Option<Rc<Tracer>>,
 ) {
     assert_ne!(
         loc, sched_corner,
@@ -420,7 +462,12 @@ pub(crate) fn place_group(
         )));
         outboxes.push(outbox);
     }
-    sim.add_module(Rc::new(Uplink::new(outboxes, mesh.clone(), node)));
+    let uplink = if let Some(ref tracer) = tracer {
+        Rc::new(Uplink::with_tracer(outboxes, mesh.clone(), node, tracer.clone()))
+    } else {
+        Rc::new(Uplink::new(outboxes, mesh.clone(), node))
+    };
+    sim.add_module(uplink);
 }
 
 /// Like [`place_group`], but wires a cross-chip **ingress** whose forward
@@ -445,6 +492,7 @@ pub(crate) fn place_group_static_ingress(
     sends: Layer,
     id: Rc<RefCell<Option<StreamID>>>,
     targets: Rc<RefCell<[Option<GlobalPortID>; NUM_PORTS]>>,
+    tracer: Option<Rc<Tracer>>,
 ) {
     let node = mesh.node_index(loc.x as usize, loc.y as usize);
     let n = recvs.len();
@@ -492,7 +540,12 @@ pub(crate) fn place_group_static_ingress(
         )));
         outboxes.push(outbox);
     }
-    sim.add_module(Rc::new(Uplink::new(outboxes, mesh.clone(), node)));
+    let uplink = if let Some(ref tracer) = tracer {
+        Rc::new(Uplink::with_tracer(outboxes, mesh.clone(), node, tracer.clone()))
+    } else {
+        Rc::new(Uplink::new(outboxes, mesh.clone(), node))
+    };
+    sim.add_module(uplink);
 }
 
 pub struct Fabric {
@@ -501,6 +554,7 @@ pub struct Fabric {
     pub pmu_scheduler: Rc<AnyScheduler>,
     pub mmu_scheduler: Rc<AnyScheduler>,
     pub io_scheduler: Rc<AnyScheduler>,
+    pub tracer: Option<Rc<Tracer>>,
 }
 
 impl Fabric {
@@ -591,16 +645,22 @@ impl Fabric {
         pmu_grid: Grid,
         tracer: Option<Rc<Tracer>>,
     ) -> Fabric {
-        let mesh = Mesh::build_with_tracer(sim, mesh_width, mesh_height, tracer);
+        let mesh = Mesh::build_with_tracer(sim, mesh_width, mesh_height, tracer.clone());
         let cu_scheduler = SchedulerCore::build(sim, cu_grid);
         let pmu_scheduler = SchedulerCore::build(sim, pmu_grid);
         let mmu_scheduler = SchedulerCore::build(sim, mmu_grid);
         let io_scheduler = SchedulerCore::build(sim, io_grid);
         for s in [&cu_scheduler, &pmu_scheduler, &mmu_scheduler, &io_scheduler] {
-            sim.add_module(Rc::new(SchedulerInjector::new(
-                mesh.clone(),
-                s.to_fabric.clone(),
-            )));
+            let injector = if let Some(ref t) = tracer {
+                Rc::new(SchedulerInjector::with_tracer(
+                    mesh.clone(),
+                    s.to_fabric.clone(),
+                    t.clone(),
+                ))
+            } else {
+                Rc::new(SchedulerInjector::new(mesh.clone(), s.to_fabric.clone()))
+            };
+            sim.add_module(injector);
         }
 
         let node0 = mesh.node_index(0, 0);
@@ -613,16 +673,18 @@ impl Fabric {
             mmu_scheduler.clone(),
             pmu_scheduler.clone(),
         )));
-        sim.add_module(Rc::new(Uplink::new(
-            vec![
-                io_scheduler.relay_out.clone(),
-                cu_scheduler.relay_out.clone(),
-                mmu_scheduler.relay_out.clone(),
-                pmu_scheduler.relay_out.clone(),
-            ],
-            mesh.clone(),
-            node0,
-        )));
+        let relay_outboxes = vec![
+            io_scheduler.relay_out.clone(),
+            cu_scheduler.relay_out.clone(),
+            mmu_scheduler.relay_out.clone(),
+            pmu_scheduler.relay_out.clone(),
+        ];
+        let uplink = if let Some(ref t) = tracer {
+            Rc::new(Uplink::with_tracer(relay_outboxes, mesh.clone(), node0, t.clone()))
+        } else {
+            Rc::new(Uplink::new(relay_outboxes, mesh.clone(), node0))
+        };
+        sim.add_module(uplink);
 
         Fabric {
             mesh,
@@ -630,6 +692,7 @@ impl Fabric {
             pmu_scheduler,
             mmu_scheduler,
             io_scheduler,
+            tracer,
         }
     }
 
@@ -654,6 +717,7 @@ impl Fabric {
             recvs,
             sends,
             id,
+            self.tracer.clone(),
         );
     }
 
@@ -1214,6 +1278,143 @@ mod tests {
         assert!(
             !node0_ever_had_a_non_request_delivery,
             "node (0,0) should only ever see Requests arriving, never Response packets delivered back to it mid-resolution"
+        );
+    }
+
+    /// Verify that inject events are recorded when tracing is enabled.
+    #[test]
+    fn inject_events_are_recorded_when_tracing_enabled() {
+        use crate::hwsim::elasticy::trace::Tracer;
+
+        let mut sim = Simulation::new();
+        let tracer = Tracer::new();
+        let fabric = Fabric::build_traced_with_grids(
+            &mut sim,
+            4,
+            4,
+            Grid::new(2, 1),
+            Grid::new(4, 4),
+            Grid::new(4, 4),
+            Grid::new(4, 4),
+            tracer.clone(),
+        );
+
+        let group_a = ComputeDirect::build(&mut sim);
+        let group_b = ComputeDirect::build(&mut sim);
+        let loc_a = Location { x: 1, y: 0 };
+        let loc_b = Location { x: 2, y: 0 };
+        fabric.place(
+            &mut sim,
+            loc_a,
+            group_a.recvs.clone(),
+            group_a.sends.clone(),
+            group_a.id.clone(),
+        );
+        fabric.place(
+            &mut sim,
+            loc_b,
+            group_b.recvs.clone(),
+            group_b.sends.clone(),
+            group_b.id.clone(),
+        );
+
+        let sid_a = StreamID {
+            id: 50,
+            compute_type: ComputeType::CU,
+        };
+        let sid_b = StreamID {
+            id: 51,
+            compute_type: ComputeType::CU,
+        };
+        let gid_b0 = GlobalPortID { sid: sid_b, pid: 0 };
+
+        let mut targets_a = [None; NUM_PORTS];
+        targets_a[0] = Some(gid_b0);
+        let mut bc_out = [None; NUM_PORTS];
+        bc_out[0] = Some(0);
+
+        fabric.dispatch(
+            ReconfigurableAnyConfig::ComputeDirect(ComputeDirectConfig {
+                id: sid_a,
+                targets: targets_a,
+                cu1: Some(Cu::UnaryMap(UnaryMapConfig {
+                    opc: Opcode::Id,
+                    input_idx: 0,
+                    output_idx: 0,
+                })),
+                cu2: Some(Cu::Accum(AccumulateConfig {
+                    opc: Opcode::AddBf16,
+                    rank: 1,
+                    init: 0,
+                    input_idx: 0,
+                    output_idx: 0,
+                })),
+                mu1: Some(Mu::Broadcast(BroadcastConfig {
+                    input_idx: 0,
+                    output_idx: bc_out,
+                })),
+                placement: Some(loc_a),
+                order_index: 0,
+            }),
+            true,
+        );
+        fabric.dispatch(
+            ReconfigurableAnyConfig::ComputeDirect(ComputeDirectConfig {
+                id: sid_b,
+                targets: [None; NUM_PORTS],
+                cu1: Some(Cu::UnaryMap(UnaryMapConfig {
+                    opc: Opcode::Id,
+                    input_idx: 0,
+                    output_idx: 0,
+                })),
+                cu2: Some(Cu::UnaryMap(UnaryMapConfig {
+                    opc: Opcode::Id,
+                    input_idx: 0,
+                    output_idx: 0,
+                })),
+                mu1: Some(Mu::Printer(PrinterConfig { input_idx: 0 })),
+                placement: Some(loc_b),
+                order_index: 0,
+            }),
+            true,
+        );
+        fabric.start();
+
+        let cu = fabric.cu_scheduler.clone();
+        let both_scheduled = sim.run_until(500, || {
+            cu.try_resolve(sid_a).is_some() && cu.try_resolve(sid_b).is_some()
+        });
+        assert!(both_scheduled);
+        sim.run(100);
+
+        let gid_a0 = GlobalPortID { sid: sid_a, pid: 0 };
+        group_a.recvs[0].enq(ChannelMessage::data(
+            Data::Tile(Tile::from_scalar(42)),
+            1,
+            1,
+            0,
+            gid_a0,
+        ));
+        group_a.recvs[0].commit();
+
+        let log = group_b.printer_log.clone();
+        let ok = sim.run_until(300, || !log.borrow().is_empty());
+        assert!(ok, "group A's output should reach group B via mesh-routed path");
+
+        // Verify that inject events were recorded by the tracer
+        let injections = tracer.injections();
+        assert!(
+            !injections.is_empty(),
+            "tracer should have recorded at least one inject event"
+        );
+
+        // At least one inject event should have src_group matching sid_a.id or sid_b.id
+        let has_sid_a = injections.iter().any(|e| e.src_group == sid_a.id);
+        let has_sid_b = injections.iter().any(|e| e.src_group == sid_b.id);
+        assert!(
+            has_sid_a || has_sid_b,
+            "tracer should have recorded inject events from stream IDs 50 or 51, got: {:?}",
+            injections.iter().map(|e| e.src_group).collect::<Vec<_>>()
         );
     }
 }
