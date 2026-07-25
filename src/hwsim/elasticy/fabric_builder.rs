@@ -32,6 +32,9 @@ use crate::hwsim::passes::codegen_config::{
     MetaCfg, IOCfg, ComputeCfg, PMUCfg, MMUCfg, ParallelCfg,
 };
 use crate::hwsim::elasticy::params::{NUM_PORTS, REASSEMBLE_MAX_NUM_INPUTS, MAX_FANIN};
+use crate::hwsim::graph::nodes::Node;
+use crate::hwsim::passes::nodetype::NodeType;
+use dam::channel::ChannelID;
 
 /// Maps opcode strings (e.g., "ADD_BF16") to Opcode enum variants.
 pub fn string_to_opcode(tok: &str) -> Opcode {
@@ -648,32 +651,35 @@ pub fn build_group_from_configs(
 /// Builds a complete Simulation with all groups, placement, and routing.
 ///
 /// # Arguments
-/// * `node_ids` - All node IDs in the design
+/// * `all_nodes` - All nodes in the design, indexed by node ID
 /// * `meta_by` - Per-node MetaCfg maps (per group)
 /// * `comp_by` - Per-node ComputeCfg maps (per group)
 /// * `io_by` - Per-node IOCfg maps (per group)
 /// * `pmu_by` - Per-node PMUCfg maps (per group)
 /// * `mmu_by` - Per-node MMUCfg maps (per group)
-/// * `nodes` - List of node IDs grouped by stream ID / location
+/// * `groups` - Group info: (name, node_ids, node_types)
 /// * `placement` - Mapping from group ID to Location
-/// * `ch_k` - Channel output lanes (producer output ports)
-/// * `ch_to_dst` - Channel destinations (group ID, port)
+/// * `ch_k` - Channel output lanes (channel to source port)
+/// * `ch_to_dst` - Channel destinations (channel to (dst_group, dst_port))
 ///
 /// # Returns
 /// A configured Simulation instance ready to run.
 pub fn build_simulation_from_configs(
-    _node_ids: Vec<usize>,
+    all_nodes: &[Box<dyn Node>],
     meta_by: Vec<HashMap<usize, MetaCfg>>,
     comp_by: Vec<HashMap<usize, ComputeCfg>>,
     io_by: Vec<HashMap<usize, IOCfg>>,
     pmu_by: Vec<HashMap<usize, PMUCfg>>,
     mmu_by: Vec<HashMap<usize, MMUCfg>>,
-    nodes: Vec<Vec<usize>>,
+    groups: &[(String, Vec<usize>, Vec<NodeType>)],
     placement: HashMap<usize, Location>,
-    _ch_k: HashMap<usize, u32>,
-    ch_to_dst: HashMap<usize, (usize, u32)>,
+    ch_k: &HashMap<ChannelID, u32>,
+    ch_to_dst: &HashMap<ChannelID, (usize, u32)>,
 ) -> Simulation {
     let mut sim = Simulation::new();
+
+    // Build mapping from channel ID to source group ID
+    let ch_to_src = build_channel_source_map(all_nodes, groups);
 
     // Infer GRID_SIZE from placement max coordinates
     let grid_size = placement.values()
@@ -684,8 +690,8 @@ pub fn build_simulation_from_configs(
     let fabric = Fabric::build(&mut sim, grid_size as usize, grid_size as usize);
 
     // Process each group
-    for group_idx in 0..nodes.len() {
-        let group_node_ids = &nodes[group_idx];
+    for group_idx in 0..groups.len() {
+        let (_group_name, group_node_ids, _group_types) = &groups[group_idx];
 
         // Determine compute type and config based on which config maps have entries
         let meta_map = meta_by.get(group_idx);
@@ -701,7 +707,7 @@ pub fn build_simulation_from_configs(
         let has_meta = group_node_ids.iter().any(|nid| meta_map.map_or(false, |m| m.contains_key(nid)));
 
         let location = placement.get(&(group_idx as usize)).copied().unwrap_or(Location { x: 0, y: 0 });
-        let targets = build_targets_for_group(group_idx, &ch_to_dst, &nodes);
+        let targets = build_targets_for_group(group_idx, &ch_to_src, ch_to_dst, ch_k, groups);
 
         // Build and place the group, then dispatch the config
         if has_io {
@@ -856,29 +862,83 @@ pub fn build_simulation_from_configs(
     sim
 }
 
+/// Build mapping from channel ID to source group ID.
+/// Iterates through all nodes and their outputs to determine which group produces each channel.
+fn build_channel_source_map(
+    all_nodes: &[Box<dyn Node>],
+    groups: &[(String, Vec<usize>, Vec<NodeType>)],
+) -> HashMap<ChannelID, usize> {
+    let mut ch_to_src: HashMap<ChannelID, usize> = HashMap::new();
+
+    for (gid, (_, node_ids, _)) in groups.iter().enumerate() {
+        for &nid in node_ids {
+            if nid < all_nodes.len() {
+                let node = &all_nodes[nid];
+                for ch in node.get_outputs() {
+                    ch_to_src.insert(ch, gid);
+                }
+            }
+        }
+    }
+
+    ch_to_src
+}
+
+/// Determine the canonical ComputeType for a group based on its node types.
+fn group_canonical_type(node_types: &[NodeType]) -> ComputeType {
+    if node_types.iter().any(|nt| *nt == NodeType::IO) {
+        ComputeType::IO
+    } else if node_types.iter().any(|nt| *nt == NodeType::PMU) {
+        ComputeType::PMU
+    } else if node_types.iter().any(|nt| *nt == NodeType::Matmul) {
+        ComputeType::MMU
+    } else if node_types.iter().any(|nt| *nt == NodeType::ElementWise) {
+        ComputeType::CU
+    } else {
+        ComputeType::MU  // Meta-only
+    }
+}
+
 /// Helper function to build cross-group routing targets for a group.
+/// Only includes channels that originate from this group and go to other groups.
 fn build_targets_for_group(
     group_idx: usize,
-    ch_to_dst: &HashMap<usize, (usize, u32)>,
-    nodes: &Vec<Vec<usize>>,
+    ch_to_src: &HashMap<ChannelID, usize>,
+    ch_to_dst: &HashMap<ChannelID, (usize, u32)>,
+    ch_k: &HashMap<ChannelID, u32>,
+    groups: &[(String, Vec<usize>, Vec<NodeType>)],
 ) -> [Option<GlobalPortID>; NUM_PORTS] {
     let mut targets: [Option<GlobalPortID>; NUM_PORTS] = [None; NUM_PORTS];
 
-    // For each channel that originates from this group,
-    // determine its destination and add to targets
+    // Only process channels that originate from this group
     for (ch_id, (dst_group, dst_port)) in ch_to_dst.iter() {
-        // TODO: Determine source port from ch_id or ch_k
-        // For now, map channel directly to port
-        let src_port = *ch_id % NUM_PORTS;
-        if src_port < NUM_PORTS {
-            targets[src_port] = Some(GlobalPortID {
-                sid: StreamID {
-                    id: *dst_group as u32,
-                    compute_type: ComputeType::CU,
-                },
-                pid: *dst_port,
-            });
+        // Check if this channel originates from the current group
+        if ch_to_src.get(ch_id).copied().unwrap_or(usize::MAX) != group_idx {
+            continue;
         }
+
+        // Get source port from ch_k, or use modulo as fallback
+        let src_port = ch_k.get(ch_id).copied().unwrap_or(0) as usize;
+
+        if src_port >= NUM_PORTS {
+            continue;  // Skip if port is out of range
+        }
+
+        // Get destination group's canonical compute type
+        let dst_compute_type = if *dst_group < groups.len() {
+            let (_name, _nodes, types) = &groups[*dst_group];
+            group_canonical_type(types)
+        } else {
+            ComputeType::CU  // Default fallback
+        };
+
+        targets[src_port] = Some(GlobalPortID {
+            sid: StreamID {
+                id: *dst_group as u32,
+                compute_type: dst_compute_type,
+            },
+            pid: *dst_port,
+        });
     }
 
     targets
