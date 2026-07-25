@@ -85,6 +85,7 @@ use super::trace::Tracer;
 use super::types::{ChannelMessage, ChannelMessageBody, Grid, Location};
 use bsv_runtime::{Fifo, Module, Reg, Simulation};
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 /// A packet in flight: a message plus its physical destination.
@@ -404,6 +405,9 @@ pub struct Mesh {
     /// (see [`SerdesState`]); `None` otherwise, including for every hop whose
     /// [`LinkModel::link_width_bits`] is `None` or `>= tile_bits()`.
     serdes: Vec<RefCell<Option<SerdesState>>>,
+    /// Optional mapping from mesh location to group ID, used for recording
+    /// deliver events with group destination info. Populated via `register_group`.
+    location_to_group: RefCell<std::collections::HashMap<Location, u32>>,
 }
 
 impl Mesh {
@@ -450,6 +454,7 @@ impl Mesh {
             cycle: Cell::new(0),
             transit: RefCell::new(Vec::new()),
             serdes: (0..n * 4).map(|_| RefCell::new(None)).collect(),
+            location_to_group: RefCell::new(HashMap::new()),
         });
         sim.add_module(mesh.clone());
         mesh
@@ -495,6 +500,7 @@ impl Mesh {
             cycle: Cell::new(0),
             transit: RefCell::new(Vec::new()),
             serdes: (0..n * 4).map(|_| RefCell::new(None)).collect(),
+            location_to_group: RefCell::new(HashMap::new()),
         });
         sim.add_module(mesh.clone());
         mesh
@@ -567,6 +573,12 @@ impl Mesh {
     /// injected into at `node`.
     pub fn inject_toward(&self, node: usize, target: Location) -> Rc<Fifo<Packet>> {
         self.inject_lane(node, self.out_lane_index(node, target))
+    }
+
+    /// Register a group at a location, enabling deliver event recording to use
+    /// the group ID when tracing packets delivered to this location.
+    pub fn register_group(&self, loc: Location, group_id: u32) {
+        self.location_to_group.borrow_mut().insert(loc, group_id);
     }
 
     /// True iff the hop from `node` toward its neighbor in direction `d`
@@ -923,7 +935,13 @@ impl Module for Mesh {
                                 let didx = self.deliver_idx(node, vc);
                                 if self.deliver[didx].not_full() {
                                     if let Some(tracer) = &self.tracer {
-                                        tracer.record(loc, &pkt.msg);
+                                        if let Some(&dst_group) = self.location_to_group.borrow().get(&loc) {
+                                            let dst_port = pkt.msg.id.pid;
+                                            tracer.record_deliver(dst_group, dst_port, &pkt.msg);
+                                        } else {
+                                            // Fallback to location-based recording if no group mapping exists
+                                            tracer.record(loc, &pkt.msg);
+                                        }
                                     }
                                     self.deliver[didx].enq(pkt);
                                     buf.deq();
@@ -1984,5 +2002,38 @@ mod tests {
             max_in_flight, CROSS_CHIP_LINK_DEPTH,
             "a fully-jammed receiver must saturate the window exactly -- proving CROSS_CHIP_LINK_DEPTH (not INTERCONNECT_CREDIT_SLOTS by coincidence, nor any credit count) is the single binding boundary bound"
         );
+    }
+
+    #[test]
+    fn record_deliver_with_group_registration() {
+        let mut sim = Simulation::new();
+        let tracer = crate::hwsim::elasticy::trace::Tracer::new();
+        let mesh = Mesh::build_with_tracer(&mut sim, 3, 3, Some(tracer.clone()));
+        let src = mesh.node_index(0, 0);
+        let dst_loc = Location { x: 2, y: 2 };
+        let dst = mesh.node_index(2, 2);
+
+        // Register the destination group with ID 42
+        mesh.register_group(dst_loc, 42);
+
+        let lane = mesh.inject_toward(src, dst_loc);
+        lane.enq(pkt(7, dst_loc));
+        lane.commit();
+
+        let m = mesh.clone();
+        let dst_deliver = m.deliver_vcs(dst)[0].clone();
+        let ok = sim.run_until(50, || dst_deliver.not_empty());
+        assert!(ok, "packet should be delivered");
+        assert_eq!(dst_deliver.first().target, dst_loc);
+
+        // Verify that deliver event was recorded with the group ID
+        let deliveries = tracer.deliveries();
+        assert_eq!(
+            deliveries.len(),
+            1,
+            "exactly one deliver event should have been recorded"
+        );
+        assert_eq!(deliveries[0].dst_group, 42, "deliver event should have correct group ID");
+        assert_eq!(deliveries[0].dst_port, 0, "deliver event should have default port ID");
     }
 }
