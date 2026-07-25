@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+bsv_runtime = { path = "./bsv_runtime" }
 dam = { git = "https://github.com/stanford-ppl/DAM-RS.git", branch = "master", default-features=false, features = ["os-threads", "dot"]}
 flamegraph = "0.6.5"
 itertools = "0.13.0"

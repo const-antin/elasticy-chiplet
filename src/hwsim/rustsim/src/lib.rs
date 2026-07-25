@@ -22,7 +22,5 @@ pub mod types;
 pub mod viz;
 
 pub use fabric_builder::{
-    build_simulation_from_configs,
-    load_and_build_simulation,
-    simulate_fabric,
+    build_simulation_from_configs, load_and_build_simulation, simulate_fabric,
 };
