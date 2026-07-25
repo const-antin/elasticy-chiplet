@@ -20,5 +20,7 @@ pub mod topology;
 pub mod trace;
 pub mod types;
 pub mod viz;
+#[cfg(test)]
+pub mod integration_test;
 
 pub use fabric_builder::build_simulation_from_configs;
