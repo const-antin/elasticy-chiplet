@@ -26,6 +26,24 @@ pub struct TraceEvent {
     pub msg: ChannelMessage,
 }
 
+/// One packet injected from a source group/port, cycle-stamped.
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct InjectEvent {
+    pub tick: u64,
+    pub src_group: u32,
+    pub src_port: u32,
+    pub msg: ChannelMessage,
+}
+
+/// One packet delivered to a destination group/port, cycle-stamped.
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct DeliverEvent {
+    pub tick: u64,
+    pub dst_group: u32,
+    pub dst_port: u32,
+    pub msg: ChannelMessage,
+}
+
 /// Records [`TraceEvent`]s as the simulation runs. Owns its own cycle
 /// counter rather than reaching into [`bsv_runtime::Simulation`]: `Module::eval`
 /// takes no cycle argument, but `Mesh::eval` runs exactly once per
@@ -35,6 +53,8 @@ pub struct TraceEvent {
 pub struct Tracer {
     events: RefCell<Vec<TraceEvent>>,
     cycle: Cell<u64>,
+    injections: RefCell<Vec<InjectEvent>>,
+    deliveries: RefCell<Vec<DeliverEvent>>,
 }
 
 impl Tracer {
@@ -42,6 +62,8 @@ impl Tracer {
         Rc::new(Tracer {
             events: RefCell::new(Vec::new()),
             cycle: Cell::new(0),
+            injections: RefCell::new(Vec::new()),
+            deliveries: RefCell::new(Vec::new()),
         })
     }
 
@@ -60,6 +82,26 @@ impl Tracer {
         });
     }
 
+    /// Record a packet injected from a source group/port at the current cycle.
+    pub fn record_inject(&self, src_group: u32, src_port: u32, msg: &ChannelMessage) {
+        self.injections.borrow_mut().push(InjectEvent {
+            tick: self.cycle.get(),
+            src_group,
+            src_port,
+            msg: msg.clone(),
+        });
+    }
+
+    /// Record a packet delivered to a destination group/port at the current cycle.
+    pub fn record_deliver(&self, dst_group: u32, dst_port: u32, msg: &ChannelMessage) {
+        self.deliveries.borrow_mut().push(DeliverEvent {
+            tick: self.cycle.get(),
+            dst_group,
+            dst_port,
+            msg: msg.clone(),
+        });
+    }
+
     /// Borrow the events recorded so far (does not clone or disturb ongoing
     /// recording -- safe to call mid-run for a partial/incremental log).
     pub fn events(&self) -> Ref<'_, Vec<TraceEvent>> {
@@ -72,6 +114,8 @@ impl Default for Tracer {
         Tracer {
             events: RefCell::new(Vec::new()),
             cycle: Cell::new(0),
+            injections: RefCell::new(Vec::new()),
+            deliveries: RefCell::new(Vec::new()),
         }
     }
 }
@@ -143,5 +187,40 @@ mod tests {
         assert_eq!(arr.len(), 1);
         assert_eq!(arr[0]["cycle"], 1);
         assert_eq!(arr[0]["to"]["x"], 0);
+    }
+
+    #[test]
+    fn records_inject_events_with_cycle_stamps() {
+        let tracer = Tracer::new();
+        let test_msg = msg(7);
+
+        tracer.tick(); // cycle 1
+        tracer.record_inject(3, 0, &test_msg);
+        tracer.tick(); // cycle 2
+        tracer.record_inject(5, 1, &test_msg);
+
+        let injections = tracer.injections.borrow();
+        assert_eq!(injections.len(), 2);
+        assert_eq!(injections[0].tick, 1);
+        assert_eq!(injections[0].src_group, 3);
+        assert_eq!(injections[0].src_port, 0);
+        assert_eq!(injections[1].tick, 2);
+        assert_eq!(injections[1].src_group, 5);
+        assert_eq!(injections[1].src_port, 1);
+    }
+
+    #[test]
+    fn records_deliver_events_with_cycle_stamps() {
+        let tracer = Tracer::new();
+        let test_msg = msg(7);
+
+        tracer.tick(); // cycle 1
+        tracer.record_deliver(7, 2, &test_msg);
+
+        let deliveries = tracer.deliveries.borrow();
+        assert_eq!(deliveries.len(), 1);
+        assert_eq!(deliveries[0].tick, 1);
+        assert_eq!(deliveries[0].dst_group, 7);
+        assert_eq!(deliveries[0].dst_port, 2);
     }
 }

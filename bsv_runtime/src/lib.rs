@@ -14,6 +14,7 @@ pub mod module;
 pub mod primitives;
 pub mod scheduling;
 pub mod sim;
+pub mod trace;
 
 pub use conn::{Broadcast1toN, NtoOne, NtoOneIndexed};
 pub use fifo::Fifo;
@@ -21,3 +22,4 @@ pub use module::Module;
 pub use primitives::{Commit, Reg, RegFile};
 pub use scheduling::{Availability, RoundRobin, SchedulerPolicy, ThreadId};
 pub use sim::{Simulation, SimStats};
+pub use trace::{Tracer, TraceEvent, analyze_trace};

@@ -675,8 +675,14 @@ pub fn build_simulation_from_configs(
     placement: HashMap<usize, Location>,
     ch_k: &HashMap<ChannelID, u32>,
     ch_to_dst: &HashMap<ChannelID, (usize, u32)>,
+    trace_path: Option<&str>,
 ) -> Simulation {
-    let mut sim = Simulation::new();
+    let tracer = trace_path.map(|_| bsv_runtime::Tracer::new());
+    let mut sim = if let Some(tracer) = &tracer {
+        Simulation::with_tracer(tracer.clone())
+    } else {
+        Simulation::new()
+    };
 
     // Build mapping from channel ID to source group ID
     let ch_to_src = build_channel_source_map(all_nodes, groups);
@@ -964,6 +970,7 @@ pub fn build_simulation_from_graph(
     all_nodes: &[Box<dyn Node>],
     packed_groups: &crate::simple_step_perf_parser::PackedGroups,
     placement_pos: &HashMap<usize, Location>,
+    trace_path: Option<&str>,
 ) -> Simulation {
     use crate::hwsim::passes::codegen_config::{
         collect_meta_cfg_for_group, collect_io_cfg_for_group, collect_compute_cfg_for_group,
@@ -1032,6 +1039,7 @@ pub fn build_simulation_from_graph(
         placement,
         &ch_k,
         &ch_to_dst,
+        trace_path,
     )
 }
 
@@ -1054,11 +1062,29 @@ pub fn simulate_fabric(
     placement_pos: &HashMap<usize, Location>,
     max_cycles: u64,
 ) -> (u64, bsv_runtime::SimStats) {
-    let mut sim = build_simulation_from_graph(all_nodes, packed_groups, placement_pos);
+    simulate_fabric_traced(all_nodes, packed_groups, placement_pos, max_cycles, None)
+}
+
+pub fn simulate_fabric_traced(
+    all_nodes: &[Box<dyn Node>],
+    packed_groups: &crate::simple_step_perf_parser::PackedGroups,
+    placement_pos: &HashMap<usize, Location>,
+    max_cycles: u64,
+    trace_path: Option<&str>,
+) -> (u64, bsv_runtime::SimStats) {
+    let mut sim = build_simulation_from_graph(all_nodes, packed_groups, placement_pos, trace_path);
 
     // Run the simulation for the specified number of cycles
     // The simulation is run using the bsv_runtime API
     sim.run(max_cycles);
+
+    // Write trace log and analyze if enabled
+    if let (Some(path), Some(tracer)) = (trace_path, sim.tracer()) {
+        if let Err(e) = bsv_runtime::trace::write_log(path, &tracer) {
+            eprintln!("Warning: failed to write trace log to {}: {}", path, e);
+        }
+        bsv_runtime::analyze_trace(&tracer, max_cycles);
+    }
 
     // Get and return simulation statistics
     let stats = sim.get_stats();

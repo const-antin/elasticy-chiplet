@@ -122,7 +122,7 @@ mod swiglu_tests {
 
 		// Step 6: Instantiate and run rustsim simulator with placement
 		println!("Running rustsim simulator for {} cycles...", max_cycles);
-		use crate::hwsim::elasticy::fabric_builder::simulate_fabric;
+		use crate::hwsim::elasticy::fabric_builder::simulate_fabric_traced;
 		use crate::hwsim::elasticy::types::Location;
 
 		// Convert placement result to HashMap<usize, Location>
@@ -131,8 +131,12 @@ mod swiglu_tests {
 			placement_map.insert(*group_idx, Location { x: *x as u32, y: *y as u32 });
 		}
 
+		// Set up trace path
+		let trace_path = out_dir.join(format!("{}_trace.json", stem));
+		let trace_path_str = trace_path.to_string_lossy();
+
 		// Pass the actual downtiled/packed nodes instead of reloading from protobuf
-		let (cycles_run, stats) = simulate_fabric(&nodes, &safe_packed, &placement_map, max_cycles);
+		let (cycles_run, stats) = simulate_fabric_traced(&nodes, &safe_packed, &placement_map, max_cycles, Some(&trace_path_str));
 		println!("Simulator completed: {} cycles executed", cycles_run);
 		println!("=== Simulation Statistics ===");
 		println!("  Total flits: {}", stats.total_flits);

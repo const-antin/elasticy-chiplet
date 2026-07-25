@@ -12,9 +12,9 @@
 use crate::fifo::Fifo;
 use crate::module::Module;
 use crate::primitives::{Commit, Reg, RegFile};
+use crate::trace::Tracer;
 use std::rc::Rc;
 use std::cell::Cell;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Simulation statistics tracked during execution.
 #[derive(Debug, Clone, Copy)]
@@ -28,6 +28,7 @@ pub struct Simulation {
     state: Vec<Rc<dyn Commit>>,
     cycle: u64,
     total_flits: Rc<Cell<u64>>,
+    tracer: Option<Rc<Tracer>>,
 }
 
 impl Simulation {
@@ -37,6 +38,18 @@ impl Simulation {
             state: Vec::new(),
             cycle: 0,
             total_flits: Rc::new(Cell::new(0)),
+            tracer: None,
+        }
+    }
+
+    /// Create a new simulation with optional tracing enabled.
+    pub fn with_tracer(tracer: Rc<Tracer>) -> Self {
+        Simulation {
+            modules: Vec::new(),
+            state: Vec::new(),
+            cycle: 0,
+            total_flits: Rc::new(Cell::new(0)),
+            tracer: Some(tracer),
         }
     }
 
@@ -58,6 +71,18 @@ impl Simulation {
         }
     }
 
+    /// Record a traced flit event (if tracing is enabled).
+    pub fn trace_flit(&self, channel_id: usize, source_group: &str, dest_group: &str) {
+        if let Some(tracer) = &self.tracer {
+            tracer.record(channel_id, source_group, dest_group);
+        }
+    }
+
+    /// Get the tracer for writing logs (if enabled).
+    pub fn tracer(&self) -> Option<Rc<Tracer>> {
+        self.tracer.clone()
+    }
+
     /// Register a stateful primitive so the engine latches it each cycle.
     /// Returns the same handle for convenience.
     pub fn track<C: Commit + 'static>(&mut self, c: Rc<C>) -> Rc<C> {
@@ -69,8 +94,12 @@ impl Simulation {
     pub fn fifo<T: Clone + 'static>(&mut self) -> Rc<Fifo<T>> {
         let mut fifo = Fifo::<T>::new();
         let flits = self.total_flits.clone();
+        let tracer = self.tracer.clone();
         let callback = Rc::new(move || {
             flits.set(flits.get() + 1);
+            if let Some(tracer) = &tracer {
+                tracer.record(0, "unknown", "unknown");
+            }
         });
         fifo.set_deq_callback(callback);
         self.track(Rc::new(fifo))
@@ -80,8 +109,33 @@ impl Simulation {
     pub fn fifo_with_capacity<T: Clone + 'static>(&mut self, cap: usize) -> Rc<Fifo<T>> {
         let mut fifo = Fifo::<T>::with_capacity(cap);
         let flits = self.total_flits.clone();
+        let tracer = self.tracer.clone();
         let callback = Rc::new(move || {
             flits.set(flits.get() + 1);
+            if let Some(tracer) = &tracer {
+                tracer.record(0, "unknown", "unknown");
+            }
+        });
+        fifo.set_deq_callback(callback);
+        self.track(Rc::new(fifo))
+    }
+
+    /// Create and auto-register a traced FIFO with channel metadata.
+    pub fn fifo_with_trace<T: Clone + 'static>(
+        &mut self,
+        cap: usize,
+        channel_id: usize,
+        source_group: String,
+        dest_group: String,
+    ) -> Rc<Fifo<T>> {
+        let mut fifo = Fifo::<T>::with_capacity(cap);
+        let flits = self.total_flits.clone();
+        let tracer = self.tracer.clone();
+        let callback = Rc::new(move || {
+            flits.set(flits.get() + 1);
+            if let Some(tracer) = &tracer {
+                tracer.record(channel_id, &source_group, &dest_group);
+            }
         });
         fifo.set_deq_callback(callback);
         self.track(Rc::new(fifo))
@@ -117,6 +171,9 @@ impl Simulation {
             s.commit();
         }
         self.cycle += 1;
+        if let Some(tracer) = &self.tracer {
+            tracer.tick();
+        }
     }
 
     /// Advance `n` cycles.
