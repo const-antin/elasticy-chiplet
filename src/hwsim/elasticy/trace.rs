@@ -1,17 +1,13 @@
 //! Opt-in interconnect delivery trace, for debugging deadlocks/stalls.
 //!
-//! Captures every packet the [`super::interconnect::Mesh`] delivers to a
-//! destination node (`Mesh::eval`'s `OutPort::Deliver` admission — the point
-//! `loc == pkt.target`, i.e. the terminal hop), cycle-stamped. This covers
-//! every [`super::types::ChannelMessageBody`] kind — Data/Inner payloads,
-//! `Request`/`Response` resolution traffic, and `ConfigFragment` bursts — so
-//! it can show not just where data flow stalls but where a `ready=false`
-//! stream's configuration or resolution handshake never completes.
+//! Enabled by setting environment variable `HWSIM_ELASTICY_TRACE=true`.
+//! Configure output files with `HWSIM_ELASTICY_DAG_FILE` and `HWSIM_ELASTICY_TRACE_FILE`.
 //!
-//! Disabled by default: [`super::interconnect::Mesh::build`] carries no
-//! [`Tracer`], so existing examples/tests pay no cost. Opt in via
-//! [`super::interconnect::Mesh::build_with_tracer`] /
-//! [`super::fabric::Fabric::build_traced_with_grids`].
+//! Captures every packet delivered to a destination node, every injection from a group,
+//! cycle-stamped. This covers every [`super::types::ChannelMessage`] kind.
+//!
+//! Disabled by default: no Tracer is created if not enabled, so existing simulations
+//! pay zero cost.
 
 use super::types::{ChannelMessage, Location};
 use std::cell::{Cell, Ref, RefCell};
@@ -130,6 +126,30 @@ impl Default for Tracer {
     }
 }
 
+/// Check if elasticy tracing is enabled via environment variable.
+pub fn tracing_enabled() -> bool {
+    std::env::var("HWSIM_ELASTICY_TRACE")
+        .map(|v| v == "true" || v == "1" || v == "yes")
+        .unwrap_or(false)
+}
+
+/// Get the configured DAG output file path, or default to "elasticy_dag.json".
+pub fn dag_output_path() -> String {
+    std::env::var("HWSIM_ELASTICY_DAG_FILE")
+        .unwrap_or_else(|_| "elasticy_dag.json".to_string())
+}
+
+/// Get the configured trace output file path, or default based on DAG path.
+pub fn trace_output_path(dag_path: &str) -> String {
+    std::env::var("HWSIM_ELASTICY_TRACE_FILE")
+        .unwrap_or_else(|_| {
+            dag_path
+                .strip_suffix(".json")
+                .map(|s| format!("{}_trace.jsonl", s))
+                .unwrap_or_else(|| format!("{}.jsonl", dag_path))
+        })
+}
+
 /// Unified event enum for serialization to JSONL.
 #[derive(serde::Serialize)]
 #[serde(tag = "dir")]
@@ -221,6 +241,12 @@ pub fn write_log(dag_path: &str, dag: &super::viz::DagManifest, tracer: &Tracer)
 mod tests {
     use super::*;
     use crate::hwsim::elasticy::types::{ComputeType, Data, GlobalPortID, StreamID, Tile};
+    use std::sync::{Mutex, OnceLock};
+
+    fn env_lock() -> &'static Mutex<()> {
+        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+        LOCK.get_or_init(|| Mutex::new(()))
+    }
 
     fn msg(v: i64) -> ChannelMessage {
         ChannelMessage::data(
@@ -373,5 +399,53 @@ mod tests {
         // Clean up test files
         let _ = fs::remove_file(&test_path);
         let _ = fs::remove_file(&trace_path);
+    }
+
+    #[test]
+    fn tracing_enabled_returns_false_by_default() {
+        let _lock = env_lock().lock().unwrap();
+        // Ensure the env var is not set
+        std::env::remove_var("HWSIM_ELASTICY_TRACE");
+        assert!(!tracing_enabled());
+    }
+
+    #[test]
+    fn tracing_enabled_returns_true_when_set_to_true() {
+        let _lock = env_lock().lock().unwrap();
+        std::env::set_var("HWSIM_ELASTICY_TRACE", "true");
+        let result = tracing_enabled();
+        std::env::remove_var("HWSIM_ELASTICY_TRACE");
+        assert!(result);
+    }
+
+    #[test]
+    fn dag_output_path_uses_env_var_or_default() {
+        let _lock = env_lock().lock().unwrap();
+        // Test default when env var not set
+        std::env::remove_var("HWSIM_ELASTICY_DAG_FILE");
+        assert_eq!(dag_output_path(), "elasticy_dag.json");
+
+        // Test env var when set
+        std::env::set_var("HWSIM_ELASTICY_DAG_FILE", "/tmp/custom_dag.json");
+        let result = dag_output_path();
+        std::env::remove_var("HWSIM_ELASTICY_DAG_FILE");
+        assert_eq!(result, "/tmp/custom_dag.json");
+    }
+
+    #[test]
+    fn trace_output_path_derives_from_dag_or_uses_env_var() {
+        let _lock = env_lock().lock().unwrap();
+        // Test derivation from dag_path when env var not set
+        std::env::remove_var("HWSIM_ELASTICY_TRACE_FILE");
+        assert_eq!(
+            trace_output_path("config_dag.json"),
+            "config_dag_trace.jsonl"
+        );
+
+        // Test env var when set
+        std::env::set_var("HWSIM_ELASTICY_TRACE_FILE", "/tmp/custom_trace.jsonl");
+        let result = trace_output_path("config_dag.json");
+        std::env::remove_var("HWSIM_ELASTICY_TRACE_FILE");
+        assert_eq!(result, "/tmp/custom_trace.jsonl");
     }
 }
