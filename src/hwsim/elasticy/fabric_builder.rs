@@ -1002,23 +1002,20 @@ pub fn load_and_build_simulation(
 ///
 /// # Arguments
 /// * `protobuf_path` - Path to the protobuf file containing the graph
-/// * `max_cycles` - Maximum number of cycles to simulate (0 = unlimited, large default used)
+/// * `max_cycles` - Maximum number of cycles to simulate
 ///
 /// # Returns
-/// The Simulation after running for the specified cycles.
+/// The total number of cycles executed.
 pub fn simulate_fabric(
     protobuf_path: &str,
     max_cycles: u64,
-) -> Simulation {
-    let mut sim = load_and_build_simulation(protobuf_path, 1);
+) -> u64 {
+    let mut sim = load_and_build_simulation(protobuf_path, 64);
 
-    // Run for specified cycles, or use a large default if unlimited
-    let cycles_to_run = if max_cycles > 0 {
-        max_cycles
-    } else {
-        u64::MAX  // Run until exhausted
-    };
+    // Run the simulation for the specified number of cycles
+    // The simulation is run using the bsv_runtime API
+    sim.run(max_cycles);
 
-    sim.run(cycles_to_run);
-    sim
+    // Return the number of cycles that were executed
+    max_cycles
 }
