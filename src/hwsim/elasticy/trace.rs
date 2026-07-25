@@ -15,7 +15,7 @@
 
 use super::types::{ChannelMessage, Location};
 use std::cell::{Cell, Ref, RefCell};
-use std::io;
+use std::io::{self, Write};
 use std::rc::Rc;
 
 /// One packet delivered to its destination node, cycle-stamped.
@@ -130,22 +130,90 @@ impl Default for Tracer {
     }
 }
 
-/// Write `{dag, trace}` to `path` as JSON, borrowing both (cheap enough to
-/// call repeatedly -- e.g. once per checkpoint -- so a manual kill mid-run
-/// still leaves a valid, loadable partial log).
-pub fn write_log(path: &str, dag: &super::viz::DagManifest, tracer: &Tracer) -> io::Result<()> {
-    #[derive(serde::Serialize)]
-    struct LogRef<'a> {
-        dag: &'a super::viz::DagManifest,
-        trace: &'a [TraceEvent],
+/// Unified event enum for serialization to JSONL.
+#[derive(serde::Serialize)]
+#[serde(tag = "dir")]
+enum LogEvent<'a> {
+    #[serde(rename = "send")]
+    Send {
+        tick: u64,
+        to: Location,
+        msg: &'a ChannelMessage,
+    },
+    #[serde(rename = "inject")]
+    Inject {
+        tick: u64,
+        src_group: u32,
+        src_port: u32,
+        msg: &'a ChannelMessage,
+    },
+    #[serde(rename = "deliver")]
+    Deliver {
+        tick: u64,
+        dst_group: u32,
+        dst_port: u32,
+        msg: &'a ChannelMessage,
+    },
+}
+
+/// Write DAG manifest and trace events (existing and new inject/deliver) to files.
+///
+/// Writes:
+/// - DAG to `<path>.json` (or configured via env var)
+/// - Trace events to `<path>.jsonl` (or configured via env var)
+pub fn write_log(dag_path: &str, dag: &super::viz::DagManifest, tracer: &Tracer) -> io::Result<()> {
+    // Write DAG manifest
+    let dag_file = std::fs::File::create(dag_path)?;
+    serde_json::to_writer_pretty(dag_file, dag)?;
+
+    // Determine trace output file from env var or derive from dag_path
+    let trace_path = std::env::var("HWSIM_ELASTICY_TRACE_FILE")
+        .unwrap_or_else(|_| {
+            dag_path
+                .strip_suffix(".json")
+                .map(|s| format!("{}_trace.jsonl", s))
+                .unwrap_or_else(|| format!("{}.jsonl", dag_path))
+        });
+
+    // Write trace events to JSONL
+    let trace_file = std::fs::File::create(&trace_path)?;
+    let mut writer = std::io::BufWriter::new(trace_file);
+
+    // Write existing events (delivered messages)
+    for event in tracer.events().iter() {
+        let log_event = LogEvent::Send {
+            tick: event.cycle,
+            to: event.to,
+            msg: &event.msg,
+        };
+        serde_json::to_writer(&mut writer, &log_event)?;
+        writeln!(&mut writer)?;
     }
-    let events = tracer.events();
-    let log = LogRef {
-        dag,
-        trace: &events,
-    };
-    let file = std::fs::File::create(path)?;
-    serde_json::to_writer_pretty(file, &log)?;
+
+    // Write inject events
+    for event in tracer.injections().iter() {
+        let log_event = LogEvent::Inject {
+            tick: event.tick,
+            src_group: event.src_group,
+            src_port: event.src_port,
+            msg: &event.msg,
+        };
+        serde_json::to_writer(&mut writer, &log_event)?;
+        writeln!(&mut writer)?;
+    }
+
+    // Write deliver events
+    for event in tracer.deliveries().iter() {
+        let log_event = LogEvent::Deliver {
+            tick: event.tick,
+            dst_group: event.dst_group,
+            dst_port: event.dst_port,
+            msg: &event.msg,
+        };
+        serde_json::to_writer(&mut writer, &log_event)?;
+        writeln!(&mut writer)?;
+    }
+
     Ok(())
 }
 
@@ -232,5 +300,78 @@ mod tests {
         assert_eq!(deliveries[0].tick, 1);
         assert_eq!(deliveries[0].dst_group, 7);
         assert_eq!(deliveries[0].dst_port, 2);
+    }
+
+    #[test]
+    fn writes_inject_deliver_events_to_jsonl() {
+        use std::fs;
+        use std::io::BufRead;
+
+        let tracer = Tracer::new();
+        let test_msg = msg(42);
+
+        tracer.tick(); // cycle 1
+        tracer.record_inject(10, 0, &test_msg);
+        tracer.tick(); // cycle 2
+        tracer.record_deliver(11, 1, &test_msg);
+
+        // Use a temporary file for testing
+        let test_dir = std::env::temp_dir();
+        let test_path = test_dir.join("elasticy_test_trace.json");
+        let test_path_str = test_path.to_string_lossy();
+
+        // Write the log
+        let dag = super::super::viz::DagManifest {
+            nodes: Vec::new(),
+        };
+        write_log(&test_path_str, &dag, &tracer).expect("Failed to write log");
+
+        // Verify trace file was created and contains expected content
+        let trace_path = test_dir.join("elasticy_test_trace_trace.jsonl");
+        assert!(
+            trace_path.exists(),
+            "Trace file not created at {:?}",
+            trace_path
+        );
+
+        // Read the JSONL file and verify content
+        let file = fs::File::open(&trace_path).expect("Failed to open trace file");
+        let reader = std::io::BufReader::new(file);
+        let lines: Vec<String> = reader.lines().map(|l| l.unwrap()).collect();
+
+        // Verify at least 2 lines (inject and deliver)
+        assert!(
+            lines.len() >= 2,
+            "Expected at least 2 lines, got {}",
+            lines.len()
+        );
+
+        // Verify first line contains inject event with src_group 10
+        assert!(
+            lines[0].contains("\"inject\""),
+            "First line should contain inject: {}",
+            lines[0]
+        );
+        assert!(
+            lines[0].contains("\"src_group\":10"),
+            "First line should contain src_group:10: {}",
+            lines[0]
+        );
+
+        // Verify second line contains deliver event with dst_group 11
+        assert!(
+            lines[1].contains("\"deliver\""),
+            "Second line should contain deliver: {}",
+            lines[1]
+        );
+        assert!(
+            lines[1].contains("\"dst_group\":11"),
+            "Second line should contain dst_group:11: {}",
+            lines[1]
+        );
+
+        // Clean up test files
+        let _ = fs::remove_file(&test_path);
+        let _ = fs::remove_file(&trace_path);
     }
 }
