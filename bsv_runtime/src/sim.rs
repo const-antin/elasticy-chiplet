@@ -13,11 +13,21 @@ use crate::fifo::Fifo;
 use crate::module::Module;
 use crate::primitives::{Commit, Reg, RegFile};
 use std::rc::Rc;
+use std::cell::Cell;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Simulation statistics tracked during execution.
+#[derive(Debug, Clone, Copy)]
+pub struct SimStats {
+    pub total_flits: u64,
+    pub cycles_run: u64,
+}
 
 pub struct Simulation {
     modules: Vec<Rc<dyn Module>>,
     state: Vec<Rc<dyn Commit>>,
     cycle: u64,
+    total_flits: Cell<u64>,
 }
 
 impl Simulation {
@@ -26,12 +36,26 @@ impl Simulation {
             modules: Vec::new(),
             state: Vec::new(),
             cycle: 0,
+            total_flits: Cell::new(0),
         }
     }
 
     /// Current cycle count (number of completed ticks).
     pub fn cycle(&self) -> u64 {
         self.cycle
+    }
+
+    /// Record a flit traversing the fabric.
+    pub fn record_flit(&self) {
+        self.total_flits.set(self.total_flits.get() + 1);
+    }
+
+    /// Get current simulation statistics.
+    pub fn get_stats(&self) -> SimStats {
+        SimStats {
+            total_flits: self.total_flits.get(),
+            cycles_run: self.cycle,
+        }
     }
 
     /// Register a stateful primitive so the engine latches it each cycle.

@@ -1049,13 +1049,14 @@ pub fn simulate_fabric(
     packed_groups: &crate::simple_step_perf_parser::PackedGroups,
     placement_pos: &HashMap<usize, Location>,
     max_cycles: u64,
-) -> u64 {
+) -> (u64, bsv_runtime::SimStats) {
     let mut sim = build_simulation_from_graph(all_nodes, packed_groups, placement_pos);
 
     // Run the simulation for the specified number of cycles
     // The simulation is run using the bsv_runtime API
     sim.run(max_cycles);
 
-    // Return the number of cycles that were executed
-    max_cycles
+    // Get and return simulation statistics
+    let stats = sim.get_stats();
+    (max_cycles, stats)
 }

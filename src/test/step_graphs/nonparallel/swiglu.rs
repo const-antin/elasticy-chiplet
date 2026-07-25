@@ -132,8 +132,14 @@ mod swiglu_tests {
 		}
 
 		// Pass the actual downtiled/packed nodes instead of reloading from protobuf
-		let cycles_run = simulate_fabric(&nodes, &safe_packed, &placement_map, max_cycles);
+		let (cycles_run, stats) = simulate_fabric(&nodes, &safe_packed, &placement_map, max_cycles);
 		println!("Simulator completed: {} cycles executed", cycles_run);
+		println!("=== Simulation Statistics ===");
+		println!("  Total flits: {}", stats.total_flits);
+		println!("  Cycles run: {}", stats.cycles_run);
+		if stats.cycles_run > 0 {
+			println!("  Flits/cycle: {:.2}", stats.total_flits as f64 / stats.cycles_run as f64);
+		}
 
 		assert_eq!(cycles_run, max_cycles, "Expected to run {} cycles", max_cycles);
 		println!("✓ Rustsim instantiator test passed");

@@ -20,4 +20,4 @@ pub use fifo::Fifo;
 pub use module::Module;
 pub use primitives::{Commit, Reg, RegFile};
 pub use scheduling::{Availability, RoundRobin, SchedulerPolicy, ThreadId};
-pub use sim::Simulation;
+pub use sim::{Simulation, SimStats};
