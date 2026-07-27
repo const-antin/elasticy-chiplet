@@ -517,9 +517,30 @@ impl Module for Pmu {
         } else if self.token_in.not_empty() {
             // Accept a read-back token and load the referenced stream.
             let tok_msg = self.token_in.first();
-            if let ChannelMessageBody::Inner((Data::Ref((tok, _)), token_st, _, _)) = &tok_msg.body
+            if let ChannelMessageBody::Inner((Data::Ref((tok, dealloc_ref)), token_st, _, _)) =
+                &tok_msg.body
             {
-                if let Some((stream, head_override)) = st.store.get(tok).cloned() {
+                // A read-back token *consumes* its stream unless it explicitly
+                // asks to keep it. `Ref`'s second field is that deallocate flag
+                // (`types::RefT`), which this ignored -- it always cloned, so a
+                // stream was never freed and a token presented twice replayed
+                // it again, re-emitting the stream's end token. A duplicated
+                // end makes the consumer believe the stream finished, so it
+                // terminates early and stops draining, deadlocking everything
+                // upstream (attention's g7 -> g15 -> 21-group tail).
+                //
+                // dfsim's `BufferNode` does exactly this
+                // (`buffer.rs`: `if d.dealloc { self.buffers.remove(&d.id) }
+                // else { self.buffers.get(&d.id) }`) and defaults `Ref.dealloc`
+                // to `true`. Match that: consume by default, keep only when the
+                // token says to.
+                let keep = !*dealloc_ref;
+                let taken = if keep {
+                    st.store.get(tok).cloned()
+                } else {
+                    st.store.remove(tok)
+                };
+                if let Some((stream, head_override)) = taken {
                     let is_parallel = cfg.parallel.is_some();
                     let retiled = match &cfg.parallel {
                         Some(pcfg) => retile(&stream, pcfg, head_override),
@@ -824,7 +845,8 @@ impl Module for Pmu {
                                 st.next_token += 1;
                                 st.store.insert(token, (chunk, None));
                                 self.token_out.enq(ChannelMessage::inner(
-                                    Data::Ref((token, false)),
+                                    // `true` = this read-back consumes the stream (dfsim's default).
+                                    Data::Ref((token, true)),
                                     last_stp.saturating_sub(cfg.rank),
                                     end,
                                     tok_t_st,
@@ -874,7 +896,8 @@ impl Module for Pmu {
                         let tok_t_st = stream.last().map(|e| e.3).unwrap_or(0);
                         st.store.insert(token, (stream, None));
                         self.token_out.enq(ChannelMessage::inner(
-                            Data::Ref((token, false)),
+                            // `true` = this read-back consumes the stream (dfsim's default).
+                            Data::Ref((token, true)),
                             stp.saturating_sub(tok_rank),
                             *end,
                             tok_t_st,
@@ -1012,6 +1035,89 @@ mod tests {
         if let ChannelMessageBody::Inner((_, _, e, _)) = &seen[5].body {
             assert_eq!(*e, 1, "the end token lands on the final flit");
         }
+    }
+
+    #[test]
+    /// A stored stream is consumed by its read-back token. Presenting the same
+    /// token twice must not replay it again -- doing so re-emits the stream's
+    /// end token, and a duplicated end makes the consumer believe the stream
+    /// finished, terminate early and stop draining, deadlocking everything
+    /// upstream.
+    ///
+    /// dfsim's `BufferNode` removes the chunk on a `dealloc` read-back
+    /// (`buffer.rs`'s `if d.dealloc { self.buffers.remove(..) }`) and defaults
+    /// `Ref.dealloc` to `true`; elasticy hardcoded the flag to `false` and
+    /// always cloned, so nothing was ever freed.
+    fn replayed_token_does_not_re_emit_the_stream() {
+        let mut sim = Simulation::new();
+        let data_in = sim.fifo::<ChannelMessage>();
+        let token_in = sim.fifo::<ChannelMessage>();
+        let data_out = sim.fifo::<ChannelMessage>();
+        let token_out = sim.fifo::<ChannelMessage>();
+        let pmu = Rc::new(Pmu::new(
+            gid(),
+            data_in.clone(),
+            token_in.clone(),
+            data_out.clone(),
+            token_out.clone(),
+        ));
+        pmu.reconfigure(Some(cfg()));
+        sim.add_module(pmu.clone());
+
+        for (i, (st, end)) in [(0u8, 0u8), (0, 0), (1, 1)].iter().enumerate() {
+            data_in.enq(ChannelMessage::inner(
+                Data::Tile(Tile::from_scalar(i as i64)),
+                *st,
+                *end,
+                0,
+                gid(),
+            ));
+            data_in.commit();
+            sim.run(2);
+        }
+        assert!(token_out.not_empty(), "token emitted on rank boundary");
+        let tok = token_out.first();
+        token_out.deq();
+        token_out.commit();
+
+        // Feed the SAME token twice.
+        let drain = |sim: &mut Simulation| {
+            let mut seen = Vec::new();
+            for _ in 0..30 {
+                sim.run(1);
+                if data_out.not_empty() {
+                    seen.push(data_out.first());
+                    data_out.deq();
+                    data_out.commit();
+                }
+            }
+            seen
+        };
+        token_in.enq(tok.clone());
+        token_in.commit();
+        let first = drain(&mut sim);
+        token_in.enq(tok);
+        token_in.commit();
+        let second = drain(&mut sim);
+
+        let ends = |v: &Vec<ChannelMessage>| {
+            v.iter()
+                .filter(|m| matches!(&m.body, ChannelMessageBody::Inner((_, _, e, _)) if *e != 0))
+                .count()
+        };
+        assert_eq!(first.len(), 3, "first read-back replays the stored stream");
+        assert_eq!(ends(&first), 1, "and carries its single end token");
+        assert_eq!(
+            second.len(),
+            0,
+            "the stream was consumed; a repeated token must replay nothing, got {} flit(s)",
+            second.len()
+        );
+        assert_eq!(
+            ends(&first) + ends(&second),
+            1,
+            "exactly one end token across both read-backs"
+        );
     }
 
     #[test]
