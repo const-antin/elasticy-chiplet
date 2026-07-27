@@ -207,13 +207,17 @@ module mkReconfigurableMetaUnit#(
                 r = tagged Valid tuple2(v, broadcast.send[2].ack);
             end else if (partition.send_outputs[2].dataout() matches tagged Valid .v) begin
                 r = tagged Valid tuple2(v, partition.send_outputs[2].ack);
+            end else if (parallelize.send[2].dataout() matches tagged Valid .v) begin
+                r = tagged Valid tuple2(v, parallelize.send[2].ack);
             end
         end else if (i == 3) begin
             if (broadcast.send[3].dataout() matches tagged Valid .v) begin
                 r = tagged Valid tuple2(v, broadcast.send[3].ack);
             end else if (partition.send_outputs[3].dataout() matches tagged Valid .v) begin
                 r = tagged Valid tuple2(v, partition.send_outputs[3].ack);
-            end 
+            end else if (parallelize.send[3].dataout() matches tagged Valid .v) begin
+                r = tagged Valid tuple2(v, parallelize.send[3].ack);
+            end
         end
         return r;
     endfunction
