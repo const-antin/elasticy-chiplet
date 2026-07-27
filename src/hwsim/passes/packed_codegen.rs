@@ -1259,7 +1259,8 @@ fn emit_pmu_union(c: &PMUCfg) -> String {
                 accum_rank: {ar}, \
                 repeat_cfg: RepeatConfig {{ count: {rc}, rank: {rrk}, promotes: {rp} }}, \
                 parallel: {par}, \
-                accum_reduces_t_st_level: {art}, token_promotes_t_st_level: {tpt} }})",
+                accum_reduces_t_st_level: {art}, token_promotes_t_st_level: {tpt}, \
+                passthrough: False }})",
                 rk  = bsv_u32(*rank),
                 rrk = bsv_u32(*repeat_rank),
                 di  = bsv_i32(*data_input_idx),

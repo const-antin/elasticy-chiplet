@@ -223,9 +223,6 @@ fn run_pipeline(
     // synthesized by downtile / tree passes so `dfsim_graph.json` carries
     // a per-node phase tag.
     propagate_contexts(&mut graph);
-    // Expand abstract SystolicArray nodes into n² MatmulT PE meshes so that
-    // packing and BSV codegen see the explicit node grid they expect.
-    graph = ExpandSystolicArrayPass::run(graph);
     println!("Post-passes: {} nodes", graph.len());
 
     // Pre-pack fabric capacity check. If the .pb declared phases (we only
@@ -447,6 +444,9 @@ fn run_pipeline(
     };
 
     // Pack
+    // Expand abstract SystolicArray nodes into n² MatmulT PE meshes so that
+    // packing and BSV codegen see the explicit node grid they expect.
+    graph = ExpandSystolicArrayPass::run(graph);
     let (nodes, packed_groups) = run_packing(graph);
     let n_packed = packed_groups.len();
     let safe_packed = ensure_port_safe(&nodes, packed_groups);

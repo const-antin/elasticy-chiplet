@@ -803,7 +803,7 @@ pub fn attach_prepack_df_simulation<'a>(
             continue;
         }
         if let Some(w) = n.as_any().downcast_ref::<AddressWriter>() {
-            if w.get_inputs().len() == 1 && w.get_outputs().len() == 1 {
+            if w.get_inputs().len() == 1 && w.get_outputs().len() == 0 {
                 let i = dam_of(&slots, w.input);
                 let shape_strs: Vec<String> = w.tensor_shape_tiled.iter()
                     .map(|d| match d {
