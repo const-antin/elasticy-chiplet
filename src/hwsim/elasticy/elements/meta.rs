@@ -458,7 +458,21 @@ impl Module for MetaUnit {
                     if last {
                         self.note_end(t, *end);
                     }
-                    out.enq(ChannelMessage::inner(d.clone(), os, oe, *t_st, msg.id).with_thread(t));
+                    // A repeated read-back token must mark every copy but the
+                    // last `dealloc = false`, so only the final replay consumes
+                    // the stored stream and terminates it. Forwarding the
+                    // payload verbatim let every copy inherit `dealloc = true`:
+                    // the first read would consume the stream and the remaining
+                    // copies replay nothing. Mirrors dfsim's
+                    // `ref_message_for_repeat` (`buffer.rs`) and `RepeatRef`
+                    // below. Non-`Ref` payloads are unaffected.
+                    let out_data = match d {
+                        Data::Ref(r) => Data::Ref((r.0, if last { r.1 } else { false })),
+                        other => other.clone(),
+                    };
+                    out.enq(
+                        ChannelMessage::inner(out_data, os, oe, *t_st, msg.id).with_thread(t),
+                    );
                     self.mark_started(t);
                     if last {
                         self.repeat_count[t].write(0);
@@ -1612,5 +1626,87 @@ impl MetaUnit {
         }
         self.mark_started(t);
         self.inputs[in_idx].deq_index(idx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hwsim::elasticy::configs::RepeatStaticConfig;
+    use crate::hwsim::elasticy::groups::adapters::Layer;
+    use crate::hwsim::elasticy::types::{ComputeType, StreamID};
+    use bsv_runtime::{Commit, Simulation};
+
+    fn gid() -> GlobalPortID {
+        GlobalPortID {
+            sid: StreamID { id: 0, compute_type: ComputeType::PMU },
+            pid: 0,
+        }
+    }
+
+    fn build(sim: &mut Simulation) -> (Rc<MetaUnit>, Layer, Layer) {
+        let inputs: Vec<_> = (0..NUM_PORTS).map(|_| sim.fifo::<ChannelMessage>()).collect();
+        let outputs: Vec<_> = (0..NUM_PORTS).map(|_| sim.fifo::<ChannelMessage>()).collect();
+        let extra = MetaUnitExtra::new(sim);
+        let unit = Rc::new(MetaUnit::new(
+            sim.reg_bank::<u8, NUM_THREADS>(0),
+            sim.reg_bank::<u16, NUM_THREADS>(0),
+            sim.reg_bank::<bool, NUM_THREADS>(false),
+            sim.reg_bank::<bool, NUM_THREADS>(true),
+            extra,
+            inputs.clone(),
+            outputs.clone(),
+            Rc::new(RefCell::new(Vec::new())),
+            gid(),
+        ));
+        (unit, inputs, outputs)
+    }
+
+    /// Repeating a read-back token must mark every copy but the last
+    /// `dealloc = false`, so only the final replay consumes the stored stream
+    /// and terminates it.
+    ///
+    /// dfsim does this explicitly (`buffer.rs`'s `ref_message_for_repeat`:
+    /// `if last { rr.dealloc = base.dealloc } else { rr.dealloc = false }`).
+    /// `RepeatRef` already matches; `RepeatStatic` forwarded the payload with
+    /// `d.clone()`, so every copy inherited `dealloc = true` -- the first read
+    /// would consume the stream and the remaining copies would replay nothing.
+    #[test]
+    fn repeat_static_clears_dealloc_on_all_but_the_last_copy() {
+        let mut sim = Simulation::new();
+        let (unit, inputs, outputs) = build(&mut sim);
+        unit.reconfigure(Some(Cfg::RepeatStatic(RepeatStaticConfig {
+            input_idx: 0,
+            output_idx: 0,
+            num_repeats: 3,
+        })));
+        sim.add_module(unit.clone());
+
+        // A deallocating read-back token.
+        inputs[0].enq(ChannelMessage::inner(Data::Ref((7, true)), 1, 1, 0, gid()));
+        inputs[0].commit();
+
+        let mut seen = Vec::new();
+        for _ in 0..40 {
+            sim.run(1);
+            if outputs[0].not_empty() {
+                seen.push(outputs[0].first());
+                outputs[0].deq();
+                outputs[0].commit();
+            }
+        }
+        assert_eq!(seen.len(), 3, "three copies for num_repeats=3");
+        let deallocs: Vec<bool> = seen
+            .iter()
+            .map(|m| match &m.body {
+                ChannelMessageBody::Inner((Data::Ref(r), _, _, _)) => r.1,
+                other => panic!("expected a Ref, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            deallocs,
+            vec![false, false, true],
+            "only the last copy may deallocate; got {deallocs:?}"
+        );
     }
 }

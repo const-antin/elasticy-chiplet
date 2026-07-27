@@ -628,7 +628,15 @@ impl Module for Pmu {
                                         } else {
                                             tstop
                                         };
-                                        let end_out = if dealloc { tend } else { 0 };
+                                        // The stream's end token belongs to the LAST emission of the
+                                        // last replay pass of the *deallocating* read-back.
+                                        // `dealloc` covers the pass; `!keep` covers the token --
+                                        // a repeated token's non-final copies carry
+                                        // `Ref.dealloc = false` (see `RepeatRef`/`RepeatStatic`,
+                                        // and dfsim's `ref_message_for_repeat`) and must replay
+                                        // the data without terminating the stream. dfsim gates the
+                                        // same way (`buffer.rs`: `if last_tile && d.dealloc`).
+                                        let end_out = if dealloc && !keep { tend } else { 0 };
                                         st.reading.push_back((tile, stop_out, end_out, t_st_out));
                                     }
                                 }
@@ -652,7 +660,15 @@ impl Module for Pmu {
                                 // the consumer believe the stream finished, so it
                                 // terminates early and stops draining, and
                                 // everything still pushing into it deadlocks.
-                                let end_out = if dealloc { tend } else { 0 };
+                                // The stream's end token belongs to the LAST emission of the
+                                        // last replay pass of the *deallocating* read-back.
+                                        // `dealloc` covers the pass; `!keep` covers the token --
+                                        // a repeated token's non-final copies carry
+                                        // `Ref.dealloc = false` (see `RepeatRef`/`RepeatStatic`,
+                                        // and dfsim's `ref_message_for_repeat`) and must replay
+                                        // the data without terminating the stream. dfsim gates the
+                                        // same way (`buffer.rs`: `if last_tile && d.dealloc`).
+                                        let end_out = if dealloc && !keep { tend } else { 0 };
                                 st.reading.push_back((tile, tstop, end_out, t_st_out));
                             }
                         }
@@ -1035,6 +1051,97 @@ mod tests {
         if let ChannelMessageBody::Inner((_, _, e, _)) = &seen[5].body {
             assert_eq!(*e, 1, "the end token lands on the final flit");
         }
+    }
+
+    #[test]
+    /// A repeated read-back token replays the stream once per copy, and only the
+    /// FINAL copy may carry the stream's end token.
+    ///
+    /// `RepeatRef`/`RepeatStatic` mark the non-final copies `dealloc = false`
+    /// and the last one `true` (mirroring dfsim's `ref_message_for_repeat`), so
+    /// the read-back must gate the end on that flag -- dfsim does
+    /// (`buffer.rs`: `if last_tile && d.dealloc`). Emitting it on every read
+    /// gives one end per copy; the consumer believes the stream finished on the
+    /// first, terminates early and stops draining, and everything upstream
+    /// deadlocks. This is attention's g7: one stored stream read twice, two ends.
+    fn end_token_only_on_the_deallocating_readback() {
+        let mut sim = Simulation::new();
+        let data_in = sim.fifo::<ChannelMessage>();
+        let token_in = sim.fifo::<ChannelMessage>();
+        let data_out = sim.fifo::<ChannelMessage>();
+        let token_out = sim.fifo::<ChannelMessage>();
+        let pmu = Rc::new(Pmu::new(
+            gid(),
+            data_in.clone(),
+            token_in.clone(),
+            data_out.clone(),
+            token_out.clone(),
+        ));
+        pmu.reconfigure(Some(cfg()));
+        sim.add_module(pmu.clone());
+
+        for (i, (st, end)) in [(0u8, 0u8), (0, 0), (1, 1)].iter().enumerate() {
+            data_in.enq(ChannelMessage::inner(
+                Data::Tile(Tile::from_scalar(i as i64)),
+                *st,
+                *end,
+                0,
+                gid(),
+            ));
+            data_in.commit();
+            sim.run(2);
+        }
+        let tok = token_out.first();
+        token_out.deq();
+        token_out.commit();
+        let tok_id = match &tok.body {
+            ChannelMessageBody::Inner((Data::Ref((loc, _)), _, _, _)) => *loc,
+            other => panic!("expected a Ref token, got {other:?}"),
+        };
+        let with_dealloc = |d: bool| {
+            ChannelMessage::inner(Data::Ref((tok_id, d)), 0, 0, 0, gid())
+        };
+        let drain = |sim: &mut Simulation| {
+            let mut seen = Vec::new();
+            for _ in 0..40 {
+                sim.run(1);
+                if data_out.not_empty() {
+                    seen.push(data_out.first());
+                    data_out.deq();
+                    data_out.commit();
+                }
+            }
+            seen
+        };
+        let ends = |v: &Vec<ChannelMessage>| {
+            v.iter()
+                .filter(|m| matches!(&m.body, ChannelMessageBody::Inner((_, _, e, _)) if *e != 0))
+                .count()
+        };
+
+        // Non-final copy: replays the data, keeps the stream, no end token.
+        token_in.enq(with_dealloc(false));
+        token_in.commit();
+        let keep_pass = drain(&mut sim);
+        assert_eq!(keep_pass.len(), 3, "a keeping read-back still replays the stream");
+        assert_eq!(
+            ends(&keep_pass),
+            0,
+            "a keeping read-back must NOT emit the end token, got {}",
+            ends(&keep_pass)
+        );
+
+        // Final copy: replays and terminates.
+        token_in.enq(with_dealloc(true));
+        token_in.commit();
+        let dealloc_pass = drain(&mut sim);
+        assert_eq!(dealloc_pass.len(), 3, "the deallocating read-back replays the stream");
+        assert_eq!(ends(&dealloc_pass), 1, "and carries the single end token");
+        assert_eq!(
+            ends(&keep_pass) + ends(&dealloc_pass),
+            1,
+            "exactly one end token across the whole repeat"
+        );
     }
 
     #[test]

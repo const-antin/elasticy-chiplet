@@ -171,8 +171,15 @@ impl Module for RepeatStatic {
             let c = self.count[t].read();
             let last = c + 1 >= cfg.num_repeats;
             let (out_st, out_end) = if last { (*st, *end) } else { (0, 0) };
+            // See `MetaUnit`'s `RepeatStatic`: only the last copy of a repeated
+            // read-back token may deallocate its stream (dfsim's
+            // `ref_message_for_repeat`).
+            let out_data = match d {
+                Data::Ref(r) => Data::Ref((r.0, if last { r.1 } else { false })),
+                other => other.clone(),
+            };
             self.out.enq(
-                ChannelMessage::inner(d.clone(), out_st, out_end, *t_st, msg.id).with_thread(t),
+                ChannelMessage::inner(out_data, out_st, out_end, *t_st, msg.id).with_thread(t),
             );
             if last {
                 self.count[t].write(0);
