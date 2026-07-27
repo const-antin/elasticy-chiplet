@@ -5,7 +5,7 @@
       "dst_ct": "ComputeType_PMU",
       "dst_pid": 1,
       "corr_key": null,
-      "channel_id": "ChannelID { id: 12598 }",
+      "channel_id": "ChannelID { id: 90 }",
       "src_gid": 0,
       "dst_gid": 1
     },
@@ -14,7 +14,7 @@
       "dst_ct": "ComputeType_PMU",
       "dst_pid": 0,
       "corr_key": null,
-      "channel_id": "ChannelID { id: 12604 }",
+      "channel_id": "ChannelID { id: 116 }",
       "src_gid": 1,
       "dst_gid": 1
     },
@@ -23,7 +23,7 @@
       "dst_ct": "ComputeType_MMU",
       "dst_pid": 0,
       "corr_key": null,
-      "channel_id": "ChannelID { id: 12605 }",
+      "channel_id": "ChannelID { id: 117 }",
       "src_gid": 1,
       "dst_gid": 8
     },
@@ -32,7 +32,7 @@
       "dst_ct": "ComputeType_PMU",
       "dst_pid": 1,
       "corr_key": null,
-      "channel_id": "ChannelID { id: 12599 }",
+      "channel_id": "ChannelID { id: 91 }",
       "src_gid": 2,
       "dst_gid": 3
     },
@@ -41,7 +41,7 @@
       "dst_ct": "ComputeType_PMU",
       "dst_pid": 0,
       "corr_key": null,
-      "channel_id": "ChannelID { id: 12606 }",
+      "channel_id": "ChannelID { id: 118 }",
       "src_gid": 3,
       "dst_gid": 3
     },
@@ -50,7 +50,7 @@
       "dst_ct": "ComputeType_MMU",
       "dst_pid": 1,
       "corr_key": null,
-      "channel_id": "ChannelID { id: 12607 }",
+      "channel_id": "ChannelID { id: 119 }",
       "src_gid": 3,
       "dst_gid": 8
     },
@@ -59,7 +59,7 @@
       "dst_ct": "ComputeType_PMU",
       "dst_pid": 1,
       "corr_key": null,
-      "channel_id": "ChannelID { id: 12600 }",
+      "channel_id": "ChannelID { id: 106 }",
       "src_gid": 4,
       "dst_gid": 5
     },
@@ -68,7 +68,7 @@
       "dst_ct": "ComputeType_PMU",
       "dst_pid": 0,
       "corr_key": null,
-      "channel_id": "ChannelID { id: 12608 }",
+      "channel_id": "ChannelID { id: 120 }",
       "src_gid": 5,
       "dst_gid": 5
     },
@@ -77,7 +77,7 @@
       "dst_ct": "ComputeType_MMU",
       "dst_pid": 2,
       "corr_key": null,
-      "channel_id": "ChannelID { id: 12609 }",
+      "channel_id": "ChannelID { id: 121 }",
       "src_gid": 5,
       "dst_gid": 8
     },
@@ -86,7 +86,7 @@
       "dst_ct": "ComputeType_PMU",
       "dst_pid": 1,
       "corr_key": null,
-      "channel_id": "ChannelID { id: 12601 }",
+      "channel_id": "ChannelID { id: 107 }",
       "src_gid": 6,
       "dst_gid": 7
     },
@@ -95,7 +95,7 @@
       "dst_ct": "ComputeType_PMU",
       "dst_pid": 0,
       "corr_key": null,
-      "channel_id": "ChannelID { id: 12610 }",
+      "channel_id": "ChannelID { id: 122 }",
       "src_gid": 7,
       "dst_gid": 7
     },
@@ -104,7 +104,7 @@
       "dst_ct": "ComputeType_MMU",
       "dst_pid": 3,
       "corr_key": null,
-      "channel_id": "ChannelID { id: 12611 }",
+      "channel_id": "ChannelID { id: 123 }",
       "src_gid": 7,
       "dst_gid": 8
     },
@@ -113,7 +113,7 @@
       "dst_ct": "ComputeType_PMU",
       "dst_pid": 1,
       "corr_key": null,
-      "channel_id": "ChannelID { id: 12612 }",
+      "channel_id": "ChannelID { id: 124 }",
       "src_gid": 8,
       "dst_gid": 9
     },
@@ -122,7 +122,7 @@
       "dst_ct": "ComputeType_PMU",
       "dst_pid": 1,
       "corr_key": null,
-      "channel_id": "ChannelID { id: 12613 }",
+      "channel_id": "ChannelID { id: 125 }",
       "src_gid": 8,
       "dst_gid": 10
     },
@@ -131,7 +131,7 @@
       "dst_ct": "ComputeType_PMU",
       "dst_pid": 0,
       "corr_key": null,
-      "channel_id": "ChannelID { id: 12614 }",
+      "channel_id": "ChannelID { id: 128 }",
       "src_gid": 9,
       "dst_gid": 9
     },
@@ -140,7 +140,7 @@
       "dst_ct": "ComputeType_IO",
       "dst_pid": 0,
       "corr_key": null,
-      "channel_id": "ChannelID { id: 12602 }",
+      "channel_id": "ChannelID { id: 109 }",
       "src_gid": 9,
       "dst_gid": 11
     },
@@ -149,7 +149,7 @@
       "dst_ct": "ComputeType_PMU",
       "dst_pid": 0,
       "corr_key": null,
-      "channel_id": "ChannelID { id: 12615 }",
+      "channel_id": "ChannelID { id: 129 }",
       "src_gid": 10,
       "dst_gid": 10
     },
@@ -158,7 +158,7 @@
       "dst_ct": "ComputeType_IO",
       "dst_pid": 0,
       "corr_key": null,
-      "channel_id": "ChannelID { id: 12603 }",
+      "channel_id": "ChannelID { id: 110 }",
       "src_gid": 10,
       "dst_gid": 12
     }
