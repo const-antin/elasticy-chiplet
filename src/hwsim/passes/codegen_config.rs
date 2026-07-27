@@ -84,6 +84,16 @@ pub fn closes_bufferize_token_loop(
     false
 }
 
+/// Port index meaning "this port is not connected".
+///
+/// `port_assignment` only assigns a lane to a channel that actually occupies
+/// one, so a value nothing consumes (the graph's final sink) has no lane. The
+/// PMU and IO collectors already fall back to this sentinel; the compute
+/// collector used to panic instead. Units treat an out-of-range port as
+/// unconnected and discard the value (`ScalarUnit::out_ready`,
+/// `MemoryUnit::port`).
+pub const RESERVED_NEIGHBOR_PORT: u32 = 4;
+
 pub fn collect_meta_cfg_for_group(
     nodes: &Vec<Box<dyn Node>>, node_ids: &[usize],
     ch_k: &HashMap<ChannelID,u32>,      // node OUTPUT lanes (producer output ports)
@@ -651,21 +661,21 @@ pub fn collect_compute_cfg_for_group(
             let opc = opcode_tok(&u.func.operations[0].0).to_string();
             if n.get_inputs().len() == 1 {
                 let ii = *in_lane.get(&u.get_inputs()[0]).expect("port missing") as i32;
-                let oo = *ch_k.get(&u.get_outputs()[0]).expect("port missing") as i32;
+                let oo = ch_k.get(&u.get_outputs()[0]).copied().unwrap_or(RESERVED_NEIGHBOR_PORT) as i32;
                 let constant = extract_constant_from_typeless(&u.func);
                 m.insert(id, ComputeCfg::UnaryMap{ opc_tok: opc, input_idx: ii, output_idx: oo, constant: constant });
                 continue;
             } else if n.get_inputs().len() == 2 {
                 let i0 = *in_lane.get(&u.get_inputs()[0]).expect("port missing") as i32;
                 let i1 = *in_lane.get(&u.get_inputs()[1]).expect("port missing") as i32;
-                let oo = *ch_k.get(&u.get_outputs()[0]).expect("port missing") as i32;
+                let oo = ch_k.get(&u.get_outputs()[0]).copied().unwrap_or(RESERVED_NEIGHBOR_PORT) as i32;
                 m.insert(id, ComputeCfg::BinaryMap{ opc_tok: opc, input_idx: [i0,i1], output_idx: oo });
                 continue;
             }
         }
         if let Some(a) = n.as_any().downcast_ref::<nodes::Accum>() {
             let ii = *in_lane.get(&a.get_inputs()[0]).expect("port missing") as i32;
-            let oo = *ch_k.get(&a.get_outputs()[0]).expect("port missing") as i32;
+            let oo = ch_k.get(&a.get_outputs()[0]).copied().unwrap_or(RESERVED_NEIGHBOR_PORT) as i32;
             let opc = opcode_tok(&a.fold.operations[0].0).to_string();
             m.insert(id, ComputeCfg::Accum{ opc_tok: opc, rank: a.rank as u32, input_idx: ii, output_idx: oo });
             continue;
@@ -673,8 +683,8 @@ pub fn collect_compute_cfg_for_group(
         if let Some(abt) = n.as_any().downcast_ref::<nodes::AccumBigTile>() {
             let main_i = *in_lane.get(&abt.get_inputs()[0]).expect("port missing") as i32;
             let part_i = *in_lane.get(&abt.get_inputs()[1]).expect("port missing") as i32;
-            let part_o = *ch_k.get(&abt.get_outputs()[0]).expect("port missing") as i32;
-            let sum_o  = *ch_k.get(&abt.get_outputs()[1]).expect("port missing") as i32;
+            let part_o = ch_k.get(&abt.get_outputs()[0]).copied().unwrap_or(RESERVED_NEIGHBOR_PORT) as i32;
+            let sum_o  = ch_k.get(&abt.get_outputs()[1]).copied().unwrap_or(RESERVED_NEIGHBOR_PORT) as i32;
             let opc = opcode_tok(&abt.fold.operations[0].0).to_string();
             m.insert(id, ComputeCfg::AccumBigTile{
                 opc_tok: opc, rank: abt.rank as u32,

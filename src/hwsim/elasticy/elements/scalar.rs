@@ -121,13 +121,28 @@ impl ScalarUnit {
         self.started.borrow_mut()[t] = true;
     }
 
+    /// Whether a configured output lane can accept a value.
+    ///
+    /// An out-of-range index means the port is **unconnected**:
+    /// `codegen_config` emits `reserved_neighbor_port` (== `NUM_PORTS`) for a
+    /// channel nothing consumes, which is what the graph's final sink looks
+    /// like. Such a port never backpressures -- the value is simply dropped
+    /// (see `emit`), matching `Egress`'s drain-on-unmapped-target.
+    fn out_ready(&self, idx: usize) -> bool {
+        self.outputs.get(idx).map(|o| o.not_full()).unwrap_or(true)
+    }
+
     fn emit(&self, t: ThreadId, out_idx: usize, msg: ChannelMessage) {
         if let ChannelMessageBody::Inner((_, _, end, _)) = &msg.body {
             if *end == 1 {
                 self.end_seen[t].write(true);
             }
         }
-        self.outputs[out_idx].enq(msg);
+        // End-of-stream bookkeeping happens above regardless, so an unconnected
+        // port still terminates properly; only the payload is discarded.
+        if let Some(out) = self.outputs.get(out_idx) {
+            out.enq(msg);
+        }
     }
 }
 
@@ -165,11 +180,11 @@ impl Module for ScalarUnit {
         match cfg {
             ReconfigurableComputeUnitConfig::UnaryMap(c) => {
                 let inp = &self.inputs[c.input_idx];
-                let out = &self.outputs[c.output_idx];
+                let out_ready = self.out_ready(c.output_idx);
                 let buf = inp.buffered();
                 let head = head_per_thread(&buf);
                 let mut avail = Availability::none();
-                if out.not_full() {
+                if out_ready {
                     for t in 0..NUM_THREADS {
                         if let Some(i) = head[t] {
                             if matches!(buf[i].body, ChannelMessageBody::Inner(_)) {
@@ -199,13 +214,13 @@ impl Module for ScalarUnit {
             ReconfigurableComputeUnitConfig::BinaryMap(c) => {
                 let a = &self.inputs[c.input_idx[0]];
                 let b = &self.inputs[c.input_idx[1]];
-                let out = &self.outputs[c.output_idx];
+                let out_ready = self.out_ready(c.output_idx);
                 let buf_a = a.buffered();
                 let buf_b = b.buffered();
                 let head_a = head_per_thread(&buf_a);
                 let head_b = head_per_thread(&buf_b);
                 let mut avail = Availability::none();
-                if out.not_full() {
+                if out_ready {
                     for t in 0..NUM_THREADS {
                         if head_a[t].is_some() && head_b[t].is_some() {
                             avail.set(t);
@@ -239,14 +254,14 @@ impl Module for ScalarUnit {
             }
             ReconfigurableComputeUnitConfig::Accum(c) => {
                 let inp = &self.inputs[c.input_idx];
-                let out = &self.outputs[c.output_idx];
+                let out_ready = self.out_ready(c.output_idx);
                 let buf = inp.buffered();
                 let head = head_per_thread(&buf);
                 let mut avail = Availability::none();
                 for t in 0..NUM_THREADS {
                     if let Some(i) = head[t] {
                         if let ChannelMessageBody::Inner((Data::Tile(_), st, _, _)) = &buf[i].body {
-                            if *st < c.rank || out.not_full() {
+                            if *st < c.rank || out_ready {
                                 avail.set(t);
                             }
                         }
@@ -292,5 +307,63 @@ impl Module for ScalarUnit {
 
     fn name(&self) -> &str {
         "ScalarUnit"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hwsim::elasticy::configs::{Opcode, UnaryMapConfig};
+    use crate::hwsim::elasticy::types::{ComputeType, Data, StreamID, Tile};
+    use bsv_runtime::{Commit, Simulation};
+
+    fn gid() -> GlobalPortID {
+        GlobalPortID {
+            sid: StreamID { id: 0, compute_type: ComputeType::CU },
+            pid: 0,
+        }
+    }
+
+    /// `codegen_config` emits `reserved_neighbor_port` (== `NUM_PORTS`) as the
+    /// output lane of a compute node whose result nothing consumes -- the
+    /// graph's final sink. Such a port must be treated as unconnected and its
+    /// value discarded, not indexed into the physical port array.
+    #[test]
+    fn unconnected_output_port_is_discarded_not_indexed() {
+        let mut sim = Simulation::new();
+        let inputs: Vec<_> = (0..NUM_PORTS).map(|_| sim.fifo::<ChannelMessage>()).collect();
+        let outputs: Vec<_> = (0..NUM_PORTS).map(|_| sim.fifo::<ChannelMessage>()).collect();
+        let unit = Rc::new(ScalarUnit::new(
+            std::array::from_fn(|_| sim.reg::<Option<Tile>>(None)),
+            std::array::from_fn(|_| sim.reg(false)),
+            inputs.clone(),
+            outputs.clone(),
+            gid(),
+        ));
+        unit.reconfigure(Some(ReconfigurableComputeUnitConfig::UnaryMap(UnaryMapConfig {
+            opc: Opcode::Id,
+            input_idx: 0,
+            output_idx: NUM_PORTS, // nothing consumes this node's result
+        })));
+        sim.add_module(unit.clone());
+
+        inputs[0].enq(ChannelMessage::inner(
+            Data::Tile(Tile::from_scalar(7)),
+            0,
+            1,
+            0,
+            gid(),
+        ));
+        inputs[0].commit();
+        sim.run(5);
+
+        assert!(
+            !inputs[0].not_empty(),
+            "the input must still be consumed even though the result has nowhere to go"
+        );
+        assert!(
+            outputs.iter().all(|o| !o.not_empty()),
+            "no physical port should carry the discarded result"
+        );
     }
 }

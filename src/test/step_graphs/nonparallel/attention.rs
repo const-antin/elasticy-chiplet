@@ -1,5 +1,7 @@
 #[cfg(test)]
 mod attention_tests {
+	use crate::{hwsim::passes::placer, test::step_graphs::nonparallel::pb_to_rustsim};
+
 	macro_rules! dfsim_test {
 		($name:ident, $pb:expr) => {
 			#[test]
@@ -17,4 +19,22 @@ mod attention_tests {
 	dfsim_test!(parse_full_decode_unstitched_attention_tile_d_512, "../examples/full_decode_unstitched/tile_d_512/full_attention_tile_d_512.pb");
 	dfsim_test!(parse_simple_decode_unstitched_attention_layernorm_tile_d_32, "../examples/simple_decode_unstitched/tile_d_32/attention_layernorm_tile_d_32.pb");
 	dfsim_test!(parse_simple_decode_unstitched_attention_layernorm_tile_d_512, "../examples/simple_decode_unstitched/tile_d_512/attention_layernorm_tile_d_512.pb");
+
+	#[test]
+	fn rustsim_instantiator_simple_tile_d_32() {
+		let pb_path = "../examples/simple_decode_unstitched/tile_d_32/attention_layernorm_tile_d_32.pb";
+		pb_to_rustsim(pb_path, 20_000, Some(placer::default_fabric()));
+	}
+
+	#[test]
+	fn rustsim_instantiator_simple_tile_d_512() {
+		let pb_path = "../examples/simple_decode_unstitched/tile_d_512/attention_layernorm_tile_d_512.pb";
+		pb_to_rustsim(pb_path, 20_000, Some(placer::default_fabric()));
+	}
+
+	#[test]
+	fn rustsim_instantiator_full_tile_d_32() {
+		let pb_path = "../examples/full_decode_unstitched/tile_d_32/full_attention_tile_d_32.pb";
+		pb_to_rustsim(pb_path, 20_000, Some(placer::default_fabric()));
+	}
 }
