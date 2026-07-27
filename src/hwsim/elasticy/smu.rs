@@ -625,7 +625,14 @@ impl Module for Pmu {
                                     *token_st,
                                     t_st_in,
                                 );
-                                st.reading.push_back((tile, tstop, tend, t_st_out));
+                                // One end token for the whole replay, not one per
+                                // pass — same guard the parallel path applies
+                                // above. Leaking an end on a non-final pass makes
+                                // the consumer believe the stream finished, so it
+                                // terminates early and stops draining, and
+                                // everything still pushing into it deadlocks.
+                                let end_out = if dealloc { tend } else { 0 };
+                                st.reading.push_back((tile, tstop, end_out, t_st_out));
                             }
                         }
                     }
@@ -931,6 +938,79 @@ mod tests {
             accum_reduces_t_st_level: false,
             token_promotes_t_st_level: false,
             passthrough: false,
+        }
+    }
+
+    #[test]
+    /// A `self_loop_repeat` replay must emit exactly ONE end token for the whole
+    /// stream, not one per pass — a premature end makes the consumer think the
+    /// stream finished, terminate early, and stop draining, which deadlocks
+    /// everything still trying to push into it.
+    ///
+    /// The parallel read-back path already guards this (`end_out = if dealloc {
+    /// tend } else { 0 }`); this covers the non-parallel path (`parallel: None`),
+    /// which is what real Bufferize configs like swiglu's g19 use.
+    fn non_parallel_repeat_emits_one_end_token_not_one_per_pass() {
+        let mut sim = Simulation::new();
+        let data_in = sim.fifo::<ChannelMessage>();
+        let token_in = sim.fifo::<ChannelMessage>();
+        let data_out = sim.fifo::<ChannelMessage>();
+        let token_out = sim.fifo::<ChannelMessage>();
+        let pmu = Rc::new(Pmu::new(
+            gid(),
+            data_in.clone(),
+            token_in.clone(),
+            data_out.clone(),
+            token_out.clone(),
+        ));
+        let mut c = cfg();
+        c.self_loop_repeat = 2; // replay the buffered stream twice
+        c.parallel = None; // non-parallel read-back path
+        pmu.reconfigure(Some(c));
+        sim.add_module(pmu.clone());
+
+        for (i, (st, end)) in [(0u8, 0u8), (0, 0), (1, 1)].iter().enumerate() {
+            data_in.enq(ChannelMessage::inner(
+                Data::Tile(Tile::from_scalar(i as i64)),
+                *st,
+                *end,
+                0,
+                gid(),
+            ));
+            data_in.commit();
+            sim.run(2);
+        }
+        assert!(token_out.not_empty(), "token emitted on rank boundary");
+        let tok = token_out.first();
+        token_out.deq();
+        token_out.commit();
+
+        token_in.enq(tok);
+        token_in.commit();
+
+        let d = data_out.clone();
+        let mut seen = Vec::new();
+        for _ in 0..60 {
+            sim.run(1);
+            if d.not_empty() {
+                seen.push(d.first());
+                d.deq();
+                d.commit();
+            }
+        }
+        assert_eq!(seen.len(), 6, "two passes over a 3-tile stream");
+        let ends = seen
+            .iter()
+            .filter(|m| matches!(&m.body, ChannelMessageBody::Inner((_, _, e, _)) if *e != 0))
+            .count();
+        assert_eq!(
+            ends, 1,
+            "exactly one end token for the whole replay, got {} (one per pass)",
+            ends
+        );
+        // And it must be the very last flit, not the end of the first pass.
+        if let ChannelMessageBody::Inner((_, _, e, _)) = &seen[5].body {
+            assert_eq!(*e, 1, "the end token lands on the final flit");
         }
     }
 
