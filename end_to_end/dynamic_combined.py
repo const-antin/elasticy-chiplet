@@ -156,10 +156,6 @@ def run_dynamic_layer(model_name: str, scale_seq=1, is_small=False) -> ResultDic
     tile_seq_len = 32
     cache_row_offset_tiled = maxN // tile_seq_len
 
-    # ====== Tile config ======
-    tile_b = 16  # during QKV generation
-    hidden_dim_tile = 64
-
     # ====== Input config ======
     batch = 64
     par_factor = 4
@@ -176,6 +172,10 @@ def run_dynamic_layer(model_name: str, scale_seq=1, is_small=False) -> ResultDic
     cos = torch.randn(batch, 1, model_config.head_dim)
     sin = torch.randn(batch, 1, model_config.head_dim)
     # cos, sin
+
+    # ====== Tile config ======
+    tile_b = batch // par_factor  # during QKV generation
+    hidden_dim_tile = 64
 
     # ====== Data Creation ======
     k_cache = torch.zeros(batch, maxN, model_config.num_kv_heads, model_config.head_dim)
@@ -209,7 +209,7 @@ def run_dynamic_layer(model_name: str, scale_seq=1, is_small=False) -> ResultDic
 
     # ---- Time multiplexing config ----
     n_par_region = 32  # 64
-    round_N = 1
+    round_N = 8
     tile_F = 48
 
     expert_per_region = model_config.n_routed_experts // n_par_region
@@ -337,10 +337,12 @@ def run_dynamic_layer(model_name: str, scale_seq=1, is_small=False) -> ResultDic
                 )
 
             # ====== Input Generation ======
-            # 4 x [1,1,1] (tile: [16,HID])
+            # par_factor x [1,1,1] (tile: [tile_b,HID])
             par_inputs = [
                 OffChipLoad(
-                    underlying=input_tensor[i * 16 : (i + 1) * 16, :],  # [16, HID]
+                    underlying=input_tensor[
+                        i * tile_b : (i + 1) * tile_b, :
+                    ],  # [16, HID]
                     stride=(1, 1),
                     out_shape_tiled=(1, 1),
                     tile_row=tile_b,
@@ -356,8 +358,8 @@ def run_dynamic_layer(model_name: str, scale_seq=1, is_small=False) -> ResultDic
 
             # [Layer Norm (RMS Norm)]
             # [B,HID] => [B,HID]
-            # input:  4 x [1,1,1] (tile: [16,HID])
-            # output: 4 x [1,1,1] (tile: [16,HID])
+            # input:  par_factor x [1,1,1] (tile: [tile_b,HID])
+            # output: par_factor x [1,1,1] (tile: [tile_b,HID])
             input_layer_norm = rms_norm(
                 step_graph,
                 par_inputs,
@@ -367,10 +369,10 @@ def run_dynamic_layer(model_name: str, scale_seq=1, is_small=False) -> ResultDic
 
             # [QKV Gen]
             # [B,HID] => [B,N_HEAD,HEAD]
-            # input:      4 x [1,1,1] (tile: [16,HID])
-            # output: (q) 4 x [1,16,1,1] (tile: [N_HEAD,HEAD])
-            #         (k) 4 x [1,16,1,1] (tile: [N_KV_HEAD,HEAD])
-            #         (v) 4 x [1,16,1,1] (tile: [N_KV_HEAD,HEAD])
+            # input:      par_factor x [1,1,1] (tile: [tile_b,HID])
+            # output: (q) par_factor x [1,tile_b,1,1] (tile: [N_HEAD,HEAD])
+            #         (k) par_factor x [1,tile_b,1,1] (tile: [N_KV_HEAD,HEAD])
+            #         (v) par_factor x [1,tile_b,1,1] (tile: [N_KV_HEAD,HEAD])
             q, k, v = qkv_gen(
                 step_graph=step_graph,
                 inputs=input_layer_norm,
@@ -385,18 +387,18 @@ def run_dynamic_layer(model_name: str, scale_seq=1, is_small=False) -> ResultDic
 
             # [QKV Gen => Attention]
             # [B,N_HEAD,HEAD] => [B,N_HEAD,HEAD]
-            # input:  (q) 4 x [1,16,1,1] (tile: [N_HEAD,HEAD])
-            #         (k) 4 x [1,16,1,1] (tile: [N_KV_HEAD,HEAD])
-            #         (v) 4 x [1,16,1,1] (tile: [N_KV_HEAD,HEAD])
-            # output: (q) 1 x [1,64,N_KV_HEAD] (tile: [Q_PER_KV_HEAD, HEAD])
-            #         (k) 1 x [1,64,N_KV_HEAD] (tile: [1, HEAD])
-            #         (v) 1 x [1,64,N_KV_HEAD] (tile: [1, HEAD])
+            # input:  (q) par_factor x [1,tile_b,1,1] (tile: [N_HEAD,HEAD])
+            #         (k) par_factor x [1,tile_b,1,1] (tile: [N_KV_HEAD,HEAD])
+            #         (v) par_factor x [1,tile_b,1,1] (tile: [N_KV_HEAD,HEAD])
+            # output: (q) 1 x [1,B,N_KV_HEAD] (tile: [Q_PER_KV_HEAD, HEAD])
+            #         (k) 1 x [1,B,N_KV_HEAD] (tile: [1, HEAD])
+            #         (v) 1 x [1,B,N_KV_HEAD] (tile: [1, HEAD])
             merged_q, merged_k, merged_v = qkv_gen_attention(
                 step_graph, q, k, v, model_config
             )
 
             # [Attention]
-            # [64,N_HEAD,HEAD] => [64,N_HEAD,HEAD] => [64,N_HEAD,HEAD,
+            # [B,N_HEAD,HEAD] => [B,N_HEAD,HEAD] => [B,N_HEAD,HEAD]
             # in : (q) 1 x [1,B,N_KV_HEAD] (tile: [Q_PER_KV_HEAD, HEAD])
             #      (k) 1 x [1,B,N_KV_HEAD] (tile: [1, HEAD])
             #      (v) 1 x [1,B,N_KV_HEAD] (tile: [1, HEAD])
@@ -418,7 +420,7 @@ def run_dynamic_layer(model_name: str, scale_seq=1, is_small=False) -> ResultDic
                 idx=torch.arange(batch, dtype=torch.int64).to(torch.uint64),
                 seq_len=seq_len_tiled.to(torch.uint64),
                 offset=offset.to(torch.uint64),
-                par_factor=4,
+                par_factor=par_factor,
                 metadata_fifo_depth=sim_config["metadata_fifo_depth"],
                 cache_write_back_fifo_depth=sim_config["cache_write_back_fifo_depth"],
                 cache_row_offset_tiled=cache_row_offset_tiled,

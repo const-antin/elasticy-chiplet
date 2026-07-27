@@ -1,7 +1,10 @@
 from typing import Dict
 from networkx import MultiDiGraph
 
-from end_to_end.attention.flashattn import build_flashattn_graph
+from end_to_end.attention.flashattn import (
+    build_flashattn_graph,
+    build_flashattn_graph_unpar,
+)
 from rewrite.broadcast import infer_broadcast
 from sim import HBMConfig, SimConfig, serialize, simulate
 from step_py.ops import *
@@ -198,3 +201,115 @@ def build_static_par(
         output_list.append(output_stream)
 
     return output_list
+
+
+def build_static(
+    step_graph: MultiDiGraph,
+    model_config: BaseModelConfig,
+    query: Union[
+        StepOps, Tuple[StepOps, int]
+    ],  # [1,B,N_KV_HEAD] (tile: [Q_PER_KV_HEAD, head_dim])
+    # [B*query_per_kvhead, D] (query_per_kvhead = 4 for Qwen, 8 for Mixtral)
+    key: torch.Tensor,  # [B, D]
+    value: torch.Tensor,  # [B, D]
+    k_cache: torch.Tensor,  # [B * N, D]
+    v_cache: torch.Tensor,  # [B * N, D]
+    idx: torch.Tensor,  # [B]
+    seq_len: torch.Tensor,  # [B]
+    offset: torch.Tensor,  # [B]
+    metadata_fifo_depth: int,
+    cache_write_back_fifo_depth: int,
+    cache_row_offset_tiled: int,  # N
+    tile_N: int,
+    compute_bw: Dict[str, int],
+    mock_bf16: bool = False,
+    par_dispatch: int = 1,
+    channel_dict: Dict[int, int] = {},
+) -> Union[StepOps, Tuple[StepOps, int]]:
+    B = idx.shape[0]
+    query_per_kvhead = model_config.query_per_kvhead
+    head_dim = model_config.head_dim
+
+    # ------------ Stage 1: Load the query, key, value, metadata ------------
+    # output shape: [1, B, n_kv_head] (tile: [query_per_kvhead, D])
+    load_q = query
+
+    # output shape: [1, B, n_kv_head] (tile: [1, D])
+    load_k = key
+
+    # output shape: [1, B, n_kv_head] (tile: [1, D])
+    load_v = value
+
+    # output shape: [1, B] (tile: [1,1])
+    load_idx = MetadataGen(
+        tensor=idx,
+    )
+
+    # output shape: [1, B] (tile: [1,1])
+    load_seq_len = MetadataGen(
+        tensor=seq_len,
+    )
+
+    # output shape: [1, B] (tile: [1,1])
+    load_offset = MetadataGen(
+        tensor=offset,
+    )
+
+    # ------------ Stage 2: Generate control data for parallelization ------------
+    # Don't need it for static parallelization
+
+    # ------------ Stage 3: Partition data to parallelize ------------
+    # input stream shape:   [1, B, n_kv_head] (tile: [query_per_kvhead, D])
+    #                  =>   [B, n_kv_head] (tile: [query_per_kvhead, D])
+    partition_query = Flatten(step_graph, load_q, 1, 2)
+
+    # input stream shape:   [1, B, n_kv_head] (tile: [1, D])
+    #                  =>   [B, n_kv_head] (tile: [1, D])
+    partition_key = Flatten(step_graph, load_k, 1, 2)
+
+    # input stream shape:   [1, B, n_kv_head] (tile: [1, D])
+    #       (after flatten) [B, n_kv_head]    (tile: [1, D])
+    partition_value = Flatten(step_graph, load_v, 1, 2)
+
+    # input stream shape:   [1, B] (tile: [1, 1])
+    #       (after flatten) [B]    (tile: [1, 1])
+    partition_idx = Flatten(graph=step_graph, input=load_idx, min_rank=0, max_rank=1)
+
+    # input stream shape:   [1, B] (tile: [1, 1])
+    #       (after flatten) [B]    (tile: [1, 1])
+    partition_seq_len = Flatten(
+        graph=step_graph, input=load_seq_len, min_rank=0, max_rank=1
+    )
+
+    # input stream shape:   [1, B] (tile: [1, 1])
+    #       (after flatten) [B]    (tile: [1, 1])
+    partition_offset = Flatten(
+        graph=step_graph, input=load_offset, min_rank=0, max_rank=1
+    )
+
+    # It returns the output stream of RandomOffChipLoad reading the K cache and
+    # the output stream for the attentio output
+    # We ignore the k_cache output as we're doing static parallelization.
+    # The k_cache is connected to a node, so this won't result into disconnected receiver
+    _, output_stream = build_flashattn_graph_unpar(
+        par_region_idx=0,
+        step_graph=step_graph,
+        model_config=model_config,
+        query=partition_query,  # [B//par_factor, num_kv_heads] (tile: [query_per_kvhead,D])
+        key=partition_key,  # [B//par_factor,num_kv_heads]    (tile: [1,D])
+        value=partition_value,  # [B//par_factor,num_kv_heads]    (tile: [1,D])
+        k_cache_underlying=k_cache,
+        v_cache_underlying=v_cache,
+        idx_metadata=partition_idx,
+        seq_len_metadata=partition_seq_len,
+        offset_metadata=partition_offset,
+        cache_row_offset_tiled=cache_row_offset_tiled,
+        tile_N=tile_N,
+        cache_write_back_fifo_depth=cache_write_back_fifo_depth,
+        par_dispatch=par_dispatch,
+        mock_bf16=mock_bf16,
+        compute_bw=compute_bw,
+        channel_dict=channel_dict,
+    )
+
+    return output_stream

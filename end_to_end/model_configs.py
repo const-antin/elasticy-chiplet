@@ -84,3 +84,35 @@ class Mixtral8x7B(BaseModelConfig):
     moe_inter_dim: int = (
         14336  # https://huggingface.co/mistralai/Mixtral-8x7B-Instruct-v0.1/blob/main/config.json#L11
     )
+
+
+@dataclass
+class Qwen1_5b(BaseModelConfig):
+    hidden_dim: int = 2048
+    head_dim: int = 128
+    num_heads: int = 16
+    num_kv_heads: int = 16
+    query_per_kvhead: int = 1  # Should be (num_heads / num_kv_heads)
+
+    n_routed_experts: int = 60
+    n_activated_experts: int = 4
+    dim: int = 2048
+    moe_inter_dim: int = (
+        1408  # https://huggingface.co/Qwen/Qwen1.5-MoE-A2.7B/blob/main/config.json
+    )
+
+
+@dataclass
+class SmallerQwen1_5b(BaseModelConfig):
+    hidden_dim: int = 2048 // 4
+    head_dim: int = 128 // 4
+    num_heads: int = 16
+    num_kv_heads: int = 16
+    query_per_kvhead: int = 1  # Should be (num_heads / num_kv_heads)
+
+    n_routed_experts: int = 60
+    n_activated_experts: int = 4
+    dim: int = 2048
+    moe_inter_dim: int = (
+        1408  # https://huggingface.co/Qwen/Qwen1.5-MoE-A2.7B/blob/main/config.json
+    )
