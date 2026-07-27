@@ -627,7 +627,7 @@ def call_ws_tile_mn_mk_gemm_reshape_dyn_tile(
                 False,  # logging
                 hbm_config,
                 sim_config,
-                "/home/ginasohn/step_tl/graph.pb",
+                "graph.pb",
             )
         else:
             assert isinstance(logging, str), "Logging must be a string path"
@@ -636,15 +636,15 @@ def call_ws_tile_mn_mk_gemm_reshape_dyn_tile(
                 True,  # logging
                 hbm_config,
                 sim_config,
-                "/home/ginasohn/step_tl/graph.pb",
+                "graph.pb",
                 logging,
             )
     elif simulate_rust == "serialize":
-        serialize(step_graph, "/home/ginasohn/step_tl/graph.pb", False)
+        serialize(step_graph, "graph.pb", False)
     elif simulate_rust == "hw_serialize":
         hw_serialize(
             step_graph,
-            "/home/ginasohn/step_tl/graph.pb",
+            "graph.pb",
             False,
             HWSimConfig(
                 hw_tile_size=16,

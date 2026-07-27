@@ -42,9 +42,9 @@ class Mixtral8x7b:
 def test_gemm_sweep():
     mock_bf16 = True
     # ------------ Model Configuration ------------
-    # model_config = SmallerMixtral()
+    model_config = SmallerMixtral()
     # model_config = TinyMixtral()
-    model_config = Mixtral8x7b()
+    # model_config = Mixtral8x7b()
 
     tile_Ns = [64, 16]  # For the batch dim (64)
     tile_Fs = [64]  # For the model_config.moe_inter_dim
@@ -52,7 +52,7 @@ def test_gemm_sweep():
     # ------------ Expert Indices ------------
     iter = 8
     layer = 10
-    expert_selection_file = f"/home/ginasohn/expert_routing/processed_mixtral/expr_per_layer/iter_{iter:03d}_layer_{layer:03d}.npz"
+    expert_selection_file = f"/home/gina/Desktop/research/expert_routing_data/processed_mixtral/expr_per_layer/iter_{iter:03d}_layer_{layer:03d}.npz"
     expert_indices_npz = np.load(expert_selection_file)
     expert_indices = torch.from_numpy(
         expert_indices_npz["data"]
@@ -84,7 +84,7 @@ def test_gemm_sweep():
                     input_tensor,
                     expert_indices,
                     model_config,
-                    "timing",
+                    "serialize",
                     False,
                     mock_bf16,
                     # logging=f"expert_par_gemm_n{tile_N}_f{tile_F}",
@@ -155,7 +155,7 @@ def test_gemm_sweep():
             results.append(dict_to_append)
 
             out_file = (
-                f"/home/ginasohn/step_tl/dyn_tiling/mixtral_{model_config.dim}_"
+                f"dyn_tiling/mixtral_{model_config.dim}_"
                 + f"{model_config.moe_inter_dim}_iter{iter:03d}_layer_{layer:03d}_"
                 + f"n{tile_N}_f{tile_F}_{time.strftime("%d%H%M%S")}.csv"
             )
@@ -188,9 +188,9 @@ def test_gemm_sweep():
 def test_gemm_dyn_tile():
     mock_bf16 = True
     # ------------ Model Configuration ------------
-    # model_config = SmallerMixtral()
+    model_config = SmallerMixtral()
     # model_config = TinyMixtral()
-    model_config = Mixtral8x7b()
+    # model_config = Mixtral8x7b()
 
     # tile_Ns = [64]  # For the batch dim (64)
     round_N = 1
@@ -199,7 +199,7 @@ def test_gemm_dyn_tile():
     # ------------ Expert Indices ------------
     iter = 8
     layer = 10
-    expert_selection_file = f"/home/ginasohn/expert_routing/processed_mixtral/expr_per_layer/iter_{iter:03d}_layer_{layer:03d}.npz"
+    expert_selection_file = f"/home/gina/Desktop/research/expert_routing_data/processed_mixtral/expr_per_layer/iter_{iter:03d}_layer_{layer:03d}.npz"
     expert_indices_npz = np.load(expert_selection_file)
     expert_indices = torch.from_numpy(
         expert_indices_npz["data"]
@@ -235,7 +235,7 @@ def test_gemm_dyn_tile():
             input_tensor,
             expert_indices,
             model_config,
-            "timing",  # "full",
+            "serialize",  # "full",
             False,
             mock_bf16,
             # logging=f"expert_par_gemm_dyn_tile_round_{round_N}_f{tile_F}",
@@ -313,7 +313,7 @@ def test_gemm_dyn_tile():
         results.append(dict_to_append)
 
         out_file = (
-            f"/home/ginasohn/step_tl/dyn_tiling/mixtral_{model_config.dim}_"
+            f"dyn_tiling/mixtral_{model_config.dim}_"
             + f"{model_config.moe_inter_dim}_round_{round_N}_iter{iter:03d}_layer_{layer:03d}_"
             + f"n_dyn_f{tile_F}_{time.strftime("%d%H%M%S")}.csv"
         )

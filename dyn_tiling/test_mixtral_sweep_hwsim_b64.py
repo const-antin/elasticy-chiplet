@@ -80,7 +80,7 @@ def test_gemm_revet_sweep():
             print(f"Running for tile_N: {tile_N}")
             # ------------ Output file ------------
             out_file = (
-                f"/home/ginasohn/step_tl/dyn_tiling/hwsim_mixtral_{model_config.dim}_"
+                f"dyn_tiling/hwsim_mixtral_{model_config.dim}_"
                 + f"{model_config.moe_inter_dim}_iter{iter:03d}_layer_{layer:03d}_"
                 + f"n{tile_N}_f{tile_F}_revet_{time.strftime("%d%H%M%S")}.csv"
             )
@@ -333,7 +333,7 @@ def test_gemm_dyn_tile():
         # results.append(dict_to_append)
 
         # out_file = (
-        #     f"/home/ginasohn/step_tl/dyn_tiling/hwsim_mixtral_{model_config.dim}_"
+        #     f"dyn_tiling/hwsim_mixtral_{model_config.dim}_"
         #     + f"{model_config.moe_inter_dim}_round_{round_N}_iter{iter:03d}_layer_{layer:03d}_"
         #     + f"n_dyn_f{tile_F}_{time.strftime("%m%d%H%M%S")}.csv"
         # )
