@@ -3,6 +3,7 @@ use std::fmt;
 
 use dam::channel::ChannelID;
 use rand::Rng;
+use rand::SeedableRng;
 use serde::{Deserialize, Serialize};
 
 use crate::hwsim::graph::nodes::Node;
@@ -1248,12 +1249,28 @@ fn biased_pick_group(
     }
 }
 
+/// The annealer's random source.
+///
+/// Defaults to `thread_rng`, so placement (and therefore every downstream
+/// simulation number) differs on every run. Set `HWSIM_PLACER_SEED` to a `u64`
+/// to make a run reproducible -- needed both for comparable measurements and
+/// for re-triggering a placement that exposed a bug.
+fn placer_rng() -> Box<dyn rand::RngCore> {
+    match std::env::var("HWSIM_PLACER_SEED").ok().and_then(|s| s.parse::<u64>().ok()) {
+        Some(seed) => {
+            println!("Placer seed: {} (HWSIM_PLACER_SEED)", seed);
+            Box::new(rand::rngs::StdRng::seed_from_u64(seed))
+        }
+        None => Box::new(rand::thread_rng()),
+    }
+}
+
 /// Run simulated annealing with custom configuration.
 /// Uses incremental cost evaluation and biased move selection.
 /// Includes cross-type "full swap" moves that co-optimize fabric layout.
 pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> PlacementResult {
     let start_time = std::time::Instant::now();
-    let mut rng = rand::thread_rng();
+    let mut rng = placer_rng();
     let mut fabric = problem.fabric.clone();
     let mut local_problem = problem.clone();
     let mut state = initial_placement(&local_problem);
@@ -1817,7 +1834,7 @@ pub fn anneal_co_optimize(
     config: &AnnealConfig,
 ) -> CoOptResult {
     let start_time = std::time::Instant::now();
-    let mut rng = rand::thread_rng();
+    let mut rng = placer_rng();
 
     let initial_fabric = problem.fabric.clone();
     let mut fabric = problem.fabric.clone();
@@ -2067,7 +2084,7 @@ pub fn multi_program_co_optimize(
     config: &AnnealConfig,
 ) -> MultiCoOptResult {
     let start_time = std::time::Instant::now();
-    let mut rng = rand::thread_rng();
+    let mut rng = placer_rng();
 
     let initial_fabric = fabric.clone();
     let mut fabric = fabric.clone();

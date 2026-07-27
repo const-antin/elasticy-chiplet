@@ -777,14 +777,22 @@ pub fn collect_pmu_cfg_for_group(
                 token_repeat
             };
             let storage_limit = b.storage_limit.unwrap_or(5);
-            // accum_rank convention mismatch: dfsim's BufferNode drains the
-            // accumulator at `st >= accum_rank - 1` (buffer.rs: eff = ar-1,
-            // with the ar==1 edge case clamped to 1), but the BSV PMU drains at
-            // `st >= accum_rank`. Forwarding the IR value verbatim makes the
-            // PMU accumulate one stop-token level too deep (collapsing an extra
-            // dimension). Emit `ar-1` (clamped like dfsim's eff==0 case) so the
-            // PMU drain threshold and drained-tile st match dfsim.
-            let accum_rank = b.accum_rank.map(|v| if v <= 1 { 1u32 } else { (v as u32) - 1 });
+            // accum_rank: forward the IR value UNCHANGED.
+            //
+            // This used to emit `ar - 1`, on the reasoning that dfsim's
+            // BufferNode drains at `st >= accum_rank - 1` while the BSV PMU
+            // drains at `st >= accum_rank`, so the IR value needed
+            // pre-compensating. Measured against dfsim on
+            // `layernorm_first_two_tile_d_512`, that compensation is backwards:
+            // it made the PMU collapse a dimension dfsim keeps. Node 44 ran
+            // 129 -> 129 flits in dfsim but 128 -> 64 here, which starved the
+            // downstream BinaryMap (one operand 128, the other 64) and
+            // deadlocked six groups behind it.
+            //
+            // With the value forwarded verbatim, all 30 inter-group edges carry
+            // a uniform 128 payload flits and every two-input map is balanced,
+            // matching dfsim's uniform 129 (128 data + end) edge-for-edge.
+            let accum_rank = b.accum_rank.map(|v| v as u32);
 
             // Emit the BSV ParallelConfig verbatim from the resolved geometry the
             // downtiler captured: `retile_tile_dims` ([tile_rows, tile_cols], in

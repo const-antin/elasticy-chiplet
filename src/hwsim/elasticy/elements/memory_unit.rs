@@ -44,6 +44,21 @@ pub struct MemoryUnit {
 }
 
 impl MemoryUnit {
+    /// Resolve a configured port index to a physical FIFO.
+    ///
+    /// `None` means the port is **unconnected**: `codegen_config.rs` emits
+    /// `reserved_neighbor_port` (== `NUM_PORTS`) for any channel that
+    /// `port_assignment` gave no lane to, which happens exactly when nothing in
+    /// the graph produces or consumes it. Indexing the port arrays with that
+    /// sentinel would panic.
+    fn port<'a>(
+        &self,
+        ports: &'a [Rc<Fifo<ChannelMessage>>],
+        idx: usize,
+    ) -> Option<&'a Rc<Fifo<ChannelMessage>>> {
+        ports.get(idx)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         id: GlobalPortID,
@@ -149,36 +164,44 @@ impl Module for MemoryUnit {
         // that port accepts. Ready immediately; tears down once the stream's
         // end token has been *emitted* downstream. The PMU store is bypassed.
         if cfg.passthrough {
-            let src = &self.inputs[cfg.data_input_idx];
-            if src.not_empty() {
-                self.passthrough_buf.borrow_mut().push_back(src.first());
-                src.deq();
-                *self.started.borrow_mut() = true;
+            if let Some(src) = self.port(&self.inputs, cfg.data_input_idx) {
+                if src.not_empty() {
+                    self.passthrough_buf.borrow_mut().push_back(src.first());
+                    src.deq();
+                    *self.started.borrow_mut() = true;
+                }
             }
-            let dst = &self.outputs[cfg.data_output_idx];
-            if dst.not_full() {
-                if let Some(msg) = self.passthrough_buf.borrow_mut().pop_front() {
-                    if let ChannelMessageBody::Inner((_, _, 1, _)) = &msg.body {
-                        self.end_seen.write(true);
+            match self.port(&self.outputs, cfg.data_output_idx) {
+                Some(dst) if !dst.not_full() => {}
+                port => {
+                    if let Some(msg) = self.passthrough_buf.borrow_mut().pop_front() {
+                        if let ChannelMessageBody::Inner((_, _, 1, _)) = &msg.body {
+                            self.end_seen.write(true);
+                        }
+                        if let Some(dst) = port {
+                            dst.enq(msg);
+                        }
                     }
-                    dst.enq(msg);
                 }
             }
             return;
         }
 
-        // Ingress: group-physical input ports -> PMU's fixed ports.
-        let data_in = &self.inputs[cfg.data_input_idx];
-        if data_in.not_empty() && self.pmu_data_in.not_full() {
-            self.pmu_data_in.enq(data_in.first());
-            data_in.deq();
-            *self.started.borrow_mut() = true;
+        // Ingress: group-physical input ports -> PMU's fixed ports. An
+        // unconnected port (see `port` above) simply never supplies anything.
+        if let Some(data_in) = self.port(&self.inputs, cfg.data_input_idx) {
+            if data_in.not_empty() && self.pmu_data_in.not_full() {
+                self.pmu_data_in.enq(data_in.first());
+                data_in.deq();
+                *self.started.borrow_mut() = true;
+            }
         }
-        let token_in = &self.inputs[cfg.token_input_idx];
-        if token_in.not_empty() && self.pmu_token_in.not_full() {
-            self.pmu_token_in.enq(token_in.first());
-            token_in.deq();
-            *self.started.borrow_mut() = true;
+        if let Some(token_in) = self.port(&self.inputs, cfg.token_input_idx) {
+            if token_in.not_empty() && self.pmu_token_in.not_full() {
+                self.pmu_token_in.enq(token_in.first());
+                token_in.deq();
+                *self.started.borrow_mut() = true;
+            }
         }
 
         // The PMU's own behavioural step (not separately registered with the
@@ -187,24 +210,31 @@ impl Module for MemoryUnit {
         // own module).
         self.pmu.eval();
 
-        // Egress: PMU's fixed ports -> group-physical output ports.
-        let data_out = &self.outputs[cfg.data_output_idx];
-        if self.pmu_data_out.not_empty() && data_out.not_full() {
-            let msg = self.pmu_data_out.first();
-            if let ChannelMessageBody::Inner((_, _, 1, _)) = &msg.body {
-                self.end_seen.write(true);
+        // Egress: PMU's fixed ports -> group-physical output ports. A stream
+        // whose port is unconnected is *discarded* rather than left to back up
+        // -- nothing in the graph consumes it, and holding it would deadlock the
+        // PMU behind a value no one will ever take. This matches `Egress`'s
+        // `None => src.deq()` drain for an unmapped target lane.
+        for (src, out_idx) in [
+            (&self.pmu_data_out, cfg.data_output_idx),
+            (&self.pmu_token_out, cfg.token_output_idx),
+        ] {
+            if !src.not_empty() {
+                continue;
             }
-            data_out.enq(msg);
-            self.pmu_data_out.deq();
-        }
-        let token_out = &self.outputs[cfg.token_output_idx];
-        if self.pmu_token_out.not_empty() && token_out.not_full() {
-            let msg = self.pmu_token_out.first();
-            if let ChannelMessageBody::Inner((_, _, 1, _)) = &msg.body {
-                self.end_seen.write(true);
+            match self.port(&self.outputs, out_idx) {
+                Some(dst) if !dst.not_full() => continue,
+                port => {
+                    let msg = src.first();
+                    if let ChannelMessageBody::Inner((_, _, 1, _)) = &msg.body {
+                        self.end_seen.write(true);
+                    }
+                    if let Some(dst) = port {
+                        dst.enq(msg);
+                    }
+                    src.deq();
+                }
             }
-            token_out.enq(msg);
-            self.pmu_token_out.deq();
         }
 
         // Passthrough: physical ports this PMU's own `BufferizeConfig`
@@ -301,6 +331,38 @@ mod tests {
         ));
         sim.add_module(mu.clone());
         (mu, inputs, outputs)
+    }
+
+    /// `codegen_config.rs` uses port index `NUM_PORTS` (its
+    /// `reserved_neighbor_port`) to mean "this port is not connected to
+    /// anything" -- emitted whenever a channel has no consumer and therefore no
+    /// lane from `port_assignment`. Such a port must be treated as unconnected,
+    /// not indexed into the physical port arrays.
+    #[test]
+    fn unconnected_port_index_is_tolerated() {
+        let mut sim = Simulation::new();
+        let (mu, inputs, outputs) = build(&mut sim);
+        let mut c = cfg();
+        c.token_output_idx = NUM_PORTS; // nothing consumes the token stream
+        mu.reconfigure(Some(c));
+
+        inputs[0].enq(ChannelMessage::inner(
+            Data::Tile(Tile::from_scalar(5)),
+            1,
+            1,
+            0,
+            gid(),
+        ));
+        inputs[0].commit();
+        sim.run(3);
+
+        // The unconnected token output is simply discarded; the connected data
+        // path must keep working rather than the unit panicking.
+        assert!(
+            outputs.iter().all(|o| !o.not_empty()),
+            "no physical port should carry the discarded token stream"
+        );
+        assert_eq!(mu.stored_streams(), 1, "the store still ran");
     }
 
     #[test]

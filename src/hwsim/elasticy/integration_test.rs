@@ -231,9 +231,12 @@ mod tests {
         assert!(deliver_count > 0, "Should have deliver events");
         eprintln!("Trace has {} inject and {} deliver events", inject_count, deliver_count);
 
-        // Run visualizer via Python
+        // Run visualizer via Python, locating the script relative to the current binary
+        let script_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tools")
+            .join("visualize_elasticy.py");
         let output = std::process::Command::new("python3")
-            .arg("/Users/konstantinhossfeld/git/kunle/hwsim-elasticy-v2-with-rebuttal/hwsim/tools/visualize_elasticy.py")
+            .arg(&script_path)
             .arg("--graph")
             .arg(dag_file.to_string_lossy().to_string())
             .arg("--trace")

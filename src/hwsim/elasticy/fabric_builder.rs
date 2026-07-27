@@ -3,7 +3,9 @@
 //! Converts MetaCfg/IOCfg/ComputeCfg/PMUCfg/MMUCfg to corresponding ReconfigurableAnyConfig variants.
 
 use std::collections::HashMap;
+use std::println;
 use std::rc::Rc;
+use crate::hwsim::elasticy::trace::Tracer;
 
 use bsv_runtime::Simulation;
 use crate::hwsim::elasticy::configs::{
@@ -21,7 +23,7 @@ use crate::hwsim::elasticy::configs::{
     Opcode, GemmNodeConfig,
 };
 use crate::hwsim::elasticy::groups::{Io3MetaConfig, Pmu3MetaComputeConfig, Matmul0Pre0PostConfig, MetaChain3Config, ComputeDirectConfig};
-use crate::hwsim::elasticy::types::{ComputeType, GlobalPortID};
+use crate::hwsim::elasticy::types::{ComputeType, GlobalPortID, Grid};
 use crate::hwsim::elasticy::fabric::Fabric;
 use crate::hwsim::elasticy::groups::{ComputeDirect, Io3Meta, Pmu3MetaCompute, Matmul0Pre0Post, MetaChain3};
 use crate::hwsim::elasticy::types::{Location, StreamID};
@@ -31,10 +33,82 @@ use crate::hwsim::graph::tile::SymTileDim;
 use crate::hwsim::passes::codegen_config::{
     MetaCfg, IOCfg, ComputeCfg, PMUCfg, MMUCfg, ParallelCfg,
 };
-use crate::hwsim::elasticy::params::{NUM_PORTS, REASSEMBLE_MAX_NUM_INPUTS, MAX_FANIN};
+use crate::hwsim::elasticy::params::{NUM_PORTS, REASSEMBLE_MAX_NUM_INPUTS, MAX_FANIN, NUM_IO_X, NUM_IO_Y, NUM_MMUS_X, NUM_MMUS_Y, NUM_PMUS_X, NUM_PMUS_Y, NUM_SCALAR_PCUS_X, NUM_SCALAR_PCUS_Y};
 use crate::hwsim::graph::nodes::Node;
 use crate::hwsim::passes::nodetype::NodeType;
+use crate::hwsim::passes::port_assignment;
 use dam::channel::ChannelID;
+
+/// A placed group's owning handle.
+///
+/// Each group is built with [`Rc::new_cyclic`] and its config-apply closure
+/// holds only a `Weak` back-reference to itself. If the caller drops the `Rc`,
+/// `Weak::upgrade` starts returning `None` and the group silently ignores every
+/// config the scheduler sends it — the group's modules stay registered in the
+/// `Simulation` and keep running, but forever unconfigured. So these handles
+/// must outlive the simulation, not just the code that built it.
+pub enum PlacedGroup {
+    Io3Meta(Rc<Io3Meta>),
+    Pmu3MetaCompute(Rc<Pmu3MetaCompute>),
+    Matmul0Pre0Post(Rc<Matmul0Pre0Post>),
+    ComputeDirect(Rc<ComputeDirect>),
+    MetaChain3(Rc<MetaChain3>),
+}
+
+impl PlacedGroup {
+    /// Whether this group has seen its stream's end token through every output.
+    ///
+    /// This is what separates "the design finished" from "the design jammed":
+    /// both look identical from a flit counter once traffic stops.
+    /// The group's inbound port FIFOs, as the mesh's `Demux` sees them. If
+    /// these are full the mesh cannot deliver, and traffic backs up behind
+    /// this group.
+    pub fn recvs(&self) -> &crate::hwsim::elasticy::groups::adapters::Layer {
+        match self {
+            PlacedGroup::Io3Meta(g) => &g.recvs,
+            PlacedGroup::Pmu3MetaCompute(g) => &g.recvs,
+            PlacedGroup::Matmul0Pre0Post(g) => &g.recvs,
+            PlacedGroup::ComputeDirect(g) => &g.recvs,
+            PlacedGroup::MetaChain3(g) => &g.recvs,
+        }
+    }
+
+    pub fn is_done(&self) -> bool {
+        match self {
+            PlacedGroup::Io3Meta(g) => g.is_done(),
+            PlacedGroup::Pmu3MetaCompute(g) => g.is_done(),
+            PlacedGroup::Matmul0Pre0Post(g) => g.is_done(),
+            PlacedGroup::ComputeDirect(g) => g.is_done(),
+            PlacedGroup::MetaChain3(g) => g.is_done(),
+        }
+    }
+}
+
+/// Helper struct to return a Simulation, its associated tracer (if enabled),
+/// and the placed groups whose lifetime the simulation depends on.
+pub struct SimulationWithTracer {
+    pub sim: Simulation,
+    pub tracer: Option<Rc<Tracer>>,
+    /// Indexed by group id. Must be kept alive for as long as `sim` is run --
+    /// see [`PlacedGroup`].
+    pub groups: Vec<PlacedGroup>,
+    /// Every config dispatched, as `(group name, config)`, for building a
+    /// [`crate::hwsim::elasticy::viz::DagManifest`] to pair with the trace.
+    pub dispatched: Vec<(String, ReconfigurableAnyConfig)>,
+    /// Kept so callers can interrogate the interconnect after a run (see
+    /// `Mesh::dump_stuck`).
+    pub fabric: Fabric,
+}
+
+/// A group with its precomputed canonical type. The type is determined at pack time
+/// from the node types in the group, eliminating the need to infer it from config maps.
+#[derive(Debug)]
+struct GroupWithType {
+    name: String,
+    node_ids: Vec<usize>,
+    node_types: Vec<NodeType>,
+    compute_type: ComputeType,
+}
 
 /// Maps opcode strings (e.g., "ADD_BF16") to Opcode enum variants.
 pub fn string_to_opcode(tok: &str) -> Opcode {
@@ -671,21 +745,21 @@ pub fn build_simulation_from_configs(
     io_by: Vec<HashMap<usize, IOCfg>>,
     pmu_by: Vec<HashMap<usize, PMUCfg>>,
     mmu_by: Vec<HashMap<usize, MMUCfg>>,
-    groups: &[(String, Vec<usize>, Vec<NodeType>)],
+    groups: &[GroupWithType],
     placement: HashMap<usize, Location>,
     ch_k: &HashMap<ChannelID, u32>,
     ch_to_dst: &HashMap<ChannelID, (usize, u32)>,
     trace_path: Option<&str>,
-) -> Simulation {
-    let tracer = trace_path.map(|_| bsv_runtime::Tracer::new());
-    let mut sim = if let Some(tracer) = &tracer {
-        Simulation::with_tracer(tracer.clone())
-    } else {
-        Simulation::new()
-    };
+) -> SimulationWithTracer {
+    println!(
+        "Building simulation: {} groups, {} nodes, {} routed channels",
+        groups.len(),
+        all_nodes.len(),
+        ch_to_dst.len()
+    );
 
-    // Build mapping from channel ID to source group ID
-    let ch_to_src = build_channel_source_map(all_nodes, groups);
+    // Use elasticy tracer instead of bsv_runtime tracer for proper integration tracing
+    let mut sim = Simulation::new();
 
     // Infer GRID_SIZE from placement max coordinates
     let grid_size = placement.values()
@@ -693,175 +767,240 @@ pub fn build_simulation_from_configs(
         .max()
         .unwrap_or(16) + 1;
 
-    let fabric = Fabric::build(&mut sim, grid_size as usize, grid_size as usize);
+    // Create tracer if tracing is enabled via env var or trace_path
+    let tracer: Option<Rc<Tracer>> = if trace_path.is_some() || crate::hwsim::elasticy::trace::tracing_enabled() {
+        Some(Tracer::new())
+    } else {
+        None
+    };
 
-    // Process each group
+    // Every scheduler's resource grid must cover the whole mesh. `params.rs`'s
+    // grids describe the compile-time BSV single-chip shape (IO is only 2x1),
+    // but the CGRA placer places onto its own, much larger fabric — and
+    // `SchedulerCore::enqueue_ready` *silently* drops any config whose
+    // placement falls outside its class grid, so an undersized grid means
+    // groups that are never dispatched and a design that quietly does nothing.
+    // A group only ever lands on a tile of its own type, so the extra
+    // resource slots here are simply never claimed.
+    let sched_grid = Grid::new(grid_size as usize, grid_size as usize);
+    let fabric = if let Some(ref t) = tracer {
+        Fabric::build_traced_with_grids(
+            &mut sim,
+            grid_size as usize,
+            grid_size as usize,
+            sched_grid,
+            sched_grid,
+            sched_grid,
+            sched_grid,
+            t.clone(),
+        )
+    } else {
+        Fabric::build_with_grids(
+            &mut sim,
+            grid_size as usize,
+            grid_size as usize,
+            sched_grid,
+            sched_grid,
+            sched_grid,
+            sched_grid,
+        )
+    };
+
+    // Configs are retained so the caller can emit a DAG manifest for the
+    // visualiser alongside the trace.
+    let mut dispatched: Vec<(String, ReconfigurableAnyConfig)> = Vec::with_capacity(groups.len());
+    // Group handles must outlive the simulation; see `PlacedGroup`.
+    let mut placed_groups: Vec<PlacedGroup> = Vec::with_capacity(groups.len());
+
+    // Process each group, matching on its precomputed canonical type
     for group_idx in 0..groups.len() {
-        let (_group_name, group_node_ids, _group_types) = &groups[group_idx];
+        let group = &groups[group_idx];
+        let location = placement.get(&(group_idx as usize)).copied().unwrap_or(Location { x: 0, y: 0 });
+        let targets = build_targets_for_group(group_idx, all_nodes, groups, ch_k, ch_to_dst);
 
-        // Determine compute type and config based on which config maps have entries
+        // Get config maps for this group
         let meta_map = meta_by.get(group_idx);
         let comp_map = comp_by.get(group_idx);
         let io_map = io_by.get(group_idx);
         let pmu_map = pmu_by.get(group_idx);
         let mmu_map = mmu_by.get(group_idx);
 
-        let has_io = group_node_ids.iter().any(|nid| io_map.map_or(false, |m| m.contains_key(nid)));
-        let has_pmu = group_node_ids.iter().any(|nid| pmu_map.map_or(false, |m| m.contains_key(nid)));
-        let has_compute = group_node_ids.iter().any(|nid| comp_map.map_or(false, |m| m.contains_key(nid)));
-        let has_mmu = group_node_ids.iter().any(|nid| mmu_map.map_or(false, |m| m.contains_key(nid)));
-        let has_meta = group_node_ids.iter().any(|nid| meta_map.map_or(false, |m| m.contains_key(nid)));
+        // `collect_*_cfg_for_group` keys its maps by `Node::get_id()`, not by
+        // the node's index in `all_nodes` — looking up by index silently misses
+        // every entry and leaves the group configured with nothing. Walk the
+        // group in hardware stage order (the order that decides which config
+        // lands in mu1/mu2/mu3, cu1/cu2) and translate to ids, matching
+        // `packed_codegen.rs`'s per-type queues.
+        let node_keys: Vec<usize> =
+            port_assignment::canonical_stage_order(all_nodes, &group.node_ids, &group.node_types)
+                .into_iter()
+                .filter_map(|nid| all_nodes.get(nid).map(|n| n.get_id()))
+                .collect();
 
-        let location = placement.get(&(group_idx as usize)).copied().unwrap_or(Location { x: 0, y: 0 });
-        let targets = build_targets_for_group(group_idx, &ch_to_src, ch_to_dst, ch_k, groups);
+        // Match on the canonical type to determine group structure and dispatch
+        match group.compute_type {
+            ComputeType::IO => {
+                let stream_id = StreamID {
+                    id: group_idx as u32,
+                    compute_type: ComputeType::IO,
+                };
 
-        // Build and place the group, then dispatch the config
-        if has_io {
-            // IO_3META
-            let stream_id = StreamID {
-                id: group_idx as u32,
-                compute_type: ComputeType::IO,
-            };
+                let io1 = node_keys.iter()
+                    .find_map(|nid| io_map.and_then(|m| m.get(nid).map(io_cfg_to_config)))
+                    .and_then(|cfg| match cfg {
+                        ReconfigurableAnyConfig::Io3Meta(c) => c.io1.clone(),
+                        _ => None,
+                    });
 
-            let io1 = group_node_ids.iter()
-                .find_map(|nid| io_map.and_then(|m| m.get(nid).map(io_cfg_to_config)))
-                .and_then(|cfg| match cfg {
-                    ReconfigurableAnyConfig::Io3Meta(c) => c.io1.clone(),
-                    _ => None,
+                let meta_configs: Vec<_> = node_keys.iter()
+                    .filter_map(|nid| meta_map.and_then(|m| m.get(nid).map(meta_cfg_to_mu_config)))
+                    .collect();
+
+                let grp = Io3Meta::build(&mut sim);
+                fabric.place(&mut sim, location, grp.recvs.clone(), grp.sends.clone(), grp.id.clone());
+
+                let cfg = ReconfigurableAnyConfig::Io3Meta(Io3MetaConfig {
+                    id: stream_id,
+                    targets,
+                    io1,
+                    mu1: meta_configs.get(0).cloned(),
+                    mu2: meta_configs.get(1).cloned(),
+                    mu3: meta_configs.get(2).cloned(),
+                    placement: Some(location),
+                    order_index: 0,
                 });
+                fabric.dispatch(cfg.clone(), true);
+                dispatched.push((group.name.clone(), cfg));
+                placed_groups.push(PlacedGroup::Io3Meta(grp));
+            },
+            ComputeType::PMU => {
+                let stream_id = StreamID {
+                    id: group_idx as u32,
+                    compute_type: ComputeType::PMU,
+                };
 
-            let mu1 = group_node_ids.iter()
-                .find_map(|nid| meta_map.and_then(|m| m.get(nid).map(meta_cfg_to_mu_config)));
+                let pmu1 = node_keys.iter()
+                    .find_map(|nid| pmu_map.and_then(|m| m.get(nid)))
+                    .map(pmu_cfg_to_config)
+                    .and_then(|cfg| match cfg {
+                        ReconfigurableAnyConfig::Pmu3MetaCompute(c) => c.pmu1.clone(),
+                        _ => None,
+                    });
 
-            let group = Io3Meta::build(&mut sim);
-            fabric.place(&mut sim, location, group.recvs.clone(), group.sends.clone(), group.id.clone());
+                let meta_configs: Vec<_> = node_keys.iter()
+                    .filter_map(|nid| meta_map.and_then(|m| m.get(nid).map(meta_cfg_to_mu_config)))
+                    .collect();
 
-            let cfg = ReconfigurableAnyConfig::Io3Meta(Io3MetaConfig {
-                id: stream_id,
-                targets,
-                io1,
-                mu1,
-                mu2: None,
-                mu3: None,
-                placement: Some(location),
-                order_index: 0,
-            });
-            fabric.dispatch(cfg, true);
-        } else if has_pmu {
-            // PMU_3META_COMPUTE
-            let stream_id = StreamID {
-                id: group_idx as u32,
-                compute_type: ComputeType::PMU,
-            };
+                let cu1 = node_keys.iter()
+                    .find_map(|nid| comp_map.and_then(|m| m.get(nid).map(compute_cfg_to_cu_config)));
 
-            let pmu1 = group_node_ids.iter()
-                .find_map(|nid| pmu_map.and_then(|m| m.get(nid)))
-                .map(pmu_cfg_to_config)
-                .and_then(|cfg| match cfg {
-                    ReconfigurableAnyConfig::Pmu3MetaCompute(c) => c.pmu1.clone(),
-                    _ => None,
+                let grp = Pmu3MetaCompute::build(&mut sim);
+                fabric.place(&mut sim, location, grp.recvs.clone(), grp.sends.clone(), grp.id.clone());
+
+                let cfg = ReconfigurableAnyConfig::Pmu3MetaCompute(Pmu3MetaComputeConfig {
+                    id: stream_id,
+                    targets,
+                    pmu1,
+                    mu1: meta_configs.get(0).cloned(),
+                    mu2: meta_configs.get(1).cloned(),
+                    mu3: meta_configs.get(2).cloned(),
+                    cu1,
+                    placement: Some(location),
+                    order_index: 0,
                 });
+                fabric.dispatch(cfg.clone(), true);
+                dispatched.push((group.name.clone(), cfg));
+                placed_groups.push(PlacedGroup::Pmu3MetaCompute(grp));
+            },
+            ComputeType::MMU => {
+                // MATMUL_0PRE_0POST: collect MATMUL and optional COMPUTE configs
+                let stream_id = StreamID {
+                    id: group_idx as u32,
+                    compute_type: ComputeType::MMU,
+                };
 
-            let mu1 = group_node_ids.iter()
-                .find_map(|nid| meta_map.and_then(|m| m.get(nid).map(meta_cfg_to_mu_config)));
+                let mm1 = node_keys.iter()
+                    .find_map(|nid| mmu_map.and_then(|m| m.get(nid)))
+                    .map(mmu_cfg_to_config)
+                    .and_then(|cfg| match cfg {
+                        ReconfigurableAnyConfig::Matmul0Pre0Post(c) => c.mm1.clone(),
+                        _ => None,
+                    });
 
-            let cu1 = group_node_ids.iter()
-                .find_map(|nid| comp_map.and_then(|m| m.get(nid).map(compute_cfg_to_cu_config)));
+                let cu1 = node_keys.iter()
+                    .find_map(|nid| comp_map.and_then(|m| m.get(nid).map(compute_cfg_to_cu_config)));
 
-            let group = Pmu3MetaCompute::build(&mut sim);
-            fabric.place(&mut sim, location, group.recvs.clone(), group.sends.clone(), group.id.clone());
+                let grp = Matmul0Pre0Post::build(&mut sim);
+                fabric.place(&mut sim, location, grp.recvs.clone(), grp.sends.clone(), grp.id.clone());
 
-            let cfg = ReconfigurableAnyConfig::Pmu3MetaCompute(Pmu3MetaComputeConfig {
-                id: stream_id,
-                targets,
-                pmu1,
-                mu1,
-                mu2: None,
-                mu3: None,
-                cu1,
-                placement: Some(location),
-                order_index: 0,
-            });
-            fabric.dispatch(cfg, true);
-        } else if has_mmu {
-            // MATMUL_0PRE_0POST
-            let stream_id = StreamID {
-                id: group_idx as u32,
-                compute_type: ComputeType::MMU,
-            };
-
-            let mm1 = group_node_ids.iter()
-                .find_map(|nid| mmu_map.and_then(|m| m.get(nid)))
-                .map(mmu_cfg_to_config)
-                .and_then(|cfg| match cfg {
-                    ReconfigurableAnyConfig::Matmul0Pre0Post(c) => c.mm1.clone(),
-                    _ => None,
+                let cfg = ReconfigurableAnyConfig::Matmul0Pre0Post(Matmul0Pre0PostConfig {
+                    id: stream_id,
+                    targets,
+                    mm1,
+                    cu1,
+                    placement: Some(location),
+                    order_index: 0,
                 });
+                fabric.dispatch(cfg.clone(), true);
+                dispatched.push((group.name.clone(), cfg));
+                placed_groups.push(PlacedGroup::Matmul0Pre0Post(grp));
+            },
+            ComputeType::CU => {
+                let stream_id = StreamID {
+                    id: group_idx as u32,
+                    compute_type: ComputeType::CU,
+                };
 
-            let cu1 = group_node_ids.iter()
-                .find_map(|nid| comp_map.and_then(|m| m.get(nid).map(compute_cfg_to_cu_config)));
+                let compute_configs: Vec<_> = node_keys.iter()
+                    .filter_map(|nid| comp_map.and_then(|m| m.get(nid).map(compute_cfg_to_cu_config)))
+                    .collect();
 
-            let group = Matmul0Pre0Post::build(&mut sim);
-            fabric.place(&mut sim, location, group.recvs.clone(), group.sends.clone(), group.id.clone());
+                let mu1 = node_keys.iter()
+                    .find_map(|nid| meta_map.and_then(|m| m.get(nid).map(meta_cfg_to_mu_config)));
 
-            let cfg = ReconfigurableAnyConfig::Matmul0Pre0Post(Matmul0Pre0PostConfig {
-                id: stream_id,
-                targets,
-                mm1,
-                cu1,
-                placement: Some(location),
-                order_index: 0,
-            });
-            fabric.dispatch(cfg, true);
-        } else if has_compute {
-            // COMPUTE_DIRECT
-            let stream_id = StreamID {
-                id: group_idx as u32,
-                compute_type: ComputeType::CU,
-            };
+                let grp = ComputeDirect::build(&mut sim);
+                fabric.place(&mut sim, location, grp.recvs.clone(), grp.sends.clone(), grp.id.clone());
 
-            let cu1 = group_node_ids.iter()
-                .find_map(|nid| comp_map.and_then(|m| m.get(nid).map(compute_cfg_to_cu_config)));
+                let cfg = ReconfigurableAnyConfig::ComputeDirect(ComputeDirectConfig {
+                    id: stream_id,
+                    targets,
+                    cu1: compute_configs.get(0).cloned(),
+                    cu2: compute_configs.get(1).cloned(),
+                    mu1,
+                    placement: Some(location),
+                    order_index: 0,
+                });
+                fabric.dispatch(cfg.clone(), true);
+                dispatched.push((group.name.clone(), cfg));
+                placed_groups.push(PlacedGroup::ComputeDirect(grp));
+            },
+            ComputeType::MU => {
+                let stream_id = StreamID {
+                    id: group_idx as u32,
+                    compute_type: ComputeType::MU,
+                };
 
-            let mu1 = group_node_ids.iter()
-                .find_map(|nid| meta_map.and_then(|m| m.get(nid).map(meta_cfg_to_mu_config)));
+                let meta_configs: Vec<_> = node_keys.iter()
+                    .filter_map(|nid| meta_map.and_then(|m| m.get(nid).map(meta_cfg_to_mu_config)))
+                    .collect();
 
-            let group = ComputeDirect::build(&mut sim);
-            fabric.place(&mut sim, location, group.recvs.clone(), group.sends.clone(), group.id.clone());
+                let grp = MetaChain3::build(&mut sim);
+                fabric.place(&mut sim, location, grp.recvs.clone(), grp.sends.clone(), grp.id.clone());
 
-            let cfg = ReconfigurableAnyConfig::ComputeDirect(ComputeDirectConfig {
-                id: stream_id,
-                targets,
-                cu1,
-                cu2: None,
-                mu1,
-                placement: Some(location),
-                order_index: 0,
-            });
-            fabric.dispatch(cfg, true);
-        } else {
-            // META_CHAIN_3
-            let stream_id = StreamID {
-                id: group_idx as u32,
-                compute_type: ComputeType::MU,
-            };
-
-            let mu1 = group_node_ids.iter()
-                .find_map(|nid| meta_map.and_then(|m| m.get(nid).map(meta_cfg_to_mu_config)));
-
-            let group = MetaChain3::build(&mut sim);
-            fabric.place(&mut sim, location, group.recvs.clone(), group.sends.clone(), group.id.clone());
-
-            let cfg = ReconfigurableAnyConfig::MetaChain3(MetaChain3Config {
-                id: stream_id,
-                targets,
-                mu1,
-                mu2: None,
-                mu3: None,
-                placement: Some(location),
-                order_index: 0,
-            });
-            fabric.dispatch(cfg, true);
+                let cfg = ReconfigurableAnyConfig::MetaChain3(MetaChain3Config {
+                    id: stream_id,
+                    targets,
+                    mu1: meta_configs.get(0).cloned(),
+                    mu2: meta_configs.get(1).cloned(),
+                    mu3: meta_configs.get(2).cloned(),
+                    placement: Some(location),
+                    order_index: 0,
+                });
+                fabric.dispatch(cfg.clone(), true);
+                dispatched.push((group.name.clone(), cfg));
+                placed_groups.push(PlacedGroup::MetaChain3(grp));
+            },
+            ComputeType::Stats => panic!("Stats compute type should not appear in group canonical types"),
         }
     }
 
@@ -869,29 +1008,7 @@ pub fn build_simulation_from_configs(
     // mode to runtime mode, where configs are actually dispatched to modules.
     fabric.start();
 
-    sim
-}
-
-/// Build mapping from channel ID to source group ID.
-/// Iterates through all nodes and their outputs to determine which group produces each channel.
-fn build_channel_source_map(
-    all_nodes: &[Box<dyn Node>],
-    groups: &[(String, Vec<usize>, Vec<NodeType>)],
-) -> HashMap<ChannelID, usize> {
-    let mut ch_to_src: HashMap<ChannelID, usize> = HashMap::new();
-
-    for (gid, (_, node_ids, _)) in groups.iter().enumerate() {
-        for &nid in node_ids {
-            if nid < all_nodes.len() {
-                let node = &all_nodes[nid];
-                for ch in node.get_outputs() {
-                    ch_to_src.insert(ch, gid);
-                }
-            }
-        }
-    }
-
-    ch_to_src
+    SimulationWithTracer { sim, tracer, groups: placed_groups, dispatched, fabric }
 }
 
 /// Determine the canonical ComputeType for a group based on its node types.
@@ -909,46 +1026,92 @@ fn group_canonical_type(node_types: &[NodeType]) -> ComputeType {
     }
 }
 
-/// Helper function to build cross-group routing targets for a group.
-/// Only includes channels that originate from this group and go to other groups.
+/// Build a group's `targets` table: the interconnect route for each of its
+/// output lanes.
+///
+/// A channel earns a slot only if it actually leaves the tile — it is either
+/// cross-group, or a same-group **backedge** (producer at or after the consumer
+/// in the group's hardware stage order, so the value cannot ride an internal
+/// forward lane and must loop back through the mesh). A same-group *forward*
+/// edge is an internal pipeline lane between two fused stages; routing it would
+/// make the group address packets to itself instead of using its own stages.
+///
+/// Lanes come from [`port_assignment::assign_ports`], which colors each group's
+/// lane-occupancy intervals, so two live values can never share a slot. This
+/// mirrors `packed_codegen.rs`'s BSV `targets_slots` construction — the two
+/// backends must agree on routing or the Rust sim and Bluesim diverge.
 fn build_targets_for_group(
     group_idx: usize,
-    ch_to_src: &HashMap<ChannelID, usize>,
-    ch_to_dst: &HashMap<ChannelID, (usize, u32)>,
+    all_nodes: &[Box<dyn Node>],
+    groups: &[GroupWithType],
     ch_k: &HashMap<ChannelID, u32>,
-    groups: &[(String, Vec<usize>, Vec<NodeType>)],
+    ch_to_dst: &HashMap<ChannelID, (usize, u32)>,
 ) -> [Option<GlobalPortID>; NUM_PORTS] {
     let mut targets: [Option<GlobalPortID>; NUM_PORTS] = [None; NUM_PORTS];
 
-    // Only process channels that originate from this group
-    for (ch_id, (dst_group, dst_port)) in ch_to_dst.iter() {
-        // Check if this channel originates from the current group
-        if ch_to_src.get(ch_id).copied().unwrap_or(usize::MAX) != group_idx {
-            continue;
+    // Consumer of each channel, and each node's position in its group's stage
+    // order (the same order `assign_ports` colored against).
+    let mut ch_consumer: HashMap<ChannelID, usize> = HashMap::new();
+    for (idx, n) in all_nodes.iter().enumerate() {
+        for ch in n.get_inputs() {
+            ch_consumer.insert(ch, idx);
         }
-
-        // Get source port from ch_k, or use modulo as fallback
-        let src_port = ch_k.get(ch_id).copied().unwrap_or(0) as usize;
-
-        if src_port >= NUM_PORTS {
-            continue;  // Skip if port is out of range
+    }
+    let mut node_to_group: HashMap<usize, usize> = HashMap::new();
+    let mut node_to_pos: HashMap<usize, usize> = HashMap::new();
+    for (gid, g) in groups.iter().enumerate() {
+        let order = port_assignment::canonical_stage_order(all_nodes, &g.node_ids, &g.node_types);
+        for (pos, &nid) in order.iter().enumerate() {
+            node_to_group.insert(nid, gid);
+            node_to_pos.insert(nid, pos);
         }
+    }
 
-        // Get destination group's canonical compute type
-        let dst_compute_type = if *dst_group < groups.len() {
-            let (_name, _nodes, types) = &groups[*dst_group];
-            group_canonical_type(types)
-        } else {
-            ComputeType::CU  // Default fallback
-        };
+    for &pidx in &groups[group_idx].node_ids {
+        let Some(node) = all_nodes.get(pidx) else { continue };
+        for ch in node.get_outputs() {
+            // A channel nobody reads is not a route.
+            let Some(&cidx) = ch_consumer.get(&ch) else { continue };
+            let Some(&dst_group) = node_to_group.get(&cidx) else { continue };
 
-        targets[src_port] = Some(GlobalPortID {
-            sid: StreamID {
-                id: *dst_group as u32,
-                compute_type: dst_compute_type,
-            },
-            pid: *dst_port,
-        });
+            let leaves_tile = dst_group != group_idx || {
+                // Same group: only a backedge escapes to the mesh.
+                let ppos = node_to_pos.get(&pidx).copied().unwrap_or(0);
+                let cpos = node_to_pos.get(&cidx).copied().unwrap_or(0);
+                ppos >= cpos
+            };
+            if !leaves_tile {
+                continue;
+            }
+
+            let (Some(&src_port), Some(&(dst_gid, dst_port))) =
+                (ch_k.get(&ch), ch_to_dst.get(&ch))
+            else {
+                continue;
+            };
+            debug_assert_eq!(dst_gid, dst_group);
+            if src_port as usize >= NUM_PORTS {
+                continue;
+            }
+
+            // `assign_ports` guarantees distinct lanes for simultaneously-live
+            // values; a clash means the assignment and this filter disagree
+            // about what leaves the tile, which would silently drop an edge.
+            assert!(
+                targets[src_port as usize].is_none(),
+                "group {} output lane {} claimed by two routed edges",
+                group_idx,
+                src_port
+            );
+
+            targets[src_port as usize] = Some(GlobalPortID {
+                sid: StreamID {
+                    id: dst_group as u32,
+                    compute_type: groups[dst_group].compute_type,
+                },
+                pid: dst_port,
+            });
+        }
     }
 
     targets
@@ -965,13 +1128,13 @@ fn build_targets_for_group(
 /// * `placement_pos` - Placement result mapping group_idx -> Location
 ///
 /// # Returns
-/// A configured Simulation instance ready to run.
+/// A SimulationWithTracer containing both the simulation and its tracer (if enabled).
 pub fn build_simulation_from_graph(
     all_nodes: &[Box<dyn Node>],
     packed_groups: &crate::simple_step_perf_parser::PackedGroups,
     placement_pos: &HashMap<usize, Location>,
     trace_path: Option<&str>,
-) -> Simulation {
+) -> SimulationWithTracer {
     use crate::hwsim::passes::codegen_config::{
         collect_meta_cfg_for_group, collect_io_cfg_for_group, collect_compute_cfg_for_group,
         collect_pmu_cfg_for_group, collect_mmu_cfg_for_group,
@@ -980,32 +1143,27 @@ pub fn build_simulation_from_graph(
     // Convert slice to Vec for compatibility with collect functions
     let all_nodes_vec: Vec<Box<dyn Node>> = all_nodes.iter().map(|n| n.clone_box()).collect();
 
-    // Build port mappings from edges to ports for each node
-    let mut ch_k: HashMap<ChannelID, u32> = HashMap::new();  // output lanes
-    let mut in_lane: HashMap<ChannelID, u32> = HashMap::new(); // input lanes
+    // Lane assignment comes from the shared port-assignment pass, exactly as
+    // the BSV backend does it (`packed_codegen.rs`). Deriving lanes from each
+    // node's own port ordering instead is wrong at group granularity: several
+    // fused nodes all number their ports from 0, so unrelated channels collide
+    // on one physical lane and stages fight over it.
+    let port_assignment =
+        port_assignment::assign_ports(&all_nodes_vec, packed_groups, NUM_PORTS as u32);
+    let ch_k = port_assignment.ch_to_port;
+    let ch_to_dst = port_assignment.ch_to_dst;
 
-    // For each node, map its input/output channels to port indices
-    for node in &all_nodes_vec {
-        for (out_idx, out_ch) in node.get_outputs().iter().enumerate() {
-            ch_k.insert(*out_ch, out_idx as u32);
+    // Per-channel INPUT lane: a cross-group channel's arrival lane is chosen by
+    // the consumer group independently of the producer's output lane, so start
+    // from `ch_k` and override every consumed channel with its arrival lane.
+    // Internal channels are identical in both maps.
+    let in_lane: HashMap<ChannelID, u32> = {
+        let mut m = ch_k.clone();
+        for (ch, &(_, port)) in ch_to_dst.iter() {
+            m.insert(*ch, port);
         }
-        for (in_idx, in_ch) in node.get_inputs().iter().enumerate() {
-            in_lane.insert(*in_ch, in_idx as u32);
-        }
-    }
-
-    // Build channel-to-destination mapping: for each channel, determine which group consumes it
-    let mut ch_to_dst: HashMap<ChannelID, (usize, u32)> = HashMap::new();
-    for (group_idx, (_group_name, node_ids, _node_types)) in packed_groups.iter().enumerate() {
-        for &node_idx in node_ids {
-            if node_idx < all_nodes.len() {
-                let node = &all_nodes[node_idx];
-                for (in_port_idx, in_ch) in node.get_inputs().iter().enumerate() {
-                    ch_to_dst.insert(*in_ch, (group_idx, in_port_idx as u32));
-                }
-            }
-        }
-    }
+        m
+    };
 
     // Extract configs for each group by analyzing the nodes in that group
     let mut meta_by: Vec<HashMap<usize, MetaCfg>> = Vec::new();
@@ -1022,8 +1180,16 @@ pub fn build_simulation_from_graph(
         mmu_by.push(collect_mmu_cfg_for_group(&all_nodes_vec, node_ids, &ch_k, &ch_to_dst, group_idx));
     }
 
-    // Use packed_groups directly (already in correct format)
-    let groups: Vec<(String, Vec<usize>, Vec<NodeType>)> = packed_groups.clone();
+    // Convert packed_groups to groups with precomputed types
+    let groups: Vec<GroupWithType> = packed_groups
+        .iter()
+        .map(|(name, node_ids, node_types)| GroupWithType {
+            name: name.clone(),
+            node_ids: node_ids.clone(),
+            compute_type: group_canonical_type(node_types),
+            node_types: node_types.clone(),
+        })
+        .collect();
 
     // Use provided placement
     let placement = placement_pos.clone();
@@ -1043,7 +1209,7 @@ pub fn build_simulation_from_graph(
     )
 }
 
-/// Run a simulation from pre-processed graph nodes and groups.
+/// Run a simulation from pre-processed graph nodes and groups without tracing.
 ///
 /// This function builds and runs a simulation from already-downtiled, packed,
 /// and placed nodes for the specified number of cycles.
@@ -1055,7 +1221,7 @@ pub fn build_simulation_from_graph(
 /// * `max_cycles` - Maximum number of cycles to simulate
 ///
 /// # Returns
-/// The total number of cycles executed.
+/// A tuple of (total cycles run, simulation statistics).
 pub fn simulate_fabric(
     all_nodes: &[Box<dyn Node>],
     packed_groups: &crate::simple_step_perf_parser::PackedGroups,
@@ -1072,21 +1238,312 @@ pub fn simulate_fabric_traced(
     max_cycles: u64,
     trace_path: Option<&str>,
 ) -> (u64, bsv_runtime::SimStats) {
-    let mut sim = build_simulation_from_graph(all_nodes, packed_groups, placement_pos, trace_path);
+    // `groups` is bound, not dropped: releasing the group handles here would
+    // make every group ignore its config (see `PlacedGroup`).
+    let SimulationWithTracer { mut sim, tracer, groups, dispatched, fabric } =
+        build_simulation_from_graph(all_nodes, packed_groups, placement_pos, trace_path);
 
-    // Run the simulation for the specified number of cycles
-    // The simulation is run using the bsv_runtime API
-    sim.run(max_cycles);
-
-    // Write trace log and analyze if enabled
-    if let (Some(path), Some(tracer)) = (trace_path, sim.tracer()) {
-        if let Err(e) = bsv_runtime::trace::write_log(path, &tracer) {
-            eprintln!("Warning: failed to write trace log to {}: {}", path, e);
+    // Run up to `max_cycles`, stopping as soon as every group has pushed its
+    // stream's end token through. Returning `max_cycles` unconditionally (as
+    // this used to) hides the difference between a design that finished in
+    // 1.5k cycles and one that died after 40 -- both "ran" 20,000 cycles.
+    const POLL: u64 = 250;
+    let mut cycles_run = 0u64;
+    while cycles_run < max_cycles {
+        let chunk = POLL.min(max_cycles - cycles_run);
+        sim.run(chunk);
+        cycles_run += chunk;
+        if groups.iter().all(|g| g.is_done()) {
+            break;
         }
-        bsv_runtime::analyze_trace(&tracer, max_cycles);
+    }
+    let completed = groups.iter().all(|g| g.is_done());
+    let done_count = groups.iter().filter(|g| g.is_done()).count();
+    println!(
+        "Simulation {} after {} cycles ({}/{} groups drained)",
+        if completed { "COMPLETED" } else { "hit the cycle budget" },
+        cycles_run,
+        done_count,
+        groups.len()
+    );
+    if !completed {
+        let stalled: Vec<String> = groups
+            .iter()
+            .enumerate()
+            .filter(|(_, g)| !g.is_done())
+            .map(|(i, g)| {
+                let kind = match g {
+                    PlacedGroup::Io3Meta(_) => "IO",
+                    PlacedGroup::Pmu3MetaCompute(_) => "PMU",
+                    PlacedGroup::Matmul0Pre0Post(_) => "MMU",
+                    PlacedGroup::ComputeDirect(_) => "CU",
+                    PlacedGroup::MetaChain3(_) => "MU",
+                };
+                let loc = placement_pos.get(&i);
+                format!("g{i}({kind} at {loc:?})")
+            })
+            .collect();
+        println!("  stalled groups: {}", stalled.join(", "));
+        print!("{}", fabric.mesh.dump_stuck());
+        for (i, g) in groups.iter().enumerate() {
+            let occ: Vec<String> = g
+                .recvs()
+                .iter()
+                .enumerate()
+                .filter(|(_, f)| f.len() > 0)
+                .map(|(p, f)| format!("p{}={}/{}", p, f.len(), f.capacity()))
+                .collect();
+            if !occ.is_empty() {
+                println!("  g{} recvs backlog: {}", i, occ.join(" "));
+            }
+        }
+    }
+
+    // Write elasticy trace log if tracing is enabled
+    if let (Some(trace_path_str), Some(elasticy_tracer)) = (trace_path, tracer.as_ref()) {
+        // First, try to use the env var HWSIM_ELASTICY_DAG_FILE if set
+        let dag_path = std::env::var("HWSIM_ELASTICY_DAG_FILE")
+            .unwrap_or_else(|_| {
+                // Otherwise, derive DAG path from trace path (replace _trace.json(l) with _dag.json)
+                if trace_path_str.ends_with("_trace.jsonl") {
+                    trace_path_str.replace("_trace.jsonl", "_dag.json")
+                } else if trace_path_str.ends_with("_trace.json") {
+                    trace_path_str.replace("_trace.json", "_dag.json")
+                } else {
+                    format!("{}_dag.json", trace_path_str)
+                }
+            });
+
+        // Actually emit the files. Previously this block only printed the paths
+        // it *would* have written, so no trace ever landed on disk despite the
+        // log claiming otherwise.
+        let instructions: Vec<(&str, bool, ReconfigurableAnyConfig)> = dispatched
+            .iter()
+            .map(|(name, cfg)| (name.as_str(), true, cfg.clone()))
+            .collect();
+        let dag = crate::hwsim::elasticy::viz::build_dag_manifest(&instructions);
+        match crate::hwsim::elasticy::trace::write_log(&dag_path, &dag, elasticy_tracer) {
+            Ok(()) => println!(
+                "[elasticy-trace] wrote {} ({} injections, {} deliveries)",
+                dag_path,
+                elasticy_tracer.injections().len(),
+                elasticy_tracer.deliveries().len()
+            ),
+            Err(e) => eprintln!("[elasticy-trace] failed to write {}: {}", dag_path, e),
+        }
     }
 
     // Get and return simulation statistics
     let stats = sim.get_stats();
-    (max_cycles, stats)
+    (cycles_run, stats)
+}
+
+
+#[cfg(test)]
+mod builder_tests {
+    use super::*;
+    use crate::hwsim::graph::nodes;
+    use crate::hwsim::graph::tile::SymTileDim;
+    use crate::hwsim::scalar::Scalar;
+    use crate::simple_step_perf_parser::PackedGroups;
+
+    /// Run the real port-assignment pass over `groups` and hand the result to
+    /// the production `build_targets_for_group`, so these tests exercise the
+    /// same routing table the simulator is built from.
+    fn targets_for_group_under_test(
+        all_nodes: &[Box<dyn Node>],
+        groups: &PackedGroups,
+        group_idx: usize,
+    ) -> [Option<GlobalPortID>; NUM_PORTS] {
+        let pa = crate::hwsim::passes::port_assignment::assign_ports(
+            all_nodes,
+            groups,
+            NUM_PORTS as u32,
+        );
+        let typed: Vec<GroupWithType> = groups
+            .iter()
+            .map(|(name, node_ids, node_types)| GroupWithType {
+                name: name.clone(),
+                node_ids: node_ids.clone(),
+                compute_type: group_canonical_type(node_types),
+                node_types: node_types.clone(),
+            })
+            .collect();
+        build_targets_for_group(group_idx, all_nodes, &typed, &pa.ch_to_port, &pa.ch_to_dst)
+    }
+
+    /// A minimal but realistic two-group design: an `AddressReader` (IO tile)
+    /// streaming into a `Rotate` (meta tile). Node *indices* are 0 and 1, but
+    /// `Node::get_id()` returns values from a global counter, so this exercises
+    /// the index-vs-id distinction the config lookups depend on.
+    fn two_group_design() -> (Vec<Box<dyn Node>>, PackedGroups) {
+        let ch_a = dam::channel::ChannelID::new();
+        let ch_b = dam::channel::ChannelID::new();
+        let tile = [SymTileDim::Static(16), SymTileDim::Static(16)];
+
+        let reader = nodes::AddressReader::new_with_tile_size(
+            ch_a,
+            0,
+            tile.clone(),
+            vec![SymTileDim::Static(2), SymTileDim::Static(4)],
+            vec![SymTileDim::Static(4), SymTileDim::Static(1)],
+            vec![SymTileDim::Static(2), SymTileDim::Static(4)],
+            false,
+            Scalar::default(),
+        );
+        let sink = nodes::Rotate::new_with_tile_size(ch_a, vec![ch_b], None, tile);
+
+        let all_nodes: Vec<Box<dyn Node>> = vec![Box::new(reader), Box::new(sink)];
+        let groups: PackedGroups = vec![
+            (
+                "IO_3META".to_string(),
+                vec![0],
+                vec![NodeType::IO, NodeType::Meta, NodeType::Meta, NodeType::Meta],
+            ),
+            (
+                "COMPUTE_DIRECT".to_string(),
+                vec![1],
+                vec![NodeType::ElementWise, NodeType::ElementWise, NodeType::Meta],
+            ),
+        ];
+        (all_nodes, groups)
+    }
+
+    /// The whole point of the compiled path: a design with a data source must
+    /// actually put data on the mesh. Placements are deliberately outside the
+    /// compile-time `params.rs` scheduler grids (IO is 2x1, CU/MMU 4x4), which
+    /// is what the CGRA placer produces for the real 9x10 fabric.
+    #[test]
+    fn compiled_design_injects_data_onto_the_mesh() {
+        let (all_nodes, groups) = two_group_design();
+        let mut placement = HashMap::new();
+        placement.insert(0, Location { x: 8, y: 6 });
+        placement.insert(1, Location { x: 7, y: 6 });
+
+        let SimulationWithTracer { mut sim, tracer, groups: _groups, .. } =
+            build_simulation_from_graph(&all_nodes, &groups, &placement, Some("unused"));
+        sim.run(2000);
+
+        let tracer = tracer.expect("tracing requested via trace_path");
+        assert!(
+            !tracer.injections().is_empty(),
+            "the IO group should have injected data onto the mesh, but nothing was injected"
+        );
+
+        // Config fragments alone prove nothing -- the groups were configured but
+        // idle in every failure mode this test guards against. Require real
+        // payload to arrive at the consumer group.
+        let data_to_sink = tracer
+            .deliveries()
+            .iter()
+            .filter(|e| {
+                e.dst_group == 1
+                    && !matches!(
+                        e.msg.body,
+                        crate::hwsim::elasticy::types::ChannelMessageBody::ConfigFragment { .. }
+                    )
+            })
+            .count();
+        assert!(
+            data_to_sink > 0,
+            "the consumer group received only config traffic; no data reached it"
+        );
+    }
+
+    /// A forward edge between two nodes in the *same* group is an internal
+    /// pipeline lane, not an interconnect route. It must never appear in the
+    /// group's `targets` table -- doing so makes the group address packets to
+    /// itself instead of using its own stages.
+    #[test]
+    fn intra_group_forward_edges_are_not_routed_through_the_mesh() {
+        let ch_a = dam::channel::ChannelID::new();
+        let ch_b = dam::channel::ChannelID::new();
+        let ch_c = dam::channel::ChannelID::new();
+        let tile = [SymTileDim::Static(16), SymTileDim::Static(16)];
+
+        // Two nodes fused into ONE group: reader -> rotate, plus a cross-group
+        // edge out to group 1.
+        let reader = nodes::AddressReader::new_with_tile_size(
+            ch_a,
+            0,
+            tile.clone(),
+            vec![SymTileDim::Static(2), SymTileDim::Static(4)],
+            vec![SymTileDim::Static(4), SymTileDim::Static(1)],
+            vec![SymTileDim::Static(2), SymTileDim::Static(4)],
+            false,
+            Scalar::default(),
+        );
+        let fused = nodes::Rotate::new_with_tile_size(ch_a, vec![ch_b], None, tile.clone());
+        let consumer = nodes::Rotate::new_with_tile_size(ch_b, vec![ch_c], None, tile);
+
+        let all_nodes: Vec<Box<dyn Node>> =
+            vec![Box::new(reader), Box::new(fused), Box::new(consumer)];
+        let groups: PackedGroups = vec![
+            (
+                "IO_3META".to_string(),
+                vec![0, 1],
+                vec![NodeType::IO, NodeType::Meta, NodeType::Meta, NodeType::Meta],
+            ),
+            (
+                "COMPUTE_DIRECT".to_string(),
+                vec![2],
+                vec![NodeType::ElementWise, NodeType::ElementWise, NodeType::Meta],
+            ),
+        ];
+
+        let mut placement = HashMap::new();
+        placement.insert(0, Location { x: 8, y: 6 });
+        placement.insert(1, Location { x: 7, y: 6 });
+
+        let targets = targets_for_group_under_test(&all_nodes, &groups, 0);
+        for (lane, t) in targets.iter().enumerate() {
+            if let Some(gid) = t {
+                assert_ne!(
+                    gid.sid.id, 0,
+                    "group 0 lane {} targets itself; ch_a is an internal edge \
+                     between fused nodes and must not be routed over the mesh",
+                    lane
+                );
+            }
+        }
+    }
+
+    /// Every cross-group output edge needs its own lane in `targets`. Two edges
+    /// landing on one slot means one of them is silently dropped (and which one
+    /// depends on HashMap iteration order).
+    #[test]
+    fn every_cross_group_output_edge_gets_a_distinct_target_lane() {
+        let src = dam::channel::ChannelID::new();
+        let ch_a = dam::channel::ChannelID::new();
+        let ch_b = dam::channel::ChannelID::new();
+        let out_a = dam::channel::ChannelID::new();
+        let out_b = dam::channel::ChannelID::new();
+        let tile = [SymTileDim::Static(16), SymTileDim::Static(16)];
+
+        // One producer fanning out to two consumers in two different groups.
+        let producer = nodes::Rotate::new_with_tile_size(src, vec![ch_a, ch_b], None, tile.clone());
+        let cons_a = nodes::Rotate::new_with_tile_size(ch_a, vec![out_a], None, tile.clone());
+        let cons_b = nodes::Rotate::new_with_tile_size(ch_b, vec![out_b], None, tile);
+
+        let all_nodes: Vec<Box<dyn Node>> =
+            vec![Box::new(producer), Box::new(cons_a), Box::new(cons_b)];
+        let mk = |ids: Vec<usize>| {
+            (
+                "COMPUTE_DIRECT".to_string(),
+                ids,
+                vec![NodeType::ElementWise, NodeType::ElementWise, NodeType::Meta],
+            )
+        };
+        let groups: PackedGroups = vec![mk(vec![0]), mk(vec![1]), mk(vec![2])];
+
+        let targets = targets_for_group_under_test(&all_nodes, &groups, 0);
+        let filled: Vec<_> = targets.iter().flatten().collect();
+        assert_eq!(
+            filled.len(),
+            2,
+            "producer fans out to groups 1 and 2, so two target lanes must be \
+             filled, got {:?}",
+            targets
+        );
+    }
 }

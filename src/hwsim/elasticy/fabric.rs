@@ -53,27 +53,10 @@ pub(crate) type TargetCache = Rc<RefCell<HashMap<GlobalPortID, Location>>>;
 pub(crate) struct SchedulerInjector {
     pub(crate) mesh: Rc<Mesh>,
     pub(crate) to_fabric: Rc<Fifo<Packet>>,
-    pub(crate) tracer: Option<Rc<Tracer>>,
 }
 impl SchedulerInjector {
     pub(crate) fn new(mesh: Rc<Mesh>, to_fabric: Rc<Fifo<Packet>>) -> Self {
-        SchedulerInjector {
-            mesh,
-            to_fabric,
-            tracer: None,
-        }
-    }
-
-    pub(crate) fn with_tracer(
-        mesh: Rc<Mesh>,
-        to_fabric: Rc<Fifo<Packet>>,
-        tracer: Rc<Tracer>,
-    ) -> Self {
-        SchedulerInjector {
-            mesh,
-            to_fabric,
-            tracer: Some(tracer),
-        }
+        SchedulerInjector { mesh, to_fabric }
     }
 }
 impl Module for SchedulerInjector {
@@ -87,10 +70,9 @@ impl Module for SchedulerInjector {
             .node_index(pkt.target.x as usize, pkt.target.y as usize);
         let lane = self.mesh.inject_toward(node, pkt.target);
         if lane.not_full() {
-            // Record inject event if tracer exists
-            if let Some(ref tracer) = self.tracer {
-                tracer.record_inject(pkt.msg.id.sid.id, pkt.msg.id.pid, &pkt.msg);
-            }
+            // Note: We do not record inject events for scheduler fragments since
+            // the scheduler is infrastructure, not a placed group. Only group injections
+            // are recorded (via Uplink at placed group nodes).
             lane.enq(pkt);
             self.to_fabric.deq();
         }
@@ -152,14 +134,17 @@ impl Module for DoneRelay {
 /// mesh ([`super::multichip::MultiChipSystem`]).
 pub(crate) struct Uplink {
     pub(crate) outboxes: Vec<Rc<Fifo<Packet>>>,
+    pub(crate) outbox_ports: Vec<u32>,  // Port index for each outbox (for tracing)
     pub(crate) mesh: Rc<Mesh>,
     pub(crate) node: usize,
     pub(crate) tracer: Option<Rc<Tracer>>,
 }
 impl Uplink {
     pub(crate) fn new(outboxes: Vec<Rc<Fifo<Packet>>>, mesh: Rc<Mesh>, node: usize) -> Self {
+        let outbox_ports = vec![0u32; outboxes.len()];
         Uplink {
             outboxes,
+            outbox_ports,
             mesh,
             node,
             tracer: None,
@@ -172,8 +157,41 @@ impl Uplink {
         node: usize,
         tracer: Rc<Tracer>,
     ) -> Self {
+        let outbox_ports = vec![0u32; outboxes.len()];
         Uplink {
             outboxes,
+            outbox_ports,
+            mesh,
+            node,
+            tracer: Some(tracer),
+        }
+    }
+
+    pub(crate) fn with_ports(
+        outboxes: Vec<Rc<Fifo<Packet>>>,
+        mesh: Rc<Mesh>,
+        node: usize,
+        outbox_ports: Vec<u32>,
+    ) -> Self {
+        Uplink {
+            outboxes,
+            outbox_ports,
+            mesh,
+            node,
+            tracer: None,
+        }
+    }
+
+    pub(crate) fn with_ports_and_tracer(
+        outboxes: Vec<Rc<Fifo<Packet>>>,
+        mesh: Rc<Mesh>,
+        node: usize,
+        outbox_ports: Vec<u32>,
+        tracer: Rc<Tracer>,
+    ) -> Self {
+        Uplink {
+            outboxes,
+            outbox_ports,
             mesh,
             node,
             tracer: Some(tracer),
@@ -183,7 +201,7 @@ impl Uplink {
 impl Module for Uplink {
     fn eval(&self) {
         let mut claimed = [false; NUM_OUT_PORTS];
-        for src in &self.outboxes {
+        for (idx, src) in self.outboxes.iter().enumerate() {
             if !src.not_empty() {
                 continue;
             }
@@ -196,7 +214,12 @@ impl Module for Uplink {
             if lane.not_full() {
                 // Record inject event if tracer exists
                 if let Some(ref tracer) = self.tracer {
-                    tracer.record_inject(pkt.msg.id.sid.id, pkt.msg.id.pid, &pkt.msg);
+                    // Look up which group is at this node to record as the source
+                    let node_loc = self.mesh.grid().idx_to_loc(self.node);
+                    if let Some(src_group) = self.mesh.location_to_group(node_loc) {
+                        let src_port = self.outbox_ports.get(idx).copied().unwrap_or(pkt.msg.id.pid);
+                        tracer.record_inject(src_group, src_port, &pkt.msg);
+                    }
                 }
                 lane.enq(pkt);
                 src.deq();
@@ -435,6 +458,7 @@ pub(crate) fn place_group(
     )));
 
     let mut outboxes: Vec<Rc<Fifo<Packet>>> = Vec::new();
+    let mut outbox_ports: Vec<u32> = Vec::new();
     for (pid, requests_in) in input_requests.into_iter().enumerate() {
         let outbox = sim.fifo::<Packet>();
         sim.add_module(Rc::new(InputHandshake::new(
@@ -445,6 +469,7 @@ pub(crate) fn place_group(
             outbox.clone(),
         )));
         outboxes.push(outbox);
+        outbox_ports.push(pid as u32);
     }
     for (pid, (rcv, from_scheduler)) in sends
         .into_iter()
@@ -461,11 +486,12 @@ pub(crate) fn place_group(
             from_scheduler,
         )));
         outboxes.push(outbox);
+        outbox_ports.push(pid as u32);
     }
     let uplink = if let Some(ref tracer) = tracer {
-        Rc::new(Uplink::with_tracer(outboxes, mesh.clone(), node, tracer.clone()))
+        Rc::new(Uplink::with_ports_and_tracer(outboxes, mesh.clone(), node, outbox_ports, tracer.clone()))
     } else {
-        Rc::new(Uplink::new(outboxes, mesh.clone(), node))
+        Rc::new(Uplink::with_ports(outboxes, mesh.clone(), node, outbox_ports))
     };
     sim.add_module(uplink);
 }
@@ -511,6 +537,7 @@ pub(crate) fn place_group_static_ingress(
     )));
 
     let mut outboxes: Vec<Rc<Fifo<Packet>>> = Vec::new();
+    let mut outbox_ports: Vec<u32> = Vec::new();
     for (pid, requests_in) in input_requests.into_iter().enumerate() {
         let outbox = sim.fifo::<Packet>();
         sim.add_module(Rc::new(InputHandshake::new(
@@ -521,6 +548,7 @@ pub(crate) fn place_group_static_ingress(
             outbox.clone(),
         )));
         outboxes.push(outbox);
+        outbox_ports.push(pid as u32);
     }
     for (pid, (rcv, from_scheduler)) in sends
         .into_iter()
@@ -539,11 +567,12 @@ pub(crate) fn place_group_static_ingress(
             targets.clone(),
         )));
         outboxes.push(outbox);
+        outbox_ports.push(pid as u32);
     }
     let uplink = if let Some(ref tracer) = tracer {
-        Rc::new(Uplink::with_tracer(outboxes, mesh.clone(), node, tracer.clone()))
+        Rc::new(Uplink::with_ports_and_tracer(outboxes, mesh.clone(), node, outbox_ports, tracer.clone()))
     } else {
-        Rc::new(Uplink::new(outboxes, mesh.clone(), node))
+        Rc::new(Uplink::with_ports(outboxes, mesh.clone(), node, outbox_ports))
     };
     sim.add_module(uplink);
 }
@@ -561,6 +590,8 @@ impl Fabric {
     /// Build the mesh and the CU/PMU/MMU/IO schedulers (sized from
     /// `params.rs`'s resource grids) inside `sim`, plus the fixed wiring at
     /// node `(0,0)`. Call [`Self::place`] for each group, then [`Self::start`].
+    ///
+    /// If `HWSIM_ELASTICY_TRACE` environment variable is set, enables tracing.
     pub fn build(sim: &mut Simulation, mesh_width: usize, mesh_height: usize) -> Fabric {
         use super::params::{
             NUM_IO_X, NUM_IO_Y, NUM_MMUS_X, NUM_MMUS_Y, NUM_PMUS_X, NUM_PMUS_Y, NUM_SCALAR_PCUS_X,
@@ -635,6 +666,34 @@ impl Fabric {
         )
     }
 
+    /// Same as [`Self::build_with_grids`], but with optional tracing.
+    /// Checks `HWSIM_ELASTICY_TRACE` env var to decide whether to enable tracing.
+    pub fn build_with_grids_auto_traced(
+        sim: &mut Simulation,
+        mesh_width: usize,
+        mesh_height: usize,
+        io_grid: Grid,
+        cu_grid: Grid,
+        mmu_grid: Grid,
+        pmu_grid: Grid,
+    ) -> Fabric {
+        let tracer = if super::trace::tracing_enabled() {
+            Some(Tracer::new())
+        } else {
+            None
+        };
+        Self::build_with_grids_traced(
+            sim,
+            mesh_width,
+            mesh_height,
+            io_grid,
+            cu_grid,
+            mmu_grid,
+            pmu_grid,
+            tracer,
+        )
+    }
+
     fn build_with_grids_traced(
         sim: &mut Simulation,
         mesh_width: usize,
@@ -651,15 +710,7 @@ impl Fabric {
         let mmu_scheduler = SchedulerCore::build(sim, mmu_grid);
         let io_scheduler = SchedulerCore::build(sim, io_grid);
         for s in [&cu_scheduler, &pmu_scheduler, &mmu_scheduler, &io_scheduler] {
-            let injector = if let Some(ref t) = tracer {
-                Rc::new(SchedulerInjector::with_tracer(
-                    mesh.clone(),
-                    s.to_fabric.clone(),
-                    t.clone(),
-                ))
-            } else {
-                Rc::new(SchedulerInjector::new(mesh.clone(), s.to_fabric.clone()))
-            };
+            let injector = Rc::new(SchedulerInjector::new(mesh.clone(), s.to_fabric.clone()));
             sim.add_module(injector);
         }
 
@@ -722,8 +773,16 @@ impl Fabric {
     }
 
     /// Dispatch `cfg` to the scheduler matching its stream's `ComputeType`.
+    /// If the config includes a placement location, registers the group with the mesh
+    /// for deliver event tracing.
     pub fn dispatch(&self, cfg: ReconfigurableAnyConfig, ready: bool) {
         let sid = cfg.stream_id();
+
+        // Register group with mesh if placement is known (enables deliver event recording)
+        if let Some(placement) = cfg.placement() {
+            self.mesh.register_group(placement, sid.id);
+        }
+
         match sid.compute_type {
             ComputeType::PMU => self.pmu_scheduler.write_config(cfg, ready),
             ComputeType::MMU => self.mmu_scheduler.write_config(cfg, ready),

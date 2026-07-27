@@ -38,15 +38,94 @@ def load_graph(path: str) -> dict:
 
 
 def build_dag(nodes: list, edge_rows: list = None) -> tuple[dict, list]:
-    """Return node_map keyed by ``g0``…``g{n-1}`` (JSON array index).
+    """Return ``(node_map, dag_edges)`` keyed by ``g{sid}``.
 
-    Elasticy doesn't have explicit DAG edges in the manifest; they're implicit via mesh routing.
-    Edges are inferred from trace (see merge_trace).
+    The manifest *does* describe the graph explicitly: each node carries its
+    ``targets`` table -- the same `[Option<GlobalPortID>; NUM_PORTS]` the
+    group's `Egress` routes by -- serialised as ``[[out_pid, {sid, pid}], …]``.
+    One edge per populated output lane, exactly as
+    `visualize_interconnect.py` derives edges from a BSV config's targets.
     """
-    node_map = {f"g{i}": n for i, n in enumerate(nodes)}
+    node_map = {}
+    sid_to_key = {}
+    for i, n in enumerate(nodes):
+        sid = n.get("sid", i)
+        key = f"g{sid}"
+        node_map[key] = n
+        sid_to_key[sid] = key
+
     dag_edges = []
-    # Elasticy edges are inferred from trace, not from manifest
+    for key, n in node_map.items():
+        for entry in n.get("targets") or []:
+            # Either [out_pid, {sid:{id,compute_type}, pid}] or {…} alone.
+            if isinstance(entry, (list, tuple)) and len(entry) == 2:
+                out_pid, tgt = entry
+            else:
+                out_pid, tgt = 0, entry
+            if not isinstance(tgt, dict):
+                continue
+            tsid = tgt.get("sid")
+            dst_sid = tsid.get("id") if isinstance(tsid, dict) else tsid
+            dst_key = sid_to_key.get(dst_sid)
+            if dst_key is None:
+                continue
+            dag_edges.append(
+                {
+                    "src": key,
+                    "dst": dst_key,
+                    "out_pid": int(out_pid or 0),
+                    "dst_pid": int(tgt.get("pid") or 0),
+                    "ch": int(out_pid or 0),
+                }
+            )
     return node_map, dag_edges
+
+
+# ── Config extraction ──────────────────────────────────────────────────────
+
+#: Keys on a group config that describe the group itself, not one of its
+#: operator slots.
+_NON_SLOT_KEYS = frozenset({"id", "targets", "placement", "order_index"})
+
+
+def extract_configs(node: dict) -> list[dict]:
+    """Flatten a manifest node's ``config`` into per-slot operator configs.
+
+    Returns ``[{"slot": "io1", "tag": "ArLinear", "fields": {...}}, …]`` in the
+    order the slots appear in the config struct -- which is the group's hardware
+    stage order, since serde emits struct fields in declaration order.
+
+    Slot values come in two shapes: a tagged operator union
+    (``{"ArLinear": {...}}``) or a bare struct (``pmu1``'s `BufferizeConfig`
+    has no union wrapper). Both are normalised to (tag, fields).
+    """
+    cfg = node.get("config")
+    if not isinstance(cfg, dict) or not cfg:
+        return []
+    # The outer level is the group union: {"Io3Meta": {...}}.
+    group_tag, body = next(iter(cfg.items()))
+    if not isinstance(body, dict):
+        return []
+
+    out: list[dict] = []
+    for slot, val in body.items():
+        if slot in _NON_SLOT_KEYS or val is None:
+            continue
+        if isinstance(val, dict) and len(val) == 1:
+            inner_tag, inner = next(iter(val.items()))
+            if isinstance(inner, dict):
+                out.append({"slot": slot, "tag": inner_tag, "fields": inner})
+                continue
+        if isinstance(val, dict):
+            # Bare struct (e.g. BufferizeConfig): name it after the slot.
+            out.append({"slot": slot, "tag": _BARE_SLOT_TAG.get(slot, slot), "fields": val})
+        else:
+            out.append({"slot": slot, "tag": "", "fields": {"value": val}})
+    return out
+
+
+#: Slots whose config is a bare struct rather than a tagged union.
+_BARE_SLOT_TAG = {"pmu1": "Bufferize", "mm1": "Matmul"}
 
 
 # ── Shape reconstruction (same algorithm as visualize_interconnect.py) ─────
@@ -89,36 +168,90 @@ def _level_count_summary(end_levels: list[int]) -> str:
     return "{" + ", ".join(f"{k}:{c[k]}" for k in sorted(c)) + "}"
 
 
-def _msg_st_t_st_and_end_flag(msg: Any) -> tuple[int, int, int]:
-    """Return (st_rank, t_st logical stop token, end_flag).
+# ── Message classes ────────────────────────────────────────────────────────
+#
+# Every flit on the interconnect belongs to exactly one traffic class. Keeping
+# them apart matters for two reasons: the control and reconfiguration planes
+# would otherwise be counted as payload (a design that only loads its configs
+# looks "busy"), and their flits carry no stop tokens, so mixing them into the
+# `st`/`t_st` sequences corrupts the reconstructed stream shape.
+CLS_DATA = "data"          # payload tile, mid-stream
+CLS_STOP = "stop"          # payload tile carrying a stop token (st > 0)
+CLS_END = "end"            # payload tile with the end flag set
+CLS_RECONFIG = "reconfig"  # ConfigFragment — a chunk of a config burst
+CLS_CONTROL = "control"    # Request / Response — scheduler address resolution
+CLS_DIVIDER = "divider"
+CLS_OTHER = "other"
 
-    Under the post-refactor contract, stream termination is signalled by a
-    standalone ``Message::End`` token rather than an in-band ``end: true`` field
-    on Tile/Ref. Legacy traces that still carry ``msg.end`` are honoured for
-    backwards compatibility.
+#: Classes that carry stream payload (as opposed to config/control plane).
+DATA_PLANE = (CLS_DATA, CLS_STOP, CLS_END)
 
-    On token paths, ``stop`` / ``dealloc`` / ``qual`` are protocol pulses and
-    must NOT be treated as ``end`` — e.g. Bufferize emits ``stop: true`` on
-    every ``token_response`` Ref.
+#: Display order + label for the legend and per-node breakdowns.
+CLASS_ORDER = (CLS_DATA, CLS_STOP, CLS_END, CLS_RECONFIG, CLS_CONTROL)
+CLASS_LABEL = {
+    CLS_DATA: "data",
+    CLS_STOP: "stop token",
+    CLS_END: "end",
+    CLS_RECONFIG: "reconfig",
+    CLS_CONTROL: "control",
+    CLS_DIVIDER: "divider",
+    CLS_OTHER: "other",
+}
 
-    Missing ``t_st`` falls back to ``st`` so older traces still visualize.
+
+def _triple_fields(triple: Any) -> tuple[int, int, int]:
+    """``(payload, st, end, t_st)`` → ``(st, t_st, end_flag)``.
+
+    This is the Rust `Triple` (`types.rs`: `(Data, StopToken, EndToken,
+    TileSt)`) as serde emits it — a 4-element array, *not* a keyed object.
+    """
+    if isinstance(triple, (list, tuple)) and len(triple) >= 3:
+        st = int(triple[1] or 0)
+        end = int(triple[2] or 0)
+        t_st = int(triple[3] or 0) if len(triple) >= 4 else st
+        return st, t_st, end
+    return 0, 0, 0
+
+
+def classify_msg(msg: Any) -> tuple[str, int, int, int]:
+    """Return ``(class, st, t_st, end_flag)`` for one traced `ChannelMessage`.
+
+    Understands the shape the Rust tracer actually serialises --
+    ``{"body": {"<Variant>": ...}, "id": {...}, "thread": n}`` -- and keeps
+    honouring the older flat ``{"kind": "Tile", "st": ...}`` form so previously
+    captured traces still render.
     """
     if not isinstance(msg, dict):
-        return 0, 0, 1
+        return CLS_OTHER, 0, 0, 0
+
+    body = msg.get("body")
+    if isinstance(body, dict):
+        # Exactly one variant key per serde-tagged enum value.
+        if "ConfigFragment" in body:
+            return CLS_RECONFIG, 0, 0, 0
+        if "Request" in body or "Response" in body or "StreamTarget" in body:
+            return CLS_CONTROL, 0, 0, 0
+        for key in ("Data", "Inner"):
+            if key in body:
+                st, t_st, end = _triple_fields(body[key])
+                if end:
+                    return CLS_END, st, t_st, end
+                return (CLS_STOP if st > 0 else CLS_DATA), st, t_st, 0
+    elif body == "Divider" or msg.get("body") == "Divider":
+        return CLS_DIVIDER, 0, 0, 0
+
+    # ── Legacy flat form ──
     kind = msg.get("kind")
-    if kind == "Tile":
+    if kind in ("Tile", "Ref"):
         st = int(msg.get("st", 0))
         t_st = int(msg.get("t_st", st))
-        legacy_end = bool(msg.get("end", False))
-        return st, t_st, 1 if legacy_end else 0
-    if kind == "Ref":
-        st = int(msg.get("st", 0))
-        t_st = int(msg.get("t_st", st))
-        legacy_end = bool(msg.get("end", False))
-        return st, t_st, 1 if legacy_end else 0
+        end = 1 if bool(msg.get("end", False)) else 0
+        if end:
+            return CLS_END, st, t_st, end
+        return (CLS_STOP if st > 0 else CLS_DATA), st, t_st, 0
     if kind == "End":
-        return 0, 0, 1
-    return 0, 0, 1
+        return CLS_END, 0, 0, 1
+    return CLS_OTHER, 0, 0, 0
 
 
 # ── Trace ───────────────────────────────────────────────────────────────────
@@ -146,12 +279,13 @@ def load_trace_jsonl(path: str) -> tuple[list[dict], list[dict]]:
                 if "src_group" not in o or "tick" not in o:
                     continue
                 msg = o.get("msg")
-                st, t_st, end_flag = _msg_st_t_st_and_end_flag(msg)
+                cls, st, t_st, end_flag = classify_msg(msg)
                 injects.append({
                     "tick": int(o["tick"]),
                     "src_group": int(o["src_group"]),
                     "src_port": int(o.get("src_port", 0)),
                     "msg": msg,
+                    "cls": cls,
                     "st": st,
                     "t_st": t_st,
                     "end_flag": end_flag,
@@ -160,12 +294,13 @@ def load_trace_jsonl(path: str) -> tuple[list[dict], list[dict]]:
                 if "dst_group" not in o or "tick" not in o:
                     continue
                 msg = o.get("msg")
-                st, t_st, end_flag = _msg_st_t_st_and_end_flag(msg)
+                cls, st, t_st, end_flag = classify_msg(msg)
                 delivers.append({
                     "tick": int(o["tick"]),
                     "dst_group": int(o["dst_group"]),
                     "dst_port": int(o.get("dst_port", 0)),
                     "msg": msg,
+                    "cls": cls,
                     "st": st,
                     "t_st": t_st,
                     "end_flag": end_flag,
@@ -207,14 +342,19 @@ def _format_shape_label(shape: list[int], nc: int, n_data_flits: int, mx_el: int
 
 
 def _data_token_recs(recs: list[dict]) -> list[dict]:
-    """Flits used for ``st`` / ``t_st`` shape and tails (no standalone ``Message::End``)."""
-    out: list[dict] = []
-    for r in recs:
-        msg = r.get("msg")
-        if isinstance(msg, dict) and msg.get("kind") == "End":
-            continue
-        out.append(r)
-    return out
+    """Flits whose stop tokens describe the stream's shape.
+
+    Only payload-bearing classes qualify. Reconfig fragments and scheduler
+    control messages carry no stop token at all, so leaving them in would make
+    every port look like it received a long run of ``st == 0`` flits and
+    silently corrupt the reconstructed shape. A terminating ``end`` flit is
+    excluded too -- it closes the stream rather than describing a dimension.
+    """
+    return [
+        r
+        for r in recs
+        if r.get("cls", CLS_DATA) in (CLS_DATA, CLS_STOP)
+    ]
 
 
 def _channel_token_summary(recs: list[dict], token_key: str) -> dict:
@@ -302,6 +442,12 @@ def merge_trace(node_map: dict, deliver_recs: list, inject_recs: Optional[list] 
         pid = r["dst_port"]
         by_group[gid][pid].append(r)
 
+    # Same, for what each group *sent* — needed to judge sources, which have no
+    # inbound stream at all (see `terminated` below).
+    out_by_group = defaultdict(lambda: defaultdict(list))
+    for r in inject_recs:
+        out_by_group[r["src_group"]][r["src_port"]].append(r)
+
     summary = {}
     # Collect all group IDs from both deliver records and node_map
     all_gids = set()
@@ -326,9 +472,13 @@ def merge_trace(node_map: dict, deliver_recs: list, inject_recs: Optional[list] 
             recs = ports[port_id]
             st_sum = _channel_token_summary(recs, "st")
             t_sum = _channel_t_st_summary(recs)
-            nd = sum(1 for r in recs if r["end_flag"] == 0)
-            ne = sum(1 for r in recs if r["end_flag"] != 0)
+            cls_counts = Counter(r.get("cls", CLS_DATA) for r in recs)
+            payload = [r for r in recs if r.get("cls", CLS_DATA) in DATA_PLANE]
+            nd = sum(1 for r in payload if r["end_flag"] == 0)
+            ne = sum(1 for r in payload if r["end_flag"] != 0)
             pids[str(port_id)] = {
+                "cls_counts": {k: cls_counts[k] for k in CLASS_ORDER if cls_counts[k]},
+                "n_payload": len(payload),
                 "shape": st_sum["shape"],
                 "shape_s": st_sum["shape_s"],
                 "n_complete": st_sum["n_complete"],
@@ -360,21 +510,50 @@ def merge_trace(node_map: dict, deliver_recs: list, inject_recs: Optional[list] 
                 shape_anomaly_lines.append(f"SHAPE! port{port_id} t_st: {t_sum['shape_detail']}")
 
         total = sum(p["total"] for p in pids.values())
+        payload_total = sum(p.get("n_payload", 0) for p in pids.values())
+        group_cls = Counter()
+        for p in pids.values():
+            for k, v in p.get("cls_counts", {}).items():
+                group_cls[k] += v
         has_pending = any(
             p["pending"] > 0 or p.get("t_pending", 0) > 0 for p in pids.values()
         )
         has_shape_anomaly = len(shape_anomaly_lines) > 0
         # A group is "terminated" when all its ports have received Message::End.
-        if len(pids) > 0:
-            terminated = all(p["n_end"] > 0 for p in pids.values())
+        # A group is done once every stream it is responsible for has carried its
+        # end token. For a normal group that means its inbound channels; a
+        # *source* (an IO reader with no inbound payload) has no inbound stream
+        # to terminate, so judge it on its outbound channels instead -- matching
+        # `visualize_interconnect.py` ("sources: every outbound channel").
+        # Without this, every IO reader reports as un-terminated forever.
+        payload_ports = [p for p in pids.values() if p.get("n_payload", 0) > 0]
+        if payload_ports:
+            terminated = all(p["n_end"] > 0 for p in payload_ports)
         else:
-            terminated = False
+            out_ports = [
+                recs
+                for recs in out_by_group.get(gid, {}).values()
+                if any(r.get("cls", CLS_DATA) in DATA_PLANE for r in recs)
+            ]
+            terminated = bool(out_ports) and all(
+                any(r.get("cls") == CLS_END for r in recs) for recs in out_ports
+            )
+            is_source = bool(out_ports)
 
         summary[nid] = {
             "pids": pids,
             "total": total,
+            "payload_total": payload_total,
+            "is_source": (not payload_ports) and bool(out_by_group.get(gid)),
+            "out_payload_total": sum(
+                1
+                for recs in out_by_group.get(gid, {}).values()
+                for r in recs
+                if r.get("cls", CLS_DATA) in DATA_PLANE
+            ),
+            "cls_counts": {k: group_cls[k] for k in CLASS_ORDER if group_cls[k]},
             "out_total": 0,
-            "has_trace": total > 0,
+            "has_trace": payload_total > 0,
             "has_pending": has_pending,
             "has_shape_anomaly": has_shape_anomaly,
             "terminated": terminated,
@@ -414,7 +593,11 @@ def generate_html(
         ns = summary.get(nid, {})
         # Extract group ID from nid (e.g., "g0" -> 0)
         gid = nid[1:] if nid.startswith("g") else nid
-        tgt_line = f"Group {gid}"
+        _tl = []
+        for _e in dag_edges:
+            if _e["src"] == nid:
+                _tl.append(f"p{_e['out_pid']}→g{_e['dst'][1:]}.p{_e['dst_pid']}")
+        tgt_line = " · ".join(_tl) if _tl else "— (sink)"
 
         pid_lines = []
         channel_summaries = []
@@ -425,9 +608,12 @@ def generate_html(
             icon = "⏳" if pend else ("✓" if p["n_end"] > 0 else "…")
             t0, t1 = p["first_tick"], p["last_tick"]
             tick_s = f"t{t0}–{t1}" if t0 is not None and t1 is not None else ""
+            cc = p.get("cls_counts", {})
+            cls_s = " ".join(
+                f"{CLASS_LABEL[k]}:{cc[k]}" for k in CLASS_ORDER if cc.get(k)
+            )
             pid_lines.append(
-                f"port{port_s}: st={p['shape_s']} {icon}  "
-                f"data:{p['n_data']} end:{p['n_end']}  {tick_s}".rstrip()
+                f"port{port_s}: st={p['shape_s']} {icon}  {cls_s}  {tick_s}".rstrip()
             )
             t_line = f"       t_st={p.get('t_shape_s', '—')}"
             t_cs = p.get("t_st_count_summary", "")
@@ -480,12 +666,20 @@ def generate_html(
                 "id": nid,
                 "sid": gid,
                 "operator": f"Group{gid}",
-                "ct": badge_label,
-                "ct_s": badge_label,
-                "ops": f"Group {gid}",
-                "coord": "",
-                "order_index": 0,
-                "total": ns.get("total", 0),
+                "ct": n.get("ct", badge_label),
+                "ct_s": n.get("ct", badge_label),
+                "ops": n.get("name", f"Group {gid}"),
+                "coord": (
+                    f"({n['coord']['x']},{n['coord']['y']})"
+                    if isinstance(n.get("coord"), dict)
+                    else ""
+                ),
+                "order_index": n.get("order_index", 0),
+                "configs": extract_configs(n),
+                "total": ns.get("payload_total", 0) or ns.get("out_payload_total", 0),
+                "is_source": ns.get("is_source", False),
+                "all_flits": ns.get("total", 0),
+                "cls_counts": ns.get("cls_counts", {}),
                 "status": status,
                 "has_shape_anomaly": ns.get("has_shape_anomaly", False),
                 "pid_lines": pid_lines,
@@ -497,17 +691,22 @@ def generate_html(
 
     edges_json = []
     for e in dag_edges:
+        # An edge's traffic is what actually landed on the *destination* port —
+        # producer and consumer lanes are assigned independently, so the source
+        # lane is not a valid key on the receiving side.
         dst_sum = summary.get(e["dst"], {})
-        ch_k = str(e["ch"])
-        pi = dst_sum.get("pids", {}).get(ch_k)
-        flits = pi["total"] if pi else 0
+        pi = dst_sum.get("pids", {}).get(str(e["dst_pid"]))
+        cls_counts = (pi or {}).get("cls_counts", {})
         edges_json.append(
             {
                 "src": e["src"],
                 "dst": e["dst"],
-                "out_pid": e["ch"],
-                "dst_pid": e["ch"],
-                "flits": flits,
+                "out_pid": e["out_pid"],
+                "dst_pid": e["dst_pid"],
+                "flits": (pi or {}).get("n_payload", 0),
+                "n_data": cls_counts.get(CLS_DATA, 0),
+                "n_stop": cls_counts.get(CLS_STOP, 0),
+                "n_end": cls_counts.get(CLS_END, 0),
             }
         )
 
@@ -644,7 +843,16 @@ h3 { font-size:16px; color:#ccc; margin:0 24px 12px; }
 .sid-lbl { font-weight:700; font-size:15px; }
 .ops-lbl { color:#aaa; font-size:11px; font-style:italic; }
 .flit-cnt { margin-left:auto; color:#888; font-size:12px; }
+.cfg-block { margin:6px 0 2px; border-top:1px solid #2a2a3a; padding-top:5px; }
+.cfg-slot { margin-bottom:5px; }
+.cfg-tag { color:#7fd1ff; font-weight:600; font-size:11px; }
+.cfg-slotname { color:#888; font-size:10px; }
+.cfg-tbl { width:100%; border-collapse:collapse; margin:2px 0 0; }
+.cfg-tbl td { padding:1px 8px 1px 0; font-size:10.5px; vertical-align:top; }
+.cfg-k { color:#9aa; white-space:nowrap; }
+.cfg-v { color:#d7d7e0; font-family:monospace; word-break:break-word; }
 .tgt-row { color:#777; font-size:11px; margin-bottom:8px; }
+.coord-lbl { color:#7a7a8a; font-size:11px; font-family:monospace; }
 .no-trace { color:#555; font-style:italic; text-align:center; }
 </style></head><body>
 <div class="header">
@@ -658,6 +866,18 @@ h3 { font-size:16px; color:#ccc; margin:0 24px 12px; }
   <span><span class="sw" style="background:#333;border-color:#555"></span>Idle</span>
   <span><span class="sw" style="background:#c62828;border-color:#ef5350"></span>Error</span>
   <span><span class="sw" style="background:#ff6f00;border-color:#ffb74d"></span>Shape ≠ flits (alarm)</span>
+</div>
+<div class="legend" style="margin-top:6px">
+  <span style="color:#8a8a9a">Edges:</span>
+  <span><span class="sw" style="background:#4a7a6a;border-color:#4a7a6a"></span>stream terminated (end token arrived)</span>
+  <span><span class="sw" style="background:#c9922b;border-color:#c9922b"></span>dashed — payload but no end token</span>
+  <span><span class="sw" style="background:#2a2a3a;border-color:#555"></span>no payload</span>
+  <span style="margin-left:16px;color:#8a8a9a">Flit classes:</span>
+  <span><code style="color:#7ec8e3">data</code></span>
+  <span><code style="color:#c9922b">stop</code> (st&gt;0)</span>
+  <span><code style="color:#52b788">end</code></span>
+  <span><code style="color:#b0a0ff">reconfig</code> (config fragment)</span>
+  <span><code style="color:#8a8a9a">control</code> (Request/Response)</span>
 </div>
 </div>
 <div id="tooltip" class="tooltip"></div>
@@ -688,6 +908,70 @@ const statusColors = {
 };
 
 const shapeAlarmIds = new Set(/*__SHAPE_ALARM_IDS__*/);
+
+// ── Operator config rendering ──────────────────────────────────────────────
+// The manifest carries each group's full ReconfigurableAnyConfig; these render
+// it per operator slot (io1 / pmu1 / mu1..3 / cu1..2 / mm1) in stage order.
+function fmtCfgVal(v) {
+  if (v === null || v === undefined) return '—';
+  if (Array.isArray(v)) {
+    // Trailing zero/null padding on the fixed-width arrays (out_shape[8],
+    // targets[NUM_PORTS], …) is noise; show the populated prefix and say how
+    // many slots were empty.
+    let last = -1;
+    v.forEach((x, i) => { if (!(x === null || x === 0 || x === false)) last = i; });
+    if (last < 0) return `[×${v.length} empty]`;
+    const head = v.slice(0, last + 1).map(fmtCfgVal);
+    const pad = v.length - (last + 1);
+    return '[' + head.join(', ') + (pad > 0 ? `, ×${pad} empty` : '') + ']';
+  }
+  if (typeof v === 'object') {
+    return '{' + Object.entries(v).map(([k, x]) => k + ': ' + fmtCfgVal(x)).join(', ') + '}';
+  }
+  return String(v);
+}
+function cfgTextLines(n) {
+  if (!n.configs || !n.configs.length) return '\n\n(no operator config)';
+  let s = '\n\nConfig:';
+  n.configs.forEach(c => {
+    s += `\n  ${c.slot} = ${c.tag}`;
+    Object.entries(c.fields || {}).forEach(([k, v]) => {
+      s += `\n      ${k} = ${fmtCfgVal(v)}`;
+    });
+  });
+  return s;
+}
+function cfgHtml(n) {
+  if (!n.configs || !n.configs.length) return '';
+  let s = '<div class="cfg-block">';
+  n.configs.forEach(c => {
+    s += `<div class="cfg-slot"><span class="cfg-tag">${esc2(c.tag)}</span> `
+       + `<span class="cfg-slotname">${esc2(c.slot)}</span>`;
+    const fs = Object.entries(c.fields || {});
+    if (fs.length) s += '<table class="cfg-tbl">' + fs.map(([k, v]) =>
+      `<tr><td class="cfg-k">${esc2(k)}</td><td class="cfg-v">${esc2(fmtCfgVal(v))}</td></tr>`
+    ).join('') + '</table>';
+    s += '</div>';
+  });
+  return s + '</div>';
+}
+function esc2(x) {
+  return String(x).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+const CLS_COLOR = {data:'#7ec8e3', stop:'#c9922b', end:'#52b788',
+                  reconfig:'#b0a0ff', control:'#8a8a9a'};
+const CLS_ORDER = ['data','stop','end','reconfig','control'];
+// Per-node flit rollup, split by traffic class. Payload first (that's the
+// design doing work), then the config/control planes -- so a node that has
+// only ever been configured reads as such instead of just "N flits".
+function clsBadges(n) {
+  const cc = n.cls_counts || {};
+  const parts = CLS_ORDER.filter(k => cc[k]).map(k =>
+    `<span style="color:${CLS_COLOR[k]}">${cc[k]} ${k}</span>`);
+  if (!parts.length) return '<span style="color:#666">no flits</span>';
+  return parts.join(' <span style="color:#444">&middot;</span> ');
+}
 
 function playShapeAlarm() {
   try {
@@ -783,13 +1067,16 @@ g.edges().forEach(edgeObj => {
   if (!pts || !pts.length) return;
   const d = pts.map((p,j) => (j===0?'M':'L')+p.x.toFixed(1)+','+p.y.toFixed(1)).join(' ');
   const hasFlits = ed.flits > 0;
+  const unterminated = hasFlits && !ed.n_end;
+  const edgeColor = !hasFlits ? '#2a2a3a' : (unterminated ? '#c9922b' : '#4a7a6a');
   const path = document.createElementNS(NS, 'path');
   path.setAttribute('d', d);
   path.setAttribute('fill', 'none');
-  path.setAttribute('stroke', hasFlits ? '#4a7a6a' : '#2a2a3a');
+  path.setAttribute('stroke', edgeColor);
   path.setAttribute('stroke-width', hasFlits ? Math.min(3, 1 + Math.log1p(ed.flits)/3).toFixed(1) : '0.8');
   path.setAttribute('opacity', hasFlits ? '0.65' : '0.25');
   path.setAttribute('marker-end', hasFlits ? 'url(#arr-active)' : 'url(#arr)');
+  if (unterminated) path.setAttribute('stroke-dasharray', '5,3');
   path.classList.add('dag-edge');
   path.dataset.src = edgeObj.v;
   path.dataset.dst = edgeObj.w;
@@ -800,10 +1087,20 @@ g.edges().forEach(edgeObj => {
   lbl.setAttribute('x', mp.x + 6);
   lbl.setAttribute('y', mp.y - 4);
   lbl.setAttribute('font-size', '8');
-  lbl.setAttribute('fill', hasFlits ? '#5a8a7a' : '#3a3a5a');
+  lbl.setAttribute('fill', !hasFlits ? '#3a3a5a' : (unterminated ? '#e0ab45' : '#5a8a7a'));
   lbl.setAttribute('font-family', "monospace");
   lbl.setAttribute('pointer-events', 'none');
-  lbl.textContent = `ch${ed.out_pid}→ch${ed.dst_pid}` + (ed.flits ? ` [${ed.flits}]` : '');
+  // Break the edge's traffic out by class: payload tiles, how many of those
+  // carried a stop token, and whether the stream's end token arrived. An edge
+  // with data but no end is a stream that never terminated.
+  let cls = '';
+  if (ed.flits) {
+    const parts = [`${ed.n_data} data`];
+    if (ed.n_stop) parts.push(`${ed.n_stop} stop`);
+    parts.push(ed.n_end ? `${ed.n_end} end` : 'no end!');
+    cls = `  ${parts.join(' · ')}`;
+  }
+  lbl.textContent = `ch${ed.out_pid}→ch${ed.dst_pid}` + cls;
   lbl.classList.add('dag-edge-lbl');
   lbl.dataset.src = edgeObj.v;
   lbl.dataset.dst = edgeObj.w;
@@ -1148,8 +1445,14 @@ allNodes.forEach(el => {
     const n = nodeById[el.dataset.id];
     if (!n) return;
     if (n.has_shape_anomaly) playShapeAlarm();
-    let html = `${n.operator}  n${n.sid}\n`;
-    html += `Status: ${n.status}  |  ${n.total} flits\n`;
+    let html = `${n.ct_s}  g${n.sid}  ${n.coord}  ${n.ops}\n`;
+    html += `Status: ${n.status}${n.is_source ? ' (source)' : ''}`
+         + `  |  order: ${n.order_index}  |  ${n.total} payload flits`
+         + `${n.is_source ? ' sent' : ' received'}`;
+    const cc0 = n.cls_counts || {};
+    const mix = CLS_ORDER.filter(k => cc0[k]).map(k => `${k}:${cc0[k]}`).join(' ');
+    if (mix) html += `\n${mix}`;
+    html += '\n';
     if (n.pid_lines.length) html += '\n' + n.pid_lines.join('\n');
     const cs = n.channel_summaries || [];
     if (cs.length) {
@@ -1175,6 +1478,7 @@ allNodes.forEach(el => {
       html += '\n\nErrors (' + errs.length + '):';
       errs.forEach(e => { html += '\n  ' + (e.code||'?') + ' @t' + e.tick + ': ' + (e.detail||''); });
     }
+    html += cfgTextLines(n);
     tip.textContent = html;
     tip.style.display = 'block';
     highlight(el.dataset.id);
@@ -1207,12 +1511,14 @@ nodes.forEach(n => {
   card.style.borderLeftColor = color;
   card.innerHTML = `
     <div class="card-hdr">
-      <span class="ct-badge">${n.operator}</span>
-      <span class="sid-lbl">${n.id} · IR id ${n.sid ?? '—'}</span>
-      <span class="flit-cnt">${n.total} flits</span>
+      <span class="ct-badge">${n.ct_s}</span>
+      <span class="sid-lbl">${n.id} · ${n.ops}</span>
+      <span class="coord-lbl">${n.coord}</span>
+      <span class="flit-cnt">${clsBadges(n)}</span>
     </div>
-    <div class="tgt-row">${(n.targets && n.targets[0]) || ''}</div>
+    <div class="tgt-row">→ ${(n.targets && n.targets[0]) || '— (sink)'}</div>
     <table><tbody>${pidHtml}</tbody></table>
+    ${cfgHtml(n)}
   `;
   cardsDiv.appendChild(card);
 });
@@ -1265,8 +1571,19 @@ def main() -> int:
     err_nodes = sum(1 for v in summary.values() if v.get("has_error"))
     shape_bad = sum(1 for v in summary.values() if v.get("has_shape_anomaly"))
     print(
-        f"Trace overlay: {active} active, {terminated} terminated, {pending} pending, "
-        f"{idle} idle, {err_nodes} error, {shape_bad} shape≠flits",
+        f"Trace overlay: {terminated} terminated, {active} carried payload, "
+        f"{idle} idle (no payload), {err_nodes} error, {shape_bad} shape≠flits "
+        f"[{pending} with a partial trailing group]",
+        file=sys.stderr,
+    )
+    cls_totals = Counter()
+    for r in delivers:
+        cls_totals[r.get("cls", CLS_DATA)] += 1
+    print(
+        "Flit classes delivered: "
+        + ", ".join(
+            f"{CLASS_LABEL[k]}={cls_totals[k]}" for k in CLASS_ORDER if cls_totals[k]
+        ),
         file=sys.stderr,
     )
     if shape_bad:

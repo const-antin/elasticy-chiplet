@@ -14,6 +14,7 @@ use std::{collections::HashMap, env, fs, path::PathBuf, process::Command};
 use dam::simulation::ProgramBuilder;
 
 use crate::hwsim::dot::graph_dot::DotGenerator;
+use crate::hwsim::passes::placer::CgraFabric;
 use crate::hwsim::passes::{
 	broadcast_to_tree::BroadcastToTreePass,
 	downtiler::Downtiler,
@@ -28,7 +29,7 @@ use crate::hwsim::passes::{
 };
 use crate::simple_step_perf_parser::{
 	build_fabric, ensure_port_safe, load_graph_before_downtile, run_bluespec_codegen,
-	run_packing, run_placement_with_fabric,
+	run_packing, run_placement_with_fabric
 };
 
 fn tail(bytes: &[u8], max_len: usize) -> String {
@@ -261,3 +262,149 @@ pub fn pnr_codegen_example_pb(pb_path: &str) {
 	);
 	println!("Wrote {}", bsv_path.display());
 }
+
+
+pub fn pb_to_rustsim(pb_path: &str, max_cycles: u64, fabric: Option<CgraFabric>) {
+		let pb_path_buf = PathBuf::from(pb_path);
+		let stem = pb_path_buf
+			.file_stem()
+			.and_then(|s| s.to_str())
+			.unwrap_or("example");
+		let parent = pb_path_buf.parent().unwrap_or_else(|| std::path::Path::new("."));
+		let out_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+			.join("target")
+			.join("rustsim_instantiator_tests")
+			.join(parent.file_name().and_then(|s| s.to_str()).unwrap_or("example"))
+			.join(stem);
+		fs::create_dir_all(&out_dir)
+			.unwrap_or_else(|e| panic!("failed to create output directory {}: {}", out_dir.display(), e));
+
+		// Step 1: Load and downtile the graph
+		let hardware_tile_size = 16;
+		let par_factor = 1;
+		let nodes = load_graph_before_downtile(pb_path);
+		let nodes = PushTranspose::push_transpose(nodes);
+		let mut graph = Downtiler::downtile(nodes, hardware_tile_size, par_factor);
+		println!("Post-downtile: {} nodes", graph.len());
+
+		// Step 2: Run transformation passes
+		graph = SiluToExpPass::run(graph);
+		graph = ExpToTaylorPass::run(graph);
+		let max_fan = 3;
+		graph = PartitionToTreePass::run(graph, max_fan);
+		graph = ReassembleToTreePass::run(graph, max_fan);
+		graph = EagerMergeToTreePass::run(graph, 2);
+		graph = BroadcastToTreePass::run(graph, max_fan);
+		println!("Post-passes: {} nodes", graph.len());
+
+		// Step 3: Run packing pass
+		let (nodes, packed_groups) = run_packing(graph);
+		let n_packed = packed_groups.len();
+		let safe_packed = ensure_port_safe(&nodes, packed_groups);
+		println!(
+			"Groups after port-safe splitting: {} (was {})",
+			safe_packed.len(),
+			n_packed
+		);
+
+		// Step 4: Extract placement problem and build fabric
+		let (groups, _) = placer::extract_problem(&nodes, &safe_packed);
+
+		let fabric = fabric.or_else(|| Some(
+			{
+				let mut demand: HashMap<TileType, usize> = HashMap::new();
+				for g in &groups {
+					*demand.entry(g.tile_type).or_insert(0) += 1;
+				}
+				let fabric = build_fabric(&demand);
+				println!("=== Tile utilization ({} groups) ===", groups.len());
+				let capacity = fabric.type_counts();
+				for (ty, &need) in &demand {
+					let have = capacity.get(ty).copied().unwrap_or(0);
+					println!(
+						"  {:?}: {}/{} tiles ({:.0}%)",
+						ty,
+						need,
+						have,
+						100.0 * need as f64 / have as f64
+					);
+				}
+				fabric
+			}));
+
+		// Step 5: Run placement
+		let output_name = out_dir.to_string_lossy().into_owned();
+		let placement = run_placement_with_fabric(&output_name, &nodes, &safe_packed, fabric);
+		println!("Placement complete with {} groups", safe_packed.len());
+		println!("Placement state: {:?}", placement.state.pos.len());
+
+		// Step 6: Instantiate and run rustsim simulator with placement.
+		// `HWSIM_MAX_CYCLES` overrides the budget so a stall can be told apart
+		// from "needed longer" without editing the test.
+		let max_cycles = std::env::var("HWSIM_MAX_CYCLES")
+			.ok()
+			.and_then(|s| s.parse::<u64>().ok())
+			.unwrap_or(max_cycles);
+		println!("Running rustsim simulator for {} cycles...", max_cycles);
+		use crate::hwsim::elasticy::fabric_builder::simulate_fabric_traced;
+		use crate::hwsim::elasticy::types::Location;
+
+		// Convert placement result to HashMap<usize, Location>.
+		// `PlacementState::pos` is keyed group_id -> (row, col), and a fabric
+		// `Location` is (x = column, y = row) -- the BSV backend does the same
+		// swap (`packed_codegen.rs` emits `Location{ x: dcol, y: drow }`).
+		// Feeding (row, col) straight in as (x, y) transposes the placement, so
+		// every hop count the placer minimised comes out mirrored here.
+		let mut placement_map = HashMap::new();
+		for (group_idx, (row, col)) in placement.state.pos.iter() {
+			placement_map.insert(*group_idx, Location { x: *col as u32, y: *row as u32 });
+		}
+
+		// Set up trace path
+		let trace_path = out_dir.join(format!("{}_trace.json", stem));
+		let trace_path_str = trace_path.to_string_lossy();
+
+		// Pass the actual downtiled/packed nodes instead of reloading from protobuf
+		let (cycles_run, stats) = simulate_fabric_traced(&nodes, &safe_packed, &placement_map, max_cycles, Some(&trace_path_str));
+		println!("Simulator completed: {} cycles executed", cycles_run);
+		println!("=== Simulation Statistics ===");
+		println!("  Total flits: {}", stats.total_flits);
+		println!("  Cycles run: {}", stats.cycles_run);
+		if stats.cycles_run > 0 {
+			println!("  Flits/cycle: {:.2}", stats.total_flits as f64 / stats.cycles_run as f64);
+		}
+
+		// `cycles_run` is now the number of cycles actually simulated, so a
+		// design that drains early reports its real latency instead of echoing
+		// the budget back. Finishing *before* the budget is the good outcome.
+		assert!(
+			cycles_run <= max_cycles,
+			"ran {} cycles, budget was {}",
+			cycles_run,
+			max_cycles
+		);
+		assert!(
+			cycles_run < max_cycles,
+			"design never drained within {} cycles -- it stalled rather than finished",
+			max_cycles
+		);
+
+		// Traffic floor: a design that only carries its own config bursts is not
+		// running. Measured at ~900 flits for this graph when nothing else moved,
+		// versus ~64k for a healthy run -- so this catches "silently does
+		// nothing" without being a brittle golden number.
+		let flits_per_cycle = stats.total_flits as f64 / stats.cycles_run.max(1) as f64;
+		assert!(
+			stats.total_flits > 5_000,
+			"fabric carried only {} flits in {} cycles -- that is config traffic, \
+			 not a running design",
+			stats.total_flits,
+			stats.cycles_run
+		);
+		assert!(
+			flits_per_cycle > 0.5,
+			"fabric averaged {:.3} flits/cycle -- the design stalled early",
+			flits_per_cycle
+		);
+		println!("✓ Rustsim instantiator test passed");
+	}

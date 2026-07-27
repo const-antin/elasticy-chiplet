@@ -581,6 +581,75 @@ impl Mesh {
         self.location_to_group.borrow_mut().insert(loc, group_id);
     }
 
+    /// Look up which group (if any) is at the given location.
+    pub fn location_to_group(&self, loc: Location) -> Option<u32> {
+        self.location_to_group.borrow().get(&loc).copied()
+    }
+
+    /// Get access to the mesh's grid for coordinate conversions.
+    /// Report every packet still sitting in the mesh, and what its hop is
+    /// waiting on. Used to tell a genuine routing/credit deadlock apart from a
+    /// design that simply hasn't finished: after the design goes quiet, any
+    /// packet still buffered here is stuck, and this says exactly where and
+    /// why.
+    pub fn dump_stuck(&self) -> String {
+        use std::fmt::Write as _;
+        let mut out = String::new();
+        let mut total = 0usize;
+        for node in 0..self.grid.len() {
+            let loc = self.grid.idx_to_loc(node);
+            for (pi, p) in IN_PORTS.iter().enumerate() {
+                for vc in 0..VC_SLOTS {
+                    let buf = &self.in_bufs[(node * NUM_IN_PORTS + pi) * VC_SLOTS + vc];
+                    if buf.len() == 0 {
+                        continue;
+                    }
+                    total += buf.len();
+                    let pkts = buf.buffered();
+                    let head = &pkts[0];
+                    // Where does the head want to go next, and does it have credit?
+                    let outp = Self::route(loc, head.target);
+                    let (nxt, cred) = match outp {
+                        OutPort::Deliver => (
+                            "DELIVER".to_string(),
+                            self.deliver[self.deliver_idx(node, vc)].not_full() as u32,
+                        ),
+                        OutPort::Dir(d) => {
+                            let c = self.credit[self.credit_idx(node, d, vc)].read();
+                            (format!("{:?}", d), c)
+                        }
+                    };
+                    let _ = writeln!(
+                        out,
+                        "  node({},{}) in={:?} vc={} holds {:>3} pkt(s) | head->target({},{}) sid={} pid={} | next={} credit/space={}",
+                        loc.x, loc.y, p, vc, buf.len(),
+                        head.target.x, head.target.y,
+                        head.msg.id.sid.id, head.msg.id.pid,
+                        nxt, cred
+                    );
+                }
+            }
+            for vc in 0..VC_SLOTS {
+                let d = &self.deliver[self.deliver_idx(node, vc)];
+                if d.len() > 0 {
+                    total += d.len();
+                    let pkts = d.buffered();
+                    let _ = writeln!(
+                        out,
+                        "  node({},{}) DELIVER-Q vc={} holds {:>3} pkt(s) | head sid={} pid={}  <- consumer (Demux) is not draining",
+                        loc.x, loc.y, vc, d.len(),
+                        pkts[0].msg.id.sid.id, pkts[0].msg.id.pid
+                    );
+                }
+            }
+        }
+        format!("mesh holds {} undelivered packet(s)\n{}", total, out)
+    }
+
+    pub fn grid(&self) -> &Grid {
+        &self.grid
+    }
+
     /// True iff the hop from `node` toward its neighbor in direction `d`
     /// crosses a chip boundary (both spend and credit-return are exempt on
     /// such links, so no credit ever crosses a boundary). Always false for a
