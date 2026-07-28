@@ -97,7 +97,7 @@ def view(
         Accum(
             graph=step_graph,
             input=in_i,
-            output_stream_dtype=Tile(tile_dtype, (tile_b, model_config.head_dim)),
+            output_stream_dtype=Tile(tile_dtype, (tile_b, n_head * model_config.head_dim)),
             fn=accum_fn.RetileCol(),
             init_fn=init_fn.Empty(shape=(tile_b, 0), dtype=tile_dtype),
             accum_rank=1,
