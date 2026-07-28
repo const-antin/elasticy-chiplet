@@ -269,7 +269,7 @@ class CacheReadAddrGen(StepOps):
         new_input: Union["StepOps", Tuple["StepOps", int]],
     ):
         if self.idx == org_input:
-            if get_stream(self.input) != get_stream(new_input):
+            if get_stream(self.idx) != get_stream(new_input):
                 raise ValueError("The shape of the input stream shouldn't change")
             self.idx = new_input
         elif self.seq_len == org_input:

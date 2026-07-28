@@ -153,11 +153,11 @@ def build_static_par(
     )
 
     broadcast_idx_list = [
-        Broadcast(graph=step_graph, input=(partition_idx, i), num_consumers=4)
+        Broadcast(graph=step_graph, input=(partition_idx, i), num_consumers=3)
         for i in range(par_factor)
     ]
     broadcast_seq_len_list = [
-        Broadcast(graph=step_graph, input=(partition_seq_len, i), num_consumers=6)
+        Broadcast(graph=step_graph, input=(partition_seq_len, i), num_consumers=3)
         for i in range(par_factor)
     ]
     broadcast_offset_list = [
