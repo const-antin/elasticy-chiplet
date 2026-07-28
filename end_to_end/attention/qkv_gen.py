@@ -24,7 +24,7 @@ from step_py.utility_ops import ConsumerContext, SelectGen
 
 def projection(
     step_graph: MultiDiGraph,
-    inputs: List[Union[StepOps, Tuple[StepOps, int]]],
+    flattened_inputs: List[Union[StepOps, Tuple[StepOps, int]]],
     proj_matrix: torch.Tensor,
     tile_n: int,
     model_config,
@@ -32,22 +32,23 @@ def projection(
 ) -> Union[StepOps, Tuple[StepOps, int]]:
     """
     Assume tiled N
-    - input: [1,1,1]          (tile: [M,K])
+    - input: [1,1]            (tile: [M,K]) (already Flatten(0,1)-ed by the caller,
+        since that flatten is identical across every proj_matrix this is called with)
     - weight: [1,1,N//tile_n] (tile: [K,tile_n])]
         - proj_matrix: [K, N]
     - out: [1,1,N//tile_n] (tile: [M, tile_n])
     """
     K, N = proj_matrix.shape
 
-    # input:  [1,1,1]           (tile: [M,K])
+    # input:  [1,1]              (tile: [M,K])
     # output: [1,1,N//tile_n]   (tile: [M,K])
     repeated_inputs = [
         RepeatStatic(
             graph=step_graph,
-            input=Flatten(step_graph, in_i, 0, 1),
+            input=in_i,
             repeat_factor=N // tile_n,
         )
-        for in_i in inputs
+        for in_i in flattened_inputs
     ]
 
     # output: [1,1,N//tile_n]   (tile: [K,tile_n])
@@ -404,14 +405,34 @@ def qkv_gen(
     # input:   par_factor x [1,1,1]       (tile: [tile_b,HID])
     # out: (q) par_factor x [1,1,N_HEAD]  (tile: [tile_b,HEAD])
     #      (k) par_factor x [1,1,N_KV_HEAD]  (tile: [tile_b,HEAD])
+    #
+    # q/k/v proj all consume the identical Flatten(0,1) of the same input, but
+    # each has its own repeat factor (N_HEAD for q, N_KV_HEAD for k/v, which
+    # only coincide when num_heads == num_kv_heads) - hoist just the flatten.
+    flattened_inputs = [Flatten(step_graph, in_i, 0, 1) for in_i in inputs]
     q_proj_stream = projection(
-        step_graph, inputs, q_proj, model_config.head_dim, model_config, sim_config
+        step_graph,
+        flattened_inputs,
+        q_proj,
+        model_config.head_dim,
+        model_config,
+        sim_config,
     )
     k_proj_stream = projection(
-        step_graph, inputs, k_proj, model_config.head_dim, model_config, sim_config
+        step_graph,
+        flattened_inputs,
+        k_proj,
+        model_config.head_dim,
+        model_config,
+        sim_config,
     )
     v_proj_stream = projection(
-        step_graph, inputs, v_proj, model_config.head_dim, model_config, sim_config
+        step_graph,
+        flattened_inputs,
+        v_proj,
+        model_config.head_dim,
+        model_config,
+        sim_config,
     )
 
     # ---------- view ----------
