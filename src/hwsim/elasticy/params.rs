@@ -112,11 +112,42 @@ pub const NUM_PORTS: usize = 4;
 /// flow transiting a node shares a VC with a flow delivered there, so the
 /// stalled join head-of-line blocked unrelated traffic and closed a wait cycle.
 ///
-/// Applies to both ingress stages — the mesh's per-VC `deliver` queue and the
-/// group's per-port `recvs` — since a stalled group holds the latter and
-/// anything upstream of it fills behind it. Override with
+/// Applies to the mesh's per-VC `deliver` queues. The group's per-port `recvs`
+/// is a *different* concern and uses [`GROUP_SKEW_DEPTH`]. Override with
 /// `HWSIM_INGRESS_FIFO_DEPTH` to A/B against the old shallow behaviour.
 pub const INGRESS_FIFO_DEPTH: usize = INTERCONNECT_CREDIT_SLOTS + 1;
+
+/// `GROUP_SKEW_DEPTH` — depth of a *group's* per-port receive FIFO.
+///
+/// Distinct concern from [`INGRESS_FIFO_DEPTH`], which is a network property:
+/// `credits + 1` is exactly what the mesh needs to never back up, and that is
+/// what the mesh `deliver` queues use. This one absorbs an *application*
+/// property instead -- the skew between the two inputs of a reconvergent join.
+///
+/// A join (e.g. `MATMUL_0PRE_0POST`) will not consume one operand until the
+/// other arrives, so whatever buffering sits in front of it must cover the
+/// production-rate difference between the two branches. Measured on
+/// `full_decode_stitched/tile_d_32`, whose `g40` matmul holds one operand full
+/// while the other is starved: 15 -> 31/110 groups drained, 127 -> 52/110,
+/// 2048 -> **110/110 in 28k cycles**. The skew there simply exceeds any small
+/// bound.
+///
+/// This is standing in for `InsertExtraBufferizesPass`, which is meant to size
+/// elastic buffering to the actual skew and is currently a stub returning its
+/// input unchanged. Once that pass exists this can drop back to the hardware
+/// FIFO depth. Until then a slow consumer is under-modelled, so cycle counts
+/// on join-heavy designs are optimistic; override with `HWSIM_GROUP_SKEW_DEPTH`
+/// (e.g. `=2`) to restore the shallow behaviour for a fidelity measurement.
+pub const GROUP_SKEW_DEPTH: usize = 2048;
+
+/// [`GROUP_SKEW_DEPTH`] with a `HWSIM_GROUP_SKEW_DEPTH` env override.
+pub fn group_skew_depth() -> usize {
+    std::env::var("HWSIM_GROUP_SKEW_DEPTH")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .filter(|&d| d >= 1)
+        .unwrap_or(GROUP_SKEW_DEPTH)
+}
 
 /// [`INGRESS_FIFO_DEPTH`] with a `HWSIM_INGRESS_FIFO_DEPTH` env override.
 pub fn ingress_fifo_depth() -> usize {

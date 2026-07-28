@@ -110,11 +110,11 @@ pub struct EgressForwarder {
 
 impl EgressForwarder {
     pub fn build(sim: &mut Simulation) -> Rc<EgressForwarder> {
-        // Ingress: credits+1 so the mesh can always land what it has in
-        // flight here. See `params::INGRESS_FIFO_DEPTH`.
-        let ingress = crate::hwsim::elasticy::params::ingress_fifo_depth();
+        // Sized to absorb reconvergent-join skew, not the credit window --
+        // see `params::GROUP_SKEW_DEPTH` (the mesh-side ingress is separate).
+        let skew = crate::hwsim::elasticy::params::group_skew_depth();
         let recvs: Layer = (0..NUM_PORTS)
-            .map(|_| sim.fifo_with_capacity::<ChannelMessage>(ingress))
+            .map(|_| sim.fifo_with_capacity::<ChannelMessage>(skew))
             .collect();
         let fwd = Rc::new(EgressForwarder {
             recvs,
