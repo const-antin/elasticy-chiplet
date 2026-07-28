@@ -130,7 +130,10 @@ pub const INGRESS_FIFO_DEPTH: usize = INTERCONNECT_CREDIT_SLOTS + 1;
 /// `full_decode_stitched/tile_d_32`, whose `g40` matmul holds one operand full
 /// while the other is starved: 15 -> 31/110 groups drained, 127 -> 52/110,
 /// 2048 -> **110/110 in 28k cycles**. The skew there simply exceeds any small
-/// bound.
+/// bound. `tile_d_512` is the same shape but wider and needs more still:
+/// 2048 -> 56/108, 16384 -> **108/108 in 24k cycles**. That the required depth
+/// scales with the design is the clearest sign this belongs in the compiler,
+/// sized per join, rather than as one global constant.
 ///
 /// This is standing in for `InsertExtraBufferizesPass`, which is meant to size
 /// elastic buffering to the actual skew and is currently a stub returning its
@@ -138,7 +141,7 @@ pub const INGRESS_FIFO_DEPTH: usize = INTERCONNECT_CREDIT_SLOTS + 1;
 /// FIFO depth. Until then a slow consumer is under-modelled, so cycle counts
 /// on join-heavy designs are optimistic; override with `HWSIM_GROUP_SKEW_DEPTH`
 /// (e.g. `=2`) to restore the shallow behaviour for a fidelity measurement.
-pub const GROUP_SKEW_DEPTH: usize = 2048;
+pub const GROUP_SKEW_DEPTH: usize = 16384;
 
 /// [`GROUP_SKEW_DEPTH`] with a `HWSIM_GROUP_SKEW_DEPTH` env override.
 pub fn group_skew_depth() -> usize {
