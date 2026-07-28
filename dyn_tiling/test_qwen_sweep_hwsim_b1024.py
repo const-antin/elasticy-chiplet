@@ -177,7 +177,7 @@ def test_gemm_dyn_tile():
         # results.append(dict_to_append)
 
         # out_file = (
-        #     f"/home/ginasohn/step_tl/dyn_tiling/"
+        #     f"dyn_tiling/"
         #     + f"qwen_b{batch}_{model_config.dim}_{model_config.moe_inter_dim}_"
         #     + f"round_{round_N}_layer_{layer:03d}_n_dyn_f{tile_F}_"
         #     + f"{time.strftime("%d%H%M%S")}.csv"
@@ -253,7 +253,7 @@ def test_gemm_revet_sweep():
             print(f"Running for tile_N: {tile_N}")
 
             out_file = (
-                f"/home/ginasohn/step_tl/dyn_tiling/"
+                f"dyn_tiling/"
                 + f"qwen_b{batch}_{model_config.dim}_{model_config.moe_inter_dim}_"
                 + f"layer_{layer:03d}_n{tile_N}_f{tile_F}_revet_"
                 + f"{time.strftime("%d%H%M%S")}.csv"

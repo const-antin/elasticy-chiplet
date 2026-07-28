@@ -356,7 +356,7 @@ def to_pb_datatype(
                     f16_pb.row_static = dtype.buff_dtype.shape[0]
 
                 if isinstance(dtype.buff_dtype.shape[1], DynDim):
-                    f16_pb.col_dynamic = str(dtype.shape[1].expr)
+                    f16_pb.col_dynamic = str(dtype.buff_dtype.shape[1].expr)
                 else:
                     f16_pb.col_static = dtype.buff_dtype.shape[1]
 

@@ -26,17 +26,19 @@ def qkv_gen_attention(
     k_streams: List[Union[StepOps, Tuple[StepOps, int]]],
     v_streams: List[Union[StepOps, Tuple[StepOps, int]]],
     model_config,
+    tile_b: int = 16,
+    par_factor: int = 4,
 ) -> Tuple[StepOps, ...]:
     """
-    input:  (q) 4 x [1,16,1,1] (tile: [N_HEAD,HEAD])
-            (k) 4 x [1,16,1,1] (tile: [N_KV_HEAD,HEAD])
-            (v) 4 x [1,16,1,1] (tile: [N_KV_HEAD,HEAD])
-    output:  (q) 1 x [1,64,N_KV_HEAD] (tile: [Q_PER_KV_HEAD, HEAD])
-             (k) 1 x [1,64,N_KV_HEAD] (tile: [1, HEAD])
-             (v) 1 x [1,64,N_KV_HEAD] (tile: [1, HEAD])
+    input:  (q) par_factor x [1,tile_b,1,1] (tile: [N_HEAD,HEAD])
+            (k) par_factor x [1,tile_b,1,1] (tile: [N_KV_HEAD,HEAD])
+            (v) par_factor x [1,tile_b,1,1] (tile: [N_KV_HEAD,HEAD])
+    output:  (q) 1 x [1, par_factor * tile_b, N_KV_HEAD] (tile: [Q_PER_KV_HEAD, HEAD])
+             (k) 1 x [1, par_factor * tile_b, N_KV_HEAD] (tile: [1, HEAD])
+             (v) 1 x [1, par_factor * tile_b, N_KV_HEAD] (tile: [1, HEAD])
     """
 
-    # 4 x [1,16,1,1] (tile: [N_HEAD,HEAD])
+    # par_factor x [1,tile_b,1,1] (tile: [N_HEAD,HEAD])
     flatten_q = [
         Flatten(
             step_graph,
@@ -81,35 +83,40 @@ def qkv_gen_attention(
         for in_i in v_streams
     ]
 
-    # 4 x [16,1] (tile: [N_HEAD,HEAD])
-    merge_rank = flatten_q[0].stream.rank
+    if len(flatten_q) > 1:
+        # par_factor x [1,tile_b,1,1] (tile: [N_HEAD,HEAD])
+        merge_rank = flatten_q[0].stream.rank
 
-    merged_q = StaticReassemble(
-        step_graph,
-        inputs=flatten_q,
-        merge_rank=merge_rank,
-        switch_cycles=[1] * 4,
-    )
+        merged_q = StaticReassemble(
+            step_graph,
+            inputs=flatten_q,
+            merge_rank=merge_rank,
+            switch_cycles=[1] * 4,
+        )
 
-    merged_k = StaticReassemble(
-        step_graph,
-        inputs=flatten_k,
-        merge_rank=merge_rank,
-        switch_cycles=[1] * 4,
-    )
+        merged_k = StaticReassemble(
+            step_graph,
+            inputs=flatten_k,
+            merge_rank=merge_rank,
+            switch_cycles=[1] * 4,
+        )
 
-    merged_v = StaticReassemble(
-        step_graph,
-        inputs=flatten_v,
-        merge_rank=merge_rank,
-        switch_cycles=[1] * 4,
-    )
+        merged_v = StaticReassemble(
+            step_graph,
+            inputs=flatten_v,
+            merge_rank=merge_rank,
+            switch_cycles=[1] * 4,
+        )
+    else:
+        merged_q = flatten_q[0]
+        merged_k = flatten_k[0]
+        merged_v = flatten_v[0]
 
-    # [64,1] (tile: [N_HEAD,HEAD])
+    # [par_factor * tile_b,1] (tile: [N_HEAD,HEAD])
     reshaped_q = ReshapePadStream(
         step_graph,
         input=merged_q,
-        chunk_size=64,
+        chunk_size=par_factor * tile_b,
         reshape_rank=1,
         write_back_mu=False,
         pad_fn=None,
@@ -119,7 +126,7 @@ def qkv_gen_attention(
     reshaped_k = ReshapePadStream(
         step_graph,
         input=merged_k,
-        chunk_size=64,
+        chunk_size=par_factor * tile_b,
         reshape_rank=1,
         write_back_mu=False,
         pad_fn=None,
@@ -129,14 +136,14 @@ def qkv_gen_attention(
     reshaped_v = ReshapePadStream(
         step_graph,
         input=merged_v,
-        chunk_size=64,
+        chunk_size=par_factor * tile_b,
         reshape_rank=1,
         write_back_mu=False,
         pad_fn=None,
         have_pad_stream=False,
     )
 
-    # [1,64,1] (tile: [N_HEAD,HEAD])
+    # [1,par_factor * tile_b,1] (tile: [N_HEAD,HEAD])
     streamify_q = RetileStreamify(
         step_graph,
         input=reshaped_q,
@@ -144,7 +151,7 @@ def qkv_gen_attention(
         chunk=model_config.query_per_kvhead,
     )
 
-    # [1,64,N_KV_HEAD] (tile: [Q_PER_KV_HEAD,HEAD])
+    # [1,par_factor * tile_b,N_KV_HEAD] (tile: [Q_PER_KV_HEAD,HEAD])
 
     streamify_k = RetileStreamify(
         step_graph,
@@ -158,6 +165,6 @@ def qkv_gen_attention(
         split_row=True,
     )
 
-    # [1,64,N_KV_HEAD] (tile: [1,HEAD])
+    # [1,par_factor * tile_b,N_KV_HEAD] (tile: [1,HEAD])
 
     return streamify_q, streamify_k, streamify_v

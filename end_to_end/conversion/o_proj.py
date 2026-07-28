@@ -22,6 +22,8 @@ def reshape_o_proj(
     model_config: BaseModelConfig,
     sim_config,
     hidden_dim_tile: int,
+    tile_b: int = 16,
+    par_factor: int = 4,
 ) -> Union[StepOps, Tuple[StepOps, int]]:
     """
     [64,num_kv_heads] (tile:  [query_per_kvhead, HEAD])
@@ -76,11 +78,11 @@ def reshape_o_proj(
 
     # Reshape
     # input:  [64] (tile: [1, num_heads * head_dim])
-    # output: [4,16] (tile: [1, num_heads * head_dim])
+    # output: [par_factor,tile_b] (tile: [1, num_heads * head_dim])
     reshape_16 = ReshapePadStream(
         graph=step_graph,
         input=accum_cols,
-        chunk_size=16,
+        chunk_size=tile_b,
         reshape_rank=0,
         write_back_mu=False,
         pad_fn=None,
@@ -88,8 +90,8 @@ def reshape_o_proj(
     )
 
     # Accum (retile row)
-    # input:  [4,16] (tile: [1, num_heads * head_dim])
-    # output: [4] (tile: [16, num_heads * head_dim])
+    # input:  [par_factor,tile_b] (tile: [1, num_heads * head_dim])
+    # output: [par_factor] (tile: [tile_b, num_heads * head_dim])
     accum_rows_tile_dtype = get_stream(reshape_16).stream_dtype.tile_dtype
     tile_row_size = get_stream(reshape_16).shape[-1]
     accum_rows = Accum(
@@ -128,7 +130,7 @@ def reshape_o_proj(
             model_config.num_heads * model_config.head_dim, model_config.hidden_dim
         ),
         stride=(0, 1, 1),
-        out_shape_tiled=(4, 1, model_config.hidden_dim // hidden_dim_tile),
+        out_shape_tiled=(par_factor, 1, model_config.hidden_dim // hidden_dim_tile),
         tile_row=model_config.num_heads * model_config.head_dim,
         tile_col=hidden_dim_tile,
         par_dispatch=sim_config["par_dispatch"],

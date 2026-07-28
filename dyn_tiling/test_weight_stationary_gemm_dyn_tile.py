@@ -46,7 +46,7 @@ def ws_tile_mn_mk_gemm_reshape_dyn_tile(
     # ------------ Stage 1: Load input tensor ------------
     # - tensor shape: [B, D]
     # - stream shape: [1, B, 1] (tile: [1, D])
-    in_load = OffChipLoad(
+    in_load = LinearOffChipLoad(
         underlying=input_tensor,
         stride=(
             D // D,
@@ -85,7 +85,7 @@ def ws_tile_mn_mk_gemm_reshape_dyn_tile(
     # ------------ Stage 3: Load the weights for expert weighted sum ------------
     # - tensor shape: [B, n_activated_experts]
     # - stream shape: [1, B, n_activated_experts] (tile: [1, 1])
-    weights_load = OffChipLoad(
+    weights_load = LinearOffChipLoad(
         underlying=expert_weights,
         stride=(model_config.n_activated_experts, 1),
         out_shape_tiled=(batch, model_config.n_activated_experts),
@@ -531,7 +531,7 @@ def call_ws_tile_mn_mk_gemm_reshape_dyn_tile(
                 False,  # logging
                 hbm_config,
                 sim_config,
-                "/home/ginasohn/step_tl/graph.pb",
+                "graph.pb",
             )
         else:
             assert isinstance(logging, str), "Logging must be a string path"
@@ -540,7 +540,7 @@ def call_ws_tile_mn_mk_gemm_reshape_dyn_tile(
                 True,  # logging
                 hbm_config,
                 sim_config,
-                "/home/ginasohn/step_tl/graph.pb",
+                "graph.pb",
                 logging,
             )
 
@@ -647,7 +647,7 @@ def run_ws_tile_mn_mk_dyn_tile(
         w_down_list=w_down_list,
         round_N=round_N,
         tile_F=tile_F,
-        save_graph=False,
+        save_graph=True,
         simulate_rust=simulate_rust,
         mock_bf16=mock_bf16,
         logging=logging,
