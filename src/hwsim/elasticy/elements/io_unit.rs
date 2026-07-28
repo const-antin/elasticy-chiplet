@@ -166,7 +166,12 @@ impl IoUnit {
     /// element but the last, 4 (and end=1) for the last. No upstream to
     /// inherit a t_st from, so it's always 0 (`ReconfigurableIOUnit.bsv`'s
     /// `mkSelectGen`/`mkMetaDataGen`).
-    fn run_table_stream(&self, output_idx: usize, table: &[i64]) {
+    /// `as_mask`: emit each table entry as [`Data::Mask128`] rather than a
+    /// [`Data::Tile`]. `SelectGen` feeds a `Partition`'s selector port, and
+    /// `MetaUnit`'s `Cfg::Partition` only matches `Data::Mask128` — it
+    /// `continue`s on anything else, so a `Tile` selector is silently skipped
+    /// forever and the partition starves. `MetaDataGen` keeps the tile form.
+    fn run_table_stream(&self, output_idx: usize, table: &[i64], as_mask: bool) {
         if table.is_empty() || self.end_seen.read() {
             return;
         }
@@ -183,7 +188,11 @@ impl IoUnit {
         self.emit(
             output_idx,
             ChannelMessage::inner(
-                Data::Tile(Tile::from_scalar(table[i])),
+                if as_mask {
+                    Data::Mask128(table[i] as u128)
+                } else {
+                    Data::Tile(Tile::from_scalar(table[i]))
+                },
                 st,
                 end,
                 0,
@@ -554,10 +563,10 @@ impl Module for IoUnit {
                 }
             }
             ReconfigurableIoUnitConfig::SelectGen(c) => {
-                self.run_table_stream(c.output_idx, &c.table)
+                self.run_table_stream(c.output_idx, &c.table, true)
             }
             ReconfigurableIoUnitConfig::MetaDataGen(c) => {
-                self.run_table_stream(c.output_idx, &c.table)
+                self.run_table_stream(c.output_idx, &c.table, false)
             }
         }
     }

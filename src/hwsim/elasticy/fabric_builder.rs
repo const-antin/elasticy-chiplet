@@ -478,6 +478,46 @@ fn sym_tile_dims_to_i64_array(dims: &[SymTileDim]) -> [i64; 8] {
 }
 
 /// Converts an IOCfg enum to appropriate IO configuration.
+/// The value table a `SelectGen`/`MetaDataGen` streams.
+///
+/// dfsim drives these as a `LinearAddressReader` over `tensor_shape_tiled`,
+/// reading the sidecar `{file_path_id}.hex` next to the protobuf
+/// (`prepack_df_sim.rs`'s `resolve_reader_hex_path`), so it emits **one element
+/// per tile of the walk** — `Π(tensor_shape)`, not one per *dimension*.
+///
+/// This used to build the table from `tensor_shape.iter()`, i.e. the shape
+/// vector itself, and threw `file_path_id` away. A rank-2 shape therefore gave
+/// a 2-entry table: moe_timeshare's `SelectGen` emitted 2 selectors where dfsim
+/// emits 64, so the `Partition` it feeds starved after two tiles and the design
+/// stalled at 1/109 groups.
+///
+/// `HWSIM_READER_HEX_DIR` names the directory holding the sidecars (set by
+/// `pb_to_rustsim` from the protobuf's own directory, matching dfsim's
+/// `PrepackDfSimConfig::reader_hex_base_dir`). Values are one 128-bit hex word
+/// per line; a `Partition` selector only uses the low `NUM_PORTS` bits, so
+/// narrowing to `Scalar` is lossless here. Falls back to a correctly-*sized*
+/// zero table when the sidecar is absent, which keeps the stream length right
+/// even without the data.
+fn reader_table(file_path_id: i32, tensor_shape: &[usize]) -> Vec<i64> {
+    let len: usize = tensor_shape.iter().copied().filter(|&d| d > 0).product();
+    let from_file = std::env::var("HWSIM_READER_HEX_DIR").ok().and_then(|dir| {
+        let path = std::path::Path::new(&dir).join(format!("{file_path_id}.hex"));
+        let text = std::fs::read_to_string(&path).ok()?;
+        let vals: Vec<i64> = text
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .filter_map(|l| u128::from_str_radix(l.trim_start_matches("0x"), 16).ok())
+            .map(|v| v as i64)
+            .collect();
+        (!vals.is_empty()).then_some(vals)
+    });
+    match from_file {
+        Some(v) => v,
+        None => vec![0; len],
+    }
+}
+
 pub fn io_cfg_to_config(cfg: &IOCfg) -> ReconfigurableAnyConfig {
     let io_unit_cfg = match cfg {
         IOCfg::ARLinear { output_idx, tensor_shape: _, out_shape, stride, transposed: _, file_path_id: _, ragged, ragged_file_path_id: _ } => {
@@ -542,18 +582,16 @@ pub fn io_cfg_to_config(cfg: &IOCfg) -> ReconfigurableAnyConfig {
                 scale_col: (*scale_col as u32).max(1),
             })
         }
-        IOCfg::SG { output_idx, tensor_shape, file_path_id: _ } => {
-            let table: Vec<i64> = tensor_shape.iter().map(|&v| v as i64).collect();
+        IOCfg::SG { output_idx, tensor_shape, file_path_id } => {
             ReconfigurableIoUnitConfig::SelectGen(SelectGenConfig {
                 output_idx: *output_idx as usize,
-                table,
+                table: reader_table(*file_path_id, tensor_shape),
             })
         }
-        IOCfg::MetaDataGen { output_idx, tensor_shape, file_path_id: _ } => {
-            let table: Vec<i64> = tensor_shape.iter().map(|&v| v as i64).collect();
+        IOCfg::MetaDataGen { output_idx, tensor_shape, file_path_id } => {
             ReconfigurableIoUnitConfig::MetaDataGen(MetaDataGenConfig {
                 output_idx: *output_idx as usize,
-                table,
+                table: reader_table(*file_path_id, tensor_shape),
             })
         }
     };

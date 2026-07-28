@@ -282,6 +282,13 @@ pub fn pb_to_rustsim(pb_path: &str, max_cycles: u64, fabric: Option<CgraFabric>)
 		// Step 1: Load and downtile the graph
 		let hardware_tile_size = 16;
 		let par_factor = 1;
+		// `SelectGen`/`MetaDataGen` stream a table read from the sidecar
+		// `{file_path_id}.hex` beside the protobuf -- the same files dfsim
+		// resolves through `PrepackDfSimConfig::reader_hex_base_dir`.
+		if let Some(dir) = pb_path_buf.parent() {
+			std::env::set_var("HWSIM_READER_HEX_DIR", dir);
+		}
+
 		let nodes = load_graph_before_downtile(pb_path);
 		let nodes = PushTranspose::push_transpose(nodes);
 		let mut graph = Downtiler::downtile(nodes, hardware_tile_size, par_factor);
