@@ -205,7 +205,7 @@ impl OutputHandshake {
                 self.outbox.enq(Packet {
                     msg: self.rcv.first(),
                     target: loc,
-                });
+                src: None, });
                 self.rcv.deq();
             }
             return;
@@ -221,7 +221,7 @@ impl OutputHandshake {
                     thread: 0,
                 },
                 target: self.sched_corner,
-            });
+            src: None, });
             *self.pending.borrow_mut() = Some(target);
         }
     }
@@ -251,7 +251,7 @@ impl OutputHandshake {
                         thread: 0,
                     },
                     target: self.sched_corner,
-                });
+                src: None, });
                 *r.requested.borrow_mut() = Some(target);
             }
         }
@@ -278,7 +278,7 @@ impl OutputHandshake {
                 self.outbox.enq(Packet {
                     msg: self.rcv.first(),
                     target: loc,
-                });
+                src: None, });
                 self.rcv.deq();
             }
         }
@@ -360,7 +360,7 @@ impl Module for InputHandshake {
                 thread: 0,
             },
             target: requester,
-        });
+        src: None, });
         self.requests_in.deq();
     }
     fn name(&self) -> &str {
@@ -442,7 +442,7 @@ mod tests {
                 thread: 0,
             },
             target: my_loc,
-        });
+        src: None, });
         from_scheduler.commit();
         sim.run(3);
 
@@ -494,7 +494,7 @@ mod tests {
                 thread: 0,
             },
             target: my_loc,
-        });
+        src: None, });
         from_scheduler.commit();
         sim.run(2);
         outbox.deq();
@@ -606,7 +606,7 @@ mod tests {
                 thread: 0,
             },
             target: my_loc,
-        });
+        src: None, });
         from_scheduler.commit();
         sim.run(3);
         assert!(
@@ -653,7 +653,7 @@ mod tests {
                 thread: 0,
             },
             target: my_loc,
-        });
+        src: None, });
         requests_in.commit();
         sim.run(3);
         assert!(

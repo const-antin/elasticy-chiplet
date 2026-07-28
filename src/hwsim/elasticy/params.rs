@@ -85,6 +85,47 @@ pub const OFFCHIP_LATENCY: usize = 4;
 
 /// `NUM_PORTS` — physical FIFOs per element.
 pub const NUM_PORTS: usize = 4;
+
+/// `INGRESS_FIFO_DEPTH` — depth of the ingress a node's interconnect drains
+/// into: **exactly one more than the number of credits that can be outstanding
+/// toward that ingress.**
+///
+/// That is the load-bearing invariant. Credits bound how much the network may
+/// have in flight toward an ingress, so an ingress of `credits + 1` can always
+/// absorb it; the link input buffers therefore always drain, and a packet
+/// waiting to be delivered can never sit in a shared link buffer holding up
+/// traffic merely *transiting* this node.
+///
+/// The injection credit is end-to-end (spent when a port injects, returned only
+/// when the packet leaves the network at its destination), and the graph is
+/// single-producer per channel, so exactly one port can have packets in flight
+/// toward a given ingress and it can have at most [`INTERCONNECT_CREDIT_SLOTS`]
+/// of them. `credits + 1` is therefore sufficient, not merely a heuristic.
+///
+/// This was previously an unexamined `sim.fifo()` — [`bsv_runtime::fifo::
+/// DEFAULT_DEPTH`] == 2 — against a 14-slot-per-link credit window, and that
+/// mismatch is what made the mesh deadlockable. XY dimension-order routing is
+/// deadlock-free only while destinations keep consuming; a join (e.g. a matmul
+/// group) refuses input on one port until its other port advances, and with a
+/// depth-2 ingress those refused packets backed up into the link input buffers.
+/// Because `NUM_VC == NUM_PORTS` ties a VC to the destination *port index*, a
+/// flow transiting a node shares a VC with a flow delivered there, so the
+/// stalled join head-of-line blocked unrelated traffic and closed a wait cycle.
+///
+/// Applies to both ingress stages — the mesh's per-VC `deliver` queue and the
+/// group's per-port `recvs` — since a stalled group holds the latter and
+/// anything upstream of it fills behind it. Override with
+/// `HWSIM_INGRESS_FIFO_DEPTH` to A/B against the old shallow behaviour.
+pub const INGRESS_FIFO_DEPTH: usize = INTERCONNECT_CREDIT_SLOTS + 1;
+
+/// [`INGRESS_FIFO_DEPTH`] with a `HWSIM_INGRESS_FIFO_DEPTH` env override.
+pub fn ingress_fifo_depth() -> usize {
+    std::env::var("HWSIM_INGRESS_FIFO_DEPTH")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .filter(|&d| d >= 1)
+        .unwrap_or(INGRESS_FIFO_DEPTH)
+}
 /// `NUM_STAGES` — pipeline stages per tile.
 pub const NUM_STAGES: usize = 4;
 

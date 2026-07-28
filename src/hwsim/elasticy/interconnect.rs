@@ -93,6 +93,15 @@ use std::rc::Rc;
 pub struct Packet {
     pub msg: ChannelMessage,
     pub target: Location,
+    /// `(source node, source out-port)`, stamped by [`Mesh`] when the packet is
+    /// admitted out of its local injection lane. This is the Rust counterpart
+    /// of BSV's `VCDataFlit.src_x/src_y` plus `vc` (which *is* the source's
+    /// output port index): the destination needs it to send the credit back to
+    /// the port that spent it.
+    ///
+    /// `None` until injection — every construction site outside the mesh leaves
+    /// it unset.
+    pub src: Option<(usize, usize)>,
 }
 
 /// A flit riding a cross-chip link's latency delay-line: it left the sender's
@@ -282,7 +291,7 @@ impl OutPort {
 pub(crate) const NUM_OUT_PORTS: usize = OUT_PORTS.len();
 
 /// Number of in-ports: 4 mesh directions + [`NUM_OUT_PORTS`] `Ext` sub-lanes.
-const NUM_IN_PORTS: usize = 4 + NUM_OUT_PORTS;
+pub(crate) const NUM_IN_PORTS: usize = 4 + NUM_OUT_PORTS;
 
 /// A node's in-ports: 4 mesh directions (data arrived from a neighbor in that
 /// direction) plus [`NUM_OUT_PORTS`] `Ext` sub-lanes -- one per out-port a
@@ -440,7 +449,13 @@ impl Mesh {
         let inject: Vec<_> = (0..n * NUM_OUT_PORTS)
             .map(|_| sim.fifo::<Packet>())
             .collect();
-        let deliver: Vec<_> = (0..n * VC_SLOTS).map(|_| sim.fifo::<Packet>()).collect();
+        // Ingress: exactly one deeper than the credit window, so everything
+        // the network may have in flight toward this node can always land
+        // and the link input buffers never stall transit traffic. See
+        // `params::INGRESS_FIFO_DEPTH`.
+        let deliver: Vec<_> = (0..n * VC_SLOTS)
+            .map(|_| sim.fifo_with_capacity::<Packet>(super::params::ingress_fifo_depth()))
+            .collect();
         let mesh = Rc::new(Mesh {
             grid,
             in_bufs,
@@ -486,7 +501,13 @@ impl Mesh {
         let inject: Vec<_> = (0..n * NUM_OUT_PORTS)
             .map(|_| sim.fifo::<Packet>())
             .collect();
-        let deliver: Vec<_> = (0..n * VC_SLOTS).map(|_| sim.fifo::<Packet>()).collect();
+        // Ingress: exactly one deeper than the credit window, so everything
+        // the network may have in flight toward this node can always land
+        // and the link input buffers never stall transit traffic. See
+        // `params::INGRESS_FIFO_DEPTH`.
+        let deliver: Vec<_> = (0..n * VC_SLOTS)
+            .map(|_| sim.fifo_with_capacity::<Packet>(super::params::ingress_fifo_depth()))
+            .collect();
         let mesh = Rc::new(Mesh {
             grid,
             in_bufs,
@@ -836,8 +857,14 @@ impl Mesh {
         ext_delta: &mut [i32],
     ) {
         match inp {
-            InPort::Ext(out) => {
-                ext_delta[self.ext_credit_idx(node, out.idx(), vc)] += 1;
+            InPort::Ext(_) => {
+                // Deliberately nothing. The injection credit is end-to-end: it
+                // is returned where the packet leaves the network (the
+                // `OutPort::Deliver` arm in `eval`), mirroring BSV, where
+                // `mkVCInputUnit::credit_reg` is only replenished by the
+                // *destination* `mkVCOutputUnit`'s `do_ack`. Returning it here,
+                // when the flit merely vacated its own injection buffer one hop
+                // in, meant a stalled consumer never throttled its producer.
             }
             InPort::Dir(d) => {
                 // Credit never crosses a chip boundary: freeing a buffer that
@@ -994,15 +1021,44 @@ impl Module for Mesh {
                         if !buf.not_empty() {
                             continue;
                         }
-                        let pkt = buf.first();
+                        let mut pkt = buf.first();
                         if Self::route(loc, pkt.target) != out {
                             continue;
+                        }
+                        // Stamp the injecting port the first time the packet
+                        // leaves its local injection lane, so the destination
+                        // can return the credit to the port that spent it
+                        // (BSV's `VCDataFlit.src_x/src_y` + `vc`).
+                        if let InPort::Ext(src_out) = inp {
+                            if pkt.src.is_none() {
+                                pkt.src = Some((node, src_out.idx()));
+                            }
                         }
                         let credit_free = Self::is_credit_free(&pkt);
                         let admitted_here = match out {
                             OutPort::Deliver => {
                                 let didx = self.deliver_idx(node, vc);
                                 if self.deliver[didx].not_full() {
+                                    // End-to-end credit return: the injecting
+                                    // port gets its credit back only now, when
+                                    // the packet leaves the network at its
+                                    // destination -- not when it vacated the
+                                    // source's input buffer. This is what makes
+                                    // a stalled consumer throttle the *source*
+                                    // instead of letting the backlog pile up
+                                    // inside the mesh (BSV returns it in
+                                    // `mkVCOutputUnit`'s `do_ack`, on the
+                                    // consumer's dequeue). Without it, sources
+                                    // are never throttled, `deliver` fills, the
+                                    // input buffers back up, and -- because
+                                    // `vc = pid` -- a stalled flow head-of-line
+                                    // blocks unrelated transit on the same VC.
+                                    if !credit_free {
+                                        if let Some((src_node, src_out)) = pkt.src {
+                                            ext_delta
+                                                [self.ext_credit_idx(src_node, src_out, vc)] += 1;
+                                        }
+                                    }
                                     if let Some(tracer) = &self.tracer {
                                         if let Some(&dst_group) = self.location_to_group.borrow().get(&loc) {
                                             let dst_port = pkt.msg.id.pid;
@@ -1158,6 +1214,7 @@ mod tests {
                 },
             ),
             target,
+            src: None,
         }
     }
     fn pkt(val: i64, target: Location) -> Packet {

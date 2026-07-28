@@ -273,7 +273,7 @@ impl<C: SchedulableConfig + Clone + 'static> Module for SchedulerCore<C> {
                         thread: 0,
                     },
                     target: burst.target,
-                });
+                src: None, });
                 burst.next += 1;
                 if burst.next >= burst.frags.len() {
                     let slot_id = burst.slot_id;
@@ -351,7 +351,7 @@ impl<C: SchedulableConfig + Clone + 'static> Module for SchedulerCore<C> {
                         thread: 0,
                     },
                     target,
-                });
+                src: None, });
                 true
             } else {
                 false
@@ -386,7 +386,7 @@ impl<C: SchedulableConfig + Clone + 'static> Module for SchedulerCore<C> {
                             thread: 0,
                         },
                         target,
-                    });
+                    src: None, });
                     self.requests.deq();
                 } else {
                     self.requests.deq();
@@ -557,7 +557,7 @@ mod tests {
                 thread: 0,
             },
             target: Location { x: 0, y: 0 },
-        });
+        src: None, });
         sched.requests.commit();
 
         let s = sched.clone();
@@ -594,7 +594,7 @@ mod tests {
                 thread: 0,
             },
             target: Location { x: 0, y: 0 },
-        });
+        src: None, });
         sched.requests.commit();
         sim.run(5);
         assert!(
@@ -701,7 +701,7 @@ mod tests {
                 thread: 0,
             },
             target: Location { x: 0, y: 0 },
-        });
+        src: None, });
         sched.requests.commit();
         let s = sched.clone();
         let ok = sim.run_until(10, || s.relay_out.not_empty());
@@ -743,7 +743,7 @@ mod tests {
                 thread: 0,
             },
             target: Location { x: 0, y: 0 },
-        });
+        src: None, });
         sched.requests.commit();
         sim.run(1);
         sched.requests.enq(Packet {
@@ -756,7 +756,7 @@ mod tests {
                 thread: 0,
             },
             target: Location { x: 0, y: 0 },
-        });
+        src: None, });
         sched.requests.commit();
         sim.run(1);
 
@@ -814,7 +814,7 @@ mod tests {
                 thread: 0,
             },
             target: Location { x: 0, y: 0 },
-        });
+        src: None, });
         sched.requests.commit();
 
         let s = sched.clone();
@@ -838,7 +838,7 @@ mod tests {
                 thread: 0,
             },
             target: Location { x: 0, y: 0 },
-        });
+        src: None, });
         sched.requests.commit();
 
         let ok2 = sim.run_until(30, || s.relay_out.not_empty());

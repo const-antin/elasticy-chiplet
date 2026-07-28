@@ -86,8 +86,11 @@ impl Io3Meta {
                     .collect()
             })
             .collect();
+        // Ingress: credits+1 so the mesh can always land what it has in
+        // flight here. See `params::INGRESS_FIFO_DEPTH`.
+        let ingress = crate::hwsim::elasticy::params::ingress_fifo_depth();
         let recvs: Layer = (0..NUM_PORTS)
-            .map(|_| sim.fifo::<ChannelMessage>())
+            .map(|_| sim.fifo_with_capacity::<ChannelMessage>(ingress))
             .collect();
         let sends: Layer = (0..NUM_PORTS)
             .map(|_| sim.fifo::<ChannelMessage>())

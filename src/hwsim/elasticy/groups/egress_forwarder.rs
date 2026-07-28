@@ -110,8 +110,11 @@ pub struct EgressForwarder {
 
 impl EgressForwarder {
     pub fn build(sim: &mut Simulation) -> Rc<EgressForwarder> {
+        // Ingress: credits+1 so the mesh can always land what it has in
+        // flight here. See `params::INGRESS_FIFO_DEPTH`.
+        let ingress = crate::hwsim::elasticy::params::ingress_fifo_depth();
         let recvs: Layer = (0..NUM_PORTS)
-            .map(|_| sim.fifo::<ChannelMessage>())
+            .map(|_| sim.fifo_with_capacity::<ChannelMessage>(ingress))
             .collect();
         let fwd = Rc::new(EgressForwarder {
             recvs,
@@ -208,7 +211,7 @@ impl Module for EgressForwarder {
                                     thread: msg.thread,
                                 },
                                 target: tgt.loc,
-                            });
+                            src: None, });
                             self.header_sent.borrow_mut()[i] = true;
                             outbox_used = true;
                             continue; // forward the data on a later cycle
@@ -225,7 +228,7 @@ impl Module for EgressForwarder {
                             thread: msg.thread,
                         },
                         target: tgt.loc,
-                    });
+                    src: None, });
                     src.deq();
                     outbox_used = true;
                     *self.started.borrow_mut() = true;
