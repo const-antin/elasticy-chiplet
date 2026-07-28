@@ -644,9 +644,12 @@ impl Module for Pmu {
                             }
                         }
                     } else {
+                        let last_idx = retiled.len().saturating_sub(1);
                         for pass in 0..repeats {
                             let dealloc = pass + 1 == repeats;
-                            for (tile, tstop, tend, t_st_in) in retiled.iter().cloned() {
+                            for (idx, (tile, tstop, tend, t_st_in)) in
+                                retiled.iter().cloned().enumerate()
+                            {
                                 let t_st_out = drain_tile_st(
                                     cfg.token_promotes_t_st_level,
                                     dealloc,
@@ -669,7 +672,59 @@ impl Module for Pmu {
                                         // the data without terminating the stream. dfsim gates the
                                         // same way (`buffer.rs`: `if last_tile && d.dealloc`).
                                         let end_out = if dealloc && !keep { tend } else { 0 };
-                                st.reading.push_back((tile, tstop, end_out, t_st_out));
+                                // The replayed chunk's LAST stop token is
+                                // rewritten from the read request rather than
+                                // replayed verbatim: it is the chunk's
+                                // terminator, so its level must describe where
+                                // this replay sits in the token loop, not where
+                                // the tile sat when it was stored. dfsim's
+                                // `BufferNode::materialize_drains` is the
+                                // reference:
+                                //
+                                //   st_out = if last && dealloc { rank + token_st }
+                                //            else if last       { rank }
+                                //            else               { t.st }
+                                //
+                                // Replaying `tstop` verbatim (as this did) never
+                                // marks the outer level the token loop adds, so
+                                // everything downstream sees a stop-token
+                                // hierarchy one level too shallow -- and every
+                                // accumulating Bufferize below, which drains at
+                                // `accum_rank - 1`, never reaches its threshold.
+                                // That is attention's stall: the graph ran, the
+                                // mesh went idle, and 21 of 52 groups never
+                                // finished.
+                                //
+                                // `dealloc && !keep` is the same "final emission
+                                // of the final pass" condition `end_out` uses, so
+                                // the promoted terminator and the end token land
+                                // together, as in dfsim.
+                                //
+                                // `self_loop_repeat > 0` means codegen folded an
+                                // external `RepeatStatic` on the token loop into
+                                // this PMU. dfsim keeps that node, and its `Ref`
+                                // handling (`repeat_static.rs`, mirrored by
+                                // `ref_message_for_repeat`) bumps the final
+                                // copy's `st` by one while zeroing the others --
+                                // folding the node away has to reproduce that
+                                // bump. With nothing folded (the loop runs
+                                // through a real `RepeatRef` meta-unit, e.g.
+                                // attention's g7) the arriving Ref already
+                                // carries the bumped `st`, and adding another
+                                // would double-count.
+                                let folded_repeat_bump =
+                                    if cfg.self_loop_repeat > 0 { 1 } else { 0 };
+                                let is_last = idx == last_idx;
+                                let stop_out = if !is_last {
+                                    tstop
+                                } else if dealloc && !keep {
+                                    cfg.rank
+                                        .saturating_add(*token_st)
+                                        .saturating_add(folded_repeat_bump)
+                                } else {
+                                    cfg.rank
+                                };
+                                st.reading.push_back((tile, stop_out, end_out, t_st_out));
                             }
                         }
                     }
@@ -1141,6 +1196,97 @@ mod tests {
             ends(&keep_pass) + ends(&dealloc_pass),
             1,
             "exactly one end token across the whole repeat"
+        );
+    }
+
+    #[test]
+    /// A read-back rewrites the replayed chunk's LAST stop token to
+    /// `rank + token_st` (deallocating read) or `rank` (keeping read); interior
+    /// tiles replay unchanged. This is how the outer loop level that the token
+    /// loop adds gets marked on the data stream.
+    ///
+    /// dfsim's `BufferNode::materialize_drains` is the reference:
+    /// ```text
+    /// st_out = if last_tile && d.dealloc { buffer_rank + d.token_st }
+    ///          else if last_tile         { buffer_rank }
+    ///          else                      { t.st }
+    /// ```
+    ///
+    /// The non-parallel path used to replay `tstop` verbatim, so the promotion
+    /// never happened and every downstream consumer saw a stop-token hierarchy
+    /// one level too shallow. In attention that starved every accumulating
+    /// Bufferize below it (their drain threshold is never reached) and 21 of
+    /// 52 groups never drained.
+    fn readback_rewrites_last_stop_token_from_rank_and_token_st() {
+        let mut sim = Simulation::new();
+        let data_in = sim.fifo::<ChannelMessage>();
+        let token_in = sim.fifo::<ChannelMessage>();
+        let data_out = sim.fifo::<ChannelMessage>();
+        let token_out = sim.fifo::<ChannelMessage>();
+        let pmu = Rc::new(Pmu::new(
+            gid(),
+            data_in.clone(),
+            token_in.clone(),
+            data_out.clone(),
+            token_out.clone(),
+        ));
+        let c = cfg(); // rank = 1, parallel: None, self_loop_repeat: 0
+        pmu.reconfigure(Some(c));
+        sim.add_module(pmu.clone());
+
+        // Chunk of 3, closed by a terminator whose own st (2) sits ABOVE the
+        // rank (1) -- so "replay verbatim" and "rewrite" give different answers.
+        for (i, (st, end)) in [(0u8, 0u8), (0, 0), (2, 1)].iter().enumerate() {
+            data_in.enq(ChannelMessage::inner(
+                Data::Tile(Tile::from_scalar(i as i64)),
+                *st,
+                *end,
+                0,
+                gid(),
+            ));
+            data_in.commit();
+            sim.run(2);
+        }
+        let tok = token_out.first();
+        token_out.deq();
+        token_out.commit();
+        let tok_id = match &tok.body {
+            ChannelMessageBody::Inner((Data::Ref((loc, _)), _, _, _)) => *loc,
+            other => panic!("expected a Ref token, got {other:?}"),
+        };
+        let drain = |sim: &mut Simulation| {
+            let mut seen = Vec::new();
+            for _ in 0..40 {
+                sim.run(1);
+                if data_out.not_empty() {
+                    if let ChannelMessageBody::Inner((_, st, _, _)) = &data_out.first().body {
+                        seen.push(*st);
+                    }
+                    data_out.deq();
+                    data_out.commit();
+                }
+            }
+            seen
+        };
+
+        // Keeping read-back (a non-final Repeat copy): the terminator flattens
+        // down to the rank -- this replay is not the outer iteration's last.
+        token_in.enq(ChannelMessage::inner(Data::Ref((tok_id, false)), 0, 0, 0, gid()));
+        token_in.commit();
+        assert_eq!(
+            drain(&mut sim),
+            vec![0, 0, 1],
+            "keeping read-back: last stop token flattens to rank"
+        );
+
+        // Deallocating read-back carrying token_st = 2: the terminator is
+        // promoted to rank + token_st = 3, marking the outer level.
+        token_in.enq(ChannelMessage::inner(Data::Ref((tok_id, true)), 2, 0, 0, gid()));
+        token_in.commit();
+        assert_eq!(
+            drain(&mut sim),
+            vec![0, 0, 3],
+            "deallocating read-back: last stop token is rank + token_st"
         );
     }
 
@@ -2406,9 +2552,22 @@ mod tests {
         // position 1 (the drain trigger) sums the second (1+3, 5+7) and
         // carries the group's own stop/end tokens, with `t_st` decremented
         // by one per `accum_reduces_t_st_level` (1 -> 0 in both groups).
+        //
+        // Each group's LAST stop token is the read-back's rewrite,
+        // `rank + token_st`, not the tile's stored `st`:
+        //   group 0: accum sets `last.st = 2-1 = 1`, so the token carries
+        //            `st = 1 - rank(2) -> 0` and the replay emits `2 + 0 = 2`.
+        //   group 1: `last.st = 3-1 = 2`, token `st = 2 - 2 = 0`, replay `2`.
+        // This expected `1` for group 0, which is what the PMU produced while
+        // its non-parallel read-back replayed stored stop tokens verbatim.
+        // dfsim -- the reference this path is ported from -- emits
+        // `[(2,0), (4,2), (10,0), (12,2)]` for exactly these parameters
+        // (`BufferNode::new(2, .., 0, None, Some(3), true, false)` driven with
+        // this input stream), per `materialize_drains`'s
+        // `st_out = buffer_rank + d.token_st` on the chunk's last tile.
         #[rustfmt::skip]
         let expected: [(i64, u8, u8, u8); 4] = [
-            (2, 0, 0, 0), (4, 1, 0, 0),
+            (2, 0, 0, 0), (4, 2, 0, 0),
             (10, 0, 0, 0), (12, 2, 1, 0),
         ];
         assert_eq!(
