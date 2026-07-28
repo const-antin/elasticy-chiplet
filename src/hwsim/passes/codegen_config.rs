@@ -111,10 +111,37 @@ pub fn collect_meta_cfg_for_group(
                 eprintln!("  RepeatStatic node {}: folded into Bufferize repeat_cfg (PMU token loop) — not emitting redundant meta-unit", id);
                 continue;
             }
-            let ii = *in_lane.get(&rt.get_inputs()[0]).expect("port missing") as i32;
-            let oo = *ch_k.get(&rt.get_outputs()[0]).expect("port missing") as i32;
+            // `port_assignment` only assigns a lane to a channel that actually
+            // occupies one, so a RepeatStatic whose value nothing in a placed
+            // group consumes has no lane. Fall back to RESERVED_NEIGHBOR_PORT
+            // -- the same "not connected" sentinel the PMU and IO collectors
+            // already use -- instead of panicking, and say which channel it
+            // was so a genuinely mis-wired token loop is still visible.
+            let in_ch = rt.get_inputs()[0];
+            let out_ch = rt.get_outputs()[0];
+            let describe = |ch: &ChannelID| -> String {
+                match nodes.iter().position(|other| other.get_inputs().contains(ch)) {
+                    Some(c) => format!(
+                        "consumed by node{} ({}), {} this group",
+                        c,
+                        nodes[c].get_id(),
+                        if node_ids.contains(&c) { "inside" } else { "OUTSIDE" },
+                    ),
+                    None => "no consumer in the graph".to_string(),
+                }
+            };
+            let ii = in_lane.get(&in_ch).copied().unwrap_or_else(|| {
+                eprintln!("  RepeatStatic node {id}: input {in_ch:?} has no assigned lane \
+                           ({}) — treating as unconnected", describe(&in_ch));
+                RESERVED_NEIGHBOR_PORT
+            }) as i32;
+            let oo = ch_k.get(&out_ch).copied().unwrap_or_else(|| {
+                eprintln!("  RepeatStatic node {id}: output {out_ch:?} has no assigned lane \
+                           ({}) — treating as unconnected", describe(&out_ch));
+                RESERVED_NEIGHBOR_PORT
+            }) as i32;
             eprintln!("  RepeatStatic node {}: input {:?}->port {}, output {:?}->port {}",
-                id, rt.get_inputs()[0], ii, rt.get_outputs()[0], oo);
+                id, in_ch, ii, out_ch, oo);
             m.insert(id, MetaCfg::RepeatStatic{ input_idx: ii as i32, output_idx: oo as i32, num_repeats: rt.count as i32 });
             continue;
         }

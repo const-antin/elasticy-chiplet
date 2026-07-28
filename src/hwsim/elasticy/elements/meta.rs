@@ -441,8 +441,16 @@ impl Module for MetaUnit {
                 if c.num_repeats == 0 {
                     return;
                 }
-                let out = &self.outputs[c.output_idx];
-                let out_ok = out.not_full();
+                // An out-of-range `output_idx` means the port is unconnected:
+                // `codegen_config` emits `RESERVED_NEIGHBOR_PORT` (== NUM_PORTS)
+                // for a channel nothing consumes, which is exactly what the
+                // graph's final sink looks like (moe_timeshare's terminal
+                // RepeatStatic). Such a port never backpressures and its
+                // payload is dropped, matching `ScalarUnit::out_ready` /
+                // `ScalarUnit::emit`; the `note_end`/`deq_index` bookkeeping
+                // below still runs, so the stream terminates normally.
+                let out = self.outputs.get(c.output_idx);
+                let out_ok = out.map(|o| o.not_full()).unwrap_or(true);
                 let pick = self.pick_single(c.input_idx, |_t, m| {
                     out_ok && matches!(m.body, ChannelMessageBody::Inner(_))
                 });
@@ -470,9 +478,11 @@ impl Module for MetaUnit {
                         Data::Ref(r) => Data::Ref((r.0, if last { r.1 } else { false })),
                         other => other.clone(),
                     };
-                    out.enq(
-                        ChannelMessage::inner(out_data, os, oe, *t_st, msg.id).with_thread(t),
-                    );
+                    if let Some(out) = out {
+                        out.enq(
+                            ChannelMessage::inner(out_data, os, oe, *t_st, msg.id).with_thread(t),
+                        );
+                    }
                     self.mark_started(t);
                     if last {
                         self.repeat_count[t].write(0);
