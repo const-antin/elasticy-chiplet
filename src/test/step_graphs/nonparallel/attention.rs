@@ -32,9 +32,15 @@ mod attention_tests {
 		pb_to_rustsim(pb_path, 20_000, Some(placer::default_fabric()));
 	}
 
+	/// Auto-sizes the fabric (`None`) rather than pinning `default_fabric()`,
+	/// as `moe.rs` already does. Full decode attention packs into 46 PMU
+	/// groups and the default 9x10 fabric only has 36 tiles of that type, so
+	/// placement asserts out before the simulator ever runs. Nothing about the
+	/// design is wrong -- given a fabric that fits, it drains in ~18k cycles --
+	/// it simply does not fit the default one.
 	#[test]
 	fn rustsim_instantiator_full_tile_d_32() {
 		let pb_path = "../examples/full_decode_unstitched/tile_d_32/full_attention_tile_d_32.pb";
-		pb_to_rustsim(pb_path, 20_000, Some(placer::default_fabric()));
+		pb_to_rustsim(pb_path, 20_000, None);
 	}
 }
