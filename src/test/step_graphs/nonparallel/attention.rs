@@ -43,4 +43,20 @@ mod attention_tests {
 		let pb_path = "../examples/full_decode_unstitched/tile_d_32/full_attention_tile_d_32.pb";
 		pb_to_rustsim(pb_path, 20_000, None);
 	}
+
+	/// Auto-sized fabric for the same capacity reason as
+	/// `rustsim_instantiator_full_tile_d_32`.
+	///
+	/// Currently stalls at 49/71 groups drained: dfsim runs this graph to
+	/// completion, but on the fabric four edges never carry their `end` flag
+	/// -- `g48:p0->g49:p2` and `g48:p2->g50:p0` (last traffic ~tick 9.5k) and
+	/// the `g68:p0->g68:p1->g69:p1` chain (dead by ~tick 1.9k). The reported
+	/// frontier is `g49 'PMU_3META_COMPUTE'` with both its producers (46, 48)
+	/// already finished. Distinct from the `tile_d_32` stall, which breaks at
+	/// group 29 instead.
+	#[test]
+	fn rustsim_instantiator_full_tile_d_512() {
+		let pb_path = "../examples/full_decode_unstitched/tile_d_512/full_attention_tile_d_512.pb";
+		pb_to_rustsim(pb_path, 20_000, None);
+	}
 }
