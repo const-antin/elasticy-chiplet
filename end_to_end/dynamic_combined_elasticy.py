@@ -115,7 +115,9 @@ def get_attention_memory_metric(
     result_dict["attention_metric"]["on_chip_mem_byte"] = int(total_on_chip_requirement)
 
 
-def run_dynamic_layer(model_name: str, scale_seq=1, is_small=False) -> ResultDict:
+def run_dynamic_layer(model_name: str, scale_seq=1, is_small=False) -> tuple[MultiDiGraph, ResultDict]:
+    from pathlib import Path
+
     seed = 5
     torch.manual_seed(seed)
 
@@ -123,6 +125,11 @@ def run_dynamic_layer(model_name: str, scale_seq=1, is_small=False) -> ResultDic
     result_dict["attention_metric"] = AttentionMetric()
     result_dict["moe_metric"] = MoeMetric()
     result_dict["tracked_by_sim"] = []
+
+    step_graph: MultiDiGraph | None = None  # Will be set in the loop below
+
+    # Resolve data file paths relative to this module's location
+    _module_dir = Path(__file__).resolve().parent.parent
 
     # ====== Model config ======
     # model_config = Qwen30B()
@@ -218,7 +225,7 @@ def run_dynamic_layer(model_name: str, scale_seq=1, is_small=False) -> ResultDic
             # {"start": 271, "end": 334, "stdev": 477},
         ],
         "custom": [
-            {"start": 1, "end": 64, "stdev": 2745},
+            {"start": 1, "end": 64, "stdev": 1034},
         ],
     }
 
@@ -263,8 +270,8 @@ def run_dynamic_layer(model_name: str, scale_seq=1, is_small=False) -> ResultDic
 
     expert_indices = None
     if model_name != "qwen1_5b":
-        expert_selection_file = f"./dyn_tiling/expert_routing/{model_name}_b{batch}/iter_{iter:03d}_layer_{layer:03d}.npz"
-        expert_indices_npz = np.load(expert_selection_file)
+        expert_selection_file = _module_dir / f"dyn_tiling/expert_routing/{model_name}_b{batch}/iter_{iter:03d}_layer_{layer:03d}.npz"
+        expert_indices_npz = np.load(str(expert_selection_file))
         expert_indices = torch.from_numpy(
             expert_indices_npz["data"]
         )  # [B, n_activated_experts]
@@ -352,8 +359,8 @@ def run_dynamic_layer(model_name: str, scale_seq=1, is_small=False) -> ResultDic
                 batch == batch_spec["end"] - batch_spec["start"] + 1
             ), "Batch must be equal to high - low + 1"
 
-            trace_file = f"./dynamic_par/azure_trace/b{batch}/conv_stdev{batch_spec['stdev']:04d}_{batch_spec['start']:04d}_{batch_spec['end']:04d}.npy"
-            raw_np_arr = np.load(trace_file)
+            trace_file = _module_dir / f"dynamic_par/azure_trace/b{batch}/conv_stdev{batch_spec['stdev']:04d}_{batch_spec['start']:04d}_{batch_spec['end']:04d}.npy"
+            raw_np_arr = np.load(str(trace_file))
             np_arr_int = raw_np_arr.astype(np.int64)
             num_token_list = np_arr_int.tolist()
             num_token_list = [x * scale_seq for x in num_token_list]
@@ -668,18 +675,21 @@ def run_dynamic_layer(model_name: str, scale_seq=1, is_small=False) -> ResultDic
                 "graph.pb",
             )
             result_dict["cycles"] = cycles
-    return result_dict
+
+    if step_graph is None:
+        raise RuntimeError("No graph was built during run_dynamic_layer")
+    return step_graph, result_dict
 
 
 def test_dynamic_models_qwen():
     now = datetime.now(timezone.utc)
     print(f"Start dynamic tile: {now.strftime('%Y-%m-%d %H:%M:%S %Z')}")
 
-    # result_dict = run_dynamic_layer(model_name="qwen", is_small=True)
+    # _, result_dict = run_dynamic_layer(model_name="qwen", is_small=True)
 
-    # result_dict = run_dynamic_layer(model_name="qwen", scale_seq=1, is_small=True)
+    # _, result_dict = run_dynamic_layer(model_name="qwen", scale_seq=1, is_small=True)
 
-    result_dict = run_dynamic_layer(model_name="qwen1_5b", scale_seq=1, is_small=False)
+    _, result_dict = run_dynamic_layer(model_name="qwen1_5b", scale_seq=1, is_small=False)
 
     # add_sim_tracked(result_dict)
 
@@ -719,8 +729,8 @@ def test_dynamic_models_mixtral():
     now = datetime.now(timezone.utc)
     print(f"Start dynamic tile: {now.strftime('%Y-%m-%d %H:%M:%S %Z')}")
 
-    # result_dict = run_dynamic_layer(model_name="mixtral", is_small=True)
-    result_dict = run_dynamic_layer(model_name="mixtral", scale_seq=1, is_small=False)
+    # _, result_dict = run_dynamic_layer(model_name="mixtral", is_small=True)
+    _, result_dict = run_dynamic_layer(model_name="mixtral", scale_seq=1, is_small=False)
 
     add_sim_tracked(result_dict)
 

@@ -254,6 +254,7 @@ def timeshare_mn_mk_gemm_reshape_fixed_fanout_revet(
             map_fn.Matmul(weight_transposed=False),
             False,
             up_compute_bw,
+            parallel_factor=2,
         )
         for feature, weight in zip(repeated_feature_streams, ready_up_loads)
     ]
@@ -302,6 +303,7 @@ def timeshare_mn_mk_gemm_reshape_fixed_fanout_revet(
             map_fn.Matmul(weight_transposed=False),
             False,
             gate_compute_bw,
+            parallel_factor=2,
         )
         for feature, weight in zip(repeated_feature_streams, ready_gate_loads)
     ]
@@ -380,6 +382,7 @@ def timeshare_mn_mk_gemm_reshape_fixed_fanout_revet(
             1,
             False,
             down_compute_bw,
+            parallel_factor=2,
         )
         for feature, weight in zip(projected_feature_streams, ready_down_loads)
     ]

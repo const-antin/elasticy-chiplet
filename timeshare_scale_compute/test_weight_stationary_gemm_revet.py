@@ -14,6 +14,7 @@ from utils.draw_graph import save_graph_format
 from rewrite.broadcast import infer_broadcast
 from utils.moe import *
 
+breakpoint()
 
 def ws_tile_mn_mk_gemm_reshape_revet(
     step_graph: MultiDiGraph,
