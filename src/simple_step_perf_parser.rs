@@ -3109,7 +3109,7 @@ pub fn run_placement_with_fabric(
             group_context: std::collections::HashMap::new(),
             blocked_contexts: std::collections::HashMap::new(),
         };
-        let config = AnnealConfig { max_seconds: 300.0, fixed_fabric: true, ..Default::default() };
+        let config = AnnealConfig { max_seconds: placer::anneal_seconds(300.0), fixed_fabric: true, ..Default::default() };
         let result = placer::anneal_with_config(&problem, &config);
 
         let final_fabric = result.final_fabric.as_ref().unwrap_or(&fabric);
@@ -3181,7 +3181,7 @@ pub fn run_placement_with_fabric(
         group_context: group_context_map,
         blocked_contexts,
     };
-    let config = AnnealConfig { max_seconds: 300.0, fixed_fabric: true, ..Default::default() };
+    let config = AnnealConfig { max_seconds: placer::anneal_seconds(300.0), fixed_fabric: true, ..Default::default() };
     let result = placer::anneal_with_config(&problem, &config);
 
     let final_fabric = result.final_fabric.as_ref().unwrap_or(&fabric);

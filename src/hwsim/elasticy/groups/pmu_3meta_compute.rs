@@ -72,6 +72,10 @@ frag_struct!(Pmu3MetaComputeConfig {
 pub struct Pmu3MetaCompute {
     pub recvs: Layer,
     pub sends: Layer,
+    /// Inter-stage FIFOs, `layers[0]` = ingress -> pmu1 ... `layers[5]` = cu1
+    /// -> egress. Kept so a stalled run can report *which* stage traffic died
+    /// at instead of only that the group never finished.
+    pub layers: Vec<Layer>,
     pmu1: Rc<MemoryUnit>,
     mu1: Rc<MetaUnit>,
     mu2: Rc<MetaUnit>,
@@ -177,6 +181,7 @@ impl Pmu3MetaCompute {
             Pmu3MetaCompute {
                 recvs,
                 sends,
+                layers: layers.clone(),
                 pmu1,
                 mu1,
                 mu2,

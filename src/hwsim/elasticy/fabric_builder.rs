@@ -1165,6 +1165,10 @@ pub fn build_simulation_from_graph(
         m
     };
 
+    if std::env::var_os("HWSIM_DUMP_ROUTING").is_some() {
+        dump_routing(&all_nodes_vec, packed_groups, &ch_k, &ch_to_dst);
+    }
+
     // Extract configs for each group by analyzing the nodes in that group
     let mut meta_by: Vec<HashMap<usize, MetaCfg>> = Vec::new();
     let mut comp_by: Vec<HashMap<usize, ComputeCfg>> = Vec::new();
@@ -1229,6 +1233,119 @@ pub fn simulate_fabric(
     max_cycles: u64,
 ) -> (u64, bsv_runtime::SimStats) {
     simulate_fabric_traced(all_nodes, packed_groups, placement_pos, max_cycles, None)
+}
+
+/// `HWSIM_DUMP_ROUTING=1`: print every group's node list and each cross-group
+/// edge with the lanes port-assignment picked for it, so a starved consumer can
+/// be traced back to the producer lane that was supposed to feed it.
+fn dump_routing(
+    all_nodes: &[Box<dyn Node>],
+    packed_groups: &crate::simple_step_perf_parser::PackedGroups,
+    ch_k: &HashMap<ChannelID, u32>,
+    ch_to_dst: &HashMap<ChannelID, (usize, u32)>,
+) {
+    let mut node_to_group: HashMap<usize, usize> = HashMap::new();
+    for (gid, (_, nids, _)) in packed_groups.iter().enumerate() {
+        for &nid in nids {
+            node_to_group.insert(nid, gid);
+        }
+    }
+    let mut ch_consumer: HashMap<ChannelID, usize> = HashMap::new();
+    for (nid, n) in all_nodes.iter().enumerate() {
+        for ch in n.get_inputs() {
+            ch_consumer.insert(ch, nid);
+        }
+    }
+    println!("=== routing dump ===");
+    for (gid, (name, nids, _)) in packed_groups.iter().enumerate() {
+        let short = |n: usize| -> String {
+            let d = format!("{:?}", all_nodes[n]);
+            let head: String = d.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+            format!("{n}:{head}")
+        };
+        let kinds: Vec<String> = nids.iter().map(|&n| short(n)).collect();
+        println!("g{gid} '{name}' nodes=[{}]", kinds.join(", "));
+        for &nid in nids {
+            for ch in all_nodes[nid].get_inputs() {
+                println!("    in  {:?} to node{} in_lane={:?} routed={:?}", ch, nid, ch_k.get(&ch), ch_to_dst.get(&ch));
+            }
+            for ch in all_nodes[nid].get_outputs() {
+                let consumer = ch_consumer.get(&ch).copied();
+                let dst_group = consumer.and_then(|c| node_to_group.get(&c).copied());
+                println!(
+                    "    out {:?} from node{} src_lane={:?} -> consumer node{:?} (g{:?}) routed={:?}",
+                    ch,
+                    nid,
+                    ch_k.get(&ch),
+                    consumer,
+                    dst_group,
+                    ch_to_dst.get(&ch),
+                );
+            }
+        }
+    }
+}
+
+/// On a stall, report the group-level dependency frontier: the stalled groups
+/// whose producers have *all* finished. Those are where the chain actually
+/// broke -- everything downstream of them is just starved as a consequence, so
+/// listing all 21 stalled groups hides the two that matter.
+fn print_stall_frontier(
+    all_nodes: &[Box<dyn Node>],
+    packed_groups: &crate::simple_step_perf_parser::PackedGroups,
+    groups: &[PlacedGroup],
+) {
+    let mut node_to_group: HashMap<usize, usize> = HashMap::new();
+    for (gid, (_, nids, _)) in packed_groups.iter().enumerate() {
+        for &nid in nids {
+            node_to_group.insert(nid, gid);
+        }
+    }
+    let mut ch_producer: HashMap<dam::channel::ChannelID, usize> = HashMap::new();
+    for (nid, n) in all_nodes.iter().enumerate() {
+        for ch in n.get_outputs() {
+            ch_producer.insert(ch, nid);
+        }
+    }
+
+    // gid -> producers (upstream group ids), ignoring self-edges.
+    let mut upstream: Vec<Vec<usize>> = vec![Vec::new(); packed_groups.len()];
+    for (nid, n) in all_nodes.iter().enumerate() {
+        let Some(&cg) = node_to_group.get(&nid) else { continue };
+        for ch in n.get_inputs() {
+            let Some(&pnid) = ch_producer.get(&ch) else {
+                println!("  g{cg}: input channel {ch:?} has NO producer node");
+                continue;
+            };
+            let Some(&pg) = node_to_group.get(&pnid) else {
+                println!("  g{cg}: producer node {pnid} is in NO group");
+                continue;
+            };
+            if pg != cg && !upstream[cg].contains(&pg) {
+                upstream[cg].push(pg);
+            }
+        }
+    }
+
+    let done: Vec<bool> = groups.iter().map(|g| g.is_done()).collect();
+    println!("  --- stall frontier (stalled groups whose producers all finished) ---");
+    for gid in 0..packed_groups.len() {
+        if done.get(gid).copied().unwrap_or(true) {
+            continue;
+        }
+        let ups = &upstream[gid];
+        let blocked: Vec<String> = ups
+            .iter()
+            .filter(|&&u| !done.get(u).copied().unwrap_or(true))
+            .map(|u| format!("g{u}"))
+            .collect();
+        if blocked.is_empty() {
+            println!(
+                "  FRONTIER g{gid} '{}' nodes={:?} upstream={:?} (all upstream done)",
+                packed_groups[gid].0, packed_groups[gid].1, ups
+            );
+        }
+    }
 }
 
 pub fn simulate_fabric_traced(
@@ -1296,7 +1413,34 @@ pub fn simulate_fabric_traced(
             if !occ.is_empty() {
                 println!("  g{} recvs backlog: {}", i, occ.join(" "));
             }
+            if let PlacedGroup::Pmu3MetaCompute(p) = g {
+                if !g.is_done() {
+                    let stages: Vec<String> = p
+                        .layers
+                        .iter()
+                        .enumerate()
+                        .map(|(s, layer)| {
+                            let per: Vec<String> = layer
+                                .iter()
+                                .enumerate()
+                                .filter(|(_, f)| f.len() > 0)
+                                .map(|(l, f)| format!("l{}={}/{}", l, f.len(), f.capacity()))
+                                .collect();
+                            format!("s{}[{}]", s, per.join(","))
+                        })
+                        .collect();
+                    let snd: Vec<String> = p
+                        .sends
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, f)| f.len() > 0)
+                        .map(|(l, f)| format!("l{}={}/{}", l, f.len(), f.capacity()))
+                        .collect();
+                    println!("  g{} stages: {} sends[{}]", i, stages.join(" "), snd.join(","));
+                }
+            }
         }
+        print_stall_frontier(all_nodes, packed_groups, &groups);
     }
 
     // Write elasticy trace log if tracing is enabled

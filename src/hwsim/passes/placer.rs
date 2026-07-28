@@ -1114,6 +1114,18 @@ impl Default for AnnealConfig {
     }
 }
 
+/// Annealing time budget, with `HWSIM_ANNEAL_SECS` as an override.
+///
+/// Placement quality is irrelevant when you are chasing a functional bug, so
+/// this lets a debug run skip the multi-minute anneal without editing code --
+/// same idea as `HWSIM_MAX_CYCLES` for the simulator budget.
+pub fn anneal_seconds(default_secs: f64) -> f64 {
+    std::env::var("HWSIM_ANNEAL_SECS")
+        .ok()
+        .and_then(|s| s.parse::<f64>().ok())
+        .unwrap_or(default_secs)
+}
+
 /// Run simulated annealing to optimize placement.
 pub fn anneal(problem: &PlacementProblem) -> PlacementResult {
     anneal_with_config(problem, &AnnealConfig::default())
