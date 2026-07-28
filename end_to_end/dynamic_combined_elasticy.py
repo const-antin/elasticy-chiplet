@@ -19,10 +19,12 @@ from step_py.datatype import Float32
 from utils.draw_graph import save_graph_format
 from rewrite.broadcast import infer_broadcast
 
-from sim import SimConfig, simulate, HBMConfig
+from sim import SimConfig, serialize, simulate, HBMConfig
 
 from step_py.ops import (
     Flatten,
+    OffChipStore,
+    Reshape,
     StepOps,
     get_stream,
     RandomOffChipLoad,
@@ -511,10 +513,10 @@ def run_dynamic_layer(model_name: str, scale_seq=1, is_small=False) -> ResultDic
                 compute_bw=sim_config["compute_bw"]["exp"],
             )
 
-            res_add_0 = (Broadcast(step_graph, res_add_0_src, 1), 0)
-            sim_config["channel_dict"][res_add_0[0].instance_id] = sim_config[
-                "residual_fifo_depth"
-            ]
+            # res_add_0 = (Broadcast(step_graph, res_add_0_src, 1), 0)
+            # sim_config["channel_dict"][res_add_0[0].instance_id] = sim_config[
+            #     "residual_fifo_depth"
+            # ]
 
             # [RMS Norm]
             # in:  1 x [par_factor] (tile: [tile_b,HID])
@@ -526,8 +528,20 @@ def run_dynamic_layer(model_name: str, scale_seq=1, is_small=False) -> ResultDic
                 sim_config,
             )[0]
 
-            _ = PrinterContext(step_graph, post_attention_layer_norm)
-            _ = PrinterContext(step_graph, res_add_0)
+            _ = OffChipStore(
+                step_graph,
+                Reshape(
+                    step_graph,
+                    Reshape(
+                        step_graph, post_attention_layer_norm, par_factor, 0, False
+                    ),
+                    1,
+                    1,
+                    True,
+                ),
+                4,
+            )
+            # _ = PrinterContext(step_graph, res_add_0)
 
             """
             # [RMS Norm => MoE]
@@ -629,18 +643,15 @@ def run_dynamic_layer(model_name: str, scale_seq=1, is_small=False) -> ResultDic
             ############ Simulate ############
 
             step_graph = infer_broadcast(step_graph)
-            save_graph = False
 
-            if save_graph:
-                OUTPUT_FILENAME = "qkv_gen_attention"
-                save_graph_format(
-                    step_graph,
-                    OUTPUT_FILENAME,
-                    [
-                        "svg",
-                    ],
-                )
+            OUTPUT_FILENAME = "qkv_gen_attention"
+            save_graph_format(
+                step_graph,
+                OUTPUT_FILENAME,
+                ["svg", "dot"],
+            )
 
+            # serialize(step_graph, "graph.pb", False)
             simulate_rust = "timing"
 
             hbm_config = HBMConfig(64, 32, 2, 2, 1, 14)
@@ -668,7 +679,7 @@ def test_dynamic_models_qwen():
 
     # result_dict = run_dynamic_layer(model_name="qwen", scale_seq=1, is_small=True)
 
-    result_dict = run_dynamic_layer(model_name="qwen1_5b", scale_seq=1, is_small=True)
+    result_dict = run_dynamic_layer(model_name="qwen1_5b", scale_seq=1, is_small=False)
 
     # add_sim_tracked(result_dict)
 

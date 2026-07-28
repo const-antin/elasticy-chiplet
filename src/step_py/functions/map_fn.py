@@ -574,6 +574,50 @@ class SelectToScalar(MapFn):
         return Tile(tile_dtype=Uint64(), shape=(1, 1))
 
 
+class MultihotToU64(MapFn):
+    """
+    A function that converts a MultiHot datatype to a Uint64 tile containing the selected indices.
+    """
+
+    def __init__(self):
+        super().__init__()
+
+    def apply(self, input_tp: Tuple) -> Tile:
+        if len(input_tp) != 1:
+            raise ValueError("MultihotToU64 requires exactly one input type.")
+
+        multihot = input_tp[0]
+
+        if not isinstance(multihot, MultiHot):
+            raise TypeError("Input to MultihotToU64 must be of type MultiHot.")
+
+        return Tile(tile_dtype=Uint64(), shape=(1, multihot.total_n))
+
+
+class U64ToMultihot(MapFn):
+    """
+    A function that converts a Uint64 tile to a MultiHot datatype.
+    Inverse of MultihotToU64.
+    """
+
+    width: int
+
+    def __init__(self, width: int):
+        super().__init__()
+        self.width = width
+
+    def apply(self, input_tp: Tuple) -> MultiHot:
+        if len(input_tp) != 1:
+            raise ValueError("U64ToMultihot requires exactly one input type.")
+
+        tile = input_tp[0]
+
+        if not isinstance(tile, Tile):
+            raise TypeError("Input to U64ToMultihot must be of type Tile.")
+
+        return MultiHot(self.width)
+
+
 class ToConstInt(MapFn):
     """
     A function that converts a MultiHot datatype to a constant scalar Uint64 value.

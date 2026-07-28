@@ -104,15 +104,16 @@ class Qwen1_5b(BaseModelConfig):
 
 @dataclass
 class SmallerQwen1_5b(BaseModelConfig):
-    hidden_dim: int = 2048 // 4
-    head_dim: int = 128 // 4
-    num_heads: int = 16
-    num_kv_heads: int = 16
+    hidden_dim: int = 2048 // 16
+    head_dim: int = 128 // 8
+    num_heads: int = 16 // 2
+    num_kv_heads: int = 16 // 2
     query_per_kvhead: int = 1  # Should be (num_heads / num_kv_heads)
 
     n_routed_experts: int = 60
     n_activated_experts: int = 4
-    dim: int = 2048
+    dim: int = 2048 // 16
     moe_inter_dim: int = (
-        1408  # https://huggingface.co/Qwen/Qwen1.5-MoE-A2.7B/blob/main/config.json
+        1408
+        // 11  # https://huggingface.co/Qwen/Qwen1.5-MoE-A2.7B/blob/main/config.json
     )

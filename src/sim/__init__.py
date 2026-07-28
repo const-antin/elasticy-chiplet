@@ -138,6 +138,13 @@ def to_pb_elem_to_elem_func(
     elif isinstance(op_fn, map_fn.SelectToScalar):
         map_fn_pb = func_pb2.SelectToScalar()
         func_pb.select_to_scalar.CopyFrom(map_fn_pb)
+    elif isinstance(op_fn, map_fn.MultihotToU64):
+        map_fn_pb = func_pb2.MultihotToU64()
+        func_pb.multihot_to_u64.CopyFrom(map_fn_pb)
+    elif isinstance(op_fn, map_fn.U64ToMultihot):
+        map_fn_pb = func_pb2.U64ToMultihot()
+        map_fn_pb.width = op_fn.width
+        func_pb.u64_to_multihot.CopyFrom(map_fn_pb)
     elif isinstance(op_fn, map_fn.ToConstInt):
         map_fn_pb = func_pb2.ToConstInt()
         map_fn_pb.constant = op_fn.constant
@@ -320,31 +327,45 @@ def to_pb_datatype(
             if isinstance(dtype.buff_dtype.tile_dtype, Float32):
                 f32_pb = datatype_pb2.F32()
 
-                if isinstance(dtype.shape[0], DynDim):
-                    f32_pb.row_dynamic = str(dtype.shape[0].expr)
+                if isinstance(dtype.buff_dtype.shape[0], DynDim):
+                    f32_pb.row_dynamic = str(dtype.buff_dtype.shape[0].expr)
                 else:
-                    f32_pb.row_static = dtype.shape[0]
+                    f32_pb.row_static = dtype.buff_dtype.shape[0]
 
-                if isinstance(dtype.shape[1], DynDim):
-                    f32_pb.col_dynamic = str(dtype.shape[1].expr)
+                if isinstance(dtype.buff_dtype.shape[1], DynDim):
+                    f32_pb.col_dynamic = str(dtype.buff_dtype.shape[1].expr)
                 else:
-                    f32_pb.col_static = dtype.shape[1]
+                    f32_pb.col_static = dtype.buff_dtype.shape[1]
 
                 buff_pb.f32.CopyFrom(f32_pb)
             elif isinstance(dtype.buff_dtype.tile_dtype, Float16):
                 f16_pb = datatype_pb2.F16()
 
-                if isinstance(dtype.shape[0], DynDim):
-                    f16_pb.row_dynamic = str(dtype.shape[0].expr)
+                if isinstance(dtype.buff_dtype.shape[0], DynDim):
+                    f16_pb.row_dynamic = str(dtype.buff_dtype.shape[0].expr)
                 else:
-                    f16_pb.row_static = dtype.shape[0]
+                    f16_pb.row_static = dtype.buff_dtype.shape[0]
 
-                if isinstance(dtype.shape[1], DynDim):
-                    f16_pb.col_dynamic = str(dtype.shape[1].expr)
+                if isinstance(dtype.buff_dtype.shape[1], DynDim):
+                    f16_pb.col_dynamic = str(dtype.buff_dtype.shape[1].expr)
                 else:
-                    f16_pb.col_static = dtype.shape[1]
+                    f16_pb.col_static = dtype.buff_dtype.shape[1]
 
                 buff_pb.f16.CopyFrom(f16_pb)
+            elif isinstance(dtype.buff_dtype.tile_dtype, Uint64):
+                u64_pb = datatype_pb2.U64()
+
+                if isinstance(dtype.buff_dtype.shape[0], DynDim):
+                    u64_pb.row_dynamic = str(dtype.buff_dtype.shape[0].expr)
+                else:
+                    u64_pb.row_static = dtype.buff_dtype.shape[0]
+
+                if isinstance(dtype.buff_dtype.shape[1], DynDim):
+                    u64_pb.col_dynamic = str(dtype.buff_dtype.shape[1].expr)
+                else:
+                    u64_pb.col_static = dtype.buff_dtype.shape[1]
+
+                buff_pb.u64.CopyFrom(u64_pb)
             else:
                 raise ValueError(
                     f"Unsupported Tile datatype({dtype.buff_dtype.tile_dtype}) for Buffer"
@@ -380,7 +401,44 @@ def to_pb_datatype(
 
 
 # pylint: disable=no-member
-def serialize(graph: MultiDiGraph, protobuf_file: str, functional: bool):
+def to_pb_dim_shape(shape: Tuple) -> List:
+    dims = []
+    for dim in shape:
+        dim_pb = ops_pb2.DimShape()
+        if isinstance(dim, DynDim):
+            dim_pb.dynamic = str(dim.expr)
+        else:
+            dim_pb.static = dim
+        dims.append(dim_pb)
+    return dims
+
+
+def skip_stream_shape(op) -> bool:
+    if isinstance(
+        op,
+        (
+            Broadcast,
+            Parallelize,
+            FlatPartition,
+            OffChipStore,
+            DynOffChipStore,
+            EagerMerge,
+            PrinterContext,
+            ConsumerContext,
+        ),
+    ):
+        return True
+    if isinstance(op, ReshapePadStream) and op.have_pad_stream:
+        return True
+    return False
+
+
+# pylint: disable=no-member
+def serialize(
+    graph: MultiDiGraph,
+    protobuf_file: str,
+    functional: bool,
+):
     prog_graph = graph_pb2.ProgramGraph()  # pylint: disable=no-member
     prog_graph.name = ""
 
@@ -392,6 +450,10 @@ def serialize(graph: MultiDiGraph, protobuf_file: str, functional: bool):
             op = op_node
         operator.name = str(op)
         operator.id = op.instance_id
+        operator.group_id = op.group_id
+
+        if not skip_stream_shape(op):
+            operator.out_stream_shape.extend(to_pb_dim_shape(op.stream.shape))
 
         if isinstance(op, OffChipStore):
             offchipstore_pb = ops_pb2.OffChipStore()
@@ -854,7 +916,7 @@ def serialize(graph: MultiDiGraph, protobuf_file: str, functional: bool):
                     to_pb_datatype(op.ref.stream.stream_dtype)
                 )
 
-            repeatref_pb.rank = op.stream.rank
+            repeatref_pb.rank = 0 if op.trigger_rank is None else op.trigger_rank
 
             operator.repeat_ref.CopyFrom(repeatref_pb)
         elif isinstance(op, Broadcast):
@@ -1131,12 +1193,13 @@ def serialize(graph: MultiDiGraph, protobuf_file: str, functional: bool):
             else:
                 flatmap_filter_row_streamify_pb.input_id = op._input.instance_id
 
-            if isinstance(op.mask, Tuple):
-                mask_node, idx = op.mask
-                flatmap_filter_row_streamify_pb.mask_stream_idx = idx
-                flatmap_filter_row_streamify_pb.mask_id = mask_node.instance_id
-            else:
-                flatmap_filter_row_streamify_pb.mask_id = op.mask.instance_id
+            if op.mask is not None:
+                if isinstance(op.mask, Tuple):
+                    mask_node, idx = op.mask
+                    flatmap_filter_row_streamify_pb.mask_stream_idx = idx
+                    flatmap_filter_row_streamify_pb.mask_id = mask_node.instance_id
+                else:
+                    flatmap_filter_row_streamify_pb.mask_id = op.mask.instance_id
 
             flatmap_filter_row_streamify_pb.dtype.CopyFrom(
                 to_pb_datatype(op.stream.stream_dtype)
@@ -1169,7 +1232,6 @@ def serialize(graph: MultiDiGraph, protobuf_file: str, functional: bool):
             print(f"Saved {str(op)} data to {file_path}")
 
             selectgen_pb.tensor_shape_tiled.extend(list(op.underlying.shape[:-1]))
-
             selectgen_pb.dtype.CopyFrom(to_pb_datatype(op.stream.stream_dtype))
 
             operator.select_gen.CopyFrom(selectgen_pb)
