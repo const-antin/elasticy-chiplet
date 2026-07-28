@@ -124,13 +124,16 @@ def reshape_o_proj(
     )
 
     # Load weight for o_proj
-    # output: [1,4,1,HID//tile] (tile: [N_HEAD*HEAD, tile])
+    # output: [1,4,HID//tile] (tile: [N_HEAD*HEAD, tile])
+    # (the leading 1 is LinearOffChipLoad's own mandatory outer dim, not
+    # something we chose - no need to also ask for a redundant middle 1 in
+    # out_shape_tiled/stride just to immediately flatten it back out)
     load_weight = LinearOffChipLoad(
         underlying=torch.randn(
             model_config.num_heads * model_config.head_dim, model_config.hidden_dim
         ),
-        stride=(0, 1, 1),
-        out_shape_tiled=(par_factor, 1, model_config.hidden_dim // hidden_dim_tile),
+        stride=(0, 1),
+        out_shape_tiled=(par_factor, model_config.hidden_dim // hidden_dim_tile),
         tile_row=model_config.num_heads * model_config.head_dim,
         tile_col=hidden_dim_tile,
         par_dispatch=sim_config["par_dispatch"],
@@ -138,10 +141,9 @@ def reshape_o_proj(
     )
 
     # Flatten
-    # input:  [4,1,HID//tile] (tile: [num_heads * head_dim, tile])
+    # input:  [1,4,HID//tile] (tile: [num_heads * head_dim, tile])
     # output: [4,HID//tile] (tile: [num_heads * head_dim, tile])
-    flatten_weight0 = Flatten(step_graph, load_weight, 2, 3)
-    flatten_weight1 = Flatten(step_graph, flatten_weight0, 0, 1)
+    flatten_weight1 = Flatten(step_graph, load_weight, 1, 2)
 
     # BinaryMap (matmul)
     # input (repeat_input):  [4,HID//tile] (tile: [16, num_heads * head_dim])
