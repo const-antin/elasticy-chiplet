@@ -16,6 +16,7 @@ from step_py.ops import (
     ReshapePadStream,
     get_stream,
     StepOps,
+    PromoteOuter
 )
 from step_py.functions import map_fn, map_accum_fn, accum_fn, init_fn
 from step_py.datatype import Float32, Tile
@@ -364,18 +365,13 @@ def rotate_half(
         )
 
         # [tile_b,1,1] [N_HEAD,HEAD]
-        reshape_outer = ReshapePadStream(
+        promote_outer = PromoteOuter(
             graph=step_graph,
-            input=reshape_inner,
-            chunk_size=tile_b,
-            reshape_rank=2,
-            write_back_mu=False,
-            pad_fn=None,
-            have_pad_stream=False,
+            input=reshape_inner
         )
-
+        
         # [1,tile_b,1,1] [N_HEAD,HEAD]
-        output_streams.append(reshape_outer)
+        output_streams.append(promote_outer)
 
     return output_streams
 
