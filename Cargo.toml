@@ -1,7 +1,14 @@
+[workspace]
+members = [".", "bsv_runtime"]
+
+[workspace.package]
+edition = "2021"
+version = "0.1.0"
+
 [package]
 name = "hwsim"
-version = "0.1.0"
-edition = "2021"
+version.workspace = true
+edition.workspace = true
 
 [dependencies]
 bsv_runtime = { path = "./bsv_runtime" }

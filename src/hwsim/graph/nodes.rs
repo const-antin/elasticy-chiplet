@@ -600,6 +600,7 @@ pub struct RandomAddressWriter {
     pub meta: NodeMeta,
     pub file_path_id: usize,
     pub tile_size: Option<[SymTileDim; 2]>,
+    pub transposed_write: bool,
     pub tensor_shape_tiled: Vec<SymTileDim>,
     pub base_addr_byte: usize,
     pub dtype: Scalar,
@@ -623,6 +624,7 @@ impl RandomAddressWriter {
             meta: NodeMeta::default(),
             file_path_id,
             tile_size: None,
+            transposed_write: false,
             tensor_shape_tiled,
             base_addr_byte,
             dtype,
@@ -636,6 +638,7 @@ impl RandomAddressWriter {
         output: EdgeID,
         file_path_id: usize,
         tile_size: [SymTileDim; 2],
+        transposed_write: bool,
         tensor_shape_tiled: Vec<SymTileDim>,
         base_addr_byte: usize,
         dtype: Scalar,
@@ -649,6 +652,7 @@ impl RandomAddressWriter {
             meta: NodeMeta::default(),
             file_path_id,
             tile_size: Some(tile_size),
+            transposed_write,
             tensor_shape_tiled,
             base_addr_byte,
             dtype,
@@ -4297,6 +4301,389 @@ impl Debug for Hypernode {
             self.nodes.len(),
             self.get_inputs(),
             self.get_outputs()
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// KV-cache address generation, and the fused KV$ read/write mega-nodes that
+// `passes::contract_kv_cache` builds out of them.
+// ---------------------------------------------------------------------------
+
+/// Standalone node for `step_perf_ir_proto::CacheReadAddrGen` (previously embedded as a
+/// generic [`Map`] carrying [`crate::hwsim::graph::function::Operation::CacheReadAddrGen`]).
+///
+/// Walks the flattened KV-cache tensor's row for one request: given `idx` (which batch row)
+/// and `seq_len` (how many tiles are currently valid for that request), it conceptually emits
+/// one read address per cached tile: `idx * row_offset + i` for `i` in `0..seq_len`. See
+/// `step_tl/src/step_py/utility_ops.py::CacheReadAddrGen` and the golden implementation in
+/// `step_tl/step-perf/src/operator/flatmap.rs::CacheReadAddrGen` for the authoritative semantics
+/// (a Map-mul, Flatmap-counter, Map-add decomposition producing a ragged address stream).
+#[derive(Debug, Clone)]
+pub struct CacheReadAddrGen {
+    pub idx: EdgeID,
+    pub seq_len: EdgeID,
+    pub row_offset: u64,
+    pub output: EdgeID,
+    pub id: usize,
+    pub meta: NodeMeta,
+    pub tile_size: Option<[SymTileDim; 2]>,
+}
+
+impl CacheReadAddrGen {
+    pub fn new(idx: EdgeID, seq_len: EdgeID, row_offset: u64, output: EdgeID) -> Self {
+        Self {
+            idx,
+            seq_len,
+            row_offset,
+            output,
+            id: next_id(),
+            meta: NodeMeta::default(),
+            tile_size: None,
+        }
+    }
+
+    pub fn new_with_tile_size(
+        idx: EdgeID,
+        seq_len: EdgeID,
+        row_offset: u64,
+        output: EdgeID,
+        tile_size: [SymTileDim; 2],
+    ) -> Self {
+        Self {
+            idx,
+            seq_len,
+            row_offset,
+            output,
+            id: next_id(),
+            meta: NodeMeta::default(),
+            tile_size: Some(tile_size),
+        }
+    }
+}
+
+impl Node for CacheReadAddrGen {
+    impl_default_functions!(visit_cache_read_addr_gen);
+
+    fn get_inputs(&self) -> Vec<EdgeID> {
+        vec![self.idx, self.seq_len]
+    }
+
+    fn get_outputs(&self) -> Vec<EdgeID> {
+        vec![self.output]
+    }
+
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.idx, old_source, new_sources)
+            || rewrite_port!(self.seq_len, old_source, new_sources)
+    }
+
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.output, old_target, new_targets)
+    }
+
+    fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
+        self.tile_size.clone()
+    }
+}
+
+/// Standalone node for the `CacheWriteAddrGen` `BinaryMap` function (previously embedded as a
+/// generic [`Map`] carrying [`crate::hwsim::graph::function::Operation::CacheWriteAddrGen`]).
+///
+/// Same `idx` / `seq_len` / `row_offset` operands as [`CacheReadAddrGen`], but computes a single
+/// write address (the last valid tile position, `idx * row_offset + (seq_len - 1)`) rather than a
+/// ragged run — see `step_tl/end_to_end/attention/flashattn.py`'s `k_cache_write_back_addr`.
+#[derive(Debug, Clone)]
+pub struct CacheWriteAddrGen {
+    pub idx: EdgeID,
+    pub seq_len: EdgeID,
+    pub row_offset: u64,
+    pub output: EdgeID,
+    pub id: usize,
+    pub meta: NodeMeta,
+    pub tile_size: Option<[SymTileDim; 2]>,
+}
+
+impl CacheWriteAddrGen {
+    pub fn new(idx: EdgeID, seq_len: EdgeID, row_offset: u64, output: EdgeID) -> Self {
+        Self {
+            idx,
+            seq_len,
+            row_offset,
+            output,
+            id: next_id(),
+            meta: NodeMeta::default(),
+            tile_size: None,
+        }
+    }
+
+    pub fn new_with_tile_size(
+        idx: EdgeID,
+        seq_len: EdgeID,
+        row_offset: u64,
+        output: EdgeID,
+        tile_size: [SymTileDim; 2],
+    ) -> Self {
+        Self {
+            idx,
+            seq_len,
+            row_offset,
+            output,
+            id: next_id(),
+            meta: NodeMeta::default(),
+            tile_size: Some(tile_size),
+        }
+    }
+}
+
+impl Node for CacheWriteAddrGen {
+    impl_default_functions!(visit_cache_write_addr_gen);
+
+    fn get_inputs(&self) -> Vec<EdgeID> {
+        vec![self.idx, self.seq_len]
+    }
+
+    fn get_outputs(&self) -> Vec<EdgeID> {
+        vec![self.output]
+    }
+
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.idx, old_source, new_sources)
+            || rewrite_port!(self.seq_len, old_source, new_sources)
+    }
+
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.output, old_target, new_targets)
+    }
+
+    fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
+        self.tile_size.clone()
+    }
+}
+
+/// Fused "KV$read" mega-node: a [`CacheReadAddrGen`] whose output feeds directly into an
+/// [`AddressReaderRef`] (the node the parser currently builds for `RandomOffChipLoad`).
+/// Built by `passes::contract_kv_cache::ContractKvReads`.
+///
+/// Carries `idx` / `seq_len` / `row_offset` (the address-generation inputs) plus every
+/// `AddressReaderRef` field *except* its `input`, since the read address is now generated
+/// internally instead of arriving on a wire.
+#[derive(Clone)]
+pub struct KvCacheRead {
+    // --- CacheReadAddrGen side ---
+    pub idx: EdgeID,
+    pub seq_len: EdgeID,
+    pub row_offset: u64,
+    // --- RandomOffChipLoad (AddressReaderRef) side, minus its `input` (now internal) ---
+    pub output: EdgeID,
+    pub id: usize,
+    pub meta: NodeMeta,
+    pub file_path_id: usize,
+    pub tile_size: Option<[SymTileDim; 2]>,
+    pub transposed_read: bool,
+    pub tensor_shape_tiled: Vec<SymTileDim>,
+    pub out_shape_tiled: Vec<SymTileDim>,
+    pub stride_tiled: Vec<SymTileDim>,
+    pub dtype: Scalar,
+    pub trigger_rank: usize,
+    pub par_offset: usize,
+}
+
+impl KvCacheRead {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        idx: EdgeID,
+        seq_len: EdgeID,
+        row_offset: u64,
+        output: EdgeID,
+        file_path_id: usize,
+        tile_size: Option<[SymTileDim; 2]>,
+        transposed_read: bool,
+        tensor_shape_tiled: Vec<SymTileDim>,
+        out_shape_tiled: Vec<SymTileDim>,
+        stride_tiled: Vec<SymTileDim>,
+        dtype: Scalar,
+        trigger_rank: usize,
+        par_offset: usize,
+    ) -> Self {
+        Self {
+            idx,
+            seq_len,
+            row_offset,
+            output,
+            id: next_id(),
+            meta: NodeMeta::default(),
+            file_path_id,
+            tile_size,
+            transposed_read,
+            tensor_shape_tiled,
+            out_shape_tiled,
+            stride_tiled,
+            dtype,
+            trigger_rank,
+            par_offset,
+        }
+    }
+}
+
+impl Node for KvCacheRead {
+    impl_default_functions!(visit_kv_cache_read);
+
+    fn get_inputs(&self) -> Vec<EdgeID> {
+        vec![self.idx, self.seq_len]
+    }
+
+    fn get_outputs(&self) -> Vec<EdgeID> {
+        vec![self.output]
+    }
+
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.idx, old_source, new_sources)
+            || rewrite_port!(self.seq_len, old_source, new_sources)
+    }
+
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.output, old_target, new_targets)
+    }
+
+    fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
+        self.tile_size.clone()
+    }
+}
+
+impl Debug for KvCacheRead {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "KV$read {{ idx: {:?}, seq_len: {:?}, row_offset: {}, output: {:?}, id: {}, \
+             file_path_id: {}, tile_size: {:?}, transposed_read: {}, \
+             tensor_shape_tiled: {:?}, out_shape_tiled: {:?}, trigger_rank: {} }}",
+            self.idx,
+            self.seq_len,
+            self.row_offset,
+            self.output,
+            self.id,
+            self.file_path_id,
+            self.tile_size,
+            self.transposed_read,
+            self.tensor_shape_tiled,
+            self.out_shape_tiled,
+            self.trigger_rank
+        )
+    }
+}
+
+/// Fused "KV$write" mega-node: a [`CacheWriteAddrGen`] whose output feeds a [`RepeatStatic`]
+/// (replicating the single write address across `repeat_count` head-copies of the write data),
+/// whose output in turn feeds the `waddr` port of a [`RandomAddressWriter`] (the node the parser
+/// builds for `RandomOffChipStore`). Built by `passes::contract_kv_cache::ContractKvWrites`.
+///
+/// Carries `idx` / `seq_len` / `row_offset` (address generation), `repeat_count` (from
+/// `RepeatStatic`), and every `RandomAddressWriter` field except its `waddr` input slot (now
+/// internal) — `wdata` remains an external input.
+#[derive(Clone)]
+pub struct KvCacheWrite {
+    // --- CacheWriteAddrGen side ---
+    pub idx: EdgeID,
+    pub seq_len: EdgeID,
+    pub row_offset: u64,
+    // --- RepeatStatic side ---
+    pub repeat_count: usize,
+    // --- RandomOffChipStore (RandomAddressWriter) side, minus its waddr input (now internal) ---
+    pub wdata: EdgeID,
+    pub output: EdgeID,
+    pub id: usize,
+    pub meta: NodeMeta,
+    pub file_path_id: usize,
+    pub tile_size: Option<[SymTileDim; 2]>,
+    pub tensor_shape_tiled: Vec<SymTileDim>,
+    pub base_addr_byte: usize,
+    pub dtype: Scalar,
+    pub scale_row: Option<usize>,
+    pub scale_col: Option<usize>,
+}
+
+impl KvCacheWrite {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        idx: EdgeID,
+        seq_len: EdgeID,
+        row_offset: u64,
+        repeat_count: usize,
+        wdata: EdgeID,
+        output: EdgeID,
+        file_path_id: usize,
+        tile_size: Option<[SymTileDim; 2]>,
+        tensor_shape_tiled: Vec<SymTileDim>,
+        base_addr_byte: usize,
+        dtype: Scalar,
+        scale_row: Option<usize>,
+        scale_col: Option<usize>,
+    ) -> Self {
+        Self {
+            idx,
+            seq_len,
+            row_offset,
+            repeat_count,
+            wdata,
+            output,
+            id: next_id(),
+            meta: NodeMeta::default(),
+            file_path_id,
+            tile_size,
+            tensor_shape_tiled,
+            base_addr_byte,
+            dtype,
+            scale_row,
+            scale_col,
+        }
+    }
+}
+
+impl Node for KvCacheWrite {
+    impl_default_functions!(visit_kv_cache_write);
+
+    fn get_inputs(&self) -> Vec<EdgeID> {
+        vec![self.idx, self.seq_len, self.wdata]
+    }
+
+    fn get_outputs(&self) -> Vec<EdgeID> {
+        vec![self.output]
+    }
+
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.idx, old_source, new_sources)
+            || rewrite_port!(self.seq_len, old_source, new_sources)
+            || rewrite_port!(self.wdata, old_source, new_sources)
+    }
+
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.output, old_target, new_targets)
+    }
+
+    fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
+        self.tile_size.clone()
+    }
+}
+
+impl Debug for KvCacheWrite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "KV$write {{ idx: {:?}, seq_len: {:?}, row_offset: {}, repeat_count: {}, \
+             wdata: {:?}, output: {:?}, id: {}, file_path_id: {}, tile_size: {:?}, \
+             tensor_shape_tiled: {:?}, base_addr_byte: {} }}",
+            self.idx,
+            self.seq_len,
+            self.row_offset,
+            self.repeat_count,
+            self.wdata,
+            self.output,
+            self.id,
+            self.file_path_id,
+            self.tile_size,
+            self.tensor_shape_tiled,
+            self.base_addr_byte
         )
     }
 }

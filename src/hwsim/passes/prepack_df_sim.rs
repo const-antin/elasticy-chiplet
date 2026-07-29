@@ -446,6 +446,7 @@ fn operation_label(op: &Operation) -> &'static str {
         Operation::RetileRow(_) => "RetileRow",
         Operation::RetileCol(_) => "RetileCol",
         Operation::RowWiseAppend(_, _) => "RowWiseAppend",
+        Operation::ColWiseAppend(_, _) => "ColWiseAppend",
         Operation::SetOffset(_, _) => "SetOffset",
         Operation::CacheWriteAddrGen(_, _) => "CacheWriteAddrGen",
         Operation::SignalReqAllRead(_) => "SignalReqAllRead",

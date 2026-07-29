@@ -3,6 +3,7 @@ pub mod annotate_buffer_token_promotion;
 // pub mod convert_to_static_bluespec_pass;
 pub mod broadcast_to_tree;
 pub mod contract_experts;
+pub mod contract_kv_cache;
 // pub mod convert_to_dynamic_bluespec_pass;
 // pub mod determine_tile_size;
 pub mod downtiler;

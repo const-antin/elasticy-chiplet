@@ -1971,11 +1971,12 @@ fn parse_to_nodes_graph_inner(
                 // If the mask is needed, the protobuf should be extended with mask_id and mask_stream_idx.
 
                 // Create a RetileStreamify node
-                nodes.push(Box::new(RetileStreamify::new(
+                nodes.push(Box::new(RetileStreamify::new_with_tile_size(
                     input_channel,
                     output_channel,
                     retile.split_row,
                     None,  // filter_mask not specified in protobuf
+                    to_symbolic(&retile.dtype),
                 )))
             }
             Some(step_perf_ir_proto::operation::OpType::Parallelize(parallelize)) => {

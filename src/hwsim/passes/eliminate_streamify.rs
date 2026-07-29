@@ -313,6 +313,23 @@ impl NodeVisitor for EliminateStreamify{
         return Box::new(());
     }
 
+    fn visit_cache_read_addr_gen(&mut self, node: &crate::hwsim::graph::nodes::CacheReadAddrGen) -> Box<dyn std::any::Any> {
+        // Same treatment as visit_map: both idx and seq_len can reach the address output.
+        let outs = node.get_outputs();
+        for input in node.get_inputs() {
+            self.input_channel_to_output_channel.insert(input, outs.clone());
+        }
+        Box::new(())
+    }
+
+    fn visit_cache_write_addr_gen(&mut self, node: &crate::hwsim::graph::nodes::CacheWriteAddrGen) -> Box<dyn std::any::Any> {
+        let outs = node.get_outputs();
+        for input in node.get_inputs() {
+            self.input_channel_to_output_channel.insert(input, outs.clone());
+        }
+        Box::new(())
+    }
+
     fn visit_matmul_t(&mut self, node: &crate::hwsim::graph::nodes::MatmulT) -> Box<dyn std::any::Any> {
         let outs = node.get_outputs();
         for input in node.get_inputs() {

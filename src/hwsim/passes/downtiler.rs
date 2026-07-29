@@ -1070,6 +1070,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             | Operation::MaskRow(_)
             | Operation::Modulo(_, _)
             | Operation::RowWiseAppend(_, _)
+            | Operation::ColWiseAppend(_, _)
             | Operation::SetOffset(_, _)
             | Operation::CacheWriteAddrGen(_, _)
             | Operation::CacheReadAddrGen(_, _)

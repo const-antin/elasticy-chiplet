@@ -51,6 +51,7 @@ impl NodeTypeVisitor {
             | Operation::Silu(_)
             | Operation::IsEqual(_, _)
             | Operation::RowWiseAppend(_, _)
+            | Operation::ColWiseAppend(_, _)
             | Operation::SetOffset(_, _)
             | Operation::CacheWriteAddrGen(_, _)
             | Operation::CacheReadAddrGen(_, _)

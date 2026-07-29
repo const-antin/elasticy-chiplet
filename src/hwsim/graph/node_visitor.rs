@@ -66,6 +66,10 @@ pub trait NodeVisitor {
         visit_parallel_sync => ParallelSync,
         visit_deparallelize => Deparallelize,
         visit_hypernode   => Hypernode,
+        visit_cache_read_addr_gen => CacheReadAddrGen,
+        visit_cache_write_addr_gen => CacheWriteAddrGen,
+        visit_kv_cache_read => KvCacheRead,
+        visit_kv_cache_write => KvCacheWrite,
     );
 
     /// fallback if you don’t override a specific visit_* method

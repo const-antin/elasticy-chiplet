@@ -12,8 +12,10 @@ use std::path::PathBuf;
 use std::process;
 
 use hwsim::hwsim::dot::graph_dot::DotGenerator;
+use hwsim::hwsim::passes::push_transpose::PushTranspose;
 use hwsim::hwsim::passes::{
     broadcast_to_tree::BroadcastToTreePass,
+    contract_kv_cache::{ContractKvReads, ContractKvWrites},
     downtiler::Downtiler,
     eager_merge_to_tree::EagerMergeToTreePass,
     exp_silu_pass::SiluToExpPass,
@@ -192,6 +194,20 @@ fn run_pipeline(
     let parsed_dot = format!("{}/graph_parsed.dot", out_dir);
     DotGenerator::write_dot_graph(&nodes, None, &parsed_dot, false);
     println!("Wrote parsed graph → {parsed_dot}");
+
+    // Right after parsing, before downtiling: fuse the KV-cache address-generation node
+    // chains the parser just built (CacheReadAddrGen/CacheWriteAddrGen, still wired to their
+    // separate AddressReaderRef/RepeatStatic/RandomAddressWriter neighbors) into single
+    // KV$read / KV$write mega-nodes. See passes::contract_kv_cache.
+    nodes = ContractKvReads::run(nodes);
+    nodes = ContractKvWrites::run(nodes);
+
+    // Push up transposes
+    nodes = PushTranspose::push_transpose(nodes);
+
+    let kv_contracted_dot = format!("{}/graph_kv_contracted.dot", out_dir);
+    DotGenerator::write_dot_graph(&nodes, None, &kv_contracted_dot, false);
+    println!("Wrote KV$-contracted graph → {kv_contracted_dot}");
 
     if throughput_isles_dot {
         let isles = ThroughputIsles::run(&nodes);
