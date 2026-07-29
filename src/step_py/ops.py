@@ -289,6 +289,7 @@ class RandomOffChipStore(StepOps):
     par_dispatch: int
     _stream: Stream
     has_done_stream: bool
+    transposed: bool
 
     def __init__(
         self,
@@ -304,6 +305,7 @@ class RandomOffChipStore(StepOps):
         buffer_depth: int = 1,
         mock_bf16: bool = False,
         has_done_stream: bool = False,
+        transposed: bool = False,
         group_id: int = 0,
     ):
         super().__init__(group_id=group_id)
@@ -326,6 +328,7 @@ class RandomOffChipStore(StepOps):
         self.ack_based_on_waddr = ack_based_on_waddr
         self.store_file_name = f"{str(self)}.npy"
         self.has_done_stream = has_done_stream
+        self.transposed = transposed
 
         if underlying.dtype == torch.float32:
             if mock_bf16:

@@ -536,6 +536,35 @@ class RowWiseAppend(MapFn):
             raise TypeError("Input to SetOffset must be of type Tile | DynTile.")
 
 
+class ColWiseAppend(MapFn):
+    """
+    A function that appends a column to a tile.
+    This does not change the shape of the tile, but increments the offset by 1 and
+    writes the column in the new position.
+    - lhs: Tile (D,N)
+    - rhs: Tile to append (1,D) - the natural row-major per-item shape (same
+      convention as RowWiseAppend's rhs); it is transposed internally into a
+      (D,1) column before being spliced in, so callers don't need a separate
+      transpose in the STeP graph.
+    """
+
+    def __init__(self):
+        super().__init__()
+
+    def apply(self, input_tp: Tuple) -> Union[Tile, DynTile]:
+        if len(input_tp) != 2:
+            raise ValueError("ColWiseAppend requires exactly two input types.")
+
+        in_tile, new_col = input_tp[0], input_tp[1]
+
+        if isinstance(in_tile, Tile):
+            return Tile(tile_dtype=in_tile.tile_dtype, shape=in_tile.shape)
+        elif isinstance(in_tile, DynTile):
+            return DynTile(tile_dtype=in_tile.tile_dtype, shape=in_tile.shape)
+        else:
+            raise TypeError("Input to SetOffset must be of type Tile | DynTile.")
+
+
 class CacheWriteAddrGen(MapFn):
     """
     A function that generates the address for the cache write.

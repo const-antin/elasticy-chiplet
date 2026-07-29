@@ -804,7 +804,12 @@ def build_flashattn_graph_unpar(
     v_cache_load_addr.stream.shape = k_cache_load_addr.stream.shape
 
     # input shape: [DynB, num_kv_heads, DynN] (tile: [1,1])
-    # output shape: [DynB, num_kv_heads, DynN] (tile: [tileN,D])
+    # output shape: [DynB, num_kv_heads, DynN] (tile: [D,tileN])
+    # transposed=True: the "x V" matmul (Stage 10) needs V natively as
+    # [head_dim, tile_N] to be weight_transposed=True-compatible with the
+    # target hardware (no non-transposed matmul hardware exists) - this
+    # delivers the tile pre-swapped without touching v_cache_underlying's
+    # addressing (tile_row/tile_col stay in their canonical roles).
     v_cache = RandomOffChipLoad(
         graph=step_graph,
         underlying=v_cache_underlying,
@@ -814,6 +819,7 @@ def build_flashattn_graph_unpar(
         base_addr_byte=0,
         par_dispatch=par_dispatch,
         mock_bf16=mock_bf16,
+        transposed=True,
     )
 
     # ------------ Stage 5: Append the new value to the last tile ------------
@@ -872,13 +878,16 @@ def build_flashattn_graph_unpar(
         input=BinaryMap(
             graph=step_graph,
             in1=set_offset_v,
+            # ColWiseAppend expects this in the same natural (1,D) row shape
+            # as RowWiseAppend's rhs - it transposes internally into the
+            # (D,1) column needed for the now-transposed [D,tileN] V cache.
             in2=Flatten(
                 graph=step_graph,
                 input=value,
                 min_rank=0,
                 max_rank=1,
             ),
-            fn=map_fn.RowWiseAppend(),
+            fn=map_fn.ColWiseAppend(),
             write_back_mu=False,
             compute_bw=0,
         ),
@@ -936,8 +945,11 @@ def build_flashattn_graph_unpar(
 
     channel_dict[v_cache_to_write_back.instance_id] = cache_write_back_fifo_depth
 
-    # wdata: [DynB * num_kv_heads] (tile: [tileN,D])
+    # wdata: [DynB * num_kv_heads] (tile: [D,tileN])
     # waddr: [DynB * num_kv_heads] (tile: [1,1])
+    # transposed=True mirrors Stage 4's load: wdata arrives natively as
+    # [D,tileN] (the ColWiseAppend output), and this transposes it back to
+    # canonical [tileN,D] byte order before writing into v_cache_underlying.
     v_cache_write_back = RandomOffChipStore(
         graph=step_graph,
         underlying=v_cache_underlying,
@@ -950,6 +962,7 @@ def build_flashattn_graph_unpar(
         par_dispatch=par_dispatch,
         mock_bf16=mock_bf16,
         has_done_stream=False,
+        transposed=True,
     )
 
     # _sink_v_cache_write_done = ConsumerContext(
@@ -992,13 +1005,16 @@ def build_flashattn_graph_unpar(
 
     # ------------ Stage 10: x V ------------
     # input1 shape: [DynB, num_kv_heads, DynN]  (tile: [query_per_kvhead,tileN])
-    # input2 shape: [DynB, num_kv_heads, DynN] (tile: [tileN,D])
+    # input2 shape: [DynB, num_kv_heads, DynN] (tile: [D,tileN])
     # output shape: [DynB, num_kv_heads] (tile: [query_per_kvhead,D])
+    # weight_transposed=True: formatted_v_cache is natively [D,tileN] (see
+    # Stage 4/5), matching what the target hardware's weight-stationary
+    # matmul (MatmulT-only) requires - same convention as Stage 8's Q@K^T.
     mult_v = BinaryMapAccum(
         graph=step_graph,
         in1=exp,
         in2=formatted_v_cache,
-        fn=map_accum_fn.Matmul(),
+        fn=map_accum_fn.Matmul(weight_transposed=True),
         init_fn=init_fn.Zero(
             shape=(model_config.query_per_kvhead, model_config.head_dim),
             dtype=Float32(),

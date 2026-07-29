@@ -105,6 +105,9 @@ def to_pb_elem_to_elem_func(
     elif isinstance(op_fn, map_fn.RowWiseAppend):
         map_fn_pb = func_pb2.RowWiseAppend()
         func_pb.row_wise_append.CopyFrom(map_fn_pb)
+    elif isinstance(op_fn, map_fn.ColWiseAppend):
+        map_fn_pb = func_pb2.ColWiseAppend()
+        func_pb.col_wise_append.CopyFrom(map_fn_pb)
     elif isinstance(op_fn, map_fn.CacheWriteAddrGen):
         map_fn_pb = func_pb2.CacheWriteAddrGen()
         map_fn_pb.offset_per_idx = op_fn.row_offset
@@ -666,6 +669,7 @@ def serialize(
             randomoffchipstore_pb.base_addr_byte = op.base_addr_byte
             randomoffchipstore_pb.par_dispatch = op.par_dispatch
             randomoffchipstore_pb.ack_based_on_waddr = op.ack_based_on_waddr
+            randomoffchipstore_pb.transposed = op.transposed
 
             operator.random_off_chip_store.CopyFrom(randomoffchipstore_pb)
         elif isinstance(op, BinaryMap):
