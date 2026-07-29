@@ -2,7 +2,8 @@ use std::println;
 
 use crate::hwsim::graph::nodes::{
     Accum, AccumRetile, AccumRetileAxis, AddressReader, AddressReaderRef, AddressWriter,
-    Broadcast, Bufferize, EagerMerge, ExpandRef, FlatmapCounter, Flatten, Map, MetaDataGen,
+    Broadcast, Bufferize, CacheReadAddrGen, CacheWriteAddrGen, EagerMerge, ExpandRef,
+    FlatmapCounter, Flatten, Map, MetaDataGen,
     Partition, Promote, PromoteOuter, RandomAddressWriter, Reassemble,
     RepeatRef, RepeatStatic, Reshape, RetileStreamify, SelectGen, Streamify,
 };
@@ -473,8 +474,39 @@ fn parse_to_nodes_graph_inner(
                                         n_outputs: 1,
                                     }
                                 }
+                                step_perf_ir_proto::elemto_elem_func::ElemElemFn::Pow2(_) => {
+                                    TypelessFunction {
+                                        operations: vec![(
+                                            crate::hwsim::graph::function::Operation::Pow(
+                                                BaseOp::Constant(Value::Float(2.0)),
+                                                BaseOp::Variable(0, ValueType::Float),
+                                            ),
+                                            vec![0],
+                                        )],
+                                        n_inputs: 1,
+                                        n_outputs: 1,
+                                    }
+                                }
+                                step_perf_ir_proto::elemto_elem_func::ElemElemFn::AddConstant(
+                                    add_constant,
+                                ) => {
+                                    let c = add_constant.constant_float.unwrap_or(
+                                        add_constant.constant.map(|v| v as f32).unwrap_or(0.0)
+                                    );
+                                    TypelessFunction {
+                                        operations: vec![(
+                                            crate::hwsim::graph::function::Operation::Add(
+                                                BaseOp::Variable(0, ValueType::Float),
+                                                BaseOp::Constant(Value::Float(c)),
+                                            ),
+                                            vec![0],
+                                        )],
+                                        n_inputs: 1,
+                                        n_outputs: 1,
+                                    }
+                                }
                                 _ => {
-                                    println!(
+                                    panic!(
                                     "Skipping unsupported unary op ({:?}) dtypes {:?}->{:?}, wiring input->output",
                                     unary.func.as_ref().unwrap().elem_elem_fn.as_ref().unwrap(),
                                     unary.dtype_a,
@@ -700,6 +732,20 @@ fn parse_to_nodes_graph_inner(
                                     n_outputs: 1,
                                 }
                             }
+                            step_perf_ir_proto::elemto_elem_func::ElemElemFn::ColWiseAppend(_) => {
+                                println!("[BinaryMap] ColWiseAppend (F32, F32) -> F32 - column-wise concatenation");
+                                TypelessFunction {
+                                    operations: vec![(
+                                        crate::hwsim::graph::function::Operation::ColWiseAppend(
+                                            BaseOp::Variable(0, ValueType::Float),
+                                            BaseOp::Variable(1, ValueType::Float),
+                                        ),
+                                        vec![0],
+                                    )],
+                                    n_inputs: 2,
+                                    n_outputs: 1,
+                                }
+                            }
                             step_perf_ir_proto::elemto_elem_func::ElemElemFn::SetOffset(_) => {
                                 println!("[BinaryMap] SetOffset (F32, F32) -> F32 - memory offset operation");
                                 TypelessFunction {
@@ -787,17 +833,18 @@ fn parse_to_nodes_graph_inner(
                             }
                             step_perf_ir_proto::elemto_elem_func::ElemElemFn::CacheWriteAddrGen(cag) => {
                                 println!("[BinaryMap] CacheWriteAddrGen (U64, U64) -> U64 - generates write addresses for cache, offset_per_idx: {}", cag.offset_per_idx);
-                                TypelessFunction {
-                                    operations: vec![(
-                                        crate::hwsim::graph::function::Operation::CacheWriteAddrGen(
-                                            BaseOp::Variable(0, ValueType::UInt),
-                                            BaseOp::Variable(1, ValueType::UInt),
-                                        ),
-                                        vec![0],
-                                    )],
-                                    n_inputs: 2,
-                                    n_outputs: 1,
-                                }
+                                // Dedicated node (see hwsim::graph::nodes::CacheWriteAddrGen)
+                                // instead of a generic Map+Operation, so
+                                // passes::contract_kv_cache::ContractKvWrites can pattern-match
+                                // on the concrete type. Bypasses the shared Map push below.
+                                nodes.push(Box::new(CacheWriteAddrGen::new_with_tile_size(
+                                    input_1,
+                                    input_2,
+                                    cag.offset_per_idx,
+                                    output,
+                                    to_symbolic(&binary.dtype_out),
+                                )));
+                                continue;
                             }
                             e => {
                                 println!(
@@ -1219,10 +1266,18 @@ fn parse_to_nodes_graph_inner(
                     vec![wdata_channel, waddr_channel],
                     output_channel,
                     operation.id as usize,
-                    [
-                        SymTileDim::Static(random_store.tile_row as usize),
-                        SymTileDim::Static(random_store.tile_col as usize),
-                    ], // TODO: Could be wrong way around.
+                    if random_store.transposed {
+                        [
+                            SymTileDim::Static(random_store.tile_col as usize),
+                            SymTileDim::Static(random_store.tile_row as usize),
+                        ]
+                    } else {
+                        [
+                            SymTileDim::Static(random_store.tile_row as usize),
+                            SymTileDim::Static(random_store.tile_col as usize),
+                        ]
+                    }, // TODO: Could be wrong way around.
+                    random_store.transposed,
                     random_store
                         .tensor_shape_tiled
                         .iter()
@@ -1778,34 +1833,32 @@ fn parse_to_nodes_graph_inner(
                     to_symbolic(&repeat_ref.dtype),
                 )))
             }
-            /*
-            Some(step_perf_ir_proto::operation::OpType::DynLinearOffChipLoad(dyn_load)) => {
-                todo!("TODO: This is an actual dynamic-shaped tensor. ")
+            // TODO(parser): DynLinearOffChipLoad — a *dynamic-shaped* tensor load, needed
+            // for MoE expert weight loads where the tile count varies per expert/batch
+            // (see the disabled MoE section in
+            // step_tl/end_to_end/dynamic_combined_elasticy.py). Not hit by any graph
+            // today (dynamic_combined_elasticy's MoE call is commented out), but will
+            // panic here the moment that section is re-enabled. Model it similarly to
+            // the `LinearOffChipLoad` arm below, plus whatever dynamic-extent plumbing
+            // `DynStreamify` / `dyn_off_chip_load.rs`-style nodes already use elsewhere.
+            Some(step_perf_ir_proto::operation::OpType::DynLinearOffChipLoad(_dyn_load)) => {
+                todo!("DynLinearOffChipLoad: dynamic-shaped tensor load not implemented yet")
             }
-            Some(step_perf_ir_proto::operation::OpType::DynLinearOffChipLoad(dyn_load)) => {
-                todo!("TODO: This is an actual dynamic-shaped tensor. ")
+            // TODO(parser): DynOffChipStore — dynamic-shaped counterpart of
+            // `OffChipStore`, needed for MoE expert output stores (variable tile count
+            // per expert/batch). Not hit by any graph today; mirror the `OffChipStore`
+            // arm above once the dynamic-extent story for loads is settled.
+            Some(step_perf_ir_proto::operation::OpType::DynOffChipStore(_dyn_store)) => {
+                todo!("DynOffChipStore: dynamic-shaped tensor store not implemented yet")
             }
-            Some(step_perf_ir_proto::operation::OpType::RetileStreamify(retile_streamify)) => {
-                // Input channel
-                let input_channel = get_or_create_input!(
-                    retile_streamify.input_id,
-                    retile_streamify.stream_idx.unwrap_or(0)
-                );
-                // Output channel
-                let output_channel = get_or_create_output!(operation.id, 0);
-                assert!(
-                    !retile_streamify.filter_mask,
-                    "If retilestreamify has a filter mask, it should have an extra output channel"
-                );
-
-                // Create a Streamify node
-                nodes.push(Box::new(RetileStreamify::new(
-                    input_channel,
-                    output_channel,
-                    retile_streamify.split_row,
-                    None,
-                )))
-            }*/
+            // TODO(parser): ExpertAddrGen — generates per-expert base addresses
+            // (expert_addr_base + input_id * num_tile_per_expert) for MoE weight
+            // gather/scatter. Not hit by any graph today; mirror the
+            // `CacheReadAddrGen` arm above (single input channel -> address-generating
+            // Map node) once `Operation` grows an ExpertAddrGen variant.
+            Some(step_perf_ir_proto::operation::OpType::ExpertAddrGen(_expert_addr)) => {
+                todo!("ExpertAddrGen: MoE expert address generation not implemented yet")
+            }
             Some(step_perf_ir_proto::operation::OpType::EagerMerge(em)) => {
                 let input_channels: Vec<ChannelID> = em
                     .input_id_list
@@ -1840,21 +1893,14 @@ fn parse_to_nodes_graph_inner(
                 let seq_len_channel = get_or_create_input!(cache_read.seq_len_id, cache_read.seq_len_stream_idx.unwrap_or(0));
                 let output_channel = get_or_create_output!(operation.id, 0);
 
-                // Create a Binary Map node that combines index and sequence length to generate cache read addresses
-                nodes.push(Box::new(Map::new_with_tile_size(
-                    vec![idx_channel, seq_len_channel],
+                // Dedicated node (see hwsim::graph::nodes::CacheReadAddrGen) instead of a
+                // generic Map+Operation, so passes::contract_kv_cache::ContractKvReads can
+                // pattern-match on the concrete type.
+                nodes.push(Box::new(CacheReadAddrGen::new_with_tile_size(
+                    idx_channel,
+                    seq_len_channel,
+                    cache_read.offset_per_idx,
                     output_channel,
-                    TypelessFunction {
-                        operations: vec![(
-                            crate::hwsim::graph::function::Operation::CacheReadAddrGen(
-                                BaseOp::Variable(0, ValueType::UInt),
-                                BaseOp::Variable(1, ValueType::UInt),
-                            ),
-                            vec![0],
-                        )],
-                        n_inputs: 2,
-                        n_outputs: 1,
-                    },
                     [SymTileDim::Static(1), SymTileDim::Static(1)],
                 )))
             }
