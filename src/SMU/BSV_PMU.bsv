@@ -43,7 +43,7 @@ interface BSV_PMU_IFC;
     interface Get#(PMUNocBits) noc_out;
     interface Put#(PMUNocBits) noc_in;
 
-    method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(8) internal_repeat, StopToken repeat_rank_in, Bool repeat_promotes_in, Maybe#(ParallelConfig) parallel_cfg, Bool accum_reduces_t_st_level, Bool token_promotes_t_st_level, Bool passthrough_in);
+    method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(8) internal_repeat, StopToken repeat_rank_in, Bool repeat_promotes_in, Maybe#(ParallelConfig) parallel_cfg, Bool accum_reduces_t_st_level, Bool token_promotes_t_st_level, Bool passthrough_in, Bool release_on_end_token_in);
     method Action set_default();
     method Bool is_active();
     method Action print_stats();
@@ -199,6 +199,13 @@ module mkBSV_PMU#(
     // True once the end-token tile of the current passthrough stream has been stored,
     // so a NEXT_NONE link marks the real end rather than a still-growing tail.
     Reg#(Bool) rg_pt_end_stored <- mkReg(False);
+
+    // Blocking bufferize (GH issue #8): buffer the whole input stream as ONE
+    // chunk and release it only when the data-input end token arrives
+    // (bufferize(r=inf)). Tiles keep their natural stop levels through the
+    // buffer; the configured rank plays no role in chunking or terminator
+    // reconstruction.
+    Reg#(Bool) rg_release_on_et <- mkConfigReg(False);
 
     // Parallel read/write state
     Reg#(Bool) rg_parallel_active <- mkConfigReg(False);
@@ -860,6 +867,11 @@ module mkBSV_PMU#(
                                  ? (rg_parallel_linear_to_blocked ? 1 : 2)
                                  : (accum_active ? npSub(accum_ar) : rg_rank);
         StopEval se = processStopToken(store_st, eff_rank);
+        // Release-on-end-token (GH #8): the whole stream is one chunk. Tiles
+        // keep their natural stop levels and the chunk closes only when the
+        // stream end token arrives, regardless of any stop-token level.
+        if (rg_release_on_et)
+            se = StopEval { new_st: store_st, emit: unpack(end_tok) };
         tt.st = se.new_st;
         // Singleton reduce group: collapse exactly one level on the terminator
         // (oracle out_st = in_st - 1), independent of eff_rank's re-reduction.
@@ -1686,12 +1698,15 @@ module mkBSV_PMU#(
             // landed on a permuted tile when the data was stored.
             tt.et = (is_terminator && is_last_repeat) ? rg_par_matrix_et : 0;
         end else begin
-            if (nk_val == NEXT_NONE) begin
+            if (nk_val == NEXT_NONE && !rg_release_on_et) begin
                 // A non-parallel accumulator's drain token already carries the
                 // FINAL reduced terminator (saved_st-1, oracle out_st = in_st-1),
                 // which can be below the bufferize rank. Emit it directly. A plain
                 // bufferize set's terminator instead sits at the bufferize rank,
                 // so re-add rg_rank to the token-relative stop level.
+                // Release-on-end-token stores every tile (terminator included)
+                // with its natural stop level, so no reconstruction is needed
+                // there: the stored st is emitted as-is.
                 tt.st = (isValid(rg_accum_rank) && !rg_parallel_active)
                             ? load_st
                             : (rg_rank + load_st);
@@ -2011,7 +2026,8 @@ module mkBSV_PMU#(
             load_st = rg_next_to_dequeue.Valid.st;
         end
 
-        if (nk_val == NEXT_NONE)
+        // Release-on-end-token stores natural stop levels; no reconstruction.
+        if (nk_val == NEXT_NONE && !rg_release_on_et)
             tt.st = rg_rank + load_st;
         tt.t_st = drainTileSt(rg_token_promotes_t_st, load_dealloc, rg_rank, load_st, tt.t_st);
         LoadBufEntry entry = LoadBufEntry {
@@ -2135,7 +2151,8 @@ module mkBSV_PMU#(
             nbr_load_st = rg_next_to_dequeue.Valid.st;
         end
 
-        if (!isValid(sl.next))
+        // Release-on-end-token stores natural stop levels; no reconstruction.
+        if (!isValid(sl.next) && !rg_release_on_et)
             rsp_data.st = rg_rank + nbr_load_st;
         rsp_data.t_st = drainTileSt(rg_token_promotes_t_st, nbr_load_dealloc, rg_rank, nbr_load_st, rsp_data.t_st);
         if (frame_done) begin
@@ -3206,7 +3223,7 @@ module mkBSV_PMU#(
     interface noc_out = toGet(noc_out_fifo);
     interface noc_in  = toPut(noc_in_fifo);
 
-    method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(8) internal_repeat, StopToken repeat_rank_in, Bool repeat_promotes_in, Maybe#(ParallelConfig) parallel_cfg, Bool accum_reduces_t_st_level, Bool token_promotes_t_st_level, Bool passthrough_in) if (rg_v2p_inited && rg_ec_inited && !rg_pending_ack_data[0] && !rg_load_bram_pending[1] && !rg_nbr_bram_pending && !rg_accum_bram_pending[1]);
+    method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(8) internal_repeat, StopToken repeat_rank_in, Bool repeat_promotes_in, Maybe#(ParallelConfig) parallel_cfg, Bool accum_reduces_t_st_level, Bool token_promotes_t_st_level, Bool passthrough_in, Bool release_on_end_token_in) if (rg_v2p_inited && rg_ec_inited && !rg_pending_ack_data[0] && !rg_load_bram_pending[1] && !rg_nbr_bram_pending && !rg_accum_bram_pending[1]);
         w_reconfiguring <= True;
         rg_internal_repeat_max <= internal_repeat;
         rg_repeat_rank <= repeat_rank_in;
@@ -3214,6 +3231,7 @@ module mkBSV_PMU#(
         rg_accum_reduces_t_st <= accum_reduces_t_st_level;
         rg_token_promotes_t_st <= token_promotes_t_st_level;
         rg_passthrough <= passthrough_in;
+        rg_release_on_et <= release_on_end_token_in;
         rg_pt_reading <= False;
         rg_pt_end_stored <= False;
 
