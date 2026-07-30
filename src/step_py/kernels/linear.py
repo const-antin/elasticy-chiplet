@@ -7,7 +7,7 @@ import torch
 
 from step_py.datatype import Stream, Float32
 from step_py.functions import map_accum_fn, map_fn, init_fn
-from step_py.ops import LinearOffChipLoad as OffChipLoad
+from step_py.ops import LinearOffChipLoad
 from step_py.ops import Reshape, Bufferize, Streamify, BinaryMapAccum
 from step_py.utility_ops import *
 
@@ -125,7 +125,7 @@ def Linear(
     # tensor: [K, N]
     # stream: [M // tile_m, N // tile_n, K // tile_k]
     # tile: [tile_n, tile_k]
-    formatted_weight = OffChipLoad(
+    formatted_weight = LinearOffChipLoad(
         underlying=weight,
         stride=(0,) * len(outer_dims) + (1, N // tile_config.n),
         out_shape_tiled=outer_dims  # type:ignore

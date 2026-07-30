@@ -160,7 +160,7 @@ def save_graph_format(
             style="filed,dashed",
         )
 
-    timestamp = f"_{time.strftime("%m%d%H%M%S")}" if add_timestamp else ""
+    timestamp = f"_{time.strftime('%m%d%H%M%S')}" if add_timestamp else ""
     if "png" in format:
         output_file_path = f"{output_filename}{timestamp}.png"
         agraph.draw(output_file_path, prog="dot", format="png")
