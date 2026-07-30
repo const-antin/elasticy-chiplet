@@ -10,6 +10,7 @@ from step_py.ops import (
     FlatReassemble,
     RetileStreamify,
     ReshapePadStream,
+    PromoteOuter,
     Accum,
     get_stream,
 )
@@ -113,34 +114,19 @@ def qkv_gen_attention(
         merged_v = flatten_v[0]
 
     # [par_factor * tile_b,1] (tile: [N_HEAD,HEAD])
-    reshaped_q = ReshapePadStream(
+    reshaped_q = PromoteOuter(
+        graph=step_graph,
+        input=merged_q
+    )
+    
+    reshaped_k = PromoteOuter(
         step_graph,
-        input=merged_q,
-        chunk_size=par_factor * tile_b,
-        reshape_rank=1,
-        write_back_mu=False,
-        pad_fn=None,
-        have_pad_stream=False,
+        input=merged_k
     )
 
-    reshaped_k = ReshapePadStream(
+    reshaped_v = PromoteOuter(
         step_graph,
-        input=merged_k,
-        chunk_size=par_factor * tile_b,
-        reshape_rank=1,
-        write_back_mu=False,
-        pad_fn=None,
-        have_pad_stream=False,
-    )
-
-    reshaped_v = ReshapePadStream(
-        step_graph,
-        input=merged_v,
-        chunk_size=par_factor * tile_b,
-        reshape_rank=1,
-        write_back_mu=False,
-        pad_fn=None,
-        have_pad_stream=False,
+        input=merged_v
     )
 
     # [1,par_factor * tile_b,1] (tile: [N_HEAD,HEAD])
