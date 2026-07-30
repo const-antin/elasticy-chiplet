@@ -61,9 +61,11 @@ def compile_program(program_name: str, out_dir: Path, seed: int) -> Path:
     if str(example_dir) not in sys.path:
         sys.path.insert(0, str(example_dir))
 
-    mod = importlib.import_module(f"programs.{program_name}")
+    # Convert slash-separated path to dot-separated module path
+    module_path = program_name.replace("/", ".")
+    mod = importlib.import_module(f"programs.{module_path}")
     if not hasattr(mod, "build_graph"):
-        print(f"error: programs.{program_name} has no build_graph()", file=sys.stderr)
+        print(f"error: programs.{module_path} has no build_graph()", file=sys.stderr)
         sys.exit(1)
 
     stem = getattr(mod, "OUTPUT_STEM", program_name)

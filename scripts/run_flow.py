@@ -544,7 +544,7 @@ def main() -> None:
     args = parser.parse_args()
 
     global _log_file
-    out_dir = args.out_dir or (REPO_ROOT / "example" / "out" / args.program)
+    out_dir = (args.out_dir or (REPO_ROOT / "example" / "out" / args.program)).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
 
     log_path = out_dir / "run_flow.log"
