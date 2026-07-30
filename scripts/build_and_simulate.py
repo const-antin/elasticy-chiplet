@@ -33,7 +33,8 @@ def _repo_root() -> Path:
 
 def _ensure_step_tl_paths() -> None:
     root = _repo_root()
-    st = root / "step_tl" / "src"
+    step_tl_root = root / "step_tl"
+    st = step_tl_root / "src"
     if not st.is_dir():
         print(
             "error: step_tl/src not found; run: git submodule update --init --recursive",
@@ -48,7 +49,7 @@ def _ensure_step_tl_paths() -> None:
             file=sys.stderr,
         )
         sys.exit(1)
-    for p in (st, st / "step_py", st / "sim", st / "proto"):
+    for p in (str(step_tl_root), st, st / "step_py", st / "sim", st / "proto"):
         s = str(p)
         if s not in sys.path:
             sys.path.insert(0, s)
