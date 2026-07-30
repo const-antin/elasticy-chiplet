@@ -43,7 +43,7 @@ interface BSV_PMU_IFC;
     interface Get#(PMUNocBits) noc_out;
     interface Put#(PMUNocBits) noc_in;
 
-    method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(8) internal_repeat, StopToken repeat_rank_in, Bool repeat_promotes_in, Maybe#(ParallelConfig) parallel_cfg, Bool accum_reduces_t_st_level, Bool token_promotes_t_st_level, Bool passthrough_in, Bool release_on_end_token_in);
+    method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(8) internal_repeat, StopToken repeat_rank_in, Bool repeat_promotes_in, Maybe#(ParallelConfig) parallel_cfg, Bool accum_reduces_t_st_level, Bool token_promotes_t_st_level, Bool passthrough_in);
     method Action set_default();
     method Bool is_active();
     method Action print_stats();
@@ -202,9 +202,10 @@ module mkBSV_PMU#(
 
     // Blocking bufferize (GH issue #8): buffer the whole input stream as ONE
     // chunk and release it only when the data-input end token arrives
-    // (bufferize(r=inf)). Tiles keep their natural stop levels through the
-    // buffer; the configured rank plays no role in chunking or terminator
-    // reconstruction.
+    // (bufferize(r=inf)). Selected by the sentinel rank (rank == maxBound,
+    // see isReleaseOnEndTokenRank in Configs.bsv); derived in reconfigure.
+    // Tiles keep their natural stop levels through the buffer; the rank plays
+    // no role in chunking or terminator reconstruction.
     Reg#(Bool) rg_release_on_et <- mkConfigReg(False);
 
     // Parallel read/write state
@@ -3223,7 +3224,7 @@ module mkBSV_PMU#(
     interface noc_out = toGet(noc_out_fifo);
     interface noc_in  = toPut(noc_in_fifo);
 
-    method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(8) internal_repeat, StopToken repeat_rank_in, Bool repeat_promotes_in, Maybe#(ParallelConfig) parallel_cfg, Bool accum_reduces_t_st_level, Bool token_promotes_t_st_level, Bool passthrough_in, Bool release_on_end_token_in) if (rg_v2p_inited && rg_ec_inited && !rg_pending_ack_data[0] && !rg_load_bram_pending[1] && !rg_nbr_bram_pending && !rg_accum_bram_pending[1]);
+    method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(8) internal_repeat, StopToken repeat_rank_in, Bool repeat_promotes_in, Maybe#(ParallelConfig) parallel_cfg, Bool accum_reduces_t_st_level, Bool token_promotes_t_st_level, Bool passthrough_in) if (rg_v2p_inited && rg_ec_inited && !rg_pending_ack_data[0] && !rg_load_bram_pending[1] && !rg_nbr_bram_pending && !rg_accum_bram_pending[1]);
         w_reconfiguring <= True;
         rg_internal_repeat_max <= internal_repeat;
         rg_repeat_rank <= repeat_rank_in;
@@ -3231,7 +3232,11 @@ module mkBSV_PMU#(
         rg_accum_reduces_t_st <= accum_reduces_t_st_level;
         rg_token_promotes_t_st <= token_promotes_t_st_level;
         rg_passthrough <= passthrough_in;
-        rg_release_on_et <= release_on_end_token_in;
+        // Sentinel rank selects blocking (release-on-end-token) mode.
+        if (new_rank matches tagged Valid .rr &&& isReleaseOnEndTokenRank(rr))
+            rg_release_on_et <= True;
+        else
+            rg_release_on_et <= False;
         rg_pt_reading <= False;
         rg_pt_end_stored <= False;
 

@@ -10,12 +10,13 @@ import SpecialFIFOs::*;
 import StmtFSM::*;
 import Vector::*;
 
-// Blocking bufferize test (GH issue #8): release_on_end_token.
+// Blocking bufferize test (GH issue #8): sentinel-rank release-on-end-token.
 //
-// A bufferize configured with release_on_end_token:True must buffer the ENTIRE
-// input stream -- regardless of any stop-token boundaries, including levels at
-// or above the configured rank -- and release it as a single chunk only once
-// the data-input end token has arrived (bufferize(r=inf) semantics).
+// A bufferize configured with the sentinel rank (rank == maxBound of the
+// StopToken field, see isReleaseOnEndTokenRank) must buffer the ENTIRE input
+// stream -- regardless of any stop-token boundaries -- and release it as a
+// single chunk only once the data-input end token has arrived
+// (bufferize(r=inf) semantics).
 //
 // Checked properties, per stream:
 //   1. Blocking: with every tile except the end-token tile delivered, NOTHING
@@ -28,7 +29,9 @@ import Vector::*;
 //
 // The stream is 2 blocks x 3 rows x 4 tiles = 24 tiles (spans several sets, so
 // cross-set links are exercised), with sts 0 / 1 (row) / 2 (block) / 3 (stream).
-// rank is deliberately set to 1: a normal bufferize would release at every row.
+// Note a NON-sentinel bufferize at any rank <= 3 would release at every
+// matching boundary, and at rank > 3 would never release at all (no st ever
+// reaches it); only the sentinel mode releases exactly once, on the end token.
 module mkPMUReleaseOnEndTokenTest(Test);
 
     Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits)) fifos_in <- replicateM(mkFIFOF);
@@ -123,7 +126,7 @@ module mkPMUReleaseOnEndTokenTest(Test);
         seq
             action
                 let x <- memory_unit.set_new_config(tagged Valid tagged Tag_Bufferize BufferizeConfig {
-                    rank: 1,                       // would release every row if honored
+                    rank: maxBound,                // sentinel: release on end token
                     data_input_idx: 0,
                     token_input_idx: 1,
                     token_output_idx: 1,
@@ -135,8 +138,7 @@ module mkPMUReleaseOnEndTokenTest(Test);
                     parallel: tagged Invalid,
                     accum_reduces_t_st_level: False,
                     token_promotes_t_st_level: False,
-                    passthrough: False,
-                    release_on_end_token: True
+                    passthrough: False
                 });
                 $display("config result: ", fshow(x));
             endaction

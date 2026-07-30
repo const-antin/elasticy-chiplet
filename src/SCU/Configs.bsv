@@ -561,11 +561,13 @@ typedef struct {
     // In this mode stop-token/rank/repeat/parallel/accum are all ignored; only
     // end-token semantics are preserved. See CrossChipCompilerRequirements.md.
     Bool passthrough;
-    // Blocking bufferize (GH issue #8): buffer the ENTIRE input stream as a single
-    // chunk and release it only when the data-input end token arrives -- i.e.
-    // bufferize(r=inf) semantics. `rank` is ignored for chunking (tiles keep their
-    // natural stop levels through the buffer) but should be set to the stream's
-    // maximum stop level for storage accounting. Plain bufferize only: not
-    // supported in combination with accum/parallel/repeat/passthrough.
-    Bool release_on_end_token;
 } BufferizeConfig deriving (Bits, FShow, Eq);
+
+// Blocking bufferize (GH issue #8): a bufferize configured with the maximum
+// representable rank (maxBound of the StopToken field) buffers the ENTIRE
+// input stream as a single chunk -- ignoring all stop-token boundaries; tiles
+// keep their natural stop levels through the buffer -- and releases it only
+// when the data-input end token arrives, i.e. bufferize(r=inf) semantics.
+// Plain bufferize only: not supported in combination with
+// accum/parallel/repeat/passthrough.
+function Bool isReleaseOnEndTokenRank(StopToken r) = (r == maxBound);

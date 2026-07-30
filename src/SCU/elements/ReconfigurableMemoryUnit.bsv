@@ -89,10 +89,6 @@ module mkMemoryUnit#(
     Reg#(UInt#(32)) storage_limit <- mkConfigReg(0);
     Reg#(StopToken) rank <- mkReg(0);
     Reg#(Maybe#(StopToken)) rg_accum_rank <- mkReg(tagged Invalid);
-    // Blocking bufferize (GH issue #8): the whole stream is one chunk released
-    // on the data end token, so storage accounting counts the end-token tile
-    // (one chunk per stream) instead of st->rank boundaries.
-    Reg#(Bool) rg_release_on_et <- mkConfigReg(False);
     Reg#(Bool) rg_data_end_token_acked[2] <- mkCReg(2, True);
     Reg#(Bool) rg_ref_end_token_acked[2] <- mkCReg(2, True);
 
@@ -182,10 +178,11 @@ module mkMemoryUnit#(
                 && isMyTile(unpack(input_fifos[i].first))) begin
                 ChannelMessage cm = unpack(input_fifos[i].first);
                 // Chunk boundary for storage accounting: st >= rank normally,
-                // or the stream end token for a release-on-end-token bufferize
-                // (whose single chunk closes only there).
+                // or the stream end token for a blocking (sentinel-rank,
+                // release-on-end-token) bufferize whose single chunk closes
+                // only there.
                 if (cm.body matches tagged Tag_Inner {.inner_data, .st, .end_token, .*}
-                    &&& (rg_release_on_et ? unpack(end_token) : (st >= rank))) begin
+                    &&& (isReleaseOnEndTokenRank(rank) ? unpack(end_token) : (st >= rank))) begin
                     Bool is_accum_fill = False;
                     if (rg_accum_rank matches tagged Valid .ar &&& st <= ar)
                         is_accum_fill = True;
@@ -295,7 +292,6 @@ module mkMemoryUnit#(
                     new_rank          = tagged Valid buff.rank;
                     new_accum_rank    = buff.accum_rank;
                     rg_accum_rank     <= buff.accum_rank;
-                    rg_release_on_et  <= buff.release_on_end_token;
                     if (buff.passthrough) begin
                         rg_self_loop_repeat <= 0;
                     end else if (buff.repeat_cfg.count > 1) begin
@@ -324,7 +320,6 @@ module mkMemoryUnit#(
             rg_ref_end_token_acked[0] <= True;
             rg_self_loop_repeat <= 0;
             rg_self_loop_active <= False;
-            rg_release_on_et <= False;
         end
 
         UInt#(8) pmu_internal_repeat = 0;
@@ -334,10 +329,8 @@ module mkMemoryUnit#(
         Bool pmu_accum_reduces_t_st = False;
         Bool pmu_token_promotes_t_st = False;
         Bool pmu_passthrough = False;
-        Bool pmu_release_on_et = False;
         if (new_cfg matches tagged Valid .cfg2 &&& cfg2 matches tagged Tag_Bufferize .b2) begin
             pmu_passthrough = b2.passthrough;
-            pmu_release_on_et = b2.release_on_end_token;
             // In passthrough mode all transform features are forced off so the PMU
             // acts as a plain self-draining elastic FIFO (only end tokens matter).
             if (!b2.passthrough) begin
@@ -350,7 +343,7 @@ module mkMemoryUnit#(
                 pmu_token_promotes_t_st = b2.token_promotes_t_st_level;
             end
         end
-        pmu.reconfigure(new_rank, new_evict_priority, new_accum_rank, pmu_internal_repeat, pmu_repeat_rank, pmu_repeat_promotes, pmu_parallel, pmu_accum_reduces_t_st, pmu_token_promotes_t_st, pmu_passthrough, pmu_release_on_et);
+        pmu.reconfigure(new_rank, new_evict_priority, new_accum_rank, pmu_internal_repeat, pmu_repeat_rank, pmu_repeat_promotes, pmu_parallel, pmu_accum_reduces_t_st, pmu_token_promotes_t_st, pmu_passthrough);
     endmethod
 
     interface pmu_out_req_space = pmu.out_req_space;
