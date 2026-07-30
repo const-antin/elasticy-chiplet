@@ -8,8 +8,9 @@ from rewrite.broadcast import infer_broadcast
 from sim import HBMConfig, SimConfig, simulate
 from step_py.functions import init_fn, map_fn, map_accum_fn
 from step_py.kernels.linear import Linear, LinearTileConfig
-from step_py.ops import *
-from step_py.datatype import Stream
+from step_py.ops import LinearOffChipLoad as OffChipLoad
+from step_py.ops import RepeatStatic, BinaryMapAccum,OffChipStore, BinaryMap, Flatten
+from step_py.datatype import Float32, Stream
 from step_py.utility_ops import *
 from utils.draw_graph import save_graph_format
 from utils.gold_checking import check_gold_tensor
@@ -104,6 +105,8 @@ def create_gate_up_down_ops(
     par_dispatch: int,
     write_back_mu: bool,
     comp_bw: int,
+    gate_id: int = 0,
+    up_id: int = 0,
 ) -> Tuple[StepOps, StepOps]:
 
     # ================= (Load) & Format the input stream =================
@@ -131,11 +134,11 @@ def create_gate_up_down_ops(
         tile_row=tile_config.m,
         tile_col=tile_config.k,
         par_dispatch=par_dispatch,
+        group_id=gate_id
     )
     outer_dims = input_tensor_shape[:-2] + (input_tensor_shape[-2] // tile_config.m,)
 
     # ================= Load weight =================
-
     formatted_weight_gate = OffChipLoad(
         underlying=w_gate,
         stride=(0,) * len(outer_dims) + (1, N // tile_config.n),
@@ -147,6 +150,7 @@ def create_gate_up_down_ops(
         tile_row=tile_config.k,
         tile_col=tile_config.n,
         par_dispatch=par_dispatch,
+        group_id=gate_id
     )
     print(f"Weight (gate) shape: {formatted_weight_gate.stream.shape}")
 
@@ -161,6 +165,7 @@ def create_gate_up_down_ops(
         tile_row=tile_config.k,
         tile_col=tile_config.n,
         par_dispatch=par_dispatch,
+        group_id = up_id
     )
     print(f"Weight (up) shape: {formatted_weight_up.stream.shape}")
 
@@ -177,6 +182,7 @@ def create_gate_up_down_ops(
         rank=1,
         write_back_mu=write_back_mu,
         compute_bw=comp_bw,
+        group_id = gate_id
     )
 
     result_up = BinaryMapAccum(
@@ -191,6 +197,7 @@ def create_gate_up_down_ops(
         rank=1,
         write_back_mu=write_back_mu,
         compute_bw=comp_bw,
+        group_id=up_id
     )
 
     return (result_gate, result_up)
@@ -205,6 +212,7 @@ def create_gate_up_down_ops_repeat(
     par_dispatch: int,
     write_back_mu: bool,
     comp_bw: int,
+    group_id: int = 0,
 ) -> Tuple[StepOps, StepOps]:
 
     # ================= (Load) & Format the input stream =================

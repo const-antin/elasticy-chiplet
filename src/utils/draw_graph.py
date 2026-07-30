@@ -8,6 +8,32 @@ import time
 from step_py.dyndim import DynDim
 from step_py.ops import StepOps
 
+# Border colors by pipeline group_id (matches common test constants: 1=QK gen, 2=V gen, …).
+_GROUP_ID_BORDER_COLOR: Dict[int, str] = {
+    0: "#666666",  # default / ungrouped
+    1: "#1f77b4",  # QK_GEN
+    2: "#2ca02c",  # V_GEN
+    3: "#9467bd",  # QKT
+    4: "#ff7f0e",  # SOFTMAX
+    5: "#d62728",  # MUL_V
+    6: "#e377c2",  # LAYERNORM
+
+    # Additional distinct, readable colors for future pipeline groups.
+    7: "#8c564b",   # brown
+    8: "#17becf",   # cyan
+    9: "#bcbd22",   # olive
+    10: "#003f5c",  # deep navy
+    11: "#aec7e8",  # light blue
+    12: "#98df8a",  # light green
+    13: "#c5b0d5",  # light purple
+    14: "#ffbb78",  # light orange
+    15: "#ff9896",  # light red
+}
+
+
+def _group_border_color(group_id: int) -> str:
+    return _GROUP_ID_BORDER_COLOR.get(group_id, "#333333")
+
 
 def shape_to_str(
     shape: Tuple[Union[int, DynDim], ...], dyndim_max_length: int = 10
@@ -32,6 +58,7 @@ def save_graph_format(
     output_filename: str,
     format: List[str],
     subgraph_nodes: Optional[List] = None,  # nodes to highlight as a subgraph
+    add_timestamp: bool = True
 ):
     print(f"Visualizing the STEP GRAPH...")
 
@@ -72,6 +99,9 @@ def save_graph_format(
         n.attr["fillcolor"] = (
             class_color_map[class_name] if class_name in class_color_map else "white"
         )  # Set background color
+        n.attr["color"] = _group_border_color(node_id.group_id)
+        n.attr["penwidth"] = "7"
+        gid = f"group id: {node_id.group_id}"
         if class_name in [
             "OffChipStore",
             "PrinterContext",
@@ -130,15 +160,16 @@ def save_graph_format(
             style="filed,dashed",
         )
 
+    timestamp = f"_{time.strftime("%m%d%H%M%S")}" if add_timestamp else ""
     if "png" in format:
-        output_file_path = f"{output_filename}_{time.strftime('%m%d%H%M%S')}.png"
+        output_file_path = f"{output_filename}{timestamp}.png"
         agraph.draw(output_file_path, prog="dot", format="png")
         print(f"finished writing the STEP GRAPH to {output_file_path}")
     if "svg" in format:
-        output_file_path = f"{output_filename}_{time.strftime('%m%d%H%M%S')}.svg"
+        output_file_path = f"{output_filename}{timestamp}.svg"
         agraph.draw(output_file_path, prog="dot", format="svg")
         print(f"finished writing the STEP GRAPH to {output_file_path}")
     if "dot" in format:
-        output_file_path = f"{output_filename}_{time.strftime('%m%d%H%M%S')}.dot"
+        output_file_path = f"{output_filename}{timestamp}.dot"
         agraph.write(output_file_path)
         print(f"finished writing the STEP GRAPH to {output_file_path}")

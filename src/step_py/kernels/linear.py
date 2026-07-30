@@ -5,9 +5,10 @@ from typing import Union, Tuple
 from networkx import MultiDiGraph
 import torch
 
-from step_py.datatype import Stream
+from step_py.datatype import Stream, Float32
 from step_py.functions import map_accum_fn, map_fn, init_fn
-from step_py.ops import *
+from step_py.ops import LinearOffChipLoad as OffChipLoad
+from step_py.ops import Reshape, Bufferize, Streamify, BinaryMapAccum
 from step_py.utility_ops import *
 
 
@@ -29,6 +30,7 @@ def Linear(
     weight_transposed: bool = True,
     load_parallel_factor: int = 1,
     matmul_parallel_factor: int = 1,
+    group_id: int = 0,
 ) -> StepOps:
     """
     Tiled linear (matmul + accumulate).
@@ -66,6 +68,7 @@ def Linear(
             tile_col=tile_config.k,
             par_dispatch=par_dispatch,
             parallel_factor=load_parallel_factor,
+            group_id=group_id
         )
         outer_dims = input_tensor_shape[:-2] + (
             input_tensor_shape[-2] // tile_config.m,
@@ -80,12 +83,13 @@ def Linear(
                 chunk_size=1,
                 reshape_rank=1,
                 write_back_mu=False,
+                group_id=group_id
             )
         else:  # TileMN / TileMNK (N is tiled)
             buff_rank = 1
-            buff = Bufferize(step_graph, input, buff_rank)
+            buff = Bufferize(step_graph, input, buff_rank, group_id=group_id)
             formatted_input = Streamify(
-                step_graph, buff, [N // tile_config.n], buff_rank
+                step_graph, buff, [N // tile_config.n], buff_rank, group_id=group_id
             )
 
     # ================= Load weight =================
@@ -118,6 +122,23 @@ def Linear(
             par_dispatch=par_dispatch,
             parallel_factor=load_parallel_factor,
         )
+    # tensor: [K, N]
+    # stream: [M // tile_m, N // tile_n, K // tile_k]
+    # tile: [tile_n, tile_k]
+    formatted_weight = OffChipLoad(
+        underlying=weight,
+        stride=(0,) * len(outer_dims) + (1, N // tile_config.n),
+        out_shape_tiled=outer_dims  # type:ignore
+        + (
+            N // tile_config.n,
+            K // tile_config.k,
+        ),
+        tile_row=tile_config.k,
+        tile_col=tile_config.n,
+        transposed=True,
+        par_dispatch=par_dispatch,
+        group_id=group_id
+    )
     print(f"Weight shape: {formatted_weight.stream.shape}")
 
     # ================= Computation =================
@@ -133,7 +154,7 @@ def Linear(
         rank=1,
         write_back_mu=write_back_mu,
         compute_bw=comp_bw,
-        parallel_factor=matmul_parallel_factor,
+        group_id=group_id
     )
 
     return result
