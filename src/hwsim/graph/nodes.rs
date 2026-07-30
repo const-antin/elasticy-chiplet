@@ -2292,6 +2292,81 @@ impl Node for Parallelize {
     }
 }
 
+/// STeP-language `Parallelize` operator (protobuf `OpType::Parallelize`): round-robins each
+/// input tile across `outputs.len()` output lanes in row-major order over a `[rows, cols]`
+/// logical tile grid. Distinct from [`Parallelize`], which is a downtiler-internal adapter
+/// node ([`crate::hwsim::passes::downtiler::Downtiler::adapt_one_input`]'s physical-lane
+/// scatter) never meant to appear in the parsed input graph.
+#[derive(Debug, Clone)]
+pub struct StepParallelize {
+    pub input: EdgeID,
+    pub outputs: Vec<EdgeID>,
+    pub rank: usize,
+    pub id: usize,
+    pub meta: NodeMeta,
+    pub tile_size: Option<[SymTileDim; 2]>,
+    /// Logical-over-physical tile ratio per axis: `[rows, cols]` of the tile grid used by
+    /// DF [`Parallelize`](crate::hwsim::hwsim_df::operators::Parallelize) for stop-rank odometer.
+    /// Set by the downtiler (see `adapter_logical_over_physical_tile`).
+    pub logical_tile_size: Option<[SymTileDim; 2]>,
+}
+
+impl StepParallelize {
+    pub fn new(input: EdgeID, outputs: Vec<EdgeID>, rank: usize) -> Self {
+        Self {
+            input,
+            outputs,
+            rank,
+            id: next_id(),
+            meta: NodeMeta::default(),
+            tile_size: None,
+            logical_tile_size: None,
+        }
+    }
+
+    pub fn new_with_tile_size(
+        input: EdgeID,
+        outputs: Vec<EdgeID>,
+        rank: usize,
+        tile_size: [SymTileDim; 2],
+        logical_tile_size: Option<[SymTileDim; 2]>,
+    ) -> Self {
+        Self {
+            input,
+            outputs,
+            rank,
+            id: next_id(),
+            meta: NodeMeta::default(),
+            tile_size: Some(tile_size),
+            logical_tile_size,
+        }
+    }
+}
+
+impl Node for StepParallelize {
+    impl_default_functions!(visit_step_parallelize);
+
+    fn get_inputs(&self) -> Vec<EdgeID> {
+        vec![self.input]
+    }
+
+    fn get_outputs(&self) -> Vec<EdgeID> {
+        self.outputs.clone()
+    }
+
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.input, old_source, new_sources)
+    }
+
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
+        rewrite_vec!(self.outputs, old_target, new_targets)
+    }
+
+    fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
+        self.tile_size.clone()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Partition {
     pub input: EdgeID,
@@ -4570,6 +4645,148 @@ impl Debug for KvCacheRead {
             self.out_shape_tiled,
             self.trigger_rank
         )
+    }
+}
+
+/// Row-wise append: appends the first row of `vector` into `tensor` at the row
+/// index carried by `index`.
+#[derive(Debug, Clone)]
+pub struct RowWiseAppend {
+    pub tensor: EdgeID,
+    pub vector: EdgeID,
+    pub index: EdgeID,
+    pub output: EdgeID,
+    pub id: usize,
+    pub meta: NodeMeta,
+    pub tile_size: Option<[SymTileDim; 2]>,
+}
+
+impl RowWiseAppend {
+    pub fn new(tensor: EdgeID, vector: EdgeID, index: EdgeID, output: EdgeID) -> Self {
+        Self {
+            tensor,
+            vector,
+            index,
+            output,
+            id: next_id(),
+            meta: NodeMeta::default(),
+            tile_size: None,
+        }
+    }
+
+    pub fn new_with_tile_size(
+        tensor: EdgeID,
+        vector: EdgeID,
+        index: EdgeID,
+        output: EdgeID,
+        tile_size: [SymTileDim; 2],
+    ) -> Self {
+        Self {
+            tensor,
+            vector,
+            index,
+            output,
+            id: next_id(),
+            meta: NodeMeta::default(),
+            tile_size: Some(tile_size),
+        }
+    }
+}
+
+impl Node for RowWiseAppend {
+    impl_default_functions!(visit_row_wise_append);
+
+    fn get_inputs(&self) -> Vec<EdgeID> {
+        vec![self.tensor, self.vector, self.index]
+    }
+
+    fn get_outputs(&self) -> Vec<EdgeID> {
+        vec![self.output]
+    }
+
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.tensor, old_source, new_sources)
+            || rewrite_port!(self.vector, old_source, new_sources)
+            || rewrite_port!(self.index, old_source, new_sources)
+    }
+
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.output, old_target, new_targets)
+    }
+
+    fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
+        self.tile_size.clone()
+    }
+}
+
+/// Column-wise append: appends the first row of `vector` into `tensor` at the
+/// column index carried by `index`.
+#[derive(Debug, Clone)]
+pub struct ColWiseAppend {
+    pub tensor: EdgeID,
+    pub vector: EdgeID,
+    pub index: EdgeID,
+    pub output: EdgeID,
+    pub id: usize,
+    pub meta: NodeMeta,
+    pub tile_size: Option<[SymTileDim; 2]>,
+}
+
+impl ColWiseAppend {
+    pub fn new(tensor: EdgeID, vector: EdgeID, index: EdgeID, output: EdgeID) -> Self {
+        Self {
+            tensor,
+            vector,
+            index,
+            output,
+            id: next_id(),
+            meta: NodeMeta::default(),
+            tile_size: None,
+        }
+    }
+
+    pub fn new_with_tile_size(
+        tensor: EdgeID,
+        vector: EdgeID,
+        index: EdgeID,
+        output: EdgeID,
+        tile_size: [SymTileDim; 2],
+    ) -> Self {
+        Self {
+            tensor,
+            vector,
+            index,
+            output,
+            id: next_id(),
+            meta: NodeMeta::default(),
+            tile_size: Some(tile_size),
+        }
+    }
+}
+
+impl Node for ColWiseAppend {
+    impl_default_functions!(visit_col_wise_append);
+
+    fn get_inputs(&self) -> Vec<EdgeID> {
+        vec![self.tensor, self.vector, self.index]
+    }
+
+    fn get_outputs(&self) -> Vec<EdgeID> {
+        vec![self.output]
+    }
+
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.tensor, old_source, new_sources)
+            || rewrite_port!(self.vector, old_source, new_sources)
+            || rewrite_port!(self.index, old_source, new_sources)
+    }
+
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.output, old_target, new_targets)
+    }
+
+    fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
+        self.tile_size.clone()
     }
 }
 

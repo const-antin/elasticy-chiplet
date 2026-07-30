@@ -60,6 +60,7 @@ pub trait NodeVisitor {
         visit_unzip       => Unzip,
         visit_zip         => Zip,
         visit_parallelize => Parallelize,
+        visit_step_parallelize => StepParallelize,
         visit_parallelism_rescale => ParallelismRescale,
         visit_threshold => Threshold,
         visit_parallel_helper => ParallelHelper,
@@ -70,6 +71,8 @@ pub trait NodeVisitor {
         visit_cache_write_addr_gen => CacheWriteAddrGen,
         visit_kv_cache_read => KvCacheRead,
         visit_kv_cache_write => KvCacheWrite,
+        visit_row_wise_append => RowWiseAppend,
+        visit_col_wise_append => ColWiseAppend,
     );
 
     /// fallback if you don’t override a specific visit_* method

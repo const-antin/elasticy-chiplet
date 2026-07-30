@@ -1985,11 +1985,14 @@ fn parse_to_nodes_graph_inner(
                     .map(|i| get_or_create_output!(operation.id, i))
                     .collect();
 
-                nodes.push(Box::new(crate::hwsim::graph::nodes::Parallelize::new(
+                // STeP IR `Parallelize`: round-robins into `outputs`. Distinct from
+                // `nodes::Parallelize`, which is a downtiler-internal adapter node.
+                nodes.push(Box::new(crate::hwsim::graph::nodes::StepParallelize::new_with_tile_size(
                     input,
                     outputs,
                     parallelize.parallelize_rank as usize,
-                    0, // parallelized_dim
+                    to_symbolic(&parallelize.input_dtype),
+                    None,
                 )))
             }
             Some(step_perf_ir_proto::operation::OpType::ConsumerContext(consumer)) => {

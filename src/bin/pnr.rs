@@ -14,6 +14,7 @@ use std::process;
 use hwsim::hwsim::dot::graph_dot::DotGenerator;
 use hwsim::hwsim::passes::push_transpose::PushTranspose;
 use hwsim::hwsim::passes::{
+    binarymap_to_append::BinaryMapToAppendPass,
     broadcast_to_tree::BroadcastToTreePass,
     contract_kv_cache::{ContractKvReads, ContractKvWrites},
     downtiler::Downtiler,
@@ -201,6 +202,10 @@ fn run_pipeline(
     // KV$read / KV$write mega-nodes. See passes::contract_kv_cache.
     nodes = ContractKvReads::run(nodes);
     nodes = ContractKvWrites::run(nodes);
+
+    // Fuse BinaryMap: RowWiseAppend/ColWiseAppend nodes whose SetOffset input into standalone
+    // 3-input RowWiseAppend/ColWiseAppend nodes (tensor, vector, index). See passes::binarymap_to_append.
+    nodes = BinaryMapToAppendPass::run(nodes);
 
     // Push up transposes
     nodes = PushTranspose::push_transpose(nodes);

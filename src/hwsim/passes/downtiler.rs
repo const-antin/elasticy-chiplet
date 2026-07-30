@@ -1,16 +1,12 @@
 use core::panic;
-use std::collections::{HashMap, HashSet};
+use std::{collections::{HashMap, HashSet}, println, todo};
 
 use dam::channel::ChannelID;
 
 use crate::hwsim::{
     graph::{
-        function::{BaseOp, Operation, TypelessFunction, ValueType},
-        node_visitor::NodeVisitor,
-        nodes::{self, Bufferize, Deparallelize, EagerMerge, Node, Parallelize, RetileConfig, next_id},
-        tile::SymTileDim,
-    },
-    scalar::Scalar,
+        function::{BaseOp, Operation::{self, RetileRow}, TypelessFunction, ValueType}, node_visitor::NodeVisitor, nodes::{self, AccumRetileAxis, Bufferize, Deparallelize, EagerMerge, Node, Parallelize, RetileConfig, next_id}, tile::SymTileDim,
+    }, scalar::Scalar,
 };
 
 pub struct Downtiler<'a> {
@@ -741,6 +737,42 @@ impl<'a> Downtiler<'a> {
         (adapted, adapter_nodes)
     }
 
+    /// Adapt a control/selector channel to `target_par` copies by literal repetition
+    /// ([`nodes::Broadcast`]), instead of the physical-scatter ([`Parallelize`]) semantics
+    /// [`Downtiler::adapt_one_input`] uses for tiled data inputs. Used for the `index` input of
+    /// [`nodes::RowWiseAppend`]/[`nodes::ColWiseAppend`]: downtiling splits the base tensor and
+    /// appended row/column across `target_par` parallel copies, but every copy must see the
+    /// *same* index value, not a physically-scattered slice of it.
+    fn adapt_index_input_by_repeat(
+        &mut self,
+        input: ChannelID,
+        target_par: usize,
+        adapter_nodes: &mut Vec<Box<dyn Node>>,
+    ) -> Vec<ChannelID> {
+        let from_channels = self.get_or_alloc_channels(input);
+        let from_par = from_channels.len();
+
+        if from_par == target_par {
+            return from_channels;
+        }
+        assert_eq!(
+            from_par, 1,
+            "RowWiseAppend/ColWiseAppend index repeat expects a single producer copy (got {from_par} -> {target_par})"
+        );
+
+        let outputs: Vec<ChannelID> = (0..target_par).map(|_| ChannelID::new()).collect();
+        if let Some(ts) = self.original_tile_sizes.get(&from_channels[0]).cloned() {
+            for &o in &outputs {
+                self.original_tile_sizes.entry(o).or_insert(ts.clone());
+            }
+        }
+        for &o in &outputs {
+            crate::hwsim::graph::channel_provenance::inherit(from_channels[0], o);
+        }
+        adapter_nodes.push(Box::new(nodes::Broadcast::new(from_channels[0], outputs.clone())) as Box<dyn Node>);
+        outputs
+    }
+
     /// Allocate per-partition output channels for `node`, reusing any entries
     /// already in `channel_map` (pre-allocated by an earlier consumer that sat
     /// on a back-edge), and register them in `channel_map` / `channel_par` /
@@ -849,6 +881,7 @@ impl<'a> Downtiler<'a> {
 
         let mut nodes = vec![];
 
+
         // [LR // PR, 1] => [LR // PR, 1, LC // PC] => [LR // PR, LC // PC]
         if lhs_shape[1] == SymTileDim::Static(1)
             && rhs_shape[1] != SymTileDim::Static(1)
@@ -932,10 +965,92 @@ impl<'a> Downtiler<'a> {
                     todo!()
                 }
             }
+        } else if lhs_shape[0] == SymTileDim::Static(1)
+            && rhs_shape[0] != SymTileDim::Static(1)
+            && lhs_shape[1] == rhs_shape[1]
+        {
+            // LHS is broadcasted along rows: lhs is [1, C], rhs is [R, C]
+            // We need to insert a RepeatStatic or ExpandRef before the Map node for LHS
+            match rhs_shape[0] {
+                SymTileDim::Static(_n) => {
+                    let rhs_downtiled = self.scale_shape(&rhs_shape);
+
+                    let n = match &rhs_downtiled[0] {
+                        SymTileDim::Static(val) => *val,
+                        SymTileDim::Dynamic(_) => panic!("Something went wrong while tiling the Map node with implicit broadcast: {:?}", node),
+                    };
+                    // Insert RepeatStatic
+                    let repeated_lhs = ChannelID::new();
+                    let flatten_lhs = ChannelID::new();
+                    let rpt = nodes::RepeatStatic::new_with_tile_size(
+                        lhs,
+                        n,
+                        repeated_lhs,
+                        Downtiler::crop_shape(&self.scale_shape(&lhs_shape)),
+                    );
+                    let flatten = nodes::Flatten::new_with_tile_size(
+                        repeated_lhs,
+                        flatten_lhs,
+                        vec![0],
+                        Downtiler::crop_shape(&self.scale_shape(&lhs_shape)),
+                    );
+                    let mut my_map = node.clone();
+                    my_map.inputs = vec![flatten_lhs, rhs];
+                    my_map.tile_size = Some(Downtiler::crop_shape(&self.scale_shape(&rhs_shape)));
+                    nodes.push(Box::new(rpt) as Box<dyn Node>);
+                    nodes.push(Box::new(flatten) as Box<dyn Node>);
+                    nodes.push(Box::new(my_map) as Box<dyn Node>);
+                }
+                SymTileDim::Dynamic(_) => {
+                    // Insert ExpandRef
+                    todo!()
+                }
+            }
+        } else if rhs_shape[0] == SymTileDim::Static(1)
+            && lhs_shape[0] != SymTileDim::Static(1)
+            && lhs_shape[1] == rhs_shape[1]
+        {
+            // RHS is broadcasted along rows: rhs is [1, C], lhs is [R, C]
+            // We need to insert a RepeatStatic or ExpandRef before the Map node for RHS
+            match lhs_shape[0] {
+                SymTileDim::Static(_n) => {
+                    let lhs_downtiled = self.scale_shape(&lhs_shape);
+
+                    let n = match &lhs_downtiled[0] {
+                        SymTileDim::Static(val) => *val,
+                        SymTileDim::Dynamic(_) => panic!("Something went wrong while tiling the Map node with implicit broadcast: {:?}", node),
+                    };
+                    // Insert RepeatStatic
+                    let repeated_rhs = ChannelID::new();
+                    let flatten_rhs = ChannelID::new();
+                    let rpt = nodes::RepeatStatic::new_with_tile_size(
+                        rhs,
+                        n,
+                        repeated_rhs,
+                        Downtiler::crop_shape(&self.scale_shape(&rhs_shape)),
+                    );
+                    let flatten = nodes::Flatten::new_with_tile_size(
+                        repeated_rhs,
+                        flatten_rhs,
+                        vec![0],
+                        Downtiler::crop_shape(&self.scale_shape(&lhs_shape)),
+                    );
+                    let mut my_map = node.clone();
+                    my_map.inputs = vec![lhs, flatten_rhs];
+                    my_map.tile_size = Some(Downtiler::crop_shape(&self.scale_shape(&lhs_shape)));
+                    nodes.push(Box::new(rpt) as Box<dyn Node>);
+                    nodes.push(Box::new(flatten) as Box<dyn Node>);
+                    nodes.push(Box::new(my_map) as Box<dyn Node>);
+                }
+                SymTileDim::Dynamic(_) => {
+                    // Insert ExpandRef
+                    todo!()
+                }
+            }
         } else {
             panic!(
-                "Unsupported implicit broadcast case for Map node: {:?}",
-                node
+                "Unsupported implicit broadcast case for Map node: {:?}\nlhs_shape={:?} rhs_shape={:?}",
+                node, lhs_shape, rhs_shape
             );
         }
         return nodes;
@@ -1007,6 +1122,62 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             for (k, orig_out) in orig_outputs.iter().enumerate() {
                 my_reader.rewrite_target(*orig_out, vec![output_channels[k][par_idx]]);
             }
+            result.push(Box::new(my_reader) as Box<dyn Node>);
+        }
+        Box::new(result)
+    }
+
+    /// [`nodes::KvCacheRead`]: same shape/stride downtile math as [`Downtiler::visit_address_reader`]
+    /// (the "linear" address reader) — `downtile_address_reader_shapes` + stride rescale +
+    /// transposed-read axis swap + per-lane `par_offset` slicing. Unlike `AddressReader`, this
+    /// node has real `idx`/`seq_len` inputs, so channel adaptation goes through the standard
+    /// `begin_visit`/`wire_copy` path instead of `AddressReader`'s input-less manual wiring.
+    fn visit_kv_cache_read(&mut self, node: &nodes::KvCacheRead) -> Box<dyn std::any::Any> {
+        let logical_tile = node.get_tile_size().unwrap();
+        let physical_scaled = self.scale_shape(&logical_tile);
+        let logical_physical_scale = physical_scaled[0].clone() * physical_scaled[1].clone();
+        let cropped = Downtiler::crop_shape(&physical_scaled);
+
+        let (ctx, mut result) = self.begin_visit(node, cropped.clone());
+
+        for par_idx in 0..ctx.pf {
+            let mut my_reader = node.clone();
+            my_reader.tile_size = Some(cropped.clone());
+            (my_reader.out_shape_tiled, my_reader.tensor_shape_tiled) =
+                self.downtile_address_reader_shapes(
+                    &my_reader.out_shape_tiled,
+                    &my_reader.tensor_shape_tiled,
+                    &logical_tile,
+                );
+            my_reader.stride_tiled = my_reader
+                .stride_tiled
+                .iter()
+                .map(|dim| dim.clone() * logical_physical_scale.clone())
+                .collect();
+            my_reader.stride_tiled.extend(vec![
+                physical_scaled[physical_scaled.len() - 1].clone(),
+                SymTileDim::Static(1),
+            ]);
+
+            if my_reader.transposed_read {
+                let len = my_reader.stride_tiled.len();
+                if len >= 2 { my_reader.stride_tiled.swap(len - 2, len - 1); }
+                let len = my_reader.out_shape_tiled.len();
+                if len >= 2 { my_reader.out_shape_tiled.swap(len - 2, len - 1); }
+                let len = my_reader.tensor_shape_tiled.len();
+                if len >= 2 { my_reader.tensor_shape_tiled.swap(len - 2, len - 1); }
+            }
+
+            if ctx.pf > 1 {
+                let par_dim = my_reader.out_shape_tiled.len() - 1;
+                my_reader.out_shape_tiled[par_dim] =
+                    my_reader.out_shape_tiled[par_dim].clone() / ctx.pf;
+                my_reader.stride_tiled[par_dim] =
+                    my_reader.stride_tiled[par_dim].clone() * ctx.pf;
+                my_reader.par_offset = par_idx;
+            }
+
+            ctx.wire_copy(&mut my_reader, par_idx);
             result.push(Box::new(my_reader) as Box<dyn Node>);
         }
         Box::new(result)
@@ -1659,6 +1830,13 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             let feedback_loop = ChannelID::new();
             let pmu_accum_buf = ChannelID::new();
 
+            let accum_rank = if (node.axis == AccumRetileAxis::Row) { 
+                println!("AccumRetileAxis::Row: par_node.rank = {}", par_node.rank);
+                par_node.rank + 2
+            } else {
+                println!("AccumRetileAxis::Col: par_node.rank = {}", par_node.rank);
+                par_node.rank + 2
+            };
             let accumulator = nodes::BigAccumRetile::new_with_tile_size(
                 par_node.input, feedback_loop, pmu_accum_buf, par_node.output,
                 par_node.rank + 2, self.hardware_tile_size, par_node.axis,
@@ -1832,6 +2010,45 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         Box::new(result)
     }
 
+    /// [`nodes::KvCacheWrite`]: same downtile math as [`Downtiler::visit_address_writer`] (the
+    /// "linear" address writer) — crop tile_size, extend `tensor_shape_tiled` by the physical
+    /// tiling dims, `begin_visit`/`wire_copy` per parallel lane. `KvCacheWrite` carries
+    /// `scale_row`/`scale_col` (like [`nodes::RandomAddressWriter`], not a `par_offset` field),
+    /// so those are set from the scaled tile dims instead.
+    fn visit_kv_cache_write(&mut self, node: &nodes::KvCacheWrite) -> Box<dyn std::any::Any> {
+        let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
+        let cropped = Downtiler::crop_shape(&new_dim);
+
+        let scale_row = match &new_dim[0] {
+            SymTileDim::Static(val) => *val,
+            SymTileDim::Dynamic(_) => panic!("Dynamic scaling not supported for KvCacheWrite"),
+        };
+        let scale_col = match &new_dim[1] {
+            SymTileDim::Static(val) => *val,
+            SymTileDim::Dynamic(_) => panic!("Dynamic scaling not supported for KvCacheWrite"),
+        };
+
+        let (ctx, mut result) = self.begin_visit(node, cropped.clone());
+
+        for par_idx in 0..ctx.pf {
+            let mut my_writer = node.clone();
+            my_writer.tile_size = Some(cropped.clone());
+            my_writer.tensor_shape_tiled.extend(new_dim[0..new_dim.len() - 2].to_vec());
+            my_writer.scale_row = Some(scale_row);
+            my_writer.scale_col = Some(scale_col);
+
+            if ctx.pf > 1 {
+                let par_dim = my_writer.tensor_shape_tiled.len() - 1;
+                my_writer.tensor_shape_tiled[par_dim] =
+                    my_writer.tensor_shape_tiled[par_dim].clone() / ctx.pf;
+            }
+
+            ctx.wire_copy(&mut my_writer, par_idx);
+            result.push(Box::new(my_writer) as Box<dyn Node>);
+        }
+        Box::new(result)
+    }
+
     fn visit_flatten(&mut self, node: &nodes::Flatten) -> Box<dyn std::any::Any> {
         let tile_size = node.get_tile_size().unwrap();
         let new_dim = self.scale_shape(&tile_size);
@@ -1919,6 +2136,32 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             }
             result.push(Box::new(my_partition) as Box<dyn Node>);
             result.extend(extra);
+        }
+        Box::new(result)
+    }
+
+    /// STeP-level `Parallelize`: same downtile skeleton as [`Downtiler::visit_partition`]
+    /// (crop tile_size, bump `rank` by the physical dims downtiling adds, `wire_copy` per
+    /// parallel lane) but *without* Partition's Rotate/InlineOuterEnd fix-up — the DF
+    /// [`nodes::StepParallelize`] round-robin operator derives its own output stop-tokens from
+    /// `logical_tile_size` (unlike Partition's DAM op, which just forwards data as-is).
+    fn visit_step_parallelize(&mut self, node: &nodes::StepParallelize) -> Box<dyn std::any::Any> {
+        let old_tile_size = node.get_tile_size().unwrap();
+        let scaled = self.scale_shape(&old_tile_size);
+        let new_tile_size = Downtiler::crop_shape(&scaled);
+        let num_added_dims = scaled.len() - old_tile_size.len();
+        let logical_tile_size =
+            Some(Self::adapter_logical_over_physical_tile(&old_tile_size, &new_tile_size));
+
+        let (ctx, mut result) = self.begin_visit(node, new_tile_size.clone());
+
+        for par_idx in 0..ctx.pf {
+            let mut copy = node.clone();
+            copy.tile_size = Some(new_tile_size.clone());
+            copy.rank = copy.rank + num_added_dims;
+            copy.logical_tile_size = logical_tile_size.clone();
+            ctx.wire_copy(&mut copy, par_idx);
+            result.push(Box::new(copy) as Box<dyn Node>);
         }
         Box::new(result)
     }
@@ -2175,8 +2418,6 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             let mut par_node = node.clone();
             ctx.wire_copy(&mut par_node, par_idx);
 
-            assert!(par_node.split_row);
-
             let buf_to_flatten = ChannelID::new();
             let flatten_to_retile = ChannelID::new();
             let buf_to_repeat = ChannelID::new();
@@ -2184,9 +2425,8 @@ impl<'a> NodeVisitor for Downtiler<'a> {
 
             let mut bufferize = nodes::Bufferize::new_inlined_streamify_with_tile_size(
                 vec![par_node.input], vec![buf_to_repeat], vec![repeat_to_buf],
-                vec![buf_to_flatten], 1, vec![], false, None, next_id(), cropped.clone(),
+                vec![buf_to_flatten], {if node.split_row { 1 } else { 0 }}, vec![], false, None, next_id(), cropped.clone(),
             );
-            bufferize.evict_priority = Some(bufferize.rank as u8 + 2);
 
             let repeat = nodes::RepeatStatic::new(buf_to_repeat, self.hardware_tile_size, repeat_to_buf);
             let flatten = nodes::Flatten::new(buf_to_flatten, flatten_to_retile, vec![2]);
@@ -2234,6 +2474,52 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             copy.input_rank += 2;
             ctx.wire_copy(&mut copy, par_idx);
             result.push(Box::new(copy) as Box<dyn Node>);
+        }
+        Box::new(result)
+    }
+
+    fn visit_row_wise_append(&mut self, node: &nodes::RowWiseAppend) -> Box<dyn std::any::Any> {
+        let old_dim = node.get_tile_size().unwrap();
+        let new_dim = self.scale_shape(&old_dim);
+        let cropped = Downtiler::crop_shape(&new_dim);
+        let pf = self.get_node_par_factor(node);
+
+        let output_channels = self.alloc_outputs_for(node, pf);
+        let (adapted, mut result) = self.adapt_inputs(&[node.tensor, node.vector], pf, cropped.clone());
+        let index_channels = self.adapt_index_input_by_repeat(node.index, pf, &mut result);
+
+        for par_idx in 0..pf {
+            let new_node = nodes::RowWiseAppend::new_with_tile_size(
+                adapted[0][par_idx],
+                adapted[1][par_idx],
+                index_channels[par_idx],
+                output_channels[0][par_idx],
+                cropped.clone(),
+            );
+            result.push(Box::new(new_node) as Box<dyn Node>);
+        }
+        Box::new(result)
+    }
+
+    fn visit_col_wise_append(&mut self, node: &nodes::ColWiseAppend) -> Box<dyn std::any::Any> {
+        let old_dim = node.get_tile_size().unwrap();
+        let new_dim = self.scale_shape(&old_dim);
+        let cropped = Downtiler::crop_shape(&new_dim);
+        let pf = self.get_node_par_factor(node);
+
+        let output_channels = self.alloc_outputs_for(node, pf);
+        let (adapted, mut result) = self.adapt_inputs(&[node.tensor, node.vector], pf, cropped.clone());
+        let index_channels = self.adapt_index_input_by_repeat(node.index, pf, &mut result);
+
+        for par_idx in 0..pf {
+            let new_node = nodes::ColWiseAppend::new_with_tile_size(
+                adapted[0][par_idx],
+                adapted[1][par_idx],
+                index_channels[par_idx],
+                output_channels[0][par_idx],
+                cropped.clone(),
+            );
+            result.push(Box::new(new_node) as Box<dyn Node>);
         }
         Box::new(result)
     }
