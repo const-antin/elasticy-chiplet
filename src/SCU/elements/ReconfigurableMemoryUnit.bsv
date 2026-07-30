@@ -67,7 +67,7 @@ module mkMemoryUnit#(
     Reg#(UInt#(TLog#(NUM_PORTS))) rg_data_out_idx  <- mkReg(1);
 
     PulseWire reconfiguring <- mkPulseWire;
-    Reg#(Int#(32)) rank_count[3] <- mkCReg(3, 0);
+    Reg#(Int#(32)) rank_count[4] <- mkCReg(4, 0);
     Reg#(UInt#(32)) storage_limit <- mkConfigReg(0);
     Reg#(StopToken) rank <- mkReg(0);
     Reg#(Maybe#(StopToken)) rg_accum_rank <- mkReg(tagged Invalid);
@@ -145,43 +145,47 @@ module mkMemoryUnit#(
         end 
     endrule 
 
+    // ================================================================
+    // Dequeue data tile: separated from dequeue_and_pass so that
+    // token-in / data-out / token-out implicit guards cannot block
+    // the data FIFO dequeue.  Uses rank_count port [3] (after
+    // dequeue_and_pass's port [2]) so the CReg ordering matches the
+    // FIFO first-before-deq scheduling requirement.
+    // ================================================================
+    (* conflict_free = "dequeue_data_tile, dequeue_and_pass" *)
+    rule dequeue_data_tile if (!reconfiguring && configured == CONFIGURED && pmu.data_in.accept);
+        for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
+            if (fromInteger(i) == rg_data_in_idx
+                && input_fifos[i].notEmpty
+                && isMyTile(unpack(input_fifos[i].first))) begin
+                ChannelMessage cm = unpack(input_fifos[i].first);
+                if (cm.body matches tagged Tag_Inner {.inner_data, .st, .end_token, .*} &&& st >= rank) begin
+                    Bool is_accum_fill = False;
+                    if (rg_accum_rank matches tagged Valid .ar &&& st <= ar)
+                        is_accum_fill = True;
+                    if (!is_accum_fill)
+                        rank_count[3] <= rank_count[3] + 1;
+                end
+                input_fifos[i].deq;
+            end
+        end
+    endrule
+
     rule dequeue_and_pass if (!reconfiguring);
         Int#(32) new_rank_count = rank_count[2];
-    
+
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
             let is_for_ref_in = configured == CONFIGURED && (fromInteger(i) == rg_token_in_idx &&& input_fifos[i].notEmpty &&& isMyRef(unpack(input_fifos[i].first)));
-            let is_for_tile_in = configured == CONFIGURED && (fromInteger(i) == rg_data_in_idx &&& input_fifos[i].notEmpty &&& isMyTile(unpack(input_fifos[i].first)));
+            Bool is_data_in_port = configured == CONFIGURED && (fromInteger(i) == rg_data_in_idx);
 
             let has_ref_out = (fromInteger(i) == rg_token_out_idx &&& output_fifos[i].notFull &&& isValid(pmu.token_out.dataout));
             let has_tile_out = (fromInteger(i) == rg_data_out_idx &&& output_fifos[i].notFull &&& isValid(pmu.data_out.dataout));
 
             let self_loop_ref_in = rg_self_loop_active && configured == CONFIGURED && fromInteger(i) == rg_token_in_idx;
 
-            if (self_loop_ref_in || is_for_ref_in || is_for_tile_in || has_ref_out || has_tile_out) begin 
-                
-                if (is_for_tile_in && pmu.data_in.accept) begin
-                    ChannelMessage cm = unpack(input_fifos[i].first);
-                    if (cm.body matches tagged Tag_Inner {.inner_data, .st, .end_token, .*} &&& st >= rank) begin
-                        // Accumulation reduces the accum_rank axis, so every input
-                        // sub-piece boundary up to and including st==accum_rank folds
-                        // into a single reduced result; only boundaries ABOVE the
-                        // reduced axis (st >= accum_rank+1) survive as distinct stored
-                        // output streams that later get read back + deallocated.
-                        // Counting every st>=accum_rank input tile therefore
-                        // over-counts (increments outrun deallocs), ratcheting
-                        // rank_count past storage_limit and wedging the input FIFO so
-                        // the drain-triggering terminator can never get in (GH #5).
-                        // Advance the counter only on the surviving output-group
-                        // boundary (accum_rank+1) so increments match dealloc
-                        // granularity and the storage limit stays functional.
-                        Bool is_accum_fill = False;
-                        if (rg_accum_rank matches tagged Valid .ar &&& st <= ar)
-                            is_accum_fill = True;
-                        if (!is_accum_fill)
-                            new_rank_count = new_rank_count + 1;
-                    end
-                    input_fifos[i].deq;
-                end else if (self_loop_ref_in && pmu.token_in.accept) begin
+            if (self_loop_ref_in || is_for_ref_in || is_data_in_port || has_ref_out || has_tile_out) begin 
+
+                if (self_loop_ref_in && pmu.token_in.accept) begin
                     if (rg_self_loop_counter == rg_self_loop_repeat - 1) begin
                         rg_self_loop_active <= False;
                         ChannelMessage orig_cm = unpack(rg_self_loop_token);

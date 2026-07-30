@@ -1472,8 +1472,9 @@ module mkPMUAccumB2L_twoStageTest(Empty);
     // ---- stage1.data_out[1] -> stage2.data_in[2], with stop-token logging ----
     rule s1_to_s2 (out1[1].notEmpty && in2[2].notFull);
         out1[1].deq;
-        in2[2].enq(out1[1].first);
         ChannelMessage cm = unpack(out1[1].first);
+        cm.id = gid2;
+        in2[2].enq(pack(cm));
         if (cm.body matches tagged Tag_Inner {.d, .st, .et, .*}
             &&& d matches tagged Tag_Tile .td)
             $display("[cc %0d]  S1->S2: data=%h st=%0d et=%0d", cycle_ctr, td, st, et);
@@ -1933,8 +1934,9 @@ endmodule
 // tensor and runs accum_oracle.AccumOracle at the case's accum_rank. So this
 // test pins BSV directly to the oracle across accum_rank values:
 //   ar=2 collapses the inner axis, ar=3 the next, ar=4 the next, ... The
-//   sub-piece (cursor-rewind) boundary is at st>=max(ar-2,0) and the drain
-//   (finalize) boundary at st>=max(ar-1,1) -- INDEPENDENT of rank/rg_rank.
+//   sub-piece (cursor-rewind) boundary is at st>=ar-1 and the drain
+//   (finalize) boundary at st>=ar -- INDEPENDENT of rank/rg_rank.
+//   (gen_accum_cases.py runs the oracle at BSV_ar+1 per accum_oracle.py convention.)
 //
 // Files (per case <name>):
 //   test/acc_<name>_in.hex  : 40-bit {scalar st et t_st}, inHi = inCount-1
@@ -2076,17 +2078,17 @@ endmodule
 // Per-case top modules (gen_accum_cases.py: [3,4,5,2] -> in=120; counts vary).
 module mkAccumNP_d3452_ar2(Empty);
     Empty _e <- mkAccumNonParReplay("test/acc_d3452_ar2_in.hex", 119,
-                                    "test/acc_d3452_ar2_exp.hex", 60, 2, True);
+                                    "test/acc_d3452_ar2_exp.hex", 24, 2, True);
 endmodule
 module mkAccumNP_d3452_ar3(Empty);
     Empty _e <- mkAccumNonParReplay("test/acc_d3452_ar3_in.hex", 119,
-                                    "test/acc_d3452_ar3_exp.hex", 24, 3, True);
+                                    "test/acc_d3452_ar3_exp.hex", 30, 3, True);
 endmodule
 module mkAccumNP_d3452_ar4(Empty);
     Empty _e <- mkAccumNonParReplay("test/acc_d3452_ar4_in.hex", 119,
-                                    "test/acc_d3452_ar4_exp.hex", 30, 4, True);
+                                    "test/acc_d3452_ar4_exp.hex", 40, 4, True);
 endmodule
 module mkAccumNP_d3452_ar3_nored(Empty);
     Empty _e <- mkAccumNonParReplay("test/acc_d3452_ar3_nored_in.hex", 119,
-                                    "test/acc_d3452_ar3_nored_exp.hex", 24, 3, False);
+                                    "test/acc_d3452_ar3_nored_exp.hex", 30, 3, False);
 endmodule

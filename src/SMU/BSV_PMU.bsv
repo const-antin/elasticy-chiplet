@@ -769,18 +769,14 @@ module mkBSV_PMU#(
     function StopToken effectiveEvictRank() = isValid(rg_priority) ? unpack(truncate(pack(fromMaybe(0, rg_priority)))) : rg_rank;
 
     // NON-PARALLEL accumulator boundaries. An accumulator configured with
-    // accum_rank=ar implements the direct-comparison contract:
-    //   * store (fill the running total) every tile with st <= ar
-    //   * sub-piece rewind (reset the accumulate cursor onto the next slice to
-    //     sum) exactly at the group boundary st == ar
-    //   * drain (finalize and emit the accumulated stream) at st > ar
-    // i.e. drain at st >= ar+1 and rewind at st >= ar. These are INDEPENDENT of
-    // the configured bufferize rank (rg_rank). Scoped to the non-parallel path:
-    // the parallel (PmuThenScatter) accum read keeps its own head-capture rank
-    // thresholds below (matching that path on OUTPUT data+stop-token is a
-    // separate piece of logic not yet implemented).
-    function StopToken npDrain(StopToken ar) = ar + 1;   // fill while st <= ar; drain when st > ar
-    function StopToken npSub(StopToken ar)   = ar;       // rewind the positional fold at st == ar
+    // accum_rank=ar fills while st < ar, rewinds the sub-piece cursor at
+    // st >= ar-1, and drains (finalizes) at st >= ar. This matches the
+    // buffer.rs oracle at oracle_ar = ar+1 (accum_oracle.py convention:
+    // drain_at = max(oracle_ar-1, 1), subpiece_at = max(drain_at-1, 0)).
+    // Scoped to the non-parallel path; parallel (PmuThenScatter) accum
+    // uses `ar` directly for its drain threshold.
+    function StopToken npDrain(StopToken ar) = ar;         // drain when st >= ar (oracle drain_at = ar)
+    function StopToken npSub(StopToken ar)   = (ar >= 1) ? (ar - 1) : 0; // sub-piece rewind at st >= ar-1
 
     // ================================================================
     // Store tile
@@ -999,6 +995,9 @@ module mkBSV_PMU#(
 
         if (updated_mem) begin
             w_data_in_accept <= True;
+
+            `PMU_L1(("[%0t] PMU[%0d,%0d] STORE_DBG: st=%0d store_st=%0d emit_now=%0d is_accum_fill=%0d accum_filled=%0d pos=%0d singleton=%0d data=%h",
+                     $time, px, py, st_val, store_st, emit_now, is_accum_fill, rg_accum_filled, rg_accum_pos, singleton_accum_term, tile_data));
 
             if (is_local) begin
                 if (loc_map.kind == LOC_ONCHIP)
