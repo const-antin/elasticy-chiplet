@@ -13,6 +13,12 @@ use crate::hwsim::hwsim_df::{
     operators::helpers::{advance_on_nothing, enqueue_now, wait_until},
 };
 
+// TODO(dfsim): the graph-IR TiledRetileStreamify now carries a `num_entries` field
+// (physical input packing width - how many hardware-tile entries are bundled into each
+// incoming stream element), but this Context has no field or logic for it: `run()` just
+// forwards tiles through unchanged (bumping `t.st` once) regardless of packing width.
+// Design + implement the runtime behavior num_entries is meant to drive, then thread it
+// through from prepack_df_sim.rs's DfTiledRetileStreamify::new call sites.
 #[context_macro]
 pub struct TiledRetileStreamify {
     stage_filter: u8,

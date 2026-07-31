@@ -59,7 +59,7 @@ use crate::hwsim::{
             StepParallelize as GraphStepParallelize,
             Partition as GraphPartition, Printer, Promote,
             InlineOuterEnd as GraphInlineOuterEnd, PromoteOuter as GraphPromoteOuter,
-            RandomAddressReader, Repeat, RepeatRef,
+            RandomAddressReader, RandomAddressWriter, Repeat, RepeatRef,
             RepeatStatic as GraphRepeatStatic, Reassemble as GraphReassemble, Rotate,
             KvCacheRead as GraphKvCacheRead, KvCacheWrite as GraphKvCacheWrite,
             RowWiseAppend as GraphRowWiseAppend, ColWiseAppend as GraphColWiseAppend,
@@ -901,6 +901,58 @@ pub fn attach_prepack_df_simulation<'a>(
                     inputs: w.get_inputs().len(),
                     outputs: w.get_outputs().len(),
                 });
+            }
+            continue;
+        }
+
+        if let Some(raw) = n.as_any().downcast_ref::<RandomAddressWriter>() {
+            // TODO(dfsim): raw.transposed_write isn't modeled. dfsim doesn't perform real
+            // memory writes (see AddressWriter's stub just above), so a transposed vs.
+            // non-transposed scatter write looks identical here; model it if/when dfsim
+            // needs to validate write layout.
+            if raw.input.len() != 2 {
+                return Err(PrepackDfSimError::UnsupportedTopology {
+                    node_type: "RandomAddressWriter",
+                    node_id: id,
+                    inputs: raw.input.len(),
+                    outputs: raw.get_outputs().len(),
+                });
+            }
+            let i_data = dam_of(&slots, raw.input[0]);
+            let i_addr = dam_of(&slots, raw.input[1]);
+            let o = dam_of(&slots, raw.output);
+            df_nodes.push(json!({
+                "graph_node_id": id,
+                "operator": "RandomAddressWriter",
+                "in_channels": [i_data, i_addr],
+                "out_channels": [o],
+            }));
+            // The address stream drives real scatter-write address arithmetic in hardware;
+            // dfsim doesn't model that, so just drain it (matching AddressWriter's stub
+            // above) and passthrough data -> output as the write-acknowledged pulse (one
+            // per tile written, same timing shape as the data stream).
+            let r_data = take_recv(&mut slots, raw.input[0])?;
+            let r_addr = take_recv(&mut slots, raw.input[1])?;
+            let snd = take_send(&mut slots, raw.output)?;
+            program_builder.add_child(DfPrinter::new_labeled(
+                r_addr,
+                cfg.df_printer_edge_labels.get(&raw.input[1]).cloned(),
+            ));
+            program_builder.add_child(Passthrough::new(r_data, snd));
+            if !consumer_inputs.contains(&raw.output) {
+                let o = dam_of(&slots, raw.output);
+                df_nodes.push(json!({
+                    "graph_node_id": take_df_viz_aux_id(&mut df_viz_aux_seq),
+                    "operator": "OrphanOutPrinter",
+                    "note": "RandomAddressWriter output has no graph consumer",
+                    "in_channels": [o],
+                    "out_channels": [],
+                }));
+                let drain = take_recv(&mut slots, raw.output)?;
+                program_builder.add_child(DfPrinter::new_labeled(
+                    drain,
+                    cfg.df_printer_edge_labels.get(&raw.output).cloned(),
+                ));
             }
             continue;
         }
@@ -1851,6 +1903,12 @@ pub fn attach_prepack_df_simulation<'a>(
         }
 
         if let Some(trs) = n.as_any().downcast_ref::<TiledRetileStreamify>() {
+            // TODO(dfsim): trs.num_entries (physical input packing width - how many
+            // hardware-tile entries are bundled into each incoming stream element) is not
+            // threaded through here. The `0` passed to DfTiledRetileStreamify::new below is
+            // its unrelated `stage_filter` param; the runtime Context has no field or logic
+            // for num_entries at all yet (see hwsim-df/operators/tiled_retile_streamify.rs).
+            // Design + implement the runtime semantics before wiring trs.num_entries through.
             let di = dam_of(&slots, trs.input);
             let dout = dam_of(&slots, trs.output);
             if let Some(mask) = trs.filter_mask {
