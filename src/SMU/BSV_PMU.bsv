@@ -1125,8 +1125,23 @@ module mkBSV_PMU#(
                     // dfsim finalize_chunk: the Ref carries the chunk's own
                     // logical level (last tile's t_st) — reduced for a
                     // singleton accumulation terminator (see store_t_st above).
+                    //
+                    // Token st convention: a PLAIN bufferize emits the
+                    // rank-relative chunk-close level (se.new_st = st - rank);
+                    // the read re-adds rg_rank (phase8_issue_load_rsp). A
+                    // NON-PARALLEL ACCUM terminator token instead carries the
+                    // ABSOLUTE reduced level: the drain path emits
+                    // np_emit_st = saved_st - 1 (phase7_accum_drain_rsp) and
+                    // the read consumes it as-is. A singleton accum terminator
+                    // closing through THIS store path must follow the same
+                    // absolute convention (tt.st = st_val - 1, set above) --
+                    // emitting se.new_st here made the read stamp the
+                    // terminator at (st - 1) - rank instead of (st - 1)
+                    // (GH #7 residual: lane buffer final st=3 instead of 5).
                     rg_pending_token_out[0] <= tagged Valid TokenOut {
-                        head: tok_head, st: se.new_st, t_st: store_t_st, et: end_tok };
+                        head: tok_head,
+                        st: singleton_accum_term ? tt.st : se.new_st,
+                        t_st: store_t_st, et: end_tok };
                     cnt_tokens_out <= cnt_tokens_out + 1;
                 end
 
@@ -1206,6 +1221,10 @@ module mkBSV_PMU#(
                            &&& rg_accum_rank matches tagged Valid .ar
                            &&& rg_accum_filled
                            &&& st_val < (rg_parallel_active ? ar : npDrain(ar))
+                           // Non-parallel: a data end token on a sub-drain tile
+                           // must FORCE a drain (buffer.rs force_drain_accum_on_close),
+                           // so route it to phase7_accum_drain_req instead.
+                           &&& (rg_parallel_active || end_tok == 0)
                            &&& !rg_evicting
                            &&& !rg_accum_bram_pending[1]
                            // All RMWs of a reduce group hit the SAME accumulator
@@ -1287,7 +1306,15 @@ module mkBSV_PMU#(
                              &&& inner_data matches tagged Tag_Tile .tile_data
                              &&& rg_accum_rank matches tagged Valid .ar
                              &&& rg_accum_filled
-                             &&& st_val >= (rg_parallel_active ? ar : npDrain(ar))
+                             // Drain on the stop-token trigger, or -- non-parallel
+                             // only -- FORCE a drain when the stream's data end
+                             // token arrives below the drain threshold (buffer.rs
+                             // force_drain_accum_on_close: an End with data still
+                             // buffered emits the partial result instead of
+                             // wedging; the forced terminator is st = ar, exactly
+                             // what a real drain trigger at ar+1 would emit).
+                             &&& (st_val >= (rg_parallel_active ? ar : npDrain(ar))
+                                  || (!rg_parallel_active && end_tok == 1))
                              &&& !rg_evicting
                              &&& !rg_emit_cooldown
                              // Parallel-accum fill suppresses per-m-group tokens,
@@ -1316,7 +1343,14 @@ module mkBSV_PMU#(
 
         rg_accum_bram_addr[1]     <= addr;
         rg_accum_incoming_tile[1] <= tile_data;
-        rg_accum_saved_st      <= st_val;
+        // Forced (end-token) drain: the trigger tile sits BELOW the drain
+        // threshold, so substitute the virtual trigger buffer.rs uses
+        // (st = drain threshold + 1); the drain response's np_emit_st =
+        // saved_st - 1 then lands on npDrain(ar) = ar, matching dfsim's
+        // force_drain_accum_on_close (last.st = accum_rank_df - 1).
+        StopToken np_thresh = npDrain(ar);
+        Bool forced = !rg_parallel_active && st_val < np_thresh;
+        rg_accum_saved_st      <= forced ? (np_thresh + 1) : st_val;
         rg_accum_saved_t_st    <= t_st_val;
         rg_accum_saved_et      <= unpack(end_tok);
         rg_accum_bram_pending[1] <= True;
@@ -1389,15 +1423,26 @@ module mkBSV_PMU#(
                 // K-1's last tile), not the fill copy, so override the
                 // fill-latched rg_par_matrix_et with the drain's.
                 rg_par_matrix_et  <= pack(rg_accum_saved_et);
-                // Carry any outer levels ABOVE the reduce axis onto the B2L read
-                // terminator. An accumulator collapses exactly the reduce level
-                // and passes everything above it through (buffer.rs accum_ingest).
-                // Reuse the SAME transform the non-parallel drain uses
-                // (drain_st = saved_st - accum_rank + 2): the read's outer_boost
-                // then re-adds it as tt.st = 2 + (drain_st - 2) = drain_st. When
-                // the reduce axis is the top level (drain_st == 2) outer_boost ==
-                // 0 and the terminator stays at the plain B2L matrix close (st=2).
-                rg_par_matrix_head_st <= drain_st;
+                // Latch the matrix-close stop level for the read terminator,
+                // using the SAME head-relative convention the (non-accum) store
+                // path uses: head_st = matrix_close_st - eff_rank, where the
+                // matrix close seen by the retile is the ACCUMULATOR'S OUTPUT
+                // terminator np_emit_st = saved_st - 1 (buffer.rs accum_ingest
+                // collapses exactly one level: out_st = in_st - 1). The read
+                // then emits tt.st = 2 + (head_st - eff_rank) = np_emit_st - 2
+                // for B2L -- identical to buffer.rs's PmuThenScatter chain,
+                // where the scatter strips 3 levels and re-adds 1 at the block
+                // tail (terminator = accum_out - 2). Verified against the dfsim
+                // trace of the parallelized tiny_linear (GH issue #7): input
+                // matrix close st=9 -> accum out 8 -> B2L terminator 6.
+                // (The previous code latched drain_st = saved_st - accum_rank
+                // + 2 directly, making the terminator re-carry ALL outer input
+                // levels: st=8 here, st=4 in the two-stage repro -- so the
+                // downstream accumulator never saw its st=2 sub-piece boundary
+                // and passed data through unreduced.)
+                StopToken par_eff_rank = rg_parallel_linear_to_blocked ? 1 : 2;
+                rg_par_matrix_head_st <= (np_emit_st >= par_eff_rank)
+                                             ? np_emit_st - par_eff_rank : 0;
                 rg_par_accum_read <= True;
                 // The parallel accum read spans n_chunks*m sub-blocks, each driven
                 // by a ref that loops back (for repeat=0 configs this goes through
