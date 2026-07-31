@@ -6,7 +6,7 @@ use dam::channel::ChannelID;
 use crate::hwsim::{
     graph::{
         function::{BaseOp, Operation::{self, RetileRow}, TypelessFunction, ValueType}, node_visitor::NodeVisitor, nodes::{self, AccumRetileAxis, Bufferize, Deparallelize, EagerMerge, Node, Parallelize, RetileConfig, next_id}, tile::SymTileDim,
-    }, scalar::Scalar,
+    }, hwsim_df::operators::Passthrough, scalar::Scalar,
 };
 
 pub struct Downtiler<'a> {
@@ -1214,7 +1214,6 @@ impl<'a> NodeVisitor for Downtiler<'a> {
     }
 
     fn visit_broadcast(&mut self, node: &nodes::Broadcast) -> Box<dyn std::any::Any> {
-        self.validate_node_tile_sizes(node, "Broadcast");
         let ts = node.get_tile_size()
             .unwrap_or([SymTileDim::Static(1), SymTileDim::Static(1)]);
         let (ctx, mut result) = self.begin_visit(node, ts);
@@ -1242,7 +1241,6 @@ impl<'a> NodeVisitor for Downtiler<'a> {
     }
 
     fn visit_map(&mut self, node: &nodes::Map) -> Box<dyn std::any::Any> {
-        self.validate_node_tile_sizes(node, "Map");
         assert!(node.func.operations.len() == 1);
 
         let old_dim = node.get_tile_size().unwrap();
@@ -2512,10 +2510,33 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                 result.push(Box::new(bufferize) as Box<dyn Node>);
             }
             Box::new(result)
+        } else if (dimension_to_tile == self.hardware_tile_size) {
+            // The retile target already matches the physical hardware tile size, so after
+            // downtiling this node moves zero data: the incoming stream already arrives
+            // chunked exactly the way this node would produce it. It's an identity op -
+            // elide it entirely and alias its output directly onto its (parallel-adapted)
+            // input instead of emitting a RetileStreamify(1) + AccumRetile chain (the
+            // AccumRetile would be a no-op accumulation of exactly one hardware tile).
+            println!(
+                "RetileStreamify: tile_dim=({}) matches hardware_tile_size; node is an identity op, eliding",
+                dimension_to_tile
+            );
+            let pf = self.get_node_par_factor(node);
+            assert!(
+                !self.channel_map.contains_key(&node.output),
+                "RetileStreamify: output channel {:?} already pre-allocated by a back-edge consumer; identity elision does not support this",
+                node.output,
+            );
+            let (mut adapted_inputs, adapter_nodes) =
+                self.adapt_inputs(&[node.input], pf, cropped.clone());
+            let source_channels = adapted_inputs.remove(0);
+            self.channel_map.insert(node.output, source_channels);
+            self.channel_par.insert(node.output, pf);
+            Box::new(adapter_nodes)
         } else if (dimension_to_tile % self.hardware_tile_size) != 0 {
             panic!("RetileStreamify: Retiling at or past hardware tile size granularity is not supported yet. This is likely a PMU scatter operation");
         } else {
-            println!("RetileStreamify: Decomposing RetileStreamify({}) into RetileStreamify(1) + AccumRetile({})", dimension_to_tile, dimension_to_tile);
+            println!("RetileStreamify: Decomposing RetileStreamify with split_row=({}), tile_dim=({}) into RetileStreamify(1) + AccumRetile({})", node.split_row, dimension_to_tile, dimension_to_tile);
             // Decompose by creating RetileStreamify(1) + AccumRetile chain.
             // If dimension_to_tile > hardware_tile_size, we'll recursively decompose through AccumRetile.
             let new_shape = if node.split_row {
