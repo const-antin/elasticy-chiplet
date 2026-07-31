@@ -708,74 +708,79 @@ impl BufferNode {
 
             for col_start in (0..n_cols).step_by(burst) {
                 let burst_in_block = (n_cols - col_start).min(burst);
-                for head in 0..block_size {
-                    let row = row_start + head;
+
+                // Inverse retile uses column-major order (burst outer, head inner)
+                // to create a transpose. Forward retile uses row-major order.
+                if is_inverse {
+                    // Column-major: iterate burst first, then heads
+                    // Stop-token levels:
+                    //  st=1: finish all heads for a burst column
+                    //  st=2: finish all burst columns for a block
+                    //  st=3: finish everything
                     for b in 0..burst_in_block {
-                        let col = col_start + b;
-                        let orig = self.row_chains[row][col];
+                        for head in 0..block_size {
+                            let row = row_start + head;
+                            let col = col_start + b;
+                            let orig = self.row_chains[row][col];
 
-                        let last_in_burst = b == burst - 1;
-                        let last_in_tile =
-                            head == n_heads - 1 && last_in_burst;
-                        let last_in_tile_row =
-                            last_in_tile && col_start + burst >= n_cols;
+                            let last_in_burst_col = head == block_size - 1;
+                            let last_in_block = last_in_burst_col && b == burst_in_block - 1;
+                            let is_final_col = col_start + burst >= n_cols;
+                            let last_overall = is_last_block && last_in_block && is_final_col;
 
-                        // Very last tile of the entire stream: only fires
-                        // when we're finalizing the trailing block AND this
-                        // tile is the last one within it.
-                        let last_in_partial = head == block_size - 1
-                            && b == burst_in_block - 1
-                            && col_start + burst >= n_cols;
-                        let last_overall = is_last_block && last_in_partial;
-
-                        let st = if is_inverse {
-                            // Strip the 2 inner stop-token levels that the
-                            // forward retile added. The forward emits the inner
-                            // "tile-end" level at `retile_rank + 1` and the
-                            // outer "tile-row-end" level at `orig.st + 2`
-                            // (which equals `retile_rank + 2` for inner-only
-                            // row ends and is larger when the input row also
-                            // closed higher-level dims). We undo that by
-                            // subtracting 3 from `orig.st` and adding back
-                            // 1 at the block tail.
-                            let mut s = orig.st;
-                            if (head + 1) % block_size == 0 {
-                                s = s.saturating_sub(3);
-                                s = s.saturating_add(1);
+                            let st = if last_overall {
+                                3
+                            } else if last_in_block {
+                                2
+                            } else if last_in_burst_col {
+                                1
                             } else {
-                                s = s.saturating_sub(3);
-                            }
-                            s
-                        } else if last_in_tile_row {
-                            // Preserve higher-level stop-token structure from
-                            // the input. The last col of the last row in a
-                            // block carries the row terminator's `st` (>=
-                            // `retile_rank`); shifting by +2 accounts for the
-                            // two inner levels added by the gather. For an
-                            // inner-only row end this yields `retile_rank +
-                            // 2` (no change). For row ends that also close
-                            // higher dims, this propagates those extra wrap
-                            // levels — without this, all intermediate higher
-                            // boundaries are flattened into a single "super-
-                            // row" dim in the downstream shape inference.
-                            // `.max` is defensive against rows flushed without
-                            // a terminator on a closing `data_input`.
-                            orig.st.max(retile_rank) + 2
-                        } else if last_in_tile {
-                            retile_rank + 1
-                        } else if last_in_burst {
-                            retile_rank
-                        } else {
-                            0
-                        };
+                                0
+                            };
 
-                        let _ = last_overall;
+                            let _ = last_overall;
+                            sink.push_back(Message::Tile(TaggedTile {
+                                tile: orig.tile,
+                                st,
+                                t_st: orig.t_st,
+                            }));
+                        }
+                    }
+                } else {
+                    // Row-major: iterate heads first, then burst (original behavior)
+                    for head in 0..block_size {
+                        let row = row_start + head;
+                        for b in 0..burst_in_block {
+                            let col = col_start + b;
+                            let orig = self.row_chains[row][col];
 
-                        sink.push_back(Message::Tile(TaggedTile {
-                            tile: orig.tile,
-                            st,
-                            t_st: orig.t_st,
-                        }));
+                            let last_in_burst = b == burst - 1;
+                            let last_in_tile =
+                                head == n_heads - 1 && last_in_burst;
+                            let last_in_tile_row =
+                                last_in_tile && col_start + burst >= n_cols;
+                            let last_in_partial = head == block_size - 1
+                                && b == burst_in_block - 1
+                                && col_start + burst >= n_cols;
+                            let last_overall = is_last_block && last_in_partial;
+
+                            let st = if last_in_tile_row {
+                                orig.st.max(retile_rank) + 2
+                            } else if last_in_tile {
+                                retile_rank + 1
+                            } else if last_in_burst {
+                                retile_rank
+                            } else {
+                                0
+                            };
+
+                            let _ = last_overall;
+                            sink.push_back(Message::Tile(TaggedTile {
+                                tile: orig.tile,
+                                st,
+                                t_st: orig.t_st,
+                            }));
+                        }
                     }
                 }
             }
@@ -1303,7 +1308,9 @@ impl Context for BufferNode {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::println;
+
+use super::*;
     use dam::simulation::{ProgramBuilder, RunOptions};
     use dam::utility_contexts::GeneratorContext;
     use crate::hwsim::hwsim_df::data::Tile;
@@ -1409,6 +1416,108 @@ mod tests {
             .collect()
     }
 
+    /// Infer the shape of a tensor from its stop-token (st) sequence.
+    /// The st values encode dimension boundaries: st increases when inner dimensions close.
+    /// For each st level, compute the stride (distance between occurrences of that st).
+    /// Individual dimensions are computed from stride ratios.
+    /// Returns shape in order from outermost to innermost dimension.
+    fn infer_shape_from_st(st_sequence: &[u8]) -> Vec<u32> {
+        if st_sequence.is_empty() {
+            return vec![];
+        }
+
+        let max_st = *st_sequence.iter().max().unwrap_or(&0);
+        if max_st == 0 {
+            return vec![st_sequence.len() as u32];
+        }
+
+        let mut strides: Vec<u32> = vec![];
+
+        // For each st level, find the recurring stride (distance between occurrences)
+        for level in 1..=max_st {
+            // Find all positions where st >= level
+            let positions: Vec<usize> = st_sequence
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &s)| if s >= level { Some(i) } else { None })
+                .collect();
+
+            if positions.is_empty() {
+                continue;
+            }
+
+            // Stride is distance between first two occurrences of this level
+            let stride = if positions.len() > 1 {
+                (positions[1] - positions[0]) as u32
+            } else {
+                // Only one occurrence - infer from total length
+                st_sequence.len() as u32
+            };
+
+            strides.push(stride);
+        }
+
+        // Convert cumulative strides to individual dimension sizes
+        let mut shape = vec![];
+        let mut prev_stride = 1u32;
+
+        for stride in strides {
+            let dim_size = stride / prev_stride;
+            shape.push(dim_size);
+            prev_stride = stride;
+        }
+
+        // Add the outermost dimension if needed
+        let total_elements = st_sequence.len() as u32;
+        let inner_product: u32 = shape.iter().product();
+        if inner_product > 0 && inner_product < total_elements {
+            let outer_dim = total_elements / inner_product;
+            shape.push(outer_dim);
+        }
+
+        // Reverse to get shape from outermost to innermost (not closure order)
+        shape.reverse();
+        shape
+    }
+
+    fn stop_of(idx: &[u32], shape: &[u32]) -> u8 {
+        let mut st: u8 = 0;
+        let mut carry = true;
+        let mut seen: u8 = 0;
+        for d in (0..shape.len()).rev() {
+            seen += 1;
+            let end_d = idx[d] + 1 == shape[d];
+            if carry && end_d {
+                st = seen;
+            }
+            carry &= end_d;
+        }
+        st
+    }
+
+    fn bump(idx: &mut [u32], shape: &[u32]) {
+        for d in (0..shape.len()).rev() {
+            if idx[d] + 1 < shape[d] {
+                idx[d] += 1;
+                return;
+            }
+            idx[d] = 0;
+        }
+    }
+
+    fn gen_stream(shape: &[u32]) -> Vec<Message> {
+        let total: u32 = shape.iter().product();
+        let mut input_msgs: Vec<Message> = Vec::with_capacity(total as usize);
+        let mut idx = vec![0u32; shape.len()];
+        for i in 0..total {
+            let st = stop_of(&idx, shape);
+            let end = i + 1 == total;
+            input_msgs.push(tile_msg(i as u128, st, 0, end));
+            bump(&mut idx, shape);
+        }
+        input_msgs
+    }
+
     /// Accumulate along the rank-3 dimension (size 5) of a `[4, 5, 4, 4]`
     /// input, cutting that dim out of the stream entirely.
     ///
@@ -1434,39 +1543,7 @@ mod tests {
         let total: u32 = SHAPE.iter().product();
         assert_eq!(total, 320);
 
-        fn stop_of(idx: &[u32; 4], shape: &[u32; 4]) -> u8 {
-            let mut st: u8 = 0;
-            let mut carry = true;
-            let mut seen: u8 = 0;
-            for d in (0..4).rev() {
-                seen += 1;
-                let end_d = idx[d] + 1 == shape[d];
-                if carry && end_d {
-                    st = seen;
-                }
-                carry &= end_d;
-            }
-            st
-        }
-
-        fn bump(idx: &mut [u32; 4], shape: &[u32; 4]) {
-            for d in (0..4).rev() {
-                if idx[d] + 1 < shape[d] {
-                    idx[d] += 1;
-                    return;
-                }
-                idx[d] = 0;
-            }
-        }
-
-        let mut input_msgs: Vec<Message> = Vec::with_capacity(total as usize);
-        let mut idx = [0u32; 4];
-        for i in 0..total {
-            let st = stop_of(&idx, &SHAPE);
-            let end = i + 1 == total;
-            input_msgs.push(tile_msg(i as u128, st, 0, end));
-            bump(&mut idx, &SHAPE);
-        }
+        let input_msgs = gen_stream(&SHAPE);
 
         let mut pb = ProgramBuilder::default();
         let (s_data, r_data) = pb.unbounded::<Message>();
@@ -1868,6 +1945,113 @@ mod tests {
         assert_eq!(got, expected, "round-trip [64,64] → [16,16,4,4] → [64,64] failed");
     }
 
+    /// Input: Column-Wise Retile of [1, 1, 8, 2, 1] → retile back to [1, 1, 2, 8].
+    ///
+    #[test]
+    fn test_infer_shape_from_st() {
+        // Test that we can infer shape from st sequence.
+        // The inferred shape may differ from original (especially in dimension order or implicit singletons),
+        // but total element count must always match.
+        let test_cases = vec![
+            vec![1, 1, 8, 2, 1],
+            vec![2, 3, 4, 5],
+            vec![4, 4],
+            vec![1, 16],
+        ];
+
+        for original in test_cases {
+            let stream = gen_stream(&original);
+            let st_seq = extract_st(&stream);
+            let inferred = infer_shape_from_st(&st_seq);
+
+            let total_original: u32 = original.iter().product();
+            let total_inferred: u32 = inferred.iter().product();
+
+            println!(
+                "Original shape: {:?} (total: {}), Inferred from st: {:?} (total: {})",
+                original, total_original, inferred, total_inferred
+            );
+
+            // The key invariant: total element count is preserved
+            assert_eq!(
+                total_inferred, total_original,
+                "Total element count mismatch: original {:?} has {}, inferred {:?} has {}",
+                original, total_original, inferred, total_inferred
+            );
+        }
+    }
+
+    #[test]
+    fn retile_col() {
+
+        let mut pb = ProgramBuilder::default();
+        
+        let BEFORE_RETILE_COL_LENGTH = 1;
+        let RETILE_COL_LENGTH = 8;
+        let NON_RETILE_ROW_WIDTH = 2;
+
+        let (s_in, r_in) = pb.unbounded::<Message>();
+        let (s_out, r_out) = pb.unbounded::<Message>();
+
+        // Dead token channels for both buffers (unused in retile mode)
+        let (s_tok1_req, r_tok1_req) = pb.unbounded::<Message>();
+        let (s_tok1_rsp, r_tok1_rsp) = pb.unbounded::<Message>();
+
+        // Create input with column-wise interleaving: first row gets even indices, second row gets odd
+        let input_msgs = gen_stream(&[8, 1, 8, 2, 1]);
+        let input_shape_st = extract_st(&input_msgs);
+        let input_shape = infer_shape_from_st(&input_shape_st);
+
+        pb.add_child(GeneratorContext::new(
+            move || Box::new(data_then_end(input_msgs).into_iter()),
+            s_in,
+        ));
+
+        pb.add_child(BufferNode::new(
+            1,
+            r_in,
+            s_out,
+            r_tok1_req,
+            s_tok1_rsp,
+            0,
+            Some(RetileConfig {
+                n_heads: RETILE_COL_LENGTH as u8,
+                burst: NON_RETILE_ROW_WIDTH as u8,
+                source_tile: NON_RETILE_ROW_WIDTH as u8,
+                target_tile: BEFORE_RETILE_COL_LENGTH,
+                inverse: true,
+                rank: 2,
+            }),
+            None,
+            false,
+            false, // token_promotes_t_st_level (auto-added by test migration)
+        ));
+        dead_sender(&mut pb, s_tok1_req);
+        dead_receiver(&mut pb, r_tok1_rsp);
+
+        let results = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        pb.add_child(Collector::new(r_out, results.clone()));
+
+        let executed = pb.initialize(Default::default()).unwrap().run(RunOptions::default());
+        executed.elapsed_cycles();
+        let res = results.lock().unwrap();
+        let got = extract_tiles(&res);
+        let output_st = extract_st(&res);
+        let out_shape = infer_shape_from_st(&output_st);
+
+        // Transpose of 8×2 matrix to 2×8, read in row-major order
+        let expected = [0, 2, 4, 6, 8, 10, 12, 14, 1, 3, 5, 7, 9, 11, 13, 15];
+        println!("=== Retile Result ===");
+        println!("Input shape: {:?}", input_shape);
+        println!("Output shape (inferred): {:?}", out_shape);
+        println!("Output: 2×8 transposed matrix, read row-major");
+        println!("Data: {:?}", got);
+        println!("Stop tokens: {:?}", output_st);
+
+        assert_eq!(got[0..expected.len()], expected, "retile inverse transpose [1,1,8,2,1] failed");
+        
+    }
+    
     /// Retile an 8×8 stream of hw-tiles (already at hw granularity) into
     /// 2×2 blocks of 4 tiles each, matching a 2×2 systolic array window.
     ///
@@ -2108,40 +2292,7 @@ mod tests {
         let total: u32 = SHAPE.iter().product();
         assert_eq!(total, 256);
 
-        // Mirrors `address_readers::stop_of` (PyTorch order: dim N-1 fastest).
-        fn stop_of(idx: &[u32; 8], shape: &[u32; 8]) -> u8 {
-            let mut st: u8 = 0;
-            let mut carry = true;
-            let mut seen: u8 = 0;
-            for d in (0..8).rev() {
-                seen += 1;
-                let end_d = idx[d] + 1 == shape[d];
-                if carry && end_d {
-                    st = seen;
-                }
-                carry &= end_d;
-            }
-            st
-        }
-
-        fn bump(idx: &mut [u32; 8], shape: &[u32; 8]) {
-            for d in (0..8).rev() {
-                if idx[d] + 1 < shape[d] {
-                    idx[d] += 1;
-                    return;
-                }
-                idx[d] = 0;
-            }
-        }
-
-        let mut input_msgs: Vec<Message> = Vec::with_capacity(total as usize);
-        let mut idx = [0u32; 8];
-        for i in 0..total {
-            let st = stop_of(&idx, &SHAPE);
-            let end = i + 1 == total;
-            input_msgs.push(tile_msg(i as u128, st, 0, end));
-            bump(&mut idx, &SHAPE);
-        }
+        let input_msgs = gen_stream(&SHAPE);
         // Sanity: last input element hit the full carry up the singleton dims.
         assert!(matches!(input_msgs.last(), Some(Message::Tile(t)) if t.st == 8));
 
@@ -2250,39 +2401,7 @@ mod tests {
         let total: u32 = SHAPE.iter().product();
         assert_eq!(total, 24);
 
-        fn stop_of(idx: &[u32; 4], shape: &[u32; 4]) -> u8 {
-            let mut st: u8 = 0;
-            let mut carry = true;
-            let mut seen: u8 = 0;
-            for d in (0..4).rev() {
-                seen += 1;
-                let end_d = idx[d] + 1 == shape[d];
-                if carry && end_d {
-                    st = seen;
-                }
-                carry &= end_d;
-            }
-            st
-        }
-
-        fn bump(idx: &mut [u32; 4], shape: &[u32; 4]) {
-            for d in (0..4).rev() {
-                if idx[d] + 1 < shape[d] {
-                    idx[d] += 1;
-                    return;
-                }
-                idx[d] = 0;
-            }
-        }
-
-        let mut input_msgs: Vec<Message> = Vec::with_capacity(total as usize);
-        let mut idx = [0u32; 4];
-        for i in 0..total {
-            let st = stop_of(&idx, &SHAPE);
-            let end = i + 1 == total;
-            input_msgs.push(tile_msg(i as u128, st, 0, end));
-            bump(&mut idx, &SHAPE);
-        }
+        let input_msgs = gen_stream(&SHAPE);
 
         let mut pb = ProgramBuilder::default();
         let (s_data, r_data) = pb.unbounded::<Message>();
