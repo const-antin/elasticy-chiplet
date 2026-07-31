@@ -593,6 +593,34 @@ impl<'a> Downtiler<'a> {
         node.get_meta().parallel_factor.max(1) as usize
     }
 
+    /// Validate that tile size is a multiple of hardware tile size in both dimensions,
+    /// or equals 1. Panics with a descriptive error if validation fails.
+    fn validate_tile_size(&self, tile_size: &[SymTileDim; 2], transformation_name: &str) {
+        for (dim_idx, dim) in tile_size.iter().enumerate() {
+            if let SymTileDim::Static(size) = dim {
+                if *size != 1 && *size % self.hardware_tile_size != 0 {
+                    let dim_name = if dim_idx == 0 { "x" } else { "y" };
+                    panic!(
+                        "downtiler does not support transformation {} for tile size {:?}: {} dimension {} is not a multiple of hardware tile size {}",
+                        transformation_name, tile_size, dim_name, size, self.hardware_tile_size
+                    );
+                }
+            }
+        }
+    }
+
+    /// Validate tile sizes for a node: checks the node's own tile size and all input tile sizes.
+    fn validate_node_tile_sizes(&self, node: &dyn Node, transformation_name: &str) {
+        if let Some(tile_size) = node.get_tile_size() {
+            self.validate_tile_size(&tile_size, transformation_name);
+        }
+        for input_ch in node.get_inputs() {
+            if let Some(input_tile) = self.original_tile_sizes.get(&input_ch) {
+                self.validate_tile_size(input_tile, transformation_name);
+            }
+        }
+    }
+
     /// Find the producer node's `parallel_factor` for an output channel.
     /// Returns `None` if no node in the input graph produces this channel
     /// (e.g. a top-level external input).
@@ -1059,6 +1087,7 @@ impl<'a> Downtiler<'a> {
 
 impl<'a> NodeVisitor for Downtiler<'a> {
     fn visit_address_reader(&mut self, node: &nodes::AddressReader) -> Box<dyn std::any::Any> {
+        self.validate_node_tile_sizes(node, "AddressReader");
         let pf = self.get_node_par_factor(node);
         let logical_tile = node.get_tile_size().unwrap();
         let physical_scaled = self.scale_shape(&logical_tile);
@@ -1133,6 +1162,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
     /// node has real `idx`/`seq_len` inputs, so channel adaptation goes through the standard
     /// `begin_visit`/`wire_copy` path instead of `AddressReader`'s input-less manual wiring.
     fn visit_kv_cache_read(&mut self, node: &nodes::KvCacheRead) -> Box<dyn std::any::Any> {
+        self.validate_node_tile_sizes(node, "KvCacheRead");
         let logical_tile = node.get_tile_size().unwrap();
         let physical_scaled = self.scale_shape(&logical_tile);
         let logical_physical_scale = physical_scaled[0].clone() * physical_scaled[1].clone();
@@ -1184,6 +1214,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
     }
 
     fn visit_broadcast(&mut self, node: &nodes::Broadcast) -> Box<dyn std::any::Any> {
+        self.validate_node_tile_sizes(node, "Broadcast");
         let ts = node.get_tile_size()
             .unwrap_or([SymTileDim::Static(1), SymTileDim::Static(1)]);
         let (ctx, mut result) = self.begin_visit(node, ts);
@@ -1196,6 +1227,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
     }
 
     fn visit_bufferize(&mut self, node: &nodes::Bufferize) -> Box<dyn std::any::Any> {
+        self.validate_node_tile_sizes(node, "Bufferize");
         let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
         let cropped = Downtiler::crop_shape(&new_dim);
         let (ctx, mut result) = self.begin_visit(node, cropped.clone());
@@ -1210,6 +1242,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
     }
 
     fn visit_map(&mut self, node: &nodes::Map) -> Box<dyn std::any::Any> {
+        self.validate_node_tile_sizes(node, "Map");
         assert!(node.func.operations.len() == 1);
 
         let old_dim = node.get_tile_size().unwrap();
@@ -1816,6 +1849,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
     }
 
     fn visit_accum_retile(&mut self, node: &nodes::AccumRetile) -> Box<dyn std::any::Any> {
+        self.validate_node_tile_sizes(node, "AccumRetile");
         let tile_size = node.get_tile_size().unwrap();
         let new_dim = self.scale_shape(&tile_size);
         let cropped = Downtiler::crop_shape(&new_dim);
@@ -1863,6 +1897,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
     }
 
     fn visit_accum(&mut self, node: &nodes::Accum) -> Box<dyn std::any::Any> {
+        self.validate_node_tile_sizes(node, "Accum");
         let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
         let cropped = Downtiler::crop_shape(&new_dim);
         assert_eq!(new_dim.len(), node.get_tile_size().unwrap().len() + 2);
@@ -1900,6 +1935,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
     }
 
     fn visit_promote(&mut self, node: &nodes::Promote) -> Box<dyn std::any::Any> {
+        self.validate_node_tile_sizes(node, "Promote");
         let num_old_dims = node.get_tile_size().unwrap().len();
         let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
         let cropped = Downtiler::crop_shape(&new_dim);
@@ -1917,6 +1953,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
     }
 
     fn visit_promote_outer(&mut self, node: &nodes::PromoteOuter) -> Box<dyn std::any::Any> {
+        self.validate_node_tile_sizes(node, "PromoteOuter");
         assert!(node.inputs.len() == 1, "PromoteOuter should have exactly one input at this point");
         let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
         let cropped = Downtiler::crop_shape(&new_dim);
@@ -1938,6 +1975,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
     }
 
     fn visit_inline_outer_end(&mut self, node: &nodes::InlineOuterEnd) -> Box<dyn std::any::Any> {
+        self.validate_node_tile_sizes(node, "InlineOuterEnd");
         assert!(node.inputs.len() == 1, "InlineOuterEnd should have exactly one input at this point");
         let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
         let cropped = Downtiler::crop_shape(&new_dim);
@@ -1959,6 +1997,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
     }
 
     fn visit_address_writer(&mut self, node: &nodes::AddressWriter) -> Box<dyn std::any::Any> {
+        self.validate_node_tile_sizes(node, "AddressWriter");
         let pf = self.get_node_par_factor(node);
         let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
         let cropped = Downtiler::crop_shape(&new_dim);
@@ -1984,6 +2023,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
     }
 
     fn visit_random_address_writer(&mut self, node: &nodes::RandomAddressWriter) -> Box<dyn std::any::Any> {
+        self.validate_node_tile_sizes(node, "RandomAddressWriter");
         let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
         let cropped = Downtiler::crop_shape(&new_dim);
 
@@ -2016,6 +2056,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
     /// `scale_row`/`scale_col` (like [`nodes::RandomAddressWriter`], not a `par_offset` field),
     /// so those are set from the scaled tile dims instead.
     fn visit_kv_cache_write(&mut self, node: &nodes::KvCacheWrite) -> Box<dyn std::any::Any> {
+        self.validate_node_tile_sizes(node, "KvCacheWrite");
         let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
         let cropped = Downtiler::crop_shape(&new_dim);
 
@@ -2050,6 +2091,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
     }
 
     fn visit_flatten(&mut self, node: &nodes::Flatten) -> Box<dyn std::any::Any> {
+        self.validate_node_tile_sizes(node, "Flatten");
         let tile_size = node.get_tile_size().unwrap();
         let new_dim = self.scale_shape(&tile_size);
         let cropped = Downtiler::crop_shape(&new_dim);
@@ -2067,6 +2109,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
     }
 
     fn visit_flatmap_counter(&mut self, node: &nodes::FlatmapCounter) -> Box<dyn std::any::Any> {
+        self.validate_node_tile_sizes(node, "FlatmapCounter");
         let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
         let cropped = Downtiler::crop_shape(&new_dim);
 
@@ -2081,6 +2124,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
     }
 
     fn visit_reshape(&mut self, node: &nodes::Reshape) -> Box<dyn std::any::Any> {
+        self.validate_node_tile_sizes(node, "Reshape");
         assert!(node.split_dims.len() == 1);
         assert!(node.chunk_sizes.len() == 1);
         assert!(node.split_dims[0] == 0, "We don't support higher-rank reshapes yet.");
@@ -2106,6 +2150,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
     }
 
     fn visit_partition(&mut self, node: &nodes::Partition) -> Box<dyn std::any::Any> {
+        self.validate_node_tile_sizes(node, "Partition");
         let old_tile_size = node.get_tile_size().unwrap();
         let scaled = self.scale_shape(&old_tile_size);
         let new_tile_size = Downtiler::crop_shape(&scaled);
@@ -2146,6 +2191,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
     /// [`nodes::StepParallelize`] round-robin operator derives its own output stop-tokens from
     /// `logical_tile_size` (unlike Partition's DAM op, which just forwards data as-is).
     fn visit_step_parallelize(&mut self, node: &nodes::StepParallelize) -> Box<dyn std::any::Any> {
+        self.validate_node_tile_sizes(node, "StepParallelize");
         let old_tile_size = node.get_tile_size().unwrap();
         let scaled = self.scale_shape(&old_tile_size);
         let new_tile_size = Downtiler::crop_shape(&scaled);
@@ -2167,6 +2213,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
     }
 
     fn visit_select_gen(&mut self, node: &nodes::SelectGen) -> Box<dyn std::any::Any> {
+        self.validate_node_tile_sizes(node, "SelectGen");
         let hw_ts = [
             SymTileDim::Static(self.hardware_tile_size),
             SymTileDim::Static(self.hardware_tile_size),
@@ -2185,6 +2232,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
     }
 
     fn visit_meta_data_gen(&mut self, node: &nodes::MetaDataGen) -> Box<dyn std::any::Any> {
+        self.validate_node_tile_sizes(node, "MetaDataGen");
         let downtiled_shape = self.scale_shape(&node.get_tile_size().unwrap());
         let cropped = Downtiler::crop_shape(&downtiled_shape);
 
@@ -2202,6 +2250,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
     }
 
     fn visit_repeat_ref(&mut self, node: &nodes::RepeatRef) -> Box<dyn std::any::Any> {
+        self.validate_node_tile_sizes(node, "RepeatRef");
         let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
         let cropped = Downtiler::crop_shape(&new_dim);
 
@@ -2267,6 +2316,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
     }
 
     fn visit_repeat_static(&mut self, node: &nodes::RepeatStatic) -> Box<dyn std::any::Any> {
+        self.validate_node_tile_sizes(node, "RepeatStatic");
         let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
         let cropped = Downtiler::crop_shape(&new_dim);
 
@@ -2302,6 +2352,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
     }
 
     fn visit_address_reader_ref(&mut self, node: &nodes::AddressReaderRef) -> Box<dyn std::any::Any> {
+        self.validate_node_tile_sizes(node, "AddressReaderRef");
         let pf = self.get_node_par_factor(node);
         let logical_tile = node.get_tile_size().unwrap();
         let physical_scaled = self.scale_shape(&logical_tile);
@@ -2366,6 +2417,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
     }
 
     fn visit_random_address_reader(&mut self, node: &nodes::RandomAddressReader) -> Box<dyn std::any::Any> {
+        self.validate_node_tile_sizes(node, "RandomAddressReader");
         let pf = self.get_node_par_factor(node);
         let new_dim = self.scale_shape(&node.tile_size.clone().unwrap());
         let cropped = Downtiler::crop_shape(&new_dim);
@@ -2409,6 +2461,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
     }
 
     fn visit_retile_streamify(&mut self, node: &nodes::RetileStreamify) -> Box<dyn std::any::Any> {
+        self.validate_node_tile_sizes(node, "RetileStreamify");
         let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
         let cropped = Downtiler::crop_shape(&new_dim);
 
@@ -2444,6 +2497,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
     }
 
     fn visit_reassemble(&mut self, node: &nodes::Reassemble) -> Box<dyn std::any::Any> {
+        self.validate_node_tile_sizes(node, "Reassemble");
         let old_tile_size = node.get_tile_size().unwrap();
         let scaled = self.scale_shape(&old_tile_size);
         let new_tile_size = Downtiler::crop_shape(&scaled);
@@ -2462,6 +2516,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
     }
 
     fn visit_eager_merge(&mut self, node: &EagerMerge) -> Box<dyn std::any::Any> {
+        self.validate_node_tile_sizes(node, "EagerMerge");
         let old_tile_size = node.get_tile_size().unwrap();
         let scaled = self.scale_shape(&old_tile_size);
         let new_tile_size = Downtiler::crop_shape(&scaled);
@@ -2479,6 +2534,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
     }
 
     fn visit_row_wise_append(&mut self, node: &nodes::RowWiseAppend) -> Box<dyn std::any::Any> {
+        self.validate_node_tile_sizes(node, "RowWiseAppend");
         let old_dim = node.get_tile_size().unwrap();
         let new_dim = self.scale_shape(&old_dim);
         let cropped = Downtiler::crop_shape(&new_dim);
@@ -2502,6 +2558,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
     }
 
     fn visit_col_wise_append(&mut self, node: &nodes::ColWiseAppend) -> Box<dyn std::any::Any> {
+        self.validate_node_tile_sizes(node, "ColWiseAppend");
         let old_dim = node.get_tile_size().unwrap();
         let new_dim = self.scale_shape(&old_dim);
         let cropped = Downtiler::crop_shape(&new_dim);
@@ -2525,6 +2582,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
     }
 
     fn visit_printer(&mut self, node: &nodes::Printer) -> Box<dyn std::any::Any> {
+        self.validate_node_tile_sizes(node, "Printer");
         let ts = node.tile_size.as_ref().map(|old| {
             let scaled = self.scale_shape(old);
             Downtiler::crop_shape(&scaled)
@@ -2543,6 +2601,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
     }
 
     fn visit_parallelism_rescale(&mut self, node: &nodes::ParallelismRescale) -> Box<dyn std::any::Any> {
+        self.validate_node_tile_sizes(node, "ParallelismRescale");
         let ts = node.physical_tile_size.as_ref().map(|old| {
             let scaled = self.scale_shape(old);
             Downtiler::crop_shape(&scaled)
