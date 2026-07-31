@@ -38,6 +38,11 @@ def build_graph(seed: int = DEFAULT_SEED) -> MultiDiGraph:
     data = torch.randn(2 * ROWS, COLS)
     step_graph: MultiDiGraph = MultiDiGraph()
     load = address_reader(data, out_shape_tiled=(2, 1), stride=(1, 1))
+    # KNOWN BROKEN as generated: Stream.rank is len(shape)-1, so this rank-2
+    # [1, 2, 1] stream fails the parallelize_rank==3 assert; with rank=2 it
+    # then fails shape[0] % num_consumers (Parallelize splits the OUTER dim,
+    # which the loader pins to 1). A valid program needs the stream reshaped
+    # to [num_consumers, ...] first (see step_tl/tests/test_parallelize.py).
     par = Parallelize(
         step_graph, load, parallelize_rank=3, num_consumers=2, write_back_mu=True
     )

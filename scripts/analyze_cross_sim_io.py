@@ -157,6 +157,15 @@ def load_dfsim_trace(path: Path, ch_to_fpid: dict[int, int],
                     end=bool(msg.get("end", False)),
                     kind="Ref",
                 ))
+            elif kind == "End":
+                # dfsim signals stream end OUT-OF-BAND (Message::End) while
+                # elasticy tags et=1 on the final tile. Record it as an
+                # end-bearing event so check_token_counts sees equivalent
+                # encodings; tile/stop checks filter on kind == "Tile" and
+                # are unaffected.
+                sinks[fpid].dfsim_events.append(TokenEvent(
+                    cycle=tick, st=0, end=True, kind="End",
+                ))
 
 
 def load_step_perf_trace(path: Path, sinks: dict[int, SinkInfo]) -> None:
@@ -259,12 +268,20 @@ def check_token_counts(sink: SinkInfo) -> CheckResult:
     if sink.elasticy_events:
         counts["elasticy"] = sum(1 for e in sink.elasticy_events if e.end)
 
+    # step_perf's AW trace does not encode end-of-stream at all (always 0);
+    # comparing it against the tiled sims' end tokens is meaningless. Drop it
+    # from the comparison when it reports zero but has events.
+    detail_extra = ""
+    if counts.get("step_perf") == 0 and sink.step_perf_events:
+        counts.pop("step_perf")
+        detail_extra = " (step_perf encodes no end tokens; excluded)"
+
     if len(counts) <= 1:
         present = list(counts.keys())[0] if counts else "none"
         return CheckResult("token_count", None,
                            f"need >=2 sources to compare, have: {present}")
 
-    detail = f"end-token counts: {counts}"
+    detail = f"end-token counts: {counts}" + detail_extra
     factor = _downtile_factor(sink.step_perf_shape, sink.tensor_shape_tiled)
     if factor > 1:
         detail += f" (downtile_factor={factor}, direct comparison not applicable)"
@@ -359,9 +376,21 @@ def check_stop_sequence(sink: SinkInfo, rank_offset: int = 2) -> CheckResult:
             f"length mismatch: step_perf={len(sp)}, dfsim={len(df)}",
         )
 
+    # When tile counts are EQUAL (downtile_factor == 1) any dims the
+    # downtiler added to the dfsim stream are inner singletons, which every
+    # tile closes immediately: dfsim st = step_perf st + <added dims> on ALL
+    # tiles (e.g. step_perf [1,1,2] -> dfsim [1,1,2,1,1]: st 0 -> 2). Fall
+    # back to the historical fixed offset (promoted closes only) when the
+    # shapes are unavailable.
+    pre, post = sink.step_perf_shape, sink.tensor_shape_tiled
+    added = (len(post) - len(pre)) if (pre and post) else None
+
     mismatches = []
     for i, (s, d) in enumerate(zip(sp, df)):
-        expected = s + rank_offset if s > 0 else 0
+        if added is not None:
+            expected = s + max(added, 0)
+        else:
+            expected = s + rank_offset if s > 0 else 0
         if d != expected:
             mismatches.append(f"idx={i}: step_perf_st={s} dfsim_st={d} (expected {expected})")
             if len(mismatches) >= 5:
@@ -370,6 +399,39 @@ def check_stop_sequence(sink: SinkInfo, rank_offset: int = 2) -> CheckResult:
     ok = len(mismatches) == 0
     detail = "all match" if ok else "; ".join(mismatches)
     return CheckResult("stop_sequence", ok, detail)
+
+
+def check_elasticy_stop_sequence(sink: SinkInfo) -> CheckResult:
+    """Compare per-tile stop tokens dfsim vs elasticy, element by element.
+
+    Both simulators run on the SAME downtiled graph, so tile order, count,
+    and stop-token levels must match exactly — no rank offset. dfsim encodes
+    end-of-stream as a separate Message::End event while elasticy flags the
+    last tile, so only Tile-kind dfsim events participate.
+    """
+    df = [e.st for e in sink.dfsim_events if e.kind == "Tile"]
+    el = [e.st for e in sink.elasticy_events]
+
+    if not df or not el:
+        missing = "dfsim" if not df else "elasticy"
+        return CheckResult("elasticy_stop_sequence", None,
+                           f"missing {missing} trace")
+    if len(df) != len(el):
+        return CheckResult(
+            "elasticy_stop_sequence", False,
+            f"length mismatch: dfsim={len(df)}, elasticy={len(el)}",
+        )
+
+    mismatches = []
+    for i, (d, e) in enumerate(zip(df, el)):
+        if d != e:
+            mismatches.append(f"idx={i}: dfsim_st={d} elasticy_st={e}")
+            if len(mismatches) >= 5:
+                break
+
+    ok = len(mismatches) == 0
+    detail = f"all {len(df)} tiles match" if ok else "; ".join(mismatches)
+    return CheckResult("elasticy_stop_sequence", ok, detail)
 
 
 def check_shape(sink: SinkInfo, hw_tile: tuple[int, int]) -> CheckResult:
@@ -466,6 +528,7 @@ def run_checks(sinks: dict[int, SinkInfo],
             check_tile_counts(sink),
             check_token_counts(sink),
             check_stop_sequence(sink),
+            check_elasticy_stop_sequence(sink),
             check_shape(sink, hw_tile),
             check_performance(sink),
         ]

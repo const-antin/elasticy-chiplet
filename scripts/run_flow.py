@@ -111,6 +111,46 @@ def step_tl_env() -> dict:
     return {"PYTHONPATH": ":".join(paths + ([existing] if existing else []))}
 
 
+def _on_apple_silicon() -> bool:
+    """True on Apple Silicon hardware, even when running under Rosetta
+    (e.g. an x86_64 conda env), where platform.machine() lies."""
+    if sys.platform != "darwin":
+        return False
+    try:
+        out = subprocess.run(["sysctl", "-n", "hw.optional.arm64"],
+                             capture_output=True, text=True).stdout.strip()
+        return out == "1"
+    except OSError:
+        return False
+
+
+def native_make() -> list[str]:
+    """Command prefix for `make` targeting the Bluespec toolchain.
+
+    The bsc/Bluesim libraries are arm64-only; when the flow runs inside an
+    x86_64 conda env under Rosetta, a bare `make` inherits x86_64 and clang
+    emits x86_64 objects that fail to link ("symbol(s) not found for
+    architecture x86_64"). `arch -arm64` re-execs make natively; it is a
+    no-op when already native.
+    """
+    if _on_apple_silicon():
+        return ["arch", "-arm64", "make"]
+    return ["make"]
+
+
+def pnr_python_env() -> dict:
+    """Make pnr's helper-script invocations use THIS interpreter.
+
+    pnr shells out to `python3` for emit_dfsim_reader_hex.py (honoring the
+    PYTHON env var). The bare `python3` can resolve to an interpreter whose
+    numpy was built for the other architecture (arm64 user-site numpy under
+    an x86_64 Rosetta process), which aborts the dfsim reader-hex/trace
+    generation. sys.executable is arch-consistent by construction and has
+    numpy (the compile stage already needs it).
+    """
+    return {"PYTHON": sys.executable}
+
+
 def stage_compile(program: str, out_dir: Path, seed: int) -> bool:
     """Stage -c: compile STeP program to .pb + .npy."""
     print("\n[stage: compile]")
@@ -201,6 +241,7 @@ def stage_dfsim(out_dir: Path, timeout_secs: int | None = None) -> bool:
         "HWSIM_DF_TRACE": "jsonl",
         "HWSIM_DF_TRACE_FILE": str(trace_file),
         "HWSIM_DF_GRAPH_JSON": str(graph_file),
+        **pnr_python_env(),
     }
     if timeout_secs is not None:
         dfsim_env["HWSIM_DF_SIM_TIMEOUT_SECS"] = str(timeout_secs)
@@ -252,7 +293,7 @@ def stage_pnr(out_dir: Path, dfsim: bool) -> bool:
     if dfsim:
         cmd.append("--dfsim")
 
-    rc = run(cmd, cwd=REPO_ROOT / "hwsim")
+    rc = run(cmd, cwd=REPO_ROOT / "hwsim", env=pnr_python_env())
     return rc == 0
 
 
@@ -330,7 +371,7 @@ def stage_elasticy(out_dir: Path) -> tuple[bool, Path | None]:
     # Phase A: generate instructions.hex
     print("  Phase A: generating instructions.hex")
     rc = run(
-        ["make", "lightning",
+        [*native_make(), "lightning",
          f"TOPFILE={packed_bsv}",
          "TOPMODULE=mkPackedConfigsSmoke"],
         cwd=elasticy_dir,
@@ -342,7 +383,7 @@ def stage_elasticy(out_dir: Path) -> tuple[bool, Path | None]:
     # Phase B: full system simulation — capture output for [AW_TRACE …] parsing
     print("  Phase B: full system simulation")
     rc = run(
-        ["make", "b_sim",
+        [*native_make(), "b_sim",
          "TOPFILE=src/System/ModernHeteroSystem.bsv",
          "TOPMODULE=mkModernHeteroSystemTest"],
         cwd=elasticy_dir,
@@ -455,6 +496,13 @@ def main() -> None:
     if run_all or args.e:
         e_ok, elasticy_log = stage_elasticy(out_dir)
         ok = e_ok and ok
+
+    # When -a runs without -e, reuse the bluesim log saved by a previous -e
+    # run so elasticy checks still participate in the comparison.
+    if elasticy_log is None:
+        saved_log = hwsim_dir(out_dir) / "elasticy_bluesim.log"
+        if saved_log.exists():
+            elasticy_log = saved_log
 
     # Analysis is a reporting stage: run it even when elasticy crashed so
     # the report captures what went wrong.
