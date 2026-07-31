@@ -1,0 +1,1835 @@
+digraph "" {
+	node [label="\N"];
+	LinearOffChipLoad_0	[fillcolor=white,
+		label="LinearOffChipLoad_0
+-------------
+output stream shape:
+[1, 1, 1]
+data type:
+Tile(Float32, (32, 128))",
+		shape=box,
+		style="rounded,filled"];
+	Broadcast_160	[fillcolor=lemonchiffon,
+		label="Broadcast_160
+-------------
+output stream shape:
+[1, 1, 1]
+[1, 1, 1]
+[1, 1, 1]
+data type:
+Tile(Float32, (32, 128))",
+		shape=box,
+		style="rounded,filled"];
+	LinearOffChipLoad_0 -> Broadcast_160	[key=0];
+	"UnaryMap_1 (fn: Pow2)"	[fillcolor=white,
+		label="UnaryMap_1 (fn: Pow2)
+-------------
+output stream shape:
+[1, 1, 1]
+data type:
+Tile(Float32, (32, 128))",
+		shape=box,
+		style="rounded,filled"];
+	"UnaryMap_2 (fn: MulImmediate)"	[fillcolor=white,
+		label="UnaryMap_2 (fn: MulImmediate)
+-------------
+output stream shape:
+[1, 1, 1]
+data type:
+Tile(Float32, (32, 128))",
+		shape=box,
+		style="rounded,filled"];
+	"UnaryMap_1 (fn: Pow2)" -> "UnaryMap_2 (fn: MulImmediate)"	[key=0];
+	"UnaryMap_3 (fn: RowWiseSum)"	[fillcolor=white,
+		label="UnaryMap_3 (fn: RowWiseSum)
+-------------
+output stream shape:
+[1, 1, 1]
+data type:
+Tile(Float32, (32, 1))",
+		shape=box,
+		style="rounded,filled"];
+	"UnaryMap_2 (fn: MulImmediate)" -> "UnaryMap_3 (fn: RowWiseSum)"	[key=0];
+	"UnaryMap_4 (fn: AddImmediate)"	[fillcolor=white,
+		label="UnaryMap_4 (fn: AddImmediate)
+-------------
+output stream shape:
+[1, 1, 1]
+data type:
+Tile(Float32, (32, 1))",
+		shape=box,
+		style="rounded,filled"];
+	"UnaryMap_3 (fn: RowWiseSum)" -> "UnaryMap_4 (fn: AddImmediate)"	[key=0];
+	"UnaryMap_5 (fn: Rsqrt)"	[fillcolor=white,
+		label="UnaryMap_5 (fn: Rsqrt)
+-------------
+output stream shape:
+[1, 1, 1]
+data type:
+Tile(Float32, (32, 1))",
+		shape=box,
+		style="rounded,filled"];
+	"UnaryMap_4 (fn: AddImmediate)" -> "UnaryMap_5 (fn: Rsqrt)"	[key=0];
+	"BinaryMap_6 (fn: Mul)"	[fillcolor=darkcyan,
+		label="BinaryMap_6 (fn: Mul)
+-------------
+output stream shape:
+[1, 1, 1]
+data type:
+Tile(Float32, (32, 128))",
+		shape=box,
+		style="rounded,filled"];
+	"UnaryMap_5 (fn: Rsqrt)" -> "BinaryMap_6 (fn: Mul)"	[key=0];
+	"Flatten_7 (0 D, 1 D)"	[fillcolor=gold,
+		label="Flatten_7 (0 D, 1 D)
+-------------
+output stream shape:
+[1, 1]
+data type:
+Tile(Float32, (32, 128))",
+		shape=box,
+		style="rounded,filled"];
+	"BinaryMap_6 (fn: Mul)" -> "Flatten_7 (0 D, 1 D)"	[key=0];
+	Broadcast_161	[fillcolor=lemonchiffon,
+		label="Broadcast_161
+-------------
+output stream shape:
+[1, 1]
+[1, 1]
+[1, 1]
+data type:
+Tile(Float32, (32, 128))",
+		shape=box,
+		style="rounded,filled"];
+	"Flatten_7 (0 D, 1 D)" -> Broadcast_161	[key=0];
+	RepeatStatic_8	[fillcolor=yellow,
+		label="RepeatStatic_8
+-------------
+output stream shape:
+[1, 1, 8]
+data type:
+Tile(Float32, (32, 128))",
+		shape=box,
+		style="rounded,filled"];
+	"BinaryMap_10 (fn: Matmul)"	[fillcolor=darkcyan,
+		label="BinaryMap_10 (fn: Matmul)
+-------------
+output stream shape:
+[1, 1, 8]
+data type:
+Tile(Float32, (32, 16))",
+		shape=box,
+		style="rounded,filled"];
+	RepeatStatic_8 -> "BinaryMap_10 (fn: Matmul)"	[key=0];
+	"Accum_17 (1 D) (fn: RetileCol)"	[fillcolor=turquoise,
+		label="Accum_17 (1 D) (fn: RetileCol)
+-------------
+output stream shape:
+[1, 1]
+data type:
+Tile(Float32, (32, 128))",
+		shape=box,
+		style="rounded,filled"];
+	"BinaryMap_10 (fn: Matmul)" -> "Accum_17 (1 D) (fn: RetileCol)"	[key=0];
+	LinearOffChipLoad_9	[fillcolor=white,
+		label="LinearOffChipLoad_9
+-------------
+output stream shape:
+[1, 1, 8]
+data type:
+Tile(Float32, (128, 16))",
+		shape=box,
+		style="rounded,filled"];
+	LinearOffChipLoad_9 -> "BinaryMap_10 (fn: Matmul)"	[key=0];
+	RepeatStatic_11	[fillcolor=yellow,
+		label="RepeatStatic_11
+-------------
+output stream shape:
+[1, 1, 8]
+data type:
+Tile(Float32, (32, 128))",
+		shape=box,
+		style="rounded,filled"];
+	"BinaryMap_13 (fn: Matmul)"	[fillcolor=darkcyan,
+		label="BinaryMap_13 (fn: Matmul)
+-------------
+output stream shape:
+[1, 1, 8]
+data type:
+Tile(Float32, (32, 16))",
+		shape=box,
+		style="rounded,filled"];
+	RepeatStatic_11 -> "BinaryMap_13 (fn: Matmul)"	[key=0];
+	"Accum_24 (1 D) (fn: RetileCol)"	[fillcolor=turquoise,
+		label="Accum_24 (1 D) (fn: RetileCol)
+-------------
+output stream shape:
+[1, 1]
+data type:
+Tile(Float32, (32, 128))",
+		shape=box,
+		style="rounded,filled"];
+	"BinaryMap_13 (fn: Matmul)" -> "Accum_24 (1 D) (fn: RetileCol)"	[key=0];
+	LinearOffChipLoad_12	[fillcolor=white,
+		label="LinearOffChipLoad_12
+-------------
+output stream shape:
+[1, 1, 8]
+data type:
+Tile(Float32, (128, 16))",
+		shape=box,
+		style="rounded,filled"];
+	LinearOffChipLoad_12 -> "BinaryMap_13 (fn: Matmul)"	[key=0];
+	RepeatStatic_14	[fillcolor=yellow,
+		label="RepeatStatic_14
+-------------
+output stream shape:
+[1, 1, 8]
+data type:
+Tile(Float32, (32, 128))",
+		shape=box,
+		style="rounded,filled"];
+	"BinaryMap_16 (fn: Matmul)"	[fillcolor=darkcyan,
+		label="BinaryMap_16 (fn: Matmul)
+-------------
+output stream shape:
+[1, 1, 8]
+data type:
+Tile(Float32, (32, 16))",
+		shape=box,
+		style="rounded,filled"];
+	RepeatStatic_14 -> "BinaryMap_16 (fn: Matmul)"	[key=0];
+	"Accum_31 (1 D) (fn: RetileCol)"	[fillcolor=turquoise,
+		label="Accum_31 (1 D) (fn: RetileCol)
+-------------
+output stream shape:
+[1, 1]
+data type:
+Tile(Float32, (32, 128))",
+		shape=box,
+		style="rounded,filled"];
+	"BinaryMap_16 (fn: Matmul)" -> "Accum_31 (1 D) (fn: RetileCol)"	[key=0];
+	LinearOffChipLoad_15	[fillcolor=white,
+		label="LinearOffChipLoad_15
+-------------
+output stream shape:
+[1, 1, 8]
+data type:
+Tile(Float32, (128, 16))",
+		shape=box,
+		style="rounded,filled"];
+	LinearOffChipLoad_15 -> "BinaryMap_16 (fn: Matmul)"	[key=0];
+	RetileStreamify_18	[fillcolor=white,
+		label="RetileStreamify_18
+-------------
+output stream shape:
+[1, 32]
+data type:
+Tile(Float32, (1, 128))",
+		shape=box,
+		style="rounded,filled"];
+	"Accum_17 (1 D) (fn: RetileCol)" -> RetileStreamify_18	[key=0];
+	"ReshapePadStream_19 (0 D) (chunk: 1)"	[fillcolor=gold,
+		label="ReshapePadStream_19 (0 D) (chunk: 1)
+-------------
+output stream shape:
+[1, 32, 1]
+data type:
+Tile(Float32, (1, 128))",
+		shape=box,
+		style="rounded,filled"];
+	RetileStreamify_18 -> "ReshapePadStream_19 (0 D) (chunk: 1)"	[key=0];
+	RetileStreamify_20	[fillcolor=white,
+		label="RetileStreamify_20
+-------------
+output stream shape:
+[1, 32, 8]
+data type:
+Tile(Float32, (1, 16))",
+		shape=box,
+		style="rounded,filled"];
+	"ReshapePadStream_19 (0 D) (chunk: 1)" -> RetileStreamify_20	[key=0];
+	"Accum_21 (1 D) (fn: RetileRow)"	[fillcolor=turquoise,
+		label="Accum_21 (1 D) (fn: RetileRow)
+-------------
+output stream shape:
+[1, 32]
+data type:
+Tile(Float32, (8, 16))",
+		shape=box,
+		style="rounded,filled"];
+	RetileStreamify_20 -> "Accum_21 (1 D) (fn: RetileRow)"	[key=0];
+	"ReshapePadStream_22 (0 D) (chunk: 1)"	[fillcolor=gold,
+		label="ReshapePadStream_22 (0 D) (chunk: 1)
+-------------
+output stream shape:
+[1, 32, 1]
+data type:
+Tile(Float32, (8, 16))",
+		shape=box,
+		style="rounded,filled"];
+	"Accum_21 (1 D) (fn: RetileRow)" -> "ReshapePadStream_22 (0 D) (chunk: 1)"	[key=0];
+	"ReshapePadStream_23 (0 D) (chunk: 1)"	[fillcolor=gold,
+		label="ReshapePadStream_23 (0 D) (chunk: 1)
+-------------
+output stream shape:
+[1, 32, 1, 1]
+data type:
+Tile(Float32, (8, 16))",
+		shape=box,
+		style="rounded,filled"];
+	"ReshapePadStream_22 (0 D) (chunk: 1)" -> "ReshapePadStream_23 (0 D) (chunk: 1)"	[key=0];
+	Broadcast_162	[fillcolor=lemonchiffon,
+		label="Broadcast_162
+-------------
+output stream shape:
+[1, 32, 1, 1]
+[1, 32, 1, 1]
+data type:
+Tile(Float32, (8, 16))",
+		shape=box,
+		style="rounded,filled"];
+	"ReshapePadStream_23 (0 D) (chunk: 1)" -> Broadcast_162	[key=0];
+	RetileStreamify_25	[fillcolor=white,
+		label="RetileStreamify_25
+-------------
+output stream shape:
+[1, 32]
+data type:
+Tile(Float32, (1, 128))",
+		shape=box,
+		style="rounded,filled"];
+	"Accum_24 (1 D) (fn: RetileCol)" -> RetileStreamify_25	[key=0];
+	"ReshapePadStream_26 (0 D) (chunk: 1)"	[fillcolor=gold,
+		label="ReshapePadStream_26 (0 D) (chunk: 1)
+-------------
+output stream shape:
+[1, 32, 1]
+data type:
+Tile(Float32, (1, 128))",
+		shape=box,
+		style="rounded,filled"];
+	RetileStreamify_25 -> "ReshapePadStream_26 (0 D) (chunk: 1)"	[key=0];
+	RetileStreamify_27	[fillcolor=white,
+		label="RetileStreamify_27
+-------------
+output stream shape:
+[1, 32, 8]
+data type:
+Tile(Float32, (1, 16))",
+		shape=box,
+		style="rounded,filled"];
+	"ReshapePadStream_26 (0 D) (chunk: 1)" -> RetileStreamify_27	[key=0];
+	"Accum_28 (1 D) (fn: RetileRow)"	[fillcolor=turquoise,
+		label="Accum_28 (1 D) (fn: RetileRow)
+-------------
+output stream shape:
+[1, 32]
+data type:
+Tile(Float32, (8, 16))",
+		shape=box,
+		style="rounded,filled"];
+	RetileStreamify_27 -> "Accum_28 (1 D) (fn: RetileRow)"	[key=0];
+	"ReshapePadStream_29 (0 D) (chunk: 1)"	[fillcolor=gold,
+		label="ReshapePadStream_29 (0 D) (chunk: 1)
+-------------
+output stream shape:
+[1, 32, 1]
+data type:
+Tile(Float32, (8, 16))",
+		shape=box,
+		style="rounded,filled"];
+	"Accum_28 (1 D) (fn: RetileRow)" -> "ReshapePadStream_29 (0 D) (chunk: 1)"	[key=0];
+	"ReshapePadStream_30 (0 D) (chunk: 1)"	[fillcolor=gold,
+		label="ReshapePadStream_30 (0 D) (chunk: 1)
+-------------
+output stream shape:
+[1, 32, 1, 1]
+data type:
+Tile(Float32, (8, 16))",
+		shape=box,
+		style="rounded,filled"];
+	"ReshapePadStream_29 (0 D) (chunk: 1)" -> "ReshapePadStream_30 (0 D) (chunk: 1)"	[key=0];
+	Broadcast_163	[fillcolor=lemonchiffon,
+		label="Broadcast_163
+-------------
+output stream shape:
+[1, 32, 1, 1]
+[1, 32, 1, 1]
+data type:
+Tile(Float32, (8, 16))",
+		shape=box,
+		style="rounded,filled"];
+	"ReshapePadStream_30 (0 D) (chunk: 1)" -> Broadcast_163	[key=0];
+	RetileStreamify_32	[fillcolor=white,
+		label="RetileStreamify_32
+-------------
+output stream shape:
+[1, 32]
+data type:
+Tile(Float32, (1, 128))",
+		shape=box,
+		style="rounded,filled"];
+	"Accum_31 (1 D) (fn: RetileCol)" -> RetileStreamify_32	[key=0];
+	"ReshapePadStream_33 (0 D) (chunk: 1)"	[fillcolor=gold,
+		label="ReshapePadStream_33 (0 D) (chunk: 1)
+-------------
+output stream shape:
+[1, 32, 1]
+data type:
+Tile(Float32, (1, 128))",
+		shape=box,
+		style="rounded,filled"];
+	RetileStreamify_32 -> "ReshapePadStream_33 (0 D) (chunk: 1)"	[key=0];
+	RetileStreamify_34	[fillcolor=white,
+		label="RetileStreamify_34
+-------------
+output stream shape:
+[1, 32, 8]
+data type:
+Tile(Float32, (1, 16))",
+		shape=box,
+		style="rounded,filled"];
+	"ReshapePadStream_33 (0 D) (chunk: 1)" -> RetileStreamify_34	[key=0];
+	"Accum_35 (1 D) (fn: RetileRow)"	[fillcolor=turquoise,
+		label="Accum_35 (1 D) (fn: RetileRow)
+-------------
+output stream shape:
+[1, 32]
+data type:
+Tile(Float32, (8, 16))",
+		shape=box,
+		style="rounded,filled"];
+	RetileStreamify_34 -> "Accum_35 (1 D) (fn: RetileRow)"	[key=0];
+	"ReshapePadStream_36 (0 D) (chunk: 1)"	[fillcolor=gold,
+		label="ReshapePadStream_36 (0 D) (chunk: 1)
+-------------
+output stream shape:
+[1, 32, 1]
+data type:
+Tile(Float32, (8, 16))",
+		shape=box,
+		style="rounded,filled"];
+	"Accum_35 (1 D) (fn: RetileRow)" -> "ReshapePadStream_36 (0 D) (chunk: 1)"	[key=0];
+	"ReshapePadStream_37 (0 D) (chunk: 1)"	[fillcolor=gold,
+		label="ReshapePadStream_37 (0 D) (chunk: 1)
+-------------
+output stream shape:
+[1, 32, 1, 1]
+data type:
+Tile(Float32, (8, 16))",
+		shape=box,
+		style="rounded,filled"];
+	"ReshapePadStream_36 (0 D) (chunk: 1)" -> "ReshapePadStream_37 (0 D) (chunk: 1)"	[key=0];
+	"Flatten_82 (2 D, 3 D)"	[fillcolor=gold,
+		label="Flatten_82 (2 D, 3 D)
+-------------
+output stream shape:
+[32, 1, 1]
+data type:
+Tile(Float32, (8, 16))",
+		shape=box,
+		style="rounded,filled"];
+	"ReshapePadStream_37 (0 D) (chunk: 1)" -> "Flatten_82 (2 D, 3 D)"	[key=0];
+	"UnaryMap_38 (fn: Pow2)"	[fillcolor=white,
+		label="UnaryMap_38 (fn: Pow2)
+-------------
+output stream shape:
+[1, 32, 1, 1]
+data type:
+Tile(Float32, (8, 16))",
+		shape=box,
+		style="rounded,filled"];
+	"UnaryMap_39 (fn: MulImmediate)"	[fillcolor=white,
+		label="UnaryMap_39 (fn: MulImmediate)
+-------------
+output stream shape:
+[1, 32, 1, 1]
+data type:
+Tile(Float32, (8, 16))",
+		shape=box,
+		style="rounded,filled"];
+	"UnaryMap_38 (fn: Pow2)" -> "UnaryMap_39 (fn: MulImmediate)"	[key=0];
+	"UnaryMap_40 (fn: RowWiseSum)"	[fillcolor=white,
+		label="UnaryMap_40 (fn: RowWiseSum)
+-------------
+output stream shape:
+[1, 32, 1, 1]
+data type:
+Tile(Float32, (8, 1))",
+		shape=box,
+		style="rounded,filled"];
+	"UnaryMap_39 (fn: MulImmediate)" -> "UnaryMap_40 (fn: RowWiseSum)"	[key=0];
+	"UnaryMap_41 (fn: AddImmediate)"	[fillcolor=white,
+		label="UnaryMap_41 (fn: AddImmediate)
+-------------
+output stream shape:
+[1, 32, 1, 1]
+data type:
+Tile(Float32, (8, 1))",
+		shape=box,
+		style="rounded,filled"];
+	"UnaryMap_40 (fn: RowWiseSum)" -> "UnaryMap_41 (fn: AddImmediate)"	[key=0];
+	"UnaryMap_42 (fn: Rsqrt)"	[fillcolor=white,
+		label="UnaryMap_42 (fn: Rsqrt)
+-------------
+output stream shape:
+[1, 32, 1, 1]
+data type:
+Tile(Float32, (8, 1))",
+		shape=box,
+		style="rounded,filled"];
+	"UnaryMap_41 (fn: AddImmediate)" -> "UnaryMap_42 (fn: Rsqrt)"	[key=0];
+	"BinaryMap_43 (fn: Mul)"	[fillcolor=darkcyan,
+		label="BinaryMap_43 (fn: Mul)
+-------------
+output stream shape:
+[1, 32, 1, 1]
+data type:
+Tile(Float32, (8, 16))",
+		shape=box,
+		style="rounded,filled"];
+	"UnaryMap_42 (fn: Rsqrt)" -> "BinaryMap_43 (fn: Mul)"	[key=0];
+	Broadcast_164	[fillcolor=lemonchiffon,
+		label="Broadcast_164
+-------------
+output stream shape:
+[1, 32, 1, 1]
+[1, 32, 1, 1]
+data type:
+Tile(Float32, (8, 16))",
+		shape=box,
+		style="rounded,filled"];
+	"BinaryMap_43 (fn: Mul)" -> Broadcast_164	[key=0];
+	"UnaryMap_44 (fn: Pow2)"	[fillcolor=white,
+		label="UnaryMap_44 (fn: Pow2)
+-------------
+output stream shape:
+[1, 32, 1, 1]
+data type:
+Tile(Float32, (8, 16))",
+		shape=box,
+		style="rounded,filled"];
+	"UnaryMap_45 (fn: MulImmediate)"	[fillcolor=white,
+		label="UnaryMap_45 (fn: MulImmediate)
+-------------
+output stream shape:
+[1, 32, 1, 1]
+data type:
+Tile(Float32, (8, 16))",
+		shape=box,
+		style="rounded,filled"];
+	"UnaryMap_44 (fn: Pow2)" -> "UnaryMap_45 (fn: MulImmediate)"	[key=0];
+	"UnaryMap_46 (fn: RowWiseSum)"	[fillcolor=white,
+		label="UnaryMap_46 (fn: RowWiseSum)
+-------------
+output stream shape:
+[1, 32, 1, 1]
+data type:
+Tile(Float32, (8, 1))",
+		shape=box,
+		style="rounded,filled"];
+	"UnaryMap_45 (fn: MulImmediate)" -> "UnaryMap_46 (fn: RowWiseSum)"	[key=0];
+	"UnaryMap_47 (fn: AddImmediate)"	[fillcolor=white,
+		label="UnaryMap_47 (fn: AddImmediate)
+-------------
+output stream shape:
+[1, 32, 1, 1]
+data type:
+Tile(Float32, (8, 1))",
+		shape=box,
+		style="rounded,filled"];
+	"UnaryMap_46 (fn: RowWiseSum)" -> "UnaryMap_47 (fn: AddImmediate)"	[key=0];
+	"UnaryMap_48 (fn: Rsqrt)"	[fillcolor=white,
+		label="UnaryMap_48 (fn: Rsqrt)
+-------------
+output stream shape:
+[1, 32, 1, 1]
+data type:
+Tile(Float32, (8, 1))",
+		shape=box,
+		style="rounded,filled"];
+	"UnaryMap_47 (fn: AddImmediate)" -> "UnaryMap_48 (fn: Rsqrt)"	[key=0];
+	"BinaryMap_49 (fn: Mul)"	[fillcolor=darkcyan,
+		label="BinaryMap_49 (fn: Mul)
+-------------
+output stream shape:
+[1, 32, 1, 1]
+data type:
+Tile(Float32, (8, 16))",
+		shape=box,
+		style="rounded,filled"];
+	"UnaryMap_48 (fn: Rsqrt)" -> "BinaryMap_49 (fn: Mul)"	[key=0];
+	Broadcast_165	[fillcolor=lemonchiffon,
+		label="Broadcast_165
+-------------
+output stream shape:
+[1, 32, 1, 1]
+[1, 32, 1, 1]
+data type:
+Tile(Float32, (8, 16))",
+		shape=box,
+		style="rounded,filled"];
+	"BinaryMap_49 (fn: Mul)" -> Broadcast_165	[key=0];
+	RetileStreamify_50	[fillcolor=white,
+		label="RetileStreamify_50
+-------------
+output stream shape:
+[1, 32, 1, 2]
+data type:
+Tile(Float32, (8, 8))",
+		shape=box,
+		style="rounded,filled"];
+	"Flatten_51 (0 D, 3 D)"	[fillcolor=gold,
+		label="Flatten_51 (0 D, 3 D)
+-------------
+output stream shape:
+[64]
+data type:
+Tile(Float32, (8, 8))",
+		shape=box,
+		style="rounded,filled"];
+	RetileStreamify_50 -> "Flatten_51 (0 D, 3 D)"	[key=0];
+	"Parallelize_52 (0 D)"	[fillcolor=white,
+		label="Parallelize_52 (0 D)
+-------------
+output stream shape:
+[32]
+[32]
+data type:
+Tile(Float32, (8, 8))",
+		shape=box,
+		style="rounded,filled"];
+	"Flatten_51 (0 D, 3 D)" -> "Parallelize_52 (0 D)"	[key=0];
+	"UnaryMap_53 (fn: MulImmediate)"	[fillcolor=white,
+		label="UnaryMap_53 (fn: MulImmediate)
+-------------
+output stream shape:
+[32]
+data type:
+Tile(Float32, (8, 8))",
+		shape=box,
+		style="rounded,filled"];
+	"Parallelize_52 (0 D)" -> "UnaryMap_53 (fn: MulImmediate)"	[key=0];
+	"StaticReassemble_54 (0 D)"	[fillcolor=white,
+		label="StaticReassemble_54 (0 D)
+-------------
+output stream shape:
+[64]
+data type:
+Tile(Float32, (8, 8))",
+		shape=box,
+		style="rounded,filled"];
+	"Parallelize_52 (0 D)" -> "StaticReassemble_54 (0 D)"	[key=0];
+	"UnaryMap_53 (fn: MulImmediate)" -> "StaticReassemble_54 (0 D)"	[key=0];
+	"ReshapePadStream_55 (0 D) (chunk: 2)"	[fillcolor=gold,
+		label="ReshapePadStream_55 (0 D) (chunk: 2)
+-------------
+output stream shape:
+[32, 2]
+data type:
+Tile(Float32, (8, 8))",
+		shape=box,
+		style="rounded,filled"];
+	"StaticReassemble_54 (0 D)" -> "ReshapePadStream_55 (0 D) (chunk: 2)"	[key=0];
+	"Accum_56 (1 D) (fn: RetileCol)"	[fillcolor=turquoise,
+		label="Accum_56 (1 D) (fn: RetileCol)
+-------------
+output stream shape:
+[32]
+data type:
+Tile(Float32, (8, 16))",
+		shape=box,
+		style="rounded,filled"];
+	"ReshapePadStream_55 (0 D) (chunk: 2)" -> "Accum_56 (1 D) (fn: RetileCol)"	[key=0];
+	"ReshapePadStream_57 (0 D) (chunk: 1)"	[fillcolor=gold,
+		label="ReshapePadStream_57 (0 D) (chunk: 1)
+-------------
+output stream shape:
+[32, 1]
+data type:
+Tile(Float32, (8, 16))",
+		shape=box,
+		style="rounded,filled"];
+	"Accum_56 (1 D) (fn: RetileCol)" -> "ReshapePadStream_57 (0 D) (chunk: 1)"	[key=0];
+	"ReshapePadStream_58 (0 D) (chunk: 1)"	[fillcolor=gold,
+		label="ReshapePadStream_58 (0 D) (chunk: 1)
+-------------
+output stream shape:
+[32, 1, 1]
+data type:
+Tile(Float32, (8, 16))",
+		shape=box,
+		style="rounded,filled"];
+	"ReshapePadStream_57 (0 D) (chunk: 1)" -> "ReshapePadStream_58 (0 D) (chunk: 1)"	[key=0];
+	PromoteOuter_59	[fillcolor=white,
+		label="PromoteOuter_59
+-------------
+output stream shape:
+[1, 32, 1, 1]
+data type:
+Tile(Float32, (8, 16))",
+		shape=box,
+		style="rounded,filled"];
+	"ReshapePadStream_58 (0 D) (chunk: 1)" -> PromoteOuter_59	[key=0];
+	"BinaryMap_74 (fn: Mul)"	[fillcolor=darkcyan,
+		label="BinaryMap_74 (fn: Mul)
+-------------
+output stream shape:
+[1, 32, 1, 1]
+data type:
+Tile(Float32, (8, 16))",
+		shape=box,
+		style="rounded,filled"];
+	PromoteOuter_59 -> "BinaryMap_74 (fn: Mul)"	[key=0];
+	RetileStreamify_60	[fillcolor=white,
+		label="RetileStreamify_60
+-------------
+output stream shape:
+[1, 32, 1, 2]
+data type:
+Tile(Float32, (8, 8))",
+		shape=box,
+		style="rounded,filled"];
+	"Flatten_61 (0 D, 3 D)"	[fillcolor=gold,
+		label="Flatten_61 (0 D, 3 D)
+-------------
+output stream shape:
+[64]
+data type:
+Tile(Float32, (8, 8))",
+		shape=box,
+		style="rounded,filled"];
+	RetileStreamify_60 -> "Flatten_61 (0 D, 3 D)"	[key=0];
+	"Parallelize_62 (0 D)"	[fillcolor=white,
+		label="Parallelize_62 (0 D)
+-------------
+output stream shape:
+[32]
+[32]
+data type:
+Tile(Float32, (8, 8))",
+		shape=box,
+		style="rounded,filled"];
+	"Flatten_61 (0 D, 3 D)" -> "Parallelize_62 (0 D)"	[key=0];
+	"UnaryMap_63 (fn: MulImmediate)"	[fillcolor=white,
+		label="UnaryMap_63 (fn: MulImmediate)
+-------------
+output stream shape:
+[32]
+data type:
+Tile(Float32, (8, 8))",
+		shape=box,
+		style="rounded,filled"];
+	"Parallelize_62 (0 D)" -> "UnaryMap_63 (fn: MulImmediate)"	[key=0];
+	"StaticReassemble_64 (0 D)"	[fillcolor=white,
+		label="StaticReassemble_64 (0 D)
+-------------
+output stream shape:
+[64]
+data type:
+Tile(Float32, (8, 8))",
+		shape=box,
+		style="rounded,filled"];
+	"Parallelize_62 (0 D)" -> "StaticReassemble_64 (0 D)"	[key=0];
+	"UnaryMap_63 (fn: MulImmediate)" -> "StaticReassemble_64 (0 D)"	[key=0];
+	"ReshapePadStream_65 (0 D) (chunk: 2)"	[fillcolor=gold,
+		label="ReshapePadStream_65 (0 D) (chunk: 2)
+-------------
+output stream shape:
+[32, 2]
+data type:
+Tile(Float32, (8, 8))",
+		shape=box,
+		style="rounded,filled"];
+	"StaticReassemble_64 (0 D)" -> "ReshapePadStream_65 (0 D) (chunk: 2)"	[key=0];
+	"Accum_66 (1 D) (fn: RetileCol)"	[fillcolor=turquoise,
+		label="Accum_66 (1 D) (fn: RetileCol)
+-------------
+output stream shape:
+[32]
+data type:
+Tile(Float32, (8, 16))",
+		shape=box,
+		style="rounded,filled"];
+	"ReshapePadStream_65 (0 D) (chunk: 2)" -> "Accum_66 (1 D) (fn: RetileCol)"	[key=0];
+	"ReshapePadStream_67 (0 D) (chunk: 1)"	[fillcolor=gold,
+		label="ReshapePadStream_67 (0 D) (chunk: 1)
+-------------
+output stream shape:
+[32, 1]
+data type:
+Tile(Float32, (8, 16))",
+		shape=box,
+		style="rounded,filled"];
+	"Accum_66 (1 D) (fn: RetileCol)" -> "ReshapePadStream_67 (0 D) (chunk: 1)"	[key=0];
+	"ReshapePadStream_68 (0 D) (chunk: 1)"	[fillcolor=gold,
+		label="ReshapePadStream_68 (0 D) (chunk: 1)
+-------------
+output stream shape:
+[32, 1, 1]
+data type:
+Tile(Float32, (8, 16))",
+		shape=box,
+		style="rounded,filled"];
+	"ReshapePadStream_67 (0 D) (chunk: 1)" -> "ReshapePadStream_68 (0 D) (chunk: 1)"	[key=0];
+	PromoteOuter_69	[fillcolor=white,
+		label="PromoteOuter_69
+-------------
+output stream shape:
+[1, 32, 1, 1]
+data type:
+Tile(Float32, (8, 16))",
+		shape=box,
+		style="rounded,filled"];
+	"ReshapePadStream_68 (0 D) (chunk: 1)" -> PromoteOuter_69	[key=0];
+	"BinaryMap_75 (fn: Mul)"	[fillcolor=darkcyan,
+		label="BinaryMap_75 (fn: Mul)
+-------------
+output stream shape:
+[1, 32, 1, 1]
+data type:
+Tile(Float32, (8, 16))",
+		shape=box,
+		style="rounded,filled"];
+	PromoteOuter_69 -> "BinaryMap_75 (fn: Mul)"	[key=0];
+	"BinaryMap_71 (fn: Mul)"	[fillcolor=darkcyan,
+		label="BinaryMap_71 (fn: Mul)
+-------------
+output stream shape:
+[1, 32, 1, 1]
+data type:
+Tile(Float32, (8, 16))",
+		shape=box,
+		style="rounded,filled"];
+	"BinaryMap_76 (fn: Add)"	[fillcolor=darkcyan,
+		label="BinaryMap_76 (fn: Add)
+-------------
+output stream shape:
+[1, 32, 1, 1]
+data type:
+Tile(Float32, (8, 16))",
+		shape=box,
+		style="rounded,filled"];
+	"BinaryMap_71 (fn: Mul)" -> "BinaryMap_76 (fn: Add)"	[key=0];
+	LinearOffChipLoad_70	[fillcolor=white,
+		label="LinearOffChipLoad_70
+-------------
+output stream shape:
+[1, 32, 1, 1]
+data type:
+Tile(Float32, (1, 16))",
+		shape=box,
+		style="rounded,filled"];
+	Broadcast_166	[fillcolor=lemonchiffon,
+		label="Broadcast_166
+-------------
+output stream shape:
+[1, 32, 1, 1]
+[1, 32, 1, 1]
+data type:
+Tile(Float32, (1, 16))",
+		shape=box,
+		style="rounded,filled"];
+	LinearOffChipLoad_70 -> Broadcast_166	[key=0];
+	"BinaryMap_72 (fn: Mul)"	[fillcolor=darkcyan,
+		label="BinaryMap_72 (fn: Mul)
+-------------
+output stream shape:
+[1, 32, 1, 1]
+data type:
+Tile(Float32, (8, 16))",
+		shape=box,
+		style="rounded,filled"];
+	"BinaryMap_77 (fn: Add)"	[fillcolor=darkcyan,
+		label="BinaryMap_77 (fn: Add)
+-------------
+output stream shape:
+[1, 32, 1, 1]
+data type:
+Tile(Float32, (8, 16))",
+		shape=box,
+		style="rounded,filled"];
+	"BinaryMap_72 (fn: Mul)" -> "BinaryMap_77 (fn: Add)"	[key=0];
+	"BinaryMap_74 (fn: Mul)" -> "BinaryMap_76 (fn: Add)"	[key=0];
+	LinearOffChipLoad_73	[fillcolor=white,
+		label="LinearOffChipLoad_73
+-------------
+output stream shape:
+[1, 32, 1, 1]
+data type:
+Tile(Float32, (1, 16))",
+		shape=box,
+		style="rounded,filled"];
+	Broadcast_167	[fillcolor=lemonchiffon,
+		label="Broadcast_167
+-------------
+output stream shape:
+[1, 32, 1, 1]
+[1, 32, 1, 1]
+data type:
+Tile(Float32, (1, 16))",
+		shape=box,
+		style="rounded,filled"];
+	LinearOffChipLoad_73 -> Broadcast_167	[key=0];
+	"BinaryMap_75 (fn: Mul)" -> "BinaryMap_77 (fn: Add)"	[key=0];
+	"Flatten_78 (2 D, 3 D)"	[fillcolor=gold,
+		label="Flatten_78 (2 D, 3 D)
+-------------
+output stream shape:
+[32, 1, 1]
+data type:
+Tile(Float32, (8, 16))",
+		shape=box,
+		style="rounded,filled"];
+	"BinaryMap_76 (fn: Add)" -> "Flatten_78 (2 D, 3 D)"	[key=0];
+	"Flatten_80 (2 D, 3 D)"	[fillcolor=gold,
+		label="Flatten_80 (2 D, 3 D)
+-------------
+output stream shape:
+[32, 1, 1]
+data type:
+Tile(Float32, (8, 16))",
+		shape=box,
+		style="rounded,filled"];
+	"BinaryMap_77 (fn: Add)" -> "Flatten_80 (2 D, 3 D)"	[key=0];
+	"Flatten_79 (0 D, 1 D)"	[fillcolor=gold,
+		label="Flatten_79 (0 D, 1 D)
+-------------
+output stream shape:
+[32, 1]
+data type:
+Tile(Float32, (8, 16))",
+		shape=box,
+		style="rounded,filled"];
+	"Flatten_78 (2 D, 3 D)" -> "Flatten_79 (0 D, 1 D)"	[key=0];
+	PromoteOuter_84	[fillcolor=white,
+		label="PromoteOuter_84
+-------------
+output stream shape:
+[1, 32, 1]
+data type:
+Tile(Float32, (8, 16))",
+		shape=box,
+		style="rounded,filled"];
+	"Flatten_79 (0 D, 1 D)" -> PromoteOuter_84	[key=0];
+	"Flatten_81 (0 D, 1 D)"	[fillcolor=gold,
+		label="Flatten_81 (0 D, 1 D)
+-------------
+output stream shape:
+[32, 1]
+data type:
+Tile(Float32, (8, 16))",
+		shape=box,
+		style="rounded,filled"];
+	"Flatten_80 (2 D, 3 D)" -> "Flatten_81 (0 D, 1 D)"	[key=0];
+	PromoteOuter_85	[fillcolor=white,
+		label="PromoteOuter_85
+-------------
+output stream shape:
+[1, 32, 1]
+data type:
+Tile(Float32, (8, 16))",
+		shape=box,
+		style="rounded,filled"];
+	"Flatten_81 (0 D, 1 D)" -> PromoteOuter_85	[key=0];
+	"Flatten_83 (0 D, 1 D)"	[fillcolor=gold,
+		label="Flatten_83 (0 D, 1 D)
+-------------
+output stream shape:
+[32, 1]
+data type:
+Tile(Float32, (8, 16))",
+		shape=box,
+		style="rounded,filled"];
+	"Flatten_82 (2 D, 3 D)" -> "Flatten_83 (0 D, 1 D)"	[key=0];
+	PromoteOuter_86	[fillcolor=white,
+		label="PromoteOuter_86
+-------------
+output stream shape:
+[1, 32, 1]
+data type:
+Tile(Float32, (8, 16))",
+		shape=box,
+		style="rounded,filled"];
+	"Flatten_83 (0 D, 1 D)" -> PromoteOuter_86	[key=0];
+	RetileStreamify_87	[fillcolor=white,
+		label="RetileStreamify_87
+-------------
+output stream shape:
+[1, 32, 8]
+data type:
+Tile(Float32, (1, 16))",
+		shape=box,
+		style="rounded,filled"];
+	PromoteOuter_84 -> RetileStreamify_87	[key=0];
+	RetileStreamify_88	[fillcolor=white,
+		label="RetileStreamify_88
+-------------
+output stream shape:
+[1, 32, 8]
+data type:
+Tile(Float32, (1, 16))",
+		shape=box,
+		style="rounded,filled"];
+	PromoteOuter_85 -> RetileStreamify_88	[key=0];
+	RetileStreamify_89	[fillcolor=white,
+		label="RetileStreamify_89
+-------------
+output stream shape:
+[1, 32, 8]
+data type:
+Tile(Float32, (1, 16))",
+		shape=box,
+		style="rounded,filled"];
+	PromoteOuter_86 -> RetileStreamify_89	[key=0];
+	"Flatten_93 (1 D, 2 D)"	[fillcolor=gold,
+		label="Flatten_93 (1 D, 2 D)
+-------------
+output stream shape:
+[32, 8]
+data type:
+Tile(Float32, (1, 16))",
+		shape=box,
+		style="rounded,filled"];
+	RetileStreamify_87 -> "Flatten_93 (1 D, 2 D)"	[key=0];
+	"Flatten_94 (1 D, 2 D)"	[fillcolor=gold,
+		label="Flatten_94 (1 D, 2 D)
+-------------
+output stream shape:
+[32, 8]
+data type:
+Tile(Float32, (1, 16))",
+		shape=box,
+		style="rounded,filled"];
+	RetileStreamify_88 -> "Flatten_94 (1 D, 2 D)"	[key=0];
+	"Flatten_95 (1 D, 2 D)"	[fillcolor=gold,
+		label="Flatten_95 (1 D, 2 D)
+-------------
+output stream shape:
+[32, 8]
+data type:
+Tile(Float32, (1, 16))",
+		shape=box,
+		style="rounded,filled"];
+	RetileStreamify_89 -> "Flatten_95 (1 D, 2 D)"	[key=0];
+	RepeatRef_133	[fillcolor=white,
+		label="RepeatRef_133
+-------------
+output stream shape:
+[32, 8, 'CacheRe...']
+data type:
+Tile(Float32, (1, 16))",
+		shape=box,
+		style="rounded,filled"];
+	"Flatten_93 (1 D, 2 D)" -> RepeatRef_133	[key=0];
+	"Flatten_108 (0 D, 1 D)"	[fillcolor=gold,
+		label="Flatten_108 (0 D, 1 D)
+-------------
+output stream shape:
+[256]
+data type:
+Tile(Float32, (1, 16))",
+		shape=box,
+		style="rounded,filled"];
+	"Flatten_94 (1 D, 2 D)" -> "Flatten_108 (0 D, 1 D)"	[key=0];
+	"Flatten_124 (0 D, 1 D)"	[fillcolor=gold,
+		label="Flatten_124 (0 D, 1 D)
+-------------
+output stream shape:
+[256]
+data type:
+Tile(Float32, (1, 16))",
+		shape=box,
+		style="rounded,filled"];
+	"Flatten_95 (1 D, 2 D)" -> "Flatten_124 (0 D, 1 D)"	[key=0];
+	MetadataGen_90	[fillcolor=white,
+		label="MetadataGen_90
+-------------
+output stream shape:
+[1, 32]
+data type:
+Tile(Uint64, (1, 1))",
+		shape=box,
+		style="rounded,filled"];
+	"Flatten_96 (0 D, 1 D)"	[fillcolor=gold,
+		label="Flatten_96 (0 D, 1 D)
+-------------
+output stream shape:
+[32]
+data type:
+Tile(Uint64, (1, 1))",
+		shape=box,
+		style="rounded,filled"];
+	MetadataGen_90 -> "Flatten_96 (0 D, 1 D)"	[key=0];
+	Broadcast_168	[fillcolor=lemonchiffon,
+		label="Broadcast_168
+-------------
+output stream shape:
+[32]
+[32]
+[32]
+data type:
+Tile(Uint64, (1, 1))",
+		shape=box,
+		style="rounded,filled"];
+	"Flatten_96 (0 D, 1 D)" -> Broadcast_168	[key=0];
+	MetadataGen_91	[fillcolor=white,
+		label="MetadataGen_91
+-------------
+output stream shape:
+[1, 32]
+data type:
+Tile(Uint64, (1, 1))",
+		shape=box,
+		style="rounded,filled"];
+	"Flatten_97 (0 D, 1 D)"	[fillcolor=gold,
+		label="Flatten_97 (0 D, 1 D)
+-------------
+output stream shape:
+[32]
+data type:
+Tile(Uint64, (1, 1))",
+		shape=box,
+		style="rounded,filled"];
+	MetadataGen_91 -> "Flatten_97 (0 D, 1 D)"	[key=0];
+	Broadcast_169	[fillcolor=lemonchiffon,
+		label="Broadcast_169
+-------------
+output stream shape:
+[32]
+[32]
+[32]
+data type:
+Tile(Uint64, (1, 1))",
+		shape=box,
+		style="rounded,filled"];
+	"Flatten_97 (0 D, 1 D)" -> Broadcast_169	[key=0];
+	MetadataGen_92	[fillcolor=white,
+		label="MetadataGen_92
+-------------
+output stream shape:
+[1, 32]
+data type:
+Tile(Uint64, (1, 1))",
+		shape=box,
+		style="rounded,filled"];
+	"Flatten_98 (0 D, 1 D)"	[fillcolor=gold,
+		label="Flatten_98 (0 D, 1 D)
+-------------
+output stream shape:
+[32]
+data type:
+Tile(Uint64, (1, 1))",
+		shape=box,
+		style="rounded,filled"];
+	MetadataGen_92 -> "Flatten_98 (0 D, 1 D)"	[key=0];
+	Broadcast_170	[fillcolor=lemonchiffon,
+		label="Broadcast_170
+-------------
+output stream shape:
+[32]
+[32]
+data type:
+Tile(Uint64, (1, 1))",
+		shape=box,
+		style="rounded,filled"];
+	"Flatten_98 (0 D, 1 D)" -> Broadcast_170	[key=0];
+	RepeatStatic_99	[fillcolor=yellow,
+		label="RepeatStatic_99
+-------------
+output stream shape:
+[32, 8]
+data type:
+Tile(Uint64, (1, 1))",
+		shape=box,
+		style="rounded,filled"];
+	Broadcast_171	[fillcolor=lemonchiffon,
+		label="Broadcast_171
+-------------
+output stream shape:
+[32, 8]
+[32, 8]
+data type:
+Tile(Uint64, (1, 1))",
+		shape=box,
+		style="rounded,filled"];
+	RepeatStatic_99 -> Broadcast_171	[key=0];
+	RepeatStatic_100	[fillcolor=yellow,
+		label="RepeatStatic_100
+-------------
+output stream shape:
+[32, 8]
+data type:
+Tile(Uint64, (1, 1))",
+		shape=box,
+		style="rounded,filled"];
+	Broadcast_172	[fillcolor=lemonchiffon,
+		label="Broadcast_172
+-------------
+output stream shape:
+[32, 8]
+[32, 8]
+[32, 8]
+[32, 8]
+data type:
+Tile(Uint64, (1, 1))",
+		shape=box,
+		style="rounded,filled"];
+	RepeatStatic_100 -> Broadcast_172	[key=0];
+	CacheReadAddrGen_101	[fillcolor=white,
+		label="CacheReadAddrGen_101
+-------------
+output stream shape:
+[32, 8, 'CacheRe...']
+data type:
+Tile(Uint64, (1, 1))",
+		shape=box,
+		style="rounded,filled"];
+	RandomOffChipLoad_102	[fillcolor=white,
+		label="RandomOffChipLoad_102
+-------------
+output stream shape:
+[32, 8, 'CacheRe...']
+data type:
+Tile(Float32, (32, 16))",
+		shape=box,
+		style="rounded,filled"];
+	CacheReadAddrGen_101 -> RandomOffChipLoad_102	[key=0];
+	"FlatPartition_104 (0 D)"	[fillcolor=lightcoral,
+		label="FlatPartition_104 (0 D)
+-------------
+output stream shape:
+['FilterL...']
+['FilterL...']
+data type:
+Tile(Float32, (32, 16))",
+		shape=box,
+		style="rounded,filled"];
+	RandomOffChipLoad_102 -> "FlatPartition_104 (0 D)"	[key=0];
+	FilterLastTile_103	[fillcolor=white,
+		label="FilterLastTile_103
+-------------
+output stream shape:
+[32, 8, 'CacheRe...']
+data type:
+MultiHot(total_n=2)",
+		shape=box,
+		style="rounded,filled"];
+	Broadcast_173	[fillcolor=lemonchiffon,
+		label="Broadcast_173
+-------------
+output stream shape:
+[32, 8, 'CacheRe...']
+[32, 8, 'CacheRe...']
+data type:
+MultiHot(total_n=2)",
+		shape=box,
+		style="rounded,filled"];
+	FilterLastTile_103 -> Broadcast_173	[key=0];
+	"BinaryMap_107 (fn: SetOffset)"	[fillcolor=darkcyan,
+		label="BinaryMap_107 (fn: SetOffset)
+-------------
+output stream shape:
+['FilterL...']
+data type:
+Tile(Float32, (32, 16))",
+		shape=box,
+		style="rounded,filled"];
+	"FlatPartition_104 (0 D)" -> "BinaryMap_107 (fn: SetOffset)"	[key=0];
+	"FlatReassemble_111 (0 D)"	[fillcolor=indianred,
+		label="FlatReassemble_111 (0 D)
+-------------
+output stream shape:
+[32, 8, 'CacheRe...', 1]
+data type:
+Tile(Float32, (32, 16))",
+		shape=box,
+		style="rounded,filled"];
+	"FlatPartition_104 (0 D)" -> "FlatReassemble_111 (0 D)"	[key=0];
+	RepeatStatic_105	[fillcolor=yellow,
+		label="RepeatStatic_105
+-------------
+output stream shape:
+[32, 8]
+data type:
+Tile(Uint64, (1, 1))",
+		shape=box,
+		style="rounded,filled"];
+	"Flatten_106 (0 D, 1 D)"	[fillcolor=gold,
+		label="Flatten_106 (0 D, 1 D)
+-------------
+output stream shape:
+[256]
+data type:
+Tile(Uint64, (1, 1))",
+		shape=box,
+		style="rounded,filled"];
+	RepeatStatic_105 -> "Flatten_106 (0 D, 1 D)"	[key=0];
+	"Flatten_106 (0 D, 1 D)" -> "BinaryMap_107 (fn: SetOffset)"	[key=0];
+	"BinaryMap_109 (fn: RowWiseAppend)"	[fillcolor=darkcyan,
+		label="BinaryMap_109 (fn: RowWiseAppend)
+-------------
+output stream shape:
+['FilterL...']
+data type:
+Tile(Float32, (32, 16))",
+		shape=box,
+		style="rounded,filled"];
+	"BinaryMap_107 (fn: SetOffset)" -> "BinaryMap_109 (fn: RowWiseAppend)"	[key=0];
+	"Flatten_108 (0 D, 1 D)" -> "BinaryMap_109 (fn: RowWiseAppend)"	[key=0];
+	Broadcast_110	[fillcolor=lemonchiffon,
+		label="Broadcast_110
+-------------
+output stream shape:
+['FilterL...']
+['FilterL...']
+data type:
+Tile(Float32, (32, 16))",
+		shape=box,
+		style="rounded,filled"];
+	"BinaryMap_109 (fn: RowWiseAppend)" -> Broadcast_110	[key=0];
+	Broadcast_110 -> "FlatReassemble_111 (0 D)"	[key=0];
+	Broadcast_115	[fillcolor=lemonchiffon,
+		label="Broadcast_115
+-------------
+output stream shape:
+['FilterL...']
+data type:
+Tile(Float32, (32, 16))",
+		shape=box,
+		style="rounded,filled"];
+	Broadcast_110 -> Broadcast_115	[key=0];
+	"Flatten_112 (0 D, 1 D)"	[fillcolor=gold,
+		label="Flatten_112 (0 D, 1 D)
+-------------
+output stream shape:
+[32, 8, 'CacheRe...']
+data type:
+Tile(Float32, (32, 16))",
+		shape=box,
+		style="rounded,filled"];
+	"FlatReassemble_111 (0 D)" -> "Flatten_112 (0 D, 1 D)"	[key=0];
+	Broadcast_174	[fillcolor=lemonchiffon,
+		label="Broadcast_174
+-------------
+output stream shape:
+[32, 8, 'CacheRe...']
+[32, 8, 'CacheRe...']
+data type:
+Tile(Float32, (32, 16))",
+		shape=box,
+		style="rounded,filled"];
+	"Flatten_112 (0 D, 1 D)" -> Broadcast_174	[key=0];
+	"BinaryMap_113 (fn: CacheWriteAddrGen)"	[fillcolor=darkcyan,
+		label="BinaryMap_113 (fn: CacheWriteAddrGen)
+-------------
+output stream shape:
+[32]
+data type:
+Tile(Uint64, (1, 1))",
+		shape=box,
+		style="rounded,filled"];
+	RepeatStatic_114	[fillcolor=yellow,
+		label="RepeatStatic_114
+-------------
+output stream shape:
+[32, 8]
+data type:
+Tile(Uint64, (1, 1))",
+		shape=box,
+		style="rounded,filled"];
+	"BinaryMap_113 (fn: CacheWriteAddrGen)" -> RepeatStatic_114	[key=0];
+	RandomOffChipStore_116	[fillcolor=white,
+		label="RandomOffChipStore_116
+-------------
+output stream shape:
+[32, 8]
+data type:
+Bool",
+		shape=box,
+		style="rounded,filled"];
+	RepeatStatic_114 -> RandomOffChipStore_116	[key=0];
+	Broadcast_115 -> RandomOffChipStore_116	[key=0];
+	CacheReadAddrGen_117	[fillcolor=white,
+		label="CacheReadAddrGen_117
+-------------
+output stream shape:
+[32, 8, 'CacheRe...']
+data type:
+Tile(Uint64, (1, 1))",
+		shape=box,
+		style="rounded,filled"];
+	RandomOffChipLoad_118	[fillcolor=white,
+		label="RandomOffChipLoad_118
+-------------
+output stream shape:
+[32, 8, 'CacheRe...']
+data type:
+Tile(Float32, (16, 32))",
+		shape=box,
+		style="rounded,filled"];
+	CacheReadAddrGen_117 -> RandomOffChipLoad_118	[key=0];
+	"FlatPartition_120 (0 D)"	[fillcolor=lightcoral,
+		label="FlatPartition_120 (0 D)
+-------------
+output stream shape:
+['FilterL...']
+['FilterL...']
+data type:
+Tile(Float32, (16, 32))",
+		shape=box,
+		style="rounded,filled"];
+	RandomOffChipLoad_118 -> "FlatPartition_120 (0 D)"	[key=0];
+	FilterLastTile_119	[fillcolor=white,
+		label="FilterLastTile_119
+-------------
+output stream shape:
+[32, 8, 'CacheRe...']
+data type:
+MultiHot(total_n=2)",
+		shape=box,
+		style="rounded,filled"];
+	Broadcast_175	[fillcolor=lemonchiffon,
+		label="Broadcast_175
+-------------
+output stream shape:
+[32, 8, 'CacheRe...']
+[32, 8, 'CacheRe...']
+data type:
+MultiHot(total_n=2)",
+		shape=box,
+		style="rounded,filled"];
+	FilterLastTile_119 -> Broadcast_175	[key=0];
+	"BinaryMap_123 (fn: SetOffset)"	[fillcolor=darkcyan,
+		label="BinaryMap_123 (fn: SetOffset)
+-------------
+output stream shape:
+['FilterL...']
+data type:
+Tile(Float32, (16, 32))",
+		shape=box,
+		style="rounded,filled"];
+	"FlatPartition_120 (0 D)" -> "BinaryMap_123 (fn: SetOffset)"	[key=0];
+	"FlatReassemble_127 (0 D)"	[fillcolor=indianred,
+		label="FlatReassemble_127 (0 D)
+-------------
+output stream shape:
+[32, 8, 'CacheRe...', 1]
+data type:
+Tile(Float32, (16, 32))",
+		shape=box,
+		style="rounded,filled"];
+	"FlatPartition_120 (0 D)" -> "FlatReassemble_127 (0 D)"	[key=0];
+	RepeatStatic_121	[fillcolor=yellow,
+		label="RepeatStatic_121
+-------------
+output stream shape:
+[32, 8]
+data type:
+Tile(Uint64, (1, 1))",
+		shape=box,
+		style="rounded,filled"];
+	"Flatten_122 (0 D, 1 D)"	[fillcolor=gold,
+		label="Flatten_122 (0 D, 1 D)
+-------------
+output stream shape:
+[256]
+data type:
+Tile(Uint64, (1, 1))",
+		shape=box,
+		style="rounded,filled"];
+	RepeatStatic_121 -> "Flatten_122 (0 D, 1 D)"	[key=0];
+	"Flatten_122 (0 D, 1 D)" -> "BinaryMap_123 (fn: SetOffset)"	[key=0];
+	"BinaryMap_125 (fn: ColWiseAppend)"	[fillcolor=darkcyan,
+		label="BinaryMap_125 (fn: ColWiseAppend)
+-------------
+output stream shape:
+['FilterL...']
+data type:
+Tile(Float32, (16, 32))",
+		shape=box,
+		style="rounded,filled"];
+	"BinaryMap_123 (fn: SetOffset)" -> "BinaryMap_125 (fn: ColWiseAppend)"	[key=0];
+	"Flatten_124 (0 D, 1 D)" -> "BinaryMap_125 (fn: ColWiseAppend)"	[key=0];
+	Broadcast_126	[fillcolor=lemonchiffon,
+		label="Broadcast_126
+-------------
+output stream shape:
+['FilterL...']
+['FilterL...']
+data type:
+Tile(Float32, (16, 32))",
+		shape=box,
+		style="rounded,filled"];
+	"BinaryMap_125 (fn: ColWiseAppend)" -> Broadcast_126	[key=0];
+	Broadcast_126 -> "FlatReassemble_127 (0 D)"	[key=0];
+	Broadcast_131	[fillcolor=lemonchiffon,
+		label="Broadcast_131
+-------------
+output stream shape:
+['FilterL...']
+data type:
+Tile(Float32, (16, 32))",
+		shape=box,
+		style="rounded,filled"];
+	Broadcast_126 -> Broadcast_131	[key=0];
+	"Flatten_128 (0 D, 1 D)"	[fillcolor=gold,
+		label="Flatten_128 (0 D, 1 D)
+-------------
+output stream shape:
+[32, 8, 'CacheRe...']
+data type:
+Tile(Float32, (16, 32))",
+		shape=box,
+		style="rounded,filled"];
+	"FlatReassemble_127 (0 D)" -> "Flatten_128 (0 D, 1 D)"	[key=0];
+	"BinaryMapAccum_136 (fn: Matmul(transposed=True))"	[fillcolor=darkcyan,
+		label="BinaryMapAccum_136 (fn: Matmul(transposed=True))
+-------------
+output stream shape:
+[32, 8]
+data type:
+Tile(Float32, (1, 16))",
+		shape=box,
+		style="rounded,filled"];
+	"Flatten_128 (0 D, 1 D)" -> "BinaryMapAccum_136 (fn: Matmul(transposed=True))"	[key=0];
+	"BinaryMap_129 (fn: CacheWriteAddrGen)"	[fillcolor=darkcyan,
+		label="BinaryMap_129 (fn: CacheWriteAddrGen)
+-------------
+output stream shape:
+[32]
+data type:
+Tile(Uint64, (1, 1))",
+		shape=box,
+		style="rounded,filled"];
+	RepeatStatic_130	[fillcolor=yellow,
+		label="RepeatStatic_130
+-------------
+output stream shape:
+[32, 8]
+data type:
+Tile(Uint64, (1, 1))",
+		shape=box,
+		style="rounded,filled"];
+	"BinaryMap_129 (fn: CacheWriteAddrGen)" -> RepeatStatic_130	[key=0];
+	RandomOffChipStore_132	[fillcolor=white,
+		label="RandomOffChipStore_132
+-------------
+output stream shape:
+[32, 8]
+data type:
+Bool",
+		shape=box,
+		style="rounded,filled"];
+	RepeatStatic_130 -> RandomOffChipStore_132	[key=0];
+	Broadcast_131 -> RandomOffChipStore_132	[key=0];
+	"BinaryMap_134 (fn: Matmul)"	[fillcolor=darkcyan,
+		label="BinaryMap_134 (fn: Matmul)
+-------------
+output stream shape:
+[32, 8, 'CacheRe...']
+data type:
+Tile(Float32, (1, 32))",
+		shape=box,
+		style="rounded,filled"];
+	RepeatRef_133 -> "BinaryMap_134 (fn: Matmul)"	[key=0];
+	"UnaryMap_135 (fn: Exp)"	[fillcolor=white,
+		label="UnaryMap_135 (fn: Exp)
+-------------
+output stream shape:
+[32, 8, 'CacheRe...']
+data type:
+Tile(Float32, (1, 32))",
+		shape=box,
+		style="rounded,filled"];
+	"BinaryMap_134 (fn: Matmul)" -> "UnaryMap_135 (fn: Exp)"	[key=0];
+	Broadcast_176	[fillcolor=lemonchiffon,
+		label="Broadcast_176
+-------------
+output stream shape:
+[32, 8, 'CacheRe...']
+[32, 8, 'CacheRe...']
+data type:
+Tile(Float32, (1, 32))",
+		shape=box,
+		style="rounded,filled"];
+	"UnaryMap_135 (fn: Exp)" -> Broadcast_176	[key=0];
+	"BinaryMap_139 (fn: Div)"	[fillcolor=darkcyan,
+		label="BinaryMap_139 (fn: Div)
+-------------
+output stream shape:
+[32, 8]
+data type:
+Tile(Float32, (1, 16))",
+		shape=box,
+		style="rounded,filled"];
+	"BinaryMapAccum_136 (fn: Matmul(transposed=True))" -> "BinaryMap_139 (fn: Div)"	[key=0];
+	"Accum_137 (1 D) (fn: Add)"	[fillcolor=turquoise,
+		label="Accum_137 (1 D) (fn: Add)
+-------------
+output stream shape:
+[32, 8]
+data type:
+Tile(Float32, (1, 32))",
+		shape=box,
+		style="rounded,filled"];
+	"UnaryMap_138 (fn: RowWiseSum)"	[fillcolor=white,
+		label="UnaryMap_138 (fn: RowWiseSum)
+-------------
+output stream shape:
+[32, 8]
+data type:
+Tile(Float32, (1, 1))",
+		shape=box,
+		style="rounded,filled"];
+	"Accum_137 (1 D) (fn: Add)" -> "UnaryMap_138 (fn: RowWiseSum)"	[key=0];
+	"UnaryMap_138 (fn: RowWiseSum)" -> "BinaryMap_139 (fn: Div)"	[key=0];
+	RetileStreamify_140	[fillcolor=white,
+		label="RetileStreamify_140
+-------------
+output stream shape:
+[32, 8]
+data type:
+Tile(Float32, (1, 16))",
+		shape=box,
+		style="rounded,filled"];
+	"BinaryMap_139 (fn: Div)" -> RetileStreamify_140	[key=0];
+	"Accum_141 (1 D) (fn: RetileCol)"	[fillcolor=turquoise,
+		label="Accum_141 (1 D) (fn: RetileCol)
+-------------
+output stream shape:
+[32]
+data type:
+Tile(Float32, (1, 128))",
+		shape=box,
+		style="rounded,filled"];
+	RetileStreamify_140 -> "Accum_141 (1 D) (fn: RetileCol)"	[key=0];
+	"ReshapePadStream_142 (0 D) (chunk: 32)"	[fillcolor=gold,
+		label="ReshapePadStream_142 (0 D) (chunk: 32)
+-------------
+output stream shape:
+[1, 32]
+data type:
+Tile(Float32, (1, 128))",
+		shape=box,
+		style="rounded,filled"];
+	"Accum_141 (1 D) (fn: RetileCol)" -> "ReshapePadStream_142 (0 D) (chunk: 32)"	[key=0];
+	"Accum_143 (1 D) (fn: RetileRow)"	[fillcolor=turquoise,
+		label="Accum_143 (1 D) (fn: RetileRow)
+-------------
+output stream shape:
+[1]
+data type:
+Tile(Float32, (32, 128))",
+		shape=box,
+		style="rounded,filled"];
+	"ReshapePadStream_142 (0 D) (chunk: 32)" -> "Accum_143 (1 D) (fn: RetileRow)"	[key=0];
+	RepeatStatic_144	[fillcolor=yellow,
+		label="RepeatStatic_144
+-------------
+output stream shape:
+[1, 2]
+data type:
+Tile(Float32, (32, 128))",
+		shape=box,
+		style="rounded,filled"];
+	"Accum_143 (1 D) (fn: RetileRow)" -> RepeatStatic_144	[key=0];
+	"BinaryMap_147 (fn: Matmul)"	[fillcolor=darkcyan,
+		label="BinaryMap_147 (fn: Matmul)
+-------------
+output stream shape:
+[1, 2]
+data type:
+Tile(Float32, (32, 64))",
+		shape=box,
+		style="rounded,filled"];
+	RepeatStatic_144 -> "BinaryMap_147 (fn: Matmul)"	[key=0];
+	LinearOffChipLoad_145	[fillcolor=white,
+		label="LinearOffChipLoad_145
+-------------
+output stream shape:
+[1, 1, 2]
+data type:
+Tile(Float32, (128, 64))",
+		shape=box,
+		style="rounded,filled"];
+	"Flatten_146 (1 D, 2 D)"	[fillcolor=gold,
+		label="Flatten_146 (1 D, 2 D)
+-------------
+output stream shape:
+[1, 2]
+data type:
+Tile(Float32, (128, 64))",
+		shape=box,
+		style="rounded,filled"];
+	LinearOffChipLoad_145 -> "Flatten_146 (1 D, 2 D)"	[key=0];
+	"Flatten_146 (1 D, 2 D)" -> "BinaryMap_147 (fn: Matmul)"	[key=0];
+	"Accum_148 (1 D) (fn: RetileCol)"	[fillcolor=turquoise,
+		label="Accum_148 (1 D) (fn: RetileCol)
+-------------
+output stream shape:
+[1]
+data type:
+Tile(Float32, (32, 128))",
+		shape=box,
+		style="rounded,filled"];
+	"BinaryMap_147 (fn: Matmul)" -> "Accum_148 (1 D) (fn: RetileCol)"	[key=0];
+	"BinaryMap_150 (fn: Add)"	[fillcolor=darkcyan,
+		label="BinaryMap_150 (fn: Add)
+-------------
+output stream shape:
+[1]
+data type:
+Tile(Float32, (32, 128))",
+		shape=box,
+		style="rounded,filled"];
+	"Accum_148 (1 D) (fn: RetileCol)" -> "BinaryMap_150 (fn: Add)"	[key=0];
+	"Flatten_149 (0 D, 2 D)"	[fillcolor=gold,
+		label="Flatten_149 (0 D, 2 D)
+-------------
+output stream shape:
+[1]
+data type:
+Tile(Float32, (32, 128))",
+		shape=box,
+		style="rounded,filled"];
+	"Flatten_149 (0 D, 2 D)" -> "BinaryMap_150 (fn: Add)"	[key=0];
+	Broadcast_177	[fillcolor=lemonchiffon,
+		label="Broadcast_177
+-------------
+output stream shape:
+[1]
+[1]
+data type:
+Tile(Float32, (32, 128))",
+		shape=box,
+		style="rounded,filled"];
+	"BinaryMap_150 (fn: Add)" -> Broadcast_177	[key=0];
+	"UnaryMap_151 (fn: Pow2)"	[fillcolor=white,
+		label="UnaryMap_151 (fn: Pow2)
+-------------
+output stream shape:
+[1]
+data type:
+Tile(Float32, (32, 128))",
+		shape=box,
+		style="rounded,filled"];
+	"UnaryMap_152 (fn: MulImmediate)"	[fillcolor=white,
+		label="UnaryMap_152 (fn: MulImmediate)
+-------------
+output stream shape:
+[1]
+data type:
+Tile(Float32, (32, 128))",
+		shape=box,
+		style="rounded,filled"];
+	"UnaryMap_151 (fn: Pow2)" -> "UnaryMap_152 (fn: MulImmediate)"	[key=0];
+	"UnaryMap_153 (fn: RowWiseSum)"	[fillcolor=white,
+		label="UnaryMap_153 (fn: RowWiseSum)
+-------------
+output stream shape:
+[1]
+data type:
+Tile(Float32, (32, 1))",
+		shape=box,
+		style="rounded,filled"];
+	"UnaryMap_152 (fn: MulImmediate)" -> "UnaryMap_153 (fn: RowWiseSum)"	[key=0];
+	"UnaryMap_154 (fn: AddImmediate)"	[fillcolor=white,
+		label="UnaryMap_154 (fn: AddImmediate)
+-------------
+output stream shape:
+[1]
+data type:
+Tile(Float32, (32, 1))",
+		shape=box,
+		style="rounded,filled"];
+	"UnaryMap_153 (fn: RowWiseSum)" -> "UnaryMap_154 (fn: AddImmediate)"	[key=0];
+	"UnaryMap_155 (fn: Rsqrt)"	[fillcolor=white,
+		label="UnaryMap_155 (fn: Rsqrt)
+-------------
+output stream shape:
+[1]
+data type:
+Tile(Float32, (32, 1))",
+		shape=box,
+		style="rounded,filled"];
+	"UnaryMap_154 (fn: AddImmediate)" -> "UnaryMap_155 (fn: Rsqrt)"	[key=0];
+	"BinaryMap_156 (fn: Mul)"	[fillcolor=darkcyan,
+		label="BinaryMap_156 (fn: Mul)
+-------------
+output stream shape:
+[1]
+data type:
+Tile(Float32, (32, 128))",
+		shape=box,
+		style="rounded,filled"];
+	"UnaryMap_155 (fn: Rsqrt)" -> "BinaryMap_156 (fn: Mul)"	[key=0];
+	"Reshape_157 (0 D) (chunk: 1)"	[fillcolor=white,
+		label="Reshape_157 (0 D) (chunk: 1)
+-------------
+output stream shape:
+[1, 1]
+data type:
+Tile(Float32, (32, 128))",
+		shape=box,
+		style="rounded,filled"];
+	"BinaryMap_156 (fn: Mul)" -> "Reshape_157 (0 D) (chunk: 1)"	[key=0];
+	"Reshape_158 (1 D) (chunk: 1)"	[fillcolor=white,
+		label="Reshape_158 (1 D) (chunk: 1)
+-------------
+output stream shape:
+[1, 1, 1]
+data type:
+Tile(Float32, (32, 128))",
+		shape=box,
+		style="rounded,filled"];
+	"Reshape_157 (0 D) (chunk: 1)" -> "Reshape_158 (1 D) (chunk: 1)"	[key=0];
+	OffChipStore_159	[fillcolor=darkgray,
+		label=OffChipStore_159,
+		shape=box,
+		style="rounded,filled"];
+	"Reshape_158 (1 D) (chunk: 1)" -> OffChipStore_159	[key=0];
+	Broadcast_160 -> "UnaryMap_1 (fn: Pow2)"	[key=0];
+	Broadcast_160 -> "BinaryMap_6 (fn: Mul)"	[key=0];
+	Broadcast_160 -> "Flatten_149 (0 D, 2 D)"	[key=0];
+	Broadcast_161 -> RepeatStatic_8	[key=0];
+	Broadcast_161 -> RepeatStatic_11	[key=0];
+	Broadcast_161 -> RepeatStatic_14	[key=0];
+	Broadcast_162 -> "UnaryMap_38 (fn: Pow2)"	[key=0];
+	Broadcast_162 -> "BinaryMap_43 (fn: Mul)"	[key=0];
+	Broadcast_163 -> "UnaryMap_44 (fn: Pow2)"	[key=0];
+	Broadcast_163 -> "BinaryMap_49 (fn: Mul)"	[key=0];
+	Broadcast_164 -> RetileStreamify_50	[key=0];
+	Broadcast_164 -> "BinaryMap_71 (fn: Mul)"	[key=0];
+	Broadcast_165 -> RetileStreamify_60	[key=0];
+	Broadcast_165 -> "BinaryMap_72 (fn: Mul)"	[key=0];
+	Broadcast_166 -> "BinaryMap_71 (fn: Mul)"	[key=0];
+	Broadcast_166 -> "BinaryMap_72 (fn: Mul)"	[key=0];
+	Broadcast_167 -> "BinaryMap_74 (fn: Mul)"	[key=0];
+	Broadcast_167 -> "BinaryMap_75 (fn: Mul)"	[key=0];
+	Broadcast_168 -> RepeatStatic_99	[key=0];
+	Broadcast_168 -> "BinaryMap_113 (fn: CacheWriteAddrGen)"	[key=0];
+	Broadcast_168 -> "BinaryMap_129 (fn: CacheWriteAddrGen)"	[key=0];
+	Broadcast_169 -> RepeatStatic_100	[key=0];
+	Broadcast_169 -> "BinaryMap_113 (fn: CacheWriteAddrGen)"	[key=0];
+	Broadcast_169 -> "BinaryMap_129 (fn: CacheWriteAddrGen)"	[key=0];
+	Broadcast_170 -> RepeatStatic_105	[key=0];
+	Broadcast_170 -> RepeatStatic_121	[key=0];
+	Broadcast_171 -> CacheReadAddrGen_101	[key=0];
+	Broadcast_171 -> CacheReadAddrGen_117	[key=0];
+	Broadcast_172 -> CacheReadAddrGen_101	[key=0];
+	Broadcast_172 -> FilterLastTile_103	[key=0];
+	Broadcast_172 -> CacheReadAddrGen_117	[key=0];
+	Broadcast_172 -> FilterLastTile_119	[key=0];
+	Broadcast_173 -> "FlatPartition_104 (0 D)"	[key=0];
+	Broadcast_173 -> "FlatReassemble_111 (0 D)"	[key=0];
+	Broadcast_174 -> RepeatRef_133	[key=0];
+	Broadcast_174 -> "BinaryMap_134 (fn: Matmul)"	[key=0];
+	Broadcast_175 -> "FlatPartition_120 (0 D)"	[key=0];
+	Broadcast_175 -> "FlatReassemble_127 (0 D)"	[key=0];
+	Broadcast_176 -> "BinaryMapAccum_136 (fn: Matmul(transposed=True))"	[key=0];
+	Broadcast_176 -> "Accum_137 (1 D) (fn: Add)"	[key=0];
+	Broadcast_177 -> "UnaryMap_151 (fn: Pow2)"	[key=0];
+	Broadcast_177 -> "BinaryMap_156 (fn: Mul)"	[key=0];
+}
