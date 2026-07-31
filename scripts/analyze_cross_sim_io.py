@@ -388,21 +388,27 @@ def check_shape(sink: SinkInfo, hw_tile: tuple[int, int]) -> CheckResult:
 
 
 def check_performance(sink: SinkInfo) -> CheckResult:
-    """Flag >10x drift between simulator cycle counts per sink."""
+    """Flag >10x drift between simulator cycle counts per sink.
+
+    Sources with a single event are excluded: their span is 1 by
+    construction (e.g. step_perf models a whole tensor write as one
+    untiled event), so comparing them against a tiled simulator's
+    multi-cycle span always reports spurious drift.
+    """
     ranges: dict[str, tuple[int, int]] = {}
     for name, events in [
         ("step_perf", sink.step_perf_events),
         ("dfsim", sink.dfsim_events),
         ("elasticy", sink.elasticy_events),
     ]:
-        if events:
+        if len(events) >= 2:
             cycles = [e.cycle for e in events]
             ranges[name] = (min(cycles), max(cycles))
 
     if len(ranges) <= 1:
         present = list(ranges.keys())[0] if ranges else "none"
         return CheckResult("performance", None,
-                           f"need >=2 sources to compare, have: {present}")
+                           f"need >=2 multi-event sources to compare, have: {present}")
 
     spans = {k: v[1] - v[0] + 1 for k, v in ranges.items()}
     vals = list(spans.values())
