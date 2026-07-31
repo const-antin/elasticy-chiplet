@@ -51,9 +51,10 @@ def write_in(path, tiles):
             f.write(f"{w:010x}\n")
 
 def run_oracle(tiles, ar, reduces):
-    # BSV accum_rank N maps to buffer.rs accum_rank N+1 (see accum_oracle.py
-    # ACCUM_RANK CONVENTION). The oracle expects the buffer.rs value.
-    orc = acc.AccumOracle(ar + 1, reduces)
+    # BSV and buffer.rs now share the accum_rank convention (drain at
+    # st >= ar-1; see accum_oracle.py ACCUM_RANK CONVENTION), so the
+    # config value is passed to the oracle unchanged.
+    orc = acc.AccumOracle(ar, reduces)
     for t in tiles:
         orc.accum_ingest(t)
         if t.et == 1:
@@ -68,12 +69,12 @@ def write_exp(path, out):
 
 # (name, shape, accum_rank, reduces_t_st)
 # Distinct axis sizes so the output COUNT uniquely identifies which axis the
-# accumulator collapsed (BSV ar=N runs oracle at ar=N+1, collapsing the
-# level-N axis):
+# accumulator collapsed (ar=N drains at st >= N-1, collapsing the
+# level-(N-1) axis):
 #   shape [3,4,5,2] (outer->inner), N=120:
-#     ar=2 -> oracle ar=3 -> collapse size-5 axis -> 24
-#     ar=3 -> oracle ar=4 -> collapse size-4 axis -> 30
-#     ar=4 -> oracle ar=5 -> collapse size-3 axis -> 40
+#     ar=2 -> drain at st>=1 -> collapse size-2 axis -> 60
+#     ar=3 -> drain at st>=2 -> collapse size-5 axis -> 24
+#     ar=4 -> drain at st>=3 -> collapse size-4 axis -> 30
 CASES = [
     ("d3452_ar2", [3, 4, 5, 2], 2, True),
     ("d3452_ar3", [3, 4, 5, 2], 3, True),

@@ -776,15 +776,20 @@ module mkBSV_PMU#(
 
     function StopToken effectiveEvictRank() = isValid(rg_priority) ? unpack(truncate(pack(fromMaybe(0, rg_priority)))) : rg_rank;
 
-    // NON-PARALLEL accumulator boundaries. An accumulator configured with
-    // accum_rank=ar fills while st < ar, rewinds the sub-piece cursor at
-    // st >= ar-1, and drains (finalizes) at st >= ar. This matches the
-    // buffer.rs oracle at oracle_ar = ar+1 (accum_oracle.py convention:
-    // drain_at = max(oracle_ar-1, 1), subpiece_at = max(drain_at-1, 0)).
+    // NON-PARALLEL accumulator boundaries, mirroring dfsim accum_ingest
+    // (buffer.rs): the CONFIGURED accum_rank is one above the stop-token
+    // levels being compared. drain_at = max(ar-1, 1) (finalize + emit
+    // st-1), subpiece_at = drain_at-1 (rewind the RMW cursor). The same
+    // config value feeds both dfsim and this PMU (downtiler emits it
+    // once), so the thresholds MUST match dfsim's or the two simulators
+    // fold different levels: with the old drain-at-ar convention an
+    // op_accum PMU (rank=2, accum_rank=4) never saw its st=3 group
+    // closes and RMW-collapsed the whole stream into one group (GH
+    // batch regression: elasticy wrote 4 tiles where dfsim wrote 16).
     // Scoped to the non-parallel path; parallel (PmuThenScatter) accum
     // uses `ar` directly for its drain threshold.
-    function StopToken npDrain(StopToken ar) = ar;         // drain when st >= ar (oracle drain_at = ar)
-    function StopToken npSub(StopToken ar)   = (ar >= 1) ? (ar - 1) : 0; // sub-piece rewind at st >= ar-1
+    function StopToken npDrain(StopToken ar) = (ar >= 2) ? (ar - 1) : 1; // dfsim drain_at
+    function StopToken npSub(StopToken ar)   = (ar >= 3) ? (ar - 2) : 0; // dfsim subpiece_at
 
     // ================================================================
     // Store tile

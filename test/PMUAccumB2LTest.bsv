@@ -1455,11 +1455,14 @@ module mkPMUAccumB2L_twoStageTest(Empty);
         parallel: tagged Valid ParallelConfig { n: 4, m: 2, rows_per_mgroup: 2, cols_per_chunk: 1, mode: Blocked_To_Linear },
         accum_reduces_t_st_level: False, token_promotes_t_st_level: False
     };
-    // config_12 exact
+    // config_12 exact. accum_rank is the IR/dfsim value (4): since the
+    // npDrain/npSub unification the BSV PMU interprets accum_rank exactly
+    // like dfsim accum_ingest (drain at st >= ar-1 = 3), so the old
+    // "exported minus 1" value of 3 would drain one level early here.
     ReconfigurableMemoryUnitConfig cfg2 = tagged Tag_Bufferize BufferizeConfig {
         passthrough: False,
         rank: 2, data_input_idx: 2, token_input_idx: 0, token_output_idx: 0, data_output_idx: 1,
-        storage_limit: 510, evict_priority: tagged Valid 4, accum_rank: tagged Valid 3,
+        storage_limit: 510, evict_priority: tagged Valid 4, accum_rank: tagged Valid 4,
         repeat_cfg: RepeatConfig { count: 0, rank: 2, promotes: False },
         parallel: tagged Invalid,
         accum_reduces_t_st_level: True, token_promotes_t_st_level: False
@@ -2102,19 +2105,19 @@ endmodule
 // Per-case top modules (gen_accum_cases.py: [3,4,5,2] -> in=120; counts vary).
 module mkAccumNP_d3452_ar2(Empty);
     Empty _e <- mkAccumNonParReplay("test/acc_d3452_ar2_in.hex", 119,
-                                    "test/acc_d3452_ar2_exp.hex", 24, 2, True);
+                                    "test/acc_d3452_ar2_exp.hex", 60, 2, True);
 endmodule
 module mkAccumNP_d3452_ar3(Empty);
     Empty _e <- mkAccumNonParReplay("test/acc_d3452_ar3_in.hex", 119,
-                                    "test/acc_d3452_ar3_exp.hex", 30, 3, True);
+                                    "test/acc_d3452_ar3_exp.hex", 24, 3, True);
 endmodule
 module mkAccumNP_d3452_ar4(Empty);
     Empty _e <- mkAccumNonParReplay("test/acc_d3452_ar4_in.hex", 119,
-                                    "test/acc_d3452_ar4_exp.hex", 40, 4, True);
+                                    "test/acc_d3452_ar4_exp.hex", 30, 4, True);
 endmodule
 module mkAccumNP_d3452_ar3_nored(Empty);
     Empty _e <- mkAccumNonParReplay("test/acc_d3452_ar3_nored_in.hex", 119,
-                                    "test/acc_d3452_ar3_nored_exp.hex", 30, 3, False);
+                                    "test/acc_d3452_ar3_nored_exp.hex", 24, 3, False);
 endmodule
 
 // ============================================================================
@@ -2327,10 +2330,11 @@ endmodule
 // (configs 12-15, e.g. write_config id 13 at (5,4)) -- the residual final-
 // terminator mismatch after the GH #7 fixes.
 //
-// Config copied verbatim: rank=2, storage_limit=10, accum_rank=3 (dfsim IR
-// ar=4, exported minus 1), evict_priority=4, accum_reduces_t_st_level=True,
-// no parallel, repeat count 0, token in/out port 0 (self-loop), data in/out
-// port 1.
+// Config: rank=2, storage_limit=10, accum_rank=4 (the dfsim IR value; since
+// the npDrain/npSub unification the BSV PMU interprets accum_rank exactly
+// like dfsim accum_ingest, so no "exported minus 1" compensation applies),
+// evict_priority=4, accum_reduces_t_st_level=True, no parallel, repeat
+// count 0, token in/out port 0 (self-loop), data in/out port 1.
 //
 // Input (from the bsim trace, scatter PMU -> lane buffer): 16 tiles,
 // st=[0,1]*7,0 and a final st=6 tile carrying et=1.
@@ -2371,7 +2375,7 @@ module mkPMUAccumNPLaneBufTest(Empty);
         data_output_idx: 1,
         storage_limit: 10,
         evict_priority: tagged Valid 4,
-        accum_rank: tagged Valid 3,
+        accum_rank: tagged Valid 4,
         repeat_cfg: RepeatConfig { count: 0, rank: 2, promotes: False },
         parallel: tagged Invalid,
         accum_reduces_t_st_level: True,

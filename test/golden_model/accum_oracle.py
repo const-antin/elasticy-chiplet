@@ -8,13 +8,15 @@ EXACT expected output (count, stop tokens, end token) and compare to the BSV
 PMU. No hand-derived expectations.
 
 ACCUM_RANK CONVENTION (important):
-  buffer.rs and the BSV PMU implement the SAME accumulator semantics, but the
-  codegen emits accum_rank values one HIGHER when targeting buffer.rs than when
-  targeting BSV (see buffer.rs accum_ingest doc: "accum_rank=2 matches the old
-  sim behavior of accum_rank=1"). So a BSV config of accum_rank=N corresponds
-  to buffer.rs accum_rank=N+1. To model a BSV PMU with this oracle, pass
-  (BSV_config_accum_rank + 1) as the `ar` argument.
-    e.g. config_12 has BSV accum_rank=3  ->  run this oracle with ar=4.
+  The downtiler emits ONE accum_rank value per Bufferize node and BOTH
+  consumers (buffer.rs dfsim and the BSV PMU) read it directly, so they must
+  interpret it identically: drain at st >= max(ar-1, 1), sub-piece rewind at
+  st >= drain_at-1 (buffer.rs accum_ingest). The BSV PMU's npDrain/npSub
+  mirror exactly this since the op_accum off-by-one fix; to model a BSV PMU
+  with this oracle, pass the config accum_rank UNCHANGED as `ar`.
+  (Historically BSV drained at st >= ar, one level higher than dfsim, and
+  this oracle was invoked at BSV_ar + 1 to compensate. That convention is
+  gone: same value in, same behavior out.)
 
 Trace format (test/c10_trace.hex): one tile per line, 10 hex digits =
   scalar[15:0] st[7:0] et[7:0] t_st[7:0]
