@@ -3109,11 +3109,10 @@ impl<'a> Downtiler<'a> {
 
             let buf_loop = ChannelID::new();
             let promote = nodes::Promote::new_with_tile_size(par_node.input, promote_to_buf, rank, cropped.clone());
-            let mut buf_pmu = Bufferize::new_with_tile_size(
-                promote_to_buf, node.output, 2, cropped.clone()
+            let mut buf_pmu = Bufferize::new_inlined_streamify_with_tile_size(
+                vec![promote_to_buf], vec![buf_loop], vec![buf_loop], vec![par_node.output],
+                2, vec![], false, None, next_id(), cropped.clone(),
             );
-            buf_pmu.token_outputs = vec![buf_loop];
-            buf_pmu.token_requests = vec![buf_loop];
 
             let length = match node.axis {
                 AccumRetileAxis::Row => match &node.get_tile_size().unwrap()[1] {
