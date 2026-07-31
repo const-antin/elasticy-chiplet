@@ -1226,6 +1226,24 @@ function unhighlight() {
   allEdgeLbls.forEach(el => el.style.display = '');
 }
 
+function formatNodeConfig(configObj, indent = '') {
+  let lines = [];
+  for (const [key, value] of Object.entries(configObj)) {
+    if (value === null || value === undefined) {
+      lines.push(`${indent}${key}: (null)`);
+    } else if (Array.isArray(value)) {
+      lines.push(`${indent}${key}: [${value.join(', ')}]`);
+    } else if (typeof value === 'object') {
+      lines.push(`${indent}${key}: {`);
+      lines.push(formatNodeConfig(value, indent + '  '));
+      lines.push(`${indent}}`);
+    } else {
+      lines.push(`${indent}${key}: ${value}`);
+    }
+  }
+  return lines.join('\n');
+}
+
 allNodes.forEach(el => {
   el.addEventListener('mouseenter', ev => {
     const n = nodeById[el.dataset.id];
@@ -1257,6 +1275,10 @@ allNodes.forEach(el => {
     if (errs.length) {
       html += '\n\nErrors (' + errs.length + '):';
       errs.forEach(e => { html += '\n  ' + (e.code||'?') + ' @t' + e.tick + ': ' + (e.detail||''); });
+    }
+    if (n.full_config) {
+      html += '\n\n─── Full Node Config ───';
+      html += '\n' + formatNodeConfig(n.full_config);
     }
     tip.textContent = html;
     tip.style.display = 'block';
