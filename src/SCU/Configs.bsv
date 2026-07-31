@@ -151,8 +151,14 @@ typedef struct {
     Vector#(2, UInt#(TLog#(NUM_PORTS))) output_idx;
 } ParallelSyncConfig deriving (Bits, FShow, Eq);
 
+// N-lane serializing merge (dfsim serialize.rs, "IR Deparallelize"): strict
+// round-robin, one tile per lane per round, in input_idx order. Lanes are a
+// prefix of Valid entries; the par factor is the number of Valid lanes.
+// Only the LAST lane's stop/end tokens are forwarded (the lanes are aligned
+// copies of the same loop structure, so the row close lives on the final
+// lane); every other lane's tile is emitted with st=0/et=0.
 typedef struct {
-    Vector#(2, UInt#(TLog#(NUM_PORTS))) input_idx;
+    Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))) input_idx;
     UInt#(TLog#(NUM_PORTS)) output_idx;
 } DeparallelizeConfig deriving (Bits, FShow, Eq);
 
@@ -298,8 +304,7 @@ function Tuple2#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))), Vector#(NU
             output_indices = x.output_idx;
         end
         tagged Tag_Deparallelize .x: begin
-            input_indices[0] = tagged Valid x.input_idx[0];
-            input_indices[1] = tagged Valid x.input_idx[1];
+            input_indices = x.input_idx;
             output_indices[0] = tagged Valid x.output_idx;
         end
         tagged Tag_Threshold .x: begin

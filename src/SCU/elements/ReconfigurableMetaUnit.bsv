@@ -115,7 +115,7 @@ module mkReconfigurableMetaUnit#(
             // parallel_helper.recv.datain(v);
             parallel_sync.recv_a.datain(v);
             parallelize.recv.datain(v);
-            deparallelize.recv_a.datain(v);
+            deparallelize.recv[0].datain(v);
             threshold_node.recv.datain(v);
             eager_merge.recv_data_inputs[0].datain(v);
         end 
@@ -126,15 +126,17 @@ module mkReconfigurableMetaUnit#(
             reassemble.recv_inputs[0].datain(v);
             repeat_ref.recv_ref.datain(v);
             parallel_sync.recv_b.datain(v);
-            deparallelize.recv_b.datain(v);
+            deparallelize.recv[1].datain(v);
             eager_merge.recv_data_inputs[1].datain(v);
         end 
         if (demuxed_inputs[2] matches tagged Valid .v) begin
             reassemble.recv_inputs[1].datain(v);
+            deparallelize.recv[2].datain(v);
             eager_merge.recv_selector_inputs[0].datain(v);
         end 
         if (demuxed_inputs[3] matches tagged Valid .v) begin
             reassemble.recv_inputs[2].datain(v);
+            deparallelize.recv[3].datain(v);
             eager_merge.recv_selector_inputs[1].datain(v);
         end
         // $display("Attached inputs");
@@ -306,7 +308,7 @@ module mkReconfigurableMetaUnit#(
             // parallel_helper.recv.accept ||
             parallel_sync.recv_a.accept ||
             parallelize.recv.accept ||
-            deparallelize.recv_a.accept ||
+            deparallelize.recv[0].accept ||
             threshold_node.recv.accept ||
             eager_merge.recv_data_inputs[0].accept;
 
@@ -317,15 +319,17 @@ module mkReconfigurableMetaUnit#(
             reassemble.recv_inputs[0].accept ||
             repeat_ref.recv_ref.accept ||
             parallel_sync.recv_b.accept ||
-            deparallelize.recv_b.accept ||
+            deparallelize.recv[1].accept ||
             eager_merge.recv_data_inputs[1].accept;
 
         deq_from[2] =
             reassemble.recv_inputs[1].accept ||
+            deparallelize.recv[2].accept ||
             eager_merge.recv_selector_inputs[0].accept;
 
         deq_from[3] =
             reassemble.recv_inputs[2].accept ||
+            deparallelize.recv[3].accept ||
             eager_merge.recv_selector_inputs[1].accept;
 
 

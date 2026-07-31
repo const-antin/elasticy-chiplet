@@ -105,7 +105,7 @@ ReconfigurableMETA_CHAIN_3_Config config_2 = ReconfigurableMETA_CHAIN_3_Config {
         output_idx: vecFromListPad(Cons(fromInteger(0), Cons(fromInteger(1), Nil)), 0)
     }),
     mu3: tagged Valid (tagged Tag_Deparallelize DeparallelizeConfig {
-        input_idx:  vecFromListPad(Cons(fromInteger(0), Cons(fromInteger(1), Nil)), 0),
+        input_idx:  vecFromListPad(Cons(tagged Valid fromInteger(0), Cons(tagged Valid fromInteger(1), Nil)), tagged Invalid),
         output_idx: fromInteger(0)
     }),
     id: StreamID{ id:1, compute_type: ComputeType_MU },
