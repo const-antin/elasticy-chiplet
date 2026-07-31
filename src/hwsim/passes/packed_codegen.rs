@@ -227,9 +227,15 @@ fn emit_meta_union(meta: &MetaCfg) -> (String, bool) {
                 in_lst, out_lst)
         }
         MetaCfg::DeparallelizeMeta{input_idx, output_idx} => {
-            let in_items: Vec<String> = input_idx.iter().map(|i| bsv_i32(*i)).collect();
+            // N-lane merge: BSV's DeparallelizeConfig takes NUM_PORTS Maybe
+            // lanes; the par factor is the number of Valid entries. Emitting
+            // every lane (instead of the old fixed-2 truncation) is what
+            // makes par_factor > 2 merges forward all their lanes.
+            let in_items: Vec<String> = input_idx.iter()
+                .map(|i| format!("tagged Valid {}", bsv_i32(*i)))
+                .collect();
             let in_lst = bsv_list(&in_items);
-            format!("tagged Valid (tagged Tag_Deparallelize DeparallelizeConfig {{ input_idx: vecFromListPad({}, 0), output_idx: {} }})",
+            format!("tagged Valid (tagged Tag_Deparallelize DeparallelizeConfig {{ input_idx: vecFromListPad({}, tagged Invalid), output_idx: {} }})",
                 in_lst, bsv_i32(*output_idx))
         }
         MetaCfg::ThresholdMeta{input_idx, data_output_idx, pred_output_idx, rank, threshold} =>

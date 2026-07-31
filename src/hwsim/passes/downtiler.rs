@@ -1470,30 +1470,62 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                                 inverse: true,
                                 rank: 1,
                             });
-                            // The scatter is the inverse of the input gather: it
-                            // un-blocks the M dimension the p lanes were split over
-                            // (rows=M_outer, rows_per_mgroup=p) and the N dimension
-                            // (cols=N_outer, cols_per_chunk=1).
-                            // Inverse → Blocked_To_Linear.
+                            // BSV ParallelConfig for the accum+B2L scatter, expressed
+                            // in the PMU chain-walk read's own units (NOT the logical
+                            // matrix grid; GH issue #7).
+                            //
+                            // Each lane's C slice is [M_outer × N_outer/p] tiles (the
+                            // Parallelize splits N across the p lanes). The gemm output
+                            // inherits its stop-token structure from the A-gather, whose
+                            // forward retile closes a group every `n_heads = p` tiles --
+                            // so the accumulator stores the reduced slice as linked
+                            // CHAINS of exactly p tiles (one chain per st>=rank close).
+                            // The PMU read walks those chains in identity order:
+                            //   cols_per_chunk  = dfsim scatter n_heads = N_outer/p
+                            //                     (st=1 block tail every cpc tiles)
+                            //   rows_per_mgroup = chain_len / cpc = p / (N_outer/p)
+                            //                     (chunk-columns that continue a chain)
+                            //   n = 1 (no head interleave), m = chains per matrix
+                            //     = (M_outer*N_outer/p) / p
+                            // Codegen divides retile_tile_dims by (rpm, cpc) to get
+                            // (m, n), so emit dims = [M_outer, N_outer/p]:
+                            //   m = M_outer / rpm = M_outer*N_outer/p^2, n = cpc/cpc = 1.
+                            //
+                            // dfsim itself never reads these fields (its retile is
+                            // driven by RetileConfig::{n_heads, burst} with dynamic
+                            // row counting), so this only affects the packed BSV.
                             //
                             // `new_dim` is derived from `node.get_tile_size() = [M, K]`
                             // (A-input dimensions), so new_dim[-3] = K_outer, NOT N_outer.
                             // The correct N_outer is `repeat_n` (the N dimension of the
                             // matmul output, already computed above).
-                            //
-                            // Each lane computes the FULL [M_outer × N_outer] output tile
-                            // (it only accumulates a K/p partial sum); no /p division here.
                             let m_outer = &new_dim[new_dim.len() - 4];
-                            if let (Some(tr), Some(tc)) = (
+                            let sh = scatter_n_heads as usize; // N_outer / p
+                            if sh == 0 || p % sh != 0 {
+                                eprintln!(
+                                    "downtiler: scatter chain length p={p} not divisible by \
+                                     cols_per_chunk={sh}, skipping parallel cfg for Bufferize {}",
+                                    partial_sum.get_id()
+                                );
+                            } else if let (Some(tr), Some(tc)) = (
                                 Downtiler::outer_dim_u8(m_outer, "scatter rows (M_outer)"),
-                                Downtiler::outer_dim_u8(repeat_n, "scatter cols (N_outer)"),
+                                Downtiler::outer_dim_div_u8(repeat_n, p, "scatter cols (N_outer/p)"),
                             ) {
-                                partial_sum.retile_tile_dims = Some([tr, tc]);
-                                partial_sum.parallel_reorder = Some(nodes::ParallelReorder {
-                                    rows_per_mgroup: p as u8,
-                                    cols_per_chunk: 1,
-                                    linear_to_blocked: false,
-                                });
+                                let rpm = (p / sh) as u8; // chain_len(p) / cpc
+                                if (tr as usize) % (rpm as usize) != 0 {
+                                    eprintln!(
+                                        "downtiler: scatter rows M_outer={tr} not divisible by \
+                                         rows_per_mgroup={rpm}, skipping parallel cfg for Bufferize {}",
+                                        partial_sum.get_id()
+                                    );
+                                } else {
+                                    partial_sum.retile_tile_dims = Some([tr, tc]);
+                                    partial_sum.parallel_reorder = Some(nodes::ParallelReorder {
+                                        rows_per_mgroup: rpm,
+                                        cols_per_chunk: scatter_n_heads,
+                                        linear_to_blocked: false,
+                                    });
+                                }
                             }
                         }
                         all_nodes.push(Box::new(partial_sum) as Box<dyn Node>);
