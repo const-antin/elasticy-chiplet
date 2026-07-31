@@ -862,7 +862,7 @@ pub struct AccumRetile {
     pub output: EdgeID,
     pub rank: usize,
     /// Width of the gather window (from protobuf `tile_col` for row retile, `tile_row` for col retile).
-    pub col_limit: usize,
+    pub retile_until: usize,
     pub axis: AccumRetileAxis,
     pub id: usize,
     pub meta: NodeMeta,
@@ -874,14 +874,14 @@ impl AccumRetile {
         input: EdgeID,
         output: EdgeID,
         rank: usize,
-        col_limit: usize,
+        retile_until: usize,
         axis: AccumRetileAxis,
     ) -> Self {
         Self {
             input,
             output,
             rank,
-            col_limit,
+            retile_until,
             axis,
             id: next_id(),
             meta: NodeMeta::default(),
@@ -893,7 +893,7 @@ impl AccumRetile {
         input: EdgeID,
         output: EdgeID,
         rank: usize,
-        col_limit: usize,
+        retile_until: usize,
         axis: AccumRetileAxis,
         tile_size: [SymTileDim; 2],
     ) -> Self {
@@ -901,7 +901,7 @@ impl AccumRetile {
             input,
             output,
             rank,
-            col_limit,
+            retile_until,
             axis,
             id: next_id(),
             meta: NodeMeta::default(),
@@ -935,7 +935,7 @@ impl Node for AccumRetile {
 }
 
 /// PMU-backed retile accumulator (the "big" version of [`AccumRetile`]).
-/// Uses a buffer to accumulate `col_limit` sub-tiles into one big tile by
+/// Uses a buffer to accumulate `retile_until` sub-tiles into one big tile by
 /// stacking rows, analogous to how [`AccumBigTile`] wraps [`crate::hwsim::graph::nodes::Accum`].
 #[derive(Debug, Clone)]
 pub struct BigAccumRetile {
@@ -944,7 +944,7 @@ pub struct BigAccumRetile {
     pub output_partial: EdgeID,
     pub output: EdgeID,
     pub rank: usize,
-    pub col_limit: usize,
+    pub retile_until: usize,
     pub axis: AccumRetileAxis,
     pub id: usize,
     pub meta: NodeMeta,
@@ -958,7 +958,7 @@ impl BigAccumRetile {
         output_partial: EdgeID,
         output: EdgeID,
         rank: usize,
-        col_limit: usize,
+        retile_until: usize,
         axis: AccumRetileAxis,
     ) -> Self {
         Self {
@@ -967,7 +967,7 @@ impl BigAccumRetile {
             output_partial,
             output,
             rank,
-            col_limit,
+            retile_until,
             axis,
             id: next_id(),
             meta: NodeMeta::default(),
@@ -981,7 +981,7 @@ impl BigAccumRetile {
         output_partial: EdgeID,
         output: EdgeID,
         rank: usize,
-        col_limit: usize,
+        retile_until: usize,
         axis: AccumRetileAxis,
         tile_size: [SymTileDim; 2],
     ) -> Self {
@@ -991,7 +991,7 @@ impl BigAccumRetile {
             output_partial,
             output,
             rank,
-            col_limit,
+            retile_until,
             axis,
             id: next_id(),
             meta: NodeMeta::default(),

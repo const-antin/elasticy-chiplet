@@ -1098,10 +1098,10 @@ pub fn attach_prepack_df_simulation<'a>(
                 "out_channels": [o],
             }));
             let rank = ar.rank.min(255) as u8;
-            let col_limit = ar.col_limit.max(1).min(255) as u8;
+            let retile_until = ar.retile_until as u8;
             let rcv = take_recv(&mut slots, ar.input)?;
             let snd = take_send(&mut slots, ar.output)?;
-            program_builder.add_child(DfAccumRetile::new(rank, col_limit, rcv, snd));
+            program_builder.add_child(DfAccumRetile::new(rank, retile_until, rcv, snd));
             continue;
         }
 
@@ -1129,10 +1129,10 @@ pub fn attach_prepack_df_simulation<'a>(
             let recv_pmu = take_recv(&mut slots, bar.input_partial)?;
             let send_pmu = take_send(&mut slots, bar.output_partial)?;
             let rank = bar.rank.min(255) as u8;
-            let col_limit = bar.col_limit.max(1).min(255) as u8;
+            let retile_until = bar.retile_until as u8;
             program_builder.add_child(DfBigAccumRetile::new(
                 rank,
-                col_limit,
+                retile_until,
                 recv_ext,
                 send_ext,
                 recv_pmu,

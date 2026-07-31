@@ -595,28 +595,28 @@ impl<'a> Downtiler<'a> {
 
     /// Validate that tile size is a multiple of hardware tile size in both dimensions,
     /// or equals 1. Panics with a descriptive error if validation fails.
-    fn validate_tile_size(&self, tile_size: &[SymTileDim; 2], transformation_name: &str) {
+    fn validate_tile_size(&self, tile_size: &[SymTileDim; 2], transformation_name: &str, source: &str) {
         for (dim_idx, dim) in tile_size.iter().enumerate() {
             if let SymTileDim::Static(size) = dim {
                 if *size != 1 && *size % self.hardware_tile_size != 0 {
                     let dim_name = if dim_idx == 0 { "x" } else { "y" };
                     panic!(
-                        "downtiler does not support transformation {} for tile size {:?}: {} dimension {} is not a multiple of hardware tile size {}",
-                        transformation_name, tile_size, dim_name, size, self.hardware_tile_size
+                        "downtiler does not support transformation {} for {} tile size {:?}: {} dimension {} is not a multiple of hardware tile size {}",
+                        transformation_name, source, tile_size, dim_name, size, self.hardware_tile_size
                     );
                 }
             }
         }
     }
 
-    /// Validate tile sizes for a node: checks the node's own tile size and all input tile sizes.
+    /// Validate tile sizes for a node: checks the node's own output tile size and all input tile sizes.
     fn validate_node_tile_sizes(&self, node: &dyn Node, transformation_name: &str) {
         if let Some(tile_size) = node.get_tile_size() {
-            self.validate_tile_size(&tile_size, transformation_name);
+            self.validate_tile_size(&tile_size, transformation_name, "node output");
         }
-        for input_ch in node.get_inputs() {
-            if let Some(input_tile) = self.original_tile_sizes.get(&input_ch) {
-                self.validate_tile_size(input_tile, transformation_name);
+        for (input_idx, input_ch) in node.get_inputs().iter().enumerate() {
+            if let Some(input_tile) = self.original_tile_sizes.get(input_ch) {
+                self.validate_tile_size(input_tile, transformation_name, &format!("input {}", input_idx));
             }
         }
     }
@@ -1849,7 +1849,27 @@ impl<'a> NodeVisitor for Downtiler<'a> {
     }
 
     fn visit_accum_retile(&mut self, node: &nodes::AccumRetile) -> Box<dyn std::any::Any> {
-        self.validate_node_tile_sizes(node, "AccumRetile");
+        let input_tile_size = self.original_tile_sizes.get(&node.input).cloned();
+        println!("AccumRetile: input_tile_size = {:?}", input_tile_size);
+        let retile_until = match input_tile_size {
+            Some(tile_size) => {
+                if node.axis == AccumRetileAxis::Row {
+                    println!("AccumRetileAxis::Row: tile_size = {:?}", tile_size);
+                    assert!(tile_size[1] == SymTileDim::Static(1), "Accum Retile can only tile from a single row to a set of rows");
+                    node.retile_until
+                } else {
+                    assert!(tile_size[0] == SymTileDim::Static(1), "Accum Retile can only tile from a single column to a set of columns");
+                    node.retile_until
+                }
+            }
+            _ => panic!("AccumRetile: Tile size for input channel {:?} not found in original_tile_sizes", node.input)
+        };
+        println!("AccumRetile: retile_until = {}", retile_until);
+
+        if (retile_until > self.hardware_tile_size) { 
+            panic!("AccumRetile: Retiling past the hardware tile size is not supported yet");
+        }
+
         let tile_size = node.get_tile_size().unwrap();
         let new_dim = self.scale_shape(&tile_size);
         let cropped = Downtiler::crop_shape(&new_dim);
@@ -1864,6 +1884,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             let feedback_loop = ChannelID::new();
             let pmu_accum_buf = ChannelID::new();
 
+            println!("AccumRetile: par_node.rank = {}", par_node.rank);
             let accum_rank = if (node.axis == AccumRetileAxis::Row) { 
                 println!("AccumRetileAxis::Row: par_node.rank = {}", par_node.rank);
                 par_node.rank + 2
@@ -1873,7 +1894,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             };
             let accumulator = nodes::BigAccumRetile::new_with_tile_size(
                 par_node.input, feedback_loop, pmu_accum_buf, par_node.output,
-                par_node.rank + 2, self.hardware_tile_size, par_node.axis,
+                par_node.rank + 2, retile_until, par_node.axis,
                 cropped.clone(),
             );
 
@@ -1883,7 +1904,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                 vec![feedback_loop], 2, vec![], false, None, next_id(),
                 [
                     new_dim[new_dim.len() - 2].clone() * new_dim[new_dim.len() - 1].clone(),
-                    SymTileDim::Static(self.hardware_tile_size),
+                    SymTileDim::Static(retile_until),
                 ],
             );
             partial_sum.evict_priority = Some(partial_sum.rank as u8 + 2);
