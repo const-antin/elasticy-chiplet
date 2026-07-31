@@ -102,8 +102,18 @@ endinterface
 
 // n to 1 FIFOF arbiter with priority to the first one that is not empty
 module mkFIFO_Nto1 (FIFO_Nto1_IFC#(n, t)) provisos (Bits#(t, a__), FShow#(t));
-    
-    Vector#(n, FIFOF#(t)) in <- replicateM(mkFIFOF);
+
+    // Input fifos must be mkPipelineFIFOF, NOT mkFIFOF. With mkFIFOF the
+    // producer rule (reads notFull, calls enq) and the consumer of `out`
+    // (reads notEmpty via first/deq) impose contradictory orderings, so bsc
+    // declares them a static CONFLICT and picks the producer as more urgent.
+    // A producer that keeps wanting to fire (e.g. a request flit parked at
+    // the fabric egress while this fifo is full) then starves the drain rule
+    // FOREVER and the arbiter wedges -- this deadlocked every program whose
+    // units burst >2 scheduler requests on one port (Parallelize factor 4).
+    // mkPipelineFIFOF sequences deq < enq, so drain-then-fill composes in a
+    // single cycle and no conflict exists.
+    Vector#(n, FIFOF#(t)) in <- replicateM(mkPipelineFIFOF);
 
     function notEmpty_fn(x) = x.notEmpty;
     let notEmptyIdx = findIndex(notEmpty_fn, in);
