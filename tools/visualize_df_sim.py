@@ -574,6 +574,7 @@ def generate_html(
                 "channel_summaries": channel_summaries,
                 "targets": [tgt_line],
                 "errors": ns.get("errors", []),
+                "full_config": n,
             }
         )
 
