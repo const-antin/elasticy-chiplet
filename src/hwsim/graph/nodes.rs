@@ -3200,6 +3200,7 @@ pub struct TiledRetileStreamify {
     pub filter_mask: Option<ChannelID>,
     pub id: usize,
     pub meta: NodeMeta,
+    pub num_entries: usize,
     pub tile_size: Option<[SymTileDim; 2]>,
 }
 
@@ -3208,6 +3209,7 @@ impl TiledRetileStreamify {
         input: EdgeID,
         output: EdgeID,
         split_row: bool,
+        num_entries: usize,
         filter_mask: Option<ChannelID>,
     ) -> Self {
         Self {
@@ -3218,6 +3220,7 @@ impl TiledRetileStreamify {
             id: next_id(),
             meta: NodeMeta::default(),
             tile_size: None,
+            num_entries
         }
     }
 
@@ -3225,6 +3228,7 @@ impl TiledRetileStreamify {
         input: EdgeID,
         output: EdgeID,
         split_row: bool,
+        num_entries: usize,
         filter_mask: Option<ChannelID>,
         tile_size: [SymTileDim; 2],
     ) -> Self {
@@ -3232,6 +3236,7 @@ impl TiledRetileStreamify {
             input,
             output,
             split_row,
+            num_entries,
             filter_mask,
             id: next_id(),
             meta: NodeMeta::default(),
