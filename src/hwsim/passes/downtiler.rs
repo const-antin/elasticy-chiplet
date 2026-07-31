@@ -1,5 +1,5 @@
 use core::panic;
-use std::{collections::{HashMap, HashSet}, println, todo};
+use std::{assert_eq, collections::{HashMap, HashSet}, println, todo};
 
 use dam::channel::ChannelID;
 
@@ -1964,10 +1964,6 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             _ => panic!("AccumRetile: Tile size for input channel {:?} not found in original_tile_sizes", node.input)
         };
         println!("AccumRetile: retile_until = {}", retile_until);
-
-        if retile_until > self.hardware_tile_size {
-            panic!("AccumRetile: Retiling past the hardware tile size is not supported yet. We are retiling until {:?}", retile_until);
-        }
         return self.visit_accum_retile_vector(node, retile_until);
     }
 
@@ -3177,6 +3173,8 @@ impl<'a> Downtiler<'a> {
         let new_dim = self.scale_shape(&tile_size);
         let cropped = Downtiler::crop_shape(&new_dim);
         assert_eq!(new_dim.len(), tile_size.len() + 2);
+        assert!(retile_until < self.hardware_tile_size || retile_until % self.hardware_tile_size == 0, "AccumRetile: retile_until must be less than or equal to hardware_tile_size or a multiple of hardware_tile_size");
+        let retile_until = *[retile_until, self.hardware_tile_size].iter().min().unwrap();
 
         let (ctx, mut result) = self.begin_visit(node, cropped.clone());
 
@@ -3197,7 +3195,7 @@ impl<'a> Downtiler<'a> {
             };
             let accumulator = nodes::BigAccumRetile::new_with_tile_size(
                 par_node.input, feedback_loop, pmu_accum_buf, par_node.output,
-                par_node.rank + 2, retile_until, par_node.axis,
+                accum_rank, retile_until, par_node.axis,
                 cropped.clone(),
             );
 
