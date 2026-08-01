@@ -701,7 +701,7 @@ body { margin:0; font-family: 'SF Mono','Menlo','Consolas', monospace; backgroun
 }
 #dag-svg { display:block; width:100%; height:auto; max-width:100%; vertical-align:top; }
 .tooltip { position:fixed; padding:10px 14px; background:#1e1e2e; color:#e0e0e0; font-size:11px;
-           border-radius:6px; pointer-events:none; display:none; z-index:100; white-space:pre-line;
+           border-radius:6px; pointer-events:none; display:none; z-index:100; white-space:pre-wrap;
            max-width:420px; line-height:1.5; box-shadow:0 4px 16px rgba(0,0,0,.5);
            border:1px solid #333; }
 .node-g { cursor:pointer; }
