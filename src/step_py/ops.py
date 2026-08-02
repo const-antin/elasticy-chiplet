@@ -2145,12 +2145,16 @@ class Parallelize(StepOps):
         graph: MultiDiGraph,
         input: Union[StepOps, Tuple[StepOps, int]],
         parallelize_rank: int,
-        num_consumers: int,  # this is the par factor
+        num_consumers: int,  # STeP-level round-robin fan-out width, not the hardware parallel_factor
         switch_cycles: List[int] = None,
         write_back_mu: bool = False,
         group_id: int = 0,
+        parallel_factor: int = 1,
     ):
-        super().__init__(group_id=group_id, parallel_factor=num_consumers)
+        # `parallel_factor` (hardware replication, consumed by the downtiler) is orthogonal to
+        # `num_consumers` (this op's own round-robin fan-out) — conflating the two caused the
+        # downtiler to additionally physically replicate this node `num_consumers`-many times.
+        super().__init__(group_id=group_id, parallel_factor=parallel_factor)
         self._input = input
         self.parallelize_rank = parallelize_rank
         self.num_consumers = num_consumers
