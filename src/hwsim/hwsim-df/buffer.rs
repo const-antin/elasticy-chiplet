@@ -531,7 +531,18 @@ impl BufferNode {
         let mut rr = base.clone();
         if last {
             rr.stop = true;
-            rr.st = base.st.saturating_add(1);
+            // Only a genuine multi-way repeat (num_repeats > 1) introduces a
+            // new outer "repeat" dimension that needs its own closing level
+            // on the final copy. `num_repeats == 1` is the documented
+            // identity case (one Ref per token request) and must pass
+            // `base.st` through unchanged — bumping it here would silently
+            // re-add a level an accumulator upstream had just reduced away,
+            // leaving a phantom singleton dimension in the inferred shape.
+            rr.st = if num_repeats > 1 {
+                base.st.saturating_add(1)
+            } else {
+                base.st
+            };
             rr.dealloc = base.dealloc;
         } else {
             rr.stop = false;
@@ -708,79 +719,78 @@ impl BufferNode {
 
             for col_start in (0..n_cols).step_by(burst) {
                 let burst_in_block = (n_cols - col_start).min(burst);
-
-                // Inverse retile uses column-major order (burst outer, head inner)
-                // to create a transpose. Forward retile uses row-major order.
-                if is_inverse {
-                    // Column-major: iterate burst first, then heads
-                    // Stop-token levels:
-                    //  st=1: finish all heads for a burst column
-                    //  st=2: finish all burst columns for a block
-                    //  st=3: finish everything
+                for head in 0..block_size {
+                    let row = row_start + head;
                     for b in 0..burst_in_block {
-                        for head in 0..block_size {
-                            let row = row_start + head;
-                            let col = col_start + b;
-                            let orig = self.row_chains[row][col];
+                        let col = col_start + b;
+                        let orig = self.row_chains[row][col];
 
-                            let last_in_burst_col = head == block_size - 1;
-                            let last_in_block = last_in_burst_col && b == burst_in_block - 1;
-                            let is_final_col = col_start + burst >= n_cols;
-                            let last_overall = is_last_block && last_in_block && is_final_col;
+                        let last_in_burst = b == burst - 1;
+                        let last_in_tile =
+                            head == n_heads - 1 && last_in_burst;
+                        let last_in_tile_row =
+                            last_in_tile && col_start + burst >= n_cols;
 
-                            let st = if last_overall {
+                        // Very last tile of the entire stream: only fires
+                        // when we're finalizing the trailing block AND this
+                        // tile is the last one within it.
+                        let last_in_partial = head == block_size - 1
+                            && b == burst_in_block - 1
+                            && col_start + burst >= n_cols;
+                        let last_overall = is_last_block && last_in_partial;
+
+                        let st = if is_inverse {
+                            // Fold: does not reorder data, only collapses the
+                            // n_heads×burst grouping back down without
+                            // needing a matching prior gather. Every
+                            // burst-chunk completion (any head) closes a
+                            // low-level boundary (1); the block's very last
+                            // chunk (last head, last col-group) closes one
+                            // level higher (3, one level above what a bare
+                            // "1" boundary would give — mirrors the 2 levels
+                            // the fold is collapsing away). The very last
+                            // tile of the whole stream instead folds in
+                            // `orig.st`'s leftover higher-dim wraps so outer
+                            // boundaries survive the fold.
+                            if last_overall {
+                                orig.st.saturating_sub(2)
+                            } else if last_in_partial {
                                 3
-                            } else if last_in_block {
-                                2
-                            } else if last_in_burst_col {
+                            } else if b == burst_in_block - 1 {
                                 1
                             } else {
                                 0
-                            };
+                            }
+                        } else if last_in_tile_row {
+                            // Preserve higher-level stop-token structure from
+                            // the input. The last col of the last row in a
+                            // block carries the row terminator's `st` (>=
+                            // `retile_rank`); shifting by +2 accounts for the
+                            // two inner levels added by the gather. For an
+                            // inner-only row end this yields `retile_rank +
+                            // 2` (no change). For row ends that also close
+                            // higher dims, this propagates those extra wrap
+                            // levels — without this, all intermediate higher
+                            // boundaries are flattened into a single "super-
+                            // row" dim in the downstream shape inference.
+                            // `.max` is defensive against rows flushed without
+                            // a terminator on a closing `data_input`.
+                            orig.st.max(retile_rank) + 2
+                        } else if last_in_tile {
+                            retile_rank + 1
+                        } else if last_in_burst {
+                            retile_rank
+                        } else {
+                            0
+                        };
 
-                            let _ = last_overall;
-                            sink.push_back(Message::Tile(TaggedTile {
-                                tile: orig.tile,
-                                st,
-                                t_st: orig.t_st,
-                            }));
-                        }
-                    }
-                } else {
-                    // Row-major: iterate heads first, then burst (original behavior)
-                    for head in 0..block_size {
-                        let row = row_start + head;
-                        for b in 0..burst_in_block {
-                            let col = col_start + b;
-                            let orig = self.row_chains[row][col];
+                        let _ = last_overall;
 
-                            let last_in_burst = b == burst - 1;
-                            let last_in_tile =
-                                head == n_heads - 1 && last_in_burst;
-                            let last_in_tile_row =
-                                last_in_tile && col_start + burst >= n_cols;
-                            let last_in_partial = head == block_size - 1
-                                && b == burst_in_block - 1
-                                && col_start + burst >= n_cols;
-                            let last_overall = is_last_block && last_in_partial;
-
-                            let st = if last_in_tile_row {
-                                orig.st.max(retile_rank) + 2
-                            } else if last_in_tile {
-                                retile_rank + 1
-                            } else if last_in_burst {
-                                retile_rank
-                            } else {
-                                0
-                            };
-
-                            let _ = last_overall;
-                            sink.push_back(Message::Tile(TaggedTile {
-                                tile: orig.tile,
-                                st,
-                                t_st: orig.t_st,
-                            }));
-                        }
+                        sink.push_back(Message::Tile(TaggedTile {
+                            tile: orig.tile,
+                            st,
+                            t_st: orig.t_st,
+                        }));
                     }
                 }
             }
@@ -1313,6 +1323,7 @@ mod tests {
 use super::*;
     use dam::simulation::{ProgramBuilder, RunOptions};
     use dam::utility_contexts::GeneratorContext;
+use graphviz_rust::print;
     use crate::hwsim::hwsim_df::data::Tile;
 
     fn tile_msg(val: u128, st: u8, t_st: u8, _end: bool) -> Message {
@@ -1988,7 +1999,11 @@ use super::*;
         
         let BEFORE_RETILE_COL_LENGTH = 1;
         let RETILE_COL_LENGTH = 8;
-        let NON_RETILE_ROW_WIDTH = 2;
+        // burst=1: read a single column at a time across all 8 row-heads so
+        // the shared retile loop actually interleaves the rows (a genuine
+        // transpose); a burst spanning the full row width would just
+        // concatenate each head's row in place (no reordering).
+        let NON_RETILE_ROW_WIDTH = 1;
 
         let (s_in, r_in) = pb.unbounded::<Message>();
         let (s_out, r_out) = pb.unbounded::<Message>();
@@ -2049,6 +2064,85 @@ use super::*;
         println!("Stop tokens: {:?}", output_st);
 
         assert_eq!(got[0..expected.len()], expected, "retile inverse transpose [1,1,8,2,1] failed");
+        
+    }
+
+    #[test]
+    fn retile_row() {
+
+        let mut pb = ProgramBuilder::default();
+        
+        let BEFORE_RETILE_ROW_LENGTH = 2;
+        let RETILE_COL_LENGTH = 2;
+        let AFTER_RETILE_ROW_LENGTH = 4;
+
+        let (s_in, r_in) = pb.unbounded::<Message>();
+        let (s_out, r_out) = pb.unbounded::<Message>();
+
+        // Dead token channels for both buffers (unused in retile mode)
+        let (s_tok1_req, r_tok1_req) = pb.unbounded::<Message>();
+        let (s_tok1_rsp, r_tok1_rsp) = pb.unbounded::<Message>();
+
+        // 16 rows of 4 elements each (rows close every 4 elements per the
+        // shape's stop tokens, at rank=2)
+        let input_msgs = gen_stream(&[8, 1, 2, 1, 2, 2]);
+        let input_shape_st = extract_st(&input_msgs);
+        let input_shape = infer_shape_from_st(&input_shape_st);
+
+        pb.add_child(GeneratorContext::new(
+            move || Box::new(data_then_end(input_msgs).into_iter()),
+            s_in,
+        ));
+
+        pb.add_child(BufferNode::new(
+            1,
+            r_in,
+            s_out,
+            r_tok1_req,
+            s_tok1_rsp,
+            0,
+            Some(RetileConfig {
+                n_heads: BEFORE_RETILE_ROW_LENGTH as u8,
+                // burst=2 < n_cols(4): the shared retile loop steps through
+                // columns 2 at a time, emitting both heads' 2-element chunk
+                // before moving to the next chunk — folding the [n_heads=2,
+                // burst=2] structure of [8,1,2,1,2,2] into [8,1,4,2].
+                burst: RETILE_COL_LENGTH as u8,
+                source_tile: RETILE_COL_LENGTH as u8,
+                target_tile: AFTER_RETILE_ROW_LENGTH as u8,
+                inverse: true,
+                rank: 2,
+            }),
+            None,
+            false,
+            false, // token_promotes_t_st_level (auto-added by test migration)
+        ));
+        dead_sender(&mut pb, s_tok1_req);
+        dead_receiver(&mut pb, r_tok1_rsp);
+
+        let results = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        pb.add_child(Collector::new(r_out, results.clone()));
+
+        let executed = pb.initialize(Default::default()).unwrap().run(RunOptions::default());
+        executed.elapsed_cycles();
+        let res = results.lock().unwrap();
+        let got = extract_tiles(&res);
+        let output_st = extract_st(&res);
+        let out_shape = infer_shape_from_st(&output_st);
+
+        // Inverse fold [8,1,2,1,2,2] -> [8,1,4,2]: for each pair of adjacent
+        // width-4 rows, take 2-element chunks from each row in turn
+        // (head0's chunk, head1's chunk, next chunk, ...).
+        let expected = [0, 1, 4, 5, 2, 3, 6, 7];
+        println!("=== Retile Result ===");
+        println!("Input shape: {:?}", input_shape);
+        println!("Output shape (inferred): {:?}", out_shape);
+        println!("Output: [8,1,2,1,2,2] folded into [8,1,4,2]");
+        println!("Data: {:?}", got);
+        println!("Stop tokens: {:?}", output_st);
+
+        assert_eq!(out_shape, vec![8, 1, 4, 2], "retile inverse fold [8,1,2,1,2,2] -> [8,1,4,2] shape mismatch");
+        assert_eq!(got[0..expected.len()], expected, "retile inverse fold [8,1,2,1,2,2] -> [8,1,4,2] data mismatch");
         
     }
     
@@ -2450,6 +2544,56 @@ use super::*;
 
         assert_eq!(got.len(), 8, "output should be 2×2×2 = 8 tiles");
         assert_eq!(got, expected, "accum_rank=4 on [2,3,2,2] mismatch");
+    }
+
+    #[test]
+    fn accum_rank_4_shape_1_1_2_16_1_8() {
+        const SHAPE: [u32; 6] = [1, 1, 2, 16, 1, 8];
+
+        let input_msgs = gen_stream(&SHAPE);
+
+        let mut pb = ProgramBuilder::default();
+        let (s_data, r_data) = pb.unbounded::<Message>();
+        let (s_out, r_out) = pb.unbounded::<Message>();
+        let (s_tok, r_tok) = pb.unbounded::<Message>();
+
+        pb.add_child(GeneratorContext::new(
+            move || Box::new(data_then_end(input_msgs).into_iter()),
+            s_data,
+        ));
+
+        let results = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        pb.add_child(Collector::new(r_out, results.clone()));
+
+        pb.add_child(BufferNode::new(
+            2,           // buffer_rank
+            r_data,
+            s_out,
+            r_tok,       // self-loop token_request
+            s_tok,       // self-loop token_response
+            1,
+            None,        // no retile
+            Some(4),     // accum_rank = 4 (fold stop level 3)
+            true,       // accum_reduces_t_st_level (physical accum in test)
+            true,       // token_promotes_t_st_level (physical self-loop replay)
+        ));
+
+        let executed = pb
+            .initialize(Default::default())
+            .unwrap()
+            .run(RunOptions::default());
+        executed.elapsed_cycles();
+
+        let res = results.lock().unwrap();
+        let got = extract_tiles_with_st(&res);
+        let shape = infer_shape_from_st(&extract_st(&res));
+        let shape_exp = [1, 1, 2, 1, 8];
+
+        println!("=== Accum Result ===");
+        println!("Input shape: {:?}", SHAPE);
+        println!("Output shape (inferred): {:?}", shape);
+        println!("got (data, st): {:?}", got);
+        assert_eq!(shape, shape_exp, "inferred shape mismatch");
     }
 
     // -----------------------------------------------------------------------
