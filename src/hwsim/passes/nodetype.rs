@@ -67,8 +67,7 @@ impl NodeTypeVisitor {
             | Operation::Identity(_)
             | Operation::RetileRow(_)
             | Operation::RetileCol(_)
-            | Operation::FilterLastTile(_)
-            | Operation::StaticReassemble(_) => NodeType::Meta,
+            | Operation::FilterLastTile(_) => NodeType::Meta,
 
             // _ => {
             //     panic!("Node type not set for operation {:?}", op)
@@ -274,6 +273,10 @@ impl NodeVisitor for NodeTypeVisitor {
     }
 
     fn visit_step_parallelize(&mut self, _node: &nodes::StepParallelize) -> Box<dyn Any> {
+        Box::new(NodeType::Meta)
+    }
+
+    fn visit_step_deparallelize(&mut self, _node: &nodes::StepDeparallelize) -> Box<dyn Any> {
         Box::new(NodeType::Meta)
     }
 

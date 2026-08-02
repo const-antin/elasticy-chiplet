@@ -1,11 +1,7 @@
 use std::println;
 
 use crate::hwsim::graph::nodes::{
-    Accum, AccumRetile, AccumRetileAxis, AddressReader, AddressReaderRef, AddressWriter,
-    Broadcast, Bufferize, CacheReadAddrGen, CacheWriteAddrGen, EagerMerge, ExpandRef,
-    FlatmapCounter, Flatten, Map, MetaDataGen,
-    Partition, Promote, PromoteOuter, RandomAddressWriter, Reassemble,
-    RepeatRef, RepeatStatic, Reshape, RetileStreamify, SelectGen, Streamify,
+    Accum, AccumRetile, AccumRetileAxis, AddressReader, AddressReaderRef, AddressWriter, Broadcast, Bufferize, CacheReadAddrGen, CacheWriteAddrGen, EagerMerge, ExpandRef, FlatmapCounter, Flatten, Map, MetaDataGen, Partition, Promote, PromoteOuter, RandomAddressWriter, Reassemble, RepeatRef, RepeatStatic, Reshape, RetileStreamify, SelectGen, StepDeparallelize, Streamify,
 };
 use crate::proto_driver::proto_headers::step_perf_ir_proto::{
     self as step_perf_ir_proto, data_type::Type, DimShape, ProgramGraph,
@@ -938,11 +934,16 @@ fn parse_to_nodes_graph_inner(
                 all_channels.insert(0, input_channel);
                 all_channels.push(cur_output);
 
+                let min_rank = flatten.min_rank as usize;
+                for (i, rank) in (flatten.min_rank + 1..=flatten.max_rank).enumerate() {
+                    assert_eq!(min_rank + 1 + i, rank as usize, "Cannot unfold flatten with non-consecutive ranks: {} vs {}", min_rank + 1 + i, rank as usize);
+                }
+
                 for (i, rank) in (flatten.min_rank + 1..=flatten.max_rank).enumerate() {
                     nodes.push(Box::new(Flatten::new_with_tile_size(
                         all_channels[i],
                         all_channels[i + 1],
-                        vec![rank as usize],
+                        vec![(flatten.min_rank + 1) as usize],
                         to_symbolic(&flatten.dtype),
                     )));
                 }
@@ -1203,6 +1204,11 @@ fn parse_to_nodes_graph_inner(
                         panic!("Unsupported dtype for OffChipLoad: {:?}", e);
                     }
                 };
+
+                // Append a 1-dimension if the address reader does not contain it
+                if load.tensor_shape_tiled[load.tensor_shape_tiled.len() - 1] != 1 {
+                    load.tensor_shape_tiled.push(1);
+                }
 
                 // Create an AddressReader node for OffChipLoad
                 nodes.push(Box::new(AddressReader::new_with_tile_size(
@@ -1940,23 +1946,17 @@ fn parse_to_nodes_graph_inner(
                     .collect();
                 let output_channel = get_or_create_output!(operation.id, 0);
 
-                // Create a Map node for StaticReassemble operation
-                let base_ops: Vec<BaseOp> = (0..input_channels.len())
-                    .map(|i| BaseOp::Variable(i, ValueType::Float))
-                    .collect();
-
-                nodes.push(Box::new(Map::new_with_tile_size(
+                reassemble.switch_cycles.iter().for_each(|&cycle| {
+                    assert_eq!(cycle, 1, "StaticReassemble expects switch_cycle to be 1, got {:?}", reassemble.switch_cycles[0]);
+                });
+                
+                
+                nodes.push(Box::new(StepDeparallelize::new_with_tile_size(
                     input_channels,
                     output_channel,
-                    TypelessFunction {
-                        operations: vec![(
-                            crate::hwsim::graph::function::Operation::StaticReassemble(base_ops),
-                            (0..reassemble.input_id_list.len()).collect(),
-                        )],
-                        n_inputs: reassemble.input_id_list.len(),
-                        n_outputs: 1,
-                    },
+                    reassemble.merge_rank as usize, // rank
                     [SymTileDim::Static(1), SymTileDim::Static(1)],
+                    None,
                 )))
             }
             Some(step_perf_ir_proto::operation::OpType::RetileStreamify(retile)) => {
@@ -1987,10 +1987,16 @@ fn parse_to_nodes_graph_inner(
 
                 // STeP IR `Parallelize`: round-robins into `outputs`. Distinct from
                 // `nodes::Parallelize`, which is a downtiler-internal adapter node.
+                let switch_cycles: Vec<usize> = if parallelize.switch_cycles.is_empty() {
+                    vec![1; parallelize.num_consumers as usize]
+                } else {
+                    parallelize.switch_cycles.iter().map(|&c| c as usize).collect()
+                };
                 nodes.push(Box::new(crate::hwsim::graph::nodes::StepParallelize::new_with_tile_size(
                     input,
                     outputs,
                     parallelize.parallelize_rank as usize,
+                    switch_cycles,
                     to_symbolic(&parallelize.input_dtype),
                     None,
                 )))
@@ -3627,7 +3633,6 @@ mod test {
         let output_name = "examples/parallel_gemm_par2.pb";
 
         // A: logical tile [32, 16] (M=32, K=16), just 2 tiles in batch dim
-        let in_a = ChannelID::new();
         let out_a = ChannelID::new();
         let a = AddressReader::new_with_tile_size(
             out_a,

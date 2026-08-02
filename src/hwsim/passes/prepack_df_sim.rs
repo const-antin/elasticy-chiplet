@@ -27,7 +27,7 @@
 //!   **Partition** uses **multi-hot** masks in `Tile.data` (each set bit selects an output).
 //!   **Reassemble** expects a **one-hot** selector (`Tile.data`).
 //!   Other ops often still use zero payloads where modeled as stubs ([`UnaryMap`], etc.).
-//! - **Subset of ops**: unlisted node types become [`crate::hwsim::hwsim_df::operators::Passthrough`] only when they are **single-input single-output**; otherwise attach fails with [`PrepackDfSimError::UnsupportedTopology`]. IR `Parallelize` attaches to DAM `Parallelize`; IR `Deparallelize` attaches to DAM `Serialize` (lockstep per-row merge, matching `parallelize_then_serialize` in `parallelize.rs` tests).
+//! - **Subset of ops**: unlisted node types become [`crate::hwsim::hwsim_df::operators::Passthrough`] only when they are **single-input single-output**; otherwise attach fails with [`PrepackDfSimError::UnsupportedTopology`]. IR `Parallelize` attaches to DAM `Parallelize`; IR `Deparallelize` attaches to DAM `Serialize` (lockstep per-row merge, matching `parallelize_then_serialize` in `parallelize.rs` tests). STeP-level `StepParallelize`/`StepDeparallelize` attach to their own dedicated DAM ops (`StepParallelize`/`StepDeparallelize`), which hold/lock onto one lane at a time based on `st >= rank` instead of Parallelize's odometer or Serialize's lockstep rows.
 //! - **`Map`**: unary uses [`UnaryMap`]; two inputs use a stub [`BinaryMap`] (first tile only).
 //! - **`Accum`** (single input stream): [`crate::hwsim::hwsim_df::operators::Accum`] with the same placeholder merge as other pre-pack stubs on empty [`Tile`] payloads.
 //! - **`Flatten`**: each [`crate::hwsim::hwsim_df::operators::Flatten`] handles one stop-rank; if `ranks.len() > 1`, prepack wires a **chain** of DF flattens in **IR list order** (deduped), with synthetic graph edges between stages. The DF graph JSON uses the IR node id for the **first** stage and fresh synthetic ids for later stages so each stage shows as its own node in `tools/visualize_df_sim.py`.
@@ -57,13 +57,14 @@ use crate::hwsim::{
             ExpandRef as GraphExpandRef, Flatten, Map, MatmulT, Node, SystolicArray,
             ParallelSync as GraphParallelSync, Parallelize as IrParallelize,
             StepParallelize as GraphStepParallelize,
+            StepDeparallelize as GraphStepDeparallelize,
             Partition as GraphPartition, Printer, Promote,
             InlineOuterEnd as GraphInlineOuterEnd, PromoteOuter as GraphPromoteOuter,
             RandomAddressReader, RandomAddressWriter, Repeat, RepeatRef,
             RepeatStatic as GraphRepeatStatic, Reassemble as GraphReassemble, Rotate,
             KvCacheRead as GraphKvCacheRead, KvCacheWrite as GraphKvCacheWrite,
             RowWiseAppend as GraphRowWiseAppend, ColWiseAppend as GraphColWiseAppend,
-            SelectGen, MetaDataGen, TiledReshape, TiledRetileStreamify,
+            SelectGen, MetaDataGen, TiledReshape, TiledRetileStreamify, Reshape
         },
         tile::SymTileDim,
     },
@@ -99,8 +100,11 @@ use crate::hwsim::{
             RowWiseAppend as DfRowWiseAppend,
             ColWiseAppend as DfColWiseAppend,
             Serialize as DfSerialize,
+            StepDeparallelize as DfStepDeparallelize,
+            StepParallelize as DfStepParallelize,
             TiledReshape as DfTiledReshape,
             TiledRetileStreamify as DfTiledRetileStreamify,
+            Reshape as DfReshape,
         },
     },
 };
@@ -135,8 +139,10 @@ fn synthetic_tile_data_for_orphan_input(edge: ChannelID, nodes: &[Box<dyn Node>]
     0u128
 }
 
-/// `logical_tile_size` for [`DfParallelize`] from a node's `logical_tile_size` field (shared by
-/// [`IrParallelize`] and [`GraphStepParallelize`]).
+/// `logical_tile_size` for [`DfParallelize`] from a node's `logical_tile_size` field (used by
+/// [`IrParallelize`]'s odometer; [`GraphStepParallelize`] attaches to
+/// [`DfStepParallelize`](crate::hwsim::hwsim_df::operators::StepParallelize) instead, which does
+/// not use `logical_tile_size`).
 fn parallelize_logical_tile_size(
     logical_tile_size: &Option<[SymTileDim; 2]>,
     reader_dynamic_extent: usize,
@@ -458,7 +464,6 @@ fn operation_label(op: &Operation) -> &'static str {
         Operation::SignalReqAllRead(_) => "SignalReqAllRead",
         Operation::CacheReadAddrGen(_, _) => "CacheReadAddrGen",
         Operation::FilterLastTile(_) => "FilterLastTile",
-        Operation::StaticReassemble(_) => "StaticReassemble",
     }
 }
 
@@ -1941,6 +1946,21 @@ pub fn attach_prepack_df_simulation<'a>(
             continue;
         }
 
+        if let Some(rs) = n.as_any().downcast_ref::<Reshape>() {
+            let di = dam_of(&slots, rs.input);
+            let dout = dam_of(&slots, rs.output);
+            df_nodes.push(json!({
+                "graph_node_id": id,
+                "operator": "Reshape",
+                "in_channels": [di],
+                "out_channels": [dout],
+            }));
+            let data = take_recv(&mut slots, rs.input)?;
+            let out = take_send(&mut slots, rs.output)?;
+            program_builder.add_child(DfReshape::new(rs.split_dims[0] as u8, rs.chunk_sizes[0] as u16, data, out));
+            continue;
+        }
+
         if let Some(pa) = n.as_any().downcast_ref::<IrParallelize>() {
             if pa.outputs.len() != pa.par_factor {
                 return Err(PrepackDfSimError::UnsupportedTopology {
@@ -1992,19 +2012,50 @@ pub fn attach_prepack_df_simulation<'a>(
                 "in_channels": [di],
                 "out_channels": out_d,
                 "rank": sp.rank,
+                "switch_cycles": sp.switch_cycles,
             }));
             let rcv = take_recv(&mut slots, sp.input)?;
             let mut snds: Vec<Sender<Message>> = Vec::new();
             for e in &sp.outputs {
                 snds.push(take_send(&mut slots, *e)?);
             }
-            let logical = parallelize_logical_tile_size(&sp.logical_tile_size, cfg.reader_dynamic_extent);
-            program_builder.add_child(DfParallelize::new(
+            let rank_u8 = sp.rank.min(u8::MAX as usize) as u8;
+            program_builder.add_child(DfStepParallelize::new(
                 rcv,
                 snds,
                 parallel_factor,
-                [logical.0, logical.1],
+                rank_u8,
+                sp.switch_cycles.clone(),
             ));
+            continue;
+        }
+
+        if let Some(sd) = n.as_any().downcast_ref::<GraphStepDeparallelize>() {
+            let parallel_factor = sd.input.len();
+            if parallel_factor < 2 {
+                return Err(PrepackDfSimError::UnsupportedTopology {
+                    node_type: "StepDeparallelize",
+                    node_id: id,
+                    inputs: inps.len(),
+                    outputs: outs.len(),
+                });
+            }
+            let in_d: Vec<u64> = sd.input.iter().map(|e| dam_of(&slots, *e)).collect();
+            let o = dam_of(&slots, sd.outputs);
+            df_nodes.push(json!({
+                "graph_node_id": id,
+                "operator": "StepDeparallelize",
+                "in_channels": in_d,
+                "out_channels": [o],
+                "rank": sd.rank,
+            }));
+            let mut recvs: Vec<Receiver<Message>> = Vec::new();
+            for e in &sd.input {
+                recvs.push(take_recv(&mut slots, *e)?);
+            }
+            let s = take_send(&mut slots, sd.outputs)?;
+            let rank_u8 = sd.rank as u8;
+            program_builder.add_child(DfStepDeparallelize::new(recvs, s, parallel_factor, rank_u8));
             continue;
         }
 

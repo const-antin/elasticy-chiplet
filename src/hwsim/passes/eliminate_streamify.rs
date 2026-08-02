@@ -421,6 +421,18 @@ impl NodeVisitor for EliminateStreamify{
         return Box::new(());
     }
 
+    fn visit_step_parallelize(&mut self,node: &crate::hwsim::graph::nodes::StepParallelize) -> Box<dyn std::any::Any> {
+        self.input_channel_to_output_channel.insert(node.input.clone(), node.outputs.iter().map(|o| o.clone()).collect());
+        return Box::new(());
+    }
+
+    fn visit_step_deparallelize(&mut self,node: &crate::hwsim::graph::nodes::StepDeparallelize) -> Box<dyn std::any::Any> {
+        for input in node.input.iter() {
+            self.input_channel_to_output_channel.insert(input.clone(), vec![node.outputs.clone()]);
+        }
+        return Box::new(());
+    }
+
     fn visit_parallelism_rescale(
         &mut self,
         node: &crate::hwsim::graph::nodes::ParallelismRescale,

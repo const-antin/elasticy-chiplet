@@ -39,6 +39,8 @@ pub mod trace;
 mod unary_map;
 mod parallelize;
 mod serialize;
+mod step_deparallelize;
+mod step_parallelize;
 mod types;
 
 pub use address_readers::{
@@ -74,6 +76,8 @@ pub use rotate::Rotate;
 pub use row_wise_append::RowWiseAppend;
 pub use scan::Scan;
 pub use serialize::Serialize;
+pub use step_deparallelize::StepDeparallelize;
+pub use step_parallelize::StepParallelize;
 pub use tiled_reshape::TiledReshape;
 pub use tiled_retile_streamify::TiledRetileStreamify;
 pub use threshold::Threshold;

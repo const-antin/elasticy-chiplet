@@ -114,5 +114,4 @@ pub enum Operation {
     SignalReqAllRead(BaseOp),                // Signal when all reads are complete (accumulation)
     CacheReadAddrGen(BaseOp, BaseOp),        // Generate cache read addresses (index + seq_len)
     FilterLastTile(BaseOp),                  // Filter based on sequence length
-    StaticReassemble(Vec<BaseOp>),           // Merge multiple static tile inputs
 }

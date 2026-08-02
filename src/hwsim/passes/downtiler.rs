@@ -1,11 +1,11 @@
 use core::panic;
-use std::{assert_eq, collections::{HashMap, HashSet}, println, todo};
+use std::{assert_eq, collections::{HashMap, HashSet}, println, todo, vec};
 
 use dam::channel::ChannelID;
 
 use crate::hwsim::{
     graph::{
-        function::{BaseOp, Operation::{self, RetileRow}, TypelessFunction, ValueType}, node_visitor::NodeVisitor, nodes::{self, AccumRetileAxis, Bufferize, Deparallelize, EagerMerge, Node, Parallelize, RetileConfig, next_id}, tile::SymTileDim,
+        function::{BaseOp, Operation::{self, RetileRow}, TypelessFunction, ValueType}, node_visitor::NodeVisitor, nodes::{self, AccumRetileAxis, Bufferize, BufferizeAccumFn, Deparallelize, EagerMerge, Node, Parallelize, Reshape, RetileConfig, next_id}, tile::SymTileDim::{self, Static},
     }, hwsim_df::operators::Passthrough, scalar::Scalar,
 };
 
@@ -1087,7 +1087,6 @@ impl<'a> Downtiler<'a> {
 
 impl<'a> NodeVisitor for Downtiler<'a> {
     fn visit_address_reader(&mut self, node: &nodes::AddressReader) -> Box<dyn std::any::Any> {
-        self.validate_node_tile_sizes(node, "AddressReader");
         let pf = self.get_node_par_factor(node);
         let logical_tile = node.get_tile_size().unwrap();
         let physical_scaled = self.scale_shape(&logical_tile);
@@ -1277,8 +1276,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             | Operation::CacheWriteAddrGen(_, _)
             | Operation::CacheReadAddrGen(_, _)
             | Operation::FilterLastTile(_)
-            | Operation::SignalReqAllRead(_)
-            | Operation::StaticReassemble(_) => {
+            | Operation::SignalReqAllRead(_) => {
                 for par_idx in 0..ctx.pf {
                     let mut par_node = node.clone();
                     ctx.wire_copy(&mut par_node, par_idx);
@@ -1919,7 +1917,9 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                             node.retile_until
                         }
                         SymTileDim::Static(n) => {
-                            if (self.hardware_tile_size % n) == 0 {
+                            if (n % self.hardware_tile_size) == 0 {
+                                return self.visit_accum_retile_full_hw_tiles(node);
+                            } else if (self.hardware_tile_size % n) == 0 {
                                 // Mirror of the Row-axis case above: index 1 is the Col-axis
                                 // dimension (matching the tile_size[1] match above), so it's
                                 // the one collapsed to 1 for the intermediate RetileStreamify.
@@ -1949,10 +1949,8 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                                         .unwrap(),
                                 );
                                 return Box::new(result);
-                            } else if (n % self.hardware_tile_size) != 0 {
-                                panic!("Accum Retile only works with multiples of the hardware tile size, or with vectors.");
                             } else {
-                                return self.visit_accum_retile_full_hw_tiles(node);
+                                panic!("Accum Retile only works with multiples of the hardware tile size, or with vectors.");
                             }
                         }
                         _ => {
@@ -2257,10 +2255,32 @@ impl<'a> NodeVisitor for Downtiler<'a> {
 
     /// STeP-level `Parallelize`: same downtile skeleton as [`Downtiler::visit_partition`]
     /// (crop tile_size, bump `rank` by the physical dims downtiling adds, `wire_copy` per
-    /// parallel lane) but *without* Partition's Rotate/InlineOuterEnd fix-up — the DF
-    /// [`nodes::StepParallelize`] round-robin operator derives its own output stop-tokens from
-    /// `logical_tile_size` (unlike Partition's DAM op, which just forwards data as-is).
+    /// parallel lane) but *without* Partition's Rotate/InlineOuterEnd fix-up. The DF
+    /// [`nodes::StepParallelize`] operator switches output lanes on `st >= rank`; `num_added_dims`
+    /// (physical dims the downtiler adds) is 2 here, giving the `+2` bias other stop-rank
+    /// consumers use to distinguish "true final" tiles from ordinary row/column boundaries.
     fn visit_step_parallelize(&mut self, node: &nodes::StepParallelize) -> Box<dyn std::any::Any> {
+        let old_tile_size = node.get_tile_size().unwrap();
+        let scaled = self.scale_shape(&old_tile_size);
+        let new_tile_size = Downtiler::crop_shape(&scaled);
+        let num_added_dims = scaled.len() - old_tile_size.len();
+        let logical_tile_size =
+            Some(Self::adapter_logical_over_physical_tile(&old_tile_size, &new_tile_size));
+
+        let (ctx, mut result) = self.begin_visit(node, new_tile_size.clone());
+
+        for par_idx in 0..ctx.pf {
+            let mut copy = node.clone();
+            copy.tile_size = Some(new_tile_size.clone());
+            copy.rank = copy.rank + num_added_dims;
+            copy.logical_tile_size = logical_tile_size.clone();
+            ctx.wire_copy(&mut copy, par_idx);
+            result.push(Box::new(copy) as Box<dyn Node>);
+        }
+        Box::new(result)
+    }
+
+    fn visit_step_deparallelize(&mut self,node: &nodes::StepDeparallelize) -> Box<dyn std::any::Any> {
         let old_tile_size = node.get_tile_size().unwrap();
         let scaled = self.scale_shape(&old_tile_size);
         let new_tile_size = Downtiler::crop_shape(&scaled);
@@ -2547,18 +2567,26 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         println!("RetileStreamify: tile_size = {:?}, scaled = {:?}", tile_size, scaled);
         let cropped = Downtiler::crop_shape(&scaled);
 
-        let (output_dimension_to_tile, input_dimension_to_tile) = {
+        let (output_dimension_to_tile, other_output_dimesion, input_dimension_to_tile) = {
             let dimension = match node.split_row {
-                true => (&tile_size[0], &input_tile_size[0]),
-                false => (&tile_size[1], &input_tile_size[1]),
+                true => (&tile_size[0], &tile_size[1], &input_tile_size[0]),
+                false => (&tile_size[1], &tile_size[0], &input_tile_size[1]),
                 _ => panic!("RetileStreamify: invalid dimension"),
             };
             println!("RetileStreamify: split_row={}, dimension={:?}", node.split_row, dimension);
-            match dimension.0 {
-                SymTileDim::Static(n) => Some((*n, dimension.1)),
+            match (dimension.0, dimension.1) {
+                (SymTileDim::Static(n), SymTileDim::Static(m)) => Some((*n, m, dimension.2)),
                 _ => None,
             }
         }.unwrap();
+        let input_dimension_to_tile_per_tile = 
+            if *input_dimension_to_tile > self.hardware_tile_size  && input_dimension_to_tile % self.hardware_tile_size == 0 {
+            self.hardware_tile_size
+        } else if *input_dimension_to_tile <= self.hardware_tile_size {
+            *input_dimension_to_tile
+        } else {
+            panic!("RetileStreamify: input dimension to tile ({}) is not a multiple or 1/2^nth of hardware tile size ({})", input_dimension_to_tile, self.hardware_tile_size);
+        };
 
         if output_dimension_to_tile == 1 {
             let (ctx, mut result) = self.begin_visit(node, cropped.clone());
@@ -2574,14 +2602,14 @@ impl<'a> NodeVisitor for Downtiler<'a> {
 
                 let mut bufferize = nodes::Bufferize::new_inlined_streamify_with_tile_size(
                     vec![par_node.input], vec![buf_to_repeat], vec![repeat_to_buf],
-                    vec![buf_to_flatten], {if node.split_row { 1 } else { 0 }}, vec![], false, None, next_id(), cropped.clone(),
+                    vec![buf_to_flatten], {if node.split_row { 3 } else { 2 }}, vec![], false, None, next_id(), cropped.clone(),
                 );
 
-                let repeat = nodes::RepeatStatic::new(buf_to_repeat, self.hardware_tile_size, repeat_to_buf);
+                let repeat = nodes::RepeatStatic::new(buf_to_repeat, input_dimension_to_tile_per_tile, repeat_to_buf);
                 let flatten = nodes::Flatten::new(buf_to_flatten, flatten_to_retile, vec![2]);
                 let tiled_retile_streamify = nodes::TiledRetileStreamify::new_with_tile_size(
                     flatten_to_retile, par_node.output, par_node.split_row, 
-                    *input_dimension_to_tile,
+                    input_dimension_to_tile_per_tile,
                     par_node.filter_mask,
                     cropped.clone(),
                 );
@@ -2592,29 +2620,57 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                 result.push(Box::new(bufferize) as Box<dyn Node>);
             }
             Box::new(result)
-        } else if (output_dimension_to_tile == self.hardware_tile_size) {
-            // The retile target already matches the physical hardware tile size, so after
-            // downtiling this node moves zero data: the incoming stream already arrives
-            // chunked exactly the way this node would produce it. It's an identity op -
-            // elide it entirely and alias its output directly onto its (parallel-adapted)
-            // input instead of emitting a RetileStreamify(1) + AccumRetile chain (the
-            // AccumRetile would be a no-op accumulation of exactly one hardware tile).
-            println!(
-                "RetileStreamify: tile_dim=({}) matches hardware_tile_size; node is an identity op, eliding",
-                output_dimension_to_tile
-            );
-            let pf = self.get_node_par_factor(node);
-            assert!(
-                !self.channel_map.contains_key(&node.output),
-                "RetileStreamify: output channel {:?} already pre-allocated by a back-edge consumer; identity elision does not support this",
-                node.output,
-            );
-            let (mut adapted_inputs, adapter_nodes) =
-                self.adapt_inputs(&[node.input], pf, cropped.clone());
-            let source_channels = adapted_inputs.remove(0);
-            self.channel_map.insert(node.output, source_channels);
-            self.channel_par.insert(node.output, pf);
-            Box::new(adapter_nodes)
+        } else if output_dimension_to_tile == self.hardware_tile_size {
+            if *input_dimension_to_tile == self.hardware_tile_size {
+                // The retile target already matches the physical hardware tile size, so after
+                // downtiling this node moves zero data: the incoming stream already arrives
+                // chunked exactly the way this node would produce it. It's an identity op -
+                // elide it entirely and alias its output directly onto its (parallel-adapted)
+                // input instead of emitting a RetileStreamify(1) + AccumRetile chain (the
+                // AccumRetile would be a no-op accumulation of exactly one hardware tile).
+                println!(
+                    "RetileStreamify: tile_dim=({}) matches hardware_tile_size; node is an identity op, eliding",
+                    output_dimension_to_tile
+                );
+                let pf = self.get_node_par_factor(node);
+                assert!(
+                    !self.channel_map.contains_key(&node.output),
+                    "RetileStreamify: output channel {:?} already pre-allocated by a back-edge consumer; identity elision does not support this",
+                    node.output,
+                );
+                let (mut adapted_inputs, adapter_nodes) =
+                    self.adapt_inputs(&[node.input], pf, cropped.clone());
+                let source_channels = adapted_inputs.remove(0);
+                self.channel_map.insert(node.output, source_channels);
+                self.channel_par.insert(node.output, pf);
+                return Box::new(adapter_nodes);
+            } else if *other_output_dimesion == 1 {
+                // In this case we just have to reshape a vector which we can do using promote and flatten operations
+                let (ctx, mut result) = self.begin_visit(node, cropped.clone());
+
+                for par_idx in 0..ctx.pf {
+                    let mut par_node = node.clone();
+                    ctx.wire_copy(&mut par_node, par_idx);
+
+                    let interm_1 = ChannelID::new();
+                    let interm_2 = ChannelID::new();
+                    let interm_3 = ChannelID::new();
+
+                    let flatten_1 = nodes::Flatten::new(par_node.input, interm_1, vec![1]);
+                    let flatten_2 = nodes::Flatten::new(interm_1, interm_2, vec![1]);
+                    let promote_1 = nodes::Promote::new(interm_2, interm_3, 0);
+                    let promote_2 = nodes::Promote::new(interm_3, par_node.output, 0);
+
+                    result.push(Box::new(flatten_1) as Box<dyn Node>);
+                    result.push(Box::new(flatten_2) as Box<dyn Node>);
+                    result.push(Box::new(promote_1) as Box<dyn Node>);
+                    result.push(Box::new(promote_2) as Box<dyn Node>);
+                }
+                Box::new(result)
+            } else {
+                panic!("RetileStreamify: retiling input_dimension ({:?}) to output_dimension ({:?}) is not supported yet.", self.get_original_shape_of_input(node.input), node.tile_size.clone().unwrap());
+            }
+            
         } else {
             println!("RetileStreamify: Decomposing RetileStreamify with split_row=({}), tile_dim=({}) into RetileStreamify(1) + AccumRetile({})", node.split_row, output_dimension_to_tile, output_dimension_to_tile);
             // Decompose by creating RetileStreamify(1) + AccumRetile chain.
@@ -2635,9 +2691,11 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             let new_retile_streamify = nodes::RetileStreamify::new_with_tile_size(
                 node.input, new_intermediary, node.split_row, node.filter_mask, new_shape.clone()
             );
+
+            println!("Output dimension to tile: {}, input dimension to tile: {}", output_dimension_to_tile, input_dimension_to_tile);
             let new_accum_retile = nodes::AccumRetile::new_with_tile_size(
                 new_intermediary, node.output, 1, output_dimension_to_tile,
-                if node.split_row { AccumRetileAxis::Row } else { AccumRetileAxis::Col }, tile_size.clone()
+                if node.split_row { AccumRetileAxis::Row } else { AccumRetileAxis::Col }, node.tile_size.clone().unwrap()
             );
 
             // `new_intermediary` is a synthetic channel invented by this decomposition, not
@@ -3103,12 +3161,12 @@ impl<'a> Downtiler<'a> {
             let promote_to_buf = ChannelID::new();
 
             let rank = match node.axis {
-                AccumRetileAxis::Row => 0,
-                AccumRetileAxis::Col => 1,
+                AccumRetileAxis::Row => 3,
+                AccumRetileAxis::Col => 4,
             };
 
             let buf_loop = ChannelID::new();
-            let promote = nodes::Promote::new_with_tile_size(par_node.input, promote_to_buf, rank, cropped.clone());
+            let promote: nodes::Promote = nodes::Promote::new_with_tile_size(par_node.input, promote_to_buf, rank, cropped.clone());
             let mut buf_pmu = Bufferize::new_inlined_streamify_with_tile_size(
                 vec![promote_to_buf], vec![buf_loop], vec![buf_loop], vec![par_node.output],
                 2, vec![], false, None, next_id(), cropped.clone(),
@@ -3153,7 +3211,7 @@ impl<'a> Downtiler<'a> {
                 source_tile: other_col_length as u8,
                 target_tile: target_tile_length as u8,
                 inverse: true, 
-                rank: 2
+                rank: 3
             });
             
             buf_pmu.evict_priority = Some(buf_pmu.rank as u8 + 2);
@@ -3167,6 +3225,8 @@ impl<'a> Downtiler<'a> {
     }
 
     fn visit_accum_retile_vector(&mut self, node: &nodes::AccumRetile, retile_until: usize) -> Box<dyn std::any::Any> {
+        println!("AccumRetile: Visiting node {:?} with retile_until={}", node, retile_until);
+        if node.axis == AccumRetileAxis::Row { return self.visit_accum_retile_row_vector(node, retile_until) };
         
         let tile_size = node.get_tile_size().unwrap();
         let new_dim = self.scale_shape(&tile_size);
@@ -3181,40 +3241,83 @@ impl<'a> Downtiler<'a> {
             let mut par_node = node.clone();
             ctx.wire_copy(&mut par_node, par_idx);
 
+            let reshape_out = ChannelID::new();
+            let r1 = Reshape::new_with_tile_size(
+                par_node.input, 
+                reshape_out, 
+                None, 
+                vec![2], 
+                vec![retile_until], 
+                None, 
+                [SymTileDim::Static(self.hardware_tile_size), SymTileDim::Static(self.hardware_tile_size)],);
+
             let feedback_loop = ChannelID::new();
-            let pmu_accum_buf = ChannelID::new();
 
-            println!("AccumRetile: par_node.rank = {}", par_node.rank);
-            let accum_rank = if (node.axis == AccumRetileAxis::Row) { 
-                println!("AccumRetileAxis::Row: par_node.rank = {}", par_node.rank);
-                par_node.rank + 2
-            } else {
-                println!("AccumRetileAxis::Col: par_node.rank = {}", par_node.rank);
-                par_node.rank + 2
-            };
-            let accumulator = nodes::BigAccumRetile::new_with_tile_size(
-                par_node.input, feedback_loop, pmu_accum_buf, par_node.output,
-                accum_rank, retile_until, par_node.axis,
-                cropped.clone(),
-            );
+            let mut accum_bufferize = Bufferize::new_with_tile_size(
+                reshape_out, 
+                feedback_loop, 
+                2, 
+                [SymTileDim::Static(self.hardware_tile_size), SymTileDim::Static(self.hardware_tile_size)]);
+            accum_bufferize.token_requests = vec![feedback_loop];
+            accum_bufferize.data_outputs = vec![par_node.output];
+            accum_bufferize.accum_rank = Some(4);
+            accum_bufferize.accum_reduces_t_st_level = true;
+            accum_bufferize.accum_fn = Some(BufferizeAccumFn::RetileCol);
+            accum_bufferize.self_loop_repeat = 1;
+            accum_bufferize.token_promotes_t_st_level = true;
+            
+            result.push(Box::new(r1) as Box<dyn Node>);
+            result.push(Box::new(accum_bufferize) as Box<dyn Node>);
+        }
 
-            let bufferize_loop = ChannelID::new();
-            let mut partial_sum = nodes::Bufferize::new_inlined_streamify_with_tile_size(
-                vec![pmu_accum_buf], vec![bufferize_loop], vec![bufferize_loop],
-                vec![feedback_loop], 2, vec![], false, None, next_id(),
-                [
-                    new_dim[new_dim.len() - 2].clone() * new_dim[new_dim.len() - 1].clone(),
-                    SymTileDim::Static(retile_until),
-                ],
-            );
-            partial_sum.evict_priority = Some(partial_sum.rank as u8 + 2);
-            // partial_sum.accum_rank = Some(partial_sum.rank as u8 + 2);
-            partial_sum.storage_limit = Some(10);
+        Box::new(result)
+    }
 
-            result.push(Box::new(accumulator) as Box<dyn Node>);
-            result.push(Box::new(partial_sum) as Box<dyn Node>);
+    fn visit_accum_retile_row_vector(&mut self, node: &nodes::AccumRetile, retile_until: usize) -> Box<dyn std::any::Any> {
+        
+        let tile_size = node.get_tile_size().unwrap();
+        let new_dim = self.scale_shape(&tile_size);
+        let cropped = Downtiler::crop_shape(&new_dim);
+        assert_eq!(new_dim.len(), tile_size.len() + 2);
+
+        let (ctx, mut result) = self.begin_visit(node, cropped.clone());
+
+        for par_idx in 0..ctx.pf {
+            let mut par_node = node.clone();
+            ctx.wire_copy(&mut par_node, par_idx);
+
+            let reshape_out = ChannelID::new();
+            let r1 = Reshape::new_with_tile_size(
+                par_node.input, 
+                reshape_out, 
+                None, 
+                vec![2], 
+                vec![retile_until], 
+                None, 
+                [SymTileDim::Static(self.hardware_tile_size), SymTileDim::Static(self.hardware_tile_size)],);
+
+            let feedback_loop = ChannelID::new();
+            let pmu_data_output = ChannelID::new();
+
+            let mut accum_bufferize = Bufferize::new_with_tile_size(
+                reshape_out, 
+                feedback_loop, 
+                3, 
+                [SymTileDim::Static(self.hardware_tile_size), SymTileDim::Static(self.hardware_tile_size)]);
+            accum_bufferize.token_requests = vec![feedback_loop];
+            accum_bufferize.data_outputs = vec![pmu_data_output];
+            accum_bufferize.accum_rank = Some(4);
+            accum_bufferize.accum_reduces_t_st_level = true;
+            accum_bufferize.accum_fn = Some(BufferizeAccumFn::RetileRow);
+
+            let flatten = nodes::Flatten::new(pmu_data_output, par_node.output, vec![2]);
+            
+            result.push(Box::new(r1) as Box<dyn Node>);
+            result.push(Box::new(accum_bufferize) as Box<dyn Node>);
+            result.push(Box::new(flatten) as Box<dyn Node>);
         }
         Box::new(result)
+
     }
 }
 

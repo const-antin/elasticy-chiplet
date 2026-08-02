@@ -61,6 +61,7 @@ pub trait NodeVisitor {
         visit_zip         => Zip,
         visit_parallelize => Parallelize,
         visit_step_parallelize => StepParallelize,
+        visit_step_deparallelize => StepDeparallelize,
         visit_parallelism_rescale => ParallelismRescale,
         visit_threshold => Threshold,
         visit_parallel_helper => ParallelHelper,

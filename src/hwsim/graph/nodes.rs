@@ -1142,6 +1142,11 @@ pub struct ParallelReorder {
     pub linear_to_blocked: bool,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub enum BufferizeAccumFn {
+    Sum, RetileRow, RetileCol,
+}
+
 #[derive(Debug, Clone)]
 pub struct Bufferize {
     pub data_inputs: Vec<EdgeID>,
@@ -1159,6 +1164,8 @@ pub struct Bufferize {
     pub evict_priority: Option<u8>,
     /// BSV `BufferizeConfig.accum_rank`: stop-token threshold for accum-fill (PMU).
     pub accum_rank: Option<u8>,
+    /// BSV `BufferizeConfig.accum_fn`: the function to use for accumulation.
+    pub accum_fn: Option<BufferizeAccumFn>,
     /// When `accum_rank` is set and this is true, the dim collapsed by the
     /// accumulator corresponds to a *logical* (t_st-level) dim — typically
     /// the `K_log` reduction inside `BinaryMapAccum` lowered via
@@ -1215,6 +1222,7 @@ impl Bufferize {
             tile_size: None,
             evict_priority: None,
             accum_rank: None,
+            accum_fn: None,
             accum_reduces_t_st_level: false,
             token_promotes_t_st_level: false,
             self_loop_repeat: 0,
@@ -1236,6 +1244,7 @@ impl Bufferize {
             token_outputs: vec![output],
             token_requests: vec![],
             data_outputs: vec![],
+            accum_fn: None,
             rank: rank,
             permute: Vec::new(),
             size: None,
@@ -1287,6 +1296,7 @@ impl Bufferize {
             retile: None,
             retile_tile_dims: None,
             parallel_reorder: None,
+            accum_fn: None,
         }
     }
 
@@ -1323,6 +1333,7 @@ impl Bufferize {
             retile: None,
             retile_tile_dims: None,
             parallel_reorder: None,
+            accum_fn: None,
         }
     }
 }
@@ -2309,10 +2320,15 @@ pub struct StepParallelize {
     /// DF [`Parallelize`](crate::hwsim::hwsim_df::operators::Parallelize) for stop-rank odometer.
     /// Set by the downtiler (see `adapter_logical_over_physical_tile`).
     pub logical_tile_size: Option<[SymTileDim; 2]>,
+    /// Per-output-lane hold count: how many times `st >= rank` must be observed while dwelling on
+    /// an output lane before advancing to the next one, one entry per `outputs` lane. `[1; N]`
+    /// (the default) switches lanes on every `st >= rank` tile, matching the old uniform
+    /// round-robin behavior.
+    pub switch_cycles: Vec<usize>,
 }
 
 impl StepParallelize {
-    pub fn new(input: EdgeID, outputs: Vec<EdgeID>, rank: usize) -> Self {
+    pub fn new(input: EdgeID, outputs: Vec<EdgeID>, rank: usize, switch_cycles: Vec<usize>) -> Self {
         Self {
             input,
             outputs,
@@ -2321,6 +2337,7 @@ impl StepParallelize {
             meta: NodeMeta::default(),
             tile_size: None,
             logical_tile_size: None,
+            switch_cycles,
         }
     }
 
@@ -2328,6 +2345,7 @@ impl StepParallelize {
         input: EdgeID,
         outputs: Vec<EdgeID>,
         rank: usize,
+        switch_cycles: Vec<usize>,
         tile_size: [SymTileDim; 2],
         logical_tile_size: Option<[SymTileDim; 2]>,
     ) -> Self {
@@ -2339,6 +2357,7 @@ impl StepParallelize {
             meta: NodeMeta::default(),
             tile_size: Some(tile_size),
             logical_tile_size,
+            switch_cycles,
         }
     }
 }
@@ -2366,6 +2385,78 @@ impl Node for StepParallelize {
         self.tile_size.clone()
     }
 }
+
+
+#[derive(Debug, Clone)]
+pub struct StepDeparallelize {
+    pub input: Vec<EdgeID>,
+    pub outputs: EdgeID,
+    pub rank: usize,
+    pub id: usize,
+    pub meta: NodeMeta,
+    pub tile_size: Option<[SymTileDim; 2]>,
+    /// Logical-over-physical tile ratio per axis: `[rows, cols]` of the tile grid used by
+    /// DF [`Parallelize`](crate::hwsim::hwsim_df::operators::Parallelize) for stop-rank odometer.
+    /// Set by the downtiler (see `adapter_logical_over_physical_tile`).
+    pub logical_tile_size: Option<[SymTileDim; 2]>,
+}
+
+impl StepDeparallelize {
+    pub fn new(input: Vec<EdgeID>, outputs: EdgeID, rank: usize) -> Self {
+        Self {
+            input,
+            outputs,
+            rank,
+            id: next_id(),
+            meta: NodeMeta::default(),
+            tile_size: None,
+            logical_tile_size: None,
+        }
+    }
+
+    pub fn new_with_tile_size(
+        input: Vec<EdgeID>,
+        outputs: EdgeID,
+        rank: usize,
+        tile_size: [SymTileDim; 2],
+        logical_tile_size: Option<[SymTileDim; 2]>,
+    ) -> Self {
+        Self {
+            input,
+            outputs,
+            rank,
+            id: next_id(),
+            meta: NodeMeta::default(),
+            tile_size: Some(tile_size),
+            logical_tile_size,
+        }
+    }
+}
+
+impl Node for StepDeparallelize {
+    impl_default_functions!(visit_step_deparallelize);
+
+    fn get_inputs(&self) -> Vec<EdgeID> {
+        self.input.clone()
+    }
+
+    fn get_outputs(&self) -> Vec<EdgeID> {
+        return vec![self.outputs]
+    }
+
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
+        return rewrite_vec!(self.input, old_source, new_sources)
+    }
+
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.outputs, old_target, new_targets)
+    }
+
+    fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
+        self.tile_size.clone()
+    }
+}
+
 
 #[derive(Debug, Clone)]
 pub struct Partition {
