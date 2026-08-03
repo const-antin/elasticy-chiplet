@@ -17,11 +17,7 @@ from step_py.ops import RetileStreamify
 from step_py.utility_ops import SelectGen
 
 from programs._op_test_common import (
-    COLS,
     DEFAULT_SEED,
-    ROWS,
-    TILE_COL,
-    TILE_ROW,
     address_reader,
     address_writer,
     rand_matrix,
@@ -30,15 +26,17 @@ from programs._op_test_common import (
 )
 
 OUTPUT_STEM = "op_retile_streamify"
-
+SHAPE = (1,)
+TILE_ROW = 32
+TILE_COL = 128
 
 def build_graph(seed: int = DEFAULT_SEED) -> MultiDiGraph:
     seed_everything(seed)
 
     data = rand_matrix(seed)
     step_graph: MultiDiGraph = MultiDiGraph()
-    load = address_reader(data, tile_row=4, tile_col=4, out_shape_tiled=(4, 4))
-    retiled = RetileStreamify(step_graph, load, split_row=True, chunk=2)
+    load = address_reader(data, tile_row=TILE_ROW, tile_col=TILE_COL, out_shape_tiled=SHAPE)
+    retiled = RetileStreamify(step_graph, load, split_row=True, chunk=1)
     address_writer(step_graph, retiled)
 
     return infer_broadcast(step_graph)

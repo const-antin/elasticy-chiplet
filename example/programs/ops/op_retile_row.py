@@ -12,8 +12,6 @@ from step_py.ops import Accum, Tile, get_stream
 
 from programs._op_test_common import (
     DEFAULT_SEED,
-    TILE_COL,
-    TILE_ROW,
     address_reader,
     address_writer,
     rand_matrix,
@@ -25,7 +23,10 @@ OUTPUT_STEM = "op_retile_row"
 # Stream [1, 8, 2, 1]: 8 broadcast groups, each a 2x1 grid of TILE_ROW x TILE_COL tiles
 # (underlying 2*TILE_ROW x TILE_COL). accum_rank=2 retiles each group's 2x1 tiles into a
 # single (2*TILE_ROW) x TILE_COL tile.
-OUT_SHAPE_TILED = (8, 2)
+ACCUM_FACTOR = 32
+OUT_SHAPE_TILED = (1, ACCUM_FACTOR)
+TILE_ROW = 1
+TILE_COL = 128
 
 
 def build_graph(seed: int = DEFAULT_SEED) -> MultiDiGraph:
@@ -45,7 +46,7 @@ def build_graph(seed: int = DEFAULT_SEED) -> MultiDiGraph:
     out = Accum(
         step_graph,
         load,
-        output_stream_dtype=Tile(tile_dtype=tile_dtype, shape=(2 * TILE_ROW, TILE_COL)),
+        output_stream_dtype=Tile(tile_dtype=tile_dtype, shape=(ACCUM_FACTOR * TILE_ROW, TILE_COL)),
         fn=accum_fn.RetileRow(),
         init_fn=init_fn.Empty(shape=(0, TILE_COL), dtype=tile_dtype),
         accum_rank=1,
