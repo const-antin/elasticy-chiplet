@@ -2887,6 +2887,18 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         Box::new(result)
     }
 
+    fn visit_filter_last_tile(&mut self, node: &nodes::FilterLastTile) -> Box<dyn std::any::Any> {
+        let ts = node.get_tile_size()
+            .unwrap_or([SymTileDim::Static(1), SymTileDim::Static(1)]);
+        let (ctx, mut result) = self.begin_visit(node, ts);
+        for par_idx in 0..ctx.pf {
+            let mut copy = node.clone();
+            ctx.wire_copy(&mut copy, par_idx);
+            result.push(Box::new(copy) as Box<dyn Node>);
+        }
+        Box::new(result)
+    }
+
     fn default(&mut self, _node: &dyn Node) -> Box<dyn std::any::Any> {
         panic!("Downtiler does not support node: {:?}", _node);
     }
@@ -3375,7 +3387,7 @@ mod par_tests {
         dot::graph_dot::DotGenerator,
         graph::{
             function::{BaseOp, Operation, TypelessFunction, ValueType},
-            nodes::{AddressReader, AddressWriter, Map, Node},
+            nodes::{AddressReader, AddressWriter, FilterLastTile, Map, Node},
             tile::SymTileDim,
         },
         passes::downtiler::Downtiler,
@@ -3537,6 +3549,42 @@ mod par_tests {
         std::fs::write("matmul_after_par3_downtile.dot", dot_after.to_string()).unwrap();
 
         println!("Downtiled graph has {} nodes (par_factor={})", graph.len(), par_factor);
+        for (i, node) in graph.iter().enumerate() {
+            println!("  [{}] {:?}", i, node);
+        }
+    }
+
+    #[test]
+    fn test_downtiler_visit_filter_last_tile() {
+        let tile_size = 16;
+        let par_factor = 2;
+
+        let input_ch = ChannelID::new();
+        let output_ch = ChannelID::new();
+
+        let filter_last_tile = FilterLastTile::new_with_tile_size(
+            input_ch,
+            output_ch,
+            [SymTileDim::Static(tile_size), SymTileDim::Static(tile_size)],
+        );
+
+        let nodes: Vec<Box<dyn Node>> = vec![
+            Box::new(filter_last_tile),
+        ];
+
+        // Downtile with par_factor=2
+        let graph = Downtiler::downtile_uniform(nodes, tile_size, par_factor);
+
+        // Count FilterLastTile nodes in the result
+        let filter_tile_count = graph.iter()
+            .filter(|node| node.as_any().downcast_ref::<FilterLastTile>().is_some())
+            .count();
+
+        // Verify that we got par_factor FilterLastTile copies
+        assert_eq!(filter_tile_count, par_factor, "Expected {} FilterLastTile nodes after downtiling with par_factor={}", par_factor, par_factor);
+
+        println!("Downtiled FilterLastTile graph has {} total nodes, {} are FilterLastTile (par_factor={})",
+                 graph.len(), filter_tile_count, par_factor);
         for (i, node) in graph.iter().enumerate() {
             println!("  [{}] {:?}", i, node);
         }
