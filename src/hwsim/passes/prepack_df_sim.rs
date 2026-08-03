@@ -54,7 +54,7 @@ use crate::hwsim::{
             AddressReaderRef, AddressWriter,
             Broadcast as GraphBroadcast,
             Bufferize, Deparallelize as IrDeparallelize, EagerMerge as GraphEagerMerge,
-            ExpandRef as GraphExpandRef, Flatten, Map, MatmulT, Node, SystolicArray,
+            ExpandRef as GraphExpandRef, FilterLastTile, Flatten, Map, MatmulT, Node, SystolicArray,
             ParallelSync as GraphParallelSync, Parallelize as IrParallelize,
             StepParallelize as GraphStepParallelize,
             StepDeparallelize as GraphStepDeparallelize,
@@ -82,6 +82,7 @@ use crate::hwsim::{
             Broadcast as DfBroadcast,
             EagerMerge as DfEagerMerge,
             ExpandRef as DfExpandRef,
+            FilterLastTile as DfFilterLastTile,
             Flatten as DfFlatten,
             KvCacheRead as DfKvCacheRead,
             KvCacheWrite as DfKvCacheWrite,
@@ -2091,6 +2092,28 @@ pub fn attach_prepack_df_simulation<'a>(
             program_builder.add_child(DfRotate::new(rcv, s0, s1));
             continue;
         }
+        if let Some(flt) = n.as_any().downcast_ref::<FilterLastTile>() {
+            if inps.len() != 1 || outs.len() != 1 {
+                return Err(PrepackDfSimError::UnsupportedTopology {
+                    node_type: "FilterLastTile",
+                    node_id: id,
+                    inputs: inps.len(),
+                    outputs: outs.len(),
+                });
+            }
+            let i = dam_of(&slots, flt.input);
+            let o = dam_of(&slots, flt.output);
+            df_nodes.push(json!({
+                "graph_node_id": id,
+                "operator": "FilterLastTile",
+                "in_channels": [i],
+                "out_channels": [o],
+            }));
+            let rcv = take_recv(&mut slots, flt.input)?;
+            let snd = take_send(&mut slots, flt.output)?;
+            program_builder.add_child(DfFilterLastTile::new(rcv, snd));
+            continue;
+        }
 
         return Err(PrepackDfSimError::UnknownOperator {
             node_id: id,
@@ -2330,5 +2353,30 @@ mod map_ops_tests {
             SymTileDim::Static(16),
         ]);
         assert_eq!(map_ops_json(&m), vec!["Mul", "Add"]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hwsim::graph::nodes::FilterLastTile;
+    use dam::channel::ChannelID;
+    use dam::simulation::ProgramBuilder;
+
+    #[test]
+    fn test_prepack_filter_last_tile_attachment() {
+        // Create a simple graph with FilterLastTile node
+        let input_edge = ChannelID::new();
+        let output_edge = ChannelID::new();
+        let flt = FilterLastTile::new(input_edge, output_edge);
+
+        let nodes: Vec<Box<dyn crate::hwsim::graph::nodes::Node>> = vec![Box::new(flt)];
+
+        let mut pb = ProgramBuilder::default();
+        let cfg = PrepackDfSimConfig::default();
+
+        // Attach should succeed for a valid single-input single-output FilterLastTile node
+        let result = attach_prepack_df_simulation(&mut pb, &nodes, cfg);
+        assert!(result.is_ok(), "attach_prepack_df_simulation failed: {:?}", result.err());
     }
 }
