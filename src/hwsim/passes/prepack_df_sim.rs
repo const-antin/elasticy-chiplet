@@ -2379,4 +2379,111 @@ mod tests {
         let result = attach_prepack_df_simulation(&mut pb, &nodes, cfg);
         assert!(result.is_ok(), "attach_prepack_df_simulation failed: {:?}", result.err());
     }
+
+    #[test]
+    fn test_filter_last_tile_end_to_end() {
+        use crate::proto_driver::proto_headers::step_perf_ir_proto::{
+            operation::OpType, data_type, DataType, F32, FilterLastTile as ProtoFilterLastTile,
+            Operation, ProgramGraph, SelectGen,
+        };
+        use crate::simple_step_perf_parser::parse_to_nodes_graph;
+        use crate::hwsim::passes::downtiler::Downtiler;
+
+        // Create a protobuf with SelectGen (producer) and FilterLastTile (consumer)
+        let select_gen_op = SelectGen {
+            npy_path: "test.npy".to_string(),
+            is_multihot: false,
+            dtype: Some(DataType {
+                r#type: Some(data_type::Type::F32(F32 {
+                    row_size: Some(crate::proto_driver::proto_headers::step_perf_ir_proto::f32::RowSize::RowStatic(16)),
+                    col_size: Some(crate::proto_driver::proto_headers::step_perf_ir_proto::f32::ColSize::ColStatic(16)),
+                })),
+            }),
+            tensor_shape_tiled: vec![1],
+        };
+
+        let producer_operation = Operation {
+            id: 0,
+            op_type: Some(OpType::SelectGen(select_gen_op)),
+            out_stream_shape: vec![],
+            group_id: 0,
+            name: "test_select_gen".to_string(),
+            parallel_factor: 1,
+        };
+
+        // Create FilterLastTile operation that consumes output of producer
+        let filter_last_tile_op = ProtoFilterLastTile {
+            seq_len_id: 0,
+            seq_len_stream_idx: Some(0),
+        };
+
+        let filter_operation = Operation {
+            id: 1,
+            op_type: Some(OpType::FilterLastTile(filter_last_tile_op)),
+            out_stream_shape: vec![],
+            group_id: 0,
+            name: "test_filter_last_tile".to_string(),
+            parallel_factor: 1,
+        };
+
+        let program_graph = ProgramGraph {
+            operators: vec![producer_operation, filter_operation],
+            name: "test_graph".to_string(),
+            phases: vec![],
+        };
+
+        // Step 1: Parse the proto to nodes graph
+        let mut nodes = parse_to_nodes_graph(&program_graph);
+        assert_eq!(
+            nodes.len(),
+            2,
+            "Expected 2 nodes (SelectGen + FilterLastTile) after parsing"
+        );
+
+        // Verify FilterLastTile node exists after parsing
+        let flt_before = nodes
+            .iter()
+            .find_map(|n| n.as_any().downcast_ref::<FilterLastTile>());
+        assert!(
+            flt_before.is_some(),
+            "FilterLastTile node should exist after parsing"
+        );
+
+        // Step 2: Run through downtiler
+        let hardware_tile_size = 16;
+        nodes = Downtiler::downtile(nodes, hardware_tile_size, 1);
+        assert!(
+            !nodes.is_empty(),
+            "Downtiler should produce non-empty graph"
+        );
+
+        // Verify FilterLastTile node still exists after downtiling
+        let flt_after_downtile = nodes
+            .iter()
+            .find_map(|n| n.as_any().downcast_ref::<FilterLastTile>());
+        assert!(
+            flt_after_downtile.is_some(),
+            "FilterLastTile node should exist after downtiling"
+        );
+
+        // Step 3: Attach prepack_df_sim
+        let mut pb = ProgramBuilder::default();
+        let cfg = PrepackDfSimConfig::default();
+        let result = attach_prepack_df_simulation(&mut pb, &nodes, cfg);
+        assert!(
+            result.is_ok(),
+            "attach_prepack_df_simulation should succeed: {:?}",
+            result.err()
+        );
+
+        // Step 4: Verify FilterLastTile node persists after attachment
+        // (The attachment should not have removed or transformed the FilterLastTile node)
+        let flt_after_attach = nodes
+            .iter()
+            .find_map(|n| n.as_any().downcast_ref::<FilterLastTile>());
+        assert!(
+            flt_after_attach.is_some(),
+            "FilterLastTile node should exist after attachment"
+        );
+    }
 }
