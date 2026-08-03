@@ -35,6 +35,7 @@ pub trait NodeVisitor {
         visit_printer     => Printer,
         visit_flatmap_counter => FlatmapCounter,
         visit_flatten     => Flatten,
+        visit_filter_last_tile => FilterLastTile,
         visit_fnblock     => FnBlock,
         visit_map         => Map,
         visit_matmul_t    => MatmulT,

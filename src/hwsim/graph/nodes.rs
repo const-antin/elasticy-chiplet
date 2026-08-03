@@ -1829,6 +1829,65 @@ impl Node for Flatten {
 }
 
 #[derive(Debug, Clone)]
+pub struct FilterLastTile {
+    pub input: EdgeID,
+    pub output: EdgeID,
+    pub id: usize,
+    pub meta: NodeMeta,
+    pub tile_size: Option<[SymTileDim; 2]>,
+}
+
+impl FilterLastTile {
+    pub fn new(input: EdgeID, output: EdgeID) -> Self {
+        Self {
+            input,
+            output,
+            id: next_id(),
+            meta: NodeMeta::default(),
+            tile_size: None,
+        }
+    }
+
+    pub fn new_with_tile_size(
+        input: EdgeID,
+        output: EdgeID,
+        tile_size: [SymTileDim; 2],
+    ) -> Self {
+        Self {
+            input,
+            output,
+            id: next_id(),
+            meta: NodeMeta::default(),
+            tile_size: Some(tile_size),
+        }
+    }
+}
+
+impl Node for FilterLastTile {
+    impl_default_functions!(visit_filter_last_tile);
+
+    fn get_inputs(&self) -> Vec<EdgeID> {
+        vec![self.input]
+    }
+
+    fn get_outputs(&self) -> Vec<EdgeID> {
+        vec![self.output]
+    }
+
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.input, old_source, new_sources)
+    }
+
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.output, old_target, new_targets)
+    }
+
+    fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
+        self.tile_size.clone()
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct FnBlock {
     pub input: EdgeID,
     pub output: EdgeID,
@@ -5001,5 +5060,48 @@ impl Debug for KvCacheWrite {
             self.tensor_shape_tiled,
             self.base_addr_byte
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_filter_last_tile_node_creation() {
+        let input_id = ChannelID::new();
+        let output_id = ChannelID::new();
+
+        // Test basic construction
+        let node = FilterLastTile::new(input_id, output_id);
+        assert_eq!(node.get_inputs(), vec![input_id]);
+        assert_eq!(node.get_outputs(), vec![output_id]);
+        assert_eq!(node.get_id(), node.id);
+        assert_eq!(node.get_meta(), &node.meta);
+
+        // Test with tile size
+        let tile_size = [SymTileDim::Static(4), SymTileDim::Static(4)];
+        let node_with_tile = FilterLastTile::new_with_tile_size(input_id, output_id, tile_size.clone());
+        assert_eq!(node_with_tile.get_tile_size(), Some(tile_size));
+        assert_eq!(node_with_tile.get_inputs(), vec![input_id]);
+        assert_eq!(node_with_tile.get_outputs(), vec![output_id]);
+
+        // Test rewrite_source
+        let mut node_mut = FilterLastTile::new(input_id, output_id);
+        let new_input_id = ChannelID::new();
+        assert!(node_mut.rewrite_source(input_id, vec![new_input_id]));
+        assert_eq!(node_mut.input, new_input_id);
+
+        // Test rewrite_target
+        let mut node_mut2 = FilterLastTile::new(input_id, output_id);
+        let new_output_id = ChannelID::new();
+        assert!(node_mut2.rewrite_target(output_id, vec![new_output_id]));
+        assert_eq!(node_mut2.output, new_output_id);
+
+        // Test clone_box
+        let node_orig = FilterLastTile::new(input_id, output_id);
+        let cloned = node_orig.clone_box();
+        assert_eq!(cloned.get_inputs(), vec![input_id]);
+        assert_eq!(cloned.get_outputs(), vec![output_id]);
     }
 }
