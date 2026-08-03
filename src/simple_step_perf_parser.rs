@@ -1,7 +1,7 @@
 use std::println;
 
 use crate::hwsim::graph::nodes::{
-    Accum, AccumRetile, AccumRetileAxis, AddressReader, AddressReaderRef, AddressWriter, Broadcast, Bufferize, CacheReadAddrGen, CacheWriteAddrGen, EagerMerge, ExpandRef, FlatmapCounter, Flatten, Map, MetaDataGen, Partition, Promote, PromoteOuter, RandomAddressWriter, Reassemble, RepeatRef, RepeatStatic, Reshape, RetileStreamify, SelectGen, StepDeparallelize, Streamify,
+    Accum, AccumRetile, AccumRetileAxis, AddressReader, AddressReaderRef, AddressWriter, Broadcast, Bufferize, CacheReadAddrGen, CacheWriteAddrGen, EagerMerge, ExpandRef, FilterLastTile, FlatmapCounter, Flatten, Map, MetaDataGen, Partition, Promote, PromoteOuter, RandomAddressWriter, Reassemble, RepeatRef, RepeatStatic, Reshape, RetileStreamify, SelectGen, StepDeparallelize, Streamify,
 };
 use crate::proto_driver::proto_headers::step_perf_ir_proto::{
     self as step_perf_ir_proto, data_type::Type, DimShape, ProgramGraph,
@@ -1933,27 +1933,16 @@ fn parse_to_nodes_graph_inner(
                     [SymTileDim::Static(1), SymTileDim::Static(1)],
                 )))
             }
-            Some(step_perf_ir_proto::operation::OpType::FilterLastTile(filter_last)) => {
-                println!("FilterLastTile: filtering based on sequence length");
-                let seq_len_channel = get_or_create_input!(filter_last.seq_len_id, filter_last.seq_len_stream_idx.unwrap_or(0));
-                let output_channel = get_or_create_output!(operation.id, 0);
+            Some(step_perf_ir_proto::operation::OpType::FilterLastTile(op)) => {
+                let input = get_or_create_input!(op.seq_len_id, op.seq_len_stream_idx.unwrap_or(0));
+                let output = get_or_create_output!(operation.id, 0);
 
-                // Create a unary Map node for FilterLastTile operation
-                nodes.push(Box::new(Map::new_with_tile_size(
-                    vec![seq_len_channel],
-                    output_channel,
-                    TypelessFunction {
-                        operations: vec![(
-                            crate::hwsim::graph::function::Operation::FilterLastTile(
-                                BaseOp::Variable(0, ValueType::UInt),
-                            ),
-                            vec![0],
-                        )],
-                        n_inputs: 1,
-                        n_outputs: 1,
-                    },
+                let node = FilterLastTile::new_with_tile_size(
+                    input,
+                    output,
                     [SymTileDim::Static(1), SymTileDim::Static(1)],
-                )))
+                );
+                nodes.push(Box::new(node));
             }
             Some(step_perf_ir_proto::operation::OpType::StaticReassemble(reassemble)) => {
                 println!("StaticReassemble: {} inputs, merge_rank={}",
@@ -5230,5 +5219,71 @@ mod test {
         assert!(ar.ragged[0], "axis 0 should be ragged");
         assert!(!ar.ragged[1], "axis 1 should not be ragged");
         assert!(!ar.ragged[2], "axis 2 should not be ragged");
+    }
+
+    #[test]
+    fn test_parse_filter_last_tile() {
+        use step_perf_ir_proto::{
+            operation::OpType,
+            {Operation, DataType, F32, f32},
+        };
+
+        // Create a producer operation (SelectGen) with id 0
+        let select_gen_op = step_perf_ir_proto::SelectGen {
+            npy_path: "test.npy".to_string(),
+            is_multihot: false,
+            dtype: Some(DataType {
+                r#type: Some(step_perf_ir_proto::data_type::Type::F32(
+                    F32 {
+                        row_size: Some(f32::RowSize::RowStatic(16)),
+                        col_size: Some(f32::ColSize::ColStatic(16)),
+                    },
+                )),
+            }),
+            tensor_shape_tiled: vec![1],
+        };
+
+        let producer_operation = Operation {
+            id: 0,
+            op_type: Some(OpType::SelectGen(select_gen_op)),
+            out_stream_shape: vec![],
+            group_id: 0,
+            name: "test_select_gen".to_string(),
+            parallel_factor: 1,
+        };
+
+        // Create FilterLastTile operation that consumes output of producer
+        let filter_last_tile_op = step_perf_ir_proto::FilterLastTile {
+            seq_len_id: 0,
+            seq_len_stream_idx: Some(0),
+        };
+
+        let filter_operation = Operation {
+            id: 1,
+            op_type: Some(OpType::FilterLastTile(filter_last_tile_op)),
+            out_stream_shape: vec![],
+            group_id: 0,
+            name: "test_filter_last_tile".to_string(),
+            parallel_factor: 1,
+        };
+
+        let program_graph = ProgramGraph {
+            operators: vec![producer_operation, filter_operation],
+            name: "test_graph".to_string(),
+            phases: vec![],
+        };
+
+        // Parse the graph
+        let nodes = parse_to_nodes_graph(&program_graph);
+
+        // Verify that a FilterLastTile node was created
+        let filter_last_tile_node = nodes
+            .iter()
+            .find_map(|n| n.as_any().downcast_ref::<FilterLastTile>())
+            .expect("Should have created a FilterLastTile node");
+
+        // Verify basic properties
+        assert_eq!(nodes.len(), 2, "Should have exactly two nodes");
+        assert!(filter_last_tile_node.tile_size.is_some(), "FilterLastTile should have tile_size set");
     }
 }
