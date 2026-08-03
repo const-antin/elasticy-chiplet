@@ -1,16 +1,22 @@
 #![allow(unused_imports)]
 
-//! [`StepDeparallelize`] — the dual of [`super::parallelize::Parallelize`]: merges
+//! [`StepDeparallelize`] — the dual of [`super::step_parallelize::StepParallelize`]: merges
 //! `parallel_factor` input lanes into one output stream. Unlike [`super::serialize::Serialize`]
 //! (which locksteps a full row across every lane in the same step), this **locks onto one lane at
-//! a time**: it keeps dequeuing and forwarding messages from the current lane until it forwards a
-//! `Tile`/`Ref` whose `st >= rank`, then advances to the next lane, round-robin
-//! (`0, 1, …, parallel_factor − 1, 0, …`, skipping any lane that has already delivered its
-//! `Message::End`).
+//! a time**: it keeps dequeuing and forwarding messages from the current lane until it has
+//! forwarded a `Tile`/`Ref` with `st >= rank` a total of `switch_cycles[current]` times, then
+//! advances to the next lane, round-robin (`0, 1, …, parallel_factor − 1, 0, …`, skipping any lane
+//! that has already delivered its `Message::End`). `switch_cycles == [1; N]` (uniform) reproduces
+//! plain single-shot round-robin behavior.
+//!
+//! Every forwarded `Tile`/`Ref` has its `st` clipped to `min(st, rank)`, so downstream consumers
+//! never see a stop-token rank deeper than this node's own — including the very last message of
+//! the whole merged stream, which is clipped like any other rather than promoted.
 //!
 //! Ending is a synchronized N:1 join per the project's End-propagation contract: `Message::End`
 //! must be observed on every lane (forcing an advance to the next lane even if the current lane
-//! never emitted an `st >= rank` tile) before a single `Message::End` is emitted downstream.
+//! never accumulated `switch_cycles[current]` qualifying tiles) before a single `Message::End` is
+//! emitted downstream.
 
 use dam::{
     channel::{PeekResult, Receiver, Sender},
@@ -30,8 +36,10 @@ pub struct StepDeparallelize {
     output: Sender<Message>,
     parallel_factor: usize,
     rank: u8,
+    switch_cycles: Vec<usize>,
     ended: Vec<bool>,
     current: usize,
+    hits: usize,
 }
 
 impl StepDeparallelize {
@@ -40,6 +48,7 @@ impl StepDeparallelize {
         output: Sender<Message>,
         parallel_factor: usize,
         rank: u8,
+        switch_cycles: Vec<usize>,
     ) -> Self {
         assert!(
             parallel_factor >= 2,
@@ -50,13 +59,20 @@ impl StepDeparallelize {
             parallel_factor,
             "StepDeparallelize: data_inputs.len() must equal parallel_factor"
         );
+        assert_eq!(
+            switch_cycles.len(),
+            parallel_factor,
+            "StepDeparallelize: switch_cycles.len() must equal parallel_factor"
+        );
         let s = Self {
             data_inputs,
             output,
             parallel_factor,
             rank,
+            switch_cycles,
             ended: vec![false; parallel_factor],
             current: 0,
+            hits: 0,
             context_info: ContextInfo::default(),
         };
         s.data_inputs.iter().for_each(|r| r.attach_receiver(&s));
@@ -82,6 +98,21 @@ fn message_st(msg: &Message) -> u8 {
     }
 }
 
+#[inline]
+fn with_st(msg: Message, st: u8) -> Message {
+    match msg {
+        Message::Tile(mut t) => {
+            t.st = st;
+            Message::Tile(t)
+        }
+        Message::Ref(mut r) => {
+            r.st = st;
+            Message::Ref(r)
+        }
+        Message::End => unreachable!("with_st called on Message::End"),
+    }
+}
+
 impl Context for StepDeparallelize {
     fn init(&mut self) {}
 
@@ -99,17 +130,22 @@ impl Context for StepDeparallelize {
                             self.time.incr_cycles(1);
                             return;
                         }
+                        self.hits = 0;
                         self.current = self.next_open_lane((k + 1) % self.parallel_factor);
                         self.time.incr_cycles(1);
                         continue;
                     }
                     let st = message_st(&m);
-                    enqueue_now(&self.time, &self.output, m);
                     self.time.incr_cycles(1);
                     if st >= self.rank {
-                        // This lane's group is done — hand off to the next open lane.
-                        self.current = self.next_open_lane((k + 1) % self.parallel_factor);
+                        self.hits += 1;
+                        if self.hits >= self.switch_cycles[k] {
+                            self.hits = 0;
+                            // This lane's group is done — hand off to the next open lane.
+                            self.current = self.next_open_lane((k + 1) % self.parallel_factor);
+                        }
                     }
+                    enqueue_now(&self.time, &self.output, with_st(m, st.min(self.rank)));
                     // Otherwise stay locked onto lane `k` for the next iteration.
                 }
                 PeekResult::Nothing(t) => advance_on_nothing(&self.time, t),
@@ -183,7 +219,7 @@ mod tests {
 
         let got = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         pb.add_child(Collector::new(r_out, got.clone()));
-        pb.add_child(StepDeparallelize::new(vec![r0, r1], s_out, 2, 2));
+        pb.add_child(StepDeparallelize::new(vec![r0, r1], s_out, 2, 2, vec![1, 1]));
 
         let initialized = pb
             .initialize(InitializationOptionsBuilder::default().build().unwrap())
@@ -227,7 +263,7 @@ mod tests {
 
         let got = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         pb.add_child(Collector::new(r_out, got.clone()));
-        pb.add_child(StepDeparallelize::new(vec![r0, r1, r2], s_out, 3, 3));
+        pb.add_child(StepDeparallelize::new(vec![r0, r1, r2], s_out, 3, 3, vec![1, 1, 1]));
 
         let initialized = pb
             .initialize(InitializationOptionsBuilder::default().build().unwrap())
@@ -263,7 +299,7 @@ mod tests {
 
         let got = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         pb.add_child(Collector::new(r_out, got.clone()));
-        pb.add_child(StepDeparallelize::new(vec![r0, r1], s_out, 2, 2));
+        pb.add_child(StepDeparallelize::new(vec![r0, r1], s_out, 2, 2, vec![1, 1]));
 
         let initialized = pb
             .initialize(InitializationOptionsBuilder::default().build().unwrap())
@@ -275,6 +311,99 @@ mod tests {
         assert_eq!(v.len(), expect.len());
         for (i, &e) in expect.iter().enumerate() {
             assert_eq!(tile_data(&v[i]), e, "data mismatch at output index {i}");
+        }
+    }
+
+    /// `switch_cycles == [2, 1]`: lane 0 holds for two `st >= rank` groups before handing off to
+    /// lane 1, which holds for only one before handing back — the N:1 merge counterpart of
+    /// `step_parallelize_holds_lane_for_switch_cycles_groups`.
+    #[test]
+    fn step_deparallelize_holds_lane_for_switch_cycles_groups() {
+        let mut pb = ProgramBuilder::default();
+        let (s0, r0) = pb.unbounded();
+        let (s1, r1) = pb.unbounded();
+        let (s_out, r_out) = pb.unbounded();
+
+        let rank = 2u8;
+        // Lane 0 supplies two groups (0,1) and (2,3); lane 1 supplies one group (4,5).
+        pb.add_child(GeneratorContext::new(
+            move || {
+                data_then_end(vec![
+                    tile_msg(0, 0),
+                    tile_msg(1, 2),
+                    tile_msg(2, 0),
+                    tile_msg(3, 2),
+                ])
+            },
+            s0,
+        ));
+        pb.add_child(GeneratorContext::new(
+            move || data_then_end(vec![tile_msg(4, 0), tile_msg(5, 2)]),
+            s1,
+        ));
+
+        let got = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        pb.add_child(Collector::new(r_out, got.clone()));
+        pb.add_child(StepDeparallelize::new(vec![r0, r1], s_out, 2, rank, vec![2, 1]));
+
+        let initialized = pb
+            .initialize(InitializationOptionsBuilder::default().build().unwrap())
+            .unwrap();
+        let _ = initialized.run(RunOptions::default());
+
+        let v = strip_trailing_end(&got.lock().unwrap());
+        let expect: [u128; 6] = [0, 1, 2, 3, 4, 5];
+        assert_eq!(v.len(), expect.len());
+        for (i, &e) in expect.iter().enumerate() {
+            assert_eq!(tile_data(&v[i]), e, "data mismatch at output index {i}");
+        }
+    }
+
+    /// `st` is clipped to `min(st, rank)` on every tile, on every lane — including the last tile
+    /// of the last lane, which is clipped like any other rather than promoted past `rank`.
+    #[test]
+    fn step_deparallelize_clips_st_to_rank_on_every_tile() {
+        let mut pb = ProgramBuilder::default();
+        let (s0, r0) = pb.unbounded();
+        let (s1, r1) = pb.unbounded();
+        let (s_out, r_out) = pb.unbounded();
+
+        let rank = 2u8;
+        // Lane 0 (not the last lane): one group, closing tile's st (5) is clipped to rank.
+        pb.add_child(GeneratorContext::new(
+            move || data_then_end(vec![tile_msg(100, 0), tile_msg(101, 5)]),
+            s0,
+        ));
+        // Lane 1 (the last lane): two groups, both closing tiles (st=5, st=7) clipped to rank —
+        // including the second one, even though it's the last tile of the whole stream.
+        pb.add_child(GeneratorContext::new(
+            move || {
+                data_then_end(vec![
+                    tile_msg(10, 0),
+                    tile_msg(11, 5),
+                    tile_msg(12, 0),
+                    tile_msg(13, 7),
+                ])
+            },
+            s1,
+        ));
+
+        let got = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        pb.add_child(Collector::new(r_out, got.clone()));
+        pb.add_child(StepDeparallelize::new(vec![r0, r1], s_out, 2, rank, vec![1, 1]));
+
+        let initialized = pb
+            .initialize(InitializationOptionsBuilder::default().build().unwrap())
+            .unwrap();
+        let _ = initialized.run(RunOptions::default());
+
+        let v = strip_trailing_end(&got.lock().unwrap());
+        let expect_data: [u128; 6] = [100, 101, 10, 11, 12, 13];
+        let expect_st: [u8; 6] = [0, 2, 0, 2, 0, 2];
+        assert_eq!(v.len(), expect_data.len());
+        for (i, (&d, &st)) in expect_data.iter().zip(expect_st.iter()).enumerate() {
+            assert_eq!(tile_data(&v[i]), d, "data mismatch at output index {i}");
+            assert_eq!(tile_st(&v[i]), st, "st mismatch at output index {i}");
         }
     }
 

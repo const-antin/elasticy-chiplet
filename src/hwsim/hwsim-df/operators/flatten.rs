@@ -46,7 +46,7 @@ impl Context for Flatten {
                     let is_end = matches!(data, Message::End);
                     let out = match data {
                         Message::Tile(mut t) => {
-                            t.st = if t.st == self.rank || t.st > self.rank {
+                            t.st = if t.st >= self.rank {
                                 t.st.saturating_sub(1)
                             } else {
                                 t.st

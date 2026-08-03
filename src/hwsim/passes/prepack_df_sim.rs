@@ -1420,7 +1420,7 @@ pub fn attach_prepack_df_simulation<'a>(
                 } else {
                     chain_internal[k]
                 };
-                let rank_u8 = rank.min(u8::MAX as usize) as u8;
+                let rank_u8 = rank as u8;
                 let i = dam_of(&slots, in_edge);
                 let o = dam_of(&slots, out_edge);
                 let graph_node_id = if ranks.len() <= 1 || k == 0 {
@@ -2048,6 +2048,7 @@ pub fn attach_prepack_df_simulation<'a>(
                 "in_channels": in_d,
                 "out_channels": [o],
                 "rank": sd.rank,
+                "switch_cycles": sd.switch_cycles,
             }));
             let mut recvs: Vec<Receiver<Message>> = Vec::new();
             for e in &sd.input {
@@ -2055,7 +2056,18 @@ pub fn attach_prepack_df_simulation<'a>(
             }
             let s = take_send(&mut slots, sd.outputs)?;
             let rank_u8 = sd.rank as u8;
-            program_builder.add_child(DfStepDeparallelize::new(recvs, s, parallel_factor, rank_u8));
+            let switch_cycles = if sd.switch_cycles.is_empty() {
+                vec![1; parallel_factor]
+            } else {
+                sd.switch_cycles.clone()
+            };
+            program_builder.add_child(DfStepDeparallelize::new(
+                recvs,
+                s,
+                parallel_factor,
+                rank_u8,
+                switch_cycles,
+            ));
             continue;
         }
 

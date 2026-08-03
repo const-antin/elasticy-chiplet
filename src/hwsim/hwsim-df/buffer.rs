@@ -2596,6 +2596,57 @@ use graphviz_rust::print;
         assert_eq!(shape, shape_exp, "inferred shape mismatch");
     }
 
+        #[test]
+    fn accum_rank_4_shape_1_32_1_2_8_1_1() {
+        const SHAPE: [u32; 7] = [1, 32, 1, 2, 8, 1, 1];
+
+        let input_msgs = gen_stream(&SHAPE);
+
+        let mut pb = ProgramBuilder::default();
+        let (s_data, r_data) = pb.unbounded::<Message>();
+        let (s_out, r_out) = pb.unbounded::<Message>();
+        let (s_tok, r_tok) = pb.unbounded::<Message>();
+
+        pb.add_child(GeneratorContext::new(
+            move || Box::new(data_then_end(input_msgs).into_iter()),
+            s_data,
+        ));
+
+        let results = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        pb.add_child(Collector::new(r_out, results.clone()));
+
+        pb.add_child(BufferNode::new(
+            2,           // buffer_rank
+            r_data,
+            s_out,
+            r_tok,       // self-loop token_request
+            s_tok,       // self-loop token_response
+            1,
+            None,        // no retile
+            Some(4),     // accum_rank = 4 (fold stop level 3)
+            true,       // accum_reduces_t_st_level (physical accum in test)
+            true,       // token_promotes_t_st_level (physical self-loop replay)
+        ));
+
+        let executed = pb
+            .initialize(Default::default())
+            .unwrap()
+            .run(RunOptions::default());
+        executed.elapsed_cycles();
+
+        let res = results.lock().unwrap();
+        let got = extract_tiles_with_st(&res);
+        let shape = infer_shape_from_st(&extract_st(&res));
+        let shape_exp = [1, 32, 1, 2, 1, 1];
+
+        println!("=== Accum Result ===");
+        println!("Input shape: {:?}", SHAPE);
+        println!("Output shape (inferred): {:?}", shape);
+        println!("got (data, st): {:?}", got);
+        assert_eq!(shape, shape_exp, "inferred shape mismatch");
+    }
+
+
     // -----------------------------------------------------------------------
     // Fused-mode equivalence tests
     //

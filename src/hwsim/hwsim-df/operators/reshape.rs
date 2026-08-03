@@ -57,8 +57,8 @@ impl Context for Reshape {
                     if matches!(m, Message::End) {
                         debug_assert!(
                             self.counter == 0,
-                            "Reshape: End arrived mid-chunk (counter={})",
-                            self.counter
+                            "Reshape: End arrived mid-chunk (counter={} of chunk_size={})",
+                            self.counter, self.chunk_size
                         );
                         enqueue_now(&self.time, &self.output, Message::End);
                         self.time.incr_cycles(1);

@@ -5,7 +5,7 @@
 //! Shape walking (`derive_meta` / `stop_of` / `bump` / `will_be_done`) mirrors the BSV 8-D
 //! counter logic exactly.  Credits are **not** modeled (functional tile counts only).
 
-use std::path::{Path, PathBuf};
+use std::{assert_eq, path::{Path, PathBuf}, vec};
 
 use dam::{
     channel::{PeekResult, Receiver, Sender},
@@ -140,6 +140,7 @@ fn stop_of(
     }
     st
 }
+
 
 // ---------------------------------------------------------------------------
 // BSV `atFinalPos`

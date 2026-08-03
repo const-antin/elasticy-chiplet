@@ -2399,10 +2399,14 @@ pub struct StepDeparallelize {
     /// DF [`Parallelize`](crate::hwsim::hwsim_df::operators::Parallelize) for stop-rank odometer.
     /// Set by the downtiler (see `adapter_logical_over_physical_tile`).
     pub logical_tile_size: Option<[SymTileDim; 2]>,
+    /// Per-input-lane hold count: how many `st >= rank` tiles must be forwarded from a lane before
+    /// advancing to the next one, one entry per `input` lane. `[1; N]` (the default) advances lanes
+    /// on every `st >= rank` tile, matching the old uniform round-robin behavior.
+    pub switch_cycles: Vec<usize>,
 }
 
 impl StepDeparallelize {
-    pub fn new(input: Vec<EdgeID>, outputs: EdgeID, rank: usize) -> Self {
+    pub fn new(input: Vec<EdgeID>, outputs: EdgeID, rank: usize, switch_cycles: Vec<usize>) -> Self {
         Self {
             input,
             outputs,
@@ -2411,6 +2415,7 @@ impl StepDeparallelize {
             meta: NodeMeta::default(),
             tile_size: None,
             logical_tile_size: None,
+            switch_cycles,
         }
     }
 
@@ -2418,6 +2423,7 @@ impl StepDeparallelize {
         input: Vec<EdgeID>,
         outputs: EdgeID,
         rank: usize,
+        switch_cycles: Vec<usize>,
         tile_size: [SymTileDim; 2],
         logical_tile_size: Option<[SymTileDim; 2]>,
     ) -> Self {
@@ -2429,6 +2435,7 @@ impl StepDeparallelize {
             meta: NodeMeta::default(),
             tile_size: Some(tile_size),
             logical_tile_size,
+            switch_cycles,
         }
     }
 }

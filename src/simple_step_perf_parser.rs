@@ -934,16 +934,11 @@ fn parse_to_nodes_graph_inner(
                 all_channels.insert(0, input_channel);
                 all_channels.push(cur_output);
 
-                let min_rank = flatten.min_rank as usize;
-                for (i, rank) in (flatten.min_rank + 1..=flatten.max_rank).enumerate() {
-                    assert_eq!(min_rank + 1 + i, rank as usize, "Cannot unfold flatten with non-consecutive ranks: {} vs {}", min_rank + 1 + i, rank as usize);
-                }
-
-                for (i, rank) in (flatten.min_rank + 1..=flatten.max_rank).enumerate() {
+                for (i, rank) in (flatten.min_rank + 1..=flatten.max_rank).rev().enumerate() {
                     nodes.push(Box::new(Flatten::new_with_tile_size(
                         all_channels[i],
                         all_channels[i + 1],
-                        vec![(flatten.min_rank + 1) as usize],
+                        vec![(rank) as usize],
                         to_symbolic(&flatten.dtype),
                     )));
                 }
@@ -1038,19 +1033,27 @@ fn parse_to_nodes_graph_inner(
 
                 match accum.func.as_ref().unwrap().accum_fn.as_ref().unwrap() {
                     step_perf_ir_proto::accum_func::AccumFn::RetileRow(_retile_row) => {
-                        let col_limit = accum.tile_col.max(1).min(255) as usize;
+                        let row_limit = match to_symbolic(&accum.dtype_b)[0] {
+                            SymTileDim::Static(v) => v as usize,
+                            SymTileDim::Dynamic(_) => panic!("Dynamic tile dims not supported in AccumRetile"),
+                        };
+                        assert!(row_limit != 0, "AccumRetile: row_limit must be greater than 0 (RowLimit is {:?}, ColLimit is {:?})", accum.tile_row, accum.tile_col);
                         nodes.push(Box::new(AccumRetile::new_with_tile_size(
                             input_channel,
                             output_channel,
                             accum.rank as usize,
-                            col_limit,
+                            row_limit,
                             AccumRetileAxis::Row,
                             to_symbolic(&accum.dtype_b),
                         )));
                         continue;
                     }
                     step_perf_ir_proto::accum_func::AccumFn::RetileCol(_retile_col) => {
-                        let col_limit = accum.tile_row.max(1).min(255) as usize;
+                        let col_limit = match to_symbolic(&accum.dtype_b)[1] {
+                            SymTileDim::Static(v) => v as usize,
+                            SymTileDim::Dynamic(_) => panic!("Dynamic tile dims not supported in AccumRetile"),
+                        };
+                        assert!(col_limit != 0, "AccumRetileCol {:?}: col_limit must be greater than 0 (RowLimit is {:?}, ColLimit is {:?})", accum, accum.tile_row, accum.tile_col);
                         nodes.push(Box::new(AccumRetile::new_with_tile_size(
                             input_channel,
                             output_channel,
@@ -1205,10 +1208,30 @@ fn parse_to_nodes_graph_inner(
                     }
                 };
 
+
+                let tensor_shape_before = load.tensor_shape_tiled.clone();
+                let out_shape_before = load.out_shape_tiled.clone();
+
                 // Append a 1-dimension if the address reader does not contain it
-                if load.tensor_shape_tiled[load.tensor_shape_tiled.len() - 1] != 1 {
-                    load.tensor_shape_tiled.push(1);
-                }
+                let ts_tiled = if load.tensor_shape_tiled[0] != 1 {
+                    let mut x = load.tensor_shape_tiled.clone();
+                    x.insert(0, 1);
+                    x
+                } else {
+                    load.tensor_shape_tiled.clone()
+                };
+                let os_tiled = if load.out_shape_tiled[0] != 1 {
+                    let mut x = load.out_shape_tiled.clone();
+                    x.insert(0, 1);
+                    x
+                } else {
+                    load.out_shape_tiled.clone()
+                };
+
+                println!("Tensor shape before {:?}", tensor_shape_before);
+                println!("Tensor shape after {:?}", ts_tiled);
+                println!("Output shape before {:?}", out_shape_before);
+                println!("Output shape after {:?}", os_tiled);
 
                 // Create an AddressReader node for OffChipLoad
                 nodes.push(Box::new(AddressReader::new_with_tile_size(
@@ -1219,7 +1242,7 @@ fn parse_to_nodes_graph_inner(
                             SymTileDim::Static(load.tile_row as usize),
                             SymTileDim::Static(load.tile_col as usize),
                         ],
-                    load.tensor_shape_tiled
+                    ts_tiled
                         .iter()
                         .map(|&dim| SymTileDim::Static(dim as usize))
                         .collect::<Vec<_>>(),
@@ -1227,7 +1250,7 @@ fn parse_to_nodes_graph_inner(
                         .iter()
                         .map(|&dim| SymTileDim::Static(dim as usize))
                         .collect::<Vec<_>>(),
-                    load.out_shape_tiled
+                    os_tiled
                         .iter()
                         .map(|&dim| SymTileDim::Static(dim as usize))
                         .collect::<Vec<_>>(),
@@ -1949,12 +1972,18 @@ fn parse_to_nodes_graph_inner(
                 reassemble.switch_cycles.iter().for_each(|&cycle| {
                     assert_eq!(cycle, 1, "StaticReassemble expects switch_cycle to be 1, got {:?}", reassemble.switch_cycles[0]);
                 });
-                
-                
+
+                let switch_cycles: Vec<usize> = if reassemble.switch_cycles.is_empty() {
+                    vec![1; input_channels.len()]
+                } else {
+                    reassemble.switch_cycles.iter().map(|&c| c as usize).collect()
+                };
+
                 nodes.push(Box::new(StepDeparallelize::new_with_tile_size(
                     input_channels,
                     output_channel,
                     reassemble.merge_rank as usize, // rank
+                    switch_cycles,
                     [SymTileDim::Static(1), SymTileDim::Static(1)],
                     None,
                 )))
