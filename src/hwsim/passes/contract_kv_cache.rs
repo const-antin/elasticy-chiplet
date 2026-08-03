@@ -154,7 +154,6 @@ impl ContractKvWrites {
                 cache_write.row_offset,
                 repeat.count,
                 wdata,
-                store.output,
                 store.file_path_id,
                 store.tile_size.clone(),
                 store.tensor_shape_tiled.clone(),

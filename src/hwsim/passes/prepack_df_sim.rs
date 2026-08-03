@@ -83,6 +83,8 @@ use crate::hwsim::{
             EagerMerge as DfEagerMerge,
             ExpandRef as DfExpandRef,
             Flatten as DfFlatten,
+            KvCacheRead as DfKvCacheRead,
+            KvCacheWrite as DfKvCacheWrite,
             ParallelSync as DfParallelSync,
             Parallelize as DfParallelize,
             Partition as DfPartition,
@@ -767,48 +769,29 @@ pub fn attach_prepack_df_simulation<'a>(
             let i_idx = dam_of(&slots, kr.idx);
             let i_seq = dam_of(&slots, kr.seq_len);
             let o = dam_of(&slots, kr.output);
-            validate_reader_shape(
-                &kr.out_shape_tiled,
-                cfg.reader_dynamic_extent,
-                cfg.max_reader_tiles,
-            )
-            .map_err(|e| PrepackDfSimError::ReaderTilePlan {
-                operator: "KvCacheRead",
-                node_id: id,
-                err: e,
-            })?;
-            let trigger_rank = kr.trigger_rank.min(255) as u8;
-            let df_out_shape = kr.out_shape_tiled.clone();
-            let shape_strs: Vec<String> = df_out_shape.iter().map(|d| d.to_string()).collect();
             df_nodes.push(json!({
                 "graph_node_id": id,
                 "operator": "KvCacheRead",
                 "in_channels": [i_idx, i_seq],
                 "out_channels": [o],
-                "df_sim_out_shape_tiled": shape_strs,
-                "trigger_rank": trigger_rank,
             }));
-            // `idx`/`seq_len` drive `CacheReadAddrGen`'s address arithmetic in real hardware;
-            // dfsim doesn't model that, so merge them into one trigger stream (first-tile stub,
-            // matching `binary_stub_first_tile` elsewhere) and drive the same DynamicAddressReader
-            // used for AddressReaderRef.
             let r_idx = take_recv(&mut slots, kr.idx)?;
             let r_seq = take_recv(&mut slots, kr.seq_len)?;
             let snd = take_send(&mut slots, kr.output)?;
-            let (trigger_send, trigger_recv) = program_builder.bounded(cfg.channel_capacity);
-            program_builder.add_child(DfBinaryMap::new(
-                binary_stub_first_tile,
-                Some(id as u64),
+            program_builder.add_child(DfKvCacheRead::new(
                 r_idx,
                 r_seq,
-                trigger_send,
-            ));
-            program_builder.add_child(DynamicAddressReader::new(
-                df_out_shape,
-                cfg.reader_dynamic_extent,
-                trigger_rank,
-                trigger_recv,
                 snd,
+                kr.row_offset,
+                kr.file_path_id,
+                kr.tile_size.clone(),
+                kr.transposed_read,
+                kr.tensor_shape_tiled.clone(),
+                kr.out_shape_tiled.clone(),
+                kr.stride_tiled.clone(),
+                kr.dtype.clone(),
+                kr.trigger_rank,
+                kr.par_offset,
             ));
             if !consumer_inputs.contains(&kr.output) {
                 let o = dam_of(&slots, kr.output);
@@ -966,45 +949,29 @@ pub fn attach_prepack_df_simulation<'a>(
             let i_idx = dam_of(&slots, kw.idx);
             let i_seq = dam_of(&slots, kw.seq_len);
             let i_wdata = dam_of(&slots, kw.wdata);
-            let o = dam_of(&slots, kw.output);
             df_nodes.push(json!({
                 "graph_node_id": id,
                 "operator": "KvCacheWrite",
                 "in_channels": [i_idx, i_seq, i_wdata],
-                "out_channels": [o],
+                "out_channels": [],
             }));
-            // `idx`/`seq_len` drive `CacheWriteAddrGen`'s address arithmetic in real hardware;
-            // dfsim doesn't model that, so just drain them (matching AddressWriter's stub) and
-            // passthrough `wdata` -> `output` as the write-acknowledged pulse (one per tile
-            // written, same timing shape as `wdata`).
             let r_idx = take_recv(&mut slots, kw.idx)?;
             let r_seq = take_recv(&mut slots, kw.seq_len)?;
             let r_wdata = take_recv(&mut slots, kw.wdata)?;
-            let snd = take_send(&mut slots, kw.output)?;
-            program_builder.add_child(DfPrinter::new_labeled(
+            program_builder.add_child(DfKvCacheWrite::new(
                 r_idx,
-                cfg.df_printer_edge_labels.get(&kw.idx).cloned(),
-            ));
-            program_builder.add_child(DfPrinter::new_labeled(
                 r_seq,
-                cfg.df_printer_edge_labels.get(&kw.seq_len).cloned(),
+                r_wdata,
+                kw.row_offset,
+                kw.repeat_count,
+                kw.file_path_id,
+                kw.tile_size.clone(),
+                kw.tensor_shape_tiled.clone(),
+                kw.base_addr_byte,
+                kw.dtype.clone(),
+                kw.scale_row,
+                kw.scale_col,
             ));
-            program_builder.add_child(Passthrough::new(r_wdata, snd));
-            if !consumer_inputs.contains(&kw.output) {
-                let o = dam_of(&slots, kw.output);
-                df_nodes.push(json!({
-                    "graph_node_id": take_df_viz_aux_id(&mut df_viz_aux_seq),
-                    "operator": "OrphanOutPrinter",
-                    "note": "KvCacheWrite output has no graph consumer",
-                    "in_channels": [o],
-                    "out_channels": [],
-                }));
-                let drain = take_recv(&mut slots, kw.output)?;
-                program_builder.add_child(DfPrinter::new_labeled(
-                    drain,
-                    cfg.df_printer_edge_labels.get(&kw.output).cloned(),
-                ));
-            }
             continue;
         }
 

@@ -815,6 +815,16 @@ nodes.forEach(n => {
   const h = 52 + Math.max(0, nPids - 1) * 13;
   g.setNode(n.id, { width: w, height: h, ...n });
 });
+
+// Create a virtual sink node to anchor orphan (no outgoing edges) nodes
+const orphans = nodes.filter(n => !(n.full_config && n.full_config.out_channels && n.full_config.out_channels.length > 0)).map(n => n.id);
+if (orphans.length > 0) {
+  g.setNode('__SINK__', { width: 1, height: 1, dummy: true });
+  orphans.forEach(nid => {
+    g.setEdge(nid, '__SINK__', {}, 'orphan_' + nid);
+  });
+}
+
 edges.forEach(e => {
   const edgeName = 'ch' + e.out_pid;
   g.setEdge(e.src, e.dst, { ...e }, edgeName);
@@ -862,6 +872,7 @@ svg.innerHTML = `<defs>
 
 g.edges().forEach(edgeObj => {
   const ed = g.edge(edgeObj);
+  if (edgeObj.v === '__SINK__' || edgeObj.w === '__SINK__') return; // Skip dummy sink edges
   const pts = ed.points;
   if (!pts || !pts.length) return;
   const d = pts.map((p,j) => (j===0?'M':'L')+p.x.toFixed(1)+','+p.y.toFixed(1)).join(' ');
@@ -895,6 +906,7 @@ g.edges().forEach(edgeObj => {
 
 g.nodes().forEach(id => {
   const n = g.node(id);
+  if (n.dummy) return; // Skip virtual sink node
   const x = n.x - n.width/2, y = n.y - n.height/2;
   const sc = statusColors[n.status] || statusColors.idle;
 

@@ -4911,7 +4911,6 @@ pub struct KvCacheWrite {
     pub repeat_count: usize,
     // --- RandomOffChipStore (RandomAddressWriter) side, minus its waddr input (now internal) ---
     pub wdata: EdgeID,
-    pub output: EdgeID,
     pub id: usize,
     pub meta: NodeMeta,
     pub file_path_id: usize,
@@ -4931,7 +4930,6 @@ impl KvCacheWrite {
         row_offset: u64,
         repeat_count: usize,
         wdata: EdgeID,
-        output: EdgeID,
         file_path_id: usize,
         tile_size: Option<[SymTileDim; 2]>,
         tensor_shape_tiled: Vec<SymTileDim>,
@@ -4946,7 +4944,6 @@ impl KvCacheWrite {
             row_offset,
             repeat_count,
             wdata,
-            output,
             id: next_id(),
             meta: NodeMeta::default(),
             file_path_id,
@@ -4968,7 +4965,7 @@ impl Node for KvCacheWrite {
     }
 
     fn get_outputs(&self) -> Vec<EdgeID> {
-        vec![self.output]
+        vec![]
     }
 
     fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
@@ -4977,8 +4974,8 @@ impl Node for KvCacheWrite {
             || rewrite_port!(self.wdata, old_source, new_sources)
     }
 
-    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
-        rewrite_port!(self.output, old_target, new_targets)
+    fn rewrite_target(&mut self, _old_target: EdgeID, _new_targets: Vec<EdgeID>) -> bool {
+        false
     }
 
     fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
@@ -4991,14 +4988,13 @@ impl Debug for KvCacheWrite {
         write!(
             f,
             "KV$write {{ idx: {:?}, seq_len: {:?}, row_offset: {}, repeat_count: {}, \
-             wdata: {:?}, output: {:?}, id: {}, file_path_id: {}, tile_size: {:?}, \
+             wdata: {:?}, id: {}, file_path_id: {}, tile_size: {:?}, \
              tensor_shape_tiled: {:?}, base_addr_byte: {} }}",
             self.idx,
             self.seq_len,
             self.row_offset,
             self.repeat_count,
             self.wdata,
-            self.output,
             self.id,
             self.file_path_id,
             self.tile_size,

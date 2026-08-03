@@ -83,9 +83,13 @@ impl<'a> PushTranspose<'a> {
         let mut transposed_ids = HashSet::new();
         let transposed_nodes = nodes
             .into_iter()
-            .filter(|node| !node.get_outputs().is_empty())
             .map(|mut node| {
-                let output = node.get_outputs()[0];
+                // Sink nodes (e.g. KvCacheWrite) have no outputs, so there is nothing to
+                // transpose-flip for them; pass them through unchanged rather than dropping
+                // them from the graph.
+                let Some(&output) = node.get_outputs().first() else {
+                    return node;
+                };
 
                 // Remove all matmul nodes with their transposed counterpart.
                 if let Some(node) = node
