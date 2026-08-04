@@ -1952,6 +1952,83 @@ fn parse_to_nodes_graph_inner(
                 // Use Promote as a pass-through since ConsumerContext doesn't modify data
                 nodes.push(Box::new(crate::hwsim::graph::nodes::Promote::new(input, output, 0)))
             }
+            Some(step_perf_ir_proto::operation::OpType::Scan(scan)) => {
+                let input1 = get_or_create_input!(scan.input_id1, scan.stream_idx1.unwrap_or(0));
+                let ctr = get_or_create_input!(scan.ctr_id, scan.ctr_stream_idx.unwrap_or(0));
+                let input2 = scan
+                    .input_id2
+                    .map(|id| get_or_create_input!(id, scan.stream_idx2.unwrap_or(0)));
+                let output = get_or_create_output!(operation.id, 0);
+                let output_prior = get_or_create_output!(operation.id, 1);
+
+                // `func1`/`func2` fold the loop's running state (`Variable(0)`) with
+                // this step's streamed operand (`Variable(1)`) — a binary combine,
+                // exactly like `Accum`'s fold of (old accumulator, new input tile).
+                // Only Add/Mul are supported so far (matches `AccumFunc::Add`/`Mul` above).
+                fn scan_elem_func(f: &step_perf_ir_proto::ElemtoElemFunc) -> TypelessFunction {
+                    use step_perf_ir_proto::elemto_elem_func::ElemElemFn;
+                    let op = match f.elem_elem_fn.as_ref().unwrap() {
+                        ElemElemFn::Add(_) => crate::hwsim::graph::function::Operation::Add(
+                            BaseOp::Variable(0, ValueType::Float),
+                            BaseOp::Variable(1, ValueType::Float),
+                        ),
+                        ElemElemFn::Mul(_) => crate::hwsim::graph::function::Operation::Mul(
+                            BaseOp::Variable(0, ValueType::Float),
+                            BaseOp::Variable(1, ValueType::Float),
+                        ),
+                        other => panic!(
+                            "Scan: unsupported fold func {:?} (only Add/Mul supported so far)",
+                            other
+                        ),
+                    };
+                    TypelessFunction {
+                        operations: vec![(op, vec![0])],
+                        n_inputs: 2,
+                        n_outputs: 1,
+                    }
+                }
+
+                let func1 = scan_elem_func(scan.func1.as_ref().unwrap());
+                let func2 = scan.func2.as_ref().map(scan_elem_func);
+
+                // Trip count must be statically known today: read it off the
+                // last dim of the operator's own out_stream_shape (the scanned
+                // axis keeps the input's shape, per Scan's semantics). A truly
+                // dynamic-length scan loop is future work — `ctr_id` carries a
+                // real runtime stream, but `Select`'s ctr_max is static config.
+                let rank = match dim_shapes_to_sym(&operation.out_stream_shape).last() {
+                    Some(SymTileDim::Static(n)) => *n,
+                    other => panic!(
+                        "Scan: trip count must be statically known via out_stream_shape's \
+                         last dim (dynamic-length scan loops aren't supported yet), got {:?}",
+                        other
+                    ),
+                };
+
+                // Placeholder seed value (matches df-sim's zero-payload
+                // convention elsewhere); st=1/t_st=0 matches what a
+                // single-tile walk naturally produces, preserving prior
+                // behavior now that `init` is a parameter, not a stream.
+                let loop_init = crate::hwsim::graph::nodes::SelectInit {
+                    tile: crate::hwsim::types::Tile::from_scalar(Scalar::FP32(0.0)),
+                    st: 1,
+                    t_st: 0,
+                };
+
+                nodes.push(Box::new(crate::hwsim::graph::nodes::Scan::new_with_loop_fields(
+                    input1,
+                    ctr,
+                    output,
+                    output_prior,
+                    func1,
+                    Some(loop_init),
+                    rank,
+                    input2,
+                    func2,
+                    scan.inclusive,
+                    Some(to_symbolic(&scan.dtype_b)),
+                )))
+            }
             _ => {
                 panic!("Unsupported operation type: {:?}", operation.op_type);
             }
@@ -3469,6 +3546,13 @@ mod test {
                 | Some(OpType::CacheReadAddrGen(_))
                 | Some(OpType::FilterLastTile(_))
                 | Some(OpType::StaticReassemble(_)) => {}
+                Some(OpType::Scan(s)) => {
+                    add(s.input_id1);
+                    add(s.ctr_id);
+                    if let Some(input_id2) = s.input_id2 {
+                        add(input_id2);
+                    }
+                }
                 None => {}
             }
         }

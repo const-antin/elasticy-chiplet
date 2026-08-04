@@ -1790,6 +1790,176 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         Box::new(result)
     }
 
+    /// Expands one `Scan` node into `Select`/`Map`/`Broadcast`/`Filter`,
+    /// producing **two** output ports (`output` = `next`, `output_prior` =
+    /// `prior`). Every step produces a tuple — `prior` (`Select`'s own
+    /// output, the running value *before* this step's fold) and `next`
+    /// (`Map`'s output, *after* folding) — each broadcast to its own
+    /// `Filter`. `ctr` (the real loop-index stream) is broadcast to both
+    /// `Filter`s too — `Select` still doesn't need it (`ctr_max` is static
+    /// config, `node.rank`), but `Filter` does: both `Filter`s share the
+    /// exact same `(inclusive, rank)` predicate (`scan_tuple_predicate`),
+    /// evaluated against `ctr`'s real per-element value: keep `ctr > 0`
+    /// when exclusive, `ctr < rank - 1` when inclusive — so both ports end
+    /// up length `rank - 1` regardless of `inclusive`. `inclusive` does
+    /// *not* choose which port is "the" output — both are always produced;
+    /// the caller decides which port(s) to consume downstream. `Map`'s
+    /// inputs are `Select`'s own output plus the streamed operand(s), so
+    /// `Map` can never race ahead of `Select` — the only extra/unwanted
+    /// value in the whole loop is the final in-flight feedback value, which
+    /// `Select` discards internally. Parallelization isn't supported yet —
+    /// a real loop doesn't trivially split across lanes the way elementwise
+    /// ops do, so this only handles `parallel_factor == 1`.
+    /// `Counter` is a pure (typically input-less) source — resolve its
+    /// output channel through the normal `channel_map` mechanism, same as
+    /// every other visitor, and pass it straight through otherwise.
+    fn visit_counter(&mut self, node: &nodes::Counter) -> Box<dyn std::any::Any> {
+        assert!(
+            self.get_node_par_factor(node) == 1,
+            "Counter does not support parallelization yet"
+        );
+        let tile_size = node.get_tile_size().expect("Counter: tile_size is required");
+        let (ctx, mut result) = self.begin_visit(node, tile_size.clone());
+        let input = if node.input.is_some() {
+            Some(ctx.adapted_inputs[0][0])
+        } else {
+            None
+        };
+        let output = ctx.output_channels[0][0];
+        result.push(Box::new(nodes::Counter::new_with_tile_size(
+            input, output, node.max, tile_size,
+        )));
+        Box::new(result)
+    }
+
+    fn visit_scan(&mut self, node: &nodes::Scan) -> Box<dyn std::any::Any> {
+        assert!(
+            self.get_node_par_factor(node) == 1,
+            "Scan does not support parallelization yet"
+        );
+        let tile_size = node
+            .get_tile_size()
+            .expect("Scan: tile_size is required for loop-based lowering");
+
+        assert!(
+            node.ctr.is_some(),
+            "Scan: ctr edge is required for loop-based lowering"
+        );
+        // `begin_visit` resolves `node`'s inputs/output through `channel_map`,
+        // same as every other visitor — required so this correctly picks up
+        // channels that were re-registered (or pre-allocated on a back-edge)
+        // by another node's own visit, rather than trusting the pre-downtile
+        // `ChannelID`s on `node` directly. `node.get_inputs()` only includes
+        // `input2` when it's `Some`, so its position in `adapted_inputs`
+        // shifts depending on whether it's present.
+        let (ctx, mut result) = self.begin_visit(node, tile_size.clone());
+        let adapted_input1 = ctx.adapted_inputs[0][0];
+        let adapted_ctr = ctx.adapted_inputs[1][0];
+        let adapted_input2 = if node.input2.is_some() {
+            Some(ctx.adapted_inputs[2][0])
+        } else {
+            None
+        };
+        assert!(
+            node.output_prior.is_some(),
+            "Scan: output_prior is required for loop-based lowering"
+        );
+        let final_out_next = ctx.output_channels[0][0];
+        let final_out_prior = ctx.output_channels[1][0];
+
+        // `ctr` (the loop-index stream) drives both `Filter`s' predicate —
+        // `Select` still doesn't need it as data (its `ctr_max` is static
+        // config), but `Filter` genuinely does, per `scan_tuple_predicate`.
+        let ctr_to_prior_filter = ChannelID::new();
+        let ctr_to_next_filter = ChannelID::new();
+        result.push(Box::new(nodes::Broadcast::new_with_tile_size(
+            adapted_ctr,
+            vec![ctr_to_prior_filter, ctr_to_next_filter],
+            tile_size.clone(),
+        )));
+
+        let select_out = ChannelID::new();
+        let feedback = ChannelID::new();
+        result.push(Box::new(nodes::Select::new_with_tile_size(
+            node.loop_init.clone(),
+            feedback,
+            select_out,
+            node.rank,
+            tile_size.clone(),
+        )));
+
+        // `select_out` ("prior" — the running value *before* this step's
+        // fold) feeds both the fold itself and the prior/next tuple below.
+        let map_input = ChannelID::new();
+        let filter_prior_in = ChannelID::new();
+        result.push(Box::new(nodes::Broadcast::new_with_tile_size(
+            select_out,
+            vec![map_input, filter_prior_in],
+            tile_size.clone(),
+        )));
+
+        // fold(state, input1) via func1, then optionally fold(that, input2) via func2.
+        // `st_from_input: 1` — the loop-carried state (`map_input`, index 0)
+        // doesn't have meaningful stop tokens of its own; only the real
+        // streamed operand (`adapted_input1`, index 1) should drive them.
+        let map1_out = ChannelID::new();
+        result.push(Box::new(nodes::Map::new_with_st_from_input(
+            vec![map_input, adapted_input1],
+            map1_out,
+            node.scan_fn.clone(),
+            tile_size.clone(),
+            1,
+        )));
+
+        let loop_value = if let (Some(input2), Some(scan_fn2)) =
+            (adapted_input2, node.scan_fn2.clone())
+        {
+            let map2_out = ChannelID::new();
+            result.push(Box::new(nodes::Map::new_with_tile_size(
+                vec![map1_out, input2],
+                map2_out,
+                scan_fn2,
+                tile_size.clone(),
+            )));
+            map2_out
+        } else {
+            map1_out
+        };
+
+        // `loop_value` ("next" — the value *after* folding) feeds both the
+        // feedback loop and the prior/next tuple's second element.
+        let filter_next_in = ChannelID::new();
+        result.push(Box::new(nodes::Broadcast::new_with_tile_size(
+            loop_value,
+            vec![feedback, filter_next_in],
+            tile_size.clone(),
+        )));
+
+        // Two Filters, same (inclusive, rank) predicate on each, each
+        // evaluated against its own copy of the real `ctr` stream — one on
+        // `prior`, one on `next` — so both output ports end up length
+        // `rank - 1` regardless of `inclusive`. See `scan_tuple_predicate`
+        // in `hwsim-df/operators/filter.rs`.
+        result.push(Box::new(nodes::Filter::new_with_scan_predicate(
+            filter_prior_in,
+            ctr_to_prior_filter,
+            final_out_prior,
+            node.inclusive,
+            node.rank,
+            tile_size.clone(),
+        )));
+        result.push(Box::new(nodes::Filter::new_with_scan_predicate(
+            filter_next_in,
+            ctr_to_next_filter,
+            final_out_next,
+            node.inclusive,
+            node.rank,
+            tile_size,
+        )));
+
+        Box::new(result)
+    }
+
     fn visit_inline_outer_end(&mut self, node: &nodes::InlineOuterEnd) -> Box<dyn std::any::Any> {
         assert!(node.inputs.len() == 1, "InlineOuterEnd should have exactly one input at this point");
         let new_dim = self.scale_shape(&node.get_tile_size().unwrap());

@@ -90,7 +90,20 @@ def build_dag(nodes: list, edge_rows: list) -> tuple[dict, list]:
 
 
 def reconstruct_shape(end_levels: list[int]) -> tuple[list[int], int, int]:
-    """Infer [dim_outer,…,dim_inner] from a sequence of stop-token ranks `el` per flit."""
+    """Infer [dim_outer,…,dim_inner] from a sequence of stop-token ranks `el` per flit.
+
+    Bails out (returns ``([], 0, len(end_levels))``, i.e. "no shape claim") the
+    first time a level's group size disagrees with that level's own
+    first-observed size. This catches loop-carried streams whose leading
+    element uses a different stop-token convention than its steady-state
+    elements (e.g. a `Scan` `Select`'s `init` vs. `feedback` tokens) — a real,
+    valid stream, just not a uniform nested tensor walk. Confidently
+    reporting a shape from such a sequence produces a bogus "expected N
+    flits" alarm; better to admit the heuristic doesn't apply than to guess
+    wrong. Genuinely uniform-but-incomplete streams (the case this alarm is
+    actually for) still reconstruct a shape here and get flagged normally by
+    `_shape_consistency`.
+    """
     if not end_levels:
         return [], 0, 0
     mx = max(end_levels)
@@ -104,6 +117,8 @@ def reconstruct_shape(end_levels: list[int]) -> tuple[list[int], int, int]:
             for lv in range(el):
                 if shape[lv] is None:
                     shape[lv] = dims[lv]
+                elif dims[lv] != shape[lv]:
+                    return [], 0, len(end_levels)
                 dims[lv + 1] += 1
                 dims[lv] = 0
     rev = list(reversed(shape))

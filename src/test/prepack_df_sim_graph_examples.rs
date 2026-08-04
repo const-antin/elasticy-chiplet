@@ -118,8 +118,9 @@ pub fn run_example(slug: &str, nodes: Vec<Box<dyn crate::hwsim::graph::nodes::No
 pub mod graphs {
     use dam::channel::ChannelID;
 
+    use crate::hwsim::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
     use crate::hwsim::graph::nodes::{
-        AddressReader, Bufferize, Node, Printer, RepeatStatic, next_id,
+        AddressReader, Broadcast, Bufferize, Map, Node, Printer, RepeatStatic, Select, next_id,
     };
     use crate::hwsim::graph::tile::SymTileDim;
     use crate::hwsim::scalar::Scalar;
@@ -192,6 +193,62 @@ pub mod graphs {
             Box::new(Printer::new_with_tile_size(buf_data_out, tile)),
         ]
     }
+
+    /// Simplified `Select`/`Map`/`Broadcast` loop, isolating just the
+    /// feedback/termination/discard mechanics validated by the `select`
+    /// operator's own unit tests — no `Filter`, so this only exercises the
+    /// "inclusive" tap (`Map`'s output) as the final result; it does not
+    /// build the real prior/next tuple a full `Scan` lowering produces (see
+    /// `Downtiler::visit_scan` for that, and `scan_lowers_to_select_map_broadcast_and_runs_in_df_sim`
+    /// for the real compiler-produced graph with `Filter` included).
+    ///
+    /// `Select.init` (static seed parameter) → `Select.output` →
+    /// `Map(Identity)` → `Broadcast` → (back to `Select.feedback`, onward to
+    /// `Printer`). `Select` forwards `ctr_max` values total (the seed, then
+    /// `ctr_max - 1` looped-back `Map` results), emits `End` after the last
+    /// one, then discards the one extra `Map` result the loop body computes
+    /// from that final value.
+    pub fn graph_scan_loop(ctr_max: usize) -> Vec<Box<dyn Node>> {
+        let tile = tile_16();
+
+        let select_out = ChannelID::new();
+        let map_out = ChannelID::new();
+        let feedback = ChannelID::new();
+        let final_out = ChannelID::new();
+
+        let select = Box::new(Select::new_with_tile_size(
+            Some(crate::hwsim::graph::nodes::SelectInit {
+                tile: crate::hwsim::types::Tile::from_scalar(Scalar::FP32(0.0)),
+                st: 1,
+                t_st: 0,
+            }),
+            feedback,
+            select_out,
+            ctr_max,
+            tile.clone(),
+        ));
+
+        let map = Box::new(Map::new_with_tile_size(
+            vec![select_out],
+            map_out,
+            TypelessFunction {
+                operations: vec![(Operation::Identity(BaseOp::Variable(0, ValueType::Float)), vec![0])],
+                n_inputs: 1,
+                n_outputs: 1,
+            },
+            tile.clone(),
+        ));
+
+        let broadcast = Box::new(Broadcast::new_with_tile_size(
+            map_out,
+            vec![feedback, final_out],
+            tile.clone(),
+        ));
+
+        let printer = Box::new(Printer::new_with_tile_size(final_out, tile));
+
+        vec![select, map, broadcast, printer]
+    }
 }
 
 /// Full DAM run for the requested `AddressReader` → `Bufferize` → `RepeatStatic` → `Printer` topology.
@@ -222,6 +279,22 @@ fn df_sim_ar_bufferize_r1_repeat1_printer() {
             kind: RunKind::AttachOnly,
             ..RunOpts::default()
         },
+    );
+}
+
+#[test]
+fn df_sim_scan_loop() {
+    run_example("scan_loop", graphs::graph_scan_loop(4), RunOpts::default());
+}
+
+#[test]
+fn df_sim_scan_loop_singleton() {
+    // ctr_max=1: only the seed is ever forwarded; Select never touches
+    // `feedback` at all (no extra value to discard).
+    run_example(
+        "scan_loop_singleton",
+        graphs::graph_scan_loop(1),
+        RunOpts::default(),
     );
 }
 
@@ -323,6 +396,167 @@ fn downtiled_matmul_t_no_retile_when_tiles_match() {
     );
 }
 
+/// End-to-end proof that the compiler (not a hand-wired test) produces a
+/// working Scan loop: hand-builds a `Scan` IR node (bypassing `step_tl`/proto
+/// parsing, which was validated separately at the type level in
+/// `simple_step_perf_parser.rs`'s `Scan` arm) wired to three `AddressReader`
+/// sources (`input1`, `input2`, `ctr`) and two fold functions (`func1`,
+/// `func2`) — two real streamed operands combined in sequence, matching
+/// FlashAttention's real per-step shape (e.g. rescale-then-add) more
+/// accurately than a single fold — runs it through the real
+/// `Downtiler::visit_scan` lowering pass, asserts it expanded into
+/// `Select`/two `Map`s/`Broadcast`/two `Filter`s, then runs the result
+/// through the real `prepack_df_sim` dispatcher to confirm it actually
+/// quiesces (no deadlock, no stop-token mismatch) end to end.
+#[test]
+fn scan_lowers_to_select_map_broadcast_and_runs_in_df_sim() {
+    use crate::hwsim::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
+    use crate::hwsim::graph::nodes::{AddressReader, Filter, Map, Node, Printer, Scan, Select};
+    use crate::hwsim::graph::tile::SymTileDim;
+    use crate::hwsim::passes::downtiler::Downtiler;
+    use crate::hwsim::scalar::Scalar;
+    use dam::channel::ChannelID;
+
+    let tile = [SymTileDim::Static(4), SymTileDim::Static(4)];
+    let ctr_max = 3usize;
+    let stream_shape = vec![SymTileDim::Static(ctr_max)];
+
+    let input1_out = ChannelID::new();
+    let input2_out = ChannelID::new();
+    let ctr_out = ChannelID::new();
+    let scan_out = ChannelID::new();
+    let scan_out_prior = ChannelID::new();
+
+    let input1 = AddressReader::new_with_tile_size(
+        input1_out,
+        0,
+        tile.clone(),
+        stream_shape.clone(),
+        stream_shape.clone(),
+        stream_shape.clone(),
+        false,
+        Scalar::FP32(0.0),
+    );
+    let input2 = AddressReader::new_with_tile_size(
+        input2_out,
+        1,
+        tile.clone(),
+        stream_shape.clone(),
+        stream_shape.clone(),
+        stream_shape.clone(),
+        false,
+        Scalar::FP32(0.0),
+    );
+    // `AddressReader` only walks a *shape* — it emits zero-payload
+    // placeholder tiles regardless of position, which `Filter`'s predicate
+    // can't use (it reads `ctr`'s real `.tile.data` value). `Counter`
+    // genuinely emits `0, 1, ..., ctr_max-1`.
+    let ctr_reader = crate::hwsim::graph::nodes::Counter::new_with_tile_size(
+        None,
+        ctr_out,
+        ctr_max,
+        tile.clone(),
+    );
+
+    let scan = Scan::new_with_loop_fields(
+        input1_out,
+        ctr_out,
+        scan_out,
+        scan_out_prior,
+        TypelessFunction {
+            operations: vec![(
+                Operation::Mul(
+                    BaseOp::Variable(0, ValueType::Float),
+                    BaseOp::Variable(1, ValueType::Float),
+                ),
+                vec![0],
+            )],
+            n_inputs: 2,
+            n_outputs: 1,
+        },
+        Some(crate::hwsim::graph::nodes::SelectInit {
+            tile: crate::hwsim::types::Tile::from_scalar(crate::hwsim::scalar::Scalar::FP32(0.0)),
+            st: 1,
+            t_st: 0,
+        }),
+        ctr_max,
+        Some(input2_out),
+        Some(TypelessFunction {
+            operations: vec![(
+                Operation::Add(
+                    BaseOp::Variable(0, ValueType::Float),
+                    BaseOp::Variable(1, ValueType::Float),
+                ),
+                vec![0],
+            )],
+            n_inputs: 2,
+            n_outputs: 1,
+        }),
+        true,
+        Some(tile.clone()),
+    );
+
+    let printer = Printer::new_with_tile_size(scan_out, tile.clone());
+    let printer_prior = Printer::new_with_tile_size(scan_out_prior, tile.clone());
+
+    let graph: Vec<Box<dyn Node>> = vec![
+        Box::new(input1),
+        Box::new(input2),
+        Box::new(ctr_reader),
+        Box::new(scan),
+        Box::new(printer),
+        Box::new(printer_prior),
+    ];
+
+    // tile == hw_tile (4×4 with hw=4) => no retiling => exercises visit_scan directly.
+    let downtiled = Downtiler::downtile_heterogeneous(graph, 4);
+
+    let select_count = downtiled
+        .iter()
+        .filter(|n| n.as_any().downcast_ref::<Select>().is_some())
+        .count();
+    assert_eq!(select_count, 1, "Scan should lower into exactly one Select node");
+
+    let filters: Vec<&Filter> = downtiled
+        .iter()
+        .filter_map(|n| n.as_any().downcast_ref::<Filter>())
+        .collect();
+    assert_eq!(
+        filters.len(),
+        2,
+        "Scan should lower into two Filter nodes (one on `prior`, one on `next`)"
+    );
+    for f in &filters {
+        assert_eq!(
+            f.scan_predicate,
+            Some((true, ctr_max)),
+            "both Filters should share the exact same (inclusive, rank) predicate"
+        );
+    }
+
+    let maps: Vec<&Map> = downtiled
+        .iter()
+        .filter_map(|n| n.as_any().downcast_ref::<Map>())
+        .collect();
+    assert_eq!(maps.len(), 2, "Scan with func1+func2 should lower into two Map nodes");
+    let st_from_input_1_count = maps.iter().filter(|m| m.st_from_input == Some(1)).count();
+    assert_eq!(
+        st_from_input_1_count, 1,
+        "exactly the first Map (loop state + input1) should use st_from_input=Some(1)"
+    );
+    assert_eq!(
+        maps.iter().filter(|m| m.st_from_input.is_none()).count(),
+        1,
+        "the second Map (+ input2) should use normal synchronized-combine semantics"
+    );
+
+    run_example(
+        "scan_downtiled_to_select_map_broadcast",
+        downtiled,
+        RunOpts::default(),
+    );
+}
+
 /// When tile > hw_tile (16×16 with hw=4), outer dims are 4×4 so retile
 /// buffers must be inserted for both gather (inputs) and scatter (output).
 #[test]
@@ -421,4 +655,98 @@ fn downtiled_matmul_t_has_retile_when_tile_larger_than_hw() {
             ..RunOpts::default()
         },
     );
+}
+
+/// Throwaway measurement, not a correctness test: builds the same two-map/
+/// two-Filter `Scan` lowering as `scan_lowers_to_select_map_broadcast_and_runs_in_df_sim`,
+/// parameterized by trip count, and prints `elapsed_cycles` for a sweep of
+/// `Tc` values — a preliminary latency-scaling read on the loop.
+#[test]
+#[ignore = "measurement scratch, not a correctness check — run with --ignored --nocapture"]
+fn scan_loop_latency_sweep() {
+    use crate::hwsim::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
+    use crate::hwsim::graph::nodes::{AddressReader, Node, Printer, Scan};
+    use crate::hwsim::graph::tile::SymTileDim;
+    use crate::hwsim::passes::downtiler::Downtiler;
+    use crate::hwsim::passes::prepack_df_sim::{
+        attach_prepack_df_simulation, run_prepack_df_simulation, PrepackDfSimConfig,
+    };
+    use crate::hwsim::scalar::Scalar;
+    use dam::channel::ChannelID;
+    use dam::simulation::ProgramBuilder;
+
+    fn build(ctr_max: usize) -> Vec<Box<dyn Node>> {
+        let tile = [SymTileDim::Static(4), SymTileDim::Static(4)];
+        let stream_shape = vec![SymTileDim::Static(ctr_max)];
+
+        let input1_out = ChannelID::new();
+        let input2_out = ChannelID::new();
+        let ctr_out = ChannelID::new();
+        let scan_out = ChannelID::new();
+        let scan_out_prior = ChannelID::new();
+
+        let input1 = AddressReader::new_with_tile_size(
+            input1_out, 0, tile.clone(),
+            stream_shape.clone(), stream_shape.clone(), stream_shape.clone(),
+            false, Scalar::FP32(0.0),
+        );
+        let input2 = AddressReader::new_with_tile_size(
+            input2_out, 1, tile.clone(),
+            stream_shape.clone(), stream_shape.clone(), stream_shape.clone(),
+            false, Scalar::FP32(0.0),
+        );
+        let ctr_reader = crate::hwsim::graph::nodes::Counter::new_with_tile_size(
+            None, ctr_out, ctr_max, tile.clone(),
+        );
+
+        let scan = Scan::new_with_loop_fields(
+            input1_out, ctr_out, scan_out, scan_out_prior,
+            TypelessFunction {
+                operations: vec![(
+                    Operation::Mul(BaseOp::Variable(0, ValueType::Float), BaseOp::Variable(1, ValueType::Float)),
+                    vec![0],
+                )],
+                n_inputs: 2, n_outputs: 1,
+            },
+            Some(crate::hwsim::graph::nodes::SelectInit {
+                tile: crate::hwsim::types::Tile::from_scalar(Scalar::FP32(0.0)),
+                st: 1,
+                t_st: 0,
+            }),
+            ctr_max,
+            Some(input2_out),
+            Some(TypelessFunction {
+                operations: vec![(
+                    Operation::Add(BaseOp::Variable(0, ValueType::Float), BaseOp::Variable(1, ValueType::Float)),
+                    vec![0],
+                )],
+                n_inputs: 2, n_outputs: 1,
+            }),
+            true,
+            Some(tile.clone()),
+        );
+
+        let printer = Printer::new_with_tile_size(scan_out, tile.clone());
+        let printer_prior = Printer::new_with_tile_size(scan_out_prior, tile.clone());
+
+        let graph: Vec<Box<dyn Node>> = vec![
+            Box::new(input1), Box::new(input2), Box::new(ctr_reader),
+            Box::new(scan), Box::new(printer), Box::new(printer_prior),
+        ];
+        Downtiler::downtile_heterogeneous(graph, 4)
+    }
+
+    std::env::set_var("HWSIM_DF_SIM_TIMEOUT_SECS", "10");
+    for &tc in &[2usize, 3, 5, 10, 20, 40, 80] {
+        let downtiled = build(tc);
+        let mut pb = ProgramBuilder::default();
+        attach_prepack_df_simulation(&mut pb, &downtiled, PrepackDfSimConfig::default())
+            .unwrap_or_else(|e| panic!("attach failed for tc={tc}: {e}"));
+        let cycles = run_prepack_df_simulation(pb).unwrap();
+        eprintln!(
+            "tc={tc:>3}  elapsed_cycles={:>6}  cycles_per_step={:.2}",
+            cycles.unwrap_or(0),
+            cycles.unwrap_or(0) as f64 / tc as f64
+        );
+    }
 }

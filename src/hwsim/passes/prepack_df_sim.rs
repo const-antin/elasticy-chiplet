@@ -53,14 +53,14 @@ use crate::hwsim::{
             BigAccumRetile as GraphBigAccumRetile, AddressReader,
             AddressReaderRef, AddressWriter,
             Broadcast as GraphBroadcast,
-            Bufferize, Deparallelize as IrDeparallelize, EagerMerge as GraphEagerMerge,
-            ExpandRef as GraphExpandRef, Flatten, Map, MatmulT, Node, SystolicArray,
+            Bufferize, Counter as GraphCounter, Deparallelize as IrDeparallelize, EagerMerge as GraphEagerMerge,
+            ExpandRef as GraphExpandRef, Filter as GraphFilter, Flatten, Map, MatmulT, Node, SystolicArray,
             ParallelSync as GraphParallelSync, Parallelize as IrParallelize,
             Partition as GraphPartition, Printer, Promote,
             InlineOuterEnd as GraphInlineOuterEnd, PromoteOuter as GraphPromoteOuter,
             RandomAddressReader, Repeat, RepeatRef,
             RepeatStatic as GraphRepeatStatic, Reassemble as GraphReassemble, Rotate,
-            SelectGen, TiledReshape, TiledRetileStreamify,
+            Select as GraphSelect, SelectGen, TiledReshape, TiledRetileStreamify,
         },
         tile::SymTileDim,
     },
@@ -76,8 +76,11 @@ use crate::hwsim::{
             BigAccumRetile as DfBigAccumRetile,
             BinaryMap as DfBinaryMap,
             Broadcast as DfBroadcast,
+            Counter as DfCounter,
             EagerMerge as DfEagerMerge,
             ExpandRef as DfExpandRef,
+            Filter as DfFilter,
+            scan_tuple_predicate,
             Flatten as DfFlatten,
             ParallelSync as DfParallelSync,
             Parallelize as DfParallelize,
@@ -91,6 +94,7 @@ use crate::hwsim::{
             RepeatStatic as DfRepeatStatic,
             Reassemble as DfReassemble,
             DynamicAddressReader, LinearAddressReader, RandomAddressReaderSim,
+            Select as DfSelect,
             UnaryMap,
             Rotate as DfRotate,
             Serialize as DfSerialize,
@@ -1082,9 +1086,10 @@ pub fn attach_prepack_df_simulation<'a>(
                     let r0 = take_recv(&mut slots, m.inputs[0])?;
                     let r1 = take_recv(&mut slots, m.inputs[1])?;
                     let snd = take_send(&mut slots, m.output)?;
-                    program_builder.add_child(DfBinaryMap::new(
+                    program_builder.add_child(DfBinaryMap::new_with_st_from_input(
                         binary_stub_first_tile,
                         Some(id as u64),
+                        m.st_from_input,
                         r0,
                         r1,
                         snd,
@@ -1262,6 +1267,99 @@ pub fn attach_prepack_df_simulation<'a>(
                 rcv_data,
                 snds,
             ));
+            continue;
+        }
+
+        if let Some(f) = n.as_any().downcast_ref::<GraphFilter>() {
+            if f.inputs.len() != 2 {
+                return Err(PrepackDfSimError::UnsupportedTopology {
+                    node_type: "Filter",
+                    node_id: id,
+                    inputs: inps.len(),
+                    outputs: outs.len(),
+                });
+            }
+            // `scan_predicate` is `(inclusive, tc)` — the same config shared
+            // by every Filter in a Scan lowering, regardless of which stream
+            // (prior/next) it's attached to. Evaluated against `inputs[1]`
+            // (`ctr`)'s real per-element value; `inputs[0]` is `data`. See
+            // `scan_tuple_predicate`.
+            let (inclusive, tc) = f.scan_predicate.unwrap_or_else(|| {
+                panic!("Filter: scan_predicate is required (generic `func`-based Filter isn't implemented in df-sim yet)")
+            });
+            let di = dam_of(&slots, f.inputs[0]);
+            let ci = dam_of(&slots, f.inputs[1]);
+            let o = dam_of(&slots, f.output);
+            df_nodes.push(json!({
+                "graph_node_id": id,
+                "operator": "Filter",
+                "inclusive": inclusive,
+                "tc": tc,
+                "in_channels": [di, ci],
+                "out_channels": [o],
+            }));
+            let rcv_data = take_recv(&mut slots, f.inputs[0])?;
+            let rcv_ctr = take_recv(&mut slots, f.inputs[1])?;
+            let snd = take_send(&mut slots, f.output)?;
+            program_builder.add_child(DfFilter::new(
+                scan_tuple_predicate(inclusive, tc),
+                rcv_data,
+                rcv_ctr,
+                snd,
+            ));
+            continue;
+        }
+
+        if let Some(s) = n.as_any().downcast_ref::<GraphSelect>() {
+            let df = dam_of(&slots, s.feedback_input);
+            let o = dam_of(&slots, s.output);
+            df_nodes.push(json!({
+                "graph_node_id": id,
+                "operator": "Select",
+                "has_init": s.init.is_some(),
+                "in_channels": [df],
+                "out_channels": [o],
+            }));
+            // `init` is a static parameter, not a channel — convert its IR
+            // `Tile` (first scalar, if any) to the df-sim placeholder `Tile`.
+            let init = s.init.as_ref().map(|i| {
+                let data = i
+                    .tile
+                    .data
+                    .first()
+                    .and_then(|row| row.first())
+                    .map(|&scalar| tiled_reshape_pad_tile(Some(scalar)).data)
+                    .unwrap_or(0u128);
+                TaggedTile {
+                    tile: Tile { data },
+                    st: i.st,
+                    t_st: i.t_st,
+                }
+            });
+            let rcv_feedback = take_recv(&mut slots, s.feedback_input)?;
+            let snd = take_send(&mut slots, s.output)?;
+            program_builder.add_child(DfSelect::new(s.ctr_max, init, rcv_feedback, snd));
+            continue;
+        }
+
+        if let Some(c) = n.as_any().downcast_ref::<GraphCounter>() {
+            if c.input.is_some() {
+                return Err(PrepackDfSimError::UnsupportedTopology {
+                    node_type: "Counter",
+                    node_id: id,
+                    inputs: inps.len(),
+                    outputs: outs.len(),
+                });
+            }
+            let o = dam_of(&slots, c.output);
+            df_nodes.push(json!({
+                "graph_node_id": id,
+                "operator": "Counter",
+                "in_channels": [],
+                "out_channels": [o],
+            }));
+            let snd = take_send(&mut slots, c.output)?;
+            program_builder.add_child(DfCounter::new(c.max, snd));
             continue;
         }
 
