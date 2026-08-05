@@ -12,7 +12,10 @@ use crate::hwsim::{
     graph::tile::SymTileDim,
     hwsim_df::{
         data::{Message, Ref, TaggedTile, Tile},
-        operators::helpers::{advance_on_nothing, enqueue_now, wait_until},
+        operators::{
+            address_readers::{derive_meta, emit_dynamic_burst},
+            helpers::{advance_on_nothing, enqueue_now, wait_until},
+        },
     },
     scalar::Scalar,
 };
@@ -116,34 +119,79 @@ impl Context for KvCacheRead {
 
     fn run(&mut self) {
         let tag = self.label.as_deref().unwrap_or("KvCacheRead");
+        // KV-cache tile shapes are always statically known, so the `Dynamic` fallback
+        // extent is never exercised; see `AddressReaderRef`'s dfsim mapping for the
+        // config-driven version used by non-fused readers.
+        let meta = derive_meta(&self.out_shape_tiled, 1);
+        let trigger_rank = self.trigger_rank.min(255) as u8;
+
         loop {
             match (self.idx.peek(), self.seq_len.peek()) {
                 (PeekResult::Closed, _) | (_, PeekResult::Closed) => {
-                    panic!("KvCacheRead: input channel closed without Message::End");
+                    panic!("{tag}: input channel closed without Message::End");
                 }
-                (PeekResult::Nothing(ta), _) => advance_on_nothing(&self.time, ta),
-                (_, PeekResult::Nothing(tb)) => advance_on_nothing(&self.time, tb),
+                (PeekResult::Nothing(t), _) => advance_on_nothing(&self.time, t),
+                (_, PeekResult::Nothing(t)) => advance_on_nothing(&self.time, t),
                 (PeekResult::Something(ea), PeekResult::Something(eb)) => {
-                    let tmax = ea.time.max(eb.time);
-                    wait_until(&self.time, tmax);
-                    let a = self.idx.dequeue(&self.time).unwrap().data;
-                    let b = self.seq_len.dequeue(&self.time).unwrap().data;
+                    wait_until(&self.time, ea.time.max(eb.time));
 
-                    eprintln!("[hwsim-df {tag}] idx: {:?}", a);
-                    eprintln!("[hwsim-df {tag}] seq_len: {:?}", b);
-
-                    let a_end = matches!(a, Message::End);
-                    let b_end = matches!(b, Message::End);
-
-                    if a_end && b_end {
-                        enqueue_now(&self.time, &self.output, Message::End);
-                        self.time.incr_cycles(1);
-                        return;
-                    } else if a_end || b_end {
-                        panic!("KvCacheRead: streams desynchronised at End");
-                    }
-
+                    let idx_msg = self.idx.dequeue(&self.time).unwrap().data;
+                    let seq_msg = self.seq_len.dequeue(&self.time).unwrap().data;
                     self.time.incr_cycles(1);
+
+                    match (idx_msg, seq_msg) {
+                        (Message::End, Message::End) => {
+                            enqueue_now(&self.time, &self.output, Message::End);
+                            self.time.incr_cycles(1);
+                            return;
+                        }
+                        (Message::End, _) | (_, Message::End) => {
+                            panic!("{tag}: idx/seq_len streams desynchronised at End");
+                        }
+                        (Message::Tile(idx_t), Message::Tile(seq_t)) => {
+                            assert_eq!(
+                                idx_t.st, seq_t.st,
+                                "{tag}: idx and seq_len must carry matching stop rank"
+                            );
+                            assert_eq!(
+                                idx_t.t_st, seq_t.t_st,
+                                "{tag}: idx and seq_len must carry matching logical-tile stop rank"
+                            );
+
+                            // idx's actual value only feeds real address arithmetic
+                            // (unmodeled off-chip memory here); seq_len's value drives
+                            // the ragged inner loop of address-reader-ref bursts.
+                            let seq_len_val = seq_t.tile.data as usize;
+                            eprintln!(
+                                "[{tag}] request: idx={:?} seq_len={}",
+                                idx_t.tile.data, seq_len_val
+                            );
+
+                            for i in 0..seq_len_val {
+                                let is_last = i + 1 == seq_len_val;
+                                // Only the final ragged address folds the request's own
+                                // stop rank into the triggered burst (BSV `CacheReadAddrGen`:
+                                // last address bumps stop_level by one; earlier ones don't).
+                                let (input_st, input_t_st) = if is_last {
+                                    (idx_t.st + 1, idx_t.t_st + 1)
+                                } else {
+                                    (0, 0)
+                                };
+                                emit_dynamic_burst(
+                                    &self.time,
+                                    &self.output,
+                                    &meta,
+                                    trigger_rank,
+                                    input_t_st,
+                                    input_st,
+                                );
+                            }
+                        }
+                        (a, b) => panic!(
+                            "{tag}: unsupported idx/seq_len message pair: {:?} / {:?}",
+                            a, b
+                        ),
+                    }
                 }
             }
         }
@@ -243,42 +291,92 @@ impl Context for KvCacheWrite {
     fn init(&mut self) {}
 
     fn run(&mut self) {
+        // TEMPORARY: the desync assertion below is disabled so we can observe
+        // the raw idx/seq_len/wdata streams even when they don't End in lockstep.
+        // Each stream is drained independently (whichever has data is dequeued,
+        // in no fixed order) and we quit once every stream has produced its own End.
         let tag = self.label.as_deref().unwrap_or("KvCacheWrite");
-        loop {
-            match (self.idx.peek(), self.seq_len.peek(), self.wdata.peek()) {
-                (PeekResult::Closed, _, _)
-                | (_, PeekResult::Closed, _)
-                | (_, _, PeekResult::Closed) => {
-                    panic!("KvCacheWrite: input channel closed without Message::End");
-                }
-                (PeekResult::Nothing(ta), _, _) => advance_on_nothing(&self.time, ta),
-                (_, PeekResult::Nothing(tb), _) => advance_on_nothing(&self.time, tb),
-                (_, _, PeekResult::Nothing(tc)) => advance_on_nothing(&self.time, tc),
-                (PeekResult::Something(ea), PeekResult::Something(eb), PeekResult::Something(ec)) => {
-                    let tmax = ea.time.max(eb.time).max(ec.time);
-                    wait_until(&self.time, tmax);
+        let mut idx_done = false;
+        let mut seq_len_done = false;
+        let mut wdata_done = false;
 
-                    let a = self.idx.dequeue(&self.time).unwrap().data;
-                    let b = self.seq_len.dequeue(&self.time).unwrap().data;
-                    let c = self.wdata.dequeue(&self.time).unwrap().data;
+        while !idx_done || !seq_len_done || !wdata_done {
+            let mut progressed = false;
+            let mut nothing_until = None;
 
-                    eprintln!("[hwsim-df {tag}] idx: {:?}", a);
-                    eprintln!("[hwsim-df {tag}] seq_len: {:?}", b);
-                    eprintln!("[hwsim-df {tag}] wdata: {:?}", c);
-
-                    let a_end = matches!(a, Message::End);
-                    let b_end = matches!(b, Message::End);
-                    let c_end = matches!(c, Message::End);
-
-                    if a_end && b_end && c_end {
-                        self.time.incr_cycles(1);
-                        return;
-                    } else if a_end || b_end || c_end {
-                        panic!("KvCacheWrite: streams desynchronised at End");
+            if !idx_done {
+                match self.idx.peek() {
+                    PeekResult::Closed => {
+                        eprintln!("[hwsim-df {tag}] idx: Closed (no End seen)");
+                        idx_done = true;
+                        progressed = true;
                     }
-
-                    self.time.incr_cycles(1);
+                    PeekResult::Nothing(t) => {
+                        nothing_until = Some(match nothing_until {
+                            Some(m) if m < t => m,
+                            _ => t,
+                        });
+                    }
+                    PeekResult::Something(el) => {
+                        wait_until(&self.time, el.time);
+                        let msg = self.idx.dequeue(&self.time).unwrap().data;
+                        eprintln!("[hwsim-df {tag}] idx: {:?}", msg);
+                        idx_done = matches!(msg, Message::End);
+                        progressed = true;
+                    }
                 }
+            }
+
+            if !seq_len_done {
+                match self.seq_len.peek() {
+                    PeekResult::Closed => {
+                        eprintln!("[hwsim-df {tag}] seq_len: Closed (no End seen)");
+                        seq_len_done = true;
+                        progressed = true;
+                    }
+                    PeekResult::Nothing(t) => {
+                        nothing_until = Some(match nothing_until {
+                            Some(m) if m < t => m,
+                            _ => t,
+                        });
+                    }
+                    PeekResult::Something(el) => {
+                        wait_until(&self.time, el.time);
+                        let msg = self.seq_len.dequeue(&self.time).unwrap().data;
+                        eprintln!("[hwsim-df {tag}] seq_len: {:?}", msg);
+                        seq_len_done = matches!(msg, Message::End);
+                        progressed = true;
+                    }
+                }
+            }
+
+            if !wdata_done {
+                match self.wdata.peek() {
+                    PeekResult::Closed => {
+                        eprintln!("[hwsim-df {tag}] wdata: Closed (no End seen)");
+                        wdata_done = true;
+                        progressed = true;
+                    }
+                    PeekResult::Nothing(t) => {
+                        nothing_until = Some(match nothing_until {
+                            Some(m) if m < t => m,
+                            _ => t,
+                        });
+                    }
+                    PeekResult::Something(el) => {
+                        wait_until(&self.time, el.time);
+                        let msg = self.wdata.dequeue(&self.time).unwrap().data;
+                        eprintln!("[hwsim-df {tag}] wdata: {:?}", msg);
+                        wdata_done = matches!(msg, Message::End);
+                        progressed = true;
+                    }
+                }
+            }
+
+            if progressed {
+                self.time.incr_cycles(1);
+            } else if let Some(t) = nothing_until {
+                advance_on_nothing(&self.time, t);
             }
         }
     }

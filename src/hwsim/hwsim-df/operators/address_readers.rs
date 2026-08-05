@@ -56,14 +56,14 @@ pub fn load_hex_u128_lines(path: &Path) -> Result<Vec<u128>, String> {
 // BSV `derive_meta`: from `out_shape`, compute extent / active / lastDim.
 // ---------------------------------------------------------------------------
 
-struct ReaderMeta {
+pub(crate) struct ReaderMeta {
     extent: [u32; MAX_RANK],
     active: [bool; MAX_RANK],
     last_dim: u8,
     total_tiles: u32,
 }
 
-fn derive_meta(out_shape: &[SymTileDim], dynamic_default: usize) -> ReaderMeta {
+pub(crate) fn derive_meta(out_shape: &[SymTileDim], dynamic_default: usize) -> ReaderMeta {
     let mut extent = [1u32; MAX_RANK];
     let mut active = [false; MAX_RANK];
     let mut last_dim: u8 = 0;
@@ -329,6 +329,65 @@ impl Context for LinearAddressReader {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Shared burst-emission loop: BSV `mkAR_Dynamic`'s "emit full burst" body,
+// reused by both [`DynamicAddressReader`] and `KvCacheRead` (the latter drives
+// one burst per ragged inner-loop address instead of per input-channel pulse).
+// ---------------------------------------------------------------------------
+
+pub(crate) fn emit_dynamic_burst(
+    time: &dam::structures::TimeManager,
+    output: &Sender<Message>,
+    meta: &ReaderMeta,
+    trigger_rank: u8,
+    input_t_st: u8,
+    input_st: u8,
+) {
+    let mut idx = [0u32; MAX_RANK];
+    let mut emitted: u32 = 0;
+
+    loop {
+        let st = stop_of(&idx, &meta.extent, &meta.active);
+        let (lt_stop, is_last_logical_tile) = logical_tile_stop(&idx, &meta.extent, &meta.active);
+
+        emitted += 1;
+        let is_last = emitted == meta.total_tiles;
+
+        // BSV: StopToken new_st = isLast ? st + input_st - trigger_rank : st;
+        let out_st = if is_last {
+            st.wrapping_add(input_st).wrapping_sub(trigger_rank)
+        } else {
+            st
+        };
+
+        let lt_out_st = if is_last_logical_tile {
+            lt_stop
+                .wrapping_add(input_t_st)
+                .wrapping_sub(trigger_rank.saturating_sub(2))
+        } else {
+            lt_stop
+        };
+
+        enqueue_now(
+            time,
+            output,
+            Message::Tile(TaggedTile {
+                tile: Tile::default(),
+                st: out_st,
+                t_st: lt_out_st,
+            }),
+        );
+        time.incr_cycles(1);
+
+        if is_last {
+            break;
+        }
+        if bump(&mut idx, &meta.extent, &meta.active) {
+            break;
+        }
+    }
+}
+
 // ============================ AR_Dynamic ====================================
 
 /// BSV `mkAR_Dynamic`: on each qualifying input pulse (`st >= trigger_rank`),
@@ -418,51 +477,15 @@ impl Context for DynamicAddressReader {
             };
 
             // BSV: emit full burst (totalTiles tiles), walking the shape
-            let mut idx = [0u32; MAX_RANK];
-            let mut emitted: u32 = 0;
             eprintln!("[DAR] burst start: input_t_st={}, input_st={}", input_t_st, input_st);
-
-            loop {
-                let st = stop_of(&idx, &meta.extent, &meta.active);
-                let (lt_stop, is_last_logical_tile) =
-                    logical_tile_stop(&idx, &meta.extent, &meta.active);
-
-                emitted += 1;
-                let is_last = emitted == meta.total_tiles;
-
-                // BSV: StopToken new_st = isLast ? st + input_st - trigger_rank : st;
-                let out_st = if is_last {
-                    st.wrapping_add(input_st).wrapping_sub(self.trigger_rank)
-                } else {
-                    st
-                };
-
-                let lt_out_st = if is_last_logical_tile {
-                    lt_stop
-                        .wrapping_add(input_t_st)
-                        .wrapping_sub(self.trigger_rank.saturating_sub(2))
-                } else {
-                    lt_stop
-                };
-
-                enqueue_now(
-                    &self.time,
-                    &self.output,
-                    Message::Tile(TaggedTile {
-                        tile: Tile::default(),
-                        st: out_st,
-                        t_st: lt_out_st,
-                    }),
-                );
-                self.time.incr_cycles(1);
-
-                if is_last {
-                    break;
-                }
-                if bump(&mut idx, &meta.extent, &meta.active) {
-                    break;
-                }
-            }
+            emit_dynamic_burst(
+                &self.time,
+                &self.output,
+                &meta,
+                self.trigger_rank,
+                input_t_st,
+                input_st,
+            );
         }
     }
 }

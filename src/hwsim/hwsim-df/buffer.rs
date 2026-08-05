@@ -192,6 +192,25 @@ impl BufferNode {
         accum_reduces_t_st_level: bool,
         token_promotes_t_st_level: bool,
     ) -> Self {
+        if let Some(cfg) = &retile_config {
+            // n_heads=0 makes try_retile_emit_pending_into's block loop spin
+            // forever without advancing retile_emit_row_start (silent
+            // deadlock, not a panic) — see the `have_full = block_size ==
+            // n_heads` vacuous-truth trap when n_heads=0. burst=0 would panic
+            // inside `Iterator::step_by`, but with a message that doesn't
+            // point at the real cause, so we catch it here too.
+            assert!(
+                cfg.n_heads > 0,
+                "BufferNode: RetileConfig.n_heads must be > 0 (got 0) — a zero n_heads makes the \
+                 retile-emit loop spin forever without making progress instead of failing fast."
+            );
+            assert!(
+                cfg.burst > 0,
+                "BufferNode: RetileConfig.burst must be > 0 (got 0) — a zero burst either panics \
+                 inside Iterator::step_by or (depending on call order) never advances the retile \
+                 emit loop."
+            );
+        }
         let token_ref_repeats = self_loop_repeat.max(0);
         let retile_rank = retile_config.map_or(0, |c| c.rank);
         let pmu_active = self_loop_repeat > 0 || accum_rank.is_some();
@@ -563,7 +582,7 @@ impl BufferNode {
             // doesn't conflict with the mutable push into the sink below.
             let vec: Vec<TaggedTile> = if d.dealloc {
                 self.buffers.remove(&d.id).unwrap_or_else(|| {
-                    panic!("BufferNode: drain id {} not in buffers", d.id)
+                    panic!("BufferNode: drain id {} not in buffers", d.id);
                 })
             } else {
                 self.buffers
@@ -1323,211 +1342,10 @@ mod tests {
 use super::*;
     use dam::simulation::{ProgramBuilder, RunOptions};
     use dam::utility_contexts::GeneratorContext;
-use graphviz_rust::print;
+    use graphviz_rust::print;
     use crate::hwsim::hwsim_df::data::Tile;
+use crate::hwsim::hwsim_df::test_utils::test_utils::*;
 
-    fn tile_msg(val: u128, st: u8, t_st: u8, _end: bool) -> Message {
-        Message::Tile(TaggedTile {
-            tile: Tile { data: val },
-            st,
-            t_st,
-        })
-    }
-
-    /// Append a trailing `Message::End` to a sequence of data messages.
-    fn data_then_end(mut data: Vec<Message>) -> Vec<Message> {
-        data.push(Message::End);
-        data
-    }
-
-    /// Strip a single trailing `Message::End` from a collected stream so
-    /// existing data-only assertions keep working under the new contract.
-    fn strip_trailing_end(mut msgs: Vec<Message>) -> Vec<Message> {
-        if matches!(msgs.last(), Some(Message::End)) {
-            msgs.pop();
-        }
-        msgs
-    }
-
-    #[dam::dam_macros::context_macro]
-    struct Collector {
-        input: Receiver<Message>,
-        collected: std::sync::Arc<std::sync::Mutex<Vec<Message>>>,
-    }
-
-    impl Collector {
-        fn new(
-            input: Receiver<Message>,
-            collected: std::sync::Arc<std::sync::Mutex<Vec<Message>>>,
-        ) -> Self {
-            let s = Self {
-                input,
-                collected,
-                context_info: ContextInfo::default(),
-            };
-            s.input.attach_receiver(&s);
-            s
-        }
-    }
-
-    impl dam::context::Context for Collector {
-        fn init(&mut self) {}
-        fn run(&mut self) {
-            loop {
-                match self.input.dequeue(&self.time) {
-                    Ok(el) => {
-                        self.collected.lock().unwrap().push(el.data);
-                        self.time.incr_cycles(1);
-                    }
-                    Err(_) => return,
-                }
-            }
-        }
-    }
-
-    fn dead_sender(pb: &mut ProgramBuilder, s: Sender<Message>) {
-        pb.add_child(GeneratorContext::new(
-            || Box::new(std::iter::empty::<Message>()),
-            s,
-        ));
-    }
-
-    fn dead_receiver(pb: &mut ProgramBuilder, r: Receiver<Message>) {
-        let sink = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        pb.add_child(Collector::new(r, sink));
-    }
-
-    fn extract_tiles(results: &[Message]) -> Vec<u128> {
-        results
-            .iter()
-            .filter_map(|m| match m {
-                Message::Tile(t) => Some(t.tile.data),
-                _ => None,
-            })
-            .collect()
-    }
-
-    fn extract_tiles_with_st(results: &[Message]) -> Vec<(u128, u8)> {
-        results
-            .iter()
-            .filter_map(|m| match m {
-                Message::Tile(t) => Some((t.tile.data, t.st)),
-                _ => None,
-            })
-            .collect()
-    }
-
-    fn extract_st(results: &[Message]) -> Vec<u8> {
-        results
-            .iter()
-            .filter_map(|m| match m {
-                Message::Tile(t) => Some(t.st),
-                _ => None,
-            })
-            .collect()
-    }
-
-    /// Infer the shape of a tensor from its stop-token (st) sequence.
-    /// The st values encode dimension boundaries: st increases when inner dimensions close.
-    /// For each st level, compute the stride (distance between occurrences of that st).
-    /// Individual dimensions are computed from stride ratios.
-    /// Returns shape in order from outermost to innermost dimension.
-    fn infer_shape_from_st(st_sequence: &[u8]) -> Vec<u32> {
-        if st_sequence.is_empty() {
-            return vec![];
-        }
-
-        let max_st = *st_sequence.iter().max().unwrap_or(&0);
-        if max_st == 0 {
-            return vec![st_sequence.len() as u32];
-        }
-
-        let mut strides: Vec<u32> = vec![];
-
-        // For each st level, find the recurring stride (distance between occurrences)
-        for level in 1..=max_st {
-            // Find all positions where st >= level
-            let positions: Vec<usize> = st_sequence
-                .iter()
-                .enumerate()
-                .filter_map(|(i, &s)| if s >= level { Some(i) } else { None })
-                .collect();
-
-            if positions.is_empty() {
-                continue;
-            }
-
-            // Stride is distance between first two occurrences of this level
-            let stride = if positions.len() > 1 {
-                (positions[1] - positions[0]) as u32
-            } else {
-                // Only one occurrence - infer from total length
-                st_sequence.len() as u32
-            };
-
-            strides.push(stride);
-        }
-
-        // Convert cumulative strides to individual dimension sizes
-        let mut shape = vec![];
-        let mut prev_stride = 1u32;
-
-        for stride in strides {
-            let dim_size = stride / prev_stride;
-            shape.push(dim_size);
-            prev_stride = stride;
-        }
-
-        // Add the outermost dimension if needed
-        let total_elements = st_sequence.len() as u32;
-        let inner_product: u32 = shape.iter().product();
-        if inner_product > 0 && inner_product < total_elements {
-            let outer_dim = total_elements / inner_product;
-            shape.push(outer_dim);
-        }
-
-        // Reverse to get shape from outermost to innermost (not closure order)
-        shape.reverse();
-        shape
-    }
-
-    fn stop_of(idx: &[u32], shape: &[u32]) -> u8 {
-        let mut st: u8 = 0;
-        let mut carry = true;
-        let mut seen: u8 = 0;
-        for d in (0..shape.len()).rev() {
-            seen += 1;
-            let end_d = idx[d] + 1 == shape[d];
-            if carry && end_d {
-                st = seen;
-            }
-            carry &= end_d;
-        }
-        st
-    }
-
-    fn bump(idx: &mut [u32], shape: &[u32]) {
-        for d in (0..shape.len()).rev() {
-            if idx[d] + 1 < shape[d] {
-                idx[d] += 1;
-                return;
-            }
-            idx[d] = 0;
-        }
-    }
-
-    fn gen_stream(shape: &[u32]) -> Vec<Message> {
-        let total: u32 = shape.iter().product();
-        let mut input_msgs: Vec<Message> = Vec::with_capacity(total as usize);
-        let mut idx = vec![0u32; shape.len()];
-        for i in 0..total {
-            let st = stop_of(&idx, shape);
-            let end = i + 1 == total;
-            input_msgs.push(tile_msg(i as u128, st, 0, end));
-            bump(&mut idx, shape);
-        }
-        input_msgs
-    }
 
     /// Accumulate along the rank-3 dimension (size 5) of a `[4, 5, 4, 4]`
     /// input, cutting that dim out of the stream entirely.
@@ -2044,7 +1862,7 @@ use graphviz_rust::print;
         dead_sender(&mut pb, s_tok1_req);
         dead_receiver(&mut pb, r_tok1_rsp);
 
-        let results = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let results = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));;
         pb.add_child(Collector::new(r_out, results.clone()));
 
         let executed = pb.initialize(Default::default()).unwrap().run(RunOptions::default());
@@ -2638,6 +2456,56 @@ use graphviz_rust::print;
         let got = extract_tiles_with_st(&res);
         let shape = infer_shape_from_st(&extract_st(&res));
         let shape_exp = [1, 32, 1, 2, 1, 1];
+
+        println!("=== Accum Result ===");
+        println!("Input shape: {:?}", SHAPE);
+        println!("Output shape (inferred): {:?}", shape);
+        println!("got (data, st): {:?}", got);
+        assert_eq!(shape, shape_exp, "inferred shape mismatch");
+    }
+
+    #[test]
+    fn accum_rank_4_shape_1_1_32_8_1_1() {
+                const SHAPE: [u32; 6] = [1, 1, 32, 8, 1, 1];
+
+        let input_msgs = gen_stream(&SHAPE);
+
+        let mut pb = ProgramBuilder::default();
+        let (s_data, r_data) = pb.unbounded::<Message>();
+        let (s_out, r_out) = pb.unbounded::<Message>();
+        let (s_tok, r_tok) = pb.unbounded::<Message>();
+
+        pb.add_child(GeneratorContext::new(
+            move || Box::new(data_then_end(input_msgs).into_iter()),
+            s_data,
+        ));
+
+        let results = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        pb.add_child(Collector::new(r_out, results.clone()));
+
+        pb.add_child(BufferNode::new(
+            2,           // buffer_rank
+            r_data,
+            s_out,
+            r_tok,       // self-loop token_request
+            s_tok,       // self-loop token_response
+            1,
+            None,        // no retile
+            Some(4),     // accum_rank = 4 (fold stop level 3)
+            true,       // accum_reduces_t_st_level (physical accum in test)
+            true,       // token_promotes_t_st_level (physical self-loop replay)
+        ));
+
+        let executed = pb
+            .initialize(Default::default())
+            .unwrap()
+            .run(RunOptions::default());
+        executed.elapsed_cycles();
+
+        let res = results.lock().unwrap();
+        let got = extract_tiles_with_st(&res);
+        let shape = infer_shape_from_st(&extract_st(&res));
+        let shape_exp = [1, 1, 32, 1, 1];
 
         println!("=== Accum Result ===");
         println!("Input shape: {:?}", SHAPE);

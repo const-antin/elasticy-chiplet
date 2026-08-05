@@ -77,9 +77,10 @@ impl Context for ColWiseAppend {
                     let tmax = et.time.max(ev.time).max(ei.time);
                     wait_until(&self.time, tmax);
                     let t = self.tensor.dequeue(&self.time).unwrap().data;
-                    let v = self.vector.dequeue(&self.time).unwrap().data;
-                    let ix = self.index.dequeue(&self.time).unwrap().data;
-                    let out = match (t, v, ix) {
+                    let v = self.vector.peek_next(&self.time).unwrap().data;
+                    let ix = self.index.peek_next(&self.time).unwrap().data;
+
+                    let out: Message = match (t, v, ix) {
                         (Message::End, Message::End, Message::End) => {
                             enqueue_now(&self.time, &self.output, Message::End);
                             self.time.incr_cycles(1);
@@ -93,11 +94,43 @@ impl Context for ColWiseAppend {
                                 "one input ended before the others",
                             );
                             panic!("ColWiseAppend: streams desynchronised at End");
+                            return;
                         }
                         (Message::Tile(tt), _, _) => Message::Tile(tt),
                         (a, _, _) => a,
                     };
                     enqueue_now(&self.time, &self.output, out);
+                    match out {
+                        Message::Tile(tagged_tile) => {
+                            if tagged_tile.st >= 2 {
+                                
+                                let vector_done = false;
+                                while !vector_done {
+                                    let v_next = self.vector.dequeue(&self.time).unwrap().data;
+                                    match v_next {
+                                        Message::Tile(v_tile) => {
+                                            if v_tile.st >= 2 {
+                                                break;
+                                            }
+                                        }
+                                        Message::End => {
+                                            trace_df_error(
+                                                self.time.tick().time(),
+                                                self.graph_trace_id,
+                                                "col_wise_append_vector_end_desync",
+                                                "vector input ended before tensor",
+                                            );
+                                            panic!("ColWiseAppend: vector stream ended before tensor");
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                                self.index.dequeue(&self.time).unwrap();
+                            }
+                        }
+                        _ => { println!("ColWiseAppend: unexpected non-tile message {:?}", out); }
+                    }
+
                     self.time.incr_cycles(1);
                 }
             }

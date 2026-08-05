@@ -35,6 +35,10 @@
 //! The selector is dequeued at the **start** of the iteration, so the upstream
 //! broadcast is freed immediately and the lock state lives entirely inside the
 //! `for` loop above.
+
+use core::panic;
+use std::println;
+
 use dam::{
     channel::{PeekResult, Receiver, Sender},
     context::Context,
@@ -218,6 +222,8 @@ impl Context for Reassemble {
                         Message::Tile(t) => t.tile.data,
                         _ => 0,
                     };
+                    println!("Reassemble: Input {:?}", el_sel.data);
+                    let st_add;
                     let ports = match &el_sel.data {
                         Message::Tile(t) => {
                             let bits = t.tile.data;
@@ -239,6 +245,7 @@ impl Context for Reassemble {
                                     ps.push(p);
                                 }
                             }
+                            st_add = t.st - self.hold_rank + 1;
                             ps
                         }
                         Message::Ref(_) => {
@@ -246,6 +253,7 @@ impl Context for Reassemble {
                         }
                         Message::End => unreachable!(),
                     };
+                    println!("Reassemble: The st is {:?}", st_add);
                     let sel_time = el_sel.time;
 
                     // Dequeue the selector up front (pseudocode step 1:
@@ -258,8 +266,7 @@ impl Context for Reassemble {
                     if ports.is_empty() {
                         // No bits map to local ports — selector consumed,
                         // move on to the next iteration.
-                        self.time.incr_cycles(1);
-                        continue;
+                        panic!("Reassemble: selector {:?} has no bits that map to local ports", el_sel.data);
                     }
 
                     // Per-port lock-and-drain.
@@ -299,7 +306,7 @@ impl Context for Reassemble {
                                 }
                                 PeekResult::Something(el_d) => {
                                     wait_until(&self.time, el_d.time);
-                                    let m = self.inputs[port]
+                                    let mut m = self.inputs[port]
                                         .dequeue(&self.time)
                                         .unwrap()
                                         .data;
@@ -320,14 +327,26 @@ impl Context for Reassemble {
                                         port_done = true;
                                         continue;
                                     }
-                                    let in_st = match &m {
-                                        Message::Tile(t) => t.st,
+                                    let done = match m {
+                                        Message::Tile(t) => { t.st },
                                         Message::Ref(r) => r.st,
                                         Message::End => unreachable!(),
-                                    };
-                                    let done = in_st >= self.hold_rank;
-                                    let out_msg = cap_out_st(m, self.hold_rank);
-                                    enqueue_now(&self.time, &self.output, out_msg);
+                                    }>= self.hold_rank;
+                                    println!("M without st_add: {:?}", m);
+                                    println!("My st_add is {} and hold_rank is {}", st_add, self.hold_rank);
+                                    if done {
+                                        match &mut m {
+                                            Message::Tile(t) => {
+                                                t.st += st_add;
+                                            },
+                                            Message::Ref(r) => {
+                                                r.st += st_add;
+                                            },
+                                            Message::End => unreachable!(),
+                                        };
+                                        println!("M with st_add: {:?}", m);
+                                    }
+                                    enqueue_now(&self.time, &self.output, m);
                                     self.time.incr_cycles(1);
                                     if done {
                                         tiles_per_port[port] += 1;

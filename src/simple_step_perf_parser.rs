@@ -1347,17 +1347,10 @@ fn parse_to_nodes_graph_inner(
                     input_channel,
                     output_channel,
                     operation.id as usize,
-                    if (random_load.transposed) {
-                        [
-                            SymTileDim::Static(random_load.tile_col as usize),
-                            SymTileDim::Static(random_load.tile_row as usize),
-                        ]
-                    } else {
-                        [
-                            SymTileDim::Static(random_load.tile_row as usize),
-                            SymTileDim::Static(random_load.tile_col as usize),
-                        ]
-                    },
+                    [
+                        SymTileDim::Static(random_load.tile_row as usize),
+                        SymTileDim::Static(random_load.tile_col as usize),
+                    ],
                     random_load.transposed,
                     shape_tiled.clone(),
                     shape_tiled.clone(),
@@ -1573,6 +1566,8 @@ fn parse_to_nodes_graph_inner(
                     }
                 };
 
+                let partition_indices = 0..reassemble.input_id_list.len();
+
                 // Create a Reassemble node for FlatReassemble
                 nodes.push(Box::new(Reassemble::new_with_tile_size(
                     input_channels,
@@ -1581,7 +1576,7 @@ fn parse_to_nodes_graph_inner(
                     reassemble.reassemble_rank as usize,
                     to_symbolic(&reassemble.input_dtype),
                     3,
-                    vec![],
+                    partition_indices.collect(),
                     0,
                     control_n,
                 )))

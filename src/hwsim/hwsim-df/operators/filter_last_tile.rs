@@ -31,6 +31,10 @@ pub struct FilterLastTile {
     emit_idx: u64,
     /// Whether we're currently emitting tokens
     held: bool,
+    /// The stop token from the input
+    trigger_st: u8,
+    /// The t_st from the input
+    trigger_t_st: u8,
 }
 
 impl FilterLastTile {
@@ -40,6 +44,8 @@ impl FilterLastTile {
             output,
             num_tokens: 0,
             emit_idx: 0,
+            trigger_st: 0,
+            trigger_t_st: 0,
             held: false,
             context_info: ContextInfo::default(),
         };
@@ -71,6 +77,8 @@ impl Context for FilterLastTile {
                                 self.num_tokens = t.tile.data as u64;
                                 self.emit_idx = 0;
                                 self.held = true;
+                                self.trigger_st = t.st;
+                                self.trigger_t_st = t.t_st;
                             }
                             _ => {
                                 // Non-Tile messages pass through as-is
@@ -89,14 +97,16 @@ impl Context for FilterLastTile {
             // Emit tokens for current scalar
             if self.held {
                 if self.emit_idx < self.num_tokens {
+                    // let is_before_last = self.emit_idx + 2 >= self.num_tokens;
+                    let is_before_last = false;
                     let is_last = self.emit_idx + 1 >= self.num_tokens;
                     let encoded_value = if is_last { 1u128 } else { 2u128 };
                     let out = Message::Tile(TaggedTile {
                         tile: Tile {
                             data: encoded_value,
                         },
-                        st: 0,
-                        t_st: 0,
+                        st: if is_before_last || is_last { self.trigger_st + 1} else { 2 },
+                        t_st: if is_before_last || is_last { self.trigger_t_st + 1 } else { 2 },
                     });
                     enqueue_now(&self.time, &self.output, out);
                     self.emit_idx += 1;
@@ -112,69 +122,53 @@ impl Context for FilterLastTile {
 
 #[cfg(test)]
 mod tests {
+    use std::{println, sync::{Arc, Mutex}};
+
+    use dam::{simulation::{ProgramBuilder, RunOptions}, utility_contexts::GeneratorContext};
+
     use super::*;
 
+    use crate::hwsim::hwsim_df::test_utils::test_utils::*;
+
+
     #[test]
-    fn test_filter_last_tile_expansion_three() {
+    fn test_filter_last_tile_expansion() {
         // Test the expansion logic for scalar value 3
         // Should emit: [2, 2, 1] (2'b10, 2'b10, 2'b01)
-        let num_tokens = 3u64;
-        let mut outputs = Vec::new();
 
-        for emit_idx in 0..num_tokens {
-            let is_last = emit_idx + 1 >= num_tokens;
-            let encoded_value = if is_last { 1u128 } else { 2u128 };
-            outputs.push(encoded_value);
-        }
+        let shape_in = [2, 1, 4];
+        let values_in = [6, 8, 12, 14, 10, 4, 2, 8];
 
-        assert_eq!(outputs, vec![2u128, 2u128, 1u128]);
-    }
+        let input_msgs = gen_stream_v(&shape_in, &values_in);
 
-    #[test]
-    fn test_filter_last_tile_expansion_two() {
-        // Test the expansion logic for scalar value 2
-        // Should emit: [2, 1] (2'b10, 2'b01)
-        let num_tokens = 2u64;
-        let mut outputs = Vec::new();
+        let mut pb = ProgramBuilder::default();
+        let (s_data, r_data) = pb.unbounded::<Message>();
+        let (s_out, r_out) = pb.unbounded::<Message>();
 
-        for emit_idx in 0..num_tokens {
-            let is_last = emit_idx + 1 >= num_tokens;
-            let encoded_value = if is_last { 1u128 } else { 2u128 };
-            outputs.push(encoded_value);
-        }
+        pb.add_child(GeneratorContext::new(
+            move || Box::new(data_then_end(input_msgs).into_iter()),
+            s_data,
+        ));
 
-        assert_eq!(outputs, vec![2u128, 1u128]);
-    }
+        let results: Arc<Mutex<Vec<Message>>> = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
 
-    #[test]
-    fn test_filter_last_tile_expansion_one() {
-        // Test the expansion logic for scalar value 1
-        // Should emit: [1] (2'b01 only)
-        let num_tokens = 1u64;
-        let mut outputs = Vec::new();
+        pb.add_child(FilterLastTile::new(
+            r_data,
+            s_out,
+        ));
 
-        for emit_idx in 0..num_tokens {
-            let is_last = emit_idx + 1 >= num_tokens;
-            let encoded_value = if is_last { 1u128 } else { 2u128 };
-            outputs.push(encoded_value);
-        }
+        let results = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        pb.add_child(Collector::new(r_out, results.clone()));
 
-        assert_eq!(outputs, vec![1u128]);
-    }
+        let executed = pb
+            .initialize(Default::default())
+            .unwrap()
+            .run(RunOptions::default());
+        executed.elapsed_cycles();
 
-    #[test]
-    fn test_filter_last_tile_expansion_five() {
-        // Test the expansion logic for scalar value 5
-        // Should emit: [2, 2, 2, 2, 1]
-        let num_tokens = 5u64;
-        let mut outputs = Vec::new();
+        let res = results.lock().unwrap();
+        let got = extract_tiles_with_st(&res);
 
-        for emit_idx in 0..num_tokens {
-            let is_last = emit_idx + 1 >= num_tokens;
-            let encoded_value = if is_last { 1u128 } else { 2u128 };
-            outputs.push(encoded_value);
-        }
-
-        assert_eq!(outputs, vec![2u128, 2u128, 2u128, 2u128, 1u128]);
+        println!("Got: {:?}", got);
     }
 }

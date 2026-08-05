@@ -303,18 +303,26 @@ fn run_pipeline(
                         "reader_kind": "address_reader",
                     }));
                 }
-                if !real_hex {
-                    return None;
+                if let Some(sg) = n.as_any().downcast_ref::<hwsim::hwsim::graph::nodes::SelectGen>() {
+                    let shape = sg.tensor_shape_tiled.as_ref()?;
+                    return Some(serde_json::json!({
+                        "file_path_id": sg.file_path_id,
+                        "total_tiles": hwsim::hwsim::hwsim_df::operators::linear_address_reader_tile_count(
+                            shape,
+                            dyn_extent,
+                        ),
+                        "reader_kind": "select_gen",
+                    }));
                 }
-                let sg = n.as_any().downcast_ref::<hwsim::hwsim::graph::nodes::SelectGen>()?;
-                let shape = sg.tensor_shape_tiled.as_ref()?;
+                let mdg = n.as_any().downcast_ref::<hwsim::hwsim::graph::nodes::MetaDataGen>()?;
+                let shape = mdg.tensor_shape_tiled.as_ref()?;
                 Some(serde_json::json!({
-                    "file_path_id": sg.file_path_id,
+                    "file_path_id": mdg.file_path_id,
                     "total_tiles": hwsim::hwsim::hwsim_df::operators::linear_address_reader_tile_count(
                         shape,
                         dyn_extent,
                     ),
-                    "reader_kind": "select_gen",
+                    "reader_kind": "metadata_gen",
                 }))
             })
             .collect();
@@ -326,12 +334,13 @@ fn run_pipeline(
             .unwrap_or_else(|e| panic!("write {}: {e}", plan_path.display()));
         let n_addr = plan.iter().filter(|e| e["reader_kind"] == "address_reader").count();
         let n_sel = plan.iter().filter(|e| e["reader_kind"] == "select_gen").count();
+        let n_meta = plan.iter().filter(|e| e["reader_kind"] == "metadata_gen").count();
         println!(
             "Wrote dfsim reader hex plan → {} ({} AddressReaders{})",
             plan_path.display(),
             n_addr,
             if real_hex {
-                format!(", {n_sel} SelectGens")
+                format!(", {n_sel} SelectGens, {n_meta} MetaDataGens")
             } else {
                 String::new()
             },
