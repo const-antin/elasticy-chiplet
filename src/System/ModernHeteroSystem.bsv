@@ -428,20 +428,36 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     end
 
     // IC activity probes: sample one port per unit type for deadlock detection.
+    // Activity = the port's observable state CHANGED since the last cycle, not
+    // mere flit presence: a flit parked at a blocked egress port (GH #2's
+    // stuck MMU-bound data) presents the same value forever and would read as
+    // permanently "active", defeating the watchdog.
+    Reg#(Maybe#(ChannelMessageBits)) rg_prev_probe_io  <- mkReg(tagged Invalid);
+    Reg#(Maybe#(ChannelMessageBits)) rg_prev_probe_pmu <- mkReg(tagged Invalid);
+    Reg#(Maybe#(ChannelMessageBits)) rg_prev_probe_mmu <- mkReg(tagged Invalid);
+    Reg#(Maybe#(ChannelMessageBits)) rg_prev_probe_cu  <- mkReg(tagged Invalid);
     rule detect_io_egress;
-        if (isValid(vc_interconnect.get_maybe[io_y(0)][io_x(0)][0].dataout()))
+        let cur = vc_interconnect.get_maybe[io_y(0)][io_x(0)][0].dataout();
+        rg_prev_probe_io <= cur;
+        if (cur != rg_prev_probe_io)
             rg_act_egress_io <= True;
     endrule
     rule detect_pmu_egress;
-        if (isValid(vc_interconnect.get_maybe[pmu_gy(0)][pmu_gx(0)][0].dataout()))
+        let cur = vc_interconnect.get_maybe[pmu_gy(0)][pmu_gx(0)][0].dataout();
+        rg_prev_probe_pmu <= cur;
+        if (cur != rg_prev_probe_pmu)
             rg_act_egress_pmu <= True;
     endrule
     rule detect_mmu_egress;
-        if (isValid(vc_interconnect.get_maybe[mmu_y(0)][mmu_x(0)][0].dataout()))
+        let cur = vc_interconnect.get_maybe[mmu_y(0)][mmu_x(0)][0].dataout();
+        rg_prev_probe_mmu <= cur;
+        if (cur != rg_prev_probe_mmu)
             rg_act_egress_mmu <= True;
     endrule
     rule detect_cu_egress;
-        if (isValid(vc_interconnect.get_maybe[cu_y(0)][cu_x(0)][0].dataout()))
+        let cur = vc_interconnect.get_maybe[cu_y(0)][cu_x(0)][0].dataout();
+        rg_prev_probe_cu <= cur;
+        if (cur != rg_prev_probe_cu)
             rg_act_egress_cu <= True;
     endrule
 
