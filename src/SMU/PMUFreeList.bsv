@@ -23,6 +23,9 @@ module mkPMUFreeList(PMUFreeList#(maxSets))
     Integer num_entries = valueOf(maxSets);
 
     RegFile#(Bit#(logSets), Bit#(logSets)) next_ptr <- mkRegFileFull;
+    // Free-state bitmap guarding against double-frees; see VPFreeList.bsv
+    // for the failure mode (GH #2).
+    RegFile#(Bit#(logSets), Bool) free_map <- mkRegFileFull;
     Reg#(Maybe#(Bit#(logSets))) rg_head <- mkReg(tagged Invalid);
     Reg#(PMUSetCount) rg_num_free <- mkReg(0);
 
@@ -31,6 +34,7 @@ module mkPMUFreeList(PMUFreeList#(maxSets))
 
     rule do_init (!rg_inited);
         next_ptr.upd(rg_init_idx, rg_init_idx + 1);
+        free_map.upd(rg_init_idx, True);
         if (rg_init_idx == fromInteger(num_entries - 1)) begin
             rg_inited <= True;
             rg_head <= tagged Valid 0;
@@ -46,6 +50,7 @@ module mkPMUFreeList(PMUFreeList#(maxSets))
             else
                 rg_head <= tagged Invalid;
             rg_num_free <= rg_num_free - 1;
+            free_map.upd(h, False);
             return tagged Valid unpack(zeroExtend(h));
         end else
             return tagged Invalid;
@@ -53,21 +58,29 @@ module mkPMUFreeList(PMUFreeList#(maxSets))
 
     method Action free_set(PMUSetId set) if (rg_inited);
         Bit#(logSets) idx = truncate(pack(set));
-        if (rg_head matches tagged Valid .h)
-            next_ptr.upd(idx, h);
-        rg_head <= tagged Valid idx;
-        rg_num_free <= rg_num_free + 1;
+        if (!free_map.sub(idx)) begin
+            if (rg_head matches tagged Valid .h)
+                next_ptr.upd(idx, h);
+            rg_head <= tagged Valid idx;
+            rg_num_free <= rg_num_free + 1;
+            free_map.upd(idx, True);
+        end else
+            $display("[%0t] PMUFreeList DOUBLE-FREE ignored: set=%0d", $time, idx);
     endmethod
 
     method Action free_safe(PMUSetId set) if (rg_inited);
         Bit#(logSets) idx = truncate(pack(set));
-        if (rg_head matches tagged Valid .h)
-            next_ptr.upd(idx, h);
-        rg_head <= tagged Valid idx;
-        rg_num_free <= rg_num_free + 1;
+        if (!free_map.sub(idx)) begin
+            if (rg_head matches tagged Valid .h)
+                next_ptr.upd(idx, h);
+            rg_head <= tagged Valid idx;
+            rg_num_free <= rg_num_free + 1;
+            free_map.upd(idx, True);
+        end else
+            $display("[%0t] PMUFreeList DOUBLE-FREE ignored: set=%0d", $time, idx);
     endmethod
 
-    method Bool is_free(PMUSetId set) = False;
+    method Bool is_free(PMUSetId set) = free_map.sub(truncate(pack(set)));
 
     method Bool is_empty() = !isValid(rg_head);
 
