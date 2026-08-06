@@ -156,6 +156,12 @@ module mkBSV_PMU#(
     Reg#(Maybe#(VPStorageLoc)) rg_last_written         <- mkConfigReg(tagged Invalid);
     Reg#(Maybe#(PMUReadReq))   rg_next_to_dequeue      <- mkConfigReg(tagged Invalid);
     Reg#(Maybe#(VPStorageLoc)) rg_next_pending_load    <- mkConfigReg(tagged Invalid);
+    // Page whose read phase8 last issued. On-chip local reads self-chain across
+    // pages (phase8 follows mem_np itself), so by the time do_ack sees the last
+    // frame the successor is already on its way; re-arming it there would request
+    // the same page twice. Plain Reg on purpose: a CReg/wire here would order
+    // do_ack against phase8 in both directions and BSC would drop a rule.
+    Reg#(Maybe#(VPStorageLoc)) rg_last_issued_page     <- mkConfigReg(tagged Invalid);
     Reg#(Maybe#(VPStorageLoc)) rg_next_neighbor_load   <- mkConfigReg(tagged Invalid);
     Reg#(Bit#(TLog#(NUM_DIRS))) rg_neighbor_load_dir    <- mkConfigReg(0);
     Reg#(Maybe#(VPStorageLoc)) rg_oc_nbr_loc           <- mkConfigReg(tagged Invalid);
@@ -416,6 +422,33 @@ module mkBSV_PMU#(
     // Emit cooldown and pending nk_none
     Reg#(Maybe#(Bit#(ON_ADDR_W))) rg_pending_nk_none_on[2] <- mkCReg(2, tagged Invalid);
     Reg#(Maybe#(Bit#(OC_ADDR_W))) rg_pending_nk_none_oc[2] <- mkCReg(2, tagged Invalid);
+
+    // GH #2 (second wedge): a deferred nk-NONE is only safe while its frame
+    // is the chain tail. The pending register is normally refreshed by the
+    // next store of the SAME kind (on-/off-chip) before it drains, but a
+    // cross-kind successor (e.g. next page allocated off-chip because the
+    // on-chip quota is full) refreshes only the other register, leaving a
+    // stale pending that later drains ON TOP of the successor's NEXT_SET
+    // patch and severs the VP chain mid-chunk (reader falls off the end;
+    // the chunk's remaining tiles are stored but unreachable). Whenever a
+    // NEXT_SET/NEXT_FRAME patch is applied to a frame, cancel any pending
+    // NONE aimed at that same frame.
+    // (Read and write the same CReg port: the drain rules that use port 0
+    // statically conflict with every caller, so port 1's start-of-rule view
+    // equals port 0's here, and mixed-port access within one rule is not
+    // composable in parallel.)
+    function Action cancelPendingNkNoneOn(Bit#(ON_ADDR_W) a) = action
+        if (rg_pending_nk_none_on[1] matches tagged Valid .pa &&& pa == a) begin
+            rg_pending_nk_none_on[1] <= tagged Invalid;
+            `PMU_L1(("[%0t] PMU[%0d,%0d] NK_CANCEL_ON addr=%0d", $time, px, py, a));
+        end
+    endaction;
+    function Action cancelPendingNkNoneOc(Bit#(OC_ADDR_W) a) = action
+        if (rg_pending_nk_none_oc[1] matches tagged Valid .pa &&& pa == a) begin
+            rg_pending_nk_none_oc[1] <= tagged Invalid;
+            `PMU_L1(("[%0t] PMU[%0d,%0d] NK_CANCEL_OC addr=%0d", $time, px, py, a));
+        end
+    endaction;
     Reg#(Bool) rg_emit_cooldown <- mkConfigReg(False);
 
     // Asserted the cycle an accumulator writeback (RMW read-modify-write) commits
@@ -503,13 +536,47 @@ module mkBSV_PMU#(
             cnt_peak_onchip_sets <= onchip_in_use;
         if (offchip_in_use > cnt_peak_offchip_sets)
             cnt_peak_offchip_sets <= offchip_in_use;
-        if (`DEBUG_PMU_STATS != 0 && pack(cnt_total_cycles)[7:0] == 0) begin
+        // Post-mortem snapshot. The watchdog kills the sim after 5000 idle
+        // cycles, so a 4096-cycle period guarantees at least one full state dump
+        // lands inside the dead window -- the last one printed IS the wedge
+        // state. Every field here is something that can block the read or write
+        // path; dumping them all beats guessing which one to probe next (GH #2).
+        if (`DEBUG_PMU_STATS != 0 && pack(cnt_total_cycles)[11:0] == 0) begin
             $display("PMU_SNAP[%0d,%0d] cc=%0d onchip=%0d/%0d oc_tiles_w=%0d oc_tiles_r=%0d evicted=%0d",
                      px, py, cnt_total_cycles, onchip_in_use, valueOf(SETS),
                      cnt_offchip_tiles_written, cnt_offchip_tiles_read, cnt_evicted_tiles_written);
             $display("  load_state: next_pending=%0d next_deq=%0d tiles_loaded=%0d data_out=%0d",
                      isValid(rg_next_pending_load), isValid(rg_next_to_dequeue),
                      cnt_tiles_loaded, cnt_data_out);
+            // Occupancy alone cannot say whose data fills a unit: sets and VPs
+            // are shared between its own stream and pages it hosts for
+            // neighbours, and serving a hosted page back to its owner never
+            // touches tiles_loaded. Sample the ownership split too, or a unit
+            // busy serving neighbours is indistinguishable from one that has
+            // swallowed its own stream and stalled (GH #2).
+            $display("  traffic: own_on=%0d own_oc=%0d spilled_to_nbr=%0d hosted_for_nbr=%0d nbr_lines_served=%0d",
+                     cnt_tiles_stored_onchip, cnt_offchip_tiles_written,
+                     cnt_tiles_sent_neighbor, cnt_tiles_recv_neighbor,
+                     cnt_neighbor_lines_read);
+            // Only scheduling-neutral reads here: plain Regs and ConfigRegs.
+            // Reading a CReg port or a FIFO's notEmpty/notFull from this rule
+            // orders it against the pipeline in both directions and BSC drops
+            // phase8_issue_load_rsp (G0021), which silently kills every load.
+            $display("  rd_block: oc_active=%0d lat=%0d nbram=%0d ebram=%0d evicting=%0d nbr_load=%0d dir=%0d oc_nbr=%0d",
+                     pack(oc_read_active), oc_read_lat_rem,
+                     pack(rg_nbr_bram_pending), pack(rg_evict_bram_pending),
+                     pack(rg_evicting), pack(isValid(rg_next_neighbor_load)),
+                     rg_neighbor_load_dir, pack(isValid(rg_oc_nbr_loc)));
+            if (rg_next_to_dequeue matches tagged Valid .q)
+                $display("  deq_want: vp=%0d idx=%0d owner=(%0d,%0d) dealloc=%0d st=%0d",
+                         q.vp, q.idx, q.x, q.y, pack(q.dealloc), q.st);
+            if (rg_next_pending_load matches tagged Valid .p)
+                $display("  pend_load: vp=%0d idx=%0d owner=(%0d,%0d)", p.vp, p.idx, p.x, p.y);
+            if (rg_last_issued_page matches tagged Valid .li)
+                $display("  last_issued: vp=%0d idx=%0d owner=(%0d,%0d)", li.vp, li.idx, li.x, li.y);
+            $display("  alloc: setfree=%0d vpfree=%0d next_free=%0d space_inflight=%0d",
+                     freelist.num_free(), vp_freelist.num_free(),
+                     pack(isValid(rg_next_free)), pack(rg_space_req_in_flight));
         end
     endrule
 
@@ -520,6 +587,73 @@ module mkBSV_PMU#(
         if (`DEBUG_PMU_WATCH != 0 && pack(cnt_vp_stall_cycles)[7:0] == 0)
             $display("[%0t] WARNING PMU[%0d,%0d] VP EXHAUSTION: stalled %0d cycles, oc_free=%0d",
                      $time, px, py, cnt_vp_stall_cycles, oc_freelist.num_free());
+    endrule
+
+    // ================================================================
+    // Fatal: the unit has nowhere left to put incoming data.
+    //
+    // Running at 100% is normal -- a rank-N buffer holds an entire stream until
+    // its rank-N close arrives and the reader drains it in one go. What is not
+    // recoverable is holding every local page (on-chip AND off-chip), having no
+    // neighbor willing to host a spill, and reading nothing back: from there the
+    // unit can neither store nor free, and the fabric wedges. Left undetected
+    // this surfaces only when the interconnect watchdog trips millions of cycles
+    // later, naming no culprit -- GH #2 burned a 24h run to identify by hand the
+    // one PMU that had run dry. Report it where it happens instead.
+    // ================================================================
+    Integer oom_stall_cycles = 20000;
+    Reg#(UInt#(32)) rg_oom_ctr         <- mkReg(0);
+    Reg#(UInt#(16)) rg_oom_last_loaded <- mkReg(0);
+
+    rule detect_storage_exhausted (configured == CONFIGURED);
+        Bool no_space = !isValid(rg_next_free)
+                     && vp_freelist.is_empty()
+                     && freelist.is_empty()
+                     && oc_freelist.is_empty();
+        // A slow consumer can legitimately pin a buffer at full for a long
+        // stretch, so only a window in which nothing at all is read back counts
+        // as terminal.
+        Bool draining = (cnt_tiles_loaded != rg_oom_last_loaded);
+        if (draining) rg_oom_last_loaded <= cnt_tiles_loaded;
+
+        if (no_space && !draining) begin
+            rg_oom_ctr <= rg_oom_ctr + 1;
+            if (rg_oom_ctr == fromInteger(oom_stall_cycles)) begin
+                UInt#(16) oom_onchip_used  = fromInteger(valueOf(SETS))
+                                           - extend(freelist.num_free());
+                UInt#(16) oom_offchip_used = fromInteger(valueOf(OFFCHIP_SETS))
+                                           - extend(oc_freelist.num_free());
+                $display("");
+                $display("[%0t] PMU[%0d,%0d] FATAL: OUT OF STORAGE", $time, px, py);
+                $display("  Held every on-chip set, every off-chip page and every virtual page");
+                $display("  for %0d cycles, with no neighbor granting a spill and no tile read back.",
+                         oom_stall_cycles);
+                $display("  buffer rank           : %0d", rg_rank);
+                $display("  on-chip sets used     : %0d / %0d",
+                         oom_onchip_used, valueOf(SETS));
+                $display("  off-chip pages used   : %0d / %0d",
+                         oom_offchip_used, valueOf(OFFCHIP_SETS));
+                $display("  virtual pages free    : %0d", vp_freelist.num_free());
+                $display("  tiles served to reader: %0d", cnt_tiles_loaded);
+                // Split by ownership: a unit can be full of its own stream or of
+                // pages it is hosting for neighbours that spilled onto it, and
+                // the two mean very different things. Occupancy alone cannot
+                // tell them apart (GH #2: the wedged unit looked like it had
+                // swallowed 5x its stream, which this breakdown would settle).
+                $display("  tiles stored, own      : %0d on-chip + %0d off-chip (off-chip read back: %0d)",
+                         cnt_tiles_stored_onchip, cnt_offchip_tiles_written,
+                         cnt_offchip_tiles_read);
+                $display("  tiles spilled to nbrs  : %0d", cnt_tiles_sent_neighbor);
+                $display("  tiles hosted for nbrs  : %0d", cnt_tiles_recv_neighbor);
+                $display("  This unit is holding more than the fabric can store. If it has served");
+                $display("  no tiles at all, suspect its rank: a rank-N buffer releases nothing");
+                $display("  until a stop token of level N closes, so if its producer closes groups");
+                $display("  below N it will hoard every group instead of draining one at a time");
+                $display("  (GH #2: rank 4 fed by a producer closing at st=3).");
+                $finish(1);
+            end
+        end else
+            rg_oom_ctr <= 0;
     endrule
 
 
@@ -606,6 +740,9 @@ module mkBSV_PMU#(
             $fatal(1, "PMU[%0d,%0d] apply_link_update: unmapped VP %0d", px, py, u.prev_vp);
         VPMapping prev_map = fromMaybe(unpack(0), prev_entry);
         if (prev_map.kind == LOC_OFFCHIP) begin
+            // A pending NONE for this frame must not outlive the patch
+            // (same clobber hazard as the local store path, GH #2).
+            cancelPendingNkNoneOc(ocAddr(prev_map.set, u.prev_idx));
             oc_nk_bram.portA.request.put(BRAMRequest {
                 write: True, responseOnWrite: False,
                 address: ocAddr(prev_map.set, u.prev_idx), datain: u.kind
@@ -616,6 +753,7 @@ module mkBSV_PMU#(
                     address: truncate(pack(prev_map.set)), datain: u.next_ref
                 });
         end else begin
+            cancelPendingNkNoneOn(onAddr(prev_map.set, u.prev_idx));
             mem_nk.upd(onAddr(prev_map.set, u.prev_idx), u.kind);
 
             if (u.kind == NEXT_SET) begin
@@ -628,6 +766,7 @@ module mkBSV_PMU#(
         if (rg_pending_nk_none_on[0] matches tagged Valid .addr) begin
             mem_nk.upd(addr, NEXT_NONE);
             rg_pending_nk_none_on[0] <= tagged Invalid;
+            `PMU_L1(("[%0t] PMU[%0d,%0d] NK_NONE_EMIT_ON addr=%0d", $time, px, py, addr));
         end
         if (rg_pending_nk_none_oc[0] matches tagged Valid .addr) begin
             oc_nk_bram.portA.request.put(BRAMRequest {
@@ -635,6 +774,7 @@ module mkBSV_PMU#(
                 address: addr, datain: NEXT_NONE
             });
             rg_pending_nk_none_oc[0] <= tagged Invalid;
+            `PMU_L1(("[%0t] PMU[%0d,%0d] NK_NONE_EMIT_OC addr=%0d", $time, px, py, addr));
         end
         rg_emit_cooldown <= False;
     endrule
@@ -646,6 +786,7 @@ module mkBSV_PMU#(
         if (rg_pending_nk_none_on[0] matches tagged Valid .addr) begin
             mem_nk.upd(addr, NEXT_NONE);
             rg_pending_nk_none_on[0] <= tagged Invalid;
+            `PMU_L1(("[%0t] PMU[%0d,%0d] NK_NONE_APPLY_ON addr=%0d", $time, px, py, addr));
         end
         if (rg_pending_nk_none_oc[0] matches tagged Valid .addr) begin
             oc_nk_bram.portA.request.put(BRAMRequest {
@@ -653,6 +794,7 @@ module mkBSV_PMU#(
                 address: addr, datain: NEXT_NONE
             });
             rg_pending_nk_none_oc[0] <= tagged Invalid;
+            `PMU_L1(("[%0t] PMU[%0d,%0d] NK_NONE_APPLY_OC addr=%0d", $time, px, py, addr));
         end
     endrule
 
@@ -927,7 +1069,14 @@ module mkBSV_PMU#(
                         if (lw_map.kind == LOC_ONCHIP) begin
                             mem_nk.upd(onAddr(lw_map.set, lw.idx), NEXT_SET);
                             mem_np.upd(truncate(pack(lw_map.set)), vpLocToRef(loc));
+                            `PMU_L1(("[%0t] PMU[%0d,%0d] LINK_SET on->on: prev vp=%0d idx=%0d set=%0d -> next vp=%0d",
+                                     $time, px, py, lw.vp, lw.idx, lw_map.set, loc.vp));
                         end else begin
+                            // Off-chip predecessor of an on-chip page: this
+                            // store refreshes only the ON-chip pending, so a
+                            // stale OFF-chip pending for lw's frame must be
+                            // cancelled or it clobbers this NEXT_SET later.
+                            cancelPendingNkNoneOc(ocAddr(lw_map.set, lw.idx));
                             oc_nk_bram.portA.request.put(BRAMRequest {
                                 write: True, responseOnWrite: False,
                                 address: ocAddr(lw_map.set, lw.idx), datain: NEXT_SET
@@ -962,8 +1111,17 @@ module mkBSV_PMU#(
                         if (vpLocIsLocal(lw, px, py)) begin
                             VPMapping lw_map = w_lw_vp_map;
                             if (lw_map.kind == LOC_ONCHIP) begin
+                                // On-chip predecessor of an OFF-chip page:
+                                // this is the on->off quota-full transition.
+                                // This store refreshes only the OFF-chip
+                                // pending; cancel the stale ON-chip pending
+                                // for lw's frame or its deferred NONE later
+                                // clobbers this NEXT_SET (GH #2 wedge #2).
+                                cancelPendingNkNoneOn(onAddr(lw_map.set, lw.idx));
                                 mem_nk.upd(onAddr(lw_map.set, lw.idx), NEXT_SET);
                                 mem_np.upd(truncate(pack(lw_map.set)), vpLocToRef(loc));
+                                `PMU_L1(("[%0t] PMU[%0d,%0d] LINK_SET on->oc: prev vp=%0d idx=%0d set=%0d -> next vp=%0d",
+                                         $time, px, py, lw.vp, lw.idx, lw_map.set, loc.vp));
                             end else begin
                                 oc_nk_bram.portA.request.put(BRAMRequest {
                                     write: True, responseOnWrite: False,
@@ -990,9 +1148,15 @@ module mkBSV_PMU#(
                 if (vpLocIsLocal(lw, px, py)) begin
                     VPMapping lw_map = w_lw_vp_map;
                     if (lw_map.kind == LOC_ONCHIP) begin
+                        // Remote successor: no local pending is refreshed at
+                        // all, so cancel a stale one of either kind.
+                        cancelPendingNkNoneOn(onAddr(lw_map.set, lw.idx));
                         mem_nk.upd(onAddr(lw_map.set, lw.idx), NEXT_SET);
                         mem_np.upd(truncate(pack(lw_map.set)), vpLocToRef(loc));
+                        `PMU_L1(("[%0t] PMU[%0d,%0d] LINK_SET on->remote: prev vp=%0d idx=%0d set=%0d -> next vp=%0d owner=(%0d,%0d)",
+                                 $time, px, py, lw.vp, lw.idx, lw_map.set, loc.vp, loc.x, loc.y));
                     end else begin
+                        cancelPendingNkNoneOc(ocAddr(lw_map.set, lw.idx));
                         oc_nk_bram.portA.request.put(BRAMRequest {
                             write: True, responseOnWrite: False,
                             address: ocAddr(lw_map.set, lw.idx), datain: NEXT_SET
@@ -1482,6 +1646,15 @@ module mkBSV_PMU#(
     // ================================================================
 
     Wire#(Bool) start_offchip_latency <- mkDWire(False);
+    // Re-arms the off-chip latency countdown when a set read CONTINUES to its
+    // next frame (nk == NEXT_FRAME). Without this, only the FIRST frame of an
+    // off-chip set is ever delivered: the two start sites above/below are
+    // guarded by !oc_read_active, and phase9_offchip_bram_issue only fires at
+    // lat_rem == 1, so after the first response lat_rem parks at 0 with
+    // oc_read_active still True and the reader wedges forever (GH issue #2:
+    // the AccumBigTile scratch PMU froze mid-echo the moment its backlog
+    // spilled past the 1024-tile on-chip capacity).
+    PulseWire pw_ofc_chain_next_frame <- mkPulseWire;
 
     (* preempts = "phase8_issue_load_req, phase7_accum_rmw_req" *)
     (* preempts = "phase8_issue_load_req, phase7_accum_drain_req" *)
@@ -1495,6 +1668,9 @@ module mkBSV_PMU#(
 
         VPStorageLoc loc = fromMaybe(?, rg_next_pending_load);
         Bool is_local = vpLocIsLocal(loc, px, py);
+        rg_last_issued_page <= tagged Valid loc;
+        `PMU_L1(("[%0t] PMU[%0d,%0d] ISSUE: vp=%0d idx=%0d owner=(%0d,%0d) local=%0d",
+                 $time, px, py, loc.vp, loc.idx, loc.x, loc.y, pack(is_local)));
         VPMapping loc_map = is_local ? w_pending_load_vp_map
                                      : VPMapping { kind: LOC_ONCHIP, set: 0 };
 
@@ -1776,8 +1952,9 @@ module mkBSV_PMU#(
         rg_load_bram_pending[0] <= False;
     endrule
 
-    rule handle_ofc_latency (start_offchip_latency || oc_read_lat_rem > 0);
-        if (start_offchip_latency) begin
+    rule handle_ofc_latency (start_offchip_latency || pw_ofc_chain_next_frame
+                             || oc_read_lat_rem > 0);
+        if (start_offchip_latency || pw_ofc_chain_next_frame) begin
             oc_read_lat_rem <= fromInteger(valueOf(OFFCHIP_LATENCY));
         end else if (oc_read_lat_rem > 0) begin
             oc_read_lat_rem <= oc_read_lat_rem - 1;
@@ -2066,6 +2243,9 @@ module mkBSV_PMU#(
         cnt_tiles_loaded <= cnt_tiles_loaded + 1;
         cnt_offchip_tiles_read <= cnt_offchip_tiles_read + 1;
 
+        `PMU_L1(("[%0t] PMU[%0d,%0d] OC LOAD RSP: vp=%0d idx=%0d st=%0d nk=%0d np.vp=%0d done=%0d",
+                 $time, px, py, loc.vp, loc.idx, tt.st, nk_val, np_ref.vp, pack(done_with_set)));
+
         Bool load_dealloc;
         StopToken load_st;
         if (rg_internal_repeat_max > 0) begin
@@ -2098,8 +2278,10 @@ module mkBSV_PMU#(
             end
             cnt_offchip_lines_read <= cnt_offchip_lines_read + 1;
             cnt_lines_read <= cnt_lines_read + 1;
-        end else
+        end else begin
             rg_next_pending_load <= nxt;
+            pw_ofc_chain_next_frame.send();
+        end
     endrule
 
     rule phase9_offchip_neighbor (oc_read_active &&& oc_read_lat_rem == 0
@@ -2129,8 +2311,10 @@ module mkBSV_PMU#(
             rg_oc_nbr_loc <= tagged Invalid;
             cnt_offchip_lines_read <= cnt_offchip_lines_read + 1;
             cnt_lines_read <= cnt_lines_read + 1;
-        end else
+        end else begin
             rg_oc_nbr_loc <= nxt;
+            pw_ofc_chain_next_frame.send();
+        end
     endrule
 
     // ================================================================
@@ -2277,6 +2461,66 @@ module mkBSV_PMU#(
     // ================================================================
     // Handle neighbor load requests (BRAM: split into req + rsp using portB)
     // ================================================================
+    // A neighbor read request that is never served is invisible: the requester
+    // clears rg_next_pending_load when it sends and has no retry or timeout, and
+    // the responder neither serves nor dequeues a request it cannot handle. Watch
+    // the responder queue directly rather than the rule, so a request that parks
+    // because the rule is permanently blocked is reported too (GH #2).
+    // NB: this rule must not read any signal that phase4_handle_req_data
+    // WRITES. Reading the request FIFOs already orders it before that rule's
+    // deq; adding a reverse dependency (e.g. a PulseWire the rule sends) closes
+    // a scheduling cycle and BSC drops phase4_handle_req_data entirely (G0021
+    // "can never fire"), which silently disables every neighbor read.
+    Reg#(UInt#(32)) rg_req_blocked_ctr <- mkReg(0);
+
+    // Requester-side counterpart: a remote read is fire-and-forget
+    // (phase8_issue_load_req clears rg_next_pending_load on send, with no retry
+    // or timeout), so a response that never arrives leaves the read path parked
+    // with rg_next_to_dequeue still Valid and nothing in flight -- a state every
+    // existing probe reports as healthy. This is exactly how the scratch PMU
+    // looked when tiny_linear_two wedged at cycle 3,648,664 (GH #2).
+    Reg#(UInt#(32)) rg_read_stuck_ctr <- mkReg(0);
+    rule count_read_stuck (configured == CONFIGURED);
+        Bool waiting = isValid(rg_next_to_dequeue)
+                    && !load_buf.notEmpty
+                    && !rg_load_bram_pending[1]
+                    && !rg_nbr_bram_pending
+                    && !isValid(rg_next_pending_load);
+        if (waiting) begin
+            rg_read_stuck_ctr <= rg_read_stuck_ctr + 1;
+            if (`DEBUG_PMU_WATCH != 0 && rg_read_stuck_ctr == 3000) begin
+                PMUReadReq q = fromMaybe(?, rg_next_to_dequeue);
+                $display("[%0t] PMU[%0d,%0d] BUG READ_STUCK: awaiting response >3k cycles for vp=%0d idx=%0d owner=(%0d,%0d) dealloc=%0d st=%0d",
+                         $time, px, py, q.vp, q.idx, q.x, q.y,
+                         pack(q.dealloc), q.st);
+            end
+        end else
+            rg_read_stuck_ctr <= 0;
+    endrule
+    rule count_req_data_blocked;
+        Bool any_req = fifo_in_req_data[0].notEmpty || fifo_in_req_data[1].notEmpty
+                    || fifo_in_req_data[2].notEmpty || fifo_in_req_data[3].notEmpty;
+        PMUReqDataMsg head_msg = ?;
+        Bool have_head = False;
+        for (Integer i = 0; i < valueOf(NUM_DIRS); i = i + 1)
+            if (!have_head && fifo_in_req_data[i].notEmpty) begin
+                head_msg = unpack(fifo_in_req_data[i].first);
+                have_head = True;
+            end
+        if (any_req) begin
+            rg_req_blocked_ctr <= rg_req_blocked_ctr + 1;
+            if (`DEBUG_PMU_WATCH != 0 && rg_req_blocked_ctr == 3000)
+                $display("[%0t] PMU[%0d,%0d] BUG REQ_DATA_PARKED: head targets (%0d,%0d) vp=%0d idx=%0d; oc_nbr=%0d evicting=%0d nbr_bram=%0d load_bram=%0d nbr_load=%0d dir=%0d",
+                         $time, px, py,
+                         head_msg.hdr.target_x, head_msg.hdr.target_y,
+                         head_msg.body.loc.vp, head_msg.body.loc.idx,
+                         pack(isValid(rg_oc_nbr_loc)), pack(rg_evicting),
+                         pack(rg_nbr_bram_pending), pack(rg_load_bram_pending[1]),
+                         pack(isValid(rg_next_neighbor_load)), rg_neighbor_load_dir);
+        end else
+            rg_req_blocked_ctr <= 0;
+    endrule
+
     (* preempts = "phase4_handle_req_data, phase7_accum_rmw_req" *)
     (* preempts = "phase4_handle_req_data, phase7_accum_drain_req" *)
     (* preempts = "phase8_issue_load_req, phase4_handle_req_data" *)
@@ -2306,6 +2550,11 @@ module mkBSV_PMU#(
 
             if (loc_map.kind == LOC_ONCHIP) begin
                 NextKind nk_val = mem_nk.sub(onAddr(loc_map.set, loc.idx));
+                // NB: a NEXT_PENDING frame is neither served nor dequeued, so a
+                // request for a page that was deallocated (dealloc resets frame
+                // 0 to NEXT_PENDING) parks forever and head-of-line blocks this
+                // neighbor's whole request queue. count_req_data_blocked watches
+                // for that from the queue side (GH #2).
                 if (nk_val != NEXT_PENDING) begin
                     mem_bram.portB.request.put(BRAMRequest {
                         write: False, responseOnWrite: False,
@@ -2607,11 +2856,21 @@ module mkBSV_PMU#(
     // ================================================================
     (* preempts = "prefetch_next_set, drain_pending_vp_free" *)
     (* preempts = "phase6_alloc, prefetch_next_set" *)
+    // Fire only when the allocation can actually SUCCEED. This rule preempts
+    // drain_pending_vp_free (and conflicts with the ack-dealloc drain), so
+    // firing uselessly while the on-chip freelist is empty starves the very
+    // dealloc pipeline that would free a set: vp frees back up ->
+    // fifo_pending_vp_free fills -> drain_pending_ack_dealloc blocks ->
+    // fifo_pending_ack_dealloc fills -> do_ack blocks -> the reader halts
+    // permanently (GH issue #2: scratch PMU froze once its unread backlog
+    // covered all 128 on-chip sets).
     rule prefetch_next_set (!isValid(rg_prefetch_free)
                             &&& isValid(rg_next_free)
                             &&& !rg_space_req_in_flight
                             &&& !rg_evicting
                             &&& !w_restoring
+                            &&& !freelist.is_empty()
+                            &&& !vp_freelist.is_empty()
                             &&& configured == CONFIGURED);
         Bool have_vp = !vp_freelist.is_empty();
         Maybe#(PMUSetId) alloc_set = tagged Invalid;
@@ -3110,10 +3369,54 @@ module mkBSV_PMU#(
             end
         end
 
+        // Crossing to a new PAGE is what arms the next load: phase5_noc_receive_load
+        // only delivers tiles, so if this is skipped no further request is ever
+        // issued and the read path stops dead with every probe looking healthy.
+        // Comparing VP numbers alone missed the case where the NEXT_SET successor
+        // reuses the number of the page just finished (GH #2, cycle 3,648,664).
+        // A page read over the NoC has no self-chain: the responder streams the
+        // frames of one set and hands back the NEXT_SET target, so this is the
+        // only place the following page is ever requested. Identify pages by
+        // owner AND number -- VP spaces are per-PMU and numbers get recycled, so
+        // a successor that happens to reuse the current number is still a
+        // different page (GH #2: that collision stopped the read dead at cycle
+        // 3,648,664, with nothing in flight and every probe reading healthy).
+        Bool next_is_new_page = case (e.next) matches
+            tagged Valid .nloc : !vpLocSamePage(nloc, e.loc);
+            default            : False;
+        endcase;
+        Bool next_already_issued = case (tuple2(e.next, rg_last_issued_page)) matches
+            {tagged Valid .nloc, tagged Valid .lp} : vpLocSamePage(nloc, lp);
+            default                                : False;
+        endcase;
+
         if (e.next matches tagged Valid .nloc
-            &&& nloc.vp != e.loc.vp
-            &&& !isValid(rg_next_pending_load)) begin
-            rg_next_pending_load <= e.next;
+            &&& next_is_new_page &&& !next_already_issued) begin
+            `PMU_L1(("[%0t] PMU[%0d,%0d] ACK_BATON: from vp=%0d idx=%0d owner=(%0d,%0d) to vp=%0d owner=(%0d,%0d) pend_valid=%0d",
+                     $time, px, py, e.loc.vp, e.loc.idx, e.loc.x, e.loc.y,
+                     nloc.vp, nloc.x, nloc.y,
+                     pack(isValid(rg_next_pending_load))));
+            if (!isValid(rg_next_pending_load))
+                rg_next_pending_load <= e.next;
+        end
+
+        // Assertion (GH #2): on a plain sequential walk the only legal same-page
+        // successor is the next frame. Anything else means the walk followed a
+        // stale NEXT_SET/np link -- the metadata of a recycled set -- and is
+        // about to re-enter a page it just finished (which it then deallocates,
+        // leaving the follow-up request unanswerable).
+        // Excluded: parallel reads walk m-group row heads and repeats re-read a
+        // frame, so both revisit indices by design.
+        if (`DEBUG_PMU_WATCH != 0) begin
+            if (e.next matches tagged Valid .nloc
+                &&& !e.par_read &&& !rg_par_accum_read
+                &&& rg_internal_repeat_max == 0
+                &&& nloc.vp == e.loc.vp
+                &&& nloc.x == e.loc.x &&& nloc.y == e.loc.y
+                &&& nloc.idx != e.loc.idx + 1)
+                $display("[%0t] PMU[%0d,%0d] BUG SELF_LOOP_NEXT: at vp=%0d idx=%0d owner=(%0d,%0d) next idx=%0d dealloc=%0d",
+                         $time, px, py, e.loc.vp, e.loc.idx, e.loc.x, e.loc.y,
+                         nloc.idx, pack(e.dealloc));
         end
 
         if (e.dealloc) begin
@@ -3135,7 +3438,7 @@ module mkBSV_PMU#(
                 PMUFrameId max_idx = frpsMaxIdx(e_map.kind);
                 Bool last_frame = (e.loc.idx == max_idx)
                     || !isValid(e.next)
-                    || (isValid(e.next) && fromMaybe(?, e.next).vp != e.loc.vp);
+                    || (isValid(e.next) && !vpLocSamePage(fromMaybe(?, e.next), e.loc));
                 if (last_frame && e_local) begin
                     fifo_pending_ack_dealloc.enq(e.loc.vp);
                 end else if (last_frame && !e_local) begin
@@ -3202,6 +3505,38 @@ module mkBSV_PMU#(
             wr_w = is_local && loc_map.kind == LOC_OFFCHIP;
         end
         rg_oc_wr_want_snap <= wr_w;
+    endrule
+
+    // Debug-only stall probe: dump the pending-load state periodically so a
+    // silently-wedged read path (GH #2) is visible in the log.
+    Reg#(UInt#(32)) rg_stall_probe_ctr <- mkReg(0);
+    rule state_probe (configured == CONFIGURED);
+        rg_stall_probe_ctr <= rg_stall_probe_ctr + 1;
+        if (rg_stall_probe_ctr % 8192 == 8190) begin
+            `PMU_L1(("[%0t] PMU[%0d,%0d] STATE_PROBE: lbuf_ne=%0d pend_ack=%0d ackdl_ne=%0d vpfree_ne=%0d vpfl_empty=%0d pf_valid=%0d nf_valid=%0d evicting=%0d pend_load=%0d",
+                     $time, px, py, pack(load_buf.notEmpty),
+                     pack(rg_pending_ack_data[0]),
+                     pack(fifo_pending_ack_dealloc.notEmpty),
+                     pack(fifo_pending_vp_free.notEmpty),
+                     pack(vp_freelist.is_empty()),
+                     pack(isValid(rg_prefetch_free)), pack(isValid(rg_next_free)),
+                     pack(rg_evicting), pack(isValid(rg_next_pending_load))));
+        end
+    endrule
+    rule stall_probe (isValid(rg_next_pending_load));
+        if (rg_stall_probe_ctr % 8192 == 8191) begin
+            VPStorageLoc pl = fromMaybe(?, rg_next_pending_load);
+            NextKind pnk = (w_pending_load_vp_map.kind == LOC_ONCHIP)
+                ? mem_nk.sub(onAddr(w_pending_load_vp_map.set, pl.idx))
+                : NEXT_PENDING;
+            `PMU_L1(("[%0t] PMU[%0d,%0d] STALL_PROBE: pend vp=%0d idx=%0d kind=%0d set=%0d nk=%0d oc_active=%0d grant=%0d want=%0d lbuf_nf=%0d lbp=%0d abp=%0d nbp=%0d ebp=%0d",
+                     $time, px, py, pl.vp, pl.idx,
+                     pack(w_pending_load_vp_map.kind), w_pending_load_vp_map.set,
+                     pnk, pack(oc_read_active), pack(oc_rd_grant_w),
+                     pack(rg_oc_rd_want_snap), pack(load_buf.notFull),
+                     pack(rg_load_bram_pending[1]), pack(rg_accum_bram_pending[1]),
+                     pack(rg_nbr_bram_pending), pack(rg_evict_bram_pending)));
+        end
     endrule
 
     // ================================================================

@@ -81,6 +81,14 @@ function VPReference vpLocToRef(VPStorageLoc loc);
     return VPReference { x: loc.x, y: loc.y, vp: loc.vp };
 endfunction
 
+// A page is identified by its OWNER plus its VP number, never by the VP number
+// alone: VP spaces are per-PMU, so a page spilled to a neighbor can carry the
+// same number as a local one, and a recycled VP can be reissued to a different
+// page. Comparing numbers alone makes two distinct pages look identical.
+function Bool vpLocSamePage(VPStorageLoc a, VPStorageLoc b);
+    return a.x == b.x && a.y == b.y && a.vp == b.vp;
+endfunction
+
 function VPStorageLoc vpRefToLoc(VPReference vr, PMUFrameId idx);
     return VPStorageLoc { x: vr.x, y: vr.y, vp: vr.vp, idx: idx };
 endfunction
