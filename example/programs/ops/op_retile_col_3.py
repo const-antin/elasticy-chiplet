@@ -23,11 +23,11 @@ OUTPUT_STEM = "op_retile_col"
 # Stream [1, 8, 2, 1]: 8 broadcast groups, each a 2x1 grid of TILE_ROW x TILE_COL tiles
 # (underlying 2*TILE_ROW x TILE_COL). accum_rank=2 retiles each group's 2x1 tiles into a
 # single TILE_ROW x (2*TILE_COL) tile.
-BATCH = 32
+BATCH = 1
 ACCUM_FACTOR = 2
 OUT_SHAPE_TILED = (BATCH, ACCUM_FACTOR)
-TILE_ROW = 8
-TILE_COL = 8
+TILE_ROW = 32
+TILE_COL = 64
 
 
 def build_graph(seed: int = DEFAULT_SEED) -> MultiDiGraph:
