@@ -373,6 +373,7 @@ _DFSIM_OFFCHIP_READER_OPS = frozenset({
     "AddressReader",
     "AddressReaderRef",
     "RandomAddressReader",
+    "KvCacheRead",
 })
 
 
@@ -612,7 +613,7 @@ def _dfsim_roofline(graph_data: dict, events: list[dict]) -> dict:
     reader_out_chs = _dfsim_offchip_reader_out_channels(nodes)
     writer_in_chs: set[int] = set()
     for n in nodes:
-        if n["operator"] == "AddressWriter":
+        if n["operator"] in ("AddressWriter", "KvCacheWrite"):
             for ch in n.get("in_channels", []) or []:
                 writer_in_chs.add(int(ch))
 
@@ -1013,7 +1014,7 @@ def _elasticy_roofline(graph_data: dict, dfsim_events: list[dict],
     reader_out_chs = _dfsim_offchip_reader_out_channels(nodes)
     writer_in_chs: set[int] = set()
     for n in nodes:
-        if n["operator"] == "AddressWriter":
+        if n["operator"] in ("AddressWriter", "KvCacheWrite"):
             for ch in n.get("in_channels", []) or []:
                 writer_in_chs.add(int(ch))
 

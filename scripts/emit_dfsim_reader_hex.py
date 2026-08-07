@@ -6,14 +6,23 @@ With `--plan` (written by `pnr --dfsim-only` from the post-downtile graph), each
 entry has `file_path_id`, `total_tiles`, and optional `reader_kind`:
   - `address_reader` (default): f32 big-endian hex from `LinearOffChipLoad_{id}.npy`
   - `select_gen`: u128 multihot hex from `SelectGen_{id}.npy`
+  - `metadata_gen`: raw u32 big-endian hex from `MetadataGen_{id}.npy` (uint64 tensor,
+    one line per element, integer bits unchanged — idx/seq_len/offset streams read
+    as Int#(32)/`as u64` by consumers, not float-decoded)
+
+`select_gen` and `metadata_gen` carry control-flow data (selectors, indices, seq
+lens) with no safe placeholder value, so they ALWAYS load the real compile-time
+`.npy` sidecar regardless of `--random`/`--from-npy` — and this script exits
+nonzero if that sidecar is missing, rather than silently skipping the file.
+`--random`/`--from-npy` only choose the mode for `address_reader` tensor data.
 
 Usage:
   python3 scripts/emit_dfsim_reader_hex.py --out-dir DIR --pb graph.pb --plan dfsim_reader_hex_plan.json
 
-  # Random f32 placeholders (default when neither --from-npy nor --random given):
+  # Random f32 placeholders for AddressReaders (default when neither --from-npy nor --random given):
   python3 scripts/emit_dfsim_reader_hex.py ... --plan PLAN.json --random
 
-  # Real compile-time sidecars (run_flow --dfsim-real-hex / HWSIM_DFSIM_REAL_HEX=1):
+  # Real compile-time sidecars for AddressReaders too (run_flow --dfsim-real-hex / HWSIM_DFSIM_REAL_HEX=1):
   python3 scripts/emit_dfsim_reader_hex.py ... --plan PLAN.json --from-npy
 """
 
@@ -57,12 +66,21 @@ def _f32_hex_line(value: float) -> str:
     return struct.pack(">f", float(value)).hex()
 
 
-def _values_for_n_tiles(flat: np.ndarray, n_tiles: int, oid: int) -> np.ndarray:
+def _u32_hex_line(value: int) -> str:
+    """Raw 32-bit integer bit pattern (no float reinterpretation) — MetaDataGenHelper.bsv
+    reads this straight into an Int#(32), and hwsim-df consumers (FilterLastTile, KvCacheRead)
+    cast Tile.data directly to an int, so the value itself must be the integer, not its f32 bits."""
+    return f"{int(value) & 0xFFFFFFFF:08x}"
+
+
+def _values_for_n_tiles(
+    flat: np.ndarray, n_tiles: int, oid: int, dtype=np.float32
+) -> np.ndarray:
     flat = flat.ravel()
     if flat.size >= n_tiles:
-        return flat[:n_tiles].astype(np.float32)
+        return flat[:n_tiles].astype(dtype)
     if n_tiles == 1:
-        return np.array([float(flat[0])], dtype=np.float32)
+        return np.array([flat[0]], dtype=dtype)
     raise ValueError(
         f"op id={oid}: need {n_tiles} stream tiles but npy has only {flat.size} elements"
     )
@@ -77,6 +95,8 @@ def _random_f32_tiles(n_tiles: int, seed: int, oid: int) -> np.ndarray:
 def _npy_path_for_reader(out_dir: Path, oid: int, reader_kind: str) -> Path:
     if reader_kind == "select_gen":
         return out_dir / f"SelectGen_{oid}.npy"
+    if reader_kind == "metadata_gen":
+        return out_dir / f"MetadataGen_{oid}.npy"
     return out_dir / f"LinearOffChipLoad_{oid}.npy"
 
 
@@ -98,6 +118,13 @@ def _multihot_npy_to_hex_lines(arr: np.ndarray, n_tiles: int, oid: int) -> list[
     return [_multihot_row_to_hex(rows[i]) for i in range(n_tiles)]
 
 
+# No safe random placeholder exists for these — SelectGen/MetaDataGen values drive
+# actual control flow (which expert, how many tokens, which offset), so a wrong-but-
+# plausible-looking random value would silently corrupt the simulation rather than
+# fail loudly. They always load the real compile-time .npy sidecar.
+_ALWAYS_REAL_READER_KINDS = ("select_gen", "metadata_gen")
+
+
 def _emit_spec(
     out_dir: Path,
     spec: dict,
@@ -109,21 +136,23 @@ def _emit_spec(
     n_tiles = int(spec["total_tiles"])
     reader_kind = spec.get("reader_kind", "address_reader")
     hex_path = out_dir / f"{oid}.hex"
+    requires_real = reader_kind in _ALWAYS_REAL_READER_KINDS
 
-    if random_readers:
-        if reader_kind == "select_gen":
-            print(
-                f"[emit_dfsim_reader_hex] skip id={oid}: SelectGen needs --from-npy "
-                "(random multihot not supported)",
-                file=sys.stderr,
-            )
-            return None
+    if random_readers and not requires_real:
         vals_f = _random_f32_tiles(n_tiles, random_seed, oid)
         lines = [_f32_hex_line(float(v)) for v in vals_f]
         src = "random"
     else:
         npy_path = _npy_path_for_reader(out_dir, oid, reader_kind)
         if not npy_path.is_file():
+            if requires_real:
+                print(
+                    f"[emit_dfsim_reader_hex] error id={oid}: {reader_kind} has no safe "
+                    f"random placeholder and requires {npy_path.name}, which is missing "
+                    "(run -c first)",
+                    file=sys.stderr,
+                )
+                sys.exit(1)
             print(
                 f"[emit_dfsim_reader_hex] skip id={oid}: missing {npy_path.name}",
                 file=sys.stderr,
@@ -133,10 +162,10 @@ def _emit_spec(
         if reader_kind == "select_gen":
             lines = _multihot_npy_to_hex_lines(arr, n_tiles, oid)
             src = npy_path.name
-        elif arr.dtype == np.uint64:
-            flat = arr.astype(np.uint64).ravel().astype(np.float64)
-            vals_f = _values_for_n_tiles(flat, n_tiles, oid).astype(np.float32)
-            lines = [_f32_hex_line(float(v)) for v in vals_f]
+        elif reader_kind == "metadata_gen":
+            flat = arr.astype(np.uint64).ravel()
+            vals_i = _values_for_n_tiles(flat, n_tiles, oid, dtype=np.uint64)
+            lines = [_u32_hex_line(int(v)) for v in vals_i]
             src = npy_path.name
         else:
             flat = arr.astype(np.float32).ravel()
@@ -204,7 +233,7 @@ def emit_from_pb(
                 "total_tiles": n_tiles,
                 "reader_kind": "address_reader",
             }
-        elif op_type == "select_gen" and not random_readers:
+        elif op_type == "select_gen":
             sg = op.select_gen
             oid = int(op.id)
             out_shape = [int(x) for x in sg.tensor_shape_tiled]
@@ -213,6 +242,16 @@ def emit_from_pb(
                 "file_path_id": oid,
                 "total_tiles": n_tiles,
                 "reader_kind": "select_gen",
+            }
+        elif op_type == "metadata_gen":
+            mdg = op.metadata_gen
+            oid = int(op.id)
+            out_shape = [int(x) for x in mdg.tensor_shape_tiled]
+            n_tiles = _total_tiles_from_out_shape(out_shape)
+            spec = {
+                "file_path_id": oid,
+                "total_tiles": n_tiles,
+                "reader_kind": "metadata_gen",
             }
         else:
             continue

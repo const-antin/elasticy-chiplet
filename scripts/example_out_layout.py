@@ -6,7 +6,6 @@ from pathlib import Path
 
 STEP = "step"
 STEP_GRAPH = "graph"
-HEX = "hex"
 ANALYSIS = "analysis"
 HWSIM = "hwsim"
 
@@ -19,11 +18,6 @@ def step_dir(program_out: Path) -> Path:
 def step_graph_dir(program_out: Path) -> Path:
     """Timestamped .svg / .dot graph dumps from save_graph_format."""
     return step_dir(program_out) / STEP_GRAPH
-
-
-def hex_dir(program_out: Path) -> Path:
-    """Tensor .hex files from npy_to_hex."""
-    return program_out / HEX
 
 
 def analysis_dir(program_out: Path) -> Path:

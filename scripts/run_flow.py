@@ -3,7 +3,7 @@
 End-to-end flow orchestrator for STeP → hwsim → elasticy.
 
 Artifacts under --out-dir (default example/out/<program>/): step/ (STeP .pb, .npy,
-sim outputs, graph viz, step_perf_gantt.html), hex/ (npy_to_hex), hwsim/ (PnR/dfsim,
+sim outputs, graph viz, step_perf_gantt.html, dfsim reader {id}.hex), hwsim/ (PnR/dfsim,
 dfsim_gantt.html). See scripts/example_out_layout.py.
 
 Flags (combine freely, no flags = run full pipeline including dfsim):
@@ -15,12 +15,14 @@ Flags (combine freely, no flags = run full pipeline including dfsim):
                  from LinearOffChipLoad_{id}.npy next to the .pb (needs prior -c).
                  Default dfsim hex uses random f32 placeholders for AddressReaders.
                  Pass --dfsim-real-hex to load compile-time .npy sidecars (including
-                 SelectGen multihot masks) instead — required for MoE routing graphs.
+                 SelectGen multihot masks and MetadataGen idx/seq_len/offset tensors)
+                 instead — required for MoE routing / dynamic-attention graphs.
                  Pass --skip-fabric-capacity-check to bypass pre-pack fabric validation.
                  Runs by default with no flags; use explicit stage flags to omit it.
                  Wall-clock cap: env HWSIM_DF_SIM_TIMEOUT_SECS (default 15 in Rust), or
                  0 for no deadline; or pass --dfsim-timeout-secs from this script.
-  -x  hex        Convert .npy → .hex for elasticy IO
+  -x  hex        Refresh dfsim reader {id}.hex sidecars from real .npy tensors
+                 (step/, from dfsim_reader_hex_plan.json; needs prior -d)
   -e  elasticy   Run Bluesim (Phase A: instructions.hex, Phase B: full system)
   -a  analysis   Cross-sim IO report (analyze_cross_sim_io → analysis/analysis_report.json)
                  plus roofline HTML (analysis/roofline.html);
@@ -56,7 +58,7 @@ _SCRIPTS = Path(__file__).resolve().parent
 if str(_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS))
 
-from example_out_layout import analysis_dir, hex_dir, hwsim_dir, step_dir
+from example_out_layout import analysis_dir, hwsim_dir, step_dir
 
 _log_file = None
 
@@ -321,14 +323,24 @@ def stage_pnr(out_dir: Path, dfsim: bool, *, skip_fabric_capacity_check: bool = 
 
 
 def stage_hex(out_dir: Path) -> bool:
-    """Stage -x: convert .npy to .hex."""
+    """Stage -x: generate dfsim reader hex files (numeric names in step/) from .npy sidecars."""
     print("\n[stage: hex-convert]")
     sd = step_dir(out_dir)
-    hd = hex_dir(out_dir)
-    hd.mkdir(parents=True, exist_ok=True)
+
+    pb_file = _resolve_pb(out_dir)
+    if pb_file is None:
+        return False
+    plan_path = Path(pb_file).parent / "dfsim_reader_hex_plan.json"
+    if not plan_path.exists():
+        print(f"  [hex-convert] skipped: {plan_path} missing (run -d first)", file=sys.stderr)
+        return True
+
     rc = run(
-        [sys.executable, str(REPO_ROOT / "scripts" / "npy_to_hex.py"),
-         "--npy-dir", str(sd), "--out-dir", str(hd)],
+        [sys.executable, str(REPO_ROOT / "scripts" / "emit_dfsim_reader_hex.py"),
+         "--out-dir", str(sd),
+         "--pb", str(pb_file),
+         "--plan", str(plan_path),
+         "--from-npy"],
     )
     return rc == 0
 
@@ -482,7 +494,7 @@ def main() -> None:
         action="store_true",
         help="dfsim: DAM dataflow sim (downtile only, no PnR); also runs in default no-flag flow",
     )
-    parser.add_argument("-x", action="store_true", help="hex: .npy → .hex conversion")
+    parser.add_argument("-x", action="store_true", help="hex: refresh dfsim reader {id}.hex from .npy sidecars")
     parser.add_argument("-e", action="store_true", help="elasticy: Bluesim simulation")
     parser.add_argument(
         "-a",
