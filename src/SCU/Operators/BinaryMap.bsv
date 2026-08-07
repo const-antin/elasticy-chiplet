@@ -39,39 +39,45 @@ module mkBinaryMap#(
     Reg#(Opcode) opc <- mkReg(ADD_BF16);
     Reg#(Vector#(2, UInt#(TLog#(NUM_PORTS)))) input_idx <- mkReg(replicate(0));
     Reg#(UInt#(TLog#(NUM_PORTS))) output_idx <- mkReg(0);
+    Reg#(Bool) tokens_from_input_1 <- mkReg(False);
     PulseWire output_enqueued <- mkPulseWire;
-    
+
     Wire#(Maybe#(ChannelMessage)) output_message <- mkDWire(tagged Invalid);
     Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, True);
 
-    rule compute if (!reconfiguring &&& configured == CONFIGURED); 
+    rule compute if (!reconfiguring &&& configured == CONFIGURED);
         if (input_messages[0].body matches tagged Tag_Inner .inner_tuple1 &&& input_messages[1].body matches tagged Tag_Inner .inner_tuple2) begin
             let {inner_data1, st1, end_token1, t_st1} = inner_tuple1;
             let {inner_data2, st2, end_token2, t_st2} = inner_tuple2;
 
-            if (st1 != st2) begin
-                `DEBUG_BINARYMAP_DISPLAY(("ERROR: BinaryMap received inputs with different stop tokens"));
-                `DEBUG_BINARYMAP_DISPLAY(("Input 1: ", fshow(input_messages[0])));
-                `DEBUG_BINARYMAP_DISPLAY(("Input 2: ", fshow(input_messages[1])));
-                $fatal(-1);
-            end
+            if (!tokens_from_input_1) begin
+                if (st1 != st2) begin
+                    `DEBUG_BINARYMAP_DISPLAY(("ERROR: BinaryMap received inputs with different stop tokens"));
+                    `DEBUG_BINARYMAP_DISPLAY(("Input 1: ", fshow(input_messages[0])));
+                    `DEBUG_BINARYMAP_DISPLAY(("Input 2: ", fshow(input_messages[1])));
+                    $fatal(-1);
+                end
 
-            if (end_token1 != end_token2) begin
-                `DEBUG_BINARYMAP_DISPLAY(("ERROR: BinaryMap received inputs with different end tokens"));
-                `DEBUG_BINARYMAP_DISPLAY(("Input 1: ", fshow(input_messages[0])));
-                `DEBUG_BINARYMAP_DISPLAY(("Input 2: ", fshow(input_messages[1])));
-                $fatal(-1);
+                if (end_token1 != end_token2) begin
+                    `DEBUG_BINARYMAP_DISPLAY(("ERROR: BinaryMap received inputs with different end tokens"));
+                    `DEBUG_BINARYMAP_DISPLAY(("Input 1: ", fshow(input_messages[0])));
+                    `DEBUG_BINARYMAP_DISPLAY(("Input 2: ", fshow(input_messages[1])));
+                    $fatal(-1);
+                end
             end
 
             if (inner_data1 matches tagged Tag_Tile .tile1 &&& inner_data2 matches tagged Tag_Tile .tile2) begin
                 let out = compute_binary(tile1, tile2, opc);
+                let out_st = tokens_from_input_1 ? st2 : st1;
+                let out_end_token = tokens_from_input_1 ? end_token2 : end_token1;
+                let out_t_st = tokens_from_input_1 ? t_st2 : t_st1;
                 output_message <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Inner tuple4(tagged Tag_Tile out, st1, end_token1, t_st1),
+                    body: tagged Tag_Inner tuple4(tagged Tag_Tile out, out_st, out_end_token, out_t_st),
                     id: input_messages[0].id
                 };
             end
-        end 
-    endrule 
+        end
+    endrule
 
     function generate_recv_commit(chan_idx);
         return (interface RecvCommit#(ChannelMessageBits)
@@ -87,24 +93,26 @@ module mkBinaryMap#(
     method Action set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
         reconfiguring.send();
         
-        if (new_config matches tagged Valid .v &&& v matches tagged Tag_BinaryMap .x) begin 
+        if (new_config matches tagged Valid .v &&& v matches tagged Tag_BinaryMap .x) begin
             input_idx <= x.input_idx; output_idx <= x.output_idx; opc <= x.opc;
+            tokens_from_input_1 <= x.tokens_from_input_1;
             configured <= CONFIGURED;
             rg_outputs_end_token_acked[0] <= False;
-        end else begin 
+        end else begin
             configured <= NOT_SELECTED;
             rg_outputs_end_token_acked[0] <= True;
-        end 
-    endmethod 
-    
+        end
+    endmethod
+
     method Action set_new_config_raw(Maybe#(BinaryMapConfig) new_config);
         reconfiguring.send();
-        
-        if (new_config matches tagged Valid .x) begin 
+
+        if (new_config matches tagged Valid .x) begin
             opc <= x.opc;
+            tokens_from_input_1 <= x.tokens_from_input_1;
             configured <= CONFIGURED;
             rg_outputs_end_token_acked[0] <= False;
-        end else begin 
+        end else begin
             configured <= NOT_SELECTED;
             rg_outputs_end_token_acked[0] <= True;
         end 

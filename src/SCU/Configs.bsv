@@ -180,6 +180,38 @@ typedef struct {
     UInt#(32) threshold;
 } ThresholdConfig deriving (Bits, FShow, Eq);
 
+// Scan-loop feedback register: emits a config-baked init tile at step 0
+// of every invocation, reading `recv_trigger` (not `recv_feedback`) --
+// the same trigger stream that restarts Counter -- to learn, in advance,
+// whether this invocation is the last one (its payload is ignored, only
+// its end_token is captured and later applied to this invocation's real
+// last step). Forwards `recv_feedback`'s real tiles verbatim for steps
+// 1..ctr_max-1. Lets many Scan invocations stream through one static
+// config back to back with no per-invocation End token or
+// reconfiguration -- see Select.bsv's module doc for the full design.
+typedef struct {
+    UInt#(TLog#(NUM_PORTS)) trigger_input_idx;
+    UInt#(TLog#(NUM_PORTS)) feedback_input_idx;
+    UInt#(TLog#(NUM_PORTS)) output_idx;
+    UInt#(16) ctr_max;
+    Tile      init_data;
+    StopToken init_st;
+    TileSt    init_t_st;
+} SelectConfig deriving (Bits, FShow, Eq);
+
+// Scan-loop keep/drop gate: consumes `data`+`ctr` pairwise, keeping `data`
+// tiles whose paired `ctr` value satisfies
+// (!inclusive && ctr > 0) || (inclusive && ctr < tc - 1). Recomputes its
+// own end_token from (inclusive, tc) rather than forwarding data's, since
+// the two modes disagree about which raw index is the true last kept one.
+typedef struct {
+    UInt#(TLog#(NUM_PORTS)) data_input_idx;
+    UInt#(TLog#(NUM_PORTS)) ctr_input_idx;
+    UInt#(TLog#(NUM_PORTS)) output_idx;
+    Bool      inclusive;
+    UInt#(16) tc;
+} FilterConfig deriving (Bits, FShow, Eq);
+
 typedef union tagged {
     AccumRetileConfig Tag_AccumRetile;
     BroadcastConfig Tag_Broadcast;
@@ -203,6 +235,8 @@ typedef union tagged {
     DeparallelizeConfig Tag_Deparallelize;
     ThresholdConfig Tag_Threshold;
     EagerMerge2 Tag_EagerMerge;
+    SelectConfig Tag_Select;
+    FilterConfig Tag_Filter;
 } ReconfigurableMetaUnitConfig deriving (Bits, FShow, Eq);
 
 // Universal decode function that extracts input and output indices from any metaunit config
@@ -321,6 +355,16 @@ function Tuple2#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))), Vector#(NU
             output_indices[0] = tagged Valid x.output_idx;
             output_indices[1] = tagged Valid x.selector_output_idx;
         end
+        tagged Tag_Select .x: begin
+            input_indices[0] = tagged Valid x.trigger_input_idx;
+            input_indices[1] = tagged Valid x.feedback_input_idx;
+            output_indices[0] = tagged Valid x.output_idx;
+        end
+        tagged Tag_Filter .x: begin
+            input_indices[0] = tagged Valid x.data_input_idx;
+            input_indices[1] = tagged Valid x.ctr_input_idx;
+            output_indices[0] = tagged Valid x.output_idx;
+        end
     endcase
 
     return tuple2(input_indices, output_indices);
@@ -429,6 +473,7 @@ typedef enum {
     MUL_CONST_BF16,
     DIV_CONST_BF16,
     ROWWISE_SUM_BF16,
+    ROWWISE_MAX_BF16,
     ISEQUAL_BF16,
     MASK_ROW_BF16,
     RETILE_ROW_BF16,
@@ -447,6 +492,11 @@ typedef struct {
     Opcode opc;
     Vector#(2, UInt#(TLog#(NUM_PORTS))) input_idx;
     UInt#(TLog#(NUM_PORTS)) output_idx;
+    // When set, skip the st/end_token agreement checks and take the output's
+    // st/end_token/t_st from input 1 instead of input 0 -- for folds where
+    // input 0 is loop-carried state with no meaningful tokens of its own
+    // (e.g. a Scan loop's Select feedback).
+    Bool tokens_from_input_1;
 } BinaryMapConfig deriving (Bits, FShow, Eq);
 
 typedef struct {
