@@ -2318,22 +2318,9 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                 let input = ctx.adapted_inputs[i][par_idx];
                 deparallelize.input.push(input);
             }
-            let prom_output = ctx.output_channels[0][par_idx];
-            let interm_wire = ChannelID::new();
-            deparallelize.outputs = interm_wire;
-
-            let i1 = ChannelID::new();
-            let i2 = ChannelID::new();
-            let rotate = nodes::Rotate::new_with_tile_size(
-                interm_wire, vec![i1, i2], None, new_tile_size.clone(),
-            );
-            let promote = nodes::PromoteOuter::new_with_tile_size(
-                vec![i1, i2], prom_output, new_tile_size.clone(),
-            );
-
+            deparallelize.outputs = ctx.output_channels[0][par_idx];
+            
             result.push(Box::new(deparallelize) as Box<dyn Node>);
-            result.push(Box::new(rotate) as Box<dyn Node>);
-            result.push(Box::new(promote) as Box<dyn Node>);
         }
         Box::new(result)
     }
@@ -2624,7 +2611,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             return Box::new(adapter_nodes);
         }
 
-        let (output_dimension_to_tile, other_output_dimesion, input_dimension_to_tile) = {
+        let (output_dimension_to_tile, other_output_dimension, input_dimension_to_tile) = {
             let dimension = match node.split_row {
                 true => (&tile_size[0], &tile_size[1], &input_tile_size[0]),
                 false => (&tile_size[1], &tile_size[0], &input_tile_size[1]),
@@ -2636,6 +2623,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                 _ => None,
             }
         }.unwrap();
+        println!("RetileStreamify: output_dimension_to_tile={}, other_output_dimension={}, input_dimension_to_tile={}", output_dimension_to_tile, other_output_dimension, input_dimension_to_tile);
         let input_dimension_to_tile_per_tile = 
             if *input_dimension_to_tile > self.hardware_tile_size  && input_dimension_to_tile % self.hardware_tile_size == 0 {
             self.hardware_tile_size
@@ -2677,31 +2665,30 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                 result.push(Box::new(bufferize) as Box<dyn Node>);
             }
             Box::new(result)
-        } else if output_dimension_to_tile == self.hardware_tile_size {
-            if *input_dimension_to_tile == self.hardware_tile_size {
-                // The retile target already matches the physical hardware tile size, so after
-                // downtiling this node moves zero data: the incoming stream already arrives
-                // chunked exactly the way this node would produce it. It's an identity op -
-                // elide it entirely and alias its output directly onto its (parallel-adapted)
-                // input instead of emitting a RetileStreamify(1) + AccumRetile chain (the
-                // AccumRetile would be a no-op accumulation of exactly one hardware tile).
-                println!(
-                    "RetileStreamify: tile_dim=({}) matches hardware_tile_size; node is an identity op, eliding",
-                    output_dimension_to_tile
-                );
-                let pf = self.get_node_par_factor(node);
-                assert!(
-                    !self.channel_map.contains_key(&node.output),
-                    "RetileStreamify: output channel {:?} already pre-allocated by a back-edge consumer; identity elision does not support this",
-                    node.output,
-                );
-                let (mut adapted_inputs, adapter_nodes) =
-                    self.adapt_inputs(&[node.input], pf, cropped.clone());
-                let source_channels = adapted_inputs.remove(0);
-                self.channel_map.insert(node.output, source_channels);
-                self.channel_par.insert(node.output, pf);
-                return Box::new(adapter_nodes);
-            } else if *other_output_dimesion == 1 {
+        } else if output_dimension_to_tile == self.hardware_tile_size && *input_dimension_to_tile == self.hardware_tile_size {
+            // The retile target already matches the physical hardware tile size, so after
+            // downtiling this node moves zero data: the incoming stream already arrives
+            // chunked exactly the way this node would produce it. It's an identity op -
+            // elide it entirely and alias its output directly onto its (parallel-adapted)
+            // input instead of emitting a RetileStreamify(1) + AccumRetile chain (the
+            // AccumRetile would be a no-op accumulation of exactly one hardware tile).
+            println!(
+                "RetileStreamify: tile_dim=({}) matches hardware_tile_size; node is an identity op, eliding",
+                output_dimension_to_tile
+            );
+            let pf = self.get_node_par_factor(node);
+            assert!(
+                !self.channel_map.contains_key(&node.output),
+                "RetileStreamify: output channel {:?} already pre-allocated by a back-edge consumer; identity elision does not support this",
+                node.output,
+            );
+            let (mut adapted_inputs, adapter_nodes) =
+                self.adapt_inputs(&[node.input], pf, cropped.clone());
+            let source_channels = adapted_inputs.remove(0);
+            self.channel_map.insert(node.output, source_channels);
+            self.channel_par.insert(node.output, pf);
+            return Box::new(adapter_nodes);
+        } else if *other_output_dimension <= self.hardware_tile_size && output_dimension_to_tile % self.hardware_tile_size == 0 && *input_dimension_to_tile % self.hardware_tile_size == 0 {
                 // In this case we just have to reshape a vector which we can do using promote and flatten operations
                 let (ctx, mut result) = self.begin_visit(node, cropped.clone());
 
@@ -2715,19 +2702,16 @@ impl<'a> NodeVisitor for Downtiler<'a> {
 
                     let flatten_1 = nodes::Flatten::new(par_node.input, interm_1, vec![1]);
                     let flatten_2 = nodes::Flatten::new(interm_1, interm_2, vec![1]);
-                    let promote_1 = nodes::Promote::new(interm_2, interm_3, 0);
-                    let promote_2 = nodes::Promote::new(interm_3, par_node.output, 0);
+                    println!("Output dimension to tile: {}, input dimension to tile: {}", output_dimension_to_tile, input_dimension_to_tile);
+                    let retile = nodes::Reshape::new(interm_2, interm_3, None, vec![0], vec![output_dimension_to_tile / self.hardware_tile_size], None);
+                    let promote_2 = nodes::Promote::new(interm_3, par_node.output, 1);
 
                     result.push(Box::new(flatten_1) as Box<dyn Node>);
                     result.push(Box::new(flatten_2) as Box<dyn Node>);
-                    result.push(Box::new(promote_1) as Box<dyn Node>);
+                    result.push(Box::new(retile) as Box<dyn Node>);
                     result.push(Box::new(promote_2) as Box<dyn Node>);
                 }
                 Box::new(result)
-            } else {
-                panic!("RetileStreamify: retiling input_dimension ({:?}) to output_dimension ({:?}) is not supported yet.", self.get_original_shape_of_input(node.input), node.tile_size.clone().unwrap());
-            }
-            
         } else {
             println!("RetileStreamify: Decomposing RetileStreamify with split_row=({}), tile_dim=({}) into RetileStreamify(1) + AccumRetile({})", node.split_row, output_dimension_to_tile, output_dimension_to_tile);
             // Decompose by creating RetileStreamify(1) + AccumRetile chain.
@@ -2800,18 +2784,18 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             copy.tile_size = Some(new_tile_size.clone());
             copy.in_stream_rank = copy.in_stream_rank + num_added_dims;
             ctx.wire_copy(&mut copy, par_idx);
-            let interm = ChannelID::new();
-            let interm_2 = ChannelID::new();
-            let interm_3 = ChannelID::new();
-            let rotate = nodes::Rotate::new_with_tile_size(
-                interm, vec![interm_2, interm_3], None, new_tile_size.clone(),
-            );
-            let prom_outer = nodes::PromoteOuter::new_with_tile_size(
-                vec![interm_2, interm_3], copy.output, new_tile_size.clone(),
-            );
-            copy.output = interm;
-            result.push(Box::new(rotate) as Box<dyn Node>);
-            result.push(Box::new(prom_outer) as Box<dyn Node>);
+            // let interm = ChannelID::new();
+            // let interm_2 = ChannelID::new();
+            // let interm_3 = ChannelID::new();
+            //let rotate = nodes::Rotate::new_with_tile_size(
+            //    interm, vec![interm_2, interm_3], None, new_tile_size.clone(),
+            //);
+            //let prom_outer = nodes::PromoteOuter::new_with_tile_size(
+            //    vec![interm_2, interm_3], copy.output, new_tile_size.clone(),
+            //);
+            // copy.output = interm;
+            // result.push(Box::new(rotate) as Box<dyn Node>);
+            // result.push(Box::new(prom_outer) as Box<dyn Node>);
             result.push(Box::new(copy) as Box<dyn Node>);
         }
         Box::new(result)
@@ -3244,7 +3228,7 @@ impl<'a> Downtiler<'a> {
 
             let rank = match node.axis {
                 AccumRetileAxis::Row => 3,
-                AccumRetileAxis::Col => 4,
+                AccumRetileAxis::Col => 3,
             };
 
             let buf_loop = ChannelID::new();
@@ -3343,7 +3327,7 @@ impl<'a> Downtiler<'a> {
                     source_tile: other_col_length as u8,
                     target_tile: target_tile_length as u8,
                     inverse: true,
-                    rank: 3
+                    rank: 4
                 });
                 
                 buf_pmu.evict_priority = Some(buf_pmu.rank as u8 + 2);

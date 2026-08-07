@@ -5,7 +5,7 @@
 //! Shape walking (`derive_meta` / `stop_of` / `bump` / `will_be_done`) mirrors the BSV 8-D
 //! counter logic exactly.  Credits are **not** modeled (functional tile counts only).
 
-use std::{assert_eq, path::{Path, PathBuf}, vec};
+use std::{assert_eq, path::{Path, PathBuf}, println, vec};
 
 use dam::{
     channel::{PeekResult, Receiver, Sender},
@@ -101,18 +101,24 @@ pub fn normalize_reader_out_shape(
     mut out_shape: Vec<SymTileDim>,
     dynamic_default: usize,
 ) -> Vec<SymTileDim> {
+
+    let orig_out_shape = out_shape.clone();
+    
+
     if out_shape.is_empty() {
         return out_shape;
     }
-    let last = &out_shape[out_shape.len() - 1];
+    let last = &out_shape[0];
     let last_extent_gt_1 = match last {
         SymTileDim::Static(0) => false,
         SymTileDim::Static(n) => *n > 1,
         SymTileDim::Dynamic(_) => dynamic_default.max(1) > 1,
     };
-    if last_extent_gt_1 {
-        out_shape.insert(0, SymTileDim::Static(1));
-    }
+    // if last_extent_gt_1 {
+        // out_shape.insert(0, SymTileDim::Static(1));
+    // }
+    println!("Normalize reader shape: input shape {:?}", orig_out_shape);
+    println!("Normalize reader shape: output shape {:?}", out_shape);
     out_shape
 }
 

@@ -733,7 +733,6 @@ impl BufferNode {
                 break;
             }
 
-            let is_last_block = finalize && !have_more_after;
             let n_cols = self.row_chains[row_start].len();
 
             for col_start in (0..n_cols).step_by(burst) {
@@ -750,32 +749,54 @@ impl BufferNode {
                         let last_in_tile_row =
                             last_in_tile && col_start + burst >= n_cols;
 
-                        // Very last tile of the entire stream: only fires
-                        // when we're finalizing the trailing block AND this
-                        // tile is the last one within it.
-                        let last_in_partial = head == block_size - 1
-                            && b == burst_in_block - 1
-                            && col_start + burst >= n_cols;
-                        let last_overall = is_last_block && last_in_partial;
+                        // Row/col-group boundaries for the *this block* (as
+                        // opposed to `last_in_tile*` above, which are keyed
+                        // on the configured `n_heads`/`burst` and only mean
+                        // "last" for a full, non-trailing block). Used below
+                        // by the inverse/fold formula, which needs to know
+                        // about the last row of a possibly-partial trailing
+                        // block.
+                        let inv_last_in_burst = b == burst_in_block - 1;
+                        let inv_last_row =
+                            head == block_size - 1 && inv_last_in_burst;
+                        let inv_last_row_and_col =
+                            inv_last_row && col_start + burst >= n_cols;
 
                         let st = if is_inverse {
-                            // Fold: does not reorder data, only collapses the
-                            // n_heads×burst grouping back down without
-                            // needing a matching prior gather. Every
-                            // burst-chunk completion (any head) closes a
-                            // low-level boundary (1); the block's very last
-                            // chunk (last head, last col-group) closes one
-                            // level higher (3, one level above what a bare
-                            // "1" boundary would give — mirrors the 2 levels
-                            // the fold is collapsing away). The very last
-                            // tile of the whole stream instead folds in
-                            // `orig.st`'s leftover higher-dim wraps so outer
-                            // boundaries survive the fold.
-                            if last_overall {
+                            // Scatter: does not reorder data, only re-unites
+                            // the n_heads×burst grouping a matching gather
+                            // would have added — i.e. `[ty, tx, y, x] →
+                            // [ty*y, tx*x]`, folding the tile-size factor
+                            // (`n_heads`) back into the axis it tiles rather
+                            // than keeping it as its own output dimension.
+                            // That fold is *why* an ordinary burst-chunk
+                            // completion (any row) and a row completion (any
+                            // col-group) share the same low-level boundary
+                            // (1): downstream shape inference is meant to
+                            // recover one merged axis, not `n_heads` as a
+                            // separate dim.
+                            //
+                            // That merge is only meaningful when `burst > 1`
+                            // gives it something to merge with; when
+                            // `burst == 1`, every tile trivially completes
+                            // its own 1-element "chunk", so that signal alone
+                            // can't distinguish an ordinary tile from a row
+                            // boundary. In that case only the last row of the
+                            // block (not yet the last col-group) gets the "1"
+                            // marker, so downstream shape inference can still
+                            // recover the row dimension instead of seeing a
+                            // spurious boundary on every single tile.
+                            //
+                            // The block's very last chunk (last row, last
+                            // col-group) folds in `orig.st` with the 2 levels
+                            // a gather would have added stripped back out, so
+                            // outer boundaries (including the very last tile
+                            // of the whole stream) survive the fold instead
+                            // of being flattened to the same value as every
+                            // other block boundary.
+                            if inv_last_row_and_col {
                                 orig.st.saturating_sub(2)
-                            } else if last_in_partial {
-                                3
-                            } else if b == burst_in_block - 1 {
+                            } else if inv_last_in_burst && (burst > 1 || inv_last_row) {
                                 1
                             } else {
                                 0
@@ -802,8 +823,6 @@ impl BufferNode {
                         } else {
                             0
                         };
-
-                        let _ = last_overall;
 
                         sink.push_back(Message::Tile(TaggedTile {
                             tile: orig.tile,
@@ -1874,6 +1893,7 @@ use crate::hwsim::hwsim_df::test_utils::test_utils::*;
 
         // Transpose of 8×2 matrix to 2×8, read in row-major order
         let expected = [0, 2, 4, 6, 8, 10, 12, 14, 1, 3, 5, 7, 9, 11, 13, 15];
+        let shape_expected = [8, 2, 8];
         println!("=== Retile Result ===");
         println!("Input shape: {:?}", input_shape);
         println!("Output shape (inferred): {:?}", out_shape);
@@ -1882,6 +1902,7 @@ use crate::hwsim::hwsim_df::test_utils::test_utils::*;
         println!("Stop tokens: {:?}", output_st);
 
         assert_eq!(got[0..expected.len()], expected, "retile inverse transpose [1,1,8,2,1] failed");
+        assert_eq!(out_shape, shape_expected, "retile inverse transpose output shape mismatch");
         
     }
 

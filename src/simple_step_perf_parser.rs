@@ -1209,29 +1209,8 @@ fn parse_to_nodes_graph_inner(
                 };
 
 
-                let tensor_shape_before = load.tensor_shape_tiled.clone();
-                let out_shape_before = load.out_shape_tiled.clone();
-
-                // Append a 1-dimension if the address reader does not contain it
-                let ts_tiled = if load.tensor_shape_tiled[0] != 1 {
-                    let mut x = load.tensor_shape_tiled.clone();
-                    x.insert(0, 1);
-                    x
-                } else {
-                    load.tensor_shape_tiled.clone()
-                };
-                let os_tiled = if load.out_shape_tiled[0] != 1 {
-                    let mut x = load.out_shape_tiled.clone();
-                    x.insert(0, 1);
-                    x
-                } else {
-                    load.out_shape_tiled.clone()
-                };
-
-                println!("Tensor shape before {:?}", tensor_shape_before);
-                println!("Tensor shape after {:?}", ts_tiled);
-                println!("Output shape before {:?}", out_shape_before);
-                println!("Output shape after {:?}", os_tiled);
+                let ts_tiled = load.tensor_shape_tiled.clone();
+                let os_tiled = load.out_shape_tiled.clone();
 
                 // Create an AddressReader node for OffChipLoad
                 nodes.push(Box::new(AddressReader::new_with_tile_size(
