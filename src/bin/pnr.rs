@@ -495,7 +495,24 @@ fn run_pipeline(
         *demand.entry(g.tile_type).or_insert(0) += 1;
     }
     println!("Tile demand: {:?}", demand);
-    let fabric = build_fabric(&demand);
+    // Honor an explicitly pinned fabric (--fabric / HWSIM_FABRIC) and only
+    // auto-size a synthetic grid when none was given. Without this, --fabric
+    // would apply to the FabricCapacityCheck above but silently NOT to
+    // placement, and the run would report success while placing onto an
+    // auto-grown fabric that does not exist in hardware.
+    let fabric = match env::var_os("HWSIM_FABRIC").filter(|v| !v.is_empty()) {
+        Some(_) => {
+            let f = placer::default_fabric();
+            println!(
+                "Using pinned fabric for placement: {}x{} ({} tiles)",
+                f.rows(),
+                f.cols(),
+                f.rows() * f.cols()
+            );
+            f
+        }
+        None => build_fabric(&demand),
+    };
 
     // Place
     let placement = run_placement_with_fabric(&output_name, &nodes, &safe_packed, Some(fabric.clone()));
