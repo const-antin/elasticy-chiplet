@@ -1240,6 +1240,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
     }
 
     fn visit_map(&mut self, node: &nodes::Map) -> Box<dyn std::any::Any> {
+        println!("Visiting map {:?}", node);
         assert!(node.func.operations.len() == 1);
 
         let old_dim = node.get_tile_size().unwrap();
@@ -1320,14 +1321,17 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                                 )));
                                 my_map.inputs[i] = internal_a;
                             } else {
-                                let (repeat_row, repeat_col) = match (&new_dim[0], &new_dim[1]) {
+                                let (repeat_row, repeat_col) = match (&node.get_tile_size().unwrap()[0], &node.get_tile_size().unwrap()[1]) {
                                     (SymTileDim::Static(r), SymTileDim::Static(c)) => (*r / self.hardware_tile_size, *c / self.hardware_tile_size),
                                     _ => panic!(
                                         "Something went wrong while tiling the Map (fn: {:?}) (id: {})",
                                         &node.func.operations[0].0, my_map.id
                                     ),
                                 };
+                                let repeat_row = 1.max(repeat_row);
+                                let repeat_col = 1.max(repeat_col);
                                 println!("We have a static tile size for the Map node {:?} with scalar input, so we will insert a Flatten + RepeatStatic to adapt the scalar input to the tiled input. Tile size: {:?}", my_map, &new_dim);
+                                println!("Our repeat row is {:?} and repeat col is {:?}", repeat_row, repeat_col);
 
                                 let internal_a = ChannelID::new();
                                 let internal_b = ChannelID::new();
@@ -2642,15 +2646,14 @@ impl<'a> NodeVisitor for Downtiler<'a> {
 
                 let buf_to_flatten = ChannelID::new();
                 let flatten_to_retile = ChannelID::new();
-                let buf_to_repeat = ChannelID::new();
-                let repeat_to_buf = ChannelID::new();
+                let self_loop = ChannelID::new();
 
                 let mut bufferize = nodes::Bufferize::new_inlined_streamify_with_tile_size(
-                    vec![par_node.input], vec![buf_to_repeat], vec![repeat_to_buf],
+                    vec![par_node.input], vec![self_loop], vec![self_loop],
                     vec![buf_to_flatten], {if node.split_row { 3 } else { 2 }}, vec![], false, None, next_id(), cropped.clone(),
                 );
+                bufferize.self_loop_repeat = input_dimension_to_tile_per_tile as u8;
 
-                let repeat = nodes::RepeatStatic::new(buf_to_repeat, input_dimension_to_tile_per_tile, repeat_to_buf);
                 let flatten = nodes::Flatten::new(buf_to_flatten, flatten_to_retile, vec![2]);
                 let tiled_retile_streamify = nodes::TiledRetileStreamify::new_with_tile_size(
                     flatten_to_retile, par_node.output, par_node.split_row, 
@@ -2660,7 +2663,6 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                 );
 
                 result.push(Box::new(tiled_retile_streamify) as Box<dyn Node>);
-                result.push(Box::new(repeat) as Box<dyn Node>);
                 result.push(Box::new(flatten) as Box<dyn Node>);
                 result.push(Box::new(bufferize) as Box<dyn Node>);
             }

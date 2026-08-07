@@ -382,7 +382,23 @@ impl BufferNode {
     /// [`Self::token_request_ended`].
     fn accept_all_inputs(&mut self) -> bool {
         let mut any = false;
-        loop {
+        // Bounds how many rounds this call can spend draining `data_input`
+        // and `token_request` together. Without a cap, a `data_input`
+        // producer that never goes idle (i.e. `data_input.peek()` keeps
+        // returning `Something` round after round) keeps `progressed` true
+        // forever on its own, so the loop never falls through to return —
+        // even though `token_request` is separately checked each round, the
+        // *caller* (e.g. `run_pmu`'s outer loop, which sends new
+        // `token_response` refs and flushes `data_output` between calls)
+        // never gets a turn either. Since sending a new ref is often exactly
+        // what would give the token self-loop something new to echo back on
+        // `token_request`, this created a real deadlock: `data_output`
+        // silently stalls forever downstream once its self-loop partner
+        // stops receiving anything to reply to, while `data_input` keeps
+        // flowing and finalizing chunks that never get replayed. Capping the
+        // rounds guarantees the caller's outer loop always gets a turn.
+        const MAX_GREEDY_ROUNDS: usize = 4096;
+        for _ in 0..MAX_GREEDY_ROUNDS {
             let mut progressed = false;
 
             if !self.data_input_ended {
@@ -481,7 +497,13 @@ impl BufferNode {
     /// (the bridge is in-memory); only `token_request` reads incur a cycle.
     fn accept_all_inputs_from_bridge(&mut self) -> bool {
         let mut any = false;
-        loop {
+        // See the matching cap + comment in `accept_all_inputs`: a
+        // `retile_bridge` that never runs dry (the retile/gather producer
+        // phase keeps feeding it) would otherwise let this loop run forever
+        // without ever returning to the caller's Phase D/E, starving the
+        // token self-loop and `data_output` the same way.
+        const MAX_GREEDY_ROUNDS: usize = 4096;
+        for _ in 0..MAX_GREEDY_ROUNDS {
             let mut progressed = false;
 
             if let Some(m) = self.retile_bridge.pop_front() {
@@ -1115,10 +1137,9 @@ impl BufferNode {
             self.accept_all_inputs_from_bridge();
             self.materialize_drains();
 
-            // ---- Phase D: send a Ref or one output tile (may block) ----
-            if self.try_send_one_ref_or_repeat() {
-                continue;
-            }
+            // ---- Phase D: drain ALL pending Refs on token_response ----
+            while self.try_send_one_ref_or_repeat() {}
+
             // Push the trailing End on token_response once all Refs have
             // drained and the PMU sub-phase's input has ended.
             if self.data_input_ended
@@ -1129,11 +1150,24 @@ impl BufferNode {
                 enqueue_now(&self.time, &self.token_response, Message::End);
                 self.token_response_end_emitted = true;
                 self.time.incr_cycles(1);
-                continue;
             }
-            if let Some(msg) = self.output_queue.pop_front() {
+
+            // ---- Phase E: accept any self-loop replies the sends above
+            // just triggered, then drain ALL pending output tiles.
+            // Unconditional (never gated behind Phase D's ref-send via an
+            // early `continue`, as it previously was) so a continuously
+            // refilled `pending_refs` backlog on the token self-loop can't
+            // starve `data_output` forever while the self-loop keeps
+            // spinning.
+            self.accept_all_inputs_from_bridge();
+            self.materialize_drains();
+            let mut sent_output = false;
+            while let Some(msg) = self.output_queue.pop_front() {
                 enqueue_now(&self.time, &self.data_output, msg);
                 self.time.incr_cycles(1);
+                sent_output = true;
+            }
+            if sent_output {
                 continue;
             }
 
@@ -1236,10 +1270,9 @@ impl BufferNode {
             self.accept_all_inputs();
             self.materialize_drains();
 
-            // ---- Phase B: send refs (token_response) ----
-            if self.try_send_one_ref_or_repeat() {
-                continue;
-            }
+            // ---- Phase B: drain ALL pending Refs on token_response ----
+            while self.try_send_one_ref_or_repeat() {}
+
             // Push the trailing End on token_response once all Refs have
             // drained and the PMU sub-phase's input (data_input) has ended.
             if self.data_input_ended
@@ -1250,7 +1283,6 @@ impl BufferNode {
                 enqueue_now(&self.time, &self.token_response, Message::End);
                 self.token_response_end_emitted = true;
                 self.time.incr_cycles(1);
-                continue;
             }
 
             // ---- Phase B': push Message::End into the bridge once the PMU
@@ -1273,10 +1305,19 @@ impl BufferNode {
             self.try_retile_emit_pending_into(&mut sink, self.retile_saw_end);
             self.output_queue = sink;
 
-            // ---- Phase E: send one output tile (may block; then re-accept) ----
-            if let Some(msg) = self.output_queue.pop_front() {
+            // ---- Phase E: drain ALL pending output tiles. Unconditional
+            // (never gated behind Phase B's ref-send above via an early
+            // `continue`, as it previously was) so a continuously refilled
+            // `pending_refs` backlog on the token self-loop can't starve
+            // `data_output` forever while the self-loop keeps spinning —
+            // see the GatherThenPmu twin of this bug.
+            let mut sent_output = false;
+            while let Some(msg) = self.output_queue.pop_front() {
                 enqueue_now(&self.time, &self.data_output, msg);
                 self.time.incr_cycles(1);
+                sent_output = true;
+            }
+            if sent_output {
                 continue;
             }
 
