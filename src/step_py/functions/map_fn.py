@@ -397,6 +397,45 @@ class RowWiseSum(MapFn):
                 )
 
 
+class RowWiseMax(MapFn):
+    """
+    A function that performs reduction (max) between columns within a tile.
+    This is used to do a row-wise reduction -- e.g. online-softmax's
+    `m_ij = rowmax(S_ij)` over a `[Br, Bc]` score block.
+    """
+
+    def __init__(self, broadcast: bool = False):
+        super().__init__()
+        self.broadcast = broadcast
+
+    def apply(self, input_tp: Tuple) -> Union[Tile, DynTile]:
+        if len(input_tp) != 1:
+            raise ValueError("RowWiseReduction requires exactly one input type.")
+
+        in_tile = input_tp[0]
+
+        if not self.broadcast:
+            if isinstance(in_tile, Tile):
+                return Tile(tile_dtype=in_tile.tile_dtype, shape=(in_tile.shape[0], 1))
+            elif isinstance(in_tile, DynTile):
+                return DynTile(
+                    tile_dtype=in_tile.tile_dtype, shape=(in_tile.shape[0], 1)
+                )
+            else:
+                raise TypeError(
+                    "Input to RowWiseReduction must be of type Tile | DynTile."
+                )
+        else:
+            if isinstance(in_tile, Tile):
+                return Tile(tile_dtype=in_tile.tile_dtype, shape=in_tile.shape)
+            elif isinstance(in_tile, DynTile):
+                return DynTile(tile_dtype=in_tile.tile_dtype, shape=in_tile.shape)
+            else:
+                raise TypeError(
+                    "Input to RowWiseReduction must be of type Tile | DynTile."
+                )
+
+
 class Exp(MapFn):
     """
     A function that applies the exponential function.
