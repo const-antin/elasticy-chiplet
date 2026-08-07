@@ -12,8 +12,11 @@ use std::path::PathBuf;
 use std::process;
 
 use hwsim::hwsim::dot::graph_dot::DotGenerator;
+use hwsim::hwsim::passes::push_transpose::PushTranspose;
 use hwsim::hwsim::passes::{
+    binarymap_to_append::BinaryMapToAppendPass,
     broadcast_to_tree::BroadcastToTreePass,
+    contract_kv_cache::{ContractKvReads, ContractKvWrites},
     downtiler::Downtiler,
     eager_merge_to_tree::EagerMergeToTreePass,
     exp_silu_pass::SiluToExpPass,
@@ -193,6 +196,24 @@ fn run_pipeline(
     DotGenerator::write_dot_graph(&nodes, None, &parsed_dot, false);
     println!("Wrote parsed graph → {parsed_dot}");
 
+    // Right after parsing, before downtiling: fuse the KV-cache address-generation node
+    // chains the parser just built (CacheReadAddrGen/CacheWriteAddrGen, still wired to their
+    // separate AddressReaderRef/RepeatStatic/RandomAddressWriter neighbors) into single
+    // KV$read / KV$write mega-nodes. See passes::contract_kv_cache.
+    nodes = ContractKvReads::run(nodes);
+    nodes = ContractKvWrites::run(nodes);
+
+    // Fuse BinaryMap: RowWiseAppend/ColWiseAppend nodes whose SetOffset input into standalone
+    // 3-input RowWiseAppend/ColWiseAppend nodes (tensor, vector, index). See passes::binarymap_to_append.
+    nodes = BinaryMapToAppendPass::run(nodes);
+
+    // Push up transposes
+    nodes = PushTranspose::push_transpose(nodes);
+
+    let kv_contracted_dot = format!("{}/graph_kv_contracted.dot", out_dir);
+    DotGenerator::write_dot_graph(&nodes, None, &kv_contracted_dot, false);
+    println!("Wrote KV$-contracted graph → {kv_contracted_dot}");
+
     if throughput_isles_dot {
         let isles = ThroughputIsles::run(&nodes);
         let annotations: HashMap<_, _> = isles
@@ -282,18 +303,26 @@ fn run_pipeline(
                         "reader_kind": "address_reader",
                     }));
                 }
-                if !real_hex {
-                    return None;
+                if let Some(sg) = n.as_any().downcast_ref::<hwsim::hwsim::graph::nodes::SelectGen>() {
+                    let shape = sg.tensor_shape_tiled.as_ref()?;
+                    return Some(serde_json::json!({
+                        "file_path_id": sg.file_path_id,
+                        "total_tiles": hwsim::hwsim::hwsim_df::operators::linear_address_reader_tile_count(
+                            shape,
+                            dyn_extent,
+                        ),
+                        "reader_kind": "select_gen",
+                    }));
                 }
-                let sg = n.as_any().downcast_ref::<hwsim::hwsim::graph::nodes::SelectGen>()?;
-                let shape = sg.tensor_shape_tiled.as_ref()?;
+                let mdg = n.as_any().downcast_ref::<hwsim::hwsim::graph::nodes::MetaDataGen>()?;
+                let shape = mdg.tensor_shape_tiled.as_ref()?;
                 Some(serde_json::json!({
-                    "file_path_id": sg.file_path_id,
+                    "file_path_id": mdg.file_path_id,
                     "total_tiles": hwsim::hwsim::hwsim_df::operators::linear_address_reader_tile_count(
                         shape,
                         dyn_extent,
                     ),
-                    "reader_kind": "select_gen",
+                    "reader_kind": "metadata_gen",
                 }))
             })
             .collect();
@@ -305,12 +334,13 @@ fn run_pipeline(
             .unwrap_or_else(|e| panic!("write {}: {e}", plan_path.display()));
         let n_addr = plan.iter().filter(|e| e["reader_kind"] == "address_reader").count();
         let n_sel = plan.iter().filter(|e| e["reader_kind"] == "select_gen").count();
+        let n_meta = plan.iter().filter(|e| e["reader_kind"] == "metadata_gen").count();
         println!(
             "Wrote dfsim reader hex plan → {} ({} AddressReaders{})",
             plan_path.display(),
             n_addr,
             if real_hex {
-                format!(", {n_sel} SelectGens")
+                format!(", {n_sel} SelectGens, {n_meta} MetaDataGens")
             } else {
                 String::new()
             },

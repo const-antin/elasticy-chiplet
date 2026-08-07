@@ -1,10 +1,7 @@
 use std::println;
 
 use crate::hwsim::graph::nodes::{
-    Accum, AccumRetile, AccumRetileAxis, AddressReader, AddressReaderRef, AddressWriter,
-    Broadcast, Bufferize, EagerMerge, ExpandRef, FlatmapCounter, Flatten, Map, MetaDataGen,
-    Partition, Promote, PromoteOuter, RandomAddressWriter, Reassemble,
-    RepeatRef, RepeatStatic, Reshape, RetileStreamify, SelectGen, Streamify,
+    Accum, AccumRetile, AccumRetileAxis, AddressReader, AddressReaderRef, AddressWriter, Broadcast, Bufferize, CacheReadAddrGen, CacheWriteAddrGen, EagerMerge, ExpandRef, FilterLastTile, FlatmapCounter, Flatten, Map, MetaDataGen, Partition, Promote, PromoteOuter, RandomAddressWriter, Reassemble, RepeatRef, RepeatStatic, Reshape, RetileStreamify, SelectGen, StepDeparallelize, Streamify,
 };
 use crate::proto_driver::proto_headers::step_perf_ir_proto::{
     self as step_perf_ir_proto, data_type::Type, DimShape, ProgramGraph,
@@ -473,8 +470,39 @@ fn parse_to_nodes_graph_inner(
                                         n_outputs: 1,
                                     }
                                 }
+                                step_perf_ir_proto::elemto_elem_func::ElemElemFn::Pow2(_) => {
+                                    TypelessFunction {
+                                        operations: vec![(
+                                            crate::hwsim::graph::function::Operation::Pow(
+                                                BaseOp::Constant(Value::Float(2.0)),
+                                                BaseOp::Variable(0, ValueType::Float),
+                                            ),
+                                            vec![0],
+                                        )],
+                                        n_inputs: 1,
+                                        n_outputs: 1,
+                                    }
+                                }
+                                step_perf_ir_proto::elemto_elem_func::ElemElemFn::AddConstant(
+                                    add_constant,
+                                ) => {
+                                    let c = add_constant.constant_float.unwrap_or(
+                                        add_constant.constant.map(|v| v as f32).unwrap_or(0.0)
+                                    );
+                                    TypelessFunction {
+                                        operations: vec![(
+                                            crate::hwsim::graph::function::Operation::Add(
+                                                BaseOp::Variable(0, ValueType::Float),
+                                                BaseOp::Constant(Value::Float(c)),
+                                            ),
+                                            vec![0],
+                                        )],
+                                        n_inputs: 1,
+                                        n_outputs: 1,
+                                    }
+                                }
                                 _ => {
-                                    println!(
+                                    panic!(
                                     "Skipping unsupported unary op ({:?}) dtypes {:?}->{:?}, wiring input->output",
                                     unary.func.as_ref().unwrap().elem_elem_fn.as_ref().unwrap(),
                                     unary.dtype_a,
@@ -700,6 +728,20 @@ fn parse_to_nodes_graph_inner(
                                     n_outputs: 1,
                                 }
                             }
+                            step_perf_ir_proto::elemto_elem_func::ElemElemFn::ColWiseAppend(_) => {
+                                println!("[BinaryMap] ColWiseAppend (F32, F32) -> F32 - column-wise concatenation");
+                                TypelessFunction {
+                                    operations: vec![(
+                                        crate::hwsim::graph::function::Operation::ColWiseAppend(
+                                            BaseOp::Variable(0, ValueType::Float),
+                                            BaseOp::Variable(1, ValueType::Float),
+                                        ),
+                                        vec![0],
+                                    )],
+                                    n_inputs: 2,
+                                    n_outputs: 1,
+                                }
+                            }
                             step_perf_ir_proto::elemto_elem_func::ElemElemFn::SetOffset(_) => {
                                 println!("[BinaryMap] SetOffset (F32, F32) -> F32 - memory offset operation");
                                 TypelessFunction {
@@ -787,17 +829,18 @@ fn parse_to_nodes_graph_inner(
                             }
                             step_perf_ir_proto::elemto_elem_func::ElemElemFn::CacheWriteAddrGen(cag) => {
                                 println!("[BinaryMap] CacheWriteAddrGen (U64, U64) -> U64 - generates write addresses for cache, offset_per_idx: {}", cag.offset_per_idx);
-                                TypelessFunction {
-                                    operations: vec![(
-                                        crate::hwsim::graph::function::Operation::CacheWriteAddrGen(
-                                            BaseOp::Variable(0, ValueType::UInt),
-                                            BaseOp::Variable(1, ValueType::UInt),
-                                        ),
-                                        vec![0],
-                                    )],
-                                    n_inputs: 2,
-                                    n_outputs: 1,
-                                }
+                                // Dedicated node (see hwsim::graph::nodes::CacheWriteAddrGen)
+                                // instead of a generic Map+Operation, so
+                                // passes::contract_kv_cache::ContractKvWrites can pattern-match
+                                // on the concrete type. Bypasses the shared Map push below.
+                                nodes.push(Box::new(CacheWriteAddrGen::new_with_tile_size(
+                                    input_1,
+                                    input_2,
+                                    cag.offset_per_idx,
+                                    output,
+                                    to_symbolic(&binary.dtype_out),
+                                )));
+                                continue;
                             }
                             e => {
                                 println!(
@@ -891,11 +934,11 @@ fn parse_to_nodes_graph_inner(
                 all_channels.insert(0, input_channel);
                 all_channels.push(cur_output);
 
-                for (i, rank) in (flatten.min_rank + 1..=flatten.max_rank).enumerate() {
+                for (i, rank) in (flatten.min_rank + 1..=flatten.max_rank).rev().enumerate() {
                     nodes.push(Box::new(Flatten::new_with_tile_size(
                         all_channels[i],
                         all_channels[i + 1],
-                        vec![rank as usize],
+                        vec![(rank) as usize],
                         to_symbolic(&flatten.dtype),
                     )));
                 }
@@ -990,19 +1033,27 @@ fn parse_to_nodes_graph_inner(
 
                 match accum.func.as_ref().unwrap().accum_fn.as_ref().unwrap() {
                     step_perf_ir_proto::accum_func::AccumFn::RetileRow(_retile_row) => {
-                        let col_limit = accum.tile_col.max(1).min(255) as usize;
+                        let row_limit = match to_symbolic(&accum.dtype_b)[0] {
+                            SymTileDim::Static(v) => v as usize,
+                            SymTileDim::Dynamic(_) => panic!("Dynamic tile dims not supported in AccumRetile"),
+                        };
+                        assert!(row_limit != 0, "AccumRetile: row_limit must be greater than 0 (RowLimit is {:?}, ColLimit is {:?})", accum.tile_row, accum.tile_col);
                         nodes.push(Box::new(AccumRetile::new_with_tile_size(
                             input_channel,
                             output_channel,
                             accum.rank as usize,
-                            col_limit,
+                            row_limit,
                             AccumRetileAxis::Row,
                             to_symbolic(&accum.dtype_b),
                         )));
                         continue;
                     }
                     step_perf_ir_proto::accum_func::AccumFn::RetileCol(_retile_col) => {
-                        let col_limit = accum.tile_row.max(1).min(255) as usize;
+                        let col_limit = match to_symbolic(&accum.dtype_b)[1] {
+                            SymTileDim::Static(v) => v as usize,
+                            SymTileDim::Dynamic(_) => panic!("Dynamic tile dims not supported in AccumRetile"),
+                        };
+                        assert!(col_limit != 0, "AccumRetileCol {:?}: col_limit must be greater than 0 (RowLimit is {:?}, ColLimit is {:?})", accum, accum.tile_row, accum.tile_col);
                         nodes.push(Box::new(AccumRetile::new_with_tile_size(
                             input_channel,
                             output_channel,
@@ -1157,6 +1208,10 @@ fn parse_to_nodes_graph_inner(
                     }
                 };
 
+
+                let ts_tiled = load.tensor_shape_tiled.clone();
+                let os_tiled = load.out_shape_tiled.clone();
+
                 // Create an AddressReader node for OffChipLoad
                 nodes.push(Box::new(AddressReader::new_with_tile_size(
                     output_channel,
@@ -1166,7 +1221,7 @@ fn parse_to_nodes_graph_inner(
                             SymTileDim::Static(load.tile_row as usize),
                             SymTileDim::Static(load.tile_col as usize),
                         ],
-                    load.tensor_shape_tiled
+                    ts_tiled
                         .iter()
                         .map(|&dim| SymTileDim::Static(dim as usize))
                         .collect::<Vec<_>>(),
@@ -1174,7 +1229,7 @@ fn parse_to_nodes_graph_inner(
                         .iter()
                         .map(|&dim| SymTileDim::Static(dim as usize))
                         .collect::<Vec<_>>(),
-                    load.out_shape_tiled
+                    os_tiled
                         .iter()
                         .map(|&dim| SymTileDim::Static(dim as usize))
                         .collect::<Vec<_>>(),
@@ -1219,10 +1274,18 @@ fn parse_to_nodes_graph_inner(
                     vec![wdata_channel, waddr_channel],
                     output_channel,
                     operation.id as usize,
-                    [
-                        SymTileDim::Static(random_store.tile_row as usize),
-                        SymTileDim::Static(random_store.tile_col as usize),
-                    ], // TODO: Could be wrong way around.
+                    if random_store.transposed {
+                        [
+                            SymTileDim::Static(random_store.tile_col as usize),
+                            SymTileDim::Static(random_store.tile_row as usize),
+                        ]
+                    } else {
+                        [
+                            SymTileDim::Static(random_store.tile_row as usize),
+                            SymTileDim::Static(random_store.tile_col as usize),
+                        ]
+                    }, // TODO: Could be wrong way around.
+                    random_store.transposed,
                     random_store
                         .tensor_shape_tiled
                         .iter()
@@ -1263,17 +1326,10 @@ fn parse_to_nodes_graph_inner(
                     input_channel,
                     output_channel,
                     operation.id as usize,
-                    if (random_load.transposed) {
-                        [
-                            SymTileDim::Static(random_load.tile_col as usize),
-                            SymTileDim::Static(random_load.tile_row as usize),
-                        ]
-                    } else {
-                        [
-                            SymTileDim::Static(random_load.tile_row as usize),
-                            SymTileDim::Static(random_load.tile_col as usize),
-                        ]
-                    },
+                    [
+                        SymTileDim::Static(random_load.tile_row as usize),
+                        SymTileDim::Static(random_load.tile_col as usize),
+                    ],
                     random_load.transposed,
                     shape_tiled.clone(),
                     shape_tiled.clone(),
@@ -1489,6 +1545,8 @@ fn parse_to_nodes_graph_inner(
                     }
                 };
 
+                let partition_indices = 0..reassemble.input_id_list.len();
+
                 // Create a Reassemble node for FlatReassemble
                 nodes.push(Box::new(Reassemble::new_with_tile_size(
                     input_channels,
@@ -1497,7 +1555,7 @@ fn parse_to_nodes_graph_inner(
                     reassemble.reassemble_rank as usize,
                     to_symbolic(&reassemble.input_dtype),
                     3,
-                    vec![],
+                    partition_indices.collect(),
                     0,
                     control_n,
                 )))
@@ -1778,34 +1836,32 @@ fn parse_to_nodes_graph_inner(
                     to_symbolic(&repeat_ref.dtype),
                 )))
             }
-            /*
-            Some(step_perf_ir_proto::operation::OpType::DynLinearOffChipLoad(dyn_load)) => {
-                todo!("TODO: This is an actual dynamic-shaped tensor. ")
+            // TODO(parser): DynLinearOffChipLoad — a *dynamic-shaped* tensor load, needed
+            // for MoE expert weight loads where the tile count varies per expert/batch
+            // (see the disabled MoE section in
+            // step_tl/end_to_end/dynamic_combined_elasticy.py). Not hit by any graph
+            // today (dynamic_combined_elasticy's MoE call is commented out), but will
+            // panic here the moment that section is re-enabled. Model it similarly to
+            // the `LinearOffChipLoad` arm below, plus whatever dynamic-extent plumbing
+            // `DynStreamify` / `dyn_off_chip_load.rs`-style nodes already use elsewhere.
+            Some(step_perf_ir_proto::operation::OpType::DynLinearOffChipLoad(_dyn_load)) => {
+                todo!("DynLinearOffChipLoad: dynamic-shaped tensor load not implemented yet")
             }
-            Some(step_perf_ir_proto::operation::OpType::DynLinearOffChipLoad(dyn_load)) => {
-                todo!("TODO: This is an actual dynamic-shaped tensor. ")
+            // TODO(parser): DynOffChipStore — dynamic-shaped counterpart of
+            // `OffChipStore`, needed for MoE expert output stores (variable tile count
+            // per expert/batch). Not hit by any graph today; mirror the `OffChipStore`
+            // arm above once the dynamic-extent story for loads is settled.
+            Some(step_perf_ir_proto::operation::OpType::DynOffChipStore(_dyn_store)) => {
+                todo!("DynOffChipStore: dynamic-shaped tensor store not implemented yet")
             }
-            Some(step_perf_ir_proto::operation::OpType::RetileStreamify(retile_streamify)) => {
-                // Input channel
-                let input_channel = get_or_create_input!(
-                    retile_streamify.input_id,
-                    retile_streamify.stream_idx.unwrap_or(0)
-                );
-                // Output channel
-                let output_channel = get_or_create_output!(operation.id, 0);
-                assert!(
-                    !retile_streamify.filter_mask,
-                    "If retilestreamify has a filter mask, it should have an extra output channel"
-                );
-
-                // Create a Streamify node
-                nodes.push(Box::new(RetileStreamify::new(
-                    input_channel,
-                    output_channel,
-                    retile_streamify.split_row,
-                    None,
-                )))
-            }*/
+            // TODO(parser): ExpertAddrGen — generates per-expert base addresses
+            // (expert_addr_base + input_id * num_tile_per_expert) for MoE weight
+            // gather/scatter. Not hit by any graph today; mirror the
+            // `CacheReadAddrGen` arm above (single input channel -> address-generating
+            // Map node) once `Operation` grows an ExpertAddrGen variant.
+            Some(step_perf_ir_proto::operation::OpType::ExpertAddrGen(_expert_addr)) => {
+                todo!("ExpertAddrGen: MoE expert address generation not implemented yet")
+            }
             Some(step_perf_ir_proto::operation::OpType::EagerMerge(em)) => {
                 let input_channels: Vec<ChannelID> = em
                     .input_id_list
@@ -1840,45 +1896,27 @@ fn parse_to_nodes_graph_inner(
                 let seq_len_channel = get_or_create_input!(cache_read.seq_len_id, cache_read.seq_len_stream_idx.unwrap_or(0));
                 let output_channel = get_or_create_output!(operation.id, 0);
 
-                // Create a Binary Map node that combines index and sequence length to generate cache read addresses
-                nodes.push(Box::new(Map::new_with_tile_size(
-                    vec![idx_channel, seq_len_channel],
+                // Dedicated node (see hwsim::graph::nodes::CacheReadAddrGen) instead of a
+                // generic Map+Operation, so passes::contract_kv_cache::ContractKvReads can
+                // pattern-match on the concrete type.
+                nodes.push(Box::new(CacheReadAddrGen::new_with_tile_size(
+                    idx_channel,
+                    seq_len_channel,
+                    cache_read.offset_per_idx,
                     output_channel,
-                    TypelessFunction {
-                        operations: vec![(
-                            crate::hwsim::graph::function::Operation::CacheReadAddrGen(
-                                BaseOp::Variable(0, ValueType::UInt),
-                                BaseOp::Variable(1, ValueType::UInt),
-                            ),
-                            vec![0],
-                        )],
-                        n_inputs: 2,
-                        n_outputs: 1,
-                    },
                     [SymTileDim::Static(1), SymTileDim::Static(1)],
                 )))
             }
-            Some(step_perf_ir_proto::operation::OpType::FilterLastTile(filter_last)) => {
-                println!("FilterLastTile: filtering based on sequence length");
-                let seq_len_channel = get_or_create_input!(filter_last.seq_len_id, filter_last.seq_len_stream_idx.unwrap_or(0));
-                let output_channel = get_or_create_output!(operation.id, 0);
+            Some(step_perf_ir_proto::operation::OpType::FilterLastTile(op)) => {
+                let input = get_or_create_input!(op.seq_len_id, op.seq_len_stream_idx.unwrap_or(0));
+                let output = get_or_create_output!(operation.id, 0);
 
-                // Create a unary Map node for FilterLastTile operation
-                nodes.push(Box::new(Map::new_with_tile_size(
-                    vec![seq_len_channel],
-                    output_channel,
-                    TypelessFunction {
-                        operations: vec![(
-                            crate::hwsim::graph::function::Operation::FilterLastTile(
-                                BaseOp::Variable(0, ValueType::UInt),
-                            ),
-                            vec![0],
-                        )],
-                        n_inputs: 1,
-                        n_outputs: 1,
-                    },
+                let node = FilterLastTile::new_with_tile_size(
+                    input,
+                    output,
                     [SymTileDim::Static(1), SymTileDim::Static(1)],
-                )))
+                );
+                nodes.push(Box::new(node));
             }
             Some(step_perf_ir_proto::operation::OpType::StaticReassemble(reassemble)) => {
                 println!("StaticReassemble: {} inputs, merge_rank={}",
@@ -1894,23 +1932,23 @@ fn parse_to_nodes_graph_inner(
                     .collect();
                 let output_channel = get_or_create_output!(operation.id, 0);
 
-                // Create a Map node for StaticReassemble operation
-                let base_ops: Vec<BaseOp> = (0..input_channels.len())
-                    .map(|i| BaseOp::Variable(i, ValueType::Float))
-                    .collect();
+                reassemble.switch_cycles.iter().for_each(|&cycle| {
+                    assert_eq!(cycle, 1, "StaticReassemble expects switch_cycle to be 1, got {:?}", reassemble.switch_cycles[0]);
+                });
 
-                nodes.push(Box::new(Map::new_with_tile_size(
+                let switch_cycles: Vec<usize> = if reassemble.switch_cycles.is_empty() {
+                    vec![1; input_channels.len()]
+                } else {
+                    reassemble.switch_cycles.iter().map(|&c| c as usize).collect()
+                };
+
+                nodes.push(Box::new(StepDeparallelize::new_with_tile_size(
                     input_channels,
                     output_channel,
-                    TypelessFunction {
-                        operations: vec![(
-                            crate::hwsim::graph::function::Operation::StaticReassemble(base_ops),
-                            (0..reassemble.input_id_list.len()).collect(),
-                        )],
-                        n_inputs: reassemble.input_id_list.len(),
-                        n_outputs: 1,
-                    },
+                    reassemble.merge_rank as usize, // rank
+                    switch_cycles,
                     [SymTileDim::Static(1), SymTileDim::Static(1)],
+                    None,
                 )))
             }
             Some(step_perf_ir_proto::operation::OpType::RetileStreamify(retile)) => {
@@ -1925,11 +1963,12 @@ fn parse_to_nodes_graph_inner(
                 // If the mask is needed, the protobuf should be extended with mask_id and mask_stream_idx.
 
                 // Create a RetileStreamify node
-                nodes.push(Box::new(RetileStreamify::new(
+                nodes.push(Box::new(RetileStreamify::new_with_tile_size(
                     input_channel,
                     output_channel,
                     retile.split_row,
                     None,  // filter_mask not specified in protobuf
+                    to_symbolic(&retile.dtype),
                 )))
             }
             Some(step_perf_ir_proto::operation::OpType::Parallelize(parallelize)) => {
@@ -1938,11 +1977,20 @@ fn parse_to_nodes_graph_inner(
                     .map(|i| get_or_create_output!(operation.id, i))
                     .collect();
 
-                nodes.push(Box::new(crate::hwsim::graph::nodes::Parallelize::new(
+                // STeP IR `Parallelize`: round-robins into `outputs`. Distinct from
+                // `nodes::Parallelize`, which is a downtiler-internal adapter node.
+                let switch_cycles: Vec<usize> = if parallelize.switch_cycles.is_empty() {
+                    vec![1; parallelize.num_consumers as usize]
+                } else {
+                    parallelize.switch_cycles.iter().map(|&c| c as usize).collect()
+                };
+                nodes.push(Box::new(crate::hwsim::graph::nodes::StepParallelize::new_with_tile_size(
                     input,
                     outputs,
                     parallelize.parallelize_rank as usize,
-                    0, // parallelized_dim
+                    switch_cycles,
+                    to_symbolic(&parallelize.input_dtype),
+                    None,
                 )))
             }
             Some(step_perf_ir_proto::operation::OpType::ConsumerContext(consumer)) => {
@@ -3577,7 +3625,6 @@ mod test {
         let output_name = "examples/parallel_gemm_par2.pb";
 
         // A: logical tile [32, 16] (M=32, K=16), just 2 tiles in batch dim
-        let in_a = ChannelID::new();
         let out_a = ChannelID::new();
         let a = AddressReader::new_with_tile_size(
             out_a,
@@ -5146,5 +5193,71 @@ mod test {
         assert!(ar.ragged[0], "axis 0 should be ragged");
         assert!(!ar.ragged[1], "axis 1 should not be ragged");
         assert!(!ar.ragged[2], "axis 2 should not be ragged");
+    }
+
+    #[test]
+    fn test_parse_filter_last_tile() {
+        use step_perf_ir_proto::{
+            operation::OpType,
+            {Operation, DataType, F32, f32},
+        };
+
+        // Create a producer operation (SelectGen) with id 0
+        let select_gen_op = step_perf_ir_proto::SelectGen {
+            npy_path: "test.npy".to_string(),
+            is_multihot: false,
+            dtype: Some(DataType {
+                r#type: Some(step_perf_ir_proto::data_type::Type::F32(
+                    F32 {
+                        row_size: Some(f32::RowSize::RowStatic(16)),
+                        col_size: Some(f32::ColSize::ColStatic(16)),
+                    },
+                )),
+            }),
+            tensor_shape_tiled: vec![1],
+        };
+
+        let producer_operation = Operation {
+            id: 0,
+            op_type: Some(OpType::SelectGen(select_gen_op)),
+            out_stream_shape: vec![],
+            group_id: 0,
+            name: "test_select_gen".to_string(),
+            parallel_factor: 1,
+        };
+
+        // Create FilterLastTile operation that consumes output of producer
+        let filter_last_tile_op = step_perf_ir_proto::FilterLastTile {
+            seq_len_id: 0,
+            seq_len_stream_idx: Some(0),
+        };
+
+        let filter_operation = Operation {
+            id: 1,
+            op_type: Some(OpType::FilterLastTile(filter_last_tile_op)),
+            out_stream_shape: vec![],
+            group_id: 0,
+            name: "test_filter_last_tile".to_string(),
+            parallel_factor: 1,
+        };
+
+        let program_graph = ProgramGraph {
+            operators: vec![producer_operation, filter_operation],
+            name: "test_graph".to_string(),
+            phases: vec![],
+        };
+
+        // Parse the graph
+        let nodes = parse_to_nodes_graph(&program_graph);
+
+        // Verify that a FilterLastTile node was created
+        let filter_last_tile_node = nodes
+            .iter()
+            .find_map(|n| n.as_any().downcast_ref::<FilterLastTile>())
+            .expect("Should have created a FilterLastTile node");
+
+        // Verify basic properties
+        assert_eq!(nodes.len(), 2, "Should have exactly two nodes");
+        assert!(filter_last_tile_node.tile_size.is_some(), "FilterLastTile should have tile_size set");
     }
 }

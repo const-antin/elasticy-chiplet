@@ -208,10 +208,10 @@ pub fn concise_label(node: &dyn Node) -> String {
     }
     if let Some(a) = any.downcast_ref::<nodes::AccumRetile>() {
         return format!(
-            "AccumRetile(id={}, rank={}, col_limit={}, axis={:?}, tile={})",
+            "AccumRetile(id={}, rank={}, retile_until={}, axis={:?}, tile={})",
             a.id,
             a.rank,
-            a.col_limit,
+            a.retile_until,
             a.axis,
             fmt_tile(&a.tile_size),
         );

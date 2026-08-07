@@ -35,6 +35,7 @@ pub trait NodeVisitor {
         visit_printer     => Printer,
         visit_flatmap_counter => FlatmapCounter,
         visit_flatten     => Flatten,
+        visit_filter_last_tile => FilterLastTile,
         visit_fnblock     => FnBlock,
         visit_map         => Map,
         visit_matmul_t    => MatmulT,
@@ -60,12 +61,20 @@ pub trait NodeVisitor {
         visit_unzip       => Unzip,
         visit_zip         => Zip,
         visit_parallelize => Parallelize,
+        visit_step_parallelize => StepParallelize,
+        visit_step_deparallelize => StepDeparallelize,
         visit_parallelism_rescale => ParallelismRescale,
         visit_threshold => Threshold,
         visit_parallel_helper => ParallelHelper,
         visit_parallel_sync => ParallelSync,
         visit_deparallelize => Deparallelize,
         visit_hypernode   => Hypernode,
+        visit_cache_read_addr_gen => CacheReadAddrGen,
+        visit_cache_write_addr_gen => CacheWriteAddrGen,
+        visit_kv_cache_read => KvCacheRead,
+        visit_kv_cache_write => KvCacheWrite,
+        visit_row_wise_append => RowWiseAppend,
+        visit_col_wise_append => ColWiseAppend,
     );
 
     /// fallback if you don’t override a specific visit_* method

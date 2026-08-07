@@ -6,6 +6,7 @@ mod test {
         dot::graph_dot::{DotGenerator, write_detailed_dot_graph, write_detailed_dot_graph_filtered},
         graph::nodes::Node,
         passes::{
+            binarymap_to_append::BinaryMapToAppendPass,
             broadcast_to_tree::BroadcastToTreePass,
             downtiler::Downtiler,
             exp_silu_pass::SiluToExpPass,
@@ -1568,6 +1569,10 @@ attachHover(origNodeEls, el => {{
         );
         println!("Pre-downtile: {} nodes", nodes.len());
 
+        // Early passes (before downtiling)
+        let nodes = BinaryMapToAppendPass::run(nodes);
+        println!("Post-BinaryMapToAppend: {} nodes", nodes.len());
+
         // Downtile
         let mut graph = Downtiler::downtile(nodes, hardware_tile_size, par_factor);
         println!("Post-downtile: {} nodes", graph.len());
@@ -1787,6 +1792,7 @@ attachHover(origNodeEls, el => {{
         apply_protobuf_colors(&mut nodes, &op_groups);
         report_context_counts("Pre-downtile", &nodes);
 
+        let nodes = BinaryMapToAppendPass::run(nodes);
         let mut graph = Downtiler::downtile(nodes, hardware_tile_size, par_factor);
         report_context_counts("Post-downtile (p1)", &graph);
 
@@ -2527,6 +2533,7 @@ attachHover(origNodeEls, el => {{
         push_straddling_bufferize_to_consumer(&mut nodes, &placeholder_phases);
         push_straddling_broadcast_to_consumer(&mut nodes, &placeholder_phases);
 
+        let nodes = BinaryMapToAppendPass::run(nodes);
         let mut graph = Downtiler::downtile(nodes, hardware_tile_size, par_factor);
         graph = SiluToExpPass::run(graph);
         graph = ExpToTaylorPass::run(graph);
@@ -2773,6 +2780,7 @@ attachHover(origNodeEls, el => {{
         }
 
         let base = pb_file.replace(".pb", "");
+        let nodes = BinaryMapToAppendPass::run(nodes);
         let mut graph = Downtiler::downtile(nodes, hardware_tile_size, par_factor);
         {
             let dot_path = format!("{base}_p{par_factor}_phased_df_sim_post_downtile_only.dot");
@@ -2882,6 +2890,7 @@ attachHover(origNodeEls, el => {{
 
         let pre_dt = PreDowntileGraph::extract(&nodes);
 
+        let nodes = BinaryMapToAppendPass::run(nodes);
         let mut graph = Downtiler::downtile(nodes, hardware_tile_size, par_factor);
         graph = SiluToExpPass::run(graph);
         graph = ExpToTaylorPass::run(graph);
@@ -3603,6 +3612,7 @@ attachHover(origNodeEls, el => {{
             println!("Pre-downtile DOT written to {dot_path}");
         }
 
+        let nodes = BinaryMapToAppendPass::run(nodes);
         let mut graph = Downtiler::downtile(nodes, hardware_tile_size, par_factor);
         graph = SiluToExpPass::run(graph);
         graph = ExpToTaylorPass::run(graph);
@@ -3952,6 +3962,7 @@ attachHover(origNodeEls, el => {{
             println!("Pre-downtile DOT written to {dot_path}");
         }
 
+        let nodes = BinaryMapToAppendPass::run(nodes);
         let mut graph = Downtiler::downtile(nodes, hardware_tile_size, par_factor);
         graph = SiluToExpPass::run(graph);
         graph = ExpToTaylorPass::run(graph);
@@ -4856,6 +4867,7 @@ attachHover(origNodeEls, el => {{
         let (pre_dot, pre_dt_labels) = build_indexed_dot(&nodes, true);
         std::fs::write(format!("{base}_pre_downtile.dot"), &pre_dot).unwrap();
 
+        let nodes = BinaryMapToAppendPass::run(nodes);
         let (mut graph, dt_mapping) = Downtiler::downtile_with_mapping(nodes, hardware_tile_size, par_factor);
 
         let (post_dot, _) = build_indexed_dot(&graph, false);

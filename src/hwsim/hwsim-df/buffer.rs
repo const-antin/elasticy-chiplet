@@ -192,6 +192,25 @@ impl BufferNode {
         accum_reduces_t_st_level: bool,
         token_promotes_t_st_level: bool,
     ) -> Self {
+        if let Some(cfg) = &retile_config {
+            // n_heads=0 makes try_retile_emit_pending_into's block loop spin
+            // forever without advancing retile_emit_row_start (silent
+            // deadlock, not a panic) — see the `have_full = block_size ==
+            // n_heads` vacuous-truth trap when n_heads=0. burst=0 would panic
+            // inside `Iterator::step_by`, but with a message that doesn't
+            // point at the real cause, so we catch it here too.
+            assert!(
+                cfg.n_heads > 0,
+                "BufferNode: RetileConfig.n_heads must be > 0 (got 0) — a zero n_heads makes the \
+                 retile-emit loop spin forever without making progress instead of failing fast."
+            );
+            assert!(
+                cfg.burst > 0,
+                "BufferNode: RetileConfig.burst must be > 0 (got 0) — a zero burst either panics \
+                 inside Iterator::step_by or (depending on call order) never advances the retile \
+                 emit loop."
+            );
+        }
         let token_ref_repeats = self_loop_repeat.max(0);
         let retile_rank = retile_config.map_or(0, |c| c.rank);
         let pmu_active = self_loop_repeat > 0 || accum_rank.is_some();
@@ -363,7 +382,23 @@ impl BufferNode {
     /// [`Self::token_request_ended`].
     fn accept_all_inputs(&mut self) -> bool {
         let mut any = false;
-        loop {
+        // Bounds how many rounds this call can spend draining `data_input`
+        // and `token_request` together. Without a cap, a `data_input`
+        // producer that never goes idle (i.e. `data_input.peek()` keeps
+        // returning `Something` round after round) keeps `progressed` true
+        // forever on its own, so the loop never falls through to return —
+        // even though `token_request` is separately checked each round, the
+        // *caller* (e.g. `run_pmu`'s outer loop, which sends new
+        // `token_response` refs and flushes `data_output` between calls)
+        // never gets a turn either. Since sending a new ref is often exactly
+        // what would give the token self-loop something new to echo back on
+        // `token_request`, this created a real deadlock: `data_output`
+        // silently stalls forever downstream once its self-loop partner
+        // stops receiving anything to reply to, while `data_input` keeps
+        // flowing and finalizing chunks that never get replayed. Capping the
+        // rounds guarantees the caller's outer loop always gets a turn.
+        const MAX_GREEDY_ROUNDS: usize = 4096;
+        for _ in 0..MAX_GREEDY_ROUNDS {
             let mut progressed = false;
 
             if !self.data_input_ended {
@@ -462,7 +497,13 @@ impl BufferNode {
     /// (the bridge is in-memory); only `token_request` reads incur a cycle.
     fn accept_all_inputs_from_bridge(&mut self) -> bool {
         let mut any = false;
-        loop {
+        // See the matching cap + comment in `accept_all_inputs`: a
+        // `retile_bridge` that never runs dry (the retile/gather producer
+        // phase keeps feeding it) would otherwise let this loop run forever
+        // without ever returning to the caller's Phase D/E, starving the
+        // token self-loop and `data_output` the same way.
+        const MAX_GREEDY_ROUNDS: usize = 4096;
+        for _ in 0..MAX_GREEDY_ROUNDS {
             let mut progressed = false;
 
             if let Some(m) = self.retile_bridge.pop_front() {
@@ -531,7 +572,18 @@ impl BufferNode {
         let mut rr = base.clone();
         if last {
             rr.stop = true;
-            rr.st = base.st.saturating_add(1);
+            // Only a genuine multi-way repeat (num_repeats > 1) introduces a
+            // new outer "repeat" dimension that needs its own closing level
+            // on the final copy. `num_repeats == 1` is the documented
+            // identity case (one Ref per token request) and must pass
+            // `base.st` through unchanged — bumping it here would silently
+            // re-add a level an accumulator upstream had just reduced away,
+            // leaving a phantom singleton dimension in the inferred shape.
+            rr.st = if num_repeats > 1 {
+                base.st.saturating_add(1)
+            } else {
+                base.st
+            };
             rr.dealloc = base.dealloc;
         } else {
             rr.stop = false;
@@ -552,7 +604,7 @@ impl BufferNode {
             // doesn't conflict with the mutable push into the sink below.
             let vec: Vec<TaggedTile> = if d.dealloc {
                 self.buffers.remove(&d.id).unwrap_or_else(|| {
-                    panic!("BufferNode: drain id {} not in buffers", d.id)
+                    panic!("BufferNode: drain id {} not in buffers", d.id);
                 })
             } else {
                 self.buffers
@@ -703,7 +755,6 @@ impl BufferNode {
                 break;
             }
 
-            let is_last_block = finalize && !have_more_after;
             let n_cols = self.row_chains[row_start].len();
 
             for col_start in (0..n_cols).step_by(burst) {
@@ -720,32 +771,58 @@ impl BufferNode {
                         let last_in_tile_row =
                             last_in_tile && col_start + burst >= n_cols;
 
-                        // Very last tile of the entire stream: only fires
-                        // when we're finalizing the trailing block AND this
-                        // tile is the last one within it.
-                        let last_in_partial = head == block_size - 1
-                            && b == burst_in_block - 1
-                            && col_start + burst >= n_cols;
-                        let last_overall = is_last_block && last_in_partial;
+                        // Row/col-group boundaries for the *this block* (as
+                        // opposed to `last_in_tile*` above, which are keyed
+                        // on the configured `n_heads`/`burst` and only mean
+                        // "last" for a full, non-trailing block). Used below
+                        // by the inverse/fold formula, which needs to know
+                        // about the last row of a possibly-partial trailing
+                        // block.
+                        let inv_last_in_burst = b == burst_in_block - 1;
+                        let inv_last_row =
+                            head == block_size - 1 && inv_last_in_burst;
+                        let inv_last_row_and_col =
+                            inv_last_row && col_start + burst >= n_cols;
 
                         let st = if is_inverse {
-                            // Strip the 2 inner stop-token levels that the
-                            // forward retile added. The forward emits the inner
-                            // "tile-end" level at `retile_rank + 1` and the
-                            // outer "tile-row-end" level at `orig.st + 2`
-                            // (which equals `retile_rank + 2` for inner-only
-                            // row ends and is larger when the input row also
-                            // closed higher-level dims). We undo that by
-                            // subtracting 3 from `orig.st` and adding back
-                            // 1 at the block tail.
-                            let mut s = orig.st;
-                            if (head + 1) % block_size == 0 {
-                                s = s.saturating_sub(3);
-                                s = s.saturating_add(1);
+                            // Scatter: does not reorder data, only re-unites
+                            // the n_heads×burst grouping a matching gather
+                            // would have added — i.e. `[ty, tx, y, x] →
+                            // [ty*y, tx*x]`, folding the tile-size factor
+                            // (`n_heads`) back into the axis it tiles rather
+                            // than keeping it as its own output dimension.
+                            // That fold is *why* an ordinary burst-chunk
+                            // completion (any row) and a row completion (any
+                            // col-group) share the same low-level boundary
+                            // (1): downstream shape inference is meant to
+                            // recover one merged axis, not `n_heads` as a
+                            // separate dim.
+                            //
+                            // That merge is only meaningful when `burst > 1`
+                            // gives it something to merge with; when
+                            // `burst == 1`, every tile trivially completes
+                            // its own 1-element "chunk", so that signal alone
+                            // can't distinguish an ordinary tile from a row
+                            // boundary. In that case only the last row of the
+                            // block (not yet the last col-group) gets the "1"
+                            // marker, so downstream shape inference can still
+                            // recover the row dimension instead of seeing a
+                            // spurious boundary on every single tile.
+                            //
+                            // The block's very last chunk (last row, last
+                            // col-group) folds in `orig.st` with the 2 levels
+                            // a gather would have added stripped back out, so
+                            // outer boundaries (including the very last tile
+                            // of the whole stream) survive the fold instead
+                            // of being flattened to the same value as every
+                            // other block boundary.
+                            if inv_last_row_and_col {
+                                orig.st.saturating_sub(2)
+                            } else if inv_last_in_burst && (burst > 1 || inv_last_row) {
+                                1
                             } else {
-                                s = s.saturating_sub(3);
+                                0
                             }
-                            s
                         } else if last_in_tile_row {
                             // Preserve higher-level stop-token structure from
                             // the input. The last col of the last row in a
@@ -768,8 +845,6 @@ impl BufferNode {
                         } else {
                             0
                         };
-
-                        let _ = last_overall;
 
                         sink.push_back(Message::Tile(TaggedTile {
                             tile: orig.tile,
@@ -1062,10 +1137,9 @@ impl BufferNode {
             self.accept_all_inputs_from_bridge();
             self.materialize_drains();
 
-            // ---- Phase D: send a Ref or one output tile (may block) ----
-            if self.try_send_one_ref_or_repeat() {
-                continue;
-            }
+            // ---- Phase D: drain ALL pending Refs on token_response ----
+            while self.try_send_one_ref_or_repeat() {}
+
             // Push the trailing End on token_response once all Refs have
             // drained and the PMU sub-phase's input has ended.
             if self.data_input_ended
@@ -1076,11 +1150,24 @@ impl BufferNode {
                 enqueue_now(&self.time, &self.token_response, Message::End);
                 self.token_response_end_emitted = true;
                 self.time.incr_cycles(1);
-                continue;
             }
-            if let Some(msg) = self.output_queue.pop_front() {
+
+            // ---- Phase E: accept any self-loop replies the sends above
+            // just triggered, then drain ALL pending output tiles.
+            // Unconditional (never gated behind Phase D's ref-send via an
+            // early `continue`, as it previously was) so a continuously
+            // refilled `pending_refs` backlog on the token self-loop can't
+            // starve `data_output` forever while the self-loop keeps
+            // spinning.
+            self.accept_all_inputs_from_bridge();
+            self.materialize_drains();
+            let mut sent_output = false;
+            while let Some(msg) = self.output_queue.pop_front() {
                 enqueue_now(&self.time, &self.data_output, msg);
                 self.time.incr_cycles(1);
+                sent_output = true;
+            }
+            if sent_output {
                 continue;
             }
 
@@ -1183,10 +1270,9 @@ impl BufferNode {
             self.accept_all_inputs();
             self.materialize_drains();
 
-            // ---- Phase B: send refs (token_response) ----
-            if self.try_send_one_ref_or_repeat() {
-                continue;
-            }
+            // ---- Phase B: drain ALL pending Refs on token_response ----
+            while self.try_send_one_ref_or_repeat() {}
+
             // Push the trailing End on token_response once all Refs have
             // drained and the PMU sub-phase's input (data_input) has ended.
             if self.data_input_ended
@@ -1197,7 +1283,6 @@ impl BufferNode {
                 enqueue_now(&self.time, &self.token_response, Message::End);
                 self.token_response_end_emitted = true;
                 self.time.incr_cycles(1);
-                continue;
             }
 
             // ---- Phase B': push Message::End into the bridge once the PMU
@@ -1220,10 +1305,19 @@ impl BufferNode {
             self.try_retile_emit_pending_into(&mut sink, self.retile_saw_end);
             self.output_queue = sink;
 
-            // ---- Phase E: send one output tile (may block; then re-accept) ----
-            if let Some(msg) = self.output_queue.pop_front() {
+            // ---- Phase E: drain ALL pending output tiles. Unconditional
+            // (never gated behind Phase B's ref-send above via an early
+            // `continue`, as it previously was) so a continuously refilled
+            // `pending_refs` backlog on the token self-loop can't starve
+            // `data_output` forever while the self-loop keeps spinning —
+            // see the GatherThenPmu twin of this bug.
+            let mut sent_output = false;
+            while let Some(msg) = self.output_queue.pop_front() {
                 enqueue_now(&self.time, &self.data_output, msg);
                 self.time.incr_cycles(1);
+                sent_output = true;
+            }
+            if sent_output {
                 continue;
             }
 
@@ -1303,111 +1397,15 @@ impl Context for BufferNode {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::println;
+
+use super::*;
     use dam::simulation::{ProgramBuilder, RunOptions};
     use dam::utility_contexts::GeneratorContext;
+    use graphviz_rust::print;
     use crate::hwsim::hwsim_df::data::Tile;
+use crate::hwsim::hwsim_df::test_utils::test_utils::*;
 
-    fn tile_msg(val: u128, st: u8, t_st: u8, _end: bool) -> Message {
-        Message::Tile(TaggedTile {
-            tile: Tile { data: val },
-            st,
-            t_st,
-        })
-    }
-
-    /// Append a trailing `Message::End` to a sequence of data messages.
-    fn data_then_end(mut data: Vec<Message>) -> Vec<Message> {
-        data.push(Message::End);
-        data
-    }
-
-    /// Strip a single trailing `Message::End` from a collected stream so
-    /// existing data-only assertions keep working under the new contract.
-    fn strip_trailing_end(mut msgs: Vec<Message>) -> Vec<Message> {
-        if matches!(msgs.last(), Some(Message::End)) {
-            msgs.pop();
-        }
-        msgs
-    }
-
-    #[dam::dam_macros::context_macro]
-    struct Collector {
-        input: Receiver<Message>,
-        collected: std::sync::Arc<std::sync::Mutex<Vec<Message>>>,
-    }
-
-    impl Collector {
-        fn new(
-            input: Receiver<Message>,
-            collected: std::sync::Arc<std::sync::Mutex<Vec<Message>>>,
-        ) -> Self {
-            let s = Self {
-                input,
-                collected,
-                context_info: ContextInfo::default(),
-            };
-            s.input.attach_receiver(&s);
-            s
-        }
-    }
-
-    impl dam::context::Context for Collector {
-        fn init(&mut self) {}
-        fn run(&mut self) {
-            loop {
-                match self.input.dequeue(&self.time) {
-                    Ok(el) => {
-                        self.collected.lock().unwrap().push(el.data);
-                        self.time.incr_cycles(1);
-                    }
-                    Err(_) => return,
-                }
-            }
-        }
-    }
-
-    fn dead_sender(pb: &mut ProgramBuilder, s: Sender<Message>) {
-        pb.add_child(GeneratorContext::new(
-            || Box::new(std::iter::empty::<Message>()),
-            s,
-        ));
-    }
-
-    fn dead_receiver(pb: &mut ProgramBuilder, r: Receiver<Message>) {
-        let sink = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        pb.add_child(Collector::new(r, sink));
-    }
-
-    fn extract_tiles(results: &[Message]) -> Vec<u128> {
-        results
-            .iter()
-            .filter_map(|m| match m {
-                Message::Tile(t) => Some(t.tile.data),
-                _ => None,
-            })
-            .collect()
-    }
-
-    fn extract_tiles_with_st(results: &[Message]) -> Vec<(u128, u8)> {
-        results
-            .iter()
-            .filter_map(|m| match m {
-                Message::Tile(t) => Some((t.tile.data, t.st)),
-                _ => None,
-            })
-            .collect()
-    }
-
-    fn extract_st(results: &[Message]) -> Vec<u8> {
-        results
-            .iter()
-            .filter_map(|m| match m {
-                Message::Tile(t) => Some(t.st),
-                _ => None,
-            })
-            .collect()
-    }
 
     /// Accumulate along the rank-3 dimension (size 5) of a `[4, 5, 4, 4]`
     /// input, cutting that dim out of the stream entirely.
@@ -1434,39 +1432,7 @@ mod tests {
         let total: u32 = SHAPE.iter().product();
         assert_eq!(total, 320);
 
-        fn stop_of(idx: &[u32; 4], shape: &[u32; 4]) -> u8 {
-            let mut st: u8 = 0;
-            let mut carry = true;
-            let mut seen: u8 = 0;
-            for d in (0..4).rev() {
-                seen += 1;
-                let end_d = idx[d] + 1 == shape[d];
-                if carry && end_d {
-                    st = seen;
-                }
-                carry &= end_d;
-            }
-            st
-        }
-
-        fn bump(idx: &mut [u32; 4], shape: &[u32; 4]) {
-            for d in (0..4).rev() {
-                if idx[d] + 1 < shape[d] {
-                    idx[d] += 1;
-                    return;
-                }
-                idx[d] = 0;
-            }
-        }
-
-        let mut input_msgs: Vec<Message> = Vec::with_capacity(total as usize);
-        let mut idx = [0u32; 4];
-        for i in 0..total {
-            let st = stop_of(&idx, &SHAPE);
-            let end = i + 1 == total;
-            input_msgs.push(tile_msg(i as u128, st, 0, end));
-            bump(&mut idx, &SHAPE);
-        }
+        let input_msgs = gen_stream(&SHAPE);
 
         let mut pb = ProgramBuilder::default();
         let (s_data, r_data) = pb.unbounded::<Message>();
@@ -1868,6 +1834,198 @@ mod tests {
         assert_eq!(got, expected, "round-trip [64,64] → [16,16,4,4] → [64,64] failed");
     }
 
+    /// Input: Column-Wise Retile of [1, 1, 8, 2, 1] → retile back to [1, 1, 2, 8].
+    ///
+    #[test]
+    fn test_infer_shape_from_st() {
+        // Test that we can infer shape from st sequence.
+        // The inferred shape may differ from original (especially in dimension order or implicit singletons),
+        // but total element count must always match.
+        let test_cases = vec![
+            vec![1, 1, 8, 2, 1],
+            vec![2, 3, 4, 5],
+            vec![4, 4],
+            vec![1, 16],
+        ];
+
+        for original in test_cases {
+            let stream = gen_stream(&original);
+            let st_seq = extract_st(&stream);
+            let inferred = infer_shape_from_st(&st_seq);
+
+            let total_original: u32 = original.iter().product();
+            let total_inferred: u32 = inferred.iter().product();
+
+            println!(
+                "Original shape: {:?} (total: {}), Inferred from st: {:?} (total: {})",
+                original, total_original, inferred, total_inferred
+            );
+
+            // The key invariant: total element count is preserved
+            assert_eq!(
+                total_inferred, total_original,
+                "Total element count mismatch: original {:?} has {}, inferred {:?} has {}",
+                original, total_original, inferred, total_inferred
+            );
+        }
+    }
+
+    #[test]
+    fn retile_col() {
+
+        let mut pb = ProgramBuilder::default();
+        
+        let BEFORE_RETILE_COL_LENGTH = 1;
+        let RETILE_COL_LENGTH = 8;
+        // burst=1: read a single column at a time across all 8 row-heads so
+        // the shared retile loop actually interleaves the rows (a genuine
+        // transpose); a burst spanning the full row width would just
+        // concatenate each head's row in place (no reordering).
+        let NON_RETILE_ROW_WIDTH = 1;
+
+        let (s_in, r_in) = pb.unbounded::<Message>();
+        let (s_out, r_out) = pb.unbounded::<Message>();
+
+        // Dead token channels for both buffers (unused in retile mode)
+        let (s_tok1_req, r_tok1_req) = pb.unbounded::<Message>();
+        let (s_tok1_rsp, r_tok1_rsp) = pb.unbounded::<Message>();
+
+        // Create input with column-wise interleaving: first row gets even indices, second row gets odd
+        let input_msgs = gen_stream(&[8, 1, 8, 2, 1]);
+        let input_shape_st = extract_st(&input_msgs);
+        let input_shape = infer_shape_from_st(&input_shape_st);
+
+        pb.add_child(GeneratorContext::new(
+            move || Box::new(data_then_end(input_msgs).into_iter()),
+            s_in,
+        ));
+
+        pb.add_child(BufferNode::new(
+            1,
+            r_in,
+            s_out,
+            r_tok1_req,
+            s_tok1_rsp,
+            0,
+            Some(RetileConfig {
+                n_heads: RETILE_COL_LENGTH as u8,
+                burst: NON_RETILE_ROW_WIDTH as u8,
+                source_tile: NON_RETILE_ROW_WIDTH as u8,
+                target_tile: BEFORE_RETILE_COL_LENGTH,
+                inverse: true,
+                rank: 2,
+            }),
+            None,
+            false,
+            false, // token_promotes_t_st_level (auto-added by test migration)
+        ));
+        dead_sender(&mut pb, s_tok1_req);
+        dead_receiver(&mut pb, r_tok1_rsp);
+
+        let results = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));;
+        pb.add_child(Collector::new(r_out, results.clone()));
+
+        let executed = pb.initialize(Default::default()).unwrap().run(RunOptions::default());
+        executed.elapsed_cycles();
+        let res = results.lock().unwrap();
+        let got = extract_tiles(&res);
+        let output_st = extract_st(&res);
+        let out_shape = infer_shape_from_st(&output_st);
+
+        // Transpose of 8×2 matrix to 2×8, read in row-major order
+        let expected = [0, 2, 4, 6, 8, 10, 12, 14, 1, 3, 5, 7, 9, 11, 13, 15];
+        let shape_expected = [8, 2, 8];
+        println!("=== Retile Result ===");
+        println!("Input shape: {:?}", input_shape);
+        println!("Output shape (inferred): {:?}", out_shape);
+        println!("Output: 2×8 transposed matrix, read row-major");
+        println!("Data: {:?}", got);
+        println!("Stop tokens: {:?}", output_st);
+
+        assert_eq!(got[0..expected.len()], expected, "retile inverse transpose [1,1,8,2,1] failed");
+        assert_eq!(out_shape, shape_expected, "retile inverse transpose output shape mismatch");
+        
+    }
+
+    #[test]
+    fn retile_row() {
+
+        let mut pb = ProgramBuilder::default();
+        
+        let BEFORE_RETILE_ROW_LENGTH = 2;
+        let RETILE_COL_LENGTH = 2;
+        let AFTER_RETILE_ROW_LENGTH = 4;
+
+        let (s_in, r_in) = pb.unbounded::<Message>();
+        let (s_out, r_out) = pb.unbounded::<Message>();
+
+        // Dead token channels for both buffers (unused in retile mode)
+        let (s_tok1_req, r_tok1_req) = pb.unbounded::<Message>();
+        let (s_tok1_rsp, r_tok1_rsp) = pb.unbounded::<Message>();
+
+        // 16 rows of 4 elements each (rows close every 4 elements per the
+        // shape's stop tokens, at rank=2)
+        let input_msgs = gen_stream(&[8, 1, 2, 1, 2, 2]);
+        let input_shape_st = extract_st(&input_msgs);
+        let input_shape = infer_shape_from_st(&input_shape_st);
+
+        pb.add_child(GeneratorContext::new(
+            move || Box::new(data_then_end(input_msgs).into_iter()),
+            s_in,
+        ));
+
+        pb.add_child(BufferNode::new(
+            1,
+            r_in,
+            s_out,
+            r_tok1_req,
+            s_tok1_rsp,
+            0,
+            Some(RetileConfig {
+                n_heads: BEFORE_RETILE_ROW_LENGTH as u8,
+                // burst=2 < n_cols(4): the shared retile loop steps through
+                // columns 2 at a time, emitting both heads' 2-element chunk
+                // before moving to the next chunk — folding the [n_heads=2,
+                // burst=2] structure of [8,1,2,1,2,2] into [8,1,4,2].
+                burst: RETILE_COL_LENGTH as u8,
+                source_tile: RETILE_COL_LENGTH as u8,
+                target_tile: AFTER_RETILE_ROW_LENGTH as u8,
+                inverse: true,
+                rank: 2,
+            }),
+            None,
+            false,
+            false, // token_promotes_t_st_level (auto-added by test migration)
+        ));
+        dead_sender(&mut pb, s_tok1_req);
+        dead_receiver(&mut pb, r_tok1_rsp);
+
+        let results = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        pb.add_child(Collector::new(r_out, results.clone()));
+
+        let executed = pb.initialize(Default::default()).unwrap().run(RunOptions::default());
+        executed.elapsed_cycles();
+        let res = results.lock().unwrap();
+        let got = extract_tiles(&res);
+        let output_st = extract_st(&res);
+        let out_shape = infer_shape_from_st(&output_st);
+
+        // Inverse fold [8,1,2,1,2,2] -> [8,1,4,2]: for each pair of adjacent
+        // width-4 rows, take 2-element chunks from each row in turn
+        // (head0's chunk, head1's chunk, next chunk, ...).
+        let expected = [0, 1, 4, 5, 2, 3, 6, 7];
+        println!("=== Retile Result ===");
+        println!("Input shape: {:?}", input_shape);
+        println!("Output shape (inferred): {:?}", out_shape);
+        println!("Output: [8,1,2,1,2,2] folded into [8,1,4,2]");
+        println!("Data: {:?}", got);
+        println!("Stop tokens: {:?}", output_st);
+
+        assert_eq!(out_shape, vec![8, 1, 4, 2], "retile inverse fold [8,1,2,1,2,2] -> [8,1,4,2] shape mismatch");
+        assert_eq!(got[0..expected.len()], expected, "retile inverse fold [8,1,2,1,2,2] -> [8,1,4,2] data mismatch");
+        
+    }
+    
     /// Retile an 8×8 stream of hw-tiles (already at hw granularity) into
     /// 2×2 blocks of 4 tiles each, matching a 2×2 systolic array window.
     ///
@@ -2108,40 +2266,7 @@ mod tests {
         let total: u32 = SHAPE.iter().product();
         assert_eq!(total, 256);
 
-        // Mirrors `address_readers::stop_of` (PyTorch order: dim N-1 fastest).
-        fn stop_of(idx: &[u32; 8], shape: &[u32; 8]) -> u8 {
-            let mut st: u8 = 0;
-            let mut carry = true;
-            let mut seen: u8 = 0;
-            for d in (0..8).rev() {
-                seen += 1;
-                let end_d = idx[d] + 1 == shape[d];
-                if carry && end_d {
-                    st = seen;
-                }
-                carry &= end_d;
-            }
-            st
-        }
-
-        fn bump(idx: &mut [u32; 8], shape: &[u32; 8]) {
-            for d in (0..8).rev() {
-                if idx[d] + 1 < shape[d] {
-                    idx[d] += 1;
-                    return;
-                }
-                idx[d] = 0;
-            }
-        }
-
-        let mut input_msgs: Vec<Message> = Vec::with_capacity(total as usize);
-        let mut idx = [0u32; 8];
-        for i in 0..total {
-            let st = stop_of(&idx, &SHAPE);
-            let end = i + 1 == total;
-            input_msgs.push(tile_msg(i as u128, st, 0, end));
-            bump(&mut idx, &SHAPE);
-        }
+        let input_msgs = gen_stream(&SHAPE);
         // Sanity: last input element hit the full carry up the singleton dims.
         assert!(matches!(input_msgs.last(), Some(Message::Tile(t)) if t.st == 8));
 
@@ -2250,39 +2375,7 @@ mod tests {
         let total: u32 = SHAPE.iter().product();
         assert_eq!(total, 24);
 
-        fn stop_of(idx: &[u32; 4], shape: &[u32; 4]) -> u8 {
-            let mut st: u8 = 0;
-            let mut carry = true;
-            let mut seen: u8 = 0;
-            for d in (0..4).rev() {
-                seen += 1;
-                let end_d = idx[d] + 1 == shape[d];
-                if carry && end_d {
-                    st = seen;
-                }
-                carry &= end_d;
-            }
-            st
-        }
-
-        fn bump(idx: &mut [u32; 4], shape: &[u32; 4]) {
-            for d in (0..4).rev() {
-                if idx[d] + 1 < shape[d] {
-                    idx[d] += 1;
-                    return;
-                }
-                idx[d] = 0;
-            }
-        }
-
-        let mut input_msgs: Vec<Message> = Vec::with_capacity(total as usize);
-        let mut idx = [0u32; 4];
-        for i in 0..total {
-            let st = stop_of(&idx, &SHAPE);
-            let end = i + 1 == total;
-            input_msgs.push(tile_msg(i as u128, st, 0, end));
-            bump(&mut idx, &SHAPE);
-        }
+        let input_msgs = gen_stream(&SHAPE);
 
         let mut pb = ProgramBuilder::default();
         let (s_data, r_data) = pb.unbounded::<Message>();
@@ -2332,6 +2425,157 @@ mod tests {
         assert_eq!(got.len(), 8, "output should be 2×2×2 = 8 tiles");
         assert_eq!(got, expected, "accum_rank=4 on [2,3,2,2] mismatch");
     }
+
+    #[test]
+    fn accum_rank_4_shape_1_1_2_16_1_8() {
+        const SHAPE: [u32; 6] = [1, 1, 2, 16, 1, 8];
+
+        let input_msgs = gen_stream(&SHAPE);
+
+        let mut pb = ProgramBuilder::default();
+        let (s_data, r_data) = pb.unbounded::<Message>();
+        let (s_out, r_out) = pb.unbounded::<Message>();
+        let (s_tok, r_tok) = pb.unbounded::<Message>();
+
+        pb.add_child(GeneratorContext::new(
+            move || Box::new(data_then_end(input_msgs).into_iter()),
+            s_data,
+        ));
+
+        let results = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        pb.add_child(Collector::new(r_out, results.clone()));
+
+        pb.add_child(BufferNode::new(
+            2,           // buffer_rank
+            r_data,
+            s_out,
+            r_tok,       // self-loop token_request
+            s_tok,       // self-loop token_response
+            1,
+            None,        // no retile
+            Some(4),     // accum_rank = 4 (fold stop level 3)
+            true,       // accum_reduces_t_st_level (physical accum in test)
+            true,       // token_promotes_t_st_level (physical self-loop replay)
+        ));
+
+        let executed = pb
+            .initialize(Default::default())
+            .unwrap()
+            .run(RunOptions::default());
+        executed.elapsed_cycles();
+
+        let res = results.lock().unwrap();
+        let got = extract_tiles_with_st(&res);
+        let shape = infer_shape_from_st(&extract_st(&res));
+        let shape_exp = [1, 1, 2, 1, 8];
+
+        println!("=== Accum Result ===");
+        println!("Input shape: {:?}", SHAPE);
+        println!("Output shape (inferred): {:?}", shape);
+        println!("got (data, st): {:?}", got);
+        assert_eq!(shape, shape_exp, "inferred shape mismatch");
+    }
+
+        #[test]
+    fn accum_rank_4_shape_1_32_1_2_8_1_1() {
+        const SHAPE: [u32; 7] = [1, 32, 1, 2, 8, 1, 1];
+
+        let input_msgs = gen_stream(&SHAPE);
+
+        let mut pb = ProgramBuilder::default();
+        let (s_data, r_data) = pb.unbounded::<Message>();
+        let (s_out, r_out) = pb.unbounded::<Message>();
+        let (s_tok, r_tok) = pb.unbounded::<Message>();
+
+        pb.add_child(GeneratorContext::new(
+            move || Box::new(data_then_end(input_msgs).into_iter()),
+            s_data,
+        ));
+
+        let results = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        pb.add_child(Collector::new(r_out, results.clone()));
+
+        pb.add_child(BufferNode::new(
+            2,           // buffer_rank
+            r_data,
+            s_out,
+            r_tok,       // self-loop token_request
+            s_tok,       // self-loop token_response
+            1,
+            None,        // no retile
+            Some(4),     // accum_rank = 4 (fold stop level 3)
+            true,       // accum_reduces_t_st_level (physical accum in test)
+            true,       // token_promotes_t_st_level (physical self-loop replay)
+        ));
+
+        let executed = pb
+            .initialize(Default::default())
+            .unwrap()
+            .run(RunOptions::default());
+        executed.elapsed_cycles();
+
+        let res = results.lock().unwrap();
+        let got = extract_tiles_with_st(&res);
+        let shape = infer_shape_from_st(&extract_st(&res));
+        let shape_exp = [1, 32, 1, 2, 1, 1];
+
+        println!("=== Accum Result ===");
+        println!("Input shape: {:?}", SHAPE);
+        println!("Output shape (inferred): {:?}", shape);
+        println!("got (data, st): {:?}", got);
+        assert_eq!(shape, shape_exp, "inferred shape mismatch");
+    }
+
+    #[test]
+    fn accum_rank_4_shape_1_1_32_8_1_1() {
+                const SHAPE: [u32; 6] = [1, 1, 32, 8, 1, 1];
+
+        let input_msgs = gen_stream(&SHAPE);
+
+        let mut pb = ProgramBuilder::default();
+        let (s_data, r_data) = pb.unbounded::<Message>();
+        let (s_out, r_out) = pb.unbounded::<Message>();
+        let (s_tok, r_tok) = pb.unbounded::<Message>();
+
+        pb.add_child(GeneratorContext::new(
+            move || Box::new(data_then_end(input_msgs).into_iter()),
+            s_data,
+        ));
+
+        let results = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        pb.add_child(Collector::new(r_out, results.clone()));
+
+        pb.add_child(BufferNode::new(
+            2,           // buffer_rank
+            r_data,
+            s_out,
+            r_tok,       // self-loop token_request
+            s_tok,       // self-loop token_response
+            1,
+            None,        // no retile
+            Some(4),     // accum_rank = 4 (fold stop level 3)
+            true,       // accum_reduces_t_st_level (physical accum in test)
+            true,       // token_promotes_t_st_level (physical self-loop replay)
+        ));
+
+        let executed = pb
+            .initialize(Default::default())
+            .unwrap()
+            .run(RunOptions::default());
+        executed.elapsed_cycles();
+
+        let res = results.lock().unwrap();
+        let got = extract_tiles_with_st(&res);
+        let shape = infer_shape_from_st(&extract_st(&res));
+        let shape_exp = [1, 1, 32, 1, 1];
+
+        println!("=== Accum Result ===");
+        println!("Input shape: {:?}", SHAPE);
+        println!("Output shape (inferred): {:?}", shape);
+        println!("got (data, st): {:?}", got);
+        assert_eq!(shape, shape_exp, "inferred shape mismatch");
+    }
+
 
     // -----------------------------------------------------------------------
     // Fused-mode equivalence tests

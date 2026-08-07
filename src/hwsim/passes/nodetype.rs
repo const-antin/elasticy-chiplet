@@ -51,6 +51,7 @@ impl NodeTypeVisitor {
             | Operation::Silu(_)
             | Operation::IsEqual(_, _)
             | Operation::RowWiseAppend(_, _)
+            | Operation::ColWiseAppend(_, _)
             | Operation::SetOffset(_, _)
             | Operation::CacheWriteAddrGen(_, _)
             | Operation::CacheReadAddrGen(_, _)
@@ -66,8 +67,7 @@ impl NodeTypeVisitor {
             | Operation::Identity(_)
             | Operation::RetileRow(_)
             | Operation::RetileCol(_)
-            | Operation::FilterLastTile(_)
-            | Operation::StaticReassemble(_) => NodeType::Meta,
+            | Operation::FilterLastTile(_) => NodeType::Meta,
 
             // _ => {
             //     panic!("Node type not set for operation {:?}", op)
@@ -86,6 +86,14 @@ impl NodeVisitor for NodeTypeVisitor {
     }
 
     fn visit_address_writer(&mut self, _node: &nodes::AddressWriter) -> Box<dyn Any> {
+        Box::new(NodeType::IO)
+    }
+
+    fn visit_kv_cache_read(&mut self, _node: &nodes::KvCacheRead) -> Box<dyn Any> {
+        Box::new(NodeType::IO)
+    }
+
+    fn visit_kv_cache_write(&mut self, _node: &nodes::KvCacheWrite) -> Box<dyn Any> {
         Box::new(NodeType::IO)
     }
 
@@ -264,6 +272,14 @@ impl NodeVisitor for NodeTypeVisitor {
         Box::new(NodeType::Meta)
     }
 
+    fn visit_step_parallelize(&mut self, _node: &nodes::StepParallelize) -> Box<dyn Any> {
+        Box::new(NodeType::Meta)
+    }
+
+    fn visit_step_deparallelize(&mut self, _node: &nodes::StepDeparallelize) -> Box<dyn Any> {
+        Box::new(NodeType::Meta)
+    }
+
     fn visit_parallelism_rescale(&mut self, _node: &nodes::ParallelismRescale) -> Box<dyn Any> {
         Box::new(NodeType::Meta)
     }
@@ -294,6 +310,14 @@ impl NodeVisitor for NodeTypeVisitor {
 
     fn visit_hypernode(&mut self, _node: &nodes::Hypernode) -> Box<dyn Any> {
         panic!("This node should not be in the graph just yet")
+    }
+
+    fn visit_row_wise_append(&mut self, _node: &nodes::RowWiseAppend) -> Box<dyn Any> {
+        Box::new(NodeType::ElementWise)
+    }
+
+    fn visit_col_wise_append(&mut self, _node: &nodes::ColWiseAppend) -> Box<dyn Any> {
+        Box::new(NodeType::ElementWise)
     }
 
     fn default(&mut self, node: &dyn crate::hwsim::graph::nodes::Node) -> Box<dyn std::any::Any> {

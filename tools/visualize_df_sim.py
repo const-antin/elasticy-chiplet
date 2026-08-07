@@ -574,6 +574,7 @@ def generate_html(
                 "channel_summaries": channel_summaries,
                 "targets": [tgt_line],
                 "errors": ns.get("errors", []),
+                "full_config": n,
             }
         )
 
@@ -700,7 +701,7 @@ body { margin:0; font-family: 'SF Mono','Menlo','Consolas', monospace; backgroun
 }
 #dag-svg { display:block; width:100%; height:auto; max-width:100%; vertical-align:top; }
 .tooltip { position:fixed; padding:10px 14px; background:#1e1e2e; color:#e0e0e0; font-size:11px;
-           border-radius:6px; pointer-events:none; display:none; z-index:100; white-space:pre-line;
+           border-radius:6px; pointer-events:none; display:none; z-index:100; white-space:pre-wrap;
            max-width:420px; line-height:1.5; box-shadow:0 4px 16px rgba(0,0,0,.5);
            border:1px solid #333; }
 .node-g { cursor:pointer; }
@@ -814,6 +815,16 @@ nodes.forEach(n => {
   const h = 52 + Math.max(0, nPids - 1) * 13;
   g.setNode(n.id, { width: w, height: h, ...n });
 });
+
+// Create a virtual sink node to anchor orphan (no outgoing edges) nodes
+const orphans = nodes.filter(n => !(n.full_config && n.full_config.out_channels && n.full_config.out_channels.length > 0)).map(n => n.id);
+if (orphans.length > 0) {
+  g.setNode('__SINK__', { width: 1, height: 1, dummy: true });
+  orphans.forEach(nid => {
+    g.setEdge(nid, '__SINK__', {}, 'orphan_' + nid);
+  });
+}
+
 edges.forEach(e => {
   const edgeName = 'ch' + e.out_pid;
   g.setEdge(e.src, e.dst, { ...e }, edgeName);
@@ -861,6 +872,7 @@ svg.innerHTML = `<defs>
 
 g.edges().forEach(edgeObj => {
   const ed = g.edge(edgeObj);
+  if (edgeObj.v === '__SINK__' || edgeObj.w === '__SINK__') return; // Skip dummy sink edges
   const pts = ed.points;
   if (!pts || !pts.length) return;
   const d = pts.map((p,j) => (j===0?'M':'L')+p.x.toFixed(1)+','+p.y.toFixed(1)).join(' ');
@@ -894,6 +906,7 @@ g.edges().forEach(edgeObj => {
 
 g.nodes().forEach(id => {
   const n = g.node(id);
+  if (n.dummy) return; // Skip virtual sink node
   const x = n.x - n.width/2, y = n.y - n.height/2;
   const sc = statusColors[n.status] || statusColors.idle;
 
@@ -1225,6 +1238,24 @@ function unhighlight() {
   allEdgeLbls.forEach(el => el.style.display = '');
 }
 
+function formatNodeConfig(configObj, indent = '') {
+  let lines = [];
+  for (const [key, value] of Object.entries(configObj)) {
+    if (value === null || value === undefined) {
+      lines.push(`${indent}${key}: (null)`);
+    } else if (Array.isArray(value)) {
+      lines.push(`${indent}${key}: [${value.join(', ')}]`);
+    } else if (typeof value === 'object') {
+      lines.push(`${indent}${key}: {`);
+      lines.push(formatNodeConfig(value, indent + '  '));
+      lines.push(`${indent}}`);
+    } else {
+      lines.push(`${indent}${key}: ${value}`);
+    }
+  }
+  return lines.join('\n');
+}
+
 allNodes.forEach(el => {
   el.addEventListener('mouseenter', ev => {
     const n = nodeById[el.dataset.id];
@@ -1256,6 +1287,10 @@ allNodes.forEach(el => {
     if (errs.length) {
       html += '\n\nErrors (' + errs.length + '):';
       errs.forEach(e => { html += '\n  ' + (e.code||'?') + ' @t' + e.tick + ': ' + (e.detail||''); });
+    }
+    if (n.full_config) {
+      html += '\n\n─── Full Node Config ───';
+      html += '\n' + formatNodeConfig(n.full_config);
     }
     tip.textContent = html;
     tip.style.display = 'block';

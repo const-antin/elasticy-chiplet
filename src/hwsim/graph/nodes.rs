@@ -600,6 +600,7 @@ pub struct RandomAddressWriter {
     pub meta: NodeMeta,
     pub file_path_id: usize,
     pub tile_size: Option<[SymTileDim; 2]>,
+    pub transposed_write: bool,
     pub tensor_shape_tiled: Vec<SymTileDim>,
     pub base_addr_byte: usize,
     pub dtype: Scalar,
@@ -623,6 +624,7 @@ impl RandomAddressWriter {
             meta: NodeMeta::default(),
             file_path_id,
             tile_size: None,
+            transposed_write: false,
             tensor_shape_tiled,
             base_addr_byte,
             dtype,
@@ -636,6 +638,7 @@ impl RandomAddressWriter {
         output: EdgeID,
         file_path_id: usize,
         tile_size: [SymTileDim; 2],
+        transposed_write: bool,
         tensor_shape_tiled: Vec<SymTileDim>,
         base_addr_byte: usize,
         dtype: Scalar,
@@ -649,6 +652,7 @@ impl RandomAddressWriter {
             meta: NodeMeta::default(),
             file_path_id,
             tile_size: Some(tile_size),
+            transposed_write,
             tensor_shape_tiled,
             base_addr_byte,
             dtype,
@@ -858,7 +862,7 @@ pub struct AccumRetile {
     pub output: EdgeID,
     pub rank: usize,
     /// Width of the gather window (from protobuf `tile_col` for row retile, `tile_row` for col retile).
-    pub col_limit: usize,
+    pub retile_until: usize,
     pub axis: AccumRetileAxis,
     pub id: usize,
     pub meta: NodeMeta,
@@ -870,14 +874,14 @@ impl AccumRetile {
         input: EdgeID,
         output: EdgeID,
         rank: usize,
-        col_limit: usize,
+        retile_until: usize,
         axis: AccumRetileAxis,
     ) -> Self {
         Self {
             input,
             output,
             rank,
-            col_limit,
+            retile_until,
             axis,
             id: next_id(),
             meta: NodeMeta::default(),
@@ -889,7 +893,7 @@ impl AccumRetile {
         input: EdgeID,
         output: EdgeID,
         rank: usize,
-        col_limit: usize,
+        retile_until: usize,
         axis: AccumRetileAxis,
         tile_size: [SymTileDim; 2],
     ) -> Self {
@@ -897,7 +901,7 @@ impl AccumRetile {
             input,
             output,
             rank,
-            col_limit,
+            retile_until,
             axis,
             id: next_id(),
             meta: NodeMeta::default(),
@@ -931,7 +935,7 @@ impl Node for AccumRetile {
 }
 
 /// PMU-backed retile accumulator (the "big" version of [`AccumRetile`]).
-/// Uses a buffer to accumulate `col_limit` sub-tiles into one big tile by
+/// Uses a buffer to accumulate `retile_until` sub-tiles into one big tile by
 /// stacking rows, analogous to how [`AccumBigTile`] wraps [`crate::hwsim::graph::nodes::Accum`].
 #[derive(Debug, Clone)]
 pub struct BigAccumRetile {
@@ -940,7 +944,7 @@ pub struct BigAccumRetile {
     pub output_partial: EdgeID,
     pub output: EdgeID,
     pub rank: usize,
-    pub col_limit: usize,
+    pub retile_until: usize,
     pub axis: AccumRetileAxis,
     pub id: usize,
     pub meta: NodeMeta,
@@ -954,7 +958,7 @@ impl BigAccumRetile {
         output_partial: EdgeID,
         output: EdgeID,
         rank: usize,
-        col_limit: usize,
+        retile_until: usize,
         axis: AccumRetileAxis,
     ) -> Self {
         Self {
@@ -963,7 +967,7 @@ impl BigAccumRetile {
             output_partial,
             output,
             rank,
-            col_limit,
+            retile_until,
             axis,
             id: next_id(),
             meta: NodeMeta::default(),
@@ -977,7 +981,7 @@ impl BigAccumRetile {
         output_partial: EdgeID,
         output: EdgeID,
         rank: usize,
-        col_limit: usize,
+        retile_until: usize,
         axis: AccumRetileAxis,
         tile_size: [SymTileDim; 2],
     ) -> Self {
@@ -987,7 +991,7 @@ impl BigAccumRetile {
             output_partial,
             output,
             rank,
-            col_limit,
+            retile_until,
             axis,
             id: next_id(),
             meta: NodeMeta::default(),
@@ -1138,6 +1142,11 @@ pub struct ParallelReorder {
     pub linear_to_blocked: bool,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub enum BufferizeAccumFn {
+    Sum, RetileRow, RetileCol,
+}
+
 #[derive(Debug, Clone)]
 pub struct Bufferize {
     pub data_inputs: Vec<EdgeID>,
@@ -1155,6 +1164,8 @@ pub struct Bufferize {
     pub evict_priority: Option<u8>,
     /// BSV `BufferizeConfig.accum_rank`: stop-token threshold for accum-fill (PMU).
     pub accum_rank: Option<u8>,
+    /// BSV `BufferizeConfig.accum_fn`: the function to use for accumulation.
+    pub accum_fn: Option<BufferizeAccumFn>,
     /// When `accum_rank` is set and this is true, the dim collapsed by the
     /// accumulator corresponds to a *logical* (t_st-level) dim — typically
     /// the `K_log` reduction inside `BinaryMapAccum` lowered via
@@ -1211,6 +1222,7 @@ impl Bufferize {
             tile_size: None,
             evict_priority: None,
             accum_rank: None,
+            accum_fn: None,
             accum_reduces_t_st_level: false,
             token_promotes_t_st_level: false,
             self_loop_repeat: 0,
@@ -1232,6 +1244,7 @@ impl Bufferize {
             token_outputs: vec![output],
             token_requests: vec![],
             data_outputs: vec![],
+            accum_fn: None,
             rank: rank,
             permute: Vec::new(),
             size: None,
@@ -1283,6 +1296,7 @@ impl Bufferize {
             retile: None,
             retile_tile_dims: None,
             parallel_reorder: None,
+            accum_fn: None,
         }
     }
 
@@ -1319,6 +1333,7 @@ impl Bufferize {
             retile: None,
             retile_tile_dims: None,
             parallel_reorder: None,
+            accum_fn: None,
         }
     }
 }
@@ -1791,6 +1806,65 @@ impl Flatten {
 
 impl Node for Flatten {
     impl_default_functions!(visit_flatten);
+
+    fn get_inputs(&self) -> Vec<EdgeID> {
+        vec![self.input]
+    }
+
+    fn get_outputs(&self) -> Vec<EdgeID> {
+        vec![self.output]
+    }
+
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.input, old_source, new_sources)
+    }
+
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.output, old_target, new_targets)
+    }
+
+    fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
+        self.tile_size.clone()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct FilterLastTile {
+    pub input: EdgeID,
+    pub output: EdgeID,
+    pub id: usize,
+    pub meta: NodeMeta,
+    pub tile_size: Option<[SymTileDim; 2]>,
+}
+
+impl FilterLastTile {
+    pub fn new(input: EdgeID, output: EdgeID) -> Self {
+        Self {
+            input,
+            output,
+            id: next_id(),
+            meta: NodeMeta::default(),
+            tile_size: None,
+        }
+    }
+
+    pub fn new_with_tile_size(
+        input: EdgeID,
+        output: EdgeID,
+        tile_size: [SymTileDim; 2],
+    ) -> Self {
+        Self {
+            input,
+            output,
+            id: next_id(),
+            meta: NodeMeta::default(),
+            tile_size: Some(tile_size),
+        }
+    }
+}
+
+impl Node for FilterLastTile {
+    impl_default_functions!(visit_filter_last_tile);
 
     fn get_inputs(&self) -> Vec<EdgeID> {
         vec![self.input]
@@ -2287,6 +2361,168 @@ impl Node for Parallelize {
         self.tile_size.clone()
     }
 }
+
+/// STeP-language `Parallelize` operator (protobuf `OpType::Parallelize`): round-robins each
+/// input tile across `outputs.len()` output lanes in row-major order over a `[rows, cols]`
+/// logical tile grid. Distinct from [`Parallelize`], which is a downtiler-internal adapter
+/// node ([`crate::hwsim::passes::downtiler::Downtiler::adapt_one_input`]'s physical-lane
+/// scatter) never meant to appear in the parsed input graph.
+#[derive(Debug, Clone)]
+pub struct StepParallelize {
+    pub input: EdgeID,
+    pub outputs: Vec<EdgeID>,
+    pub rank: usize,
+    pub id: usize,
+    pub meta: NodeMeta,
+    pub tile_size: Option<[SymTileDim; 2]>,
+    /// Logical-over-physical tile ratio per axis: `[rows, cols]` of the tile grid used by
+    /// DF [`Parallelize`](crate::hwsim::hwsim_df::operators::Parallelize) for stop-rank odometer.
+    /// Set by the downtiler (see `adapter_logical_over_physical_tile`).
+    pub logical_tile_size: Option<[SymTileDim; 2]>,
+    /// Per-output-lane hold count: how many times `st >= rank` must be observed while dwelling on
+    /// an output lane before advancing to the next one, one entry per `outputs` lane. `[1; N]`
+    /// (the default) switches lanes on every `st >= rank` tile, matching the old uniform
+    /// round-robin behavior.
+    pub switch_cycles: Vec<usize>,
+}
+
+impl StepParallelize {
+    pub fn new(input: EdgeID, outputs: Vec<EdgeID>, rank: usize, switch_cycles: Vec<usize>) -> Self {
+        Self {
+            input,
+            outputs,
+            rank,
+            id: next_id(),
+            meta: NodeMeta::default(),
+            tile_size: None,
+            logical_tile_size: None,
+            switch_cycles,
+        }
+    }
+
+    pub fn new_with_tile_size(
+        input: EdgeID,
+        outputs: Vec<EdgeID>,
+        rank: usize,
+        switch_cycles: Vec<usize>,
+        tile_size: [SymTileDim; 2],
+        logical_tile_size: Option<[SymTileDim; 2]>,
+    ) -> Self {
+        Self {
+            input,
+            outputs,
+            rank,
+            id: next_id(),
+            meta: NodeMeta::default(),
+            tile_size: Some(tile_size),
+            logical_tile_size,
+            switch_cycles,
+        }
+    }
+}
+
+impl Node for StepParallelize {
+    impl_default_functions!(visit_step_parallelize);
+
+    fn get_inputs(&self) -> Vec<EdgeID> {
+        vec![self.input]
+    }
+
+    fn get_outputs(&self) -> Vec<EdgeID> {
+        self.outputs.clone()
+    }
+
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.input, old_source, new_sources)
+    }
+
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
+        rewrite_vec!(self.outputs, old_target, new_targets)
+    }
+
+    fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
+        self.tile_size.clone()
+    }
+}
+
+
+#[derive(Debug, Clone)]
+pub struct StepDeparallelize {
+    pub input: Vec<EdgeID>,
+    pub outputs: EdgeID,
+    pub rank: usize,
+    pub id: usize,
+    pub meta: NodeMeta,
+    pub tile_size: Option<[SymTileDim; 2]>,
+    /// Logical-over-physical tile ratio per axis: `[rows, cols]` of the tile grid used by
+    /// DF [`Parallelize`](crate::hwsim::hwsim_df::operators::Parallelize) for stop-rank odometer.
+    /// Set by the downtiler (see `adapter_logical_over_physical_tile`).
+    pub logical_tile_size: Option<[SymTileDim; 2]>,
+    /// Per-input-lane hold count: how many `st >= rank` tiles must be forwarded from a lane before
+    /// advancing to the next one, one entry per `input` lane. `[1; N]` (the default) advances lanes
+    /// on every `st >= rank` tile, matching the old uniform round-robin behavior.
+    pub switch_cycles: Vec<usize>,
+}
+
+impl StepDeparallelize {
+    pub fn new(input: Vec<EdgeID>, outputs: EdgeID, rank: usize, switch_cycles: Vec<usize>) -> Self {
+        Self {
+            input,
+            outputs,
+            rank,
+            id: next_id(),
+            meta: NodeMeta::default(),
+            tile_size: None,
+            logical_tile_size: None,
+            switch_cycles,
+        }
+    }
+
+    pub fn new_with_tile_size(
+        input: Vec<EdgeID>,
+        outputs: EdgeID,
+        rank: usize,
+        switch_cycles: Vec<usize>,
+        tile_size: [SymTileDim; 2],
+        logical_tile_size: Option<[SymTileDim; 2]>,
+    ) -> Self {
+        Self {
+            input,
+            outputs,
+            rank,
+            id: next_id(),
+            meta: NodeMeta::default(),
+            tile_size: Some(tile_size),
+            logical_tile_size,
+            switch_cycles,
+        }
+    }
+}
+
+impl Node for StepDeparallelize {
+    impl_default_functions!(visit_step_deparallelize);
+
+    fn get_inputs(&self) -> Vec<EdgeID> {
+        self.input.clone()
+    }
+
+    fn get_outputs(&self) -> Vec<EdgeID> {
+        return vec![self.outputs]
+    }
+
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
+        return rewrite_vec!(self.input, old_source, new_sources)
+    }
+
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.outputs, old_target, new_targets)
+    }
+
+    fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
+        self.tile_size.clone()
+    }
+}
+
 
 #[derive(Debug, Clone)]
 pub struct Partition {
@@ -3121,6 +3357,7 @@ pub struct TiledRetileStreamify {
     pub filter_mask: Option<ChannelID>,
     pub id: usize,
     pub meta: NodeMeta,
+    pub num_entries: usize,
     pub tile_size: Option<[SymTileDim; 2]>,
 }
 
@@ -3129,6 +3366,7 @@ impl TiledRetileStreamify {
         input: EdgeID,
         output: EdgeID,
         split_row: bool,
+        num_entries: usize,
         filter_mask: Option<ChannelID>,
     ) -> Self {
         Self {
@@ -3139,6 +3377,7 @@ impl TiledRetileStreamify {
             id: next_id(),
             meta: NodeMeta::default(),
             tile_size: None,
+            num_entries
         }
     }
 
@@ -3146,6 +3385,7 @@ impl TiledRetileStreamify {
         input: EdgeID,
         output: EdgeID,
         split_row: bool,
+        num_entries: usize,
         filter_mask: Option<ChannelID>,
         tile_size: [SymTileDim; 2],
     ) -> Self {
@@ -3153,6 +3393,7 @@ impl TiledRetileStreamify {
             input,
             output,
             split_row,
+            num_entries,
             filter_mask,
             id: next_id(),
             meta: NodeMeta::default(),
@@ -4298,5 +4539,569 @@ impl Debug for Hypernode {
             self.get_inputs(),
             self.get_outputs()
         )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// KV-cache address generation, and the fused KV$ read/write mega-nodes that
+// `passes::contract_kv_cache` builds out of them.
+// ---------------------------------------------------------------------------
+
+/// Standalone node for `step_perf_ir_proto::CacheReadAddrGen` (previously embedded as a
+/// generic [`Map`] carrying [`crate::hwsim::graph::function::Operation::CacheReadAddrGen`]).
+///
+/// Walks the flattened KV-cache tensor's row for one request: given `idx` (which batch row)
+/// and `seq_len` (how many tiles are currently valid for that request), it conceptually emits
+/// one read address per cached tile: `idx * row_offset + i` for `i` in `0..seq_len`. See
+/// `step_tl/src/step_py/utility_ops.py::CacheReadAddrGen` and the golden implementation in
+/// `step_tl/step-perf/src/operator/flatmap.rs::CacheReadAddrGen` for the authoritative semantics
+/// (a Map-mul, Flatmap-counter, Map-add decomposition producing a ragged address stream).
+#[derive(Debug, Clone)]
+pub struct CacheReadAddrGen {
+    pub idx: EdgeID,
+    pub seq_len: EdgeID,
+    pub row_offset: u64,
+    pub output: EdgeID,
+    pub id: usize,
+    pub meta: NodeMeta,
+    pub tile_size: Option<[SymTileDim; 2]>,
+}
+
+impl CacheReadAddrGen {
+    pub fn new(idx: EdgeID, seq_len: EdgeID, row_offset: u64, output: EdgeID) -> Self {
+        Self {
+            idx,
+            seq_len,
+            row_offset,
+            output,
+            id: next_id(),
+            meta: NodeMeta::default(),
+            tile_size: None,
+        }
+    }
+
+    pub fn new_with_tile_size(
+        idx: EdgeID,
+        seq_len: EdgeID,
+        row_offset: u64,
+        output: EdgeID,
+        tile_size: [SymTileDim; 2],
+    ) -> Self {
+        Self {
+            idx,
+            seq_len,
+            row_offset,
+            output,
+            id: next_id(),
+            meta: NodeMeta::default(),
+            tile_size: Some(tile_size),
+        }
+    }
+}
+
+impl Node for CacheReadAddrGen {
+    impl_default_functions!(visit_cache_read_addr_gen);
+
+    fn get_inputs(&self) -> Vec<EdgeID> {
+        vec![self.idx, self.seq_len]
+    }
+
+    fn get_outputs(&self) -> Vec<EdgeID> {
+        vec![self.output]
+    }
+
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.idx, old_source, new_sources)
+            || rewrite_port!(self.seq_len, old_source, new_sources)
+    }
+
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.output, old_target, new_targets)
+    }
+
+    fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
+        self.tile_size.clone()
+    }
+}
+
+/// Standalone node for the `CacheWriteAddrGen` `BinaryMap` function (previously embedded as a
+/// generic [`Map`] carrying [`crate::hwsim::graph::function::Operation::CacheWriteAddrGen`]).
+///
+/// Same `idx` / `seq_len` / `row_offset` operands as [`CacheReadAddrGen`], but computes a single
+/// write address (the last valid tile position, `idx * row_offset + (seq_len - 1)`) rather than a
+/// ragged run — see `step_tl/end_to_end/attention/flashattn.py`'s `k_cache_write_back_addr`.
+#[derive(Debug, Clone)]
+pub struct CacheWriteAddrGen {
+    pub idx: EdgeID,
+    pub seq_len: EdgeID,
+    pub row_offset: u64,
+    pub output: EdgeID,
+    pub id: usize,
+    pub meta: NodeMeta,
+    pub tile_size: Option<[SymTileDim; 2]>,
+}
+
+impl CacheWriteAddrGen {
+    pub fn new(idx: EdgeID, seq_len: EdgeID, row_offset: u64, output: EdgeID) -> Self {
+        Self {
+            idx,
+            seq_len,
+            row_offset,
+            output,
+            id: next_id(),
+            meta: NodeMeta::default(),
+            tile_size: None,
+        }
+    }
+
+    pub fn new_with_tile_size(
+        idx: EdgeID,
+        seq_len: EdgeID,
+        row_offset: u64,
+        output: EdgeID,
+        tile_size: [SymTileDim; 2],
+    ) -> Self {
+        Self {
+            idx,
+            seq_len,
+            row_offset,
+            output,
+            id: next_id(),
+            meta: NodeMeta::default(),
+            tile_size: Some(tile_size),
+        }
+    }
+}
+
+impl Node for CacheWriteAddrGen {
+    impl_default_functions!(visit_cache_write_addr_gen);
+
+    fn get_inputs(&self) -> Vec<EdgeID> {
+        vec![self.idx, self.seq_len]
+    }
+
+    fn get_outputs(&self) -> Vec<EdgeID> {
+        vec![self.output]
+    }
+
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.idx, old_source, new_sources)
+            || rewrite_port!(self.seq_len, old_source, new_sources)
+    }
+
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.output, old_target, new_targets)
+    }
+
+    fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
+        self.tile_size.clone()
+    }
+}
+
+/// Fused "KV$read" mega-node: a [`CacheReadAddrGen`] whose output feeds directly into an
+/// [`AddressReaderRef`] (the node the parser currently builds for `RandomOffChipLoad`).
+/// Built by `passes::contract_kv_cache::ContractKvReads`.
+///
+/// Carries `idx` / `seq_len` / `row_offset` (the address-generation inputs) plus every
+/// `AddressReaderRef` field *except* its `input`, since the read address is now generated
+/// internally instead of arriving on a wire.
+#[derive(Clone)]
+pub struct KvCacheRead {
+    // --- CacheReadAddrGen side ---
+    pub idx: EdgeID,
+    pub seq_len: EdgeID,
+    pub row_offset: u64,
+    // --- RandomOffChipLoad (AddressReaderRef) side, minus its `input` (now internal) ---
+    pub output: EdgeID,
+    pub id: usize,
+    pub meta: NodeMeta,
+    pub file_path_id: usize,
+    pub tile_size: Option<[SymTileDim; 2]>,
+    pub transposed_read: bool,
+    pub tensor_shape_tiled: Vec<SymTileDim>,
+    pub out_shape_tiled: Vec<SymTileDim>,
+    pub stride_tiled: Vec<SymTileDim>,
+    pub dtype: Scalar,
+    pub trigger_rank: usize,
+    pub par_offset: usize,
+}
+
+impl KvCacheRead {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        idx: EdgeID,
+        seq_len: EdgeID,
+        row_offset: u64,
+        output: EdgeID,
+        file_path_id: usize,
+        tile_size: Option<[SymTileDim; 2]>,
+        transposed_read: bool,
+        tensor_shape_tiled: Vec<SymTileDim>,
+        out_shape_tiled: Vec<SymTileDim>,
+        stride_tiled: Vec<SymTileDim>,
+        dtype: Scalar,
+        trigger_rank: usize,
+        par_offset: usize,
+    ) -> Self {
+        Self {
+            idx,
+            seq_len,
+            row_offset,
+            output,
+            id: next_id(),
+            meta: NodeMeta::default(),
+            file_path_id,
+            tile_size,
+            transposed_read,
+            tensor_shape_tiled,
+            out_shape_tiled,
+            stride_tiled,
+            dtype,
+            trigger_rank,
+            par_offset,
+        }
+    }
+}
+
+impl Node for KvCacheRead {
+    impl_default_functions!(visit_kv_cache_read);
+
+    fn get_inputs(&self) -> Vec<EdgeID> {
+        vec![self.idx, self.seq_len]
+    }
+
+    fn get_outputs(&self) -> Vec<EdgeID> {
+        vec![self.output]
+    }
+
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.idx, old_source, new_sources)
+            || rewrite_port!(self.seq_len, old_source, new_sources)
+    }
+
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.output, old_target, new_targets)
+    }
+
+    fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
+        self.tile_size.clone()
+    }
+}
+
+impl Debug for KvCacheRead {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "KV$read {{ idx: {:?}, seq_len: {:?}, row_offset: {}, output: {:?}, id: {}, \
+             file_path_id: {}, tile_size: {:?}, transposed_read: {}, \
+             tensor_shape_tiled: {:?}, out_shape_tiled: {:?}, trigger_rank: {} }}",
+            self.idx,
+            self.seq_len,
+            self.row_offset,
+            self.output,
+            self.id,
+            self.file_path_id,
+            self.tile_size,
+            self.transposed_read,
+            self.tensor_shape_tiled,
+            self.out_shape_tiled,
+            self.trigger_rank
+        )
+    }
+}
+
+/// Row-wise append: appends the first row of `vector` into `tensor` at the row
+/// index carried by `index`.
+#[derive(Debug, Clone)]
+pub struct RowWiseAppend {
+    pub tensor: EdgeID,
+    pub vector: EdgeID,
+    pub index: EdgeID,
+    pub output: EdgeID,
+    pub id: usize,
+    pub meta: NodeMeta,
+    pub tile_size: Option<[SymTileDim; 2]>,
+}
+
+impl RowWiseAppend {
+    pub fn new(tensor: EdgeID, vector: EdgeID, index: EdgeID, output: EdgeID) -> Self {
+        Self {
+            tensor,
+            vector,
+            index,
+            output,
+            id: next_id(),
+            meta: NodeMeta::default(),
+            tile_size: None,
+        }
+    }
+
+    pub fn new_with_tile_size(
+        tensor: EdgeID,
+        vector: EdgeID,
+        index: EdgeID,
+        output: EdgeID,
+        tile_size: [SymTileDim; 2],
+    ) -> Self {
+        Self {
+            tensor,
+            vector,
+            index,
+            output,
+            id: next_id(),
+            meta: NodeMeta::default(),
+            tile_size: Some(tile_size),
+        }
+    }
+}
+
+impl Node for RowWiseAppend {
+    impl_default_functions!(visit_row_wise_append);
+
+    fn get_inputs(&self) -> Vec<EdgeID> {
+        vec![self.tensor, self.vector, self.index]
+    }
+
+    fn get_outputs(&self) -> Vec<EdgeID> {
+        vec![self.output]
+    }
+
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.tensor, old_source, new_sources)
+            || rewrite_port!(self.vector, old_source, new_sources)
+            || rewrite_port!(self.index, old_source, new_sources)
+    }
+
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.output, old_target, new_targets)
+    }
+
+    fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
+        self.tile_size.clone()
+    }
+}
+
+/// Column-wise append: appends the first row of `vector` into `tensor` at the
+/// column index carried by `index`.
+#[derive(Debug, Clone)]
+pub struct ColWiseAppend {
+    pub tensor: EdgeID,
+    pub vector: EdgeID,
+    pub index: EdgeID,
+    pub output: EdgeID,
+    pub id: usize,
+    pub meta: NodeMeta,
+    pub tile_size: Option<[SymTileDim; 2]>,
+}
+
+impl ColWiseAppend {
+    pub fn new(tensor: EdgeID, vector: EdgeID, index: EdgeID, output: EdgeID) -> Self {
+        Self {
+            tensor,
+            vector,
+            index,
+            output,
+            id: next_id(),
+            meta: NodeMeta::default(),
+            tile_size: None,
+        }
+    }
+
+    pub fn new_with_tile_size(
+        tensor: EdgeID,
+        vector: EdgeID,
+        index: EdgeID,
+        output: EdgeID,
+        tile_size: [SymTileDim; 2],
+    ) -> Self {
+        Self {
+            tensor,
+            vector,
+            index,
+            output,
+            id: next_id(),
+            meta: NodeMeta::default(),
+            tile_size: Some(tile_size),
+        }
+    }
+}
+
+impl Node for ColWiseAppend {
+    impl_default_functions!(visit_col_wise_append);
+
+    fn get_inputs(&self) -> Vec<EdgeID> {
+        vec![self.tensor, self.vector, self.index]
+    }
+
+    fn get_outputs(&self) -> Vec<EdgeID> {
+        vec![self.output]
+    }
+
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.tensor, old_source, new_sources)
+            || rewrite_port!(self.vector, old_source, new_sources)
+            || rewrite_port!(self.index, old_source, new_sources)
+    }
+
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.output, old_target, new_targets)
+    }
+
+    fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
+        self.tile_size.clone()
+    }
+}
+
+/// Fused "KV$write" mega-node: a [`CacheWriteAddrGen`] whose output feeds a [`RepeatStatic`]
+/// (replicating the single write address across `repeat_count` head-copies of the write data),
+/// whose output in turn feeds the `waddr` port of a [`RandomAddressWriter`] (the node the parser
+/// builds for `RandomOffChipStore`). Built by `passes::contract_kv_cache::ContractKvWrites`.
+///
+/// Carries `idx` / `seq_len` / `row_offset` (address generation), `repeat_count` (from
+/// `RepeatStatic`), and every `RandomAddressWriter` field except its `waddr` input slot (now
+/// internal) — `wdata` remains an external input.
+#[derive(Clone)]
+pub struct KvCacheWrite {
+    // --- CacheWriteAddrGen side ---
+    pub idx: EdgeID,
+    pub seq_len: EdgeID,
+    pub row_offset: u64,
+    // --- RepeatStatic side ---
+    pub repeat_count: usize,
+    // --- RandomOffChipStore (RandomAddressWriter) side, minus its waddr input (now internal) ---
+    pub wdata: EdgeID,
+    pub id: usize,
+    pub meta: NodeMeta,
+    pub file_path_id: usize,
+    pub tile_size: Option<[SymTileDim; 2]>,
+    pub tensor_shape_tiled: Vec<SymTileDim>,
+    pub base_addr_byte: usize,
+    pub dtype: Scalar,
+    pub scale_row: Option<usize>,
+    pub scale_col: Option<usize>,
+}
+
+impl KvCacheWrite {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        idx: EdgeID,
+        seq_len: EdgeID,
+        row_offset: u64,
+        repeat_count: usize,
+        wdata: EdgeID,
+        file_path_id: usize,
+        tile_size: Option<[SymTileDim; 2]>,
+        tensor_shape_tiled: Vec<SymTileDim>,
+        base_addr_byte: usize,
+        dtype: Scalar,
+        scale_row: Option<usize>,
+        scale_col: Option<usize>,
+    ) -> Self {
+        Self {
+            idx,
+            seq_len,
+            row_offset,
+            repeat_count,
+            wdata,
+            id: next_id(),
+            meta: NodeMeta::default(),
+            file_path_id,
+            tile_size,
+            tensor_shape_tiled,
+            base_addr_byte,
+            dtype,
+            scale_row,
+            scale_col,
+        }
+    }
+}
+
+impl Node for KvCacheWrite {
+    impl_default_functions!(visit_kv_cache_write);
+
+    fn get_inputs(&self) -> Vec<EdgeID> {
+        vec![self.idx, self.seq_len, self.wdata]
+    }
+
+    fn get_outputs(&self) -> Vec<EdgeID> {
+        vec![]
+    }
+
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.idx, old_source, new_sources)
+            || rewrite_port!(self.seq_len, old_source, new_sources)
+            || rewrite_port!(self.wdata, old_source, new_sources)
+    }
+
+    fn rewrite_target(&mut self, _old_target: EdgeID, _new_targets: Vec<EdgeID>) -> bool {
+        false
+    }
+
+    fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
+        self.tile_size.clone()
+    }
+}
+
+impl Debug for KvCacheWrite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "KV$write {{ idx: {:?}, seq_len: {:?}, row_offset: {}, repeat_count: {}, \
+             wdata: {:?}, id: {}, file_path_id: {}, tile_size: {:?}, \
+             tensor_shape_tiled: {:?}, base_addr_byte: {} }}",
+            self.idx,
+            self.seq_len,
+            self.row_offset,
+            self.repeat_count,
+            self.wdata,
+            self.id,
+            self.file_path_id,
+            self.tile_size,
+            self.tensor_shape_tiled,
+            self.base_addr_byte
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_filter_last_tile_node_creation() {
+        let input_id = ChannelID::new();
+        let output_id = ChannelID::new();
+
+        // Test basic construction
+        let node = FilterLastTile::new(input_id, output_id);
+        assert_eq!(node.get_inputs(), vec![input_id]);
+        assert_eq!(node.get_outputs(), vec![output_id]);
+        assert_eq!(node.get_id(), node.id);
+        assert_eq!(node.get_meta(), &node.meta);
+
+        // Test with tile size
+        let tile_size = [SymTileDim::Static(4), SymTileDim::Static(4)];
+        let node_with_tile = FilterLastTile::new_with_tile_size(input_id, output_id, tile_size.clone());
+        assert_eq!(node_with_tile.get_tile_size(), Some(tile_size));
+        assert_eq!(node_with_tile.get_inputs(), vec![input_id]);
+        assert_eq!(node_with_tile.get_outputs(), vec![output_id]);
+
+        // Test rewrite_source
+        let mut node_mut = FilterLastTile::new(input_id, output_id);
+        let new_input_id = ChannelID::new();
+        assert!(node_mut.rewrite_source(input_id, vec![new_input_id]));
+        assert_eq!(node_mut.input, new_input_id);
+
+        // Test rewrite_target
+        let mut node_mut2 = FilterLastTile::new(input_id, output_id);
+        let new_output_id = ChannelID::new();
+        assert!(node_mut2.rewrite_target(output_id, vec![new_output_id]));
+        assert_eq!(node_mut2.output, new_output_id);
+
+        // Test clone_box
+        let node_orig = FilterLastTile::new(input_id, output_id);
+        let cloned = node_orig.clone_box();
+        assert_eq!(cloned.get_inputs(), vec![input_id]);
+        assert_eq!(cloned.get_outputs(), vec![output_id]);
     }
 }
