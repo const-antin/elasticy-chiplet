@@ -47,6 +47,7 @@ impl NodeTypeVisitor {
             | Operation::Modulo(..)
             | Operation::MaskRow(..)
             | Operation::RowWiseSum(..)
+            | Operation::RowWiseMax(..)
             | Operation::Rsqrt(..)
             | Operation::Silu(_)
             | Operation::IsEqual(_, _)
@@ -179,6 +180,10 @@ impl NodeVisitor for NodeTypeVisitor {
     }
 
     fn visit_filter(&mut self, _node: &nodes::Filter) -> Box<dyn Any> {
+        Box::new(NodeType::Meta)
+    }
+
+    fn visit_select(&mut self, _node: &nodes::Select) -> Box<dyn Any> {
         Box::new(NodeType::Meta)
     }
 

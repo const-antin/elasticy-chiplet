@@ -40,6 +40,25 @@ fn bsv_bool(b: bool) -> String { if b { "True".into() } else { "False".into() } 
 fn bsv_maybe_u32(x: Option<u32>) -> String { match x { Some(v)=>format!("tagged Valid {}", bsv_u32(v)), None=>"tagged Invalid".into() } }
 fn bsv_list(items: &[String]) -> String { items.iter().rev().fold("Nil".to_string(), |acc,s| format!("Cons({}, {})", s, acc)) }
 
+/// A real BSV `Tile` (`Bit#(256)`, a 4x4 grid of 16-bit lanes per
+/// `Parameters::TILE_SIZE`/`SCALAR_C`) as a hex literal, from
+/// `codegen_config::tile_to_bf16_lanes`'s row-major per-lane bits (first
+/// lane = most significant, an arbitrary but self-consistent convention —
+/// nothing pre-existing to match, since no BSV codegen has embedded a full
+/// `Tile` constant before this).
+fn bsv_tile_from_lanes(lanes: &[u16]) -> String {
+    const TILE_LANES: usize = 16;
+    assert!(
+        lanes.len() <= TILE_LANES,
+        "Tile init has {} lanes but a hardware Tile only holds {}",
+        lanes.len(), TILE_LANES
+    );
+    let mut padded = lanes.to_vec();
+    padded.resize(TILE_LANES, 0);
+    let hex: String = padded.iter().map(|v| format!("{:04x}", v)).collect();
+    format!("256'h{}", hex)
+}
+
 fn emit_vec_from_list_pad_helper(pkg: &mut String) {
     pkg.push_str(
         "function Vector#(n, t) vecFromListPad(List#(t) xs, t pad)\n\
@@ -178,10 +197,21 @@ fn emit_meta_union(meta: &MetaCfg) -> (String, bool) {
             format!("tagged Valid (tagged Tag_FlatMap FlatMapConfig {{ input_idx: vecFromListPad({}, tagged Invalid), output_idx: vecFromListPad({}, tagged Invalid), rank: {} }})",
                 in_lst, out_lst, bsv_u32(*rank))
         }
-        MetaCfg::FilterMeta{input_idx, output_idx} => {
-            let in_lst = bsv_list(&input_idx.iter().map(|o| bsv_maybe_u32(*o)).collect::<Vec<_>>());
-            format!("tagged Valid (tagged Tag_Filter FilterConfig {{ input_idx: vecFromListPad({}, tagged Invalid), output_idx: {} }})",
-                in_lst, bsv_i32(*output_idx))
+        MetaCfg::FilterMeta{input_idx, output_idx, scan_predicate} => {
+            let (inclusive, tc) = scan_predicate.unwrap_or_else(|| panic!(
+                "PackedConfigs.bsv: generic (non-Scan) Filter has no real BSV FilterConfig \
+                 shape yet -- only the Scan-loop keep/drop predicate (nodes::Filter::\
+                 new_with_scan_predicate) is supported"
+            ));
+            let data_idx = input_idx.get(0).copied().flatten().unwrap_or(0);
+            let ctr_idx = input_idx.get(1).copied().flatten().unwrap_or(0);
+            format!("tagged Valid (tagged Tag_Filter FilterConfig {{ data_input_idx: {}, ctr_input_idx: {}, output_idx: {}, inclusive: {}, tc: {} }})",
+                bsv_u32(data_idx), bsv_u32(ctr_idx), bsv_i32(*output_idx), bsv_bool(inclusive), bsv_u32(tc as u32))
+        }
+        MetaCfg::SelectMeta{trigger_input_idx, feedback_input_idx, output_idx, ctr_max, init_tile_lanes, init_st, init_t_st} => {
+            format!("tagged Valid (tagged Tag_Select SelectConfig {{ trigger_input_idx: {}, feedback_input_idx: {}, output_idx: {}, ctr_max: {}, init_data: {}, init_st: {}, init_t_st: {} }})",
+                bsv_i32(*trigger_input_idx), bsv_i32(*feedback_input_idx), bsv_i32(*output_idx), bsv_u32(*ctr_max),
+                bsv_tile_from_lanes(init_tile_lanes), bsv_u32(*init_st as u32), bsv_u32(*init_t_st as u32))
         }
         MetaCfg::RotateMeta{input_idx, output_idx, reset_rank: _} => {
             let out_lst = bsv_list(&output_idx.iter().map(|o| bsv_u32(o.unwrap_or(0))).collect::<Vec<_>>());
@@ -260,9 +290,10 @@ fn emit_compute_union(c: &ComputeCfg) -> String {
     match c {
         ComputeCfg::UnaryMap{opc_tok,input_idx,output_idx, constant} =>
             format!("tagged Valid (tagged Tag_UnaryMap UnaryMapConfig {{ input_idx: {}, output_idx: {} }})", bsv_i32(*input_idx), bsv_i32(*output_idx)),
-        ComputeCfg::BinaryMap{opc_tok,input_idx,output_idx} => {
+        ComputeCfg::BinaryMap{opc_tok,input_idx,output_idx,tokens_from_input_1} => {
             let lst = bsv_list(&[bsv_i32(input_idx[0]), bsv_i32(input_idx[1])]);
-            format!("tagged Valid (tagged Tag_BinaryMap BinaryMapConfig {{ opc: {}, input_idx: vecFromListPad({}, 0), output_idx: {} }})", opc_tok, lst, bsv_i32(*output_idx))
+            format!("tagged Valid (tagged Tag_BinaryMap BinaryMapConfig {{ opc: {}, input_idx: vecFromListPad({}, 0), output_idx: {}, tokens_from_input_1: {} }})",
+                opc_tok, lst, bsv_i32(*output_idx), bsv_bool(*tokens_from_input_1))
         }
         ComputeCfg::Accum{opc_tok,rank,input_idx,output_idx} =>
             format!("tagged Valid (tagged Tag_Accum AccumulateConfig {{ opc: {}, rank: {}, init: 0, input_idx: {}, output_idx: {} }})",
@@ -402,6 +433,7 @@ impl ConvertPackedToDynamicBluespecPass {
         || n.as_any().downcast_ref::<nodes::ExpandRef>().is_some()
         || n.as_any().downcast_ref::<nodes::FlatMap>().is_some()
         || n.as_any().downcast_ref::<nodes::Filter>().is_some()
+        || n.as_any().downcast_ref::<nodes::Select>().is_some()
         || n.as_any().downcast_ref::<nodes::Rotate>().is_some()
         || n.as_any().downcast_ref::<nodes::Streamify>().is_some()
         || n.as_any().downcast_ref::<nodes::Parallelize>().is_some()

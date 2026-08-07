@@ -441,6 +441,7 @@ fn operation_label(op: &Operation) -> &'static str {
         Operation::Matmul(_, _) => "Matmul",
         Operation::MatmulT(_, _) => "MatmulT",
         Operation::RowWiseSum(_) => "RowWiseSum",
+        Operation::RowWiseMax(_) => "RowWiseMax",
         Operation::Rsqrt(_) => "Rsqrt",
         Operation::IsEqual(_, _) => "IsEqual",
         Operation::MaskRow(_) => "MaskRow",
@@ -1311,55 +1312,73 @@ pub fn attach_prepack_df_simulation<'a>(
         }
 
         if let Some(s) = n.as_any().downcast_ref::<GraphSelect>() {
+            let trig = dam_of(&slots, s.trigger);
             let df = dam_of(&slots, s.feedback_input);
             let o = dam_of(&slots, s.output);
             df_nodes.push(json!({
                 "graph_node_id": id,
                 "operator": "Select",
                 "has_init": s.init.is_some(),
-                "in_channels": [df],
+                "in_channels": [trig, df],
                 "out_channels": [o],
             }));
             // `init` is a static parameter, not a channel — convert its IR
             // `Tile` (first scalar, if any) to the df-sim placeholder `Tile`.
-            let init = s.init.as_ref().map(|i| {
-                let data = i
-                    .tile
-                    .data
-                    .first()
-                    .and_then(|row| row.first())
-                    .map(|&scalar| tiled_reshape_pad_tile(Some(scalar)).data)
-                    .unwrap_or(0u128);
-                TaggedTile {
-                    tile: Tile { data },
-                    st: i.st,
-                    t_st: i.t_st,
-                }
-            });
+            // Always required now (Select's own step 0 always emits it,
+            // driven by `trigger`, never `Option`-gated) -- default to a
+            // zero tile if the parser hasn't populated a real one yet.
+            let init = s
+                .init
+                .as_ref()
+                .map(|i| {
+                    let data = i
+                        .tile
+                        .data
+                        .first()
+                        .and_then(|row| row.first())
+                        .map(|&scalar| tiled_reshape_pad_tile(Some(scalar)).data)
+                        .unwrap_or(0u128);
+                    TaggedTile {
+                        tile: Tile { data },
+                        st: i.st,
+                        t_st: i.t_st,
+                    }
+                })
+                .unwrap_or_default();
+            let rcv_trigger = take_recv(&mut slots, s.trigger)?;
             let rcv_feedback = take_recv(&mut slots, s.feedback_input)?;
             let snd = take_send(&mut slots, s.output)?;
-            program_builder.add_child(DfSelect::new(s.ctr_max, init, rcv_feedback, snd));
+            program_builder.add_child(DfSelect::new(s.ctr_max, init, rcv_trigger, rcv_feedback, snd));
             continue;
         }
 
         if let Some(c) = n.as_any().downcast_ref::<GraphCounter>() {
-            if c.input.is_some() {
-                return Err(PrepackDfSimError::UnsupportedTopology {
-                    node_type: "Counter",
-                    node_id: id,
-                    inputs: inps.len(),
-                    outputs: outs.len(),
-                });
-            }
             let o = dam_of(&slots, c.output);
-            df_nodes.push(json!({
-                "graph_node_id": id,
-                "operator": "Counter",
-                "in_channels": [],
-                "out_channels": [o],
-            }));
-            let snd = take_send(&mut slots, c.output)?;
-            program_builder.add_child(DfCounter::new(c.max, snd));
+            match c.input {
+                None => {
+                    df_nodes.push(json!({
+                        "graph_node_id": id,
+                        "operator": "Counter",
+                        "in_channels": [],
+                        "out_channels": [o],
+                    }));
+                    let snd = take_send(&mut slots, c.output)?;
+                    program_builder.add_child(DfCounter::new(c.max, snd));
+                }
+                Some(trigger_edge) => {
+                    let trig = dam_of(&slots, trigger_edge);
+                    df_nodes.push(json!({
+                        "graph_node_id": id,
+                        "operator": "Counter",
+                        "triggered": true,
+                        "in_channels": [trig],
+                        "out_channels": [o],
+                    }));
+                    let rcv_trigger = take_recv(&mut slots, trigger_edge)?;
+                    let snd = take_send(&mut slots, c.output)?;
+                    program_builder.add_child(DfCounter::new_triggered(c.max, rcv_trigger, snd));
+                }
+            }
             continue;
         }
 

@@ -1024,6 +1024,27 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         Box::new(result)
     }
 
+    /// `Filter` is normally only ever produced BY `visit_scan`'s own
+    /// lowering (`result.push`-ed directly, already at the downtiled
+    /// shape, never re-visited). This handles it as a standalone
+    /// pre-downtile node too -- e.g. for keeping an external stream
+    /// aligned with a `Scan`'s own filtered `prior`/`next` outputs when
+    /// cascading a second computation off of them. The keep/drop
+    /// predicate itself (`scan_predicate`) doesn't depend on tile shape,
+    /// so this is a plain pass-through/retile, identical in shape to
+    /// `visit_broadcast`.
+    fn visit_filter(&mut self, node: &nodes::Filter) -> Box<dyn std::any::Any> {
+        let ts = node.get_tile_size()
+            .unwrap_or([SymTileDim::Static(1), SymTileDim::Static(1)]);
+        let (ctx, mut result) = self.begin_visit(node, ts);
+        for par_idx in 0..ctx.pf {
+            let mut copy = node.clone();
+            ctx.wire_copy(&mut copy, par_idx);
+            result.push(Box::new(copy) as Box<dyn Node>);
+        }
+        Box::new(result)
+    }
+
     fn visit_bufferize(&mut self, node: &nodes::Bufferize) -> Box<dyn std::any::Any> {
         let new_dim = self.scale_shape(&node.get_tile_size().unwrap());
         let cropped = Downtiler::crop_shape(&new_dim);
@@ -1199,6 +1220,70 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                         TypelessFunction {
                             operations: vec![(
                                 Operation::RowWiseSum(BaseOp::Variable(0, ValueType::Float)),
+                                vec![0],
+                            )],
+                            n_inputs: 1,
+                            n_outputs: 1,
+                        },
+                        Downtiler::crop_shape(&par_new_dim),
+                    );
+
+                    result.push(Box::new(accum_tiles) as Box<dyn Node>);
+                    result.push(Box::new(repeat_1_tiles) as Box<dyn Node>);
+                    result.push(Box::new(accum_within_tile) as Box<dyn Node>);
+                }
+                return Box::new(result);
+            }
+            // Mirrors `Operation::RowWiseSum` exactly (same multi-physical-tile
+            // splitting: reduce across row-tiles via `Accum`, then reduce within
+            // the last tile via a `Map`) with `Add` replaced by `Max` -- this is
+            // the rowwise-max online-softmax needs (`m_ij = rowmax(S_ij)`).
+            Operation::RowWiseMax(_) => {
+                for par_idx in 0..ctx.pf {
+                    let mut par_node = node.clone();
+                    ctx.wire_copy(&mut par_node, par_idx);
+                    let par_new_dim = self.scale_shape(&par_node.get_tile_size().unwrap());
+
+                    let reduce_tiles = ChannelID::new();
+                    let accum_tiles = nodes::Accum::new_with_tile_size(
+                        vec![par_node.inputs[0]],
+                        reduce_tiles,
+                        TypelessFunction {
+                            operations: vec![(
+                                Operation::Max(
+                                    BaseOp::Variable(0, ValueType::Float),
+                                    BaseOp::Variable(1, ValueType::Float),
+                                ),
+                                vec![0],
+                            )],
+                            n_inputs: 2,
+                            n_outputs: 1,
+                        },
+                        1,
+                        Scalar::FP32(0.0),
+                        Downtiler::crop_shape(&par_new_dim),
+                    );
+
+                    let row_outer = &par_new_dim[par_new_dim.len() - 3];
+                    let row_repeat = match row_outer {
+                        SymTileDim::Static(v) => *v,
+                        SymTileDim::Dynamic(_) => panic!(
+                            "RowWiseMax downtiling requires static row_outer, got {:?}",
+                            row_outer
+                        ),
+                    };
+                    let repeat_tiles_out = ChannelID::new();
+                    let repeat_1_tiles = nodes::RepeatStatic::new_with_tile_size(
+                        reduce_tiles, row_repeat, repeat_tiles_out,
+                        Downtiler::crop_shape(&par_new_dim),
+                    );
+
+                    let accum_within_tile = nodes::Map::new_with_tile_size(
+                        vec![repeat_tiles_out],
+                        par_node.output,
+                        TypelessFunction {
+                            operations: vec![(
+                                Operation::RowWiseMax(BaseOp::Variable(0, ValueType::Float)),
                                 vec![0],
                             )],
                             n_inputs: 1,
@@ -1878,10 +1963,29 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             tile_size.clone(),
         )));
 
+        // Select's own step-0 trigger (see Select.bsv / hwsim-df's
+        // select.rs module docs for the full design): a single Scan node
+        // here always means exactly one invocation, so this is a trivial,
+        // internally-synthesized "emit one tile then End" source (a
+        // `Counter` with max=1, reusing its existing pure-source mode) --
+        // that's definitionally the same thing as "this is the (only,
+        // therefore final) invocation." A cascaded/repeated Scan (driven
+        // by a real outer-loop trigger instead) is a graph-construction
+        // choice made by whatever builds the surrounding graph, not
+        // something this lowering needs to special-case.
+        let select_trigger = ChannelID::new();
+        result.push(Box::new(nodes::Counter::new_with_tile_size(
+            None,
+            select_trigger,
+            1,
+            tile_size.clone(),
+        )));
+
         let select_out = ChannelID::new();
         let feedback = ChannelID::new();
         result.push(Box::new(nodes::Select::new_with_tile_size(
             node.loop_init.clone(),
+            select_trigger,
             feedback,
             select_out,
             node.rank,

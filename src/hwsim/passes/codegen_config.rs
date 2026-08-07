@@ -9,7 +9,41 @@ use crate::hwsim::graph::function::TypelessFunction;
 use crate::hwsim::{
     graph::tile::SymTileDim,
     graph::{nodes, nodes::Node},
+    scalar::Scalar,
+    types::Tile,
 };
+
+/// Bits of a single IR `Scalar` as they'd sit in one 16-bit lane of a real
+/// BSV `Tile` (`Bit#(16)` per `Parameters::SCALAR_C`). Floats go through the
+/// same round-to-nearest-even bf16 downcast as `UnaryMapConfig`'s constant
+/// operand (`bsv_bf16` in `packed_codegen.rs`); integers are truncated to
+/// their low 16 bits, matching how index-like values (e.g. `Counter`'s own
+/// output) are already packed elsewhere -- not reinterpreted as bf16, since
+/// nothing here claims they're meant to be read as floats.
+pub fn scalar_to_bf16_bits(s: &Scalar) -> u16 {
+    match s {
+        Scalar::FP32(v) => {
+            let bits = v.to_bits();
+            let exp = (bits >> 23) & 0xff;
+            let mant = bits & 0x007f_ffff;
+            if exp == 0xff {
+                let sign = ((bits >> 31) as u16) << 15;
+                if mant != 0 { sign | 0x7fc0 } else { sign | 0x7f80 }
+            } else {
+                (bits.wrapping_add(0x0000_8000) >> 16) as u16
+            }
+        }
+        Scalar::U32(v) => *v as u16,
+        Scalar::U64(v) => *v as u16,
+        Scalar::I32(v) => *v as u16,
+    }
+}
+
+/// Flattens a `Tile` (row-major) into its per-lane 16-bit values, for
+/// embedding as a BSV `Tile` (`Bit#(256)`) literal — see `scalar_to_bf16_bits`.
+pub fn tile_to_bf16_lanes(t: &Tile) -> Vec<u16> {
+    t.data.iter().flat_map(|row| row.iter().map(scalar_to_bf16_bits)).collect()
+}
 
 // -------------------- Meta CFG --------------------
 #[derive(Clone, Debug)]
@@ -39,7 +73,15 @@ pub enum MetaCfg {
     Enumerate   { input_idx: Vec<Option<u32>>, output_idx: Vec<Option<u32>>, rank: u32 },
     ExpandRefMeta { input_idx: i32, ref_idx: i32, output_idx: i32, expand_rank: u32 },
     FlatMapMeta { input_idx: Vec<Option<u32>>, output_idx: Vec<Option<u32>>, rank: u32 },
-    FilterMeta  { input_idx: Vec<Option<u32>>, output_idx: i32 },
+    FilterMeta  { input_idx: Vec<Option<u32>>, output_idx: i32, scan_predicate: Option<(bool, usize)> },
+    /// `Scan`-loop feedback register (`nodes::Select`). `init_tile_lanes`/
+    /// `init_st`/`init_t_st` come from `SelectInit` (a config parameter, not
+    /// an input edge -- `Select` has no upstream producer to ask for it).
+    /// `init_tile_lanes` is row-major per-lane bits, see `tile_to_bf16_lanes`.
+    /// `trigger_input_idx` is the SAME trigger stream that restarts
+    /// `Counter` (see `MetaCfg::Counter`'s `input_idx`) -- step 0 of every
+    /// invocation reads it, never `feedback_input_idx`.
+    SelectMeta  { trigger_input_idx: i32, feedback_input_idx: i32, output_idx: i32, ctr_max: u32, init_tile_lanes: Vec<u16>, init_st: u8, init_t_st: u8 },
     RotateMeta  { input_idx: i32, output_idx: Vec<Option<u32>>, reset_rank: Option<u32> },
     StreamifyMeta { input_idx: i32, output_idx: i32 },
     ParallelizeMeta { input_idx: i32, output_idx: Vec<Option<u32>>, par_factor: u32, grid_rows: u32, grid_cols: u32 },
@@ -307,7 +349,24 @@ pub fn collect_meta_cfg_for_group(
         if let Some(fi) = n.as_any().downcast_ref::<nodes::Filter>() {
             let ins = fi.get_inputs().iter().map(|ch| in_lane.get(ch).cloned().map(|v| v as u32)).collect();
             let oo = *ch_k.get(&fi.get_outputs()[0]).expect("port missing") as i32;
-            m.insert(id, MetaCfg::FilterMeta{ input_idx: ins, output_idx: oo });
+            m.insert(id, MetaCfg::FilterMeta{ input_idx: ins, output_idx: oo, scan_predicate: fi.scan_predicate });
+            continue;
+        }
+        if let Some(sel) = n.as_any().downcast_ref::<nodes::Select>() {
+            let ti = *in_lane.get(&sel.trigger).expect("port missing") as i32;
+            let fi = *in_lane.get(&sel.feedback_input).expect("port missing") as i32;
+            let oo = *ch_k.get(&sel.output).expect("port missing") as i32;
+            let (init_tile_lanes, init_st, init_t_st) = match &sel.init {
+                Some(init) => (tile_to_bf16_lanes(&init.tile), init.st, init.t_st),
+                None => {
+                    eprintln!("  Select node {id}: no init value set -- defaulting to a zero tile");
+                    (vec![0u16; 16], 0u8, 0u8)
+                }
+            };
+            m.insert(id, MetaCfg::SelectMeta{
+                trigger_input_idx: ti, feedback_input_idx: fi, output_idx: oo, ctr_max: sel.ctr_max as u32,
+                init_tile_lanes, init_st, init_t_st,
+            });
             continue;
         }
         if let Some(ro) = n.as_any().downcast_ref::<nodes::Rotate>() {
@@ -597,7 +656,7 @@ pub fn collect_io_cfg_for_group(
 #[derive(Clone, Debug)]
 pub enum ComputeCfg {
     UnaryMap { opc_tok: String, input_idx: i32, output_idx: i32, constant: f32 },
-    BinaryMap { opc_tok: String, input_idx: [i32;2], output_idx: i32 },
+    BinaryMap { opc_tok: String, input_idx: [i32;2], output_idx: i32, tokens_from_input_1: bool },
     Accum    { opc_tok: String, rank: u32, input_idx: i32, output_idx: i32 },
     AccumBigTile { opc_tok: String, rank: u32, input_idx: i32, partial_input_idx: i32, partial_output_idx: i32, output_idx: i32 },
 }
@@ -627,6 +686,11 @@ pub fn opcode_tok(op: &crate::hwsim::graph::function::Operation) -> &'static str
         Exp(..) => "EXP_BF16",
         Silu(..) => "SILU_BF16",
         RowWiseSum(..) => "ROWWISE_SUM_BF16",
+        // Same status as `ROWWISE_SUM_BF16`: declared as a real opcode
+        // tag (`Configs.bsv`) for IR/codegen consistency, but -- exactly
+        // like `RowWiseSum` -- has no ALU dispatch implementation in any
+        // `Operators/*.bsv` file yet. Simulation-only until that's built.
+        RowWiseMax(..) => "ROWWISE_MAX_BF16",
         IsEqual(..) => "ISEQUAL_BF16",
         MatmulT(..) => "MATMUL_T_BF16",
         MaskRow(..) => "MASK_ROW_BF16",
@@ -696,7 +760,13 @@ pub fn collect_compute_cfg_for_group(
                 let i0 = *in_lane.get(&u.get_inputs()[0]).expect("port missing") as i32;
                 let i1 = *in_lane.get(&u.get_inputs()[1]).expect("port missing") as i32;
                 let oo = ch_k.get(&u.get_outputs()[0]).copied().unwrap_or(RESERVED_NEIGHBOR_PORT) as i32;
-                m.insert(id, ComputeCfg::BinaryMap{ opc_tok: opc, input_idx: [i0,i1], output_idx: oo });
+                assert!(
+                    u.st_from_input != Some(0),
+                    "Map node {id}: st_from_input=Some(0) has no real BSV BinaryMapConfig mode \
+                     yet (only \"tokens from input 1\" exists) -- swap operand order instead"
+                );
+                let tokens_from_input_1 = u.st_from_input == Some(1);
+                m.insert(id, ComputeCfg::BinaryMap{ opc_tok: opc, input_idx: [i0,i1], output_idx: oo, tokens_from_input_1 });
                 continue;
             }
         }

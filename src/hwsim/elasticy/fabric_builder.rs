@@ -283,8 +283,17 @@ pub fn meta_cfg_to_mu_config(cfg: &MetaCfg) -> ReconfigurableMetaUnitConfig {
                 max: 0,
             })
         }
-        MetaCfg::FilterMeta { input_idx: _, output_idx: _ } => {
+        MetaCfg::FilterMeta { input_idx: _, output_idx: _, scan_predicate: _ } => {
             // FilterMeta doesn't have a direct variant; use Counter as fallback
+            ReconfigurableMetaUnitConfig::Counter(CounterConfig {
+                input_idx: None,
+                output_idx: 0,
+                max: 0,
+            })
+        }
+        MetaCfg::SelectMeta { .. } => {
+            // Select doesn't have a direct variant in this (separate, rustsim)
+            // emulator yet; use Counter as fallback -- same as FilterMeta above.
             ReconfigurableMetaUnitConfig::Counter(CounterConfig {
                 input_idx: None,
                 output_idx: 0,
@@ -415,7 +424,7 @@ pub fn compute_cfg_to_cu_config(cfg: &ComputeCfg) -> ReconfigurableComputeUnitCo
                 output_idx: *output_idx as usize,
             })
         }
-        ComputeCfg::BinaryMap { opc_tok, input_idx, output_idx } => {
+        ComputeCfg::BinaryMap { opc_tok, input_idx, output_idx, tokens_from_input_1: _ } => {
             ReconfigurableComputeUnitConfig::BinaryMap(BinaryMapConfig {
                 opc: string_to_opcode(opc_tok),
                 input_idx: [input_idx[0] as usize, input_idx[1] as usize],

@@ -443,6 +443,18 @@ fn parse_to_nodes_graph_inner(
                                         n_outputs: 1,
                                     }
                                 }
+                                step_perf_ir_proto::elemto_elem_func::ElemElemFn::RowWiseMax(_) => {
+                                    TypelessFunction {
+                                        operations: vec![(
+                                            crate::hwsim::graph::function::Operation::RowWiseMax(
+                                                BaseOp::Variable(0, ValueType::Float),
+                                            ),
+                                            vec![0],
+                                        )],
+                                        n_inputs: 1,
+                                        n_outputs: 1,
+                                    }
+                                }
                                 step_perf_ir_proto::elemto_elem_func::ElemElemFn::MulConstant(
                                     mul_constant,
                                 ) => {
@@ -1050,6 +1062,21 @@ fn parse_to_nodes_graph_inner(
                     step_perf_ir_proto::accum_func::AccumFn::Mul(_mul) => TypelessFunction {
                         operations: vec![(
                             crate::hwsim::graph::function::Operation::Mul(
+                                BaseOp::Variable(0, ValueType::Float),
+                                BaseOp::Variable(1, ValueType::Float),
+                            ),
+                            vec![0],
+                        )],
+                        n_inputs: 2,
+                        n_outputs: 1,
+                    },
+                    // Rowwise-max reduction (e.g. online-softmax's `m_ij = rowmax(S_ij)`).
+                    // `Operation::Max` already exists and is already wired through BinaryMap's
+                    // own opcode table/BSV codegen (`opcode_tok` below, `MAX_FP32`) -- this is
+                    // the first caller that reaches it via `Accum`'s reduction path specifically.
+                    step_perf_ir_proto::accum_func::AccumFn::Max(_max) => TypelessFunction {
+                        operations: vec![(
+                            crate::hwsim::graph::function::Operation::Max(
                                 BaseOp::Variable(0, ValueType::Float),
                                 BaseOp::Variable(1, ValueType::Float),
                             ),
@@ -4131,6 +4158,120 @@ mod test {
 
         println!("Simple GEMM 8x8x8 par2 compiled successfully!");
         println!("BSV output: examples/simple_gemm_8x8x8_par2/PackedConfigs.bsv");
+    }
+
+    #[test]
+    fn compile_scan_loop_to_bluespec() {
+        // cargo test --package hwsim --lib -- simple_step_perf_parser::test::compile_scan_loop_to_bluespec --exact --show-output
+        use dam::channel::ChannelID;
+        use crate::hwsim::{
+            graph::{
+                function::{BaseOp, Operation, TypelessFunction, ValueType},
+                nodes::{AddressReader, Filter, Node, Printer, Scan, Select},
+                tile::SymTileDim,
+            },
+            passes::downtiler::Downtiler,
+            scalar::Scalar,
+        };
+
+        let hardware_tile_size = 4;
+        let output_name = "examples/scan_loop_par1";
+        let tile = [SymTileDim::Static(4), SymTileDim::Static(4)];
+        let ctr_max = 4usize;
+        let stream_shape = vec![SymTileDim::Static(ctr_max)];
+
+        let input1_out = ChannelID::new();
+        let input2_out = ChannelID::new();
+        let ctr_out = ChannelID::new();
+        let scan_out = ChannelID::new();
+        let scan_out_prior = ChannelID::new();
+
+        let input1 = AddressReader::new_with_tile_size(
+            input1_out, 0, tile.clone(), stream_shape.clone(), stream_shape.clone(), stream_shape.clone(),
+            false, Scalar::FP32(0.0),
+        );
+        let input2 = AddressReader::new_with_tile_size(
+            input2_out, 1, tile.clone(), stream_shape.clone(), stream_shape.clone(), stream_shape.clone(),
+            false, Scalar::FP32(0.0),
+        );
+        let ctr_reader = crate::hwsim::graph::nodes::Counter::new_with_tile_size(
+            None, ctr_out, ctr_max, tile.clone(),
+        );
+
+        let scan = Scan::new_with_loop_fields(
+            input1_out,
+            ctr_out,
+            scan_out,
+            scan_out_prior,
+            TypelessFunction {
+                operations: vec![(
+                    Operation::Mul(BaseOp::Variable(0, ValueType::Float), BaseOp::Variable(1, ValueType::Float)),
+                    vec![0],
+                )],
+                n_inputs: 2,
+                n_outputs: 1,
+            },
+            Some(crate::hwsim::graph::nodes::SelectInit {
+                tile: crate::hwsim::types::Tile::from_scalar(Scalar::FP32(0.0)),
+                st: 1,
+                t_st: 0,
+            }),
+            ctr_max,
+            Some(input2_out),
+            Some(TypelessFunction {
+                operations: vec![(
+                    Operation::Add(BaseOp::Variable(0, ValueType::Float), BaseOp::Variable(1, ValueType::Float)),
+                    vec![0],
+                )],
+                n_inputs: 2,
+                n_outputs: 1,
+            }),
+            true,
+            Some(tile.clone()),
+        );
+
+        let printer = Printer::new_with_tile_size(scan_out, tile.clone());
+        let printer_prior = Printer::new_with_tile_size(scan_out_prior, tile.clone());
+
+        let graph: Vec<Box<dyn Node>> = vec![
+            Box::new(input1),
+            Box::new(input2),
+            Box::new(ctr_reader),
+            Box::new(scan),
+            Box::new(printer),
+            Box::new(printer_prior),
+        ];
+
+        // tile == hw_tile (4x4 with hw=4) => no retiling => exercises visit_scan directly,
+        // same as `scan_lowers_to_select_map_broadcast_and_runs_in_df_sim`.
+        let nodes = Downtiler::downtile_heterogeneous(graph, hardware_tile_size);
+
+        let select_count = nodes.iter().filter(|n| n.as_any().downcast_ref::<Select>().is_some()).count();
+        assert_eq!(select_count, 1, "Scan should lower into exactly one Select node");
+        let filter_count = nodes.iter().filter(|n| n.as_any().downcast_ref::<Filter>().is_some()).count();
+        assert_eq!(filter_count, 2, "Scan should lower into two Filter nodes");
+
+        let (nodes, packed_groups) = run_packing(nodes);
+        write_packing_dot(output_name, &nodes, &packed_groups);
+        write_packing_summary(output_name, &packed_groups);
+
+        let placement = run_placement(output_name, &nodes, &packed_groups);
+        run_bluespec_codegen(output_name, hardware_tile_size, &nodes, &packed_groups, Some(&placement.state.pos));
+
+        let bsv = fs::read_to_string(format!("{}/PackedConfigs.bsv", output_name))
+            .expect("PackedConfigs.bsv should have been generated");
+
+        assert!(bsv.contains("Tag_Select"), "generated BSV should configure a Select unit:\n{bsv}");
+        assert!(bsv.contains("SelectConfig"), "generated BSV should reference SelectConfig:\n{bsv}");
+        assert!(bsv.contains("Tag_Filter"), "generated BSV should configure Filter units:\n{bsv}");
+        assert!(bsv.contains("FilterConfig"), "generated BSV should reference FilterConfig:\n{bsv}");
+        assert!(bsv.contains("inclusive: True"), "Scan(inclusive=true) should emit inclusive: True:\n{bsv}");
+        assert!(bsv.contains(&format!("tc: {}", ctr_max)), "FilterConfig should carry tc={ctr_max}:\n{bsv}");
+        assert!(bsv.contains("tokens_from_input_1: True"),
+            "the loop-state fold's BinaryMap should emit tokens_from_input_1: True:\n{bsv}");
+
+        println!("Scan loop compiled successfully!");
+        println!("BSV output: {}/PackedConfigs.bsv", output_name);
     }
 
     #[test]

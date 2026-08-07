@@ -1989,6 +1989,10 @@ impl Node for Filter {
         return found;
     }
 
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.output, old_target, new_targets)
+    }
+
     fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
         self.tile_size.clone()
     }
@@ -3893,16 +3897,25 @@ pub struct SelectInit {
 
 #[derive(Debug, Clone)]
 pub struct Select {
-    /// Step-0 seed: a parameter, not an input edge — `Select` has no
+    /// Step-0 payload: a parameter, not an input edge — `Select` has no
     /// upstream producer to ask for this, it's fixed when the node is built.
     pub init: Option<SelectInit>,
+    /// The same trigger stream that restarts `Counter` (see
+    /// `nodes::Counter.input`'s triggered mode) — step 0 of every
+    /// invocation reads THIS, never `feedback`, and learns whether this
+    /// invocation is the final one before its own real steps are ever
+    /// processed (mirrors `Counter`'s own mechanism exactly; see
+    /// `hwsim-df/operators/select.rs`'s module doc). No more per-node
+    /// `rank`/inferred-boundary detection: invocation boundaries are
+    /// explicit trigger events, not inferred from `feedback`'s own tokens.
+    pub trigger: EdgeID,
     /// Forwarded on every step after 0, until the counter reaches `ctr_max - 1`.
     pub feedback_input: EdgeID,
     pub output: EdgeID,
-    /// Loop trip count (`Tc`). Select decides init-vs-feedback purely from its
-    /// own counter (no separate selector stream), and emits `End` itself once
-    /// it has forwarded the `ctr_max - 1`'th value, rather than waiting for
-    /// either input to signal it.
+    /// Loop trip count (`Tc`) *per invocation*. Select decides init-vs-feedback
+    /// purely from its own counter (no separate selector stream), and emits
+    /// `End` on the real last step of whichever invocation `trigger` marks
+    /// as final, rather than waiting for `feedback` to signal it.
     pub ctr_max: usize,
     pub id: usize,
     pub meta: NodeMeta,
@@ -3912,12 +3925,14 @@ pub struct Select {
 impl Select {
     pub fn new(
         init: Option<SelectInit>,
+        trigger: EdgeID,
         feedback_input: EdgeID,
         output: EdgeID,
         ctr_max: usize,
     ) -> Self {
         Self {
             init,
+            trigger,
             feedback_input,
             output,
             ctr_max,
@@ -3929,6 +3944,7 @@ impl Select {
 
     pub fn new_with_tile_size(
         init: Option<SelectInit>,
+        trigger: EdgeID,
         feedback_input: EdgeID,
         output: EdgeID,
         ctr_max: usize,
@@ -3936,6 +3952,7 @@ impl Select {
     ) -> Self {
         Self {
             init,
+            trigger,
             feedback_input,
             output,
             ctr_max,
@@ -3949,13 +3966,14 @@ impl Select {
 impl Node for Select {
     impl_default_functions!(visit_select);
     fn get_inputs(&self) -> Vec<EdgeID> {
-        vec![self.feedback_input]
+        vec![self.trigger, self.feedback_input]
     }
     fn get_outputs(&self) -> Vec<EdgeID> {
         vec![self.output]
     }
     fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
-        rewrite_port!(self.feedback_input, old_source, new_sources)
+        rewrite_port!(self.trigger, old_source, new_sources)
+            || rewrite_port!(self.feedback_input, old_source, new_sources)
     }
     fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
         rewrite_port!(self.output, old_target, new_targets)
