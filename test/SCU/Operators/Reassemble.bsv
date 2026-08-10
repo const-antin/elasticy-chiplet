@@ -225,3 +225,249 @@ module mkReassembleTest (Test);
         endaction
     endseq);
 endmodule
+
+// Regression test for findLocalInputPort conflating "bucket 0 matched" with
+// "out of range / no match". This Reassemble covers only global bits [2,3]
+// (idx_lo=2, idx_hi=3, a single bucket -> local port 0); a selector mask
+// with bit 0 set (which belongs to some OTHER Reassemble sharing this same
+// global selector) must be dropped, NOT spuriously routed to local port 0.
+// Port 0's input FIFO is loaded with exactly ONE real flit for the one
+// legitimate bit (bit 2). Before the fix, findLocalInputPort returned
+// plain `0` (not Maybe) both when bucket 0 matched and when nothing did, so
+// the foreign bit 0 would ALSO lock onto and drain port 0 first -- with
+// only one flit ever enqueued on port 0, that first (spurious) drain would
+// consume the real flit for the foreign bit, and the second (legitimate)
+// lock-and-drain for bit 2 would then stall forever waiting for a second
+// port-0 flit that is never sent: a hang, not just a wrong value. The fixed
+// module must instead drop the foreign bit and emit exactly one output
+// (the real one, for bit 2).
+module mkReassembleForeignBitTest (Test);
+    let r <- mkReassemble(0);
+
+    let default_id = GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0};
+
+    function ChannelMessageBits mkMsg(Data d, StopToken st, EndToken et);
+        return pack(ChannelMessage {body: tagged Tag_Inner tuple4(d, st, et, 0), id: default_id});
+    endfunction
+
+    FIFOF#(ChannelMessageBits) sel_fifo <- mkSizedFIFOF(4);
+    Vector#(REASSEMBLE_MAX_NUM_INPUTS, FIFOF#(ChannelMessageBits)) input_fifo <- replicateM(mkSizedFIFOF(8));
+    FIFOF#(ChannelMessageBits) output_fifo <- mkSizedFIFOF(16);
+
+    rule send_sel if (sel_fifo.notEmpty);
+        r.recv_selector.datain(sel_fifo.first);
+    endrule
+    rule ack_sel if (r.recv_selector.accept());
+        sel_fifo.deq();
+    endrule
+
+    for (Integer i = 0; i < valueOf(REASSEMBLE_MAX_NUM_INPUTS); i = i + 1) begin
+        rule send_input if (input_fifo[i].notEmpty);
+            r.recv_inputs[i].datain(input_fifo[i].first);
+        endrule
+        rule ack_input if (r.recv_inputs[i].accept());
+            input_fifo[i].deq();
+        endrule
+    end
+
+    rule drain_output if (r.send.dataout() matches tagged Valid .msg);
+        output_fifo.enq(msg);
+        r.send.ack();
+    endrule
+
+    function Tuple3#(Data, StopToken, EndToken) extractDSE(ChannelMessageBits bits);
+        ChannelMessage cm = unpack(bits);
+        case (cm.body) matches
+            tagged Tag_Inner {.d, .st, .et, .*}: return tuple3(d, st, et);
+            default: return tuple3(?, ?, ?);
+        endcase
+    endfunction
+
+    // idx_lo=2, idx_hi=3, num_inputs=1 -> the single bucket [2,3] is local
+    // port 0. Global bit 0 is outside this range entirely.
+    Vector#(MAX_FANIN, UInt#(TLog#(MAX_PARTITION))) partition_indices = replicate(0);
+    StopToken hold_rank = 1;
+    StopToken sel_st = 5;
+    StopToken expected_boundary_st = 1 + 5;
+
+    mkAutoFSM(seq
+        action
+            r.set_new_config(tagged Valid tagged Tag_Reassemble ReassembleConfig {
+                input_idx: replicate(tagged Invalid),
+                output_idx: 0,
+                num_inputs: 1,
+                sel_fifo_idx: 0,
+                idx_lo: 2,
+                idx_hi: 3,
+                partition_indices: partition_indices,
+                hold_rank: hold_rank
+            });
+        endaction
+
+        // Selector mask with a FOREIGN bit (0, outside [2,3]) and one
+        // legitimate bit (2, -> local port 0).
+        action
+            Bit#(128) mask = (128'b1 << 0) | (128'b1 << 2);
+            sel_fifo.enq(mkMsg(tagged Tag_Tile zeroExtend(mask), sel_st, 0));
+        endaction
+
+        // Exactly ONE real flit for local port 0 (boundary+end). If the
+        // foreign bit spuriously locked onto port 0 too, this single flit
+        // would be consumed by that spurious drain and the legitimate
+        // drain for bit 2 would then hang waiting for a second flit that
+        // never arrives.
+        action
+            input_fifo[0].enq(mkMsg(tagged Tag_Tile scalar_to_tile(99), 1, 1));
+        endaction
+
+        delay(20);
+
+        action
+            let {d, st, et} = extractDSE(output_fifo.first);
+            $display("ForeignBitTest out: st=%d et=%d", st, et);
+            if (d != tagged Tag_Tile scalar_to_tile(99)) begin
+                $display("ERROR: expected the real port0 tile (99), foreign bit corrupted routing");
+                test_failure();
+            end
+            if (st != expected_boundary_st || et != 1) begin
+                $display("ERROR: expected promoted st=%d/et=1, got st=%d et=%d", expected_boundary_st, st, et);
+                test_failure();
+            end
+            output_fifo.deq();
+        endaction
+
+        action
+            if (output_fifo.notEmpty) begin
+                $display("ERROR: unexpected extra output -- foreign bit must not have produced anything");
+                test_failure();
+            end
+        endaction
+
+        action
+            `DEBUG_REASSEMBLE_DISPLAY(("=== SUCCESS: Reassemble foreign-bit test passed ==="));
+            test_success();
+        endaction
+    endseq);
+endmodule
+
+// Regression test for the "configured port that is never selected"
+// completion hole. This Reassemble is configured with num_inputs=2 (ports
+// 0 and 1), but only port 0's bucket (global bit 0) is EVER selected by any
+// selector mask over the whole config lifetime -- port 1's bucket (global
+// bits [2,3]) is never referenced and local port 1 is never fed any data,
+// so its bit in the ack()-driven rg_ports_ended tracking can never be set.
+// Before the fix, all_outputs_end_token_dequeued() depended solely on that
+// per-port-ended bitmask matching every configured port, so this scenario
+// would hang forever (and, since ReconfigurableMetaUnit.bsv ANDs this unit's
+// completion into the MU-wide done signal, hang the whole MU). The fixed
+// module must still report done once the selector's own final flit
+// (sel_et=1 on the only mask it ever sends) has been latched and that
+// mask's bits are fully drained.
+module mkReassembleNeverSelectedPortTest (Test);
+    let r <- mkReassemble(0);
+
+    let default_id = GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0};
+
+    function ChannelMessageBits mkMsg(Data d, StopToken st, EndToken et);
+        return pack(ChannelMessage {body: tagged Tag_Inner tuple4(d, st, et, 0), id: default_id});
+    endfunction
+
+    FIFOF#(ChannelMessageBits) sel_fifo <- mkSizedFIFOF(4);
+    Vector#(REASSEMBLE_MAX_NUM_INPUTS, FIFOF#(ChannelMessageBits)) input_fifo <- replicateM(mkSizedFIFOF(8));
+    FIFOF#(ChannelMessageBits) output_fifo <- mkSizedFIFOF(16);
+
+    rule send_sel if (sel_fifo.notEmpty);
+        r.recv_selector.datain(sel_fifo.first);
+    endrule
+    rule ack_sel if (r.recv_selector.accept());
+        sel_fifo.deq();
+    endrule
+
+    for (Integer i = 0; i < valueOf(REASSEMBLE_MAX_NUM_INPUTS); i = i + 1) begin
+        rule send_input if (input_fifo[i].notEmpty);
+            r.recv_inputs[i].datain(input_fifo[i].first);
+        endrule
+        rule ack_input if (r.recv_inputs[i].accept());
+            input_fifo[i].deq();
+        endrule
+    end
+
+    rule drain_output if (r.send.dataout() matches tagged Valid .msg);
+        output_fifo.enq(msg);
+        r.send.ack();
+    endrule
+
+    function Tuple3#(Data, StopToken, EndToken) extractDSE(ChannelMessageBits bits);
+        ChannelMessage cm = unpack(bits);
+        case (cm.body) matches
+            tagged Tag_Inner {.d, .st, .et, .*}: return tuple3(d, st, et);
+            default: return tuple3(?, ?, ?);
+        endcase
+    endfunction
+
+    // Same bucket shape as mkReassembleTest (port0 = bits [0,1], port1 =
+    // bits [2,3]), but port1's bits are never selected below.
+    Vector#(MAX_FANIN, UInt#(TLog#(MAX_PARTITION))) partition_indices = replicate(0);
+    partition_indices[0] = 2;
+    StopToken hold_rank = 1;
+    StopToken sel_st = 5;
+    StopToken expected_boundary_st = 1 + 5;
+
+    mkAutoFSM(seq
+        action
+            r.set_new_config(tagged Valid tagged Tag_Reassemble ReassembleConfig {
+                input_idx: replicate(tagged Invalid),
+                output_idx: 0,
+                num_inputs: 2,
+                sel_fifo_idx: 0,
+                idx_lo: 0,
+                idx_hi: 3,
+                partition_indices: partition_indices,
+                hold_rank: hold_rank
+            });
+        endaction
+
+        // The ONLY selector mask this config lifetime ever sends: bit 0
+        // only (port 1's bits never appear), with sel_et=1 marking it as
+        // the selector channel's own final flit.
+        action
+            Bit#(128) mask = (128'b1 << 0);
+            sel_fifo.enq(mkMsg(tagged Tag_Tile zeroExtend(mask), sel_st, 1));
+        endaction
+
+        action
+            input_fifo[0].enq(mkMsg(tagged Tag_Tile scalar_to_tile(7), 1, 1));
+        endaction
+
+        delay(20);
+
+        action
+            let {d, st, et} = extractDSE(output_fifo.first);
+            $display("NeverSelectedPortTest out: st=%d et=%d", st, et);
+            if (d != tagged Tag_Tile scalar_to_tile(7)) begin
+                $display("ERROR: expected port0's only tile (7)"); test_failure();
+            end
+            if (st != expected_boundary_st || et != 1) begin
+                $display("ERROR: expected promoted st=%d/et=1, got st=%d et=%d", expected_boundary_st, st, et);
+                test_failure();
+            end
+            output_fifo.deq();
+        endaction
+
+        // The whole point of this test: port 1 was configured but never
+        // selected, so its rg_ports_ended bit can never be set -- yet the
+        // unit must still report done, because the selector itself ended
+        // and its one-and-only mask is now fully drained.
+        action
+            if (!r.all_outputs_end_token_dequeued()) begin
+                $display("ERROR: all_outputs_end_token_dequeued() never fired for a never-selected configured port -- this would hang the whole MU");
+                test_failure();
+            end
+        endaction
+
+        action
+            `DEBUG_REASSEMBLE_DISPLAY(("=== SUCCESS: Reassemble never-selected-port test passed ==="));
+            test_success();
+        endaction
+    endseq);
+endmodule

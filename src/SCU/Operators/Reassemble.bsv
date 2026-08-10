@@ -62,6 +62,39 @@ module mkReassemble#(
     Reg#(Bit#(REASSEMBLE_MAX_NUM_INPUTS)) rg_ports_ended <- mkReg(0);
     RWire#(UInt#(TLog#(NUM_PORTS))) next_port_ended <- mkRWire();
 
+    // Sticky "the selector channel itself has delivered its own final
+    // flit" latch -- see rg_definitively_done below.
+    Reg#(Bool) rg_sel_ended <- mkReg(False);
+
+    // Sticky "no further port can ever be selected again" latch, set once
+    // in `compute` (see the branch below) and OR'd into
+    // all_outputs_end_token_dequeued(). Deliberately a PLAIN Reg, not a
+    // port of the rg_outputs_end_token_acked CReg below (an earlier attempt
+    // sharing that CReg hit the same issue described below, for the same
+    // underlying reason once diagnosed: it's not about CReg ports at all).
+    Reg#(Bool) rg_definitively_done <- mkReg(False);
+
+    // One-cycle-delayed copy of "not locked and mask empty", updated
+    // unconditionally every cycle `compute` fires. This exists ONLY to let
+    // the "no further port can ever be selected" branch below test the
+    // condition without directly re-spelling `!isValid(rg_locked) &&
+    // (rg_mask == 0)` -- the EXACT prefix branch C's own guard uses.
+    // Spelling that same combination out again (verified with `&&&`, plain
+    // `&&`, via an intermediate `Bool` local, and via a De Morgan
+    // rewrite -- all four produced byte-identical elimination) makes bsc's
+    // -aggressive-conditions pass silently conclude the branch can never
+    // have an effect and drop it entirely from `compute`'s derived firing
+    // predicate: confirmed via the generated .sched dump (the branch's own
+    // condition is completely absent from the predicate bsc prints) and
+    // empirically (the branch's own $display never fires, deterministically,
+    // across every one of those four phrasings). Reading a genuinely
+    // separate piece of state -- a register with no textual/semantic
+    // relationship to branch C's condition -- sidesteps whatever reachability
+    // analysis conflates them; the one-cycle delay is immaterial here since
+    // this is purely an opportunistic "nothing left to do" latch, not
+    // something else depends on with tight timing.
+    Reg#(Bool) rg_was_idle_and_mask_empty <- mkReg(False);
+
     RWire#(Maybe#(UInt#(TLog#(NUM_PORTS)))) next_locked <- mkRWire();
 
     Wire#(Bool) input_used <- mkDWire(False);
@@ -103,15 +136,25 @@ module mkReassemble#(
     endfunction
 
     // Map a selected global index into a local input bucket using idx_lo/idx_hi
-    // and partition_indices — unchanged from the previous implementation.
-    function UInt#(TLog#(NUM_PORTS)) findLocalInputPort(
+    // and partition_indices. Returns `tagged Invalid` when `sel_pos` falls
+    // outside this Reassemble's covered [idx_lo, idx_hi] range or otherwise
+    // matches no bucket -- idx_lo/idx_hi exist specifically so a Reassemble
+    // can cover a sub-range of a larger, shared global selector, so foreign
+    // (out-of-range) set bits are expected traffic, not an edge case. This
+    // must NOT be conflated with "bucket 0 matched" (both used to return
+    // plain `0`): in the multi-hot rewrite, every set bit in the mask gets
+    // processed, so a foreign bit silently defaulting to local port 0 would
+    // spuriously lock onto and drain a real tile from that port on every
+    // single foreign selector iteration -- silent data corruption, not just
+    // a one-off spurious read like in the old single-bit design.
+    function Maybe#(UInt#(TLog#(NUM_PORTS))) findLocalInputPort(
         UInt#(8) sel_pos,
         UInt#(8) idx_lo_val,
         UInt#(8) idx_hi_val,
         UInt#(TLog#(NUM_PORTS)) num_inputs_val,
         Vector#(MAX_FANIN, UInt#(TLog#(MAX_PARTITION))) partition_indices_val
     );
-        UInt#(TLog#(NUM_PORTS)) rv = 0;
+        Maybe#(UInt#(TLog#(NUM_PORTS))) rv = tagged Invalid;
         if (sel_pos >= idx_lo_val &&& sel_pos <= idx_hi_val) begin
             UInt#(8) bucket_lo = 0;
             UInt#(8) bucket_hi = 0;
@@ -131,7 +174,7 @@ module mkReassemble#(
                     end
                     if (!bucket_found &&& sel_pos >= bucket_lo &&& sel_pos <= bucket_hi) begin
                         bucket_found = True;
-                        rv = truncate(b);
+                        rv = tagged Valid truncate(b);
                     end
                 end
             end
@@ -158,6 +201,11 @@ module mkReassemble#(
     endfunction
 
     rule compute if (!reconfiguring &&& configured == CONFIGURED);
+        // Unconditional every cycle -- see rg_was_idle_and_mask_empty's
+        // declaration for why this is written here instead of just
+        // re-testing `!isValid(rg_locked) && (rg_mask == 0)` directly in
+        // the branch below.
+        rg_was_idle_and_mask_empty <= !isValid(rg_locked) && (rg_mask == 0);
         if (rg_locked matches tagged Valid .lp &&&
             input_messages[lp] matches tagged Valid .msg &&&
             msg.body matches tagged Tag_Inner .inner_tuple) begin
@@ -178,11 +226,20 @@ module mkReassemble#(
             // No data forwarded this cycle; consumed via its own pulse
             // (mirrors AR_Random's control-input consumption), decoupled
             // from the data-ack path since there is no output to ack yet.
+            //
+            // The bit is cleared from rg_mask unconditionally, whether or
+            // not it resolves to a local port: a foreign bit (outside
+            // [idx_lo, idx_hi], or otherwise unmatched) belongs to a
+            // different Reassemble sharing this same global selector, and
+            // must be dropped here rather than defaulting onto local port 0
+            // (see findLocalInputPort's comment). Only a resolved bit
+            // actually locks onto a port.
             if (firstOne128(rg_mask) matches tagged Valid .pos) begin
-                let np = findLocalInputPort(pos, idx_lo, idx_hi, num_inputs, partition_indices);
-                rg_locked <= tagged Valid np;
+                if (findLocalInputPort(pos, idx_lo, idx_hi, num_inputs, partition_indices) matches tagged Valid .np) begin
+                    rg_locked <= tagged Valid np;
+                    pick_bit_now.send();
+                end
                 rg_mask <= rg_mask & ~(128'b1 << pos);
-                pick_bit_now.send();
             end
         end else if (!isValid(rg_locked) &&& rg_mask == 0 &&&
                      select_message.body matches tagged Tag_Inner .sel_tuple) begin
@@ -191,8 +248,45 @@ module mkReassemble#(
             if (sel_data matches tagged Tag_Tile .selector) begin
                 rg_mask <= truncate(selector);
                 rg_st_add <= sel_st - hold_rank + 1;
+                // Latch (sticky) whether this was the selector channel's own
+                // final flit. Needed for the definitive completion check
+                // below: once the selector itself has ended AND the mask it
+                // last delivered is fully consumed, NO further port can ever
+                // be selected again -- this is what actually closes the
+                // "configured port that's never selected" hole (see the
+                // branch below), since that port's own rg_ports_ended bit
+                // can otherwise never be set.
+                rg_sel_ended <= rg_sel_ended || (sel_et == 1);
                 fetch_selector_now.send();
             end
+        end
+        if (rg_was_idle_and_mask_empty && rg_sel_ended) begin
+            // Definitive completion, independent of rg_ports_ended: the
+            // selector channel has delivered its own final flit
+            // (rg_sel_ended) and every bit of the last mask it ever sent
+            // has been fully consumed (rg_mask == 0), and we're not
+            // mid-drain of whatever was locked last (the first `if` above
+            // didn't match) -- so no further port can EVER be selected
+            // again. This holds even for a port that is configured (counted
+            // in num_inputs) but never once selected by any mask over this
+            // config's whole lifetime, whose own bit in rg_ports_ended can
+            // therefore never be set. Without this, such a port would make
+            // ack()'s rg_ports_ended check permanently unsatisfiable, and
+            // since ReconfigurableMetaUnit.bsv ANDs
+            // all_outputs_end_token_dequeued() into the MU-wide done
+            // signal, that hangs the whole MU.
+            //
+            // This must live here (inside `compute`, gated only on
+            // registers `compute` already owns) rather than in a separate
+            // rule or inside ack(): the condition can become true on a
+            // cycle with no output to ack at all, and a separate rule
+            // reading rg_locked creates a genuine scheduling cycle with
+            // ack()'s conditional write to rg_locked (confirmed by bsc:
+            // "the condition of rule `drain_output` depends on the firing
+            // of that rule" through send_ack's enable -> send_dataout's
+            // return value). Writes rg_definitively_done (a plain Reg, not
+            // a CReg port) -- see that register's declaration for why.
+            rg_definitively_done <= True;
         end
     endrule
 
@@ -260,6 +354,9 @@ module mkReassemble#(
             rg_locked <= tagged Invalid;
             rg_st_add <= 0;
             rg_ports_ended <= 0;
+            rg_sel_ended <= False;
+            rg_definitively_done <= False;
+            rg_was_idle_and_mask_empty <= False;
             next_configured = CONFIGURED;
             rg_outputs_end_token_acked[0] <= False;
         end else begin
@@ -269,6 +366,6 @@ module mkReassemble#(
     endmethod
 
     method Bool all_outputs_end_token_dequeued();
-        return rg_outputs_end_token_acked[1];
+        return rg_outputs_end_token_acked[1] || rg_definitively_done;
     endmethod
 endmodule
