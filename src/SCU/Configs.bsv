@@ -402,6 +402,16 @@ function Tuple2#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))), Vector#(NU
         tagged Tag_MetaDataGen .x: begin
             output_indices[0] = tagged Valid x.output_idx;
         end
+        tagged Tag_KVRead .x: begin
+            input_indices[0] = tagged Valid x.idx_in_idx;
+            input_indices[1] = tagged Valid x.seq_len_in_idx;
+            output_indices[0] = tagged Valid x.output_idx;
+        end
+        tagged Tag_KVWrite .x: begin
+            input_indices[0] = tagged Valid x.idx_in_idx;
+            input_indices[1] = tagged Valid x.seq_len_in_idx;
+            input_indices[2] = tagged Valid x.wdata_in_idx;
+        end
     endcase
 
 
@@ -555,6 +565,30 @@ typedef struct { PortID input_data_idx; PortID input_addr_idx; Vector#(8, UInt#(
 typedef struct { PortID output_idx; Vector#(8, UInt#(32)) tensor_shape; Int#(32) file_path_id; } SelectGenCfg deriving (Bits, FShow, Eq);
 typedef struct { PortID output_idx; Vector#(8, UInt#(32)) tensor_shape; Int#(32) file_path_id; } MetaDataGenCfg deriving (Bits, FShow, Eq);
 
+typedef struct {
+    PortID output_idx;
+    PortID idx_in_idx;
+    PortID seq_len_in_idx;
+    Vector#(8, UInt#(32)) tensor_shape;
+    Vector#(8, UInt#(32)) out_shape;
+    Vector#(8, UInt#(32)) stride;
+    Bool transposed;
+    Int#(32) file_path_id;
+    StopToken trigger_rank;
+    UInt#(64) row_offset;
+} KVReadCfg deriving (Bits, FShow, Eq);
+
+typedef struct {
+    PortID idx_in_idx;
+    PortID seq_len_in_idx;
+    PortID wdata_in_idx;
+    UInt#(64) row_offset;
+    UInt#(8) repeat_count;
+    Int#(32) file_path_id;
+    UInt#(32) base_addr_byte;
+    UInt#(32) per_head_stride_byte;
+} KVWriteCfg deriving (Bits, FShow, Eq);
+
 
 typedef union tagged {
     AR_LinearCfg    Tag_AR_Linear;
@@ -564,6 +598,8 @@ typedef union tagged {
     AW_RandCfg      Tag_AW_Random;
     SelectGenCfg    Tag_SelectGen;
     MetaDataGenCfg  Tag_MetaDataGen;
+    KVReadCfg       Tag_KVRead;
+    KVWriteCfg      Tag_KVWrite;
 } ReconfigurableIOUnitConfig deriving (Bits, FShow, Eq);
 
 typedef enum {

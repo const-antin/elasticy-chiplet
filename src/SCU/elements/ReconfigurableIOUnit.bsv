@@ -91,6 +91,8 @@ typedef enum {
     AW_Random_Selected,
     SelectGen_Selected,
     MetaDataGen_Selected,
+    KVRead_Selected,
+    KVWrite_Selected,
     None_Selected
 } SelectedIOUnit deriving (Bits, Eq, FShow);
 
@@ -740,6 +742,270 @@ module mkAR_Dynamic#(
 
 endmodule
 
+// ================== KV-cache Read (ragged burst) ==================
+interface KvCacheReadUnit;
+    interface RecvCommit#(ChannelMessageBits) recv_idx;
+    interface RecvCommit#(ChannelMessageBits) recv_seq_len;
+    interface SendCommit#(Maybe#(ChannelMessageBits)) send_data;
+
+    method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config, StreamID sid);
+    method Bool all_outputs_end_token_dequeued();
+endinterface
+
+// Reuses mkAR_Dynamic's burst-walk machinery (addrOf/stopOf/bump/
+// logicalTileStop), wrapped in an outer ragged-repeat loop: one (idx,
+// seq_len) request fans out into seq_len bursts of the same out_shape walk,
+// folding the request's own st/t_st/et into only the LAST tile of the LAST
+// burst. Mirrors dfsim hwsim-df/operators/kv_cache.rs::KvCacheRead. Data
+// stays placeholder/synthetic (mkHelloIOTile), matching AR_Dynamic/AR_Linear.
+(* synthesize *)
+module mkKvCacheRead#(
+    Bit#(4) stage_position
+    )(KvCacheReadUnit);
+
+    Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
+    PulseWire reconfiguring <- mkPulseWire;
+    Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, True);
+
+    Wire#(ChannelMessage) idx_msg <- mkWire;
+    Wire#(ChannelMessage) seq_len_msg <- mkWire;
+    PulseWire request_accepted <- mkPulseWire;
+    Wire#(Maybe#(ChannelMessage)) data_out <- mkDWire(tagged Invalid);
+
+    Reg#(GlobalPortID) id <- mkRegU;
+
+    Reg#(Vector#(8, UInt#(32))) tensor_shape <- mkReg(replicate(0));
+    Reg#(Vector#(8, UInt#(32))) out_shape    <- mkReg(replicate(0));
+    Reg#(Vector#(8, UInt#(32))) stride       <- mkReg(replicate(0));
+    Reg#(Bool)                  transposed   <- mkReg(False);
+    Reg#(Int#(32))               file_path_id <- mkReg(0);
+    Reg#(StopToken)              rg_trigger_rank <- mkReg(0);
+    Reg#(UInt#(64))              row_offset   <- mkReg(0);
+
+    Reg#(Bool) opened <- mkReg(False);
+    Reg#(Bool) metaReady <- mkReg(False);
+    Reg#(Bool) doneReading <- mkReg(False);
+
+    Reg#(Vector#(8, UInt#(32))) extent    <- mkReg(replicate(1));
+    Reg#(Vector#(8, Bool))      activeReg <- mkReg(replicate(False));
+    Reg#(Vector#(8, UInt#(32))) idxV      <- mkReg(replicate(0));
+    Reg#(UInt#(4))              lastDim   <- mkReg(0);
+
+    Reg#(UInt#(32)) totalTiles <- mkReg(0);
+    Reg#(UInt#(32)) emitted    <- mkReg(0);
+
+    Reg#(Bool)      have_request <- mkReg(False);
+    Reg#(UInt#(32)) iterations_remaining <- mkReg(0);
+    Reg#(UInt#(32)) base_row_addr <- mkReg(0);
+    Reg#(StopToken) req_st  <- mkReg(0);
+    Reg#(TileSt)    req_tst <- mkReg(0);
+    Reg#(EndToken)  req_et  <- mkReg(0);
+
+    function UInt#(32) addrOf(UInt#(32) base, Vector#(8, UInt#(32)) strideV, Vector#(8, UInt#(32)) iV);
+        UInt#(32) a = base;
+        for (Integer d = 0; d < 8; d = d + 1) a = a + iV[d] * strideV[d];
+        return a;
+    endfunction
+
+    function StopToken stopOf(Vector#(8, UInt#(32)) iV, Vector#(8, UInt#(32)) extV, Vector#(8, Bool) actV);
+        StopToken st = 0;
+        Bool carry = True;
+        UInt#(4) activeDimsSeen = 0;
+        for (Integer d = 7; d >= 0; d = d - 1) begin
+            if (actV[d]) begin
+                activeDimsSeen = activeDimsSeen + 1;
+                Bool end_d = (iV[d] + 1 == extV[d]);
+                if (carry && end_d) st = unpack(zeroExtend(pack(activeDimsSeen)));
+                carry = carry && end_d;
+            end
+        end
+        return st;
+    endfunction
+
+    function Vector#(8, UInt#(32)) bump(Vector#(8, UInt#(32)) iV, Vector#(8, UInt#(32)) extV, Vector#(8, Bool) actV);
+        Vector#(8, UInt#(32)) o = iV;
+        Bool carry = True;
+        for (Integer d = 7; d >= 0; d = d - 1) begin
+            if (actV[d] && carry) begin
+                if (o[d] + 1 < extV[d]) begin
+                    o[d] = o[d] + 1;
+                    carry = False;
+                end else begin
+                    o[d] = 0;
+                end
+            end
+        end
+        return o;
+    endfunction
+
+    function Tuple2#(TileSt, Bool) logicalTileStop(Vector#(8, UInt#(32)) iV, Vector#(8, UInt#(32)) extV, Vector#(8, Bool) actV);
+        Vector#(8, Bool) isInner = replicate(False);
+        UInt#(4) innerCount = 0;
+        for (Integer d = 7; d >= 0; d = d - 1) begin
+            if (actV[d] && innerCount < 2) begin
+                isInner[d] = True;
+                innerCount = innerCount + 1;
+            end
+        end
+        Vector#(8, UInt#(32)) ltExt = replicate(1);
+        Vector#(8, Bool)      ltAct = replicate(False);
+        Vector#(8, UInt#(32)) ltIdx = replicate(0);
+        for (Integer d = 0; d < 8; d = d + 1) begin
+            if (!isInner[d]) begin
+                ltExt[d] = extV[d];
+                ltAct[d] = actV[d];
+                ltIdx[d] = iV[d];
+            end
+        end
+        StopToken lt = stopOf(ltIdx, ltExt, ltAct);
+        Bool atFinal = True;
+        for (Integer d = 0; d < 8; d = d + 1) begin
+            if (ltAct[d]) atFinal = atFinal && (ltIdx[d] + 1 == ltExt[d]);
+        end
+        return tuple2(unpack(pack(lt)), atFinal);
+    endfunction
+
+    rule init (!opened && configured == CONFIGURED && !reconfiguring);
+        opened <= True;
+        doneReading <= False;
+    endrule
+
+    rule derive_meta (opened && !metaReady && !reconfiguring);
+        Vector#(8, UInt#(32)) ext = replicate(1);
+        Vector#(8, Bool)      act = replicate(False);
+        UInt#(4)              ld  = 0;
+        UInt#(32)             tot = 1;
+        for (Integer d = 0; d < 8; d = d + 1) begin
+            let osh = out_shape[d];
+            Bool a = (osh != 0);
+            act[d] = a;
+            ext[d] = (osh != 0) ? osh : 1;
+            if (a) begin
+                ld = ld + 1;
+                tot = tot * ext[d];
+            end
+        end
+        idxV <= replicate(0);
+        extent <= ext;
+        activeReg <= act;
+        lastDim <= ld;
+        totalTiles <= tot;
+        emitted <= 0;
+        metaReady <= True;
+    endrule
+
+    rule start_request (configured == CONFIGURED && opened && metaReady && !have_request &&& !reconfiguring
+                         &&& idx_msg.body matches tagged Tag_Inner .idx_tuple
+                         &&& seq_len_msg.body matches tagged Tag_Inner .seq_tuple);
+        let {idx_data, idx_st, idx_et, idx_tst} = idx_tuple;
+        let {seq_data, seq_st, seq_et, seq_tst} = seq_tuple;
+        if (idx_data matches tagged Tag_Scalar .idx_s &&& seq_data matches tagged Tag_Scalar .seq_s) begin
+            UInt#(32) idx_v = unpack(zeroExtend(pack(idx_s)));
+            UInt#(32) seq_v = unpack(zeroExtend(pack(seq_s)));
+            have_request <= True;
+            iterations_remaining <= (seq_v == 0) ? 0 : seq_v - 1;
+            base_row_addr <= idx_v * truncate(row_offset);
+            req_st <= idx_st;
+            req_tst <= idx_tst;
+            req_et <= idx_et;
+            idxV <= replicate(0);
+            emitted <= 0;
+            request_accepted.send();
+        end
+    endrule
+
+    rule compute (configured == CONFIGURED && opened && metaReady && have_request && !doneReading && !reconfiguring);
+        let addr = addrOf(base_row_addr, stride, idxV);
+        let mt = tagged Valid mkHelloIOTile();
+        if (mt matches tagged Valid .tile) begin
+            let st = stopOf(idxV, extent, activeReg);
+            match {.lt_stop, .isLastLogical} = logicalTileStop(idxV, extent, activeReg);
+            let t = transposed ? transpose_tile(tile) : tile;
+            let newEmitted = emitted + 1;
+            Bool isLastOfBurst = (newEmitted == totalTiles);
+            Bool isFinalIteration = (iterations_remaining == 0);
+            Bool isLastOverall = isLastOfBurst && isFinalIteration;
+            StopToken new_st = isLastOverall ? st + req_st - rg_trigger_rank : st;
+            EndToken end_token = (isLastOverall && req_et == 1) ? 1 : 0;
+            TileSt trig_adj = (rg_trigger_rank > 2) ? unpack(pack(rg_trigger_rank - 2)) : 0;
+            TileSt lt_out = (isLastOverall && isLastLogical) ? lt_stop + req_tst - trig_adj : lt_stop;
+
+            data_out <= tagged Valid ChannelMessage {
+                body: tagged Tag_Inner tuple4(tagged Tag_Tile t, new_st, end_token, lt_out),
+                id: id
+            };
+        end
+    endrule
+
+    interface RecvCommit recv_idx;
+        method Action datain(ChannelMessageBits msg_bits);
+            idx_msg <= unpack(msg_bits);
+        endmethod
+        method Bool accept();
+            return request_accepted;
+        endmethod
+    endinterface
+
+    interface RecvCommit recv_seq_len;
+        method Action datain(ChannelMessageBits msg_bits);
+            seq_len_msg <= unpack(msg_bits);
+        endmethod
+        method Bool accept();
+            return request_accepted;
+        endmethod
+    endinterface
+
+    interface SendCommit send_data;
+        method Action ack();
+            if (maybe_channel_inner_stream_end(data_out)) rg_outputs_end_token_acked[1] <= True;
+            let newEmitted = emitted + 1;
+            Bool isLastOfBurst = (newEmitted == totalTiles);
+            if (isLastOfBurst) begin
+                if (iterations_remaining == 0) begin
+                    have_request <= False;
+                end else begin
+                    iterations_remaining <= iterations_remaining - 1;
+                end
+                idxV <= replicate(0);
+                emitted <= 0;
+            end else begin
+                emitted <= newEmitted;
+                idxV <= bump(idxV, extent, activeReg);
+            end
+        endmethod
+        method Maybe#(ChannelMessageBits) dataout();
+            return fmap(pack, data_out);
+        endmethod
+    endinterface
+
+    method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config, StreamID sid);
+        reconfiguring.send();
+        doneReading <= False;
+        metaReady <= False;
+        have_request <= False;
+
+        if (new_config matches tagged Valid .v &&& v matches tagged Tag_KVRead .x) begin
+            tensor_shape <= x.tensor_shape;
+            out_shape <= x.out_shape;
+            stride <= x.stride;
+            transposed <= x.transposed;
+            file_path_id <= x.file_path_id;
+            rg_trigger_rank <= x.trigger_rank;
+            row_offset <= x.row_offset;
+            configured <= CONFIGURED;
+            rg_outputs_end_token_acked[0] <= False;
+            id <= GlobalPortID { sid: sid, pid: x.output_idx };
+        end else begin
+            configured <= NOT_SELECTED;
+            rg_outputs_end_token_acked[0] <= True;
+        end
+    endmethod
+
+    method Bool all_outputs_end_token_dequeued();
+        return rg_outputs_end_token_acked[1];
+    endmethod
+
+endmodule
 
 
 // ================== Random Reader (address-driven) ==================
@@ -1282,6 +1548,161 @@ module mkAW_Random#(
 
 endmodule
 
+// ================== KV-cache Write (repeat_count per-head beats) ==================
+interface KvCacheWriteUnit;
+    interface RecvCommit#(ChannelMessageBits) recv_idx;
+    interface RecvCommit#(ChannelMessageBits) recv_seq_len;
+    interface RecvCommit#(ChannelMessageBits) recv_wdata;
+
+    method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config);
+    method Bool all_outputs_end_token_dequeued();
+endinterface
+
+// Writes exactly one tile per request (the just-modified last tile),
+// replicated repeat_count times (one write beat per KV head), each at
+// base_addr_byte + base_row_addr + head_idx*per_head_stride_byte. Not
+// ragged (unlike KvCacheRead) -- dfsim's own KvCacheWrite has no real
+// address/timing model to mirror, so this is designed fresh per the
+// approved spec. Data stays placeholder (file-written but not
+// Ramulator/PMU-backed), matching AW_Linear/AW_Random.
+(* synthesize *)
+module mkKvCacheWrite#(
+    Bit#(4) stage_position
+    )(KvCacheWriteUnit);
+
+    Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
+    PulseWire reconfiguring <- mkPulseWire;
+    Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, True);
+
+    Wire#(ChannelMessage) idx_msg <- mkWire;
+    Wire#(ChannelMessage) seq_len_msg <- mkWire;
+    Wire#(ChannelMessage) wdata_msg <- mkWire;
+    PulseWire idx_used <- mkPulseWire;
+    PulseWire wdata_used <- mkPulseWire;
+
+    Reg#(UInt#(64)) row_offset <- mkReg(0);
+    Reg#(UInt#(8))  repeat_count <- mkReg(1);
+    Reg#(Int#(32))  file_path_id <- mkReg(0);
+    Reg#(UInt#(32)) base_addr_byte <- mkReg(0);
+    Reg#(UInt#(32)) per_head_stride_byte <- mkReg(0);
+
+    Reg#(Bool)      opened <- mkReg(False);
+    Reg#(Bool)      have_request <- mkReg(False);
+    Reg#(UInt#(32)) base_row_addr <- mkReg(0);
+    Reg#(UInt#(8))  head_idx <- mkReg(0);
+
+    `ifndef SYNTHESIS
+    Reg#(File) fh <- mkRegU();
+    `endif
+
+    rule init (!opened && configured == CONFIGURED && !reconfiguring);
+        `ifndef SYNTHESIS
+        let f <- $fopen(pathForId(file_path_id), "w");
+        fh <= f;
+        `endif
+        opened <= True;
+    endrule
+
+    rule start_request (configured == CONFIGURED && opened && !have_request && !reconfiguring
+                         &&& idx_msg.body matches tagged Tag_Inner .idx_tuple
+                         &&& seq_len_msg.body matches tagged Tag_Inner .seq_tuple);
+        let {idx_data, idx_st_unused, idx_et_unused, idx_tst_unused} = idx_tuple;
+        let {seq_data, seq_st_unused, seq_et_unused, seq_tst_unused} = seq_tuple;
+        if (idx_data matches tagged Tag_Scalar .idx_s &&& seq_data matches tagged Tag_Scalar .seq_s) begin
+            UInt#(32) idx_v = unpack(zeroExtend(pack(idx_s)));
+            UInt#(32) seq_v = unpack(zeroExtend(pack(seq_s)));
+            UInt#(32) last_tile_pos = (seq_v == 0) ? 0 : seq_v - 1;
+            base_row_addr <= (idx_v * truncate(row_offset)) + last_tile_pos;
+            head_idx <= 0;
+            have_request <= True;
+            idx_used.send();
+        end
+    endrule
+
+    rule write_head (configured == CONFIGURED && opened && have_request && !reconfiguring
+                      &&& wdata_msg.body matches tagged Tag_Inner .w_tuple);
+        let {w_data, w_st, w_et, w_tst} = w_tuple;
+        if (w_data matches tagged Tag_Tile .tile) begin
+            UInt#(32) line = base_addr_byte + base_row_addr + (extend(head_idx) * per_head_stride_byte);
+            `ifndef SYNTHESIS
+            if (fh != InvalidFile) $fwrite(fh, "%h\n", tile);
+            `AW_TRACE_DISPLAY(("[KV_WRITE head=%0d line=%0d file_path_id=%0d]", head_idx, line, file_path_id));
+            `endif
+            wdata_used.send();
+        end
+    endrule
+
+    (* no_implicit_conditions *)
+    rule advance_head (wdata_used && !reconfiguring);
+        if (head_idx + 1 == repeat_count) begin
+            have_request <= False;
+            head_idx <= 0;
+        end else begin
+            head_idx <= head_idx + 1;
+        end
+    endrule
+
+    interface RecvCommit recv_idx;
+        method Action datain(ChannelMessageBits msg_bits);
+            idx_msg <= unpack(msg_bits);
+        endmethod
+        method Bool accept();
+            return idx_used;
+        endmethod
+    endinterface
+
+    interface RecvCommit recv_seq_len;
+        method Action datain(ChannelMessageBits msg_bits);
+            seq_len_msg <= unpack(msg_bits);
+        endmethod
+        method Bool accept();
+            return idx_used;
+        endmethod
+    endinterface
+
+    interface RecvCommit recv_wdata;
+        method Action datain(ChannelMessageBits msg_bits);
+            if (maybe_channel_inner_stream_end(tagged Valid unpack(msg_bits))) begin
+                rg_outputs_end_token_acked[1] <= True;
+            end
+            wdata_msg <= unpack(msg_bits);
+        endmethod
+        method Bool accept();
+            return wdata_used;
+        endmethod
+    endinterface
+
+    method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config);
+        reconfiguring.send();
+        if (opened && configured == CONFIGURED) begin
+            `ifndef SYNTHESIS
+            if (fh != InvalidFile) $fclose(fh);
+            `endif
+            opened <= False;
+        end
+
+        if (new_config matches tagged Valid .v &&& v matches tagged Tag_KVWrite .x) begin
+            row_offset <= x.row_offset;
+            repeat_count <= x.repeat_count;
+            file_path_id <= x.file_path_id;
+            base_addr_byte <= x.base_addr_byte;
+            per_head_stride_byte <= x.per_head_stride_byte;
+            have_request <= False;
+            head_idx <= 0;
+            configured <= CONFIGURED;
+            rg_outputs_end_token_acked[0] <= False;
+        end else begin
+            configured <= NOT_SELECTED;
+            rg_outputs_end_token_acked[0] <= True;
+        end
+    endmethod
+
+    method Bool all_outputs_end_token_dequeued();
+        return rg_outputs_end_token_acked[1];
+    endmethod
+
+endmodule
+
 // ================== SelectGen child (stub) ==================
 
 interface SelectGen;
@@ -1550,6 +1971,8 @@ function SelectedIOUnit get_selected_io(Maybe#(ReconfigurableIOUnitConfig) cfg);
             tagged Tag_AW_Random .x: return AW_Random_Selected;
             tagged Tag_SelectGen .x: return SelectGen_Selected;
             tagged Tag_MetaDataGen .x: return MetaDataGen_Selected;
+            tagged Tag_KVRead .x: return KVRead_Selected;
+            tagged Tag_KVWrite .x: return KVWrite_Selected;
         endcase
     end else begin 
         return None_Selected;
@@ -1586,6 +2009,8 @@ Bit#(4) id
     let aw_random <- mkAW_Random(id);
     let select_gen <- mkSelectGen(id);
     let meta_data_gen <- mkMetaDataGen(id);
+    let kv_read <- mkKvCacheRead(id);
+    let kv_write <- mkKvCacheWrite(id);
 
     Reg#(Vector#(NUM_OUTPUTS, Maybe#(UInt#(TLog#(NUM_PORTS))))) output_selector <- mkReg(replicate(tagged Invalid));
     Reg#(Vector#(NUM_INPUTS, Maybe#(UInt#(TLog#(NUM_PORTS))))) input_selector <- mkReg(replicate(tagged Invalid));
@@ -1615,18 +2040,27 @@ Bit#(4) id
             if (oc_wr_grant) begin
                 aw_linear.recv_data.datain(pack(v));
                 aw_random.recv_addr.datain(pack(v));
+                kv_write.recv_idx.datain(pack(v));
             end
             ar_dynamic.recv_pulse.datain(pack(v));
             ar_random.recv_addr.datain(pack(v));
+            kv_read.recv_idx.datain(pack(v));
         end
         if (demuxed_inputs[1] matches tagged Valid .v) begin
-            if (oc_wr_grant) aw_random.recv_data.datain(pack(v));
-        end 
+            if (oc_wr_grant) begin
+                aw_random.recv_data.datain(pack(v));
+                kv_write.recv_seq_len.datain(pack(v));
+            end
+            kv_read.recv_seq_len.datain(pack(v));
+        end
+        if (demuxed_inputs[2] matches tagged Valid .v) begin
+            if (oc_wr_grant) kv_write.recv_wdata.datain(pack(v));
+        end
 
         Bool wr_bp = (rg_selected == AW_Linear_Selected || rg_selected == AW_Random_Selected)
                      && !isValid(demuxed_inputs[0]);
         rg_wr_backpressured <= wr_bp;
-    endrule 
+    endrule
 
     function findOutput(Integer i);
         Maybe#(Tuple2#(ChannelMessageBits, Action)) r = tagged Invalid;
@@ -1647,6 +2081,9 @@ Bit#(4) id
             end
             else if (meta_data_gen.send.dataout() matches tagged Valid .v) begin
                 r = tagged Valid tuple2(pack(v), meta_data_gen.send.ack);
+            end
+            else if (kv_read.send_data.dataout() matches tagged Valid .v) begin
+                r = tagged Valid tuple2(pack(v), kv_read.send_data.ack);
             end
         end
         return r;
@@ -1725,16 +2162,23 @@ Bit#(4) id
         Vector#(NUM_PORTS, Bool) deq_from = replicate(False);
 
         // 1. Collect all dequeue signals
-        deq_from[0] = 
-            ar_dynamic.recv_pulse.accept || 
-            ar_random.recv_addr.accept || 
-            aw_linear.recv_data.accept || 
-            aw_random.recv_addr.accept
+        deq_from[0] =
+            ar_dynamic.recv_pulse.accept ||
+            ar_random.recv_addr.accept ||
+            aw_linear.recv_data.accept ||
+            aw_random.recv_addr.accept ||
+            kv_read.recv_idx.accept ||
+            kv_write.recv_idx.accept
             ;
         // Add deq_from[1] with second outputs of the units (if existent)
         // TODO: deq_from[1]
         deq_from[1] =
-            aw_random.recv_data.accept
+            aw_random.recv_data.accept ||
+            kv_read.recv_seq_len.accept ||
+            kv_write.recv_seq_len.accept
+            ;
+        deq_from[2] =
+            kv_write.recv_wdata.accept
             ;
 
         // Combine passthrough dequeues with logical dequeue requests remapped
@@ -1778,6 +2222,8 @@ Bit#(4) id
         aw_random.set_new_config(cfg);
         select_gen.set_new_config(cfg, sid);
         meta_data_gen.set_new_config(cfg, sid);
+        kv_read.set_new_config(cfg, sid);
+        kv_write.set_new_config(cfg);
     endmethod
 
     method Bool all_outputs_end_token_dequeued();
@@ -1787,7 +2233,9 @@ Bit#(4) id
             && aw_linear.all_outputs_end_token_dequeued()
             && aw_random.all_outputs_end_token_dequeued()
             && select_gen.all_outputs_end_token_dequeued()
-            && meta_data_gen.all_outputs_end_token_dequeued();
+            && meta_data_gen.all_outputs_end_token_dequeued()
+            && kv_read.all_outputs_end_token_dequeued()
+            && kv_write.all_outputs_end_token_dequeued();
     endmethod
 
     method Bool offchip_read_credit_wanted();
@@ -1798,6 +2246,7 @@ Bit#(4) id
             AR_Random_Selected:   not_done = !ar_random.all_outputs_end_token_dequeued();
             SelectGen_Selected:   not_done = !select_gen.all_outputs_end_token_dequeued();
             MetaDataGen_Selected: not_done = !meta_data_gen.all_outputs_end_token_dequeued();
+            KVRead_Selected:      not_done = !kv_read.all_outputs_end_token_dequeued();
         endcase
         return not_done && !rg_backpressured;
     endmethod
@@ -1807,6 +2256,7 @@ Bit#(4) id
         case (rg_selected)
             AW_Linear_Selected: not_done = !aw_linear.all_outputs_end_token_dequeued();
             AW_Random_Selected: not_done = !aw_random.all_outputs_end_token_dequeued();
+            KVWrite_Selected:   not_done = !kv_write.all_outputs_end_token_dequeued();
         endcase
         return not_done && !rg_wr_backpressured;
     endmethod
