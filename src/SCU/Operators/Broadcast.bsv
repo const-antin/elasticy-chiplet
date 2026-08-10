@@ -76,7 +76,22 @@ module mkBroadcast#(
             `DEBUG_BROADCAST_DISPLAY(("All dequeued. Resetting dequeued flags"));
             function Action set_false(Reg#(Bool) x) = action x <= False; endaction;
             mapM_(set_false, dequeued);
-        end else begin 
+        end else begin
+            Bool any_done = False;
+            Bool any_not_done = False;
+            for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
+                if (active_local_outputs[i]) begin
+                    if (new_dequeued[i] || dequeued[i]) any_done = True;
+                    else any_not_done = True;
+                end
+            end
+            if (any_done && any_not_done) begin
+                // Genuinely anomalous: at least one active port has already
+                // dequeued its copy while another hasn't -- distinct from the
+                // normal one-cycle "nothing dequeued yet" state every
+                // transaction briefly passes through.
+                `DEBUG_BROADCAST_DISPLAY(("[BCAST_TRACE t=%0d] STUCK partial dequeue: active=", $time, fshow(active_local_outputs), " new_dequeued=", fshow(readVReg(new_dequeued)), " dequeued=", fshow(readVReg(dequeued))));
+            end
             for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
                 if (active_local_outputs[i]) begin
                     dequeued[i] <= new_dequeued[i] || dequeued[i];

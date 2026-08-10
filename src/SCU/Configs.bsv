@@ -185,15 +185,20 @@ typedef struct {
 // the same trigger stream that restarts Counter -- to learn, in advance,
 // whether this invocation is the last one (its payload is ignored, only
 // its end_token is captured and later applied to this invocation's real
-// last step). Forwards `recv_feedback`'s real tiles verbatim for steps
-// 1..ctr_max-1. Lets many Scan invocations stream through one static
-// config back to back with no per-invocation End token or
-// reconfiguration -- see Select.bsv's module doc for the full design.
+// last step). `recv_ctr_max` is read the SAME way, at the same step 0,
+// alongside `recv_trigger`: one real tile per invocation carrying that
+// invocation's real trip count (real per-invocation metadata, e.g. a
+// request's sequence length -- NOT a per-step index stream, and not
+// derived from `recv_feedback`'s own payload), so different invocations
+// can have different trip counts off the same static config -- see
+// Select.bsv's module doc for why this needs no lookahead or holding
+// data back. Forwards `recv_feedback`'s real tiles verbatim for steps
+// 1..ctr_max-1.
 typedef struct {
     UInt#(TLog#(NUM_PORTS)) trigger_input_idx;
+    UInt#(TLog#(NUM_PORTS)) ctr_max_input_idx;
     UInt#(TLog#(NUM_PORTS)) feedback_input_idx;
     UInt#(TLog#(NUM_PORTS)) output_idx;
-    UInt#(16) ctr_max;
     Tile      init_data;
     StopToken init_st;
     TileSt    init_t_st;
@@ -358,6 +363,7 @@ function Tuple2#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))), Vector#(NU
         tagged Tag_Select .x: begin
             input_indices[0] = tagged Valid x.trigger_input_idx;
             input_indices[1] = tagged Valid x.feedback_input_idx;
+            input_indices[2] = tagged Valid x.ctr_max_input_idx;
             output_indices[0] = tagged Valid x.output_idx;
         end
         tagged Tag_Filter .x: begin
@@ -405,6 +411,10 @@ function Tuple2#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))), Vector#(NU
             output_indices[0] = tagged Valid x.output_idx;
         end
         tagged Tag_MetaDataGen .x: begin
+            output_indices[0] = tagged Valid x.output_idx;
+        end
+        tagged Tag_AR_Const .x: begin
+            // AR_Const: no input, 1 output (a config-literal constant)
             output_indices[0] = tagged Valid x.output_idx;
         end
     endcase
@@ -549,15 +559,26 @@ typedef union tagged {
 
 
 // Per-mode cfgs
-typedef struct { PortID output_idx; 
-Vector#(8, UInt#(32)) tensor_shape; 
-Vector#(8, UInt#(32)) out_shape; 
-Vector#(8, UInt#(32)) stride; 
-Bool transposed; 
+typedef struct { PortID output_idx;
+Vector#(8, UInt#(32)) tensor_shape;
+Vector#(8, UInt#(32)) out_shape;
+Vector#(8, UInt#(32)) stride;
+Bool transposed;
 Int#(32) file_path_id;
 Vector#(8, Bool) ragged;
 Int#(32) ragged_file_path_id;
 } AR_LinearCfg deriving (Bits, FShow, Eq);
+// A source that emits exactly one config-literal tile then an end token --
+// for compile-time-known constant metadata (e.g. a Scan's real per-invocation
+// `ctr_max`, whose trip count is already statically known at parse time --
+// see the Rust parser's `Scan` handling) that needs delivering as a real
+// per-invocation VALUE, not routed through a real off-chip read (which
+// `mkAR_Linear`'s own synthetic tile_counter payload can't actually carry;
+// see its own doc). Deliberately a new tag rather than a new `AR_LinearCfg`
+// field: `AR_LinearCfg` already has ~127 hand-authored/committed literal
+// construction sites across this repo that would all need updating for a
+// struct-shape change; a new tag leaves every one of them untouched.
+typedef struct { PortID output_idx; Tile value; } AR_ConstCfg deriving (Bits, FShow, Eq);
 typedef struct { PortID output_idx; PortID pulse_in_idx; Vector#(8, UInt#(32)) tensor_shape; Vector#(8, UInt#(32)) out_shape; Vector#(8, UInt#(32)) stride; Bool transposed; Int#(32) file_path_id; StopToken trigger_rank;} AR_DynCfg deriving (Bits, FShow, Eq);
 // Must expand address (given in logical terms) to physical address here using scale factors
 typedef struct { PortID output_idx; PortID addr_in_idx; Bool transposed; Int#(32) base_addr; Int#(32) file_path_id; Int#(32) scale_row; Int#(32) scale_col; } AR_RandCfg deriving (Bits, FShow, Eq);
@@ -575,6 +596,7 @@ typedef union tagged {
     AW_RandCfg      Tag_AW_Random;
     SelectGenCfg    Tag_SelectGen;
     MetaDataGenCfg  Tag_MetaDataGen;
+    AR_ConstCfg     Tag_AR_Const;
 } ReconfigurableIOUnitConfig deriving (Bits, FShow, Eq);
 
 typedef enum {

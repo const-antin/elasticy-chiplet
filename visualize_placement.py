@@ -20,7 +20,7 @@ PLACEMENT_RE = re.compile(
     r"placement:\s*tagged\s+Valid\s+Location\s*\{\s*x:\s*fromInteger\((\d+)\),\s*y:\s*fromInteger\((\d+)\)\s*\}")
 OPERATOR_RE = re.compile(r"tagged\s+Valid\s+\(tagged\s+(Tag_\w+)\s")
 TARGET_RE = re.compile(
-    r"tagged\s+Valid\s+GlobalPortID\s*\{\s*"
+    r"tagged\s+Valid\s+(?:TargetLoc\s*\{\s*gpid:\s*)?GlobalPortID\s*\{\s*"
     r"sid:\s*StreamID\s*\{\s*id:\s*(\d+),\s*compute_type:\s*(\w+)\s*\},\s*"
     r"pid:\s*(\d+)\s*\}")
 SELF_LOOP_RE = re.compile(r"repeat_cfg:\s*RepeatConfig\s*\{\s*count:\s*(\d+)")

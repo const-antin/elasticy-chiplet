@@ -91,6 +91,7 @@ typedef enum {
     AW_Random_Selected,
     SelectGen_Selected,
     MetaDataGen_Selected,
+    AR_Const_Selected,
     None_Selected
 } SelectedIOUnit deriving (Bits, Eq, FShow);
 
@@ -446,6 +447,68 @@ module mkAR_Linear#(
             metaReady <= False;
             raggedReady <= False;
             raggedLoading <= False;
+            configured <= NOT_SELECTED;
+            rg_outputs_end_token_acked[0] <= True;
+        end
+    endmethod
+
+    method Bool all_outputs_end_token_dequeued();
+        return rg_outputs_end_token_acked[1];
+    endmethod
+
+endmodule
+
+// ================== AR_Const child ==================
+// A source that emits exactly one CONFIG-LITERAL tile (baked into
+// `AR_ConstCfg.value` at compile time, e.g. a Scan's real per-invocation
+// `ctr_max`), then an end token, then never fires again -- no file, no
+// off-chip read of any kind. See `AR_ConstCfg`'s own doc (Configs.bsv) for
+// why this exists as its own unit rather than an `AR_LinearCfg` field.
+interface AR_Const;
+    interface SendCommit#(Maybe#(ChannelMessageBits)) send_data;
+    method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config, StreamID sid);
+    method Bool all_outputs_end_token_dequeued();
+endinterface
+
+(* synthesize *)
+module mkAR_Const#(
+    Bit#(4) stage_position
+    ) (AR_Const);
+
+    Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
+    Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, True);
+    Wire#(Maybe#(ChannelMessage)) output_message <- mkDWire(tagged Invalid);
+
+    Reg#(Tile) literal_value <- mkReg(0);
+    Reg#(Bool) sent <- mkReg(False);
+    Reg#(GlobalPortID) id <- mkRegU;
+
+    rule emit_once (configured == CONFIGURED && !sent);
+        output_message <= tagged Valid ChannelMessage {
+            body: tagged Tag_Inner tuple4(tagged Tag_Tile literal_value, 0, 1, 0),
+            id: id
+        };
+    endrule
+
+    interface SendCommit send_data;
+        method Maybe#(ChannelMessageBits) dataout();
+            return fmap(pack, output_message);
+        endmethod
+
+        method Action ack();
+            if (maybe_channel_inner_stream_end(output_message)) rg_outputs_end_token_acked[1] <= True;
+            sent <= True;
+        endmethod
+    endinterface
+
+    method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config, StreamID sid);
+        if (new_config matches tagged Valid .v &&& v matches tagged Tag_AR_Const .x) begin
+            literal_value <= x.value;
+            id <= GlobalPortID { sid: sid, pid: x.output_idx };
+            sent <= False;
+            configured <= CONFIGURED;
+            rg_outputs_end_token_acked[0] <= False;
+        end else begin
             configured <= NOT_SELECTED;
             rg_outputs_end_token_acked[0] <= True;
         end
@@ -1550,6 +1613,7 @@ function SelectedIOUnit get_selected_io(Maybe#(ReconfigurableIOUnitConfig) cfg);
             tagged Tag_AW_Random .x: return AW_Random_Selected;
             tagged Tag_SelectGen .x: return SelectGen_Selected;
             tagged Tag_MetaDataGen .x: return MetaDataGen_Selected;
+            tagged Tag_AR_Const .x: return AR_Const_Selected;
         endcase
     end else begin 
         return None_Selected;
@@ -1586,6 +1650,7 @@ Bit#(4) id
     let aw_random <- mkAW_Random(id);
     let select_gen <- mkSelectGen(id);
     let meta_data_gen <- mkMetaDataGen(id);
+    let ar_const <- mkAR_Const(id);
 
     Reg#(Vector#(NUM_OUTPUTS, Maybe#(UInt#(TLog#(NUM_PORTS))))) output_selector <- mkReg(replicate(tagged Invalid));
     Reg#(Vector#(NUM_INPUTS, Maybe#(UInt#(TLog#(NUM_PORTS))))) input_selector <- mkReg(replicate(tagged Invalid));
@@ -1647,6 +1712,9 @@ Bit#(4) id
             end
             else if (meta_data_gen.send.dataout() matches tagged Valid .v) begin
                 r = tagged Valid tuple2(pack(v), meta_data_gen.send.ack);
+            end
+            else if (ar_const.send_data.dataout() matches tagged Valid .v) begin
+                r = tagged Valid tuple2(pack(v), ar_const.send_data.ack);
             end
         end
         return r;
@@ -1778,6 +1846,7 @@ Bit#(4) id
         aw_random.set_new_config(cfg);
         select_gen.set_new_config(cfg, sid);
         meta_data_gen.set_new_config(cfg, sid);
+        ar_const.set_new_config(cfg, sid);
     endmethod
 
     method Bool all_outputs_end_token_dequeued();
@@ -1787,7 +1856,8 @@ Bit#(4) id
             && aw_linear.all_outputs_end_token_dequeued()
             && aw_random.all_outputs_end_token_dequeued()
             && select_gen.all_outputs_end_token_dequeued()
-            && meta_data_gen.all_outputs_end_token_dequeued();
+            && meta_data_gen.all_outputs_end_token_dequeued()
+            && ar_const.all_outputs_end_token_dequeued();
     endmethod
 
     method Bool offchip_read_credit_wanted();
@@ -1798,6 +1868,7 @@ Bit#(4) id
             AR_Random_Selected:   not_done = !ar_random.all_outputs_end_token_dequeued();
             SelectGen_Selected:   not_done = !select_gen.all_outputs_end_token_dequeued();
             MetaDataGen_Selected: not_done = !meta_data_gen.all_outputs_end_token_dequeued();
+            AR_Const_Selected:    not_done = !ar_const.all_outputs_end_token_dequeued();
         endcase
         return not_done && !rg_backpressured;
     endmethod

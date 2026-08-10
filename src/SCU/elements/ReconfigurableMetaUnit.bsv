@@ -141,7 +141,8 @@ module mkReconfigurableMetaUnit#(
             reassemble.recv_inputs[1].datain(v);
             deparallelize.recv[2].datain(v);
             eager_merge.recv_selector_inputs[0].datain(v);
-        end 
+            select_node.recv_ctr_max.datain(v);
+        end
         if (demuxed_inputs[3] matches tagged Valid .v) begin
             reassemble.recv_inputs[2].datain(v);
             deparallelize.recv[3].datain(v);
@@ -341,7 +342,8 @@ module mkReconfigurableMetaUnit#(
         deq_from[2] =
             reassemble.recv_inputs[1].accept ||
             deparallelize.recv[2].accept ||
-            eager_merge.recv_selector_inputs[0].accept;
+            eager_merge.recv_selector_inputs[0].accept ||
+            select_node.recv_ctr_max.accept;
 
         deq_from[3] =
             reassemble.recv_inputs[2].accept ||
