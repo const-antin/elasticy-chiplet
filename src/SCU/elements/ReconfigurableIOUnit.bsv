@@ -902,14 +902,24 @@ module mkKvCacheRead#(
         if (idx_data matches tagged Tag_Scalar .idx_s &&& seq_data matches tagged Tag_Scalar .seq_s) begin
             UInt#(32) idx_v = unpack(zeroExtend(pack(idx_s)));
             UInt#(32) seq_v = unpack(zeroExtend(pack(seq_s)));
-            have_request <= True;
-            iterations_remaining <= (seq_v == 0) ? 0 : seq_v - 1;
-            base_row_addr <= idx_v * truncate(row_offset);
-            req_st <= idx_st;
-            req_tst <= idx_tst;
-            req_et <= idx_et;
-            idxV <= replicate(0);
-            emitted <= 0;
+            // Only a request whose own stop rank qualifies (`st >= trigger_rank`)
+            // triggers bursts, mirroring mkAR_Dynamic (its `compute` rule is guarded on
+            // `tpl_2(inner_tuple) >= rg_trigger_rank`, and its `accept` still returns
+            // True for below-rank pulses so they are consumed and discarded). Latching a
+            // below-rank request instead would underflow `compute`'s
+            // `req_st + 1 - rg_trigger_rank` stop-token arithmetic -- StopToken is
+            // UInt#(4), so it wraps rather than saturating.
+            if (idx_st >= rg_trigger_rank) begin
+                have_request <= True;
+                iterations_remaining <= (seq_v == 0) ? 0 : seq_v - 1;
+                base_row_addr <= idx_v * truncate(row_offset);
+                req_st <= idx_st;
+                req_tst <= idx_tst;
+                req_et <= idx_et;
+                idxV <= replicate(0);
+                emitted <= 0;
+            end
+            // Qualifying or not, the (idx, seq_len) pair is consumed.
             request_accepted.send();
         end
     endrule
@@ -925,10 +935,26 @@ module mkKvCacheRead#(
             Bool isLastOfBurst = (newEmitted == totalTiles);
             Bool isFinalIteration = (iterations_remaining == 0);
             Bool isLastOverall = isLastOfBurst && isFinalIteration;
-            StopToken new_st = isLastOverall ? st + req_st - rg_trigger_rank : st;
+            // dfsim hwsim-df/operators/kv_cache.rs (KvCacheRead's `for i in
+            // 0..seq_len_val` loop) picks the (input_st, input_t_st) that gets folded
+            // into each ragged address' burst:
+            //     let (input_st, input_t_st) =
+            //         if is_last { (idx_t.st + 1, idx_t.t_st + 1) } else { (0, 0) };
+            // i.e. ONLY the final ragged address carries the request's own stop ranks,
+            // and each is bumped by one for the extra loop level the ragged repeat adds
+            // (matching CacheReadAddrGen, whose last address bumps stop_level by one);
+            // every earlier address folds in a plain 0.
+            StopToken input_st  = isFinalIteration ? req_st  + 1 : 0;
+            TileSt    input_tst = isFinalIteration ? req_tst + 1 : 0;
+            // ...and address_readers.rs::emit_dynamic_burst then applies them per burst,
+            // exactly like mkAR_Dynamic does per pulse: the burst's last tile for `st`,
+            // every tile of the burst's last logical tile for `t_st`. (Gating these on
+            // `isLastOverall` instead would leave non-final bursts un-normalised and
+            // promote only a single tile of the final logical tile.)
+            StopToken new_st = isLastOfBurst ? st + input_st - rg_trigger_rank : st;
             EndToken end_token = (isLastOverall && req_et == 1) ? 1 : 0;
             TileSt trig_adj = (rg_trigger_rank > 2) ? unpack(pack(rg_trigger_rank - 2)) : 0;
-            TileSt lt_out = (isLastOverall && isLastLogical) ? lt_stop + req_tst - trig_adj : lt_stop;
+            TileSt lt_out = isLastLogical ? lt_stop + input_tst - trig_adj : lt_stop;
 
             data_out <= tagged Valid ChannelMessage {
                 body: tagged Tag_Inner tuple4(tagged Tag_Tile t, new_st, end_token, lt_out),
@@ -1629,6 +1655,18 @@ module mkKvCacheWrite#(
             `AW_TRACE_DISPLAY(("[KV_WRITE head=%0d line=%0d file_path_id=%0d]", head_idx, line, file_path_id));
             `endif
             wdata_used.send();
+            // Ack the end token only once the write it belongs to has ACTUALLY
+            // committed -- i.e. right here, on the same cycle wdata_used fires --
+            // not when the flit was merely presented on recv_wdata.datain.
+            // `write_head` needs `have_request`, which start_request only sets a
+            // cycle after a matching (idx, seq_len) pair lands on two *other*
+            // channels, so the final wdata flit routinely shows up while
+            // have_request is still False. Acking on presentation would let
+            // offchip_write_credit_wanted() drop before that write ever happened,
+            // so the arbiter could stop granting write credit and the last KV tile
+            // would be silently dropped (wdata_msg is a plain Wire -- unread, it is
+            // simply gone).
+            if (w_et == 1) rg_outputs_end_token_acked[1] <= True;
         end
     endrule
 
@@ -1662,9 +1700,8 @@ module mkKvCacheWrite#(
 
     interface RecvCommit recv_wdata;
         method Action datain(ChannelMessageBits msg_bits);
-            if (maybe_channel_inner_stream_end(tagged Valid unpack(msg_bits))) begin
-                rg_outputs_end_token_acked[1] <= True;
-            end
+            // No end-token ack here on purpose -- see `write_head`, which acks on
+            // the cycle the write it belongs to actually commits.
             wdata_msg <= unpack(msg_bits);
         endmethod
         method Bool accept();

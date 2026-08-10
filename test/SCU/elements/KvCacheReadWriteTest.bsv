@@ -45,6 +45,16 @@ endfunction
 // totalTiles=1) with seq_len=3. This fans one (idx, seq_len) request out
 // into 3 ragged bursts of 1 tile each; only the LAST of the 3 tiles should
 // carry the promoted st/et/t_st from the idx channel's own tagging.
+//
+// Expected values follow dfsim (hwsim-df/operators/kv_cache.rs): the folded-in
+// (input_st, input_t_st) is (req_st + 1, req_tst + 1) on the FINAL ragged
+// address and (0, 0) on every earlier one; address_readers.rs::emit_dynamic_burst
+// then emits `st + input_st - trigger_rank` on each burst's last tile and
+// `lt_stop + input_t_st - max(trigger_rank - 2, 0)` on each burst's last logical
+// tile. Here burst st = 2 (both active dims roll over), lt_stop = 0,
+// trigger_rank = 1, req = (st 1, et 1, t_st 1), so:
+//   tiles 1-2 (non-final): st = 2 + 0 - 1 = 1, t_st = 0, et = 0
+//   tile 3   (final):      st = 2 + 2 - 1 = 3, t_st = 0 + 2 = 2, et = 1
 // ============================================================================
 module mkKvCacheReadRaggedBurstTest(Test);
     let kv_read <- mkKvCacheRead(0);
@@ -115,13 +125,15 @@ module mkKvCacheReadRaggedBurstTest(Test);
                 let seen_next = seen + 1;
                 $display("[KvCacheReadRaggedBurstTest] tile#%0d st=%0d et=%0d tst=%0d", seen_next, st, et, tst);
                 if (seen_next < 3) begin
-                    if (et != 0 || tst != 0) begin
-                        $display("ERROR: premature end/promotion at tile#%0d (et=%0d tst=%0d)", seen_next, et, tst);
+                    if (st != 1 || et != 0 || tst != 0) begin
+                        $display("ERROR: non-final ragged address at tile#%0d: got (st=%0d et=%0d tst=%0d) want (st=1 et=0 tst=0)",
+                            seen_next, st, et, tst);
                         test_failure_with_code(1);
                     end
                 end else if (seen_next == 3) begin
-                    if (et != 1 || tst != 1) begin
-                        $display("ERROR: final tile not promoted correctly: et=%0d (want 1) tst=%0d (want 1)", et, tst);
+                    if (st != 3 || et != 1 || tst != 2) begin
+                        $display("ERROR: final tile not promoted correctly: got (st=%0d et=%0d tst=%0d) want (st=3 et=1 tst=2)",
+                            st, et, tst);
                         test_failure_with_code(1);
                     end else begin
                         test_success();
@@ -213,16 +225,23 @@ module mkKvCacheReadMultiTileBurstTest(Test);
     endrule
 
     // Expected (st, et, t_st) per tile across 2 bursts of 4 (row-major over a
-    // 2x2 grid, dim6 outer / dim7 inner): burst1 = [0,1,0,2] all unpromoted;
-    // burst2 = [0,1,0, promoted-2]. Promoted final st = 2(base) + 3(req_st)
-    // - 0(trigger_rank) = 5; et=1; t_st = 0(lt_stop) + 2(req_tst) - 0 = 2.
+    // 2x2 grid, dim6 outer / dim7 inner), following dfsim kv_cache.rs +
+    // address_readers.rs::emit_dynamic_burst (see mkKvCacheReadRaggedBurstTest's
+    // header for the formulas). Base walk st = [0,1,0,2] per burst; lt_stop = 0
+    // and every tile is "in the last logical tile" (both active dims are inner),
+    // trigger_rank = 0, req = (st 3, et 1, t_st 2).
+    //   burst 1 (non-final address): folds (input_st, input_t_st) = (0, 0)
+    //     -> st [0,1,0, 2+0-0=2], t_st 0 everywhere, et 0.
+    //   burst 2 (final address):     folds (3+1, 2+1) = (4, 3)
+    //     -> st [0,1,0, 2+4-0=6], t_st = 0+3-0 = 3 on every tile of the final
+    //        logical tile, et = 1 on the very last tile only.
     Vector#(8, StopToken) expSt = replicate(0);
     Vector#(8, EndToken)  expEt = replicate(0);
     Vector#(8, TileSt)    expTst = replicate(0);
     expSt[0] = 0; expSt[1] = 1; expSt[2] = 0; expSt[3] = 2;
-    expSt[4] = 0; expSt[5] = 1; expSt[6] = 0; expSt[7] = 5;
+    expSt[4] = 0; expSt[5] = 1; expSt[6] = 0; expSt[7] = 6;
     expEt[7] = 1;
-    expTst[7] = 2;
+    expTst[4] = 3; expTst[5] = 3; expTst[6] = 3; expTst[7] = 3;
 
     Reg#(UInt#(32)) seen <- mkReg(0);
     rule check_output (outQ.notEmpty);
@@ -259,6 +278,122 @@ module mkKvCacheReadMultiTileBurstTest(Test);
     rule tick; cc <= cc + 1; endrule
     rule timeout (cc > 20000);
         $display("ERROR: Timeout: seen=%0d (want 8)", seen);
+        test_failure_with_code(1);
+    endrule
+endmodule
+
+// ============================================================================
+// KvCacheRead: isolates dfsim's "+1 stop-level bump on the LAST ragged address"
+// (hwsim-df/operators/kv_cache.rs) with trigger_rank = 0 and a request tagged
+// st=0 / t_st=0, so the ONLY difference between the non-last and last ragged
+// addresses is that bump:
+//   non-last addresses fold (input_st, input_t_st) = (0, 0)
+//     -> st = 2 (base walk) + 0 - 0 = 2, t_st = 0 + 0 - 0 = 0
+//   last address folds (0 + 1, 0 + 1) = (1, 1)
+//     -> st = 2 + 1 - 0 = 3, t_st = 0 + 1 - 0 = 1
+// Regression guard: before this fix the BSV port folded in the raw latched
+// req_st/req_tst with no +1, so all three tiles came out st=2 / t_st=0 and the
+// last ragged address was indistinguishable from the others.
+// ============================================================================
+module mkKvCacheReadRaggedStopBumpTest(Test);
+    let kv_read <- mkKvCacheRead(0);
+
+    FIFOF#(ChannelMessageBits) idxQ <- mkSizedFIFOF(4);
+    FIFOF#(ChannelMessageBits) seqQ <- mkSizedFIFOF(4);
+    FIFOF#(ChannelMessageBits) outQ <- mkSizedFIFOF(16);
+
+    rule pump_idx if (idxQ.notEmpty);
+        kv_read.recv_idx.datain(idxQ.first);
+    endrule
+    rule ack_idx if (kv_read.recv_idx.accept());
+        idxQ.deq();
+    endrule
+
+    rule pump_seq if (seqQ.notEmpty);
+        kv_read.recv_seq_len.datain(seqQ.first);
+    endrule
+    rule ack_seq if (kv_read.recv_seq_len.accept());
+        seqQ.deq();
+    endrule
+
+    rule drain_output if (kv_read.send_data.dataout() matches tagged Valid .msg);
+        outQ.enq(msg);
+        kv_read.send_data.ack();
+    endrule
+
+    // out_shape: dims 6,7 active, extent 1 each -> totalTiles = 1 per burst,
+    // so each ragged address contributes exactly one observable tile.
+    Vector#(8, UInt#(32)) osh = replicate(0);
+    osh[6] = 1;
+    osh[7] = 1;
+
+    KVReadCfg cfg = KVReadCfg{
+        output_idx: 0,
+        idx_in_idx: 0,
+        seq_len_in_idx: 1,
+        tensor_shape: replicate(0),
+        out_shape: osh,
+        stride: replicate(0),
+        transposed: False,
+        file_path_id: 99,
+        trigger_rank: 0,
+        row_offset: 4
+    };
+
+    Reg#(Bool) didConfig <- mkReg(False);
+    rule do_config (!didConfig);
+        kv_read.set_new_config(tagged Valid (tagged Tag_KVRead cfg), StreamID{ id: 0, compute_type: ComputeType_IO });
+        didConfig <= True;
+    endrule
+
+    Reg#(Bool) didSend <- mkReg(False);
+    rule do_send (didConfig && !didSend);
+        // idx=4 tagged st=0, et=1, t_st=0; seq_len=3 -> 3 ragged addresses.
+        idxQ.enq(mkScalarInner(4, 0, 1, 0, ?));
+        seqQ.enq(mkScalarInner(3, 0, 0, 0, ?));
+        didSend <= True;
+    endrule
+
+    Reg#(UInt#(32)) seen <- mkReg(0);
+    rule check_output (outQ.notEmpty);
+        let bits = outQ.first();
+        outQ.deq();
+        ChannelMessage cm = unpack(bits);
+        case (cm.body) matches
+            tagged Tag_Inner {.*, .st, .et, .tst}: begin
+                let seen_next = seen + 1;
+                $display("[KvCacheReadRaggedStopBumpTest] tile#%0d st=%0d et=%0d tst=%0d", seen_next, st, et, tst);
+                if (seen_next < 3) begin
+                    if (st != 2 || et != 0 || tst != 0) begin
+                        $display("ERROR: non-last ragged address #%0d must NOT be bumped: got (st=%0d et=%0d tst=%0d) want (st=2 et=0 tst=0)",
+                            seen_next, st, et, tst);
+                        test_failure_with_code(1);
+                    end
+                end else if (seen_next == 3) begin
+                    if (st != 3 || et != 1 || tst != 1) begin
+                        $display("ERROR: last ragged address must be bumped by one: got (st=%0d et=%0d tst=%0d) want (st=3 et=1 tst=1)",
+                            st, et, tst);
+                        test_failure_with_code(1);
+                    end else begin
+                        test_success();
+                    end
+                end else begin
+                    $display("ERROR: more than 3 tiles emitted");
+                    test_failure_with_code(1);
+                end
+                seen <= seen_next;
+            end
+            default: begin
+                $display("ERROR: unexpected message body kind");
+                test_failure_with_code(1);
+            end
+        endcase
+    endrule
+
+    Reg#(UInt#(32)) cc <- mkReg(0);
+    rule tick; cc <= cc + 1; endrule
+    rule timeout (cc > 20000);
+        $display("ERROR: Timeout: seen=%0d (want 3)", seen);
         test_failure_with_code(1);
     endrule
 endmodule
@@ -387,6 +522,134 @@ module mkKvCacheWriteRepeatCountTest(Test);
     rule tick; cc <= cc + 1; endrule
     rule timeout (cc > 20000);
         $display("ERROR: Timeout: idxAcceptCount=%0d wdataAcceptCount=%0d", idxAcceptCount, wdataAcceptCount);
+        test_failure_with_code(1);
+    endrule
+endmodule
+
+// ============================================================================
+// KvCacheWrite: the end-of-stream ack must follow the actual write, not the
+// mere presentation of the final wdata flit.
+//
+// `write_head` needs `have_request`, which `start_request` only sets a cycle
+// after a matching (idx, seq_len) pair arrives on two OTHER channels, so the
+// last wdata flit routinely sits presented-but-unwritten for a while. This test
+// drives exactly that window: present the et=1 wdata tile with no outstanding
+// request at all, and check that
+//   (a) it is not consumed, and
+//   (b) all_outputs_end_token_dequeued() stays False
+// until the late (idx, seq_len) pair lets the write actually commit.
+//
+// Regression guard: acking in recv_wdata.datain (the old behaviour) made (b)
+// True immediately, which drops offchip_write_credit_wanted() in the wrapper --
+// the arbiter can then stop granting write credit and the final KV tile is
+// silently lost (wdata_msg is a plain Wire; unread, it is simply gone).
+// ============================================================================
+module mkKvCacheWriteLateRequestEndTokenTest(Test);
+    let kv_write <- mkKvCacheWrite(0);
+
+    FIFOF#(ChannelMessageBits) idxQ   <- mkSizedFIFOF(4);
+    FIFOF#(ChannelMessageBits) seqQ   <- mkSizedFIFOF(4);
+    FIFOF#(ChannelMessageBits) wdataQ <- mkSizedFIFOF(8);
+
+    rule pump_idx if (idxQ.notEmpty);
+        kv_write.recv_idx.datain(idxQ.first);
+    endrule
+    rule ack_idx if (kv_write.recv_idx.accept());
+        idxQ.deq();
+    endrule
+
+    rule pump_seq if (seqQ.notEmpty);
+        kv_write.recv_seq_len.datain(seqQ.first);
+    endrule
+    rule ack_seq if (kv_write.recv_seq_len.accept());
+        seqQ.deq();
+    endrule
+
+    rule pump_wdata if (wdataQ.notEmpty);
+        kv_write.recv_wdata.datain(wdataQ.first);
+    endrule
+    rule ack_wdata if (kv_write.recv_wdata.accept());
+        wdataQ.deq();
+    endrule
+
+    Reg#(UInt#(32)) wdataAcceptCount <- mkReg(0);
+    rule count_wdata_accept (kv_write.recv_wdata.accept());
+        wdataAcceptCount <= wdataAcceptCount + 1;
+    endrule
+
+    // file_path_id 92 is unmapped, so pathForId returns "" and $fopen cleanly
+    // yields InvalidFile -- no repo file is touched (see task-9's note about
+    // 0.hex). repeat_count=1: one write beat per request.
+    KVWriteCfg cfg = KVWriteCfg{
+        idx_in_idx: 0,
+        seq_len_in_idx: 1,
+        wdata_in_idx: 2,
+        row_offset: 8,
+        repeat_count: 1,
+        file_path_id: 92,
+        base_addr_byte: 0,
+        per_head_stride_byte: 4
+    };
+
+    function Action checkEq(String label, UInt#(32) got, UInt#(32) want);
+        action
+            if (got != want) begin
+                $display("ERROR: %s: got %0d want %0d", label, got, want);
+                test_failure_with_code(1);
+            end
+        endaction
+    endfunction
+
+    mkAutoFSM(seq
+        action
+            kv_write.set_new_config(tagged Valid (tagged Tag_KVWrite cfg));
+        endaction
+        delay(5); // let the init rule run
+        action
+            if (kv_write.all_outputs_end_token_dequeued()) begin
+                $display("ERROR: end token already acked right after configuring");
+                test_failure_with_code(1);
+            end
+        endaction
+        // The end-of-stream wdata tile arrives FIRST, while have_request is
+        // still False -- the timing window the old presentation-time ack broke.
+        action
+            wdataQ.enq(mkTileInner(256'hbeef, 0, 1, 0, ?));
+        endaction
+        delay(10);
+        checkEq("wdata must not be consumed without an active request", wdataAcceptCount, 0);
+        action
+            if (kv_write.all_outputs_end_token_dequeued()) begin
+                $display("ERROR: end token acked on presentation -- the final KV write has not happened yet");
+                test_failure_with_code(1);
+            end
+            if (!wdataQ.notEmpty) begin
+                $display("ERROR: the end-of-stream wdata tile was dequeued without being written");
+                test_failure_with_code(1);
+            end
+        endaction
+        // Late (idx, seq_len) pair: now the write can actually commit.
+        action
+            idxQ.enq(mkScalarInner(3, 0, 0, 0, ?));
+        endaction
+        action
+            seqQ.enq(mkScalarInner(1, 0, 0, 0, ?));
+        endaction
+        delay(10);
+        checkEq("the pending end-of-stream tile must be written once the request lands", wdataAcceptCount, 1);
+        action
+            if (!kv_write.all_outputs_end_token_dequeued()) begin
+                $display("ERROR: end token not acked after the real write committed");
+                test_failure_with_code(1);
+            end
+        endaction
+        test_success();
+    endseq);
+
+    Reg#(UInt#(32)) cc <- mkReg(0);
+    rule tick; cc <= cc + 1; endrule
+    rule timeout (cc > 20000);
+        $display("ERROR: Timeout: wdataAcceptCount=%0d", wdataAcceptCount);
         test_failure_with_code(1);
     endrule
 endmodule
