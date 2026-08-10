@@ -18,6 +18,12 @@ Desktop.ini
 *.egg-info/
 
 # Editor / backup files
+.vscode/
 *~
 *.swp
 *.swo
+
+# Build artifacts
+graph.pb
+qkv_gen_attention_*.svg
+qkv_gen_attention_*.dot
