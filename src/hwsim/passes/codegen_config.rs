@@ -60,6 +60,8 @@ pub enum MetaCfg {
     // These are for debugging in hardware, don't exist in STEP
     Counter{ input_idx: Option<i32>, output_idx: i32, max: u32 },
     Printer{ input_idx: i32 },
+    RowWiseAppend { tensor_idx: i32, vector_idx: i32, index_idx: i32, output_idx: i32, row_rank: u32 },
+    ColWiseAppend { tensor_idx: i32, vector_idx: i32, index_idx: i32, output_idx: i32, num_cols: u32 },
 }
 
 /// True if `rs` is the RepeatStatic that closes some Bufferize's PMU token loop
@@ -413,6 +415,30 @@ pub fn collect_meta_cfg_for_group(
             let ii = *in_lane.get(&fl.get_inputs()[0]).expect("port missing") as i32;
             let oo = *ch_k.get(&fl.get_outputs()[0]).expect("port missing") as i32;
             m.insert(id, MetaCfg::FilterLastTile{ input_idx: ii, output_idx: oo });
+            continue;
+        }
+        if let Some(rw) = n.as_any().downcast_ref::<nodes::RowWiseAppend>() {
+            let ti = *in_lane.get(&rw.tensor).expect("port missing") as i32;
+            let vi = *in_lane.get(&rw.vector).expect("port missing") as i32;
+            let xi = *in_lane.get(&rw.index).expect("port missing") as i32;
+            let oo = *ch_k.get(&rw.output).expect("port missing") as i32;
+            let row_rank = match rw.tile_size.as_ref().map(|t| &t[0]) {
+                Some(crate::hwsim::graph::tile::SymTileDim::Static(v)) => *v as u32,
+                _ => 1,
+            };
+            m.insert(id, MetaCfg::RowWiseAppend{ tensor_idx: ti, vector_idx: vi, index_idx: xi, output_idx: oo, row_rank });
+            continue;
+        }
+        if let Some(cw) = n.as_any().downcast_ref::<nodes::ColWiseAppend>() {
+            let ti = *in_lane.get(&cw.tensor).expect("port missing") as i32;
+            let vi = *in_lane.get(&cw.vector).expect("port missing") as i32;
+            let xi = *in_lane.get(&cw.index).expect("port missing") as i32;
+            let oo = *ch_k.get(&cw.output).expect("port missing") as i32;
+            let num_cols = match cw.tile_size.as_ref().map(|t| &t[1]) {
+                Some(crate::hwsim::graph::tile::SymTileDim::Static(v)) => *v as u32,
+                _ => 1,
+            };
+            m.insert(id, MetaCfg::ColWiseAppend{ tensor_idx: ti, vector_idx: vi, index_idx: xi, output_idx: oo, num_cols });
             continue;
         }
         if let Some(sp) = n.as_any().downcast_ref::<nodes::StepParallelize>() {

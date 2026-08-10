@@ -254,6 +254,12 @@ fn emit_meta_union(meta: &MetaCfg) -> (String, bool) {
         MetaCfg::FilterLastTile{input_idx, output_idx} =>
             format!("tagged Valid (tagged Tag_FilterLastTile FilterLastTileConfig {{ input_idx: {}, output_idx: {} }})",
                 bsv_i32(*input_idx), bsv_i32(*output_idx)),
+        MetaCfg::RowWiseAppend{tensor_idx, vector_idx, index_idx, output_idx, row_rank} =>
+            format!("tagged Valid (tagged Tag_RowWiseAppend RowWiseAppendConfig {{ tensor_idx: {}, vector_idx: {}, index_idx: {}, output_idx: {}, row_rank: {} }})",
+                bsv_i32(*tensor_idx), bsv_i32(*vector_idx), bsv_i32(*index_idx), bsv_i32(*output_idx), bsv_u32(*row_rank)),
+        MetaCfg::ColWiseAppend{tensor_idx, vector_idx, index_idx, output_idx, num_cols} =>
+            format!("tagged Valid (tagged Tag_ColWiseAppend ColWiseAppendConfig {{ tensor_idx: {}, vector_idx: {}, index_idx: {}, output_idx: {}, num_cols: {} }})",
+                bsv_i32(*tensor_idx), bsv_i32(*vector_idx), bsv_i32(*index_idx), bsv_i32(*output_idx), bsv_u32(*num_cols)),
         MetaCfg::StepParallelize{input_idx, output_idx, par_factor, rank, switch_cycles} => {
             let out_lst = bsv_list(&output_idx.iter().map(|o| bsv_maybe_u32(*o)).collect::<Vec<_>>());
             let sc_lst = bsv_list(&switch_cycles.iter().map(|&v| format!("fromInteger({})", v)).collect::<Vec<_>>());
@@ -436,6 +442,8 @@ impl ConvertPackedToDynamicBluespecPass {
         || n.as_any().downcast_ref::<nodes::FilterLastTile>().is_some()
         || n.as_any().downcast_ref::<nodes::StepParallelize>().is_some()
         || n.as_any().downcast_ref::<nodes::StepDeparallelize>().is_some()
+        || n.as_any().downcast_ref::<nodes::RowWiseAppend>().is_some()
+        || n.as_any().downcast_ref::<nodes::ColWiseAppend>().is_some()
     }
     fn is_compute(n:&Box<dyn Node>)->bool{
         if let Some(m) = n.as_any().downcast_ref::<nodes::Map>() {
@@ -1062,6 +1070,30 @@ mod tests {
         assert_eq!(
             cfg,
             "tagged Valid (tagged Tag_StepDeparallelize StepDeparallelizeConfig { input_idx: vecFromListPad(Cons(tagged Valid 0, Cons(tagged Valid 1, Nil)), tagged Invalid), output_idx: 2, par_factor: 2, rank: 1, switch_cycles: vecFromListPad(Cons(fromInteger(1), Cons(fromInteger(1), Nil)), 1) })"
+        );
+        assert!(!out_bool);
+    }
+
+    #[test]
+    fn emit_row_wise_append_meta() {
+        let (cfg, out_bool) = emit_meta_union(&MetaCfg::RowWiseAppend {
+            tensor_idx: 0, vector_idx: 1, index_idx: 2, output_idx: 0, row_rank: 1,
+        });
+        assert_eq!(
+            cfg,
+            "tagged Valid (tagged Tag_RowWiseAppend RowWiseAppendConfig { tensor_idx: 0, vector_idx: 1, index_idx: 2, output_idx: 0, row_rank: 1 })"
+        );
+        assert!(!out_bool);
+    }
+
+    #[test]
+    fn emit_col_wise_append_meta() {
+        let (cfg, out_bool) = emit_meta_union(&MetaCfg::ColWiseAppend {
+            tensor_idx: 0, vector_idx: 1, index_idx: 2, output_idx: 0, num_cols: 3,
+        });
+        assert_eq!(
+            cfg,
+            "tagged Valid (tagged Tag_ColWiseAppend ColWiseAppendConfig { tensor_idx: 0, vector_idx: 1, index_idx: 2, output_idx: 0, num_cols: 3 })"
         );
         assert!(!out_bool);
     }
