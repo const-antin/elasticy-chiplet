@@ -318,11 +318,21 @@ fn emit_io_union(c: &IOCfg) -> (String, bool) {
         IOCfg::MetaDataGen{output_idx, tensor_shape, file_path_id} =>
             format!("tagged Valid (tagged Tag_MetaDataGen MetaDataGenConfig {{ output_idx: {}, tensor_shape: {}, file_path_id: {} }})",
                 bsv_i32(*output_idx), bsv_vec_i32(&tensor_shape), bsv_i32(*file_path_id)),
+        IOCfg::KVRead{output_idx, idx_in_idx, seq_len_in_idx, tensor_shape, out_shape, stride, transposed: _, file_path_id, trigger_rank, row_offset} =>
+            format!("tagged Valid (tagged Tag_KVRead KVReadCfg{{ output_idx: {}, idx_in_idx: {}, seq_len_in_idx: {}, tensor_shape: {}, out_shape: {}, stride: {}, transposed: False, file_path_id: {}, trigger_rank: {}, row_offset: {} }})",
+                bsv_i32(*output_idx), bsv_i32(*idx_in_idx), bsv_i32(*seq_len_in_idx),
+                bsv_vec_sym(&tensor_shape), bsv_vec_sym(&out_shape), bsv_vec_sym(&stride),
+                bsv_i32(*file_path_id), bsv_i32(*trigger_rank), row_offset),
+        IOCfg::KVWrite{idx_in_idx, seq_len_in_idx, wdata_in_idx, row_offset, repeat_count, file_path_id, base_addr_byte, per_head_stride_byte} =>
+            format!("tagged Valid (tagged Tag_KVWrite KVWriteCfg{{ idx_in_idx: {}, seq_len_in_idx: {}, wdata_in_idx: {}, row_offset: {}, repeat_count: {}, file_path_id: {}, base_addr_byte: {}, per_head_stride_byte: {} }})",
+                bsv_i32(*idx_in_idx), bsv_i32(*seq_len_in_idx), bsv_i32(*wdata_in_idx),
+                row_offset, bsv_u32(*repeat_count), bsv_i32(*file_path_id), bsv_u32(*base_addr_byte), bsv_u32(*per_head_stride_byte)),
     };
     let out_bool = match c {
         IOCfg::ARLinear{..} => true,
         IOCfg::SG{..} => true,
         IOCfg::MetaDataGen{..} => true,
+        IOCfg::KVRead{..} => true,
         _ => false,
     };
     (result, out_bool)
@@ -460,6 +470,8 @@ impl ConvertPackedToDynamicBluespecPass {
         || n.as_any().downcast_ref::<nodes::RandomAddressWriter>().is_some()
         || n.as_any().downcast_ref::<nodes::MetaDataGen>().is_some()
         || n.as_any().downcast_ref::<nodes::SelectGen>().is_some()
+        || n.as_any().downcast_ref::<nodes::KvCacheRead>().is_some()
+        || n.as_any().downcast_ref::<nodes::KvCacheWrite>().is_some()
     }
     fn is_pmu(n:&Box<dyn Node>)->bool{ n.as_any().downcast_ref::<nodes::Bufferize>().is_some() }
     fn is_matmul(n:&Box<dyn Node>)->bool{
@@ -1095,6 +1107,32 @@ mod tests {
             cfg,
             "tagged Valid (tagged Tag_ColWiseAppend ColWiseAppendConfig { tensor_idx: 0, vector_idx: 1, index_idx: 2, output_idx: 0, num_cols: 3 })"
         );
+        assert!(!out_bool);
+    }
+
+    #[test]
+    fn emit_kv_read_io() {
+        let (cfg, out_bool) = emit_io_union(&IOCfg::KVRead {
+            output_idx: 0, idx_in_idx: 1, seq_len_in_idx: 2,
+            tensor_shape: vec![SymTileDim::Static(4)],
+            out_shape: vec![SymTileDim::Static(4)],
+            stride: vec![SymTileDim::Static(1)],
+            transposed: false, file_path_id: 0, trigger_rank: 1, row_offset: 8,
+        });
+        assert!(cfg.starts_with("tagged Valid (tagged Tag_KVRead KVReadCfg{"));
+        assert!(cfg.contains("row_offset: 8"));
+        assert!(out_bool);
+    }
+
+    #[test]
+    fn emit_kv_write_io() {
+        let (cfg, out_bool) = emit_io_union(&IOCfg::KVWrite {
+            idx_in_idx: 0, seq_len_in_idx: 1, wdata_in_idx: 2,
+            row_offset: 8, repeat_count: 4, file_path_id: 0,
+            base_addr_byte: 0, per_head_stride_byte: 128,
+        });
+        assert!(cfg.starts_with("tagged Valid (tagged Tag_KVWrite KVWriteCfg{"));
+        assert!(cfg.contains("per_head_stride_byte: 128"));
         assert!(!out_bool);
     }
 }
