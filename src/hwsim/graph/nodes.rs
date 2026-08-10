@@ -4979,6 +4979,7 @@ pub struct KvCacheWrite {
     pub dtype: Scalar,
     pub scale_row: Option<usize>,
     pub scale_col: Option<usize>,
+    pub per_head_stride_byte: u32,
 }
 
 impl KvCacheWrite {
@@ -4996,6 +4997,7 @@ impl KvCacheWrite {
         dtype: Scalar,
         scale_row: Option<usize>,
         scale_col: Option<usize>,
+        per_head_stride_byte: u32,
     ) -> Self {
         Self {
             idx,
@@ -5012,6 +5014,7 @@ impl KvCacheWrite {
             dtype,
             scale_row,
             scale_col,
+            per_head_stride_byte,
         }
     }
 }

@@ -148,6 +148,14 @@ impl ContractKvWrites {
             }
             let wdata = store.input[0];
 
+            // bf16 (2 bytes/element) is this codebase's uniform element size
+            // (see Opcode's *_BF16 suffix convention). Per-head stride is the
+            // write tensor's innermost (head-dim) extent in bytes.
+            let per_head_stride_byte = match store.tensor_shape_tiled.last() {
+                Some(crate::hwsim::graph::tile::SymTileDim::Static(n)) => (*n as u32) * 2,
+                _ => 0,
+            };
+
             let fused = KvCacheWrite::new(
                 cache_write.idx,
                 cache_write.seq_len,
@@ -161,6 +169,7 @@ impl ContractKvWrites {
                 store.dtype,
                 store.scale_row,
                 store.scale_col,
+                per_head_stride_byte,
             );
             fusions.push(Fusion {
                 cache_write_idx: i,
