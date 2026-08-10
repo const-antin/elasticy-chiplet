@@ -179,7 +179,12 @@ pub fn meta_cfg_to_mu_config(cfg: &MetaCfg) -> ReconfigurableMetaUnitConfig {
                 rank: (*rank as u8).min(255),
             })
         }
-        MetaCfg::Reassemble { input_idx, output_idx, num_inputs, sel_fifo_idx, idx_lo, idx_hi, partition_indices } => {
+        // `hold_rank` is not yet wired into rustsim's own ReassembleConfig /
+        // behavioral model (elasticy::elements::meta's Cfg::Reassemble arm
+        // still implements the old single-bit-priority semantics) -- out of
+        // scope for this task, which only threads hold_rank through the BSV
+        // codegen path. Ignored here so the match stays exhaustive.
+        MetaCfg::Reassemble { input_idx, output_idx, num_inputs, sel_fifo_idx, idx_lo, idx_hi, partition_indices, hold_rank: _ } => {
             let mut in_array: [Option<usize>; REASSEMBLE_MAX_NUM_INPUTS] = [None; REASSEMBLE_MAX_NUM_INPUTS];
             for (i, opt_idx) in input_idx.iter().enumerate() {
                 if i < REASSEMBLE_MAX_NUM_INPUTS {

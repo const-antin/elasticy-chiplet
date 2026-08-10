@@ -20,7 +20,8 @@ pub enum MetaCfg {
     Partition   { input_idx: u32, sel_idx: u32, output_idx: Vec<Option<u32>>, hold_rank: u32, min_sel_idx: i32 },
     Promote     { input_idx: i32, output_idx: i32, rank: u32 },
     Reassemble  { input_idx: Vec<Option<u32>>, output_idx: u32, num_inputs: u32,
-                  sel_fifo_idx: u32, idx_lo: u32, idx_hi: u32, partition_indices: Vec<i32> },
+                  sel_fifo_idx: u32, idx_lo: u32, idx_hi: u32, partition_indices: Vec<i32>,
+                  hold_rank: u32 },
     /// Matches hardware `EagerMerge2`: 2 data inputs, optional selector inputs,
     /// merged data output + selector output, merge rank, per-port input offsets.
     EagerMerge {
@@ -202,6 +203,7 @@ pub fn collect_meta_cfg_for_group(
                 idx_lo: ra.idx_lo as u32,
                 idx_hi: ra.idx_hi as u32,
                 partition_indices: ra.partition_indices.iter().map(|&x| x as i32).collect(),
+                hold_rank: ra.in_stream_rank as u32,
             });
             continue;
         }

@@ -111,11 +111,11 @@ fn emit_meta_union(meta: &MetaCfg) -> (String, bool) {
         }
         MetaCfg::Promote{input_idx,output_idx,rank} =>
             format!("tagged Valid (tagged Tag_Promote PromoteConfig {{ input_idx: {}, output_idx: {}, rank: {} }})", bsv_i32(*input_idx), bsv_i32(*output_idx), bsv_u32(*rank)),
-        MetaCfg::Reassemble{input_idx, output_idx, num_inputs, sel_fifo_idx, idx_lo, idx_hi, partition_indices} => {
+        MetaCfg::Reassemble{input_idx, output_idx, num_inputs, sel_fifo_idx, idx_lo, idx_hi, partition_indices, hold_rank} => {
             let in_lst = bsv_list(&input_idx.iter().map(|o| bsv_maybe_u32(*o)).collect::<Vec<_>>());
             let part_lst= bsv_list(&partition_indices.iter().map(|v| bsv_i32(*v)).collect::<Vec<_>>());
-            format!("tagged Valid (tagged Tag_Reassemble ReassembleConfig {{ input_idx: vecFromListPad({}, tagged Invalid), output_idx: {}, num_inputs: {}, sel_fifo_idx: {}, idx_lo: {}, idx_hi: {}, partition_indices: vecFromListPad({}, 0) }})",
-                in_lst, bsv_u32(*output_idx), bsv_u32(*num_inputs), bsv_u32(*sel_fifo_idx), bsv_u32(*idx_lo), bsv_u32(*idx_hi), part_lst)
+            format!("tagged Valid (tagged Tag_Reassemble ReassembleConfig {{ input_idx: vecFromListPad({}, tagged Invalid), output_idx: {}, num_inputs: {}, sel_fifo_idx: {}, idx_lo: {}, idx_hi: {}, partition_indices: vecFromListPad({}, 0), hold_rank: {} }})",
+                in_lst, bsv_u32(*output_idx), bsv_u32(*num_inputs), bsv_u32(*sel_fifo_idx), bsv_u32(*idx_lo), bsv_u32(*idx_hi), part_lst, bsv_u32(*hold_rank))
         }
         MetaCfg::EagerMerge {
             data_inputs,
@@ -999,6 +999,25 @@ mod tests {
             "tagged Valid (tagged Tag_PromoteOuter PromoteOuterConfig { input_idx: vecFromListPad(Cons(0, Cons(3, Nil)), 0), output_idx: 2 })"
         );
         assert!(!cfg.contains("delayed_input_idx"));
+        assert!(!out_bool);
+    }
+
+    #[test]
+    fn emit_reassemble_meta_includes_hold_rank() {
+        let (cfg, out_bool) = emit_meta_union(&MetaCfg::Reassemble {
+            input_idx: vec![Some(0), Some(1)],
+            output_idx: 2,
+            num_inputs: 2,
+            sel_fifo_idx: 3,
+            idx_lo: 0,
+            idx_hi: 3,
+            partition_indices: vec![2],
+            hold_rank: 1,
+        });
+        assert_eq!(
+            cfg,
+            "tagged Valid (tagged Tag_Reassemble ReassembleConfig { input_idx: vecFromListPad(Cons(tagged Valid 0, Cons(tagged Valid 1, Nil)), tagged Invalid), output_idx: 2, num_inputs: 2, sel_fifo_idx: 3, idx_lo: 0, idx_hi: 3, partition_indices: vecFromListPad(Cons(2, Nil), 0), hold_rank: 1 })"
+        );
         assert!(!out_bool);
     }
 
