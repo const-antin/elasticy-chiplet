@@ -81,6 +81,7 @@ typedef struct {
     UInt#(8) idx_lo;
     UInt#(8) idx_hi;
     Vector#(MAX_FANIN, UInt#(TLog#(MAX_PARTITION))) partition_indices;
+    StopToken hold_rank;
 } ReassembleConfig deriving (Bits, FShow, Eq);
 
 typedef struct {
