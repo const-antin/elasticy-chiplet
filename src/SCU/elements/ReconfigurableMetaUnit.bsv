@@ -33,6 +33,7 @@ import Deparallelize::*;
 import Threshold::*;
 import EagerMerge::*;
 import FilterLastTile::*;
+import StepParallelize::*;
 
 `include "DebugFlags.bsv"
 `ifdef DEBUG_RECONFIGURABLEMETAUNIT `define DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(args) $display args `else `define DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(args) if (False) $display args `endif
@@ -80,6 +81,7 @@ module mkReconfigurableMetaUnit#(
     let threshold_node <- mkThreshold(id);
     let eager_merge <- mkEagerMerge(id);
     let filter_last_tile <- mkFilterLastTile(id);
+    let step_parallelize <- mkStepParallelize(id);
 
     Reg#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS))))) input_selector <- mkReg(replicate(tagged Invalid));
     Reg#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS))))) output_selector <- mkReg(replicate(tagged Invalid));
@@ -121,6 +123,7 @@ module mkReconfigurableMetaUnit#(
             threshold_node.recv.datain(v);
             eager_merge.recv_data_inputs[0].datain(v);
             filter_last_tile.recv.datain(v);
+            step_parallelize.recv.datain(v);
         end
         if (demuxed_inputs[1] matches tagged Valid .v) begin
             expand_ref.recv_ref.datain(v);
@@ -188,6 +191,8 @@ module mkReconfigurableMetaUnit#(
                 r = tagged Valid tuple2(v, eager_merge.send_data.ack);
             end else if (filter_last_tile.send.dataout() matches tagged Valid .v) begin
                 r = tagged Valid tuple2(v, filter_last_tile.send.ack);
+            end else if (step_parallelize.send[0].dataout() matches tagged Valid .v) begin
+                r = tagged Valid tuple2(v, step_parallelize.send[0].ack);
             end
         end else if (i == 1) begin
             if (broadcast.send[1].dataout() matches tagged Valid .v) begin
@@ -206,6 +211,8 @@ module mkReconfigurableMetaUnit#(
                 r = tagged Valid tuple2(v, threshold_node.send_pred.ack);
             end else if (eager_merge.send_index.dataout() matches tagged Valid .v) begin
                 r = tagged Valid tuple2(v, eager_merge.send_index.ack);
+            end else if (step_parallelize.send[1].dataout() matches tagged Valid .v) begin
+                r = tagged Valid tuple2(v, step_parallelize.send[1].ack);
             end
         end else if (i == 2) begin
             if (broadcast.send[2].dataout() matches tagged Valid .v) begin
@@ -214,6 +221,8 @@ module mkReconfigurableMetaUnit#(
                 r = tagged Valid tuple2(v, partition.send_outputs[2].ack);
             end else if (parallelize.send[2].dataout() matches tagged Valid .v) begin
                 r = tagged Valid tuple2(v, parallelize.send[2].ack);
+            end else if (step_parallelize.send[2].dataout() matches tagged Valid .v) begin
+                r = tagged Valid tuple2(v, step_parallelize.send[2].ack);
             end
         end else if (i == 3) begin
             if (broadcast.send[3].dataout() matches tagged Valid .v) begin
@@ -222,6 +231,8 @@ module mkReconfigurableMetaUnit#(
                 r = tagged Valid tuple2(v, partition.send_outputs[3].ack);
             end else if (parallelize.send[3].dataout() matches tagged Valid .v) begin
                 r = tagged Valid tuple2(v, parallelize.send[3].ack);
+            end else if (step_parallelize.send[3].dataout() matches tagged Valid .v) begin
+                r = tagged Valid tuple2(v, step_parallelize.send[3].ack);
             end
         end
         return r;
@@ -314,7 +325,8 @@ module mkReconfigurableMetaUnit#(
             deparallelize.recv_a.accept ||
             threshold_node.recv.accept ||
             eager_merge.recv_data_inputs[0].accept ||
-            filter_last_tile.recv.accept;
+            filter_last_tile.recv.accept ||
+            step_parallelize.recv.accept;
 
         deq_from[1] =
             expand_ref.recv_ref.accept ||
@@ -392,6 +404,7 @@ module mkReconfigurableMetaUnit#(
         threshold_node.set_new_config(new_config);
         eager_merge.set_new_config(new_config);
         filter_last_tile.set_new_config(new_config);
+        step_parallelize.set_new_config(new_config);
     endmethod
 
     method Bool all_outputs_end_token_dequeued();
@@ -418,6 +431,7 @@ module mkReconfigurableMetaUnit#(
         deparallelize.all_outputs_end_token_dequeued() &&
         threshold_node.all_outputs_end_token_dequeued() &&
         eager_merge.all_outputs_end_token_dequeued() &&
-        filter_last_tile.all_outputs_end_token_dequeued();
+        filter_last_tile.all_outputs_end_token_dequeued() &&
+        step_parallelize.all_outputs_end_token_dequeued();
     endmethod
 endmodule 

@@ -179,6 +179,17 @@ typedef struct {
     UInt#(TLog#(NUM_PORTS)) output_idx;
 } FilterLastTileConfig deriving (Bits, FShow, Eq);
 
+// StepParallelize: split one stream into par_factor lanes, holding the
+// current lane for switch_cycles[current] qualifying (st >= rank) messages
+// before round-robin advancing. Mirrors dfsim hwsim-df/operators/step_parallelize.rs.
+typedef struct {
+    UInt#(TLog#(NUM_PORTS)) input_idx;
+    Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))) output_idx;
+    UInt#(8) par_factor;
+    StopToken rank;
+    Vector#(NUM_PORTS, UInt#(8)) switch_cycles;
+} StepParallelizeConfig deriving (Bits, FShow, Eq);
+
 typedef union tagged {
     AccumRetileConfig Tag_AccumRetile;
     BroadcastConfig Tag_Broadcast;
@@ -203,6 +214,7 @@ typedef union tagged {
     ThresholdConfig Tag_Threshold;
     EagerMerge2 Tag_EagerMerge;
     FilterLastTileConfig Tag_FilterLastTile;
+    StepParallelizeConfig Tag_StepParallelize;
 } ReconfigurableMetaUnitConfig deriving (Bits, FShow, Eq);
 
 // Universal decode function that extracts input and output indices from any metaunit config
@@ -325,6 +337,10 @@ function Tuple2#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))), Vector#(NU
         tagged Tag_FilterLastTile .x: begin
             input_indices[0] = tagged Valid x.input_idx;
             output_indices[0] = tagged Valid x.output_idx;
+        end
+        tagged Tag_StepParallelize .x: begin
+            input_indices[0] = tagged Valid x.input_idx;
+            output_indices = x.output_idx;
         end
     endcase
 
