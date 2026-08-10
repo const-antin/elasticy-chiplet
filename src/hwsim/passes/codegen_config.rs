@@ -53,6 +53,9 @@ pub enum MetaCfg {
     ParallelSyncMeta { input_idx: [i32; 2], output_idx: [i32; 2] },
     DeparallelizeMeta { input_idx: Vec<i32>, output_idx: i32 },
     ThresholdMeta { input_idx: i32, data_output_idx: i32, pred_output_idx: i32, rank: u32, threshold: u32 },
+    FilterLastTile { input_idx: i32, output_idx: i32 },
+    StepParallelize { input_idx: i32, output_idx: Vec<Option<u32>>, par_factor: u32, rank: u32, switch_cycles: Vec<u32> },
+    StepDeparallelize { input_idx: Vec<Option<u32>>, output_idx: i32, par_factor: u32, rank: u32, switch_cycles: Vec<u32> },
     // These are for debugging in hardware, don't exist in STEP
     Counter{ input_idx: Option<i32>, output_idx: i32, max: u32 },
     Printer{ input_idx: i32 },
@@ -402,6 +405,36 @@ pub fn collect_meta_cfg_for_group(
             let do_ = *ch_k.get(&th.output).expect("port missing") as i32;
             let po = *ch_k.get(&th.threshold_output).expect("port missing") as i32;
             m.insert(id, MetaCfg::ThresholdMeta{ input_idx: ii, data_output_idx: do_, pred_output_idx: po, rank: th.rank as u32, threshold: th.threshold as u32 });
+            continue;
+        }
+        if let Some(fl) = n.as_any().downcast_ref::<nodes::FilterLastTile>() {
+            let ii = *in_lane.get(&fl.get_inputs()[0]).expect("port missing") as i32;
+            let oo = *ch_k.get(&fl.get_outputs()[0]).expect("port missing") as i32;
+            m.insert(id, MetaCfg::FilterLastTile{ input_idx: ii, output_idx: oo });
+            continue;
+        }
+        if let Some(sp) = n.as_any().downcast_ref::<nodes::StepParallelize>() {
+            let ii = *in_lane.get(&sp.input).expect("port missing") as i32;
+            let outs = sp.outputs.iter().map(|ch| ch_k.get(ch).cloned()).collect();
+            let switch_cycles = sp.switch_cycles.iter().map(|&v| v as u32).collect();
+            m.insert(id, MetaCfg::StepParallelize{
+                input_idx: ii, output_idx: outs,
+                par_factor: sp.outputs.len() as u32,
+                rank: sp.rank as u32,
+                switch_cycles,
+            });
+            continue;
+        }
+        if let Some(sd) = n.as_any().downcast_ref::<nodes::StepDeparallelize>() {
+            let ins: Vec<Option<u32>> = sd.input.iter().map(|ch| in_lane.get(ch).cloned()).collect();
+            let oo = *ch_k.get(&sd.outputs).expect("port missing") as i32;
+            let switch_cycles = sd.switch_cycles.iter().map(|&v| v as u32).collect();
+            m.insert(id, MetaCfg::StepDeparallelize{
+                input_idx: ins, output_idx: oo,
+                par_factor: sd.input.len() as u32,
+                rank: sd.rank as u32,
+                switch_cycles,
+            });
             continue;
         }
     }

@@ -251,6 +251,22 @@ fn emit_meta_union(meta: &MetaCfg) -> (String, bool) {
         }
         MetaCfg::Printer { input_idx }=>
             format!("tagged Valid (tagged Tag_Printer PrinterConfig {{ input_idx: {} }})", bsv_i32(*input_idx)),
+        MetaCfg::FilterLastTile{input_idx, output_idx} =>
+            format!("tagged Valid (tagged Tag_FilterLastTile FilterLastTileConfig {{ input_idx: {}, output_idx: {} }})",
+                bsv_i32(*input_idx), bsv_i32(*output_idx)),
+        MetaCfg::StepParallelize{input_idx, output_idx, par_factor, rank, switch_cycles} => {
+            let out_lst = bsv_list(&output_idx.iter().map(|o| bsv_maybe_u32(*o)).collect::<Vec<_>>());
+            let sc_lst = bsv_list(&switch_cycles.iter().map(|&v| format!("fromInteger({})", v)).collect::<Vec<_>>());
+            format!("tagged Valid (tagged Tag_StepParallelize StepParallelizeConfig {{ input_idx: {}, output_idx: vecFromListPad({}, tagged Invalid), par_factor: {}, rank: {}, switch_cycles: vecFromListPad({}, 1) }})",
+                bsv_i32(*input_idx), out_lst, bsv_u32(*par_factor), bsv_u32(*rank), sc_lst)
+        }
+        MetaCfg::StepDeparallelize{input_idx, output_idx, par_factor, rank, switch_cycles} => {
+            let in_items: Vec<String> = input_idx.iter().map(|o| bsv_maybe_u32(*o)).collect();
+            let in_lst = bsv_list(&in_items);
+            let sc_lst = bsv_list(&switch_cycles.iter().map(|&v| format!("fromInteger({})", v)).collect::<Vec<_>>());
+            format!("tagged Valid (tagged Tag_StepDeparallelize StepDeparallelizeConfig {{ input_idx: vecFromListPad({}, tagged Invalid), output_idx: {}, par_factor: {}, rank: {}, switch_cycles: vecFromListPad({}, 1) }})",
+                in_lst, bsv_i32(*output_idx), bsv_u32(*par_factor), bsv_u32(*rank), sc_lst)
+        }
     };
     let out_bool = matches!(meta, MetaCfg::Counter { .. });
     (cfg, out_bool)
@@ -417,6 +433,9 @@ impl ConvertPackedToDynamicBluespecPass {
         || n.as_any().downcast_ref::<nodes::RepeatRef>().is_some()
         || n.as_any().downcast_ref::<nodes::AccumRetile>().is_some()
         || n.as_any().downcast_ref::<nodes::BigAccumRetile>().is_some()
+        || n.as_any().downcast_ref::<nodes::FilterLastTile>().is_some()
+        || n.as_any().downcast_ref::<nodes::StepParallelize>().is_some()
+        || n.as_any().downcast_ref::<nodes::StepDeparallelize>().is_some()
     }
     fn is_compute(n:&Box<dyn Node>)->bool{
         if let Some(m) = n.as_any().downcast_ref::<nodes::Map>() {
@@ -980,6 +999,51 @@ mod tests {
             "tagged Valid (tagged Tag_PromoteOuter PromoteOuterConfig { input_idx: vecFromListPad(Cons(0, Cons(3, Nil)), 0), output_idx: 2 })"
         );
         assert!(!cfg.contains("delayed_input_idx"));
+        assert!(!out_bool);
+    }
+
+    #[test]
+    fn emit_filter_last_tile_meta() {
+        let (cfg, out_bool) = emit_meta_union(&MetaCfg::FilterLastTile {
+            input_idx: 0,
+            output_idx: 1,
+        });
+        assert_eq!(
+            cfg,
+            "tagged Valid (tagged Tag_FilterLastTile FilterLastTileConfig { input_idx: 0, output_idx: 1 })"
+        );
+        assert!(!out_bool);
+    }
+
+    #[test]
+    fn emit_step_parallelize_meta_pads_output_vector() {
+        let (cfg, out_bool) = emit_meta_union(&MetaCfg::StepParallelize {
+            input_idx: 0,
+            output_idx: vec![Some(1), Some(2)],
+            par_factor: 2,
+            rank: 1,
+            switch_cycles: vec![2, 1],
+        });
+        assert_eq!(
+            cfg,
+            "tagged Valid (tagged Tag_StepParallelize StepParallelizeConfig { input_idx: 0, output_idx: vecFromListPad(Cons(tagged Valid 1, Cons(tagged Valid 2, Nil)), tagged Invalid), par_factor: 2, rank: 1, switch_cycles: vecFromListPad(Cons(fromInteger(2), Cons(fromInteger(1), Nil)), 1) })"
+        );
+        assert!(!out_bool);
+    }
+
+    #[test]
+    fn emit_step_deparallelize_meta_pads_input_vector() {
+        let (cfg, out_bool) = emit_meta_union(&MetaCfg::StepDeparallelize {
+            input_idx: vec![Some(0), Some(1)],
+            output_idx: 2,
+            par_factor: 2,
+            rank: 1,
+            switch_cycles: vec![1, 1],
+        });
+        assert_eq!(
+            cfg,
+            "tagged Valid (tagged Tag_StepDeparallelize StepDeparallelizeConfig { input_idx: vecFromListPad(Cons(tagged Valid 0, Cons(tagged Valid 1, Nil)), tagged Invalid), output_idx: 2, par_factor: 2, rank: 1, switch_cycles: vecFromListPad(Cons(fromInteger(1), Cons(fromInteger(1), Nil)), 1) })"
+        );
         assert!(!out_bool);
     }
 }
