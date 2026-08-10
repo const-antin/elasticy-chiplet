@@ -407,14 +407,17 @@ pub fn meta_cfg_to_mu_config(cfg: &MetaCfg) -> ReconfigurableMetaUnitConfig {
                 input_idx: *input_idx as usize,
             })
         }
-        // FilterLastTile/StepParallelize/StepDeparallelize are Phase 1 BSV-only
-        // meta-units (see codegen_config::MetaCfg docs / packed_codegen.rs
-        // emit_meta_union); rustsim's ReconfigurableMetaUnitConfig has no
-        // corresponding variant yet, so fall back to a no-op Counter like the
-        // other BSV-only meta types above (FlatMapCounter, Concatenate, ...).
+        // FilterLastTile/StepParallelize/StepDeparallelize/RowWiseAppend/
+        // ColWiseAppend are BSV-only meta-units (see codegen_config::MetaCfg
+        // docs / packed_codegen.rs emit_meta_union); rustsim's
+        // ReconfigurableMetaUnitConfig has no corresponding variant yet, so
+        // fall back to a no-op Counter like the other BSV-only meta types
+        // above (FlatMapCounter, Concatenate, ...).
         MetaCfg::FilterLastTile { input_idx: _, output_idx: _ }
         | MetaCfg::StepParallelize { .. }
-        | MetaCfg::StepDeparallelize { .. } => {
+        | MetaCfg::StepDeparallelize { .. }
+        | MetaCfg::RowWiseAppend { .. }
+        | MetaCfg::ColWiseAppend { .. } => {
             ReconfigurableMetaUnitConfig::Counter(CounterConfig {
                 input_idx: None,
                 output_idx: 0,
