@@ -68,32 +68,10 @@ module mkReassemble#(
 
     // Sticky "no further port can ever be selected again" latch, set once
     // in `compute` (see the branch below) and OR'd into
-    // all_outputs_end_token_dequeued(). Deliberately a PLAIN Reg, not a
-    // port of the rg_outputs_end_token_acked CReg below (an earlier attempt
-    // sharing that CReg hit the same issue described below, for the same
-    // underlying reason once diagnosed: it's not about CReg ports at all).
+    // all_outputs_end_token_dequeued(). A plain Reg, not a port of the
+    // rg_outputs_end_token_acked CReg below, just to keep this independent
+    // of that CReg's existing port-ordering contract with ack().
     Reg#(Bool) rg_definitively_done <- mkReg(False);
-
-    // One-cycle-delayed copy of "not locked and mask empty", updated
-    // unconditionally every cycle `compute` fires. This exists ONLY to let
-    // the "no further port can ever be selected" branch below test the
-    // condition without directly re-spelling `!isValid(rg_locked) &&
-    // (rg_mask == 0)` -- the EXACT prefix branch C's own guard uses.
-    // Spelling that same combination out again (verified with `&&&`, plain
-    // `&&`, via an intermediate `Bool` local, and via a De Morgan
-    // rewrite -- all four produced byte-identical elimination) makes bsc's
-    // -aggressive-conditions pass silently conclude the branch can never
-    // have an effect and drop it entirely from `compute`'s derived firing
-    // predicate: confirmed via the generated .sched dump (the branch's own
-    // condition is completely absent from the predicate bsc prints) and
-    // empirically (the branch's own $display never fires, deterministically,
-    // across every one of those four phrasings). Reading a genuinely
-    // separate piece of state -- a register with no textual/semantic
-    // relationship to branch C's condition -- sidesteps whatever reachability
-    // analysis conflates them; the one-cycle delay is immaterial here since
-    // this is purely an opportunistic "nothing left to do" latch, not
-    // something else depends on with tight timing.
-    Reg#(Bool) rg_was_idle_and_mask_empty <- mkReg(False);
 
     RWire#(Maybe#(UInt#(TLog#(NUM_PORTS)))) next_locked <- mkRWire();
 
@@ -105,7 +83,30 @@ module mkReassemble#(
     Vector#(NUM_PORTS, Wire#(Maybe#(ChannelMessage))) input_messages <- replicateM(mkDWire(tagged Invalid));
 
     Wire#(Maybe#(ChannelMessage)) output_message <- mkDWire(tagged Invalid);
-    Wire#(ChannelMessage) select_message <- mkWire;
+    // Deliberately Maybe#(...) via mkDWire, NOT a plain mkWire: a plain
+    // Wire#(t)'s read carries an implicit "was this written THIS cycle"
+    // condition, and that condition was the actual root cause of an earlier,
+    // more serious bug in this module's history (see git blame / the task
+    // report) -- `compute`'s -aggressive-conditions-derived CAN_FIRE
+    // implicitly required (branch_A_cond || branch_B_cond ||
+    // select_message-was-written) because select_message was read (bare,
+    // via mkWire) only in branch C's guard. That made `compute` structurally
+    // unable to fire AT ALL on a cycle where the unit is genuinely idle
+    // (not locked, mask empty) with no selector traffic arriving that same
+    // cycle -- exactly the state a correct "everything's done" check needs
+    // to observe live. A workaround that latched an idle+mask-empty flag
+    // ONE CYCLE DELAYED (the only idle state reachable, since it's the one
+    // immediately following a fetch) compiled and even passed its own test,
+    // but was actually a premature-completion bug: right after a fetch the
+    // mask is freshly populated and about to be drained, not empty, so the
+    // delayed flag reported "done" while real data was still in flight.
+    // mkDWire has an explicit always-valid default (tagged Invalid) and no
+    // such implicit per-cycle write requirement, so `compute` can now
+    // freely fire and test the LIVE "idle, mask empty, selector ended"
+    // condition every single cycle, with no delay and no implicit
+    // fire-ability coupling to whether a selector tile happens to arrive
+    // that same cycle.
+    Wire#(Maybe#(ChannelMessage)) select_message <- mkDWire(tagged Invalid);
     Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, True);
 
     // Priority-encode the LOWEST '1' bit position in a 128-bit selector, i.e.
@@ -201,11 +202,6 @@ module mkReassemble#(
     endfunction
 
     rule compute if (!reconfiguring &&& configured == CONFIGURED);
-        // Unconditional every cycle -- see rg_was_idle_and_mask_empty's
-        // declaration for why this is written here instead of just
-        // re-testing `!isValid(rg_locked) && (rg_mask == 0)` directly in
-        // the branch below.
-        rg_was_idle_and_mask_empty <= !isValid(rg_locked) && (rg_mask == 0);
         if (rg_locked matches tagged Valid .lp &&&
             input_messages[lp] matches tagged Valid .msg &&&
             msg.body matches tagged Tag_Inner .inner_tuple) begin
@@ -242,7 +238,8 @@ module mkReassemble#(
                 rg_mask <= rg_mask & ~(128'b1 << pos);
             end
         end else if (!isValid(rg_locked) &&& rg_mask == 0 &&&
-                     select_message.body matches tagged Tag_Inner .sel_tuple) begin
+                     select_message matches tagged Valid .sel_msg &&&
+                     sel_msg.body matches tagged Tag_Inner .sel_tuple) begin
             // Fetch a fresh selector mask.
             let {sel_data, sel_st, sel_et, sel_tst} = sel_tuple;
             if (sel_data matches tagged Tag_Tile .selector) begin
@@ -259,8 +256,7 @@ module mkReassemble#(
                 rg_sel_ended <= rg_sel_ended || (sel_et == 1);
                 fetch_selector_now.send();
             end
-        end
-        if (rg_was_idle_and_mask_empty && rg_sel_ended) begin
+        end else if (!isValid(rg_locked) &&& rg_mask == 0 &&& rg_sel_ended) begin
             // Definitive completion, independent of rg_ports_ended: the
             // selector channel has delivered its own final flit
             // (rg_sel_ended) and every bit of the last mask it ever sent
@@ -275,6 +271,18 @@ module mkReassemble#(
             // since ReconfigurableMetaUnit.bsv ANDs
             // all_outputs_end_token_dequeued() into the MU-wide done
             // signal, that hangs the whole MU.
+            //
+            // Tests the LIVE condition directly (no delayed/latched proxy
+            // register): this is safe now that select_message is a
+            // mkDWire-backed Maybe (see its declaration) rather than a
+            // mkWire with an implicit per-cycle write requirement, so
+            // `compute` can fire and evaluate this branch on every cycle,
+            // including cycles with no selector traffic at all -- which is
+            // exactly the "genuinely idle" cycle this branch needs to
+            // observe. rg_mask == 0 here is this cycle's CURRENT value
+            // (branch C's write above takes effect next cycle), so this
+            // cannot fire on the same cycle a non-empty mask is freshly
+            // fetched -- only once it (and any lock) has actually drained.
             //
             // This must live here (inside `compute`, gated only on
             // registers `compute` already owns) rather than in a separate
@@ -313,7 +321,7 @@ module mkReassemble#(
 
     interface RecvCommit recv_selector;
         method Action datain(ChannelMessageBits msg_bits);
-            select_message <= unpack(msg_bits);
+            select_message <= tagged Valid unpack(msg_bits);
         endmethod
         method Bool accept();
             return fetch_selector_now;
@@ -356,7 +364,6 @@ module mkReassemble#(
             rg_ports_ended <= 0;
             rg_sel_ended <= False;
             rg_definitively_done <= False;
-            rg_was_idle_and_mask_empty <= False;
             next_configured = CONFIGURED;
             rg_outputs_end_token_acked[0] <= False;
         end else begin

@@ -471,3 +471,247 @@ module mkReassembleNeverSelectedPortTest (Test);
         endaction
     endseq);
 endmodule
+
+// Regression test for a premature-completion bug found in review: an
+// earlier attempt at the "selector ended + mask empty" completion check
+// latched a ONE-CYCLE-DELAYED "was idle with an empty mask" flag instead of
+// testing the live condition. That flag can only ever be true on the cycle
+// immediately following a selector fetch (the only idle+empty-mask state
+// `compute` could reach at all under that earlier design), which is
+// precisely the cycle a non-empty mask has JUST been populated and its
+// (real, still-undrained) port is about to be locked -- not the cycle
+// everything is actually done. That bug would make
+// all_outputs_end_token_dequeued() fire while the final selector tile's
+// data is still in flight, on every well-formed graph (any graph's last
+// selector tile has et=1), risking the SCU reconfiguring/tearing down the
+// group mid-stream and silently dropping data.
+//
+// This test is a single-port config (so lock-acquisition happens
+// immediately after the selector fetch, with nothing else to interleave)
+// whose one-and-only selector mask has et=1 (the final tile). Port 0's
+// data is deliberately withheld for several cycles after the selector is
+// enqueued: during that gap, `compute` should have already fetched the
+// mask and locked onto port 0 (since locking doesn't require any actual
+// data), so the unit is genuinely NOT idle (rg_locked is Valid, waiting on
+// its port) even though rg_sel_ended is already True. If
+// all_outputs_end_token_dequeued() reports True during that gap, the
+// premature-completion bug is back.
+module mkReassembleNoPrematureCompletionTest (Test);
+    let r <- mkReassemble(0);
+
+    let default_id = GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0};
+
+    function ChannelMessageBits mkMsg(Data d, StopToken st, EndToken et);
+        return pack(ChannelMessage {body: tagged Tag_Inner tuple4(d, st, et, 0), id: default_id});
+    endfunction
+
+    FIFOF#(ChannelMessageBits) sel_fifo <- mkSizedFIFOF(4);
+    Vector#(REASSEMBLE_MAX_NUM_INPUTS, FIFOF#(ChannelMessageBits)) input_fifo <- replicateM(mkSizedFIFOF(8));
+    FIFOF#(ChannelMessageBits) output_fifo <- mkSizedFIFOF(16);
+
+    rule send_sel if (sel_fifo.notEmpty);
+        r.recv_selector.datain(sel_fifo.first);
+    endrule
+    rule ack_sel if (r.recv_selector.accept());
+        sel_fifo.deq();
+    endrule
+
+    for (Integer i = 0; i < valueOf(REASSEMBLE_MAX_NUM_INPUTS); i = i + 1) begin
+        rule send_input if (input_fifo[i].notEmpty);
+            r.recv_inputs[i].datain(input_fifo[i].first);
+        endrule
+        rule ack_input if (r.recv_inputs[i].accept());
+            input_fifo[i].deq();
+        endrule
+    end
+
+    rule drain_output if (r.send.dataout() matches tagged Valid .msg);
+        output_fifo.enq(msg);
+        r.send.ack();
+    endrule
+
+    function Tuple3#(Data, StopToken, EndToken) extractDSE(ChannelMessageBits bits);
+        ChannelMessage cm = unpack(bits);
+        case (cm.body) matches
+            tagged Tag_Inner {.d, .st, .et, .*}: return tuple3(d, st, et);
+            default: return tuple3(?, ?, ?);
+        endcase
+    endfunction
+
+    // Single bucket [0,3] -> local port 0 only.
+    Vector#(MAX_FANIN, UInt#(TLog#(MAX_PARTITION))) partition_indices = replicate(0);
+    StopToken hold_rank = 1;
+    StopToken sel_st = 5;
+    StopToken expected_boundary_st = 1 + 5;
+
+    mkAutoFSM(seq
+        action
+            r.set_new_config(tagged Valid tagged Tag_Reassemble ReassembleConfig {
+                input_idx: replicate(tagged Invalid),
+                output_idx: 0,
+                num_inputs: 1,
+                sel_fifo_idx: 0,
+                idx_lo: 0,
+                idx_hi: 3,
+                partition_indices: partition_indices,
+                hold_rank: hold_rank
+            });
+        endaction
+
+        // The one-and-only selector mask this config lifetime ever sends,
+        // with sel_et=1 marking it as the selector channel's own final
+        // flit -- but port 0's data is deliberately NOT enqueued yet.
+        action
+            Bit#(128) mask = (128'b1 << 0);
+            sel_fifo.enq(mkMsg(tagged Tag_Tile zeroExtend(mask), sel_st, 1));
+        endaction
+
+        // Give the unit time to fetch the mask and lock onto port 0 (both
+        // of which require no actual data -- see the mask-advance branch in
+        // Reassemble.bsv) before checking. The premature-completion bug
+        // this regression-tests latches all_outputs_end_token_dequeued()
+        // sticky-True almost immediately after the selector fetch (well
+        // within this gap) and it never clears itself, so checking once at
+        // the end of the withholding period is exactly as effective at
+        // catching it as checking every individual cycle would be.
+        delay(8);
+        action
+            if (output_fifo.notEmpty) begin
+                $display("ERROR: unexpected output before port0 was ever fed any data");
+                test_failure();
+            end
+            if (r.all_outputs_end_token_dequeued()) begin
+                $display("ERROR: PREMATURE all_outputs_end_token_dequeued()==True while port0's final-tile data is still in flight");
+                test_failure();
+            end
+        endaction
+
+        // Now feed port 0's one real flit: its own boundary+End.
+        action
+            input_fifo[0].enq(mkMsg(tagged Tag_Tile scalar_to_tile(42), 1, 1));
+        endaction
+
+        delay(20);
+
+        action
+            let {d, st, et} = extractDSE(output_fifo.first);
+            $display("NoPrematureCompletionTest out: st=%d et=%d", st, et);
+            if (d != tagged Tag_Tile scalar_to_tile(42)) begin
+                $display("ERROR: expected port0's only tile (42)"); test_failure();
+            end
+            if (st != expected_boundary_st || et != 1) begin
+                $display("ERROR: expected promoted st=%d/et=1, got st=%d et=%d", expected_boundary_st, st, et);
+                test_failure();
+            end
+            output_fifo.deq();
+        endaction
+
+        // Only now, after port 0's data has actually drained, must the unit
+        // report done.
+        action
+            if (!r.all_outputs_end_token_dequeued()) begin
+                $display("ERROR: all_outputs_end_token_dequeued() did not fire after port0's data actually drained");
+                test_failure();
+            end
+        endaction
+
+        action
+            `DEBUG_REASSEMBLE_DISPLAY(("=== SUCCESS: Reassemble no-premature-completion test passed ==="));
+            test_success();
+        endaction
+    endseq);
+endmodule
+
+// Regression test for a secondary hang identified alongside the
+// premature-completion bug above: with the old mkWire-backed
+// select_message, `compute` could only ever fire on a cycle that satisfied
+// branch A, branch B, or "a fresh selector tile arrived" -- so if the
+// FINAL selector tile's own mask were all-zero (no bits set, only its
+// et=1 marking the end of the selector channel), `compute` would never
+// again have a reason to fire once that all-zero fetch's own cycle passed,
+// and the completion latch would never be set: a hang, even with this
+// task's own fix, unless replacing select_message's Wire with a
+// mkDWire-backed Maybe (which lets `compute` fire on every cycle
+// regardless of selector traffic) also incidentally closes this case.
+// This configures a single port that's never selected via a mask that is
+// never anything but all-zero (its one and only flit has et=1 and no bits
+// set), and asserts completion is still eventually observed.
+module mkReassembleEmptyFinalMaskTest (Test);
+    let r <- mkReassemble(0);
+
+    let default_id = GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0};
+
+    function ChannelMessageBits mkMsg(Data d, StopToken st, EndToken et);
+        return pack(ChannelMessage {body: tagged Tag_Inner tuple4(d, st, et, 0), id: default_id});
+    endfunction
+
+    FIFOF#(ChannelMessageBits) sel_fifo <- mkSizedFIFOF(4);
+    Vector#(REASSEMBLE_MAX_NUM_INPUTS, FIFOF#(ChannelMessageBits)) input_fifo <- replicateM(mkSizedFIFOF(8));
+    FIFOF#(ChannelMessageBits) output_fifo <- mkSizedFIFOF(16);
+
+    rule send_sel if (sel_fifo.notEmpty);
+        r.recv_selector.datain(sel_fifo.first);
+    endrule
+    rule ack_sel if (r.recv_selector.accept());
+        sel_fifo.deq();
+    endrule
+
+    for (Integer i = 0; i < valueOf(REASSEMBLE_MAX_NUM_INPUTS); i = i + 1) begin
+        rule send_input if (input_fifo[i].notEmpty);
+            r.recv_inputs[i].datain(input_fifo[i].first);
+        endrule
+        rule ack_input if (r.recv_inputs[i].accept());
+            input_fifo[i].deq();
+        endrule
+    end
+
+    rule drain_output if (r.send.dataout() matches tagged Valid .msg);
+        output_fifo.enq(msg);
+        r.send.ack();
+    endrule
+
+    Vector#(MAX_FANIN, UInt#(TLog#(MAX_PARTITION))) partition_indices = replicate(0);
+    StopToken hold_rank = 1;
+    StopToken sel_st = 5;
+
+    mkAutoFSM(seq
+        action
+            r.set_new_config(tagged Valid tagged Tag_Reassemble ReassembleConfig {
+                input_idx: replicate(tagged Invalid),
+                output_idx: 0,
+                num_inputs: 1,
+                sel_fifo_idx: 0,
+                idx_lo: 0,
+                idx_hi: 3,
+                partition_indices: partition_indices,
+                hold_rank: hold_rank
+            });
+        endaction
+
+        // The one-and-only selector flit: an ALL-ZERO mask (no bits set at
+        // all) with et=1 -- the selector channel's own final flit carries
+        // no work whatsoever.
+        action
+            Bit#(128) mask = 0;
+            sel_fifo.enq(mkMsg(tagged Tag_Tile zeroExtend(mask), sel_st, 1));
+        endaction
+
+        delay(15);
+
+        action
+            if (output_fifo.notEmpty) begin
+                $display("ERROR: unexpected output -- the only selector tile ever sent selected nothing");
+                test_failure();
+            end
+            if (!r.all_outputs_end_token_dequeued()) begin
+                $display("ERROR: all_outputs_end_token_dequeued() never fired for an all-zero final selector mask -- this would hang the whole MU");
+                test_failure();
+            end
+        endaction
+
+        action
+            `DEBUG_REASSEMBLE_DISPLAY(("=== SUCCESS: Reassemble empty-final-mask test passed ==="));
+            test_success();
+        endaction
+    endseq);
+endmodule
