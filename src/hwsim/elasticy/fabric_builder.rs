@@ -2,6 +2,7 @@
 //! Translates shared config enums (from codegen_config.rs) to rustsim builder API calls.
 //! Converts MetaCfg/IOCfg/ComputeCfg/PMUCfg/MMUCfg to corresponding ReconfigurableAnyConfig variants.
 
+use core::panic;
 use std::collections::HashMap;
 use std::println;
 use std::rc::Rc;
@@ -418,11 +419,7 @@ pub fn meta_cfg_to_mu_config(cfg: &MetaCfg) -> ReconfigurableMetaUnitConfig {
         | MetaCfg::StepDeparallelize { .. }
         | MetaCfg::RowWiseAppend { .. }
         | MetaCfg::ColWiseAppend { .. } => {
-            ReconfigurableMetaUnitConfig::Counter(CounterConfig {
-                input_idx: None,
-                output_idx: 0,
-                max: 0,
-            })
+            panic!("Units are BSV-only and have no corresponding rustsim variant yet")
         }
     }
 }
@@ -623,19 +620,10 @@ pub fn io_cfg_to_config(cfg: &IOCfg) -> ReconfigurableAnyConfig {
         // IO-unit analog of the no-op Counter fallback used for BSV-only
         // MetaCfg types above (FilterLastTile, StepParallelize, ...).
         IOCfg::KVRead { output_idx, .. } => {
-            ReconfigurableIoUnitConfig::ArLinear(ArLinearConfig {
-                output_idx: *output_idx as usize,
-                out_shape: [0u32; 8],
-                stride: [0i64; 8],
-                ragged: [false; 8],
-                ragged_extents: Default::default(),
-            })
+            panic!("KVRead is a BSV-only IO unit and has no corresponding rustsim variant yet");
         }
         IOCfg::KVWrite { .. } => {
-            ReconfigurableIoUnitConfig::AwLinear(AwLinearConfig {
-                input_idx: 0,
-                tensor_shape: [0u32; 8],
-            })
+            panic!("KVWrite is a BSV-only IO unit and has no corresponding rustsim variant yet");
         }
     };
 
