@@ -4821,6 +4821,17 @@ pub struct RowWiseAppend {
     pub id: usize,
     pub meta: NodeMeta,
     pub tile_size: Option<[SymTileDim; 2]>,
+    /// Stop-token rank at which one **row of the tensor's tile grid** completes: hardware
+    /// counts row boundaries with `st >= row_rank` (`RowWiseAppendConfig.row_rank`, typed
+    /// `StopToken` = `UInt#(4)` in `elasticy/src/SCU/Configs.bsv`), so this must stay small.
+    ///
+    /// `0` on a freshly built (untiled) node: the untiled stream carries one whole logical
+    /// tile per element, so no row boundary is observable yet. The downtiler sets the real
+    /// value once it inserts the physical tile-grid axes — see
+    /// `passes::downtiler::Downtiler::visit_row_wise_append`, mirroring how
+    /// [`Partition::rank`] / [`Promote::rank`] / [`StepParallelize::rank`] are re-based on
+    /// the number of axes downtiling adds.
+    pub row_rank: usize,
 }
 
 impl RowWiseAppend {
@@ -4833,6 +4844,7 @@ impl RowWiseAppend {
             id: next_id(),
             meta: NodeMeta::default(),
             tile_size: None,
+            row_rank: 0,
         }
     }
 
@@ -4851,6 +4863,7 @@ impl RowWiseAppend {
             id: next_id(),
             meta: NodeMeta::default(),
             tile_size: Some(tile_size),
+            row_rank: 0,
         }
     }
 }
@@ -4892,6 +4905,14 @@ pub struct ColWiseAppend {
     pub id: usize,
     pub meta: NodeMeta,
     pub tile_size: Option<[SymTileDim; 2]>,
+    /// Logical-over-physical tile ratio per axis: `[grid_rows, grid_cols]` of the tile grid
+    /// downtiling inserts as the innermost axes of the tensor stream. `grid_cols` is the
+    /// "a column recurs every `num_cols` elements of the row-major tensor stream" period
+    /// hardware needs (`ColWiseAppendConfig.num_cols` in `elasticy/src/SCU/Configs.bsv`).
+    ///
+    /// Set by the downtiler (see `adapter_logical_over_physical_tile`), same convention as
+    /// [`StepParallelize::logical_tile_size`] / [`Parallelize::logical_tile_size`].
+    pub logical_tile_size: Option<[SymTileDim; 2]>,
 }
 
 impl ColWiseAppend {
@@ -4904,6 +4925,7 @@ impl ColWiseAppend {
             id: next_id(),
             meta: NodeMeta::default(),
             tile_size: None,
+            logical_tile_size: None,
         }
     }
 
@@ -4922,6 +4944,7 @@ impl ColWiseAppend {
             id: next_id(),
             meta: NodeMeta::default(),
             tile_size: Some(tile_size),
+            logical_tile_size: None,
         }
     }
 }

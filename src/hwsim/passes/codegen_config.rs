@@ -100,6 +100,26 @@ pub fn closes_bufferize_token_loop(
 /// `MemoryUnit::port`).
 pub const RESERVED_NEIGHBOR_PORT: u32 = 4;
 
+/// Largest value Bluespec's `StopToken` can hold.
+///
+/// `elasticy/src/Parameters.bsv` has `#define STOP_TOKEN_C 4` and
+/// `typedef UInt#(STOP_TOKEN_C) StopToken`, so every `StopToken`-typed config field
+/// (`RowWiseAppendConfig.row_rank`, `RepeatRefConfig.rank`, ...) tops out at 15. A larger
+/// literal in the generated Bluespec either fails to elaborate or silently wraps.
+pub const STOP_TOKEN_MAX: u32 = 15;
+
+/// Fail loudly at codegen time (same spirit as the `REASSEMBLE_MAX_WIRED_INPUTS` assert
+/// below) when a rank-style value would not survive the `StopToken` type it is emitted
+/// into, instead of shipping a silently truncated hardware config.
+fn assert_fits_stop_token(value: u32, what: &str, node_id: usize) {
+    assert!(
+        value <= STOP_TOKEN_MAX,
+        "{what} = {value} on node {node_id} does not fit Bluespec's StopToken \
+         (UInt#(4), max {STOP_TOKEN_MAX}; see elasticy/src/Parameters.bsv STOP_TOKEN_C) -- \
+         emitting it would silently truncate the generated config"
+    );
+}
+
 pub fn collect_meta_cfg_for_group(
     nodes: &Vec<Box<dyn Node>>, node_ids: &[usize],
     ch_k: &HashMap<ChannelID,u32>,      // node OUTPUT lanes (producer output ports)
@@ -439,10 +459,12 @@ pub fn collect_meta_cfg_for_group(
             let vi = *in_lane.get(&rw.vector).expect("port missing") as i32;
             let xi = *in_lane.get(&rw.index).expect("port missing") as i32;
             let oo = *ch_k.get(&rw.output).expect("port missing") as i32;
-            let row_rank = match rw.tile_size.as_ref().map(|t| &t[0]) {
-                Some(crate::hwsim::graph::tile::SymTileDim::Static(v)) => *v as u32,
-                _ => 1,
-            };
+            // `row_rank` is a stop-token rank (hardware compares `st >= row_rank` to count
+            // row boundaries), NOT a tile extent -- the downtiler derives it from the
+            // physical tile-grid axes it inserts. Deriving it from `tile_size` here would
+            // emit the hardware tile size (16) into a `UInt#(4)` field.
+            let row_rank = rw.row_rank as u32;
+            assert_fits_stop_token(row_rank, "RowWiseAppend row_rank", rw.id);
             m.insert(id, MetaCfg::RowWiseAppend{ tensor_idx: ti, vector_idx: vi, index_idx: xi, output_idx: oo, row_rank });
             continue;
         }
@@ -451,9 +473,19 @@ pub fn collect_meta_cfg_for_group(
             let vi = *in_lane.get(&cw.vector).expect("port missing") as i32;
             let xi = *in_lane.get(&cw.index).expect("port missing") as i32;
             let oo = *ch_k.get(&cw.output).expect("port missing") as i32;
-            let num_cols = match cw.tile_size.as_ref().map(|t| &t[1]) {
-                Some(crate::hwsim::graph::tile::SymTileDim::Static(v)) => *v as u32,
-                _ => 1,
+            // `num_cols` is the tile-GRID column count ("a column recurs every num_cols
+            // elements of the row-major tensor stream"), not the physical per-tile width
+            // that post-downtile `tile_size` carries. The downtiler records the grid in
+            // `logical_tile_size = [grid_rows, grid_cols]`.
+            let grid = cw.logical_tile_size.as_ref().unwrap_or_else(|| panic!(
+                "ColWiseAppend node {} has no logical_tile_size; packed codegen needs the \
+                 static tile-grid [rows, cols] to emit num_cols (set by \
+                 Downtiler::visit_col_wise_append)", cw.id));
+            let num_cols = match &grid[1] {
+                SymTileDim::Static(v) => *v as u32,
+                other => panic!(
+                    "ColWiseAppend node {} tile-grid column count is dynamic ({}); packed \
+                     codegen needs a static num_cols", cw.id, other),
             };
             m.insert(id, MetaCfg::ColWiseAppend{ tensor_idx: ti, vector_idx: vi, index_idx: xi, output_idx: oo, num_cols });
             continue;
@@ -1140,5 +1172,111 @@ mod tests {
         let ch_k: HashMap<ChannelID, u32> = HashMap::new();
         let in_lane: HashMap<ChannelID, u32> = HashMap::new();
         collect_meta_cfg_for_group(&all_nodes, &node_ids, &ch_k, &in_lane);
+    }
+
+    /// `[tensor, vector, index]` on input lanes 0/1/2 and the output on lane 0, the
+    /// wiring both append operators get from `ReconfigurableMetaUnit.bsv`.
+    fn append_lane_maps(
+        tensor: ChannelID,
+        vector: ChannelID,
+        index: ChannelID,
+        output: ChannelID,
+    ) -> (HashMap<ChannelID, u32>, HashMap<ChannelID, u32>) {
+        let mut in_lane = HashMap::new();
+        in_lane.insert(tensor, 0u32);
+        in_lane.insert(vector, 1u32);
+        in_lane.insert(index, 2u32);
+        let mut ch_k = HashMap::new();
+        ch_k.insert(output, 0u32);
+        (ch_k, in_lane)
+    }
+
+    /// The physical tile size the downtiler leaves on a post-downtile node: always the
+    /// hardware tile size, and the value the old (buggy) derivation used to emit as
+    /// `row_rank` / `num_cols`.
+    fn hw_tile() -> [SymTileDim; 2] {
+        [SymTileDim::Static(16), SymTileDim::Static(16)]
+    }
+
+    #[test]
+    fn row_wise_append_row_rank_comes_from_node_not_tile_size() {
+        // `row_rank` is a stop-token rank, so it must come from the node field the
+        // downtiler populates (1: one row of the tile grid ends when the grid's
+        // innermost axis closes) -- not from `tile_size[0]`, which is the 16-element
+        // physical tile width and would not even fit `StopToken`.
+        let (tensor, vector, index, output) =
+            (ChannelID::new(), ChannelID::new(), ChannelID::new(), ChannelID::new());
+        let mut rw =
+            nodes::RowWiseAppend::new_with_tile_size(tensor, vector, index, output, hw_tile());
+        rw.row_rank = 1;
+        let id = rw.id;
+
+        let (ch_k, in_lane) = append_lane_maps(tensor, vector, index, output);
+        let all_nodes: Vec<Box<dyn Node>> = vec![Box::new(rw)];
+        let m = collect_meta_cfg_for_group(&all_nodes, &[0usize], &ch_k, &in_lane);
+
+        match m.get(&id) {
+            Some(MetaCfg::RowWiseAppend { tensor_idx, vector_idx, index_idx, output_idx, row_rank }) => {
+                assert_eq!((*tensor_idx, *vector_idx, *index_idx, *output_idx), (0, 1, 2, 0));
+                assert_eq!(*row_rank, 1);
+            }
+            other => panic!("expected a RowWiseAppend MetaCfg, got {other:?}"),
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "does not fit Bluespec's StopToken")]
+    fn row_wise_append_row_rank_over_stop_token_max_panics_at_codegen() {
+        // RowWiseAppendConfig.row_rank is a StopToken (UInt#(4)). Anything above 15 must
+        // fail here rather than silently wrap in the emitted Bluespec literal.
+        let (tensor, vector, index, output) =
+            (ChannelID::new(), ChannelID::new(), ChannelID::new(), ChannelID::new());
+        let mut rw =
+            nodes::RowWiseAppend::new_with_tile_size(tensor, vector, index, output, hw_tile());
+        rw.row_rank = 16;
+
+        let (ch_k, in_lane) = append_lane_maps(tensor, vector, index, output);
+        let all_nodes: Vec<Box<dyn Node>> = vec![Box::new(rw)];
+        collect_meta_cfg_for_group(&all_nodes, &[0usize], &ch_k, &in_lane);
+    }
+
+    #[test]
+    fn col_wise_append_num_cols_is_tile_grid_column_count() {
+        // A 64x64 logical tile downtiled onto 16x16 physical tiles gives a 4x4 tile grid,
+        // so a column recurs every 4 elements of the row-major stream. The old derivation
+        // emitted `tile_size[1]` == 16 (the physical tile width) instead.
+        let (tensor, vector, index, output) =
+            (ChannelID::new(), ChannelID::new(), ChannelID::new(), ChannelID::new());
+        let mut cw =
+            nodes::ColWiseAppend::new_with_tile_size(tensor, vector, index, output, hw_tile());
+        cw.logical_tile_size = Some([SymTileDim::Static(4), SymTileDim::Static(4)]);
+        let id = cw.id;
+
+        let (ch_k, in_lane) = append_lane_maps(tensor, vector, index, output);
+        let all_nodes: Vec<Box<dyn Node>> = vec![Box::new(cw)];
+        let m = collect_meta_cfg_for_group(&all_nodes, &[0usize], &ch_k, &in_lane);
+
+        match m.get(&id) {
+            Some(MetaCfg::ColWiseAppend { tensor_idx, vector_idx, index_idx, output_idx, num_cols }) => {
+                assert_eq!((*tensor_idx, *vector_idx, *index_idx, *output_idx), (0, 1, 2, 0));
+                assert_eq!(*num_cols, 4);
+            }
+            other => panic!("expected a ColWiseAppend MetaCfg, got {other:?}"),
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "has no logical_tile_size")]
+    fn col_wise_append_without_logical_tile_size_panics_at_codegen() {
+        // Guessing a column period from post-downtile `tile_size` is what produced the
+        // wrong config in the first place; fail loudly instead.
+        let (tensor, vector, index, output) =
+            (ChannelID::new(), ChannelID::new(), ChannelID::new(), ChannelID::new());
+        let cw =
+            nodes::ColWiseAppend::new_with_tile_size(tensor, vector, index, output, hw_tile());
+
+        let (ch_k, in_lane) = append_lane_maps(tensor, vector, index, output);
+        let all_nodes: Vec<Box<dyn Node>> = vec![Box::new(cw)];
+        collect_meta_cfg_for_group(&all_nodes, &[0usize], &ch_k, &in_lane);
     }
 }

@@ -18,6 +18,7 @@ use crate::hwsim::graph::nodes::{
     AddressReaderRef, CacheReadAddrGen, CacheWriteAddrGen, KvCacheRead, KvCacheWrite, Node,
     RandomAddressWriter, RepeatStatic,
 };
+use crate::hwsim::graph::tile::SymTileDim;
 
 /// Maps each channel to the index (in `nodes`) of the node that consumes it.
 /// KV-cache address-generation channels are internal, single-consumer wires (no fan-out
@@ -108,6 +109,59 @@ impl ContractKvReads {
     }
 }
 
+/// bf16 (2 bytes/element) is this codebase's uniform element size (see `Opcode`'s `*_BF16`
+/// suffix convention).
+const BF16_BYTES: u32 = 2;
+
+/// Byte distance between two consecutive KV heads in the cache
+/// (`KVWriteCfg.per_head_stride_byte`): the write tensor's innermost (head-dim) **element**
+/// extent, in bytes.
+///
+/// `tensor_shape_tiled`'s trailing axes are **tile counts**, not element extents (see the
+/// doc comment on `Downtiler::downtile_address_reader_shapes`), so the element extent along
+/// the innermost axis is `tile_size[1]` (elements per tile along that axis, the `tile_col`
+/// the parser reads off `RandomOffChipStore`) times that tile count. Using the tile count
+/// alone made a single-tile write stride 2 bytes regardless of the real head dimension,
+/// stacking every head on top of the previous one.
+///
+/// `ContractKvWrites` runs right after parsing and *before* downtiling (see
+/// `bin/pnr.rs`), so `tile_size` is still the logical/untiled tile the parser recorded and
+/// `tensor_shape_tiled` still counts logical tiles — the two multiply to the true element
+/// extent. Anything non-static is a hard error rather than a silent `0`: a wrong stride is
+/// invisible at codegen time but corrupts every KV head but the first.
+fn per_head_stride_byte_of(store: &RandomAddressWriter) -> u32 {
+    let static_extent = |dim: &SymTileDim, what: &str| -> u32 {
+        match dim {
+            SymTileDim::Static(v) => *v as u32,
+            SymTileDim::Dynamic(_) => panic!(
+                "KV$write (RandomOffChipStore node {}) has a dynamic {what} ({dim}); \
+                 per_head_stride_byte must be a static byte count in the generated hardware \
+                 config",
+                store.id
+            ),
+        }
+    };
+
+    let tile_elems = match store.tile_size.as_ref() {
+        Some(ts) => static_extent(&ts[1], "innermost tile_size axis"),
+        None => panic!(
+            "KV$write (RandomOffChipStore node {}) has no tile_size; per_head_stride_byte \
+             needs the per-tile element width of the innermost (head-dim) axis",
+            store.id
+        ),
+    };
+    let tile_count = match store.tensor_shape_tiled.last() {
+        Some(dim) => static_extent(dim, "innermost tensor_shape_tiled axis"),
+        None => panic!(
+            "KV$write (RandomOffChipStore node {}) has an empty tensor_shape_tiled; \
+             per_head_stride_byte needs the innermost axis' tile count",
+            store.id
+        ),
+    };
+
+    tile_elems * tile_count * BF16_BYTES
+}
+
 pub struct ContractKvWrites;
 
 impl ContractKvWrites {
@@ -148,13 +202,7 @@ impl ContractKvWrites {
             }
             let wdata = store.input[0];
 
-            // bf16 (2 bytes/element) is this codebase's uniform element size
-            // (see Opcode's *_BF16 suffix convention). Per-head stride is the
-            // write tensor's innermost (head-dim) extent in bytes.
-            let per_head_stride_byte = match store.tensor_shape_tiled.last() {
-                Some(crate::hwsim::graph::tile::SymTileDim::Static(n)) => (*n as u32) * 2,
-                _ => 0,
-            };
+            let per_head_stride_byte = per_head_stride_byte_of(store);
 
             let fused = KvCacheWrite::new(
                 cache_write.idx,
@@ -195,5 +243,69 @@ impl ContractKvWrites {
             "[contract_kv$_writes] fused {n_fused} CacheWriteAddrGen -> RepeatStatic -> RandomOffChipStore triple(s) into KV$write"
         );
         new_nodes
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hwsim::scalar::Scalar;
+
+    /// `CacheWriteAddrGen -> RepeatStatic -> RandomAddressWriter` with a 64x64 write tile
+    /// covering a single tile along the innermost (head-dim) axis.
+    fn kv_write_chain(tensor_shape_tiled: Vec<SymTileDim>) -> Vec<Box<dyn Node>> {
+        let idx = ChannelID::new();
+        let seq_len = ChannelID::new();
+        let addr = ChannelID::new();
+        let repeated_addr = ChannelID::new();
+        let wdata = ChannelID::new();
+        let out = ChannelID::new();
+
+        vec![
+            Box::new(CacheWriteAddrGen::new(idx, seq_len, 8, addr)),
+            Box::new(RepeatStatic::new(addr, 4, repeated_addr)),
+            Box::new(RandomAddressWriter::new_with_tile_size(
+                // Parser convention (RandomOffChipStore): input[0] = wdata, input[1] = waddr.
+                vec![wdata, repeated_addr],
+                out,
+                /* file_path_id */ 0,
+                [SymTileDim::Static(64), SymTileDim::Static(64)],
+                /* transposed_write */ false,
+                tensor_shape_tiled,
+                /* base_addr_byte */ 0,
+                Scalar::FP32(0.0),
+                None,
+                None,
+            )),
+        ]
+    }
+
+    fn fused_stride(tensor_shape_tiled: Vec<SymTileDim>) -> u32 {
+        let fused = ContractKvWrites::run(kv_write_chain(tensor_shape_tiled));
+        fused
+            .iter()
+            .find_map(|n| n.as_any().downcast_ref::<KvCacheWrite>())
+            .expect("chain should fuse into a KvCacheWrite")
+            .per_head_stride_byte
+    }
+
+    #[test]
+    fn per_head_stride_is_element_extent_not_tile_count() {
+        // `tensor_shape_tiled`'s trailing axis is a tile COUNT: one 64-wide tile here.
+        // The per-head stride is the element extent (64 elements) in bf16 bytes = 128,
+        // not `tile_count * 2` == 2.
+        assert_eq!(fused_stride(vec![SymTileDim::Static(1), SymTileDim::Static(1)]), 128);
+        // Two tiles along the head axis => 2 * 64 elements * 2 bytes.
+        assert_eq!(fused_stride(vec![SymTileDim::Static(1), SymTileDim::Static(2)]), 256);
+    }
+
+    #[test]
+    #[should_panic(expected = "per_head_stride_byte must be a static byte count")]
+    fn per_head_stride_rejects_dynamic_head_extent() {
+        // Silently emitting 0 would stack every KV head at the same address.
+        fused_stride(vec![
+            SymTileDim::Static(1),
+            SymTileDim::Dynamic(symbolica::parse!("n")),
+        ]);
     }
 }

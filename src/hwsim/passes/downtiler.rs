@@ -2858,20 +2858,34 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         let old_dim = node.get_tile_size().unwrap();
         let new_dim = self.scale_shape(&old_dim);
         let cropped = Downtiler::crop_shape(&new_dim);
+        let num_added_dims = new_dim.len() - old_dim.len();
         let pf = self.get_node_par_factor(node);
+
+        // Downtiling appends `num_added_dims` physical tile-grid axes
+        // (`[grid_rows, grid_cols]`, see `scale_shape`) as the innermost loops of the
+        // tensor stream, so one *row* of that grid completes whenever its innermost axis
+        // (`grid_cols`) closes -- stop-token rank `num_added_dims - 1` (1 for the usual
+        // 2-axis fold). Same "re-base the rank on the axes downtiling inserts" move as
+        // `visit_partition` / `visit_promote` / `visit_step_parallelize`, except a row
+        // ends one level *below* the whole logical tile, not at it.
+        //
+        // Emitting `tile_size[0]` here instead (the physical tile width, always 16) would
+        // overflow `RowWiseAppendConfig.row_rank`'s `StopToken` (`UInt#(4)`) type.
+        let row_rank = num_added_dims.saturating_sub(1);
 
         let output_channels = self.alloc_outputs_for(node, pf);
         let (adapted, mut result) = self.adapt_inputs(&[node.tensor, node.vector], pf, cropped.clone());
         let index_channels = self.adapt_index_input_by_repeat(node.index, pf, &mut result);
 
         for par_idx in 0..pf {
-            let new_node = nodes::RowWiseAppend::new_with_tile_size(
+            let mut new_node = nodes::RowWiseAppend::new_with_tile_size(
                 adapted[0][par_idx],
                 adapted[1][par_idx],
                 index_channels[par_idx],
                 output_channels[0][par_idx],
                 cropped.clone(),
             );
+            new_node.row_rank = row_rank;
             result.push(Box::new(new_node) as Box<dyn Node>);
         }
         Box::new(result)
@@ -2884,18 +2898,27 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         let cropped = Downtiler::crop_shape(&new_dim);
         let pf = self.get_node_par_factor(node);
 
+        // `[grid_rows, grid_cols]` of the physical tile grid downtiling inserts as the
+        // innermost (row-major) axes of the tensor stream. `grid_cols` is the period the
+        // hardware needs for `ColWiseAppendConfig.num_cols` ("a column recurs every
+        // num_cols elements of the row-major tensor stream") -- NOT the physical tile
+        // width `cropped[1]`, which is always the hardware tile size.
+        let logical_tile_size =
+            Some(Self::adapter_logical_over_physical_tile(&old_dim, &cropped));
+
         let output_channels = self.alloc_outputs_for(node, pf);
         let (adapted, mut result) = self.adapt_inputs(&[node.tensor, node.vector], pf, cropped.clone());
         let index_channels = self.adapt_index_input_by_repeat(node.index, pf, &mut result);
 
         for par_idx in 0..pf {
-            let new_node = nodes::ColWiseAppend::new_with_tile_size(
+            let mut new_node = nodes::ColWiseAppend::new_with_tile_size(
                 adapted[0][par_idx],
                 adapted[1][par_idx],
                 index_channels[par_idx],
                 output_channels[0][par_idx],
                 cropped.clone(),
             );
+            new_node.logical_tile_size = logical_tile_size.clone();
             result.push(Box::new(new_node) as Box<dyn Node>);
         }
         Box::new(result)
@@ -3494,7 +3517,10 @@ mod par_tests {
         dot::graph_dot::DotGenerator,
         graph::{
             function::{BaseOp, Operation, TypelessFunction, ValueType},
-            nodes::{AddressReader, AddressWriter, FilterLastTile, Map, Node, RetileStreamify},
+            nodes::{
+                AddressReader, AddressWriter, ColWiseAppend, FilterLastTile, Map, Node,
+                RetileStreamify, RowWiseAppend,
+            },
             tile::SymTileDim,
         },
         passes::downtiler::Downtiler,
@@ -3716,6 +3742,72 @@ mod par_tests {
             "RetileStreamify with input shape == tile_size should be elided as a pure \
              identity (only the AddressReader and AddressWriter should remain), got: {:?}",
             graph
+        );
+    }
+
+    /// A 64x64 logical tile downtiled onto 16x16 physical tiles inserts a 4x4 physical
+    /// tile grid as the two innermost stream axes. The append operators must record that
+    /// grid for codegen: `RowWiseAppend.row_rank` = the rank at which one row of the grid
+    /// closes (1), and `ColWiseAppend.logical_tile_size` = `[grid_rows, grid_cols]` =
+    /// `[4, 4]`, whose column count is the hardware's `num_cols` period. Neither may be
+    /// re-derived from the post-downtile `tile_size` (always `[16, 16]`).
+    #[test]
+    fn test_append_ops_record_tile_grid_for_codegen() {
+        let hardware_tile_size = 16;
+        let logical_tile = [SymTileDim::Static(64), SymTileDim::Static(64)];
+
+        let tensor = ChannelID::new();
+        let vector = ChannelID::new();
+        let index = ChannelID::new();
+        let row_out = ChannelID::new();
+        let col_out = ChannelID::new();
+
+        let nodes: Vec<Box<dyn Node>> = vec![
+            Box::new(RowWiseAppend::new_with_tile_size(
+                tensor,
+                vector,
+                index,
+                row_out,
+                logical_tile.clone(),
+            )),
+            Box::new(ColWiseAppend::new_with_tile_size(
+                tensor,
+                vector,
+                index,
+                col_out,
+                logical_tile.clone(),
+            )),
+        ];
+
+        let graph = Downtiler::downtile_uniform(nodes, hardware_tile_size, 1);
+
+        let rw = graph
+            .iter()
+            .find_map(|n| n.as_any().downcast_ref::<RowWiseAppend>())
+            .expect("downtiled graph should still contain a RowWiseAppend");
+        assert_eq!(
+            rw.tile_size,
+            Some([
+                SymTileDim::Static(hardware_tile_size),
+                SymTileDim::Static(hardware_tile_size)
+            ]),
+            "downtiling should crop tile_size to the physical tile"
+        );
+        assert_eq!(
+            rw.row_rank, 1,
+            "a row of the 4x4 physical tile grid closes one stop-token level below the \
+             whole logical tile"
+        );
+
+        let cw = graph
+            .iter()
+            .find_map(|n| n.as_any().downcast_ref::<ColWiseAppend>())
+            .expect("downtiled graph should still contain a ColWiseAppend");
+        assert_eq!(
+            cw.logical_tile_size,
+            Some([SymTileDim::Static(4), SymTileDim::Static(4)]),
+            "ColWiseAppend must carry the [grid_rows, grid_cols] tile grid, not the \
+             physical tile size"
         );
     }
 }
