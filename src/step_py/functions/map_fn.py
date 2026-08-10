@@ -169,6 +169,96 @@ class Mul(MapFn):
             return DynTile(tile_dtype=tile_a.tile_dtype, shape=output_shape)
 
 
+class Sub(MapFn):
+    """
+    A function that performs element-wise subtraction (broadcastable),
+    mirroring `Mul`'s exact broadcast-checking shape.
+    """
+
+    def __init__(self):
+        super().__init__()
+
+    def apply(self, input_tp: Tuple) -> Union[Tile, DynTile]:
+        if len(input_tp) != 2:
+            raise ValueError("Sub requires exactly two input types.")
+
+        tile_a, tile_b = input_tp[0], input_tp[1]
+
+        if not (
+            isinstance(tile_a, (Tile, DynTile)) and isinstance(tile_b, (Tile, DynTile))
+        ):
+            raise TypeError("Both inputs to Sub must be of type Tile.")
+
+        tile_a_0, tile_a_1 = tile_a.shape
+        tile_b_0, tile_b_1 = tile_b.shape
+
+        if not ((tile_a_0 == tile_b_0) or (tile_a_0 == 1) or (tile_b_0 == 1)):
+            raise ValueError(
+                f"Shapes are not broadcastable: {tile_a.shape} and {tile_b.shape}"
+            )
+        if not ((tile_a_1 == tile_b_1) or (tile_a_1 == 1) or (tile_b_1 == 1)):
+            raise ValueError(
+                f"Shapes are not broadcastable: {tile_a.shape} and {tile_b.shape}"
+            )
+
+        output_shape = ()
+        if tile_a_0 == tile_b_0 and tile_a_1 == tile_b_1:
+            output_shape = tile_a.shape
+        else:
+            output_shape = (max(tile_a_0, tile_b_0), max(tile_a_1, tile_b_1))
+
+        if isinstance(output_shape[0], int) and isinstance(output_shape[1], int):
+            return Tile(tile_dtype=tile_a.tile_dtype, shape=output_shape)
+        else:
+            return DynTile(tile_dtype=tile_a.tile_dtype, shape=output_shape)
+
+
+class Max(MapFn):
+    """
+    A function that performs element-wise (binary, two-tensor) maximum,
+    mirroring `Mul`'s exact broadcast-checking shape. Distinct from
+    `RowWiseMax`, which is a tile-INTERNAL reduction, not a pairwise
+    combine of two separate streamed operands.
+    """
+
+    def __init__(self):
+        super().__init__()
+
+    def apply(self, input_tp: Tuple) -> Union[Tile, DynTile]:
+        if len(input_tp) != 2:
+            raise ValueError("Max requires exactly two input types.")
+
+        tile_a, tile_b = input_tp[0], input_tp[1]
+
+        if not (
+            isinstance(tile_a, (Tile, DynTile)) and isinstance(tile_b, (Tile, DynTile))
+        ):
+            raise TypeError("Both inputs to Max must be of type Tile.")
+
+        tile_a_0, tile_a_1 = tile_a.shape
+        tile_b_0, tile_b_1 = tile_b.shape
+
+        if not ((tile_a_0 == tile_b_0) or (tile_a_0 == 1) or (tile_b_0 == 1)):
+            raise ValueError(
+                f"Shapes are not broadcastable: {tile_a.shape} and {tile_b.shape}"
+            )
+        if not ((tile_a_1 == tile_b_1) or (tile_a_1 == 1) or (tile_b_1 == 1)):
+            raise ValueError(
+                f"Shapes are not broadcastable: {tile_a.shape} and {tile_b.shape}"
+            )
+
+        output_shape = ()
+        if tile_a_0 == tile_b_0 and tile_a_1 == tile_b_1:
+            output_shape = tile_a.shape
+        else:
+            output_shape = (max(tile_a_0, tile_b_0), max(tile_a_1, tile_b_1))
+
+        if isinstance(output_shape[0], int) and isinstance(output_shape[1], int):
+            return Tile(tile_dtype=tile_a.tile_dtype, shape=output_shape)
+        else:
+            return DynTile(tile_dtype=tile_a.tile_dtype, shape=output_shape)
+
+
 class MulImmediate(MapFn):
     """
     A function that performs element-wise multiplication.

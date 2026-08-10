@@ -87,6 +87,12 @@ def to_pb_elem_to_elem_func(
     elif isinstance(op_fn, map_fn.Div):
         map_fn_pb = func_pb2.Div()
         func_pb.div.CopyFrom(map_fn_pb)
+    elif isinstance(op_fn, map_fn.Sub):
+        map_fn_pb = func_pb2.Sub()
+        func_pb.sub.CopyFrom(map_fn_pb)
+    elif isinstance(op_fn, map_fn.Max):
+        map_fn_pb = func_pb2.Max()
+        func_pb.max.CopyFrom(map_fn_pb)
     elif isinstance(op_fn, map_fn.RowWiseSum):
         map_fn_pb = func_pb2.RowWiseSum()
         func_pb.row_wise_sum.CopyFrom(map_fn_pb)
