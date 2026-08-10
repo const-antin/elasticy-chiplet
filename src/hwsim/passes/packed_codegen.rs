@@ -208,9 +208,9 @@ fn emit_meta_union(meta: &MetaCfg) -> (String, bool) {
             format!("tagged Valid (tagged Tag_Filter FilterConfig {{ data_input_idx: {}, ctr_input_idx: {}, output_idx: {}, inclusive: {}, tc: {} }})",
                 bsv_u32(data_idx), bsv_u32(ctr_idx), bsv_i32(*output_idx), bsv_bool(inclusive), bsv_u32(tc as u32))
         }
-        MetaCfg::SelectMeta{trigger_input_idx, feedback_input_idx, output_idx, ctr_max, init_tile_lanes, init_st, init_t_st} => {
-            format!("tagged Valid (tagged Tag_Select SelectConfig {{ trigger_input_idx: {}, feedback_input_idx: {}, output_idx: {}, ctr_max: {}, init_data: {}, init_st: {}, init_t_st: {} }})",
-                bsv_i32(*trigger_input_idx), bsv_i32(*feedback_input_idx), bsv_i32(*output_idx), bsv_u32(*ctr_max),
+        MetaCfg::SelectMeta{trigger_input_idx, ctr_max_input_idx, feedback_input_idx, output_idx, init_tile_lanes, init_st, init_t_st} => {
+            format!("tagged Valid (tagged Tag_Select SelectConfig {{ trigger_input_idx: {}, ctr_max_input_idx: {}, feedback_input_idx: {}, output_idx: {}, init_data: {}, init_st: {}, init_t_st: {} }})",
+                bsv_i32(*trigger_input_idx), bsv_i32(*ctr_max_input_idx), bsv_i32(*feedback_input_idx), bsv_i32(*output_idx),
                 bsv_tile_from_lanes(init_tile_lanes), bsv_u32(*init_st as u32), bsv_u32(*init_t_st as u32))
         }
         MetaCfg::RotateMeta{input_idx, output_idx, reset_rank: _} => {
@@ -327,11 +327,20 @@ fn emit_io_union(c: &IOCfg) -> (String, bool) {
         IOCfg::MetaDataGen{output_idx, tensor_shape, file_path_id} =>
             format!("tagged Valid (tagged Tag_MetaDataGen MetaDataGenConfig {{ output_idx: {}, tensor_shape: {}, file_path_id: {} }})",
                 bsv_i32(*output_idx), bsv_vec_i32(&tensor_shape), bsv_i32(*file_path_id)),
+        IOCfg::ARConst{output_idx, value} =>
+            // Raw value in the LOW 16 bits (60 zero hex digits + the 4-digit
+            // value) -- matches Select.bsv's `unpack(truncate(ctr_max_tile))`
+            // reading the low bits, not the bf16-lane convention
+            // `bsv_tile_from_lanes` uses elsewhere (which would put a single
+            // value in the HIGH bits instead).
+            format!("tagged Valid (tagged Tag_AR_Const AR_ConstCfg{{ output_idx: {}, value: 256'h{}{:04x} }})",
+                bsv_i32(*output_idx), "0".repeat(60), value),
     };
     let out_bool = match c {
         IOCfg::ARLinear{..} => true,
         IOCfg::SG{..} => true,
         IOCfg::MetaDataGen{..} => true,
+        IOCfg::ARConst{..} => true,
         _ => false,
     };
     (result, out_bool)
@@ -465,6 +474,7 @@ impl ConvertPackedToDynamicBluespecPass {
         || n.as_any().downcast_ref::<nodes::RandomAddressWriter>().is_some()
         || n.as_any().downcast_ref::<nodes::MetaDataGen>().is_some()
         || n.as_any().downcast_ref::<nodes::SelectGen>().is_some()
+        || n.as_any().downcast_ref::<nodes::Literal>().is_some()
     }
     fn is_pmu(n:&Box<dyn Node>)->bool{ n.as_any().downcast_ref::<nodes::Bufferize>().is_some() }
     fn is_matmul(n:&Box<dyn Node>)->bool{

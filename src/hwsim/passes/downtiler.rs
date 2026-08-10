@@ -13,6 +13,72 @@ use crate::hwsim::{
     scalar::Scalar,
 };
 
+/// Trace an edge back through any `Broadcast` passthroughs to find its
+/// ultimate producer, then check whether that producer is a `Scan`'s
+/// `output_prior` port specifically (the pre-fold tap, one step "behind"
+/// the real per-step operand it was folded against -- see
+/// `resolve_binarymap_st_provenance`'s doc for why this distinction
+/// matters).
+fn traces_to_scan_output_prior(nodes: &[Box<dyn Node>], mut edge: ChannelID) -> bool {
+    loop {
+        let Some(producer) = nodes.iter().find(|n| n.get_outputs().contains(&edge)) else {
+            return false;
+        };
+        if let Some(bc) = producer.as_any().downcast_ref::<nodes::Broadcast>() {
+            edge = bc.input;
+            continue;
+        }
+        if let Some(scan) = producer.as_any().downcast_ref::<nodes::Scan>() {
+            return scan.output_prior == Some(edge);
+        }
+        return false;
+    }
+}
+
+/// A `Scan`'s `output_prior` tap carries the loop-carried value *before*
+/// this step's fold -- structurally `next[j-1]`'s stop-token, one position
+/// behind `output`/a real per-step operand's *current* step. A `Map`
+/// (`BinaryMap`) combining a `output_prior`-derived operand with a
+/// non-`output_prior` operand (either the same `Scan`'s `output`/`next`
+/// tap, or an independent real per-step source like an `AddressReader`)
+/// therefore legitimately mixes two different positions of the real
+/// stop-token sequence -- `Map`'s default strict `st1==st2` requirement
+/// (see `Map::st_from_input`'s own doc) will spuriously `$fatal` in real
+/// BSV once the underlying source's stop-token actually varies step to
+/// step, even though the dataflow itself is perfectly well-formed (this
+/// was found by actually running a compiled 3-Scan FlashAttention cascade
+/// on real Bluesim -- see `parses_real_python_flash_attention_cascade_to_bsv`).
+///
+/// This pass runs once, before downtiling, over every `Map` with exactly
+/// two inputs and no explicit `st_from_input` choice already made (hand-built
+/// IR tests that already call `Map::new_with_st_from_input` are left alone):
+/// if exactly one of its two inputs traces back to a `Scan`'s `output_prior`,
+/// the OTHER input is trusted (mirroring what hand-authored cascade tests
+/// already had to do manually via `new_with_st_from_input`). If neither or
+/// both inputs trace to `output_prior`, nothing is changed -- the existing
+/// strict-match behavior still applies.
+pub fn resolve_binarymap_st_provenance(nodes: &mut [Box<dyn Node>]) {
+    let mut updates: Vec<(usize, usize)> = Vec::new();
+    for (i, n) in nodes.iter().enumerate() {
+        let Some(m) = n.as_any().downcast_ref::<nodes::Map>() else { continue };
+        if m.st_from_input.is_some() || m.inputs.len() != 2 {
+            continue;
+        }
+        let prior0 = traces_to_scan_output_prior(nodes, m.inputs[0]);
+        let prior1 = traces_to_scan_output_prior(nodes, m.inputs[1]);
+        if prior0 && !prior1 {
+            updates.push((i, 1));
+        } else if prior1 && !prior0 {
+            updates.push((i, 0));
+        }
+    }
+    for (i, trusted_idx) in updates {
+        if let Some(m) = nodes[i].as_any_mut().downcast_mut::<nodes::Map>() {
+            m.st_from_input = Some(trusted_idx);
+        }
+    }
+}
+
 pub struct Downtiler<'a> {
     hardware_tile_size: usize,
     #[allow(dead_code)]
@@ -322,9 +388,10 @@ impl<'a> Downtiler<'a> {
     }
 
     pub fn downtile_heterogeneous_with_mapping(
-        graph: Vec<Box<dyn Node>>,
+        mut graph: Vec<Box<dyn Node>>,
         hardware_tile_size: usize,
     ) -> (Vec<Box<dyn Node>>, Vec<Vec<usize>>) {
+        resolve_binarymap_st_provenance(&mut graph);
         let mut downtiler = Downtiler::new(hardware_tile_size, &graph);
 
         for node in graph.iter() {
@@ -1034,6 +1101,36 @@ impl<'a> NodeVisitor for Downtiler<'a> {
     /// so this is a plain pass-through/retile, identical in shape to
     /// `visit_broadcast`.
     fn visit_filter(&mut self, node: &nodes::Filter) -> Box<dyn std::any::Any> {
+        let ts = node.get_tile_size()
+            .unwrap_or([SymTileDim::Static(1), SymTileDim::Static(1)]);
+        let (ctx, mut result) = self.begin_visit(node, ts);
+        for par_idx in 0..ctx.pf {
+            let mut copy = node.clone();
+            ctx.wire_copy(&mut copy, par_idx);
+            result.push(Box::new(copy) as Box<dyn Node>);
+        }
+        Box::new(result)
+    }
+
+    /// Plain pass-through/retile, identical in shape to `visit_filter` --
+    /// `Literal`'s one chosen constant value doesn't depend on tile shape
+    /// either.
+    fn visit_literal(&mut self, node: &nodes::Literal) -> Box<dyn std::any::Any> {
+        let ts = node.get_tile_size()
+            .unwrap_or([SymTileDim::Static(1), SymTileDim::Static(1)]);
+        let (ctx, mut result) = self.begin_visit(node, ts);
+        for par_idx in 0..ctx.pf {
+            let mut copy = node.clone();
+            ctx.wire_copy(&mut copy, par_idx);
+            result.push(Box::new(copy) as Box<dyn Node>);
+        }
+        Box::new(result)
+    }
+
+    /// Plain pass-through/retile, identical in shape to `visit_filter` --
+    /// `TakeLast`'s own keep/drop decision (is this the last real tile?)
+    /// doesn't depend on tile shape either.
+    fn visit_take_last(&mut self, node: &nodes::TakeLast) -> Box<dyn std::any::Any> {
         let ts = node.get_tile_size()
             .unwrap_or([SymTileDim::Static(1), SymTileDim::Static(1)]);
         let (ctx, mut result) = self.begin_visit(node, ts);
@@ -1952,16 +2049,16 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         let final_out_next = ctx.output_channels[0][0];
         let final_out_prior = ctx.output_channels[1][0];
 
-        // `ctr` (the loop-index stream) drives both `Filter`s' predicate —
-        // `Select` still doesn't need it as data (its `ctr_max` is static
-        // config), but `Filter` genuinely does, per `scan_tuple_predicate`.
-        let ctr_to_prior_filter = ChannelID::new();
-        let ctr_to_next_filter = ChannelID::new();
-        result.push(Box::new(nodes::Broadcast::new_with_tile_size(
-            adapted_ctr,
-            vec![ctr_to_prior_filter, ctr_to_next_filter],
-            tile_size.clone(),
-        )));
+        // `adapted_ctr` is `Select`'s real per-invocation trip count --
+        // one real tile per invocation (real metadata, e.g. a request's
+        // sequence length), delivered up front alongside the trigger,
+        // never a per-step index stream and never derived from
+        // `adapted_input1`'s own payload (see
+        // `hwsim-df/operators/select.rs`'s module doc for why that
+        // doesn't require reading real data twice or holding anything
+        // back). It previously also drove a `Filter` step on both
+        // `prior`/`next` -- see the long comment below on why that was
+        // removed; that's unrelated to `ctr`'s own role here.
 
         // Select's own step-0 trigger (see Select.bsv / hwsim-df's
         // select.rs module docs for the full design): a single Scan node
@@ -1988,17 +2085,21 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             select_trigger,
             feedback,
             select_out,
-            node.rank,
+            adapted_ctr,
             tile_size.clone(),
         )));
 
         // `select_out` ("prior" — the running value *before* this step's
-        // fold) feeds both the fold itself and the prior/next tuple below.
+        // fold) feeds both the fold itself and `output_prior` directly.
+        // `select_out` is already exactly `rank` real tiles long (`Select`'s
+        // own `ctr_max`), correctly terminated by its own trigger-driven
+        // end-token design -- no `Filter`-based length adjustment needed
+        // (see the long comment below `loop_value`'s own broadcast for why
+        // one used to be applied here, and why that was wrong).
         let map_input = ChannelID::new();
-        let filter_prior_in = ChannelID::new();
         result.push(Box::new(nodes::Broadcast::new_with_tile_size(
             select_out,
-            vec![map_input, filter_prior_in],
+            vec![map_input, final_out_prior],
             tile_size.clone(),
         )));
 
@@ -2031,33 +2132,37 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         };
 
         // `loop_value` ("next" — the value *after* folding) feeds both the
-        // feedback loop and the prior/next tuple's second element.
-        let filter_next_in = ChannelID::new();
+        // feedback loop and `output_next` directly.
+        //
+        // A `Filter` used to sit here (and on `output_prior` above),
+        // dropping one boundary element (`ctr=0` for exclusive, `ctr=tc-1`
+        // for inclusive) based on `node.inclusive`/`node.rank` -- correct
+        // for `Scan`'s ORIGINAL single-canonical-output design (consuming
+        // only ONE of `prior`/`next`, where either is already a valid
+        // `rank`-length prefix-scan result on its own and doesn't actually
+        // need trimming either, in hindsight -- the trim was a leftover
+        // from the PRE-trigger-driven-redesign version of `Select`, back
+        // when a phantom index could appear at the boundary; that's fixed
+        // at the source now). It becomes actively WRONG once a consumer
+        // reads prior AND next TOGETHER (e.g. a cascade computing
+        // `rescale_j = exp(prior_j - next_j)`): `Filter` pairs each tap
+        // with `ctr` values by ARRIVAL ORDER, not by shared meaning, so
+        // dropping the same boundary position from each independently
+        // shifts them out of sync with each other by one step. Confirmed
+        // empirically wrong, not just by this reasoning -- see
+        // `hwsim-df/flash_attention_numeric_test.rs`'s
+        // `flash_attention_line9_cascade_with_scans_own_filter_gives_wrong_answer`,
+        // which reproduces exactly this `Filter` step and gets a
+        // numerically incorrect result (1.3679 vs the correct 1.5032).
+        // `select_out`/`loop_value` are already both exactly `rank` tiles
+        // long and correctly position-aligned (`prior[j] = m^(j-1)`,
+        // `next[j] = m^(j)`, matching the real input's own `s[j]`) --
+        // removing the `Filter` step fixes the misalignment for dual-tap
+        // consumers and is a no-op for single-tap consumers (who now just
+        // see one more, still-meaningful, boundary element than before).
         result.push(Box::new(nodes::Broadcast::new_with_tile_size(
             loop_value,
-            vec![feedback, filter_next_in],
-            tile_size.clone(),
-        )));
-
-        // Two Filters, same (inclusive, rank) predicate on each, each
-        // evaluated against its own copy of the real `ctr` stream — one on
-        // `prior`, one on `next` — so both output ports end up length
-        // `rank - 1` regardless of `inclusive`. See `scan_tuple_predicate`
-        // in `hwsim-df/operators/filter.rs`.
-        result.push(Box::new(nodes::Filter::new_with_scan_predicate(
-            filter_prior_in,
-            ctr_to_prior_filter,
-            final_out_prior,
-            node.inclusive,
-            node.rank,
-            tile_size.clone(),
-        )));
-        result.push(Box::new(nodes::Filter::new_with_scan_predicate(
-            filter_next_in,
-            ctr_to_next_filter,
-            final_out_next,
-            node.inclusive,
-            node.rank,
+            vec![feedback, final_out_next],
             tile_size,
         )));
 

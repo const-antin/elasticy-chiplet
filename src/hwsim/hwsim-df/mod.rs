@@ -1,5 +1,7 @@
 pub mod buffer;
 pub mod data;
+#[cfg(test)]
+mod flash_attention_numeric_test;
 pub mod operators;
 
 pub use buffer::BufferNode;

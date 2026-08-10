@@ -60,7 +60,8 @@ use crate::hwsim::{
             InlineOuterEnd as GraphInlineOuterEnd, PromoteOuter as GraphPromoteOuter,
             RandomAddressReader, Repeat, RepeatRef,
             RepeatStatic as GraphRepeatStatic, Reassemble as GraphReassemble, Rotate,
-            Select as GraphSelect, SelectGen, TiledReshape, TiledRetileStreamify,
+            Literal as GraphLiteral,
+            Select as GraphSelect, SelectGen, TakeLast as GraphTakeLast, TiledReshape, TiledRetileStreamify,
         },
         tile::SymTileDim,
     },
@@ -95,6 +96,7 @@ use crate::hwsim::{
             Reassemble as DfReassemble,
             DynamicAddressReader, LinearAddressReader, RandomAddressReaderSim,
             Select as DfSelect,
+            TakeLast as DfTakeLast,
             UnaryMap,
             Rotate as DfRotate,
             Serialize as DfSerialize,
@@ -1311,15 +1313,51 @@ pub fn attach_prepack_df_simulation<'a>(
             continue;
         }
 
+        if let Some(tl) = n.as_any().downcast_ref::<GraphTakeLast>() {
+            let i = dam_of(&slots, tl.input);
+            let o = dam_of(&slots, tl.output);
+            df_nodes.push(json!({
+                "graph_node_id": id,
+                "operator": "TakeLast",
+                "in_channels": [i],
+                "out_channels": [o],
+            }));
+            let rcv = take_recv(&mut slots, tl.input)?;
+            let snd = take_send(&mut slots, tl.output)?;
+            program_builder.add_child(DfTakeLast::new(rcv, snd));
+            continue;
+        }
+
+        if let Some(lit) = n.as_any().downcast_ref::<GraphLiteral>() {
+            let o = dam_of(&slots, lit.output);
+            df_nodes.push(json!({
+                "graph_node_id": id,
+                "operator": "Literal",
+                "in_channels": [],
+                "out_channels": [o],
+            }));
+            let data = lit
+                .value
+                .data
+                .first()
+                .and_then(|row| row.first())
+                .map(|&scalar| tiled_reshape_pad_tile(Some(scalar)).data)
+                .unwrap_or(0u128);
+            let snd = take_send(&mut slots, lit.output)?;
+            program_builder.add_child(SyntheticTileBurst::new(1, data, snd));
+            continue;
+        }
+
         if let Some(s) = n.as_any().downcast_ref::<GraphSelect>() {
             let trig = dam_of(&slots, s.trigger);
+            let ctrm = dam_of(&slots, s.ctr_max);
             let df = dam_of(&slots, s.feedback_input);
             let o = dam_of(&slots, s.output);
             df_nodes.push(json!({
                 "graph_node_id": id,
                 "operator": "Select",
                 "has_init": s.init.is_some(),
-                "in_channels": [trig, df],
+                "in_channels": [trig, ctrm, df],
                 "out_channels": [o],
             }));
             // `init` is a static parameter, not a channel — convert its IR
@@ -1346,9 +1384,10 @@ pub fn attach_prepack_df_simulation<'a>(
                 })
                 .unwrap_or_default();
             let rcv_trigger = take_recv(&mut slots, s.trigger)?;
+            let rcv_ctr_max = take_recv(&mut slots, s.ctr_max)?;
             let rcv_feedback = take_recv(&mut slots, s.feedback_input)?;
             let snd = take_send(&mut slots, s.output)?;
-            program_builder.add_child(DfSelect::new(s.ctr_max, init, rcv_trigger, rcv_feedback, snd));
+            program_builder.add_child(DfSelect::new(rcv_ctr_max, init, rcv_trigger, rcv_feedback, snd));
             continue;
         }
 

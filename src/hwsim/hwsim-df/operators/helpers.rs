@@ -72,3 +72,28 @@ pub fn dequeue_trigger_and_check_is_last(time: &TimeManager, trigger: &Receiver<
         }
     }
 }
+
+/// Dequeues one `Message::Tile` from a per-invocation "count" channel (e.g.
+/// `Select`'s `ctr_max`) and returns its payload as a plain trip count.
+/// Structurally this channel is shaped exactly like `trigger`: one real
+/// tile per invocation, consumed in lockstep with it, delivered *before*
+/// that invocation's real steps run. This is real per-invocation metadata
+/// (e.g. a request's sequence length), not something derived by counting
+/// another stream's payload -- so, like `trigger`, no lookahead is needed
+/// here either.
+pub fn dequeue_ctr_max_tile(time: &TimeManager, ctr_max: &Receiver<Message>) -> usize {
+    loop {
+        match ctr_max.peek() {
+            PeekResult::Something(el) => {
+                wait_until(time, el.time);
+                let m = ctr_max.dequeue(time).unwrap().data;
+                match m {
+                    Message::Tile(t) => return t.tile.data as usize,
+                    other => panic!("ctr_max channel: expected Tile, got {other:?}"),
+                }
+            }
+            PeekResult::Nothing(pt) => advance_on_nothing(time, pt),
+            PeekResult::Closed => panic!("ctr_max channel closed without ever sending a Tile"),
+        }
+    }
+}

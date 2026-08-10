@@ -1998,6 +1998,59 @@ impl Node for Filter {
     }
 }
 
+/// Discards every real tile except the last one on the stream, forwarding
+/// only that final tile then `End`. The natural complement to a `Scan`'s
+/// own end-token design: rather than a new reduction primitive duplicating
+/// `Scan`'s two-operand fold (`fn1`/`fn2`) just to get a single final
+/// value, this taps a `Scan`'s already-computed `output`/`output_prior`
+/// stream and keeps only the one tile the loop itself already knows is
+/// final -- e.g. reading FlashAttention's `l_i`/`O_i` after the KV loop
+/// completes, without needing every intermediate per-step value.
+#[derive(Debug, Clone)]
+pub struct TakeLast {
+    pub input: EdgeID,
+    pub output: EdgeID,
+    pub id: usize,
+    pub meta: NodeMeta,
+    pub tile_size: Option<[SymTileDim; 2]>,
+}
+
+impl TakeLast {
+    pub fn new_with_tile_size(input: EdgeID, output: EdgeID, tile_size: [SymTileDim; 2]) -> Self {
+        Self {
+            input,
+            output,
+            id: next_id(),
+            meta: NodeMeta::default(),
+            tile_size: Some(tile_size),
+        }
+    }
+}
+
+impl Node for TakeLast {
+    impl_default_functions!(visit_take_last);
+
+    fn get_inputs(&self) -> Vec<EdgeID> {
+        vec![self.input]
+    }
+
+    fn get_outputs(&self) -> Vec<EdgeID> {
+        vec![self.output]
+    }
+
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.input, old_source, new_sources)
+    }
+
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.output, old_target, new_targets)
+    }
+
+    fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
+        self.tile_size.clone()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Map {
     pub inputs: Vec<EdgeID>,
@@ -3601,6 +3654,49 @@ impl Node for Counter {
     }
 }
 
+/// Emits a single chosen constant tile, then `End`. The natural complement
+/// to `Counter`'s own trivial "emit one tile then End" source mode (see
+/// `select_trigger` in `Downtiler::visit_scan`), for when the ONE emitted
+/// tile needs to carry a specific chosen value rather than an index --
+/// e.g. `Select`'s `ctr_max` (a real per-invocation trip count, delivered
+/// as one real tile -- see `nodes::Select.ctr_max`'s doc), where the value
+/// itself is real per-invocation metadata, not derivable from a counter.
+#[derive(Debug, Clone)]
+pub struct Literal {
+    pub value: crate::hwsim::types::Tile,
+    pub output: EdgeID,
+    pub id: usize,
+    pub meta: NodeMeta,
+    pub tile_size: Option<[SymTileDim; 2]>,
+}
+
+impl Literal {
+    pub fn new_with_tile_size(
+        value: crate::hwsim::types::Tile, output: EdgeID, tile_size: [SymTileDim; 2],
+    ) -> Self {
+        Self { value, output, id: next_id(), meta: NodeMeta::default(), tile_size: Some(tile_size) }
+    }
+}
+
+impl Node for Literal {
+    impl_default_functions!(visit_literal);
+    fn get_inputs(&self) -> Vec<EdgeID> {
+        vec![]
+    }
+    fn get_outputs(&self) -> Vec<EdgeID> {
+        vec![self.output]
+    }
+    fn rewrite_source(&mut self, _old_source: EdgeID, _new_sources: Vec<EdgeID>) -> bool {
+        false
+    }
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.output, old_target, new_targets)
+    }
+    fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
+        self.tile_size.clone()
+    }
+}
+
 /// Debug sink that consumes and prints data. Maps to BSV `Tag_Printer` / `PrinterConfig`.
 #[derive(Debug, Clone)]
 pub struct Printer {
@@ -3912,11 +4008,19 @@ pub struct Select {
     /// Forwarded on every step after 0, until the counter reaches `ctr_max - 1`.
     pub feedback_input: EdgeID,
     pub output: EdgeID,
-    /// Loop trip count (`Tc`) *per invocation*. Select decides init-vs-feedback
-    /// purely from its own counter (no separate selector stream), and emits
-    /// `End` on the real last step of whichever invocation `trigger` marks
-    /// as final, rather than waiting for `feedback` to signal it.
-    pub ctr_max: usize,
+    /// Loop trip count (`Tc`) *per invocation*, delivered as one real tile
+    /// per invocation -- structurally shaped exactly like `trigger`,
+    /// consumed in lockstep with it at step 0, before that invocation's
+    /// real steps run. This is real per-invocation metadata (e.g. a
+    /// request's sequence length), not a per-step index stream and not
+    /// derived from `feedback`'s own payload -- see
+    /// `hwsim-df/operators/select.rs`'s module doc for why this doesn't
+    /// require reading any real data twice or holding anything back.
+    /// Select decides init-vs-feedback purely from its own counter (no
+    /// separate selector stream), and emits `End` on the real last step
+    /// of whichever invocation `trigger` marks as final, rather than
+    /// waiting for `feedback` to signal it.
+    pub ctr_max: EdgeID,
     pub id: usize,
     pub meta: NodeMeta,
     pub tile_size: Option<[SymTileDim; 2]>,
@@ -3928,7 +4032,7 @@ impl Select {
         trigger: EdgeID,
         feedback_input: EdgeID,
         output: EdgeID,
-        ctr_max: usize,
+        ctr_max: EdgeID,
     ) -> Self {
         Self {
             init,
@@ -3947,7 +4051,7 @@ impl Select {
         trigger: EdgeID,
         feedback_input: EdgeID,
         output: EdgeID,
-        ctr_max: usize,
+        ctr_max: EdgeID,
         tile_size: [SymTileDim; 2],
     ) -> Self {
         Self {
@@ -3966,13 +4070,14 @@ impl Select {
 impl Node for Select {
     impl_default_functions!(visit_select);
     fn get_inputs(&self) -> Vec<EdgeID> {
-        vec![self.trigger, self.feedback_input]
+        vec![self.trigger, self.ctr_max, self.feedback_input]
     }
     fn get_outputs(&self) -> Vec<EdgeID> {
         vec![self.output]
     }
     fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
         rewrite_port!(self.trigger, old_source, new_sources)
+            || rewrite_port!(self.ctr_max, old_source, new_sources)
             || rewrite_port!(self.feedback_input, old_source, new_sources)
     }
     fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {

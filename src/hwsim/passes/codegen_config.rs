@@ -81,7 +81,7 @@ pub enum MetaCfg {
     /// `trigger_input_idx` is the SAME trigger stream that restarts
     /// `Counter` (see `MetaCfg::Counter`'s `input_idx`) -- step 0 of every
     /// invocation reads it, never `feedback_input_idx`.
-    SelectMeta  { trigger_input_idx: i32, feedback_input_idx: i32, output_idx: i32, ctr_max: u32, init_tile_lanes: Vec<u16>, init_st: u8, init_t_st: u8 },
+    SelectMeta  { trigger_input_idx: i32, ctr_max_input_idx: i32, feedback_input_idx: i32, output_idx: i32, init_tile_lanes: Vec<u16>, init_st: u8, init_t_st: u8 },
     RotateMeta  { input_idx: i32, output_idx: Vec<Option<u32>>, reset_rank: Option<u32> },
     StreamifyMeta { input_idx: i32, output_idx: i32 },
     ParallelizeMeta { input_idx: i32, output_idx: Vec<Option<u32>>, par_factor: u32, grid_rows: u32, grid_cols: u32 },
@@ -220,7 +220,17 @@ pub fn collect_meta_cfg_for_group(
         }
         if let Some(ct) = n.as_any().downcast_ref::<nodes::Counter>() {
             let input_idx = ct.input.map(|ch| *in_lane.get(&ch).expect("port missing") as i32);
-            let oo = *ch_k.get(&ct.output).expect("port missing") as i32;
+            // A Counter's output can end up with no consumer at all (e.g. a
+            // Scan's `ctr` source, once `visit_scan` stopped needing it as
+            // data for its own Filter-based reduction -- see `visit_scan`'s
+            // `let _ = adapted_ctr;`). Same orphan-tolerant fallback as
+            // `RepeatStatic` above, instead of panicking on a Counter that's
+            // legitimately unused downstream.
+            let oo = ch_k.get(&ct.output).copied().unwrap_or_else(|| {
+                eprintln!("  Counter node {id}: output {:?} has no assigned lane \
+                           — treating as unconnected", ct.output);
+                RESERVED_NEIGHBOR_PORT
+            }) as i32;
             m.insert(id, MetaCfg::Counter{ input_idx, output_idx: oo, max: ct.max as u32 });
             continue;
         }
@@ -354,6 +364,7 @@ pub fn collect_meta_cfg_for_group(
         }
         if let Some(sel) = n.as_any().downcast_ref::<nodes::Select>() {
             let ti = *in_lane.get(&sel.trigger).expect("port missing") as i32;
+            let ci = *in_lane.get(&sel.ctr_max).expect("port missing") as i32;
             let fi = *in_lane.get(&sel.feedback_input).expect("port missing") as i32;
             let oo = *ch_k.get(&sel.output).expect("port missing") as i32;
             let (init_tile_lanes, init_st, init_t_st) = match &sel.init {
@@ -364,7 +375,7 @@ pub fn collect_meta_cfg_for_group(
                 }
             };
             m.insert(id, MetaCfg::SelectMeta{
-                trigger_input_idx: ti, feedback_input_idx: fi, output_idx: oo, ctr_max: sel.ctr_max as u32,
+                trigger_input_idx: ti, ctr_max_input_idx: ci, feedback_input_idx: fi, output_idx: oo,
                 init_tile_lanes, init_st, init_t_st,
             });
             continue;
@@ -518,6 +529,19 @@ pub enum IOCfg {
     // SelectGen / MetaDataGen
     SG          { output_idx: i32, tensor_shape: Vec<usize>, file_path_id: i32 },
     MetaDataGen { output_idx: i32, tensor_shape: Vec<usize>, file_path_id: i32 },
+
+    /// A source that emits exactly one config-literal value then an end
+    /// token -- for compile-time-known constant metadata (e.g. a `Scan`'s
+    /// real per-invocation `ctr_max`, synthesized from `nodes::Scan.rank`,
+    /// which is already statically known at parse time -- see the `Scan`
+    /// parsing branch in `simple_step_perf_parser.rs`). Not routed through
+    /// a real off-chip read: `mkAR_Linear`'s own synthetic tile_counter
+    /// payload can't carry an arbitrary configured value (see its own doc),
+    /// so this needs its own minimal BSV unit (`mkAR_Const`) instead of an
+    /// `ARLinear` variant. `value` is the raw (not bf16-encoded) low-16-bit
+    /// payload -- matches how `Select.bsv` reads `ctr_max` via
+    /// `unpack(truncate(...))`, not as float data.
+    ARConst { output_idx: i32, value: u16 },
 }
 
 pub fn collect_io_cfg_for_group(
@@ -577,6 +601,12 @@ pub fn collect_io_cfg_for_group(
                 ragged,
                 ragged_file_path_id: ar.ragged_file_path_id,
             });
+            continue;
+        }
+        if let Some(lit) = n.as_any().downcast_ref::<nodes::Literal>() {
+            let oo = port_or(&lit.output);
+            let value = scalar_to_bf16_bits(&lit.value.data[0][0]);
+            m.insert(id, IOCfg::ARConst{ output_idx: oo, value });
             continue;
         }
         if let Some(dl) = n.as_any().downcast_ref::<nodes::AddressReaderRef>() {
@@ -691,6 +721,11 @@ pub fn opcode_tok(op: &crate::hwsim::graph::function::Operation) -> &'static str
         // like `RowWiseSum` -- has no ALU dispatch implementation in any
         // `Operators/*.bsv` file yet. Simulation-only until that's built.
         RowWiseMax(..) => "ROWWISE_MAX_BF16",
+        // `MAX_BF16` is a real opcode tag (`Configs.bsv:459`), same
+        // simulation-only status as `ROWWISE_SUM_BF16`/`ROWWISE_MAX_BF16`
+        // above -- no ALU dispatch implementation yet (`ALU.bsv`'s
+        // `compute_binary` ignores `opc` entirely regardless of tag).
+        Max(..) => "MAX_BF16",
         IsEqual(..) => "ISEQUAL_BF16",
         MatmulT(..) => "MATMUL_T_BF16",
         MaskRow(..) => "MASK_ROW_BF16",

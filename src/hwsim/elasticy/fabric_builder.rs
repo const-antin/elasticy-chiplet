@@ -603,6 +603,21 @@ pub fn io_cfg_to_config(cfg: &IOCfg) -> ReconfigurableAnyConfig {
                 table: reader_table(*file_path_id, tensor_shape),
             })
         }
+        // This Rust-native elasticy simulator has no dedicated "emit one
+        // config-literal value" unit (unlike the real BSV path's
+        // `mkAR_Const` -- see `codegen_config.rs`'s `IOCfg::ARConst` doc);
+        // a single-element `ArLinear` read is the closest shape match and
+        // is a reasonable placeholder since this simulator isn't part of
+        // the real-Bluesim verification path this was built for.
+        IOCfg::ARConst { output_idx, value: _ } => {
+            ReconfigurableIoUnitConfig::ArLinear(ArLinearConfig {
+                output_idx: *output_idx as usize,
+                out_shape: [1, 0, 0, 0, 0, 0, 0, 0],
+                stride: [0; 8],
+                ragged: [false; 8],
+                ragged_extents: Default::default(),
+            })
+        }
     };
 
     // Wrap in minimal Io3Meta config

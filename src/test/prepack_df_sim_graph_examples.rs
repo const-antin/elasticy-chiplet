@@ -170,7 +170,7 @@ pub mod graphs {
 
     use crate::hwsim::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
     use crate::hwsim::graph::nodes::{
-        AddressReader, Broadcast, Bufferize, Map, Node, Printer, RepeatStatic, Select, next_id,
+        AddressReader, Broadcast, Bufferize, Literal, Map, Node, Printer, RepeatStatic, Select, next_id,
     };
     use crate::hwsim::graph::tile::SymTileDim;
     use crate::hwsim::scalar::Scalar;
@@ -278,6 +278,16 @@ pub mod graphs {
             tile.clone(),
         ));
 
+        // `ctr_max` is real per-invocation metadata delivered as one
+        // chosen constant tile (see `nodes::Select.ctr_max`'s doc), not a
+        // per-step index stream -- `Literal` emits exactly that.
+        let ctr_max_ch = ChannelID::new();
+        let ctr_max_node = Box::new(Literal::new_with_tile_size(
+            crate::hwsim::types::Tile::from_scalar(Scalar::U32(ctr_max as u32)),
+            ctr_max_ch,
+            tile.clone(),
+        ));
+
         let select = Box::new(Select::new_with_tile_size(
             Some(crate::hwsim::graph::nodes::SelectInit {
                 tile: crate::hwsim::types::Tile::from_scalar(Scalar::FP32(0.0)),
@@ -287,7 +297,7 @@ pub mod graphs {
             trigger,
             feedback,
             select_out,
-            ctr_max,
+            ctr_max_ch,
             tile.clone(),
         ));
 
@@ -310,7 +320,7 @@ pub mod graphs {
 
         let printer = Box::new(Printer::new_with_tile_size(final_out, tile));
 
-        vec![trigger_node, select, map, broadcast, printer]
+        vec![trigger_node, ctr_max_node, select, map, broadcast, printer]
     }
 }
 
@@ -493,7 +503,7 @@ fn scan_lowers_to_select_map_broadcast_and_runs_in_df_sim_exclusive() {
 
 fn scan_lowering_runs_in_df_sim(inclusive: bool, slug: &str) {
     use crate::hwsim::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
-    use crate::hwsim::graph::nodes::{AddressReader, Filter, Map, Node, Printer, Scan, Select};
+    use crate::hwsim::graph::nodes::{AddressReader, Filter, Literal, Map, Node, Printer, Scan, Select};
     use crate::hwsim::graph::tile::SymTileDim;
     use crate::hwsim::passes::downtiler::Downtiler;
     use crate::hwsim::scalar::Scalar;
@@ -529,14 +539,12 @@ fn scan_lowering_runs_in_df_sim(inclusive: bool, slug: &str) {
         false,
         Scalar::FP32(0.0),
     );
-    // `AddressReader` only walks a *shape* — it emits zero-payload
-    // placeholder tiles regardless of position, which `Filter`'s predicate
-    // can't use (it reads `ctr`'s real `.tile.data` value). `Counter`
-    // genuinely emits `0, 1, ..., ctr_max-1`.
-    let ctr_reader = crate::hwsim::graph::nodes::Counter::new_with_tile_size(
-        None,
+    // `Scan`'s `ctr` is now `Select`'s real per-invocation trip count: one
+    // real tile carrying the count itself (real per-invocation metadata),
+    // not a per-step index stream -- see `nodes::Select.ctr_max`'s doc.
+    let ctr_reader = Literal::new_with_tile_size(
+        crate::hwsim::types::Tile::from_scalar(Scalar::U32(ctr_max as u32)),
         ctr_out,
-        ctr_max,
         tile.clone(),
     );
 
@@ -599,22 +607,15 @@ fn scan_lowering_runs_in_df_sim(inclusive: bool, slug: &str) {
         .count();
     assert_eq!(select_count, 1, "Scan should lower into exactly one Select node");
 
+    // `visit_scan` no longer applies its own `Filter` to `prior`/`next` (see
+    // `visit_scan`'s doc comment on the `loop_value` broadcast) -- both taps
+    // are wired directly from `Select`'s own output / the fold's own
+    // output, already correctly `rank`-length and position-aligned.
     let filters: Vec<&Filter> = downtiled
         .iter()
         .filter_map(|n| n.as_any().downcast_ref::<Filter>())
         .collect();
-    assert_eq!(
-        filters.len(),
-        2,
-        "Scan should lower into two Filter nodes (one on `prior`, one on `next`)"
-    );
-    for f in &filters {
-        assert_eq!(
-            f.scan_predicate,
-            Some((inclusive, ctr_max)),
-            "both Filters should share the exact same (inclusive, rank) predicate"
-        );
-    }
+    assert_eq!(filters.len(), 0, "Scan's own lowering no longer applies a Filter to prior/next");
 
     let maps: Vec<&Map> = downtiled
         .iter()
@@ -746,7 +747,7 @@ fn downtiled_matmul_t_has_retile_when_tile_larger_than_hw() {
 #[ignore = "measurement scratch, not a correctness check — run with --ignored --nocapture"]
 fn scan_loop_latency_sweep() {
     use crate::hwsim::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
-    use crate::hwsim::graph::nodes::{AddressReader, Node, Printer, Scan};
+    use crate::hwsim::graph::nodes::{AddressReader, Literal, Node, Printer, Scan};
     use crate::hwsim::graph::tile::SymTileDim;
     use crate::hwsim::passes::downtiler::Downtiler;
     use crate::hwsim::passes::prepack_df_sim::{
@@ -776,8 +777,8 @@ fn scan_loop_latency_sweep() {
             stream_shape.clone(), stream_shape.clone(), stream_shape.clone(),
             false, Scalar::FP32(0.0),
         );
-        let ctr_reader = crate::hwsim::graph::nodes::Counter::new_with_tile_size(
-            None, ctr_out, ctr_max, tile.clone(),
+        let ctr_reader = Literal::new_with_tile_size(
+            crate::hwsim::types::Tile::from_scalar(Scalar::U32(ctr_max as u32)), ctr_out, tile.clone(),
         );
 
         let scan = Scan::new_with_loop_fields(
@@ -852,7 +853,7 @@ fn scan_lowers_and_compiles_to_real_bluespec() {
     use crate::hwsim::graph::tile::SymTileDim;
     use crate::hwsim::passes::downtiler::Downtiler;
     use crate::hwsim::scalar::Scalar;
-    use crate::simple_step_perf_parser::{run_bluespec_codegen, run_packing, run_placement};
+    use crate::simple_step_perf_parser::{ensure_port_safe, run_bluespec_codegen, run_packing, run_placement};
     use dam::channel::ChannelID;
 
     let tile = [SymTileDim::Static(4), SymTileDim::Static(4)];
@@ -868,7 +869,15 @@ fn scan_lowers_and_compiles_to_real_bluespec() {
         input1_out, 0, tile.clone(), stream_shape.clone(), stream_shape.clone(),
         stream_shape.clone(), false, Scalar::FP32(0.0),
     );
-    let ctr_reader = crate::hwsim::graph::nodes::Counter::new_with_tile_size(None, ctr_out, ctr_max, tile.clone());
+    // Real per-invocation `ctr_max` source. This test only checks
+    // generated BSV *text* (no simulation runs here), so an `AddressReader`
+    // with no backing hex file (defaulting to a zero payload) is fine --
+    // its real BSV codegen support already exists, unlike a synthesized
+    // constant, and its actual value is irrelevant to these assertions.
+    let ctr_reader = AddressReader::new_with_tile_size(
+        ctr_out, 2, tile.clone(), vec![SymTileDim::Static(1)], vec![SymTileDim::Static(1)],
+        vec![SymTileDim::Static(1)], false, Scalar::FP32(0.0),
+    );
     let scan = Scan::new_with_loop_fields(
         input1_out, ctr_out, scan_out, scan_out_prior,
         TypelessFunction {
@@ -891,6 +900,11 @@ fn scan_lowers_and_compiles_to_real_bluespec() {
 
     let (packed_nodes, packed_groups) = run_packing(downtiled);
     assert!(!packed_groups.is_empty(), "Scan lowering should pack into at least one group");
+    // Repairs isolated meta singletons (e.g. Select's own synthesized
+    // trigger Counter, adjacent to Select but with no capacity in its own
+    // group after `visit_scan` stopped needing the ctr-driven Filter step)
+    // by merging them into a host group with spare meta capacity.
+    let packed_groups = ensure_port_safe(&packed_nodes, packed_groups);
 
     // Keep the anneal short -- this test only cares that codegen produces
     // valid BSV for the new Select/Filter/Counter port shapes, not that
@@ -917,14 +931,18 @@ fn scan_lowers_and_compiles_to_real_bluespec() {
         generated.contains("trigger_input_idx:") && generated.contains("feedback_input_idx:"),
         "Select's SelectConfig literal should use the new two-port field names, got:\n{generated}"
     );
+    // `visit_scan` no longer applies its own `Filter` to `prior`/`next` (see
+    // `visit_scan`'s doc comment) -- both taps are wired directly from
+    // `Select`'s own output / the fold's own output, so no `Filter` node
+    // reaches codegen for this lowering anymore.
     assert!(
-        generated.contains("Tag_Filter") && generated.contains("FilterConfig"),
-        "expected a Tag_Filter FilterConfig literal in generated BSV, got:\n{generated}"
+        !generated.contains("Tag_Filter"),
+        "Scan's own lowering no longer applies a Filter, expected no Tag_Filter literal, got:\n{generated}"
     );
     assert!(
         generated.contains("Tag_Counter") && generated.contains("CounterConfig"),
-        "expected a Tag_Counter CounterConfig literal (both the ctr source and Select's \
-         synthesized trigger source) in generated BSV, got:\n{generated}"
+        "expected a Tag_Counter CounterConfig literal (Select's own synthesized \
+         trigger source) in generated BSV, got:\n{generated}"
     );
 }
 
@@ -932,8 +950,9 @@ fn scan_lowers_and_compiles_to_real_bluespec() {
 /// rescale-and-accumulate recurrence): builds TWO `Scan` IR nodes where one
 /// feeds the other in lockstep over the same `ctr`, and confirms the
 /// compiler (`Downtiler::downtile_heterogeneous`) lowers both independently
-/// (each into its own Select/Map/Broadcast/Filter/Counter subgraph, per
-/// `visit_scan`) and the result attaches cleanly to `attach_prepack_df_sim`.
+/// (each into its own Select/Map/Broadcast/Counter subgraph, per
+/// `visit_scan` -- no `Filter` anymore, see its doc comment) and the result
+/// attaches cleanly to `attach_prepack_df_sim`.
 ///
 /// Per-step recurrence (`s_j` a raw score, `j = 0..Tc-1`):
 ///   m_j = max(m_{j-1}, s_j)                                    -- Scan A
@@ -963,7 +982,7 @@ fn scan_lowers_and_compiles_to_real_bluespec() {
 fn flash_attention_line9_cascaded_scan_lowers_and_attaches() {
     use crate::hwsim::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
     use crate::hwsim::graph::nodes::{
-        AddressReader, Broadcast, Counter, Map, Node, Printer, Scan, SelectInit,
+        AddressReader, Broadcast, Literal, Map, Node, Printer, Scan, SelectInit,
     };
     use crate::hwsim::graph::tile::SymTileDim;
     use crate::hwsim::passes::downtiler::Downtiler;
@@ -989,33 +1008,18 @@ fn flash_attention_line9_cascaded_scan_lowers_and_attaches() {
         stream_shape.clone(), false, Scalar::FP32(0.0),
     );
 
+    // Both Scans in this cascade share the same real per-invocation trip
+    // count (real metadata, one chosen constant tile -- see
+    // `nodes::Select.ctr_max`'s doc), not a per-step index stream.
     let ctr_out = ChannelID::new();
-    let ctr_src = Counter::new_with_tile_size(None, ctr_out, tc, tile.clone());
+    let ctr_src = Literal::new_with_tile_size(Tile::from_scalar(Scalar::U32(tc as u32)), ctr_out, tile.clone());
     let ctr_m = ChannelID::new();
-    let ctr_s = ChannelID::new();
-    let ctr_l_data = ChannelID::new();
-    let ctr_l_pred = ChannelID::new();
-    let ctr_bc = Broadcast::new_with_tile_size(
-        ctr_out, vec![ctr_m, ctr_s, ctr_l_data, ctr_l_pred], tile.clone(),
-    );
+    let ctr_l = ChannelID::new();
+    let ctr_bc = Broadcast::new_with_tile_size(ctr_out, vec![ctr_m, ctr_l], tile.clone());
 
     let s_to_scan_m = ChannelID::new();
-    let s_to_rescale_raw = ChannelID::new();
-    let s_bc = Broadcast::new_with_tile_size(s_out, vec![s_to_scan_m, s_to_rescale_raw], tile.clone());
-
-    // Scan A's own `Filter`s drop exactly one structural step from
-    // `m_prior`/`m_next` (per exclusive/inclusive semantics -- see
-    // `visit_scan`), so both end up `tc - 1` long, not `tc`. The raw `s`
-    // stream is unfiltered (`tc` long) -- pairing it against `m_next`
-    // directly would desync at `End` one step early. Running it through
-    // an identically-configured `Filter` (same `ctr` values, same
-    // `inclusive`/`tc`) keeps it aligned index-for-index with Scan A's
-    // own outputs, exactly as Scan A's internal prior/next Filters stay
-    // aligned with each other.
     let s_to_rescale = ChannelID::new();
-    let s_filter = crate::hwsim::graph::nodes::Filter::new_with_scan_predicate(
-        s_to_rescale_raw, ctr_s, s_to_rescale, false, tc, tile.clone(),
-    );
+    let s_bc = Broadcast::new_with_tile_size(s_out, vec![s_to_scan_m, s_to_rescale], tile.clone());
 
     // Scan A: running max, m_j = max(m_{j-1}, s_j).
     let m_next = ChannelID::new();
@@ -1070,17 +1074,10 @@ fn flash_attention_line9_cascaded_scan_lowers_and_attaches() {
         vec![expterm_sub], exp_term, unary(Operation::Exp(var(0))), tile.clone(),
     );
 
-    // Scan B's own `rank` must match the length its *inputs* actually
-    // have -- `rescale_old`/`exp_term` are already `tc - 1` long (Scan
-    // A's filtering), not `tc`. Scan B's own `ctr` needs the identical
-    // `tc - 1` filtering for the same reason `s` did above -- a fresh
-    // Filter, fed by its own dedicated `ctr_bc` branches (one "data", one
-    // "predicate", matching `s_filter`'s two-branch shape).
-    let ctr_l = ChannelID::new();
-    let ctr_l_filter = crate::hwsim::graph::nodes::Filter::new_with_scan_predicate(
-        ctr_l_data, ctr_l_pred, ctr_l, false, tc, tile.clone(),
-    );
-
+    // Scan B's own `rank` matches the length its *inputs* actually have --
+    // `rescale_old`/`exp_term` are Scan A's own full `tc`-length outputs
+    // now (no `Filter`-based trimming, see `visit_scan`), so Scan B's
+    // `ctr` is just the plain `tc`-length broadcast branch, unfiltered.
     // Scan B: running softmax denominator, l_j = l_{j-1} * rescale_old_j + exp_term_j.
     let l_next = ChannelID::new();
     let l_prior = ChannelID::new();
@@ -1088,15 +1085,14 @@ fn flash_attention_line9_cascaded_scan_lowers_and_attaches() {
         rescale_old, ctr_l, l_next, l_prior,
         binary(Operation::Mul(var(0), var(1))),
         Some(SelectInit { tile: Tile::from_scalar(Scalar::FP32(0.0)), st: 1, t_st: 0 }),
-        tc - 1, Some(exp_term), Some(binary(Operation::Add(var(0), var(1)))), false, Some(tile.clone()),
+        tc, Some(exp_term), Some(binary(Operation::Add(var(0), var(1)))), false, Some(tile.clone()),
     );
 
     let printer_l = Printer::new_with_tile_size(l_next, tile.clone());
     let printer_m = Printer::new_with_tile_size(m_prior_to_printer, tile.clone());
 
     let graph: Vec<Box<dyn Node>> = vec![
-        Box::new(s), Box::new(ctr_src), Box::new(ctr_bc), Box::new(s_bc), Box::new(s_filter),
-        Box::new(ctr_l_filter),
+        Box::new(s), Box::new(ctr_src), Box::new(ctr_bc), Box::new(s_bc),
         Box::new(scan_m), Box::new(m_next_bc), Box::new(m_prior_bc),
         Box::new(rescale_sub_map), Box::new(rescale_exp_map),
         Box::new(expterm_sub_map), Box::new(expterm_exp_map),
@@ -1151,6 +1147,16 @@ fn flash_attention_line9_cascaded_scan_lowers_and_attaches() {
 /// what's simplified) -- wiring in a real matmul-accumulate is deferred to
 /// the next step (block structure), not needed to prove THIS cascade.
 ///
+/// Also completes the loop with the final normalization real FlashAttention
+/// needs: `attention_output = O_final / l_final`. Nothing downstream ever
+/// reads an intermediate `l_j`/`O_j` (only the value after the whole KV
+/// loop finishes), so rather than inventing a new reduction primitive that
+/// would just duplicate `Scan`'s own two-operand fold, `TakeLast` discards
+/// every tile but the last one each stream already produced -- Scan B/C's
+/// own recurrence computation is unavoidable either way (every step's fold
+/// still has to run once), the only thing `TakeLast` saves is NOT exposing
+/// the intermediate values to a consumer that never needed them.
+///
 /// Confirms three independent `Scan`s lower correctly (three `Select`s),
 /// with the SAME `assert_no_panics` rigor as the two-Scan version -- this
 /// is deliberately kept as a SEPARATE test from the two-Scan one rather
@@ -1160,7 +1166,7 @@ fn flash_attention_line9_cascaded_scan_lowers_and_attaches() {
 fn flash_attention_line9_full_cascade_with_output_accumulator() {
     use crate::hwsim::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
     use crate::hwsim::graph::nodes::{
-        AddressReader, Broadcast, Counter, Filter, Map, Node, Printer, Scan, Select, SelectInit,
+        AddressReader, Broadcast, Filter, Literal, Map, Node, Printer, Scan, Select, SelectInit,
     };
     use crate::hwsim::graph::tile::SymTileDim;
     use crate::hwsim::passes::downtiler::Downtiler;
@@ -1191,31 +1197,23 @@ fn flash_attention_line9_full_cascade_with_output_accumulator() {
         stream_shape.clone(), false, Scalar::FP32(0.0),
     );
 
+    // All three Scans in this cascade share the same real per-invocation
+    // trip count (real metadata, one chosen constant tile -- see
+    // `nodes::Select.ctr_max`'s doc), not a per-step index stream.
     let ctr_out = ChannelID::new();
-    let ctr_src = Counter::new_with_tile_size(None, ctr_out, tc, tile.clone());
+    let ctr_src = Literal::new_with_tile_size(Tile::from_scalar(Scalar::U32(tc as u32)), ctr_out, tile.clone());
     let ctr_m = ChannelID::new();
-    let ctr_s = ChannelID::new();
-    let ctr_v = ChannelID::new();
-    let ctr_l_data = ChannelID::new();
-    let ctr_l_pred = ChannelID::new();
-    let ctr_bc = Broadcast::new_with_tile_size(
-        ctr_out, vec![ctr_m, ctr_s, ctr_v, ctr_l_data, ctr_l_pred], tile.clone(),
-    );
+    let ctr_l = ChannelID::new();
+    let ctr_bc = Broadcast::new_with_tile_size(ctr_out, vec![ctr_m, ctr_l], tile.clone());
 
     let s_to_scan_m = ChannelID::new();
-    let s_to_rescale_raw = ChannelID::new();
-    let s_bc = Broadcast::new_with_tile_size(s_out, vec![s_to_scan_m, s_to_rescale_raw], tile.clone());
-
-    // Same alignment requirement as `s` in the two-Scan test: `v`'s raw
-    // AddressReader stream is `tc` long, but Scan A's outputs (and
-    // therefore everything cascading off them) are `tc - 1` long.
-    let v_filtered = ChannelID::new();
-    let v_filter = Filter::new_with_scan_predicate(v_out, ctr_v, v_filtered, false, tc, tile.clone());
-
     let s_to_rescale = ChannelID::new();
-    let s_filter = Filter::new_with_scan_predicate(
-        s_to_rescale_raw, ctr_s, s_to_rescale, false, tc, tile.clone(),
-    );
+    let s_bc = Broadcast::new_with_tile_size(s_out, vec![s_to_scan_m, s_to_rescale], tile.clone());
+
+    // No alignment `Filter` needed for `v` (or `s` above) anymore -- Scan
+    // A's outputs are already full `tc`-length and position-aligned with
+    // every other `tc`-length stream (see `visit_scan`'s doc comment).
+    let v_filtered = v_out;
 
     // Scan A: running max, m_j = max(m_{j-1}, s_j).
     let m_next = ChannelID::new();
@@ -1283,16 +1281,12 @@ fn flash_attention_line9_full_cascade_with_output_accumulator() {
         binary(Operation::Mul(var(0), var(1))), tile.clone(), 0,
     );
 
-    // Scan B and Scan C share the identical filtered `ctr` -- both
-    // consume `rescale_old`/an `exp_term`-derived stream at the SAME
-    // `tc - 1` cadence, so one `Filter` + `Broadcast` suffices for both.
-    let ctr_l_raw = ChannelID::new();
-    let ctr_l_filter = Filter::new_with_scan_predicate(
-        ctr_l_data, ctr_l_pred, ctr_l_raw, false, tc, tile.clone(),
-    );
+    // Scan B and Scan C share the identical `ctr` -- both consume
+    // `rescale_old`/an `exp_term`-derived stream at the SAME `tc` cadence,
+    // so one `Broadcast` (no `Filter` needed anymore) suffices for both.
     let ctr_l_for_l = ChannelID::new();
     let ctr_l_for_o = ChannelID::new();
-    let ctr_l_bc = Broadcast::new_with_tile_size(ctr_l_raw, vec![ctr_l_for_l, ctr_l_for_o], tile.clone());
+    let ctr_l_bc = Broadcast::new_with_tile_size(ctr_l, vec![ctr_l_for_l, ctr_l_for_o], tile.clone());
 
     // Scan B: running softmax denominator, l_j = l_{j-1} * rescale_old_j + exp_term_j.
     let l_next = ChannelID::new();
@@ -1301,7 +1295,7 @@ fn flash_attention_line9_full_cascade_with_output_accumulator() {
         rescale_old_to_l, ctr_l_for_l, l_next, l_prior,
         binary(Operation::Mul(var(0), var(1))),
         Some(SelectInit { tile: Tile::from_scalar(Scalar::FP32(0.0)), st: 1, t_st: 0 }),
-        tc - 1, Some(exp_term_to_l), Some(binary(Operation::Add(var(0), var(1)))), false, Some(tile.clone()),
+        tc, Some(exp_term_to_l), Some(binary(Operation::Add(var(0), var(1)))), false, Some(tile.clone()),
     );
 
     // Scan C: running output accumulator, O_j = O_{j-1} * rescale_old_j + pv_j.
@@ -1315,23 +1309,39 @@ fn flash_attention_line9_full_cascade_with_output_accumulator() {
         rescale_old_to_o, ctr_l_for_o, o_next, o_prior,
         binary(Operation::Mul(var(0), var(1))),
         Some(SelectInit { tile: Tile::from_scalar(Scalar::FP32(0.0)), st: 1, t_st: 0 }),
-        tc - 1, Some(pv), Some(binary(Operation::Add(var(0), var(1)))), false, Some(tile.clone()),
+        tc, Some(pv), Some(binary(Operation::Add(var(0), var(1)))), false, Some(tile.clone()),
     );
 
-    let printer_l = Printer::new_with_tile_size(l_next, tile.clone());
-    let printer_o = Printer::new_with_tile_size(o_next, tile.clone());
+    // Final normalization: attention_output = O_final / l_final, using
+    // only the LAST value each of Scan B/C ever produces -- nothing
+    // downstream needs any earlier per-step l_j/O_j, so rather than
+    // duplicating Scan's own two-operand fold in a new reduction
+    // primitive, `TakeLast` just discards every tile but the final one
+    // each stream already computed (see `nodes::TakeLast`'s doc comment).
+    let l_final = ChannelID::new();
+    let take_last_l = crate::hwsim::graph::nodes::TakeLast::new_with_tile_size(l_next, l_final, tile.clone());
+    let o_final = ChannelID::new();
+    let take_last_o = crate::hwsim::graph::nodes::TakeLast::new_with_tile_size(o_next, o_final, tile.clone());
+
+    let attention_output = ChannelID::new();
+    let normalize_map = Map::new_with_st_from_input(
+        vec![o_final, l_final], attention_output,
+        binary(Operation::Div(var(0), var(1))), tile.clone(), 0,
+    );
+
+    let printer_out = Printer::new_with_tile_size(attention_output, tile.clone());
     let printer_m = Printer::new_with_tile_size(m_prior_to_printer, tile.clone());
 
     let graph: Vec<Box<dyn Node>> = vec![
         Box::new(s), Box::new(v), Box::new(ctr_src), Box::new(ctr_bc),
-        Box::new(s_bc), Box::new(s_filter), Box::new(v_filter),
-        Box::new(ctr_l_filter), Box::new(ctr_l_bc),
+        Box::new(s_bc), Box::new(ctr_l_bc),
         Box::new(scan_m), Box::new(m_next_bc), Box::new(m_prior_bc),
         Box::new(rescale_sub_map), Box::new(rescale_exp_map), Box::new(rescale_old_bc),
         Box::new(expterm_sub_map), Box::new(expterm_exp_map), Box::new(exp_term_bc),
         Box::new(pv_map),
         Box::new(scan_l), Box::new(scan_o),
-        Box::new(printer_l), Box::new(printer_o), Box::new(printer_m),
+        Box::new(take_last_l), Box::new(take_last_o), Box::new(normalize_map),
+        Box::new(printer_out), Box::new(printer_m),
     ];
 
     {
@@ -1354,9 +1364,16 @@ fn flash_attention_line9_full_cascade_with_output_accumulator() {
     assert_eq!(select_count, 3, "three independent Scans (m, l, O) should lower into three Select nodes");
 
     let filter_count = downtiled.iter().filter(|n| n.as_any().downcast_ref::<Filter>().is_some()).count();
-    // 2 internal Filters per Scan (prior+next) x 3 Scans, + the 2 external
-    // alignment Filters (s_filter, v_filter) + 1 external ctr_l_filter = 9.
-    assert_eq!(filter_count, 9, "expected 6 internal (2 per Scan x 3) + 3 external alignment Filters, got {filter_count}");
+    // `visit_scan` no longer applies its own `Filter` to `prior`/`next`
+    // (see its doc comment), and no external alignment `Filter`s are
+    // needed either now that every `tc`-length stream in this cascade is
+    // already position-aligned.
+    assert_eq!(filter_count, 0, "Scan's own lowering no longer applies a Filter, got {filter_count}");
+
+    let take_last_count = downtiled.iter()
+        .filter(|n| n.as_any().downcast_ref::<crate::hwsim::graph::nodes::TakeLast>().is_some())
+        .count();
+    assert_eq!(take_last_count, 2, "expected one TakeLast each for l_final and o_final");
 
     assert_no_panics("flash_attention_line9_full_cascade_with_output_accumulator", move || {
         run_example(

@@ -15,6 +15,16 @@
 //! arrives) simply doesn't exist here, because the confirmation already
 //! arrived *before* the data, not after.
 //!
+//! `ctr_max` itself is now a real per-invocation channel, not a
+//! compile-time constant -- structurally shaped exactly like `trigger`
+//! (one real tile per invocation), consumed in lockstep with it via
+//! [`dequeue_ctr_max_tile`] at step 0, before any of that invocation's
+//! real steps run. This is real per-invocation metadata (e.g. a
+//! request's sequence length) delivered up front, not something derived
+//! by counting `feedback`'s own payload -- so this doesn't reopen the
+//! lookahead risk above; it's the exact same "answer arrives before the
+//! data" trick, on a second channel.
+//!
 //! Every invocation leaves exactly one extra `feedback` tile to discard,
 //! including the last one: a real upstream `Map`/`BinaryMap` always
 //! folds all `ctr_max` of this invocation's `Select` outputs against a
@@ -36,12 +46,16 @@ use dam::{
 
 use crate::hwsim::hwsim_df::{
     data::{Message, TaggedTile, Tile},
-    operators::helpers::{advance_on_nothing, dequeue_trigger_and_check_is_last, enqueue_now, wait_until},
+    operators::helpers::{
+        advance_on_nothing, dequeue_ctr_max_tile, dequeue_trigger_and_check_is_last, enqueue_now, wait_until,
+    },
 };
 
 #[context_macro]
 pub struct Select {
-    ctr_max: usize,
+    /// One real tile per invocation -- this invocation's trip count,
+    /// delivered up front (see module doc). Not a per-step index stream.
+    ctr_max: Receiver<Message>,
     /// Step-0 payload: a parameter, not a channel -- fixed at
     /// construction, same spirit as `nodes::Select::init` on the IR side.
     /// Its own st/t_st (baked in here) are used verbatim on every step 0.
@@ -53,13 +67,12 @@ pub struct Select {
 
 impl Select {
     pub fn new(
-        ctr_max: usize,
+        ctr_max: Receiver<Message>,
         init: TaggedTile,
         trigger: Receiver<Message>,
         feedback: Receiver<Message>,
         output: Sender<Message>,
     ) -> Self {
-        assert!(ctr_max > 0, "Select: ctr_max must be at least 1");
         let s = Self {
             ctr_max,
             init,
@@ -68,6 +81,7 @@ impl Select {
             output,
             context_info: ContextInfo::default(),
         };
+        s.ctr_max.attach_receiver(&s);
         s.trigger.attach_receiver(&s);
         s.feedback.attach_receiver(&s);
         s.output.attach_sender(&s);
@@ -138,12 +152,17 @@ impl Context for Select {
     fn run(&mut self) {
         loop {
             let is_last_invocation = dequeue_trigger_and_check_is_last(&self.time, &self.trigger);
+            // Delivered up front, before any of this invocation's real
+            // steps run -- see module doc. Can differ invocation to
+            // invocation; that's the whole point.
+            let ctr_max = dequeue_ctr_max_tile(&self.time, &self.ctr_max);
+            assert!(ctr_max > 0, "Select: ctr_max must be at least 1, got 0");
 
             // Step 0: always the config-baked init, never `feedback`.
             enqueue_now(&self.time, &self.output, Message::Tile(self.init));
             self.time.incr_cycles(1);
 
-            if self.ctr_max == 1 {
+            if ctr_max == 1 {
                 // Step 0 is also the real last step of this invocation.
                 if is_last_invocation {
                     enqueue_now(&self.time, &self.output, Message::End);
@@ -162,12 +181,12 @@ impl Context for Select {
             // above, before this loop) decides whether the real last
             // step here also closes the stream.
             let mut ended = false;
-            for i in 1..self.ctr_max {
+            for i in 1..ctr_max {
                 let t = self.next_feedback_tile();
                 enqueue_now(&self.time, &self.output, Message::Tile(t));
                 self.time.incr_cycles(1);
 
-                if i == self.ctr_max - 1 && is_last_invocation {
+                if i == ctr_max - 1 && is_last_invocation {
                     enqueue_now(&self.time, &self.output, Message::End);
                     self.time.incr_cycles(1);
                     ended = true;
@@ -204,6 +223,12 @@ mod tests {
 
     fn triggers_then_end(n: usize) -> Box<dyn Iterator<Item = Message>> {
         Box::new((0..n).map(|_| tile_msg(0)).chain(std::iter::once(Message::End)))
+    }
+
+    /// One real tile per invocation (that invocation's trip count),
+    /// trigger-shaped -- see `Select`'s module doc.
+    fn ctr_max_stream(counts: Vec<usize>) -> Box<dyn Iterator<Item = Message>> {
+        Box::new(counts.into_iter().map(|c| tile_msg(c as u128)).chain(std::iter::once(Message::End)))
     }
 
     #[dam::dam_macros::context_macro]
@@ -249,10 +274,12 @@ mod tests {
     #[test]
     fn select_forwards_init_then_feedback_and_ends_on_final_trigger() {
         let mut pb = ProgramBuilder::default();
+        let (s_ctr, r_ctr) = pb.unbounded();
         let (s_trig, r_trig) = pb.unbounded();
         let (s_fb, r_fb) = pb.unbounded();
         let (s_out, r_out) = pb.unbounded();
 
+        pb.add_child(GeneratorContext::new(move || ctr_max_stream(vec![4]), s_ctr));
         pb.add_child(GeneratorContext::new(move || triggers_then_end(1), s_trig));
         pb.add_child(GeneratorContext::new(
             // 3 real reads (steps 1..3) + 1 extra fold (the discard).
@@ -263,7 +290,7 @@ mod tests {
         let got = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         pb.add_child(Collector::new(r_out, got.clone()));
         let init = TaggedTile { tile: Tile { data: 100 }, st: 0, t_st: 0 };
-        pb.add_child(Select::new(4, init, r_trig, r_fb, s_out));
+        pb.add_child(Select::new(r_ctr, init, r_trig, r_fb, s_out));
 
         let initialized = pb
             .initialize(InitializationOptionsBuilder::default().build().unwrap())
@@ -291,10 +318,12 @@ mod tests {
     #[test]
     fn select_singleton_still_discards_one_extra_fold_on_final_trigger() {
         let mut pb = ProgramBuilder::default();
+        let (s_ctr, r_ctr) = pb.unbounded();
         let (s_trig, r_trig) = pb.unbounded();
         let (s_fb, r_fb) = pb.unbounded();
         let (s_out, r_out) = pb.unbounded();
 
+        pb.add_child(GeneratorContext::new(move || ctr_max_stream(vec![1]), s_ctr));
         pb.add_child(GeneratorContext::new(move || triggers_then_end(1), s_trig));
         // One extra fold to discard, even though ctr_max=1 means Select
         // never reads feedback for its own stepping.
@@ -303,7 +332,7 @@ mod tests {
         let got = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         pb.add_child(Collector::new(r_out, got.clone()));
         let init = TaggedTile { tile: Tile { data: 42 }, st: 0, t_st: 0 };
-        pb.add_child(Select::new(1, init, r_trig, r_fb, s_out));
+        pb.add_child(Select::new(r_ctr, init, r_trig, r_fb, s_out));
 
         let initialized = pb
             .initialize(InitializationOptionsBuilder::default().build().unwrap())
@@ -331,10 +360,12 @@ mod tests {
     #[test]
     fn select_runs_multiple_invocations_ending_only_on_the_final_trigger() {
         let mut pb = ProgramBuilder::default();
+        let (s_ctr, r_ctr) = pb.unbounded();
         let (s_trig, r_trig) = pb.unbounded();
         let (s_fb, r_fb) = pb.unbounded();
         let (s_out, r_out) = pb.unbounded();
 
+        pb.add_child(GeneratorContext::new(move || ctr_max_stream(vec![3, 3]), s_ctr));
         pb.add_child(GeneratorContext::new(move || triggers_then_end(2), s_trig));
         // ctr_max=3: each invocation needs 2 real feedback tiles (steps
         // 1,2) + 1 extra fold to discard = 6 total feedback tiles --
@@ -351,7 +382,7 @@ mod tests {
         let got = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         pb.add_child(Collector::new(r_out, got.clone()));
         let init = TaggedTile { tile: Tile { data: 100 }, st: 0, t_st: 0 };
-        pb.add_child(Select::new(3, init, r_trig, r_fb, s_out));
+        pb.add_child(Select::new(r_ctr, init, r_trig, r_fb, s_out));
 
         let initialized = pb
             .initialize(InitializationOptionsBuilder::default().build().unwrap())
@@ -362,6 +393,54 @@ mod tests {
         // inv1: init, 200, 300 (3) + inv2: init, 400, 500 (3) + End = 7.
         assert_eq!(v.len(), 7, "expected 6 tiles + End, got {v:?}");
         let expect_data = [100u128, 200, 300, 100, 400, 500];
+        for (i, &e) in expect_data.iter().enumerate() {
+            match &v[i] {
+                Message::Tile(t) => assert_eq!(t.tile.data, e, "mismatch at index {i}"),
+                other => panic!("expected Tile at index {i}, got {other:?}"),
+            }
+        }
+        assert!(matches!(v[6], Message::End));
+    }
+
+    /// The direct proof this is genuinely dynamic, not just wired-but-fixed:
+    /// two invocations off the SAME `Select` instance with DIFFERENT trip
+    /// counts (4 then 2), each delivered via its own `ctr_max` tile
+    /// (real per-invocation metadata, not derived from `feedback`'s own
+    /// payload -- see module doc). Invocation 1 (ctr_max=4) needs 3 real
+    /// feedback reads + 1 discard; invocation 2 (ctr_max=2) needs only 1
+    /// real feedback read + 1 discard.
+    #[test]
+    fn select_handles_different_trip_counts_across_invocations() {
+        let mut pb = ProgramBuilder::default();
+        let (s_ctr, r_ctr) = pb.unbounded();
+        let (s_trig, r_trig) = pb.unbounded();
+        let (s_fb, r_fb) = pb.unbounded();
+        let (s_out, r_out) = pb.unbounded();
+
+        pb.add_child(GeneratorContext::new(move || ctr_max_stream(vec![4, 2]), s_ctr));
+        pb.add_child(GeneratorContext::new(move || triggers_then_end(2), s_trig));
+        pb.add_child(GeneratorContext::new(
+            move || data_then_end(vec![
+                tile_msg(10), tile_msg(20), tile_msg(30), tile_msg(999), // inv1 (ctr_max=4): 3 real + 1 discard
+                tile_msg(40), tile_msg(888),                             // inv2 (ctr_max=2): 1 real + 1 discard
+            ]),
+            s_fb,
+        ));
+
+        let got = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        pb.add_child(Collector::new(r_out, got.clone()));
+        let init = TaggedTile { tile: Tile { data: 100 }, st: 0, t_st: 0 };
+        pb.add_child(Select::new(r_ctr, init, r_trig, r_fb, s_out));
+
+        let initialized = pb
+            .initialize(InitializationOptionsBuilder::default().build().unwrap())
+            .unwrap();
+        let _ = initialized.run(RunOptions::default());
+
+        let v = got.lock().unwrap().clone();
+        // inv1: init, 10, 20, 30 (4) + inv2: init, 40 (2) + End = 7.
+        assert_eq!(v.len(), 7, "expected 6 tiles + End, got {v:?}");
+        let expect_data = [100u128, 10, 20, 30, 100, 40];
         for (i, &e) in expect_data.iter().enumerate() {
             match &v[i] {
                 Message::Tile(t) => assert_eq!(t.tile.data, e, "mismatch at index {i}"),
