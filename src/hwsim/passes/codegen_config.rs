@@ -192,6 +192,23 @@ pub fn collect_meta_cfg_for_group(
             continue;
         }
         if let Some(ra) = n.as_any().downcast_ref::<nodes::Reassemble>() {
+            // ReconfigurableMetaUnit.bsv only ever wires
+            // reassemble.recv_inputs[0..2] (demuxed_inputs[1..3] ->
+            // recv_inputs[0..2]; demuxed_inputs[0] is reserved for the
+            // selector) -- local port index 3 of
+            // REASSEMBLE_MAX_NUM_INPUTS=4 is never wired to anything. A
+            // num_inputs==4 config would leave that unwired port's own
+            // "ended" bit permanently unsettable in Reassemble.bsv's
+            // all_outputs_end_token_dequeued() gating, hanging the whole MU
+            // (ReconfigurableMetaUnit.bsv ANDs it into the MU-wide done
+            // signal). Fail loudly here at codegen time instead of hanging
+            // in RTL simulation.
+            const REASSEMBLE_MAX_WIRED_INPUTS: usize = 3;
+            assert!(ra.inputs.len() <= REASSEMBLE_MAX_WIRED_INPUTS,
+                "Reassemble node {} has {} local inputs but ReconfigurableMetaUnit.bsv only wires \
+                 reassemble.recv_inputs[0..{}] ({} physical data ports) -- a wider Reassemble would \
+                 leave an unwired port's End token permanently undetected and hang the MU",
+                ra.id, ra.inputs.len(), REASSEMBLE_MAX_WIRED_INPUTS - 1, REASSEMBLE_MAX_WIRED_INPUTS);
             let inputs  = ra.inputs.iter().map(|ch| in_lane.get(ch).cloned().map(|v| v as u32)).collect();
             let out_idx = *ch_k.get(&ra.get_outputs()[0]).unwrap_or(&0) as u32;
             let sel_idx = *in_lane.get(&ra.sel).unwrap_or(&0) as u32;
@@ -1029,4 +1046,39 @@ pub fn collect_mmu_cfg_for_group(
         }
     }
     m
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[should_panic(expected = "ReconfigurableMetaUnit.bsv only wires")]
+    fn reassemble_num_inputs_over_wired_limit_panics_at_codegen() {
+        // ReconfigurableMetaUnit.bsv only ever wires
+        // reassemble.recv_inputs[0..2] (3 physical data ports); a 4-input
+        // Reassemble (REASSEMBLE_MAX_NUM_INPUTS's own max) must be rejected
+        // here at codegen time rather than silently producing a config
+        // whose 4th port can never have its End token observed, hanging
+        // the MU. See the assert in collect_meta_cfg_for_group's
+        // nodes::Reassemble arm.
+        let sel = ChannelID::new();
+        let output = ChannelID::new();
+        let inputs: Vec<ChannelID> = (0..4).map(|_| ChannelID::new()).collect();
+        let ra = nodes::Reassemble::new(
+            inputs,
+            sel,
+            output,
+            /* in_stream_rank */ 1,
+            /* max_fanin */ 4,
+            /* partition_indices */ vec![1, 2, 3],
+            /* idx_lo */ 0,
+            /* idx_hi */ 3,
+        );
+        let all_nodes: Vec<Box<dyn Node>> = vec![Box::new(ra)];
+        let node_ids = vec![0usize];
+        let ch_k: HashMap<ChannelID, u32> = HashMap::new();
+        let in_lane: HashMap<ChannelID, u32> = HashMap::new();
+        collect_meta_cfg_for_group(&all_nodes, &node_ids, &ch_k, &in_lane);
+    }
 }
