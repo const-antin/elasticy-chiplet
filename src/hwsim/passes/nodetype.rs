@@ -313,15 +313,57 @@ impl NodeVisitor for NodeTypeVisitor {
     }
 
     fn visit_row_wise_append(&mut self, _node: &nodes::RowWiseAppend) -> Box<dyn Any> {
-        Box::new(NodeType::ElementWise)
+        Box::new(NodeType::Meta)
     }
 
     fn visit_col_wise_append(&mut self, _node: &nodes::ColWiseAppend) -> Box<dyn Any> {
-        Box::new(NodeType::ElementWise)
+        Box::new(NodeType::Meta)
+    }
+
+    fn visit_filter_last_tile(&mut self, _node: &nodes::FilterLastTile) -> Box<dyn Any> {
+        Box::new(NodeType::Meta)
     }
 
     fn default(&mut self, node: &dyn crate::hwsim::graph::nodes::Node) -> Box<dyn std::any::Any> {
         panic!("Node type not set for node {:?}", node);
         // return Box::new(());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hwsim::graph::nodes;
+    use dam::channel::ChannelID;
+
+    #[test]
+    fn filter_last_tile_is_meta() {
+        let node = nodes::FilterLastTile::new(ChannelID::new(), ChannelID::new());
+        let result = NodeTypeVisitor {}.visit_filter_last_tile(&node);
+        assert_eq!(*result.downcast_ref::<NodeType>().unwrap(), NodeType::Meta);
+    }
+
+    #[test]
+    fn row_wise_append_is_meta() {
+        let node = nodes::RowWiseAppend::new(
+            ChannelID::new(),
+            ChannelID::new(),
+            ChannelID::new(),
+            ChannelID::new(),
+        );
+        let result = NodeTypeVisitor {}.visit_row_wise_append(&node);
+        assert_eq!(*result.downcast_ref::<NodeType>().unwrap(), NodeType::Meta);
+    }
+
+    #[test]
+    fn col_wise_append_is_meta() {
+        let node = nodes::ColWiseAppend::new(
+            ChannelID::new(),
+            ChannelID::new(),
+            ChannelID::new(),
+            ChannelID::new(),
+        );
+        let result = NodeTypeVisitor {}.visit_col_wise_append(&node);
+        assert_eq!(*result.downcast_ref::<NodeType>().unwrap(), NodeType::Meta);
     }
 }
