@@ -902,24 +902,24 @@ module mkKvCacheRead#(
         if (idx_data matches tagged Tag_Scalar .idx_s &&& seq_data matches tagged Tag_Scalar .seq_s) begin
             UInt#(32) idx_v = unpack(zeroExtend(pack(idx_s)));
             UInt#(32) seq_v = unpack(zeroExtend(pack(seq_s)));
-            // Only a request whose own stop rank qualifies (`st >= trigger_rank`)
-            // triggers bursts, mirroring mkAR_Dynamic (its `compute` rule is guarded on
-            // `tpl_2(inner_tuple) >= rg_trigger_rank`, and its `accept` still returns
-            // True for below-rank pulses so they are consumed and discarded). Latching a
-            // below-rank request instead would underflow `compute`'s
-            // `req_st + 1 - rg_trigger_rank` stop-token arithmetic -- StopToken is
-            // UInt#(4), so it wraps rather than saturating.
-            if (idx_st >= rg_trigger_rank) begin
-                have_request <= True;
-                iterations_remaining <= (seq_v == 0) ? 0 : seq_v - 1;
-                base_row_addr <= idx_v * truncate(row_offset);
-                req_st <= idx_st;
-                req_tst <= idx_tst;
-                req_et <= idx_et;
-                idxV <= replicate(0);
-                emitted <= 0;
-            end
-            // Qualifying or not, the (idx, seq_len) pair is consumed.
+            // dfsim's KvCacheRead (hwsim-df/operators/kv_cache.rs) has no
+            // trigger-rank filter on the (idx, seq_len) request itself --
+            // every request unconditionally emits `seq_len` bursts, with
+            // `trigger_rank` used purely as burst-arithmetic (matching
+            // emit_dynamic_burst's `st.wrapping_sub(trigger_rank)`, which
+            // wraps rather than guards). Unlike mkAR_Dynamic (which filters
+            // the address/pulse stream that directly triggers a burst),
+            // this unit's `idx` stream is not the stream mkAR_Dynamic's
+            // trigger-rank filter was calibrated against, so no analogous
+            // gate belongs here.
+            have_request <= True;
+            iterations_remaining <= (seq_v == 0) ? 0 : seq_v - 1;
+            base_row_addr <= idx_v * truncate(row_offset);
+            req_st <= idx_st;
+            req_tst <= idx_tst;
+            req_et <= idx_et;
+            idxV <= replicate(0);
+            emitted <= 0;
             request_accepted.send();
         end
     endrule
