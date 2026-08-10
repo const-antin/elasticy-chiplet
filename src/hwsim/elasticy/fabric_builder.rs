@@ -613,6 +613,27 @@ pub fn io_cfg_to_config(cfg: &IOCfg) -> ReconfigurableAnyConfig {
                 table: reader_table(*file_path_id, tensor_shape),
             })
         }
+        // KVRead/KVWrite are Phase 4 BSV-only IO units (see
+        // codegen_config::IOCfg docs / packed_codegen.rs emit_io_union);
+        // rustsim's ReconfigurableIoUnitConfig has no corresponding variant
+        // yet, so fall back to a degenerate zero-shape reader/writer, the
+        // IO-unit analog of the no-op Counter fallback used for BSV-only
+        // MetaCfg types above (FilterLastTile, StepParallelize, ...).
+        IOCfg::KVRead { output_idx, .. } => {
+            ReconfigurableIoUnitConfig::ArLinear(ArLinearConfig {
+                output_idx: *output_idx as usize,
+                out_shape: [0u32; 8],
+                stride: [0i64; 8],
+                ragged: [false; 8],
+                ragged_extents: Default::default(),
+            })
+        }
+        IOCfg::KVWrite { .. } => {
+            ReconfigurableIoUnitConfig::AwLinear(AwLinearConfig {
+                input_idx: 0,
+                tensor_shape: [0u32; 8],
+            })
+        }
     };
 
     // Wrap in minimal Io3Meta config

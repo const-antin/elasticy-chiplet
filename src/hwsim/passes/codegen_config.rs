@@ -494,6 +494,10 @@ pub enum IOCfg {
     // SelectGen / MetaDataGen
     SG          { output_idx: i32, tensor_shape: Vec<usize>, file_path_id: i32 },
     MetaDataGen { output_idx: i32, tensor_shape: Vec<usize>, file_path_id: i32 },
+
+    // KV cache read/write
+    KVRead  { output_idx: i32, idx_in_idx: i32, seq_len_in_idx: i32, tensor_shape: Vec<SymTileDim>, out_shape: Vec<SymTileDim>, stride: Vec<SymTileDim>, transposed: bool, file_path_id: i32, trigger_rank: i32, row_offset: u64 },
+    KVWrite { idx_in_idx: i32, seq_len_in_idx: i32, wdata_in_idx: i32, row_offset: u64, repeat_count: u32, file_path_id: i32, base_addr_byte: u32, per_head_stride_byte: u32 },
 }
 
 pub fn collect_io_cfg_for_group(
@@ -621,6 +625,36 @@ pub fn collect_io_cfg_for_group(
                 output_idx: oo,
                 tensor_shape: crate::hwsim::graph::tile::to_usize_vec(&md.tensor_shape_tiled.clone().unwrap()).unwrap(),
                 file_path_id: md.file_path_id as i32
+            });
+            continue;
+        }
+        if let Some(kr) = n.as_any().downcast_ref::<nodes::KvCacheRead>() {
+            let oo = port_or(&kr.get_outputs()[0]);
+            let idx_i = in_port_or(&kr.idx);
+            let seq_i = in_port_or(&kr.seq_len);
+            m.insert(id, IOCfg::KVRead{
+                output_idx: oo, idx_in_idx: idx_i, seq_len_in_idx: seq_i,
+                tensor_shape: kr.tensor_shape_tiled.clone(),
+                out_shape: kr.out_shape_tiled.clone(),
+                stride: kr.stride_tiled.clone(),
+                transposed: kr.transposed_read,
+                file_path_id: kr.file_path_id as i32,
+                trigger_rank: kr.trigger_rank as i32,
+                row_offset: kr.row_offset,
+            });
+            continue;
+        }
+        if let Some(kw) = n.as_any().downcast_ref::<nodes::KvCacheWrite>() {
+            let idx_i = in_port_or(&kw.idx);
+            let seq_i = in_port_or(&kw.seq_len);
+            let wdata_i = in_port_or(&kw.wdata);
+            m.insert(id, IOCfg::KVWrite{
+                idx_in_idx: idx_i, seq_len_in_idx: seq_i, wdata_in_idx: wdata_i,
+                row_offset: kw.row_offset,
+                repeat_count: kw.repeat_count as u32,
+                file_path_id: kw.file_path_id as i32,
+                base_addr_byte: kw.base_addr_byte as u32,
+                per_head_stride_byte: kw.per_head_stride_byte,
             });
             continue;
         }
