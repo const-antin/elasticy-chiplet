@@ -203,6 +203,30 @@ typedef struct {
     Vector#(NUM_PORTS, UInt#(8)) switch_cycles;
 } StepDeparallelizeConfig deriving (Bits, FShow, Eq);
 
+// RowWiseAppend: splices vector's elements into tensor's row `index` (0-based,
+// counted by row boundaries where tensor's own st >= row_rank), forwarding
+// tensor unmodified elsewhere. Mirrors dfsim hwsim-df/operators/row_wise_append.rs
+// (timing-only stub there; real splice semantics invented for this port).
+typedef struct {
+    UInt#(TLog#(NUM_PORTS)) tensor_idx;
+    UInt#(TLog#(NUM_PORTS)) vector_idx;
+    UInt#(TLog#(NUM_PORTS)) index_idx;
+    UInt#(TLog#(NUM_PORTS)) output_idx;
+    StopToken row_rank;
+} RowWiseAppendConfig deriving (Bits, FShow, Eq);
+
+// ColWiseAppend: splices vector's elements into tensor's column `index`
+// (0-based; a "column" recurs every num_cols elements of the row-major
+// tensor stream). Mirrors dfsim hwsim-df/operators/col_wise_append.rs
+// (timing-only stub there; real splice semantics invented for this port).
+typedef struct {
+    UInt#(TLog#(NUM_PORTS)) tensor_idx;
+    UInt#(TLog#(NUM_PORTS)) vector_idx;
+    UInt#(TLog#(NUM_PORTS)) index_idx;
+    UInt#(TLog#(NUM_PORTS)) output_idx;
+    UInt#(16) num_cols;
+} ColWiseAppendConfig deriving (Bits, FShow, Eq);
+
 typedef union tagged {
     AccumRetileConfig Tag_AccumRetile;
     BroadcastConfig Tag_Broadcast;
@@ -229,6 +253,8 @@ typedef union tagged {
     FilterLastTileConfig Tag_FilterLastTile;
     StepParallelizeConfig Tag_StepParallelize;
     StepDeparallelizeConfig Tag_StepDeparallelize;
+    RowWiseAppendConfig Tag_RowWiseAppend;
+    ColWiseAppendConfig Tag_ColWiseAppend;
 } ReconfigurableMetaUnitConfig deriving (Bits, FShow, Eq);
 
 // Universal decode function that extracts input and output indices from any metaunit config
@@ -358,6 +384,18 @@ function Tuple2#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))), Vector#(NU
         end
         tagged Tag_StepDeparallelize .x: begin
             input_indices = x.input_idx;
+            output_indices[0] = tagged Valid x.output_idx;
+        end
+        tagged Tag_RowWiseAppend .x: begin
+            input_indices[0] = tagged Valid x.tensor_idx;
+            input_indices[1] = tagged Valid x.vector_idx;
+            input_indices[2] = tagged Valid x.index_idx;
+            output_indices[0] = tagged Valid x.output_idx;
+        end
+        tagged Tag_ColWiseAppend .x: begin
+            input_indices[0] = tagged Valid x.tensor_idx;
+            input_indices[1] = tagged Valid x.vector_idx;
+            input_indices[2] = tagged Valid x.index_idx;
             output_indices[0] = tagged Valid x.output_idx;
         end
     endcase

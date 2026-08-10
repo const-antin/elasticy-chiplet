@@ -35,6 +35,8 @@ import EagerMerge::*;
 import FilterLastTile::*;
 import StepParallelize::*;
 import StepDeparallelize::*;
+import RowWiseAppend::*;
+import ColWiseAppend::*;
 
 `include "DebugFlags.bsv"
 `ifdef DEBUG_RECONFIGURABLEMETAUNIT `define DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(args) $display args `else `define DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(args) if (False) $display args `endif
@@ -84,6 +86,8 @@ module mkReconfigurableMetaUnit#(
     let filter_last_tile <- mkFilterLastTile(id);
     let step_parallelize <- mkStepParallelize(id);
     let step_deparallelize <- mkStepDeparallelize(id);
+    let row_wise_append <- mkRowWiseAppend(id);
+    let col_wise_append <- mkColWiseAppend(id);
 
     Reg#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS))))) input_selector <- mkReg(replicate(tagged Invalid));
     Reg#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS))))) output_selector <- mkReg(replicate(tagged Invalid));
@@ -127,6 +131,8 @@ module mkReconfigurableMetaUnit#(
             filter_last_tile.recv.datain(v);
             step_parallelize.recv.datain(v);
             step_deparallelize.recv[0].datain(v);
+            row_wise_append.recv_tensor.datain(v);
+            col_wise_append.recv_tensor.datain(v);
         end
         if (demuxed_inputs[1] matches tagged Valid .v) begin
             expand_ref.recv_ref.datain(v);
@@ -138,11 +144,15 @@ module mkReconfigurableMetaUnit#(
             deparallelize.recv_b.datain(v);
             eager_merge.recv_data_inputs[1].datain(v);
             step_deparallelize.recv[1].datain(v);
+            row_wise_append.recv_vector.datain(v);
+            col_wise_append.recv_vector.datain(v);
         end
         if (demuxed_inputs[2] matches tagged Valid .v) begin
             reassemble.recv_inputs[1].datain(v);
             eager_merge.recv_selector_inputs[0].datain(v);
             step_deparallelize.recv[2].datain(v);
+            row_wise_append.recv_index.datain(v);
+            col_wise_append.recv_index.datain(v);
         end
         if (demuxed_inputs[3] matches tagged Valid .v) begin
             reassemble.recv_inputs[2].datain(v);
@@ -201,6 +211,10 @@ module mkReconfigurableMetaUnit#(
                 r = tagged Valid tuple2(v, step_parallelize.send[0].ack);
             end else if (step_deparallelize.send.dataout() matches tagged Valid .v) begin
                 r = tagged Valid tuple2(v, step_deparallelize.send.ack);
+            end else if (row_wise_append.send.dataout() matches tagged Valid .v) begin
+                r = tagged Valid tuple2(v, row_wise_append.send.ack);
+            end else if (col_wise_append.send.dataout() matches tagged Valid .v) begin
+                r = tagged Valid tuple2(v, col_wise_append.send.ack);
             end
         end else if (i == 1) begin
             if (broadcast.send[1].dataout() matches tagged Valid .v) begin
@@ -335,7 +349,9 @@ module mkReconfigurableMetaUnit#(
             eager_merge.recv_data_inputs[0].accept ||
             filter_last_tile.recv.accept ||
             step_parallelize.recv.accept ||
-            step_deparallelize.recv[0].accept;
+            step_deparallelize.recv[0].accept ||
+            row_wise_append.recv_tensor.accept ||
+            col_wise_append.recv_tensor.accept;
 
         deq_from[1] =
             expand_ref.recv_ref.accept ||
@@ -346,12 +362,16 @@ module mkReconfigurableMetaUnit#(
             parallel_sync.recv_b.accept ||
             deparallelize.recv_b.accept ||
             eager_merge.recv_data_inputs[1].accept ||
-            step_deparallelize.recv[1].accept;
+            step_deparallelize.recv[1].accept ||
+            row_wise_append.recv_vector.accept ||
+            col_wise_append.recv_vector.accept;
 
         deq_from[2] =
             reassemble.recv_inputs[1].accept ||
             eager_merge.recv_selector_inputs[0].accept ||
-            step_deparallelize.recv[2].accept;
+            step_deparallelize.recv[2].accept ||
+            row_wise_append.recv_index.accept ||
+            col_wise_append.recv_index.accept;
 
         deq_from[3] =
             reassemble.recv_inputs[2].accept ||
@@ -418,6 +438,8 @@ module mkReconfigurableMetaUnit#(
         filter_last_tile.set_new_config(new_config);
         step_parallelize.set_new_config(new_config);
         step_deparallelize.set_new_config(new_config);
+        row_wise_append.set_new_config(new_config);
+        col_wise_append.set_new_config(new_config);
     endmethod
 
     method Bool all_outputs_end_token_dequeued();
@@ -446,6 +468,8 @@ module mkReconfigurableMetaUnit#(
         eager_merge.all_outputs_end_token_dequeued() &&
         filter_last_tile.all_outputs_end_token_dequeued() &&
         step_parallelize.all_outputs_end_token_dequeued() &&
-        step_deparallelize.all_outputs_end_token_dequeued();
+        step_deparallelize.all_outputs_end_token_dequeued() &&
+        row_wise_append.all_outputs_end_token_dequeued() &&
+        col_wise_append.all_outputs_end_token_dequeued();
     endmethod
 endmodule 
