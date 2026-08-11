@@ -29,6 +29,7 @@ def qkv_gen_attention(
     model_config,
     tile_b: int = 16,
     par_factor: int = 4,
+    group_id: int = 0,
 ) -> Tuple[StepOps, ...]:
     """
     input:  (q) par_factor x [1,tile_b,1,1] (tile: [N_HEAD,HEAD])
@@ -48,9 +49,11 @@ def qkv_gen_attention(
                 in_i,
                 min_rank=2,
                 max_rank=3,
+                group_id=group_id,
             ),
             min_rank=0,
             max_rank=1,
+            group_id=group_id,
         )
         for in_i in q_streams
     ]
@@ -63,9 +66,11 @@ def qkv_gen_attention(
                 in_i,
                 min_rank=2,
                 max_rank=3,
+                group_id=group_id,
             ),
             min_rank=0,
             max_rank=1,
+            group_id=group_id,
         )
         for in_i in k_streams
     ]
@@ -77,9 +82,11 @@ def qkv_gen_attention(
                 in_i,
                 min_rank=2,
                 max_rank=3,
+                group_id=group_id,
             ),
             min_rank=0,
             max_rank=1,
+            group_id=group_id,
         )
         for in_i in v_streams
     ]
@@ -93,6 +100,7 @@ def qkv_gen_attention(
             inputs=flatten_q,
             merge_rank=merge_rank,
             switch_cycles=[1] * 4,
+            group_id=group_id,
         )
 
         merged_k = StaticReassemble(
@@ -100,6 +108,7 @@ def qkv_gen_attention(
             inputs=flatten_k,
             merge_rank=merge_rank,
             switch_cycles=[1] * 4,
+            group_id=group_id,
         )
 
         merged_v = StaticReassemble(
@@ -107,6 +116,7 @@ def qkv_gen_attention(
             inputs=flatten_v,
             merge_rank=merge_rank,
             switch_cycles=[1] * 4,
+            group_id=group_id,
         )
     else:
         merged_q = flatten_q[0]
@@ -116,17 +126,20 @@ def qkv_gen_attention(
     # [par_factor * tile_b,1] (tile: [N_HEAD,HEAD])
     reshaped_q = PromoteOuter(
         graph=step_graph,
-        input=merged_q
+        input=merged_q,
+        group_id=group_id,
     )
-    
+
     reshaped_k = PromoteOuter(
         step_graph,
-        input=merged_k
+        input=merged_k,
+        group_id=group_id,
     )
 
     reshaped_v = PromoteOuter(
         step_graph,
-        input=merged_v
+        input=merged_v,
+        group_id=group_id,
     )
 
     # [1,par_factor * tile_b,1] (tile: [N_HEAD,HEAD])
@@ -135,6 +148,7 @@ def qkv_gen_attention(
         input=reshaped_q,
         split_row=True,
         chunk=model_config.query_per_kvhead,
+        group_id=group_id,
     )
 
     # [1,par_factor * tile_b,N_KV_HEAD] (tile: [Q_PER_KV_HEAD,HEAD])
@@ -143,12 +157,14 @@ def qkv_gen_attention(
         step_graph,
         input=reshaped_k,
         split_row=True,
+        group_id=group_id,
     )
 
     streamify_v = RetileStreamify(
         step_graph,
         input=reshaped_v,
         split_row=True,
+        group_id=group_id,
     )
 
     # [1,par_factor * tile_b,N_KV_HEAD] (tile: [1,HEAD])

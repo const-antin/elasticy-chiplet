@@ -24,6 +24,7 @@ def reshape_o_proj(
     hidden_dim_tile: int,
     tile_b: int = 16,
     par_factor: int = 4,
+    group_id: int = 0,
 ) -> Union[StepOps, Tuple[StepOps, int]]:
     """
     [64,num_kv_heads] (tile:  [query_per_kvhead, HEAD])
@@ -49,6 +50,7 @@ def reshape_o_proj(
         graph=step_graph,
         input=input,
         split_row=True,
+        group_id=group_id,
     )
 
     # Accum (retile col)
@@ -74,6 +76,7 @@ def reshape_o_proj(
         accum_rank=1,
         write_back_mu=False,
         compute_bw=sim_config["compute_bw"]["retile"],
+        group_id=group_id,
     )
 
     # Reshape
@@ -87,6 +90,7 @@ def reshape_o_proj(
         write_back_mu=False,
         pad_fn=None,
         have_pad_stream=False,
+        group_id=group_id,
     )
 
     # Accum (retile row)
@@ -112,6 +116,7 @@ def reshape_o_proj(
         accum_rank=1,
         write_back_mu=False,
         compute_bw=sim_config["compute_bw"]["retile"],
+        group_id=group_id,
     )
 
     # ReepatStatic
@@ -121,6 +126,7 @@ def reshape_o_proj(
         graph=step_graph,
         input=accum_rows,
         repeat_factor=model_config.hidden_dim // hidden_dim_tile,
+        group_id=group_id,
     )
 
     # Load weight for o_proj
@@ -138,12 +144,13 @@ def reshape_o_proj(
         tile_col=hidden_dim_tile,
         par_dispatch=sim_config["par_dispatch"],
         mock_bf16=sim_config["mock_bf16"],
+        group_id=group_id,
     )
 
     # Flatten
     # input:  [1,4,HID//tile] (tile: [num_heads * head_dim, tile])
     # output: [4,HID//tile] (tile: [num_heads * head_dim, tile])
-    flatten_weight1 = Flatten(step_graph, load_weight, 1, 2)
+    flatten_weight1 = Flatten(step_graph, load_weight, 1, 2, group_id=group_id)
 
     # BinaryMap (matmul)
     # input (repeat_input):  [4,HID//tile] (tile: [16, num_heads * head_dim])
@@ -156,6 +163,7 @@ def reshape_o_proj(
         fn=map_fn.Matmul(),
         write_back_mu=False,
         compute_bw=sim_config["compute_bw"]["matmul"],
+        group_id=group_id,
     )
 
     # Accum (retile col)
@@ -181,6 +189,7 @@ def reshape_o_proj(
         accum_rank=1,
         write_back_mu=False,
         compute_bw=sim_config["compute_bw"]["retile"],
+        group_id=group_id,
     )
 
     return final_o_proj

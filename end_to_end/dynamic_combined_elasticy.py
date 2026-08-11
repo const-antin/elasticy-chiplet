@@ -54,6 +54,16 @@ from end_to_end.moe import build_and_calculate_dyn_moe_metric
 from datetime import datetime, timezone
 
 
+# ------------ Group IDs (one per subcomputation) ------------
+INPUT_LAYERNORM = 1
+QKV_GEN = 2
+QKV_GEN_ATTENTION = 3
+BUILD_STATIC = 4
+RESHAPE_O_PROJ = 5
+RESIDUAL_ADD = 6
+POST_ATTENTION_LAYERNORM = 7
+
+
 def get_attention_memory_metric(
     result_dict: ResultDict,
     step_graph: MultiDiGraph,
@@ -396,6 +406,7 @@ def run_dynamic_layer(model_name: str, scale_seq=1, is_small=False) -> tuple[Mul
                     tile_col=model_config.hidden_dim,
                     par_dispatch=sim_config["par_dispatch"],
                     mock_bf16=sim_config["mock_bf16"],
+                    group_id=INPUT_LAYERNORM,
                 )
                 for i in range(par_factor)
             ]
@@ -412,6 +423,7 @@ def run_dynamic_layer(model_name: str, scale_seq=1, is_small=False) -> tuple[Mul
                 par_inputs,
                 model_config,
                 sim_config,
+                group_id=INPUT_LAYERNORM,
             )
 
             # [QKV Gen]
@@ -432,6 +444,7 @@ def run_dynamic_layer(model_name: str, scale_seq=1, is_small=False) -> tuple[Mul
                 sim_config=sim_config,
                 par_factor=par_factor,
                 tile_b=tile_b,
+                group_id=QKV_GEN,
             )
 
             # [QKV Gen => Attention]
@@ -443,7 +456,14 @@ def run_dynamic_layer(model_name: str, scale_seq=1, is_small=False) -> tuple[Mul
             #         (k) 1 x [1,B,N_KV_HEAD] (tile: [1, HEAD])
             #         (v) 1 x [1,B,N_KV_HEAD] (tile: [1, HEAD])
             merged_q, merged_k, merged_v = qkv_gen_attention(
-                step_graph, q, k, v, model_config, tile_b=tile_b, par_factor=par_factor
+                step_graph,
+                q,
+                k,
+                v,
+                model_config,
+                tile_b=tile_b,
+                par_factor=par_factor,
+                group_id=QKV_GEN_ATTENTION,
             )
 
             # [Attention]
@@ -477,6 +497,7 @@ def run_dynamic_layer(model_name: str, scale_seq=1, is_small=False) -> tuple[Mul
                 mock_bf16=sim_config["mock_bf16"],
                 par_dispatch=sim_config["par_dispatch"],
                 channel_dict=sim_config["channel_dict"],
+                group_id=BUILD_STATIC,
             )
 
             # [Reshape & o_proj]
@@ -490,6 +511,7 @@ def run_dynamic_layer(model_name: str, scale_seq=1, is_small=False) -> tuple[Mul
                 hidden_dim_tile,
                 tile_b=tile_b,
                 par_factor=par_factor,
+                group_id=RESHAPE_O_PROJ,
             )
 
             # [Reorder input tiles before residual add]
@@ -518,6 +540,7 @@ def run_dynamic_layer(model_name: str, scale_seq=1, is_small=False) -> tuple[Mul
                 fn=map_fn.Add(),
                 write_back_mu=False,
                 compute_bw=sim_config["compute_bw"]["exp"],
+                group_id=RESIDUAL_ADD,
             )
 
             # res_add_0 = (Broadcast(step_graph, res_add_0_src, 1), 0)
@@ -533,6 +556,7 @@ def run_dynamic_layer(model_name: str, scale_seq=1, is_small=False) -> tuple[Mul
                 [res_add_0_src],
                 model_config,
                 sim_config,
+                group_id=POST_ATTENTION_LAYERNORM,
             )[0]
 
             _ = OffChipStore(
