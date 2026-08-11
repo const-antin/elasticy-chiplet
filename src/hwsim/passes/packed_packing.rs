@@ -60,8 +60,8 @@ pub fn hardware_groups() -> Vec<GroupTemplate> {
         },
         GroupTemplate {
             name: "COMPUTE_DIRECT".to_string(),
-            types: vec![NodeType::ElementWise, NodeType::ElementWise, NodeType::Meta],
-            connections: vec![(-1, 0, cap), (0, 1, cap), (1, 2, cap), (2, 3, cap)],
+            types: vec![NodeType::ElementWise, NodeType::ElementWise, NodeType::ElementWise, NodeType::ElementWise, NodeType::Meta, NodeType::Meta, NodeType::Meta],
+            connections: vec![(-1, 0, cap), (0, 1, cap), (1, 2, cap), (2, 3, cap), (3, 4, cap), (4, 5, cap), (5, 6, cap), (6, 7, cap)],
         },
     ]
 }
@@ -459,6 +459,42 @@ fn build_group_for_anchor(
             }
         }
 
+        // Greedy Meta packing: fill remaining Meta slots from unpacked nodes
+        for pos in 1..tpl.types.len() {
+            if tpl.types[pos] == NodeType::Meta && slots[pos].is_none() {
+                let current_nodes = order_nodes_by_slots(&slots);
+                let fp0 = footprint_for_pack(ctx, &current_nodes);
+                let base_ports = (fp0.in_ports + fp0.out_ports) as i32;
+
+                let mut best_meta: Option<(f64, usize)> = None;
+                for meta_candidate in 0..ctx.graph.len() {
+                    if packed.contains(&meta_candidate) || in_group.contains(&meta_candidate) { continue; }
+                    if ctx.node_types[meta_candidate] != NodeType::Meta { continue; }
+                    if !deps_ok(ctx, meta_candidate, packed, &in_group) { continue; }
+                    if ctx.graph[meta_candidate].get_meta().context != anchor_context { continue; }
+
+                    let mut trial_slots = slots.clone();
+                    trial_slots[pos] = Some(meta_candidate);
+                    let trial_nodes = order_nodes_by_slots(&trial_slots);
+                    let fp1 = footprint_for_pack(ctx, &trial_nodes);
+                    if fp1.in_ports > max_ports || fp1.out_ports > max_ports { continue; }
+
+                    let delta_ports = (fp1.in_ports + fp1.out_ports) as i32 - base_ports;
+                    let gain = slot_weight(NodeType::Meta);
+                    let score = gain - 2.0 * (delta_ports as f64);
+
+                    if best_meta.as_ref().map(|(s, _)| score > *s).unwrap_or(true) {
+                        best_meta = Some((score, meta_candidate));
+                    }
+                }
+
+                if let Some((_s, chosen)) = best_meta {
+                    slots[pos] = Some(chosen);
+                    in_group.insert(chosen);
+                }
+            }
+        }
+
         let nodes_in_slot_order = order_nodes_by_slots(&slots);
         if nodes_in_slot_order.is_empty() { continue; }
         if !pack_ports_ok(ctx, &nodes_in_slot_order, max_ports) { continue; }
@@ -483,6 +519,18 @@ pub fn pack_graph_with_templates_ctx(
     templates: &[GroupTemplate],
 ) -> (PackingMetrics, Vec<(String, Vec<usize>, Vec<NodeType>)>) {
     let max_ports = MAX_PORTS as usize;
+
+    let mut demand: HashMap<NodeType, usize> = HashMap::new();
+    for &nt in &ctx.node_types {
+        *demand.entry(nt).or_insert(0) += 1;
+    }
+    println!("Demand: Matmul: {}, PMU: {}, IO: {}, ElementWise: {}, Meta: {}",
+        demand.get(&NodeType::Matmul).copied().unwrap_or(0),
+        demand.get(&NodeType::PMU).copied().unwrap_or(0),
+        demand.get(&NodeType::IO).copied().unwrap_or(0),
+        demand.get(&NodeType::ElementWise).copied().unwrap_or(0),
+        demand.get(&NodeType::Meta).copied().unwrap_or(0),
+    );
 
     // If a node type has no template starting with it, fall back to the
     // smallest PMU-starting template (every Meta node can sit in a PMU slot).
@@ -546,14 +594,14 @@ pub fn pack_graph_with_templates_ctx(
                     // ElementWise home must still land in a `mu*` field, or
                     // packed_codegen's PMU-first field iteration silently
                     // drops it (its own type never gets visited).
-                    None => CandidateGroup {
-                        template: GroupTemplate {
-                            name: "PMU_3META_COMPUTE".to_string(),
-                            types: vec![NodeType::PMU, NodeType::Meta, NodeType::Meta, NodeType::Meta, NodeType::ElementWise],
-                            connections: vec![],
-                        },
-                        slots: vec![None, Some(anchor), None, None, None],
-                        nodes_in_slot_order: vec![anchor],
+                    None => {
+                        let pmu_template = pick_min_len_template_starting(templates, NodeType::PMU)
+                            .expect("missing PMU template as fallback for Meta anchor");
+                        CandidateGroup {
+                            template: pmu_template.clone(),
+                            slots: vec![None, Some(anchor), None, None, None],
+                            nodes_in_slot_order: vec![anchor],
+                        }
                     },
                 }
             });
@@ -576,7 +624,10 @@ pub fn pack_graph_with_templates_ctx(
     // CU tiles are far less contended than PMU tiles; hosting stray metas on
     // PMU_3META_COMPUTE burns a whole PMU tile per meta and can run the
     // placer out of PMU tiles on parallelized graphs.
-    let cu_types = vec![NodeType::ElementWise, NodeType::ElementWise, NodeType::Meta];
+    let cu_types = templates.iter()
+        .find(|t| t.name == "COMPUTE_DIRECT")
+        .map(|t| t.types.clone())
+        .unwrap();
     let mut promoted: Vec<(String, Vec<usize>, Vec<NodeType>)> = Vec::new();
     for entry in groups_for_return.drain(..) {
         // Judge by the ACTUAL node types in the group, not the template's
