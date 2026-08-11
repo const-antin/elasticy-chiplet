@@ -19,7 +19,7 @@ mod test {
     };
     use crate::simple_step_perf_parser::{
         build_fabric, ensure_port_safe, load_graph_before_downtile_with_options, load_graph_before_downtile_with_groups_and_options,
-        GraphLoadOptions, LinearLoadShapeOverride,
+        GraphLoadOptions, LinearLoadShapeOverride, NodeVec, PackedGroups,
         run_bluespec_codegen, run_bluespec_codegen_with_phases, run_packing,
         run_placement_with_fabric, write_packing_dot, write_packing_summary,
     };
@@ -2544,10 +2544,10 @@ attachHover(origNodeEls, el => {{
         graph = BroadcastToTreePass::run(graph, max_fan);
         propagate_contexts(&mut graph);
 
-        let (all_nodes, packed_groups) = run_packing(graph);
-        let safe_packed = ensure_port_safe(&all_nodes, packed_groups);
+        let (mut all_nodes, packed_groups) = run_packing(graph);
+        let mut safe_packed = ensure_port_safe(&all_nodes, packed_groups);
 
-        let group_ctxs: Vec<usize> = safe_packed.iter().map(|(_, nids, _)| {
+        let mut group_ctxs: Vec<usize> = safe_packed.iter().map(|(_, nids, _)| {
             nids.iter()
                 .filter_map(|&nid| all_nodes[nid].get_meta().context)
                 .next()
@@ -2560,15 +2560,6 @@ attachHover(origNodeEls, el => {{
             .collect();
 
         let cross_blocked = placer::detect_cross_context_blocking(&all_nodes, &safe_packed, &group_context_map);
-
-        // Each color's tile-type demand, summed over its packed groups —
-        // returned to the caller for fabric-fit reasoning (e.g. phase_concat).
-        let (extracted_groups, _) = placer::extract_problem(&all_nodes, &safe_packed);
-        let mut demand_per_color: HashMap<usize, HashMap<TileType, usize>> = HashMap::new();
-        for (gid, gi) in extracted_groups.iter().enumerate() {
-            let color = group_ctxs[gid];
-            *demand_per_color.entry(color).or_default().entry(gi.tile_type).or_insert(0) += 1;
-        }
 
         // Collapse group-level blocking into color-level edges: color A ->
         // color B iff some group whose context is A blocks a group whose
@@ -2621,6 +2612,41 @@ attachHover(origNodeEls, el => {{
         let ctx_to_phase_pos: HashMap<usize, usize> = phases.iter().enumerate()
             .flat_map(|(pos, (_, colors))| colors.iter().map(move |&c| (c, pos)))
             .collect();
+
+        // Every packed-group edge that crosses a *final* phase boundary
+        // needs at least one PMU endpoint able to hold data across the
+        // phase switch. Count how many crossings already qualify, and
+        // splice in a rank-99 boundary Bufferize (its own single-node PMU
+        // group, anchored at the producer's context) for every crossing
+        // that doesn't.
+        let (already_pmu, inserted_pmu) = ensure_pmu_at_phase_boundaries(
+            &mut all_nodes, &mut safe_packed, &mut group_ctxs, &ctx_to_phase_pos,
+        );
+        println!(
+            "\nPhase-boundary PMU check: {already_pmu} crossing edge(s) already had a PMU endpoint, \
+             {inserted_pmu} needed a new rank-99 boundary PMU inserted",
+        );
+
+        // Recompute demand/blocking now that boundary PMU nodes may have
+        // been inserted -- both feed the caller's fabric-fit reasoning and
+        // must reflect the final graph, not the pre-insertion one. Colors
+        // themselves are unaffected (new groups reuse the producer's
+        // existing context), so `phases` above doesn't need re-deriving.
+        let group_context_map: HashMap<usize, usize> = group_ctxs.iter()
+            .enumerate()
+            .map(|(gid, &ctx)| (gid, ctx))
+            .collect();
+        let cross_blocked = placer::detect_cross_context_blocking(&all_nodes, &safe_packed, &group_context_map);
+
+        // Each color's tile-type demand, summed over its packed groups —
+        // returned to the caller for fabric-fit reasoning (e.g. phase_concat).
+        let (extracted_groups, _) = placer::extract_problem(&all_nodes, &safe_packed);
+        let mut demand_per_color: HashMap<usize, HashMap<TileType, usize>> = HashMap::new();
+        for (gid, gi) in extracted_groups.iter().enumerate() {
+            let color = group_ctxs[gid];
+            *demand_per_color.entry(color).or_default().entry(gi.tile_type).or_insert(0) += 1;
+        }
+
         let mut carry_over_intervals: Vec<(usize, usize, TileType)> = Vec::new();
         for (&gid, blocked_ctxs) in &cross_blocked {
             let Some(&home_pos) = ctx_to_phase_pos.get(&group_ctxs[gid]) else { continue };
@@ -4505,6 +4531,128 @@ attachHover(origNodeEls, el => {{
         for (idx, new_ctx) in reassignments {
             graph[idx].get_meta_mut().context = Some(new_ctx);
         }
+    }
+
+    /// Operates on the already-packed graph (post-downtile, post-packing):
+    /// for every packed-group edge whose producer and consumer land in
+    /// different *final* phases (per `ctx_to_phase_pos`), make sure at
+    /// least one endpoint is a PMU group -- PMU tiles are the only tile
+    /// type with the buffering needed to hold data across a phase switch.
+    ///
+    /// For every crossing where neither endpoint already resolves to
+    /// `TileType::PMU`, splices a new rank-99 Bufferize node onto that
+    /// edge (via `rewrite_source`, same mechanism as
+    /// `insert_rank3_bufferize_at_phase_boundaries`) and registers it as
+    /// its own single-node PMU packed group, anchored at the producer's
+    /// context. Because it now itself produces data consumed by the
+    /// original (later-phase) consumer, it shows up in a subsequent
+    /// `detect_cross_context_blocking`/`carry_over_intervals` pass as a
+    /// group whose tile must be reserved across both phases -- i.e. it
+    /// becomes "a member of both phases" through the same carry-over
+    /// machinery that already tracks any other cross-phase-blocking
+    /// group. rank=99 is a marker value distinguishing these synthetic
+    /// boundary nodes; unlike `insert_rank3_bufferize_at_phase_boundaries`
+    /// (which runs pre-downtile and has its rank bumped by the
+    /// downtiler), this node is spliced in after downtiling/packing, so
+    /// rank=99 passes straight through unmodified.
+    ///
+    /// Returns `(already_had_pmu, newly_inserted)` crossing-edge counts.
+    fn ensure_pmu_at_phase_boundaries(
+        all_nodes: &mut NodeVec,
+        safe_packed: &mut PackedGroups,
+        group_ctxs: &mut Vec<usize>,
+        ctx_to_phase_pos: &HashMap<usize, usize>,
+    ) -> (usize, usize) {
+        use crate::hwsim::graph::nodes::{Bufferize, next_id};
+        use crate::hwsim::graph::tile::SymTileDim;
+
+        let mut node_to_group: HashMap<usize, usize> = HashMap::new();
+        for (gid, (_, nids, _)) in safe_packed.iter().enumerate() {
+            for &nid in nids { node_to_group.insert(nid, gid); }
+        }
+
+        let mut ch_to_prod: HashMap<ChannelID, usize> = HashMap::new();
+        for (idx, node) in all_nodes.iter().enumerate() {
+            for ch in node.get_outputs() { ch_to_prod.insert(ch, idx); }
+        }
+
+        // Discover crossing edges first (immutable borrows of all_nodes /
+        // safe_packed); mutate afterwards so indices stay valid.
+        struct Crossing {
+            ch: ChannelID,
+            prod_idx: usize,
+            cons_idx: usize,
+            prod_group: usize,
+            cons_group: usize,
+        }
+        let mut crossings: Vec<Crossing> = Vec::new();
+        for (cons_idx, node) in all_nodes.iter().enumerate() {
+            let Some(&cons_group) = node_to_group.get(&cons_idx) else { continue };
+            let Some(&cons_phase) = ctx_to_phase_pos.get(&group_ctxs[cons_group]) else { continue };
+            for ch in node.get_inputs() {
+                let Some(&prod_idx) = ch_to_prod.get(&ch) else { continue };
+                let Some(&prod_group) = node_to_group.get(&prod_idx) else { continue };
+                if prod_group == cons_group { continue; }
+                let Some(&prod_phase) = ctx_to_phase_pos.get(&group_ctxs[prod_group]) else { continue };
+                if prod_phase == cons_phase { continue; }
+                crossings.push(Crossing { ch, prod_idx, cons_idx, prod_group, cons_group });
+            }
+        }
+
+        let mut already_pmu = 0usize;
+        let mut inserted = 0usize;
+
+        for c in crossings {
+            let prod_is_pmu = placer::node_type_to_tile_type(&safe_packed[c.prod_group].2) == TileType::PMU;
+            let cons_is_pmu = placer::node_type_to_tile_type(&safe_packed[c.cons_group].2) == TileType::PMU;
+            if prod_is_pmu || cons_is_pmu {
+                already_pmu += 1;
+                continue;
+            }
+
+            let prod_ctx = group_ctxs[c.prod_group];
+            let tile_size = all_nodes[c.prod_idx].get_tile_size()
+                .or_else(|| all_nodes[c.cons_idx].get_tile_size())
+                .unwrap_or([SymTileDim::Static(16), SymTileDim::Static(16)]);
+
+            let data_out = ChannelID::new();
+            let tok_loop = ChannelID::new();
+            let mut buf = Bufferize::new_inlined_streamify_with_tile_size(
+                vec![c.ch],         // data_inputs
+                vec![tok_loop],     // token_outputs  (self-loop)
+                vec![tok_loop],     // token_requests (self-loop)
+                vec![data_out],     // data_outputs
+                99,                 // rank: marker value, see doc comment above
+                vec![],             // permute
+                false,              // transpose
+                None,               // size
+                next_id(),
+                tile_size,
+            );
+            buf.meta.context = Some(prod_ctx);
+            buf.meta.out_shape = all_nodes[c.prod_idx].get_meta().out_shape.clone();
+
+            all_nodes[c.cons_idx].rewrite_source(c.ch, vec![data_out]);
+
+            let new_idx = all_nodes.len();
+            all_nodes.push(Box::new(buf));
+
+            let new_gid = safe_packed.len();
+            println!(
+                "  Inserted rank-99 boundary PMU (Bufferize) g{new_gid} at ctx {prod_ctx} (phase {}): \
+                 g{}->g{} crossed phases with no PMU endpoint",
+                ctx_to_phase_pos[&prod_ctx], c.prod_group, c.cons_group,
+            );
+            safe_packed.push((
+                format!("phase_boundary_pmu_{new_gid}"),
+                vec![new_idx],
+                vec![NodeType::PMU],
+            ));
+            group_ctxs.push(prod_ctx);
+            inserted += 1;
+        }
+
+        (already_pmu, inserted)
     }
 
     /// Insert a rank-3 Bufferize (with token loop) on every cross-phase data

@@ -60,8 +60,11 @@ pub fn hardware_groups() -> Vec<GroupTemplate> {
         },
         GroupTemplate {
             name: "COMPUTE_DIRECT".to_string(),
-            types: vec![NodeType::ElementWise, NodeType::ElementWise, NodeType::ElementWise, NodeType::ElementWise, NodeType::Meta, NodeType::Meta, NodeType::Meta],
-            connections: vec![(-1, 0, cap), (0, 1, cap), (1, 2, cap), (2, 3, cap), (3, 4, cap), (4, 5, cap), (5, 6, cap), (6, 7, cap)],
+            types: vec![
+                NodeType::ElementWise, NodeType::ElementWise, NodeType::ElementWise, NodeType::ElementWise, 
+                NodeType::Meta, NodeType::Meta, NodeType::Meta, NodeType::Meta],
+            connections: vec![(-1, 0, cap), (0, 1, cap), (1, 2, cap), (2, 3, cap), (3, 4, cap), 
+            (4, 5, cap), (5, 6, cap), (6, 7, cap), (7, 8, cap)],
         },
     ]
 }
@@ -459,16 +462,24 @@ fn build_group_for_anchor(
             }
         }
 
-        // Greedy Meta packing: fill remaining Meta slots from unpacked nodes
+        // Greedy Meta packing: keep expanding the group's own frontier (true
+        // graph adjacency, recomputed as in_group grows) into remaining Meta
+        // slots, rather than scanning the whole graph for any node whose deps
+        // happen to be satisfied. A whole-graph scan will happily pick up a
+        // structurally-unrelated Meta node with cheap port cost instead of
+        // this group's actual downstream neighbor, which both breaks up the
+        // real chain being built here AND consumes a node that some other,
+        // truly adjacent anchor needed -- e.g. it would grab Flatten(184)
+        // over the anchor's genuine consumer StepDeparallelize(189).
         for pos in 1..tpl.types.len() {
             if tpl.types[pos] == NodeType::Meta && slots[pos].is_none() {
                 let current_nodes = order_nodes_by_slots(&slots);
                 let fp0 = footprint_for_pack(ctx, &current_nodes);
                 let base_ports = (fp0.in_ports + fp0.out_ports) as i32;
 
+                let frontier = frontier_from_group(ctx, &in_group, packed);
                 let mut best_meta: Option<(f64, usize)> = None;
-                for meta_candidate in 0..ctx.graph.len() {
-                    if packed.contains(&meta_candidate) || in_group.contains(&meta_candidate) { continue; }
+                for meta_candidate in frontier {
                     if ctx.node_types[meta_candidate] != NodeType::Meta { continue; }
                     if !deps_ok(ctx, meta_candidate, packed, &in_group) { continue; }
                     if ctx.graph[meta_candidate].get_meta().context != anchor_context { continue; }
@@ -562,52 +573,96 @@ pub fn pack_graph_with_templates_ctx(
     for &a in &anchors {
         if packed.contains(&a) { continue; }
 
-        let anchor = if ctx.node_types[a] == NodeType::Meta {
-            find_pmu_in_loop_with_meta(ctx, a, &packed).unwrap_or(a)
-        } else {
-            a
-        };
+        // No template's first slot is NodeType::Meta, so a Meta node can
+        // never anchor its own group. If it has a mutual-loop PMU neighbor,
+        // anchor on that PMU instead. Otherwise DEFER: leave `a` unpacked
+        // and move on, rather than immediately finalizing it as a lone
+        // singleton below. Finalizing it here strands it even when its very
+        // next topological neighbor (e.g. the PMU/ElementWise node it feeds)
+        // would have swept it up moments later via that anchor's own
+        // frontier expansion or greedy Meta-fill -- exactly what happens to
+        // runs of consecutive Meta nodes, which otherwise fragment into one
+        // wasted singleton CU tile per Meta node instead of sharing one
+        // group's Meta slots. Any Meta node that truly never gets absorbed
+        // still gets caught by the leftover-node pass below.
+        if ctx.node_types[a] == NodeType::Meta {
+            if let Some(pmu) = find_pmu_in_loop_with_meta(ctx, a, &packed) {
+                if !packed.contains(&pmu) {
+                    let group = build_group_for_anchor(ctx, templates, pmu, &packed, max_ports)
+                        .unwrap_or_else(|| CandidateGroup {
+                            template: pick_min_len_template_starting(templates, NodeType::PMU)
+                                .expect("missing PMU template as fallback for Meta-loop anchor"),
+                            slots: vec![Some(pmu)],
+                            nodes_in_slot_order: vec![pmu],
+                        });
+                    for &n in &group.nodes_in_slot_order { packed.insert(n); }
+                    groups_for_return.push((group.template.name.clone(), group.nodes_in_slot_order.clone(), group.template.types.clone()));
+                }
+            }
+            continue;
+        }
 
-        if packed.contains(&anchor) { continue; }
-
-        // Use `anchor`, not `a`: when `a` is a Meta node with a mutual-loop
-        // PMU neighbor, `anchor` is that PMU (found above). Anchoring on the
-        // Meta node itself is never viable -- no template starts with
-        // NodeType::Meta -- and previously fell straight through to the
-        // single-node PMU-labeled-but-Meta-occupied fallback below,
-        // silently mis-slotting the node (and losing the chance to actually
-        // co-locate it with its PMU loop partner in the correct, PMU-first
-        // stage order that hardware requires).
-        let group = build_group_for_anchor(ctx, templates, anchor, &packed, max_ports)
+        let group = build_group_for_anchor(ctx, templates, a, &packed, max_ports)
             .unwrap_or_else(|| {
-                match pick_min_len_template_starting(templates, ctx.node_types[anchor]) {
-                    Some(tpl) => CandidateGroup {
-                        template: tpl,
-                        slots: vec![Some(anchor)],
-                        nodes_in_slot_order: vec![anchor],
-                    },
-                    // No template starts with this anchor's own type -- true
-                    // only for NodeType::Meta. Slot it into the Meta
-                    // position (not position 0, which would be PMU) of the
-                    // PMU_3META_COMPUTE shape, matching how an all-Meta group
-                    // is split below: a lone Meta node with no PMU/IO/Matmul/
-                    // ElementWise home must still land in a `mu*` field, or
-                    // packed_codegen's PMU-first field iteration silently
-                    // drops it (its own type never gets visited).
-                    None => {
-                        let pmu_template = pick_min_len_template_starting(templates, NodeType::PMU)
-                            .expect("missing PMU template as fallback for Meta anchor");
-                        CandidateGroup {
-                            template: pmu_template.clone(),
-                            slots: vec![None, Some(anchor), None, None, None],
-                            nodes_in_slot_order: vec![anchor],
-                        }
-                    },
+                let tpl = pick_min_len_template_starting(templates, ctx.node_types[a])
+                    .expect("template set missing a template starting with this anchor's own type");
+                CandidateGroup {
+                    template: tpl,
+                    slots: vec![Some(a)],
+                    nodes_in_slot_order: vec![a],
                 }
             });
 
         for &n in &group.nodes_in_slot_order { packed.insert(n); }
         groups_for_return.push((group.template.name.clone(), group.nodes_in_slot_order.clone(), group.template.types.clone()));
+    }
+
+    // Sweep leftover Meta nodes into shared COMPUTE_DIRECT tiles by walking
+    // each connected run of same-context Meta nodes as far as the template's
+    // Meta-slot capacity allows -- true frontier adjacency, forward only,
+    // same rule the main loop uses -- instead of leaving every node in a
+    // chain as its own singleton tile. This runs here, after the main
+    // anchor loop, because no template's first slot is NodeType::Meta: these
+    // nodes never got a chance to anchor their own group above, either
+    // because they have no PMU-loop partner or because their upstream
+    // anchor's own Meta-slot budget was already spent on earlier neighbors.
+    let cu_template = templates.iter()
+        .find(|t| t.name == "COMPUTE_DIRECT")
+        .cloned()
+        .expect("missing COMPUTE_DIRECT template");
+    let cu_meta_capacity = cu_template.types.iter().filter(|&&t| t == NodeType::Meta).count();
+
+    for &a in &anchors {
+        if packed.contains(&a) { continue; }
+        if ctx.node_types[a] != NodeType::Meta { continue; }
+
+        let chain_context = ctx.graph[a].get_meta().context;
+        let mut in_chain: HashSet<usize> = HashSet::new();
+        in_chain.insert(a);
+        let mut chain: Vec<usize> = vec![a];
+
+        while chain.len() < cu_meta_capacity {
+            let frontier = frontier_from_group(ctx, &in_chain, &packed);
+            let mut valid: Vec<usize> = frontier.into_iter()
+                .filter(|&cand| ctx.node_types[cand] == NodeType::Meta)
+                .filter(|&cand| ctx.graph[cand].get_meta().context == chain_context)
+                .filter(|&cand| deps_ok(ctx, cand, &packed, &in_chain))
+                .filter(|&cand| {
+                    let mut trial = chain.clone();
+                    trial.push(cand);
+                    pack_ports_ok(ctx, &trial, max_ports)
+                })
+                .collect();
+            valid.sort_unstable();
+
+            match valid.first() {
+                Some(&n) => { chain.push(n); in_chain.insert(n); }
+                None => break,
+            }
+        }
+
+        for &n in &chain { packed.insert(n); }
+        groups_for_return.push(("COMPUTE_DIRECT".to_string(), chain, cu_template.types.clone()));
     }
 
     for i in 0..ctx.graph.len() {
@@ -618,31 +673,6 @@ pub fn pack_graph_with_templates_ctx(
         packed.insert(i);
         groups_for_return.push((tpl.name.clone(), vec![i], tpl.types.clone()));
     }
-
-    // Promote Meta-only groups to COMPUTE_DIRECT (CU tile hosts one meta in
-    // its mu1 slot), splitting multi-node chains into one CU per Meta node.
-    // CU tiles are far less contended than PMU tiles; hosting stray metas on
-    // PMU_3META_COMPUTE burns a whole PMU tile per meta and can run the
-    // placer out of PMU tiles on parallelized graphs.
-    let cu_types = templates.iter()
-        .find(|t| t.name == "COMPUTE_DIRECT")
-        .map(|t| t.types.clone())
-        .unwrap();
-    let mut promoted: Vec<(String, Vec<usize>, Vec<NodeType>)> = Vec::new();
-    for entry in groups_for_return.drain(..) {
-        // Judge by the ACTUAL node types in the group, not the template's
-        // slot types (a lone Meta packed into PMU_3META_COMPUTE still wastes
-        // a PMU tile).
-        let all_meta = entry.1.iter().all(|&nid| ctx.node_types[nid] == NodeType::Meta);
-        if all_meta {
-            for nid in entry.1 {
-                promoted.push(("COMPUTE_DIRECT".to_string(), vec![nid], cu_types.clone()));
-            }
-        } else {
-            promoted.push(entry);
-        }
-    }
-    groups_for_return = promoted;
 
     // metrics
     let mut groups_by_template: HashMap<String, usize> = HashMap::new();

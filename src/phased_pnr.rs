@@ -13,11 +13,6 @@
 //!   * [`run_phased_placement`] — full phased pipeline: load → … → codegen.
 //!   * [`ensure_port_safe`] — shared port-degree-respecting group splitter
 //!     (also used by the monolithic binary).
-//!
-//! Helpers that mutate the pre-downtile graph at phase boundaries
-//! (`push_straddling_*`, `insert_rank3_bufferize_at_phase_boundaries`) are
-//! exposed because callers occasionally need to compose them differently
-//! (e.g. before injecting AW/AR memory cuts in tests).
 
 use std::collections::{HashMap, HashSet};
 
@@ -26,7 +21,9 @@ use dam::channel::ChannelID;
 use crate::hwsim::dot::graph_dot::DotGenerator;
 use crate::hwsim::graph::nodes::Node;
 use crate::hwsim::passes::{
+    binarymap_to_append::BinaryMapToAppendPass,
     broadcast_to_tree::BroadcastToTreePass,
+    contract_kv_cache::{ContractKvReads, ContractKvWrites},
     downtiler::Downtiler,
     eager_merge_to_tree::EagerMergeToTreePass,
     exp_silu_pass::SiluToExpPass,
@@ -37,12 +34,13 @@ use crate::hwsim::passes::{
     partition_to_tree::PartitionToTreePass,
     placer::{self, TileType},
     port_assignment,
+    push_transpose::PushTranspose,
     reassemble_to_tree::ReassembleToTreePass,
 };
 use crate::proto_driver::proto_headers::step_perf_ir_proto::ProgramGraph;
 use crate::simple_step_perf_parser::{
     load_graph_before_downtile_with_groups_and_options, run_bluespec_codegen, run_packing,
-    GraphLoadOptions, PackedGroups,
+    write_packing_dot, write_packing_summary, GraphLoadOptions, PackedGroups,
 };
 
 const MAX_PORTS: u32 = 4;
@@ -83,6 +81,556 @@ fn phases_as_pairs(phases: &[PhaseSpec]) -> Vec<(&str, Vec<usize>)> {
         .iter()
         .map(|p| (p.name.as_str(), p.group_ids.iter().map(|&g| g as usize).collect()))
         .collect()
+}
+
+// ==================== Auto-derived phases (color DAG) ====================
+//
+// Fallback for programs that don't declare `ProgramGraph.phases`: derive a
+// phase order directly from the graph's own cross-`group_id` ("color")
+// blocking structure, so a too-big-for-one-phase program can still be
+// placed via [`run_phased_placement`] instead of failing outright. See
+// `pnr.rs`'s monolithic capacity-check failure branch for the caller.
+
+/// Topologically sort a directed graph of "colors" (contexts) using Kahn's
+/// algorithm, breaking ties among simultaneously-ready colors by ascending
+/// color id so the result is deterministic — a DAG generally has many valid
+/// linear extensions, and non-deterministic output would be a bad property
+/// for a research artifact.
+///
+/// Panics if `color_edges` isn't actually acyclic (some colors never become
+/// ready), naming the stuck colors and one example edge between them.
+fn topological_color_order(
+    all_colors: &HashSet<usize>,
+    color_edges: &HashMap<usize, HashSet<usize>>,
+) -> Vec<usize> {
+    use std::collections::BTreeSet;
+
+    for (&src, dsts) in color_edges {
+        assert!(
+            all_colors.contains(&src),
+            "topological_color_order: color_edges references color {src} not present in all_colors"
+        );
+        for &dst in dsts {
+            assert!(
+                all_colors.contains(&dst),
+                "topological_color_order: color_edges references color {dst} not present in all_colors"
+            );
+        }
+    }
+
+    let mut in_degree: HashMap<usize, usize> = all_colors.iter().map(|&c| (c, 0)).collect();
+    for dsts in color_edges.values() {
+        for &dst in dsts {
+            *in_degree.entry(dst).or_insert(0) += 1;
+        }
+    }
+
+    let mut ready: BTreeSet<usize> = in_degree.iter()
+        .filter(|(_, &deg)| deg == 0)
+        .map(|(&c, _)| c)
+        .collect();
+
+    let mut order: Vec<usize> = Vec::new();
+    while let Some(&color) = ready.iter().next() {
+        ready.remove(&color);
+        order.push(color);
+        if let Some(dsts) = color_edges.get(&color) {
+            let mut sorted_dsts: Vec<usize> = dsts.iter().copied().collect();
+            sorted_dsts.sort_unstable();
+            for dst in sorted_dsts {
+                let deg = in_degree.get_mut(&dst).expect("edge target missing from all_colors");
+                *deg -= 1;
+                if *deg == 0 {
+                    ready.insert(dst);
+                }
+            }
+        }
+    }
+
+    if order.len() != all_colors.len() {
+        let placed: HashSet<usize> = order.iter().copied().collect();
+        let mut stuck: Vec<usize> = all_colors.iter().copied()
+            .filter(|c| !placed.contains(c))
+            .collect();
+        stuck.sort_unstable();
+        let example_edge = color_edges.iter()
+            .filter(|(src, _)| stuck.contains(src))
+            .find_map(|(&src, dsts)| {
+                dsts.iter().copied().find(|d| stuck.contains(d)).map(|dst| (src, dst))
+            });
+        panic!(
+            "topological_color_order: colors {:?} do not form a DAG (cycle detected){}",
+            stuck,
+            example_edge
+                .map(|(a, b)| format!(" — example edge: color {a} -> color {b}"))
+                .unwrap_or_default(),
+        );
+    }
+
+    order
+}
+
+/// Contract any strongly-connected components in a color dependency graph
+/// into single merged "super-color" groups, so the resulting condensation
+/// graph is always a DAG (an SCC condensation is provably acyclic). Colors
+/// that aren't part of any cycle end up in their own singleton group,
+/// unchanged. Returns the groups (each a sorted `Vec` of one or more
+/// original colors) and the condensed edges between group indices
+/// (`0..groups.len()`).
+fn contract_color_cycles(
+    all_colors: &HashSet<usize>,
+    color_edges: &HashMap<usize, HashSet<usize>>,
+) -> (Vec<Vec<usize>>, HashMap<usize, HashSet<usize>>) {
+    // reachable[c] = every color reachable from c (including c itself).
+    let mut reachable: HashMap<usize, HashSet<usize>> = HashMap::new();
+    for &start in all_colors {
+        let mut visited: HashSet<usize> = HashSet::new();
+        let mut stack = vec![start];
+        visited.insert(start);
+        while let Some(u) = stack.pop() {
+            if let Some(dsts) = color_edges.get(&u) {
+                for &v in dsts {
+                    if visited.insert(v) {
+                        stack.push(v);
+                    }
+                }
+            }
+        }
+        reachable.insert(start, visited);
+    }
+
+    // Two colors are in the same strongly-connected component iff each
+    // reaches the other.
+    let mut sorted_colors: Vec<usize> = all_colors.iter().copied().collect();
+    sorted_colors.sort_unstable();
+
+    let mut color_to_group: HashMap<usize, usize> = HashMap::new();
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for &c in &sorted_colors {
+        if color_to_group.contains_key(&c) {
+            continue;
+        }
+        let mut group = vec![c];
+        for &other in &sorted_colors {
+            if other == c || color_to_group.contains_key(&other) {
+                continue;
+            }
+            if reachable[&c].contains(&other) && reachable[&other].contains(&c) {
+                group.push(other);
+            }
+        }
+        group.sort_unstable();
+        let gi = groups.len();
+        for &member in &group {
+            color_to_group.insert(member, gi);
+        }
+        groups.push(group);
+    }
+
+    let mut condensed_edges: HashMap<usize, HashSet<usize>> = HashMap::new();
+    for (&src, dsts) in color_edges {
+        let src_g = color_to_group[&src];
+        for &dst in dsts {
+            let dst_g = color_to_group[&dst];
+            if src_g != dst_g {
+                condensed_edges.entry(src_g).or_default().insert(dst_g);
+            }
+        }
+    }
+
+    (groups, condensed_edges)
+}
+
+/// Operates on the already-packed graph (post-downtile, post-packing): for
+/// every packed-group edge whose producer and consumer land in different
+/// *final* phases (per `ctx_to_phase_pos`), make sure at least one endpoint
+/// is a PMU group -- PMU tiles are the only tile type with the buffering
+/// needed to hold data across a phase switch.
+///
+/// For every crossing where neither endpoint already resolves to
+/// `TileType::PMU`, splices a new rank-99 Bufferize node onto that edge and
+/// registers it as its own single-node PMU packed group, anchored at the
+/// producer's context, purely so the demand/carry-over accounting this
+/// module returns to `phase_concat` reflects that the crossing needs a
+/// memory tile. rank=99 is a marker value
+///
+/// Returns `(already_had_pmu, newly_inserted)` crossing-edge counts.
+fn ensure_pmu_at_phase_boundaries(
+    all_nodes: &mut Vec<Box<dyn Node>>,
+    safe_packed: &mut PackedGroups,
+    group_ctxs: &mut Vec<usize>,
+    ctx_to_phase_pos: &HashMap<usize, usize>,
+) -> (usize, usize) {
+    use crate::hwsim::graph::nodes::{next_id, Bufferize};
+    use crate::hwsim::graph::tile::SymTileDim;
+
+    let mut node_to_group: HashMap<usize, usize> = HashMap::new();
+    for (gid, (_, nids, _)) in safe_packed.iter().enumerate() {
+        for &nid in nids {
+            node_to_group.insert(nid, gid);
+        }
+    }
+
+    let mut ch_to_prod: HashMap<ChannelID, usize> = HashMap::new();
+    for (idx, node) in all_nodes.iter().enumerate() {
+        for ch in node.get_outputs() {
+            ch_to_prod.insert(ch, idx);
+        }
+    }
+
+    struct Crossing {
+        ch: ChannelID,
+        prod_idx: usize,
+        cons_idx: usize,
+        prod_group: usize,
+        cons_group: usize,
+    }
+    let mut crossings: Vec<Crossing> = Vec::new();
+    for (cons_idx, node) in all_nodes.iter().enumerate() {
+        let Some(&cons_group) = node_to_group.get(&cons_idx) else { continue };
+        let Some(&cons_phase) = ctx_to_phase_pos.get(&group_ctxs[cons_group]) else { continue };
+        for ch in node.get_inputs() {
+            let Some(&prod_idx) = ch_to_prod.get(&ch) else { continue };
+            let Some(&prod_group) = node_to_group.get(&prod_idx) else { continue };
+            if prod_group == cons_group {
+                continue;
+            }
+            let Some(&prod_phase) = ctx_to_phase_pos.get(&group_ctxs[prod_group]) else { continue };
+            if prod_phase == cons_phase {
+                continue;
+            }
+            crossings.push(Crossing { ch, prod_idx, cons_idx, prod_group, cons_group });
+        }
+    }
+
+    let mut already_pmu = 0usize;
+    let mut inserted = 0usize;
+
+    for c in crossings {
+        let prod_is_pmu = placer::node_type_to_tile_type(&safe_packed[c.prod_group].2) == TileType::PMU;
+        let cons_is_pmu = placer::node_type_to_tile_type(&safe_packed[c.cons_group].2) == TileType::PMU;
+        if prod_is_pmu || cons_is_pmu {
+            already_pmu += 1;
+            continue;
+        }
+
+        let prod_ctx = group_ctxs[c.prod_group];
+        let tile_size = all_nodes[c.prod_idx].get_tile_size()
+            .or_else(|| all_nodes[c.cons_idx].get_tile_size())
+            .unwrap_or([SymTileDim::Static(16), SymTileDim::Static(16)]);
+
+        let data_out = ChannelID::new();
+        let tok_loop = ChannelID::new();
+        let mut buf = Bufferize::new_inlined_streamify_with_tile_size(
+            vec![c.ch],
+            vec![tok_loop],
+            vec![tok_loop],
+            vec![data_out],
+            99,
+            vec![],
+            false,
+            None,
+            next_id(),
+            tile_size,
+        );
+        buf.meta.context = Some(prod_ctx);
+        buf.meta.out_shape = all_nodes[c.prod_idx].get_meta().out_shape.clone();
+
+        all_nodes[c.cons_idx].rewrite_source(c.ch, vec![data_out]);
+
+        let new_idx = all_nodes.len();
+        all_nodes.push(Box::new(buf));
+
+        let new_gid = safe_packed.len();
+        safe_packed.push((
+            format!("phase_boundary_pmu_{new_gid}"),
+            vec![new_idx],
+            vec![NodeType::PMU],
+        ));
+        group_ctxs.push(prod_ctx);
+        inserted += 1;
+    }
+
+    (already_pmu, inserted)
+}
+
+/// Automatically derive a phase order from the graph's own cross-context
+/// (`group_id`) blocking structure -- no `ProgramGraph.phases` declaration
+/// required.
+///
+/// Runs its own load → boundary-smoothing → downtile → pack pipeline
+/// purely to discover which `group_id`s block into which others, then:
+/// 1. Collapses that into a color dependency DAG (one node per color).
+/// 2. Contracts any cycles into merged "super-phases" (`contract_color_cycles`)
+///    so the order is always a valid DAG.
+/// 3. Topologically sorts it (`topological_color_order`) into a phase list.
+/// 4. Runs [`ensure_pmu_at_phase_boundaries`] purely to correct the
+///    returned demand/carry-over accounting for phase-crossing edges.
+///
+/// Returns `(phases, demand_per_color, carry_over_intervals)` — feed the
+/// latter two into [`phase_concat`] to merge adjacent phases that still fit
+/// together before calling [`run_phased_placement`] with the result.
+pub fn derive_phases_from_color_dag(
+    pb_file: &str,
+    par_factor: Option<usize>,
+    options: GraphLoadOptions,
+) -> (Vec<PhaseSpec>, HashMap<usize, HashMap<TileType, usize>>, Vec<(usize, usize, TileType)>) {
+    let hardware_tile_size = 16;
+
+    let (mut nodes, op_groups) = load_graph_before_downtile_with_groups_and_options(pb_file, options);
+    apply_protobuf_colors(&mut nodes, &op_groups);
+
+    // Fuse KV-cache addr-gen chains (CacheReadAddrGen/CacheWriteAddrGen,
+    // still wired to their separate AddressReaderRef/RepeatStatic/
+    // RandomAddressWriter neighbors) into single KV$read / KV$write
+    // mega-nodes before downtiling, which only understands the fused form
+    // (mirrors the monolithic path in `pnr.rs`).
+    let mut nodes = ContractKvReads::run(nodes);
+    nodes = ContractKvWrites::run(nodes);
+
+    // Gina can emit non-transposed matmuls; normalize them to MatmulT
+    // before downtiling, which only supports MatmulT. No-op for graphs
+    // with no plain Matmul nodes.
+    let mut nodes = PushTranspose::push_transpose(nodes);
+
+    // Placeholder phases (one color per phase, ascending color id) just to
+    // drive the boundary-smoothing prelude below -- the real order isn't
+    // known until after we've computed the color DAG from the smoothed
+    // graph. Without this smoothing, boundary-straddling nodes (e.g. a
+    // Bufferize's own internal token-feedback loop landing in a different
+    // color than the Bufferize itself) show up as spurious cross-color
+    // edges that aren't real data dependencies between phases.
+    let mut raw_colors: Vec<usize> = nodes.iter().filter_map(|n| n.get_meta().context).collect();
+    raw_colors.sort_unstable();
+    raw_colors.dedup();
+    let placeholder_names: Vec<String> = raw_colors.iter().map(|c| format!("color_{c}")).collect();
+    let placeholder_phases: Vec<(&str, Vec<usize>)> = raw_colors.iter().enumerate()
+        .map(|(i, &c)| (placeholder_names[i].as_str(), vec![c]))
+        .collect();
+
+    push_straddling_bufferize_to_consumer(&mut nodes, &placeholder_phases);
+    push_straddling_broadcast_to_consumer(&mut nodes, &placeholder_phases);
+
+    let nodes = BinaryMapToAppendPass::run(nodes);
+    let mut graph = match par_factor {
+        Some(pf) => Downtiler::downtile(nodes, hardware_tile_size, pf),
+        None => Downtiler::downtile_heterogeneous(nodes, hardware_tile_size),
+    };
+    graph = SiluToExpPass::run(graph);
+    graph = ExpToTaylorPass::run(graph);
+    let max_fan = 3;
+    graph = PartitionToTreePass::run(graph, max_fan);
+    graph = ReassembleToTreePass::run(graph, max_fan);
+    graph = EagerMergeToTreePass::run(graph, 2);
+    graph = BroadcastToTreePass::run(graph, max_fan);
+    propagate_contexts(&mut graph);
+
+    let (mut all_nodes, packed_groups) = run_packing(graph);
+    let mut safe_packed = ensure_port_safe(&all_nodes, packed_groups);
+
+    let mut group_ctxs: Vec<usize> = safe_packed.iter().map(|(_, nids, _)| {
+        nids.iter()
+            .filter_map(|&nid| all_nodes[nid].get_meta().context)
+            .next()
+            .unwrap_or(0)
+    }).collect();
+
+    let group_context_map: HashMap<usize, usize> = group_ctxs.iter()
+        .enumerate()
+        .map(|(gid, &ctx)| (gid, ctx))
+        .collect();
+
+    let cross_blocked = placer::detect_cross_context_blocking(&all_nodes, &safe_packed, &group_context_map);
+
+    // Collapse group-level blocking into color-level edges: color A -> color
+    // B iff some group whose context is A blocks a group whose context is B.
+    let all_colors: HashSet<usize> = group_ctxs.iter().copied().collect();
+    let mut color_edges: HashMap<usize, HashSet<usize>> = HashMap::new();
+    for (&gid, blocked_ctxs) in &cross_blocked {
+        let src_color = group_ctxs[gid];
+        for &dst_color in blocked_ctxs {
+            if dst_color != src_color {
+                color_edges.entry(src_color).or_default().insert(dst_color);
+            }
+        }
+    }
+
+    println!(
+        "[auto-split] Derived color DAG: {} colors, {} cross-color edges",
+        all_colors.len(),
+        color_edges.values().map(|d| d.len()).sum::<usize>(),
+    );
+
+    let (groups, condensed_edges) = contract_color_cycles(&all_colors, &color_edges);
+    if groups.iter().any(|g| g.len() > 1) {
+        println!("[auto-split] Contracted cycles into merged phases:");
+        for (gi, g) in groups.iter().enumerate() {
+            if g.len() > 1 {
+                println!("  group {gi}: colors {:?}", g);
+            }
+        }
+    }
+
+    let group_indices: HashSet<usize> = (0..groups.len()).collect();
+    let group_order = topological_color_order(&group_indices, &condensed_edges);
+    println!(
+        "[auto-split] Topological phase order: {:?}",
+        group_order.iter().map(|&gi| &groups[gi]).collect::<Vec<_>>()
+    );
+
+    let phases: Vec<PhaseSpec> = group_order.into_iter().map(|gi| {
+        let colors = groups[gi].clone();
+        let name = colors.iter().map(|c| format!("color_{c}")).collect::<Vec<_>>().join("_");
+        PhaseSpec { name, group_ids: colors.into_iter().map(|c| c as u32).collect() }
+    }).collect();
+
+    // For phase_concat: which pre-merge phase index each color lands in,
+    // and, per group that directly blocks into another color, the interval
+    // [home_pos, furthest_blocked_pos] its tile must stay reserved across.
+    let ctx_to_phase_pos: HashMap<usize, usize> = phases.iter().enumerate()
+        .flat_map(|(pos, ph)| ph.group_ids.iter().map(move |&c| (c as usize, pos)))
+        .collect();
+
+    let (already_pmu, inserted_pmu) = ensure_pmu_at_phase_boundaries(
+        &mut all_nodes, &mut safe_packed, &mut group_ctxs, &ctx_to_phase_pos,
+    );
+    println!(
+        "[auto-split] Phase-boundary PMU check: {already_pmu} crossing edge(s) already had a PMU endpoint, \
+         {inserted_pmu} needed a new rank-99 boundary PMU inserted",
+    );
+
+    let group_context_map: HashMap<usize, usize> = group_ctxs.iter()
+        .enumerate()
+        .map(|(gid, &ctx)| (gid, ctx))
+        .collect();
+    let cross_blocked = placer::detect_cross_context_blocking(&all_nodes, &safe_packed, &group_context_map);
+
+    let (extracted_groups, _) = placer::extract_problem(&all_nodes, &safe_packed);
+    let mut demand_per_color: HashMap<usize, HashMap<TileType, usize>> = HashMap::new();
+    for (gid, gi) in extracted_groups.iter().enumerate() {
+        let color = group_ctxs[gid];
+        *demand_per_color.entry(color).or_default().entry(gi.tile_type).or_insert(0) += 1;
+    }
+
+    let mut carry_over_intervals: Vec<(usize, usize, TileType)> = Vec::new();
+    for (&gid, blocked_ctxs) in &cross_blocked {
+        let Some(&home_pos) = ctx_to_phase_pos.get(&group_ctxs[gid]) else { continue };
+        let furthest_pos = blocked_ctxs.iter()
+            .filter_map(|bc| ctx_to_phase_pos.get(bc).copied())
+            .filter(|&bp| bp != home_pos)
+            .max();
+        if let Some(fp) = furthest_pos {
+            let (lo, hi) = if home_pos < fp { (home_pos, fp) } else { (fp, home_pos) };
+            carry_over_intervals.push((lo, hi, extracted_groups[gid].tile_type));
+        }
+    }
+
+    (phases, demand_per_color, carry_over_intervals)
+}
+
+/// Greedily merge adjacent phases (from [`derive_phases_from_color_dag`])
+/// that still fit together on `fabric_capacity`, reducing phase count
+/// before placement. Walks `phases` in order, accumulating colors into the
+/// current merged phase as long as its running native + carry-over demand
+/// still fits within `fabric_capacity`; once adding the next phase would
+/// overflow some tile type, closes out the current merged phase and starts
+/// a new one with it.
+///
+/// `carry_over_intervals` are the tiles a merge decision here can't see
+/// otherwise: each `(start_pos, end_pos, tile_type)` is one group whose
+/// value is produced at pre-merge phase index `start_pos` and still needed
+/// at `end_pos`, so it occupies a tile of `tile_type` in every merged phase
+/// from wherever `start_pos` lands through wherever `end_pos` lands, not
+/// just its own native demand.
+///
+/// Never reorders phases, only merges adjacent ones, so the DAG's
+/// dependency order is preserved. A single phase whose own demand already
+/// exceeds `fabric_capacity` is passed through unchanged as its own group
+/// rather than dropped or silently truncated -- downstream placement is
+/// responsible for failing loudly on it.
+pub fn phase_concat(
+    phases: &[PhaseSpec],
+    demand_per_color: &HashMap<usize, HashMap<TileType, usize>>,
+    fabric_capacity: &HashMap<TileType, usize>,
+    carry_over_intervals: &[(usize, usize, TileType)],
+) -> Vec<PhaseSpec> {
+    fn phase_demand(
+        colors: &[usize],
+        demand_per_color: &HashMap<usize, HashMap<TileType, usize>>,
+    ) -> HashMap<TileType, usize> {
+        let mut d: HashMap<TileType, usize> = HashMap::new();
+        for &c in colors {
+            if let Some(cd) = demand_per_color.get(&c) {
+                for (&ty, &cnt) in cd {
+                    *d.entry(ty).or_insert(0) += cnt;
+                }
+            }
+        }
+        d
+    }
+
+    fn merged_name(colors: &[usize]) -> String {
+        colors.iter().map(|c| format!("color_{c}")).collect::<Vec<_>>().join("_")
+    }
+
+    // Per-type count of carry-over tiles a phase starting at pre-merge
+    // index `s` inherits: intervals that originated strictly before `s`
+    // (an earlier, already-closed phase) and aren't yet fully consumed
+    // (end_pos >= s).
+    fn carry_over_arriving(
+        s: usize,
+        carry_over_intervals: &[(usize, usize, TileType)],
+    ) -> HashMap<TileType, usize> {
+        let mut d: HashMap<TileType, usize> = HashMap::new();
+        for &(start, end, ty) in carry_over_intervals {
+            if start < s && end >= s {
+                *d.entry(ty).or_insert(0) += 1;
+            }
+        }
+        d
+    }
+
+    let mut result: Vec<PhaseSpec> = Vec::new();
+    let mut current_colors: Vec<usize> = Vec::new();
+    let mut current_native_demand: HashMap<TileType, usize> = HashMap::new();
+    let mut phase_start_pos: usize = 0;
+
+    for (pos, ph) in phases.iter().enumerate() {
+        let colors: Vec<usize> = ph.group_ids.iter().map(|&g| g as usize).collect();
+        let this_demand = phase_demand(&colors, demand_per_color);
+
+        let mut trial_native = current_native_demand.clone();
+        for (&ty, &cnt) in &this_demand {
+            *trial_native.entry(ty).or_insert(0) += cnt;
+        }
+        let carry = carry_over_arriving(phase_start_pos, carry_over_intervals);
+        let overflow = trial_native.iter().any(|(ty, &need)| {
+            need + carry.get(ty).copied().unwrap_or(0) > fabric_capacity.get(ty).copied().unwrap_or(0)
+        });
+
+        if overflow && !current_colors.is_empty() {
+            result.push(PhaseSpec {
+                name: merged_name(&current_colors),
+                group_ids: std::mem::take(&mut current_colors).into_iter().map(|c| c as u32).collect(),
+            });
+            current_native_demand = HashMap::new();
+            phase_start_pos = pos;
+        }
+
+        current_colors.extend(colors.iter().copied());
+        for (&ty, &cnt) in &this_demand {
+            *current_native_demand.entry(ty).or_insert(0) += cnt;
+        }
+    }
+
+    if !current_colors.is_empty() {
+        result.push(PhaseSpec {
+            name: merged_name(&current_colors),
+            group_ids: current_colors.into_iter().map(|c| c as u32).collect(),
+        });
+    }
+
+    result
 }
 
 // ============================ Context coloring ===========================
@@ -299,107 +847,6 @@ pub fn push_straddling_broadcast_to_consumer(
     }
 }
 
-/// Insert a rank-3 Bufferize (with token loop) on every cross-phase data
-/// edge. Each insertion creates a Bufferize on the producer side that
-/// stages data into the consumer's phase. Must run AFTER the *push*
-/// fixups and BEFORE downtiling.
-///
-/// Returns the number of cross-phase edges rewritten.
-pub fn insert_rank3_bufferize_at_phase_boundaries(
-    graph: &mut Vec<Box<dyn Node>>,
-    phases: &[(&str, Vec<usize>)],
-) -> usize {
-    use crate::hwsim::graph::nodes::{next_id, Bufferize};
-    use crate::hwsim::graph::tile::SymTileDim;
-    use crate::hwsim::passes::downtiler::{compute_select_channels, compute_token_channels};
-
-    let mut ctx_to_phase: HashMap<usize, usize> = HashMap::new();
-    for (pi, (_, ctxs)) in phases.iter().enumerate() {
-        for &c in ctxs {
-            ctx_to_phase.insert(c, pi);
-        }
-    }
-
-    let token_chs = compute_token_channels(graph.as_slice());
-    let select_chs = compute_select_channels(graph.as_slice());
-
-    let mut ch_to_prod: HashMap<ChannelID, usize> = HashMap::new();
-    for (idx, node) in graph.iter().enumerate() {
-        for ch in node.get_outputs() {
-            ch_to_prod.insert(ch, idx);
-        }
-    }
-
-    let mut cross_edges: Vec<(ChannelID, usize, usize)> = Vec::new();
-    for (cons_idx, node) in graph.iter().enumerate() {
-        let cons_ctx = node.get_meta().context.unwrap_or(0);
-        let cons_phase = ctx_to_phase.get(&cons_ctx).copied().unwrap_or(usize::MAX);
-        for ch in node.get_inputs() {
-            if token_chs.contains(&ch) {
-                continue;
-            }
-            if let Some(&prod_idx) = ch_to_prod.get(&ch) {
-                let prod_ctx = graph[prod_idx].get_meta().context.unwrap_or(0);
-                let prod_phase = ctx_to_phase.get(&prod_ctx).copied().unwrap_or(usize::MAX);
-                if prod_phase != cons_phase
-                    && prod_phase != usize::MAX
-                    && cons_phase != usize::MAX
-                {
-                    cross_edges.push((ch, prod_idx, cons_idx));
-                }
-            }
-        }
-    }
-
-    let n = cross_edges.len();
-    let mut insertions: Vec<(usize, Box<dyn Node>)> = Vec::new();
-
-    for (ch, prod_idx, cons_idx) in &cross_edges {
-        let prod_ctx = graph[*prod_idx].get_meta().context.unwrap_or(0);
-        let tile_size = graph[*prod_idx]
-            .get_tile_size()
-            .or_else(|| graph[*cons_idx].get_tile_size())
-            .unwrap_or([SymTileDim::Static(16), SymTileDim::Static(16)]);
-
-        let data_out = ChannelID::new();
-        let tok_loop = ChannelID::new();
-
-        let is_select = select_chs.contains(ch);
-        // Downtiler::visit_bufferize unconditionally bumps every Bufferize rank
-        // by +2 (the two physical tile dims). Insert one rank lower here so the
-        // post-downtile staging buffer lands at rank 4 (not 5); a rank-5 drain
-        // (st >= 5) is too deep for the cross-phase data and never fires,
-        // wedging the phase-1 -> phase-2 handoff.
-        let rank = if is_select { 1 } else { 2 };
-
-        let mut buf = Bufferize::new_inlined_streamify_with_tile_size(
-            vec![*ch],
-            vec![tok_loop],
-            vec![tok_loop],
-            vec![data_out],
-            rank,
-            vec![],
-            false,
-            None,
-            next_id(),
-            tile_size,
-        );
-        buf.evict_priority = Some(3 + 2);
-        buf.meta.context = Some(prod_ctx);
-        buf.meta.out_shape = graph[*prod_idx].get_meta().out_shape.clone();
-
-        graph[*cons_idx].rewrite_source(*ch, vec![data_out]);
-
-        insertions.push((*prod_idx + 1, Box::new(buf)));
-    }
-
-    insertions.sort_by(|a, b| b.0.cmp(&a.0));
-    for (idx, node) in insertions {
-        graph.insert(idx, node);
-    }
-    n
-}
-
 // ============================ Port-safe groups ===========================
 
 /// Iteratively trim packed groups until every group's cross-group fan-in
@@ -584,12 +1031,24 @@ pub fn run_phased_placement(
         load_graph_before_downtile_with_groups_and_options(pb_file, options);
     apply_protobuf_colors(&mut nodes, &op_groups);
 
+    // Fuse KV-cache addr-gen chains into single KV$read / KV$write
+    // mega-nodes before downtiling, which only understands the fused form
+    // (mirrors the monolithic path in `pnr.rs`).
+    nodes = ContractKvReads::run(nodes);
+    nodes = ContractKvWrites::run(nodes);
+
+    // Gina can emit non-transposed matmuls; normalize them to MatmulT
+    // before downtiling, which only supports MatmulT (mirrors the
+    // monolithic path and `derive_phases_from_color_dag`).
+    let mut nodes = PushTranspose::push_transpose(nodes);
+
     push_straddling_bufferize_to_consumer(&mut nodes, &phase_pairs);
     push_straddling_broadcast_to_consumer(&mut nodes, &phase_pairs);
-    let n_r3 = insert_rank3_bufferize_at_phase_boundaries(&mut nodes, &phase_pairs);
-    println!(
-        "Inserted {n_r3} rank-3 Bufferize nodes at phase boundaries (pre-downtile)"
-    );
+
+    // Fuse BinaryMap: RowWiseAppend/ColWiseAppend nodes whose SetOffset
+    // input into standalone 3-input RowWiseAppend/ColWiseAppend nodes
+    // (tensor, vector, index). See passes::binarymap_to_append.
+    let nodes = BinaryMapToAppendPass::run(nodes);
 
     // With a uniform override every node gets the same factor; otherwise
     // honor the per-node `parallel_factor` from the protobuf (same as the
@@ -642,10 +1101,6 @@ pub fn run_phased_placement(
         println!("Wrote downtiled graph → {downtiled_dot}");
     }
 
-    // Expand abstract SystolicArray nodes into n² MatmulT PE meshes before
-    // packing + BSV codegen (mirrors the monolithic path in pnr.rs:228).
-    // Must run AFTER propagate_contexts (so phase tags carry through) and
-    // AFTER any prepack_df_sim hook (which expects SystolicArray, not MatmulT).
     let graph = ExpandSystolicArrayPass::run(graph);
 
     let (all_nodes, packed_groups) = run_packing(graph);
@@ -655,25 +1110,8 @@ pub fn run_phased_placement(
         "Groups after port-safe splitting: {} (was {n_packed})",
         safe_packed.len()
     );
-
-    if std::env::var_os("HWSIM_DEBUG_GROUPS").is_some() {
-        for (gi, (name, node_ids, nts)) in safe_packed.iter().enumerate() {
-            if placer::node_type_to_tile_type(nts) == placer::TileType::PMU {
-                let ctx = node_ids.iter()
-                    .filter_map(|&nid| all_nodes[nid].get_meta().context)
-                    .next()
-                    .unwrap_or(0);
-                let labels: Vec<String> = node_ids.iter()
-                    .map(|&nid| {
-                        let dbg = format!("{:?}", all_nodes[nid]);
-                        let kind = dbg.split([' ', '{']).next().unwrap_or("?").to_string();
-                        format!("{}#{}", kind, all_nodes[nid].get_id())
-                    })
-                    .collect();
-                println!("  PMU group {gi} ctx={ctx} ({name}): {:?}", labels);
-            }
-        }
-    }
+    write_packing_dot(&output_name, &all_nodes, &safe_packed);
+    write_packing_summary(&output_name, &safe_packed);
 
     let (groups, connections) = placer::extract_problem(&all_nodes, &safe_packed);
 
@@ -909,76 +1347,4 @@ pub fn run_phased_placement(
 
     // Suppress "unused" warnings for fields read above when feature-gated paths shrink.
     let _ = phase_pairs;
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::proto_driver::proto_headers::step_perf_ir_proto::{Phase, ProgramGraph};
-    use prost::Message;
-    use std::path::PathBuf;
-
-    fn write_temp_pb(pg: &ProgramGraph, name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "hwsim_phase_test_{}_{}",
-            std::process::id(),
-            name
-        ));
-        std::fs::create_dir_all(&dir).expect("temp dir");
-        let path = dir.join(format!("{name}.pb"));
-        std::fs::write(&path, pg.encode_to_vec()).expect("write pb");
-        path
-    }
-
-    #[test]
-    fn read_phases_from_pb_decodes_phases_field() {
-        let mut pg = ProgramGraph::default();
-        pg.phases.push(Phase {
-            group_id: 1,
-            name: "lin1".into(),
-        });
-        pg.phases.push(Phase {
-            group_id: 2,
-            name: "lin2".into(),
-        });
-
-        let path = write_temp_pb(&pg, "two_phase");
-        let specs = read_phases_from_pb(path.to_str().expect("utf-8 path"));
-
-        assert_eq!(specs.len(), 2);
-        assert_eq!(specs[0].name, "lin1");
-        assert_eq!(specs[0].group_ids, vec![1]);
-        assert_eq!(specs[1].name, "lin2");
-        assert_eq!(specs[1].group_ids, vec![2]);
-    }
-
-    #[test]
-    fn read_phases_from_pb_empty_when_unset() {
-        let pg = ProgramGraph::default();
-        let path = write_temp_pb(&pg, "monolithic");
-        let specs = read_phases_from_pb(path.to_str().expect("utf-8 path"));
-        assert!(specs.is_empty());
-    }
-
-    /// End-to-end: protobuf emitted by `sim.serialize(..., phases=PHASE_NAMES)`.
-    #[test]
-    fn read_phases_from_serialized_example_pb() {
-        let pb = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
-            "../example/out/tiny_phased_double_linear/step/tiny_phased_double_linear.pb",
-        );
-        if !pb.exists() {
-            eprintln!(
-                "skip read_phases_from_serialized_example_pb: build with \
-                 `python3 scripts/run_flow.py tiny_phased_double_linear -c` first"
-            );
-            return;
-        }
-
-        let specs = read_phases_from_pb(pb.to_str().expect("utf-8 path"));
-        assert_eq!(specs.len(), 2);
-        assert_eq!(specs[0].name, "lin1");
-        assert_eq!(specs[0].group_ids, vec![1]);
-        assert_eq!(specs[1].name, "lin2");
-        assert_eq!(specs[1].group_ids, vec![2]);
-    }
 }

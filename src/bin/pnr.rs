@@ -29,8 +29,8 @@ use hwsim::hwsim::passes::{
     throughput_ilses::ThroughputIsles,
 };
 use hwsim::phased_pnr::{
-    apply_protobuf_colors, ensure_port_safe, propagate_contexts, read_phases_from_pb,
-    run_phased_placement,
+    apply_protobuf_colors, derive_phases_from_color_dag, ensure_port_safe, phase_concat,
+    propagate_contexts, read_phases_from_pb, run_phased_placement,
 };
 use hwsim::simple_step_perf_parser::{
     load_graph_before_downtile_with_groups_and_options, run_bluespec_codegen, run_packing,
@@ -264,7 +264,50 @@ fn run_pipeline(
                     "FabricCapacityCheck FAILED: {} tile-type shortage(s) on default_fabric()",
                     report.shortages.len()
                 );
-                process::exit(1);
+
+                // Auto-split fallback: only when the program didn't already
+                // declare ProgramGraph.phases (those express deliberate
+                // intent and are handled by the phased branch above), and
+                // not for --dfsim-only (intentionally always runs the
+                // unified single-phase graph regardless of phase splits).
+                // --check-fabric-only DOES fall through here: the capacity
+                // check just above only proved the graph doesn't fit as one
+                // *unsplit* phase, which says nothing about whether the
+                // auto-derived (folded) phases fit -- that's the check that
+                // actually matters, and run_phased_placement performs it
+                // per-phase before stopping early on --check-fabric-only
+                // (see its own `if check_fabric_only { return; }`), so this
+                // reports the real, folded-graph answer instead of the
+                // structurally-guaranteed-to-fail monolithic one.
+                if dfsim_only || !phases.is_empty() {
+                    process::exit(1);
+                }
+
+                println!(
+                    "\n[pnr] No ProgramGraph.phases declared and the graph doesn't fit \
+                     default_fabric() as one phase: falling back to automatic phase \
+                     splitting from the graph's own cross-context dependency DAG ..."
+                );
+                let (derived_phases, demand_per_color, carry_over) =
+                    derive_phases_from_color_dag(pb_file, par_factor, GraphLoadOptions::default());
+                let fabric_capacity = fabric_ref.type_counts();
+                let merged_phases =
+                    phase_concat(&derived_phases, &demand_per_color, &fabric_capacity, &carry_over);
+                println!(
+                    "[pnr] auto-split into {} phase(s) (from {} raw color(s))",
+                    merged_phases.len(),
+                    derived_phases.len(),
+                );
+                run_phased_placement(
+                    pb_file,
+                    par_factor,
+                    &merged_phases,
+                    GraphLoadOptions::default(),
+                    out_dir,
+                    check_fabric_only,
+                    skip_fabric_capacity_check,
+                );
+                return;
             }
         }
     }
