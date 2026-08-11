@@ -163,7 +163,7 @@ typedef struct {
     Location location;
 } TargetLoc deriving (Bits, Eq, FShow);
 
-typedef 80 MAX_STREAM_IDS_PER_TYPE;
+typedef 105 MAX_STREAM_IDS_PER_TYPE;
 
 typedef OFFCHIP_FRPS_C    OFFCHIP_FRPS;
 typedef OFFCHIP_SETS_C    OFFCHIP_SETS;
