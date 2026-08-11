@@ -4,11 +4,11 @@ import HandshakeTypes::*;
 import Parameters::*;
 
 
-typedef TMul#(3, GRID_N) NUM_IO;
-typedef TMul#(GRID_N, GRID_N) NUM_CU;
+typedef 1 NUM_IO;
+typedef 1 NUM_CU;
 typedef 0 NUM_MU;
 typedef NUM_CU NUM_MMU;
-typedef TMul#(NUM_PMUS_X, NUM_PMUS_Y) NUM_PMU;
+typedef 1 NUM_PMU;
 // Off-chip bandwidth (credits): tune refill + bucket caps; SMU batching via burst/tile costs.
 typedef TAdd#(NUM_IO, NUM_PMU) OFFCHIP_CREDIT_CLIENTS;
 typedef 2 OFFCHIP_READ_REFILL_PER_CYCLE;
@@ -32,7 +32,7 @@ typedef TMul#(NUM_COMPUTE_TYPES, MAX_STREAM_IDS_PER_TYPE) NUM_INSTRUCTIONS;  // 
 typedef TMul#(NUM_COMPUTE_TYPES, MAX_STREAM_IDS_PER_TYPE) NUM_ENTRIES;  // Preemption table entries (should be >= 5 * MAX_STREAM_IDS_PER_TYPE)
 
 // Grid scale and per-resource coordinates (shared by ModernHeteroSystem and SchedulerImport synthesize wrappers)
-Integer n = valueOf(GRID_N);
+Integer n = valueOf(4);
 
 function XLoc io_x(UInt#(TLog#(NUM_IO)) i);
     if (i < fromInteger(n)) return extend(i) + extend(i) + 1;
@@ -66,10 +66,10 @@ function XLoc cu_x(UInt#(TLog#(NUM_CU)) i); XLoc r = extend(i) % fromInteger(n);
 function YLoc cu_y(UInt#(TLog#(NUM_CU)) i); YLoc q = extend(i) / fromInteger(n); return q + q + 2; endfunction
 
 // id → coords
-function Tuple2#(XLoc, YLoc) io_id_to_coords(UInt#(TLog#(NUM_IO)) i)  = tuple2(to_xloc(io_x(i)),   to_yloc(io_y(i)));
-function Tuple2#(XLoc, YLoc) cu_id_to_coords(UInt#(TLog#(NUM_CU)) i)  = tuple2(to_xloc(cu_x(i)),   to_yloc(cu_y(i)));
-function Tuple2#(XLoc, YLoc) mmu_id_to_coords(UInt#(TLog#(NUM_MMU)) i) = tuple2(to_xloc(mmu_x(i)),  to_yloc(mmu_y(i)));
-function Tuple2#(XLoc, YLoc) pmu_id_to_coords(UInt#(TLog#(NUM_PMU)) i) = tuple2(to_xloc(pmu_gx(i)), to_yloc(pmu_gy(i)));
+function Tuple2#(XLoc, YLoc) io_id_to_coords(UInt#(TLog#(NUM_IO)) i)  =  tuple2(0, 0);
+function Tuple2#(XLoc, YLoc) cu_id_to_coords(UInt#(TLog#(NUM_CU)) i)  =  tuple2(0, 0);
+function Tuple2#(XLoc, YLoc) mmu_id_to_coords(UInt#(TLog#(NUM_MMU)) i) = tuple2(0, 0);
+function Tuple2#(XLoc, YLoc) pmu_id_to_coords(UInt#(TLog#(NUM_PMU)) i) = tuple2(0, 0);
 
 // coords → id (inverses of the _x/_y functions; arguments are raw grid coordinates)
 function UInt#(TLog#(NUM_IO)) io_coords_to_id(Location l);

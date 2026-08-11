@@ -38,7 +38,7 @@ interface ReconfigurableIO_3META;
     interface Vector#(NUM_PORTS, SendCommit#(DataWithPTarget)) sends;
     interface Vector#(NUM_PORTS, GetPortResponse) get_port_responses;
     interface Vector#(NUM_PORTS, PublicOutputHandshake) public_output_handshakes;
-    interface FIFOF#(Bool) done;
+
     (* always_ready *)
     method Bool offchip_read_credit_wanted();
     (* always_ready *)
@@ -53,6 +53,9 @@ endinterface
 
 (* synthesize *)
 module mkReconfigurableIO_3META#(Location location)(ReconfigurableIO_3META);
+
+    let scheduler <- mkIOScheduler(location);
+
 
     Wire#(Bool) oc_rd_grant_w <- mkDWire(False);
     Wire#(Bool) oc_wr_grant_w <- mkDWire(False);
@@ -143,7 +146,7 @@ module mkReconfigurableIO_3META#(Location location)(ReconfigurableIO_3META);
         && mu1.all_outputs_end_token_dequeued()
         && mu2.all_outputs_end_token_dequeued()
         && mu3.all_outputs_end_token_dequeued());
-        done_fifo.enq(True);
+        scheduler.done();
         done_sent <= True;
     endrule
 
@@ -178,7 +181,7 @@ module mkReconfigurableIO_3META#(Location location)(ReconfigurableIO_3META);
         endcase
     endfunction
 
-(* preempts = "intercept_config_port0, (attach_out, accept_deq)" *)
+    (* preempts = "intercept_config_port0, (attach_out, accept_deq)" *)
     rule intercept_config_port0 (is_configuration(frominterconnect_fifof[0].fifof.first));
         let raw = frominterconnect_fifof[0].fifof.first;
         frominterconnect_fifof[0].fifof.deq;
@@ -313,5 +316,4 @@ module mkReconfigurableIO_3META#(Location location)(ReconfigurableIO_3META);
     interface sends = map(get_send, output_handshakes);
     interface get_port_responses = genWith(mkGetPortResponse);
     interface public_output_handshakes = map(get_public_output_handshake, output_handshakes);
-    interface done = done_fifo;
 endmodule
