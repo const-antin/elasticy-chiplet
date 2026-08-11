@@ -33,3 +33,4 @@ verilog_RTL_*/
 obj_dir_*/
 instructions.hex
 verilog_RTL/
+*.hex
