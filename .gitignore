@@ -2,6 +2,7 @@ example/out/
 __pycache__/
 *.pyc
 .venv/
+.worktrees/
 
 # macOS / Windows junk
 .DS_Store
