@@ -16,6 +16,7 @@ use hwsim::hwsim::passes::{
     broadcast_to_tree::BroadcastToTreePass,
     downtiler::Downtiler,
     eager_merge_to_tree::EagerMergeToTreePass,
+    eliminate_singleton_broadcast::EliminateSingletonBroadcastPass,
     exp_silu_pass::SiluToExpPass,
     exp_taylor_pass::ExpToTaylorPass,
     expand_systolic_array::ExpandSystolicArrayPass,
@@ -221,6 +222,13 @@ fn run_pipeline(
     graph = ReassembleToTreePass::run(graph, max_fan);
     graph = EagerMergeToTreePass::run(graph, 2);
     graph = BroadcastToTreePass::run(graph, max_fan);
+    // Broadcast fan-out can end up with <= 1 live consumer after the tree
+    // passes above (e.g. a branch that dead-ends). A Broadcast with one
+    // output is a no-op passthrough that still costs a real tile and an
+    // extra hop on hardware (mkBroadcast waits for ALL active ports before
+    // accepting new input), so collapse those away. Runs last among the
+    // Broadcast-shaping passes so it sees final liveness.
+    graph = EliminateSingletonBroadcastPass::run(graph);
     // BFS-propagate `meta.context` from protobuf-coloured nodes to nodes
     // synthesized by downtile / tree passes so `dfsim_graph.json` carries
     // a per-node phase tag.

@@ -8,6 +8,7 @@ pub mod contract_experts;
 pub mod downtiler;
 pub mod flexible_downtiler;
 pub mod eliminate_promote_flatmap;
+pub mod eliminate_singleton_broadcast;
 pub mod eliminate_streamify;
 pub mod eliminate_views;
 pub mod eliminate_zip;

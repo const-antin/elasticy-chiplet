@@ -29,6 +29,7 @@ use crate::hwsim::passes::{
     broadcast_to_tree::BroadcastToTreePass,
     downtiler::Downtiler,
     eager_merge_to_tree::EagerMergeToTreePass,
+    eliminate_singleton_broadcast::EliminateSingletonBroadcastPass,
     exp_silu_pass::SiluToExpPass,
     exp_taylor_pass::ExpToTaylorPass,
     expand_systolic_array::ExpandSystolicArrayPass,
@@ -606,6 +607,12 @@ pub fn run_phased_placement(
     graph = ReassembleToTreePass::run(graph, max_fan);
     graph = EagerMergeToTreePass::run(graph, 2);
     graph = BroadcastToTreePass::run(graph, max_fan);
+    // See the identical call in `bin/pnr.rs`'s monolithic path: a Broadcast
+    // that ends up with <= 1 live consumer after the tree passes above is
+    // pure overhead on real hardware (mkBroadcast waits for ALL active
+    // ports before accepting new input) for zero semantic benefit, so
+    // collapse it and rewire its sole consumer straight to the producer.
+    graph = EliminateSingletonBroadcastPass::run(graph);
 
     propagate_contexts(&mut graph);
     println!("Post-passes: {} nodes", graph.len());
