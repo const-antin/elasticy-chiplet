@@ -17,6 +17,7 @@
 - File path: `{out_dir}/graph_groups_by_phase.dot` (i.e. `{output_name}_groups_by_phase.dot`, matching the existing `write_packing_dot`/`write_packing_summary` naming convention in the same function).
 - No change to the monolithic (non-phased) path in `hwsim/src/bin/pnr.rs`.
 - **`hwsim` is a git submodule with pre-existing, unrelated uncommitted work** (a separate `feature/dfsim-operator-port` WIP touching `src/pb_pnr.rs`, `src/hwsim/passes/packed_packing.rs`, `src/bin/pnr.rs`, and other files). Every commit in this plan is made **inside the hwsim repo** (`git -C hwsim ...`), staging **only the exact file(s) this task modifies** — never `git add hwsim` from the outer repo (wrong semantics for a submodule — stages a gitlink pointer, not file contents) and never `git add -A` / `git add .` inside hwsim (sweeps the unrelated WIP into the commit). Do not touch, stage, or commit any hwsim file this plan doesn't name.
+- **`cargo test` (the full, unfiltered suite) is already broken on this baseline, before any change in this plan.** Confirmed by running it prior to Task 1: it aborts with `SIGABRT` (`error: test failed ... signal: 6`) partway through and never reaches a `test result:` summary line, and several tests fail even before the abort — including 4 pre-existing failures already inside `hwsim::passes::placer::tests` (`test_realistic_mixtral_placement`, `test_multi_cluster_shared_groups`, `test_co_optimize_mixtral`, `test_synthetic_placement`; `test_4x4_linear_chain` passes) — all unrelated to this feature (part of the `feature/dfsim-operator-port` WIP). **Never use the full `cargo test` suite to judge this plan's correctness.** Use targeted filters instead (`cargo test <substring>`), which run deterministically and are unaffected by the unrelated abort: `test_write_group_phase_dot_colors_by_phase` for Task 1's new test, and `phased_pnr::tests::` for Task 2 (3 pre-existing tests there, all passing at baseline: `read_phases_from_pb_decodes_phases_field`, `read_phases_from_pb_empty_when_unset`, `read_phases_from_serialized_example_pb`).
 
 ---
 
@@ -272,10 +273,15 @@ Immediately after it (still before the following `let mut blocked_in_phase: Hash
 Run: `(cd hwsim && cargo build --bin pnr 2>&1 | tail -40)`
 Expected: builds cleanly (no errors, warnings only if any pre-existing).
 
-- [ ] **Step 3: Run the full test suite for regressions**
+- [ ] **Step 3: Run targeted tests for regressions**
 
-Run: `(cd hwsim && cargo test 2>&1 | tail -60)`
-Expected: all tests pass (including the new `test_write_group_phase_dot_colors_by_phase` from Task 1); no pre-existing test starts failing.
+Do **not** run the bare, unfiltered `cargo test` — see Global Constraints: it already aborts with `SIGABRT` on this baseline for reasons unrelated to this change, and never reaches a `test result:` summary. Instead run the two targeted filters that matter for this task:
+
+Run: `(cd hwsim && cargo test phased_pnr::tests:: 2>&1 | tail -30)`
+Expected: `read_phases_from_pb_decodes_phases_field`, `read_phases_from_pb_empty_when_unset`, `read_phases_from_serialized_example_pb` all pass (these predate this task and don't exercise `run_phased_placement`, so they should be unaffected — this just confirms the module still compiles and nothing else in it broke).
+
+Run: `(cd hwsim && cargo test test_write_group_phase_dot_colors_by_phase 2>&1 | tail -20)`
+Expected: still passes (confirms Task 1's function/test are unaffected by this task's wiring change).
 
 - [ ] **Step 4: Run the actual pipeline end-to-end**
 
