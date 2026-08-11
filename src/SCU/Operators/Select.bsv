@@ -135,9 +135,30 @@ module mkSelect#(
     Wire#(Maybe#(ChannelMessage)) output_message <- mkDWire(tagged Invalid);
     Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, True);
 
-    Wire#(Bool) may_dequeue_trigger <- mkDWire(False);
-    Wire#(Bool) may_dequeue_ctr_max <- mkDWire(False);
-    Wire#(Bool) may_dequeue_feedback <- mkDWire(False);
+    // Staged by `compute` when it wants to consume trigger/ctr_max/feedback
+    // for a step that ALSO produces real output -- committed to an actual
+    // upstream dequeue only from `ack()`, once the corresponding output has
+    // genuinely been accepted downstream. Fixes a race where `compute`
+    // used to dequeue its input in the same cycle it merely STAGED its
+    // output (output_message, a DWire), with no way to know whether the
+    // downstream FIFO could actually take that output this same cycle: if
+    // it couldn't (ordinary transient backpressure), the staged output
+    // was silently lost the very next cycle while the input that produced
+    // it was already gone -- wedging the whole invocation forever, since
+    // nothing else can ever re-supply that exact input. Holding the input
+    // queued until its output is confirmed taken (matching Broadcast's
+    // and TakeLast's own pattern) means `compute` just recomputes the
+    // identical output from the still-queued input every cycle until
+    // accepted, instead of losing it.
+    Wire#(Bool) next_may_dequeue_trigger <- mkDWire(False);
+    Wire#(Bool) next_may_dequeue_ctr_max <- mkDWire(False);
+    Wire#(Bool) next_may_dequeue_feedback <- mkDWire(False);
+    Wire#(Bool) ack_may_dequeue_trigger <- mkDWire(False);
+    Wire#(Bool) ack_may_dequeue_ctr_max <- mkDWire(False);
+    Wire#(Bool) ack_may_dequeue_feedback <- mkDWire(False);
+    // AwaitingDiscard's feedback dequeue produces no output at all, so
+    // there is no ack() to hang it off -- it stays direct, as before.
+    Wire#(Bool) may_dequeue_feedback_discard <- mkDWire(False);
 
     // Separate rule (not `compute`) so this only ever touches phase's
     // write port -- same reasoning as elsewhere in this file: the
@@ -148,9 +169,33 @@ module mkSelect#(
         phase[1] <= ReadyForTrigger;
     endrule
 
+    // Debug-only: fires on EVERY set_new_config call (even ones that keep
+    // the same config), independent of the compute rule's own guard --
+    // lets a real fabric run reveal a reconfiguration nobody expected.
+    rule monitor_reconfig if (reconfiguring);
+        `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d] set_new_config called: configured_was=", $time, fshow(configured), " cur_idx_was=%0d phase_was=", cur_idx[0], fshow(phase[0]), " truly_done_was=%b", truly_done[0]));
+    endrule
+
+    // Debug-only: change-detected (not per-cycle) so a "hold and retry"
+    // step re-firing for many cycles while waiting on backpressure doesn't
+    // flood the log -- only the transitions are interesting. Reads only
+    // registers (cur_idx, phase, truly_done), never feedback_message --
+    // that wire must stay read ONLY inside the branch that already
+    // legitimately conditions on it (below), since an unconditional read
+    // of an mkWire imposes an implicit "written this cycle" condition on
+    // the WHOLE rule, which would silently block step 0 (which never
+    // touches feedback) and AwaitingDiscard from ever firing.
+    Reg#(UInt#(16)) rg_last_logged_i <- mkReg(65535);
+    Reg#(SelectPhase) rg_last_logged_phase <- mkReg(ReadyForTrigger);
+
     rule compute if (!reconfiguring &&& configured == CONFIGURED
                      &&& (!truly_done[0] || phase[0] == AwaitingDiscard));
         UInt#(16) i = cur_idx[0];
+        if (i != rg_last_logged_i || phase[0] != rg_last_logged_phase) begin
+            `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d] compute fired: i=%0d phase=", $time, i, fshow(phase[0]), " truly_done=%b", truly_done[0]));
+            rg_last_logged_i <= i;
+            rg_last_logged_phase <= phase[0];
+        end
 
         GlobalPortID gen_id = isValid(my_id) ? my_id.Valid :
             GlobalPortID{sid: StreamID{id: 0, compute_type: ComputeType_MU}, pid: 0};
@@ -162,7 +207,7 @@ module mkSelect#(
             // invocation's trigger. No output; cur_idx stays at 0.
             if (feedback_message.body matches tagged Tag_Inner .*) begin
                 `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d] AwaitingDiscard: feedback present, discarding", $time));
-                may_dequeue_feedback <= True;
+                may_dequeue_feedback_discard <= True;
                 discard_committed.send();
             end else begin
                 `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d] AwaitingDiscard: feedback NOT present this cycle", $time));
@@ -182,8 +227,8 @@ module mkSelect#(
                 if (ctr_max_data matches tagged Tag_Tile .ctr_max_tile) begin
                     UInt#(16) mx = unpack(truncate(ctr_max_tile));
                     Bool is_last_step = (i + 1 == mx);
-                    may_dequeue_trigger <= True;
-                    may_dequeue_ctr_max <= True;
+                    next_may_dequeue_trigger <= True;
+                    next_may_dequeue_ctr_max <= True;
                     EndToken out_end = is_last_step ? trig_et : 0; // only matters if mx==1
                     output_message <= tagged Valid ChannelMessage {
                         body: tagged Tag_Inner tuple4(tagged Tag_Tile init_data, init_st, out_end, init_t_st),
@@ -206,7 +251,7 @@ module mkSelect#(
             Bool is_last_step = (i + 1 == mx);
             if (feedback_message.body matches tagged Tag_Inner .inner_tuple) begin
                 let {inner_data, fb_st, fb_et_unused, fb_t_st} = inner_tuple;
-                may_dequeue_feedback <= True;
+                next_may_dequeue_feedback <= True;
                 EndToken out_end = is_last_step ? captured_trigger_et[0] : 0;
                 output_message <= tagged Valid ChannelMessage {
                     body: tagged Tag_Inner tuple4(inner_data, fb_st, out_end, fb_t_st),
@@ -234,7 +279,7 @@ module mkSelect#(
             trigger_message <= unpack(msg_bits);
         endmethod
         method Bool accept();
-            return may_dequeue_trigger;
+            return ack_may_dequeue_trigger;
         endmethod
     endinterface
 
@@ -243,7 +288,7 @@ module mkSelect#(
             ctr_max_message <= unpack(msg_bits);
         endmethod
         method Bool accept();
-            return may_dequeue_ctr_max;
+            return ack_may_dequeue_ctr_max;
         endmethod
     endinterface
 
@@ -252,7 +297,7 @@ module mkSelect#(
             feedback_message <= unpack(msg_bits);
         endmethod
         method Bool accept();
-            return may_dequeue_feedback;
+            return ack_may_dequeue_feedback || may_dequeue_feedback_discard;
         endmethod
     endinterface
 
@@ -264,6 +309,9 @@ module mkSelect#(
             captured_trigger_et[1] <= next_captured_et;
             max_idx[1] <= next_max_idx;
             truly_done[1] <= next_truly_done;
+            ack_may_dequeue_trigger <= next_may_dequeue_trigger;
+            ack_may_dequeue_ctr_max <= next_may_dequeue_ctr_max;
+            ack_may_dequeue_feedback <= next_may_dequeue_feedback;
             if (maybe_channel_inner_stream_end(output_message)) rg_outputs_end_token_acked[1] <= True;
         endmethod
 

@@ -217,6 +217,15 @@ typedef struct {
     UInt#(16) tc;
 } FilterConfig deriving (Bits, FShow, Eq);
 
+// Discards every real tile except the one carrying the real end token,
+// forwarding only that tile. See TakeLast.bsv for why no ctr/tc/inclusive
+// parameters are needed (unlike Filter): the incoming end_token bit
+// already answers "is this the last one".
+typedef struct {
+    UInt#(TLog#(NUM_PORTS)) input_idx;
+    UInt#(TLog#(NUM_PORTS)) output_idx;
+} TakeLastConfig deriving (Bits, FShow, Eq);
+
 typedef union tagged {
     AccumRetileConfig Tag_AccumRetile;
     BroadcastConfig Tag_Broadcast;
@@ -242,6 +251,7 @@ typedef union tagged {
     EagerMerge2 Tag_EagerMerge;
     SelectConfig Tag_Select;
     FilterConfig Tag_Filter;
+    TakeLastConfig Tag_TakeLast;
 } ReconfigurableMetaUnitConfig deriving (Bits, FShow, Eq);
 
 // Universal decode function that extracts input and output indices from any metaunit config
@@ -369,6 +379,10 @@ function Tuple2#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))), Vector#(NU
         tagged Tag_Filter .x: begin
             input_indices[0] = tagged Valid x.data_input_idx;
             input_indices[1] = tagged Valid x.ctr_input_idx;
+            output_indices[0] = tagged Valid x.output_idx;
+        end
+        tagged Tag_TakeLast .x: begin
+            input_indices[0] = tagged Valid x.input_idx;
             output_indices[0] = tagged Valid x.output_idx;
         end
     endcase

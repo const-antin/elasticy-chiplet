@@ -34,6 +34,7 @@ import Threshold::*;
 import EagerMerge::*;
 import Select::*;
 import Filter::*;
+import TakeLast::*;
 
 `include "DebugFlags.bsv"
 `ifdef DEBUG_RECONFIGURABLEMETAUNIT `define DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(args) $display args `else `define DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(args) if (False) $display args `endif
@@ -82,6 +83,7 @@ module mkReconfigurableMetaUnit#(
     let eager_merge <- mkEagerMerge(id);
     let select_node <- mkSelect(id);
     let filter_node <- mkFilter(id);
+    let take_last_node <- mkTakeLast(id);
 
     Reg#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS))))) input_selector <- mkReg(replicate(tagged Invalid));
     Reg#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS))))) output_selector <- mkReg(replicate(tagged Invalid));
@@ -124,6 +126,7 @@ module mkReconfigurableMetaUnit#(
             eager_merge.recv_data_inputs[0].datain(v);
             select_node.recv_trigger.datain(v);
             filter_node.recv[0].datain(v);
+            take_last_node.recv.datain(v);
         end
         if (demuxed_inputs[1] matches tagged Valid .v) begin
             expand_ref.recv_ref.datain(v);
@@ -198,6 +201,8 @@ module mkReconfigurableMetaUnit#(
                 r = tagged Valid tuple2(v, select_node.send.ack);
             end else if (filter_node.send.dataout() matches tagged Valid .v) begin
                 r = tagged Valid tuple2(v, filter_node.send.ack);
+            end else if (take_last_node.send.dataout() matches tagged Valid .v) begin
+                r = tagged Valid tuple2(v, take_last_node.send.ack);
             end
         end else if (i == 1) begin
             if (broadcast.send[1].dataout() matches tagged Valid .v) begin
@@ -257,6 +262,13 @@ module mkReconfigurableMetaUnit#(
         return r;
     endfunction 
 
+    // Debug-only: change-detected snapshot of the mu2->mu3 (or any mu)
+    // output handoff, scoped to id==2 (Select's usual slot in this
+    // config) to keep volume down -- reveals whether a stalled operator
+    // output is blocked on a full downstream FIFO vs. never becoming
+    // Valid in the first place.
+    Reg#(Bit#(TAdd#(NUM_PORTS,NUM_PORTS))) rg_last_logged_outputs_state <- mkReg(-1);
+
     // (* no_implicit_conditions *)
     rule enqueue_outputs if (!reconfiguring);
         // $display("Running enqueue_outputs");
@@ -266,6 +278,22 @@ module mkReconfigurableMetaUnit#(
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
             if (output_selector[i] matches tagged Valid .v) begin
                 sel_inverse[v] = tagged Valid fromInteger(i);
+            end
+        end
+
+        if (id == 2) begin
+            Bit#(NUM_PORTS) has_out = 0;
+            Bit#(NUM_PORTS) notfull = 0;
+            for (Integer v = 0; v < valueOf(NUM_PORTS); v = v + 1) begin
+                if (unit_outputs_standard_order[v] matches tagged Valid .*) has_out[v] = 1;
+            end
+            for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
+                if (outputs[i].notFull) notfull[i] = 1;
+            end
+            Bit#(TAdd#(NUM_PORTS,NUM_PORTS)) state = {has_out, notfull};
+            if (state != rg_last_logged_outputs_state) begin
+                `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("[RMU_TRACE t=%0d id=2] has_out=%b outputs_notFull=%b output_selector=", $time, has_out, notfull, fshow(output_selector)));
+                rg_last_logged_outputs_state <= state;
             end
         end
 
@@ -325,7 +353,8 @@ module mkReconfigurableMetaUnit#(
             threshold_node.recv.accept ||
             eager_merge.recv_data_inputs[0].accept ||
             select_node.recv_trigger.accept ||
-            filter_node.recv[0].accept;
+            filter_node.recv[0].accept ||
+            take_last_node.recv.accept;
 
         deq_from[1] =
             expand_ref.recv_ref.accept ||
@@ -409,6 +438,7 @@ module mkReconfigurableMetaUnit#(
         eager_merge.set_new_config(new_config);
         select_node.set_new_config(new_config, sid);
         filter_node.set_new_config(new_config);
+        take_last_node.set_new_config(new_config);
     endmethod
 
     method Bool all_outputs_end_token_dequeued();
@@ -436,6 +466,7 @@ module mkReconfigurableMetaUnit#(
         threshold_node.all_outputs_end_token_dequeued() &&
         eager_merge.all_outputs_end_token_dequeued() &&
         select_node.all_outputs_end_token_dequeued() &&
-        filter_node.all_outputs_end_token_dequeued();
+        filter_node.all_outputs_end_token_dequeued() &&
+        take_last_node.all_outputs_end_token_dequeued();
     endmethod
 endmodule 
