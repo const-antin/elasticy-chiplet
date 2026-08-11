@@ -291,6 +291,16 @@ pub fn meta_cfg_to_mu_config(cfg: &MetaCfg) -> ReconfigurableMetaUnitConfig {
                 max: 0,
             })
         }
+        MetaCfg::TakeLastMeta { .. } => {
+            // TakeLastMeta doesn't have a direct variant in this (separate,
+            // rustsim) emulator yet; use Counter as fallback -- same as
+            // FilterMeta/SelectMeta above.
+            ReconfigurableMetaUnitConfig::Counter(CounterConfig {
+                input_idx: None,
+                output_idx: 0,
+                max: 0,
+            })
+        }
         MetaCfg::SelectMeta { .. } => {
             // Select doesn't have a direct variant in this (separate, rustsim)
             // emulator yet; use Counter as fallback -- same as FilterMeta above.

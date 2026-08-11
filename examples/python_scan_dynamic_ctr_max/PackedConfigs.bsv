@@ -59,7 +59,7 @@ ReconfigurableCOMPUTE_DIRECT_Config config_2 = ReconfigurableCOMPUTE_DIRECT_Conf
     cu2: tagged Invalid /* no compute node in group */,
     mu1: tagged Valid (tagged Tag_Broadcast BroadcastConfig { input_idx: 0, output_idx: vecFromListPad(Cons(tagged Valid 0, Cons(tagged Valid 1, Nil)), tagged Invalid) }),
     id: StreamID{ id:0, compute_type: ComputeType_CU },
-    targets: vecFromListPad(Cons(tagged Valid TargetLoc{ gpid: GlobalPortID{ sid: StreamID{ id:1, compute_type:ComputeType_IO }, pid: 0 }, location: Location{ x: fromInteger(3), y: fromInteger(0) } }, Cons(tagged Valid TargetLoc{ gpid: GlobalPortID{ sid: StreamID{ id:2, compute_type:ComputeType_IO }, pid: 0 }, location: Location{ x: fromInteger(0), y: fromInteger(1) } }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    targets: vecFromListPad(Cons(tagged Valid TargetLoc{ gpid: GlobalPortID{ sid: StreamID{ id:1, compute_type:ComputeType_IO }, pid: 0 }, location: Location{ x: fromInteger(3), y: fromInteger(0) } }, Cons(tagged Valid TargetLoc{ gpid: GlobalPortID{ sid: StreamID{ id:2, compute_type:ComputeType_IO }, pid: 0 }, location: Location{ x: fromInteger(1), y: fromInteger(0) } }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Valid Location{ x: fromInteger(2), y: fromInteger(2) },
     order_index: 0
@@ -72,7 +72,7 @@ ReconfigurableIO_3META_Config config_3 = ReconfigurableIO_3META_Config {
     id: StreamID{ id:2, compute_type: ComputeType_IO },
     targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
-    placement: tagged Valid Location{ x: fromInteger(0), y: fromInteger(1) },
+    placement: tagged Valid Location{ x: fromInteger(1), y: fromInteger(0) },
     order_index: 0
  };
 ReconfigurableIO_3META_Config config_4 = ReconfigurableIO_3META_Config {

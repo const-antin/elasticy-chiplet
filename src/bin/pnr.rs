@@ -26,12 +26,13 @@ use hwsim::hwsim::passes::{
     throughput_ilses::ThroughputIsles,
 };
 use hwsim::phased_pnr::{
-    apply_protobuf_colors, ensure_port_safe, propagate_contexts, read_phases_from_pb,
+    apply_protobuf_colors, propagate_contexts, read_phases_from_pb,
     run_phased_placement,
 };
 use hwsim::simple_step_perf_parser::{
-    load_graph_before_downtile_with_groups_and_options, run_bluespec_codegen, run_packing,
-    run_placement_with_fabric, write_packing_dot, write_packing_summary, GraphLoadOptions,
+    ensure_port_safe, load_graph_before_downtile_with_groups_and_options, run_bluespec_codegen,
+    run_packing, run_placement_with_fabric, write_packing_dot, write_packing_summary,
+    GraphLoadOptions,
 };
 
 /// When set (e.g. by `run_flow.py --dfsim-real-hex`), dfsim emits `{id}.hex` from
@@ -125,6 +126,7 @@ fn run_pipeline(
     throughput_isles_dot: bool,
     check_fabric_only: bool,
     skip_fabric_capacity_check: bool,
+    auto_size_fabric: bool,
 ) {
     // Auto-detect phases from the .pb. When present we route through the
     // phased PnR pipeline; otherwise we fall back to the monolithic one.
@@ -458,14 +460,70 @@ fn run_pipeline(
     write_packing_dot(&output_name, &nodes, &safe_packed);
     write_packing_summary(&output_name, &safe_packed);
 
-    // Fabric sizing
+    // Fabric sizing. Compute the real post-pack tile demand and check it
+    // against the ACTUAL physical fabric (loaded via --fabric / HWSIM_FABRIC,
+    // or the bundled default_fabric()) before placing. We used to always
+    // build a from-scratch synthetic fabric sized purely to fit demand
+    // (`build_fabric`, below) — that ignored the real hardware entirely and
+    // could produce placements that exceed the real chip's capacity, which
+    // elasticy's own build-time validator then rejected downstream. Now we
+    // place on the real fabric whenever demand fits, and fail loudly
+    // (instead of silently oversizing) when it doesn't.
     let (groups, _) = placer::extract_problem(&nodes, &safe_packed);
     let mut demand: HashMap<TileType, usize> = HashMap::new();
     for g in &groups {
         *demand.entry(g.tile_type).or_insert(0) += 1;
     }
     println!("Tile demand: {:?}", demand);
-    let fabric = build_fabric(&demand);
+
+    let real_fabric = placer::default_fabric();
+    let real_counts = real_fabric.type_counts();
+    let mut shortages: Vec<String> = Vec::new();
+    for (&ty, &need) in &demand {
+        if ty == TileType::Reserved {
+            continue;
+        }
+        let have = real_counts.get(&ty).copied().unwrap_or(0);
+        if need > have {
+            shortages.push(format!("{:?}: need {need}, have {have}", ty));
+        }
+    }
+
+    let fabric = if shortages.is_empty() {
+        println!(
+            "Post-pack demand fits the real fabric ({}x{}, {:?}); placing directly on it.",
+            real_fabric.rows(),
+            real_fabric.cols(),
+            real_counts
+        );
+        real_fabric
+    } else if auto_size_fabric {
+        eprintln!(
+            "warning: post-pack tile demand exceeds the real hardware fabric ({}x{}): {}",
+            real_fabric.rows(),
+            real_fabric.cols(),
+            shortages.join(", "),
+        );
+        eprintln!(
+            "         --auto-size-fabric set: building an unbounded synthetic fabric sized to fit demand. \
+             This placement is NOT guaranteed to fit real hardware and elasticy's build-time validator may reject it."
+        );
+        build_fabric(&demand)
+    } else {
+        eprintln!(
+            "error: post-pack tile demand exceeds the real hardware fabric ({}x{}): {}",
+            real_fabric.rows(),
+            real_fabric.cols(),
+            shortages.join(", "),
+        );
+        eprintln!(
+            "       Refusing to fall back to an unbounded synthetic fabric — elasticy would reject that \
+             placement anyway (out-of-bounds tiles / cross-chip-edge overflow). \
+             Reduce the graph's tile footprint, or pass --auto-size-fabric to force an oversized \
+             synthetic fabric anyway (for exploration only; not guaranteed to be usable on real hardware)."
+        );
+        process::exit(1);
+    };
 
     // Place
     let placement = run_placement_with_fabric(&output_name, &nodes, &safe_packed, Some(fabric.clone()));
@@ -506,6 +564,7 @@ fn main() {
     let mut throughput_isles_dot = false;
     let mut check_fabric_only = false;
     let mut skip_fabric_capacity_check = false;
+    let mut auto_size_fabric = false;
     let mut fabric_path: Option<String> = None;
 
     let mut i = 1;
@@ -550,6 +609,9 @@ fn main() {
             "--skip-fabric-capacity-check" => {
                 skip_fabric_capacity_check = true;
             }
+            "--auto-size-fabric" => {
+                auto_size_fabric = true;
+            }
             "--fabric" => {
                 i += 1;
                 fabric_path = Some(args.get(i).cloned().unwrap_or_else(|| {
@@ -561,12 +623,18 @@ fn main() {
                 println!(
                     "Usage: pnr --pb <input.pb> --out-dir <dir> [--par-factor N] [--dfsim] \n\
                      [--throughput-isles-dot] [--check-fabric-only] [--skip-fabric-capacity-check]\n\
-                     [--fabric <path.json>]\n\n\
+                     [--auto-size-fabric] [--fabric <path.json>]\n\n\
                      Place-and-route a STeP protobuf through the hwsim pipeline.\n\
                      Outputs PackedConfigs.bsv + placement artifacts to --out-dir.\n\
                      --throughput-isles-dot: also emit graph_throughput_isles_pre_downtile.dot.\n\
                      --check-fabric-only: run downtile + cleanup + fabric-capacity check, then exit.\n\
                      --skip-fabric-capacity-check: skip pre-pack fabric capacity validation.\n\
+                     --auto-size-fabric: if post-pack tile demand exceeds the real fabric's capacity,\n\
+                       fall back to a from-scratch synthetic fabric sized to fit demand instead of\n\
+                       failing. That fallback fabric ignores real hardware entirely and is NOT\n\
+                       guaranteed to be usable (elasticy's build-time validator may reject the\n\
+                       resulting placement); use only for exploration. Without this flag, pnr exits\n\
+                       with an error listing the tile-type shortage(s) instead of placing.\n\
                      --fabric <path.json>: use a custom CGRA fabric instead of the bundled default.\n\
                        (Equivalent to setting the HWSIM_FABRIC env var; child processes inherit it.)"
                 );
@@ -611,5 +679,6 @@ fn main() {
         throughput_isles_dot,
         check_fabric_only,
         skip_fabric_capacity_check,
+        auto_size_fabric,
     );
 }

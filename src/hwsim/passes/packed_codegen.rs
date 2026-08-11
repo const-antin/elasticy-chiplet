@@ -239,6 +239,9 @@ fn emit_meta_union(meta: &MetaCfg) -> (String, bool) {
         MetaCfg::ReshapeMeta{input_idx, output_idx} =>
             format!("tagged Valid (tagged Tag_Reshape ReshapeConfig {{ input_idx: {}, output_idx: {} }})",
                 bsv_i32(*input_idx), bsv_i32(*output_idx)),
+        MetaCfg::TakeLastMeta{input_idx, output_idx} =>
+            format!("tagged Valid (tagged Tag_TakeLast TakeLastConfig {{ input_idx: {}, output_idx: {} }})",
+                bsv_i32(*input_idx), bsv_i32(*output_idx)),
         MetaCfg::RepeatDynamic{input_idx, count_idx, output_idx} =>
             format!("tagged Valid (tagged Tag_RepeatDynamic RepeatDynamicConfig {{ input_idx: {}, count_idx: {}, output_idx: {} }})",
                 bsv_i32(*input_idx), bsv_i32(*count_idx), bsv_i32(*output_idx)),
@@ -458,6 +461,7 @@ impl ConvertPackedToDynamicBluespecPass {
         || n.as_any().downcast_ref::<nodes::RepeatRef>().is_some()
         || n.as_any().downcast_ref::<nodes::AccumRetile>().is_some()
         || n.as_any().downcast_ref::<nodes::BigAccumRetile>().is_some()
+        || n.as_any().downcast_ref::<nodes::TakeLast>().is_some()
     }
     fn is_compute(n:&Box<dyn Node>)->bool{
         if let Some(m) = n.as_any().downcast_ref::<nodes::Map>() {

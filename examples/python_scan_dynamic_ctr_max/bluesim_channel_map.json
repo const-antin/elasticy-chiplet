@@ -5,7 +5,7 @@
       "dst_ct": "ComputeType_CU",
       "dst_pid": 1,
       "corr_key": "0:0",
-      "channel_id": "ChannelID { id: 66 }",
+      "channel_id": "ChannelID { id: 7023 }",
       "src_gid": 0,
       "dst_gid": 2
     },
@@ -14,7 +14,7 @@
       "dst_ct": "ComputeType_CU",
       "dst_pid": 0,
       "corr_key": null,
-      "channel_id": "ChannelID { id: 73 }",
+      "channel_id": "ChannelID { id: 7030 }",
       "src_gid": 1,
       "dst_gid": 2
     },
@@ -23,7 +23,7 @@
       "dst_ct": "ComputeType_IO",
       "dst_pid": 0,
       "corr_key": "2:1",
-      "channel_id": "ChannelID { id: 69 }",
+      "channel_id": "ChannelID { id: 7026 }",
       "src_gid": 1,
       "dst_gid": 4
     },
@@ -32,7 +32,7 @@
       "dst_ct": "ComputeType_IO",
       "dst_pid": 0,
       "corr_key": null,
-      "channel_id": "ChannelID { id: 72 }",
+      "channel_id": "ChannelID { id: 7029 }",
       "src_gid": 2,
       "dst_gid": 1
     },
@@ -41,7 +41,7 @@
       "dst_ct": "ComputeType_IO",
       "dst_pid": 0,
       "corr_key": "2:0",
-      "channel_id": "ChannelID { id: 68 }",
+      "channel_id": "ChannelID { id: 7025 }",
       "src_gid": 2,
       "dst_gid": 3
     }
