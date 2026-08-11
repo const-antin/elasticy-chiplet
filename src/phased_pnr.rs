@@ -1291,12 +1291,27 @@ pub fn place_packed_phases(
         .map(|ctx| ctx_to_phase.get(ctx).copied().unwrap_or(usize::MAX))
         .collect();
     let phase_names: Vec<String> = phases.iter().map(|p| p.name.clone()).collect();
+    // Per-group unique op-kind names (e.g. "Bufferize", "Flatten"), for
+    // labeling boundary-crossing groups in the connectivity DOT below.
+    let group_contents: Vec<Vec<String>> = safe_packed
+        .iter()
+        .map(|(_, node_ids, _)| {
+            let mut kinds: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+            for &nid in node_ids {
+                let dbg = format!("{:?}", all_nodes[nid]);
+                let kind = dbg.split([' ', '{']).next().unwrap_or("?").to_string();
+                kinds.insert(kind);
+            }
+            kinds.into_iter().collect()
+        })
+        .collect();
     placer::write_group_phase_dot(
         &format!("{output_name}_groups_by_phase.dot"),
         &groups,
         &connections,
         &group_phase,
         &phase_names,
+        &group_contents,
     );
 
     let mut blocked_in_phase: HashMap<usize, HashSet<usize>> = HashMap::new();

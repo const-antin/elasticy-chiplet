@@ -2617,6 +2617,7 @@ pub fn write_group_phase_dot(
     connections: &[Connection],
     group_phase: &[usize],
     phase_names: &[String],
+    group_contents: &[Vec<String>],
 ) {
     const PALETTE: [&str; 8] = [
         "#2a78d6", "#eb6834", "#1baf7a", "#eda100",
@@ -2638,6 +2639,35 @@ pub fn write_group_phase_dot(
         group_phase.get(id).copied().unwrap_or(usize::MAX)
     }
 
+    // Boundary-crossing groups get their contents (e.g. "Bufferize Flatten")
+    // appended to the tile-type label so a reader can tell what's actually
+    // sitting at each end of a phase crossing without hovering the node.
+    fn node_label(id: usize, tile_short: &str, contents: Option<&Vec<String>>) -> String {
+        match contents {
+            Some(kinds) if !kinds.is_empty() => {
+                format!("g{id}\\n{tile_short} [{}]", kinds.join(" "))
+            }
+            _ => format!("g{id}\\n{tile_short}"),
+        }
+    }
+
+    // Dedup connections by (src, dst), summing weights, and determine which
+    // groups touch a cross-phase edge (as sender or receiver) up front so
+    // the node-declaration loops below can decide which label to use.
+    let mut merged: std::collections::BTreeMap<(usize, usize), u32> =
+        std::collections::BTreeMap::new();
+    for c in connections {
+        *merged.entry((c.src, c.dst)).or_insert(0) += c.weight;
+    }
+    let mut cross_boundary_groups: std::collections::BTreeSet<usize> =
+        std::collections::BTreeSet::new();
+    for &(src, dst) in merged.keys() {
+        if group_phase_of(group_phase, src) != group_phase_of(group_phase, dst) {
+            cross_boundary_groups.insert(src);
+            cross_boundary_groups.insert(dst);
+        }
+    }
+
     let mut dot = String::new();
     dot.push_str("digraph groups_by_phase {\n");
     dot.push_str("  rankdir=LR;\n");
@@ -2653,9 +2683,11 @@ pub fn write_group_phase_dot(
         dot.push_str(&format!("    color=\"{color}\";\n"));
         for g in groups {
             if group_phase_of(group_phase, g.id) == phase_idx {
+                let contents = cross_boundary_groups.contains(&g.id).then(|| group_contents.get(g.id)).flatten();
+                let label = node_label(g.id, g.tile_type.short_name(), contents);
                 dot.push_str(&format!(
-                    "    g{0} [label=\"g{0}\\n{1}\", fillcolor=\"{2}\"];\n",
-                    g.id, g.tile_type.short_name(), color
+                    "    g{0} [label=\"{1}\", fillcolor=\"{2}\"];\n",
+                    g.id, label, color
                 ));
             }
         }
@@ -2664,17 +2696,13 @@ pub fn write_group_phase_dot(
 
     for g in groups {
         if group_phase_of(group_phase, g.id) == usize::MAX {
+            let contents = cross_boundary_groups.contains(&g.id).then(|| group_contents.get(g.id)).flatten();
+            let label = node_label(g.id, g.tile_type.short_name(), contents);
             dot.push_str(&format!(
-                "  g{0} [label=\"g{0}\\n{1}\", fillcolor=\"{2}\"];\n",
-                g.id, g.tile_type.short_name(), NO_PHASE_COLOR
+                "  g{0} [label=\"{1}\", fillcolor=\"{2}\"];\n",
+                g.id, label, NO_PHASE_COLOR
             ));
         }
-    }
-
-    let mut merged: std::collections::BTreeMap<(usize, usize), u32> =
-        std::collections::BTreeMap::new();
-    for c in connections {
-        *merged.entry((c.src, c.dst)).or_insert(0) += c.weight;
     }
 
     dot.push_str("\n  // Connections\n");
@@ -3142,8 +3170,20 @@ mod tests {
             Connection { src: 2, dst: 3, weight: 1 }, // cross-phase (0 -> 1)
         ];
 
+        // Only g2 (sender) and g3 (receiver) touch a cross-phase edge, so
+        // only they should get their contents appended to the label.
+        let group_contents: Vec<Vec<String>> = vec![
+            vec!["Reader".to_string()],
+            vec!["UnaryMap".to_string()],
+            vec!["Bufferize".to_string(), "Flatten".to_string()],
+            vec!["Writer".to_string()],
+            vec![],
+            vec![],
+            vec![],
+        ];
+
         let out_path = "test_write_group_phase_dot_colors_by_phase.dot";
-        write_group_phase_dot(out_path, &groups, &connections, &group_phase, &phase_names);
+        write_group_phase_dot(out_path, &groups, &connections, &group_phase, &phase_names, &group_contents);
 
         let dot = std::fs::read_to_string(out_path).expect("dot file should have been written");
 
@@ -3153,11 +3193,17 @@ mod tests {
         assert!(dot.contains("subgraph cluster_1"));
         assert!(dot.contains("label=\"phase_b\""));
 
-        // Groups are filled with their phase's palette color (slot 1 = blue, slot 2 = orange).
+        // Groups not touching a cross-phase edge keep the plain tile-type label,
+        // filled with their phase's palette color (slot 1 = blue, slot 2 = orange).
         assert!(dot.contains("g0 [label=\"g0\\nIO\", fillcolor=\"#2a78d6\"]"));
-        assert!(dot.contains("g3 [label=\"g3\\nIO\", fillcolor=\"#eb6834\"]"));
+        assert!(dot.contains("g1 [label=\"g1\\nCU\", fillcolor=\"#2a78d6\"]"));
 
-        // The group with no assigned phase falls back to gray.
+        // Groups touching a cross-phase edge (sender g2, receiver g3) get their
+        // contents appended to the label, in both directions.
+        assert!(dot.contains("g2 [label=\"g2\\nPM [Bufferize Flatten]\", fillcolor=\"#2a78d6\"]"));
+        assert!(dot.contains("g3 [label=\"g3\\nIO [Writer]\", fillcolor=\"#eb6834\"]"));
+
+        // The group with no assigned phase falls back to gray, plain label (not boundary-crossing).
         assert!(dot.contains("g6 [label=\"g6\\nMU\", fillcolor=\"#CCCCCC\"]"));
 
         // Duplicate same-pair connections merge into a single edge.
