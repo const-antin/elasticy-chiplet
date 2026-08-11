@@ -10,3 +10,6 @@
 	path = elasticy
 	url = git@github.com:const-antin/elasticy.git
 	branch = feature/throughput_focused
+[submodule "elasticy_fpga"]
+	path = elasticy_fpga
+	url = git@github.com:Chang-Tun-Yu/elasticy_fpga.git

@@ -21,10 +21,24 @@ Flags (combine freely, no flags = run full pipeline including dfsim):
                  included in the default no-flag flow (use explicit flags to skip it)
   -v  visualize  Cross-sim visualizations (timeline, heatmap, waterfall, roofline → analysis/*.html);
                  included in the default no-flag flow
+  -g  fpga-collect  (--fpga only) Generate + install the cl_elasticy_nohbm FPGA artifacts:
+                 1. instructions.hex (Phase A, reused when -e already ran this invocation),
+                 2. the AXI-Lite replay trace (TRACE_ONLY build of mkTopFPGAFSMTest →
+                    example/out/<program>/fpga/trace.txt, installed to
+                    elasticy_fpga/cl_elasticy_nohbm/software/vectors/trace.txt —
+                    last-write-wins across programs),
+                 3. the program-independent mkFPGATop Verilog (bsc v_compile with
+                    -D FPGA -D SYNTHESIS, staged in cl_elasticy_nohbm/build/rtl_gen/,
+                    pruned + prims collected, installed to design/elasticy_rtl/).
+                 Joins the default no-flag flow only when --fpga is set. Requires -p
+                 output (PackedConfigs.bsv). Absorbs the former
+                 design/scripts/rtl_collection.mk and software/Makefile recipes.
   --fabric PATH   fabric JSON file for the hwsim stages, e.g. hwsim/fabrics/mini_fabric.json. (default: hwsim/fabrics/default.json)
   --fpga          FPGA cycle-count shell: implies --fabric mini_fabric.json and builds
                   elasticy with BSC_DEFS="-D FPGA" (GRID_N=2 → 5x6, TILE_SIZE=1, SCALAR_W=8),
                   Phase B running mkTopFPGAFSMTest. Mirrors elasticy's `make test_topfpgafsm_fpga`.
+                  Checks out the elasticy submodule's `fpga` branch before running
+                  (aborts if elasticy/ has uncommitted changes on another branch).
                   -c/-s/-d/-p are unchanged; -a/-v are skipped because get_time() is 0 under
                   -D FPGA, so [AW_TRACE] cycles are all 0 (see TopFPGAFSM's cycle_count).
 
@@ -36,6 +50,8 @@ Examples:
   python3 scripts/run_flow.py tiny_linear -cspdxeav # all stages named explicitly
   python3 scripts/run_flow.py tiny_linear -csda    # compile + sim + dfsim + analysis
   python3 scripts/run_flow.py tiny_linear -cspxe --fpga  # mini fabric + FPGA elasticy build
+  python3 scripts/run_flow.py tiny_linear --fpga         # full FPGA flow incl. -g (skips -a/-v)
+  python3 scripts/run_flow.py tiny_linear -cpxg --fpga   # trace + RTL install, no Bluesim run
 """
 
 from __future__ import annotations
@@ -45,6 +61,7 @@ import datetime
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -54,7 +71,7 @@ _SCRIPTS = Path(__file__).resolve().parent
 if str(_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS))
 
-from example_out_layout import analysis_dir, hex_dir, hwsim_dir, step_dir
+from example_out_layout import analysis_dir, fpga_dir, hex_dir, hwsim_dir, step_dir
 
 _log_file = None
 
@@ -304,6 +321,43 @@ def stage_visualize(out_dir: Path) -> bool:
 _BLUESIM_ERROR_RE = re.compile(r"^ERROR:\s*(.+)", re.MULTILINE)
 
 
+def _elasticy_branch() -> str:
+    """Current branch of the elasticy submodule ('HEAD' when detached)."""
+    return subprocess.run(
+        ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+        cwd=REPO_ROOT / "elasticy", capture_output=True, text=True,
+    ).stdout.strip()
+
+
+def ensure_elasticy_branch(branch: str) -> bool:
+    """Check out *branch* in the elasticy submodule if it is not already there.
+
+    The FPGA flow builds against elasticy's ``fpga`` branch (TopFPGAFSM shell,
+    mini-fabric Parameters.bsv arm), so --fpga runs must not build whatever
+    commit the submodule happens to be pinned at. Refuses to switch a dirty
+    working tree rather than risk clobbering local edits.
+    """
+    current = _elasticy_branch()
+    if current == branch:
+        print(f"[run_flow] elasticy already on '{branch}'")
+        return True
+
+    dirty = subprocess.run(
+        ["git", "status", "--porcelain"],
+        cwd=REPO_ROOT / "elasticy", capture_output=True, text=True,
+    ).stdout.strip()
+    if dirty:
+        print(
+            f"[run_flow] error: elasticy is on '{current}' with uncommitted changes; "
+            f"refusing to checkout '{branch}'. Commit or stash in elasticy/ first.",
+            file=sys.stderr,
+        )
+        return False
+
+    print(f"[run_flow] elasticy: '{current}' → checking out '{branch}'")
+    return run(["git", "checkout", branch], cwd=REPO_ROOT / "elasticy") == 0
+
+
 def stage_elasticy(out_dir: Path, fpga: bool = False) -> tuple[bool, Path | None]:
     """Stage -e: run elasticy Bluesim (Phase A + Phase B).
 
@@ -356,7 +410,7 @@ def stage_elasticy(out_dir: Path, fpga: bool = False) -> tuple[bool, Path | None
                    *defs]
     else:
         print("  Phase B: full system simulation")
-        phase_b = ["make", "b_sim",
+        phase_b = ["make", "lightning",
                    "TOPFILE=src/System/ModernHeteroSystem.bsv",
                    "TOPMODULE=mkModernHeteroSystemTest"]
     rc = run(
@@ -377,6 +431,183 @@ def stage_elasticy(out_dir: Path, fpga: bool = False) -> tuple[bool, Path | None
         print(f"  [elasticy] wrote {bluesim_log}")
 
     return ok, bluesim_log
+
+
+CL_NOHBM_DIR = REPO_ROOT / "elasticy_fpga" / "cl_elasticy_nohbm"
+
+# bsc flags for the mkFPGATop Verilog generation (formerly rtl_collection.mk's
+# BSC_VERILOG_FLAGS). -D FPGA is passed separately via BSC_DEFS: on the fpga
+# branch it selects the mini-fabric Parameters.bsv arm and compiles out the
+# sim-only InstructionDecoder — without it bsc elaborates the full-size fabric.
+_RTL_BSC_VERILOG_FLAGS = (
+    "-aggressive-conditions -no-warn-action-shadowing -show-range-conflict "
+    "-steps-max-intervals 100000000000 +RTS -K3G -RTS -cpp -D SYNTHESIS"
+)
+
+
+def _bsc_root() -> Path | None:
+    """BSC install root: BSC_ROOT from elasticy_fpga/config.local.mk, else via PATH."""
+    cfg = REPO_ROOT / "elasticy_fpga" / "config.local.mk"
+    if cfg.exists():
+        m = re.search(r"^export\s+BSC_ROOT=(\S+)", cfg.read_text(), re.MULTILINE)
+        if m:
+            root = Path(m.group(1)).expanduser()
+            if (root / "lib" / "Verilog").is_dir():
+                return root
+    bsc = shutil.which("bsc")
+    if bsc:
+        root = Path(bsc).resolve().parent.parent
+        if (root / "lib" / "Verilog").is_dir():
+            return root
+    return None
+
+
+def stage_fpga_collect(out_dir: Path, program: str, phase_a_done: bool) -> bool:
+    """Stage -g: generate + install the cl_elasticy_nohbm FPGA artifacts.
+
+    Two products, both built from the elasticy submodule's ``fpga`` branch
+    (already enforced by the flow's branch guard):
+
+    * **trace.txt** — the per-program AXI-Lite write replay. Built with
+      ``-D FPGA -D TRACE_ONLY -D TRACE_DUMP`` so mkTopFPGAFSMTest finishes right
+      after the START write (seconds, no run-to-completion). Requires
+      instructions.hex, which Phase A of the -e stage produces; when -e did not
+      run in this invocation (*phase_a_done* False) it is rebuilt here from the
+      -p stage's PackedConfigs.bsv. Copied to example/out/<program>/fpga/ and
+      installed to the CL's software/vectors/trace.txt (a singleton —
+      last-write-wins across programs).
+    * **design/elasticy_rtl/** — the program-independent mkFPGATop Verilog (the
+      program arrives at runtime through the trace; nothing is baked in).
+      Generated into cl_elasticy_nohbm/build/rtl_gen/ with a persistent bsc
+      build dir, so an unchanged submodule recompiles in seconds; stamp.json
+      there records provenance only and is never a rebuild-skip condition.
+      Pruning (unreachable modules) and bsc-primitive collection run on the
+      installed copy, keeping the staging vdir intact for incrementality.
+    """
+    print("\n[stage: fpga-collect]")
+    elasticy_dir = REPO_ROOT / "elasticy"
+    packed_bsv = hwsim_dir(out_dir) / "graph" / "PackedConfigs.bsv"
+    if not packed_bsv.exists():
+        print(f"  error: {packed_bsv} missing (run -p first)", file=sys.stderr)
+        return False
+
+    bsc_root = _bsc_root()
+    if bsc_root is None:
+        print("  error: BSC_ROOT not found — set it in elasticy_fpga/config.local.mk "
+              "or put bsc on PATH", file=sys.stderr)
+        return False
+
+    env = {"LC_ALL": "C", "LANG": "C"}
+
+    if phase_a_done:
+        print("  Phase A already ran in this invocation (-e); reusing instructions.hex")
+    else:
+        print("  Phase A: generating instructions.hex")
+        rc = run(
+            ["make", "lightning", f"TOPFILE={packed_bsv}",
+             "TOPMODULE=mkPackedConfigsSmoke", "BSC_DEFS=-D FPGA"],
+            cwd=elasticy_dir, env=env,
+        )
+        if rc != 0:
+            return False
+
+    print("  trace: TRACE_ONLY build of mkTopFPGAFSMTest")
+    trace_src = elasticy_dir / "topfpgafsm_trace.txt"
+    if trace_src.exists():
+        trace_src.unlink()
+    rc = run(
+        ["make", "lightning", "TOPFILE=test/System/TopFPGAFSMTest.bsv",
+         "TOPMODULE=mkTopFPGAFSMTest",
+         "BSC_DEFS=-D FPGA -D TRACE_ONLY -D TRACE_DUMP"],
+        cwd=elasticy_dir, env=env,
+    )
+    if rc != 0 or not trace_src.exists():
+        if rc == 0:
+            print(f"  error: {trace_src} was not produced", file=sys.stderr)
+        return False
+
+    fpga_out = fpga_dir(out_dir)
+    fpga_out.mkdir(parents=True, exist_ok=True)
+    trace_out = fpga_out / "trace.txt"
+    shutil.copy2(trace_src, trace_out)
+    writes = sum(1 for ln in trace_out.read_text().splitlines() if ln.startswith("W "))
+    print(f"  [fpga] wrote {trace_out} ({writes} writes)")
+
+    vectors_trace = CL_NOHBM_DIR / "software" / "vectors" / "trace.txt"
+    vectors_trace.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(trace_src, vectors_trace)
+    print(f"  [fpga] installed trace -> {vectors_trace}")
+    print(f"  [fpga] the CL now replays program '{program}' (last-write-wins)")
+
+    print("  rtl: bsc v_compile mkFPGATop (-D FPGA, -D SYNTHESIS)")
+    rtl_gen = CL_NOHBM_DIR / "build" / "rtl_gen"
+    rtl_stage = rtl_gen / "rtl"
+    for d in (rtl_stage, rtl_gen / "bdir", rtl_gen / "bin"):
+        d.mkdir(parents=True, exist_ok=True)
+    rc = run(
+        ["make", "v_compile",
+         "TOPFILE=src/FPGATop.bsv", "TOPMODULE=mkFPGATop", "BDPI=0",
+         f"V_BUILD_DIR={rtl_gen / 'bdir'}",
+         f"V_RTL_DIR={rtl_stage}",
+         f"BIN_DIR={rtl_gen / 'bin'}",
+         f"BSC_VERILOG_FLAGS={_RTL_BSC_VERILOG_FLAGS}",
+         "BSC_DEFS=-D FPGA"],
+        cwd=elasticy_dir, env=env,
+    )
+    if rc != 0:
+        return False
+
+    # Install first, then prune/collect the installed copy — the staging vdir
+    # must keep every generated .v so bsc's incremental rebuild stays valid.
+    rtl_out = CL_NOHBM_DIR / "design" / "elasticy_rtl"
+    if rtl_out.exists():
+        shutil.rmtree(rtl_out)
+    rtl_out.mkdir(parents=True)
+    for v in sorted(rtl_stage.glob("*.v")):
+        shutil.copy2(v, rtl_out / v.name)
+
+    scripts_dir = CL_NOHBM_DIR / "design" / "scripts"
+    rc = run([sys.executable, str(scripts_dir / "prune_unused_rtl.py"),
+              str(rtl_out), "--top", "mkFPGATop"])
+    if rc != 0:
+        return False
+    rc = run([sys.executable, str(scripts_dir / "collect_bsc_prims.py"),
+              str(rtl_out),
+              "--output-dir", str(rtl_out / "bsc_prims"),
+              "--bsc-vivado-dir", str(bsc_root / "lib" / "Verilog.Vivado"),
+              "--bsc-verilog-dir", str(bsc_root / "lib" / "Verilog")])
+    if rc != 0:
+        return False
+
+    n_top = len(list(rtl_out.glob("*.v")))
+    n_prim = len(list((rtl_out / "bsc_prims").glob("*.v")))
+    print(f"  [fpga] installed {n_top} .v + {n_prim} bsc prims -> {rtl_out}")
+
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=elasticy_dir,
+                          capture_output=True, text=True).stdout.strip()
+    dirty = bool(subprocess.run(["git", "status", "--porcelain"], cwd=elasticy_dir,
+                                capture_output=True, text=True).stdout.strip())
+    stamp = {
+        "elasticy_commit": head,
+        "elasticy_branch": _elasticy_branch(),
+        "elasticy_dirty": dirty,
+        "trace_program": program,
+        "generated_at": datetime.datetime.now().isoformat(timespec="seconds"),
+    }
+    (rtl_gen / "stamp.json").write_text(json.dumps(stamp, indent=2) + "\n")
+
+    status = subprocess.run(
+        ["git", "status", "--short", "--",
+         "cl_elasticy_nohbm/design/elasticy_rtl", "cl_elasticy_nohbm/software/vectors"],
+        cwd=REPO_ROOT / "elasticy_fpga", capture_output=True, text=True,
+    ).stdout
+    print("  [fpga] elasticy_fpga working-tree changes:")
+    if status.strip():
+        for ln in status.splitlines():
+            print(f"    {ln}")
+    else:
+        print("    (none — installed artifacts identical to committed)")
+    return True
 
 
 def main() -> None:
@@ -405,6 +636,15 @@ def main() -> None:
         "-v",
         action="store_true",
         help="visualize: cross-sim visualizations (timeline, heatmap, waterfall, roofline)",
+    )
+    parser.add_argument(
+        "-g",
+        action="store_true",
+        help=(
+            "fpga-collect: generate + install cl_elasticy_nohbm artifacts (replay trace "
+            "and mkFPGATop Verilog). Requires --fpga and -p output; joins the default "
+            "no-flag flow only under --fpga."
+        ),
     )
     parser.add_argument(
         "--hw-tile",
@@ -461,11 +701,17 @@ def main() -> None:
     sys.stderr = _TeeStream(_original_stderr, _log_file)
 
     timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    flags = "".join(f for f in "cspdxeav" if getattr(args, f))
+    flags = "".join(f for f in "cspdxeavg" if getattr(args, f))
     mode = "fpga" if args.fpga else "sim"
     print(f"[run_flow] {timestamp}  program={args.program}  flags=-{flags or '(all)'}  "
           f"seed={args.seed}  mode={mode}")
     print(f"[run_flow] log → {log_path}")
+
+    # -g builds fpga-branch artifacts (mini fabric, -D FPGA); outside --fpga the
+    # placement and branch it needs are not set up, so refuse rather than imply.
+    if args.g and not args.fpga:
+        print("[run_flow] error: -g (fpga-collect) requires --fpga", file=sys.stderr)
+        sys.exit(1)
 
     # --fpga pins the mini fabric: elasticy's -D FPGA arm elaborates GRID_N=2
     # (a 5x6 grid), so placing onto anything else would emit configs addressing
@@ -490,10 +736,26 @@ def main() -> None:
         print(f"[run_flow] fabric → {fabric}")
 
     # No flags = run all stages (including dfsim)
-    run_all = not any([args.c, args.s, args.p, args.d, args.x, args.e, args.a, args.v])
+    run_all = not any([args.c, args.s, args.p, args.d, args.x, args.e, args.a,
+                       args.v, args.g])
+
+    # --fpga builds against elasticy's 'fpga' branch; switch the submodule
+    # before any stage runs so a checkout failure aborts early. Only needed
+    # when a stage that builds elasticy (-e or -g) is part of this run.
+    if args.fpga and (run_all or args.e or args.g):
+        if not ensure_elasticy_branch("fpga"):
+            sys.exit(1)
+    elif not args.fpga and (run_all or args.e) and _elasticy_branch() == "fpga":
+        print(
+            "[run_flow] warning: elasticy is on the 'fpga' branch but --fpga was not "
+            "given; the non-FPGA build may not match. Checkout main in elasticy/ if "
+            "this is unintended.",
+            file=sys.stderr,
+        )
 
     ok = True
     elasticy_log: Path | None = None
+    elasticy_ok = False
 
     if run_all or args.c:
         ok = stage_compile(args.program, out_dir, args.seed) and ok
@@ -514,6 +776,13 @@ def main() -> None:
     if run_all or args.e:
         e_ok, elasticy_log = stage_elasticy(out_dir, fpga=args.fpga)
         ok = e_ok and ok
+        elasticy_ok = e_ok
+
+    # -g needs instructions.hex built with -D FPGA: reuse -e's Phase A only when
+    # that stage fully succeeded in this same invocation, never from mtimes.
+    if args.fpga and (run_all or args.g):
+        ok = stage_fpga_collect(out_dir, args.program,
+                                phase_a_done=elasticy_ok) and ok
 
     # Cross-sim analysis correlates per-event cycle counts, but elasticy's
     # get_time() is hardwired to 0 under -D FPGA (elasticy/src/DebugFlags.bsv),
