@@ -195,20 +195,6 @@ module mkReconfigurableIO_3META#(Location location)(ReconfigurableIO_3META);
         return result;
     endfunction
 
-    rule consume_delivery if (pending_delivery matches tagged Valid .p &&& port_target_not_full(p));
-        let d <- scheduler.get_delivery();
-        RequestType rq = tpl_2(d);
-        ChannelMessage cm = ChannelMessage {
-            body: tagged Tag_Request ChannelMessageRequestType {
-                location: rq.location, ctr: rq.ctr,
-                requester_port: rq.requester_port, target_location: rq.target_location },
-            id: rq.request_id };
-        for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1)
-            if (p == fromInteger(i))
-                handshake_input_fifos[i].enq(pack(cm));
-        pending_delivery <= tagged Invalid;
-    endrule
-
     // Per port, in priority order:
     //  1. a Tag_Request/Tag_Terminate arriving from the fabric on this same
     //     port -- feed it to the embedded scheduler instead of the
@@ -248,6 +234,41 @@ module mkReconfigurableIO_3META#(Location location)(ReconfigurableIO_3META);
             end
         endrule
     end
+
+    // consume_delivery's dispatch loop below touches every
+    // handshake_input_fifos[i] (conditionally, but bsc's static conflict
+    // analysis can't see that only the matching i actually fires at
+    // runtime), so bsc conservatively treats it as conflicting with *every*
+    // port's merge_port_input instance -- not just the target port's. Left
+    // unresolved, bsc's default priority subordinates consume_delivery to
+    // all four merge_port_input rules, so sustained fabric traffic on *any*
+    // port (not just the delivery's target) can starve a pending delivery
+    // indefinitely. Force the intended priority explicitly: a scheduler
+    // hand-off (a rare, one-shot event per dispatched slot) must always beat
+    // plain data passthrough. This is safe -- delaying an unrelated port's
+    // data by a cycle when both want to fire the same cycle is harmless
+    // (FIFOF backpressure, no data loss).
+    // (Defined after the merge_port_input loop: like preempts, bsc requires
+    // rules named in a descending_urgency pragma -- other than the one it
+    // annotates -- to already be textually defined.)
+    (* descending_urgency = "consume_delivery, merge_port_input" *)
+    (* descending_urgency = "consume_delivery, merge_port_input_1" *)
+    (* descending_urgency = "consume_delivery, merge_port_input_2" *)
+    (* descending_urgency = "consume_delivery, merge_port_input_3" *)
+    rule consume_delivery if (pending_delivery matches tagged Valid .p &&& port_target_not_full(p));
+        let d <- scheduler.get_delivery();
+        PortID deliver_port = tpl_1(d);
+        RequestType rq = tpl_2(d);
+        ChannelMessage cm = ChannelMessage {
+            body: tagged Tag_Request ChannelMessageRequestType {
+                location: rq.location, ctr: rq.ctr,
+                requester_port: rq.requester_port, target_location: rq.target_location },
+            id: rq.request_id };
+        for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1)
+            if (deliver_port == fromInteger(i))
+                handshake_input_fifos[i].enq(pack(cm));
+        pending_delivery <= tagged Invalid;
+    endrule
 
     rule forward if (!reconfiguring);
         if (configured) begin
