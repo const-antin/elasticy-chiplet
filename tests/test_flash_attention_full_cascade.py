@@ -152,11 +152,18 @@ def build_graph(tc: int, tile_row: int = 4, tile_col: int = 4) -> MultiDiGraph:
     attention_output = BinaryMap(graph, o_final, l_final, Div(), write_back_mu=False, compute_bw=32)
 
     OffChipStore(graph, attention_output, par_dispatch=1, store_file_name="attention_output")
-    # Scan B/C's "prior" taps have no downstream consumer in this
-    # cascade (only "next" ever feeds forward) -- sink them explicitly,
-    # matching `visit_scan`'s requirement that both taps are populated.
-    OffChipStore(graph, (scan_l, 1), par_dispatch=1, store_file_name="l_prior")
-    OffChipStore(graph, (scan_o, 1), par_dispatch=1, store_file_name="o_prior")
+    # Scan B/C's "prior" taps have no downstream consumer in this cascade
+    # (only "next" ever feeds forward) and are deliberately left unwired --
+    # `visit_scan` only requires the IR node's own output_prior field to be
+    # populated (always true), not that anything downstream reads it, and
+    # the rest of the pipeline (port_assignment, Broadcast/RepeatStatic/
+    # Counter codegen, the DAM sim's OrphanOutPrinter) already treats an
+    # unconsumed output as simply unconnected -- no hardware resource gets
+    # allocated for it. Sinking these to OffChipStore (as an earlier
+    # revision did) spent real off-chip write credits on data nobody ever
+    # reads back; confirmed removing it is both unnecessary and strictly
+    # better (fewer OC_CREDIT wr_grants/wr_stalls, faster completion) on
+    # the real elasticy Bluesim fabric.
 
     return graph
 
