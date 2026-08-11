@@ -1286,6 +1286,19 @@ pub fn place_packed_phases(
         }
     }
 
+    let group_phase: Vec<usize> = group_ctxs
+        .iter()
+        .map(|ctx| ctx_to_phase.get(ctx).copied().unwrap_or(usize::MAX))
+        .collect();
+    let phase_names: Vec<String> = phases.iter().map(|p| p.name.clone()).collect();
+    placer::write_group_phase_dot(
+        &format!("{output_name}_groups_by_phase.dot"),
+        &groups,
+        &connections,
+        &group_phase,
+        &phase_names,
+    );
+
     let mut blocked_in_phase: HashMap<usize, HashSet<usize>> = HashMap::new();
     for (&gid, blocked_ctxs) in &cross_blocked {
         let home_phase = ctx_to_phase.get(&group_ctxs[gid]).copied();
