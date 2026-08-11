@@ -65,34 +65,6 @@ endfunction
 function XLoc cu_x(UInt#(TLog#(NUM_CU)) i); XLoc r = extend(i) % fromInteger(n); return r + r + 2; endfunction
 function YLoc cu_y(UInt#(TLog#(NUM_CU)) i); YLoc q = extend(i) / fromInteger(n); return q + q + 2; endfunction
 
-// id → coords
-function Tuple2#(XLoc, YLoc) io_id_to_coords(UInt#(TLog#(NUM_IO)) i)  =  tuple2(0, 0);
-function Tuple2#(XLoc, YLoc) cu_id_to_coords(UInt#(TLog#(NUM_CU)) i)  =  tuple2(0, 0);
-function Tuple2#(XLoc, YLoc) mmu_id_to_coords(UInt#(TLog#(NUM_MMU)) i) = tuple2(0, 0);
-function Tuple2#(XLoc, YLoc) pmu_id_to_coords(UInt#(TLog#(NUM_PMU)) i) = tuple2(0, 0);
-
-// coords → id (inverses of the _x/_y functions; arguments are raw grid coordinates)
-function UInt#(TLog#(NUM_IO)) io_coords_to_id(Location l);
-    let x = l.x;
-    let y = l.y;
-    if (y == 0)      return truncate((x - 1) / 2);
-    else if (x == 0) return truncate(fromInteger(n) + (y - 1) / 2);
-    else             return truncate(2*fromInteger(n) + (x - 1) / 2);
-endfunction
-function UInt#(TLog#(NUM_CU)) cu_coords_to_id(Location l); let x = l.x; let y = l.y; return truncate(((y - 2) / 2) * fromInteger(n) + (x - 2) / 2); endfunction
-function UInt#(TLog#(NUM_MMU)) mmu_coords_to_id(Location l); let x = l.x; let y = l.y; return truncate(((y - 1) / 2) * fromInteger(n) + (x - 1) / 2); endfunction
-function UInt#(TLog#(NUM_PMU)) pmu_coords_to_id(Location l);
-    Bit#(32) xb = extend(pack(l.x));
-    Bit#(32) yb = extend(pack(l.y));
-    UInt#(32) xv = unpack(xb);
-    UInt#(32) yv = unpack(yb);
-    UInt#(32) q = yv - 1;
-    UInt#(32) r;
-    if (pack(q)[0] == 0) r = (xv - 2) / 2;
-    else r = (xv - 1) / 2;
-    return truncate(q * fromInteger(n) + r);
-endfunction
-
 // locationToLinear: map (x,y) to linear index across all types.
 // Layout for NxN grid: (2N+1) columns x (2N+2) rows.
 //   IO  [0,        3N-1]:            top (y=0, odd x), left (x=0, odd y), bottom (y=2N+1, odd x)
