@@ -2607,6 +2607,115 @@ impl PlacementResult {
     }
 }
 
+/// Write a compact DOT visualization of the post-port-safe-split packed
+/// groups and their inter-group connections, colored by phase. Called once
+/// per `run_phased_placement` run, before per-phase placement begins, so it
+/// captures the auto-split fallback's output as well as declared phases.
+pub fn write_group_phase_dot(
+    out_path: &str,
+    groups: &[GroupInfo],
+    connections: &[Connection],
+    group_phase: &[usize],
+    phase_names: &[String],
+) {
+    const PALETTE: [&str; 8] = [
+        "#2a78d6", "#eb6834", "#1baf7a", "#eda100",
+        "#e87ba4", "#008300", "#4a3aa7", "#e34948",
+    ];
+    const NO_PHASE_COLOR: &str = "#CCCCCC";
+    const SAME_PHASE_EDGE: &str = "#c3c2b7";
+    const CROSS_PHASE_EDGE: &str = "#0b0b0b";
+
+    fn phase_color(phase: usize) -> &'static str {
+        if phase == usize::MAX {
+            NO_PHASE_COLOR
+        } else {
+            PALETTE[phase % PALETTE.len()]
+        }
+    }
+
+    fn group_phase_of(group_phase: &[usize], id: usize) -> usize {
+        group_phase.get(id).copied().unwrap_or(usize::MAX)
+    }
+
+    let mut dot = String::new();
+    dot.push_str("digraph groups_by_phase {\n");
+    dot.push_str("  rankdir=LR;\n");
+    dot.push_str("  graph [nodesep=\"0.25\", ranksep=\"0.4\", fontname=\"Courier\"];\n");
+    dot.push_str("  node [shape=box, style=filled, fontname=\"Courier\", fontsize=8, width=0.35, height=0.3];\n");
+    dot.push_str("  edge [fontname=\"Courier\", fontsize=8];\n\n");
+
+    for (phase_idx, phase_name) in phase_names.iter().enumerate() {
+        let color = phase_color(phase_idx);
+        dot.push_str(&format!("  subgraph cluster_{phase_idx} {{\n"));
+        dot.push_str(&format!("    label=\"{phase_name}\";\n"));
+        dot.push_str("    style=dashed;\n");
+        dot.push_str(&format!("    color=\"{color}\";\n"));
+        for g in groups {
+            if group_phase_of(group_phase, g.id) == phase_idx {
+                dot.push_str(&format!(
+                    "    g{0} [label=\"g{0}\\n{1}\", fillcolor=\"{2}\"];\n",
+                    g.id, g.tile_type.short_name(), color
+                ));
+            }
+        }
+        dot.push_str("  }\n\n");
+    }
+
+    for g in groups {
+        if group_phase_of(group_phase, g.id) == usize::MAX {
+            dot.push_str(&format!(
+                "  g{0} [label=\"g{0}\\n{1}\", fillcolor=\"{2}\"];\n",
+                g.id, g.tile_type.short_name(), NO_PHASE_COLOR
+            ));
+        }
+    }
+
+    let mut merged: std::collections::BTreeMap<(usize, usize), u32> =
+        std::collections::BTreeMap::new();
+    for c in connections {
+        *merged.entry((c.src, c.dst)).or_insert(0) += c.weight;
+    }
+
+    dot.push_str("\n  // Connections\n");
+    for (&(src, dst), _weight) in &merged {
+        let (color, penwidth) =
+            if group_phase_of(group_phase, src) != group_phase_of(group_phase, dst) {
+                (CROSS_PHASE_EDGE, 2.0)
+            } else {
+                (SAME_PHASE_EDGE, 0.6)
+            };
+        dot.push_str(&format!(
+            "  g{src} -> g{dst} [color=\"{color}\", penwidth={penwidth}];\n"
+        ));
+    }
+
+    dot.push_str("\n  subgraph cluster_legend {\n");
+    dot.push_str("    label=\"Phases\";\n");
+    dot.push_str("    style=solid;\n");
+    dot.push_str("    color=\"#c3c2b7\";\n");
+    let mut prev_legend_node: Option<String> = None;
+    for (phase_idx, phase_name) in phase_names.iter().enumerate() {
+        let node_id = format!("legend_{phase_idx}");
+        let color = phase_color(phase_idx);
+        dot.push_str(&format!(
+            "    {node_id} [label=\"{phase_name}\", fillcolor=\"{color}\", shape=box];\n"
+        ));
+        if let Some(prev) = &prev_legend_node {
+            dot.push_str(&format!("    {prev} -> {node_id} [style=invis];\n"));
+        }
+        prev_legend_node = Some(node_id);
+    }
+    dot.push_str("  }\n");
+
+    dot.push_str("}\n");
+
+    match std::fs::write(out_path, &dot) {
+        Ok(_) => println!("Group connectivity DOT (colored by phase) written to {out_path}"),
+        Err(e) => eprintln!("Failed to write {out_path}: {e}"),
+    }
+}
+
 // ============================================================================
 // TESTS
 // ============================================================================
@@ -3008,5 +3117,61 @@ mod tests {
         assert!(breakdown.max_congestion == 0,
             "Trivial snake solution should have zero congestion, got max_cong={}",
             breakdown.max_congestion);
+    }
+
+    #[test]
+    fn test_write_group_phase_dot_colors_by_phase() {
+        use TileType::*;
+
+        // 3 groups in phase 0, 3 in phase 1, 1 with no phase (defensive case).
+        let groups: Vec<GroupInfo> = vec![
+            GroupInfo { id: 0, tile_type: IO },
+            GroupInfo { id: 1, tile_type: CU },
+            GroupInfo { id: 2, tile_type: PMU },
+            GroupInfo { id: 3, tile_type: IO },
+            GroupInfo { id: 4, tile_type: CU },
+            GroupInfo { id: 5, tile_type: PMU },
+            GroupInfo { id: 6, tile_type: MU },
+        ];
+        let group_phase: Vec<usize> = vec![0, 0, 0, 1, 1, 1, usize::MAX];
+        let phase_names: Vec<String> = vec!["phase_a".to_string(), "phase_b".to_string()];
+
+        let connections = vec![
+            Connection { src: 0, dst: 1, weight: 2 }, // same-phase (phase 0)
+            Connection { src: 0, dst: 1, weight: 3 }, // duplicate pair, must merge into one edge
+            Connection { src: 2, dst: 3, weight: 1 }, // cross-phase (0 -> 1)
+        ];
+
+        let out_path = "test_write_group_phase_dot_colors_by_phase.dot";
+        write_group_phase_dot(out_path, &groups, &connections, &group_phase, &phase_names);
+
+        let dot = std::fs::read_to_string(out_path).expect("dot file should have been written");
+
+        // One cluster per phase, labeled with the phase name.
+        assert!(dot.contains("subgraph cluster_0"));
+        assert!(dot.contains("label=\"phase_a\""));
+        assert!(dot.contains("subgraph cluster_1"));
+        assert!(dot.contains("label=\"phase_b\""));
+
+        // Groups are filled with their phase's palette color (slot 1 = blue, slot 2 = orange).
+        assert!(dot.contains("g0 [label=\"g0\\nIO\", fillcolor=\"#2a78d6\"]"));
+        assert!(dot.contains("g3 [label=\"g3\\nIO\", fillcolor=\"#eb6834\"]"));
+
+        // The group with no assigned phase falls back to gray.
+        assert!(dot.contains("g6 [label=\"g6\\nMU\", fillcolor=\"#CCCCCC\"]"));
+
+        // Duplicate same-pair connections merge into a single edge.
+        assert_eq!(dot.matches("g0 -> g1").count(), 1);
+        assert!(dot.contains("g0 -> g1 [color=\"#c3c2b7\", penwidth=0.6]"));
+
+        // The cross-phase connection is drawn bold and dark.
+        assert!(dot.contains("g2 -> g3 [color=\"#0b0b0b\", penwidth=2]"));
+
+        // A legend maps each color back to its phase name.
+        assert!(dot.contains("subgraph cluster_legend"));
+        assert!(dot.contains("legend_0 [label=\"phase_a\", fillcolor=\"#2a78d6\""));
+        assert!(dot.contains("legend_1 [label=\"phase_b\", fillcolor=\"#eb6834\""));
+
+        let _ = std::fs::remove_file(out_path);
     }
 }
