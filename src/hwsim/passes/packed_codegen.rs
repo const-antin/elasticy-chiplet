@@ -201,14 +201,14 @@ fn emit_meta_union(meta: &MetaCfg) -> (String, bool) {
             format!("tagged Valid (tagged Tag_PromoteOuter PromoteOuterConfig {{ input_idx: vecFromListPad({}, 0), output_idx: {} }})",
                 in_lst, bsv_i32(*output_idx))
         }
-        MetaCfg::InlineOuterEndMeta { .. } => {
-            panic!(
-                "PackedConfigs.bsv: InlineOuterEnd has no hardware Tag_* yet; use df_sim or add BSV support"
-            )
+        MetaCfg::InlineOuterEndMeta { input_idx, output_idx } => {
+            let in_lst = bsv_list(&[bsv_i32(input_idx[0]), bsv_i32(input_idx[1])]);
+            format!("tagged Valid (tagged Tag_InlineOuterEnd InlineOuterEndConfig {{ input_idx: vecFromListPad({}, 0), output_idx: {} }})",
+                in_lst, bsv_i32(*output_idx))
         }
-        MetaCfg::ReshapeMeta{input_idx, output_idx} =>
-            format!("tagged Valid (tagged Tag_Reshape ReshapeConfig {{ input_idx: {}, output_idx: {} }})",
-                bsv_i32(*input_idx), bsv_i32(*output_idx)),
+        MetaCfg::ReshapeMeta{input_idx, output_idx, chunk_size, split_dim} =>
+            format!("tagged Valid (tagged Tag_Reshape ReshapeConfig {{ input_idx: {}, output_idx: {}, chunk_size: {}, split_dim: {}, pad_stream: ?, pad_value: tagged Invalid }})",
+                bsv_i32(*input_idx), bsv_i32(*output_idx), bsv_u32(*chunk_size), bsv_u32(*split_dim)),
         MetaCfg::RepeatDynamic{input_idx, count_idx, output_idx} =>
             format!("tagged Valid (tagged Tag_RepeatDynamic RepeatDynamicConfig {{ input_idx: {}, count_idx: {}, output_idx: {} }})",
                 bsv_i32(*input_idx), bsv_i32(*count_idx), bsv_i32(*output_idx)),
@@ -316,7 +316,7 @@ fn emit_io_union(c: &IOCfg) -> (String, bool) {
             format!("tagged Valid (tagged Tag_SelectGen SelectGenCfg {{ output_idx: {}, tensor_shape: {}, file_path_id: {} }})",
                 bsv_i32(*output_idx), bsv_vec_i32(&tensor_shape), bsv_i32(*file_path_id)),
         IOCfg::MetaDataGen{output_idx, tensor_shape, file_path_id} =>
-            format!("tagged Valid (tagged Tag_MetaDataGen MetaDataGenConfig {{ output_idx: {}, tensor_shape: {}, file_path_id: {} }})",
+            format!("tagged Valid (tagged Tag_MetaDataGen MetaDataGenCfg {{ output_idx: {}, tensor_shape: {}, file_path_id: {} }})",
                 bsv_i32(*output_idx), bsv_vec_i32(&tensor_shape), bsv_i32(*file_path_id)),
         IOCfg::KVRead{output_idx, idx_in_idx, seq_len_in_idx, tensor_shape, out_shape, stride, transposed: _, file_path_id, trigger_rank, row_offset} =>
             format!("tagged Valid (tagged Tag_KVRead KVReadCfg{{ output_idx: {}, idx_in_idx: {}, seq_len_in_idx: {}, tensor_shape: {}, out_shape: {}, stride: {}, transposed: False, file_path_id: {}, trigger_rank: {}, row_offset: {} }})",

@@ -10,7 +10,16 @@
 //! Public entry point:
 //!
 //!   * [`read_phases_from_pb`] — decode `ProgramGraph.phases` into [`PhaseSpec`]s.
-//!   * [`run_phased_placement`] — full phased pipeline: load → … → codegen.
+//!   * [`run_phased_placement`] — full phased pipeline for a declared phase
+//!     list: load → … → codegen.
+//!   * [`derive_phases_from_color_dag`] + [`phase_concat`] +
+//!     [`place_packed_phases`] — the auto-split equivalent for programs with
+//!     no declared phases: derive phases from the graph's own cross-context
+//!     DAG, greedily merge adjacent phases that still fit (using real
+//!     packed-group demand), then place that *same* [`PackedPhaseGraph`] --
+//!     deliberately not `run_phased_placement(pb_file, ...)`, which would
+//!     re-pack from scratch and could place a different set of groups than
+//!     the merge decision was based on.
 //!   * [`ensure_port_safe`] — shared port-degree-respecting group splitter
 //!     (also used by the monolithic binary).
 
@@ -307,7 +316,12 @@ fn ensure_pmu_at_phase_boundaries(
     let mut inserted = 0usize;
 
     for c in crossings {
-        let prod_is_pmu = placer::node_type_to_tile_type(&safe_packed[c.prod_group].2) == TileType::PMU;
+        // A PMU-tagged producer group is only a safe stand-in for a boundary
+        // buffer if the PMU is the sole occupant of its group -- otherwise
+        // other nodes packed alongside it could still be wired past its
+        // output toward the crossing, unbuffered.
+        let prod_is_pmu = placer::node_type_to_tile_type(&safe_packed[c.prod_group].2) == TileType::PMU
+            && safe_packed[c.prod_group].1.len() == 1;
         let cons_is_pmu = placer::node_type_to_tile_type(&safe_packed[c.cons_group].2) == TileType::PMU;
         if prod_is_pmu || cons_is_pmu {
             already_pmu += 1;
@@ -326,7 +340,7 @@ fn ensure_pmu_at_phase_boundaries(
             vec![tok_loop],
             vec![tok_loop],
             vec![data_out],
-            99,
+            15,
             vec![],
             false,
             None,
@@ -354,6 +368,41 @@ fn ensure_pmu_at_phase_boundaries(
     (already_pmu, inserted)
 }
 
+/// A fully packed, port-safe graph, ready for per-phase placement.
+///
+/// Produced once by [`derive_phases_from_color_dag`] (packed at the
+/// cycle-safe, pre-[`phase_concat`] phase granularity -- the same graph
+/// [`phase_concat`]'s merge decisions are computed against) and consumed by
+/// [`place_packed_phases`]. Keeping this as a single struct that flows
+/// from derivation into placement -- instead of each side re-deriving its
+/// own packing from `pb_file` -- is what guarantees the demand numbers a
+/// merge decision was made on match what actually gets placed: two
+/// independent packing runs over the same nodes are not guaranteed to
+/// produce the same groups (e.g. `ExpandSystolicArrayPass` expanding a
+/// `SystolicArray` into many `MatmulT` PEs before packing, or a different
+/// phase-boundary set changing where `push_straddling_*` and
+/// `ensure_pmu_at_phase_boundaries` splice in boundary buffers).
+pub struct PackedPhaseGraph {
+    pub all_nodes: Vec<Box<dyn Node>>,
+    pub safe_packed: PackedGroups,
+    pub group_ctxs: Vec<usize>,
+}
+
+/// Each packed group's context: the `meta.context` of its first node that
+/// has one (a group is only ever built from same-context nodes, so any
+/// node's context would do).
+fn compute_group_ctxs(all_nodes: &[Box<dyn Node>], safe_packed: &PackedGroups) -> Vec<usize> {
+    safe_packed
+        .iter()
+        .map(|(_, nids, _)| {
+            nids.iter()
+                .filter_map(|&nid| all_nodes[nid].get_meta().context)
+                .next()
+                .unwrap_or(0)
+        })
+        .collect()
+}
+
 /// Automatically derive a phase order from the graph's own cross-context
 /// (`group_id`) blocking structure -- no `ProgramGraph.phases` declaration
 /// required.
@@ -367,14 +416,26 @@ fn ensure_pmu_at_phase_boundaries(
 /// 4. Runs [`ensure_pmu_at_phase_boundaries`] purely to correct the
 ///    returned demand/carry-over accounting for phase-crossing edges.
 ///
-/// Returns `(phases, demand_per_color, carry_over_intervals)` — feed the
-/// latter two into [`phase_concat`] to merge adjacent phases that still fit
-/// together before calling [`run_phased_placement`] with the result.
+/// Returns `(phases, demand_per_color, carry_over_intervals, packed)` — feed
+/// `demand_per_color`/`carry_over_intervals` into [`phase_concat`] to merge
+/// adjacent phases that still fit together, then feed the *same* `packed`
+/// graph (not a fresh derivation from `pb_file`) into
+/// [`place_packed_phases`] with the merged result. `packed` was built while
+/// this function derived `demand_per_color`, so its real per-`TileType`
+/// group counts are exactly what backed the merge decision -- placement
+/// re-deriving its own packing from `pb_file` instead would risk a
+/// different group count than `phase_concat` reasoned about (see
+/// [`PackedPhaseGraph`]).
 pub fn derive_phases_from_color_dag(
     pb_file: &str,
     par_factor: Option<usize>,
     options: GraphLoadOptions,
-) -> (Vec<PhaseSpec>, HashMap<usize, HashMap<TileType, usize>>, Vec<(usize, usize, TileType)>) {
+) -> (
+    Vec<PhaseSpec>,
+    HashMap<usize, HashMap<TileType, usize>>,
+    Vec<(usize, usize, TileType)>,
+    PackedPhaseGraph,
+) {
     let hardware_tile_size = 16;
 
     let (mut nodes, op_groups) = load_graph_before_downtile_with_groups_and_options(pb_file, options);
@@ -425,15 +486,17 @@ pub fn derive_phases_from_color_dag(
     graph = BroadcastToTreePass::run(graph, max_fan);
     propagate_contexts(&mut graph);
 
+    // Expand abstract SystolicArray nodes into n² MatmulT PE meshes before
+    // packing -- mirrors `run_phased_placement`'s ordering (must happen
+    // after propagate_contexts so phase tags carry through). Skipping this
+    // here would make `demand_per_color`'s MMU/Matmul counts diverge from
+    // what placement's own packing run produces for the same graph.
+    let graph = ExpandSystolicArrayPass::run(graph);
+
     let (mut all_nodes, packed_groups) = run_packing(graph);
     let mut safe_packed = ensure_port_safe(&all_nodes, packed_groups);
 
-    let mut group_ctxs: Vec<usize> = safe_packed.iter().map(|(_, nids, _)| {
-        nids.iter()
-            .filter_map(|&nid| all_nodes[nid].get_meta().context)
-            .next()
-            .unwrap_or(0)
-    }).collect();
+    let mut group_ctxs: Vec<usize> = compute_group_ctxs(&all_nodes, &safe_packed);
 
     let group_context_map: HashMap<usize, usize> = group_ctxs.iter()
         .enumerate()
@@ -464,9 +527,61 @@ pub fn derive_phases_from_color_dag(
     let (groups, condensed_edges) = contract_color_cycles(&all_colors, &color_edges);
     if groups.iter().any(|g| g.len() > 1) {
         println!("[auto-split] Contracted cycles into merged phases:");
+
+        let mut node_to_group: HashMap<usize, usize> = HashMap::new();
+        for (gid, (_, nids, _)) in safe_packed.iter().enumerate() {
+            for &nid in nids {
+                node_to_group.insert(nid, gid);
+            }
+        }
+        let mut ch_consumer: HashMap<ChannelID, usize> = HashMap::new();
+        for (nidx, node) in all_nodes.iter().enumerate() {
+            for ch in node.get_inputs() {
+                ch_consumer.insert(ch, nidx);
+            }
+        }
+        let node_kind = |node: &Box<dyn Node>| -> String {
+            let dbg = format!("{:?}", node);
+            dbg.split([' ', '{']).next().unwrap_or("?").to_string()
+        };
+        let find_all_edges = |src_color: usize, dst_color: usize| -> Vec<(usize, usize, ChannelID)> {
+            let mut out = Vec::new();
+            for (nidx, node) in all_nodes.iter().enumerate() {
+                let Some(&src_gid) = node_to_group.get(&nidx) else { continue };
+                if group_ctxs[src_gid] != src_color { continue }
+                for ch in node.get_outputs() {
+                    let Some(&cons_idx) = ch_consumer.get(&ch) else { continue };
+                    let Some(&dst_gid) = node_to_group.get(&cons_idx) else { continue };
+                    if dst_gid == src_gid { continue }
+                    if group_ctxs[dst_gid] != dst_color { continue }
+                    out.push((nidx, cons_idx, ch));
+                }
+            }
+            out
+        };
+
         for (gi, g) in groups.iter().enumerate() {
             if g.len() > 1 {
                 println!("  group {gi}: colors {:?}", g);
+                let member_set: HashSet<usize> = g.iter().copied().collect();
+                for &c in g {
+                    if let Some(dsts) = color_edges.get(&c) {
+                        for &d in dsts {
+                            if member_set.contains(&d) {
+                                let edges = find_all_edges(c, d);
+                                println!("    edge: color_{c} -> color_{d}  ({} realizing pair(s)):", edges.len());
+                                for &(prod_idx, cons_idx, ch) in edges.iter().take(5) {
+                                    let (prod, cons) = (&all_nodes[prod_idx], &all_nodes[cons_idx]);
+                                    println!(
+                                        "      {}#{} -> {}#{} via {ch:?}\n        prod: {:?}\n        cons: {:?}",
+                                        node_kind(prod), prod.get_id(), node_kind(cons), cons.get_id(),
+                                        prod, cons,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -525,7 +640,8 @@ pub fn derive_phases_from_color_dag(
         }
     }
 
-    (phases, demand_per_color, carry_over_intervals)
+    let packed = PackedPhaseGraph { all_nodes, safe_packed, group_ctxs };
+    (phases, demand_per_color, carry_over_intervals, packed)
 }
 
 /// Greedily merge adjacent phases (from [`derive_phases_from_color_dag`])
@@ -1113,17 +1229,49 @@ pub fn run_phased_placement(
     write_packing_dot(&output_name, &all_nodes, &safe_packed);
     write_packing_summary(&output_name, &safe_packed);
 
-    let (groups, connections) = placer::extract_problem(&all_nodes, &safe_packed);
+    // Suppress "unused" warnings for fields read above when feature-gated paths shrink.
+    let _ = phase_pairs;
 
-    let group_ctxs: Vec<usize> = safe_packed
-        .iter()
-        .map(|(_, nids, _)| {
-            nids.iter()
-                .filter_map(|&nid| all_nodes[nid].get_meta().context)
-                .next()
-                .unwrap_or(0)
-        })
-        .collect();
+    let group_ctxs = compute_group_ctxs(&all_nodes, &safe_packed);
+    let packed = PackedPhaseGraph { all_nodes, safe_packed, group_ctxs };
+    place_packed_phases(packed, phases, out_dir, check_fabric_only);
+}
+
+/// Per-phase placement + combined codegen over an already-packed graph.
+///
+/// Takes `packed` as-is rather than re-deriving it from a `.pb` file so
+/// that callers who first ran [`derive_phases_from_color_dag`] (to compute
+/// real per-`TileType` demand for a [`phase_concat`] merge decision) feed
+/// placement the *exact same* packed groups that decision was based on --
+/// see [`PackedPhaseGraph`] for why a second, independent packing run here
+/// would risk placing a different (and possibly larger) set of groups than
+/// what the merge decision counted.
+///
+/// `phases` need not match the granularity `packed` was boundary-inserted
+/// at: a coarser (merged) phase list here is fine -- any phase boundary
+/// that got merged away just leaves a harmless already-inserted boundary
+/// buffer as an ordinary intra-phase PMU group.
+///
+/// When `check_fabric_only` is set, every phase's real demand-vs-capacity
+/// is still computed and printed (still exits loudly on a genuine
+/// shortage), but no phase is actually annealed/placed and codegen is
+/// skipped -- mirrors `run_phased_placement`'s own `--check-fabric-only`
+/// early return, just checked against real packed-group counts instead of
+/// the pre-pack node-level estimate.
+pub fn place_packed_phases(
+    packed: PackedPhaseGraph,
+    phases: &[PhaseSpec],
+    out_dir: &str,
+    check_fabric_only: bool,
+) {
+    assert!(!phases.is_empty(), "place_packed_phases called with empty phases");
+    let hardware_tile_size = 16;
+    let output_name = format!("{out_dir}/graph");
+    std::fs::create_dir_all(out_dir).expect("failed to create output directory");
+
+    let PackedPhaseGraph { all_nodes, safe_packed, group_ctxs } = packed;
+
+    let (groups, connections) = placer::extract_problem(&all_nodes, &safe_packed);
 
     let group_context_map: HashMap<usize, usize> =
         group_ctxs.iter().enumerate().map(|(gid, &ctx)| (gid, ctx)).collect();
@@ -1279,23 +1427,47 @@ pub fn run_phased_placement(
             })
             .collect();
 
-        {
-            let mut per_type: HashMap<placer::TileType, usize> = HashMap::new();
-            for g in &phase_groups {
-                *per_type.entry(g.tile_type).or_default() += 1;
+        let mut per_type: HashMap<placer::TileType, usize> = HashMap::new();
+        for g in &phase_groups {
+            *per_type.entry(g.tile_type).or_default() += 1;
+        }
+        let mut reserved_per_type: HashMap<placer::TileType, usize> = HashMap::new();
+        for &(_, _, ty) in &reserved_positions {
+            *reserved_per_type.entry(ty).or_default() += 1;
+        }
+        println!(
+            "Phase '{phase_name}' (ctxs {:?}): {} native, {} carry-over reserved; native per type: {:?}; reserved per type: {:?}",
+            ctx_set,
+            native_indices.len(),
+            reserved_positions.len(),
+            per_type,
+            reserved_per_type
+        );
+
+        // Defense-in-depth: the fabric's *actual* per-TileType tile count
+        // (after this phase's carry-over/backward-blocking reservations)
+        // must cover this phase's real packed-group demand. This can only
+        // fail if a phase_concat-style merge decision under-counted (e.g.
+        // was computed against a different packing run than `packed`) or
+        // a declared phase genuinely doesn't fit -- fail loudly here, with
+        // the numbers, instead of deep inside the placer's initial
+        // placement `.expect()`.
+        let available = phase_fabric.type_counts();
+        for (&ty, &need) in &per_type {
+            let have = available.get(&ty).copied().unwrap_or(0);
+            if need > have {
+                eprintln!(
+                    "Phase '{phase_name}' needs {need} {ty:?} tile(s) but the fabric only has \
+                     {have} available ({} reserved for carry-over/backward-blocking groups). \
+                     This phase cannot be placed regardless of annealing.",
+                    reserved_per_type.get(&ty).copied().unwrap_or(0),
+                );
+                std::process::exit(1);
             }
-            let mut reserved_per_type: HashMap<placer::TileType, usize> = HashMap::new();
-            for &(_, _, ty) in &reserved_positions {
-                *reserved_per_type.entry(ty).or_default() += 1;
-            }
-            println!(
-                "Phase '{phase_name}' (ctxs {:?}): {} native, {} carry-over reserved; native per type: {:?}; reserved per type: {:?}",
-                ctx_set,
-                native_indices.len(),
-                reserved_positions.len(),
-                per_type,
-                reserved_per_type
-            );
+        }
+
+        if check_fabric_only {
+            continue;
         }
 
         let output_name_phase = format!("{out_dir}/graph_phase_{phase_name}");
@@ -1330,6 +1502,11 @@ pub fn run_phased_placement(
         println!("Phase '{phase_name}' final cost: {:.2}", result.cost);
     }
 
+    if check_fabric_only {
+        println!("--check-fabric-only set; stopping after per-phase capacity check.");
+        return;
+    }
+
     println!("\n--- Bluespec codegen (full graph, combined placement) ---");
     let codegen_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         run_bluespec_codegen(
@@ -1344,7 +1521,4 @@ pub fn run_phased_placement(
         Ok(_) => println!("Codegen: PackedConfigs.bsv written to {out_dir}/"),
         Err(e) => eprintln!("Codegen failed (non-fatal): {:?}", e),
     }
-
-    // Suppress "unused" warnings for fields read above when feature-gated paths shrink.
-    let _ = phase_pairs;
 }

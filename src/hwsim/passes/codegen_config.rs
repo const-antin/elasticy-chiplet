@@ -47,7 +47,7 @@ pub enum MetaCfg {
     PromoteOuterMeta { input_idx: [i32; 2], output_idx: i32 },
     /// Same port wiring as [`MetaCfg::PromoteOuterMeta`]; no Bluespec `Tag_*` yet — emit panics.
     InlineOuterEndMeta { input_idx: [i32; 2], output_idx: i32 },
-    ReshapeMeta { input_idx: i32, output_idx: i32 },
+    ReshapeMeta { input_idx: i32, output_idx: i32, chunk_size: u32, split_dim: u32 },
     RepeatDynamic { input_idx: i32, count_idx: i32, output_idx: i32 },
     RepeatRefMeta { input_data: i32, input_ref: i32, output_idx: i32, rank: u32 },
     ParallelHelperMeta { input_idx: i32, output_idx: [i32; 2] },
@@ -401,7 +401,9 @@ pub fn collect_meta_cfg_for_group(
         if let Some(rs) = n.as_any().downcast_ref::<nodes::Reshape>() {
             let ii = *in_lane.get(&rs.get_inputs()[0]).expect("port missing") as i32;
             let oo = *ch_k.get(&rs.get_outputs()[0]).expect("port missing") as i32;
-            m.insert(id, MetaCfg::ReshapeMeta{ input_idx: ii, output_idx: oo });
+            assert!(rs.chunk_sizes.len() == 1);
+            assert!(rs.split_dims.len() == 1);
+            m.insert(id, MetaCfg::ReshapeMeta{ input_idx: ii, output_idx: oo, chunk_size: rs.chunk_sizes[0] as u32, split_dim: rs.split_dims[0] as u32 });
             continue;
         }
         if let Some(rp) = n.as_any().downcast_ref::<nodes::Repeat>() {

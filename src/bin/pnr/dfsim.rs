@@ -1,0 +1,199 @@
+use std::env;
+use std::path::PathBuf;
+use std::process;
+
+pub fn dfsim_real_hex_enabled() -> bool {
+    env::var("HWSIM_DFSIM_REAL_HEX")
+        .map(|v| {
+            let t = v.trim();
+            !t.is_empty() && t != "0" && !t.eq_ignore_ascii_case("false")
+        })
+        .unwrap_or(false)
+}
+
+pub fn run_dfsim_only(
+    pb_file: &str,
+    graph: &[Box<dyn hwsim::hwsim::graph::nodes::Node>],
+    hardware_tile_size: usize,
+) {
+    println!("\n--- Pre-pack dataflow simulation (dfsim-only mode) ---");
+    let dyn_extent =
+        hwsim::hwsim::passes::prepack_df_sim::PrepackDfSimConfig::default()
+            .reader_dynamic_extent;
+    let pb_parent = std::path::Path::new(pb_file)
+        .parent()
+        .expect("pb file must have a parent directory");
+    let real_hex = dfsim_real_hex_enabled();
+    let mut plan: Vec<serde_json::Value> = graph
+        .iter()
+        .filter_map(|n| {
+            if let Some(ar) = n.as_any().downcast_ref::<hwsim::hwsim::graph::nodes::AddressReader>() {
+                let walk_shape = ar.out_shape_tiled.as_slice();
+                return Some(serde_json::json!({
+                    "file_path_id": ar.file_path_id,
+                    "total_tiles": hwsim::hwsim::hwsim_df::operators::linear_address_reader_tile_count(
+                        walk_shape,
+                        dyn_extent,
+                    ),
+                    "reader_kind": "address_reader",
+                }));
+            }
+            if let Some(sg) = n.as_any().downcast_ref::<hwsim::hwsim::graph::nodes::SelectGen>() {
+                let shape = sg.tensor_shape_tiled.as_ref()?;
+                return Some(serde_json::json!({
+                    "file_path_id": sg.file_path_id,
+                    "total_tiles": hwsim::hwsim::hwsim_df::operators::linear_address_reader_tile_count(
+                        shape,
+                        dyn_extent,
+                    ),
+                    "reader_kind": "select_gen",
+                }));
+            }
+            let mdg = n.as_any().downcast_ref::<hwsim::hwsim::graph::nodes::MetaDataGen>()?;
+            let shape = mdg.tensor_shape_tiled.as_ref()?;
+            Some(serde_json::json!({
+                "file_path_id": mdg.file_path_id,
+                "total_tiles": hwsim::hwsim::hwsim_df::operators::linear_address_reader_tile_count(
+                    shape,
+                    dyn_extent,
+                ),
+                "reader_kind": "metadata_gen",
+            }))
+        })
+        .collect();
+    plan.sort_by_key(|e| e["file_path_id"].as_u64().unwrap_or(0));
+    let plan_path = pb_parent.join("dfsim_reader_hex_plan.json");
+    let plan_json = serde_json::to_string_pretty(&plan)
+        .unwrap_or_else(|e| panic!("dfsim_reader_hex_plan json: {e}"));
+    std::fs::write(&plan_path, &plan_json)
+        .unwrap_or_else(|e| panic!("write {}: {e}", plan_path.display()));
+    let n_addr = plan.iter().filter(|e| e["reader_kind"] == "address_reader").count();
+    let n_sel = plan.iter().filter(|e| e["reader_kind"] == "select_gen").count();
+    let n_meta = plan.iter().filter(|e| e["reader_kind"] == "metadata_gen").count();
+    println!(
+        "Wrote dfsim reader hex plan → {} ({} AddressReaders{})",
+        plan_path.display(),
+        n_addr,
+        if real_hex {
+            format!(", {n_sel} SelectGens, {n_meta} MetaDataGens")
+        } else {
+            String::new()
+        },
+    );
+
+    let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("CARGO_MANIFEST_DIR must have parent (workspace root)")
+        .to_path_buf();
+    let emit_script = workspace_root.join("scripts").join("emit_dfsim_reader_hex.py");
+    let py = env::var("PYTHON").unwrap_or_else(|_| "python3".into());
+    let mut emit_cmd = std::process::Command::new(&py);
+    emit_cmd
+        .arg(&emit_script)
+        .arg("--out-dir")
+        .arg(pb_parent.as_os_str())
+        .arg("--pb")
+        .arg(pb_file)
+        .arg("--plan")
+        .arg(&plan_path);
+    if real_hex {
+        emit_cmd.arg("--from-npy");
+        println!("emit_dfsim_reader_hex: loading compile-time .npy sidecars");
+    } else {
+        emit_cmd.arg("--random");
+    }
+    let st = emit_cmd
+        .status()
+        .unwrap_or_else(|e| panic!("spawn emit_dfsim_reader_hex.py: {e}"));
+    if !st.success() {
+        eprintln!("emit_dfsim_reader_hex.py failed: {st}");
+        process::exit(1);
+    }
+
+    let reader_hex_base_dir =
+        std::path::Path::new(pb_file).parent().map(|p| p.to_path_buf());
+    let cfg = hwsim::hwsim::passes::prepack_df_sim::PrepackDfSimConfig {
+        reader_hex_base_dir,
+        hardware_tile_size: Some(hardware_tile_size),
+        ..Default::default()
+    };
+    let mut pb = dam::simulation::ProgramBuilder::default();
+    match hwsim::hwsim::passes::prepack_df_sim::attach_prepack_df_simulation(
+        &mut pb,
+        &graph,
+        cfg,
+    ) {
+        Ok(()) => {
+            println!("DF sim: attached {} DAM contexts", pb.num_children());
+            match hwsim::hwsim::passes::prepack_df_sim::run_prepack_df_simulation(pb) {
+                Ok(cycles) => println!("DF sim: elapsed cycles = {:?}", cycles),
+                Err(e) => {
+                    eprintln!("DF sim run failed: {:?}", e);
+                    process::exit(1);
+                }
+            }
+        }
+        Err(e) => {
+            eprintln!("DF sim attach failed: {}", e);
+            process::exit(1);
+        }
+    }
+}
+
+pub fn run_dfsim_subprocess(pb_file: &str, out_dir: &str) -> Option<String> {
+    println!("\n--- Pre-pack dataflow simulation (subprocess) ---");
+    let exe = std::env::current_exe().expect("cannot determine pnr executable path");
+    let timeout_secs: u64 = std::env::var("HWSIM_DF_SIM_TIMEOUT_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(15);
+
+    let mut child = std::process::Command::new(&exe)
+        .args([
+            "--pb", pb_file,
+            "--out-dir", out_dir,
+            "--dfsim-only",
+        ])
+        .env("HWSIM_DF_SIM_TIMEOUT_SECS", timeout_secs.to_string())
+        .spawn()
+        .expect("failed to spawn dfsim subprocess");
+
+    let soft_deadline: Option<std::time::Duration> = if timeout_secs == 0 {
+        None
+    } else {
+        Some(std::time::Duration::from_secs(timeout_secs.saturating_add(5)))
+    };
+    let start = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break Some(s),
+            Ok(None) => {
+                if soft_deadline.is_some_and(|dl| start.elapsed() > dl) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            Err(e) => {
+                eprintln!("dfsim subprocess error: {e}");
+                break None;
+            }
+        }
+    };
+
+    let elapsed = start.elapsed();
+    let msg = match status {
+        Some(s) if s.success() => {
+            format!("DF sim subprocess finished in {:.1}s (exit 0)", elapsed.as_secs_f64())
+        }
+        Some(s) => {
+            format!("DF sim subprocess exited with {} in {:.1}s", s, elapsed.as_secs_f64())
+        }
+        None => {
+            format!("DF sim subprocess killed after {:.1}s soft deadline", elapsed.as_secs_f64())
+        }
+    };
+    println!("{msg}");
+    Some(msg)
+}

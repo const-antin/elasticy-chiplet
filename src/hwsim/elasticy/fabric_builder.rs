@@ -341,12 +341,12 @@ pub fn meta_cfg_to_mu_config(cfg: &MetaCfg) -> ReconfigurableMetaUnitConfig {
                 output_idx: *output_idx as usize,
             })
         }
-        MetaCfg::ReshapeMeta { input_idx, output_idx } => {
+        MetaCfg::ReshapeMeta { input_idx, output_idx, chunk_size, split_dim } => {
             ReconfigurableMetaUnitConfig::Reshape(ReshapeConfig {
                 input_idx: *input_idx as usize,
                 output_idx: *output_idx as usize,
-                split_dim: 0,
-                chunk_size: 0,
+                split_dim: *split_dim as u8,
+                chunk_size: *chunk_size as u16,
                 pad_value: None,
             })
         }

@@ -69,7 +69,7 @@ impl ContractKvReads {
                 continue;
             }
 
-            let fused = KvCacheRead::new(
+            let mut fused = KvCacheRead::new(
                 cache_read.idx,
                 cache_read.seq_len,
                 cache_read.row_offset,
@@ -84,6 +84,14 @@ impl ContractKvReads {
                 load.trigger_rank,
                 load.par_offset,
             );
+            // `KvCacheRead::new` defaults `meta` (including `context`), so without this the
+            // fused node loses whatever phase/color `apply_protobuf_colors` assigned to
+            // `cache_read`/`load` and instead gets a fresh one from `propagate_contexts`'s BFS
+            // over its idx/seq_len address-generation inputs -- which routes through shared
+            // KV-cache addressing plumbing, not the phase this read's data actually belongs
+            // to. That mismatch is what let all per-chunk KV$read/KV$write instances collapse
+            // onto one color, producing spurious (non-existent) cross-phase cycles.
+            fused.meta.context = nodes[j].get_meta().context.or(node.get_meta().context);
             fusions.push(Fusion {
                 cache_read_idx: i,
                 load_idx: j,
@@ -204,7 +212,7 @@ impl ContractKvWrites {
 
             let per_head_stride_byte = per_head_stride_byte_of(store);
 
-            let fused = KvCacheWrite::new(
+            let mut fused = KvCacheWrite::new(
                 cache_write.idx,
                 cache_write.seq_len,
                 cache_write.row_offset,
@@ -219,6 +227,11 @@ impl ContractKvWrites {
                 store.scale_col,
                 per_head_stride_byte,
             );
+            // See the matching comment in `ContractKvReads::run`: preserve the original
+            // chain's context instead of losing it to `KvCacheWrite::new`'s meta default.
+            fused.meta.context = nodes[k].get_meta().context
+                .or(nodes[j].get_meta().context)
+                .or(node.get_meta().context);
             fusions.push(Fusion {
                 cache_write_idx: i,
                 repeat_idx: j,

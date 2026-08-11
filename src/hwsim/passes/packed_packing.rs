@@ -61,10 +61,9 @@ pub fn hardware_groups() -> Vec<GroupTemplate> {
         GroupTemplate {
             name: "COMPUTE_DIRECT".to_string(),
             types: vec![
-                NodeType::ElementWise, NodeType::ElementWise, NodeType::ElementWise, NodeType::ElementWise, 
-                NodeType::Meta, NodeType::Meta, NodeType::Meta, NodeType::Meta],
-            connections: vec![(-1, 0, cap), (0, 1, cap), (1, 2, cap), (2, 3, cap), (3, 4, cap), 
-            (4, 5, cap), (5, 6, cap), (6, 7, cap), (7, 8, cap)],
+                NodeType::ElementWise, NodeType::ElementWise, 
+                NodeType::Meta],
+            connections: vec![(-1, 0, cap), (0, 1, cap), (1, 2, cap), (2, 3, cap)],
         },
     ]
 }
@@ -626,11 +625,11 @@ pub fn pack_graph_with_templates_ctx(
     // nodes never got a chance to anchor their own group above, either
     // because they have no PMU-loop partner or because their upstream
     // anchor's own Meta-slot budget was already spent on earlier neighbors.
-    let cu_template = templates.iter()
-        .find(|t| t.name == "COMPUTE_DIRECT")
+    let mu_template = templates.iter()
+        .find(|t| t.name == "PMU_3META_COMPUTE")
         .cloned()
-        .expect("missing COMPUTE_DIRECT template");
-    let cu_meta_capacity = cu_template.types.iter().filter(|&&t| t == NodeType::Meta).count();
+        .expect("missing PMU_3META_COMPUTE template");
+    let mu_meta_capacity = mu_template.types.iter().filter(|&&t| t == NodeType::Meta).count();
 
     for &a in &anchors {
         if packed.contains(&a) { continue; }
@@ -641,7 +640,7 @@ pub fn pack_graph_with_templates_ctx(
         in_chain.insert(a);
         let mut chain: Vec<usize> = vec![a];
 
-        while chain.len() < cu_meta_capacity {
+        while chain.len() < mu_meta_capacity {
             let frontier = frontier_from_group(ctx, &in_chain, &packed);
             let mut valid: Vec<usize> = frontier.into_iter()
                 .filter(|&cand| ctx.node_types[cand] == NodeType::Meta)
@@ -662,7 +661,7 @@ pub fn pack_graph_with_templates_ctx(
         }
 
         for &n in &chain { packed.insert(n); }
-        groups_for_return.push(("COMPUTE_DIRECT".to_string(), chain, cu_template.types.clone()));
+        groups_for_return.push(("PMU_3META_COMPUTE".to_string(), chain, mu_template.types.clone()));
     }
 
     for i in 0..ctx.graph.len() {
