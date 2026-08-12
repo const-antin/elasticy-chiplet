@@ -394,7 +394,7 @@ module mkReconfigurableMetaUnit#(
             step_parallelize.recv.accept ||
             step_deparallelize.recv[0].accept ||
             row_wise_append.recv_tensor.accept ||
-            col_wise_append.recv_tensor.accept;
+            col_wise_append.recv_tensor.accept ||
             select_node.recv_trigger.accept ||
             filter_node.recv[0].accept ||
             take_last_node.recv.accept;
@@ -406,7 +406,7 @@ module mkReconfigurableMetaUnit#(
             reassemble.recv_inputs[0].accept ||
             repeat_ref.recv_ref.accept ||
             parallel_sync.recv_b.accept ||
-            deparallelize.recv_b.accept ||
+            deparallelize.recv[1].accept ||
             eager_merge.recv_data_inputs[1].accept ||
             step_deparallelize.recv[1].accept ||
             row_wise_append.recv_vector.accept ||
@@ -422,7 +422,7 @@ module mkReconfigurableMetaUnit#(
         deq_from[3] =
             reassemble.recv_inputs[2].accept ||
             eager_merge.recv_selector_inputs[1].accept ||
-            step_deparallelize.recv[3].accept;
+            step_deparallelize.recv[3].accept ||
             deparallelize.recv[1].accept ||
             eager_merge.recv_data_inputs[1].accept ||
             select_node.recv_feedback.accept ||
@@ -534,7 +534,7 @@ module mkReconfigurableMetaUnit#(
         step_parallelize.all_outputs_end_token_dequeued() &&
         step_deparallelize.all_outputs_end_token_dequeued() &&
         row_wise_append.all_outputs_end_token_dequeued() &&
-        col_wise_append.all_outputs_end_token_dequeued();
+        col_wise_append.all_outputs_end_token_dequeued() &&
         select_node.all_outputs_end_token_dequeued() &&
         filter_node.all_outputs_end_token_dequeued() &&
         take_last_node.all_outputs_end_token_dequeued();

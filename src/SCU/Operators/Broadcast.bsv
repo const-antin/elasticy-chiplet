@@ -57,7 +57,7 @@ module mkBroadcast#(
         if (input_message.body matches tagged Tag_Inner .inner_tuple) begin
             let {inner_data, st, end_token, t_st} = inner_tuple;
             if (!rg_last_compute_id_valid || rg_last_compute_id != input_message.id) begin
-                `DEBUG_BROADCAST_DISPLAY(("[BCAST_TRACE t=%0d stage=%0d] compute NEW id=", $time, stage_position, fshow(input_message.id), " end_token=%0d active=", end_token, fshow(active_local_outputs)));
+                // `DEBUG_BROADCAST_DISPLAY(("[BCAST_TRACE t=%0d stage=%0d] compute NEW id=", $time, stage_position, fshow(input_message.id), " end_token=%0d active=", end_token, fshow(active_local_outputs)));
                 rg_last_compute_id <= input_message.id;
                 rg_last_compute_id_valid <= True;
             end
@@ -85,7 +85,7 @@ module mkBroadcast#(
 
         accept_wire <= all_dequeued;
         if (all_dequeued) begin
-            `DEBUG_BROADCAST_DISPLAY(("All dequeued. Resetting dequeued flags"));
+            // `DEBUG_BROADCAST_DISPLAY(("All dequeued. Resetting dequeued flags"));
             function Action set_false(Reg#(Bool) x) = action x <= False; endaction;
             mapM_(set_false, dequeued);
         end else begin
@@ -102,7 +102,7 @@ module mkBroadcast#(
                 // dequeued its copy while another hasn't -- distinct from the
                 // normal one-cycle "nothing dequeued yet" state every
                 // transaction briefly passes through.
-                `DEBUG_BROADCAST_DISPLAY(("[BCAST_TRACE t=%0d] STUCK partial dequeue: active=", $time, fshow(active_local_outputs), " new_dequeued=", fshow(readVReg(new_dequeued)), " dequeued=", fshow(readVReg(dequeued))));
+                // `DEBUG_BROADCAST_DISPLAY(("[BCAST_TRACE t=%0d] STUCK partial dequeue: active=", $time, fshow(active_local_outputs), " new_dequeued=", fshow(readVReg(new_dequeued)), " dequeued=", fshow(readVReg(dequeued))));
             end
             for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
                 if (active_local_outputs[i]) begin
@@ -123,7 +123,7 @@ module mkBroadcast#(
                 if (is_end) rg_output_end_acked[i] <= True;
                 rg_port_ack_count[i] <= rg_port_ack_count[i] + 1;
                 if (output_messages[i] matches tagged Valid .m) begin
-                    `DEBUG_BROADCAST_DISPLAY(("[BCAST_TRACE t=%0d stage=%0d] port=%0d ACK #%0d id=", $time, stage_position, i, rg_port_ack_count[i] + 1, fshow(m.id), " end_token=%0d", is_end ? 1 : 0));
+                    // `DEBUG_BROADCAST_DISPLAY(("[BCAST_TRACE t=%0d stage=%0d] port=%0d ACK #%0d id=", $time, stage_position, i, rg_port_ack_count[i] + 1, fshow(m.id), " end_token=%0d", is_end ? 1 : 0));
                 end
                 new_dequeued[i] <= True;
             endmethod
@@ -169,12 +169,12 @@ module mkBroadcast#(
             for (Integer j = 0; j < valueOf(NUM_PORTS); j = j + 1)
                 rg_output_end_acked[j] <= !local_active[j];
             next_configured = CONFIGURED;
-            `DEBUG_BROADCAST_DISPLAY(("[BCAST_TRACE t=%0d stage=%0d] set_new_config CONFIGURED output_idx=", $time, stage_position, fshow(x.output_idx), " local_active=", fshow(local_active), " ack_counts=", fshow(readVReg(rg_port_ack_count))));
+            // `DEBUG_BROADCAST_DISPLAY(("[BCAST_TRACE t=%0d stage=%0d] set_new_config CONFIGURED output_idx=", $time, stage_position, fshow(x.output_idx), " local_active=", fshow(local_active), " ack_counts=", fshow(readVReg(rg_port_ack_count))));
             rg_last_compute_id_valid <= False;
         end else begin
             function Action set_true(Reg#(Bool) x) = action x <= True; endaction;
             mapM_(set_true, rg_output_end_acked);
-            `DEBUG_BROADCAST_DISPLAY(("[BCAST_TRACE t=%0d stage=%0d] set_new_config UNSELECTED ack_counts=", $time, stage_position, fshow(readVReg(rg_port_ack_count))));
+            // `DEBUG_BROADCAST_DISPLAY(("[BCAST_TRACE t=%0d stage=%0d] set_new_config UNSELECTED ack_counts=", $time, stage_position, fshow(readVReg(rg_port_ack_count))));
         end
         configured <= next_configured;
     endmethod

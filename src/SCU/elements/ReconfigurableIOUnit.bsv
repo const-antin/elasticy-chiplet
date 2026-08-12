@@ -2186,6 +2186,7 @@ Bit#(4) id
             end
             else if (kv_read.send_data.dataout() matches tagged Valid .v) begin
                 r = tagged Valid tuple2(pack(v), kv_read.send_data.ack);
+            end 
             else if (ar_const.send_data.dataout() matches tagged Valid .v) begin
                 r = tagged Valid tuple2(pack(v), ar_const.send_data.ack);
             end
@@ -2340,7 +2341,7 @@ Bit#(4) id
             && select_gen.all_outputs_end_token_dequeued()
             && meta_data_gen.all_outputs_end_token_dequeued()
             && kv_read.all_outputs_end_token_dequeued()
-            && kv_write.all_outputs_end_token_dequeued();
+            && kv_write.all_outputs_end_token_dequeued()
             && ar_const.all_outputs_end_token_dequeued();
     endmethod
 
