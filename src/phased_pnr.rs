@@ -294,6 +294,20 @@ fn ensure_pmu_at_phase_boundaries(
         prod_group: usize,
         cons_group: usize,
     }
+
+    // Whether group `g` actually contains a real PMU-classified node (e.g. a
+    // Bufferize instance) among its members. `node_type_to_tile_type` is the
+    // wrong tool for this check: it derives a *placement* tile type from
+    // `safe_packed[g].2`, and its `else` arm defaults non-IO/Matmul/PMU/EW
+    // groups (e.g. a lone Meta node like Flatten) to `TileType::PMU` too --
+    // that's a fine placement default, but it says nothing about whether
+    // this group actually has buffering hardware backing a phase crossing.
+    let group_has_pmu_node = |all_nodes: &Vec<Box<dyn Node>>, safe_packed: &PackedGroups, g: usize| -> bool {
+        safe_packed[g]
+            .1
+            .iter()
+            .any(|&nid| matches!(node_to_nodetype(&all_nodes[nid]), NodeType::PMU))
+    };
     let mut crossings: Vec<Crossing> = Vec::new();
     for (cons_idx, node) in all_nodes.iter().enumerate() {
         let Some(&cons_group) = node_to_group.get(&cons_idx) else { continue };
@@ -320,9 +334,9 @@ fn ensure_pmu_at_phase_boundaries(
         // buffer if the PMU is the sole occupant of its group -- otherwise
         // other nodes packed alongside it could still be wired past its
         // output toward the crossing, unbuffered.
-        let prod_is_pmu = placer::node_type_to_tile_type(&safe_packed[c.prod_group].2) == TileType::PMU
+        let prod_is_pmu = group_has_pmu_node(all_nodes, safe_packed, c.prod_group)
             && safe_packed[c.prod_group].1.len() == 1;
-        let cons_is_pmu = placer::node_type_to_tile_type(&safe_packed[c.cons_group].2) == TileType::PMU;
+        let cons_is_pmu = group_has_pmu_node(all_nodes, safe_packed, c.cons_group);
         if prod_is_pmu || cons_is_pmu {
             already_pmu += 1;
             continue;
