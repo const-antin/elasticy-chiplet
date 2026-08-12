@@ -11,7 +11,7 @@ Mirrors hwsim's hand-built IR-level
   Scan A (m):  m_next = max(m_prior, s)                    -- running max
   rescale_old = exp(m_prior - m_next)                       -- glue
   exp_term    = exp(s - m_next)                             -- glue
-  pv          = exp_term * v                                -- glue (P_ij @ V_j stand-in)
+  pv          = exp_term @ v                                -- glue (real tile matmul, P_ij @ V_j)
   Scan B (l):  l_next  = l_prior * rescale_old + exp_term    -- running denominator
   Scan C (O):  O_next  = O_prior * rescale_old + pv          -- running output accumulator
   attention_output = TakeLast(O_next) / TakeLast(l_next)     -- final normalization
@@ -46,7 +46,7 @@ import torch
 from networkx import MultiDiGraph
 
 from step_py.ops import Broadcast, BinaryMap, LinearOffChipLoad, OffChipStore, Scan, TakeLast, UnaryMap
-from step_py.functions.map_fn import Add, Div, Exp, Max, Mul, Sub
+from step_py.functions.map_fn import Add, Div, Exp, Matmul, Max, Mul, Sub
 from step_py.functions.init_fn import Zero
 from step_py.datatype import Float32, Tile
 
@@ -108,9 +108,13 @@ def build_graph(tc: int, tile_row: int = 4, tile_col: int = 4) -> MultiDiGraph:
     exp_term = UnaryMap(graph, expterm_sub, Exp(), write_back_mu=False, compute_bw=32)
     exp_term_bc = Broadcast(graph, exp_term, num_consumers=2)
 
-    # pv = exp_term * v -- degenerate (block col count = 1) stand-in for
-    # P_ij @ V_j.
-    pv = BinaryMap(graph, (exp_term_bc, 1), v, Mul(), write_back_mu=False, compute_bw=32)
+    # pv = exp_term @ v -- real tile matmul (P_ij @ V_j), not an elementwise
+    # stand-in. A plain BinaryMap with the Matmul map function (no
+    # accumulation, no reshaping) is enough: it lowers to the identical
+    # Operation::Matmul IR node BinaryMapAccum would, so there was never a
+    # need for BinaryMapAccum's reduction machinery here -- this cascade has
+    # exactly one K-tile per step, nothing to accumulate across.
+    pv = BinaryMap(graph, (exp_term_bc, 1), v, Matmul(weight_transposed=False), write_back_mu=False, compute_bw=32)
 
     # Scan B and Scan C share the identical `ctr` cadence.
     ctr_l_bc = Broadcast(graph, (ctr_bc, 1), num_consumers=2)
