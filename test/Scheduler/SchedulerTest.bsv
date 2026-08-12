@@ -10,6 +10,7 @@ import Scheduler::*;
 import SchedulerImport::*;
 import Reconfigurable_IO_3META::*;
 import Reconfigurable_COMPUTE_DIRECT::*;
+import Reconfigurable_MATMUL_0PRE_0POST::*;
 import CommitIfc::*;
 
 module mkSchedulerSmokeTest (Test);
@@ -280,6 +281,52 @@ module mkGroupSchedulerNoStarvationTest (Test);
             Bool matches_rq0 = (resp matches tagged Tag_Response .r ? r.request.request_id == rq0.request_id : False);
             if (!matches_rq0)
                 test_failure_with_code(6);
+        endaction
+        test_success();
+    endseq);
+endmodule
+
+module mkMatmulSchedulerSmokeTest (Test);
+    Location loc = Location { x: 5, y: 5 };
+    ReconfigurableMATMUL_0PRE_0POST grp <- mkReconfigurableMATMUL_0PRE_0POST(loc);
+
+    StreamID sid0 = StreamID { id: 0, compute_type: ComputeType_MMU };
+    ReconfigurableMATMUL_0PRE_0POST_Config cfg = ReconfigurableMATMUL_0PRE_0POST_Config {
+        mmu1: tagged Invalid, cu1: tagged Invalid,
+        id: sid0, ready: False, targets: replicate(tagged Invalid),
+        placement: tagged Valid loc, order_index: 0 };
+
+    RequestType rq0 = RequestType {
+        request_id: GlobalPortID { sid: sid0, pid: 0 },
+        location: Location { x: 0, y: 0 }, ctr: 0, requester_port: 1,
+        target_location: loc };
+
+    Reg#(Bool) saw_reconfig <- mkReg(False);
+    rule watch_reconfig;
+        if (grp.reconfig_applied()) saw_reconfig <= True;
+    endrule
+
+    mkAutoFSM(seq
+        grp.write_config(cfg, False);
+        grp.start();
+        // A single datain() call, not a retry loop -- see
+        // mkGroupSchedulerSmokeTest above for why: the embedded scheduler's
+        // handle_request rule is more urgent than schedule_execute, so
+        // continuously redelivering the same request every cycle keeps
+        // handle_request re-triggered and starves schedule_execute (and
+        // thus reconfig_applied) forever.
+        grp.recvs[0].datain(pack(ChannelMessage {
+            body: tagged Tag_Request ChannelMessageRequestType {
+                location: rq0.location, ctr: rq0.ctr,
+                requester_port: rq0.requester_port, target_location: rq0.target_location },
+            id: rq0.request_id }));
+        await(saw_reconfig);
+        await(grp.get_port_responses[0].has_port_response());
+        action
+            let resp <- grp.get_port_responses[0].get_port_response();
+            Bool matches_rq0 = (resp matches tagged Tag_Response .r ? r.request.request_id == rq0.request_id : False);
+            if (!matches_rq0)
+                test_failure_with_code(5);
         endaction
         test_success();
     endseq);
