@@ -4,17 +4,20 @@ package HandshakeFabricBridge;
 // transparently, and additionally moves the handshake request/response control traffic
 // over the interconnect:
 //   - Leg A: injects each output handshake's scheduler request as a Tag_Request packet
-//            addressed to the scheduler corner (0,0), stamping this unit's location and
-//            output-port index (so the eventual response can be dispatched directly).
+//            addressed directly to the target's own physical location (from the
+//            requester's config target), stamping this unit's location and output-port
+//            index (so the eventual response can be dispatched directly). The target's
+//            own embedded scheduler intercepts it from its normal fabric ingress.
 //   - Leg C: injects each input handshake's location response as a Tag_Response packet
 //            addressed to the requester, and on egress takes Tag_Response packets off a
 //            dedicated privileged fabric lane (fabric_get_ctrl) and delivers them to the
 //            matching output handshake (by requester_port).
-// Control packets (Tag_Request/Tag_Response) are credit-exempt in the interconnect, and
-// take priority over data on injection so a response is never stuck behind a data stream.
-// On egress, responses ride a separate output lane (fabric_get_ctrl) out of the fabric
-// output unit so they are never head-of-line blocked behind a stalled data flit on
-// fabric_get (which now carries only data).
+// Control packets (Tag_Request/Tag_Response) are credit-exempt in the interconnect.
+// Tag_Response additionally rides a dedicated privileged lane (fabric_get_ctrl) out of
+// the fabric output unit so it is never head-of-line blocked behind a stalled data flit
+// on fabric_get; Tag_Request has no such lane and rides fabric_get like ordinary data
+// (see vc_data_is_privileged in VCInterconnect.bsv) -- the receiving group's own
+// per-port ingress rule demuxes it from data by inspecting the message tag.
 
 import Types::*;
 import Parameters::*;
@@ -28,8 +31,6 @@ import Vector::*;
 module mkHandshakeFabricBridge#(
     Location loc,
     Integer p_int,
-    UInt#(32) chip_w,
-    UInt#(32) chip_h,
     SendCommit#(DataWithPTarget) unit_send,
     RecvCommit#(ChannelMessageBits) unit_recv,
     Vector#(NUM_PORTS, PublicOutputHandshake) all_poh,
@@ -40,16 +41,6 @@ module mkHandshakeFabricBridge#(
     // Tag_Response so it bypasses head-of-line blocking behind data on fabric_get.
     SendCommit#(ChannelMessageBits) fabric_get_ctrl
 ) (Empty);
-
-    // Owning-chip scheduler corner for an absolute target location: requests are
-    // addressed there so the chip that contains the target maps/schedules it.
-    function Tuple2#(XLoc, YLoc) scheduler_corner(Location tloc);
-        UInt#(32) tx = extend(tloc.x);
-        UInt#(32) ty = extend(tloc.y);
-        XLoc cx = truncate((tx / chip_w) * chip_w);
-        YLoc cy = truncate((ty / chip_h) * chip_h);
-        return tuple2(cx, cy);
-    endfunction
 
     PortID p = fromInteger(p_int);
     PublicOutputHandshake poh = all_poh[p_int];
@@ -64,7 +55,9 @@ module mkHandshakeFabricBridge#(
         unit_send.ack();
     endrule
 
-    // Leg A: requester output handshake -> scheduler at (0,0).
+    // Leg A: requester output handshake -> target unit directly. The target's own
+    // embedded scheduler (see Reconfigurable_IO_3META.bsv et al.) intercepts this from
+    // its normal per-port fabric ingress before it reaches that port's handshake.
     rule gen_request (poh.has_next_request_to_scheduler());
         let rc <- poh.get_next_request_to_scheduler();
         GlobalPortID tgt = ?;
@@ -79,9 +72,7 @@ module mkHandshakeFabricBridge#(
         ChannelMessage cm = ChannelMessage {
             body: terminate ? tagged Tag_Terminate crt : tagged Tag_Request crt,
             id: tgt };
-        // Address the request to the scheduler corner of the chip that owns the target.
-        match { .corner_x, .corner_y } = scheduler_corner(tloc);
-        ctrl_out.enq(DataWithTarget { x: corner_x, y: corner_y, data: pack(cm) });
+        ctrl_out.enq(DataWithTarget { x: tloc.x, y: tloc.y, data: pack(cm) });
     endrule
 
     // Leg C (egress): target input handshake -> requester.
