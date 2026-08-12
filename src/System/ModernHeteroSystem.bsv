@@ -1,7 +1,6 @@
 import Interconnect::*;
 import VCInterconnect::*;
 import NeighborInterconnect::*;
-import Scheduler::*;
 import Types::*;
 import InterconnectTypes::*;
 import Vector::*;
@@ -28,23 +27,18 @@ import CommitIfc::*;
 import HandshakeTypes::*;
 import HandshakeFabricBridge::*;
 import ModernHeteroSystemImports::*;
-import SchedulerImport::*;
 import SynthInterconnect::*;
 import SynthInvalidationArbiter::*;
 import PMUTypes::*;
 import OffChipCredit::*;
-import SynthSchedulerSubs_IO::*;
-import SynthSchedulerSubs_GRID::*;
-import SynthSchedulerSubs_PMU::*;
 
 typedef 512 NUM_MAX_INSTRUCTIONS;
 
 interface ModernHeteroSystem;
     interface InstructionDecoder#(AnyGroupConfig, NUM_MAX_INSTRUCTIONS) decoder;
-    interface Scheduler#(NUM_IO, MAX_STREAM_IDS_PER_TYPE, ReconfigurableIO_3META_Config) sched_io;
-    interface Scheduler#(NUM_CU, MAX_STREAM_IDS_PER_TYPE, ReconfigurableCOMPUTE_DIRECT_Config) sched_compute;
-    interface Scheduler#(NUM_MMU, MAX_STREAM_IDS_PER_TYPE, ReconfigurableMATMUL_0PRE_0POST_Config) sched_matmul;
-    interface Scheduler#(NUM_PMU, MAX_STREAM_IDS_PER_TYPE, ReconfigurablePMU_3META_COMPUTE_Config) sched_pmu;
+    method Action write_config(AnyGroupConfig cfg);
+    method Action start();
+    method Bool is_finished();
     method Bool is_initialized;
     (* always_ready *)
     method Bool is_any_active;
@@ -68,11 +62,6 @@ Integer n_pmu = valueOf(NUM_PMU);
 Integer n_ports = valueOf(NUM_PORTS);
 Integer n_resources = valueOf(NUM_RESOURCES);
 
-function FIFOF#(Bool) get_done_io(ReconfigurableIO_3META x) = x.done;
-function FIFOF#(Bool) get_done_cu(ReconfigurableCOMPUTE_DIRECT x) = x.done;
-function FIFOF#(Bool) get_done_mmu(ReconfigurableMATMUL_0PRE_0POST x) = x.done;
-function FIFOF#(Bool) get_done_pmu(ReconfigurablePMU_3META_COMPUTE x) = x.done;
-
 // x_off/y_off place this tile into the larger multi-chip absolute coordinate grid.
 // Interconnect array indices stay local (0..width/height-1); unit identities, bridge
 // locations, scheduler reconfig targets, and router coordinates are all absolute.
@@ -84,9 +73,6 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     // Add the chip offset to a locally-computed coordinate to get its absolute coordinate.
     function XLoc abs_x(XLoc lx) = lx + truncate(x_off);
     function YLoc abs_y(YLoc ly) = ly + truncate(y_off);
-    // Per-chip dimensions, used by the bridges to find the owning chip's scheduler corner.
-    UInt#(32) chip_w = fromInteger(valueOf(HETERO_IC_WIDTH));
-    UInt#(32) chip_h = fromInteger(valueOf(HETERO_IC_HEIGHT));
     Integer n_io  = valueOf(NUM_IO);
     Integer n_cu  = valueOf(NUM_CU);
     Integer n_mu  = valueOf(NUM_MU);
@@ -263,129 +249,13 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
                 oc_mon_cc, oc_cnt_rd_grant, oc_cnt_rd_stall, oc_cnt_wr_grant, oc_cnt_wr_stall);
     endrule
 
-    // Done signal vectors from group units
-    function FIFOF#(Bool) get_done_io(ReconfigurableIO_3META x) = x.done;
-    function FIFOF#(Bool) get_done_cu(ReconfigurableCOMPUTE_DIRECT x) = x.done;
-    function FIFOF#(Bool) get_done_mmu(ReconfigurableMATMUL_0PRE_0POST x) = x.done;
-    function FIFOF#(Bool) get_done_pmu(ReconfigurablePMU_3META_COMPUTE x) = x.done;
-
-    // Scheduler request FIFOs (from output handshakes, demuxed by compute type)
-    FIFOF#(Tuple2#(Location, RequestChannel)) requests_all <- mkPipelineFIFOF;
-    FIFOF#(Tuple2#(Location, RequestChannel)) requests_io <- mkPipelineFIFOF;
-    FIFOF#(Tuple2#(Location, RequestChannel)) requests_cu <- mkPipelineFIFOF;
-    FIFOF#(Tuple2#(Location, RequestChannel)) requests_mmu <- mkPipelineFIFOF;
-    FIFOF#(Tuple2#(Location, RequestChannel)) requests_pmu <- mkPipelineFIFOF;
-
-    function GlobalPortID request_id_of(RequestChannel rc);
-        GlobalPortID p = ?;
-        case (rc) matches
-            tagged Tag_Request .rq: p = rq.request_id;
-            tagged Tag_Terminate .rq: p = rq.request_id;
-        endcase
-        return p;
-    endfunction
-
-    function Location request_loc_of(RequestChannel rc);
-        Location l = ?;
-        case (rc) matches
-            tagged Tag_Request .rq: l = rq.location;
-            tagged Tag_Terminate .rq: l = rq.location;
-        endcase
-        return l;
-    endfunction
-
-    rule demux_requests if (requests_all.notEmpty);
-        let t = requests_all.first;
-        let rc = tpl_2(t);
-        let id = request_id_of(rc);
-        case (id.sid.compute_type) matches
-            ComputeType_IO: begin if (requests_io.notFull) begin requests_io.enq(t); requests_all.deq; end end
-            ComputeType_CU: begin if (requests_cu.notFull) begin requests_cu.enq(t); requests_all.deq; end end
-            ComputeType_MU: begin requests_all.deq; end
-            ComputeType_MMU: begin if (requests_mmu.notFull) begin requests_mmu.enq(t); requests_all.deq; end end
-            ComputeType_PMU: begin if (requests_pmu.notFull) begin requests_pmu.enq(t); requests_all.deq; end end
-            default: begin requests_all.deq; end
-        endcase
-    endrule
-
-    // Schedulers (using mkSchedulerCore with pre-built synth sub-modules)
-    let scheduler_io <- mkIOScheduler(x_off, y_off);
-    let scheduler_compute <- mkCUScheduler(x_off, y_off);
-    let scheduler_matmul <- mkMMUScheduler(x_off, y_off);
-    let scheduler_pmu <- mkPMUScheduler(x_off, y_off);
-
-    // Fabric-out FIFOs: scheduler request messages to inject at (0,0)
-    FIFOF#(DataWithTarget) fabric_out_io <- mkPipelineFIFOF;
-    FIFOF#(DataWithTarget) fabric_out_cu <- mkPipelineFIFOF;
-    FIFOF#(DataWithTarget) fabric_out_mmu <- mkPipelineFIFOF;
-    FIFOF#(DataWithTarget) fabric_out_pmu <- mkPipelineFIFOF;
-
-    rule put_scheduler_io_to_fabric;
-        let dwt <- scheduler_io.to_fabric();
-        fabric_out_io.enq(dwt);
-    endrule 
-    rule put_scheduler_compute_to_fabric;
-        let dwt <- scheduler_compute.to_fabric();
-        fabric_out_cu.enq(dwt);
-    endrule 
-    rule put_scheduler_matmul_to_fabric;
-        let dwt <- scheduler_matmul.to_fabric();
-        fabric_out_mmu.enq(dwt);
-    endrule 
-    rule put_scheduler_pmu_to_fabric;
-        let dwt <- scheduler_pmu.to_fabric();
-        fabric_out_pmu.enq(dwt);
-    endrule 
-
-    rule feed_requests_io;
-        scheduler_io.put_request(requests_io.first);
-        requests_io.deq;
-    endrule
-    rule feed_requests_cu;
-        scheduler_compute.put_request(requests_cu.first);
-        requests_cu.deq;
-    endrule
-    rule feed_requests_mmu;
-        scheduler_matmul.put_request(requests_mmu.first);
-        requests_mmu.deq;
-    endrule
-    rule feed_requests_pmu;
-        scheduler_pmu.put_request(requests_pmu.first);
-        requests_pmu.deq;
-    endrule
-
-    for (Integer i = 0; i < valueOf(NUM_IO); i = i + 1) begin
-        rule put_done_io;
-            let done <- toGet(io_units[i].done).get();
-            scheduler_io.dones[i].put_done();
-        endrule 
-    end
-    for (Integer i = 0; i < valueOf(NUM_CU); i = i + 1) begin
-        rule put_done_compute;
-            let done <- toGet(compute_units[i].done).get();
-            scheduler_compute.dones[i].put_done();
-        endrule 
-    end
-    for (Integer i = 0; i < valueOf(NUM_MMU); i = i + 1) begin
-        rule put_done_matmul;
-            let done <- toGet(matmul_units[i].done).get();
-            scheduler_matmul.dones[i].put_done();
-        endrule 
-    end
-    for (Integer i = 0; i < valueOf(NUM_PMU); i = i + 1) begin
-        rule put_done_pmu;
-            let done <- toGet(pmu_units[i].done).get();
-            scheduler_pmu.dones[i].put_done();
-        endrule 
-    end
-
     // Wire units into the VC interconnect through per-(unit,port) handshake bridges.
     // Each bridge carries data transparently and additionally injects/intercepts the
     // handshake request/response control packets over the fabric (see mkHandshakeFabricBridge).
     for (Integer i = 0; i < fromInteger(valueOf(NUM_IO)); i = i + 1) begin
         Location loc = Location { x: abs_x(to_xloc(io_x(fromInteger(i)))), y: abs_y(to_yloc(io_y(fromInteger(i)))) };
         for (Integer p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
-            mkHandshakeFabricBridge(loc, p, chip_w, chip_h,
+            mkHandshakeFabricBridge(loc, p,
                 io_units[i].sends[p], io_units[i].recvs[p],
                 io_units[i].public_output_handshakes, io_units[i].get_port_responses[p],
                 vc_interconnect.recv[io_y(fromInteger(i))][io_x(fromInteger(i))][p],
@@ -396,7 +266,7 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     for (Integer i = 0; i < fromInteger(valueOf(NUM_CU)); i = i + 1) begin
         Location loc = Location { x: abs_x(to_xloc(cu_x(fromInteger(i)))), y: abs_y(to_yloc(cu_y(fromInteger(i)))) };
         for (Integer p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
-            mkHandshakeFabricBridge(loc, p, chip_w, chip_h,
+            mkHandshakeFabricBridge(loc, p,
                 compute_units[i].sends[p], compute_units[i].recvs[p],
                 compute_units[i].public_output_handshakes, compute_units[i].get_port_responses[p],
                 vc_interconnect.recv[cu_y(fromInteger(i))][cu_x(fromInteger(i))][p],
@@ -407,7 +277,7 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     for (Integer i = 0; i < fromInteger(valueOf(NUM_MMU)); i = i + 1) begin
         Location loc = Location { x: abs_x(to_xloc(mmu_x(fromInteger(i)))), y: abs_y(to_yloc(mmu_y(fromInteger(i)))) };
         for (Integer p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
-            mkHandshakeFabricBridge(loc, p, chip_w, chip_h,
+            mkHandshakeFabricBridge(loc, p,
                 matmul_units[i].sends[p], matmul_units[i].recvs[p],
                 matmul_units[i].public_output_handshakes, matmul_units[i].get_port_responses[p],
                 vc_interconnect.recv[mmu_y(fromInteger(i))][mmu_x(fromInteger(i))][p],
@@ -418,7 +288,7 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     for (Integer i = 0; i < fromInteger(valueOf(NUM_PMU)); i = i + 1) begin
         Location loc = Location { x: abs_x(to_xloc(pmu_gx(fromInteger(i)))), y: abs_y(to_yloc(pmu_gy(fromInteger(i)))) };
         for (Integer p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
-            mkHandshakeFabricBridge(loc, p, chip_w, chip_h,
+            mkHandshakeFabricBridge(loc, p,
                 pmu_units[i].sends[p], pmu_units[i].recvs[p],
                 pmu_units[i].public_output_handshakes, pmu_units[i].get_port_responses[p],
                 vc_interconnect.recv[pmu_gy(fromInteger(i))][pmu_gx(fromInteger(i))][p],
@@ -461,44 +331,57 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
             rg_act_egress_cu <= True;
     endrule
 
-    // Wire PMU neighbor ports into the neighbor interconnect
+    // Wire PMU neighbor ports into the neighbor interconnect.
+    // NOTE: NUM_PMU (actual unit count) can be smaller than NUM_PMUS_X*NUM_PMUS_Y (the
+    // conceptual full grid the neighbor/BFS fabrics are sized for -- pre-existing since the
+    // grid was downsized for faster iteration ahead of this decentralization plan). Guard
+    // every pmu_units[] access by the real vector bound; grid cells beyond NUM_PMU simply
+    // have no unit to wire and are left unconnected.
     for (Integer grid_y = 0; grid_y < fromInteger(valueOf(NUM_PMUS_Y)); grid_y = grid_y + 1) begin
         for (Integer grid_x = 0; grid_x < fromInteger(valueOf(NUM_PMUS_X)); grid_x = grid_x + 1) begin
             Integer idx = grid_y * valueOf(NUM_PMUS_X) + grid_x;
-            mkConnection(pmu_units[idx].neighbor_out, neighbor_interconnect.recv[grid_y][grid_x]);
-            mkConnection(pmu_units[idx].neighbor_in,  neighbor_interconnect.get[grid_y][grid_x]);
+            if (idx < valueOf(NUM_PMU)) begin
+                mkConnection(pmu_units[idx].neighbor_out, neighbor_interconnect.recv[grid_y][grid_x]);
+                mkConnection(pmu_units[idx].neighbor_in,  neighbor_interconnect.get[grid_y][grid_x]);
+            end
         end
     end
 
-    // Wire BFS channels between adjacent PMU units
+    // Wire BFS channels between adjacent PMU units (same NUM_PMU-vs-grid guard as above).
     for (Integer gy = 0; gy < fromInteger(valueOf(NUM_PMUS_Y)); gy = gy + 1) begin
         for (Integer gx = 0; gx < fromInteger(valueOf(NUM_PMUS_X)); gx = gx + 1) begin
             Integer idx = gy * valueOf(NUM_PMUS_X) + gx;
-            if (gx + 1 < fromInteger(valueOf(NUM_PMUS_X))) begin
-                Integer n_idx = gy * valueOf(NUM_PMUS_X) + (gx + 1);
-                mkConnection(pmu_units[idx].bfs_out_req_space[3], pmu_units[n_idx].bfs_in_req_space[2]);
-                mkConnection(pmu_units[n_idx].bfs_out_req_space[2], pmu_units[idx].bfs_in_req_space[3]);
-                mkConnection(pmu_units[idx].bfs_out_rsp_space[3], pmu_units[n_idx].bfs_in_rsp_space[2]);
-                mkConnection(pmu_units[n_idx].bfs_out_rsp_space[2], pmu_units[idx].bfs_in_rsp_space[3]);
-                mkConnection(pmu_units[idx].bfs_out_dealloc[3], pmu_units[n_idx].bfs_in_dealloc[2]);
-                mkConnection(pmu_units[n_idx].bfs_out_dealloc[2], pmu_units[idx].bfs_in_dealloc[3]);
-                mkConnection(pmu_units[idx].bfs_out_upd[3], pmu_units[n_idx].bfs_in_upd[2]);
-                mkConnection(pmu_units[n_idx].bfs_out_upd[2], pmu_units[idx].bfs_in_upd[3]);
-                mkConnection(pmu_units[idx].bfs_out_req_data[3], pmu_units[n_idx].bfs_in_req_data[2]);
-                mkConnection(pmu_units[n_idx].bfs_out_req_data[2], pmu_units[idx].bfs_in_req_data[3]);
-            end
-            if (gy + 1 < fromInteger(valueOf(NUM_PMUS_Y))) begin
-                Integer n_idx = (gy + 1) * valueOf(NUM_PMUS_X) + gx;
-                mkConnection(pmu_units[idx].bfs_out_req_space[0], pmu_units[n_idx].bfs_in_req_space[1]);
-                mkConnection(pmu_units[n_idx].bfs_out_req_space[1], pmu_units[idx].bfs_in_req_space[0]);
-                mkConnection(pmu_units[idx].bfs_out_rsp_space[0], pmu_units[n_idx].bfs_in_rsp_space[1]);
-                mkConnection(pmu_units[n_idx].bfs_out_rsp_space[1], pmu_units[idx].bfs_in_rsp_space[0]);
-                mkConnection(pmu_units[idx].bfs_out_dealloc[0], pmu_units[n_idx].bfs_in_dealloc[1]);
-                mkConnection(pmu_units[n_idx].bfs_out_dealloc[1], pmu_units[idx].bfs_in_dealloc[0]);
-                mkConnection(pmu_units[idx].bfs_out_upd[0], pmu_units[n_idx].bfs_in_upd[1]);
-                mkConnection(pmu_units[n_idx].bfs_out_upd[1], pmu_units[idx].bfs_in_upd[0]);
-                mkConnection(pmu_units[idx].bfs_out_req_data[0], pmu_units[n_idx].bfs_in_req_data[1]);
-                mkConnection(pmu_units[n_idx].bfs_out_req_data[1], pmu_units[idx].bfs_in_req_data[0]);
+            if (idx < valueOf(NUM_PMU)) begin
+                if (gx + 1 < fromInteger(valueOf(NUM_PMUS_X))) begin
+                    Integer n_idx = gy * valueOf(NUM_PMUS_X) + (gx + 1);
+                    if (n_idx < valueOf(NUM_PMU)) begin
+                        mkConnection(pmu_units[idx].bfs_out_req_space[3], pmu_units[n_idx].bfs_in_req_space[2]);
+                        mkConnection(pmu_units[n_idx].bfs_out_req_space[2], pmu_units[idx].bfs_in_req_space[3]);
+                        mkConnection(pmu_units[idx].bfs_out_rsp_space[3], pmu_units[n_idx].bfs_in_rsp_space[2]);
+                        mkConnection(pmu_units[n_idx].bfs_out_rsp_space[2], pmu_units[idx].bfs_in_rsp_space[3]);
+                        mkConnection(pmu_units[idx].bfs_out_dealloc[3], pmu_units[n_idx].bfs_in_dealloc[2]);
+                        mkConnection(pmu_units[n_idx].bfs_out_dealloc[2], pmu_units[idx].bfs_in_dealloc[3]);
+                        mkConnection(pmu_units[idx].bfs_out_upd[3], pmu_units[n_idx].bfs_in_upd[2]);
+                        mkConnection(pmu_units[n_idx].bfs_out_upd[2], pmu_units[idx].bfs_in_upd[3]);
+                        mkConnection(pmu_units[idx].bfs_out_req_data[3], pmu_units[n_idx].bfs_in_req_data[2]);
+                        mkConnection(pmu_units[n_idx].bfs_out_req_data[2], pmu_units[idx].bfs_in_req_data[3]);
+                    end
+                end
+                if (gy + 1 < fromInteger(valueOf(NUM_PMUS_Y))) begin
+                    Integer n_idx = (gy + 1) * valueOf(NUM_PMUS_X) + gx;
+                    if (n_idx < valueOf(NUM_PMU)) begin
+                        mkConnection(pmu_units[idx].bfs_out_req_space[0], pmu_units[n_idx].bfs_in_req_space[1]);
+                        mkConnection(pmu_units[n_idx].bfs_out_req_space[1], pmu_units[idx].bfs_in_req_space[0]);
+                        mkConnection(pmu_units[idx].bfs_out_rsp_space[0], pmu_units[n_idx].bfs_in_rsp_space[1]);
+                        mkConnection(pmu_units[n_idx].bfs_out_rsp_space[1], pmu_units[idx].bfs_in_rsp_space[0]);
+                        mkConnection(pmu_units[idx].bfs_out_dealloc[0], pmu_units[n_idx].bfs_in_dealloc[1]);
+                        mkConnection(pmu_units[n_idx].bfs_out_dealloc[1], pmu_units[idx].bfs_in_dealloc[0]);
+                        mkConnection(pmu_units[idx].bfs_out_upd[0], pmu_units[n_idx].bfs_in_upd[1]);
+                        mkConnection(pmu_units[n_idx].bfs_out_upd[1], pmu_units[idx].bfs_in_upd[0]);
+                        mkConnection(pmu_units[idx].bfs_out_req_data[0], pmu_units[n_idx].bfs_in_req_data[1]);
+                        mkConnection(pmu_units[n_idx].bfs_out_req_data[1], pmu_units[idx].bfs_in_req_data[0]);
+                    end
+                end
             end
         end
     end
@@ -524,82 +407,38 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
         end
     endrule
 
-    // Fabric injection at (0,0): arbitrate all scheduler fabric_out FIFOs
-    FIFO_Nto1_IFC#(4, DataWithTarget) fabric_inject_arb <- mkFIFO_Nto1;
-    mkConnection(toGet(fabric_out_io),  toPut(fabric_inject_arb.inputs_fifo[0]));
-    mkConnection(toGet(fabric_out_cu),  toPut(fabric_inject_arb.inputs_fifo[1]));
-    mkConnection(toGet(fabric_out_mmu), toPut(fabric_inject_arb.inputs_fifo[2]));
-    mkConnection(toGet(fabric_out_pmu), toPut(fabric_inject_arb.inputs_fifo[3]));
-
-    rule inject_to_fabric if (fabric_inject_arb.out.notEmpty);
-        let dwt = fabric_inject_arb.out.first;
-        ChannelMessage cm = unpack(dwt.data);
-        PortID pid = cm.id.pid;
-        vc_interconnect.recv[0][0][pid].datain(dwt);
-    endrule
-
-    rule inject_to_fabric_ack if (fabric_inject_arb.out.notEmpty);
-        let dwt = fabric_inject_arb.out.first;
-        ChannelMessage cm = unpack(dwt.data);
-        PortID pid = cm.id.pid;
-        if (vc_interconnect.recv[0][0][pid].accept()) begin
-            fabric_inject_arb.out.deq;
-            rg_act_inject <= True;
-        end
-    endrule
-
-    Integer base_io  = 0;
-    Integer base_cu  = n_io;
-    Integer base_mmu = n_io + n_cu;
-    Integer base_pmu = n_io + n_cu + n_mmu;
-
-    // Scheduler ingress: handshake requests arrive over the fabric, addressed to the
-    // (0,0) corner. Eject them from every VC at (0,0), then feed the existing compute_type
-    // demux. Requests and responses between units are handled by the per-port fabric bridges.
-    //
-    // CRITICAL: enq calls are guarded by explicit notFull checks so that BSC does not
-    // hoist the FIFO's implicit ready condition into the rule's CAN_FIRE.  Without this,
-    // a full ingress FIFO prevents the rule from firing even for default-case flits,
-    // blocking the interconnect egress and causing a cascading deadlock.
-    FIFO_Nto1_IFC#(NUM_PORTS, Tuple2#(Location, RequestChannel)) sched_ingress_arb <- mkFIFO_Nto1;
-    for (Integer p = 0; p < n_ports; p = p + 1) begin
-        rule read_sched_ingress;
-            let raw = vc_interconnect.get[0][0][p].dataout();
-            ChannelMessage cm = unpack(raw);
-            Bool routed = False;
-            case (cm.body) matches
-                tagged Tag_Request .rq: begin
-                    if (sched_ingress_arb.inputs_fifo[p].notFull) begin
-                        sched_ingress_arb.inputs_fifo[p].enq(tuple2(rq.location,
-                            tagged Tag_Request RequestType { request_id: cm.id, location: rq.location, ctr: rq.ctr, requester_port: rq.requester_port, target_location: rq.target_location }));
-                        routed = True;
-                    end
-                end
-                tagged Tag_Terminate .rq: begin
-                    if (sched_ingress_arb.inputs_fifo[p].notFull) begin
-                        sched_ingress_arb.inputs_fifo[p].enq(tuple2(rq.location,
-                            tagged Tag_Terminate RequestType { request_id: cm.id, location: rq.location, ctr: rq.ctr, requester_port: rq.requester_port, target_location: rq.target_location }));
-                        routed = True;
-                    end
-                end
-                default: begin
-                    routed = True;
-                end
-            endcase
-            if (routed) vc_interconnect.get[0][0][p].ack();
-        endrule
-    end
-    rule fwd_requests;
-        requests_all.enq(sched_ingress_arb.out.first);
-        sched_ingress_arb.out.deq;
-    endrule
-
-
     interface decoder = instruction_decoder;
-    interface sched_io = scheduler_io;
-    interface sched_compute = scheduler_compute;
-    interface sched_matmul = scheduler_matmul;
-    interface sched_pmu = scheduler_pmu;
+
+    method Action write_config(AnyGroupConfig cfg);
+        case (cfg) matches
+            tagged Tag_IO_3META .c:
+                for (Integer i = 0; i < valueOf(NUM_IO); i = i + 1) io_units[i].write_config(c, c.ready);
+            tagged Tag_COMPUTE_DIRECT .c:
+                for (Integer i = 0; i < valueOf(NUM_CU); i = i + 1) compute_units[i].write_config(c, c.ready);
+            tagged Tag_MATMUL_0PRE_0POST .c:
+                for (Integer i = 0; i < valueOf(NUM_MMU); i = i + 1) matmul_units[i].write_config(c, c.ready);
+            tagged Tag_PMU_3META_COMPUTE .c:
+                for (Integer i = 0; i < valueOf(NUM_PMU); i = i + 1) pmu_units[i].write_config(c, c.ready);
+            tagged Tag_META_CHAIN_3 .c:
+                noAction;
+        endcase
+    endmethod
+
+    method Action start();
+        for (Integer i = 0; i < valueOf(NUM_IO); i = i + 1) io_units[i].start();
+        for (Integer i = 0; i < valueOf(NUM_CU); i = i + 1) compute_units[i].start();
+        for (Integer i = 0; i < valueOf(NUM_MMU); i = i + 1) matmul_units[i].start();
+        for (Integer i = 0; i < valueOf(NUM_PMU); i = i + 1) pmu_units[i].start();
+    endmethod
+
+    method Bool is_finished();
+        Bool b = True;
+        for (Integer i = 0; i < valueOf(NUM_IO); i = i + 1) b = b && io_units[i].is_finished();
+        for (Integer i = 0; i < valueOf(NUM_CU); i = i + 1) b = b && compute_units[i].is_finished();
+        for (Integer i = 0; i < valueOf(NUM_MMU); i = i + 1) b = b && matmul_units[i].is_finished();
+        for (Integer i = 0; i < valueOf(NUM_PMU); i = i + 1) b = b && pmu_units[i].is_finished();
+        return b;
+    endmethod
 
     interface data_edge_left   = vc_interconnect.data_edge_left;
     interface data_edge_right  = vc_interconnect.data_edge_right;
@@ -672,25 +511,11 @@ module mkModernHeteroSystemTest (Empty);
     mkAutoFSM(seq
         while (sys.decoder.hasMore) action
             let cfg <- sys.decoder.readInstruction();
-            case (cfg) matches
-                tagged Tag_IO_3META .c:
-                    sys.sched_io.write_config(c, c.ready);
-                tagged Tag_COMPUTE_DIRECT .c:
-                    sys.sched_compute.write_config(c, c.ready);
-                tagged Tag_META_CHAIN_3 .c:
-                    noAction;
-                tagged Tag_MATMUL_0PRE_0POST .c:
-                    sys.sched_matmul.write_config(c, c.ready);
-                tagged Tag_PMU_3META_COMPUTE .c:
-                    sys.sched_pmu.write_config(c, c.ready);
-            endcase
+            sys.write_config(cfg);
         endaction
 
         action
-            sys.sched_io.start();
-            sys.sched_compute.start();
-            sys.sched_matmul.start();
-            sys.sched_pmu.start();
+            sys.start();
             rg_executing <= True;
         endaction
 

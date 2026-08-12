@@ -18,7 +18,6 @@ import Parameters::*;
 import InterconnectTypes::*;
 import CommitIfc::*;
 import VCInterconnect::*;
-import Scheduler::*;
 import SerDesInstruction::*;
 import Reconfigurable_Any::*;
 import Reconfigurable_IO_3META::*;
@@ -30,10 +29,9 @@ import ModernHeteroSystemImports::*;
 
 interface MultiChipSystem;
     interface Vector#(NUM_CHIPS, InstructionDecoder#(AnyGroupConfig, NUM_MAX_INSTRUCTIONS)) decoders;
-    interface Vector#(NUM_CHIPS, Scheduler#(NUM_IO, MAX_STREAM_IDS_PER_TYPE, ReconfigurableIO_3META_Config)) sched_io;
-    interface Vector#(NUM_CHIPS, Scheduler#(NUM_CU, MAX_STREAM_IDS_PER_TYPE, ReconfigurableCOMPUTE_DIRECT_Config)) sched_compute;
-    interface Vector#(NUM_CHIPS, Scheduler#(NUM_MMU, MAX_STREAM_IDS_PER_TYPE, ReconfigurableMATMUL_0PRE_0POST_Config)) sched_matmul;
-    interface Vector#(NUM_CHIPS, Scheduler#(NUM_PMU, MAX_STREAM_IDS_PER_TYPE, ReconfigurablePMU_3META_COMPUTE_Config)) sched_pmu;
+    method Action write_config(AnyGroupConfig cfg);
+    method Action start();
+    method Bool is_finished();
     method Bool is_initialized;
     method Action print_all_pmu_stats();
 endinterface
@@ -106,16 +104,25 @@ module mkMultiChipSystem (MultiChipSystem);
         end
 
     function InstructionDecoder#(AnyGroupConfig, NUM_MAX_INSTRUCTIONS) f_dec(ModernHeteroSystem s) = s.decoder;
-    function Scheduler#(NUM_IO, MAX_STREAM_IDS_PER_TYPE, ReconfigurableIO_3META_Config) f_sio(ModernHeteroSystem s) = s.sched_io;
-    function Scheduler#(NUM_CU, MAX_STREAM_IDS_PER_TYPE, ReconfigurableCOMPUTE_DIRECT_Config) f_scu(ModernHeteroSystem s) = s.sched_compute;
-    function Scheduler#(NUM_MMU, MAX_STREAM_IDS_PER_TYPE, ReconfigurableMATMUL_0PRE_0POST_Config) f_smmu(ModernHeteroSystem s) = s.sched_matmul;
-    function Scheduler#(NUM_PMU, MAX_STREAM_IDS_PER_TYPE, ReconfigurablePMU_3META_COMPUTE_Config) f_spmu(ModernHeteroSystem s) = s.sched_pmu;
 
-    interface decoders      = map(f_dec, chips);
-    interface sched_io      = map(f_sio, chips);
-    interface sched_compute = map(f_scu, chips);
-    interface sched_matmul  = map(f_smmu, chips);
-    interface sched_pmu     = map(f_spmu, chips);
+    interface decoders = map(f_dec, chips);
+
+    method Action write_config(AnyGroupConfig cfg);
+        for (Integer c = 0; c < valueOf(NUM_CHIPS); c = c + 1)
+            chips[c].write_config(cfg);
+    endmethod
+
+    method Action start();
+        for (Integer c = 0; c < valueOf(NUM_CHIPS); c = c + 1)
+            chips[c].start();
+    endmethod
+
+    method Bool is_finished();
+        Bool b = True;
+        for (Integer c = 0; c < valueOf(NUM_CHIPS); c = c + 1)
+            b = b && chips[c].is_finished();
+        return b;
+    endmethod
 
     method Bool is_initialized = True;
 
@@ -140,59 +147,15 @@ module mkMultiChipSystemTest (Empty);
 
     MultiChipSystem sys <- mkMultiChipSystem;
 
-    // Owning chip index for an absolute placement (column-major chip grid).
-    function UInt#(32) chip_of(Maybe#(Location) mloc);
-        Location l = fromMaybe(Location { x: 0, y: 0 }, mloc);
-        UInt#(32) cx = extend(l.x) / fromInteger(valueOf(HETERO_IC_WIDTH));
-        UInt#(32) cy = extend(l.y) / fromInteger(valueOf(HETERO_IC_HEIGHT));
-        return cy * fromInteger(valueOf(CHIPS_X)) + cx;
-    endfunction
-
-    function Bool all_finished();
-        Bool b = True;
-        for (Integer c = 0; c < valueOf(NUM_CHIPS); c = c + 1)
-            b = b && sys.sched_io[c].is_finished
-                  && sys.sched_compute[c].is_finished
-                  && sys.sched_matmul[c].is_finished
-                  && sys.sched_pmu[c].is_finished;
-        return b;
-    endfunction
-
     mkAutoFSM(seq
         while (sys.decoders[0].hasMore) action
             let cfg <- sys.decoders[0].readInstruction();
-            case (cfg) matches
-                tagged Tag_IO_3META .c:
-                    for (Integer ci = 0; ci < valueOf(NUM_CHIPS); ci = ci + 1)
-                        if (chip_of(c.placement) == fromInteger(ci))
-                            sys.sched_io[ci].write_config(c, c.ready);
-                tagged Tag_COMPUTE_DIRECT .c:
-                    for (Integer ci = 0; ci < valueOf(NUM_CHIPS); ci = ci + 1)
-                        if (chip_of(c.placement) == fromInteger(ci))
-                            sys.sched_compute[ci].write_config(c, c.ready);
-                tagged Tag_META_CHAIN_3 .c:
-                    noAction;
-                tagged Tag_MATMUL_0PRE_0POST .c:
-                    for (Integer ci = 0; ci < valueOf(NUM_CHIPS); ci = ci + 1)
-                        if (chip_of(c.placement) == fromInteger(ci))
-                            sys.sched_matmul[ci].write_config(c, c.ready);
-                tagged Tag_PMU_3META_COMPUTE .c:
-                    for (Integer ci = 0; ci < valueOf(NUM_CHIPS); ci = ci + 1)
-                        if (chip_of(c.placement) == fromInteger(ci))
-                            sys.sched_pmu[ci].write_config(c, c.ready);
-            endcase
+            sys.write_config(cfg);
         endaction
 
-        action
-            for (Integer c = 0; c < valueOf(NUM_CHIPS); c = c + 1) begin
-                sys.sched_io[c].start();
-                sys.sched_compute[c].start();
-                sys.sched_matmul[c].start();
-                sys.sched_pmu[c].start();
-            end
-        endaction
+        sys.start();
 
-        await(all_finished());
+        await(sys.is_finished);
 
         repeat (1000) noAction;
 
