@@ -134,10 +134,22 @@ _GPID_RE = re.compile(
     r"\s*compute_type:\s*(ComputeType_\w+)\s*\}\s*,\s*pid:\s*(\d+)\s*\}"
 )
 
-_PARALLEL_RE = re.compile(
-    r"parallel:\s*tagged\s+Valid\s+ParallelConfig\s*\{\s*"
-    r"n:\s*(\d+)\s*,\s*m:\s*(\d+)\s*,\s*mode:\s*(\w+)\s*\}"
+_PARALLEL_BLOCK_RE = re.compile(
+    r"parallel:\s*tagged\s+Valid\s+ParallelConfig\s*\{([^}]*)\}"
 )
+# ParallelConfig's fields (Configs.bsv: n, m, rows_per_mgroup, cols_per_chunk,
+# mode) are matched independently rather than as one fixed sequence, since
+# every real literal has rows_per_mgroup/cols_per_chunk between m and mode --
+# a rigid "n: X, m: Y, mode: Z" sequence (the old _PARALLEL_RE) never matches
+# real configs, silently disabling every check below it.
+_PARALLEL_FIELD_RE = {
+    "n": re.compile(r"(?<!\w)n:\s*(\d+)"),
+    "m": re.compile(r"(?<!\w)m:\s*(\d+)"),
+    "rows_per_mgroup": re.compile(r"rows_per_mgroup:\s*(\d+)"),
+    "cols_per_chunk": re.compile(r"cols_per_chunk:\s*(\d+)"),
+    "mode": re.compile(r"mode:\s*(\w+)"),
+}
+_STORAGE_LIMIT_RE = re.compile(r"storage_limit:\s*(\d+)")
 _ACCUM_RANK_RE = re.compile(r"accum_rank:\s*tagged\s+Valid\s+(\d+)")
 _BUFFERIZE_RANK_RE = re.compile(r"BufferizeConfig\s*\{[^}]*rank:\s*(\d+)")
 _REPEAT_CFG_RE = re.compile(
@@ -146,26 +158,63 @@ _REPEAT_CFG_RE = re.compile(
 )
 
 
+def _extract_balanced_braces(text, open_brace_idx):
+    """text[open_brace_idx] must be '{'. Returns (inner_text, index_just_past_the_matching_close_brace)."""
+    depth = 0
+    i = open_brace_idx
+    n = len(text)
+    while i < n:
+        if text[i] == "{":
+            depth += 1
+        elif text[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return text[open_brace_idx + 1 : i], i + 1
+        i += 1
+    return text[open_brace_idx + 1 :], n  # unterminated; best effort
+
+
 def parse_bufferize_configs(body):
     """Extract BufferizeConfig details from a config body string."""
     results = []
-    for m in re.finditer(r"Tag_Bufferize\s+BufferizeConfig\s*\{(.+?)\}\s*\)", body):
-        full_text = m.group(0)
-        buf_body = m.group(1)
+    # BufferizeConfig nests RepeatConfig{...}/ParallelConfig{...}, so a
+    # non-greedy "{(.+?)}" regex stops at the FIRST closing brace (one of
+    # those inner structs), truncating the body -- and without re.DOTALL a
+    # multi-line literal (virtually all real ones) doesn't match at all,
+    # silently disabling every check below (n/m ranges, accum exclusion,
+    # storage_limit sizing). Scan matching braces instead so this is correct
+    # regardless of nesting or line breaks.
+    for head_m in re.finditer(r"Tag_Bufferize\s+BufferizeConfig\s*\{", body):
+        open_idx = head_m.end() - 1
+        buf_body, end_idx = _extract_balanced_braces(body, open_idx)
+        full_text = body[head_m.start() : end_idx]
         cfg = {}
 
         rank_m = re.search(r"(?<!\w)rank:\s*(\d+)", buf_body)
         cfg["rank"] = int(rank_m.group(1)) if rank_m else None
 
-        par_m = _PARALLEL_RE.search(full_text)
-        if par_m:
-            cfg["parallel_n"] = int(par_m.group(1))
-            cfg["parallel_m"] = int(par_m.group(2))
-            cfg["parallel_mode"] = par_m.group(3)
+        par_block_m = _PARALLEL_BLOCK_RE.search(full_text)
+        if par_block_m:
+            par_body = par_block_m.group(1)
+            n_m = _PARALLEL_FIELD_RE["n"].search(par_body)
+            m_m = _PARALLEL_FIELD_RE["m"].search(par_body)
+            rpm_m = _PARALLEL_FIELD_RE["rows_per_mgroup"].search(par_body)
+            cpc_m = _PARALLEL_FIELD_RE["cols_per_chunk"].search(par_body)
+            mode_m = _PARALLEL_FIELD_RE["mode"].search(par_body)
+            cfg["parallel_n"] = int(n_m.group(1)) if n_m else None
+            cfg["parallel_m"] = int(m_m.group(1)) if m_m else None
+            cfg["parallel_rows_per_mgroup"] = int(rpm_m.group(1)) if rpm_m else None
+            cfg["parallel_cols_per_chunk"] = int(cpc_m.group(1)) if cpc_m else None
+            cfg["parallel_mode"] = mode_m.group(1) if mode_m else None
         else:
             cfg["parallel_n"] = None
             cfg["parallel_m"] = None
+            cfg["parallel_rows_per_mgroup"] = None
+            cfg["parallel_cols_per_chunk"] = None
             cfg["parallel_mode"] = None
+
+        sl_m = _STORAGE_LIMIT_RE.search(buf_body)
+        cfg["storage_limit"] = int(sl_m.group(1)) if sl_m else None
 
         accum_m = _ACCUM_RANK_RE.search(buf_body)
         cfg["accum_rank"] = int(accum_m.group(1)) if accum_m else None
@@ -343,11 +392,47 @@ def check_parallel_configs(configs):
                 errors.append(
                     f"ERROR [parallel] {label}: parallel_m={m} must be 1..8"
                 )
-            if (n > 1 or m > 1) and buf.get("accum_rank") is not None:
+            # Parallel + accum_rank together ("PmuThenScatter") is a real,
+            # intentional, supported combination -- not mutually exclusive as
+            # this check used to claim (that claim never actually fired on
+            # any real config: this whole function was dead code until the
+            # parse_bufferize_configs brace-matching fix above, and
+            # debug/PackedConfigs.bsv's production configs, e.g. config_10/11,
+            # freely combine parallel Blocked_To_Linear with accum_rank).
+            # The one real, documented constraint is BSV_PMU.bsv's
+            # phase7_store comment on the parallel-accum m-group-complete
+            # path: emitting a token per m-group needs one "parking slot" per
+            # m-group and only ~2 exist, so m>2 deadlocks for accum reads.
+            if buf.get("accum_rank") is not None and m > 2:
                 errors.append(
-                    f"ERROR [parallel] {label}: parallel mode (n={n}, m={m}) "
-                    f"is mutually exclusive with accum_rank"
+                    f"ERROR [parallel] {label}: parallel accum (n={n}, m={m}) "
+                    f"needs m<=2 -- BSV_PMU.bsv's parallel-accum m-group "
+                    f"advance has only ~2 token parking slots; m>2 deadlocks"
                 )
+
+            # storage_limit must hold an entire m-group's rows open at once
+            # (BSV_PMU.bsv's heads_per_mg: Blocked_To_Linear holds n rows per
+            # m-group; Linear_To_Blocked holds rows_per_mgroup). This is a
+            # hard structural floor -- undersizing it means the read can
+            # never even complete one m-group's first chunk_col pass without
+            # running out of storage mid-read (GH #10 follow-up: with
+            # storage_limit below this floor, later matrices in a stream
+            # wedge partway through storing, even after the admission-control
+            # credit-accounting fix in ReconfigurableMemoryUnit.bsv).
+            mode = buf.get("parallel_mode")
+            rows_per_mgroup = buf.get("parallel_rows_per_mgroup")
+            storage_limit = buf.get("storage_limit")
+            if mode is not None and rows_per_mgroup is not None and storage_limit is not None:
+                heads_per_mg = rows_per_mgroup if mode == "Linear_To_Blocked" else n
+                if storage_limit < heads_per_mg:
+                    errors.append(
+                        f"ERROR [parallel] {label}: storage_limit={storage_limit} is "
+                        f"too small for {mode} parallel config (n={n}, "
+                        f"rows_per_mgroup={rows_per_mgroup}); needs at least "
+                        f"{heads_per_mg} (the number of storage rows held open per "
+                        f"m-group), or the parallel read can never complete a "
+                        f"chunk_col pass without exhausting storage"
+                    )
     return errors
 
 
