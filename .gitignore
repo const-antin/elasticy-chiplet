@@ -28,3 +28,5 @@ Desktop.ini
 graph.pb
 qkv_gen_attention_*.svg
 qkv_gen_attention_*.dot
+interconnect_viz.html
+docs/superpowers
