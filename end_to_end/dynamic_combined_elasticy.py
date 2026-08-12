@@ -54,6 +54,16 @@ from end_to_end.moe import build_and_calculate_dyn_moe_metric
 from datetime import datetime, timezone
 
 
+# ------------ Group IDs (one per subcomputation) ------------
+INPUT_LAYERNORM = 1
+QKV_GEN = 2
+QKV_GEN_ATTENTION = 3
+BUILD_STATIC = 4
+RESHAPE_O_PROJ = 5
+RESIDUAL_ADD = 6
+POST_ATTENTION_LAYERNORM = 7
+
+
 def get_attention_memory_metric(
     result_dict: ResultDict,
     step_graph: MultiDiGraph,
@@ -115,7 +125,9 @@ def get_attention_memory_metric(
     result_dict["attention_metric"]["on_chip_mem_byte"] = int(total_on_chip_requirement)
 
 
-def run_dynamic_layer(model_name: str, scale_seq=1, is_small=False) -> ResultDict:
+def run_dynamic_layer(model_name: str, scale_seq=1, is_small=False) -> tuple[MultiDiGraph, ResultDict]:
+    from pathlib import Path
+
     seed = 5
     torch.manual_seed(seed)
 
@@ -123,6 +135,11 @@ def run_dynamic_layer(model_name: str, scale_seq=1, is_small=False) -> ResultDic
     result_dict["attention_metric"] = AttentionMetric()
     result_dict["moe_metric"] = MoeMetric()
     result_dict["tracked_by_sim"] = []
+
+    step_graph: MultiDiGraph | None = None  # Will be set in the loop below
+
+    # Resolve data file paths relative to this module's location
+    _module_dir = Path(__file__).resolve().parent.parent
 
     # ====== Model config ======
     # model_config = Qwen30B()
@@ -218,7 +235,7 @@ def run_dynamic_layer(model_name: str, scale_seq=1, is_small=False) -> ResultDic
             # {"start": 271, "end": 334, "stdev": 477},
         ],
         "custom": [
-            {"start": 1, "end": 64, "stdev": 2745},
+            {"start": 1, "end": 64, "stdev": 1034},
         ],
     }
 
@@ -263,8 +280,8 @@ def run_dynamic_layer(model_name: str, scale_seq=1, is_small=False) -> ResultDic
 
     expert_indices = None
     if model_name != "qwen1_5b":
-        expert_selection_file = f"./dyn_tiling/expert_routing/{model_name}_b{batch}/iter_{iter:03d}_layer_{layer:03d}.npz"
-        expert_indices_npz = np.load(expert_selection_file)
+        expert_selection_file = _module_dir / f"dyn_tiling/expert_routing/{model_name}_b{batch}/iter_{iter:03d}_layer_{layer:03d}.npz"
+        expert_indices_npz = np.load(str(expert_selection_file))
         expert_indices = torch.from_numpy(
             expert_indices_npz["data"]
         )  # [B, n_activated_experts]
@@ -352,8 +369,8 @@ def run_dynamic_layer(model_name: str, scale_seq=1, is_small=False) -> ResultDic
                 batch == batch_spec["end"] - batch_spec["start"] + 1
             ), "Batch must be equal to high - low + 1"
 
-            trace_file = f"./dynamic_par/azure_trace/b{batch}/conv_stdev{batch_spec['stdev']:04d}_{batch_spec['start']:04d}_{batch_spec['end']:04d}.npy"
-            raw_np_arr = np.load(trace_file)
+            trace_file = _module_dir / f"dynamic_par/azure_trace/b{batch}/conv_stdev{batch_spec['stdev']:04d}_{batch_spec['start']:04d}_{batch_spec['end']:04d}.npy"
+            raw_np_arr = np.load(str(trace_file))
             np_arr_int = raw_np_arr.astype(np.int64)
             num_token_list = np_arr_int.tolist()
             num_token_list = [x * scale_seq for x in num_token_list]
@@ -389,6 +406,7 @@ def run_dynamic_layer(model_name: str, scale_seq=1, is_small=False) -> ResultDic
                     tile_col=model_config.hidden_dim,
                     par_dispatch=sim_config["par_dispatch"],
                     mock_bf16=sim_config["mock_bf16"],
+                    group_id=INPUT_LAYERNORM,
                 )
                 for i in range(par_factor)
             ]
@@ -405,6 +423,7 @@ def run_dynamic_layer(model_name: str, scale_seq=1, is_small=False) -> ResultDic
                 par_inputs,
                 model_config,
                 sim_config,
+                group_id=INPUT_LAYERNORM,
             )
 
             # [QKV Gen]
@@ -425,6 +444,7 @@ def run_dynamic_layer(model_name: str, scale_seq=1, is_small=False) -> ResultDic
                 sim_config=sim_config,
                 par_factor=par_factor,
                 tile_b=tile_b,
+                group_id=QKV_GEN,
             )
 
             # [QKV Gen => Attention]
@@ -436,7 +456,14 @@ def run_dynamic_layer(model_name: str, scale_seq=1, is_small=False) -> ResultDic
             #         (k) 1 x [1,B,N_KV_HEAD] (tile: [1, HEAD])
             #         (v) 1 x [1,B,N_KV_HEAD] (tile: [1, HEAD])
             merged_q, merged_k, merged_v = qkv_gen_attention(
-                step_graph, q, k, v, model_config, tile_b=tile_b, par_factor=par_factor
+                step_graph,
+                q,
+                k,
+                v,
+                model_config,
+                tile_b=tile_b,
+                par_factor=par_factor,
+                group_id=QKV_GEN_ATTENTION,
             )
 
             # [Attention]
@@ -470,6 +497,7 @@ def run_dynamic_layer(model_name: str, scale_seq=1, is_small=False) -> ResultDic
                 mock_bf16=sim_config["mock_bf16"],
                 par_dispatch=sim_config["par_dispatch"],
                 channel_dict=sim_config["channel_dict"],
+                group_id=BUILD_STATIC,
             )
 
             # [Reshape & o_proj]
@@ -483,6 +511,7 @@ def run_dynamic_layer(model_name: str, scale_seq=1, is_small=False) -> ResultDic
                 hidden_dim_tile,
                 tile_b=tile_b,
                 par_factor=par_factor,
+                group_id=RESHAPE_O_PROJ,
             )
 
             # [Reorder input tiles before residual add]
@@ -511,6 +540,7 @@ def run_dynamic_layer(model_name: str, scale_seq=1, is_small=False) -> ResultDic
                 fn=map_fn.Add(),
                 write_back_mu=False,
                 compute_bw=sim_config["compute_bw"]["exp"],
+                group_id=RESIDUAL_ADD,
             )
 
             # res_add_0 = (Broadcast(step_graph, res_add_0_src, 1), 0)
@@ -526,6 +556,7 @@ def run_dynamic_layer(model_name: str, scale_seq=1, is_small=False) -> ResultDic
                 [res_add_0_src],
                 model_config,
                 sim_config,
+                group_id=POST_ATTENTION_LAYERNORM,
             )[0]
 
             _ = OffChipStore(
@@ -668,18 +699,21 @@ def run_dynamic_layer(model_name: str, scale_seq=1, is_small=False) -> ResultDic
                 "graph.pb",
             )
             result_dict["cycles"] = cycles
-    return result_dict
+
+    if step_graph is None:
+        raise RuntimeError("No graph was built during run_dynamic_layer")
+    return step_graph, result_dict
 
 
 def test_dynamic_models_qwen():
     now = datetime.now(timezone.utc)
     print(f"Start dynamic tile: {now.strftime('%Y-%m-%d %H:%M:%S %Z')}")
 
-    # result_dict = run_dynamic_layer(model_name="qwen", is_small=True)
+    # _, result_dict = run_dynamic_layer(model_name="qwen", is_small=True)
 
-    # result_dict = run_dynamic_layer(model_name="qwen", scale_seq=1, is_small=True)
+    # _, result_dict = run_dynamic_layer(model_name="qwen", scale_seq=1, is_small=True)
 
-    result_dict = run_dynamic_layer(model_name="qwen1_5b", scale_seq=1, is_small=False)
+    _, result_dict = run_dynamic_layer(model_name="qwen1_5b", scale_seq=1, is_small=False)
 
     # add_sim_tracked(result_dict)
 
@@ -719,8 +753,8 @@ def test_dynamic_models_mixtral():
     now = datetime.now(timezone.utc)
     print(f"Start dynamic tile: {now.strftime('%Y-%m-%d %H:%M:%S %Z')}")
 
-    # result_dict = run_dynamic_layer(model_name="mixtral", is_small=True)
-    result_dict = run_dynamic_layer(model_name="mixtral", scale_seq=1, is_small=False)
+    # _, result_dict = run_dynamic_layer(model_name="mixtral", is_small=True)
+    _, result_dict = run_dynamic_layer(model_name="mixtral", scale_seq=1, is_small=False)
 
     add_sim_tracked(result_dict)
 

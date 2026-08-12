@@ -42,6 +42,28 @@ def ws_tile_mn_mk_gemm_reshape_dyn_tile(
     par_dispatch = 1
 
     expert_count = [13, 10, 17, 14, 17, 10, 24, 23]
+    padded_count = [
+        round_N - (i % round_N) if i % round_N != 0 else 0 for i in expert_count
+    ]
+    num_extra_rows = max(padded_count)
+    num_experts = len(expert_count)
+
+    # Build [max(padded_count), len(expert_count)]
+    extra = torch.zeros((num_extra_rows, num_experts), dtype=expert_multihot.dtype)
+
+    # expert_multihot: [B, n_routed_experts]
+    # tensor([[0, 0, 1, 0, 0, 0, 1, 0],
+    #         [0, 0, 0, 0, 1, 0, 0, 1], ...
+    #         [0, 0, 0, 1, 0, 0, 0, 1],
+    #         [1, 0, 0, 0, 1, 0, 0, 0]])
+
+    for i in range(num_extra_rows):
+        for idx in range(num_experts):
+            extra[i, idx] = 1 if padded_count[idx] > i else 0
+
+    # Concatenate vertically: [B + max(padded_count), len(expert_count)]
+    padded_expert_multihot = torch.cat([expert_multihot, extra], dim=0)
+    final_batch_size = batch + num_extra_rows
 
     F = model_config.moe_inter_dim
     D = model_config.dim
@@ -81,38 +103,6 @@ def ws_tile_mn_mk_gemm_reshape_dyn_tile(
         is_multihot=True, tensor=expert_multihot, n=model_config.n_routed_experts
     )
 
-    # - tensor shape: [B, n_activated_experts, n_routed_experts]
-    # - stream shape: [1, B * n_activated_experts] (tile: Multihot)
-    # - stream shape: [1, B, n_activated_experts] (tile: Multihot)
-    # print("expert_onehot shape:", expert_onehot.shape)
-    weight_select_gen = ReshapePadStream(
-        graph=step_graph,
-        input=SelectGen(
-            is_multihot=True,
-            tensor=expert_onehot.reshape(-1, model_config.n_routed_experts),
-            n=model_config.n_routed_experts,
-        ),
-        chunk_size=model_config.n_activated_experts,
-        reshape_rank=0,
-        write_back_mu=False,
-        pad_fn=None,
-        have_pad_stream=False,
-    )
-    # print(f"weight_select_gen shape: {weight_select_gen.data_stream().shape}")
-
-    # ------------ Stage 3: Load the weights for expert weighted sum ------------
-    # - tensor shape: [B, n_activated_experts]
-    # - stream shape: [1, B, n_activated_experts] (tile: [1, 1])
-    weights_load = LinearOffChipLoad(
-        underlying=expert_weights,
-        stride=(model_config.n_activated_experts, 1),
-        out_shape_tiled=(batch, model_config.n_activated_experts),
-        tile_row=1,
-        tile_col=1,
-        par_dispatch=par_dispatch,
-        mock_bf16=mock_bf16,
-    )
-
     # ------------ Stage 4: Partition the input feature stream ------------
     # - input stream shape:   [1, B]
     # - control stream shape: [1, B]
@@ -140,6 +130,8 @@ def ws_tile_mn_mk_gemm_reshape_dyn_tile(
             0,
             write_back_mu=False,
             pad_fn=init_fn.Zero(shape=(1, D), dtype=Float32()),
+            have_pad_stream=False,
+            group_id=i,
         )
         for i in range(model_config.n_routed_experts)
     ]
@@ -148,32 +140,7 @@ def ws_tile_mn_mk_gemm_reshape_dyn_tile(
     # - input stream shape: [((Dyn + round_N -1) // round_N),  round_N] x n_routed_experts (tile: [1, D])
     # - output stream: [dyn_1, ((Dyn + round_N -1) // round_N),  round_N] x n_routed_experts (tile: [1, D])
     add_outer_dim = [
-        # PromoteOuter(step_graph, (round_to_16[i], 0))
-        ReshapePadStream(
-            graph=step_graph,
-            input=(round_to_16[i], 0),
-            chunk_size=expert_count[i],
-            reshape_rank=1,
-            write_back_mu=False,
-            pad_fn=None,
-            have_pad_stream=False,
-        )
-        for i in range(model_config.n_routed_experts)
-    ]
-
-    # - input stream shape: [((Dyn + round_N -1) // round_N),  round_N] x n_routed_experts (tile: [1, 1])
-    # - output stream: [dyn_1, ((Dyn + round_N -1) // round_N),  round_N] x n_routed_experts (tile: [1, 1])
-    add_outer_dim_mask = [
-        # PromoteOuter(step_graph, (round_to_16[i], 1))
-        ReshapePadStream(
-            graph=step_graph,
-            input=(round_to_16[i], 1),
-            chunk_size=expert_count[i],
-            reshape_rank=1,
-            write_back_mu=False,
-            pad_fn=None,
-            have_pad_stream=False,
-        )
+        PromoteOuter(step_graph, round_to_16[i], group_id=i)
         for i in range(model_config.n_routed_experts)
     ]
 
@@ -186,18 +153,7 @@ def ws_tile_mn_mk_gemm_reshape_dyn_tile(
             add_outer_dim[i],
             min_rank=0,
             max_rank=1,
-        )
-        for i in range(model_config.n_routed_experts)
-    ]
-
-    # - input stream shape: [dyn_1, ((Dyn + round_N -1) // round_N),  round_N] x n_routed_experts (tile: [1, 1])
-    # - output stream: [dyn_1, ((Dyn + round_N -1) // round_N) * round_N] x n_routed_experts (tile: [1, 1])
-    structured_expert_feature_streams_mask = [
-        Flatten(
-            step_graph,
-            add_outer_dim_mask[i],
-            min_rank=0,
-            max_rank=1,
+            group_id=i,
         )
         for i in range(model_config.n_routed_experts)
     ]
@@ -217,24 +173,9 @@ def ws_tile_mn_mk_gemm_reshape_dyn_tile(
             1,
             False,
             1024,
+            group_id=i,
         )
-        for stream_i in structured_expert_feature_streams
-    ]
-
-    expert_feature_streams_mask = [
-        Accum(
-            step_graph,
-            stream_i,
-            DynTile(
-                tile_dtype=Bool(), shape=(stream_i.stream.shape[1], 1)
-            ),  # output type
-            accum_fn.RetileRow(),
-            init_fn.Empty(shape=(0, 1), dtype=Bool()),
-            1,
-            False,
-            1024,
-        )
-        for stream_i in structured_expert_feature_streams_mask
+        for i, stream_i in enumerate(structured_expert_feature_streams)
     ]
 
     # Here, we don't need to count the per expert on-chip requirement because
@@ -249,6 +190,7 @@ def ws_tile_mn_mk_gemm_reshape_dyn_tile(
             step_graph,
             expert_feature_streams[i],
             repeat_factor=F // tile_F,
+            group_id=i,
         )
         for i in range(model_config.n_routed_experts)
     ]
@@ -269,21 +211,15 @@ def ws_tile_mn_mk_gemm_reshape_dyn_tile(
             par_dispatch=par_dispatch,
             mock_bf16=mock_bf16,
             transposed=True,
+            group_id=i,
         )
         for i in range(model_config.n_routed_experts)
     ]
 
-    unit_expert_on_chip += up_loads[0].on_chip_requirement()
-
     # - input stream shape:  [1, F // tile_F, 1] (tile: [tile_F, D])
     # - output stream shape: [1, F // tile_F]    (tile: [tile_F, D])
     ready_up_loads = [
-        Flatten(
-            graph=step_graph,
-            input=up_loads[i],
-            min_rank=0,
-            max_rank=1,
-        )
+        Flatten(graph=step_graph, input=up_loads[i], min_rank=0, max_rank=1, group_id=i)
         for i in range(model_config.n_routed_experts)
     ]
 
@@ -299,8 +235,11 @@ def ws_tile_mn_mk_gemm_reshape_dyn_tile(
             map_fn.DynMatmul(weight_transposed=True),
             False,
             up_compute_bw,
+            group_id=i,
         )
-        for feature, weight in zip(repeated_feature_streams, ready_up_loads)
+        for i, (feature, weight) in enumerate(
+            zip(repeated_feature_streams, ready_up_loads)
+        )
     ]
 
     # ------------ Stage 8: Load gate parameters ------------
@@ -319,11 +258,10 @@ def ws_tile_mn_mk_gemm_reshape_dyn_tile(
             par_dispatch=par_dispatch,
             mock_bf16=mock_bf16,
             transposed=True,
+            group_id=i,
         )
         for i in range(model_config.n_routed_experts)
     ]
-
-    unit_expert_on_chip += gate_loads[0].on_chip_requirement()
 
     # - input stream shape:  [1, F // tile_F, 1] (tile: [tile_F, D])
     # - output stream shape: [1, F // tile_F]    (tile: [tile_F, D])
@@ -333,6 +271,7 @@ def ws_tile_mn_mk_gemm_reshape_dyn_tile(
             input=gate_loads[i],
             min_rank=0,
             max_rank=1,
+            group_id=i,
         )
         for i in range(model_config.n_routed_experts)
     ]
@@ -349,8 +288,11 @@ def ws_tile_mn_mk_gemm_reshape_dyn_tile(
             map_fn.DynMatmul(weight_transposed=True),
             False,
             gate_compute_bw,
+            group_id=i,
         )
-        for feature, weight in zip(repeated_feature_streams, ready_gate_loads)
+        for i, (feature, weight) in enumerate(
+            zip(repeated_feature_streams, ready_gate_loads)
+        )
     ]
 
     # ------------ Stage 9: Compute the activation ------------
@@ -363,8 +305,9 @@ def ws_tile_mn_mk_gemm_reshape_dyn_tile(
             fn=map_fn.Silu(),
             write_back_mu=False,
             compute_bw=act_fn_compute_bw,
+            group_id=i,
         )
-        for feature in pre_act_gate_feature_streams
+        for i, feature in enumerate(pre_act_gate_feature_streams)
     ]
 
     # ------------ Stage 10: Compute the projected features ------------
@@ -373,9 +316,17 @@ def ws_tile_mn_mk_gemm_reshape_dyn_tile(
     # - output stream shape:  [dyn_1, F // tile_F] (tile: [((Dyn + round_N -1) // round_N) * round_N, tile_F])
     projected_feature_streams = [
         BinaryMap(
-            step_graph, up_feature, gate_feature, map_fn.Mul(), False, mult_compute_bw
+            step_graph,
+            up_feature,
+            gate_feature,
+            map_fn.Mul(),
+            False,
+            mult_compute_bw,
+            group_id=i,
         )
-        for up_feature, gate_feature in zip(up_feature_streams, gate_feature_streams)
+        for i, (up_feature, gate_feature) in enumerate(
+            zip(up_feature_streams, gate_feature_streams)
+        )
     ]
 
     # ------------ Stage 11: Load down parameters ------------
@@ -396,11 +347,10 @@ def ws_tile_mn_mk_gemm_reshape_dyn_tile(
             par_dispatch=par_dispatch,
             mock_bf16=mock_bf16,
             transposed=True,
+            group_id=i,
         )
         for i in range(model_config.n_routed_experts)
     ]
-
-    unit_expert_on_chip += down_loads[0].on_chip_requirement()
 
     # - input stream shape:  [dyn_1, F // tile_F, 1] (tile: [D, tile_F])
     # - output stream shape: [dyn_1, F // tile_F]    (tile: [D, tile_F])
@@ -410,6 +360,7 @@ def ws_tile_mn_mk_gemm_reshape_dyn_tile(
             input=down_loads[i],
             min_rank=0,
             max_rank=1,
+            group_id=i,
         )
         for i in range(model_config.n_routed_experts)
     ]
@@ -428,58 +379,23 @@ def ws_tile_mn_mk_gemm_reshape_dyn_tile(
             1,
             False,
             down_compute_bw,
+            group_id=i,
         )
-        for feature, weight in zip(projected_feature_streams, ready_down_loads)
+        for i, (feature, weight) in enumerate(
+            zip(projected_feature_streams, ready_down_loads)
+        )
     ]
 
     # ------------ Stage 12.5: Partition & Retile outputs for each expert ------------
     # - input stream shape (data):  [dyn_1] (tile: [((Dyn + round_N -1) // round_N) * round_N, D])
-    # - input stream shape (mask):  [dyn_1] (tile: [tile_N, 1])
-    # - output stream shape: [Dyn_retile]                  (tile: [1, D])
+    # - input stream shape (mask):  None
+    # - output stream shape: [((Dyn + round_N -1) // round_N) * round_N]                  (tile: [1, D])
     down_feature_streams = [
         FlatmapFilterRowStreamify(
             graph=step_graph,
             input=chunked_down_feature_streams[i],
-            mask=expert_feature_streams_mask[i],
-        )
-        for i in range(model_config.n_routed_experts)
-    ]
-
-    # Replace the Dyndim with the actual value
-    for partitioned_stream, retiled_stream in zip(
-        unchunked_expert_feature_streams.stream_list, down_feature_streams
-    ):
-        dyn_i = partitioned_stream.shape[0]
-        retiled_stream.stream.shape = (dyn_i,)
-
-    # ------------ Stage 13: Partition the scalar weights ------------
-    # - input stream shape:   [1, B] (tile: [1, 1])
-    # - control stream shape: [1, B]
-    # - partition_rank: 0
-    # - output stream: [Dyn] x n_routed_experts (tile: [1, 1])
-
-    expert_weight_streams = FlatPartition(
-        step_graph,
-        weights_load,
-        weight_select_gen,
-        partition_rank=0,
-        switch_cycles=[1 for _ in range(model_config.n_routed_experts)],
-        write_back_mu=False,
-        num_consumers=model_config.n_routed_experts,
-    )
-
-    # ------------ Stage 14: Compute the weighted features ------------
-    # - input1 stream shape:   [Dyn] (tile: [1, 1])
-    # - input2 stream shape:   [Dyn] (tile: [1, D])
-    # - output stream shape:   [Dyn] (tile: [1, D])
-    weighted_feature_streams = [
-        BinaryMap(
-            step_graph,
-            (expert_weight_streams, i),
-            down_feature_streams[i],
-            map_fn.Mul(),
-            False,
-            weight_scale_compute_bw,
+            mask=None,
+            group_id=i,
         )
         for i in range(model_config.n_routed_experts)
     ]
@@ -487,43 +403,44 @@ def ws_tile_mn_mk_gemm_reshape_dyn_tile(
     # ------------ Stage 15: Reassemble the weighted features ------------
     # Reassemble
     feature_select_gen_reassemble = SelectGen(
-        is_multihot=True, tensor=expert_multihot, n=model_config.n_routed_experts
+        is_multihot=True, tensor=padded_expert_multihot, n=model_config.n_routed_experts
     )
 
     reassembled_stream = FlatReassemble(
         step_graph,
-        weighted_feature_streams,  # [Dyn] # type: ignore (Cannot infer type of weighted_feature_streams properly)
-        feature_select_gen_reassemble,  # [1, N]
+        down_feature_streams,  # [Dyn] # type: ignore (Cannot infer type of weighted_feature_streams properly)
+        feature_select_gen_reassemble,  # [1, final_batch_size]
         reassemble_rank=0,
         switch_cycles=[1 for _ in range(model_config.n_routed_experts)],
         write_back_mu=False,
-    )  # [1, N, Ragged]
+    )  # [1, final_batch_size, Ragged]
 
     # ------------ Stage 16: Accumulate the reassembled features ------------
     accumed_stream = Accum(
         step_graph,
-        reassembled_stream,  # [1, N, Ragged]
+        reassembled_stream,  # [1, final_batch_size, Ragged]
         Tile(tile_dtype=Float32(), shape=(1, D)),
         accum_fn.Add(),
         init_fn.Zero(shape=(1, D), dtype=Float32()),
         1,
         False,
         accum_compute_bw,
-    )  # [1, N] (tile: [1, D])
+    )  # [1, final_batch_size] (tile: [1, D])
 
     # ------------ Stage 17: Store the output ------------
     output = OffChipStore(
         step_graph,
-        Reshape(
+        ReshapePadStream(
             graph=step_graph,
             input=accumed_stream,
             chunk_size=1,
             reshape_rank=0,
             write_back_mu=True,
+            have_pad_stream=False,
         ),
         par_dispatch=par_dispatch,
         store_file_name="output",
-    )  # [1, N, 1] (tile: [1, D])
+    )  # [1, final_batch_size, 1] (tile: [1, D])
 
     return output, unit_expert_on_chip
 

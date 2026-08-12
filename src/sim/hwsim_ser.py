@@ -9,7 +9,10 @@ import numpy as np
 import step_perf
 import struct
 from sim import (
+    skip_stream_shape,
+    stamp_operation_parallelism,
     to_pb_datatype,
+    to_pb_dim_shape,
     to_pb_elem_to_elem_func,
     to_pb_accum_func,
     to_pb_init_func,
@@ -70,6 +73,10 @@ def serialize(
             op = op_node
         operator.name = str(op)
         operator.id = op.instance_id
+        operator.group_id = op.group_id
+
+        if not skip_stream_shape(op):
+            operator.out_stream_shape.extend(to_pb_dim_shape(op.stream.shape))
 
         if isinstance(op, OffChipStore):
             offchipstore_pb = ops_pb2.OffChipStore()
@@ -528,7 +535,13 @@ def serialize(
             accum_pb.func.CopyFrom(to_pb_accum_func(op.fn))
             accum_pb.init_func.CopyFrom(to_pb_init_func(op.init_fn))
 
-            accum_row, accum_col = op.init_fn.apply().shape
+            if isinstance(op.init_fn.apply(), Tile):
+                accum_row, accum_col = op.init_fn.apply().shape
+            elif isinstance(op.init_fn.apply(), DynTile):
+                accum_row, accum_col = 0, 0
+            else:
+                raise NotImplementedError()
+            # accum_row, accum_col = op.init_fn.apply().shape
             accum_pb.tile_row = accum_row
             accum_pb.tile_col = accum_col
             accum_pb.rank = op.accum_rank
@@ -614,7 +627,7 @@ def serialize(
                     to_pb_datatype(op.ref.stream.stream_dtype)
                 )
 
-            repeatref_pb.rank = op.stream.rank
+            repeatref_pb.rank = 0 if op.trigger_rank is None else op.trigger_rank
 
             operator.repeat_ref.CopyFrom(repeatref_pb)
         elif isinstance(op, Broadcast):
@@ -726,6 +739,31 @@ def serialize(
             )
 
             operator.flat_reassemble.CopyFrom(flatreassemble_pb)
+        elif isinstance(op, StaticReassemble):
+            staticreassemble_pb = ops_pb2.StaticReassemble()
+
+            input_id_list = []
+            stream_idx_list = []
+            for input_stream in op._inputs:
+                if isinstance(input_stream, Tuple):
+                    input_node, idx = input_stream
+                    input_id_list.append(input_node.instance_id)
+                    stream_idx_list.append(idx)
+                else:
+                    input_id_list.append(input_stream.instance_id)
+                    stream_idx_list.append(-1)
+
+            staticreassemble_pb.input_id_list.extend(input_id_list)
+            staticreassemble_pb.input_stream_idx_list.extend(stream_idx_list)
+
+            staticreassemble_pb.merge_rank = op.merge_rank
+            staticreassemble_pb.switch_cycles.extend(list(op.switch_cycles))
+            staticreassemble_pb.write_back_mu = op.write_back_mu
+            staticreassemble_pb.input_dtype.CopyFrom(
+                to_pb_datatype(op.stream.stream_dtype)
+            )
+
+            operator.static_reassemble.CopyFrom(staticreassemble_pb)
         elif isinstance(op, EagerMerge):
             eagermerge_pb = ops_pb2.EagerMerge()
 
@@ -851,6 +889,8 @@ def serialize(
             else:
                 retilestreamify_pb.input_id = op.input.instance_id
 
+            retilestreamify_pb.chunk = op.chunk
+
             retilestreamify_pb.split_row = op.split_row
             retilestreamify_pb.filter_mask = op.filter_mask
             retilestreamify_pb.dtype.CopyFrom(to_pb_datatype(op.stream.stream_dtype))
@@ -866,12 +906,13 @@ def serialize(
             else:
                 flatmap_filter_row_streamify_pb.input_id = op._input.instance_id
 
-            if isinstance(op.mask, Tuple):
-                mask_node, idx = op.mask
-                flatmap_filter_row_streamify_pb.mask_stream_idx = idx
-                flatmap_filter_row_streamify_pb.mask_id = mask_node.instance_id
-            else:
-                flatmap_filter_row_streamify_pb.mask_id = op.mask.instance_id
+            if op.mask is not None:
+                if isinstance(op.mask, Tuple):
+                    mask_node, idx = op.mask
+                    flatmap_filter_row_streamify_pb.mask_stream_idx = idx
+                    flatmap_filter_row_streamify_pb.mask_id = mask_node.instance_id
+                else:
+                    flatmap_filter_row_streamify_pb.mask_id = op.mask.instance_id
 
             flatmap_filter_row_streamify_pb.dtype.CopyFrom(
                 to_pb_datatype(op.stream.stream_dtype)
@@ -1088,6 +1129,8 @@ def serialize(
 
         else:
             raise ValueError(f"Unsupported operation type: {type(op)}")
+
+        stamp_operation_parallelism(operator, op)
 
     serialized_data = prog_graph.SerializeToString()
 

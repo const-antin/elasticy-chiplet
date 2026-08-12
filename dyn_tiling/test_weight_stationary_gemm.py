@@ -500,7 +500,7 @@ def call_ws_tile_mn_mk_gemm_reshape(
     step_graph = infer_broadcast(step_graph)
 
     if save_graph:
-        OUTPUT_FILENAME = "moe_expert_par_gemm_reshape"
+        OUTPUT_FILENAME = f"moe_expert_par_gemm_reshape_{tile_N}"
         save_graph_format(step_graph, OUTPUT_FILENAME, ["png"])
 
     total_off_chip_traffic = sympy.Integer(0)
@@ -542,7 +542,7 @@ def call_ws_tile_mn_mk_gemm_reshape(
                 False,  # logging
                 hbm_config,
                 sim_config,
-                "graph.pb",
+                f"graph_{tile_N}.pb",
             )
         else:
             assert isinstance(logging, str), "Logging must be a string path"
@@ -551,7 +551,7 @@ def call_ws_tile_mn_mk_gemm_reshape(
                 True,  # logging
                 hbm_config,
                 sim_config,
-                "graph.pb",
+                "/home/ginasohn/step_tl/graph.pb",
                 logging,
             )
 

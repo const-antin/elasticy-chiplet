@@ -6,7 +6,14 @@ from step_py.functions import accum_fn, map_fn, init_fn, map_accum_fn
 from proto import datatype_pb2, func_pb2, graph_pb2, ops_pb2
 from step_py.datatype import *
 import numpy as np
-import step_perf
+
+
+def stamp_operation_parallelism(operator, op) -> None:
+    """Set Operation-level parallel_factor on every serialized operator."""
+    pf = op.parallel_factor
+    if pf is None or pf <= 0:
+        pf = 1
+    operator.parallel_factor = pf
 
 
 @dataclass
@@ -35,6 +42,8 @@ def simulate(
     protobuf_file: str,
     db_name: Optional[str] = None,
 ):
+    import step_perf  # pylint: disable=import-outside-toplevel
+
     serialize(graph, protobuf_file, sim_config.functional_sim)
 
     cycles = 0
@@ -96,6 +105,9 @@ def to_pb_elem_to_elem_func(
     elif isinstance(op_fn, map_fn.RowWiseAppend):
         map_fn_pb = func_pb2.RowWiseAppend()
         func_pb.row_wise_append.CopyFrom(map_fn_pb)
+    elif isinstance(op_fn, map_fn.ColWiseAppend):
+        map_fn_pb = func_pb2.ColWiseAppend()
+        func_pb.col_wise_append.CopyFrom(map_fn_pb)
     elif isinstance(op_fn, map_fn.CacheWriteAddrGen):
         map_fn_pb = func_pb2.CacheWriteAddrGen()
         map_fn_pb.offset_per_idx = op_fn.row_offset
@@ -438,9 +450,16 @@ def serialize(
     graph: MultiDiGraph,
     protobuf_file: str,
     functional: bool,
+    phases: Optional[Dict[int, str]] = None,
 ):
     prog_graph = graph_pb2.ProgramGraph()  # pylint: disable=no-member
     prog_graph.name = ""
+
+    if phases:
+        for group_id in sorted(phases):
+            phase_pb = prog_graph.phases.add()
+            phase_pb.group_id = group_id
+            phase_pb.name = phases[group_id]
 
     for op_node in graph.nodes(data=True):
         operator = prog_graph.operators.add()
@@ -650,6 +669,7 @@ def serialize(
             randomoffchipstore_pb.base_addr_byte = op.base_addr_byte
             randomoffchipstore_pb.par_dispatch = op.par_dispatch
             randomoffchipstore_pb.ack_based_on_waddr = op.ack_based_on_waddr
+            randomoffchipstore_pb.transposed = op.transposed
 
             operator.random_off_chip_store.CopyFrom(randomoffchipstore_pb)
         elif isinstance(op, BinaryMap):
@@ -1353,6 +1373,8 @@ def serialize(
 
         else:
             raise ValueError(f"Unsupported operation type: {type(op)}")
+
+        stamp_operation_parallelism(operator, op)
 
     serialized_data = prog_graph.SerializeToString()
 

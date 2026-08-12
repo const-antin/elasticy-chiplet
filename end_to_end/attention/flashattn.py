@@ -19,8 +19,8 @@ def build_flashattn_graph(
     value: Union[StepOps, Tuple[StepOps, int]],  # [DynB,num_kv_heads]  (tile: [1,D])
     k_cache_underlying: torch.Tensor,  # [batch, maxN, num_kv_heads, head_dim]
     v_cache_underlying: torch.Tensor,  # [batch, maxN, num_kv_heads, head_dim]
-    idx_metadata: Union[StepOps, Tuple[StepOps, int]],  # Broadcast node
-    seq_len_metadata: Union[StepOps, Tuple[StepOps, int]],  # Broadcast node
+    idx_metadata: Union[StepOps, Tuple[StepOps, int]],  # Broadcast node (3 copies)
+    seq_len_metadata: Union[StepOps, Tuple[StepOps, int]],  # Broadcast node (3 copies)
     offset_metadata: Union[StepOps, Tuple[StepOps, int]],  # Broadcast node
     cache_row_offset_tiled: int,
     tile_N: int,
@@ -50,15 +50,17 @@ def build_flashattn_graph(
 
     - idx_metadata:     [DynB] (tile: [1,1])
         - contains the index of the incoming q,k,v
-        - Used in three places (i.e., the length of the list should be 3)
-            - Address generation for writing back the tile with the new key and value appended to the KV cache (2 - one each for K and V)
-            - Address generation for writing back the output (1)
+        - Broadcast node with 3 copies: 1 repeated by num_kv_heads and reused
+          (via a further internal broadcast) for the K and V CacheReadAddrGen
+          calls, and 2 consumed raw by the K and V cache write-back address
+          computations.
 
     - seq_len_metadata: [DynB] (tile: [1,1])
         - contains the number of tiles for each request (the tile number considers having space for appending the new key, value)
-        - Used in four places (i.e., the length of the list should be query_per_kvhead)
-            - Selection stream for the partition used to append to the last tile (2 - one each for K and V)
-            - Address generation for writing back the tile with the new key and value appended to the KV cache (2 - one each for K and V)
+        - Broadcast node with 3 copies: 1 repeated by num_kv_heads and reused
+          (via a further internal broadcast) for the K/V CacheReadAddrGen and
+          K/V FilterLastTile calls, and 2 consumed raw by the K and V cache
+          write-back address computations.
 
     - offset_metadata:  [DynB] (tile: [1,1])
         - contains the offset of the incoming q,k,v
@@ -76,6 +78,31 @@ def build_flashattn_graph(
     # print(next(counter))  # 0
     # print(next(counter))  # 1
 
+    # idx/seq_len each need a copy repeated by num_kv_heads for the K and V
+    # CacheReadAddrGen calls; seq_len additionally needs it for the K and V
+    # FilterLastTile calls. Repeat once and broadcast the result instead of
+    # repeating separately per consumer.
+    idx_repeated = Broadcast(
+        graph=step_graph,
+        input=RepeatStatic(
+            step_graph,
+            (idx_metadata, next(idx_len_counter)),
+            repeat_factor=model_config.num_kv_heads,
+        ),
+        num_consumers=2,
+    )
+    seq_len_repeated = Broadcast(
+        graph=step_graph,
+        input=RepeatStatic(
+            step_graph,
+            (seq_len_metadata, next(seq_len_counter)),
+            repeat_factor=model_config.num_kv_heads,
+        ),
+        num_consumers=4,
+    )
+    idx_repeated_counter = count(start=0)
+    seq_len_repeated_counter = count(start=0)
+
     # ------------ Stage 1: Load K cache------------
     # input shape (idx): [DynB] (tile: [1,1])
     # input shape (seq_len): [DynB] (tile: [1,1])
@@ -86,16 +113,8 @@ def build_flashattn_graph(
     # output shape: [DynB, num_kv_heads, DynN] (tile: [1,1])
     k_cache_load_addr = CacheReadAddrGen(
         graph=step_graph,
-        idx=RepeatStatic(
-            step_graph,
-            (idx_metadata, next(idx_len_counter)),
-            repeat_factor=model_config.num_kv_heads,
-        ),
-        seq_len=RepeatStatic(
-            step_graph,
-            (seq_len_metadata, next(seq_len_counter)),
-            repeat_factor=model_config.num_kv_heads,
-        ),
+        idx=(idx_repeated, next(idx_repeated_counter)),
+        seq_len=(seq_len_repeated, next(seq_len_repeated_counter)),
         row_offset=cache_row_offset_tiled,
     )
 
@@ -117,11 +136,7 @@ def build_flashattn_graph(
     # output shape: [DynB, num_kv_heads, DynN] (dtype: multihot)
     control_for_partition_key = FilterLastTile(
         graph=step_graph,
-        input=RepeatStatic(
-            step_graph,
-            (seq_len_metadata, next(seq_len_counter)),
-            repeat_factor=model_config.num_kv_heads,
-        ),
+        input=(seq_len_repeated, next(seq_len_repeated_counter)),
     )
 
     # replace the dyn dim in the control stream based on the info we already know
@@ -266,16 +281,8 @@ def build_flashattn_graph(
     # output shape: [DynB, num_kv_heads, DynN] (tile: [1,1])
     v_cache_load_addr = CacheReadAddrGen(
         graph=step_graph,
-        idx=RepeatStatic(
-            step_graph,
-            (idx_metadata, next(idx_len_counter)),
-            repeat_factor=model_config.num_kv_heads,
-        ),
-        seq_len=RepeatStatic(
-            step_graph,
-            (seq_len_metadata, next(seq_len_counter)),
-            repeat_factor=model_config.num_kv_heads,
-        ),
+        idx=(idx_repeated, next(idx_repeated_counter)),
+        seq_len=(seq_len_repeated, next(seq_len_repeated_counter)),
         row_offset=cache_row_offset_tiled,
     )
     v_cache_load_addr.stream.shape = k_cache_load_addr.stream.shape
@@ -298,11 +305,7 @@ def build_flashattn_graph(
     # output shape: [DynB, num_kv_heads, DynN] (dtype: multihot)
     control_for_partition_value = FilterLastTile(
         graph=step_graph,
-        input=RepeatStatic(
-            step_graph,
-            (seq_len_metadata, next(seq_len_counter)),
-            repeat_factor=model_config.num_kv_heads,
-        ),
+        input=(seq_len_repeated, next(seq_len_repeated_counter)),
     )
 
     # replace the dyn dim in the control stream based on the info we already know
@@ -554,6 +557,7 @@ def build_flashattn_graph_unpar(
     mock_bf16: bool,
     compute_bw: Dict[str, int],
     channel_dict: Dict[int, int],
+    group_id: int = 0,
 ) -> Tuple[Union[StepOps, Tuple[StepOps, int]], StepOps]:
     """
     Dimensions:
@@ -601,6 +605,23 @@ def build_flashattn_graph_unpar(
     # print(next(counter))  # 0
     # print(next(counter))  # 1
 
+    # idx/seq_len each need a copy repeated by num_kv_heads for the K and V
+    # CacheReadAddrGen calls; seq_len additionally needs it for the K and V
+    # FilterLastTile calls. Repeat once and reuse the result (infer_broadcast
+    # will fan it out) instead of repeating separately per consumer.
+    idx_repeated = RepeatStatic(
+        step_graph,
+        idx_metadata,
+        repeat_factor=model_config.num_kv_heads,
+        group_id=group_id,
+    )
+    seq_len_repeated = RepeatStatic(
+        step_graph,
+        seq_len_metadata,
+        repeat_factor=model_config.num_kv_heads,
+        group_id=group_id,
+    )
+
     # ------------ Stage 1: Load K cache------------
     # input shape (idx): [DynB] (tile: [1,1])
     # input shape (seq_len): [DynB] (tile: [1,1])
@@ -611,17 +632,10 @@ def build_flashattn_graph_unpar(
     # output shape: [DynB, num_kv_heads, DynN] (tile: [1,1])
     k_cache_load_addr = CacheReadAddrGen(
         graph=step_graph,
-        idx=RepeatStatic(
-            step_graph,
-            idx_metadata,
-            repeat_factor=model_config.num_kv_heads,
-        ),
-        seq_len=RepeatStatic(
-            step_graph,
-            seq_len_metadata,
-            repeat_factor=model_config.num_kv_heads,
-        ),
+        idx=idx_repeated,
+        seq_len=seq_len_repeated,
         row_offset=cache_row_offset_tiled,
+        group_id=group_id,
     )
 
     # input shape: [DynB, num_kv_heads, DynN] (tile: [1,1])
@@ -635,6 +649,7 @@ def build_flashattn_graph_unpar(
         base_addr_byte=0,
         par_dispatch=par_dispatch,
         mock_bf16=mock_bf16,
+        group_id=group_id,
     )
 
     # ------------ Stage 2: Append the new key to the last tile ------------
@@ -642,11 +657,8 @@ def build_flashattn_graph_unpar(
     # output shape: [DynB, num_kv_heads, DynN] (dtype: multihot)
     control_for_partition_key = FilterLastTile(
         graph=step_graph,
-        input=RepeatStatic(
-            step_graph,
-            seq_len_metadata,
-            repeat_factor=model_config.num_kv_heads,
-        ),
+        input=seq_len_repeated,
+        group_id=group_id,
     )
 
     # replace the dyn dim in the control stream based on the info we already know
@@ -666,6 +678,7 @@ def build_flashattn_graph_unpar(
         switch_cycles=[1] * 2,
         write_back_mu=False,
         num_consumers=2,
+        group_id=group_id,
     )
 
     # partition_key: [DynB * num_kv_heads] (tile: [tileN,D])
@@ -680,13 +693,16 @@ def build_flashattn_graph_unpar(
                 step_graph,
                 offset_metadata,
                 repeat_factor=model_config.num_kv_heads,
+                group_id=group_id,
             ),
             min_rank=0,
             max_rank=1,
+            group_id=group_id,
         ),
         fn=map_fn.SetOffset(),
         write_back_mu=False,
         compute_bw=0,
+        group_id=group_id,
     )
 
     # key: [DynB,num_kv_heads]    (tile: [1,D])
@@ -702,12 +718,15 @@ def build_flashattn_graph_unpar(
                 input=key,
                 min_rank=0,
                 max_rank=1,
+                group_id=group_id,
             ),
             fn=map_fn.RowWiseAppend(),
             write_back_mu=False,
             compute_bw=0,
+            group_id=group_id,
         ),
         num_consumers=2,
+        group_id=group_id,
     )
 
     # input 1: [DynB * num_kv_heads] (tile: [tileN,D])
@@ -721,6 +740,7 @@ def build_flashattn_graph_unpar(
         reassemble_rank=0,
         switch_cycles=[1] * 2,
         write_back_mu=False,
+        group_id=group_id,
     )
 
     # Replace the dyn dim in the output of reassemble as we know all the elements
@@ -734,6 +754,7 @@ def build_flashattn_graph_unpar(
         input=appended_k_cache,
         min_rank=0,
         max_rank=1,
+        group_id=group_id,
     )
 
     # ------------ Stage 3: Wrte back the last tile with the new key and value appended to the KV cache ------------
@@ -748,8 +769,10 @@ def build_flashattn_graph_unpar(
             fn=map_fn.CacheWriteAddrGen(row_offset=cache_row_offset_tiled),
             write_back_mu=False,
             compute_bw=0,
+            group_id=group_id,
         ),
         repeat_factor=model_config.num_kv_heads,
+        group_id=group_id,
     )
 
     # input: [DynB * num_kv_heads] (tile: [tileN,D])
@@ -757,6 +780,7 @@ def build_flashattn_graph_unpar(
         graph=step_graph,
         input=(append_k, 1),
         num_consumers=1,
+        group_id=group_id,
     )
 
     channel_dict[k_cache_to_write_back.instance_id] = cache_write_back_fifo_depth
@@ -775,6 +799,7 @@ def build_flashattn_graph_unpar(
         par_dispatch=par_dispatch,
         mock_bf16=mock_bf16,
         has_done_stream=False,
+        group_id=group_id,
     )
 
     # _sink_k_cache_write_done = ConsumerContext(
@@ -791,22 +816,20 @@ def build_flashattn_graph_unpar(
     # output shape: [DynB, num_kv_heads, DynN] (tile: [1,1])
     v_cache_load_addr = CacheReadAddrGen(
         graph=step_graph,
-        idx=RepeatStatic(
-            step_graph,
-            idx_metadata,
-            repeat_factor=model_config.num_kv_heads,
-        ),
-        seq_len=RepeatStatic(
-            step_graph,
-            seq_len_metadata,
-            repeat_factor=model_config.num_kv_heads,
-        ),
+        idx=idx_repeated,
+        seq_len=seq_len_repeated,
         row_offset=cache_row_offset_tiled,
+        group_id=group_id,
     )
     v_cache_load_addr.stream.shape = k_cache_load_addr.stream.shape
 
     # input shape: [DynB, num_kv_heads, DynN] (tile: [1,1])
-    # output shape: [DynB, num_kv_heads, DynN] (tile: [tileN,D])
+    # output shape: [DynB, num_kv_heads, DynN] (tile: [D,tileN])
+    # transposed=True: the "x V" matmul (Stage 10) needs V natively as
+    # [head_dim, tile_N] to be weight_transposed=True-compatible with the
+    # target hardware (no non-transposed matmul hardware exists) - this
+    # delivers the tile pre-swapped without touching v_cache_underlying's
+    # addressing (tile_row/tile_col stay in their canonical roles).
     v_cache = RandomOffChipLoad(
         graph=step_graph,
         underlying=v_cache_underlying,
@@ -816,6 +839,8 @@ def build_flashattn_graph_unpar(
         base_addr_byte=0,
         par_dispatch=par_dispatch,
         mock_bf16=mock_bf16,
+        transposed=True,
+        group_id=group_id,
     )
 
     # ------------ Stage 5: Append the new value to the last tile ------------
@@ -823,11 +848,8 @@ def build_flashattn_graph_unpar(
     # output shape: [DynB, num_kv_heads, DynN] (dtype: multihot)
     control_for_partition_value = FilterLastTile(
         graph=step_graph,
-        input=RepeatStatic(
-            step_graph,
-            seq_len_metadata,
-            repeat_factor=model_config.num_kv_heads,
-        ),
+        input=seq_len_repeated,
+        group_id=group_id,
     )
 
     # replace the dyn dim in the control stream based on the info we already know
@@ -847,6 +869,7 @@ def build_flashattn_graph_unpar(
         switch_cycles=[1] * 2,
         write_back_mu=False,
         num_consumers=2,
+        group_id=group_id,
     )
 
     # partition_key: [DynB * num_kv_heads] (tile: [tileN,D])
@@ -861,13 +884,16 @@ def build_flashattn_graph_unpar(
                 step_graph,
                 offset_metadata,
                 repeat_factor=model_config.num_kv_heads,
+                group_id=group_id,
             ),
             min_rank=0,
             max_rank=1,
+            group_id=group_id,
         ),
         fn=map_fn.SetOffset(),
         write_back_mu=False,
         compute_bw=0,
+        group_id=group_id,
     )
 
     # key: [DynB,num_kv_heads]    (tile: [1,D])
@@ -878,17 +904,23 @@ def build_flashattn_graph_unpar(
         input=BinaryMap(
             graph=step_graph,
             in1=set_offset_v,
+            # ColWiseAppend expects this in the same natural (1,D) row shape
+            # as RowWiseAppend's rhs - it transposes internally into the
+            # (D,1) column needed for the now-transposed [D,tileN] V cache.
             in2=Flatten(
                 graph=step_graph,
                 input=value,
                 min_rank=0,
                 max_rank=1,
+                group_id=group_id,
             ),
-            fn=map_fn.RowWiseAppend(),
+            fn=map_fn.ColWiseAppend(),
             write_back_mu=False,
             compute_bw=0,
+            group_id=group_id,
         ),
         num_consumers=2,
+        group_id=group_id,
     )
 
     # input 1: [DynB * num_kv_heads] (tile: [tileN,D])
@@ -902,6 +934,7 @@ def build_flashattn_graph_unpar(
         reassemble_rank=0,
         switch_cycles=[1] * 2,
         write_back_mu=False,
+        group_id=group_id,
     )
 
     # Replace the dyn dim in the output of reassemble as we know all the elements
@@ -915,6 +948,7 @@ def build_flashattn_graph_unpar(
         input=appended_v_cache,
         min_rank=0,
         max_rank=1,
+        group_id=group_id,
     )
 
     # ------------ Stage 6: Wrte back the last tile with the new value appended to the KV cache ------------
@@ -929,8 +963,10 @@ def build_flashattn_graph_unpar(
             fn=map_fn.CacheWriteAddrGen(row_offset=cache_row_offset_tiled),
             write_back_mu=False,
             compute_bw=0,
+            group_id=group_id,
         ),
         repeat_factor=model_config.num_kv_heads,
+        group_id=group_id,
     )
 
     # input: [DynB * num_kv_heads] (tile: [tileN,D])
@@ -938,12 +974,16 @@ def build_flashattn_graph_unpar(
         graph=step_graph,
         input=(append_v, 1),
         num_consumers=1,
+        group_id=group_id,
     )
 
     channel_dict[v_cache_to_write_back.instance_id] = cache_write_back_fifo_depth
 
-    # wdata: [DynB * num_kv_heads] (tile: [tileN,D])
+    # wdata: [DynB * num_kv_heads] (tile: [D,tileN])
     # waddr: [DynB * num_kv_heads] (tile: [1,1])
+    # transposed=True mirrors Stage 4's load: wdata arrives natively as
+    # [D,tileN] (the ColWiseAppend output), and this transposes it back to
+    # canonical [tileN,D] byte order before writing into v_cache_underlying.
     v_cache_write_back = RandomOffChipStore(
         graph=step_graph,
         underlying=v_cache_underlying,
@@ -956,6 +996,8 @@ def build_flashattn_graph_unpar(
         par_dispatch=par_dispatch,
         mock_bf16=mock_bf16,
         has_done_stream=False,
+        transposed=True,
+        group_id=group_id,
     )
 
     # _sink_v_cache_write_done = ConsumerContext(
@@ -970,6 +1012,7 @@ def build_flashattn_graph_unpar(
         graph=step_graph,
         input=query,
         ref=formatted_k_cache,
+        group_id=group_id,
     )
 
     # ------------ Stage 8: QKT ------------
@@ -983,6 +1026,7 @@ def build_flashattn_graph_unpar(
         fn=map_fn.Matmul(weight_transposed=True),
         write_back_mu=False,
         compute_bw=compute_bw["matmul"],
+        group_id=group_id,
     )
 
     # ------------ Stage 9: Exp ------------
@@ -994,17 +1038,21 @@ def build_flashattn_graph_unpar(
         fn=map_fn.Exp(),
         write_back_mu=False,
         compute_bw=compute_bw["exp"],
+        group_id=group_id,
     )
 
     # ------------ Stage 10: x V ------------
     # input1 shape: [DynB, num_kv_heads, DynN]  (tile: [query_per_kvhead,tileN])
-    # input2 shape: [DynB, num_kv_heads, DynN] (tile: [tileN,D])
+    # input2 shape: [DynB, num_kv_heads, DynN] (tile: [D,tileN])
     # output shape: [DynB, num_kv_heads] (tile: [query_per_kvhead,D])
+    # weight_transposed=True: formatted_v_cache is natively [D,tileN] (see
+    # Stage 4/5), matching what the target hardware's weight-stationary
+    # matmul (MatmulT-only) requires - same convention as Stage 8's Q@K^T.
     mult_v = BinaryMapAccum(
         graph=step_graph,
         in1=exp,
         in2=formatted_v_cache,
-        fn=map_accum_fn.Matmul(),
+        fn=map_accum_fn.Matmul(weight_transposed=True),
         init_fn=init_fn.Zero(
             shape=(model_config.query_per_kvhead, model_config.head_dim),
             dtype=Float32(),
@@ -1012,6 +1060,7 @@ def build_flashattn_graph_unpar(
         rank=1,
         write_back_mu=False,
         compute_bw=compute_bw["multv"],
+        group_id=group_id,
     )
 
     # ------------ Stage 11: Softmax ------------
@@ -1031,6 +1080,7 @@ def build_flashattn_graph_unpar(
         accum_rank=1,
         write_back_mu=False,
         compute_bw=compute_bw["tile_wise_rowsum"],
+        group_id=group_id,
     )
 
     # input shape:  [DynB, num_kv_heads] (tile: [query_per_kvhead,tileN])
@@ -1041,6 +1091,7 @@ def build_flashattn_graph_unpar(
         fn=map_fn.RowWiseSum(),
         write_back_mu=False,
         compute_bw=compute_bw["intra_tile_rowsum"],
+        group_id=group_id,
     )
 
     # input1 shape: [DynB, num_kv_heads] (tile: [query_per_kvhead,D])
@@ -1053,6 +1104,7 @@ def build_flashattn_graph_unpar(
         fn=map_fn.Div(),
         write_back_mu=True,
         compute_bw=compute_bw["softmax_div"],
+        group_id=group_id,
     )
 
     return k_cache, softmax

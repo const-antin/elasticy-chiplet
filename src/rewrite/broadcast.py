@@ -73,6 +73,7 @@ def infer_broadcast(graph: nx.MultiDiGraph) -> nx.MultiDiGraph:
                             graph=graph,
                             input=src_node,
                             num_consumers=len(dst_node_list_i),
+                            group_id=node.group_id,
                         )
 
                         for broadcast_idx, dst_node in enumerate(dst_node_list_i):
@@ -103,7 +104,10 @@ def infer_broadcast(graph: nx.MultiDiGraph) -> nx.MultiDiGraph:
             src_node: StepOps = node
 
             broadcast = Broadcast(
-                graph=graph, input=src_node, num_consumers=len(dst_node_list)
+                graph=graph,
+                input=src_node,
+                num_consumers=len(dst_node_list),
+                group_id=src_node.group_id,
             )
             # print(
             #     f"Broadcasting {src_node} to {len(dst_node_list)} consumers: {dst_node_list}"

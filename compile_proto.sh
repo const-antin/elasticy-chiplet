@@ -5,8 +5,8 @@ protoc --python_out=../../src/proto/ graph.proto ops.proto datatype.proto func.p
 # protoc --experimental_allow_proto3_optional --python_out=../../src/proto/ graph.proto ops.proto datatype.proto func.proto
 cd ../../
 
+# rustup override set 1.83.0
 cd step-perf
-rustup override set 1.83.0
 cargo build
 maturin develop
 cd ../

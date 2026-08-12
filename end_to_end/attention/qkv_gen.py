@@ -16,6 +16,7 @@ from step_py.ops import (
     ReshapePadStream,
     get_stream,
     StepOps,
+    PromoteOuter
 )
 from step_py.functions import map_fn, map_accum_fn, accum_fn, init_fn
 from step_py.datatype import Float32, Tile
@@ -24,30 +25,33 @@ from step_py.utility_ops import ConsumerContext, SelectGen
 
 def projection(
     step_graph: MultiDiGraph,
-    inputs: List[Union[StepOps, Tuple[StepOps, int]]],
+    flattened_inputs: List[Union[StepOps, Tuple[StepOps, int]]],
     proj_matrix: torch.Tensor,
     tile_n: int,
     model_config,
     sim_config,
+    group_id: int = 0,
 ) -> Union[StepOps, Tuple[StepOps, int]]:
     """
     Assume tiled N
-    - input: [1,1,1]          (tile: [M,K])
+    - input: [1,1]            (tile: [M,K]) (already Flatten(0,1)-ed by the caller,
+        since that flatten is identical across every proj_matrix this is called with)
     - weight: [1,1,N//tile_n] (tile: [K,tile_n])]
         - proj_matrix: [K, N]
     - out: [1,1,N//tile_n] (tile: [M, tile_n])
     """
     K, N = proj_matrix.shape
 
-    # input:  [1,1,1]           (tile: [M,K])
+    # input:  [1,1]              (tile: [M,K])
     # output: [1,1,N//tile_n]   (tile: [M,K])
     repeated_inputs = [
         RepeatStatic(
             graph=step_graph,
-            input=Flatten(step_graph, in_i, 0, 1),
+            input=in_i,
             repeat_factor=N // tile_n,
+            group_id=group_id,
         )
-        for in_i in inputs
+        for in_i in flattened_inputs
     ]
 
     # output: [1,1,N//tile_n]   (tile: [K,tile_n])
@@ -59,6 +63,7 @@ def projection(
         tile_col=tile_n,
         par_dispatch=sim_config["par_dispatch"],
         mock_bf16=sim_config["mock_bf16"],
+        group_id=group_id,
     )
 
     # in1:  [1,1,N//tile_n]   (tile: [M,K])
@@ -72,6 +77,7 @@ def projection(
             fn=map_fn.Matmul(),
             write_back_mu=False,
             compute_bw=sim_config["compute_bw"]["matmul"],
+            group_id=group_id,
         )
         for repeated_input in repeated_inputs
     ]
@@ -83,6 +89,7 @@ def view(
     model_config,
     sim_config,
     tile_b: int = 16,
+    group_id: int = 0,
 ) -> List[Union[StepOps, Tuple[StepOps, int]]]:
     """
     [tile_b,N_HEAD*HEAD] => [tile_b,N_HEAD,HEAD]
@@ -97,21 +104,20 @@ def view(
         Accum(
             graph=step_graph,
             input=in_i,
-            output_stream_dtype=Tile(
-                tile_dtype, (tile_b, n_head * model_config.head_dim)
-            ),
+            output_stream_dtype=Tile(tile_dtype, (tile_b, n_head * model_config.head_dim)),
             fn=accum_fn.RetileCol(),
             init_fn=init_fn.Empty(shape=(tile_b, 0), dtype=tile_dtype),
             accum_rank=1,
             write_back_mu=False,
             compute_bw=sim_config["compute_bw"]["retile"],
+            group_id=group_id,
         )
         for in_i in inputs
     ]
     # [1,1]  (tile: [tile_b,N_HEAD*HEAD])
 
     retile_streamify_row = [
-        RetileStreamify(graph=step_graph, input=in_i, split_row=True)
+        RetileStreamify(graph=step_graph, input=in_i, split_row=True, group_id=group_id)
         for in_i in retile_col_n_head
     ]
 
@@ -125,6 +131,7 @@ def view(
             write_back_mu=False,
             pad_fn=None,
             have_pad_stream=False,
+            group_id=group_id,
         )
         for in_i in retile_streamify_row
     ]
@@ -133,7 +140,11 @@ def view(
 
     retile_streamify_col = [
         RetileStreamify(
-            graph=step_graph, input=in_i, split_row=False, chunk=model_config.head_dim
+            graph=step_graph,
+            input=in_i,
+            split_row=False,
+            chunk=model_config.head_dim,
+            group_id=group_id,
         )
         for in_i in create_inner_1
     ]
@@ -153,6 +164,7 @@ def view(
             accum_rank=1,
             write_back_mu=False,
             compute_bw=sim_config["compute_bw"]["retile"],
+            group_id=group_id,
         )
         for in_i in retile_streamify_col
     ]
@@ -169,12 +181,14 @@ def view(
                 write_back_mu=False,
                 pad_fn=None,
                 have_pad_stream=False,
+                group_id=group_id,
             ),
             chunk_size=1,
             reshape_rank=0,
             write_back_mu=False,
             pad_fn=None,
             have_pad_stream=False,
+            group_id=group_id,
         )
         for in_i in retile_row
     ]
@@ -187,6 +201,7 @@ def rms_norm(
     inputs: List[Union[StepOps, Tuple[StepOps, int]]],
     model_config,
     sim_config,
+    group_id: int = 0,
 ) -> List[Union[StepOps, Tuple[StepOps, int]]]:
     """
     [tile_b,N_HEAD,HEAD] => [tile_b,N_HEAD,HEAD]
@@ -207,10 +222,12 @@ def rms_norm(
                 fn=map_fn.Pow2(),
                 write_back_mu=False,
                 compute_bw=sim_config["compute_bw"]["exp"],
+                group_id=group_id,
             ),
             fn=map_fn.MulImmediate(constant=1 / model_config.head_dim),
             write_back_mu=False,
             compute_bw=sim_config["compute_bw"]["exp"],
+            group_id=group_id,
         )
 
         # [1,tile_b,1,1]    (tile: [N_HEAD,HEAD])
@@ -221,6 +238,7 @@ def rms_norm(
             fn=map_fn.RowWiseSum(),
             write_back_mu=False,
             compute_bw=sim_config["compute_bw"]["intra_tile_rowsum"],
+            group_id=group_id,
         )
 
         # [1,tile_b,1,1]    (tile: [N_HEAD,1])
@@ -231,6 +249,7 @@ def rms_norm(
             fn=map_fn.AddImmediate(constant=1e-06),
             write_back_mu=False,
             compute_bw=sim_config["compute_bw"]["exp"],
+            group_id=group_id,
         )
 
         # [1,tile_b,1,1]    (tile: [N_HEAD,1])
@@ -241,6 +260,7 @@ def rms_norm(
             fn=map_fn.Rsqrt(),
             write_back_mu=False,
             compute_bw=sim_config["compute_bw"]["exp"],
+            group_id=group_id,
         )
 
         # [1,tile_b,1,1]    (tile: [N_HEAD,HEAD])
@@ -253,6 +273,7 @@ def rms_norm(
             fn=map_fn.Mul(),
             write_back_mu=False,
             compute_bw=sim_config["compute_bw"]["exp"],
+            group_id=group_id,
         )
         final_out_streams.append(final_out)
 
@@ -265,6 +286,7 @@ def rotate_half(
     model_config,
     sim_config,
     tile_b: int = 16,
+    group_id: int = 0,
 ) -> List[Union[StepOps, Tuple[StepOps, int]]]:
     tile_dtype = get_stream(inputs[0]).stream_dtype.tile_dtype
     n_head = get_stream(inputs[0]).stream_dtype.shape[0]
@@ -278,11 +300,14 @@ def rotate_half(
             input=in_i,
             split_row=False,
             chunk=model_config.head_dim // 2,
+            group_id=group_id,
         )
 
         # [1,tile_b,1,2] [N_HEAD,HEAD//2]
 
-        flattened = Flatten(graph=step_graph, input=split_half, min_rank=0, max_rank=3)
+        flattened = Flatten(
+            graph=step_graph, input=split_half, min_rank=0, max_rank=3, group_id=group_id
+        )
 
         # [tile_b*2] [N_HEAD,HEAD//2]
 
@@ -292,6 +317,7 @@ def rotate_half(
             parallelize_rank=0,
             num_consumers=2,
             switch_cycles=[1] * 2,
+            group_id=group_id,
         )
 
         # [tile_b] x 2 [N_HEAD,HEAD//2]
@@ -302,6 +328,7 @@ def rotate_half(
             fn=map_fn.MulImmediate(constant=-1.0),
             write_back_mu=False,
             compute_bw=sim_config["compute_bw"]["exp"],
+            group_id=group_id,
         )
 
         # [tile_b] x 2 [N_HEAD,HEAD//2]
@@ -311,6 +338,7 @@ def rotate_half(
             inputs=[negate, (splitted, 0)],
             merge_rank=0,
             switch_cycles=[1] * 2,
+            group_id=group_id,
         )
 
         # [tile_b*2] [N_HEAD,HEAD//2]
@@ -329,6 +357,7 @@ def rotate_half(
                 dtype=tile_dtype,
             ),
             have_pad_stream=False,
+            group_id=group_id,
         )
 
         # [tile_b,2] [N_HEAD,HEAD//2]
@@ -342,6 +371,7 @@ def rotate_half(
             accum_rank=1,
             write_back_mu=False,
             compute_bw=sim_config["compute_bw"]["retile"],
+            group_id=group_id,
         )
 
         # [tile_b] [N_HEAD,HEAD]
@@ -356,27 +386,25 @@ def rotate_half(
                 write_back_mu=False,
                 pad_fn=None,
                 have_pad_stream=False,
+                group_id=group_id,
             ),
             chunk_size=1,
             reshape_rank=0,
             write_back_mu=False,
             pad_fn=None,
             have_pad_stream=False,
+            group_id=group_id,
         )
 
         # [tile_b,1,1] [N_HEAD,HEAD]
-        reshape_outer = ReshapePadStream(
+        promote_outer = PromoteOuter(
             graph=step_graph,
             input=reshape_inner,
-            chunk_size=tile_b,
-            reshape_rank=2,
-            write_back_mu=False,
-            pad_fn=None,
-            have_pad_stream=False,
+            group_id=group_id,
         )
 
         # [1,tile_b,1,1] [N_HEAD,HEAD]
-        output_streams.append(reshape_outer)
+        output_streams.append(promote_outer)
 
     return output_streams
 
@@ -393,6 +421,7 @@ def qkv_gen(
     sim_config,
     par_factor: int = 4,
     tile_b: int = 16,
+    group_id: int = 0,
 ) -> Tuple[List[Union[StepOps, Tuple[StepOps, int]]], ...]:
     """
     Docstring for qkv_gen
@@ -406,14 +435,39 @@ def qkv_gen(
     # input:   par_factor x [1,1,1]       (tile: [tile_b,HID])
     # out: (q) par_factor x [1,1,N_HEAD]  (tile: [tile_b,HEAD])
     #      (k) par_factor x [1,1,N_KV_HEAD]  (tile: [tile_b,HEAD])
+    #
+    # q/k/v proj all consume the identical Flatten(0,1) of the same input, but
+    # each has its own repeat factor (N_HEAD for q, N_KV_HEAD for k/v, which
+    # only coincide when num_heads == num_kv_heads) - hoist just the flatten.
+    flattened_inputs = [
+        Flatten(step_graph, in_i, 0, 1, group_id=group_id) for in_i in inputs
+    ]
     q_proj_stream = projection(
-        step_graph, inputs, q_proj, model_config.head_dim, model_config, sim_config
+        step_graph,
+        flattened_inputs,
+        q_proj,
+        model_config.head_dim,
+        model_config,
+        sim_config,
+        group_id=group_id,
     )
     k_proj_stream = projection(
-        step_graph, inputs, k_proj, model_config.head_dim, model_config, sim_config
+        step_graph,
+        flattened_inputs,
+        k_proj,
+        model_config.head_dim,
+        model_config,
+        sim_config,
+        group_id=group_id,
     )
     v_proj_stream = projection(
-        step_graph, inputs, v_proj, model_config.head_dim, model_config, sim_config
+        step_graph,
+        flattened_inputs,
+        v_proj,
+        model_config.head_dim,
+        model_config,
+        sim_config,
+        group_id=group_id,
     )
 
     # ---------- view ----------
@@ -426,6 +480,7 @@ def qkv_gen(
         model_config,
         sim_config,
         tile_b=tile_b,
+        group_id=group_id,
     )
     k_view = view(
         step_graph,
@@ -433,6 +488,7 @@ def qkv_gen(
         model_config,
         sim_config,
         tile_b=tile_b,
+        group_id=group_id,
     )
     v_view = view(
         step_graph,
@@ -440,6 +496,7 @@ def qkv_gen(
         model_config,
         sim_config,
         tile_b=tile_b,
+        group_id=group_id,
     )
 
     # ---------- RMS norm (q,k) ----------
@@ -447,8 +504,8 @@ def qkv_gen(
     # input: par_factor x [1,tile_b,1,1]    (tile: [N_HEAD,HEAD])
     # output:par_factor x [1,tile_b,1,1]    (tile: [N_HEAD,HEAD])
     # Since the granularity for RMS norm aligns with the tile shape, do Map
-    q_norm = rms_norm(step_graph, q_view, model_config, sim_config)
-    k_norm = rms_norm(step_graph, k_view, model_config, sim_config)
+    q_norm = rms_norm(step_graph, q_view, model_config, sim_config, group_id=group_id)
+    k_norm = rms_norm(step_graph, k_view, model_config, sim_config, group_id=group_id)
 
     # ---------- transpose ----------
     # [batch,seq,n_head,head_dim] => [batch,head_dim,seq,n_head]
@@ -459,8 +516,12 @@ def qkv_gen(
     # [tile_b,N_HEAD,HEAD] => [tile_b,N_HEAD,HEAD]
     # input: par_factor x [1,tile_b,1,1]    (tile: [N_HEAD,HEAD])
     # output:par_factor x [1,tile_b,1,1]    (tile: [N_HEAD,HEAD])
-    q_rotate_half = rotate_half(step_graph, q_norm, model_config, sim_config, tile_b)
-    k_rotate_half = rotate_half(step_graph, k_norm, model_config, sim_config, tile_b)
+    q_rotate_half = rotate_half(
+        step_graph, q_norm, model_config, sim_config, tile_b, group_id=group_id
+    )
+    k_rotate_half = rotate_half(
+        step_graph, k_norm, model_config, sim_config, tile_b, group_id=group_id
+    )
 
     # ---------- Mul with cos (q*cos), (k*cos) ----------
     # [tile_b,N_HEAD,HEAD] * [tile_b,1,HEAD] => [tile_b,N_HEAD,HEAD]
@@ -476,6 +537,7 @@ def qkv_gen(
             tile_col=model_config.head_dim,
             par_dispatch=sim_config["par_dispatch"],
             mock_bf16=sim_config["mock_bf16"],
+            group_id=group_id,
         )
         for i in range(par_factor)
     ]
@@ -487,6 +549,7 @@ def qkv_gen(
             fn=map_fn.Mul(),
             write_back_mu=False,
             compute_bw=sim_config["compute_bw"]["exp"],
+            group_id=group_id,
         )
         for i in range(par_factor)
     ]
@@ -498,6 +561,7 @@ def qkv_gen(
             fn=map_fn.Mul(),
             write_back_mu=False,
             compute_bw=sim_config["compute_bw"]["exp"],
+            group_id=group_id,
         )
         for i in range(par_factor)
     ]
@@ -512,6 +576,7 @@ def qkv_gen(
             tile_col=model_config.head_dim,
             par_dispatch=sim_config["par_dispatch"],
             mock_bf16=sim_config["mock_bf16"],
+            group_id=group_id,
         )
         for i in range(par_factor)
     ]
@@ -523,6 +588,7 @@ def qkv_gen(
             fn=map_fn.Mul(),
             write_back_mu=False,
             compute_bw=sim_config["compute_bw"]["exp"],
+            group_id=group_id,
         )
         for i in range(par_factor)
     ]
@@ -534,6 +600,7 @@ def qkv_gen(
             fn=map_fn.Mul(),
             write_back_mu=False,
             compute_bw=sim_config["compute_bw"]["exp"],
+            group_id=group_id,
         )
         for i in range(par_factor)
     ]
@@ -551,6 +618,7 @@ def qkv_gen(
             fn=map_fn.Add(),
             write_back_mu=False,
             compute_bw=sim_config["compute_bw"]["exp"],
+            group_id=group_id,
         )
         for i in range(par_factor)
     ]
@@ -562,6 +630,7 @@ def qkv_gen(
             fn=map_fn.Add(),
             write_back_mu=False,
             compute_bw=sim_config["compute_bw"]["exp"],
+            group_id=group_id,
         )
         for i in range(par_factor)
     ]
