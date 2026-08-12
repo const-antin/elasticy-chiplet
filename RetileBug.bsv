@@ -35,7 +35,7 @@ endfunction
 ReconfigurableIO_3META_Config config_0 = ReconfigurableIO_3META_Config {
     io1: tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{ output_idx: 0, 
     tensor_shape: vecFromListPad(Cons(1, Cons(8, Cons(2, Cons(1, Nil)))), 0), 
-    out_shape: vecFromListPad(Cons(1, Cons(1, Cons(8, Cons(2, Cons(1, Nil))))), 0), 
+    out_shape: vecFromListPad(Cons(4, Cons(1, Cons(8, Cons(2, Cons(1, Nil))))), 0), 
     stride: vecFromListPad(Cons(0, Cons(16, Cons(16, Cons(16, Cons(1, Nil))))), 0), 
     transposed: False, file_path_id: -1, 
     ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Nil))))), False), ragged_file_path_id: -1}),
@@ -56,7 +56,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_1 = ReconfigurablePMU_3META_COMPUT
     pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 2, data_input_idx: 0, token_output_idx: 1, token_input_idx: 1, data_output_idx: 2, 
    storage_limit: 8, evict_priority: tagged Valid 4, accum_rank: tagged Invalid, 
    repeat_cfg: RepeatConfig { count: 0, rank: 2, promotes: False }, 
-   parallel: tagged Valid ParallelConfig { n: 8, m: 2, rows_per_mgroup: 2, cols_per_chunk: 1, mode: Blocked_To_Linear }, 
+   parallel: tagged Valid ParallelConfig { n: 8, m: 1, rows_per_mgroup: 2, cols_per_chunk: 1, mode: Blocked_To_Linear }, 
    accum_reduces_t_st_level: False, token_promotes_t_st_level: False, passthrough: False }),
     mu1: tagged Invalid, // Valid (tagged Tag_Broadcast BroadcastConfig { input_idx: 0, output_idx: vecFromListPad(Cons(tagged Valid 0, Cons(tagged Valid 2, Nil)), tagged Invalid) }),
     mu2: tagged Invalid, // Valid (tagged Tag_Printer PrinterConfig {input_idx: 0}) /* no meta node in group */,

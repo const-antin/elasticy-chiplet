@@ -1269,8 +1269,35 @@ module mkBSV_PMU#(
                         // here would need m parking slots (only ~2 exist) and would
                         // deadlock for m > 2. Pure parallel (non-accum) still emits.
                         if (!par_accum) begin
+                            // This ref only STARTS the read of the m-group that just
+                            // finished storing -- it is not necessarily the last
+                            // message this PMU will ever send on the ref/token
+                            // conduit. When the m-group needs more than one chunk_col
+                            // sub-block read (rows_per_mgroup>1 for B2L, n>1 for L2B),
+                            // do_ack's chunk-advance self-issue (below) still has to
+                            // emit a further ref on this SAME conduit after this one.
+                            // Stamping the raw input's end_tok here regardless makes
+                            // HandshakeOutput's mkOutputHandshake (every port's generic
+                            // send wrapper) see "et==1" drain through and permanently
+                            // latch `completed`, refusing ever to send another request
+                            // on the port -- so that later chunk-advance ref is
+                            // silently dropped and the read wedges after chunk_col 0
+                            // (GH issue #10: PMU0 retile stalls after emitting only
+                            // the first sub-block). Only carry the real end token here
+                            // when this trigger is truly the final ref-conduit message
+                            // for the whole parallel read: the m-group being started is
+                            // the LAST one (mgroup_idx+1>=m) AND it needs no further
+                            // chunk-advance ref (n_chunks<=1). Otherwise defer to the
+                            // do_ack self-issued ref that actually drives the final
+                            // sub-block (see drives_final_subblk below).
+                            UInt#(8) trig_n_chunks = rg_parallel_linear_to_blocked
+                                                         ? rg_parallel_n
+                                                         : rg_par_rows_per_mgroup;
+                            Bool trig_is_last_subblk = (rg_parallel_mgroup_idx + 1 >= rg_parallel_m)
+                                                         && (trig_n_chunks <= 1);
                             rg_pending_token_out[0] <= tagged Valid TokenOut {
-                                head: tok_head, st: se.new_st, t_st: store_t_st, et: end_tok };
+                                head: tok_head, st: se.new_st, t_st: store_t_st,
+                                et: (trig_is_last_subblk ? end_tok : 0) };
                             cnt_tokens_out <= cnt_tokens_out + 1;
                         end
                         rg_parallel_mgroup_idx <= rg_parallel_mgroup_idx + 1;
@@ -3243,15 +3270,22 @@ module mkBSV_PMU#(
                     if (next_cc < n_chunks) begin
                         rg_pr_chunk_col <= next_cc;
                         VPStorageLoc first_head = rg_parallel_heads[0];
-                        // For a parallel-accum read, ride the stream end token on the
-                        // ref that drives the FINAL sub-block (last chunk of the last
-                        // m-group of the final matrix) so the RMU acks ref-end only
-                        // after the whole matrix is read and its data end token (on
-                        // the final data tile) has gone out. L2B/non-accum reads
-                        // carry their end token on the store-emitted tokens, so leave
-                        // those refs at et=0.
-                        Bool drives_final_subblk = rg_par_accum_read
-                            && (rg_par_matrix_et == 1)
+                        // Ride the stream end token on the ref that drives the FINAL
+                        // sub-block (last chunk of the last m-group of the final
+                        // matrix) so the RMU acks ref-end only after the whole matrix
+                        // is read and its data end token (on the final data tile) has
+                        // gone out. This used to be gated to accum reads only, on the
+                        // assumption that plain (non-accum) parallel reads always
+                        // carry their end token on the store-emitted trigger ref
+                        // instead -- true only when that trigger is the sole
+                        // ref-conduit message for its m-group (n_chunks<=1). When a
+                        // non-accum m-group needs more than one chunk_col sub-block
+                        // (rows_per_mgroup>1 for B2L, n>1 for L2B), the trigger ref no
+                        // longer carries the real et (see the store-side
+                        // trig_is_last_subblk gating above), so it must be carried
+                        // here instead, on whichever chunk-advance ref actually is
+                        // the last one (GH issue #10).
+                        Bool drives_final_subblk = (rg_par_matrix_et == 1)
                             && (next_cc + 1 == n_chunks)
                             && (rg_pr_read_mgroup_idx + 1 == rg_parallel_m);
                         rg_par_pending_token <= tagged Valid TokenOut {
