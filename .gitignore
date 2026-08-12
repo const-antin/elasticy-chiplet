@@ -37,3 +37,4 @@ verilog_RTL/
 # Worktrees for isolated parallel task execution
 .worktrees/
 *.hex
+interconnect_viz.html
