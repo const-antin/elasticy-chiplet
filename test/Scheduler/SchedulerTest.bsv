@@ -137,14 +137,71 @@ module mkGroupSchedulerSmokeTest (Test);
     endseq);
 endmodule
 
-// Proves consume_delivery's priority fix: a scheduler hand-off pending for
-// port 0 must flush within a small, bounded number of cycles even under
-// sustained, unrelated fabric traffic on a *different* port (port 1).
-// Without the (* descending_urgency = "consume_delivery, merge_port_input..."
-// *) pragmas on consume_delivery in Reconfigurable_IO_3META.bsv, bsc's
-// default priority subordinates consume_delivery to every merge_port_input
-// instance (not just port 1's), so this test would hang against the
-// watchdog below.
+// Regression/liveness check for the consume_delivery starvation fix: a
+// scheduler hand-off pending for port 0 must flush within a small, bounded
+// number of cycles even while a *different* port (port 1) has sustained,
+// unrelated plain-data fabric traffic of its own.
+//
+// This test's design changed twice while chasing a genuine dynamic
+// discriminator for the underlying bug; both dead ends are worth recording
+// so nobody re-treads them:
+//
+//  1. The bug (see the fix report's "Important" finding) was that
+//     consume_delivery's dispatch loop touched every handshake_input_fifos[i]
+//     (guarded per-iteration, but bsc's static conflict analysis can't see
+//     that only the matching i fires at runtime), so it conflicted with --
+//     and was starved by -- every port's merge_port_input, not just the
+//     delivery's own target. The first fix kept consume_delivery as a
+//     single rule dynamically selecting the target port, and added
+//     descending_urgency pragmas forcing it to beat every merge_port_input
+//     instance.
+//  2. That single-rule fix harbored a second, independent bug, found while
+//     trying to make *this* test actually discriminate the first fix: bsc
+//     compiles a dynamically-indexed conditional call to an
+//     implicitly-guarded action method (handshake_input_fifos[i].enq(),
+//     selected via a runtime port index) to a condition requiring *every*
+//     possible index's guard (notFull) to hold, not just the selected one's
+//     -- confirmed directly via the generated .sched file, and reproduced
+//     identically whether the dynamic selection was written as a `for` loop
+//     or a `case`. Any single successful noise write to a *different* port's
+//     handshake_input_fifos (which, once written, never drains -- nothing
+//     dequeues data addressed to a StreamID this group never configured)
+//     would therefore permanently block consume_delivery altogether,
+//     independent of the priority pragmas. The real fix was structural:
+//     Reconfigurable_IO_3META.bsv now has one consume_delivery rule *per
+//     statically-known port index*, exactly mirroring merge_port_input's own
+//     per-port structure. Each generated rule only ever references its own
+//     fixed handshake_input_fifos[i], so there is no dynamic index for bsc
+//     to mishandle, and -- as a direct consequence -- a per-port
+//     consume_delivery_i no longer conflicts with any *other* port's
+//     merge_port_input at all: the cross-port scenario this test exercises
+//     can no longer be starved by construction, independent of the
+//     descending_urgency pragmas. Confirmed via the generated .sched file:
+//     every consume_delivery_i now shows "Blocking rules: (none)".
+//
+// Given (2), this test can no longer serve as a dynamic negative control for
+// the descending_urgency pragmas specifically (disabling them changes
+// nothing observable here anymore -- the structural per-port split alone
+// prevents the starvation this test drives at). Attempting to build a
+// same-port dynamic discriminator for the pragmas instead (noise on port 0,
+// racing consume_delivery for port 0) does not work either: any successful
+// noise write into a port's single-slot handshake_input_fifos[i] pipeline
+// FIFO permanently fills it (again, nothing ever drains unmatched data), so
+// whichever of {consume_delivery_i, merge_port_input_i} happens to *arrive
+// first* while the FIFO is still empty wins outright, regardless of rule
+// priority -- that tests arrival order, not priority. The descending_urgency
+// pragmas' remaining scope (tie-breaking when both are simultaneously ready
+// to write the *same* still-empty slot in the *same* cycle) is a genuine
+// hardware-scheduling property, not something a bounded Bluesim run can
+// reliably force or observe. The .sched file's "Blocking rules" listing --
+// the same method used to find the original bug -- remains the authoritative
+// verification for the pragmas; see the fix report.
+//
+// What this test still usefully proves: the whole detect_delivery /
+// consume_delivery_i / merge_port_input mechanism works correctly, with no
+// regression and no self-deadlock, when a completely unrelated port is under
+// sustained load -- a real liveness property, just not a proof of the
+// priority pragmas specifically.
 module mkGroupSchedulerNoStarvationTest (Test);
     Location loc = Location { x: 4, y: 4 };
     ReconfigurableIO_3META grp <- mkReconfigurableIO_3META(loc);
@@ -160,17 +217,17 @@ module mkGroupSchedulerNoStarvationTest (Test);
         location: Location { x: 0, y: 0 }, ctr: 0, requester_port: 1,
         target_location: loc };
 
-    // Noise traffic for a StreamID this group never configures. Tag_Terminate
-    // routes to the embedded scheduler (same as Tag_Request), where
-    // Scheduler.bsv's handle_request rule hits its `default: request_from_ic.deq`
-    // case and drops it every cycle with no other side effect -- so this
-    // purely exercises merge_port_input_1's priority against consume_delivery
-    // without perturbing sid0's own scheduling.
+    // Dummy data payload for the noise message, driven on port 1 -- a
+    // different port from the one the delivery targets (port 0). Its
+    // content is irrelevant (this group never configures the noise
+    // StreamID, so nothing downstream ever inspects it); what matters is
+    // that it is NOT Tag_Request/Tag_Terminate, so merge_port_input_1
+    // always takes its plain-passthrough branch and keeps trying to fire
+    // every cycle, independent of the embedded scheduler's own state.
     StreamID sid_noise = StreamID { id: 9, compute_type: ComputeType_IO };
-    RequestType rq_noise = RequestType {
-        request_id: GlobalPortID { sid: sid_noise, pid: 1 },
-        location: Location { x: 0, y: 0 }, ctr: 0, requester_port: 2,
-        target_location: loc };
+    ChannelMessage noise_msg = ChannelMessage {
+        body: tagged Tag_Data tuple4(tagged Tag_Scalar 0, 0, 0, 0),
+        id: GlobalPortID { sid: sid_noise, pid: 1 } };
 
     rule always_grant;
         grp.offchip_read_credit_grant(False);
@@ -183,21 +240,17 @@ module mkGroupSchedulerNoStarvationTest (Test);
     endrule
 
     // Only start hammering port 1 once reconfiguration has landed, so the
-    // noise is concurrent with the actual consume_delivery/merge_port_input_1
-    // race this test targets (the window between the scheduler flushing
-    // sid0's pending request and consume_delivery draining it), rather than
-    // with the unrelated initial request hand-off.
+    // noise is concurrent with the actual delivery-flush window this test
+    // targets (the cycles between the scheduler flushing sid0's pending
+    // request and consume_delivery draining it into port 0's handshake),
+    // rather than with the unrelated initial request hand-off.
     Reg#(Bool) spam_active <- mkReg(False);
     rule activate_spam if (saw_reconfig);
         spam_active <= True;
     endrule
 
     rule spam_port1 if (spam_active);
-        grp.recvs[1].datain(pack(ChannelMessage {
-            body: tagged Tag_Terminate ChannelMessageRequestType {
-                location: rq_noise.location, ctr: rq_noise.ctr,
-                requester_port: rq_noise.requester_port, target_location: rq_noise.target_location },
-            id: rq_noise.request_id }));
+        grp.recvs[1].datain(pack(noise_msg));
     endrule
 
     // Watchdog: 200 cycles is generous headroom over the handful of cycles
@@ -208,7 +261,7 @@ module mkGroupSchedulerNoStarvationTest (Test);
         cc <= cc + 1;
     endrule
     rule watchdog if (cc > 200 && !grp.get_port_responses[0].has_port_response());
-        test_failure_with_code(5); // starved: consume_delivery never won over merge_port_input_1
+        test_failure_with_code(5); // starved: delivery to port 0 never completed
     endrule
 
     mkAutoFSM(seq

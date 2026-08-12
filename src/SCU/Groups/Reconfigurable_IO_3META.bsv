@@ -187,14 +187,6 @@ module mkReconfigurableIO_3META#(Location location)(ReconfigurableIO_3META);
             pending_delivery <= tagged Valid p;
     endrule
 
-    function Bool port_target_not_full(PortID p);
-        Bool result = False;
-        for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1)
-            if (p == fromInteger(i))
-                result = handshake_input_fifos[i].notFull;
-        return result;
-    endfunction
-
     // Per port, in priority order:
     //  1. a Tag_Request/Tag_Terminate arriving from the fabric on this same
     //     port -- feed it to the embedded scheduler instead of the
@@ -235,39 +227,79 @@ module mkReconfigurableIO_3META#(Location location)(ReconfigurableIO_3META);
         endrule
     end
 
-    // consume_delivery's dispatch loop below touches every
-    // handshake_input_fifos[i] (conditionally, but bsc's static conflict
-    // analysis can't see that only the matching i actually fires at
-    // runtime), so bsc conservatively treats it as conflicting with *every*
-    // port's merge_port_input instance -- not just the target port's. Left
-    // unresolved, bsc's default priority subordinates consume_delivery to
-    // all four merge_port_input rules, so sustained fabric traffic on *any*
-    // port (not just the delivery's target) can starve a pending delivery
-    // indefinitely. Force the intended priority explicitly: a scheduler
-    // hand-off (a rare, one-shot event per dispatched slot) must always beat
-    // plain data passthrough. This is safe -- delaying an unrelated port's
+    // Consuming a scheduler-flushed delivery is done via one rule *per
+    // port*, each gated on a statically-known port index (mirroring
+    // merge_port_input's own per-port structure) -- NOT a single rule that
+    // dynamically selects among handshake_input_fifos[0..3] at runtime based
+    // on the delivered port. A single dynamically-indexed rule was tried
+    // first (using a `case` on the runtime port value for both the notFull
+    // check and the dispatch enq) and both compiled -- per the generated
+    // .sched file -- to a condition requiring *all four* ports'
+    // handshake_input_fifos to be simultaneously not-full, not just the
+    // delivery's own target: bsc's derivation of a single rule's overall
+    // firing condition, when it contains a call to an action method with an
+    // implicit guard (enq requires notFull) selected by a *runtime* index,
+    // does not derive the "only the selected index's guard matters"
+    // implication the way it does for a call gated by a *static* (per
+    // generated rule instance) index. That silently starved the whole
+    // mechanism whenever any single one of the *other* three ports'
+    // handshake_input_fifos happened to be full for any legitimate reason
+    // (confirmed with a dedicated test driving sustained plain-data traffic
+    // into a non-target port, which fills that port's FIFO and leaves it
+    // full since nothing ever drains data delivered to a port with no open
+    // channel) -- every earlier test scenario left the other three ports'
+    // FIFOs trivially empty, which is what masked the bug until now.
+    //
+    // Splitting into one rule per statically-known port index, exactly like
+    // merge_port_input, sidesteps the issue entirely: each generated rule
+    // only ever references its own fixed handshake_input_fifos[i], so there
+    // is no dynamic index for bsc to (mis)handle.
+    //
+    // Each rule's dispatch loop only ever touches its own port's
+    // handshake_input_fifos[i], so it only genuinely conflicts with that
+    // same port's merge_port_input instance -- not the other three ports'.
+    // Force the intended priority explicitly: a scheduler hand-off (a rare,
+    // one-shot event per dispatched slot) must always beat plain data
+    // passthrough on the same port. This is safe -- delaying that port's
     // data by a cycle when both want to fire the same cycle is harmless
     // (FIFOF backpressure, no data loss).
     // (Defined after the merge_port_input loop: like preempts, bsc requires
     // rules named in a descending_urgency pragma -- other than the one it
     // annotates -- to already be textually defined.)
-    (* descending_urgency = "consume_delivery, merge_port_input" *)
-    (* descending_urgency = "consume_delivery, merge_port_input_1" *)
-    (* descending_urgency = "consume_delivery, merge_port_input_2" *)
-    (* descending_urgency = "consume_delivery, merge_port_input_3" *)
-    rule consume_delivery if (pending_delivery matches tagged Valid .p &&& port_target_not_full(p));
+    function Action consume_delivery_action(Integer i) = action
         let d <- scheduler.get_delivery();
-        PortID deliver_port = tpl_1(d);
         RequestType rq = tpl_2(d);
         ChannelMessage cm = ChannelMessage {
             body: tagged Tag_Request ChannelMessageRequestType {
                 location: rq.location, ctr: rq.ctr,
                 requester_port: rq.requester_port, target_location: rq.target_location },
             id: rq.request_id };
-        for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1)
-            if (deliver_port == fromInteger(i))
-                handshake_input_fifos[i].enq(pack(cm));
+        handshake_input_fifos[i].enq(pack(cm));
         pending_delivery <= tagged Invalid;
+    endaction;
+
+    (* descending_urgency = "consume_delivery, merge_port_input" *)
+    rule consume_delivery if (pending_delivery matches tagged Valid .p &&& p == 0
+            &&& handshake_input_fifos[0].notFull);
+        consume_delivery_action(0);
+    endrule
+
+    (* descending_urgency = "consume_delivery_1, merge_port_input_1" *)
+    rule consume_delivery_1 if (pending_delivery matches tagged Valid .p &&& p == 1
+            &&& handshake_input_fifos[1].notFull);
+        consume_delivery_action(1);
+    endrule
+
+    (* descending_urgency = "consume_delivery_2, merge_port_input_2" *)
+    rule consume_delivery_2 if (pending_delivery matches tagged Valid .p &&& p == 2
+            &&& handshake_input_fifos[2].notFull);
+        consume_delivery_action(2);
+    endrule
+
+    (* descending_urgency = "consume_delivery_3, merge_port_input_3" *)
+    rule consume_delivery_3 if (pending_delivery matches tagged Valid .p &&& p == 3
+            &&& handshake_input_fifos[3].notFull);
+        consume_delivery_action(3);
     endrule
 
     rule forward if (!reconfiguring);
