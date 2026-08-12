@@ -23,6 +23,7 @@ use hwsim::hwsim::passes::{
     fabric_capacity_check::FabricCapacityCheck,
     partition_to_tree::PartitionToTreePass,
     placer::{self, CgraFabric, TileType},
+    push_transpose::PushTranspose,
     reassemble_to_tree::ReassembleToTreePass,
     throughput_ilses::ThroughputIsles,
 };
@@ -190,6 +191,12 @@ fn run_pipeline(
     );
     apply_protobuf_colors(&mut nodes, &op_groups);
     println!("Pre-downtile: {} nodes", nodes.len());
+
+    // Gina can emit non-transposed matmuls; normalize them to MatmulT
+    // (flipping the feeding AddressReader/AddressReaderRef to a transposed
+    // physical read) before downtiling, which only supports MatmulT. No-op
+    // for graphs with no plain Matmul nodes. Matches pb_pnr.rs.
+    let nodes = PushTranspose::push_transpose(nodes);
 
     // Write parsed graph dot
     let parsed_dot = format!("{}/graph_parsed.dot", out_dir);

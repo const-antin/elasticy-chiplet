@@ -83,8 +83,21 @@ impl<'a> PushTranspose<'a> {
         let mut transposed_ids = HashSet::new();
         let transposed_nodes = nodes
             .into_iter()
-            .filter(|node| !node.get_outputs().is_empty())
             .map(|mut node| {
+                // Sink nodes (e.g. OffChipStore) have no outputs and need no
+                // transpose bookkeeping -- pass them through unchanged rather
+                // than dropping them. Filtering them out here previously
+                // deleted every zero-output node from the graph on every
+                // call, even when there was no Matmul node at all (a "no-op"
+                // in name only): with a real OffChipStore-consuming node
+                // gone, its producer's output channel had no registered
+                // consumer, so the port-assignment pass treated it as an
+                // unconsumed sink and never requested it a lane -- codegen
+                // then silently fell back to a sentinel value that isn't a
+                // valid physical port, corrupting the emitted BSV.
+                if node.get_outputs().is_empty() {
+                    return node;
+                }
                 let output = node.get_outputs()[0];
 
                 // Remove all matmul nodes with their transposed counterpart.
