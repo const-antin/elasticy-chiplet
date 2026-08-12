@@ -5,8 +5,10 @@ package MultiChipSystem;
 // cy*HETERO_IC_HEIGHT). Adjacent tiles are coupled through cross-chip FIFOs that bridge
 // ONLY the data router edges, so XY routing extends across chip boundaries while flow
 // control stays credit-less across the boundary (no credit edges are bridged; the
-// interconnect exempts off-chip-targeted traffic from credits). Per-chip decoder/scheduler
-// interfaces are exposed as vectors so a testbench can load a program onto each tile.
+// interconnect exempts off-chip-targeted traffic from credits). Per-chip decoder interfaces
+// are exposed as a vector so a testbench can load a program from one chip's decoder;
+// write_config/start/is_finished broadcast to every chip, each of whose own units embeds
+// its own scheduler and self-filters by placement (no central scheduling here).
 
 import Vector::*;
 import FIFOF::*;
@@ -135,9 +137,10 @@ endmodule
 
 // ============================================================================
 // System runner (step 2 of the two-step flow). Mirrors mkModernHeteroSystemTest:
-// reads the program from instructions.hex (via one chip's decoder) and writes each
-// config into the scheduler of the chip that OWNS the config's placement, derived
-// from the absolute placement coordinates. Then starts all chips and runs.
+// reads the program from instructions.hex (via one chip's decoder) and broadcasts each
+// config to every chip via write_config; there is no owning-chip selection at this level
+// -- each chip's own units embed their own scheduler and self-filter by the config's
+// placement internally. Then starts all chips and runs.
 //   Step 1:  make lightning TOPFILE=test/Programs/OverlapMultiChip.bsv TOPMODULE=mkOverlapMultiChipSmoke
 //   Step 2:  make b_sim    TOPFILE=src/System/MultiChipSystem.bsv      TOPMODULE=mkMultiChipSystemTest
 // ============================================================================
