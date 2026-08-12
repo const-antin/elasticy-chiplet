@@ -37,6 +37,9 @@ import StepParallelize::*;
 import StepDeparallelize::*;
 import RowWiseAppend::*;
 import ColWiseAppend::*;
+import Select::*;
+import Filter::*;
+import TakeLast::*;
 
 `include "DebugFlags.bsv"
 `ifdef DEBUG_RECONFIGURABLEMETAUNIT `define DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(args) $display args `else `define DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(args) if (False) $display args `endif
@@ -88,6 +91,9 @@ module mkReconfigurableMetaUnit#(
     let step_deparallelize <- mkStepDeparallelize(id);
     let row_wise_append <- mkRowWiseAppend(id);
     let col_wise_append <- mkColWiseAppend(id);
+    let select_node <- mkSelect(id);
+    let filter_node <- mkFilter(id);
+    let take_last_node <- mkTakeLast(id);
 
     Reg#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS))))) input_selector <- mkReg(replicate(tagged Invalid));
     Reg#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS))))) output_selector <- mkReg(replicate(tagged Invalid));
@@ -125,7 +131,7 @@ module mkReconfigurableMetaUnit#(
             // parallel_helper.recv.datain(v);
             parallel_sync.recv_a.datain(v);
             parallelize.recv.datain(v);
-            deparallelize.recv_a.datain(v);
+            deparallelize.recv[0].datain(v);
             threshold_node.recv.datain(v);
             eager_merge.recv_data_inputs[0].datain(v);
             filter_last_tile.recv.datain(v);
@@ -133,6 +139,9 @@ module mkReconfigurableMetaUnit#(
             step_deparallelize.recv[0].datain(v);
             row_wise_append.recv_tensor.datain(v);
             col_wise_append.recv_tensor.datain(v);
+            select_node.recv_trigger.datain(v);
+            filter_node.recv[0].datain(v);
+            take_last_node.recv.datain(v);
         end
         if (demuxed_inputs[1] matches tagged Valid .v) begin
             expand_ref.recv_ref.datain(v);
@@ -141,21 +150,26 @@ module mkReconfigurableMetaUnit#(
             reassemble.recv_inputs[0].datain(v);
             repeat_ref.recv_ref.datain(v);
             parallel_sync.recv_b.datain(v);
-            deparallelize.recv_b.datain(v);
+            deparallelize.recv[1].datain(v);
             eager_merge.recv_data_inputs[1].datain(v);
             step_deparallelize.recv[1].datain(v);
             row_wise_append.recv_vector.datain(v);
             col_wise_append.recv_vector.datain(v);
+            select_node.recv_feedback.datain(v);
+            filter_node.recv[1].datain(v);
         end
         if (demuxed_inputs[2] matches tagged Valid .v) begin
             reassemble.recv_inputs[1].datain(v);
+            deparallelize.recv[2].datain(v);
             eager_merge.recv_selector_inputs[0].datain(v);
             step_deparallelize.recv[2].datain(v);
             row_wise_append.recv_index.datain(v);
             col_wise_append.recv_index.datain(v);
+            select_node.recv_ctr_max.datain(v);
         end
         if (demuxed_inputs[3] matches tagged Valid .v) begin
             reassemble.recv_inputs[2].datain(v);
+            deparallelize.recv[3].datain(v);
             eager_merge.recv_selector_inputs[1].datain(v);
             step_deparallelize.recv[3].datain(v);
         end
@@ -215,6 +229,12 @@ module mkReconfigurableMetaUnit#(
                 r = tagged Valid tuple2(v, row_wise_append.send.ack);
             end else if (col_wise_append.send.dataout() matches tagged Valid .v) begin
                 r = tagged Valid tuple2(v, col_wise_append.send.ack);
+            end else if (select_node.send.dataout() matches tagged Valid .v) begin
+                r = tagged Valid tuple2(v, select_node.send.ack);
+            end else if (filter_node.send.dataout() matches tagged Valid .v) begin
+                r = tagged Valid tuple2(v, filter_node.send.ack);
+            end else if (take_last_node.send.dataout() matches tagged Valid .v) begin
+                r = tagged Valid tuple2(v, take_last_node.send.ack);
             end
         end else if (i == 1) begin
             if (broadcast.send[1].dataout() matches tagged Valid .v) begin
@@ -280,6 +300,13 @@ module mkReconfigurableMetaUnit#(
         return r;
     endfunction 
 
+    // Debug-only: change-detected snapshot of the mu2->mu3 (or any mu)
+    // output handoff, scoped to id==2 (Select's usual slot in this
+    // config) to keep volume down -- reveals whether a stalled operator
+    // output is blocked on a full downstream FIFO vs. never becoming
+    // Valid in the first place.
+    Reg#(Bit#(TAdd#(NUM_PORTS,NUM_PORTS))) rg_last_logged_outputs_state <- mkReg(-1);
+
     // (* no_implicit_conditions *)
     rule enqueue_outputs if (!reconfiguring);
         // $display("Running enqueue_outputs");
@@ -289,6 +316,22 @@ module mkReconfigurableMetaUnit#(
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
             if (output_selector[i] matches tagged Valid .v) begin
                 sel_inverse[v] = tagged Valid fromInteger(i);
+            end
+        end
+
+        if (id == 2) begin
+            Bit#(NUM_PORTS) has_out = 0;
+            Bit#(NUM_PORTS) notfull = 0;
+            for (Integer v = 0; v < valueOf(NUM_PORTS); v = v + 1) begin
+                if (unit_outputs_standard_order[v] matches tagged Valid .*) has_out[v] = 1;
+            end
+            for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
+                if (outputs[i].notFull) notfull[i] = 1;
+            end
+            Bit#(TAdd#(NUM_PORTS,NUM_PORTS)) state = {has_out, notfull};
+            if (state != rg_last_logged_outputs_state) begin
+                `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("[RMU_TRACE t=%0d id=2] has_out=%b outputs_notFull=%b output_selector=", $time, has_out, notfull, fshow(output_selector)));
+                rg_last_logged_outputs_state <= state;
             end
         end
 
@@ -344,7 +387,7 @@ module mkReconfigurableMetaUnit#(
             // parallel_helper.recv.accept ||
             parallel_sync.recv_a.accept ||
             parallelize.recv.accept ||
-            deparallelize.recv_a.accept ||
+            deparallelize.recv[0].accept ||
             threshold_node.recv.accept ||
             eager_merge.recv_data_inputs[0].accept ||
             filter_last_tile.recv.accept ||
@@ -352,6 +395,9 @@ module mkReconfigurableMetaUnit#(
             step_deparallelize.recv[0].accept ||
             row_wise_append.recv_tensor.accept ||
             col_wise_append.recv_tensor.accept;
+            select_node.recv_trigger.accept ||
+            filter_node.recv[0].accept ||
+            take_last_node.recv.accept;
 
         deq_from[1] =
             expand_ref.recv_ref.accept ||
@@ -377,6 +423,21 @@ module mkReconfigurableMetaUnit#(
             reassemble.recv_inputs[2].accept ||
             eager_merge.recv_selector_inputs[1].accept ||
             step_deparallelize.recv[3].accept;
+            deparallelize.recv[1].accept ||
+            eager_merge.recv_data_inputs[1].accept ||
+            select_node.recv_feedback.accept ||
+            filter_node.recv[1].accept;
+
+        deq_from[2] =
+            reassemble.recv_inputs[1].accept ||
+            deparallelize.recv[2].accept ||
+            eager_merge.recv_selector_inputs[0].accept ||
+            select_node.recv_ctr_max.accept;
+
+        deq_from[3] =
+            reassemble.recv_inputs[2].accept ||
+            deparallelize.recv[3].accept ||
+            eager_merge.recv_selector_inputs[1].accept;
 
 
         // Combine passthrough dequeues with logical dequeue requests remapped
@@ -440,6 +501,9 @@ module mkReconfigurableMetaUnit#(
         step_deparallelize.set_new_config(new_config);
         row_wise_append.set_new_config(new_config);
         col_wise_append.set_new_config(new_config);
+        select_node.set_new_config(new_config, sid);
+        filter_node.set_new_config(new_config);
+        take_last_node.set_new_config(new_config);
     endmethod
 
     method Bool all_outputs_end_token_dequeued();
@@ -471,5 +535,8 @@ module mkReconfigurableMetaUnit#(
         step_deparallelize.all_outputs_end_token_dequeued() &&
         row_wise_append.all_outputs_end_token_dequeued() &&
         col_wise_append.all_outputs_end_token_dequeued();
+        select_node.all_outputs_end_token_dequeued() &&
+        filter_node.all_outputs_end_token_dequeued() &&
+        take_last_node.all_outputs_end_token_dequeued();
     endmethod
 endmodule 

@@ -22,6 +22,12 @@ module mkVPFreeList(VPFreeListIfc#(maxVPs))
     Integer num_entries = valueOf(maxVPs);
 
     RegFile#(Bit#(logVPs), Bit#(logVPs)) next_ptr <- mkRegFileFull;
+    // Free-state bitmap: True = in the freelist. Guards free_safe against
+    // double-frees, which corrupt the intrusive list (the same vp ends up
+    // allocated to two live pages, and v2p aliasing then cross-links VP
+    // chains -- GH #2's 3.6M-cycle wedge; a double-free of the current head
+    // even makes next_ptr[h]=h, so alloc returns h forever).
+    RegFile#(Bit#(logVPs), Bool) free_map <- mkRegFileFull;
     Reg#(Maybe#(Bit#(logVPs))) rg_head <- mkReg(tagged Invalid);
     Reg#(VPCount) rg_num_free <- mkReg(0);
 
@@ -30,6 +36,7 @@ module mkVPFreeList(VPFreeListIfc#(maxVPs))
 
     rule do_init (!rg_inited);
         next_ptr.upd(rg_init_idx, rg_init_idx + 1);
+        free_map.upd(rg_init_idx, True);
         if (rg_init_idx == fromInteger(num_entries - 1)) begin
             rg_inited <= True;
             rg_head <= tagged Valid 0;
@@ -45,6 +52,7 @@ module mkVPFreeList(VPFreeListIfc#(maxVPs))
             else
                 rg_head <= tagged Invalid;
             rg_num_free <= rg_num_free - 1;
+            free_map.upd(h, False);
             return tagged Valid unpack(zeroExtend(h));
         end else
             return tagged Invalid;
@@ -52,21 +60,29 @@ module mkVPFreeList(VPFreeListIfc#(maxVPs))
 
     method Action free_set(VirtualPointer vp) if (rg_inited);
         Bit#(logVPs) idx = truncate(pack(vp));
-        if (rg_head matches tagged Valid .h)
-            next_ptr.upd(idx, h);
-        rg_head <= tagged Valid idx;
-        rg_num_free <= rg_num_free + 1;
+        if (!free_map.sub(idx)) begin
+            if (rg_head matches tagged Valid .h)
+                next_ptr.upd(idx, h);
+            rg_head <= tagged Valid idx;
+            rg_num_free <= rg_num_free + 1;
+            free_map.upd(idx, True);
+        end else
+            $display("[%0t] VPFreeList DOUBLE-FREE ignored: vp=%0d", $time, idx);
     endmethod
 
     method Action free_safe(VirtualPointer vp) if (rg_inited);
         Bit#(logVPs) idx = truncate(pack(vp));
-        if (rg_head matches tagged Valid .h)
-            next_ptr.upd(idx, h);
-        rg_head <= tagged Valid idx;
-        rg_num_free <= rg_num_free + 1;
+        if (!free_map.sub(idx)) begin
+            if (rg_head matches tagged Valid .h)
+                next_ptr.upd(idx, h);
+            rg_head <= tagged Valid idx;
+            rg_num_free <= rg_num_free + 1;
+            free_map.upd(idx, True);
+        end else
+            $display("[%0t] VPFreeList DOUBLE-FREE ignored: vp=%0d", $time, idx);
     endmethod
 
-    method Bool is_free(VirtualPointer vp) = False;
+    method Bool is_free(VirtualPointer vp) = free_map.sub(truncate(pack(vp)));
 
     method Bool is_empty() = !isValid(rg_head);
     method VPCount num_free() = rg_num_free;

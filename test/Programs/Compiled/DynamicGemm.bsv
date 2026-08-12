@@ -190,7 +190,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_17 = ReconfigurablePMU_3META_COMPU
     ready: False
  };
 ReconfigurableMETA_CHAIN_3_Config config_18 = ReconfigurableMETA_CHAIN_3_Config {
-    mu1: tagged Valid (tagged Tag_Deparallelize DeparallelizeConfig { input_idx: vecFromListPad(Cons(fromInteger(3), Cons(fromInteger(0), Nil)), 0), output_idx: fromInteger(0) }),
+    mu1: tagged Valid (tagged Tag_Deparallelize DeparallelizeConfig { input_idx: vecFromListPad(Cons(tagged Valid fromInteger(3), Cons(tagged Valid fromInteger(0), Nil)), tagged Invalid), output_idx: fromInteger(0) }),
     mu2: tagged Valid (tagged Tag_Reassemble ReassembleConfig { input_idx: vecFromListPad(Cons(tagged Valid fromInteger(1), Cons(tagged Valid fromInteger(0), Cons(tagged Valid fromInteger(2), Nil))), tagged Invalid), output_idx: fromInteger(0), num_inputs: fromInteger(2), sel_fifo_idx: fromInteger(1), idx_lo: fromInteger(0), idx_hi: fromInteger(1), partition_indices: vecFromListPad(Cons(fromInteger(0), Cons(fromInteger(1), Nil)), 0) }),
     mu3: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:0, compute_type: ComputeType_MU },

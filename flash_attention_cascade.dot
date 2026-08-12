@@ -1,0 +1,54 @@
+digraph flash_attention_cascade {
+  rankdir=LR;
+  node [shape=box, style=rounded, fontsize=10];
+
+  s   [label="s (load)"];
+  v   [label="v (load)"];
+  ctr [label="ctr (load)"];
+
+  s_bc     [shape=diamond, label="Bcast"];
+  ctr_bc   [shape=diamond, label="Bcast"];
+  ctr_l_bc [shape=diamond, label="Bcast"];
+  m_bc     [shape=diamond, label="Bcast"];
+  resc_bc  [shape=diamond, label="Bcast"];
+  exp_bc   [shape=diamond, label="Bcast"];
+
+  scan_m [shape=box3d, label="Scan A (m)\nmax"];
+  scan_l [shape=box3d, label="Scan B (l)\nmul+add"];
+  scan_o [shape=box3d, label="Scan C (O)\nmul+add"];
+
+  rescale [label="Sub → Exp\n(rescale_old)"];
+  expterm [label="Sub → Exp\n(exp_term)"];
+  pv      [label="Mul (pv)"];
+  divide  [label="Div"];
+
+  take_l [label="TakeLast"];
+  take_o [label="TakeLast"];
+
+  out_attn   [shape=folder, label="attention_output"];
+  out_lprior [shape=folder, label="l_prior"];
+  out_oprior [shape=folder, label="o_prior"];
+
+  s -> s_bc; ctr -> ctr_bc; ctr_bc -> ctr_l_bc;
+
+  s_bc -> scan_m; ctr_bc -> scan_m;
+  scan_m -> m_bc [label="m_next"];
+  scan_m -> rescale [label="m_prior"];
+  m_bc -> rescale; m_bc -> expterm;
+  s_bc -> expterm;
+
+  rescale -> resc_bc;
+  expterm -> exp_bc;
+  exp_bc -> pv; v -> pv;
+
+  resc_bc -> scan_l; exp_bc -> scan_l; ctr_l_bc -> scan_l;
+  resc_bc -> scan_o; pv -> scan_o; ctr_l_bc -> scan_o;
+
+  scan_l -> take_l [label="l_next"];
+  scan_l -> out_lprior [label="l_prior"];
+  scan_o -> take_o [label="O_next"];
+  scan_o -> out_oprior [label="O_prior"];
+
+  take_l -> divide; take_o -> divide;
+  divide -> out_attn;
+}

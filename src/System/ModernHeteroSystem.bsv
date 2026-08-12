@@ -46,6 +46,8 @@ interface ModernHeteroSystem;
     interface Scheduler#(NUM_MMU, MAX_STREAM_IDS_PER_TYPE, ReconfigurableMATMUL_0PRE_0POST_Config) sched_matmul;
     interface Scheduler#(NUM_PMU, MAX_STREAM_IDS_PER_TYPE, ReconfigurablePMU_3META_COMPUTE_Config) sched_pmu;
     method Bool is_initialized;
+    (* always_ready *)
+    method Bool is_any_active;
     method Action print_all_pmu_stats();
     // Cross-chip boundary edge ports (data + credit), re-exported from the interconnect
     // so mkMultiChipSystem can wire neighbor tiles through FIFOs.
@@ -97,6 +99,12 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     VCInterconnectIfc#(HETERO_IC_WIDTH, HETERO_IC_HEIGHT, NUM_PORTS) vc_interconnect <- mkVCInterconnect_ModernHeteroSystem(x_off, y_off);
     NeighborInterconnectIfc#(NUM_PMUS_X, NUM_PMUS_Y) neighbor_interconnect <- mkNeighborInterconnect_PMUGrid;
     InstructionDecoder#(AnyGroupConfig, NUM_MAX_INSTRUCTIONS) instruction_decoder <- mkInstructionDecoder;
+
+    Reg#(Bool) rg_act_inject <- mkDReg(False);
+    Reg#(Bool) rg_act_egress_io <- mkDReg(False);
+    Reg#(Bool) rg_act_egress_pmu <- mkDReg(False);
+    Reg#(Bool) rg_act_egress_mmu <- mkDReg(False);
+    Reg#(Bool) rg_act_egress_cu <- mkDReg(False);
 
     // Shared off-chip credits: sample IO+PMU wants each cycle; arbiter debits pools and drives grants.
     Vector#(OFFCHIP_HUB_MAX_CLIENTS, Reg#(Bool)) oc_rd_want <- replicateM(mkConfigReg(False));
@@ -419,6 +427,40 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
         end
     end
 
+    // IC activity probes: sample one port per unit type for deadlock detection.
+    // Activity = the port's observable state CHANGED since the last cycle, not
+    // mere flit presence: a flit parked at a blocked egress port (GH #2's
+    // stuck MMU-bound data) presents the same value forever and would read as
+    // permanently "active", defeating the watchdog.
+    Reg#(Maybe#(ChannelMessageBits)) rg_prev_probe_io  <- mkReg(tagged Invalid);
+    Reg#(Maybe#(ChannelMessageBits)) rg_prev_probe_pmu <- mkReg(tagged Invalid);
+    Reg#(Maybe#(ChannelMessageBits)) rg_prev_probe_mmu <- mkReg(tagged Invalid);
+    Reg#(Maybe#(ChannelMessageBits)) rg_prev_probe_cu  <- mkReg(tagged Invalid);
+    rule detect_io_egress;
+        let cur = vc_interconnect.get_maybe[io_y(0)][io_x(0)][0].dataout();
+        rg_prev_probe_io <= cur;
+        if (cur != rg_prev_probe_io)
+            rg_act_egress_io <= True;
+    endrule
+    rule detect_pmu_egress;
+        let cur = vc_interconnect.get_maybe[pmu_gy(0)][pmu_gx(0)][0].dataout();
+        rg_prev_probe_pmu <= cur;
+        if (cur != rg_prev_probe_pmu)
+            rg_act_egress_pmu <= True;
+    endrule
+    rule detect_mmu_egress;
+        let cur = vc_interconnect.get_maybe[mmu_y(0)][mmu_x(0)][0].dataout();
+        rg_prev_probe_mmu <= cur;
+        if (cur != rg_prev_probe_mmu)
+            rg_act_egress_mmu <= True;
+    endrule
+    rule detect_cu_egress;
+        let cur = vc_interconnect.get_maybe[cu_y(0)][cu_x(0)][0].dataout();
+        rg_prev_probe_cu <= cur;
+        if (cur != rg_prev_probe_cu)
+            rg_act_egress_cu <= True;
+    endrule
+
     // Wire PMU neighbor ports into the neighbor interconnect
     for (Integer grid_y = 0; grid_y < fromInteger(valueOf(NUM_PMUS_Y)); grid_y = grid_y + 1) begin
         for (Integer grid_x = 0; grid_x < fromInteger(valueOf(NUM_PMUS_X)); grid_x = grid_x + 1) begin
@@ -500,8 +542,10 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
         let dwt = fabric_inject_arb.out.first;
         ChannelMessage cm = unpack(dwt.data);
         PortID pid = cm.id.pid;
-        if (vc_interconnect.recv[0][0][pid].accept())
+        if (vc_interconnect.recv[0][0][pid].accept()) begin
             fabric_inject_arb.out.deq;
+            rg_act_inject <= True;
+        end
     endrule
 
     Integer base_io  = 0;
@@ -509,30 +553,40 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     Integer base_mmu = n_io + n_cu;
     Integer base_pmu = n_io + n_cu + n_mmu;
 
-    // Scheduler ingress: handshake requests now arrive over the fabric, addressed to the
+    // Scheduler ingress: handshake requests arrive over the fabric, addressed to the
     // (0,0) corner. Eject them from every VC at (0,0), then feed the existing compute_type
     // demux. Requests and responses between units are handled by the per-port fabric bridges.
+    //
+    // CRITICAL: enq calls are guarded by explicit notFull checks so that BSC does not
+    // hoist the FIFO's implicit ready condition into the rule's CAN_FIRE.  Without this,
+    // a full ingress FIFO prevents the rule from firing even for default-case flits,
+    // blocking the interconnect egress and causing a cascading deadlock.
     FIFO_Nto1_IFC#(NUM_PORTS, Tuple2#(Location, RequestChannel)) sched_ingress_arb <- mkFIFO_Nto1;
     for (Integer p = 0; p < n_ports; p = p + 1) begin
         rule read_sched_ingress;
             let raw = vc_interconnect.get[0][0][p].dataout();
             ChannelMessage cm = unpack(raw);
+            Bool routed = False;
             case (cm.body) matches
                 tagged Tag_Request .rq: begin
-                    sched_ingress_arb.inputs_fifo[p].enq(tuple2(rq.location,
-                        tagged Tag_Request RequestType { request_id: cm.id, location: rq.location, ctr: rq.ctr, requester_port: rq.requester_port, target_location: rq.target_location }));
-                    vc_interconnect.get[0][0][p].ack();
+                    if (sched_ingress_arb.inputs_fifo[p].notFull) begin
+                        sched_ingress_arb.inputs_fifo[p].enq(tuple2(rq.location,
+                            tagged Tag_Request RequestType { request_id: cm.id, location: rq.location, ctr: rq.ctr, requester_port: rq.requester_port, target_location: rq.target_location }));
+                        routed = True;
+                    end
                 end
                 tagged Tag_Terminate .rq: begin
-                    sched_ingress_arb.inputs_fifo[p].enq(tuple2(rq.location,
-                        tagged Tag_Terminate RequestType { request_id: cm.id, location: rq.location, ctr: rq.ctr, requester_port: rq.requester_port, target_location: rq.target_location }));
-                    vc_interconnect.get[0][0][p].ack();
+                    if (sched_ingress_arb.inputs_fifo[p].notFull) begin
+                        sched_ingress_arb.inputs_fifo[p].enq(tuple2(rq.location,
+                            tagged Tag_Terminate RequestType { request_id: cm.id, location: rq.location, ctr: rq.ctr, requester_port: rq.requester_port, target_location: rq.target_location }));
+                        routed = True;
+                    end
                 end
                 default: begin
-                    // Unexpected at the scheduler corner; drop to avoid blocking the egress.
-                    vc_interconnect.get[0][0][p].ack();
+                    routed = True;
                 end
             endcase
+            if (routed) vc_interconnect.get[0][0][p].ack();
         endrule
     end
     rule fwd_requests;
@@ -558,6 +612,9 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
 
     method Bool is_initialized = True;
 
+    method Bool is_any_active = rg_act_inject || rg_act_egress_io || rg_act_egress_pmu
+                             || rg_act_egress_mmu || rg_act_egress_cu;
+
     method Action print_all_pmu_stats();
         for (Integer i = 0; i < fromInteger(valueOf(NUM_PMU)); i = i + 1)
             pmu_units[i].print_pmu_stats();
@@ -570,6 +627,47 @@ endmodule
 module mkModernHeteroSystemTest (Empty);
 
     ModernHeteroSystem sys <- mkModernHeteroSystem(0, 0);
+
+    Reg#(Bool) rg_executing <- mkReg(False);
+    Reg#(UInt#(32)) rg_cycle <- mkReg(0);
+    Reg#(UInt#(32)) rg_idle_cycles <- mkReg(0);
+    UInt#(32) deadlock_threshold = 5000;
+    UInt#(32) status_interval = 10000;
+
+    Bool all_done = sys.sched_io.is_finished
+                 && sys.sched_compute.is_finished
+                 && sys.sched_matmul.is_finished
+                 && sys.sched_pmu.is_finished;
+
+    rule count_cycles;
+        rg_cycle <= rg_cycle + 1;
+    endrule
+
+    rule periodic_status if (rg_executing && !all_done && rg_cycle % status_interval == 0);
+        $display("STATUS cycle %0d: io=%b compute=%b matmul=%b pmu=%b",
+                 rg_cycle,
+                 sys.sched_io.is_finished,
+                 sys.sched_compute.is_finished,
+                 sys.sched_matmul.is_finished,
+                 sys.sched_pmu.is_finished);
+    endrule
+
+    rule deadlock_watchdog if (rg_executing && !all_done);
+        if (sys.is_any_active)
+            rg_idle_cycles <= 0;
+        else
+            rg_idle_cycles <= rg_idle_cycles + 1;
+
+        if (rg_idle_cycles >= deadlock_threshold) begin
+            $display("DEADLOCK DETECTED at cycle %0d: %0d consecutive cycles with no interconnect activity",
+                     rg_cycle, rg_idle_cycles);
+            $display("  sched_io.is_finished:      %b", sys.sched_io.is_finished);
+            $display("  sched_compute.is_finished:  %b", sys.sched_compute.is_finished);
+            $display("  sched_matmul.is_finished:   %b", sys.sched_matmul.is_finished);
+            $display("  sched_pmu.is_finished:      %b", sys.sched_pmu.is_finished);
+            $finish(1);
+        end
+    endrule
 
     mkAutoFSM(seq
         while (sys.decoder.hasMore) action
@@ -593,12 +691,10 @@ module mkModernHeteroSystemTest (Empty);
             sys.sched_compute.start();
             sys.sched_matmul.start();
             sys.sched_pmu.start();
+            rg_executing <= True;
         endaction
 
-        await(sys.sched_io.is_finished
-           && sys.sched_compute.is_finished
-           && sys.sched_matmul.is_finished
-           && sys.sched_pmu.is_finished);
+        await(all_done);
 
         repeat (1000) noAction;
 
@@ -608,7 +704,7 @@ module mkModernHeteroSystemTest (Empty);
         endaction
 `endif
 
-        $display("Test complete");
+        $display("Test complete at cycle %0d", rg_cycle);
 
         $finish(0);
     endseq);

@@ -67,7 +67,25 @@ module mkMemoryUnit#(
     Reg#(UInt#(TLog#(NUM_PORTS))) rg_data_out_idx  <- mkReg(1);
 
     PulseWire reconfiguring <- mkPulseWire;
-    Reg#(Int#(32)) rank_count[3] <- mkCReg(3, 0);
+    // Storage-limit chunk accounting. Single-writer canonicalization: the
+    // dequeue rules and set_new_config only pulse events, and canon_rank_count
+    // is the sole writer of rank_count_r. (The previous CReg shared between the
+    // two conflict_free dequeue rules raced: dequeue_and_pass's unconditional
+    // port-2 writeback could shadow dequeue_data_tile's port-3 increment -- or
+    // lose a same-cycle decrement -- whenever both rules fired in one cycle,
+    // silently corrupting the storage-limit count.)
+    Reg#(Int#(32)) rank_count_r <- mkConfigReg(0);
+    PulseWire pw_rank_inc   <- mkPulseWire;
+    PulseWire pw_rank_dec   <- mkPulseWire;
+    PulseWire pw_rank_reset <- mkPulseWire;
+
+    (* fire_when_enabled, no_implicit_conditions *)
+    rule canon_rank_count;
+        if (pw_rank_reset)
+            rank_count_r <= 0;
+        else
+            rank_count_r <= rank_count_r + (pw_rank_inc ? 1 : 0) - (pw_rank_dec ? 1 : 0);
+    endrule
     Reg#(UInt#(32)) storage_limit <- mkConfigReg(0);
     Reg#(StopToken) rank <- mkReg(0);
     Reg#(Maybe#(StopToken)) rg_accum_rank <- mkReg(tagged Invalid);
@@ -139,61 +157,70 @@ module mkMemoryUnit#(
                 end
             end else if (is_for_ref_in) begin 
                 pmu.token_in.datain(input_fifos[i].first);
-            end else if (is_for_tile_in && rank_count[1] <= unpack(zeroExtend(pack(storage_limit)))) begin 
+            end else if (is_for_tile_in && rank_count_r <= unpack(zeroExtend(pack(storage_limit)))) begin 
                 pmu.data_in.datain(input_fifos[i].first);
             end
         end 
     endrule 
 
+    // ================================================================
+    // Dequeue data tile: separated from dequeue_and_pass so that
+    // token-in / data-out / token-out implicit guards cannot block
+    // the data FIFO dequeue. Storage accounting is pulsed to
+    // canon_rank_count rather than written here, so the two
+    // conflict_free rules share no state.
+    // ================================================================
+    (* conflict_free = "dequeue_data_tile, dequeue_and_pass" *)
+    rule dequeue_data_tile if (!reconfiguring && configured == CONFIGURED && pmu.data_in.accept);
+        for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
+            if (fromInteger(i) == rg_data_in_idx
+                && input_fifos[i].notEmpty
+                && isMyTile(unpack(input_fifos[i].first))) begin
+                ChannelMessage cm = unpack(input_fifos[i].first);
+                // Chunk boundary for storage accounting: st >= rank normally,
+                // or the stream end token for a blocking (sentinel-rank,
+                // release-on-end-token) bufferize whose single chunk closes
+                // only there.
+                if (cm.body matches tagged Tag_Inner {.inner_data, .st, .end_token, .*}
+                    &&& (isReleaseOnEndTokenRank(rank) ? unpack(end_token) : (st >= rank))) begin
+                    Bool is_accum_fill = False;
+                    if (rg_accum_rank matches tagged Valid .ar &&& st <= ar)
+                        is_accum_fill = True;
+                    if (!is_accum_fill)
+                        pw_rank_inc.send();
+                end
+                input_fifos[i].deq;
+            end
+        end
+    endrule
+
     rule dequeue_and_pass if (!reconfiguring);
-        Int#(32) new_rank_count = rank_count[2];
-    
+        Bool dec_rank = False;
+
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
             let is_for_ref_in = configured == CONFIGURED && (fromInteger(i) == rg_token_in_idx &&& input_fifos[i].notEmpty &&& isMyRef(unpack(input_fifos[i].first)));
-            let is_for_tile_in = configured == CONFIGURED && (fromInteger(i) == rg_data_in_idx &&& input_fifos[i].notEmpty &&& isMyTile(unpack(input_fifos[i].first)));
+            Bool is_data_in_port = configured == CONFIGURED && (fromInteger(i) == rg_data_in_idx);
 
             let has_ref_out = (fromInteger(i) == rg_token_out_idx &&& output_fifos[i].notFull &&& isValid(pmu.token_out.dataout));
             let has_tile_out = (fromInteger(i) == rg_data_out_idx &&& output_fifos[i].notFull &&& isValid(pmu.data_out.dataout));
 
             let self_loop_ref_in = rg_self_loop_active && configured == CONFIGURED && fromInteger(i) == rg_token_in_idx;
 
-            if (self_loop_ref_in || is_for_ref_in || is_for_tile_in || has_ref_out || has_tile_out) begin 
-                
-                if (is_for_tile_in && pmu.data_in.accept) begin
-                    ChannelMessage cm = unpack(input_fifos[i].first);
-                    if (cm.body matches tagged Tag_Inner {.inner_data, .st, .end_token, .*} &&& st >= rank) begin
-                        // Accumulation reduces the accum_rank axis, so every input
-                        // sub-piece boundary up to and including st==accum_rank folds
-                        // into a single reduced result; only boundaries ABOVE the
-                        // reduced axis (st >= accum_rank+1) survive as distinct stored
-                        // output streams that later get read back + deallocated.
-                        // Counting every st>=accum_rank input tile therefore
-                        // over-counts (increments outrun deallocs), ratcheting
-                        // rank_count past storage_limit and wedging the input FIFO so
-                        // the drain-triggering terminator can never get in (GH #5).
-                        // Advance the counter only on the surviving output-group
-                        // boundary (accum_rank+1) so increments match dealloc
-                        // granularity and the storage limit stays functional.
-                        Bool is_accum_fill = False;
-                        if (rg_accum_rank matches tagged Valid .ar &&& st <= ar)
-                            is_accum_fill = True;
-                        if (!is_accum_fill)
-                            new_rank_count = new_rank_count + 1;
-                    end
-                    input_fifos[i].deq;
-                end else if (self_loop_ref_in && pmu.token_in.accept) begin
+            if (self_loop_ref_in || is_for_ref_in || is_data_in_port || has_ref_out || has_tile_out) begin 
+
+                if (self_loop_ref_in && pmu.token_in.accept) begin
                     if (rg_self_loop_counter == rg_self_loop_repeat - 1) begin
                         rg_self_loop_active <= False;
                         ChannelMessage orig_cm = unpack(rg_self_loop_token);
                         if (orig_cm.body matches tagged Tag_Inner {.inner_data, .st, .et, .*}
                             &&& inner_data matches tagged Tag_Ref {.r, .deallocate} &&& deallocate)
-                            new_rank_count = new_rank_count - 1;
+                            dec_rank = True;
                     end
                     rg_self_loop_counter <= rg_self_loop_counter + 1;
                 end else if (is_for_ref_in && pmu.token_in.accept) begin 
                     ChannelMessage cm = unpack(input_fifos[i].first);
                     if (cm.body matches tagged Tag_Inner {.inner_data, .st, .end_token, .*} &&& inner_data matches tagged Tag_Ref {.r, .deallocate} &&& deallocate) begin 
-                        new_rank_count = new_rank_count - 1;
+                        dec_rank = True;
                     end 
                     input_fifos[i].deq;
                 end 
@@ -238,7 +265,8 @@ module mkMemoryUnit#(
             end
         end
 
-        rank_count[2] <= new_rank_count;
+        if (dec_rank)
+            pw_rank_dec.send();
     endrule
 
     // ================================================================
@@ -253,7 +281,7 @@ module mkMemoryUnit#(
         if (new_cfg matches tagged Valid .cfg) begin
             case (cfg) matches
                 tagged Tag_Bufferize .buff: begin
-                    if (`DEBUG_RMU != 0) $display("For sid: %d, pid: %d, storing rank_count[0] to %d", fromMaybe(?, my_id).sid.id, fromMaybe(?, my_id).pid, rank_count[0]);
+                    if (`DEBUG_RMU != 0) $display("For sid: %d, pid: %d, storing rank_count to %d", fromMaybe(?, my_id).sid.id, fromMaybe(?, my_id).pid, rank_count_r);
                     rg_data_in_idx   <= buff.data_input_idx;
                     rg_token_in_idx  <= buff.token_input_idx;
                     rg_token_out_idx <= buff.token_output_idx;
@@ -274,7 +302,7 @@ module mkMemoryUnit#(
                     rg_self_loop_active <= False;
                     rg_self_loop_promotes <= buff.repeat_cfg.promotes;
 
-                    rank_count[0] <= 0;
+                    pw_rank_reset.send();
                     configured <= CONFIGURED;
                     rg_data_end_token_acked[0] <= False;
                     // A passthrough bufferize is a data-only self-draining FIFO: the

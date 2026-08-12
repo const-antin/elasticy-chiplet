@@ -152,8 +152,14 @@ typedef struct {
     Vector#(2, UInt#(TLog#(NUM_PORTS))) output_idx;
 } ParallelSyncConfig deriving (Bits, FShow, Eq);
 
+// N-lane serializing merge (dfsim serialize.rs, "IR Deparallelize"): strict
+// round-robin, one tile per lane per round, in input_idx order. Lanes are a
+// prefix of Valid entries; the par factor is the number of Valid lanes.
+// Only the LAST lane's stop/end tokens are forwarded (the lanes are aligned
+// copies of the same loop structure, so the row close lives on the final
+// lane); every other lane's tile is emitted with st=0/et=0.
 typedef struct {
-    Vector#(2, UInt#(TLog#(NUM_PORTS))) input_idx;
+    Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))) input_idx;
     UInt#(TLog#(NUM_PORTS)) output_idx;
 } DeparallelizeConfig deriving (Bits, FShow, Eq);
 
@@ -226,6 +232,51 @@ typedef struct {
     UInt#(TLog#(NUM_PORTS)) output_idx;
     UInt#(16) num_cols;
 } ColWiseAppendConfig deriving (Bits, FShow, Eq);
+// Scan-loop feedback register: emits a config-baked init tile at step 0
+// of every invocation, reading `recv_trigger` (not `recv_feedback`) --
+// the same trigger stream that restarts Counter -- to learn, in advance,
+// whether this invocation is the last one (its payload is ignored, only
+// its end_token is captured and later applied to this invocation's real
+// last step). `recv_ctr_max` is read the SAME way, at the same step 0,
+// alongside `recv_trigger`: one real tile per invocation carrying that
+// invocation's real trip count (real per-invocation metadata, e.g. a
+// request's sequence length -- NOT a per-step index stream, and not
+// derived from `recv_feedback`'s own payload), so different invocations
+// can have different trip counts off the same static config -- see
+// Select.bsv's module doc for why this needs no lookahead or holding
+// data back. Forwards `recv_feedback`'s real tiles verbatim for steps
+// 1..ctr_max-1.
+typedef struct {
+    UInt#(TLog#(NUM_PORTS)) trigger_input_idx;
+    UInt#(TLog#(NUM_PORTS)) ctr_max_input_idx;
+    UInt#(TLog#(NUM_PORTS)) feedback_input_idx;
+    UInt#(TLog#(NUM_PORTS)) output_idx;
+    Tile      init_data;
+    StopToken init_st;
+    TileSt    init_t_st;
+} SelectConfig deriving (Bits, FShow, Eq);
+
+// Scan-loop keep/drop gate: consumes `data`+`ctr` pairwise, keeping `data`
+// tiles whose paired `ctr` value satisfies
+// (!inclusive && ctr > 0) || (inclusive && ctr < tc - 1). Recomputes its
+// own end_token from (inclusive, tc) rather than forwarding data's, since
+// the two modes disagree about which raw index is the true last kept one.
+typedef struct {
+    UInt#(TLog#(NUM_PORTS)) data_input_idx;
+    UInt#(TLog#(NUM_PORTS)) ctr_input_idx;
+    UInt#(TLog#(NUM_PORTS)) output_idx;
+    Bool      inclusive;
+    UInt#(16) tc;
+} FilterConfig deriving (Bits, FShow, Eq);
+
+// Discards every real tile except the one carrying the real end token,
+// forwarding only that tile. See TakeLast.bsv for why no ctr/tc/inclusive
+// parameters are needed (unlike Filter): the incoming end_token bit
+// already answers "is this the last one".
+typedef struct {
+    UInt#(TLog#(NUM_PORTS)) input_idx;
+    UInt#(TLog#(NUM_PORTS)) output_idx;
+} TakeLastConfig deriving (Bits, FShow, Eq);
 
 typedef union tagged {
     AccumRetileConfig Tag_AccumRetile;
@@ -255,6 +306,9 @@ typedef union tagged {
     StepDeparallelizeConfig Tag_StepDeparallelize;
     RowWiseAppendConfig Tag_RowWiseAppend;
     ColWiseAppendConfig Tag_ColWiseAppend;
+    SelectConfig Tag_Select;
+    FilterConfig Tag_Filter;
+    TakeLastConfig Tag_TakeLast;
 } ReconfigurableMetaUnitConfig deriving (Bits, FShow, Eq);
 
 // Universal decode function that extracts input and output indices from any metaunit config
@@ -356,8 +410,7 @@ function Tuple2#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))), Vector#(NU
             output_indices = x.output_idx;
         end
         tagged Tag_Deparallelize .x: begin
-            input_indices[0] = tagged Valid x.input_idx[0];
-            input_indices[1] = tagged Valid x.input_idx[1];
+            input_indices = x.input_idx;
             output_indices[0] = tagged Valid x.output_idx;
         end
         tagged Tag_Threshold .x: begin
@@ -396,6 +449,21 @@ function Tuple2#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))), Vector#(NU
             input_indices[0] = tagged Valid x.tensor_idx;
             input_indices[1] = tagged Valid x.vector_idx;
             input_indices[2] = tagged Valid x.index_idx;
+            output_indices[0] = tagged Valid x.output_idx;
+        end
+        tagged Tag_Select .x: begin
+            input_indices[0] = tagged Valid x.trigger_input_idx;
+            input_indices[1] = tagged Valid x.feedback_input_idx;
+            input_indices[2] = tagged Valid x.ctr_max_input_idx;
+            output_indices[0] = tagged Valid x.output_idx;
+        end
+        tagged Tag_Filter .x: begin
+            input_indices[0] = tagged Valid x.data_input_idx;
+            input_indices[1] = tagged Valid x.ctr_input_idx;
+            output_indices[0] = tagged Valid x.output_idx;
+        end
+        tagged Tag_TakeLast .x: begin
+            input_indices[0] = tagged Valid x.input_idx;
             output_indices[0] = tagged Valid x.output_idx;
         end
     endcase
@@ -449,6 +517,10 @@ function Tuple2#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))), Vector#(NU
             input_indices[0] = tagged Valid x.idx_in_idx;
             input_indices[1] = tagged Valid x.seq_len_in_idx;
             input_indices[2] = tagged Valid x.wdata_in_idx;
+        end
+        tagged Tag_AR_Const .x: begin
+            // AR_Const: no input, 1 output (a config-literal constant)
+            output_indices[0] = tagged Valid x.output_idx;
         end
     endcase
 
@@ -516,6 +588,7 @@ typedef enum {
     MUL_CONST_BF16,
     DIV_CONST_BF16,
     ROWWISE_SUM_BF16,
+    ROWWISE_MAX_BF16,
     ISEQUAL_BF16,
     MASK_ROW_BF16,
     RETILE_ROW_BF16,
@@ -534,6 +607,11 @@ typedef struct {
     Opcode opc;
     Vector#(2, UInt#(TLog#(NUM_PORTS))) input_idx;
     UInt#(TLog#(NUM_PORTS)) output_idx;
+    // When set, skip the st/end_token agreement checks and take the output's
+    // st/end_token/t_st from input 1 instead of input 0 -- for folds where
+    // input 0 is loop-carried state with no meaningful tokens of its own
+    // (e.g. a Scan loop's Select feedback).
+    Bool tokens_from_input_1;
 } BinaryMapConfig deriving (Bits, FShow, Eq);
 
 typedef struct {
@@ -586,15 +664,26 @@ typedef union tagged {
 
 
 // Per-mode cfgs
-typedef struct { PortID output_idx; 
-Vector#(8, UInt#(32)) tensor_shape; 
-Vector#(8, UInt#(32)) out_shape; 
-Vector#(8, UInt#(32)) stride; 
-Bool transposed; 
+typedef struct { PortID output_idx;
+Vector#(8, UInt#(32)) tensor_shape;
+Vector#(8, UInt#(32)) out_shape;
+Vector#(8, UInt#(32)) stride;
+Bool transposed;
 Int#(32) file_path_id;
 Vector#(8, Bool) ragged;
 Int#(32) ragged_file_path_id;
 } AR_LinearCfg deriving (Bits, FShow, Eq);
+// A source that emits exactly one config-literal tile then an end token --
+// for compile-time-known constant metadata (e.g. a Scan's real per-invocation
+// `ctr_max`, whose trip count is already statically known at parse time --
+// see the Rust parser's `Scan` handling) that needs delivering as a real
+// per-invocation VALUE, not routed through a real off-chip read (which
+// `mkAR_Linear`'s own synthetic tile_counter payload can't actually carry;
+// see its own doc). Deliberately a new tag rather than a new `AR_LinearCfg`
+// field: `AR_LinearCfg` already has ~127 hand-authored/committed literal
+// construction sites across this repo that would all need updating for a
+// struct-shape change; a new tag leaves every one of them untouched.
+typedef struct { PortID output_idx; Tile value; } AR_ConstCfg deriving (Bits, FShow, Eq);
 typedef struct { PortID output_idx; PortID pulse_in_idx; Vector#(8, UInt#(32)) tensor_shape; Vector#(8, UInt#(32)) out_shape; Vector#(8, UInt#(32)) stride; Bool transposed; Int#(32) file_path_id; StopToken trigger_rank;} AR_DynCfg deriving (Bits, FShow, Eq);
 // Must expand address (given in logical terms) to physical address here using scale factors
 typedef struct { PortID output_idx; PortID addr_in_idx; Bool transposed; Int#(32) base_addr; Int#(32) file_path_id; Int#(32) scale_row; Int#(32) scale_col; } AR_RandCfg deriving (Bits, FShow, Eq);
@@ -638,6 +727,7 @@ typedef union tagged {
     MetaDataGenCfg  Tag_MetaDataGen;
     KVReadCfg       Tag_KVRead;
     KVWriteCfg      Tag_KVWrite;
+    AR_ConstCfg     Tag_AR_Const;
 } ReconfigurableIOUnitConfig deriving (Bits, FShow, Eq);
 
 typedef enum {
@@ -680,3 +770,12 @@ typedef struct {
     // end-token semantics are preserved. See CrossChipCompilerRequirements.md.
     Bool passthrough;
 } BufferizeConfig deriving (Bits, FShow, Eq);
+
+// Blocking bufferize (GH issue #8): a bufferize configured with the maximum
+// representable rank (maxBound of the StopToken field) buffers the ENTIRE
+// input stream as a single chunk -- ignoring all stop-token boundaries; tiles
+// keep their natural stop levels through the buffer -- and releases it only
+// when the data-input end token arrives, i.e. bufferize(r=inf) semantics.
+// Plain bufferize only: not supported in combination with
+// accum/parallel/repeat/passthrough.
+function Bool isReleaseOnEndTokenRank(StopToken r) = (r == maxBound);

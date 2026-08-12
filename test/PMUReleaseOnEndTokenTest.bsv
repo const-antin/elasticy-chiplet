@@ -1,0 +1,209 @@
+import TestBase::*;
+import ReconfigurableMemoryUnit::*;
+import OffChipCredit::*;
+import Types::*;
+import Parameters::*;
+import Configs::*;
+import FIFOF::*;
+import FIFO::*;
+import SpecialFIFOs::*;
+import StmtFSM::*;
+import Vector::*;
+
+// Blocking bufferize test (GH issue #8): sentinel-rank release-on-end-token.
+//
+// A bufferize configured with the sentinel rank (rank == maxBound of the
+// StopToken field, see isReleaseOnEndTokenRank) must buffer the ENTIRE input
+// stream -- regardless of any stop-token boundaries -- and release it as a
+// single chunk only once the data-input end token has arrived
+// (bufferize(r=inf) semantics).
+//
+// Checked properties, per stream:
+//   1. Blocking: with every tile except the end-token tile delivered, NOTHING
+//      comes out (no data tiles, no ref token) for an extended settle window.
+//   2. Release: after the end-token tile, exactly one ref token is emitted and
+//      the full stream drains in order with every tile's stop level and the
+//      final end token preserved bit-for-bit.
+//   3. Reset: a second back-to-back stream through the same unit behaves
+//      identically (chunk state fully rearms after the dealloc'ing read).
+//
+// The stream is 2 blocks x 3 rows x 4 tiles = 24 tiles (spans several sets, so
+// cross-set links are exercised), with sts 0 / 1 (row) / 2 (block) / 3 (stream).
+// Note a NON-sentinel bufferize at any rank <= 3 would release at every
+// matching boundary, and at rank > 3 would never release at all (no st ever
+// reaches it); only the sentinel mode releases exactly once, on the end token.
+module mkPMUReleaseOnEndTokenTest(Test);
+
+    Vector#(NUM_INPUTS, FIFOF#(ChannelMessageBits)) fifos_in <- replicateM(mkFIFOF);
+    Vector#(NUM_OUTPUTS, FIFOF#(ChannelMessageBits)) fifos_out <- replicateM(mkFIFOF);
+
+    FIFOF#(ChannelMessageBits) neighbor_in <- mkFIFOF;
+    FIFOF#(ChannelMessageBits) neighbor_out <- mkFIFOF;
+    Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Valid GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 });
+    let memory_unit <- mkMemoryUnit(fifos_in, fifos_out, my_id, 0, 0, 0, neighbor_in, neighbor_out, replicate(False));
+
+    (* no_implicit_conditions, fire_when_enabled *)
+    rule grant_offchip_credits;
+        memory_unit.offchip_read_credit_grant(True);
+        memory_unit.offchip_write_credit_grant(True);
+    endrule
+
+    UInt#(32) tiles_per_stream = 24;   // 2 blocks x 3 rows x 4 tiles
+
+    function StopToken expSt(UInt#(32) i);
+        if (i == 23)           return 3;  // stream terminator
+        else if (i % 12 == 11) return 2;  // block boundary
+        else if (i % 4 == 3)   return 1;  // row boundary
+        else                   return 0;
+    endfunction
+
+    function EndToken expEt(UInt#(32) i) = (i == 23) ? 1 : 0;
+
+    // Data payload: stream base + index, so cross-stream mixups are caught.
+    function Tile expData(UInt#(32) base, UInt#(32) i) = extend(pack(base + i));
+
+    Reg#(UInt#(32)) gen_idx    <- mkReg(0);
+    Reg#(UInt#(32)) recv_total <- mkReg(0);   // cumulative across both streams
+    Reg#(UInt#(32)) tok_total  <- mkReg(0);   // ref tokens seen (loopback count)
+    Reg#(UInt#(32)) settle     <- mkReg(0);
+    Reg#(UInt#(32)) watchdog   <- mkReg(0);
+    Reg#(Bool)      failed     <- mkReg(False);
+
+    rule tick;
+        watchdog <= watchdog + 1;
+        if (watchdog > 200000) begin
+            $display("FAIL: TIMEOUT after %0d cycles (recv_total=%0d tok_total=%0d)",
+                     watchdog, recv_total, tok_total);
+            $finish(1);
+        end
+    endrule
+
+    // Ref tokens emerge on the token output (out[1]); loop them back into the
+    // token input (in[1]) to trigger the read, as the fabric self-loop would.
+    rule tok_loopback;
+        ChannelMessage tk = unpack(fifos_out[1].first);
+        fifos_out[1].deq;
+        tok_total <= tok_total + 1;
+        $display("[%0t] ref token %0d looped back: ", $time, tok_total, fshow(tk));
+        fifos_in[1].enq(pack(tk));
+    endrule
+
+    // Consumer: every data tile must match the expected payload, stop level and
+    // end token exactly, in order.
+    rule consume;
+        ChannelMessage cm = unpack(fifos_out[0].first);
+        fifos_out[0].deq;
+        let {data, st, endt, tst} = cm.body.Tag_Inner;
+        Tile got = data.Tag_Tile;
+
+        UInt#(32) i    = recv_total % tiles_per_stream;
+        UInt#(32) base = (recv_total / tiles_per_stream) * 100;
+        Tile      exp_d  = expData(base, i);
+        StopToken exp_st = expSt(i);
+        EndToken  exp_et = expEt(i);
+
+        if (got != exp_d)
+            $display("FAIL: tile %0d data mismatch: got %0d expected %0d", recv_total, got, exp_d);
+        if (st != exp_st)
+            $display("FAIL: tile %0d st mismatch: got %0d expected %0d", recv_total, st, exp_st);
+        if (endt != exp_et)
+            $display("FAIL: tile %0d et mismatch: got %0d expected %0d", recv_total, endt, exp_et);
+        if (got != exp_d || st != exp_st || endt != exp_et)
+            failed <= True;
+        recv_total <= recv_total + 1;
+        $display("[%0t] received tile %0d: data=%0d st=%0d et=%0d", $time, recv_total, got, st, endt);
+    endrule
+
+    function Action sendTile(UInt#(32) base, UInt#(32) i);
+        return (action
+            let x = tuple4(tagged Tag_Tile expData(base, i), expSt(i), expEt(i), 0);
+            fifos_in[0].enq(pack(ChannelMessage { body: tagged Tag_Inner x,
+                id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }}));
+        endaction);
+    endfunction
+
+    mkAutoFSM(
+        seq
+            action
+                let x <- memory_unit.set_new_config(tagged Valid tagged Tag_Bufferize BufferizeConfig {
+                    rank: maxBound,                // sentinel: release on end token
+                    data_input_idx: 0,
+                    token_input_idx: 1,
+                    token_output_idx: 1,
+                    data_output_idx: 0,
+                    storage_limit: 4096,
+                    evict_priority: tagged Invalid,
+                    accum_rank: tagged Invalid,
+                    repeat_cfg: RepeatConfig { count: 0, rank: 1, promotes: False },
+                    parallel: tagged Invalid,
+                    accum_reduces_t_st_level: False,
+                    token_promotes_t_st_level: False,
+                    passthrough: False
+                });
+                $display("config result: ", fshow(x));
+            endaction
+
+            // ---- Stream 1 (base 0) ----
+            gen_idx <= 0;
+            while (gen_idx < tiles_per_stream - 1)
+                seq
+                    action
+                        sendTile(0, gen_idx);
+                        gen_idx <= gen_idx + 1;
+                    endaction
+                endseq
+            // Settle: everything but the end-token tile is in. Nothing may leak.
+            settle <= 0;
+            while (settle < 2000)
+                settle <= settle + 1;
+            action
+                if (recv_total != 0 || tok_total != 0) begin
+                    $display("FAIL: stream 1 released early: recv=%0d tok=%0d before end token",
+                             recv_total, tok_total);
+                    $finish(1);
+                end
+                $display("[%0t] stream 1 blocking check passed (nothing released)", $time);
+            endaction
+            sendTile(0, tiles_per_stream - 1);
+            while (recv_total < tiles_per_stream)
+                noAction;
+            action
+                $display("[%0t] stream 1 fully drained (%0d tiles, %0d token)", $time, recv_total, tok_total);
+            endaction
+
+            // ---- Stream 2 (base 100): unit must have fully rearmed ----
+            gen_idx <= 0;
+            while (gen_idx < tiles_per_stream - 1)
+                seq
+                    action
+                        sendTile(100, gen_idx);
+                        gen_idx <= gen_idx + 1;
+                    endaction
+                endseq
+            settle <= 0;
+            while (settle < 2000)
+                settle <= settle + 1;
+            action
+                if (recv_total != tiles_per_stream || tok_total != 1) begin
+                    $display("FAIL: stream 2 released early: recv=%0d tok=%0d before end token",
+                             recv_total, tok_total);
+                    $finish(1);
+                end
+                $display("[%0t] stream 2 blocking check passed (nothing released)", $time);
+            endaction
+            sendTile(100, tiles_per_stream - 1);
+            while (recv_total < 2 * tiles_per_stream)
+                noAction;
+
+            action
+                if (!failed && recv_total == 2 * tiles_per_stream && tok_total == 2)
+                    $display("PASS: release_on_end_token held %0d-tile streams and released them intact (x2)",
+                             tiles_per_stream);
+                else begin
+                    $display("FAIL: failed=%0d recv_total=%0d tok_total=%0d", failed, recv_total, tok_total);
+                    $finish(1);
+                end
+            endaction
+        endseq
+    );
+endmodule

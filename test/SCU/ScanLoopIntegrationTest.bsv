@@ -1,0 +1,476 @@
+import Vector::*;
+import Types::*;
+import Parameters::*;
+import FIFOF::*;
+import SpecialFIFOs::*;
+import CommitIfc::*;
+import Configs::*;
+import FShow::*;
+import DebugFlags::*;
+import TestBase::*;
+import StmtFSM::*;
+import HwSimCounter::*;
+import Broadcast::*;
+import Select::*;
+import BinaryMap::*;
+import RepeatStatic::*;
+
+// A registered hop between two operator modules -- mirrors how, in the
+// real fabric, every inter-tile edge goes through a physical output FIFO
+// (ReconfigurableMetaUnit's `outputs[i]`), not a same-cycle wire. Required
+// here because this test's topology has a genuine feedback cycle
+// (Select -> Broadcast -> BinaryMap -> Broadcast -> Select); wiring it with
+// plain same-cycle dataout()->datain() rules (fine for the acyclic parts)
+// makes bsc reject the whole design as a combinational loop.
+module mkFifoConnect#(SendCommit#(Maybe#(ChannelMessageBits)) src, RecvCommit#(ChannelMessageBits) dst) (Empty);
+    FIFOF#(ChannelMessageBits) hop_fifo <- mkSizedFIFOF(4);
+
+    rule fwd_in if (src.dataout() matches tagged Valid .msg);
+        hop_fifo.enq(msg);
+        src.ack();
+    endrule
+
+    rule fwd_out if (hop_fifo.notEmpty);
+        dst.datain(hop_fifo.first);
+    endrule
+
+    rule deq if (dst.accept());
+        hop_fifo.deq();
+    endrule
+endmodule
+
+// Integration test for a real Scan loop wired directly out of operator
+// modules (mirrors hwsim's DAM-level `scan_lowers_to_select_map_broadcast
+// _and_runs_in_df_sim` topology, one BinaryMap fold instead of two -- the
+// second Map is a lowering-shape detail unrelated to Select's own
+// hardware correctness, which is what this test targets):
+//
+//   trigger_fifo -------------> select.recv_trigger (step 0 of the one
+//                                invocation; et=1 since it's also final)
+//   ctr_max_fifo -------------> select.recv_ctr_max (this invocation's
+//                                real trip count, one tile, delivered up
+//                                front alongside the trigger)
+//   Select  --> bc_prior --> [bmap.in0 (loop state), output_prior_fifo]
+//   input2_fifo --------------> bmap.in1 (real operand, drives next's et)
+//   bmap --> bc_next --> [select.recv_feedback, output_next_fifo]
+//
+// NO `Filter` anywhere: `visit_scan`'s own lowering no longer applies one
+// to `prior`/`next` (see hwsim's `Downtiler::visit_scan` doc comment --
+// removed once it was shown to misalign a dual-tap consumer, and shown to
+// be simply unnecessary for a single-tap one too, since `Select`'s own
+// trigger-driven end-token design already terminates both taps correctly
+// at exactly `ctr_max` real elements each, position-aligned). Both ports
+// are simply tapped directly, always fully exposed -- a consumer that
+// only wants one canonical "inclusive" or "exclusive" scan result reads
+// `next` or `prior` respectively; nothing in the hardware trims either one
+// anymore. `ctr_max` itself is no longer a free-running Counter feeding a
+// Filter predicate -- it's a real per-invocation VALUE delivered to
+// Select directly (see Select.bsv's module doc), so there's no `ctr`
+// stream/Counter/Broadcast-of-ctr left in this topology at all.
+//
+// BinaryMap's arithmetic (ADD_BF16) is treated as opaque here -- this test
+// checks control-flow/token correctness of the new nodes (Select,
+// BinaryMap's tokens_from_input_1 mode, Broadcast interplay), not bf16
+// arithmetic, which is exercised elsewhere.
+module mkScanLoopIntegrationTest (Test);
+    UInt#(16) tc = 4;
+
+    let select_node <- mkSelect(0);
+    let bc_prior <- mkBroadcast(0);
+    let bmap <- mkBinaryMap(add_bf16, 0);
+    let bc_next <- mkBroadcast(0);
+
+    let default_id = GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0};
+    StreamID my_sid = StreamID {id: 0, compute_type: ComputeType_MU};
+
+    Tile init_data = resize(pack(UInt#(16)'(100)));
+
+    function ChannelMessageBits mkMsg(Tile v, StopToken st, EndToken et, TileSt t_st);
+        return pack(ChannelMessage {
+            body: tagged Tag_Inner tuple4(tagged Tag_Tile v, st, et, t_st),
+            id: default_id
+        });
+    endfunction
+
+    // Select's own trigger: a single invocation here, so exactly one
+    // tile, et=1 (it's also the last/only one).
+    FIFOF#(ChannelMessageBits) trigger_fifo <- mkSizedFIFOF(4);
+    rule w_trigger if (trigger_fifo.notEmpty);
+        select_node.recv_trigger.datain(trigger_fifo.first);
+    endrule
+    rule a_trigger if (select_node.recv_trigger.accept());
+        trigger_fifo.deq();
+    endrule
+
+    // Select's own trip count for this (one) invocation: one real tile,
+    // delivered alongside the trigger, not a per-step index stream.
+    FIFOF#(ChannelMessageBits) ctr_max_fifo <- mkSizedFIFOF(4);
+    rule w_ctr_max if (ctr_max_fifo.notEmpty);
+        select_node.recv_ctr_max.datain(ctr_max_fifo.first);
+    endrule
+    rule a_ctr_max if (select_node.recv_ctr_max.accept());
+        ctr_max_fifo.deq();
+    endrule
+
+    // --- Registered point-to-point wiring between operator modules.
+    let c_select_bcprior <- mkFifoConnect(select_node.send, bc_prior.recv);
+    let c_bcprior0_bmap0 <- mkFifoConnect(bc_prior.send[0], bmap.recv[0]);
+
+    FIFOF#(ChannelMessageBits) output_prior_fifo <- mkSizedFIFOF(8);
+    rule w_bcprior1_to_output if (bc_prior.send[1].dataout() matches tagged Valid .msg);
+        output_prior_fifo.enq(msg);
+        bc_prior.send[1].ack();
+    endrule
+
+    let c_bmap_bcnext <- mkFifoConnect(bmap.send, bc_next.recv);
+    let c_bcnext0_select <- mkFifoConnect(bc_next.send[0], select_node.recv_feedback);
+
+    FIFOF#(ChannelMessageBits) input2_fifo <- mkSizedFIFOF(8);
+    rule w_input2_to_bmap1 if (input2_fifo.notEmpty);
+        bmap.recv[1].datain(input2_fifo.first);
+    endrule
+    rule a_input2 if (bmap.recv[1].accept());
+        input2_fifo.deq();
+    endrule
+
+    FIFOF#(ChannelMessageBits) output_next_fifo <- mkSizedFIFOF(8);
+    rule w_bcnext1_to_output if (bc_next.send[1].dataout() matches tagged Valid .msg);
+        output_next_fifo.enq(msg);
+        bc_next.send[1].ack();
+    endrule
+
+    function Tuple3#(Data, StopToken, EndToken) extractMsg(ChannelMessageBits bits);
+        ChannelMessage cm = unpack(bits);
+        case (cm.body) matches
+            tagged Tag_Inner {.d, .st, .et, .*}: return tuple3(d, st, et);
+            default: return tuple3(?, ?, ?);
+        endcase
+    endfunction
+
+    function Action checkOutput(FIFOF#(ChannelMessageBits) fifo, StopToken expected_st, EndToken expected_et, String label);
+        action
+            let {d, st, et} = extractMsg(fifo.first);
+            if (st != expected_st || et != expected_et) begin
+                $display("ERROR [%s]: expected st=%d et=%d, got: ", label, expected_st, expected_et, fshow(st), fshow(et));
+                test_failure();
+            end
+            if (!(d matches tagged Tag_Tile .* ? True : False)) begin
+                $display("ERROR [%s]: output was not Tag_Tile: ", label, fshow(d));
+                test_failure();
+            end
+            fifo.deq();
+        endaction
+    endfunction
+
+    Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))) two_way_fanout = replicate(tagged Invalid);
+    two_way_fanout[0] = tagged Valid 0;
+    two_way_fanout[1] = tagged Valid 1;
+
+    Vector#(2, UInt#(TLog#(NUM_PORTS))) bmap_input_idx = replicate(0);
+    bmap_input_idx[1] = 1;
+
+    mkAutoFSM(seq
+        action
+            select_node.set_new_config(tagged Valid tagged Tag_Select SelectConfig {
+                trigger_input_idx: 0, ctr_max_input_idx: 2, feedback_input_idx: 1, output_idx: 0,
+                init_data: init_data, init_st: 0, init_t_st: 0
+            }, my_sid);
+            bc_prior.set_new_config(tagged Valid tagged Tag_Broadcast BroadcastConfig {
+                input_idx: 0, output_idx: two_way_fanout
+            });
+            bmap.set_new_config(tagged Valid tagged Tag_BinaryMap BinaryMapConfig {
+                opc: ADD_BF16, input_idx: bmap_input_idx, output_idx: 0,
+                tokens_from_input_1: True
+            });
+            bc_next.set_new_config(tagged Valid tagged Tag_Broadcast BroadcastConfig {
+                input_idx: 0, output_idx: two_way_fanout
+            });
+        endaction
+
+        // One trigger, et=1 (this is also the only/last invocation), and
+        // this invocation's own real trip count.
+        action trigger_fifo.enq(mkMsg(0, 0, 1, 0)); ctr_max_fifo.enq(mkMsg(resize(pack(tc)), 0, 0, 0)); endaction
+
+        // The real operand stream for the fold: tc plain tiles, et=1 on
+        // the last one so `next`'s own et is correct.
+        action input2_fifo.enq(mkMsg(0, 1, 0, 0)); endaction
+        action input2_fifo.enq(mkMsg(0, 1, 0, 0)); endaction
+        action input2_fifo.enq(mkMsg(0, 1, 0, 0)); endaction
+        action input2_fifo.enq(mkMsg(0, 1, 1, 0)); endaction
+
+        delay(80);
+
+        // `prior` (tc=4 elements, always fully exposed -- no Filter):
+        // prior[0] is Select's own config-baked init (st=0); prior[1..3]
+        // are the fold results fed back, verbatim. prior[3]'s et=1
+        // DIRECTLY (no correction node needed): Select captured the
+        // trigger's et=1 at step 0 and applies it to its own real last
+        // step (ctr_max-1=3), which has a real pairing -- no phantom
+        // index.
+        checkOutput(output_prior_fifo, 0, 0, "prior[0] (init)");
+        checkOutput(output_prior_fifo, 1, 0, "prior[1]");
+        checkOutput(output_prior_fifo, 1, 0, "prior[2]");
+        checkOutput(output_prior_fifo, 1, 1, "prior[3] (real end, from the trigger's captured et)");
+
+        // `next` (tc=4 elements): next[j] = fold(prior[j], input2[j]),
+        // tapped directly from BinaryMap's own output regardless of
+        // whether Select itself still wants it as feedback. next[3]'s
+        // et=1 because input2[3]'s own et=1 (tokens_from_input_1).
+        checkOutput(output_next_fifo, 1, 0, "next[0]");
+        checkOutput(output_next_fifo, 1, 0, "next[1]");
+        checkOutput(output_next_fifo, 1, 0, "next[2]");
+        checkOutput(output_next_fifo, 1, 1, "next[3] (real end, from input2's own et)");
+
+        action
+            if (output_prior_fifo.notEmpty || output_next_fifo.notEmpty) begin
+                $display("ERROR: extra unexpected output remained after the expected Tc elements");
+                test_failure();
+            end
+            if (input2_fifo.notEmpty || trigger_fifo.notEmpty || ctr_max_fifo.notEmpty) begin
+                $display("ERROR: input2/trigger/ctr_max streams were not fully consumed");
+                test_failure();
+            end
+            if (!select_node.all_outputs_end_token_dequeued()) begin
+                $display("ERROR: Select's end-token-dequeued flag not set");
+                test_failure();
+            end
+            // Distinct from the check above: this is the TRUE final fold
+            // (next[3], needed by nobody -- there's no step 4) making it
+            // all the way back to `select_node.recv_feedback` and being
+            // discarded there. `select_node`'s own completion flag above
+            // doesn't exercise this at all (it only reflects Select's own
+            // SEND side); `bc_next` can only report itself fully drained
+            // once BOTH its fanout branches -- this one included -- are
+            // dequeued. Catches the case where `compute`'s guard blocks
+            // Select from ever re-entering `AwaitingDiscard` for the one
+            // invocation that actually needs it (found by running a
+            // compiled 3-Scan FlashAttention cascade to completion on the
+            // real 4x4 fabric, where exactly this deadlocked).
+            if (!bc_next.all_outputs_end_token_dequeued()) begin
+                $display("ERROR: bc_next's end-token-dequeued flag not set -- the final fold's feedback-bound copy was never drained");
+                test_failure();
+            end
+        endaction
+
+        test_success();
+    endseq);
+endmodule
+
+// Multi-invocation version of the same topology, with the direct proof
+// this is genuinely dynamic: two invocations off one static config, with
+// DIFFERENT real trip counts (see `mkSelectDynamicTripCountTest` in
+// SelectTest.bsv for the same proof at the isolated-Select level -- this
+// extends it through the full prior/next fold loop). `trigger`/`ctr_max`
+// are each driven directly, once per invocation -- no RepeatStatic/
+// Counter-restart machinery needed anymore, since a real producer would
+// simply deliver a fresh (trigger, ctr_max) pair per invocation, exactly
+// like this test does.
+//
+// Only the very last invocation's trigger carries end_token=1, so only
+// that invocation's real last `prior` step ever carries a real
+// end_token. `next`'s own end_token instead rides on `input2`'s real
+// stream end -- one plain real operand tile per real Select step across
+// BOTH invocations, with only the very last tile end_token=1.
+module mkScanLoopMultiInvocationTest (Test);
+    UInt#(16) tc1 = 4; // invocation 1's trip count
+    UInt#(16) tc2 = 2; // invocation 2's trip count -- deliberately DIFFERENT
+
+    let select_node <- mkSelect(0);
+    let bc_prior <- mkBroadcast(0);
+    let bmap <- mkBinaryMap(add_bf16, 0);
+    let bc_next <- mkBroadcast(0);
+
+    let default_id = GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0};
+    StreamID my_sid = StreamID {id: 0, compute_type: ComputeType_MU};
+
+    Tile init_data = resize(pack(UInt#(16)'(100)));
+
+    function ChannelMessageBits mkMsg(Tile v, StopToken st, EndToken et, TileSt t_st);
+        return pack(ChannelMessage {
+            body: tagged Tag_Inner tuple4(tagged Tag_Tile v, st, et, t_st),
+            id: default_id
+        });
+    endfunction
+
+    FIFOF#(ChannelMessageBits) trigger_fifo <- mkSizedFIFOF(4);
+    rule w_trigger if (trigger_fifo.notEmpty);
+        select_node.recv_trigger.datain(trigger_fifo.first);
+    endrule
+    rule a_trigger if (select_node.recv_trigger.accept());
+        trigger_fifo.deq();
+    endrule
+
+    FIFOF#(ChannelMessageBits) ctr_max_fifo <- mkSizedFIFOF(4);
+    rule w_ctr_max if (ctr_max_fifo.notEmpty);
+        select_node.recv_ctr_max.datain(ctr_max_fifo.first);
+    endrule
+    rule a_ctr_max if (select_node.recv_ctr_max.accept());
+        ctr_max_fifo.deq();
+    endrule
+
+    let c_select_bcprior <- mkFifoConnect(select_node.send, bc_prior.recv);
+    let c_bcprior0_bmap0 <- mkFifoConnect(bc_prior.send[0], bmap.recv[0]);
+
+    FIFOF#(ChannelMessageBits) output_prior_fifo <- mkSizedFIFOF(16);
+    rule w_bcprior1_to_output if (bc_prior.send[1].dataout() matches tagged Valid .msg);
+        output_prior_fifo.enq(msg);
+        bc_prior.send[1].ack();
+    endrule
+
+    let c_bmap_bcnext <- mkFifoConnect(bmap.send, bc_next.recv);
+    let c_bcnext0_select <- mkFifoConnect(bc_next.send[0], select_node.recv_feedback);
+
+    FIFOF#(ChannelMessageBits) input2_fifo <- mkSizedFIFOF(16);
+    rule w_input2_to_bmap1 if (input2_fifo.notEmpty);
+        bmap.recv[1].datain(input2_fifo.first);
+    endrule
+    rule a_input2 if (bmap.recv[1].accept());
+        input2_fifo.deq();
+    endrule
+
+    FIFOF#(ChannelMessageBits) output_next_fifo <- mkSizedFIFOF(16);
+    rule w_bcnext1_to_output if (bc_next.send[1].dataout() matches tagged Valid .msg);
+        output_next_fifo.enq(msg);
+        bc_next.send[1].ack();
+    endrule
+
+    function Tuple3#(Data, StopToken, EndToken) extractMsg(ChannelMessageBits bits);
+        ChannelMessage cm = unpack(bits);
+        case (cm.body) matches
+            tagged Tag_Inner {.d, .st, .et, .*}: return tuple3(d, st, et);
+            default: return tuple3(?, ?, ?);
+        endcase
+    endfunction
+
+    function Action checkOutput(FIFOF#(ChannelMessageBits) fifo, StopToken expected_st, EndToken expected_et, String label);
+        action
+            let {d, st, et} = extractMsg(fifo.first);
+            if (st != expected_st || et != expected_et) begin
+                $display("ERROR [%s]: expected st=%d et=%d, got: ", label, expected_st, expected_et, fshow(st), fshow(et));
+                test_failure();
+            end
+            fifo.deq();
+        endaction
+    endfunction
+
+    Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))) two_way_fanout = replicate(tagged Invalid);
+    two_way_fanout[0] = tagged Valid 0;
+    two_way_fanout[1] = tagged Valid 1;
+
+    Vector#(2, UInt#(TLog#(NUM_PORTS))) bmap_input_idx = replicate(0);
+    bmap_input_idx[1] = 1;
+
+    mkAutoFSM(seq
+        action
+            select_node.set_new_config(tagged Valid tagged Tag_Select SelectConfig {
+                trigger_input_idx: 0, ctr_max_input_idx: 2, feedback_input_idx: 1, output_idx: 0,
+                init_data: init_data, init_st: 0, init_t_st: 0
+            }, my_sid);
+            bc_prior.set_new_config(tagged Valid tagged Tag_Broadcast BroadcastConfig {
+                input_idx: 0, output_idx: two_way_fanout
+            });
+            bmap.set_new_config(tagged Valid tagged Tag_BinaryMap BinaryMapConfig {
+                opc: ADD_BF16, input_idx: bmap_input_idx, output_idx: 0,
+                tokens_from_input_1: True
+            });
+            bc_next.set_new_config(tagged Valid tagged Tag_Broadcast BroadcastConfig {
+                input_idx: 0, output_idx: two_way_fanout
+            });
+        endaction
+
+        // Invocation 1: not the last (et=0), ctr_max=4 -- needs 3 real
+        // input2 tiles (fold[0..2]) for its 3 real feedback steps, plus a
+        // 4th (fold[3]) for the one leftover fold Select discards before
+        // invocation 2 (it is NOT the last invocation, so the discard
+        // does happen -- see Select.bsv's module doc).
+        action trigger_fifo.enq(mkMsg(0, 0, 0, 0)); ctr_max_fifo.enq(mkMsg(resize(pack(tc1)), 0, 0, 0)); endaction
+
+        // Invocation 2 (the last one): et=1, ctr_max=2 -- DIFFERENT from
+        // invocation 1, proving the trip count is read fresh every
+        // invocation. Needs only 1 real input2 tile (fold[4]) for its
+        // real feedback step; its own leftover fold (fold[5]) is never
+        // discarded (Select stops firing once `truly_done` latches -- see
+        // Select.bsv's module doc), but `next` still taps it directly
+        // regardless, so it's supplied here as the true final input2 tile.
+        action trigger_fifo.enq(mkMsg(0, 0, 1, 0)); ctr_max_fifo.enq(mkMsg(resize(pack(tc2)), 0, 0, 0)); endaction
+
+        action input2_fifo.enq(mkMsg(0, 1, 0, 0)); endaction // fold[0]
+        action input2_fifo.enq(mkMsg(0, 1, 0, 0)); endaction // fold[1]
+        action input2_fifo.enq(mkMsg(0, 1, 0, 0)); endaction // fold[2]
+        action input2_fifo.enq(mkMsg(0, 1, 0, 0)); endaction // fold[3] -- inv1's leftover, discarded by Select
+        action input2_fifo.enq(mkMsg(0, 1, 0, 0)); endaction // fold[4]
+
+        delay(80);
+
+        // Select's own completion (hence `prior`'s, tapped directly) is
+        // already true here: invocation 2's real last step only needed
+        // fold[4], never fold[5]. `next`'s own completion genuinely still
+        // needs fold[5] (the true final input2 tile, withheld so far).
+        action
+            if (!select_node.all_outputs_end_token_dequeued()) begin
+                $display("ERROR: Select's completion flag should already be set -- it only needed fold[4], not fold[5]");
+                test_failure();
+            end
+        endaction
+
+        // `prior` (tc1=4 + tc2=2 = 6 elements, ALL already available):
+        checkOutput(output_prior_fifo, 0, 0, "prior inv1[0] (init)");
+        checkOutput(output_prior_fifo, 1, 0, "prior inv1[1]");
+        checkOutput(output_prior_fifo, 1, 0, "prior inv1[2]");
+        checkOutput(output_prior_fifo, 1, 0, "prior inv1[3] (last step of inv1, not the real end)");
+        checkOutput(output_prior_fifo, 0, 0, "prior inv2[0] (init)");
+        checkOutput(output_prior_fifo, 1, 1, "prior inv2[1] (real end, from trigger2's captured et)");
+
+        // `next` (6 elements; only the first 5 available yet -- the 6th
+        // IS fold[5], the one we're withholding).
+        checkOutput(output_next_fifo, 1, 0, "next inv1[0]");
+        checkOutput(output_next_fifo, 1, 0, "next inv1[1]");
+        checkOutput(output_next_fifo, 1, 0, "next inv1[2]");
+        checkOutput(output_next_fifo, 1, 0, "next inv1[3] (inv1's leftover fold, still tapped directly)");
+        checkOutput(output_next_fifo, 1, 0, "next inv2[0]");
+
+        action
+            if (output_prior_fifo.notEmpty || output_next_fifo.notEmpty) begin
+                $display("ERROR: unexpected extra output before the true end was ever fed");
+                test_failure();
+            end
+        endaction
+
+        // The real end for `next`: fold[5], paired with input2's real
+        // final value.
+        action input2_fifo.enq(mkMsg(0, 1, 1, 0)); endaction // fold[5] -> the real end
+
+        delay(30);
+
+        checkOutput(output_next_fifo, 1, 1, "next inv2[1] (the real end, from input2's own et)");
+
+        action
+            if (output_prior_fifo.notEmpty || output_next_fifo.notEmpty) begin
+                $display("ERROR: unexpected extra output after the real end");
+                test_failure();
+            end
+            if (input2_fifo.notEmpty || trigger_fifo.notEmpty || ctr_max_fifo.notEmpty) begin
+                $display("ERROR: not all upstream tiles were consumed");
+                test_failure();
+            end
+        endaction
+
+        delay(10);
+
+        // Invocation 2 is the TERMINAL one (its trigger carried et=1):
+        // fold[5] is needed by nobody (no step 2 of invocation 2), but
+        // still must make it back to `select_node.recv_feedback` and be
+        // discarded there for `bc_next` to ever report fully drained.
+        // Invocation 1->2's own boundary already exercised this same
+        // discard path while NOT truly done (unaffected by the terminal-
+        // invocation fix); this is the case that needed it.
+        action
+            if (!bc_next.all_outputs_end_token_dequeued()) begin
+                $display("ERROR: bc_next's end-token-dequeued flag not set -- invocation 2's final fold's feedback-bound copy was never drained");
+                test_failure();
+            end
+        endaction
+
+        test_success();
+    endseq);
+endmodule
