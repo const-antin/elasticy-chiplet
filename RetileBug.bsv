@@ -35,7 +35,7 @@ endfunction
 ReconfigurableIO_3META_Config config_0 = ReconfigurableIO_3META_Config {
     io1: tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{ output_idx: 0, 
     tensor_shape: vecFromListPad(Cons(1, Cons(8, Cons(2, Cons(1, Nil)))), 0), 
-    out_shape: vecFromListPad(Cons(1, Cons(8, Cons(2, Cons(1, Nil)))), 0), 
+    out_shape: vecFromListPad(Cons(1, Cons(1, Cons(8, Cons(2, Cons(1, Nil))))), 0), 
     stride: vecFromListPad(Cons(0, Cons(16, Cons(16, Cons(16, Cons(1, Nil))))), 0), 
     transposed: False, file_path_id: -1, 
     ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Cons(False, Cons(False, Nil))))), False), ragged_file_path_id: -1}),
