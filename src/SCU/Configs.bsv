@@ -199,7 +199,13 @@ typedef struct {
     UInt#(TLog#(NUM_PORTS)) ctr_max_input_idx;
     UInt#(TLog#(NUM_PORTS)) feedback_input_idx;
     UInt#(TLog#(NUM_PORTS)) output_idx;
-    Tile      init_data;
+    // Every real Scan init is a single uniform value (a fold's seed --
+    // e.g. -1e30 for a running max, +1e30 for a running min) broadcast
+    // across the tile, never distinct per-lane values, so this only needs
+    // scalar width -- 16x smaller than the old full Tile field, and Scan
+    // (a Meta node meant to be lightweight) no longer carries a tile-sized
+    // register. See GH #9.
+    Scalar    init_data;
     StopToken init_st;
     TileSt    init_t_st;
 } SelectConfig deriving (Bits, FShow, Eq);

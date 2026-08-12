@@ -83,7 +83,7 @@ module mkScanLoopIntegrationTest (Test);
     let default_id = GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0};
     StreamID my_sid = StreamID {id: 0, compute_type: ComputeType_MU};
 
-    Tile init_data = resize(pack(UInt#(16)'(100)));
+    Scalar init_data = 100;
 
     function ChannelMessageBits mkMsg(Tile v, StopToken st, EndToken et, TileSt t_st);
         return pack(ChannelMessage {
@@ -283,7 +283,7 @@ module mkScanLoopMultiInvocationTest (Test);
     let default_id = GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0};
     StreamID my_sid = StreamID {id: 0, compute_type: ComputeType_MU};
 
-    Tile init_data = resize(pack(UInt#(16)'(100)));
+    Scalar init_data = 100;
 
     function ChannelMessageBits mkMsg(Tile v, StopToken st, EndToken et, TileSt t_st);
         return pack(ChannelMessage {

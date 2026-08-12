@@ -125,7 +125,7 @@ module mkSelect#(
     Reg#(Bool) truly_done[2] <- mkCReg(2, False);
     Wire#(Bool) next_truly_done <- mkDWire(False);
 
-    Reg#(Tile) init_data <- mkReg(0);
+    Reg#(Scalar) init_data <- mkReg(0);
     Reg#(StopToken) init_st <- mkReg(0);
     Reg#(TileSt) init_t_st <- mkReg(0);
 
@@ -231,7 +231,7 @@ module mkSelect#(
                     next_may_dequeue_ctr_max <= True;
                     EndToken out_end = is_last_step ? trig_et : 0; // only matters if mx==1
                     output_message <= tagged Valid ChannelMessage {
-                        body: tagged Tag_Inner tuple4(tagged Tag_Tile init_data, init_st, out_end, init_t_st),
+                        body: tagged Tag_Inner tuple4(tagged Tag_Tile scalar_to_tile(init_data), init_st, out_end, init_t_st),
                         id: gen_id
                     };
                     next_idx <= is_last_step ? 0 : (i + 1);
