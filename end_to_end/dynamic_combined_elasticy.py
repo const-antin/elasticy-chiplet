@@ -55,13 +55,24 @@ from datetime import datetime, timezone
 
 
 # ------------ Group IDs (one per subcomputation) ------------
+# QKV_GEN and BUILD_STATIC used to each be a single group_id covering all of
+# their ops - too big for the small fabric's phased PnR auto-split, so both
+# are broken into their sequential pipeline stages here (each stage is still
+# its own dependency-ordered "color" for auto-split).
 INPUT_LAYERNORM = 1
-QKV_GEN = 2
-QKV_GEN_ATTENTION = 3
-BUILD_STATIC = 4
-RESHAPE_O_PROJ = 5
-RESIDUAL_ADD = 6
-POST_ATTENTION_LAYERNORM = 7
+QKV_PROJ = 2
+QKV_VIEW = 3
+QKV_RMSNORM = 4
+QKV_ROTATE_HALF = 5
+QKV_ROTARY_COMBINE = 6
+QKV_GEN_ATTENTION = 7
+BUILD_STATIC_LOAD = 8
+BUILD_STATIC_KCACHE = 9
+BUILD_STATIC_VCACHE = 10
+BUILD_STATIC_ATTN = 11
+RESHAPE_O_PROJ = 12
+RESIDUAL_ADD = 13
+POST_ATTENTION_LAYERNORM = 14
 
 
 def get_attention_memory_metric(
@@ -444,7 +455,11 @@ def run_dynamic_layer(model_name: str, scale_seq=1, is_small=False) -> tuple[Mul
                 sim_config=sim_config,
                 par_factor=par_factor,
                 tile_b=tile_b,
-                group_id=QKV_GEN,
+                group_id_proj=QKV_PROJ,
+                group_id_view=QKV_VIEW,
+                group_id_rmsnorm=QKV_RMSNORM,
+                group_id_rotate_half=QKV_ROTATE_HALF,
+                group_id_rotary_combine=QKV_ROTARY_COMBINE,
             )
 
             # [QKV Gen => Attention]
@@ -497,7 +512,10 @@ def run_dynamic_layer(model_name: str, scale_seq=1, is_small=False) -> tuple[Mul
                 mock_bf16=sim_config["mock_bf16"],
                 par_dispatch=sim_config["par_dispatch"],
                 channel_dict=sim_config["channel_dict"],
-                group_id=BUILD_STATIC,
+                group_id_load=BUILD_STATIC_LOAD,
+                group_id_kcache=BUILD_STATIC_KCACHE,
+                group_id_vcache=BUILD_STATIC_VCACHE,
+                group_id_attn=BUILD_STATIC_ATTN,
             )
 
             # [Reshape & o_proj]
@@ -523,7 +541,7 @@ def run_dynamic_layer(model_name: str, scale_seq=1, is_small=False) -> tuple[Mul
                 )
             else:
                 reordered_inputs = Flatten(
-                    step_graph, par_inputs[0], 0, 2
+                    step_graph, par_inputs[0], 0, 2, group_id=RESIDUAL_ADD
                 )  # [1, par_factor] (tile: [tile_b,HID])
 
             sim_config["channel_dict"][reordered_inputs.instance_id] = sim_config[
@@ -564,13 +582,20 @@ def run_dynamic_layer(model_name: str, scale_seq=1, is_small=False) -> tuple[Mul
                 Reshape(
                     step_graph,
                     Reshape(
-                        step_graph, post_attention_layer_norm, par_factor, 0, False
+                        step_graph,
+                        post_attention_layer_norm,
+                        par_factor,
+                        0,
+                        False,
+                        group_id=POST_ATTENTION_LAYERNORM,
                     ),
                     1,
                     1,
                     True,
+                    group_id=POST_ATTENTION_LAYERNORM,
                 ),
                 4,
+                group_id=POST_ATTENTION_LAYERNORM,
             )
             # _ = PrinterContext(step_graph, res_add_0)
 

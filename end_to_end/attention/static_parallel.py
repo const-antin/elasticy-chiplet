@@ -225,7 +225,10 @@ def build_static(
     mock_bf16: bool = False,
     par_dispatch: int = 1,
     channel_dict: Dict[int, int] = {},
-    group_id: int = 0,
+    group_id_load: int = 0,
+    group_id_kcache: int = 0,
+    group_id_vcache: int = 0,
+    group_id_attn: int = 0,
 ) -> Union[StepOps, Tuple[StepOps, int]]:
     B = idx.shape[0]
     query_per_kvhead = model_config.query_per_kvhead
@@ -244,19 +247,19 @@ def build_static(
     # output shape: [1, B] (tile: [1,1])
     load_idx = MetadataGen(
         tensor=idx,
-        group_id=group_id,
+        group_id=group_id_load,
     )
 
     # output shape: [1, B] (tile: [1,1])
     load_seq_len = MetadataGen(
         tensor=seq_len,
-        group_id=group_id,
+        group_id=group_id_load,
     )
 
     # output shape: [1, B] (tile: [1,1])
     load_offset = MetadataGen(
         tensor=offset,
-        group_id=group_id,
+        group_id=group_id_load,
     )
 
     # ------------ Stage 2: Generate control data for parallelization ------------
@@ -265,32 +268,40 @@ def build_static(
     # ------------ Stage 3: Partition data to parallelize ------------
     # input stream shape:   [1, B, n_kv_head] (tile: [query_per_kvhead, D])
     #                  =>   [B, n_kv_head] (tile: [query_per_kvhead, D])
-    partition_query = Flatten(step_graph, load_q, 1, 2, group_id=group_id)
+    partition_query = Flatten(step_graph, load_q, 1, 2, group_id=group_id_load)
 
     # input stream shape:   [1, B, n_kv_head] (tile: [1, D])
     #                  =>   [B, n_kv_head] (tile: [1, D])
-    partition_key = Flatten(step_graph, load_k, 1, 2, group_id=group_id)
+    partition_key = Flatten(step_graph, load_k, 1, 2, group_id=group_id_load)
 
     # input stream shape:   [1, B, n_kv_head] (tile: [1, D])
     #       (after flatten) [B, n_kv_head]    (tile: [1, D])
-    partition_value = Flatten(step_graph, load_v, 1, 2, group_id=group_id)
+    partition_value = Flatten(step_graph, load_v, 1, 2, group_id=group_id_load)
 
     # input stream shape:   [1, B] (tile: [1, 1])
     #       (after flatten) [B]    (tile: [1, 1])
     partition_idx = Flatten(
-        graph=step_graph, input=load_idx, min_rank=0, max_rank=1, group_id=group_id
+        graph=step_graph, input=load_idx, min_rank=0, max_rank=1, group_id=group_id_load
     )
 
     # input stream shape:   [1, B] (tile: [1, 1])
     #       (after flatten) [B]    (tile: [1, 1])
     partition_seq_len = Flatten(
-        graph=step_graph, input=load_seq_len, min_rank=0, max_rank=1, group_id=group_id
+        graph=step_graph,
+        input=load_seq_len,
+        min_rank=0,
+        max_rank=1,
+        group_id=group_id_load,
     )
 
     # input stream shape:   [1, B] (tile: [1, 1])
     #       (after flatten) [B]    (tile: [1, 1])
     partition_offset = Flatten(
-        graph=step_graph, input=load_offset, min_rank=0, max_rank=1, group_id=group_id
+        graph=step_graph,
+        input=load_offset,
+        min_rank=0,
+        max_rank=1,
+        group_id=group_id_load,
     )
 
     # It returns the output stream of RandomOffChipLoad reading the K cache and
@@ -316,7 +327,10 @@ def build_static(
         mock_bf16=mock_bf16,
         compute_bw=compute_bw,
         channel_dict=channel_dict,
-        group_id=group_id,
+        group_id_load=group_id_load,
+        group_id_kcache=group_id_kcache,
+        group_id_vcache=group_id_vcache,
+        group_id_attn=group_id_attn,
     )
 
     return output_stream

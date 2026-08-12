@@ -421,13 +421,21 @@ def qkv_gen(
     sim_config,
     par_factor: int = 4,
     tile_b: int = 16,
-    group_id: int = 0,
+    group_id_proj: int = 0,
+    group_id_view: int = 0,
+    group_id_rmsnorm: int = 0,
+    group_id_rotate_half: int = 0,
+    group_id_rotary_combine: int = 0,
 ) -> Tuple[List[Union[StepOps, Tuple[StepOps, int]]], ...]:
     """
     Docstring for qkv_gen
 
     Args:
     - inputs: par_factor x [1,1,1] (tile: [tile_b,HID])
+
+    Each pipeline stage (proj, view, rms_norm, rotate_half, cos/sin combine)
+    takes its own group_id so the phased-PnR auto-split sees them as
+    separate, independently-sized phases instead of one monolithic block.
     """
 
     # ---------- proj ----------
@@ -440,7 +448,7 @@ def qkv_gen(
     # each has its own repeat factor (N_HEAD for q, N_KV_HEAD for k/v, which
     # only coincide when num_heads == num_kv_heads) - hoist just the flatten.
     flattened_inputs = [
-        Flatten(step_graph, in_i, 0, 1, group_id=group_id) for in_i in inputs
+        Flatten(step_graph, in_i, 0, 1, group_id=group_id_proj) for in_i in inputs
     ]
     q_proj_stream = projection(
         step_graph,
@@ -449,7 +457,7 @@ def qkv_gen(
         model_config.head_dim,
         model_config,
         sim_config,
-        group_id=group_id,
+        group_id=group_id_proj,
     )
     k_proj_stream = projection(
         step_graph,
@@ -458,7 +466,7 @@ def qkv_gen(
         model_config.head_dim,
         model_config,
         sim_config,
-        group_id=group_id,
+        group_id=group_id_proj,
     )
     v_proj_stream = projection(
         step_graph,
@@ -467,7 +475,7 @@ def qkv_gen(
         model_config.head_dim,
         model_config,
         sim_config,
-        group_id=group_id,
+        group_id=group_id_proj,
     )
 
     # ---------- view ----------
@@ -480,7 +488,7 @@ def qkv_gen(
         model_config,
         sim_config,
         tile_b=tile_b,
-        group_id=group_id,
+        group_id=group_id_view,
     )
     k_view = view(
         step_graph,
@@ -488,7 +496,7 @@ def qkv_gen(
         model_config,
         sim_config,
         tile_b=tile_b,
-        group_id=group_id,
+        group_id=group_id_view,
     )
     v_view = view(
         step_graph,
@@ -496,7 +504,7 @@ def qkv_gen(
         model_config,
         sim_config,
         tile_b=tile_b,
-        group_id=group_id,
+        group_id=group_id_view,
     )
 
     # ---------- RMS norm (q,k) ----------
@@ -504,8 +512,12 @@ def qkv_gen(
     # input: par_factor x [1,tile_b,1,1]    (tile: [N_HEAD,HEAD])
     # output:par_factor x [1,tile_b,1,1]    (tile: [N_HEAD,HEAD])
     # Since the granularity for RMS norm aligns with the tile shape, do Map
-    q_norm = rms_norm(step_graph, q_view, model_config, sim_config, group_id=group_id)
-    k_norm = rms_norm(step_graph, k_view, model_config, sim_config, group_id=group_id)
+    q_norm = rms_norm(
+        step_graph, q_view, model_config, sim_config, group_id=group_id_rmsnorm
+    )
+    k_norm = rms_norm(
+        step_graph, k_view, model_config, sim_config, group_id=group_id_rmsnorm
+    )
 
     # ---------- transpose ----------
     # [batch,seq,n_head,head_dim] => [batch,head_dim,seq,n_head]
@@ -517,10 +529,10 @@ def qkv_gen(
     # input: par_factor x [1,tile_b,1,1]    (tile: [N_HEAD,HEAD])
     # output:par_factor x [1,tile_b,1,1]    (tile: [N_HEAD,HEAD])
     q_rotate_half = rotate_half(
-        step_graph, q_norm, model_config, sim_config, tile_b, group_id=group_id
+        step_graph, q_norm, model_config, sim_config, tile_b, group_id=group_id_rotate_half
     )
     k_rotate_half = rotate_half(
-        step_graph, k_norm, model_config, sim_config, tile_b, group_id=group_id
+        step_graph, k_norm, model_config, sim_config, tile_b, group_id=group_id_rotate_half
     )
 
     # ---------- Mul with cos (q*cos), (k*cos) ----------
@@ -537,7 +549,7 @@ def qkv_gen(
             tile_col=model_config.head_dim,
             par_dispatch=sim_config["par_dispatch"],
             mock_bf16=sim_config["mock_bf16"],
-            group_id=group_id,
+            group_id=group_id_rotary_combine,
         )
         for i in range(par_factor)
     ]
@@ -549,7 +561,7 @@ def qkv_gen(
             fn=map_fn.Mul(),
             write_back_mu=False,
             compute_bw=sim_config["compute_bw"]["exp"],
-            group_id=group_id,
+            group_id=group_id_rotary_combine,
         )
         for i in range(par_factor)
     ]
@@ -561,7 +573,7 @@ def qkv_gen(
             fn=map_fn.Mul(),
             write_back_mu=False,
             compute_bw=sim_config["compute_bw"]["exp"],
-            group_id=group_id,
+            group_id=group_id_rotary_combine,
         )
         for i in range(par_factor)
     ]
@@ -576,7 +588,7 @@ def qkv_gen(
             tile_col=model_config.head_dim,
             par_dispatch=sim_config["par_dispatch"],
             mock_bf16=sim_config["mock_bf16"],
-            group_id=group_id,
+            group_id=group_id_rotary_combine,
         )
         for i in range(par_factor)
     ]
@@ -588,7 +600,7 @@ def qkv_gen(
             fn=map_fn.Mul(),
             write_back_mu=False,
             compute_bw=sim_config["compute_bw"]["exp"],
-            group_id=group_id,
+            group_id=group_id_rotary_combine,
         )
         for i in range(par_factor)
     ]
@@ -600,7 +612,7 @@ def qkv_gen(
             fn=map_fn.Mul(),
             write_back_mu=False,
             compute_bw=sim_config["compute_bw"]["exp"],
-            group_id=group_id,
+            group_id=group_id_rotary_combine,
         )
         for i in range(par_factor)
     ]
@@ -618,7 +630,7 @@ def qkv_gen(
             fn=map_fn.Add(),
             write_back_mu=False,
             compute_bw=sim_config["compute_bw"]["exp"],
-            group_id=group_id,
+            group_id=group_id_rotary_combine,
         )
         for i in range(par_factor)
     ]
@@ -630,7 +642,7 @@ def qkv_gen(
             fn=map_fn.Add(),
             write_back_mu=False,
             compute_bw=sim_config["compute_bw"]["exp"],
-            group_id=group_id,
+            group_id=group_id_rotary_combine,
         )
         for i in range(par_factor)
     ]
