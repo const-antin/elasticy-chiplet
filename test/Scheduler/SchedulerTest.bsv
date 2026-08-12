@@ -11,6 +11,7 @@ import SchedulerImport::*;
 import Reconfigurable_IO_3META::*;
 import Reconfigurable_COMPUTE_DIRECT::*;
 import Reconfigurable_MATMUL_0PRE_0POST::*;
+import Reconfigurable_PMU_3META_COMPUTE::*;
 import CommitIfc::*;
 
 module mkSchedulerSmokeTest (Test);
@@ -373,6 +374,89 @@ module mkComputeDirectSchedulerSmokeTest (Test);
             Bool matches_rq0 = (resp matches tagged Tag_Response .r ? r.request.request_id == rq0.request_id : False);
             if (!matches_rq0)
                 test_failure_with_code(4);
+        endaction
+        test_success();
+    endseq);
+endmodule
+
+module mkPmuSchedulerSmokeTest (Test);
+    Location loc = Location { x: 6, y: 6 };
+    ReconfigurablePMU_3META_COMPUTE grp <- mkReconfigurablePMU_3META_COMPUTE(loc, Location { x: 0, y: 0 }, 0);
+
+    StreamID sid0 = StreamID { id: 0, compute_type: ComputeType_PMU };
+    ReconfigurablePMU_3META_COMPUTE_Config cfg = ReconfigurablePMU_3META_COMPUTE_Config {
+        pmu1: tagged Invalid, mu1: tagged Invalid, mu2: tagged Invalid, mu3: tagged Invalid, cu1: tagged Invalid,
+        id: sid0, ready: False, targets: replicate(tagged Invalid),
+        placement: tagged Valid loc, order_index: 0 };
+
+    RequestType rq0 = RequestType {
+        request_id: GlobalPortID { sid: sid0, pid: 0 },
+        location: Location { x: 0, y: 0 }, ctr: 0, requester_port: 1,
+        target_location: loc };
+
+    // ReconfigurablePMU_3META_COMPUTE's offchip credit grant methods are
+    // (* always_enabled *), so some rule must drive them unconditionally
+    // every cycle (matching the pattern used by mkGroupSchedulerSmokeTest
+    // for ReconfigurableIO_3META above).
+    rule always_grant;
+        grp.offchip_read_credit_grant(False);
+        grp.offchip_write_credit_grant(False);
+    endrule
+
+    Reg#(Bool) saw_reconfig <- mkReg(False);
+    rule watch_reconfig;
+        if (grp.reconfig_applied()) saw_reconfig <= True;
+    endrule
+
+    // Regression guard for a real deadlock found while building this test:
+    // pmu1 (mkMemoryUnit) runs a multi-hundred-cycle boot-time table-init
+    // state machine (init_v2p/init_ec in BSV_PMU.bsv -- TOTAL_VP_SPACE + SETS
+    // cycles, ~640 here) that gates its own reconfigure() method's implicit
+    // ready condition, but the embedded scheduler's config_ready()/
+    // get_next_config() are only a one-shot pulse pair (Scheduler.bsv). A
+    // rule gated directly on scheduler.config_ready() (as the other three
+    // group files' apply_scheduler_config is) would have its implicit guard
+    // false at the exact cycle the pulse fires here -- the first request in
+    // this test lands within ~20 cycles, long before pmu1's init completes
+    // -- silently losing the dispatched config forever and hanging Bluesim.
+    // Reconfigurable_PMU_3META_COMPUTE.bsv fixes this by caching the pulse's
+    // payload in pending_config (see its declaration there) so
+    // apply_scheduler_config can wait as long as pmu1 needs. This watchdog
+    // bounds the run so a regression of that fix fails fast (distinguishing
+    // "never reconfigured" from "reconfigured but no response") instead of
+    // hanging; 2000 cycles is generous headroom over the ~640-cycle init.
+    Reg#(UInt#(16)) cc <- mkReg(0);
+    rule count_cycles;
+        cc <= cc + 1;
+    endrule
+    rule watchdog if (cc > 2000);
+        if (!saw_reconfig)
+            test_failure_with_code(7); // never reconfigured -- config lost/deadlocked
+        else
+            test_failure_with_code(8); // reconfigured, but no response ever arrived
+    endrule
+
+    mkAutoFSM(seq
+        grp.write_config(cfg, False);
+        grp.start();
+        // A single datain() call, not a retry loop -- see
+        // mkGroupSchedulerSmokeTest above for why: the embedded scheduler's
+        // handle_request rule is more urgent than schedule_execute, so
+        // continuously redelivering the same request every cycle keeps
+        // handle_request re-triggered and starves schedule_execute (and
+        // thus reconfig_applied) forever.
+        grp.recvs[0].datain(pack(ChannelMessage {
+            body: tagged Tag_Request ChannelMessageRequestType {
+                location: rq0.location, ctr: rq0.ctr,
+                requester_port: rq0.requester_port, target_location: rq0.target_location },
+            id: rq0.request_id }));
+        await(saw_reconfig);
+        await(grp.get_port_responses[0].has_port_response());
+        action
+            let resp <- grp.get_port_responses[0].get_port_response();
+            Bool matches_rq0 = (resp matches tagged Tag_Response .r ? r.request.request_id == rq0.request_id : False);
+            if (!matches_rq0)
+                test_failure_with_code(6);
         endaction
         test_success();
     endseq);
