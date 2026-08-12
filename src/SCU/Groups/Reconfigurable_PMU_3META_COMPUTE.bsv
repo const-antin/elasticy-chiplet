@@ -201,10 +201,10 @@ module mkReconfigurablePMU_3META_COMPUTE#(
         endinterface;
     endfunction
 
+`ifndef SYNTHESIS
     Reg#(Bit#(32)) dbg_done_ctr <- mkReg(0);
     rule dbg_done_status if (configured && !done_sent);
         dbg_done_ctr <= dbg_done_ctr + 1;
-`ifndef SYNTHESIS
         if (dbg_done_ctr[7:0] == 0)
             $display("DONE_DBG PMC loc=(%0d,%0d) pmu=%0d mu1=%0d mu2=%0d mu3=%0d cu1=%0d",
                 location.x, location.y,
@@ -213,8 +213,8 @@ module mkReconfigurablePMU_3META_COMPUTE#(
                 mu2.all_outputs_end_token_dequeued(),
                 mu3.all_outputs_end_token_dequeued(),
                 cu1.all_outputs_end_token_dequeued());
-`endif
     endrule
+`endif
 
     rule detect_done if (configured && !done_sent
         && pmu1.all_outputs_end_token_dequeued()
@@ -250,6 +250,19 @@ module mkReconfigurablePMU_3META_COMPUTE#(
     Reg#(Maybe#(PortID)) pending_delivery <- mkReg(tagged Invalid);
 
     rule detect_delivery if (!isValid(pending_delivery));
+`ifndef SYNTHESIS
+        // consume_delivery/consume_delivery_1/2/3 below hardcode ports
+        // 0/1/2/3 literally (required so descending_urgency can name each
+        // sibling rule statically) -- if NUM_PORTS ever grew past 4, ports
+        // 4+ would silently never receive scheduler deliveries. This has no
+        // real compile-time BSV static-assertion equivalent in use anywhere
+        // in this repo (grepped for staticAssert/similar -- none), so this
+        // is the earliest runtime check available: it fires on the very
+        // first detect_delivery invocation in simulation, well before any
+        // traffic could be lost to it.
+        if (valueOf(NUM_PORTS) != 4)
+            $display("FATAL: consume_delivery_0..3 hardcode NUM_PORTS==4, but NUM_PORTS=%0d", valueOf(NUM_PORTS));
+`endif
         if (scheduler.delivery_port() matches tagged Valid .p)
             pending_delivery <= tagged Valid p;
     endrule
@@ -268,13 +281,21 @@ module mkReconfigurablePMU_3META_COMPUTE#(
     //  1. a Tag_Request/Tag_Terminate arriving from the fabric on this same
     //     port -- feed it to the embedded scheduler instead of the
     //     handshake (it decides when to (re)configure and, later, feeds
-    //     detect_delivery/consume_delivery above once this resource is
+    //     detect_delivery/consume_delivery below once this resource is
     //     configured for the right SID).
     //  2. plain data -- pass through to this port's handshake untouched.
     // Tag_Request/Tag_Terminate ride the ordinary per-port fabric ingress
-    // (same as data): they are not a "privileged" VC in the interconnect
-    // (see vc_data_is_privileged in VCInterconnect.bsv), and HandshakeFabricBridge
-    // addresses them directly to this group's own location -- see Task 6.
+    // (same as data) rather than a privileged VC (see vc_data_is_privileged
+    // in VCInterconnect.bsv) -- HandshakeFabricBridge addresses them
+    // directly to this group's own location, see Task 6. This is about
+    // *routing*, not backpressure isolation: a request is only ever
+    // reachable after every data flit ahead of it on the same port has been
+    // forwarded. Under a well-formed handshake a request always precedes
+    // its own data, but there is no structural defense against a
+    // stuck/unmatched data flit blocking a request behind it. See
+    // docs/superpowers/plans/2026-08-11-decentralized-group-scheduler-phase1.md's
+    // "Known limitations, accepted for now" section (limitation 3) for the
+    // planned follow-up.
     for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
         // Explicitly guarded on notEmpty (rather than an unconditional rule
         // whose body no-ops when empty): an unconditional rule's CAN_FIRE is
@@ -329,6 +350,10 @@ module mkReconfigurablePMU_3META_COMPUTE#(
     // annotates -- to already be textually defined.)
     function Action consume_delivery_action(Integer i) = action
         let d <- scheduler.get_delivery();
+`ifndef SYNTHESIS
+        if (tpl_1(d) != fromInteger(i))
+            $display("FATAL: consume_delivery_action port mismatch: expected %0d, got delivery for port %0d", i, tpl_1(d));
+`endif
         RequestType rq = tpl_2(d);
         ChannelMessage cm = ChannelMessage {
             body: tagged Tag_Request ChannelMessageRequestType {
