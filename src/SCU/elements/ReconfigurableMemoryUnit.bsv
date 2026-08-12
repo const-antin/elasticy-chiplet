@@ -76,17 +76,38 @@ module mkMemoryUnit#(
     // silently corrupting the storage-limit count.)
     Reg#(Int#(32)) rank_count_r <- mkConfigReg(0);
     PulseWire pw_rank_inc   <- mkPulseWire;
-    PulseWire pw_rank_dec   <- mkPulseWire;
     PulseWire pw_rank_reset <- mkPulseWire;
+    // Storage-limit credit refund, in units of rows-freed rather than a flat
+    // 1-per-ref pulse. A non-parallel bufferize sends exactly one dealloc-ref
+    // per stored row, so refunding 1 credit per arriving ref is exact. A
+    // parallel (Blocked_To_Linear / Linear_To_Blocked) bufferize instead
+    // batches an entire m-group's rows behind a small, fixed number of
+    // control refs (one initial trigger + one per extra chunk_col sub-block
+    // -- rg_par_chunks_per_mg total), so crediting 1 per ref badly
+    // undercounts: 8 rows can be spent per m-group while only ~2 refs ever
+    // arrive to refund it. Left uncorrected, credit drains by
+    // (rows_per_mgroup_or_n - chunks_per_mg) every m-group and never
+    // recovers, wedging admission of later matrices once the deficit
+    // exceeds storage_limit (see GH #10 follow-up: a single matrix works,
+    // but streaming a second one after it stalls partway through storing).
+    // Fix: track how many of the expected chunks_per_mg refs have arrived
+    // for the current m-group and, on the last one, refund the whole
+    // m-group's row count (heads_per_mg) in one lump -- exactly matching
+    // the rows actually consumed, independent of how few refs carried it.
+    Wire#(Int#(32)) w_rank_dec_amt <- mkDWire(0);
 
     (* fire_when_enabled, no_implicit_conditions *)
     rule canon_rank_count;
         if (pw_rank_reset)
             rank_count_r <= 0;
         else
-            rank_count_r <= rank_count_r + (pw_rank_inc ? 1 : 0) - (pw_rank_dec ? 1 : 0);
+            rank_count_r <= rank_count_r + (pw_rank_inc ? 1 : 0) - w_rank_dec_amt;
     endrule
     Reg#(UInt#(32)) storage_limit <- mkConfigReg(0);
+    Reg#(Bool)    rg_par_credit_active     <- mkConfigReg(False);
+    Reg#(UInt#(8)) rg_par_chunks_per_mg    <- mkConfigReg(1);
+    Reg#(UInt#(8)) rg_par_heads_per_mg     <- mkConfigReg(1);
+    Reg#(UInt#(8)) rg_par_credit_ref_ctr   <- mkConfigReg(0);
     Reg#(StopToken) rank <- mkReg(0);
     Reg#(Maybe#(StopToken)) rg_accum_rank <- mkReg(tagged Invalid);
     Reg#(Bool) rg_data_end_token_acked[2] <- mkCReg(2, True);
@@ -265,8 +286,25 @@ module mkMemoryUnit#(
             end
         end
 
-        if (dec_rank)
-            pw_rank_dec.send();
+        if (dec_rank) begin
+            if (rg_par_credit_active) begin
+                // Lump-refund once every chunks_per_mg refs (see the
+                // rg_par_credit_* comment above canon_rank_count): earlier
+                // refs in the m-group refund nothing on their own, but
+                // nothing is lost -- the whole m-group's rows land in one
+                // shot on the last expected ref, well before the next
+                // matrix's store would otherwise stall on stale credit.
+                UInt#(8) next_ctr = rg_par_credit_ref_ctr + 1;
+                if (next_ctr >= rg_par_chunks_per_mg) begin
+                    rg_par_credit_ref_ctr <= 0;
+                    w_rank_dec_amt <= unpack(zeroExtend(pack(rg_par_heads_per_mg)));
+                end else begin
+                    rg_par_credit_ref_ctr <= next_ctr;
+                end
+            end else begin
+                w_rank_dec_amt <= 1;
+            end
+        end
     endrule
 
     // ================================================================
@@ -302,6 +340,24 @@ module mkMemoryUnit#(
                     rg_self_loop_active <= False;
                     rg_self_loop_promotes <= buff.repeat_cfg.promotes;
 
+                    if (buff.parallel matches tagged Valid .pc) begin
+                        // Mirrors BSV_PMU.bsv's own n_chunks/heads_per_mg split
+                        // (phase8_accept_token et al.): Blocked_To_Linear reads
+                        // rows_per_mgroup chunk_col sub-blocks of n heads each;
+                        // Linear_To_Blocked reads n sub-blocks of rows_per_mgroup
+                        // heads each. Either way, chunks_per_mg refs arrive per
+                        // m-group and heads_per_mg rows were actually stored for
+                        // it -- that's the amount to refund once every
+                        // chunks_per_mg refs.
+                        Bool l2b = (pc.mode == Linear_To_Blocked);
+                        rg_par_chunks_per_mg <= l2b ? pc.n : pc.rows_per_mgroup;
+                        rg_par_heads_per_mg  <= l2b ? pc.rows_per_mgroup : pc.n;
+                        rg_par_credit_active <= True;
+                    end else begin
+                        rg_par_credit_active <= False;
+                    end
+                    rg_par_credit_ref_ctr <= 0;
+
                     pw_rank_reset.send();
                     configured <= CONFIGURED;
                     rg_data_end_token_acked[0] <= False;
@@ -320,6 +376,8 @@ module mkMemoryUnit#(
             rg_ref_end_token_acked[0] <= True;
             rg_self_loop_repeat <= 0;
             rg_self_loop_active <= False;
+            rg_par_credit_active <= False;
+            rg_par_credit_ref_ctr <= 0;
         end
 
         UInt#(8) pmu_internal_repeat = 0;
