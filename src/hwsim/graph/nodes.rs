@@ -3984,9 +3984,17 @@ impl Node for Scan {
 /// per-invocation data flowing through the graph; it's fixed at construction
 /// time, same spirit as [`Scan`]'s own (legacy) `init: Option<Tile>`, just
 /// also carrying the tokens `Select` needs to forward verbatim at step 0.
+///
+/// Scalar, not `Tile`: every real Scan init is a single uniform value (a
+/// fold's seed -- e.g. -1e30 for a running max) broadcast across the tile
+/// on the real hardware (`scalar_to_tile` in Select.bsv), never distinct
+/// per-lane values, so there's nothing a full `Tile` would represent that a
+/// `Scalar` can't -- and `Tile` is 16x wider in the real Meta config
+/// (`SelectConfig.init_data` was a 256-bit `Tile`, now a 16-bit `Scalar`).
+/// See GH #9.
 #[derive(Debug, Clone)]
 pub struct SelectInit {
-    pub tile: Tile,
+    pub value: Scalar,
     pub st: u8,
     pub t_st: u8,
 }

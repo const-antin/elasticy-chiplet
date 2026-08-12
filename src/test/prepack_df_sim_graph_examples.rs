@@ -290,7 +290,7 @@ pub mod graphs {
 
         let select = Box::new(Select::new_with_tile_size(
             Some(crate::hwsim::graph::nodes::SelectInit {
-                tile: crate::hwsim::types::Tile::from_scalar(Scalar::FP32(0.0)),
+                value: Scalar::FP32(0.0),
                 st: 1,
                 t_st: 0,
             }),
@@ -565,7 +565,7 @@ fn scan_lowering_runs_in_df_sim(inclusive: bool, slug: &str) {
             n_outputs: 1,
         },
         Some(crate::hwsim::graph::nodes::SelectInit {
-            tile: crate::hwsim::types::Tile::from_scalar(crate::hwsim::scalar::Scalar::FP32(0.0)),
+            value: crate::hwsim::scalar::Scalar::FP32(0.0),
             st: 1,
             t_st: 0,
         }),
@@ -791,7 +791,7 @@ fn scan_loop_latency_sweep() {
                 n_inputs: 2, n_outputs: 1,
             },
             Some(crate::hwsim::graph::nodes::SelectInit {
-                tile: crate::hwsim::types::Tile::from_scalar(Scalar::FP32(0.0)),
+                value: Scalar::FP32(0.0),
                 st: 1,
                 t_st: 0,
             }),
@@ -885,7 +885,7 @@ fn scan_lowers_and_compiles_to_real_bluespec() {
             n_inputs: 2, n_outputs: 1,
         },
         Some(crate::hwsim::graph::nodes::SelectInit {
-            tile: crate::hwsim::types::Tile::from_scalar(Scalar::FP32(0.0)),
+            value: Scalar::FP32(0.0),
             st: 1, t_st: 0,
         }),
         ctr_max, None, None, true, Some(tile.clone()),
@@ -943,6 +943,97 @@ fn scan_lowers_and_compiles_to_real_bluespec() {
         generated.contains("Tag_Counter") && generated.contains("CounterConfig"),
         "expected a Tag_Counter CounterConfig literal (Select's own synthesized \
          trigger source) in generated BSV, got:\n{generated}"
+    );
+}
+
+/// GH #9: `SelectConfig.init_data` shrank from a full `Tile` (`Bit#(256)`)
+/// to a single `Scalar` (`Bit#(16)`), broadcast across the tile on real
+/// hardware (`scalar_to_tile` in Select.bsv) -- a running max/min's seed is
+/// always one uniform value, never distinct per-lane values, so nothing a
+/// `Tile` could represent is lost. The two flash-attention line-9 tests
+/// below already build a running-max `Scan` seeded with `-1.0e30`, but
+/// only through `attach_prepack_df_sim` (the timing-only dataflow sim) --
+/// neither exercises the real BSV text emission this test does. Proves
+/// the exact concern GH #9 raised a scalar-width field for: a real
+/// large-magnitude sentinel (representing -infinity for a running max,
+/// and by the same mechanism +1e30 would represent +infinity for a
+/// running min) survives all the way to a valid, correctly-encoded BSV
+/// literal, not just a zero.
+#[test]
+fn scan_init_min_sentinel_lowers_and_compiles_to_real_bluespec() {
+    use crate::hwsim::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
+    use crate::hwsim::graph::nodes::{AddressReader, Node, Printer, Scan};
+    use crate::hwsim::graph::tile::SymTileDim;
+    use crate::hwsim::passes::downtiler::Downtiler;
+    use crate::hwsim::scalar::Scalar;
+    use crate::simple_step_perf_parser::{ensure_port_safe, run_bluespec_codegen, run_packing, run_placement};
+    use dam::channel::ChannelID;
+
+    let tile = [SymTileDim::Static(4), SymTileDim::Static(4)];
+    let ctr_max = 3usize;
+    let stream_shape = vec![SymTileDim::Static(ctr_max)];
+
+    let input1_out = ChannelID::new();
+    let ctr_out = ChannelID::new();
+    let scan_out = ChannelID::new();
+    let scan_out_prior = ChannelID::new();
+
+    let input1 = AddressReader::new_with_tile_size(
+        input1_out, 0, tile.clone(), stream_shape.clone(), stream_shape.clone(),
+        stream_shape.clone(), false, Scalar::FP32(0.0),
+    );
+    let ctr_reader = AddressReader::new_with_tile_size(
+        ctr_out, 2, tile.clone(), vec![SymTileDim::Static(1)], vec![SymTileDim::Static(1)],
+        vec![SymTileDim::Static(1)], false, Scalar::FP32(0.0),
+    );
+    let scan = Scan::new_with_loop_fields(
+        input1_out, ctr_out, scan_out, scan_out_prior,
+        TypelessFunction {
+            operations: vec![(Operation::Max(BaseOp::Variable(0, ValueType::Float), BaseOp::Variable(1, ValueType::Float)), vec![0])],
+            n_inputs: 2, n_outputs: 1,
+        },
+        // A running max's real seed: no real score can ever be less than
+        // this, so the first real comparison always wins -- the same role
+        // -infinity plays in the textbook online-softmax recurrence.
+        Some(crate::hwsim::graph::nodes::SelectInit {
+            value: Scalar::FP32(-1.0e30),
+            st: 1, t_st: 0,
+        }),
+        ctr_max, None, None, true, Some(tile.clone()),
+    );
+    let printer = Printer::new_with_tile_size(scan_out, tile.clone());
+    let printer_prior = Printer::new_with_tile_size(scan_out_prior, tile.clone());
+
+    let graph: Vec<Box<dyn Node>> = vec![
+        Box::new(input1), Box::new(ctr_reader), Box::new(scan), Box::new(printer), Box::new(printer_prior),
+    ];
+    let downtiled = Downtiler::downtile_heterogeneous(graph, 4);
+
+    let (packed_nodes, packed_groups) = run_packing(downtiled);
+    let packed_groups = ensure_port_safe(&packed_nodes, packed_groups);
+
+    std::env::set_var("HWSIM_ANNEAL_SECS", "2");
+    let placement_result = run_placement("scan_init_min_sentinel_test", &packed_nodes, &packed_groups);
+
+    run_bluespec_codegen(
+        "scan_init_min_sentinel_test",
+        4,
+        &packed_nodes,
+        &packed_groups,
+        Some(&placement_result.state.pos),
+    );
+
+    let generated = std::fs::read_to_string("scan_init_min_sentinel_test/PackedConfigs.bsv")
+        .expect("run_bluespec_codegen should have written PackedConfigs.bsv");
+
+    // -1e30 as f32, round-to-nearest-even downcast to bf16 (matches
+    // `scalar_to_bf16_bits`): sign=1, exp=226 (0xe2), truncated mantissa
+    // 0x14a -> 0xf14a. Also confirms the field is 16-bit (`Scalar`), not
+    // the old 256-bit `Tile` -- a 256-bit literal couldn't be `16'h...`.
+    assert!(
+        generated.contains("init_data: 16'hf14a"),
+        "expected the running max's real -1e30 seed to survive as the \
+         correctly bf16-encoded 16-bit literal 16'hf14a, got:\n{generated}"
     );
 }
 
@@ -1027,7 +1118,7 @@ fn flash_attention_line9_cascaded_scan_lowers_and_attaches() {
     let scan_m = Scan::new_with_loop_fields(
         s_to_scan_m, ctr_m, m_next, m_prior,
         binary(Operation::Max(var(0), var(1))),
-        Some(SelectInit { tile: Tile::from_scalar(Scalar::FP32(-1.0e30)), st: 1, t_st: 0 }),
+        Some(SelectInit { value: Scalar::FP32(-1.0e30), st: 1, t_st: 0 }),
         tc, None, None, false, Some(tile.clone()),
     );
 
@@ -1084,7 +1175,7 @@ fn flash_attention_line9_cascaded_scan_lowers_and_attaches() {
     let scan_l = Scan::new_with_loop_fields(
         rescale_old, ctr_l, l_next, l_prior,
         binary(Operation::Mul(var(0), var(1))),
-        Some(SelectInit { tile: Tile::from_scalar(Scalar::FP32(0.0)), st: 1, t_st: 0 }),
+        Some(SelectInit { value: Scalar::FP32(0.0), st: 1, t_st: 0 }),
         tc, Some(exp_term), Some(binary(Operation::Add(var(0), var(1)))), false, Some(tile.clone()),
     );
 
@@ -1221,7 +1312,7 @@ fn flash_attention_line9_full_cascade_with_output_accumulator() {
     let scan_m = Scan::new_with_loop_fields(
         s_to_scan_m, ctr_m, m_next, m_prior,
         binary(Operation::Max(var(0), var(1))),
-        Some(SelectInit { tile: Tile::from_scalar(Scalar::FP32(-1.0e30)), st: 1, t_st: 0 }),
+        Some(SelectInit { value: Scalar::FP32(-1.0e30), st: 1, t_st: 0 }),
         tc, None, None, false, Some(tile.clone()),
     );
 
@@ -1294,7 +1385,7 @@ fn flash_attention_line9_full_cascade_with_output_accumulator() {
     let scan_l = Scan::new_with_loop_fields(
         rescale_old_to_l, ctr_l_for_l, l_next, l_prior,
         binary(Operation::Mul(var(0), var(1))),
-        Some(SelectInit { tile: Tile::from_scalar(Scalar::FP32(0.0)), st: 1, t_st: 0 }),
+        Some(SelectInit { value: Scalar::FP32(0.0), st: 1, t_st: 0 }),
         tc, Some(exp_term_to_l), Some(binary(Operation::Add(var(0), var(1)))), false, Some(tile.clone()),
     );
 
@@ -1308,7 +1399,7 @@ fn flash_attention_line9_full_cascade_with_output_accumulator() {
     let scan_o = Scan::new_with_loop_fields(
         rescale_old_to_o, ctr_l_for_o, o_next, o_prior,
         binary(Operation::Mul(var(0), var(1))),
-        Some(SelectInit { tile: Tile::from_scalar(Scalar::FP32(0.0)), st: 1, t_st: 0 }),
+        Some(SelectInit { value: Scalar::FP32(0.0), st: 1, t_st: 0 }),
         tc, Some(pv), Some(binary(Operation::Add(var(0), var(1)))), false, Some(tile.clone()),
     );
 

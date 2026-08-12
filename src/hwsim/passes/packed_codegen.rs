@@ -40,24 +40,6 @@ fn bsv_bool(b: bool) -> String { if b { "True".into() } else { "False".into() } 
 fn bsv_maybe_u32(x: Option<u32>) -> String { match x { Some(v)=>format!("tagged Valid {}", bsv_u32(v)), None=>"tagged Invalid".into() } }
 fn bsv_list(items: &[String]) -> String { items.iter().rev().fold("Nil".to_string(), |acc,s| format!("Cons({}, {})", s, acc)) }
 
-/// A real BSV `Tile` (`Bit#(256)`, a 4x4 grid of 16-bit lanes per
-/// `Parameters::TILE_SIZE`/`SCALAR_C`) as a hex literal, from
-/// `codegen_config::tile_to_bf16_lanes`'s row-major per-lane bits (first
-/// lane = most significant, an arbitrary but self-consistent convention —
-/// nothing pre-existing to match, since no BSV codegen has embedded a full
-/// `Tile` constant before this).
-fn bsv_tile_from_lanes(lanes: &[u16]) -> String {
-    const TILE_LANES: usize = 16;
-    assert!(
-        lanes.len() <= TILE_LANES,
-        "Tile init has {} lanes but a hardware Tile only holds {}",
-        lanes.len(), TILE_LANES
-    );
-    let mut padded = lanes.to_vec();
-    padded.resize(TILE_LANES, 0);
-    let hex: String = padded.iter().map(|v| format!("{:04x}", v)).collect();
-    format!("256'h{}", hex)
-}
 
 fn emit_vec_from_list_pad_helper(pkg: &mut String) {
     pkg.push_str(
@@ -208,10 +190,10 @@ fn emit_meta_union(meta: &MetaCfg) -> (String, bool) {
             format!("tagged Valid (tagged Tag_Filter FilterConfig {{ data_input_idx: {}, ctr_input_idx: {}, output_idx: {}, inclusive: {}, tc: {} }})",
                 bsv_u32(data_idx), bsv_u32(ctr_idx), bsv_i32(*output_idx), bsv_bool(inclusive), bsv_u32(tc as u32))
         }
-        MetaCfg::SelectMeta{trigger_input_idx, ctr_max_input_idx, feedback_input_idx, output_idx, init_tile_lanes, init_st, init_t_st} => {
-            format!("tagged Valid (tagged Tag_Select SelectConfig {{ trigger_input_idx: {}, ctr_max_input_idx: {}, feedback_input_idx: {}, output_idx: {}, init_data: {}, init_st: {}, init_t_st: {} }})",
+        MetaCfg::SelectMeta{trigger_input_idx, ctr_max_input_idx, feedback_input_idx, output_idx, init_value, init_st, init_t_st} => {
+            format!("tagged Valid (tagged Tag_Select SelectConfig {{ trigger_input_idx: {}, ctr_max_input_idx: {}, feedback_input_idx: {}, output_idx: {}, init_data: 16'h{:04x}, init_st: {}, init_t_st: {} }})",
                 bsv_i32(*trigger_input_idx), bsv_i32(*ctr_max_input_idx), bsv_i32(*feedback_input_idx), bsv_i32(*output_idx),
-                bsv_tile_from_lanes(init_tile_lanes), bsv_u32(*init_st as u32), bsv_u32(*init_t_st as u32))
+                init_value, bsv_u32(*init_st as u32), bsv_u32(*init_t_st as u32))
         }
         MetaCfg::RotateMeta{input_idx, output_idx, reset_rank: _} => {
             let out_lst = bsv_list(&output_idx.iter().map(|o| bsv_u32(o.unwrap_or(0))).collect::<Vec<_>>());
@@ -333,9 +315,7 @@ fn emit_io_union(c: &IOCfg) -> (String, bool) {
         IOCfg::ARConst{output_idx, value} =>
             // Raw value in the LOW 16 bits (60 zero hex digits + the 4-digit
             // value) -- matches Select.bsv's `unpack(truncate(ctr_max_tile))`
-            // reading the low bits, not the bf16-lane convention
-            // `bsv_tile_from_lanes` uses elsewhere (which would put a single
-            // value in the HIGH bits instead).
+            // reading the low bits, not a per-lane broadcast.
             format!("tagged Valid (tagged Tag_AR_Const AR_ConstCfg{{ output_idx: {}, value: 256'h{}{:04x} }})",
                 bsv_i32(*output_idx), "0".repeat(60), value),
     };

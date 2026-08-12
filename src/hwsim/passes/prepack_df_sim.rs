@@ -1361,26 +1361,17 @@ pub fn attach_prepack_df_simulation<'a>(
                 "out_channels": [o],
             }));
             // `init` is a static parameter, not a channel — convert its IR
-            // `Tile` (first scalar, if any) to the df-sim placeholder `Tile`.
-            // Always required now (Select's own step 0 always emits it,
-            // driven by `trigger`, never `Option`-gated) -- default to a
-            // zero tile if the parser hasn't populated a real one yet.
+            // scalar to the df-sim placeholder `Tile`. Always required now
+            // (Select's own step 0 always emits it, driven by `trigger`,
+            // never `Option`-gated) -- default to a zero tile if the parser
+            // hasn't populated a real one yet.
             let init = s
                 .init
                 .as_ref()
-                .map(|i| {
-                    let data = i
-                        .tile
-                        .data
-                        .first()
-                        .and_then(|row| row.first())
-                        .map(|&scalar| tiled_reshape_pad_tile(Some(scalar)).data)
-                        .unwrap_or(0u128);
-                    TaggedTile {
-                        tile: Tile { data },
-                        st: i.st,
-                        t_st: i.t_st,
-                    }
+                .map(|i| TaggedTile {
+                    tile: Tile { data: tiled_reshape_pad_tile(Some(i.value)).data },
+                    st: i.st,
+                    t_st: i.t_st,
                 })
                 .unwrap_or_default();
             let rcv_trigger = take_recv(&mut slots, s.trigger)?;

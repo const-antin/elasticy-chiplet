@@ -2096,7 +2096,7 @@ fn parse_to_nodes_graph_inner(
                 // single-tile walk naturally produces, preserving prior
                 // behavior now that `init` is a parameter, not a stream.
                 let loop_init = crate::hwsim::graph::nodes::SelectInit {
-                    tile: crate::hwsim::types::Tile::from_scalar(Scalar::FP32(0.0)),
+                    value: Scalar::FP32(0.0),
                     st: 1,
                     t_st: 0,
                 };
@@ -4337,7 +4337,7 @@ mod test {
                 n_outputs: 1,
             },
             Some(crate::hwsim::graph::nodes::SelectInit {
-                tile: crate::hwsim::types::Tile::from_scalar(Scalar::FP32(0.0)),
+                value: Scalar::FP32(0.0),
                 st: 1,
                 t_st: 0,
             }),

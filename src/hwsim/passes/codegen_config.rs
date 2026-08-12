@@ -10,7 +10,6 @@ use crate::hwsim::{
     graph::tile::SymTileDim,
     graph::{nodes, nodes::Node},
     scalar::Scalar,
-    types::Tile,
 };
 
 /// Bits of a single IR `Scalar` as they'd sit in one 16-bit lane of a real
@@ -37,12 +36,6 @@ pub fn scalar_to_bf16_bits(s: &Scalar) -> u16 {
         Scalar::U64(v) => *v as u16,
         Scalar::I32(v) => *v as u16,
     }
-}
-
-/// Flattens a `Tile` (row-major) into its per-lane 16-bit values, for
-/// embedding as a BSV `Tile` (`Bit#(256)`) literal — see `scalar_to_bf16_bits`.
-pub fn tile_to_bf16_lanes(t: &Tile) -> Vec<u16> {
-    t.data.iter().flat_map(|row| row.iter().map(scalar_to_bf16_bits)).collect()
 }
 
 // -------------------- Meta CFG --------------------
@@ -77,14 +70,15 @@ pub enum MetaCfg {
     /// `nodes::TakeLast`: keeps only the tile that already carries the
     /// real end token (see `TakeLast.bsv`) -- no ctr/tc parameters needed.
     TakeLastMeta { input_idx: i32, output_idx: i32 },
-    /// `Scan`-loop feedback register (`nodes::Select`). `init_tile_lanes`/
+    /// `Scan`-loop feedback register (`nodes::Select`). `init_value`/
     /// `init_st`/`init_t_st` come from `SelectInit` (a config parameter, not
     /// an input edge -- `Select` has no upstream producer to ask for it).
-    /// `init_tile_lanes` is row-major per-lane bits, see `tile_to_bf16_lanes`.
-    /// `trigger_input_idx` is the SAME trigger stream that restarts
+    /// `init_value` is a single scalar (`scalar_to_bf16_bits`), broadcast
+    /// across the tile on real hardware (`scalar_to_tile` in Select.bsv) --
+    /// see GH #9. `trigger_input_idx` is the SAME trigger stream that restarts
     /// `Counter` (see `MetaCfg::Counter`'s `input_idx`) -- step 0 of every
     /// invocation reads it, never `feedback_input_idx`.
-    SelectMeta  { trigger_input_idx: i32, ctr_max_input_idx: i32, feedback_input_idx: i32, output_idx: i32, init_tile_lanes: Vec<u16>, init_st: u8, init_t_st: u8 },
+    SelectMeta  { trigger_input_idx: i32, ctr_max_input_idx: i32, feedback_input_idx: i32, output_idx: i32, init_value: u16, init_st: u8, init_t_st: u8 },
     RotateMeta  { input_idx: i32, output_idx: Vec<Option<u32>>, reset_rank: Option<u32> },
     StreamifyMeta { input_idx: i32, output_idx: i32 },
     ParallelizeMeta { input_idx: i32, output_idx: Vec<Option<u32>>, par_factor: u32, grid_rows: u32, grid_cols: u32 },
@@ -377,16 +371,16 @@ pub fn collect_meta_cfg_for_group(
             let ci = *in_lane.get(&sel.ctr_max).expect("port missing") as i32;
             let fi = *in_lane.get(&sel.feedback_input).expect("port missing") as i32;
             let oo = *ch_k.get(&sel.output).expect("port missing") as i32;
-            let (init_tile_lanes, init_st, init_t_st) = match &sel.init {
-                Some(init) => (tile_to_bf16_lanes(&init.tile), init.st, init.t_st),
+            let (init_value, init_st, init_t_st) = match &sel.init {
+                Some(init) => (scalar_to_bf16_bits(&init.value), init.st, init.t_st),
                 None => {
-                    eprintln!("  Select node {id}: no init value set -- defaulting to a zero tile");
-                    (vec![0u16; 16], 0u8, 0u8)
+                    eprintln!("  Select node {id}: no init value set -- defaulting to zero");
+                    (0u16, 0u8, 0u8)
                 }
             };
             m.insert(id, MetaCfg::SelectMeta{
                 trigger_input_idx: ti, ctr_max_input_idx: ci, feedback_input_idx: fi, output_idx: oo,
-                init_tile_lanes, init_st, init_t_st,
+                init_value, init_st, init_t_st,
             });
             continue;
         }
