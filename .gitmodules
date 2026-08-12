@@ -5,7 +5,7 @@
 [submodule "hwsim"]
 	path = hwsim
 	url = git@github.com:stanford-ppl/hwsim.git
-	branch = decoder-wip
+	branch = feature/dfsim-operator-port
 [submodule "elasticy"]
 	path = elasticy
 	url = git@github.com:const-antin/elasticy.git
