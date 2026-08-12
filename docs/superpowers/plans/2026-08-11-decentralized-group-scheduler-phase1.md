@@ -2827,6 +2827,12 @@ git commit -m "test(Scheduler): delete tests for the removed multi-resource sche
 
 ---
 
+## Known limitation, accepted for now
+
+`merge_port_input`'s `NUM_PORTS` per-port rule instances (Tasks 2-5) all conditionally call the single shared `scheduler.put_request` method. BSC cannot prove their guards are mutually exclusive at the value level, so it imposes strict unconditional rule-order priority (port 0 beats port 1 beats port 2 beats port 3) on the *whole rule*, not just the `put_request` call — confirmed by compiling `Reconfigurable_IO_3META.bsv` and inspecting the generated `.sched` file's "Blocking rules" for each `merge_port_input_i`. Effect: sustained traffic on a lower-numbered port can completely starve *all* forwarding (not just scheduler requests — plain data too) on every higher-numbered port, every cycle this holds. This was found during Task 2's review loop, confirmed present in the original implementation (not a fix-round regression), and is structurally identical across Tasks 2-5 since they all use the same `merge_port_input` shape.
+
+Decision: accept this as a known limitation for now rather than redesigning `merge_port_input` mid-migration. Tasks 3-5 use the same pattern as Task 2 (do not deviate to work around it). Fix all four group files together in one follow-up pass after Tasks 1-8 land, using a per-group N-to-1 arbiter (`mkFIFO_Nto1` from `src/System/FIFONto1.bsv`, the same pattern the old central scheduler used for its own multi-port ingress) to decouple each port's "detect a scheduler request" action from the shared `put_request` call, so BSC has no cross-port conflict to serialize on. The final whole-branch review should flag this prominently rather than let it go unmentioned.
+
 ## Deliberately not in this plan
 
 - **`test/System/{SimpleIOSystem,SimpleMetaSystem,SimplePMU3MetaComputeSystem}.bsv`, `test/System/ModernHeteroSystem_Divided.bsv`.** These are standalone single-group-type test harnesses that each build their own private central scheduler via the old `mkScheduler(...)`/3-parameter `Scheduler#(...)`. They're sizeable, independent systems in their own right (not wiring `ModernHeteroSystem` at all), so updating them is its own scoped piece of work, not a mechanical extension of Task 7 — plan that separately once Tasks 1-8 are green and it's clear whether these harnesses are still wanted at all (vs. superseded by the per-group smoke tests added in Tasks 1-5).
