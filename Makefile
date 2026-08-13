@@ -49,6 +49,14 @@ test_bsv_pmu_all: test_bsv_pmu test_bsv_pmu_multiset
 test_pmu0_retile_repro:
 	$(MAKE) TOPFILE=test/SMU/PMU0RetileReproTest.bsv TOPMODULE=mkPMU0RetileReproTest b_all
 
+.PHONY: test_pmu_retile_b2l
+test_pmu_retile_b2l:
+	$(MAKE) TOPFILE=test/SMU/PMURetileB2LSingleMatrixTest.bsv TOPMODULE=mkPMURetileB2LSingleMatrixTest b_all
+
+.PHONY: test_pmu_retile_b2l_multi
+test_pmu_retile_b2l_multi:
+	$(MAKE) TOPFILE=test/SMU/PMURetileB2LMultiMatrixTest.bsv TOPMODULE=mkPMURetileB2LMultiMatrixTest b_all
+
 .PHONY: test_switchbox
 test_switchbox:
 	$(MAKE) TOPFILE=test/Interconnect/SwitchBoxTest.bsv TOPMODULE=mkSwitchBoxTest b_all

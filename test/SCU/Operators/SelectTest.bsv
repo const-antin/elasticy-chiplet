@@ -116,6 +116,21 @@ module mkSelectTest (Test);
         endaction
     endfunction
 
+    // The init-step output alone is broadcast across every tile lane (see
+    // scalar_to_tile in Select.bsv/GH #9); real feedback-forwarded steps
+    // above are unchanged single-lane values, so this needs its own check.
+    function Action checkOutputInit(UInt#(16) expected_val, StopToken expected_st, EndToken expected_et, String label);
+        action
+            let {d, st, et} = extractMsg(output_fifo.first);
+            if (d != tagged Tag_Tile scalar_to_tile(unpack(pack(expected_val))) || st != expected_st || et != expected_et) begin
+                $display("ERROR [%s]: expected val=%d st=%d et=%d", label, expected_val, expected_st, expected_et);
+                $display("  got: d=", fshow(d), " st=", fshow(st), " et=", fshow(et));
+                test_failure();
+            end
+            output_fifo.deq();
+        endaction
+    endfunction
+
     mkAutoFSM(seq
         action
             sel.set_new_config(tagged Valid tagged Tag_Select SelectConfig {
@@ -123,7 +138,7 @@ module mkSelectTest (Test);
                 ctr_max_input_idx: 2,
                 feedback_input_idx: 1,
                 output_idx: 0,
-                init_data: resize(pack(UInt#(16)'(100))),
+                init_data: 100,
                 init_st: 0,
                 init_t_st: 0
             }, my_sid);
@@ -149,11 +164,11 @@ module mkSelectTest (Test);
 
         delay(80);
 
-        checkOutput(100, 0, 0, "inv1 step0 (init, from trigger1)");
+        checkOutputInit(100, 0, 0, "inv1 step0 (init, from trigger1)");
         checkOutput(200, 1, 0, "inv1 step1");
         checkOutput(300, 1, 0, "inv1 step2 (last step of inv1, but not the real end)");
 
-        checkOutput(100, 0, 0, "inv2 step0 (init, from trigger2)");
+        checkOutputInit(100, 0, 0, "inv2 step0 (init, from trigger2)");
         checkOutput(400, 1, 0, "inv2 step1");
         checkOutput(500, 1, 1, "inv2 step2 (real end, from trigger2's captured et)");
 
@@ -260,6 +275,21 @@ module mkSelectDynamicTripCountTest (Test);
         endaction
     endfunction
 
+    // The init-step output alone is broadcast across every tile lane (see
+    // scalar_to_tile in Select.bsv/GH #9); real feedback-forwarded steps
+    // above are unchanged single-lane values, so this needs its own check.
+    function Action checkOutputInit(UInt#(16) expected_val, StopToken expected_st, EndToken expected_et, String label);
+        action
+            let {d, st, et} = extractMsg(output_fifo.first);
+            if (d != tagged Tag_Tile scalar_to_tile(unpack(pack(expected_val))) || st != expected_st || et != expected_et) begin
+                $display("ERROR [%s]: expected val=%d st=%d et=%d", label, expected_val, expected_st, expected_et);
+                $display("  got: d=", fshow(d), " st=", fshow(st), " et=", fshow(et));
+                test_failure();
+            end
+            output_fifo.deq();
+        endaction
+    endfunction
+
     mkAutoFSM(seq
         action
             sel.set_new_config(tagged Valid tagged Tag_Select SelectConfig {
@@ -267,7 +297,7 @@ module mkSelectDynamicTripCountTest (Test);
                 ctr_max_input_idx: 2,
                 feedback_input_idx: 1,
                 output_idx: 0,
-                init_data: resize(pack(UInt#(16)'(100))),
+                init_data: 100,
                 init_st: 0,
                 init_t_st: 0
             }, my_sid);
@@ -295,12 +325,12 @@ module mkSelectDynamicTripCountTest (Test);
 
         delay(80);
 
-        checkOutput(100, 0, 0, "inv1 step0 (init, ctr_max=4)");
+        checkOutputInit(100, 0, 0, "inv1 step0 (init, ctr_max=4)");
         checkOutput(10, 1, 0, "inv1 step1");
         checkOutput(20, 1, 0, "inv1 step2");
         checkOutput(30, 1, 0, "inv1 step3 (last step of inv1, but not the real end)");
 
-        checkOutput(100, 0, 0, "inv2 step0 (init, ctr_max=2 -- SHORTER than inv1)");
+        checkOutputInit(100, 0, 0, "inv2 step0 (init, ctr_max=2 -- SHORTER than inv1)");
         checkOutput(40, 1, 1, "inv2 step1 (real end, from trigger2's captured et)");
 
         action
