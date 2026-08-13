@@ -23,6 +23,13 @@ pub struct BinaryMap {
     f: BinaryTileFn,
     /// When set (e.g. from pre-pack graph), mismatch errors are attributed in `HWSIM_DF_TRACE` JSONL.
     graph_trace_id: Option<u64>,
+    /// `None`: both inputs' `st`/`t_st` must agree (checked, then `in0`'s
+    /// used) — the original strict synchronized-combine behavior. `Some(0)`
+    /// / `Some(1)`: the output's `st`/`t_st` come only from that input, with
+    /// no check that the other agrees — for a `Scan` loop's first fold,
+    /// where one input is `Select`'s loop-carried state (tokens not
+    /// meaningful on their own) and the other is a real streamed operand.
+    st_from_input: Option<usize>,
     in0: Receiver<Message>,
     in1: Receiver<Message>,
     output: Sender<Message>,
@@ -36,9 +43,21 @@ impl BinaryMap {
         in1: Receiver<Message>,
         output: Sender<Message>,
     ) -> Self {
+        Self::new_with_st_from_input(f, graph_trace_id, None, in0, in1, output)
+    }
+
+    pub fn new_with_st_from_input(
+        f: BinaryTileFn,
+        graph_trace_id: Option<u64>,
+        st_from_input: Option<usize>,
+        in0: Receiver<Message>,
+        in1: Receiver<Message>,
+        output: Sender<Message>,
+    ) -> Self {
         let s = Self {
             f,
             graph_trace_id,
+            st_from_input,
             in0,
             in1,
             output,
@@ -83,22 +102,32 @@ impl Context for BinaryMap {
                             panic!("BinaryMap: streams desynchronised at End");
                         }
                         (Message::Tile(ta), Message::Tile(tb)) => {
-                            if ta.st != tb.st {
-                                trace_df_error(
-                                    self.time.tick().time(),
-                                    self.graph_trace_id,
-                                    "binary_map_tile_meta_mismatch",
-                                    &format!(
-                                        "st {} vs {}",
-                                        ta.st, tb.st
-                                    ),
-                                );
-                            }
-                            debug_assert_eq!(ta.st, tb.st);
+                            let (st, t_st) = match self.st_from_input {
+                                Some(0) => (ta.st, ta.t_st),
+                                Some(1) => (tb.st, tb.t_st),
+                                Some(other) => panic!(
+                                    "BinaryMap: st_from_input index {other} out of range (only 0/1)"
+                                ),
+                                None => {
+                                    if ta.st != tb.st {
+                                        trace_df_error(
+                                            self.time.tick().time(),
+                                            self.graph_trace_id,
+                                            "binary_map_tile_meta_mismatch",
+                                            &format!(
+                                                "st {} vs {}",
+                                                ta.st, tb.st
+                                            ),
+                                        );
+                                    }
+                                    debug_assert_eq!(ta.st, tb.st);
+                                    (ta.st, ta.t_st)
+                                }
+                            };
                             Message::Tile(TaggedTile {
                                 tile: (self.f)(ta.tile, tb.tile),
-                                st: ta.st,
-                                t_st: ta.t_st,
+                                st,
+                                t_st,
                             })
                         }
                         (a, _) => a,

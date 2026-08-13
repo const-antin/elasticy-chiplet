@@ -13,7 +13,6 @@ mod dfsim;
 
 use std::collections::HashMap;
 use std::env;
-use std::path::PathBuf;
 use std::process;
 
 use hwsim::hwsim::dot::graph_dot::DotGenerator;
@@ -24,6 +23,7 @@ use hwsim::hwsim::passes::{
     contract_kv_cache::{ContractKvReads, ContractKvWrites},
     downtiler::Downtiler,
     eager_merge_to_tree::EagerMergeToTreePass,
+    eliminate_singleton_broadcast::EliminateSingletonBroadcastPass,
     exp_silu_pass::SiluToExpPass,
     exp_taylor_pass::ExpToTaylorPass,
     expand_systolic_array::ExpandSystolicArrayPass,
@@ -38,8 +38,9 @@ use hwsim::phased_pnr::{
     place_packed_phases, propagate_contexts, read_phases_from_pb, run_phased_placement,
 };
 use hwsim::simple_step_perf_parser::{
-    load_graph_before_downtile_with_groups_and_options, run_bluespec_codegen, run_packing,
-    run_placement_with_fabric, write_packing_dot, write_packing_summary, GraphLoadOptions,
+    load_graph_before_downtile_with_groups_and_options, run_bluespec_codegen,
+    run_packing, run_placement_with_fabric, write_packing_dot, write_packing_summary,
+    GraphLoadOptions,
 };
 
 fn build_fabric(demand: &HashMap<TileType, usize>) -> CgraFabric {
@@ -122,6 +123,7 @@ fn run_pipeline(
     throughput_isles_dot: bool,
     check_fabric_only: bool,
     skip_fabric_capacity_check: bool,
+    auto_size_fabric: bool,
 ) {
     // Auto-detect phases from the .pb. When present we route through the
     // phased PnR pipeline; otherwise we fall back to the monolithic one.
@@ -185,6 +187,12 @@ fn run_pipeline(
     apply_protobuf_colors(&mut nodes, &op_groups);
     println!("Pre-downtile: {} nodes", nodes.len());
 
+    // Gina can emit non-transposed matmuls; normalize them to MatmulT
+    // (flipping the feeding AddressReader/AddressReaderRef to a transposed
+    // physical read) before downtiling, which only supports MatmulT. No-op
+    // for graphs with no plain Matmul nodes. Matches pb_pnr.rs.
+    let mut nodes = PushTranspose::push_transpose(nodes);
+
     // Write parsed graph dot
     let parsed_dot = format!("{}/graph_parsed.dot", out_dir);
     DotGenerator::write_dot_graph(&nodes, None, &parsed_dot, false);
@@ -234,6 +242,13 @@ fn run_pipeline(
     graph = ReassembleToTreePass::run(graph, max_fan);
     graph = EagerMergeToTreePass::run(graph, 2);
     graph = BroadcastToTreePass::run(graph, max_fan);
+    // Broadcast fan-out can end up with <= 1 live consumer after the tree
+    // passes above (e.g. a branch that dead-ends). A Broadcast with one
+    // output is a no-op passthrough that still costs a real tile and an
+    // extra hop on hardware (mkBroadcast waits for ALL active ports before
+    // accepting new input), so collapse those away. Runs last among the
+    // Broadcast-shaping passes so it sees final liveness.
+    graph = EliminateSingletonBroadcastPass::run(graph);
     // BFS-propagate `meta.context` from protobuf-coloured nodes to nodes
     // synthesized by downtile / tree passes so `dfsim_graph.json` carries
     // a per-node phase tag.
@@ -349,14 +364,70 @@ fn run_pipeline(
     write_packing_dot(&output_name, &nodes, &safe_packed);
     write_packing_summary(&output_name, &safe_packed);
 
-    // Fabric sizing
+    // Fabric sizing. Compute the real post-pack tile demand and check it
+    // against the ACTUAL physical fabric (loaded via --fabric / HWSIM_FABRIC,
+    // or the bundled default_fabric()) before placing. We used to always
+    // build a from-scratch synthetic fabric sized purely to fit demand
+    // (`build_fabric`, below) — that ignored the real hardware entirely and
+    // could produce placements that exceed the real chip's capacity, which
+    // elasticy's own build-time validator then rejected downstream. Now we
+    // place on the real fabric whenever demand fits, and fail loudly
+    // (instead of silently oversizing) when it doesn't.
     let (groups, _) = placer::extract_problem(&nodes, &safe_packed);
     let mut demand: HashMap<TileType, usize> = HashMap::new();
     for g in &groups {
         *demand.entry(g.tile_type).or_insert(0) += 1;
     }
     println!("Tile demand: {:?}", demand);
-    let fabric = build_fabric(&demand);
+
+    let real_fabric = placer::default_fabric();
+    let real_counts = real_fabric.type_counts();
+    let mut shortages: Vec<String> = Vec::new();
+    for (&ty, &need) in &demand {
+        if ty == TileType::Reserved {
+            continue;
+        }
+        let have = real_counts.get(&ty).copied().unwrap_or(0);
+        if need > have {
+            shortages.push(format!("{:?}: need {need}, have {have}", ty));
+        }
+    }
+
+    let fabric = if shortages.is_empty() {
+        println!(
+            "Post-pack demand fits the real fabric ({}x{}, {:?}); placing directly on it.",
+            real_fabric.rows(),
+            real_fabric.cols(),
+            real_counts
+        );
+        real_fabric
+    } else if auto_size_fabric {
+        eprintln!(
+            "warning: post-pack tile demand exceeds the real hardware fabric ({}x{}): {}",
+            real_fabric.rows(),
+            real_fabric.cols(),
+            shortages.join(", "),
+        );
+        eprintln!(
+            "         --auto-size-fabric set: building an unbounded synthetic fabric sized to fit demand. \
+             This placement is NOT guaranteed to fit real hardware and elasticy's build-time validator may reject it."
+        );
+        build_fabric(&demand)
+    } else {
+        eprintln!(
+            "error: post-pack tile demand exceeds the real hardware fabric ({}x{}): {}",
+            real_fabric.rows(),
+            real_fabric.cols(),
+            shortages.join(", "),
+        );
+        eprintln!(
+            "       Refusing to fall back to an unbounded synthetic fabric — elasticy would reject that \
+             placement anyway (out-of-bounds tiles / cross-chip-edge overflow). \
+             Reduce the graph's tile footprint, or pass --auto-size-fabric to force an oversized \
+             synthetic fabric anyway (for exploration only; not guaranteed to be usable on real hardware)."
+        );
+        process::exit(1);
+    };
 
     // Place
     let placement = run_placement_with_fabric(&output_name, &nodes, &safe_packed, Some(fabric.clone()));
@@ -399,5 +470,6 @@ fn main() {
         parsed.throughput_isles_dot,
         parsed.check_fabric_only,
         parsed.skip_fabric_capacity_check,
+        parsed.auto_size_fabric,
     );
 }

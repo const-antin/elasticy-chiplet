@@ -84,9 +84,17 @@ impl<'a> PushTranspose<'a> {
         let transposed_nodes = nodes
             .into_iter()
             .map(|mut node| {
-                // Sink nodes (e.g. KvCacheWrite) have no outputs, so there is nothing to
-                // transpose-flip for them; pass them through unchanged rather than dropping
-                // them from the graph.
+                // Sink nodes (e.g. OffChipStore, KvCacheWrite) have no outputs
+                // and need no transpose bookkeeping -- pass them through
+                // unchanged rather than dropping them. Filtering them out here
+                // previously deleted every zero-output node from the graph on
+                // every call, even when there was no Matmul node at all (a
+                // "no-op" in name only): with a real sink-consuming node gone,
+                // its producer's output channel had no registered consumer,
+                // so the port-assignment pass treated it as an unconsumed
+                // sink and never requested it a lane -- codegen then silently
+                // fell back to a sentinel value that isn't a valid physical
+                // port, corrupting the emitted BSV.
                 let Some(&output) = node.get_outputs().first() else {
                     return node;
                 };

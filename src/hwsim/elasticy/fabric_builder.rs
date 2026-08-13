@@ -289,8 +289,27 @@ pub fn meta_cfg_to_mu_config(cfg: &MetaCfg) -> ReconfigurableMetaUnitConfig {
                 max: 0,
             })
         }
-        MetaCfg::FilterMeta { input_idx: _, output_idx: _ } => {
+        MetaCfg::FilterMeta { input_idx: _, output_idx: _, scan_predicate: _ } => {
             // FilterMeta doesn't have a direct variant; use Counter as fallback
+            ReconfigurableMetaUnitConfig::Counter(CounterConfig {
+                input_idx: None,
+                output_idx: 0,
+                max: 0,
+            })
+        }
+        MetaCfg::TakeLastMeta { .. } => {
+            // TakeLastMeta doesn't have a direct variant in this (separate,
+            // rustsim) emulator yet; use Counter as fallback -- same as
+            // FilterMeta/SelectMeta above.
+            ReconfigurableMetaUnitConfig::Counter(CounterConfig {
+                input_idx: None,
+                output_idx: 0,
+                max: 0,
+            })
+        }
+        MetaCfg::SelectMeta { .. } => {
+            // Select doesn't have a direct variant in this (separate, rustsim)
+            // emulator yet; use Counter as fallback -- same as FilterMeta above.
             ReconfigurableMetaUnitConfig::Counter(CounterConfig {
                 input_idx: None,
                 output_idx: 0,
@@ -434,7 +453,7 @@ pub fn compute_cfg_to_cu_config(cfg: &ComputeCfg) -> ReconfigurableComputeUnitCo
                 output_idx: *output_idx as usize,
             })
         }
-        ComputeCfg::BinaryMap { opc_tok, input_idx, output_idx } => {
+        ComputeCfg::BinaryMap { opc_tok, input_idx, output_idx, tokens_from_input_1: _ } => {
             ReconfigurableComputeUnitConfig::BinaryMap(BinaryMapConfig {
                 opc: string_to_opcode(opc_tok),
                 input_idx: [input_idx[0] as usize, input_idx[1] as usize],
@@ -624,6 +643,21 @@ pub fn io_cfg_to_config(cfg: &IOCfg) -> ReconfigurableAnyConfig {
         }
         IOCfg::KVWrite { .. } => {
             panic!("KVWrite is a BSV-only IO unit and has no corresponding rustsim variant yet");
+        }
+        // This Rust-native elasticy simulator has no dedicated "emit one
+        // config-literal value" unit (unlike the real BSV path's
+        // `mkAR_Const` -- see `codegen_config.rs`'s `IOCfg::ARConst` doc);
+        // a single-element `ArLinear` read is the closest shape match and
+        // is a reasonable placeholder since this simulator isn't part of
+        // the real-Bluesim verification path this was built for.
+        IOCfg::ARConst { output_idx, value: _ } => {
+            ReconfigurableIoUnitConfig::ArLinear(ArLinearConfig {
+                output_idx: *output_idx as usize,
+                out_shape: [1, 0, 0, 0, 0, 0, 0, 0],
+                stride: [0; 8],
+                ragged: [false; 8],
+                ragged_extents: Default::default(),
+            })
         }
     };
 

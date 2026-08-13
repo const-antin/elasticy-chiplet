@@ -40,6 +40,7 @@ fn bsv_bool(b: bool) -> String { if b { "True".into() } else { "False".into() } 
 fn bsv_maybe_u32(x: Option<u32>) -> String { match x { Some(v)=>format!("tagged Valid {}", bsv_u32(v)), None=>"tagged Invalid".into() } }
 fn bsv_list(items: &[String]) -> String { items.iter().rev().fold("Nil".to_string(), |acc,s| format!("Cons({}, {})", s, acc)) }
 
+
 fn emit_vec_from_list_pad_helper(pkg: &mut String) {
     pkg.push_str(
         "function Vector#(n, t) vecFromListPad(List#(t) xs, t pad)\n\
@@ -178,10 +179,21 @@ fn emit_meta_union(meta: &MetaCfg) -> (String, bool) {
             format!("tagged Valid (tagged Tag_FlatMap FlatMapConfig {{ input_idx: vecFromListPad({}, tagged Invalid), output_idx: vecFromListPad({}, tagged Invalid), rank: {} }})",
                 in_lst, out_lst, bsv_u32(*rank))
         }
-        MetaCfg::FilterMeta{input_idx, output_idx} => {
-            let in_lst = bsv_list(&input_idx.iter().map(|o| bsv_maybe_u32(*o)).collect::<Vec<_>>());
-            format!("tagged Valid (tagged Tag_Filter FilterConfig {{ input_idx: vecFromListPad({}, tagged Invalid), output_idx: {} }})",
-                in_lst, bsv_i32(*output_idx))
+        MetaCfg::FilterMeta{input_idx, output_idx, scan_predicate} => {
+            let (inclusive, tc) = scan_predicate.unwrap_or_else(|| panic!(
+                "PackedConfigs.bsv: generic (non-Scan) Filter has no real BSV FilterConfig \
+                 shape yet -- only the Scan-loop keep/drop predicate (nodes::Filter::\
+                 new_with_scan_predicate) is supported"
+            ));
+            let data_idx = input_idx.get(0).copied().flatten().unwrap_or(0);
+            let ctr_idx = input_idx.get(1).copied().flatten().unwrap_or(0);
+            format!("tagged Valid (tagged Tag_Filter FilterConfig {{ data_input_idx: {}, ctr_input_idx: {}, output_idx: {}, inclusive: {}, tc: {} }})",
+                bsv_u32(data_idx), bsv_u32(ctr_idx), bsv_i32(*output_idx), bsv_bool(inclusive), bsv_u32(tc as u32))
+        }
+        MetaCfg::SelectMeta{trigger_input_idx, ctr_max_input_idx, feedback_input_idx, output_idx, init_value, init_st, init_t_st} => {
+            format!("tagged Valid (tagged Tag_Select SelectConfig {{ trigger_input_idx: {}, ctr_max_input_idx: {}, feedback_input_idx: {}, output_idx: {}, init_data: 16'h{:04x}, init_st: {}, init_t_st: {} }})",
+                bsv_i32(*trigger_input_idx), bsv_i32(*ctr_max_input_idx), bsv_i32(*feedback_input_idx), bsv_i32(*output_idx),
+                init_value, bsv_u32(*init_st as u32), bsv_u32(*init_t_st as u32))
         }
         MetaCfg::RotateMeta{input_idx, output_idx, reset_rank: _} => {
             let out_lst = bsv_list(&output_idx.iter().map(|o| bsv_u32(o.unwrap_or(0))).collect::<Vec<_>>());
@@ -209,6 +221,9 @@ fn emit_meta_union(meta: &MetaCfg) -> (String, bool) {
         MetaCfg::ReshapeMeta{input_idx, output_idx, chunk_size, split_dim} =>
             format!("tagged Valid (tagged Tag_Reshape ReshapeConfig {{ input_idx: {}, output_idx: {}, chunk_size: {}, split_dim: {}, pad_stream: ?, pad_value: tagged Invalid }})",
                 bsv_i32(*input_idx), bsv_i32(*output_idx), bsv_u32(*chunk_size), bsv_u32(*split_dim)),
+        MetaCfg::TakeLastMeta{input_idx, output_idx} =>
+            format!("tagged Valid (tagged Tag_TakeLast TakeLastConfig {{ input_idx: {}, output_idx: {} }})",
+                bsv_i32(*input_idx), bsv_i32(*output_idx)),
         MetaCfg::RepeatDynamic{input_idx, count_idx, output_idx} =>
             format!("tagged Valid (tagged Tag_RepeatDynamic RepeatDynamicConfig {{ input_idx: {}, count_idx: {}, output_idx: {} }})",
                 bsv_i32(*input_idx), bsv_i32(*count_idx), bsv_i32(*output_idx)),
@@ -282,9 +297,10 @@ fn emit_compute_union(c: &ComputeCfg) -> String {
     match c {
         ComputeCfg::UnaryMap{opc_tok,input_idx,output_idx, constant} =>
             format!("tagged Valid (tagged Tag_UnaryMap UnaryMapConfig {{ input_idx: {}, output_idx: {} }})", bsv_i32(*input_idx), bsv_i32(*output_idx)),
-        ComputeCfg::BinaryMap{opc_tok,input_idx,output_idx} => {
+        ComputeCfg::BinaryMap{opc_tok,input_idx,output_idx,tokens_from_input_1} => {
             let lst = bsv_list(&[bsv_i32(input_idx[0]), bsv_i32(input_idx[1])]);
-            format!("tagged Valid (tagged Tag_BinaryMap BinaryMapConfig {{ opc: {}, input_idx: vecFromListPad({}, 0), output_idx: {} }})", opc_tok, lst, bsv_i32(*output_idx))
+            format!("tagged Valid (tagged Tag_BinaryMap BinaryMapConfig {{ opc: {}, input_idx: vecFromListPad({}, 0), output_idx: {}, tokens_from_input_1: {} }})",
+                opc_tok, lst, bsv_i32(*output_idx), bsv_bool(*tokens_from_input_1))
         }
         ComputeCfg::Accum{opc_tok,rank,input_idx,output_idx} =>
             format!("tagged Valid (tagged Tag_Accum AccumulateConfig {{ opc: {}, rank: {}, init: 0, input_idx: {}, output_idx: {} }})",
@@ -327,12 +343,19 @@ fn emit_io_union(c: &IOCfg) -> (String, bool) {
             format!("tagged Valid (tagged Tag_KVWrite KVWriteCfg{{ idx_in_idx: {}, seq_len_in_idx: {}, wdata_in_idx: {}, row_offset: {}, repeat_count: {}, file_path_id: {}, base_addr_byte: {}, per_head_stride_byte: {} }})",
                 bsv_i32(*idx_in_idx), bsv_i32(*seq_len_in_idx), bsv_i32(*wdata_in_idx),
                 row_offset, bsv_u32(*repeat_count), bsv_i32(*file_path_id), bsv_u32(*base_addr_byte), bsv_u32(*per_head_stride_byte)),
+        IOCfg::ARConst{output_idx, value} =>
+            // Raw value in the LOW 16 bits (60 zero hex digits + the 4-digit
+            // value) -- matches Select.bsv's `unpack(truncate(ctr_max_tile))`
+            // reading the low bits, not a per-lane broadcast.
+            format!("tagged Valid (tagged Tag_AR_Const AR_ConstCfg{{ output_idx: {}, value: 256'h{}{:04x} }})",
+                bsv_i32(*output_idx), "0".repeat(60), value),
     };
     let out_bool = match c {
         IOCfg::ARLinear{..} => true,
         IOCfg::SG{..} => true,
         IOCfg::MetaDataGen{..} => true,
         IOCfg::KVRead{..} => true,
+        IOCfg::ARConst{..} => true,
         _ => false,
     };
     (result, out_bool)
@@ -434,6 +457,7 @@ impl ConvertPackedToDynamicBluespecPass {
         || n.as_any().downcast_ref::<nodes::ExpandRef>().is_some()
         || n.as_any().downcast_ref::<nodes::FlatMap>().is_some()
         || n.as_any().downcast_ref::<nodes::Filter>().is_some()
+        || n.as_any().downcast_ref::<nodes::Select>().is_some()
         || n.as_any().downcast_ref::<nodes::Rotate>().is_some()
         || n.as_any().downcast_ref::<nodes::Streamify>().is_some()
         || n.as_any().downcast_ref::<nodes::Parallelize>().is_some()
@@ -454,6 +478,7 @@ impl ConvertPackedToDynamicBluespecPass {
         || n.as_any().downcast_ref::<nodes::StepDeparallelize>().is_some()
         || n.as_any().downcast_ref::<nodes::RowWiseAppend>().is_some()
         || n.as_any().downcast_ref::<nodes::ColWiseAppend>().is_some()
+        || n.as_any().downcast_ref::<nodes::TakeLast>().is_some()
     }
     fn is_compute(n:&Box<dyn Node>)->bool{
         if let Some(m) = n.as_any().downcast_ref::<nodes::Map>() {
@@ -472,6 +497,7 @@ impl ConvertPackedToDynamicBluespecPass {
         || n.as_any().downcast_ref::<nodes::SelectGen>().is_some()
         || n.as_any().downcast_ref::<nodes::KvCacheRead>().is_some()
         || n.as_any().downcast_ref::<nodes::KvCacheWrite>().is_some()
+        || n.as_any().downcast_ref::<nodes::Literal>().is_some()
     }
     fn is_pmu(n:&Box<dyn Node>)->bool{ n.as_any().downcast_ref::<nodes::Bufferize>().is_some() }
     fn is_matmul(n:&Box<dyn Node>)->bool{
