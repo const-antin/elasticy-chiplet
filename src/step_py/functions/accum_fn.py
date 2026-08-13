@@ -98,6 +98,47 @@ class Add(AccumFn):
         return Tile(tile_dtype=tile_a.tile_dtype, shape=output_shape)
 
 
+class Max(AccumFn):
+    """
+    A function that performs element-wise max -- e.g. the rowwise-max
+    reduction online-softmax needs (`m_ij = rowmax(S_ij)`), via `Accum`
+    reducing the block's column axis with this as the fold function.
+    """
+
+    def __init__(self):
+        super().__init__()
+
+    def apply(self, input_tp: Tuple) -> Tile:
+        if len(input_tp) != 2:
+            raise ValueError("Max requires exactly two input types.")
+
+        tile_a, tile_b = input_tp[0], input_tp[1]
+
+        if not (isinstance(tile_a, Tile) and isinstance(tile_b, Tile)):
+            raise TypeError("Both inputs to Max must be of type Tile.")
+
+        # Check if the shapes are broadcastable for element-wise max
+        tile_a_0, tile_a_1 = tile_a.shape
+        tile_b_0, tile_b_1 = tile_b.shape
+
+        # Check broadcastability for dimension 0
+        if not ((tile_a_0 == tile_b_0) or (tile_a_0 == 1) or (tile_b_0 == 1)):
+            raise ValueError(
+                f"Shapes are not broadcastable: {tile_a.shape} and {tile_b.shape}"
+            )
+
+        # Check broadcastability for dimension 1
+        if not ((tile_a_1 == tile_b_1) or (tile_a_1 == 1) or (tile_b_1 == 1)):
+            raise ValueError(
+                f"Shapes are not broadcastable: {tile_a.shape} and {tile_b.shape}"
+            )
+
+        # Calculate the output shape according to broadcast rules
+        output_shape = (max(tile_a_0, tile_b_0), max(tile_a_1, tile_b_1))
+
+        return Tile(tile_dtype=tile_a.tile_dtype, shape=output_shape)
+
+
 class RetileRow(AccumFn):
     def __init__(self):
         super().__init__()

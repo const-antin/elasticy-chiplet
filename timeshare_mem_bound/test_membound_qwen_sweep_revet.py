@@ -1215,7 +1215,7 @@ def test_timeshare_mn_mk_gemm_reshape():
         + f"qwen_{model_config.dim}_{model_config.moe_inter_dim}_"
         + f"iter{iter:03d}_layer_{layer:03d}_n{tile_N}_f{tile_F}_"
         + f"timeshare_membound_revet_"
-        + f"{time.strftime("%d%H%M%S")}.csv"
+        + f"{time.strftime('%d%H%M%S')}.csv"
     )
     try:
         with open(out_file, "w", newline="", encoding="utf-8") as csvfile:
@@ -1376,7 +1376,7 @@ def test_baseline_for_membound_timeshare():
         + f"qwen_{model_config.dim}_{model_config.moe_inter_dim}_"
         + f"iter{iter:03d}_layer_{layer:03d}_n{tile_N}_f{tile_F}_"
         + f"timeshare_membound_baseline_revet_"
-        + f"{time.strftime("%d%H%M%S")}.csv"
+        + f"{time.strftime('%d%H%M%S')}.csv"
     )
     try:
         with open(out_file, "w", newline="", encoding="utf-8") as csvfile:

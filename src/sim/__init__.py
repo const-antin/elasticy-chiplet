@@ -87,9 +87,18 @@ def to_pb_elem_to_elem_func(
     elif isinstance(op_fn, map_fn.Div):
         map_fn_pb = func_pb2.Div()
         func_pb.div.CopyFrom(map_fn_pb)
+    elif isinstance(op_fn, map_fn.Sub):
+        map_fn_pb = func_pb2.Sub()
+        func_pb.sub.CopyFrom(map_fn_pb)
+    elif isinstance(op_fn, map_fn.Max):
+        map_fn_pb = func_pb2.Max()
+        func_pb.max.CopyFrom(map_fn_pb)
     elif isinstance(op_fn, map_fn.RowWiseSum):
         map_fn_pb = func_pb2.RowWiseSum()
         func_pb.row_wise_sum.CopyFrom(map_fn_pb)
+    elif isinstance(op_fn, map_fn.RowWiseMax):
+        map_fn_pb = func_pb2.RowWiseMax()
+        func_pb.row_wise_max.CopyFrom(map_fn_pb)
     elif isinstance(op_fn, map_fn.Exp):
         map_fn_pb = func_pb2.Exp()
         func_pb.exp.CopyFrom(map_fn_pb)
@@ -198,6 +207,9 @@ def to_pb_accum_func(
     elif isinstance(op_fn, accum_fn.Add):
         accum_fn_pb = func_pb2.Add()
         func_pb.add.CopyFrom(accum_fn_pb)
+    elif isinstance(op_fn, accum_fn.Max):
+        accum_fn_pb = func_pb2.Max()
+        func_pb.max.CopyFrom(accum_fn_pb)
     elif isinstance(op_fn, accum_fn.RetileRow):
         accum_fn_pb = func_pb2.RetileRow()
         func_pb.retile_row.CopyFrom(accum_fn_pb)

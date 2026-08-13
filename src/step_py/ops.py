@@ -3745,3 +3745,238 @@ class FlatmapCounter(StepOps):
     def on_chip_requirement(self, count_fifos: bool = False) -> sympy.Expr:
         """Return the on-chip memory requirement for this operation."""
         return sympy.Integer(0)
+
+
+class Scan(StepOps):
+    """
+    Prefix-scan loop: folds `in1` (and, optionally, a second per-step operand
+    `in2`) with the running loop-carried value via `fn1` (then `fn2`, if
+    given), emitting one result per step (unlike Accum, which reduces its
+    input rank away and emits once).
+
+    Exposes TWO output streams, matching the real hardware lowering
+    exactly (`Downtiler::visit_scan` requires both): `stream_idx(0)` is
+    "next" (the value after folding this step -- the usual "inclusive"
+    scan result), `stream_idx(1)` is "prior" (the value before folding --
+    the usual "exclusive" result). Both are always fully populated, one
+    real tile per loop step, position-aligned (`prior[j]`/`next[j]` are
+    the same step's before/after pair) -- `inclusive` is purely
+    descriptive here (which one a consumer should treat as canonical);
+    the hardware itself no longer trims either tap based on it. Use
+    `.stream_idx(0)`/`.stream_idx(1)` (not `.stream`, which raises, same
+    convention as `Broadcast`) to wire a consumer to one or both.
+
+    `ctr` is a real per-INVOCATION trip-count stream: one real tile per
+    loop invocation carrying that invocation's real length (e.g. a
+    request's sequence length read from memory) -- NOT a per-step index
+    stream, and not derived from `in1`'s own payload. See
+    `Select.bsv`/`hwsim-df`'s `select.rs` module docs for why this is
+    delivered up front, before the invocation's real steps run, rather
+    than inferred by watching data arrive.
+    """
+
+    in1: Union[StepOps, Tuple[StepOps, int]]
+    in2: Optional[Union[StepOps, Tuple[StepOps, int]]]
+    ctr: Union[StepOps, Tuple[StepOps, int]]
+    fn1: MapFn
+    fn2: Optional[MapFn]
+    init_fn: InitFn
+    inclusive: bool
+    write_back_mu: bool
+    compute_bw: int
+    _stream: List[Stream]
+
+    def __init__(
+        self,
+        graph: MultiDiGraph,
+        in1: Union[StepOps, Tuple[StepOps, int]],
+        ctr: Union[StepOps, Tuple[StepOps, int]],
+        output_stream_dtype: Union[DynTile, Tile, Buffer, Select],
+        fn1: MapFn,
+        init_fn: InitFn,
+        inclusive: bool,
+        write_back_mu: bool,
+        compute_bw: int,
+        in2: Optional[Union[StepOps, Tuple[StepOps, int]]] = None,
+        fn2: Optional[MapFn] = None,
+        group_id: int = 0,
+    ):
+        super().__init__(group_id=group_id)
+
+        self.in1 = in1
+        self.in2 = in2
+        self.ctr = ctr
+        self.fn1 = fn1
+        self.fn2 = fn2
+        self.init_fn = init_fn
+        self.inclusive = inclusive
+        self.write_back_mu = write_back_mu
+        self.compute_bw = compute_bw
+
+        in1_stream: Stream = get_stream(in1)
+
+        # index 0 = "next" (after folding), index 1 = "prior" (before
+        # folding) -- both same shape/dtype, matching visit_scan's
+        # requirement that both taps are always fully populated.
+        self._stream = [
+            Stream(stream_dtype=output_stream_dtype, shape=in1_stream.shape),
+            Stream(stream_dtype=output_stream_dtype, shape=in1_stream.shape),
+        ]
+
+        input_node1 = in1 if isinstance(in1, StepOps) else in1[0]
+        ctr_node = ctr if isinstance(ctr, StepOps) else ctr[0]
+        graph.add_edge(input_node1, self)
+        graph.add_edge(ctr_node, self)
+        if in2 is not None:
+            input_node2 = in2 if isinstance(in2, StepOps) else in2[0]
+            graph.add_edge(input_node2, self)
+
+    @property
+    def stream(self) -> Stream:
+        raise NotImplementedError(
+            "Scan has two output streams -- use stream_idx(0) for \"next\" "
+            "or stream_idx(1) for \"prior\""
+        )
+
+    @property
+    def stream_list(self) -> List[Stream]:
+        return self._stream
+
+    @property
+    def input(self) -> Union["StepOps", Tuple["StepOps", int]]:
+        return self.in1
+
+    @property
+    def input_list(self) -> List[Union["StepOps", Tuple["StepOps", int]]]:
+        inputs = [self.in1, self.ctr]
+        if self.in2 is not None:
+            inputs.append(self.in2)
+        return inputs
+
+    def stream_idx(self, idx: int) -> Stream:
+        return self._stream[idx]
+
+    def __str__(self):
+        cls = self.__class__.__name__
+        return f"{cls}_{self.instance_id} (fn1: {self.fn1}, fn2: {self.fn2}, inclusive: {self.inclusive})"
+
+    def replace_input(
+        self,
+        org_input: Union["StepOps", Tuple["StepOps", int]],
+        new_input: Union["StepOps", Tuple["StepOps", int]],
+    ):
+        if self.in1 == org_input:
+            if get_stream(self.in1) != get_stream(new_input):
+                raise ValueError("The shape of the input stream shouldn't change")
+            self.in1 = new_input
+        elif self.ctr == org_input:
+            self.ctr = new_input
+        elif self.in2 is not None and self.in2 == org_input:
+            if get_stream(self.in2) != get_stream(new_input):
+                raise ValueError("The shape of the input stream shouldn't change")
+            self.in2 = new_input
+        else:
+            raise ValueError("Wrong org_input")
+
+    def off_chip_traffic(self) -> sympy.Expr:
+        """Return the off-chip traffic for this operation."""
+        return sympy.Integer(0)
+
+    def on_chip_requirement(self, count_fifos: bool = False) -> sympy.Expr:
+        """Return the on-chip memory requirement for this operation."""
+        accumulator_size = self._stream[0].stream_dtype.size_in_bytes()
+
+        in1_stream_dtype = get_stream(self.in1).stream_dtype
+        assert not isinstance(
+            in1_stream_dtype, Buffer
+        ), "Input stream must be a Tile type."
+        if not count_fifos:
+            return accumulator_size
+
+        input_size = in1_stream_dtype.size_in_bytes()
+        if self.in2 is not None:
+            in2_stream_dtype = get_stream(self.in2).stream_dtype
+            assert not isinstance(
+                in2_stream_dtype, Buffer
+            ), "Input stream must be a Tile type."
+            input_size = sympy.Add(input_size, in2_stream_dtype.size_in_bytes())
+
+        return sympy.Add(accumulator_size, input_size)
+
+
+class TakeLast(StepOps):
+    """
+    Discards every real tile but the last one on a stream, then closes --
+    the natural complement to a `Scan`'s own end-token design, for reading
+    only the final value a `Scan` invocation ever produces (e.g.
+    FlashAttention's `l_final`/`O_final`, used only after the whole KV
+    loop finishes -- see `nodes::TakeLast`'s doc comment on the hwsim
+    side). Rather than a new reduction primitive duplicating `Scan`'s own
+    two-operand fold, this just taps a `Scan`'s already-computed output
+    and keeps the one tile the loop itself already knows is final.
+    """
+
+    _input: Union[StepOps, Tuple[StepOps, int]]
+    _stream: Stream
+
+    def __init__(
+        self,
+        graph: MultiDiGraph,
+        input: Union[StepOps, Tuple[StepOps, int]],
+        group_id: int = 0,
+    ):
+        super().__init__(group_id=group_id)
+
+        self._input = input
+        in_stream: Stream = get_stream(input)
+        # Only one real tile survives -- collapse the scanned (last) axis
+        # to 1, keeping the same rank as the input.
+        self._stream = Stream(
+            stream_dtype=in_stream.stream_dtype,
+            shape=in_stream.shape[:-1] + (1,),
+        )
+
+        input_node = input if isinstance(input, StepOps) else input[0]
+        graph.add_edge(input_node, self)
+
+    @property
+    def stream(self) -> Stream:
+        return self._stream
+
+    @property
+    def stream_list(self) -> List[Stream]:
+        return [self._stream]
+
+    @property
+    def input(self) -> Union["StepOps", Tuple["StepOps", int]]:
+        return self._input
+
+    @property
+    def input_list(self) -> List[Union["StepOps", Tuple["StepOps", int]]]:
+        return [self._input]
+
+    def stream_idx(self, idx: int) -> Stream:
+        raise NotImplementedError(
+            "Shouldn't be called for nodes that only have a single output stream"
+        )
+
+    def __str__(self):
+        cls = self.__class__.__name__
+        return f"{cls}_{self.instance_id}"
+
+    def replace_input(
+        self,
+        org_input: Union["StepOps", Tuple["StepOps", int]],
+        new_input: Union["StepOps", Tuple["StepOps", int]],
+    ):
+        if get_stream(self._input) != get_stream(new_input):
+            raise ValueError("The shape of the input stream shouldn't change")
+        self._input = new_input
+
+    def off_chip_traffic(self) -> sympy.Expr:
+        """Return the off-chip traffic for this operation."""
+        return sympy.Integer(0)
+
+    def on_chip_requirement(self, count_fifos: bool = False) -> sympy.Expr:
+        """Return the on-chip memory requirement for this operation."""
+        return sympy.Integer(0)
