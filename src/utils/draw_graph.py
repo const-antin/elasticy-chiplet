@@ -114,6 +114,7 @@ def save_graph_format(
             "FlatPartition",
             "Parallelize",
             "ReshapePadStream",
+            "Scan",
         ]:
             n.attr["label"] = "\n".join(
                 [

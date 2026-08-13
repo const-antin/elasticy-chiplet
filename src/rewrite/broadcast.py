@@ -35,7 +35,7 @@ def infer_broadcast(graph: nx.MultiDiGraph) -> nx.MultiDiGraph:
     for node, dst_node_list in broadcast_nodes.items():
 
         if (
-            isinstance(node, (FlatPartition, EagerMerge, Parallelize))
+            isinstance(node, (FlatPartition, EagerMerge, Parallelize, Scan))
             or (isinstance(node, ReshapePadStream) and node.have_pad_stream)
             or (isinstance(node, RandomOffChipStore) and node.has_done_stream)
         ):

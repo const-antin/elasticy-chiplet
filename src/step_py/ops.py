@@ -3812,6 +3812,12 @@ class Scan(StepOps):
         self.inclusive = inclusive
         self.write_back_mu = write_back_mu
         self.compute_bw = compute_bw
+        # Always exactly 2 output streams (next, prior) -- lets
+        # infer_broadcast's multi-output regrouping (see FlatPartition/
+        # EagerMerge/Parallelize) treat Scan the same way: a direct edge
+        # per index that has exactly one real consumer, a real Broadcast
+        # only for an index with more than one.
+        self.num_consumers = 2
 
         in1_stream: Stream = get_stream(in1)
 

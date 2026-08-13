@@ -484,7 +484,11 @@ def serialize(
         operator.group_id = op.group_id
 
         if not skip_stream_shape(op):
-            operator.out_stream_shape.extend(to_pb_dim_shape(op.stream.shape))
+            # Scan has two output streams (see its own class doc) -- both
+            # share the same shape, so index 0 ("next") is representative;
+            # the Rust parser derives `rank` from this field's last dim.
+            shape_stream = op.stream_idx(0) if isinstance(op, Scan) else op.stream
+            operator.out_stream_shape.extend(to_pb_dim_shape(shape_stream.shape))
 
         if isinstance(op, OffChipStore):
             offchipstore_pb = ops_pb2.OffChipStore()
@@ -1382,7 +1386,76 @@ def serialize(
                 )
 
             operator.consumer_context.CopyFrom(consumercontext_pb)
+        elif isinstance(op, Scan):
+            scan_pb = ops_pb2.Scan()
 
+            if isinstance(op.in1, Tuple):
+                input_node, idx = op.in1
+                scan_pb.stream_idx1 = idx
+                scan_pb.input_id1 = input_node.instance_id
+                scan_pb.dtype_a.CopyFrom(
+                    to_pb_datatype(input_node.stream_idx(idx).stream_dtype)
+                )
+            else:
+                scan_pb.input_id1 = op.in1.instance_id
+                scan_pb.dtype_a.CopyFrom(to_pb_datatype(op.in1.stream.stream_dtype))
+
+            if isinstance(op.ctr, Tuple):
+                ctr_node, idx = op.ctr
+                scan_pb.ctr_stream_idx = idx
+                scan_pb.ctr_id = ctr_node.instance_id
+            else:
+                scan_pb.ctr_id = op.ctr.instance_id
+
+            if op.in2 is not None:
+                if isinstance(op.in2, Tuple):
+                    input_node, idx = op.in2
+                    scan_pb.stream_idx2 = idx
+                    scan_pb.input_id2 = input_node.instance_id
+                else:
+                    scan_pb.input_id2 = op.in2.instance_id
+
+            scan_pb.func1.CopyFrom(to_pb_elem_to_elem_func(op.fn1))
+            if op.fn2 is not None:
+                scan_pb.func2.CopyFrom(to_pb_elem_to_elem_func(op.fn2))
+
+            scan_pb.init_func.CopyFrom(to_pb_init_func(op.init_fn))
+
+            if isinstance(op.init_fn.apply(), Tile):
+                scan_row, scan_col = op.init_fn.apply().shape
+            elif isinstance(op.init_fn.apply(), DynTile):
+                scan_row, scan_col = 0, 0
+            else:
+                raise NotImplementedError()
+            scan_pb.tile_row = scan_row
+            scan_pb.tile_col = scan_col
+
+            scan_pb.inclusive = op.inclusive
+            scan_pb.compute_bw = op.compute_bw
+            scan_pb.write_back_mu = op.write_back_mu
+
+            # index 0 ("next") and index 1 ("prior") share the same dtype
+            # (see ops.py's Scan.__init__) -- only one needs serializing.
+            scan_pb.dtype_b.CopyFrom(to_pb_datatype(op.stream_idx(0).stream_dtype))
+
+            operator.scan.CopyFrom(scan_pb)
+        elif isinstance(op, TakeLast):
+            takelast_pb = ops_pb2.TakeLast()
+
+            if isinstance(op.input, Tuple):
+                input_node, idx = op.input
+                takelast_pb.stream_idx = idx
+                takelast_pb.input_id = input_node.instance_id
+                takelast_pb.dtype.CopyFrom(
+                    to_pb_datatype(input_node.stream_idx(idx).stream_dtype)
+                )
+            else:
+                takelast_pb.input_id = op.input.instance_id
+                takelast_pb.dtype.CopyFrom(
+                    to_pb_datatype(op.input.stream.stream_dtype)
+                )
+
+            operator.take_last.CopyFrom(takelast_pb)
         else:
             raise ValueError(f"Unsupported operation type: {type(op)}")
 
