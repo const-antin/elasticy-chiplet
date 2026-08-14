@@ -1272,6 +1272,44 @@ pub fn run_phased_placement(
 /// skipped -- mirrors `run_phased_placement`'s own `--check-fabric-only`
 /// early return, just checked against real packed-group counts instead of
 /// the pre-pack node-level estimate.
+///
+/// Expand `cross_blocked` (group -> the contexts it directly feeds data
+/// into) into `group -> the set of phase indices whose fabric tile it must
+/// keep reserved`, using `ctx_to_phase` to map each context to its phase.
+/// Includes every phase strictly between a group's home phase and each
+/// phase it directly blocks -- a value that crosses from phase A to phase
+/// C is physically resident on its tile during any phase B that runs in
+/// between, even if nothing in phase B reads or writes it directly. If a
+/// group's own context isn't mapped to any phase, its blocked contexts are
+/// recorded as-is (no range to compute).
+fn expand_blocked_phases(
+    cross_blocked: &HashMap<usize, HashSet<usize>>,
+    group_ctxs: &[usize],
+    ctx_to_phase: &HashMap<usize, usize>,
+) -> HashMap<usize, HashSet<usize>> {
+    let mut blocked_in_phase: HashMap<usize, HashSet<usize>> = HashMap::new();
+    for (&gid, blocked_ctxs) in cross_blocked {
+        let home_phase = ctx_to_phase.get(&group_ctxs[gid]).copied();
+        for &bctx in blocked_ctxs {
+            let Some(&bphase) = ctx_to_phase.get(&bctx) else { continue };
+            if Some(bphase) == home_phase { continue; }
+            match home_phase {
+                Some(hp) => {
+                    let (lo, hi) = if hp < bphase { (hp, bphase) } else { (bphase, hp) };
+                    for pi in lo..=hi {
+                        if pi == hp { continue; }
+                        blocked_in_phase.entry(gid).or_default().insert(pi);
+                    }
+                }
+                None => {
+                    blocked_in_phase.entry(gid).or_default().insert(bphase);
+                }
+            }
+        }
+    }
+    blocked_in_phase
+}
+
 pub fn place_packed_phases(
     packed: PackedPhaseGraph,
     phases: &[PhaseSpec],
@@ -1328,17 +1366,7 @@ pub fn place_packed_phases(
         &group_contents,
     );
 
-    let mut blocked_in_phase: HashMap<usize, HashSet<usize>> = HashMap::new();
-    for (&gid, blocked_ctxs) in &cross_blocked {
-        let home_phase = ctx_to_phase.get(&group_ctxs[gid]).copied();
-        for &bctx in blocked_ctxs {
-            if let Some(&bphase) = ctx_to_phase.get(&bctx) {
-                if Some(bphase) != home_phase {
-                    blocked_in_phase.entry(gid).or_default().insert(bphase);
-                }
-            }
-        }
-    }
+    let blocked_in_phase = expand_blocked_phases(&cross_blocked, &group_ctxs, &ctx_to_phase);
 
     let fabric = placer::default_fabric();
 
@@ -1562,5 +1590,67 @@ pub fn place_packed_phases(
     match codegen_result {
         Ok(_) => println!("Codegen: PackedConfigs.bsv written to {out_dir}/"),
         Err(e) => eprintln!("Codegen failed (non-fatal): {:?}", e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expand_blocked_phases_includes_intermediate_phase_for_forward_skip() {
+        // Group 0 lives in phase 0 (ctx 10) and feeds a consumer in phase 2
+        // (ctx 12) directly, skipping phase 1 (ctx 11) entirely. Its tile
+        // must stay reserved through phase 1 too, since the value is
+        // physically resident there the whole time.
+        let cross_blocked: HashMap<usize, HashSet<usize>> =
+            [(0usize, [12usize].into_iter().collect())].into_iter().collect();
+        let group_ctxs = vec![10usize];
+        let ctx_to_phase: HashMap<usize, usize> =
+            [(10usize, 0usize), (11, 1), (12, 2)].into_iter().collect();
+
+        let blocked = expand_blocked_phases(&cross_blocked, &group_ctxs, &ctx_to_phase);
+
+        assert_eq!(
+            blocked.get(&0).cloned(),
+            Some([1usize, 2usize].into_iter().collect()),
+            "group 0's tile must stay reserved through the intermediate phase 1, \
+             not just the phase 2 that directly consumes it"
+        );
+    }
+
+    #[test]
+    fn expand_blocked_phases_includes_intermediate_phase_for_backward_skip() {
+        // Group 0 lives in phase 2 (ctx 12) and feeds a consumer in phase 0
+        // (ctx 10) directly (a backward dependency), skipping phase 1.
+        let cross_blocked: HashMap<usize, HashSet<usize>> =
+            [(0usize, [10usize].into_iter().collect())].into_iter().collect();
+        let group_ctxs = vec![12usize];
+        let ctx_to_phase: HashMap<usize, usize> =
+            [(10usize, 0usize), (11, 1), (12, 2)].into_iter().collect();
+
+        let blocked = expand_blocked_phases(&cross_blocked, &group_ctxs, &ctx_to_phase);
+
+        assert_eq!(
+            blocked.get(&0).cloned(),
+            Some([0usize, 1usize].into_iter().collect()),
+            "group 0's tile must stay reserved through the intermediate phase 1 \
+             on the backward path too"
+        );
+    }
+
+    #[test]
+    fn expand_blocked_phases_matches_original_behavior_for_adjacent_phases() {
+        // Adjacent-phase dependency (no phase in between): behavior should
+        // be identical to before this fix -- only the directly-blocked phase.
+        let cross_blocked: HashMap<usize, HashSet<usize>> =
+            [(0usize, [11usize].into_iter().collect())].into_iter().collect();
+        let group_ctxs = vec![10usize];
+        let ctx_to_phase: HashMap<usize, usize> =
+            [(10usize, 0usize), (11, 1)].into_iter().collect();
+
+        let blocked = expand_blocked_phases(&cross_blocked, &group_ctxs, &ctx_to_phase);
+
+        assert_eq!(blocked.get(&0).cloned(), Some([1usize].into_iter().collect()));
     }
 }
