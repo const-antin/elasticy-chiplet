@@ -101,6 +101,16 @@ impl<T: Clone> RegFile<T> {
     pub fn write(&self, addr: usize, v: T) {
         self.writes.borrow_mut().push((addr, v));
     }
+
+    /// Immediately overwrite every entry (bypassing the staged-write
+    /// commit), discarding any staged writes — the reset-path counterpart
+    /// of [`Reg::force`].
+    pub fn force_fill(&self, v: T) {
+        self.writes.borrow_mut().clear();
+        for slot in self.committed.borrow_mut().iter_mut() {
+            *slot = v.clone();
+        }
+    }
 }
 
 impl<T: Clone> Commit for RegFile<T> {

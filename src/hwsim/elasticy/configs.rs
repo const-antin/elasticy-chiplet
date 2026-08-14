@@ -685,6 +685,11 @@ pub struct SelectConfig {
     pub init_value: u16,
     pub init_st: u8,
     pub init_t_st: u8,
+    /// Independent control contexts, one per hardware sub-tile of the
+    /// `Scan`'s carried state (`1` = original single-loop behaviour).
+    /// Bounded by `params::MAX_SCAN_CONTEXTS`; set by the downtiler's
+    /// `visit_scan`. See `docs/scan-multi-subtile-state-design.md` §6.
+    pub num_contexts: u8,
 }
 frag_struct!(SelectConfig {
     trigger_input_idx,
@@ -693,7 +698,8 @@ frag_struct!(SelectConfig {
     output_idx,
     init_value,
     init_st,
-    init_t_st
+    init_t_st,
+    num_contexts
 });
 
 /// `TakeLastConfig` — keeps only the tile that already carries the real

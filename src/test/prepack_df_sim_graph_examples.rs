@@ -501,6 +501,314 @@ fn scan_lowers_to_select_map_broadcast_and_runs_in_df_sim_exclusive() {
     scan_lowering_runs_in_df_sim(false, "scan_downtiled_to_select_map_broadcast_exclusive");
 }
 
+/// A `Scan` whose carried state spans MULTIPLE hardware sub-tiles (`[8,4]`
+/// state at hw=4 -> S = 2), pushed through the real `visit_scan` lowering
+/// (`docs/scan-multi-subtile-state-design.md` §6). Asserts the three
+/// invariants the multi-context design rests on, then runs the lowered
+/// graph end to end in the prepack df-sim:
+///
+/// 1. the lowered `Select` carries `num_contexts = 2` (one per sub-tile);
+/// 2. trigger `Counter` max and `ctr` `Literal` count both equal
+///    `compute_scan_invocations`' `outer x tile_fold` = `1 x 2 = 2` --
+///    UNCHANGED by the context design (each context consumes one
+///    trigger + one `ctr_max` per outer invocation);
+/// 3. the downtiled input readers append the state's fold axes INSIDE the
+///    scanned axis (`out_shape_tiled` ends `[..., 3, 2, 1]`), i.e. the
+///    stream is the dense `(step, sub)` walk that makes `Select`'s
+///    round-robin `arrival_index mod S` context assignment valid.
+///
+/// Numeric correctness of the contexts themselves is asserted separately
+/// (with real arithmetic) in `hwsim-df/scan_multi_subtile_numeric_test.rs`;
+/// this dispatcher stubs computation, so here the run only proves the
+/// lowered counts drain (no deadlock, no stop-token mismatch).
+#[test]
+fn scan_with_multi_subtile_state_lowers_with_contexts_and_runs_in_df_sim() {
+    use crate::hwsim::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
+    use crate::hwsim::graph::nodes::{AddressReader, Counter, Literal, Map, Node, Printer, Scan, Select};
+    use crate::hwsim::graph::tile::SymTileDim;
+    use crate::hwsim::passes::downtiler::Downtiler;
+    use crate::hwsim::scalar::Scalar;
+    use dam::channel::ChannelID;
+
+    // [8,4] logical state at hw=4: col fold 2, row fold 1 -> S = 2.
+    let tile = [SymTileDim::Static(8), SymTileDim::Static(4)];
+    let ctr_max = 3usize;
+    let stream_shape = vec![SymTileDim::Static(ctr_max)];
+
+    let input1_out = ChannelID::new();
+    let input2_out = ChannelID::new();
+    let ctr_out = ChannelID::new();
+    let scan_out = ChannelID::new();
+    let scan_out_prior = ChannelID::new();
+
+    let input1 = AddressReader::new_with_tile_size(
+        input1_out, 0, tile.clone(),
+        stream_shape.clone(), stream_shape.clone(), stream_shape.clone(),
+        false, Scalar::FP32(0.0),
+    );
+    let input2 = AddressReader::new_with_tile_size(
+        input2_out, 1, tile.clone(),
+        stream_shape.clone(), stream_shape.clone(), stream_shape.clone(),
+        false, Scalar::FP32(0.0),
+    );
+    let ctr_reader = Literal::new_with_tile_size(
+        crate::hwsim::types::Tile::from_scalar(Scalar::U32(ctr_max as u32)),
+        ctr_out,
+        tile.clone(),
+    );
+
+    let mut scan = Scan::new_with_loop_fields(
+        input1_out,
+        ctr_out,
+        scan_out,
+        scan_out_prior,
+        TypelessFunction {
+            operations: vec![(
+                Operation::Mul(
+                    BaseOp::Variable(0, ValueType::Float),
+                    BaseOp::Variable(1, ValueType::Float),
+                ),
+                vec![0],
+            )],
+            n_inputs: 2,
+            n_outputs: 1,
+        },
+        Some(crate::hwsim::graph::nodes::SelectInit {
+            value: crate::hwsim::scalar::Scalar::FP32(0.0),
+            st: 1,
+            t_st: 0,
+        }),
+        ctr_max,
+        Some(input2_out),
+        Some(TypelessFunction {
+            operations: vec![(
+                Operation::Add(
+                    BaseOp::Variable(0, ValueType::Float),
+                    BaseOp::Variable(1, ValueType::Float),
+                ),
+                vec![0],
+            )],
+            n_inputs: 2,
+            n_outputs: 1,
+        }),
+        true,
+        Some(tile.clone()),
+    );
+    // `compute_scan_invocations` derives `outer x tile_fold` from the
+    // declared stream shape; hand-built graphs must declare it (the parser
+    // sets this for real graphs).
+    scan.meta.out_shape = Some(stream_shape.clone());
+
+    let printer = Printer::new_with_tile_size(scan_out, tile.clone());
+    let printer_prior = Printer::new_with_tile_size(scan_out_prior, tile.clone());
+
+    let graph: Vec<Box<dyn Node>> = vec![
+        Box::new(input1),
+        Box::new(input2),
+        Box::new(ctr_reader),
+        Box::new(scan),
+        Box::new(printer),
+        Box::new(printer_prior),
+    ];
+
+    let downtiled = Downtiler::downtile_heterogeneous(graph, 4);
+
+    // (1) One Select, with one context per hardware sub-tile of the state.
+    let selects: Vec<&Select> = downtiled
+        .iter()
+        .filter_map(|n| n.as_any().downcast_ref::<Select>())
+        .collect();
+    assert_eq!(selects.len(), 1, "Scan should lower into exactly one Select node");
+    assert_eq!(
+        selects[0].num_contexts, 2,
+        "an [8,4] state at hw=4 folds into 2 sub-tiles -> Select must get 2 contexts"
+    );
+
+    // (2) Trigger and ctr_max cardinalities are outer x tile_fold = 2,
+    // unchanged by the context design.
+    let counters: Vec<&Counter> = downtiled
+        .iter()
+        .filter_map(|n| n.as_any().downcast_ref::<Counter>())
+        .collect();
+    assert_eq!(counters.len(), 1, "visit_scan synthesizes exactly one trigger Counter");
+    assert_eq!(counters[0].max, 2, "trigger count must be outer(1) x tile_fold(2)");
+    let literals: Vec<&Literal> = downtiled
+        .iter()
+        .filter_map(|n| n.as_any().downcast_ref::<Literal>())
+        .collect();
+    assert_eq!(literals.len(), 1);
+    assert_eq!(literals[0].count, 2, "ctr_max deliveries must match the trigger count");
+
+    // (3) The input readers' downtiled out_shape appends the fold axes
+    // innermost: [3] ++ [col_fold=2, row_fold=1] -- a dense (step, sub)
+    // walk, which is what validates round-robin context assignment.
+    let readers: Vec<&AddressReader> = downtiled
+        .iter()
+        .filter_map(|n| n.as_any().downcast_ref::<AddressReader>())
+        .collect();
+    assert_eq!(readers.len(), 2);
+    for r in &readers {
+        assert_eq!(
+            r.out_shape_tiled,
+            vec![SymTileDim::Static(3), SymTileDim::Static(2), SymTileDim::Static(1)],
+            "fold axes must land inside (after) the scanned axis"
+        );
+    }
+
+    // Fold maps still come out as the usual pair.
+    let maps: Vec<&Map> = downtiled
+        .iter()
+        .filter_map(|n| n.as_any().downcast_ref::<Map>())
+        .collect();
+    assert_eq!(maps.len(), 2, "Scan with func1+func2 should lower into two Map nodes");
+
+    assert_no_panics(
+        "scan_with_multi_subtile_state_lowers_with_contexts_and_runs_in_df_sim",
+        move || {
+            run_example(
+                "scan_multi_subtile_downtiled",
+                downtiled,
+                RunOpts::default(),
+            );
+        },
+    );
+}
+
+/// A multi-sub-tile `Scan` where one fold operand is BROADCAST against the
+/// carried state -- the cascade's `[32,1]` rescale against a `[32,64]` O
+/// state, shrunk to `[4,1]` against `[4,8]` at hw=4 (S = 2, folding along
+/// the state's second axis). Exercises `Downtiler::adapt_scan_fold_operand`
+/// (design doc §6's "also needed for the cascade"): `visit_scan` must
+/// insert a `RepeatStatic(col_fold) + Flatten` pair so the operand's
+/// per-step sub-tile count matches the state's -- without it the fold
+/// `Map` zips 3 operand tiles against 6 state tiles and the loop deadlocks
+/// (the o-scan's "zipped 8 against 32" failure, in miniature).
+///
+/// Numeric proof that the repeated operand lands on the RIGHT sub-tiles is
+/// `flash_attention_multi_subtile_cascade_s8_computes_correct_numbers`
+/// (real arithmetic); this dispatcher stubs computation, so here the run
+/// proves the adapted counts drain.
+#[test]
+fn scan_with_broadcast_fold_operand_lowers_with_repeat_adapter_and_runs_in_df_sim() {
+    use crate::hwsim::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
+    use crate::hwsim::graph::nodes::{
+        AddressReader, Counter, Flatten, Literal, Node, Printer, RepeatStatic, Scan, Select,
+    };
+    use crate::hwsim::graph::tile::SymTileDim;
+    use crate::hwsim::passes::downtiler::Downtiler;
+    use crate::hwsim::scalar::Scalar;
+    use dam::channel::ChannelID;
+
+    // [4,8] logical state at hw=4: folds [1, 2] -> S = 2, along axis 1.
+    let state_tile = [SymTileDim::Static(4), SymTileDim::Static(8)];
+    // The broadcast operand: per-row [4,1], folds [1, 1] -> 1 sub-tile/step.
+    let operand_tile = [SymTileDim::Static(4), SymTileDim::Static(1)];
+    let ctr_max = 3usize;
+    let stream_shape = vec![SymTileDim::Static(ctr_max)];
+
+    let input1_out = ChannelID::new();
+    let ctr_out = ChannelID::new();
+    let scan_out = ChannelID::new();
+    let scan_out_prior = ChannelID::new();
+
+    let input1 = AddressReader::new_with_tile_size(
+        input1_out, 0, operand_tile.clone(),
+        stream_shape.clone(), stream_shape.clone(), stream_shape.clone(),
+        false, Scalar::FP32(0.0),
+    );
+    let ctr_reader = Literal::new_with_tile_size(
+        crate::hwsim::types::Tile::from_scalar(Scalar::U32(ctr_max as u32)),
+        ctr_out,
+        state_tile.clone(),
+    );
+
+    let mut scan = Scan::new_with_loop_fields(
+        input1_out,
+        ctr_out,
+        scan_out,
+        scan_out_prior,
+        TypelessFunction {
+            operations: vec![(
+                Operation::Mul(
+                    BaseOp::Variable(0, ValueType::Float),
+                    BaseOp::Variable(1, ValueType::Float),
+                ),
+                vec![0],
+            )],
+            n_inputs: 2,
+            n_outputs: 1,
+        },
+        Some(crate::hwsim::graph::nodes::SelectInit {
+            value: crate::hwsim::scalar::Scalar::FP32(0.0),
+            st: 1,
+            t_st: 0,
+        }),
+        ctr_max,
+        None,
+        None,
+        true,
+        Some(state_tile.clone()),
+    );
+    scan.meta.out_shape = Some(stream_shape.clone());
+
+    let printer = Printer::new_with_tile_size(scan_out, state_tile.clone());
+    let printer_prior = Printer::new_with_tile_size(scan_out_prior, state_tile.clone());
+
+    let graph: Vec<Box<dyn Node>> = vec![
+        Box::new(input1),
+        Box::new(ctr_reader),
+        Box::new(scan),
+        Box::new(printer),
+        Box::new(printer_prior),
+    ];
+
+    let downtiled = Downtiler::downtile_heterogeneous(graph, 4);
+
+    let selects: Vec<&Select> = downtiled
+        .iter()
+        .filter_map(|n| n.as_any().downcast_ref::<Select>())
+        .collect();
+    assert_eq!(selects.len(), 1);
+    assert_eq!(selects[0].num_contexts, 2, "a [4,8] state at hw=4 -> 2 contexts");
+
+    let counters: Vec<&Counter> = downtiled
+        .iter()
+        .filter_map(|n| n.as_any().downcast_ref::<Counter>())
+        .collect();
+    assert_eq!(counters.len(), 1);
+    assert_eq!(counters[0].max, 2, "trigger count = outer(1) x tile_fold(2)");
+
+    // THE point of this test: the broadcast operand got the
+    // RepeatStatic(2) + Flatten adaptation so each of its 3 tiles is
+    // dealt to both of the state's per-step sub-tiles.
+    let repeats: Vec<&RepeatStatic> = downtiled
+        .iter()
+        .filter_map(|n| n.as_any().downcast_ref::<RepeatStatic>())
+        .collect();
+    assert_eq!(
+        repeats.len(),
+        1,
+        "visit_scan must insert exactly one RepeatStatic for the broadcast fold operand"
+    );
+    assert_eq!(repeats[0].count, 2, "repeat count must be the state's fold along the broadcast axis");
+    let flattens: Vec<&Flatten> = downtiled
+        .iter()
+        .filter_map(|n| n.as_any().downcast_ref::<Flatten>())
+        .collect();
+    assert_eq!(flattens.len(), 1, "the RepeatStatic must be paired with a Flatten");
+
+    assert_no_panics(
+        "scan_with_broadcast_fold_operand_lowers_with_repeat_adapter_and_runs_in_df_sim",
+        move || {
+            run_example(
+                "scan_broadcast_fold_operand_downtiled",
+                downtiled,
+                RunOpts::default(),
+            );
+        },
+    );
+}
+
 fn scan_lowering_runs_in_df_sim(inclusive: bool, slug: &str) {
     use crate::hwsim::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
     use crate::hwsim::graph::nodes::{AddressReader, Filter, Literal, Map, Node, Printer, Scan, Select};

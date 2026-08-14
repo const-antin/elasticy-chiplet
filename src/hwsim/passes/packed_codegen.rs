@@ -190,10 +190,10 @@ fn emit_meta_union(meta: &MetaCfg) -> (String, bool) {
             format!("tagged Valid (tagged Tag_Filter FilterConfig {{ data_input_idx: {}, ctr_input_idx: {}, output_idx: {}, inclusive: {}, tc: {} }})",
                 bsv_u32(data_idx), bsv_u32(ctr_idx), bsv_i32(*output_idx), bsv_bool(inclusive), bsv_u32(tc as u32))
         }
-        MetaCfg::SelectMeta{trigger_input_idx, ctr_max_input_idx, feedback_input_idx, output_idx, init_value, init_st, init_t_st} => {
-            format!("tagged Valid (tagged Tag_Select SelectConfig {{ trigger_input_idx: {}, ctr_max_input_idx: {}, feedback_input_idx: {}, output_idx: {}, init_data: 16'h{:04x}, init_st: {}, init_t_st: {} }})",
+        MetaCfg::SelectMeta{trigger_input_idx, ctr_max_input_idx, feedback_input_idx, output_idx, init_value, init_st, init_t_st, num_contexts} => {
+            format!("tagged Valid (tagged Tag_Select SelectConfig {{ trigger_input_idx: {}, ctr_max_input_idx: {}, feedback_input_idx: {}, output_idx: {}, init_data: 16'h{:04x}, init_st: {}, init_t_st: {}, num_contexts: {} }})",
                 bsv_i32(*trigger_input_idx), bsv_i32(*ctr_max_input_idx), bsv_i32(*feedback_input_idx), bsv_i32(*output_idx),
-                init_value, bsv_u32(*init_st as u32), bsv_u32(*init_t_st as u32))
+                init_value, bsv_u32(*init_st as u32), bsv_u32(*init_t_st as u32), bsv_u32((*num_contexts).max(1) as u32))
         }
         MetaCfg::RotateMeta{input_idx, output_idx, reset_rank: _} => {
             let out_lst = bsv_list(&output_idx.iter().map(|o| bsv_u32(o.unwrap_or(0))).collect::<Vec<_>>());

@@ -3,6 +3,7 @@ pub mod data;
 #[cfg(test)]
 mod flash_attention_numeric_test;
 pub mod operators;
+mod scan_multi_subtile_numeric_test;
 
 pub use buffer::BufferNode;
 pub use operators::trace::dam_channel_index;

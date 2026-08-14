@@ -79,7 +79,7 @@ pub enum MetaCfg {
     /// see GH #9. `trigger_input_idx` is the SAME trigger stream that restarts
     /// `Counter` (see `MetaCfg::Counter`'s `input_idx`) -- step 0 of every
     /// invocation reads it, never `feedback_input_idx`.
-    SelectMeta  { trigger_input_idx: i32, ctr_max_input_idx: i32, feedback_input_idx: i32, output_idx: i32, init_value: u16, init_st: u8, init_t_st: u8 },
+    SelectMeta  { trigger_input_idx: i32, ctr_max_input_idx: i32, feedback_input_idx: i32, output_idx: i32, init_value: u16, init_st: u8, init_t_st: u8, num_contexts: u8 },
     RotateMeta  { input_idx: i32, output_idx: Vec<Option<u32>>, reset_rank: Option<u32> },
     StreamifyMeta { input_idx: i32, output_idx: i32 },
     ParallelizeMeta { input_idx: i32, output_idx: Vec<Option<u32>>, par_factor: u32, grid_rows: u32, grid_cols: u32 },
@@ -425,6 +425,7 @@ pub fn collect_meta_cfg_for_group(
             m.insert(id, MetaCfg::SelectMeta{
                 trigger_input_idx: ti, ctr_max_input_idx: ci, feedback_input_idx: fi, output_idx: oo,
                 init_value, init_st, init_t_st,
+                num_contexts: sel.num_contexts as u8,
             });
             continue;
         }

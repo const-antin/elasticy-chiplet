@@ -1236,6 +1236,95 @@ impl<'a> Downtiler<'a> {
         }
         return nodes;
     }
+
+    /// Broadcast-adapt one streamed operand of a `Scan`'s fold `Map`
+    /// against the carried state's tile shape (design doc §6, "also needed
+    /// for the cascade"): `visit_scan` builds its fold `Map`s directly, so
+    /// they never pass through `visit_map`'s
+    /// `handle_implicit_broadcast_map_elementwise` adapter -- yet exactly
+    /// the same mismatch arises. The state tile folds into
+    /// `fold(d0) * fold(d1)` hardware sub-tiles per step (arriving
+    /// d0-fold-major, d1-fold innermost -- `scale_shape` appends
+    /// `[fold(d0), fold(d1)]` in that order), while a broadcast operand
+    /// like a per-row `[R, 1]` rescale folds into fewer; zipping them raw
+    /// pairs sub-tiles by arrival order and computes garbage (this is the
+    /// "o-scan fold zipped 8 against 32" failure at `[32,64]`).
+    ///
+    /// Same `RepeatStatic(n) + Flatten` recipe as the `visit_map` adapter:
+    /// - `[R, 1]` against `[R, C]`: repeat each operand sub-tile
+    ///   `fold(C)` times consecutively (d1 folds are innermost, so
+    ///   consecutive repetition lands each copy on the right state
+    ///   sub-tile); `Flatten` on axis 1.
+    /// - `[1, C]` against `[R, C]`: repeat by `fold(R)`; `Flatten` axis 0.
+    /// - `[1, 1]` scalar: repeat by the full `fold(R) * fold(C)`.
+    ///
+    /// In-tile broadcast (e.g. a folded `[16,1]` sub-tile zipped against a
+    /// `[16,16]` one) stays the compute unit's own elementwise-broadcast
+    /// job, as everywhere else -- this only fixes the sub-tile
+    /// *multiplicity*. Returns the channel to feed the fold `Map` (the
+    /// operand itself when no adaptation is needed).
+    fn adapt_scan_fold_operand(
+        &mut self,
+        operand: ChannelID,
+        state_shape: &[SymTileDim; 2],
+        result: &mut Vec<Box<dyn Node>>,
+    ) -> ChannelID {
+        let Some(op_shape) = self.get_original_shape_of_input(operand) else {
+            return operand;
+        };
+        if op_shape == *state_shape {
+            return operand;
+        }
+        let fold = |dim: &SymTileDim| -> usize {
+            match dim {
+                SymTileDim::Static(v) => (*v + self.hardware_tile_size - 1) / self.hardware_tile_size,
+                SymTileDim::Dynamic(_) => 1,
+            }
+        };
+        let one = SymTileDim::Static(1);
+        let (n, flatten_axis) = if op_shape[1] == one
+            && state_shape[1] != one
+            && op_shape[0] == state_shape[0]
+        {
+            (fold(&state_shape[1]), 1usize)
+        } else if op_shape[0] == one
+            && state_shape[0] != one
+            && op_shape[1] == state_shape[1]
+        {
+            (fold(&state_shape[0]), 0usize)
+        } else if op_shape[0] == one && op_shape[1] == one {
+            (fold(&state_shape[0]) * fold(&state_shape[1]), 1usize)
+        } else {
+            panic!(
+                "Scan fold operand shape {:?} is not broadcastable against the \
+                 carried state's tile {:?}",
+                op_shape, state_shape
+            );
+        };
+        if n <= 1 {
+            // The state doesn't fold along the broadcast axis, so the
+            // sub-tile cardinalities already agree.
+            return operand;
+        }
+        let op_tile = Downtiler::crop_shape(&self.scale_shape(&op_shape));
+        let repeated = ChannelID::new();
+        let flattened = ChannelID::new();
+        result.push(Box::new(nodes::RepeatStatic::new_with_tile_size(
+            operand,
+            n,
+            repeated,
+            op_tile.clone(),
+        )));
+        result.push(Box::new(nodes::Flatten::new_with_tile_size(
+            repeated,
+            flattened,
+            vec![flatten_axis],
+            op_tile,
+        )));
+        // The adapted stream now matches the state's sub-tile multiplicity.
+        self.original_tile_sizes.insert(flattened, state_shape.clone());
+        flattened
+    }
 }
 
 impl<'a> NodeVisitor for Downtiler<'a> {
@@ -2494,16 +2583,43 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             tile_size.clone(),
         )));
 
+        // S independent control contexts, one per hardware sub-tile of the
+        // carried state (`docs/scan-multi-subtile-state-design.md` §6): the
+        // fold axes land *inside* the scanned axis, so sub-tiles arrive
+        // interleaved per step and each is an independent loop carry.
+        // Same fold arithmetic as `compute_scan_invocations`' tile-fold
+        // factor -- the two must agree, since each context consumes one
+        // trigger + one `ctr_max` per outer invocation and the totals are
+        // `outer x fold` on both sides.
+        let fold = |dim: &SymTileDim| -> usize {
+            match dim {
+                SymTileDim::Static(v) => (*v + self.hardware_tile_size - 1) / self.hardware_tile_size,
+                SymTileDim::Dynamic(_) => 1,
+            }
+        };
+        let num_contexts = (fold(&tile_size[0]) * fold(&tile_size[1])).max(1);
+        assert!(
+            num_contexts <= crate::hwsim::elasticy::params::MAX_SCAN_CONTEXTS,
+            "Scan state tile {:?} folds into {} hardware sub-tiles, exceeding \
+             MAX_SCAN_CONTEXTS = {} (Select's hardware context bound); shrink the \
+             state tile or raise the fabric parameter",
+            tile_size,
+            num_contexts,
+            crate::hwsim::elasticy::params::MAX_SCAN_CONTEXTS,
+        );
+
         let select_out = ChannelID::new();
         let feedback = ChannelID::new();
-        result.push(Box::new(nodes::Select::new_with_tile_size(
+        let mut select = nodes::Select::new_with_tile_size(
             node.loop_init.clone(),
             select_trigger,
             feedback,
             select_out,
             adapted_ctr,
             tile_size.clone(),
-        )));
+        );
+        select.num_contexts = num_contexts;
+        result.push(Box::new(select));
 
         // `select_out` ("prior" — the running value *before* this step's
         // fold) feeds both the fold itself and `output_prior` directly.
@@ -2523,9 +2639,15 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         // `st_from_input: 1` — the loop-carried state (`map_input`, index 0)
         // doesn't have meaningful stop tokens of its own; only the real
         // streamed operand (`adapted_input1`, index 1) should drive them.
+        // Each streamed operand is broadcast-adapted against the state's
+        // sub-tile fold first (see `adapt_scan_fold_operand`); the state
+        // side (`map_input` / `map1_out`) IS the reference multiplicity
+        // and never needs adapting.
+        let fold_input1 =
+            self.adapt_scan_fold_operand(adapted_input1, &tile_size, &mut result);
         let map1_out = ChannelID::new();
         result.push(Box::new(nodes::Map::new_with_st_from_input(
-            vec![map_input, adapted_input1],
+            vec![map_input, fold_input1],
             map1_out,
             node.scan_fn.clone(),
             tile_size.clone(),
@@ -2535,9 +2657,11 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         let loop_value = if let (Some(input2), Some(scan_fn2)) =
             (adapted_input2, node.scan_fn2.clone())
         {
+            let fold_input2 =
+                self.adapt_scan_fold_operand(input2, &tile_size, &mut result);
             let map2_out = ChannelID::new();
             result.push(Box::new(nodes::Map::new_with_tile_size(
-                vec![map1_out, input2],
+                vec![map1_out, fold_input2],
                 map2_out,
                 scan_fn2,
                 tile_size.clone(),

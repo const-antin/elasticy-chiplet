@@ -1571,6 +1571,7 @@ pub fn attach_prepack_df_simulation<'a>(
             df_nodes.push(json!({
                 "graph_node_id": id,
                 "operator": "Literal",
+                "count": lit.count,
                 "in_channels": [],
                 "out_channels": [o],
             }));
@@ -1582,7 +1583,11 @@ pub fn attach_prepack_df_simulation<'a>(
                 .map(|&scalar| tiled_reshape_pad_tile(Some(scalar)).data)
                 .unwrap_or(0u128);
             let snd = take_send(&mut slots, lit.output)?;
-            program_builder.add_child(SyntheticTileBurst::new(1, data, snd));
+            // `count` deliveries, not 1: a Literal feeding a Select's
+            // `ctr_max` port answers once per loop invocation (see
+            // `nodes::Literal::count`'s doc), and downtiling multiplies
+            // invocations by the state tile's fold.
+            program_builder.add_child(SyntheticTileBurst::new(lit.count.max(1), data, snd));
             continue;
         }
 
@@ -1595,6 +1600,7 @@ pub fn attach_prepack_df_simulation<'a>(
                 "graph_node_id": id,
                 "operator": "Select",
                 "has_init": s.init.is_some(),
+                "num_contexts": s.num_contexts,
                 "in_channels": [trig, ctrm, df],
                 "out_channels": [o],
             }));
@@ -1616,7 +1622,9 @@ pub fn attach_prepack_df_simulation<'a>(
             let rcv_ctr_max = take_recv(&mut slots, s.ctr_max)?;
             let rcv_feedback = take_recv(&mut slots, s.feedback_input)?;
             let snd = take_send(&mut slots, s.output)?;
-            program_builder.add_child(DfSelect::new(rcv_ctr_max, init, rcv_trigger, rcv_feedback, snd));
+            program_builder.add_child(DfSelect::new_with_contexts(
+                rcv_ctr_max, init, rcv_trigger, rcv_feedback, snd, s.num_contexts,
+            ));
             continue;
         }
 

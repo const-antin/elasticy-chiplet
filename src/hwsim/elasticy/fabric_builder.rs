@@ -312,6 +312,7 @@ pub fn meta_cfg_to_mu_config(cfg: &MetaCfg) -> ReconfigurableMetaUnitConfig {
             init_value,
             init_st,
             init_t_st,
+            num_contexts,
         } => {
             ReconfigurableMetaUnitConfig::Select(SelectConfig {
                 trigger_input_idx: *trigger_input_idx as usize,
@@ -321,6 +322,7 @@ pub fn meta_cfg_to_mu_config(cfg: &MetaCfg) -> ReconfigurableMetaUnitConfig {
                 init_value: *init_value,
                 init_st: *init_st,
                 init_t_st: *init_t_st,
+                num_contexts: *num_contexts,
             })
         }
         MetaCfg::RotateMeta { input_idx, output_idx, reset_rank: _ } => {

@@ -4298,6 +4298,15 @@ pub struct Select {
     /// of whichever invocation `trigger` marks as final, rather than
     /// waiting for `feedback` to signal it.
     pub ctr_max: EdgeID,
+    /// Number of independent control contexts -- one per hardware sub-tile
+    /// of the `Scan`'s carried state (`S = fold_r * fold_c` of the state
+    /// tile after downtiling). The downtiler delivers the state's sub-tiles
+    /// interleaved per scanned step, and each sub-tile is an independent
+    /// loop carry, so `Select` deals arriving messages to contexts
+    /// round-robin (`arrival_index mod S`). `1` (the default) for a state
+    /// that fits one hardware tile. Set by `Downtiler::visit_scan`; see
+    /// `docs/scan-multi-subtile-state-design.md` §6.
+    pub num_contexts: usize,
     pub id: usize,
     pub meta: NodeMeta,
     pub tile_size: Option<[SymTileDim; 2]>,
@@ -4317,6 +4326,7 @@ impl Select {
             feedback_input,
             output,
             ctr_max,
+            num_contexts: 1,
             id: next_id(),
             meta: NodeMeta::default(),
             tile_size: None,
@@ -4337,6 +4347,7 @@ impl Select {
             feedback_input,
             output,
             ctr_max,
+            num_contexts: 1,
             id: next_id(),
             meta: NodeMeta::default(),
             tile_size: Some(tile_size),

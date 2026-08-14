@@ -37,6 +37,45 @@
 //! discard its own extra fold and drain `feedback`'s one-time terminal
 //! `Message::End` before returning, or the upstream producer panics
 //! trying to enqueue into an already-dropped receiver.
+//!
+//! ## Multiple control contexts (`num_contexts` > 1)
+//!
+//! When a `Scan`'s carried state is larger than one hardware tile, the
+//! downtiler splits it into `S = fold_r * fold_c` independent sub-tile
+//! recurrences and delivers them interleaved per step:
+//! `step0: sub0..subS-1, step1: sub0..subS-1, ...` (the fold axes are
+//! appended *inside* the scanned axis). A single-context `Select` chains
+//! "whatever arrived last into whatever arrives next", which feeds
+//! sub-tile s's accumulator into sub-tile s+1's recurrence — every count
+//! stays right (so the graph drains and looks healthy) but the numbers
+//! are wrong. See `docs/scan-multi-subtile-state-design.md` §5-§6.
+//!
+//! The fix is S independent *control contexts* — just
+//! `(idx, ctr_max, is_last_invocation, pending_discard)` each; no tile
+//! data, since the loop-carried value only ever lives in flight on the
+//! feedback channel. Messages are dealt to contexts round-robin
+//! (`arrival_index mod S`), valid precisely because the arrival order is
+//! that dense `(step, sub)` walk. Consequences that all follow from the
+//! single global schedule (output position p belongs to context p mod S):
+//!
+//! * `trigger`/`ctr_max` are consumed at step-0 slots in schedule order,
+//!   which is exactly their arrival order — one per context per outer
+//!   invocation, same total cardinality as before (the downtiler's
+//!   `compute_scan_invocations` already multiplies in the tile fold).
+//! * `feedback` message k is the fold of output k, so its owner is
+//!   context k mod S — always equal to the context whose turn it is to
+//!   read feedback. Consumed strictly in FIFO order; a context in
+//!   `pending_discard` finds its own stale tile at the head.
+//! * Concurrent invocations MUST share a trip count (asserted): the
+//!   interleaved stream contract only makes sense if all S sub-loops of
+//!   one outer step advance in lockstep. Trip counts may still differ
+//!   across *sequential* rounds.
+//! * The globally-final trigger (the one followed by `Message::End`)
+//!   lands on the highest-indexed context active in the final round,
+//!   whose last real step is also the globally-last output — so
+//!   `Message::End` still rides on real, kept output data.
+//!
+//! `num_contexts == 1` reduces exactly to the original behaviour.
 use dam::{
     channel::{PeekResult, Receiver, Sender},
     context::Context,
@@ -47,7 +86,7 @@ use dam::{
 use crate::hwsim::hwsim_df::{
     data::{Message, TaggedTile, Tile},
     operators::helpers::{
-        advance_on_nothing, dequeue_ctr_max_tile, dequeue_trigger_and_check_is_last, enqueue_now, wait_until,
+        advance_on_nothing, dequeue_ctr_max_tile, enqueue_now, wait_until,
     },
 };
 
@@ -63,6 +102,10 @@ pub struct Select {
     trigger: Receiver<Message>,
     feedback: Receiver<Message>,
     output: Sender<Message>,
+    /// Number of independent control contexts -- one per hardware
+    /// sub-tile of the carried state (see module doc). `1` for a state
+    /// that fits one hardware tile.
+    num_contexts: usize,
 }
 
 impl Select {
@@ -73,12 +116,25 @@ impl Select {
         feedback: Receiver<Message>,
         output: Sender<Message>,
     ) -> Self {
+        Self::new_with_contexts(ctr_max, init, trigger, feedback, output, 1)
+    }
+
+    pub fn new_with_contexts(
+        ctr_max: Receiver<Message>,
+        init: TaggedTile,
+        trigger: Receiver<Message>,
+        feedback: Receiver<Message>,
+        output: Sender<Message>,
+        num_contexts: usize,
+    ) -> Self {
+        assert!(num_contexts >= 1, "Select: num_contexts must be at least 1");
         let s = Self {
             ctr_max,
             init,
             trigger,
             feedback,
             output,
+            num_contexts,
             context_info: ContextInfo::default(),
         };
         s.ctr_max.attach_receiver(&s);
@@ -144,62 +200,182 @@ impl Select {
             }
         }
     }
+
+    /// Like [`dequeue_trigger_and_check_is_last`], but non-panicking on
+    /// stream end: returns `None` when the next trigger message is the
+    /// channel's terminal `Message::End` (left un-consumed, matching the
+    /// existing convention) or the channel is closed -- i.e. there are no
+    /// more invocations for the context asking. `Some(is_last)` otherwise.
+    fn try_dequeue_trigger_and_check_is_last(&self) -> Option<bool> {
+        loop {
+            match self.trigger.peek() {
+                PeekResult::Something(el) => {
+                    if matches!(el.data, Message::End) {
+                        return None;
+                    }
+                    wait_until(&self.time, el.time);
+                    let m = self.trigger.dequeue(&self.time).unwrap().data;
+                    match m {
+                        Message::Tile(_) => break,
+                        other => panic!("Select: trigger channel: expected Tile, got {other:?}"),
+                    }
+                }
+                PeekResult::Nothing(pt) => advance_on_nothing(&self.time, pt),
+                PeekResult::Closed => return None,
+            }
+        }
+        loop {
+            match self.trigger.peek() {
+                PeekResult::Something(el) => return Some(matches!(el.data, Message::End)),
+                PeekResult::Nothing(pt) => advance_on_nothing(&self.time, pt),
+                PeekResult::Closed => return Some(true),
+            }
+        }
+    }
+}
+
+/// Per-context control state (see module doc: ~4 fields per hardware
+/// sub-tile of the carried state, no tile data whatsoever).
+#[derive(Clone, Copy, Debug)]
+struct CtxState {
+    /// `0` = next real action is step 0 (joint trigger+ctr_max read plus
+    /// init emission); `1..ctr_max-1` = real steps read from `feedback`.
+    idx: usize,
+    /// This invocation's trip count, captured at its step 0.
+    ctr_max: usize,
+    /// Whether this invocation's trigger was the globally-final one.
+    is_last_invocation: bool,
+    /// One stale feedback tile (the extra fold the previous invocation
+    /// left behind) still needs discarding before this context's next
+    /// step 0 -- or before the trailing drain, if no next step 0 comes.
+    pending_discard: bool,
+    /// This context saw the trigger stream end at its step-0 slot (or
+    /// emitted the global `Message::End` itself): it never fires again.
+    retired: bool,
 }
 
 impl Context for Select {
     fn init(&mut self) {}
 
+    /// Round-robin schedule over `num_contexts` control contexts (module
+    /// doc): output position p belongs to context p mod S, so each visit
+    /// to a context performs exactly one of its steps. `S == 1` walks the
+    /// identical sequence the original single-loop implementation did.
     fn run(&mut self) {
-        loop {
-            let is_last_invocation = dequeue_trigger_and_check_is_last(&self.time, &self.trigger);
-            // Delivered up front, before any of this invocation's real
-            // steps run -- see module doc. Can differ invocation to
-            // invocation; that's the whole point.
-            let ctr_max = dequeue_ctr_max_tile(&self.time, &self.ctr_max);
-            assert!(ctr_max > 0, "Select: ctr_max must be at least 1, got 0");
+        let s = self.num_contexts;
+        let mut ctxs = vec![
+            CtxState {
+                idx: 0,
+                ctr_max: 0,
+                is_last_invocation: false,
+                pending_discard: false,
+                retired: false,
+            };
+            s
+        ];
 
-            // Step 0: always the config-baked init, never `feedback`.
-            enqueue_now(&self.time, &self.output, Message::Tile(self.init));
-            self.time.incr_cycles(1);
-
-            if ctr_max == 1 {
-                // Step 0 is also the real last step of this invocation.
-                if is_last_invocation {
-                    enqueue_now(&self.time, &self.output, Message::End);
-                    self.time.incr_cycles(1);
-                    self.discard_one_feedback();
-                    self.drain_feedback_end();
-                    return;
-                }
-                self.discard_one_feedback();
+        let mut c = 0usize; // context whose schedule slot this is
+        while !ctxs.iter().all(|x| x.retired) {
+            if ctxs[c].retired {
+                c = (c + 1) % s;
                 continue;
             }
 
-            // Steps 1..ctr_max-1: forward feedback's data/st/t_st
-            // verbatim -- feedback's own "is this the end" doesn't mean
-            // anything on its own; only `is_last_invocation` (captured
-            // above, before this loop) decides whether the real last
-            // step here also closes the stream.
-            let mut ended = false;
-            for i in 1..ctr_max {
+            if ctxs[c].idx == 0 {
+                // This context's previous invocation (if any) left one
+                // stale fold in the feedback FIFO; by the schedule it is
+                // at the head exactly now -- discard before reading the
+                // next trigger (and before discovering there is none).
+                if ctxs[c].pending_discard {
+                    self.discard_one_feedback();
+                    ctxs[c].pending_discard = false;
+                }
+                match self.try_dequeue_trigger_and_check_is_last() {
+                    None => {
+                        // No more invocations for anyone; this context
+                        // is done (its discard, if any, just happened).
+                        ctxs[c].retired = true;
+                    }
+                    Some(is_last_invocation) => {
+                        let ctr_max = dequeue_ctr_max_tile(&self.time, &self.ctr_max);
+                        assert!(ctr_max > 0, "Select: ctr_max must be at least 1, got 0");
+                        // Concurrent invocations must advance in lockstep
+                        // -- the interleaved (step, sub) stream contract
+                        // is meaningless otherwise (module doc).
+                        for (o, other) in ctxs.iter().enumerate() {
+                            if o != c && !other.retired && other.idx > 0 {
+                                assert_eq!(
+                                    other.ctr_max, ctr_max,
+                                    "Select: concurrent invocations with different trip counts \
+                                     (context {c} got ctr_max={ctr_max}, context {o} is mid-loop \
+                                     with ctr_max={}); the interleaved sub-tile stream cannot \
+                                     express this",
+                                    other.ctr_max
+                                );
+                            }
+                        }
+
+                        // Step 0: always the config-baked init, never
+                        // `feedback`.
+                        enqueue_now(&self.time, &self.output, Message::Tile(self.init));
+                        self.time.incr_cycles(1);
+
+                        if ctr_max == 1 {
+                            // Step 0 is also this invocation's real last step.
+                            ctxs[c].pending_discard = true;
+                            if is_last_invocation {
+                                enqueue_now(&self.time, &self.output, Message::End);
+                                self.time.incr_cycles(1);
+                                ctxs[c].retired = true;
+                            }
+                        } else {
+                            ctxs[c].idx = 1;
+                            ctxs[c].ctr_max = ctr_max;
+                            ctxs[c].is_last_invocation = is_last_invocation;
+                        }
+                    }
+                }
+            } else {
+                // Steps 1..ctr_max-1: forward feedback's data/st/t_st
+                // verbatim. By the schedule, the FIFO head is this
+                // context's own previous fold (feedback message k is the
+                // fold of output k, owner k mod S -- see module doc).
                 let t = self.next_feedback_tile();
                 enqueue_now(&self.time, &self.output, Message::Tile(t));
                 self.time.incr_cycles(1);
 
-                if i == ctr_max - 1 && is_last_invocation {
-                    enqueue_now(&self.time, &self.output, Message::End);
-                    self.time.incr_cycles(1);
-                    ended = true;
-                    break;
+                if ctxs[c].idx + 1 == ctxs[c].ctr_max {
+                    ctxs[c].idx = 0;
+                    ctxs[c].pending_discard = true;
+                    if ctxs[c].is_last_invocation {
+                        // Globally-last output (module doc: the final
+                        // trigger lands on the highest-indexed context
+                        // active in the last round, and concurrent trip
+                        // counts are equal, so nothing emits after this).
+                        enqueue_now(&self.time, &self.output, Message::End);
+                        self.time.incr_cycles(1);
+                        ctxs[c].retired = true;
+                    }
+                } else {
+                    ctxs[c].idx += 1;
                 }
             }
 
-            self.discard_one_feedback();
-            if ended {
-                self.drain_feedback_end();
-                return;
+            c = (c + 1) % s;
+        }
+
+        // Every context's final invocation still left one stale fold in
+        // the feedback FIFO (in FIFO order = order of the contexts' last
+        // outputs); discard them all, then drain feedback's one terminal
+        // `Message::End` (see `discard_one_feedback`'s doc for why even
+        // the final invocation has one).
+        for ctx in ctxs.iter_mut() {
+            if ctx.pending_discard {
+                self.discard_one_feedback();
+                ctx.pending_discard = false;
             }
         }
+        self.drain_feedback_end();
     }
 }
 
@@ -448,5 +624,163 @@ mod tests {
             }
         }
         assert!(matches!(v[6], Message::End));
+    }
+
+    /// Runs a `Select` with `num_contexts` contexts against fully scripted
+    /// streams and returns the collected output payloads (with the trailing
+    /// `End` asserted and stripped). `feedback` must contain exactly
+    /// `sum(ctr_max per invocation)` tiles -- one fold per output, the
+    /// last one of each context's final invocation being the stale tile
+    /// that gets discarded.
+    fn run_select_with_contexts(
+        num_contexts: usize,
+        n_triggers: usize,
+        ctr_maxes: Vec<usize>,
+        feedback: Vec<u128>,
+        init_val: u128,
+    ) -> Vec<u128> {
+        let mut pb = ProgramBuilder::default();
+        let (s_ctr, r_ctr) = pb.unbounded();
+        let (s_trig, r_trig) = pb.unbounded();
+        let (s_fb, r_fb) = pb.unbounded();
+        let (s_out, r_out) = pb.unbounded();
+
+        pb.add_child(GeneratorContext::new(move || ctr_max_stream(ctr_maxes), s_ctr));
+        pb.add_child(GeneratorContext::new(move || triggers_then_end(n_triggers), s_trig));
+        pb.add_child(GeneratorContext::new(
+            move || data_then_end(feedback.into_iter().map(tile_msg).collect()),
+            s_fb,
+        ));
+
+        let got = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        pb.add_child(Collector::new(r_out, got.clone()));
+        let init = TaggedTile { tile: Tile { data: init_val }, st: 0, t_st: 0 };
+        pb.add_child(Select::new_with_contexts(r_ctr, init, r_trig, r_fb, s_out, num_contexts));
+
+        let initialized = pb
+            .initialize(InitializationOptionsBuilder::default().build().unwrap())
+            .unwrap();
+        let _ = initialized.run(RunOptions::default());
+
+        let v = got.lock().unwrap().clone();
+        assert!(
+            matches!(v.last(), Some(Message::End)),
+            "expected trailing End, got {v:?}"
+        );
+        v[..v.len() - 1]
+            .iter()
+            .map(|m| match m {
+                Message::Tile(t) => t.tile.data,
+                other => panic!("expected Tile, got {other:?}"),
+            })
+            .collect()
+    }
+
+    /// S=2 contexts, one invocation each (2 triggers), ctr_max=3, single
+    /// round. Schedule: output position p belongs to context p mod 2, and
+    /// feedback tile k is the fold of output k -- so the expected output
+    /// is `[init, init, fb0, fb1, fb2, fb3]` with `fb4`/`fb5` (each
+    /// context's stale final fold) discarded at the trailing drain. The
+    /// old single-context chaining would instead have produced
+    /// `[init, fb0, fb1, init, fb3, fb4]` -- mixing the two sub-tiles'
+    /// recurrences -- which is exactly the §5 bug this distinguishes.
+    #[test]
+    fn select_two_contexts_interleave_round_robin() {
+        let out = run_select_with_contexts(
+            2,
+            2,
+            vec![3, 3],
+            vec![10, 20, 30, 40, 998, 999],
+            100,
+        );
+        assert_eq!(out, vec![100, 100, 10, 20, 30, 40]);
+    }
+
+    /// S=2 contexts, TWO rounds each (4 triggers), ctr_max=2: exercises the
+    /// mid-schedule stale-tile discard (each context discards its previous
+    /// invocation's extra fold at its own next step-0 slot, in FIFO order)
+    /// rather than only the trailing drain. fb2/fb3 (round-0 stales) and
+    /// fb6/fb7 (round-1 stales) must be discarded; fb4/fb5 forwarded.
+    #[test]
+    fn select_two_contexts_discard_stale_folds_between_rounds() {
+        let out = run_select_with_contexts(
+            2,
+            4,
+            vec![2, 2, 2, 2],
+            vec![0, 1, 902, 903, 4, 5, 906, 907],
+            100,
+        );
+        assert_eq!(out, vec![100, 100, 0, 1, 100, 100, 4, 5]);
+    }
+
+    /// S=2, ctr_max=1: every step 0 is also a real last step; both
+    /// contexts' single folds are stale and discarded at the drain, and
+    /// the global End rides on the second context's (only) output.
+    #[test]
+    fn select_two_contexts_singleton_invocations() {
+        let out = run_select_with_contexts(2, 2, vec![1, 1], vec![901, 902], 42);
+        assert_eq!(out, vec![42, 42]);
+    }
+
+    /// S=3 with a trigger count that is NOT a multiple of S (4 triggers):
+    /// the final round only activates context 0 (contexts 1 and 2 discover
+    /// the trigger stream ended at their step-0 slots and retire after
+    /// discarding their round-0 stales). Feedback layout, ctr_max=2:
+    /// fb0..fb2 = round-0 step-1 forwards; fb3/fb4/fb5 = round-0 stales of
+    /// ctx1/ctx2 (discarded mid-schedule)... -- laid out positionally:
+    /// fold of output k is fb k. Outputs: p0..p2 = inits (r0), p3..p5 =
+    /// forwards fb0..fb2, p6 = ctx0 r1 init (after discarding fb3), p7 =
+    /// ctx0 r1 forward of fb6 (ctx1/ctx2 discarded fb4/fb5 when retiring),
+    /// then End; fb7 = ctx0's final stale, trailing-drained.
+    #[test]
+    fn select_contexts_handle_trigger_count_not_multiple_of_contexts() {
+        let out = run_select_with_contexts(
+            3,
+            4,
+            vec![2, 2, 2, 2],
+            vec![10, 20, 30, 940, 950, 960, 70, 980],
+            7,
+        );
+        assert_eq!(out, vec![7, 7, 7, 10, 20, 30, 7, 70]);
+    }
+
+    /// Concurrent invocations with DIFFERENT trip counts are a contract
+    /// violation (the interleaved sub-tile stream cannot express them) and
+    /// must panic loudly rather than silently desync.
+    #[test]
+    fn select_contexts_panic_on_concurrent_trip_count_mismatch() {
+        let panicked = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let panicked2 = panicked.clone();
+        let prev_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if info.to_string().contains("concurrent invocations with different trip counts") {
+                panicked2.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }));
+        // ctx0 gets ctr_max=3, ctx1 gets ctr_max=2 while ctx0 is mid-loop.
+        let mut pb = ProgramBuilder::default();
+        let (s_ctr, r_ctr) = pb.unbounded();
+        let (s_trig, r_trig) = pb.unbounded();
+        let (s_fb, r_fb) = pb.unbounded();
+        let (s_out, r_out) = pb.unbounded();
+        pb.add_child(GeneratorContext::new(move || ctr_max_stream(vec![3, 2]), s_ctr));
+        pb.add_child(GeneratorContext::new(move || triggers_then_end(2), s_trig));
+        pb.add_child(GeneratorContext::new(
+            move || data_then_end(vec![tile_msg(1), tile_msg(2), tile_msg(3), tile_msg(4), tile_msg(5)]),
+            s_fb,
+        ));
+        let got = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        pb.add_child(Collector::new(r_out, got.clone()));
+        let init = TaggedTile { tile: Tile { data: 0 }, st: 0, t_st: 0 };
+        pb.add_child(Select::new_with_contexts(r_ctr, init, r_trig, r_fb, s_out, 2));
+        let initialized = pb
+            .initialize(InitializationOptionsBuilder::default().build().unwrap())
+            .unwrap();
+        let _ = initialized.run(RunOptions::default());
+        std::panic::set_hook(prev_hook);
+        assert!(
+            panicked.load(std::sync::atomic::Ordering::SeqCst),
+            "expected the concurrent trip-count mismatch assertion to fire"
+        );
     }
 }

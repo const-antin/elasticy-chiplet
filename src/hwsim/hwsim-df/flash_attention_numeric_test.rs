@@ -50,7 +50,7 @@ use dam::{
 use crate::hwsim::hwsim_df::{
     data::{Message, TaggedTile, Tile},
     operators::{
-        BinaryMap, Broadcast, Select, TakeLast, UnaryMap,
+        BinaryMap, Broadcast, RepeatStatic, Select, TakeLast, UnaryMap,
     },
 };
 
@@ -416,4 +416,276 @@ fn flash_attention_line9_cascade_with_scans_own_filter_gives_wrong_answer() {
          If this assertion fails, the hypothesized `visit_scan` bug does NOT reproduce here and \
          the doc comment's claim needs re-examining."
     );
+}
+
+/// The MULTI-hardware-sub-tile cascade oracle (design doc §6's "how to
+/// validate it"): the same line-9 cascade as
+/// [`flash_attention_line9_cascade_computes_correct_numbers`], but with the
+/// carried state spanning multiple hardware sub-tiles -- the regime of the
+/// chaining bug. Models a `[32,64]` O state at a 16-elem hardware tile:
+///
+/// * `R = 2` row-fold groups (independent softmax row blocks) and
+///   `C = 4` column-fold groups, so the O scan carries `S = R*C = 8`
+///   sub-tiles per step (8 `Select` contexts);
+/// * the m and l scans carry `[32,1]`-shaped state -> `R = 2` sub-tiles
+///   per step (2 contexts each);
+/// * `rescale`/`exp_term` are per-`(step, r)` streams that must be
+///   repeated `C = 4x` consecutively to zip against the O scan's
+///   `(step, r, c)` stream -- the exact `RepeatStatic` broadcast
+///   adaptation `Downtiler::adapt_scan_fold_operand` inserts (the
+///   "o-scan fold zipped 8 against 32" failure, hand-wired here with the
+///   real `RepeatStatic` operator).
+///
+/// Streams use the downtiler's real post-fold layout: fold axes appended
+/// inside the scanned axis, d0(row)-fold outer / d1(col)-fold inner, i.e.
+/// per step j: `(r0,c0) (r0,c1) .. (r0,c3) (r1,c0) .. (r1,c3)`.
+///
+/// Sub-tiles are scalar stand-ins (one f32 per sub-tile, as everywhere in
+/// this file) -- enough to detect any cross-context chaining or repeat
+/// misalignment numerically. Reference is the independent closed-form
+/// softmax per row group, NOT the incremental recurrence being tested.
+#[test]
+fn flash_attention_multi_subtile_cascade_s8_computes_correct_numbers() {
+    const R: usize = 2;
+    const C: usize = 4;
+    const S: usize = R * C;
+    const TC: usize = 3;
+
+    // Per-row-group scores s[r][j]: chosen so the two row groups' running
+    // maxima evolve differently (r0 peaks mid-sequence, r1 at the end).
+    let s_vals: [[f32; TC]; R] = [[1.0, 3.0, 2.0], [2.0, 0.0, 4.0]];
+    // Per-(step, col-group) values v[j][c], all distinct.
+    let v_vals: [[f32; C]; TC] = [
+        [2.0, 1.0, 0.5, 4.0],
+        [1.0, 3.0, 2.0, 0.25],
+        [0.5, 2.0, 1.0, 3.0],
+    ];
+
+    let mut pb = ProgramBuilder::default();
+
+    // Per-scan triggers and ctr_max: one per (outer invocation x context),
+    // exactly what `compute_scan_invocations` produces (outer = 1 here).
+    let (s_trig_m, r_trig_m) = pb.unbounded();
+    let (s_trig_l, r_trig_l) = pb.unbounded();
+    let (s_trig_o, r_trig_o) = pb.unbounded();
+    pb.add_child(GeneratorContext::new(move || triggers_then_end(R), s_trig_m));
+    pb.add_child(GeneratorContext::new(move || triggers_then_end(R), s_trig_l));
+    pb.add_child(GeneratorContext::new(move || triggers_then_end(S), s_trig_o));
+    let (s_ctr_m, r_ctr_m) = pb.unbounded();
+    let (s_ctr_l, r_ctr_l) = pb.unbounded();
+    let (s_ctr_o, r_ctr_o) = pb.unbounded();
+    pb.add_child(GeneratorContext::new(move || ctr_max_stream(vec![TC; R]), s_ctr_m));
+    pb.add_child(GeneratorContext::new(move || ctr_max_stream(vec![TC; R]), s_ctr_l));
+    pb.add_child(GeneratorContext::new(move || ctr_max_stream(vec![TC; S]), s_ctr_o));
+
+    // s stream, (step, r) interleaved: s[0][0] s[1][0] s[0][1] s[1][1] ...
+    let s_interleaved: Vec<f32> = (0..TC).flat_map(|j| (0..R).map(move |r| s_vals[r][j])).collect();
+    let (s_s, r_s) = pb.unbounded();
+    let (s_s_fold, r_s_fold) = pb.unbounded();
+    let (s_s_expterm, r_s_expterm) = pb.unbounded();
+    pb.add_child(GeneratorContext::new(
+        move || data_then_end(s_interleaved.iter().map(|&v| tile_f32(v)).collect()),
+        s_s,
+    ));
+    pb.add_child(Broadcast::new(vec![true, true], r_s, vec![s_s_fold, s_s_expterm]));
+
+    // v operand stream for pv, already in the O scan's (step, r, c) layout.
+    let v_interleaved: Vec<f32> = (0..TC)
+        .flat_map(|j| (0..R).flat_map(move |_r| (0..C).map(move |c| v_vals[j][c])))
+        .collect();
+    let (s_v, r_v) = pb.unbounded();
+    pb.add_child(GeneratorContext::new(
+        move || data_then_end(v_interleaved.iter().map(|&v| tile_f32(v)).collect()),
+        s_v,
+    ));
+
+    // Scan A (m, R=2 contexts): m_j^r = max(m_{j-1}^r, s_j^r).
+    let (s_feedback_m, r_feedback_m) = pb.unbounded();
+    let (s_output_m, r_output_m) = pb.unbounded();
+    pb.add_child(Select::new_with_contexts(
+        r_ctr_m,
+        TaggedTile { tile: from_f32(f32::NEG_INFINITY), st: 1, t_st: 0 },
+        r_trig_m,
+        r_feedback_m,
+        s_output_m,
+        R,
+    ));
+    let (s_map_input_m, r_map_input_m) = pb.unbounded();
+    let (s_m_prior, r_m_prior) = pb.unbounded();
+    pb.add_child(Broadcast::new(vec![true, true], r_output_m, vec![s_map_input_m, s_m_prior]));
+    let (s_loop_value_m, r_loop_value_m) = pb.unbounded();
+    pb.add_child(BinaryMap::new_with_st_from_input(max_fn, None, Some(1), r_map_input_m, r_s_fold, s_loop_value_m));
+    let (s_m_next, r_m_next) = pb.unbounded();
+    pb.add_child(Broadcast::new(vec![true, true], r_loop_value_m, vec![s_feedback_m, s_m_next]));
+
+    let (s_m_next_rescale, r_m_next_rescale) = pb.unbounded();
+    let (s_m_next_expterm, r_m_next_expterm) = pb.unbounded();
+    let (s_m_next_tap, r_m_next_tap) = pb.unbounded();
+    pb.add_child(Broadcast::new(
+        vec![true, true, true],
+        r_m_next,
+        vec![s_m_next_rescale, s_m_next_expterm, s_m_next_tap],
+    ));
+
+    // rescale_j^r = exp(m_prior - m_next); exp_term_j^r = exp(s - m_next).
+    let (s_rescale_sub, r_rescale_sub) = pb.unbounded();
+    pb.add_child(BinaryMap::new_with_st_from_input(sub_fn, None, Some(1), r_m_prior, r_m_next_rescale, s_rescale_sub));
+    let (s_rescale, r_rescale) = pb.unbounded();
+    pb.add_child(UnaryMap::new(exp_fn, r_rescale_sub, s_rescale));
+    let (s_rescale_l, r_rescale_l) = pb.unbounded();
+    let (s_rescale_o_raw, r_rescale_o_raw) = pb.unbounded();
+    pb.add_child(Broadcast::new(vec![true, true], r_rescale, vec![s_rescale_l, s_rescale_o_raw]));
+
+    let (s_expterm_sub, r_expterm_sub) = pb.unbounded();
+    pb.add_child(BinaryMap::new_with_st_from_input(sub_fn, None, Some(1), r_s_expterm, r_m_next_expterm, s_expterm_sub));
+    let (s_expterm, r_expterm) = pb.unbounded();
+    pb.add_child(UnaryMap::new(exp_fn, r_expterm_sub, s_expterm));
+    let (s_expterm_l, r_expterm_l) = pb.unbounded();
+    let (s_expterm_pv_raw, r_expterm_pv_raw) = pb.unbounded();
+    pb.add_child(Broadcast::new(vec![true, true], r_expterm, vec![s_expterm_l, s_expterm_pv_raw]));
+
+    // THE broadcast adaptation under test: the per-(step, r) streams are
+    // repeated C times consecutively to match the O scan's (step, r, c)
+    // sub-tile layout (col folds innermost => consecutive repetition).
+    let (s_rescale_o, r_rescale_o) = pb.unbounded();
+    pb.add_child(RepeatStatic::new(C as u8, r_rescale_o_raw, s_rescale_o));
+    let (s_expterm_pv, r_expterm_pv) = pb.unbounded();
+    pb.add_child(RepeatStatic::new(C as u8, r_expterm_pv_raw, s_expterm_pv));
+
+    // pv_j^{rc} = exp_term_j^r * v_j^c (v side's clean st is canonical --
+    // RepeatStatic rewrites its output's st for its own stop-rank
+    // bookkeeping, which this scalar-stand-in test doesn't model).
+    let (s_pv, r_pv) = pb.unbounded();
+    pb.add_child(BinaryMap::new_with_st_from_input(mul_fn, None, Some(1), r_expterm_pv, r_v, s_pv));
+
+    // Scan B (l, R=2 contexts): l_j^r = l_{j-1}^r * rescale_j^r + exp_term_j^r.
+    let (s_feedback_l, r_feedback_l) = pb.unbounded();
+    let (s_output_l, r_output_l) = pb.unbounded();
+    pb.add_child(Select::new_with_contexts(
+        r_ctr_l,
+        TaggedTile { tile: from_f32(0.0), st: 1, t_st: 0 },
+        r_trig_l,
+        r_feedback_l,
+        s_output_l,
+        R,
+    ));
+    let (s_fold_l1, r_fold_l1) = pb.unbounded();
+    pb.add_child(BinaryMap::new_with_st_from_input(mul_fn, None, Some(1), r_output_l, r_rescale_l, s_fold_l1));
+    let (s_loop_value_l, r_loop_value_l) = pb.unbounded();
+    pb.add_child(BinaryMap::new(add_fn, None, r_fold_l1, r_expterm_l, s_loop_value_l));
+    let (s_l_next, r_l_next) = pb.unbounded();
+    pb.add_child(Broadcast::new(vec![true, true], r_loop_value_l, vec![s_feedback_l, s_l_next]));
+
+    // Scan C (O, S=8 contexts): O_j^{rc} = O_{j-1}^{rc} * rescale_j^r + pv_j^{rc}.
+    let (s_feedback_o, r_feedback_o) = pb.unbounded();
+    let (s_output_o, r_output_o) = pb.unbounded();
+    pb.add_child(Select::new_with_contexts(
+        r_ctr_o,
+        TaggedTile { tile: from_f32(0.0), st: 1, t_st: 0 },
+        r_trig_o,
+        r_feedback_o,
+        s_output_o,
+        S,
+    ));
+    let (s_fold_o1, r_fold_o1) = pb.unbounded();
+    pb.add_child(BinaryMap::new_with_st_from_input(mul_fn, None, Some(0), r_output_o, r_rescale_o, s_fold_o1));
+    let (s_loop_value_o, r_loop_value_o) = pb.unbounded();
+    pb.add_child(BinaryMap::new_with_st_from_input(add_fn, None, Some(1), r_fold_o1, r_pv, s_loop_value_o));
+    let (s_o_next, r_o_next) = pb.unbounded();
+    pb.add_child(Broadcast::new(vec![true, true], r_loop_value_o, vec![s_feedback_o, s_o_next]));
+
+    // Collect the full m/l/O "next" streams -- asserting every step of
+    // every context, not just the finals, so any mis-interleaving shows up
+    // at the earliest step it corrupts.
+    let got_m = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let got_l = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let got_o = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    pb.add_child(Collector::new(r_m_next_tap, got_m.clone()));
+    pb.add_child(Collector::new(r_l_next, got_l.clone()));
+    pb.add_child(Collector::new(r_o_next, got_o.clone()));
+
+    let initialized = pb.initialize(InitializationOptionsBuilder::default().build().unwrap()).unwrap();
+    let _ = initialized.run(RunOptions::default());
+
+    let unpack = |v: Vec<Message>, want_len: usize, what: &str| -> Vec<f32> {
+        assert!(matches!(v.last(), Some(Message::End)), "{what}: expected trailing End, got {v:?}");
+        let vals: Vec<f32> = v[..v.len() - 1]
+            .iter()
+            .map(|m| match m {
+                Message::Tile(t) => to_f32(t.tile),
+                other => panic!("{what}: expected Tile, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(vals.len(), want_len, "{what}: wrong count: {vals:?}");
+        vals
+    };
+    let m_next = unpack(got_m.lock().unwrap().clone(), TC * R, "m_next");
+    let l_next = unpack(got_l.lock().unwrap().clone(), TC * R, "l_next");
+    let o_next = unpack(got_o.lock().unwrap().clone(), TC * S, "o_next");
+
+    // Independent reference: per row group, closed-form softmax.
+    let m_ref: Vec<f32> = (0..R)
+        .map(|r| s_vals[r].iter().cloned().fold(f32::NEG_INFINITY, f32::max))
+        .collect();
+    let w_ref: Vec<Vec<f32>> = (0..R)
+        .map(|r| s_vals[r].iter().map(|&s| (s - m_ref[r]).exp()).collect())
+        .collect();
+
+    // m_next[(j, r)] must be r's own inclusive running max at step j.
+    for j in 0..TC {
+        for r in 0..R {
+            let got = m_next[j * R + r];
+            let want = s_vals[r][..=j].iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+            assert!(
+                (got - want).abs() < 1e-5,
+                "m_next[step {j}, r{r}] = {got}, want {want}; full: {m_next:?}"
+            );
+        }
+    }
+
+    // Every l step: l_j^r = sum_{k<=j} exp(s_k^r - m_j^r) (the online
+    // softmax partial denominator, derived in closed form per step).
+    for j in 0..TC {
+        for r in 0..R {
+            let m_j = s_vals[r][..=j].iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+            let want: f32 = s_vals[r][..=j].iter().map(|&s| (s - m_j).exp()).sum();
+            let got = l_next[j * R + r];
+            assert!(
+                (got - want).abs() < 1e-4,
+                "l_next[step {j}, r{r}] = {got}, want {want}; full: {l_next:?}"
+            );
+        }
+    }
+
+    // Every O step: O_j^{rc} = sum_{k<=j} exp(s_k^r - m_j^r) * v_k^c.
+    for j in 0..TC {
+        for r in 0..R {
+            let m_j = s_vals[r][..=j].iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+            for c in 0..C {
+                let want: f32 = (0..=j).map(|k| (s_vals[r][k] - m_j).exp() * v_vals[k][c]).sum();
+                let got = o_next[j * S + r * C + c];
+                assert!(
+                    (got - want).abs() < 1e-4,
+                    "o_next[step {j}, r{r}, c{c}] = {got}, want {want}; full: {o_next:?}"
+                );
+            }
+        }
+    }
+
+    // Final attention output per (r, c) against the independent
+    // closed-form softmax (the actual deliverable of the cascade).
+    for r in 0..R {
+        let l_final = l_next[(TC - 1) * R + r];
+        for c in 0..C {
+            let o_final = o_next[(TC - 1) * S + r * C + c];
+            let got = o_final / l_final;
+            let l_ref: f32 = w_ref[r].iter().sum();
+            let o_ref: f32 = w_ref[r].iter().zip(v_vals.iter()).map(|(&w, v)| w * v[c]).sum();
+            let want = o_ref / l_ref;
+            assert!(
+                (got - want).abs() < 1e-4,
+                "attention_output[r{r}, c{c}] = {got}, want {want}"
+            );
+        }
+    }
 }
