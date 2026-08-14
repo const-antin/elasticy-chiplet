@@ -661,7 +661,14 @@ pub enum IOCfg {
     /// `ARLinear` variant. `value` is the raw (not bf16-encoded) low-16-bit
     /// payload -- matches how `Select.bsv` reads `ctr_max` via
     /// `unpack(truncate(...))`, not as float data.
-    ARConst { output_idx: i32, value: u16 },
+    ///
+    /// `count` is how many times that value is answered (once per `Scan` loop
+    /// invocation -- see `nodes::Literal::count`). It is deliberately NOT part
+    /// of the emitted `AR_ConstCfg`: real `mkAR_Const` is a register that is
+    /// always ready with its value, so cardinality is purely a
+    /// simulation-modelling detail for rustsim's `ArConstConfig`, and the BSV
+    /// side stays byte-identical.
+    ARConst { output_idx: i32, value: u16, count: usize },
 }
 
 pub fn collect_io_cfg_for_group(
@@ -726,7 +733,7 @@ pub fn collect_io_cfg_for_group(
         if let Some(lit) = n.as_any().downcast_ref::<nodes::Literal>() {
             let oo = port_or(&lit.output);
             let value = scalar_to_bf16_bits(&lit.value.data[0][0]);
-            m.insert(id, IOCfg::ARConst{ output_idx: oo, value });
+            m.insert(id, IOCfg::ARConst{ output_idx: oo, value, count: lit.count });
             continue;
         }
         if let Some(dl) = n.as_any().downcast_ref::<nodes::AddressReaderRef>() {

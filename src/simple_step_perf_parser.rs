@@ -2158,14 +2158,47 @@ fn parse_to_nodes_graph_inner(
                 // is the doc comment on `IOCfg::ARConst` describing this
                 // exact static path; nothing downstream reads `Scan.rank`
                 // once `ctr` is a real wired edge instead of a Literal).
+                //
+                // `Select` consumes one `ctr_max` tile *per loop invocation*,
+                // not one per program run, so the synthesized `Literal` has to
+                // answer as many times as the loop restarts. That count is the
+                // product of every stream axis except the innermost (scanned)
+                // one -- e.g. a decode layer scanning per (batch, query-tile)
+                // restarts `B * n/tile_n` times. Dynamic outer axes count as 1:
+                // a genuinely dynamic invocation count would need a real
+                // trigger stream instead of a compile-time constant, which is
+                // out of scope here.
+                //
+                // This is the *declared* (pre-downtile) count. Downtiling
+                // splits each logical tile of the running state into
+                // independent hardware sub-tiles, each of which is its own
+                // loop carry and so its own extra invocation, so
+                // `passes/downtiler.rs`'s `compute_scan_invocations` refines
+                // this number and feeds both halves of `Select`'s
+                // per-invocation pair (this `Literal`'s `count` and the
+                // trigger `Counter`'s `max`) from one place -- if those two
+                // cardinalities disagree, `Select` blocks forever on
+                // whichever side runs short.
+                let invocations: usize = dim_shapes_to_sym(&operation.out_stream_shape)
+                    .iter()
+                    .rev()
+                    .skip(1)
+                    .map(|d| match d {
+                        SymTileDim::Static(n) => *n,
+                        SymTileDim::Dynamic(_) => 1,
+                    })
+                    .product::<usize>()
+                    .max(1);
+
                 let (ctr, rank) = match static_rank {
                     Some(n) => {
                         let ctr = ChannelID::new();
                         let ctr_tile_size = to_symbolic(&scan.dtype_b);
-                        nodes.push(Box::new(crate::hwsim::graph::nodes::Literal::new_with_tile_size(
+                        nodes.push(Box::new(crate::hwsim::graph::nodes::Literal::new_with_count(
                             crate::hwsim::types::Tile::from_scalar(Scalar::U32(n as u32)),
                             ctr,
                             ctr_tile_size,
+                            invocations,
                         )));
                         (ctr, n)
                     }

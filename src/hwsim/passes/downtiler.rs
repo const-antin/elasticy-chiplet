@@ -91,6 +91,11 @@ pub struct Downtiler<'a> {
     token_channels: HashSet<ChannelID>,
     /// Channels that carry select/index streams (from EagerMerge index_output, etc.).
     select_channels: HashSet<ChannelID>,
+    /// `Scan` ctr channel -> post-downtile loop invocation count; see
+    /// [`compute_scan_invocations`]. Read by both `visit_scan` (trigger
+    /// `Counter`'s max) and `visit_literal` (the `ctr` `Literal`'s count),
+    /// which must agree.
+    scan_invocations: HashMap<ChannelID, usize>,
 }
 
 /// Context for visitor-level replication. Created by `Downtiler::begin_visit`,
@@ -242,6 +247,85 @@ pub fn compute_token_channels(nodes: &[Box<dyn Node>]) -> HashSet<ChannelID> {
 /// - AddressReader / AddressReaderRef: STOP — ref/trigger input may be select-adjacent but
 ///   the read **data** output is not select-carrying; do not mark downstream Flatten etc. as select-skip.
 /// - Default: propagate to all outputs.
+/// Per-`Scan` loop **invocation** count (how many times the loop restarts),
+/// keyed by that `Scan`'s own `ctr` channel, for the graph as it will look
+/// AFTER downtiling.
+///
+/// `Select` consumes one trigger AND one `ctr_max` tile per invocation, and
+/// the two arrive from different nodes -- the trigger `Counter` this pass
+/// synthesizes in [`Downtiler::visit_scan`], and the `Literal` on the `ctr`
+/// edge (whose [`nodes::Literal::count`] is set by the `OpType::Scan` branch
+/// of `simple_step_perf_parser.rs` and refined here in
+/// [`Downtiler::visit_literal`]). If those two cardinalities disagree,
+/// `Select` blocks forever on whichever side runs short, so the number is
+/// computed once, here, and both visitors read this one map.
+///
+/// Two independent factors multiply into it:
+///
+/// * **Declared outer stream axes** — every axis of the `Scan`'s
+///   `meta.out_shape` except the innermost (scanned) one, e.g. a decode layer
+///   scanning per (batch, query-tile) restarts `B * n/tile_n` times. Dynamic
+///   axes count as 1: a genuinely dynamic invocation count would need a real
+///   trigger stream instead of a compile-time-constant `Counter`.
+/// * **The scan state's own tile fold** — [`Downtiler::scale_shape`] splits
+///   each logical tile into `fold_r * fold_c` hardware tiles and appends
+///   those axes *inside* the scanned one (`downtile`'s `extended` stamps
+///   `pre_shape ++ fold_dims` as the post-downtile `out_shape`). Each
+///   hardware sub-tile of the running state is its own independent loop
+///   carry -- a `[32,1]` running-max column split into two `[16,1]` hardware
+///   tiles covers two disjoint row ranges -- so each needs its own
+///   invocation. Skipping this factor is what made a `Scan`'s output stream
+///   come out `fold` times too short for the strict 1:1 zip that consumes it
+///   downstream (the flash-attention decode cascade's
+///   `qkt - m_next` `BinaryMap`).
+///
+/// A `Scan` with no `out_shape` at all (hand-built IR graphs, e.g.
+/// `test/prepack_df_sim_graph_examples.rs`, which the parser's shape
+/// propagation never touches) gets 1: nothing there declares a stream to
+/// derive either factor from, and those graphs are all single-invocation.
+pub fn compute_scan_invocations(
+    nodes: &[Box<dyn Node>], hardware_tile_size: usize,
+) -> HashMap<ChannelID, usize> {
+    let fold = |dim: &SymTileDim| -> usize {
+        match dim {
+            SymTileDim::Static(v) => (*v + hardware_tile_size - 1) / hardware_tile_size,
+            SymTileDim::Dynamic(_) => 1,
+        }
+    };
+    let mut m = HashMap::new();
+    for n in nodes.iter() {
+        let scan = match n.as_any().downcast_ref::<nodes::Scan>() {
+            Some(s) => s,
+            None => continue,
+        };
+        let ctr = match scan.ctr {
+            Some(c) => c,
+            None => continue,
+        };
+        let invocations = match scan.meta.out_shape.as_ref() {
+            None => 1,
+            Some(shape) => {
+                let outer: usize = shape
+                    .iter()
+                    .rev()
+                    .skip(1)
+                    .map(|d| match d {
+                        SymTileDim::Static(v) => *v,
+                        SymTileDim::Dynamic(_) => 1,
+                    })
+                    .product();
+                let tile_fold = match n.get_tile_size() {
+                    Some([r, c]) => fold(&r) * fold(&c),
+                    None => 1,
+                };
+                (outer * tile_fold).max(1)
+            }
+        };
+        m.insert(ctr, invocations);
+    }
+    m
+}
+
 pub fn compute_select_channels(nodes: &[Box<dyn Node>]) -> HashSet<ChannelID> {
     let mut ch_to_consumer: HashMap<ChannelID, usize> = HashMap::new();
     for (i, n) in nodes.iter().enumerate() {
@@ -329,6 +413,7 @@ impl<'a> Downtiler<'a> {
     ) -> Self {
         let token_channels = compute_token_channels(nodes);
         let select_channels = compute_select_channels(nodes);
+        let scan_invocations = compute_scan_invocations(nodes, hardware_tile_size);
 
         Self {
             hardware_tile_size,
@@ -338,6 +423,7 @@ impl<'a> Downtiler<'a> {
             original_tile_sizes: HashMap::new(),
             token_channels,
             select_channels,
+            scan_invocations,
         }
     }
 
@@ -1318,9 +1404,25 @@ impl<'a> NodeVisitor for Downtiler<'a> {
     fn visit_literal(&mut self, node: &nodes::Literal) -> Box<dyn std::any::Any> {
         let ts = node.get_tile_size()
             .unwrap_or([SymTileDim::Static(1), SymTileDim::Static(1)]);
+        // A `Literal` feeding a `Scan`'s `ctr` port is `Select`'s `ctr_max`
+        // source and must answer once per loop invocation. The parser set
+        // `count` from the *declared* (pre-downtile) stream shape; downtiling
+        // adds the state tile's own fold axes inside the scanned one, each of
+        // which is an independent loop carry and so an extra invocation, so
+        // the post-downtile count is taken from `compute_scan_invocations`
+        // (see its doc) -- the same map `visit_scan` uses for the matching
+        // trigger `Counter`, so the two can't drift apart. Every other
+        // `Literal` keeps whatever count it was built with.
+        let invocations = self
+            .scan_invocations
+            .get(&node.output)
+            .copied();
         let (ctx, mut result) = self.begin_visit(node, ts);
         for par_idx in 0..ctx.pf {
             let mut copy = node.clone();
+            if let Some(n) = invocations {
+                copy.count = n;
+            }
             ctx.wire_copy(&mut copy, par_idx);
             result.push(Box::new(copy) as Box<dyn Node>);
         }
@@ -2364,20 +2466,31 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         // removed; that's unrelated to `ctr`'s own role here.
 
         // Select's own step-0 trigger (see Select.bsv / hwsim-df's
-        // select.rs module docs for the full design): a single Scan node
-        // here always means exactly one invocation, so this is a trivial,
-        // internally-synthesized "emit one tile then End" source (a
-        // `Counter` with max=1, reusing its existing pure-source mode) --
-        // that's definitionally the same thing as "this is the (only,
-        // therefore final) invocation." A cascaded/repeated Scan (driven
-        // by a real outer-loop trigger instead) is a graph-construction
-        // choice made by whatever builds the surrounding graph, not
-        // something this lowering needs to special-case.
+        // select.rs module docs for the full design): one tile per loop
+        // *invocation*, End on the last one (that's how `Select` learns
+        // which invocation is final). A single `Scan` node does NOT imply a
+        // single invocation: the loop restarts once per point of every
+        // stream axis outside the innermost (scanned) one -- e.g. a decode
+        // layer scanning per (batch, query-tile) restarts `B * n/tile_n`
+        // times -- so this is an internally-synthesized `Counter` with
+        // `max = invocations`, reusing its existing pure-source mode.
+        //
+        // The count comes from `compute_scan_invocations` (see its doc for
+        // both factors that go into it) rather than being recomputed here,
+        // because `visit_literal` needs the identical number for the `ctr`
+        // `Literal`'s own `count`: `Select` consumes one trigger AND one
+        // `ctr_max` per invocation, so if the two cardinalities disagree it
+        // blocks forever on whichever side runs short.
+        let invocations: usize = node
+            .ctr
+            .and_then(|ctr| self.scan_invocations.get(&ctr).copied())
+            .unwrap_or(1);
+
         let select_trigger = ChannelID::new();
         result.push(Box::new(nodes::Counter::new_with_tile_size(
             None,
             select_trigger,
-            1,
+            invocations,
             tile_size.clone(),
         )));
 

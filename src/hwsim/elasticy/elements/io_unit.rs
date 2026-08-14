@@ -572,50 +572,69 @@ impl Module for IoUnit {
             ReconfigurableIoUnitConfig::MetaDataGen(c) => {
                 self.run_table_stream(c.output_idx, &c.table, false)
             }
-            // `mkAR_Const` (`codegen_config.rs`'s `IOCfg::ARConst` doc): "a
-            // source that emits exactly one config-literal value then an end
-            // token" -- `value` is a *compile-time-known* constant (e.g. a
-            // `Scan`'s `ctr_max`, synthesized from `nodes::Scan.rank`, which
-            // is statically known at parse time; see that doc), not a
-            // runtime one, so there's no ambiguity about "how many values"
-            // here: exactly one per real invocation. An earlier version of
-            // this arm made it free-running (never stopping, refilling
-            // whenever downstream had room) on the theory that "no
+            // `mkAR_Const` (`codegen_config.rs`'s `IOCfg::ARConst` doc): a
+            // source that emits its config-literal value `c.count` times then
+            // an end token. Both `value` and `count` are
+            // *compile-time-known* constants (a `Scan`'s `ctr_max` from
+            // `nodes::Scan.rank`, and its invocation count from
+            // `nodes::Literal::count` -- the product of the `Scan`'s stream
+            // axes outside the scanned one), not runtime ones, so there's no
+            // ambiguity about "how many values" here: exactly `count`, one
+            // per loop invocation, then stop for good.
+            //
+            // Emitting all `count` from this one unit (rather than one
+            // per re-`reconfigure` of the hosting group) is deliberate: a
+            // multi-invocation `Scan` runs every invocation under a single
+            // dispatch of its group, and its `Select` needs a fresh `ctr_max`
+            // for each -- the matching trigger `Counter` (`meta.rs`'s
+            // `Cfg::Counter`, `max = invocations`) is the other half of that
+            // pair, and `Select` blocks forever if the two run to different
+            // lengths. It must nonetheless stay strictly finite. An earlier
+            // version of this arm made it free-running (never stopping,
+            // refilling whenever downstream had room) on the theory that "no
             // compile-time-knowable count of invocations" meant it couldn't
-            // safely stop -- but that's exactly backwards: this unit's
-            // *config* is reset on every real invocation via the same
-            // `reconfigure`-on-config-fragment mechanism every other
-            // `Reconfigurable*` unit here relies on to re-arm between
-            // invocations (see `Ingress::eval`'s `ConfigFragment` handling,
-            // and `Counter`'s own one-shot-until-reconfigured model just
-            // below `Cfg::Counter` in `meta.rs`, which nobody flagged as
-            // needing to be free-running). Left genuinely free-running, this
-            // unit instead floods its target's `group_skew_depth()`-sized
-            // recv buffer (16384 deep, sized for reconvergent-join skew
-            // elsewhere -- see `params::GROUP_SKEW_DEPTH`) with thousands of
-            // copies nobody will ever consume once its one real reader is
-            // done reading, saturating shared mesh bandwidth/buffers for
-            // long enough to head-of-line-block unrelated real traffic
-            // routed through the same nodes -- a genuine deadlock, not mere
-            // waste (see `full_stitched_flashattn.rs`'s regression test).
+            // safely stop -- but that's exactly backwards: the count *is*
+            // knowable, and that's what `count` now carries. Left genuinely
+            // free-running, this unit instead floods its target's
+            // `group_skew_depth()`-sized recv buffer (16384 deep, sized for
+            // reconvergent-join skew elsewhere -- see
+            // `params::GROUP_SKEW_DEPTH`) with thousands of copies nobody
+            // will ever consume once its one real reader is done reading,
+            // saturating shared mesh bandwidth/buffers for long enough to
+            // head-of-line-block unrelated real traffic routed through the
+            // same nodes -- a genuine deadlock, not mere waste (see
+            // `full_stitched_flashattn.rs`'s regression test).
             ReconfigurableIoUnitConfig::ArConst(c) => {
                 if self.end_seen.read() {
+                    return;
+                }
+                let total = c.count.max(1) as u32;
+                let seen = self.seen.read();
+                if seen >= total {
                     return;
                 }
                 let out = &self.outputs[c.output_idx];
                 if !out.not_full() || !self.want_credit() {
                     return;
                 }
+                // Stop tokens: `Select` reads `ctr_max` purely as a value and
+                // ignores st/end on this port entirely (see `meta.rs`'s
+                // `Cfg::Select`), so this keeps the flat st=0 form the
+                // single-value case has always used and only marks the real
+                // end on the last copy (which is what `emit` turns into
+                // `end_seen`, and hence into this unit's drained state).
+                let end = if seen + 1 >= total { 1u8 } else { 0 };
                 self.emit(
                     c.output_idx,
                     ChannelMessage::inner(
                         Data::Tile(Tile::from_scalar(c.value as i64)),
                         0,
-                        1,
+                        end,
                         0,
                         *self.id.borrow(),
                     ),
                 );
+                self.seen.write(seen + 1);
                 self.consume_credit();
                 *self.started.borrow_mut() = true;
             }

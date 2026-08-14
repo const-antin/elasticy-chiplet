@@ -652,19 +652,20 @@ pub fn io_cfg_to_config(cfg: &IOCfg) -> ReconfigurableAnyConfig {
             panic!("KVWrite is a BSV-only IO unit and has no corresponding rustsim variant yet");
         }
         // Real BSV `mkAR_Const` answers with a compile-time-known constant
-        // `value` (e.g. a `Scan`'s `ctr_max`) once per real invocation. This
+        // `value` (e.g. a `Scan`'s `ctr_max`), once per loop invocation. This
         // used to stand in with a single-element `ArLinear` read, which was
         // wrong on exactly one count: it discarded `value` entirely (always
-        // emitting address `0` instead). Its *cardinality* (one value per
-        // config) was actually fine -- `ArConst` (see its own config doc)
-        // keeps that shape and just fixes the dropped value, re-arming once
-        // per real invocation via the same reconfigure-on-`ConfigFragment`
-        // mechanism every other `Reconfigurable*` unit here relies on
-        // between invocations, rather than needing to free-run forever.
-        IOCfg::ARConst { output_idx, value } => {
+        // emitting address `0` instead). `ArConst` (see its own config doc)
+        // fixes that and carries the invocation `count` so one unit answers
+        // every invocation of a multi-invocation `Scan` under a single
+        // dispatch of its group. `count` is a rustsim-only modelling detail:
+        // real `mkAR_Const` is a register that's always ready with its value,
+        // so `packed_codegen.rs` never emits it.
+        IOCfg::ARConst { output_idx, value, count } => {
             ReconfigurableIoUnitConfig::ArConst(ArConstConfig {
                 output_idx: *output_idx as usize,
                 value: *value,
+                count: (*count).max(1),
             })
         }
     };

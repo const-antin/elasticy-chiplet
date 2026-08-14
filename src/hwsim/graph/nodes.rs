@@ -3909,13 +3909,41 @@ pub struct Literal {
     pub id: usize,
     pub meta: NodeMeta,
     pub tile_size: Option<[SymTileDim; 2]>,
+    /// How many copies of `value` this source emits before its end token
+    /// (default 1). One IO unit answering `count` times, rather than a
+    /// `RepeatStatic` spliced onto a `count == 1` literal: repeating with a
+    /// real node would add a stream level and so promote stop-token depth on
+    /// this edge by one, which is exactly wrong when the reader is a
+    /// `Select`'s `ctr_max` port (it reads one tile per loop *invocation* off
+    /// a flat stream). It also costs no extra IO tile, which matters on a
+    /// fabric with ~12-15 of them. See `Scan`'s lowering in
+    /// `passes/downtiler.rs` (`visit_scan`) and the `OpType::Scan` branch of
+    /// `simple_step_perf_parser.rs`, which must keep this consistent with the
+    /// matching `Select` trigger `Counter`'s own `max`.
+    pub count: usize,
 }
 
 impl Literal {
     pub fn new_with_tile_size(
         value: crate::hwsim::types::Tile, output: EdgeID, tile_size: [SymTileDim; 2],
     ) -> Self {
-        Self { value, output, id: next_id(), meta: NodeMeta::default(), tile_size: Some(tile_size) }
+        Self {
+            value,
+            output,
+            id: next_id(),
+            meta: NodeMeta::default(),
+            tile_size: Some(tile_size),
+            count: 1,
+        }
+    }
+
+    /// Same as [`Literal::new_with_tile_size`], but emits `count` copies of
+    /// `value` (see the field's doc) instead of exactly one.
+    pub fn new_with_count(
+        value: crate::hwsim::types::Tile, output: EdgeID, tile_size: [SymTileDim; 2],
+        count: usize,
+    ) -> Self {
+        Self { count: count.max(1), ..Self::new_with_tile_size(value, output, tile_size) }
     }
 }
 
