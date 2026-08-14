@@ -1623,9 +1623,36 @@ fn parse_to_nodes_graph_inner(
                     "Streamify.repeat_factor is expected to have at most one entry, got {:?}",
                     streamify.repeat_factor
                 );
-                let repeat_factor = streamify.repeat_factor.first().copied().unwrap_or(1);
+                // A DECLARED repeat axis gets a `RepeatStatic`, even when its
+                // extent is 1.
+                //
+                // `step_py`'s `Streamify` builds its stream shape as
+                // `in_stream.shape + tuple(repeat_factor) + buffer_shape`, so
+                // `repeat_factor = [k]` always contributes one stream level --
+                // `k == 1` is a degenerate axis, not an absent one. Dropping the
+                // `RepeatStatic` for `k == 1` (as this did) builds a stream one
+                // nesting level shallower than the IR declares, which silently
+                // breaks every downstream consumer that thresholds on stop-token
+                // depth. The token-loop replay is what promotes a chunk
+                // boundary's stop token by one (`Pmu`'s `folded_repeat_bump` /
+                // `RepeatStatic`'s own `Ref` bump), so without it an
+                // `AddressReaderRef` with `trigger_rank = r` sees `r - 1` at
+                // every chunk boundary and only ever pulses on the last one.
+                //
+                // Concretely, in `full_decoder_flashattn.pb` (`d_qkv ==
+                // tile_d_qkv`, so `Streamify(ln_x_buf, [d_qkv // tile_d_qkv], 1)`
+                // has `repeat_factor = [1]`): the weight `LinearOffChipLoadRef`
+                // declares `out_shape = [1, 2, 1, 1]` -- one burst per row-block
+                // of x, two in total -- but pulsed only once, delivering half the
+                // weight tiles its matmul's 1:1 operand zip needs, and the
+                // MatmulT group deadlocked with its A operand backed up.
+                //
+                // `repeat_factor` being *absent* (`[]`, the common
+                // `Streamify(buf, [], rank)`) still means "no replay axis" and
+                // still lowers to a bare Streamify.
+                let repeat_factor = streamify.repeat_factor.first().copied();
 
-                if repeat_factor != 1 {
+                if let Some(repeat_factor) = repeat_factor {
                     // Splice a RepeatStatic in front of the Streamify: input -> RepeatStatic -> Streamify -> output.
                     let repeated_channel = ChannelID::new();
                     nodes.push(Box::new(RepeatStatic::new_with_tile_size(
@@ -5554,6 +5581,146 @@ mod test {
         assert!(ar.ragged[0], "axis 0 should be ragged");
         assert!(!ar.ragged[1], "axis 1 should not be ragged");
         assert!(!ar.ragged[2], "axis 2 should not be ragged");
+    }
+
+    /// A `Streamify` whose declared `repeat_factor` is `[1]` must still lower
+    /// to a `RepeatStatic` on the token loop.
+    ///
+    /// `step_py`'s `Streamify` shape is
+    /// `in_stream.shape + tuple(repeat_factor) + buffer_shape`, so a
+    /// `repeat_factor` entry of `1` is a *degenerate* stream level, not an
+    /// absent one -- and that level is load-bearing: the token-loop replay is
+    /// what promotes each chunk boundary's stop token by one, which is what
+    /// downstream `trigger_rank`/`rank` thresholds are written against.
+    /// Optimising the `count == 1` node away (as this used to) silently built a
+    /// stream one level too shallow and deadlocked
+    /// `full_decoder_flashattn` / `full_decoder_tile_d_512`'s q/k-gen matmuls,
+    /// whose weight `AddressReaderRef` then pulsed once instead of once per
+    /// row-block of x. An *absent* `repeat_factor` (`[]`) still means "no
+    /// replay axis" and still lowers to a bare `Streamify`.
+    #[test]
+    fn streamify_repeat_factor_one_still_emits_a_repeat_static() {
+        use step_perf_ir_proto::{
+            f32,
+            operation::OpType,
+            {DataType, Operation, F32},
+        };
+
+        let dtype = || {
+            Some(DataType {
+                r#type: Some(step_perf_ir_proto::data_type::Type::F32(F32 {
+                    row_size: Some(f32::RowSize::RowStatic(16)),
+                    col_size: Some(f32::ColSize::ColStatic(16)),
+                })),
+            })
+        };
+        let op = |id: u32, name: &str, op_type: OpType| Operation {
+            id,
+            op_type: Some(op_type),
+            out_stream_shape: vec![],
+            group_id: 0,
+            name: name.to_string(),
+            parallel_factor: 1,
+        };
+
+        // load -> Bufferize(rank 1) -> Streamify(repeat_factor) -> store.
+        // The store keeps the chain off the parser's dead-producer sweep.
+        let build = |repeat_factor: Vec<u32>| {
+            ProgramGraph {
+                name: "streamify_repeat_factor".to_string(),
+                phases: vec![],
+                operators: vec![
+                    op(
+                        0,
+                        "load",
+                        OpType::LinearOffChipLoad(step_perf_ir_proto::LinearOffChipLoad {
+                            tensor_shape_tiled: vec![2],
+                            stride: vec![1],
+                            out_shape_tiled: vec![2],
+                            npy_path: None,
+                            tile_row: 16,
+                            tile_col: 16,
+                            n_byte: 4,
+                            dtype: dtype(),
+                            par_dispatch: 1,
+                            transposed: false,
+                        }),
+                    ),
+                    op(
+                        1,
+                        "bufferize",
+                        OpType::Bufferize(step_perf_ir_proto::Bufferize {
+                            input_id: 0,
+                            stream_idx: Some(0),
+                            rank: 1,
+                            dtype: dtype(),
+                        }),
+                    ),
+                    op(
+                        2,
+                        "streamify",
+                        OpType::Streamify(step_perf_ir_proto::Streamify {
+                            input_id: 1,
+                            stream_idx: Some(0),
+                            repeat_factor,
+                            rank: 1,
+                            dtype: dtype(),
+                        }),
+                    ),
+                    op(
+                        3,
+                        "store",
+                        OpType::OffChipStore(step_perf_ir_proto::OffChipStore {
+                            input_id: 2,
+                            stream_idx: Some(0),
+                            tensor_shape_tiled: vec![2],
+                            store_path: None,
+                            tile_row: 16,
+                            tile_col: 16,
+                            dtype: dtype(),
+                            par_dispatch: 1,
+                        }),
+                    ),
+                ],
+            }
+        };
+
+        let repeats = |nodes: &[Box<dyn Node>]| -> Vec<usize> {
+            nodes
+                .iter()
+                .filter_map(|n| n.as_any().downcast_ref::<RepeatStatic>().map(|r| r.count))
+                .collect()
+        };
+
+        // The regression: a declared extent-1 replay axis keeps its node...
+        let nodes = parse_to_nodes_graph(&build(vec![1]));
+        assert_eq!(
+            repeats(&nodes),
+            vec![1],
+            "Streamify with repeat_factor=[1] must still lower to RepeatStatic(1)"
+        );
+        let streamify = nodes
+            .iter()
+            .find_map(|n| n.as_any().downcast_ref::<Streamify>())
+            .expect("a Streamify node");
+        let repeat = nodes
+            .iter()
+            .find_map(|n| n.as_any().downcast_ref::<RepeatStatic>())
+            .expect("a RepeatStatic node");
+        assert_eq!(
+            repeat.output,
+            streamify.get_inputs()[0],
+            "the RepeatStatic must be spliced between the Bufferize and the Streamify"
+        );
+
+        // ...and an extent > 1 one behaves as it always did.
+        assert_eq!(repeats(&parse_to_nodes_graph(&build(vec![4]))), vec![4]);
+
+        // An absent repeat_factor still means "no replay axis" at all.
+        assert!(
+            repeats(&parse_to_nodes_graph(&build(vec![]))).is_empty(),
+            "Streamify with no repeat_factor must not gain a RepeatStatic"
+        );
     }
 
     #[test]

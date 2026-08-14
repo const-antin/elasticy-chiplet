@@ -10,29 +10,50 @@ mod stitched_flashattn_tests {
 	/// (Scan loop-carry) and `TakeLast` meta-units, which is the whole
 	/// point -- nothing else in this test suite does.
 	///
-	/// `#[ignore]`d on a PRE-EXISTING `downtiler.rs` bug that has nothing to
-	/// do with this cascade. `Operation::MatmulT`'s `p==1` branch derives its
-	/// two operands' self-loop replay counts independently
-	/// (`repeat_n` from `b_shape`, `repeat_m` from `a_shape`), which for a
-	/// single-tile head_dim (`d == tile_d`, required by this cascade -- see
-	/// `build_flashattn_prefill_attention`'s own assert) makes the A operand
-	/// stream twice as many tiles as B. `MatmulUnit`'s `Cfg::BinaryMap` zips
-	/// its operands strictly 1:1 and takes end-of-stream from A alone, so
-	/// once B runs dry the zip can never advance: a permanent logical
-	/// deadlock, not backpressure (the stalled groups' receive queues sit
-	/// near-empty at 30/16384).
+	/// # Still `#[ignore]`d, but NOT for the reason this comment used to give
 	///
-	/// Confirmed pre-existing and orthogonal to FlashAttention by building
-	/// the NAIVE `test_full_decoder` (no Scan/Select/TakeLast at all) at this
-	/// same small config and running it through `pb_to_rustsim`: it stalls at
-	/// the identical frontier -- `g42`/`g45` (`MATMUL_0PRE_0POST`), node ids
-	/// 75/76 and 81/82 -- proving the trigger is the shape config, not this
-	/// cascade. The naive decoder's own passing test avoids it only by using a
-	/// multi-tile head_dim (`size=512`, `tile_d=32`).
+	/// This used to blame `downtiler.rs`'s `Operation::MatmulT` `p==1` branch
+	/// for deriving its two operands' replay counts independently (`repeat_n`
+	/// from `b_shape`, `repeat_m` from `a_shape`). That was a red herring: the
+	/// branch's within-tile replay math is balanced (A: `Bufferize(rank 1)` ->
+	/// `RepeatStatic(repeat_n)`, B: `Bufferize(rank 2)` ->
+	/// `RepeatStatic(repeat_m)`, both landing on `[LM/PM, LN/PN, LK/PK]` --
+	/// 32 hw tiles per logical tile on each side for this graph).
 	///
-	/// Un-ignore once either (a) that downtiler replay-count bug is fixed, or
-	/// (b) this cascade is extended to multi-tile head_dim so it can run at
-	/// the multi-tile config the decode layer is already proven to work at.
+	/// The real defect was in the **front end**: `simple_step_perf_parser.rs`
+	/// dropped a `Streamify`'s `RepeatStatic` whenever the declared
+	/// `repeat_factor` was `1`, building a stream one nesting level shallower
+	/// than the IR declares (`step_py`'s `Streamify` shape is
+	/// `in_shape + repeat_factor + buffer_shape`, so `[1]` is a degenerate
+	/// axis, not an absent one). This cascade needs `d_qkv == tile_d_qkv`, so
+	/// `Streamify(ln_x_buf, [d_qkv // tile_d_qkv], 1)` had exactly that
+	/// `repeat_factor = [1]`; the weight `AddressReaderRef`'s `trigger_rank`
+	/// then never saw a deep enough stop token at the per-row-block chunk
+	/// boundaries and pulsed once instead of twice, delivering half the weight
+	/// tiles the matmul's strict 1:1 operand zip needed. That is fixed (see the
+	/// comment on the `Streamify` arm of the parser); the two q/k-gen
+	/// `MATMUL_0PRE_0POST` groups now drain, and 79 of 89 groups finish instead
+	/// of 47.
+	///
+	/// What remains is a **second, independent stall inside the online-softmax
+	/// cascade itself** -- the part nothing else in this suite exercises. The
+	/// frontier is now `g61` (`COMPUTE_DIRECT`, the `expterm_sub` =
+	/// `qkt - m_next` `BinaryMap`) and `g79` (`PMU_3META_COMPUTE`): the score
+	/// operand sits backed up at 10/16 hw tiles while the running-max operand
+	/// (`scan_m` -> `Broadcast` -> `RepeatStatic(2)` -> `Flatten`) has already
+	/// closed its stream after delivering only 6, so the 1:1 zip can never
+	/// advance. That is in `Scan`/`Select`/`TakeLast` territory, not in the
+	/// matmul lowering, and the naive decoder cannot reproduce it (it has no
+	/// `Scan`).
+	///
+	/// Evidence the two are separate bugs: the naive decoder at the *other*
+	/// degenerate config, `full_decode_stitched/tile_d_512` (`d == tile_d`, the
+	/// only other graph in the tree whose `Streamify.repeat_factor` is `[1]`),
+	/// used to stall at the identical old frontier -- `g42`/`g45`
+	/// (`MATMUL_0PRE_0POST`), node ids 75/76 and 81/82 -- and now drains fully
+	/// in 25k cycles. `tile_d_32` is unaffected either way.
+	///
+	/// Un-ignore once the residual `Scan`-cascade stall above is fixed.
 	#[test]
 	#[ignore]
 	fn rustsim_instantiator_full_decode_stitched_flashattn() {
