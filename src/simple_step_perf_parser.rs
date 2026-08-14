@@ -2056,19 +2056,20 @@ fn parse_to_nodes_graph_inner(
             Some(step_perf_ir_proto::operation::OpType::Scan(scan)) => {
                 let input1 = get_or_create_input!(scan.input_id1, scan.stream_idx1.unwrap_or(0));
                 // `scan.ctr_id` names the user's real Python-authored `ctr`
-                // source (e.g. a `LinearOffChipLoad`) -- registered here so
-                // the parser still constructs its own node when it reaches
-                // that operation, but deliberately NOT used as `Select`'s
-                // real `ctr_max` delivery below: whatever real off-chip
-                // reader produced it can only ever emit `mkAR_Linear`'s
-                // synthetic tile_counter payload (see its own doc), never
-                // the real configured trip count, and `ctr_max` is loop-
-                // termination metadata, not ordinary payload data where
-                // that wouldn't matter. Left as an intentionally orphaned
-                // edge -- output-lane assignment already tolerates this
-                // generically (see `port_or`'s fallback / the `Counter`
-                // orphan-tolerant precedent above).
-                let _real_ctr_source_edge_unused =
+                // source. When the trip count is statically known (below),
+                // it's discarded in favor of a synthesized Literal, because
+                // *if* that source happens to be a `LinearOffChipLoad`
+                // (`mkAR_Linear`), it can only ever emit that unit's
+                // synthetic tile_counter payload (see its own doc), never a
+                // real configured value. When the trip count is genuinely
+                // dynamic, though, this edge IS used for real below: a
+                // `MetaDataGen`-backed `ctr` (a real per-invocation value
+                // read from an actual table, e.g. this production decode
+                // layer's ragged per-request KV-cache length) has no such
+                // limitation, and `Select.bsv`'s hardware already captures
+                // `ctr_max` from a real per-invocation tile at runtime, not
+                // static config (see its own module doc / `recv_ctr_max`).
+                let real_ctr_source_edge =
                     get_or_create_input!(scan.ctr_id, scan.ctr_stream_idx.unwrap_or(0));
                 let input2 = scan
                     .input_id2
@@ -2111,33 +2112,38 @@ fn parse_to_nodes_graph_inner(
                 let func1 = scan_elem_func(scan.func1.as_ref().unwrap());
                 let func2 = scan.func2.as_ref().map(scan_elem_func);
 
-                // Trip count must be statically known today: read it off the
-                // last dim of the operator's own out_stream_shape (the scanned
-                // axis keeps the input's shape, per Scan's semantics). A truly
-                // dynamic-length scan loop is future work — `ctr_id` carries a
-                // real runtime stream, but `Select`'s ctr_max is static config.
-                let rank = match dim_shapes_to_sym(&operation.out_stream_shape).last() {
-                    Some(SymTileDim::Static(n)) => *n,
-                    other => panic!(
-                        "Scan: trip count must be statically known via out_stream_shape's \
-                         last dim (dynamic-length scan loops aren't supported yet), got {:?}",
-                        other
-                    ),
+                // Read the trip count off the last dim of the operator's own
+                // out_stream_shape (the scanned axis keeps the input's
+                // shape, per Scan's semantics), when it's statically known.
+                let static_rank = match dim_shapes_to_sym(&operation.out_stream_shape).last() {
+                    Some(SymTileDim::Static(n)) => Some(*n),
+                    _ => None,
                 };
 
-                // `Select`'s real `ctr_max` delivery: synthesize a `Literal`
-                // carrying this already-statically-known `rank`, rather than
-                // routing through the user's real `ctr` source (see the
-                // `_real_ctr_source_edge_unused` doc above). This is the
-                // real BSV `mkAR_Const` unit (`codegen_config.rs`'s
-                // `IOCfg::ARConst`), not a simulation-only stand-in.
-                let ctr = ChannelID::new();
-                let ctr_tile_size = to_symbolic(&scan.dtype_b);
-                nodes.push(Box::new(crate::hwsim::graph::nodes::Literal::new_with_tile_size(
-                    crate::hwsim::types::Tile::from_scalar(Scalar::U32(rank as u32)),
-                    ctr,
-                    ctr_tile_size,
-                )));
+                // `Select`'s real `ctr_max` delivery: when the trip count is
+                // statically known, synthesize a `Literal` carrying it
+                // (the real BSV `mkAR_Const` unit, `codegen_config.rs`'s
+                // `IOCfg::ARConst`, not a simulation-only stand-in) --
+                // avoids depending on the real `ctr` source's own delivery
+                // mechanism in the common case. Otherwise, wire the real
+                // `ctr` source through directly (see its doc above): `rank`
+                // itself is then just a placeholder (its only other reader
+                // is the doc comment on `IOCfg::ARConst` describing this
+                // exact static path; nothing downstream reads `Scan.rank`
+                // once `ctr` is a real wired edge instead of a Literal).
+                let (ctr, rank) = match static_rank {
+                    Some(n) => {
+                        let ctr = ChannelID::new();
+                        let ctr_tile_size = to_symbolic(&scan.dtype_b);
+                        nodes.push(Box::new(crate::hwsim::graph::nodes::Literal::new_with_tile_size(
+                            crate::hwsim::types::Tile::from_scalar(Scalar::U32(n as u32)),
+                            ctr,
+                            ctr_tile_size,
+                        )));
+                        (ctr, n)
+                    }
+                    None => (real_ctr_source_edge, 0),
+                };
 
                 // Placeholder seed value (matches df-sim's zero-payload
                 // convention elsewhere); st=1/t_st=0 matches what a
