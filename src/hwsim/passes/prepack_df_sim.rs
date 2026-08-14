@@ -34,6 +34,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::todo;
 
 use serde_json::json;
 
@@ -45,6 +46,7 @@ use dam::{
     structures::ContextInfo,
 };
 
+use crate::hwsim::graph::nodes::RetileConfig;
 use crate::hwsim::{
     graph::{
         function::Operation,
@@ -1503,6 +1505,11 @@ pub fn attach_prepack_df_simulation<'a>(
         }
 
         if let Some(buf) = n.as_any().downcast_ref::<Bufferize>() {
+
+            fn to_retile_config(buf: &Bufferize) -> Option<RetileConfig> {
+                todo!();
+            }
+
             if buf.data_inputs.len() == 1
                 && buf.token_requests.len() == 1
                 && buf.data_outputs.len() == 1
@@ -1531,7 +1538,7 @@ pub fn attach_prepack_df_simulation<'a>(
                     token_request,
                     token_response,
                     buf.self_loop_repeat,
-                    buf.retile,
+                    to_retile_config(buf),
                     accum_rank,
                     buf.accum_reduces_t_st_level,
                     buf.token_promotes_t_st_level,
