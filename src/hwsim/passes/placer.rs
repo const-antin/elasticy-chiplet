@@ -411,6 +411,93 @@ pub fn detect_cross_context_blocking(
     blocked
 }
 
+/// Companion to [`detect_cross_context_blocking`]: for every packed-group
+/// edge crossing two different contexts, classify which side (if either)
+/// already contains genuine buffering hardware (`NodeType::PMU`, e.g. a
+/// `Bufferize`) capable of holding the value across the boundary, and for
+/// edges resolved by the **consumer** side already owning such a buffer --
+/// while the producer does NOT also hold it forward -- record that the
+/// consumer's own packed group must additionally be reserved starting at
+/// the producer's context.
+///
+/// The physical write happens during the producer's phase; if nothing on
+/// the producer's side buffers the value, it has to land directly in the
+/// consumer's own tile right then, which means that tile has to already
+/// exist on the fabric before the consumer's own home phase even starts.
+/// [`detect_cross_context_blocking`] alone can't see this: it always
+/// attributes a crossing's reservation to the *producer* group, which is
+/// correct when the producer itself is the thing holding the value forward,
+/// but wrong when the consumer is the one holding it.
+///
+/// Mirrors the `prod_is_pmu`/`cons_is_pmu` classification used by
+/// `ensure_pmu_at_phase_boundaries` to decide whether a new synthetic
+/// boundary buffer is needed for a crossing -- this function instead runs
+/// on a graph where that decision has already been made (nothing new to
+/// insert) and captures the reservation implication for the *existing*
+/// consumer-side buffer that `ensure_pmu_at_phase_boundaries` chose to
+/// rely on instead of inserting one.
+///
+/// `prod_is_pmu` additionally requires the producer's group to be a
+/// singleton: a producer group with other nodes packed alongside its
+/// buffer could still route data past the buffer's output toward the
+/// crossing, unbuffered, so only a singleton buffer group is a safe
+/// forward-holding producer.
+///
+/// Returns `group -> set of contexts that group must ALSO be reserved
+/// for`, meant to be unioned into [`detect_cross_context_blocking`]'s
+/// output before `expand_blocked_phases`.
+pub fn detect_consumer_side_backward_blocking(
+    nodes: &[Box<dyn Node>],
+    packed_groups: &[(String, Vec<usize>, Vec<NodeType>)],
+    group_context: &HashMap<usize, usize>,
+) -> HashMap<usize, HashSet<usize>> {
+    use crate::hwsim::passes::packed_packing::node_to_nodetype;
+
+    let mut node_to_group: HashMap<usize, usize> = HashMap::new();
+    for (gid, (_, node_ids, _)) in packed_groups.iter().enumerate() {
+        for &nid in node_ids {
+            node_to_group.insert(nid, gid);
+        }
+    }
+
+    let mut ch_consumer: HashMap<ChannelID, usize> = HashMap::new();
+    for (nidx, node) in nodes.iter().enumerate() {
+        for ch in node.get_inputs() {
+            ch_consumer.insert(ch, nidx);
+        }
+    }
+
+    let group_has_pmu_node = |g: usize| -> bool {
+        packed_groups[g].1.iter().any(|&nid| matches!(node_to_nodetype(&nodes[nid]), NodeType::PMU))
+    };
+
+    let mut backward: HashMap<usize, HashSet<usize>> = HashMap::new();
+    for (nidx, node) in nodes.iter().enumerate() {
+        let Some(&src_group) = node_to_group.get(&nidx) else { continue };
+        let Some(&src_ctx) = group_context.get(&src_group) else { continue };
+        for ch in node.get_outputs() {
+            let Some(&cons_node) = ch_consumer.get(&ch) else { continue };
+            let Some(&dst_group) = node_to_group.get(&cons_node) else { continue };
+            if dst_group == src_group {
+                continue;
+            }
+            let Some(&dst_ctx) = group_context.get(&dst_group) else { continue };
+            if dst_ctx == src_ctx {
+                continue;
+            }
+
+            let prod_is_pmu = group_has_pmu_node(src_group) && packed_groups[src_group].1.len() == 1;
+            if prod_is_pmu {
+                continue;
+            }
+            if group_has_pmu_node(dst_group) {
+                backward.entry(dst_group).or_default().insert(src_ctx);
+            }
+        }
+    }
+    backward
+}
+
 // ============================================================================
 // EXTRACT PROBLEM FROM PACKED GROUPS
 // ============================================================================
@@ -2618,6 +2705,7 @@ pub fn write_group_phase_dot(
     group_phase: &[usize],
     phase_names: &[String],
     group_contents: &[Vec<String>],
+    blocked_in_phase: &std::collections::HashMap<usize, std::collections::HashSet<usize>>,
 ) {
     const PALETTE: [&str; 8] = [
         "#2a78d6", "#eb6834", "#1baf7a", "#eda100",
@@ -2735,6 +2823,41 @@ pub fn write_group_phase_dot(
         prev_legend_node = Some(node_id);
     }
     dot.push_str("  }\n");
+
+    dot.push_str("\n  // Phase status table\n");
+    dot.push_str("  status_table [shape=plaintext, fontname=\"Courier\", fontsize=8, label=<\n");
+    dot.push_str("    <TABLE BORDER=\"1\" CELLBORDER=\"1\" CELLSPACING=\"0\" CELLPADDING=\"4\">\n");
+    dot.push_str("      <TR><TD PORT=\"hdr\"><B>Group</B></TD>");
+    for phase_name in phase_names {
+        dot.push_str(&format!("<TD><B>{}</B></TD>", phase_name));
+    }
+    dot.push_str("</TR>\n");
+
+    for g in groups {
+        dot.push_str(&format!("      <TR><TD><B>g{}</B></TD>", g.id));
+        for (phase_idx, _) in phase_names.iter().enumerate() {
+            let is_native = group_phase_of(group_phase, g.id) == phase_idx;
+            let is_reserved = blocked_in_phase.get(&g.id).map_or(false, |phs| phs.contains(&phase_idx));
+            let status = if is_native {
+                "ACTIVE"
+            } else if is_reserved {
+                "RESERVED"
+            } else {
+                "—"
+            };
+            let bgcolor = if is_native {
+                " BGCOLOR=\"#e8f4f8\""
+            } else if is_reserved {
+                " BGCOLOR=\"#fff8e8\""
+            } else {
+                ""
+            };
+            dot.push_str(&format!("<TD{bgcolor}>{status}</TD>"));
+        }
+        dot.push_str("</TR>\n");
+    }
+    dot.push_str("    </TABLE>\n");
+    dot.push_str("  >];\n");
 
     dot.push_str("}\n");
 
@@ -3182,8 +3305,21 @@ mod tests {
             vec![],
         ];
 
+        // g2 also carries a carry-over reservation into phase_b (on top of
+        // being native/ACTIVE in phase_a), exercising the RESERVED column.
+        let blocked_in_phase: HashMap<usize, HashSet<usize>> =
+            [(2usize, [1usize].into_iter().collect())].into_iter().collect();
+
         let out_path = "test_write_group_phase_dot_colors_by_phase.dot";
-        write_group_phase_dot(out_path, &groups, &connections, &group_phase, &phase_names, &group_contents);
+        write_group_phase_dot(
+            out_path,
+            &groups,
+            &connections,
+            &group_phase,
+            &phase_names,
+            &group_contents,
+            &blocked_in_phase,
+        );
 
         let dot = std::fs::read_to_string(out_path).expect("dot file should have been written");
 
@@ -3217,6 +3353,11 @@ mod tests {
         assert!(dot.contains("subgraph cluster_legend"));
         assert!(dot.contains("legend_0 [label=\"phase_a\", fillcolor=\"#2a78d6\""));
         assert!(dot.contains("legend_1 [label=\"phase_b\", fillcolor=\"#eb6834\""));
+
+        // Status table: g2 is ACTIVE in its home phase and RESERVED in the
+        // phase its carry-over blocks into; g0 (no carry-over) shows a dash.
+        assert!(dot.contains("<TD BGCOLOR=\"#e8f4f8\">ACTIVE</TD><TD BGCOLOR=\"#fff8e8\">RESERVED</TD>"));
+        assert!(dot.contains("<TD BGCOLOR=\"#e8f4f8\">ACTIVE</TD><TD>\u{2014}</TD>"));
 
         let _ = std::fs::remove_file(out_path);
     }

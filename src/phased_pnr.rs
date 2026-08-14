@@ -471,10 +471,12 @@ pub fn derive_phases_from_color_dag(
     // Placeholder phases (one color per phase, ascending color id) just to
     // drive the boundary-smoothing prelude below -- the real order isn't
     // known until after we've computed the color DAG from the smoothed
-    // graph. Without this smoothing, boundary-straddling nodes (e.g. a
-    // Bufferize's own internal token-feedback loop landing in a different
-    // color than the Bufferize itself) show up as spurious cross-color
-    // edges that aren't real data dependencies between phases.
+    // graph. `push_straddling_broadcast_to_consumer` relocates Broadcast
+    // nodes whose consumers all agree on one other color, which smooths
+    // spurious cross-color edges here. Bufferize nodes are deliberately left
+    // untouched (see `detect_consumer_side_backward_blocking`'s doc comment
+    // for why reservation, not recoloring, is how their write-time tile
+    // requirement gets tracked).
     let mut raw_colors: Vec<usize> = nodes.iter().filter_map(|n| n.get_meta().context).collect();
     raw_colors.sort_unstable();
     raw_colors.dedup();
@@ -483,7 +485,6 @@ pub fn derive_phases_from_color_dag(
         .map(|(i, &c)| (placeholder_names[i].as_str(), vec![c]))
         .collect();
 
-    push_straddling_bufferize_to_consumer(&mut nodes, &placeholder_phases);
     push_straddling_broadcast_to_consumer(&mut nodes, &placeholder_phases);
 
     let nodes = BinaryMapToAppendPass::run(nodes);
@@ -632,7 +633,16 @@ pub fn derive_phases_from_color_dag(
         .enumerate()
         .map(|(gid, &ctx)| (gid, ctx))
         .collect();
-    let cross_blocked = placer::detect_cross_context_blocking(&all_nodes, &safe_packed, &group_context_map);
+    let mut cross_blocked = placer::detect_cross_context_blocking(&all_nodes, &safe_packed, &group_context_map);
+    // See `detect_consumer_side_backward_blocking`'s doc comment: a crossing
+    // resolved by the CONSUMER already owning buffering hardware needs the
+    // consumer's own tile reserved starting at the producer's phase, which
+    // `phase_concat`'s merge decision below must also see.
+    for (gid, ctxs) in
+        placer::detect_consumer_side_backward_blocking(&all_nodes, &safe_packed, &group_context_map)
+    {
+        cross_blocked.entry(gid).or_default().extend(ctxs);
+    }
 
     let (extracted_groups, _) = placer::extract_problem(&all_nodes, &safe_packed);
     let mut demand_per_color: HashMap<usize, HashMap<TileType, usize>> = HashMap::new();
@@ -821,95 +831,18 @@ pub fn propagate_contexts(nodes: &mut [Box<dyn Node>]) {
 
 // ===================== Phase-boundary fixups (pre-downtile) ==============
 
-/// Reassign Bufferize nodes whose only consumers live in a different phase
-/// into the consumer's phase. Without this fixup, the bufferize sits on the
-/// producer's side of the boundary and creates a back-edge from the
-/// consumer phase to the producer phase.
-pub fn push_straddling_bufferize_to_consumer(
-    graph: &mut Vec<Box<dyn Node>>,
-    phases: &[(&str, Vec<usize>)],
-) {
-    use crate::hwsim::graph::nodes::Bufferize;
-    use crate::hwsim::passes::downtiler::compute_token_channels;
-
-    let mut ctx_to_phase: HashMap<usize, usize> = HashMap::new();
-    for (pi, (_, ctxs)) in phases.iter().enumerate() {
-        for &c in ctxs {
-            ctx_to_phase.insert(c, pi);
-        }
-    }
-
-    let token_chs = compute_token_channels(graph.as_slice());
-
-    let mut ch_to_consumer: HashMap<ChannelID, usize> = HashMap::new();
-    for (i, n) in graph.iter().enumerate() {
-        for ch in n.get_inputs() {
-            ch_to_consumer.insert(ch, i);
-        }
-    }
-
-    let mut reassignments: Vec<(usize, usize)> = Vec::new();
-
-    for (buf_idx, node) in graph.iter().enumerate() {
-        let buf = match node.as_any().downcast_ref::<Bufferize>() {
-            Some(b) => b,
-            None => continue,
-        };
-        let buf_ctx = node.get_meta().context.unwrap_or(0);
-        let buf_phase = ctx_to_phase.get(&buf_ctx).copied().unwrap_or(usize::MAX);
-        if buf_phase == usize::MAX {
-            continue;
-        }
-
-        let mut consumer_ctx = None;
-        for ch in &buf.data_outputs {
-            if let Some(&cidx) = ch_to_consumer.get(ch) {
-                let cctx = graph[cidx].get_meta().context.unwrap_or(0);
-                let cphase = ctx_to_phase.get(&cctx).copied().unwrap_or(usize::MAX);
-                if cphase != buf_phase && cphase != usize::MAX {
-                    consumer_ctx = Some(cctx);
-                    break;
-                }
-            }
-        }
-
-        let target_ctx = match consumer_ctx {
-            Some(c) => c,
-            None => continue,
-        };
-
-        reassignments.push((buf_idx, target_ctx));
-
-        let mut queue: Vec<ChannelID> = buf.token_outputs.clone();
-        let mut visited: HashSet<usize> = HashSet::new();
-        while let Some(ch) = queue.pop() {
-            if !token_chs.contains(&ch) {
-                continue;
-            }
-            if let Some(&cidx) = ch_to_consumer.get(&ch) {
-                if !visited.insert(cidx) {
-                    continue;
-                }
-                if graph[cidx].as_any().downcast_ref::<Bufferize>().is_some() {
-                    continue;
-                }
-                reassignments.push((cidx, target_ctx));
-                for out_ch in graph[cidx].get_outputs() {
-                    queue.push(out_ch);
-                }
-            }
-        }
-    }
-
-    for (idx, new_ctx) in reassignments {
-        graph[idx].get_meta_mut().context = Some(new_ctx);
-    }
-}
-
 /// Push Broadcast nodes whose *all* output consumers now live in a single
-/// different phase into that consumer phase. Must run AFTER
-/// [`push_straddling_bufferize_to_consumer`] so Bufferize relocation has
-/// already settled.
+/// different phase into that consumer phase. Broadcast is not a genuine
+/// buffering element (it maps to `NodeType::Meta`, not `NodeType::PMU`), so
+/// relocating it doesn't strand a long-lived value the way relocating a
+/// Bufferize would -- Bufferize nodes are deliberately left uncolored by any
+/// fixup pass here; see
+/// [`detect_consumer_side_backward_blocking`](crate::hwsim::passes::placer::detect_consumer_side_backward_blocking)'s
+/// doc comment for why their write-time tile requirement is tracked via
+/// reservation bookkeeping instead of recoloring (an earlier attempt at
+/// recoloring/dragging Bufferize companions toward their producer's phase
+/// could manufacture spurious cycles in the color DAG, since a dragged
+/// companion node may have its own, unrelated cross-phase dependency).
 pub fn push_straddling_broadcast_to_consumer(
     graph: &mut Vec<Box<dyn Node>>,
     phases: &[(&str, Vec<usize>)],
@@ -1172,7 +1105,6 @@ pub fn run_phased_placement(
     // monolithic path and `derive_phases_from_color_dag`).
     let mut nodes = PushTranspose::push_transpose(nodes);
 
-    push_straddling_bufferize_to_consumer(&mut nodes, &phase_pairs);
     push_straddling_broadcast_to_consumer(&mut nodes, &phase_pairs);
 
     // Fuse BinaryMap: RowWiseAppend/ColWiseAppend nodes whose SetOffset
@@ -1328,8 +1260,17 @@ pub fn place_packed_phases(
     let group_context_map: HashMap<usize, usize> =
         group_ctxs.iter().enumerate().map(|(gid, &ctx)| (gid, ctx)).collect();
 
-    let cross_blocked =
+    let mut cross_blocked =
         placer::detect_cross_context_blocking(&all_nodes, &safe_packed, &group_context_map);
+    // A crossing resolved by the CONSUMER already owning buffering hardware
+    // (e.g. a Bufferize) needs the consumer's own tile reserved starting at
+    // the producer's phase, not just the producer's tile reserved forward --
+    // see `detect_consumer_side_backward_blocking`'s doc comment.
+    for (gid, ctxs) in
+        placer::detect_consumer_side_backward_blocking(&all_nodes, &safe_packed, &group_context_map)
+    {
+        cross_blocked.entry(gid).or_default().extend(ctxs);
+    }
 
     let mut ctx_to_phase: HashMap<usize, usize> = HashMap::new();
     for (phase_idx, ph) in phases.iter().enumerate() {
@@ -1357,6 +1298,8 @@ pub fn place_packed_phases(
             kinds.into_iter().collect()
         })
         .collect();
+    let blocked_in_phase = expand_blocked_phases(&cross_blocked, &group_ctxs, &ctx_to_phase);
+
     placer::write_group_phase_dot(
         &format!("{output_name}_groups_by_phase.dot"),
         &groups,
@@ -1364,9 +1307,8 @@ pub fn place_packed_phases(
         &group_phase,
         &phase_names,
         &group_contents,
+        &blocked_in_phase,
     );
-
-    let blocked_in_phase = expand_blocked_phases(&cross_blocked, &group_ctxs, &ctx_to_phase);
 
     let fabric = placer::default_fabric();
 
