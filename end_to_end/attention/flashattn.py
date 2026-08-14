@@ -1032,199 +1032,78 @@ def build_flashattn_graph_unpar(
         group_id=group_id_attn,
     )
 
-    # ------------ Stage 9-14: Numerically-stable streaming softmax cascade ------------
-    # Real FlashAttention running-max/rescale recurrence over the DynN axis
-    # (one Scan step per K/V-cache tile) -- replaces the previous
-    # direct-exp-then-normalize approach (a plain UnaryMap(Exp) into
-    # Accum/BinaryMapAccum, no max-subtraction), which is numerically
-    # unstable for unbounded QK^T magnitudes. Validated end-to-end (real
-    # STeP graph -> real BSV codegen -> Bluesim, real MMU-tile matmul, not
-    # an elementwise stand-in) in
-    # step_tl/tests/test_flash_attention_full_cascade.py and cross-checked
-    # against hwsim's flash_attention_numeric_test.rs.
-    #
-    # That cascade's own `s` was one scalar K-position per Scan step, with
-    # no intra-tile K axis at all. Here each DynN step's `qkt` tile packs
-    # `tileN` distinct K positions (see Stage 8), so this function adds an
-    # intra-tile row-reduction (`RowWiseMax`/`RowWiseSum`) in front of each
-    # Scan to collapse a tile down to one value per query row before
-    # folding it into the cross-tile running state -- the same two-level
-    # split the replaced Accum/BinaryMapAccum pair used (their `rank=1`/
-    # `accum_rank=1` was exactly this intra-tile reduction; the hardware
-    # accumulator itself supplied the cross-tile running-sum half). Scan's
-    # own `.stream.stream_dtype`/broadcast conventions mirror the cascade
-    # test exactly (explicit `Broadcast` for every multi-consumer tap;
-    # `build_flashattn_graph_unpar`'s own bare-reference-reuse convention,
-    # used above for `seq_len_repeated`, relies on `infer_broadcast`'s
-    # generic single-output-node path and does not correctly handle a
-    # `Scan`'s two indexed output streams).
-    tile_dtype_qkt: Tile = qkt.stream.stream_dtype
-    row_tile_dtype = Tile(
-        tile_dtype=tile_dtype_qkt.tile_dtype, shape=(model_config.query_per_kvhead, 1)
-    )
-    out_tile_dtype = Tile(
-        tile_dtype=tile_dtype_qkt.tile_dtype,
-        shape=(model_config.query_per_kvhead, model_config.head_dim),
-    )
-
-    qkt_bc = Broadcast(
-        graph=step_graph, input=qkt, num_consumers=2, group_id=group_id_attn
-    )
-
-    # m_ij = rowmax(S_ij): row-max WITHIN this K-tile.
-    tile_rowmax = UnaryMap(
+    # ------------ Stage 9: Exp ------------
+    # input shape:  [DynB, num_kv_heads, DynN] (tile: [query_per_kvhead,tileN])
+    # output shape: [DynB, num_kv_heads, DynN] (tile: [query_per_kvhead,tileN])
+    exp = UnaryMap(
         graph=step_graph,
-        input=(qkt_bc, 0),
-        fn=map_fn.RowWiseMax(),
+        input=qkt,
+        fn=map_fn.Exp(),
         write_back_mu=False,
-        compute_bw=compute_bw["intra_tile_rowsum"],
+        compute_bw=compute_bw["exp"],
         group_id=group_id_attn,
     )
 
-    # Scan A: running max ACROSS K-tiles, m_next = max(m_prior, tile_rowmax).
-    scan_m = Scan(
+    # ------------ Stage 10: x V ------------
+    # input1 shape: [DynB, num_kv_heads, DynN]  (tile: [query_per_kvhead,tileN])
+    # input2 shape: [DynB, num_kv_heads, DynN] (tile: [D,tileN])
+    # output shape: [DynB, num_kv_heads] (tile: [query_per_kvhead,D])
+    # weight_transposed=True: formatted_v_cache is natively [D,tileN] (see
+    # Stage 4/5), matching what the target hardware's weight-stationary
+    # matmul (MatmulT-only) requires - same convention as Stage 8's Q@K^T.
+    mult_v = BinaryMapAccum(
         graph=step_graph,
-        in1=tile_rowmax,
-        ctr=seq_len_repeated,
-        output_stream_dtype=row_tile_dtype,
-        fn1=map_fn.Max(),
+        in1=exp,
+        in2=formatted_v_cache,
+        fn=map_accum_fn.Matmul(weight_transposed=True),
         init_fn=init_fn.Zero(
-            shape=(model_config.query_per_kvhead, 1), dtype=tile_dtype_qkt.tile_dtype
+            shape=(model_config.query_per_kvhead, model_config.head_dim),
+            dtype=Float32(),
         ),
-        inclusive=True,
+        rank=1,
+        write_back_mu=False,
+        compute_bw=compute_bw["multv"],
+        group_id=group_id_attn,
+    )
+
+    # ------------ Stage 11: Softmax ------------
+    # input shape:  [DynB, num_kv_heads, DynN] (tile: [query_per_kvhead,tileN])
+    # output shape: [DynB, num_kv_heads]       (tile: [query_per_kvhead,tileN])
+    tile_dtype_exp: Tile = exp.stream.stream_dtype
+    tile_wise_rowsum = Accum(
+        graph=step_graph,
+        input=exp,
+        output_stream_dtype=Tile(
+            tile_dtype=tile_dtype_exp.tile_dtype, shape=tile_dtype_exp.shape
+        ),
+        fn=accum_fn.Add(),
+        init_fn=init_fn.Zero(
+            shape=tile_dtype_exp.shape, dtype=tile_dtype_exp.tile_dtype
+        ),
+        accum_rank=1,
         write_back_mu=False,
         compute_bw=compute_bw["tile_wise_rowsum"],
         group_id=group_id_attn,
     )
 
-    m_next_bc = Broadcast(
-        graph=step_graph, input=(scan_m, 0), num_consumers=2, group_id=group_id_attn
-    )
-
-    # rescale_old = exp(m_prior - m_next): how much the running state
-    # computed against the OLD max needs to shrink now that a new,
-    # possibly-larger max has been seen.
-    rescale_sub = BinaryMap(
+    # input shape:  [DynB, num_kv_heads] (tile: [query_per_kvhead,tileN])
+    # output shape: [DynB, num_kv_heads] (tile: [query_per_kvhead,1])
+    intra_tile_rowsum = UnaryMap(
         graph=step_graph,
-        in1=(scan_m, 1),
-        in2=(m_next_bc, 0),
-        fn=map_fn.Sub(),
-        write_back_mu=False,
-        compute_bw=compute_bw["exp"],
-        group_id=group_id_attn,
-    )
-    rescale_old = UnaryMap(
-        graph=step_graph,
-        input=rescale_sub,
-        fn=map_fn.Exp(),
-        write_back_mu=False,
-        compute_bw=compute_bw["exp"],
-        group_id=group_id_attn,
-    )
-    rescale_old_bc = Broadcast(
-        graph=step_graph, input=rescale_old, num_consumers=2, group_id=group_id_attn
-    )
-
-    # exp_term = exp(qkt - m_next), broadcasting the per-row running max
-    # back out across this tile's tileN columns (map_fn.Sub's broadcast
-    # rules match Div's, already used this way at the old Stage 11).
-    expterm_sub = BinaryMap(
-        graph=step_graph,
-        in1=(qkt_bc, 1),
-        in2=(m_next_bc, 1),
-        fn=map_fn.Sub(),
-        write_back_mu=False,
-        compute_bw=compute_bw["exp"],
-        group_id=group_id_attn,
-    )
-    exp_term = UnaryMap(
-        graph=step_graph,
-        input=expterm_sub,
-        fn=map_fn.Exp(),
-        write_back_mu=False,
-        compute_bw=compute_bw["exp"],
-        group_id=group_id_attn,
-    )
-    exp_term_bc = Broadcast(
-        graph=step_graph, input=exp_term, num_consumers=2, group_id=group_id_attn
-    )
-
-    # pv = exp_term @ V for this K/V-tile -- real tile matmul (contracts
-    # over tileN), same weight_transposed=True convention as Stage 8 / the
-    # old mult_v (formatted_v_cache is natively [D,tileN]).
-    pv = BinaryMap(
-        graph=step_graph,
-        in1=(exp_term_bc, 0),
-        in2=formatted_v_cache,
-        fn=map_fn.Matmul(weight_transposed=True),
-        write_back_mu=False,
-        compute_bw=compute_bw["matmul"],
-        group_id=group_id_attn,
-    )
-
-    # exp_term's own intra-tile row-sum, fed into Scan B below.
-    tile_rowsum = UnaryMap(
-        graph=step_graph,
-        input=(exp_term_bc, 1),
+        input=tile_wise_rowsum,
         fn=map_fn.RowWiseSum(),
         write_back_mu=False,
         compute_bw=compute_bw["intra_tile_rowsum"],
         group_id=group_id_attn,
     )
 
-    # Scan B: running softmax denominator, l_next = l_prior*rescale_old + tile_rowsum.
-    scan_l = Scan(
-        graph=step_graph,
-        in1=(rescale_old_bc, 0),
-        ctr=seq_len_repeated,
-        output_stream_dtype=row_tile_dtype,
-        fn1=map_fn.Mul(),
-        init_fn=init_fn.Zero(
-            shape=(model_config.query_per_kvhead, 1), dtype=tile_dtype_qkt.tile_dtype
-        ),
-        inclusive=True,
-        write_back_mu=False,
-        compute_bw=compute_bw["tile_wise_rowsum"],
-        in2=tile_rowsum,
-        fn2=map_fn.Add(),
-        group_id=group_id_attn,
-    )
-
-    # Scan C: running output accumulator, O_next = O_prior*rescale_old + pv.
-    scan_o = Scan(
-        graph=step_graph,
-        in1=(rescale_old_bc, 1),
-        ctr=seq_len_repeated,
-        output_stream_dtype=out_tile_dtype,
-        fn1=map_fn.Mul(),
-        init_fn=init_fn.Zero(
-            shape=(model_config.query_per_kvhead, model_config.head_dim),
-            dtype=tile_dtype_qkt.tile_dtype,
-        ),
-        inclusive=True,
-        write_back_mu=False,
-        compute_bw=compute_bw["multv"],
-        in2=pv,
-        fn2=map_fn.Add(),
-        group_id=group_id_attn,
-    )
-
-    # Final normalization: attention_output = O_final / l_final, using
-    # only the LAST value each Scan ever produces (TakeLast). Unlike
-    # Accum/BinaryMapAccum (rank-reducing: they drop the DynN axis
-    # entirely), TakeLast keeps the same rank and just collapses DynN to
-    # extent 1 -- Flatten it away here so this cascade's final output
-    # shape matches what the replaced Accum-based code produced (and what
-    # every downstream consumer, e.g. reshape_o_proj, expects).
-    l_final_raw = TakeLast(graph=step_graph, input=(scan_l, 0), group_id=group_id_attn)
-    o_final_raw = TakeLast(graph=step_graph, input=(scan_o, 0), group_id=group_id_attn)
-    l_final = Flatten(graph=step_graph, input=l_final_raw, min_rank=0, max_rank=1, group_id=group_id_attn)
-    o_final = Flatten(graph=step_graph, input=o_final_raw, min_rank=0, max_rank=1, group_id=group_id_attn)
-
+    # input1 shape: [DynB, num_kv_heads] (tile: [query_per_kvhead,D])
+    # input2 shape: [DynB, num_kv_heads] (tile: [query_per_kvhead,1])
+    # output shape: [DynB, num_kv_heads] (tile: [query_per_kvhead,D])
     softmax = BinaryMap(
         graph=step_graph,
-        in1=o_final,
-        in2=l_final,
+        in1=mult_v,
+        in2=intra_tile_rowsum,
         fn=map_fn.Div(),
         write_back_mu=True,
         compute_bw=compute_bw["softmax_div"],
