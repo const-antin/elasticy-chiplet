@@ -173,7 +173,7 @@ module mkScanLoopIntegrationTest (Test);
         action
             select_node.set_new_config(tagged Valid tagged Tag_Select SelectConfig {
                 trigger_input_idx: 0, ctr_max_input_idx: 2, feedback_input_idx: 1, output_idx: 0,
-                init_data: init_data, init_st: 0, init_t_st: 0
+                init_data: init_data, init_st: 0, init_t_st: 0, num_contexts: 1
             }, my_sid);
             bc_prior.set_new_config(tagged Valid tagged Tag_Broadcast BroadcastConfig {
                 input_idx: 0, output_idx: two_way_fanout
@@ -364,7 +364,7 @@ module mkScanLoopMultiInvocationTest (Test);
         action
             select_node.set_new_config(tagged Valid tagged Tag_Select SelectConfig {
                 trigger_input_idx: 0, ctr_max_input_idx: 2, feedback_input_idx: 1, output_idx: 0,
-                init_data: init_data, init_st: 0, init_t_st: 0
+                init_data: init_data, init_st: 0, init_t_st: 0, num_contexts: 1
             }, my_sid);
             bc_prior.set_new_config(tagged Valid tagged Tag_Broadcast BroadcastConfig {
                 input_idx: 0, output_idx: two_way_fanout
@@ -473,4 +473,197 @@ module mkScanLoopMultiInvocationTest (Test);
 
         test_success();
     endseq);
+endmodule
+
+// == Scan-loop utilization measurement (the C-slow claim, measured) ==
+//
+// Same real-FIFO loop topology as mkScanLoopIntegrationTest, parameterized
+// by `Select`'s context count S, instrumented to measure loop UTILIZATION:
+// emissions / active-window-cycles, where the window runs from Select's
+// first output to its last. With a loop round trip of L cycles, a single
+// recurrence can only emit once per L (so utilization ~ 1/L -- the "1/5"
+// regime); S interleaved contexts fill the pipeline structurally to
+// ~ min(S,L)/L (design doc §6's throughput claim). This test makes that
+// number visible on the real Bluespec operators instead of taking it on
+// faith: each instantiation prints a `[SCAN_LOOP_UTIL]` line.
+//
+// Work is S independent recurrences of tc=8 steps each (one invocation per
+// context, all concurrent -- the downtiler's interleaved sub-tile layout),
+// so total emissions = 8*S and MORE work at higher S; utilization is
+// per-cycle emission density over the window, which is directly comparable
+// across S.
+// `min_pct`/`max_pct` bound the acceptable measured utilization so the
+// throughput property itself is regression-guarded (measured on this
+// topology: L=4-cycle round trip -> S=1 lands at 27%, S>=4 at 100%).
+module mkScanLoopUtil#(Integer s_int, Integer min_pct, Integer max_pct) (Test);
+    UInt#(16) tc = 8;
+    UInt#(16) s = fromInteger(s_int);
+    UInt#(32) total = zeroExtend(tc) * zeroExtend(s);
+
+    let select_node <- mkSelect(0);
+    let bc_prior <- mkBroadcast(0);
+    let bmap <- mkBinaryMap(add_bf16, 0);
+    let bc_next <- mkBroadcast(0);
+
+    let default_id = GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0};
+    StreamID my_sid = StreamID {id: 0, compute_type: ComputeType_MU};
+
+    function ChannelMessageBits mkMsg(Tile v, StopToken st, EndToken et, TileSt t_st);
+        return pack(ChannelMessage {
+            body: tagged Tag_Inner tuple4(tagged Tag_Tile v, st, et, t_st),
+            id: default_id
+        });
+    endfunction
+
+    Reg#(Bool) configured <- mkReg(False);
+
+    // Producers are plain flow-controlled rules (not FSM actions) so the
+    // stimulus never becomes the bottleneck being measured: one
+    // (trigger, ctr_max) pair per context, the last trigger et=1; one
+    // input2 tile per fold with et=1 on the very last.
+    FIFOF#(ChannelMessageBits) trigger_fifo <- mkSizedFIFOF(4);
+    Reg#(UInt#(16)) trig_sent <- mkReg(0);
+    rule fill_trigger if (configured && trig_sent < s);
+        trigger_fifo.enq(mkMsg(0, 0, (trig_sent + 1 == s) ? 1 : 0, 0));
+        trig_sent <= trig_sent + 1;
+    endrule
+    rule w_trigger if (trigger_fifo.notEmpty);
+        select_node.recv_trigger.datain(trigger_fifo.first);
+    endrule
+    rule a_trigger if (select_node.recv_trigger.accept());
+        trigger_fifo.deq();
+    endrule
+
+    FIFOF#(ChannelMessageBits) ctr_max_fifo <- mkSizedFIFOF(4);
+    Reg#(UInt#(16)) ctr_sent <- mkReg(0);
+    rule fill_ctr_max if (configured && ctr_sent < s);
+        ctr_max_fifo.enq(mkMsg(resize(pack(tc)), 0, 0, 0));
+        ctr_sent <= ctr_sent + 1;
+    endrule
+    rule w_ctr_max if (ctr_max_fifo.notEmpty);
+        select_node.recv_ctr_max.datain(ctr_max_fifo.first);
+    endrule
+    rule a_ctr_max if (select_node.recv_ctr_max.accept());
+        ctr_max_fifo.deq();
+    endrule
+
+    let c_select_bcprior <- mkFifoConnect(select_node.send, bc_prior.recv);
+    let c_bcprior0_bmap0 <- mkFifoConnect(bc_prior.send[0], bmap.recv[0]);
+    let c_bmap_bcnext <- mkFifoConnect(bmap.send, bc_next.recv);
+    let c_bcnext0_select <- mkFifoConnect(bc_next.send[0], select_node.recv_feedback);
+
+    FIFOF#(ChannelMessageBits) input2_fifo <- mkSizedFIFOF(4);
+    Reg#(UInt#(32)) in2_sent <- mkReg(0);
+    rule fill_input2 if (configured && in2_sent < total);
+        input2_fifo.enq(mkMsg(0, 1, (in2_sent + 1 == total) ? 1 : 0, 0));
+        in2_sent <= in2_sent + 1;
+    endrule
+    rule w_input2_to_bmap1 if (input2_fifo.notEmpty);
+        bmap.recv[1].datain(input2_fifo.first);
+    endrule
+    rule a_input2 if (bmap.recv[1].accept());
+        input2_fifo.deq();
+    endrule
+
+    // Measurement: the `prior` tap sees every Select emission 1:1 (with a
+    // constant pipeline offset that cancels out of the window length).
+    Reg#(UInt#(32)) cycle <- mkReg(0);
+    rule tick;
+        cycle <= cycle + 1;
+    endrule
+    Reg#(UInt#(32)) prior_count <- mkReg(0);
+    Reg#(Maybe#(UInt#(32))) first_emit <- mkReg(tagged Invalid);
+    Reg#(UInt#(32)) last_emit <- mkReg(0);
+    rule w_bcprior1 if (bc_prior.send[1].dataout() matches tagged Valid .msg);
+        bc_prior.send[1].ack();
+        prior_count <= prior_count + 1;
+        if (first_emit matches tagged Invalid) first_emit <= tagged Valid cycle;
+        last_emit <= cycle;
+    endrule
+    Reg#(UInt#(32)) next_count <- mkReg(0);
+    rule w_bcnext1 if (bc_next.send[1].dataout() matches tagged Valid .msg);
+        bc_next.send[1].ack();
+        next_count <= next_count + 1;
+    endrule
+
+    rule watchdog if (cycle > 20000);
+        $display("ERROR [util S=%0d]: watchdog fired at cycle %0d -- loop deadlocked (prior=%0d/%0d next=%0d/%0d)", s, cycle, prior_count, total, next_count, total);
+        test_failure();
+    endrule
+
+    mkAutoFSM(seq
+        action
+            select_node.set_new_config(tagged Valid tagged Tag_Select SelectConfig {
+                trigger_input_idx: 0, ctr_max_input_idx: 2, feedback_input_idx: 1, output_idx: 0,
+                init_data: 100, init_st: 0, init_t_st: 0, num_contexts: fromInteger(s_int)
+            }, my_sid);
+            begin
+                Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))) two_way_fanout = replicate(tagged Invalid);
+                two_way_fanout[0] = tagged Valid 0;
+                two_way_fanout[1] = tagged Valid 1;
+                Vector#(2, UInt#(TLog#(NUM_PORTS))) bmap_input_idx = replicate(0);
+                bmap_input_idx[1] = 1;
+                bc_prior.set_new_config(tagged Valid tagged Tag_Broadcast BroadcastConfig {
+                    input_idx: 0, output_idx: two_way_fanout
+                });
+                bmap.set_new_config(tagged Valid tagged Tag_BinaryMap BinaryMapConfig {
+                    opc: ADD_BF16, input_idx: bmap_input_idx, output_idx: 0,
+                    tokens_from_input_1: True
+                });
+                bc_next.set_new_config(tagged Valid tagged Tag_Broadcast BroadcastConfig {
+                    input_idx: 0, output_idx: two_way_fanout
+                });
+            end
+            configured <= True;
+        endaction
+
+        await(prior_count == total && next_count == total);
+        // Let the tail settle: every context's terminal stale fold must
+        // still round-trip and be discarded.
+        delay(64);
+
+        action
+            if (!select_node.all_outputs_end_token_dequeued()) begin
+                $display("ERROR [util S=%0d]: Select's completion flag not set", s);
+                test_failure();
+            end
+            if (!bc_next.all_outputs_end_token_dequeued()) begin
+                $display("ERROR [util S=%0d]: bc_next not fully drained -- some terminal fold was never discarded", s);
+                test_failure();
+            end
+            let window = last_emit - fromMaybe(0, first_emit) + 1;
+            let pct = (prior_count * 100) / window;
+            $display("[SCAN_LOOP_UTIL] contexts=%0d steps_per_ctx=%0d emissions=%0d window=%0d cycles utilization=%0d%%",
+                     s, tc, prior_count, window, pct);
+            if (pct < fromInteger(min_pct) || pct > fromInteger(max_pct)) begin
+                $display("ERROR [util S=%0d]: utilization %0d%% outside expected [%0d%%, %0d%%]",
+                         s, pct, min_pct, max_pct);
+                test_failure();
+            end
+        endaction
+
+        test_success();
+    endseq);
+endmodule
+
+// The single-context baseline (the "1/L" regime this fix exists to beat):
+// must stay WELL below full -- if this ever reads high, the loop latency
+// vanished and the other two stop proving anything.
+module mkScanLoopUtilizationS1Test (Test);
+    Test t <- mkScanLoopUtil(1, 10, 50);
+    return t;
+endmodule
+
+// S at the loop round trip L=4 -> structurally full.
+module mkScanLoopUtilizationS4Test (Test);
+    Test t <- mkScanLoopUtil(4, 90, 100);
+    return t;
+endmodule
+
+// S above L: still full, extra contexts just wait their turn (backpressure,
+// no deadlock). S=8 is also exactly the FlashAttention [32,64] O-state
+// fold at hw tile 16.
+module mkScanLoopUtilizationS8Test (Test);
+    Test t <- mkScanLoopUtil(8, 90, 100);
+    return t;
 endmodule

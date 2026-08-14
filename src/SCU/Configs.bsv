@@ -47,6 +47,12 @@ typedef struct {
 } FlattenConfig deriving (Bits, FShow, Eq);
 
 typedef 128 MAX_PARTITION;
+
+// Hardware bound on Select's independent scan control contexts (one per
+// hardware sub-tile of a Scan's carried state; ~50 bits of counters/flags
+// each, no tile data, so headroom is cheap). Mirrored by
+// `MAX_SCAN_CONTEXTS` in hwsim's `elasticy/params.rs` -- keep in sync.
+typedef 64 MAX_SCAN_CONTEXTS;
 typedef struct {
     UInt#(TLog#(NUM_PORTS)) input_idx;
     UInt#(TLog#(NUM_PORTS)) sel_idx;
@@ -260,6 +266,14 @@ typedef struct {
     Scalar    init_data;
     StopToken init_st;
     TileSt    init_t_st;
+    // Independent control contexts, one per hardware sub-tile of the
+    // Scan's carried state (downtiling appends the state's fold axes
+    // INSIDE the scanned axis, so sub-tiles arrive interleaved per step
+    // and each is an independent loop carry; messages are dealt to
+    // contexts round-robin, arrival_index mod num_contexts). `1` = the
+    // original single-loop behaviour. Bounded by MAX_SCAN_CONTEXTS. See
+    // docs/scan-multi-subtile-state-design.md §6 and Select.bsv.
+    UInt#(TLog#(TAdd#(MAX_SCAN_CONTEXTS, 1))) num_contexts;
 } SelectConfig deriving (Bits, FShow, Eq);
 
 // Scan-loop keep/drop gate: consumes `data`+`ctr` pairwise, keeping `data`

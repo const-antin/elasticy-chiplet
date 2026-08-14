@@ -87,6 +87,45 @@ endinterface
 // doesn't reproduce the race either way (passes with or without this
 // fix) -- they're regression coverage for the invariant, not a
 // reproduction of the original bug.
+//
+// == Multiple control contexts (num_contexts > 1) ==
+// A Scan whose carried state spans multiple hardware sub-tiles gets
+// `S = num_contexts` INDEPENDENT control contexts (one per sub-tile; see
+// docs/scan-multi-subtile-state-design.md §6): the downtiler appends the
+// state's fold axes INSIDE the scanned axis, so sub-tiles arrive
+// interleaved per step (step0: sub0..subS-1, step1: sub0..subS-1, ...)
+// and each is an independent loop carry. A single-context Select on that
+// stream chains sub-tile s's accumulator into sub-tile s+1's recurrence:
+// all counts stay right (so everything drains and LOOKS healthy) but the
+// numbers are wrong.
+//
+// All the per-invocation state above (cur_idx / max_idx / phase /
+// captured_trigger_et / truly_done -- ~50 bits, no tile data, since the
+// loop-carried value only ever lives in flight on the feedback path) is
+// therefore banked per context (Vector#(MAX_SCAN_CONTEXTS, ...)), and
+// messages are dealt to contexts round-robin by two mod-S counters:
+//
+//  * `out_ctx` owns the next OUTPUT slot: each emission (init or forward)
+//    belongs to context (output position mod S); advanced on every ack'd
+//    emission, never on discards. Trigger/ctr_max are consumed at step-0
+//    slots in this same order -- exactly their arrival order, one pair
+//    per context per outer invocation (`compute_scan_invocations` already
+//    multiplies the trigger count by the tile fold, so cardinalities are
+//    UNCHANGED from the single-context design).
+//  * `fb_ctx` owns the next FEEDBACK tile: feedback message k is the fold
+//    of output k, so its owner is context (k mod S); advanced on every
+//    feedback consumption -- forwards AND discards. A context whose phase
+//    is AwaitingDiscard finds its own stale fold at the feedback head
+//    when `fb_ctx` reaches it, exactly as in the single-context story.
+//
+// Concurrently-active contexts must share a trip count (the interleaved
+// stream cannot express anything else; trip counts may still differ
+// across sequential rounds). The globally-final trigger lands on the
+// highest-indexed context active in the last round, whose last real step
+// is also the globally-last output -- so end_token still rides on real,
+// kept output data. `num_contexts == 1` reduces exactly to the original
+// behaviour. The Rust mirrors live in hwsim's `elasticy/elements/meta.rs`
+// (`Cfg::Select`) and `hwsim-df/operators/select.rs`.
 (* synthesize *)
 module mkSelect#(
     Bit#(4) stage_position
@@ -99,35 +138,51 @@ module mkSelect#(
     PulseWire reconfiguring <- mkPulseWireOR;
     Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
 
-    Reg#(UInt#(16)) cur_idx[2] <- mkCReg(2, 0);
+    // Per-context control state (see the module doc's "Multiple control
+    // contexts" section): index type covers 0..MAX_SCAN_CONTEXTS-1.
+    Reg#(Vector#(MAX_SCAN_CONTEXTS, UInt#(16))) cur_idx[2] <- mkCReg(2, replicate(0));
     Wire#(UInt#(16)) next_idx <- mkDWire(0);
-    // Captured from the current invocation's OWN `ctr_max` tile at step 0
-    // (not from config -- see module doc), applied to this same
+    // Captured from each invocation's OWN `ctr_max` tile at its step 0
+    // (not from config -- see module doc), applied to that same
     // invocation's remaining real steps.
-    Reg#(UInt#(16)) max_idx[2] <- mkCReg(2, 0);
+    Reg#(Vector#(MAX_SCAN_CONTEXTS, UInt#(16))) max_idx[2] <- mkCReg(2, replicate(0));
     Wire#(UInt#(16)) next_max_idx <- mkDWire(0);
 
-    // First invocation starts ReadyForTrigger (nothing to discard yet);
-    // every subsequent invocation starts AwaitingDiscard.
-    Reg#(SelectPhase) phase[2] <- mkCReg(2, ReadyForTrigger);
+    // First invocation of each context starts ReadyForTrigger (nothing to
+    // discard yet); every subsequent one starts AwaitingDiscard.
+    Reg#(Vector#(MAX_SCAN_CONTEXTS, SelectPhase)) phase[2] <- mkCReg(2, replicate(ReadyForTrigger));
     Wire#(SelectPhase) next_phase <- mkDWire(ReadyForTrigger);
     PulseWire discard_committed <- mkPulseWire;
 
-    // Captured from the current invocation's trigger at step 0, applied
-    // to this same invocation's real last step (ctr_max-1) later.
-    Reg#(EndToken) captured_trigger_et[2] <- mkCReg(2, 0);
+    // Captured from each invocation's trigger at its step 0, applied to
+    // that same invocation's real last step (ctr_max-1) later.
+    Reg#(Vector#(MAX_SCAN_CONTEXTS, EndToken)) captured_trigger_et[2] <- mkCReg(2, replicate(0));
     Wire#(EndToken) next_captured_et <- mkDWire(0);
 
-    // Latches once a real last step's end_token (from captured_trigger_et)
-    // is 1 -- the true, once-ever completion signal. From then on
-    // `compute` stops firing entirely: no more invocations, no more
-    // trigger/feedback consumed.
-    Reg#(Bool) truly_done[2] <- mkCReg(2, False);
+    // Latches once a context's real last step's end_token (from
+    // captured_trigger_et) is 1 -- the true, once-ever completion signal.
+    // From then on that context never starts another invocation (still
+    // allowed exactly one more AwaitingDiscard, via `fb_ctx`).
+    Reg#(Vector#(MAX_SCAN_CONTEXTS, Bool)) truly_done[2] <- mkCReg(2, replicate(False));
     Wire#(Bool) next_truly_done <- mkDWire(False);
+
+    // Round-robin schedule counters (module doc): `out_ctx` = owner of the
+    // next output slot (advanced on ack'd emissions); `fb_ctx` = owner of
+    // the next feedback tile (advanced on forwards AND discards). With
+    // num_contexts == 1 both stay 0 and everything reduces to the original
+    // single-context behaviour.
+    Reg#(UInt#(TLog#(MAX_SCAN_CONTEXTS))) out_ctx[2] <- mkCReg(2, 0);
+    Reg#(UInt#(TLog#(MAX_SCAN_CONTEXTS))) fb_ctx[2] <- mkCReg(2, 0);
+    Reg#(UInt#(TLog#(TAdd#(MAX_SCAN_CONTEXTS, 1)))) num_contexts <- mkReg(1);
 
     Reg#(Scalar) init_data <- mkReg(0);
     Reg#(StopToken) init_st <- mkReg(0);
     Reg#(TileSt) init_t_st <- mkReg(0);
+
+    // Advance a context counter modulo the configured num_contexts.
+    function UInt#(TLog#(MAX_SCAN_CONTEXTS)) ctx_incr(UInt#(TLog#(MAX_SCAN_CONTEXTS)) c);
+        return (zeroExtend(c) + 1 >= num_contexts) ? 0 : c + 1;
+    endfunction
 
     Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Invalid);
     Reg#(UInt#(TLog#(NUM_PORTS))) output_idx <- mkReg(0);
@@ -163,17 +218,23 @@ module mkSelect#(
     // Separate rule (not `compute`) so this only ever touches phase's
     // write port -- same reasoning as elsewhere in this file: the
     // AwaitingDiscard step produces no output, so there is no `ack()`
-    // call to hang a port-1 commit off of.
+    // call to hang a port-1 commit off of. The discarded tile belonged to
+    // context `fb_ctx` (the feedback owner), which also advances here --
+    // discards consume feedback but never emit, so `out_ctx` stays put.
     rule commit_discard if (discard_committed);
-        `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d] commit_discard: discard completed, phase -> ReadyForTrigger", $time));
-        phase[1] <= ReadyForTrigger;
+        `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d] commit_discard: discard completed for ctx=%0d, phase -> ReadyForTrigger", $time, fb_ctx[1]));
+        // Port-1 reads here (not port 0): a CReg's port-0 read can't pair
+        // with a port-1 write inside one rule, and port 1 sees the same
+        // value anyway (no port-0 write can intervene mid-cycle).
+        phase[1] <= update(phase[1], fb_ctx[1], ReadyForTrigger);
+        fb_ctx[1] <= ctx_incr(fb_ctx[1]);
     endrule
 
     // Debug-only: fires on EVERY set_new_config call (even ones that keep
     // the same config), independent of the compute rule's own guard --
     // lets a real fabric run reveal a reconfiguration nobody expected.
     rule monitor_reconfig if (reconfiguring);
-        `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d] set_new_config called: configured_was=", $time, fshow(configured), " cur_idx_was=%0d phase_was=", cur_idx[0], fshow(phase[0]), " truly_done_was=%b", truly_done[0]));
+        `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d] set_new_config called: configured_was=", $time, fshow(configured), " cur_idx_was=%0d phase_was=", cur_idx[0][out_ctx[0]], fshow(phase[0][out_ctx[0]]), " truly_done_was=%b", truly_done[0][out_ctx[0]]));
     endrule
 
     // Debug-only: change-detected (not per-cycle) so a "hold and retry"
@@ -189,22 +250,31 @@ module mkSelect#(
     Reg#(SelectPhase) rg_last_logged_phase <- mkReg(ReadyForTrigger);
 
     rule compute if (!reconfiguring &&& configured == CONFIGURED
-                     &&& (!truly_done[0] || phase[0] == AwaitingDiscard));
-        UInt#(16) i = cur_idx[0];
-        if (i != rg_last_logged_i || phase[0] != rg_last_logged_phase) begin
-            `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d] compute fired: i=%0d phase=", $time, i, fshow(phase[0]), " truly_done=%b", truly_done[0]));
+                     &&& (phase[0][fb_ctx[0]] == AwaitingDiscard
+                          || (!truly_done[0][out_ctx[0]]
+                              && phase[0][out_ctx[0]] == ReadyForTrigger)));
+        let fbc = fb_ctx[0];
+        let outc = out_ctx[0];
+        UInt#(16) i = cur_idx[0][outc];
+        if (i != rg_last_logged_i || phase[0][outc] != rg_last_logged_phase) begin
+            `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d] compute fired: out_ctx=%0d fb_ctx=%0d i=%0d phase=", $time, outc, fbc, i, fshow(phase[0][outc]), " truly_done=%b", truly_done[0][outc]));
             rg_last_logged_i <= i;
-            rg_last_logged_phase <= phase[0];
+            rg_last_logged_phase <= phase[0][outc];
         end
 
         GlobalPortID gen_id = isValid(my_id) ? my_id.Valid :
             GlobalPortID{sid: StreamID{id: 0, compute_type: ComputeType_MU}, pid: 0};
 
-        if (phase[0] == AwaitingDiscard) begin
-            `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d] AwaitingDiscard entered, truly_done=%b", $time, truly_done[0]));
-            // Discard exactly one stale feedback tile (the extra fold
-            // from the invocation that just ended) before this
-            // invocation's trigger. No output; cur_idx stays at 0.
+        if (phase[0][fbc] == AwaitingDiscard) begin
+            `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d] AwaitingDiscard (ctx=%0d), truly_done=%b", $time, fbc, truly_done[0][fbc]));
+            // Discard exactly one stale feedback tile (the extra fold from
+            // the invocation context `fbc` just finished -- by the schedule
+            // its own fold is at the feedback head exactly now) before
+            // anything else touches feedback. No output; cur_idx stays 0.
+            // Takes priority over emissions: an emission at step >= 1
+            // would want the feedback head for itself, and one at step 0
+            // is merely delayed a cycle (same as the single-context
+            // behaviour, where AwaitingDiscard blocked step 0 too).
             if (feedback_message.body matches tagged Tag_Inner .*) begin
                 `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d] AwaitingDiscard: feedback present, discarding", $time));
                 may_dequeue_feedback_discard <= True;
@@ -213,10 +283,10 @@ module mkSelect#(
                 `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d] AwaitingDiscard: feedback NOT present this cycle", $time));
             end
         end else if (i == 0) begin
-            // Step 0: consume the trigger AND `ctr_max` together (a joint
-            // two-port dequeue, mirroring BinaryMap's own pairwise
-            // dequeue) -- neither is meaningful alone for this
-            // invocation. Trigger's payload is ignored (only its
+            // Step 0 of context `outc`: consume the trigger AND `ctr_max`
+            // together (a joint two-port dequeue, mirroring BinaryMap's
+            // own pairwise dequeue) -- neither is meaningful alone for
+            // this invocation. Trigger's payload is ignored (only its
             // end_token matters, captured for later); `ctr_max`'s payload
             // IS this invocation's real trip count, read fresh here (not
             // from a register) since it can differ every invocation.
@@ -227,6 +297,22 @@ module mkSelect#(
                 if (ctr_max_data matches tagged Tag_Tile .ctr_max_tile) begin
                     UInt#(16) mx = unpack(truncate(ctr_max_tile));
                     Bool is_last_step = (i + 1 == mx);
+                    // Concurrently-active contexts must share a trip count
+                    // (module doc); sim-visible complaint only -- the Rust
+                    // sims hard-assert the same invariant.
+                    if (num_contexts > 1) begin
+                        Bool mismatch = False;
+                        for (Integer k = 0; k < valueOf(MAX_SCAN_CONTEXTS); k = k + 1) begin
+                            if (fromInteger(k) != outc
+                                && cur_idx[0][k] != 0
+                                && max_idx[0][k] != mx) begin
+                                mismatch = True;
+                            end
+                        end
+                        if (mismatch) begin
+                            $display("[SELECT t=%0d] ERROR: concurrent scan invocations with different trip counts (ctx=%0d got ctr_max=%0d)", $time, outc, mx);
+                        end
+                    end
                     next_may_dequeue_trigger <= True;
                     next_may_dequeue_ctr_max <= True;
                     EndToken out_end = is_last_step ? trig_et : 0; // only matters if mx==1
@@ -239,20 +325,26 @@ module mkSelect#(
                     next_max_idx <= mx;
                     next_truly_done <= is_last_step && (trig_et == 1);
                     next_phase <= is_last_step ? AwaitingDiscard : ReadyForTrigger;
-                    `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d] step0 fired: mx=%0d is_last=%b trig_et=%0d -> next_truly_done=%b next_phase=", $time, mx, is_last_step, trig_et, is_last_step && (trig_et==1), fshow(is_last_step ? AwaitingDiscard : ReadyForTrigger)));
+                    `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d] step0 fired: ctx=%0d mx=%0d is_last=%b trig_et=%0d -> next_truly_done=%b next_phase=", $time, outc, mx, is_last_step, trig_et, is_last_step && (trig_et==1), fshow(is_last_step ? AwaitingDiscard : ReadyForTrigger)));
                 end
             end
-        end else begin
-            // Steps 1..mx-1: forward feedback's data/st/t_st verbatim;
-            // feedback's own end_token is ignored -- end_token comes from
-            // this invocation's captured trigger et instead. `mx` is this
-            // invocation's own value, captured once at its step 0.
-            UInt#(16) mx = max_idx[0];
+        end else if (fbc == outc) begin
+            // Steps 1..mx-1 of context `outc`: forward feedback's
+            // data/st/t_st verbatim; feedback's own end_token is ignored --
+            // end_token comes from this invocation's captured trigger et
+            // instead. `mx` is this context's own value, captured once at
+            // its step 0. The feedback head is guaranteed to be this
+            // context's own previous fold (feedback message k is the fold
+            // of output k, owner k mod S); the `fbc == outc` condition is
+            // that invariant made explicit -- by the schedule it always
+            // holds by the time this branch is reached (any earlier-owned
+            // feedback was already forwarded or discarded above).
+            UInt#(16) mx = max_idx[0][outc];
             Bool is_last_step = (i + 1 == mx);
             if (feedback_message.body matches tagged Tag_Inner .inner_tuple) begin
                 let {inner_data, fb_st, fb_et_unused, fb_t_st} = inner_tuple;
                 next_may_dequeue_feedback <= True;
-                EndToken out_end = is_last_step ? captured_trigger_et[0] : 0;
+                EndToken out_end = is_last_step ? captured_trigger_et[0][outc] : 0;
                 output_message <= tagged Valid ChannelMessage {
                     body: tagged Tag_Inner tuple4(inner_data, fb_st, out_end, fb_t_st),
                     id: feedback_message.id
@@ -263,13 +355,13 @@ module mkSelect#(
                 // them every cycle regardless of branch, and this branch
                 // doesn't want to change them -- only step 0 (above) ever
                 // captures new values.
-                next_captured_et <= captured_trigger_et[0];
+                next_captured_et <= captured_trigger_et[0][outc];
                 next_max_idx <= mx;
-                next_truly_done <= is_last_step && (captured_trigger_et[0] == 1);
+                next_truly_done <= is_last_step && (captured_trigger_et[0][outc] == 1);
                 next_phase <= is_last_step ? AwaitingDiscard : ReadyForTrigger;
-                `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d] step i=%0d fired: mx=%0d is_last=%b captured_et=%0d -> next_truly_done=%b next_phase=", $time, i, mx, is_last_step, captured_trigger_et[0], is_last_step && (captured_trigger_et[0]==1), fshow(is_last_step ? AwaitingDiscard : ReadyForTrigger)));
+                `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d] step i=%0d fired: ctx=%0d mx=%0d is_last=%b captured_et=%0d -> next_truly_done=%b next_phase=", $time, i, outc, mx, is_last_step, captured_trigger_et[0][outc], is_last_step && (captured_trigger_et[0][outc]==1), fshow(is_last_step ? AwaitingDiscard : ReadyForTrigger)));
             end else begin
-                `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d] step i=%0d: feedback NOT present this cycle", $time, i));
+                `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d] step i=%0d (ctx=%0d): feedback NOT present this cycle", $time, i, outc));
             end
         end
     endrule
@@ -303,12 +395,24 @@ module mkSelect#(
 
     interface SendCommit send;
         method Action ack();
-            `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d] send.ack(): committing next_idx=%0d next_truly_done=%b next_phase=", $time, next_idx, next_truly_done, fshow(next_phase)));
-            cur_idx[1] <= next_idx;
-            phase[1] <= next_phase;
-            captured_trigger_et[1] <= next_captured_et;
-            max_idx[1] <= next_max_idx;
-            truly_done[1] <= next_truly_done;
+            // The acked emission belongs to context `out_ctx[0]` (the one
+            // `compute` staged this cycle's output for). Commit its state
+            // and advance the output-slot owner; the feedback owner also
+            // advances iff this emission was a forward (it consumed one
+            // feedback tile). Discards never reach here (they stage no
+            // output) -- they commit via `commit_discard` instead.
+            // Port-1 reads (not port 0): a CReg port-0 read can't pair
+            // with a port-1 write inside one action; port 1 sees the same
+            // value `compute` staged against this cycle.
+            let outc = out_ctx[1];
+            `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d] send.ack(): ctx=%0d committing next_idx=%0d next_truly_done=%b next_phase=", $time, outc, next_idx, next_truly_done, fshow(next_phase)));
+            cur_idx[1] <= update(cur_idx[1], outc, next_idx);
+            phase[1] <= update(phase[1], outc, next_phase);
+            captured_trigger_et[1] <= update(captured_trigger_et[1], outc, next_captured_et);
+            max_idx[1] <= update(max_idx[1], outc, next_max_idx);
+            truly_done[1] <= update(truly_done[1], outc, next_truly_done);
+            out_ctx[1] <= ctx_incr(outc);
+            if (next_may_dequeue_feedback) fb_ctx[1] <= ctx_incr(fb_ctx[1]);
             ack_may_dequeue_trigger <= next_may_dequeue_trigger;
             ack_may_dequeue_ctr_max <= next_may_dequeue_ctr_max;
             ack_may_dequeue_feedback <= next_may_dequeue_feedback;
@@ -326,21 +430,26 @@ module mkSelect#(
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_Select .x) begin
             output_idx <= x.output_idx;
             my_id <= tagged Valid GlobalPortID { sid: sid, pid: x.output_idx };
-            max_idx[0] <= 0;
-            cur_idx[0] <= 0;
-            phase[0] <= ReadyForTrigger;
-            captured_trigger_et[0] <= 0;
-            truly_done[0] <= False;
+            max_idx[0] <= replicate(0);
+            cur_idx[0] <= replicate(0);
+            phase[0] <= replicate(ReadyForTrigger);
+            captured_trigger_et[0] <= replicate(0);
+            truly_done[0] <= replicate(False);
+            out_ctx[0] <= 0;
+            fb_ctx[0] <= 0;
+            num_contexts <= (x.num_contexts == 0) ? 1 : x.num_contexts;
             init_data <= x.init_data;
             init_st <= x.init_st;
             init_t_st <= x.init_t_st;
             next_configured = CONFIGURED;
             rg_outputs_end_token_acked[0] <= False;
         end else begin
-            max_idx[0] <= 0;
-            cur_idx[0] <= 0;
-            phase[0] <= ReadyForTrigger;
-            truly_done[0] <= False;
+            max_idx[0] <= replicate(0);
+            cur_idx[0] <= replicate(0);
+            phase[0] <= replicate(ReadyForTrigger);
+            truly_done[0] <= replicate(False);
+            out_ctx[0] <= 0;
+            fb_ctx[0] <= 0;
             rg_outputs_end_token_acked[0] <= True;
         end
         configured <= next_configured;
