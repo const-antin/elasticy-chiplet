@@ -18,6 +18,7 @@ use crate::hwsim::elasticy::configs::{
     RepeatRefConfig, PromoteOuterConfig, ReassembleConfig, ParallelSyncConfig,
     TiledRetileStreamifyConfig, AccumRetileConfig, ThresholdConfig, ReshapeConfig,
     TiledReshapeConfig, PartitionConfig, ParallelizeConfig, EagerMergeConfig,
+    SelectConfig, TakeLastConfig,
     UnaryMapConfig, BinaryMapConfig, AccumulateConfig, AccumulateBigTileConfig,
     ArLinearConfig, AwLinearConfig, ArDynamicConfig, ArRandomConfig, AwRandomConfig,
     SelectGenConfig, MetaDataGenConfig, BufferizeConfig, ParallelConfig,
@@ -297,23 +298,29 @@ pub fn meta_cfg_to_mu_config(cfg: &MetaCfg) -> ReconfigurableMetaUnitConfig {
                 max: 0,
             })
         }
-        MetaCfg::TakeLastMeta { .. } => {
-            // TakeLastMeta doesn't have a direct variant in this (separate,
-            // rustsim) emulator yet; use Counter as fallback -- same as
-            // FilterMeta/SelectMeta above.
-            ReconfigurableMetaUnitConfig::Counter(CounterConfig {
-                input_idx: None,
-                output_idx: 0,
-                max: 0,
+        MetaCfg::TakeLastMeta { input_idx, output_idx } => {
+            ReconfigurableMetaUnitConfig::TakeLast(TakeLastConfig {
+                input_idx: *input_idx as usize,
+                output_idx: *output_idx as usize,
             })
         }
-        MetaCfg::SelectMeta { .. } => {
-            // Select doesn't have a direct variant in this (separate, rustsim)
-            // emulator yet; use Counter as fallback -- same as FilterMeta above.
-            ReconfigurableMetaUnitConfig::Counter(CounterConfig {
-                input_idx: None,
-                output_idx: 0,
-                max: 0,
+        MetaCfg::SelectMeta {
+            trigger_input_idx,
+            ctr_max_input_idx,
+            feedback_input_idx,
+            output_idx,
+            init_value,
+            init_st,
+            init_t_st,
+        } => {
+            ReconfigurableMetaUnitConfig::Select(SelectConfig {
+                trigger_input_idx: *trigger_input_idx as usize,
+                ctr_max_input_idx: *ctr_max_input_idx as usize,
+                feedback_input_idx: *feedback_input_idx as usize,
+                output_idx: *output_idx as usize,
+                init_value: *init_value,
+                init_st: *init_st,
+                init_t_st: *init_t_st,
             })
         }
         MetaCfg::RotateMeta { input_idx, output_idx, reset_rank: _ } => {

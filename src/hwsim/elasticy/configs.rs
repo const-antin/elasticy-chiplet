@@ -659,6 +659,56 @@ frag_struct!(CounterConfig {
     max
 });
 
+/// `SelectConfig` — `Scan`-loop feedback register (mirrors real hardware's
+/// `Select.bsv` / DAM's `select.rs`). `trigger_input_idx` is the SAME
+/// trigger-shaped port convention `CounterConfig::input_idx` uses: step 0 of
+/// every invocation jointly reads `trigger_input_idx` (only its inline end
+/// flag matters, captured for later -- its payload is ignored) and
+/// `ctr_max_input_idx` (a real per-invocation trip-count tile, not a
+/// compile-time constant), never `feedback_input_idx`. `init_value`/
+/// `init_st`/`init_t_st` are config-baked (from `SelectInit`, not an input
+/// edge) and are broadcast across the tile (`scalar_to_tile` in
+/// `Select.bsv`) as step 0's output. Steps `1..ctr_max-1` forward
+/// `feedback_input_idx` verbatim (data/st/t_st), with the output's own end
+/// flag overridden by the captured trigger end flag applied only at the
+/// real last step (`ctr_max-1`). Every invocation -- including the final
+/// one -- also discards exactly one extra `feedback_input_idx` tile before
+/// it's done (see `select.rs`'s `discard_one_feedback` doc): a real
+/// upstream fold always produces one fold per `Select` output step, but
+/// `Select` itself only ever reads back `ctr_max - 1` of them.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct SelectConfig {
+    pub trigger_input_idx: usize,
+    pub ctr_max_input_idx: usize,
+    pub feedback_input_idx: usize,
+    pub output_idx: usize,
+    pub init_value: u16,
+    pub init_st: u8,
+    pub init_t_st: u8,
+}
+frag_struct!(SelectConfig {
+    trigger_input_idx,
+    ctr_max_input_idx,
+    feedback_input_idx,
+    output_idx,
+    init_value,
+    init_st,
+    init_t_st
+});
+
+/// `TakeLastConfig` — keeps only the tile that already carries the real
+/// inline end token (mirrors `TakeLast.bsv` / DAM's `take_last.rs`); no
+/// ctr/tc parameters needed.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct TakeLastConfig {
+    pub input_idx: usize,
+    pub output_idx: usize,
+}
+frag_struct!(TakeLastConfig {
+    input_idx,
+    output_idx
+});
+
 /// `RotateConfig` — round-robin demux with two outputs.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct RotateConfig {
@@ -924,6 +974,8 @@ pub enum ReconfigurableMetaUnitConfig {
     Partition(PartitionConfig),
     Parallelize(ParallelizeConfig),
     EagerMerge(EagerMergeConfig),
+    Select(SelectConfig),
+    TakeLast(TakeLastConfig),
 }
 frag_enum_variants!(ReconfigurableMetaUnitConfig {
     Broadcast(BroadcastConfig) = 0,
@@ -948,6 +1000,8 @@ frag_enum_variants!(ReconfigurableMetaUnitConfig {
     Partition(PartitionConfig) = 11,
     Parallelize(ParallelizeConfig) = 19,
     EagerMerge(EagerMergeConfig) = 21,
+    Select(SelectConfig) = 22,
+    TakeLast(TakeLastConfig) = 23,
 });
 
 /// `GemmNodeConfig` — single systolic GEMM processing element.
