@@ -21,7 +21,7 @@ use crate::hwsim::elasticy::configs::{
     SelectConfig, TakeLastConfig,
     UnaryMapConfig, BinaryMapConfig, AccumulateConfig, AccumulateBigTileConfig,
     ArLinearConfig, AwLinearConfig, ArDynamicConfig, ArRandomConfig, AwRandomConfig,
-    SelectGenConfig, MetaDataGenConfig, BufferizeConfig, ParallelConfig,
+    SelectGenConfig, MetaDataGenConfig, ArConstConfig, BufferizeConfig, ParallelConfig,
     Opcode, GemmNodeConfig,
 };
 use crate::hwsim::elasticy::groups::{Io3MetaConfig, Pmu3MetaComputeConfig, Matmul0Pre0PostConfig, MetaChain3Config, ComputeDirectConfig};
@@ -651,19 +651,20 @@ pub fn io_cfg_to_config(cfg: &IOCfg) -> ReconfigurableAnyConfig {
         IOCfg::KVWrite { .. } => {
             panic!("KVWrite is a BSV-only IO unit and has no corresponding rustsim variant yet");
         }
-        // This Rust-native elasticy simulator has no dedicated "emit one
-        // config-literal value" unit (unlike the real BSV path's
-        // `mkAR_Const` -- see `codegen_config.rs`'s `IOCfg::ARConst` doc);
-        // a single-element `ArLinear` read is the closest shape match and
-        // is a reasonable placeholder since this simulator isn't part of
-        // the real-Bluesim verification path this was built for.
-        IOCfg::ARConst { output_idx, value: _ } => {
-            ReconfigurableIoUnitConfig::ArLinear(ArLinearConfig {
+        // Real BSV `mkAR_Const` answers with a compile-time-known constant
+        // `value` (e.g. a `Scan`'s `ctr_max`) once per real invocation. This
+        // used to stand in with a single-element `ArLinear` read, which was
+        // wrong on exactly one count: it discarded `value` entirely (always
+        // emitting address `0` instead). Its *cardinality* (one value per
+        // config) was actually fine -- `ArConst` (see its own config doc)
+        // keeps that shape and just fixes the dropped value, re-arming once
+        // per real invocation via the same reconfigure-on-`ConfigFragment`
+        // mechanism every other `Reconfigurable*` unit here relies on
+        // between invocations, rather than needing to free-run forever.
+        IOCfg::ARConst { output_idx, value } => {
+            ReconfigurableIoUnitConfig::ArConst(ArConstConfig {
                 output_idx: *output_idx as usize,
-                out_shape: [1, 0, 0, 0, 0, 0, 0, 0],
-                stride: [0; 8],
-                ragged: [false; 8],
-                ragged_extents: Default::default(),
+                value: *value,
             })
         }
     };

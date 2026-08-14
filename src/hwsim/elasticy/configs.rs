@@ -1253,7 +1253,37 @@ pub struct MetaDataGenConfig {
 }
 frag_struct!(MetaDataGenConfig { output_idx, table });
 
-/// `ReconfigurableIOUnitConfig` — all 7 BSV sub-units ported.
+/// `AR_ConstCfg` — rustsim's real (non-placeholder) model of the real BSV
+/// `mkAR_Const` unit (`codegen_config.rs`'s `IOCfg::ARConst` doc): a source
+/// that emits exactly one *compile-time-known* config-literal `value` (e.g. a
+/// `Scan`'s `ctr_max`, synthesized from `nodes::Scan.rank`, itself statically
+/// known at parse time) then an end token, once per real invocation. "Once
+/// per real invocation" is handled the same way every other `Reconfigurable*`
+/// unit here handles it: `IoUnit::reconfigure` resets this unit's `end_seen`
+/// (and every other register) each time the group hosting it is
+/// reconfigured via the `Ingress`/`ConfigFragment` mechanism, so it
+/// naturally re-arms for a fresh single emission per invocation without
+/// needing to track invocation counts itself -- exactly like `Counter`
+/// (`meta.rs`'s `Cfg::Counter`), which nobody's ever needed to make
+/// free-running. Making this free-running instead (emitting unconditionally
+/// whenever downstream has room, forever) was tried and is wrong: since the
+/// value is compile-time-known, "how many times to answer" was never
+/// actually unknowable, and a free-running version floods its target's
+/// `group_skew_depth()`-sized recv buffer with thousands of copies nobody
+/// will ever consume once the one real reader (`Select`) is done, which
+/// saturates shared mesh bandwidth/buffers for long enough to
+/// head-of-line-block unrelated real traffic -- a genuine deadlock, see
+/// `full_stitched_flashattn.rs`.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct ArConstConfig {
+    pub output_idx: usize,
+    pub value: u16,
+}
+frag_struct!(ArConstConfig { output_idx, value });
+
+/// `ReconfigurableIOUnitConfig` — all 7 BSV sub-units ported, plus rustsim's
+/// own `ArConst` (see its doc) standing in for the real hardware's separate
+/// `mkAR_Const` unit.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub enum ReconfigurableIoUnitConfig {
     ArLinear(ArLinearConfig),
@@ -1263,6 +1293,7 @@ pub enum ReconfigurableIoUnitConfig {
     AwRandom(AwRandomConfig),
     SelectGen(SelectGenConfig),
     MetaDataGen(MetaDataGenConfig),
+    ArConst(ArConstConfig),
 }
 frag_enum_variants!(ReconfigurableIoUnitConfig {
     ArLinear(ArLinearConfig) = 0,
@@ -1272,6 +1303,7 @@ frag_enum_variants!(ReconfigurableIoUnitConfig {
     AwRandom(AwRandomConfig) = 4,
     SelectGen(SelectGenConfig) = 5,
     MetaDataGen(MetaDataGenConfig) = 6,
+    ArConst(ArConstConfig) = 7,
 });
 
 #[cfg(test)]

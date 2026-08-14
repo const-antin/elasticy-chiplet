@@ -118,10 +118,13 @@ impl IoUnit {
     }
 
     pub fn all_outputs_end_token_dequeued(&self) -> bool {
-        if self.cfg.borrow().is_none() {
-            return true;
+        match self.cfg.borrow().as_ref() {
+            None => true,
+            // `ArConst` (see its `eval` arm's doc) now emits a real end
+            // token after its one real value, exactly like every other
+            // finite `IoUnit` source, so the generic check applies directly.
+            Some(_) => *self.started.borrow() && self.end_seen.read(),
         }
-        *self.started.borrow() && self.end_seen.read()
     }
 
     /// True if this unit may proceed this cycle (no off-chip gating
@@ -308,6 +311,7 @@ fn claimed_ports(cfg: &ReconfigurableIoUnitConfig) -> [bool; NUM_PORTS] {
         }
         ReconfigurableIoUnitConfig::SelectGen(c) => mark(c.output_idx),
         ReconfigurableIoUnitConfig::MetaDataGen(c) => mark(c.output_idx),
+        ReconfigurableIoUnitConfig::ArConst(c) => mark(c.output_idx),
     }
     claimed
 }
@@ -567,6 +571,53 @@ impl Module for IoUnit {
             }
             ReconfigurableIoUnitConfig::MetaDataGen(c) => {
                 self.run_table_stream(c.output_idx, &c.table, false)
+            }
+            // `mkAR_Const` (`codegen_config.rs`'s `IOCfg::ARConst` doc): "a
+            // source that emits exactly one config-literal value then an end
+            // token" -- `value` is a *compile-time-known* constant (e.g. a
+            // `Scan`'s `ctr_max`, synthesized from `nodes::Scan.rank`, which
+            // is statically known at parse time; see that doc), not a
+            // runtime one, so there's no ambiguity about "how many values"
+            // here: exactly one per real invocation. An earlier version of
+            // this arm made it free-running (never stopping, refilling
+            // whenever downstream had room) on the theory that "no
+            // compile-time-knowable count of invocations" meant it couldn't
+            // safely stop -- but that's exactly backwards: this unit's
+            // *config* is reset on every real invocation via the same
+            // `reconfigure`-on-config-fragment mechanism every other
+            // `Reconfigurable*` unit here relies on to re-arm between
+            // invocations (see `Ingress::eval`'s `ConfigFragment` handling,
+            // and `Counter`'s own one-shot-until-reconfigured model just
+            // below `Cfg::Counter` in `meta.rs`, which nobody flagged as
+            // needing to be free-running). Left genuinely free-running, this
+            // unit instead floods its target's `group_skew_depth()`-sized
+            // recv buffer (16384 deep, sized for reconvergent-join skew
+            // elsewhere -- see `params::GROUP_SKEW_DEPTH`) with thousands of
+            // copies nobody will ever consume once its one real reader is
+            // done reading, saturating shared mesh bandwidth/buffers for
+            // long enough to head-of-line-block unrelated real traffic
+            // routed through the same nodes -- a genuine deadlock, not mere
+            // waste (see `full_stitched_flashattn.rs`'s regression test).
+            ReconfigurableIoUnitConfig::ArConst(c) => {
+                if self.end_seen.read() {
+                    return;
+                }
+                let out = &self.outputs[c.output_idx];
+                if !out.not_full() || !self.want_credit() {
+                    return;
+                }
+                self.emit(
+                    c.output_idx,
+                    ChannelMessage::inner(
+                        Data::Tile(Tile::from_scalar(c.value as i64)),
+                        0,
+                        1,
+                        0,
+                        *self.id.borrow(),
+                    ),
+                );
+                self.consume_credit();
+                *self.started.borrow_mut() = true;
             }
         }
     }
