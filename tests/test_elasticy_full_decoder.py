@@ -589,6 +589,258 @@ def build_prefill_attention(step_graph: MultiDiGraph, input_stream, input_stream
     return matmul_qkt_vT
 
 
+def build_flashattn_prefill_attention(
+    step_graph, input_stream, input_stream_t, n, d, d_qkv, tile_n, tile_d, tile_d_qkv
+):
+    """Same Q/K/V generation as `build_prefill_attention`, but the naive
+    single-shot softmax (Exp -> Accum -> RowWiseSum -> Div) is replaced
+    with the real online-softmax cascade (running max, rescale, running
+    denominator, running output accumulator via `Scan`, final `TakeLast`)
+    from `tests/test_flash_attention_full_cascade.py` -- see that file's
+    module doc for the recurrence itself.
+
+    Requires d_qkv == tile_d_qkv (head_dim fits in a single tile): the
+    cascade's `pv = exp_term @ v` step needs one V^T tile per K-tile Scan
+    step, and a multi-tile head_dim would need an extra outer loop over
+    head_dim tiles that this function doesn't build.
+    """
+    assert d_qkv // tile_d_qkv == 1, "single head_dim tile assumption for this cascade"
+
+    w_q_tensor = torch.randn(d, d_qkv)
+    w_k_tensor = torch.randn(d, d_qkv)
+    w_v_tensor = torch.randn(d, d_qkv)
+
+    x_buff = Bufferize(step_graph, input_stream, 2, group_id=QK_GEN)
+    x_streamify = Streamify(step_graph, x_buff, [], 2, group_id=QK_GEN)
+
+    w_qT = LinearOffChipLoadRef(
+        graph=step_graph,
+        ref=input_stream,
+        underlying=w_q_tensor,
+        stride=(1, d // tile_d),
+        out_shape_tiled=(d_qkv // tile_d_qkv, d // tile_d),
+        tile_row=tile_d,
+        tile_col=tile_d_qkv,
+        par_dispatch=4,
+        transposed=True,
+        trigger_rank=2,
+        group_id=QK_GEN,
+    )
+    q = BinaryMapAccum(
+        graph=step_graph,
+        in1=x_streamify,
+        in2=w_qT,
+        fn=map_accum_fn.Matmul(weight_transposed=True),
+        init_fn=init_fn.Zero(shape=(tile_n, tile_d_qkv), dtype=Float32()),
+        rank=1,
+        write_back_mu=True,
+        compute_bw=1024,
+        group_id=QK_GEN,
+    )
+    q_buff = Bufferize(step_graph, q, 2, group_id=QK_GEN)
+
+    w_kT = LinearOffChipLoadRef(
+        graph=step_graph,
+        ref=input_stream,
+        underlying=w_k_tensor,
+        stride=(1, d // tile_d),
+        out_shape_tiled=(d_qkv // tile_d_qkv, d // tile_d),
+        tile_row=tile_d,
+        tile_col=tile_d_qkv,
+        par_dispatch=4,
+        transposed=True,
+        trigger_rank=2,
+        group_id=QK_GEN,
+    )
+    k = BinaryMapAccum(
+        graph=step_graph,
+        in1=x_streamify,
+        in2=w_kT,
+        fn=map_accum_fn.Matmul(weight_transposed=True),
+        init_fn=init_fn.Zero(shape=(tile_n, tile_d_qkv), dtype=Float32()),
+        rank=1,
+        write_back_mu=True,
+        compute_bw=1024,
+        group_id=QK_GEN,
+    )
+    k_buff = Bufferize(step_graph, k, 2, group_id=QK_GEN)
+
+    q_streamify = Streamify(step_graph, q_buff, [], 2, group_id=QKT)
+    k_repeat = RepeatRef(step_graph, k_buff, q_streamify, trigger_rank=1, group_id=QKT)
+    k_repeat_streamify = Streamify(step_graph, k_repeat, [], 2, group_id=QKT)
+    q_buff_1d = Bufferize(step_graph, q_streamify, 1, group_id=QKT)
+    q_repeat = RepeatRef(step_graph, q_buff_1d, k_repeat_streamify, trigger_rank=1, group_id=QKT)
+    q_repeat_streamify = Streamify(step_graph, q_repeat, [], 1, group_id=QKT)
+    k_buff_1d = Bufferize(step_graph, k_repeat_streamify, 1, group_id=QKT)
+    k_streamify_1d = Streamify(step_graph, k_buff_1d, [], 1, group_id=QKT)
+
+    # qkt: [1, n//tile_n, n//tile_n] (tile: [tile_n, tile_n]) -- n//tile_n
+    # is a real streamed K-tile axis (one tile per K-tile-index).
+    qkt = BinaryMapAccum(
+        graph=step_graph,
+        in1=q_repeat_streamify,
+        in2=k_streamify_1d,
+        fn=map_accum_fn.Matmul(weight_transposed=True),
+        init_fn=init_fn.Zero(shape=(tile_n, tile_n), dtype=Float32()),
+        rank=1,
+        write_back_mu=True,
+        compute_bw=1024,
+        group_id=QKT,
+    )
+
+    # ========================= V (single head_dim tile) =========================
+    load_wv = LinearOffChipLoad(
+        underlying=w_v_tensor,
+        stride=(1, d_qkv // tile_d_qkv),
+        out_shape_tiled=(d_qkv // tile_d_qkv, d // tile_d),
+        tile_row=tile_d,
+        tile_col=tile_d_qkv,
+        par_dispatch=4,
+        transposed=True,
+        group_id=V_GEN,
+    )
+    xt_buff = Bufferize(step_graph, input_stream_t, 2, group_id=V_GEN)
+    xt_streamify = Streamify(step_graph, xt_buff, [d_qkv // tile_d_qkv], 2, group_id=V_GEN)
+    w_v_buff = Bufferize(step_graph, load_wv, 1, group_id=V_GEN)
+    w_v_repeat_buff = RepeatRef(step_graph, w_v_buff, xt_streamify, 1, group_id=V_GEN)
+    w_v_streamify = Streamify(step_graph, w_v_repeat_buff, [], 1, group_id=V_GEN)
+    b_w = Bufferize(step_graph, xt_streamify, 1, group_id=V_GEN)
+    s_b_w = Streamify(step_graph, b_w, [], 1, group_id=V_GEN)
+
+    # vt: [1, 1, n//tile_n] (tile: [tile_d_qkv, tile_n]) -- one V^T tile per
+    # K-tile step, matching qkt's own n//tile_n axis one-for-one (d_qkv ==
+    # tile_d_qkv means the outer head_dim axis is a trivial size-1 dim).
+    vt = BinaryMapAccum(
+        graph=step_graph,
+        in1=w_v_streamify,
+        in2=s_b_w,
+        fn=map_accum_fn.Matmul(weight_transposed=True),
+        init_fn=init_fn.Zero(shape=(tile_d_qkv, tile_n), dtype=Float32()),
+        rank=1,
+        write_back_mu=True,
+        compute_bw=1024,
+        group_id=V_GEN,
+    )
+
+    # vt only streams once per K-tile (no query-tile axis at all) -- repeat
+    # it once per query-tile, exactly like k_buff -> k_repeat ->
+    # k_repeat_streamify above, so it lines up with qkt/exp_term's own
+    # [n_q_tiles, n_k_tiles]-shaped stream for the pv matmul below.
+    vt_buff = Bufferize(step_graph, vt, 2, group_id=V_GEN)
+    v_repeat = RepeatRef(step_graph, vt_buff, q_streamify, trigger_rank=1, group_id=QKT)
+    v_repeat_streamify_raw = Streamify(step_graph, v_repeat, [], 2, group_id=QKT)
+    # v_repeat_streamify_raw carries an extra trivial d_qkv//tile_d_qkv=1 axis
+    # (vt's own leading axis, preserved through the repeat) between the
+    # query-tile and key-tile axes -- merge it away so this lines up with
+    # qkt/exp_term's plain [n_q_tiles, n_k_tiles] shape.
+    v_repeat_streamify = Flatten(step_graph, v_repeat_streamify_raw, min_rank=1, max_rank=2, group_id=QKT)
+
+    # ========================= Flash-attention online-softmax cascade =========================
+    n_tiles = n // tile_n
+    ctr_underlying = torch.full((tile_n, 1), float(n_tiles), dtype=torch.float32)
+    ctr = LinearOffChipLoad(
+        underlying=ctr_underlying,
+        stride=(1, 1),
+        out_shape_tiled=(1,),
+        tile_row=tile_n,
+        tile_col=1,
+        par_dispatch=1,
+        group_id=SOFTMAX,
+    )
+    ctr_bc = Broadcast(step_graph, ctr, num_consumers=2, group_id=SOFTMAX)
+
+    tile_dtype_qkt = qkt.stream.stream_dtype
+    row_tile_dtype = Tile(tile_dtype=tile_dtype_qkt.tile_dtype, shape=(tile_n, 1))
+    out_tile_dtype = Tile(tile_dtype=tile_dtype_qkt.tile_dtype, shape=(tile_n, tile_d_qkv))
+
+    qkt_bc = Broadcast(step_graph, qkt, num_consumers=2, group_id=SOFTMAX)
+
+    tile_rowmax = UnaryMap(
+        step_graph, (qkt_bc, 0), map_fn.RowWiseMax(), write_back_mu=False, compute_bw=1024, group_id=SOFTMAX
+    )
+
+    scan_m = Scan(
+        step_graph,
+        in1=tile_rowmax,
+        ctr=(ctr_bc, 0),
+        output_stream_dtype=row_tile_dtype,
+        fn1=map_fn.Max(),
+        init_fn=init_fn.Zero(shape=(tile_n, 1), dtype=Float32()),
+        inclusive=True,
+        write_back_mu=False,
+        compute_bw=1024,
+        group_id=SOFTMAX,
+    )
+    m_next_bc = Broadcast(step_graph, (scan_m, 0), num_consumers=2, group_id=SOFTMAX)
+
+    rescale_sub = BinaryMap(
+        step_graph, (scan_m, 1), (m_next_bc, 0), map_fn.Sub(), write_back_mu=False, compute_bw=1024, group_id=SOFTMAX
+    )
+    rescale_old = UnaryMap(step_graph, rescale_sub, map_fn.Exp(), write_back_mu=False, compute_bw=1024, group_id=SOFTMAX)
+    rescale_old_bc = Broadcast(step_graph, rescale_old, num_consumers=2, group_id=SOFTMAX)
+
+    expterm_sub = BinaryMap(
+        step_graph, (qkt_bc, 1), (m_next_bc, 1), map_fn.Sub(), write_back_mu=False, compute_bw=1024, group_id=SOFTMAX
+    )
+    exp_term = UnaryMap(step_graph, expterm_sub, map_fn.Exp(), write_back_mu=False, compute_bw=1024, group_id=SOFTMAX)
+    exp_term_bc = Broadcast(step_graph, exp_term, num_consumers=2, group_id=SOFTMAX)
+
+    pv = BinaryMap(
+        step_graph, (exp_term_bc, 0), v_repeat_streamify, map_fn.Matmul(weight_transposed=True),
+        write_back_mu=False, compute_bw=1024, group_id=MUL_V,
+    )
+
+    tile_rowsum = UnaryMap(
+        step_graph, (exp_term_bc, 1), map_fn.RowWiseSum(), write_back_mu=False, compute_bw=1024, group_id=SOFTMAX
+    )
+
+    ctr_l_bc = Broadcast(step_graph, (ctr_bc, 1), num_consumers=2, group_id=SOFTMAX)
+
+    scan_l = Scan(
+        step_graph,
+        in1=(rescale_old_bc, 0),
+        ctr=(ctr_l_bc, 0),
+        output_stream_dtype=row_tile_dtype,
+        fn1=map_fn.Mul(),
+        init_fn=init_fn.Zero(shape=(tile_n, 1), dtype=Float32()),
+        inclusive=True,
+        write_back_mu=False,
+        compute_bw=1024,
+        in2=tile_rowsum,
+        fn2=map_fn.Add(),
+        group_id=SOFTMAX,
+    )
+    scan_o = Scan(
+        step_graph,
+        in1=(rescale_old_bc, 1),
+        ctr=(ctr_l_bc, 1),
+        output_stream_dtype=out_tile_dtype,
+        fn1=map_fn.Mul(),
+        init_fn=init_fn.Zero(shape=(tile_n, tile_d_qkv), dtype=Float32()),
+        inclusive=True,
+        write_back_mu=False,
+        compute_bw=1024,
+        in2=pv,
+        fn2=map_fn.Add(),
+        group_id=MUL_V,
+    )
+
+    # Unlike flashattn.py's port (whose downstream reshape_o_proj needed
+    # TakeLast's kept extent-1 axis squeezed away with a Flatten), this
+    # pipeline's Linear() already expects that trailing extent-1 axis kept
+    # (matching what the replaced Accum/BinaryMapAccum's own [.., d_qkv //
+    # tile_d_qkv] shape looked like) -- so TakeLast's raw output is used
+    # directly, with no Flatten.
+    l_final = TakeLast(step_graph, (scan_l, 0), group_id=SOFTMAX)
+    o_final = TakeLast(step_graph, (scan_o, 0), group_id=MUL_V)
+
+    attention_output = BinaryMap(
+        step_graph, o_final, l_final, map_fn.Div(), write_back_mu=True, compute_bw=1024, group_id=MUL_V
+    )
+
+    return attention_output
+
+
 def test_layernorm_first():
     # Input & Weight creation
     x_tensor = torch.randn(n, d)
@@ -1040,7 +1292,7 @@ def test_full_decoder():
     OUTPUT_FILENAME = f"elasticy_data/rebuttal/{test_name}"
     save_graph_format(step_graph, OUTPUT_FILENAME, ["svg", "png"], add_timestamp=False)
 
-    serialize(step_graph, 
+    serialize(step_graph,
         f"elasticy_data/rebuttal/{test_name}.pb", sim_config.functional_sim)
 
     cycles, duration_ms, duration_s = simulate(
@@ -1050,4 +1302,97 @@ def test_full_decoder():
         sim_config,
         "graph.pb",
     )
-    
+
+
+def test_full_decoder_flashattn():
+    """Same shape as `test_attention()` (LayerNorm -> attention -> out_proj
+    -> residual), but the naive full-attention softmax is replaced by the
+    real online-softmax Scan cascade (`build_flashattn_prefill_attention`).
+    Uses its own small, self-contained tile config (n=64, single-tile
+    head_dim) rather than this module's shared globals, since the cascade
+    requires d_qkv == tile_d_qkv (see that function's own doc) while the
+    rest of this file's tests intentionally exercise multi-tile head_dim.
+    """
+    n_local = 64
+    d_local = 64
+    d_qkv_local = 64
+    tile_n_local = 32
+    tile_d_local = 64
+    tile_d_qkv_local = 64
+
+    x_tensor = torch.randn(n_local, d_local)
+    step_graph = MultiDiGraph()
+
+    x = LinearOffChipLoad(
+        underlying=x_tensor,
+        stride=(d_local // tile_d_local, 1),
+        out_shape_tiled=(n_local // tile_n_local, d_local // tile_d_local),
+        tile_row=tile_n_local,
+        tile_col=tile_d_local,
+        par_dispatch=4,
+        group_id=LAYERNORM_1_0,
+    )
+    xt = LinearOffChipLoad(
+        underlying=x_tensor,
+        stride=(d_local // tile_d_local, 1),
+        out_shape_tiled=(n_local // tile_n_local, d_local // tile_d_local),
+        tile_row=tile_n_local,
+        tile_col=tile_d_local,
+        par_dispatch=4,
+        group_id=LAYERNORM_1_1,
+    )
+
+    ln_x = build_layernorm(step_graph=step_graph, input_stream=x, buff_front=False, buff_end=True, group_id=LAYERNORM_1_0,
+                           n=n_local, d_qkv=d_local, tile_n=tile_n_local, tile_d_qkv=tile_d_local)
+    ln_xt = build_layernorm(step_graph=step_graph, input_stream=xt, buff_front=False, buff_end=True, group_id=LAYERNORM_1_1,
+                            n=n_local, d_qkv=d_local, tile_n=tile_n_local, tile_d_qkv=tile_d_local)
+
+    buff_ln_x = Bufferize(step_graph, ln_x, 1, group_id=QK_GEN)
+    broadcasted_ln_x = Streamify(step_graph, buff_ln_x, [d_qkv_local // tile_d_qkv_local], 1, group_id=QK_GEN)
+
+    self_attn = build_flashattn_prefill_attention(
+        step_graph, broadcasted_ln_x, ln_xt,
+        n=n_local, d=d_local, d_qkv=d_qkv_local,
+        tile_n=tile_n_local, tile_d=tile_d_local, tile_d_qkv=tile_d_qkv_local,
+    )
+
+    out_proj = Linear(
+        step_graph=step_graph,
+        input=self_attn,
+        weight=torch.randn(d_qkv_local, d_local),
+        tile_config=LinearTileConfig(tile_n_local, tile_d_qkv_local, tile_d_local),
+        comp_bw=GATE_UP_COMPUTE_BW,
+        write_back_mu=False,
+        par_dispatch=par_dispatch,
+        group_id=OUT_PROJ,
+    )
+
+    buff_residual_x = Bufferize(step_graph, x, 2, group_id=RESIDUAL)
+    residual_x = Streamify(step_graph, buff_residual_x, [], 2, group_id=RESIDUAL)
+
+    residual_add_1 = BinaryMap(
+        step_graph,
+        out_proj,
+        residual_x,
+        map_fn.Add(),
+        False,
+        MULT_COMPUTE_BW,
+        group_id=RESIDUAL,
+    )
+
+    OffChipStore(
+        graph=step_graph,
+        input=residual_add_1,
+        par_dispatch=par_dispatch,
+        store_file_name="output",
+        group_id=RESIDUAL,
+    )
+
+    step_graph = infer_broadcast(step_graph)
+
+    test_name = "full_decoder_flashattn"
+    OUTPUT_FILENAME = f"elasticy_data/rebuttal/{test_name}"
+    save_graph_format(step_graph, OUTPUT_FILENAME, ["svg", "png"], add_timestamp=False)
+
+    serialize(step_graph, f"elasticy_data/rebuttal/{test_name}.pb", sim_config.functional_sim)
+
