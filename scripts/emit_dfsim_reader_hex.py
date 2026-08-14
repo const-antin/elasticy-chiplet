@@ -53,6 +53,10 @@ def _f32_hex_line(value: float) -> str:
     return struct.pack(">f", float(value)).hex()
 
 
+def _u32_hex_line(value: int) -> str:
+    return format(int(value) & 0xFFFFFFFF, "08x")
+
+
 def _values_for_n_tiles(flat: np.ndarray, n_tiles: int, oid: int) -> np.ndarray:
     flat = flat.ravel()
     if flat.size >= n_tiles:
@@ -70,6 +74,24 @@ def _random_f32_tiles(n_tiles: int, seed: int, oid: int) -> np.ndarray:
     return rng.standard_normal(n_tiles).astype(np.float32)
 
 
+def _find_npy_path(out_dir: Path, oid: int) -> Path | None:
+    """The saved sidecar is named `{StepOpsClassName}_{instance_id}.npy` (see
+    sim/__init__.py's `f"{str(op)}.npy"`) -- the class name varies by which
+    STeP op produced this reader (LinearOffChipLoad, MetadataGen, SelectGen,
+    ...), so glob for it by id suffix rather than assuming one fixed prefix.
+    """
+    matches = sorted(out_dir.glob(f"*_{oid}.npy"))
+    if not matches:
+        return None
+    if len(matches) > 1:
+        print(
+            f"[emit_dfsim_reader_hex] warning: multiple npy sidecars match id={oid} "
+            f"({[m.name for m in matches]}), using {matches[0].name}",
+            file=sys.stderr,
+        )
+    return matches[0]
+
+
 def emit_from_plan(
     out_dir: Path,
     plan_path: Path,
@@ -84,27 +106,49 @@ def emit_from_plan(
     for spec in specs:
         oid = int(spec["file_path_id"])
         n_tiles = int(spec["total_tiles"])
-        npy_path = out_dir / f"LinearOffChipLoad_{oid}.npy"
+        # MetadataGen streams are control/loop-trip-count values consumed as
+        # raw integers on the Rust side (e.g. FilterLastTile's `t.tile.data
+        # as u64`, and its own unit test feeds raw ints the same way) --
+        # NOT IEEE-754 float32 bit patterns like ordinary AddressReader
+        # payload data. Encoding these as float32 hex silently corrupts
+        # every non-trivial value (e.g. `2` becomes the bit pattern for
+        # `2.0`, read back as ~1 billion) and makes loop-trip-count-driven
+        # nodes (FilterLastTile, Reassemble, ...) spin for a very long
+        # (but finite) time instead of the real, tiny count.
+        is_int_control = spec.get("reader_kind") == "metadata_gen"
         if random_readers:
-            vals_f = _random_f32_tiles(n_tiles, random_seed, oid)
+            if is_int_control:
+                rng = np.random.default_rng(random_seed + oid * 1_000_003)
+                vals: np.ndarray = rng.integers(1, 8, size=n_tiles)
+            else:
+                vals = _random_f32_tiles(n_tiles, random_seed, oid)
             src = "random"
+            npy_name = "(random)"
         else:
-            if not npy_path.is_file():
+            npy_path = _find_npy_path(out_dir, oid)
+            if npy_path is None:
                 print(
-                    f"[emit_dfsim_reader_hex] skip id={oid}: missing {npy_path.name}",
+                    f"[emit_dfsim_reader_hex] skip id={oid}: no *_{oid}.npy sidecar found",
                     file=sys.stderr,
                 )
                 continue
+            npy_name = npy_path.name
             arr = np.load(npy_path)
-            if arr.dtype == np.uint64:
+            if is_int_control:
+                flat = arr.astype(np.uint64).ravel()
+                vals = _values_for_n_tiles(flat.astype(np.float64), n_tiles, oid).astype(np.uint64)
+            elif arr.dtype == np.uint64:
                 flat = arr.astype(np.uint64).ravel().astype(np.float64)
-                vals_f = _values_for_n_tiles(flat, n_tiles, oid).astype(np.float32)
+                vals = _values_for_n_tiles(flat, n_tiles, oid).astype(np.float32)
             else:
                 flat = arr.astype(np.float32).ravel()
-                vals_f = _values_for_n_tiles(flat, n_tiles, oid)
+                vals = _values_for_n_tiles(flat, n_tiles, oid)
 
         hex_path = out_dir / f"{oid}.hex"
-        lines = [_f32_hex_line(float(v)) for v in vals_f]
+        if is_int_control:
+            lines = [_u32_hex_line(int(v)) for v in vals]
+        else:
+            lines = [_f32_hex_line(float(v)) for v in vals]
         if len(lines) != n_tiles:
             raise RuntimeError(f"id={oid}: expected {n_tiles} lines, got {len(lines)}")
         hex_path.write_text("\n".join(lines) + "\n")
@@ -112,7 +156,7 @@ def emit_from_plan(
         print(
             f"[emit_dfsim_reader_hex] {src} → {hex_path.name} ({n_tiles} tiles)"
             if random_readers
-            else f"[emit_dfsim_reader_hex] {npy_path.name} → {hex_path.name} ({n_tiles} tiles)"
+            else f"[emit_dfsim_reader_hex] {npy_name} → {hex_path.name} ({n_tiles} tiles)"
         )
     return written
 
