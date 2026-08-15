@@ -343,15 +343,17 @@ fn emit_io_union(c: &IOCfg) -> (String, bool) {
             format!("tagged Valid (tagged Tag_KVWrite KVWriteCfg{{ idx_in_idx: {}, seq_len_in_idx: {}, wdata_in_idx: {}, row_offset: {}, repeat_count: {}, file_path_id: {}, base_addr_byte: {}, per_head_stride_byte: {} }})",
                 bsv_i32(*idx_in_idx), bsv_i32(*seq_len_in_idx), bsv_i32(*wdata_in_idx),
                 row_offset, bsv_u32(*repeat_count), bsv_i32(*file_path_id), bsv_u32(*base_addr_byte), bsv_u32(*per_head_stride_byte)),
-        // `count` (how many times the value is answered) is intentionally not
-        // emitted: real `mkAR_Const` is a register that's always ready with
-        // its value, so it needs no cardinality -- see `IOCfg::ARConst`'s doc.
-        IOCfg::ARConst{output_idx, value, ..} =>
+        // `count` (how many times the value is answered) IS emitted: `Select`
+        // dequeues one `ctr_max` message per invocation per control context,
+        // so `mkAR_Const` must burst exactly that many copies -- a single
+        // emission starves every context after the first (found the hard way
+        // on the first S=4 multi-subtile-state fixture).
+        IOCfg::ARConst{output_idx, value, count} =>
             // Raw value in the LOW 16 bits (60 zero hex digits + the 4-digit
             // value) -- matches Select.bsv's `unpack(truncate(ctr_max_tile))`
             // reading the low bits, not a per-lane broadcast.
-            format!("tagged Valid (tagged Tag_AR_Const AR_ConstCfg{{ output_idx: {}, value: 256'h{}{:04x} }})",
-                bsv_i32(*output_idx), "0".repeat(60), value),
+            format!("tagged Valid (tagged Tag_AR_Const AR_ConstCfg{{ output_idx: {}, value: 256'h{}{:04x}, count: {} }})",
+                bsv_i32(*output_idx), "0".repeat(60), value, count.max(&1)),
     };
     let out_bool = match c {
         IOCfg::ARLinear{..} => true,

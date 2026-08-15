@@ -663,12 +663,13 @@ pub enum IOCfg {
     /// payload -- matches how `Select.bsv` reads `ctr_max` via
     /// `unpack(truncate(...))`, not as float data.
     ///
-    /// `count` is how many times that value is answered (once per `Scan` loop
-    /// invocation -- see `nodes::Literal::count`). It is deliberately NOT part
-    /// of the emitted `AR_ConstCfg`: real `mkAR_Const` is a register that is
-    /// always ready with its value, so cardinality is purely a
-    /// simulation-modelling detail for rustsim's `ArConstConfig`, and the BSV
-    /// side stays byte-identical.
+    /// `count` is how many times that value is answered: once per `Scan`
+    /// loop invocation per `Select` control context (`nodes::Literal::count`,
+    /// which `visit_literal` sizes from `compute_scan_invocations` -- the
+    /// outer-invocations x state-sub-tile-fold product). It IS emitted into
+    /// `AR_ConstCfg`: `Select` dequeues one `ctr_max` message per
+    /// invocation per context, so a single always-ready register (the old
+    /// reading) starves every context after the first.
     ARConst { output_idx: i32, value: u16, count: usize },
 }
 

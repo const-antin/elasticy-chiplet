@@ -5948,4 +5948,45 @@ mod test {
             "expected the real per-invocation ctr_max port index, got:\n{generated}");
         println!("Real BSV codegen from a Python-authored full FlashAttention cascade succeeded.");
     }
+
+    /// Same Python-authored FlashAttention cascade, but downtiled 4 -> 2 so
+    /// every Scan's carried state spans MULTIPLE hardware sub-tiles: all
+    /// three states are carried as [4,4] tiles in this graph (m/l are
+    /// tile-padded), so each folds 2x2 = S=4 contexts. This is the first
+    /// end-to-end BSV fixture that exercises the
+    /// multi-context Select (num_contexts > 1) on the real fabric -- the
+    /// bug it guards against (adjacent sub-tiles chained into each other's
+    /// state) drains cleanly and is only visible numerically, so the
+    /// Bluesim run this fixture feeds checks the control side: S
+    /// interleaved loop carries all complete and the graph drains.
+    #[test]
+    fn flash_attention_cascade_multi_subtile_state_to_bsv() {
+        let path = "examples/flash_attention_full_cascade_dynamic_ctr_max.pb";
+        let nodes = load_graph_before_downtile(path);
+
+        use crate::hwsim::passes::downtiler::Downtiler;
+        let downtiled = Downtiler::downtile_heterogeneous(nodes, 2);
+
+        let select_contexts: Vec<usize> = downtiled.iter()
+            .filter_map(|n| n.as_any().downcast_ref::<crate::hwsim::graph::nodes::Select>())
+            .map(|s| s.num_contexts)
+            .collect();
+        assert_eq!(select_contexts, vec![4, 4, 4],
+            "each scan's [4,4] state tile should fold 2x2 into S=4 contexts, got {select_contexts:?}");
+
+        let (packed_nodes, packed_groups) = run_packing(downtiled);
+        let packed_groups = ensure_port_safe(&packed_nodes, packed_groups);
+
+        std::env::set_var("HWSIM_ANNEAL_SECS", "2");
+        let out_dir = "examples/python_flash_attention_cascade_multictx";
+        let placement_result = run_placement(out_dir, &packed_nodes, &packed_groups);
+        run_bluespec_codegen(out_dir, 2, &packed_nodes, &packed_groups,
+            Some(&placement_result.state.pos));
+
+        let generated = std::fs::read_to_string(format!("{out_dir}/PackedConfigs.bsv"))
+            .expect("run_bluespec_codegen should have written PackedConfigs.bsv");
+        assert!(generated.matches("num_contexts: 4").count() >= 3,
+            "expected three SelectConfig literals with num_contexts: 4 in:\n{generated}");
+        println!("Multi-subtile-state FlashAttention cascade BSV codegen succeeded.");
+    }
 }

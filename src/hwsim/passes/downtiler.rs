@@ -96,6 +96,12 @@ pub struct Downtiler<'a> {
     /// `Counter`'s max) and `visit_literal` (the `ctr` `Literal`'s count),
     /// which must agree.
     scan_invocations: HashMap<ChannelID, usize>,
+    /// Output channels of `Literal` nodes (pre-downtile). `visit_scan` uses
+    /// this to tell a Literal-fed `ctr` stream (whose burst count
+    /// `visit_literal` already scales by the state's sub-tile fold) apart
+    /// from a dynamic one, which needs an explicit `RepeatStatic` xS so
+    /// each of the S control contexts gets its own `ctr_max` tile.
+    literal_outputs: HashSet<ChannelID>,
 }
 
 /// Context for visitor-level replication. Created by `Downtiler::begin_visit`,
@@ -414,6 +420,11 @@ impl<'a> Downtiler<'a> {
         let token_channels = compute_token_channels(nodes);
         let select_channels = compute_select_channels(nodes);
         let scan_invocations = compute_scan_invocations(nodes, hardware_tile_size);
+        let literal_outputs = nodes
+            .iter()
+            .filter_map(|n| n.as_any().downcast_ref::<nodes::Literal>())
+            .map(|lit| lit.output)
+            .collect();
 
         Self {
             hardware_tile_size,
@@ -424,6 +435,7 @@ impl<'a> Downtiler<'a> {
             token_channels,
             select_channels,
             scan_invocations,
+            literal_outputs,
         }
     }
 
@@ -2607,6 +2619,36 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             num_contexts,
             crate::hwsim::elasticy::params::MAX_SCAN_CONTEXTS,
         );
+
+        // `Select` consumes one `ctr_max` tile per invocation PER CONTEXT
+        // (S x outer total, matching the trigger `Counter` above). A
+        // Literal-fed ctr already bursts that total (`visit_literal` sizes
+        // it from the same `compute_scan_invocations`), but a dynamic ctr
+        // stream carries one tile per LOGICAL invocation, so replicate it
+        // xS here -- every context of one invocation shares the same real
+        // trip count.
+        let adapted_ctr = if num_contexts > 1
+            && node.ctr.is_some_and(|c| !self.literal_outputs.contains(&c))
+        {
+            let ctr_tile = Downtiler::crop_shape(&self.scale_shape(&tile_size));
+            let repeated = ChannelID::new();
+            let flattened = ChannelID::new();
+            result.push(Box::new(nodes::RepeatStatic::new_with_tile_size(
+                adapted_ctr,
+                num_contexts,
+                repeated,
+                ctr_tile.clone(),
+            )));
+            result.push(Box::new(nodes::Flatten::new_with_tile_size(
+                repeated,
+                flattened,
+                vec![1],
+                ctr_tile,
+            )));
+            flattened
+        } else {
+            adapted_ctr
+        };
 
         let select_out = ChannelID::new();
         let feedback = ChannelID::new();
