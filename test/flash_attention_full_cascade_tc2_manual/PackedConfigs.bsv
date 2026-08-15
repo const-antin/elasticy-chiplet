@@ -44,7 +44,7 @@ ReconfigurableIO_3META_Config config_0 = ReconfigurableIO_3META_Config {
     order_index: 0
  };
 ReconfigurableIO_3META_Config config_1 = ReconfigurableIO_3META_Config {
-    io1: tagged Valid (tagged Tag_AR_Const AR_ConstCfg{ output_idx: 1, value: 256'h0000000000000000000000000000000000000000000000000000000000000002 }),
+    io1: tagged Valid (tagged Tag_AR_Const AR_ConstCfg{ output_idx: 1, value: 256'h0000000000000000000000000000000000000000000000000000000000000002, count: 1 }),
     mu1: tagged Valid (tagged Tag_Counter CounterConfig { input_idx: tagged Invalid, output_idx: 2, max: 1 }),
     mu2: tagged Valid (tagged Tag_Select SelectConfig { trigger_input_idx: 2, ctr_max_input_idx: 1, feedback_input_idx: 0, output_idx: 0, init_data: 16'h0000, init_st: 1, init_t_st: 0, num_contexts: 1 }),
     mu3: tagged Valid (tagged Tag_Broadcast BroadcastConfig { input_idx: 0, output_idx: vecFromListPad(Cons(tagged Valid 0, Cons(tagged Valid 1, Nil)), tagged Invalid) }),
@@ -66,7 +66,7 @@ ReconfigurableIO_3META_Config config_2 = ReconfigurableIO_3META_Config {
     order_index: 0
  };
 ReconfigurableIO_3META_Config config_3 = ReconfigurableIO_3META_Config {
-    io1: tagged Valid (tagged Tag_AR_Const AR_ConstCfg{ output_idx: 1, value: 256'h0000000000000000000000000000000000000000000000000000000000000002 }),
+    io1: tagged Valid (tagged Tag_AR_Const AR_ConstCfg{ output_idx: 1, value: 256'h0000000000000000000000000000000000000000000000000000000000000002, count: 1 }),
     mu1: tagged Valid (tagged Tag_Counter CounterConfig { input_idx: tagged Invalid, output_idx: 2, max: 1 }),
     mu2: tagged Valid (tagged Tag_Select SelectConfig { trigger_input_idx: 2, ctr_max_input_idx: 1, feedback_input_idx: 0, output_idx: 0, init_data: 16'h0000, init_st: 1, init_t_st: 0, num_contexts: 1 }),
     mu3: tagged Valid (tagged Tag_Broadcast BroadcastConfig { input_idx: 0, output_idx: vecFromListPad(Cons(tagged Valid 0, Cons(tagged Valid 1, Nil)), tagged Invalid) }),
@@ -77,7 +77,7 @@ ReconfigurableIO_3META_Config config_3 = ReconfigurableIO_3META_Config {
     order_index: 0
  };
 ReconfigurableIO_3META_Config config_4 = ReconfigurableIO_3META_Config {
-    io1: tagged Valid (tagged Tag_AR_Const AR_ConstCfg{ output_idx: 1, value: 256'h0000000000000000000000000000000000000000000000000000000000000002 }),
+    io1: tagged Valid (tagged Tag_AR_Const AR_ConstCfg{ output_idx: 1, value: 256'h0000000000000000000000000000000000000000000000000000000000000002, count: 1 }),
     mu1: tagged Valid (tagged Tag_Counter CounterConfig { input_idx: tagged Invalid, output_idx: 2, max: 1 }),
     mu2: tagged Valid (tagged Tag_Select SelectConfig { trigger_input_idx: 2, ctr_max_input_idx: 1, feedback_input_idx: 0, output_idx: 0, init_data: 16'h0000, init_st: 1, init_t_st: 0, num_contexts: 1 }),
     mu3: tagged Valid (tagged Tag_Broadcast BroadcastConfig { input_idx: 0, output_idx: vecFromListPad(Cons(tagged Valid 0, Cons(tagged Valid 1, Nil)), tagged Invalid) }),

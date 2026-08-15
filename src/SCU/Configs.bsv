@@ -703,7 +703,12 @@ Int#(32) ragged_file_path_id;
 // field: `AR_LinearCfg` already has ~127 hand-authored/committed literal
 // construction sites across this repo that would all need updating for a
 // struct-shape change; a new tag leaves every one of them untouched.
-typedef struct { PortID output_idx; Tile value; } AR_ConstCfg deriving (Bits, FShow, Eq);
+// `count`: how many copies of `value` to emit (end token on the last) --
+// one per loop invocation PER CONTROL CONTEXT of the `Select` consuming it
+// (`Select` dequeues one `ctr_max` message per invocation per context; a
+// single emission starves every context after the first). Compile-time
+// known, mirrors rustsim's `ArConstConfig::count`.
+typedef struct { PortID output_idx; Tile value; UInt#(16) count; } AR_ConstCfg deriving (Bits, FShow, Eq);
 typedef struct { PortID output_idx; PortID pulse_in_idx; Vector#(8, UInt#(32)) tensor_shape; Vector#(8, UInt#(32)) out_shape; Vector#(8, UInt#(32)) stride; Bool transposed; Int#(32) file_path_id; StopToken trigger_rank;} AR_DynCfg deriving (Bits, FShow, Eq);
 // Must expand address (given in logical terms) to physical address here using scale factors
 typedef struct { PortID output_idx; PortID addr_in_idx; Bool transposed; Int#(32) base_addr; Int#(32) file_path_id; Int#(32) scale_row; Int#(32) scale_col; } AR_RandCfg deriving (Bits, FShow, Eq);
