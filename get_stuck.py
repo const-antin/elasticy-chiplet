@@ -61,14 +61,20 @@ print(f"Extra (received without send)   : {sum(extra.values())}")
 if stuck:
     print("\n--- Stuck messages ---")
     for key, count in stuck.most_common():
-        example = next(l for l in cu_to_vc if route_key(l) == key)
+        # Sends and receives for the same key travel in order, so the first
+        # c_recv[key] sends are the ones that got a response; whatever's
+        # left over (the tail) is what's actually stuck.
+        all_sent = [l for l in cu_to_vc if route_key(l) == key]
+        stuck_count = 2
+        examples = all_sent[c_recv[key]:][:stuck_count]
         marker = (
             " [LAST_FLIT]"
-            if ",  2," in example or ",  1," in example
+            if ",  2," in examples[0] or ",  1," in examples[0]
             else ""
         )
         print(f"\n  Count={count}{marker}")
-        print(f"  {example}")
+        for example in examples:
+            print(f"  {example}")
 
 if extra:
     print("\n--- Extra received messages (no matching send) ---")
