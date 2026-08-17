@@ -18,9 +18,9 @@ path = sys.argv[1]
 
 pat_cu_vc = re.compile(r"CU -> VC Interconnect")
 pat_vc_cu = re.compile(r"VC Interconnect -> CU")
-# [Port  N] (sx, sy) to (dx, dy) — same pattern for both directions
+# [Port  N] (sx, sy) to (dx, dy) ... pid: P — same pattern for both directions
 pat_route = re.compile(
-    r"\[Port\s+(\d+)\]\s+\((-?\d+),\s*(-?\d+)\)\s+to\s+\((-?\d+),\s*(-?\d+)\)"
+    r"\[Port\s+\d+\]\s+\((-?\d+),\s*(-?\d+)\)\s+to\s+\((-?\d+),\s*(-?\d+)\).*?pid:\s*(-?\d+)"
 )
 
 cu_to_vc = []
@@ -38,15 +38,15 @@ print(f"CU -> VC Interconnect : {len(cu_to_vc)}")
 print(f"VC Interconnect -> CU : {len(vc_to_cu)}")
 
 def route_key(line):
-    """Port + undirected link between the two tiles (order-independent)."""
+    """PID + undirected link between the two tiles (order-independent)."""
     m = pat_route.search(line)
     if not m:
         return ("__unparsed__", line)
-    port, ax, ay, bx, by = m.groups()
+    ax, ay, bx, by, pid = m.groups()
     a = (int(ax), int(ay))
     b = (int(bx), int(by))
     ends = tuple(sorted((a, b)))
-    return (int(port), ends)
+    return (int(pid), ends)
 
 
 c_sent = Counter(route_key(l) for l in cu_to_vc)
