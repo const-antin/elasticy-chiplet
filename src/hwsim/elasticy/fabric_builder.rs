@@ -462,11 +462,12 @@ pub fn compute_cfg_to_cu_config(cfg: &ComputeCfg) -> ReconfigurableComputeUnitCo
                 output_idx: *output_idx as usize,
             })
         }
-        ComputeCfg::BinaryMap { opc_tok, input_idx, output_idx, tokens_from_input_1: _ } => {
+        ComputeCfg::BinaryMap { opc_tok, input_idx, output_idx, tokens_from_input_1 } => {
             ReconfigurableComputeUnitConfig::BinaryMap(BinaryMapConfig {
                 opc: string_to_opcode(opc_tok),
                 input_idx: [input_idx[0] as usize, input_idx[1] as usize],
                 output_idx: *output_idx as usize,
+                tokens_from_input_1: *tokens_from_input_1,
             })
         }
         ComputeCfg::Accum { opc_tok, rank, input_idx, output_idx } => {
@@ -760,6 +761,7 @@ pub fn mmu_cfg_to_config(cfg: &MMUCfg) -> ReconfigurableAnyConfig {
                 opc: Opcode::MatmulBf16,
                 input_idx: [*lhs_idx as usize, *rhs_idx as usize],
                 output_idx: *out_idx as usize,
+                tokens_from_input_1: false,
             })
         }
         MMUCfg::GemmNode {

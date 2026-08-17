@@ -801,7 +801,7 @@ impl ConvertPackedToDynamicBluespecPass {
                                 match cc {
                                     MMUCfg::BinaryMap{lhs_idx, rhs_idx, out_idx} => {
                                         let ins = bsv_list(&[bsv_i32(*lhs_idx), bsv_i32(*rhs_idx)]);
-                                        format!("tagged Valid (tagged Tag_BinaryMap BinaryMapConfig {{ opc: ADD_BF16, input_idx: vecFromListPad({}, 0), output_idx: {} }})",
+                                        format!("tagged Valid (tagged Tag_BinaryMap BinaryMapConfig {{ opc: ADD_BF16, input_idx: vecFromListPad({}, 0), output_idx: {}, tokens_from_input_1: False }})",
                                                 ins, bsv_i32(*out_idx))
                                     }
                                     MMUCfg::GemmNode {

@@ -249,6 +249,14 @@ pub struct MetaUnitExtra {
     /// valid because feedback message k is the fold of output k): advanced
     /// on every feedback consumption -- forwards AND discards.
     pub sel_fb_ctx: [Rc<Reg<u16>>; NUM_THREADS],
+    /// `TakeLast`'s held candidate tile `(data, st, t_st, id)` per thread:
+    /// the most recent input tile, kept until its successor proves it was
+    /// interior (successor st >= held st -> drop) or invocation-final
+    /// (successor st < held st -> emit). Tiles carrying the real inline
+    /// end flag are emitted immediately and never held. Mirrors
+    /// `TakeLast.bsv`'s held register.
+    #[allow(clippy::type_complexity)]
+    pub tl_held: [Rc<Reg<Option<(Data, u8, u8, GlobalPortID)>>>; NUM_THREADS],
 }
 
 impl MetaUnitExtra {
@@ -285,6 +293,7 @@ impl MetaUnitExtra {
             sel_truly_done: sim.regfile::<bool>(NUM_THREADS * MAX_SCAN_CONTEXTS, false),
             sel_out_ctx: sim.reg_bank::<u16, NUM_THREADS>(0),
             sel_fb_ctx: sim.reg_bank::<u16, NUM_THREADS>(0),
+            tl_held: sim.reg_bank::<Option<(Data, u8, u8, GlobalPortID)>, NUM_THREADS>(None),
         }
     }
 
@@ -317,6 +326,7 @@ impl MetaUnitExtra {
             self.em_any_data_output[t].force(false);
             self.sel_out_ctx[t].force(0);
             self.sel_fb_ctx[t].force(0);
+            self.tl_held[t].force(None);
         }
         self.sel_awaiting_discard.force_fill(false);
         self.sel_idx.force_fill(0);
@@ -1834,16 +1844,29 @@ impl Module for MetaUnit {
                     self.extra.sel_out_ctx[t].write((ctx + 1) % s);
                 }
             }
-            // `TakeLast.bsv`: forward only the tile that already carries the
-            // real inline end token; silently drop everything else. Simpler
-            // than DAM's separate-`Message::End`-token model (`take_last.rs`)
-            // since rustsim's end flag is already inline on the actual last
-            // message -- no need to buffer-then-emit-on-End.
+            // `TakeLast.bsv`: keep only the last real tile of each
+            // sub-stream. Two boundary kinds mark "last": the real inline
+            // end token (emitted immediately -- the original behavior),
+            // and per-invocation closes for a Scan run over multiple
+            // invocations off one static config: each input tile is HELD
+            // until its successor arrives; a successor with a strictly
+            // smaller `st` proves the held tile closed a sub-stream level
+            // (invocation-final -> emit it), an equal-or-deeper `st`
+            // proves it was interior (-> drop it). Uniform streams have
+            // no st drops, so single-invocation behavior is unchanged.
             Cfg::TakeLast(c) => {
                 let out = &self.outputs[c.output_idx];
-                let pick = self.pick_single(c.input_idx, |_t, m| {
-                    matches!(m.body, ChannelMessageBody::Inner((_, _, 0, _)))
-                        || out.not_full()
+                let pick = self.pick_single(c.input_idx, |t, m| {
+                    let needs_out = match &m.body {
+                        ChannelMessageBody::Inner((_, st, end, _)) => {
+                            *end == 1
+                                || self.extra.tl_held[t]
+                                    .read()
+                                    .is_some_and(|(_, held_st, _, _)| held_st > *st)
+                        }
+                        _ => false,
+                    };
+                    !needs_out || out.not_full()
                 });
                 let (t, idx, buf) = match pick {
                     Some(v) => v,
@@ -1851,12 +1874,39 @@ impl Module for MetaUnit {
                 };
                 let msg = &buf[idx];
                 if let ChannelMessageBody::Inner((d, st, end, t_st)) = &msg.body {
+                    let held = self.extra.tl_held[t].read();
+                    let emit_held = held
+                        .as_ref()
+                        .is_some_and(|(_, held_st, _, _)| *held_st > *st);
+                    if emit_held {
+                        let (hd, hst, ht_st, hid) =
+                            held.expect("emit_held implies a held tile");
+                        // Held tiles never carry the end flag (end-flagged
+                        // tiles are emitted immediately, below).
+                        out.enq(
+                            ChannelMessage::inner(hd, hst, 0, ht_st, hid).with_thread(t),
+                        );
+                        if *end == 1 {
+                            // Both the held tile and the arriving one must go
+                            // out, but only one message fits per cycle: emit
+                            // the held one now, leave the input queued, and
+                            // let the next firing take the end path with the
+                            // held register already cleared.
+                            self.extra.tl_held[t].write(None);
+                            self.mark_started(t);
+                            return;
+                        }
+                    }
                     self.note_end(t, *end);
                     if *end == 1 {
                         out.enq(
                             ChannelMessage::inner(d.clone(), *st, *end, *t_st, msg.id)
                                 .with_thread(t),
                         );
+                        self.extra.tl_held[t].write(None);
+                    } else {
+                        self.extra.tl_held[t]
+                            .write(Some((d.clone(), *st, *t_st, msg.id)));
                     }
                     self.mark_started(t);
                     self.inputs[c.input_idx].deq_index(idx);
@@ -2373,6 +2423,46 @@ mod tests {
             assert_eq!(got, vec![(42, 1)]);
             sim.run(5);
             assert!(unit.all_outputs_end_token_dequeued());
+        }
+
+        /// A 3-invocation Scan fold output (4 steps each): interior steps
+        /// carry st=1, each invocation's final fold closes one level deeper
+        /// (st=2), the global end deeper still -- one tile per invocation
+        /// must come out. Mirrors `take_last.rs`'s
+        /// `keeps_the_final_tile_of_each_invocation`; this is the
+        /// multi-invocation decode-layer shape where the old only-on-end
+        /// behavior emitted 1 of 3 and starved downstream.
+        #[test]
+        fn take_last_keeps_the_final_tile_of_each_invocation() {
+            let mut sim = Simulation::new();
+            let (unit, inputs, outputs) = build_wide(&mut sim, 16);
+            unit.reconfigure(Some(Cfg::TakeLast(TakeLastConfig {
+                input_idx: 0,
+                output_idx: 1,
+            })));
+            sim.add_module(unit.clone());
+
+            let tile_msg_st = |data: i64, st: u8, end: u8| {
+                ChannelMessage::inner(Data::Tile(Tile::from_scalar(data)), st, end, 0, gid())
+            };
+            preload(
+                &inputs[0],
+                vec![
+                    tile_msg_st(10, 1, 0), tile_msg_st(11, 1, 0), tile_msg_st(12, 1, 0), tile_msg_st(13, 2, 0),
+                    tile_msg_st(20, 1, 0), tile_msg_st(21, 1, 0), tile_msg_st(22, 1, 0), tile_msg_st(23, 2, 0),
+                    tile_msg_st(30, 1, 0), tile_msg_st(31, 1, 0), tile_msg_st(32, 1, 0), tile_msg_st(33, 3, 1),
+                ],
+            );
+
+            let got = drain(&outputs, 1, &mut sim, 3);
+            assert_eq!(
+                got,
+                vec![(13, 0), (23, 0), (33, 1)],
+                "one tile per invocation, end flag only on the global last"
+            );
+            sim.run(5);
+            assert!(unit.all_outputs_end_token_dequeued());
+            assert!(!outputs[1].not_empty(), "interior tiles were dropped, not forwarded");
         }
 
         /// Rustsim's inline-end model has no separate "empty stream" case

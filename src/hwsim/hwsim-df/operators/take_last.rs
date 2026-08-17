@@ -1,20 +1,33 @@
 #![allow(unused_imports)]
 
 //! DAM [`Context`] — see crate-level `operators` docs.
-//! Discards every real tile except the last one, forwarding only that
-//! final tile then `End`. The natural complement to a `Scan`'s own
-//! end-token design (see `nodes::TakeLast`'s doc comment): rather than a
-//! new reduction primitive duplicating `Scan`'s two-operand fold
-//! (`fn1`/`fn2`) just to get a single final value, this taps a `Scan`'s
-//! already-computed output and keeps only the one tile the loop itself
-//! already knows is final.
+//! Keeps only the last real tile of each sub-stream, discarding the rest.
+//! The natural complement to a `Scan`'s own end-token design (see
+//! `nodes::TakeLast`'s doc comment): rather than a new reduction primitive
+//! duplicating `Scan`'s two-operand fold (`fn1`/`fn2`) just to get a
+//! single final value, this taps a `Scan`'s already-computed output and
+//! keeps only the tiles the loop itself already knows are final.
 //!
-//! DAM's channel model has no per-tile end-token bit (unlike BSV's inline
-//! one) -- the terminal `Message::End` sentinel already unambiguously
-//! marks "no more tiles after this," so "the last real tile" is simply
-//! whichever one arrived immediately before `End`. No lookahead/hold-back
-//! risk here: `End` is the model's OWN unambiguous terminator, not
-//! something inferred from a separate signal that might not arrive.
+//! Two boundary kinds mark "final":
+//!
+//!  1. The global end: DAM's terminal `Message::End` sentinel (BSV's
+//!     inline end_token=1). The last real tile before it is kept -- the
+//!     original, single-invocation behavior.
+//!  2. Per-invocation closes, for a Scan run over MULTIPLE invocations
+//!     off one static config: the fold output's `st` (taken from the real
+//!     streamed operand via `st_from_input`, never from the loop-carried
+//!     state) closes one level deeper on each invocation's final fold
+//!     tile than on interior steps. A held tile whose successor arrives
+//!     with a strictly SMALLER `st` was therefore an invocation-final
+//!     value and is emitted; a successor at the same (or deeper) `st`
+//!     proves the held tile was interior and it's dropped. Uniform
+//!     single-invocation streams have no such drop, so only rule 1 fires
+//!     and the original behavior is preserved exactly.
+//!
+//! The hold-one-tile lookahead cannot deadlock: interior tiles always
+//! have an immediate successor from the same fold, and the genuinely
+//! final tile is released by rule 1, not by lookahead. Mirrors
+//! `TakeLast.bsv` and rustsim's `Cfg::TakeLast` (`elements/meta.rs`).
 use dam::{
     channel::{PeekResult, Receiver, Sender},
     context::Context,
@@ -50,14 +63,24 @@ impl Context for TakeLast {
     fn init(&mut self) {}
 
     fn run(&mut self) {
-        let mut last = None;
+        let mut last: Option<crate::hwsim::hwsim_df::data::TaggedTile> = None;
         loop {
             match self.input.peek() {
                 PeekResult::Something(el) => {
                     wait_until(&self.time, el.time);
                     let m = self.input.dequeue(&self.time).unwrap().data;
                     match m {
-                        Message::Tile(t) => last = Some(t),
+                        Message::Tile(t) => {
+                            if let Some(held) = last.take() {
+                                if held.st > t.st {
+                                    // The held tile closed a sub-stream level its
+                                    // successor doesn't: it was invocation-final.
+                                    enqueue_now(&self.time, &self.output, Message::Tile(held));
+                                    self.time.incr_cycles(1);
+                                }
+                            }
+                            last = Some(t);
+                        }
                         Message::End => {
                             if let Some(t) = last {
                                 enqueue_now(&self.time, &self.output, Message::Tile(t));
@@ -86,6 +109,10 @@ mod tests {
 
     fn tile_msg(data: u128) -> Message {
         Message::Tile(TaggedTile { tile: Tile { data }, st: 0, t_st: 0 })
+    }
+
+    fn tile_msg_st(data: u128, st: u8) -> Message {
+        Message::Tile(TaggedTile { tile: Tile { data }, st, t_st: 0 })
     }
 
     fn data_then_end(data: Vec<Message>) -> Box<dyn Iterator<Item = Message>> {
@@ -167,5 +194,56 @@ mod tests {
         let v = run_take_last(vec![]);
         assert_eq!(v.len(), 1, "expected just [End], got {v:?}");
         assert!(matches!(v[0], Message::End));
+    }
+
+    fn run_take_last_st(data: Vec<(u128, u8)>) -> Vec<Message> {
+        let mut pb = ProgramBuilder::default();
+        let (s_in, r_in) = pb.unbounded();
+        let (s_out, r_out) = pb.unbounded();
+
+        pb.add_child(GeneratorContext::new(
+            move || data_then_end(data.iter().map(|&(d, st)| tile_msg_st(d, st)).collect()),
+            s_in,
+        ));
+        let got = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        pb.add_child(Collector::new(r_out, got.clone()));
+        pb.add_child(TakeLast::new(r_in, s_out));
+
+        let initialized = pb.initialize(InitializationOptionsBuilder::default().build().unwrap()).unwrap();
+        let _ = initialized.run(RunOptions::default());
+        let result = got.lock().unwrap().clone();
+        result
+    }
+
+    /// A 3-invocation Scan fold output (4 steps each): interior steps carry
+    /// st=1, each invocation's final fold closes one level deeper (st=2),
+    /// the global end closes deeper still. One tile per invocation must
+    /// come out -- this is the multi-invocation decode-layer shape where
+    /// the old only-on-End behavior emitted 1 of 3 and starved downstream.
+    #[test]
+    fn keeps_the_final_tile_of_each_invocation() {
+        let v = run_take_last_st(vec![
+            (10, 1), (11, 1), (12, 1), (13, 2),
+            (20, 1), (21, 1), (22, 1), (23, 2),
+            (30, 1), (31, 1), (32, 1), (33, 3),
+        ]);
+        let tiles: Vec<u128> = v.iter().filter_map(|m| match m {
+            Message::Tile(t) => Some(t.tile.data),
+            _ => None,
+        }).collect();
+        assert_eq!(tiles, vec![13, 23, 33], "one tile per invocation, got {v:?}");
+        assert!(matches!(v.last(), Some(Message::End)));
+    }
+
+    /// Uniform-st (single-invocation) streams must behave exactly as
+    /// before: only the tile in front of `End` survives.
+    #[test]
+    fn uniform_st_stream_still_keeps_only_the_global_last() {
+        let v = run_take_last_st(vec![(10, 2), (11, 2), (12, 2), (13, 2)]);
+        let tiles: Vec<u128> = v.iter().filter_map(|m| match m {
+            Message::Tile(t) => Some(t.tile.data),
+            _ => None,
+        }).collect();
+        assert_eq!(tiles, vec![13], "got {v:?}");
     }
 }

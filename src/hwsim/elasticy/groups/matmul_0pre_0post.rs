@@ -215,6 +215,7 @@ mod tests {
                 opc: Opcode::MulBf16,
                 input_idx: [0, 1],
                 output_idx: 0,
+                tokens_from_input_1: false,
             })),
             cu1: Some(Cu::Accum(AccumulateConfig {
                 opc: Opcode::AddBf16,
@@ -281,6 +282,7 @@ mod tests {
                 opc: Opcode::MulBf16,
                 input_idx: [0, 1],
                 output_idx: 0,
+                tokens_from_input_1: false,
             })),
             cu1: Some(Cu::Accum(AccumulateConfig {
                 opc: Opcode::AddBf16,

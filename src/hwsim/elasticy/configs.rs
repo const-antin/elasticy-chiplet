@@ -561,17 +561,26 @@ frag_struct!(UnaryMapConfig {
     output_idx
 });
 
-/// `BinaryMapConfig`.
+/// `BinaryMapConfig`. `tokens_from_input_1` mirrors the BSV field of the
+/// same name (see `Configs.bsv`): when set, the output's st/end_token/t_st
+/// come from input 1 instead of input 0 -- for folds where input 0 is
+/// loop-carried state with no meaningful tokens of its own (e.g. a Scan
+/// loop's Select feedback). Codegen derives it from the IR Map's
+/// `st_from_input == Some(1)`; rustsim used to silently drop it and always
+/// take input 0's tokens, which erased the per-invocation stream boundaries
+/// a multi-invocation Scan's fold output must carry for `TakeLast`.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct BinaryMapConfig {
     pub opc: Opcode,
     pub input_idx: [usize; 2],
     pub output_idx: usize,
+    pub tokens_from_input_1: bool,
 }
 frag_struct!(BinaryMapConfig {
     opc,
     input_idx,
-    output_idx
+    output_idx,
+    tokens_from_input_1
 });
 
 /// `ReconfigurableComputeUnitConfig`.

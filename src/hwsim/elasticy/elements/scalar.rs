@@ -237,14 +237,23 @@ impl Module for ScalarUnit {
                 let mb = &buf_b[ib];
                 if let (
                     ChannelMessageBody::Inner((Data::Tile(ta), sta, ea, t_st_a)),
-                    ChannelMessageBody::Inner((Data::Tile(tb), _stb, _eb, _t_st_b)),
+                    ChannelMessageBody::Inner((Data::Tile(tb), stb, eb, t_st_b)),
                 ) = (&ma.body, &mb.body)
                 {
                     let r = compute_binary(ta, tb, c.opc);
+                    // `tokens_from_input_1` (BinaryMap.bsv's field of the same
+                    // name): a Scan fold's input 0 is loop-carried state with
+                    // meaningless tokens; the real streamed operand's st /
+                    // end_token / t_st must drive the output.
+                    let (st, end, t_st) = if c.tokens_from_input_1 {
+                        (*stb, *eb, *t_st_b)
+                    } else {
+                        (*sta, *ea, *t_st_a)
+                    };
                     self.emit(
                         t,
                         c.output_idx,
-                        ChannelMessage::inner(Data::Tile(r), *sta, *ea, *t_st_a, ma.id)
+                        ChannelMessage::inner(Data::Tile(r), st, end, t_st, ma.id)
                             .with_thread(t),
                     );
                 }

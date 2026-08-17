@@ -930,15 +930,17 @@ fn scan_lowering_runs_in_df_sim(inclusive: bool, slug: &str) {
         .filter_map(|n| n.as_any().downcast_ref::<Map>())
         .collect();
     assert_eq!(maps.len(), 2, "Scan with func1+func2 should lower into two Map nodes");
+    // BOTH fold Maps take their tokens from the real streamed operand
+    // (index 1): the first because index 0 is Select's loop-carried state,
+    // the second because index 0 is the first fold's output -- still
+    // loop-state-derived (in a cascade its st can even be another Scan's
+    // flat loop tokens), while index 1 carries the scanned stream's own
+    // per-invocation closes that the fold output must preserve for
+    // `TakeLast` (see `visit_scan`).
     let st_from_input_1_count = maps.iter().filter(|m| m.st_from_input == Some(1)).count();
     assert_eq!(
-        st_from_input_1_count, 1,
-        "exactly the first Map (loop state + input1) should use st_from_input=Some(1)"
-    );
-    assert_eq!(
-        maps.iter().filter(|m| m.st_from_input.is_none()).count(),
-        1,
-        "the second Map (+ input2) should use normal synchronized-combine semantics"
+        st_from_input_1_count, 2,
+        "both fold Maps should use st_from_input=Some(1)"
     );
 
     let slug_owned = slug.to_string();

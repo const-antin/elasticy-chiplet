@@ -2696,17 +2696,26 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             1,
         )));
 
+        // `st_from_input: 1` on the second fold too: `map1_out` (index 0) is
+        // still loop-state-derived (its st came from operand 1 of the FIRST
+        // fold, which in a cascade can itself be another Scan's loop-derived
+        // stream and thus flat), while `fold_input2` is a real streamed
+        // operand carrying the scanned stream's own per-invocation closes.
+        // Those closes are what the fold output -- the `output`/`next` tap a
+        // `TakeLast` reads -- must preserve for multi-invocation Scans:
+        // the invocation-final fold tile is exactly the one `TakeLast` keeps.
         let loop_value = if let (Some(input2), Some(scan_fn2)) =
             (adapted_input2, node.scan_fn2.clone())
         {
             let fold_input2 =
                 self.adapt_scan_fold_operand(input2, &tile_size, &mut result);
             let map2_out = ChannelID::new();
-            result.push(Box::new(nodes::Map::new_with_tile_size(
+            result.push(Box::new(nodes::Map::new_with_st_from_input(
                 vec![map1_out, fold_input2],
                 map2_out,
                 scan_fn2,
                 tile_size.clone(),
+                1,
             )));
             map2_out
         } else {
