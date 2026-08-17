@@ -177,12 +177,20 @@ def parse_bsv_configs(path):
                                     "dst_ct": gp.group(2), "dst_pid": int(gp.group(3))})
                 port_idx += 1
                 pos = cp + 5
+        # Keep repeats. Collapsing them to one label per distinct tag hides
+        # filled slots: a COMPUTE_DIRECT group holding UnaryMap in BOTH cu1 and
+        # cu2 renders as a lone "UMap" and reads as a singleton with two slots
+        # wasted, when it is in fact two thirds full. Show the multiplicity
+        # instead so occupancy can be read off the node.
         ops_raw = OPERATOR_RE.findall(body)
-        seen, ops = set(), []
+        ops = []
         for o in ops_raw:
-            if o not in seen:
-                seen.add(o)
-                ops.append(OP_SHORT.get(o, o.replace("Tag_", "")))
+            short = OP_SHORT.get(o, o.replace("Tag_", ""))
+            if ops and ops[-1].split("\u00d7")[0] == short:
+                prev = ops[-1].split("\u00d7")
+                ops[-1] = short + "\u00d7" + str(int(prev[1]) + 1 if len(prev) > 1 else 2)
+            else:
+                ops.append(short)
         ready_m = READY_RE.search(body)
         ready = ready_m.group(1) == "True" if ready_m else False
         oi_m = ORDER_INDEX_RE.search(body)
