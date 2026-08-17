@@ -93,6 +93,27 @@ pub struct Reassemble {
     id: usize,
 }
 
+/// Dense layout (`partition_indices.len() == n_inputs`) requires
+/// `partition_indices[0] == idx_lo` (port 0's range starts at `idx_lo`) —
+/// see [`reassemble_port`]'s contract. Some producers (e.g. the perf-IR
+/// parser's `FlatReassemble` handling) build this as a 1-indexed `1..=n`
+/// range instead of `0..n`; detect that specific convention and normalize
+/// it back to 0-indexed so routing below is unaffected. Sparse/hierarchical
+/// layouts (`partition_indices.len() + 1 == n_inputs`) are untouched, since
+/// their `partition_indices[0]` already means port 1's start, not port 0's.
+fn normalize_dense_partition_indices(
+    mut partition_indices: Vec<usize>,
+    n_inputs: usize,
+    idx_lo: usize,
+) -> Vec<usize> {
+    if partition_indices.len() == n_inputs && partition_indices.first() == Some(&(idx_lo + 1)) {
+        for v in &mut partition_indices {
+            *v -= 1;
+        }
+    }
+    partition_indices
+}
+
 impl Reassemble {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -105,6 +126,8 @@ impl Reassemble {
         hold_rank: u8,
         id: usize,
     ) -> Self {
+        let partition_indices =
+            normalize_dense_partition_indices(partition_indices, inputs.len(), idx_lo);
         let s = Self {
             inputs,
             sel,
@@ -133,7 +156,7 @@ impl Reassemble {
         } else if port == 0 {
             Some(self.idx_lo)
         } else {
-            self.partition_indices.get(port - 1).copied()
+            self.partition_indices.get(port).copied()
         }
     }
 }

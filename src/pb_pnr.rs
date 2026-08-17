@@ -2636,7 +2636,16 @@ attachHover(origNodeEls, el => {{
             .enumerate()
             .map(|(gid, &ctx)| (gid, ctx))
             .collect();
-        let cross_blocked = placer::detect_cross_context_blocking(&all_nodes, &safe_packed, &group_context_map);
+        let mut cross_blocked = placer::detect_cross_context_blocking(&all_nodes, &safe_packed, &group_context_map);
+        // See `detect_consumer_side_backward_blocking`'s doc comment: a crossing
+        // resolved by the CONSUMER already owning buffering hardware needs the
+        // consumer's own tile reserved starting at the producer's phase, which
+        // `phase_concat`'s merge decision below must also see.
+        for (gid, ctxs) in
+            placer::detect_consumer_side_backward_blocking(&all_nodes, &safe_packed, &group_context_map)
+        {
+            cross_blocked.entry(gid).or_default().extend(ctxs);
+        }
 
         // Each color's tile-type demand, summed over its packed groups —
         // returned to the caller for fabric-fit reasoning (e.g. phase_concat).
