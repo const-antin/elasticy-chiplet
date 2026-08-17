@@ -201,13 +201,23 @@ fn max_liveness_for_pack(ctx: &GraphPackingCtx, pack_nodes_in_order: &[usize]) -
     max_live
 }
 
+/// The one hard feasibility rule for a group, matching what
+/// [`port_assignment::assign_ports`] actually requires.
+///
+/// `assign_ports` colors each group's lane-occupancy intervals INDEPENDENTLY,
+/// and a cross-group edge's producer-side and consumer-side lanes need not
+/// match, so there is no shared-port coupling between edge endpoints. Its own
+/// docs state the criterion exactly: "A group is infeasible only when its true
+/// maximum lane pressure exceeds `usable_ports` (max simultaneously-live
+/// values > k)."
+///
+/// [`footprint_for_pack`] counts *total distinct* external and back-edge
+/// channels instead, which is the superseded shared-port model. Being a total
+/// rather than a simultaneity count, it rejects groups `assign_ports` would
+/// happily color -- so it is deliberately NOT consulted here. It survives only
+/// as the `delta_ports` ranking heuristic in `build_group_for_anchor`, where a
+/// wrong answer costs preference order, not correctness.
 fn pack_ports_ok(ctx: &GraphPackingCtx, pack_nodes_in_order: &[usize], max_ports: usize) -> bool {
-    // External/back-edge port check (original constraint)
-    let fp = footprint_for_pack(ctx, pack_nodes_in_order);
-    if fp.in_ports > max_ports || fp.out_ports > max_ports {
-        return false;
-    }
-    // Liveness check: max simultaneously occupied FIFOs must fit in max_ports
     max_liveness_for_pack(ctx, pack_nodes_in_order) <= max_ports
 }
 
@@ -524,6 +534,294 @@ fn build_group_for_anchor(
     best.map(|(_, g)| g)
 }
 
+// ============================================================================
+// POST-PASS GROUP MERGING
+// ============================================================================
+
+/// Policy for [`merge_adjacent_groups`].
+#[derive(Clone, Copy, Debug)]
+pub struct MergeOptions {
+    /// Permit layouts needing a through-interconnect back-edge: a tile stage
+    /// whose consumer sits at an EARLIER stage of the same tile, so the value
+    /// leaves on an output lane and is routed back into an input lane of the
+    /// same tile.
+    ///
+    /// This is legal and already used in practice (Bufferize token loops are
+    /// exactly this shape, and route at zero Manhattan distance), but it is
+    /// not free: it consumes an output+input lane pair on that tile plus
+    /// interconnect bandwidth. Saving a whole tile is usually worth one such
+    /// edge, which is why this defaults to on with a tight budget -- but it is
+    /// a cost/benefit call, so it stays switchable.
+    pub allow_backedge: bool,
+    /// Cap on new back-edges a single merge may introduce.
+    pub max_new_backedges: usize,
+    /// Require both groups to share a `context`.
+    ///
+    /// Same context implies the two groups are never time-multiplexed apart,
+    /// so co-locating them is always safe. It is stricter than necessary --
+    /// what actually matters is landing in the same *phase*, and contexts are
+    /// finer than phases -- but phases are not known here, since packing runs
+    /// before the graph is divided into them. A phase-aware caller can set
+    /// this false and pre-filter its own candidate pairs.
+    pub require_same_context: bool,
+}
+
+impl Default for MergeOptions {
+    fn default() -> Self {
+        MergeOptions { allow_backedge: true, max_new_backedges: 1, require_same_context: true }
+    }
+}
+
+/// Dataflow order of `nodes` using only edges internal to the set.
+///
+/// Deterministic Kahn; nodes left over by a cycle (a Bufferize token loop
+/// between two of them) are appended in index order rather than dropped.
+fn internal_topo_order(ctx: &GraphPackingCtx, nodes: &[usize]) -> Vec<usize> {
+    let set: HashSet<usize> = nodes.iter().copied().collect();
+    let mut adj: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut indeg: HashMap<usize, usize> = nodes.iter().map(|&n| (n, 0usize)).collect();
+
+    for &n in nodes {
+        for ch in ctx.graph[n].get_outputs() {
+            if let Some(&c) = ctx.channel_consumers.get(&ch) {
+                if c != n && set.contains(&c) {
+                    adj.entry(n).or_default().push(c);
+                    *indeg.get_mut(&c).unwrap() += 1;
+                }
+            }
+        }
+    }
+
+    let mut ready: Vec<usize> = nodes.iter().copied().filter(|n| indeg[n] == 0).collect();
+    ready.sort_unstable();
+    let mut queue: std::collections::VecDeque<usize> = ready.into_iter().collect();
+    let mut out: Vec<usize> = Vec::with_capacity(nodes.len());
+
+    while let Some(u) = queue.pop_front() {
+        out.push(u);
+        let mut newly: Vec<usize> = Vec::new();
+        if let Some(vs) = adj.get(&u) {
+            for &v in vs {
+                let d = indeg.get_mut(&v).unwrap();
+                *d -= 1;
+                if *d == 0 { newly.push(v); }
+            }
+        }
+        newly.sort_unstable();
+        for v in newly { queue.push_back(v); }
+    }
+
+    if out.len() < nodes.len() {
+        let mut rest: Vec<usize> = nodes.iter().copied().filter(|n| !out.contains(n)).collect();
+        rest.sort_unstable();
+        out.extend(rest);
+    }
+    out
+}
+
+/// Place `topo` (nodes in dataflow order) onto `tpl`'s fixed stage sequence.
+///
+/// The slots are a physical pipeline (`pmu1->mu1->mu2->mu3->cu1`, wired
+/// through `internal_fifos[i] -> stage -> internal_fifos[i+1]`), so a node's
+/// dataflow position must map onto stage order. The monotone attempt matches
+/// `topo` as a SUBSEQUENCE of `tpl.types`, which needs no interconnect help --
+/// skipping a stage is fine, going backwards is not.
+///
+/// When that fails and `allow_backedge` is set, fall back to first-fit by
+/// type, which may seat a producer at a later stage than its consumer. Returns
+/// the slot-ordered nodes and how many internal edges now run backwards.
+fn layout_on_template(
+    ctx: &GraphPackingCtx,
+    topo: &[usize],
+    tpl: &GroupTemplate,
+    allow_backedge: bool,
+) -> Option<(Vec<usize>, usize)> {
+    // -- monotone: no back-edge needed --
+    let mut slots: Vec<Option<usize>> = vec![None; tpl.types.len()];
+    let mut i = 0usize;
+    for (pos, &t) in tpl.types.iter().enumerate() {
+        if i < topo.len() && ctx.node_types[topo[i]] == t {
+            slots[pos] = Some(topo[i]);
+            i += 1;
+        }
+    }
+    if i == topo.len() {
+        return Some((order_nodes_by_slots(&slots), 0));
+    }
+    if !allow_backedge {
+        return None;
+    }
+
+    // -- first-fit by type: may need through-interconnect back-edges --
+    let mut slots: Vec<Option<usize>> = vec![None; tpl.types.len()];
+    for &n in topo {
+        let nt = ctx.node_types[n];
+        let pos = (0..tpl.types.len()).find(|&p| tpl.types[p] == nt && slots[p].is_none())?;
+        slots[pos] = Some(n);
+    }
+    let ordered = order_nodes_by_slots(&slots);
+
+    let pos_of: HashMap<usize, usize> =
+        ordered.iter().enumerate().map(|(p, &n)| (n, p)).collect();
+    let mut back = 0usize;
+    for &n in &ordered {
+        for ch in ctx.graph[n].get_outputs() {
+            if let Some(&c) = ctx.channel_consumers.get(&ch) {
+                // Self-loops already route through the interconnect either
+                // way, so they are not a NEW cost of this layout.
+                if c != n {
+                    if let (Some(&pn), Some(&pc)) = (pos_of.get(&n), pos_of.get(&c)) {
+                        if pc <= pn { back += 1; }
+                    }
+                }
+            }
+        }
+    }
+    Some((ordered, back))
+}
+
+fn group_context(ctx: &GraphPackingCtx, nodes: &[usize]) -> Option<usize> {
+    nodes.iter().filter_map(|&n| ctx.graph[n].get_meta().context).next()
+}
+
+/// Try to seat `a`'s and `b`'s nodes together on one template.
+///
+/// `a` is the upstream (producer-side) group. Returns the merged group as
+/// `(template name, slot-ordered nodes, template types, new_backedges)`, or
+/// `None` when no template can hold both within the port budget.
+///
+/// Callers own the decision about *whether* two groups are allowed to share a
+/// tile at all -- same context during packing, same phase (or a tile already
+/// reserved across the boundary) once phases exist. This only answers whether
+/// the hardware can hold them.
+pub fn try_merge_groups(
+    ctx: &GraphPackingCtx,
+    templates: &[GroupTemplate],
+    a: &[usize],
+    b: &[usize],
+    max_ports: usize,
+    opts: &MergeOptions,
+) -> Option<(String, Vec<usize>, Vec<NodeType>, usize)> {
+    let mut by_size: Vec<&GroupTemplate> = templates.iter().collect();
+    by_size.sort_by_key(|t| t.types.len());
+
+    let mut nodes: Vec<usize> = a.to_vec();
+    nodes.extend(b.iter().copied());
+    let topo = internal_topo_order(ctx, &nodes);
+
+    for &allow_back in &[false, true] {
+        if allow_back && !opts.allow_backedge { continue; }
+        for tpl in &by_size {
+            if let Some((ordered, back)) = layout_on_template(ctx, &topo, tpl, allow_back) {
+                if back > opts.max_new_backedges { continue; }
+                if !pack_ports_ok(ctx, &ordered, max_ports) { continue; }
+                return Some((tpl.name.clone(), ordered, tpl.types.clone(), back));
+            }
+        }
+    }
+    None
+}
+
+/// Merge adjacent groups whose combined nodes fit one template.
+///
+/// The greedy anchor loop cannot produce these merges on its own: it grows a
+/// group only along `get_outputs()` (never toward a producer), fills template
+/// slots strictly left to right without revisiting, and commits each group
+/// irrevocably with no lookahead -- so whichever anchor arrives first claims a
+/// node even when leaving it free would have completed a fuller group. Rather
+/// than rework all three, this runs afterwards over finished groups, where the
+/// whole node set of each candidate pair is known and can be laid out on the
+/// template directly.
+///
+/// Iterates to a fixed point so a merged group can merge again. Deterministic:
+/// candidate pairs are visited in group-index order and the first admissible
+/// merge is taken.
+pub fn merge_adjacent_groups(
+    ctx: &GraphPackingCtx,
+    templates: &[GroupTemplate],
+    mut groups: Vec<(String, Vec<usize>, Vec<NodeType>)>,
+    max_ports: usize,
+    opts: &MergeOptions,
+) -> Vec<(String, Vec<usize>, Vec<NodeType>)> {
+    // Prefer the tightest template that fits, so a merge does not waste a
+    // 5-slot PMU tile on what a 3-slot COMPUTE_DIRECT tile would hold.
+    let mut by_size: Vec<&GroupTemplate> = templates.iter().collect();
+    by_size.sort_by_key(|t| t.types.len());
+
+    let before = groups.len();
+    let (mut n_free, mut n_back) = (0usize, 0usize);
+
+    loop {
+        let mut gid_of: HashMap<usize, usize> = HashMap::new();
+        for (gi, (_, nodes, _)) in groups.iter().enumerate() {
+            for &n in nodes { gid_of.insert(n, gi); }
+        }
+
+        let mut pairs: Vec<(usize, usize)> = Vec::new();
+        let mut seen: HashSet<(usize, usize)> = HashSet::new();
+        for (gi, (_, nodes, _)) in groups.iter().enumerate() {
+            for &n in nodes {
+                for ch in ctx.graph[n].get_outputs() {
+                    if let Some(&c) = ctx.channel_consumers.get(&ch) {
+                        if let Some(&gj) = gid_of.get(&c) {
+                            if gj != gi && seen.insert((gi, gj)) { pairs.push((gi, gj)); }
+                        }
+                    }
+                }
+            }
+        }
+        pairs.sort_unstable();
+
+        // Back-edge tier is only considered once NO monotone merge remains
+        // anywhere, so a free merge is never preempted by one that costs
+        // interconnect resources. Ordering these the other way round (per pair
+        // rather than per tier) would let an early pair spend a back-edge on
+        // work a later pair could have done for nothing.
+        let mut chosen: Option<(usize, usize, String, Vec<usize>, Vec<NodeType>, usize)> = None;
+        'search: for &allow_back in &[false, true] {
+            if allow_back && !opts.allow_backedge { continue; }
+            for &(gi, gj) in &pairs {
+                if opts.require_same_context {
+                    let (ci, cj) =
+                        (group_context(ctx, &groups[gi].1), group_context(ctx, &groups[gj].1));
+                    if ci != cj { continue; }
+                }
+
+                let mut nodes: Vec<usize> = groups[gi].1.clone();
+                nodes.extend(groups[gj].1.iter().copied());
+                let topo = internal_topo_order(ctx, &nodes);
+
+                for tpl in &by_size {
+                    if let Some((ordered, back)) =
+                        layout_on_template(ctx, &topo, tpl, allow_back)
+                    {
+                        if back > opts.max_new_backedges { continue; }
+                        if !pack_ports_ok(ctx, &ordered, max_ports) { continue; }
+                        chosen =
+                            Some((gi, gj, tpl.name.clone(), ordered, tpl.types.clone(), back));
+                        break 'search;
+                    }
+                }
+            }
+        }
+
+        match chosen {
+            None => break,
+            Some((gi, gj, name, ordered, types, back)) => {
+                if back == 0 { n_free += 1; } else { n_back += 1; }
+                groups[gi] = (name, ordered, types);
+                groups.remove(gj);
+            }
+        }
+    }
+
+    println!(
+        "Post-pass merge: {} -> {} groups ({} merges: {} monotone, {} via through-interconnect back-edge)",
+        before, groups.len(), n_free + n_back, n_free, n_back
+    );
+    groups
+}
+
 pub fn pack_graph_with_templates_ctx(
     ctx: &GraphPackingCtx,
     templates: &[GroupTemplate],
@@ -672,6 +970,12 @@ pub fn pack_graph_with_templates_ctx(
         packed.insert(i);
         groups_for_return.push((tpl.name.clone(), vec![i], tpl.types.clone()));
     }
+
+    // Recover the merges the forward-only, positionally-filled, no-lookahead
+    // anchor loop above structurally cannot find.
+    let groups_for_return = merge_adjacent_groups(
+        ctx, templates, groups_for_return, max_ports, &MergeOptions::default(),
+    );
 
     // metrics
     let mut groups_by_template: HashMap<String, usize> = HashMap::new();

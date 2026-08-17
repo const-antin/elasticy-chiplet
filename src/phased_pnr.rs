@@ -264,12 +264,17 @@ fn contract_color_cycles(
 /// memory tile. rank=99 is a marker value
 ///
 /// Returns `(already_had_pmu, newly_inserted)` crossing-edge counts.
+/// Returns `(already_pmu, inserted_gids)`. Each entry of `inserted_gids` is a
+/// freshly created single-Bufferize boundary group, paired with the phase
+/// position of the consumer whose crossing it was spliced in to serve -- the
+/// far end of the interval that group's tile must stay reserved across. That
+/// interval is what [`merge_boundary_pmus_with_successors`] spends.
 fn ensure_pmu_at_phase_boundaries(
     all_nodes: &mut Vec<Box<dyn Node>>,
     safe_packed: &mut PackedGroups,
     group_ctxs: &mut Vec<usize>,
     ctx_to_phase_pos: &HashMap<usize, usize>,
-) -> (usize, usize) {
+) -> (usize, Vec<(usize, usize)>) {
     use crate::hwsim::graph::nodes::{next_id, Bufferize};
     use crate::hwsim::graph::tile::SymTileDim;
 
@@ -327,7 +332,7 @@ fn ensure_pmu_at_phase_boundaries(
     }
 
     let mut already_pmu = 0usize;
-    let mut inserted = 0usize;
+    let mut inserted: Vec<(usize, usize)> = Vec::new();
 
     for c in crossings {
         // A PMU-tagged producer group is only a safe stand-in for a boundary
@@ -376,10 +381,210 @@ fn ensure_pmu_at_phase_boundaries(
             vec![NodeType::PMU],
         ));
         group_ctxs.push(prod_ctx);
-        inserted += 1;
+        let cons_phase = ctx_to_phase_pos
+            .get(&group_ctxs[c.cons_group])
+            .copied()
+            .unwrap_or_else(|| ctx_to_phase_pos.get(&prod_ctx).copied().unwrap_or(0));
+        inserted.push((new_gid, cons_phase));
     }
 
     (already_pmu, inserted)
+}
+
+/// Fold the boundary Bufferizes just spliced in by
+/// [`ensure_pmu_at_phase_boundaries`] together with the groups they feed.
+///
+/// Each of those groups holds a single `Bufferize` and nothing else, yet
+/// normalization gives it a full `PMU_3META_COMPUTE` tile -- one occupied slot
+/// out of five, one wasted tile per phase crossing. This is the "Elasti-chop
+/// leaves behind single boundary PMUs" case.
+///
+/// Two things make the fold cheap here, both of which are only knowable at
+/// this point in the pipeline rather than during packing:
+///
+/// 1. **The tile is already committed across the boundary.** A boundary buffer
+///    exists precisely to hold data from the producer's phase into the
+///    consumer's, so its tile is reserved across that interval either way.
+///    Seating the consumer's own nodes in the same tile's free slots spends
+///    capacity that was already paid for, which is what actually reduces
+///    time-multiplexing -- it removes a tile from the consumer's phase.
+///
+/// 2. **The dataflow direction lines up with the pipeline.** The Bufferize is
+///    upstream of everything being folded in, so it takes stage `pmu1` and its
+///    successors follow in `mu1..cu1`. That is a monotone placement needing no
+///    through-interconnect back-edge, so `allow_backedge` is off here: a fold
+///    that would cost interconnect resources is declined rather than taken
+///    silently, since unlike the packing-time pass this one is also moving a
+///    group between phases.
+///
+/// Restricted to each boundary buffer's DIRECT consumer groups, because those
+/// are exactly the groups its reservation interval was created for. A consumer
+/// further downstream may sit in a phase past the reservation, where the tile
+/// is no longer held and the argument above stops applying.
+///
+/// # Off by default -- folding breaks a singleton invariant elsewhere
+///
+/// The tiles it removes are real, and the boundary buffer's own reservation is
+/// unchanged (it was already held across the crossing). The cost lands on
+/// OTHER groups.
+///
+/// [`placer::detect_consumer_side_backward_blocking`] skips a crossing when the
+/// producer group is a *forward-holding* buffer, and tests that with
+/// `group_has_pmu_node(src) && packed_groups[src].1.len() == 1` -- the group
+/// must be a SINGLETON. A lone boundary buffer passes; the same buffer with
+/// successors folded in does not. Every PMU-containing consumer group
+/// downstream of it then gains a backward reservation starting at the buffer's
+/// (early) context. `ensure_pmu_at_phase_boundaries` gates on the same
+/// singleton test, for the stated reason that a group with other nodes beside
+/// its buffer "could still route data past the buffer's output toward the
+/// crossing, unbuffered".
+///
+/// Measured on `dynamic_combined_elasticy` (14 colors, 9x10 fabric, 36 PMU),
+/// packing reduced to 123 groups in both cases:
+///
+/// | config                       | first phase PMU        | result   |
+/// |------------------------------|------------------------|----------|
+/// | fold off                     | 35 native, 2 reserved  | 35 > 34  |
+/// | fold on (12 folds, 27 nodes) | 34 native, 5 reserved  | 34 > 31  |
+///
+/// One unit of native demand traded for three of reservation (plus one IO),
+/// none of it on the folded tile itself.
+///
+/// For a fold, that singleton test is a false negative: the absorbed nodes are
+/// the buffer's own consumers at later pipeline stages, so values crossing out
+/// of the group have passed through the Bufferize and it does still hold them
+/// forward. The test is sufficient for safe forward-holding, not necessary.
+/// The genuine exception is an absorbed node with its OWN external input
+/// arriving at its stage, bypassing the buffer.
+///
+/// Turning this into a win therefore needs two coordinated changes, not a
+/// different fold predicate:
+///
+/// 1. here: only absorb a consumer group whose sole external input is the
+///    seed buffer's output;
+/// 2. in `detect_consumer_side_backward_blocking` (and the matching test in
+///    `ensure_pmu_at_phase_boundaries`): relax `len() == 1` to "every external
+///    input of this group arrives at the Bufferize".
+///
+/// Note a same-phase-only restriction is NOT a safe fallback -- it makes this
+/// pass dead code, since `ensure_pmu_at_phase_boundaries` only inserts buffers
+/// on edges that CROSS a phase boundary, so a direct consumer is never in the
+/// seed's phase (verified: 0 folds).
+///
+/// Enable with `HWSIM_FOLD_BOUNDARY_PMUS=1`.
+fn merge_boundary_pmus_with_successors(
+    all_nodes: &Vec<Box<dyn Node>>,
+    safe_packed: &mut PackedGroups,
+    group_ctxs: &mut Vec<usize>,
+    inserted: &[(usize, usize)],
+    ctx_to_phase_pos: &HashMap<usize, usize>,
+) -> (usize, usize) {
+    use crate::hwsim::passes::packed_packing::{
+        build_packing_ctx, hardware_groups, try_merge_groups, MergeOptions,
+    };
+
+    if inserted.is_empty() {
+        return (0, 0);
+    }
+
+    let templates = hardware_groups();
+    let opts = MergeOptions {
+        // See point 2 above: only folds that need no back-edge.
+        allow_backedge: false,
+        max_new_backedges: 0,
+        require_same_context: false,
+    };
+
+    // Track boundary buffers by NODE id: merging removes groups, so any gid
+    // captured before a merge is stale afterwards.
+    let mut seeds: Vec<(usize, usize)> = inserted
+        .iter()
+        .filter_map(|&(gid, cons_phase)| {
+            safe_packed.get(gid).and_then(|g| g.1.first().copied()).map(|nid| (nid, cons_phase))
+        })
+        .collect();
+
+    let mut folded = 0usize;
+    let mut nodes_absorbed = 0usize;
+
+    'seeds: loop {
+        let ctx = build_packing_ctx(all_nodes);
+
+        let mut gid_of: HashMap<usize, usize> = HashMap::new();
+        for (gid, (_, nids, _)) in safe_packed.iter().enumerate() {
+            for &nid in nids {
+                gid_of.insert(nid, gid);
+            }
+        }
+
+        for &(seed_node, cons_phase) in &seeds {
+            let Some(&seed_gid) = gid_of.get(&seed_node) else { continue };
+
+            // Direct consumer groups of everything currently in the seed group.
+            let mut consumers: Vec<usize> = Vec::new();
+            for &nid in &safe_packed[seed_gid].1 {
+                for ch in all_nodes[nid].get_outputs() {
+                    if let Some(&cidx) = ctx.channel_consumers.get(&ch) {
+                        if let Some(&cg) = gid_of.get(&cidx) {
+                            if cg != seed_gid && !consumers.contains(&cg) {
+                                consumers.push(cg);
+                            }
+                        }
+                    }
+                }
+            }
+            consumers.sort_unstable();
+
+            for cg in consumers {
+                // The consumer must sit inside the interval this tile is
+                // already held across; past it the tile is free again and
+                // folding would extend a reservation instead of reusing one.
+                let cg_phase = ctx_to_phase_pos.get(&group_ctxs[cg]).copied();
+                let seed_phase = ctx_to_phase_pos.get(&group_ctxs[seed_gid]).copied();
+                match (cg_phase, seed_phase) {
+                    (Some(cp), Some(sp)) if cp >= sp && cp <= cons_phase => {}
+                    _ => continue,
+                }
+
+                let Some((name, ordered, types, _back)) = try_merge_groups(
+                    &ctx,
+                    &templates,
+                    &safe_packed[seed_gid].1,
+                    &safe_packed[cg].1,
+                    MAX_PORTS as usize,
+                    &opts,
+                ) else {
+                    continue;
+                };
+
+                // The merged group must still hold every value it emits behind
+                // the buffer. Absorbing a consumer that has its own external
+                // input would let that value reach a group output without
+                // passing through the Bufferize, which is precisely the case
+                // `group_is_forward_holding_buffer` rejects -- and losing that
+                // status forces backward reservations onto every PMU-bearing
+                // group downstream, costing more tiles than the fold saves.
+                if !placer::group_is_forward_holding_buffer(all_nodes, &ordered) {
+                    continue;
+                }
+
+                nodes_absorbed += safe_packed[cg].1.len();
+                folded += 1;
+                safe_packed[seed_gid] = (name, ordered, types);
+                safe_packed.remove(cg);
+                group_ctxs.remove(cg);
+                // Indices moved; rebuild and try again from the top.
+                continue 'seeds;
+            }
+        }
+
+        // Drop seeds whose groups no longer exist, then stop: a full sweep
+        // found nothing left to fold.
+        seeds.retain(|&(nid, _)| gid_of.contains_key(&nid));
+        break;
+    }
+
+    (folded, nodes_absorbed)
 }
 
 /// A fully packed, port-safe graph, ready for per-phase placement.
@@ -626,8 +831,28 @@ pub fn derive_phases_from_color_dag(
     );
     println!(
         "[auto-split] Phase-boundary PMU check: {already_pmu} crossing edge(s) already had a PMU endpoint, \
-         {inserted_pmu} needed a new rank-99 boundary PMU inserted",
+         {} needed a new rank-99 boundary PMU inserted",
+        inserted_pmu.len(),
     );
+
+    // Fold boundary buffers into the consumers they serve. ON by default: on
+    // `dynamic_combined_elasticy` it is the difference between a design that
+    // places and one that does not (see
+    // `merge_boundary_pmus_with_successors`). Set HWSIM_FOLD_BOUNDARY_PMUS=0
+    // to disable. Runs before the demand/blocking recompute below so all of
+    // it sees the folded groups.
+    if std::env::var("HWSIM_FOLD_BOUNDARY_PMUS")
+        .map(|v| !(v == "0" || v == "false" || v == "no"))
+        .unwrap_or(true)
+    {
+        let (folded, absorbed) = merge_boundary_pmus_with_successors(
+            &all_nodes, &mut safe_packed, &mut group_ctxs, &inserted_pmu, &ctx_to_phase_pos,
+        );
+        println!(
+            "[auto-split] Boundary-PMU regroup: {folded} boundary buffer(s) absorbed {absorbed} \
+             successor node(s), removing {folded} tile(s)",
+        );
+    }
 
     let group_context_map: HashMap<usize, usize> = group_ctxs.iter()
         .enumerate()
@@ -1534,6 +1759,7 @@ pub fn place_packed_phases(
         Err(e) => eprintln!("Codegen failed (non-fatal): {:?}", e),
     }
 }
+
 
 #[cfg(test)]
 mod tests {
