@@ -1506,6 +1506,9 @@ pub fn attach_prepack_df_simulation<'a>(
 
         if let Some(buf) = n.as_any().downcast_ref::<Bufferize>() {
 
+            // Fallback for Bufferize nodes that only carry the resolved BSV geometry
+            // (`parallel_reorder` + `retile_tile_dims`) and not a live `retile`. Not yet
+            // implemented; only reached if such a node shows up (see call site below).
             fn to_retile_config(buf: &Bufferize) -> Option<RetileConfig> {
                 todo!();
             }
@@ -1531,6 +1534,11 @@ pub fn attach_prepack_df_simulation<'a>(
                 let token_response = take_send(&mut slots, buf.token_outputs[0])?;
                 let rank = buf.rank.min(255) as u8;
                 let accum_rank = buf.accum_rank.map(|a| a.min(255) as u8);
+                let retile_config = if buf.retile.is_none() && buf.parallel_reorder.is_some() {
+                    to_retile_config(buf)
+                } else {
+                    buf.retile
+                };
                 program_builder.add_child(BufferNode::new(
                     rank,
                     data_in,
@@ -1538,7 +1546,7 @@ pub fn attach_prepack_df_simulation<'a>(
                     token_request,
                     token_response,
                     buf.self_loop_repeat,
-                    to_retile_config(buf),
+                    retile_config,
                     accum_rank,
                     buf.accum_reduces_t_st_level,
                     buf.token_promotes_t_st_level,

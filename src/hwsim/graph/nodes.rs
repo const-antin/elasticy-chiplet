@@ -1189,8 +1189,12 @@ pub struct Bufferize {
     pub self_loop_repeat: u8,
     /// BSV `BufferizeConfig.storage_limit`. `None` keeps the previous packed-codegen default.
     pub storage_limit: Option<u32>,
-    
-    
+
+    /// dfsim's `BufferNode` retile configuration (see [`RetileConfig`]). When set, dfsim runs a
+    /// retile sub-phase alongside/instead of the PMU chunk-and-replay path. Set by the downtiler
+    /// at SystolicArray gather/scatter sites; `None` elsewhere.
+    pub retile: Option<RetileConfig>,
+
     /// Tile-grid extents (in hw-tile units) of the region this node's `retile`
     /// reorders: `[tile_rows, tile_cols]` = `[tile_size_y, tile_size_x]`.
     /// Set by the downtiler at SystolicArray gather/scatter sites; `None`
@@ -1226,6 +1230,7 @@ impl Bufferize {
             token_promotes_t_st_level: false,
             self_loop_repeat: 0,
             storage_limit: None,
+            retile: None,
             retile_tile_dims: None,
             parallel_reorder: None,
         }
@@ -1256,6 +1261,7 @@ impl Bufferize {
             token_promotes_t_st_level: false,
             self_loop_repeat: 0,
             storage_limit: None,
+            retile: None,
             retile_tile_dims: None,
             parallel_reorder: None,
         }
@@ -1290,6 +1296,7 @@ impl Bufferize {
             token_promotes_t_st_level: false,
             self_loop_repeat: 0,
             storage_limit: None,
+            retile: None,
             retile_tile_dims: None,
             parallel_reorder: None,
             accum_fn: None,
@@ -1326,6 +1333,7 @@ impl Bufferize {
             token_promotes_t_st_level: false,
             self_loop_repeat: 0,
             storage_limit: None,
+            retile: None,
             retile_tile_dims: None,
             parallel_reorder: None,
             accum_fn: None,

@@ -1532,14 +1532,14 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                         a_buf.evict_priority = Some(a_buf.rank as u8 + 2);
                         a_buf.self_loop_repeat = a_self_loop_repeat;
                         if needs_a_retile {
-                            // a_buf.retile = Some(RetileConfig {
-                            //     n_heads: p as u8,
-                            //     burst: 1,
-                            //     source_tile: 1,
-                            //     target_tile: p as u8,
-                            //     inverse: false,
-                            //     rank: 1,
-                            // });
+                            a_buf.retile = Some(RetileConfig {
+                                n_heads: p as u8,
+                                burst: 1,
+                                source_tile: 1,
+                                target_tile: p as u8,
+                                inverse: false,
+                                rank: 1,
+                            });
                             // a_shape outer fold = [M_outer, K_outer, M_inner, K_inner].
                             // M (rows) is split across the p lanes (rows_per_mgroup=p);
                             // K (cols) is the chunk dim (cols_per_chunk=1). Forward
@@ -1581,14 +1581,14 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                         b_buf.evict_priority = Some(b_buf.rank as u8 + 2);
                         b_buf.self_loop_repeat = b_self_loop_repeat;
                         if needs_b_retile {
-                            // b_buf.retile = Some(RetileConfig {
-                            //     n_heads: p as u8,
-                            //     burst: 1,
-                            //     source_tile: 1,
-                            //     target_tile: p as u8,
-                            //     inverse: false,
-                            //     rank: 1,
-                            // });
+                            b_buf.retile = Some(RetileConfig {
+                                n_heads: p as u8,
+                                burst: 1,
+                                source_tile: 1,
+                                target_tile: p as u8,
+                                inverse: false,
+                                rank: 1,
+                            });
                             // b_shape outer fold = [N_outer, K_outer, ...] (untransposed)
                             // or [K_outer, N_outer, ...] (transposed) — same indexing
                             // convention used for `repeat_n`. N (rows) is split across
@@ -1674,14 +1674,14 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                         partial_sum.accum_rank = Some(partial_sum.rank as u8 + 2);
                         partial_sum.storage_limit = Some(10);
                         if needs_input_retile {
-                            // partial_sum.retile = Some(RetileConfig {
-                            //     n_heads: scatter_n_heads,
-                            //     burst: 1,
-                            //     source_tile: p as u8,
-                            //     target_tile: 1,
-                            //     inverse: true,
-                            //     rank: 1,
-                            // });
+                            partial_sum.retile = Some(RetileConfig {
+                                n_heads: scatter_n_heads,
+                                burst: 1,
+                                source_tile: p as u8,
+                                target_tile: 1,
+                                inverse: true,
+                                rank: 1,
+                            });
                             // BSV ParallelConfig for the accum+B2L scatter, expressed
                             // in the PMU chain-walk read's own units (NOT the logical
                             // matrix grid; GH issue #7).
@@ -3378,14 +3378,14 @@ impl<'a> Downtiler<'a> {
                     node.axis, self.hardware_tile_size, node.get_tile_size().unwrap(),
                 );
 
-                // buf_pmu.retile = Some(RetileConfig {
-                //     n_heads: length as u8,
-                //     burst: other_col_length as u8,
-                //     source_tile: other_col_length as u8,
-                //     target_tile: target_tile_length as u8,
-                //     inverse: true,
-                //     rank: 4
-                // });
+                buf_pmu.retile = Some(RetileConfig {
+                    n_heads: length as u8,
+                    burst: other_col_length as u8,
+                    source_tile: other_col_length as u8,
+                    target_tile: target_tile_length as u8,
+                    inverse: true,
+                    rank: 4
+                });
                 let input_tile_size = self.get_scaled_shape_of_input(node.input).unwrap();
                 let input_tile_row = match input_tile_size[0] {
                     SymTileDim::Static(v) => v,
