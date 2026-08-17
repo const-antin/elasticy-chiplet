@@ -1545,7 +1545,7 @@ fn parse_to_nodes_graph_inner(
                     }
                 };
 
-                let partition_indices = 0..reassemble.input_id_list.len();
+                let partition_indices = 1..=reassemble.input_id_list.len();
 
                 // Create a Reassemble node for FlatReassemble
                 nodes.push(Box::new(Reassemble::new_with_tile_size(
