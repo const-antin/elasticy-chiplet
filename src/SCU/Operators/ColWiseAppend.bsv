@@ -12,10 +12,31 @@ import FShow::*;
 `define DEBUG_COLWISEAPPEND_DISPLAY(args) if (False) $display args
 `endif
 
-// ColWiseAppend: splices vector's D elements into tensor's column `index`
-// (0-based; a "column" recurs every num_cols elements of the row-major
-// tensor stream). Otherwise identical contract to RowWiseAppend -- see that
-// file's header comment.
+// ColWiseAppend: ports dfsim hwsim-df/operators/col_wise_append.rs's
+// consumption/timing FSM -- structurally identical to RowWiseAppend's
+// (the Rust references for both operators are the same code). Tile/
+// vector/index content is not modeled -- every message is treated as an
+// opaque tag_tile (Data's Tag_Tile arm), discriminated only by its stop
+// token (st) and end token (et).
+//
+// Every step: stall until tensor, vector and index all have a message
+// present. tensor is always forwarded and dequeued unchanged. If all
+// three are simultaneously at end-of-stream, emit one end token and
+// stop -- only tensor's end token is dequeued; vector's and index's are
+// left un-consumed, matching the Rust reference's asymmetric early
+// `return`. Exactly one or two (but not all three) inputs at
+// end-of-stream is a desync error (`$fatal`, mirroring the Rust
+// `panic!`).
+//
+// Otherwise tensor's tile is forwarded as-is. When its stop token
+// reaches the Rust reference's hardcoded threshold of 2 (not the
+// config's `num_cols`, which the Rust reference never reads), the FSM
+// drains vector -- without producing any further output -- until an
+// element with st >= 2 arrives, then consumes exactly one index element
+// before resuming normal forwarding. The Rust reference performs this
+// drain within a single simulated step (one `self.time.incr_cycles(1)`
+// covers the whole thing); here each dequeue costs one real clock
+// cycle, since a CommitIfc port can only accept one element per cycle.
 interface ColWiseAppend_IFC;
     method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
 
@@ -26,6 +47,12 @@ interface ColWiseAppend_IFC;
     method Bool all_outputs_end_token_dequeued();
 endinterface
 
+typedef enum {
+    CWA_MAIN,
+    CWA_DRAIN_VECTOR,
+    CWA_DRAIN_INDEX
+} ColWiseAppendState deriving (Bits, Eq, FShow);
+
 (* synthesize *)
 module mkColWiseAppend#(
     Bit#(4) stage_position
@@ -34,73 +61,75 @@ module mkColWiseAppend#(
     Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
     PulseWire reconfiguring <- mkPulseWireOR;
 
-    Reg#(UInt#(16)) rg_num_cols <- mkRegU;
-    Reg#(Bool) have_index <- mkRegU;
-    Reg#(UInt#(32)) index_val <- mkRegU;
-    Reg#(UInt#(16)) col_counter <- mkRegU;
+    Reg#(ColWiseAppendState) state <- mkRegU;
 
     Wire#(ChannelMessage) tensor_message <- mkWire;
     Wire#(ChannelMessage) vector_message <- mkWire;
     Wire#(ChannelMessage) index_message <- mkWire;
     Wire#(Maybe#(ChannelMessage)) output_message <- mkDWire(tagged Invalid);
+    Wire#(Bool) pending_boundary <- mkDWire(False);
 
-    RWire#(Bool) next_have_index <- mkRWire();
-    RWire#(UInt#(32)) next_index_val <- mkRWire();
-    RWire#(UInt#(16)) next_col_counter <- mkRWire();
-    Wire#(Bool) consume_tensor <- mkDWire(False);
+    PulseWire tensor_dequeued <- mkPulseWire;
     Wire#(Bool) consume_vector <- mkDWire(False);
     Wire#(Bool) consume_index <- mkDWire(False);
 
     Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, False);
 
-    rule compute if (configured == CONFIGURED &&& !reconfiguring &&&
-                     tensor_message.body matches tagged Tag_Inner .t_tuple);
+    // Ordinary step: tensor is always dequeued (gated on downstream ack,
+    // below) and forwarded; vector and index are only peeked here --
+    // mirrors `peek_next` in the Rust `run` loop. Their real dequeue, if
+    // any, happens in the drain states below.
+    rule compute_main if (configured == CONFIGURED &&& !reconfiguring &&& state == CWA_MAIN &&&
+                          tensor_message.body matches tagged Tag_Inner .t_tuple &&&
+                          tpl_1(t_tuple) matches tagged Tag_Tile .* &&&
+                          vector_message.body matches tagged Tag_Inner .v_tuple &&&
+                          tpl_1(v_tuple) matches tagged Tag_Tile .* &&&
+                          index_message.body matches tagged Tag_Inner .i_tuple &&&
+                          tpl_1(i_tuple) matches tagged Tag_Tile .*);
         let {t_data, t_st, t_et, t_tst} = t_tuple;
+        let {v_data, v_st, v_et, v_tst} = v_tuple;
+        let {i_data, i_st, i_et, i_tst} = i_tuple;
 
-        Bool idx_ready = have_index;
-        UInt#(32) idx_val = index_val;
-        Bool consume_index_now = False;
-        if (!have_index &&& index_message.body matches tagged Tag_Inner .i_tuple &&&
-            tpl_1(i_tuple) matches tagged Tag_Tile .it) begin
-            idx_ready = True;
-            idx_val = unpack(truncate(it));
-            consume_index_now = True;
+        Bool all_end = (t_et == 1) && (v_et == 1) && (i_et == 1);
+        Bool any_end = (t_et == 1) || (v_et == 1) || (i_et == 1);
+
+        if (any_end && !all_end) begin
+            `DEBUG_COLWISEAPPEND_DISPLAY(("ERROR: ColWiseAppend streams desynchronised at End"));
+            $fatal(-1);
+        end else begin
+            // Always forward tensor's own tuple unchanged -- vector and
+            // index never contribute to the output value, matching the
+            // Rust reference's `Message::Tile(tt) => Message::Tile(tt)`.
+            output_message <= tagged Valid ChannelMessage {
+                body: tagged Tag_Inner t_tuple,
+                id: tensor_message.id
+            };
+            pending_boundary <= (!all_end && (t_st >= 2));
         end
+    endrule
 
-        if (idx_ready) begin
-            Bool in_target_col = (extend(col_counter) == idx_val);
-            UInt#(16) next_col = (col_counter + 1 == rg_num_cols) ? 0 : col_counter + 1;
-            // See RowWiseAppend.bsv's header comment on `did_output`: this
-            // must be a plain local Bool, not a read-back of the
-            // just-written `output_message` DWire (which would always
-            // observe the pre-rule value, i.e. always False here).
-            Bool did_output = False;
-
-            if (in_target_col &&& vector_message.body matches tagged Tag_Inner .v_tuple) begin
-                let {v_data, v_st, v_et, v_tst} = v_tuple;
-                output_message <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Inner tuple4(v_data, t_st, t_et, t_tst),
-                    id: tensor_message.id
-                };
-                consume_vector <= True;
-                consume_tensor <= True;
-                did_output = True;
-            end else if (!in_target_col) begin
-                output_message <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Inner t_tuple,
-                    id: tensor_message.id
-                };
-                consume_tensor <= True;
-                did_output = True;
-            end
-
-            if (did_output) begin
-                consume_index <= consume_index_now;
-                next_have_index.wset(True);
-                next_index_val.wset(idx_val);
-                next_col_counter.wset(next_col);
-            end
+    // Boundary reached: drain vector one element per cycle (no output
+    // produced) until an element with st >= 2 arrives.
+    rule compute_drain_vector if (configured == CONFIGURED &&& !reconfiguring &&& state == CWA_DRAIN_VECTOR &&&
+                                  vector_message.body matches tagged Tag_Inner .v_tuple &&&
+                                  tpl_1(v_tuple) matches tagged Tag_Tile .*);
+        let {v_data, v_st, v_et, v_tst} = v_tuple;
+        if (v_et == 1) begin
+            `DEBUG_COLWISEAPPEND_DISPLAY(("ERROR: ColWiseAppend vector stream ended before tensor"));
+            $fatal(-1);
+        end else begin
+            consume_vector <= True;
+            state <= (v_st >= 2) ? CWA_DRAIN_INDEX : CWA_DRAIN_VECTOR;
         end
+    endrule
+
+    // Boundary drain complete: consume exactly one index element
+    // (content irrelevant), then resume normal forwarding.
+    rule compute_drain_index if (configured == CONFIGURED &&& !reconfiguring &&& state == CWA_DRAIN_INDEX &&&
+                                 index_message.body matches tagged Tag_Inner .i_tuple &&&
+                                 tpl_1(i_tuple) matches tagged Tag_Tile .*);
+        consume_index <= True;
+        state <= CWA_MAIN;
     endrule
 
     interface RecvCommit recv_tensor;
@@ -108,7 +137,7 @@ module mkColWiseAppend#(
             tensor_message <= unpack(msg_bits);
         endmethod
         method Bool accept();
-            return consume_tensor;
+            return tensor_dequeued;
         endmethod
     endinterface
 
@@ -133,9 +162,10 @@ module mkColWiseAppend#(
     interface SendCommit send;
         method Action ack();
             if (maybe_channel_inner_stream_end(output_message)) rg_outputs_end_token_acked[1] <= True;
-            if (next_have_index.wget() matches tagged Valid .v) have_index <= v;
-            if (next_index_val.wget() matches tagged Valid .v) index_val <= v;
-            if (next_col_counter.wget() matches tagged Valid .v) col_counter <= v;
+            if (state == CWA_MAIN) begin
+                tensor_dequeued.send();
+                state <= (pending_boundary ? CWA_DRAIN_VECTOR : CWA_MAIN);
+            end
         endmethod
         method Maybe#(ChannelMessageBits) dataout();
             return fmap(pack, output_message);
@@ -144,11 +174,8 @@ module mkColWiseAppend#(
 
     method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
         reconfiguring.send();
-        if (new_config matches tagged Valid .v &&& v matches tagged Tag_ColWiseAppend .x) begin
-            rg_num_cols <= x.num_cols;
-            have_index <= False;
-            index_val <= 0;
-            col_counter <= 0;
+        if (new_config matches tagged Valid .v &&& v matches tagged Tag_ColWiseAppend .*) begin
+            state <= CWA_MAIN;
             configured <= CONFIGURED;
             rg_outputs_end_token_acked[0] <= False;
         end else begin

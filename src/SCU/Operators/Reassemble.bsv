@@ -210,8 +210,12 @@ module mkReassemble#(
             let {data, st, et, t_st} = inner_tuple;
             Bool boundary = (st >= hold_rank) || (et == 1);
             StopToken out_st = boundary ? (st + rg_st_add) : st;
+            EndToken et_out = 0;
+            if (rg_sel_ended) begin
+                et_out = et;
+            end
             output_message <= tagged Valid ChannelMessage {
-                body: tagged Tag_Inner tuple4(data, out_st, et, t_st),
+                body: tagged Tag_Inner tuple4(data, out_st, et_out, t_st),
                 id: msg.id
             };
             next_port <= tagged Valid lp;

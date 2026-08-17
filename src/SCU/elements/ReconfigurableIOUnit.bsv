@@ -962,9 +962,12 @@ module mkKvCacheRead#(
                          &&& seq_len_msg.body matches tagged Tag_Inner .seq_tuple);
         let {idx_data, idx_st, idx_et, idx_tst} = idx_tuple;
         let {seq_data, seq_st, seq_et, seq_tst} = seq_tuple;
-        if (idx_data matches tagged Tag_Scalar .idx_s &&& seq_data matches tagged Tag_Scalar .seq_s) begin
-            UInt#(32) idx_v = unpack(zeroExtend(pack(idx_s)));
-            UInt#(32) seq_v = unpack(zeroExtend(pack(seq_s)));
+        // Real producers (SelectGen, HwSimCounter) wrap a scalar index as a
+        // resize()'d Tag_Tile, not Tag_Scalar -- nothing in this codebase ever
+        // constructs Tag_Scalar. Match what's actually on the wire.
+        if (idx_data matches tagged Tag_Tile .idx_t &&& seq_data matches tagged Tag_Tile .seq_t) begin
+            UInt#(32) idx_v = unpack(truncate(idx_t));
+            UInt#(32) seq_v = unpack(truncate(seq_t));
             // dfsim's KvCacheRead (hwsim-df/operators/kv_cache.rs) has no
             // trigger-rank filter on the (idx, seq_len) request itself --
             // every request unconditionally emits `seq_len` bursts, with
@@ -1697,9 +1700,11 @@ module mkKvCacheWrite#(
                          &&& seq_len_msg.body matches tagged Tag_Inner .seq_tuple);
         let {idx_data, idx_st_unused, idx_et_unused, idx_tst_unused} = idx_tuple;
         let {seq_data, seq_st_unused, seq_et_unused, seq_tst_unused} = seq_tuple;
-        if (idx_data matches tagged Tag_Scalar .idx_s &&& seq_data matches tagged Tag_Scalar .seq_s) begin
-            UInt#(32) idx_v = unpack(zeroExtend(pack(idx_s)));
-            UInt#(32) seq_v = unpack(zeroExtend(pack(seq_s)));
+        // See mkKvCacheRead's start_request: real producers wrap a scalar
+        // index as a resize()'d Tag_Tile, never Tag_Scalar.
+        if (idx_data matches tagged Tag_Tile .idx_t &&& seq_data matches tagged Tag_Tile .seq_t) begin
+            UInt#(32) idx_v = unpack(truncate(idx_t));
+            UInt#(32) seq_v = unpack(truncate(seq_t));
             UInt#(32) last_tile_pos = (seq_v == 0) ? 0 : seq_v - 1;
             base_row_addr <= (idx_v * truncate(row_offset)) + last_tile_pos;
             head_idx <= 0;
