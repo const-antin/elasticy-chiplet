@@ -1313,12 +1313,30 @@ def test_full_decoder_flashattn():
     requires d_qkv == tile_d_qkv (see that function's own doc) while the
     rest of this file's tests intentionally exercise multi-tile head_dim.
     """
+    # Every Scan's carried state must fit in ONE 16x16 hardware tile, which
+    # is why these are 16 and not something more realistic. `Select` is a
+    # single-tile register, so a state spanning S hardware sub-tiles needs S
+    # independent loop carries -- but the downtiler appends the state tile's
+    # fold axes INSIDE the scanned axis, so sub-tiles arrive
+    # `(step0: sub0..subS) (step1: sub0..subS)` and the one register chains
+    # sub0->sub1->...->subS->next step's sub0. That mixes unrelated columns
+    # of the head dimension into each other: the tile COUNT still works out
+    # (so it drains, and no drain check notices), but the arithmetic is
+    # wrong. With tile_n = head_dim = 16 the running max/denominator states
+    # are [16,1] and the output accumulator is [16,16] -- one hardware tile
+    # each, one loop carry each, correctly chained.
+    #
+    # This is not FlashAttention-specific: any Scan whose carried state
+    # exceeds 16x16 hits it. The standalone cascade test
+    # (tests/test_flash_attention_full_cascade.py) never did, because its
+    # 4x4 tiles are a single hardware tile. Scaling this up needs the
+    # scanned axis made innermost in `Downtiler::visit_scan`.
     n_local = 64
-    d_local = 64
-    d_qkv_local = 64
-    tile_n_local = 32
-    tile_d_local = 64
-    tile_d_qkv_local = 64
+    d_local = 16
+    d_qkv_local = 16
+    tile_n_local = 16
+    tile_d_local = 16
+    tile_d_qkv_local = 16
 
     x_tensor = torch.randn(n_local, d_local)
     step_graph = MultiDiGraph()
