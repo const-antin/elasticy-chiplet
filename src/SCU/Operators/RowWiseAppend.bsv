@@ -12,15 +12,29 @@ import FShow::*;
 `define DEBUG_ROWWISEAPPEND_DISPLAY(args) if (False) $display args
 `endif
 
-// RowWiseAppend: splices vector's D elements into tensor's row `index`
-// (0-based, counted by row boundaries where tensor's own st >= row_rank),
-// forwarding tensor unmodified elsewhere. `index` is consumed exactly once,
-// in lockstep with tensor's first element (this op's config lifetime covers
-// exactly one tensor pass, matching every other MU operator's contract).
-// vector is consumed one element per cycle only while inside the target row,
-// in lockstep with tensor (both tick together; tensor's real value is
-// discarded on those cycles). Real hardware semantics invented for this
-// port -- dfsim's row_wise_append.rs is still a timing-only stub.
+// RowWiseAppend: ports dfsim hwsim-df/operators/row_wise_append.rs's
+// consumption/timing FSM. Tile/vector/index content is not modeled --
+// every message is treated as an opaque tag_tile (Data's Tag_Tile arm),
+// discriminated only by its stop token (st) and end token (et).
+//
+// Every step: stall until tensor, vector and index all have a message
+// present. tensor is always forwarded and dequeued unchanged. If all
+// three are simultaneously at end-of-stream, emit one end token and
+// stop -- only tensor's end token is dequeued; vector's and index's are
+// left un-consumed, matching the Rust reference's asymmetric early
+// `return`. Exactly one or two (but not all three) inputs at
+// end-of-stream is a desync error (`$fatal`, mirroring the Rust
+// `panic!`).
+//
+// Otherwise tensor's tile is forwarded as-is. When its stop token
+// reaches the Rust reference's hardcoded threshold of 2 (not the
+// config's `row_rank`, which the Rust reference never reads), the FSM
+// drains vector -- without producing any further output -- until an
+// element with st >= 2 arrives, then consumes exactly one index element
+// before resuming normal forwarding. The Rust reference performs this
+// drain within a single simulated step (one `self.time.incr_cycles(1)`
+// covers the whole thing); here each dequeue costs one real clock
+// cycle, since a CommitIfc port can only accept one element per cycle.
 interface RowWiseAppend_IFC;
     method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
 
@@ -31,6 +45,12 @@ interface RowWiseAppend_IFC;
     method Bool all_outputs_end_token_dequeued();
 endinterface
 
+typedef enum {
+    RWA_MAIN,
+    RWA_DRAIN_VECTOR,
+    RWA_DRAIN_INDEX
+} RowWiseAppendState deriving (Bits, Eq, FShow);
+
 (* synthesize *)
 module mkRowWiseAppend#(
     Bit#(4) stage_position
@@ -39,83 +59,75 @@ module mkRowWiseAppend#(
     Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
     PulseWire reconfiguring <- mkPulseWireOR;
 
-    Reg#(StopToken) rg_row_rank <- mkRegU;
-    Reg#(Bool) have_index <- mkRegU;
-    Reg#(UInt#(32)) index_val <- mkRegU;
-    Reg#(UInt#(32)) row_counter <- mkRegU;
+    Reg#(RowWiseAppendState) state <- mkRegU;
 
     Wire#(ChannelMessage) tensor_message <- mkWire;
     Wire#(ChannelMessage) vector_message <- mkWire;
     Wire#(ChannelMessage) index_message <- mkWire;
     Wire#(Maybe#(ChannelMessage)) output_message <- mkDWire(tagged Invalid);
+    Wire#(Bool) pending_boundary <- mkDWire(False);
 
-    RWire#(Bool) next_have_index <- mkRWire();
-    RWire#(UInt#(32)) next_index_val <- mkRWire();
-    RWire#(UInt#(32)) next_row_counter <- mkRWire();
-    Wire#(Bool) consume_tensor <- mkDWire(False);
+    PulseWire tensor_dequeued <- mkPulseWire;
     Wire#(Bool) consume_vector <- mkDWire(False);
     Wire#(Bool) consume_index <- mkDWire(False);
 
     Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, False);
 
-    rule compute if (configured == CONFIGURED &&& !reconfiguring &&&
-                     tensor_message.body matches tagged Tag_Inner .t_tuple);
+    // Ordinary step: tensor is always dequeued (gated on downstream ack,
+    // below) and forwarded; vector and index are only peeked here --
+    // mirrors `peek_next` in the Rust `run` loop. Their real dequeue, if
+    // any, happens in the drain states below.
+    rule compute_main if (configured == CONFIGURED &&& !reconfiguring &&& state == RWA_MAIN &&&
+                          tensor_message.body matches tagged Tag_Inner .t_tuple &&&
+                          tpl_1(t_tuple) matches tagged Tag_Tile .* &&&
+                          vector_message.body matches tagged Tag_Inner .v_tuple &&&
+                          tpl_1(v_tuple) matches tagged Tag_Tile .* &&&
+                          index_message.body matches tagged Tag_Inner .i_tuple &&&
+                          tpl_1(i_tuple) matches tagged Tag_Tile .*);
         let {t_data, t_st, t_et, t_tst} = t_tuple;
+        let {v_data, v_st, v_et, v_tst} = v_tuple;
+        let {i_data, i_st, i_et, i_tst} = i_tuple;
 
-        Bool idx_ready = have_index;
-        UInt#(32) idx_val = index_val;
-        Bool consume_index_now = False;
-        if (!have_index &&& index_message.body matches tagged Tag_Inner .i_tuple &&&
-            tpl_1(i_tuple) matches tagged Tag_Tile .it) begin
-            idx_ready = True;
-            idx_val = unpack(truncate(it));
-            consume_index_now = True;
+        Bool all_end = (t_et == 1) && (v_et == 1) && (i_et == 1);
+        Bool any_end = (t_et == 1) || (v_et == 1) || (i_et == 1);
+
+        if (any_end && !all_end) begin
+            `DEBUG_ROWWISEAPPEND_DISPLAY(("ERROR: RowWiseAppend streams desynchronised at End"));
+            $fatal(-1);
+        end else begin
+            // Always forward tensor's own tuple unchanged -- vector and
+            // index never contribute to the output value, matching the
+            // Rust reference's `Message::Tile(tt) => Message::Tile(tt)`.
+            output_message <= tagged Valid ChannelMessage {
+                body: tagged Tag_Inner t_tuple,
+                id: tensor_message.id
+            };
+            pending_boundary <= (!all_end && (t_st >= 2));
         end
+    endrule
 
-        if (idx_ready) begin
-            Bool in_target_row = (row_counter == idx_val);
-            Bool row_boundary = (t_st >= rg_row_rank);
-            // NOTE: `did_output` is a plain (local) Bool, deliberately NOT a
-            // read-back of `output_message`. `output_message` is a DWire
-            // written below in this very rule; reading it back in the same
-            // rule invocation would observe the value from BEFORE this
-            // rule's own write commits (BSV rules read pre-state, write
-            // post-state -- see RepeatStatic.bsv's separate `rs_dbg_probe`
-            // rule, which exists precisely because reading a just-written
-            // Wire back within the writing rule doesn't see the new value).
-            // An earlier version of this file gated the state
-            // commits/index-consumption below on `isValid(output_message)`
-            // directly; bsc actually *rejects* that with a hard scheduling
-            // error (G0033: RL_compute's CanFire depends on its own
-            // WillFire via output_message's wset/whas) -- confirmed by
-            // building this file with that pattern restored.
-            Bool did_output = False;
-
-            if (in_target_row &&& vector_message.body matches tagged Tag_Inner .v_tuple) begin
-                let {v_data, v_st, v_et, v_tst} = v_tuple;
-                output_message <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Inner tuple4(v_data, t_st, t_et, t_tst),
-                    id: tensor_message.id
-                };
-                consume_vector <= True;
-                consume_tensor <= True;
-                did_output = True;
-            end else if (!in_target_row) begin
-                output_message <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Inner t_tuple,
-                    id: tensor_message.id
-                };
-                consume_tensor <= True;
-                did_output = True;
-            end
-
-            if (did_output) begin
-                consume_index <= consume_index_now;
-                next_have_index.wset(True);
-                next_index_val.wset(idx_val);
-                if (row_boundary) next_row_counter.wset(row_counter + 1);
-            end
+    // Boundary reached: drain vector one element per cycle (no output
+    // produced) until an element with st >= 2 arrives.
+    rule compute_drain_vector if (configured == CONFIGURED &&& !reconfiguring &&& state == RWA_DRAIN_VECTOR &&&
+                                  vector_message.body matches tagged Tag_Inner .v_tuple &&&
+                                  tpl_1(v_tuple) matches tagged Tag_Tile .*);
+        let {v_data, v_st, v_et, v_tst} = v_tuple;
+        if (v_et == 1) begin
+            `DEBUG_ROWWISEAPPEND_DISPLAY(("ERROR: RowWiseAppend vector stream ended before tensor"));
+            $fatal(-1);
+        end else begin
+            consume_vector <= True;
+            state <= (v_st >= 2) ? RWA_DRAIN_INDEX : RWA_DRAIN_VECTOR;
         end
+    endrule
+
+    // Boundary drain complete: consume exactly one index element
+    // (content irrelevant), then resume normal forwarding.
+    rule compute_drain_index if (configured == CONFIGURED &&& !reconfiguring &&& state == RWA_DRAIN_INDEX &&&
+                                 index_message.body matches tagged Tag_Inner .i_tuple &&&
+                                 tpl_1(i_tuple) matches tagged Tag_Tile .*);
+        consume_index <= True;
+        state <= RWA_MAIN;
     endrule
 
     interface RecvCommit recv_tensor;
@@ -123,7 +135,7 @@ module mkRowWiseAppend#(
             tensor_message <= unpack(msg_bits);
         endmethod
         method Bool accept();
-            return consume_tensor;
+            return tensor_dequeued;
         endmethod
     endinterface
 
@@ -148,9 +160,10 @@ module mkRowWiseAppend#(
     interface SendCommit send;
         method Action ack();
             if (maybe_channel_inner_stream_end(output_message)) rg_outputs_end_token_acked[1] <= True;
-            if (next_have_index.wget() matches tagged Valid .v) have_index <= v;
-            if (next_index_val.wget() matches tagged Valid .v) index_val <= v;
-            if (next_row_counter.wget() matches tagged Valid .v) row_counter <= v;
+            if (state == RWA_MAIN) begin
+                tensor_dequeued.send();
+                state <= (pending_boundary ? RWA_DRAIN_VECTOR : RWA_MAIN);
+            end
         endmethod
         method Maybe#(ChannelMessageBits) dataout();
             return fmap(pack, output_message);
@@ -159,11 +172,8 @@ module mkRowWiseAppend#(
 
     method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
         reconfiguring.send();
-        if (new_config matches tagged Valid .v &&& v matches tagged Tag_RowWiseAppend .x) begin
-            rg_row_rank <= x.row_rank;
-            have_index <= False;
-            index_val <= 0;
-            row_counter <= 0;
+        if (new_config matches tagged Valid .v &&& v matches tagged Tag_RowWiseAppend .*) begin
+            state <= RWA_MAIN;
             configured <= CONFIGURED;
             rg_outputs_end_token_acked[0] <= False;
         end else begin

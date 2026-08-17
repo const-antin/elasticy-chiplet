@@ -97,7 +97,7 @@ module mkPartition#(
         for (UInt#(32) i = 0; i < fromInteger(valueOf(PARTITION_NUM_OUTPUTS)); i = i + 1) begin
             if (local_mask[i] == 1) begin 
                 output_messages[i] <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Inner tuple4(tpl_1(inner_tuple), tpl_2(inner_tuple), tpl_3(inner_tuple), tpl_4(inner_tuple)),
+                    body: tagged Tag_Inner tuple4(tpl_1(inner_tuple), min(tpl_2(inner_tuple), hold_rank_reg), tpl_3(inner_tuple), 0),
                     id: input_message.id
                 };
             end else if (tpl_3(inner_tuple) == 1 && active_local_outputs[i]) begin
