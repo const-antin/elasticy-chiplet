@@ -49,6 +49,6 @@ def build_graph(seed: int = DEFAULT_SEED) -> MultiDiGraph:
     graph, _ = dynamic_elasticy_orig.run_dynamic_layer(
         model_name="qwen1_5b",
         scale_seq=1,
-        is_small=False,  # Use smaller model for faster iteration
+        is_small=True,  # Use smaller model for faster iteration
     )
     return graph
