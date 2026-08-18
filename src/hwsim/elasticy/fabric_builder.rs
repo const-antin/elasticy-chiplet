@@ -18,9 +18,10 @@ use crate::hwsim::elasticy::configs::{
     RepeatRefConfig, PromoteOuterConfig, ReassembleConfig, ParallelSyncConfig,
     TiledRetileStreamifyConfig, AccumRetileConfig, ThresholdConfig, ReshapeConfig,
     TiledReshapeConfig, PartitionConfig, ParallelizeConfig, EagerMergeConfig,
+    SelectConfig, TakeLastConfig,
     UnaryMapConfig, BinaryMapConfig, AccumulateConfig, AccumulateBigTileConfig,
     ArLinearConfig, AwLinearConfig, ArDynamicConfig, ArRandomConfig, AwRandomConfig,
-    SelectGenConfig, MetaDataGenConfig, BufferizeConfig, ParallelConfig,
+    SelectGenConfig, MetaDataGenConfig, ArConstConfig, BufferizeConfig, ParallelConfig,
     Opcode, GemmNodeConfig,
 };
 use crate::hwsim::elasticy::groups::{Io3MetaConfig, Pmu3MetaComputeConfig, Matmul0Pre0PostConfig, MetaChain3Config, ComputeDirectConfig};
@@ -289,12 +290,39 @@ pub fn meta_cfg_to_mu_config(cfg: &MetaCfg) -> ReconfigurableMetaUnitConfig {
                 max: 0,
             })
         }
-        MetaCfg::FilterMeta { input_idx: _, output_idx: _ } => {
+        MetaCfg::FilterMeta { input_idx: _, output_idx: _, scan_predicate: _ } => {
             // FilterMeta doesn't have a direct variant; use Counter as fallback
             ReconfigurableMetaUnitConfig::Counter(CounterConfig {
                 input_idx: None,
                 output_idx: 0,
                 max: 0,
+            })
+        }
+        MetaCfg::TakeLastMeta { input_idx, output_idx } => {
+            ReconfigurableMetaUnitConfig::TakeLast(TakeLastConfig {
+                input_idx: *input_idx as usize,
+                output_idx: *output_idx as usize,
+            })
+        }
+        MetaCfg::SelectMeta {
+            trigger_input_idx,
+            ctr_max_input_idx,
+            feedback_input_idx,
+            output_idx,
+            init_value,
+            init_st,
+            init_t_st,
+            num_contexts,
+        } => {
+            ReconfigurableMetaUnitConfig::Select(SelectConfig {
+                trigger_input_idx: *trigger_input_idx as usize,
+                ctr_max_input_idx: *ctr_max_input_idx as usize,
+                feedback_input_idx: *feedback_input_idx as usize,
+                output_idx: *output_idx as usize,
+                init_value: *init_value,
+                init_st: *init_st,
+                init_t_st: *init_t_st,
+                num_contexts: *num_contexts,
             })
         }
         MetaCfg::RotateMeta { input_idx, output_idx, reset_rank: _ } => {
@@ -434,11 +462,12 @@ pub fn compute_cfg_to_cu_config(cfg: &ComputeCfg) -> ReconfigurableComputeUnitCo
                 output_idx: *output_idx as usize,
             })
         }
-        ComputeCfg::BinaryMap { opc_tok, input_idx, output_idx } => {
+        ComputeCfg::BinaryMap { opc_tok, input_idx, output_idx, tokens_from_input_1 } => {
             ReconfigurableComputeUnitConfig::BinaryMap(BinaryMapConfig {
                 opc: string_to_opcode(opc_tok),
                 input_idx: [input_idx[0] as usize, input_idx[1] as usize],
                 output_idx: *output_idx as usize,
+                tokens_from_input_1: *tokens_from_input_1,
             })
         }
         ComputeCfg::Accum { opc_tok, rank, input_idx, output_idx } => {
@@ -625,6 +654,23 @@ pub fn io_cfg_to_config(cfg: &IOCfg) -> ReconfigurableAnyConfig {
         IOCfg::KVWrite { .. } => {
             panic!("KVWrite is a BSV-only IO unit and has no corresponding rustsim variant yet");
         }
+        // Real BSV `mkAR_Const` answers with a compile-time-known constant
+        // `value` (e.g. a `Scan`'s `ctr_max`), once per loop invocation. This
+        // used to stand in with a single-element `ArLinear` read, which was
+        // wrong on exactly one count: it discarded `value` entirely (always
+        // emitting address `0` instead). `ArConst` (see its own config doc)
+        // fixes that and carries the invocation `count` so one unit answers
+        // every invocation of a multi-invocation `Scan` under a single
+        // dispatch of its group. `count` is a rustsim-only modelling detail:
+        // real `mkAR_Const` is a register that's always ready with its value,
+        // so `packed_codegen.rs` never emits it.
+        IOCfg::ARConst { output_idx, value, count } => {
+            ReconfigurableIoUnitConfig::ArConst(ArConstConfig {
+                output_idx: *output_idx as usize,
+                value: *value,
+                count: (*count).max(1),
+            })
+        }
     };
 
     // Wrap in minimal Io3Meta config
@@ -715,6 +761,7 @@ pub fn mmu_cfg_to_config(cfg: &MMUCfg) -> ReconfigurableAnyConfig {
                 opc: Opcode::MatmulBf16,
                 input_idx: [*lhs_idx as usize, *rhs_idx as usize],
                 output_idx: *out_idx as usize,
+                tokens_from_input_1: false,
             })
         }
         MMUCfg::GemmNode {

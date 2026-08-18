@@ -561,17 +561,26 @@ frag_struct!(UnaryMapConfig {
     output_idx
 });
 
-/// `BinaryMapConfig`.
+/// `BinaryMapConfig`. `tokens_from_input_1` mirrors the BSV field of the
+/// same name (see `Configs.bsv`): when set, the output's st/end_token/t_st
+/// come from input 1 instead of input 0 -- for folds where input 0 is
+/// loop-carried state with no meaningful tokens of its own (e.g. a Scan
+/// loop's Select feedback). Codegen derives it from the IR Map's
+/// `st_from_input == Some(1)`; rustsim used to silently drop it and always
+/// take input 0's tokens, which erased the per-invocation stream boundaries
+/// a multi-invocation Scan's fold output must carry for `TakeLast`.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct BinaryMapConfig {
     pub opc: Opcode,
     pub input_idx: [usize; 2],
     pub output_idx: usize,
+    pub tokens_from_input_1: bool,
 }
 frag_struct!(BinaryMapConfig {
     opc,
     input_idx,
-    output_idx
+    output_idx,
+    tokens_from_input_1
 });
 
 /// `ReconfigurableComputeUnitConfig`.
@@ -657,6 +666,62 @@ frag_struct!(CounterConfig {
     input_idx,
     output_idx,
     max
+});
+
+/// `SelectConfig` — `Scan`-loop feedback register (mirrors real hardware's
+/// `Select.bsv` / DAM's `select.rs`). `trigger_input_idx` is the SAME
+/// trigger-shaped port convention `CounterConfig::input_idx` uses: step 0 of
+/// every invocation jointly reads `trigger_input_idx` (only its inline end
+/// flag matters, captured for later -- its payload is ignored) and
+/// `ctr_max_input_idx` (a real per-invocation trip-count tile, not a
+/// compile-time constant), never `feedback_input_idx`. `init_value`/
+/// `init_st`/`init_t_st` are config-baked (from `SelectInit`, not an input
+/// edge) and are broadcast across the tile (`scalar_to_tile` in
+/// `Select.bsv`) as step 0's output. Steps `1..ctr_max-1` forward
+/// `feedback_input_idx` verbatim (data/st/t_st), with the output's own end
+/// flag overridden by the captured trigger end flag applied only at the
+/// real last step (`ctr_max-1`). Every invocation -- including the final
+/// one -- also discards exactly one extra `feedback_input_idx` tile before
+/// it's done (see `select.rs`'s `discard_one_feedback` doc): a real
+/// upstream fold always produces one fold per `Select` output step, but
+/// `Select` itself only ever reads back `ctr_max - 1` of them.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct SelectConfig {
+    pub trigger_input_idx: usize,
+    pub ctr_max_input_idx: usize,
+    pub feedback_input_idx: usize,
+    pub output_idx: usize,
+    pub init_value: u16,
+    pub init_st: u8,
+    pub init_t_st: u8,
+    /// Independent control contexts, one per hardware sub-tile of the
+    /// `Scan`'s carried state (`1` = original single-loop behaviour).
+    /// Bounded by `params::MAX_SCAN_CONTEXTS`; set by the downtiler's
+    /// `visit_scan`. See `docs/scan-multi-subtile-state-design.md` §6.
+    pub num_contexts: u8,
+}
+frag_struct!(SelectConfig {
+    trigger_input_idx,
+    ctr_max_input_idx,
+    feedback_input_idx,
+    output_idx,
+    init_value,
+    init_st,
+    init_t_st,
+    num_contexts
+});
+
+/// `TakeLastConfig` — keeps only the tile that already carries the real
+/// inline end token (mirrors `TakeLast.bsv` / DAM's `take_last.rs`); no
+/// ctr/tc parameters needed.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct TakeLastConfig {
+    pub input_idx: usize,
+    pub output_idx: usize,
+}
+frag_struct!(TakeLastConfig {
+    input_idx,
+    output_idx
 });
 
 /// `RotateConfig` — round-robin demux with two outputs.
@@ -924,6 +989,8 @@ pub enum ReconfigurableMetaUnitConfig {
     Partition(PartitionConfig),
     Parallelize(ParallelizeConfig),
     EagerMerge(EagerMergeConfig),
+    Select(SelectConfig),
+    TakeLast(TakeLastConfig),
 }
 frag_enum_variants!(ReconfigurableMetaUnitConfig {
     Broadcast(BroadcastConfig) = 0,
@@ -948,6 +1015,8 @@ frag_enum_variants!(ReconfigurableMetaUnitConfig {
     Partition(PartitionConfig) = 11,
     Parallelize(ParallelizeConfig) = 19,
     EagerMerge(EagerMergeConfig) = 21,
+    Select(SelectConfig) = 22,
+    TakeLast(TakeLastConfig) = 23,
 });
 
 /// `GemmNodeConfig` — single systolic GEMM processing element.
@@ -1199,7 +1268,41 @@ pub struct MetaDataGenConfig {
 }
 frag_struct!(MetaDataGenConfig { output_idx, table });
 
-/// `ReconfigurableIOUnitConfig` — all 7 BSV sub-units ported.
+/// `AR_ConstCfg` — rustsim's real (non-placeholder) model of the real BSV
+/// `mkAR_Const` unit (`codegen_config.rs`'s `IOCfg::ARConst` doc): a source
+/// that emits a *compile-time-known* config-literal `value` (e.g. a
+/// `Scan`'s `ctr_max`, synthesized from `nodes::Scan.rank`, itself statically
+/// known at parse time) `count` times -- once per loop invocation of the
+/// `Select` reading it -- then an end token. `count` is likewise
+/// compile-time-known (`nodes::Literal::count`, the product of the `Scan`'s
+/// stream axes outside the scanned one), so this stays a strictly finite
+/// source. Making it free-running instead (emitting unconditionally whenever
+/// downstream has room, forever) was tried and is wrong: since both the value
+/// and the number of invocations are compile-time-known, "how many times to
+/// answer" was never actually unknowable, and a free-running version floods
+/// its target's `group_skew_depth()`-sized recv buffer with thousands of
+/// copies nobody will ever consume once the one real reader (`Select`) is
+/// done, which saturates shared mesh bandwidth/buffers for long enough to
+/// head-of-line-block unrelated real traffic -- a genuine deadlock, see
+/// `full_stitched_flashattn.rs`.
+///
+/// Answering all `count` invocations from one unit (rather than relying on a
+/// re-`reconfigure` between invocations to re-arm a single emission, which is
+/// how `Counter` and friends handle repetition) is what lets a multi-
+/// invocation `Scan` work under a single dispatch of its group: the whole
+/// loop, all invocations of it, runs from one configuration.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct ArConstConfig {
+    pub output_idx: usize,
+    pub value: u16,
+    /// Number of copies of `value` to emit before the end token (>= 1).
+    pub count: usize,
+}
+frag_struct!(ArConstConfig { output_idx, value, count });
+
+/// `ReconfigurableIOUnitConfig` — all 7 BSV sub-units ported, plus rustsim's
+/// own `ArConst` (see its doc) standing in for the real hardware's separate
+/// `mkAR_Const` unit.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub enum ReconfigurableIoUnitConfig {
     ArLinear(ArLinearConfig),
@@ -1209,6 +1312,7 @@ pub enum ReconfigurableIoUnitConfig {
     AwRandom(AwRandomConfig),
     SelectGen(SelectGenConfig),
     MetaDataGen(MetaDataGenConfig),
+    ArConst(ArConstConfig),
 }
 frag_enum_variants!(ReconfigurableIoUnitConfig {
     ArLinear(ArLinearConfig) = 0,
@@ -1218,6 +1322,7 @@ frag_enum_variants!(ReconfigurableIoUnitConfig {
     AwRandom(AwRandomConfig) = 4,
     SelectGen(SelectGenConfig) = 5,
     MetaDataGen(MetaDataGenConfig) = 6,
+    ArConst(ArConstConfig) = 7,
 });
 
 #[cfg(test)]

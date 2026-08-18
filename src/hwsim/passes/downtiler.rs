@@ -9,6 +9,72 @@ use crate::hwsim::{
     }, hwsim_df::operators::Passthrough, scalar::Scalar,
 };
 
+/// Trace an edge back through any `Broadcast` passthroughs to find its
+/// ultimate producer, then check whether that producer is a `Scan`'s
+/// `output_prior` port specifically (the pre-fold tap, one step "behind"
+/// the real per-step operand it was folded against -- see
+/// `resolve_binarymap_st_provenance`'s doc for why this distinction
+/// matters).
+fn traces_to_scan_output_prior(nodes: &[Box<dyn Node>], mut edge: ChannelID) -> bool {
+    loop {
+        let Some(producer) = nodes.iter().find(|n| n.get_outputs().contains(&edge)) else {
+            return false;
+        };
+        if let Some(bc) = producer.as_any().downcast_ref::<nodes::Broadcast>() {
+            edge = bc.input;
+            continue;
+        }
+        if let Some(scan) = producer.as_any().downcast_ref::<nodes::Scan>() {
+            return scan.output_prior == Some(edge);
+        }
+        return false;
+    }
+}
+
+/// A `Scan`'s `output_prior` tap carries the loop-carried value *before*
+/// this step's fold -- structurally `next[j-1]`'s stop-token, one position
+/// behind `output`/a real per-step operand's *current* step. A `Map`
+/// (`BinaryMap`) combining a `output_prior`-derived operand with a
+/// non-`output_prior` operand (either the same `Scan`'s `output`/`next`
+/// tap, or an independent real per-step source like an `AddressReader`)
+/// therefore legitimately mixes two different positions of the real
+/// stop-token sequence -- `Map`'s default strict `st1==st2` requirement
+/// (see `Map::st_from_input`'s own doc) will spuriously `$fatal` in real
+/// BSV once the underlying source's stop-token actually varies step to
+/// step, even though the dataflow itself is perfectly well-formed (this
+/// was found by actually running a compiled 3-Scan FlashAttention cascade
+/// on real Bluesim -- see `parses_real_python_flash_attention_cascade_to_bsv`).
+///
+/// This pass runs once, before downtiling, over every `Map` with exactly
+/// two inputs and no explicit `st_from_input` choice already made (hand-built
+/// IR tests that already call `Map::new_with_st_from_input` are left alone):
+/// if exactly one of its two inputs traces back to a `Scan`'s `output_prior`,
+/// the OTHER input is trusted (mirroring what hand-authored cascade tests
+/// already had to do manually via `new_with_st_from_input`). If neither or
+/// both inputs trace to `output_prior`, nothing is changed -- the existing
+/// strict-match behavior still applies.
+pub fn resolve_binarymap_st_provenance(nodes: &mut [Box<dyn Node>]) {
+    let mut updates: Vec<(usize, usize)> = Vec::new();
+    for (i, n) in nodes.iter().enumerate() {
+        let Some(m) = n.as_any().downcast_ref::<nodes::Map>() else { continue };
+        if m.st_from_input.is_some() || m.inputs.len() != 2 {
+            continue;
+        }
+        let prior0 = traces_to_scan_output_prior(nodes, m.inputs[0]);
+        let prior1 = traces_to_scan_output_prior(nodes, m.inputs[1]);
+        if prior0 && !prior1 {
+            updates.push((i, 1));
+        } else if prior1 && !prior0 {
+            updates.push((i, 0));
+        }
+    }
+    for (i, trusted_idx) in updates {
+        if let Some(m) = nodes[i].as_any_mut().downcast_mut::<nodes::Map>() {
+            m.st_from_input = Some(trusted_idx);
+        }
+    }
+}
+
 pub struct Downtiler<'a> {
     hardware_tile_size: usize,
     #[allow(dead_code)]
@@ -25,6 +91,17 @@ pub struct Downtiler<'a> {
     token_channels: HashSet<ChannelID>,
     /// Channels that carry select/index streams (from EagerMerge index_output, etc.).
     select_channels: HashSet<ChannelID>,
+    /// `Scan` ctr channel -> post-downtile loop invocation count; see
+    /// [`compute_scan_invocations`]. Read by both `visit_scan` (trigger
+    /// `Counter`'s max) and `visit_literal` (the `ctr` `Literal`'s count),
+    /// which must agree.
+    scan_invocations: HashMap<ChannelID, usize>,
+    /// Output channels of `Literal` nodes (pre-downtile). `visit_scan` uses
+    /// this to tell a Literal-fed `ctr` stream (whose burst count
+    /// `visit_literal` already scales by the state's sub-tile fold) apart
+    /// from a dynamic one, which needs an explicit `RepeatStatic` xS so
+    /// each of the S control contexts gets its own `ctr_max` tile.
+    literal_outputs: HashSet<ChannelID>,
 }
 
 /// Context for visitor-level replication. Created by `Downtiler::begin_visit`,
@@ -176,6 +253,85 @@ pub fn compute_token_channels(nodes: &[Box<dyn Node>]) -> HashSet<ChannelID> {
 /// - AddressReader / AddressReaderRef: STOP — ref/trigger input may be select-adjacent but
 ///   the read **data** output is not select-carrying; do not mark downstream Flatten etc. as select-skip.
 /// - Default: propagate to all outputs.
+/// Per-`Scan` loop **invocation** count (how many times the loop restarts),
+/// keyed by that `Scan`'s own `ctr` channel, for the graph as it will look
+/// AFTER downtiling.
+///
+/// `Select` consumes one trigger AND one `ctr_max` tile per invocation, and
+/// the two arrive from different nodes -- the trigger `Counter` this pass
+/// synthesizes in [`Downtiler::visit_scan`], and the `Literal` on the `ctr`
+/// edge (whose [`nodes::Literal::count`] is set by the `OpType::Scan` branch
+/// of `simple_step_perf_parser.rs` and refined here in
+/// [`Downtiler::visit_literal`]). If those two cardinalities disagree,
+/// `Select` blocks forever on whichever side runs short, so the number is
+/// computed once, here, and both visitors read this one map.
+///
+/// Two independent factors multiply into it:
+///
+/// * **Declared outer stream axes** — every axis of the `Scan`'s
+///   `meta.out_shape` except the innermost (scanned) one, e.g. a decode layer
+///   scanning per (batch, query-tile) restarts `B * n/tile_n` times. Dynamic
+///   axes count as 1: a genuinely dynamic invocation count would need a real
+///   trigger stream instead of a compile-time-constant `Counter`.
+/// * **The scan state's own tile fold** — [`Downtiler::scale_shape`] splits
+///   each logical tile into `fold_r * fold_c` hardware tiles and appends
+///   those axes *inside* the scanned one (`downtile`'s `extended` stamps
+///   `pre_shape ++ fold_dims` as the post-downtile `out_shape`). Each
+///   hardware sub-tile of the running state is its own independent loop
+///   carry -- a `[32,1]` running-max column split into two `[16,1]` hardware
+///   tiles covers two disjoint row ranges -- so each needs its own
+///   invocation. Skipping this factor is what made a `Scan`'s output stream
+///   come out `fold` times too short for the strict 1:1 zip that consumes it
+///   downstream (the flash-attention decode cascade's
+///   `qkt - m_next` `BinaryMap`).
+///
+/// A `Scan` with no `out_shape` at all (hand-built IR graphs, e.g.
+/// `test/prepack_df_sim_graph_examples.rs`, which the parser's shape
+/// propagation never touches) gets 1: nothing there declares a stream to
+/// derive either factor from, and those graphs are all single-invocation.
+pub fn compute_scan_invocations(
+    nodes: &[Box<dyn Node>], hardware_tile_size: usize,
+) -> HashMap<ChannelID, usize> {
+    let fold = |dim: &SymTileDim| -> usize {
+        match dim {
+            SymTileDim::Static(v) => (*v + hardware_tile_size - 1) / hardware_tile_size,
+            SymTileDim::Dynamic(_) => 1,
+        }
+    };
+    let mut m = HashMap::new();
+    for n in nodes.iter() {
+        let scan = match n.as_any().downcast_ref::<nodes::Scan>() {
+            Some(s) => s,
+            None => continue,
+        };
+        let ctr = match scan.ctr {
+            Some(c) => c,
+            None => continue,
+        };
+        let invocations = match scan.meta.out_shape.as_ref() {
+            None => 1,
+            Some(shape) => {
+                let outer: usize = shape
+                    .iter()
+                    .rev()
+                    .skip(1)
+                    .map(|d| match d {
+                        SymTileDim::Static(v) => *v,
+                        SymTileDim::Dynamic(_) => 1,
+                    })
+                    .product();
+                let tile_fold = match n.get_tile_size() {
+                    Some([r, c]) => fold(&r) * fold(&c),
+                    None => 1,
+                };
+                (outer * tile_fold).max(1)
+            }
+        };
+        m.insert(ctr, invocations);
+    }
+    m
+}
+
 pub fn compute_select_channels(nodes: &[Box<dyn Node>]) -> HashSet<ChannelID> {
     let mut ch_to_consumer: HashMap<ChannelID, usize> = HashMap::new();
     for (i, n) in nodes.iter().enumerate() {
@@ -263,6 +419,12 @@ impl<'a> Downtiler<'a> {
     ) -> Self {
         let token_channels = compute_token_channels(nodes);
         let select_channels = compute_select_channels(nodes);
+        let scan_invocations = compute_scan_invocations(nodes, hardware_tile_size);
+        let literal_outputs = nodes
+            .iter()
+            .filter_map(|n| n.as_any().downcast_ref::<nodes::Literal>())
+            .map(|lit| lit.output)
+            .collect();
 
         Self {
             hardware_tile_size,
@@ -272,6 +434,8 @@ impl<'a> Downtiler<'a> {
             original_tile_sizes: HashMap::new(),
             token_channels,
             select_channels,
+            scan_invocations,
+            literal_outputs,
         }
     }
 
@@ -318,9 +482,10 @@ impl<'a> Downtiler<'a> {
     }
 
     pub fn downtile_heterogeneous_with_mapping(
-        graph: Vec<Box<dyn Node>>,
+        mut graph: Vec<Box<dyn Node>>,
         hardware_tile_size: usize,
     ) -> (Vec<Box<dyn Node>>, Vec<Vec<usize>>) {
+        resolve_binarymap_st_provenance(&mut graph);
         let mut downtiler = Downtiler::new(hardware_tile_size, &graph);
 
         for node in graph.iter() {
@@ -1083,6 +1248,95 @@ impl<'a> Downtiler<'a> {
         }
         return nodes;
     }
+
+    /// Broadcast-adapt one streamed operand of a `Scan`'s fold `Map`
+    /// against the carried state's tile shape (design doc §6, "also needed
+    /// for the cascade"): `visit_scan` builds its fold `Map`s directly, so
+    /// they never pass through `visit_map`'s
+    /// `handle_implicit_broadcast_map_elementwise` adapter -- yet exactly
+    /// the same mismatch arises. The state tile folds into
+    /// `fold(d0) * fold(d1)` hardware sub-tiles per step (arriving
+    /// d0-fold-major, d1-fold innermost -- `scale_shape` appends
+    /// `[fold(d0), fold(d1)]` in that order), while a broadcast operand
+    /// like a per-row `[R, 1]` rescale folds into fewer; zipping them raw
+    /// pairs sub-tiles by arrival order and computes garbage (this is the
+    /// "o-scan fold zipped 8 against 32" failure at `[32,64]`).
+    ///
+    /// Same `RepeatStatic(n) + Flatten` recipe as the `visit_map` adapter:
+    /// - `[R, 1]` against `[R, C]`: repeat each operand sub-tile
+    ///   `fold(C)` times consecutively (d1 folds are innermost, so
+    ///   consecutive repetition lands each copy on the right state
+    ///   sub-tile); `Flatten` on axis 1.
+    /// - `[1, C]` against `[R, C]`: repeat by `fold(R)`; `Flatten` axis 0.
+    /// - `[1, 1]` scalar: repeat by the full `fold(R) * fold(C)`.
+    ///
+    /// In-tile broadcast (e.g. a folded `[16,1]` sub-tile zipped against a
+    /// `[16,16]` one) stays the compute unit's own elementwise-broadcast
+    /// job, as everywhere else -- this only fixes the sub-tile
+    /// *multiplicity*. Returns the channel to feed the fold `Map` (the
+    /// operand itself when no adaptation is needed).
+    fn adapt_scan_fold_operand(
+        &mut self,
+        operand: ChannelID,
+        state_shape: &[SymTileDim; 2],
+        result: &mut Vec<Box<dyn Node>>,
+    ) -> ChannelID {
+        let Some(op_shape) = self.get_original_shape_of_input(operand) else {
+            return operand;
+        };
+        if op_shape == *state_shape {
+            return operand;
+        }
+        let fold = |dim: &SymTileDim| -> usize {
+            match dim {
+                SymTileDim::Static(v) => (*v + self.hardware_tile_size - 1) / self.hardware_tile_size,
+                SymTileDim::Dynamic(_) => 1,
+            }
+        };
+        let one = SymTileDim::Static(1);
+        let (n, flatten_axis) = if op_shape[1] == one
+            && state_shape[1] != one
+            && op_shape[0] == state_shape[0]
+        {
+            (fold(&state_shape[1]), 1usize)
+        } else if op_shape[0] == one
+            && state_shape[0] != one
+            && op_shape[1] == state_shape[1]
+        {
+            (fold(&state_shape[0]), 0usize)
+        } else if op_shape[0] == one && op_shape[1] == one {
+            (fold(&state_shape[0]) * fold(&state_shape[1]), 1usize)
+        } else {
+            panic!(
+                "Scan fold operand shape {:?} is not broadcastable against the \
+                 carried state's tile {:?}",
+                op_shape, state_shape
+            );
+        };
+        if n <= 1 {
+            // The state doesn't fold along the broadcast axis, so the
+            // sub-tile cardinalities already agree.
+            return operand;
+        }
+        let op_tile = Downtiler::crop_shape(&self.scale_shape(&op_shape));
+        let repeated = ChannelID::new();
+        let flattened = ChannelID::new();
+        result.push(Box::new(nodes::RepeatStatic::new_with_tile_size(
+            operand,
+            n,
+            repeated,
+            op_tile.clone(),
+        )));
+        result.push(Box::new(nodes::Flatten::new_with_tile_size(
+            repeated,
+            flattened,
+            vec![flatten_axis],
+            op_tile,
+        )));
+        // The adapted stream now matches the state's sub-tile multiplicity.
+        self.original_tile_sizes.insert(flattened, state_shape.clone());
+        flattened
+    }
 }
 
 impl<'a> NodeVisitor for Downtiler<'a> {
@@ -1213,6 +1467,73 @@ impl<'a> NodeVisitor for Downtiler<'a> {
     }
 
     fn visit_broadcast(&mut self, node: &nodes::Broadcast) -> Box<dyn std::any::Any> {
+        let ts = node.get_tile_size()
+            .unwrap_or([SymTileDim::Static(1), SymTileDim::Static(1)]);
+        let (ctx, mut result) = self.begin_visit(node, ts);
+        for par_idx in 0..ctx.pf {
+            let mut copy = node.clone();
+            ctx.wire_copy(&mut copy, par_idx);
+            result.push(Box::new(copy) as Box<dyn Node>);
+        }
+        Box::new(result)
+    }
+
+    /// `Filter` is normally only ever produced BY `visit_scan`'s own
+    /// lowering (`result.push`-ed directly, already at the downtiled
+    /// shape, never re-visited). This handles it as a standalone
+    /// pre-downtile node too -- e.g. for keeping an external stream
+    /// aligned with a `Scan`'s own filtered `prior`/`next` outputs when
+    /// cascading a second computation off of them. The keep/drop
+    /// predicate itself (`scan_predicate`) doesn't depend on tile shape,
+    /// so this is a plain pass-through/retile, identical in shape to
+    /// `visit_broadcast`.
+    fn visit_filter(&mut self, node: &nodes::Filter) -> Box<dyn std::any::Any> {
+        let ts = node.get_tile_size()
+            .unwrap_or([SymTileDim::Static(1), SymTileDim::Static(1)]);
+        let (ctx, mut result) = self.begin_visit(node, ts);
+        for par_idx in 0..ctx.pf {
+            let mut copy = node.clone();
+            ctx.wire_copy(&mut copy, par_idx);
+            result.push(Box::new(copy) as Box<dyn Node>);
+        }
+        Box::new(result)
+    }
+
+    /// Plain pass-through/retile, identical in shape to `visit_filter` --
+    /// `Literal`'s one chosen constant value doesn't depend on tile shape
+    /// either.
+    fn visit_literal(&mut self, node: &nodes::Literal) -> Box<dyn std::any::Any> {
+        let ts = node.get_tile_size()
+            .unwrap_or([SymTileDim::Static(1), SymTileDim::Static(1)]);
+        // A `Literal` feeding a `Scan`'s `ctr` port is `Select`'s `ctr_max`
+        // source and must answer once per loop invocation. The parser set
+        // `count` from the *declared* (pre-downtile) stream shape; downtiling
+        // adds the state tile's own fold axes inside the scanned one, each of
+        // which is an independent loop carry and so an extra invocation, so
+        // the post-downtile count is taken from `compute_scan_invocations`
+        // (see its doc) -- the same map `visit_scan` uses for the matching
+        // trigger `Counter`, so the two can't drift apart. Every other
+        // `Literal` keeps whatever count it was built with.
+        let invocations = self
+            .scan_invocations
+            .get(&node.output)
+            .copied();
+        let (ctx, mut result) = self.begin_visit(node, ts);
+        for par_idx in 0..ctx.pf {
+            let mut copy = node.clone();
+            if let Some(n) = invocations {
+                copy.count = n;
+            }
+            ctx.wire_copy(&mut copy, par_idx);
+            result.push(Box::new(copy) as Box<dyn Node>);
+        }
+        Box::new(result)
+    }
+
+    /// Plain pass-through/retile, identical in shape to `visit_filter` --
+    /// `TakeLast`'s own keep/drop decision (is this the last real tile?)
+    /// doesn't depend on tile shape either.
+    fn visit_take_last(&mut self, node: &nodes::TakeLast) -> Box<dyn std::any::Any> {
         let ts = node.get_tile_size()
             .unwrap_or([SymTileDim::Static(1), SymTileDim::Static(1)]);
         let (ctx, mut result) = self.begin_visit(node, ts);
@@ -1411,6 +1732,70 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                         TypelessFunction {
                             operations: vec![(
                                 Operation::RowWiseSum(BaseOp::Variable(0, ValueType::Float)),
+                                vec![0],
+                            )],
+                            n_inputs: 1,
+                            n_outputs: 1,
+                        },
+                        Downtiler::crop_shape(&par_new_dim),
+                    );
+
+                    result.push(Box::new(accum_tiles) as Box<dyn Node>);
+                    result.push(Box::new(repeat_1_tiles) as Box<dyn Node>);
+                    result.push(Box::new(accum_within_tile) as Box<dyn Node>);
+                }
+                return Box::new(result);
+            }
+            // Mirrors `Operation::RowWiseSum` exactly (same multi-physical-tile
+            // splitting: reduce across row-tiles via `Accum`, then reduce within
+            // the last tile via a `Map`) with `Add` replaced by `Max` -- this is
+            // the rowwise-max online-softmax needs (`m_ij = rowmax(S_ij)`).
+            Operation::RowWiseMax(_) => {
+                for par_idx in 0..ctx.pf {
+                    let mut par_node = node.clone();
+                    ctx.wire_copy(&mut par_node, par_idx);
+                    let par_new_dim = self.scale_shape(&par_node.get_tile_size().unwrap());
+
+                    let reduce_tiles = ChannelID::new();
+                    let accum_tiles = nodes::Accum::new_with_tile_size(
+                        vec![par_node.inputs[0]],
+                        reduce_tiles,
+                        TypelessFunction {
+                            operations: vec![(
+                                Operation::Max(
+                                    BaseOp::Variable(0, ValueType::Float),
+                                    BaseOp::Variable(1, ValueType::Float),
+                                ),
+                                vec![0],
+                            )],
+                            n_inputs: 2,
+                            n_outputs: 1,
+                        },
+                        1,
+                        Scalar::FP32(0.0),
+                        Downtiler::crop_shape(&par_new_dim),
+                    );
+
+                    let row_outer = &par_new_dim[par_new_dim.len() - 3];
+                    let row_repeat = match row_outer {
+                        SymTileDim::Static(v) => *v,
+                        SymTileDim::Dynamic(_) => panic!(
+                            "RowWiseMax downtiling requires static row_outer, got {:?}",
+                            row_outer
+                        ),
+                    };
+                    let repeat_tiles_out = ChannelID::new();
+                    let repeat_1_tiles = nodes::RepeatStatic::new_with_tile_size(
+                        reduce_tiles, row_repeat, repeat_tiles_out,
+                        Downtiler::crop_shape(&par_new_dim),
+                    );
+
+                    let accum_within_tile = nodes::Map::new_with_tile_size(
+                        vec![repeat_tiles_out],
+                        par_node.output,
+                        TypelessFunction {
+                            operations: vec![(
+                                Operation::RowWiseMax(BaseOp::Variable(0, ValueType::Float)),
                                 vec![0],
                             )],
                             n_inputs: 1,
@@ -2090,6 +2475,288 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             result.push(Box::new(rotate) as Box<dyn Node>);
             result.push(Box::new(promote) as Box<dyn Node>);
         }
+        Box::new(result)
+    }
+
+    /// Expands one `Scan` node into `Select`/`Map`/`Broadcast`/`Filter`,
+    /// producing **two** output ports (`output` = `next`, `output_prior` =
+    /// `prior`). Every step produces a tuple — `prior` (`Select`'s own
+    /// output, the running value *before* this step's fold) and `next`
+    /// (`Map`'s output, *after* folding) — each broadcast to its own
+    /// `Filter`. `ctr` (the real loop-index stream) is broadcast to both
+    /// `Filter`s too — `Select` still doesn't need it (`ctr_max` is static
+    /// config, `node.rank`), but `Filter` does: both `Filter`s share the
+    /// exact same `(inclusive, rank)` predicate (`scan_tuple_predicate`),
+    /// evaluated against `ctr`'s real per-element value: keep `ctr > 0`
+    /// when exclusive, `ctr < rank - 1` when inclusive — so both ports end
+    /// up length `rank - 1` regardless of `inclusive`. `inclusive` does
+    /// *not* choose which port is "the" output — both are always produced;
+    /// the caller decides which port(s) to consume downstream. `Map`'s
+    /// inputs are `Select`'s own output plus the streamed operand(s), so
+    /// `Map` can never race ahead of `Select` — the only extra/unwanted
+    /// value in the whole loop is the final in-flight feedback value, which
+    /// `Select` discards internally. Parallelization isn't supported yet —
+    /// a real loop doesn't trivially split across lanes the way elementwise
+    /// ops do, so this only handles `parallel_factor == 1`.
+    /// `Counter` is a pure (typically input-less) source — resolve its
+    /// output channel through the normal `channel_map` mechanism, same as
+    /// every other visitor, and pass it straight through otherwise.
+    fn visit_counter(&mut self, node: &nodes::Counter) -> Box<dyn std::any::Any> {
+        assert!(
+            self.get_node_par_factor(node) == 1,
+            "Counter does not support parallelization yet"
+        );
+        let tile_size = node.get_tile_size().expect("Counter: tile_size is required");
+        let (ctx, mut result) = self.begin_visit(node, tile_size.clone());
+        let input = if node.input.is_some() {
+            Some(ctx.adapted_inputs[0][0])
+        } else {
+            None
+        };
+        let output = ctx.output_channels[0][0];
+        result.push(Box::new(nodes::Counter::new_with_tile_size(
+            input, output, node.max, tile_size,
+        )));
+        Box::new(result)
+    }
+
+    fn visit_scan(&mut self, node: &nodes::Scan) -> Box<dyn std::any::Any> {
+        assert!(
+            self.get_node_par_factor(node) == 1,
+            "Scan does not support parallelization yet"
+        );
+        let tile_size = node
+            .get_tile_size()
+            .expect("Scan: tile_size is required for loop-based lowering");
+
+        assert!(
+            node.ctr.is_some(),
+            "Scan: ctr edge is required for loop-based lowering"
+        );
+        // `begin_visit` resolves `node`'s inputs/output through `channel_map`,
+        // same as every other visitor — required so this correctly picks up
+        // channels that were re-registered (or pre-allocated on a back-edge)
+        // by another node's own visit, rather than trusting the pre-downtile
+        // `ChannelID`s on `node` directly. `node.get_inputs()` only includes
+        // `input2` when it's `Some`, so its position in `adapted_inputs`
+        // shifts depending on whether it's present.
+        let (ctx, mut result) = self.begin_visit(node, tile_size.clone());
+        let adapted_input1 = ctx.adapted_inputs[0][0];
+        let adapted_ctr = ctx.adapted_inputs[1][0];
+        let adapted_input2 = if node.input2.is_some() {
+            Some(ctx.adapted_inputs[2][0])
+        } else {
+            None
+        };
+        assert!(
+            node.output_prior.is_some(),
+            "Scan: output_prior is required for loop-based lowering"
+        );
+        let final_out_next = ctx.output_channels[0][0];
+        let final_out_prior = ctx.output_channels[1][0];
+
+        // `adapted_ctr` is `Select`'s real per-invocation trip count --
+        // one real tile per invocation (real metadata, e.g. a request's
+        // sequence length), delivered up front alongside the trigger,
+        // never a per-step index stream and never derived from
+        // `adapted_input1`'s own payload (see
+        // `hwsim-df/operators/select.rs`'s module doc for why that
+        // doesn't require reading real data twice or holding anything
+        // back). It previously also drove a `Filter` step on both
+        // `prior`/`next` -- see the long comment below on why that was
+        // removed; that's unrelated to `ctr`'s own role here.
+
+        // Select's own step-0 trigger (see Select.bsv / hwsim-df's
+        // select.rs module docs for the full design): one tile per loop
+        // *invocation*, End on the last one (that's how `Select` learns
+        // which invocation is final). A single `Scan` node does NOT imply a
+        // single invocation: the loop restarts once per point of every
+        // stream axis outside the innermost (scanned) one -- e.g. a decode
+        // layer scanning per (batch, query-tile) restarts `B * n/tile_n`
+        // times -- so this is an internally-synthesized `Counter` with
+        // `max = invocations`, reusing its existing pure-source mode.
+        //
+        // The count comes from `compute_scan_invocations` (see its doc for
+        // both factors that go into it) rather than being recomputed here,
+        // because `visit_literal` needs the identical number for the `ctr`
+        // `Literal`'s own `count`: `Select` consumes one trigger AND one
+        // `ctr_max` per invocation, so if the two cardinalities disagree it
+        // blocks forever on whichever side runs short.
+        let invocations: usize = node
+            .ctr
+            .and_then(|ctr| self.scan_invocations.get(&ctr).copied())
+            .unwrap_or(1);
+
+        let select_trigger = ChannelID::new();
+        result.push(Box::new(nodes::Counter::new_with_tile_size(
+            None,
+            select_trigger,
+            invocations,
+            tile_size.clone(),
+        )));
+
+        // S independent control contexts, one per hardware sub-tile of the
+        // carried state (`docs/scan-multi-subtile-state-design.md` §6): the
+        // fold axes land *inside* the scanned axis, so sub-tiles arrive
+        // interleaved per step and each is an independent loop carry.
+        // Same fold arithmetic as `compute_scan_invocations`' tile-fold
+        // factor -- the two must agree, since each context consumes one
+        // trigger + one `ctr_max` per outer invocation and the totals are
+        // `outer x fold` on both sides.
+        let fold = |dim: &SymTileDim| -> usize {
+            match dim {
+                SymTileDim::Static(v) => (*v + self.hardware_tile_size - 1) / self.hardware_tile_size,
+                SymTileDim::Dynamic(_) => 1,
+            }
+        };
+        let num_contexts = (fold(&tile_size[0]) * fold(&tile_size[1])).max(1);
+        assert!(
+            num_contexts <= crate::hwsim::elasticy::params::MAX_SCAN_CONTEXTS,
+            "Scan state tile {:?} folds into {} hardware sub-tiles, exceeding \
+             MAX_SCAN_CONTEXTS = {} (Select's hardware context bound); shrink the \
+             state tile or raise the fabric parameter",
+            tile_size,
+            num_contexts,
+            crate::hwsim::elasticy::params::MAX_SCAN_CONTEXTS,
+        );
+
+        // `Select` consumes one `ctr_max` tile per invocation PER CONTEXT
+        // (S x outer total, matching the trigger `Counter` above). A
+        // Literal-fed ctr already bursts that total (`visit_literal` sizes
+        // it from the same `compute_scan_invocations`), but a dynamic ctr
+        // stream carries one tile per LOGICAL invocation, so replicate it
+        // xS here -- every context of one invocation shares the same real
+        // trip count.
+        let adapted_ctr = if num_contexts > 1
+            && node.ctr.is_some_and(|c| !self.literal_outputs.contains(&c))
+        {
+            let ctr_tile = Downtiler::crop_shape(&self.scale_shape(&tile_size));
+            let repeated = ChannelID::new();
+            let flattened = ChannelID::new();
+            result.push(Box::new(nodes::RepeatStatic::new_with_tile_size(
+                adapted_ctr,
+                num_contexts,
+                repeated,
+                ctr_tile.clone(),
+            )));
+            result.push(Box::new(nodes::Flatten::new_with_tile_size(
+                repeated,
+                flattened,
+                vec![1],
+                ctr_tile,
+            )));
+            flattened
+        } else {
+            adapted_ctr
+        };
+
+        let select_out = ChannelID::new();
+        let feedback = ChannelID::new();
+        let mut select = nodes::Select::new_with_tile_size(
+            node.loop_init.clone(),
+            select_trigger,
+            feedback,
+            select_out,
+            adapted_ctr,
+            tile_size.clone(),
+        );
+        select.num_contexts = num_contexts;
+        result.push(Box::new(select));
+
+        // `select_out` ("prior" — the running value *before* this step's
+        // fold) feeds both the fold itself and `output_prior` directly.
+        // `select_out` is already exactly `rank` real tiles long (`Select`'s
+        // own `ctr_max`), correctly terminated by its own trigger-driven
+        // end-token design -- no `Filter`-based length adjustment needed
+        // (see the long comment below `loop_value`'s own broadcast for why
+        // one used to be applied here, and why that was wrong).
+        let map_input = ChannelID::new();
+        result.push(Box::new(nodes::Broadcast::new_with_tile_size(
+            select_out,
+            vec![map_input, final_out_prior],
+            tile_size.clone(),
+        )));
+
+        // fold(state, input1) via func1, then optionally fold(that, input2) via func2.
+        // `st_from_input: 1` — the loop-carried state (`map_input`, index 0)
+        // doesn't have meaningful stop tokens of its own; only the real
+        // streamed operand (`adapted_input1`, index 1) should drive them.
+        // Each streamed operand is broadcast-adapted against the state's
+        // sub-tile fold first (see `adapt_scan_fold_operand`); the state
+        // side (`map_input` / `map1_out`) IS the reference multiplicity
+        // and never needs adapting.
+        let fold_input1 =
+            self.adapt_scan_fold_operand(adapted_input1, &tile_size, &mut result);
+        let map1_out = ChannelID::new();
+        result.push(Box::new(nodes::Map::new_with_st_from_input(
+            vec![map_input, fold_input1],
+            map1_out,
+            node.scan_fn.clone(),
+            tile_size.clone(),
+            1,
+        )));
+
+        // `st_from_input: 1` on the second fold too: `map1_out` (index 0) is
+        // still loop-state-derived (its st came from operand 1 of the FIRST
+        // fold, which in a cascade can itself be another Scan's loop-derived
+        // stream and thus flat), while `fold_input2` is a real streamed
+        // operand carrying the scanned stream's own per-invocation closes.
+        // Those closes are what the fold output -- the `output`/`next` tap a
+        // `TakeLast` reads -- must preserve for multi-invocation Scans:
+        // the invocation-final fold tile is exactly the one `TakeLast` keeps.
+        let loop_value = if let (Some(input2), Some(scan_fn2)) =
+            (adapted_input2, node.scan_fn2.clone())
+        {
+            let fold_input2 =
+                self.adapt_scan_fold_operand(input2, &tile_size, &mut result);
+            let map2_out = ChannelID::new();
+            result.push(Box::new(nodes::Map::new_with_st_from_input(
+                vec![map1_out, fold_input2],
+                map2_out,
+                scan_fn2,
+                tile_size.clone(),
+                1,
+            )));
+            map2_out
+        } else {
+            map1_out
+        };
+
+        // `loop_value` ("next" — the value *after* folding) feeds both the
+        // feedback loop and `output_next` directly.
+        //
+        // A `Filter` used to sit here (and on `output_prior` above),
+        // dropping one boundary element (`ctr=0` for exclusive, `ctr=tc-1`
+        // for inclusive) based on `node.inclusive`/`node.rank` -- correct
+        // for `Scan`'s ORIGINAL single-canonical-output design (consuming
+        // only ONE of `prior`/`next`, where either is already a valid
+        // `rank`-length prefix-scan result on its own and doesn't actually
+        // need trimming either, in hindsight -- the trim was a leftover
+        // from the PRE-trigger-driven-redesign version of `Select`, back
+        // when a phantom index could appear at the boundary; that's fixed
+        // at the source now). It becomes actively WRONG once a consumer
+        // reads prior AND next TOGETHER (e.g. a cascade computing
+        // `rescale_j = exp(prior_j - next_j)`): `Filter` pairs each tap
+        // with `ctr` values by ARRIVAL ORDER, not by shared meaning, so
+        // dropping the same boundary position from each independently
+        // shifts them out of sync with each other by one step. Confirmed
+        // empirically wrong, not just by this reasoning -- see
+        // `hwsim-df/flash_attention_numeric_test.rs`'s
+        // `flash_attention_line9_cascade_with_scans_own_filter_gives_wrong_answer`,
+        // which reproduces exactly this `Filter` step and gets a
+        // numerically incorrect result (1.3679 vs the correct 1.5032).
+        // `select_out`/`loop_value` are already both exactly `rank` tiles
+        // long and correctly position-aligned (`prior[j] = m^(j-1)`,
+        // `next[j] = m^(j)`, matching the real input's own `s[j]`) --
+        // removing the `Filter` step fixes the misalignment for dual-tap
+        // consumers and is a no-op for single-tap consumers (who now just
+        // see one more, still-meaningful, boundary element than before).
+        result.push(Box::new(nodes::Broadcast::new_with_tile_size(
+            loop_value,
+            vec![feedback, final_out_next],
+            tile_size,
+        )));
+
         Box::new(result)
     }
 

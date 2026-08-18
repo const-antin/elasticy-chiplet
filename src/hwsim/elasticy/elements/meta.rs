@@ -11,11 +11,11 @@
 //! message using that thread's register bank.
 
 use super::super::configs::{ReassembleConfig, ReconfigurableMetaUnitConfig as Cfg};
-use super::super::params::{NUM_PORTS, NUM_THREADS, TILE_SIZE};
+use super::super::params::{MAX_SCAN_CONTEXTS, NUM_PORTS, NUM_THREADS, TILE_SIZE};
 use super::super::threading::head_per_thread;
 use super::super::types::{ChannelMessage, ChannelMessageBody, Data, GlobalPortID, Tile};
 use bsv_runtime::{
-    Availability, Fifo, Module, Reg, RoundRobin, SchedulerPolicy, Simulation, ThreadId,
+    Availability, Fifo, Module, Reg, RegFile, RoundRobin, SchedulerPolicy, Simulation, ThreadId,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -164,6 +164,16 @@ fn claimed_ports(cfg: &Cfg) -> [bool; NUM_PORTS] {
             mark(c.output_idx);
             mark(c.selector_output_idx);
         }
+        Cfg::Select(c) => {
+            mark(c.trigger_input_idx);
+            mark(c.ctr_max_input_idx);
+            mark(c.feedback_input_idx);
+            mark(c.output_idx);
+        }
+        Cfg::TakeLast(c) => {
+            mark(c.input_idx);
+            mark(c.output_idx);
+        }
     }
     claimed
 }
@@ -197,6 +207,56 @@ pub struct MetaUnitExtra {
     pub em_rr: [Rc<Reg<bool>>; NUM_THREADS],
     pub em_input_ended: [[Rc<Reg<bool>>; 2]; NUM_THREADS],
     pub em_any_data_output: [Rc<Reg<bool>>; NUM_THREADS],
+    /// `Select`'s control state, per (thread, context): a `Scan` whose
+    /// carried state spans multiple hardware sub-tiles gets `S =
+    /// SelectConfig::num_contexts` independent control contexts, dealt
+    /// arriving messages round-robin (`docs/scan-multi-subtile-state-design.md`
+    /// §6). Banks are `RegFile`s of `NUM_THREADS * MAX_SCAN_CONTEXTS`
+    /// entries, indexed `t * MAX_SCAN_CONTEXTS + ctx` (`RegFile` commit
+    /// cost is O(staged writes), so the headroom is free when idle).
+    ///
+    /// `sel_awaiting_discard` == the `SelectPhase` register (`Select.bsv`):
+    /// `false` = `ReadyForTrigger` (step 0, or mid-invocation stepping),
+    /// `true` = `AwaitingDiscard` (this context's invocation is done; one
+    /// stale `feedback` tile still needs discarding before its next
+    /// invocation -- or before it goes permanently quiet, if
+    /// `sel_truly_done`).
+    pub sel_awaiting_discard: Rc<RegFile<bool>>,
+    /// Current step index within the context's invocation (`cur_idx` in
+    /// `Select.bsv`): `0` means "next real action is step 0" (joint
+    /// trigger+ctr_max read + init emission); `1..ctr_max-1` are the real
+    /// steps read from `feedback`.
+    pub sel_idx: Rc<RegFile<u16>>,
+    /// The context's current trip count, captured from `ctr_max_input_idx`
+    /// at its step 0 (`max_idx` in `Select.bsv`) -- can differ invocation
+    /// to invocation (but not across concurrently-active contexts;
+    /// asserted in the `Cfg::Select` arm).
+    pub sel_max_idx: Rc<RegFile<u16>>,
+    /// The context's trigger end-flag, captured at its step 0
+    /// (`captured_trigger_et` in `Select.bsv`), applied to the real last
+    /// step's own output end flag once we get there.
+    pub sel_captured_et: Rc<RegFile<u8>>,
+    /// Latches once the context's real last step has ever closed with
+    /// `captured_et == 1` (`truly_done` in `Select.bsv`) -- from then on
+    /// that context never processes another invocation (still allowed
+    /// exactly one more `AwaitingDiscard`, for its final invocation's own
+    /// stale feedback tile).
+    pub sel_truly_done: Rc<RegFile<bool>>,
+    /// Which context owns the next OUTPUT slot (`output position mod S`):
+    /// advanced on every init/forward emission, NOT on discards.
+    pub sel_out_ctx: [Rc<Reg<u16>>; NUM_THREADS],
+    /// Which context owns the next FEEDBACK tile (`feedback index mod S`,
+    /// valid because feedback message k is the fold of output k): advanced
+    /// on every feedback consumption -- forwards AND discards.
+    pub sel_fb_ctx: [Rc<Reg<u16>>; NUM_THREADS],
+    /// `TakeLast`'s held candidate tile `(data, st, t_st, id)` per thread:
+    /// the most recent input tile, kept until its successor proves it was
+    /// interior (successor st >= held st -> drop) or invocation-final
+    /// (successor st < held st -> emit). Tiles carrying the real inline
+    /// end flag are emitted immediately and never held. Mirrors
+    /// `TakeLast.bsv`'s held register.
+    #[allow(clippy::type_complexity)]
+    pub tl_held: [Rc<Reg<Option<(Data, u8, u8, GlobalPortID)>>>; NUM_THREADS],
 }
 
 impl MetaUnitExtra {
@@ -226,6 +286,14 @@ impl MetaUnitExtra {
             em_rr: sim.reg_bank::<bool, NUM_THREADS>(false),
             em_input_ended: std::array::from_fn(|_| sim.reg_bank::<bool, 2>(false)),
             em_any_data_output: sim.reg_bank::<bool, NUM_THREADS>(false),
+            sel_awaiting_discard: sim.regfile::<bool>(NUM_THREADS * MAX_SCAN_CONTEXTS, false),
+            sel_idx: sim.regfile::<u16>(NUM_THREADS * MAX_SCAN_CONTEXTS, 0),
+            sel_max_idx: sim.regfile::<u16>(NUM_THREADS * MAX_SCAN_CONTEXTS, 0),
+            sel_captured_et: sim.regfile::<u8>(NUM_THREADS * MAX_SCAN_CONTEXTS, 0),
+            sel_truly_done: sim.regfile::<bool>(NUM_THREADS * MAX_SCAN_CONTEXTS, false),
+            sel_out_ctx: sim.reg_bank::<u16, NUM_THREADS>(0),
+            sel_fb_ctx: sim.reg_bank::<u16, NUM_THREADS>(0),
+            tl_held: sim.reg_bank::<Option<(Data, u8, u8, GlobalPortID)>, NUM_THREADS>(None),
         }
     }
 
@@ -256,7 +324,15 @@ impl MetaUnitExtra {
             self.em_input_ended[t][0].force(false);
             self.em_input_ended[t][1].force(false);
             self.em_any_data_output[t].force(false);
+            self.sel_out_ctx[t].force(0);
+            self.sel_fb_ctx[t].force(0);
+            self.tl_held[t].force(None);
         }
+        self.sel_awaiting_discard.force_fill(false);
+        self.sel_idx.force_fill(0);
+        self.sel_max_idx.force_fill(0);
+        self.sel_captured_et.force_fill(0);
+        self.sel_truly_done.force_fill(false);
     }
 }
 
@@ -1587,6 +1663,255 @@ impl Module for MetaUnit {
                     self.extra.em_locked_idx[t].write(Some(side as u8));
                 }
             }
+            // `Scan`-loop feedback register (`Select.bsv`), with
+            // `c.num_contexts` independent control contexts per thread --
+            // one per hardware sub-tile of the carried state, dealt
+            // messages round-robin (`docs/scan-multi-subtile-state-design.md`
+            // §6; `MetaUnitExtra::sel_awaiting_discard`'s doc for the
+            // banking). Two mod-S counters schedule everything:
+            // `sel_out_ctx` owns the next OUTPUT slot (init or forward),
+            // `sel_fb_ctx` owns the next FEEDBACK tile (forward or
+            // discard) -- valid because feedback message k is the fold of
+            // output k. `num_contexts == 1` reduces exactly to the
+            // original single-loop behaviour. Per (thread, context):
+            // `sel_awaiting_discard` == the SelectPhase register
+            // (false = ReadyForTrigger, true = AwaitingDiscard);
+            // `sel_idx` == `cur_idx` (0 means "next action is step 0", a
+            // joint trigger+ctr_max read plus init emission -- see
+            // `SelectConfig`'s doc comment and `Select.bsv`'s own `compute`
+            // rule, which this mirrors 1:1 instead of DAM's channel-driven
+            // sequential phases).
+            Cfg::Select(c) => {
+                let s = (c.num_contexts as u16).max(1);
+                let bank = |t: usize, ctx: u16| t * MAX_SCAN_CONTEXTS + ctx as usize;
+                let out = &self.outputs[c.output_idx];
+                let out_ok = out.not_full();
+                let trig_buf = self.inputs[c.trigger_input_idx].buffered();
+                let ctr_buf = self.inputs[c.ctr_max_input_idx].buffered();
+                let fb_buf = self.inputs[c.feedback_input_idx].buffered();
+                let trig_head = head_per_thread(&trig_buf);
+                let ctr_head = head_per_thread(&ctr_buf);
+                let fb_head = head_per_thread(&fb_buf);
+
+                // Per-thread readiness: a discard for the feedback-owning
+                // context takes priority; otherwise the output-owning
+                // context's next step. The two never contend for the same
+                // feedback tile (distinct counters), and an emission at
+                // step >= 1 additionally requires the feedback owner to BE
+                // the output owner -- which the global schedule guarantees
+                // eventually holds (any earlier-owned feedback is either
+                // already forwarded or a stale tile the discard rule
+                // clears first).
+                let discard_ready = |t: usize| -> bool {
+                    fb_head[t].is_some()
+                        && self.extra.sel_awaiting_discard.read(bank(t, self.extra.sel_fb_ctx[t].read()))
+                };
+                let emit_ready = |t: usize| -> bool {
+                    let ctx = self.extra.sel_out_ctx[t].read();
+                    let b = bank(t, ctx);
+                    if self.extra.sel_awaiting_discard.read(b) {
+                        // Its own stale tile must be discarded first
+                        // (handled by the discard rule when it reaches the
+                        // feedback head).
+                        return false;
+                    }
+                    if self.extra.sel_truly_done.read(b) {
+                        // `Select.bsv`'s `compute` guard, per context: once
+                        // truly done AND back in ReadyForTrigger, never
+                        // fire again. The final context latches this only
+                        // at the globally-last output, so it cannot starve
+                        // the others (they finished earlier in the round).
+                        return false;
+                    }
+                    if self.extra.sel_idx.read(b) == 0 {
+                        out_ok && trig_head[t].is_some() && ctr_head[t].is_some()
+                    } else {
+                        out_ok
+                            && fb_head[t].is_some()
+                            && self.extra.sel_fb_ctx[t].read() == ctx
+                    }
+                };
+
+                let mut avail = Availability::none();
+                for t in 0..NUM_THREADS {
+                    if discard_ready(t) || emit_ready(t) {
+                        avail.set(t);
+                    }
+                }
+                let t = match self.policy.select(&avail) {
+                    Some(t) => t,
+                    None => return,
+                };
+
+                if discard_ready(t) {
+                    // No output produced here -- only feedback's own
+                    // availability gates progress, same as `Select.bsv`'s
+                    // `may_dequeue_feedback_discard` (not tied to
+                    // `ack()`/output backpressure at all).
+                    let fb_ctx = self.extra.sel_fb_ctx[t].read();
+                    let idx = fb_head[t].expect("discard-ready thread has a feedback tile");
+                    self.inputs[c.feedback_input_idx].deq_index(idx);
+                    self.extra.sel_awaiting_discard.write(bank(t, fb_ctx), false);
+                    self.extra.sel_fb_ctx[t].write((fb_ctx + 1) % s);
+                    return;
+                }
+
+                let ctx = self.extra.sel_out_ctx[t].read();
+                let b = bank(t, ctx);
+                let idx_now = self.extra.sel_idx.read(b);
+                if idx_now == 0 {
+                    let ti = trig_head[t].expect("selected thread has a trigger tile");
+                    let ci = ctr_head[t].expect("selected thread has a ctr_max tile");
+                    let trig_et = match &trig_buf[ti].body {
+                        ChannelMessageBody::Inner((_, _, end, _)) => *end,
+                        _ => return,
+                    };
+                    let mx: u16 = match &ctr_buf[ci].body {
+                        ChannelMessageBody::Inner((Data::Tile(tile), _, _, _)) => {
+                            tile.vals[0] as u16
+                        }
+                        _ => return,
+                    };
+                    assert!(mx > 0, "Select: ctr_max must be at least 1, got 0");
+                    // Concurrently-active contexts must share a trip count
+                    // (the interleaved sub-tile stream cannot express
+                    // anything else -- see the dfsim `select.rs` module
+                    // doc); trip counts may still differ across sequential
+                    // rounds.
+                    for o in 0..s {
+                        let ob = bank(t, o);
+                        if o != ctx
+                            && self.extra.sel_idx.read(ob) > 0
+                        {
+                            assert_eq!(
+                                self.extra.sel_max_idx.read(ob), mx,
+                                "Select: concurrent invocations with different trip counts \
+                                 (context {ctx} got ctr_max={mx}, context {o} is mid-loop)",
+                            );
+                        }
+                    }
+                    self.inputs[c.trigger_input_idx].deq_index(ti);
+                    self.inputs[c.ctr_max_input_idx].deq_index(ci);
+
+                    let is_last_step = mx == 1;
+                    let out_end = if is_last_step { trig_et } else { 0 };
+                    self.note_end(t, out_end);
+                    out.enq(
+                        ChannelMessage::inner(
+                            Data::Tile(Tile::from_scalar(c.init_value as i64)),
+                            c.init_st,
+                            out_end,
+                            c.init_t_st,
+                            *self.id.borrow(),
+                        )
+                        .with_thread(t),
+                    );
+                    self.mark_started(t);
+
+                    self.extra.sel_max_idx.write(b, mx);
+                    self.extra.sel_captured_et.write(b, trig_et);
+                    self.extra.sel_truly_done.write(b, is_last_step && trig_et == 1);
+                    self.extra.sel_idx.write(b, if is_last_step { 0 } else { 1 });
+                    self.extra.sel_awaiting_discard.write(b, is_last_step);
+                    self.extra.sel_out_ctx[t].write((ctx + 1) % s);
+                } else {
+                    let fi = fb_head[t].expect("selected thread has a feedback tile");
+                    debug_assert_eq!(
+                        self.extra.sel_fb_ctx[t].read(),
+                        ctx,
+                        "Select: forward step's feedback tile must be owned by the emitting context"
+                    );
+                    let msg = fb_buf[fi].clone();
+                    let mx = self.extra.sel_max_idx.read(b);
+                    let is_last_step = idx_now + 1 == mx;
+                    if let ChannelMessageBody::Inner((d, st, _fb_end, t_st)) = &msg.body {
+                        let captured_et = self.extra.sel_captured_et.read(b);
+                        let out_end = if is_last_step { captured_et } else { 0 };
+                        self.note_end(t, out_end);
+                        out.enq(
+                            ChannelMessage::inner(d.clone(), *st, out_end, *t_st, msg.id)
+                                .with_thread(t),
+                        );
+                        self.mark_started(t);
+                    }
+                    self.inputs[c.feedback_input_idx].deq_index(fi);
+                    self.extra.sel_fb_ctx[t].write((self.extra.sel_fb_ctx[t].read() + 1) % s);
+
+                    let captured_et = self.extra.sel_captured_et.read(b);
+                    self.extra.sel_truly_done.write(b, is_last_step && captured_et == 1);
+                    self.extra.sel_idx.write(b, if is_last_step { 0 } else { idx_now + 1 });
+                    self.extra.sel_awaiting_discard.write(b, is_last_step);
+                    self.extra.sel_out_ctx[t].write((ctx + 1) % s);
+                }
+            }
+            // `TakeLast.bsv`: keep only the last real tile of each
+            // sub-stream. Two boundary kinds mark "last": the real inline
+            // end token (emitted immediately -- the original behavior),
+            // and per-invocation closes for a Scan run over multiple
+            // invocations off one static config: each input tile is HELD
+            // until its successor arrives; a successor with a strictly
+            // smaller `st` proves the held tile closed a sub-stream level
+            // (invocation-final -> emit it), an equal-or-deeper `st`
+            // proves it was interior (-> drop it). Uniform streams have
+            // no st drops, so single-invocation behavior is unchanged.
+            Cfg::TakeLast(c) => {
+                let out = &self.outputs[c.output_idx];
+                let pick = self.pick_single(c.input_idx, |t, m| {
+                    let needs_out = match &m.body {
+                        ChannelMessageBody::Inner((_, st, end, _)) => {
+                            *end == 1
+                                || self.extra.tl_held[t]
+                                    .read()
+                                    .is_some_and(|(_, held_st, _, _)| held_st > *st)
+                        }
+                        _ => false,
+                    };
+                    !needs_out || out.not_full()
+                });
+                let (t, idx, buf) = match pick {
+                    Some(v) => v,
+                    None => return,
+                };
+                let msg = &buf[idx];
+                if let ChannelMessageBody::Inner((d, st, end, t_st)) = &msg.body {
+                    let held = self.extra.tl_held[t].read();
+                    let emit_held = held
+                        .as_ref()
+                        .is_some_and(|(_, held_st, _, _)| *held_st > *st);
+                    if emit_held {
+                        let (hd, hst, ht_st, hid) =
+                            held.expect("emit_held implies a held tile");
+                        // Held tiles never carry the end flag (end-flagged
+                        // tiles are emitted immediately, below).
+                        out.enq(
+                            ChannelMessage::inner(hd, hst, 0, ht_st, hid).with_thread(t),
+                        );
+                        if *end == 1 {
+                            // Both the held tile and the arriving one must go
+                            // out, but only one message fits per cycle: emit
+                            // the held one now, leave the input queued, and
+                            // let the next firing take the end path with the
+                            // held register already cleared.
+                            self.extra.tl_held[t].write(None);
+                            self.mark_started(t);
+                            return;
+                        }
+                    }
+                    self.note_end(t, *end);
+                    if *end == 1 {
+                        out.enq(
+                            ChannelMessage::inner(d.clone(), *st, *end, *t_st, msg.id)
+                                .with_thread(t),
+                        );
+                        self.extra.tl_held[t].write(None);
+                    } else {
+                        self.extra.tl_held[t]
+                            .write(Some((d.clone(), *st, *t_st, msg.id)));
+                    }
+                    self.mark_started(t);
+                    self.inputs[c.input_idx].deq_index(idx);
+                }
+            }
         }
     }
 
@@ -1718,5 +2043,462 @@ mod tests {
             vec![false, false, true],
             "only the last copy may deallocate; got {deallocs:?}"
         );
+    }
+
+    // -------------------- Select / TakeLast --------------------
+    //
+    // Ports for `Select`: trigger=0, ctr_max=1, feedback=2, output=3
+    // (`NUM_PORTS == 4`). Ports for `TakeLast`: input=0, output=1.
+    //
+    // Default `build()` FIFOs are depth 2 (`bsv_runtime`'s `DEFAULT_DEPTH`),
+    // too shallow to preload a whole multi-tile stream at once the way these
+    // tests want to (mirroring the DAM reference tests in `select.rs`/
+    // `take_last.rs`, which hand a whole stream to a `GeneratorContext` up
+    // front) -- so these use wider FIFOs and preload everything before
+    // running, then drain the output afterward.
+    mod select_take_last {
+        use super::*;
+        use crate::hwsim::elasticy::configs::{SelectConfig, TakeLastConfig};
+
+        fn build_wide(sim: &mut Simulation, cap: usize) -> (Rc<MetaUnit>, Layer, Layer) {
+            let inputs: Vec<_> = (0..NUM_PORTS).map(|_| sim.fifo_with_capacity(cap)).collect();
+            let outputs: Vec<_> = (0..NUM_PORTS).map(|_| sim.fifo_with_capacity(cap)).collect();
+            let extra = MetaUnitExtra::new(sim);
+            let unit = Rc::new(MetaUnit::new(
+                sim.reg_bank::<u8, NUM_THREADS>(0),
+                sim.reg_bank::<u16, NUM_THREADS>(0),
+                sim.reg_bank::<bool, NUM_THREADS>(false),
+                sim.reg_bank::<bool, NUM_THREADS>(true),
+                extra,
+                inputs.clone(),
+                outputs.clone(),
+                Rc::new(RefCell::new(Vec::new())),
+                gid(),
+            ));
+            (unit, inputs, outputs)
+        }
+
+        fn tile_msg(data: i64, end: u8) -> ChannelMessage {
+            ChannelMessage::inner(Data::Tile(Tile::from_scalar(data)), 0, end, 0, gid())
+        }
+
+        /// Preload every message of `stream` onto `port` at once (the wide
+        /// FIFOs from [`build_wide`] have plenty of room), each committed
+        /// immediately so it's visible from cycle 0.
+        fn preload(port: &Fifo<ChannelMessage>, stream: Vec<ChannelMessage>) {
+            for m in stream {
+                port.enq(m);
+                port.commit();
+            }
+        }
+
+        /// Run until `outputs[port]` has produced `n` real `(data, end)`
+        /// pairs (or `max_cycles` elapses -- a bug that stalls forever fails
+        /// loudly instead of hanging the test).
+        fn drain(outputs: &Layer, port: usize, sim: &mut Simulation, n: usize) -> Vec<(i64, u8)> {
+            let mut got = Vec::new();
+            for _ in 0..n {
+                let progressed = sim.run_until(2000, || outputs[port].not_empty());
+                assert!(progressed, "timed out waiting for output #{}", got.len());
+                let msg = outputs[port].first();
+                outputs[port].deq();
+                outputs[port].commit();
+                match msg.body {
+                    ChannelMessageBody::Inner((Data::Tile(t), _, end, _)) => {
+                        got.push((t.vals[0], end));
+                    }
+                    other => panic!("expected an Inner Tile, got {other:?}"),
+                }
+            }
+            got
+        }
+
+        /// `ctr_max=4`, single (final) invocation: forwards init then 3 real
+        /// feedback values, the last one closing with the inline end flag --
+        /// mirrors `select.rs`'s test of the same name, minus DAM's separate
+        /// terminal `Message::End` (rustsim's end token is inline on the
+        /// real last tile itself, not a 5th message).
+        #[test]
+        fn select_forwards_init_then_feedback_and_ends_on_final_trigger() {
+            let mut sim = Simulation::new();
+            let (unit, inputs, outputs) = build_wide(&mut sim, 16);
+            unit.reconfigure(Some(Cfg::Select(SelectConfig {
+                trigger_input_idx: 0,
+                ctr_max_input_idx: 1,
+                feedback_input_idx: 2,
+                output_idx: 3,
+                init_value: 100,
+                init_st: 0,
+                init_t_st: 0,
+                num_contexts: 1,
+            })));
+            sim.add_module(unit.clone());
+
+            preload(&inputs[0], vec![tile_msg(0, 1)]); // one trigger, final
+            preload(&inputs[1], vec![tile_msg(4, 0)]); // ctr_max = 4
+            // 3 real reads (steps 1..3) + 1 extra fold (the discard).
+            preload(&inputs[2], vec![tile_msg(1, 0), tile_msg(2, 0), tile_msg(3, 0), tile_msg(999, 0)]);
+
+            let got = drain(&outputs, 3, &mut sim, 4);
+            assert_eq!(
+                got,
+                vec![(100, 0), (1, 0), (2, 0), (3, 1)],
+                "init then 3 real feedback values, last one closes the stream"
+            );
+            sim.run(5); // let the trailing discard actually happen
+            assert!(unit.all_outputs_end_token_dequeued());
+            assert!(!outputs[3].not_empty(), "no extra output beyond the 4 real tiles");
+        }
+
+        /// `ctr_max=1`, single (final) invocation: the seed is the real last
+        /// step, so it alone carries the end flag -- but a real upstream
+        /// fold still leaves one extra `feedback` tile to discard even
+        /// though `Select` never reads `feedback` for stepping at all.
+        /// Mirrors `select.rs`'s test of the same name.
+        #[test]
+        fn select_singleton_still_discards_one_extra_fold_on_final_trigger() {
+            let mut sim = Simulation::new();
+            let (unit, inputs, outputs) = build_wide(&mut sim, 16);
+            unit.reconfigure(Some(Cfg::Select(SelectConfig {
+                trigger_input_idx: 0,
+                ctr_max_input_idx: 1,
+                feedback_input_idx: 2,
+                output_idx: 3,
+                init_value: 42,
+                init_st: 0,
+                init_t_st: 0,
+                num_contexts: 1,
+            })));
+            sim.add_module(unit.clone());
+
+            preload(&inputs[0], vec![tile_msg(0, 1)]);
+            preload(&inputs[1], vec![tile_msg(1, 0)]);
+            preload(&inputs[2], vec![tile_msg(999, 0)]); // the one extra fold to discard
+
+            let got = drain(&outputs, 3, &mut sim, 1);
+            assert_eq!(got, vec![(42, 1)], "the seed alone, closing the stream");
+            sim.run(5);
+            assert!(unit.all_outputs_end_token_dequeued());
+            assert!(!outputs[3].not_empty());
+        }
+
+        /// Two invocations off one static config: the first (not final)
+        /// leaves its own real steps open (`end=0` throughout) and still
+        /// discards its extra fold before the second invocation's trigger
+        /// is even read; the second (final) invocation closes on its own
+        /// real last step. Mirrors `select.rs`'s test of the same name.
+        #[test]
+        fn select_runs_multiple_invocations_ending_only_on_the_final_trigger() {
+            let mut sim = Simulation::new();
+            let (unit, inputs, outputs) = build_wide(&mut sim, 16);
+            unit.reconfigure(Some(Cfg::Select(SelectConfig {
+                trigger_input_idx: 0,
+                ctr_max_input_idx: 1,
+                feedback_input_idx: 2,
+                output_idx: 3,
+                init_value: 100,
+                init_st: 0,
+                init_t_st: 0,
+                num_contexts: 1,
+            })));
+            sim.add_module(unit.clone());
+
+            preload(&inputs[0], vec![tile_msg(0, 0), tile_msg(0, 1)]); // inv1 not final, inv2 final
+            preload(&inputs[1], vec![tile_msg(3, 0), tile_msg(3, 0)]); // ctr_max=3 both times
+            // ctr_max=3: each invocation needs 2 real feedback tiles (steps
+            // 1,2) + 1 extra fold to discard = 6 total.
+            preload(
+                &inputs[2],
+                vec![
+                    tile_msg(200, 0), tile_msg(300, 0), tile_msg(999, 0), // inv1
+                    tile_msg(400, 0), tile_msg(500, 0), tile_msg(888, 0), // inv2
+                ],
+            );
+
+            let got = drain(&outputs, 3, &mut sim, 6);
+            assert_eq!(
+                got,
+                vec![(100, 0), (200, 0), (300, 0), (100, 0), (400, 0), (500, 1)],
+                "inv1 stays open throughout; inv2 closes on its own real last step"
+            );
+            sim.run(5);
+            assert!(unit.all_outputs_end_token_dequeued());
+            assert!(!outputs[3].not_empty());
+        }
+
+        /// The direct proof this is genuinely dynamic, not just
+        /// wired-but-fixed: two invocations off the SAME `Select` config
+        /// with DIFFERENT trip counts (4 then 2), each delivered via its own
+        /// `ctr_max` tile. Mirrors `select.rs`'s test of the same name.
+        #[test]
+        fn select_handles_different_trip_counts_across_invocations() {
+            let mut sim = Simulation::new();
+            let (unit, inputs, outputs) = build_wide(&mut sim, 16);
+            unit.reconfigure(Some(Cfg::Select(SelectConfig {
+                trigger_input_idx: 0,
+                ctr_max_input_idx: 1,
+                feedback_input_idx: 2,
+                output_idx: 3,
+                init_value: 100,
+                init_st: 0,
+                init_t_st: 0,
+                num_contexts: 1,
+            })));
+            sim.add_module(unit.clone());
+
+            preload(&inputs[0], vec![tile_msg(0, 0), tile_msg(0, 1)]);
+            preload(&inputs[1], vec![tile_msg(4, 0), tile_msg(2, 0)]);
+            preload(
+                &inputs[2],
+                vec![
+                    tile_msg(10, 0), tile_msg(20, 0), tile_msg(30, 0), tile_msg(999, 0), // inv1 (ctr_max=4)
+                    tile_msg(40, 0), tile_msg(888, 0),                                   // inv2 (ctr_max=2)
+                ],
+            );
+
+            let got = drain(&outputs, 3, &mut sim, 6);
+            assert_eq!(
+                got,
+                vec![(100, 0), (10, 0), (20, 0), (30, 0), (100, 0), (40, 1)],
+                "inv1 (ctr_max=4) then inv2 (ctr_max=2), each with its own trip count"
+            );
+            sim.run(5);
+            assert!(unit.all_outputs_end_token_dequeued());
+            assert!(!outputs[3].not_empty());
+        }
+
+        /// Shared driver for the multi-context tests below: configures a
+        /// `Select` with `num_contexts` contexts, preloads the three input
+        /// streams, drains `n_out` outputs, runs a few settling cycles for
+        /// trailing discards, and asserts full quiescence.
+        #[allow(clippy::too_many_arguments)]
+        fn run_select_contexts(
+            num_contexts: u8,
+            triggers: Vec<ChannelMessage>,
+            ctr_maxes: Vec<ChannelMessage>,
+            feedback: Vec<ChannelMessage>,
+            init_value: u16,
+            n_out: usize,
+        ) -> Vec<(i64, u8)> {
+            let mut sim = Simulation::new();
+            let (unit, inputs, outputs) = build_wide(&mut sim, 32);
+            unit.reconfigure(Some(Cfg::Select(SelectConfig {
+                trigger_input_idx: 0,
+                ctr_max_input_idx: 1,
+                feedback_input_idx: 2,
+                output_idx: 3,
+                init_value,
+                init_st: 0,
+                init_t_st: 0,
+                num_contexts,
+            })));
+            sim.add_module(unit.clone());
+
+            preload(&inputs[0], triggers);
+            preload(&inputs[1], ctr_maxes);
+            preload(&inputs[2], feedback);
+
+            let got = drain(&outputs, 3, &mut sim, n_out);
+            sim.run(20); // let trailing stale-fold discards happen
+            assert!(unit.all_outputs_end_token_dequeued());
+            assert!(!outputs[3].not_empty(), "no output beyond the {n_out} real tiles");
+            assert!(!inputs[2].not_empty(), "all feedback (incl. stale folds) consumed");
+            got
+        }
+
+        /// S=2 contexts, one invocation each, ctr_max=3: output position p
+        /// belongs to context p mod 2, feedback tile k is the fold of
+        /// output k -- expected `[init, init, fb0, fb1, fb2, fb3]`, with
+        /// fb4/fb5 (each context's stale final fold) discarded at the
+        /// drain. Mirrors the dfsim `select.rs` test of the same name; the
+        /// single-context chaining would have produced
+        /// `[init, fb0, fb1, init, fb3, fb4]` (the §5 sub-tile mixing bug).
+        #[test]
+        fn select_two_contexts_interleave_round_robin() {
+            let got = run_select_contexts(
+                2,
+                vec![tile_msg(0, 0), tile_msg(0, 1)],
+                vec![tile_msg(3, 0), tile_msg(3, 0)],
+                vec![
+                    tile_msg(10, 0), tile_msg(20, 0), tile_msg(30, 0),
+                    tile_msg(40, 0), tile_msg(998, 0), tile_msg(999, 0),
+                ],
+                100,
+                6,
+            );
+            assert_eq!(
+                got,
+                vec![(100, 0), (100, 0), (10, 0), (20, 0), (30, 0), (40, 1)],
+                "round-robin interleave; the final trigger's end flag rides the last real step"
+            );
+        }
+
+        /// S=2 contexts, TWO rounds each (4 triggers), ctr_max=2: exercises
+        /// the mid-schedule stale-fold discard (each context clears its
+        /// previous invocation's extra fold, in feedback-FIFO order, before
+        /// its next step 0 fires). fb2/fb3 (round-0 stales) and fb6/fb7
+        /// (round-1 stales) discarded; fb4/fb5 forwarded. Mirrors the
+        /// dfsim test of the same name.
+        #[test]
+        fn select_two_contexts_discard_stale_folds_between_rounds() {
+            let got = run_select_contexts(
+                2,
+                vec![tile_msg(0, 0), tile_msg(0, 0), tile_msg(0, 0), tile_msg(0, 1)],
+                vec![tile_msg(2, 0); 4],
+                vec![
+                    tile_msg(0, 0), tile_msg(1, 0), tile_msg(902, 0), tile_msg(903, 0),
+                    tile_msg(4, 0), tile_msg(5, 0), tile_msg(906, 0), tile_msg(907, 0),
+                ],
+                100,
+                8,
+            );
+            assert_eq!(
+                got,
+                vec![
+                    (100, 0), (100, 0), (0, 0), (1, 0),
+                    (100, 0), (100, 0), (4, 0), (5, 1),
+                ],
+            );
+        }
+
+        /// S=2, ctr_max=1: every step 0 is also a real last step; both
+        /// contexts' single folds are stale (discarded), and the end flag
+        /// rides the second context's (only) output.
+        #[test]
+        fn select_two_contexts_singleton_invocations() {
+            let got = run_select_contexts(
+                2,
+                vec![tile_msg(0, 0), tile_msg(0, 1)],
+                vec![tile_msg(1, 0), tile_msg(1, 0)],
+                vec![tile_msg(901, 0), tile_msg(902, 0)],
+                42,
+                2,
+            );
+            assert_eq!(got, vec![(42, 0), (42, 1)]);
+        }
+
+        /// `TakeLast` keeps only the tile that already carries the real
+        /// inline end token; everything before it is silently dropped.
+        /// Mirrors `take_last.rs`'s `keeps_only_the_final_real_tile`.
+        #[test]
+        fn take_last_keeps_only_the_final_real_tile() {
+            let mut sim = Simulation::new();
+            let (unit, inputs, outputs) = build_wide(&mut sim, 16);
+            unit.reconfigure(Some(Cfg::TakeLast(TakeLastConfig {
+                input_idx: 0,
+                output_idx: 1,
+            })));
+            sim.add_module(unit.clone());
+
+            preload(
+                &inputs[0],
+                vec![
+                    tile_msg(10, 0), tile_msg(11, 0), tile_msg(12, 0), tile_msg(13, 1),
+                ],
+            );
+
+            let got = drain(&outputs, 1, &mut sim, 1);
+            assert_eq!(got, vec![(13, 1)], "only the final, end-carrying tile is forwarded");
+            sim.run(5);
+            assert!(unit.all_outputs_end_token_dequeued());
+            assert!(!outputs[1].not_empty(), "every earlier tile was dropped, not forwarded");
+        }
+
+        /// A one-tile stream: that tile already carries the end flag, so
+        /// it's forwarded (there's nothing to drop). Mirrors `take_last.rs`'s
+        /// `singleton_stream_forwards_its_one_tile`.
+        #[test]
+        fn take_last_singleton_stream_forwards_its_one_tile() {
+            let mut sim = Simulation::new();
+            let (unit, inputs, outputs) = build_wide(&mut sim, 16);
+            unit.reconfigure(Some(Cfg::TakeLast(TakeLastConfig {
+                input_idx: 0,
+                output_idx: 1,
+            })));
+            sim.add_module(unit.clone());
+
+            preload(&inputs[0], vec![tile_msg(42, 1)]);
+
+            let got = drain(&outputs, 1, &mut sim, 1);
+            assert_eq!(got, vec![(42, 1)]);
+            sim.run(5);
+            assert!(unit.all_outputs_end_token_dequeued());
+        }
+
+        /// A 3-invocation Scan fold output (4 steps each): interior steps
+        /// carry st=1, each invocation's final fold closes one level deeper
+        /// (st=2), the global end deeper still -- one tile per invocation
+        /// must come out. Mirrors `take_last.rs`'s
+        /// `keeps_the_final_tile_of_each_invocation`; this is the
+        /// multi-invocation decode-layer shape where the old only-on-end
+        /// behavior emitted 1 of 3 and starved downstream.
+        #[test]
+        fn take_last_keeps_the_final_tile_of_each_invocation() {
+            let mut sim = Simulation::new();
+            let (unit, inputs, outputs) = build_wide(&mut sim, 16);
+            unit.reconfigure(Some(Cfg::TakeLast(TakeLastConfig {
+                input_idx: 0,
+                output_idx: 1,
+            })));
+            sim.add_module(unit.clone());
+
+            let tile_msg_st = |data: i64, st: u8, end: u8| {
+                ChannelMessage::inner(Data::Tile(Tile::from_scalar(data)), st, end, 0, gid())
+            };
+            preload(
+                &inputs[0],
+                vec![
+                    tile_msg_st(10, 1, 0), tile_msg_st(11, 1, 0), tile_msg_st(12, 1, 0), tile_msg_st(13, 2, 0),
+                    tile_msg_st(20, 1, 0), tile_msg_st(21, 1, 0), tile_msg_st(22, 1, 0), tile_msg_st(23, 2, 0),
+                    tile_msg_st(30, 1, 0), tile_msg_st(31, 1, 0), tile_msg_st(32, 1, 0), tile_msg_st(33, 3, 1),
+                ],
+            );
+
+            let got = drain(&outputs, 1, &mut sim, 3);
+            assert_eq!(
+                got,
+                vec![(13, 0), (23, 0), (33, 1)],
+                "one tile per invocation, end flag only on the global last"
+            );
+            sim.run(5);
+            assert!(unit.all_outputs_end_token_dequeued());
+            assert!(!outputs[1].not_empty(), "interior tiles were dropped, not forwarded");
+        }
+
+        /// Rustsim's inline-end model has no separate "empty stream" case
+        /// the way DAM's terminal-`Message::End`-only model does (see
+        /// `take_last.rs`'s `empty_stream_forwards_only_end`) -- there is no
+        /// message at all without a real tile riding along, so the closest
+        /// analogue is a stream whose only tile is a non-`Tile` end marker
+        /// (`Data::EndToken`, as synthesized elsewhere in this file for
+        /// genuinely empty upstream inputs -- see e.g. `Cfg::RepeatRef`).
+        /// The end-carrying rule is data-kind-agnostic, so it's still
+        /// forwarded verbatim.
+        #[test]
+        fn take_last_forwards_a_bare_end_token_when_upstream_was_empty() {
+            let mut sim = Simulation::new();
+            let (unit, inputs, outputs) = build_wide(&mut sim, 16);
+            unit.reconfigure(Some(Cfg::TakeLast(TakeLastConfig {
+                input_idx: 0,
+                output_idx: 1,
+            })));
+            sim.add_module(unit.clone());
+
+            inputs[0].enq(ChannelMessage::inner(Data::EndToken, 0, 1, 0, gid()));
+            inputs[0].commit();
+
+            let progressed = sim.run_until(2000, || outputs[1].not_empty());
+            assert!(progressed, "timed out waiting for the forwarded end token");
+            let msg = outputs[1].first();
+            outputs[1].deq();
+            outputs[1].commit();
+            assert!(
+                matches!(msg.body, ChannelMessageBody::Inner((Data::EndToken, _, 1, _))),
+                "expected the bare end token forwarded verbatim, got {:?}",
+                msg.body
+            );
+            sim.run(5);
+            assert!(unit.all_outputs_end_token_dequeued());
+        }
     }
 }

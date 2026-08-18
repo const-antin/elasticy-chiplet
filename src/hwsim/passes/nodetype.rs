@@ -47,6 +47,7 @@ impl NodeTypeVisitor {
             | Operation::Modulo(..)
             | Operation::MaskRow(..)
             | Operation::RowWiseSum(..)
+            | Operation::RowWiseMax(..)
             | Operation::Rsqrt(..)
             | Operation::Silu(_)
             | Operation::IsEqual(_, _)
@@ -155,6 +156,13 @@ impl NodeVisitor for NodeTypeVisitor {
         Box::new(NodeType::Meta)
     }
 
+    fn visit_literal(&mut self, _node: &nodes::Literal) -> Box<dyn Any> {
+        // A source with no inputs, packed/placed the same way as
+        // `AddressReader` (its real BSV lowering is `mkAR_Const`, a sibling
+        // IO unit to `mkAR_Linear` -- see `codegen_config.rs`'s `IOCfg::ARConst`).
+        Box::new(NodeType::IO)
+    }
+
     fn visit_printer(&mut self, _node: &nodes::Printer) -> Box<dyn Any> {
         Box::new(NodeType::Meta)
     }
@@ -187,6 +195,14 @@ impl NodeVisitor for NodeTypeVisitor {
     }
 
     fn visit_filter(&mut self, _node: &nodes::Filter) -> Box<dyn Any> {
+        Box::new(NodeType::Meta)
+    }
+
+    fn visit_take_last(&mut self, _node: &nodes::TakeLast) -> Box<dyn Any> {
+        Box::new(NodeType::Meta)
+    }
+
+    fn visit_select(&mut self, _node: &nodes::Select) -> Box<dyn Any> {
         Box::new(NodeType::Meta)
     }
 

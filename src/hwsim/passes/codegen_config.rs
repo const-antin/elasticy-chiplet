@@ -9,7 +9,34 @@ use crate::hwsim::graph::function::TypelessFunction;
 use crate::hwsim::{
     graph::tile::SymTileDim,
     graph::{nodes, nodes::Node},
+    scalar::Scalar,
 };
+
+/// Bits of a single IR `Scalar` as they'd sit in one 16-bit lane of a real
+/// BSV `Tile` (`Bit#(16)` per `Parameters::SCALAR_C`). Floats go through the
+/// same round-to-nearest-even bf16 downcast as `UnaryMapConfig`'s constant
+/// operand (`bsv_bf16` in `packed_codegen.rs`); integers are truncated to
+/// their low 16 bits, matching how index-like values (e.g. `Counter`'s own
+/// output) are already packed elsewhere -- not reinterpreted as bf16, since
+/// nothing here claims they're meant to be read as floats.
+pub fn scalar_to_bf16_bits(s: &Scalar) -> u16 {
+    match s {
+        Scalar::FP32(v) => {
+            let bits = v.to_bits();
+            let exp = (bits >> 23) & 0xff;
+            let mant = bits & 0x007f_ffff;
+            if exp == 0xff {
+                let sign = ((bits >> 31) as u16) << 15;
+                if mant != 0 { sign | 0x7fc0 } else { sign | 0x7f80 }
+            } else {
+                (bits.wrapping_add(0x0000_8000) >> 16) as u16
+            }
+        }
+        Scalar::U32(v) => *v as u16,
+        Scalar::U64(v) => *v as u16,
+        Scalar::I32(v) => *v as u16,
+    }
+}
 
 // -------------------- Meta CFG --------------------
 #[derive(Clone, Debug)]
@@ -40,7 +67,19 @@ pub enum MetaCfg {
     Enumerate   { input_idx: Vec<Option<u32>>, output_idx: Vec<Option<u32>>, rank: u32 },
     ExpandRefMeta { input_idx: i32, ref_idx: i32, output_idx: i32, expand_rank: u32 },
     FlatMapMeta { input_idx: Vec<Option<u32>>, output_idx: Vec<Option<u32>>, rank: u32 },
-    FilterMeta  { input_idx: Vec<Option<u32>>, output_idx: i32 },
+    FilterMeta  { input_idx: Vec<Option<u32>>, output_idx: i32, scan_predicate: Option<(bool, usize)> },
+    /// `nodes::TakeLast`: keeps only the tile that already carries the
+    /// real end token (see `TakeLast.bsv`) -- no ctr/tc parameters needed.
+    TakeLastMeta { input_idx: i32, output_idx: i32 },
+    /// `Scan`-loop feedback register (`nodes::Select`). `init_value`/
+    /// `init_st`/`init_t_st` come from `SelectInit` (a config parameter, not
+    /// an input edge -- `Select` has no upstream producer to ask for it).
+    /// `init_value` is a single scalar (`scalar_to_bf16_bits`), broadcast
+    /// across the tile on real hardware (`scalar_to_tile` in Select.bsv) --
+    /// see GH #9. `trigger_input_idx` is the SAME trigger stream that restarts
+    /// `Counter` (see `MetaCfg::Counter`'s `input_idx`) -- step 0 of every
+    /// invocation reads it, never `feedback_input_idx`.
+    SelectMeta  { trigger_input_idx: i32, ctr_max_input_idx: i32, feedback_input_idx: i32, output_idx: i32, init_value: u16, init_st: u8, init_t_st: u8, num_contexts: u8 },
     RotateMeta  { input_idx: i32, output_idx: Vec<Option<u32>>, reset_rank: Option<u32> },
     StreamifyMeta { input_idx: i32, output_idx: i32 },
     ParallelizeMeta { input_idx: i32, output_idx: Vec<Option<u32>>, par_factor: u32, grid_rows: u32, grid_cols: u32 },
@@ -204,7 +243,17 @@ pub fn collect_meta_cfg_for_group(
         }
         if let Some(ct) = n.as_any().downcast_ref::<nodes::Counter>() {
             let input_idx = ct.input.map(|ch| *in_lane.get(&ch).expect("port missing") as i32);
-            let oo = *ch_k.get(&ct.output).expect("port missing") as i32;
+            // A Counter's output can end up with no consumer at all (e.g. a
+            // Scan's `ctr` source, once `visit_scan` stopped needing it as
+            // data for its own Filter-based reduction -- see `visit_scan`'s
+            // `let _ = adapted_ctr;`). Same orphan-tolerant fallback as
+            // `RepeatStatic` above, instead of panicking on a Counter that's
+            // legitimately unused downstream.
+            let oo = ch_k.get(&ct.output).copied().unwrap_or_else(|| {
+                eprintln!("  Counter node {id}: output {:?} has no assigned lane \
+                           — treating as unconnected", ct.output);
+                RESERVED_NEIGHBOR_PORT
+            }) as i32;
             m.insert(id, MetaCfg::Counter{ input_idx, output_idx: oo, max: ct.max as u32 });
             continue;
         }
@@ -351,7 +400,33 @@ pub fn collect_meta_cfg_for_group(
         if let Some(fi) = n.as_any().downcast_ref::<nodes::Filter>() {
             let ins = fi.get_inputs().iter().map(|ch| in_lane.get(ch).cloned().map(|v| v as u32)).collect();
             let oo = *ch_k.get(&fi.get_outputs()[0]).expect("port missing") as i32;
-            m.insert(id, MetaCfg::FilterMeta{ input_idx: ins, output_idx: oo });
+            m.insert(id, MetaCfg::FilterMeta{ input_idx: ins, output_idx: oo, scan_predicate: fi.scan_predicate });
+            continue;
+        }
+        if let Some(tl) = n.as_any().downcast_ref::<nodes::TakeLast>() {
+            let ii = *in_lane.get(&tl.input).unwrap_or_else(||
+                panic!("port missing for TakeLast node {} input {:?} in group", id, tl.input)) as i32;
+            let oo = *ch_k.get(&tl.output).expect("port missing") as i32;
+            m.insert(id, MetaCfg::TakeLastMeta{ input_idx: ii, output_idx: oo });
+            continue;
+        }
+        if let Some(sel) = n.as_any().downcast_ref::<nodes::Select>() {
+            let ti = *in_lane.get(&sel.trigger).expect("port missing") as i32;
+            let ci = *in_lane.get(&sel.ctr_max).expect("port missing") as i32;
+            let fi = *in_lane.get(&sel.feedback_input).expect("port missing") as i32;
+            let oo = *ch_k.get(&sel.output).expect("port missing") as i32;
+            let (init_value, init_st, init_t_st) = match &sel.init {
+                Some(init) => (scalar_to_bf16_bits(&init.value), init.st, init.t_st),
+                None => {
+                    eprintln!("  Select node {id}: no init value set -- defaulting to zero");
+                    (0u16, 0u8, 0u8)
+                }
+            };
+            m.insert(id, MetaCfg::SelectMeta{
+                trigger_input_idx: ti, ctr_max_input_idx: ci, feedback_input_idx: fi, output_idx: oo,
+                init_value, init_st, init_t_st,
+                num_contexts: sel.num_contexts as u8,
+            });
             continue;
         }
         if let Some(ro) = n.as_any().downcast_ref::<nodes::Rotate>() {
@@ -575,6 +650,27 @@ pub enum IOCfg {
     // KV cache read/write
     KVRead  { output_idx: i32, idx_in_idx: i32, seq_len_in_idx: i32, tensor_shape: Vec<SymTileDim>, out_shape: Vec<SymTileDim>, stride: Vec<SymTileDim>, transposed: bool, file_path_id: i32, trigger_rank: i32, row_offset: u64 },
     KVWrite { idx_in_idx: i32, seq_len_in_idx: i32, wdata_in_idx: i32, row_offset: u64, repeat_count: u32, file_path_id: i32, base_addr_byte: u32, per_head_stride_byte: u32 },
+
+    /// A source that emits exactly one config-literal value then an end
+    /// token -- for compile-time-known constant metadata (e.g. a `Scan`'s
+    /// real per-invocation `ctr_max`, synthesized from `nodes::Scan.rank`,
+    /// which is already statically known at parse time -- see the `Scan`
+    /// parsing branch in `simple_step_perf_parser.rs`). Not routed through
+    /// a real off-chip read: `mkAR_Linear`'s own synthetic tile_counter
+    /// payload can't carry an arbitrary configured value (see its own doc),
+    /// so this needs its own minimal BSV unit (`mkAR_Const`) instead of an
+    /// `ARLinear` variant. `value` is the raw (not bf16-encoded) low-16-bit
+    /// payload -- matches how `Select.bsv` reads `ctr_max` via
+    /// `unpack(truncate(...))`, not as float data.
+    ///
+    /// `count` is how many times that value is answered: once per `Scan`
+    /// loop invocation per `Select` control context (`nodes::Literal::count`,
+    /// which `visit_literal` sizes from `compute_scan_invocations` -- the
+    /// outer-invocations x state-sub-tile-fold product). It IS emitted into
+    /// `AR_ConstCfg`: `Select` dequeues one `ctr_max` message per
+    /// invocation per context, so a single always-ready register (the old
+    /// reading) starves every context after the first.
+    ARConst { output_idx: i32, value: u16, count: usize },
 }
 
 pub fn collect_io_cfg_for_group(
@@ -634,6 +730,12 @@ pub fn collect_io_cfg_for_group(
                 ragged,
                 ragged_file_path_id: ar.ragged_file_path_id,
             });
+            continue;
+        }
+        if let Some(lit) = n.as_any().downcast_ref::<nodes::Literal>() {
+            let oo = port_or(&lit.output);
+            let value = scalar_to_bf16_bits(&lit.value.data[0][0]);
+            m.insert(id, IOCfg::ARConst{ output_idx: oo, value, count: lit.count });
             continue;
         }
         if let Some(dl) = n.as_any().downcast_ref::<nodes::AddressReaderRef>() {
@@ -743,7 +845,7 @@ pub fn collect_io_cfg_for_group(
 #[derive(Clone, Debug)]
 pub enum ComputeCfg {
     UnaryMap { opc_tok: String, input_idx: i32, output_idx: i32, constant: f32 },
-    BinaryMap { opc_tok: String, input_idx: [i32;2], output_idx: i32 },
+    BinaryMap { opc_tok: String, input_idx: [i32;2], output_idx: i32, tokens_from_input_1: bool },
     Accum    { opc_tok: String, rank: u32, input_idx: i32, output_idx: i32 },
     AccumBigTile { opc_tok: String, rank: u32, input_idx: i32, partial_input_idx: i32, partial_output_idx: i32, output_idx: i32 },
 }
@@ -773,6 +875,16 @@ pub fn opcode_tok(op: &crate::hwsim::graph::function::Operation) -> &'static str
         Exp(..) => "EXP_BF16",
         Silu(..) => "SILU_BF16",
         RowWiseSum(..) => "ROWWISE_SUM_BF16",
+        // Same status as `ROWWISE_SUM_BF16`: declared as a real opcode
+        // tag (`Configs.bsv`) for IR/codegen consistency, but -- exactly
+        // like `RowWiseSum` -- has no ALU dispatch implementation in any
+        // `Operators/*.bsv` file yet. Simulation-only until that's built.
+        RowWiseMax(..) => "ROWWISE_MAX_BF16",
+        // `MAX_BF16` is a real opcode tag (`Configs.bsv:459`), same
+        // simulation-only status as `ROWWISE_SUM_BF16`/`ROWWISE_MAX_BF16`
+        // above -- no ALU dispatch implementation yet (`ALU.bsv`'s
+        // `compute_binary` ignores `opc` entirely regardless of tag).
+        Max(..) => "MAX_BF16",
         IsEqual(..) => "ISEQUAL_BF16",
         MatmulT(..) => "MATMUL_T_BF16",
         MaskRow(..) => "MASK_ROW_BF16",
@@ -842,7 +954,13 @@ pub fn collect_compute_cfg_for_group(
                 let i0 = *in_lane.get(&u.get_inputs()[0]).expect("port missing") as i32;
                 let i1 = *in_lane.get(&u.get_inputs()[1]).expect("port missing") as i32;
                 let oo = ch_k.get(&u.get_outputs()[0]).copied().unwrap_or(RESERVED_NEIGHBOR_PORT) as i32;
-                m.insert(id, ComputeCfg::BinaryMap{ opc_tok: opc, input_idx: [i0,i1], output_idx: oo });
+                assert!(
+                    u.st_from_input != Some(0),
+                    "Map node {id}: st_from_input=Some(0) has no real BSV BinaryMapConfig mode \
+                     yet (only \"tokens from input 1\" exists) -- swap operand order instead"
+                );
+                let tokens_from_input_1 = u.st_from_input == Some(1);
+                m.insert(id, ComputeCfg::BinaryMap{ opc_tok: opc, input_idx: [i0,i1], output_idx: oo, tokens_from_input_1 });
                 continue;
             }
         }

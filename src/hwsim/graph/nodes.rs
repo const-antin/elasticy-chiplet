@@ -1965,6 +1965,17 @@ pub struct Filter {
     pub id: usize,
     pub meta: NodeMeta,
     pub tile_size: Option<[SymTileDim; 2]>,
+    /// Drop/keep decision for the `Scan`-loop tuple-select use case: with
+    /// `inputs = [data, ctr]`, this Filter keeps `data` iff
+    /// `(!inclusive && ctr > 0) || (inclusive && ctr < tc - 1)`, evaluated
+    /// against `ctr`'s real per-element value (the same real `ctr` stream
+    /// `Scan` receives, broadcast to every Filter in the lowering) — not an
+    /// internally-tracked count. Same formula/config on every Filter in a
+    /// `Scan` lowering regardless of which stream (`prior`/`next`) is its
+    /// `data`, so both streams come out the same length (`tc - 1`) either
+    /// way. `None` for Filter uses that don't need this (falls back to
+    /// `func`, currently unimplemented in `hwsim-df`).
+    pub scan_predicate: Option<(bool, usize)>,
 }
 
 impl Filter {
@@ -1976,6 +1987,7 @@ impl Filter {
             id: next_id(),
             meta: NodeMeta::default(),
             tile_size: None,
+            scan_predicate: None,
         }
     }
 
@@ -1992,6 +2004,35 @@ impl Filter {
             id: next_id(),
             meta: NodeMeta::default(),
             tile_size: Some(tile_size),
+            scan_predicate: None,
+        }
+    }
+
+    /// Constructor for the `Scan`-loop tuple-select use case (see
+    /// `scan_predicate`) — `func` is unused here (kept for other/future
+    /// Filter uses) since the predicate is `(inclusive, tc)` directly,
+    /// evaluated against `ctr`'s real per-element value (not an internal
+    /// count): `keep = (!inclusive && ctr > 0) || (inclusive && ctr < tc - 1)`.
+    pub fn new_with_scan_predicate(
+        data: EdgeID,
+        ctr: EdgeID,
+        output: EdgeID,
+        inclusive: bool,
+        tc: usize,
+        tile_size: [SymTileDim; 2],
+    ) -> Self {
+        Self {
+            inputs: vec![data, ctr],
+            output,
+            func: TypelessFunction {
+                operations: vec![],
+                n_inputs: 2,
+                n_outputs: 1,
+            },
+            id: next_id(),
+            meta: NodeMeta::default(),
+            tile_size: Some(tile_size),
+            scan_predicate: Some((inclusive, tc)),
         }
     }
 }
@@ -2025,6 +2066,63 @@ impl Node for Filter {
         return found;
     }
 
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.output, old_target, new_targets)
+    }
+
+    fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
+        self.tile_size.clone()
+    }
+}
+
+/// Discards every real tile except the last one on the stream, forwarding
+/// only that final tile then `End`. The natural complement to a `Scan`'s
+/// own end-token design: rather than a new reduction primitive duplicating
+/// `Scan`'s two-operand fold (`fn1`/`fn2`) just to get a single final
+/// value, this taps a `Scan`'s already-computed `output`/`output_prior`
+/// stream and keeps only the one tile the loop itself already knows is
+/// final -- e.g. reading FlashAttention's `l_i`/`O_i` after the KV loop
+/// completes, without needing every intermediate per-step value.
+#[derive(Debug, Clone)]
+pub struct TakeLast {
+    pub input: EdgeID,
+    pub output: EdgeID,
+    pub id: usize,
+    pub meta: NodeMeta,
+    pub tile_size: Option<[SymTileDim; 2]>,
+}
+
+impl TakeLast {
+    pub fn new_with_tile_size(input: EdgeID, output: EdgeID, tile_size: [SymTileDim; 2]) -> Self {
+        Self {
+            input,
+            output,
+            id: next_id(),
+            meta: NodeMeta::default(),
+            tile_size: Some(tile_size),
+        }
+    }
+}
+
+impl Node for TakeLast {
+    impl_default_functions!(visit_take_last);
+
+    fn get_inputs(&self) -> Vec<EdgeID> {
+        vec![self.input]
+    }
+
+    fn get_outputs(&self) -> Vec<EdgeID> {
+        vec![self.output]
+    }
+
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.input, old_source, new_sources)
+    }
+
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.output, old_target, new_targets)
+    }
+
     fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
         self.tile_size.clone()
     }
@@ -2038,6 +2136,14 @@ pub struct Map {
     pub id: usize,
     pub meta: NodeMeta,
     pub tile_size: Option<[SymTileDim; 2]>,
+    /// `None` (default, all pre-existing callers): every input's `st`/`t_st`
+    /// must agree — the current strict synchronized-combine behavior.
+    /// `Some(idx)`: the output's `st`/`t_st` come only from `inputs[idx]`,
+    /// with no check that other inputs agree. For a `Scan` loop's first fold
+    /// (`Select`'s loop-carried state combined with a real streamed
+    /// operand), the loop-carried operand's tokens are meaningless on their
+    /// own — only the real operand's tokens should drive the loop.
+    pub st_from_input: Option<usize>,
 }
 
 impl Map {
@@ -2049,6 +2155,7 @@ impl Map {
             id: next_id(),
             meta: NodeMeta::default(),
             tile_size: None,
+            st_from_input: None,
         }
     }
 
@@ -2065,6 +2172,25 @@ impl Map {
             id: next_id(),
             meta: NodeMeta::default(),
             tile_size: Some(tile_size),
+            st_from_input: None,
+        }
+    }
+
+    pub fn new_with_st_from_input(
+        input: Vec<EdgeID>,
+        output: EdgeID,
+        func: TypelessFunction,
+        tile_size: [SymTileDim; 2],
+        st_from_input: usize,
+    ) -> Self {
+        Self {
+            inputs: input,
+            output,
+            func,
+            id: next_id(),
+            meta: NodeMeta::default(),
+            tile_size: Some(tile_size),
+            st_from_input: Some(st_from_input),
         }
     }
 }
@@ -3772,6 +3898,77 @@ impl Node for Counter {
     }
 }
 
+/// Emits a single chosen constant tile, then `End`. The natural complement
+/// to `Counter`'s own trivial "emit one tile then End" source mode (see
+/// `select_trigger` in `Downtiler::visit_scan`), for when the ONE emitted
+/// tile needs to carry a specific chosen value rather than an index --
+/// e.g. `Select`'s `ctr_max` (a real per-invocation trip count, delivered
+/// as one real tile -- see `nodes::Select.ctr_max`'s doc), where the value
+/// itself is real per-invocation metadata, not derivable from a counter.
+#[derive(Debug, Clone)]
+pub struct Literal {
+    pub value: crate::hwsim::types::Tile,
+    pub output: EdgeID,
+    pub id: usize,
+    pub meta: NodeMeta,
+    pub tile_size: Option<[SymTileDim; 2]>,
+    /// How many copies of `value` this source emits before its end token
+    /// (default 1). One IO unit answering `count` times, rather than a
+    /// `RepeatStatic` spliced onto a `count == 1` literal: repeating with a
+    /// real node would add a stream level and so promote stop-token depth on
+    /// this edge by one, which is exactly wrong when the reader is a
+    /// `Select`'s `ctr_max` port (it reads one tile per loop *invocation* off
+    /// a flat stream). It also costs no extra IO tile, which matters on a
+    /// fabric with ~12-15 of them. See `Scan`'s lowering in
+    /// `passes/downtiler.rs` (`visit_scan`) and the `OpType::Scan` branch of
+    /// `simple_step_perf_parser.rs`, which must keep this consistent with the
+    /// matching `Select` trigger `Counter`'s own `max`.
+    pub count: usize,
+}
+
+impl Literal {
+    pub fn new_with_tile_size(
+        value: crate::hwsim::types::Tile, output: EdgeID, tile_size: [SymTileDim; 2],
+    ) -> Self {
+        Self {
+            value,
+            output,
+            id: next_id(),
+            meta: NodeMeta::default(),
+            tile_size: Some(tile_size),
+            count: 1,
+        }
+    }
+
+    /// Same as [`Literal::new_with_tile_size`], but emits `count` copies of
+    /// `value` (see the field's doc) instead of exactly one.
+    pub fn new_with_count(
+        value: crate::hwsim::types::Tile, output: EdgeID, tile_size: [SymTileDim; 2],
+        count: usize,
+    ) -> Self {
+        Self { count: count.max(1), ..Self::new_with_tile_size(value, output, tile_size) }
+    }
+}
+
+impl Node for Literal {
+    impl_default_functions!(visit_literal);
+    fn get_inputs(&self) -> Vec<EdgeID> {
+        vec![]
+    }
+    fn get_outputs(&self) -> Vec<EdgeID> {
+        vec![self.output]
+    }
+    fn rewrite_source(&mut self, _old_source: EdgeID, _new_sources: Vec<EdgeID>) -> bool {
+        false
+    }
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.output, old_target, new_targets)
+    }
+    fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
+        self.tile_size.clone()
+    }
+}
+
 /// Debug sink that consumes and prints data. Maps to BSV `Tag_Printer` / `PrinterConfig`.
 #[derive(Debug, Clone)]
 pub struct Printer {
@@ -3874,6 +4071,29 @@ pub struct Scan {
     pub id: usize,
     pub meta: NodeMeta,
     pub tile_size: Option<[SymTileDim; 2]>,
+    /// Second per-step operand (proto `Scan.input_id2`), e.g. a rescale factor
+    /// fed alongside `input` on every step. `None` for a plain single-operand
+    /// scan (matches every pre-existing `Scan::new` caller).
+    pub input2: Option<EdgeID>,
+    /// Loop-index stream (proto `Scan.ctr_id`) driving the loop length; `None`
+    /// for legacy single-input scans that don't carry a separate counter edge.
+    pub ctr: Option<EdgeID>,
+    /// Second fold function (proto `Scan.func2`), applied after `scan_fn`.
+    pub scan_fn2: Option<TypelessFunction>,
+    /// Emit the running value after folding in this step's input (`true`) or
+    /// before (`false`, i.e. exclusive). Only meaningful when `ctr`/`input2`
+    /// are set; legacy callers default this to `false`.
+    pub inclusive: bool,
+    /// Second output: the `next` (post-fold) tuple element, filtered the
+    /// same way as `output` (the `prior`, pre-fold element) — both ports
+    /// exist regardless of `inclusive`; it's the caller's choice which one
+    /// (or both) to wire up downstream. `None` for legacy single-output
+    /// scans.
+    pub output_prior: Option<EdgeID>,
+    /// `Select`'s step-0 seed for the loop-based lowering — a parameter,
+    /// not an edge (see `SelectInit`). Distinct from the legacy `init`
+    /// field above, which is unrelated to this lowering path.
+    pub loop_init: Option<SelectInit>,
 }
 
 impl Scan {
@@ -3893,6 +4113,12 @@ impl Scan {
             id: next_id(),
             meta: NodeMeta::default(),
             tile_size: None,
+            input2: None,
+            ctr: None,
+            scan_fn2: None,
+            inclusive: false,
+            output_prior: None,
+            loop_init: None,
         }
     }
     pub fn new_with_tile_size(
@@ -3912,6 +4138,49 @@ impl Scan {
             id: next_id(),
             meta: NodeMeta::default(),
             tile_size: Some(tile_size),
+            input2: None,
+            ctr: None,
+            scan_fn2: None,
+            inclusive: false,
+            output_prior: None,
+            loop_init: None,
+        }
+    }
+
+    /// Full-featured constructor for the `step_perf_ir::Scan` proto lowering
+    /// path (loop counter, optional second operand/fold function, two
+    /// filtered output ports — `output` is `next`/post-fold, `output_prior`
+    /// is `prior`/pre-fold; `inclusive` feeds both `Filter`s' shared
+    /// predicate, it doesn't choose between the ports).
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_loop_fields(
+        input: EdgeID,
+        ctr: EdgeID,
+        output: EdgeID,
+        output_prior: EdgeID,
+        scan_fn: TypelessFunction,
+        loop_init: Option<SelectInit>,
+        rank: usize,
+        input2: Option<EdgeID>,
+        scan_fn2: Option<TypelessFunction>,
+        inclusive: bool,
+        tile_size: Option<[SymTileDim; 2]>,
+    ) -> Self {
+        Self {
+            input,
+            output,
+            scan_fn,
+            init: None,
+            rank,
+            id: next_id(),
+            meta: NodeMeta::default(),
+            tile_size,
+            input2,
+            ctr: Some(ctr),
+            scan_fn2,
+            inclusive,
+            output_prior: Some(output_prior),
+            loop_init,
         }
     }
 }
@@ -3919,13 +4188,188 @@ impl Scan {
 impl Node for Scan {
     impl_default_functions!(visit_scan);
     fn get_inputs(&self) -> Vec<EdgeID> {
-        vec![self.input]
+        let mut inputs = vec![self.input];
+        if let Some(ctr) = self.ctr {
+            inputs.push(ctr);
+        }
+        if let Some(input2) = self.input2 {
+            inputs.push(input2);
+        }
+        inputs
+    }
+    fn get_outputs(&self) -> Vec<EdgeID> {
+        let mut outputs = vec![self.output];
+        if let Some(output_prior) = self.output_prior {
+            outputs.push(output_prior);
+        }
+        outputs
+    }
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
+        if rewrite_port!(self.input, old_source, new_sources) {
+            return true;
+        }
+        if self.ctr == Some(old_source) {
+            assert!(
+                new_sources.len() == 1,
+                "Expected exactly one new port, found ports {:?} (len {})",
+                new_sources,
+                new_sources.len()
+            );
+            self.ctr = Some(new_sources[0]);
+            return true;
+        }
+        if self.input2 == Some(old_source) {
+            assert!(
+                new_sources.len() == 1,
+                "Expected exactly one new port, found ports {:?} (len {})",
+                new_sources,
+                new_sources.len()
+            );
+            self.input2 = Some(new_sources[0]);
+            return true;
+        }
+        false
+    }
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
+        if rewrite_port!(self.output, old_target, new_targets) {
+            return true;
+        }
+        if self.output_prior == Some(old_target) {
+            assert!(
+                new_targets.len() == 1,
+                "Expected exactly one new port, found ports {:?} (len {})",
+                new_targets,
+                new_targets.len()
+            );
+            self.output_prior = Some(new_targets[0]);
+            return true;
+        }
+        false
+    }
+    fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
+        self.tile_size.clone()
+    }
+}
+
+/// A value + its stop tokens, carried as a static parameter (not a stream)
+/// on [`Select`] — its step-0 seed. Not a stream because it's not real,
+/// per-invocation data flowing through the graph; it's fixed at construction
+/// time, same spirit as [`Scan`]'s own (legacy) `init: Option<Tile>`, just
+/// also carrying the tokens `Select` needs to forward verbatim at step 0.
+///
+/// Scalar, not `Tile`: every real Scan init is a single uniform value (a
+/// fold's seed -- e.g. -1e30 for a running max) broadcast across the tile
+/// on the real hardware (`scalar_to_tile` in Select.bsv), never distinct
+/// per-lane values, so there's nothing a full `Tile` would represent that a
+/// `Scalar` can't -- and `Tile` is 16x wider in the real Meta config
+/// (`SelectConfig.init_data` was a 256-bit `Tile`, now a 16-bit `Scalar`).
+/// See GH #9.
+#[derive(Debug, Clone)]
+pub struct SelectInit {
+    pub value: Scalar,
+    pub st: u8,
+    pub t_st: u8,
+}
+
+#[derive(Debug, Clone)]
+pub struct Select {
+    /// Step-0 payload: a parameter, not an input edge — `Select` has no
+    /// upstream producer to ask for this, it's fixed when the node is built.
+    pub init: Option<SelectInit>,
+    /// The same trigger stream that restarts `Counter` (see
+    /// `nodes::Counter.input`'s triggered mode) — step 0 of every
+    /// invocation reads THIS, never `feedback`, and learns whether this
+    /// invocation is the final one before its own real steps are ever
+    /// processed (mirrors `Counter`'s own mechanism exactly; see
+    /// `hwsim-df/operators/select.rs`'s module doc). No more per-node
+    /// `rank`/inferred-boundary detection: invocation boundaries are
+    /// explicit trigger events, not inferred from `feedback`'s own tokens.
+    pub trigger: EdgeID,
+    /// Forwarded on every step after 0, until the counter reaches `ctr_max - 1`.
+    pub feedback_input: EdgeID,
+    pub output: EdgeID,
+    /// Loop trip count (`Tc`) *per invocation*, delivered as one real tile
+    /// per invocation -- structurally shaped exactly like `trigger`,
+    /// consumed in lockstep with it at step 0, before that invocation's
+    /// real steps run. This is real per-invocation metadata (e.g. a
+    /// request's sequence length), not a per-step index stream and not
+    /// derived from `feedback`'s own payload -- see
+    /// `hwsim-df/operators/select.rs`'s module doc for why this doesn't
+    /// require reading any real data twice or holding anything back.
+    /// Select decides init-vs-feedback purely from its own counter (no
+    /// separate selector stream), and emits `End` on the real last step
+    /// of whichever invocation `trigger` marks as final, rather than
+    /// waiting for `feedback` to signal it.
+    pub ctr_max: EdgeID,
+    /// Number of independent control contexts -- one per hardware sub-tile
+    /// of the `Scan`'s carried state (`S = fold_r * fold_c` of the state
+    /// tile after downtiling). The downtiler delivers the state's sub-tiles
+    /// interleaved per scanned step, and each sub-tile is an independent
+    /// loop carry, so `Select` deals arriving messages to contexts
+    /// round-robin (`arrival_index mod S`). `1` (the default) for a state
+    /// that fits one hardware tile. Set by `Downtiler::visit_scan`; see
+    /// `docs/scan-multi-subtile-state-design.md` §6.
+    pub num_contexts: usize,
+    pub id: usize,
+    pub meta: NodeMeta,
+    pub tile_size: Option<[SymTileDim; 2]>,
+}
+
+impl Select {
+    pub fn new(
+        init: Option<SelectInit>,
+        trigger: EdgeID,
+        feedback_input: EdgeID,
+        output: EdgeID,
+        ctr_max: EdgeID,
+    ) -> Self {
+        Self {
+            init,
+            trigger,
+            feedback_input,
+            output,
+            ctr_max,
+            num_contexts: 1,
+            id: next_id(),
+            meta: NodeMeta::default(),
+            tile_size: None,
+        }
+    }
+
+    pub fn new_with_tile_size(
+        init: Option<SelectInit>,
+        trigger: EdgeID,
+        feedback_input: EdgeID,
+        output: EdgeID,
+        ctr_max: EdgeID,
+        tile_size: [SymTileDim; 2],
+    ) -> Self {
+        Self {
+            init,
+            trigger,
+            feedback_input,
+            output,
+            ctr_max,
+            num_contexts: 1,
+            id: next_id(),
+            meta: NodeMeta::default(),
+            tile_size: Some(tile_size),
+        }
+    }
+}
+
+impl Node for Select {
+    impl_default_functions!(visit_select);
+    fn get_inputs(&self) -> Vec<EdgeID> {
+        vec![self.trigger, self.ctr_max, self.feedback_input]
     }
     fn get_outputs(&self) -> Vec<EdgeID> {
         vec![self.output]
     }
     fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
-        rewrite_port!(self.input, old_source, new_sources)
+        rewrite_port!(self.trigger, old_source, new_sources)
+            || rewrite_port!(self.ctr_max, old_source, new_sources)
+            || rewrite_port!(self.feedback_input, old_source, new_sources)
     }
     fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
         rewrite_port!(self.output, old_target, new_targets)

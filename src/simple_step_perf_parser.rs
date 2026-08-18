@@ -440,6 +440,18 @@ fn parse_to_nodes_graph_inner(
                                         n_outputs: 1,
                                     }
                                 }
+                                step_perf_ir_proto::elemto_elem_func::ElemElemFn::RowWiseMax(_) => {
+                                    TypelessFunction {
+                                        operations: vec![(
+                                            crate::hwsim::graph::function::Operation::RowWiseMax(
+                                                BaseOp::Variable(0, ValueType::Float),
+                                            ),
+                                            vec![0],
+                                        )],
+                                        n_inputs: 1,
+                                        n_outputs: 1,
+                                    }
+                                }
                                 step_perf_ir_proto::elemto_elem_func::ElemElemFn::MulConstant(
                                     mul_constant,
                                 ) => {
@@ -684,6 +696,32 @@ fn parse_to_nodes_graph_inner(
                                 TypelessFunction {
                                     operations: vec![(
                                         crate::hwsim::graph::function::Operation::Div(
+                                            BaseOp::Variable(0, ValueType::Float),
+                                            BaseOp::Variable(1, ValueType::Float),
+                                        ),
+                                        vec![0],
+                                    )],
+                                    n_inputs: 2,
+                                    n_outputs: 1,
+                                }
+                            }
+                            step_perf_ir_proto::elemto_elem_func::ElemElemFn::Sub(_sub) => {
+                                TypelessFunction {
+                                    operations: vec![(
+                                        crate::hwsim::graph::function::Operation::Sub(
+                                            BaseOp::Variable(0, ValueType::Float),
+                                            BaseOp::Variable(1, ValueType::Float),
+                                        ),
+                                        vec![0],
+                                    )],
+                                    n_inputs: 2,
+                                    n_outputs: 1,
+                                }
+                            }
+                            step_perf_ir_proto::elemto_elem_func::ElemElemFn::Max(_max) => {
+                                TypelessFunction {
+                                    operations: vec![(
+                                        crate::hwsim::graph::function::Operation::Max(
                                             BaseOp::Variable(0, ValueType::Float),
                                             BaseOp::Variable(1, ValueType::Float),
                                         ),
@@ -1101,6 +1139,21 @@ fn parse_to_nodes_graph_inner(
                     step_perf_ir_proto::accum_func::AccumFn::Mul(_mul) => TypelessFunction {
                         operations: vec![(
                             crate::hwsim::graph::function::Operation::Mul(
+                                BaseOp::Variable(0, ValueType::Float),
+                                BaseOp::Variable(1, ValueType::Float),
+                            ),
+                            vec![0],
+                        )],
+                        n_inputs: 2,
+                        n_outputs: 1,
+                    },
+                    // Rowwise-max reduction (e.g. online-softmax's `m_ij = rowmax(S_ij)`).
+                    // `Operation::Max` already exists and is already wired through BinaryMap's
+                    // own opcode table/BSV codegen (`opcode_tok` below, `MAX_FP32`) -- this is
+                    // the first caller that reaches it via `Accum`'s reduction path specifically.
+                    step_perf_ir_proto::accum_func::AccumFn::Max(_max) => TypelessFunction {
+                        operations: vec![(
+                            crate::hwsim::graph::function::Operation::Max(
                                 BaseOp::Variable(0, ValueType::Float),
                                 BaseOp::Variable(1, ValueType::Float),
                             ),
@@ -1570,9 +1623,36 @@ fn parse_to_nodes_graph_inner(
                     "Streamify.repeat_factor is expected to have at most one entry, got {:?}",
                     streamify.repeat_factor
                 );
-                let repeat_factor = streamify.repeat_factor.first().copied().unwrap_or(1);
+                // A DECLARED repeat axis gets a `RepeatStatic`, even when its
+                // extent is 1.
+                //
+                // `step_py`'s `Streamify` builds its stream shape as
+                // `in_stream.shape + tuple(repeat_factor) + buffer_shape`, so
+                // `repeat_factor = [k]` always contributes one stream level --
+                // `k == 1` is a degenerate axis, not an absent one. Dropping the
+                // `RepeatStatic` for `k == 1` (as this did) builds a stream one
+                // nesting level shallower than the IR declares, which silently
+                // breaks every downstream consumer that thresholds on stop-token
+                // depth. The token-loop replay is what promotes a chunk
+                // boundary's stop token by one (`Pmu`'s `folded_repeat_bump` /
+                // `RepeatStatic`'s own `Ref` bump), so without it an
+                // `AddressReaderRef` with `trigger_rank = r` sees `r - 1` at
+                // every chunk boundary and only ever pulses on the last one.
+                //
+                // Concretely, in `full_decoder_flashattn.pb` (`d_qkv ==
+                // tile_d_qkv`, so `Streamify(ln_x_buf, [d_qkv // tile_d_qkv], 1)`
+                // has `repeat_factor = [1]`): the weight `LinearOffChipLoadRef`
+                // declares `out_shape = [1, 2, 1, 1]` -- one burst per row-block
+                // of x, two in total -- but pulsed only once, delivering half the
+                // weight tiles its matmul's 1:1 operand zip needs, and the
+                // MatmulT group deadlocked with its A operand backed up.
+                //
+                // `repeat_factor` being *absent* (`[]`, the common
+                // `Streamify(buf, [], rank)`) still means "no replay axis" and
+                // still lowers to a bare Streamify.
+                let repeat_factor = streamify.repeat_factor.first().copied();
 
-                if repeat_factor != 1 {
+                if let Some(repeat_factor) = repeat_factor {
                     // Splice a RepeatStatic in front of the Streamify: input -> RepeatStatic -> Streamify -> output.
                     let repeated_channel = ChannelID::new();
                     nodes.push(Box::new(RepeatStatic::new_with_tile_size(
@@ -2000,6 +2080,164 @@ fn parse_to_nodes_graph_inner(
                 // Use Promote as a pass-through since ConsumerContext doesn't modify data
                 nodes.push(Box::new(crate::hwsim::graph::nodes::Promote::new(input, output, 0)))
             }
+            Some(step_perf_ir_proto::operation::OpType::Scan(scan)) => {
+                let input1 = get_or_create_input!(scan.input_id1, scan.stream_idx1.unwrap_or(0));
+                // `scan.ctr_id` names the user's real Python-authored `ctr`
+                // source. When the trip count is statically known (below),
+                // it's discarded in favor of a synthesized Literal, because
+                // *if* that source happens to be a `LinearOffChipLoad`
+                // (`mkAR_Linear`), it can only ever emit that unit's
+                // synthetic tile_counter payload (see its own doc), never a
+                // real configured value. When the trip count is genuinely
+                // dynamic, though, this edge IS used for real below: a
+                // `MetaDataGen`-backed `ctr` (a real per-invocation value
+                // read from an actual table, e.g. this production decode
+                // layer's ragged per-request KV-cache length) has no such
+                // limitation, and `Select.bsv`'s hardware already captures
+                // `ctr_max` from a real per-invocation tile at runtime, not
+                // static config (see its own module doc / `recv_ctr_max`).
+                let real_ctr_source_edge =
+                    get_or_create_input!(scan.ctr_id, scan.ctr_stream_idx.unwrap_or(0));
+                let input2 = scan
+                    .input_id2
+                    .map(|id| get_or_create_input!(id, scan.stream_idx2.unwrap_or(0)));
+                let output = get_or_create_output!(operation.id, 0);
+                let output_prior = get_or_create_output!(operation.id, 1);
+
+                // `func1`/`func2` fold the loop's running state (`Variable(0)`) with
+                // this step's streamed operand (`Variable(1)`) — a binary combine,
+                // exactly like `Accum`'s fold of (old accumulator, new input tile).
+                // Add/Mul/Max supported so far (Max needed for a running-max Scan,
+                // e.g. FlashAttention's online-softmax `m_j = max(m_{j-1}, s_j)`).
+                fn scan_elem_func(f: &step_perf_ir_proto::ElemtoElemFunc) -> TypelessFunction {
+                    use step_perf_ir_proto::elemto_elem_func::ElemElemFn;
+                    let op = match f.elem_elem_fn.as_ref().unwrap() {
+                        ElemElemFn::Add(_) => crate::hwsim::graph::function::Operation::Add(
+                            BaseOp::Variable(0, ValueType::Float),
+                            BaseOp::Variable(1, ValueType::Float),
+                        ),
+                        ElemElemFn::Mul(_) => crate::hwsim::graph::function::Operation::Mul(
+                            BaseOp::Variable(0, ValueType::Float),
+                            BaseOp::Variable(1, ValueType::Float),
+                        ),
+                        ElemElemFn::Max(_) => crate::hwsim::graph::function::Operation::Max(
+                            BaseOp::Variable(0, ValueType::Float),
+                            BaseOp::Variable(1, ValueType::Float),
+                        ),
+                        other => panic!(
+                            "Scan: unsupported fold func {:?} (only Add/Mul/Max supported so far)",
+                            other
+                        ),
+                    };
+                    TypelessFunction {
+                        operations: vec![(op, vec![0])],
+                        n_inputs: 2,
+                        n_outputs: 1,
+                    }
+                }
+
+                let func1 = scan_elem_func(scan.func1.as_ref().unwrap());
+                let func2 = scan.func2.as_ref().map(scan_elem_func);
+
+                // Read the trip count off the last dim of the operator's own
+                // out_stream_shape (the scanned axis keeps the input's
+                // shape, per Scan's semantics), when it's statically known.
+                let static_rank = match dim_shapes_to_sym(&operation.out_stream_shape).last() {
+                    Some(SymTileDim::Static(n)) => Some(*n),
+                    _ => None,
+                };
+
+                // `Select`'s real `ctr_max` delivery: when the trip count is
+                // statically known, synthesize a `Literal` carrying it
+                // (the real BSV `mkAR_Const` unit, `codegen_config.rs`'s
+                // `IOCfg::ARConst`, not a simulation-only stand-in) --
+                // avoids depending on the real `ctr` source's own delivery
+                // mechanism in the common case. Otherwise, wire the real
+                // `ctr` source through directly (see its doc above): `rank`
+                // itself is then just a placeholder (its only other reader
+                // is the doc comment on `IOCfg::ARConst` describing this
+                // exact static path; nothing downstream reads `Scan.rank`
+                // once `ctr` is a real wired edge instead of a Literal).
+                //
+                // `Select` consumes one `ctr_max` tile *per loop invocation*,
+                // not one per program run, so the synthesized `Literal` has to
+                // answer as many times as the loop restarts. That count is the
+                // product of every stream axis except the innermost (scanned)
+                // one -- e.g. a decode layer scanning per (batch, query-tile)
+                // restarts `B * n/tile_n` times. Dynamic outer axes count as 1:
+                // a genuinely dynamic invocation count would need a real
+                // trigger stream instead of a compile-time constant, which is
+                // out of scope here.
+                //
+                // This is the *declared* (pre-downtile) count. Downtiling
+                // splits each logical tile of the running state into
+                // independent hardware sub-tiles, each of which is its own
+                // loop carry and so its own extra invocation, so
+                // `passes/downtiler.rs`'s `compute_scan_invocations` refines
+                // this number and feeds both halves of `Select`'s
+                // per-invocation pair (this `Literal`'s `count` and the
+                // trigger `Counter`'s `max`) from one place -- if those two
+                // cardinalities disagree, `Select` blocks forever on
+                // whichever side runs short.
+                let invocations: usize = dim_shapes_to_sym(&operation.out_stream_shape)
+                    .iter()
+                    .rev()
+                    .skip(1)
+                    .map(|d| match d {
+                        SymTileDim::Static(n) => *n,
+                        SymTileDim::Dynamic(_) => 1,
+                    })
+                    .product::<usize>()
+                    .max(1);
+
+                let (ctr, rank) = match static_rank {
+                    Some(n) => {
+                        let ctr = ChannelID::new();
+                        let ctr_tile_size = to_symbolic(&scan.dtype_b);
+                        nodes.push(Box::new(crate::hwsim::graph::nodes::Literal::new_with_count(
+                            crate::hwsim::types::Tile::from_scalar(Scalar::U32(n as u32)),
+                            ctr,
+                            ctr_tile_size,
+                            invocations,
+                        )));
+                        (ctr, n)
+                    }
+                    None => (real_ctr_source_edge, 0),
+                };
+
+                // Placeholder seed value (matches df-sim's zero-payload
+                // convention elsewhere); st=1/t_st=0 matches what a
+                // single-tile walk naturally produces, preserving prior
+                // behavior now that `init` is a parameter, not a stream.
+                let loop_init = crate::hwsim::graph::nodes::SelectInit {
+                    value: Scalar::FP32(0.0),
+                    st: 1,
+                    t_st: 0,
+                };
+
+                nodes.push(Box::new(crate::hwsim::graph::nodes::Scan::new_with_loop_fields(
+                    input1,
+                    ctr,
+                    output,
+                    output_prior,
+                    func1,
+                    Some(loop_init),
+                    rank,
+                    input2,
+                    func2,
+                    scan.inclusive,
+                    Some(to_symbolic(&scan.dtype_b)),
+                )))
+            }
+            Some(step_perf_ir_proto::operation::OpType::TakeLast(take_last)) => {
+                let input = get_or_create_input!(take_last.input_id, take_last.stream_idx.unwrap_or(0));
+                let output = get_or_create_output!(operation.id, 0);
+                nodes.push(Box::new(crate::hwsim::graph::nodes::TakeLast::new_with_tile_size(
+                    input,
+                    output,
+                    to_symbolic(&take_last.dtype),
+                )))
+            }
             _ => {
                 panic!("Unsupported operation type: {:?}", operation.op_type);
             }
@@ -2070,6 +2308,35 @@ fn parse_to_nodes_graph_inner(
                     );
                 }
             }
+        }
+    }
+
+    // Drop nodes that produce output(s) but have NO real consumer for any
+    // of them -- e.g. a `Scan`'s real Python-authored `ctr` source, now
+    // that `Select`'s real `ctr_max` delivery is synthesized directly as a
+    // `Literal` instead (see the `Scan` parsing branch above), plus
+    // whatever `Broadcast`(s) it used to fan out through, once every real
+    // consumer switched to its own synthesized `Literal`. A dead producer
+    // has zero effect on the compiled program either way, but *leaving* it
+    // in matters: packing doesn't know two same-shaped IO/meta nodes
+    // sharing a group can only occupy that group's single `io1` slot (and
+    // a fixed number of meta/compute slots besides), so an unused one can
+    // silently steal a slot a genuinely-needed one needs, with no error at
+    // all. Requiring `!get_outputs().is_empty()` excludes true sinks
+    // (`OffChipStore`, `Printer`, ...) -- their job is to have no outputs,
+    // which must never be mistaken for "dead". Iterated to a fixed point
+    // since a dead producer can feed a chain (source -> Broadcast ->
+    // Broadcast), and removing one link can orphan the next.
+    loop {
+        let used_edges: std::collections::HashSet<ChannelID> =
+            nodes.iter().flat_map(|n| n.get_inputs()).collect();
+        let before = nodes.len();
+        nodes.retain(|n| {
+            let outs = n.get_outputs();
+            !(!outs.is_empty() && outs.iter().all(|o| !used_edges.contains(o)))
+        });
+        if nodes.len() == before {
+            break;
         }
     }
 
@@ -2508,6 +2775,27 @@ fn repair_meta_singletons(
 
         for host_gi in 0..groups.len() {
             let host_ctx = group_context(nodes, &groups[host_gi].1);
+
+            // A group made entirely of Meta-classified nodes but still
+            // templated as COMPUTE_DIRECT (only 1 meta slot) has no spare
+            // capacity to host anything else, even though none of its
+            // occupants need the ElementWise/PMU/IO/Matmul slot(s) a wider
+            // template would otherwise reserve. Widen it to
+            // PMU_3META_COMPUTE (3 meta slots) first -- the same "upgrade a
+            // Meta singleton's template" fallback `ensure_port_safe` already
+            // applies to evicted nodes -- so an all-Meta group actually has
+            // room to absorb an adjacent Meta singleton.
+            let host_all_meta = groups[host_gi].1.iter()
+                .all(|&nid| node_to_nodetype(&nodes[nid]) == NodeType::Meta);
+            if host_all_meta
+                && group_meta_capacity(&groups[host_gi].2) <= groups[host_gi].1.len()
+                && groups[host_gi].2 != vec![NodeType::PMU, NodeType::Meta, NodeType::Meta, NodeType::Meta, NodeType::ElementWise]
+            {
+                groups[host_gi].0 = "PMU_3META_COMPUTE".to_string();
+                groups[host_gi].2 = vec![NodeType::PMU, NodeType::Meta, NodeType::Meta, NodeType::Meta, NodeType::ElementWise];
+                changed_any = true;
+            }
+
             let meta_capacity = group_meta_capacity(&groups[host_gi].2);
             let meta_usage = group_meta_usage(nodes, &groups[host_gi].1);
             if meta_capacity <= meta_usage {
@@ -3517,6 +3805,14 @@ mod test {
                 | Some(OpType::CacheReadAddrGen(_))
                 | Some(OpType::FilterLastTile(_))
                 | Some(OpType::StaticReassemble(_)) => {}
+                Some(OpType::Scan(s)) => {
+                    add(s.input_id1);
+                    add(s.ctr_id);
+                    if let Some(input_id2) = s.input_id2 {
+                        add(input_id2);
+                    }
+                }
+                Some(OpType::TakeLast(t)) => add(t.input_id),
                 None => {}
             }
         }
@@ -4094,6 +4390,131 @@ mod test {
 
         println!("Simple GEMM 8x8x8 par2 compiled successfully!");
         println!("BSV output: examples/simple_gemm_8x8x8_par2/PackedConfigs.bsv");
+    }
+
+    #[test]
+    fn compile_scan_loop_to_bluespec() {
+        // cargo test --package hwsim --lib -- simple_step_perf_parser::test::compile_scan_loop_to_bluespec --exact --show-output
+        use dam::channel::ChannelID;
+        use crate::hwsim::{
+            graph::{
+                function::{BaseOp, Operation, TypelessFunction, ValueType},
+                nodes::{AddressReader, Filter, Node, Printer, Scan, Select},
+                tile::SymTileDim,
+            },
+            passes::downtiler::Downtiler,
+            scalar::Scalar,
+        };
+
+        let hardware_tile_size = 4;
+        let output_name = "examples/scan_loop_par1";
+        let tile = [SymTileDim::Static(4), SymTileDim::Static(4)];
+        let ctr_max = 4usize;
+        let stream_shape = vec![SymTileDim::Static(ctr_max)];
+
+        let input1_out = ChannelID::new();
+        let input2_out = ChannelID::new();
+        let ctr_out = ChannelID::new();
+        let scan_out = ChannelID::new();
+        let scan_out_prior = ChannelID::new();
+
+        let input1 = AddressReader::new_with_tile_size(
+            input1_out, 0, tile.clone(), stream_shape.clone(), stream_shape.clone(), stream_shape.clone(),
+            false, Scalar::FP32(0.0),
+        );
+        let input2 = AddressReader::new_with_tile_size(
+            input2_out, 1, tile.clone(), stream_shape.clone(), stream_shape.clone(), stream_shape.clone(),
+            false, Scalar::FP32(0.0),
+        );
+        // Real per-invocation `ctr_max` source. This test only checks
+        // generated BSV *text* (no simulation runs here), so an
+        // `AddressReader` with no backing hex file (defaulting to a zero
+        // payload) is fine -- its real BSV codegen support already
+        // exists, and its actual value is irrelevant to these assertions.
+        let ctr_reader = AddressReader::new_with_tile_size(
+            ctr_out, 2, tile.clone(), vec![SymTileDim::Static(1)], vec![SymTileDim::Static(1)],
+            vec![SymTileDim::Static(1)], false, Scalar::FP32(0.0),
+        );
+
+        let scan = Scan::new_with_loop_fields(
+            input1_out,
+            ctr_out,
+            scan_out,
+            scan_out_prior,
+            TypelessFunction {
+                operations: vec![(
+                    Operation::Mul(BaseOp::Variable(0, ValueType::Float), BaseOp::Variable(1, ValueType::Float)),
+                    vec![0],
+                )],
+                n_inputs: 2,
+                n_outputs: 1,
+            },
+            Some(crate::hwsim::graph::nodes::SelectInit {
+                value: Scalar::FP32(0.0),
+                st: 1,
+                t_st: 0,
+            }),
+            ctr_max,
+            Some(input2_out),
+            Some(TypelessFunction {
+                operations: vec![(
+                    Operation::Add(BaseOp::Variable(0, ValueType::Float), BaseOp::Variable(1, ValueType::Float)),
+                    vec![0],
+                )],
+                n_inputs: 2,
+                n_outputs: 1,
+            }),
+            true,
+            Some(tile.clone()),
+        );
+
+        let printer = Printer::new_with_tile_size(scan_out, tile.clone());
+        let printer_prior = Printer::new_with_tile_size(scan_out_prior, tile.clone());
+
+        let graph: Vec<Box<dyn Node>> = vec![
+            Box::new(input1),
+            Box::new(input2),
+            Box::new(ctr_reader),
+            Box::new(scan),
+            Box::new(printer),
+            Box::new(printer_prior),
+        ];
+
+        // tile == hw_tile (4x4 with hw=4) => no retiling => exercises visit_scan directly,
+        // same as `scan_lowers_to_select_map_broadcast_and_runs_in_df_sim`.
+        let nodes = Downtiler::downtile_heterogeneous(graph, hardware_tile_size);
+
+        let select_count = nodes.iter().filter(|n| n.as_any().downcast_ref::<Select>().is_some()).count();
+        assert_eq!(select_count, 1, "Scan should lower into exactly one Select node");
+        // `visit_scan` no longer applies its own `Filter` to `prior`/`next`
+        // (see its doc comment) -- both taps are wired directly from
+        // `Select`'s own output / the fold's own output.
+        let filter_count = nodes.iter().filter(|n| n.as_any().downcast_ref::<Filter>().is_some()).count();
+        assert_eq!(filter_count, 0, "Scan's own lowering no longer applies a Filter");
+
+        let (nodes, packed_groups) = run_packing(nodes);
+        write_packing_dot(output_name, &nodes, &packed_groups);
+        write_packing_summary(output_name, &packed_groups);
+        let packed_groups = ensure_port_safe(&nodes, packed_groups);
+
+        let placement = run_placement(output_name, &nodes, &packed_groups);
+        run_bluespec_codegen(output_name, hardware_tile_size, &nodes, &packed_groups, Some(&placement.state.pos));
+
+        let bsv = fs::read_to_string(format!("{}/PackedConfigs.bsv", output_name))
+            .expect("PackedConfigs.bsv should have been generated");
+
+        assert!(bsv.contains("Tag_Select"), "generated BSV should configure a Select unit:\n{bsv}");
+        assert!(bsv.contains("SelectConfig"), "generated BSV should reference SelectConfig:\n{bsv}");
+        assert!(!bsv.contains("Tag_Filter"), "Scan's own lowering no longer applies a Filter:\n{bsv}");
+        // `SelectConfig` no longer carries an `inclusive` field -- Select's
+        // own end-token decision is purely trigger+counter driven now
+        // (`ctr_max` vs its own counter), independent of inclusive/exclusive
+        // semantics, which only ever mattered for the removed Filter step.
+        assert!(bsv.contains("tokens_from_input_1: True"),
+            "the loop-state fold's BinaryMap should emit tokens_from_input_1: True:\n{bsv}");
+
+        println!("Scan loop compiled successfully!");
+        println!("BSV output: {}/PackedConfigs.bsv", output_name);
     }
 
     #[test]
@@ -5195,6 +5616,146 @@ mod test {
         assert!(!ar.ragged[2], "axis 2 should not be ragged");
     }
 
+    /// A `Streamify` whose declared `repeat_factor` is `[1]` must still lower
+    /// to a `RepeatStatic` on the token loop.
+    ///
+    /// `step_py`'s `Streamify` shape is
+    /// `in_stream.shape + tuple(repeat_factor) + buffer_shape`, so a
+    /// `repeat_factor` entry of `1` is a *degenerate* stream level, not an
+    /// absent one -- and that level is load-bearing: the token-loop replay is
+    /// what promotes each chunk boundary's stop token by one, which is what
+    /// downstream `trigger_rank`/`rank` thresholds are written against.
+    /// Optimising the `count == 1` node away (as this used to) silently built a
+    /// stream one level too shallow and deadlocked
+    /// `full_decoder_flashattn` / `full_decoder_tile_d_512`'s q/k-gen matmuls,
+    /// whose weight `AddressReaderRef` then pulsed once instead of once per
+    /// row-block of x. An *absent* `repeat_factor` (`[]`) still means "no
+    /// replay axis" and still lowers to a bare `Streamify`.
+    #[test]
+    fn streamify_repeat_factor_one_still_emits_a_repeat_static() {
+        use step_perf_ir_proto::{
+            f32,
+            operation::OpType,
+            {DataType, Operation, F32},
+        };
+
+        let dtype = || {
+            Some(DataType {
+                r#type: Some(step_perf_ir_proto::data_type::Type::F32(F32 {
+                    row_size: Some(f32::RowSize::RowStatic(16)),
+                    col_size: Some(f32::ColSize::ColStatic(16)),
+                })),
+            })
+        };
+        let op = |id: u32, name: &str, op_type: OpType| Operation {
+            id,
+            op_type: Some(op_type),
+            out_stream_shape: vec![],
+            group_id: 0,
+            name: name.to_string(),
+            parallel_factor: 1,
+        };
+
+        // load -> Bufferize(rank 1) -> Streamify(repeat_factor) -> store.
+        // The store keeps the chain off the parser's dead-producer sweep.
+        let build = |repeat_factor: Vec<u32>| {
+            ProgramGraph {
+                name: "streamify_repeat_factor".to_string(),
+                phases: vec![],
+                operators: vec![
+                    op(
+                        0,
+                        "load",
+                        OpType::LinearOffChipLoad(step_perf_ir_proto::LinearOffChipLoad {
+                            tensor_shape_tiled: vec![2],
+                            stride: vec![1],
+                            out_shape_tiled: vec![2],
+                            npy_path: None,
+                            tile_row: 16,
+                            tile_col: 16,
+                            n_byte: 4,
+                            dtype: dtype(),
+                            par_dispatch: 1,
+                            transposed: false,
+                        }),
+                    ),
+                    op(
+                        1,
+                        "bufferize",
+                        OpType::Bufferize(step_perf_ir_proto::Bufferize {
+                            input_id: 0,
+                            stream_idx: Some(0),
+                            rank: 1,
+                            dtype: dtype(),
+                        }),
+                    ),
+                    op(
+                        2,
+                        "streamify",
+                        OpType::Streamify(step_perf_ir_proto::Streamify {
+                            input_id: 1,
+                            stream_idx: Some(0),
+                            repeat_factor,
+                            rank: 1,
+                            dtype: dtype(),
+                        }),
+                    ),
+                    op(
+                        3,
+                        "store",
+                        OpType::OffChipStore(step_perf_ir_proto::OffChipStore {
+                            input_id: 2,
+                            stream_idx: Some(0),
+                            tensor_shape_tiled: vec![2],
+                            store_path: None,
+                            tile_row: 16,
+                            tile_col: 16,
+                            dtype: dtype(),
+                            par_dispatch: 1,
+                        }),
+                    ),
+                ],
+            }
+        };
+
+        let repeats = |nodes: &[Box<dyn Node>]| -> Vec<usize> {
+            nodes
+                .iter()
+                .filter_map(|n| n.as_any().downcast_ref::<RepeatStatic>().map(|r| r.count))
+                .collect()
+        };
+
+        // The regression: a declared extent-1 replay axis keeps its node...
+        let nodes = parse_to_nodes_graph(&build(vec![1]));
+        assert_eq!(
+            repeats(&nodes),
+            vec![1],
+            "Streamify with repeat_factor=[1] must still lower to RepeatStatic(1)"
+        );
+        let streamify = nodes
+            .iter()
+            .find_map(|n| n.as_any().downcast_ref::<Streamify>())
+            .expect("a Streamify node");
+        let repeat = nodes
+            .iter()
+            .find_map(|n| n.as_any().downcast_ref::<RepeatStatic>())
+            .expect("a RepeatStatic node");
+        assert_eq!(
+            repeat.output,
+            streamify.get_inputs()[0],
+            "the RepeatStatic must be spliced between the Bufferize and the Streamify"
+        );
+
+        // ...and an extent > 1 one behaves as it always did.
+        assert_eq!(repeats(&parse_to_nodes_graph(&build(vec![4]))), vec![4]);
+
+        // An absent repeat_factor still means "no replay axis" at all.
+        assert!(
+            repeats(&parse_to_nodes_graph(&build(vec![]))).is_empty(),
+            "Streamify with no repeat_factor must not gain a RepeatStatic"
+        );
+    }
+
     #[test]
     fn test_parse_filter_last_tile() {
         use step_perf_ir_proto::{
@@ -5241,8 +5802,39 @@ mod test {
             parallel_factor: 1,
         };
 
+        // Sink for FilterLastTile's output -- without a real consumer, the
+        // parser's dead-producer elimination pass (unused-output nodes get
+        // pruned to a fixed point, see `parse_to_nodes_graph_inner`) treats
+        // FilterLastTile, and then SelectGen behind it, as dead and removes
+        // both. Every real FilterLastTile use has a downstream consumer;
+        // this sink just makes the synthetic test graph match that reality.
+        let store_op = step_perf_ir_proto::OffChipStore {
+            input_id: 1,
+            stream_idx: Some(0),
+            tensor_shape_tiled: vec![1],
+            store_path: None,
+            tile_row: 16,
+            tile_col: 16,
+            dtype: Some(DataType {
+                r#type: Some(step_perf_ir_proto::data_type::Type::F32(F32 {
+                    row_size: Some(f32::RowSize::RowStatic(16)),
+                    col_size: Some(f32::ColSize::ColStatic(16)),
+                })),
+            }),
+            par_dispatch: 1,
+        };
+
+        let store_operation = Operation {
+            id: 2,
+            op_type: Some(OpType::OffChipStore(store_op)),
+            out_stream_shape: vec![],
+            group_id: 0,
+            name: "test_off_chip_store".to_string(),
+            parallel_factor: 1,
+        };
+
         let program_graph = ProgramGraph {
-            operators: vec![producer_operation, filter_operation],
+            operators: vec![producer_operation, filter_operation, store_operation],
             name: "test_graph".to_string(),
             phases: vec![],
         };
@@ -5257,7 +5849,144 @@ mod test {
             .expect("Should have created a FilterLastTile node");
 
         // Verify basic properties
-        assert_eq!(nodes.len(), 2, "Should have exactly two nodes");
+        assert_eq!(nodes.len(), 3, "Should have exactly three nodes");
         assert!(filter_last_tile_node.tile_size.is_some(), "FilterLastTile should have tile_size set");
+    }
+
+    /// Real end-to-end proof that `step_py.ops.Scan` -- including its real
+    /// per-invocation `ctr_max` trip-count port (see `Select.bsv`/
+    /// `hwsim-df`'s `select.rs` module docs) -- works all the way from a
+    /// genuine STeP program down to real BSV codegen, not just from a
+    /// hand-built Rust IR graph. Fixture regenerated by
+    /// `step_tl/tests/test_scan_dynamic_ctr_max.py` (see that file for the
+    /// exact Python program: one `Scan` with a real `LinearOffChipLoad`
+    /// `ctr` source and both output taps consumed by real `OffChipStore`
+    /// sinks).
+    #[test]
+    fn parses_real_python_scan_program_to_bsv() {
+        let path = "examples/scan_dynamic_ctr_max.pb";
+        let nodes = load_graph_before_downtile(path);
+        println!("Parsed {} top-level nodes", nodes.len());
+
+        use crate::hwsim::passes::downtiler::Downtiler;
+        let downtiled = Downtiler::downtile_heterogeneous(nodes, 4);
+        println!("Downtiled to {} nodes", downtiled.len());
+
+        let select_count = downtiled.iter()
+            .filter(|n| n.as_any().downcast_ref::<crate::hwsim::graph::nodes::Select>().is_some())
+            .count();
+        assert_eq!(select_count, 1, "the real Python Scan program should lower into exactly one Select node");
+
+        // Full "Python down to real BSV" proof: pack, place, and generate
+        // real PackedConfigs.bsv from this Python-authored, proto-serialized
+        // program -- not just a hand-built Rust IR graph.
+        let (packed_nodes, packed_groups) = run_packing(downtiled);
+        assert!(!packed_groups.is_empty(), "should pack into at least one group");
+        let packed_groups = ensure_port_safe(&packed_nodes, packed_groups);
+
+        std::env::set_var("HWSIM_ANNEAL_SECS", "2");
+        let placement_result = run_placement("examples/python_scan_dynamic_ctr_max", &packed_nodes, &packed_groups);
+        run_bluespec_codegen(
+            "examples/python_scan_dynamic_ctr_max", 4, &packed_nodes, &packed_groups,
+            Some(&placement_result.state.pos),
+        );
+
+        let generated = std::fs::read_to_string("examples/python_scan_dynamic_ctr_max/PackedConfigs.bsv")
+            .expect("run_bluespec_codegen should have written PackedConfigs.bsv");
+        assert!(generated.contains("Tag_Select") && generated.contains("SelectConfig"),
+            "expected a Tag_Select SelectConfig literal, got:\n{generated}");
+        assert!(generated.contains("ctr_max_input_idx:"),
+            "expected the real per-invocation ctr_max port index, got:\n{generated}");
+        println!("Real BSV codegen from a Python-authored Scan program succeeded.");
+    }
+
+    /// Full "Python down to real BSV" proof for the entire 3-Scan
+    /// FlashAttention line-9 cascade (running max, running softmax
+    /// denominator, running output accumulator + final normalization),
+    /// built with genuine `step_py.ops` primitives -- not a hand-built
+    /// Rust IR graph, unlike `flash_attention_line9_full_cascade_with_output_accumulator`
+    /// in `prepack_df_sim_graph_examples.rs`, which this test's topology
+    /// mirrors. See `step_tl/tests/test_flash_attention_full_cascade.py`
+    /// for the exact Python program and its documented scope note (Scan
+    /// A's running-max fold starts at 0, not -inf -- a real gap in
+    /// `step_py.functions.init_fn`, not something this test's compiler-path
+    /// proof depends on; numeric correctness of the real recurrence,
+    /// including the -inf init, is independently verified at the Rust IR
+    /// level in `flash_attention_numeric_test.rs`).
+    #[test]
+    fn parses_real_python_flash_attention_cascade_to_bsv() {
+        let path = "examples/flash_attention_full_cascade_dynamic_ctr_max.pb";
+        let nodes = load_graph_before_downtile(path);
+        println!("Parsed {} top-level nodes", nodes.len());
+
+        use crate::hwsim::passes::downtiler::Downtiler;
+        let downtiled = Downtiler::downtile_heterogeneous(nodes, 4);
+        println!("Downtiled to {} nodes", downtiled.len());
+
+        let select_count = downtiled.iter()
+            .filter(|n| n.as_any().downcast_ref::<crate::hwsim::graph::nodes::Select>().is_some())
+            .count();
+        assert_eq!(select_count, 3, "three independent Scans (m, l, O) should lower into three Select nodes");
+
+        let (packed_nodes, packed_groups) = run_packing(downtiled);
+        assert!(!packed_groups.is_empty(), "should pack into at least one group");
+        let packed_groups = ensure_port_safe(&packed_nodes, packed_groups);
+
+        std::env::set_var("HWSIM_ANNEAL_SECS", "2");
+        let placement_result = run_placement("examples/python_flash_attention_full_cascade", &packed_nodes, &packed_groups);
+        run_bluespec_codegen(
+            "examples/python_flash_attention_full_cascade", 4, &packed_nodes, &packed_groups,
+            Some(&placement_result.state.pos),
+        );
+
+        let generated = std::fs::read_to_string("examples/python_flash_attention_full_cascade/PackedConfigs.bsv")
+            .expect("run_bluespec_codegen should have written PackedConfigs.bsv");
+        let select_config_count = generated.matches("SelectConfig").count();
+        assert!(select_config_count >= 3,
+            "expected at least three SelectConfig literals (one per Scan), got {select_config_count} in:\n{generated}");
+        assert!(generated.contains("ctr_max_input_idx:"),
+            "expected the real per-invocation ctr_max port index, got:\n{generated}");
+        println!("Real BSV codegen from a Python-authored full FlashAttention cascade succeeded.");
+    }
+
+    /// Same Python-authored FlashAttention cascade, but downtiled 4 -> 2 so
+    /// every Scan's carried state spans MULTIPLE hardware sub-tiles: all
+    /// three states are carried as [4,4] tiles in this graph (m/l are
+    /// tile-padded), so each folds 2x2 = S=4 contexts. This is the first
+    /// end-to-end BSV fixture that exercises the
+    /// multi-context Select (num_contexts > 1) on the real fabric -- the
+    /// bug it guards against (adjacent sub-tiles chained into each other's
+    /// state) drains cleanly and is only visible numerically, so the
+    /// Bluesim run this fixture feeds checks the control side: S
+    /// interleaved loop carries all complete and the graph drains.
+    #[test]
+    fn flash_attention_cascade_multi_subtile_state_to_bsv() {
+        let path = "examples/flash_attention_full_cascade_dynamic_ctr_max.pb";
+        let nodes = load_graph_before_downtile(path);
+
+        use crate::hwsim::passes::downtiler::Downtiler;
+        let downtiled = Downtiler::downtile_heterogeneous(nodes, 2);
+
+        let select_contexts: Vec<usize> = downtiled.iter()
+            .filter_map(|n| n.as_any().downcast_ref::<crate::hwsim::graph::nodes::Select>())
+            .map(|s| s.num_contexts)
+            .collect();
+        assert_eq!(select_contexts, vec![4, 4, 4],
+            "each scan's [4,4] state tile should fold 2x2 into S=4 contexts, got {select_contexts:?}");
+
+        let (packed_nodes, packed_groups) = run_packing(downtiled);
+        let packed_groups = ensure_port_safe(&packed_nodes, packed_groups);
+
+        std::env::set_var("HWSIM_ANNEAL_SECS", "2");
+        let out_dir = "examples/python_flash_attention_cascade_multictx";
+        let placement_result = run_placement(out_dir, &packed_nodes, &packed_groups);
+        run_bluespec_codegen(out_dir, 2, &packed_nodes, &packed_groups,
+            Some(&placement_result.state.pos));
+
+        let generated = std::fs::read_to_string(format!("{out_dir}/PackedConfigs.bsv"))
+            .expect("run_bluespec_codegen should have written PackedConfigs.bsv");
+        assert!(generated.matches("num_contexts: 4").count() >= 3,
+            "expected three SelectConfig literals with num_contexts: 4 in:\n{generated}");
+        println!("Multi-subtile-state FlashAttention cascade BSV codegen succeeded.");
     }
 }

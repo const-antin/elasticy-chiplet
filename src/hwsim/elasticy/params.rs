@@ -184,6 +184,16 @@ pub const SELECTGEN_CHUNK_BITS: usize = 8;
 /// `MAX_STREAM_IDS_PER_TYPE`.
 pub const MAX_STREAM_IDS_PER_TYPE: usize = 80;
 
+/// `MAX_SCAN_CONTEXTS` — hardware bound on `Select`'s independent control
+/// contexts (one per hardware sub-tile of a `Scan`'s carried state; see
+/// `docs/scan-multi-subtile-state-design.md` §6). Bounds the BSV register
+/// vector in `Select.bsv` (per context: ~50 bits of counters/flags, no
+/// tile data), so the cost of headroom is tiny. 64 covers e.g. a
+/// `[64, 128]` state at 16x16 hardware tiles (4 x 8 = 32 sub-tiles) with
+/// 2x margin. The downtiler asserts a graph's fold fits; the sims size
+/// their context state from the config, so only the BSV needs the bound.
+pub const MAX_SCAN_CONTEXTS: usize = 64;
+
 /// Config-side fan-in / partition caps (`src/SCU/Configs.bsv`).
 pub const MAX_PARTITION: usize = 128;
 pub const MAX_FANIN: usize = 4;
