@@ -35,14 +35,12 @@ import ConfigReg::*;
 
 typedef 32 NUM_INPUT_TILES;
 
-function Tuple4#(UInt#(32), StopToken, EndToken, TileSt) pmu_retile_b2l_multi_input(UInt#(6) idx);
+function Tuple3#(UInt#(32), StopToken, TileSt) pmu_retile_b2l_multi_input(UInt#(6) idx);
     UInt#(4) j = truncate(idx % 16); // position within this matrix (0..15)
-    UInt#(6) k = idx / 16;           // which matrix (0 or 1)
     UInt#(32) v = extend(idx);
     StopToken st = (j == 15) ? 5 : ((j % 2 == 0) ? 1 : 2);
-    EndToken et = (k == 1 && j == 15) ? 1 : 0; // only the true final tile ends the stream
     TileSt t_st = (j >= 14) ? 3 : 0;
-    return tuple4(v, st, et, t_st);
+    return tuple3(v, st, t_st);
 endfunction
 
 module mkPMURetileB2LMultiMatrixTest(Empty);
@@ -87,13 +85,15 @@ module mkPMURetileB2LMultiMatrixTest(Empty);
         token_promotes_t_st_level: False
     };
 
-    function ChannelMessage make_tile(UInt#(32) v, StopToken st, EndToken et, TileSt t_st);
+    function ChannelMessage make_tile(UInt#(32) v, StopToken st, TileSt t_st);
         Tile data = extend(pack(v));
         return ChannelMessage {
-            body: tagged Tag_Data tuple4(tagged Tag_Tile data, st, et, t_st),
+            body: tagged Tag_Data tuple3(tagged Tag_Tile data, st, t_st),
             id: gid
         };
     endfunction
+
+    ChannelMessage end_msg = ChannelMessage { body: tagged Tag_EndToken, id: gid };
 
     Reg#(Bool) started <- mkReg(False);
     rule do_configure (!started);
@@ -106,14 +106,19 @@ module mkPMURetileB2LMultiMatrixTest(Empty);
     Reg#(UInt#(6)) gen_idx <- mkReg(0);
     Reg#(Bool) all_sent <- mkReg(False);
 
+    // Feeds both matrices' real tiles, then -- strictly after all of them --
+    // the standalone end-of-stream marker, mirroring how a real upstream
+    // stream terminates under the tuple3/Tag_EndToken convention (see
+    // BSV_PMU.bsv's module doc).
     rule feed_input (started && !all_sent);
         let idx = gen_idx;
-        match {.v, .st, .et, .t_st} = pmu_retile_b2l_multi_input(idx);
-        in_fifos[0].enq(pack(make_tile(v, st, et, t_st)));
-        if (idx == fromInteger(valueOf(NUM_INPUT_TILES) - 1)) begin
+        if (idx == fromInteger(valueOf(NUM_INPUT_TILES))) begin
+            in_fifos[0].enq(pack(end_msg));
             all_sent <= True;
-            $display("[cc %0d] All %0d input tiles enqueued", cycle_ctr, valueOf(NUM_INPUT_TILES));
+            $display("[cc %0d] All %0d input tiles + standalone end token enqueued", cycle_ctr, valueOf(NUM_INPUT_TILES));
         end else begin
+            match {.v, .st, .t_st} = pmu_retile_b2l_multi_input(idx);
+            in_fifos[0].enq(pack(make_tile(v, st, t_st)));
             gen_idx <= idx + 1;
         end
     endrule
@@ -125,13 +130,15 @@ module mkPMURetileB2LMultiMatrixTest(Empty);
     rule drain_data (out_fifos[2].notEmpty);
         out_fifos[2].deq;
         ChannelMessage cm = unpack(out_fifos[2].first);
-        if (cm.body matches tagged Tag_Data {.d, .st, .et, .t_st}
+        if (cm.body matches tagged Tag_Data {.d, .st, .t_st}
             &&& d matches tagged Tag_Tile .tile_data) begin
             UInt#(32) v = unpack(truncate(pack(tile_data)));
-            $display("OUT[%0d] cc=%0d value=%0d stop=%0d end=%0d t_st=%0d", tile_count, cycle_ctr, v, st, et, t_st);
+            $display("OUT[%0d] cc=%0d value=%0d stop=%0d t_st=%0d", tile_count, cycle_ctr, v, st, t_st);
             tile_count <= tile_count + 1;
             hist[st] <= hist[st] + 1;
-            if (et == 1) end_count <= end_count + 1;
+        end else if (channel_message_inner_stream_end(cm)) begin
+            $display("OUT cc=%0d STANDALONE END TOKEN (after %0d tiles so far)", cycle_ctr, tile_count);
+            end_count <= end_count + 1;
         end
     endrule
 
@@ -140,11 +147,7 @@ module mkPMURetileB2LMultiMatrixTest(Empty);
     // here so this harness still faithfully mirrors the real port behavior
     // even though it's no longer expected to fire after the BSV_PMU.bsv fix.
     function Bool msg_has_end_token(ChannelMessageBits bits);
-        ChannelMessage cm = unpack(bits);
-        Bool result = False;
-        if (cm.body matches tagged Tag_Data {.*, .*, .et, .*})
-            result = (et == 1);
-        return result;
+        return channel_message_inner_stream_end(unpack(bits));
     endfunction
 
     Integer token_rtt = 20;
