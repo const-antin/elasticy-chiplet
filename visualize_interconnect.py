@@ -218,16 +218,30 @@ def build_dag(configs):
 # Trace Parsing
 # ═══════════════════════════════════════════════════════════════════════════
 
-TRACE_RE = re.compile(
+# Tag_Data now carries Tuple3#(Data, StopToken, TileSt) -- the old inline
+# EndToken flag field has been dropped (stream termination is instead
+# signalled by a standalone Tag_EndToken message, see TRACE_ENDTOKEN_RE). The
+# legacy hex flag is matched-but-ignored below so older logs still parse.
+TRACE_DATA_RE = re.compile(
     r"\[CC:\s*(\d+)\]\s+VC Interconnect -> CU"
-    r"\s+\[Port\s+(\d+)\]"
+    r"\s+\[Port\s*(\d+)\]"
     r"\s+\((\d+),\s*(\d+)\)\s+to\s+\((\d+),\s*(\d+)\):"
     r"\s+Flit:\s+ChannelMessage\s*\{"
     r"\s*body:\s*tagged\s+Tag_Data\s+<tagged\s+(Tag_Tile|Tag_Ref)\s+"
     r"(.*?),"
-    r"\s*(\d+),"
-    r"\s*'h([0-9a-fA-F]+)"
-    r"(?:,\s*\d+)?>"  # optional trailing t_st (tuple4 flit layout)
+    r"\s*(\d+)"                          # StopToken (drives shape reconstruction)
+    r"(?:,\s*'h[0-9a-fA-F]+)?"           # legacy end-token flag, dropped; ignored if present
+    r"(?:,\s*\d+)?>"                     # TileSt, unused
+    r".*?sid:\s*StreamID\s*\{\s*id:\s*(\d+),\s*compute_type:\s*(\w+)\s*\}"
+    r".*?pid:\s*(\d+)")
+
+# Standalone end-of-stream marker: no Tag_Data wrapper, no payload.
+TRACE_ENDTOKEN_RE = re.compile(
+    r"\[CC:\s*(\d+)\]\s+VC Interconnect -> CU"
+    r"\s+\[Port\s*(\d+)\]"
+    r"\s+\((\d+),\s*(\d+)\)\s+to\s+\((\d+),\s*(\d+)\):"
+    r"\s+Flit:\s+ChannelMessage\s*\{"
+    r"\s*body:\s*tagged\s+Tag_EndToken\b"
     r".*?sid:\s*StreamID\s*\{\s*id:\s*(\d+),\s*compute_type:\s*(\w+)\s*\}"
     r".*?pid:\s*(\d+)")
 
@@ -236,12 +250,17 @@ def parse_trace(path):
     recs = []
     with open(path) as f:
         for line in f:
-            m = TRACE_RE.search(line)
-            if not m:
+            m = TRACE_DATA_RE.search(line)
+            if m:
+                recs.append({"cycle": int(m.group(1)), "end_level": int(m.group(9)),
+                             "sid": int(m.group(10)), "ct": m.group(11), "pid": int(m.group(12)),
+                             "kind": "data"})
                 continue
-            recs.append({"cycle": int(m.group(1)), "end_level": int(m.group(9)),
-                         "end_flag": int(m.group(10), 16),
-                         "sid": int(m.group(11)), "ct": m.group(12), "pid": int(m.group(13))})
+            m = TRACE_ENDTOKEN_RE.search(line)
+            if m:
+                recs.append({"cycle": int(m.group(1)),
+                             "sid": int(m.group(7)), "ct": m.group(8), "pid": int(m.group(9)),
+                             "kind": "end"})
     return recs
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -280,10 +299,12 @@ def merge(node_map, trace_recs):
         pids = {}
         pr = by_node.get(key, {})
         for pid, recs in sorted(pr.items()):
-            el = [r["end_level"] for r in recs]
+            data_recs = [r for r in recs if r["kind"] == "data"]
+            end_recs = [r for r in recs if r["kind"] == "end"]
+            el = [r["end_level"] for r in data_recs]
             shape, nc, pend = reconstruct_shape(el)
-            nd = sum(1 for r in recs if r["end_flag"] == 0)
-            ne = sum(1 for r in recs if r["end_flag"] != 0)
+            nd = len(data_recs)
+            ne = len(end_recs)
             shape_s = f'[{nc},{"×".join(str(s) for s in shape)}]' if shape else f'{len(recs)}?'
             pids[str(pid)] = {"shape": shape, "shape_s": shape_s,
                               "n_complete": nc, "pending": pend,
