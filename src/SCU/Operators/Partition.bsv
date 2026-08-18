@@ -56,7 +56,12 @@ module mkPartition#(
     Reg#(ConfiguredState) configured <- mkConfigReg(NOT_SELECTED);
     Reg#(UInt#(TLog#(MAX_PARTITION))) min_sel_idx <- mkReg(0);
     Reg#(StopToken) hold_rank_reg <- mkReg(0);
-    Reg#(Vector#(2, Bool)) rg_input_end_token_recv <- mkReg(replicate(False));
+    // The data and selector Ends are latched into separate registers, not two
+    // slots of one Vector: a Vector write is a read-modify-write of the whole
+    // register, so one shared register would make the two latch rules conflict
+    // and let bsc starve one of them (see handle_*_end_token below).
+    Reg#(Bool) rg_data_end_recv <- mkReg(False);
+    Reg#(Bool) rg_selector_end_recv <- mkReg(False);
     // Persistent phase flags for the terminal end-token broadcast: `rg_ending`
     // stays high across every cycle needed to get the Tag_EndToken acked by
     // every active output (output_messages is a DWire and reverts to Invalid
@@ -109,20 +114,25 @@ module mkPartition#(
         end
     endrule
 
-    rule handle_data_end_token if (!reconfiguring &&& configured == CONFIGURED);
-        if (input_message.body matches tagged Tag_EndToken) begin
-            rg_input_end_token_recv[0] <= True;
-        end
+    // Each End test lives in the rule predicate rather than the body. With the
+    // test in the body these rules were enabled by any message on their port,
+    // so they overlapped constantly and the shared latch register made them
+    // conflict; the data rule won urgency and the selector rule was starved.
+    // That was unrecoverable, because neither End is ever dequeued (accept_wire
+    // needs compute_ran, and compute only runs on Tag_Data), so the losing
+    // rule's port stayed occupied forever and begin_ending never fired.
+    rule handle_data_end_token if (!reconfiguring &&& configured == CONFIGURED
+                                   &&& input_message.body matches tagged Tag_EndToken);
+        rg_data_end_recv <= True;
     endrule
 
-    rule handle_selector_end_token if (!reconfiguring &&& configured == CONFIGURED);
-        if (selector_message.body matches tagged Tag_EndToken) begin
-            rg_input_end_token_recv[1] <= True;
-        end
+    rule handle_selector_end_token if (!reconfiguring &&& configured == CONFIGURED
+                                       &&& selector_message.body matches tagged Tag_EndToken);
+        rg_selector_end_recv <= True;
     endrule
 
     rule begin_ending if (!reconfiguring &&& configured == CONFIGURED &&&
-                         rg_input_end_token_recv[0] &&& rg_input_end_token_recv[1] &&& !rg_ending);
+                         rg_data_end_recv &&& rg_selector_end_recv &&& !rg_ending);
         rg_ending <= True;
     endrule
 
@@ -251,7 +261,8 @@ module mkPartition#(
             active_local_outputs <= local_active;
             function Action set_false(Reg#(Bool) x) = action x <= False; endaction;
             mapM_(set_false, dequeued);
-            rg_input_end_token_recv <= replicate(False);
+            rg_data_end_recv <= False;
+            rg_selector_end_recv <= False;
             rg_ending <= False;
             rg_end_done <= False;
             configured <= CONFIGURED;
@@ -259,7 +270,8 @@ module mkPartition#(
         end else begin
             configured <= NOT_SELECTED;
             active_local_outputs <= replicate(False);
-            rg_input_end_token_recv <= replicate(False);
+            rg_data_end_recv <= False;
+            rg_selector_end_recv <= False;
             rg_ending <= False;
             rg_end_done <= False;
             rg_outputs_end_token_acked[0] <= True;

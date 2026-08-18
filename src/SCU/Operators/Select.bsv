@@ -243,6 +243,12 @@ module mkSelect#(
     // call to hang a port-1 commit off of. The discarded tile belonged to
     // context `fb_ctx` (the feedback owner), which also advances here --
     // discards consume feedback but never emit, so `out_ctx` stays put.
+    // bsc reports this as conflicting with send_ack (both touch phase/fb_ctx on
+    // port 1) and gives send_ack priority, which would drop the discard_committed
+    // pulse. It is unreachable only because `compute` discards XOR emits -- the
+    // AwaitingDiscard branch never writes output_message -- and output_message is
+    // a wire, so an ack can only land on a cycle that emitted. If compute is ever
+    // changed to discard and emit in the same cycle, this becomes a live bug.
     rule commit_discard if (discard_committed);
         `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d] commit_discard: discard completed for ctx=%0d, phase -> ReadyForTrigger", $time, fb_ctx[1]));
         // Port-1 reads here (not port 0): a CReg's port-0 read can't pair
