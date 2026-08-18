@@ -134,6 +134,18 @@ module mkMemoryUnit#(
     Reg#(Bool) rg_self_loop_active <- mkReg(False);
     Reg#(Bool) rg_self_loop_promotes <- mkReg(True);
     Reg#(ChannelMessageBits) rg_self_loop_token <- mkRegU;
+    // In self-loop/repeat mode, the wrapper stands in for an external Ref
+    // producer on token_in -- so once pmu.token_out delivers ITS OWN
+    // standalone end token (there will never be another real Ref to
+    // self-loop), the wrapper must also stand in for that producer's own
+    // closing signal and synthesize a standalone end token onto
+    // pmu.token_in. Nothing else ever will: token_in's real external port
+    // input is never used at all while self-loop is active, so
+    // BSV_PMU.bsv's own token_in-driven completion (phase8_end_token_forward,
+    // which is what queues data_out's own trailing marker) can otherwise
+    // never fire, and the unit never reports done. Set when that token_out
+    // marker is observed; cleared once the synthesized message is accepted.
+    Reg#(Bool) rg_self_loop_end_pending <- mkReg(False);
 
     Wire#(Bool) oc_rd_grant_w <- mkDWire(False);
     Wire#(Bool) oc_wr_grant_w <- mkDWire(False);
@@ -208,7 +220,17 @@ module mkMemoryUnit#(
                     };
                     pmu.token_in.datain(pack(new_cm));
                 end
-            end else if (is_for_ref_in || is_for_ref_et) begin 
+            end else if (rg_self_loop_end_pending && configured == CONFIGURED && fromInteger(i) == rg_token_in_idx) begin
+                // Synthesize the standalone end token an external Ref
+                // producer would have sent -- see rg_self_loop_end_pending's
+                // doc. Not sourced from input_fifos at all (self-loop/repeat
+                // mode never reads the real external token_in port), so
+                // there's nothing to dequeue here; dequeue_and_pass just
+                // clears the pending flag once pmu.token_in accepts it.
+                pmu.token_in.datain(pack(ChannelMessage {
+                    body: tagged Tag_EndToken, id: fromMaybe(?, my_id)
+                }));
+            end else if (is_for_ref_in || is_for_ref_et) begin
                 pmu.token_in.datain(input_fifos[i].first);
             end else if (is_for_tile_et) begin
                 // Not gated on the storage limit: the end token stores nothing, and
@@ -282,8 +304,9 @@ module mkMemoryUnit#(
             let has_tile_out = (fromInteger(i) == rg_data_out_idx &&& output_fifos[i].notFull &&& isValid(pmu.data_out.dataout));
 
             let self_loop_ref_in = rg_self_loop_active && configured == CONFIGURED && fromInteger(i) == rg_token_in_idx;
+            let self_loop_end_in = rg_self_loop_end_pending && configured == CONFIGURED && fromInteger(i) == rg_token_in_idx;
 
-            if (self_loop_ref_in || is_for_ref_in || is_data_in_port || has_ref_out || has_tile_out) begin 
+            if (self_loop_ref_in || self_loop_end_in || is_for_ref_in || is_data_in_port || has_ref_out || has_tile_out) begin
 
                 if (self_loop_ref_in && pmu.token_in.accept) begin
                     if (rg_self_loop_counter == rg_self_loop_repeat - 1) begin
@@ -294,7 +317,9 @@ module mkMemoryUnit#(
                             dec_rank = True;
                     end
                     rg_self_loop_counter <= rg_self_loop_counter + 1;
-                end else if (is_for_ref_in && pmu.token_in.accept) begin 
+                end else if (self_loop_end_in && pmu.token_in.accept) begin
+                    rg_self_loop_end_pending <= False;
+                end else if (is_for_ref_in && pmu.token_in.accept) begin
                     ChannelMessage cm = unpack(input_fifos[i].first);
                     if (cm.body matches tagged Tag_Inner {.inner_data, .st, .*} &&& inner_data matches tagged Tag_Ref {.r, .deallocate} &&& deallocate) begin 
                         dec_rank = True;
@@ -302,19 +327,41 @@ module mkMemoryUnit#(
                     input_fifos[i].deq;
                 end 
                 
-                if (has_ref_out && rg_self_loop_repeat > 0 && !rg_self_loop_active
-                    && !channel_message_stream_end(unpack(pmu.token_out.dataout.Valid))) begin
+                if (has_ref_out && rg_self_loop_repeat > 0 && !rg_self_loop_active && !rg_self_loop_end_pending) begin
                     pmu.token_out.ack;
                     ChannelMessage ref_cm = unpack(pmu.token_out.dataout.Valid);
                     ref_cm.id = fromMaybe(ref_cm.id, my_id);
-                    rg_self_loop_token <= pack(ref_cm);
-                    rg_self_loop_active <= True;
-                    rg_self_loop_counter <= 0;
-                    if (`DEBUG_RMU != 0) $display("[%0t] RMU[%0d,%0d] SELF_LOOP: captured token_out, repeat=%0d", $time, x, y, rg_self_loop_repeat);
-                // A trailing Tag_EndToken is not a ref: replaying it rg_self_loop_repeat
-                // times would emit a burst of spurious stream ends. Pass it straight
-                // through, exactly like the no-self-loop path below.
-                end else if (has_ref_out) begin 
+                    if (channel_message_inner_stream_end(ref_cm)) begin
+                        // pmu.token_out's own conduit has now closed for
+                        // good. There is no Ref here to self-loop -- capturing
+                        // it would deadlock the self-loop forever, since
+                        // attach_inputs's replay only matches a captured
+                        // Tag_Ref, so a captured Tag_EndToken is silently
+                        // never replayed and rg_self_loop_active never clears
+                        // again -- but it also must NOT be forwarded to
+                        // output_fifos[i] the way the rg_self_loop_repeat==0
+                        // case below does: self-loop/repeat mode never
+                        // exposes the token_in/token_out conduit externally
+                        // at all (that round-trip elimination is the entire
+                        // point of the mode), so nothing external is waiting
+                        // on this port and a lone marker landing there with
+                        // no preceding traffic would be a protocol violation
+                        // for whatever (if anything) is wired to it. Consumed
+                        // internally instead.
+                        rg_ref_end_token_acked[1] <= True;
+                        // Self-loop/repeat mode substitutes for the external
+                        // Ref producer on token_in, so it must also
+                        // substitute for that producer's own closing signal
+                        // -- see rg_self_loop_end_pending's doc.
+                        rg_self_loop_end_pending <= True;
+                        if (`DEBUG_RMU != 0) $display("[%0t] RMU[%0d,%0d] ET: rg_ref_end_token_acked set True (self-loop), synthesizing token_in end", $time, x, y);
+                    end else begin
+                        rg_self_loop_token <= pack(ref_cm);
+                        rg_self_loop_active <= True;
+                        rg_self_loop_counter <= 0;
+                        if (`DEBUG_RMU != 0) $display("[%0t] RMU[%0d,%0d] SELF_LOOP: captured token_out, repeat=%0d", $time, x, y, rg_self_loop_repeat);
+                    end
+                end else if (has_ref_out && rg_self_loop_repeat == 0) begin
                     pmu.token_out.ack;
                     ChannelMessage ref_cm = unpack(pmu.token_out.dataout.Valid);
                     ref_cm.id = fromMaybe(ref_cm.id, my_id);
@@ -397,6 +444,7 @@ module mkMemoryUnit#(
                         rg_self_loop_repeat <= buff.repeat_cfg.count;
                     end
                     rg_self_loop_active <= False;
+                    rg_self_loop_end_pending <= False;
                     rg_self_loop_promotes <= buff.repeat_cfg.promotes;
 
                     if (buff.parallel matches tagged Valid .pc) begin
@@ -437,6 +485,7 @@ module mkMemoryUnit#(
             rg_ref_end_token_acked[0] <= True;
             rg_self_loop_repeat <= 0;
             rg_self_loop_active <= False;
+            rg_self_loop_end_pending <= False;
             rg_par_credit_active <= False;
             rg_par_credit_ref_ctr <= 0;
         end

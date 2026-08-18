@@ -51,19 +51,21 @@ module mkRMUSelfLoopStressTest(Empty);
         parallel: tagged Invalid, accum_reduces_t_st_level: False, token_promotes_t_st_level: False
     };
 
-    function ChannelMessage make_tile_msg(UInt#(32) idx, StopToken st, EndToken et);
+    function ChannelMessage make_tile_msg(UInt#(32) idx, StopToken st);
         Tile data = extend(pack(idx));
         return ChannelMessage {
-            body: tagged Tag_Data tuple4(tagged Tag_Tile data, st, et, 0),
+            body: tagged Tag_Data tuple3(tagged Tag_Tile data, st, 0),
             id: gid
         };
     endfunction
+
+    ChannelMessage end_msg = ChannelMessage { body: tagged Tag_EndToken, id: gid };
 
     Reg#(UInt#(32)) tile_count <- mkReg(0);
     Reg#(UInt#(32)) gen_idx <- mkReg(0);
     Reg#(Bool) done <- mkReg(False);
     Reg#(Bool) saw_et <- mkReg(False);
-    Reg#(UInt#(32)) et_tile_idx <- mkReg(0);
+    Reg#(UInt#(32)) et_after_tile_count <- mkReg(0);
     Reg#(UInt#(32)) extra_tiles <- mkReg(0);
     Reg#(UInt#(32)) wait_ctr <- mkReg(0);
     Reg#(UInt#(32)) token_out_count <- mkReg(0);
@@ -80,19 +82,19 @@ module mkRMUSelfLoopStressTest(Empty);
 
     rule drain_data (out_fifos[1].notEmpty && !done && bp_ctr == 0);
         out_fifos[1].deq;
-        tile_count <= tile_count + 1;
-
         ChannelMessage cm = unpack(out_fifos[1].first);
-        if (cm.body matches tagged Tag_Data {.d, .st, .et, .*}) begin
-            if (tile_count < 10 || tile_count >= expected_tiles - 2 || et != 0)
-                $display("[cycle %0d] DATA_OUT tile %0d  st=%0d  et=%0d",
-                         cycle_ctr, tile_count, st, et);
-            if (et != 0) begin
-                saw_et <= True;
-                et_tile_idx <= tile_count;
-            end
+        if (cm.body matches tagged Tag_Data {.d, .st, .*}) begin
+            tile_count <= tile_count + 1;
+            if (tile_count < 10 || tile_count >= expected_tiles - 2)
+                $display("[cycle %0d] DATA_OUT tile %0d  st=%0d",
+                         cycle_ctr, tile_count, st);
             if (tile_count >= expected_tiles)
                 extra_tiles <= extra_tiles + 1;
+        end else if (channel_message_inner_stream_end(cm)) begin
+            $display("[cycle %0d] DATA_OUT standalone end token, after %0d tiles",
+                     cycle_ctr, tile_count);
+            saw_et <= True;
+            et_after_tile_count <= tile_count;
         end
     endrule
 
@@ -119,7 +121,7 @@ module mkRMUSelfLoopStressTest(Empty);
                  valueOf(SELF_LOOP_REPEATS), valueOf(SELF_LOOP_REPEATS));
         $display("TILES_PER_SET = %0d", valueOf(TILES_PER_SET));
         $display("Expected output tiles: %0d", expected_tiles);
-        $display("Expected et=1 on tile: %0d (0-indexed)\n", expected_tiles - 1);
+        $display("Expected standalone end token after tile: %0d\n", expected_tiles);
 
         // Configure
         action
@@ -129,24 +131,27 @@ module mkRMUSelfLoopStressTest(Empty);
         $display("[cycle %0d] Configured", cycle_ctr);
 
         // Feed tiles rapidly: every tile has st=1 (triggers rank-1 EMIT)
-        // Last tile also gets et=1
         for (gen_idx <= 0; gen_idx < num_sets; gen_idx <= gen_idx + 1)
             action
-                Bool is_last = (gen_idx + 1 == num_sets);
                 StopToken st = 1;  // always at rank boundary
-                EndToken  et = is_last ? 1 : 0;
-                in_fifos[0].enq(pack(make_tile_msg(gen_idx, st, et)));
-                if (gen_idx < 4 || is_last)
-                    $display("[cycle %0d] FED tile %0d  st=%0d  et=%0d", cycle_ctr, gen_idx, st, et);
+                in_fifos[0].enq(pack(make_tile_msg(gen_idx, st)));
+                if (gen_idx < 4)
+                    $display("[cycle %0d] FED tile %0d  st=%0d", cycle_ctr, gen_idx, st);
             endaction
-        $display("[cycle %0d] Fed all %0d tiles", cycle_ctr, num_sets);
+        // Standalone end-of-stream marker, strictly after every real tile.
+        action
+            in_fifos[0].enq(pack(end_msg));
+            $display("[cycle %0d] FED standalone end token", cycle_ctr);
+        endaction
+        $display("[cycle %0d] Fed all %0d tiles + end token", cycle_ctr, num_sets);
 
-        // Wait for all expected tiles OR timeout
-        while (tile_count < expected_tiles && cycle_ctr < 200000)
+        // Wait for all expected tiles + the trailing end token, OR timeout.
+        while ((tile_count < expected_tiles || !saw_et) && cycle_ctr < 200000)
             noAction;
 
         // Wait 500 extra cycles to detect any extra tiles or leaked tokens
-        $display("[cycle %0d] Got %0d tiles, waiting 500 cycles for extras...", cycle_ctr, tile_count);
+        $display("[cycle %0d] Got %0d tiles (saw_et=%0d), waiting 500 cycles for extras...",
+                 cycle_ctr, tile_count, saw_et);
         for (wait_ctr <= 0; wait_ctr < 500; wait_ctr <= wait_ctr + 1)
             noAction;
 
@@ -159,7 +164,9 @@ module mkRMUSelfLoopStressTest(Empty);
             $display("Leaked token_outs:   %0d (expected 0)", token_out_count);
             $display("End token seen:      %0d", saw_et);
             if (saw_et)
-                $display("End token on tile:   %0d (expected %0d)", et_tile_idx, expected_tiles - 1);
+                $display("End token after tile: %0d (expected %0d)", et_after_tile_count, expected_tiles);
+            $display("all_outputs_end_token_dequeued: %0d (expected 1)",
+                     rmu.all_outputs_end_token_dequeued());
 
             Bool pass = True;
             if (tile_count < expected_tiles) begin
@@ -175,15 +182,20 @@ module mkRMUSelfLoopStressTest(Empty);
                 pass = False;
             end
             if (!saw_et) begin
-                $display("FAIL: never saw et=1 on data output");
+                $display("FAIL: never saw the standalone end token on data_out");
                 pass = False;
-            end else if (et_tile_idx != expected_tiles - 1) begin
-                $display("FAIL: et=1 on tile %0d, expected tile %0d",
-                         et_tile_idx, expected_tiles - 1);
+            end else if (et_after_tile_count != expected_tiles) begin
+                $display("FAIL: end token arrived after tile %0d, expected after tile %0d",
+                         et_after_tile_count, expected_tiles);
+                pass = False;
+            end
+            if (!rmu.all_outputs_end_token_dequeued()) begin
+                $display("FAIL: all_outputs_end_token_dequeued() is False");
                 pass = False;
             end
             if (pass)
-                $display("\nPASSED: exactly %0d tiles, et=1 on last, no leaked tokens", expected_tiles);
+                $display("\nPASSED: exactly %0d tiles, standalone end token after the last one, no leaked tokens, unit reports done",
+                          expected_tiles);
         endaction
     endseq);
 endmodule
