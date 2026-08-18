@@ -70,10 +70,12 @@ module mkPMUParallelL2BTest(Empty);
     function ChannelMessage make_tile(UInt#(32) idx, StopToken st);
         Tile data = extend(pack(idx));
         return ChannelMessage {
-            body: tagged Tag_Data tuple4(tagged Tag_Tile data, st, 0, 0),
+            body: tagged Tag_Data tuple3(tagged Tag_Tile data, st, 0),
             id: gid
         };
     endfunction
+
+    ChannelMessage end_msg = ChannelMessage { body: tagged Tag_EndToken, id: gid };
 
     // Input stop tokens: st=1 at end of each row, st=2 at very last tile
     function StopToken input_st(UInt#(32) i);
@@ -110,11 +112,13 @@ module mkPMUParallelL2BTest(Empty);
     Reg#(UInt#(32)) fail_count <- mkReg(0);
     Reg#(UInt#(32)) gen_idx <- mkReg(0);
     Reg#(Bool) done <- mkReg(False);
+    Reg#(Bool) saw_end <- mkReg(False);
+    Reg#(UInt#(32)) end_after_tile_count <- mkReg(0);
 
     rule drain_data (out_fifos[1].notEmpty && !done);
         out_fifos[1].deq;
         ChannelMessage cm = unpack(out_fifos[1].first);
-        if (cm.body matches tagged Tag_Data {.d, .st, .et, .*}
+        if (cm.body matches tagged Tag_Data {.d, .st, .*}
             &&& d matches tagged Tag_Tile .tile_data) begin
             UInt#(32) idx = unpack(truncate(pack(tile_data)));
             UInt#(32) exp_idx = expected_idx(tile_count);
@@ -129,6 +133,10 @@ module mkPMUParallelL2BTest(Empty);
                 fail_count <= fail_count + 1;
 
             tile_count <= tile_count + 1;
+        end else if (channel_message_inner_stream_end(cm)) begin
+            $display("[cc %0d] OUT: STANDALONE END TOKEN (after %0d tiles so far)", cycle_ctr, tile_count);
+            saw_end <= True;
+            end_after_tile_count <= tile_count;
         end
     endrule
 
@@ -161,7 +169,15 @@ module mkPMUParallelL2BTest(Empty);
             endaction
         $display("[cc %0d] Stored %0d tiles", cycle_ctr, valueOf(TOTAL_TILES));
 
+        // Standalone end-of-stream marker, strictly after every real tile.
+        action
+            in_fifos[0].enq(pack(end_msg));
+            $display("[cc %0d] Fed standalone end token", cycle_ctr);
+        endaction
+
         while (tile_count < fromInteger(valueOf(TOTAL_TILES)) && cycle_ctr < 10000)
+            noAction;
+        while (!saw_end && cycle_ctr < 10000)
             noAction;
 
         action
@@ -169,10 +185,16 @@ module mkPMUParallelL2BTest(Empty);
             $display("\n===== RESULTS =====");
             $display("Tiles received: %0d / %0d", tile_count, valueOf(TOTAL_TILES));
             $display("Failures:       %0d", fail_count);
-            if (tile_count >= fromInteger(valueOf(TOTAL_TILES)) && fail_count == 0)
+            $display("End token seen: %0d, after tile count %0d (expect %0d)",
+                     saw_end, end_after_tile_count, valueOf(TOTAL_TILES));
+            if (tile_count >= fromInteger(valueOf(TOTAL_TILES)) && fail_count == 0
+                && saw_end && end_after_tile_count == fromInteger(valueOf(TOTAL_TILES)))
                 $display("PASSED");
-            else if (tile_count < fromInteger(valueOf(TOTAL_TILES)))
+            else if (tile_count < fromInteger(valueOf(TOTAL_TILES)) || !saw_end)
                 $display("FAILED: timeout");
+            else if (end_after_tile_count != fromInteger(valueOf(TOTAL_TILES)))
+                $display("FAILED: end token arrived early, after only %0d of %0d tiles",
+                         end_after_tile_count, valueOf(TOTAL_TILES));
             else
                 $display("FAILED: %0d mismatches", fail_count);
         endaction
