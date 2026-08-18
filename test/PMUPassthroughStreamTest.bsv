@@ -65,45 +65,54 @@ module mkPMUPassthroughStreamTest(Test);
             endaction
             action endaction
             par
-                // Producer: push num_tiles data tiles; end token rides the last one.
-                while (gen_ctr < num_tiles)
-                    seq
-                        action
-                            Tile data = extend(pack(gen_ctr));
-                            Bool last = (gen_ctr + 1 == num_tiles);
-                            StopToken st = last ? 1 : 0;
-                            EndToken endt = last ? 1 : 0;
-                            let x = tuple4(tagged Tag_Tile data, st, endt, 0);
-                            fifos_in[0].enq(pack(ChannelMessage { body: tagged Tag_Inner x,
-                                id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }}));
-                            gen_ctr <= gen_ctr + 1;
-                            $display("[%0t] generated tile %0d (last=%0d)", $time, gen_ctr, last);
-                        endaction
-                    endseq
-                // Consumer: expect exactly num_tiles tiles out, in order, end on last.
-                while (recv_ctr < num_tiles)
+                // Producer: push num_tiles data tiles, then the standalone end token
+                // as its own trailing beat.
+                seq
+                    while (gen_ctr < num_tiles)
+                        seq
+                            action
+                                Tile data = extend(pack(gen_ctr));
+                                Bool last = (gen_ctr + 1 == num_tiles);
+                                StopToken st = last ? 1 : 0;
+                                let x = tuple3(tagged Tag_Tile data, st, 0);
+                                fifos_in[0].enq(pack(ChannelMessage { body: tagged Tag_Inner x,
+                                    id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }}));
+                                gen_ctr <= gen_ctr + 1;
+                                $display("[%0t] generated tile %0d (last=%0d)", $time, gen_ctr, last);
+                            endaction
+                        endseq
+                    action
+                        fifos_in[0].enq(pack(ChannelMessage { body: tagged Tag_EndToken,
+                            id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }}));
+                        $display("[%0t] generated trailing END TOKEN", $time);
+                    endaction
+                endseq
+                // Consumer: expect num_tiles tiles in order, then a standalone end
+                // token as the final beat -- never before the last tile.
+                while (!saw_end)
                     seq
                         action
                             ChannelMessage tk = unpack(fifos_out[0].first);
                             fifos_out[0].deq;
-                            let {data, st, endt, tst} = tk.body.Tag_Inner;
-                            Tile got = data.Tag_Tile;
-                            if (got != extend(pack(recv_ctr))) begin
-                                $display("FAIL: out-of-order tile: got %0d expected %0d", got, recv_ctr);
-                                $finish(1);
+                            if (tk.body matches tagged Tag_EndToken) begin
+                                if (recv_ctr != num_tiles) begin
+                                    $display("FAIL: premature end token after %0d of %0d tiles",
+                                             recv_ctr, num_tiles);
+                                    $finish(1);
+                                end
+                                saw_end <= True;
+                                $display("[%0t] received trailing END TOKEN after %0d tiles",
+                                         $time, recv_ctr);
+                            end else begin
+                                let {data, st, tst} = tk.body.Tag_Inner;
+                                Tile got = data.Tag_Tile;
+                                if (got != extend(pack(recv_ctr))) begin
+                                    $display("FAIL: out-of-order tile: got %0d expected %0d", got, recv_ctr);
+                                    $finish(1);
+                                end
+                                recv_ctr <= recv_ctr + 1;
+                                $display("[%0t] received tile %0d", $time, got);
                             end
-                            Bool last = (recv_ctr + 1 == num_tiles);
-                            if (last && endt != 1) begin
-                                $display("FAIL: missing end token on final tile");
-                                $finish(1);
-                            end
-                            if (!last && endt == 1) begin
-                                $display("FAIL: premature end token at tile %0d", recv_ctr);
-                                $finish(1);
-                            end
-                            if (endt == 1) saw_end <= True;
-                            recv_ctr <= recv_ctr + 1;
-                            $display("[%0t] received tile %0d et=%0d", $time, got, endt);
                         endaction
                     endseq
             endpar

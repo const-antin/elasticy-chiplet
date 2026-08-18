@@ -89,6 +89,22 @@ module mkMemoryUnit#(
     Reg#(UInt#(32)) storage_limit <- mkConfigReg(0);
     Reg#(StopToken) rank <- mkReg(0);
     Reg#(Maybe#(StopToken)) rg_accum_rank <- mkReg(tagged Invalid);
+    // Release-on-end-token counts its single chunk once, whether it was closed by a
+    // max-rank stop token, by the trailing end token, or by both. Rearms per stream
+    // when the chunk is released, so back-to-back streams each get counted.
+    // Pulsed rather than written directly: dequeue_data_tile (set) and
+    // dequeue_and_pass (clear) are conflict_free and must share no state.
+    Reg#(Bool) rg_release_counted <- mkConfigReg(False);
+    PulseWire pw_release_counted_set <- mkPulseWire;
+    PulseWire pw_release_counted_clr <- mkPulseWire;
+
+    (* fire_when_enabled, no_implicit_conditions *)
+    rule canon_release_counted;
+        if (pw_release_counted_clr)
+            rg_release_counted <= False;
+        else if (pw_release_counted_set)
+            rg_release_counted <= True;
+    endrule
     Reg#(Bool) rg_data_end_token_acked[2] <- mkCReg(2, True);
     Reg#(Bool) rg_ref_end_token_acked[2] <- mkCReg(2, True);
 
@@ -110,7 +126,7 @@ module mkMemoryUnit#(
     endrule
 
     function Bool isMyTile(ChannelMessage cm);
-        if (cm.body matches tagged Tag_Inner {.d, .st, .et, .*}
+        if (cm.body matches tagged Tag_Inner {.d, .st, .*}
             &&& isValid(my_id)
             &&& cm.id.sid == fromMaybe(?, my_id).sid
             &&& d matches tagged Tag_Tile .t)
@@ -120,10 +136,24 @@ module mkMemoryUnit#(
     endfunction
 
     function Bool isMyRef(ChannelMessage cm);
-        if (cm.body matches tagged Tag_Inner {.d, .st, .et, .*}
+        if (cm.body matches tagged Tag_Inner {.d, .st, .*}
             &&& isValid(my_id)
             &&& cm.id.sid == fromMaybe(?, my_id).sid
             &&& d matches tagged Tag_Ref .r)
+            return True;
+        else
+            return False;
+    endfunction
+
+    // The end token is now a standalone Tag_EndToken message trailing the last
+    // element. It carries no inner Data, so it cannot say whether it belongs to the
+    // tile stream or the ref stream -- only the port it arrived on can. Without this
+    // the ET matches neither isMyTile nor isMyRef, falls into the passthrough arm of
+    // dequeue_and_pass, and is forwarded straight out without ever reaching the PMU.
+    function Bool isMyEndToken(ChannelMessage cm);
+        if (cm.body matches tagged Tag_EndToken
+            &&& isValid(my_id)
+            &&& cm.id.sid == fromMaybe(?, my_id).sid)
             return True;
         else
             return False;
@@ -137,26 +167,32 @@ module mkMemoryUnit#(
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
             let is_for_ref_in = configured == CONFIGURED && (fromInteger(i) == rg_token_in_idx &&& input_fifos[i].notEmpty &&& isMyRef(unpack(input_fifos[i].first)));
             let is_for_tile_in = configured == CONFIGURED && (fromInteger(i) == rg_data_in_idx &&& input_fifos[i].notEmpty &&& isMyTile(unpack(input_fifos[i].first)));
+            // Standalone end tokens are classified by PORT, not by body.
+            let is_for_ref_et = configured == CONFIGURED && (fromInteger(i) == rg_token_in_idx &&& input_fifos[i].notEmpty &&& isMyEndToken(unpack(input_fifos[i].first)));
+            let is_for_tile_et = configured == CONFIGURED && (fromInteger(i) == rg_data_in_idx &&& input_fifos[i].notEmpty &&& isMyEndToken(unpack(input_fifos[i].first)));
 
             let has_ref_out = (fromInteger(i) == rg_token_out_idx &&& output_fifos[i].notFull);
             let has_tile_out = (fromInteger(i) == rg_data_out_idx &&& output_fifos[i].notFull);
 
             if (rg_self_loop_active && configured == CONFIGURED && fromInteger(i) == rg_token_in_idx) begin
                 ChannelMessage cm = unpack(rg_self_loop_token);
-                if (cm.body matches tagged Tag_Inner {.inner_data, .st, .et, .t_st}
+                if (cm.body matches tagged Tag_Inner {.inner_data, .st, .t_st}
                     &&& inner_data matches tagged Tag_Ref {.addr, .old_dealloc}) begin
                     Bool is_last = (rg_self_loop_counter == rg_self_loop_repeat - 1);
                     Data new_data = tagged Tag_Ref tuple2(addr, is_last);
                     StopToken new_st = is_last ? (rg_self_loop_promotes ? st + 1 : st) : 0;
-                    EndToken new_et = is_last ? et : 0;
                     ChannelMessage new_cm = ChannelMessage {
-                        body: tagged Tag_Inner tuple4(new_data, new_st, new_et, t_st),
+                        body: tagged Tag_Inner tuple3(new_data, new_st, t_st),
                         id: cm.id
                     };
                     pmu.token_in.datain(pack(new_cm));
                 end
-            end else if (is_for_ref_in) begin 
+            end else if (is_for_ref_in || is_for_ref_et) begin 
                 pmu.token_in.datain(input_fifos[i].first);
+            end else if (is_for_tile_et) begin
+                // Not gated on the storage limit: the end token stores nothing, and
+                // holding it back would strand the chunk it is supposed to close.
+                pmu.data_in.datain(input_fifos[i].first);
             end else if (is_for_tile_in && rank_count_r <= unpack(zeroExtend(pack(storage_limit)))) begin 
                 pmu.data_in.datain(input_fifos[i].first);
             end
@@ -175,16 +211,34 @@ module mkMemoryUnit#(
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
             if (fromInteger(i) == rg_data_in_idx
                 && input_fifos[i].notEmpty
-                && isMyTile(unpack(input_fifos[i].first))) begin
+                && (isMyTile(unpack(input_fifos[i].first))
+                    || isMyEndToken(unpack(input_fifos[i].first)))) begin
                 ChannelMessage cm = unpack(input_fifos[i].first);
-                // Chunk boundary for storage accounting: st >= rank normally,
-                // or the stream end token for a blocking (sentinel-rank,
-                // release-on-end-token) bufferize whose single chunk closes
-                // only there.
-                if (cm.body matches tagged Tag_Inner {.inner_data, .st, .end_token, .*}
-                    &&& (isReleaseOnEndTokenRank(rank) ? unpack(end_token) : (st >= rank))) begin
+                // Chunk boundary for storage accounting. Normally st >= rank. A
+                // blocking (sentinel-rank, release-on-end-token) bufferize is one
+                // single chunk that closes on EITHER trigger -- and since its rank
+                // IS maxBound, "st >= rank" is exactly the max-rank stop token arm,
+                // so the two arms are just OR'd. rg_release_counted keeps a stream
+                // that carries both signals from being counted twice.
+                Bool is_et = isMyEndToken(cm);
+                Bool boundary = False;
+                StopToken cm_st = 0;
+                if (cm.body matches tagged Tag_Inner {.inner_data, .st, .*}) begin
+                    cm_st = st;
+                    boundary = (st >= rank);
+                end
+                if (isReleaseOnEndTokenRank(rank)) begin
+                    boundary = (boundary || is_et) && !rg_release_counted;
+                    if (boundary)
+                        pw_release_counted_set.send();
+                end else if (is_et) begin
+                    // Rank-based modes already counted their final chunk on the last
+                    // tile; the trailing end token closes nothing extra.
+                    boundary = False;
+                end
+                if (boundary) begin
                     Bool is_accum_fill = False;
-                    if (rg_accum_rank matches tagged Valid .ar &&& st <= ar)
+                    if (rg_accum_rank matches tagged Valid .ar &&& cm_st <= ar)
                         is_accum_fill = True;
                     if (!is_accum_fill)
                         pw_rank_inc.send();
@@ -198,7 +252,9 @@ module mkMemoryUnit#(
         Bool dec_rank = False;
 
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
-            let is_for_ref_in = configured == CONFIGURED && (fromInteger(i) == rg_token_in_idx &&& input_fifos[i].notEmpty &&& isMyRef(unpack(input_fifos[i].first)));
+            let is_for_ref_in = configured == CONFIGURED && (fromInteger(i) == rg_token_in_idx &&& input_fifos[i].notEmpty
+                                 &&& (isMyRef(unpack(input_fifos[i].first))
+                                      || isMyEndToken(unpack(input_fifos[i].first))));
             Bool is_data_in_port = configured == CONFIGURED && (fromInteger(i) == rg_data_in_idx);
 
             let has_ref_out = (fromInteger(i) == rg_token_out_idx &&& output_fifos[i].notFull &&& isValid(pmu.token_out.dataout));
@@ -212,32 +268,32 @@ module mkMemoryUnit#(
                     if (rg_self_loop_counter == rg_self_loop_repeat - 1) begin
                         rg_self_loop_active <= False;
                         ChannelMessage orig_cm = unpack(rg_self_loop_token);
-                        if (orig_cm.body matches tagged Tag_Inner {.inner_data, .st, .et, .*}
+                        if (orig_cm.body matches tagged Tag_Inner {.inner_data, .st, .*}
                             &&& inner_data matches tagged Tag_Ref {.r, .deallocate} &&& deallocate)
                             dec_rank = True;
                     end
                     rg_self_loop_counter <= rg_self_loop_counter + 1;
                 end else if (is_for_ref_in && pmu.token_in.accept) begin 
                     ChannelMessage cm = unpack(input_fifos[i].first);
-                    if (cm.body matches tagged Tag_Inner {.inner_data, .st, .end_token, .*} &&& inner_data matches tagged Tag_Ref {.r, .deallocate} &&& deallocate) begin 
+                    if (cm.body matches tagged Tag_Inner {.inner_data, .st, .*} &&& inner_data matches tagged Tag_Ref {.r, .deallocate} &&& deallocate) begin 
                         dec_rank = True;
                     end 
                     input_fifos[i].deq;
                 end 
                 
-                if (has_ref_out && rg_self_loop_repeat > 0 && !rg_self_loop_active) begin
+                if (has_ref_out && rg_self_loop_repeat > 0 && !rg_self_loop_active
+                    && !channel_message_stream_end(unpack(pmu.token_out.dataout.Valid))) begin
                     pmu.token_out.ack;
                     ChannelMessage ref_cm = unpack(pmu.token_out.dataout.Valid);
                     ref_cm.id = fromMaybe(ref_cm.id, my_id);
-                    if (channel_message_inner_stream_end(ref_cm)) begin
-                        rg_ref_end_token_acked[1] <= True;
-                        if (`DEBUG_RMU != 0) $display("[%0t] RMU[%0d,%0d] ET: rg_ref_end_token_acked set True (self-loop)", $time, x, y);
-                    end
                     rg_self_loop_token <= pack(ref_cm);
                     rg_self_loop_active <= True;
                     rg_self_loop_counter <= 0;
                     if (`DEBUG_RMU != 0) $display("[%0t] RMU[%0d,%0d] SELF_LOOP: captured token_out, repeat=%0d", $time, x, y, rg_self_loop_repeat);
-                end else if (has_ref_out && rg_self_loop_repeat == 0) begin 
+                // A trailing Tag_EndToken is not a ref: replaying it rg_self_loop_repeat
+                // times would emit a burst of spurious stream ends. Pass it straight
+                // through, exactly like the no-self-loop path below.
+                end else if (has_ref_out) begin 
                     pmu.token_out.ack;
                     ChannelMessage ref_cm = unpack(pmu.token_out.dataout.Valid);
                     ref_cm.id = fromMaybe(ref_cm.id, my_id);
@@ -265,8 +321,12 @@ module mkMemoryUnit#(
             end
         end
 
-        if (dec_rank)
+        if (dec_rank) begin
             pw_rank_dec.send();
+            // Chunk released: rearm the release-on-end-token one-shot for the next
+            // stream through this unit.
+            pw_release_counted_clr.send();
+        end
     endrule
 
     // ================================================================
@@ -303,6 +363,7 @@ module mkMemoryUnit#(
                     rg_self_loop_promotes <= buff.repeat_cfg.promotes;
 
                     pw_rank_reset.send();
+                    pw_release_counted_clr.send();
                     configured <= CONFIGURED;
                     rg_data_end_token_acked[0] <= False;
                     // A passthrough bufferize is a data-only self-draining FIFO: the
@@ -316,6 +377,7 @@ module mkMemoryUnit#(
             endcase
         end else begin
             configured <= NOT_SELECTED;
+            pw_release_counted_clr.send();
             rg_data_end_token_acked[0] <= True;
             rg_ref_end_token_acked[0] <= True;
             rg_self_loop_repeat <= 0;

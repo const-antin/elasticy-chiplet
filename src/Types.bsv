@@ -161,15 +161,13 @@ typedef struct {
 } ReconfigFragment deriving (Bits, FShow, Eq);
 
 typedef union tagged {
-  Tuple4#(Data, StopToken, EndToken, TileSt)        Tag_Data;
-  Instruction_Ptr                                   Tag_Instruction;
-  StreamID                                          Tag_Unblock;
-  Tuple4#(Data, StopToken, EndToken, TileSt) Tag_Inner;
+  Tuple3#(Data, StopToken, TileSt)                  Tag_Data;
+  Tuple3#(Data, StopToken, TileSt)                  Tag_Inner;
   ChannelMessageRequestType                         Tag_Request;
   ChannelMessageRequestType                         Tag_Terminate;
   ChannelMessageResponseType                        Tag_Response;
-  void                                              Tag_Divider;
   ReconfigFragment                                  Tag_Reconfig_Fragment;
+  void Tag_EndToken;
 } ChannelMessageBody deriving (Bits, FShow, Eq);
 
 typedef struct {
@@ -223,11 +221,21 @@ function Vector#(MaxReconfigFragments, ChannelMessage)
     return frags;
 endfunction
 
-function Bool channel_message_inner_stream_end(ChannelMessage m);
-    if (m.body matches tagged Tag_Inner .t &&& tpl_3(t) == 1)
+// End of stream is signalled by a standalone Tag_EndToken message that arrives
+// AFTER the last data element (it used to ride as an EndToken field on the last
+// Tag_Data/Tag_Inner beat). Single definition shared by the handshake units so
+// the three copies of this predicate cannot drift apart again.
+function Bool channel_message_stream_end(ChannelMessage m);
+    if (m.body matches tagged Tag_EndToken)
         return True;
     else
         return False;
+endfunction
+
+// Retained name for existing call sites; the tag is channel-agnostic now, so
+// this is just an alias for channel_message_stream_end.
+function Bool channel_message_inner_stream_end(ChannelMessage m);
+    return channel_message_stream_end(m);
 endfunction
 
 function Bool maybe_channel_inner_stream_end(Maybe#(ChannelMessage) mo);
