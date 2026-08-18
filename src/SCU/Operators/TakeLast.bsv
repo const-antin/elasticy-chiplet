@@ -64,13 +64,17 @@ module mkTakeLast#(
     PulseWire output_enqueued <- mkPulseWire;
     PulseWire dropped_this_cycle <- mkPulseWire;
     PulseWire bare_end_this_cycle <- mkPulseWire;
-    Wire#(GlobalPortID) w_pending_end_id <- mkDWire(unpack(0));
     // Phase 2: the buffered final tile (if any) has been flushed; now hold
     // a standalone Tag_EndToken stable on the output every cycle until
     // it's genuinely acked (output_message is a DWire and would otherwise
     // drop the token under backpressure). rg_end_done then stops it from
     // being re-offered a second time afterward.
-    Reg#(Bool) rg_ending <- mkReg(False);
+    //
+    // A CReg because two places legitimately start this phase in different
+    // cycles: `compute` when the end arrives with nothing held (port 1), and
+    // ack() when the flushed final tile is taken (port 2). Port 0 is
+    // set_new_config's reset.
+    Reg#(Bool) rg_ending[3] <- mkCReg(3, False);
     Reg#(Bool) rg_end_done <- mkReg(False);
     Reg#(GlobalPortID) rg_final_id <- mkRegU;
     Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, True);
@@ -97,56 +101,61 @@ module mkTakeLast#(
         end
     endrule
 
-    rule compute if (!reconfiguring &&& configured == CONFIGURED &&& !rg_ending);
-        if (input_message.body matches tagged Tag_Data .data_tuple) begin
-            let st = tpl_2(data_tuple);
+    // Both message kinds are dispatched inside ONE rule on purpose. Split
+    // across two rules they end up with identical predicates -- the tag test
+    // sits in the rule BODY, so it never reaches the predicate, and both
+    // rules read the same `input_message` wire and write the same
+    // `next_held`/`output_message`. bsc then resolves the conflict by having
+    // the data rule block the end-token rule outright, which silently kills
+    // the entire end-of-stream path (the schedule dump says as much:
+    // "Blocking rules: compute"). Mirrors Select's single-`compute` shape.
+    rule compute if (!reconfiguring &&& configured == CONFIGURED &&& !rg_ending[1]);
+        case (input_message.body) matches
+            tagged Tag_Data .data_tuple: begin
+                let st = tpl_2(data_tuple);
 
-            Bool emit_held = False;
-            ChannelMessage held_msg = unpack(0);
-            if (held[1] matches tagged Valid .hbits) begin
-                held_msg = unpack(hbits);
-                if (held_msg.body matches tagged Tag_Data .held_tuple) begin
-                    emit_held = tpl_2(held_tuple) > st;
+                Bool emit_held = False;
+                ChannelMessage held_msg = unpack(0);
+                if (held[1] matches tagged Valid .hbits) begin
+                    held_msg = unpack(hbits);
+                    if (held_msg.body matches tagged Tag_Data .held_tuple) begin
+                        emit_held = tpl_2(held_tuple) > st;
+                    end
+                end
+
+                if (emit_held) begin
+                    // The held tile closed an interior invocation: emit it
+                    // and hold the arriving tile in its place.
+                    output_message <= tagged Valid held_msg;
+                    next_held.wset(tagged Valid pack(input_message));
+                end else begin
+                    // Interior-or-final verdict pending: hold it, consume
+                    // input.
+                    next_held.wset(tagged Valid pack(input_message));
+                    dropped_this_cycle.send();
                 end
             end
-
-            if (emit_held) begin
-                // The held tile closed an interior invocation: emit it and
-                // hold the arriving tile in its place.
-                output_message <= tagged Valid held_msg;
-                next_held.wset(tagged Valid pack(input_message));
-            end else begin
-                // Interior-or-final verdict pending: hold it, consume input.
-                next_held.wset(tagged Valid pack(input_message));
-                dropped_this_cycle.send();
+            tagged Tag_EndToken: begin
+                rg_final_id <= input_message.id;
+                if (held[1] matches tagged Valid .hbits) begin
+                    // The globally-final tile: no successor will ever judge
+                    // it, so the stream end itself releases it. ack() then
+                    // starts the terminal-token phase.
+                    output_message <= tagged Valid unpack(hbits);
+                    next_held.wset(tagged Invalid);
+                    flush_this_cycle.send();
+                end else begin
+                    // Nothing held (empty stream, or the last tile already
+                    // went out as an interior close): no data to flush, go
+                    // straight to the end-broadcast phase.
+                    rg_ending[1] <= True;
+                    bare_end_this_cycle.send();
+                end
             end
-        end
+        endcase
     endrule
 
-    rule emit_on_end_token if (!reconfiguring &&& configured == CONFIGURED &&& !rg_ending);
-        if (input_message.body matches tagged Tag_EndToken) begin
-            w_pending_end_id <= input_message.id;
-            if (held[1] matches tagged Valid .hbits) begin
-                // The globally-final tile: no successor will ever judge it,
-                // so the stream end itself releases it.
-                output_message <= tagged Valid unpack(hbits);
-                next_held.wset(tagged Invalid);
-                flush_this_cycle.send();
-            end else begin
-                // Nothing held (empty stream, or the last tile already went
-                // out as an interior close): no data to flush, go straight
-                // to the end-broadcast phase.
-                bare_end_this_cycle.send();
-            end
-        end
-    endrule
-
-    rule handle_bare_end if (!reconfiguring &&& configured == CONFIGURED &&& !rg_ending &&& bare_end_this_cycle);
-        rg_ending <= True;
-        rg_final_id <= w_pending_end_id;
-    endrule
-
-    rule emit_final_end_token if (!reconfiguring &&& configured == CONFIGURED &&& rg_ending &&& !rg_end_done);
+    rule emit_final_end_token if (!reconfiguring &&& configured == CONFIGURED &&& rg_ending[1] &&& !rg_end_done);
         output_message <= tagged Valid ChannelMessage {
             body: tagged Tag_EndToken,
             id: rg_final_id
@@ -168,13 +177,13 @@ module mkTakeLast#(
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_TakeLast .x) begin
             configured <= CONFIGURED;
             held[0] <= tagged Invalid;
-            rg_ending <= False;
+            rg_ending[0] <= False;
             rg_end_done <= False;
             rg_outputs_end_token_acked[0] <= False;
         end else begin
             configured <= NOT_SELECTED;
             held[0] <= tagged Invalid;
-            rg_ending <= False;
+            rg_ending[0] <= False;
             rg_end_done <= False;
             rg_outputs_end_token_acked[0] <= True;
         end
@@ -187,10 +196,10 @@ module mkTakeLast#(
                 // This ack is for the end-token-driven flush of the final
                 // data tile -- move on to broadcasting the standalone
                 // terminal Tag_EndToken. Interior per-invocation emissions
-                // land here too but must not start that phase.
-                rg_ending <= True;
-                rg_final_id <= w_pending_end_id;
-            end else if (rg_ending &&& maybe_channel_inner_stream_end(output_message)) begin
+                // land here too but must not start that phase. `rg_final_id`
+                // was already latched by `compute` from the end message.
+                rg_ending[2] <= True;
+            end else if (rg_ending[2] &&& maybe_channel_inner_stream_end(output_message)) begin
                 rg_end_done <= True;
                 rg_outputs_end_token_acked[1] <= True;
             end
