@@ -85,15 +85,21 @@ module mkScanLoopIntegrationTest (Test);
 
     Scalar init_data = 100;
 
-    function ChannelMessageBits mkMsg(Tile v, StopToken st, EndToken et, TileSt t_st);
+    function ChannelMessageBits mkMsg(Tile v, StopToken st, TileSt t_st);
         return pack(ChannelMessage {
-            body: tagged Tag_Data tuple4(tagged Tag_Tile v, st, et, t_st),
+            body: tagged Tag_Data tuple3(tagged Tag_Tile v, st, t_st),
             id: default_id
         });
     endfunction
 
-    // Select's own trigger: a single invocation here, so exactly one
-    // tile, et=1 (it's also the last/only one).
+    // The stream end is its own message now, enqueued after the last real
+    // tile of a stream rather than stamped onto it.
+    function ChannelMessageBits mkEnd();
+        return pack(ChannelMessage { body: tagged Tag_EndToken, id: default_id });
+    endfunction
+
+    // Select's own trigger: a single invocation here, so exactly one real
+    // tile, followed by the trigger stream's own end token.
     FIFOF#(ChannelMessageBits) trigger_fifo <- mkSizedFIFOF(4);
     rule w_trigger if (trigger_fifo.notEmpty);
         select_node.recv_trigger.datain(trigger_fifo.first);
@@ -139,23 +145,40 @@ module mkScanLoopIntegrationTest (Test);
         bc_next.send[1].ack();
     endrule
 
-    function Tuple3#(Data, StopToken, EndToken) extractMsg(ChannelMessageBits bits);
+    function Tuple2#(Data, StopToken) extractMsg(ChannelMessageBits bits);
         ChannelMessage cm = unpack(bits);
         case (cm.body) matches
-            tagged Tag_Data {.d, .st, .et, .*}: return tuple3(d, st, et);
-            default: return tuple3(?, ?, ?);
+            tagged Tag_Data {.d, .st, .*}: return tuple2(d, st);
+            default: return tuple2(?, ?);
         endcase
     endfunction
 
-    function Action checkOutput(FIFOF#(ChannelMessageBits) fifo, StopToken expected_st, EndToken expected_et, String label);
+    function Action checkOutput(FIFOF#(ChannelMessageBits) fifo, StopToken expected_st, String label);
         action
-            let {d, st, et} = extractMsg(fifo.first);
-            if (st != expected_st || et != expected_et) begin
-                $display("ERROR [%s]: expected st=%d et=%d, got: ", label, expected_st, expected_et, fshow(st), fshow(et));
+            ChannelMessage cm = unpack(fifo.first);
+            let {d, st} = extractMsg(fifo.first);
+            if (cm.body matches tagged Tag_EndToken) begin
+                $display("ERROR [%s]: expected a data tile with st=%d, got the stream's end token", label, expected_st);
+                test_failure();
+            end else if (st != expected_st) begin
+                $display("ERROR [%s]: expected st=%d, got: ", label, expected_st, fshow(st));
                 test_failure();
             end
             if (!(d matches tagged Tag_Tile .* ? True : False)) begin
                 $display("ERROR [%s]: output was not Tag_Tile: ", label, fshow(d));
+                test_failure();
+            end
+            fifo.deq();
+        endaction
+    endfunction
+
+    // Replaces the old "et=1 on the last real tile" assertion: the end is
+    // now a standalone message that must arrive AFTER all the real ones.
+    function Action checkEnd(FIFOF#(ChannelMessageBits) fifo, String label);
+        action
+            ChannelMessage cm = unpack(fifo.first);
+            if (!(cm.body matches tagged Tag_EndToken ? True : False)) begin
+                $display("ERROR [%s]: expected the stream's trailing end token, got: ", label, fshow(cm.body));
                 test_failure();
             end
             fifo.deq();
@@ -187,39 +210,43 @@ module mkScanLoopIntegrationTest (Test);
             });
         endaction
 
-        // One trigger, et=1 (this is also the only/last invocation), and
-        // this invocation's own real trip count.
-        action trigger_fifo.enq(mkMsg(0, 0, 1, 0)); ctr_max_fifo.enq(mkMsg(resize(pack(tc)), 0, 0, 0)); endaction
+        // One trigger tile (this is also the only/last invocation) plus
+        // this invocation's own real trip count, then each of those two
+        // streams' own trailing end token -- ctr_max included, since
+        // mkAR_Const ends its burst the same way a real producer would.
+        action trigger_fifo.enq(mkMsg(0, 0, 0)); ctr_max_fifo.enq(mkMsg(resize(pack(tc)), 0, 0)); endaction
+        action trigger_fifo.enq(mkEnd()); ctr_max_fifo.enq(mkEnd()); endaction
 
-        // The real operand stream for the fold: tc plain tiles, et=1 on
-        // the last one so `next`'s own et is correct.
-        action input2_fifo.enq(mkMsg(0, 1, 0, 0)); endaction
-        action input2_fifo.enq(mkMsg(0, 1, 0, 0)); endaction
-        action input2_fifo.enq(mkMsg(0, 1, 0, 0)); endaction
-        action input2_fifo.enq(mkMsg(0, 1, 1, 0)); endaction
+        // The real operand stream for the fold: tc plain tiles, then its
+        // own end token so `next` terminates too.
+        action input2_fifo.enq(mkMsg(0, 1, 0)); endaction
+        action input2_fifo.enq(mkMsg(0, 1, 0)); endaction
+        action input2_fifo.enq(mkMsg(0, 1, 0)); endaction
+        action input2_fifo.enq(mkMsg(0, 1, 0)); endaction
+        action input2_fifo.enq(mkEnd()); endaction
 
         delay(80);
 
         // `prior` (tc=4 elements, always fully exposed -- no Filter):
         // prior[0] is Select's own config-baked init (st=0); prior[1..3]
-        // are the fold results fed back, verbatim. prior[3]'s et=1
-        // DIRECTLY (no correction node needed): Select captured the
-        // trigger's et=1 at step 0 and applies it to its own real last
-        // step (ctr_max-1=3), which has a real pairing -- no phantom
-        // index.
-        checkOutput(output_prior_fifo, 0, 0, "prior[0] (init)");
-        checkOutput(output_prior_fifo, 1, 0, "prior[1]");
-        checkOutput(output_prior_fifo, 1, 0, "prior[2]");
-        checkOutput(output_prior_fifo, 1, 1, "prior[3] (real end, from the trigger's captured et)");
+        // are the fold results fed back, verbatim. The stream's end then
+        // arrives as its own message, emitted only once Select has seen
+        // its trigger stream end AND every context has drained.
+        checkOutput(output_prior_fifo, 0, "prior[0] (init)");
+        checkOutput(output_prior_fifo, 1, "prior[1]");
+        checkOutput(output_prior_fifo, 1, "prior[2]");
+        checkOutput(output_prior_fifo, 1, "prior[3]");
+        checkEnd(output_prior_fifo, "prior end token");
 
         // `next` (tc=4 elements): next[j] = fold(prior[j], input2[j]),
         // tapped directly from BinaryMap's own output regardless of
-        // whether Select itself still wants it as feedback. next[3]'s
-        // et=1 because input2[3]'s own et=1 (tokens_from_input_1).
-        checkOutput(output_next_fifo, 1, 0, "next[0]");
-        checkOutput(output_next_fifo, 1, 0, "next[1]");
-        checkOutput(output_next_fifo, 1, 0, "next[2]");
-        checkOutput(output_next_fifo, 1, 1, "next[3] (real end, from input2's own et)");
+        // whether Select itself still wants it as feedback. BinaryMap
+        // emits its own end token once BOTH its inputs have ended.
+        checkOutput(output_next_fifo, 1, "next[0]");
+        checkOutput(output_next_fifo, 1, "next[1]");
+        checkOutput(output_next_fifo, 1, "next[2]");
+        checkOutput(output_next_fifo, 1, "next[3]");
+        checkEnd(output_next_fifo, "next end token");
 
         action
             if (output_prior_fifo.notEmpty || output_next_fifo.notEmpty) begin
@@ -266,11 +293,12 @@ endmodule
 // simply deliver a fresh (trigger, ctr_max) pair per invocation, exactly
 // like this test does.
 //
-// Only the very last invocation's trigger carries end_token=1, so only
-// that invocation's real last `prior` step ever carries a real
-// end_token. `next`'s own end_token instead rides on `input2`'s real
-// stream end -- one plain real operand tile per real Select step across
-// BOTH invocations, with only the very last tile end_token=1.
+// Neither trigger says whether it is the last one: the trigger stream
+// simply ends, with its own standalone end token, after both have been
+// delivered. `prior`'s end is Select's own terminal token; `next`'s is
+// BinaryMap's, emitted once both of its inputs have ended -- one plain
+// real operand tile per real Select step across BOTH invocations,
+// followed by `input2`'s own end.
 module mkScanLoopMultiInvocationTest (Test);
     UInt#(16) tc1 = 4; // invocation 1's trip count
     UInt#(16) tc2 = 2; // invocation 2's trip count -- deliberately DIFFERENT
@@ -285,11 +313,15 @@ module mkScanLoopMultiInvocationTest (Test);
 
     Scalar init_data = 100;
 
-    function ChannelMessageBits mkMsg(Tile v, StopToken st, EndToken et, TileSt t_st);
+    function ChannelMessageBits mkMsg(Tile v, StopToken st, TileSt t_st);
         return pack(ChannelMessage {
-            body: tagged Tag_Data tuple4(tagged Tag_Tile v, st, et, t_st),
+            body: tagged Tag_Data tuple3(tagged Tag_Tile v, st, t_st),
             id: default_id
         });
+    endfunction
+
+    function ChannelMessageBits mkEnd();
+        return pack(ChannelMessage { body: tagged Tag_EndToken, id: default_id });
     endfunction
 
     FIFOF#(ChannelMessageBits) trigger_fifo <- mkSizedFIFOF(4);
@@ -334,19 +366,34 @@ module mkScanLoopMultiInvocationTest (Test);
         bc_next.send[1].ack();
     endrule
 
-    function Tuple3#(Data, StopToken, EndToken) extractMsg(ChannelMessageBits bits);
+    function Tuple2#(Data, StopToken) extractMsg(ChannelMessageBits bits);
         ChannelMessage cm = unpack(bits);
         case (cm.body) matches
-            tagged Tag_Data {.d, .st, .et, .*}: return tuple3(d, st, et);
-            default: return tuple3(?, ?, ?);
+            tagged Tag_Data {.d, .st, .*}: return tuple2(d, st);
+            default: return tuple2(?, ?);
         endcase
     endfunction
 
-    function Action checkOutput(FIFOF#(ChannelMessageBits) fifo, StopToken expected_st, EndToken expected_et, String label);
+    function Action checkOutput(FIFOF#(ChannelMessageBits) fifo, StopToken expected_st, String label);
         action
-            let {d, st, et} = extractMsg(fifo.first);
-            if (st != expected_st || et != expected_et) begin
-                $display("ERROR [%s]: expected st=%d et=%d, got: ", label, expected_st, expected_et, fshow(st), fshow(et));
+            ChannelMessage cm = unpack(fifo.first);
+            let {d, st} = extractMsg(fifo.first);
+            if (cm.body matches tagged Tag_EndToken) begin
+                $display("ERROR [%s]: expected a data tile with st=%d, got the stream's end token", label, expected_st);
+                test_failure();
+            end else if (st != expected_st) begin
+                $display("ERROR [%s]: expected st=%d, got: ", label, expected_st, fshow(st));
+                test_failure();
+            end
+            fifo.deq();
+        endaction
+    endfunction
+
+    function Action checkEnd(FIFOF#(ChannelMessageBits) fifo, String label);
+        action
+            ChannelMessage cm = unpack(fifo.first);
+            if (!(cm.body matches tagged Tag_EndToken ? True : False)) begin
+                $display("ERROR [%s]: expected the stream's trailing end token, got: ", label, fshow(cm.body));
                 test_failure();
             end
             fifo.deq();
@@ -378,56 +425,63 @@ module mkScanLoopMultiInvocationTest (Test);
             });
         endaction
 
-        // Invocation 1: not the last (et=0), ctr_max=4 -- needs 3 real
-        // input2 tiles (fold[0..2]) for its 3 real feedback steps, plus a
-        // 4th (fold[3]) for the one leftover fold Select discards before
-        // invocation 2 (it is NOT the last invocation, so the discard
-        // does happen -- see Select.bsv's module doc).
-        action trigger_fifo.enq(mkMsg(0, 0, 0, 0)); ctr_max_fifo.enq(mkMsg(resize(pack(tc1)), 0, 0, 0)); endaction
+        // Invocation 1: ctr_max=4 -- needs 3 real input2 tiles (fold[0..2])
+        // for its 3 real feedback steps, plus a 4th (fold[3]) for the one
+        // leftover fold Select discards before invocation 2.
+        action trigger_fifo.enq(mkMsg(0, 0, 0)); ctr_max_fifo.enq(mkMsg(resize(pack(tc1)), 0, 0)); endaction
 
-        // Invocation 2 (the last one): et=1, ctr_max=2 -- DIFFERENT from
+        // Invocation 2 (the last one): ctr_max=2 -- DIFFERENT from
         // invocation 1, proving the trip count is read fresh every
-        // invocation. Needs only 1 real input2 tile (fold[4]) for its
-        // real feedback step; its own leftover fold (fold[5]) is never
-        // discarded (Select stops firing once `truly_done` latches -- see
-        // Select.bsv's module doc), but `next` still taps it directly
-        // regardless, so it's supplied here as the true final input2 tile.
-        action trigger_fifo.enq(mkMsg(0, 0, 1, 0)); ctr_max_fifo.enq(mkMsg(resize(pack(tc2)), 0, 0, 0)); endaction
+        // invocation. Needs only 1 real input2 tile (fold[4]) for its real
+        // feedback step, plus fold[5] for its own leftover discard.
+        action trigger_fifo.enq(mkMsg(0, 0, 0)); ctr_max_fifo.enq(mkMsg(resize(pack(tc2)), 0, 0)); endaction
 
-        action input2_fifo.enq(mkMsg(0, 1, 0, 0)); endaction // fold[0]
-        action input2_fifo.enq(mkMsg(0, 1, 0, 0)); endaction // fold[1]
-        action input2_fifo.enq(mkMsg(0, 1, 0, 0)); endaction // fold[2]
-        action input2_fifo.enq(mkMsg(0, 1, 0, 0)); endaction // fold[3] -- inv1's leftover, discarded by Select
-        action input2_fifo.enq(mkMsg(0, 1, 0, 0)); endaction // fold[4]
+        // Both metadata streams now end. Nothing about these two messages
+        // says WHICH invocation was last -- they only say there are no
+        // more, which is all Select needs (and all it can know) now.
+        action trigger_fifo.enq(mkEnd()); ctr_max_fifo.enq(mkEnd()); endaction
+
+        action input2_fifo.enq(mkMsg(0, 1, 0)); endaction // fold[0]
+        action input2_fifo.enq(mkMsg(0, 1, 0)); endaction // fold[1]
+        action input2_fifo.enq(mkMsg(0, 1, 0)); endaction // fold[2]
+        action input2_fifo.enq(mkMsg(0, 1, 0)); endaction // fold[3] -- inv1's leftover, discarded by Select
+        action input2_fifo.enq(mkMsg(0, 1, 0)); endaction // fold[4]
 
         delay(80);
 
-        // Select's own completion (hence `prior`'s, tapped directly) is
-        // already true here: invocation 2's real last step only needed
-        // fold[4], never fold[5]. `next`'s own completion genuinely still
-        // needs fold[5] (the true final input2 tile, withheld so far).
+        // Select is NOT finished yet, and this is the substantive change
+        // from the inline-end-token design. Back then, invocation 2's
+        // trigger carried et=1, so Select knew at that invocation's step 0
+        // that it was terminal and latched `truly_done` at its last real
+        // step -- completing without ever needing fold[5]. It cannot know
+        // that any more, so the terminal invocation is treated exactly
+        // like an interior one: it still owes the discard of its own
+        // leftover fold (fold[5], withheld so far) before Select will
+        // emit its end token. That uniformity is what removes the old
+        // terminal-invocation deadlock rather than special-casing it.
         action
-            if (!select_node.all_outputs_end_token_dequeued()) begin
-                $display("ERROR: Select's completion flag should already be set -- it only needed fold[4], not fold[5]");
+            if (select_node.all_outputs_end_token_dequeued()) begin
+                $display("ERROR: Select reported done before its terminal invocation's leftover fold (fold[5]) was ever discarded");
                 test_failure();
             end
         endaction
 
-        // `prior` (tc1=4 + tc2=2 = 6 elements, ALL already available):
-        checkOutput(output_prior_fifo, 0, 0, "prior inv1[0] (init)");
-        checkOutput(output_prior_fifo, 1, 0, "prior inv1[1]");
-        checkOutput(output_prior_fifo, 1, 0, "prior inv1[2]");
-        checkOutput(output_prior_fifo, 1, 0, "prior inv1[3] (last step of inv1, not the real end)");
-        checkOutput(output_prior_fifo, 0, 0, "prior inv2[0] (init)");
-        checkOutput(output_prior_fifo, 1, 1, "prior inv2[1] (real end, from trigger2's captured et)");
+        // `prior` (tc1=4 + tc2=2 = 6 real elements, ALL already available;
+        // the end token is not, for the reason above):
+        checkOutput(output_prior_fifo, 0, "prior inv1[0] (init)");
+        checkOutput(output_prior_fifo, 1, "prior inv1[1]");
+        checkOutput(output_prior_fifo, 1, "prior inv1[2]");
+        checkOutput(output_prior_fifo, 1, "prior inv1[3] (last step of inv1)");
+        checkOutput(output_prior_fifo, 0, "prior inv2[0] (init)");
+        checkOutput(output_prior_fifo, 1, "prior inv2[1] (last real step overall)");
 
         // `next` (6 elements; only the first 5 available yet -- the 6th
         // IS fold[5], the one we're withholding).
-        checkOutput(output_next_fifo, 1, 0, "next inv1[0]");
-        checkOutput(output_next_fifo, 1, 0, "next inv1[1]");
-        checkOutput(output_next_fifo, 1, 0, "next inv1[2]");
-        checkOutput(output_next_fifo, 1, 0, "next inv1[3] (inv1's leftover fold, still tapped directly)");
-        checkOutput(output_next_fifo, 1, 0, "next inv2[0]");
+        checkOutput(output_next_fifo, 1, "next inv1[0]");
+        checkOutput(output_next_fifo, 1, "next inv1[1]");
+        checkOutput(output_next_fifo, 1, "next inv1[2]");
+        checkOutput(output_next_fifo, 1, "next inv1[3] (inv1's leftover fold, still tapped directly)");
+        checkOutput(output_next_fifo, 1, "next inv2[0]");
 
         action
             if (output_prior_fifo.notEmpty || output_next_fifo.notEmpty) begin
@@ -436,13 +490,21 @@ module mkScanLoopMultiInvocationTest (Test);
             end
         endaction
 
-        // The real end for `next`: fold[5], paired with input2's real
-        // final value.
-        action input2_fifo.enq(mkMsg(0, 1, 1, 0)); endaction // fold[5] -> the real end
+        // fold[5]: `next` taps it directly, and its feedback-bound copy is
+        // what finally lets Select's terminal invocation retire. input2's
+        // own stream end follows it.
+        action input2_fifo.enq(mkMsg(0, 1, 0)); endaction // fold[5]
+        action input2_fifo.enq(mkEnd()); endaction
 
         delay(30);
 
-        checkOutput(output_next_fifo, 1, 1, "next inv2[1] (the real end, from input2's own et)");
+        checkOutput(output_next_fifo, 1, "next inv2[1] (the last real element)");
+
+        // Both streams' ends, now that everything has retired: Select's
+        // own (once fold[5] was discarded) fans out through bc_prior, and
+        // BinaryMap's (once BOTH its inputs ended) through bc_next.
+        checkEnd(output_prior_fifo, "prior end token");
+        checkEnd(output_next_fifo, "next end token");
 
         action
             if (output_prior_fifo.notEmpty || output_next_fifo.notEmpty) begin
@@ -457,13 +519,13 @@ module mkScanLoopMultiInvocationTest (Test);
 
         delay(10);
 
-        // Invocation 2 is the TERMINAL one (its trigger carried et=1):
-        // fold[5] is needed by nobody (no step 2 of invocation 2), but
-        // still must make it back to `select_node.recv_feedback` and be
-        // discarded there for `bc_next` to ever report fully drained.
-        // Invocation 1->2's own boundary already exercised this same
-        // discard path while NOT truly done (unaffected by the terminal-
-        // invocation fix); this is the case that needed it.
+        // Invocation 2 is the TERMINAL one: fold[5] is needed by no
+        // computation (there is no step 2 of invocation 2), but must still
+        // make it back to `select_node.recv_feedback` and be discarded
+        // there for `bc_next` to ever report fully drained. Invocation
+        // 1->2's boundary already exercised the same discard path mid-
+        // stream; this is the case that used to be skipped, and is now
+        // handled by the same code as every other invocation.
         action
             if (!bc_next.all_outputs_end_token_dequeued()) begin
                 $display("ERROR: bc_next's end-token-dequeued flag not set -- invocation 2's final fold's feedback-bound copy was never drained");
@@ -508,23 +570,28 @@ module mkScanLoopUtil#(Integer s_int, Integer min_pct, Integer max_pct) (Test);
     let default_id = GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0};
     StreamID my_sid = StreamID {id: 0, compute_type: ComputeType_MU};
 
-    function ChannelMessageBits mkMsg(Tile v, StopToken st, EndToken et, TileSt t_st);
+    function ChannelMessageBits mkMsg(Tile v, StopToken st, TileSt t_st);
         return pack(ChannelMessage {
-            body: tagged Tag_Inner tuple4(tagged Tag_Tile v, st, et, t_st),
+            body: tagged Tag_Data tuple3(tagged Tag_Tile v, st, t_st),
             id: default_id
         });
+    endfunction
+
+    function ChannelMessageBits mkEnd();
+        return pack(ChannelMessage { body: tagged Tag_EndToken, id: default_id });
     endfunction
 
     Reg#(Bool) configured <- mkReg(False);
 
     // Producers are plain flow-controlled rules (not FSM actions) so the
     // stimulus never becomes the bottleneck being measured: one
-    // (trigger, ctr_max) pair per context, the last trigger et=1; one
-    // input2 tile per fold with et=1 on the very last.
+    // (trigger, ctr_max) pair per context and one input2 tile per fold,
+    // each stream followed by its own standalone end token (hence the
+    // counters run one past their limit).
     FIFOF#(ChannelMessageBits) trigger_fifo <- mkSizedFIFOF(4);
     Reg#(UInt#(16)) trig_sent <- mkReg(0);
-    rule fill_trigger if (configured && trig_sent < s);
-        trigger_fifo.enq(mkMsg(0, 0, (trig_sent + 1 == s) ? 1 : 0, 0));
+    rule fill_trigger if (configured && trig_sent <= s);
+        trigger_fifo.enq(trig_sent == s ? mkEnd() : mkMsg(0, 0, 0));
         trig_sent <= trig_sent + 1;
     endrule
     rule w_trigger if (trigger_fifo.notEmpty);
@@ -536,8 +603,8 @@ module mkScanLoopUtil#(Integer s_int, Integer min_pct, Integer max_pct) (Test);
 
     FIFOF#(ChannelMessageBits) ctr_max_fifo <- mkSizedFIFOF(4);
     Reg#(UInt#(16)) ctr_sent <- mkReg(0);
-    rule fill_ctr_max if (configured && ctr_sent < s);
-        ctr_max_fifo.enq(mkMsg(resize(pack(tc)), 0, 0, 0));
+    rule fill_ctr_max if (configured && ctr_sent <= s);
+        ctr_max_fifo.enq(ctr_sent == s ? mkEnd() : mkMsg(resize(pack(tc)), 0, 0));
         ctr_sent <= ctr_sent + 1;
     endrule
     rule w_ctr_max if (ctr_max_fifo.notEmpty);
@@ -554,8 +621,8 @@ module mkScanLoopUtil#(Integer s_int, Integer min_pct, Integer max_pct) (Test);
 
     FIFOF#(ChannelMessageBits) input2_fifo <- mkSizedFIFOF(4);
     Reg#(UInt#(32)) in2_sent <- mkReg(0);
-    rule fill_input2 if (configured && in2_sent < total);
-        input2_fifo.enq(mkMsg(0, 1, (in2_sent + 1 == total) ? 1 : 0, 0));
+    rule fill_input2 if (configured && in2_sent <= total);
+        input2_fifo.enq(in2_sent == total ? mkEnd() : mkMsg(0, 1, 0));
         in2_sent <= in2_sent + 1;
     endrule
     rule w_input2_to_bmap1 if (input2_fifo.notEmpty);
@@ -574,16 +641,24 @@ module mkScanLoopUtil#(Integer s_int, Integer min_pct, Integer max_pct) (Test);
     Reg#(UInt#(32)) prior_count <- mkReg(0);
     Reg#(Maybe#(UInt#(32))) first_emit <- mkReg(tagged Invalid);
     Reg#(UInt#(32)) last_emit <- mkReg(0);
+    // The trailing end token is a message on this tap too, but it is not an
+    // emission of work, so it stays out of both the count and the window.
     rule w_bcprior1 if (bc_prior.send[1].dataout() matches tagged Valid .msg);
         bc_prior.send[1].ack();
-        prior_count <= prior_count + 1;
-        if (first_emit matches tagged Invalid) first_emit <= tagged Valid cycle;
-        last_emit <= cycle;
+        ChannelMessage cm = unpack(msg);
+        if (!(cm.body matches tagged Tag_EndToken ? True : False)) begin
+            prior_count <= prior_count + 1;
+            if (first_emit matches tagged Invalid) first_emit <= tagged Valid cycle;
+            last_emit <= cycle;
+        end
     endrule
     Reg#(UInt#(32)) next_count <- mkReg(0);
     rule w_bcnext1 if (bc_next.send[1].dataout() matches tagged Valid .msg);
         bc_next.send[1].ack();
-        next_count <= next_count + 1;
+        ChannelMessage cm = unpack(msg);
+        if (!(cm.body matches tagged Tag_EndToken ? True : False)) begin
+            next_count <= next_count + 1;
+        end
     endrule
 
     rule watchdog if (cycle > 20000);
