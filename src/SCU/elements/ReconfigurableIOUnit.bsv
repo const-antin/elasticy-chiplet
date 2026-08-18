@@ -475,11 +475,13 @@ module mkAR_Linear#(
 endmodule
 
 // ================== AR_Const child ==================
-// A source that emits exactly one CONFIG-LITERAL tile (baked into
+// A source that emits `count` copies of one CONFIG-LITERAL tile (baked into
 // `AR_ConstCfg.value` at compile time, e.g. a Scan's real per-invocation
-// `ctr_max`), then an end token, then never fires again -- no file, no
-// off-chip read of any kind. See `AR_ConstCfg`'s own doc (Configs.bsv) for
-// why this exists as its own unit rather than an `AR_LinearCfg` field.
+// `ctr_max`), followed by one standalone Tag_EndToken, then never fires
+// again -- no file, no off-chip read of any kind. `count` is one per loop invocation per Select
+// control context (see `AR_ConstCfg`'s doc in Configs.bsv); emitting only
+// once starved every context after the first, wedging any multi-invocation
+// or multi-subtile-state Scan whose ctr came from a compiler Literal.
 interface AR_Const;
     interface SendCommit#(Maybe#(ChannelMessageBits)) send_data;
     method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config, StreamID sid);
@@ -496,18 +498,22 @@ module mkAR_Const#(
     Wire#(Maybe#(ChannelMessage)) output_message <- mkDWire(tagged Invalid);
 
     Reg#(Tile) literal_value <- mkReg(0);
-    Reg#(Bool) sent <- mkReg(False);
-    Reg#(Bool) et_pending <- mkReg(False);
+    Reg#(UInt#(16)) sent_count <- mkReg(0);
+    Reg#(UInt#(16)) total_count <- mkReg(1);
     Reg#(GlobalPortID) id <- mkRegU;
 
-    rule emit_once (configured == CONFIGURED && !sent && !et_pending);
+    rule emit (configured == CONFIGURED && sent_count < total_count);
         output_message <= tagged Valid ChannelMessage {
             body: tagged Tag_Data tuple3(tagged Tag_Tile literal_value, 0, 0),
             id: id
         };
     endrule
 
-    rule emit_end_token (configured == CONFIGURED && sent && et_pending);
+    // One standalone end token after the whole burst (not one per copy): the
+    // burst is a single stream of `count` tiles. Guarded on the owed-end-token
+    // flag itself, mirroring mkCounter's own emit_end_token.
+    rule emit_end_token (configured == CONFIGURED && sent_count >= total_count
+                         && rg_outputs_end_token_acked[0] == False);
         output_message <= tagged Valid ChannelMessage {
             body: tagged Tag_EndToken,
             id: id
@@ -519,14 +525,10 @@ module mkAR_Const#(
         endmethod
 
         method Action ack();
-            if (maybe_channel_inner_stream_end(output_message)) begin 
-                sent <= True;
-                et_pending <= False;
+            if (maybe_channel_inner_stream_end(output_message)) begin
                 rg_outputs_end_token_acked[1] <= True;
-            end 
-            else begin 
-                sent <= True;
-                et_pending <= True;
+            end else begin
+                sent_count <= sent_count + 1;
             end
         endmethod
     endinterface
@@ -535,8 +537,8 @@ module mkAR_Const#(
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_AR_Const .x) begin
             literal_value <= x.value;
             id <= GlobalPortID { sid: sid, pid: x.output_idx };
-            sent <= False;
-            et_pending <= False;
+            sent_count <= 0;
+            total_count <= (x.count == 0) ? 1 : x.count;
             configured <= CONFIGURED;
             rg_outputs_end_token_acked[0] <= False;
         end else begin

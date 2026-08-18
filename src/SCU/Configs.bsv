@@ -47,6 +47,12 @@ typedef struct {
 } FlattenConfig deriving (Bits, FShow, Eq);
 
 typedef 128 MAX_PARTITION;
+
+// Hardware bound on Select's independent scan control contexts (one per
+// hardware sub-tile of a Scan's carried state; ~50 bits of counters/flags
+// each, no tile data, so headroom is cheap). Mirrored by
+// `MAX_SCAN_CONTEXTS` in hwsim's `elasticy/params.rs` -- keep in sync.
+typedef 64 MAX_SCAN_CONTEXTS;
 typedef struct {
     UInt#(TLog#(NUM_PORTS)) input_idx;
     UInt#(TLog#(NUM_PORTS)) sel_idx;
@@ -243,9 +249,23 @@ typedef struct {
     UInt#(TLog#(NUM_PORTS)) ctr_max_input_idx;
     UInt#(TLog#(NUM_PORTS)) feedback_input_idx;
     UInt#(TLog#(NUM_PORTS)) output_idx;
-    Tile      init_data;
+    // Every real Scan init is a single uniform value (a fold's seed --
+    // e.g. -1e30 for a running max, +1e30 for a running min) broadcast
+    // across the tile, never distinct per-lane values, so this only needs
+    // scalar width -- 16x smaller than the old full Tile field, and Scan
+    // (a Meta node meant to be lightweight) no longer carries a tile-sized
+    // register. See GH #9.
+    Scalar    init_data;
     StopToken init_st;
     TileSt    init_t_st;
+    // Independent control contexts, one per hardware sub-tile of the
+    // Scan's carried state (downtiling appends the state's fold axes
+    // INSIDE the scanned axis, so sub-tiles arrive interleaved per step
+    // and each is an independent loop carry; messages are dealt to
+    // contexts round-robin, arrival_index mod num_contexts). `1` = the
+    // original single-loop behaviour. Bounded by MAX_SCAN_CONTEXTS. See
+    // docs/scan-multi-subtile-state-design.md §6 and Select.bsv.
+    UInt#(TLog#(TAdd#(MAX_SCAN_CONTEXTS, 1))) num_contexts;
 } SelectConfig deriving (Bits, FShow, Eq);
 
 // Scan-loop keep/drop gate: consumes `data`+`ctr` pairwise, keeping `data`
@@ -669,7 +689,12 @@ Int#(32) ragged_file_path_id;
 // field: `AR_LinearCfg` already has ~127 hand-authored/committed literal
 // construction sites across this repo that would all need updating for a
 // struct-shape change; a new tag leaves every one of them untouched.
-typedef struct { PortID output_idx; Tile value; } AR_ConstCfg deriving (Bits, FShow, Eq);
+// `count`: how many copies of `value` to emit (end token on the last) --
+// one per loop invocation PER CONTROL CONTEXT of the `Select` consuming it
+// (`Select` dequeues one `ctr_max` message per invocation per context; a
+// single emission starves every context after the first). Compile-time
+// known, mirrors rustsim's `ArConstConfig::count`.
+typedef struct { PortID output_idx; Tile value; UInt#(16) count; } AR_ConstCfg deriving (Bits, FShow, Eq);
 typedef struct { PortID output_idx; PortID pulse_in_idx; Vector#(8, UInt#(32)) tensor_shape; Vector#(8, UInt#(32)) out_shape; Vector#(8, UInt#(32)) stride; Bool transposed; Int#(32) file_path_id; StopToken trigger_rank;} AR_DynCfg deriving (Bits, FShow, Eq);
 // Must expand address (given in logical terms) to physical address here using scale factors
 typedef struct { PortID output_idx; PortID addr_in_idx; Bool transposed; Int#(32) base_addr; Int#(32) file_path_id; Int#(32) scale_row; Int#(32) scale_col; } AR_RandCfg deriving (Bits, FShow, Eq);
