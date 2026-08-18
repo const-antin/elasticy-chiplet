@@ -33,26 +33,26 @@ import ConfigReg::*;
 
 typedef 16 NUM_INPUT_TILES;
 
-function Tuple4#(UInt#(32), StopToken, EndToken, TileSt) pmu_retile_b2l_input(UInt#(5) idx);
-    Tuple4#(UInt#(32), StopToken, EndToken, TileSt) r = tuple4(0, 0, 0, 0);
+function Tuple3#(UInt#(32), StopToken, TileSt) pmu_retile_b2l_input(UInt#(5) idx);
+    Tuple3#(UInt#(32), StopToken, TileSt) r = tuple3(0, 0, 0);
     case (idx)
-        0:  r = tuple4(0,  1, 0, 0);
-        1:  r = tuple4(1,  2, 0, 0);
-        2:  r = tuple4(2,  1, 0, 0);
-        3:  r = tuple4(3,  2, 0, 0);
-        4:  r = tuple4(4,  1, 0, 0);
-        5:  r = tuple4(5,  2, 0, 0);
-        6:  r = tuple4(6,  1, 0, 0);
-        7:  r = tuple4(7,  2, 0, 0);
-        8:  r = tuple4(8,  1, 0, 0);
-        9:  r = tuple4(9,  2, 0, 0);
-        10: r = tuple4(10, 1, 0, 0);
-        11: r = tuple4(11, 2, 0, 0);
-        12: r = tuple4(12, 1, 0, 0);
-        13: r = tuple4(13, 2, 0, 0);
-        14: r = tuple4(14, 1, 0, 3);
-        15: r = tuple4(15, 5, 1, 3);
-        default: r = tuple4(0, 0, 0, 0);
+        0:  r = tuple3(0,  1, 0);
+        1:  r = tuple3(1,  2, 0);
+        2:  r = tuple3(2,  1, 0);
+        3:  r = tuple3(3,  2, 0);
+        4:  r = tuple3(4,  1, 0);
+        5:  r = tuple3(5,  2, 0);
+        6:  r = tuple3(6,  1, 0);
+        7:  r = tuple3(7,  2, 0);
+        8:  r = tuple3(8,  1, 0);
+        9:  r = tuple3(9,  2, 0);
+        10: r = tuple3(10, 1, 0);
+        11: r = tuple3(11, 2, 0);
+        12: r = tuple3(12, 1, 0);
+        13: r = tuple3(13, 2, 0);
+        14: r = tuple3(14, 1, 3);
+        15: r = tuple3(15, 5, 3);
+        default: r = tuple3(0, 0, 0);
     endcase
     return r;
 endfunction
@@ -99,13 +99,15 @@ module mkPMURetileB2LSingleMatrixTest(Empty);
         token_promotes_t_st_level: False
     };
 
-    function ChannelMessage make_tile(UInt#(32) v, StopToken st, EndToken et, TileSt t_st);
+    function ChannelMessage make_tile(UInt#(32) v, StopToken st, TileSt t_st);
         Tile data = extend(pack(v));
         return ChannelMessage {
-            body: tagged Tag_Data tuple4(tagged Tag_Tile data, st, et, t_st),
+            body: tagged Tag_Data tuple3(tagged Tag_Tile data, st, t_st),
             id: gid
         };
     endfunction
+
+    ChannelMessage end_msg = ChannelMessage { body: tagged Tag_EndToken, id: gid };
 
     Reg#(Bool) started <- mkReg(False);
     rule do_configure (!started);
@@ -118,14 +120,19 @@ module mkPMURetileB2LSingleMatrixTest(Empty);
     Reg#(UInt#(5)) gen_idx <- mkReg(0);
     Reg#(Bool) all_sent <- mkReg(False);
 
+    // Feeds the NUM_INPUT_TILES real tiles, then -- strictly after all of
+    // them -- the standalone end-of-stream marker (Tag_EndToken, no inner
+    // Data), mirroring how a real upstream stream terminates under the
+    // tuple3/Tag_EndToken convention (see BSV_PMU.bsv's module doc).
     rule feed_input (started && !all_sent);
         let idx = gen_idx;
-        match {.v, .st, .et, .t_st} = pmu_retile_b2l_input(idx);
-        in_fifos[0].enq(pack(make_tile(v, st, et, t_st)));
-        if (idx == fromInteger(valueOf(NUM_INPUT_TILES) - 1)) begin
+        if (idx == fromInteger(valueOf(NUM_INPUT_TILES))) begin
+            in_fifos[0].enq(pack(end_msg));
             all_sent <= True;
-            $display("[cc %0d] All %0d input tiles enqueued", cycle_ctr, valueOf(NUM_INPUT_TILES));
+            $display("[cc %0d] All %0d input tiles + standalone end token enqueued", cycle_ctr, valueOf(NUM_INPUT_TILES));
         end else begin
+            match {.v, .st, .t_st} = pmu_retile_b2l_input(idx);
+            in_fifos[0].enq(pack(make_tile(v, st, t_st)));
             gen_idx <= idx + 1;
         end
     endrule
@@ -137,32 +144,30 @@ module mkPMURetileB2LSingleMatrixTest(Empty);
     rule drain_data (out_fifos[2].notEmpty);
         out_fifos[2].deq;
         ChannelMessage cm = unpack(out_fifos[2].first);
-        if (cm.body matches tagged Tag_Data {.d, .st, .et, .t_st}
+        if (cm.body matches tagged Tag_Data {.d, .st, .t_st}
             &&& d matches tagged Tag_Tile .tile_data) begin
             UInt#(32) v = unpack(truncate(pack(tile_data)));
-            $display("OUT[%0d] cc=%0d value=%0d stop=%0d end=%0d t_st=%0d", tile_count, cycle_ctr, v, st, et, t_st);
+            $display("OUT[%0d] cc=%0d value=%0d stop=%0d t_st=%0d", tile_count, cycle_ctr, v, st, t_st);
             tile_count <= tile_count + 1;
             hist[st] <= hist[st] + 1;
-            if (et == 1) end_count <= end_count + 1;
+        end else if (channel_message_inner_stream_end(cm)) begin
+            $display("OUT cc=%0d STANDALONE END TOKEN (after %0d tiles so far)", cycle_ctr, tile_count);
+            end_count <= end_count + 1;
         end
     endrule
 
     // src/Handshake/HandshakeOutput.bsv's mkOutputHandshake (the generic
     // per-output-port wrapper every group's ports go through, including this
-    // PMU's port 1 self-loop) latches `completed <= True` the first time ANY
-    // message with et==1 drains through it (rules detect_end_token /
+    // PMU's port 1 self-loop) latches `completed <= True` the first time the
+    // standalone end token drains through it (rules detect_end_token /
     // apply_idle_on_drain), and its Idle-state request driver then
     // permanently refuses to issue another outbound request on that port
     // (`if (!completed &&& ...)`) -- the only reset is the reconfigure()
     // method, which isn't called mid-stream. Model that exact one-shot
     // behavior here so a regression reproduces the real deadlock instead of
-    // just quietly forwarding every ref regardless of et.
+    // just quietly forwarding every ref regardless of end-of-stream status.
     function Bool msg_has_end_token(ChannelMessageBits bits);
-        ChannelMessage cm = unpack(bits);
-        Bool result = False;
-        if (cm.body matches tagged Tag_Data {.*, .*, .et, .*})
-            result = (et == 1);
-        return result;
+        return channel_message_inner_stream_end(unpack(bits));
     endfunction
 
     // token_output_idx==token_input_idx==1, and this config's targets route

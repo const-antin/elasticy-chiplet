@@ -1510,11 +1510,27 @@ module mkBSV_PMU#(
     // self-issued m-group/chunk refs) -- gating on them here would force a
     // schedule-time ordering against rules that are not otherwise mutually
     // exclusive with this one, which is a real BSC scheduling cycle, not just
-    // a hypothetical one. Correctness doesn't need the gate anyway:
-    // rg_pending_end_token_out is its own register, and token_out's own
-    // dataout()/ack() already prioritizes a real pending token/ref over it on
-    // every cycle -- so setting the flag "early" just means the end marker
-    // waits behind whatever real traffic shows up before it's actually sent.
+    // a hypothetical one. token_out's own dataout()/ack() already
+    // prioritizes a real pending token/ref over the end marker once BOTH are
+    // simultaneously pending -- but that alone does NOT stop this rule from
+    // firing too early, before a real ref exists at all: a parallel matrix's
+    // sub-block reads are driven by a CHAIN of self-issued refs generated one
+    // at a time (each only once the previous sub-block's BRAM read-back
+    // latency completes, via do_ack), so there are real windows, cycles wide,
+    // where rg_pending_token_out/rg_par_pending_token are BOTH transiently
+    // Invalid despite more sub-blocks still to be read. Setting
+    // rg_pending_end_token_out during such a window lets token_out serve the
+    // end marker on the very next idle cycle -- well before do_ack ever
+    // generates the next sub-block's continuation ref -- so the "priority"
+    // guarantee never gets a chance to apply. On real hardware that
+    // permanently latches the output port "done" (see
+    // src/Handshake/HandshakeOutput.bsv's mkOutputHandshake), silently
+    // dropping every later continuation ref: the matrix's later rows/columns
+    // are never read. Gate on rg_par_matrix_buffered (set the instant a
+    // parallel matrix finishes storing, cleared by do_ack only once every
+    // sub-block of every m-group has actually been read back) so this can't
+    // fire until that whole read has genuinely finished, for both parallel
+    // modes (Blocked_To_Linear and Linear_To_Blocked share this same flag).
     (* preempts = "phase7_end_token_forward, phase7_store" *)
     (* preempts = "phase7_end_token_forward, phase7_end_token_accum_force_drain" *)
     rule phase7_end_token_forward (w_data_in_msg matches tagged Valid .cm
@@ -1522,6 +1538,7 @@ module mkBSV_PMU#(
                              &&& !rg_passthrough
                              &&& !(rg_release_on_et && isValid(rg_head))
                              &&& !(isValid(rg_accum_rank) && rg_accum_filled && !rg_parallel_active)
+                             &&& !(rg_parallel_active && rg_par_matrix_buffered)
                              &&& !rg_pending_end_token_out
                              &&& !w_reconfiguring &&& !w_restoring);
         rg_pending_end_token_out <= True;
