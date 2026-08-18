@@ -42,18 +42,26 @@ module mkUnaryMap#(
     Wire#(Maybe#(ChannelMessage)) output_message <- mkDWire(tagged Invalid);
     Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, True);
 
-    rule compute if (!reconfiguring &&& configured == CONFIGURED); 
-        if (input_message.body matches tagged Tag_Inner .inner_tuple) begin
-            let {inner_data, st, end_token, t_st} = inner_tuple;
-            if (inner_data matches tagged Tag_Tile .in_tile) begin
+    rule compute if (!reconfiguring &&& configured == CONFIGURED);
+        if (input_message.body matches tagged Tag_Data .inner_tuple) begin
+            let data = tpl_1(inner_tuple);
+            let st = tpl_2(inner_tuple);
+            let t_st = tpl_3(inner_tuple);
+            if (data matches tagged Tag_Tile .in_tile) begin
                 let out = compute_unary(in_tile, opc);
                 output_message <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Inner tuple4(tagged Tag_Tile out, st, end_token, t_st),
+                    body: tagged Tag_Data tuple3(tagged Tag_Tile out, st, t_st),
                     id: input_message.id
                 };
             end
+        end else if (input_message.body matches tagged Tag_EndToken) begin
+            output_message <= tagged Valid ChannelMessage {
+                body: tagged Tag_EndToken,
+                id: input_message.id
+            };
         end
     endrule
+
 
     method Action set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
         reconfiguring.send();

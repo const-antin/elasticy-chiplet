@@ -52,7 +52,7 @@ module mkARLinearStopTokenTest(Empty);
     rule drain if (!done);
         if (ar_linear.send_data.dataout() matches tagged Valid .msg) begin
             ChannelMessage cm = unpack(msg);
-            if (cm.body matches tagged Tag_Inner .inner_tuple) begin
+            if (cm.body matches tagged Tag_Data .inner_tuple) begin
                 let {inner_data, st, end_token, t_st} = inner_tuple;
                 let tc = tile_count + 1;
                 tile_count <= tc;

@@ -54,32 +54,43 @@ module mkAccumRetile#(
     PulseWire dequeued <- mkPulseWireOR;
     Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, True);
 
-    rule compute if (
-        !reconfiguring &&& 
-        configured == CONFIGURED &&& 
-        input_message.body matches tagged Tag_Inner .inner_tuple
-    );
-        let {inner_data, st, end_token, t_st} = inner_tuple;
-        if (inner_data matches tagged Tag_Tile .tile) begin
-            let shift = (valueOf(SizeOf#(Scalar)) * valueOf(TILE_SIZE));
-            let novel = tile << (fromInteger(shift) * col_ptr);
-            let newtile = acc | novel;
+    rule compute if (!reconfiguring &&& configured == CONFIGURED);
+        if (input_message.body matches tagged Tag_Data .inner_tuple) begin
+            let data = tpl_1(inner_tuple); let st = tpl_2(inner_tuple); let t_st = tpl_3(inner_tuple);
+            if (data matches tagged Tag_Tile .tile) begin
+                let shift = (valueOf(SizeOf#(Scalar)) * valueOf(TILE_SIZE));
+                let novel = tile << (fromInteger(shift) * col_ptr);
+                let newtile = acc | novel;
 
-            Bool is_last = (col_ptr + 1 == fromInteger(valueOf(TILE_SIZE))) || (st >= rank);
+                Bool is_last = (col_ptr + 1 == fromInteger(valueOf(TILE_SIZE))) || (st >= rank);
 
-            if (is_last) begin
-                let out_rank = st - rank;
-                output_message <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Inner tuple4(tagged Tag_Tile newtile, out_rank, end_token, t_st),
-                    id: input_message.id
-                };
-                next_col_ptr <= 0;
-                next_acc <= 0;
-            end else begin
-                next_col_ptr <= col_ptr + 1;
-                next_acc <= newtile;
-                dequeued.send();
+                if (is_last) begin
+                    let out_rank = st - rank;
+                    output_message <= tagged Valid ChannelMessage {
+                        body: tagged Tag_Data tuple3(tagged Tag_Tile newtile, out_rank, t_st),
+                        id: input_message.id
+                    };
+                    next_col_ptr <= 0;
+                    next_acc <= 0;
+                end else begin
+                    next_col_ptr <= col_ptr + 1;
+                    next_acc <= newtile;
+                    dequeued.send();
+                end
             end
+        end else if (input_message.body matches tagged Tag_EndToken) begin
+            // Was previously unreachable: the rule's own guard used to require
+            // `Tag_Data` to fire at all, so an incoming Tag_EndToken was never
+            // handled -- the module deadlocked forever (never dequeued or
+            // forwarded End). The guard is now generic so this branch can
+            // actually fire; it re-derives from the stable `input_message`
+            // wire every cycle (upstream keeps re-presenting until accept()
+            // returns true), so the offered Tag_EndToken stays held on
+            // `output_message` until SendCommit.ack() genuinely consumes it.
+            output_message <= tagged Valid ChannelMessage {
+                body: tagged Tag_EndToken,
+                id: input_message.id
+            };
         end
     endrule
 

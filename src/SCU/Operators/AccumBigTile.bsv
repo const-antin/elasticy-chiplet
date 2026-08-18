@@ -46,6 +46,11 @@ module mkAccumBigTile#(
 
     Reg#(AccumBigTileState) state <- mkReg(AccumBigTile_Fill);
     Wire#(AccumBigTileState) next_state <- mkWire;
+    // dfsim's local `ext_ended`: latched once recv_ext's End is seen (in Fill
+    // or Accum phase), so Drain knows not to loop back to Fill and instead
+    // waits for the PMU's own End echo before forwarding the real terminal
+    // End to send_ext.
+    Reg#(Bool) rg_ext_ended <- mkReg(False);
 
     Reg#(Bool) rg_end_ext[2] <- mkCReg(2, True);
     Reg#(Bool) rg_end_pmu[2] <- mkCReg(2, True);
@@ -60,51 +65,78 @@ module mkAccumBigTile#(
     Wire#(Bool) input_from_pmu_used_b <- mkDWire(False);
 
     rule compute if (configured == CONFIGURED && !reconfiguring);
-        if (input_from_ext matches tagged Valid .cur &&& cur.body matches tagged Tag_Inner .inner_tuple &&& state == AccumBigTile_Fill) begin 
-            let {inner_data, st, end_token, t_st} = inner_tuple;
-            if (st >= rank) begin
-                next_state <= AccumBigTile_Drain;
-            end else if (st == 2) begin 
-                next_state <= AccumBigTile_Accum;
-            end
+        if (input_from_ext matches tagged Valid .cur &&& state == AccumBigTile_Fill) begin
+            if (cur.body matches tagged Tag_Data .inner_tuple) begin
+                let data = tpl_1(inner_tuple); let st = tpl_2(inner_tuple); let t_st = tpl_3(inner_tuple);
+                if (st >= rank) begin
+                    next_state <= AccumBigTile_Drain;
+                end else if (st == 2) begin
+                    next_state <= AccumBigTile_Accum;
+                end else begin
+                    next_state <= AccumBigTile_Fill;
+                end
 
-            // `DEBUG_ACCUMBIGTILE_DISPLAY(("Forwarding to PMU: ", fshow(ChannelMessage {body: tagged Tag_Inner tuple3(inner_data, st, end_token), id: cur.id})));
-            output_to_pmu <= tagged Valid ChannelMessage {body: tagged Tag_Inner tuple4(inner_data, st, end_token, t_st), id: cur.id};
-        end // accumulate 
+                output_to_pmu <= tagged Valid ChannelMessage {body: tagged Tag_Data tuple3(data, st, t_st), id: cur.id};
+            end else if (cur.body matches tagged Tag_EndToken) begin
+                // dfsim Fill: forward End to the PMU feedback loop, then wait
+                // in Drain for the PMU's own End echo before telling our real
+                // downstream (send_ext) we're done.
+                next_state <= AccumBigTile_Drain;
+                rg_ext_ended <= True;
+                output_to_pmu <= tagged Valid ChannelMessage {body: tagged Tag_EndToken, id: cur.id};
+            end
+        end // accumulate
         else if (
-            input_from_ext matches tagged Valid .cur &&& cur.body matches tagged Tag_Inner .cur_inner &&&
-            input_from_pmu matches tagged Valid .acc &&& acc.body matches tagged Tag_Inner .acc_inner &&& 
-            state == AccumBigTile_Accum) begin 
-            let out = compute_binary(tpl_1(cur_inner).Tag_Tile, tpl_1(acc_inner).Tag_Tile, opc);
+            input_from_ext matches tagged Valid .cur &&&
+            input_from_pmu matches tagged Valid .acc &&&
+            state == AccumBigTile_Accum) begin
+            if (cur.body matches tagged Tag_Data .cur_inner &&& acc.body matches tagged Tag_Data .acc_inner) begin
+                let out = compute_binary(tpl_1(cur_inner).Tag_Tile, tpl_1(acc_inner).Tag_Tile, opc);
 
-            let st = tpl_2(cur_inner);
-            if (st >= rank) begin
+                let st = tpl_2(cur_inner);
+                if (st >= rank) begin
+                    next_state <= AccumBigTile_Drain;
+                end else begin
+                    next_state <= AccumBigTile_Accum;
+                end
+
+                output_to_pmu <= tagged Valid ChannelMessage {body: tagged Tag_Data tuple3(tagged Tag_Tile out, st, tpl_3(cur_inner)), id: cur.id};
+            end else if (cur.body matches tagged Tag_EndToken) begin
+                // dfsim: recv_ext End in Accum phase arrives lockstep with
+                // recv_pmu's own End; forward End onward to the PMU loop and
+                // move to Drain to wait for its echo.
                 next_state <= AccumBigTile_Drain;
+                rg_ext_ended <= True;
+                output_to_pmu <= tagged Valid ChannelMessage {body: tagged Tag_EndToken, id: cur.id};
             end
-
-            // `DEBUG_ACCUMBIGTILE_DISPLAY(("Input 1: ", fshow(tpl_1(cur_inner))));
-            // `DEBUG_ACCUMBIGTILE_DISPLAY(("Input 2: ", fshow(tpl_1(acc_inner))));
-            // `DEBUG_ACCUMBIGTILE_DISPLAY(("Accumulating: ", fshow(ChannelMessage {body: tagged Tag_Inner tuple3(tagged Tag_Tile out, st, tpl_3(cur_inner)), id: cur.id})));
-            output_to_pmu <= tagged Valid ChannelMessage {body: tagged Tag_Inner tuple4(tagged Tag_Tile out, st, tpl_3(cur_inner), tpl_4(cur_inner)), id: cur.id};
         end // drain
         else if (
-            input_from_pmu matches tagged Valid .cur &&& cur.body matches tagged Tag_Inner .cur_inner &&&
-            state == AccumBigTile_Drain) begin 
-            let {inner_data, st, end_token, t_st} = cur_inner;
+            input_from_pmu matches tagged Valid .cur &&&
+            state == AccumBigTile_Drain) begin
+            if (cur.body matches tagged Tag_Data .cur_inner) begin
+                let data = tpl_1(cur_inner); let st = tpl_2(cur_inner); let t_st = tpl_3(cur_inner);
 
-            StopToken out_st;
-            if (st >= rank) begin
-                out_st = st - rank + 2;
-            end else begin 
-                out_st = st;
+                StopToken out_st;
+                if (st >= rank) begin
+                    out_st = st - rank + 2;
+                end else begin
+                    out_st = st;
+                end
+
+                if (st >= rank && !rg_ext_ended) begin
+                    next_state <= AccumBigTile_Fill;
+                end else begin
+                    next_state <= AccumBigTile_Drain;
+                end
+
+                output_to_ext <= tagged Valid ChannelMessage {body: tagged Tag_Data tuple3(data, out_st, t_st), id: cur.id};
+            end else if (cur.body matches tagged Tag_EndToken) begin
+                // dfsim: recv_pmu's End in Drain is the PMU's echo confirming
+                // the feedback loop has drained; forward the real terminal
+                // End to send_ext (our actual downstream).
+                next_state <= AccumBigTile_Drain;
+                output_to_ext <= tagged Valid ChannelMessage {body: tagged Tag_EndToken, id: cur.id};
             end
-
-            if (st >= rank) begin  
-                next_state <= AccumBigTile_Fill;
-            end
-
-            // `DEBUG_ACCUMBIGTILE_DISPLAY(("Draining: ", fshow(ChannelMessage {body: tagged Tag_Inner tuple3(inner_data, out_st, end_token), id: cur.id})));
-            output_to_ext <= tagged Valid ChannelMessage {body: tagged Tag_Inner tuple4(inner_data, out_st, end_token, t_st), id: cur.id};
         end
     endrule
 
@@ -115,9 +147,10 @@ module mkAccumBigTile#(
     method Action set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
         reconfiguring.send();
         
-        if (new_config matches tagged Valid .v &&& v matches tagged Tag_AccumBigTile .x) begin 
+        if (new_config matches tagged Valid .v &&& v matches tagged Tag_AccumBigTile .x) begin
             rank <= x.rank; opc <= x.opc;
             state <= AccumBigTile_Fill;
+            rg_ext_ended <= False;
             configured <= CONFIGURED;
             rg_end_ext[0] <= False;
             rg_end_pmu[0] <= False;

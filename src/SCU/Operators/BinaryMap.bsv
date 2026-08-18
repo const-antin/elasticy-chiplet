@@ -46,9 +46,13 @@ module mkBinaryMap#(
     Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, True);
 
     rule compute if (!reconfiguring &&& configured == CONFIGURED);
-        if (input_messages[0].body matches tagged Tag_Inner .inner_tuple1 &&& input_messages[1].body matches tagged Tag_Inner .inner_tuple2) begin
-            let {inner_data1, st1, end_token1, t_st1} = inner_tuple1;
-            let {inner_data2, st2, end_token2, t_st2} = inner_tuple2;
+        if (input_messages[0].body matches tagged Tag_Data .inner_tuple1 &&& input_messages[1].body matches tagged Tag_Data .inner_tuple2) begin
+            let data1 = tpl_1(inner_tuple1);
+            let st1 = tpl_2(inner_tuple1);
+            let t_st1 = tpl_3(inner_tuple1);
+            let data2 = tpl_1(inner_tuple2);
+            let st2 = tpl_2(inner_tuple2);
+            let t_st2 = tpl_3(inner_tuple2);
 
             if (!tokens_from_input_1) begin
                 if (st1 != st2) begin
@@ -57,25 +61,22 @@ module mkBinaryMap#(
                     `DEBUG_BINARYMAP_DISPLAY(("Input 2: ", fshow(input_messages[1])));
                     $fatal(-1);
                 end
-
-                if (end_token1 != end_token2) begin
-                    `DEBUG_BINARYMAP_DISPLAY(("ERROR: BinaryMap received inputs with different end tokens"));
-                    `DEBUG_BINARYMAP_DISPLAY(("Input 1: ", fshow(input_messages[0])));
-                    `DEBUG_BINARYMAP_DISPLAY(("Input 2: ", fshow(input_messages[1])));
-                    $fatal(-1);
-                end
             end
 
-            if (inner_data1 matches tagged Tag_Tile .tile1 &&& inner_data2 matches tagged Tag_Tile .tile2) begin
+            if (data1 matches tagged Tag_Tile .tile1 &&& data2 matches tagged Tag_Tile .tile2) begin
                 let out = compute_binary(tile1, tile2, opc);
                 let out_st = tokens_from_input_1 ? st2 : st1;
-                let out_end_token = tokens_from_input_1 ? end_token2 : end_token1;
                 let out_t_st = tokens_from_input_1 ? t_st2 : t_st1;
                 output_message <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Inner tuple4(tagged Tag_Tile out, out_st, out_end_token, out_t_st),
+                    body: tagged Tag_Data tuple3(tagged Tag_Tile out, out_st, out_t_st),
                     id: input_messages[0].id
                 };
             end
+        end else if (input_messages[0].body matches tagged Tag_EndToken &&& input_messages[1].body matches tagged Tag_EndToken) begin
+            output_message <= tagged Valid ChannelMessage {
+                body: tagged Tag_EndToken,
+                id: input_messages[0].id
+            };
         end
     endrule
 

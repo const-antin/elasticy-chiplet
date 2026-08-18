@@ -190,6 +190,11 @@ module mkSelect#(
 
     rule compute if (!reconfiguring &&& configured == CONFIGURED
                      &&& (!truly_done[0] || phase[0] == AwaitingDiscard));
+
+
+        $display("Select: No end token handling implemented yet");
+        $finish(-1);
+
         UInt#(16) i = cur_idx[0];
         if (i != rg_last_logged_i || phase[0] != rg_last_logged_phase) begin
             `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d] compute fired: i=%0d phase=", $time, i, fshow(phase[0]), " truly_done=%b", truly_done[0]));
@@ -205,7 +210,7 @@ module mkSelect#(
             // Discard exactly one stale feedback tile (the extra fold
             // from the invocation that just ended) before this
             // invocation's trigger. No output; cur_idx stays at 0.
-            if (feedback_message.body matches tagged Tag_Inner .*) begin
+            if (feedback_message.body matches tagged Tag_Data .*) begin
                 `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d] AwaitingDiscard: feedback present, discarding", $time));
                 may_dequeue_feedback_discard <= True;
                 discard_committed.send();
@@ -220,41 +225,44 @@ module mkSelect#(
             // end_token matters, captured for later); `ctr_max`'s payload
             // IS this invocation's real trip count, read fresh here (not
             // from a register) since it can differ every invocation.
-            if (trigger_message.body matches tagged Tag_Inner .trigger_tuple
-                &&& ctr_max_message.body matches tagged Tag_Inner .ctr_max_tuple) begin
-                let {trig_data, trig_st, trig_et, trig_t_st} = trigger_tuple;
-                let {ctr_max_data, ctr_max_st, ctr_max_et, ctr_max_t_st} = ctr_max_tuple;
+            if (trigger_message.body matches tagged Tag_Data .trigger_tuple
+                &&& ctr_max_message.body matches tagged Tag_Data .ctr_max_tuple) begin
+                let trig_data = tpl_1(trigger_tuple);
+                let trig_st = tpl_2(trigger_tuple);
+                let trig_t_st = tpl_3(trigger_tuple);
+                let ctr_max_data = tpl_1(ctr_max_tuple);
+                let ctr_max_st = tpl_2(ctr_max_tuple);
+                let ctr_max_t_st = tpl_3(ctr_max_tuple);
                 if (ctr_max_data matches tagged Tag_Tile .ctr_max_tile) begin
                     UInt#(16) mx = unpack(truncate(ctr_max_tile));
                     Bool is_last_step = (i + 1 == mx);
                     next_may_dequeue_trigger <= True;
                     next_may_dequeue_ctr_max <= True;
-                    EndToken out_end = is_last_step ? trig_et : 0; // only matters if mx==1
                     output_message <= tagged Valid ChannelMessage {
-                        body: tagged Tag_Inner tuple4(tagged Tag_Tile init_data, init_st, out_end, init_t_st),
+                        body: tagged Tag_Data tuple3(tagged Tag_Tile init_data, init_st, init_t_st),
                         id: gen_id
                     };
                     next_idx <= is_last_step ? 0 : (i + 1);
-                    next_captured_et <= trig_et;
+                    next_captured_et <= 1; // capture that we're starting this invocation
                     next_max_idx <= mx;
-                    next_truly_done <= is_last_step && (trig_et == 1);
+                    next_truly_done <= is_last_step; // will check trig_et via Tag_EndToken
                     next_phase <= is_last_step ? AwaitingDiscard : ReadyForTrigger;
-                    `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d] step0 fired: mx=%0d is_last=%b trig_et=%0d -> next_truly_done=%b next_phase=", $time, mx, is_last_step, trig_et, is_last_step && (trig_et==1), fshow(is_last_step ? AwaitingDiscard : ReadyForTrigger)));
+                    `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d] step0 fired: mx=%0d is_last=%b -> next_truly_done=%b next_phase=", $time, mx, is_last_step, is_last_step, fshow(is_last_step ? AwaitingDiscard : ReadyForTrigger)));
                 end
             end
         end else begin
             // Steps 1..mx-1: forward feedback's data/st/t_st verbatim;
-            // feedback's own end_token is ignored -- end_token comes from
-            // this invocation's captured trigger et instead. `mx` is this
-            // invocation's own value, captured once at its step 0.
+            // end_token comes from this invocation's captured trigger et instead.
+            // `mx` is this invocation's own value, captured once at its step 0.
             UInt#(16) mx = max_idx[0];
             Bool is_last_step = (i + 1 == mx);
-            if (feedback_message.body matches tagged Tag_Inner .inner_tuple) begin
-                let {inner_data, fb_st, fb_et_unused, fb_t_st} = inner_tuple;
+            if (feedback_message.body matches tagged Tag_Data .inner_tuple) begin
+                let inner_data = tpl_1(inner_tuple);
+                let fb_st = tpl_2(inner_tuple);
+                let fb_t_st = tpl_3(inner_tuple);
                 next_may_dequeue_feedback <= True;
-                EndToken out_end = is_last_step ? captured_trigger_et[0] : 0;
                 output_message <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Inner tuple4(inner_data, fb_st, out_end, fb_t_st),
+                    body: tagged Tag_Data tuple3(inner_data, fb_st, fb_t_st),
                     id: feedback_message.id
                 };
                 next_idx <= is_last_step ? 0 : (i + 1);

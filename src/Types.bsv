@@ -161,15 +161,12 @@ typedef struct {
 } ReconfigFragment deriving (Bits, FShow, Eq);
 
 typedef union tagged {
-  Tuple4#(Data, StopToken, EndToken, TileSt)        Tag_Data;
-  Instruction_Ptr                                   Tag_Instruction;
-  StreamID                                          Tag_Unblock;
-  Tuple4#(Data, StopToken, EndToken, TileSt) Tag_Inner;
+  Tuple3#(Data, StopToken, TileSt)                  Tag_Data;
   ChannelMessageRequestType                         Tag_Request;
   ChannelMessageRequestType                         Tag_Terminate;
   ChannelMessageResponseType                        Tag_Response;
-  void                                              Tag_Divider;
   ReconfigFragment                                  Tag_Reconfig_Fragment;
+  void Tag_EndToken;
 } ChannelMessageBody deriving (Bits, FShow, Eq);
 
 typedef struct {
@@ -224,16 +221,16 @@ function Vector#(MaxReconfigFragments, ChannelMessage)
 endfunction
 
 function Bool channel_message_inner_stream_end(ChannelMessage m);
-    if (m.body matches tagged Tag_Inner .t &&& tpl_3(t) == 1)
-        return True;
-    else
-        return False;
+  if (m.body matches tagged Tag_EndToken)
+    return True;
+  else
+    return False;
 endfunction
 
 function Bool maybe_channel_inner_stream_end(Maybe#(ChannelMessage) mo);
-    if (mo matches tagged Valid .m) begin
-        return channel_message_inner_stream_end(m);
-    end else begin
-        return False;
-    end
+  if (mo matches tagged Valid .m &&& m.body matches tagged Tag_EndToken) begin
+    return True;
+  end else begin
+    return False;
+  end
 endfunction

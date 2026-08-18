@@ -27,14 +27,14 @@ import TestBase::*;
 function ChannelMessageBits mkScalarInner(UInt#(32) v, StopToken st, EndToken et, TileSt tst, GlobalPortID gpid);
     Scalar s = unpack(truncate(pack(v)));
     return pack(ChannelMessage{
-        body: tagged Tag_Inner tuple4(tagged Tag_Scalar s, st, et, tst),
+        body: tagged Tag_Data tuple4(tagged Tag_Scalar s, st, et, tst),
         id: gpid
     });
 endfunction
 
 function ChannelMessageBits mkTileInner(Bit#(256) pattern, StopToken st, EndToken et, TileSt tst, GlobalPortID gpid);
     return pack(ChannelMessage{
-        body: tagged Tag_Inner tuple4(tagged Tag_Tile pattern, st, et, tst),
+        body: tagged Tag_Data tuple4(tagged Tag_Tile pattern, st, et, tst),
         id: gpid
     });
 endfunction
@@ -121,7 +121,7 @@ module mkKvCacheReadRaggedBurstTest(Test);
         outQ.deq();
         ChannelMessage cm = unpack(bits);
         case (cm.body) matches
-            tagged Tag_Inner {.*, .st, .et, .tst}: begin
+            tagged Tag_Data {.*, .st, .et, .tst}: begin
                 let seen_next = seen + 1;
                 $display("[KvCacheReadRaggedBurstTest] tile#%0d st=%0d et=%0d tst=%0d", seen_next, st, et, tst);
                 if (seen_next < 3) begin
@@ -249,7 +249,7 @@ module mkKvCacheReadMultiTileBurstTest(Test);
         outQ.deq();
         ChannelMessage cm = unpack(bits);
         case (cm.body) matches
-            tagged Tag_Inner {.*, .st, .et, .tst}: begin
+            tagged Tag_Data {.*, .st, .et, .tst}: begin
                 $display("[KvCacheReadMultiTileBurstTest] tile#%0d st=%0d et=%0d tst=%0d", seen, st, et, tst);
                 if (seen < 8) begin
                     if (st != expSt[seen] || et != expEt[seen] || tst != expTst[seen]) begin
@@ -360,7 +360,7 @@ module mkKvCacheReadRaggedStopBumpTest(Test);
         outQ.deq();
         ChannelMessage cm = unpack(bits);
         case (cm.body) matches
-            tagged Tag_Inner {.*, .st, .et, .tst}: begin
+            tagged Tag_Data {.*, .st, .et, .tst}: begin
                 let seen_next = seen + 1;
                 $display("[KvCacheReadRaggedStopBumpTest] tile#%0d st=%0d et=%0d tst=%0d", seen_next, st, et, tst);
                 if (seen_next < 3) begin

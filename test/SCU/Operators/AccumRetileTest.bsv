@@ -80,7 +80,7 @@ module mkAccumRetileTest (Test);
             action 
                 // Test 1: Send a message before configuration - should not process
                 let dummy_message = ChannelMessage {
-                    body: tagged Tag_Inner tuple4(tagged Tag_Tile test_tile_1, 0, 0, 0),
+                    body: tagged Tag_Data tuple4(tagged Tag_Tile test_tile_1, 0, 0, 0),
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }
                 };
                 input_message <= tagged Valid dummy_message;
@@ -108,7 +108,7 @@ module mkAccumRetileTest (Test);
             action 
                 // Test 3: Send first tile with st=0, should accumulate but not output yet
                 let test_msg = ChannelMessage {
-                    body: tagged Tag_Inner tuple4(tagged Tag_Tile test_tile_1, 0, 0, 0),
+                    body: tagged Tag_Data tuple4(tagged Tag_Tile test_tile_1, 0, 0, 0),
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }
                 };
                 input_message <= tagged Valid test_msg;
@@ -122,7 +122,7 @@ module mkAccumRetileTest (Test);
             action 
                 // Test 4: Send second tile with st=0, should accumulate but not output yet
                 let test_msg = ChannelMessage {
-                    body: tagged Tag_Inner tuple4(tagged Tag_Tile test_tile_2, 0, 0, 0),
+                    body: tagged Tag_Data tuple4(tagged Tag_Tile test_tile_2, 0, 0, 0),
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }
                 };
                 input_message <= tagged Valid test_msg;
@@ -135,7 +135,7 @@ module mkAccumRetileTest (Test);
             action 
                 // Test 5: Send third tile with st=0, should accumulate but not output yet
                 let test_msg = ChannelMessage {
-                    body: tagged Tag_Inner tuple4(tagged Tag_Tile test_tile_3, 0, 0, 0),
+                    body: tagged Tag_Data tuple4(tagged Tag_Tile test_tile_3, 0, 0, 0),
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }
                 };
                 input_message <= tagged Valid test_msg;
@@ -148,7 +148,7 @@ module mkAccumRetileTest (Test);
             action 
                 // Test 6: Send fourth tile with st=0, should output since col_ptr will be 4 (TILE_SIZE)
                 let test_msg = ChannelMessage {
-                    body: tagged Tag_Inner tuple4(tagged Tag_Tile test_tile_4, 0, 0, 0),
+                    body: tagged Tag_Data tuple4(tagged Tag_Tile test_tile_4, 0, 0, 0),
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }
                 };
                 input_message <= tagged Valid test_msg;
@@ -158,7 +158,7 @@ module mkAccumRetileTest (Test);
                 // Should not accept (will output instead)
                 let x = a.send.dataout();
                 `DEBUG_ACCUMRETILE_DISPLAY(("Test 6: Output message: ", fshow(x)));
-                if (x.Valid.body matches tagged Tag_Inner .inner_tuple) begin
+                if (x.Valid.body matches tagged Tag_Data .inner_tuple) begin
                     let {inner_data, st, end_token, t_st} = inner_tuple;
                     if (inner_data matches tagged Tag_Tile .tile) begin
                         // Expected: combine all 4 tiles at their respective column positions
@@ -196,7 +196,7 @@ module mkAccumRetileTest (Test);
             action 
                 // Test 7: After output, col_ptr should be reset to 0, send a tile with st=2 (>= rank)
                 let test_msg = ChannelMessage {
-                    body: tagged Tag_Inner tuple4(tagged Tag_Tile test_tile_1, 2, 0, 0),
+                    body: tagged Tag_Data tuple4(tagged Tag_Tile test_tile_1, 2, 0, 0),
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }
                 };
                 input_message <= tagged Valid test_msg;
@@ -206,7 +206,7 @@ module mkAccumRetileTest (Test);
                 // Should output immediately since st >= rank
                 let x = a.send.dataout();
                 `DEBUG_ACCUMRETILE_DISPLAY(("Test 7: Output message: ", fshow(x)));
-                if (x.Valid.body matches tagged Tag_Inner .inner_tuple) begin
+                if (x.Valid.body matches tagged Tag_Data .inner_tuple) begin
                     let {inner_data, st, end_token, t_st} = inner_tuple;
                     if (inner_data matches tagged Tag_Tile .tile) begin
                         // Should just be the input tile (col_ptr was reset to 0, so no accumulation)
@@ -232,7 +232,7 @@ module mkAccumRetileTest (Test);
             action 
                 // Test 8: Send a tile with st=3 (>= rank), should output with out_rank = 1
                 let test_msg = ChannelMessage {
-                    body: tagged Tag_Inner tuple4(tagged Tag_Tile test_tile_2, 3, 0, 0),
+                    body: tagged Tag_Data tuple4(tagged Tag_Tile test_tile_2, 3, 0, 0),
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }
                 };
                 input_message <= tagged Valid test_msg;
@@ -241,7 +241,7 @@ module mkAccumRetileTest (Test);
             action 
                 let x = a.send.dataout();
                 `DEBUG_ACCUMRETILE_DISPLAY(("Test 8: Output message: ", fshow(x)));
-                if (x.Valid.body matches tagged Tag_Inner .inner_tuple) begin
+                if (x.Valid.body matches tagged Tag_Data .inner_tuple) begin
                     let {inner_data, st, end_token, t_st} = inner_tuple;
                     if (st != 1) begin
                         `DEBUG_ACCUMRETILE_DISPLAY(("ERROR: Stop token should be 1 (st - rank = 3 - 2 = 1), got %0d", st));
@@ -271,7 +271,7 @@ module mkAccumRetileTest (Test);
             action 
                 // Send tile 1
                 let test_msg = ChannelMessage {
-                    body: tagged Tag_Inner tuple4(tagged Tag_Tile test_tile_1, 0, 0, 0),
+                    body: tagged Tag_Data tuple4(tagged Tag_Tile test_tile_1, 0, 0, 0),
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }
                 };
                 input_message <= tagged Valid test_msg;
@@ -284,7 +284,7 @@ module mkAccumRetileTest (Test);
             action 
                 // Send tile 2 with st=1 (< rank)
                 let test_msg = ChannelMessage {
-                    body: tagged Tag_Inner tuple4(tagged Tag_Tile test_tile_2, 1, 0, 0),
+                    body: tagged Tag_Data tuple4(tagged Tag_Tile test_tile_2, 1, 0, 0),
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }
                 };
                 input_message <= tagged Valid test_msg;
@@ -297,7 +297,7 @@ module mkAccumRetileTest (Test);
             action 
                 // Send tile 3 with st=2 (>= rank), should output
                 let test_msg = ChannelMessage {
-                    body: tagged Tag_Inner tuple4(tagged Tag_Tile test_tile_3, 2, 0, 0),
+                    body: tagged Tag_Data tuple4(tagged Tag_Tile test_tile_3, 2, 0, 0),
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }
                 };
                 input_message <= tagged Valid test_msg;
@@ -306,7 +306,7 @@ module mkAccumRetileTest (Test);
             action 
                 let x = a.send.dataout();
                 `DEBUG_ACCUMRETILE_DISPLAY(("Test 9: Output message: ", fshow(x)));
-                if (x.Valid.body matches tagged Tag_Inner .inner_tuple) begin
+                if (x.Valid.body matches tagged Tag_Data .inner_tuple) begin
                     let {inner_data, st, end_token, t_st} = inner_tuple;
                     if (inner_data matches tagged Tag_Tile .tile) begin
                         // Expected: combine tiles 1 and 2 at positions 0 and 1

@@ -41,7 +41,7 @@ module mkBSVPMUTest(Test);
 
     function ChannelMessage makeTileMsg(Tile t, StopToken st);
         return ChannelMessage {
-            body: tagged Tag_Inner tuple4(tagged Tag_Tile t, st, 0, 0),
+            body: tagged Tag_Data tuple3(tagged Tag_Tile t, st, 0),
             id: gid
         };
     endfunction
@@ -93,9 +93,9 @@ module mkBSVPMUTest(Test);
         // Feed token back as input (port 1) to trigger load
         action
             ChannelMessage tok = token_message;
-            if (tok.body matches tagged Tag_Inner .it) begin
-                let {inner_data, st, end_tok, t_st} = it;
-                tok.body = tagged Tag_Inner tuple4(inner_data, st + 1, end_tok, t_st);
+            if (tok.body matches tagged Tag_Data .it) begin
+                let {inner_data, st, t_st} = it;
+                tok.body = tagged Tag_Data tuple3(inner_data, st + 1, t_st);
             end
             $display("[%0t] TEST: Feeding token back for load", $time);
             input_fifos[1].enq(pack(tok));
@@ -176,7 +176,7 @@ module mkBSVPMUMultiSetTest(Test);
                 ? unpack(truncate(pack(total_tiles))) : 0;
             Tile t = extend(pack(tiles_stored));
             ChannelMessage msg = ChannelMessage {
-                body: tagged Tag_Inner tuple4(tagged Tag_Tile t, st, 0, 0),
+                body: tagged Tag_Data tuple3(tagged Tag_Tile t, st, 0),
                 id: gid
             };
             if (input_fifos[0].notFull) begin
@@ -199,9 +199,9 @@ module mkBSVPMUMultiSetTest(Test);
         // Feed token back
         action
             ChannelMessage tok = token_message;
-            if (tok.body matches tagged Tag_Inner .it) begin
-                let {inner_data, st, end_tok, t_st} = it;
-                tok.body = tagged Tag_Inner tuple4(inner_data, st, end_tok, t_st);
+            if (tok.body matches tagged Tag_Data .it) begin
+                let {inner_data, st, t_st} = it;
+                tok.body = tagged Tag_Data tuple3(inner_data, st, t_st);
             end
             input_fifos[1].enq(pack(tok));
         endaction

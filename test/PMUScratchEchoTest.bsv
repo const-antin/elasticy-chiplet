@@ -76,7 +76,7 @@ module mkPMUScratchEchoTest(Empty);
         // Constant payload; data integrity is not under test here.
         Tile d = unpack({240'h0, 16'h3F80});
         return ChannelMessage {
-            body: tagged Tag_Inner tuple4(tagged Tag_Tile d, st, et, 0),
+            body: tagged Tag_Data tuple4(tagged Tag_Tile d, st, et, 0),
             id: gid
         };
     endfunction
@@ -107,7 +107,7 @@ module mkPMUScratchEchoTest(Empty);
     rule drain_data (out_fifos[0].notEmpty && drain_open && !done);
         out_fifos[0].deq;
         ChannelMessage cm = unpack(out_fifos[0].first);
-        if (cm.body matches tagged Tag_Inner {.d, .st, .et, .*}) begin
+        if (cm.body matches tagged Tag_Data {.d, .st, .et, .*}) begin
             if (et == 1) saw_et <= True;
             echo_count <= echo_count + 1;
         end
@@ -253,7 +253,7 @@ module mkPMUScratchChainClobberTest(Empty);
     function ChannelMessage make_tile(StopToken st, EndToken et);
         Tile d = unpack({240'h0, 16'h3F80});
         return ChannelMessage {
-            body: tagged Tag_Inner tuple4(tagged Tag_Tile d, st, et, 0),
+            body: tagged Tag_Data tuple4(tagged Tag_Tile d, st, et, 0),
             id: gid
         };
     endfunction
@@ -301,7 +301,7 @@ module mkPMUScratchChainClobberTest(Empty);
     rule drain_data (out_fifos[0].notEmpty && drain_open && !done);
         out_fifos[0].deq;
         ChannelMessage cm = unpack(out_fifos[0].first);
-        if (cm.body matches tagged Tag_Inner {.d, .st, .et, .*}) begin
+        if (cm.body matches tagged Tag_Data {.d, .st, .et, .*}) begin
             if (et == 1) saw_et <= True;
             echo_count <= echo_count + 1;
         end
@@ -496,7 +496,7 @@ module mkPMUNeighborSpillChainTest(Empty);
     function ChannelMessage make_tile(StopToken st, EndToken et);
         Tile d = unpack({240'h0, 16'h3F80});
         return ChannelMessage {
-            body: tagged Tag_Inner tuple4(tagged Tag_Tile d, st, et, 0),
+            body: tagged Tag_Data tuple4(tagged Tag_Tile d, st, et, 0),
             id: gid
         };
     endfunction
@@ -535,7 +535,7 @@ module mkPMUNeighborSpillChainTest(Empty);
     rule drain_data (a_out[0].notEmpty && !done && (cycle_ctr & 1) == 1);
         a_out[0].deq;
         ChannelMessage cm = unpack(a_out[0].first);
-        if (cm.body matches tagged Tag_Inner {.d, .st, .et, .*}) begin
+        if (cm.body matches tagged Tag_Data {.d, .st, .et, .*}) begin
             if (et == 1) saw_et <= True;
             echo_count <= echo_count + 1;
         end

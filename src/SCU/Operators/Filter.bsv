@@ -47,22 +47,15 @@ module mkFilter#(
     Wire#(Maybe#(ChannelMessage)) output_message <- mkDWire(tagged Invalid);
     PulseWire output_enqueued <- mkPulseWire;
     PulseWire dropped_this_cycle <- mkPulseWire;
-    PulseWire saw_end_while_dropped <- mkPulseWire;
     Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, True);
 
-    // Separate rule (not `compute`) so this only ever touches the write
-    // port -- same reasoning as Select.bsv's `commit_discard`: reading
-    // and writing the same CReg port from one rule is a self-conflict.
-    rule commit_dropped_end if (saw_end_while_dropped);
-        rg_outputs_end_token_acked[1] <= True;
-    endrule
-
     rule compute if (!reconfiguring &&& configured == CONFIGURED);
-        if (input_messages[0].body matches tagged Tag_Inner .data_tuple &&& input_messages[1].body matches tagged Tag_Inner .ctr_tuple) begin
-            let {inner_data, st, data_end, t_st} = data_tuple;
-            let {ctr_data, ctr_st, ctr_end, ctr_t_st} = ctr_tuple;
-
-            EndToken out_end = (data_end == 1 && ctr_end == 1) ? 1 : 0;
+        if (input_messages[0].body matches tagged Tag_Data .data_tuple &&& input_messages[1].body matches tagged Tag_Data .ctr_tuple) begin
+            let data = tpl_1(data_tuple);
+            let st = tpl_2(data_tuple);
+            let t_st = tpl_3(data_tuple);
+            let ctr_data = tpl_1(ctr_tuple);
+            let ctr_st = tpl_2(ctr_tuple);
 
             if (ctr_data matches tagged Tag_Tile .ctr_tile) begin
                 UInt#(16) ctr_value = unpack(truncate(ctr_tile));
@@ -71,17 +64,19 @@ module mkFilter#(
 
                 if (keep) begin
                     output_message <= tagged Valid ChannelMessage {
-                        body: tagged Tag_Inner tuple4(inner_data, st, out_end, t_st),
+                        body: tagged Tag_Data tuple3(data, st, t_st),
                         id: input_messages[0].id
                     };
                 end else begin
                     dropped_this_cycle.send();
-                    if (out_end == 1) begin
-                        saw_end_while_dropped.send();
-                    end
                 end
             end
-        end
+        end else if (input_messages[0].body matches tagged Tag_EndToken &&& input_messages[1].body matches tagged Tag_EndToken) begin
+            output_message <= tagged Valid ChannelMessage {
+                body: tagged Tag_EndToken,
+                id: input_messages[0].id
+            };
+        end 
     endrule
 
     function generate_recv_commit(chan_idx);

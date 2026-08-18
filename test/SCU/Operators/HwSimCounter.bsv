@@ -38,7 +38,7 @@ module mkCounterTest (Test);
         let msg = c.send.dataout();
         if (go_dequeue && !done_dequeue) begin
             // Extract the counter value from the message
-            if (msg.Valid.body matches tagged Tag_Inner .inner) begin
+            if (msg.Valid.body matches tagged Tag_Data .inner) begin
                 match {.data, .st, .end_token, .*} = inner;
                 if (data matches tagged Tag_Tile .val) begin
                     UInt#(32) counter_val = unpack(truncate(val));
@@ -64,7 +64,7 @@ module mkCounterTest (Test);
             end else begin
                 dequeue_retry_count <= dequeue_retry_count + 1;
                 if (dequeue_retry_count > 10) begin
-                    `DEBUG_HWSIMCOUNTER_DISPLAY(("ERROR: Message body is not Tag_Inner after 10 retries, got: ", fshow(msg)));
+                    `DEBUG_HWSIMCOUNTER_DISPLAY(("ERROR: Message body is not Tag_Data after 10 retries, got: ", fshow(msg)));
                     test_failure();
                 end
             end

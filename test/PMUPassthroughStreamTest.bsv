@@ -74,7 +74,7 @@ module mkPMUPassthroughStreamTest(Test);
                             StopToken st = last ? 1 : 0;
                             EndToken endt = last ? 1 : 0;
                             let x = tuple4(tagged Tag_Tile data, st, endt, 0);
-                            fifos_in[0].enq(pack(ChannelMessage { body: tagged Tag_Inner x,
+                            fifos_in[0].enq(pack(ChannelMessage { body: tagged Tag_Data x,
                                 id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }}));
                             gen_ctr <= gen_ctr + 1;
                             $display("[%0t] generated tile %0d (last=%0d)", $time, gen_ctr, last);
@@ -86,7 +86,7 @@ module mkPMUPassthroughStreamTest(Test);
                         action
                             ChannelMessage tk = unpack(fifos_out[0].first);
                             fifos_out[0].deq;
-                            let {data, st, endt, tst} = tk.body.Tag_Inner;
+                            let {data, st, endt, tst} = tk.body.Tag_Data;
                             Tile got = data.Tag_Tile;
                             if (got != extend(pack(recv_ctr))) begin
                                 $display("FAIL: out-of-order tile: got %0d expected %0d", got, recv_ctr);

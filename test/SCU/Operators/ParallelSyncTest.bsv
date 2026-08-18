@@ -29,7 +29,7 @@ module mkParallelSyncTest (Test);
     let default_id = GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0};
 
     function ChannelMessageBits mkMsg(Data d, StopToken st, EndToken et);
-        return pack(ChannelMessage {body: tagged Tag_Inner tuple4(d, st, et, 0), id: default_id});
+        return pack(ChannelMessage {body: tagged Tag_Data tuple4(d, st, et, 0), id: default_id});
     endfunction
 
     FIFOF#(ChannelMessageBits) input_a_fifo <- mkSizedFIFOF(8);
@@ -60,7 +60,7 @@ module mkParallelSyncTest (Test);
     function Tuple2#(Data, StopToken) extractDS(ChannelMessageBits bits);
         ChannelMessage cm = unpack(bits);
         case (cm.body) matches
-            tagged Tag_Inner {.d, .st, .et, .*}: return tuple2(d, st);
+            tagged Tag_Data {.d, .st, .et, .*}: return tuple2(d, st);
             default: return tuple2(?, ?);
         endcase
     endfunction

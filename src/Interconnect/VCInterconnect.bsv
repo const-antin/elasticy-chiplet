@@ -24,8 +24,6 @@ function Bool vc_data_is_credit_free(ChannelMessageBits data);
     Bool is_credit_free = False;
     if (cm.body matches tagged Tag_Terminate .canc)
         is_credit_free = True;
-    else if (cm.body matches tagged Tag_Unblock .unblock)
-        is_credit_free = True;
     else if (cm.body matches tagged Tag_Request .rq)
         is_credit_free = True;
     else if (cm.body matches tagged Tag_Response .rsp)

@@ -37,7 +37,7 @@ module mkReassembleTest (Test);
     let default_id = GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0};
 
     function ChannelMessageBits mkMsg(Data d, StopToken st, EndToken et);
-        return pack(ChannelMessage {body: tagged Tag_Inner tuple4(d, st, et, 0), id: default_id});
+        return pack(ChannelMessage {body: tagged Tag_Data tuple4(d, st, et, 0), id: default_id});
     endfunction
 
     FIFOF#(ChannelMessageBits) sel_fifo <- mkSizedFIFOF(4);
@@ -68,7 +68,7 @@ module mkReassembleTest (Test);
     function Tuple3#(Data, StopToken, EndToken) extractDSE(ChannelMessageBits bits);
         ChannelMessage cm = unpack(bits);
         case (cm.body) matches
-            tagged Tag_Inner {.d, .st, .et, .*}: return tuple3(d, st, et);
+            tagged Tag_Data {.d, .st, .et, .*}: return tuple3(d, st, et);
             default: return tuple3(?, ?, ?);
         endcase
     endfunction
@@ -247,7 +247,7 @@ module mkReassembleForeignBitTest (Test);
     let default_id = GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0};
 
     function ChannelMessageBits mkMsg(Data d, StopToken st, EndToken et);
-        return pack(ChannelMessage {body: tagged Tag_Inner tuple4(d, st, et, 0), id: default_id});
+        return pack(ChannelMessage {body: tagged Tag_Data tuple4(d, st, et, 0), id: default_id});
     endfunction
 
     FIFOF#(ChannelMessageBits) sel_fifo <- mkSizedFIFOF(4);
@@ -278,7 +278,7 @@ module mkReassembleForeignBitTest (Test);
     function Tuple3#(Data, StopToken, EndToken) extractDSE(ChannelMessageBits bits);
         ChannelMessage cm = unpack(bits);
         case (cm.body) matches
-            tagged Tag_Inner {.d, .st, .et, .*}: return tuple3(d, st, et);
+            tagged Tag_Data {.d, .st, .et, .*}: return tuple3(d, st, et);
             default: return tuple3(?, ?, ?);
         endcase
     endfunction
@@ -369,7 +369,7 @@ module mkReassembleNeverSelectedPortTest (Test);
     let default_id = GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0};
 
     function ChannelMessageBits mkMsg(Data d, StopToken st, EndToken et);
-        return pack(ChannelMessage {body: tagged Tag_Inner tuple4(d, st, et, 0), id: default_id});
+        return pack(ChannelMessage {body: tagged Tag_Data tuple4(d, st, et, 0), id: default_id});
     endfunction
 
     FIFOF#(ChannelMessageBits) sel_fifo <- mkSizedFIFOF(4);
@@ -400,7 +400,7 @@ module mkReassembleNeverSelectedPortTest (Test);
     function Tuple3#(Data, StopToken, EndToken) extractDSE(ChannelMessageBits bits);
         ChannelMessage cm = unpack(bits);
         case (cm.body) matches
-            tagged Tag_Inner {.d, .st, .et, .*}: return tuple3(d, st, et);
+            tagged Tag_Data {.d, .st, .et, .*}: return tuple3(d, st, et);
             default: return tuple3(?, ?, ?);
         endcase
     endfunction
@@ -502,7 +502,7 @@ module mkReassembleNoPrematureCompletionTest (Test);
     let default_id = GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0};
 
     function ChannelMessageBits mkMsg(Data d, StopToken st, EndToken et);
-        return pack(ChannelMessage {body: tagged Tag_Inner tuple4(d, st, et, 0), id: default_id});
+        return pack(ChannelMessage {body: tagged Tag_Data tuple4(d, st, et, 0), id: default_id});
     endfunction
 
     FIFOF#(ChannelMessageBits) sel_fifo <- mkSizedFIFOF(4);
@@ -533,7 +533,7 @@ module mkReassembleNoPrematureCompletionTest (Test);
     function Tuple3#(Data, StopToken, EndToken) extractDSE(ChannelMessageBits bits);
         ChannelMessage cm = unpack(bits);
         case (cm.body) matches
-            tagged Tag_Inner {.d, .st, .et, .*}: return tuple3(d, st, et);
+            tagged Tag_Data {.d, .st, .et, .*}: return tuple3(d, st, et);
             default: return tuple3(?, ?, ?);
         endcase
     endfunction
@@ -642,7 +642,7 @@ module mkReassembleEmptyFinalMaskTest (Test);
     let default_id = GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0};
 
     function ChannelMessageBits mkMsg(Data d, StopToken st, EndToken et);
-        return pack(ChannelMessage {body: tagged Tag_Inner tuple4(d, st, et, 0), id: default_id});
+        return pack(ChannelMessage {body: tagged Tag_Data tuple4(d, st, et, 0), id: default_id});
     endfunction
 
     FIFOF#(ChannelMessageBits) sel_fifo <- mkSizedFIFOF(4);

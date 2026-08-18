@@ -163,11 +163,22 @@ module mkReconfigurableComputeUnit#(
         Bool r = True;
         if (inputs[idx].notEmpty) begin
             ChannelMessage cm_idx = unpack(inputs[idx].first);
+            // A message destined for one of this unit's active sub-operators
+            // can be either real data or that lane's trailing Tag_EndToken --
+            // matching only Tag_Data here would misclassify a genuine
+            // end-of-stream marker as foreign passthrough traffic below,
+            // spuriously forwarding it straight to the output alongside
+            // whatever the real sub-operator eventually produces.
+            Bool is_data_or_end = case (cm_idx.body) matches
+                tagged Tag_Data .*  : True;
+                tagged Tag_EndToken : True;
+                default             : False;
+            endcase;
             for (Integer logical = 0; logical < valueOf(NUM_PORTS); logical = logical + 1) begin
                 if (
                     input_selector[logical] matches tagged Valid .phys
                     &&& phys == fromInteger(idx)
-                    &&& cm_idx.body matches tagged Tag_Inner .inner_tuple
+                    &&& is_data_or_end
                     &&& isValid(my_id)
                     &&& cm_idx.id.sid == my_id.Valid.sid
                 ) begin
@@ -193,12 +204,10 @@ module mkReconfigurableComputeUnit#(
                 Bool not_for_unit_i = notForUnit(i);
                 ChannelMessage cm_i = unpack(inputs[i].first);
                 if (not_for_unit_i &&& outputs[i].notFull &&&
-                    cm_i.body matches tagged Tag_Inner .inner_tuple
+                    cm_i.body matches tagged Tag_Data .inner_tuple
                     &&& isValid(my_id)
                     &&& cm_i.id.sid == my_id.Valid.sid) begin
-                    let {inner_data, st, end_token, t_st} = inner_tuple;
-                    let next_tuple = tuple4(inner_data, st, end_token, t_st);
-                    outputs[i].enq(pack(ChannelMessage { body: tagged Tag_Inner next_tuple, id: cm_i.id }));
+                    outputs[i].enq(pack(cm_i));
                     passed_through[i] <= True;
                 end else if (sel_inverse[i] matches tagged Valid .logical
                     &&& outputs[i].notFull

@@ -138,7 +138,6 @@ typedef struct {
     Tile      t;
     StopToken st;
     TileSt    t_st;
-    EndToken  et;
 } PMUTaggedTile deriving (Bits, Eq, FShow);
 
 // ============================================================================
@@ -165,7 +164,6 @@ typedef struct {
     VPReference head;
     StopToken   st;
     TileSt      t_st;
-    EndToken    et;
 } TokenOut deriving (Bits, Eq, FShow);
 
 // ============================================================================
@@ -177,11 +175,11 @@ typedef struct {
     VPStorageLoc         loc;
     Maybe#(VPStorageLoc) next;
     Bool                 dealloc;
-    // True when this entry was produced by a parallel (reblock) read. For such
-    // entries the et stamped in `data` is authoritative (set only on the true
-    // final tile of the stream), so the output end token is emitted directly
-    // from data.et rather than being gated behind dealloc (which, in parallel
-    // mode, lands on the sub-block head rather than the last tile).
+    // True when this entry was produced by a parallel (reblock) read. Retained
+    // for the read-side reblock bookkeeping that still distinguishes parallel
+    // from non-parallel reads; no longer carries end-token significance (the
+    // stream's end is now a standalone Tag_EndToken message on data_out/
+    // token_out, not a per-tile bit -- see BSV_PMU.bsv's module doc).
     Bool                 par_read;
 } LoadBufEntry deriving (Bits, Eq, FShow);
 

@@ -57,7 +57,7 @@ module mkRepeatStatic#(
     endrule
     rule rs_dbg_probe;
         Bool ii = False;
-        if (input_message.body matches tagged Tag_Inner .*) ii = True;
+        if (input_message.body matches tagged Tag_Data .*) ii = True;
         w_input_is_inner <= ii;
         w_output_pending <= isValid(output_message);
         w_output_is_end <= maybe_channel_inner_stream_end(output_message);
@@ -65,34 +65,43 @@ module mkRepeatStatic#(
     `endif
 
     rule compute if (!reconfiguring &&& configured == CONFIGURED &&& count matches tagged Valid .c);
-        // Handle input for selected slot
-        if (c < unpack(pack(num_repeats))) begin
-            if (input_message.body matches tagged Tag_Inner .inner_tuple) begin
-                let {inner_data, st, end_token, t_st} = inner_tuple;
-                Data to_send = inner_data;
-                StopToken out_st = st + 1;
-                EndToken out_end_token = end_token;
-                
-                if (c == unpack(pack(num_repeats)) - 1) begin
-                    if (to_send matches tagged Tag_Ref .r) begin
-                        to_send = tagged Tag_Ref tuple2(tpl_1(r), True);
-                    end
-                    out_st = st + 1;
-                    out_end_token = end_token;
-                end else begin 
-                    if (to_send matches tagged Tag_Ref .r) begin
-                        to_send = tagged Tag_Ref tuple2(tpl_1(r), False);
-                    end
-                    out_st = 0;
-                    out_end_token = 0;
-                end
+        // count cycles 0..num_repeats-1 for every input tile (ack() wraps it
+        // straight back to 0 rather than resting at num_repeats), so c==0 is
+        // the only observable "expecting a fresh tile" state -- that's where
+        // the input stream's End must be checked, mirroring dfsim's
+        // `self.held.is_none()` gate (repeat_static.rs). Checking for
+        // Tag_EndToken only in an unreachable c>=num_repeats branch (as
+        // before) meant End could never be detected once num_repeats >= 1,
+        // deadlocking forever on the last held tile.
+        if (c == 0 &&& input_message.body matches tagged Tag_EndToken) begin
+            output_message <= tagged Valid ChannelMessage {
+                body: tagged Tag_EndToken,
+                id: input_message.id
+            };
+        end else if (input_message.body matches tagged Tag_Data .inner_tuple) begin
+            let data = tpl_1(inner_tuple);
+            let st = tpl_2(inner_tuple);
+            let t_st = tpl_3(inner_tuple);
+            Data to_send = data;
+            StopToken out_st = st + 1;
 
-                output_message <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Inner tuple4(to_send, out_st, out_end_token, t_st),
-                    id: input_message.id
-                };
-                next_count <= tagged Valid (c + 1);
+            if (c == unpack(pack(num_repeats)) - 1) begin
+                if (to_send matches tagged Tag_Ref .r) begin
+                    to_send = tagged Tag_Ref tuple2(tpl_1(r), True);
+                end
+                out_st = st + 1;
+            end else begin
+                if (to_send matches tagged Tag_Ref .r) begin
+                    to_send = tagged Tag_Ref tuple2(tpl_1(r), False);
+                end
+                out_st = 0;
             end
+
+            output_message <= tagged Valid ChannelMessage {
+                body: tagged Tag_Data tuple3(to_send, out_st, t_st),
+                id: input_message.id
+            };
+            next_count <= tagged Valid (c + 1);
         end
     endrule
 
@@ -100,8 +109,8 @@ module mkRepeatStatic#(
         method Action ack();
             if (maybe_channel_inner_stream_end(output_message)) begin
                 rg_outputs_end_token_acked[1] <= True;
-            end
-            if (isValid(next_count) &&& next_count == tagged Valid num_repeats) begin
+                dequeued <= True;
+            end else if (isValid(next_count) &&& next_count == tagged Valid num_repeats) begin
                 count <= tagged Valid 0;
                 dequeued <= True;
             end else if (isValid(next_count)) begin

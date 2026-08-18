@@ -16,12 +16,16 @@ import ConfigReg::*;
 // t_st + 2 at the final corner. t_st is forwarded unchanged.
 // Mirrors dfsim hwsim-df/operators/parallelize.rs.
 //
-// End handling: dfsim broadcasts an out-of-band Message::End to every lane.
-// The BSV stream convention carries the end in-band as et=1 on the last data
-// flit, so each lane buffers its most recent flit and releases it when the
-// lane's next flit arrives; when the input stream ends (et=1) every lane's
-// held flit is flushed with et=1. This gives every lane pipeline a proper
-// in-band stream end without synthesizing data-less end flits.
+// End handling: dfsim broadcasts an out-of-band Message::End to every
+// configured lane unconditionally, regardless of whether that lane ever
+// carried data. Each lane here buffers its most recent flit and releases it
+// when the lane's next flit arrives (so the lane's true final `st` is known
+// before it's sent); when the input stream ends, flushing happens in two
+// sequential sub-phases so the two message kinds never contend for the same
+// output wire in one cycle: first every lane's held data flit (if any) is
+// flushed as a plain Tag_Data, then a separate Tag_EndToken is sent to every
+// active lane (whether or not it ever held data), mirroring dfsim's
+// unconditional per-output Message::End.
 interface Parallelize_IFC;
     interface RecvCommit#(ChannelMessageBits) recv;
     interface Vector#(NUM_PORTS, SendCommit#(Maybe#(ChannelMessageBits))) send;
@@ -58,6 +62,7 @@ module mkParallelize#(
     // Per-lane held flit (most recent tile routed to that lane)
     Vector#(NUM_PORTS, Reg#(Maybe#(ParHeldFlit))) held <- replicateM(mkConfigReg(tagged Invalid));
     Reg#(Bool) rg_flushing <- mkConfigReg(False);
+    Reg#(Bool) rg_ending <- mkConfigReg(False);
     Reg#(GlobalPortID) rg_flit_id <- mkRegU;
 
     // Multi-recipient tracking (flush emits on several lanes at once)
@@ -73,7 +78,6 @@ module mkParallelize#(
     Wire#(Bool) absorb_only <- mkDWire(False);
     Wire#(Maybe#(Tuple2#(UInt#(16), UInt#(16)))) w_next_ij <- mkDWire(tagged Invalid);
     Wire#(Maybe#(Tuple2#(UInt#(TLog#(NUM_PORTS)), ParHeldFlit))) w_new_held <- mkDWire(tagged Invalid);
-    Wire#(Bool) w_enter_flush <- mkDWire(False);
     Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, True);
 
     // ------------------------------------------------------------------
@@ -81,8 +85,10 @@ module mkParallelize#(
     // emitting the lane's previously held flit (if any).
     // ------------------------------------------------------------------
     rule compute if (!reconfiguring &&& configured == CONFIGURED &&& !rg_flushing &&&
-                     input_message.body matches tagged Tag_Inner .inner_tuple);
-        let {inner_data, in_st, end_token, t_st} = inner_tuple;
+                     input_message.body matches tagged Tag_Data .inner_tuple);
+        let inner_data = tpl_1(inner_tuple);
+        let in_st = tpl_2(inner_tuple);
+        let t_st = tpl_3(inner_tuple);
 
         // Odometer step (dfsim step_odometer)
         UInt#(16) pf = extend(rg_par_factor);
@@ -104,8 +110,6 @@ module mkParallelize#(
 
         w_next_ij <= tagged Valid tuple2(i_new, j_new);
         w_new_held <= tagged Valid tuple2(lane, incoming);
-        if (end_token == 1)
-            w_enter_flush <= True;
         rg_flit_id <= input_message.id;
 
         if (held[lane] matches tagged Valid .h) begin
@@ -116,7 +120,7 @@ module mkParallelize#(
             recipients_this_cycle <= recv;
             compute_ran.send();
             output_messages[lane] <= tagged Valid ChannelMessage {
-                body: tagged Tag_Inner tuple4(h.d, h.st, 0, h.t_st),
+                body: tagged Tag_Data tuple3(h.d, h.st, h.t_st),
                 id: input_message.id
             };
         end else begin
@@ -125,12 +129,12 @@ module mkParallelize#(
             compute_ran.send();
         end
 
-        `DEBUG_PARALLELIZE_DISPLAY(("[%0t] Parallelize: i=%0d j=%0d lane=%0d out_st=%0d t_st=%0d et=%0d",
-            $time, rg_i, rg_j, lane, out_st, t_st, end_token));
+        `DEBUG_PARALLELIZE_DISPLAY(("[%0t] Parallelize: i=%0d j=%0d lane=%0d out_st=%0d t_st=%0d",
+            $time, rg_i, rg_j, lane, out_st, t_st));
     endrule
 
     // ------------------------------------------------------------------
-    // Flush: the stream ended; release every lane's held flit with et=1.
+    // Flush: the stream ended; release every lane's held flit.
     // ------------------------------------------------------------------
     rule flush if (!reconfiguring &&& configured == CONFIGURED &&& rg_flushing);
         Vector#(NUM_PORTS, Bool) recv = replicate(False);
@@ -138,7 +142,27 @@ module mkParallelize#(
             if (held[k] matches tagged Valid .h) begin
                 recv[k] = True;
                 output_messages[k] <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Inner tuple4(h.d, h.st, 1, h.t_st),
+                    body: tagged Tag_Data tuple3(h.d, h.st, h.t_st),
+                    id: rg_flit_id
+                };
+            end
+        end
+        recipients_pending <= recv;
+        recipients_this_cycle <= recv;
+        compute_ran.send();
+    endrule
+
+    // Second flush sub-phase: once every held data flit has been drained,
+    // send a bare Tag_EndToken to every active lane -- not just lanes that
+    // happened to hold data -- matching dfsim's unconditional per-output
+    // Message::End.
+    rule emit_end_token if (!reconfiguring &&& configured == CONFIGURED &&& rg_ending);
+        Vector#(NUM_PORTS, Bool) recv = replicate(False);
+        for (Integer k = 0; k < valueOf(NUM_PORTS); k = k + 1) begin
+            if (active_local_outputs[k]) begin
+                recv[k] = True;
+                output_messages[k] <= tagged Valid ChannelMessage {
+                    body: tagged Tag_EndToken,
                     id: rg_flit_id
                 };
             end
@@ -157,11 +181,27 @@ module mkParallelize#(
         end
         Bool has_work = compute_ran || (pack(who) != 0);
 
-        if (rg_flushing) begin
-            // Flush completes when every recipient acked its et=1 flit.
+        if (rg_ending) begin
+            // Ending completes when every active lane acked its Tag_EndToken.
+            if (all_dequeued && has_work) begin
+                rg_ending <= False;
+                rg_outputs_end_token_acked[1] <= True;
+                function Action set_false(Reg#(Bool) x) = action x <= False; endaction;
+                mapM_(set_false, dequeued);
+                if (!compute_ran) recipients_pending <= replicate(False);
+            end else if (!all_dequeued) begin
+                for (Integer k = 0; k < valueOf(NUM_PORTS); k = k + 1) begin
+                    if (who[k])
+                        dequeued[k] <= new_dequeued[k] || dequeued[k];
+                end
+            end
+        end else if (rg_flushing) begin
+            // Data-flush sub-phase completes when every recipient acked its
+            // held flit (or immediately, if no lane ever held one); then move
+            // on to the end-broadcast sub-phase.
             if (all_dequeued && has_work) begin
                 rg_flushing <= False;
-                rg_outputs_end_token_acked[1] <= True;
+                rg_ending <= True;
                 for (Integer k = 0; k < valueOf(NUM_PORTS); k = k + 1)
                     held[k] <= tagged Invalid;
                 function Action set_false(Reg#(Bool) x) = action x <= False; endaction;
@@ -173,6 +213,16 @@ module mkParallelize#(
                         dequeued[k] <= new_dequeued[k] || dequeued[k];
                 end
             end
+        end else if (input_message.body matches tagged Tag_EndToken) begin
+            // Bare control message: no data payload to forward or downstream
+            // ack to wait on (has_work/done would never go true on a pure
+            // End-only cycle, deadlocking entry into the flush phases).
+            // Accept it unconditionally and enter the flush state machine
+            // directly, mirroring dfsim's dequeue-then-terminate on
+            // Message::End.
+            accept_wire <= True;
+            rg_flushing <= True;
+            rg_flit_id <= input_message.id;
         end else begin
             Bool absorbing = absorb_only;
             Bool done = (absorbing || (all_dequeued && has_work));
@@ -184,8 +234,6 @@ module mkParallelize#(
                     rg_i <= ni;
                     rg_j <= nj;
                 end
-                if (w_enter_flush)
-                    rg_flushing <= True;
                 function Action set_false(Reg#(Bool) x) = action x <= False; endaction;
                 mapM_(set_false, dequeued);
                 if (!compute_ran) recipients_pending <= replicate(False);
@@ -234,6 +282,7 @@ module mkParallelize#(
             rg_i <= 0;
             rg_j <= 0;
             rg_flushing <= False;
+            rg_ending <= False;
             for (Integer k = 0; k < valueOf(NUM_PORTS); k = k + 1)
                 held[k] <= tagged Invalid;
             Vector#(NUM_PORTS, Bool) local_active = replicate(False);

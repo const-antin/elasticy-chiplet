@@ -41,16 +41,25 @@ module mkFilterLastTileTest (Test);
         input_fifo.deq();
     endrule
 
-    function ChannelMessageBits mkMsg(Tile t, StopToken st, EndToken et, TileSt tst);
-        return pack(ChannelMessage { body: tagged Tag_Inner tuple4(tagged Tag_Tile t, st, et, tst), id: default_id });
+    function ChannelMessageBits mkMsg(Tile t, StopToken st, TileSt tst);
+        return pack(ChannelMessage { body: tagged Tag_Data tuple3(tagged Tag_Tile t, st, tst), id: default_id });
     endfunction
 
-    function Tuple4#(Data, StopToken, EndToken, TileSt) extractDSET(ChannelMessageBits bits);
+    function ChannelMessageBits mkEndMsg();
+        return pack(ChannelMessage { body: tagged Tag_EndToken, id: default_id });
+    endfunction
+
+    function Tuple3#(Data, StopToken, TileSt) extractDST(ChannelMessageBits bits);
         ChannelMessage cm = unpack(bits);
         case (cm.body) matches
-            tagged Tag_Inner {.d, .st, .et, .tst}: return tuple4(d, st, et, tst);
-            default: return tuple4(?, ?, ?, ?);
+            tagged Tag_Data {.d, .st, .tst}: return tuple3(d, st, tst);
+            default: return tuple3(?, ?, ?);
         endcase
+    endfunction
+
+    function Bool isEndTokenMsg(ChannelMessageBits bits);
+        ChannelMessage cm = unpack(bits);
+        return cm.body matches tagged Tag_EndToken ? True : False;
     endfunction
 
     Maybe#(ReconfigurableMetaUnitConfig) cfg = tagged Valid tagged Tag_FilterLastTile FilterLastTileConfig {
@@ -62,38 +71,51 @@ module mkFilterLastTileTest (Test);
         action
             let x <- f.set_new_config(cfg);
         endaction
-        // n=3: expect tokens [2, 2, 1], with the last one's st/t_st/et
-        // promoted by 1 relative to the trigger's (st=5, et=1, t_st=2).
+        // n=3: expect tokens [2, 2, 1], with the last one's st/t_st
+        // promoted by 1 relative to the trigger's (st=5, t_st=2). The
+        // trigger scalar is the last one in the outer stream, so a
+        // standalone Tag_EndToken follows it and must surface only after
+        // the full 3-token expansion has drained.
         action
-            input_fifo.enq(mkMsg(3, 5, 1, 2));
+            input_fifo.enq(mkMsg(3, 5, 2));
+        endaction
+        action
+            input_fifo.enq(mkEndMsg());
         endaction
         await(isValid(f.send.dataout()));
         action
-            let {d, st, et, tst} = extractDSET(f.send.dataout().Valid);
+            let {d, st, tst} = extractDST(f.send.dataout().Valid);
             if (d != tagged Tag_Tile zeroExtend(2'b10)) begin
                 $display("ERROR: expected marker 2 (not-last), got ", fshow(d)); test_failure();
             end
-            if (st != 2 || et != 0) begin
-                $display("ERROR: token 1 should be st=2 et=0, got st=%d et=%d", st, et); test_failure();
+            if (st != 2) begin
+                $display("ERROR: token 1 should be st=2, got st=%d", st); test_failure();
             end
             f.send.ack();
         endaction
         await(isValid(f.send.dataout()));
         action
-            let {d, st, et, tst} = extractDSET(f.send.dataout().Valid);
-            if (st != 2 || et != 0) begin
-                $display("ERROR: token 2 should be st=2 et=0, got st=%d et=%d", st, et); test_failure();
+            let {d, st, tst} = extractDST(f.send.dataout().Valid);
+            if (st != 2) begin
+                $display("ERROR: token 2 should be st=2, got st=%d", st); test_failure();
             end
             f.send.ack();
         endaction
         await(isValid(f.send.dataout()));
         action
-            let {d, st, et, tst} = extractDSET(f.send.dataout().Valid);
+            let {d, st, tst} = extractDST(f.send.dataout().Valid);
             if (d != tagged Tag_Tile zeroExtend(2'b01)) begin
                 $display("ERROR: expected marker 1 (last), got ", fshow(d)); test_failure();
             end
-            if (st != 6 || et != 1 || tst != 3) begin
-                $display("ERROR: last token should be st=6 et=1 t_st=3, got st=%d et=%d t_st=%d", st, et, tst); test_failure();
+            if (st != 6 || tst != 3) begin
+                $display("ERROR: last token should be st=6 t_st=3, got st=%d t_st=%d", st, tst); test_failure();
+            end
+            f.send.ack();
+        endaction
+        await(isValid(f.send.dataout()));
+        action
+            if (!isEndTokenMsg(f.send.dataout().Valid)) begin
+                $display("ERROR: expected trailing Tag_EndToken after the last data token"); test_failure();
             end
             f.send.ack();
         endaction

@@ -53,11 +53,18 @@ module mkBroadcast#(
     Reg#(GlobalPortID) rg_last_compute_id <- mkConfigReg(unpack(0));
     Reg#(Bool) rg_last_compute_id_valid <- mkConfigReg(False);
 
+    function Bool is_inner_or_endtoken(ChannelMessage msg) =
+        case (msg.body) matches
+            tagged Tag_Data .*  : True;
+            tagged Tag_EndToken : True;
+            default             : False;
+        endcase;
+
+
     rule compute if (!setting_config &&& configured == CONFIGURED);
-        if (input_message.body matches tagged Tag_Inner .inner_tuple) begin
-            let {inner_data, st, end_token, t_st} = inner_tuple;
+        if (is_inner_or_endtoken(input_message) ) begin
             if (!rg_last_compute_id_valid || rg_last_compute_id != input_message.id) begin
-                // `DEBUG_BROADCAST_DISPLAY(("[BCAST_TRACE t=%0d stage=%0d] compute NEW id=", $time, stage_position, fshow(input_message.id), " end_token=%0d active=", end_token, fshow(active_local_outputs)));
+                // `DEBUG_BROADCAST_DISPLAY(("[BCAST_TRACE t=%0d stage=%0d] compute NEW id=", $time, stage_position, fshow(input_message.id)));
                 rg_last_compute_id <= input_message.id;
                 rg_last_compute_id_valid <= True;
             end
@@ -65,7 +72,7 @@ module mkBroadcast#(
             for (UInt#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
                 if (active_local_outputs[i]) begin
                     output_messages[i] <= tagged Valid ChannelMessage {
-                        body: tagged Tag_Inner tuple4(inner_data, st, end_token, t_st),
+                        body: input_message.body,
                         id: input_message.id
                     };
                 end

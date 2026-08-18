@@ -30,7 +30,6 @@ import ParallelHelper::*;
 import ParallelSync::*;
 import Parallelize::*;
 import Deparallelize::*;
-import Threshold::*;
 import EagerMerge::*;
 import FilterLastTile::*;
 import StepParallelize::*;
@@ -84,7 +83,6 @@ module mkReconfigurableMetaUnit#(
     let parallel_sync <- mkParallelSync(id);
     let parallelize <- mkParallelize(id);
     let deparallelize <- mkDeparallelize(id);
-    let threshold_node <- mkThreshold(id);
     let eager_merge <- mkEagerMerge(id);
     let filter_last_tile <- mkFilterLastTile(id);
     let step_parallelize <- mkStepParallelize(id);
@@ -132,7 +130,6 @@ module mkReconfigurableMetaUnit#(
             parallel_sync.recv_a.datain(v);
             parallelize.recv.datain(v);
             deparallelize.recv[0].datain(v);
-            threshold_node.recv.datain(v);
             eager_merge.recv_data_inputs[0].datain(v);
             filter_last_tile.recv.datain(v);
             step_parallelize.recv.datain(v);
@@ -215,8 +212,6 @@ module mkReconfigurableMetaUnit#(
                 r = tagged Valid tuple2(v, parallelize.send[0].ack);
             end else if (deparallelize.send.dataout() matches tagged Valid .v) begin
                 r = tagged Valid tuple2(v, deparallelize.send.ack);
-            end else if (threshold_node.send_data.dataout() matches tagged Valid .v) begin
-                r = tagged Valid tuple2(v, threshold_node.send_data.ack);
             end else if (eager_merge.send_data.dataout() matches tagged Valid .v) begin
                 r = tagged Valid tuple2(v, eager_merge.send_data.ack);
             end else if (filter_last_tile.send.dataout() matches tagged Valid .v) begin
@@ -249,8 +244,6 @@ module mkReconfigurableMetaUnit#(
                 r = tagged Valid tuple2(v, parallel_sync.send[1].ack);
             end else if (parallelize.send[1].dataout() matches tagged Valid .v) begin
                 r = tagged Valid tuple2(v, parallelize.send[1].ack);
-            end else if (threshold_node.send_pred.dataout() matches tagged Valid .v) begin
-                r = tagged Valid tuple2(v, threshold_node.send_pred.ack);
             end else if (eager_merge.send_index.dataout() matches tagged Valid .v) begin
                 r = tagged Valid tuple2(v, eager_merge.send_index.ack);
             end else if (step_parallelize.send[1].dataout() matches tagged Valid .v) begin
@@ -288,7 +281,7 @@ module mkReconfigurableMetaUnit#(
                 if (
                     input_selector[i] matches tagged Valid .v &&& 
                     v == fromInteger(idx) 
-                    &&& cm_idx.body matches tagged Tag_Inner .inner_tuple 
+                    &&& cm_idx.body matches tagged Tag_Data .inner_tuple 
                     &&& isValid(my_id) 
                     &&& cm_idx.id.sid == my_id.Valid.sid
                     ) 
@@ -340,14 +333,16 @@ module mkReconfigurableMetaUnit#(
                 Bool not_for_unit_i = notForUnit(i);
                 ChannelMessage cm_i = unpack(inputs[i].first);
                 if (not_for_unit_i &&& outputs[i].notFull &&&
-                    cm_i.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& cm_i.id.sid == my_id.Valid.sid) begin
-                    let {inner_data, st, end_token, t_st} = inner_tuple;
-                    let next_tuple = tuple4(inner_data, st, end_token, t_st);
-                    let to_enq = pack(ChannelMessage {
-                        body: tagged Tag_Inner next_tuple,
-                        id: cm_i.id
-                    });
-                    outputs[i].enq(to_enq);
+                    cm_i.body matches tagged Tag_Data .inner_tuple &&& isValid(my_id) &&& cm_i.id.sid == my_id.Valid.sid) begin
+                    // Passthrough: nothing about the message actually
+                    // changes here (same body, same id), so just forward
+                    // the already-packed bits rather than destructure and
+                    // rebuild -- the old destructure assumed Tag_Data's
+                    // pre-migration Tuple4#(Data,StopToken,EndToken,TileSt)
+                    // shape, which no longer exists (Tag_Data is now
+                    // Tuple3#(Data,StopToken,TileSt); End is a separate
+                    // out-of-band Tag_EndToken message).
+                    outputs[i].enq(inputs[i].first);
                     passed_through[i] <= True;
                 end else if (sel_inverse[i] matches tagged Valid .v &&& outputs[i].notFull &&& unit_outputs_standard_order[v] matches tagged Valid {.out, .ack}) begin
                     ack();
@@ -388,7 +383,6 @@ module mkReconfigurableMetaUnit#(
             parallel_sync.recv_a.accept ||
             parallelize.recv.accept ||
             deparallelize.recv[0].accept ||
-            threshold_node.recv.accept ||
             eager_merge.recv_data_inputs[0].accept ||
             filter_last_tile.recv.accept ||
             step_parallelize.recv.accept ||
@@ -494,7 +488,6 @@ module mkReconfigurableMetaUnit#(
         parallel_sync.set_new_config(new_config);
         parallelize.set_new_config(new_config);
         deparallelize.set_new_config(new_config);
-        threshold_node.set_new_config(new_config);
         eager_merge.set_new_config(new_config);
         filter_last_tile.set_new_config(new_config);
         step_parallelize.set_new_config(new_config);
@@ -528,7 +521,6 @@ module mkReconfigurableMetaUnit#(
         parallel_sync.all_outputs_end_token_dequeued() &&
         parallelize.all_outputs_end_token_dequeued() &&
         deparallelize.all_outputs_end_token_dequeued() &&
-        threshold_node.all_outputs_end_token_dequeued() &&
         eager_merge.all_outputs_end_token_dequeued() &&
         filter_last_tile.all_outputs_end_token_dequeued() &&
         step_parallelize.all_outputs_end_token_dequeued() &&

@@ -59,7 +59,7 @@ module mkGemmPassthroughLatencyTest(Empty);
     rule gen_activations if (a_gen_active && a_fifo.notFull);
         Tile t = extend(pack(a_gen_idx));
         ChannelMessage cm = ChannelMessage {
-            body: tagged Tag_Inner tuple4(tagged Tag_Tile t, 0, 0, 0),
+            body: tagged Tag_Data tuple4(tagged Tag_Tile t, 0, 0, 0),
             id: GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_CU }, pid: 0 }
         };
         a_fifo.enq(pack(cm));
@@ -190,7 +190,7 @@ module mkGemmPassthroughLatencyTest(Empty);
     function ChannelMessage make_tile(UInt#(32) idx, StopToken st);
         Tile data = extend(pack(idx));
         return ChannelMessage {
-            body: tagged Tag_Inner tuple4(tagged Tag_Tile data, st, 0, 0),
+            body: tagged Tag_Data tuple4(tagged Tag_Tile data, st, 0, 0),
             id: wt_gid
         };
     endfunction

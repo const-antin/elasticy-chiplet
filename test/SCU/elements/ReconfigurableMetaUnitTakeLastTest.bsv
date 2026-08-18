@@ -40,7 +40,7 @@ module mkReconfigurableMetaUnitTakeLastTest (Test);
     function Action sendTile(UInt#(16) v, EndToken et);
         action
             inputs[0].enq(pack(ChannelMessage {
-                body: tagged Tag_Inner tuple4(tagged Tag_Tile resize(pack(v)), 0, et, 0),
+                body: tagged Tag_Data tuple4(tagged Tag_Tile resize(pack(v)), 0, et, 0),
                 id: default_id
             }));
         endaction
@@ -66,7 +66,7 @@ module mkReconfigurableMetaUnitTakeLastTest (Test);
                 if (!outputs[0].notEmpty) begin
                     `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Fatal: expected the et=1 tile to be forwarded, output is empty"));
                     test_failure();
-                end else if ((unpack(outputs[0].first)).body matches tagged Tag_Inner .inner_tuple &&&
+                end else if ((unpack(outputs[0].first)).body matches tagged Tag_Data .inner_tuple &&&
                              tpl_1(inner_tuple) matches tagged Tag_Tile .val &&&
                              val == resize(pack(16'd12))) begin
                     if (tpl_3(inner_tuple) != 1) begin

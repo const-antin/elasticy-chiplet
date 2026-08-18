@@ -21,11 +21,12 @@ import ConfigReg::*;
 // switch-trigger threshold. switch_cycles == [1;N] degenerates to plain
 // round-robin. Mirrors dfsim hwsim-df/operators/step_parallelize.rs.
 //
-// End handling: dfsim broadcasts an out-of-band Message::End to every lane;
-// BSV carries end in-band as et=1 on the last flit, so (as in Parallelize.bsv)
-// each lane buffers its most recently routed flit and releases it when the
-// lane's next flit arrives; on input end every lane's held flit is flushed
-// with et=1.
+// End handling: mirrors dfsim exactly at the boundary -- when the input
+// stream ends, first flush every lane's still-held data flit (plain
+// Tag_Data, no end marker riding along), then broadcast a standalone
+// Tag_EndToken to every ACTIVE lane (0..par_factor-1), regardless of
+// whether that lane ever held a flit (dfsim: "for o in &self.outputs { ...
+// Message::End }" is unconditional over every configured output).
 interface StepParallelize_IFC;
     interface RecvCommit#(ChannelMessageBits) recv;
     interface Vector#(NUM_PORTS, SendCommit#(Maybe#(ChannelMessageBits))) send;
@@ -57,6 +58,9 @@ module mkStepParallelize#(
 
     Vector#(NUM_PORTS, Reg#(Maybe#(StepParHeldFlit))) held <- replicateM(mkConfigReg(tagged Invalid));
     Reg#(Bool) rg_flushing <- mkConfigReg(False);
+    // Phase B of flushing: data has been drained, now broadcasting a
+    // standalone Tag_EndToken to every active lane.
+    Reg#(Bool) rg_end_flushing <- mkConfigReg(False);
     Reg#(GlobalPortID) rg_flit_id <- mkRegU;
 
     Reg#(Vector#(NUM_PORTS, Bool)) recipients_pending <- mkConfigReg(replicate(False));
@@ -71,12 +75,13 @@ module mkStepParallelize#(
     Wire#(Bool) absorb_only <- mkDWire(False);
     Wire#(Maybe#(Tuple2#(UInt#(TLog#(NUM_PORTS)), UInt#(8)))) w_next_lane_hits <- mkDWire(tagged Invalid);
     Wire#(Maybe#(Tuple2#(UInt#(TLog#(NUM_PORTS)), StepParHeldFlit))) w_new_held <- mkDWire(tagged Invalid);
-    Wire#(Bool) w_enter_flush <- mkDWire(False);
     Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, True);
 
     rule compute if (!reconfiguring &&& configured == CONFIGURED &&& !rg_flushing &&&
-                     input_message.body matches tagged Tag_Inner .inner_tuple);
-        let {inner_data, in_st, end_token, t_st} = inner_tuple;
+                     input_message.body matches tagged Tag_Data .inner_tuple);
+        let data = tpl_1(inner_tuple);
+        let in_st = tpl_2(inner_tuple);
+        let t_st = tpl_3(inner_tuple);
 
         UInt#(TLog#(NUM_PORTS)) lane = rg_current;
         UInt#(TLog#(NUM_PORTS)) pf = truncate(rg_par_factor);
@@ -87,12 +92,10 @@ module mkStepParallelize#(
         UInt#(TLog#(NUM_PORTS)) next_lane = switch_now ? ((lane + 1 == pf) ? 0 : lane + 1) : lane;
         UInt#(8) next_hits = switch_now ? 0 : new_hits;
 
-        StepParHeldFlit incoming = StepParHeldFlit { d: inner_data, st: in_st, t_st: t_st };
+        StepParHeldFlit incoming = StepParHeldFlit { d: data, st: in_st, t_st: t_st };
 
         w_next_lane_hits <= tagged Valid tuple2(next_lane, next_hits);
         w_new_held <= tagged Valid tuple2(lane, incoming);
-        if (end_token == 1)
-            w_enter_flush <= True;
         rg_flit_id <= input_message.id;
 
         if (held[lane] matches tagged Valid .h) begin
@@ -102,7 +105,7 @@ module mkStepParallelize#(
             recipients_this_cycle <= recv;
             compute_ran.send();
             output_messages[lane] <= tagged Valid ChannelMessage {
-                body: tagged Tag_Inner tuple4(h.d, h.st, 0, h.t_st),
+                body: tagged Tag_Data tuple3(h.d, h.st, h.t_st),
                 id: input_message.id
             };
         end else begin
@@ -110,17 +113,38 @@ module mkStepParallelize#(
             compute_ran.send();
         end
 
-        `DEBUG_STEPPARALLELIZE_DISPLAY(("[%0t] StepParallelize: lane=%0d hits=%0d st=%0d et=%0d",
-            $time, lane, rg_hits, in_st, end_token));
+        `DEBUG_STEPPARALLELIZE_DISPLAY(("[%0t] StepParallelize: lane=%0d hits=%0d st=%0d",
+            $time, lane, rg_hits, in_st));
     endrule
 
-    rule flush if (!reconfiguring &&& configured == CONFIGURED &&& rg_flushing);
+    // Phase A: drain every lane's still-held data flit (no end marker).
+    rule flush if (!reconfiguring &&& configured == CONFIGURED &&& rg_flushing &&& !rg_end_flushing);
         Vector#(NUM_PORTS, Bool) recv = replicate(False);
         for (Integer k = 0; k < valueOf(NUM_PORTS); k = k + 1) begin
             if (held[k] matches tagged Valid .h) begin
                 recv[k] = True;
                 output_messages[k] <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Inner tuple4(h.d, h.st, 1, h.t_st),
+                    body: tagged Tag_Data tuple3(h.d, h.st, h.t_st),
+                    id: rg_flit_id
+                };
+            end
+        end
+        recipients_pending <= recv;
+        recipients_this_cycle <= recv;
+        compute_ran.send();
+    endrule
+
+    // Phase B: broadcast a standalone Tag_EndToken to every active lane
+    // (0..par_factor-1), unconditionally -- matches dfsim's unconditional
+    // "for o in &self.outputs { enqueue Message::End }", so a lane that
+    // never buffered any flit still gets its terminal end marker.
+    rule emit_end_token if (!reconfiguring &&& configured == CONFIGURED &&& rg_flushing &&& rg_end_flushing);
+        Vector#(NUM_PORTS, Bool) recv = replicate(False);
+        for (Integer k = 0; k < valueOf(NUM_PORTS); k = k + 1) begin
+            if (fromInteger(k) < rg_par_factor) begin
+                recv[k] = True;
+                output_messages[k] <= tagged Valid ChannelMessage {
+                    body: tagged Tag_EndToken,
                     id: rg_flit_id
                 };
             end
@@ -139,10 +163,12 @@ module mkStepParallelize#(
         end
         Bool has_work = compute_ran || (pack(who) != 0);
 
-        if (rg_flushing) begin
+        if (rg_flushing &&& !rg_end_flushing) begin
+            // Phase A complete: every held flit has been ack'd. Move on to
+            // broadcasting the terminal Tag_EndToken (phase B) instead of
+            // finishing here.
             if (all_dequeued && has_work) begin
-                rg_flushing <= False;
-                rg_outputs_end_token_acked[1] <= True;
+                rg_end_flushing <= True;
                 for (Integer k = 0; k < valueOf(NUM_PORTS); k = k + 1)
                     held[k] <= tagged Invalid;
                 function Action set_false(Reg#(Bool) x) = action x <= False; endaction;
@@ -154,6 +180,29 @@ module mkStepParallelize#(
                         dequeued[k] <= new_dequeued[k] || dequeued[k];
                 end
             end
+        end else if (rg_flushing &&& rg_end_flushing) begin
+            // Phase B complete: every active lane has ack'd its Tag_EndToken.
+            if (all_dequeued && has_work) begin
+                rg_flushing <= False;
+                rg_end_flushing <= False;
+                rg_outputs_end_token_acked[1] <= True;
+                function Action set_false(Reg#(Bool) x) = action x <= False; endaction;
+                mapM_(set_false, dequeued);
+                if (!compute_ran) recipients_pending <= replicate(False);
+            end else if (!all_dequeued) begin
+                for (Integer k = 0; k < valueOf(NUM_PORTS); k = k + 1) begin
+                    if (who[k])
+                        dequeued[k] <= new_dequeued[k] || dequeued[k];
+                end
+            end
+        end else if (input_message.body matches tagged Tag_EndToken) begin
+            // Bare control message, no data payload to forward or wait on
+            // downstream acks for: accept it unconditionally and enter the
+            // flush state machine directly (mirrors dfsim's dequeue-then-
+            // terminate on Message::End).
+            accept_wire <= True;
+            rg_flushing <= True;
+            rg_flit_id <= input_message.id;
         end else begin
             Bool done = (absorb_only || (all_dequeued && has_work));
             accept_wire <= done;
@@ -164,8 +213,6 @@ module mkStepParallelize#(
                     rg_current <= nl;
                     rg_hits <= nh;
                 end
-                if (w_enter_flush)
-                    rg_flushing <= True;
                 function Action set_false(Reg#(Bool) x) = action x <= False; endaction;
                 mapM_(set_false, dequeued);
                 if (!compute_ran) recipients_pending <= replicate(False);
@@ -211,6 +258,7 @@ module mkStepParallelize#(
             rg_current <= 0;
             rg_hits <= 0;
             rg_flushing <= False;
+            rg_end_flushing <= False;
             for (Integer k = 0; k < valueOf(NUM_PORTS); k = k + 1)
                 held[k] <= tagged Invalid;
             recipients_pending <= replicate(False);

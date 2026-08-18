@@ -119,6 +119,7 @@ module mkAR_Linear#(
     ) (AR_Linear);
 
     Wire#(Maybe#(ChannelMessage)) output_message <- mkDWire(tagged Invalid);
+    Reg#(Bool) rg_pending_end_token <- mkReg(False);
 
     PulseWire reconfiguring <- mkPulseWire;
     Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
@@ -349,7 +350,7 @@ module mkAR_Linear#(
 
             let t = transposed ? transpose_tile(tile) : tile;
 
-            // Generate Tag_Inner message with appropriate stage
+            // Generate Tag_Data message with appropriate stage
             
             // finish if we just ended highest active dim
             // Also check if we're at the final position (all dims at max-1)
@@ -365,14 +366,14 @@ module mkAR_Linear#(
             end
 
             Bool willBeDone = ((st == unpack(zeroExtend(pack(lastDim))) && lastDim != 0) || atFinalPos);
-            EndToken end_token = willBeDone ? 1 : 0;
-            
+
             output_message <= tagged Valid ChannelMessage {
-                body: tagged Tag_Inner tuple4(tagged Tag_Tile t, st, end_token, lt_stop),
+                body: tagged Tag_Data tuple3(tagged Tag_Tile t, st, lt_stop),
                 id: id
             };
 
             if (willBeDone) begin
+                rg_pending_end_token <= True;
                 doneStaged <= tagged Valid True;
             end
             else begin
@@ -388,10 +389,18 @@ module mkAR_Linear#(
                 if (!wrappedAround) begin
                     nextIdxStaged <= tagged Valid nextIdxV;
                 end else begin
+                    rg_pending_end_token <= True;
                     doneStaged <= tagged Valid True;
                 end
             end
         end
+    endrule
+
+    rule emit_end_token (configured == CONFIGURED && rg_pending_end_token && !reconfiguring);
+        output_message <= tagged Valid ChannelMessage {
+            body: tagged Tag_EndToken,
+            id: id
+        };
     endrule
 
     interface SendCommit send_data;
@@ -400,8 +409,9 @@ module mkAR_Linear#(
         endmethod
 
         method Action ack();
-            if (maybe_channel_inner_stream_end(output_message)) begin
+            if (output_message matches tagged Valid .m &&& m.body matches tagged Tag_EndToken) begin
                 rg_outputs_end_token_acked[1] <= True;
+                rg_pending_end_token <= False;
                 `DEBUG_RECONFIGURABLEIOUNIT_DISPLAY(("[%0t] AR_Linear ET_ACK: end token acked!", $time));
             end
             if (nextIdxStaged matches tagged Valid .v) begin
@@ -410,7 +420,9 @@ module mkAR_Linear#(
             if (doneStaged matches tagged Valid .v) begin
                 doneReading <= v;
             end
-            tile_counter <= tile_counter + 1;
+            if (output_message matches tagged Valid .m &&& m.body matches tagged Tag_Data .*) begin
+                tile_counter <= tile_counter + 1;
+            end
         endmethod
     endinterface
 
@@ -445,12 +457,14 @@ module mkAR_Linear#(
             lastDim <= 0;
             configured <= CONFIGURED;
             rg_outputs_end_token_acked[0] <= False;
+            rg_pending_end_token <= False;
         end else begin
             metaReady <= False;
             raggedReady <= False;
             raggedLoading <= False;
             configured <= NOT_SELECTED;
             rg_outputs_end_token_acked[0] <= True;
+            rg_pending_end_token <= False;
         end
     endmethod
 
@@ -483,23 +497,37 @@ module mkAR_Const#(
 
     Reg#(Tile) literal_value <- mkReg(0);
     Reg#(Bool) sent <- mkReg(False);
+    Reg#(Bool) et_pending <- mkReg(False);
     Reg#(GlobalPortID) id <- mkRegU;
 
-    rule emit_once (configured == CONFIGURED && !sent);
+    rule emit_once (configured == CONFIGURED && !sent && !et_pending);
         output_message <= tagged Valid ChannelMessage {
-            body: tagged Tag_Inner tuple4(tagged Tag_Tile literal_value, 0, 1, 0),
+            body: tagged Tag_Data tuple3(tagged Tag_Tile literal_value, 0, 0),
             id: id
         };
     endrule
 
+    rule emit_end_token (configured == CONFIGURED && sent && et_pending);
+        output_message <= tagged Valid ChannelMessage {
+            body: tagged Tag_EndToken,
+            id: id
+        };
+    endrule
     interface SendCommit send_data;
         method Maybe#(ChannelMessageBits) dataout();
             return fmap(pack, output_message);
         endmethod
 
         method Action ack();
-            if (maybe_channel_inner_stream_end(output_message)) rg_outputs_end_token_acked[1] <= True;
-            sent <= True;
+            if (maybe_channel_inner_stream_end(output_message)) begin 
+                sent <= True;
+                et_pending <= False;
+                rg_outputs_end_token_acked[1] <= True;
+            end 
+            else begin 
+                sent <= True;
+                et_pending <= True;
+            end
         endmethod
     endinterface
 
@@ -508,6 +536,7 @@ module mkAR_Const#(
             literal_value <= x.value;
             id <= GlobalPortID { sid: sid, pid: x.output_idx };
             sent <= False;
+            et_pending <= False;
             configured <= CONFIGURED;
             rg_outputs_end_token_acked[0] <= False;
         end else begin
@@ -557,6 +586,7 @@ module mkAR_Dynamic#(
     Reg#(Bool)                      opened        <- mkReg(False);
     Reg#(Bool)                      metaReady     <- mkReg(False);
     Reg#(Bool)                      doneReading   <- mkReg(False);
+    Reg#(Bool)                      rg_pending_end_token <- mkReg(False);
 
     Reg#(Vector#(8, UInt#(32)))     extent        <- mkReg(replicate(1));
     Reg#(Vector#(8, Bool))          activeReg     <- mkReg(replicate(False));
@@ -696,7 +726,7 @@ module mkAR_Dynamic#(
 
     // ---------- Main compute ----------
     rule compute (configured == CONFIGURED && opened && metaReady && !doneReading && !reconfiguring
-                  &&& recv_msg.body matches tagged Tag_Inner .inner_tuple
+                  &&& recv_msg.body matches tagged Tag_Data .inner_tuple
                   &&& tpl_2(inner_tuple) >= rg_trigger_rank);
         // Pulse-driven emit on pulse_in
         let base_addr = 0;
@@ -709,17 +739,30 @@ module mkAR_Dynamic#(
             let newEmitted = emitted + 1;
             Bool isLast = (newEmitted == totalTiles);
             StopToken new_st = isLast ? st + tpl_2(inner_tuple) - rg_trigger_rank : st;
-            EndToken end_token = (isLast && tpl_3(inner_tuple) == 1) ? 1 : 0;
             // dfsim: last logical tile lifts the trigger's t_st onto the burst
             // (lt_stop + input_t_st - max(trigger_rank - 2, 0)).
             TileSt trig_adj = (rg_trigger_rank > 2) ? unpack(pack(rg_trigger_rank - 2)) : 0;
-            TileSt lt_out = isLastLogical ? lt_stop + tpl_4(inner_tuple) - trig_adj : lt_stop;
+            TileSt lt_out = isLastLogical ? lt_stop + tpl_3(inner_tuple) - trig_adj : lt_stop;
 
             data_out <= tagged Valid ChannelMessage {
-                body: tagged Tag_Inner tuple4(tagged Tag_Tile t, new_st, end_token, lt_out),
+                body: tagged Tag_Data tuple3(tagged Tag_Tile t, new_st, lt_out),
                                                 id: id
             };
         end
+    endrule
+
+    rule handle_end_token (configured == CONFIGURED && opened && !doneReading && !reconfiguring
+                           &&& recv_msg.body matches tagged Tag_EndToken);
+        rg_pending_end_token <= True;
+        doneReading <= True;
+        recv_pulse_accepted.send();
+    endrule
+
+    rule emit_end_token (configured == CONFIGURED && rg_pending_end_token && !reconfiguring);
+        data_out <= tagged Valid ChannelMessage {
+            body: tagged Tag_EndToken,
+            id: id
+        };
     endrule
 
     // TEMP deadlock-debug: track the max pulse st this dynamic reader sees vs
@@ -734,7 +777,7 @@ module mkAR_Dynamic#(
             let m = unpack(msg_bits);
             recv_msg <= m;
             `ifndef SYNTHESIS
-            if (m.body matches tagged Tag_Inner .it &&& (!dbg_seen_any || tpl_2(it) > dbg_max_pulse_st)) begin
+            if (m.body matches tagged Tag_Data .it &&& (!dbg_seen_any || tpl_2(it) > dbg_max_pulse_st)) begin
                 dbg_seen_any <= True;
                 dbg_max_pulse_st <= tpl_2(it);
                 $display("ARDYN_PULSE sid=%0d new_max_pulse_st=%0d trigger_rank=%0d qualifies=%0d et=%0d",
@@ -744,7 +787,7 @@ module mkAR_Dynamic#(
         endmethod
         method Bool accept();
             Bool below_rank = False;
-            if (recv_msg.body matches tagged Tag_Inner .inner_tuple)
+            if (recv_msg.body matches tagged Tag_Data .inner_tuple)
                 below_rank = tpl_2(inner_tuple) < rg_trigger_rank;
             return configured == CONFIGURED
                 && (recv_pulse_accepted || below_rank);
@@ -753,23 +796,28 @@ module mkAR_Dynamic#(
 
     interface SendCommit send_data;
         method Action ack();
-            if (maybe_channel_inner_stream_end(data_out)) rg_outputs_end_token_acked[1] <= True;
-            let newEmitted = emitted + 1;
-            Bool isLast = (newEmitted == totalTiles);
-            let st = stopOf(idxV, extent, activeReg, replicate(False));
-
-            `DEBUG_RECONFIGURABLEIOUNIT_DISPLAY(("AR_Dyn: emitted=%0d / %0d, idxV=%v, ST=%0d",
-                        newEmitted, totalTiles, idxV, st));
-
-            if (isLast) begin
-                recv_pulse_accepted.send();
-                emitted <= 0;
-                idxV <= replicate(0);
+            if (maybe_channel_inner_stream_end(data_out)) begin
+                rg_outputs_end_token_acked[1] <= True;
+                rg_pending_end_token <= False;
             end
-            else begin
-                emitted <= emitted + 1;
-                let nextIdxV = bump(idxV, extent, activeReg, replicate(False));
-                idxV <= nextIdxV;
+            if (data_out matches tagged Valid .m &&& m.body matches tagged Tag_Data .*) begin
+                let newEmitted = emitted + 1;
+                Bool isLast = (newEmitted == totalTiles);
+                let st = stopOf(idxV, extent, activeReg, replicate(False));
+
+                `DEBUG_RECONFIGURABLEIOUNIT_DISPLAY(("AR_Dyn: emitted=%0d / %0d, idxV=%v, ST=%0d",
+                            newEmitted, totalTiles, idxV, st));
+
+                if (isLast) begin
+                    recv_pulse_accepted.send();
+                    emitted <= 0;
+                    idxV <= replicate(0);
+                end
+                else begin
+                    emitted <= emitted + 1;
+                    let nextIdxV = bump(idxV, extent, activeReg, replicate(False));
+                    idxV <= nextIdxV;
+                end
             end
         endmethod
         method Maybe#(ChannelMessageBits) dataout();
@@ -782,6 +830,7 @@ module mkAR_Dynamic#(
         reconfiguring.send();
         doneReading <= False;
         metaReady   <= False;
+        rg_pending_end_token <= False;
 
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_AR_Dynamic .x) begin
             tensor_shape <= x.tensor_shape;
@@ -858,11 +907,11 @@ module mkKvCacheRead#(
     Reg#(UInt#(32)) emitted    <- mkReg(0);
 
     Reg#(Bool)      have_request <- mkReg(False);
+    Reg#(Bool)      rg_input_ended <- mkReg(False);
     Reg#(UInt#(32)) iterations_remaining <- mkReg(0);
     Reg#(UInt#(32)) base_row_addr <- mkReg(0);
     Reg#(StopToken) req_st  <- mkReg(0);
     Reg#(TileSt)    req_tst <- mkReg(0);
-    Reg#(EndToken)  req_et  <- mkReg(0);
 
     function UInt#(32) addrOf(UInt#(32) base, Vector#(8, UInt#(32)) strideV, Vector#(8, UInt#(32)) iV);
         UInt#(32) a = base;
@@ -958,10 +1007,10 @@ module mkKvCacheRead#(
     endrule
 
     rule start_request (configured == CONFIGURED && opened && metaReady && !have_request &&& !reconfiguring
-                         &&& idx_msg.body matches tagged Tag_Inner .idx_tuple
-                         &&& seq_len_msg.body matches tagged Tag_Inner .seq_tuple);
-        let {idx_data, idx_st, idx_et, idx_tst} = idx_tuple;
-        let {seq_data, seq_st, seq_et, seq_tst} = seq_tuple;
+                         &&& idx_msg.body matches tagged Tag_Data .idx_tuple
+                         &&& seq_len_msg.body matches tagged Tag_Data .seq_tuple);
+        let {idx_data, idx_st, idx_tst} = idx_tuple;
+        let {seq_data, seq_st, seq_tst} = seq_tuple;
         // Real producers (SelectGen, HwSimCounter) wrap a scalar index as a
         // resize()'d Tag_Tile, not Tag_Scalar -- nothing in this codebase ever
         // constructs Tag_Scalar. Match what's actually on the wire.
@@ -983,7 +1032,6 @@ module mkKvCacheRead#(
             base_row_addr <= idx_v * truncate(row_offset);
             req_st <= idx_st;
             req_tst <= idx_tst;
-            req_et <= idx_et;
             idxV <= replicate(0);
             emitted <= 0;
             request_accepted.send();
@@ -1018,15 +1066,29 @@ module mkKvCacheRead#(
             // `isLastOverall` instead would leave non-final bursts un-normalised and
             // promote only a single tile of the final logical tile.)
             StopToken new_st = isLastOfBurst ? st + input_st - rg_trigger_rank : st;
-            EndToken end_token = (isLastOverall && req_et == 1) ? 1 : 0;
             TileSt trig_adj = (rg_trigger_rank > 2) ? unpack(pack(rg_trigger_rank - 2)) : 0;
             TileSt lt_out = isLastLogical ? lt_stop + input_tst - trig_adj : lt_stop;
 
             data_out <= tagged Valid ChannelMessage {
-                body: tagged Tag_Inner tuple4(tagged Tag_Tile t, new_st, end_token, lt_out),
+                body: tagged Tag_Data tuple3(tagged Tag_Tile t, new_st, lt_out),
                 id: id
             };
         end
+    endrule
+
+    rule handle_control_end_tokens (configured == CONFIGURED && opened && metaReady && !have_request && !reconfiguring
+                                    &&& idx_msg.body matches tagged Tag_EndToken
+                                    &&& seq_len_msg.body matches tagged Tag_EndToken);
+        rg_input_ended <= True;
+        request_accepted.send();
+    endrule
+
+    rule forward_end_token (configured == CONFIGURED && opened && !have_request && rg_input_ended && !reconfiguring);
+        data_out <= tagged Valid ChannelMessage {
+            body: tagged Tag_EndToken,
+            id: id
+        };
+        doneReading <= True;
     endrule
 
     interface RecvCommit recv_idx;
@@ -1049,20 +1111,25 @@ module mkKvCacheRead#(
 
     interface SendCommit send_data;
         method Action ack();
-            if (maybe_channel_inner_stream_end(data_out)) rg_outputs_end_token_acked[1] <= True;
-            let newEmitted = emitted + 1;
-            Bool isLastOfBurst = (newEmitted == totalTiles);
-            if (isLastOfBurst) begin
-                if (iterations_remaining == 0) begin
-                    have_request <= False;
+            if (maybe_channel_inner_stream_end(data_out)) begin
+                rg_outputs_end_token_acked[1] <= True;
+                rg_input_ended <= False;
+            end
+            if (data_out matches tagged Valid .m &&& m.body matches tagged Tag_Data .*) begin
+                let newEmitted = emitted + 1;
+                Bool isLastOfBurst = (newEmitted == totalTiles);
+                if (isLastOfBurst) begin
+                    if (iterations_remaining == 0) begin
+                        have_request <= False;
+                    end else begin
+                        iterations_remaining <= iterations_remaining - 1;
+                    end
+                    idxV <= replicate(0);
+                    emitted <= 0;
                 end else begin
-                    iterations_remaining <= iterations_remaining - 1;
+                    emitted <= newEmitted;
+                    idxV <= bump(idxV, extent, activeReg);
                 end
-                idxV <= replicate(0);
-                emitted <= 0;
-            end else begin
-                emitted <= newEmitted;
-                idxV <= bump(idxV, extent, activeReg);
             end
         endmethod
         method Maybe#(ChannelMessageBits) dataout();
@@ -1075,6 +1142,7 @@ module mkKvCacheRead#(
         doneReading <= False;
         metaReady <= False;
         have_request <= False;
+        rg_input_ended <= False;
 
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_KVRead .x) begin
             tensor_shape <= x.tensor_shape;
@@ -1134,6 +1202,7 @@ module mkAR_Random#(
 
     Reg#(Bool) opened      <- mkReg(False);
     Reg#(Bool) metaReady   <- mkReg(False);
+    Reg#(Bool) rg_pending_end_token <- mkReg(False);
 
     // Per-request (logical address) expansion state
     Reg#(Bool)      haveReq[3]     <- mkCReg(3, False);
@@ -1185,8 +1254,8 @@ module mkAR_Random#(
     rule compute (configured == CONFIGURED && opened && metaReady && !reconfiguring);
         // Latch next logical address if we don't have a request
         if (!haveReq[0]
-            &&& addr_in.body matches tagged Tag_Inner .inner_tuple) begin
-            let {inner_data, st, end_token, t_st_in} = inner_tuple;
+            &&& addr_in.body matches tagged Tag_Data .inner_tuple) begin
+            let inner_data = tpl_1(inner_tuple); let st = tpl_2(inner_tuple); let t_st_in = tpl_3(inner_tuple);
             if (inner_data matches tagged Tag_Scalar .s) begin
                 logicalAddr <= s;
                 blockBase   <= toU32(base_addr);
@@ -1202,16 +1271,27 @@ module mkAR_Random#(
             let mt = tagged Valid mkHelloIOTile();
             if (mt matches tagged Valid .tile) begin
                 let st = stopFor(r[0], c[0], sr_u, sc_u);
-                Bool isLast = (c[0] + 1 == sc_u) && (r[0] + 1 == sr_u);
-                EndToken end_token = isLast ? 1 : 0;
                 // dfsim AR_Random emits t_st = 0 on every tile.
                 data_out <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Inner tuple4(tagged Tag_Tile tile, st, end_token, 0),
+                    body: tagged Tag_Data tuple3(tagged Tag_Tile tile, st, 0),
                     id: id
                 };
             end
         end
 
+    endrule
+
+    rule handle_end_token (configured == CONFIGURED && opened && metaReady && !haveReq[0] && !rg_pending_end_token && !reconfiguring
+                           &&& addr_in.body matches tagged Tag_EndToken);
+        rg_pending_end_token <= True;
+        dequeue_addr.send();
+    endrule
+
+    rule emit_end_token (configured == CONFIGURED && rg_pending_end_token && !reconfiguring);
+        data_out <= tagged Valid ChannelMessage {
+            body: tagged Tag_EndToken,
+            id: id
+        };
     endrule
 
     rule accept_ack if (send_ack && !reconfiguring);
@@ -1239,11 +1319,14 @@ module mkAR_Random#(
 
     interface SendCommit send_data;
         method Action ack();
-            if (maybe_channel_inner_stream_end(data_out)) rg_outputs_end_token_acked[1] <= True;
-            if (isValid(data_out)) begin
+            if (maybe_channel_inner_stream_end(data_out)) begin
+                rg_outputs_end_token_acked[1] <= True;
+                rg_pending_end_token <= False;
+            end
+            if (data_out matches tagged Valid .m &&& m.body matches tagged Tag_Data .*) begin
                 send_ack.send();
             end
-        endmethod 
+        endmethod
         method Maybe#(ChannelMessageBits) dataout();
             return fmap(pack, data_out);
         endmethod
@@ -1255,6 +1338,7 @@ module mkAR_Random#(
             // r.close();
             opened <= False;
         end
+        rg_pending_end_token <= False;
 
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_AR_Random .x) begin
             transposed   <= x.transposed;
@@ -1363,9 +1447,11 @@ module mkAW_Linear#(
         Vector#(NUM_INPUTS, Bool) dequeues = replicate(False);
 
         // Handle input for selected slot
-        if (data_in.body matches tagged Tag_Inner .inner_tuple) begin
-            let {inner_data, st, end_token, t_st} = inner_tuple;
-            if (inner_data matches tagged Tag_Tile .tile) begin
+        if (data_in.body matches tagged Tag_Data .inner_tuple) begin
+            let data = tpl_1(inner_tuple);
+            let st = tpl_2(inner_tuple);
+            let t_st = tpl_3(inner_tuple);
+            if (data matches tagged Tag_Tile .tile) begin
                 `ifndef SYNTHESIS
                 if (fh != InvalidFile) $fdisplay(fh, "%064h", tile);  // write 256b as hex, 1 line
                 `endif
@@ -1373,11 +1459,11 @@ module mkAW_Linear#(
                 seen <= seen + 1;
 
                 let t <- get_time();
-                `AW_TRACE_DISPLAY(("[AW_TRACE CC:%0d file_path_id:%0d tensor_shape:%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d st:%0d end:%0d]",
+                `AW_TRACE_DISPLAY(("[AW_TRACE CC:%0d file_path_id:%0d tensor_shape:%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d st:%0d]",
                     t, file_path_id,
                     tensor_shape[0], tensor_shape[1], tensor_shape[2], tensor_shape[3],
                     tensor_shape[4], tensor_shape[5], tensor_shape[6], tensor_shape[7],
-                    st, end_token));
+                    st));
 
                 if (seen + 1 == totalNeeded) begin
                     `ifndef SYNTHESIS
@@ -1391,12 +1477,16 @@ module mkAW_Linear#(
 
     endrule
 
+    rule handle_end_token (configured == CONFIGURED && !reconfiguring);
+        if (data_in.body matches tagged Tag_EndToken) begin
+            rg_outputs_end_token_acked[1] <= True;
+            `DEBUG_RECONFIGURABLEIOUNIT_DISPLAY(("[%0t] AW_Linear ET_ACK: end token received!", $time));
+            input_used.send();
+        end
+    endrule
+
     interface RecvCommit recv_data;
         method Action datain(ChannelMessageBits msg_bits);
-            if (maybe_channel_inner_stream_end(tagged Valid unpack(msg_bits))) begin
-                rg_outputs_end_token_acked[1] <= True;
-                `DEBUG_RECONFIGURABLEIOUNIT_DISPLAY(("[%0t] AW_Linear ET_ACK: end token received!", $time));
-            end
             data_in <= unpack(msg_bits);
         endmethod
         method Bool accept();
@@ -1459,6 +1549,10 @@ module mkAW_Random#(
 
     Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
     Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, True);
+    // Per-input End latch (0=data, 1=addr): both must be seen before this
+    // unit considers itself done -- a single input's End must not finish
+    // the write early while the other stream is still in flight.
+    Reg#(Vector#(2, Bool)) rg_input_end_recv <- mkReg(replicate(False));
 
     // --- cfg regs (unchanged API) ---
     Reg#(Vector#(8, UInt#(32)))     tensor_shape  <- mkReg(replicate(0));
@@ -1527,9 +1621,11 @@ module mkAW_Random#(
     rule run (configured == CONFIGURED && opened && metaReady && !doneWriting && !reconfiguring);
         // Latch next logical address if we don't have one
         if (!haveAddr) begin
-            if (addr_in.body matches tagged Tag_Inner .inner_tuple) begin
-                let {inner_data, st, end_token, t_st} = inner_tuple;
-                if (inner_data matches tagged Tag_Scalar .addr) begin
+            if (addr_in.body matches tagged Tag_Data .inner_tuple) begin
+                let data = tpl_1(inner_tuple);
+                let st = tpl_2(inner_tuple);
+                let t_st = tpl_3(inner_tuple);
+                if (data matches tagged Tag_Scalar .addr) begin
                     curAddr  <= unpack(zeroExtend(pack(addr)));
                     haveAddr <= True;
                     blkCount <= 0;
@@ -1540,9 +1636,11 @@ module mkAW_Random#(
 
         // Consume tiles for current block
         else if (haveAddr) begin
-            if (data_in.body matches tagged Tag_Inner .inner_tuple) begin
-                let {inner_data, st, end_token, t_st} = inner_tuple;
-                if (inner_data matches tagged Tag_Tile .tile) begin
+            if (data_in.body matches tagged Tag_Data .inner_tuple) begin
+                let data = tpl_1(inner_tuple);
+                let st = tpl_2(inner_tuple);
+                let t_st = tpl_3(inner_tuple);
+                if (data matches tagged Tag_Tile .tile) begin
                     let row  = blkCount / sc_u;
                     let col  = blkCount % sc_u;
 
@@ -1559,11 +1657,11 @@ module mkAW_Random#(
                     blkCount <= blkCount + 1;
 
                     let t <- get_time();
-                    `AW_TRACE_DISPLAY(("[AW_TRACE CC:%0d file_path_id:%0d tensor_shape:%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d st:%0d end:%0d]",
+                    `AW_TRACE_DISPLAY(("[AW_TRACE CC:%0d file_path_id:%0d tensor_shape:%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d st:%0d]",
                         t, file_path_id,
                         tensor_shape[0], tensor_shape[1], tensor_shape[2], tensor_shape[3],
                         tensor_shape[4], tensor_shape[5], tensor_shape[6], tensor_shape[7],
-                        st, end_token));
+                        st));
 
                     if (blkCount + 1 == blkTiles) begin
                         haveAddr <= False;
@@ -1584,9 +1682,27 @@ module mkAW_Random#(
         end
     endrule
 
+    rule handle_end_token (configured == CONFIGURED && !reconfiguring);
+        Vector#(2, Bool) next_recv = rg_input_end_recv;
+        if (data_in.body matches tagged Tag_EndToken) begin
+            next_recv[0] = True;
+            data_in_used.send();
+        end
+        if (addr_in.body matches tagged Tag_EndToken) begin
+            next_recv[1] = True;
+            addr_in_used.send();
+        end
+        rg_input_end_recv <= next_recv;
+        // Only signal done once BOTH the data and address streams have
+        // delivered their End -- a single input ending must not finish the
+        // write while the other stream is still in flight.
+        if (next_recv[0] && next_recv[1]) begin
+            rg_outputs_end_token_acked[1] <= True;
+        end
+    endrule
+
     interface RecvCommit recv_data;
         method Action datain(ChannelMessageBits msg_bits);
-            if (maybe_channel_inner_stream_end(tagged Valid unpack(msg_bits))) rg_outputs_end_token_acked[1] <= True;
             data_in <= unpack(msg_bits);
         endmethod
         method Bool accept();
@@ -1624,6 +1740,7 @@ module mkAW_Random#(
             haveAddr <= False;
             configured <= CONFIGURED;
             rg_outputs_end_token_acked[0] <= False;
+            rg_input_end_recv <= replicate(False);
         end else begin
             metaReady <= False;
             seen <= 0;
@@ -1631,6 +1748,7 @@ module mkAW_Random#(
             haveAddr <= False;
             configured <= NOT_SELECTED;
             rg_outputs_end_token_acked[0] <= True;
+            rg_input_end_recv <= replicate(False);
         end
     endmethod
 
@@ -1671,6 +1789,18 @@ module mkKvCacheWrite#(
     Wire#(ChannelMessage) wdata_msg <- mkWire;
     PulseWire idx_used <- mkPulseWire;
     PulseWire wdata_used <- mkPulseWire;
+    PulseWire idx_end_dequeue <- mkPulseWire;
+    PulseWire wdata_end_dequeue <- mkPulseWire;
+    // Persistent latches so the unit only reports itself fully done once
+    // BOTH the (idx, seq_len) control pair's End AND wdata's End have each
+    // been dequeued -- regardless of which of the two independent channels
+    // happens to deliver its End first. Without this, wdata's End alone
+    // (gated only on !have_request, which is also true transiently *between*
+    // requests) could mark the whole unit done while idx/seq_len's own End
+    // is still outstanding upstream, and a subsequent reconfigure would
+    // strand that unconsumed End token forever.
+    Reg#(Bool) rg_control_ended <- mkReg(False);
+    Reg#(Bool) rg_wdata_ended <- mkReg(False);
 
     Reg#(UInt#(64)) row_offset <- mkReg(0);
     Reg#(UInt#(8))  repeat_count <- mkReg(1);
@@ -1696,10 +1826,10 @@ module mkKvCacheWrite#(
     endrule
 
     rule start_request (configured == CONFIGURED && opened && !have_request && !reconfiguring
-                         &&& idx_msg.body matches tagged Tag_Inner .idx_tuple
-                         &&& seq_len_msg.body matches tagged Tag_Inner .seq_tuple);
-        let {idx_data, idx_st_unused, idx_et_unused, idx_tst_unused} = idx_tuple;
-        let {seq_data, seq_st_unused, seq_et_unused, seq_tst_unused} = seq_tuple;
+                         &&& idx_msg.body matches tagged Tag_Data .idx_tuple
+                         &&& seq_len_msg.body matches tagged Tag_Data .seq_tuple);
+        let idx_data = tpl_1(idx_tuple);
+        let seq_data = tpl_1(seq_tuple);
         // See mkKvCacheRead's start_request: real producers wrap a scalar
         // index as a resize()'d Tag_Tile, never Tag_Scalar.
         if (idx_data matches tagged Tag_Tile .idx_t &&& seq_data matches tagged Tag_Tile .seq_t) begin
@@ -1714,8 +1844,8 @@ module mkKvCacheWrite#(
     endrule
 
     rule write_head (configured == CONFIGURED && opened && have_request && !reconfiguring
-                      &&& wdata_msg.body matches tagged Tag_Inner .w_tuple);
-        let {w_data, w_st, w_et, w_tst} = w_tuple;
+                      &&& wdata_msg.body matches tagged Tag_Data .w_tuple);
+        let w_data = tpl_1(w_tuple); let w_st = tpl_2(w_tuple); let w_tst = tpl_3(w_tuple);
         if (w_data matches tagged Tag_Tile .tile) begin
             UInt#(32) line = base_addr_byte + base_row_addr + (extend(head_idx) * per_head_stride_byte);
             `ifndef SYNTHESIS
@@ -1734,8 +1864,27 @@ module mkKvCacheWrite#(
             // so the arbiter could stop granting write credit and the last KV tile
             // would be silently dropped (wdata_msg is a plain Wire -- unread, it is
             // simply gone).
-            if (w_et == 1) rg_outputs_end_token_acked[1] <= True;
         end
+    endrule
+
+    rule handle_control_end_tokens (configured == CONFIGURED && opened && !have_request && !reconfiguring
+                                    &&& idx_msg.body matches tagged Tag_EndToken
+                                    &&& seq_len_msg.body matches tagged Tag_EndToken);
+        idx_end_dequeue.send();
+        rg_control_ended <= True;
+    endrule
+
+    rule handle_wdata_end_token (configured == CONFIGURED && opened && !have_request && !reconfiguring
+                                 &&& wdata_msg.body matches tagged Tag_EndToken);
+        wdata_end_dequeue.send();
+        rg_wdata_ended <= True;
+    endrule
+
+    // Only report the whole unit done once BOTH the control pair's End and
+    // wdata's End have each actually been dequeued -- see rg_control_ended /
+    // rg_wdata_ended above for why neither one alone is sufficient.
+    rule check_fully_ended (rg_control_ended && rg_wdata_ended && !reconfiguring);
+        rg_outputs_end_token_acked[1] <= True;
     endrule
 
     (* no_implicit_conditions *)
@@ -1753,7 +1902,7 @@ module mkKvCacheWrite#(
             idx_msg <= unpack(msg_bits);
         endmethod
         method Bool accept();
-            return idx_used;
+            return idx_used || idx_end_dequeue;
         endmethod
     endinterface
 
@@ -1762,7 +1911,7 @@ module mkKvCacheWrite#(
             seq_len_msg <= unpack(msg_bits);
         endmethod
         method Bool accept();
-            return idx_used;
+            return idx_used || idx_end_dequeue;
         endmethod
     endinterface
 
@@ -1773,7 +1922,7 @@ module mkKvCacheWrite#(
             wdata_msg <= unpack(msg_bits);
         endmethod
         method Bool accept();
-            return wdata_used;
+            return wdata_used || wdata_end_dequeue;
         endmethod
     endinterface
 
@@ -1794,10 +1943,14 @@ module mkKvCacheWrite#(
             per_head_stride_byte <= x.per_head_stride_byte;
             have_request <= False;
             head_idx <= 0;
+            rg_control_ended <= False;
+            rg_wdata_ended <= False;
             configured <= CONFIGURED;
             rg_outputs_end_token_acked[0] <= False;
         end else begin
             configured <= NOT_SELECTED;
+            rg_control_ended <= False;
+            rg_wdata_ended <= False;
             rg_outputs_end_token_acked[0] <= True;
         end
     endmethod
@@ -1833,6 +1986,7 @@ module mkSelectGen#(
     Wire#(Maybe#(Int#(32))) nextIdxStaged <- mkDWire(tagged Invalid);
     Reg#(Int#(32)) nextIdx <- mkReg(0);
     Reg#(GlobalPortID) id <- mkRegU;
+    Reg#(Bool) rg_pending_end_token <- mkReg(False);
 
     // inlined file reading state
     Reg#(Vector#(64, UInt#(128))) tables <- mkReg(replicate(0));
@@ -1913,16 +2067,25 @@ module mkSelectGen#(
         Bit#(256) tile = zeroExtend(pack(sel128));
         Int#(32) lastIdx = numLines - 1;
         StopToken st = (nextIdx == lastIdx) ? 4 : 3;
-        EndToken end_token = (nextIdx == lastIdx) ? 1 : 0;
         output_message <= tagged Valid ChannelMessage {
-            body: tagged Tag_Inner tuple4(tagged Tag_Tile tile, st, end_token, 0),
+            body: tagged Tag_Data tuple3(tagged Tag_Tile tile, st, 0),
             id: id
         };
         nextIdxStaged <= tagged Valid (nextIdx + 1);
+        if (nextIdx == lastIdx) begin
+            rg_pending_end_token <= True;
+        end
     endrule
 
     rule unload_when_done (loaded && nextIdx == numLines && !reconfiguring && configured == CONFIGURED);
         loaded <= False;
+    endrule
+
+    rule emit_end_token (configured == CONFIGURED && rg_pending_end_token && !reconfiguring);
+        output_message <= tagged Valid ChannelMessage {
+            body: tagged Tag_EndToken,
+            id: id
+        };
     endrule
 
     method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config, StreamID sid);
@@ -1939,6 +2102,7 @@ module mkSelectGen#(
             file_path_id <= x.file_path_id;
             numLines <= unpack(pack(prodActive(x.tensor_shape)));
             nextIdx <= 0;
+            rg_pending_end_token <= False;
             id <= GlobalPortID { sid: sid, pid: x.output_idx };
             new_state = CONFIGURED;
             rg_outputs_end_token_acked[0] <= False;
@@ -1954,7 +2118,10 @@ module mkSelectGen#(
         endmethod
 
         method Action ack();
-            if (maybe_channel_inner_stream_end(output_message)) rg_outputs_end_token_acked[1] <= True;
+            if (maybe_channel_inner_stream_end(output_message)) begin
+                rg_outputs_end_token_acked[1] <= True;
+                rg_pending_end_token <= False;
+            end
             if (nextIdxStaged matches tagged Valid .v) begin
                 nextIdx <= v;
             end
@@ -1996,6 +2163,7 @@ module mkMetaDataGen#(
     Reg#(Int#(32)) nextIdx <- mkReg(0);
     Reg#(Bool) opened <- mkReg(False);
     Reg#(GlobalPortID) id <- mkRegU;
+    Reg#(Bool) rg_pending_end_token <- mkReg(False);
 
     // file-backed metadata reader
     MetaDataGenReader r <- mkMetaDataGenReader();
@@ -2012,31 +2180,43 @@ module mkMetaDataGen#(
         let sel128 <- r.read(nextIdx);
         Bit#(256) tile = zeroExtend(pack(sel128));
         StopToken st = (nextIdx == 63) ? 4 : 3;
-        EndToken end_token = (nextIdx == 63) ? 1 : 0;
         output_message <= tagged Valid ChannelMessage {
-            body: tagged Tag_Inner tuple4(tagged Tag_Tile tile, st, end_token, 0),
+            body: tagged Tag_Data tuple3(tagged Tag_Tile tile, st, 0),
             id: id
         };
         nextIdxStaged <= tagged Valid (nextIdx + 1);
+        if (nextIdx == 63) begin
+            rg_pending_end_token <= True;
+        end
     endrule
 
     rule close_when_done (opened && nextIdx == 64 && !reconfiguring && configured == CONFIGURED);
         r.close();
         opened <= False;
     endrule
-    
+
+    rule emit_end_token (configured == CONFIGURED && rg_pending_end_token && !reconfiguring);
+        output_message <= tagged Valid ChannelMessage {
+            body: tagged Tag_EndToken,
+            id: id
+        };
+    endrule
+
     interface SendCommit send;
         method Maybe#(ChannelMessageBits) dataout();
             return fmap(pack, output_message);
         endmethod
 
         method Action ack();
-            if (maybe_channel_inner_stream_end(output_message)) rg_outputs_end_token_acked[1] <= True;
+            if (maybe_channel_inner_stream_end(output_message)) begin
+                rg_outputs_end_token_acked[1] <= True;
+                rg_pending_end_token <= False;
+            end
             if (nextIdxStaged matches tagged Valid .v) begin
                 nextIdx <= v;
             end
         endmethod
-    endinterface 
+    endinterface
 
     method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config, StreamID sid);
         reconfiguring.send();
@@ -2049,6 +2229,7 @@ module mkMetaDataGen#(
             tensor_shape <= x.tensor_shape;
             file_path_id <= x.file_path_id;
             nextIdx <= 0;
+            rg_pending_end_token <= False;
             configured <= CONFIGURED;
             rg_outputs_end_token_acked[0] <= False;
             id <= GlobalPortID { sid: sid, pid: x.output_idx };
@@ -2208,7 +2389,7 @@ Bit#(4) id
                 if (
                     input_selector[i] matches tagged Valid .v &&& 
                     v == fromInteger(idx) 
-                    &&& cm_idx.body matches tagged Tag_Inner .inner_tuple 
+                    &&& cm_idx.body matches tagged Tag_Data .inner_tuple 
                     &&& isValid(my_id) 
                     &&& cm_idx.id.sid == my_id.Valid.sid
                     ) 
@@ -2238,11 +2419,11 @@ Bit#(4) id
                 Bool not_for_unit_i = notForUnit(i);
                 ChannelMessage cm_i = unpack(inputs[i].first);
                 if (not_for_unit_i &&& outputs[i].notFull &&&
-                    cm_i.body matches tagged Tag_Inner .inner_tuple &&& isValid(my_id) &&& cm_i.id.sid == my_id.Valid.sid) begin
-                    let {inner_data, st, end_token, t_st} = inner_tuple;
-                    let next_tuple = tuple4(inner_data, st, end_token, t_st);
+                    cm_i.body matches tagged Tag_Data .inner_tuple &&& isValid(my_id) &&& cm_i.id.sid == my_id.Valid.sid) begin
+                    let {inner_data, st, t_st} = inner_tuple;
+                    let next_tuple = tuple3(inner_data, st, t_st);
                     let to_enq = pack(ChannelMessage {
-                        body: tagged Tag_Inner next_tuple,
+                        body: tagged Tag_Data next_tuple,
                         id: cm_i.id
                     });
                     outputs[i].enq(to_enq);

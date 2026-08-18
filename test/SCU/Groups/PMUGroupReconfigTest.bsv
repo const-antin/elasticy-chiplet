@@ -28,7 +28,7 @@ import GetPut::*;
 // (d) Data output (port 0) goes to a "printer" rule that applies
 //     backpressure (dequeues every 3rd cycle)
 // (e) Reconfigure to config B mid-stream; drain the old pipeline
-//     (Tag_Inner / Tag_Data with True flag) into intermediate buffers;
+//     (Tag_Data / Tag_Data with True flag) into intermediate buffers;
 //     forward the Tag_Terminate on the token feedback path
 // (f) Config B: store fresh data, dequeue all outputs
 // (g) Reconfigure back to config A; restore saved state + preempted
@@ -178,13 +178,13 @@ module mkPMUGroupReconfigTest(Test);
     endrule
 
     rule tk_drain_save_inner (draining &&& outputs[1].notEmpty
-                              &&& outputs[1].first.data.body matches tagged Tag_Inner ._);
+                              &&& outputs[1].first.data.body matches tagged Tag_Data ._);
         let out = outputs[1].first; outputs[1].deq;
         if (drain_save) begin
-            $display("[DRAIN-TK] Saving Tag_Inner");
+            $display("[DRAIN-TK] Saving Tag_Data");
             saved_p1.enq(out.data);
         end else
-            $display("[DRAIN-TK] Discarding Tag_Inner");
+            $display("[DRAIN-TK] Discarding Tag_Data");
     endrule
 
     rule tk_drain_save_data (draining &&& outputs[1].notEmpty
@@ -205,7 +205,7 @@ module mkPMUGroupReconfigTest(Test);
 
     rule tk_drain_drop_other (draining &&& outputs[1].notEmpty
             &&& !(outputs[1].first.data.body matches tagged Tag_Terminate ._)
-            &&& !(outputs[1].first.data.body matches tagged Tag_Inner ._)
+            &&& !(outputs[1].first.data.body matches tagged Tag_Data ._)
             &&& !(outputs[1].first.data.body matches tagged Tag_Data ._)
             &&& !(outputs[1].first.data.body matches tagged Tag_Divider));
         outputs[1].deq;
@@ -249,12 +249,12 @@ module mkPMUGroupReconfigTest(Test);
                 end else
                     $display("[DRAIN-P0] Discarding Tag_State");
             end
-            tagged Tag_Inner .inner: begin
+            tagged Tag_Data .inner: begin
                 if (drain_save) begin
-                    $display("[DRAIN-P0] Saving Tag_Inner");
+                    $display("[DRAIN-P0] Saving Tag_Data");
                     saved_p0.enq(msg);
                 end else
-                    $display("[DRAIN-P0] Discarding Tag_Inner");
+                    $display("[DRAIN-P0] Discarding Tag_Data");
             end
             tagged Tag_Data .d: begin
                 if (drain_save) begin
@@ -457,7 +457,7 @@ module mkPMUGroupReconfigTest(Test);
                 $display("[RESTORE] Sent Tag_State on input 0");
             endaction
 
-        // Re-inject preempted Tag_Inner / Tag_Data from port 0
+        // Re-inject preempted Tag_Data / Tag_Data from port 0
         while (saved_p0.notEmpty)
             action
                 inputs[0].enq(saved_p0.first);

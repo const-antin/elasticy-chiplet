@@ -54,7 +54,7 @@ module mkRepeatStaticTest (Test);
             action 
                 `DEBUG_REPEATSTATIC_DISPLAY(("Test 1: Checking that RepeatStatic doesn't pass through data before configuration"));
                 input_message <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Inner tuple4(tagged Tag_Tile 100, 2, 1, 0),
+                    body: tagged Tag_Data tuple4(tagged Tag_Tile 100, 2, 1, 0),
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 }
                 };
             endaction
@@ -65,7 +65,7 @@ module mkRepeatStaticTest (Test);
             action 
                 // Check that no valid output was produced
                 if (isValid(output_message)) begin
-                    `DEBUG_REPEATSTATIC_DISPLAY(("ERROR: Output message is Valid with Tag_Inner, even though unit is not configured"));
+                    `DEBUG_REPEATSTATIC_DISPLAY(("ERROR: Output message is Valid with Tag_Data, even though unit is not configured"));
                     `DEBUG_REPEATSTATIC_DISPLAY(("Message: ", fshow(output_message.Valid)));
                     test_failure();
                 end
@@ -94,7 +94,7 @@ module mkRepeatStaticTest (Test);
                 action
                     let expected_stop = (expected_repeat_count == 9 ? 3 : 0);
                     let msg = r.send.dataout();
-                    if (msg.Valid.body matches tagged Tag_Inner .inner) begin
+                    if (msg.Valid.body matches tagged Tag_Data .inner) begin
                         match {.data, .st, .end_token, .*} = inner;
                         `DEBUG_REPEATSTATIC_DISPLAY(("Dequeued repeat %d, stop_token: %d (expected: %d)", 
                                  expected_repeat_count, st, expected_stop));
@@ -127,7 +127,7 @@ module mkRepeatStaticTest (Test);
                         end
                         r.send.ack();
                     end else begin
-                        `DEBUG_REPEATSTATIC_DISPLAY(("ERROR: Expected Tag_Inner, got: ", fshow(msg)));
+                        `DEBUG_REPEATSTATIC_DISPLAY(("ERROR: Expected Tag_Data, got: ", fshow(msg)));
                         test_failure();
                     end
                 endaction
@@ -168,7 +168,7 @@ module mkRepeatStaticTest (Test);
                 action
                     let expected_stop = (expected_repeat_count == 9 ? 3 : 0);
                     let msg = r.send.dataout();
-                    if (msg.Valid.body matches tagged Tag_Inner .inner) begin
+                    if (msg.Valid.body matches tagged Tag_Data .inner) begin
                         match {.data, .st, .end_token, .*} = inner;
                         `DEBUG_REPEATSTATIC_DISPLAY(("Dequeued repeat %d, stop_token: %d (expected: %d)", 
                                  expected_repeat_count, st, expected_stop));
@@ -199,7 +199,7 @@ module mkRepeatStaticTest (Test);
                         end
                         r.send.ack();
                     end else begin
-                        `DEBUG_REPEATSTATIC_DISPLAY(("ERROR: Expected Tag_Inner, got: ", fshow(msg)));
+                        `DEBUG_REPEATSTATIC_DISPLAY(("ERROR: Expected Tag_Data, got: ", fshow(msg)));
                         test_failure();
                     end
                 endaction

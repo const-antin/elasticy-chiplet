@@ -175,14 +175,6 @@ typedef struct {
 
 typedef struct {
     UInt#(TLog#(NUM_PORTS)) input_idx;
-    UInt#(TLog#(NUM_PORTS)) data_output_idx;
-    UInt#(TLog#(NUM_PORTS)) pred_output_idx;
-    StopToken rank;
-    UInt#(32) threshold;
-} ThresholdConfig deriving (Bits, FShow, Eq);
-
-typedef struct {
-    UInt#(TLog#(NUM_PORTS)) input_idx;
     UInt#(TLog#(NUM_PORTS)) output_idx;
 } FilterLastTileConfig deriving (Bits, FShow, Eq);
 
@@ -299,7 +291,6 @@ typedef union tagged {
     ParallelSyncConfig Tag_ParallelSync;
     ParallelizeConfig Tag_Parallelize;
     DeparallelizeConfig Tag_Deparallelize;
-    ThresholdConfig Tag_Threshold;
     EagerMerge2 Tag_EagerMerge;
     FilterLastTileConfig Tag_FilterLastTile;
     StepParallelizeConfig Tag_StepParallelize;
@@ -412,11 +403,6 @@ function Tuple2#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))), Vector#(NU
         tagged Tag_Deparallelize .x: begin
             input_indices = x.input_idx;
             output_indices[0] = tagged Valid x.output_idx;
-        end
-        tagged Tag_Threshold .x: begin
-            input_indices[0] = tagged Valid x.input_idx;
-            output_indices[0] = tagged Valid x.data_output_idx;
-            output_indices[1] = tagged Valid x.pred_output_idx;
         end
         tagged Tag_EagerMerge .x: begin
             input_indices[0] = tagged Valid x.data_inputs[0];

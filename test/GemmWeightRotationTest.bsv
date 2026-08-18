@@ -51,7 +51,7 @@ module mkGemmWeightRotationTest(Empty);
     rule gen_weights if (wt_gen_active && wt_fifo.notFull);
         Tile t = extend(pack(wt_idx));
         ChannelMessage cm = ChannelMessage {
-            body: tagged Tag_Inner tuple4(tagged Tag_Tile t, 2, 0, 0),
+            body: tagged Tag_Data tuple4(tagged Tag_Tile t, 2, 0, 0),
             id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }
         };
         wt_fifo.enq(pack(cm));
@@ -66,7 +66,7 @@ module mkGemmWeightRotationTest(Empty);
     rule gen_activations if (act_gen_active && act_fifo.notFull);
         Tile t = extend(pack(act_idx));
         ChannelMessage cm = ChannelMessage {
-            body: tagged Tag_Inner tuple4(tagged Tag_Tile t, 1, 0, 0),
+            body: tagged Tag_Data tuple4(tagged Tag_Tile t, 1, 0, 0),
             id: GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_CU }, pid: 0 }
         };
         act_fifo.enq(pack(cm));

@@ -145,7 +145,7 @@ module mkReconfigurableMatmulUnit#(
                 if (
                     input_selector[logical] matches tagged Valid .phys
                     &&& phys == fromInteger(idx)
-                    &&& cm_idx.body matches tagged Tag_Inner .inner_tuple
+                    &&& cm_idx.body matches tagged Tag_Data .inner_tuple
                     &&& isValid(my_id)
                     &&& cm_idx.id.sid == my_id.Valid.sid
                 ) begin
@@ -171,12 +171,12 @@ module mkReconfigurableMatmulUnit#(
                 Bool not_for_unit_i = notForUnit(i);
                 ChannelMessage cm_i = unpack(inputs[i].first);
                 if (not_for_unit_i &&& outputs[i].notFull &&&
-                    cm_i.body matches tagged Tag_Inner .inner_tuple
+                    cm_i.body matches tagged Tag_Data .inner_tuple
                     &&& isValid(my_id)
                     &&& cm_i.id.sid == my_id.Valid.sid) begin
-                    let {inner_data, st, end_token, t_st} = inner_tuple;
-                    let next_tuple = tuple4(inner_data, st, end_token, t_st);
-                    outputs[i].enq(pack(ChannelMessage { body: tagged Tag_Inner next_tuple, id: cm_i.id }));
+                    let {inner_data, st, t_st} = inner_tuple;
+                    let next_tuple = tuple3(inner_data, st, t_st);
+                    outputs[i].enq(pack(ChannelMessage { body: tagged Tag_Data next_tuple, id: cm_i.id }));
                     passed_through[i] <= True;
                 end else if (sel_inverse[i] matches tagged Valid .logical
                     &&& outputs[i].notFull

@@ -130,7 +130,7 @@ module mkPMUNeighborOffchipReplayTest(Empty);
 
     function ChannelMessage make_tile_msg(UInt#(32) idx, StopToken st);
         Tile data = extend(pack(idx));
-        return ChannelMessage { body: tagged Tag_Inner tuple3(tagged Tag_Tile data, st, 0), id: gid };
+        return ChannelMessage { body: tagged Tag_Data tuple3(tagged Tag_Tile data, st, 0), id: gid };
     endfunction
 
     Reg#(UInt#(32)) tile_count  <- mkReg(0);
@@ -147,7 +147,7 @@ module mkPMUNeighborOffchipReplayTest(Empty);
         ChannelMessage cm = unpack(out_s[1].first);
         UInt#(32) in_pass = tile_count % tps;
         if (in_pass > max_in_pass) max_in_pass <= in_pass;
-        if (cm.body matches tagged Tag_Inner {.d, .st, .et}) begin
+        if (cm.body matches tagged Tag_Data {.d, .st, .et}) begin
             if (d matches tagged Tag_Tile .t) begin
                 Tile expected = extend(pack(in_pass));
                 if (t != expected) begin

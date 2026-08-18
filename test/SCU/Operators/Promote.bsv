@@ -45,38 +45,38 @@ module mkPromoteTest (Test);
 
     // 0th input:
     let cmsg_st_0 = ChannelMessage {
-        body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 0, 0, 0),
+        body: tagged Tag_Data tuple4(tagged Tag_Tile 0, 0, 0, 0),
         id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 },
     };
 
     // Expected 0th output:
     let cmsg_st_0_expected = ChannelMessage {
         // Stop token should not be incremented, stage counter should be incremented by number of pipeline stages (1)
-        body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 0, 0, 0),
+        body: tagged Tag_Data tuple4(tagged Tag_Tile 0, 0, 0, 0),
         id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 },
     };
 
     // First input: 
     let cmsg_st_1 = ChannelMessage {
-        body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 1, 0, 0),
+        body: tagged Tag_Data tuple4(tagged Tag_Tile 0, 1, 0, 0),
         id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 },
     };
 
     // Expected first output: 
     let cmsg_st_1_expected = ChannelMessage {
         // Stop token should be incremented by 1, stage counter should be incremented by number of pipeline stages (1) 
-        body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 2, 0, 0), 
+        body: tagged Tag_Data tuple4(tagged Tag_Tile 0, 2, 0, 0), 
         id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 },
     };
 
     let cmsg_st_2 = ChannelMessage {
-        body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 3, 1, 0),
+        body: tagged Tag_Data tuple4(tagged Tag_Tile 0, 3, 1, 0),
         id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 },
     };
 
     let cmsg_st_2_expected = ChannelMessage {
         // Stop token should be incremented by 1, stage counter should be incremented by number of pipeline stages (1), end token should be kept the same
-        body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 4, 1, 0),
+        body: tagged Tag_Data tuple4(tagged Tag_Tile 0, 4, 1, 0),
         id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 },
     };
 

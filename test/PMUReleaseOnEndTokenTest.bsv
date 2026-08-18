@@ -93,7 +93,7 @@ module mkPMUReleaseOnEndTokenTest(Test);
     rule consume;
         ChannelMessage cm = unpack(fifos_out[0].first);
         fifos_out[0].deq;
-        let {data, st, endt, tst} = cm.body.Tag_Inner;
+        let {data, st, endt, tst} = cm.body.Tag_Data;
         Tile got = data.Tag_Tile;
 
         UInt#(32) i    = recv_total % tiles_per_stream;
@@ -117,7 +117,7 @@ module mkPMUReleaseOnEndTokenTest(Test);
     function Action sendTile(UInt#(32) base, UInt#(32) i);
         return (action
             let x = tuple4(tagged Tag_Tile expData(base, i), expSt(i), expEt(i), 0);
-            fifos_in[0].enq(pack(ChannelMessage { body: tagged Tag_Inner x,
+            fifos_in[0].enq(pack(ChannelMessage { body: tagged Tag_Data x,
                 id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }}));
         endaction);
     endfunction
