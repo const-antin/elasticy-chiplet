@@ -452,6 +452,16 @@ module mkReconfigurablePMU_3META_COMPUTE#(
                     tagged Tag_EndToken:
                         if (out_cm.id.sid != id.Valid.sid)
                             output_fifo[i].deq;
+                    // attach_out always processes Tag_EndToken (no sid gate,
+                    // unlike Tag_Data) -- it is never "stale/unprocessable",
+                    // so don't drain it here. Draining it before the real
+                    // output_handshakes[i].rcv.accept() fires would pop it
+                    // out of output_fifo after only a single datain() call,
+                    // and since output_handshakes[i].rcv's input_wire is a
+                    // DWire that must be held/re-presented every cycle until
+                    // genuinely accepted, the end token would never be
+                    // re-offered and could be silently lost.
+                    tagged Tag_EndToken: noAction;
                     default: output_fifo[i].deq;
                 endcase
             end
