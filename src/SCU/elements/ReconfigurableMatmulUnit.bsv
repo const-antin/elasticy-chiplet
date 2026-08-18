@@ -141,11 +141,22 @@ module mkReconfigurableMatmulUnit#(
         Bool r = True;
         if (inputs[idx].notEmpty) begin
             ChannelMessage cm_idx = unpack(inputs[idx].first);
+            // A message claimable by a configured operator is either Tag_Data
+            // or Tag_EndToken -- both must be excluded from generic passthrough
+            // when some operator's input_selector claims this physical port,
+            // otherwise a lane's own end token (which has no data tuple to
+            // match against) falls through to the passthrough branch below and
+            // gets duplicated onward in addition to being consumed here.
+            Bool claimable_tag = case (cm_idx.body) matches
+                tagged Tag_Data .*: True;
+                tagged Tag_EndToken: True;
+                default: False;
+            endcase;
             for (Integer logical = 0; logical < valueOf(NUM_PORTS); logical = logical + 1) begin
                 if (
                     input_selector[logical] matches tagged Valid .phys
                     &&& phys == fromInteger(idx)
-                    &&& cm_idx.body matches tagged Tag_Data .inner_tuple
+                    &&& claimable_tag
                     &&& isValid(my_id)
                     &&& cm_idx.id.sid == my_id.Valid.sid
                 ) begin
