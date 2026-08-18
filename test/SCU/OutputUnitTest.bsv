@@ -18,12 +18,12 @@ module mkOutputUnitTest (Test);
     StreamID sid1 = StreamID { id: 1, compute_type: ComputeType_MU };
 
     ChannelMessage input_one = ChannelMessage {
-        body: tagged Tag_Inner tuple4(tagged Tag_Scalar 0, 0, 0, 0),
+        body: tagged Tag_Data tuple4(tagged Tag_Scalar 0, 0, 0, 0),
         id: t0
     };
 
     ChannelMessage end_token_msg = ChannelMessage {
-        body: tagged Tag_Inner tuple4(tagged Tag_Scalar 0, 0, 1, 0),
+        body: tagged Tag_Data tuple4(tagged Tag_Scalar 0, 0, 1, 0),
         id: t0
     };
 

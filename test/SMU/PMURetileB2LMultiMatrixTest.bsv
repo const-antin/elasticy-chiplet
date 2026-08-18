@@ -90,7 +90,7 @@ module mkPMURetileB2LMultiMatrixTest(Empty);
     function ChannelMessage make_tile(UInt#(32) v, StopToken st, EndToken et, TileSt t_st);
         Tile data = extend(pack(v));
         return ChannelMessage {
-            body: tagged Tag_Inner tuple4(tagged Tag_Tile data, st, et, t_st),
+            body: tagged Tag_Data tuple4(tagged Tag_Tile data, st, et, t_st),
             id: gid
         };
     endfunction
@@ -125,7 +125,7 @@ module mkPMURetileB2LMultiMatrixTest(Empty);
     rule drain_data (out_fifos[2].notEmpty);
         out_fifos[2].deq;
         ChannelMessage cm = unpack(out_fifos[2].first);
-        if (cm.body matches tagged Tag_Inner {.d, .st, .et, .t_st}
+        if (cm.body matches tagged Tag_Data {.d, .st, .et, .t_st}
             &&& d matches tagged Tag_Tile .tile_data) begin
             UInt#(32) v = unpack(truncate(pack(tile_data)));
             $display("OUT[%0d] cc=%0d value=%0d stop=%0d end=%0d t_st=%0d", tile_count, cycle_ctr, v, st, et, t_st);
@@ -142,7 +142,7 @@ module mkPMURetileB2LMultiMatrixTest(Empty);
     function Bool msg_has_end_token(ChannelMessageBits bits);
         ChannelMessage cm = unpack(bits);
         Bool result = False;
-        if (cm.body matches tagged Tag_Inner {.*, .*, .et, .*})
+        if (cm.body matches tagged Tag_Data {.*, .*, .et, .*})
             result = (et == 1);
         return result;
     endfunction

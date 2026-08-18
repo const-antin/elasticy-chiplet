@@ -42,11 +42,14 @@ module mkAccum#(
 
     Wire#(ChannelMessage) input_message <- mkWire;
     Wire#(Maybe#(ChannelMessage)) output_message <- mkDWire(tagged Invalid);
+    Reg#(Bool) rg_input_end_token_recv <- mkReg(False);
+    Reg#(Bool) rg_pending_end_token <- mkReg(False);
+    Reg#(GlobalPortID) rg_pending_end_id <- mkRegU;
     Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, True);
 
     rule run_accum if (!reconfiguring &&& configured == CONFIGURED);
         // Only operate on our selected input port)
-        if (input_message.body matches tagged Tag_Inner .inner_tuple) begin
+        if (input_message.body matches tagged Tag_Data .inner_tuple) begin
             // If accumulator is invalid, start new accumulation
             let in_tile = tpl_1(inner_tuple).Tag_Tile;
             Tile new_acc = ?;
@@ -63,7 +66,7 @@ module mkAccum#(
                 // logical-level decrement happens in the PMU bufferize
                 // (accum_reduces_t_st_level), mirroring dfsim accum.rs.
                 output_message <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Inner tuple4(tagged Tag_Tile new_acc, out_rank, tpl_3(inner_tuple), tpl_4(inner_tuple)),
+                    body: tagged Tag_Data tuple3(tagged Tag_Tile new_acc, out_rank, tpl_3(inner_tuple)),
                     id: input_message.id
                 };
                 next_acc <= tagged Invalid;
@@ -71,8 +74,39 @@ module mkAccum#(
                 next_acc <= tagged Valid new_acc;
                 input_used.send();
             end
+        end else if (input_message.body matches tagged Tag_EndToken) begin
+            if (isValid(acc)) begin
+                // Emit remaining accumulated state before end token
+                output_message <= tagged Valid ChannelMessage {
+                    body: tagged Tag_Data tuple3(tagged Tag_Tile acc.Valid, rank, 0),
+                    id: input_message.id
+                };
+                next_acc <= tagged Invalid;
+                rg_pending_end_token <= True;
+                rg_pending_end_id <= input_message.id;
+            end else begin
+                // No pending state, just forward end token
+                output_message <= tagged Valid ChannelMessage {
+                    body: tagged Tag_EndToken,
+                    id: input_message.id
+                };
+                rg_input_end_token_recv <= True;
+            end
         end
-    endrule 
+    endrule
+
+    // Holds the trailing Tag_EndToken stable on the output wire every cycle
+    // (using the id latched when we entered this state, since the
+    // triggering input is long gone by now -- reading input_message here
+    // would depend on it being freshly re-driven, which it won't be once
+    // upstream's End was already accepted) until SendCommit.ack() actually
+    // consumes it; only then does ack() clear rg_pending_end_token below.
+    rule emit_pending_end_token if (!reconfiguring &&& configured == CONFIGURED &&& rg_pending_end_token);
+        output_message <= tagged Valid ChannelMessage {
+            body: tagged Tag_EndToken,
+            id: rg_pending_end_id
+        };
+    endrule
     
     rule update_acc if (input_used);
         acc <= next_acc;
@@ -81,14 +115,18 @@ module mkAccum#(
     method Action set_new_config(Maybe#(ReconfigurableComputeUnitConfig) new_config);
         reconfiguring.send();
         
-        if (new_config matches tagged Valid .v &&& v matches tagged Tag_Accum .x) begin 
+        if (new_config matches tagged Valid .v &&& v matches tagged Tag_Accum .x) begin
             rank <= x.rank; opc <= x.opc;
             acc <= tagged Invalid;
             configured <= CONFIGURED;
             rg_outputs_end_token_acked[0] <= False;
-        end else begin 
+            rg_pending_end_token <= False;
+            rg_input_end_token_recv <= False;
+        end else begin
             configured <= NOT_SELECTED;
             rg_outputs_end_token_acked[0] <= True;
+            rg_pending_end_token <= False;
+            rg_input_end_token_recv <= False;
         end 
     endmethod 
 
@@ -97,6 +135,8 @@ module mkAccum#(
         method Action ack();
             if (maybe_channel_inner_stream_end(output_message)) begin
                 rg_outputs_end_token_acked[1] <= True;
+                rg_pending_end_token <= False;
+                rg_input_end_token_recv <= True;
             end
             input_used.send();
         endmethod

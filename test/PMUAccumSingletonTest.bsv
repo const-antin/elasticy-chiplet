@@ -72,7 +72,7 @@ module mkPMUAccumSingletonTest(Empty);
 
     function ChannelMessage make_tile_msg(Tile t, StopToken st, TileSt t_st);
         return ChannelMessage {
-            body: tagged Tag_Inner tuple4(tagged Tag_Tile t, st, 0, t_st),
+            body: tagged Tag_Data tuple4(tagged Tag_Tile t, st, 0, t_st),
             id: gid
         };
     endfunction
@@ -89,12 +89,12 @@ module mkPMUAccumSingletonTest(Empty);
         let raw = loop_buf.first;
         loop_buf.deq;
         ChannelMessage m = unpack(raw);
-        if (m.body matches tagged Tag_Inner .inner_tuple) begin
+        if (m.body matches tagged Tag_Data .inner_tuple) begin
             let {inner_data, st, end_tok, t_st} = inner_tuple;
             if (inner_data matches tagged Tag_Ref .r) begin
                 Ref_Inner ref_val = tpl_1(r);
                 ChannelMessage out_m = m;
-                out_m.body = tagged Tag_Inner tuple4(tagged Tag_Ref tuple2(ref_val, True), 0, end_tok, t_st);
+                out_m.body = tagged Tag_Data tuple4(tagged Tag_Ref tuple2(ref_val, True), 0, end_tok, t_st);
                 in_fifos[1].enq(pack(out_m));
                 $display("[cycle %0d] TOKEN LOOP: ref back with dealloc, st=%0d", cycle_ctr, st);
             end
@@ -111,7 +111,7 @@ module mkPMUAccumSingletonTest(Empty);
         out_fifos[1].deq;
         ChannelMessage m = unpack(raw);
         drain_count <= drain_count + 1;
-        if (m.body matches tagged Tag_Inner {.inner_data, .st, .end_tok, .t_st}) begin
+        if (m.body matches tagged Tag_Data {.inner_data, .st, .end_tok, .t_st}) begin
             if (inner_data matches tagged Tag_Tile .t) begin
                 last_out_st  <= st;
                 last_out_t_st <= t_st;

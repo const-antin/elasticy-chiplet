@@ -72,7 +72,7 @@ module mkPMUOutputBufDrainTest(Empty);
     function ChannelMessage make_tile_msg(UInt#(32) idx, StopToken st, EndToken et);
         Tile data = extend(pack(idx));
         return ChannelMessage {
-            body: tagged Tag_Inner tuple4(tagged Tag_Tile data, st, et, 0),
+            body: tagged Tag_Data tuple4(tagged Tag_Tile data, st, et, 0),
             id: gid
         };
     endfunction
@@ -92,12 +92,12 @@ module mkPMUOutputBufDrainTest(Empty);
     rule token_self_loop (out_fifos[0].notEmpty);
         out_fifos[0].deq;
         ChannelMessage m = unpack(out_fifos[0].first);
-        if (m.body matches tagged Tag_Inner .inner) begin
+        if (m.body matches tagged Tag_Data .inner) begin
             let {inner_data, st, end_tok, t_st} = inner;
             if (inner_data matches tagged Tag_Ref .r) begin
                 Ref_Inner ref_val = tpl_1(r);
                 ChannelMessage back = ChannelMessage {
-                    body: tagged Tag_Inner tuple4(
+                    body: tagged Tag_Data tuple4(
                         tagged Tag_Ref tuple2(ref_val, False), 0, end_tok, t_st),
                     id: gid
                 };
@@ -278,7 +278,7 @@ module mkPMUOutOfSpaceTest(Empty);
                 Tile data = extend(pack(fed));
                 StopToken st = ((fed + 1) % 8 == 0) ? 1 : 0;
                 in_fifos[2].enq(pack(ChannelMessage {
-                    body: tagged Tag_Inner tuple4(tagged Tag_Tile data, st, 0, 0),
+                    body: tagged Tag_Data tuple4(tagged Tag_Tile data, st, 0, 0),
                     id: gid }));
                 fed <= fed + 1;
             endaction

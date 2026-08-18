@@ -25,7 +25,7 @@ module mkFlattenTest (Test);
     let f <- mkFlatten(0);
 
     let dummy_message = ChannelMessage {
-        body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 0, 0, 0),
+        body: tagged Tag_Data tuple4(tagged Tag_Tile 0, 0, 0, 0),
         id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 }
     };
 
@@ -64,7 +64,7 @@ module mkFlattenTest (Test);
             action 
                 let x = f.send.dataout();
                 `DEBUG_FLATTEN_DISPLAY(("Output message: ", fshow(x)));
-                let st = tpl_2(x.Valid.body.Tag_Inner);
+                let st = tpl_2(x.Valid.body.Tag_Data);
                 if (st != 0) begin
                     `DEBUG_FLATTEN_DISPLAY(("ERROR: Stop token is not 0, but it should just pass through (st < rank)"));
                     test_failure();
@@ -73,7 +73,7 @@ module mkFlattenTest (Test);
             endaction 
             action 
                 let cmsg_st_1 = ChannelMessage {
-                    body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 1, 0, 0),
+                    body: tagged Tag_Data tuple4(tagged Tag_Tile 0, 1, 0, 0),
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 }
                 };
                 input_fifo.enq(cmsg_st_1);
@@ -82,7 +82,7 @@ module mkFlattenTest (Test);
             action 
                 let x = f.send.dataout();
                 `DEBUG_FLATTEN_DISPLAY(("Output message: ", fshow(x)));
-                let st = tpl_2(x.Valid.body.Tag_Inner);
+                let st = tpl_2(x.Valid.body.Tag_Data);
                 if (st != 0) begin
                     `DEBUG_FLATTEN_DISPLAY(("ERROR: Stop token is not 0, but it should flatten to 0 (st == rank)"));
                     `DEBUG_FLATTEN_DISPLAY(("st: ", fshow(st)));
@@ -92,7 +92,7 @@ module mkFlattenTest (Test);
             endaction
             action 
                 let cmsg_st_2 = ChannelMessage {
-                    body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 3, 1, 0),
+                    body: tagged Tag_Data tuple4(tagged Tag_Tile 0, 3, 1, 0),
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0 }
                 };
                 input_fifo.enq(cmsg_st_2);
@@ -101,7 +101,7 @@ module mkFlattenTest (Test);
             action 
                 let x = f.send.dataout();
                 `DEBUG_FLATTEN_DISPLAY(("Output message: ", fshow(x)));
-                let st = tpl_2(x.Valid.body.Tag_Inner);
+                let st = tpl_2(x.Valid.body.Tag_Data);
                 if (st != 2) begin
                     `DEBUG_FLATTEN_DISPLAY(("ERROR: Stop token is not 2, but it should flatten to 2 (st > rank)"));
                     `DEBUG_FLATTEN_DISPLAY(("st: ", fshow(st)));

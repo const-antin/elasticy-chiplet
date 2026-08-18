@@ -43,7 +43,7 @@ module mkSelectTest (Test);
     function ChannelMessageBits mkTrigger(EndToken et);
         // Trigger payload/st are ignored by Select -- only et matters.
         return pack(ChannelMessage {
-            body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 0, et, 0),
+            body: tagged Tag_Data tuple4(tagged Tag_Tile 0, 0, et, 0),
             id: default_id
         });
     endfunction
@@ -52,7 +52,7 @@ module mkSelectTest (Test);
         // One real tile per invocation -- this invocation's real trip
         // count (real per-invocation metadata, not derived from feedback).
         return pack(ChannelMessage {
-            body: tagged Tag_Inner tuple4(tagged Tag_Tile resize(pack(v)), 0, 0, 0),
+            body: tagged Tag_Data tuple4(tagged Tag_Tile resize(pack(v)), 0, 0, 0),
             id: default_id
         });
     endfunction
@@ -60,7 +60,7 @@ module mkSelectTest (Test);
     function ChannelMessageBits mkFeedback(UInt#(16) v, StopToken st);
         // Feedback's own et is ignored by Select -- only st/data matter.
         return pack(ChannelMessage {
-            body: tagged Tag_Inner tuple4(tagged Tag_Tile resize(pack(v)), st, 0, 0),
+            body: tagged Tag_Data tuple4(tagged Tag_Tile resize(pack(v)), st, 0, 0),
             id: default_id
         });
     endfunction
@@ -99,7 +99,7 @@ module mkSelectTest (Test);
     function Tuple3#(Data, StopToken, EndToken) extractMsg(ChannelMessageBits bits);
         ChannelMessage cm = unpack(bits);
         case (cm.body) matches
-            tagged Tag_Inner {.d, .st, .et, .*}: return tuple3(d, st, et);
+            tagged Tag_Data {.d, .st, .et, .*}: return tuple3(d, st, et);
             default: return tuple3(?, ?, ?);
         endcase
     endfunction
@@ -190,21 +190,21 @@ module mkSelectDynamicTripCountTest (Test);
 
     function ChannelMessageBits mkTrigger(EndToken et);
         return pack(ChannelMessage {
-            body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 0, et, 0),
+            body: tagged Tag_Data tuple4(tagged Tag_Tile 0, 0, et, 0),
             id: default_id
         });
     endfunction
 
     function ChannelMessageBits mkCtrMax(UInt#(16) v);
         return pack(ChannelMessage {
-            body: tagged Tag_Inner tuple4(tagged Tag_Tile resize(pack(v)), 0, 0, 0),
+            body: tagged Tag_Data tuple4(tagged Tag_Tile resize(pack(v)), 0, 0, 0),
             id: default_id
         });
     endfunction
 
     function ChannelMessageBits mkFeedback(UInt#(16) v, StopToken st);
         return pack(ChannelMessage {
-            body: tagged Tag_Inner tuple4(tagged Tag_Tile resize(pack(v)), st, 0, 0),
+            body: tagged Tag_Data tuple4(tagged Tag_Tile resize(pack(v)), st, 0, 0),
             id: default_id
         });
     endfunction
@@ -243,7 +243,7 @@ module mkSelectDynamicTripCountTest (Test);
     function Tuple3#(Data, StopToken, EndToken) extractMsg(ChannelMessageBits bits);
         ChannelMessage cm = unpack(bits);
         case (cm.body) matches
-            tagged Tag_Inner {.d, .st, .et, .*}: return tuple3(d, st, et);
+            tagged Tag_Data {.d, .st, .et, .*}: return tuple3(d, st, et);
             default: return tuple3(?, ?, ?);
         endcase
     endfunction

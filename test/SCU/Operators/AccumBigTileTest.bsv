@@ -95,7 +95,7 @@ module mkAccumBigTileTest(Test);
     for (Int#(32) i = 0; i < 16; i = i + 1) begin 
         rule send (state == i);
             let tile = Tag_Tile(1);
-            input_ext.enq(pack(ChannelMessage {body: tagged Tag_Inner tuple4(tile, state_to_st(i), 0, 0), id: GlobalPortID{ sid: StreamID{ id: 0, compute_type: ComputeType_MU }, pid: 0 }}));
+            input_ext.enq(pack(ChannelMessage {body: tagged Tag_Data tuple4(tile, state_to_st(i), 0, 0), id: GlobalPortID{ sid: StreamID{ id: 0, compute_type: ComputeType_MU }, pid: 0 }}));
             state <= state + 1;
         endrule
     end
@@ -116,10 +116,10 @@ module mkAccumBigTileTest(Test);
         ChannelMessageBits kb <- toGet(output_ext).get();
         ChannelMessage k = unpack(kb);
         
-        if (tpl_1(k.body.Tag_Inner).Tag_Tile != 4 || tpl_2(k.body.Tag_Inner) != state_to_output_st(drained)) begin
+        if (tpl_1(k.body.Tag_Data).Tag_Tile != 4 || tpl_2(k.body.Tag_Data) != state_to_output_st(drained)) begin
             $display("FAIL: %s", fshow(k));
             $display("Expected st: %d", state_to_output_st(drained));
-            $display("Expected tile 4, got %d", tpl_1(k.body.Tag_Inner).Tag_Tile);
+            $display("Expected tile 4, got %d", tpl_1(k.body.Tag_Data).Tag_Tile);
             test_failure_with_code(1);
         end
         $display("drained: %d (Tile ", drained, fshow(k), ")");
@@ -207,7 +207,7 @@ module mkAccumBigTileTinyLinearTwoTest(Test);
         Bool last      = sent == fromInteger(total_in - 1);
         StopToken st = last ? 3 : (group_end ? 2 : (row_end ? 1 : 0));
         input_ext.enq(pack(ChannelMessage {
-            body: tagged Tag_Inner tuple4(Tag_Tile(1), st, 0, 0),
+            body: tagged Tag_Data tuple4(Tag_Tile(1), st, 0, 0),
             id: GlobalPortID{ sid: StreamID{ id: 0, compute_type: ComputeType_MU }, pid: 0 }}));
         sent <= sent + 1;
     endrule
@@ -233,8 +233,8 @@ module mkAccumBigTileTinyLinearTwoTest(Test);
     rule drain;
         ChannelMessageBits kb <- toGet(output_ext).get();
         ChannelMessage k = unpack(kb);
-        Tile got_tile = tpl_1(k.body.Tag_Inner).Tag_Tile;
-        StopToken got_st = tpl_2(k.body.Tag_Inner);
+        Tile got_tile = tpl_1(k.body.Tag_Data).Tag_Tile;
+        StopToken got_st = tpl_2(k.body.Tag_Data);
         if (drained >= fromInteger(group_tiles)) begin
             $display("FAIL: operator emitted more than %0d tiles (got %0d) -- chunks are not being reduced",
                      group_tiles, drained + 1);

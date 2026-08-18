@@ -49,7 +49,7 @@ module mkPMURepeatCountTest(Empty);
     function ChannelMessage make_tile_msg(UInt#(32) idx, StopToken st, EndToken et);
         Tile data = extend(pack(idx));
         return ChannelMessage {
-            body: tagged Tag_Inner tuple4(tagged Tag_Tile data, st, et, 0),
+            body: tagged Tag_Data tuple4(tagged Tag_Tile data, st, et, 0),
             id: gid
         };
     endfunction
@@ -70,7 +70,7 @@ module mkPMURepeatCountTest(Empty);
         tile_count <= tile_count + 1;
 
         ChannelMessage cm = unpack(out_fifos[1].first);
-        if (cm.body matches tagged Tag_Inner {.d, .st, .et, .*}) begin
+        if (cm.body matches tagged Tag_Data {.d, .st, .et, .*}) begin
             $display("[cycle %0d] DATA_OUT tile %0d  st=%0d  et=%0d",
                      cycle_ctr, tile_count, st, et);
             if (et != 0) begin

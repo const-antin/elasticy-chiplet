@@ -78,7 +78,7 @@ module mkSystolicArray4x4PipelineTest(Test);
 
     function ChannelMessageBits make_msg(Tile t, StopToken st);
         return pack(ChannelMessage {
-            body: tagged Tag_Inner tuple4(tagged Tag_Tile t, st, 0, 0),
+            body: tagged Tag_Data tuple4(tagged Tag_Tile t, st, 0, 0),
             id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_CU }, pid: 0 }
         });
     endfunction

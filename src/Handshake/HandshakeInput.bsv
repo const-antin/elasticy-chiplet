@@ -58,8 +58,7 @@ module mkInputHandshake#(
 
     function Bool is_end_token_cm(ChannelMessage m);
         case (m.body) matches
-            tagged Tag_Data .d: return tpl_3(d) == 1;
-            tagged Tag_Inner .d: return tpl_3(d) == 1;
+            tagged Tag_EndToken: return True;
             default: return False;
         endcase
     endfunction

@@ -103,7 +103,7 @@ module mkAccumBigTileTest(Test);
     for (Int#(32) i = 0; i < 16; i = i + 1) begin 
         rule send (state == i);
             let tile = Tag_Tile(1);
-            input_ext.enq(ChannelMessage {body: tagged Tag_Inner tuple4(tile, state_to_st(i), 0, 0), id: GlobalPortID{ sid: StreamID{ id: 0, compute_type: ComputeType_CU }, pid: 0 }});
+            input_ext.enq(ChannelMessage {body: tagged Tag_Data tuple4(tile, state_to_st(i), 0, 0), id: GlobalPortID{ sid: StreamID{ id: 0, compute_type: ComputeType_CU }, pid: 0 }});
             state <= state + 1;
         endrule
     end
@@ -122,7 +122,7 @@ module mkAccumBigTileTest(Test);
     rule drain;
         ChannelMessage k <- toGet(output_ext).get();
         
-        if (tpl_1(k.body.Tag_Inner).Tag_Tile != 4 || tpl_2(k.body.Tag_Inner) != state_to_output_st(drained)) begin
+        if (tpl_1(k.body.Tag_Data).Tag_Tile != 4 || tpl_2(k.body.Tag_Data) != state_to_output_st(drained)) begin
             $display("FAIL: %s", fshow(k));
             $display("Expected st: %d", state_to_output_st(drained));
             test_failure_with_code(1);

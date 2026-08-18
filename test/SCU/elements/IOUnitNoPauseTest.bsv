@@ -48,7 +48,7 @@ module mkIOUnitNoPauseTest(Test);
         rcvd <= rcvd + 1;
         
         case (msg.body) matches
-            tagged Tag_Inner {.tile_msg, .st, .*, .*}: begin
+            tagged Tag_Data {.tile_msg, .st, .*, .*}: begin
                 case (tile_msg) matches
                     tagged Tag_Tile .t: begin
                         $display("[%0t] NO-PAUSE: Received tile #%0d, ST=%0d, tile=0x%064h", 

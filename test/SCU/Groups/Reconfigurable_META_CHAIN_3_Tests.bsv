@@ -87,7 +87,7 @@ module mkReconfigurableMETA_CHAIN_CounterReconfigurationTest(Test);
         g.sends[0].ack();
     endrule
 
-    rule get_inner if (tpl_1(g.sends[0].dataout()).body matches tagged Tag_Inner .data);
+    rule get_inner if (tpl_1(g.sends[0].dataout()).body matches tagged Tag_Data .data);
         $display("Getting inner data", fshow(data));
         inner_data.enq(tpl_1(g.sends[0].dataout()));
         g.sends[0].ack();

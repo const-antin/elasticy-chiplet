@@ -37,8 +37,8 @@ module mkReconfigurableIOUnitSmokeTest (Test);
                 let _ <- x.set_new_config(tagged Invalid);
             endaction 
             my_id <= tagged Valid GlobalPortID {sid: StreamID { id: 1, compute_type: ComputeType_IO }, pid: 0};
-            inputs[0].enq(ChannelMessage { body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 0, 0, 0), id: GlobalPortID {sid: StreamID { id: 1, compute_type: ComputeType_IO }, pid: 0}});
-            inputs[0].enq(ChannelMessage { body: tagged Tag_Inner tuple4(tagged Tag_Tile 1, 0, 0, 0), id: GlobalPortID {sid: StreamID { id: 1, compute_type: ComputeType_IO }, pid: 0}});
+            inputs[0].enq(ChannelMessage { body: tagged Tag_Data tuple4(tagged Tag_Tile 0, 0, 0, 0), id: GlobalPortID {sid: StreamID { id: 1, compute_type: ComputeType_IO }, pid: 0}});
+            inputs[0].enq(ChannelMessage { body: tagged Tag_Data tuple4(tagged Tag_Tile 1, 0, 0, 0), id: GlobalPortID {sid: StreamID { id: 1, compute_type: ComputeType_IO }, pid: 0}});
         endseq
     );
 endmodule
@@ -151,7 +151,7 @@ module mkARLinearTest(Test);
         let m = outQ.first; outQ.deq;
 
         StopToken st = 0;
-        if (m.body matches tagged Tag_Inner .d) st = tpl_2(d);
+        if (m.body matches tagged Tag_Data .d) st = tpl_2(d);
         else begin
             $display("ERROR: Unexpected message kind ", fshow(m.body));
             test_failure();
@@ -276,7 +276,7 @@ module mkARDynamicTest(Test);
             pid: 0
         };
         return ChannelMessage {
-            body: tagged Tag_Inner tuple4(tagged Tag_Tile 0, 0, 0, 0),
+            body: tagged Tag_Data tuple4(tagged Tag_Tile 0, 0, 0, 0),
             id: gen_id
         };
     endfunction
@@ -301,7 +301,7 @@ module mkARDynamicTest(Test);
         let m = outQ.first; outQ.deq;
 
         StopToken st = 0;
-        if (m.body matches tagged Tag_Inner .inner_tuple) begin
+        if (m.body matches tagged Tag_Data .inner_tuple) begin
             st = tpl_2(inner_tuple);
         end
         else begin
@@ -410,7 +410,7 @@ module mkARRandomTest(Test);
     // Build an "address" message (logical tile index in Tag_Scalar)
     function ChannelMessage mkAddrMsg(UInt#(32) idx);
         ChannelMessage m = unpack(0);
-        m.body = tagged Tag_Inner tuple4(tagged Tag_Scalar unpack(truncate(pack(idx))), 0, 0, 0);
+        m.body = tagged Tag_Data tuple4(tagged Tag_Scalar unpack(truncate(pack(idx))), 0, 0, 0);
         return m;
     endfunction
 
@@ -456,7 +456,7 @@ module mkARRandomTest(Test);
         let m = outQ.first; outQ.deq;
 
         StopToken st_recv = 0;
-        if (m.body matches tagged Tag_Inner .d) st_recv = tpl_2(d);
+        if (m.body matches tagged Tag_Data .d) st_recv = tpl_2(d);
         else begin
             $display("ERROR: Unexpected message kind", fshow(m.body));
             test_failure_with_code(1);
@@ -557,7 +557,7 @@ module mkLinearWriterTest(Test);
     };
 
     function ChannelMessage mkMsg(Bit#(256) t);
-        return ChannelMessage{ body: tagged Tag_Inner tuple4(tagged Tag_Tile t, 0, 0, 0) };
+        return ChannelMessage{ body: tagged Tag_Data tuple4(tagged Tag_Tile t, 0, 0, 0) };
     endfunction
 
     function UInt#(32) prod(Vector#(8, UInt#(32)) v);
@@ -644,12 +644,12 @@ module mkAWRandomAddrTest(Test);
 
   function ChannelMessage mkTileMsg(UInt#(32) id);
     ChannelMessage m = unpack(0);
-    m.body = tagged Tag_Inner tuple4(tagged Tag_Tile zeroExtend(pack(id)), 0, 0, 0);
+    m.body = tagged Tag_Data tuple4(tagged Tag_Tile zeroExtend(pack(id)), 0, 0, 0);
     return m;
   endfunction
   function ChannelMessage mkAddrMsg(UInt#(32) idx);
     ChannelMessage m = unpack(0);
-    m.body = tagged Tag_Inner tuple4(tagged Tag_Scalar unpack(truncate(pack(idx))), 0, 0, 0);
+    m.body = tagged Tag_Data tuple4(tagged Tag_Scalar unpack(truncate(pack(idx))), 0, 0, 0);
     return m;
   endfunction
   function UInt#(32) expectedLine(UInt#(32) addr, UInt#(32) k);
@@ -679,7 +679,7 @@ module mkAWRandomAddrTest(Test);
     let newHead = headValid;
     if (dataQ.notEmpty) begin
       let curBits = 0;
-      if (dataQ.first.body matches tagged Tag_Inner .d) curBits = pack(tpl_1(d));
+      if (dataQ.first.body matches tagged Tag_Data .d) curBits = pack(tpl_1(d));
       let curID = unpack(truncate(curBits));
       if (headValid && curID != headPrevID) begin
         $display("ERROR: Consumed before any address");
@@ -716,7 +716,7 @@ module mkAWRandomAddrTest(Test);
   // Case A: FIFO non-empty — track head and detect head change
   if (nowNE) begin
     let curBits = 0;
-    if (dataQ.first.body matches tagged Tag_Inner .d) curBits = pack(tpl_1(d));
+    if (dataQ.first.body matches tagged Tag_Data .d) curBits = pack(tpl_1(d));
     let curID = unpack(truncate(curBits));
 
     // head changed => previous head was dequeued
@@ -858,7 +858,7 @@ module mkSelectGenTest(Test);
   rule drain (!done && outQ.notEmpty);
     let m = outQ.first; outQ.deq;
 
-    if (m.body matches tagged Tag_Inner .d &&& tpl_1(d) matches tagged Tag_Tile .tile) begin
+    if (m.body matches tagged Tag_Data .d &&& tpl_1(d) matches tagged Tag_Tile .tile) begin
       Bit#(256) t  = tile;
       StopToken st = tpl_2(d);
 
@@ -974,7 +974,7 @@ module mkMetaDataGenTest(Test);
   rule drain (!done && outQ.notEmpty);
     let m = outQ.first; outQ.deq;
 
-    if (m.body matches tagged Tag_Inner .d &&& tpl_1(d) matches tagged Tag_Tile .tile) begin
+    if (m.body matches tagged Tag_Data .d &&& tpl_1(d) matches tagged Tag_Tile .tile) begin
       Bit#(256) t  = tile;
       StopToken st = tpl_2(d);
 

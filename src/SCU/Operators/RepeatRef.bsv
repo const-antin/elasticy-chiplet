@@ -45,22 +45,44 @@ module mkRepeatRef#(
     Wire#(Bool) may_dequeue_data <- mkDWire(False);
     Wire#(Bool) may_dequeue_ref <- mkDWire(False);
     Wire#(Bool) go_dequeue_ref <- mkDWire(False);
+    Wire#(Bool) go_dequeue_data <- mkDWire(False);
 
-    rule compute if (!reconfiguring &&& configured == CONFIGURED);
+    // [0]=data stream ended, [1]=ref stream ended. dfsim repeat_ref.rs
+    // triggers end-handling on EITHER stream's Message::End (not requiring
+    // both simultaneously), then drains whichever side hasn't ended yet,
+    // discarding any further messages on it, until it too delivers End.
+    Reg#(Vector#(2, Bool)) rg_input_end_token_recv <- mkReg(replicate(False));
+    // Both sides have ended: holding the terminal Tag_EndToken stable on
+    // the output every cycle until SendCommit.ack() actually consumes it.
+    Reg#(Bool) rg_ending <- mkReg(False);
+    Reg#(GlobalPortID) rg_final_id <- mkRegU;
+
+    function Bool isEndToken(ChannelMessageBody b) =
+        case (b) matches
+            tagged Tag_EndToken : True;
+            default             : False;
+        endcase;
+
+    rule compute if (!reconfiguring &&& configured == CONFIGURED &&& !rg_ending);
         // Handle input for selected slot
-        if (input_data_message.body matches tagged Tag_Inner .data_tuple &&&
-            input_ref_message.body matches tagged Tag_Inner .ref_tuple) begin
-            let {inner_data, st, end_token, t_st} = data_tuple;
-            let {ref_data, ref_st, ref_end_token, ref_t_st} = ref_tuple;
+        if (!rg_input_end_token_recv[0] &&& !rg_input_end_token_recv[1] &&&
+            input_data_message.body matches tagged Tag_Data .data_tuple &&&
+            input_ref_message.body matches tagged Tag_Data .ref_tuple) begin
+            let data = tpl_1(data_tuple);
+            let st = tpl_2(data_tuple);
+            let t_st = tpl_3(data_tuple);
+            let ref_data = tpl_1(ref_tuple);
+            let ref_st = tpl_2(ref_tuple);
+            let ref_t_st = tpl_3(ref_tuple);
 
-            Data to_send = inner_data;
+            Data to_send = data;
 
             if (ref_st == rank) begin
-                if (inner_data matches tagged Tag_Ref .r) begin
+                if (data matches tagged Tag_Ref .r) begin
                     to_send = tagged Tag_Ref tuple2(tpl_1(r), False);
                 end
                 output_message <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Inner tuple4(to_send, 0, 0, t_st),
+                    body: tagged Tag_Data tuple3(to_send, 0, t_st),
                     id: input_data_message.id
                 };
                 may_dequeue_ref <= True;
@@ -68,23 +90,54 @@ module mkRepeatRef#(
                 // if (ref_st != st + 1 + rank) begin
                 //     $display("FATAL: RepeatRef: mismatch between input stop count %d and reference stop count %d", st + 1, ref_st);
                 //     $fatal(-1);
-                // end else 
+                // end else
                 begin
-                    if (inner_data matches tagged Tag_Ref .r) begin
+                    if (data matches tagged Tag_Ref .r) begin
                         to_send = tagged Tag_Ref tuple2(tpl_1(r), True);
                     end
                     output_message <= tagged Valid ChannelMessage {
-                        body: tagged Tag_Inner tuple4(to_send, st + 1, end_token, t_st),
+                        body: tagged Tag_Data tuple3(to_send, st + 1, t_st),
                         id: input_data_message.id
                     };
                     may_dequeue_data <= True;
                     may_dequeue_ref <= True;
                 end
-            end else begin 
+            end else begin
                 // $display("Dropping repeatRef message of rank %d", ref_st);
                 go_dequeue_ref <= True;
-            end 
+            end
+        end else begin
+            // End-of-stream transition: drain whichever side hasn't ended
+            // yet independently (dfsim: either side's End starts draining
+            // the other, discarding any remaining messages on it, rather
+            // than requiring both to show End on the same cycle -- which
+            // would deadlock whenever the two streams' Ends land on
+            // different cycles).
+            Vector#(2, Bool) next_ended = rg_input_end_token_recv;
+            if (!rg_input_end_token_recv[0]) begin
+                // Accept/dequeue whatever data presents this cycle, whether
+                // it's a stale message to discard or the trailing End
+                // itself -- either way the channel needs it consumed.
+                go_dequeue_data <= True;
+                if (isEndToken(input_data_message.body)) next_ended[0] = True;
+            end
+            if (!rg_input_end_token_recv[1]) begin
+                go_dequeue_ref <= True;
+                if (isEndToken(input_ref_message.body)) next_ended[1] = True;
+            end
+            rg_input_end_token_recv <= next_ended;
+            if (next_ended[0] && next_ended[1]) begin
+                rg_ending <= True;
+                rg_final_id <= input_data_message.id;
+            end
         end
+    endrule
+
+    rule emit_final_end if (!reconfiguring &&& configured == CONFIGURED &&& rg_ending);
+        output_message <= tagged Valid ChannelMessage {
+            body: tagged Tag_EndToken,
+            id: rg_final_id
+        };
     endrule
 
     interface SendCommit send; 
@@ -106,9 +159,9 @@ module mkRepeatRef#(
         endmethod
 
         method Bool accept();
-            return dequeued && may_dequeue_data;
+            return (dequeued && may_dequeue_data) || go_dequeue_data;
         endmethod
-    endinterface 
+    endinterface
 
     interface RecvCommit recv_ref;
         method Action datain(ChannelMessageBits msg_bits);
@@ -127,8 +180,12 @@ module mkRepeatRef#(
             next_configured = CONFIGURED;
             rank <= x.rank;
             rg_outputs_end_token_acked[0] <= False;
+            rg_input_end_token_recv <= replicate(False);
+            rg_ending <= False;
         end else begin
             rg_outputs_end_token_acked[0] <= True;
+            rg_input_end_token_recv <= replicate(False);
+            rg_ending <= False;
         end
         configured <= next_configured;
     endmethod

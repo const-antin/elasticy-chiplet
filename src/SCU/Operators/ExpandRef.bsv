@@ -5,6 +5,7 @@ import CommitIfc::*;
 import Configs::*;
 import FShow::*;
 import StmtFSM::*;
+import ConfigReg::*;
 
 `include "DebugFlags.bsv"
 `ifdef DEBUG_EXPANDREF
@@ -39,6 +40,12 @@ module mkExpandRef#(
     ) (ExpandRef_IFC);
     PulseWire reconfiguring <- mkPulseWireOR;
 
+    function Bool isEndToken(ChannelMessage m) =
+        case (m.body) matches
+            tagged Tag_EndToken : True;
+            default             : False;
+        endcase;
+
     Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
     Reg#(UInt#(8)) expand_rank <- mkRegU;
 
@@ -50,23 +57,41 @@ module mkExpandRef#(
     Wire#(Bool) may_dequeue_data <- mkDWire(False);
     Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, False);
 
-    rule compute if (!reconfiguring &&& configured == CONFIGURED);
-        if (input_data_message.body matches tagged Tag_Inner .data_tuple &&&
-            input_ref_message.body matches tagged Tag_Inner .ref_tuple) begin
-            let {inner_data, st_data, et_data, t_st_data} = data_tuple;
-            let {ref_data, st_ref, et_ref, t_st_ref} = ref_tuple;
+    // dfsim expand_ref.rs: data and ref do NOT necessarily end on the same
+    // cycle (ref's cardinality generally exceeds data's, so data's own End
+    // typically arrives before ref's). Once EITHER side signals End, dfsim
+    // stops forwarding any further real data and just drains both channels
+    // independently until each has delivered its own End, then emits exactly
+    // one terminal Message::End. Track each side's End independently and
+    // AND them, rather than requiring simultaneous arrival.
+    Reg#(Bool) rg_data_ended <- mkConfigReg(False);
+    Reg#(Bool) rg_ref_ended  <- mkConfigReg(False);
+    Reg#(GlobalPortID) rg_final_id <- mkRegU;
+    Wire#(Bool) w_accept_data <- mkDWire(False);
+    Wire#(Bool) w_accept_ref  <- mkDWire(False);
+
+    rule compute if (!reconfiguring &&& configured == CONFIGURED &&& !(rg_data_ended && rg_ref_ended));
+        if (!rg_data_ended &&& !rg_ref_ended &&&
+            input_data_message.body matches tagged Tag_Data .data_tuple &&&
+            input_ref_message.body matches tagged Tag_Data .ref_tuple) begin
+            let data = tpl_1(data_tuple);
+            let st_data = tpl_2(data_tuple);
+            let t_st_data = tpl_3(data_tuple);
+            let ref_data = tpl_1(ref_tuple);
+            let st_ref = tpl_2(ref_tuple);
+            let t_st_ref = tpl_3(ref_tuple);
 
             StopToken expand_rank_st = unpack(resize(pack(expand_rank)));
-            Bool consume_data = (st_ref >= expand_rank_st) || (et_ref > 0);
+            Bool consume_data = (st_ref >= expand_rank_st);
 
-            Data out_data = inner_data;
-            if (inner_data matches tagged Tag_Ref .r) begin
+            Data out_data = data;
+            if (data matches tagged Tag_Ref .r) begin
                 out_data = tagged Tag_Ref tuple2(tpl_1(r), consume_data);
             end
 
             // t_st comes from the data input (dfsim expand_ref.rs: td.t_st / r.t_st).
             output_message <= tagged Valid ChannelMessage {
-                body: tagged Tag_Inner tuple4(out_data, st_ref, et_ref, t_st_data),
+                body: tagged Tag_Data tuple3(out_data, st_ref, t_st_data),
                 id: input_data_message.id
             };
 
@@ -74,6 +99,46 @@ module mkExpandRef#(
                 may_dequeue_data <= True;
             end
         end
+
+        // Latch each side's End independently (only reachable once, since
+        // the rule guard excludes the both-ended case). Single write site
+        // for rg_final_id (if/else-if) since both branches can fire in the
+        // same cycle when data and ref happen to end simultaneously.
+        Bool data_ends_now = !rg_data_ended && isEndToken(input_data_message);
+        Bool ref_ends_now  = !rg_ref_ended  && isEndToken(input_ref_message);
+        if (data_ends_now) begin
+            rg_data_ended <= True;
+            w_accept_data <= True;
+        end
+        if (ref_ends_now) begin
+            rg_ref_ended <= True;
+            w_accept_ref <= True;
+        end
+        if (data_ends_now) begin
+            rg_final_id <= input_data_message.id;
+        end else if (ref_ends_now) begin
+            rg_final_id <= input_ref_message.id;
+        end
+
+        // Once one side has already ended, silently drain (discard, no
+        // output) any further real data still arriving on the other side --
+        // dfsim forwards nothing once either stream signals End.
+        if (rg_data_ended &&& !rg_ref_ended &&& input_ref_message.body matches tagged Tag_Data .*) begin
+            w_accept_ref <= True;
+        end
+        if (rg_ref_ended &&& !rg_data_ended &&& input_data_message.body matches tagged Tag_Data .*) begin
+            w_accept_data <= True;
+        end
+    endrule
+
+    // Holds the single terminal Tag_EndToken stable on the output wire every
+    // cycle until SendCommit.ack() actually consumes it (a one-shot write
+    // here would let a DWire silently drop it under backpressure).
+    rule emit_final_end if (!reconfiguring &&& configured == CONFIGURED &&& rg_data_ended &&& rg_ref_ended);
+        output_message <= tagged Valid ChannelMessage {
+            body: tagged Tag_EndToken,
+            id: rg_final_id
+        };
     endrule
 
     interface SendCommit send;
@@ -95,7 +160,7 @@ module mkExpandRef#(
         endmethod
 
         method Bool accept();
-            return dequeued && may_dequeue_data;
+            return w_accept_data || (dequeued && may_dequeue_data);
         endmethod
     endinterface
 
@@ -105,7 +170,7 @@ module mkExpandRef#(
         endmethod
 
         method Bool accept();
-            return dequeued;
+            return w_accept_ref || dequeued;
         endmethod
     endinterface
 
@@ -116,8 +181,12 @@ module mkExpandRef#(
             expand_rank <= unpack(extend(pack(x.rank)));
             next_configured = CONFIGURED;
             rg_outputs_end_token_acked[0] <= False;
+            rg_data_ended <= False;
+            rg_ref_ended <= False;
         end else begin
             rg_outputs_end_token_acked[0] <= True;
+            rg_data_ended <= False;
+            rg_ref_ended <= False;
         end
         configured <= next_configured;
     endmethod

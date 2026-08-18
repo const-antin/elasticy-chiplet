@@ -23,7 +23,7 @@ module mkColWiseAppendTest (Test);
     let r <- mkColWiseAppend(0);
     let default_id = GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0};
     function ChannelMessageBits mkMsg(Data d, StopToken st, EndToken et);
-        return pack(ChannelMessage {body: tagged Tag_Inner tuple4(d, st, et, 0), id: default_id});
+        return pack(ChannelMessage {body: tagged Tag_Data tuple4(d, st, et, 0), id: default_id});
     endfunction
 
     FIFOF#(ChannelMessageBits) tensor_fifo <- mkSizedFIFOF(8);
@@ -42,7 +42,7 @@ module mkColWiseAppendTest (Test);
     function Data extractData(ChannelMessageBits bits);
         ChannelMessage cm = unpack(bits);
         case (cm.body) matches
-            tagged Tag_Inner {.d, .*, .*, .*}: return d;
+            tagged Tag_Data {.d, .*, .*, .*}: return d;
             default: return ?;
         endcase
     endfunction

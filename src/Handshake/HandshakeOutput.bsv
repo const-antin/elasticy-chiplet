@@ -24,8 +24,7 @@ endfunction
 function Bool is_end_token_msg(ChannelMessageBits bits);
     ChannelMessage cm = unpack(bits);
     case (cm.body) matches
-        tagged Tag_Data .d: return tpl_3(d) == 1;
-        tagged Tag_Inner .d: return tpl_3(d) == 1;
+        tagged Tag_EndToken: return True;
         default: return False;
     endcase
 endfunction

@@ -64,13 +64,13 @@ module mkReconfigurableMetaUnitSmokeTest (Test);
             action 
                 inputs[0].enq(
                     ChannelMessage {
-                        body: tagged Tag_Inner tuple4(tagged Tag_Tile 2, 0, 0, 0), 
+                        body: tagged Tag_Data tuple4(tagged Tag_Tile 2, 0, 0, 0), 
                         id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 0}
                     }
                 );
                 inputs[1].enq(
                     ChannelMessage {
-                        body: tagged Tag_Inner tuple4(tagged Tag_Tile 55555, 0, 0, 0), 
+                        body: tagged Tag_Data tuple4(tagged Tag_Tile 55555, 0, 0, 0), 
                         id: GlobalPortID {sid: StreamID { id: 0, compute_type: ComputeType_MU }, pid: 1}
                     }
                 );

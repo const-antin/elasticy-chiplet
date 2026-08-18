@@ -31,7 +31,7 @@ module mkUnaryMapTest (Test);
     let test_tile_2 = create_test_tile(2);
 
     let dummy_message = ChannelMessage {
-        body: tagged Tag_Inner tuple4(tagged Tag_Tile test_tile_1, 0, 0, 0),
+        body: tagged Tag_Data tuple4(tagged Tag_Tile test_tile_1, 0, 0, 0),
         id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_CU }, pid: 0 }
     };
 
@@ -80,7 +80,7 @@ module mkUnaryMapTest (Test);
             action 
                 let x = u.send.dataout();
                 `DEBUG_UNARYMAP_DISPLAY(("Output message: ", fshow(x)));
-                if (x.Valid.body matches tagged Tag_Inner .inner_tuple) begin
+                if (x.Valid.body matches tagged Tag_Data .inner_tuple) begin
                     let {inner_data, st, end_token, t_st} = inner_tuple;
                     if (inner_data matches tagged Tag_Tile .tile) begin
                         // With ID opcode, output should equal input
@@ -98,7 +98,7 @@ module mkUnaryMapTest (Test);
             endaction 
             action 
                 let cmsg_negate = ChannelMessage {
-                    body: tagged Tag_Inner tuple4(tagged Tag_Tile test_tile_2, 1, 0, 0),
+                    body: tagged Tag_Data tuple4(tagged Tag_Tile test_tile_2, 1, 0, 0),
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_CU }, pid: 0 }
                 };
                 input_message <= tagged Valid cmsg_negate;
@@ -106,7 +106,7 @@ module mkUnaryMapTest (Test);
             action 
                 let x = u.send.dataout();
                 `DEBUG_UNARYMAP_DISPLAY(("Output message: ", fshow(x)));
-                if (x.Valid.body matches tagged Tag_Inner .inner_tuple) begin
+                if (x.Valid.body matches tagged Tag_Data .inner_tuple) begin
                     let {inner_data, st, end_token, t_st} = inner_tuple;
                     if (inner_data matches tagged Tag_Tile .tile) begin
                         // With ID opcode, output should still equal input (not negated)
@@ -138,7 +138,7 @@ module mkUnaryMapTest (Test);
             endaction
             action 
                 let cmsg_negate_test = ChannelMessage {
-                    body: tagged Tag_Inner tuple4(tagged Tag_Tile test_tile_1, 2, 1, 0),
+                    body: tagged Tag_Data tuple4(tagged Tag_Tile test_tile_1, 2, 1, 0),
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_CU }, pid: 0 }
                 };
                 input_message <= tagged Valid cmsg_negate_test;
@@ -146,7 +146,7 @@ module mkUnaryMapTest (Test);
             action 
                 let x = u.send.dataout();
                 `DEBUG_UNARYMAP_DISPLAY(("Output message: ", fshow(x)));
-                if (x.Valid.body matches tagged Tag_Inner .inner_tuple) begin
+                if (x.Valid.body matches tagged Tag_Data .inner_tuple) begin
                     let {inner_data, st, end_token, t_st} = inner_tuple;
                     if (inner_data matches tagged Tag_Tile .tile) begin
                         // With NEGATE_BF16 opcode, output should be negated

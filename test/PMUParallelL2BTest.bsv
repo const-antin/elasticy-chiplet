@@ -70,7 +70,7 @@ module mkPMUParallelL2BTest(Empty);
     function ChannelMessage make_tile(UInt#(32) idx, StopToken st);
         Tile data = extend(pack(idx));
         return ChannelMessage {
-            body: tagged Tag_Inner tuple4(tagged Tag_Tile data, st, 0, 0),
+            body: tagged Tag_Data tuple4(tagged Tag_Tile data, st, 0, 0),
             id: gid
         };
     endfunction
@@ -114,7 +114,7 @@ module mkPMUParallelL2BTest(Empty);
     rule drain_data (out_fifos[1].notEmpty && !done);
         out_fifos[1].deq;
         ChannelMessage cm = unpack(out_fifos[1].first);
-        if (cm.body matches tagged Tag_Inner {.d, .st, .et, .*}
+        if (cm.body matches tagged Tag_Data {.d, .st, .et, .*}
             &&& d matches tagged Tag_Tile .tile_data) begin
             UInt#(32) idx = unpack(truncate(pack(tile_data)));
             UInt#(32) exp_idx = expected_idx(tile_count);

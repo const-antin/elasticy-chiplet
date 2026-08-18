@@ -7,7 +7,7 @@ Each file in this directory composes individual reconfigurable elements (from `s
 ## Key Concepts
 
 - **Internal pipeline**: Every group allocates a `Vector#(NUM_STAGES+1, Vector#(NUM_PORTS, FIFOF))` of pipeline-stage FIFOs. Adjacent element stages share a FIFO vector — stage *k* reads from `internal_fifos[k]` and writes to `internal_fifos[k+1]`, giving zero-copy handoff between stages.
-- **Ingress/egress tagging**: At ingress, `Tag_Data` messages are converted to `Tag_Inner`. At egress, `Tag_Inner` messages are converted back to `Tag_Data` and forwarded to the interconnect via output handshakes.
+- **Ingress/egress tagging**: At ingress, `Tag_Data` messages are converted to `Tag_Data`. At egress, `Tag_Data` messages are converted back to `Tag_Data` and forwarded to the interconnect via output handshakes.
 - **Port 0 configuration intercept**: Port 0 doubles as the configuration channel. The `intercept_config_port0` rule inspects incoming messages; if a message carries a `Tag_Reconfigurable_Any_Config` payload matching the group's variant tag, it is consumed as configuration rather than forwarded to the pipeline.
 - **Done detection**: A group signals completion when every internal element reports `all_outputs_end_token_dequeued()`.
 - **Uniform external interface**: All groups expose `recvs`/`sends` (CommitIfc vectors), `get_port_responses`/`public_output_handshakes` (scheduler request/response), and a `done` FIFO. Groups containing I/O or memory elements additionally expose off-chip credit or mesh interfaces.

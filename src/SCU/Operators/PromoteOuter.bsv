@@ -69,55 +69,51 @@ module mkPromoteOuter#(
     rule compute if (!reconfiguring &&& configured == CONFIGURED);
         // Handle input for selected slot
         if (delayed_input == DelayedIn1) begin
-            if (input_1.body matches tagged Tag_Inner .inner_tuple) begin
-                let {inner_data, st, end_token, t_st} = inner_tuple;
-                if (end_token == 1) begin
-                    output_message <= tagged Valid ChannelMessage {
-                        body: tagged Tag_Inner tuple4(inner_data, st + 1, end_token, t_st),
-                        id: input_1.id
-                    };
-                end else if (input_2.body matches tagged Tag_Inner {.data, .st_input, .end_token_input, .t_st_input}
-                &&& data matches tagged Tag_EndToken) begin
-
+            if (input_1.body matches tagged Tag_Data .inner_tuple) begin
+                let {inner_data, st, t_st} = inner_tuple;
+                if (input_2.body matches tagged Tag_EndToken) begin
                     // $display("Case a");
-                    deq_both.send();
                     output_message <= tagged Valid ChannelMessage {
-                        body: tagged Tag_Inner tuple4(inner_data, st + 1, end_token_input, t_st),
+                        body: tagged Tag_Data tuple3(inner_data, st + 1, t_st+1),
                         id: input_1.id
                     };
                 end else begin
                     // $display("Case b");
                     output_message <= tagged Valid ChannelMessage {
-                        body: tagged Tag_Inner tuple4(inner_data, st, end_token, t_st),
+                        body: tagged Tag_Data tuple3(inner_data, st, t_st),
                         id: input_1.id
                     };
                 end
+            end else if (input_1.body matches tagged Tag_EndToken &&& input_2.body matches tagged Tag_EndToken) begin
+                output_message <= tagged Valid ChannelMessage {
+                    body: tagged Tag_EndToken,
+                    id: input_1.id
+                };
+                deq_both.send();
             end
-        end else begin 
-            if (input_2.body matches tagged Tag_Inner .inner_tuple) begin
-                let {inner_data, st, end_token, t_st} = inner_tuple;
-                if (end_token == 1) begin
+        end else begin
+            if (input_2.body matches tagged Tag_Data .inner_tuple) begin
+                let {inner_data, st, t_st} = inner_tuple;
+                if (input_1.body matches tagged Tag_EndToken) begin
                     output_message <= tagged Valid ChannelMessage {
-                        body: tagged Tag_Inner tuple4(inner_data, st + 1, end_token, t_st),
+                        body: tagged Tag_Data tuple3(inner_data, st + 1, t_st + 1),
                         id: input_2.id
                     };
-                end else if (input_1.body matches tagged Tag_Inner {.data, .st_input, .end_token_input, .t_st_input}
-                    &&& data matches tagged Tag_EndToken) begin
-                    // $display("Case c");
-                    deq_both.send();
-                    output_message <= tagged Valid ChannelMessage {
-                        body: tagged Tag_Inner tuple4(inner_data, st + 1, end_token_input, t_st),
-                        id: input_2.id
-                    };
-                end else if (input_1.body matches tagged Tag_Inner {.data, .st_input, .end_token_input, .t_st_input}) begin
+                end else if (input_1.body matches tagged Tag_Data {.data, .st_input, .t_st_input}) begin
                     // $display("Case d");
                     output_message <= tagged Valid ChannelMessage {
-                        body: tagged Tag_Inner tuple4(inner_data, st, end_token, t_st),
+                        body: tagged Tag_Data tuple3(inner_data, st, t_st),
                         id: input_2.id
                     };
                 end
+            end else if (input_1.body matches tagged Tag_EndToken &&& input_2.body matches tagged Tag_EndToken) begin
+                deq_both.send();
+                output_message <= tagged Valid ChannelMessage {
+                    body: tagged Tag_EndToken,
+                    id: input_2.id
+                };
             end
-        end 
+        end
     endrule
 
     interface SendCommit send; 

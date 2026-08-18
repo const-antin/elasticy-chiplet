@@ -29,20 +29,27 @@ module mkCounter#(
     Wire#(ChannelMessage) input_message <- mkWire;
     Reg#(Bool) triggered <- mkReg(False);
     Reg#(StopToken) last_st <- mkReg(0);
-    Reg#(EndToken) last_end <- mkReg(0);
     Reg#(TileSt) last_t_st <- mkReg(0);
     PulseWire deq_input <- mkPulseWireOR;
 
     PulseWire reconfiguring <- mkPulseWireOR;
     Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
-    
+
     Reg#(Maybe#(UInt#(16))) cur_idx[2] <- mkCReg(2, tagged Invalid);
     Wire#(Maybe#(UInt#(16))) next_idx <- mkDWire(tagged Invalid);
 
     Wire#(StopToken) next_last_st <- mkDWire(0);
-    Wire#(EndToken) next_last_end <- mkDWire(0);
     Wire#(TileSt) next_last_t_st <- mkDWire(0);
     PulseWire trigger_fired <- mkPulseWire;
+
+    // !triggered (self-driving): done once the single internal 0..max_idx-1
+    // count finishes. triggered: done once the trigger stream itself sends
+    // Tag_EndToken (a single count completing does NOT mean the operator is
+    // done -- more trigger tiles may still be coming, mirroring the "require
+    // End on every real input" rule applied elsewhere in this migration).
+    Reg#(Bool) rg_count_complete <- mkReg(False);
+    Wire#(Bool) next_count_complete <- mkDWire(False);
+    Reg#(Bool) rg_trigger_ended <- mkReg(False);
     
     Reg#(Maybe#(UInt#(16))) max_idx <- mkReg(tagged Invalid);
     Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Invalid);
@@ -57,19 +64,22 @@ module mkCounter#(
     rule compute if (!reconfiguring &&& configured == CONFIGURED &&& isValid(max_idx));
         Maybe#(UInt#(16)) cur_idx_to_use = cur_idx[0];
         StopToken st_to_use = last_st;
-        EndToken end_to_use = last_end;
         TileSt t_st_to_use = last_t_st;
 
-        if (!isValid(cur_idx_to_use) &&& triggered &&& input_message.body matches tagged Tag_Inner {.inner_data, .st_input, .end_token, .t_st_input}) begin
+        if (!isValid(cur_idx_to_use) &&& triggered &&& input_message.body matches tagged Tag_Data {.inner_data, .st_input, .t_st_input}) begin
             may_dequeue_input <= True;
             cur_idx_to_use = tagged Valid 0;
             st_to_use = st_input + 1;
-            end_to_use = end_token;
             t_st_to_use = t_st_input;
             next_last_st <= st_to_use;
-            next_last_end <= end_to_use;
             next_last_t_st <= t_st_to_use;
             trigger_fired.send();
+        end else if (!isValid(cur_idx_to_use) &&& triggered &&& input_message.body matches tagged Tag_EndToken) begin
+            // No more trigger tiles will ever arrive (only reachable between
+            // counts, never mid-count, mirroring dfsim's own
+            // "End mid-count" debug assertion): the operator itself is done.
+            may_dequeue_input <= True;
+            rg_trigger_ended <= True;
         end
 
         if (isValid(cur_idx_to_use) &&& cur_idx_to_use.Valid < max_idx.Valid) begin
@@ -77,23 +87,32 @@ module mkCounter#(
 
             if (is_last) begin
                 next_idx <= tagged Invalid;
-            end else begin 
+                next_count_complete <= True;
+            end else begin
                 next_idx <= tagged Valid (cur_idx_to_use.Valid + 1);
             end
 
             StopToken out_st = is_last ? st_to_use : 0;
-            EndToken out_end = is_last ? end_to_use : 0;
 
             GlobalPortID gen_id = isValid(my_id) ? my_id.Valid : GlobalPortID{sid: StreamID{id: 0, compute_type: ComputeType_MU}, pid: 0};
             // dfsim hw_sim_counter.rs mutates the trigger tile in place, so
             // the trigger's t_st rides on every emitted index.
             output_message <= tagged Valid ChannelMessage {
-                body: tagged Tag_Inner tuple4(tagged Tag_Tile resize(pack(cur_idx_to_use.Valid)), out_st, out_end, t_st_to_use),
+                body: tagged Tag_Data tuple3(tagged Tag_Tile resize(pack(cur_idx_to_use.Valid)), out_st, t_st_to_use),
                 id: gen_id
             };
-            
+
             `DEBUG_HWSIMCOUNTER_DISPLAY(("Counter computed output. Cur_idx is ", fshow(cur_idx_to_use.Valid), " and max_idx is ", fshow(max_idx.Valid)));
         end
+    endrule
+
+    rule emit_end_token if (!reconfiguring &&& configured == CONFIGURED &&& isValid(max_idx)
+                            &&& ((triggered && rg_trigger_ended) || (!triggered && rg_count_complete))
+                            &&& rg_outputs_end_token_acked[0] == False);
+        output_message <= tagged Valid ChannelMessage {
+            body: tagged Tag_EndToken,
+            id: (isValid(my_id) ? my_id.Valid : GlobalPortID{sid: StreamID{id: 0, compute_type: ComputeType_MU}, pid: 0})
+        };
     endrule
 
     interface RecvCommit recv;
@@ -115,13 +134,21 @@ module mkCounter#(
             end
             if (trigger_fired) begin
                 last_st <= next_last_st;
-                last_end <= next_last_end;
                 last_t_st <= next_last_t_st;
             end
-            if (may_dequeue_input) begin 
+            // Only commit "count complete" once the final index tile this
+            // cycle's output actually carried has genuinely been consumed
+            // (ack() firing) -- otherwise, under backpressure, `compute`
+            // simply keeps re-presenting the same final tile next cycle.
+            if (next_count_complete) begin
+                rg_count_complete <= True;
+            end
+            if (may_dequeue_input) begin
                 deq_input.send();
             end
-            if (maybe_channel_inner_stream_end(output_message)) rg_outputs_end_token_acked[1] <= True;
+            if (output_message matches tagged Valid .m &&& m.body matches tagged Tag_EndToken) begin
+                rg_outputs_end_token_acked[1] <= True;
+            end
         endmethod 
 
         method Maybe#(ChannelMessageBits) dataout();
@@ -138,18 +165,21 @@ module mkCounter#(
             if (x.input_idx matches tagged Valid .input_idx) begin
                 triggered <= True;
                 cur_idx[0] <= tagged Invalid;
-            end else begin 
+            end else begin
                 triggered <= False;
                 cur_idx[0] <= tagged Valid 0;
                 last_st <= 1;
-                last_end <= 1;
             end
+            rg_count_complete <= False;
+            rg_trigger_ended <= False;
             next_configured = CONFIGURED;
             rg_outputs_end_token_acked[0] <= False;
-        end else begin 
+        end else begin
             max_idx <= tagged Invalid;
+            rg_count_complete <= False;
+            rg_trigger_ended <= False;
             rg_outputs_end_token_acked[0] <= True;
-        end 
+        end
         configured <= next_configured;
     endmethod
     

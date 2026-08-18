@@ -49,31 +49,33 @@ module mkReassemble#(
     Reg#(Maybe#(UInt#(TLog#(NUM_PORTS)))) rg_locked <- mkReg(tagged Invalid);
     Reg#(StopToken) rg_st_add <- mkReg(0);
 
-    // Sticky per-local-port "this port's own stream has delivered its final
-    // (et=1) flit" bits. Used (together with num_inputs) to gate
-    // all_outputs_end_token_dequeued so it only fires once EVERY port that is
-    // actually in use has individually ended -- not just the first one that
-    // happens to drain to completion. Ports can structurally finish at
-    // different selector iterations (whichever global bit each covers can
-    // stop being selected earlier than others), so latching "done" on the
-    // first et=1 forwarded to output would under-report how much work
-    // remains and could let the SCU controller reconfigure/tear down this
-    // unit while other locked ports still have pending data.
-    Reg#(Bit#(REASSEMBLE_MAX_NUM_INPUTS)) rg_ports_ended <- mkReg(0);
-    RWire#(UInt#(TLog#(NUM_PORTS))) next_port_ended <- mkRWire();
-
     // Sticky "the selector channel itself has delivered its own final
-    // flit" latch -- see rg_definitively_done below.
+    // flit" latch. Once this is true AND the last mask it ever sent has
+    // been fully consumed (rg_mask == 0) AND we're not mid-drain of
+    // whatever was locked last (rg_locked invalid), no further port can
+    // EVER be selected again -- this is both necessary and sufficient for
+    // "Reassemble is done" (mirrors dfsim reassemble.rs's `ended.iter().all()
+    // && sel_ended` check, specialized to this module's sequential
+    // lock-and-drain design: a configured-but-never-selected port's own
+    // End is allowed to sit unconsumed upstream rather than requiring this
+    // unit to visit every port explicitly).
     Reg#(Bool) rg_sel_ended <- mkReg(False);
 
-    // Sticky "no further port can ever be selected again" latch, set once
-    // in `compute` (see the branch below) and OR'd into
-    // all_outputs_end_token_dequeued(). A plain Reg, not a port of the
-    // rg_outputs_end_token_acked CReg below, just to keep this independent
-    // of that CReg's existing port-ordering contract with ack().
-    Reg#(Bool) rg_definitively_done <- mkReg(False);
+    // Set once the completion condition above is reached; a dedicated rule
+    // (see `emit_final_end`) then holds a single terminal Tag_EndToken
+    // stable on `output_message` every cycle until SendCommit.ack() actually
+    // consumes it, using this cycle's `select_message.id` latched below.
+    Reg#(Bool) rg_ending <- mkReg(False);
+    Reg#(GlobalPortID) rg_final_id <- mkRegU;
 
     RWire#(Maybe#(UInt#(TLog#(NUM_PORTS)))) next_locked <- mkRWire();
+    // Set (independent of `input_used`/`ack()`) when a locked port's own
+    // stream delivers Tag_EndToken instead of more data -- a pure
+    // control-only event with no data to forward that cycle, so it can't
+    // route through the ack()-driven `input_used` path (see `accept()`
+    // below and the analogous fix in Deparallelize.bsv/Parallelize.bsv this
+    // session for the same "pure End-only cycle" deadlock shape).
+    Wire#(Maybe#(UInt#(TLog#(NUM_PORTS)))) w_consuming_port <- mkDWire(tagged Invalid);
 
     Wire#(Bool) input_used <- mkDWire(False);
     Wire#(Maybe#(UInt#(TLog#(NUM_PORTS)))) next_port <- mkDWire(tagged Invalid);
@@ -183,44 +185,52 @@ module mkReassemble#(
         return rv;
     endfunction
 
-    // Single-bit mask for local port `p` (p is always < REASSEMBLE_MAX_NUM_INPUTS
-    // by construction of findLocalInputPort's bucket search above).
-    function Bit#(REASSEMBLE_MAX_NUM_INPUTS) portBit(UInt#(TLog#(NUM_PORTS)) p);
-        Bit#(REASSEMBLE_MAX_NUM_INPUTS) m = 1 << p;
-        return m;
-    endfunction
-
-    // Bitmask with exactly the low `n` bits set -- used to mask off unused
-    // (never-configured) local input ports when checking "have all active
-    // ports ended".
-    function Bit#(REASSEMBLE_MAX_NUM_INPUTS) activeMask(UInt#(TLog#(NUM_PORTS)) n);
-        Bit#(REASSEMBLE_MAX_NUM_INPUTS) m = 0;
-        for (Integer b = 0; b < valueOf(REASSEMBLE_MAX_NUM_INPUTS); b = b + 1) begin
-            if (fromInteger(b) < n) m[b] = 1;
-        end
-        return m;
-    endfunction
-
     rule compute if (!reconfiguring &&& configured == CONFIGURED);
-        if (rg_locked matches tagged Valid .lp &&&
-            input_messages[lp] matches tagged Valid .msg &&&
-            msg.body matches tagged Tag_Inner .inner_tuple) begin
-            // Drain the locked port; promote st on the boundary flit that
-            // releases the lock (or on the port's own End).
-            let {data, st, et, t_st} = inner_tuple;
-            Bool boundary = (st >= hold_rank) || (et == 1);
-            StopToken out_st = boundary ? (st + rg_st_add) : st;
-            EndToken et_out = 0;
-            if (rg_sel_ended) begin
-                et_out = et;
-            end
+        if (rg_ending) begin
+            // Terminal Tag_EndToken: hold it stable on the output wire
+            // every cycle until SendCommit.ack() actually consumes it.
+            // output_message is a DWire and reverts to Invalid unless
+            // re-driven every cycle -- a one-shot emission here would
+            // silently drop the end token under backpressure (the bug
+            // class found and fixed in Deparallelize.bsv/Partition.bsv
+            // earlier this session). Lives inside `compute` rather than a
+            // separate rule per the scheduling-cycle note further down
+            // (a separate rule needing rg_locked's post-ack() value here
+            // would recreate the same conflict already diagnosed once).
             output_message <= tagged Valid ChannelMessage {
-                body: tagged Tag_Inner tuple4(data, out_st, et_out, t_st),
+                body: tagged Tag_EndToken,
+                id: rg_final_id
+            };
+        end else if (rg_locked matches tagged Valid .lp &&&
+            input_messages[lp] matches tagged Valid .msg &&&
+            msg.body matches tagged Tag_Data .inner_tuple) begin
+            // Drain the locked port; promote st on the boundary flit that
+            // releases the lock.
+            let data = tpl_1(inner_tuple); let st = tpl_2(inner_tuple); let t_st = tpl_3(inner_tuple);
+            Bool boundary = (st >= hold_rank);
+            StopToken out_st = boundary ? (st + rg_st_add) : st;
+            output_message <= tagged Valid ChannelMessage {
+                body: tagged Tag_Data tuple3(data, out_st, t_st),
                 id: msg.id
             };
             next_port <= tagged Valid lp;
             if (boundary) next_locked.wset(tagged Invalid);
-            if (et == 1) next_port_ended.wset(lp);
+        end else if (rg_locked matches tagged Valid .lp &&&
+            input_messages[lp] matches tagged Valid .msg &&&
+            msg.body matches tagged Tag_EndToken) begin
+            // dfsim: "the drain stops ... when the port produces an
+            // in-band Message::End" -- the locked port's own stream ended
+            // before ever hitting a boundary flit. Consume it and release
+            // the lock (move on to the next selector bit); nothing is
+            // forwarded downstream for this event alone (this port's own
+            // stream ending doesn't necessarily mean Reassemble's OUTPUT
+            // stream is ending -- other ports/bits may still have data).
+            // Without this branch `compute` has no case that matches a
+            // locked port showing Tag_EndToken instead of Tag_Data, so
+            // rg_locked would never clear and the whole state machine
+            // would deadlock permanently on this port's End.
+            next_locked.wset(tagged Invalid);
+            w_consuming_port <= tagged Valid lp;
         end else if (!isValid(rg_locked) &&& rg_mask != 0) begin
             // Between drains: pick the next set bit and lock onto its port.
             // No data forwarded this cycle; consumed via its own pulse
@@ -243,38 +253,41 @@ module mkReassemble#(
             end
         end else if (!isValid(rg_locked) &&& rg_mask == 0 &&&
                      select_message matches tagged Valid .sel_msg &&&
-                     sel_msg.body matches tagged Tag_Inner .sel_tuple) begin
+                     sel_msg.body matches tagged Tag_Data .sel_tuple) begin
             // Fetch a fresh selector mask.
-            let {sel_data, sel_st, sel_et, sel_tst} = sel_tuple;
+            let sel_data = tpl_1(sel_tuple); let sel_st = tpl_2(sel_tuple); let sel_tst = tpl_3(sel_tuple);
             if (sel_data matches tagged Tag_Tile .selector) begin
                 rg_mask <= truncate(selector);
                 rg_st_add <= sel_st - hold_rank + 1;
-                // Latch (sticky) whether this was the selector channel's own
-                // final flit. Needed for the definitive completion check
-                // below: once the selector itself has ended AND the mask it
-                // last delivered is fully consumed, NO further port can ever
-                // be selected again -- this is what actually closes the
-                // "configured port that's never selected" hole (see the
-                // branch below), since that port's own rg_ports_ended bit
-                // can otherwise never be set.
-                rg_sel_ended <= rg_sel_ended || (sel_et == 1);
                 fetch_selector_now.send();
             end
+        end else if (!isValid(rg_locked) &&& rg_mask == 0 &&& !rg_sel_ended &&&
+                     select_message matches tagged Valid .sel_msg &&&
+                     sel_msg.body matches tagged Tag_EndToken) begin
+            // The selector channel itself delivered its own final flit.
+            // Latch it (persistent -- read by the "definitive completion"
+            // branch below on a later cycle) and consume it via the same
+            // pulse used for a fresh mask fetch, since both are "we just
+            // consumed whatever select_message currently holds" events.
+            rg_sel_ended <= True;
+            rg_final_id <= sel_msg.id;
+            fetch_selector_now.send();
         end else if (!isValid(rg_locked) &&& rg_mask == 0 &&& rg_sel_ended) begin
-            // Definitive completion, independent of rg_ports_ended: the
-            // selector channel has delivered its own final flit
-            // (rg_sel_ended) and every bit of the last mask it ever sent
-            // has been fully consumed (rg_mask == 0), and we're not
-            // mid-drain of whatever was locked last (the first `if` above
-            // didn't match) -- so no further port can EVER be selected
-            // again. This holds even for a port that is configured (counted
-            // in num_inputs) but never once selected by any mask over this
-            // config's whole lifetime, whose own bit in rg_ports_ended can
-            // therefore never be set. Without this, such a port would make
-            // ack()'s rg_ports_ended check permanently unsatisfiable, and
-            // since ReconfigurableMetaUnit.bsv ANDs
-            // all_outputs_end_token_dequeued() into the MU-wide done
-            // signal, that hangs the whole MU.
+            // Definitive completion: the selector channel has delivered its
+            // own final flit (rg_sel_ended) and every bit of the last mask
+            // it ever sent has been fully consumed (rg_mask == 0), and
+            // we're not mid-drain of whatever was locked last (the first
+            // `if` above didn't match) -- so no further port can EVER be
+            // selected again. This holds even for a port that is configured
+            // (counted in num_inputs) but never once selected by any mask
+            // over this config's whole lifetime -- such a port's own
+            // upstream End may be left unconsumed, which is fine since
+            // nothing will ever read from it again. Without this branch,
+            // waiting on every individual port's End (as dfsim's reference
+            // loop literally does) would make completion permanently
+            // unsatisfiable for such a port, and since
+            // ReconfigurableMetaUnit.bsv ANDs all_outputs_end_token_dequeued()
+            // into the MU-wide done signal, that would hang the whole MU.
             //
             // Tests the LIVE condition directly (no delayed/latched proxy
             // register): this is safe now that select_message is a
@@ -283,10 +296,11 @@ module mkReassemble#(
             // `compute` can fire and evaluate this branch on every cycle,
             // including cycles with no selector traffic at all -- which is
             // exactly the "genuinely idle" cycle this branch needs to
-            // observe. rg_mask == 0 here is this cycle's CURRENT value
-            // (branch C's write above takes effect next cycle), so this
-            // cannot fire on the same cycle a non-empty mask is freshly
-            // fetched -- only once it (and any lock) has actually drained.
+            // observe. rg_mask == 0 here is this cycle's CURRENT value (an
+            // earlier branch's write above takes effect next cycle), so
+            // this cannot fire on the same cycle a non-empty mask is
+            // freshly fetched -- only once it (and any lock) has actually
+            // drained.
             //
             // This must live here (inside `compute`, gated only on
             // registers `compute` already owns) rather than in a separate
@@ -296,9 +310,11 @@ module mkReassemble#(
             // ack()'s conditional write to rg_locked (confirmed by bsc:
             // "the condition of rule `drain_output` depends on the firing
             // of that rule" through send_ack's enable -> send_dataout's
-            // return value). Writes rg_definitively_done (a plain Reg, not
-            // a CReg port) -- see that register's declaration for why.
-            rg_definitively_done <= True;
+            // return value). Sets rg_ending, which the `if (rg_ending)`
+            // branch at the top of this same rule then uses to hold the
+            // real terminal Tag_EndToken stable on the output every cycle
+            // until it's actually acked.
+            rg_ending <= True;
         end
     endrule
 
@@ -315,6 +331,14 @@ module mkReassemble#(
                 // mirroring the pre-rewrite accept() below.
                 Bool rv = False;
                 if (input_used &&& next_port matches tagged Valid .p &&& fromInteger(i) == p) begin
+                    rv = True;
+                end else if (input_used && maybe_channel_inner_stream_end(output_message)) begin
+                    rv = True;
+                end else if (w_consuming_port matches tagged Valid .p &&& fromInteger(i) == p) begin
+                    // Pure control-only consumption: the locked port's own
+                    // Tag_EndToken is being absorbed this cycle with no
+                    // data forwarded, so it can't route through the
+                    // input_used/ack() path above (nothing to ack yet).
                     rv = True;
                 end
                 return rv;
@@ -334,13 +358,12 @@ module mkReassemble#(
 
     interface SendCommit send;
         method Action ack();
-            Bit#(REASSEMBLE_MAX_NUM_INPUTS) ports_ended_next = rg_ports_ended;
-            if (next_port_ended.wget() matches tagged Valid .p) begin
-                ports_ended_next = rg_ports_ended | portBit(p);
-                rg_ports_ended <= ports_ended_next;
-            end
-            if (maybe_channel_inner_stream_end(output_message) &&&
-                (ports_ended_next & activeMask(num_inputs)) == activeMask(num_inputs)) begin
+            // Reaching here with output_message == Tag_EndToken is only
+            // possible once `rg_ending` gated the emission (see `compute`),
+            // which itself only happens once the "definitive completion"
+            // condition (selector ended, mask/lock drained) has already
+            // been verified -- no further completeness check needed here.
+            if (maybe_channel_inner_stream_end(output_message)) begin
                 rg_outputs_end_token_acked[1] <= True;
             end
             input_used <= True;
@@ -365,9 +388,8 @@ module mkReassemble#(
             rg_mask <= 0;
             rg_locked <= tagged Invalid;
             rg_st_add <= 0;
-            rg_ports_ended <= 0;
             rg_sel_ended <= False;
-            rg_definitively_done <= False;
+            rg_ending <= False;
             next_configured = CONFIGURED;
             rg_outputs_end_token_acked[0] <= False;
         end else begin
@@ -377,6 +399,6 @@ module mkReassemble#(
     endmethod
 
     method Bool all_outputs_end_token_dequeued();
-        return rg_outputs_end_token_acked[1] || rg_definitively_done;
+        return rg_outputs_end_token_acked[1];
     endmethod
 endmodule

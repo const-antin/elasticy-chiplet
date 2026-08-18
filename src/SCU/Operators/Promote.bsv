@@ -44,12 +44,19 @@ module mkPromote#(
     rule compute if (!reconfiguring &&& configured == CONFIGURED);
         // Handle input for selected slot
         let inmsg = input_message;
-        if (inmsg.body matches tagged Tag_Inner .inner_tuple) begin
-            let {inner_data, st, end_token, t_st} = inner_tuple;
+        if (inmsg.body matches tagged Tag_Data .inner_tuple) begin
+            let data = tpl_1(inner_tuple);
+            let st = tpl_2(inner_tuple);
+            let t_st = tpl_3(inner_tuple);
             let st_out = (st >= rank) ? st + 1 : st;
             output_message <= tagged Valid ChannelMessage {
-                body: tagged Tag_Inner tuple4(inner_data, st_out, end_token, t_st),
+                body: tagged Tag_Data tuple3(data, st_out, t_st),
                 id: inmsg.id
+            };
+        end else if (input_message.body matches tagged Tag_EndToken) begin
+            output_message <= tagged Valid ChannelMessage {
+                body: tagged Tag_EndToken,
+                id: input_message.id
             };
         end
     endrule

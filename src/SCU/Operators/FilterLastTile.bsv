@@ -41,7 +41,6 @@ module mkFilterLastTile#(
     Reg#(UInt#(32)) emit_idx <- mkRegU;
     Reg#(StopToken) trigger_st <- mkRegU;
     Reg#(TileSt) trigger_t_st <- mkRegU;
-    Reg#(EndToken) trigger_et <- mkRegU;
     // The triggering ChannelMessage's id, latched so held-replay cycles (which
     // have no fresh input - the trigger tile was already dequeued) don't need
     // to read the (unwritten-that-cycle) input_message wire for `id`.
@@ -53,7 +52,6 @@ module mkFilterLastTile#(
     RWire#(UInt#(32)) next_emit_idx <- mkRWire();
     RWire#(StopToken) next_trigger_st <- mkRWire();
     RWire#(TileSt) next_trigger_t_st <- mkRWire();
-    RWire#(EndToken) next_trigger_et <- mkRWire();
     RWire#(GlobalPortID) next_trigger_id <- mkRWire();
     RWire#(Bool) next_dequeue_input <- mkRWire();
 
@@ -72,9 +70,8 @@ module mkFilterLastTile#(
             Bool is_last = (emit_idx + 1 == num_tokens);
             StopToken out_st = is_last ? trigger_st + 1 : 2;
             TileSt out_t_st = is_last ? trigger_t_st + 1 : 0;
-            EndToken out_et = is_last ? trigger_et : 0;
             output_message <= tagged Valid ChannelMessage {
-                body: tagged Tag_Inner tuple4(tagged Tag_Tile encodeMarker(is_last), out_st, out_et, out_t_st),
+                body: tagged Tag_Data tuple3(tagged Tag_Tile encodeMarker(is_last), out_st, out_t_st),
                 id: trigger_id
             };
             if (is_last) begin
@@ -82,16 +79,17 @@ module mkFilterLastTile#(
             end else begin
                 next_emit_idx.wset(emit_idx + 1);
             end
-        end else if (input_message.body matches tagged Tag_Inner .inner_tuple) begin
-            let {inner_data, st, et, t_st} = inner_tuple;
-            if (inner_data matches tagged Tag_Tile .t) begin
+        end else if (input_message.body matches tagged Tag_Data .inner_tuple) begin
+            let data = tpl_1(inner_tuple);
+            let st = tpl_2(inner_tuple);
+            let t_st = tpl_3(inner_tuple);
+            if (data matches tagged Tag_Tile .t) begin
                 UInt#(32) n = unpack(truncate(t));
                 Bool is_last0 = (n <= 1);
                 output_message <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Inner tuple4(
+                    body: tagged Tag_Data tuple3(
                         tagged Tag_Tile encodeMarker(is_last0),
                         is_last0 ? st + 1 : 2,
-                        is_last0 ? et : 0,
                         is_last0 ? t_st + 1 : 0),
                     id: input_message.id
                 };
@@ -102,16 +100,27 @@ module mkFilterLastTile#(
                     next_emit_idx.wset(1);
                     next_trigger_st.wset(st);
                     next_trigger_t_st.wset(t_st);
-                    next_trigger_et.wset(et);
                     next_trigger_id.wset(input_message.id);
                 end
             end else begin
                 output_message <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Inner inner_tuple,
+                    body: tagged Tag_Data inner_tuple,
                     id: input_message.id
                 };
                 next_dequeue_input.wset(True);
             end
+        end else if (input_message.body matches tagged Tag_EndToken) begin
+            // Only reachable when !held (the branch above takes priority),
+            // i.e. once any in-flight replay has fully drained. dfsim only
+            // ever looks at the next input after finishing the current
+            // scalar's expansion, so End can't interleave with a replay in
+            // flight; the unaccepted input simply stays presented on the
+            // wire until we get here.
+            output_message <= tagged Valid ChannelMessage {
+                body: tagged Tag_EndToken,
+                id: input_message.id
+            };
+            next_dequeue_input.wset(True);
         end
     endrule
 
@@ -126,14 +135,15 @@ module mkFilterLastTile#(
 
     interface SendCommit send;
         method Action ack();
-            if (maybe_channel_inner_stream_end(output_message)) rg_outputs_end_token_acked[1] <= True;
+            if (output_message matches tagged Valid .m &&& m.body matches tagged Tag_EndToken) begin
+                rg_outputs_end_token_acked[1] <= True;
+            end
             if (next_dequeue_input.wget() matches tagged Valid .v) input_used <= v;
             if (next_held.wget() matches tagged Valid .v) held <= v;
             if (next_num_tokens.wget() matches tagged Valid .v) num_tokens <= v;
             if (next_emit_idx.wget() matches tagged Valid .v) emit_idx <= v;
             if (next_trigger_st.wget() matches tagged Valid .v) trigger_st <= v;
             if (next_trigger_t_st.wget() matches tagged Valid .v) trigger_t_st <= v;
-            if (next_trigger_et.wget() matches tagged Valid .v) trigger_et <= v;
             if (next_trigger_id.wget() matches tagged Valid .v) trigger_id <= v;
         endmethod
         method Maybe#(ChannelMessageBits) dataout();
@@ -149,7 +159,6 @@ module mkFilterLastTile#(
             emit_idx <= 0;
             trigger_st <= 0;
             trigger_t_st <= 0;
-            trigger_et <= 0;
             trigger_id <= unpack(0);
             configured <= CONFIGURED;
             rg_outputs_end_token_acked[0] <= False;

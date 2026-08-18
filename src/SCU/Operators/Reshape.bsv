@@ -51,14 +51,12 @@ module mkReshape#(
     Reg#(Bool) is_padding <- mkRegU;
     Reg#(UInt#(16)) pad_remaining <- mkRegU;
     Reg#(StopToken) held_stop <- mkRegU;
-    Reg#(EndToken) held_end_token <- mkRegU;
 
     // Next-state wires
     RWire#(UInt#(16)) next_counter <- mkRWire();
     RWire#(Bool) next_is_padding <- mkRWire();
     RWire#(UInt#(16)) next_pad_remaining <- mkRWire();
     RWire#(StopToken) next_held_stop <- mkRWire();
-    RWire#(EndToken) next_held_end_token <- mkRWire();
     RWire#(Bool) next_dequeue_input <- mkRWire();
 
     Wire#(Bool) input_used <- mkDWire(False);
@@ -68,8 +66,7 @@ module mkReshape#(
     Wire#(Maybe#(ChannelMessage)) output_message <- mkDWire(tagged Invalid);
 
     rule compute if (configured == CONFIGURED &&& !reconfiguring &&&
-                     input_message.body matches tagged Tag_Inner {.inner_data, .st, .et, .t_st});
-
+                     input_message.body matches tagged Tag_Data {.inner_data, .st, .t_st});
         if (split_dim == 0) begin
             if (is_padding) begin
                 // Emit pad values until the chunk is filled
@@ -78,7 +75,7 @@ module mkReshape#(
                     if (pad_remaining == 1) begin
                         // Last pad: attach the promoted stop and preserved end token
                         output_message <= tagged Valid ChannelMessage {
-                            body: tagged Tag_Inner tuple4(pad_data, held_stop, held_end_token, 0),
+                            body: tagged Tag_Data tuple3(pad_data, held_stop, 0),
                             id: input_message.id
                         };
                         next_dequeue_input.wset(True);
@@ -86,7 +83,7 @@ module mkReshape#(
                         next_pad_remaining.wset(0);
                     end else begin
                         output_message <= tagged Valid ChannelMessage {
-                            body: tagged Tag_Inner tuple4(pad_data, 0, 0, 0),
+                            body: tagged Tag_Data tuple3(pad_data, 0, 0),
                             id: input_message.id
                         };
                         next_pad_remaining.wset(pad_remaining - 1);
@@ -95,17 +92,17 @@ module mkReshape#(
             end else begin
                 let new_counter = counter + 1;
 
-                if (st == 0 && et == 0) begin
+                if (st == 0) begin
                     // Val(x): count and insert chunk-boundary stop when full
                     if (new_counter == chunk_size) begin
                         output_message <= tagged Valid ChannelMessage {
-                            body: tagged Tag_Inner tuple4(inner_data, 1, 0, t_st),
+                            body: tagged Tag_Data tuple3(inner_data, 1, t_st),
                             id: input_message.id
                         };
                         next_counter.wset(0);
                     end else begin
                         output_message <= tagged Valid ChannelMessage {
-                            body: tagged Tag_Inner tuple4(inner_data, 0, 0, t_st),
+                            body: tagged Tag_Data tuple3(inner_data, 0, t_st),
                             id: input_message.id
                         };
                         next_counter.wset(new_counter);
@@ -116,7 +113,7 @@ module mkReshape#(
                     if (new_counter == chunk_size) begin
                         // Chunk exactly full: promote the stop by one level
                         output_message <= tagged Valid ChannelMessage {
-                            body: tagged Tag_Inner tuple4(inner_data, st + 1, et, t_st),
+                            body: tagged Tag_Data tuple3(inner_data, st + 1, t_st),
                             id: input_message.id
                         };
                         next_counter.wset(0);
@@ -124,13 +121,12 @@ module mkReshape#(
                     end else begin
                         // Chunk not full: strip stop, output data, then pad
                         output_message <= tagged Valid ChannelMessage {
-                            body: tagged Tag_Inner tuple4(inner_data, 0, 0, t_st),
+                            body: tagged Tag_Data tuple3(inner_data, 0, t_st),
                             id: input_message.id
                         };
                         next_is_padding.wset(True);
                         next_pad_remaining.wset(chunk_size - new_counter);
                         next_held_stop.wset(st + 1);
-                        next_held_end_token.wset(et);
                         next_counter.wset(0);
                         // Input held (not consumed) until padding completes
                     end
@@ -140,7 +136,7 @@ module mkReshape#(
             // split_dim > 0: count stops at or above split_dim, promote at chunk boundary
             if (st == 0) begin
                 output_message <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Inner tuple4(inner_data, 0, et, t_st),
+                    body: tagged Tag_Data tuple3(inner_data, 0, t_st),
                     id: input_message.id
                 };
             end else begin
@@ -149,26 +145,34 @@ module mkReshape#(
                     let new_counter = counter + 1;
                     if (new_counter == chunk_size) begin
                         output_message <= tagged Valid ChannelMessage {
-                            body: tagged Tag_Inner tuple4(inner_data, st + 1, et, t_st),
+                            body: tagged Tag_Data tuple3(inner_data, st + 1, t_st),
                             id: input_message.id
                         };
                         next_counter.wset(0);
                     end else begin
                         output_message <= tagged Valid ChannelMessage {
-                            body: tagged Tag_Inner tuple4(inner_data, st, et, t_st),
+                            body: tagged Tag_Data tuple3(inner_data, st, t_st),
                             id: input_message.id
                         };
                         next_counter.wset(new_counter);
                     end
                 end else begin
                     output_message <= tagged Valid ChannelMessage {
-                        body: tagged Tag_Inner tuple4(inner_data, st, et, t_st),
+                        body: tagged Tag_Data tuple3(inner_data, st, t_st),
                         id: input_message.id
                     };
                 end
             end
             next_dequeue_input.wset(True);
         end
+    endrule
+
+    rule forward_end_token if (configured == CONFIGURED &&& !reconfiguring &&&
+                               input_message.body matches tagged Tag_EndToken);
+        output_message <= tagged Valid ChannelMessage {
+            body: tagged Tag_EndToken,
+            id: input_message.id
+        };
     endrule
 
     method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
@@ -182,7 +186,6 @@ module mkReshape#(
             is_padding <= False;
             pad_remaining <= 0;
             held_stop <= 0;
-            held_end_token <= 0;
             configured <= CONFIGURED;
             rg_outputs_end_token_acked[0] <= False;
         end else begin
@@ -206,9 +209,10 @@ module mkReshape#(
 
     interface SendCommit send;
         method Action ack();
-            if (maybe_channel_inner_stream_end(output_message)) rg_outputs_end_token_acked[1] <= True;
-
-            if (next_dequeue_input.wget() matches tagged Valid .v) begin
+            if (maybe_channel_inner_stream_end(output_message)) begin
+                rg_outputs_end_token_acked[1] <= True;
+                input_used <= True;
+            end else if (next_dequeue_input.wget() matches tagged Valid .v) begin
                 input_used <= v;
             end
             if (next_counter.wget() matches tagged Valid .v) begin
@@ -222,9 +226,6 @@ module mkReshape#(
             end
             if (next_held_stop.wget() matches tagged Valid .v) begin
                 held_stop <= v;
-            end
-            if (next_held_end_token.wget() matches tagged Valid .v) begin
-                held_end_token <= v;
             end
         endmethod
 

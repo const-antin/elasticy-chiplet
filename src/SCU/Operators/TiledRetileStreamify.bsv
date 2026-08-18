@@ -48,33 +48,43 @@ module mkTiledRetileStreamify#(
 
     rule compute if (configured == CONFIGURED && !reconfiguring);
         // Handle input for selected slot
-        if (input_message.body matches tagged Tag_Inner .inner_tuple) begin
-            let {inner_data, st, end_token, t_st} = inner_tuple;
-            if (inner_data matches tagged Tag_Tile .in_tile) begin
+        if (input_message.body matches tagged Tag_Data .inner_tuple) begin
+            let data = tpl_1(inner_tuple); let st = tpl_2(inner_tuple); let t_st = tpl_3(inner_tuple);
+            if (data matches tagged Tag_Tile .in_tile) begin
                 StopToken out_st = st;
-                if (end_token == 1) begin 
-                    next_col_idx <= tagged Valid 0;
-                end else if (st >= 2) begin 
+                if (st >= 2) begin
                     next_col_idx <= tagged Valid 0;
                     // out_st stays the same - this does not have to be promoted, since marker already says "this is end of tile"
                 end else if (st == 1) begin
                     next_col_idx <= tagged Valid ((col_idx[1] + 1) % fromInteger(valueOf(TILE_SIZE)));
                     out_st = st + 1; // promote a row to a tile
-                end else begin 
+                end else begin
                     next_col_idx <= tagged Valid col_idx[1];
-                end 
+                end
 
                 let scalar_sz = fromInteger(valueOf(SizeOf#(Scalar)));
                 UInt#(32) bits_hi = (extend(col_idx[1]) + 1) * scalar_sz - 1;
                 UInt#(32) bits_lo = bits_hi - (scalar_sz - 1);
                 Tile row = in_tile[bits_hi : bits_lo];
-                
+
                 compute_output <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Inner tuple4(tagged Tag_Tile row, out_st, end_token, t_st),
+                    body: tagged Tag_Data tuple3(tagged Tag_Tile row, out_st, t_st),
                     id: input_message.id
                 };
             end
-        end 
+        end else if (input_message.body matches tagged Tag_EndToken) begin
+            // dfsim tiled_retile_streamify.rs: forward Message::End
+            // unchanged and reset the column counter. Re-derived every
+            // cycle from the stable input_message wire (upstream keeps
+            // re-presenting until accept() returns true), so the emitted
+            // Tag_EndToken stays held on compute_output until genuinely
+            // acked rather than being a one-shot, droppable write.
+            next_col_idx <= tagged Valid 0;
+            compute_output <= tagged Valid ChannelMessage {
+                body: tagged Tag_EndToken,
+                id: input_message.id
+            };
+        end
     endrule
 
     method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);

@@ -34,14 +34,14 @@ module mkFilterTest (Test);
 
     function ChannelMessageBits mkDataMsg(UInt#(16) v, StopToken st, EndToken et);
         return pack(ChannelMessage {
-            body: tagged Tag_Inner tuple4(tagged Tag_Tile resize(pack(v)), st, et, 0),
+            body: tagged Tag_Data tuple4(tagged Tag_Tile resize(pack(v)), st, et, 0),
             id: default_id
         });
     endfunction
 
     function ChannelMessageBits mkCtrMsg(UInt#(16) ctr, EndToken et);
         return pack(ChannelMessage {
-            body: tagged Tag_Inner tuple4(tagged Tag_Tile resize(pack(ctr)), 0, et, 0),
+            body: tagged Tag_Data tuple4(tagged Tag_Tile resize(pack(ctr)), 0, et, 0),
             id: default_id
         });
     endfunction
@@ -72,7 +72,7 @@ module mkFilterTest (Test);
     function Tuple2#(Data, EndToken) extractMsg(ChannelMessageBits bits);
         ChannelMessage cm = unpack(bits);
         case (cm.body) matches
-            tagged Tag_Inner {.d, .*, .et, .*}: return tuple2(d, et);
+            tagged Tag_Data {.d, .*, .et, .*}: return tuple2(d, et);
             default: return tuple2(?, ?);
         endcase
     endfunction
