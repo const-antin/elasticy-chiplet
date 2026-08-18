@@ -36,7 +36,6 @@ module mkPrinter#(
     PulseWire dequeued <- mkPulseWire;
     Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
 
-    Reg#(Bool) rg_input_end_token_recv <- mkReg(False);
     Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, False);
 
     rule compute if (!reconfiguring &&& configured == CONFIGURED);
@@ -49,7 +48,6 @@ module mkPrinter#(
             let t <- get_time();
             $display("[CC: %d] Printer received end token", t);
             dequeued.send();
-            rg_input_end_token_recv <= True;
             rg_outputs_end_token_acked[1] <= True;
         end
     endrule
