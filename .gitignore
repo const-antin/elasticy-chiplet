@@ -38,3 +38,5 @@ verilog_RTL/
 .worktrees/
 *.hex
 interconnect_viz.html
+# Bluesim sweep logs (large, regenerable)
+fa_runs/*.log
