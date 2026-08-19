@@ -111,10 +111,12 @@ endinterface
 // all counts stay right (so everything drains and LOOKS healthy) but the
 // numbers are wrong.
 //
-// All the per-invocation state above (cur_idx / max_idx / phase -- a few
-// tens of bits, no tile data, since the loop-carried value only ever lives
-// in flight on the feedback path) is therefore banked per context
-// (Vector#(MAX_SCAN_CONTEXTS, ...)), and messages are dealt to contexts
+// Of the per-invocation state above only `phase` is banked per context
+// (Vector#(MAX_SCAN_CONTEXTS, SelectPhase), one bit each); the step index
+// and trip count are shared, because the round-robin schedule below keeps
+// every active context in the same round (see `rg_step`). No tile data is
+// stored per context either way -- the loop-carried value only ever lives
+// in flight on the feedback path. Messages are dealt to contexts
 // round-robin by two mod-S counters:
 //
 //  * `out_ctx` owns the next OUTPUT slot: each emission (init or forward)
@@ -151,14 +153,27 @@ module mkSelect#(
     PulseWire reconfiguring <- mkPulseWireOR;
     Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
 
-    // Per-context control state (see the module doc's "Multiple control
-    // contexts" section): index type covers 0..MAX_SCAN_CONTEXTS-1.
-    Reg#(Vector#(MAX_SCAN_CONTEXTS, UInt#(16))) cur_idx[2] <- mkCReg(2, replicate(0));
+    // The step index and trip count are shared by every context rather than
+    // banked per context, because the round-robin schedule keeps all active
+    // contexts in the same round: `out_ctx` advances one context per ack'd
+    // emission and wraps once per step, so context k is only ever read while
+    // `out_ctx == k`, at which point its index is by construction the round's
+    // index. `rg_step` therefore advances once per ROUND (on the wrap in
+    // `ack`), not once per emission -- advancing it per emission would hand
+    // the next context in the same round an index one too high.
+    //
+    // This is what keeps MAX_SCAN_CONTEXTS affordable: banking these two
+    // 16-bit fields per context cost 32 flops per context in every Select in
+    // the fabric (one per meta unit), which dominated the parameter's area.
+    // What is left genuinely needs to be per context: `phase` alone, one bit.
+    Reg#(UInt#(16)) rg_step[2] <- mkCReg(2, 0);
     Wire#(UInt#(16)) next_idx <- mkDWire(0);
     // Captured from each invocation's OWN `ctr_max` tile at its step 0
     // (not from config -- see module doc), applied to that same
-    // invocation's remaining real steps.
-    Reg#(Vector#(MAX_SCAN_CONTEXTS, UInt#(16))) max_idx[2] <- mkCReg(2, replicate(0));
+    // invocation's remaining real steps. Concurrently-active contexts are
+    // required to share it (see the check in `compute`), which is what lets
+    // one register stand in for the old per-context bank.
+    Reg#(UInt#(16)) rg_mx[2] <- mkCReg(2, 0);
     Wire#(UInt#(16)) next_max_idx <- mkDWire(0);
 
     // First invocation of each context starts ReadyForTrigger (nothing to
@@ -286,15 +301,33 @@ module mkSelect#(
     // invocation's trailing stale fold, and no new invocation can start.
     // Only contexts below `num_contexts` are ever scheduled, so the rest
     // are held at their reset values and must not be consulted.
+    // `rg_step == 0` covers the old per-context `cur_idx[k] == 0` test for
+    // every context at once: the step is shared, so no context can be
+    // mid-invocation while it reads zero. That leaves `phase`, tested as one
+    // flat masked compare rather than a per-context loop.
+    //
+    // How this is written matters, so don't "simplify" it back:
+    //
+    //  * An accumulate-over-contexts `for` loop elaborates into a `&&` chain
+    //    one level deep per context. That is a MAX_SCAN_CONTEXTS-deep
+    //    combinational chain in a rule predicate, and at 256 it also exceeds
+    //    the C++ backend's 256-level bracket nesting limit, so Bluesim fails
+    //    to compile at all.
+    //  * A `Bit#(MAX_SCAN_CONTEXTS)` masked compare fixes the depth but needs
+    //    a 256-bit literal to build the mask, and the Bluesim backend emits a
+    //    reference to it without a declaration (`UWide_literal_256_h1`),
+    //    which also fails to compile.
+    //
+    // `fold` combines in a BALANCED tree, so this is depth log2(256) = 8 with
+    // no wide literal anywhere. Contexts at or above `num_contexts` are never
+    // scheduled and are held at their reset value, so they read as drained.
+    function Bool and2(Bool a, Bool b) = a && b;
+    function Bool ctx_drained(Integer k) =
+        (fromInteger(k) >= num_contexts) || (phase[0][k] == ReadyForTrigger);
+
     function Bool all_contexts_drained();
-        Bool done = True;
-        for (Integer k = 0; k < valueOf(MAX_SCAN_CONTEXTS); k = k + 1) begin
-            if (fromInteger(k) < num_contexts
-                && !(cur_idx[0][k] == 0 && phase[0][k] == ReadyForTrigger)) begin
-                done = False;
-            end
-        end
-        return done;
+        Vector#(MAX_SCAN_CONTEXTS, Bool) per_ctx = genWith(ctx_drained);
+        return (rg_step[0] == 0) && fold(and2, per_ctx);
     endfunction
 
     rule emit_end_token if (!reconfiguring &&& configured == CONFIGURED
@@ -312,7 +345,7 @@ module mkSelect#(
     // the same config), independent of the compute rule's own guard --
     // lets a real fabric run reveal a reconfiguration nobody expected.
     rule monitor_reconfig if (reconfiguring);
-        `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d] set_new_config called: configured_was=", $time, fshow(configured), " cur_idx_was=%0d phase_was=", cur_idx[0][out_ctx[0]], fshow(phase[0][out_ctx[0]]), " trigger_ended_was=%b", rg_trigger_ended));
+        `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d] set_new_config called: configured_was=", $time, fshow(configured), " cur_idx_was=%0d phase_was=", rg_step[0], fshow(phase[0][out_ctx[0]]), " trigger_ended_was=%b", rg_trigger_ended));
     endrule
 
     // Debug-only: change-detected (not per-cycle) so a "hold and retry"
@@ -332,7 +365,7 @@ module mkSelect#(
                           || phase[0][out_ctx[0]] == ReadyForTrigger));
         let fbc = fb_ctx[0];
         let outc = out_ctx[0];
-        UInt#(16) i = cur_idx[0][outc];
+        UInt#(16) i = rg_step[0];
         if (i != rg_last_logged_i || phase[0][outc] != rg_last_logged_phase) begin
             `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d] compute fired: out_ctx=%0d fb_ctx=%0d i=%0d phase=", $time, outc, fbc, i, fshow(phase[0][outc])));
             rg_last_logged_i <= i;
@@ -380,19 +413,13 @@ module mkSelect#(
                     Bool is_last_step = (i + 1 == mx);
                     // Concurrently-active contexts must share a trip count
                     // (module doc); sim-visible complaint only -- the Rust
-                    // sims hard-assert the same invariant.
-                    if (num_contexts > 1) begin
-                        Bool mismatch = False;
-                        for (Integer k = 0; k < valueOf(MAX_SCAN_CONTEXTS); k = k + 1) begin
-                            if (fromInteger(k) != outc
-                                && cur_idx[0][k] != 0
-                                && max_idx[0][k] != mx) begin
-                                mismatch = True;
-                            end
-                        end
-                        if (mismatch) begin
-                            $display("[SELECT t=%0d] ERROR: concurrent scan invocations with different trip counts (ctx=%0d got ctr_max=%0d)", $time, outc, mx);
-                        end
+                    // sims hard-assert the same invariant. `outc != 0` means
+                    // earlier contexts of this same round already captured
+                    // theirs into `rg_mx`, so one compare covers the whole
+                    // round -- and it has to, since collapsing the per-context
+                    // bank is only sound while this holds.
+                    if (num_contexts > 1 && outc != 0 && mx != rg_mx[0]) begin
+                        $display("[SELECT t=%0d] ERROR: concurrent scan invocations with different trip counts (ctx=%0d got ctr_max=%0d, round has %0d)", $time, outc, mx, rg_mx[0]);
                     end
                     next_may_dequeue_trigger <= True;
                     next_may_dequeue_ctr_max <= True;
@@ -416,7 +443,7 @@ module mkSelect#(
             // it always holds by the time this branch is reached (any
             // earlier-owned feedback was already forwarded or discarded
             // above).
-            UInt#(16) mx = max_idx[0][outc];
+            UInt#(16) mx = rg_mx[0];
             Bool is_last_step = (i + 1 == mx);
             if (feedback_message.body matches tagged Tag_Data .inner_tuple) begin
                 let inner_data = tpl_1(inner_tuple);
@@ -490,9 +517,13 @@ module mkSelect#(
                 rg_outputs_end_token_acked[1] <= True;
             end else begin
                 `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d] send.ack(): ctx=%0d committing next_idx=%0d next_phase=", $time, outc, next_idx, fshow(next_phase)));
-                cur_idx[1] <= update(cur_idx[1], outc, next_idx);
                 phase[1] <= update(phase[1], outc, next_phase);
-                max_idx[1] <= update(max_idx[1], outc, next_max_idx);
+                // Once per ROUND, not once per emission: every context of a
+                // round emits the same step and so must read the same index
+                // (see `rg_step`'s declaration). `next_idx` is identical for
+                // all of them, so committing it on the wrap loses nothing.
+                if (ctx_incr(outc) == 0) rg_step[1] <= next_idx;
+                rg_mx[1] <= next_max_idx;
                 out_ctx[1] <= ctx_incr(outc);
                 if (next_may_dequeue_feedback) fb_ctx[1] <= ctx_incr(fb_ctx[1]);
             end
@@ -512,8 +543,8 @@ module mkSelect#(
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_Select .x) begin
             output_idx <= x.output_idx;
             my_id <= tagged Valid GlobalPortID { sid: sid, pid: x.output_idx };
-            max_idx[0] <= replicate(0);
-            cur_idx[0] <= replicate(0);
+            rg_mx[0] <= 0;
+            rg_step[0] <= 0;
             phase[0] <= replicate(ReadyForTrigger);
             rg_trigger_ended <= False;
             out_ctx[0] <= 0;
@@ -525,8 +556,8 @@ module mkSelect#(
             next_configured = CONFIGURED;
             rg_outputs_end_token_acked[0] <= False;
         end else begin
-            max_idx[0] <= replicate(0);
-            cur_idx[0] <= replicate(0);
+            rg_mx[0] <= 0;
+            rg_step[0] <= 0;
             phase[0] <= replicate(ReadyForTrigger);
             rg_trigger_ended <= False;
             out_ctx[0] <= 0;
