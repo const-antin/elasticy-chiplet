@@ -437,11 +437,72 @@ pub fn detect_cross_context_blocking(
 /// consumer-side buffer that `ensure_pmu_at_phase_boundaries` chose to
 /// rely on instead of inserting one.
 ///
-/// `prod_is_pmu` additionally requires the producer's group to be a
-/// singleton: a producer group with other nodes packed alongside its
-/// buffer could still route data past the buffer's output toward the
-/// crossing, unbuffered, so only a singleton buffer group is a safe
-/// forward-holding producer.
+/// Whether `prod_is_pmu` holds is decided by
+/// [`group_is_forward_holding_buffer`].
+///
+/// ---
+///
+/// Whether a group can be trusted to hold every value it emits across a
+/// phase boundary, i.e. whether nothing can leave it unbuffered.
+///
+/// This used to be approximated by "the group is a singleton containing a
+/// PMU". That is sufficient but not necessary, and the difference matters:
+/// folding a boundary buffer's own downstream consumers into its spare
+/// stages (see `phased_pnr::merge_boundary_pmus_with_successors`) leaves the
+/// buffer just as able to hold values forward, yet fails a singleton test
+/// and so silently forces backward reservations onto every PMU-bearing
+/// consumer group downstream.
+///
+/// The real requirement is that no value can reach a group output without
+/// passing through a buffer. That holds when:
+///
+/// - the group contains at least one PMU (a buffer), and
+/// - every non-PMU node draws all of its inputs from inside the group, so
+///   external data can only enter via a PMU, and
+/// - no non-PMU node is a source (a node with no inputs would originate
+///   data inside the group, downstream of every buffer).
+///
+/// A singleton PMU group satisfies this trivially (the loop body never
+/// runs), so this is a strict relaxation of the old test.
+pub fn group_is_forward_holding_buffer(
+    nodes: &[Box<dyn Node>],
+    group_node_ids: &[usize],
+) -> bool {
+    use crate::hwsim::passes::packed_packing::node_to_nodetype;
+
+    let is_pmu = |nid: usize| matches!(node_to_nodetype(&nodes[nid]), NodeType::PMU);
+    if !group_node_ids.iter().copied().any(is_pmu) {
+        return false;
+    }
+
+    let in_group: HashSet<usize> = group_node_ids.iter().copied().collect();
+    let mut ch_producer: HashMap<ChannelID, usize> = HashMap::new();
+    for (nidx, node) in nodes.iter().enumerate() {
+        for ch in node.get_outputs() {
+            ch_producer.insert(ch, nidx);
+        }
+    }
+
+    for &nid in group_node_ids {
+        if is_pmu(nid) {
+            continue;
+        }
+        let inputs = nodes[nid].get_inputs();
+        if inputs.is_empty() {
+            // Originates data with no buffer upstream of it.
+            return false;
+        }
+        for ch in inputs {
+            match ch_producer.get(&ch) {
+                // Fed from inside the group: transitively behind a buffer.
+                Some(&p) if in_group.contains(&p) => {}
+                // Anything else is external data bypassing the buffer.
+                _ => return false,
+            }
+        }
+    }
+    true
+}
 ///
 /// Returns `group -> set of contexts that group must ALSO be reserved
 /// for`, meant to be unioned into [`detect_cross_context_blocking`]'s
@@ -486,7 +547,8 @@ pub fn detect_consumer_side_backward_blocking(
                 continue;
             }
 
-            let prod_is_pmu = group_has_pmu_node(src_group) && packed_groups[src_group].1.len() == 1;
+            let prod_is_pmu =
+                group_is_forward_holding_buffer(nodes, &packed_groups[src_group].1);
             if prod_is_pmu {
                 continue;
             }
