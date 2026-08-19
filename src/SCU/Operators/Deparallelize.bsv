@@ -52,9 +52,14 @@ module mkDeparallelize#(
     // terminal Tag_EndToken on `output_message` every cycle from here on,
     // since it's a DWire that reverts to Invalid unless re-asserted -- a
     // one-shot emission would silently drop the end token if the downstream
-    // doesn't ack() on that exact cycle (backpressure).
+    // doesn't ack() on that exact cycle (backpressure). `next_all_ended` is
+    // the clear-on-ack path: `emit_final_end` proposes clearing it every
+    // cycle it fires, but only `send.ack` (the actual consumer) commits that
+    // into `rg_all_ended`, so it keeps re-offering under backpressure yet
+    // stops once truly consumed instead of resending forever.
     Reg#(Bool) rg_all_ended <- mkConfigReg(False);
     Reg#(GlobalPortID) rg_final_id <- mkRegU;
+    RWire#(Bool) next_all_ended <- mkRWire();
     Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, False);
 
     for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
@@ -112,8 +117,12 @@ module mkDeparallelize#(
     endrule
 
     // Holds the single trailing Tag_EndToken stable on the output wire
-    // every cycle until SendCommit.ack() actually consumes it.
+    // every cycle until SendCommit.ack() actually consumes it. Proposes
+    // clearing rg_all_ended every time it fires; only takes effect if
+    // send.ack() commits it this same cycle (see next_all_ended above) --
+    // otherwise the same token keeps being re-offered under backpressure.
     rule emit_final_end if (!reconfiguring &&& configured == CONFIGURED &&& rg_all_ended);
+        next_all_ended.wset(False);
         output_message <= tagged Valid ChannelMessage {
             body: tagged Tag_EndToken,
             id: rg_final_id
@@ -139,6 +148,10 @@ module mkDeparallelize#(
                 rg_outputs_end_token_acked[1] <= True;
             end
             new_dequeued <= True;
+
+            if (next_all_ended.wget() matches tagged Valid .v) begin
+                rg_all_ended <= v;
+            end
         endmethod
 
         method Maybe#(ChannelMessageBits) dataout();

@@ -56,6 +56,11 @@ module mkRepeatRef#(
     // the output every cycle until SendCommit.ack() actually consumes it.
     Reg#(Bool) rg_ending <- mkReg(False);
     Reg#(GlobalPortID) rg_final_id <- mkRegU;
+    // Clear-on-ack path: `emit_final_end` proposes clearing this every
+    // cycle it fires, but only `send.ack()` (the actual consumer) commits
+    // it, so backpressure re-offers the same terminal token while genuine
+    // consumption stops it instead of resending forever.
+    RWire#(Bool) next_ending <- mkRWire();
 
     function Bool isEndToken(ChannelMessageBody b) =
         case (b) matches
@@ -134,19 +139,23 @@ module mkRepeatRef#(
     endrule
 
     rule emit_final_end if (!reconfiguring &&& configured == CONFIGURED &&& rg_ending);
+        next_ending.wset(False);
         output_message <= tagged Valid ChannelMessage {
             body: tagged Tag_EndToken,
             id: rg_final_id
         };
     endrule
 
-    interface SendCommit send; 
+    interface SendCommit send;
         method Action ack();
             if (maybe_channel_inner_stream_end(output_message)) begin
                 rg_outputs_end_token_acked[1] <= True;
             end
             dequeued <= True;
-        endmethod 
+            if (next_ending.wget() matches tagged Valid .v) begin
+                rg_ending <= v;
+            end
+        endmethod
 
         method Maybe#(ChannelMessageBits) dataout();
             return fmap(pack, output_message);

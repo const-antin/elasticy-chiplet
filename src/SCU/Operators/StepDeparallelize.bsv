@@ -80,12 +80,17 @@ module mkStepDeparallelize#(
     // no output ack to wait for; state is committed directly in
     // `compute_end`. Once every lane has ended, `rg_all_ended` latches and a
     // separate rule keeps re-driving the terminal Tag_EndToken every cycle
-    // until it's genuinely acked (a DWire output would otherwise be
-    // silently dropped under backpressure -- the same bug class fixed in
-    // Deparallelize.bsv).
+    // until it's genuinely acked. `next_all_ended` is the clear-on-ack path:
+    // `emit_final_end` proposes clearing it every cycle it fires, but only
+    // `send.ack` (called by the actual consumer) commits that into
+    // `rg_all_ended`, so backpressure (no ack this cycle) leaves the latch
+    // set and the same Tag_EndToken is re-offered next cycle instead of
+    // being silently dropped -- and, symmetrically, it stops being re-offered
+    // once truly consumed instead of resending forever.
     Wire#(Bool) w_silent_consumed <- mkDWire(False);
     Reg#(Bool) rg_all_ended <- mkConfigReg(False);
     Reg#(GlobalPortID) rg_final_id <- mkRegU;
+    RWire#(Bool) next_all_ended <- mkRWire();
 
     function Bool allLanesEnded(Vector#(NUM_PORTS, Bool) ended, UInt#(8) pfactor);
         Bool all_ended = True;
@@ -180,7 +185,10 @@ module mkStepDeparallelize#(
     // every cycle until SendCommit.ack() actually consumes it -- a DWire
     // reverts to Invalid each cycle unless re-driven, so a one-shot
     // emission here would silently drop the end token under backpressure.
+    // Proposes clearing rg_all_ended every time it fires; only takes effect
+    // if send.ack() commits it this same cycle (see next_all_ended above).
     rule emit_final_end if (!reconfiguring &&& configured == CONFIGURED &&& rg_all_ended);
+        next_all_ended.wset(False);
         output_message <= tagged Valid ChannelMessage {
             body: tagged Tag_EndToken,
             id: rg_final_id
@@ -203,6 +211,10 @@ module mkStepDeparallelize#(
         method Action ack();
             if (maybe_channel_inner_stream_end(output_message)) rg_outputs_end_token_acked[1] <= True;
             dequeued_wire <= True;
+
+            if (next_all_ended.wget() matches tagged Valid .v) begin
+                rg_all_ended <= v;
+            end
 
             // Only the data path's w_ack_decision needs committing here --
             // once rg_all_ended is set, this ack is for the terminal
