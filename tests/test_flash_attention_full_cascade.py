@@ -53,7 +53,15 @@ from step_py.datatype import Float32, Tile
 from sim.hwsim_ser import serialize
 
 
-def build_graph(tc: int, tile_row: int = 4, tile_col: int = 4) -> MultiDiGraph:
+def build_graph(tc: int, tile_row: int = 4, tile_col: int = 4,
+                weight_transposed: bool = False) -> MultiDiGraph:
+    # `weight_transposed` selects which matmul IR node `pv` lowers to. It only
+    # matters once the state tile is bigger than a hardware tile: the
+    # downtiler can tile `MatmulT` but panics on plain `Matmul`
+    # ("Cannot tile a matmul without transposing things"), and at the default
+    # 4x4 the matmul folds 1x1 and is never tiled, so False works there.
+    # Larger-state variants must pass True -- see
+    # `gen_flash_attention_bigtile_cascade.py`.
     graph = MultiDiGraph()
     out_dtype = Tile(shape=(tile_row, tile_col), tile_dtype=Float32())
 
@@ -114,7 +122,7 @@ def build_graph(tc: int, tile_row: int = 4, tile_col: int = 4) -> MultiDiGraph:
     # Operation::Matmul IR node BinaryMapAccum would, so there was never a
     # need for BinaryMapAccum's reduction machinery here -- this cascade has
     # exactly one K-tile per step, nothing to accumulate across.
-    pv = BinaryMap(graph, (exp_term_bc, 1), v, Matmul(weight_transposed=False), write_back_mu=False, compute_bw=32)
+    pv = BinaryMap(graph, (exp_term_bc, 1), v, Matmul(weight_transposed=weight_transposed), write_back_mu=False, compute_bw=32)
 
     # Scan B and Scan C share the identical `ctr` cadence.
     ctr_l_bc = Broadcast(graph, (ctr_bc, 1), num_consumers=2)
