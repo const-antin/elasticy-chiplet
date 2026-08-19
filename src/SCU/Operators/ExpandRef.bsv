@@ -67,6 +67,12 @@ module mkExpandRef#(
     Reg#(Bool) rg_data_ended <- mkConfigReg(False);
     Reg#(Bool) rg_ref_ended  <- mkConfigReg(False);
     Reg#(GlobalPortID) rg_final_id <- mkRegU;
+    // Clear-on-ack path for the terminal Tag_EndToken below: `emit_final_end`
+    // proposes clearing both `rg_data_ended`/`rg_ref_ended` every cycle it
+    // fires, but only `send.ack()` (the actual consumer) commits that,
+    // so backpressure re-offers the same token while genuine consumption
+    // stops it instead of resending forever.
+    RWire#(Bool) next_final_ended <- mkRWire();
     Wire#(Bool) w_accept_data <- mkDWire(False);
     Wire#(Bool) w_accept_ref  <- mkDWire(False);
 
@@ -135,6 +141,7 @@ module mkExpandRef#(
     // cycle until SendCommit.ack() actually consumes it (a one-shot write
     // here would let a DWire silently drop it under backpressure).
     rule emit_final_end if (!reconfiguring &&& configured == CONFIGURED &&& rg_data_ended &&& rg_ref_ended);
+        next_final_ended.wset(False);
         output_message <= tagged Valid ChannelMessage {
             body: tagged Tag_EndToken,
             id: rg_final_id
@@ -147,6 +154,10 @@ module mkExpandRef#(
                 rg_outputs_end_token_acked[1] <= True;
             end
             dequeued <= True;
+            if (next_final_ended.wget() matches tagged Valid .v) begin
+                rg_data_ended <= v;
+                rg_ref_ended <= v;
+            end
         endmethod
 
         method Maybe#(ChannelMessageBits) dataout();

@@ -421,19 +421,18 @@ module mkReconfigurableMetaUnit#(
 
         deq_from[2] =
             reassemble.recv_inputs[1].accept ||
-            deparallelize.recv[2].accept ||
             eager_merge.recv_selector_inputs[0].accept ||
             step_deparallelize.recv[2].accept ||
+            deparallelize.recv[2].accept ||
             row_wise_append.recv_index.accept ||
             col_wise_append.recv_index.accept ||
             select_node.recv_ctr_max.accept;
 
         deq_from[3] =
             reassemble.recv_inputs[2].accept ||
-            deparallelize.recv[3].accept ||
             eager_merge.recv_selector_inputs[1].accept ||
-            step_deparallelize.recv[3].accept;
-
+            step_deparallelize.recv[3].accept ||
+            deparallelize.recv[3].accept;
 
         // Combine passthrough dequeues with logical dequeue requests remapped
         // through input_selector so physical FIFOs are popped correctly.

@@ -67,6 +67,11 @@ module mkReassemble#(
     // consumes it, using this cycle's `select_message.id` latched below.
     Reg#(Bool) rg_ending <- mkReg(False);
     Reg#(GlobalPortID) rg_final_id <- mkRegU;
+    // Clear-on-ack path: the `if (rg_ending)` branch in `compute` proposes
+    // clearing this every cycle it fires, but only `send.ack()` (the actual
+    // consumer) commits it, so backpressure re-offers the same terminal
+    // token while genuine consumption stops it instead of resending forever.
+    RWire#(Bool) next_ending <- mkRWire();
 
     RWire#(Maybe#(UInt#(TLog#(NUM_PORTS)))) next_locked <- mkRWire();
     // Set (independent of `input_used`/`ack()`) when a locked port's own
@@ -197,6 +202,7 @@ module mkReassemble#(
             // separate rule per the scheduling-cycle note further down
             // (a separate rule needing rg_locked's post-ack() value here
             // would recreate the same conflict already diagnosed once).
+            next_ending.wset(False);
             output_message <= tagged Valid ChannelMessage {
                 body: tagged Tag_EndToken,
                 id: rg_final_id
@@ -369,6 +375,9 @@ module mkReassemble#(
             input_used <= True;
             if (next_locked.wget() matches tagged Valid .v) begin
                 rg_locked <= v;
+            end
+            if (next_ending.wget() matches tagged Valid .v) begin
+                rg_ending <= v;
             end
         endmethod
         method Maybe#(ChannelMessageBits) dataout();

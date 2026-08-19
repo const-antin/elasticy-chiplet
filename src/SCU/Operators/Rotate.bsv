@@ -128,7 +128,7 @@ module mkRotate#(
     interface SendCommit send_1;
         method Action ack();
             if (maybe_channel_inner_stream_end(output_message_1)) end_dequeued[0] <= True;
-            dequeued_1.send();
+            else dequeued_1.send();
         endmethod
 
         method Maybe#(ChannelMessageBits) dataout();
@@ -139,7 +139,7 @@ module mkRotate#(
     interface SendCommit send_2;
         method Action ack();
             if (maybe_channel_inner_stream_end(output_message_2)) end_dequeued[1] <= True;
-            dequeued_2.send();
+            else dequeued_2.send();
         endmethod
 
         method Maybe#(ChannelMessageBits) dataout();
