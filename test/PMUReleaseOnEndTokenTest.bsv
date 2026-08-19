@@ -57,14 +57,13 @@ module mkPMUReleaseOnEndTokenTest(Test);
         else                   return 0;
     endfunction
 
-    function EndToken expEt(UInt#(32) i) = (i == 23) ? 1 : 0;
-
     // Data payload: stream base + index, so cross-stream mixups are caught.
     function Tile expData(UInt#(32) base, UInt#(32) i) = extend(pack(base + i));
 
     Reg#(UInt#(32)) gen_idx    <- mkReg(0);
     Reg#(UInt#(32)) recv_total <- mkReg(0);   // cumulative across both streams
-    Reg#(UInt#(32)) tok_total  <- mkReg(0);   // ref tokens seen (loopback count)
+    Reg#(UInt#(32)) tok_total  <- mkReg(0);   // real ref tokens seen (loopback count)
+    Reg#(UInt#(32)) end_total  <- mkReg(0);   // standalone end markers on data out
     Reg#(UInt#(32)) settle     <- mkReg(0);
     Reg#(UInt#(32)) watchdog   <- mkReg(0);
     Reg#(Bool)      failed     <- mkReg(False);
@@ -80,44 +79,60 @@ module mkPMUReleaseOnEndTokenTest(Test);
 
     // Ref tokens emerge on the token output (out[1]); loop them back into the
     // token input (in[1]) to trigger the read, as the fabric self-loop would.
+    // Everything on the token output is looped back, including the standalone
+    // end marker (the read side needs it to produce its own marker on the data
+    // output), but only real refs count toward tok_total.
     rule tok_loopback;
         ChannelMessage tk = unpack(fifos_out[1].first);
         fifos_out[1].deq;
-        tok_total <= tok_total + 1;
-        $display("[%0t] ref token %0d looped back: ", $time, tok_total, fshow(tk));
+        if (!channel_message_inner_stream_end(tk)) begin
+            tok_total <= tok_total + 1;
+            $display("[%0t] ref token %0d looped back: ", $time, tok_total, fshow(tk));
+        end else
+            $display("[%0t] token-out end marker looped back", $time);
         fifos_in[1].enq(pack(tk));
     endrule
 
-    // Consumer: every data tile must match the expected payload, stop level and
-    // end token exactly, in order.
+    // Consumer: every data tile must match the expected payload and stop level
+    // exactly, in order; end of stream arrives as its own message afterwards.
     rule consume;
         ChannelMessage cm = unpack(fifos_out[0].first);
         fifos_out[0].deq;
-        let {data, st, endt, tst} = cm.body.Tag_Data;
-        Tile got = data.Tag_Tile;
 
-        UInt#(32) i    = recv_total % tiles_per_stream;
-        UInt#(32) base = (recv_total / tiles_per_stream) * 100;
-        Tile      exp_d  = expData(base, i);
-        StopToken exp_st = expSt(i);
-        EndToken  exp_et = expEt(i);
+        if (channel_message_inner_stream_end(cm)) begin
+            end_total <= end_total + 1;
+            $display("[%0t] received standalone end token (after %0d tiles)", $time, recv_total);
+        end else begin
+            let {data, st, tst} = cm.body.Tag_Data;
+            Tile got = data.Tag_Tile;
 
-        if (got != exp_d)
-            $display("FAIL: tile %0d data mismatch: got %0d expected %0d", recv_total, got, exp_d);
-        if (st != exp_st)
-            $display("FAIL: tile %0d st mismatch: got %0d expected %0d", recv_total, st, exp_st);
-        if (endt != exp_et)
-            $display("FAIL: tile %0d et mismatch: got %0d expected %0d", recv_total, endt, exp_et);
-        if (got != exp_d || st != exp_st || endt != exp_et)
-            failed <= True;
-        recv_total <= recv_total + 1;
-        $display("[%0t] received tile %0d: data=%0d st=%0d et=%0d", $time, recv_total, got, st, endt);
+            UInt#(32) i    = recv_total % tiles_per_stream;
+            UInt#(32) base = (recv_total / tiles_per_stream) * 100;
+            Tile      exp_d  = expData(base, i);
+            StopToken exp_st = expSt(i);
+
+            if (got != exp_d)
+                $display("FAIL: tile %0d data mismatch: got %0d expected %0d", recv_total, got, exp_d);
+            if (st != exp_st)
+                $display("FAIL: tile %0d st mismatch: got %0d expected %0d", recv_total, st, exp_st);
+            if (got != exp_d || st != exp_st)
+                failed <= True;
+            recv_total <= recv_total + 1;
+            $display("[%0t] received tile %0d: data=%0d st=%0d", $time, recv_total, got, st);
+        end
     endrule
 
     function Action sendTile(UInt#(32) base, UInt#(32) i);
         return (action
-            let x = tuple4(tagged Tag_Tile expData(base, i), expSt(i), expEt(i), 0);
+            let x = tuple3(tagged Tag_Tile expData(base, i), expSt(i), 0);
             fifos_in[0].enq(pack(ChannelMessage { body: tagged Tag_Data x,
+                id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }}));
+        endaction);
+    endfunction
+
+    function Action sendEnd();
+        return (action
+            fifos_in[0].enq(pack(ChannelMessage { body: tagged Tag_EndToken,
                 id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }}));
         endaction);
     endfunction
@@ -144,15 +159,17 @@ module mkPMUReleaseOnEndTokenTest(Test);
             endaction
 
             // ---- Stream 1 (base 0) ----
+            // Every tile of the stream goes in, including the terminator tile.
+            // release_on_et closes no chunk on a stop-token threshold, so
+            // nothing at all may come out until the end token arrives.
             gen_idx <= 0;
-            while (gen_idx < tiles_per_stream - 1)
+            while (gen_idx < tiles_per_stream)
                 seq
                     action
                         sendTile(0, gen_idx);
                         gen_idx <= gen_idx + 1;
                     endaction
                 endseq
-            // Settle: everything but the end-token tile is in. Nothing may leak.
             settle <= 0;
             while (settle < 2000)
                 settle <= settle + 1;
@@ -164,7 +181,7 @@ module mkPMUReleaseOnEndTokenTest(Test);
                 end
                 $display("[%0t] stream 1 blocking check passed (nothing released)", $time);
             endaction
-            sendTile(0, tiles_per_stream - 1);
+            sendEnd();
             while (recv_total < tiles_per_stream)
                 noAction;
             action
@@ -173,7 +190,7 @@ module mkPMUReleaseOnEndTokenTest(Test);
 
             // ---- Stream 2 (base 100): unit must have fully rearmed ----
             gen_idx <= 0;
-            while (gen_idx < tiles_per_stream - 1)
+            while (gen_idx < tiles_per_stream)
                 seq
                     action
                         sendTile(100, gen_idx);
@@ -191,16 +208,20 @@ module mkPMUReleaseOnEndTokenTest(Test);
                 end
                 $display("[%0t] stream 2 blocking check passed (nothing released)", $time);
             endaction
-            sendTile(100, tiles_per_stream - 1);
+            sendEnd();
             while (recv_total < 2 * tiles_per_stream)
                 noAction;
+            while (end_total < 2 && settle < 100000)
+                settle <= settle + 1;
 
             action
-                if (!failed && recv_total == 2 * tiles_per_stream && tok_total == 2)
-                    $display("PASS: release_on_end_token held %0d-tile streams and released them intact (x2)",
+                if (!failed && recv_total == 2 * tiles_per_stream && tok_total == 2
+                    && end_total == 2)
+                    $display("PASS: release_on_end_token held %0d-tile streams and released them intact (x2), each followed by its end marker",
                              tiles_per_stream);
                 else begin
-                    $display("FAIL: failed=%0d recv_total=%0d tok_total=%0d", failed, recv_total, tok_total);
+                    $display("FAIL: failed=%0d recv_total=%0d tok_total=%0d end_total=%0d",
+                             failed, recv_total, tok_total, end_total);
                     $finish(1);
                 end
             endaction

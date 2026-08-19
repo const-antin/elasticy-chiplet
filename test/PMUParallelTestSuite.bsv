@@ -119,20 +119,24 @@ module mkGenericL2BTest#(
     function ChannelMessage make_tile(UInt#(32) idx, StopToken st);
         Tile data = extend(pack(idx));
         return ChannelMessage {
-            body: tagged Tag_Data tuple4(tagged Tag_Tile data, st, 0, 0),
+            body: tagged Tag_Data tuple3(tagged Tag_Tile data, st, 0),
             id: gid
         };
     endfunction
+
+    ChannelMessage end_msg = ChannelMessage { body: tagged Tag_EndToken, id: gid };
 
     Reg#(UInt#(32)) tile_count <- mkReg(0);
     Reg#(UInt#(32)) fail_count <- mkReg(0);
     Reg#(UInt#(32)) gen_idx <- mkReg(0);
     Reg#(Bool) done <- mkReg(False);
+    Reg#(Bool) saw_end <- mkReg(False);
+    Reg#(UInt#(32)) end_after_tile_count <- mkReg(0);
 
     rule drain_data (out_fifos[1].notEmpty && !done);
         out_fifos[1].deq;
         ChannelMessage cm = unpack(out_fifos[1].first);
-        if (cm.body matches tagged Tag_Data {.d, .st, .et, .*}
+        if (cm.body matches tagged Tag_Data {.d, .st, .*}
             &&& d matches tagged Tag_Tile .tile_data) begin
             UInt#(32) idx = unpack(truncate(pack(tile_data)));
             UInt#(32) exp_idx = l2b_idx(tile_count, n_val, m_val, cols, rows);
@@ -144,6 +148,11 @@ module mkGenericL2BTest#(
                 fail_count <= fail_count + 1;
             end
             tile_count <= tile_count + 1;
+        end else if (channel_message_inner_stream_end(cm)) begin
+            $display("[cc %0d] OUT: STANDALONE END TOKEN (after %0d tiles so far)",
+                     cycle_ctr, tile_count);
+            saw_end <= True;
+            end_after_tile_count <= tile_count;
         end
     endrule
 
@@ -174,14 +183,31 @@ module mkGenericL2BTest#(
             endaction
         $display("[cc %0d] Stored %0d tiles", cycle_ctr, total);
 
+        // Standalone end-of-stream marker, strictly after every real tile.
+        action
+            in_fifos[0].enq(pack(end_msg));
+        endaction
+
         while (tile_count < total && cycle_ctr < 50000)
+            noAction;
+        while (!saw_end && cycle_ctr < 50000)
             noAction;
 
         action
             done <= True;
-            $display("Tiles: %0d/%0d  Failures: %0d  %s",
-                     tile_count, total, fail_count,
-                     (tile_count >= total && fail_count == 0) ? "PASSED" : "FAILED");
+            $display("Tiles: %0d/%0d  Failures: %0d", tile_count, total, fail_count);
+            $display("End token seen: %0d, after tile count %0d (expect %0d)",
+                     saw_end, end_after_tile_count, total);
+            if (tile_count >= total && fail_count == 0
+                && saw_end && end_after_tile_count == total)
+                $display("PASSED");
+            else if (tile_count < total || !saw_end)
+                $display("FAILED: timeout");
+            else if (end_after_tile_count != total)
+                $display("FAILED: end token arrived early, after only %0d of %0d tiles",
+                         end_after_tile_count, total);
+            else
+                $display("FAILED: %0d mismatches", fail_count);
         endaction
     endseq);
 
@@ -242,20 +268,24 @@ module mkGenericB2LTest#(
     function ChannelMessage make_tile(UInt#(32) idx, StopToken st);
         Tile data = extend(pack(idx));
         return ChannelMessage {
-            body: tagged Tag_Data tuple4(tagged Tag_Tile data, st, 0, 0),
+            body: tagged Tag_Data tuple3(tagged Tag_Tile data, st, 0),
             id: gid
         };
     endfunction
+
+    ChannelMessage end_msg = ChannelMessage { body: tagged Tag_EndToken, id: gid };
 
     Reg#(UInt#(32)) tile_count <- mkReg(0);
     Reg#(UInt#(32)) fail_count <- mkReg(0);
     Reg#(UInt#(32)) gen_idx <- mkReg(0);
     Reg#(Bool) done <- mkReg(False);
+    Reg#(Bool) saw_end <- mkReg(False);
+    Reg#(UInt#(32)) end_after_tile_count <- mkReg(0);
 
     rule drain_data (out_fifos[1].notEmpty && !done);
         out_fifos[1].deq;
         ChannelMessage cm = unpack(out_fifos[1].first);
-        if (cm.body matches tagged Tag_Data {.d, .st, .et, .*}
+        if (cm.body matches tagged Tag_Data {.d, .st, .*}
             &&& d matches tagged Tag_Tile .tile_data) begin
             UInt#(32) idx = unpack(truncate(pack(tile_data)));
             UInt#(32) exp_idx = tile_count;
@@ -267,6 +297,11 @@ module mkGenericB2LTest#(
                 fail_count <= fail_count + 1;
             end
             tile_count <= tile_count + 1;
+        end else if (channel_message_inner_stream_end(cm)) begin
+            $display("[cc %0d] OUT: STANDALONE END TOKEN (after %0d tiles so far)",
+                     cycle_ctr, tile_count);
+            saw_end <= True;
+            end_after_tile_count <= tile_count;
         end
     endrule
 
@@ -300,14 +335,31 @@ module mkGenericB2LTest#(
             endaction
         $display("[cc %0d] Stored %0d tiles (blocked order)", cycle_ctr, total);
 
+        // Standalone end-of-stream marker, strictly after every real tile.
+        action
+            in_fifos[0].enq(pack(end_msg));
+        endaction
+
         while (tile_count < total && cycle_ctr < 50000)
+            noAction;
+        while (!saw_end && cycle_ctr < 50000)
             noAction;
 
         action
             done <= True;
-            $display("Tiles: %0d/%0d  Failures: %0d  %s",
-                     tile_count, total, fail_count,
-                     (tile_count >= total && fail_count == 0) ? "PASSED" : "FAILED");
+            $display("Tiles: %0d/%0d  Failures: %0d", tile_count, total, fail_count);
+            $display("End token seen: %0d, after tile count %0d (expect %0d)",
+                     saw_end, end_after_tile_count, total);
+            if (tile_count >= total && fail_count == 0
+                && saw_end && end_after_tile_count == total)
+                $display("PASSED");
+            else if (tile_count < total || !saw_end)
+                $display("FAILED: timeout");
+            else if (end_after_tile_count != total)
+                $display("FAILED: end token arrived early, after only %0d of %0d tiles",
+                         end_after_tile_count, total);
+            else
+                $display("FAILED: %0d mismatches", fail_count);
         endaction
     endseq);
 
@@ -372,24 +424,33 @@ module mkGenericL2BRepeatPromotesTest#(
     function ChannelMessage make_tile(UInt#(32) idx, StopToken st);
         Tile data = extend(pack(idx));
         return ChannelMessage {
-            body: tagged Tag_Data tuple4(tagged Tag_Tile data, st, 0, 0),
+            body: tagged Tag_Data tuple3(tagged Tag_Tile data, st, 0),
             id: gid
         };
     endfunction
 
+    ChannelMessage end_msg = ChannelMessage { body: tagged Tag_EndToken, id: gid };
+
     Reg#(UInt#(32)) tile_count <- mkReg(0);
     Reg#(UInt#(32)) gen_idx <- mkReg(0);
     Reg#(Bool) done <- mkReg(False);
+    Reg#(Bool) saw_end <- mkReg(False);
+    Reg#(UInt#(32)) end_after_tile_count <- mkReg(0);
 
     rule drain_data (out_fifos[1].notEmpty && !done);
         out_fifos[1].deq;
         ChannelMessage cm = unpack(out_fifos[1].first);
-        if (cm.body matches tagged Tag_Data {.d, .st, .et, .*}
+        if (cm.body matches tagged Tag_Data {.d, .st, .t_st}
             &&& d matches tagged Tag_Tile .tile_data) begin
             UInt#(32) idx = unpack(truncate(pack(tile_data)));
-            $display("[cc %0d] OUT[%0d]: idx=%0d st=%0d et=%0d",
-                     cycle_ctr, tile_count, idx, st, et);
+            $display("[cc %0d] OUT[%0d]: idx=%0d st=%0d t_st=%0d",
+                     cycle_ctr, tile_count, idx, st, t_st);
             tile_count <= tile_count + 1;
+        end else if (channel_message_inner_stream_end(cm)) begin
+            $display("[cc %0d] OUT: STANDALONE END TOKEN (after %0d tiles so far)",
+                     cycle_ctr, tile_count);
+            saw_end <= True;
+            end_after_tile_count <= tile_count;
         end
     endrule
 
@@ -421,14 +482,29 @@ module mkGenericL2BRepeatPromotesTest#(
             endaction
         $display("[cc %0d] Stored %0d tiles", cycle_ctr, input_total);
 
+        // Standalone end-of-stream marker, strictly after every real tile.
+        action
+            in_fifos[0].enq(pack(end_msg));
+        endaction
+
         while (tile_count < expected_total && cycle_ctr < 50000)
+            noAction;
+        while (!saw_end && cycle_ctr < 50000)
             noAction;
 
         action
             done <= True;
-            $display("Tiles: %0d/%0d  %s",
-                     tile_count, expected_total,
-                     (tile_count >= expected_total) ? "PASSED (count)" : "FAILED (count)");
+            $display("Tiles: %0d/%0d", tile_count, expected_total);
+            $display("End token seen: %0d, after tile count %0d (expect %0d)",
+                     saw_end, end_after_tile_count, expected_total);
+            if (tile_count >= expected_total && saw_end
+                && end_after_tile_count == expected_total)
+                $display("PASSED (count)");
+            else if (end_after_tile_count != expected_total && saw_end)
+                $display("FAILED: end token arrived early, after only %0d of %0d tiles",
+                         end_after_tile_count, expected_total);
+            else
+                $display("FAILED (count)");
             $display("(Check stop tokens in log above)");
         endaction
     endseq);
