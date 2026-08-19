@@ -22,9 +22,9 @@ import FShow::*;
 // Every step: stall until tensor, vector and index all have a message
 // present. tensor is always forwarded and dequeued unchanged. If all
 // three are simultaneously at end-of-stream, emit one end token and
-// stop -- only tensor's end token is dequeued; vector's and index's are
-// left un-consumed, matching the Rust reference's asymmetric early
-// `return`. Exactly one or two (but not all three) inputs at
+// stop -- all three inputs' end tokens are dequeued together, unlike
+// the Rust reference's asymmetric early `return` (which only dequeues
+// tensor's). Exactly one or two (but not all three) inputs at
 // end-of-stream is a desync error (`$fatal`, mirroring the Rust
 // `panic!`).
 //
@@ -72,6 +72,7 @@ module mkColWiseAppend#(
     PulseWire tensor_dequeued <- mkPulseWire;
     Wire#(Bool) consume_vector <- mkDWire(False);
     Wire#(Bool) consume_index <- mkDWire(False);
+    Wire#(Bool) end_token_acked <- mkDWire(False);
 
     Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, False);
 
@@ -138,7 +139,7 @@ module mkColWiseAppend#(
             tensor_message <= unpack(msg_bits);
         endmethod
         method Bool accept();
-            return tensor_dequeued;
+            return tensor_dequeued || end_token_acked;
         endmethod
     endinterface
 
@@ -147,7 +148,7 @@ module mkColWiseAppend#(
             vector_message <= unpack(msg_bits);
         endmethod
         method Bool accept();
-            return consume_vector;
+            return consume_vector || end_token_acked;
         endmethod
     endinterface
 
@@ -156,28 +157,25 @@ module mkColWiseAppend#(
             index_message <= unpack(msg_bits);
         endmethod
         method Bool accept();
-            return consume_index;
+            return consume_index || end_token_acked;
         endmethod
     endinterface
 
     interface SendCommit send;
         method Action ack();
-            // dfsim col_wise_append.rs: on (End,End,End) it `dequeue`s tensor
-            // but only `peek_next`s vector/index -- their End tokens are
-            // left unconsumed on an early return. `tensor_dequeued` must
-            // therefore fire exactly once per ack, whether this is an
-            // ordinary forwarded tile (state == CWA_MAIN) or the terminal
-            // end token; consume_vector/consume_index are deliberately left
-            // untouched here (they default to False via mkDWire).
+            // On (End,End,End) all three inputs' end tokens are dequeued
+            // together via `end_token_acked`, diverging from dfsim
+            // col_wise_append.rs (which only `dequeue`s tensor and
+            // `peek_next`s vector/index). Otherwise, tensor_dequeued fires
+            // once per ordinary forwarded tile (state == CWA_MAIN).
             Bool is_end = maybe_channel_inner_stream_end(output_message);
             Bool is_main_advance = (state == CWA_MAIN);
             if (is_end) begin
                 rg_outputs_end_token_acked[1] <= True;
+                end_token_acked <= True;
             end
             if (is_main_advance) begin
                 state <= (pending_boundary ? CWA_DRAIN_VECTOR : CWA_MAIN);
-            end
-            if (is_end || is_main_advance) begin
                 tensor_dequeued.send();
             end
         endmethod

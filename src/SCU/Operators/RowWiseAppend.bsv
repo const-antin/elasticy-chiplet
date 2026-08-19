@@ -20,9 +20,9 @@ import FShow::*;
 // Every step: stall until tensor, vector and index all have a message
 // present. tensor is always forwarded and dequeued unchanged. If all
 // three are simultaneously at end-of-stream, emit one end token and
-// stop -- only tensor's end token is dequeued; vector's and index's are
-// left un-consumed, matching the Rust reference's asymmetric early
-// `return`. Exactly one or two (but not all three) inputs at
+// stop -- all three inputs' end tokens are dequeued together, unlike
+// the Rust reference's asymmetric early `return` (which only dequeues
+// tensor's). Exactly one or two (but not all three) inputs at
 // end-of-stream is a desync error (`$fatal`, mirroring the Rust
 // `panic!`).
 //
@@ -70,6 +70,7 @@ module mkRowWiseAppend#(
     PulseWire tensor_dequeued <- mkPulseWire;
     Wire#(Bool) consume_vector <- mkDWire(False);
     Wire#(Bool) consume_index <- mkDWire(False);
+    Wire#(Bool) end_token_acked <- mkDWire(False);
 
     Reg#(Vector#(3, Bool)) rg_input_end_token_recv <- mkReg(replicate(False));
     Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, False);
@@ -137,7 +138,7 @@ module mkRowWiseAppend#(
             tensor_message <= unpack(msg_bits);
         endmethod
         method Bool accept();
-            return tensor_dequeued;
+            return tensor_dequeued || end_token_acked;
         endmethod
     endinterface
 
@@ -146,7 +147,7 @@ module mkRowWiseAppend#(
             vector_message <= unpack(msg_bits);
         endmethod
         method Bool accept();
-            return consume_vector;
+            return consume_vector || end_token_acked;
         endmethod
     endinterface
 
@@ -155,18 +156,19 @@ module mkRowWiseAppend#(
             index_message <= unpack(msg_bits);
         endmethod
         method Bool accept();
-            return consume_index;
+            return consume_index || end_token_acked;
         endmethod
     endinterface
 
     interface SendCommit send;
         method Action ack();
             if (maybe_channel_inner_stream_end(output_message)) begin
-                // Asymmetric early return (dfsim row_wise_append.rs): only
-                // tensor's End is dequeued here; vector's and index's are
-                // deliberately left un-consumed on their channels.
+                // All three inputs' end tokens are dequeued together via
+                // `end_token_acked`, diverging from dfsim
+                // row_wise_append.rs's asymmetric early return (which only
+                // dequeues tensor's End and leaves vector/index unconsumed).
                 rg_outputs_end_token_acked[1] <= True;
-                tensor_dequeued.send();
+                end_token_acked <= True;
             end
             else if (state == RWA_MAIN) begin
                 tensor_dequeued.send();
