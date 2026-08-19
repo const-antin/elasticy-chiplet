@@ -27,7 +27,7 @@ typedef UInt#(STOP_TOKEN_C) StopToken;
 // physical churn (downtiling, scatter, lane merges). Same width as StopToken.
 typedef UInt#(STOP_TOKEN_C) TileSt;
 
-typedef 16 ReconfigFragmentBits;
+typedef 256 ReconfigFragmentBits;
 
 typedef TMul#(TILE_SIZE, TILE_SIZE) TILE_SIZE_SQUARE;
 typedef Bit#(TMul#(TILE_SIZE, TMul#(TILE_SIZE, SizeOf#(Scalar)))) Tile;
