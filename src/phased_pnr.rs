@@ -1285,7 +1285,7 @@ pub fn place_packed_phases(
         .collect();
     let phase_names: Vec<String> = phases.iter().map(|p| p.name.clone()).collect();
     // Per-group unique op-kind names (e.g. "Bufferize", "Flatten"), for
-    // labeling boundary-crossing groups in the connectivity DOT below.
+    // labeling every group in the connectivity DOT below.
     let group_contents: Vec<Vec<String>> = safe_packed
         .iter()
         .map(|(_, node_ids, _)| {
