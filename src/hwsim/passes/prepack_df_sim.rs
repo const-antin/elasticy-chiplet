@@ -1561,10 +1561,11 @@ pub fn attach_prepack_df_simulation<'a>(
                 "operator": "TakeLast",
                 "in_channels": [i],
                 "out_channels": [o],
+                "rank": tl.rank,
             }));
             let rcv = take_recv(&mut slots, tl.input)?;
             let snd = take_send(&mut slots, tl.output)?;
-            program_builder.add_child(DfTakeLast::new(rcv, snd));
+            program_builder.add_child(DfTakeLast::new(rcv, snd, tl.rank as u8));
             continue;
         }
 

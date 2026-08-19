@@ -1530,9 +1530,14 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         Box::new(result)
     }
 
-    /// Plain pass-through/retile, identical in shape to `visit_filter` --
-    /// `TakeLast`'s own keep/drop decision (is this the last real tile?)
-    /// doesn't depend on tile shape either.
+    /// Plain pass-through/retile, identical in shape to `visit_filter`.
+    ///
+    /// Note the absence of a `rank` adjustment, unlike `visit_bufferize` and
+    /// `visit_promote` just below: `TakeLast`'s rank is compared against
+    /// `t_st`, which closes logical levels only and so is untouched by the
+    /// two physical dims downtiling appends here. Shifting it would push the
+    /// test past every level the stream actually closes and drop the final
+    /// tile entirely. The `node.clone()` carries the rank through unchanged.
     fn visit_take_last(&mut self, node: &nodes::TakeLast) -> Box<dyn std::any::Any> {
         let ts = node.get_tile_size()
             .unwrap_or([SymTileDim::Static(1), SymTileDim::Static(1)]);

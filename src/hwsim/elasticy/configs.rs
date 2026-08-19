@@ -711,17 +711,22 @@ frag_struct!(SelectConfig {
     num_contexts
 });
 
-/// `TakeLastConfig` — keeps only the tile that already carries the real
-/// inline end token (mirrors `TakeLast.bsv` / DAM's `take_last.rs`); no
-/// ctr/tc parameters needed.
+/// `TakeLastConfig` — keeps the tiles of the last LOGICAL tile on the
+/// stream (mirrors `TakeLast.bsv` / DAM's `take_last.rs`). `rank` is the
+/// logical level the scanned axis closes at, compared against `t_st` and
+/// never against `st`: a downtiled logical tile arrives as several
+/// physical sub-tiles which all have to survive, and `t_st` (unlike `st`)
+/// is constant across them. No ctr/tc parameters needed.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct TakeLastConfig {
     pub input_idx: usize,
     pub output_idx: usize,
+    pub rank: u8,
 }
 frag_struct!(TakeLastConfig {
     input_idx,
-    output_idx
+    output_idx,
+    rank
 });
 
 /// `RotateConfig` — round-robin demux with two outputs.

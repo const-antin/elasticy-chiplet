@@ -75,6 +75,22 @@ fn data_then_end(data: Vec<Message>) -> Box<dyn Iterator<Item = Message>> {
     Box::new(data.into_iter().chain(std::iter::once(Message::End)))
 }
 
+/// Closes a logical level on the final logical tile of an operand stream,
+/// the way a real `AR_Linear` does via `logical_tile_stop`. `t_st` closes
+/// logical levels only, so it is constant across the `sub_tiles` physical
+/// tiles that make up one logical tile -- hence the whole trailing group is
+/// marked, not just the last message. `TakeLast` keys off exactly this, so
+/// without it a cascade's final fold value is never recognised as final.
+fn close_last_logical(mut msgs: Vec<Message>, sub_tiles: usize) -> Vec<Message> {
+    let from = msgs.len().saturating_sub(sub_tiles);
+    for m in msgs.iter_mut().skip(from) {
+        if let Message::Tile(t) = m {
+            t.t_st = 1;
+        }
+    }
+    msgs
+}
+
 fn triggers_then_end(n: usize) -> Box<dyn Iterator<Item = Message>> {
     Box::new((0..n).map(|_| tile_f32(0.0)).chain(std::iter::once(Message::End)))
 }
@@ -156,14 +172,14 @@ fn flash_attention_line9_cascade_computes_correct_numbers() {
     let (s_s_fold, r_s_fold) = pb.unbounded();
     let (s_s_expterm, r_s_expterm) = pb.unbounded();
     pb.add_child(GeneratorContext::new(
-        move || data_then_end(s_vals.iter().map(|&v| tile_f32(v)).collect()),
+        move || data_then_end(close_last_logical(s_vals.iter().map(|&v| tile_f32(v)).collect(), 1)),
         s_s,
     ));
     pb.add_child(Broadcast::new(vec![true, true], r_s, vec![s_s_fold, s_s_expterm]));
 
     let (s_v, r_v) = pb.unbounded();
     pb.add_child(GeneratorContext::new(
-        move || data_then_end(v_vals.iter().map(|&v| tile_f32(v)).collect()),
+        move || data_then_end(close_last_logical(v_vals.iter().map(|&v| tile_f32(v)).collect(), 1)),
         s_v,
     ));
 
@@ -239,7 +255,7 @@ fn flash_attention_line9_cascade_computes_correct_numbers() {
     let (s_l_for_takelast, r_l_for_takelast) = pb.unbounded();
     pb.add_child(Broadcast::new(vec![true, true], r_loop_value_l, vec![s_feedback_l, s_l_for_takelast]));
     let (s_l_final, r_l_final) = pb.unbounded();
-    pb.add_child(TakeLast::new(r_l_for_takelast, s_l_final));
+    pb.add_child(TakeLast::new(r_l_for_takelast, s_l_final, 1));
 
     // Scan C: O_j = O_{j-1} * rescale_j + pv_j.
     let (s_ctr_max_o, r_ctr_max_o) = pb.unbounded();
@@ -254,7 +270,7 @@ fn flash_attention_line9_cascade_computes_correct_numbers() {
     let (s_o_for_takelast, r_o_for_takelast) = pb.unbounded();
     pb.add_child(Broadcast::new(vec![true, true], r_loop_value_o, vec![s_feedback_o, s_o_for_takelast]));
     let (s_o_final, r_o_final) = pb.unbounded();
-    pb.add_child(TakeLast::new(r_o_for_takelast, s_o_final));
+    pb.add_child(TakeLast::new(r_o_for_takelast, s_o_final, 1));
 
     // Final normalization.
     let (s_output, r_output) = pb.unbounded();
@@ -332,7 +348,7 @@ fn flash_attention_line9_cascade_with_scans_own_filter_gives_wrong_answer() {
     let (s_s_fold, r_s_fold) = pb.unbounded();
     let (s_s_rescale_raw, r_s_rescale_raw) = pb.unbounded();
     pb.add_child(GeneratorContext::new(
-        move || data_then_end(s_vals.iter().map(|&v| tile_f32(v)).collect()),
+        move || data_then_end(close_last_logical(s_vals.iter().map(|&v| tile_f32(v)).collect(), 1)),
         s_s,
     ));
     pb.add_child(Broadcast::new(vec![true, true], r_s, vec![s_s_fold, s_s_rescale_raw]));
@@ -391,7 +407,7 @@ fn flash_attention_line9_cascade_with_scans_own_filter_gives_wrong_answer() {
     let (s_l_for_takelast, r_l_for_takelast) = pb.unbounded();
     pb.add_child(Broadcast::new(vec![true, true], r_loop_value_l, vec![s_feedback_l, s_l_for_takelast]));
     let (s_l_final, r_l_final) = pb.unbounded();
-    pb.add_child(TakeLast::new(r_l_for_takelast, s_l_final));
+    pb.add_child(TakeLast::new(r_l_for_takelast, s_l_final, 1));
 
     let got = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     pb.add_child(Collector::new(r_l_final, got.clone()));

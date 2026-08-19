@@ -221,9 +221,9 @@ fn emit_meta_union(meta: &MetaCfg) -> (String, bool) {
         MetaCfg::ReshapeMeta{input_idx, output_idx, chunk_size, split_dim} =>
             format!("tagged Valid (tagged Tag_Reshape ReshapeConfig {{ input_idx: {}, output_idx: {}, chunk_size: {}, split_dim: {}, pad_stream: ?, pad_value: tagged Invalid }})",
                 bsv_i32(*input_idx), bsv_i32(*output_idx), bsv_u32(*chunk_size), bsv_u32(*split_dim)),
-        MetaCfg::TakeLastMeta{input_idx, output_idx} =>
-            format!("tagged Valid (tagged Tag_TakeLast TakeLastConfig {{ input_idx: {}, output_idx: {} }})",
-                bsv_i32(*input_idx), bsv_i32(*output_idx)),
+        MetaCfg::TakeLastMeta{input_idx, output_idx, rank} =>
+            format!("tagged Valid (tagged Tag_TakeLast TakeLastConfig {{ input_idx: {}, output_idx: {}, rank: {} }})",
+                bsv_i32(*input_idx), bsv_i32(*output_idx), bsv_u32(*rank)),
         MetaCfg::RepeatDynamic{input_idx, count_idx, output_idx} =>
             format!("tagged Valid (tagged Tag_RepeatDynamic RepeatDynamicConfig {{ input_idx: {}, count_idx: {}, output_idx: {} }})",
                 bsv_i32(*input_idx), bsv_i32(*count_idx), bsv_i32(*output_idx)),

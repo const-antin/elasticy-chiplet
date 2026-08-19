@@ -68,9 +68,10 @@ pub enum MetaCfg {
     ExpandRefMeta { input_idx: i32, ref_idx: i32, output_idx: i32, expand_rank: u32 },
     FlatMapMeta { input_idx: Vec<Option<u32>>, output_idx: Vec<Option<u32>>, rank: u32 },
     FilterMeta  { input_idx: Vec<Option<u32>>, output_idx: i32, scan_predicate: Option<(bool, usize)> },
-    /// `nodes::TakeLast`: keeps only the tile that already carries the
-    /// real end token (see `TakeLast.bsv`) -- no ctr/tc parameters needed.
-    TakeLastMeta { input_idx: i32, output_idx: i32 },
+    /// `nodes::TakeLast`: keeps the last logical tile's sub-tiles, selected
+    /// by `t_st >= rank` (see `TakeLast.bsv`) -- no ctr/tc parameters
+    /// needed. `rank` is a logical level, so downtiling does not shift it.
+    TakeLastMeta { input_idx: i32, output_idx: i32, rank: u32 },
     /// `Scan`-loop feedback register (`nodes::Select`). `init_value`/
     /// `init_st`/`init_t_st` come from `SelectInit` (a config parameter, not
     /// an input edge -- `Select` has no upstream producer to ask for it).
@@ -407,7 +408,7 @@ pub fn collect_meta_cfg_for_group(
             let ii = *in_lane.get(&tl.input).unwrap_or_else(||
                 panic!("port missing for TakeLast node {} input {:?} in group", id, tl.input)) as i32;
             let oo = *ch_k.get(&tl.output).expect("port missing") as i32;
-            m.insert(id, MetaCfg::TakeLastMeta{ input_idx: ii, output_idx: oo });
+            m.insert(id, MetaCfg::TakeLastMeta{ input_idx: ii, output_idx: oo, rank: tl.rank as u32 });
             continue;
         }
         if let Some(sel) = n.as_any().downcast_ref::<nodes::Select>() {

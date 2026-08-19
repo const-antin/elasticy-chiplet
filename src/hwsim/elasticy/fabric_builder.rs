@@ -298,10 +298,11 @@ pub fn meta_cfg_to_mu_config(cfg: &MetaCfg) -> ReconfigurableMetaUnitConfig {
                 max: 0,
             })
         }
-        MetaCfg::TakeLastMeta { input_idx, output_idx } => {
+        MetaCfg::TakeLastMeta { input_idx, output_idx, rank } => {
             ReconfigurableMetaUnitConfig::TakeLast(TakeLastConfig {
                 input_idx: *input_idx as usize,
                 output_idx: *output_idx as usize,
+                rank: *rank as u8,
             })
         }
         MetaCfg::SelectMeta {

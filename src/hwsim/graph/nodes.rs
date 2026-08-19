@@ -2075,14 +2075,24 @@ impl Node for Filter {
     }
 }
 
-/// Discards every real tile except the last one on the stream, forwarding
-/// only that final tile then `End`. The natural complement to a `Scan`'s
-/// own end-token design: rather than a new reduction primitive duplicating
-/// `Scan`'s two-operand fold (`fn1`/`fn2`) just to get a single final
-/// value, this taps a `Scan`'s already-computed `output`/`output_prior`
-/// stream and keeps only the one tile the loop itself already knows is
-/// final -- e.g. reading FlashAttention's `l_i`/`O_i` after the KV loop
-/// completes, without needing every intermediate per-step value.
+/// Discards every real tile except those of the last LOGICAL tile on the
+/// stream, forwarding them and then `End`. The natural complement to a
+/// `Scan`'s own end-token design: rather than a new reduction primitive
+/// duplicating `Scan`'s two-operand fold (`fn1`/`fn2`) just to get a
+/// single final value, this taps a `Scan`'s already-computed
+/// `output`/`output_prior` stream and keeps only the tiles the loop itself
+/// already knows are final -- e.g. reading FlashAttention's `l_i`/`O_i`
+/// after the KV loop completes, without needing every intermediate value.
+///
+/// A downtiled logical tile arrives as several physical sub-tiles, each an
+/// independent loop carry (one `Select` control context each), so all of
+/// them must survive. `rank` says which logical level the scanned axis
+/// closes at and is compared against `t_st`, never `st`: `t_st` closes
+/// logical levels only and is therefore constant across a logical tile's
+/// sub-tiles, while `st` counts physical rollovers and repeats within
+/// every step. That also means `rank` needs no downtiling correction --
+/// unlike `Promote`'s `rank`, which `visit_promote` shifts by
+/// `num_added_dims` -- because `t_st` excludes the dims downtiling adds.
 #[derive(Debug, Clone)]
 pub struct TakeLast {
     pub input: EdgeID,
@@ -2090,16 +2100,29 @@ pub struct TakeLast {
     pub id: usize,
     pub meta: NodeMeta,
     pub tile_size: Option<[SymTileDim; 2]>,
+    pub rank: usize,
 }
 
 impl TakeLast {
+    /// `rank` 1: the scanned axis is the innermost logical axis, which holds
+    /// for every Scan tap the compiler currently emits.
     pub fn new_with_tile_size(input: EdgeID, output: EdgeID, tile_size: [SymTileDim; 2]) -> Self {
+        Self::new_with_rank(input, output, tile_size, 1)
+    }
+
+    pub fn new_with_rank(
+        input: EdgeID,
+        output: EdgeID,
+        tile_size: [SymTileDim; 2],
+        rank: usize,
+    ) -> Self {
         Self {
             input,
             output,
             id: next_id(),
             meta: NodeMeta::default(),
             tile_size: Some(tile_size),
+            rank,
         }
     }
 }
