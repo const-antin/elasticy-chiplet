@@ -5989,4 +5989,68 @@ mod test {
             "expected three SelectConfig literals with num_contexts: 4 in:\n{generated}");
         println!("Multi-subtile-state FlashAttention cascade BSV codegen succeeded.");
     }
+
+    /// Compile a big-logical-state FlashAttention cascade at the REAL
+    /// hardware tile size.
+    ///
+    /// `flash_attention_cascade_multi_subtile_state_to_bsv` above reaches
+    /// S=4 by downtiling the 4x4-state graph at `hardware_tile_size=2` --
+    /// shrinking the hardware instead of growing the program. That proves the
+    /// multi-context path works but leaves open whether a real program with a
+    /// large logical tile actually compiles into it. Here the state tile is
+    /// `edge x edge` in the Python source and downtiling happens at 4, so
+    /// `num_contexts = (edge/4)^2` is produced by the compiler from the
+    /// program's own shapes. Protobufs come from
+    /// `step_tl/tests/gen_flash_attention_bigtile_cascade.py`.
+    fn compile_bigtile_cascade(edge: usize, tc: usize) -> String {
+        let fold = edge / 4;
+        let expect_contexts = fold * fold;
+        let path = format!("examples/flash_attention_cascade_tc{tc}_state{edge}x{edge}.pb");
+        let nodes = load_graph_before_downtile(&path);
+
+        use crate::hwsim::passes::downtiler::Downtiler;
+        let downtiled = Downtiler::downtile_heterogeneous(nodes, 4);
+
+        let select_contexts: Vec<usize> = downtiled.iter()
+            .filter_map(|n| n.as_any().downcast_ref::<crate::hwsim::graph::nodes::Select>())
+            .map(|s| s.num_contexts)
+            .collect();
+        assert_eq!(select_contexts, vec![expect_contexts; 3],
+            "a {edge}x{edge} state should fold {fold}x{fold} into S={expect_contexts} \
+             contexts at hardware tile 4, got {select_contexts:?}");
+
+        let (packed_nodes, packed_groups) = run_packing(downtiled);
+        let packed_groups = ensure_port_safe(&packed_nodes, packed_groups);
+
+        std::env::set_var("HWSIM_ANNEAL_SECS", "2");
+        let out_dir = format!("examples/python_fa_cascade_tc{tc}_state{edge}x{edge}");
+        let placement_result = run_placement(&out_dir, &packed_nodes, &packed_groups);
+        run_bluespec_codegen(&out_dir, 4, &packed_nodes, &packed_groups,
+            Some(&placement_result.state.pos));
+
+        let generated = std::fs::read_to_string(format!("{out_dir}/PackedConfigs.bsv"))
+            .expect("run_bluespec_codegen should have written PackedConfigs.bsv");
+        assert!(generated.matches(&format!("num_contexts: {expect_contexts}")).count() >= 3,
+            "expected three SelectConfig literals with num_contexts: {expect_contexts}");
+        println!("{edge}x{edge} state, tc={tc}: compiled to S={expect_contexts} contexts -> {out_dir}");
+        generated
+    }
+
+    #[test]
+    fn flash_attention_bigtile_state_8x8_compiles_to_4_contexts() {
+        compile_bigtile_cascade(8, 1024);
+    }
+
+    #[test]
+    fn flash_attention_bigtile_state_16x16_compiles_to_16_contexts() {
+        compile_bigtile_cascade(16, 1024);
+    }
+
+    /// 25 contexts is the first size past the ~23-cycle loop recurrence
+    /// measured on the single-context tc1024 fixture, so this is the one that
+    /// should be able to hide the recurrence entirely.
+    #[test]
+    fn flash_attention_bigtile_state_20x20_compiles_to_25_contexts() {
+        compile_bigtile_cascade(20, 1024);
+    }
 }
