@@ -44,7 +44,7 @@ ReconfigurableIO_3META_Config config_0 = ReconfigurableIO_3META_Config {
     order_index: 0
  };
 ReconfigurableIO_3META_Config config_1 = ReconfigurableIO_3META_Config {
-    io1: tagged Valid (tagged Tag_SelectGen SelectGenCfg{ output_idx: 1, tensor_shape: vecFromListPad(Cons(2, Nil), 0), file_path_id: 2 }),
+    io1: tagged Valid (tagged Tag_SelectGen SelectGenCfg{ output_idx: 1, tensor_shape: vecFromListPad(Cons(2, Nil), 0), file_path_id: 4 }),
     mu1: tagged Valid (tagged Tag_Counter CounterConfig { input_idx: tagged Invalid, output_idx: 2, max: 2 }),
     mu2: tagged Valid (tagged Tag_Select SelectConfig { trigger_input_idx: 2, ctr_max_input_idx: 1, feedback_input_idx: 0, output_idx: 0, init_data: 16'h0000, init_st: 1, init_t_st: 0, num_contexts: 1 }),
     mu3: tagged Valid (tagged Tag_Broadcast BroadcastConfig { input_idx: 0, output_idx: vecFromListPad(Cons(tagged Valid 0, Cons(tagged Valid 1, Nil)), tagged Invalid) }),
@@ -66,7 +66,7 @@ ReconfigurableIO_3META_Config config_2 = ReconfigurableIO_3META_Config {
     order_index: 0
  };
 ReconfigurableIO_3META_Config config_3 = ReconfigurableIO_3META_Config {
-    io1: tagged Valid (tagged Tag_SelectGen SelectGenCfg{ output_idx: 1, tensor_shape: vecFromListPad(Cons(2, Nil), 0), file_path_id: 2 }),
+    io1: tagged Valid (tagged Tag_SelectGen SelectGenCfg{ output_idx: 1, tensor_shape: vecFromListPad(Cons(2, Nil), 0), file_path_id: 4 }),
     mu1: tagged Valid (tagged Tag_Counter CounterConfig { input_idx: tagged Invalid, output_idx: 2, max: 2 }),
     mu2: tagged Valid (tagged Tag_Select SelectConfig { trigger_input_idx: 2, ctr_max_input_idx: 1, feedback_input_idx: 0, output_idx: 0, init_data: 16'h0000, init_st: 1, init_t_st: 0, num_contexts: 1 }),
     mu3: tagged Valid (tagged Tag_Broadcast BroadcastConfig { input_idx: 0, output_idx: vecFromListPad(Cons(tagged Valid 0, Cons(tagged Valid 1, Nil)), tagged Invalid) }),
@@ -77,7 +77,7 @@ ReconfigurableIO_3META_Config config_3 = ReconfigurableIO_3META_Config {
     order_index: 0
  };
 ReconfigurableIO_3META_Config config_4 = ReconfigurableIO_3META_Config {
-    io1: tagged Valid (tagged Tag_SelectGen SelectGenCfg{ output_idx: 1, tensor_shape: vecFromListPad(Cons(2, Nil), 0), file_path_id: 2 }),
+    io1: tagged Valid (tagged Tag_SelectGen SelectGenCfg{ output_idx: 1, tensor_shape: vecFromListPad(Cons(2, Nil), 0), file_path_id: 4 }),
     mu1: tagged Valid (tagged Tag_Counter CounterConfig { input_idx: tagged Invalid, output_idx: 2, max: 2 }),
     mu2: tagged Valid (tagged Tag_Select SelectConfig { trigger_input_idx: 2, ctr_max_input_idx: 1, feedback_input_idx: 0, output_idx: 0, init_data: 16'h0000, init_st: 1, init_t_st: 0, num_contexts: 1 }),
     mu3: tagged Valid (tagged Tag_Broadcast BroadcastConfig { input_idx: 0, output_idx: vecFromListPad(Cons(tagged Valid 0, Cons(tagged Valid 1, Nil)), tagged Invalid) }),
@@ -161,7 +161,7 @@ ReconfigurableCOMPUTE_DIRECT_Config config_11 = ReconfigurableCOMPUTE_DIRECT_Con
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_12 = ReconfigurablePMU_3META_COMPUTE_Config {
     pmu1: tagged Invalid /* no pmu node in group */,
-    mu1: tagged Valid (tagged Tag_TakeLast TakeLastConfig { input_idx: 0, output_idx: 0 }),
+    mu1: tagged Valid (tagged Tag_TakeLast TakeLastConfig { input_idx: 0, output_idx: 0, rank: 1 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     cu1: tagged Invalid /* no compute node in group */,
@@ -184,7 +184,7 @@ ReconfigurableIO_3META_Config config_13 = ReconfigurableIO_3META_Config {
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_14 = ReconfigurablePMU_3META_COMPUTE_Config {
     pmu1: tagged Invalid /* no pmu node in group */,
-    mu1: tagged Valid (tagged Tag_TakeLast TakeLastConfig { input_idx: 0, output_idx: 0 }),
+    mu1: tagged Valid (tagged Tag_TakeLast TakeLastConfig { input_idx: 0, output_idx: 0, rank: 1 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     cu1: tagged Invalid /* no compute node in group */,
