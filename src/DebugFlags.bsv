@@ -65,6 +65,11 @@ endfunction
 `define DEBUG_THRESHOLD 0
 `define DEBUG_EagerMerge 0
 `define DEBUG_IC_STATS 0
+// Per-flit sublane trace in mkVCRouter4: which of the two per-VC mesh sublanes
+// a flit occupies at each hop, and which ingress FIFO an ejected flit came from.
+// Used to check whether one flow's flits get split across sublanes a/b (which
+// would let the fixed a-before-b arbitration priority reorder them).
+`define DEBUG_IC_ORDER 0
 `define DEBUG_AW_TRACE 0
 `define DEBUG_PMU_L1 0
 `define DEBUG_PMU_L2 0
