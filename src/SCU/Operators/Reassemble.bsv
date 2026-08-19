@@ -278,7 +278,7 @@ module mkReassemble#(
             rg_sel_ended <= True;
             rg_final_id <= sel_msg.id;
             fetch_selector_now.send();
-        end else if (!isValid(rg_locked) &&& rg_mask == 0 &&& rg_sel_ended) begin
+        end else if (!isValid(rg_locked) &&& rg_mask == 0 &&& rg_sel_ended &&& !rg_outputs_end_token_acked[0]) begin
             // Definitive completion: the selector channel has delivered its
             // own final flit (rg_sel_ended) and every bit of the last mask
             // it ever sent has been fully consumed (rg_mask == 0), and
