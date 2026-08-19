@@ -2388,7 +2388,36 @@ Bit#(4) id
         Bool wr_bp = (rg_selected == AW_Linear_Selected || rg_selected == AW_Random_Selected)
                      && !isValid(demuxed_inputs[0]);
         rg_wr_backpressured <= wr_bp;
+
+`ifndef SYNTHESIS
+        if (demuxed_inputs[0] matches tagged Valid .dv &&& dv.body matches tagged Tag_EndToken)
+            $display("ETTRACE IOU_DEMUX0 unit=%0d EndToken visible, grant=%0d",
+                id, pack(oc_wr_grant));
+`endif
     endrule
+
+`ifndef SYNTHESIS
+    // Locating where a trailing end token stops before reaching a configured
+    // AW_Linear. Split in two: reading inputs[0].first imposes a notEmpty
+    // implicit condition on its whole rule, which would hide the empty case.
+    Reg#(Bit#(32)) dbg_et_ctr <- mkReg(0);
+    rule dbg_aw_et_flags (rg_selected == AW_Linear_Selected
+                          && !aw_linear.all_outputs_end_token_dequeued());
+        dbg_et_ctr <= dbg_et_ctr + 1;
+        if (dbg_et_ctr[7:0] == 0)
+            $display("ETTRACE AW_STUCK unit=%0d in0_ne=%0d grant=%0d wr_bp=%0d sel0_valid=%0d",
+                id, pack(inputs[0].notEmpty), pack(oc_wr_grant),
+                pack(rg_wr_backpressured), pack(isValid(input_selector[0])));
+    endrule
+
+    rule dbg_aw_et_head (rg_selected == AW_Linear_Selected
+                         && !aw_linear.all_outputs_end_token_dequeued()
+                         && inputs[0].notEmpty
+                         && dbg_et_ctr[7:0] == 0);
+        ChannelMessage head = unpack(inputs[0].first);
+        $display("ETTRACE AW_STUCK_HEAD unit=%0d ", id, fshow(head));
+    endrule
+`endif
 
     function findOutput(Integer i);
         Maybe#(Tuple2#(ChannelMessageBits, Action)) r = tagged Invalid;
