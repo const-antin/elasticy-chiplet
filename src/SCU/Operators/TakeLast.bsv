@@ -20,34 +20,33 @@ interface TakeLast_IFC;
     method Bool all_outputs_end_token_dequeued();
 endinterface
 
-// Keeps only the last real tile of each sub-stream, discarding the rest.
-// Needs no ctr/tc/inclusive parameters at all, unlike Filter. Two boundary
-// kinds mark "last":
+// Keeps the last LOGICAL tile of each sub-stream, discarding the rest.
+// Needs no ctr/tc/inclusive parameters at all, unlike Filter: a tile
+// qualifies iff its `t_st >= rank`, the same absolute per-tile test every
+// other boundary-detecting operator here uses (see Accum, Flatten,
+// EagerMerge). The stream's own end is a standalone out-of-band
+// Tag_EndToken, forwarded verbatim after the data.
 //
-//  1. Interior per-invocation closes, for a Scan cycled through MULTIPLE
-//     invocations off one static config. These ride the stop token: the
-//     fold output's `st` (taken from the real streamed operand via
-//     BinaryMap's tokens_from_input_1, never from the loop-carried state)
-//     closes one level deeper on each invocation's final fold tile than on
-//     interior steps. So each arriving tile is HELD until its successor
-//     arrives: a successor with a strictly SMALLER st proves the held tile
-//     was invocation-final (emit it), an equal-or-deeper st proves it was
-//     interior (drop it).
+// The test is on `t_st`, never on `st`. A logical tile that has been
+// downtiled arrives as several physical sub-tiles, each an independent loop
+// carry (its own Select control context), so ALL of them have to survive,
+// and `t_st` is the only token that identifies them as one group: it closes
+// logical levels only, so it is identical across a logical tile's sub-tiles
+// and unaffected by physical churn (downtiling, scatter, lane merges).
 //
-//  2. The end of the whole stream, which is now a standalone out-of-band
-//     Tag_EndToken message rather than an inline flag on a tile. That
-//     message releases whatever tile is still held (the globally-final
-//     one, which by definition has no successor to judge it), and then a
-//     second phase forwards a bare terminal Tag_EndToken of its own.
+// `st` cannot express this, which is what an earlier version of this
+// operator got wrong. It held one tile and emitted it when the successor
+// arrived with a strictly smaller `st`, on the theory that a drop in `st`
+// marks an invocation close. But `st` counts how many innermost PHYSICAL
+// dims roll over together, so for a downtiled (1,3,2,2) Scan output it
+// repeats 0,1,0,2 within every step: the drops inside a step read as
+// closes, and the final step's leading sub-tiles read as interior. That
+// emitted 6 tiles where the reader declared 4 and deadlocked flash
+// attention's multictx_s4 on the surplus. Holding one tile per context
+// instead is not an option either -- a Tile is 256 bits and there are
+// MAX_SCAN_CONTEXTS (256) of them -- and the absolute test needs no state
+// at all.
 //
-// Because the stream end is out-of-band, the held tile and the end are
-// never carried by the same message, so the two never collide on the
-// output port -- the flush is acked first, and only then does the
-// terminal-token phase begin. The hold-one-tile lookahead cannot deadlock:
-// interior tiles always have an immediate successor from the same fold,
-// and the genuinely final tile is released by rule 2, not by lookahead.
-// Uniform single-invocation streams have no st drops, so only rule 2 ever
-// fires and the original single-tile behavior is preserved exactly.
 // Mirrors hwsim's `Cfg::TakeLast` (`elements/meta.rs`) and dfsim's
 // `hwsim-df/operators/take_last.rs`.
 (* synthesize *)
@@ -64,93 +63,55 @@ module mkTakeLast#(
     PulseWire output_enqueued <- mkPulseWire;
     PulseWire dropped_this_cycle <- mkPulseWire;
     PulseWire bare_end_this_cycle <- mkPulseWire;
-    // Phase 2: the buffered final tile (if any) has been flushed; now hold
-    // a standalone Tag_EndToken stable on the output every cycle until
-    // it's genuinely acked (output_message is a DWire and would otherwise
-    // drop the token under backpressure). rg_end_done then stops it from
-    // being re-offered a second time afterward.
+    // Phase 2: the data is done; now hold a standalone Tag_EndToken stable
+    // on the output every cycle until it's genuinely acked (output_message
+    // is a DWire and would otherwise drop the token under backpressure).
+    // rg_end_done then stops it from being re-offered a second time.
     //
-    // A CReg because two places legitimately start this phase in different
-    // cycles: `compute` when the end arrives with nothing held (port 1), and
-    // ack() when the flushed final tile is taken (port 2). Port 0 is
-    // set_new_config's reset.
+    // A CReg to pin the scheduling order: port 0 = set_new_config's reset
+    // (reconfiguration precedes compute via `reconfiguring`), port 1 =
+    // `compute`'s set and `emit_final_end_token`'s guard, port 2 = ack()'s
+    // read. ack() must read a LATER port than compute writes: it also reads
+    // `output_message`, which compute drives, so it has to be scheduled
+    // after compute -- and a same-port CReg read would demand the opposite
+    // order, closing a combinational cycle through send_dataout.
     Reg#(Bool) rg_ending[3] <- mkCReg(3, False);
     Reg#(Bool) rg_end_done <- mkReg(False);
     Reg#(GlobalPortID) rg_final_id <- mkRegU;
     Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, True);
 
-    // The held candidate tile (packed message): the most recent real tile,
-    // pending its successor's verdict. CReg port order follows scheduling
-    // order: port 0 = set_new_config reset (reconfiguration precedes
-    // compute via `reconfiguring`), port 1 = compute's read and the
-    // drop-path commit rule's write, port 2 = the ack-path commit.
-    Reg#(Maybe#(ChannelMessageBits)) held[3] <- mkCReg(3, tagged Invalid);
-
-    // Staged next-held value, committed on ack (output path) or by
-    // commit_dropped (drop path) -- FilterLastTile.bsv-style staging, so
-    // held only advances when this cycle's decision actually lands.
-    RWire#(Maybe#(ChannelMessageBits)) next_held <- mkRWire();
-    // Set when this cycle's output is the end-token-driven flush of the
-    // held tile, so ack() knows to move on to the terminal-token phase
-    // (an interior per-invocation emission must NOT do that).
-    PulseWire flush_this_cycle <- mkPulseWire;
-
-    rule commit_dropped if (dropped_this_cycle);
-        if (next_held.wget() matches tagged Valid .v) begin
-            held[1] <= v;
-        end
-    endrule
+    // Logical-tile level the scanned axis closes at, compared against a
+    // message's t_st. Not an st-space rank: see the module comment.
+    Reg#(TileSt) rg_rank <- mkReg(0);
 
     // Both message kinds are dispatched inside ONE rule on purpose. Split
     // across two rules they end up with identical predicates -- the tag test
     // sits in the rule BODY, so it never reaches the predicate, and both
     // rules read the same `input_message` wire and write the same
-    // `next_held`/`output_message`. bsc then resolves the conflict by having
-    // the data rule block the end-token rule outright, which silently kills
-    // the entire end-of-stream path (the schedule dump says as much:
-    // "Blocking rules: compute"). Mirrors Select's single-`compute` shape.
+    // `output_message`. bsc then resolves the conflict by having the data
+    // rule block the end-token rule outright, which silently kills the
+    // entire end-of-stream path (the schedule dump says as much: "Blocking
+    // rules: compute"). Mirrors Select's single-`compute` shape.
     rule compute if (!reconfiguring &&& configured == CONFIGURED &&& !rg_ending[1]);
         case (input_message.body) matches
             tagged Tag_Data .data_tuple: begin
-                let st = tpl_2(data_tuple);
-
-                Bool emit_held = False;
-                ChannelMessage held_msg = unpack(0);
-                if (held[1] matches tagged Valid .hbits) begin
-                    held_msg = unpack(hbits);
-                    if (held_msg.body matches tagged Tag_Data .held_tuple) begin
-                        emit_held = tpl_2(held_tuple) > st;
-                    end
-                end
-
-                if (emit_held) begin
-                    // The held tile closed an interior invocation: emit it
-                    // and hold the arriving tile in its place.
-                    output_message <= tagged Valid held_msg;
-                    next_held.wset(tagged Valid pack(input_message));
+                if (tpl_3(data_tuple) >= rg_rank) begin
+                    // Part of the final logical tile. Left on the output
+                    // until acked; under backpressure `compute` simply
+                    // re-offers it next cycle, since nothing was consumed.
+                    output_message <= tagged Valid input_message;
                 end else begin
-                    // Interior-or-final verdict pending: hold it, consume
-                    // input.
-                    next_held.wset(tagged Valid pack(input_message));
+                    // Interior: consume without forwarding.
                     dropped_this_cycle.send();
                 end
             end
             tagged Tag_EndToken: begin
+                // Every qualifying tile already went out as it arrived, so
+                // there is nothing buffered to flush first: consume the end
+                // and go straight to the terminal-token phase.
                 rg_final_id <= input_message.id;
-                if (held[1] matches tagged Valid .hbits) begin
-                    // The globally-final tile: no successor will ever judge
-                    // it, so the stream end itself releases it. ack() then
-                    // starts the terminal-token phase.
-                    output_message <= tagged Valid unpack(hbits);
-                    next_held.wset(tagged Invalid);
-                    flush_this_cycle.send();
-                end else begin
-                    // Nothing held (empty stream, or the last tile already
-                    // went out as an interior close): no data to flush, go
-                    // straight to the end-broadcast phase.
-                    rg_ending[1] <= True;
-                    bare_end_this_cycle.send();
-                end
+                rg_ending[1] <= True;
+                bare_end_this_cycle.send();
             end
         endcase
     endrule
@@ -176,13 +137,12 @@ module mkTakeLast#(
 
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_TakeLast .x) begin
             configured <= CONFIGURED;
-            held[0] <= tagged Invalid;
+            rg_rank <= x.rank;
             rg_ending[0] <= False;
             rg_end_done <= False;
             rg_outputs_end_token_acked[0] <= False;
         end else begin
             configured <= NOT_SELECTED;
-            held[0] <= tagged Invalid;
             rg_ending[0] <= False;
             rg_end_done <= False;
             rg_outputs_end_token_acked[0] <= True;
@@ -192,19 +152,9 @@ module mkTakeLast#(
     interface SendCommit send;
         method Action ack();
             `DEBUG_TAKE_LAST_DISPLAY(("TakeLast: ack"));
-            if (flush_this_cycle) begin
-                // This ack is for the end-token-driven flush of the final
-                // data tile -- move on to broadcasting the standalone
-                // terminal Tag_EndToken. Interior per-invocation emissions
-                // land here too but must not start that phase. `rg_final_id`
-                // was already latched by `compute` from the end message.
-                rg_ending[2] <= True;
-            end else if (rg_ending[2] &&& maybe_channel_inner_stream_end(output_message)) begin
+            if (rg_ending[2] &&& maybe_channel_inner_stream_end(output_message)) begin
                 rg_end_done <= True;
                 rg_outputs_end_token_acked[1] <= True;
-            end
-            if (next_held.wget() matches tagged Valid .v) begin
-                held[2] <= v;
             end
             output_enqueued.send();
         endmethod

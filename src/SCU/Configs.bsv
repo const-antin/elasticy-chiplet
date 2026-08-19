@@ -49,10 +49,14 @@ typedef struct {
 typedef 128 MAX_PARTITION;
 
 // Hardware bound on Select's independent scan control contexts (one per
-// hardware sub-tile of a Scan's carried state; ~50 bits of counters/flags
-// each, no tile data, so headroom is cheap). Mirrored by
-// `MAX_SCAN_CONTEXTS` in hwsim's `elasticy/params.rs` -- keep in sync.
-typedef 64 MAX_SCAN_CONTEXTS;
+// hardware sub-tile of a Scan's carried state). Costs ONE BIT per context
+// per Select -- the phase flag -- and every meta unit in the fabric holds a
+// Select, so that per-bit cost is what sets the ceiling here. The step index
+// and trip count used to be banked per context too, at 32 bits each; they
+// are shared now (see `rg_step` in Select.bsv), which is what makes 256
+// cheaper than the old 64. Mirrored by `MAX_SCAN_CONTEXTS` in hwsim's
+// `elasticy/params.rs` -- keep in sync.
+typedef 256 MAX_SCAN_CONTEXTS;
 typedef struct {
     UInt#(TLog#(NUM_PORTS)) input_idx;
     UInt#(TLog#(NUM_PORTS)) sel_idx;
@@ -281,13 +285,18 @@ typedef struct {
     UInt#(16) tc;
 } FilterConfig deriving (Bits, FShow, Eq);
 
-// Discards every real tile except the one carrying the real end token,
-// forwarding only that tile. See TakeLast.bsv for why no ctr/tc/inclusive
-// parameters are needed (unlike Filter): the incoming end_token bit
-// already answers "is this the last one".
+// Discards every real tile except those making up the last LOGICAL tile of
+// the stream. See TakeLast.bsv for why no ctr/tc/inclusive parameters are
+// needed (unlike Filter): `rank` plus the incoming stop tokens already
+// answer "is this one of the last ones".
+//
+// `rank` is compared against a message's `t_st`, NOT its `st`, so it lives
+// in logical-tile space: downtiling appends physical dims and shifts every
+// st-space rank (see Promote's), but leaves this one alone.
 typedef struct {
     UInt#(TLog#(NUM_PORTS)) input_idx;
     UInt#(TLog#(NUM_PORTS)) output_idx;
+    TileSt    rank;
 } TakeLastConfig deriving (Bits, FShow, Eq);
 
 typedef union tagged {
