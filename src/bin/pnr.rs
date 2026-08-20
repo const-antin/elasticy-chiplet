@@ -1,10 +1,11 @@
 //! CLI: Place-and-route a STeP protobuf through the hwsim pipeline.
 //!
 //! ```text
-//! cargo run --bin pnr -- --pb input.pb --out-dir ./output [--par-factor 1] [--dfsim]
+//! cargo run --bin pnr -- --pb input.pb --out-dir ./output [--dfsim]
 //! ```
 //!
-//! Pipeline: load .pb → downtile → tree passes → pack → place → codegen (PackedConfigs.bsv)
+//! Pipeline: load .pb → downtile → tree passes → pack → auto-split phases
+//! (from the graph's own `group_id`) → place → codegen (PackedConfigs.bsv)
 
 #[path = "pnr/args.rs"]
 mod args;
@@ -14,7 +15,7 @@ mod dfsim;
 use std::env;
 
 use hwsim::hwsim::dot::graph_dot::DotGenerator;
-use hwsim::hwsim::passes::fabric_capacity_check::FabricCapacityCheck;
+use hwsim::hwsim::graph::nodes::Node;
 use hwsim::hwsim::passes::push_transpose::PushTranspose;
 use hwsim::hwsim::passes::{
     binarymap_to_append::BinaryMapToAppendPass,
@@ -30,12 +31,32 @@ use hwsim::hwsim::passes::{
     reassemble_to_tree::ReassembleToTreePass,
 };
 use hwsim::phased_pnr::{
-    PackedPhaseGraph, apply_protobuf_colors, compute_group_ctxs, ensure_port_safe, place_packed_phases, propagate_contexts, push_straddling_broadcast_to_consumer, read_phases_from_pb
+    PackedPhaseGraph, PhaseSpec, apply_protobuf_colors, compute_group_ctxs,
+    derive_phases_from_color_dag, ensure_port_safe, phase_concat, place_packed_phases,
+    propagate_contexts, push_straddling_broadcast_to_consumer,
 };
 use hwsim::simple_step_perf_parser::{
-    load_graph_before_downtile_with_groups_and_options, run_packing,
-    write_packing_dot, write_packing_summary, GraphLoadOptions,
+    load_graph_before_downtile_with_groups_and_options, run_packing, write_packing_dot,
+    write_packing_summary, GraphLoadOptions,
 };
+
+/// One placeholder phase per distinct `group_id` found on `nodes`, ascending.
+/// Only used to drive the pre-downtile boundary-smoothing pass below -- the
+/// real phase order (and any merging) is derived later from the packed
+/// graph's cross-`group_id` dependency DAG in [`derive_phases_from_color_dag`].
+fn group_id_placeholder_phases(nodes: &[Box<dyn Node>]) -> Vec<PhaseSpec> {
+    let mut group_ids: Vec<u32> = nodes
+        .iter()
+        .filter_map(|n| n.get_meta().context)
+        .map(|c| c as u32)
+        .collect();
+    group_ids.sort_unstable();
+    group_ids.dedup();
+    group_ids
+        .into_iter()
+        .map(|g| PhaseSpec { name: format!("color_{g}"), group_ids: vec![g] })
+        .collect()
+}
 
 fn run_pipeline(
     pb_file: &str,
@@ -45,8 +66,6 @@ fn run_pipeline(
 ) {
 
     let hardware_tile_size = 16;
-    let output_name = format!("{}/graph", out_dir);
-    let phases = read_phases_from_pb(pb_file);
 
     std::fs::create_dir_all(out_dir).expect("failed to create output directory");
 
@@ -60,7 +79,7 @@ fn run_pipeline(
         GraphLoadOptions::default(),
     );
     apply_protobuf_colors(&mut nodes, &op_groups);
-    
+
     {
         // Write parsed graph dot
         let parsed_dot = format!("{}/graph_parsed.dot", out_dir);
@@ -69,7 +88,7 @@ fn run_pipeline(
     }
 
     {
-        // Contract KV cache nodes 
+        // Contract KV cache nodes
         nodes = ContractKvReads::run(nodes);
         nodes = ContractKvWrites::run(nodes);
 
@@ -80,10 +99,15 @@ fn run_pipeline(
         // Push up transposes
         nodes = PushTranspose::push_transpose(nodes);
 
-        push_straddling_broadcast_to_consumer(&mut nodes, &phases);
+        // Every node's own `group_id` is what drives phase placement now --
+        // there's no separate declared-phase concept. This placeholder
+        // (pre-merge, one color per phase) assignment just smooths
+        // straddling Broadcasts before downtile; the real order and any
+        // merging happens later from the color DAG.
+        let placeholder_phases = group_id_placeholder_phases(&nodes);
+        push_straddling_broadcast_to_consumer(&mut nodes, &placeholder_phases);
 
         nodes = Downtiler::downtile_heterogeneous(nodes, hardware_tile_size);
-
 
         nodes = SiluToExpPass::run(nodes);
         nodes = ExpToTaylorPass::run(nodes);
@@ -118,45 +142,44 @@ fn run_pipeline(
             std::process::exit(0);
         }
     }
-    
-    {   
-        let fabric_ref = placer::default_fabric();
-        match FabricCapacityCheck::run_from_default_csv(
-            &nodes, &fabric_ref, &phases,
-        ) {
-            Ok(report) => report.print_summary(),
-            Err(report) => {
-                report.print_summary();
-                eprintln!(
-                    "FabricCapacityCheck FAILED in phased mode: {} tile-type shortage(s)",
-                    report.shortages.len()
-                );
-                std::process::exit(1);
-            }
-        }
-        {
-            let downtiled_dot = format!("{out_dir}/graph_downtiled.dot");
-            DotGenerator::write_dot_graph(&nodes, None, &downtiled_dot, false);
-            println!("Wrote downtiled graph → {downtiled_dot}");
-        }
 
-        let graph = ExpandSystolicArrayPass::run(nodes);
+    // Expand abstract SystolicArray nodes into n² MatmulT PE meshes before
+    // packing (must happen after propagate_contexts so phase tags carry
+    // through) -- mirrors derive_phases_from_color_dag's own ordering
+    // requirement, now moot since packing happens exactly once, here.
+    let graph = ExpandSystolicArrayPass::run(nodes);
 
-        let (all_nodes, packed_groups) = run_packing(graph);
-        let n_packed = packed_groups.len();
-        let safe_packed = ensure_port_safe(&all_nodes, packed_groups);
-        println!(
-            "Groups after port-safe splitting: {} (was {n_packed})",
-            safe_packed.len()
-        );
-        let output_name = format!("{out_dir}/graph");
-        write_packing_dot(&output_name, &all_nodes, &safe_packed);
-        write_packing_summary(&output_name, &safe_packed);
+    let (all_nodes, packed_groups) = run_packing(graph);
+    let n_packed = packed_groups.len();
+    let safe_packed = ensure_port_safe(&all_nodes, packed_groups);
+    println!(
+        "Groups after port-safe splitting: {} (was {n_packed})",
+        safe_packed.len()
+    );
+    let output_name = format!("{out_dir}/graph");
+    write_packing_dot(&output_name, &all_nodes, &safe_packed);
+    write_packing_summary(&output_name, &safe_packed);
 
-        let group_ctxs = compute_group_ctxs (&all_nodes, &safe_packed);
-        let packed = PackedPhaseGraph { all_nodes, safe_packed, group_ctxs };
-        place_packed_phases(packed, &phases, out_dir);
-    }
+    let group_ctxs = compute_group_ctxs(&all_nodes, &safe_packed);
+    let packed = PackedPhaseGraph { all_nodes, safe_packed, group_ctxs };
+
+    // Always derive phases from this same packed graph's own group_id
+    // (color) structure and auto-split across as many phases as the fabric
+    // requires -- no ProgramGraph.phases declaration needed, and no second
+    // load/pack of pb_file (derive_phases_from_color_dag operates on the
+    // `packed` graph built just above, not a fresh derivation).
+    let (derived_phases, demand_per_color, carry_over, packed) =
+        derive_phases_from_color_dag(packed);
+    let fabric_capacity = placer::default_fabric().type_counts();
+    let merged_phases =
+        phase_concat(&derived_phases, &demand_per_color, &fabric_capacity, &carry_over);
+    println!(
+        "[pnr] auto-split into {} phase(s) (from {} raw color(s))",
+        merged_phases.len(),
+        derived_phases.len(),
+    );
+
+    place_packed_phases(packed, &merged_phases, out_dir);
 
     println!("\nDone: {out_dir}");
 }

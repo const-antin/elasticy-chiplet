@@ -475,97 +475,40 @@ pub fn compute_group_ctxs(all_nodes: &[Box<dyn Node>], safe_packed: &PackedGroup
         .collect()
 }
 
-/// Automatically derive a phase order from the graph's own cross-context
-/// (`group_id`) blocking structure -- no `ProgramGraph.phases` declaration
-/// required.
+/// Automatically derive a phase order from an already-packed graph's own
+/// cross-context (`group_id`) blocking structure -- no `ProgramGraph.phases`
+/// declaration required.
 ///
-/// Runs its own load → boundary-smoothing → downtile → pack pipeline
-/// purely to discover which `group_id`s block into which others, then:
+/// Takes `packed` as produced by the caller's own load → boundary-smoothing
+/// → downtile → cleanup-passes → pack pipeline (see `pnr.rs::run_pipeline`),
+/// rather than re-deriving it from a `.pb` file, so this doesn't repeat that
+/// work a second time. From `packed`'s cross-context structure this:
 /// 1. Collapses that into a color dependency DAG (one node per color).
 /// 2. Contracts any cycles into merged "super-phases" (`contract_color_cycles`)
 ///    so the order is always a valid DAG.
 /// 3. Topologically sorts it (`topological_color_order`) into a phase list.
 /// 4. Runs [`ensure_pmu_at_phase_boundaries`] purely to correct the
-///    returned demand/carry-over accounting for phase-crossing edges.
+///    returned demand/carry-over accounting for phase-crossing edges --
+///    this may splice new boundary Bufferize groups into `packed`, which is
+///    why the (possibly updated) graph comes back out in the return tuple.
 ///
 /// Returns `(phases, demand_per_color, carry_over_intervals, packed)` — feed
 /// `demand_per_color`/`carry_over_intervals` into [`phase_concat`] to merge
-/// adjacent phases that still fit together, then feed the *same* `packed`
-/// graph (not a fresh derivation from `pb_file`) into
-/// [`place_packed_phases`] with the merged result. `packed` was built while
-/// this function derived `demand_per_color`, so its real per-`TileType`
+/// adjacent phases that still fit together, then feed the returned `packed`
+/// (not the one passed in, nor a fresh derivation from `pb_file`) into
+/// [`place_packed_phases`] with the merged result. Its real per-`TileType`
 /// group counts are exactly what backed the merge decision -- placement
-/// re-deriving its own packing from `pb_file` instead would risk a
-/// different group count than `phase_concat` reasoned about (see
-/// [`PackedPhaseGraph`]).
+/// working from a differently-packed graph instead would risk a group count
+/// mismatch with what `phase_concat` reasoned about (see [`PackedPhaseGraph`]).
 pub fn derive_phases_from_color_dag(
-    pb_file: &str,
-    options: GraphLoadOptions,
+    packed: PackedPhaseGraph,
 ) -> (
     Vec<PhaseSpec>,
     HashMap<usize, HashMap<TileType, usize>>,
     Vec<(usize, usize, TileType)>,
     PackedPhaseGraph,
 ) {
-    let hardware_tile_size = 16;
-
-    let (mut nodes, op_groups) = load_graph_before_downtile_with_groups_and_options(pb_file, options);
-    apply_protobuf_colors(&mut nodes, &op_groups);
-
-    // Fuse KV-cache addr-gen chains (CacheReadAddrGen/CacheWriteAddrGen,
-    // still wired to their separate AddressReaderRef/RepeatStatic/
-    // RandomAddressWriter neighbors) into single KV$read / KV$write
-    // mega-nodes before downtiling, which only understands the fused form
-    // (mirrors the monolithic path in `pnr.rs`).
-    let mut nodes = ContractKvReads::run(nodes);
-    nodes = ContractKvWrites::run(nodes);
-
-    // Gina can emit non-transposed matmuls; normalize them to MatmulT
-    // before downtiling, which only supports MatmulT. No-op for graphs
-    // with no plain Matmul nodes.
-    let mut nodes = PushTranspose::push_transpose(nodes);
-
-    // Placeholder phases (one color per phase, ascending color id) just to
-    // drive the boundary-smoothing prelude below -- the real order isn't
-    // known until after we've computed the color DAG from the smoothed
-    // graph. `push_straddling_broadcast_to_consumer` relocates Broadcast
-    // nodes whose consumers all agree on one other color, which smooths
-    // spurious cross-color edges here. Bufferize nodes are deliberately left
-    // untouched (see `detect_consumer_side_backward_blocking`'s doc comment
-    // for why reservation, not recoloring, is how their write-time tile
-    // requirement gets tracked).
-    let mut raw_colors: Vec<usize> = nodes.iter().filter_map(|n| n.get_meta().context).collect();
-    raw_colors.sort_unstable();
-    raw_colors.dedup();
-    let placeholder_names: Vec<String> = raw_colors.iter().map(|c| format!("color_{c}")).collect();
-    let placeholder_phases: Vec<(&str, Vec<usize>)> = raw_colors.iter().enumerate()
-        .map(|(i, &c)| (placeholder_names[i].as_str(), vec![c]))
-        .collect();
-
-    push_straddling_broadcast_to_consumer_impl(&mut nodes, &placeholder_phases);
-
-    let nodes = BinaryMapToAppendPass::run(nodes);
-    let mut graph = Downtiler::downtile_heterogeneous(nodes, hardware_tile_size);
-    graph = SiluToExpPass::run(graph);
-    graph = ExpToTaylorPass::run(graph);
-    let max_fan = 3;
-    graph = PartitionToTreePass::run(graph, max_fan);
-    graph = ReassembleToTreePass::run(graph, max_fan);
-    graph = EagerMergeToTreePass::run(graph, 2);
-    graph = BroadcastToTreePass::run(graph, max_fan);
-    propagate_contexts(&mut graph);
-
-    // Expand abstract SystolicArray nodes into n² MatmulT PE meshes before
-    // packing -- mirrors `run_phased_placement`'s ordering (must happen
-    // after propagate_contexts so phase tags carry through). Skipping this
-    // here would make `demand_per_color`'s MMU/Matmul counts diverge from
-    // what placement's own packing run produces for the same graph.
-    let graph = ExpandSystolicArrayPass::run(graph);
-
-    let (mut all_nodes, packed_groups) = run_packing(graph);
-    let mut safe_packed = ensure_port_safe(&all_nodes, packed_groups);
-
-    let mut group_ctxs: Vec<usize> = compute_group_ctxs(&all_nodes, &safe_packed);
+    let PackedPhaseGraph { mut all_nodes, mut safe_packed, mut group_ctxs } = packed;
 
     let group_context_map: HashMap<usize, usize> = group_ctxs.iter()
         .enumerate()
