@@ -15,25 +15,25 @@ import TestBase::*;
 
 function ChannelMessage makeTileMsg(GlobalPortID gid, Tile t, StopToken st);
     return ChannelMessage {
-        body: tagged Tag_Data tuple4(tagged Tag_Tile t, st, 0, 0),
+        body: tagged Tag_Data tuple3(tagged Tag_Tile t, st, 0),
         id: gid
     };
 endfunction
 
 function ChannelMessage resetTokenStage(ChannelMessage tok);
     if (tok.body matches tagged Tag_Data .it) begin
-        let {inner_data, st, end_tok, t_st} = it;
-        tok.body = tagged Tag_Data tuple4(inner_data, st, end_tok, t_st);
+        let {inner_data, st, t_st} = it;
+        tok.body = tagged Tag_Data tuple3(inner_data, st, t_st);
     end
     return tok;
 endfunction
 
 function ChannelMessage setTokenDealloc(ChannelMessage tok, Bool dealloc);
     if (tok.body matches tagged Tag_Data .it) begin
-        let {inner_data, st, end_tok, t_st} = it;
+        let {inner_data, st, t_st} = it;
         if (inner_data matches tagged Tag_Ref .r) begin
             inner_data = tagged Tag_Ref tuple2(tpl_1(r), dealloc);
-            tok.body = tagged Tag_Data tuple4(inner_data, st, end_tok, t_st);
+            tok.body = tagged Tag_Data tuple3(inner_data, st, t_st);
         end
     end
     return tok;
@@ -117,6 +117,20 @@ module mkEvictTest(Test);
     Reg#(UInt#(32)) tiles_stored <- mkReg(0);
     Reg#(UInt#(32)) tiles_loaded <- mkReg(0);
     Reg#(Bool) data_ok <- mkReg(True);
+
+    // Self-terminating watchdog. Eviction wedges are the failure mode this test
+    // exists to catch, and a silent hang is much harder to read than a loud one.
+    Reg#(UInt#(32)) watchdog <- mkReg(0);
+    rule tick;
+        watchdog <= watchdog + 1;
+        if (watchdog > 3000000) begin
+            $display("EVICT: FAILED -- TIMEOUT after %0d cycles (stored=%0d loaded=%0d)",
+                     watchdog, tiles_stored, tiles_loaded);
+            test_failure();
+            $finish(1);
+        end
+    endrule
+
 
     GlobalPortID gid_spiller = GlobalPortID {
         sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0
@@ -217,7 +231,7 @@ module mkEvictTest(Test);
             if (out00[0].notEmpty) begin
                 ChannelMessage msg = unpack(out00[0].first);
                 out00[0].deq;
-                if (msg.body matches tagged Tag_Data {.d, .st, .et, .*}
+                if (msg.body matches tagged Tag_Data {.d, .st, .*}
                     &&& d matches tagged Tag_Tile .t) begin
                     Tile expected = extend(pack(tiles_loaded)) + 'hBEEF;
                     if (t != expected) begin
@@ -234,10 +248,20 @@ module mkEvictTest(Test);
         action pmu10.print_stats(); endaction
         action pmu00.print_stats(); endaction
 
-        if (data_ok)
-            $display("[%0t] EVICT: PASSED -- all %0d tiles verified after eviction", $time, total_victim);
-        else
-            $display("[%0t] EVICT: FAILED -- data mismatch", $time);
+        // The original version $display'd FAILED and then called test_success()
+        // unconditionally, so a data mismatch still exited 0 and the test could
+        // never gate anything. Make the verdict real.
+        action
+            if (data_ok && tiles_loaded == total_victim)
+                $display("[%0t] EVICT: PASSED -- all %0d tiles verified after eviction",
+                         $time, total_victim);
+            else begin
+                $display("[%0t] EVICT: FAILED -- data_ok=%0d loaded=%0d of %0d",
+                         $time, pack(data_ok), tiles_loaded, total_victim);
+                test_failure();
+                $finish(1);
+            end
+        endaction
 
         repeat(20) noAction;
         test_success();
