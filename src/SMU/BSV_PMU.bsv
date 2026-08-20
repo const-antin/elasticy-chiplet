@@ -301,18 +301,9 @@ module mkBSV_PMU#(
     // latch at all -- see the module doc.)
 
     // Token lookahead: accept next token while current stream is being read
-    // GH #17: CReg(2), not a plain Reg. Port 0 is the CAPTURE side
-    // (phase8_accept_token_lookahead); port 1 is the CONSUME side (do_ack's
-    // end-of-stream fold-in and phase8_consume_lookahead). The CReg lets do_ack
-    // read a token captured in the SAME cycle, so the next stream's head is
-    // installed in the very cycle the current stream's last tile is acked. With
-    // a plain Reg, do_ack read Invalid whenever the token happened to land on
-    // the boundary cycle, and the standalone phase8_consume_lookahead rule had
-    // to fire a cycle later -- one dead cycle on every set boundary, which on a
-    // small inner-loop shape is a whole cycle of II (GH #17).
-    Reg#(Maybe#(VPStorageLoc)) rg_token_lookahead_loc[2] <- mkCReg(2, tagged Invalid);
-    Reg#(StopToken) rg_token_lookahead_st[2] <- mkCReg(2, 0);
-    Reg#(Bool) rg_token_lookahead_dealloc[2] <- mkCReg(2, False);
+    Reg#(Maybe#(VPStorageLoc)) rg_token_lookahead_loc <- mkConfigReg(tagged Invalid);
+    Reg#(StopToken) rg_token_lookahead_st <- mkConfigReg(0);
+    Reg#(Bool) rg_token_lookahead_dealloc <- mkConfigReg(False);
 
     Reg#(StopToken) rg_rank  <- mkConfigReg(1);
     Reg#(Maybe#(UInt#(8))) rg_priority <- mkConfigReg(tagged Invalid);
@@ -2302,7 +2293,7 @@ module mkBSV_PMU#(
     (* preempts = "phase8_accept_token, phase8_accept_token_lookahead" *)
     rule phase8_accept_token_lookahead (
             (isValid(rg_next_to_dequeue) || repeat_in_progress)
-            && !isValid(rg_token_lookahead_loc[0])
+            && !isValid(rg_token_lookahead_loc)
             && !rg_accum_reducing
             && !rg_passthrough
             &&& w_token_in_msg matches tagged Valid .cm
@@ -2312,9 +2303,9 @@ module mkBSV_PMU#(
             &&& configured == CONFIGURED);
         VPReference head_ref = unpack(truncate(addr));
         VPStorageLoc head_loc = vpRefToLoc(head_ref, 0);
-        rg_token_lookahead_loc[0] <= tagged Valid head_loc;
-        rg_token_lookahead_st[0] <= st_val;
-        rg_token_lookahead_dealloc[0] <= dealloc;
+        rg_token_lookahead_loc <= tagged Valid head_loc;
+        rg_token_lookahead_st <= st_val;
+        rg_token_lookahead_dealloc <= dealloc;
         `PMU_L1(("[%0t] PMU[%0d,%0d] TOKEN_LOOKAHEAD: vp=%0d at (%0d,%0d) st=%0d",
                  $time, px, py, head_ref.vp, head_ref.x, head_ref.y, st_val));
         w_token_in_accept <= True;
@@ -2336,7 +2327,7 @@ module mkBSV_PMU#(
                               && !rg_pr_reading
                               && !rg_accum_reducing
                               && !rg_passthrough
-                              && !isValid(rg_token_lookahead_loc[1])
+                              && !isValid(rg_token_lookahead_loc)
                               && !load_buf.notEmpty
                               && !rg_pending_ack_data[0]
                               && !rg_pending_end_token_data_out
@@ -2397,7 +2388,7 @@ module mkBSV_PMU#(
                                    && !rg_pr_reading
                                    && !rg_accum_reducing
                                    && !rg_passthrough
-                                   &&& rg_token_lookahead_loc[1] matches tagged Valid .head_loc
+                                   &&& rg_token_lookahead_loc matches tagged Valid .head_loc
                                    &&& !w_reconfiguring
                                    &&& configured == CONFIGURED
                                    &&& !isValid(w_token_in_msg));
@@ -2448,12 +2439,12 @@ module mkBSV_PMU#(
             `PMU_L1(("[%0t] PMU[%0d,%0d] CONSUME_LOOKAHEAD_PAR: m-group %0d, chunk_col %0d",
                      $time, px, py, rg_pr_read_mgroup_idx, rg_pr_chunk_col));
         end else begin
-            Bool effective_dealloc = rg_token_lookahead_dealloc[1];
-            StopToken st_val = rg_token_lookahead_st[1];
+            Bool effective_dealloc = rg_token_lookahead_dealloc;
+            StopToken st_val = rg_token_lookahead_st;
             if (rg_internal_repeat_max > 1) begin
                 rg_repeat_base <= head_loc;
                 rg_repeat_st <= st_val;
-                rg_repeat_dealloc <= rg_token_lookahead_dealloc[1];
+                rg_repeat_dealloc <= rg_token_lookahead_dealloc;
                 rg_loads_initiated <= 1;
                 effective_dealloc = False;
             end
@@ -2465,7 +2456,7 @@ module mkBSV_PMU#(
             `PMU_L1(("[%0t] PMU[%0d,%0d] CONSUME_LOOKAHEAD: vp=%0d at (%0d,%0d) st=%0d",
                      $time, px, py, head_loc.vp, head_loc.x, head_loc.y, st_val));
         end
-        rg_token_lookahead_loc[1] <= tagged Invalid;
+        rg_token_lookahead_loc <= tagged Invalid;
     endrule
 
     // ================================================================
@@ -3408,13 +3399,7 @@ module mkBSV_PMU#(
     (* preempts = "drain_pending_ack_dealloc, phase4_transit_dealloc_3" *)
     (* preempts = "drain_pending_ack_dealloc, phase7_accum_rmw_req" *)
     (* preempts = "drain_pending_ack_dealloc, phase7_accum_drain_req" *)
-    // GH #17: deliberately NO preempt of phase8_issue_load_req. bsc reports the
-    // two rules have "no resource conflict" (-show-rule-rel), so this preempt
-    // bought nothing for the dealloc pipeline's forward progress (the starvation
-    // concern documented on prefetch_next_set) -- it only stopped a load from
-    // being issued in any cycle a set was being freed. One set is freed per
-    // closed inner-loop group, so it cost one load issue per group: a full cycle
-    // of II on small inner-loop shapes (GH #17).
+    (* preempts = "drain_pending_ack_dealloc, phase8_issue_load_req" *)
     (* preempts = "drain_pending_ack_dealloc, phase4_handle_req_data" *)
     (* preempts = "drain_pending_ack_dealloc, drain_pending_vp_free" *)
     rule drain_pending_ack_dealloc (fifo_pending_ack_dealloc.notEmpty);
@@ -3586,7 +3571,7 @@ module mkBSV_PMU#(
                             // the rank-4 matrix-to-matrix transition. The one-matrix
                             // backpressure guarantees the lookahead slot cannot hold
                             // a real next-matrix token here, so nothing is lost.
-                            rg_token_lookahead_loc[1] <= tagged Invalid;
+                            rg_token_lookahead_loc <= tagged Invalid;
                             rg_par_pending_token <= tagged Invalid;
                             `PMU_L1(("[%0t] PMU[%0d,%0d] PAR_READ: matrix complete, resetting parallel state",
                                      $time, px, py));
@@ -3626,13 +3611,13 @@ module mkBSV_PMU#(
             end else begin
                 if (rg_internal_repeat_max > 0)
                     rg_internal_repeat_ctr <= 0;
-                if (rg_token_lookahead_loc[1] matches tagged Valid .la_loc) begin
-                    Bool la_dealloc = rg_token_lookahead_dealloc[1];
-                    StopToken la_st = rg_token_lookahead_st[1];
+                if (rg_token_lookahead_loc matches tagged Valid .la_loc) begin
+                    Bool la_dealloc = rg_token_lookahead_dealloc;
+                    StopToken la_st = rg_token_lookahead_st;
                     if (rg_internal_repeat_max > 1) begin
                         rg_repeat_base <= la_loc;
                         rg_repeat_st <= la_st;
-                        rg_repeat_dealloc <= rg_token_lookahead_dealloc[1];
+                        rg_repeat_dealloc <= rg_token_lookahead_dealloc;
                         rg_loads_initiated <= 1;
                         la_dealloc = False;
                     end
@@ -3641,7 +3626,7 @@ module mkBSV_PMU#(
                         dealloc: la_dealloc, st: la_st
                     };
                     rg_next_pending_load <= tagged Valid la_loc;
-                    rg_token_lookahead_loc[1] <= tagged Invalid;
+                    rg_token_lookahead_loc <= tagged Invalid;
                     `PMU_L1(("[%0t] PMU[%0d,%0d] DO_ACK_CONSUME_LOOKAHEAD: vp=%0d",
                              $time, px, py, la_loc.vp));
                 end else begin
@@ -3993,7 +3978,7 @@ module mkBSV_PMU#(
         rg_next_pending_load <= tagged Invalid;
         rg_internal_repeat_ctr <= 0;
         rg_loads_initiated <= 0;
-        rg_token_lookahead_loc[1] <= tagged Invalid;
+        rg_token_lookahead_loc <= tagged Invalid;
 
         if (rg_next_free matches tagged Valid .loc &&& loc.idx != 0) begin
             rg_next_free <= tagged Invalid;
