@@ -14,6 +14,7 @@ import Transpose_tile::*;
 import SpecialFIFOs::*;
 import CommitIfc::*;
 import StmtFSM::*;
+import PathForId::*;
 
 `include "DebugFlags.bsv"
 `ifdef DEBUG_RECONFIGURABLEIOUNIT
@@ -36,19 +37,7 @@ typedef 4 NUM_OUTPUTS;
 typedef 8 MAX_RANK;
 
 function String pathForId(Int#(32) id);
-    case (id)
-        0: return "0.hex";
-        1: return "1.hex";
-        2: return "2.hex"; 
-        3: return "3.hex";
-        4: return "4.hex";
-        5: return "5.hex";
-        6: return "6.hex";
-        7: return "7.hex";
-        // ... expand as needed ...
-        127: return "127.hex";
-        default: return "";
-    endcase
+  return PathForId::pathForId(unpack(truncate(pack(id))));
 endfunction
 
 function Tile mkHelloIOTile();
