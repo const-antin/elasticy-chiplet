@@ -28,6 +28,7 @@ use hwsim::hwsim::passes::{
     exp_taylor_pass::ExpToTaylorPass,
     expand_systolic_array::ExpandSystolicArrayPass,
     fabric_capacity_check::FabricCapacityCheck,
+    fabric::build_fabric_for_demand,
     partition_to_tree::PartitionToTreePass,
     placer::{self, CgraFabric, TileType},
     reassemble_to_tree::ReassembleToTreePass,
@@ -41,77 +42,6 @@ use hwsim::simple_step_perf_parser::{
     load_graph_before_downtile_with_groups_and_options, run_bluespec_codegen, run_packing,
     run_placement_with_fabric, write_packing_dot, write_packing_summary, GraphLoadOptions,
 };
-
-fn build_fabric(demand: &HashMap<TileType, usize>) -> CgraFabric {
-    use TileType::*;
-    let sw = Reserved;
-
-    let need = |t: TileType| *demand.get(&t).unwrap_or(&0);
-
-    let fits = |nc: usize, nr: usize| -> bool {
-        nc * nr >= need(CU)
-            && nc * nr >= need(MMU)
-            && nc * (2 * nr + 1) >= need(PMU) + need(MU)
-            && 2 * nc + nr >= need(IO)
-    };
-
-    let mut n_cols = 4usize;
-    let mut n_row_pairs = 4usize;
-    while !fits(n_cols, n_row_pairs) {
-        if n_row_pairs <= n_cols {
-            n_row_pairs += 1;
-        } else {
-            n_cols += 1;
-        }
-    }
-
-    let width = 1 + 2 * n_cols;
-
-    let mut top_io = vec![sw; width];
-    for c in 0..n_cols {
-        top_io[1 + 2 * c] = IO;
-    }
-
-    let mut bot_io = vec![sw; width];
-    for c in 0..n_cols {
-        let base = 1 + 2 * c;
-        bot_io[base] = IO;
-        bot_io[base + 1] = PMU;
-    }
-
-    let mut grid = vec![top_io];
-    for _ in 0..n_row_pairs {
-        let mut row_a = vec![IO; width];
-        for c in 0..n_cols {
-            let base = 1 + 2 * c;
-            row_a[base] = MMU;
-            row_a[base + 1] = PMU;
-        }
-        let mut row_b = vec![sw; width];
-        for c in 0..n_cols {
-            let base = 1 + 2 * c;
-            row_b[base] = PMU;
-            row_b[base + 1] = CU;
-        }
-        grid.push(row_a);
-        grid.push(row_b);
-    }
-    grid.push(bot_io);
-
-    let fabric = CgraFabric::new(grid);
-    let counts = fabric.type_counts();
-    println!(
-        "Auto-sized fabric: {}x{} — CU={}, MMU={}, PMU={}, MU={}, IO={}",
-        fabric.rows(),
-        fabric.cols(),
-        counts.get(&CU).unwrap_or(&0),
-        counts.get(&MMU).unwrap_or(&0),
-        counts.get(&PMU).unwrap_or(&0),
-        counts.get(&MU).unwrap_or(&0),
-        counts.get(&IO).unwrap_or(&0),
-    );
-    fabric
-}
 
 fn run_pipeline(
     pb_file: &str,
@@ -356,7 +286,7 @@ fn run_pipeline(
         *demand.entry(g.tile_type).or_insert(0) += 1;
     }
     println!("Tile demand: {:?}", demand);
-    let fabric = build_fabric(&demand);
+    let fabric = build_fabric_for_demand(&demand);
 
     // Place
     let placement = run_placement_with_fabric(&output_name, &nodes, &safe_packed, Some(fabric.clone()));
