@@ -34,6 +34,9 @@ endfunction
 `define DEBUG_TRANSPOSE_TILE 0
 `define DEBUG_RAMULATORARBITER 0
 `define DEBUG_RAMULATORFIFO 0
+// Per-flit sublane trace in mkVCRouter4 (from fix/interconnect-lane-binding):
+// which of the two per-VC mesh sublanes a flit occupies at each hop.
+`define DEBUG_IC_ORDER 0
 `define DEBUG_INTERCONNECT 1
 `define DEBUG_FABRIC 0
 `define DEBUG_FIFONTO1 0
