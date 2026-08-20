@@ -1,7 +1,6 @@
 pub mod hwsim;
 pub mod proto_driver;
 pub mod simple_step_perf_parser;
-pub mod pb_pnr;
 pub mod phased_pnr;
 
 #[cfg(test)]

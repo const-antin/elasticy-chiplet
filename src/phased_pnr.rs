@@ -24,12 +24,14 @@
 //!     (also used by the monolithic binary).
 
 use std::collections::{HashMap, HashSet};
+use std::todo;
 
 use dam::channel::ChannelID;
 
 use crate::hwsim::color_dag::{contract_color_cycles, topological_color_order};
 use crate::hwsim::dot::graph_dot::DotGenerator;
 use crate::hwsim::graph::nodes::Node;
+use crate::hwsim::passes::placer::build_fabric_for_demand;
 use crate::hwsim::passes::{
     binarymap_to_append::BinaryMapToAppendPass,
     broadcast_to_tree::BroadcastToTreePass,
@@ -49,8 +51,7 @@ use crate::hwsim::passes::{
 };
 use crate::proto_driver::proto_headers::step_perf_ir_proto::ProgramGraph;
 use crate::simple_step_perf_parser::{
-    load_graph_before_downtile_with_groups_and_options, run_bluespec_codegen, run_packing,
-    write_packing_dot, write_packing_summary, GraphLoadOptions, PackedGroups,
+    GraphLoadOptions, PackedGroups, load_graph_before_downtile_with_groups_and_options, run_bluespec_codegen, run_packing,
 };
 
 const MAX_PORTS: u32 = 4;
@@ -462,7 +463,7 @@ pub struct PackedPhaseGraph {
 /// Each packed group's context: the `meta.context` of its first node that
 /// has one (a group is only ever built from same-context nodes, so any
 /// node's context would do).
-fn compute_group_ctxs(all_nodes: &[Box<dyn Node>], safe_packed: &PackedGroups) -> Vec<usize> {
+pub fn compute_group_ctxs(all_nodes: &[Box<dyn Node>], safe_packed: &PackedGroups) -> Vec<usize> {
     safe_packed
         .iter()
         .map(|(_, nids, _)| {
@@ -499,7 +500,6 @@ fn compute_group_ctxs(all_nodes: &[Box<dyn Node>], safe_packed: &PackedGroups) -
 /// [`PackedPhaseGraph`]).
 pub fn derive_phases_from_color_dag(
     pb_file: &str,
-    par_factor: Option<usize>,
     options: GraphLoadOptions,
 ) -> (
     Vec<PhaseSpec>,
@@ -542,13 +542,10 @@ pub fn derive_phases_from_color_dag(
         .map(|(i, &c)| (placeholder_names[i].as_str(), vec![c]))
         .collect();
 
-    push_straddling_broadcast_to_consumer(&mut nodes, &placeholder_phases);
+    push_straddling_broadcast_to_consumer_impl(&mut nodes, &placeholder_phases);
 
     let nodes = BinaryMapToAppendPass::run(nodes);
-    let mut graph = match par_factor {
-        Some(pf) => Downtiler::downtile(nodes, hardware_tile_size, pf),
-        None => Downtiler::downtile_heterogeneous(nodes, hardware_tile_size),
-    };
+    let mut graph = Downtiler::downtile_heterogeneous(nodes, hardware_tile_size);
     graph = SiluToExpPass::run(graph);
     graph = ExpToTaylorPass::run(graph);
     let max_fan = 3;
@@ -920,7 +917,7 @@ pub fn propagate_contexts(nodes: &mut [Box<dyn Node>]) {
 /// recoloring/dragging Bufferize companions toward their producer's phase
 /// could manufacture spurious cycles in the color DAG, since a dragged
 /// companion node may have its own, unrelated cross-phase dependency).
-pub fn push_straddling_broadcast_to_consumer(
+fn push_straddling_broadcast_to_consumer_impl(
     graph: &mut Vec<Box<dyn Node>>,
     phases: &[(&str, Vec<usize>)],
 ) {
@@ -985,6 +982,13 @@ pub fn push_straddling_broadcast_to_consumer(
     for (idx, new_ctx) in reassignments {
         graph[idx].get_meta_mut().context = Some(new_ctx);
     }
+}
+
+pub fn push_straddling_broadcast_to_consumer(
+    graph: &mut Vec<Box<dyn Node>>,
+    phases: &[PhaseSpec],
+) {
+    push_straddling_broadcast_to_consumer_impl(graph, &phases_as_pairs(phases));
 }
 
 // ============================ Port-safe groups ===========================
@@ -1126,139 +1130,7 @@ pub fn ensure_port_safe(nodes: &Vec<Box<dyn Node>>, mut groups: PackedGroups) ->
     }
 }
 
-// ============================ Phased pipeline ============================
 
-/// Run the full phased PnR pipeline on `pb_file`:
-///
-/// 1. Load + color nodes by `group_id`.
-/// 2. Re-home Bufferize/Broadcast that straddle phase boundaries.
-/// 3. Insert a rank-3 Bufferize on every remaining cross-phase data edge.
-/// 4. Downtile + tree/cleanup passes.
-/// 5. Pack + port-safe split.
-/// 6. Per-phase placement with carry-over groups reserved on the fabric.
-/// 7. Single Bluespec codegen using the combined per-phase placement.
-///
-/// `out_dir` receives `graph_*.dot`, per-phase placement PDFs, and
-/// `PackedConfigs.bsv` (same layout as the monolithic binary).
-pub fn run_phased_placement(
-    pb_file: &str,
-    par_factor: Option<usize>,
-    phases: &[PhaseSpec],
-    options: GraphLoadOptions,
-    out_dir: &str,
-    check_fabric_only: bool,
-    skip_fabric_capacity_check: bool,
-) {
-    assert!(!phases.is_empty(), "run_phased_placement called with empty phases");
-    let hardware_tile_size = 16;
-    let output_name = format!("{out_dir}/graph");
-    std::fs::create_dir_all(out_dir).expect("failed to create output directory");
-
-    let par_label = match par_factor {
-        Some(pf) => format!("{pf} (uniform override)"),
-        None => "per-node (from protobuf)".to_string(),
-    };
-    println!("\n========================================");
-    println!(
-        "Phased PnR: {pb_file}  par_factor={par_label}  phases={:?}",
-        phases.iter().map(|p| &p.name).collect::<Vec<_>>()
-    );
-    println!("========================================");
-
-    let phase_pairs = phases_as_pairs(phases);
-
-    let (mut nodes, op_groups) =
-        load_graph_before_downtile_with_groups_and_options(pb_file, options);
-    apply_protobuf_colors(&mut nodes, &op_groups);
-
-    // Fuse KV-cache addr-gen chains into single KV$read / KV$write
-    // mega-nodes before downtiling, which only understands the fused form
-    // (mirrors the monolithic path in `pnr.rs`).
-    nodes = ContractKvReads::run(nodes);
-    nodes = ContractKvWrites::run(nodes);
-
-    // Gina can emit non-transposed matmuls; normalize them to MatmulT
-    // before downtiling, which only supports MatmulT (mirrors the
-    // monolithic path and `derive_phases_from_color_dag`).
-    let mut nodes = PushTranspose::push_transpose(nodes);
-
-    push_straddling_broadcast_to_consumer(&mut nodes, &phase_pairs);
-
-    // Fuse BinaryMap: RowWiseAppend/ColWiseAppend nodes whose SetOffset
-    // input into standalone 3-input RowWiseAppend/ColWiseAppend nodes
-    // (tensor, vector, index). See passes::binarymap_to_append.
-    let nodes = BinaryMapToAppendPass::run(nodes);
-
-    // With a uniform override every node gets the same factor; otherwise
-    // honor the per-node `parallel_factor` from the protobuf (same as the
-    // dfsim path), so Parallelize/Deparallelize adapters appear at
-    // parallelism boundaries.
-    let mut graph = match par_factor {
-        Some(pf) => Downtiler::downtile(nodes, hardware_tile_size, pf),
-        None => Downtiler::downtile_heterogeneous(nodes, hardware_tile_size),
-    };
-    graph = SiluToExpPass::run(graph);
-    graph = ExpToTaylorPass::run(graph);
-    let max_fan = 3;
-    graph = PartitionToTreePass::run(graph, max_fan);
-    graph = ReassembleToTreePass::run(graph, max_fan);
-    graph = EagerMergeToTreePass::run(graph, 2);
-    graph = BroadcastToTreePass::run(graph, max_fan);
-
-    propagate_contexts(&mut graph);
-    println!("Post-passes: {} nodes", graph.len());
-
-    // Pre-pack fabric capacity check: prove every phase fits on the fabric
-    // (with cross-phase carryover) before we spend time on packing /
-    // annealing. Fail fast if the demand exceeds supply.
-    if skip_fabric_capacity_check {
-        println!("Skipping FabricCapacityCheck (--skip-fabric-capacity-check).");
-    } else {
-        let fabric_ref = placer::default_fabric();
-        match crate::hwsim::passes::fabric_capacity_check::FabricCapacityCheck::run_from_default_csv(
-            &graph, &fabric_ref, phases,
-        ) {
-            Ok(report) => report.print_summary(),
-            Err(report) => {
-                report.print_summary();
-                eprintln!(
-                    "FabricCapacityCheck FAILED in phased mode: {} tile-type shortage(s)",
-                    report.shortages.len()
-                );
-                std::process::exit(1);
-            }
-        }
-    }
-    if check_fabric_only {
-        println!("--check-fabric-only set; stopping after capacity check.");
-        return;
-    }
-
-    {
-        let downtiled_dot = format!("{out_dir}/graph_downtiled.dot");
-        DotGenerator::write_dot_graph(&graph, None, &downtiled_dot, false);
-        println!("Wrote downtiled graph → {downtiled_dot}");
-    }
-
-    let graph = ExpandSystolicArrayPass::run(graph);
-
-    let (all_nodes, packed_groups) = run_packing(graph);
-    let n_packed = packed_groups.len();
-    let safe_packed = ensure_port_safe(&all_nodes, packed_groups);
-    println!(
-        "Groups after port-safe splitting: {} (was {n_packed})",
-        safe_packed.len()
-    );
-    write_packing_dot(&output_name, &all_nodes, &safe_packed);
-    write_packing_summary(&output_name, &safe_packed);
-
-    // Suppress "unused" warnings for fields read above when feature-gated paths shrink.
-    let _ = phase_pairs;
-
-    let group_ctxs = compute_group_ctxs(&all_nodes, &safe_packed);
-    let packed = PackedPhaseGraph { all_nodes, safe_packed, group_ctxs };
-    place_packed_phases(packed, phases, out_dir, check_fabric_only);
-}
 
 /// Per-phase placement + combined codegen over an already-packed graph.
 ///
@@ -1322,8 +1194,7 @@ fn expand_blocked_phases(
 pub fn place_packed_phases(
     packed: PackedPhaseGraph,
     phases: &[PhaseSpec],
-    out_dir: &str,
-    check_fabric_only: bool,
+    out_dir: &str
 ) {
     assert!(!phases.is_empty(), "place_packed_phases called with empty phases");
     let hardware_tile_size = 16;
@@ -1555,10 +1426,6 @@ pub fn place_packed_phases(
             }
         }
 
-        if check_fabric_only {
-            continue;
-        }
-
         let output_name_phase = format!("{out_dir}/graph_phase_{phase_name}");
 
         let cluster_membership = placer::single_cluster(&phase_groups);
@@ -1589,11 +1456,6 @@ pub fn place_packed_phases(
         }
 
         println!("Phase '{phase_name}' final cost: {:.2}", result.cost);
-    }
-
-    if check_fabric_only {
-        println!("--check-fabric-only set; stopping after per-phase capacity check.");
-        return;
     }
 
     println!("\n--- Bluespec codegen (full graph, combined placement) ---");
