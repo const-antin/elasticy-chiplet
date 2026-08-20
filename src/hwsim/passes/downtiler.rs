@@ -2958,24 +2958,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             my_partition.tile_size = Some(new_tile_size.clone());
             my_partition.rank = my_partition.rank + num_added_dims;
             ctx.wire_copy(&mut my_partition, par_idx);
-
-            let mut extra: Vec<Box<dyn Node>> = Vec::new();
-            for i in 0..node.outputs.len() {
-                let i1 = ChannelID::new();
-                let i2 = ChannelID::new();
-                let partition_to_rotate = ChannelID::new();
-                let rotate = nodes::Rotate::new_with_tile_size(
-                    partition_to_rotate, vec![i1, i2], None, new_tile_size.clone(),
-                );
-                let inline_end = nodes::InlineOuterEnd::new_with_tile_size(
-                    vec![i1, i2], my_partition.outputs[i], new_tile_size.clone(),
-                );
-                extra.push(Box::new(rotate) as Box<dyn Node>);
-                extra.push(Box::new(inline_end) as Box<dyn Node>);
-                my_partition.outputs[i] = partition_to_rotate;
-            }
             result.push(Box::new(my_partition) as Box<dyn Node>);
-            result.extend(extra);
         }
         Box::new(result)
     }

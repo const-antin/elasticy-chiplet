@@ -9,190 +9,8 @@ use serde::{Deserialize, Serialize};
 use crate::hwsim::graph::nodes::Node;
 use crate::hwsim::passes::nodetype::NodeType;
 
-// ============================================================================
-// TILE TYPES & FABRIC
-// ============================================================================
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum TileType {
-    IO,
-    PMU,
-    MU,
-    CU,
-    MMU,
-    // Accept short codes when loading fabric JSON files (see hwsim/fabrics/).
-    // Canonical (serialised) form stays "Reserved" for backwards compatibility.
-    #[serde(alias = "Rsv", alias = "--")]
-    Reserved,
-}
-
-impl TileType {
-    pub fn short_name(&self) -> &'static str {
-        match self {
-            TileType::IO => "IO",
-            TileType::PMU => "PM",
-            TileType::MU => "MU",
-            TileType::CU => "CU",
-            TileType::MMU => "MM",
-            TileType::Reserved => "--",
-        }
-    }
-}
-
-impl fmt::Display for TileType {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.short_name())
-    }
-}
-
-/// Map from packing NodeType to placement TileType.
-pub fn node_type_to_tile_type(nts: &[NodeType]) -> TileType {
-    if nts.iter().any(|n| matches!(n, NodeType::IO)) {
-        TileType::IO
-    } else if nts.iter().any(|n| matches!(n, NodeType::Matmul)) {
-        TileType::MMU
-    } else if nts.iter().any(|n| matches!(n, NodeType::PMU)) {
-        TileType::PMU
-    } else if nts.iter().any(|n| matches!(n, NodeType::ElementWise)) {
-        TileType::CU
-    } else {
-        TileType::PMU
-    }
-}
-
-/// A CGRA fabric: a 2D grid where each cell is independently typed.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct CgraFabric {
-    pub grid: Vec<Vec<TileType>>,
-}
-
-impl CgraFabric {
-    pub fn new(grid: Vec<Vec<TileType>>) -> Self {
-        assert!(!grid.is_empty(), "Fabric must have at least one row");
-        let width = grid[0].len();
-        assert!(width > 0, "Fabric must have at least one column");
-        for (i, row) in grid.iter().enumerate() {
-            assert_eq!(row.len(), width, "Row {} has width {} but expected {}", i, row.len(), width);
-        }
-        Self { grid }
-    }
-
-    /// Standard fabric with repeating column pattern across all rows.
-    pub fn uniform(rows: usize, col_pattern: &[TileType]) -> Self {
-        Self::new(vec![col_pattern.to_vec(); rows])
-    }
-
-    pub fn rows(&self) -> usize {
-        self.grid.len()
-    }
-
-    pub fn cols(&self) -> usize {
-        self.grid[0].len()
-    }
-
-    pub fn tile_type_at(&self, r: usize, c: usize) -> TileType {
-        self.grid[r][c]
-    }
-
-    /// All (row, col) positions that match a given tile type.
-    pub fn tiles_of_type(&self, ty: TileType) -> Vec<(usize, usize)> {
-        let mut out = Vec::new();
-        for (r, row) in self.grid.iter().enumerate() {
-            for (c, &t) in row.iter().enumerate() {
-                if t == ty {
-                    out.push((r, c));
-                }
-            }
-        }
-        out
-    }
-
-    /// Count of tiles per type.
-    pub fn type_counts(&self) -> HashMap<TileType, usize> {
-        let mut counts = HashMap::new();
-        for row in &self.grid {
-            for &t in row {
-                *counts.entry(t).or_insert(0) += 1;
-            }
-        }
-        counts
-    }
-}
-
-impl fmt::Display for CgraFabric {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for row in &self.grid {
-            let cells: Vec<&str> = row.iter().map(|t| t.short_name()).collect();
-            writeln!(f, "| {} |", cells.join(" | "))?;
-        }
-        Ok(())
-    }
-}
-
-/// Standard 10×9 CGRA fabric matching the hardware VC interconnect mesh.
-///
-/// Loads from `hwsim/fabrics/default.json` (bundled with the crate) by
-/// default. Set the **`HWSIM_FABRIC`** environment variable to an
-/// absolute path to override (the `pnr` binary's `--fabric <path>` flag
-/// just sets this for you). See [`default_fabric_hardcoded`] for the
-/// literal Rust grid that the bundled JSON mirrors (used in regression
-/// tests).
-///
-/// Default tile counts: 12 IO, 16 MMU, 36 PMU, 16 CU, 10 Reserved.
-pub fn default_fabric() -> CgraFabric {
-    let path = std::env::var_os("HWSIM_FABRIC")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(crate::hwsim::passes::fabric_io::default_fabric_path);
-    crate::hwsim::passes::fabric_io::load_fabric_from_json(&path)
-}
-
-/// Hand-written copy of the default fabric. Kept in lock-step with
-/// `hwsim/fabrics/default.json` and used as the regression oracle in
-/// `fabric_io::tests::json_matches_hardcoded_default`.
-///
-/// ```text
-///   x=  0    1    2    3    4    5    6    7    8
-/// y=0: Rsv  IO   Rsv  IO   Rsv  IO   Rsv  IO   Rsv    ← top IO edge
-/// y=1: IO   MMU  PMU  MMU  PMU  MMU  PMU  MMU  PMU
-/// y=2: Rsv  PMU  CU   PMU  CU   PMU  CU   PMU  CU
-/// y=3: IO   MMU  PMU  MMU  PMU  MMU  PMU  MMU  PMU
-/// y=4: Rsv  PMU  CU   PMU  CU   PMU  CU   PMU  CU
-/// y=5: IO   MMU  PMU  MMU  PMU  MMU  PMU  MMU  PMU
-/// y=6: Rsv  PMU  CU   PMU  CU   PMU  CU   PMU  CU
-/// y=7: IO   MMU  PMU  MMU  PMU  MMU  PMU  MMU  PMU
-/// y=8: Rsv  PMU  CU   PMU  CU   PMU  CU   PMU  CU
-/// y=9: Rsv  IO   PMU  IO   PMU  IO   PMU  IO   PMU    ← bottom IO edge
-/// ```
-pub fn default_fabric_hardcoded() -> CgraFabric {
-    use TileType::*;
-    let sw = Reserved;
-    CgraFabric::new(vec![
-        vec![sw, IO,  sw,  IO,  sw,  IO,  sw,  IO,  sw ],
-        vec![IO, MMU, PMU, MMU, PMU, MMU, PMU, MMU, PMU],
-        vec![sw,PMU,  CU, PMU,  CU, PMU,  CU, PMU,  CU ],
-        vec![IO, MMU, PMU, MMU, PMU, MMU, PMU, MMU, PMU],
-        vec![sw,PMU,  CU, PMU,  CU, PMU,  CU, PMU,  CU ],
-        vec![IO, MMU, PMU, MMU, PMU, MMU, PMU, MMU, PMU],
-        vec![sw,PMU,  CU, PMU,  CU, PMU,  CU, PMU,  CU ],
-        vec![IO, MMU, PMU, MMU, PMU, MMU, PMU, MMU, PMU],
-        vec![sw,PMU,  CU, PMU,  CU, PMU,  CU, PMU,  CU ],
-        vec![sw, IO,  PMU, IO,  PMU, IO,  PMU, IO,  PMU],
-    ])
-}
-
-pub fn mini_fabric() -> CgraFabric {
-    use TileType::*;
-    let sw = Reserved;
-    CgraFabric::new(vec![
-        vec![sw, IO,  sw,  IO,  sw],
-        vec![IO, MMU, PMU, MMU, PMU],
-        vec![sw,PMU,  CU, PMU,  CU],
-        vec![IO, MMU, PMU, MMU, PMU],
-        vec![sw,PMU,  CU, PMU,  CU],
-        vec![sw, IO,  PMU, IO,  PMU],
-    ])
-}
-
+// Re-export fabric types and functions for backward compatibility
+pub use crate::hwsim::passes::fabric::{CgraFabric, TileType, node_type_to_tile_type, default_fabric, default_fabric_hardcoded, mini_fabric, build_fabric_for_demand};
 
 // ============================================================================
 // PLACEMENT PROBLEM
@@ -2789,9 +2607,9 @@ pub fn write_group_phase_dot(
         group_phase.get(id).copied().unwrap_or(usize::MAX)
     }
 
-    // Boundary-crossing groups get their contents (e.g. "Bufferize Flatten")
-    // appended to the tile-type label so a reader can tell what's actually
-    // sitting at each end of a phase crossing without hovering the node.
+    // Every group gets its contents (e.g. "Bufferize Flatten") appended to
+    // the tile-type label so a reader can tell what's actually sitting at
+    // each node without hovering it.
     fn node_label(id: usize, tile_short: &str, contents: Option<&Vec<String>>) -> String {
         match contents {
             Some(kinds) if !kinds.is_empty() => {
@@ -2801,21 +2619,11 @@ pub fn write_group_phase_dot(
         }
     }
 
-    // Dedup connections by (src, dst), summing weights, and determine which
-    // groups touch a cross-phase edge (as sender or receiver) up front so
-    // the node-declaration loops below can decide which label to use.
+    // Dedup connections by (src, dst), summing weights.
     let mut merged: std::collections::BTreeMap<(usize, usize), u32> =
         std::collections::BTreeMap::new();
     for c in connections {
         *merged.entry((c.src, c.dst)).or_insert(0) += c.weight;
-    }
-    let mut cross_boundary_groups: std::collections::BTreeSet<usize> =
-        std::collections::BTreeSet::new();
-    for &(src, dst) in merged.keys() {
-        if group_phase_of(group_phase, src) != group_phase_of(group_phase, dst) {
-            cross_boundary_groups.insert(src);
-            cross_boundary_groups.insert(dst);
-        }
     }
 
     let mut dot = String::new();
@@ -2833,7 +2641,7 @@ pub fn write_group_phase_dot(
         dot.push_str(&format!("    color=\"{color}\";\n"));
         for g in groups {
             if group_phase_of(group_phase, g.id) == phase_idx {
-                let contents = cross_boundary_groups.contains(&g.id).then(|| group_contents.get(g.id)).flatten();
+                let contents = group_contents.get(g.id);
                 let label = node_label(g.id, g.tile_type.short_name(), contents);
                 dot.push_str(&format!(
                     "    g{0} [label=\"{1}\", fillcolor=\"{2}\"];\n",
@@ -2846,7 +2654,7 @@ pub fn write_group_phase_dot(
 
     for g in groups {
         if group_phase_of(group_phase, g.id) == usize::MAX {
-            let contents = cross_boundary_groups.contains(&g.id).then(|| group_contents.get(g.id)).flatten();
+            let contents = group_contents.get(g.id);
             let label = node_label(g.id, g.tile_type.short_name(), contents);
             dot.push_str(&format!(
                 "  g{0} [label=\"{1}\", fillcolor=\"{2}\"];\n",
@@ -3355,8 +3163,9 @@ mod tests {
             Connection { src: 2, dst: 3, weight: 1 }, // cross-phase (0 -> 1)
         ];
 
-        // Only g2 (sender) and g3 (receiver) touch a cross-phase edge, so
-        // only they should get their contents appended to the label.
+        // Every group gets its contents appended to the label, regardless of
+        // whether it touches a cross-phase edge. g4-g6 are left empty to
+        // exercise the plain-label fallback.
         let group_contents: Vec<Vec<String>> = vec![
             vec!["Reader".to_string()],
             vec!["UnaryMap".to_string()],
@@ -3391,17 +3200,18 @@ mod tests {
         assert!(dot.contains("subgraph cluster_1"));
         assert!(dot.contains("label=\"phase_b\""));
 
-        // Groups not touching a cross-phase edge keep the plain tile-type label,
-        // filled with their phase's palette color (slot 1 = blue, slot 2 = orange).
-        assert!(dot.contains("g0 [label=\"g0\\nIO\", fillcolor=\"#2a78d6\"]"));
-        assert!(dot.contains("g1 [label=\"g1\\nCU\", fillcolor=\"#2a78d6\"]"));
-
-        // Groups touching a cross-phase edge (sender g2, receiver g3) get their
-        // contents appended to the label, in both directions.
+        // Groups with contents get them appended to the label, whether or not
+        // they touch a cross-phase edge (filled with their phase's palette
+        // color: slot 1 = blue, slot 2 = orange).
+        assert!(dot.contains("g0 [label=\"g0\\nIO [Reader]\", fillcolor=\"#2a78d6\"]"));
+        assert!(dot.contains("g1 [label=\"g1\\nCU [UnaryMap]\", fillcolor=\"#2a78d6\"]"));
         assert!(dot.contains("g2 [label=\"g2\\nPM [Bufferize Flatten]\", fillcolor=\"#2a78d6\"]"));
         assert!(dot.contains("g3 [label=\"g3\\nIO [Writer]\", fillcolor=\"#eb6834\"]"));
 
-        // The group with no assigned phase falls back to gray, plain label (not boundary-crossing).
+        // Groups with no contents keep the plain tile-type label.
+        assert!(dot.contains("g4 [label=\"g4\\nCU\", fillcolor=\"#eb6834\"]"));
+
+        // The group with no assigned phase falls back to gray, plain label.
         assert!(dot.contains("g6 [label=\"g6\\nMU\", fillcolor=\"#CCCCCC\"]"));
 
         // Duplicate same-pair connections merge into a single edge.
