@@ -37,8 +37,8 @@ module mkReconfigurableIOUnitSmokeTest (Test);
                 let _ <- x.set_new_config(tagged Invalid);
             endaction 
             my_id <= tagged Valid GlobalPortID {sid: StreamID { id: 1, compute_type: ComputeType_IO }, pid: 0};
-            inputs[0].enq(ChannelMessage { body: tagged Tag_Data tuple4(tagged Tag_Tile 0, 0, 0, 0), id: GlobalPortID {sid: StreamID { id: 1, compute_type: ComputeType_IO }, pid: 0}});
-            inputs[0].enq(ChannelMessage { body: tagged Tag_Data tuple4(tagged Tag_Tile 1, 0, 0, 0), id: GlobalPortID {sid: StreamID { id: 1, compute_type: ComputeType_IO }, pid: 0}});
+            inputs[0].enq(ChannelMessage { body: tagged Tag_Data tuple3(tagged Tag_Tile 0, 0, 0), id: GlobalPortID {sid: StreamID { id: 1, compute_type: ComputeType_IO }, pid: 0}});
+            inputs[0].enq(ChannelMessage { body: tagged Tag_Data tuple3(tagged Tag_Tile 1, 0, 0), id: GlobalPortID {sid: StreamID { id: 1, compute_type: ComputeType_IO }, pid: 0}});
         endseq
     );
 endmodule
@@ -276,7 +276,7 @@ module mkARDynamicTest(Test);
             pid: 0
         };
         return ChannelMessage {
-            body: tagged Tag_Data tuple4(tagged Tag_Tile 0, 0, 0, 0),
+            body: tagged Tag_Data tuple3(tagged Tag_Tile 0, 0, 0),
             id: gen_id
         };
     endfunction
@@ -410,7 +410,7 @@ module mkARRandomTest(Test);
     // Build an "address" message (logical tile index in Tag_Scalar)
     function ChannelMessage mkAddrMsg(UInt#(32) idx);
         ChannelMessage m = unpack(0);
-        m.body = tagged Tag_Data tuple4(tagged Tag_Scalar unpack(truncate(pack(idx))), 0, 0, 0);
+        m.body = tagged Tag_Data tuple3(tagged Tag_Scalar unpack(truncate(pack(idx))), 0, 0);
         return m;
     endfunction
 
@@ -557,7 +557,7 @@ module mkLinearWriterTest(Test);
     };
 
     function ChannelMessage mkMsg(Bit#(256) t);
-        return ChannelMessage{ body: tagged Tag_Data tuple4(tagged Tag_Tile t, 0, 0, 0) };
+        return ChannelMessage{ body: tagged Tag_Data tuple3(tagged Tag_Tile t, 0, 0) };
     endfunction
 
     function UInt#(32) prod(Vector#(8, UInt#(32)) v);
@@ -644,12 +644,12 @@ module mkAWRandomAddrTest(Test);
 
   function ChannelMessage mkTileMsg(UInt#(32) id);
     ChannelMessage m = unpack(0);
-    m.body = tagged Tag_Data tuple4(tagged Tag_Tile zeroExtend(pack(id)), 0, 0, 0);
+    m.body = tagged Tag_Data tuple3(tagged Tag_Tile zeroExtend(pack(id)), 0, 0);
     return m;
   endfunction
   function ChannelMessage mkAddrMsg(UInt#(32) idx);
     ChannelMessage m = unpack(0);
-    m.body = tagged Tag_Data tuple4(tagged Tag_Scalar unpack(truncate(pack(idx))), 0, 0, 0);
+    m.body = tagged Tag_Data tuple3(tagged Tag_Scalar unpack(truncate(pack(idx))), 0, 0);
     return m;
   endfunction
   function UInt#(32) expectedLine(UInt#(32) addr, UInt#(32) k);

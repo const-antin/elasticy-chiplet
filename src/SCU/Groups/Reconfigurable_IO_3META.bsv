@@ -128,13 +128,27 @@ module mkReconfigurableIO_3META#(Location location)(ReconfigurableIO_3META);
     rule dbg_done_status if (configured && !done_sent);
         dbg_done_ctr <= dbg_done_ctr + 1;
 `ifndef SYNTHESIS
-        if (dbg_done_ctr[7:0] == 0)
+        if (dbg_done_ctr[7:0] == 0) begin
             $display("DONE_DBG IO loc=(%0d,%0d) io1=%0d mu1=%0d mu2=%0d mu3=%0d",
                 location.x, location.y,
                 io1.all_outputs_end_token_dequeued(),
                 mu1.all_outputs_end_token_dequeued(),
                 mu2.all_outputs_end_token_dequeued(),
                 mu3.all_outputs_end_token_dequeued());
+            // Occupancy of every hop on the port-0 delivery chain
+            // (frominterconnect -> filtered_port0 -> input_fifos -> internal_fifos[0]),
+            // to locate where a trailing end token stops. notEmpty/notFull only:
+            // reading .first here would put a notEmpty implicit condition on the
+            // whole rule and hide the empty case we are trying to observe.
+            // notEmpty only: mkPipelineFIFOF exposes notEmpty/notFull on
+            // separate ports that bsc will not let one rule read in parallel.
+            $display("ETTRACE IO3M_FIFOS loc=(%0d,%0d) fic0_ne=%0d filt0_ne=%0d in0_ne=%0d int00_ne=%0d",
+                location.x, location.y,
+                pack(frominterconnect_fifof[0].fifof.notEmpty),
+                pack(filtered_port0_fifo.notEmpty),
+                pack(input_fifos[0].notEmpty),
+                pack(internal_fifos[0][0].notEmpty));
+        end
 `endif
     endrule
 
@@ -234,6 +248,11 @@ module mkReconfigurableIO_3META#(Location location)(ReconfigurableIO_3META);
         let raw = frominterconnect_fifof[0].fifof.first;
         frominterconnect_fifof[0].fifof.deq;
         filtered_port0_fifo.enq(raw);
+`ifndef SYNTHESIS
+        if (as_channel_message(raw).body matches tagged Tag_EndToken)
+            $display("ETTRACE IO3M_FWD_P0 loc=(%0d,%0d) EndToken -> filtered_port0",
+                location.x, location.y);
+`endif
     endrule
 
     rule forward if (!reconfiguring);
@@ -251,6 +270,11 @@ module mkReconfigurableIO_3META#(Location location)(ReconfigurableIO_3META);
                     
                     internal_fifos[0][i].enq(enq_msg);
                     input_fifos[i].deq;
+`ifndef SYNTHESIS
+                    if (cm.body matches tagged Tag_EndToken)
+                        $display("ETTRACE IO3M_FWD loc=(%0d,%0d) port=%0d EndToken -> internal_fifos[0]",
+                            location.x, location.y, i);
+`endif
                 end 
             end
         end

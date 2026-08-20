@@ -475,11 +475,13 @@ module mkAR_Linear#(
 endmodule
 
 // ================== AR_Const child ==================
-// A source that emits exactly one CONFIG-LITERAL tile (baked into
+// A source that emits `count` copies of one CONFIG-LITERAL tile (baked into
 // `AR_ConstCfg.value` at compile time, e.g. a Scan's real per-invocation
-// `ctr_max`), then an end token, then never fires again -- no file, no
-// off-chip read of any kind. See `AR_ConstCfg`'s own doc (Configs.bsv) for
-// why this exists as its own unit rather than an `AR_LinearCfg` field.
+// `ctr_max`), followed by one standalone Tag_EndToken, then never fires
+// again -- no file, no off-chip read of any kind. `count` is one per loop invocation per Select
+// control context (see `AR_ConstCfg`'s doc in Configs.bsv); emitting only
+// once starved every context after the first, wedging any multi-invocation
+// or multi-subtile-state Scan whose ctr came from a compiler Literal.
 interface AR_Const;
     interface SendCommit#(Maybe#(ChannelMessageBits)) send_data;
     method Action set_new_config(Maybe#(ReconfigurableIOUnitConfig) new_config, StreamID sid);
@@ -496,18 +498,22 @@ module mkAR_Const#(
     Wire#(Maybe#(ChannelMessage)) output_message <- mkDWire(tagged Invalid);
 
     Reg#(Tile) literal_value <- mkReg(0);
-    Reg#(Bool) sent <- mkReg(False);
-    Reg#(Bool) et_pending <- mkReg(False);
+    Reg#(UInt#(16)) sent_count <- mkReg(0);
+    Reg#(UInt#(16)) total_count <- mkReg(1);
     Reg#(GlobalPortID) id <- mkRegU;
 
-    rule emit_once (configured == CONFIGURED && !sent && !et_pending);
+    rule emit (configured == CONFIGURED && sent_count < total_count);
         output_message <= tagged Valid ChannelMessage {
             body: tagged Tag_Data tuple3(tagged Tag_Tile literal_value, 0, 0),
             id: id
         };
     endrule
 
-    rule emit_end_token (configured == CONFIGURED && sent && et_pending);
+    // One standalone end token after the whole burst (not one per copy): the
+    // burst is a single stream of `count` tiles. Guarded on the owed-end-token
+    // flag itself, mirroring mkCounter's own emit_end_token.
+    rule emit_end_token (configured == CONFIGURED && sent_count >= total_count
+                         && rg_outputs_end_token_acked[0] == False);
         output_message <= tagged Valid ChannelMessage {
             body: tagged Tag_EndToken,
             id: id
@@ -519,14 +525,10 @@ module mkAR_Const#(
         endmethod
 
         method Action ack();
-            if (maybe_channel_inner_stream_end(output_message)) begin 
-                sent <= True;
-                et_pending <= False;
+            if (maybe_channel_inner_stream_end(output_message)) begin
                 rg_outputs_end_token_acked[1] <= True;
-            end 
-            else begin 
-                sent <= True;
-                et_pending <= True;
+            end else begin
+                sent_count <= sent_count + 1;
             end
         endmethod
     endinterface
@@ -535,8 +537,8 @@ module mkAR_Const#(
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_AR_Const .x) begin
             literal_value <= x.value;
             id <= GlobalPortID { sid: sid, pid: x.output_idx };
-            sent <= False;
-            et_pending <= False;
+            sent_count <= 0;
+            total_count <= (x.count == 0) ? 1 : x.count;
             configured <= CONFIGURED;
             rg_outputs_end_token_acked[0] <= False;
         end else begin
@@ -1184,6 +1186,11 @@ module mkAR_Random#(
 
     Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
     PulseWire dequeue_addr <- mkPulseWire;
+    // Separate dequeue pulse for the End token, OR'd into accept() below.
+    // Sharing dequeue_addr with `compute` would make the two rules conflict,
+    // and since handle_end_token's predicate is a strict subset of compute's,
+    // compute would win every time and the End would never be consumed.
+    PulseWire addr_end_dequeue <- mkPulseWire;
 
     Wire#(ChannelMessage) addr_in <- mkWire;
     Wire#(Maybe#(ChannelMessage)) data_out <- mkDWire(tagged Invalid);
@@ -1284,7 +1291,7 @@ module mkAR_Random#(
     rule handle_end_token (configured == CONFIGURED && opened && metaReady && !haveReq[0] && !rg_pending_end_token && !reconfiguring
                            &&& addr_in.body matches tagged Tag_EndToken);
         rg_pending_end_token <= True;
-        dequeue_addr.send();
+        addr_end_dequeue.send();
     endrule
 
     rule emit_end_token (configured == CONFIGURED && rg_pending_end_token && !reconfiguring);
@@ -1313,7 +1320,7 @@ module mkAR_Random#(
             addr_in <= unpack(msg_bits);
         endmethod
         method Bool accept();
-            return dequeue_addr;
+            return dequeue_addr || addr_end_dequeue;
         endmethod
     endinterface
 
@@ -1383,6 +1390,13 @@ module mkAW_Linear#(
 
     Wire#(ChannelMessage) data_in <- mkWire;   
     PulseWire input_used <- mkPulseWire;
+    // Separate dequeue pulse for the End token, OR'd into accept() below.
+    // Sharing input_used with `compute` would make the two rules conflict, and
+    // compute wins; that is survivable only while `doneWriting` is guaranteed
+    // to gate compute off exactly when the End arrives. If the stream ever ends
+    // short of tensor_shape's tile count, compute stays enabled and the End
+    // would never be consumed.
+    PulseWire data_end_dequeue <- mkPulseWire;
 
     PulseWire reconfiguring <- mkPulseWire;
     Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
@@ -1477,12 +1491,11 @@ module mkAW_Linear#(
 
     endrule
 
-    rule handle_end_token (configured == CONFIGURED && !reconfiguring);
-        if (data_in.body matches tagged Tag_EndToken) begin
-            rg_outputs_end_token_acked[1] <= True;
-            `DEBUG_RECONFIGURABLEIOUNIT_DISPLAY(("[%0t] AW_Linear ET_ACK: end token received!", $time));
-            input_used.send();
-        end
+    rule handle_end_token (configured == CONFIGURED && !reconfiguring
+                           &&& data_in.body matches tagged Tag_EndToken);
+        rg_outputs_end_token_acked[1] <= True;
+        `DEBUG_RECONFIGURABLEIOUNIT_DISPLAY(("[%0t] AW_Linear ET_ACK: end token received!", $time));
+        data_end_dequeue.send();
     endrule
 
     interface RecvCommit recv_data;
@@ -1490,7 +1503,7 @@ module mkAW_Linear#(
             data_in <= unpack(msg_bits);
         endmethod
         method Bool accept();
-            return input_used;
+            return input_used || data_end_dequeue;
         endmethod
     endinterface 
 
@@ -1546,13 +1559,23 @@ module mkAW_Random#(
     Wire#(ChannelMessage) addr_in <- mkWire;
     PulseWire data_in_used <- mkPulseWire;
     PulseWire addr_in_used <- mkPulseWire;
+    // Separate dequeue pulses for the End tokens, OR'd into accept() below.
+    // Reusing data_in_used/addr_in_used here would make the End rules call the
+    // same Action method as `run` and so conflict with it, letting bsc drop
+    // them whenever `run` is also enabled.
+    PulseWire data_end_dequeue <- mkPulseWire;
+    PulseWire addr_end_dequeue <- mkPulseWire;
 
     Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
     Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, True);
-    // Per-input End latch (0=data, 1=addr): both must be seen before this
-    // unit considers itself done -- a single input's End must not finish
-    // the write early while the other stream is still in flight.
-    Reg#(Vector#(2, Bool)) rg_input_end_recv <- mkReg(replicate(False));
+    // Per-input End latch: both must be seen before this unit considers
+    // itself done -- a single input's End must not finish the write early
+    // while the other stream is still in flight. Kept as two separate
+    // registers rather than a Vector because each is written by its own
+    // rule; sharing one register would make those rules conflict and let
+    // bsc drop one of them.
+    Reg#(Bool) rg_data_ended <- mkReg(False);
+    Reg#(Bool) rg_addr_ended <- mkReg(False);
 
     // --- cfg regs (unchanged API) ---
     Reg#(Vector#(8, UInt#(32)))     tensor_shape  <- mkReg(replicate(0));
@@ -1618,6 +1641,16 @@ module mkAW_Random#(
     endrule
 
     // Combined rule using edit-commit pattern
+    //
+    // KNOWN LIMITATION: the branches below read addr_in and data_in, which are
+    // fed from different input ports. Implicit conditions are not path
+    // sensitive, so this rule carries both "written this cycle" conditions and
+    // only fires when both ports hold a message on the same cycle -- even
+    // though the !haveAddr/haveAddr split is written to alternate between them.
+    // It therefore stalls whenever one stream runs dry ahead of the other.
+    // Splitting it into a latch-address rule and a consume-data rule (as
+    // mkKvCacheWrite does) would fix it; left alone here because mkAW_Random is
+    // not reachable from any generated config and has no working test.
     rule run (configured == CONFIGURED && opened && metaReady && !doneWriting && !reconfiguring);
         // Latch next logical address if we don't have one
         if (!haveAddr) begin
@@ -1682,23 +1715,28 @@ module mkAW_Random#(
         end
     endrule
 
-    rule handle_end_token (configured == CONFIGURED && !reconfiguring);
-        Vector#(2, Bool) next_recv = rg_input_end_recv;
-        if (data_in.body matches tagged Tag_EndToken) begin
-            next_recv[0] = True;
-            data_in_used.send();
-        end
-        if (addr_in.body matches tagged Tag_EndToken) begin
-            next_recv[1] = True;
-            addr_in_used.send();
-        end
-        rg_input_end_recv <= next_recv;
-        // Only signal done once BOTH the data and address streams have
-        // delivered their End -- a single input ending must not finish the
-        // write while the other stream is still in flight.
-        if (next_recv[0] && next_recv[1]) begin
-            rg_outputs_end_token_acked[1] <= True;
-        end
+    // The two Ends are latched by separate rules, each with its tag test in
+    // the predicate. data_in and addr_in are fed from different input ports,
+    // so a single rule reading both wires would carry both "written this
+    // cycle" implicit conditions and could only fire when both ports present
+    // a message on the same cycle. Whichever stream ended first would then
+    // strand the other's End forever: its port goes empty, the combined rule
+    // never becomes enabled again, and the unit never reports done.
+    rule handle_data_end_token (configured == CONFIGURED && !reconfiguring
+                                &&& data_in.body matches tagged Tag_EndToken);
+        rg_data_ended <= True;
+        data_end_dequeue.send();
+    endrule
+
+    rule handle_addr_end_token (configured == CONFIGURED && !reconfiguring
+                                &&& addr_in.body matches tagged Tag_EndToken);
+        rg_addr_ended <= True;
+        addr_end_dequeue.send();
+    endrule
+
+    // Only signal done once BOTH streams have delivered their End.
+    rule check_fully_ended (rg_data_ended && rg_addr_ended && !reconfiguring);
+        rg_outputs_end_token_acked[1] <= True;
     endrule
 
     interface RecvCommit recv_data;
@@ -1706,7 +1744,7 @@ module mkAW_Random#(
             data_in <= unpack(msg_bits);
         endmethod
         method Bool accept();
-            return data_in_used;
+            return data_in_used || data_end_dequeue;
         endmethod
     endinterface
 
@@ -1715,7 +1753,7 @@ module mkAW_Random#(
             addr_in <= unpack(msg_bits);
         endmethod
         method Bool accept();
-            return addr_in_used;
+            return addr_in_used || addr_end_dequeue;
         endmethod
     endinterface
 
@@ -1740,7 +1778,8 @@ module mkAW_Random#(
             haveAddr <= False;
             configured <= CONFIGURED;
             rg_outputs_end_token_acked[0] <= False;
-            rg_input_end_recv <= replicate(False);
+            rg_data_ended <= False;
+            rg_addr_ended <= False;
         end else begin
             metaReady <= False;
             seen <= 0;
@@ -1748,7 +1787,8 @@ module mkAW_Random#(
             haveAddr <= False;
             configured <= NOT_SELECTED;
             rg_outputs_end_token_acked[0] <= True;
-            rg_input_end_recv <= replicate(False);
+            rg_data_ended <= False;
+            rg_addr_ended <= False;
         end
     endmethod
 
@@ -2348,7 +2388,36 @@ Bit#(4) id
         Bool wr_bp = (rg_selected == AW_Linear_Selected || rg_selected == AW_Random_Selected)
                      && !isValid(demuxed_inputs[0]);
         rg_wr_backpressured <= wr_bp;
+
+`ifndef SYNTHESIS
+        if (demuxed_inputs[0] matches tagged Valid .dv &&& dv.body matches tagged Tag_EndToken)
+            $display("ETTRACE IOU_DEMUX0 unit=%0d EndToken visible, grant=%0d",
+                id, pack(oc_wr_grant));
+`endif
     endrule
+
+`ifndef SYNTHESIS
+    // Locating where a trailing end token stops before reaching a configured
+    // AW_Linear. Split in two: reading inputs[0].first imposes a notEmpty
+    // implicit condition on its whole rule, which would hide the empty case.
+    Reg#(Bit#(32)) dbg_et_ctr <- mkReg(0);
+    rule dbg_aw_et_flags (rg_selected == AW_Linear_Selected
+                          && !aw_linear.all_outputs_end_token_dequeued());
+        dbg_et_ctr <= dbg_et_ctr + 1;
+        if (dbg_et_ctr[7:0] == 0)
+            $display("ETTRACE AW_STUCK unit=%0d in0_ne=%0d grant=%0d wr_bp=%0d sel0_valid=%0d",
+                id, pack(inputs[0].notEmpty), pack(oc_wr_grant),
+                pack(rg_wr_backpressured), pack(isValid(input_selector[0])));
+    endrule
+
+    rule dbg_aw_et_head (rg_selected == AW_Linear_Selected
+                         && !aw_linear.all_outputs_end_token_dequeued()
+                         && inputs[0].notEmpty
+                         && dbg_et_ctr[7:0] == 0);
+        ChannelMessage head = unpack(inputs[0].first);
+        $display("ETTRACE AW_STUCK_HEAD unit=%0d ", id, fshow(head));
+    endrule
+`endif
 
     function findOutput(Integer i);
         Maybe#(Tuple2#(ChannelMessageBits, Action)) r = tagged Invalid;
