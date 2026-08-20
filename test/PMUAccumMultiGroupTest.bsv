@@ -61,12 +61,14 @@ module mkPMUAccumMultiGroupTest(Empty);
     Tile tile_accum = scalar_to_tile(unpack(16'h4000));  // 2.0
     Tile expected_sum = scalar_to_tile(unpack(16'h40E0)); // 1.0 + 2.0*3 = 7.0
 
-    function ChannelMessage make_tile_msg(Tile t, StopToken st, EndToken et);
+    function ChannelMessage make_tile_msg(Tile t, StopToken st);
         return ChannelMessage {
-            body: tagged Tag_Data tuple4(tagged Tag_Tile t, st, et, 0),
+            body: tagged Tag_Data tuple3(tagged Tag_Tile t, st, 0),
             id: gid
         };
     endfunction
+
+    ChannelMessage end_msg = ChannelMessage { body: tagged Tag_EndToken, id: gid };
 
     FIFOF#(ChannelMessageBits) loop_buf <- mkFIFOF;
 
@@ -81,38 +83,49 @@ module mkPMUAccumMultiGroupTest(Empty);
         loop_buf.deq;
         ChannelMessage m = unpack(raw);
         if (m.body matches tagged Tag_Data .inner_tuple) begin
-            let {inner_data, st, end_tok, t_st} = inner_tuple;
+            let {inner_data, st, t_st} = inner_tuple;
             if (inner_data matches tagged Tag_Ref .r) begin
                 Ref_Inner ref_val = tpl_1(r);
                 ChannelMessage out_m = m;
-                out_m.body = tagged Tag_Data tuple4(tagged Tag_Ref tuple2(ref_val, True), st, end_tok, t_st);
+                out_m.body = tagged Tag_Data tuple3(tagged Tag_Ref tuple2(ref_val, True), st, t_st);
                 in_fifos[1].enq(pack(out_m));
                 $display("[cycle %0d] TOKEN LOOP: ref back with dealloc, st=%0d", cycle_ctr, st);
             end
+        end else if (channel_message_inner_stream_end(m)) begin
+            // Forward the token stream's end so the read side emits its own
+            // marker on the data output.
+            in_fifos[1].enq(raw);
+            $display("[cycle %0d] TOKEN LOOP: end marker forwarded", cycle_ctr);
         end
     endrule
 
     Reg#(UInt#(32)) match_count <- mkReg(0);
     Reg#(UInt#(32)) st1_count <- mkReg(0);
     Reg#(UInt#(32)) st2_count <- mkReg(0);
-    Reg#(UInt#(32)) et_count <- mkReg(0);
+    Reg#(Bool) saw_end <- mkReg(False);
+    Reg#(UInt#(32)) end_after_tile_count <- mkReg(0);
 
     rule drain_data_out (out_fifos[1].notEmpty);
         let raw = out_fifos[1].first;
         out_fifos[1].deq;
         ChannelMessage m = unpack(raw);
-        drain_count <= drain_count + 1;
-        if (m.body matches tagged Tag_Data {.inner_data, .st, .end_tok, .*}) begin
+        // Tiles only: the end marker is its own message on this port now.
+        if (m.body matches tagged Tag_Data {.inner_data, .st, .*}) begin
             if (inner_data matches tagged Tag_Tile .t) begin
-                $display("[cycle %0d] DATA OUT #%0d: st=%0d et=%0d tile=%h", cycle_ctr, drain_count, st, end_tok, t);
+                drain_count <= drain_count + 1;
+                $display("[cycle %0d] DATA OUT #%0d: st=%0d tile=%h", cycle_ctr, drain_count, st, t);
                 if (t == expected_sum) begin
                     match_count <= match_count + 1;
                 end else
                     $display("  MISMATCH: expected %h got %h", expected_sum, t);
                 if (st == 1) st1_count <= st1_count + 1;
                 if (st == 2) st2_count <= st2_count + 1;
-                if (end_tok == 1) et_count <= et_count + 1;
             end
+        end else if (channel_message_inner_stream_end(m)) begin
+            saw_end <= True;
+            end_after_tile_count <= drain_count;
+            $display("[cycle %0d] DATA OUT: standalone end token after %0d tiles",
+                     cycle_ctr, drain_count);
         end
     endrule
 
@@ -142,17 +155,23 @@ module mkPMUAccumMultiGroupTest(Empty);
                     StopToken st = !last_inner ? 0
                                    : (!last_mid ? 1
                                       : (!last_outer ? 2 : 3));
-                    EndToken et = (last_inner && last_mid && last_outer) ? 1 : 0;
-                    in_fifos[0].enq(pack(make_tile_msg(v, st, et)));
-                    $display("[cycle %0d] IN o=%0d m=%0d i=%0d val=%h st=%0d et=%0d",
-                             cycle_ctr, o_idx, m_idx, i_idx, v, st, et);
+                    in_fifos[0].enq(pack(make_tile_msg(v, st)));
+                    $display("[cycle %0d] IN o=%0d m=%0d i=%0d val=%h st=%0d",
+                             cycle_ctr, o_idx, m_idx, i_idx, v, st);
                 endaction
             endseq
         endseq
 
+        action
+            in_fifos[0].enq(pack(end_msg));
+            $display("[cycle %0d] Sent standalone end token", cycle_ctr);
+        endaction
+
         $display("[cycle %0d] All 64 input tiles sent. Waiting for output...", cycle_ctr);
 
         while (drain_count < 16 && cycle_ctr < 5000)
+            noAction;
+        while (!saw_end && cycle_ctr < 5000)
             noAction;
 
         $display("\n===== RESULTS =====");
@@ -160,8 +179,10 @@ module mkPMUAccumMultiGroupTest(Empty);
         $display("Matching (7.0) tiles: %0d (expected 16)", match_count);
         $display("st==1 count: %0d (expected 3 -- 3 non-final outer groups, each drains to output st=2-1=1)", st1_count);
         $display("st==2 count: %0d (expected 1 -- final outer group drains to output st=3-1=2)", st2_count);
-        $display("et==1 count: %0d (expected 1)", et_count);
-        if (drain_count == 16 && match_count == 16 && st1_count == 3 && st2_count == 1 && et_count == 1)
+        $display("End marker seen: %0d after %0d tiles (expected 1 after 16)",
+                 saw_end, end_after_tile_count);
+        if (drain_count == 16 && match_count == 16 && st1_count == 3 && st2_count == 1
+            && saw_end && end_after_tile_count == 16)
             $display("PASSED");
         else
             $display("FAILED");

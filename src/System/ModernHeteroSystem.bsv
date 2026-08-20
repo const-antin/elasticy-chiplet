@@ -427,37 +427,69 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
         end
     end
 
-    // IC activity probes: sample one port per unit type for deadlock detection.
-    // Activity = the port's observable state CHANGED since the last cycle, not
-    // mere flit presence: a flit parked at a blocked egress port (GH #2's
-    // stuck MMU-bound data) presents the same value forever and would read as
-    // permanently "active", defeating the watchdog.
-    Reg#(Maybe#(ChannelMessageBits)) rg_prev_probe_io  <- mkReg(tagged Invalid);
-    Reg#(Maybe#(ChannelMessageBits)) rg_prev_probe_pmu <- mkReg(tagged Invalid);
-    Reg#(Maybe#(ChannelMessageBits)) rg_prev_probe_mmu <- mkReg(tagged Invalid);
-    Reg#(Maybe#(ChannelMessageBits)) rg_prev_probe_cu  <- mkReg(tagged Invalid);
+    // IC activity probes for deadlock detection: activity = a port's observable
+    // state CHANGED since the last cycle, not mere flit presence (a flit parked
+    // at a blocked egress port -- GH #2's stuck MMU-bound data -- presents the
+    // same value forever and would read as permanently "active", defeating the
+    // watchdog). Every unit/port of every type is covered, not just index 0:
+    // sampling only unit-index-0 previously let a placement that simply never
+    // routes any live stream through that one tile go dark to the watchdog for
+    // its whole steady-state run, even while the rest of the fabric was
+    // genuinely still making progress (the tc=1024 false "DEADLOCK DETECTED").
+    Vector#(NUM_IO,  Vector#(NUM_PORTS, Reg#(Maybe#(ChannelMessageBits)))) rg_prev_probe_io  <- replicateM(replicateM(mkReg(tagged Invalid)));
+    Vector#(NUM_PMU, Vector#(NUM_PORTS, Reg#(Maybe#(ChannelMessageBits)))) rg_prev_probe_pmu <- replicateM(replicateM(mkReg(tagged Invalid)));
+    Vector#(NUM_MMU, Vector#(NUM_PORTS, Reg#(Maybe#(ChannelMessageBits)))) rg_prev_probe_mmu <- replicateM(replicateM(mkReg(tagged Invalid)));
+    Vector#(NUM_CU,  Vector#(NUM_PORTS, Reg#(Maybe#(ChannelMessageBits)))) rg_prev_probe_cu  <- replicateM(replicateM(mkReg(tagged Invalid)));
     rule detect_io_egress;
-        let cur = vc_interconnect.get_maybe[io_y(0)][io_x(0)][0].dataout();
-        rg_prev_probe_io <= cur;
-        if (cur != rg_prev_probe_io)
+        Bool changed = False;
+        for (Integer i = 0; i < fromInteger(valueOf(NUM_IO)); i = i + 1) begin
+            for (Integer p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
+                let cur = vc_interconnect.get_maybe[io_y(fromInteger(i))][io_x(fromInteger(i))][p].dataout();
+                rg_prev_probe_io[i][p] <= cur;
+                if (cur != rg_prev_probe_io[i][p])
+                    changed = True;
+            end
+        end
+        if (changed)
             rg_act_egress_io <= True;
     endrule
     rule detect_pmu_egress;
-        let cur = vc_interconnect.get_maybe[pmu_gy(0)][pmu_gx(0)][0].dataout();
-        rg_prev_probe_pmu <= cur;
-        if (cur != rg_prev_probe_pmu)
+        Bool changed = False;
+        for (Integer i = 0; i < fromInteger(valueOf(NUM_PMU)); i = i + 1) begin
+            for (Integer p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
+                let cur = vc_interconnect.get_maybe[pmu_gy(fromInteger(i))][pmu_gx(fromInteger(i))][p].dataout();
+                rg_prev_probe_pmu[i][p] <= cur;
+                if (cur != rg_prev_probe_pmu[i][p])
+                    changed = True;
+            end
+        end
+        if (changed)
             rg_act_egress_pmu <= True;
     endrule
     rule detect_mmu_egress;
-        let cur = vc_interconnect.get_maybe[mmu_y(0)][mmu_x(0)][0].dataout();
-        rg_prev_probe_mmu <= cur;
-        if (cur != rg_prev_probe_mmu)
+        Bool changed = False;
+        for (Integer i = 0; i < fromInteger(valueOf(NUM_MMU)); i = i + 1) begin
+            for (Integer p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
+                let cur = vc_interconnect.get_maybe[mmu_y(fromInteger(i))][mmu_x(fromInteger(i))][p].dataout();
+                rg_prev_probe_mmu[i][p] <= cur;
+                if (cur != rg_prev_probe_mmu[i][p])
+                    changed = True;
+            end
+        end
+        if (changed)
             rg_act_egress_mmu <= True;
     endrule
     rule detect_cu_egress;
-        let cur = vc_interconnect.get_maybe[cu_y(0)][cu_x(0)][0].dataout();
-        rg_prev_probe_cu <= cur;
-        if (cur != rg_prev_probe_cu)
+        Bool changed = False;
+        for (Integer i = 0; i < fromInteger(valueOf(NUM_CU)); i = i + 1) begin
+            for (Integer p = 0; p < fromInteger(valueOf(NUM_PORTS)); p = p + 1) begin
+                let cur = vc_interconnect.get_maybe[cu_y(fromInteger(i))][cu_x(fromInteger(i))][p].dataout();
+                rg_prev_probe_cu[i][p] <= cur;
+                if (cur != rg_prev_probe_cu[i][p])
+                    changed = True;
+            end
+        end
+        if (changed)
             rg_act_egress_cu <= True;
     endrule
 
@@ -658,15 +690,15 @@ module mkModernHeteroSystemTest (Empty);
         else
             rg_idle_cycles <= rg_idle_cycles + 1;
 
-        // if (rg_idle_cycles >= deadlock_threshold) begin
-        //     $display("DEADLOCK DETECTED at cycle %0d: %0d consecutive cycles with no interconnect activity",
-        //              rg_cycle, rg_idle_cycles);
-        //     $display("  sched_io.is_finished:      %b", sys.sched_io.is_finished);
-        //     $display("  sched_compute.is_finished:  %b", sys.sched_compute.is_finished);
-        //     $display("  sched_matmul.is_finished:   %b", sys.sched_matmul.is_finished);
-        //     $display("  sched_pmu.is_finished:      %b", sys.sched_pmu.is_finished);
-        //     $finish(1);
-        // end
+        if (rg_idle_cycles >= deadlock_threshold) begin
+            $display("DEADLOCK DETECTED at cycle %0d: %0d consecutive cycles with no interconnect activity",
+                     rg_cycle, rg_idle_cycles);
+            $display("  sched_io.is_finished:      %b", sys.sched_io.is_finished);
+            $display("  sched_compute.is_finished:  %b", sys.sched_compute.is_finished);
+            $display("  sched_matmul.is_finished:   %b", sys.sched_matmul.is_finished);
+            $display("  sched_pmu.is_finished:      %b", sys.sched_pmu.is_finished);
+            $finish(1);
+        end
     endrule
 
     mkAutoFSM(seq

@@ -171,45 +171,51 @@ module mkPMUAccumB2LTest(Empty);
     Vector#(16, Tile) logical_tile  = genWith(logical_tile_f);
     Vector#(16, Tile) expected_tile = genWith(expected_tile_f);
 
-    function ChannelMessage make_tile(Tile d, StopToken st, EndToken et);
+    function ChannelMessage make_tile(Tile d, StopToken st);
         return ChannelMessage {
-            body: tagged Tag_Data tuple4(tagged Tag_Tile d, st, et, 0),
+            body: tagged Tag_Data tuple3(tagged Tag_Tile d, st, 0),
             id: gid
         };
     endfunction
+
+    ChannelMessage end_msg = ChannelMessage { body: tagged Tag_EndToken, id: gid };
 
     // Expected B2L output structure for a single 4x4 matrix.
     function StopToken expected_st(UInt#(32) i);
         UInt#(32) col = i % 4;
         return (i == 15) ? 2 : ((col == 3) ? 1 : 0);
     endfunction
-    function EndToken expected_et(UInt#(32) i) = (i == 15) ? 1 : 0;
-
     Reg#(UInt#(32)) tile_count <- mkReg(0);
     Reg#(UInt#(32)) fail_count <- mkReg(0);
+    Reg#(Bool) saw_end <- mkReg(False);
+    Reg#(UInt#(32)) end_after_tile_count <- mkReg(0);
     Reg#(UInt#(32)) gen_idx <- mkReg(0);
     Reg#(Bool) done <- mkReg(False);
 
     rule drain_data (out_fifos[1].notEmpty && !done);
         out_fifos[1].deq;
         ChannelMessage cm = unpack(out_fifos[1].first);
-        if (cm.body matches tagged Tag_Data {.d, .st, .et, .*}
+        if (cm.body matches tagged Tag_Data {.d, .st, .*}
             &&& d matches tagged Tag_Tile .tile_data) begin
             Tile exp_d = expected_tile[tile_count];
             StopToken exp_st = expected_st(tile_count);
-            EndToken  exp_et = expected_et(tile_count);
             Bool d_bad  = (tile_data != exp_d);
             Bool st_bad = (st != exp_st);
-            Bool et_bad = (et != exp_et);
 
-            $display("[cc %0d] OUT[%0d]: data=%h st=%0d et=%0d  (expect data=%h st=%0d et=%0d)%s%s%s",
-                     cycle_ctr, tile_count, tile_data, st, et, exp_d, exp_st, exp_et,
+            $display("[cc %0d] OUT[%0d]: data=%h st=%0d  (expect data=%h st=%0d)%s%s",
+                     cycle_ctr, tile_count, tile_data, st, exp_d, exp_st,
                      d_bad  ? " DATA_MISMATCH" : "",
-                     st_bad ? " ST_MISMATCH"   : "",
-                     et_bad ? " ET_MISMATCH"   : "");
+                     st_bad ? " ST_MISMATCH"   : "");
 
-            if (d_bad || st_bad || et_bad) fail_count <= fail_count + 1;
+            if (d_bad || st_bad) fail_count <= fail_count + 1;
             tile_count <= tile_count + 1;
+        end else if (channel_message_inner_stream_end(cm)) begin
+            // The stream end is its own message now, so its placement is checked
+            // by end_after_tile_count rather than by a per-tile field.
+            saw_end <= True;
+            end_after_tile_count <= tile_count;
+            $display("[cc %0d] OUT: standalone end token after %0d tiles",
+                     cycle_ctr, tile_count);
         end
     endrule
 
@@ -240,30 +246,35 @@ module mkPMUAccumB2LTest(Empty);
         for (gen_idx <= 0; gen_idx < 16; gen_idx <= gen_idx + 1)
             action
                 in_fifos[0].enq(pack(make_tile(logical_tile[blocked_logical_idx(gen_idx)],
-                                               blocked_st(gen_idx), 0)));
+                                               blocked_st(gen_idx))));
             endaction
         $display("[cc %0d] Sent copy 0 (16 tiles, fill)", cycle_ctr);
 
-        // Copy 1 (reduce element 1, last): final tile st=5 (matrix + reduce close), et=1
+        // Copy 1 (reduce element 1, last): final tile st=5 (matrix + reduce close)
         for (gen_idx <= 0; gen_idx < 16; gen_idx <= gen_idx + 1)
             action
                 StopToken st = (gen_idx == 15) ? 5 : blocked_st(gen_idx);
-                EndToken  et = (gen_idx == 15) ? 1 : 0;
-                in_fifos[0].enq(pack(make_tile(logical_tile[blocked_logical_idx(gen_idx)], st, et)));
+                in_fifos[0].enq(pack(make_tile(logical_tile[blocked_logical_idx(gen_idx)], st)));
             endaction
-        $display("[cc %0d] Sent copy 1 (16 tiles, drain, et on last)", cycle_ctr);
+        $display("[cc %0d] Sent copy 1 (16 tiles, drain)", cycle_ctr);
 
-        while (tile_count < 16 && cycle_ctr < 20000) noAction;
+        action in_fifos[0].enq(pack(end_msg)); endaction
+        $display("[cc %0d] Sent standalone end token", cycle_ctr);
+
+        while (!(tile_count >= 16 && saw_end) && cycle_ctr < 20000) noAction;
 
         action
             done <= True;
             $display("\n===== RESULTS =====");
             $display("Tiles received: %0d / 16", tile_count);
             $display("Failures:       %0d", fail_count);
-            if (tile_count >= 16 && fail_count == 0)
+            $display("End token:      saw=%0d after %0d tiles (expect 16)",
+                     saw_end, end_after_tile_count);
+            if (tile_count == 16 && fail_count == 0
+                && saw_end && end_after_tile_count == 16)
                 $display("PASSED");
-            else if (tile_count < 16)
-                $display("FAILED: timeout (got %0d tiles)", tile_count);
+            else if (!saw_end || tile_count < 16)
+                $display("FAILED: timeout (got %0d tiles, saw_end=%0d)", tile_count, saw_end);
             else
                 $display("FAILED: %0d mismatches", fail_count);
         endaction
@@ -339,12 +350,14 @@ module mkPMUAccumB2L_outerTest(Empty);
     Vector#(16, Tile) logical_tile  = genWith(logical_tile_f);
     Vector#(16, Tile) expected_tile = genWith(expected_tile_f);
 
-    function ChannelMessage make_tile(Tile d, StopToken st, EndToken et);
+    function ChannelMessage make_tile(Tile d, StopToken st);
         return ChannelMessage {
-            body: tagged Tag_Data tuple4(tagged Tag_Tile d, st, et, 0),
+            body: tagged Tag_Data tuple3(tagged Tag_Tile d, st, 0),
             id: gid
         };
     endfunction
+
+    ChannelMessage end_msg = ChannelMessage { body: tagged Tag_EndToken, id: gid };
 
     // 32 outputs: two reduced matrices. Within each, pure B2L (st=1 row end).
     // Matrix 0 closes at st=2 (interior reduce group); matrix 1 closes at st=3
@@ -355,33 +368,37 @@ module mkPMUAccumB2L_outerTest(Empty);
         StopToken matrix_close = (j >= 16) ? 3 : 2;
         return (i == 15) ? matrix_close : ((col == 3) ? 1 : 0);
     endfunction
-    function EndToken expected_et(UInt#(32) j) = (j == 31) ? 1 : 0;
-
     Reg#(UInt#(32)) tile_count <- mkReg(0);
     Reg#(UInt#(32)) fail_count <- mkReg(0);
+    Reg#(Bool) saw_end <- mkReg(False);
+    Reg#(UInt#(32)) end_after_tile_count <- mkReg(0);
     Reg#(UInt#(32)) gen_idx <- mkReg(0);
     Reg#(Bool) done <- mkReg(False);
 
     rule drain_data (out_fifos[1].notEmpty && !done);
         out_fifos[1].deq;
         ChannelMessage cm = unpack(out_fifos[1].first);
-        if (cm.body matches tagged Tag_Data {.d, .st, .et, .*}
+        if (cm.body matches tagged Tag_Data {.d, .st, .*}
             &&& d matches tagged Tag_Tile .tile_data) begin
             Tile exp_d = expected_tile[tile_count % 16];
             StopToken exp_st = expected_st(tile_count);
-            EndToken  exp_et = expected_et(tile_count);
             Bool d_bad  = (tile_data != exp_d);
             Bool st_bad = (st != exp_st);
-            Bool et_bad = (et != exp_et);
 
-            $display("[cc %0d] OUT[%0d]: data=%h st=%0d et=%0d  (expect data=%h st=%0d et=%0d)%s%s%s",
-                     cycle_ctr, tile_count, tile_data, st, et, exp_d, exp_st, exp_et,
+            $display("[cc %0d] OUT[%0d]: data=%h st=%0d  (expect data=%h st=%0d)%s%s",
+                     cycle_ctr, tile_count, tile_data, st, exp_d, exp_st,
                      d_bad  ? " DATA_MISMATCH" : "",
-                     st_bad ? " ST_MISMATCH"   : "",
-                     et_bad ? " ET_MISMATCH"   : "");
+                     st_bad ? " ST_MISMATCH"   : "");
 
-            if (d_bad || st_bad || et_bad) fail_count <= fail_count + 1;
+            if (d_bad || st_bad) fail_count <= fail_count + 1;
             tile_count <= tile_count + 1;
+        end else if (channel_message_inner_stream_end(cm)) begin
+            // The stream end is its own message now, so its placement is checked
+            // by end_after_tile_count rather than by a per-tile field.
+            saw_end <= True;
+            end_after_tile_count <= tile_count;
+            $display("[cc %0d] OUT: standalone end token after %0d tiles",
+                     cycle_ctr, tile_count);
         end
     endrule
 
@@ -400,15 +417,14 @@ module mkPMUAccumB2L_outerTest(Empty);
     rule drain_noc (nb_out.notEmpty); nb_out.deq; endrule
 
     // Send one 16-tile copy in blocked order. matrix_st overrides the final
-    // tile's stop token (the per-copy / reduce / outer terminator); last_et
-    // sets the stream end token on the final tile.
-    function Stmt send_copy(StopToken matrix_st, EndToken last_et) =
+    // tile's stop token (the per-copy / reduce / outer terminator). The stream
+    // end is a separate message, sent once after the last copy.
+    function Stmt send_copy(StopToken matrix_st) =
         seq
             for (gen_idx <= 0; gen_idx < 16; gen_idx <= gen_idx + 1)
                 action
                     StopToken st = (gen_idx == 15) ? matrix_st : blocked_st(gen_idx);
-                    EndToken  et = (gen_idx == 15) ? last_et : 0;
-                    in_fifos[0].enq(pack(make_tile(logical_tile[blocked_logical_idx(gen_idx)], st, et)));
+                    in_fifos[0].enq(pack(make_tile(logical_tile[blocked_logical_idx(gen_idx)], st)));
                 endaction
         endseq;
 
@@ -422,26 +438,31 @@ module mkPMUAccumB2L_outerTest(Empty);
         $display("[cc %0d] Configured (rank=2, accum_rank=5, outer level at st=6)", cycle_ctr);
 
         // Reduce group 0: copy 0 (matrix close st=4, fill) + copy 1 (st=5 reduce)
-        send_copy(4, 0);
-        send_copy(5, 0);
+        send_copy(4);
+        send_copy(5);
         $display("[cc %0d] Sent reduce group 0 (closes at st=5 -> matrix st=2)", cycle_ctr);
 
-        // Reduce group 1: copy 2 (st=4 fill) + copy 3 (st=6 reduce + outer, et=1)
-        send_copy(4, 0);
-        send_copy(6, 1);
-        $display("[cc %0d] Sent reduce group 1 (closes at st=6 outer -> matrix st=3, et=1)", cycle_ctr);
+        // Reduce group 1: copy 2 (st=4 fill) + copy 3 (st=6 reduce + outer)
+        send_copy(4);
+        send_copy(6);
+        $display("[cc %0d] Sent reduce group 1 (closes at st=6 outer -> matrix st=3)", cycle_ctr);
 
-        while (tile_count < 32 && cycle_ctr < 20000) noAction;
+        action in_fifos[0].enq(pack(end_msg)); endaction
+
+        while (!(tile_count >= 32 && saw_end) && cycle_ctr < 20000) noAction;
 
         action
             done <= True;
             $display("\n===== RESULTS =====");
             $display("Tiles received: %0d / 32", tile_count);
             $display("Failures:       %0d", fail_count);
-            if (tile_count >= 32 && fail_count == 0)
+            $display("End token:      saw=%0d after %0d tiles (expect 32)",
+                     saw_end, end_after_tile_count);
+            if (tile_count == 32 && fail_count == 0
+                && saw_end && end_after_tile_count == 32)
                 $display("PASSED");
-            else if (tile_count < 32)
-                $display("FAILED: timeout (got %0d tiles)", tile_count);
+            else if (!saw_end || tile_count < 32)
+                $display("FAILED: timeout (got %0d tiles, saw_end=%0d)", tile_count, saw_end);
             else
                 $display("FAILED: %0d mismatches", fail_count);
         endaction
@@ -518,12 +539,14 @@ module mkPMUAccumB2L_throttledTest(Empty);
     Vector#(16, Tile) logical_tile  = genWith(logical_tile_f);
     Vector#(48, Tile) expected_tile = genWith(expected_tile_f);
 
-    function ChannelMessage make_tile(Tile d, StopToken st, EndToken et);
+    function ChannelMessage make_tile(Tile d, StopToken st);
         return ChannelMessage {
-            body: tagged Tag_Data tuple4(tagged Tag_Tile d, st, et, 0),
+            body: tagged Tag_Data tuple3(tagged Tag_Tile d, st, 0),
             id: gid
         };
     endfunction
+
+    ChannelMessage end_msg = ChannelMessage { body: tagged Tag_EndToken, id: gid };
 
     // 48 outputs (3 matrices). Within each: st=1 at row end. Matrix close: st=2
     // for the first two reduce groups, st=3 for the last (outer level survives).
@@ -533,10 +556,10 @@ module mkPMUAccumB2L_throttledTest(Empty);
         StopToken matrix_close = (j >= 32) ? 3 : 2;
         return (i == 15) ? matrix_close : ((col == 3) ? 1 : 0);
     endfunction
-    function EndToken thr_expected_et(UInt#(32) j) = (j == 47) ? 1 : 0;
-
     Reg#(UInt#(32)) tile_count <- mkReg(0);
     Reg#(UInt#(32)) fail_count <- mkReg(0);
+    Reg#(Bool) saw_end <- mkReg(False);
+    Reg#(UInt#(32)) end_after_tile_count <- mkReg(0);
     Reg#(UInt#(32)) gen_idx <- mkReg(0);
     Reg#(Bool) done <- mkReg(False);
 
@@ -545,23 +568,27 @@ module mkPMUAccumB2L_throttledTest(Empty);
     rule drain_data (out_fifos[1].notEmpty && !done && (cycle_ctr % 8 == 0));
         out_fifos[1].deq;
         ChannelMessage cm = unpack(out_fifos[1].first);
-        if (cm.body matches tagged Tag_Data {.d, .st, .et, .*}
+        if (cm.body matches tagged Tag_Data {.d, .st, .*}
             &&& d matches tagged Tag_Tile .tile_data) begin
             Tile exp_d = expected_tile[tile_count % 16];
             StopToken exp_st = thr_expected_st(tile_count);
-            EndToken  exp_et = thr_expected_et(tile_count);
             Bool d_bad  = (tile_data != exp_d);
             Bool st_bad = (st != exp_st);
-            Bool et_bad = (et != exp_et);
 
-            $display("[cc %0d] OUT[%0d]: data=%h st=%0d et=%0d  (expect data=%h st=%0d et=%0d)%s%s%s",
-                     cycle_ctr, tile_count, tile_data, st, et, exp_d, exp_st, exp_et,
+            $display("[cc %0d] OUT[%0d]: data=%h st=%0d  (expect data=%h st=%0d)%s%s",
+                     cycle_ctr, tile_count, tile_data, st, exp_d, exp_st,
                      d_bad  ? " DATA_MISMATCH" : "",
-                     st_bad ? " ST_MISMATCH"   : "",
-                     et_bad ? " ET_MISMATCH"   : "");
+                     st_bad ? " ST_MISMATCH"   : "");
 
-            if (d_bad || st_bad || et_bad) fail_count <= fail_count + 1;
+            if (d_bad || st_bad) fail_count <= fail_count + 1;
             tile_count <= tile_count + 1;
+        end else if (channel_message_inner_stream_end(cm)) begin
+            // The stream end is its own message now, so its placement is checked
+            // by end_after_tile_count rather than by a per-tile field.
+            saw_end <= True;
+            end_after_tile_count <= tile_count;
+            $display("[cc %0d] OUT: standalone end token after %0d tiles",
+                     cycle_ctr, tile_count);
         end
     endrule
 
@@ -580,14 +607,13 @@ module mkPMUAccumB2L_throttledTest(Empty);
     rule drain_noc (nb_out.notEmpty); nb_out.deq; endrule
 
     // Send one 16-tile copy (n=4 blocked order). matrix_st overrides the final
-    // tile's terminator; last_et sets the stream end token on the final tile.
-    function Stmt send_copy(StopToken matrix_st, EndToken last_et) =
+    // tile's terminator. The stream end is a separate message, sent once at the end.
+    function Stmt send_copy(StopToken matrix_st) =
         seq
             for (gen_idx <= 0; gen_idx < 16; gen_idx <= gen_idx + 1)
                 action
                     StopToken st = (gen_idx == 15) ? matrix_st : blk_n4_st(gen_idx);
-                    EndToken  et = (gen_idx == 15) ? last_et : 0;
-                    in_fifos[0].enq(pack(make_tile(logical_tile[blk_n4_logical_idx(gen_idx)], st, et)));
+                    in_fifos[0].enq(pack(make_tile(logical_tile[blk_n4_logical_idx(gen_idx)], st)));
                 endaction
         endseq;
 
@@ -600,22 +626,27 @@ module mkPMUAccumB2L_throttledTest(Empty);
         endaction
         $display("[cc %0d] Configured (accum_rank=5, B2L n=4 m=2, output throttled 1/8cyc)", cycle_ctr);
 
-        send_copy(4, 0); send_copy(5, 0);   // matrix 0 -> st=2
-        send_copy(4, 0); send_copy(5, 0);   // matrix 1 -> st=2
-        send_copy(4, 0); send_copy(6, 1);   // matrix 2 -> st=3, et=1
+        send_copy(4); send_copy(5);   // matrix 0 -> st=2
+        send_copy(4); send_copy(5);   // matrix 1 -> st=2
+        send_copy(4); send_copy(6);   // matrix 2 -> st=3
         $display("[cc %0d] Sent 3 reduce groups (6 copies)", cycle_ctr);
 
-        while (tile_count < 48 && cycle_ctr < 20000) noAction;
+        action in_fifos[0].enq(pack(end_msg)); endaction
+
+        while (!(tile_count >= 48 && saw_end) && cycle_ctr < 20000) noAction;
 
         action
             done <= True;
             $display("\n===== RESULTS =====");
             $display("Tiles received: %0d / 48", tile_count);
             $display("Failures:       %0d", fail_count);
-            if (tile_count >= 48 && fail_count == 0)
+            $display("End token:      saw=%0d after %0d tiles (expect 48)",
+                     saw_end, end_after_tile_count);
+            if (tile_count == 48 && fail_count == 0
+                && saw_end && end_after_tile_count == 48)
                 $display("PASSED");
-            else if (tile_count < 48)
-                $display("FAILED: timeout (got %0d tiles)", tile_count);
+            else if (!saw_end || tile_count < 48)
+                $display("FAILED: timeout (got %0d tiles, saw_end=%0d)", tile_count, saw_end);
             else
                 $display("FAILED: %0d mismatches", fail_count);
         endaction
@@ -704,12 +735,14 @@ module mkPMUAccumB2L_subblkThrottledTest(Empty);
     Vector#(16, Tile) logical_tile  = genWith(logical_tile_f);
     Vector#(16, Tile) expected_tile = genWith(expected_tile_f);
 
-    function ChannelMessage make_tile(Tile d, StopToken st, EndToken et);
+    function ChannelMessage make_tile(Tile d, StopToken st);
         return ChannelMessage {
-            body: tagged Tag_Data tuple4(tagged Tag_Tile d, st, et, 0),
+            body: tagged Tag_Data tuple3(tagged Tag_Tile d, st, 0),
             id: gid
         };
     endfunction
+
+    ChannelMessage end_msg = ChannelMessage { body: tagged Tag_EndToken, id: gid };
 
     // observed per-sub-block reduce-close (drain-REQ) st pattern.
     function StopToken subblk_drain_st(UInt#(32) s);
@@ -723,6 +756,8 @@ module mkPMUAccumB2L_subblkThrottledTest(Empty);
 
     Reg#(UInt#(32)) tile_count <- mkReg(0);
     Reg#(UInt#(32)) fail_count <- mkReg(0);
+    Reg#(Bool) saw_end <- mkReg(False);
+    Reg#(UInt#(32)) end_after_tile_count <- mkReg(0);
     Reg#(UInt#(32)) sb        <- mkReg(0);
     Reg#(Bool) done <- mkReg(False);
 
@@ -730,20 +765,22 @@ module mkPMUAccumB2L_subblkThrottledTest(Empty);
     rule drain_data (out_fifos[1].notEmpty && !done && (cycle_ctr % 8 == 0));
         out_fifos[1].deq;
         ChannelMessage cm = unpack(out_fifos[1].first);
-        if (cm.body matches tagged Tag_Data {.d, .st, .et, .*}
+        if (cm.body matches tagged Tag_Data {.d, .st, .*}
             &&& d matches tagged Tag_Tile .tile_data) begin
             Tile exp_d = expected_tile[tile_count % 16];
-            EndToken  exp_et = (tile_count == 31) ? 1 : 0;
             Bool d_bad  = (tile_data != exp_d);
-            Bool et_bad = (et != exp_et);
 
-            $display("[cc %0d] OUT[%0d]: data=%h st=%0d et=%0d  (expect data=%h et=%0d)%s%s",
-                     cycle_ctr, tile_count, tile_data, st, et, exp_d, exp_et,
-                     d_bad  ? " DATA_MISMATCH" : "",
-                     et_bad ? " ET_MISMATCH"   : "");
+            $display("[cc %0d] OUT[%0d]: data=%h st=%0d  (expect data=%h)%s",
+                     cycle_ctr, tile_count, tile_data, st, exp_d,
+                     d_bad  ? " DATA_MISMATCH" : "");
 
-            if (d_bad || et_bad) fail_count <= fail_count + 1;
+            if (d_bad) fail_count <= fail_count + 1;
             tile_count <= tile_count + 1;
+        end else if (channel_message_inner_stream_end(cm)) begin
+            saw_end <= True;
+            end_after_tile_count <= tile_count;
+            $display("[cc %0d] OUT: standalone end token after %0d tiles",
+                     cycle_ctr, tile_count);
         end
     endrule
 
@@ -755,16 +792,16 @@ module mkPMUAccumB2L_subblkThrottledTest(Empty);
     // provides this latency.
     FIFOF#(ChannelMessageBits) loop_buf <- mkFIFOF;
     // The parallel accum read is driven by ONE trigger token per matrix, which is
-    // also the only token_out the PMU emits. The stream end token MUST ride on the
-    // final matrix's trigger (token_out) -- the RMU sets rg_ref_end_token_acked off
-    // it and the PMC reports done only when BOTH the data AND ref end tokens are
-    // seen. Watch the token loopback for a ref carrying et=1 and require it for PASS;
-    // without it the full system wedges even though all 32 data tiles arrive.
+    // also the only token_out the PMU emits. The stream's end arrives on this port
+    // as its own Tag_EndToken message once the read side's conduit closes -- the
+    // RMU sets rg_ref_end_token_acked off it and the PMC reports done only when
+    // BOTH the data and ref end tokens are seen. Require it for PASS; without it
+    // the full system wedges even though all 32 data tiles arrive.
     Reg#(Bool) saw_ref_et <- mkReg(False);
     rule loop_capture (out_fifos[2].notEmpty && loop_buf.notFull);
         out_fifos[2].deq;
         ChannelMessage tcm = unpack(out_fifos[2].first);
-        if (tcm.body matches tagged Tag_Data {.*, .*, .tet, .*} &&& tet == 1)
+        if (channel_message_inner_stream_end(tcm))
             saw_ref_et <= True;
         loop_buf.enq(out_fifos[2].first);
     endrule
@@ -783,28 +820,27 @@ module mkPMUAccumB2L_subblkThrottledTest(Empty);
     rule drain_noc (nb_out.notEmpty); nb_out.deq; endrule
 
     // Send one copy (2 tiles) of sub-block s. close_st = stop token on the
-    // sub-block's 2nd tile; is_last marks the very last tile of the stream (et).
-    function Stmt send_subblk_copy(UInt#(32) s, StopToken close_st, Bool is_last) =
+    // sub-block's 2nd tile. The stream end is a separate message, sent once
+    // after the last matrix.
+    function Stmt send_subblk_copy(UInt#(32) s, StopToken close_st) =
         seq
             action
                 in_fifos[0].enq(pack(make_tile(
-                    logical_tile[blk_n4_logical_idx(2*s)], 1, 0)));
+                    logical_tile[blk_n4_logical_idx(2*s)], 1)));
             endaction
             action
                 in_fifos[0].enq(pack(make_tile(
-                    logical_tile[blk_n4_logical_idx(2*s + 1)], close_st,
-                    (is_last ? 1 : 0))));
+                    logical_tile[blk_n4_logical_idx(2*s + 1)], close_st)));
             endaction
         endseq;
 
     // One matrix = 8 sub-blocks, each fill(k0 close=2) then drain(k1 close=pattern).
-    function Stmt send_matrix(Bool last_matrix) =
+    function Stmt send_matrix() =
         seq
             for (sb <= 0; sb < 8; sb <= sb + 1)
                 seq
-                    send_subblk_copy(sb, 2, False);                       // k0 fill
-                    send_subblk_copy(sb, subblk_drain_st(sb),
-                                     last_matrix && (sb == 7));          // k1 drain
+                    send_subblk_copy(sb, 2);                       // k0 fill
+                    send_subblk_copy(sb, subblk_drain_st(sb));     // k1 drain
                 endseq
         endseq;
 
@@ -817,29 +853,36 @@ module mkPMUAccumB2L_subblkThrottledTest(Empty);
         endaction
         $display("[cc %0d] Configured", cycle_ctr);
 
-        send_matrix(False);
+        send_matrix();
         $display("[cc %0d] Sent matrix 0", cycle_ctr);
-        send_matrix(True);
-        $display("[cc %0d] Sent matrix 1 (et on last)", cycle_ctr);
+        send_matrix();
+        $display("[cc %0d] Sent matrix 1", cycle_ctr);
 
-        // Allow a few extra cycles after the last data tile for the final
-        // matrix's trigger token (carrying the ref end token) to loop back.
-        while ((tile_count < 32 || !saw_ref_et) && cycle_ctr < 20000) noAction;
+        action in_fifos[0].enq(pack(end_msg)); endaction
+
+        // Allow a few extra cycles after the last data tile for the token port's
+        // own standalone end token to loop back.
+        while ((tile_count < 32 || !saw_ref_et || !saw_end) && cycle_ctr < 20000) noAction;
 
         action
             done <= True;
             $display("\n===== RESULTS =====");
             $display("Tiles received: %0d / 32", tile_count);
-            $display("Data/et failures: %0d", fail_count);
-            $display("Ref end token seen on token_out: %0d", saw_ref_et);
-            if (tile_count >= 32 && fail_count == 0 && saw_ref_et)
+            $display("Data failures: %0d", fail_count);
+            $display("End token on data_out: saw=%0d after %0d tiles (expect 32)",
+                     saw_end, end_after_tile_count);
+            $display("End token seen on token_out: %0d", saw_ref_et);
+            if (tile_count == 32 && fail_count == 0 && saw_ref_et
+                && saw_end && end_after_tile_count == 32)
                 $display("PASSED");
             else if (tile_count < 32)
                 $display("FAILED: WEDGE/timeout (got %0d tiles) -- reproduced the deadlock", tile_count);
             else if (!saw_ref_et)
-                $display("FAILED: data complete but NO ref end token on token_out -- PMU would wedge the PMC");
+                $display("FAILED: data complete but NO end token on token_out -- PMU would wedge the PMC");
+            else if (!saw_end)
+                $display("FAILED: data complete but NO end token on data_out");
             else
-                $display("FAILED: %0d data/et mismatches", fail_count);
+                $display("FAILED: %0d data mismatches", fail_count);
         endaction
     endseq);
 
@@ -896,12 +939,14 @@ module mkPMUAccumB2LRepeatTest(Empty);
     Vector#(16, Tile) logical_tile  = genWith(logical_tile_f);
     Vector#(16, Tile) expected_tile = genWith(expected_tile_f);
 
-    function ChannelMessage make_tile(Tile d, StopToken st, EndToken et);
+    function ChannelMessage make_tile(Tile d, StopToken st);
         return ChannelMessage {
-            body: tagged Tag_Data tuple4(tagged Tag_Tile d, st, et, 0),
+            body: tagged Tag_Data tuple3(tagged Tag_Tile d, st, 0),
             id: gid
         };
     endfunction
+
+    ChannelMessage end_msg = ChannelMessage { body: tagged Tag_EndToken, id: gid };
 
     // 32 outputs: matrix emitted twice. Within each repeat the structure is
     // pure B2L (st=1 row end, st=2 matrix end). et=1 only on the final tile.
@@ -910,33 +955,37 @@ module mkPMUAccumB2LRepeatTest(Empty);
         UInt#(32) col = i % 4;
         return (i == 15) ? 2 : ((col == 3) ? 1 : 0);
     endfunction
-    function EndToken expected_et(UInt#(32) j) = (j == 31) ? 1 : 0;
-
     Reg#(UInt#(32)) tile_count <- mkReg(0);
     Reg#(UInt#(32)) fail_count <- mkReg(0);
+    Reg#(Bool) saw_end <- mkReg(False);
+    Reg#(UInt#(32)) end_after_tile_count <- mkReg(0);
     Reg#(UInt#(32)) gen_idx <- mkReg(0);
     Reg#(Bool) done <- mkReg(False);
 
     rule drain_data (out_fifos[1].notEmpty && !done);
         out_fifos[1].deq;
         ChannelMessage cm = unpack(out_fifos[1].first);
-        if (cm.body matches tagged Tag_Data {.d, .st, .et, .*}
+        if (cm.body matches tagged Tag_Data {.d, .st, .*}
             &&& d matches tagged Tag_Tile .tile_data) begin
             Tile exp_d = expected_tile[tile_count % 16];
             StopToken exp_st = expected_st(tile_count);
-            EndToken  exp_et = expected_et(tile_count);
             Bool d_bad  = (tile_data != exp_d);
             Bool st_bad = (st != exp_st);
-            Bool et_bad = (et != exp_et);
 
-            $display("[cc %0d] OUT[%0d]: data=%h st=%0d et=%0d  (expect data=%h st=%0d et=%0d)%s%s%s",
-                     cycle_ctr, tile_count, tile_data, st, et, exp_d, exp_st, exp_et,
+            $display("[cc %0d] OUT[%0d]: data=%h st=%0d  (expect data=%h st=%0d)%s%s",
+                     cycle_ctr, tile_count, tile_data, st, exp_d, exp_st,
                      d_bad  ? " DATA_MISMATCH" : "",
-                     st_bad ? " ST_MISMATCH"   : "",
-                     et_bad ? " ET_MISMATCH"   : "");
+                     st_bad ? " ST_MISMATCH"   : "");
 
-            if (d_bad || st_bad || et_bad) fail_count <= fail_count + 1;
+            if (d_bad || st_bad) fail_count <= fail_count + 1;
             tile_count <= tile_count + 1;
+        end else if (channel_message_inner_stream_end(cm)) begin
+            // The stream end is its own message now, so its placement is checked
+            // by end_after_tile_count rather than by a per-tile field.
+            saw_end <= True;
+            end_after_tile_count <= tile_count;
+            $display("[cc %0d] OUT: standalone end token after %0d tiles",
+                     cycle_ctr, tile_count);
         end
     endrule
 
@@ -966,29 +1015,33 @@ module mkPMUAccumB2LRepeatTest(Empty);
         for (gen_idx <= 0; gen_idx < 16; gen_idx <= gen_idx + 1)
             action
                 in_fifos[0].enq(pack(make_tile(logical_tile[blocked_logical_idx(gen_idx)],
-                                               blocked_st(gen_idx), 0)));
+                                               blocked_st(gen_idx))));
             endaction
         $display("[cc %0d] Sent copy 0 (16 tiles, fill)", cycle_ctr);
 
         for (gen_idx <= 0; gen_idx < 16; gen_idx <= gen_idx + 1)
             action
                 StopToken st = (gen_idx == 15) ? 5 : blocked_st(gen_idx);
-                EndToken  et = (gen_idx == 15) ? 1 : 0;
-                in_fifos[0].enq(pack(make_tile(logical_tile[blocked_logical_idx(gen_idx)], st, et)));
+                in_fifos[0].enq(pack(make_tile(logical_tile[blocked_logical_idx(gen_idx)], st)));
             endaction
-        $display("[cc %0d] Sent copy 1 (16 tiles, drain, et on last)", cycle_ctr);
+        $display("[cc %0d] Sent copy 1 (16 tiles, drain)", cycle_ctr);
 
-        while (tile_count < 32 && cycle_ctr < 20000) noAction;
+        action in_fifos[0].enq(pack(end_msg)); endaction
+
+        while (!(tile_count >= 32 && saw_end) && cycle_ctr < 20000) noAction;
 
         action
             done <= True;
             $display("\n===== RESULTS =====");
             $display("Tiles received: %0d / 32", tile_count);
             $display("Failures:       %0d", fail_count);
-            if (tile_count >= 32 && fail_count == 0)
+            $display("End token:      saw=%0d after %0d tiles (expect 32)",
+                     saw_end, end_after_tile_count);
+            if (tile_count == 32 && fail_count == 0
+                && saw_end && end_after_tile_count == 32)
                 $display("PASSED");
-            else if (tile_count < 32)
-                $display("FAILED: timeout (got %0d tiles)", tile_count);
+            else if (!saw_end || tile_count < 32)
+                $display("FAILED: timeout (got %0d tiles, saw_end=%0d)", tile_count, saw_end);
             else
                 $display("FAILED: %0d mismatches", fail_count);
         endaction
@@ -1079,45 +1132,51 @@ module mkPMUAccumB2L_m3Test(Empty);
     Vector#(24, Tile) logical_tile  = genWith(logical_tile_f);
     Vector#(48, Tile) expected_tile = genWith(expected_tile_f);
 
-    function ChannelMessage make_tile(Tile d, StopToken st, EndToken et);
+    function ChannelMessage make_tile(Tile d, StopToken st);
         return ChannelMessage {
-            body: tagged Tag_Data tuple4(tagged Tag_Tile d, st, et, 0),
+            body: tagged Tag_Data tuple3(tagged Tag_Tile d, st, 0),
             id: gid
         };
     endfunction
+
+    ChannelMessage end_msg = ChannelMessage { body: tagged Tag_EndToken, id: gid };
 
     // 24 outputs, row-major: st=1 at each row end (col 3), st=2 at matrix end.
     function StopToken m3_expected_st(UInt#(32) i);
         UInt#(32) col = i % 4;
         return (i == 23) ? 2 : ((col == 3) ? 1 : 0);
     endfunction
-    function EndToken m3_expected_et(UInt#(32) i) = (i == 23) ? 1 : 0;
-
     Reg#(UInt#(32)) tile_count <- mkReg(0);
     Reg#(UInt#(32)) fail_count <- mkReg(0);
+    Reg#(Bool) saw_end <- mkReg(False);
+    Reg#(UInt#(32)) end_after_tile_count <- mkReg(0);
     Reg#(UInt#(32)) gen_idx <- mkReg(0);
     Reg#(Bool) done <- mkReg(False);
 
     rule drain_data (out_fifos[1].notEmpty && !done);
         out_fifos[1].deq;
         ChannelMessage cm = unpack(out_fifos[1].first);
-        if (cm.body matches tagged Tag_Data {.d, .st, .et, .*}
+        if (cm.body matches tagged Tag_Data {.d, .st, .*}
             &&& d matches tagged Tag_Tile .tile_data) begin
             Tile exp_d = expected_tile[tile_count];
             StopToken exp_st = m3_expected_st(tile_count);
-            EndToken  exp_et = m3_expected_et(tile_count);
             Bool d_bad  = (tile_data != exp_d);
             Bool st_bad = (st != exp_st);
-            Bool et_bad = (et != exp_et);
 
-            $display("[cc %0d] OUT[%0d]: data=%h st=%0d et=%0d  (expect data=%h st=%0d et=%0d)%s%s%s",
-                     cycle_ctr, tile_count, tile_data, st, et, exp_d, exp_st, exp_et,
+            $display("[cc %0d] OUT[%0d]: data=%h st=%0d  (expect data=%h st=%0d)%s%s",
+                     cycle_ctr, tile_count, tile_data, st, exp_d, exp_st,
                      d_bad  ? " DATA_MISMATCH" : "",
-                     st_bad ? " ST_MISMATCH"   : "",
-                     et_bad ? " ET_MISMATCH"   : "");
+                     st_bad ? " ST_MISMATCH"   : "");
 
-            if (d_bad || st_bad || et_bad) fail_count <= fail_count + 1;
+            if (d_bad || st_bad) fail_count <= fail_count + 1;
             tile_count <= tile_count + 1;
+        end else if (channel_message_inner_stream_end(cm)) begin
+            // The stream end is its own message now, so its placement is checked
+            // by end_after_tile_count rather than by a per-tile field.
+            saw_end <= True;
+            end_after_tile_count <= tile_count;
+            $display("[cc %0d] OUT: standalone end token after %0d tiles",
+                     cycle_ctr, tile_count);
         end
     endrule
 
@@ -1147,29 +1206,33 @@ module mkPMUAccumB2L_m3Test(Empty);
         for (gen_idx <= 0; gen_idx < 24; gen_idx <= gen_idx + 1)
             action
                 in_fifos[0].enq(pack(make_tile(logical_tile[blk6x4_logical_idx(gen_idx)],
-                                               blk6x4_st(gen_idx), 0)));
+                                               blk6x4_st(gen_idx))));
             endaction
         $display("[cc %0d] Sent copy 0 (24 tiles, fill)", cycle_ctr);
 
         for (gen_idx <= 0; gen_idx < 24; gen_idx <= gen_idx + 1)
             action
                 StopToken st = (gen_idx == 23) ? 5 : blk6x4_st(gen_idx);
-                EndToken  et = (gen_idx == 23) ? 1 : 0;
-                in_fifos[0].enq(pack(make_tile(logical_tile[blk6x4_logical_idx(gen_idx)], st, et)));
+                in_fifos[0].enq(pack(make_tile(logical_tile[blk6x4_logical_idx(gen_idx)], st)));
             endaction
-        $display("[cc %0d] Sent copy 1 (24 tiles, drain, et on last)", cycle_ctr);
+        $display("[cc %0d] Sent copy 1 (24 tiles, drain)", cycle_ctr);
 
-        while (tile_count < 24 && cycle_ctr < 20000) noAction;
+        action in_fifos[0].enq(pack(end_msg)); endaction
+
+        while (!(tile_count >= 24 && saw_end) && cycle_ctr < 20000) noAction;
 
         action
             done <= True;
             $display("\n===== RESULTS =====");
             $display("Tiles received: %0d / 24", tile_count);
             $display("Failures:       %0d", fail_count);
-            if (tile_count >= 24 && fail_count == 0)
+            $display("End token:      saw=%0d after %0d tiles (expect 24)",
+                     saw_end, end_after_tile_count);
+            if (tile_count == 24 && fail_count == 0
+                && saw_end && end_after_tile_count == 24)
                 $display("PASSED");
-            else if (tile_count < 24)
-                $display("FAILED: timeout (got %0d tiles)", tile_count);
+            else if (!saw_end || tile_count < 24)
+                $display("FAILED: timeout (got %0d tiles, saw_end=%0d)", tile_count, saw_end);
             else
                 $display("FAILED: %0d mismatches", fail_count);
         endaction
@@ -1272,45 +1335,51 @@ module mkPMUAccumB2L_n4Test(Empty);
     Vector#(16, Tile) logical_tile  = genWith(logical_tile_f);
     Vector#(32, Tile) expected_tile = genWith(expected_tile_f);
 
-    function ChannelMessage make_tile(Tile d, StopToken st, EndToken et);
+    function ChannelMessage make_tile(Tile d, StopToken st);
         return ChannelMessage {
-            body: tagged Tag_Data tuple4(tagged Tag_Tile d, st, et, 0),
+            body: tagged Tag_Data tuple3(tagged Tag_Tile d, st, 0),
             id: gid
         };
     endfunction
+
+    ChannelMessage end_msg = ChannelMessage { body: tagged Tag_EndToken, id: gid };
 
     // 16 outputs, row-major: st=1 at each row end (col 3), st=2 at matrix end.
     function StopToken n4_expected_st(UInt#(32) i);
         UInt#(32) col = i % 4;
         return (i == 15) ? 2 : ((col == 3) ? 1 : 0);
     endfunction
-    function EndToken n4_expected_et(UInt#(32) i) = (i == 15) ? 1 : 0;
-
     Reg#(UInt#(32)) tile_count <- mkReg(0);
     Reg#(UInt#(32)) fail_count <- mkReg(0);
+    Reg#(Bool) saw_end <- mkReg(False);
+    Reg#(UInt#(32)) end_after_tile_count <- mkReg(0);
     Reg#(UInt#(32)) gen_idx <- mkReg(0);
     Reg#(Bool) done <- mkReg(False);
 
     rule drain_data (out_fifos[1].notEmpty && !done);
         out_fifos[1].deq;
         ChannelMessage cm = unpack(out_fifos[1].first);
-        if (cm.body matches tagged Tag_Data {.d, .st, .et, .*}
+        if (cm.body matches tagged Tag_Data {.d, .st, .*}
             &&& d matches tagged Tag_Tile .tile_data) begin
             Tile exp_d = expected_tile[tile_count];
             StopToken exp_st = n4_expected_st(tile_count);
-            EndToken  exp_et = n4_expected_et(tile_count);
             Bool d_bad  = (tile_data != exp_d);
             Bool st_bad = (st != exp_st);
-            Bool et_bad = (et != exp_et);
 
-            $display("[cc %0d] OUT[%0d]: data=%h st=%0d et=%0d  (expect data=%h st=%0d et=%0d)%s%s%s",
-                     cycle_ctr, tile_count, tile_data, st, et, exp_d, exp_st, exp_et,
+            $display("[cc %0d] OUT[%0d]: data=%h st=%0d  (expect data=%h st=%0d)%s%s",
+                     cycle_ctr, tile_count, tile_data, st, exp_d, exp_st,
                      d_bad  ? " DATA_MISMATCH" : "",
-                     st_bad ? " ST_MISMATCH"   : "",
-                     et_bad ? " ET_MISMATCH"   : "");
+                     st_bad ? " ST_MISMATCH"   : "");
 
-            if (d_bad || st_bad || et_bad) fail_count <= fail_count + 1;
+            if (d_bad || st_bad) fail_count <= fail_count + 1;
             tile_count <= tile_count + 1;
+        end else if (channel_message_inner_stream_end(cm)) begin
+            // The stream end is its own message now, so its placement is checked
+            // by end_after_tile_count rather than by a per-tile field.
+            saw_end <= True;
+            end_after_tile_count <= tile_count;
+            $display("[cc %0d] OUT: standalone end token after %0d tiles",
+                     cycle_ctr, tile_count);
         end
     endrule
 
@@ -1340,29 +1409,33 @@ module mkPMUAccumB2L_n4Test(Empty);
         for (gen_idx <= 0; gen_idx < 16; gen_idx <= gen_idx + 1)
             action
                 in_fifos[0].enq(pack(make_tile(logical_tile[blk_n4_logical_idx(gen_idx)],
-                                               blk_n4_st(gen_idx), 0)));
+                                               blk_n4_st(gen_idx))));
             endaction
         $display("[cc %0d] Sent copy 0 (16 tiles, fill)", cycle_ctr);
 
         for (gen_idx <= 0; gen_idx < 16; gen_idx <= gen_idx + 1)
             action
                 StopToken st = (gen_idx == 15) ? 5 : blk_n4_st(gen_idx);
-                EndToken  et = (gen_idx == 15) ? 1 : 0;
-                in_fifos[0].enq(pack(make_tile(logical_tile[blk_n4_logical_idx(gen_idx)], st, et)));
+                in_fifos[0].enq(pack(make_tile(logical_tile[blk_n4_logical_idx(gen_idx)], st)));
             endaction
-        $display("[cc %0d] Sent copy 1 (16 tiles, drain, et on last)", cycle_ctr);
+        $display("[cc %0d] Sent copy 1 (16 tiles, drain)", cycle_ctr);
 
-        while (tile_count < 16 && cycle_ctr < 20000) noAction;
+        action in_fifos[0].enq(pack(end_msg)); endaction
+
+        while (!(tile_count >= 16 && saw_end) && cycle_ctr < 20000) noAction;
 
         action
             done <= True;
             $display("\n===== RESULTS =====");
             $display("Tiles received: %0d / 16", tile_count);
             $display("Failures:       %0d", fail_count);
-            if (tile_count >= 16 && fail_count == 0)
+            $display("End token:      saw=%0d after %0d tiles (expect 16)",
+                     saw_end, end_after_tile_count);
+            if (tile_count == 16 && fail_count == 0
+                && saw_end && end_after_tile_count == 16)
                 $display("PASSED");
-            else if (tile_count < 16)
-                $display("FAILED: timeout (got %0d tiles)", tile_count);
+            else if (!saw_end || tile_count < 16)
+                $display("FAILED: timeout (got %0d tiles, saw_end=%0d)", tile_count, saw_end);
             else
                 $display("FAILED: %0d mismatches", fail_count);
         endaction
@@ -1473,9 +1546,11 @@ module mkPMUAccumB2L_twoStageTest(Empty);
     function Tile expected4_f(Integer k) = scalar_to_tile(unpack(bf16_of_int(4 * k)));
     Vector#(16, Tile) expected4 = genWith(expected4_f);
 
-    function ChannelMessage mk_tile(GlobalPortID g, Tile d, StopToken st, EndToken et);
-        return ChannelMessage { body: tagged Tag_Data tuple4(tagged Tag_Tile d, st, et, 0), id: g };
+    function ChannelMessage mk_tile(GlobalPortID g, Tile d, StopToken st);
+        return ChannelMessage { body: tagged Tag_Data tuple3(tagged Tag_Tile d, st, 0), id: g };
     endfunction
+
+    ChannelMessage end_msg1 = ChannelMessage { body: tagged Tag_EndToken, id: gid1 };
 
     function StopToken subblk_drain_st(UInt#(32) s);
         case (s % 4)
@@ -1485,6 +1560,8 @@ module mkPMUAccumB2L_twoStageTest(Empty);
 
     Reg#(UInt#(32)) tile_count <- mkReg(0);
     Reg#(UInt#(32)) fail_count <- mkReg(0);
+    Reg#(Bool) saw_end <- mkReg(False);
+    Reg#(UInt#(32)) end_after_tile_count <- mkReg(0);
     Reg#(UInt#(32)) sb <- mkReg(0);
     Reg#(Bool) done <- mkReg(False);
 
@@ -1494,9 +1571,11 @@ module mkPMUAccumB2L_twoStageTest(Empty);
         ChannelMessage cm = unpack(out1[1].first);
         cm.id = gid2;
         in2[2].enq(pack(cm));
-        if (cm.body matches tagged Tag_Data {.d, .st, .et, .*}
+        if (cm.body matches tagged Tag_Data {.d, .st, .*}
             &&& d matches tagged Tag_Tile .td)
-            $display("[cc %0d]  S1->S2: data=%h st=%0d et=%0d", cycle_ctr, td, st, et);
+            $display("[cc %0d]  S1->S2: data=%h st=%0d", cycle_ctr, td, st);
+        else if (channel_message_inner_stream_end(cm))
+            $display("[cc %0d]  S1->S2: standalone end token", cycle_ctr);
     endrule
 
     // ---- stage 1 token self-loop (port 2, 1c buffered) ----
@@ -1513,23 +1592,25 @@ module mkPMUAccumB2L_twoStageTest(Empty);
     rule drain_writer (out2[1].notEmpty && !done && (cycle_ctr % 4 == 0));
         out2[1].deq;
         ChannelMessage cm = unpack(out2[1].first);
-        if (cm.body matches tagged Tag_Data {.d, .st, .et, .*}
+        if (cm.body matches tagged Tag_Data {.d, .st, .*}
             &&& d matches tagged Tag_Tile .td) begin
             Tile exp_d = expected4[tile_count % 16];
             // Rows close at st=1; the forced (end-token) drain terminator is
             // st = ar = 3 (dfsim force_drain_accum_on_close).
             StopToken exp_st = (tile_count == 15) ? 3
                              : ((tile_count % 4 == 3) ? 1 : 0);
-            EndToken exp_et = (tile_count == 15) ? 1 : 0;
             Bool d_bad  = (td != exp_d);
             Bool st_bad = (st != exp_st);
-            Bool et_bad = (et != exp_et);
-            $display("[cc %0d] WRITER[%0d]: data=%h st=%0d et=%0d  (expect data=%h st=%0d et=%0d)%s%s%s",
-                     cycle_ctr, tile_count, td, st, et, exp_d, exp_st, exp_et,
-                     d_bad ? " DATA_MISMATCH" : "", st_bad ? " ST_MISMATCH" : "",
-                     et_bad ? " ET_MISMATCH" : "");
-            if (d_bad || st_bad || et_bad) fail_count <= fail_count + 1;
+            $display("[cc %0d] WRITER[%0d]: data=%h st=%0d  (expect data=%h st=%0d)%s%s",
+                     cycle_ctr, tile_count, td, st, exp_d, exp_st,
+                     d_bad ? " DATA_MISMATCH" : "", st_bad ? " ST_MISMATCH" : "");
+            if (d_bad || st_bad) fail_count <= fail_count + 1;
             tile_count <= tile_count + 1;
+        end else if (channel_message_inner_stream_end(cm)) begin
+            saw_end <= True;
+            end_after_tile_count <= tile_count;
+            $display("[cc %0d] WRITER: standalone end token after %0d tiles",
+                     cycle_ctr, tile_count);
         end
     endrule
 
@@ -1550,18 +1631,18 @@ module mkPMUAccumB2L_twoStageTest(Empty);
     rule drain_noc2 (nb_out2.notEmpty); nb_out2.deq; endrule
 
     // feed one K-copy (2 tiles) of sub-block s into stage 1
-    function Stmt send_subblk_copy(UInt#(32) s, StopToken close_st, Bool is_last) =
+    function Stmt send_subblk_copy(UInt#(32) s, StopToken close_st) =
         seq
-            action in1[0].enq(pack(mk_tile(gid1, logical_tile[blk_n4_logical_idx(2*s)],     1,        0))); endaction
-            action in1[0].enq(pack(mk_tile(gid1, logical_tile[blk_n4_logical_idx(2*s + 1)], close_st, (is_last ? 1 : 0)))); endaction
+            action in1[0].enq(pack(mk_tile(gid1, logical_tile[blk_n4_logical_idx(2*s)],     1))); endaction
+            action in1[0].enq(pack(mk_tile(gid1, logical_tile[blk_n4_logical_idx(2*s + 1)], close_st))); endaction
         endseq;
 
-    function Stmt send_matrix(Bool last_matrix) =
+    function Stmt send_matrix() =
         seq
             for (sb <= 0; sb < 8; sb <= sb + 1)
                 seq
-                    send_subblk_copy(sb, 2, False);                                     // k0 fill
-                    send_subblk_copy(sb, subblk_drain_st(sb), last_matrix && (sb == 7)); // k1 drain
+                    send_subblk_copy(sb, 2);                       // k0 fill
+                    send_subblk_copy(sb, subblk_drain_st(sb));     // k1 drain
                 endseq
         endseq;
 
@@ -1573,24 +1654,34 @@ module mkPMUAccumB2L_twoStageTest(Empty);
         endaction
         $display("[cc %0d] Both stages configured", cycle_ctr);
 
-        send_matrix(False);
+        send_matrix();
         $display("[cc %0d] Sent stage-1 input matrix 0", cycle_ctr);
-        send_matrix(True);
-        $display("[cc %0d] Sent stage-1 input matrix 1 (et on last)", cycle_ctr);
+        send_matrix();
+        $display("[cc %0d] Sent stage-1 input matrix 1", cycle_ctr);
 
-        while (tile_count < 16 && cycle_ctr < 20000) noAction;
+        // Stage 2's terminator only arrives via the forced drain, so the end
+        // token has to traverse stage 1 and reach stage 2's data input.
+        action in1[0].enq(pack(end_msg1)); endaction
+        $display("[cc %0d] Sent standalone end token into stage 1", cycle_ctr);
+
+        while (!(tile_count >= 16 && saw_end) && cycle_ctr < 20000) noAction;
 
         action
             done <= True;
             $display("\n===== RESULTS =====");
             $display("Stage-2 (writer) tiles: %0d / 16", tile_count);
-            $display("Data/et failures:       %0d", fail_count);
-            if (tile_count >= 16 && fail_count == 0)
+            $display("Data failures:          %0d", fail_count);
+            $display("End token:              saw=%0d after %0d tiles (expect 16)",
+                     saw_end, end_after_tile_count);
+            if (tile_count == 16 && fail_count == 0
+                && saw_end && end_after_tile_count == 16)
                 $display("PASSED");
             else if (tile_count < 16)
                 $display("FAILED: WEDGE/timeout (got %0d tiles) -- reproduced tail deadlock", tile_count);
+            else if (!saw_end)
+                $display("FAILED: tiles complete but no end token reached the writer");
             else
-                $display("FAILED: %0d data/et mismatches", fail_count);
+                $display("FAILED: %0d data mismatches", fail_count);
         endaction
     endseq);
 
@@ -1662,9 +1753,11 @@ module mkPMUC12ReplayTest(Empty);
         accum_reduces_t_st_level: True, token_promotes_t_st_level: False
     };
 
-    function ChannelMessage mk_tile(Tile d, StopToken st, EndToken et, TileSt tst);
-        return ChannelMessage { body: tagged Tag_Data tuple4(tagged Tag_Tile d, st, et, tst), id: gid };
+    function ChannelMessage mk_tile(Tile d, StopToken st, TileSt tst);
+        return ChannelMessage { body: tagged Tag_Data tuple3(tagged Tag_Tile d, st, tst), id: gid };
     endfunction
+
+    ChannelMessage end_msg = ChannelMessage { body: tagged Tag_EndToken, id: gid };
 
     Reg#(UInt#(32)) tile_count <- mkReg(0);
     Reg#(Bool) saw_et <- mkReg(False);
@@ -1677,20 +1770,23 @@ module mkPMUC12ReplayTest(Empty);
     rule drain_data (out_fifos[1].notEmpty && !done);
         out_fifos[1].deq;
         ChannelMessage cm = unpack(out_fifos[1].first);
-        if (cm.body matches tagged Tag_Data {.d, .st, .et, .tst}
+        if (cm.body matches tagged Tag_Data {.d, .st, .tst}
             &&& d matches tagged Tag_Tile .td) begin
-            if (et == 1) saw_et <= True;
             Bit#(8) bsv_st = zeroExtend(pack(st));
             Bit#(8) exp_st = (tile_count < fromInteger(expCount))
                                  ? expected.sub(truncate(pack(tile_count)))[23:16]
                                  : 8'hFF;
             Bool st_bad = (tile_count < fromInteger(expCount)) && (bsv_st != exp_st);
             if (st_bad) st_mismatch <= st_mismatch + 1;
-            if (tile_count < 8 || et == 1 || st >= 2)
-                $display("[cc %0d] C12_OUT[%0d]: data=%h st=%0d (exp_st=%0d) et=%0d tst=%0d%s",
-                         cycle_ctr, tile_count, td, st, exp_st, et, tst,
+            if (tile_count < 8 || st >= 2)
+                $display("[cc %0d] C12_OUT[%0d]: data=%h st=%0d (exp_st=%0d) tst=%0d%s",
+                         cycle_ctr, tile_count, td, st, exp_st, tst,
                          st_bad ? " ST_MISMATCH" : "");
             tile_count <= tile_count + 1;
+        end else if (channel_message_inner_stream_end(cm)) begin
+            saw_et <= True;
+            $display("[cc %0d] C12_OUT: standalone end token after %0d tiles",
+                     cycle_ctr, tile_count);
         end
     endrule
 
@@ -1716,16 +1812,20 @@ module mkPMUC12ReplayTest(Empty);
         endaction
         $display("[cc %0d] Configured (config_12: rank2 accum_rank3 non-parallel)", cycle_ctr);
 
+        // The trace's et column (w[15:8]) marked the stream end on its final row;
+        // that end is now a standalone message sent once after the last tile.
         for (gi <= 0; gi < 512; gi <= gi + 1)
             action
                 Bit#(40) w = trace.sub(truncate(pack(gi)));
                 Bit#(16) sc = w[39:24];
                 StopToken st = unpack(truncate(w[23:16]));
-                EndToken  et = unpack(truncate(w[15:8]));
                 TileSt    ts = unpack(truncate(w[7:0]));
-                in_fifos[2].enq(pack(mk_tile(scalar_to_tile(unpack(sc)), st, et, ts)));
+                in_fifos[2].enq(pack(mk_tile(scalar_to_tile(unpack(sc)), st, ts)));
             endaction
         $display("[cc %0d] Sent all 512 trace tiles", cycle_ctr);
+
+        action in_fifos[2].enq(pack(end_msg)); endaction
+        $display("[cc %0d] Sent standalone end token", cycle_ctr);
 
         while (!saw_et && cycle_ctr < 40000) noAction;
         // let any trailing tiles settle so an over-producing (buggy) run shows
@@ -1838,9 +1938,11 @@ module mkPMUDeparJoinTest(Empty);
         repeat_cfg: RepeatConfig { count: 0, rank: 2, promotes: False },
         parallel: tagged Invalid, accum_reduces_t_st_level: True, token_promotes_t_st_level: False };
 
-    function ChannelMessage mk_tile_j(Tile d, StopToken st, EndToken et, TileSt tst);
-        return ChannelMessage { body: tagged Tag_Data tuple4(tagged Tag_Tile d, st, et, tst), id: gidA };
+    function ChannelMessage mk_tile_j(Tile d, StopToken st, TileSt tst);
+        return ChannelMessage { body: tagged Tag_Data tuple3(tagged Tag_Tile d, st, tst), id: gidA };
     endfunction
+
+    ChannelMessage end_msg_j = ChannelMessage { body: tagged Tag_EndToken, id: gidA };
 
     Reg#(UInt#(32)) out_count <- mkReg(0);
     Reg#(UInt#(32)) ackA_count <- mkReg(0);
@@ -1853,12 +1955,22 @@ module mkPMUDeparJoinTest(Empty);
     // Independent feeders (decoupled so neither lane can starve the other's input).
     rule feedA (started && giA < 512 && inA[2].notFull);
         Bit#(40) wa = traceA.sub(truncate(pack(giA)));
-        inA[2].enq(pack(mk_tile_j(scalar_to_tile(unpack(wa[39:24])), unpack(truncate(wa[23:16])), unpack(truncate(wa[15:8])), unpack(truncate(wa[7:0])))));
+        inA[2].enq(pack(mk_tile_j(scalar_to_tile(unpack(wa[39:24])), unpack(truncate(wa[23:16])), unpack(truncate(wa[7:0])))));
+        giA <= giA + 1;
+    endrule
+    // The trace's et column used to ride on its final tile; the end is now its
+    // own message, so each lane emits one extra beat after its trace runs out.
+    rule feedA_end (started && giA == 512 && inA[2].notFull);
+        inA[2].enq(pack(end_msg_j));
         giA <= giA + 1;
     endrule
     rule feedB (started && giB < 512 && inB[2].notFull);
         Bit#(40) wb = traceB.sub(truncate(pack(giB)));
-        inB[2].enq(pack(mk_tile_j(scalar_to_tile(unpack(wb[39:24])), unpack(truncate(wb[23:16])), unpack(truncate(wb[15:8])), unpack(truncate(wb[7:0])))));
+        inB[2].enq(pack(mk_tile_j(scalar_to_tile(unpack(wb[39:24])), unpack(truncate(wb[23:16])), unpack(truncate(wb[7:0])))));
+        giB <= giB + 1;
+    endrule
+    rule feedB_end (started && giB == 512 && inB[2].notFull);
+        inB[2].enq(pack(end_msg_j));
         giB <= giB + 1;
     endrule
 
@@ -1881,11 +1993,14 @@ module mkPMUDeparJoinTest(Empty);
     rule drain_join (dp.send.dataout() matches tagged Valid .mb);
         dp.send.ack();
         ChannelMessage cm = unpack(mb);
-        if (cm.body matches tagged Tag_Data {.d, .st, .et, .tst}) begin
-            if (et == 1) saw_et <= True;
-            if (out_count < 12 || et == 1 || st >= 2)
-                $display("[cc %0d] JOIN_OUT[%0d]: st=%0d et=%0d tst=%0d (ackA=%0d ackB=%0d)",
-                         cycle_ctr, out_count, st, et, tst, ackA_count, ackB_count);
+        if (cm.body matches tagged Tag_Data {.d, .st, .tst}) begin
+            if (out_count < 12 || st >= 2)
+                $display("[cc %0d] JOIN_OUT[%0d]: st=%0d tst=%0d (ackA=%0d ackB=%0d)",
+                         cycle_ctr, out_count, st, tst, ackA_count, ackB_count);
+        end else if (channel_message_inner_stream_end(cm)) begin
+            saw_et <= True;
+            $display("[cc %0d] JOIN_OUT: standalone end token after %0d beats",
+                     cycle_ctr, out_count);
         end
         out_count <= out_count + 1;
     endrule
@@ -2001,44 +2116,47 @@ module mkAccumNonParReplay#( String traceF, Integer inHi,
         accum_reduces_t_st_level: reduces, token_promotes_t_st_level: False
     };
 
-    function ChannelMessage mk_tile(Tile d, StopToken st, EndToken et, TileSt tst);
-        return ChannelMessage { body: tagged Tag_Data tuple4(tagged Tag_Tile d, st, et, tst), id: gid };
+    function ChannelMessage mk_tile(Tile d, StopToken st, TileSt tst);
+        return ChannelMessage { body: tagged Tag_Data tuple3(tagged Tag_Tile d, st, tst), id: gid };
     endfunction
+
+    ChannelMessage end_msg = ChannelMessage { body: tagged Tag_EndToken, id: gid };
 
     Reg#(UInt#(32)) tile_count  <- mkReg(0);
     Reg#(UInt#(32)) st_mismatch <- mkReg(0);
-    Reg#(UInt#(32)) et_mismatch <- mkReg(0);
     Reg#(UInt#(32)) ts_mismatch <- mkReg(0);
     Reg#(Bool) saw_et <- mkReg(False);
+    Reg#(UInt#(32)) end_after_tile_count <- mkReg(0);
     Reg#(UInt#(16)) gi <- mkReg(0);
     Reg#(Bool) done <- mkReg(False);
 
     rule drain_data (out_fifos[1].notEmpty && !done);
         out_fifos[1].deq;
         ChannelMessage cm = unpack(out_fifos[1].first);
-        if (cm.body matches tagged Tag_Data {.d, .st, .et, .tst}
+        if (cm.body matches tagged Tag_Data {.d, .st, .tst}
             &&& d matches tagged Tag_Tile .td) begin
-            if (et == 1) saw_et <= True;
             Bool in_range = (tile_count < fromInteger(expCount));
             Bit#(24) e = in_range ? expected.sub(truncate(pack(tile_count))) : 24'hFFFFFF;
             Bit#(8) exp_st  = e[23:16];
-            Bit#(8) exp_et  = e[15:8];
             Bit#(8) exp_ts  = e[7:0];
             Bit#(8) bsv_st  = zeroExtend(pack(st));
-            Bit#(8) bsv_et  = zeroExtend(pack(et));
             Bit#(8) bsv_ts  = zeroExtend(pack(tst));
             Bool st_bad = in_range && (bsv_st != exp_st);
-            Bool et_bad = in_range && (bsv_et != exp_et);
             Bool ts_bad = in_range && (bsv_ts != exp_ts);
             if (st_bad) st_mismatch <= st_mismatch + 1;
-            if (et_bad) et_mismatch <= et_mismatch + 1;
             if (ts_bad) ts_mismatch <= ts_mismatch + 1;
-            if (tile_count < 8 || et == 1 || st_bad || et_bad || ts_bad)
-                $display("[cc %0d] OUT[%0d]: st=%0d et=%0d tst=%0d  (exp st=%0d et=%0d tst=%0d)%s%s%s",
-                         cycle_ctr, tile_count, st, et, tst, exp_st, exp_et, exp_ts,
-                         st_bad ? " ST_MISMATCH" : "", et_bad ? " ET_MISMATCH" : "",
-                         ts_bad ? " TST_MISMATCH" : "");
+            if (tile_count < 8 || st_bad || ts_bad)
+                $display("[cc %0d] OUT[%0d]: st=%0d tst=%0d  (exp st=%0d tst=%0d)%s%s",
+                         cycle_ctr, tile_count, st, tst, exp_st, exp_ts,
+                         st_bad ? " ST_MISMATCH" : "", ts_bad ? " TST_MISMATCH" : "");
             tile_count <= tile_count + 1;
+        end else if (channel_message_inner_stream_end(cm)) begin
+            // The oracle's et column marked its final tile; the equivalent check
+            // is that the standalone end lands after exactly expCount tiles.
+            saw_et <= True;
+            end_after_tile_count <= tile_count;
+            $display("[cc %0d] OUT: standalone end token after %0d tiles",
+                     cycle_ctr, tile_count);
         end
     endrule
 
@@ -2064,15 +2182,18 @@ module mkAccumNonParReplay#( String traceF, Integer inHi,
             rmu.set_new_config(tagged Valid cfg);
         endaction
 
+        // The trace's et column (w[15:8]) marked its final row; that end is now a
+        // standalone message sent once after the last tile.
         for (gi <= 0; gi <= fromInteger(inHi); gi <= gi + 1)
             action
                 Bit#(40) w = trace.sub(truncate(pack(gi)));
                 in_fifos[2].enq(pack(mk_tile(scalar_to_tile(unpack(w[39:24])),
                                              unpack(truncate(w[23:16])),
-                                             unpack(truncate(w[15:8])),
                                              unpack(truncate(w[7:0])))));
             endaction
         $display("[cc %0d] Sent all %0d input tiles", cycle_ctr, inHi + 1);
+
+        action in_fifos[2].enq(pack(end_msg)); endaction
 
         while (!saw_et && cycle_ctr < 40000) noAction;
         delay(100);  // let any trailing (over-produced) tiles settle
@@ -2081,18 +2202,18 @@ module mkAccumNonParReplay#( String traceF, Integer inHi,
             done <= True;
             $display("\n===== RESULTS =====");
             $display("output tiles:  %0d  (oracle expects %0d)", tile_count, expCount);
-            $display("end token:     %0d", saw_et ? 1 : 0);
+            $display("end token:     %0d after %0d tiles", saw_et ? 1 : 0, end_after_tile_count);
             $display("st mismatches: %0d", st_mismatch);
-            $display("et mismatches: %0d", et_mismatch);
             $display("tst mismatches:%0d", ts_mismatch);
             if (tile_count == fromInteger(expCount) && saw_et
-                && st_mismatch == 0 && et_mismatch == 0 && ts_mismatch == 0)
+                && end_after_tile_count == fromInteger(expCount)
+                && st_mismatch == 0 && ts_mismatch == 0)
                 $display("PASSED");
             else if (tile_count != fromInteger(expCount))
                 $display("FAILED: wrong count (%0d vs %0d) -- accumulator did not reduce on the right axis", tile_count, expCount);
             else
-                $display("FAILED: count ok but st=%0d et=%0d tst=%0d mismatches / saw_et=%0d",
-                         st_mismatch, et_mismatch, ts_mismatch, saw_et ? 1 : 0);
+                $display("FAILED: count ok but st=%0d tst=%0d mismatches / saw_et=%0d after %0d tiles",
+                         st_mismatch, ts_mismatch, saw_et ? 1 : 0, end_after_tile_count);
         endaction
     endseq);
 
@@ -2189,12 +2310,14 @@ module mkPMUAccumB2L_sysExactTest(Empty);
         }, accum_reduces_t_st_level: False, token_promotes_t_st_level: False
     };
 
-    function ChannelMessage make_tile(Tile d, StopToken st, EndToken et);
+    function ChannelMessage make_tile(Tile d, StopToken st);
         return ChannelMessage {
-            body: tagged Tag_Data tuple4(tagged Tag_Tile d, st, et, 0),
+            body: tagged Tag_Data tuple3(tagged Tag_Tile d, st, 0),
             id: gid
         };
     endfunction
+
+    ChannelMessage end_msg = ChannelMessage { body: tagged Tag_EndToken, id: gid };
 
     // Observed group closes (4th tile of each group of 4).
     function StopToken group_close(UInt#(32) g);
@@ -2208,6 +2331,8 @@ module mkPMUAccumB2L_sysExactTest(Empty);
 
     Reg#(UInt#(32)) tile_count <- mkReg(0);
     Reg#(UInt#(32)) fail_count <- mkReg(0);
+    Reg#(Bool) saw_end <- mkReg(False);
+    Reg#(UInt#(32)) end_after_tile_count <- mkReg(0);
     Reg#(UInt#(32)) g_idx     <- mkReg(0);
     Reg#(UInt#(32)) t_idx     <- mkReg(0);
     Reg#(Bool) done   <- mkReg(False);
@@ -2218,7 +2343,7 @@ module mkPMUAccumB2L_sysExactTest(Empty);
     rule drain_data (out_fifos[1].notEmpty && !done);
         out_fifos[1].deq;
         ChannelMessage cm = unpack(out_fifos[1].first);
-        if (cm.body matches tagged Tag_Data {.d, .st, .et, .*}
+        if (cm.body matches tagged Tag_Data {.d, .st, .*}
             &&& d matches tagged Tag_Tile .tile_data) begin
             // Compare only the low bf16 lane (whole-tile equality makes bsc
             // emit a C++ switch over a 256-bit literal, which does not link).
@@ -2231,18 +2356,19 @@ module mkPMUAccumB2L_sysExactTest(Empty);
                 default: exp_lo = bf16_of_int(8);
             endcase
             StopToken exp_st = (tile_count == 15) ? 6 : ((tile_count % 2 == 1) ? 1 : 0);
-            EndToken  exp_et = (tile_count == 15) ? 1 : 0;
             Bool d_bad  = (lo != exp_lo);
             Bool st_bad = (st != exp_st);
-            Bool et_bad = (et != exp_et);
-            $display("[cc %0d] OUT[%0d]: data=%h st=%0d et=%0d (expect lo=%h st=%0d et=%0d)%s%s%s",
-                     cycle_ctr, tile_count, tile_data, st, et, exp_lo, exp_st, exp_et,
+            $display("[cc %0d] OUT[%0d]: data=%h st=%0d (expect lo=%h st=%0d)%s%s",
+                     cycle_ctr, tile_count, tile_data, st, exp_lo, exp_st,
                      d_bad ? " DATA_MISMATCH" : "",
-                     st_bad ? " ST_MISMATCH" : "",
-                     et_bad ? " ET_MISMATCH" : "");
-            if (d_bad || st_bad || et_bad) fail_count <= fail_count + 1;
-            if (et == 1) saw_et <= True;
+                     st_bad ? " ST_MISMATCH" : "");
+            if (d_bad || st_bad) fail_count <= fail_count + 1;
             tile_count <= tile_count + 1;
+        end else if (channel_message_inner_stream_end(cm)) begin
+            saw_et <= True;
+            end_after_tile_count <= tile_count;
+            $display("[cc %0d] OUT: standalone end token after %0d tiles",
+                     cycle_ctr, tile_count);
         end
     endrule
 
@@ -2253,7 +2379,7 @@ module mkPMUAccumB2L_sysExactTest(Empty);
     rule loop_capture (out_fifos[0].notEmpty && loop_buf.notFull);
         out_fifos[0].deq;
         ChannelMessage tcm = unpack(out_fifos[0].first);
-        if (tcm.body matches tagged Tag_Data {.*, .*, .tet, .*} &&& tet == 1)
+        if (channel_message_inner_stream_end(tcm))
             saw_ref_et <= True;
         loop_buf.enq(out_fifos[0].first);
     endrule
@@ -2285,7 +2411,6 @@ module mkPMUAccumB2L_sysExactTest(Empty);
             for (t_idx <= 0; t_idx < 4; t_idx <= t_idx + 1)
                 action
                     StopToken st = (t_idx == 3) ? group_close(g_idx) : 1;
-                    EndToken  et = (g_idx == 7 && t_idx == 3) ? 1 : 0;
                     Bit#(16) v = bf16_of_int(1); // overwritten below by case
                     case (g_idx >> 1)
                         0: v = bf16_of_int(1);
@@ -2293,10 +2418,12 @@ module mkPMUAccumB2L_sysExactTest(Empty);
                         2: v = bf16_of_int(3);
                         default: v = bf16_of_int(4);
                     endcase
-                    in_fifos[1].enq(pack(make_tile(scalar_to_tile(unpack(v)), st, et)));
+                    in_fifos[1].enq(pack(make_tile(scalar_to_tile(unpack(v)), st)));
                 endaction
 
-        $display("[cc %0d] Sent all 32 input tiles (final st=9 et=1)", cycle_ctr);
+        $display("[cc %0d] Sent all 32 input tiles (final st=9)", cycle_ctr);
+
+        action in_fifos[1].enq(pack(end_msg)); endaction
 
         while ((tile_count < 16 || !saw_et || !saw_ref_et) && cycle_ctr < 20000) noAction;
 
@@ -2304,10 +2431,11 @@ module mkPMUAccumB2L_sysExactTest(Empty);
             done <= True;
             $display("\n===== RESULTS =====");
             $display("Tiles received: %0d / 16", tile_count);
-            $display("Data/st/et failures: %0d", fail_count);
-            $display("Data end token seen: %0d  ref end token seen: %0d",
-                     saw_et ? 1 : 0, saw_ref_et ? 1 : 0);
-            if (tile_count == 16 && fail_count == 0 && saw_et && saw_ref_et)
+            $display("Data/st failures: %0d", fail_count);
+            $display("Data end token seen: %0d (after %0d tiles)  ref end token seen: %0d",
+                     saw_et ? 1 : 0, end_after_tile_count, saw_ref_et ? 1 : 0);
+            if (tile_count == 16 && fail_count == 0 && saw_et && saw_ref_et
+                && end_after_tile_count == 16)
                 $display("PASSED");
             else if (tile_count == 0)
                 $display("FAILED: NO OUTPUT AT ALL -- system wedge reproduced");
@@ -2382,15 +2510,19 @@ module mkPMUAccumNPLaneBufTest(Empty);
         token_promotes_t_st_level: False
     };
 
-    function ChannelMessage make_tile(Tile d, StopToken st, EndToken et);
+    function ChannelMessage make_tile(Tile d, StopToken st);
         return ChannelMessage {
-            body: tagged Tag_Data tuple4(tagged Tag_Tile d, st, et, 0),
+            body: tagged Tag_Data tuple3(tagged Tag_Tile d, st, 0),
             id: gid
         };
     endfunction
 
+    ChannelMessage end_msg = ChannelMessage { body: tagged Tag_EndToken, id: gid };
+
     Reg#(UInt#(32)) tile_count <- mkReg(0);
     Reg#(UInt#(32)) fail_count <- mkReg(0);
+    Reg#(Bool) saw_end <- mkReg(False);
+    Reg#(UInt#(32)) end_after_tile_count <- mkReg(0);
     Reg#(UInt#(32)) t_idx     <- mkReg(0);
     Reg#(Bool) done   <- mkReg(False);
     Reg#(Bool) saw_et <- mkReg(False);
@@ -2400,7 +2532,7 @@ module mkPMUAccumNPLaneBufTest(Empty);
     rule drain_data (out_fifos[1].notEmpty && !done);
         out_fifos[1].deq;
         ChannelMessage cm = unpack(out_fifos[1].first);
-        if (cm.body matches tagged Tag_Data {.d, .st, .et, .*}
+        if (cm.body matches tagged Tag_Data {.d, .st, .*}
             &&& d matches tagged Tag_Tile .tile_data) begin
             Bit#(16) lo = truncate(pack(tile_data));
             Bit#(16) exp_lo = bf16_of_int(1); // overwritten by case below
@@ -2415,18 +2547,19 @@ module mkPMUAccumNPLaneBufTest(Empty);
                 14: exp_lo = bf16_of_int(15);  default: exp_lo = bf16_of_int(16);
             endcase
             StopToken exp_st = (tile_count == 15) ? 5 : ((tile_count % 2 == 1) ? 1 : 0);
-            EndToken  exp_et = (tile_count == 15) ? 1 : 0;
             Bool d_bad  = (lo != exp_lo);
             Bool st_bad = (st != exp_st);
-            Bool et_bad = (et != exp_et);
-            $display("[cc %0d] OUT[%0d]: data=%h st=%0d et=%0d (expect lo=%h st=%0d et=%0d)%s%s%s",
-                     cycle_ctr, tile_count, lo, st, et, exp_lo, exp_st, exp_et,
+            $display("[cc %0d] OUT[%0d]: data=%h st=%0d (expect lo=%h st=%0d)%s%s",
+                     cycle_ctr, tile_count, lo, st, exp_lo, exp_st,
                      d_bad ? " DATA_MISMATCH" : "",
-                     st_bad ? " ST_MISMATCH" : "",
-                     et_bad ? " ET_MISMATCH" : "");
-            if (d_bad || st_bad || et_bad) fail_count <= fail_count + 1;
-            if (et == 1) saw_et <= True;
+                     st_bad ? " ST_MISMATCH" : "");
+            if (d_bad || st_bad) fail_count <= fail_count + 1;
             tile_count <= tile_count + 1;
+        end else if (channel_message_inner_stream_end(cm)) begin
+            saw_et <= True;
+            end_after_tile_count <= tile_count;
+            $display("[cc %0d] OUT: standalone end token after %0d tiles",
+                     cycle_ctr, tile_count);
         end
     endrule
 
@@ -2436,7 +2569,7 @@ module mkPMUAccumNPLaneBufTest(Empty);
     rule loop_capture (out_fifos[0].notEmpty && loop_buf.notFull);
         out_fifos[0].deq;
         ChannelMessage tcm = unpack(out_fifos[0].first);
-        if (tcm.body matches tagged Tag_Data {.*, .*, .tet, .*} &&& tet == 1)
+        if (channel_message_inner_stream_end(tcm))
             saw_ref_et <= True;
         loop_buf.enq(out_fifos[0].first);
     endrule
@@ -2463,11 +2596,10 @@ module mkPMUAccumNPLaneBufTest(Empty);
         endaction
         $display("[cc %0d] Configured", cycle_ctr);
 
-        // 16 tiles: st = i%2 for i<15, tile 15 st=6 et=1; data bf16(i+1).
+        // 16 tiles: st = i%2 for i<15, tile 15 st=6; data bf16(i+1).
         for (t_idx <= 0; t_idx < 16; t_idx <= t_idx + 1)
             action
                 StopToken st = (t_idx == 15) ? 6 : ((t_idx % 2 == 1) ? 1 : 0);
-                EndToken  et = (t_idx == 15) ? 1 : 0;
                 Bit#(16) v = bf16_of_int(1); // overwritten by case
                 case (t_idx)
                     0:  v = bf16_of_int(1);   1:  v = bf16_of_int(2);
@@ -2479,10 +2611,12 @@ module mkPMUAccumNPLaneBufTest(Empty);
                     12: v = bf16_of_int(13);  13: v = bf16_of_int(14);
                     14: v = bf16_of_int(15);  default: v = bf16_of_int(16);
                 endcase
-                in_fifos[1].enq(pack(make_tile(scalar_to_tile(unpack(v)), st, et)));
+                in_fifos[1].enq(pack(make_tile(scalar_to_tile(unpack(v)), st)));
             endaction
 
-        $display("[cc %0d] Sent all 16 input tiles (final st=6 et=1)", cycle_ctr);
+        $display("[cc %0d] Sent all 16 input tiles (final st=6)", cycle_ctr);
+
+        action in_fifos[1].enq(pack(end_msg)); endaction
 
         while ((tile_count < 16 || !saw_et || !saw_ref_et) && cycle_ctr < 20000) noAction;
 
@@ -2490,14 +2624,16 @@ module mkPMUAccumNPLaneBufTest(Empty);
             done <= True;
             $display("\n===== RESULTS =====");
             $display("Tiles received: %0d / 16", tile_count);
-            $display("Data/st/et failures: %0d", fail_count);
-            $display("Data end token seen: %0d  ref end token seen: %0d",
-                     saw_et ? 1 : 0, saw_ref_et ? 1 : 0);
-            if (tile_count == 16 && fail_count == 0 && saw_et && saw_ref_et)
+            $display("Data/st failures: %0d", fail_count);
+            $display("Data end token seen: %0d (after %0d tiles)  ref end token seen: %0d",
+                     saw_et ? 1 : 0, end_after_tile_count, saw_ref_et ? 1 : 0);
+            if (tile_count == 16 && fail_count == 0 && saw_et && saw_ref_et
+                && end_after_tile_count == 16)
                 $display("PASSED");
             else
-                $display("FAILED: tiles=%0d fails=%0d saw_et=%0d saw_ref_et=%0d",
-                         tile_count, fail_count, saw_et ? 1 : 0, saw_ref_et ? 1 : 0);
+                $display("FAILED: tiles=%0d fails=%0d saw_et=%0d (after %0d) saw_ref_et=%0d",
+                         tile_count, fail_count, saw_et ? 1 : 0,
+                         end_after_tile_count, saw_ref_et ? 1 : 0);
         endaction
     endseq);
 
