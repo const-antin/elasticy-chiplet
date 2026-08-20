@@ -1,0 +1,12 @@
+{
+  "name": "mini_5x6",
+  "description": "Mini 5x6 CGRA fabric matching the hardware VC interconnect mesh at GRID_N=2. Tile codes: IO, MMU, PMU, CU, MU, Rsv (switch-only). Tile counts: 6 IO, 4 MMU, 10 PMU, 4 CU, 6 Rsv.",
+  "grid": [
+    ["Rsv", "IO",  "Rsv", "IO",  "Rsv"],
+    ["IO",  "MMU", "PMU", "MMU", "PMU"],
+    ["Rsv", "PMU", "CU",  "PMU", "CU" ],
+    ["IO",  "MMU", "PMU", "MMU", "PMU"],
+    ["Rsv", "PMU", "CU",  "PMU", "CU" ],
+    ["Rsv", "IO",  "PMU", "IO",  "PMU"]
+  ]
+}
