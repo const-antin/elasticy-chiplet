@@ -9,6 +9,7 @@ STEP_GRAPH = "graph"
 HEX = "hex"
 ANALYSIS = "analysis"
 HWSIM = "hwsim"
+FPGA = "fpga"
 
 
 def step_dir(program_out: Path) -> Path:
@@ -34,3 +35,8 @@ def analysis_dir(program_out: Path) -> Path:
 def hwsim_dir(program_out: Path) -> Path:
     """hwsim PnR / dfsim outputs."""
     return program_out / HWSIM
+
+
+def fpga_dir(program_out: Path) -> Path:
+    """FPGA-collect artifacts: the program's AXI-Lite replay trace (trace.txt)."""
+    return program_out / FPGA
