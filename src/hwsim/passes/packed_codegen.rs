@@ -295,11 +295,20 @@ fn emit_compute_union(c: &ComputeCfg) -> String {
     }
 }
 
+fn cut_leading_one(shape: &[SymTileDim]) -> Vec<SymTileDim> {
+    let s = if shape.len() > 0 && shape[0] == SymTileDim::Static(1) {
+        shape[1..shape.len()].to_vec()
+    } else {
+        shape.to_vec()
+    };
+    s
+}
+
 fn emit_io_union(c: &IOCfg) -> (String, bool) {
     let result = match c {
         IOCfg::ARLinear{output_idx, tensor_shape, out_shape, stride, transposed, file_path_id, ragged, ragged_file_path_id} =>
             format!("tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{{ output_idx: {}, tensor_shape: {}, out_shape: {}, stride: {}, transposed: False, file_path_id: {}, ragged: {}, ragged_file_path_id: {}}})",
-                bsv_i32(*output_idx), bsv_vec_sym(&tensor_shape), bsv_vec_sym(&out_shape), bsv_vec_sym(&stride), bsv_i32(*file_path_id), bsv_ragged(&ragged), bsv_i32(*ragged_file_path_id)),
+                bsv_i32(*output_idx), bsv_vec_sym(&tensor_shape), bsv_vec_sym(&cut_leading_one(&out_shape)), bsv_vec_sym(&stride), bsv_i32(*file_path_id), bsv_ragged(&ragged), bsv_i32(*ragged_file_path_id)),
         IOCfg::ARDynamic{output_idx, pulse_in_idx, tensor_shape, out_shape, stride, transposed, file_path_id, trigger_rank} =>
             format!("tagged Valid (tagged Tag_AR_Dynamic AR_DynCfg{{output_idx: {}, pulse_in_idx: {}, tensor_shape: {}, out_shape: {}, stride: {}, transposed: False, file_path_id: {}, trigger_rank: {}}})",
                 bsv_i32(*output_idx), bsv_i32(*pulse_in_idx), bsv_vec_sym(&tensor_shape), bsv_vec_sym(&out_shape), bsv_vec_sym(&stride), bsv_i32(*file_path_id), bsv_i32(*trigger_rank)),
@@ -316,12 +325,12 @@ fn emit_io_union(c: &IOCfg) -> (String, bool) {
             format!("tagged Valid (tagged Tag_SelectGen SelectGenCfg {{ output_idx: {}, tensor_shape: {}, file_path_id: {} }})",
                 bsv_i32(*output_idx), bsv_vec_i32(&tensor_shape), bsv_i32(*file_path_id)),
         IOCfg::MetaDataGen{output_idx, tensor_shape, file_path_id} =>
-            format!("tagged Valid (tagged Tag_MetaDataGen MetaDataGenCfg {{ output_idx: {}, tensor_shape: {}, file_path_id: {} }})",
+            format!("tagged Valid (tagged Tag_SelectGen SelectGenCfg {{ output_idx: {}, tensor_shape: {}, file_path_id: {} }})",
                 bsv_i32(*output_idx), bsv_vec_i32(&tensor_shape), bsv_i32(*file_path_id)),
         IOCfg::KVRead{output_idx, idx_in_idx, seq_len_in_idx, tensor_shape, out_shape, stride, transposed: _, file_path_id, trigger_rank, row_offset} =>
             format!("tagged Valid (tagged Tag_KVRead KVReadCfg{{ output_idx: {}, idx_in_idx: {}, seq_len_in_idx: {}, tensor_shape: {}, out_shape: {}, stride: {}, transposed: False, file_path_id: {}, trigger_rank: {}, row_offset: {} }})",
                 bsv_i32(*output_idx), bsv_i32(*idx_in_idx), bsv_i32(*seq_len_in_idx),
-                bsv_vec_sym(&tensor_shape), bsv_vec_sym(&out_shape), bsv_vec_sym(&stride),
+                bsv_vec_sym(&tensor_shape), bsv_vec_sym(&cut_leading_one(&out_shape)), bsv_vec_sym(&stride),
                 bsv_i32(*file_path_id), bsv_i32(*trigger_rank), row_offset),
         IOCfg::KVWrite{idx_in_idx, seq_len_in_idx, wdata_in_idx, row_offset, repeat_count, file_path_id, base_addr_byte, per_head_stride_byte} =>
             format!("tagged Valid (tagged Tag_KVWrite KVWriteCfg{{ idx_in_idx: {}, seq_len_in_idx: {}, wdata_in_idx: {}, row_offset: {}, repeat_count: {}, file_path_id: {}, base_addr_byte: {}, per_head_stride_byte: {} }})",
