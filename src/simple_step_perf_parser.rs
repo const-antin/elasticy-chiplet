@@ -10,6 +10,7 @@ use crate::proto_driver::proto_headers::step_perf_ir_proto::{
 use crate::hwsim::graph::function::{BaseOp, TypelessFunction, Value, ValueType};
 use crate::hwsim::graph::tile::{to_symbolic, SymTileDim};
 use crate::hwsim::scalar::Scalar;
+
 use crate::hwsim::passes::{
     broadcast_to_tree::BroadcastToTreePass, downtiler::Downtiler, exp_silu_pass::SiluToExpPass, exp_taylor_pass::ExpToTaylorPass, partition_to_tree::PartitionToTreePass, reassemble_to_tree::ReassembleToTreePass
 };
@@ -3548,30 +3549,21 @@ pub fn run_placement_with_fabric(
 }
 
 /// Generate templates and emit Bluespec code from packed groups.
-/// `placement` is optional — pass `None` to emit `tagged Invalid` for all groups.
+/// `placement` is optional -- pass `None` to emit `tagged Invalid` for all groups.
+///
+/// The phased variant (`run_bluespec_codegen_with_phases`, which threaded a
+/// context -> phase-index map through so `order_index` ranked configs sharing a
+/// tile by real phase rather than raw context number) is gone: the
+/// full-decoder cleanup removed `convert_to_bluespec_with_phases` from
+/// packed_codegen, and its only non-None callers lived in the deleted
+/// `pb_pnr` module. Every surviving caller passed `None`, so nothing observable
+/// changes here.
 pub fn run_bluespec_codegen(
     file_name: &str,
     hardware_tile_size: usize,
     nodes: &NodeVec,
     packed_groups: &PackedGroups,
     placement: Option<&std::collections::HashMap<usize, (usize, usize)>>,
-) {
-    run_bluespec_codegen_with_phases(file_name, hardware_tile_size, nodes, packed_groups, placement, None)
-}
-
-/// Like [`run_bluespec_codegen`], but also threads through a derived
-/// context -> phase-index mapping (`phase_of_context`) so generated
-/// `order_index` fields rank configs sharing a tile by actual phase
-/// execution order, not just raw context number ascending. Pass `None` for
-/// single-phase / non-phased callers (matches `run_bluespec_codegen`'s
-/// existing behavior exactly).
-pub fn run_bluespec_codegen_with_phases(
-    file_name: &str,
-    hardware_tile_size: usize,
-    nodes: &NodeVec,
-    packed_groups: &PackedGroups,
-    placement: Option<&std::collections::HashMap<usize, (usize, usize)>>,
-    phase_of_context: Option<&std::collections::HashMap<usize, usize>>,
 ) {
     use crate::hwsim::passes::packed_codegen::ConvertPackedToDynamicBluespecPass;
 
@@ -3584,7 +3576,7 @@ pub fn run_bluespec_codegen_with_phases(
         hardware_tile_size,
         file_name.replace(".pb", "").to_string() + "/",
     );
-    packed_pass.convert_to_bluespec_with_phases(nodes, packed_groups, placement, phase_of_context);
+    packed_pass.convert_to_bluespec(nodes, packed_groups, placement);
 }
 
 

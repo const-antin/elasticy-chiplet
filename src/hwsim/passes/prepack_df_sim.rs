@@ -5,7 +5,6 @@
 //! that the streaming graph can be scheduled in DAM before expensive backend steps.
 //!
 //! ## Environment hooks
-//! - `HWSIM_PREPACK_DF_SIM=1` — `prepare_graph_for_packing` in `crate::simple_step_perf_parser` attaches a program.
 //! - `HWSIM_PREPACK_DF_SIM_RUN=1` (or any non-empty truthy string except `0`/`false`) — after attach,
 //!   run `initialize` + `run`. **Default in `run_phased_hwsim_df_sim` is attach-only** (no run):
 //!   placeholder tile/`Ref` semantics usually do **not** drive the graph to completion, so `run`

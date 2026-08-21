@@ -38,7 +38,6 @@ pub mod fabric_capacity_check;
 pub mod exp_taylor_pass;
 pub mod exp_silu_pass;
 pub mod expand_systolic_array;
-pub mod insert_extra_bufferizes;
 pub mod moe_accelerator_placement;
 pub mod large_gemm;
 

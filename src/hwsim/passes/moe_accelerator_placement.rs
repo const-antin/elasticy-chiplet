@@ -15,7 +15,6 @@ use crate::hwsim::graph::nodes::{Bufferize, Node, Partition, Reassemble};
 pub const MOE_INPUT_ROUTER_CONTEXT: usize = 0;
 
 /// Base for `placement_group` ids tying partition-side producers to branch bufferizes.
-/// Large to avoid collisions with per-node indices from `pb_pnr::apply_protobuf_colors`.
 pub const MOE_BRIDGE_PLACEMENT_GROUP_BASE: usize = 990_000;
 
 /// After all post-load passes, stamp MoE accelerator placement hints on `graph`.
