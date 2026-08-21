@@ -3384,7 +3384,13 @@ impl<'a> Downtiler<'a> {
                     linear_to_blocked: false,
                 });
                 
-                buf_pmu.retile_tile_dims = Some([(input_tile_row * target_tile_length) as u8, (input_tile_col * other_col_length) as u8]);
+                let (out_x, out_y) = match node.get_tile_size().unwrap() {
+                    [SymTileDim::Static(x), SymTileDim::Static(y)] => (x / self.hardware_tile_size, y / self.hardware_tile_size),
+                    _ => panic!("Dynamic tile dims not supported in AccumRetile"),
+                };
+                println!("AccumRetile: output tile size: ({}, {})", out_x, out_y);
+
+                buf_pmu.retile_tile_dims = Some([(out_x) as u8, (out_y) as u8]);
                 
                 buf_pmu.evict_priority = Some(buf_pmu.rank as u8 + 2);
                 buf_pmu.storage_limit = Some(8);
