@@ -84,7 +84,7 @@ _SCRIPTS = Path(__file__).resolve().parent
 if str(_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS))
 
-from example_out_layout import analysis_dir, fpga_dir, hex_dir, hwsim_dir, step_dir
+from example_out_layout import analysis_dir, fpga_dir, hwsim_dir, step_dir
 
 _log_file = None
 
