@@ -2055,7 +2055,7 @@ module mkSelectGen#(
         let sel128 = tables[nextIdx];
         Bit#(256) tile = zeroExtend(pack(sel128));
         Int#(32) lastIdx = numLines - 1;
-        StopToken st = (nextIdx == lastIdx) ? 4 : 3;
+        StopToken st = (nextIdx == lastIdx) ? 3 : 2;
         output_message <= tagged Valid ChannelMessage {
             body: tagged Tag_Data tuple3(tagged Tag_Tile tile, st, 0),
             id: id
