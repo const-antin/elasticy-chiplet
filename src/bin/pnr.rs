@@ -26,18 +26,18 @@ use hwsim::hwsim::passes::{
     exp_silu_pass::SiluToExpPass,
     exp_taylor_pass::ExpToTaylorPass,
     expand_systolic_array::ExpandSystolicArrayPass,
+    packed_packing::{run_packing, write_packing_dot, write_packing_summary},
     partition_to_tree::PartitionToTreePass,
     placer::{self},
     reassemble_to_tree::ReassembleToTreePass,
 };
 use hwsim::phased_pnr::{
     PackedPhaseGraph, PhaseSpec, apply_protobuf_colors, compute_group_ctxs,
-    derive_phases_from_color_dag, ensure_port_safe, phase_concat, place_packed_phases,
+    derive_phases_from_color_dag, phase_concat, place_packed_phases,
     propagate_contexts, push_straddling_broadcast_to_consumer,
 };
 use hwsim::simple_step_perf_parser::{
-    load_graph_before_downtile_with_groups_and_options, run_packing, write_packing_dot,
-    write_packing_summary, GraphLoadOptions,
+    load_graph_before_downtile_with_groups_and_options, GraphLoadOptions,
 };
 
 /// One placeholder phase per distinct `group_id` found on `nodes`, ascending.
@@ -149,13 +149,7 @@ fn run_pipeline(
     // requirement, now moot since packing happens exactly once, here.
     let graph = ExpandSystolicArrayPass::run(nodes);
 
-    let (all_nodes, packed_groups) = run_packing(graph);
-    let n_packed = packed_groups.len();
-    let safe_packed = ensure_port_safe(&all_nodes, packed_groups);
-    println!(
-        "Groups after port-safe splitting: {} (was {n_packed})",
-        safe_packed.len()
-    );
+    let (all_nodes, safe_packed) = run_packing(graph);
     let output_name = format!("{out_dir}/graph");
     write_packing_dot(&output_name, &all_nodes, &safe_packed);
     write_packing_summary(&output_name, &safe_packed);
@@ -168,18 +162,16 @@ fn run_pipeline(
     // requires -- no ProgramGraph.phases declaration needed, and no second
     // load/pack of pb_file (derive_phases_from_color_dag operates on the
     // `packed` graph built just above, not a fresh derivation).
-    let (derived_phases, demand_per_color, carry_over, packed) =
-        derive_phases_from_color_dag(packed);
+    let (bundles, mut packed) = derive_phases_from_color_dag(packed);
     let fabric_capacity = placer::default_fabric().type_counts();
-    let merged_phases =
-        phase_concat(&derived_phases, &demand_per_color, &fabric_capacity, &carry_over);
+    let (merged_phases, reservations) = phase_concat(&mut packed, &bundles, &fabric_capacity);
     println!(
-        "[pnr] auto-split into {} phase(s) (from {} raw color(s))",
+        "[pnr] auto-split into {} phase(s) (from {} raw bundle(s))",
         merged_phases.len(),
-        derived_phases.len(),
+        bundles.len(),
     );
 
-    place_packed_phases(packed, &merged_phases, out_dir);
+    place_packed_phases(packed, &merged_phases, &reservations, out_dir);
 
     println!("\nDone: {out_dir}");
 }

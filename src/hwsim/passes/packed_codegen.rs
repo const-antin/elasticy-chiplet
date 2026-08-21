@@ -490,60 +490,18 @@ impl ConvertPackedToDynamicBluespecPass {
         false
     }
 
-    pub fn convert_to_bluespec(&mut self, nodes: &Vec<Box<dyn Node>>, groups: &Vec<(String, Vec<usize>, Vec<NodeType>)>, placement: &HashMap<usize, (usize, usize)>) {
-        self.convert_to_bluespec_with_phases(nodes, groups, placement, None)
-    }
-
-    /// Like [`Self::convert_to_bluespec`], but ranks `order_index` by each
-    /// group's derived phase index (`phase_of_context`, mapping context ->
-    /// phase index) instead of its raw context number when one is given.
-    /// Raw-context ranking only coincides with true phase execution order
-    /// when contexts happen to be numbered in phase order already; a real
-    /// topological reorder, or two contexts merged into one phase by cycle
-    /// contraction (which must share a single order_index at any tile they
-    /// both land on), need the actual derived mapping.
-    pub fn convert_to_bluespec_with_phases(
+    pub fn convert_to_bluespec(
         &mut self,
         nodes: &Vec<Box<dyn Node>>,
         groups: &Vec<(String, Vec<usize>, Vec<NodeType>)>,
         placement: &HashMap<usize, (usize, usize)>,
-        phase_of_context: Option<&HashMap<usize, usize>>,
     ) {
-        // Normalize every group to one of the 4 canonical hardware tile templates:
-        //   PMU  = PMU_3META_COMPUTE  [PMU, Meta, Meta, Meta, ElementWise]
-        //   IO   = IO_3META           [IO, Meta, Meta, Meta]
-        //   MMU  = MATMUL_0PRE_0POST  [Matmul]
-        //   CU   = COMPUTE_DIRECT     [ElementWise, ElementWise, Meta]
-        let groups: Vec<(String, Vec<usize>, Vec<NodeType>)> = groups.iter().map(|(gname, node_ids, nts)| {
-            let canonical = if nts.iter().any(|n| matches!(n, NodeType::IO)) {
-                Some(("IO_3META".to_string(),
-                      vec![NodeType::IO, NodeType::Meta, NodeType::Meta, NodeType::Meta]))
-            } else if nts.iter().any(|n| matches!(n, NodeType::Matmul)) {
-                Some(("MATMUL_0PRE_0POST".to_string(),
-                      vec![NodeType::Matmul, NodeType::ElementWise]))
-            } else if nts.iter().any(|n| matches!(n, NodeType::PMU)) {
-                Some(("PMU_3META_COMPUTE".to_string(),
-                      vec![NodeType::PMU, NodeType::Meta, NodeType::Meta, NodeType::Meta, NodeType::ElementWise]))
-            } else if nts.iter().any(|n| matches!(n, NodeType::ElementWise)) {
-                Some(("COMPUTE_DIRECT".to_string(),
-                      vec![NodeType::ElementWise, NodeType::ElementWise, NodeType::Meta]))
-            } else if nts.iter().any(|n| matches!(n, NodeType::Meta)) {
-                Some(("COMPUTE_DIRECT".to_string(),
-                      vec![NodeType::ElementWise, NodeType::ElementWise, NodeType::Meta]))
-            } else {
-                None
-            };
-            match canonical {
-                Some((new_name, new_nts)) => {
-                    if &new_name != gname {
-                        eprintln!("Normalizing group '{}' -> '{}' (canonical tile type)", gname, new_name);
-                    }
-                    (new_name, node_ids.clone(), new_nts)
-                }
-                _ => (gname.clone(), node_ids.clone(), nts.clone()),
-            }
-        }).collect();
-        let groups = &groups;
+        // Every group arrives already tagged with a canonical hardware tile
+        // template name/type-composition (see `packed_packing::hardware_groups()`,
+        // the single source of truth, mirrored in Reconfigurable_Any.bsv) --
+        // both `pack_graph_with_templates_ctx` and `ensure_port_safe` build
+        // groups exclusively from that template set, so no re-classification
+        // is needed here.
 
         // Collect template idents & ensure they exist
         let mut seen = HashSet::new();
@@ -621,28 +579,14 @@ impl ConvertPackedToDynamicBluespecPass {
             *counter += 1;
         }
 
-        // Per-location order_index: at each (row,col), rank groups by their
-        // derived phase index ascending when known (phase_of_context),
-        // falling back to raw context ascending otherwise.
-        match phase_of_context {
-            Some(m) => println!(
-                "order_index: ranking by derived phase_of_context ({} contexts mapped)",
-                m.len()
-            ),
-            None => println!("order_index: no phase_of_context given, ranking by raw context number"),
-        }
         let order_index_map: HashMap<usize, usize> = {
             let mut loc_groups: HashMap<(usize, usize), Vec<(usize, usize)>> = HashMap::new();
             for (sid, (_, node_ids, _)) in groups.iter().enumerate() {
                 if let Some(&pos) = placement.get(&sid) {
-                    let ctx = node_ids.iter()
+                    let rank_key = node_ids.iter()
                         .filter_map(|&nid| nodes[nid].get_meta().context)
                         .next()
                         .unwrap_or(0);
-                    let rank_key = phase_of_context
-                        .and_then(|m| m.get(&ctx))
-                        .copied()
-                        .unwrap_or(ctx);
                     loc_groups.entry(pos).or_default().push((rank_key, sid));
                 }
             }

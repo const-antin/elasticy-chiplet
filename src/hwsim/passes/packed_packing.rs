@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet};
 
 use dam::channel::ChannelID;
-use crate::hwsim::{graph::nodes::Node, passes::nodetype::{NodeType, NodeTypeVisitor}};
+use crate::{hwsim::{graph::nodes::Node, passes::nodetype::{NodeType, NodeTypeVisitor}, passes::port_assignment}, simple_step_perf_parser::{NodeVec, PackedGroups}};
 
 pub const MAX_PORTS: u32 = 4;
 
@@ -386,7 +386,7 @@ fn order_nodes_by_slots(slots: &[Option<usize>]) -> Vec<usize> {
     out
 }
 
-fn pick_min_len_template_starting(templates: &[GroupTemplate], want0: NodeType) -> Option<GroupTemplate> {
+pub(crate) fn pick_min_len_template_starting(templates: &[GroupTemplate], want0: NodeType) -> Option<GroupTemplate> {
     templates.iter()
         .filter(|t| t.types.first().copied() == Some(want0))
         .min_by_key(|t| t.types.len())
@@ -1041,4 +1041,283 @@ pub fn pack_graph_with_best_templates(
 ) -> (Vec<Box<dyn Node>>, Vec<(String, Vec<usize>, Vec<NodeType>)>) {
     let (_, groups) = pack_graph_with_templates(&graph, templates);
     (graph, groups)
+}
+
+// ============================================================================
+// PORT-SAFE GROUP SPLITTING
+// ============================================================================
+
+/// Iteratively trim packed groups until every group's cross-group fan-in
+/// and fan-out fit within [`MAX_PORTS`]. Adjacent Meta singletons are
+/// re-merged into a PMU host group.
+pub fn ensure_port_safe(nodes: &Vec<Box<dyn Node>>, mut groups: PackedGroups) -> PackedGroups {
+    let templates = hardware_groups();
+    // Same fallback rule `pack_graph_with_templates_ctx` uses for leftover
+    // nodes: the smallest template starting with the evicted node's own
+    // type, or the smallest PMU-starting template if none starts with it
+    // (every Meta node can sit in a PMU slot).
+    let make_singleton = |evicted_nid: usize| -> (String, Vec<usize>, Vec<NodeType>) {
+        let actual_nt = node_to_nodetype(&nodes[evicted_nid]);
+        let tpl = pick_min_len_template_starting(&templates, actual_nt)
+            .or_else(|| pick_min_len_template_starting(&templates, NodeType::PMU))
+            .expect("hardware_groups() must provide a PMU-starting fallback template");
+        (tpl.name, vec![evicted_nid], tpl.types)
+    };
+    let group_degrees = |nodes: &[Box<dyn Node>],
+                         groups: &PackedGroups|
+     -> (Vec<usize>, Vec<usize>) {
+        let mut node_to_group: HashMap<usize, usize> = HashMap::new();
+        for (gi, (_, nids, _)) in groups.iter().enumerate() {
+            for &nid in nids {
+                node_to_group.insert(nid, gi);
+            }
+        }
+        let mut ch_producer: HashMap<ChannelID, usize> = HashMap::new();
+        for (i, n) in nodes.iter().enumerate() {
+            for ch in n.get_outputs() {
+                ch_producer.insert(ch, i);
+            }
+        }
+        let mut ch_consumer: HashMap<ChannelID, usize> = HashMap::new();
+        for (i, n) in nodes.iter().enumerate() {
+            for ch in n.get_inputs() {
+                ch_consumer.insert(ch, i);
+            }
+        }
+        let ng = groups.len();
+        let mut deg_in = vec![0usize; ng];
+        let mut deg_out = vec![0usize; ng];
+        for (i, n) in nodes.iter().enumerate() {
+            let my_g = match node_to_group.get(&i) {
+                Some(&g) => g,
+                None => continue,
+            };
+            for ch in n.get_inputs() {
+                if let Some(&prod) = ch_producer.get(&ch) {
+                    if let Some(&pg) = node_to_group.get(&prod) {
+                        if pg != my_g {
+                            deg_in[my_g] += 1;
+                        }
+                    }
+                }
+            }
+            for ch in n.get_outputs() {
+                if let Some(&cons) = ch_consumer.get(&ch) {
+                    if let Some(&cg) = node_to_group.get(&cons) {
+                        if cg != my_g {
+                            deg_out[my_g] += 1;
+                        }
+                    }
+                }
+            }
+        }
+        (deg_in, deg_out)
+    };
+
+    loop {
+        let (deg_in, deg_out) = group_degrees(nodes, &groups);
+        let port_limit = MAX_PORTS as usize;
+        let any_over =
+            deg_in.iter().any(|&d| d > port_limit) || deg_out.iter().any(|&d| d > port_limit);
+        if !any_over {
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                port_assignment::assign_ports(nodes, &groups, MAX_PORTS);
+            })) {
+                Ok(_) => return groups,
+                Err(e) => {
+                    let msg = e
+                        .downcast_ref::<String>()
+                        .map(|s| s.as_str())
+                        .or_else(|| e.downcast_ref::<&str>().copied())
+                        .unwrap_or("");
+                    let fail_gid = msg
+                        .split("group ")
+                        .nth(1)
+                        .and_then(|s| s.split_whitespace().next())
+                        .and_then(|s| s.parse::<usize>().ok());
+                    if let Some(gid) = fail_gid {
+                        if groups[gid].1.len() > 1 {
+                            let evicted_nid = groups[gid].1.pop().unwrap();
+                            groups.push(make_singleton(evicted_nid));
+                            continue;
+                        }
+                    }
+                    std::panic::resume_unwind(e);
+                }
+            }
+        }
+
+        let mut changed = false;
+        for gi in 0..groups.len() {
+            if deg_in[gi] > port_limit || deg_out[gi] > port_limit {
+                if groups[gi].1.len() > 1 {
+                    let evicted_nid = groups[gi].1.pop().unwrap();
+                    groups.push(make_singleton(evicted_nid));
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            return groups;
+        }
+    }
+}
+
+/// Run the packing pass on a prepared graph, then trim groups until every
+/// group's cross-group fan-in/fan-out fits within [`MAX_PORTS`].
+/// Returns the (possibly modified) nodes and the port-safe packed groups.
+pub fn run_packing(nodes: NodeVec) -> (NodeVec, PackedGroups) {
+    println!("Running pack_graph with fixed hardware groups...");
+    let (nodes, groups) = pack_graph_with_best_templates(nodes, &hardware_groups());
+    let n_packed = groups.len();
+    let safe_groups = ensure_port_safe(&nodes, groups);
+    println!(
+        "Groups after port-safe splitting: {} (was {n_packed})",
+        safe_groups.len()
+    );
+    (nodes, safe_groups)
+}
+
+
+/// Write a DOT graph with packed groups highlighted in unique colors.
+pub fn write_packing_dot(file_name: &str, nodes: &NodeVec, packed_groups: &PackedGroups) {
+    use crate::hwsim::dot::graph_dot::DotGenerator;
+    use std::collections::HashMap;
+
+    let mut dot_gen = DotGenerator::new(false);
+    dot_gen.generate_dot_graph(nodes, None);
+    let mut dot_content = dot_gen.to_string();
+
+    // Generate a unique color for each group using HSV color space
+    fn generate_color(index: usize, total: usize) -> String {
+        let passes = vec![
+            (0.9, 0.95),
+            (0.7, 0.95),
+            (0.5, 0.95),
+            (0.95, 0.85),
+            (0.7, 0.85),
+            (0.5, 0.85),
+            (0.9, 0.7),
+            (0.7, 0.7),
+            (0.85, 0.6),
+            (0.6, 0.75),
+        ];
+
+        let pass_idx = index / (total / passes.len().max(1) + 1);
+        let (saturation, value) = passes[pass_idx % passes.len()];
+
+        let hues_per_pass = (total as f32 / passes.len() as f32).ceil() as usize;
+        let hue_idx = index % hues_per_pass;
+        let hue = (hue_idx as f32 * 360.0 / hues_per_pass as f32) % 360.0;
+
+        let c = value * saturation;
+        let x = c * (1.0 - ((hue / 60.0) % 2.0 - 1.0).abs());
+        let m = value - c;
+
+        let (r, g, b) = if hue < 60.0 {
+            (c, x, 0.0)
+        } else if hue < 120.0 {
+            (x, c, 0.0)
+        } else if hue < 180.0 {
+            (0.0, c, x)
+        } else if hue < 240.0 {
+            (0.0, x, c)
+        } else if hue < 300.0 {
+            (x, 0.0, c)
+        } else {
+            (c, 0.0, x)
+        };
+
+        let r = ((r + m) * 255.0) as u8;
+        let g = ((g + m) * 255.0) as u8;
+        let b = ((b + m) * 255.0) as u8;
+
+        format!("#{:02X}{:02X}{:02X}", r, g, b)
+    }
+
+    // Create a map of node_idx -> (group_idx, group_size)
+    let mut node_to_group: HashMap<usize, (usize, usize)> = HashMap::new();
+    for (group_idx, (_name, indices, _types)) in packed_groups.iter().enumerate() {
+        let group_size = indices.len();
+        for &idx in indices {
+            node_to_group.insert(idx, (group_idx, group_size));
+        }
+    }
+
+    println!(
+        "Highlighting {} packed nodes across {} groups...",
+        node_to_group.len(),
+        packed_groups.len()
+    );
+
+    // Count non-singleton groups for color generation
+    let non_singleton_groups: Vec<usize> = packed_groups
+        .iter()
+        .enumerate()
+        .filter(|(_, (_name, indices, _))| indices.len() > 1)
+        .map(|(idx, _)| idx)
+        .collect();
+
+    println!("Non-singleton groups: {}", non_singleton_groups.len());
+
+    // Modify the DOT content to highlight packed nodes
+    for (&node_idx, &(group_idx, group_size)) in &node_to_group {
+        let color = if group_size == 1 {
+            "lightgrey".to_string()
+        } else {
+            let position = non_singleton_groups
+                .iter()
+                .position(|&g| g == group_idx)
+                .unwrap();
+            generate_color(position, non_singleton_groups.len())
+        };
+
+        let search_pattern = format!("  {} [label=", node_idx);
+
+        if let Some(start_pos) = dot_content.find(&search_pattern) {
+            if let Some(relative_end) = dot_content[start_pos..].find("\"];") {
+                let end_pos = start_pos + relative_end;
+                let insertion_point = end_pos + 1;
+                let style_attrs =
+                    format!(", style=filled, fillcolor=\"{}\", penwidth=2", color);
+                dot_content.insert_str(insertion_point, &style_attrs);
+
+                if group_idx % 20 == 0 {
+                    println!(
+                        "  Highlighted node {} (group {}, size {})",
+                        node_idx, group_idx, group_size
+                    );
+                }
+            } else {
+                println!("  Could not find closing bracket for node {}", node_idx);
+            }
+        } else {
+            println!("  Could not find node {} in DOT content", node_idx);
+        }
+    }
+
+    println!("\nWriting highlighted DOT graph...");
+    let dot_path = format!("{}_packing.dot", file_name);
+    match std::fs::write(&dot_path, &dot_content) {
+        Ok(_) => println!("Successfully wrote {}", dot_path),
+        Err(e) => eprintln!("Failed to write {}: {}", dot_path, e),
+    }
+}
+
+/// Write a text summary of the packing groups to a file.
+pub fn write_packing_summary(file_name: &str, packed_groups: &PackedGroups) {
+    let packing_summary = packed_groups
+        .iter()
+        .enumerate()
+        .map(|(idx, (_name, indices, types))| {
+            format!("Group {}: {:?}\n  Nodes: {:?}", idx, types, indices)
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+
+    let summary_path = format!("{}_packing.txt", file_name);
+    match std::fs::write(&summary_path, packing_summary) {
+        Ok(_) => println!("Successfully wrote {}", summary_path),
+        Err(e) => eprintln!("Failed to write {}: {}", summary_path, e),
+    }
 }
