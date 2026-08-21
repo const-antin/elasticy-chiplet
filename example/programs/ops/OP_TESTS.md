@@ -78,7 +78,9 @@ python3 scripts/gen_op_test_programs.py
 | `op_eager_merge.py` | `EagerMerge` |
 | `op_flat_reassemble.py` | `FlatReassemble` |
 | `op_unary_map.py` | `UnaryMap` |
-| `op_accum.py` | `Accum` |
+| `op_accum.py` | `Accum` (`accum_fn.Add`) |
+| `op_retile_col.py` | `Accum` (`accum_fn.RetileCol`) |
+| `op_retile_row.py` | `Accum` (`accum_fn.RetileRow`) |
 | `op_flatten.py` | `Flatten` |
 | `op_reshape_pad_stream.py` | `ReshapePadStream` |
 | `op_reshape.py` | `Reshape` |

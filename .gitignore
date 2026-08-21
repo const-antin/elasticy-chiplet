@@ -2,6 +2,7 @@ example/out/
 __pycache__/
 *.pyc
 .venv/
+.worktrees/
 
 # macOS / Windows junk
 .DS_Store
@@ -18,6 +19,14 @@ Desktop.ini
 *.egg-info/
 
 # Editor / backup files
+.vscode/
 *~
 *.swp
 *.swo
+
+# Build artifacts
+graph.pb
+qkv_gen_attention_*.svg
+qkv_gen_attention_*.dot
+interconnect_viz.html
+docs/superpowers

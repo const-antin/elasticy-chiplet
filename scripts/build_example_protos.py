@@ -51,7 +51,8 @@ def _ensure_step_tl_paths() -> Path:
             file=sys.stderr,
         )
         sys.exit(1)
-    for p in (st, st / "step_py", st / "sim", st / "proto"):
+    st_root = root / "step_tl"
+    for p in (st, st / "step_py", st / "sim", st / "proto", st_root):
         s = str(p)
         if s not in sys.path:
             sys.path.insert(0, s)
@@ -112,7 +113,8 @@ def main() -> None:
         sd.mkdir(parents=True, exist_ok=True)
         out_pb = sd / f"{stem}.pb"
         graph = mod.build_graph()
-        serialize(graph, str(out_pb), args.functional)
+        phase_names = getattr(mod, "PHASE_NAMES", None)
+        serialize(graph, str(out_pb), args.functional, phases=phase_names)
         print(f"wrote {out_pb}")
         built += 1
 

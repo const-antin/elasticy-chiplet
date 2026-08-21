@@ -1,4 +1,4 @@
-.PHONY: submodules submodules-remote doctor step-tl-proto step-perf-install example-protos flow flow-compile flow-pnr flow-elasticy
+.PHONY: submodules submodules-remote doctor step-tl-proto step-perf-install example-protos flow flow-compile flow-pnr flow-elasticy test-mixtral-timeshare
 
 submodules:
 	./scripts/bootstrap.sh
@@ -46,3 +46,7 @@ flow-pnr:
 
 flow-elasticy:
 	python3 scripts/run_flow.py $(PROGRAM) -e --seed $(SEED)
+
+# Smaller Mixtral MoE timeshare tests (serialize → graph.pb; add PYTEST_ARGS='--mixtral-hw-serialize' for hex export)
+test-mixtral-timeshare:
+	python3 -m pytest tests/test_smaller_mixtral_timeshare.py -s $(PYTEST_ARGS)

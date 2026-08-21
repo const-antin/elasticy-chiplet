@@ -3,7 +3,8 @@
 End-to-end flow orchestrator for STeP → hwsim → elasticy.
 
 Artifacts under --out-dir (default example/out/<program>/): step/ (STeP .pb, .npy,
-sim outputs, graph viz), hex/ (npy_to_hex), hwsim/ (PnR/dfsim). See scripts/example_out_layout.py.
+sim outputs, graph viz, step_perf_gantt.html, dfsim reader {id}.hex), hwsim/ (PnR/dfsim,
+dfsim_gantt.html). See scripts/example_out_layout.py.
 
 Flags (combine freely, no flags = run full pipeline including dfsim):
   -c  compile    STeP program → graph.pb + .npy tensors
@@ -12,12 +13,19 @@ Flags (combine freely, no flags = run full pipeline including dfsim):
   -d  dfsim      DAM dataflow simulation (downtile + passes only, no PnR).
                  Writes dfsim_graph.json / dfsim_trace.jsonl; refreshes `{id}.hex`
                  from LinearOffChipLoad_{id}.npy next to the .pb (needs prior -c).
+                 Default dfsim hex uses random f32 placeholders for AddressReaders.
+                 Pass --dfsim-real-hex to load compile-time .npy sidecars (including
+                 SelectGen multihot masks and MetadataGen idx/seq_len/offset tensors)
+                 instead — required for MoE routing / dynamic-attention graphs.
+                 Pass --skip-fabric-capacity-check to bypass pre-pack fabric validation.
                  Runs by default with no flags; use explicit stage flags to omit it.
                  Wall-clock cap: env HWSIM_DF_SIM_TIMEOUT_SECS (default 15 in Rust), or
                  0 for no deadline; or pass --dfsim-timeout-secs from this script.
-  -x  hex        Convert .npy → .hex for elasticy IO
+  -x  hex        Refresh dfsim reader {id}.hex sidecars from real .npy tensors
+                 (step/, from dfsim_reader_hex_plan.json; needs prior -d)
   -e  elasticy   Run Bluesim (Phase A: instructions.hex, Phase B: full system)
-  -a  analysis   Cross-sim IO report (analyze_cross_sim_io → analysis/analysis_report.json);
+  -a  analysis   Cross-sim IO report (analyze_cross_sim_io → analysis/analysis_report.json)
+                 plus roofline HTML (analysis/roofline.html);
                  included in the default no-flag flow (use explicit flags to skip it)
   -v  visualize  Cross-sim visualizations (timeline, heatmap, waterfall, roofline → analysis/*.html);
                  included in the default no-flag flow
@@ -41,6 +49,8 @@ Flags (combine freely, no flags = run full pipeline including dfsim):
                   (aborts if elasticy/ has uncommitted changes on another branch).
                   -c/-s/-d/-p are unchanged; -a/-v are skipped because get_time() is 0 under
                   -D FPGA, so [AW_TRACE] cycles are all 0 (see TopFPGAFSM's cycle_count).
+  Gantt charts (step/step_perf_gantt.html, hwsim/dfsim_gantt.html) are built automatically
+  after -s / -d when trace JSON exists, and refreshed on -a / -v / default full flow.
 
 Examples:
   python3 scripts/run_flow.py tiny_linear          # full flow (c+s+d+p+x+e+a+v)
@@ -52,6 +62,9 @@ Examples:
   python3 scripts/run_flow.py tiny_linear -cspxe --fpga  # mini fabric + FPGA elasticy build
   python3 scripts/run_flow.py tiny_linear --fpga         # full FPGA flow incl. -g (skips -a/-v)
   python3 scripts/run_flow.py tiny_linear -cpxg --fpga   # trace + RTL install, no Bluesim run
+  python3 scripts/run_flow.py tiny_linear -csda    # compile + sim + dfsim + analysis (+ roofline)
+  python3 scripts/run_flow.py tiny_linear -cs -dv --dfsim-timeout-secs 60
+  python3 scripts/run_flow.py tiny_linear -cs -dv --dfsim-timeout-secs 60 --detailed-step-perf
 """
 
 from __future__ import annotations
@@ -186,7 +199,13 @@ def stage_compile(program: str, out_dir: Path, seed: int) -> bool:
     return rc == 0
 
 
-def stage_simulate(program: str, out_dir: Path, seed: int) -> bool:
+def stage_simulate(
+    program: str,
+    out_dir: Path,
+    seed: int,
+    *,
+    detailed_step_perf: bool = False,
+) -> bool:
     """Stage -s: run step_perf golden simulation."""
     print("\n[stage: simulate]")
     trace_file = step_dir(out_dir) / "step_perf_aw_trace.jsonl"
@@ -197,11 +216,19 @@ def stage_simulate(program: str, out_dir: Path, seed: int) -> bool:
     env["STEP_PERF_TRACE"] = "jsonl"
     env["STEP_PERF_TRACE_FILE"] = str(full_trace_file)
     env["STEP_PERF_GRAPH_JSON"] = str(graph_json_file)
-    rc = run(
-        [sys.executable, str(REPO_ROOT / "scripts" / "build_and_simulate.py"),
-         program, "--out-dir", str(out_dir), "--seed", str(seed), "--simulate"],
-        env=env,
-    )
+    cmd = [
+        sys.executable,
+        str(REPO_ROOT / "scripts" / "build_and_simulate.py"),
+        program,
+        "--out-dir",
+        str(out_dir),
+        "--seed",
+        str(seed),
+        "--simulate",
+    ]
+    if detailed_step_perf:
+        cmd.append("--detailed-step-perf")
+    rc = run(cmd, env=env)
     if rc == 0:
         if trace_file.exists():
             print(f"  [simulate] wrote {trace_file}")
@@ -239,8 +266,53 @@ def _resolve_pb(out_dir: Path) -> Path | None:
     return pb_path
 
 
-def stage_dfsim(out_dir: Path, timeout_secs: int | None = None,
-                fabric: Path | None = None) -> bool:
+def refresh_dfsim_viz(out_dir: Path) -> bool:
+    """Build hwsim/dfsim_viz.html from existing dfsim_graph.json + dfsim_trace.jsonl."""
+    hwsim_out = hwsim_dir(out_dir)
+    trace_file = hwsim_out / "dfsim_trace.jsonl"
+    graph_file = hwsim_out / "dfsim_graph.json"
+    viz_script = REPO_ROOT / "hwsim" / "tools" / "visualize_df_sim.py"
+    viz_html = hwsim_out / "dfsim_viz.html"
+
+    if not viz_script.exists():
+        print("  [dfsim-viz] skipped: visualize_df_sim.py not found", file=sys.stderr)
+        return False
+    if not trace_file.exists() or not graph_file.exists():
+        print(
+            "  [dfsim-viz] skipped: missing dfsim_trace.jsonl or dfsim_graph.json "
+            f"(run -d / dfsim stage for {out_dir.name})",
+            file=sys.stderr,
+        )
+        return False
+
+    print("  [dfsim-viz] generating visualization …")
+    rc_viz = run(
+        [
+            sys.executable,
+            str(viz_script),
+            "--graph",
+            str(graph_file),
+            "--trace",
+            str(trace_file),
+            "-o",
+            str(viz_html),
+        ],
+    )
+    if rc_viz == 0 and viz_html.exists():
+        print(f"  [dfsim-viz] wrote {viz_html}")
+        return True
+    print("  [dfsim-viz] visualization failed", file=sys.stderr)
+    return False
+
+
+def stage_dfsim(
+    out_dir: Path,
+    timeout_secs: int | None = None,
+    *,
+    fabric: Path | None = None,
+    real_hex: bool = False,
+    skip_fabric_capacity_check: bool = False,
+) -> bool:
     """Stage -d: DAM dataflow simulation (graph load + downtile + passes + dfsim, no PnR).
 
     *timeout_secs* sets ``HWSIM_DF_SIM_TIMEOUT_SECS`` for the pnr child: wall-clock seconds
@@ -250,6 +322,9 @@ def stage_dfsim(out_dir: Path, timeout_secs: int | None = None,
     *fabric* pins the CGRA fabric JSON. dfsim itself does not place, but the
     FabricCapacityCheck ahead of it does, so passing it keeps that check
     consistent with the fabric the -p stage will place onto.
+
+    *real_hex* sets ``HWSIM_DFSIM_REAL_HEX=1`` so dfsim loads tensor / SelectGen sidecars
+    instead of random AddressReader placeholders.
     """
     print("\n[stage: dfsim]")
     pb_path = _resolve_pb(out_dir)
@@ -274,6 +349,9 @@ def stage_dfsim(out_dir: Path, timeout_secs: int | None = None,
     }
     if timeout_secs is not None:
         dfsim_env["HWSIM_DF_SIM_TIMEOUT_SECS"] = str(timeout_secs)
+    if real_hex:
+        dfsim_env["HWSIM_DFSIM_REAL_HEX"] = "1"
+        print("  [dfsim] real hex: loading .npy sidecars (SelectGen + tensors)")
 
     cmd = [
         "cargo", "run", "--bin", "pnr", "-p", "hwsim", "--",
@@ -283,30 +361,21 @@ def stage_dfsim(out_dir: Path, timeout_secs: int | None = None,
     ]
     if fabric is not None:
         cmd += ["--fabric", str(fabric)]
+    if skip_fabric_capacity_check:
+        cmd += ["--skip-fabric-capacity-check"]
 
     rc = run(cmd, cwd=REPO_ROOT / "hwsim", env=dfsim_env)
     if rc == 0:
         for f in (trace_file, graph_file):
             if f.exists():
                 print(f"  [dfsim] wrote {f}")
-
-        viz_script = REPO_ROOT / "hwsim" / "tools" / "visualize_df_sim.py"
-        viz_html = hwsim_out / "dfsim_viz.html"
-        if viz_script.exists() and trace_file.exists() and graph_file.exists():
-            print("  [dfsim] generating visualization …")
-            rc_viz = run(
-                [sys.executable, str(viz_script),
-                 "--graph", str(graph_file),
-                 "--trace", str(trace_file),
-                 "-o", str(viz_html)],
-            )
-            if rc_viz == 0 and viz_html.exists():
-                print(f"  [dfsim] wrote {viz_html}")
+        refresh_dfsim_viz(out_dir)
 
     return rc == 0
 
 
-def stage_pnr(out_dir: Path, dfsim: bool, fabric: Path | None = None) -> bool:
+def stage_pnr(out_dir: Path, dfsim: bool, *, fabric: Path | None = None,
+             skip_fabric_capacity_check: bool = False) -> bool:
     """Stage -p: hwsim place-and-route.
 
     *fabric* pins the CGRA fabric JSON that groups are placed onto. When None,
@@ -329,20 +398,32 @@ def stage_pnr(out_dir: Path, dfsim: bool, fabric: Path | None = None) -> bool:
         cmd += ["--fabric", str(fabric)]
     if dfsim:
         cmd.append("--dfsim")
+    if skip_fabric_capacity_check:
+        cmd.append("--skip-fabric-capacity-check")
 
     rc = run(cmd, cwd=REPO_ROOT / "hwsim", env=pnr_python_env())
     return rc == 0
 
 
 def stage_hex(out_dir: Path) -> bool:
-    """Stage -x: convert .npy to .hex."""
+    """Stage -x: generate dfsim reader hex files (numeric names in step/) from .npy sidecars."""
     print("\n[stage: hex-convert]")
     sd = step_dir(out_dir)
-    hd = hex_dir(out_dir)
-    hd.mkdir(parents=True, exist_ok=True)
+
+    pb_file = _resolve_pb(out_dir)
+    if pb_file is None:
+        return False
+    plan_path = Path(pb_file).parent / "dfsim_reader_hex_plan.json"
+    if not plan_path.exists():
+        print(f"  [hex-convert] skipped: {plan_path} missing (run -d first)", file=sys.stderr)
+        return True
+
     rc = run(
-        [sys.executable, str(REPO_ROOT / "scripts" / "npy_to_hex.py"),
-         "--npy-dir", str(sd), "--out-dir", str(hd)],
+        [sys.executable, str(REPO_ROOT / "scripts" / "emit_dfsim_reader_hex.py"),
+         "--out-dir", str(sd),
+         "--pb", str(pb_file),
+         "--plan", str(plan_path),
+         "--from-npy"],
     )
     return rc == 0
 
@@ -374,13 +455,40 @@ def stage_analysis(out_dir: Path, hw_tile: str,
 
 
 def stage_visualize(out_dir: Path) -> bool:
-    """Stage -v: cross-simulator visualizations (timeline, heatmap, waterfall, roofline)."""
+    """Stage -v: cross-simulator roofline plot (analysis/roofline.html)."""
     print("\n[stage: visualize]")
     rc = run(
         [sys.executable,
          str(REPO_ROOT / "scripts" / "visualize_cross_sim.py"),
          "--out-dir", str(out_dir)],
     )
+    return rc == 0
+
+
+def stage_gantt(out_dir: Path) -> bool:
+    """Build filtered Gantt HTML from step_perf / dfsim trace JSONL (non-fatal if traces missing)."""
+    print("\n[stage: gantt]")
+    script = REPO_ROOT / "scripts" / "gantt_from_trace.py"
+    if not script.is_file():
+        print("  [gantt] skipped: gantt_from_trace.py not found", file=sys.stderr)
+        return True
+
+    sd = step_dir(out_dir)
+    hd = hwsim_dir(out_dir)
+    has_step = (sd / "step_perf_trace.jsonl").is_file() and (sd / "step_perf_graph.json").is_file()
+    has_dfsim = (hd / "dfsim_trace.jsonl").is_file() and (hd / "dfsim_graph.json").is_file()
+    if not has_step and not has_dfsim:
+        print("  [gantt] skipped: no trace/graph JSON (run -s and/or -d first)")
+        return True
+
+    rc = run(
+        [sys.executable, str(script), "--out-dir", str(out_dir)],
+    )
+    if rc == 0:
+        if has_step and (sd / "step_perf_gantt.html").is_file():
+            print(f"  [gantt] wrote {sd / 'step_perf_gantt.html'}")
+        if has_dfsim and (hd / "dfsim_gantt.html").is_file():
+            print(f"  [gantt] wrote {hd / 'dfsim_gantt.html'}")
     return rc == 0
 
 
@@ -467,7 +575,22 @@ def stage_elasticy(out_dir: Path, fpga: bool = False) -> tuple[bool, Path | None
     if rc != 0:
         return False, None
 
-    # Phase B: full system simulation — capture output for [AW_TRACE …] parsing
+    # Phase B: full system simulation — capture output for [AW_TRACE …] parsing.
+    # `make b_sim` only RUNS the binary, so the default arm builds first
+    # (incremental no-op when up to date, required after a clean build tree).
+    # The --fpga arm uses `lightning`, which compiles as part of the same target.
+    if not fpga:
+        print("  Phase B: building full system simulator")
+        rc = run(
+            [*native_make(), "b_compile", "b_link",
+             "TOPFILE=src/System/ModernHeteroSystem.bsv",
+             "TOPMODULE=mkModernHeteroSystemTest"],
+            cwd=elasticy_dir,
+            env={"LC_ALL": "C", "LANG": "C"},
+        )
+        if rc != 0:
+            return False, None
+
     if fpga:
         print("  Phase B: full system simulation (TopFPGAFSM shell)")
         phase_b = [*native_make(), "lightning",
@@ -476,10 +599,6 @@ def stage_elasticy(out_dir: Path, fpga: bool = False) -> tuple[bool, Path | None
                    *defs]
     else:
         print("  Phase B: full system simulation")
-        # b_sim, not lightning: the default build is already compiled by the
-        # time we get here, and rebuilding it costs minutes. Under --fpga the
-        # BSC_DEFS-keyed build dir is a separate tree, so that arm must compile
-        # -- see this function's docstring.
         phase_b = [*native_make(), "b_sim",
                    "TOPFILE=src/System/ModernHeteroSystem.bsv",
                    "TOPMODULE=mkModernHeteroSystemTest"]
@@ -695,17 +814,17 @@ def main() -> None:
         action="store_true",
         help="dfsim: DAM dataflow sim (downtile only, no PnR); also runs in default no-flag flow",
     )
-    parser.add_argument("-x", action="store_true", help="hex: .npy → .hex conversion")
+    parser.add_argument("-x", action="store_true", help="hex: refresh dfsim reader {id}.hex from .npy sidecars")
     parser.add_argument("-e", action="store_true", help="elasticy: Bluesim simulation")
     parser.add_argument(
         "-a",
         action="store_true",
-        help="analysis: analyze_cross_sim_io (default when no stage flags; needs -s; full flow refreshes dfsim for correlation)",
+        help="analysis: analyze_cross_sim_io + roofline HTML (default when no stage flags; needs -s for step_perf roofline point)",
     )
     parser.add_argument(
         "-v",
         action="store_true",
-        help="visualize: cross-sim visualizations (timeline, heatmap, waterfall, roofline)",
+        help="visualize: roofline plot (analysis/roofline.html)",
     )
     parser.add_argument(
         "-g",
@@ -746,6 +865,14 @@ def main() -> None:
         ),
     )
     parser.add_argument("--seed", type=int, default=42, help="RNG seed (default: 42)")
+    parser.add_argument(
+        "--detailed-step-perf",
+        action="store_true",
+        help=(
+            "With -s: step_perf numerical golden checking (slow). "
+            "Without this flag, -s uses perf-only step_perf (functional_sim=False)."
+        ),
+    )
     parser.add_argument("--out-dir", type=Path, default=None, help="Output directory")
     parser.add_argument(
         "--dfsim-timeout-secs",
@@ -758,6 +885,22 @@ def main() -> None:
         ),
     )
     parser.add_argument(
+        "--dfsim-real-hex",
+        action="store_true",
+        help=(
+            "dfsim: emit {id}.hex from compile-time .npy sidecars (SelectGen multihot + "
+            "tensor loads) instead of random AddressReader placeholders"
+        ),
+    )
+    parser.add_argument(
+        "--skip-fabric-capacity-check",
+        action="store_true",
+        help=(
+            "Skip pre-pack fabric capacity validation in hwsim pnr/dfsim "
+            "(for graphs that exceed default_fabric() but still need dfsim)"
+        ),
+    )
+    parser.add_argument(
         "--ignore-performance",
         action="store_true",
         help="Analysis: do not fail on cross-simulator cycle-span drift",
@@ -765,7 +908,7 @@ def main() -> None:
     args = parser.parse_args()
 
     global _log_file
-    out_dir = args.out_dir or (REPO_ROOT / "example" / "out" / args.program)
+    out_dir = (args.out_dir or (REPO_ROOT / "example" / "out" / args.program)).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
 
     log_path = out_dir / "run_flow.log"
@@ -780,6 +923,10 @@ def main() -> None:
     mode = "fpga" if args.fpga else "sim"
     print(f"[run_flow] {timestamp}  program={args.program}  flags=-{flags or '(all)'}  "
           f"seed={args.seed}  mode={mode}")
+    if args.detailed_step_perf:
+        print("[run_flow] step_perf: detailed (functional_sim=True)")
+    if args.skip_fabric_capacity_check:
+        print("[run_flow] skipping fabric capacity check")
     print(f"[run_flow] log → {log_path}")
 
     # -g builds fpga-branch artifacts (mini fabric, -D FPGA); outside --fpga the
@@ -831,19 +978,40 @@ def main() -> None:
     ok = True
     elasticy_log: Path | None = None
     elasticy_ok = False
+    ran_dfsim = False
 
     if run_all or args.c:
         ok = stage_compile(args.program, out_dir, args.seed) and ok
 
     if run_all or args.s:
-        ok = stage_simulate(args.program, out_dir, args.seed) and ok
+        ok = stage_simulate(
+            args.program,
+            out_dir,
+            args.seed,
+            detailed_step_perf=args.detailed_step_perf,
+        ) and ok
+        if ok:
+            stage_gantt(out_dir)
 
     if run_all or args.d:
-        ok = stage_dfsim(out_dir, timeout_secs=args.dfsim_timeout_secs,
-                         fabric=fabric) and ok
+        ran_dfsim = True
+        ok = stage_dfsim(
+            out_dir,
+            timeout_secs=args.dfsim_timeout_secs,
+            fabric=fabric,
+            real_hex=args.dfsim_real_hex,
+            skip_fabric_capacity_check=args.skip_fabric_capacity_check,
+        ) and ok
+        if ok:
+            stage_gantt(out_dir)
 
     if run_all or args.p:
-        ok = stage_pnr(out_dir, dfsim=False, fabric=fabric) and ok
+        ok = stage_pnr(
+            out_dir,
+            dfsim=False,
+            fabric=fabric,
+            skip_fabric_capacity_check=args.skip_fabric_capacity_check,
+        ) and ok
 
     if run_all or args.x:
         ok = stage_hex(out_dir) and ok
@@ -881,8 +1049,20 @@ def main() -> None:
             ok = stage_analysis(out_dir, args.hw_tile, elasticy_log=elasticy_log,
                                 ignore_performance=args.ignore_performance) and ok
 
-        if run_all or args.v:
+        # Visualizations (roofline, etc.) run with -a or -v, per full-decoder.
+        if run_all or args.a or args.v:
             ok = stage_visualize(out_dir) and ok
+
+    # Gantt charts from trace JSONL; refresh when -a/-v without re-running -s/-d.
+    if run_all or args.a or args.v:
+        stage_gantt(out_dir)
+
+    # dfsim_viz.html is only written by visualize_df_sim.py (not -a/-v roofline).
+    # Refresh when trace exists but this run did not re-run dfsim (e.g. -a only after
+    # editing the visualizer, or opening another program's stale HTML).
+    if not ran_dfsim and (run_all or args.a or args.v):
+        print("\n[stage: dfsim-viz refresh]")
+        refresh_dfsim_viz(out_dir)
 
     if ok:
         print(f"\nAll stages completed successfully → {out_dir}")

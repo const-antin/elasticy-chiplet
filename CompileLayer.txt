@@ -1,0 +1,16 @@
+# Steps to compile and run the full layer 
+
+1. `➜  elasticy-integrated git:(full-decoder) ✗ python3.11 scripts/run_flow.py dynamic_combined_elasticy -cp`
+2. The generated artifact currently still points to `file_path_id`s on the AddressReaders and SelectGenerators that do not exist. Replace every `file_path_id` with -1, except for
+    1. `SelectGen with file_path_id: 90` has to point to the `1.hex` file I have sent you
+    1. `SelectGen with file_path_id: 91` has to point to the `2.hex` file I have sent you
+    1. `SelectGen with file_path_id: 92` has to point to the `3.hex` file I have sent you
+3. The KVWrite node still has a bug as of Aug 20. I'll fix this once I'm back. Replace it with printers for now
+```
+    io1: tagged Invalid, // Valid (tagged Tag_KVWrite KVWriteCfg{ idx_in_idx: 0, seq_len_in_idx: 1, wdata_in_idx: 2, row_offset: 257, repeat_count: 8, file_path_id: 116, base_addr_byte: 0, per_head_stride_byte: 32 }),
+    mu1: tagged Valid tagged Tag_Printer PrinterConfig { input_idx: 0} /* no meta node in group */,
+    mu2: tagged Valid tagged Tag_Printer PrinterConfig { input_idx: 1} /* no meta node in group */,
+    mu3: tagged Valid tagged Tag_Printer PrinterConfig { input_idx: 2} /* no meta node in group */,
+```
+4. Run the compiled program using `LC_ALL=C LANG=C make lightning TOPFILE=../example/out/dynamic_combined_elasticy/hwsim/graph/PackedConfigs.bsv TOPMODULE=mkPackedConfigsSmoke && LC_ALL=C LANG=C make b_sim TOPFILE=src/System/ModernHeteroSystem.bsv TOPMODULE=mkModernHeteroSystemTest &> layernorm.txt`
+

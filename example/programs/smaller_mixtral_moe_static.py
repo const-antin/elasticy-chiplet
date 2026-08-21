@@ -1,0 +1,14 @@
+"""Smaller Mixtral MoE — static tiling + config time-multiplexing."""
+
+from __future__ import annotations
+
+from networkx import MultiDiGraph
+
+from programs._mixtral_timeshare_common import build_mixtral_timeshare_graph
+
+OUTPUT_STEM = "smaller_mixtral_moe_static"
+DEFAULT_SEED = 5
+
+
+def build_graph(seed: int = DEFAULT_SEED) -> MultiDiGraph:
+    return build_mixtral_timeshare_graph(seed=seed, dynamic=False)
