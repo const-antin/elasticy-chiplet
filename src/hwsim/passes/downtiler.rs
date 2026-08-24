@@ -9,25 +9,73 @@ use crate::hwsim::{
     }, hwsim_df::operators::Passthrough, scalar::Scalar,
 };
 
-/// Trace an edge back through any `Broadcast` passthroughs to find its
-/// ultimate producer, then check whether that producer is a `Scan`'s
-/// `output_prior` port specifically (the pre-fold tap, one step "behind"
-/// the real per-step operand it was folded against -- see
-/// `resolve_binarymap_st_provenance`'s doc for why this distinction
-/// matters).
-fn traces_to_scan_output_prior(nodes: &[Box<dyn Node>], mut edge: ChannelID) -> bool {
-    loop {
-        let Some(producer) = nodes.iter().find(|n| n.get_outputs().contains(&edge)) else {
-            return false;
+/// Does `edge` descend from a `TakeLast` anywhere upstream?
+///
+/// `TakeLast` selects on `t_st` and forwards `st` completely untouched (see
+/// `nodes::TakeLast`'s doc: `rank` "is compared against `t_st`, never `st`"),
+/// so every tile downstream of one carries the `Scan`'s per-step PHYSICAL
+/// rollover count in `st` rather than a logical level structure. The op it
+/// replaces in FlashAttention -- `BinaryMapAccum(rank=1)` -- consumed the
+/// scanned axis and emitted an `st` consistent with the reduced stream, so
+/// nothing downstream had to care. `TakeLast` deliberately does not, to avoid
+/// duplicating `Scan`'s fold.
+///
+/// A `Map` combining such an operand with one that carries genuine logical
+/// levels (a weight reader, say) is therefore comparing two different kinds
+/// of quantity, and the strict `st1 == st2` check fires on a difference that
+/// means nothing -- this is what killed the FlashAttention decode layer at
+/// its `o_proj` matmul.
+pub(crate) fn descends_from_take_last(nodes: &[Box<dyn Node>], edge: ChannelID) -> bool {
+    let mut seen: HashSet<ChannelID> = HashSet::new();
+    let mut stack = vec![edge];
+    while let Some(e) = stack.pop() {
+        if !seen.insert(e) {
+            continue;
+        }
+        let Some(producer) = nodes.iter().find(|n| n.get_outputs().contains(&e)) else {
+            continue;
         };
+        if producer.as_any().downcast_ref::<nodes::TakeLast>().is_some() {
+            return true;
+        }
+        stack.extend(producer.get_inputs());
+    }
+    false
+}
+
+/// Which of a `Scan`'s two taps an edge ultimately comes from.
+#[derive(PartialEq, Eq, Clone, Copy, Debug)]
+pub(crate) enum ScanTap {
+    /// `output_prior` -- the pre-fold value, one step "behind" the real
+    /// per-step operand it gets folded against.
+    Prior,
+    /// `output` -- this step's post-fold running value.
+    Next,
+}
+
+/// Trace an edge back through any `Broadcast` passthroughs to find its
+/// ultimate producer, then report which `Scan` tap it came from (see
+/// `resolve_binarymap_st_provenance`'s doc for why the distinction
+/// matters). `None` means the edge does not originate at a `Scan` at all,
+/// i.e. it is a real per-step source (a reader, a matmul, ...) carrying the
+/// genuine stop-token structure of the stream.
+pub(crate) fn traces_to_scan_tap(nodes: &[Box<dyn Node>], mut edge: ChannelID) -> Option<ScanTap> {
+    loop {
+        let producer = nodes.iter().find(|n| n.get_outputs().contains(&edge))?;
         if let Some(bc) = producer.as_any().downcast_ref::<nodes::Broadcast>() {
             edge = bc.input;
             continue;
         }
         if let Some(scan) = producer.as_any().downcast_ref::<nodes::Scan>() {
-            return scan.output_prior == Some(edge);
+            if scan.output_prior == Some(edge) {
+                return Some(ScanTap::Prior);
+            }
+            if scan.output == edge {
+                return Some(ScanTap::Next);
+            }
+            return None;
         }
-        return false;
+        return None;
     }
 }
 
@@ -45,14 +93,43 @@ fn traces_to_scan_output_prior(nodes: &[Box<dyn Node>], mut edge: ChannelID) -> 
 /// was found by actually running a compiled 3-Scan FlashAttention cascade
 /// on real Bluesim -- see `parses_real_python_flash_attention_cascade_to_bsv`).
 ///
+/// The same reasoning applies to a `Scan`'s `output`/`next` tap when its
+/// other operand is a real per-step source rather than another tap of the
+/// same `Scan`. `next`'s stop tokens are the ones `Select` emits per loop
+/// step; they do not reproduce the *level* structure of the stream that
+/// originally fed the fold. So a `Map` combining `next` with a real source
+/// agrees only as long as that source's stop token never varies -- true in
+/// every standalone cascade fixture (their score operand is a flat reader,
+/// which is why `fa_runs/sweep.sh` drains 9/9) and false in the decode
+/// layer, where the score operand is a `Matmul` output that closes a level
+/// at every KV-tile boundary. There the strict check fires and the run dies
+/// with `BinaryMap received inputs with different stop tokens`. The real
+/// source is the operand that knows the true level structure, so it is the
+/// one to trust -- exactly the choice `flash_attention_numeric_test.rs`
+/// makes by hand for `expterm_sub = Sub(score, m_next)`.
+///
 /// This pass runs once, before downtiling, over every `Map` with exactly
 /// two inputs and no explicit `st_from_input` choice already made (hand-built
 /// IR tests that already call `Map::new_with_st_from_input` are left alone):
-/// if exactly one of its two inputs traces back to a `Scan`'s `output_prior`,
-/// the OTHER input is trusted (mirroring what hand-authored cascade tests
-/// already had to do manually via `new_with_st_from_input`). If neither or
-/// both inputs trace to `output_prior`, nothing is changed -- the existing
-/// strict-match behavior still applies.
+/// - if exactly one input traces back to a `Scan`'s `output_prior`, the
+///   OTHER input is trusted;
+/// - otherwise, if one input traces to a `Scan`'s `output`/`next` tap and
+///   the other does not come from a `Scan` at all, the non-`Scan` input is
+///   trusted;
+/// - otherwise, if neither input is a `Scan` tap but exactly one *descends*
+///   from a `TakeLast`, the other is trusted. `TakeLast` forwards `st`
+///   untouched while selecting on `t_st`, so everything downstream of one
+///   carries a physical rollover count where its peer may carry real
+///   logical levels (see `descends_from_take_last`). This is what the
+///   FlashAttention decode layer's `o_proj` matmul needs, and it is why
+///   `MMUCfg::BinaryMap` has to carry the choice too rather than hardcoding
+///   the flags off.
+/// If both inputs arrive via the same kind of tap, or neither is implicated
+/// at all, nothing is changed -- the existing strict-match behavior applies.
+///
+/// Graphs with no `Scan` and no `TakeLast` -- the single-shot decode layer,
+/// every pre-FlashAttention fixture -- are therefore untouched by
+/// construction.
 pub fn resolve_binarymap_st_provenance(nodes: &mut [Box<dyn Node>]) {
     let mut updates: Vec<(usize, usize)> = Vec::new();
     for (i, n) in nodes.iter().enumerate() {
@@ -60,12 +137,55 @@ pub fn resolve_binarymap_st_provenance(nodes: &mut [Box<dyn Node>]) {
         if m.st_from_input.is_some() || m.inputs.len() != 2 {
             continue;
         }
-        let prior0 = traces_to_scan_output_prior(nodes, m.inputs[0]);
-        let prior1 = traces_to_scan_output_prior(nodes, m.inputs[1]);
-        if prior0 && !prior1 {
-            updates.push((i, 1));
-        } else if prior1 && !prior0 {
-            updates.push((i, 0));
+        let trusted = match (
+            traces_to_scan_tap(nodes, m.inputs[0]),
+            traces_to_scan_tap(nodes, m.inputs[1]),
+        ) {
+            // Exactly one operand is a `prior` tap -- trust the other, which
+            // sits at the real current position.
+            (Some(ScanTap::Prior), t1) if t1 != Some(ScanTap::Prior) => Some(1),
+            (t0, Some(ScanTap::Prior)) if t0 != Some(ScanTap::Prior) => Some(0),
+            // One operand is a `next` tap and the other is a real per-step
+            // source -- trust the real source, which carries the stream's
+            // genuine level structure.
+            (Some(ScanTap::Next), None) => Some(1),
+            (None, Some(ScanTap::Next)) => Some(0),
+            // Neither operand is a `Scan` tap directly. If exactly one of
+            // them descends from a `TakeLast`, its `st` is a physical
+            // rollover count with no logical meaning -- trust the other.
+            //
+            // MATMULS ONLY, and deliberately so. A matmul's operands come
+            // from unrelated sources (Scan-derived data on one side, a
+            // weight reader on the other), so their `st` are different kinds
+            // of quantity and comparing them is meaningless. An elementwise
+            // node downstream of the matmul is a different story: the
+            // matmul's `Accum` re-derives tokens, so its output already
+            // carries a proper logical structure -- measured identical to
+            // the single-shot layer's -- and everything after it should use
+            // the ordinary strict check exactly as that layer does.
+            //
+            // Applying this to non-matmuls silently disabled the strict
+            // check on the post-attention residual `ADD`, which corrupted
+            // the downstream Bufferize/Accum reduction boundaries and
+            // starved the MLP path (1-2 tiles where 16 were due).
+            (None, None) if crate::hwsim::passes::codegen_config::map_is_matmul(m) => {
+                match (
+                    descends_from_take_last(nodes, m.inputs[0]),
+                    descends_from_take_last(nodes, m.inputs[1]),
+                ) {
+                    (true, false) => Some(1),
+                    (false, true) => Some(0),
+                    // Both or neither: symmetric, so the strict check is
+                    // still the right default.
+                    _ => None,
+                }
+            }
+            // Both operands arrive via the same kind of tap: leave the
+            // existing strict `st1 == st2` behavior.
+            _ => None,
+        };
+        if let Some(trusted_idx) = trusted {
+            updates.push((i, trusted_idx));
         }
     }
     for (i, trusted_idx) in updates {
@@ -2615,11 +2735,17 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             }
         };
         let num_contexts = (fold(&tile_size[0]) * fold(&tile_size[1])).max(1);
+        // Strictly `<`, not `<=`: `codegen_config`'s `MetaCfg::SelectMeta` carries
+        // `num_contexts` as a `u8`, so exactly MAX_SCAN_CONTEXTS (256) wraps to 0
+        // there and `packed_codegen`'s `.max(1)` then silently emits
+        // `num_contexts: 1` -- a numerically wrong config with no error anywhere.
+        // 255 contexts is already far past any real state fold, so bounding here
+        // is cheaper than widening the field.
         assert!(
-            num_contexts <= crate::hwsim::elasticy::params::MAX_SCAN_CONTEXTS,
-            "Scan state tile {:?} folds into {} hardware sub-tiles, exceeding \
-             MAX_SCAN_CONTEXTS = {} (Select's hardware context bound); shrink the \
-             state tile or raise the fabric parameter",
+            num_contexts < crate::hwsim::elasticy::params::MAX_SCAN_CONTEXTS,
+            "Scan state tile {:?} folds into {} hardware sub-tiles, which does not fit \
+             below MAX_SCAN_CONTEXTS = {} (Select's hardware context bound, and the \
+             u8 the config field uses); shrink the state tile or raise the fabric parameter",
             tile_size,
             num_contexts,
             crate::hwsim::elasticy::params::MAX_SCAN_CONTEXTS,

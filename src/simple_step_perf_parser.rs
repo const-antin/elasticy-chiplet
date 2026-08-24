@@ -2233,10 +2233,25 @@ fn parse_to_nodes_graph_inner(
             Some(step_perf_ir_proto::operation::OpType::TakeLast(take_last)) => {
                 let input = get_or_create_input!(take_last.input_id, take_last.stream_idx.unwrap_or(0));
                 let output = get_or_create_output!(operation.id, 0);
-                nodes.push(Box::new(crate::hwsim::graph::nodes::TakeLast::new_with_tile_size(
+                // Rank 2, not 1. A real `AR_Linear` stamps `t_st = 1` on
+                // every physical tile (one physical tile per logical tile),
+                // so level 1 closes constantly and cannot delimit anything.
+                // The Scan loop adds its own logical level on top of that
+                // (`T_ST.md` rule 2; supplied by `Select` on the step where
+                // `idx + 1 == ctr_max`), so the invocation boundary lands at
+                // 2. With rank 1 `TakeLast` matched every tile and reduced
+                // nothing -- see
+                // `scan_loop_supplies_its_own_logical_level_so_take_last_reduces`.
+                //
+                // LIMITATION: this assumes exactly one logical level beneath
+                // the scanned axis. A graph with deeper logical nesting
+                // inside that axis needs a real derivation from the input
+                // stream's logical rank rather than this constant.
+                nodes.push(Box::new(crate::hwsim::graph::nodes::TakeLast::new_with_rank(
                     input,
                     output,
                     to_symbolic(&take_last.dtype),
+                    2,
                 )))
             }
             _ => {
@@ -5890,6 +5905,152 @@ mod test {
         assert!(generated.contains("ctr_max_input_idx:"),
             "expected the real per-invocation ctr_max port index, got:\n{generated}");
         println!("Real BSV codegen from a Python-authored Scan program succeeded.");
+    }
+
+    /// The `st` provenance pass must trust a real per-step source over a
+    /// `Scan`'s `next` tap.
+    ///
+    /// `expterm_sub = Sub(score, m_next)` in the FlashAttention cascade
+    /// combines the score stream (a real source that closes a level at every
+    /// tile boundary) with a running-max `next` tap (whose tokens only carry
+    /// the loop's per-step structure). Left in strict-match mode this
+    /// `$fatal`s on real BSV as soon as the score's stop token varies --
+    /// which is exactly what the decode layer does and what every standalone
+    /// cascade fixture, whose score operand is a flat reader, does not. The
+    /// pass must mark the score operand (index 0) as the trusted one; because
+    /// `Sub` is not commutative the operands cannot simply be swapped to put
+    /// it at index 1.
+    #[test]
+    fn st_provenance_trusts_real_source_over_scan_next_tap() {
+        use crate::hwsim::graph::nodes;
+        let path = "examples/flash_attention_full_cascade_dynamic_ctr_max.pb";
+        let mut graph = load_graph_before_downtile(path);
+        crate::hwsim::passes::downtiler::resolve_binarymap_st_provenance(&mut graph);
+
+        let mut trusts_input_0 = Vec::new();
+        for n in graph.iter() {
+            let Some(m) = n.as_any().downcast_ref::<nodes::Map>() else { continue };
+            if m.inputs.len() != 2 { continue }
+            if m.st_from_input == Some(0) {
+                trusts_input_0.push(crate::hwsim::passes::codegen_config::opcode_tok(
+                    &m.func.operations[0].0,
+                ));
+            }
+        }
+        assert_eq!(
+            trusts_input_0, vec!["SUB_BF16"],
+            "exactly the `exp(s - m_next)` Sub should end up trusting its real \
+             per-step operand at index 0, got {trusts_input_0:?}"
+        );
+    }
+
+    /// The `TakeLast` provenance rule must touch ONLY matmuls.
+    ///
+    /// Regression test for a defect I introduced. The rule originally fired on
+    /// any two-input `Map` with exactly one operand descending from a
+    /// `TakeLast`, which caught the post-attention residual `ADD` as well as
+    /// the intended `o_proj` matmul. Setting `st_from_input` there silently
+    /// disabled that node's strict `st1 == st2` check, corrupted the
+    /// downstream Bufferize/Accum reduction boundaries and starved the MLP
+    /// path -- 1-2 tiles delivered where 16 were due, deadlocking the layer
+    /// one stage past attention.
+    ///
+    /// The rule is justified only for matmuls: their operands come from
+    /// unrelated sources (Scan-derived data vs. a weight reader), so the two
+    /// `st` are different kinds of quantity. Downstream of a matmul's `Accum`
+    /// the tokens are re-derived and carry a proper logical structure, so the
+    /// ordinary strict check applies exactly as in the single-shot layer.
+    ///
+    /// Built by hand rather than loaded from a fixture: no committed `.pb`
+    /// contains this shape (a non-matmul consuming a `TakeLast`-derived
+    /// operand alongside an independent one), so a fixture-based version of
+    /// this test passes even with the guard removed -- verified.
+    #[test]
+    fn take_last_provenance_rule_skips_non_matmuls() {
+        use crate::hwsim::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
+        use crate::hwsim::graph::nodes::{self, Map, Node, TakeLast};
+        use crate::hwsim::passes::downtiler::resolve_binarymap_st_provenance;
+        use dam::channel::ChannelID;
+
+        fn two_input(op: Operation) -> TypelessFunction {
+            TypelessFunction { operations: vec![(op, vec![0])], n_inputs: 2, n_outputs: 1 }
+        }
+        let var = |i| BaseOp::Variable(i, ValueType::Float);
+        use crate::hwsim::graph::tile::SymTileDim;
+        let tile = [SymTileDim::Static(16), SymTileDim::Static(16)];
+
+        // src -> TakeLast -> { elementwise Sub , MatmulT }, each paired with an
+        // independent operand that does NOT come from a Scan or TakeLast.
+        let (src, tl_out) = (ChannelID::new(), ChannelID::new());
+        let (indep_a, indep_b) = (ChannelID::new(), ChannelID::new());
+        let (sub_out, mm_out) = (ChannelID::new(), ChannelID::new());
+
+        let mut graph: Vec<Box<dyn Node>> = vec![
+            Box::new(TakeLast::new_with_tile_size(src, tl_out, tile.clone())),
+            Box::new(Map::new(vec![tl_out, indep_a], sub_out, two_input(Operation::Sub(var(0), var(1))))),
+            Box::new(Map::new(vec![tl_out, indep_b], mm_out, two_input(Operation::MatmulT(var(0), var(1))))),
+        ];
+        resolve_binarymap_st_provenance(&mut graph);
+
+        let mut seen = 0;
+        for n in graph.iter() {
+            let Some(m) = n.as_any().downcast_ref::<nodes::Map>() else { continue };
+            let is_matmul = crate::hwsim::passes::codegen_config::map_is_matmul(m);
+            seen += 1;
+            if is_matmul {
+                assert_eq!(
+                    m.st_from_input, Some(1),
+                    "the matmul SHOULD trust its non-TakeLast operand (index 1)"
+                );
+            } else {
+                assert_eq!(
+                    m.st_from_input, None,
+                    "a plain elementwise Map must be left in strict-match mode; claiming it \
+                     disables its st check and corrupts downstream reduction boundaries"
+                );
+            }
+        }
+        assert_eq!(seen, 2, "expected to inspect both Maps");
+    }
+
+    /// `st_from_input == Some(0)` must reach real BSV as
+    /// `tokens_from_input_1: False, skip_stop_token_check: True` -- keep
+    /// input 0's tokens, and skip the strict agreement check that would
+    /// otherwise `$fatal`. Before `skip_stop_token_check` existed this
+    /// combination was unrepresentable and codegen asserted instead.
+    #[test]
+    fn st_from_input_0_emits_skip_stop_token_check_in_bsv() {
+        let path = "examples/flash_attention_full_cascade_dynamic_ctr_max.pb";
+        let nodes = load_graph_before_downtile(path);
+        use crate::hwsim::passes::downtiler::Downtiler;
+        let downtiled = Downtiler::downtile_heterogeneous(nodes, 4);
+        let (packed_nodes, packed_groups) = run_packing(downtiled);
+        let packed_groups = ensure_port_safe(&packed_nodes, packed_groups);
+
+        std::env::set_var("HWSIM_ANNEAL_SECS", "2");
+        let out_dir = "examples/python_fa_cascade_st_from_input_0";
+        let placement_result = run_placement(out_dir, &packed_nodes, &packed_groups);
+        run_bluespec_codegen(out_dir, 4, &packed_nodes, &packed_groups,
+            Some(&placement_result.state.pos));
+        let bsv = std::fs::read_to_string(format!("{out_dir}/PackedConfigs.bsv"))
+            .expect("run_bluespec_codegen should have written PackedConfigs.bsv");
+
+        let trusts_input_0 = bsv
+            .matches("tokens_from_input_1: False, skip_stop_token_check: True")
+            .count();
+        assert_eq!(
+            trusts_input_0, 1,
+            "expected exactly one BinaryMapConfig keeping input 0's tokens with the \
+             agreement check skipped, got {trusts_input_0} in:\n{bsv}"
+        );
+        // The `Scan` folds still take their tokens from input 1, and every one
+        // of those skips the check too -- an explicit choice always means the
+        // operands are known not to agree.
+        assert_eq!(
+            bsv.matches("tokens_from_input_1: True, skip_stop_token_check: True").count(),
+            bsv.matches("tokens_from_input_1: True").count(),
+            "every tokens_from_input_1 config should also skip the check:\n{bsv}"
+        );
     }
 
     /// Full "Python down to real BSV" proof for the entire 3-Scan

@@ -575,12 +575,18 @@ pub struct BinaryMapConfig {
     pub input_idx: [usize; 2],
     pub output_idx: usize,
     pub tokens_from_input_1: bool,
+    /// Mirror of the BSV field: skip the strict `st1 == st2` agreement check
+    /// while still taking the output's tokens from input 0. Codegen sets it
+    /// whenever the IR Map made an explicit `st_from_input` choice. The Rust
+    /// simulators never had the check, so this only matters for BSV parity.
+    pub skip_stop_token_check: bool,
 }
 frag_struct!(BinaryMapConfig {
     opc,
     input_idx,
     output_idx,
-    tokens_from_input_1
+    tokens_from_input_1,
+    skip_stop_token_check
 });
 
 /// `ReconfigurableComputeUnitConfig`.

@@ -705,3 +705,139 @@ fn flash_attention_multi_subtile_cascade_s8_computes_correct_numbers() {
         }
     }
 }
+
+/// Does `TakeLast` actually reduce, once there is more than one invocation
+/// and the operand's `t_st` is not hand-marked?
+///
+/// Every cascade oracle above runs a SINGLE invocation and hand-marks its one
+/// logical close with `close_last_logical`, so "keep the last tile" and "keep
+/// every tile" are indistinguishable. The real decode layer runs 256
+/// invocations, and measuring the stream feeding its `TakeLast` on Bluesim
+/// showed `t_st >= 1` on **every** tile (20,328 of 20,328, zero with
+/// `t_st == 0`). Since `TakeLast` keeps exactly the tiles with
+/// `t_st >= rank`, it then passes everything and reduces nothing -- which is
+/// what leaves surplus tiles stranded at the `o_proj` matmul and deadlocks
+/// the layer.
+///
+/// This drives `visit_scan`'s real loop topology (Select -> Broadcast ->
+/// fold -> Broadcast -> TakeLast) over N invocations and returns how many
+/// payload tiles `TakeLast` emits, under either marking.
+/// `mark_inner`: the operand closes its own innermost logical level on every
+/// tile (what a real `AR_Linear` does -- one physical tile per logical tile).
+/// `add_loop_level`: the Scan loop's added logical dim closes on each
+/// invocation's final step, per `T_ST.md` rule 2 ("the added level must
+/// appear in `t_st`"). `rank`: what `TakeLast` filters on.
+fn take_last_payloads(mark_inner: bool, add_loop_level: bool, rank: u8) -> usize {
+    const N: usize = 3; // invocations
+    const TC: usize = 4; // steps per invocation
+
+    let mut pb = ProgramBuilder::default();
+
+    let (s_trig, r_trig) = pb.unbounded();
+    pb.add_child(GeneratorContext::new(move || triggers_then_end(N), s_trig));
+    let (s_ctr, r_ctr) = pb.unbounded();
+    pb.add_child(GeneratorContext::new(move || ctr_max_stream(vec![TC; N]), s_ctr));
+
+    // The real per-step operand. `t_st` either closes on every tile (what
+    // the decode layer produces) or only on each invocation's final step
+    // (what a per-invocation boundary marker would produce).
+    let (s_in, r_in) = pb.unbounded();
+    pb.add_child(GeneratorContext::new(
+        move || {
+            let mut msgs = Vec::new();
+            for inv in 0..N {
+                for step in 0..TC {
+                    let is_last_step = step + 1 == TC;
+                    let base: u8 = if mark_inner { 1 } else { 0 };
+                    let t_st = if add_loop_level && is_last_step { base + 1 } else { base };
+                    msgs.push(Message::Tile(TaggedTile {
+                        tile: from_f32((inv * TC + step) as f32),
+                        st: 0,
+                        t_st,
+                    }));
+                }
+            }
+            data_then_end(msgs)
+        },
+        s_in,
+    ));
+
+    // `visit_scan`'s loop: Select -> Broadcast(map_input, prior) -> fold
+    // (st_from_input=1) -> Broadcast(feedback, next) -> TakeLast.
+    let (s_fb, r_fb) = pb.unbounded();
+    let (s_sel, r_sel) = pb.unbounded();
+    pb.add_child(Select::new(
+        r_ctr,
+        TaggedTile { tile: from_f32(f32::NEG_INFINITY), st: 1, t_st: 0 },
+        r_trig,
+        r_fb,
+        s_sel,
+    ));
+    let (s_map_in, r_map_in) = pb.unbounded();
+    let (s_prior, r_prior) = pb.unbounded();
+    pb.add_child(Broadcast::new(vec![true, true], r_sel, vec![s_map_in, s_prior]));
+    let (s_next_raw, r_next_raw) = pb.unbounded();
+    pb.add_child(BinaryMap::new_with_st_from_input(max_fn, None, Some(1), r_map_in, r_in, s_next_raw));
+    let (s_next, r_next) = pb.unbounded();
+    pb.add_child(Broadcast::new(vec![true, true], r_next_raw, vec![s_fb, s_next]));
+    let (s_final, r_final) = pb.unbounded();
+    pb.add_child(TakeLast::new(r_next, s_final, rank));
+
+    let got = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let prior_sink = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    pb.add_child(Collector::new(r_final, got.clone()));
+    // The `prior` tap is unused here but must still be drained.
+    pb.add_child(Collector::new(r_prior, prior_sink));
+
+    let initialized = pb.initialize(InitializationOptionsBuilder::default().build().unwrap()).unwrap();
+    let _ = initialized.run(RunOptions::default());
+
+    let collected = got.lock().unwrap().clone();
+    println!("mark_inner={mark_inner} add_loop_level={add_loop_level} rank={rank} -> {collected:?}");
+    collected.iter().filter(|m| matches!(m, Message::Tile(_))).count()
+}
+
+/// Baseline: with a per-invocation boundary in `t_st`, `TakeLast` keeps
+/// exactly one tile per invocation. This is the behavior the cascade needs.
+#[test]
+fn take_last_keeps_one_tile_per_invocation_when_boundaries_are_marked() {
+    let n = take_last_payloads(false, true, 1);
+    assert_eq!(n, 3, "expected one surviving tile per invocation (3), got {n}");
+}
+
+/// The decode layer's actual condition: `t_st` closes on every tile, so
+/// `TakeLast` cannot distinguish an invocation's final step and passes all
+/// N*TC of them. Documents the defect; flip the expectation once the
+/// per-invocation boundary is established.
+#[test]
+fn take_last_passes_everything_when_every_tile_closes_a_level() {
+    let n = take_last_payloads(true, false, 1);
+    assert_eq!(n, 12, "expected NO reduction (3 invocations x 4 steps = 12), got {n}");
+}
+
+/// The proposed fix, validated end to end at IR level: the operand closes its
+/// own innermost logical level on every tile (realistic `AR_Linear` output),
+/// the Scan loop's added dim closes on each invocation's final step per
+/// `T_ST.md` rule 2, and `TakeLast` filters on that added level. `TakeLast`
+/// then keeps exactly one tile per invocation without any operator having to
+/// invent a level number: the value is the operand's own `t_st + 1`.
+#[test]
+fn take_last_reduces_per_invocation_when_the_loop_adds_its_logical_level() {
+    let n = take_last_payloads(true, true, 2);
+    assert_eq!(n, 3, "expected one tile per invocation (3), got {n}");
+}
+
+/// The real fix, with nothing hand-marked: the operand carries only its own
+/// innermost logical level (`t_st = 1` on every tile, exactly what a real
+/// `AR_Linear` emits), and the Scan loop supplies the level it added --
+/// `Select` bumps `t_st` on the step where `idx + 1 == ctr_max`, and the fold
+/// preserves it by taking `max` of both operands' `t_st`. `TakeLast` then
+/// filters on that added level and keeps one tile per invocation.
+///
+/// This is the case the decode layer actually presents, and the one no
+/// existing oracle covered: multi-invocation with non-hand-marked `t_st`.
+#[test]
+fn scan_loop_supplies_its_own_logical_level_so_take_last_reduces() {
+    let n = take_last_payloads(true, false, 2);
+    assert_eq!(n, 3, "expected one tile per invocation (3), got {n}");
+}

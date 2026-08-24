@@ -38,63 +38,41 @@ ReconfigurableIO_3META_Config config_0 = ReconfigurableIO_3META_Config {
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:0, compute_type: ComputeType_IO },
-    targets: vecFromListPad(Cons(tagged Valid TargetLoc{ gpid: GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_CU }, pid: 1 }, location: Location{ x: fromInteger(2), y: fromInteger(8) } }, Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    targets: vecFromListPad(Cons(tagged Valid TargetLoc{ gpid: GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_PMU }, pid: 2 }, location: Location{ x: fromInteger(2), y: fromInteger(9) } }, Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    ready: True,
+    placement: tagged Valid Location{ x: fromInteger(3), y: fromInteger(9) },
+    order_index: 0
+ };
+ReconfigurableIO_3META_Config config_1 = ReconfigurableIO_3META_Config {
+    io1: tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{ output_idx: 1, tensor_shape: vecFromListPad(Cons(1, Cons(1, Cons(1, Nil))), 0), out_shape: vecFromListPad(Cons(1, Cons(1, Nil)), 0), stride: vecFromListPad(Cons(1, Cons(4, Cons(1, Nil))), 0), transposed: False, file_path_id: 2, ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Nil))), False), ragged_file_path_id: -1}),
+    mu1: tagged Valid (tagged Tag_Counter CounterConfig { input_idx: tagged Invalid, output_idx: 2, max: 1 }),
+    mu2: tagged Valid (tagged Tag_Select SelectConfig { trigger_input_idx: 2, ctr_max_input_idx: 1, feedback_input_idx: 0, output_idx: 0, init_data: 16'hf14a, init_st: 1, init_t_st: 0, num_contexts: 1 }),
+    mu3: tagged Valid (tagged Tag_Broadcast BroadcastConfig { input_idx: 0, output_idx: vecFromListPad(Cons(tagged Valid 0, Cons(tagged Valid 1, Nil)), tagged Invalid) }),
+    id: StreamID{ id:1, compute_type: ComputeType_IO },
+    targets: vecFromListPad(Cons(tagged Valid TargetLoc{ gpid: GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_PMU }, pid: 1 }, location: Location{ x: fromInteger(2), y: fromInteger(9) } }, Cons(tagged Valid TargetLoc{ gpid: GlobalPortID{ sid: StreamID{ id:1, compute_type:ComputeType_PMU }, pid: 0 }, location: Location{ x: fromInteger(1), y: fromInteger(8) } }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: True,
     placement: tagged Valid Location{ x: fromInteger(1), y: fromInteger(9) },
     order_index: 0
  };
-ReconfigurableIO_3META_Config config_1 = ReconfigurableIO_3META_Config {
-    io1: tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{ output_idx: 0, tensor_shape: vecFromListPad(Cons(1, Cons(1, Cons(1, Nil))), 0), out_shape: vecFromListPad(Cons(1, Cons(1, Cons(1, Nil))), 0), stride: vecFromListPad(Cons(1, Cons(4, Cons(1, Nil))), 0), transposed: False, file_path_id: 2, ragged: vecFromListPad(Cons(False, Cons(False, Cons(False, Nil))), False), ragged_file_path_id: -1}),
-    mu1: tagged Invalid /* no meta node in group */,
-    mu2: tagged Invalid /* no meta node in group */,
+ReconfigurablePMU_3META_COMPUTE_Config config_2 = ReconfigurablePMU_3META_COMPUTE_Config {
+    pmu1: tagged Invalid /* no pmu node in group */,
+    mu1: tagged Valid (tagged Tag_Broadcast BroadcastConfig { input_idx: 0, output_idx: vecFromListPad(Cons(tagged Valid 3, Cons(tagged Valid 0, Nil)), tagged Invalid) }),
+    mu2: tagged Valid (tagged Tag_Printer PrinterConfig { input_idx: 0 }),
     mu3: tagged Invalid /* no meta node in group */,
-    id: StreamID{ id:1, compute_type: ComputeType_IO },
-    targets: vecFromListPad(Cons(tagged Valid TargetLoc{ gpid: GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_PMU }, pid: 0 }, location: Location{ x: fromInteger(2), y: fromInteger(7) } }, Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
-    ready: True,
-    placement: tagged Valid Location{ x: fromInteger(0), y: fromInteger(7) },
-    order_index: 0
- };
-ReconfigurableCOMPUTE_DIRECT_Config config_2 = ReconfigurableCOMPUTE_DIRECT_Config {
-    cu1: tagged Valid (tagged Tag_BinaryMap BinaryMapConfig { opc: MAX_BF16, input_idx: vecFromListPad(Cons(0, Cons(1, Nil)), 0), output_idx: 0, tokens_from_input_1: True }),
-    cu2: tagged Invalid /* no compute node in group */,
-    mu1: tagged Valid (tagged Tag_Broadcast BroadcastConfig { input_idx: 0, output_idx: vecFromListPad(Cons(tagged Valid 0, Cons(tagged Valid 1, Nil)), tagged Invalid) }),
-    id: StreamID{ id:0, compute_type: ComputeType_CU },
-    targets: vecFromListPad(Cons(tagged Valid TargetLoc{ gpid: GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_PMU }, pid: 1 }, location: Location{ x: fromInteger(2), y: fromInteger(7) } }, Cons(tagged Valid TargetLoc{ gpid: GlobalPortID{ sid: StreamID{ id:1, compute_type:ComputeType_PMU }, pid: 0 }, location: Location{ x: fromInteger(3), y: fromInteger(8) } }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
+    cu1: tagged Valid (tagged Tag_BinaryMap BinaryMapConfig { opc: MAX_BF16, input_idx: vecFromListPad(Cons(1, Cons(2, Nil)), 0), output_idx: 0, tokens_from_input_1: True, skip_stop_token_check: True }),
+    id: StreamID{ id:0, compute_type: ComputeType_PMU },
+    targets: vecFromListPad(Cons(tagged Valid TargetLoc{ gpid: GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_PMU }, pid: 0 }, location: Location{ x: fromInteger(2), y: fromInteger(9) } }, Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Valid TargetLoc{ gpid: GlobalPortID{ sid: StreamID{ id:1, compute_type:ComputeType_IO }, pid: 0 }, location: Location{ x: fromInteger(1), y: fromInteger(9) } }, Nil)))), tagged Invalid),
     ready: False,
-    placement: tagged Valid Location{ x: fromInteger(2), y: fromInteger(8) },
+    placement: tagged Valid Location{ x: fromInteger(2), y: fromInteger(9) },
     order_index: 0
  };
 ReconfigurablePMU_3META_COMPUTE_Config config_3 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Invalid /* no pmu node in group */,
-    mu1: tagged Valid (tagged Tag_Counter CounterConfig { input_idx: tagged Invalid, output_idx: 2, max: 1 }),
-    mu2: tagged Valid (tagged Tag_Select SelectConfig { trigger_input_idx: 2, ctr_max_input_idx: 0, feedback_input_idx: 1, output_idx: 0, init_data: 16'hf14a, init_st: 1, init_t_st: 0, num_contexts: 1 }),
-    mu3: tagged Valid (tagged Tag_Broadcast BroadcastConfig { input_idx: 0, output_idx: vecFromListPad(Cons(tagged Valid 0, Cons(tagged Valid 1, Nil)), tagged Invalid) }),
-    cu1: tagged Invalid /* no compute node in group */,
-    id: StreamID{ id:0, compute_type: ComputeType_PMU },
-    targets: vecFromListPad(Cons(tagged Valid TargetLoc{ gpid: GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_CU }, pid: 0 }, location: Location{ x: fromInteger(2), y: fromInteger(8) } }, Cons(tagged Valid TargetLoc{ gpid: GlobalPortID{ sid: StreamID{ id:2, compute_type:ComputeType_PMU }, pid: 0 }, location: Location{ x: fromInteger(1), y: fromInteger(8) } }, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
-    ready: True,
-    placement: tagged Valid Location{ x: fromInteger(2), y: fromInteger(7) },
-    order_index: 0
- };
-ReconfigurablePMU_3META_COMPUTE_Config config_4 = ReconfigurablePMU_3META_COMPUTE_Config {
     pmu1: tagged Invalid /* no pmu node in group */,
     mu1: tagged Valid (tagged Tag_Printer PrinterConfig { input_idx: 0 }),
     mu2: tagged Invalid /* no meta node in group */,
     mu3: tagged Invalid /* no meta node in group */,
     cu1: tagged Invalid /* no compute node in group */,
     id: StreamID{ id:1, compute_type: ComputeType_PMU },
-    targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
-    ready: False,
-    placement: tagged Valid Location{ x: fromInteger(3), y: fromInteger(8) },
-    order_index: 0
- };
-ReconfigurablePMU_3META_COMPUTE_Config config_5 = ReconfigurablePMU_3META_COMPUTE_Config {
-    pmu1: tagged Invalid /* no pmu node in group */,
-    mu1: tagged Valid (tagged Tag_Printer PrinterConfig { input_idx: 0 }),
-    mu2: tagged Invalid /* no meta node in group */,
-    mu3: tagged Invalid /* no meta node in group */,
-    cu1: tagged Invalid /* no compute node in group */,
-    id: StreamID{ id:2, compute_type: ComputeType_PMU },
     targets: vecFromListPad(Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
     placement: tagged Valid Location{ x: fromInteger(1), y: fromInteger(8) },
@@ -108,7 +86,7 @@ module mkPackedConfigsSmoke(Empty);
   function UInt#(32) divB(UInt#(32) x); return x / 16; endfunction
   function UInt#(32) modB(UInt#(32) x); return x % 16; endfunction
   mkAutoFSM(seq
-    while (idx < 6)
+    while (idx < 4)
       action
         let b = divB(idx);
         let j = modB(idx);
@@ -116,10 +94,8 @@ module mkPackedConfigsSmoke(Empty);
   0: case (j)
   0: encoder.writeInstruction(tagged Tag_IO_3META config_0);
   1: encoder.writeInstruction(tagged Tag_IO_3META config_1);
-  2: encoder.writeInstruction(tagged Tag_COMPUTE_DIRECT config_2);
+  2: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_2);
   3: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_3);
-  4: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_4);
-  5: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_5);
   default: noAction;
   endcase
         default: noAction;
@@ -127,7 +103,7 @@ module mkPackedConfigsSmoke(Empty);
         idx <= idx + 1;
       endaction
     action encoder.close(); endaction
-    action $display("PackedConfigs: touched all configs (0..6)"); $finish(0); endaction
+    action $display("PackedConfigs: touched all configs (0..4)"); $finish(0); endaction
   endseq);
 endmodule
 endpackage

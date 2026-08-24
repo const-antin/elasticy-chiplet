@@ -463,12 +463,13 @@ pub fn compute_cfg_to_cu_config(cfg: &ComputeCfg) -> ReconfigurableComputeUnitCo
                 output_idx: *output_idx as usize,
             })
         }
-        ComputeCfg::BinaryMap { opc_tok, input_idx, output_idx, tokens_from_input_1 } => {
+        ComputeCfg::BinaryMap { opc_tok, input_idx, output_idx, tokens_from_input_1, skip_stop_token_check } => {
             ReconfigurableComputeUnitConfig::BinaryMap(BinaryMapConfig {
                 opc: string_to_opcode(opc_tok),
                 input_idx: [input_idx[0] as usize, input_idx[1] as usize],
                 output_idx: *output_idx as usize,
                 tokens_from_input_1: *tokens_from_input_1,
+                skip_stop_token_check: *skip_stop_token_check,
             })
         }
         ComputeCfg::Accum { opc_tok, rank, input_idx, output_idx } => {
@@ -757,12 +758,13 @@ pub fn pmu_cfg_to_config(cfg: &PMUCfg) -> ReconfigurableAnyConfig {
 /// Converts an MMUCfg enum to appropriate MMU configuration.
 pub fn mmu_cfg_to_config(cfg: &MMUCfg) -> ReconfigurableAnyConfig {
     let mmu_unit_cfg = match cfg {
-        MMUCfg::BinaryMap { lhs_idx, rhs_idx, out_idx } => {
+        MMUCfg::BinaryMap { lhs_idx, rhs_idx, out_idx, tokens_from_input_1, skip_stop_token_check } => {
             ReconfigurableMatmulUnitConfig::BinaryMap(BinaryMapConfig {
                 opc: Opcode::MatmulBf16,
                 input_idx: [*lhs_idx as usize, *rhs_idx as usize],
                 output_idx: *out_idx as usize,
-                tokens_from_input_1: false,
+                tokens_from_input_1: *tokens_from_input_1,
+                skip_stop_token_check: *skip_stop_token_check,
             })
         }
         MMUCfg::GemmNode {

@@ -102,9 +102,18 @@ impl Context for BinaryMap {
                             panic!("BinaryMap: streams desynchronised at End");
                         }
                         (Message::Tile(ta), Message::Tile(tb)) => {
+                            // `st` comes from the designated operand, but
+                            // `t_st` takes the MAX of both. A Scan fold sets
+                            // `st_from_input = 1` because the loop-carried
+                            // state's *physical* tokens are meaningless --
+                            // but its *logical* token carries the level the
+                            // loop itself added (see `Select`), and that must
+                            // survive to reach `TakeLast`. Taking the max
+                            // keeps the streamed operand's own logical levels
+                            // and adds the loop's on top.
                             let (st, t_st) = match self.st_from_input {
-                                Some(0) => (ta.st, ta.t_st),
-                                Some(1) => (tb.st, tb.t_st),
+                                Some(0) => (ta.st, ta.t_st.max(tb.t_st)),
+                                Some(1) => (tb.st, ta.t_st.max(tb.t_st)),
                                 Some(other) => panic!(
                                     "BinaryMap: st_from_input index {other} out of range (only 0/1)"
                                 ),

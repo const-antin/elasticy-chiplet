@@ -846,7 +846,7 @@ pub fn collect_io_cfg_for_group(
 #[derive(Clone, Debug)]
 pub enum ComputeCfg {
     UnaryMap { opc_tok: String, input_idx: i32, output_idx: i32, constant: f32 },
-    BinaryMap { opc_tok: String, input_idx: [i32;2], output_idx: i32, tokens_from_input_1: bool },
+    BinaryMap { opc_tok: String, input_idx: [i32;2], output_idx: i32, tokens_from_input_1: bool, skip_stop_token_check: bool },
     Accum    { opc_tok: String, rank: u32, input_idx: i32, output_idx: i32 },
     AccumBigTile { opc_tok: String, rank: u32, input_idx: i32, partial_input_idx: i32, partial_output_idx: i32, output_idx: i32 },
 }
@@ -955,13 +955,15 @@ pub fn collect_compute_cfg_for_group(
                 let i0 = *in_lane.get(&u.get_inputs()[0]).expect("port missing") as i32;
                 let i1 = *in_lane.get(&u.get_inputs()[1]).expect("port missing") as i32;
                 let oo = ch_k.get(&u.get_outputs()[0]).copied().unwrap_or(RESERVED_NEIGHBOR_PORT) as i32;
-                assert!(
-                    u.st_from_input != Some(0),
-                    "Map node {id}: st_from_input=Some(0) has no real BSV BinaryMapConfig mode \
-                     yet (only \"tokens from input 1\" exists) -- swap operand order instead"
-                );
+                // `st_from_input` maps onto the two BSV `BinaryMapConfig`
+                // token-selection flags: `Some(1)` takes the output's tokens
+                // from input 1, `Some(0)` keeps input 0's tokens; either way
+                // the strict `st1 == st2` agreement check is skipped, because
+                // an explicit choice means the operands are known not to
+                // agree. `None` leaves the check on.
                 let tokens_from_input_1 = u.st_from_input == Some(1);
-                m.insert(id, ComputeCfg::BinaryMap{ opc_tok: opc, input_idx: [i0,i1], output_idx: oo, tokens_from_input_1 });
+                let skip_stop_token_check = u.st_from_input.is_some();
+                m.insert(id, ComputeCfg::BinaryMap{ opc_tok: opc, input_idx: [i0,i1], output_idx: oo, tokens_from_input_1, skip_stop_token_check });
                 continue;
             }
         }
@@ -1162,7 +1164,7 @@ pub fn collect_pmu_cfg_for_group(
 // -------------------- MMU (Matmul) CFG --------------------
 #[derive(Clone, Debug)]
 pub enum MMUCfg {
-    BinaryMap { lhs_idx: i32, rhs_idx: i32, out_idx: i32 },
+    BinaryMap { lhs_idx: i32, rhs_idx: i32, out_idx: i32, tokens_from_input_1: bool, skip_stop_token_check: bool },
     GemmNode {
         a_input_idx: i32,
         b_input_idx: i32,
@@ -1253,7 +1255,18 @@ pub fn collect_mmu_cfg_for_group(
                 let lhs = ch_to_dst.get(&map.get_inputs()[0]).expect("port missing").1 as i32;
                 let rhs = ch_to_dst.get(&map.get_inputs()[1]).expect("port missing").1 as i32;
                 let out = *ch_k.get(&map.get_outputs()[0]).expect("port missing") as i32;
-                m.insert(id, MMUCfg::BinaryMap { lhs_idx: lhs, rhs_idx: rhs, out_idx: out });
+                // A matmul's `st_from_input` matters as much as a plain
+                // `BinaryMap`'s: `TakeLast` forwards the `Scan`'s PHYSICAL
+                // rollover `st` untouched, so an operand descending from one
+                // cannot be strict-compared against a reader's logical `st`.
+                // This path used to hardcode both flags off and drop the
+                // choice on the floor.
+                let tokens_from_input_1 = map.st_from_input == Some(1);
+                let skip_stop_token_check = map.st_from_input.is_some();
+                m.insert(id, MMUCfg::BinaryMap {
+                    lhs_idx: lhs, rhs_idx: rhs, out_idx: out,
+                    tokens_from_input_1, skip_stop_token_check,
+                });
                 continue;
             }
         }

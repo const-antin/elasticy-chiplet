@@ -341,6 +341,20 @@ impl Context for Select {
                 // context's own previous fold (feedback message k is the
                 // fold of output k, owner k mod S -- see module doc).
                 let t = self.next_feedback_tile();
+                // `T_ST.md` rule 2: a Scan loop is an "outer-loop replay
+                // that represents a new logical iteration", so the level it
+                // adds MUST appear in `t_st`. Nothing else can supply it --
+                // the operand stream has no per-invocation boundary (only a
+                // global end mark), and `PromoteOuter` fires on a stream's
+                // global `EndToken`, not per invocation. `Select` is the one
+                // place that knows, from `ctr_max`, which step closes the
+                // loop. Bump rather than assign, so the operand's own logical
+                // levels are preserved beneath the one the loop added.
+                let t = if ctxs[c].idx + 1 == ctxs[c].ctr_max {
+                    TaggedTile { t_st: t.t_st.saturating_add(1), ..t }
+                } else {
+                    t
+                };
                 enqueue_now(&self.time, &self.output, Message::Tile(t));
                 self.time.incr_cycles(1);
 

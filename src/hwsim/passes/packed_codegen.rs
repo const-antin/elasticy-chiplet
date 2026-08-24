@@ -297,10 +297,10 @@ fn emit_compute_union(c: &ComputeCfg) -> String {
     match c {
         ComputeCfg::UnaryMap{opc_tok,input_idx,output_idx, constant} =>
             format!("tagged Valid (tagged Tag_UnaryMap UnaryMapConfig {{ input_idx: {}, output_idx: {} }})", bsv_i32(*input_idx), bsv_i32(*output_idx)),
-        ComputeCfg::BinaryMap{opc_tok,input_idx,output_idx,tokens_from_input_1} => {
+        ComputeCfg::BinaryMap{opc_tok,input_idx,output_idx,tokens_from_input_1,skip_stop_token_check} => {
             let lst = bsv_list(&[bsv_i32(input_idx[0]), bsv_i32(input_idx[1])]);
-            format!("tagged Valid (tagged Tag_BinaryMap BinaryMapConfig {{ opc: {}, input_idx: vecFromListPad({}, 0), output_idx: {}, tokens_from_input_1: {} }})",
-                opc_tok, lst, bsv_i32(*output_idx), bsv_bool(*tokens_from_input_1))
+            format!("tagged Valid (tagged Tag_BinaryMap BinaryMapConfig {{ opc: {}, input_idx: vecFromListPad({}, 0), output_idx: {}, tokens_from_input_1: {}, skip_stop_token_check: {} }})",
+                opc_tok, lst, bsv_i32(*output_idx), bsv_bool(*tokens_from_input_1), bsv_bool(*skip_stop_token_check))
         }
         ComputeCfg::Accum{opc_tok,rank,input_idx,output_idx} =>
             format!("tagged Valid (tagged Tag_Accum AccumulateConfig {{ opc: {}, rank: {}, init: 0, input_idx: {}, output_idx: {} }})",
@@ -752,10 +752,10 @@ impl ConvertPackedToDynamicBluespecPass {
                             let id  = nodes[idx].get_id();
                             let cfg = if let Some(cc) = mmu_by.get(&id) {
                                 match cc {
-                                    MMUCfg::BinaryMap{lhs_idx, rhs_idx, out_idx} => {
+                                    MMUCfg::BinaryMap{lhs_idx, rhs_idx, out_idx, tokens_from_input_1, skip_stop_token_check} => {
                                         let ins = bsv_list(&[bsv_i32(*lhs_idx), bsv_i32(*rhs_idx)]);
-                                        format!("tagged Valid (tagged Tag_BinaryMap BinaryMapConfig {{ opc: ADD_BF16, input_idx: vecFromListPad({}, 0), output_idx: {}, tokens_from_input_1: False }})",
-                                                ins, bsv_i32(*out_idx))
+                                        format!("tagged Valid (tagged Tag_BinaryMap BinaryMapConfig {{ opc: ADD_BF16, input_idx: vecFromListPad({}, 0), output_idx: {}, tokens_from_input_1: {}, skip_stop_token_check: {} }})",
+                                                ins, bsv_i32(*out_idx), bsv_bool(*tokens_from_input_1), bsv_bool(*skip_stop_token_check))
                                     }
                                     MMUCfg::GemmNode {
                                         a_input_idx, b_input_idx, c_input_idx,
