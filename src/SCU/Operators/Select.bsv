@@ -423,8 +423,11 @@ module mkSelect#(
                     end
                     next_may_dequeue_trigger <= True;
                     next_may_dequeue_ctr_max <= True;
+                    // `mx == 1`: step 0 is also this invocation's final
+                    // step, so the loop's added level closes here.
+                    TileSt step0_t_st = is_last_step ? (init_t_st + 1) : init_t_st;
                     output_message <= tagged Valid ChannelMessage {
-                        body: tagged Tag_Data tuple3(tagged Tag_Tile scalar_to_tile(init_data), init_st, init_t_st),
+                        body: tagged Tag_Data tuple3(tagged Tag_Tile scalar_to_tile(init_data), init_st, step0_t_st),
                         id: gen_id
                     };
                     next_idx <= is_last_step ? 0 : (i + 1);
@@ -450,8 +453,22 @@ module mkSelect#(
                 let fb_st = tpl_2(inner_tuple);
                 let fb_t_st = tpl_3(inner_tuple);
                 next_may_dequeue_feedback <= True;
+                // T_ST.md rule 2: a Scan loop is an outer-loop replay that
+                // "adds a logical dim", and "the added level must appear in
+                // t_st". Nothing else can supply it: the streamed operand
+                // carries no per-invocation boundary (only a global end
+                // mark), and PromoteOuter fires on a stream's global
+                // EndToken rather than per invocation. Select is the only
+                // place that knows, from ctr_max, which step closes the
+                // loop. Bump rather than overwrite, so the operand's own
+                // logical levels survive beneath the loop's.
+                //
+                // The fold downstream sets tokens_from_input_1 (the carried
+                // state's PHYSICAL tokens are meaningless), so BinaryMap
+                // takes max(t_st) across both operands to keep this level.
+                TileSt out_t_st = is_last_step ? (fb_t_st + 1) : fb_t_st;
                 output_message <= tagged Valid ChannelMessage {
-                    body: tagged Tag_Data tuple3(inner_data, fb_st, fb_t_st),
+                    body: tagged Tag_Data tuple3(inner_data, fb_st, out_t_st),
                     id: feedback_message.id
                 };
                 next_idx <= is_last_step ? 0 : (i + 1);

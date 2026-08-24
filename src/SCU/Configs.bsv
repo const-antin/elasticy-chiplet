@@ -627,6 +627,14 @@ typedef struct {
     // input 0 is loop-carried state with no meaningful tokens of its own
     // (e.g. a Scan loop's Select feedback).
     Bool tokens_from_input_1;
+    // Skip the agreement check while still taking the output's tokens from
+    // input 0. The mirror image of `tokens_from_input_1`, for the case where
+    // input 0 is the real per-step source and input 1 is a Scan `next` tap
+    // whose tokens carry only the loop's per-step structure, not the level
+    // structure of the stream that fed the fold. Needed as its own mode
+    // because a non-commutative opcode (SUB_BF16) cannot have its operands
+    // swapped to put the trusted source at index 1.
+    Bool skip_stop_token_check;
 } BinaryMapConfig deriving (Bits, FShow, Eq);
 
 typedef struct {
