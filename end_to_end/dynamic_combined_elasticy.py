@@ -136,7 +136,26 @@ def get_attention_memory_metric(
     result_dict["attention_metric"]["on_chip_mem_byte"] = int(total_on_chip_requirement)
 
 
-def run_dynamic_layer(model_name: str, scale_seq=1, is_small=False) -> tuple[MultiDiGraph, ResultDict]:
+def run_dynamic_layer(
+    model_name: str, scale_seq=1, is_small=False, online_softmax=False, tile_seq_len=32
+) -> tuple[MultiDiGraph, ResultDict]:
+    """`online_softmax` selects the attention tail: False keeps the single-shot
+    softmax this layer has always used, True swaps in the FlashAttention
+    online-softmax cascade (see `attention/flashattn.py`).
+
+    `tile_seq_len` is the KV sequence tile size. It has to stay <= the 16-wide
+    hardware tile for the online-softmax path: the cascade subtracts a
+    [1,1] running max from a [1,tile_seq_len] score block, and once
+    tile_seq_len exceeds 16 that becomes a broadcast ACROSS hardware sub-tiles,
+    so the downtiler inserts a RepeatStatic+Flatten adapter
+    (`handle_implicit_broadcast_map_elementwise`). The adapter changes that
+    path's stop-token nesting, and `pv = exp_term @ V` then zips an adapted
+    operand against an unadapted V and dies with "BinaryMap received inputs
+    with different stop tokens".
+
+    The single-shot path is unaffected: its only broadcast is
+    Div([1,head_dim], [1,1]), and head_dim=16 fits one sub-tile, so no adapter
+    is ever inserted. Hence the default stays 32 for it."""
     from pathlib import Path
 
     seed = 5
@@ -188,7 +207,8 @@ def run_dynamic_layer(model_name: str, scale_seq=1, is_small=False) -> tuple[Mul
     # scale_seq = 8
     # maxN = 4096 * scale_seq  # 6464
     maxN = 8224
-    tile_seq_len = 32
+    # tile_seq_len now comes from the caller (default 32); see the docstring
+    # for why the online-softmax path needs it <= the 16-wide hardware tile.
     cache_row_offset_tiled = maxN // tile_seq_len
 
     # ====== Input config ======
@@ -516,6 +536,7 @@ def run_dynamic_layer(model_name: str, scale_seq=1, is_small=False) -> tuple[Mul
                 group_id_kcache=BUILD_STATIC_KCACHE,
                 group_id_vcache=BUILD_STATIC_VCACHE,
                 group_id_attn=BUILD_STATIC_ATTN,
+                online_softmax=online_softmax,
             )
 
             # [Reshape & o_proj]
@@ -711,19 +732,38 @@ def run_dynamic_layer(model_name: str, scale_seq=1, is_small=False) -> tuple[Mul
             simulate_rust = "timing"
 
             hbm_config = HBMConfig(64, 32, 2, 2, 1, 14)
-            cycles, duration_ms, duration_s = simulate(
-                step_graph,
-                False,  # logging
-                hbm_config,
-                SimConfig(
-                    channel_depth=2,
-                    functional_sim=simulate_rust == "full",
-                    mock_bf16=sim_config["mock_bf16"],
-                    # config_dict=sim_config["channel_dict"],
-                ),
-                "graph.pb",
-            )
-            result_dict["cycles"] = cycles
+            if online_softmax:
+                # step_perf cannot execute a Scan: its proto_driver has no
+                # OpType::Scan arm and there is no scan/select/take_last
+                # operator, so run_graph panics with "not yet implemented" the
+                # moment it meets the cascade. OpType::Scan exists there only in
+                # trace/graph_export.rs (tracing, not execution).
+                #
+                # Nothing downstream needs this call -- run_flow's -c stage
+                # serializes the returned graph itself, and the hwsim PnR and
+                # Bluesim stages read the .pb. It only populates
+                # result_dict["cycles"], which is a step_perf estimate, so it is
+                # reported as unavailable rather than faked.
+                print(
+                    "[dynamic_combined_elasticy] skipping step_perf simulate(): "
+                    "online-softmax graphs contain Scan, which step_perf does "
+                    "not implement"
+                )
+                result_dict["cycles"] = None
+            else:
+                cycles, duration_ms, duration_s = simulate(
+                    step_graph,
+                    False,  # logging
+                    hbm_config,
+                    SimConfig(
+                        channel_depth=2,
+                        functional_sim=simulate_rust == "full",
+                        mock_bf16=sim_config["mock_bf16"],
+                        # config_dict=sim_config["channel_dict"],
+                    ),
+                    "graph.pb",
+                )
+                result_dict["cycles"] = cycles
 
     if step_graph is None:
         raise RuntimeError("No graph was built during run_dynamic_layer")

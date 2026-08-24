@@ -229,7 +229,11 @@ def build_static(
     group_id_kcache: int = 0,
     group_id_vcache: int = 0,
     group_id_attn: int = 0,
+    online_softmax: bool = False,
 ) -> Union[StepOps, Tuple[StepOps, int]]:
+    """`online_softmax` forwards to `build_flashattn_graph_unpar`: False keeps
+    the single-shot softmax, True swaps in the FlashAttention online-softmax
+    cascade. See that function's docstring for the tradeoff."""
     B = idx.shape[0]
     query_per_kvhead = model_config.query_per_kvhead
     head_dim = model_config.head_dim
@@ -331,6 +335,7 @@ def build_static(
         group_id_kcache=group_id_kcache,
         group_id_vcache=group_id_vcache,
         group_id_attn=group_id_attn,
+        online_softmax=online_softmax,
     )
 
     return output_stream
