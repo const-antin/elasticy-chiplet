@@ -85,87 +85,64 @@ multi-invocation (256) **and** fed by real reader-generated `t_st`.
 
 ## Open
 
-### [T1] Full model deadlock — localized to one barrier refusing input
+### [T1] Full model deadlock — ROOT CAUSE: a blocking barrier gates a multiply that also consumes a live stream
 
-`DEADLOCK DETECTED at cycle 21243`. **No end token is ever received anywhere**
-(verified not a logging artifact: `Reconfiguring input handshake`, from the same
-`DEBUG_HANDSHAKEINPUT` macro, appears 76 times in the same log). Working layers
-receive their first end token at cycle **~680**; the full model ran 30x past
-that with zero. Most of the fabric goes idle at cycle **641**; real interconnect
-traffic stops at **16,248**.
+**Found by ordering the stuck streams by first occurrence** (`get_stuck.py`),
+which is what finally pointed upstream of every unit previously investigated:
 
-**The blocking unit: `PMU[1,7]` = sid 83, a release-on-end-token barrier.**
-It ingested 25 tiles across **5 sets** and stopped, with **123 of 128 sets
-free** and no space request outstanding (`in_flight=0`, `has_next_free=1`).
-Its three feeders each released exactly **24** tiles, it consumed them, then
-quit accepting. Since the fabric is **push**-driven (tokens feed back into the
-PMU and it pushes data out until backpressure stops it -- consumers do not
-request), a barrier that stops accepting backs up everything upstream.
-
-Config of a barrier (all 9 identical in shape):
 ```
-id: StreamID{ id:83, compute_type: ComputeType_PMU }   placement: (3,8)
-rank: 15                evict_priority: Valid 15      storage_limit: 5
-data_input_idx: 1       data_output_idx: 1
-token_input_idx: 0      token_output_idx: 0       <- token self-loop to itself
-repeat_cfg: { count: 0, rank: 15, promotes: False }
+masked, seeded (deadlock 22,771)      unmasked, unseeded (deadlock 21,243)
+CC 297   CU  sid 10 pid 1  <- FIRST   CC 276   CU  sid 11 pid 1  <- FIRST
+CC 665   PMU sid 38 pid 1             CC 661   PMU sid 38 pid 1
+CC 3279+ MMU sid 0/1/2                CC 2258+ MMU sid 0/1/2
+CC 11947+ PMU sid 9/13/11             CC 8911+ PMU sid 11/9/13
 ```
 
-**Feeder group structure is exact.** The three rank=2 feeders each store 5,119
-tiles with `st>=2` at positions **1023, 2047, 3071, 4095** -- a close every
-**1024 tiles**, exactly local capacity (128 sets x 8 frames). Their st
-distribution is `{0: 5080, 1: 35, 2: 4}`.
+Same chain both runs (the leading CU renumbers 11 -> 10 only because the mask
+added nodes). **The barrier and the three rank=2 feeders I spent the most time on
+are 40x downstream of the origin.**
 
-**`storage_limit` default is a hardcoded 5** (`codegen_config.rs:1083`,
-`b.storage_limit.unwrap_or(5)`), taken by **41 of 47** Bufferizes. Since
-`storage_limit` is "max concurrent streams terminated at this rank", a uniform
-5 is a guess, and the full model has 16 heads. Suspicious on its own merits.
-The striking coincidence is the barrier stopping at exactly **5 sets** with
-`storage_limit = 5`.
+**The structure at the origin:**
+```
+IO sid 4  (Tag_AR_Linear, live stream) --> CU sid 10 (MUL_BF16) pid 1
+PMU sid 85 (Tag_Bufferize, rank: 15)   --> CU sid 10 (MUL_BF16) pid 0
+```
+`sid 85` is a **release-on-end-token barrier** (`rank == maxBound`, one of nine:
+sids 83-91). It releases *nothing* until its whole input stream ends. So the
+multiply can never obtain operand 0, therefore never consumes operand 1, and the
+reader's stream backs up at **cycle 297 -- the earliest event in the run.**
 
-There is exactly **one** `storage_limit` gate, `ReconfigurableMemoryUnit.bsv:223`:
-`is_for_tile_in && rank_count_r <= storage_limit`. It *should* not fire for a
-barrier: `rank_count_r` only increments on `st >= rank` (line ~254) and
-`rank == 15` while max observed `st` is 2 -- so the counter never rises. Two
-open possibilities, and a run is in flight to decide:
-1. The gate does fire -> a `rel_on_et` barrier must be **exempt** from
-   `storage_limit`, because no stream terminates at rank 15 so the credit can
-   never be refunded.
-2. It does not fire -> the barrier is blocked by an implicit guard on the input
-   path and the 5-sets match is coincidence.
+**Mechanism: resource-ordering deadlock, not a graph cycle.** The barrier's input
+comes from `CU sid 8`, whose backward cone (PMU 20, CU 29, CU 5, PMU 17 rank=2,
+CU 4 Accum, PMU 14 rank=3) does not loop back to the reader within 5 hops. What
+deadlocks is resources: the live stream fills buffers and interconnect while
+parked at the multiply, and what it holds prevents the barrier's own input from
+completing. Hence zero end tokens anywhere, and `served` frozen at exactly 24/25
+regardless of placement.
 
-**RESULT: the gate never fires.** `RMU_GATE_BLOCK` count is **0** over the whole
-run, so `storage_limit` does **not** block the barrier and the "5 sets vs
-storage_limit 5" match was coincidence. Possibility (1) above is dead.
+**Why it is a construction issue, not a hardware bug.** A pipeline-blocking
+barrier is meant to guarantee "everything before me finishes before the folded
+layer runs". That guarantee inverts into a deadlock when the barrier's *consumer*
+also needs a **concurrent** streaming operand: the consumer cannot drain the
+stream until the barrier releases, and the parked stream starves the barrier.
+Pairing `rank == maxBound` with a `BinaryMap` that has a live second operand is
+the anti-pattern.
 
-The codegen exemption (`9adfa54`, barriers exempt from `storage_limit`) is
-therefore **not the fix for this deadlock**. It is still defensible on its own
-terms -- a barrier's credit can never be refunded, so the limit is meaningless
-for that node kind -- but it must not be described as the deadlock fix. Note it
-*does* change naive (6 barriers) and FA (7) configs too, so it forces a
-re-baseline regardless.
+**Directions to try (in order):**
+1. **Do not pair them.** Either the multiply's streaming operand also passes
+   through a barrier (so both sides are gated together), or `sid 85` should not
+   be a barrier at that position.
+2. **Give the parked stream somewhere to go** so it cannot hold the resources the
+   barrier needs -- a Bufferize on the `IO sid 4 -> CU sid 10` edge sized for the
+   stream.
+3. Confirm the resource being exhausted. `IC_NO_CREDIT` logging is now enabled
+   (`VCInterconnect.bsv`; the method body used to be empty, so credit exhaustion
+   was invisible in every log to date). A run with it is in flight.
 
-Caveat on the null: the one-shot only fires when `is_for_tile_in` is true **and**
-the gate refuses, so a zero cannot distinguish "never refused" from "no tile
-reached that branch". Combined with the increment logic (`st >= rank` with
-rank=15 unreachable) the conclusion holds, but **the next instrumentation
-belongs on the barrier's input path**, not the gate -- specifically why
-`pmu.data_in.datain` stops being reached while 123 sets are free.
-
-**Ruled out, each by evidence:**
-- `rank=15` as a bug -- intentional release-on-end-token sentinel
-  (`isReleaseOnEndTokenRank(r) = (r == maxBound)`, `Configs.bsv:809`), correctly
-  detected (`rel_on_et=1`), with its own test `PMUReleaseOnEndTokenTest.bsv`.
-- **Capacity / allocation / off-chip.** An experiment preferring off-chip once
-  local sets were exhausted did allocate (`oc_alloc=150`, `oc_w=1198`) and still
-  deadlocked, with 362 of 512 off-chip sets free and `in_flight=0` everywhere.
-  **Reverted** -- it is bad policy (neighbours must come first) and it was a
-  probe, not a fix.
-- Space protocol -- the responder has an unconditional `else -> msgRspNo`, so
-  every request is answered; and after the experiment nobody was waiting.
-- Same-port token self-loops -- normal; the *working* FA layer has 15 of them.
-- `phase6d` spinning on partial responses -- line 3106 decrements correctly.
-- `logicalTileStop` / `t_st` -- both flags False on the stalled units.
+**Everything previously eliminated stands** (rank=15 as a bug, storage_limit,
+capacity/off-chip, space protocol, same-port token loops, phase6d accounting,
+selector .hex files, cross-phase feeding, placement) -- all were downstream
+symptoms of this.
 
 ### [T1b] RETRACTED: the selector .hex files are NOT the problem
 
