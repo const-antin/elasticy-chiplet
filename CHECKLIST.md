@@ -209,108 +209,96 @@ Remaining two cycles, per `test/PMUIssue17IITest.bsv`'s header:
 Deferred because 2.5→2.0 bought 1.2% (naive) / 0.03% (FA), so II=1 is likely
 low single digits. Revisit after [T2].
 
-### [T5] Causal masking — GH#3 (best parallel track)
+### [T5] Masking — GH#3. Counter + predicate DONE; front end blocked on proto
 
-GH issue #3 "FlashAttention needs masking". Nothing in the cascade masks; none
-of the 11 fixtures contain a mask, so causal/decoder attention is not
-expressible. Issue scope: (1) constant-value init, (2) fix the `CausalMask`
-lowering + dfsim numeric test, (3) masked fixture + Bluesim structural drain.
+Branch `feature/2d-maskrow` (worktrees `hwsim-mask`, `step_tl-mask`), 7 commits.
 
-**Re-scoped after reading the code — step 1's backend is already done.**
-The whole constant-init path exists and is tested:
+**Done and tested**
+- `Counter2D` — dfsim operator, graph node, downtiler + nodetype support.
+  Emits the `(i,j)` pair of a `rows x cols` grid on two aligned streams,
+  row-major, `st=1` closing a row and `st=2` the grid. Both passes' `default()`
+  visits *panic*, so this was required, not optional.
+- `Lt`/`Leq` wired IR -> rustsim. Both `Operation` variants existed with **no
+  path**: `opcode_tok` had no arm, so they emitted `"UNKNOWN_OP"` and
+  `string_to_opcode`'s catch-all turned them into `AddBf16` -- a comparison
+  would have computed an addition. `LT_BF16`/`LEQ_BF16` already existed in
+  `Configs.bsv:582,589` and `Opcode::LtBf16/LeqBf16` already had real
+  element-wise implementations; only the two middle links were missing.
+- Two numeric oracles, both verified load-bearing:
+  `padding_mask_excludes_garbage_from_both_max_and_denominator` and
+  `causal_mask_from_counter_2d_is_lower_triangular`.
 
-```
-step_py Scan(init_fn=..)  ->  Select.init.value: Scalar
-  -> codegen_config.rs:420 scalar_to_bf16_bits()
-  -> packed_codegen.rs:194 init_data: 16'hXXXX
-  -> Select.bsv:426 scalar_to_tile(init_data)   // step-0 broadcast
-```
+**No mask-generator operator is needed.** `TILE_SIZE = 1` (`params.rs:8`,
+matching the BSV design), so every hardware tile is a single scalar and the
+`[1,32]` qkt geometry is *logical* -- the downtiler splits it into a stream of
+32 one-scalar tiles. There is no intra-tile pattern to synthesise: the mask is
+one 0/1 per tile in the stream, which `Leq` over the `Counter2D` indices
+produces directly. Everything else composes from ops the proto already has:
 
-`scan_init_min_sentinel_lowers_and_compiles_to_real_bluespec`
-(`prepack_df_sim_graph_examples.rs:1273`) asserts `init_data: 16'hf14a` = bf16
-of **-1e30**, and **passes**. `init_data` is a 16-bit `Scalar`, not the old
-256-bit `Tile`. So the hardware already accepts an arbitrary constant seed and
-**no BSV change / fabric rebuild is needed**.
+    mask  = Leq(colIdx, limit)              # 0/1 per hardware tile
+    qkt'  = qkt*mask + (mask-1)*BIG         # mul, sub, mul_constant
 
-The only gap is the Python front end: `step_tl/src/step_py/functions/init_fn.py`
-has just `Zero`, `Empty`, `DynEmpty` -- all zero-filled, no constant-value
-class. That is also why the decode layer's Scan A running max seeds at `0`
-rather than a min sentinel, which is wrong for any tile whose scores are all
-negative. One small Python change fixes both.
+**One predicate covers both jobs.** `mask[r,c] = (colBase+c) <= (rowBase+r)`:
+- causal: `rowBase=i0, colBase=j0` -> the triangle
+- padding: decode has `query_per_kvhead=1` so `r=0`; `rowBase=L-1`,
+  `colBase=j0*32` keeps `j0*32+c < L`
 
-**The `CausalMask` lowering is genuinely broken** (`hwsim/src/hwsim/proto/lib.rs:615`).
-It blends `out = -inf*(1-p) + s*p` with `p = (j<i)`. Verified by hand:
+**The mask must reach `qkt` BEFORE the rowmax.** Masking only `exp_term` is
+insufficient. `tile_rowmax = RowWiseMax(qkt)` sees padding too, and softmax is
+shift-invariant so a *wrong* max is harmless -- but an *inflated* one
+underflows every real `exp(s-m)` to zero and yields 0/0. The padding oracle
+asserts that precondition explicitly.
 
-| p | meaning | `-inf*(1-p)` | `s*p` | out |
-|---|---|---|---|---|
-| 0 | mask it | `-inf*1 = -inf` | 0 | `-inf` OK |
-| 1 | **keep** it | `-inf*0 = NaN` | `s` | **NaN** WRONG |
+**Ragged padding is the live bug, not the causal triangle.** With
+`query_per_kvhead=1` decode has one query row, so the triangle is nearly
+vacuous. What is wrong today is padding: KV lengths 91-4085 tokens at
+`tile_seq_len=32`, so 847 tiles x 32 = 27,104 slots hold 26,594 real tokens --
+**510 junk slots** feeding `exp` and `rowsum`. `flashattn.py` has no mask or
+padding handling at all, though the true `seq_len` is already plumbed in
+(`dynamic_combined_elasticy.py:526`).
 
-It poisons exactly the elements it should preserve. Fix: use the same -1e30
-sentinel (which also survives `exp`) instead of `-inf`, or a true select rather
-than arithmetic blending. The final op also carries the author's own
-`// .. assume number 0 is the output?` -- output indexing wants a second look.
-Nothing exercises this path: no Rust test, no Python use, no fixture.
+**Where masking can be validated — corrects GH#3.** The issue says to land a
+masked numeric test "in dfsim/rustsim". Only a *hand-built* oracle works:
 
-**Not visible in Bluesim by construction:** `mkALU` is a stub
-(`compute_unary` returns its input, `compute_binary` returns `x+y`), so `max`,
-`exp` and division do not exist in hardware. A masked numeric test has to land
-in dfsim/rustsim.
+| path | computes real numbers? |
+|---|---|
+| Bluesim | no -- `mkALU` returns `x+y`, opcode ignored |
+| dfsim from a compiled graph | **no** -- `prepack_df_sim` uses `identity_tile` and `binary_stub_first_tile` |
+| dfsim hand-built oracle | **yes** -- real closures (what the FA cascade tests do) |
+| rustsim | yes (`compute_binary`), at `TILE_SIZE=1` |
 
-**Masking is on the LOGICAL tile, not the hardware tile.** The issue comment:
-"This needs a node with a 2D counter so we can causal-mask logical tiles."
-A logical tile spans several hardware tiles, so the predicate `j < i` needs
-*logical* row/col indices, not within-hardware-tile ones. `Counter`
-(`nodes.rs:3882`) is **1D** -- one `max`, one output -- and nothing in the tree
-emits 2D indices. **This node is the main new piece of work.**
+So no masked test can be driven from the compiled Python program.
 
-**Two masking primitives exist -- and the fork resolves itself: use `MaskRow`.**
+**`CausalMask` is dead code, not a wrong implementation.**
+`hwsim/src/hwsim/proto/lib.rs` is never compiled -- `proto/mod.rs` is **empty**
+-- which is how it matches an `ElemElemFn::CausalMask` that exists in neither
+`.proto` nor the generated Rust. Its `-inf*(1-p) + s*p` blend does NaN the
+*kept* elements (`-inf*0`), but the code cannot run. Do not "fix" it; use
+`Leq`.
 
-`CausalMask`'s lowering lives in `hwsim/src/hwsim/proto/lib.rs`, but
-`hwsim/src/hwsim/proto/mod.rs` is **empty**, so that file is *never compiled*.
-That is why it can match `ElemElemFn::CausalMask` when no such proto variant
-exists (absent from both `.proto` copies and from the generated
-`step_perf_ir.rs`). The NaN bug is real but sits in dead code. Correcting the
-issue's framing: this is not "an IR path that exists but is unused" -- it is
-outside the build.
+**`MaskRow` is not a causal mask.** Its only real use
+(`step_tl/dynamic_par/hwsim/flashattn_hwim.py:214`) is
+`outer(mask[tileN,1], key[D,1]) -> [tileN,D]`, i.e. a positional one-hot that
+scatters a K/V vector into a cache row. It also has no implementation anywhere
+(`MASK_ROW_BF16` is an enum value in `Configs.bsv:608`; rustsim maps it to
+`AddBf16`).
 
-`MaskRow` is plumbed end to end, structurally:
+**Remaining — blocked on the proto**
+1. Add `Leq` (or `Lt`) to `ElemtoElemFunc` in `func.proto`; regenerate Python
+   (`step_tl/compile_proto.sh`) and Rust (`build.rs`).
+2. Expose it as a `map_fn` and serialize it (`sim/__init__.py`).
+3. Parser arm -> `Operation::Leq`.
+4. Use it in `flashattn.py`'s cascade: build the mask from a `Counter2D` and
+   the existing `seq_len`, apply before `RowWiseMax`.
+5. Structural Bluesim drain.
 
-| layer | CausalMask | MaskRow |
-|---|---|---|
-| Python front end | absent | `map_fn.MaskRow` (`map_fn.py:595`) |
-| Python -> proto | absent | `sim/__init__.py:124` |
-| `.proto` message | **absent** | `MaskRow{row, col}` (`func.proto:40`) |
-| generated Rust | **absent** | present |
-| parser | absent | `simple_step_perf_parser.rs:577` |
-| `Operation` enum | absent | `function.rs:96` |
-| downtiler | absent | `downtiler.rs:1718` |
-| BSV opcode emitted | absent | `MASK_ROW_BF16` (`codegen_config.rs:891`) |
-| lowering written | in a **dead file** | absent |
-| dfsim evaluator | absent | **absent** (only an `op_name` label, `prepack_df_sim.rs:466`) |
-| BSV implementation | absent | **absent** (enum value only, `Configs.bsv:608`) |
-
-**`MaskRow` is the 1D version of exactly what causal masking needs.** Its
-signature is `int -> Tile`: a scalar index in, a `(rows, 1)` mask column out
-(`map_fn.py:608-616`). And the serializer already hints at the generalisation:
-
-```python
-map_fn_pb.row = op_fn.tile.shape[0]
-map_fn_pb.col = 1  # op_fn.tile.shape[1]      <- 2D stubbed out
-```
-
-So the 2D counter the issue asks for is the operand side of a 2D `MaskRow`:
-`(i, j) -> (rows, cols)` in **logical**-tile coordinates.
-
-**Real cost note -- the proto is a third-level nested submodule.**
-`step_perf_ir` is a submodule of *both* hwsim and step_tl, pinned at
-**different commits**: hwsim `e03e8778`, step_tl `7a750e2` (step_tl is ahead,
-adding `BroadcastRows`/`Pow`/`Tanh` at fields 27-29). Any proto change means an
-upstream commit plus two pointer bumps, and the two copies are already out of
-sync. Budget for that before starting step 1.
-
-**Why this is the right parallel track:** steps 1-4 need no fabric rebuild and
-are disjoint from the BSV/deadlock work in [T1]. Only step 5 needs Bluesim.
+**Why step 1 is not routine.** `step_perf_ir` is a submodule of *both* hwsim
+and step_tl, pinned at **different** commits -- hwsim `e03e8778`, step_tl
+`7a750e2` (step_tl ahead by `BroadcastRows`/`Pow`/`Tanh` at fields 27-29). And
+hwsim's pin **no longer exists on the remote**: `git submodule update` fails
+with `upload-pack: not our ref`, so the main tree holds a local-only commit
+that cannot be re-cloned. Any proto change means committing into that local
+submodule and bumping two pointers. Budget for it deliberately.
 
 ### [T6] Cache subsystem
 ~4,000 lines, no L2, not wired into the fabric, no tests. `Tag_KVWrite` is
