@@ -169,6 +169,68 @@ belongs on the barrier's input path**, not the gate -- specifically why
 - `phase6d` spinning on partial responses -- line 3106 decrements correctly.
 - `logicalTileStop` / `t_st` -- both flags False on the stalled units.
 
+### [T1b] Prime suspect: the SelectGen selector .hex files are stale artifacts
+
+Found by mining existing logs (no rebuild). The chain runs **upstream** of every
+buffer hypothesis previously chased:
+
+1. The barrier `PMU[1,7]` (sid 83) is **starved, not blocked**. Existing
+   `STATE_PROBE` output, previously overlooked:
+   ```
+   barrier PMU[1,7]:      lbuf_ne=0  pf_valid=1  nf_valid=1   <- load buffer EMPTY
+   feeders (0,0/0,3/3,7): lbuf_ne=1  pf_valid=0  nf_valid=1   <- staged, blocked
+   ```
+   Its last real activity is cycle **703** (`NK_NONE_APPLY_ON addr=0..24`, i.e.
+   exactly 25 tiles).
+2. Its producer is **IO sid 0 at (3,9)**, which never finishes (`io1=0`) with
+   **all FIFOs empty** -- not backpressured, simply not producing. Its
+   `out_shape` implies **256** tiles.
+
+**The selector files are hand-maintained, committed, and NOT regenerated per
+layer:**
+
+| file | tracked | mtime | regenerated per run? |
+|---|---|---|---|
+| `1.hex` (31 lines), `2.hex` (32), `4.hex` (64) | **yes** | Aug-20 | **no** |
+| `3.hex` (64 lines) | **yes** | Aug-21 | **no** |
+| `127.hex` (16) | no | per-run | yes |
+| `instructions.hex` | no | per-run | yes |
+
+Both layers point their SelectGens at the same `1.hex`/`2.hex`/`3.hex`, but need
+very different things from them:
+
+| | Counter max | `num_contexts` |
+|---|---|---|
+| FA decode (works) | 256, 256, 256 | **1** |
+| full model | 512, **4096**, 512 | 1 and **8** |
+
+`SelectGen` `$fatal`s on a missing file (`SelectGenHelper.bsv:133`) but a
+*short/wrong* selector is silent. There is direct precedent for this class of
+bug: `c385771 "Restore 3.hex: ac7f121 clobbered the SelectGen selector with a
+half-width copy"`.
+
+**So the answer to "could one of the .hex files be wrong?" is: very likely yes
+for the full model.** They were written for the small layer and are reused
+unchanged. `AR_Linear` is unaffected because `127.hex` regenerates and it
+synthesizes payloads anyway.
+
+**Regenerating them is not obviously easy.** `mkSelectGenEncoder`
+(`SelectGenHelper.bsv:25-55`) is an in-BSV encoder driven by a harness, not by
+the layer flow, and its `write` method opens with `"w"` (truncating) on every
+call -- so repeated `write`s cannot produce a multi-line file. The existing
+31/32/64-line files were therefore produced some other way. Establish how before
+planning a regeneration.
+
+**Not the cause:** `tensor_shape` containing a `0`
+(`[1, 0, 1, 2, 128]`). The *working* configs have the same `0`
+(`[1, 0, 1, 2, 8]`), so it is a marker (dynamic/ragged extent), not the
+differentiator -- worth confirming separately but it cannot explain a
+small-works/large-fails split.
+
+**Reader data volume is also not the cause:** the working layers' readers need
+16-64 entries against a 16-entry `127.hex` and work fine, so `AR_Linear`
+overruns harmlessly. Full model needs 256-16,384.
+
 ### [T2] Is Scan interleaving actually faster? — unmeasured
 
 **FA vs naive is not apples-to-apples — do not put the raw ratio on a slide
