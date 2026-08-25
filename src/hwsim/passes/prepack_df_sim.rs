@@ -54,7 +54,7 @@ use crate::hwsim::{
             BigAccumRetile as GraphBigAccumRetile, AddressReader,
             AddressReaderRef, AddressWriter,
             Broadcast as GraphBroadcast,
-            Bufferize, Counter as GraphCounter, Deparallelize as IrDeparallelize, EagerMerge as GraphEagerMerge,
+            Bufferize, Counter as GraphCounter, Counter2D as GraphCounter2D, Deparallelize as IrDeparallelize, EagerMerge as GraphEagerMerge,
             ExpandRef as GraphExpandRef, Filter as GraphFilter, FilterLastTile, Flatten, Map, MatmulT, Node, SystolicArray,
             ParallelSync as GraphParallelSync, Parallelize as IrParallelize,
             StepParallelize as GraphStepParallelize,
@@ -84,6 +84,7 @@ use crate::hwsim::{
             BinaryMap as DfBinaryMap,
             Broadcast as DfBroadcast,
             Counter as DfCounter,
+            Counter2D as DfCounter2D,
             EagerMerge as DfEagerMerge,
             ExpandRef as DfExpandRef,
             FilterLastTile as DfFilterLastTile,
@@ -1655,6 +1656,48 @@ pub fn attach_prepack_df_simulation<'a>(
                     let rcv_trigger = take_recv(&mut slots, trigger_edge)?;
                     let snd = take_send(&mut slots, c.output)?;
                     program_builder.add_child(DfCounter::new_triggered(c.max, rcv_trigger, snd));
+                }
+            }
+            continue;
+        }
+
+        if let Some(c) = n.as_any().downcast_ref::<GraphCounter2D>() {
+            // Two out_channels, ordered [row, col] -- the ports are not
+            // interchangeable, so the order is part of the contract the
+            // json trace records.
+            let o_row = dam_of(&slots, c.row_output);
+            let o_col = dam_of(&slots, c.col_output);
+            match c.input {
+                None => {
+                    df_nodes.push(json!({
+                        "graph_node_id": id,
+                        "operator": "Counter2D",
+                        "rows": c.rows,
+                        "cols": c.cols,
+                        "in_channels": [],
+                        "out_channels": [o_row, o_col],
+                    }));
+                    let snd_row = take_send(&mut slots, c.row_output)?;
+                    let snd_col = take_send(&mut slots, c.col_output)?;
+                    program_builder.add_child(DfCounter2D::new(c.rows, c.cols, snd_row, snd_col));
+                }
+                Some(trigger_edge) => {
+                    let trig = dam_of(&slots, trigger_edge);
+                    df_nodes.push(json!({
+                        "graph_node_id": id,
+                        "operator": "Counter2D",
+                        "triggered": true,
+                        "rows": c.rows,
+                        "cols": c.cols,
+                        "in_channels": [trig],
+                        "out_channels": [o_row, o_col],
+                    }));
+                    let rcv_trigger = take_recv(&mut slots, trigger_edge)?;
+                    let snd_row = take_send(&mut slots, c.row_output)?;
+                    let snd_col = take_send(&mut slots, c.col_output)?;
+                    program_builder.add_child(DfCounter2D::new_triggered(
+                        c.rows, c.cols, rcv_trigger, snd_row, snd_col,
+                    ));
                 }
             }
             continue;
