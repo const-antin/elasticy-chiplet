@@ -1,7 +1,7 @@
 use std::println;
 
 use crate::hwsim::graph::nodes::{
-    Accum, AccumRetile, AccumRetileAxis, AddressReader, AddressReaderRef, AddressWriter, Broadcast, Bufferize, CacheReadAddrGen, CacheWriteAddrGen, EagerMerge, ExpandRef, FilterLastTile, FlatmapCounter, Flatten, Map, MetaDataGen, Partition, Promote, PromoteOuter, RandomAddressWriter, Reassemble, RepeatRef, RepeatStatic, Reshape, RetileStreamify, SelectGen, StepDeparallelize, Streamify, Counter2D};
+    Accum, AccumRetile, AccumRetileAxis, AddressReader, AddressReaderRef, AddressWriter, Broadcast, Bufferize, CacheReadAddrGen, CacheWriteAddrGen, EagerMerge, ExpandRef, FilterLastTile, FlatmapCounter, Flatten, Map, MetaDataGen, Partition, Promote, PromoteOuter, RandomAddressWriter, Reassemble, RepeatRef, RepeatStatic, Reshape, RetileStreamify, SelectGen, StepDeparallelize, Streamify, Counter2D, Counter};
 use crate::proto_driver::proto_headers::step_perf_ir_proto::{
     self as step_perf_ir_proto, data_type::Type, DimShape, ProgramGraph,
 };
@@ -348,6 +348,7 @@ fn parse_to_nodes_graph_inner(
                 match &op.op_type {
                     Some(OpType::Broadcast(b))       => candidates.push(b.input_id),
                     Some(OpType::Counter2d(c))        => { if let Some(i) = c.input_id { candidates.push(i) } }
+                    Some(OpType::Counter(c))          => { if let Some(i) = c.input_id { candidates.push(i) } }
                     Some(OpType::Bufferize(b))       => candidates.push(b.input_id),
                     Some(OpType::Flatten(f))          => candidates.push(f.input_id),
                     Some(OpType::Promote(p))          => candidates.push(p.input_id),
@@ -961,6 +962,20 @@ fn parse_to_nodes_graph_inner(
                     output,
                     func,
                     to_symbolic(&binary.dtype_out),
+                )))
+            }
+            Some(step_perf_ir_proto::operation::OpType::Counter(ctr)) => {
+                // 1D index source. Unlike Counter2D this needs no new BSV:
+                // codegen already lowers nodes::Counter to Tag_Counter.
+                let trigger = ctr
+                    .input_id
+                    .map(|id| get_or_create_input!(id, ctr.stream_idx.unwrap_or(0)));
+                let output = get_or_create_output!(operation.id, 0);
+                nodes.push(Box::new(Counter::new_with_tile_size(
+                    trigger,
+                    output,
+                    ctr.max as usize,
+                    to_symbolic(&ctr.dtype),
                 )))
             }
             Some(step_perf_ir_proto::operation::OpType::Counter2d(c2d)) => {
