@@ -1784,3 +1784,65 @@ fn flash_attention_line9_full_cascade_with_output_accumulator() {
         );
     });
 }
+
+/// `Downtiler::default()` panics ("Downtiler does not support node"), so a
+/// `Counter2D` reaching lowering without `visit_counter_2d` would abort rather
+/// than degrade. This is the test for that visit: the node survives with both
+/// ports rewired and its geometry intact.
+///
+/// `Counter2D::new` leaves `tile_size` as `None`, which exercises the `[1,1]`
+/// default -- correct because the emitted values are scalar indices, and it
+/// matches `TILE_SIZE = 1` in the real configuration.
+#[test]
+fn counter_2d_survives_downtiling_with_both_ports_rewired() {
+    use crate::hwsim::graph::nodes::{Counter2D, Node, Printer};
+    use crate::hwsim::graph::tile::SymTileDim;
+    use crate::hwsim::passes::downtiler::Downtiler;
+    use dam::channel::ChannelID;
+
+    let tile = [SymTileDim::Static(1), SymTileDim::Static(1)];
+    let row_out = ChannelID::new();
+    let col_out = ChannelID::new();
+
+    let ctr = Counter2D::new(None, row_out, col_out, 2, 3);
+    let p_row = Printer::new_with_tile_size(row_out, tile.clone());
+    let p_col = Printer::new_with_tile_size(col_out, tile.clone());
+
+    let graph: Vec<Box<dyn Node>> =
+        vec![Box::new(ctr), Box::new(p_row), Box::new(p_col)];
+
+    let downtiled = Downtiler::downtile_heterogeneous(graph, 1);
+
+    let counters: Vec<&Counter2D> = downtiled
+        .iter()
+        .filter_map(|n| n.as_any().downcast_ref::<Counter2D>())
+        .collect();
+    assert_eq!(counters.len(), 1, "expected exactly one Counter2D to survive");
+
+    let c = counters[0];
+    assert_eq!((c.rows, c.cols), (2, 3), "grid geometry must survive lowering");
+    assert_eq!(c.total(), 6);
+
+    let outs = c.get_outputs();
+    assert_eq!(outs.len(), 2, "still two ports after lowering");
+    assert_ne!(
+        outs[0], outs[1],
+        "row and col must remain distinct channels -- fusing them would make \
+         the (i,j) pair unreadable"
+    );
+
+    // Whatever the ports were rewired to, the two Printers must consume
+    // exactly those two channels: that is what "wired up correctly" means.
+    let mut printer_inputs: Vec<_> = downtiled
+        .iter()
+        .filter_map(|n| n.as_any().downcast_ref::<Printer>())
+        .flat_map(|p| p.get_inputs())
+        .collect();
+    printer_inputs.sort_by_key(|c| format!("{c:?}"));
+    let mut ports = vec![outs[0], outs[1]];
+    ports.sort_by_key(|c| format!("{c:?}"));
+    assert_eq!(
+        printer_inputs, ports,
+        "the two Printers should read exactly the Counter2D's two rewired ports"
+    );
+}
