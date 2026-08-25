@@ -245,8 +245,15 @@ module mkBSV_PMU#(
     Reg#(Bool) rg_parallel_linear_to_blocked <- mkConfigReg(True);
     Vector#(64, Reg#(VPStorageLoc)) vr_all_row_heads <- replicateM(mkConfigReg(unpack(0)));
     Reg#(UInt#(7)) rg_all_row_head_count <- mkConfigReg(0);
-    Reg#(UInt#(4)) rg_par_head_in_mgroup <- mkConfigReg(0);
-    Reg#(Vector#(8, VPStorageLoc)) rg_parallel_heads <- mkConfigReg(replicate(unpack(0)));
+    // Head index within an m-group. MUST be wide enough to REACH
+    // `heads_per_mg` (= rows_per_mgroup for Linear_To_Blocked, else
+    // parallel_n), not merely to index MAX_PARALLEL_HEADS-1: the completion
+    // test below is `next_in_mg == heads_per_mg`, so at heads_per_mg = 16 a
+    // UInt#(4) wrapped 15 -> 0, the comparison never held, the m-group never
+    // completed and the PMU emitted nothing at all (observed as
+    // `Tiles: 0/256  FAILED: timeout` in mkPMUParL2B_16x16_16heads).
+    Reg#(UInt#(8)) rg_par_head_in_mgroup <- mkConfigReg(0);
+    Reg#(Vector#(MAX_PARALLEL_HEADS, VPStorageLoc)) rg_parallel_heads <- mkConfigReg(replicate(unpack(0)));
     Reg#(UInt#(8)) rg_parallel_mgroup_idx <- mkConfigReg(0);
     // One matrix (m m-groups) fully stored, awaiting read drain. While set,
     // phase7_store is gated off so input backpressures: this keeps the read's
@@ -257,7 +264,7 @@ module mkBSV_PMU#(
     // delimited by st >= rg_repeat_rank). On a section boundary with repeats
     // remaining, the read replays from this snapshot. Snapshotted whenever a new
     // section begins.
-    Reg#(Vector#(8, VPStorageLoc)) rg_sect_start_heads <- mkConfigReg(replicate(unpack(0)));
+    Reg#(Vector#(MAX_PARALLEL_HEADS, VPStorageLoc)) rg_sect_start_heads <- mkConfigReg(replicate(unpack(0)));
     Reg#(UInt#(8)) rg_sect_start_chunk_col <- mkConfigReg(0);
     Reg#(UInt#(8)) rg_sect_start_mgroup <- mkConfigReg(0);
     // True when the next sub-block read begins a fresh repeat section; consumed
@@ -287,7 +294,7 @@ module mkBSV_PMU#(
     Reg#(UInt#(8)) rg_pr_tile_in_chunk <- mkConfigReg(0);
     Reg#(Bool) rg_pr_reading <- mkConfigReg(False);
     Reg#(UInt#(8)) rg_pr_read_mgroup_idx <- mkConfigReg(0);
-    Reg#(Vector#(8, VPStorageLoc)) rg_pr_saved_heads <- mkConfigReg(replicate(unpack(0)));
+    Reg#(Vector#(MAX_PARALLEL_HEADS, VPStorageLoc)) rg_pr_saved_heads <- mkConfigReg(replicate(unpack(0)));
     Reg#(Bool) rg_pr_need_row_switch <- mkConfigReg(False);
     Reg#(VPStorageLoc) rg_pr_saved_cursor <- mkConfigReg(unpack(0));
     Reg#(UInt#(8)) rg_pr_saved_tile_in_chunk <- mkConfigReg(0);
@@ -301,9 +308,18 @@ module mkBSV_PMU#(
     // latch at all -- see the module doc.)
 
     // Token lookahead: accept next token while current stream is being read
-    Reg#(Maybe#(VPStorageLoc)) rg_token_lookahead_loc <- mkConfigReg(tagged Invalid);
-    Reg#(StopToken) rg_token_lookahead_st <- mkConfigReg(0);
-    Reg#(Bool) rg_token_lookahead_dealloc <- mkConfigReg(False);
+    // GH #17: CReg(2), not a plain Reg. Port 0 is the CAPTURE side
+    // (phase8_accept_token_lookahead); port 1 is the CONSUME side (do_ack's
+    // end-of-stream fold-in and phase8_consume_lookahead). The CReg lets do_ack
+    // read a token captured in the SAME cycle, so the next stream's head is
+    // installed in the very cycle the current stream's last tile is acked. With
+    // a plain Reg, do_ack read Invalid whenever the token happened to land on
+    // the boundary cycle, and the standalone phase8_consume_lookahead rule had
+    // to fire a cycle later -- one dead cycle on every set boundary, which on a
+    // small inner-loop shape is a whole cycle of II (GH #17).
+    Reg#(Maybe#(VPStorageLoc)) rg_token_lookahead_loc[2] <- mkCReg(2, tagged Invalid);
+    Reg#(StopToken) rg_token_lookahead_st[2] <- mkCReg(2, 0);
+    Reg#(Bool) rg_token_lookahead_dealloc[2] <- mkCReg(2, False);
 
     Reg#(StopToken) rg_rank  <- mkConfigReg(1);
     Reg#(Maybe#(UInt#(8))) rg_priority <- mkConfigReg(tagged Invalid);
@@ -632,9 +648,14 @@ module mkBSV_PMU#(
     // later, naming no culprit -- GH #2 burned a 24h run to identify by hand the
     // one PMU that had run dry. Report it where it happens instead.
     // ================================================================
-    Integer oom_stall_cycles = 20000;
+    // Must stay below ModernHeteroSystem.bsv's 5000-cycle interconnect
+    // deadlock watchdog, or the sim is killed first and this never prints
+    // (which is what happened for every full-model run to date).
+    Integer oom_stall_cycles = 3000;
     Reg#(UInt#(32)) rg_oom_ctr         <- mkReg(0);
     Reg#(UInt#(16)) rg_oom_last_loaded <- mkReg(0);
+    Reg#(UInt#(32)) rg_stall_dbg_ctr   <- mkReg(0);
+    Reg#(Bool)      rg_stall_dbg_done  <- mkReg(False);
 
     rule detect_storage_exhausted (configured == CONFIGURED);
         Bool no_space = !isValid(rg_next_free)
@@ -685,6 +706,26 @@ module mkBSV_PMU#(
             end
         end else
             rg_oom_ctr <= 0;
+
+        // Non-fatal companion to the report above: fires whether or not the
+        // unit is out of space, so a wedged run says which it was.
+        if (!draining) begin
+            rg_stall_dbg_ctr <= rg_stall_dbg_ctr + 1;
+            if (rg_stall_dbg_ctr == fromInteger(oom_stall_cycles + 500)
+                && !rg_stall_dbg_done) begin
+                rg_stall_dbg_done <= True;
+                $display("[%0t] PMU[%0d,%0d] STALLED %0d cyc: no_space=%0d rank=%0d served=%0d stored_on=%0d oc_w=%0d oc_r=%0d spilled=%0d hosted=%0d sets_free=%0d oc_free=%0d vp_free=%0d",
+                         $time, px, py, oom_stall_cycles + 500,
+                         no_space, rg_rank,
+                         cnt_tiles_loaded, cnt_tiles_stored_onchip,
+                         cnt_offchip_tiles_written, cnt_offchip_tiles_read,
+                         cnt_tiles_sent_neighbor, cnt_tiles_recv_neighbor,
+                         freelist.num_free(), oc_freelist.num_free(),
+                         vp_freelist.num_free());
+            end
+        end else begin
+            rg_stall_dbg_ctr <= 0;
+        end
     endrule
 
 
@@ -1294,7 +1335,7 @@ module mkBSV_PMU#(
                         rg_accum_set_idx <= 0;
                         rg_accum_frame   <= 0;
                     end
-                    UInt#(4) next_in_mg = rg_par_head_in_mgroup + 1;
+                    UInt#(8) next_in_mg = rg_par_head_in_mgroup + 1;
                     UInt#(8) heads_per_mg = rg_parallel_linear_to_blocked
                                                ? rg_par_rows_per_mgroup
                                                : rg_parallel_n;
@@ -1975,7 +2016,7 @@ module mkBSV_PMU#(
                                              : rg_parallel_n;
 
                     if (row_done) begin
-                        Vector#(8, VPStorageLoc) upd_heads = rg_parallel_heads;
+                        Vector#(MAX_PARALLEL_HEADS, VPStorageLoc) upd_heads = rg_parallel_heads;
                         if (nxt matches tagged Valid .nloc)
                             upd_heads[rg_pr_row_in_mgroup] = nloc;
                         rg_parallel_heads <= upd_heads;
@@ -2237,10 +2278,15 @@ module mkBSV_PMU#(
             UInt#(8) base_wide = rg_pr_read_mgroup_idx * heads_per_mg;
             UInt#(7) base = truncate(base_wide);
 
-            Vector#(8, VPStorageLoc) heads;
+            Vector#(MAX_PARALLEL_HEADS, VPStorageLoc) heads;
             if (rg_pr_chunk_col == 0) begin
                 heads = replicate(?);
-                for (Integer i = 0; i < 8; i = i + 1)
+                // Bound is MAX_PARALLEL_HEADS, not a literal 8: with the
+                // literal, heads 8.. were never populated from
+                // vr_all_row_heads and stayed undefined, so a parallel
+                // Bufferize with n > 8 could only read 8 real heads (B2L
+                // emitted exactly 8 tiles for both n=16 and n=32).
+                for (Integer i = 0; i < valueOf(MAX_PARALLEL_HEADS); i = i + 1)
                     if (fromInteger(i) < heads_per_mg)
                         heads[i] = vr_all_row_heads[base + fromInteger(i)];
                 rg_parallel_heads <= heads;
@@ -2293,7 +2339,7 @@ module mkBSV_PMU#(
     (* preempts = "phase8_accept_token, phase8_accept_token_lookahead" *)
     rule phase8_accept_token_lookahead (
             (isValid(rg_next_to_dequeue) || repeat_in_progress)
-            && !isValid(rg_token_lookahead_loc)
+            && !isValid(rg_token_lookahead_loc[0])
             && !rg_accum_reducing
             && !rg_passthrough
             &&& w_token_in_msg matches tagged Valid .cm
@@ -2303,9 +2349,9 @@ module mkBSV_PMU#(
             &&& configured == CONFIGURED);
         VPReference head_ref = unpack(truncate(addr));
         VPStorageLoc head_loc = vpRefToLoc(head_ref, 0);
-        rg_token_lookahead_loc <= tagged Valid head_loc;
-        rg_token_lookahead_st <= st_val;
-        rg_token_lookahead_dealloc <= dealloc;
+        rg_token_lookahead_loc[0] <= tagged Valid head_loc;
+        rg_token_lookahead_st[0] <= st_val;
+        rg_token_lookahead_dealloc[0] <= dealloc;
         `PMU_L1(("[%0t] PMU[%0d,%0d] TOKEN_LOOKAHEAD: vp=%0d at (%0d,%0d) st=%0d",
                  $time, px, py, head_ref.vp, head_ref.x, head_ref.y, st_val));
         w_token_in_accept <= True;
@@ -2327,7 +2373,7 @@ module mkBSV_PMU#(
                               && !rg_pr_reading
                               && !rg_accum_reducing
                               && !rg_passthrough
-                              && !isValid(rg_token_lookahead_loc)
+                              && !isValid(rg_token_lookahead_loc[1])
                               && !load_buf.notEmpty
                               && !rg_pending_ack_data[0]
                               && !rg_pending_end_token_data_out
@@ -2388,7 +2434,7 @@ module mkBSV_PMU#(
                                    && !rg_pr_reading
                                    && !rg_accum_reducing
                                    && !rg_passthrough
-                                   &&& rg_token_lookahead_loc matches tagged Valid .head_loc
+                                   &&& rg_token_lookahead_loc[1] matches tagged Valid .head_loc
                                    &&& !w_reconfiguring
                                    &&& configured == CONFIGURED
                                    &&& !isValid(w_token_in_msg));
@@ -2406,10 +2452,15 @@ module mkBSV_PMU#(
             // cursor back to idx 0 and re-read chunk_col 0's data. (Mirrors
             // phase8_accept_token; required for chunk_col>0 section replays that
             // flow through the lookahead path.)
-            Vector#(8, VPStorageLoc) heads;
+            Vector#(MAX_PARALLEL_HEADS, VPStorageLoc) heads;
             if (rg_pr_chunk_col == 0) begin
                 heads = replicate(?);
-                for (Integer i = 0; i < 8; i = i + 1)
+                // Bound is MAX_PARALLEL_HEADS, not a literal 8: with the
+                // literal, heads 8.. were never populated from
+                // vr_all_row_heads and stayed undefined, so a parallel
+                // Bufferize with n > 8 could only read 8 real heads (B2L
+                // emitted exactly 8 tiles for both n=16 and n=32).
+                for (Integer i = 0; i < valueOf(MAX_PARALLEL_HEADS); i = i + 1)
                     if (fromInteger(i) < heads_per_mg)
                         heads[i] = vr_all_row_heads[base + fromInteger(i)];
                 rg_parallel_heads <= heads;
@@ -2439,12 +2490,12 @@ module mkBSV_PMU#(
             `PMU_L1(("[%0t] PMU[%0d,%0d] CONSUME_LOOKAHEAD_PAR: m-group %0d, chunk_col %0d",
                      $time, px, py, rg_pr_read_mgroup_idx, rg_pr_chunk_col));
         end else begin
-            Bool effective_dealloc = rg_token_lookahead_dealloc;
-            StopToken st_val = rg_token_lookahead_st;
+            Bool effective_dealloc = rg_token_lookahead_dealloc[1];
+            StopToken st_val = rg_token_lookahead_st[1];
             if (rg_internal_repeat_max > 1) begin
                 rg_repeat_base <= head_loc;
                 rg_repeat_st <= st_val;
-                rg_repeat_dealloc <= rg_token_lookahead_dealloc;
+                rg_repeat_dealloc <= rg_token_lookahead_dealloc[1];
                 rg_loads_initiated <= 1;
                 effective_dealloc = False;
             end
@@ -2456,7 +2507,7 @@ module mkBSV_PMU#(
             `PMU_L1(("[%0t] PMU[%0d,%0d] CONSUME_LOOKAHEAD: vp=%0d at (%0d,%0d) st=%0d",
                      $time, px, py, head_loc.vp, head_loc.x, head_loc.y, st_val));
         end
-        rg_token_lookahead_loc <= tagged Invalid;
+        rg_token_lookahead_loc[1] <= tagged Invalid;
     endrule
 
     // ================================================================
@@ -3399,7 +3450,13 @@ module mkBSV_PMU#(
     (* preempts = "drain_pending_ack_dealloc, phase4_transit_dealloc_3" *)
     (* preempts = "drain_pending_ack_dealloc, phase7_accum_rmw_req" *)
     (* preempts = "drain_pending_ack_dealloc, phase7_accum_drain_req" *)
-    (* preempts = "drain_pending_ack_dealloc, phase8_issue_load_req" *)
+    // GH #17: deliberately NO preempt of phase8_issue_load_req. bsc reports the
+    // two rules have "no resource conflict" (-show-rule-rel), so this preempt
+    // bought nothing for the dealloc pipeline's forward progress (the starvation
+    // concern documented on prefetch_next_set) -- it only stopped a load from
+    // being issued in any cycle a set was being freed. One set is freed per
+    // closed inner-loop group, so it cost one load issue per group: a full cycle
+    // of II on small inner-loop shapes (GH #17).
     (* preempts = "drain_pending_ack_dealloc, phase4_handle_req_data" *)
     (* preempts = "drain_pending_ack_dealloc, drain_pending_vp_free" *)
     rule drain_pending_ack_dealloc (fifo_pending_ack_dealloc.notEmpty);
@@ -3571,7 +3628,7 @@ module mkBSV_PMU#(
                             // the rank-4 matrix-to-matrix transition. The one-matrix
                             // backpressure guarantees the lookahead slot cannot hold
                             // a real next-matrix token here, so nothing is lost.
-                            rg_token_lookahead_loc <= tagged Invalid;
+                            rg_token_lookahead_loc[1] <= tagged Invalid;
                             rg_par_pending_token <= tagged Invalid;
                             `PMU_L1(("[%0t] PMU[%0d,%0d] PAR_READ: matrix complete, resetting parallel state",
                                      $time, px, py));
@@ -3611,13 +3668,13 @@ module mkBSV_PMU#(
             end else begin
                 if (rg_internal_repeat_max > 0)
                     rg_internal_repeat_ctr <= 0;
-                if (rg_token_lookahead_loc matches tagged Valid .la_loc) begin
-                    Bool la_dealloc = rg_token_lookahead_dealloc;
-                    StopToken la_st = rg_token_lookahead_st;
+                if (rg_token_lookahead_loc[1] matches tagged Valid .la_loc) begin
+                    Bool la_dealloc = rg_token_lookahead_dealloc[1];
+                    StopToken la_st = rg_token_lookahead_st[1];
                     if (rg_internal_repeat_max > 1) begin
                         rg_repeat_base <= la_loc;
                         rg_repeat_st <= la_st;
-                        rg_repeat_dealloc <= rg_token_lookahead_dealloc;
+                        rg_repeat_dealloc <= rg_token_lookahead_dealloc[1];
                         rg_loads_initiated <= 1;
                         la_dealloc = False;
                     end
@@ -3626,7 +3683,7 @@ module mkBSV_PMU#(
                         dealloc: la_dealloc, st: la_st
                     };
                     rg_next_pending_load <= tagged Valid la_loc;
-                    rg_token_lookahead_loc <= tagged Invalid;
+                    rg_token_lookahead_loc[1] <= tagged Invalid;
                     `PMU_L1(("[%0t] PMU[%0d,%0d] DO_ACK_CONSUME_LOOKAHEAD: vp=%0d",
                              $time, px, py, la_loc.vp));
                 end else begin
@@ -3978,7 +4035,7 @@ module mkBSV_PMU#(
         rg_next_pending_load <= tagged Invalid;
         rg_internal_repeat_ctr <= 0;
         rg_loads_initiated <= 0;
-        rg_token_lookahead_loc <= tagged Invalid;
+        rg_token_lookahead_loc[1] <= tagged Invalid;
 
         if (rg_next_free matches tagged Valid .loc &&& loc.idx != 0) begin
             rg_next_free <= tagged Invalid;

@@ -211,7 +211,11 @@ module mkGenericL2BTest#(
         endaction
     endseq);
 
-    rule timeout if (cycle_ctr > 50000);
+    // Scaled with test size, not a flat 50k. The flat bound was tuned on the
+    // 64-tile cases; a 16-head 16x16 case (256 tiles) delivers ~780 cycles per
+    // tile, so it needs ~200k and was reported as `FAILED: timeout` at
+    // Tiles: 64/256 despite making correct forward progress.
+    rule timeout if (cycle_ctr > 50000 + 1500 * total);
         $display("HARD TIMEOUT at cycle %0d, tiles=%0d", cycle_ctr, tile_count);
         $finish(1);
     endrule
@@ -363,7 +367,11 @@ module mkGenericB2LTest#(
         endaction
     endseq);
 
-    rule timeout if (cycle_ctr > 50000);
+    // Scaled with test size, not a flat 50k. The flat bound was tuned on the
+    // 64-tile cases; a 16-head 16x16 case (256 tiles) delivers ~780 cycles per
+    // tile, so it needs ~200k and was reported as `FAILED: timeout` at
+    // Tiles: 64/256 despite making correct forward progress.
+    rule timeout if (cycle_ctr > 50000 + 1500 * total);
         $display("HARD TIMEOUT at cycle %0d, tiles=%0d", cycle_ctr, tile_count);
         $finish(1);
     endrule
@@ -509,7 +517,11 @@ module mkGenericL2BRepeatPromotesTest#(
         endaction
     endseq);
 
-    rule timeout if (cycle_ctr > 50000);
+    // Scaled with test size, not a flat 50k. The flat bound was tuned on the
+    // 64-tile cases; a 16-head 16x16 case (256 tiles) delivers ~780 cycles per
+    // tile, so it needs ~200k and was reported as `FAILED: timeout` at
+    // Tiles: 64/256 despite making correct forward progress.
+    rule timeout if (cycle_ctr > 50000 + 1500 * expected_total);
         $display("HARD TIMEOUT at cycle %0d, tiles=%0d", cycle_ctr, tile_count);
         $finish(1);
     endrule
@@ -577,4 +589,55 @@ endmodule
 (* synthesize *)
 module mkPMUParB2L_8x8_n2m2(Empty);
     mkGenericB2LTest(8, 8, 2, 2, 64, "B2L 8x8 n=2 m=2");
+endmodule
+
+// ---------------------------------------------------------------------------
+// MAX_PARALLEL_HEADS coverage. `rg_parallel_heads` in BSV_PMU.bsv was a fixed
+// Vector#(8) until it was widened to Vector#(MAX_PARALLEL_HEADS) so the full
+// Qwen1_5b decode layer could compile (its QKV Bufferizes need n=16 and one
+// MoE Bufferize needs n=32). Nothing exercised more than 8 heads, so these
+// index the vector past the old bound directly.
+//
+// The head count differs by mode: Linear_To_Blocked holds `rows_per_mgroup`
+// (= rows/m) rows open per m-group, Blocked_To_Linear holds `n`. Both are
+// covered.
+// ---------------------------------------------------------------------------
+
+// L2B with 16 rows per m-group (m=1, rows=16) -> 16 heads open at once.
+(* synthesize *)
+module mkPMUParL2B_16x16_16heads(Empty);
+    mkGenericL2BTest(16, 16, 2, 1, 256, "L2B 16x16 n=2 m=1 (16 heads/mgroup)");
+endmodule
+
+// L2B with 32 rows per m-group -> 32 heads, the full model's worst case.
+(* synthesize *)
+module mkPMUParL2B_32x32_32heads(Empty);
+    mkGenericL2BTest(32, 32, 2, 1, 1024, "L2B 32x32 n=2 m=1 (32 heads/mgroup)");
+endmodule
+
+// B2L with n=16 -> 16 heads open at once.
+(* synthesize *)
+module mkPMUParB2L_16x16_n16(Empty);
+    mkGenericB2LTest(16, 16, 16, 1, 256, "B2L 16x16 n=16 (16 heads)");
+endmodule
+
+// B2L with n=32 -> 32 heads.
+(* synthesize *)
+module mkPMUParB2L_32x32_n32(Empty);
+    mkGenericB2LTest(32, 32, 32, 1, 1024, "B2L 32x32 n=32 (32 heads)");
+endmodule
+
+// Control for the MAX_PARALLEL_HEADS variants above: 8 heads, i.e. exactly the
+// OLD Vector#(8) bound. If this passes and the 16-head variant times out, 16 is
+// the new frontier; if this also times out, the head-count dimension was never
+// exercised and the limit predates the widening (the existing 8x8 n4m4 case has
+// m=4, so rows_per_mgroup=2 -- only 2 heads).
+(* synthesize *)
+module mkPMUParL2B_8x8_8heads(Empty);
+    mkGenericL2BTest(8, 8, 2, 1, 64, "L2B 8x8 n=2 m=1 (8 heads/mgroup)");
+endmodule
+
+(* synthesize *)
+module mkPMUParL2B_8x8_4heads(Empty);
+    mkGenericL2BTest(8, 8, 2, 2, 64, "L2B 8x8 n=2 m=2 (4 heads/mgroup)");
 endmodule

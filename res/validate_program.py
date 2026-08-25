@@ -150,6 +150,9 @@ _PARALLEL_FIELD_RE = {
     "mode": re.compile(r"mode:\s*(\w+)"),
 }
 _STORAGE_LIMIT_RE = re.compile(r"storage_limit:\s*(\d+)")
+
+# Mirrors Parameters.bsv's MAX_PARALLEL_HEADS typedef.
+MAX_PARALLEL_HEADS = 32
 _ACCUM_RANK_RE = re.compile(r"accum_rank:\s*tagged\s+Valid\s+(\d+)")
 _BUFFERIZE_RANK_RE = re.compile(r"BufferizeConfig\s*\{[^}]*rank:\s*(\d+)")
 _REPEAT_CFG_RE = re.compile(
@@ -384,13 +387,16 @@ def check_parallel_configs(configs):
 
             label = f"line {cfg['line']}: {cfg['name']}"
 
-            if n < 1 or n > 8:
+            # Must track Parameters.bsv's MAX_PARALLEL_HEADS: the PMU holds
+            # this many VPStorageLoc cursors live per parallel Bufferize
+            # (BSV_PMU.bsv `rg_parallel_heads`), so it is a structural limit.
+            if n < 1 or n > MAX_PARALLEL_HEADS:
                 errors.append(
-                    f"ERROR [parallel] {label}: parallel_n={n} must be 1..8"
+                    f"ERROR [parallel] {label}: parallel_n={n} must be 1..{MAX_PARALLEL_HEADS}"
                 )
-            if m < 1 or m > 8:
+            if m < 1 or m > MAX_PARALLEL_HEADS:
                 errors.append(
-                    f"ERROR [parallel] {label}: parallel_m={m} must be 1..8"
+                    f"ERROR [parallel] {label}: parallel_m={m} must be 1..{MAX_PARALLEL_HEADS}"
                 )
             # Parallel + accum_rank together ("PmuThenScatter") is a real,
             # intentional, supported combination -- not mutually exclusive as

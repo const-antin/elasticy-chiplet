@@ -112,6 +112,17 @@ test_parallel_multiblock:
 test_parallel_b2l_multiblock:
 	$(MAKE) TOPFILE=test/PMUParallelB2LMultiBlockTest.bsv TOPMODULE=mkPMUParallelB2LMultiBlockTest b_all
 
+.PHONY: test_parallel_heads16 test_parallel_heads32 test_parallel_heads_all
+test_parallel_heads16:
+	$(MAKE) TOPFILE=test/PMUParallelTestSuite.bsv TOPMODULE=mkPMUParL2B_16x16_16heads b_all
+	$(MAKE) TOPFILE=test/PMUParallelTestSuite.bsv TOPMODULE=mkPMUParB2L_16x16_n16 b_all
+
+test_parallel_heads32:
+	$(MAKE) TOPFILE=test/PMUParallelTestSuite.bsv TOPMODULE=mkPMUParL2B_32x32_32heads b_all
+	$(MAKE) TOPFILE=test/PMUParallelTestSuite.bsv TOPMODULE=mkPMUParB2L_32x32_n32 b_all
+
+test_parallel_heads_all: test_parallel_heads16 test_parallel_heads32
+
 .PHONY: test_parallel_l2b_8x8
 test_parallel_l2b_8x8:
 	$(MAKE) TOPFILE=test/PMUParallelTestSuite.bsv TOPMODULE=mkPMUParL2B_8x8_n4m4 b_all
