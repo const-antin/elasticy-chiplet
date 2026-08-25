@@ -5,11 +5,7 @@ import Parameters::*;
 import Vector::*;
 
 `include "DebugFlags.bsv"
-`ifdef DEBUG_TRANSPOSE_TILE
-`define DEBUG_TRANSPOSE_TILE_DISPLAY(args) $display args
-`else
-`define DEBUG_TRANSPOSE_TILE_DISPLAY(args) if (False) $display args
-`endif
+`define DEBUG_TRANSPOSE_TILE_DISPLAY(args) if (`DEBUG_TRANSPOSE_TILE != 0) $display args
 
 // Transpose a TILE_SIZE x TILE_SIZE tile packed as Bit vector "Tile".
 function Tile transpose_tile(Tile t);

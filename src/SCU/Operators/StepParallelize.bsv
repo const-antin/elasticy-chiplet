@@ -7,11 +7,7 @@ import FShow::*;
 import ConfigReg::*;
 
 `include "DebugFlags.bsv"
-`ifdef DEBUG_STEPPARALLELIZE
-`define DEBUG_STEPPARALLELIZE_DISPLAY(args) $display args
-`else
-`define DEBUG_STEPPARALLELIZE_DISPLAY(args) if (False) $display args
-`endif
+`define DEBUG_STEPPARALLELIZE_DISPLAY(args) if (`DEBUG_STEPPARALLELIZE != 0) $display args
 
 // StepParallelize: split one stream into par_factor lanes, holding the
 // current lane for switch_cycles[current] qualifying (st >= rank) messages

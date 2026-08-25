@@ -7,11 +7,7 @@ import FShow::*;
 import StmtFSM::*;
 
 `include "DebugFlags.bsv"
-`ifdef DEBUG_SELECT
-    `define DEBUG_SELECT_DISPLAY(args) $display args
-`else
-    `define DEBUG_SELECT_DISPLAY(args) if (False) $display args
-`endif
+`define DEBUG_SELECT_DISPLAY(args) if (`DEBUG_SELECT != 0) $display args
 
 typedef enum {
     AwaitingDiscard,

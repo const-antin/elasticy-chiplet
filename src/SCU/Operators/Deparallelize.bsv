@@ -7,7 +7,7 @@ import FShow::*;
 import ConfigReg::*;
 
 `include "DebugFlags.bsv"
-`ifdef DEBUG_DEPARALLELIZE `define DEBUG_DEPARALLELIZE_DISPLAY(args) $display args `else `define DEBUG_DEPARALLELIZE_DISPLAY(args) if (False) $display args `endif
+`define DEBUG_DEPARALLELIZE_DISPLAY(args) if (`DEBUG_DEPARALLELIZE != 0) $display args
 
 // N-lane serializing merge (dfsim serialize.rs, node note "IR Deparallelize").
 // Strict round-robin: one tile per lane per round, lanes 0..par_factor-1 in

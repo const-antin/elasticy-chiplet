@@ -10,11 +10,7 @@ import RamulatorInterface::*;
 import Parameters::*;
 
 `include "DebugFlags.bsv"
-`ifdef DEBUG_RAMULATORFIFO
-`define DEBUG_RAMULATORFIFO_DISPLAY(args) $display args
-`else
-`define DEBUG_RAMULATORFIFO_DISPLAY(args) if (False) $display args
-`endif
+`define DEBUG_RAMULATORFIFO_DISPLAY(args) if (`DEBUG_RAMULATORFIFO != 0) $display args
 
 interface RamulatorFIFO_IFC;
     method Action send_request(Bit#(64) addr, Bool is_write);

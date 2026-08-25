@@ -41,7 +41,7 @@ import Filter::*;
 import TakeLast::*;
 
 `include "DebugFlags.bsv"
-`ifdef DEBUG_RECONFIGURABLEMETAUNIT `define DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(args) $display args `else `define DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(args) if (False) $display args `endif
+`define DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(args) if (`DEBUG_RECONFIGURABLEMETAUNIT != 0) $display args
 
 // Definition of encompassing unit 
 interface ReconfigurableMetaUnit_IFC;

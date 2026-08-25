@@ -8,11 +8,7 @@ import CommitIfc::*;
 import Connectable::*;
 
 `include "DebugFlags.bsv"
-`ifdef DEBUG_ACCUMBIGTILE
-`define DEBUG_ACCUMBIGTILE_DISPLAY(args) $display args
-`else
-`define DEBUG_ACCUMBIGTILE_DISPLAY(args) if (False) $display args
-`endif
+`define DEBUG_ACCUMBIGTILE_DISPLAY(args) if (`DEBUG_ACCUMBIGTILE != 0) $display args
 
 interface AccumBigTile_IFC;
     interface RecvCommit#(ChannelMessageBits) recv_from_ext;

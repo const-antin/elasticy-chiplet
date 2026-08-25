@@ -9,11 +9,7 @@ import StmtFSM::*;
 import Connectable::*;
 
 `include "DebugFlags.bsv"
-`ifdef DEBUG_ACCUM
-`define DEBUG_ACCUM_DISPLAY(args) $display args
-`else
-`define DEBUG_ACCUM_DISPLAY(args) if (False) $display args
-`endif
+`define DEBUG_ACCUM_DISPLAY(args) if (`DEBUG_ACCUM != 0) $display args
 
 interface Accum_IFC;
     interface RecvCommit#(ChannelMessageBits) recv;

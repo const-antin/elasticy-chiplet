@@ -9,11 +9,7 @@ import HandshakeTypes::*;
 
 
 `include "DebugFlags.bsv"
-`ifdef DEBUG_HANDSHAKEINPUT
-    `define DEBUG_HANDSHAKEINPUT_DISPLAY(args) $display args
-`else
-    `define DEBUG_HANDSHAKEINPUT_DISPLAY(args) if (False) $display args
-`endif
+`define DEBUG_HANDSHAKEINPUT_DISPLAY(args) if (`DEBUG_HANDSHAKEINPUT != 0) $display args
 
 interface InputHandshake_IFC;
     method Action reconfigure(GlobalPortID global_port_id);

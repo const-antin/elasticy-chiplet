@@ -7,11 +7,7 @@ import FShow::*;
 import StmtFSM::*;
 
 `include "DebugFlags.bsv"
-`ifdef DEBUG_REPEATSTATIC
-    `define DEBUG_REPEATSTATIC_DISPLAY(args) $display args
-`else
-    `define DEBUG_REPEATSTATIC_DISPLAY(args) if (False) $display args
-`endif
+`define DEBUG_REPEATSTATIC_DISPLAY(args) if (`DEBUG_REPEATSTATIC != 0) $display args
 
 typedef 4 REPEAT_STATIC_INPUTS;
 typedef 4 REPEAT_STATIC_OUTPUTS;

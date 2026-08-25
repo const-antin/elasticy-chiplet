@@ -14,11 +14,7 @@ import DReg::*;
 import CommitIfc::*;
 
 `include "DebugFlags.bsv"
-`ifdef DEBUG_ROUTING
-    `define DEBUG_ROUTING_DISPLAY(args) $display args
-`else
-    `define DEBUG_ROUTING_DISPLAY(args) if (False) $display args
-`endif
+`define DEBUG_ROUTING_DISPLAY(args) if (`DEBUG_ROUTING != 0) $display args
 
 typedef 4 NUM_COMPUTE_TYPES;
 typedef 4 MAX_NUM_PORTS;

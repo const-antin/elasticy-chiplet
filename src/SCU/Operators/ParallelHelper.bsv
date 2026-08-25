@@ -7,7 +7,7 @@ import FShow::*;
 import ConfigReg::*;
 
 `include "DebugFlags.bsv"
-`ifdef DEBUG_PARALLELHELPER `define DEBUG_PARALLELHELPER_DISPLAY(args) $display args `else `define DEBUG_PARALLELHELPER_DISPLAY(args) if (False) $display args `endif
+`define DEBUG_PARALLELHELPER_DISPLAY(args) if (`DEBUG_PARALLELHELPER != 0) $display args
 
 interface ParallelHelper_IFC;
     interface RecvCommit#(ChannelMessageBits) recv;

@@ -13,11 +13,7 @@ import Reconfigurable_Any::*;
 import HandshakeTypes::*;
 `include "DebugFlags.bsv"
 
-`ifdef DEBUG_SCHEDULER
-    `define DEBUG_SCHEDULER_DISPLAY(args) $display args
-`else
-    `define DEBUG_SCHEDULER_DISPLAY(args) if (False) $display args
-`endif
+`define DEBUG_SCHEDULER_DISPLAY(args) if (`DEBUG_SCHEDULER != 0) $display args
 
 interface Done;
     method Action put_done();

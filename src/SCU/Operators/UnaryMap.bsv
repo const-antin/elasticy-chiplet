@@ -11,11 +11,7 @@ import CommitIfc::*;
 import Connectable::*;
 
 `include "DebugFlags.bsv"
-`ifdef DEBUG_UNARYMAP
-    `define DEBUG_UNARYMAP_DISPLAY(args) $display args
-`else
-    `define DEBUG_UNARYMAP_DISPLAY(args) if (False) $display args
-`endif
+`define DEBUG_UNARYMAP_DISPLAY(args) if (`DEBUG_UNARYMAP != 0) $display args
 
 interface UnaryMap_IFC;
     interface RecvCommit#(ChannelMessageBits) recv;

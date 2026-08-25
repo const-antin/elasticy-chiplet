@@ -7,11 +7,7 @@ import CommitIfc::*;
 import Configs::*;
 
 `include "DebugFlags.bsv"
-`ifdef DEBUG_SCAN
-`define DEBUG_SCAN_DISPLAY(args) $display args
-`else
-`define DEBUG_SCAN_DISPLAY(args) if (False) $display args
-`endif
+`define DEBUG_SCAN_DISPLAY(args) if (`DEBUG_SCAN != 0) $display args
 
 interface Scan_IFC;
     interface Vector#(2, RecvCommit#(ChannelMessage)) recv;

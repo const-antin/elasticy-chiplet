@@ -64,6 +64,7 @@ endfunction
 `define DEBUG_REPEATREF 0
 `define DEBUG_PARALLELHELPER 0
 `define DEBUG_PARALLELSYNC 0
+`define DEBUG_PARALLELIZE 0
 `define DEBUG_DEPARALLELIZE 0
 `define DEBUG_THRESHOLD 0
 `define DEBUG_EagerMerge 0
@@ -78,5 +79,20 @@ endfunction
 `define DEBUG_ROTATE 0
 `define DEBUG_RMU 1
 `define PMU_PERF_COUNTERS_DISPLAY 0
+
+// Previously absent from this file entirely: their use sites tested
+// definedness via `ifdef, so they were off. Declared as 0 to keep that
+// behaviour now that the sites are value-tested.
+`define DEBUG_COLWISEAPPEND 0
+`define DEBUG_EXPANDREF 0
+`define DEBUG_FILTER 0
+`define DEBUG_FILTERLASTTILE 0
+`define DEBUG_RECONFIGURABLEMATMULUNIT 0
+`define DEBUG_RECONFIGURABLESCALARUNIT 0
+`define DEBUG_RESHAPE 0
+`define DEBUG_ROWWISEAPPEND 0
+`define DEBUG_STEPDEPARALLELIZE 0
+`define DEBUG_STEPPARALLELIZE 0
+`define DEBUG_TAKE_LAST 0
 
 `endif // __HWSIM_BLUESPEC_DEBUGFLAGS_BSV__

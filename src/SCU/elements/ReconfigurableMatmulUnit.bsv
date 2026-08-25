@@ -20,11 +20,7 @@ typedef enum {
 } SelectedCU deriving (Bits, Eq, FShow);
     
 `include "DebugFlags.bsv"
-`ifdef DEBUG_RECONFIGURABLEMATMULUNIT
-`define DEBUG_RECONFIGURABLEMATMULUNIT_DISPLAY(args) $display args
-`else
-`define DEBUG_RECONFIGURABLEMATMULUNIT_DISPLAY(args) if (False) $display args
-`endif
+`define DEBUG_RECONFIGURABLEMATMULUNIT_DISPLAY(args) if (`DEBUG_RECONFIGURABLEMATMULUNIT != 0) $display args
 
 module mkMatmulALU(ALU);
     method Tile compute_unary(Tile x, Opcode opc);

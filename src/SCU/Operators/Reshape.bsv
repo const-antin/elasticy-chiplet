@@ -6,11 +6,9 @@ import CommitIfc::*;
 import Configs::*;
 import FShow::*;
 
-`ifdef DEBUG_RESHAPE
-`define DEBUG_RESHAPE_DISPLAY(args) $display args
-`else
-`define DEBUG_RESHAPE_DISPLAY(args) if (False) $display args
-`endif
+`include "src/DebugFlags.bsv"
+
+`define DEBUG_RESHAPE_DISPLAY(args) if (`DEBUG_RESHAPE != 0) $display args
 
 // ============================================================================
 // Non-Tiled Reshape

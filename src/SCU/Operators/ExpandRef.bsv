@@ -8,11 +8,7 @@ import StmtFSM::*;
 import ConfigReg::*;
 
 `include "DebugFlags.bsv"
-`ifdef DEBUG_EXPANDREF
-    `define DEBUG_EXPANDREF_DISPLAY(args) $display args
-`else
-    `define DEBUG_EXPANDREF_DISPLAY(args) if (False) $display args
-`endif
+`define DEBUG_EXPANDREF_DISPLAY(args) if (`DEBUG_EXPANDREF != 0) $display args
 
 typedef 4 EXPAND_REF_INPUTS;
 typedef 4 EXPAND_REF_OUTPUTS;

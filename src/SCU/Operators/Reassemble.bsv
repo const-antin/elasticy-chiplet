@@ -8,11 +8,7 @@ import FShow::*;
 import StmtFSM::*;
 
 `include "DebugFlags.bsv"
-`ifdef DEBUG_REASSEMBLE
-    `define DEBUG_REASSEMBLE_DISPLAY(args) $display args
-`else
-    `define DEBUG_REASSEMBLE_DISPLAY(args) ;
-`endif
+`define DEBUG_REASSEMBLE_DISPLAY(args) if (`DEBUG_REASSEMBLE != 0) $display args
 
 // Reassemble: reads a 128-bit multi-hot selector bitmask, and for EVERY set
 // bit (ascending), resolves the local input port and locks onto it, forwarding

@@ -9,11 +9,7 @@ import CommitIfc::*;
 import Parameters::*;
 
 `include "DebugFlags.bsv"
-`ifdef DEBUG_INTERCONNECT
-`define DEBUG_INTERCONNECT_DISPLAY(args) $display args
-`else
-`define DEBUG_INTERCONNECT_DISPLAY(args) if (False) $display args
-`endif
+`define DEBUG_INTERCONNECT_DISPLAY(args) if (`DEBUG_INTERCONNECT != 0) $display args
 
 interface NeighborInputIfc;
     method ActionValue#(DataFlit) get_next();

@@ -7,7 +7,7 @@ import FShow::*;
 import ConfigReg::*;
 
 `include "DebugFlags.bsv"
-`ifdef DEBUG_PARALLELIZE `define DEBUG_PARALLELIZE_DISPLAY(args) $display args `else `define DEBUG_PARALLELIZE_DISPLAY(args) if (False) $display args `endif
+`define DEBUG_PARALLELIZE_DISPLAY(args) if (`DEBUG_PARALLELIZE != 0) $display args
 
 // Parallelize: split one stream into par_factor lanes, walking an odometer
 // over the logical tile grid [grid_rows, grid_cols]. Tile i of a row goes to

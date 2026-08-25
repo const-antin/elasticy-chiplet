@@ -10,7 +10,9 @@ import ConfigReg::*;
 import StmtFSM::*;
 import Connectable::*;
 
-`ifdef DEBUG_PARTITION `define DEBUG_PARTITION_DISPLAY(args) $display args `else `define DEBUG_PARTITION_DISPLAY(args) if (False) $display args `endif
+`include "src/DebugFlags.bsv"
+
+`define DEBUG_PARTITION_DISPLAY(args) if (`DEBUG_PARTITION != 0) $display args
 
 typedef 4 PARTITION_NUM_INPUTS;
 typedef 4 PARTITION_NUM_OUTPUTS;

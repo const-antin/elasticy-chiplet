@@ -11,11 +11,7 @@ import GetPut::*;
 import ConfigReg::*;
 
 `include "DebugFlags.bsv"
-`ifdef DEBUG_BROADCAST
-    `define DEBUG_BROADCAST_DISPLAY(args) $display args
-`else
-    `define DEBUG_BROADCAST_DISPLAY(args) if (False) $display args
-`endif
+`define DEBUG_BROADCAST_DISPLAY(args) if (`DEBUG_BROADCAST != 0) $display args
 
 // Broadcast
 interface Broadcast_IFC;

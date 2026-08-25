@@ -2,11 +2,7 @@ import FIFO::*;
 import Parameters::*;
 
 `include "DebugFlags.bsv"
-`ifdef DEBUG_RAMULATORINTERFACE
-    `define DEBUG_RAMULATORINTERFACE_DISPLAY(args) $display args
-`else
-    `define DEBUG_RAMULATORINTERFACE_DISPLAY(args) if (False) $display args
-`endif
+`define DEBUG_RAMULATORINTERFACE_DISPLAY(args) if (`DEBUG_RAMULATORINTERFACE != 0) $display args
 
 // General ramulator functions
 import "BDPI" function Action init_ramulator();

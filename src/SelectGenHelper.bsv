@@ -7,11 +7,7 @@ import ConfigReg::*;
 import PathForId::*;
 
 `include "DebugFlags.bsv"
-`ifdef DEBUG_SELECTGENHELPER
-`define DEBUG_SELECTGENHELPER_DISPLAY(args) $display args
-`else
-`define DEBUG_SELECTGENHELPER_DISPLAY(args) if (False) $display args
-`endif
+`define DEBUG_SELECTGENHELPER_DISPLAY(args) if (`DEBUG_SELECTGENHELPER != 0) $display args
 
 // ========================= Interfaces =========================
 

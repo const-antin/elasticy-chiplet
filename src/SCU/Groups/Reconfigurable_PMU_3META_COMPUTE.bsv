@@ -22,11 +22,7 @@ import GetPut::*;
 // State typedef moved to Reconfigurable_Any.bsv
 
 `include "DebugFlags.bsv"
-`ifdef DEBUG_RECONFIGURABLE_PMU_3META_COMPUTE
-`define DEBUG_RECONFIGURABLE_PMU_3META_COMPUTE_DISPLAY(args) $display args
-`else
-`define DEBUG_RECONFIGURABLE_PMU_3META_COMPUTE_DISPLAY(args) if (False) $display args
-`endif
+`define DEBUG_RECONFIGURABLE_PMU_3META_COMPUTE_DISPLAY(args) if (`DEBUG_RECONFIGURABLE_PMU_3META_COMPUTE != 0) $display args
 
 
 function ChannelMessage as_channel_message(ChannelMessageBits data);

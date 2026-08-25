@@ -9,11 +9,7 @@ import FShow::*;
 import StmtFSM::*;
 
 `include "DebugFlags.bsv"
-`ifdef DEBUG_TILEDRETILESTREAMIFY
-`define DEBUG_TILEDRETILESTREAMIFY_DISPLAY(args) $display args
-`else
-`define DEBUG_TILEDRETILESTREAMIFY_DISPLAY(args) if (False) $display args
-`endif
+`define DEBUG_TILEDRETILESTREAMIFY_DISPLAY(args) if (`DEBUG_TILEDRETILESTREAMIFY != 0) $display args
 
 typedef 4 TILED_RETILE_STREAMIFY_NUM_INPUTS;
 typedef 4 TILED_RETILE_STREAMIFY_NUM_OUTPUTS;

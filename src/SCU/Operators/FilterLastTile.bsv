@@ -6,11 +6,7 @@ import Configs::*;
 import FShow::*;
 
 `include "DebugFlags.bsv"
-`ifdef DEBUG_FILTERLASTTILE
-`define DEBUG_FILTERLASTTILE_DISPLAY(args) $display args
-`else
-`define DEBUG_FILTERLASTTILE_DISPLAY(args) if (False) $display args
-`endif
+`define DEBUG_FILTERLASTTILE_DISPLAY(args) if (`DEBUG_FILTERLASTTILE != 0) $display args
 
 // FilterLastTile: expands a scalar sequence-length n (carried as the input
 // tile's payload) into n 2-bit routing tokens - the first n-1 are 2 (0b10,
