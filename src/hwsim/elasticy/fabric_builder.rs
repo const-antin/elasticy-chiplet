@@ -124,9 +124,28 @@ pub fn string_to_opcode(tok: &str) -> Opcode {
         "ROWWISE_SUM_BF16" => Opcode::AddBf16, // fallback to Add
         "ISEQUAL_BF16" => Opcode::LeqBf16, // fallback to LeqBf16
         "MATMUL_T_BF16" => Opcode::MatmulTBf16,
-        "MASK_ROW_BF16" => Opcode::AddBf16, // fallback
-        "RETILE_ROW_BF16" => Opcode::AddBf16, // fallback
-        _ => Opcode::AddBf16, // default fallback
+        "MASK_ROW_BF16" => Opcode::AddBf16, // fallback: no mask op in rustsim yet
+        "RETILE_ROW_BF16" => Opcode::AddBf16, // fallback: retile is structural
+        // Real max, not the old silent Add. Nothing executes these opcodes today
+        // (`ALU.bsv`'s `compute_binary` ignores `opc`), but MAX_BF16 is
+        // FlashAttention's running-max fold and ROWWISE_MAX_BF16 its per-tile
+        // row max -- mapping either to Add encodes the wrong meaning one layer
+        // further down than necessary. ROWWISE_MAX mirrors the
+        // ROWWISE_SUM_BF16 -> AddBf16 convention: the ALU op is the reduction's
+        // combiner.
+        "MAX_BF16" => Opcode::MaxBf16,
+        "ROWWISE_MAX_BF16" => Opcode::MaxBf16,
+        // Anything else still degrades to Add so structural runs keep working,
+        // but say so -- this arm silently produced additions for MAX_BF16 and
+        // ROWWISE_MAX_BF16 until the two lines above were added.
+        other => {
+            eprintln!(
+                "  string_to_opcode: no mapping for {other:?} -- defaulting to \
+                 AddBf16. Fine for a structural run; wrong if the ALU ever \
+                 dispatches on opcode."
+            );
+            Opcode::AddBf16
+        }
     }
 }
 
