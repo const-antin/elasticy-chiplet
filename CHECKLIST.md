@@ -136,8 +136,23 @@ open possibilities, and a run is in flight to decide:
 2. It does not fire -> the barrier is blocked by an implicit guard on the input
    path and the 5-sets match is coincidence.
 
-Instrumentation added (`RMU_GATE_BLOCK`, one-shot per unit) prints `rank`,
-`storage_limit`, `rank_count` when a tile is waiting and the gate refuses it.
+**RESULT: the gate never fires.** `RMU_GATE_BLOCK` count is **0** over the whole
+run, so `storage_limit` does **not** block the barrier and the "5 sets vs
+storage_limit 5" match was coincidence. Possibility (1) above is dead.
+
+The codegen exemption (`9adfa54`, barriers exempt from `storage_limit`) is
+therefore **not the fix for this deadlock**. It is still defensible on its own
+terms -- a barrier's credit can never be refunded, so the limit is meaningless
+for that node kind -- but it must not be described as the deadlock fix. Note it
+*does* change naive (6 barriers) and FA (7) configs too, so it forces a
+re-baseline regardless.
+
+Caveat on the null: the one-shot only fires when `is_for_tile_in` is true **and**
+the gate refuses, so a zero cannot distinguish "never refused" from "no tile
+reached that branch". Combined with the increment logic (`st >= rank` with
+rank=15 unreachable) the conclusion holds, but **the next instrumentation
+belongs on the barrier's input path**, not the gate -- specifically why
+`pmu.data_in.datain` stops being reached while 123 sets are free.
 
 **Ruled out, each by evidence:**
 - `rank=15` as a bug -- intentional release-on-end-token sentinel
