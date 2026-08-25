@@ -85,60 +85,65 @@ multi-invocation (256) **and** fed by real reader-generated `t_st`.
 
 ## Open
 
-### [T1] Full model deadlock — ORIGIN: the SelectGens stall in the first ~300 cycles
+### [T1] Full model deadlock — ORIGIN: PMU sid 0-4 never emit; SelectGens stall behind them
 
-Found by building a **per-source emission timeline** from the interconnect trace
-(coord -> sid via the config's `placement`). This sees what stuck-message
-analysis cannot: a unit that stops *producing* leaves no stuck messages.
+Found with a **per-source emission timeline** (interconnect `src` coords -> sid via
+the config's `placement`). This sees what stuck-message analysis cannot: a unit
+that stops *producing* leaves no stuck messages.
 
 ```
-                       emitted   last CC      file   shape
-FA DECODE (works)      34/68/68  25.5k-33.4k  1,2,3  [32,1,1]
-FULL MODEL (fails)      1/ 2/ 6  224/243/298  1,2,3  [32,1,1]
+                    PMU sid:   0      1       2      3     4
+FA DECODE (works):  emitted   776   1071   13815   425   620    to CC 112k-133k
+FULL MODEL (fails): emitted     0      0       0     0     0    NEVER
 ```
 
-The three `SelectGen` units emit **1, 2 and 6 values and stop within 300
-cycles**, against 34/68/68 running to 25-33k in the layer that works. Same
-`file_path_id`, same `tensor_shape`, same targets
-(`sid6->PMU0`, `sid7->PMU1/2`, `sid8->PMU3/4`). They stop *before* every other
-event, including the CU sid 10 block at CC 297. **Not file exhaustion** -- files
-1/2/3 hold 31/32/64 lines and only 1/2/6 were consumed.
+The five rank=2 Bufferizes fed by the three `SelectGen`s **never emit anything**.
+So the SelectGens fill them and stall:
 
-**The one structural difference is the head_dim fold.** On `PMU sid 1`, a direct
-SelectGen consumer:
+```
+                       emitted   last CC
+FA DECODE (works)      34/68/68  25.5k-33.4k
+FULL MODEL (fails)      1/ 2/ 6  224/243/298   <- earliest events in the run
+```
 
-| | FA decode (works) | full model |
-|---|---|---|
-| Bufferize `repeat_cfg` | `count: 8, rank: 2, promotes: True` | `count: 16, rank: 2, promotes: True` |
-| extra meta units | none | **`RepeatStatic num_repeats: 8`** + **`Flatten rank: 1`** |
+Everything else follows in time order: CU sid 10 at CC 297, PMU 38 at 665, MMUs
+at ~3.3k, the rank=2 feeders at 12-18k, and the barrier starving at 703. **Those
+were all downstream.**
 
-`count` is correct in both (it is `num_kv_heads`: 8 and 16). The extra 8-way
-`RepeatStatic` + `Flatten` is `head_dim / hardware_tile = 128/16 = 8`.
-`SmallerQwen1_5b`'s `head_dim=16` fits one hardware tile so needs no fold and
-gets a plain metadata path; full `Qwen1_5b`'s `head_dim=128` spans 8 tiles, so
-the folding inserts that repeat+flatten **on the metadata stream feeding the
-Selects**. Total repetition 16 x 8 = 128 per request, consistent with
-`Counter max: 4096` (512 invocations x 8).
+**Leading hypothesis: `storage_limit: 5` gates the selector path.** The RMU input
+gate is `rank_count_r <= storage_limit` (`ReconfigurableMemoryUnit.bsv:223`), and
+`rank_count_r` increments for every arriving tile with `st >= rank` (rank=2 here).
+If each selector tile carries `st >= 2`, the counter saturates at 5 and input
+blocks after 6 -- and SelectGen sid 8 emitted **exactly 6**. Deterministic and
+placement-independent, matching the observed signature.
 
-**So this is a folding problem, and it is on the control path, not the data
-path.** The layer that works never exercises a multi-tile head_dim, so the
-`RepeatStatic`+`Flatten` metadata folding has no working reference.
+Why the earlier `RMU_GATE_BLOCK` probe read 0: it fires only when
+`is_for_tile_in` is true, but the selector arrives on `data_input_idx: 1`, which
+may not take that branch. **The probe was on the wrong port -- it did not prove
+absence.** Re-instrument on the actual selector port before concluding.
 
-**Next steps:**
-1. Check whether the metadata fold is *correct*: does each `Select` receive
-   exactly one `ctr`/selector per invocation once repeated 128x, or is the
-   repeat double-counting (16 heads x 8 tiles) where the Select expects 16?
-2. `WideHeadQwen1_5b` (`head_dim=128, num_heads=1`) isolates this -- it was
-   already known to deadlock, which now looks like the same head_dim fold rather
-   than a degenerate `num_heads=1`.
-3. The `Tag_Flatten rank: 1` on that path collapses a dimension; confirm it is
-   collapsing the fold axis and not a real one.
+**Ruled out along the way:** PMU sid 0-4's Bufferize configs are *identical*
+between the two layers (`rank: 2, storage_limit: 5, evict_priority: 4`), so the
+difference is in the data/stop tokens, not the config. SelectGen targets all
+resolve (no dangling edges). Files 1/2/3 hold 31/32/64 lines against 1/2/6
+consumed, so not file exhaustion.
 
-**Everything else previously suspected was downstream of this** and is
-eliminated: the rank=15 barrier (the working layer has the identical
-barrier->CU10 pairing with the same live co-operand), storage_limit,
-capacity/off-chip, the space protocol, selector .hex contents, cross-phase
-feeding, and placement.
+**Two inferences of mine that were wrong, recorded so they are not repeated:**
+1. *"A rank=15 barrier gating a multiply is the anti-pattern."* No -- the working
+   layer has the identical `barrier -> CU10` pairing with the same live
+   co-operand.
+2. *"The extra `RepeatStatic(8)`+`Flatten` on PMU sid 1 is the head_dim fold
+   breaking the metadata path."* The nodes are legitimate
+   (`adapt_scan_fold_operand`, needed when a Scan's state spans
+   `fold(d0)*fold(d1)` sub-tiles: 1 for head_dim=16, 8 for 128) and they apply
+   **only to `input1`/`input2`**, never to `ctr` or a selector. Also, a PMU group
+   hosts up to 3 *co-resident* meta units -- **co-location is not dataflow
+   adjacency**, which is how I misread it.
+
+**Next step:** dump the `st` values arriving on PMU sid 0-4's `data_input_idx: 1`.
+If they are `>= 2`, `storage_limit` is confirmed and the fix is either a larger
+limit on selector-fed Bufferizes or not counting selector tiles toward
+`rank_count_r`.
 
 ### [T1b] RETRACTED: the selector .hex files are NOT the problem
 
