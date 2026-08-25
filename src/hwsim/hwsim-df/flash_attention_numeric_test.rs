@@ -1040,6 +1040,15 @@ fn causal_mask_from_counter_2d_is_lower_triangular() {
 /// exactly, including its `st_from_input` conventions; it exists so masking can
 /// be checked *through the recurrence* rather than only on the predicate.
 fn run_fa_cascade(s_vals: Vec<f32>, v_vals: Vec<f32>) -> f32 {
+    run_fa_cascade_opt_mask(s_vals, v_vals, None)
+}
+
+/// As `run_fa_cascade`, but when `mask_limit` is `Some(l)` the scores first pass
+/// through the faithful 6-node mask chain (`Counter2D` -> `Leq` -> `Broadcast`
+/// -> `Mul`/`SubConstant`/`MulConstant` -> `Add`), keeping positions `<= l`.
+/// This is a rehearsal of Stage 3: the mask feeding the real recurrence in one
+/// graph, so the stop-token interaction is exercised, not just the arithmetic.
+fn run_fa_cascade_opt_mask(s_vals: Vec<f32>, v_vals: Vec<f32>, mask_limit: Option<u128>) -> f32 {
     let tc = s_vals.len();
     assert_eq!(tc, v_vals.len());
 
@@ -1056,10 +1065,54 @@ fn run_fa_cascade(s_vals: Vec<f32>, v_vals: Vec<f32>) -> f32 {
     let (s_s_fold, r_s_fold) = pb.unbounded();
     let (s_s_expterm, r_s_expterm) = pb.unbounded();
     let sv = s_vals.clone();
-    pb.add_child(GeneratorContext::new(
-        move || data_then_end(close_last_logical(sv.iter().map(|&v| tile_f32(v)).collect(), 1)),
-        s_s,
-    ));
+    let n_pos = s_vals.len();
+    match mask_limit {
+        None => {
+            pb.add_child(GeneratorContext::new(
+                move || data_then_end(close_last_logical(sv.iter().map(|&v| tile_f32(v)).collect(), 1)),
+                s_s,
+            ));
+        }
+        Some(lim) => {
+            // Raw scores, then the 6-node chain, then `s_s` as before -- the
+            // chain is feed-forward and must be st-transparent, so everything
+            // downstream is wired identically to the unmasked case.
+            let (s_raw, r_raw) = pb.unbounded();
+            let (s_row, r_row) = pb.unbounded();
+            let (s_col, r_col) = pb.unbounded();
+            let (s_lim, r_lim) = pb.unbounded();
+            let (s_mask, r_mask) = pb.unbounded();
+            let (s_mask_a, r_mask_a) = pb.unbounded();
+            let (s_mask_b, r_mask_b) = pb.unbounded();
+            let (s_prod, r_prod) = pb.unbounded();
+            let (s_inv, r_inv) = pb.unbounded();
+            let (s_pen, r_pen) = pb.unbounded();
+
+            pb.add_child(GeneratorContext::new(
+                move || data_then_end(close_last_logical(sv.iter().map(|&v| tile_f32(v)).collect(), 1)),
+                s_raw,
+            ));
+            pb.add_child(Counter2D::new(1, n_pos, s_row, s_col));
+            let sink = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            pb.add_child(Collector::new(r_row, sink));
+            pb.add_child(GeneratorContext::new(
+                move || {
+                    Box::new(
+                        (0..n_pos)
+                            .map(move |_| Message::Tile(TaggedTile { tile: Tile { data: lim }, st: 0, t_st: 0 }))
+                            .chain(std::iter::once(Message::End)),
+                    ) as Box<dyn Iterator<Item = Message>>
+                },
+                s_lim,
+            ));
+            pb.add_child(BinaryMap::new_with_st_from_input(leq_mask_fn, None, Some(0), r_col, r_lim, s_mask));
+            pb.add_child(Broadcast::new(vec![true, true], r_mask, vec![s_mask_a, s_mask_b]));
+            pb.add_child(BinaryMap::new_with_st_from_input(mul_fn, None, Some(0), r_raw, r_mask_a, s_prod));
+            pb.add_child(UnaryMap::new(sub_one_fn, r_mask_b, s_inv));
+            pb.add_child(UnaryMap::new(mul_big_fn, r_inv, s_pen));
+            pb.add_child(BinaryMap::new_with_st_from_input(add_fn, None, Some(0), r_prod, r_pen, s_s));
+        }
+    }
     pb.add_child(Broadcast::new(vec![true, true], r_s, vec![s_s_fold, s_s_expterm]));
 
     let (s_v, r_v) = pb.unbounded();
@@ -1416,4 +1469,44 @@ fn mask_chain_is_st_transparent_to_the_data_path() {
         assert_eq!(out[i].0, scores[i], "real slot {i} unchanged");
     }
     assert!(out[3].0 < -1.0e29, "padding slot driven to ~-BIG, got {}", out[3].0);
+}
+
+/// **Stage 3 rehearsal.** The faithful 6-node mask chain feeding the real
+/// FlashAttention recurrence in one graph: `Counter2D` -> `Leq` -> `Broadcast`
+/// -> `Mul`/`SubConstant`/`MulConstant` -> `Add` -> the three `Scan` loops.
+///
+/// The property is the one that matters for correctness *and* is the reason the
+/// mask must reach `qkt` before `RowWiseMax`: masking the padding positions must
+/// make the cascade produce exactly the answer for the real positions alone,
+/// even when the padding slots hold values that would otherwise dominate the
+/// running max and underflow every real term.
+#[test]
+fn masked_cascade_matches_the_real_positions_alone() {
+    // 3 real positions, then 2 padding slots holding values large enough to
+    // destroy the row if they reached the running max.
+    let real_s = vec![1.0f32, 3.0, 2.0];
+    let real_v = vec![2.0f32, 1.0, 0.5];
+
+    let mut padded_s = real_s.clone();
+    let mut padded_v = real_v.clone();
+    padded_s.extend_from_slice(&[8.0e29, 9.0e29]);
+    padded_v.extend_from_slice(&[7.0, -4.0]);
+
+    let reference = run_fa_cascade(real_s.clone(), real_v.clone());
+    // limit = 2 keeps positions 0..=2, masking the two padding slots.
+    let masked = run_fa_cascade_opt_mask(padded_s.clone(), padded_v.clone(), Some(2));
+
+    assert!(
+        (masked - reference).abs() <= (reference.abs() * 1e-5).max(1e-6),
+        "masked cascade {masked} should equal the real-positions-only cascade {reference}"
+    );
+
+    // Precondition: without the mask the padding really does destroy the row,
+    // so the test is not passing for a trivial reason.
+    let unmasked = run_fa_cascade(padded_s, padded_v);
+    assert!(
+        !((unmasked - reference).abs() <= (reference.abs() * 1e-5).max(1e-6)),
+        "precondition: unmasked padding must change the result (got {unmasked} \
+         vs {reference}), else masking proves nothing here"
+    );
 }
