@@ -4,30 +4,28 @@ Living doc. Numbers here are measured on Bluesim unless marked otherwise.
 
 ## Reference numbers
 
-| config | result | notes |
-|---|---|---|
-| naive decode layer (`dynamic_combined_elasticy`) | **40,663 cycles** | baseline; reproduced identically across 4 fabric builds |
-| FA decode layer (`dynamic_combined_elasticy_fa`) | **156,111 cycles** | ~3.8x naive |
-| naive + II=2.0 | **40,183 cycles** | −1.2% |
-| FA + II=2.0 | **156,071 cycles** | −0.03% |
-| full Qwen1_5b + FA (`..._fa_big`) | **deadlock ~19.5–22.8k** | see [T1] |
-| simulation rate | **68 cycles/sec** | measured, not the 75 assumed earlier |
+**Masked FlashAttention decode layer RUNS (2026-08-25):**
+```
+Test complete at cycle 136,216   fatals 0   end tokens 219   log 352 MB
+seed HWSIM_PLACER_SEED=20260825  phases 4 (unchanged)  groups 136 -> 140
+graph 192 -> 200 nodes           config 180,235 -> 184,228 bytes
+```
 
-### Decode-layer shapes (`SmallerQwen1_5b`, `is_small=True`)
+| run | cycles | seed | comparable? |
+|---|---|---|---|
+| naive | 40,663 / 40,183 / 34,896 | **unseeded** | no -- see [T10] |
+| FA (unmasked) | 156,111 / 156,071 / 155,893 | **unseeded** | no |
+| **FA (masked)** | **136,216** | 20260825 | to each other only |
 
-`hidden_dim=128, head_dim=16, num_heads=8, num_kv_heads=8, query_per_kvhead=1,
-dim=128, moe_inter_dim=128, n_routed_experts=60, n_activated_experts=4`
+**Do not read 136,216 vs 155,893 as a masking speedup.** Those runs used
+different placements (the masked one is the first seeded run), and [T10] records
+a case where placement alone moved naive by 13%. A real mask cost needs an
+**unmasked FA run at the same seed** -- that is the missing measurement, and it
+is cheap now that the seed is pinned.
 
-Workload: 32 requests, ragged KV from `dynamic_par/azure_trace/b64/conv_stdev1034_0001_0064.npy`
-— 91–4085 tokens/request (mean 831, total 26,594), 3–128 KV tiles/request (total 847),
-`tile_seq_len=32`, `maxN=8224`, `scale_seq=1`, `seed=5`.
+The masked layer being *faster* than the unmasked one despite 8 extra nodes is
+itself the tell that placement dominates here.
 
-Derived: 192 proto ops → 343 downtiled nodes → 136 groups. Scan invocations
-= 32 × 8 = **256** (= `Counter max`). All three Scans `num_contexts: 1`.
-Cross-check: 847 KV tiles × 8 heads = 6,776 = measured score-stream volume.
-
-Full `Qwen1_5b`: `hidden_dim=2048, head_dim=128, num_heads=16, num_kv_heads=16`.
-Scans get `num_contexts: 1, 1, 8`; `Counter max: 512, 512, 4096`.
 
 ## Done and committed (`a202dd1` + submodule commits)
 
