@@ -1031,3 +1031,171 @@ fn causal_mask_from_counter_2d_is_lower_triangular() {
         }
     }
 }
+
+/// Builds the real FlashAttention line-9 cascade (three `Scan` loops via
+/// `Select`, `rescale`/`exp_term`, `pv`, two `TakeLast`, final divide) over the
+/// given score/value streams and returns the single normalized output.
+///
+/// Wiring mirrors `flash_attention_line9_cascade_computes_correct_numbers`
+/// exactly, including its `st_from_input` conventions; it exists so masking can
+/// be checked *through the recurrence* rather than only on the predicate.
+fn run_fa_cascade(s_vals: Vec<f32>, v_vals: Vec<f32>) -> f32 {
+    let tc = s_vals.len();
+    assert_eq!(tc, v_vals.len());
+
+    let mut pb = ProgramBuilder::default();
+
+    let (s_trig, r_trig) = pb.unbounded();
+    let (s_trig_m, r_trig_m) = pb.unbounded();
+    let (s_trig_l, r_trig_l) = pb.unbounded();
+    let (s_trig_o, r_trig_o) = pb.unbounded();
+    pb.add_child(GeneratorContext::new(move || triggers_then_end(1), s_trig));
+    pb.add_child(Broadcast::new(vec![true, true, true], r_trig, vec![s_trig_m, s_trig_l, s_trig_o]));
+
+    let (s_s, r_s) = pb.unbounded();
+    let (s_s_fold, r_s_fold) = pb.unbounded();
+    let (s_s_expterm, r_s_expterm) = pb.unbounded();
+    let sv = s_vals.clone();
+    pb.add_child(GeneratorContext::new(
+        move || data_then_end(close_last_logical(sv.iter().map(|&v| tile_f32(v)).collect(), 1)),
+        s_s,
+    ));
+    pb.add_child(Broadcast::new(vec![true, true], r_s, vec![s_s_fold, s_s_expterm]));
+
+    let (s_v, r_v) = pb.unbounded();
+    let vv = v_vals.clone();
+    pb.add_child(GeneratorContext::new(
+        move || data_then_end(close_last_logical(vv.iter().map(|&v| tile_f32(v)).collect(), 1)),
+        s_v,
+    ));
+
+    // Scan A: running max.
+    let (s_ctr_max_m, r_ctr_max_m) = pb.unbounded();
+    pb.add_child(GeneratorContext::new(move || ctr_max_stream(vec![tc]), s_ctr_max_m));
+    let (s_feedback_m, r_feedback_m) = pb.unbounded();
+    let (s_output_m, r_output_m) = pb.unbounded();
+    pb.add_child(Select::new(
+        r_ctr_max_m,
+        TaggedTile { tile: from_f32(f32::NEG_INFINITY), st: 1, t_st: 0 },
+        r_trig_m, r_feedback_m, s_output_m,
+    ));
+    let (s_map_input_m, r_map_input_m) = pb.unbounded();
+    let (s_m_prior, r_m_prior) = pb.unbounded();
+    pb.add_child(Broadcast::new(vec![true, true], r_output_m, vec![s_map_input_m, s_m_prior]));
+    let (s_loop_value_m, r_loop_value_m) = pb.unbounded();
+    pb.add_child(BinaryMap::new_with_st_from_input(max_fn, None, Some(1), r_map_input_m, r_s_fold, s_loop_value_m));
+    let (s_m_next, r_m_next) = pb.unbounded();
+    pb.add_child(Broadcast::new(vec![true, true], r_loop_value_m, vec![s_feedback_m, s_m_next]));
+    let (s_m_next_rescale, r_m_next_rescale) = pb.unbounded();
+    let (s_m_next_expterm, r_m_next_expterm) = pb.unbounded();
+    pb.add_child(Broadcast::new(vec![true, true], r_m_next, vec![s_m_next_rescale, s_m_next_expterm]));
+
+    let (s_rescale_sub, r_rescale_sub) = pb.unbounded();
+    pb.add_child(BinaryMap::new_with_st_from_input(sub_fn, None, Some(1), r_m_prior, r_m_next_rescale, s_rescale_sub));
+    let (s_rescale, r_rescale) = pb.unbounded();
+    pb.add_child(UnaryMap::new(exp_fn, r_rescale_sub, s_rescale));
+    let (s_rescale_l, r_rescale_l) = pb.unbounded();
+    let (s_rescale_o, r_rescale_o) = pb.unbounded();
+    pb.add_child(Broadcast::new(vec![true, true], r_rescale, vec![s_rescale_l, s_rescale_o]));
+
+    let (s_expterm_sub, r_expterm_sub) = pb.unbounded();
+    pb.add_child(BinaryMap::new_with_st_from_input(sub_fn, None, Some(1), r_s_expterm, r_m_next_expterm, s_expterm_sub));
+    let (s_expterm, r_expterm) = pb.unbounded();
+    pb.add_child(UnaryMap::new(exp_fn, r_expterm_sub, s_expterm));
+    let (s_expterm_l, r_expterm_l) = pb.unbounded();
+    let (s_expterm_o, r_expterm_o) = pb.unbounded();
+    pb.add_child(Broadcast::new(vec![true, true], r_expterm, vec![s_expterm_l, s_expterm_o]));
+
+    let (s_pv, r_pv) = pb.unbounded();
+    pb.add_child(BinaryMap::new_with_st_from_input(mul_fn, None, Some(0), r_expterm_o, r_v, s_pv));
+
+    // Scan B: denominator.
+    let (s_ctr_max_l, r_ctr_max_l) = pb.unbounded();
+    pb.add_child(GeneratorContext::new(move || ctr_max_stream(vec![tc]), s_ctr_max_l));
+    let (s_feedback_l, r_feedback_l) = pb.unbounded();
+    let (s_output_l, r_output_l) = pb.unbounded();
+    pb.add_child(Select::new(r_ctr_max_l, TaggedTile { tile: from_f32(0.0), st: 1, t_st: 0 }, r_trig_l, r_feedback_l, s_output_l));
+    let (s_fold_l1, r_fold_l1) = pb.unbounded();
+    pb.add_child(BinaryMap::new_with_st_from_input(mul_fn, None, Some(1), r_output_l, r_rescale_l, s_fold_l1));
+    let (s_loop_value_l, r_loop_value_l) = pb.unbounded();
+    pb.add_child(BinaryMap::new(add_fn, None, r_fold_l1, r_expterm_l, s_loop_value_l));
+    let (s_l_for_takelast, r_l_for_takelast) = pb.unbounded();
+    pb.add_child(Broadcast::new(vec![true, true], r_loop_value_l, vec![s_feedback_l, s_l_for_takelast]));
+    let (s_l_final, r_l_final) = pb.unbounded();
+    pb.add_child(TakeLast::new(r_l_for_takelast, s_l_final, 1));
+
+    // Scan C: output accumulator.
+    let (s_ctr_max_o, r_ctr_max_o) = pb.unbounded();
+    pb.add_child(GeneratorContext::new(move || ctr_max_stream(vec![tc]), s_ctr_max_o));
+    let (s_feedback_o, r_feedback_o) = pb.unbounded();
+    let (s_output_o, r_output_o) = pb.unbounded();
+    pb.add_child(Select::new(r_ctr_max_o, TaggedTile { tile: from_f32(0.0), st: 1, t_st: 0 }, r_trig_o, r_feedback_o, s_output_o));
+    let (s_fold_o1, r_fold_o1) = pb.unbounded();
+    pb.add_child(BinaryMap::new_with_st_from_input(mul_fn, None, Some(1), r_output_o, r_rescale_o, s_fold_o1));
+    let (s_loop_value_o, r_loop_value_o) = pb.unbounded();
+    pb.add_child(BinaryMap::new(add_fn, None, r_fold_o1, r_pv, s_loop_value_o));
+    let (s_o_for_takelast, r_o_for_takelast) = pb.unbounded();
+    pb.add_child(Broadcast::new(vec![true, true], r_loop_value_o, vec![s_feedback_o, s_o_for_takelast]));
+    let (s_o_final, r_o_final) = pb.unbounded();
+    pb.add_child(TakeLast::new(r_o_for_takelast, s_o_final, 1));
+
+    let (s_output, r_output) = pb.unbounded();
+    pb.add_child(BinaryMap::new_with_st_from_input(div_fn, None, Some(0), r_o_final, r_l_final, s_output));
+
+    let got = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    pb.add_child(Collector::new(r_output, got.clone()));
+
+    let initialized = pb.initialize(InitializationOptionsBuilder::default().build().unwrap()).unwrap();
+    let _ = initialized.run(RunOptions::default());
+
+    let collected = got.lock().unwrap().clone();
+    assert!(!collected.is_empty(), "cascade produced nothing");
+    match &collected[0] {
+        Message::Tile(t) => to_f32(t.tile),
+        other => panic!("expected Tile, got {other:?}"),
+    }
+}
+
+/// End-to-end masking property, through the real recurrence rather than on the
+/// predicate alone: masking a position must make the cascade produce **exactly**
+/// the answer it would give if that position did not exist.
+///
+/// The masked step is fed the composition's own output, `qkt*0 + (0-1)*BIG =
+/// -BIG`, which is what `mask = Leq(colIdx, limit)` yields for a padding slot.
+/// Its `v` is deliberately large and unlike the real values, so a leak would
+/// change the result rather than hide in rounding.
+///
+/// Walking the recurrence at that step: `m_next = max(m_prior, -BIG) = m_prior`,
+/// so `rescale = exp(0) = 1` and both accumulators carry through untouched;
+/// `exp_term = exp(-BIG - m) = 0`, so `l` gains nothing and `pv = 0 * v = 0`.
+#[test]
+fn masked_position_leaves_the_cascade_result_unchanged() {
+    let s = vec![1.0f32, 3.0, 2.0];
+    let v = vec![2.0f32, 1.0, 0.5];
+
+    let unmasked = run_fa_cascade(s.clone(), v.clone());
+
+    let mut s_masked = s.clone();
+    let mut v_masked = v.clone();
+    s_masked.push(-MASK_BIG); // what qkt*mask + (mask-1)*BIG gives for mask=0
+    v_masked.push(7.0); // would move the result a lot if it leaked
+    let masked = run_fa_cascade(s_masked, v_masked);
+
+    assert!(
+        (masked - unmasked).abs() < 1e-6,
+        "masked cascade {masked} should equal the 3-element cascade {unmasked}"
+    );
+
+    // Guard that the extra position is not inert for a trivial reason: an
+    // UNmasked 4th position with that v really does change the answer.
+    let mut s_leak = s.clone();
+    let mut v_leak = v.clone();
+    s_leak.push(2.5);
+    v_leak.push(7.0);
+    let leaked = run_fa_cascade(s_leak, v_leak);
+    assert!(
+        (leaked - unmasked).abs() > 0.1,
+        "precondition: an unmasked 4th position must change the result \
+         (got {leaked} vs {unmasked}), else this test proves nothing"
+    );
+}
