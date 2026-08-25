@@ -351,6 +351,31 @@ Correction to the earlier note here: it claimed `Counter`/`Cur_idx` (22%) had
 to stay on for pacing. It has no consumer, and its flag was already 0.
 
 ### [T9] Unrun gates
+
+**hwsim's Rust suite has ~28 pre-existing failures, plus flaky parallel ones.**
+Establish the baseline before blaming a change: `cargo test` at HEAD in the
+main tree gives **28** failures. A branch showing 29-31 is usually not a
+regression.
+
+Root cause of the flaky extras, now proven: several tests call
+`run_placement`, which writes `PackedConfigs.bsv` into a **fixed directory
+name in the CWD** (`scan_real_bsv_codegen_test/`, `scan_init_min_sentinel_test/`,
+...). Run concurrently they clobber each other, so *which* test fails varies
+run to run -- observed `scan_lowers_..._exclusive`,
+`flash_attention_line9_cascaded_...`, `df_sim_scan_loop`,
+`df_sim_scan_loop_singleton` on different runs of the same tree.
+
+Verified: `df_sim_scan_loop` and `df_sim_scan_loop_singleton` both FAIL when
+`cargo test df_sim_scan_loop` runs them concurrently, and both PASS with
+`-- --test-threads=1` or `--exact`. Use `--test-threads=1` when a result
+matters, or per-test temp dirs to fix it properly.
+
+Also: `cargo test --release` cannot build at all -- rustc ICEs in the
+third-party `symbolica` crate (`poly/gcd.rs`). Use the debug profile.
+
+Also: the placer is unseeded (see [T10]), so those fixtures churn on every
+run. Do not commit the resulting diffs; they are test output, not changes.
+
 - [ ] `elasticy/fa_runs/sweep.sh` — expect 9/9 (standalone FA vs the shared lowering changes)
 - [ ] `mkScanLoopUtilizationS4Test` / `S8Test` — thresholds 90–100%
 - [ ] 6 parallel test files don't compile — stale `tuple4` where `Tag_Data` is now `Tuple3`
