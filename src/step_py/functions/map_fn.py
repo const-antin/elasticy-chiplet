@@ -302,6 +302,37 @@ class IsEqual(MapFn):
         return MultiHot(2)  # This is basically a bool (0|1)
 
 
+class Leq(MapFn):
+    """
+    Element-wise `<=`: 1.0 where the predicate holds, else 0.0.
+
+    The mask primitive for causal and ragged-padding attention (GH #3). A mask
+    is `Leq` over index streams; everything else the mask chain needs (`Mul`,
+    `SubImmediate`, `MulImmediate`, `Add`) already exists, so this is the only
+    new op required.
+
+    Operands are positions, not data -- e.g. a key-column index against a
+    per-request length -- so the output is a 0/1 multiplier for the data path
+    rather than a value in it.
+    """
+
+    def __init__(self):
+        super().__init__()
+
+    def apply(self, input_tp: Tuple) -> Tile:
+        if len(input_tp) != 2:
+            raise ValueError("Leq requires exactly two input types.")
+
+        tile_a, tile_b = input_tp[0], input_tp[1]
+
+        if not (isinstance(tile_a, (Tile, DynTile)) and isinstance(tile_b, (Tile, DynTile))):
+            raise TypeError("Both inputs to Leq must be of type Tile | DynTile.")
+
+        # Shape follows the first operand: the mask is applied element-wise to
+        # the stream being masked.
+        return Tile(tile_dtype=tile_a.tile_dtype, shape=tile_a.shape)
+
+
 class Add(MapFn):
     """
     A function that performs element-wise addition.
