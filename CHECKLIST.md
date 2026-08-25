@@ -249,13 +249,34 @@ shift-invariant so a *wrong* max is harmless -- but an *inflated* one
 underflows every real `exp(s-m)` to zero and yields 0/0. The padding oracle
 asserts that precondition explicitly.
 
-**Ragged padding is the live bug, not the causal triangle.** With
-`query_per_kvhead=1` decode has one query row, so the triangle is nearly
-vacuous. What is wrong today is padding: KV lengths 91-4085 tokens at
-`tile_seq_len=32`, so 847 tiles x 32 = 27,104 slots hold 26,594 real tokens --
-**510 junk slots** feeding `exp` and `rowsum`. `flashattn.py` has no mask or
-padding handling at all, though the true `seq_len` is already plumbed in
-(`dynamic_combined_elasticy.py:526`).
+**Ragged padding is the live bug, not the causal triangle** -- but it is a
+bounded error, not a catastrophe. Corrected after checking the harness:
+
+- `k_cache = torch.zeros(...)` (`dynamic_combined_elasticy.py:238`) and only
+  `k_cache[i, :num_token_list[i]]` is filled with `randn`, so padding slots
+  hold **zeros**, not garbage.
+- A zero key gives score `q.0 = 0`, contributing `exp(0-m)` (~0.135 at m=2) to
+  the **denominator**, while its numerator term is `exp(-m)*V[pad] = 0` because
+  `v_cache` padding is zero too.
+- Net effect: denominator inflated, output uniformly scaled down. A few percent,
+  not a NaN. An earlier note here claimed 0/0 from huge garbage -- that is the
+  hazard in a real deployment that *reuses* cache rows (stale data), not what
+  this harness produces.
+
+Scale: `seq_len_tiled = ceil((x+1)/32)`, so a 91-token request occupies 3 tiles
+= 96 slots for 92 real entries -> 4 padding slots. Workload-wide, 847 tiles x 32
+= 27,104 slots against 26,594 real tokens.
+
+**The information needed to fix it is already plumbed in.** The builder receives
+both `seq_len=seq_len_tiled` (tile count) and `offset = x % tile_seq_len` (the
+position within the last tile) -- `dynamic_combined_elasticy.py:413-417,526-527`.
+`offset` is exactly the mask limit. It is currently consumed only for
+cache-insertion position (that is what `MaskRow` does in the static
+implementation), never for masking attention.
+
+Note the padding oracle deliberately uses a huge value rather than zero: it
+guards the inflated-max hazard, which is the failure mode once cache rows are
+reused even though this harness does not exhibit it.
 
 **Where masking can be validated — corrects GH#3.** The issue says to land a
 masked numeric test "in dfsim/rustsim". Only a *hand-built* oracle works:
