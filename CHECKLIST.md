@@ -315,22 +315,80 @@ scatters a K/V vector into a cache row. It also has no implementation anywhere
 (`MASK_ROW_BF16` is an enum value in `Configs.bsv:608`; rustsim maps it to
 `AddBf16`).
 
-**Remaining — blocked on the proto**
-1. Add `Leq` (or `Lt`) to `ElemtoElemFunc` in `func.proto`; regenerate Python
-   (`step_tl/compile_proto.sh`) and Rust (`build.rs`).
-2. Expose it as a `map_fn` and serialize it (`sim/__init__.py`).
-3. Parser arm -> `Operation::Leq`.
-4. Use it in `flashattn.py`'s cascade: build the mask from a `Counter2D` and
-   the existing `seq_len`, apply before `RowWiseMax`.
-5. Structural Bluesim drain.
+**Everything proto-free is now DONE.** Branch `feature/2d-maskrow`, 12
+commits, 14 tests, each verified load-bearing by breaking the mechanism it
+guards.
+
+| what | commit |
+|---|---|
+| `MAX_BF16`/`ROWWISE_MAX_BF16` -> `MaxBf16` | `f843762` |
+| `Counter2D` dfsim operator | `44dfd23` |
+| `Counter2D` graph node + prepack | `981daec` |
+| `Counter2D` downtiler + nodetype | `285c36f` |
+| `Lt`/`Leq` wired IR -> rustsim | `4836e3c` |
+| padding-mask oracle | `2bcb163` |
+| causal-mask oracle (lower-triangular) | `1c76e00` |
+| `Counter2D` survives downtiling | `3235206` |
+| masked position leaves cascade unchanged | `8959222` |
+| faithful 6-node chain == fused form | `2a460de` |
+| `st_from_input` pinned (st-transparency) | `a001303` |
+| Stage 3 rehearsal: chain + real cascade | `6adc35f` |
+
+**Timing fidelity is the requirement, not numerics.** Arithmetic will not be
+added to hardware. The graph must therefore contain one node per real
+operation so the cycle count reflects the true op count and dataflow -- two
+operations cost two nodes. Do **not** collapse the additive term.
+
+**The faithful mask path is 6 nodes. Only `Leq` is missing from the proto:**
+
+| # | node | proto op | exists? |
+|---|---|---|---|
+| 1 | `mask = Leq(colIdx, limit)` | `leq` | **needs adding** |
+| 2 | `Broadcast(mask, 2)` | -- | yes |
+| 3 | `prod = Mul(qkt, mask)` | `mul` | yes |
+| 4 | `inv = SubConstant(mask, 1)` | `sub_constant` | yes |
+| 5 | `pen = MulConstant(inv, BIG)` | `mul_constant` | yes |
+| 6 | `qkt' = Add(prod, pen)` | `add` | yes |
+
+Insert **before** the `Broadcast` feeding `tile_rowmax`: masking only
+`exp_term` leaves an inflated running max, which underflows every real
+`exp(s-m)` and gives 0/0.
+
+**`st_from_input` is already pinned by test** (`a001303`): the mask follows the
+counter, and every join with real data designates the **data** stream canonical
+(input 0). Getting this wrong leaks the counter's `st=2` into the closing
+position -- exactly the class of defect that cost five rounds in `a202dd1`, and
+no numeric check would catch it.
+
+**Remaining work**
+1. `func.proto`: `message Leq {}` + `Leq leq = 30;` in `ElemtoElemFunc`
+   (30 is next free; step_tl's copy goes to 29). Regenerate Python via
+   `step_tl/compile_proto.sh`, Rust via `build.rs`.
+2. An **index source** reachable from a program -- recommend adding an
+   index-generator op in the same proto change, since the marginal cost is one
+   message. (Synthesising `Counter2D` in the downtiler still needs a proto
+   field for the program to request masking; reusing the Scan's `ctr` does not
+   work -- it counts trip counts, not within-tile positions.)
+3. `map_fn.py` class + `sim/__init__.py` serialization; parser arm ->
+   `Operation::Leq`.
+4. Wire into `flashattn.py` per the table above.
+5. Gates, cheapest first: **pnr phase count** (seconds -- FA is at 4 phases; a
+   5th means a reconfiguration boundary and a step change in cycles),
+   `LEQ_BF16` present in `PackedConfigs.bsv`, then Bluesim drain and a cycle
+   comparison **with `HWSIM_PLACER_SEED` pinned** ([T10]).
 
 **Why step 1 is not routine.** `step_perf_ir` is a submodule of *both* hwsim
-and step_tl, pinned at **different** commits -- hwsim `e03e8778`, step_tl
-`7a750e2` (step_tl ahead by `BroadcastRows`/`Pow`/`Tanh` at fields 27-29). And
-hwsim's pin **no longer exists on the remote**: `git submodule update` fails
-with `upload-pack: not our ref`, so the main tree holds a local-only commit
-that cannot be re-cloned. Any proto change means committing into that local
-submodule and bumping two pointers. Budget for it deliberately.
+and step_tl, pinned at **different** commits (hwsim `e03e8778`, step_tl
+`7a750e2`), and hwsim's pin **no longer exists on the remote**
+(`upload-pack: not our ref`), so it cannot be re-cloned -- the main tree holds
+a local-only commit. Any proto change means committing into that local
+submodule and bumping two pointers. Deliberately left for a human decision.
+
+**Hardware:** `LEQ_BF16` already exists as an opcode tag
+(`Configs.bsv:589`), so a masked layer will drain structurally and give a
+faithful cycle count today. `mkALU` ignores opcodes entirely
+(`compute_binary` returns `x+y`), and that is accepted -- numerics live in the
+oracles above, timing lives in the fabric.
 
 ### [T6] Cache subsystem
 ~4,000 lines, no L2, not wired into the fabric, no tests. `Tag_KVWrite` is
