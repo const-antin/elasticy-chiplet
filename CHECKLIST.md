@@ -231,6 +231,64 @@ small-works/large-fails split.
 16-64 entries against a 16-entry `127.hex` and work fine, so `AR_Linear`
 overruns harmlessly. Full model needs 256-16,384.
 
+### [T1c] How the .hex files are generated (traced 2026-08-25)
+
+Two different mechanisms, and the distinction is the whole answer.
+
+**1. Reader hex, generated per layer.** `scripts/emit_dfsim_reader_hex.py`,
+driven by `run_flow.py -x` ("hex: refresh dfsim reader {id}.hex from .npy
+sidecars"). It writes into `example/out/<stem>/step/` and handles three reader
+kinds:
+
+| kind | source sidecar |
+|---|---|
+| `address_reader` | `LinearOffChipLoad_{id}.npy` (or random placeholders) |
+| `select_gen` | `SelectGen_{id}.npy` |
+| `metadata_gen` | `MetadataGen_{id}.npy` |
+
+Its own docstring is the key: `select_gen` and `metadata_gen` "carry
+control-flow data ... with **no safe placeholder value**, so they ALWAYS load
+the real compile-time `.npy` sidecar" and the script "exits nonzero if that
+sidecar is missing". Requires `-d` first, which writes
+`dfsim_reader_hex_plan.json`.
+
+**2. Selector hex, produced by a BSV run.** `SelectGenHelper.bsv`'s
+`mkSelectGenEncoder` *writes* selector files (`$fopen(pathForId(file), "w")`),
+and it is instantiated from
+`elasticy/test/SCU/elements/ReconfigurableIOUnitTests.bsv` -- a test harness.
+So selectors come out of running BSV, not out of the compile flow.
+
+**Current state for our layers:**
+```
+SelectGen_*.npy   sidecars: 0   (neither FA decode nor the full model)
+MetadataGen_*.npy sidecars: 3   (both)
+step/*.hex                 : 0
+dfsim_reader_hex_plan.json : absent (never ran -d)
+elasticy/1.hex 31 lines, 2.hex 32, 3.hex 64  -- TRACKED, Aug 20-21
+```
+
+So `-x` **cannot** regenerate the selectors: it would exit nonzero on the
+`select_gen` entries for want of sidecars. The `1/2/3.hex` in `elasticy/` are
+committed outputs of an earlier BSV encoder run, sized for the small layer, and
+`compile_layer_step23.py` remaps the SelectGens' `file_path_id` 90/91/92 -> 1/2/3
+so every layer reads exactly those three files.
+
+**Why that matters for the full model.** FA decode needs
+`Counter max 256, num_contexts 1`; the full model needs
+`Counter max 512/4096, num_contexts 8`. Same three selector files for both. A
+*missing* selector `$fatal`s (`SelectGenHelper.bsv:133`), but a *short or
+wrong-shaped* one is silent -- and `c385771` ("Restore 3.hex: ac7f121 clobbered
+the SelectGen selector with a half-width copy") is direct precedent for that
+failure mode.
+
+**Two ways forward, both untried:**
+1. Produce `SelectGen_*.npy` sidecars at compile time so `-d -x` can emit
+   per-layer selectors, then copy them next to the binary. Needs finding why the
+   sidecars are absent -- likely because the SelectGens are created by the Scan
+   lowering rather than by the program, so nothing emits a sidecar for them.
+2. Drive `mkSelectGenEncoder` from a harness at the full model's shape, as
+   whoever produced the Aug-20 files did, and commit the result.
+
 ### [T2] Is Scan interleaving actually faster? — unmeasured
 
 **FA vs naive is not apples-to-apples — do not put the raw ratio on a slide
