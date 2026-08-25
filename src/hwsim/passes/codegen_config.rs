@@ -1080,7 +1080,7 @@ pub fn collect_pmu_cfg_for_group(
             } else {
                 token_repeat
             };
-            let storage_limit = b.storage_limit.unwrap_or(5);
+            let mut storage_limit = b.storage_limit.unwrap_or(5);
             // accum_rank: forward the IR value UNCHANGED.
             //
             // This used to emit `ar - 1`, on the reasoning that dfsim's
@@ -1125,6 +1125,24 @@ pub fn collect_pmu_cfg_for_group(
                     }
                     _ => None,
                 };
+
+            // A parallel Bufferize must hold an entire m-group's rows open at
+            // once, or a `chunk_col` pass exhausts storage before it
+            // completes and later matrices in the stream are silently
+            // dropped. `res/validate_program.py` enforces
+            // `storage_limit >= heads_per_mgroup`, where that is
+            // `rows_per_mgroup` for Linear_To_Blocked and `n` otherwise --
+            // mirrored here so the compiler stops emitting configs its own
+            // validator rejects. The default of 5 happens to satisfy small
+            // parallel factors and silently fails larger ones.
+            if let Some(p) = &parallel {
+                let heads_per_mgroup =
+                    if p.is_l2b { p.rows_per_mgroup as u32 } else { p.n as u32 };
+                if storage_limit < heads_per_mgroup {
+                    storage_limit = heads_per_mgroup;
+                }
+            }
+
 
             eprintln!("Group {} Bufferize node {}: data_in={:?}->port {}, data_out={:?}->port {}, token_in={:?}->port {}, token_out={:?}->port {}, evict_priority={}, storage_limit={}, accum_rank={:?}, repeat_count={} (token_repeat_static={}), accum_reduces_t_st={}, token_promotes_t_st={}, parallel={:?}",
                 sid, id, b.get_inputs()[0], di, b.get_outputs()[1], do_, b.get_inputs()[1], ti, b.get_outputs()[0], to, ep, storage_limit, accum_rank, repeat_count, token_repeat, b.accum_reduces_t_st_level, b.token_promotes_t_st_level, parallel);
