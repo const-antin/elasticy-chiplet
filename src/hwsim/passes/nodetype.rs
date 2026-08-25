@@ -365,6 +365,39 @@ mod tests {
         assert_eq!(*result.downcast_ref::<NodeType>().unwrap(), NodeType::Meta);
     }
 
+    /// The comparison path a causal/padding mask rides on (GH #3), end to end
+    /// through the two links that were missing: IR Operation -> opcode string
+    /// -> rustsim Opcode, plus the element-wise semantics rustsim gives it.
+    ///
+    /// Before this was wired, Lt/Leq fell through to "UNKNOWN_OP" and then to
+    /// string_to_opcode's catch-all, silently becoming AddBf16 -- a mask would
+    /// have computed an addition.
+    #[test]
+    fn lt_and_leq_reach_rustsim_as_comparisons_not_add() {
+        use crate::hwsim::elasticy::configs::{compute_binary, Opcode};
+        use crate::hwsim::elasticy::fabric_builder::string_to_opcode;
+        use crate::hwsim::elasticy::types::Tile;
+        use crate::hwsim::graph::function::{BaseOp, Operation, ValueType};
+        use crate::hwsim::passes::codegen_config::opcode_tok;
+
+        let v = |i| BaseOp::Variable(i, ValueType::Float);
+        assert_eq!(opcode_tok(&Operation::Lt(v(0), v(1))), "LT_BF16");
+        assert_eq!(opcode_tok(&Operation::Leq(v(0), v(1))), "LEQ_BF16");
+        assert_eq!(string_to_opcode("LT_BF16"), Opcode::LtBf16);
+        assert_eq!(string_to_opcode("LEQ_BF16"), Opcode::LeqBf16);
+
+        // Element-wise semantics: a mask is 1 where the predicate holds.
+        let t = |x: i64| Tile { vals: [x; crate::hwsim::elasticy::params::TILE_SIZE_SQUARE] };
+        assert_eq!(compute_binary(&t(3), &t(5), Opcode::LtBf16).vals[0], 1, "3 < 5");
+        assert_eq!(compute_binary(&t(5), &t(3), Opcode::LtBf16).vals[0], 0, "5 < 3 is false");
+        assert_eq!(compute_binary(&t(5), &t(5), Opcode::LeqBf16).vals[0], 1, "5 <= 5");
+        assert_eq!(compute_binary(&t(6), &t(5), Opcode::LeqBf16).vals[0], 0, "6 <= 5 is false");
+
+        // The regression this guards: an unmapped tag becomes Add, so a
+        // comparison that fell through would return a+b instead of 0/1.
+        assert_eq!(compute_binary(&t(3), &t(5), Opcode::AddBf16).vals[0], 8);
+    }
+
     #[test]
     fn counter_2d_is_meta() {
         let node = nodes::Counter2D::new(None, ChannelID::new(), ChannelID::new(), 3, 4);

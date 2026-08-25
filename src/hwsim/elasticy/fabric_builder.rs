@@ -134,6 +134,11 @@ pub fn string_to_opcode(tok: &str) -> Opcode {
         // ROWWISE_SUM_BF16 -> AddBf16 convention: the ALU op is the reduction's
         // combiner.
         "MAX_BF16" => Opcode::MaxBf16,
+        // compute_binary already implements both element-wise:
+        //   LtBf16  => map2(|a,b| (a <  b) as i64)
+        //   LeqBf16 => map2(|a,b| (a <= b) as i64)
+        "LT_BF16" => Opcode::LtBf16,
+        "LEQ_BF16" => Opcode::LeqBf16,
         "ROWWISE_MAX_BF16" => Opcode::MaxBf16,
         // Anything else still degrades to Add so structural runs keep working,
         // but say so -- this arm silently produced additions for MAX_BF16 and
