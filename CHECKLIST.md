@@ -169,7 +169,27 @@ belongs on the barrier's input path**, not the gate -- specifically why
 - `phase6d` spinning on partial responses -- line 3106 decrements correctly.
 - `logicalTileStop` / `t_st` -- both flags False on the stalled units.
 
-### [T1b] Prime suspect: the SelectGen selector .hex files are stale artifacts
+### [T1b] RETRACTED: the selector .hex files are NOT the problem
+
+**RETRACTION (2026-08-25).** The decisive check: both layers' SelectGens carry
+the **same** `tensor_shape` -- `[32, 1, 1]` -- so the committed `1/2/3.hex`
+(31/32/64 lines) are as correct for the full model as for the FA decode layer
+that works. Stale selectors are **not** the deadlock cause. The reasoning below
+(different `num_contexts`/`Counter max` implying different selector data) looked
+sound but the emitted shapes say otherwise.
+
+Also corrected: the `SelectGen_*.npy` sidecars **do** get written --
+`sim/__init__.py:1268` does `np.save` exactly as MetadataGen does. They land in
+`./step_tl/` (`SelectGen_2.npy`, `SelectGen_34.npy`, `SelectGen_124.npy`)
+because the path is **relative**, so they go to whatever CWD the compile ran
+from rather than into `example/out/<stem>/step/` where `run_flow -x` looks. That
+is a real flow bug worth fixing on its own, but it is not this deadlock.
+
+What still stands from the investigation below: the barrier is **starved, not
+blocked** (`STATE_PROBE` `lbuf_ne=0` against the feeders' `1`), it stops at cycle
+703 after exactly 25 tiles, and its producer is IO sid 0 at (3,9) which never
+finishes with all FIFOs empty despite an `out_shape` implying 256 tiles. **That
+producer is where tomorrow should start.**
 
 Found by mining existing logs (no rebuild). The chain runs **upstream** of every
 buffer hypothesis previously chased:
