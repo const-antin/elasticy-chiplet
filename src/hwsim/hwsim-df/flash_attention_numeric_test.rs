@@ -969,3 +969,65 @@ fn padding_mask_excludes_garbage_from_both_max_and_denominator() {
     );
     assert_eq!(unmasked_denom, 1.0, "unmasked denominator is just the garbage term");
 }
+
+/// The 2D case the GH #3 comment asks for: "a node with a 2D counter so we can
+/// causal-mask logical tiles". Same `Counter2D` and same `Leq`, but with
+/// `rows > 1` the predicate `col <= row` becomes the causal triangle rather
+/// than the 1D padding cut.
+///
+/// This is why the two index streams have to come from **one** node: the
+/// predicate is evaluated per position, so `row` and `col` must be aligned
+/// element-for-element. Two independent `Counter`s on a shared trigger would
+/// not guarantee that.
+#[test]
+fn causal_mask_from_counter_2d_is_lower_triangular() {
+    const N: usize = 3;
+
+    let mut pb = ProgramBuilder::default();
+    let (s_row, r_row) = pb.unbounded();
+    let (s_col, r_col) = pb.unbounded();
+    let (s_mask, r_mask) = pb.unbounded();
+
+    pb.add_child(Counter2D::new(N, N, s_row, s_col));
+    // mask[r,c] = 1 iff c <= r. Operand order is (pos, limit) = (col, row).
+    pb.add_child(BinaryMap::new_with_st_from_input(leq_mask_fn, None, Some(1), r_col, r_row, s_mask));
+
+    let got = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    pb.add_child(Collector::new(r_mask, got.clone()));
+
+    let initialized = pb.initialize(InitializationOptionsBuilder::default().build().unwrap()).unwrap();
+    let _ = initialized.run(RunOptions::default());
+
+    let vals: Vec<f32> = got
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|m| match m {
+            Message::Tile(t) => Some(to_f32(t.tile)),
+            _ => None,
+        })
+        .collect();
+
+    assert_eq!(vals.len(), N * N, "one mask value per position, got {vals:?}");
+
+    // Row-major, so index = r*N + c.
+    let mut expected = Vec::new();
+    for r in 0..N {
+        for c in 0..N {
+            expected.push(if c <= r { 1.0f32 } else { 0.0 });
+        }
+    }
+    assert_eq!(
+        vals, expected,
+        "expected a lower-triangular mask (keep c <= r), got {vals:?}"
+    );
+
+    // Spell out the property rather than trusting the vector compare: no
+    // position may attend to a strictly future key.
+    for r in 0..N {
+        for c in 0..N {
+            let keep = vals[r * N + c] == 1.0;
+            assert_eq!(keep, c <= r, "position ({r},{c}) keep={keep}");
+        }
+    }
+}
