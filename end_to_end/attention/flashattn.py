@@ -609,8 +609,105 @@ def _online_softmax_tail(
         graph=step_graph, input=ctr_per_head, num_consumers=3, group_id=group_id_attn
     )
 
-    qkt_bc = Broadcast(
+    # ---- ragged-padding mask (GH #3) ----
+    # Decode processes KV in `tileN` chunks against ragged request lengths, so
+    # the last tile of each request is partly padding: 847 tiles x 32 = 27,104
+    # slots for 26,594 real tokens across this workload, i.e. ~510 junk slots
+    # whose scores otherwise reach `exp` and `rowsum` and inflate the
+    # denominator. The mask has to reach `qkt` BEFORE `RowWiseMax`, not just
+    # `exp_term`: masking only the latter leaves an inflated running max, and
+    # `exp(s - m)` then underflows every real term to zero (0/0).
+    #
+    #   mask = <predicate>
+    #   qkt' = qkt*mask + (mask - 1)*BIG
+    #
+    # One node per real operation, never fused, so the cycle count reflects the
+    # true op count (hwsim's `decomposed_mask_chain_matches_the_fused_form`
+    # pins the decomposition against the fused algebra).
+    #
+    # LIMITATION -- the predicate is currently inert (all-ones), so this masks
+    # nothing and leaves numerics exactly as before. A correct predicate is
+    #   valid(n, c) = (n*tileN + c) < total_tokens
+    # which needs the per-KV-step index `n` over the ragged `DynN` axis. No
+    # BSV-supported operator provides one: `Counter.max` is static while tile
+    # counts are per-request ragged, `RepeatRef` gives a value that is constant
+    # across steps, and `FlatmapCounter`/`Counter2D` have no BSV tag
+    # (`Tag_FlatMapCounter` and `Tag_Counter2D` are both absent from
+    # `Configs.bsv`). Supplying `n` means either a third `Scan` output exposing
+    # its loop counter, or BSV support for one of those two -- see CHECKLIST
+    # [T5]. Applying the per-request `offset` uniformly instead would be worse
+    # than inert: it would mask *valid* columns in every earlier tile.
+    #
+    # The structure is what a real mask needs, so this timing is representative
+    # and swapping the predicate later does not change it. `Leq` is already
+    # plumbed end to end (proto f30 -> parser -> LEQ_BF16 -> Opcode::LeqBf16)
+    # for when `n` exists.
+    MASK_BIG = 1.0e30
+    qkt_src_bc = Broadcast(
         graph=step_graph, input=qkt, num_consumers=2, group_id=group_id_attn
+    )
+    # Derived from `qkt` so the mask tile is [query_per_kvhead, tileN] and
+    # aligned with it by construction -- no metadata plumbing to get the shape
+    # wrong, and it is exactly where a `Leq` against a limit would sit.
+    mask_zero = UnaryMap(
+        graph=step_graph,
+        input=(qkt_src_bc, 0),
+        fn=map_fn.MulImmediate(0.0),
+        write_back_mu=False,
+        compute_bw=compute_bw["intra_tile_rowsum"],
+        group_id=group_id_attn,
+    )
+    mask = UnaryMap(
+        graph=step_graph,
+        input=mask_zero,
+        fn=map_fn.AddImmediate(1.0),
+        write_back_mu=False,
+        compute_bw=compute_bw["intra_tile_rowsum"],
+        group_id=group_id_attn,
+    )
+    mask_bc = Broadcast(
+        graph=step_graph, input=mask, num_consumers=2, group_id=group_id_attn
+    )
+    # qkt * mask
+    masked_prod = BinaryMap(
+        graph=step_graph,
+        in1=(qkt_src_bc, 1),
+        in2=(mask_bc, 0),
+        fn=map_fn.Mul(),
+        write_back_mu=False,
+        compute_bw=compute_bw["intra_tile_rowsum"],
+        group_id=group_id_attn,
+    )
+    # (mask - 1) * BIG  -- drives a masked score below any real one, so it
+    # cannot win the running max.
+    mask_inv = UnaryMap(
+        graph=step_graph,
+        input=(mask_bc, 1),
+        fn=map_fn.SubImmediate(1.0),
+        write_back_mu=False,
+        compute_bw=compute_bw["intra_tile_rowsum"],
+        group_id=group_id_attn,
+    )
+    mask_penalty = UnaryMap(
+        graph=step_graph,
+        input=mask_inv,
+        fn=map_fn.MulImmediate(MASK_BIG),
+        write_back_mu=False,
+        compute_bw=compute_bw["intra_tile_rowsum"],
+        group_id=group_id_attn,
+    )
+    qkt_masked = BinaryMap(
+        graph=step_graph,
+        in1=masked_prod,
+        in2=mask_penalty,
+        fn=map_fn.Add(),
+        write_back_mu=False,
+        compute_bw=compute_bw["intra_tile_rowsum"],
+        group_id=group_id_attn,
+    )
+
+    qkt_bc = Broadcast(
+        graph=step_graph, input=qkt_masked, num_consumers=2, group_id=group_id_attn
     )
 
     # ---- running row max ----
