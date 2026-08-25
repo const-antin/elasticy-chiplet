@@ -714,9 +714,19 @@ module mkBSV_PMU#(
             if (rg_stall_dbg_ctr == fromInteger(oom_stall_cycles + 500)
                 && !rg_stall_dbg_done) begin
                 rg_stall_dbg_done <= True;
-                $display("[%0t] PMU[%0d,%0d] STALLED %0d cyc: no_space=%0d rank=%0d served=%0d stored_on=%0d oc_w=%0d oc_r=%0d spilled=%0d hosted=%0d sets_free=%0d oc_free=%0d vp_free=%0d",
+                $display("[%0t] PMU[%0d,%0d] STALLED %0d cyc: no_space=%0d rank=%0d rel_on_et=%0d in_flight=%0d has_next_free=%0d oc_alloc=%0d served=%0d stored_on=%0d oc_w=%0d oc_r=%0d spilled=%0d hosted=%0d sets_free=%0d oc_free=%0d vp_free=%0d",
                          $time, px, py, oom_stall_cycles + 500,
                          no_space, rg_rank,
+                         // rel_on_et: a release-on-end-token (pipeline-blocking)
+                         // buffer serves nothing until its input ends, so
+                         // served=0 is its expected steady state -- not a stall.
+                         // Labelled rather than suppressed so it stays visible.
+                         rg_release_on_et, rg_space_req_in_flight,
+                         isValid(rg_next_free),
+                         // oc_alloc distinguishes "off-chip never attempted"
+                         // from "attempted but nothing written yet"; oc_w alone
+                         // cannot tell those apart.
+                         cnt_oc_sets_allocated,
                          cnt_tiles_loaded, cnt_tiles_stored_onchip,
                          cnt_offchip_tiles_written, cnt_offchip_tiles_read,
                          cnt_tiles_sent_neighbor, cnt_tiles_recv_neighbor,

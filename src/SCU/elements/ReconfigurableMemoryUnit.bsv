@@ -75,6 +75,7 @@ module mkMemoryUnit#(
     // lose a same-cycle decrement -- whenever both rules fired in one cycle,
     // silently corrupting the storage-limit count.)
     Reg#(Int#(32)) rank_count_r <- mkConfigReg(0);
+    Reg#(Bool) rg_dbg_gate_reported <- mkReg(False);
     PulseWire pw_rank_inc   <- mkPulseWire;
     PulseWire pw_rank_reset <- mkPulseWire;
     // Storage-limit credit refund, in units of rows-freed rather than a flat
@@ -222,6 +223,16 @@ module mkMemoryUnit#(
                 pmu.token_in.datain(input_fifos[i].first);
             end else if (is_for_tile_in && rank_count_r <= unpack(zeroExtend(pack(storage_limit)))) begin
                 pmu.data_in.datain(input_fifos[i].first);
+            end else if (is_for_tile_in) begin
+                // DIAGNOSTIC: a tile is waiting but the storage_limit gate
+                // refused it. One-shot per unit, so it says whether this gate
+                // is what stops a release-on-end-token barrier from accepting.
+                if (!rg_dbg_gate_reported) begin
+                    rg_dbg_gate_reported <= True;
+                    $display("[%0t] RMU_GATE_BLOCK sid=%0d pid=%0d rank=%0d storage_limit=%0d rank_count=%0d",
+                             $time, fromMaybe(?, my_id).sid.id, fromMaybe(?, my_id).pid,
+                             rank, storage_limit, rank_count_r);
+                end
             end else if (is_for_tile_end) begin
                 // Never storage-limit-gated: a standalone end token carries
                 // no tile data, so it can't itself overflow storage_limit.
