@@ -3921,6 +3921,93 @@ impl Node for Counter {
     }
 }
 
+/// Emits the `(i, j)` index pair of a `rows x cols` grid on two separate
+/// output streams, row-major (`j` fastest). The graph-level counterpart of
+/// `hwsim_df::operators::Counter2D`.
+///
+/// `Counter` can only say *where in a stream* a tile is. Causal masking needs
+/// **both** logical coordinates of a score tile at once, so a predicate
+/// `j <= i` can be evaluated per element (GH #3: "This needs a node with a 2D
+/// counter so we can causal-mask logical tiles").
+///
+/// The coordinates are **logical**-tile coordinates. A logical tile spans
+/// several hardware tiles and the predicate compares positions in logical
+/// space, so this is one node rather than two independent `Counter`s sharing
+/// a trigger -- the two indices must stay aligned position-for-position, and
+/// only a single node can guarantee that.
+///
+/// `row_output` and `col_output` are **not** interchangeable, hence two named
+/// ports rather than a `Vec` as `Broadcast` uses.
+///
+/// Stop tokens follow the usual "levels closing here" convention: `st == 1`
+/// closes a row (`j == cols-1`), `st == 2` also closes the grid. Both streams
+/// carry identical `st`, so either can be followed for structure.
+#[derive(Debug, Clone)]
+pub struct Counter2D {
+    /// Optional trigger. `None` is a pure source (one sweep, then end);
+    /// `Some` restarts a sweep per trigger tile, as `Counter` does.
+    pub input: Option<EdgeID>,
+    pub row_output: EdgeID,
+    pub col_output: EdgeID,
+    pub rows: usize,
+    pub cols: usize,
+    pub id: usize,
+    pub meta: NodeMeta,
+    pub tile_size: Option<[SymTileDim; 2]>,
+}
+
+impl Counter2D {
+    pub fn new(input: Option<EdgeID>, row_output: EdgeID, col_output: EdgeID, rows: usize, cols: usize) -> Self {
+        assert!(rows > 0 && cols > 0, "Counter2D: rows and cols must be at least 1");
+        Self { input, row_output, col_output, rows, cols, id: next_id(), meta: NodeMeta::default(), tile_size: None }
+    }
+
+    pub fn new_with_tile_size(
+        input: Option<EdgeID>, row_output: EdgeID, col_output: EdgeID, rows: usize, cols: usize,
+        tile_size: [SymTileDim; 2],
+    ) -> Self {
+        assert!(rows > 0 && cols > 0, "Counter2D: rows and cols must be at least 1");
+        Self { input, row_output, col_output, rows, cols, id: next_id(), meta: NodeMeta::default(), tile_size: Some(tile_size) }
+    }
+
+    /// Total positions in one sweep. The matching `Counter`'s `max` for a
+    /// flattened equivalent, kept as a method so callers cannot disagree.
+    pub fn total(&self) -> usize {
+        self.rows * self.cols
+    }
+}
+
+impl Node for Counter2D {
+    impl_default_functions!(visit_counter_2d);
+    fn get_inputs(&self) -> Vec<EdgeID> {
+        self.input.into_iter().collect()
+    }
+    fn get_outputs(&self) -> Vec<EdgeID> {
+        vec![self.row_output, self.col_output]
+    }
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
+        if let Some(ref mut inp) = self.input {
+            if *inp == old_source { *inp = new_sources[0]; return true; }
+        }
+        false
+    }
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
+        // Checked independently: a rewrite naming one port must not disturb
+        // the other, and the two can legitimately hold the same EdgeID only
+        // if some pass fused them, which nothing does today.
+        if self.row_output == old_target {
+            return rewrite_port!(self.row_output, old_target, new_targets);
+        }
+        if self.col_output == old_target {
+            return rewrite_port!(self.col_output, old_target, new_targets);
+        }
+        false
+    }
+    fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
+        self.tile_size.clone()
+    }
+}
+
 /// Emits a single chosen constant tile, then `End`. The natural complement
 /// to `Counter`'s own trivial "emit one tile then End" source mode (see
 /// `select_trigger` in `Downtiler::visit_scan`), for when the ONE emitted

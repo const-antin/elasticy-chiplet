@@ -32,6 +32,7 @@ pub trait NodeVisitor {
         visit_expand_ref  => ExpandRef,
         visit_flatmap     => FlatMap,
         visit_counter     => Counter,
+        visit_counter_2d  => Counter2D,
         visit_literal     => Literal,
         visit_printer     => Printer,
         visit_flatmap_counter => FlatmapCounter,

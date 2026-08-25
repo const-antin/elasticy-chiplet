@@ -156,6 +156,12 @@ impl NodeVisitor for NodeTypeVisitor {
         Box::new(NodeType::Meta)
     }
 
+    /// Same as `Counter`: a metadata source, not compute or IO. Two output
+    /// ports do not change that -- both carry index streams.
+    fn visit_counter_2d(&mut self, _node: &nodes::Counter2D) -> Box<dyn Any> {
+        Box::new(NodeType::Meta)
+    }
+
     fn visit_literal(&mut self, _node: &nodes::Literal) -> Box<dyn Any> {
         // A source with no inputs, packed/placed the same way as
         // `AddressReader` (its real BSV lowering is `mkAR_Const`, a sibling
@@ -357,6 +363,74 @@ mod tests {
         let node = nodes::FilterLastTile::new(ChannelID::new(), ChannelID::new());
         let result = NodeTypeVisitor {}.visit_filter_last_tile(&node);
         assert_eq!(*result.downcast_ref::<NodeType>().unwrap(), NodeType::Meta);
+    }
+
+    /// The comparison path a causal/padding mask rides on (GH #3), end to end
+    /// through the two links that were missing: IR Operation -> opcode string
+    /// -> rustsim Opcode, plus the element-wise semantics rustsim gives it.
+    ///
+    /// Before this was wired, Lt/Leq fell through to "UNKNOWN_OP" and then to
+    /// string_to_opcode's catch-all, silently becoming AddBf16 -- a mask would
+    /// have computed an addition.
+    #[test]
+    fn lt_and_leq_reach_rustsim_as_comparisons_not_add() {
+        use crate::hwsim::elasticy::configs::{compute_binary, Opcode};
+        use crate::hwsim::elasticy::fabric_builder::string_to_opcode;
+        use crate::hwsim::elasticy::types::Tile;
+        use crate::hwsim::graph::function::{BaseOp, Operation, ValueType};
+        use crate::hwsim::passes::codegen_config::opcode_tok;
+
+        let v = |i| BaseOp::Variable(i, ValueType::Float);
+        assert_eq!(opcode_tok(&Operation::Lt(v(0), v(1))), "LT_BF16");
+        assert_eq!(opcode_tok(&Operation::Leq(v(0), v(1))), "LEQ_BF16");
+        assert_eq!(string_to_opcode("LT_BF16"), Opcode::LtBf16);
+        assert_eq!(string_to_opcode("LEQ_BF16"), Opcode::LeqBf16);
+
+        // Element-wise semantics: a mask is 1 where the predicate holds.
+        let t = |x: i64| Tile { vals: [x; crate::hwsim::elasticy::params::TILE_SIZE_SQUARE] };
+        assert_eq!(compute_binary(&t(3), &t(5), Opcode::LtBf16).vals[0], 1, "3 < 5");
+        assert_eq!(compute_binary(&t(5), &t(3), Opcode::LtBf16).vals[0], 0, "5 < 3 is false");
+        assert_eq!(compute_binary(&t(5), &t(5), Opcode::LeqBf16).vals[0], 1, "5 <= 5");
+        assert_eq!(compute_binary(&t(6), &t(5), Opcode::LeqBf16).vals[0], 0, "6 <= 5 is false");
+
+        // The regression this guards: an unmapped tag becomes Add, so a
+        // comparison that fell through would return a+b instead of 0/1.
+        assert_eq!(compute_binary(&t(3), &t(5), Opcode::AddBf16).vals[0], 8);
+    }
+
+    #[test]
+    fn counter_2d_is_meta() {
+        let node = nodes::Counter2D::new(None, ChannelID::new(), ChannelID::new(), 3, 4);
+        let result = NodeTypeVisitor {}.visit_counter_2d(&node);
+        assert_eq!(*result.downcast_ref::<NodeType>().unwrap(), NodeType::Meta);
+    }
+
+    /// The invariant `Downtiler`'s `wire_copy` depends on: it walks
+    /// `get_outputs()` in order and calls `rewrite_target` once per port, so
+    /// rewriting one port must leave the other alone. If these were a `Vec`
+    /// (as `Broadcast` uses) this would be handled by `rewrite_vec!`; with two
+    /// named ports it is hand-written and therefore worth pinning.
+    #[test]
+    fn counter_2d_rewrites_row_and_col_ports_independently() {
+        use crate::hwsim::graph::nodes::Node;
+        let (row, col) = (ChannelID::new(), ChannelID::new());
+        let (new_row, new_col) = (ChannelID::new(), ChannelID::new());
+        let mut node = nodes::Counter2D::new(None, row, col, 2, 2);
+        assert_eq!(node.get_outputs(), vec![row, col], "output order is [row, col]");
+
+        assert!(node.rewrite_target(row, vec![new_row]));
+        assert_eq!(
+            node.get_outputs(),
+            vec![new_row, col],
+            "rewriting row must not touch col"
+        );
+
+        assert!(node.rewrite_target(col, vec![new_col]));
+        assert_eq!(node.get_outputs(), vec![new_row, new_col]);
+
+        // An unrelated channel must not match either port.
+        assert!(!node.rewrite_target(ChannelID::new(), vec![ChannelID::new()]));
+        assert_eq!(node.get_outputs(), vec![new_row, new_col]);
     }
 
     #[test]

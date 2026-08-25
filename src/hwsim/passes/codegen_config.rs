@@ -893,6 +893,15 @@ pub fn opcode_tok(op: &crate::hwsim::graph::function::Operation) -> &'static str
         // above -- no ALU dispatch implementation yet (`ALU.bsv`'s
         // `compute_binary` ignores `opc` entirely regardless of tag).
         Max(..) => "MAX_BF16",
+        // Comparison opcodes. Both tags already exist in Configs.bsv (LT_BF16,
+        // LEQ_BF16) and in rustsim's Opcode (LtBf16, LeqBf16, both with real
+        // element-wise implementations in configs.rs::compute_binary), but
+        // nothing mapped Operation::Lt/Leq to them, so they reached
+        // string_to_opcode as "UNKNOWN_OP" and silently became AddBf16.
+        // A causal or padding mask is exactly this comparison over the
+        // Counter2D index streams (GH #3), so the path has to be real.
+        Lt(..) => "LT_BF16",
+        Leq(..) => "LEQ_BF16",
         IsEqual(..) => "ISEQUAL_BF16",
         MatmulT(..) => "MATMUL_T_BF16",
         MaskRow(..) => "MASK_ROW_BF16",
