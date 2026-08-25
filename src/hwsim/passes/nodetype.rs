@@ -156,6 +156,12 @@ impl NodeVisitor for NodeTypeVisitor {
         Box::new(NodeType::Meta)
     }
 
+    /// Same as `Counter`: a metadata source, not compute or IO. Two output
+    /// ports do not change that -- both carry index streams.
+    fn visit_counter_2d(&mut self, _node: &nodes::Counter2D) -> Box<dyn Any> {
+        Box::new(NodeType::Meta)
+    }
+
     fn visit_literal(&mut self, _node: &nodes::Literal) -> Box<dyn Any> {
         // A source with no inputs, packed/placed the same way as
         // `AddressReader` (its real BSV lowering is `mkAR_Const`, a sibling
@@ -357,6 +363,41 @@ mod tests {
         let node = nodes::FilterLastTile::new(ChannelID::new(), ChannelID::new());
         let result = NodeTypeVisitor {}.visit_filter_last_tile(&node);
         assert_eq!(*result.downcast_ref::<NodeType>().unwrap(), NodeType::Meta);
+    }
+
+    #[test]
+    fn counter_2d_is_meta() {
+        let node = nodes::Counter2D::new(None, ChannelID::new(), ChannelID::new(), 3, 4);
+        let result = NodeTypeVisitor {}.visit_counter_2d(&node);
+        assert_eq!(*result.downcast_ref::<NodeType>().unwrap(), NodeType::Meta);
+    }
+
+    /// The invariant `Downtiler`'s `wire_copy` depends on: it walks
+    /// `get_outputs()` in order and calls `rewrite_target` once per port, so
+    /// rewriting one port must leave the other alone. If these were a `Vec`
+    /// (as `Broadcast` uses) this would be handled by `rewrite_vec!`; with two
+    /// named ports it is hand-written and therefore worth pinning.
+    #[test]
+    fn counter_2d_rewrites_row_and_col_ports_independently() {
+        use crate::hwsim::graph::nodes::Node;
+        let (row, col) = (ChannelID::new(), ChannelID::new());
+        let (new_row, new_col) = (ChannelID::new(), ChannelID::new());
+        let mut node = nodes::Counter2D::new(None, row, col, 2, 2);
+        assert_eq!(node.get_outputs(), vec![row, col], "output order is [row, col]");
+
+        assert!(node.rewrite_target(row, vec![new_row]));
+        assert_eq!(
+            node.get_outputs(),
+            vec![new_row, col],
+            "rewriting row must not touch col"
+        );
+
+        assert!(node.rewrite_target(col, vec![new_col]));
+        assert_eq!(node.get_outputs(), vec![new_row, new_col]);
+
+        // An unrelated channel must not match either port.
+        assert!(!node.rewrite_target(ChannelID::new(), vec![ChannelID::new()]));
+        assert_eq!(node.get_outputs(), vec![new_row, new_col]);
     }
 
     #[test]

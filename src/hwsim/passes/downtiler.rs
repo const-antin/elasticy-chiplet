@@ -2645,6 +2645,30 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         Box::new(result)
     }
 
+    /// Pass-through/retile, in the shape of `visit_broadcast` rather than
+    /// `visit_counter`: the emitted values are logical-tile *indices*, which
+    /// are scalars, so there is no tile geometry to recompute and `[1,1]` is
+    /// the right default (matching what a mask consumer's index port expects).
+    ///
+    /// Both ports are rewired by `ctx.wire_copy`, which walks `get_outputs()`
+    /// in order -- `[row_output, col_output]` -- and calls `rewrite_target`
+    /// once per port. `Counter2D::rewrite_target` checks the two
+    /// independently, so a rewrite naming one cannot disturb the other.
+    fn visit_counter_2d(&mut self, node: &nodes::Counter2D) -> Box<dyn std::any::Any> {
+        assert!(
+            self.get_node_par_factor(node) == 1,
+            "Counter2D does not support parallelization yet"
+        );
+        let ts = node
+            .get_tile_size()
+            .unwrap_or([SymTileDim::Static(1), SymTileDim::Static(1)]);
+        let (ctx, mut result) = self.begin_visit(node, ts);
+        let mut copy = node.clone();
+        ctx.wire_copy(&mut copy, 0);
+        result.push(Box::new(copy) as Box<dyn Node>);
+        Box::new(result)
+    }
+
     fn visit_scan(&mut self, node: &nodes::Scan) -> Box<dyn std::any::Any> {
         assert!(
             self.get_node_par_factor(node) == 1,
