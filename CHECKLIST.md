@@ -87,66 +87,72 @@ multi-invocation (256) **and** fed by real reader-generated `t_st`.
 
 ## Open
 
-### [T1] Full model deadlock — diagnosed; fix under test
+### [T1] Full model deadlock — localized to one barrier refusing input
 
-`DEADLOCK DETECTED at cycle 21243`. Diagnostics (now reachable, and labelling
-blocking buffers) give:
+`DEADLOCK DETECTED at cycle 21243`. **No end token is ever received anywhere**
+(verified not a logging artifact: `Reconfiguring input handshake`, from the same
+`DEBUG_HANDSHAKEINPUT` macro, appears 76 times in the same log). Working layers
+receive their first end token at cycle **~680**; the full model ran 30x past
+that with zero. Most of the fabric goes idle at cycle **641**; real interconnect
+traffic stops at **16,248**.
 
+**The blocking unit: `PMU[1,7]` = sid 83, a release-on-end-token barrier.**
+It ingested 25 tiles across **5 sets** and stopped, with **123 of 128 sets
+free** and no space request outstanding (`in_flight=0`, `has_next_free=1`).
+Its three feeders each released exactly **24** tiles, it consumed them, then
+quit accepting. Since the fabric is **push**-driven (tokens feed back into the
+PMU and it pushes data out until backpressure stops it -- consumers do not
+request), a barrier that stops accepting backs up everything upstream.
+
+Config of a barrier (all 9 identical in shape):
 ```
-PMU[1,7] rank=15 rel_on_et=1 in_flight=0 has_next_free=1 oc_alloc=0 served=0  stored_on=25   sets_free=123
-PMU[0,0] rank=2  rel_on_et=0 in_flight=0 has_next_free=1 oc_alloc=0 served=24 stored_on=1024 sets_free=0
-PMU[3,7] rank=2  rel_on_et=0 in_flight=0 has_next_free=1 oc_alloc=0 served=24 stored_on=1024 sets_free=0
-PMU[0,3] rank=2  rel_on_et=0 in_flight=1 has_next_free=0 oc_alloc=0 served=24 stored_on=1024 sets_free=0
-```
-
-**Established:**
-1. **`oc_alloc=0` fabric-wide** -- off-chip is never *attempted*. Not a capacity
-   shortage: 512 of 512 pages free, untouched.
-2. **`PMU[1,7]` is not a stall.** `rel_on_et=1` confirms the intended
-   release-on-end-token (pipeline-blocking) buffer, whose designed steady state
-   is `served=0`. It was a red herring in the earlier pass; the label now says so.
-3. **`PMU[0,0]`/`PMU[3,7]` are blocked on RELEASE, not allocation** --
-   `in_flight=0` and `has_next_free=1` mean they are not waiting on space and
-   do have somewhere to put the next tile, yet `served` is frozen at 24.
-4. **`PMU[0,3]` is genuinely wedged** -- `in_flight=1` with `has_next_free=0`:
-   a space round outstanding for 3,500+ cycles and nowhere to store.
-
-**Mechanism.** A circular dependency around the blocking barrier: `PMU[0,3]`
-waits for space; the units that could grant it are full and not releasing; they
-cannot release because their consumer sits behind the rank=maxBound barrier,
-which by design holds everything until its input stream *ends*; that stream
-cannot end while `PMU[0,3]` is stuck. Off-chip would break the cycle, but
-`phase6_alloc` only reaches it when no neighbour can be asked or all refuse --
-and a wedged requester's round never concludes:
-
-```
-local set available  -> ON-CHIP
-else BFS_DEPTH > 0   -> SPACE_REQ to neighbours, then WAIT
-                        (off-chip only if num_sent == 0)
-else                 -> OFF-CHIP
+id: StreamID{ id:83, compute_type: ComputeType_PMU }   placement: (3,8)
+rank: 15                evict_priority: Valid 15      storage_limit: 5
+data_input_idx: 1       data_output_idx: 1
+token_input_idx: 0      token_output_idx: 0       <- token self-loop to itself
+repeat_cfg: { count: 0, rank: 15, promotes: False }
 ```
 
-Same reason the fatal OOM report stays silent: `no_space` requires
-`oc_freelist.is_empty()`, which is false.
+**Feeder group structure is exact.** The three rank=2 feeders each store 5,119
+tiles with `st>=2` at positions **1023, 2047, 3071, 4095** -- a close every
+**1024 tiles**, exactly local capacity (128 sets x 8 frames). Their st
+distribution is `{0: 5080, 1: 35, 2: 4}`.
 
-**Fix under test (uncommitted experiment in `BSV_PMU.bsv`, backup at
-`$SP/BSV_PMU.bsv.preexp`):** when local sets are exhausted and off-chip pages
-exist, allocate off-chip instead of asking neighbours and waiting. Compile-
-checked (`mkPMUParB2L_32x32_n32` 1024/1024 PASSED); full-model run in flight.
+**`storage_limit` default is a hardcoded 5** (`codegen_config.rs:1083`,
+`b.storage_limit.unwrap_or(5)`), taken by **41 of 47** Bufferizes. Since
+`storage_limit` is "max concurrent streams terminated at this rank", a uniform
+5 is a guess, and the full model has 16 heads. Suspicious on its own merits.
+The striking coincidence is the barrier stopping at exactly **5 sets** with
+`storage_limit = 5`.
 
-- If it drains: the cycle is confirmed and the escape hatch is the fix, though
-  the *shipping* version should be smarter than always-prefer-off-chip
-  (neighbours are cheaper) -- e.g. fall back to off-chip after a space round has
-  been in flight N cycles, preserving locality in the common case.
-- If it still deadlocks: the barrier's buffering demand exceeds even
-  on-chip + off-chip, and the fix belongs at the graph level (do not place a
-  pipeline-blocking barrier where its upstream working set cannot fit).
+There is exactly **one** `storage_limit` gate, `ReconfigurableMemoryUnit.bsv:223`:
+`is_for_tile_in && rank_count_r <= storage_limit`. It *should* not fire for a
+barrier: `rank_count_r` only increments on `st >= rank` (line ~254) and
+`rank == 15` while max observed `st` is 2 -- so the counter never rises. Two
+open possibilities, and a run is in flight to decide:
+1. The gate does fire -> a `rel_on_et` barrier must be **exempt** from
+   `storage_limit`, because no stream terminates at rank 15 so the credit can
+   never be refunded.
+2. It does not fire -> the barrier is blocked by an implicit guard on the input
+   path and the 5-sets match is coincidence.
 
-**Ruled out this session:** `rank=15` as a bug (intentional sentinel, correctly
-detected), `logicalTileStop`/`t_st` (both flags False on the stalled units),
-`storage_limit`, "space requests go unanswered" (`msgRspNo` exists, just
-unlogged), and `phase6d` spinning on partial responses (line 3106 decrements
-correctly).
+Instrumentation added (`RMU_GATE_BLOCK`, one-shot per unit) prints `rank`,
+`storage_limit`, `rank_count` when a tile is waiting and the gate refuses it.
+
+**Ruled out, each by evidence:**
+- `rank=15` as a bug -- intentional release-on-end-token sentinel
+  (`isReleaseOnEndTokenRank(r) = (r == maxBound)`, `Configs.bsv:809`), correctly
+  detected (`rel_on_et=1`), with its own test `PMUReleaseOnEndTokenTest.bsv`.
+- **Capacity / allocation / off-chip.** An experiment preferring off-chip once
+  local sets were exhausted did allocate (`oc_alloc=150`, `oc_w=1198`) and still
+  deadlocked, with 362 of 512 off-chip sets free and `in_flight=0` everywhere.
+  **Reverted** -- it is bad policy (neighbours must come first) and it was a
+  probe, not a fix.
+- Space protocol -- the responder has an unconditional `else -> msgRspNo`, so
+  every request is answered; and after the experiment nobody was waiting.
+- Same-port token self-loops -- normal; the *working* FA layer has 15 of them.
+- `phase6d` spinning on partial responses -- line 3106 decrements correctly.
+- `logicalTileStop` / `t_st` -- both flags False on the stalled units.
 
 ### [T2] Is Scan interleaving actually faster? — unmeasured
 
@@ -541,6 +547,24 @@ silently run stale hardware. With a `Bits`-derived config struct that shows up a
 a bogus `DEADLOCK` around cycle 6k. Verify by checking that
 `build/bluesim/src_System_ModernHeteroSystem_mkModernHeteroSystemTest/Configs.bo`
 is newer than the `.bsv` you edited.
+
+## Config-only changes need NO fabric rebuild
+
+`mkInstructionEncoder` writes `instructions.hex`; the system's
+`mkInstructionDecoder` loads it back (`src/Misc/SerDesInstruction.bsv:36`).
+Proven empirically: the FA layer's 155,893-cycle run came from a binary built
+for naive, via `make b_sim`. So to change a config value and re-measure:
+
+```
+# edit PackedConfigs.bsv directly (NOT via pnr -- pnr re-places, see [T10])
+python3 scripts/compile_layer_step23.py <PackedConfigs.bsv>
+make lightning TOPFILE=<PackedConfigs.bsv> TOPMODULE=mkPackedConfigsSmoke  # writes instructions.hex
+make b_sim TOPFILE=src/System/ModernHeteroSystem.bsv TOPMODULE=mkModernHeteroSystemTest
+```
+
+Minutes instead of ~40, and the placement is unchanged so the cycle comparison
+is valid. Only BSV edits (fabric/operator sources) need `make lightning` on the
+system.
 
 ## Analysis recipes
 
