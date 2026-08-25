@@ -87,83 +87,66 @@ multi-invocation (256) **and** fed by real reader-generated `t_st`.
 
 ## Open
 
-### [T1] Full model deadlock — rank=15 is INTENTIONAL; suspicion moved to off-chip spill
+### [T1] Full model deadlock — diagnosed; fix under test
 
-**Correction (2026-08-24, second pass).** An earlier version of this entry
-called `rank: 15` the root cause. That was wrong.
-
-`rank == maxBound` is the **deliberate sentinel for release-on-end-token
-("pipeline-blocking") mode**, used at folding boundaries so everything before
-the buffer fully executes before the folded layer runs:
-
-```bsv
-// Configs.bsv:809
-function Bool isReleaseOnEndTokenRank(StopToken r) = (r == maxBound);
-// BSV_PMU.bsv:3980  (also CachePMU.bsv:1193)
-if (new_rank matches tagged Valid .rr &&& isReleaseOnEndTokenRank(rr))
-    rg_release_on_et <= True;
-```
-
-`StopToken = UInt#(4)` so `maxBound = 15`. The 9 rank-15 Bufferizes are
-therefore recognised correctly and put into blocking mode -- there is a
-dedicated test, `test/PMUReleaseOnEndTokenTest.bsv`. Nothing needs an `st=15`
-to arrive, so "max st is 2" is **not** a contradiction.
-
-**Consequence: the new STALLED dump false-positives on these nodes.** A
-release-on-end-token buffer serves nothing until its input ends, so `served=0`
-and a "not draining for 3500 cycles" report are the *expected* steady state,
-not a symptom. `PMU[1,7]` appearing to "stall first at cycle 643" was an
-artifact of never having served anything. **Fix the diagnostic**: skip or label
-buffers with `rg_release_on_et`, otherwise every future run reports them.
-
-**What is still genuinely anomalous:** on-chip exhausted while off-chip is
-completely unallocated.
+`DEADLOCK DETECTED at cycle 21243`. Diagnostics (now reachable, and labelling
+blocking buffers) give:
 
 ```
-PMU[0,0] rank=2 served=24 stored_on=1024 spilled=2198 sets_free=0 oc_free=512 oc_w=0
-PMU[3,7] rank=2 served=24 stored_on=1024 spilled=279  sets_free=0 oc_free=512 oc_w=0
-PMU[0,3] rank=2 served=24 stored_on=1024 spilled=1104 sets_free=0 oc_free=512 oc_w=0
+PMU[1,7] rank=15 rel_on_et=1 in_flight=0 has_next_free=1 oc_alloc=0 served=0  stored_on=25   sets_free=123
+PMU[0,0] rank=2  rel_on_et=0 in_flight=0 has_next_free=1 oc_alloc=0 served=24 stored_on=1024 sets_free=0
+PMU[3,7] rank=2  rel_on_et=0 in_flight=0 has_next_free=1 oc_alloc=0 served=24 stored_on=1024 sets_free=0
+PMU[0,3] rank=2  rel_on_et=0 in_flight=1 has_next_free=0 oc_alloc=0 served=24 stored_on=1024 sets_free=0
 ```
 
-`stored_on=1024` = 128 sets x 8 tiles, i.e. locally full; `oc_free=512` of 512,
-i.e. **zero off-chip sets ever allocated**. These are blocked on *release*, not
-allocation -- `PMU[3,7]` was still receiving space ACCEPTs at cycle 16234, long
-after its dump at 5796, while `served` stayed frozen at 24.
+**Established:**
+1. **`oc_alloc=0` fabric-wide** -- off-chip is never *attempted*. Not a capacity
+   shortage: 512 of 512 pages free, untouched.
+2. **`PMU[1,7]` is not a stall.** `rel_on_et=1` confirms the intended
+   release-on-end-token (pipeline-blocking) buffer, whose designed steady state
+   is `served=0`. It was a red herring in the earlier pass; the label now says so.
+3. **`PMU[0,0]`/`PMU[3,7]` are blocked on RELEASE, not allocation** --
+   `in_flight=0` and `has_next_free=1` mean they are not waiting on space and
+   do have somewhere to put the next tile, yet `served` is frozen at 24.
+4. **`PMU[0,3]` is genuinely wedged** -- `in_flight=1` with `has_next_free=0`:
+   a space round outstanding for 3,500+ cycles and nowhere to store.
 
-**Allocation order (`BSV_PMU.bsv` `phase6_alloc`, ~3120-3168):**
+**Mechanism.** A circular dependency around the blocking barrier: `PMU[0,3]`
+waits for space; the units that could grant it are full and not releasing; they
+cannot release because their consumer sits behind the rank=maxBound barrier,
+which by design holds everything until its input stream *ends*; that stream
+cannot end while `PMU[0,3]` is stuck. Off-chip would break the cycle, but
+`phase6_alloc` only reaches it when no neighbour can be asked or all refuse --
+and a wedged requester's round never concludes:
+
 ```
-local freelist has a set  -> ON-CHIP
-else if BFS_DEPTH > 0:
-    SPACE_REQ to every available neighbour
-    if num_sent > 0       -> rg_space_req_in_flight = True, WAIT
-    else if have_vp       -> OFF-CHIP
-else if have_vp           -> OFF-CHIP
+local set available  -> ON-CHIP
+else BFS_DEPTH > 0   -> SPACE_REQ to neighbours, then WAIT
+                        (off-chip only if num_sent == 0)
+else                 -> OFF-CHIP
 ```
-plus one more off-chip path in `phase6d_handle_space_rsp` when
-`!accepted_any`. So off-chip is only reached when no neighbour can be *asked*
-or all of them refuse. With 7,810 ACCEPTs in this run, it never was. That is
-also why the fatal OOM report stayed silent: `no_space` requires
-`oc_freelist.is_empty()`.
 
-**Leading hypothesis now:** a pipeline-blocking buffer must hold an entire
-folded layer's input. If that exceeds aggregate on-chip capacity, the fabric
-must spill off-chip -- but the design prefers neighbours, and with 36 PMUs some
-neighbour almost always accepts, so the fabric fills before off-chip is tried.
-This run also shows 2,320 **new** `SPACE_REQ: anti-thrash block` refusals
-(absent from the earlier run), i.e. it was thrashing.
+Same reason the fatal OOM report stays silent: `no_space` requires
+`oc_freelist.is_empty()`, which is false.
 
-**Next steps, in order:**
-1. Fix the STALLED dump to exclude `rg_release_on_et` buffers so the signal is
-   readable.
-2. Instrument `cnt_oc_sets_allocated` (distinct from `cnt_offchip_tiles_written`)
-   in the dump -- confirm off-chip allocation is never even *attempted*.
-3. Test whether preferring off-chip once `sets_free == 0` locally (instead of
-   only after a failed neighbour round) drains the layer.
+**Fix under test (uncommitted experiment in `BSV_PMU.bsv`, backup at
+`$SP/BSV_PMU.bsv.preexp`):** when local sets are exhausted and off-chip pages
+exist, allocate off-chip instead of asking neighbours and waiting. Compile-
+checked (`mkPMUParB2L_32x32_n32` 1024/1024 PASSED); full-model run in flight.
 
-**Retracted along the way:** "`SPACE_RSP: REJECT` = 0 means requests go
-unanswered" -- a refusal path exists (`msgRspNo`, sent when `isBusyStoring()`),
-it is simply not logged, so the 20,135 REQ vs 7,810 ACCEPT gap is unlogged
-refusals.
+- If it drains: the cycle is confirmed and the escape hatch is the fix, though
+  the *shipping* version should be smarter than always-prefer-off-chip
+  (neighbours are cheaper) -- e.g. fall back to off-chip after a space round has
+  been in flight N cycles, preserving locality in the common case.
+- If it still deadlocks: the barrier's buffering demand exceeds even
+  on-chip + off-chip, and the fix belongs at the graph level (do not place a
+  pipeline-blocking barrier where its upstream working set cannot fit).
+
+**Ruled out this session:** `rank=15` as a bug (intentional sentinel, correctly
+detected), `logicalTileStop`/`t_st` (both flags False on the stalled units),
+`storage_limit`, "space requests go unanswered" (`msgRspNo` exists, just
+unlogged), and `phase6d` spinning on partial responses (line 3106 decrements
+correctly).
 
 ### [T2] Is Scan interleaving actually faster? — unmeasured
 
