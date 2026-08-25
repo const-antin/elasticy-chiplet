@@ -1199,3 +1199,115 @@ fn masked_position_leaves_the_cascade_result_unchanged() {
          (got {leaked} vs {unmasked}), else this test proves nothing"
     );
 }
+
+// --- Faithful node decomposition of the mask application -------------------
+// The fused `mask_apply_fn` above is convenient for checking the algebra, but
+// the real graph must contain one node per real operation so the cycle count
+// reflects the true op count and dataflow. These are the per-node functions of
+// that chain, each corresponding to a proto op that already exists:
+//
+//   mask = Leq(colIdx, limit)      <- the only new proto op needed
+//   Broadcast(mask, 2)
+//   prod = Mul(qkt, mask)          <- mul
+//   inv  = SubConstant(mask, 1)    <- sub_constant
+//   pen  = MulConstant(inv, BIG)   <- mul_constant
+//   qkt' = Add(prod, pen)          <- add
+fn sub_one_fn(a: Tile) -> Tile { from_f32(to_f32(a) - 1.0) }
+fn mul_big_fn(a: Tile) -> Tile { from_f32(to_f32(a) * MASK_BIG) }
+
+/// The decomposed chain must be numerically identical to the fused form, or the
+/// oracle above and the graph the compiler builds would be testing different
+/// things.
+///
+/// Six nodes, matching what the fabric will actually place -- the point is
+/// timing fidelity: two operations must cost two nodes, not one.
+#[test]
+fn decomposed_mask_chain_matches_the_fused_form() {
+    let scores = [1.0f32, 2.0, 0.5, 8.0e29];
+    let limit = 2u128;
+
+    let mut pb = ProgramBuilder::default();
+    let (s_row, r_row) = pb.unbounded();
+    let (s_col, r_col) = pb.unbounded();
+    let (s_lim, r_lim) = pb.unbounded();
+    let (s_score, r_score) = pb.unbounded();
+    let (s_mask, r_mask) = pb.unbounded();
+    let (s_mask_a, r_mask_a) = pb.unbounded();
+    let (s_mask_b, r_mask_b) = pb.unbounded();
+    let (s_prod, r_prod) = pb.unbounded();
+    let (s_inv, r_inv) = pb.unbounded();
+    let (s_pen, r_pen) = pb.unbounded();
+    let (s_out, r_out) = pb.unbounded();
+
+    pb.add_child(Counter2D::new(1, scores.len(), s_row, s_col));
+    let sink = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    pb.add_child(Collector::new(r_row, sink.clone()));
+
+    pb.add_child(GeneratorContext::new(
+        move || {
+            Box::new(
+                (0..4)
+                    .map(move |_| Message::Tile(TaggedTile { tile: Tile { data: limit }, st: 0, t_st: 0 }))
+                    .chain(std::iter::once(Message::End)),
+            ) as Box<dyn Iterator<Item = Message>>
+        },
+        s_lim,
+    ));
+    pb.add_child(GeneratorContext::new(
+        move || data_then_end(scores.iter().map(|v| tile_f32(*v)).collect()),
+        s_score,
+    ));
+
+    // 1. mask = Leq(col, limit)
+    pb.add_child(BinaryMap::new_with_st_from_input(leq_mask_fn, None, Some(1), r_col, r_lim, s_mask));
+    // 2. mask fans out to the product and the penalty term
+    pb.add_child(Broadcast::new(vec![true, true], r_mask, vec![s_mask_a, s_mask_b]));
+    // 3. prod = qkt * mask
+    pb.add_child(BinaryMap::new_with_st_from_input(mul_fn, None, Some(0), r_score, r_mask_a, s_prod));
+    // 4. inv = mask - 1
+    pb.add_child(UnaryMap::new(sub_one_fn, r_mask_b, s_inv));
+    // 5. pen = inv * BIG
+    pb.add_child(UnaryMap::new(mul_big_fn, r_inv, s_pen));
+    // 6. qkt' = prod + pen
+    pb.add_child(BinaryMap::new_with_st_from_input(add_fn, None, Some(0), r_prod, r_pen, s_out));
+
+    let got = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    pb.add_child(Collector::new(r_out, got.clone()));
+
+    let initialized = pb.initialize(InitializationOptionsBuilder::default().build().unwrap()).unwrap();
+    let _ = initialized.run(RunOptions::default());
+
+    let vals: Vec<f32> = got
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|m| match m {
+            Message::Tile(t) => Some(to_f32(t.tile)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(vals.len(), 4, "one masked score per slot, got {vals:?}");
+
+    // Identical to the fused form, element for element.
+    let fused: Vec<f32> = scores
+        .iter()
+        .enumerate()
+        .map(|(i, &s)| {
+            let m = if (i as u128) <= limit { 1.0f32 } else { 0.0 };
+            s * m + (m - 1.0) * MASK_BIG
+        })
+        .collect();
+    for i in 0..4 {
+        assert!(
+            (vals[i] - fused[i]).abs() <= (fused[i].abs() * 1e-6).max(1e-6),
+            "slot {i}: decomposed {} vs fused {}",
+            vals[i], fused[i]
+        );
+    }
+
+    // And still has the properties masking needs.
+    for i in 0..3 {
+        assert_eq!(vals[i], scores[i], "real slot {i} unchanged");
+    }
+    assert!(vals[3] < -1.0e29, "padding slot driven to ~-BIG, got {}", vals[3]);
+}
