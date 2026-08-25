@@ -50,7 +50,7 @@ use dam::{
 use crate::hwsim::hwsim_df::{
     data::{Message, TaggedTile, Tile},
     operators::{
-        BinaryMap, Broadcast, RepeatStatic, Select, TakeLast, UnaryMap,
+        BinaryMap, Broadcast, Counter2D, RepeatStatic, Select, TakeLast, UnaryMap,
     },
 };
 
@@ -840,4 +840,132 @@ fn take_last_reduces_per_invocation_when_the_loop_adds_its_logical_level() {
 fn scan_loop_supplies_its_own_logical_level_so_take_last_reduces() {
     let n = take_last_payloads(true, false, 2);
     assert_eq!(n, 3, "expected one tile per invocation (3), got {n}");
+}
+
+// ===========================================================================
+// Padding / causal masking (GH #3)
+// ===========================================================================
+
+/// Index streams carry **raw integers** (`Counter`/`Counter2D` emit
+/// `Tile { data: i as u128 }`), while the data path is f32-bit-encoded. A mask
+/// therefore sits exactly on that boundary: it compares raw-int positions and
+/// produces an f32 0/1 multiplier for the data path. Same split the `ctr_max`
+/// helper above notes -- metadata is not f32-encoded.
+fn leq_mask_fn(pos: Tile, limit: Tile) -> Tile {
+    from_f32(if pos.data <= limit.data { 1.0 } else { 0.0 })
+}
+
+/// `qkt' = qkt*mask + (mask - 1)*BIG`, the composition that pushes a masked
+/// score below the running max instead of letting it dominate. Built from
+/// ops that already exist in the proto (`mul`, `sub`, `mul_constant`), so no
+/// new mask-generator operator is required.
+const MASK_BIG: f32 = 1e30;
+fn mask_apply_fn(score: Tile, mask: Tile) -> Tile {
+    let m = to_f32(mask);
+    from_f32(to_f32(score) * m + (m - 1.0) * MASK_BIG)
+}
+
+/// A ragged request's last KV tile is only partly real: with `tile_seq_len=32`
+/// a 91-token request occupies 3 tiles = 96 slots, so 5 carry garbage. Across
+/// the decode workload that is 847*32 - 26,594 = 510 junk slots feeding `exp`
+/// and `rowsum`.
+///
+/// This pins the two properties a padding mask must have, using the real
+/// `Counter2D` and `BinaryMap` operators rather than re-deriving the algebra:
+///
+/// 1. Masked positions contribute **exactly zero** to the denominator.
+/// 2. A masked position holding huge garbage does **not** inflate the running
+///    max. That is the part that matters: softmax is shift-invariant, so a
+///    merely-wrong max is harmless, but an inflated one underflows every real
+///    `exp(s-m)` to zero and yields 0/0.
+#[test]
+fn padding_mask_excludes_garbage_from_both_max_and_denominator() {
+    // 4 key slots, 3 real (L=3) and one padding slot holding garbage.
+    let scores = [1.0f32, 2.0, 0.5, 8.0e29];
+    let limit = 2u128; // keep positions <= L-1 = 2
+
+    let mut pb = ProgramBuilder::default();
+    let (s_row, r_row) = pb.unbounded();
+    let (s_col, r_col) = pb.unbounded();
+    let (s_lim, r_lim) = pb.unbounded();
+    let (s_score, r_score) = pb.unbounded();
+    let (s_mask, r_mask) = pb.unbounded();
+    let (s_masked, r_masked) = pb.unbounded();
+
+    // Counter2D supplies the logical position. rows=1 because decode has
+    // query_per_kvhead=1, so `r` is always 0 and the predicate reduces to the
+    // 1D padding case; the same operator gives the 2D causal triangle when
+    // rows > 1.
+    pb.add_child(Counter2D::new(1, scores.len(), s_row, s_col));
+    // Drain the unused row stream so the operator can finish.
+    let sink = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    pb.add_child(Collector::new(r_row, sink.clone()));
+
+    pb.add_child(GeneratorContext::new(
+        move || {
+            Box::new(
+                (0..4)
+                    .map(move |_| Message::Tile(TaggedTile { tile: Tile { data: limit }, st: 0, t_st: 0 }))
+                    .chain(std::iter::once(Message::End)),
+            ) as Box<dyn Iterator<Item = Message>>
+        },
+        s_lim,
+    ));
+    pb.add_child(GeneratorContext::new(
+        move || data_then_end(scores.iter().map(|v| tile_f32(*v)).collect()),
+        s_score,
+    ));
+
+    // mask = Leq(col_idx, limit); masked = qkt*mask + (mask-1)*BIG
+    pb.add_child(BinaryMap::new_with_st_from_input(leq_mask_fn, None, Some(1), r_col, r_lim, s_mask));
+    pb.add_child(BinaryMap::new_with_st_from_input(mask_apply_fn, None, Some(0), r_score, r_mask, s_masked));
+
+    let got = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    pb.add_child(Collector::new(r_masked, got.clone()));
+
+    let initialized = pb.initialize(InitializationOptionsBuilder::default().build().unwrap()).unwrap();
+    let _ = initialized.run(RunOptions::default());
+
+    let vals: Vec<f32> = got
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|m| match m {
+            Message::Tile(t) => Some(to_f32(t.tile)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(vals.len(), 4, "expected one masked score per slot, got {vals:?}");
+
+    // Real slots pass through untouched.
+    for i in 0..3 {
+        assert_eq!(vals[i], scores[i], "real slot {i} must be unchanged");
+    }
+    // The padding slot is driven far below any real score.
+    assert!(vals[3] < -1.0e29, "padding slot should be ~-BIG, got {}", vals[3]);
+
+    // Property 2: the max is now a real score, not the garbage.
+    let m = vals.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+    assert_eq!(m, 2.0, "running max must come from the real scores");
+
+    // Property 1: the padding slot contributes exactly zero to the denominator.
+    let terms: Vec<f32> = vals.iter().map(|v| (v - m).exp()).collect();
+    assert_eq!(terms[3], 0.0, "masked slot must contribute 0, got {}", terms[3]);
+    let denom: f32 = terms.iter().sum();
+    let expected: f32 = scores[..3].iter().map(|s| (s - 2.0f32).exp()).sum();
+    assert!(
+        (denom - expected).abs() < 1e-6,
+        "denominator {denom} should equal the sum over real slots only ({expected})"
+    );
+
+    // Without the mask the garbage would dominate and destroy the row: every
+    // real term underflows and the result is 0/0.
+    let unmasked_m = scores.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+    let unmasked_denom: f32 = scores.iter().map(|s| (s - unmasked_m).exp()).sum();
+    assert_eq!(
+        scores[..3].iter().map(|s| (s - unmasked_m).exp()).sum::<f32>(),
+        0.0,
+        "precondition: unmasked garbage underflows every real term"
+    );
+    assert_eq!(unmasked_denom, 1.0, "unmasked denominator is just the garbage term");
 }
