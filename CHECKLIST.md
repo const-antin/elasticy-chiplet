@@ -85,64 +85,60 @@ multi-invocation (256) **and** fed by real reader-generated `t_st`.
 
 ## Open
 
-### [T1] Full model deadlock — ROOT CAUSE: a blocking barrier gates a multiply that also consumes a live stream
+### [T1] Full model deadlock — ORIGIN: the SelectGens stall in the first ~300 cycles
 
-**Found by ordering the stuck streams by first occurrence** (`get_stuck.py`),
-which is what finally pointed upstream of every unit previously investigated:
+Found by building a **per-source emission timeline** from the interconnect trace
+(coord -> sid via the config's `placement`). This sees what stuck-message
+analysis cannot: a unit that stops *producing* leaves no stuck messages.
 
 ```
-masked, seeded (deadlock 22,771)      unmasked, unseeded (deadlock 21,243)
-CC 297   CU  sid 10 pid 1  <- FIRST   CC 276   CU  sid 11 pid 1  <- FIRST
-CC 665   PMU sid 38 pid 1             CC 661   PMU sid 38 pid 1
-CC 3279+ MMU sid 0/1/2                CC 2258+ MMU sid 0/1/2
-CC 11947+ PMU sid 9/13/11             CC 8911+ PMU sid 11/9/13
+                       emitted   last CC      file   shape
+FA DECODE (works)      34/68/68  25.5k-33.4k  1,2,3  [32,1,1]
+FULL MODEL (fails)      1/ 2/ 6  224/243/298  1,2,3  [32,1,1]
 ```
 
-Same chain both runs (the leading CU renumbers 11 -> 10 only because the mask
-added nodes). **The barrier and the three rank=2 feeders I spent the most time on
-are 40x downstream of the origin.**
+The three `SelectGen` units emit **1, 2 and 6 values and stop within 300
+cycles**, against 34/68/68 running to 25-33k in the layer that works. Same
+`file_path_id`, same `tensor_shape`, same targets
+(`sid6->PMU0`, `sid7->PMU1/2`, `sid8->PMU3/4`). They stop *before* every other
+event, including the CU sid 10 block at CC 297. **Not file exhaustion** -- files
+1/2/3 hold 31/32/64 lines and only 1/2/6 were consumed.
 
-**The structure at the origin:**
-```
-IO sid 4  (Tag_AR_Linear, live stream) --> CU sid 10 (MUL_BF16) pid 1
-PMU sid 85 (Tag_Bufferize, rank: 15)   --> CU sid 10 (MUL_BF16) pid 0
-```
-`sid 85` is a **release-on-end-token barrier** (`rank == maxBound`, one of nine:
-sids 83-91). It releases *nothing* until its whole input stream ends. So the
-multiply can never obtain operand 0, therefore never consumes operand 1, and the
-reader's stream backs up at **cycle 297 -- the earliest event in the run.**
+**The one structural difference is the head_dim fold.** On `PMU sid 1`, a direct
+SelectGen consumer:
 
-**Mechanism: resource-ordering deadlock, not a graph cycle.** The barrier's input
-comes from `CU sid 8`, whose backward cone (PMU 20, CU 29, CU 5, PMU 17 rank=2,
-CU 4 Accum, PMU 14 rank=3) does not loop back to the reader within 5 hops. What
-deadlocks is resources: the live stream fills buffers and interconnect while
-parked at the multiply, and what it holds prevents the barrier's own input from
-completing. Hence zero end tokens anywhere, and `served` frozen at exactly 24/25
-regardless of placement.
+| | FA decode (works) | full model |
+|---|---|---|
+| Bufferize `repeat_cfg` | `count: 8, rank: 2, promotes: True` | `count: 16, rank: 2, promotes: True` |
+| extra meta units | none | **`RepeatStatic num_repeats: 8`** + **`Flatten rank: 1`** |
 
-**Why it is a construction issue, not a hardware bug.** A pipeline-blocking
-barrier is meant to guarantee "everything before me finishes before the folded
-layer runs". That guarantee inverts into a deadlock when the barrier's *consumer*
-also needs a **concurrent** streaming operand: the consumer cannot drain the
-stream until the barrier releases, and the parked stream starves the barrier.
-Pairing `rank == maxBound` with a `BinaryMap` that has a live second operand is
-the anti-pattern.
+`count` is correct in both (it is `num_kv_heads`: 8 and 16). The extra 8-way
+`RepeatStatic` + `Flatten` is `head_dim / hardware_tile = 128/16 = 8`.
+`SmallerQwen1_5b`'s `head_dim=16` fits one hardware tile so needs no fold and
+gets a plain metadata path; full `Qwen1_5b`'s `head_dim=128` spans 8 tiles, so
+the folding inserts that repeat+flatten **on the metadata stream feeding the
+Selects**. Total repetition 16 x 8 = 128 per request, consistent with
+`Counter max: 4096` (512 invocations x 8).
 
-**Directions to try (in order):**
-1. **Do not pair them.** Either the multiply's streaming operand also passes
-   through a barrier (so both sides are gated together), or `sid 85` should not
-   be a barrier at that position.
-2. **Give the parked stream somewhere to go** so it cannot hold the resources the
-   barrier needs -- a Bufferize on the `IO sid 4 -> CU sid 10` edge sized for the
-   stream.
-3. Confirm the resource being exhausted. `IC_NO_CREDIT` logging is now enabled
-   (`VCInterconnect.bsv`; the method body used to be empty, so credit exhaustion
-   was invisible in every log to date). A run with it is in flight.
+**So this is a folding problem, and it is on the control path, not the data
+path.** The layer that works never exercises a multi-tile head_dim, so the
+`RepeatStatic`+`Flatten` metadata folding has no working reference.
 
-**Everything previously eliminated stands** (rank=15 as a bug, storage_limit,
-capacity/off-chip, space protocol, same-port token loops, phase6d accounting,
-selector .hex files, cross-phase feeding, placement) -- all were downstream
-symptoms of this.
+**Next steps:**
+1. Check whether the metadata fold is *correct*: does each `Select` receive
+   exactly one `ctr`/selector per invocation once repeated 128x, or is the
+   repeat double-counting (16 heads x 8 tiles) where the Select expects 16?
+2. `WideHeadQwen1_5b` (`head_dim=128, num_heads=1`) isolates this -- it was
+   already known to deadlock, which now looks like the same head_dim fold rather
+   than a degenerate `num_heads=1`.
+3. The `Tag_Flatten rank: 1` on that path collapses a dimension; confirm it is
+   collapsing the fold axis and not a real one.
+
+**Everything else previously suspected was downstream of this** and is
+eliminated: the rank=15 barrier (the working layer has the identical
+barrier->CU10 pairing with the same live co-operand), storage_limit,
+capacity/off-chip, the space protocol, selector .hex contents, cross-phase
+feeding, and placement.
 
 ### [T1b] RETRACTED: the selector .hex files are NOT the problem
 
