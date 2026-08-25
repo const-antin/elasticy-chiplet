@@ -117,3 +117,28 @@ class SmallerQwen1_5b(BaseModelConfig):
         1408
         // 11  # https://huggingface.co/Qwen/Qwen1.5-MoE-A2.7B/blob/main/config.json
     )
+
+@dataclass
+class WideHeadQwen1_5b(BaseModelConfig):
+    """Isolates Scan parallelization: `head_dim=128` so the FlashAttention
+    output accumulator's state is [1, 128] = 8 hardware tiles, giving the O
+    `Scan` `num_contexts: 8` instead of `SmallerQwen1_5b`'s 1.
+
+    Everything else is held at SmallerQwen1_5b's values, and `num_heads` is
+    dropped to 1 so `hidden_dim == num_heads * head_dim` still holds at 128.
+    That matters: the full `Qwen1_5b` (num_kv_heads=16, hidden_dim=2048)
+    drives the QKV/MoE Bufferize parallel factors to n=16 and n=32, and the
+    fabric only supports `parallel_n` 1..8 -- it fails program validation
+    before bsc is even invoked. SmallerQwen1_5b already sits at n=8.
+    """
+
+    hidden_dim: int = 128
+    head_dim: int = 128
+    num_heads: int = 1
+    num_kv_heads: int = 1
+    query_per_kvhead: int = 1
+
+    n_routed_experts: int = 60
+    n_activated_experts: int = 4
+    dim: int = 128
+    moe_inter_dim: int = 1408 // 11

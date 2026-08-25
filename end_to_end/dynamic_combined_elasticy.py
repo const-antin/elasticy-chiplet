@@ -137,7 +137,8 @@ def get_attention_memory_metric(
 
 
 def run_dynamic_layer(
-    model_name: str, scale_seq=1, is_small=False, online_softmax=False, tile_seq_len=32
+    model_name: str, scale_seq=1, is_small=False, online_softmax=False, tile_seq_len=32,
+    model_config_override=None,
 ) -> tuple[MultiDiGraph, ResultDict]:
     """`online_softmax` selects the attention tail: False keeps the single-shot
     softmax this layer has always used, True swaps in the FlashAttention
@@ -179,7 +180,7 @@ def run_dynamic_layer(
     elif model_name == "qwen":
         model_config = SmallerQwen30B() if is_small else Qwen30B()
     elif model_name == "qwen1_5b":
-        model_config = SmallerQwen1_5b() if is_small else Qwen1_5b()
+        model_config = model_config_override or (SmallerQwen1_5b() if is_small else Qwen1_5b())
 
     result_dict["model_name"] = str(model_config.__class__.__name__)
 
