@@ -683,7 +683,10 @@ def _online_softmax_tail(
     mask_inv = UnaryMap(
         graph=step_graph,
         input=(mask_bc, 1),
-        fn=map_fn.SubImmediate(1.0),
+        # AddImmediate(-1), not SubImmediate(1): the hwsim parser supports
+        # MulConstant and AddConstant as unary ops but not SubConstant
+        # (simple_step_perf_parser.rs:519 panics on it). Same arithmetic.
+        fn=map_fn.AddImmediate(-1.0),
         write_back_mu=False,
         compute_bw=compute_bw["intra_tile_rowsum"],
         group_id=group_id_attn,
