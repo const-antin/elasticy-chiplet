@@ -87,82 +87,83 @@ multi-invocation (256) **and** fed by real reader-generated `t_st`.
 
 ## Open
 
-### [T1] Full model deadlock — ROOT CAUSE FOUND (2026-08-24)
+### [T1] Full model deadlock — rank=15 is INTENTIONAL; suspicion moved to off-chip spill
 
-**9 Bufferizes are configured with `rank: 15`, but the maximum `st` the program
-ever produces is 2. A rank-N Bufferize releases on `st >= N`, so those 9 units
-can never release anything.**
+**Correction (2026-08-24, second pass).** An earlier version of this entry
+called `rank: 15` the root cause. That was wrong.
 
-Measured on the run with the (now reachable) PMU stall diagnostics --
-`DEADLOCK DETECTED at cycle 21243`:
+`rank == maxBound` is the **deliberate sentinel for release-on-end-token
+("pipeline-blocking") mode**, used at folding boundaries so everything before
+the buffer fully executes before the folded layer runs:
+
+```bsv
+// Configs.bsv:809
+function Bool isReleaseOnEndTokenRank(StopToken r) = (r == maxBound);
+// BSV_PMU.bsv:3980  (also CachePMU.bsv:1193)
+if (new_rank matches tagged Valid .rr &&& isReleaseOnEndTokenRank(rr))
+    rg_release_on_et <= True;
+```
+
+`StopToken = UInt#(4)` so `maxBound = 15`. The 9 rank-15 Bufferizes are
+therefore recognised correctly and put into blocking mode -- there is a
+dedicated test, `test/PMUReleaseOnEndTokenTest.bsv`. Nothing needs an `st=15`
+to arrive, so "max st is 2" is **not** a contradiction.
+
+**Consequence: the new STALLED dump false-positives on these nodes.** A
+release-on-end-token buffer serves nothing until its input ends, so `served=0`
+and a "not draining for 3500 cycles" report are the *expected* steady state,
+not a symptom. `PMU[1,7]` appearing to "stall first at cycle 643" was an
+artifact of never having served anything. **Fix the diagnostic**: skip or label
+buffers with `rg_release_on_et`, otherwise every future run reports them.
+
+**What is still genuinely anomalous:** on-chip exhausted while off-chip is
+completely unallocated.
 
 ```
-[cyc 4143] PMU[1,7] rank=15 served=0   stored_on=25   spilled=0     sets_free=123
-[cyc 5779] PMU[0,0] rank=2  served=24  stored_on=1024 spilled=2198  sets_free=0 oc_free=512 oc_w=0
-[cyc 5796] PMU[3,7] rank=2  served=24  stored_on=1024 spilled=279   sets_free=0 oc_free=512 oc_w=0
-[cyc 5801] PMU[0,3] rank=2  served=24  stored_on=1024 spilled=1104  sets_free=0 oc_free=512 oc_w=0
+PMU[0,0] rank=2 served=24 stored_on=1024 spilled=2198 sets_free=0 oc_free=512 oc_w=0
+PMU[3,7] rank=2 served=24 stored_on=1024 spilled=279  sets_free=0 oc_free=512 oc_w=0
+PMU[0,3] rank=2 served=24 stored_on=1024 spilled=1104 sets_free=0 oc_free=512 oc_w=0
 ```
 
-`st` distribution over the whole run: **st=0 x15,403, st=1 x111, st=2 x12.
-Maximum 2.** So `st >= 15` is unsatisfiable.
+`stored_on=1024` = 128 sets x 8 tiles, i.e. locally full; `oc_free=512` of 512,
+i.e. **zero off-chip sets ever allocated**. These are blocked on *release*, not
+allocation -- `PMU[3,7]` was still receiving space ACCEPTs at cycle 16234, long
+after its dump at 5796, while `served` stayed frozen at 24.
 
-Causal chain:
-1. `PMU[1,7]` (rank=15) stalls **first**, at ~cycle 643 (dumps fire after 3500
-   non-draining cycles), with `served=0` and 123 sets still free -- it is not
-   full, it is waiting for a stop token that cannot exist.
-2. Its consumers starve; backpressure propagates upstream.
-3. The rank=2 PMUs fill on-chip (`stored_on=1024` = 128 sets x 8 tiles,
-   `sets_free=0`) and spill to neighbours until the fabric is full.
-4. They are blocked on **release**, not allocation -- `PMU[3,7]` was still
-   getting space ACCEPTs at cycle 16234, long after its stall dump, while
-   `served` stayed frozen at 24.
-
-**Why off-chip stays empty (`oc_w=0`, `oc_free=512`).** Not a capacity problem and
-not the cause. Off-chip allocation is gated behind a neighbour-spill round
-concluding with `!accepted_any` (`BSV_PMU.bsv:3092,3161`), i.e. it is the
-last resort after every neighbour refuses. Neighbours kept accepting
-(`spilled` 279-2198), so the fallback was never evaluated. It is also why the
-fatal OOM report stayed silent: `no_space` requires `oc_freelist.is_empty()`.
-
-**The rank-15 configs look defaulted, not computed:**
+**Allocation order (`BSV_PMU.bsv` `phase6_alloc`, ~3120-3168):**
 ```
-rank: 15, evict_priority: Valid 15, repeat_cfg { count: 0, rank: 15 },
-storage_limit: 5, accum_rank: Invalid, token_in == token_out (same port)
+local freelist has a set  -> ON-CHIP
+else if BFS_DEPTH > 0:
+    SPACE_REQ to every available neighbour
+    if num_sent > 0       -> rg_space_req_in_flight = True, WAIT
+    else if have_vp       -> OFF-CHIP
+else if have_vp           -> OFF-CHIP
 ```
-against a healthy neighbour (node 288): `evict_priority=3, repeat_count=16,
-token_in port 0 / token_out port 1`. `evict_priority` is not independent --
-it defaults to `rank` (`codegen_config.rs:1076`
-`b.evict_priority.unwrap_or(b.rank as u8)`).
+plus one more off-chip path in `phase6d_handle_space_rsp` when
+`!accepted_any`. So off-chip is only reached when no neighbour can be *asked*
+or all of them refuse. With 7,810 ACCEPTs in this run, it never was. That is
+also why the fatal OOM report stayed silent: `no_space` requires
+`oc_freelist.is_empty()`.
 
-Node ids 410-418 are **consecutive** (groups 130-138), so they are produced
-together, not scattered through the program.
+**Leading hypothesis now:** a pipeline-blocking buffer must hold an entire
+folded layer's input. If that exceeds aggregate on-chip capacity, the fabric
+must spill off-chip -- but the design prefers neighbours, and with 36 PMUs some
+neighbour almost always accepts, so the fabric fills before off-chip is tried.
+This run also shows 2,320 **new** `SPACE_REQ: anti-thrash block` refusals
+(absent from the earlier run), i.e. it was thrashing.
 
-**Origin not yet isolated.** `STOP_TOKEN_MAX = 15` is only used in an assert,
-not as a clamp, so this is not saturation there. The parser passes
-`bufferize.rank` straight through from the proto
-(`simple_step_perf_parser.rs:1232`), every downtiler
-`new_inlined_streamify_with_tile_size` call site passes a literal `2`,
-`eliminate_streamify` inherits `ranks[0]`, and the one visible step_tl call
-site uses `buff_rank = 1` (`kernels/linear.py:90`). So the 15 comes from a
-path not yet found -- next step is to dump the pre-downtile graph and find
-which node carries rank 15, rather than grepping for it.
-
-**Recommended fix, independent of the origin:** a codegen assert that a
-Bufferize's rank cannot exceed the deepest stop-token level its stream can
-produce. `assert_fits_stop_token` only checks `<= 15`, which is the type limit,
-not the *reachable* limit -- so it passes a config that is guaranteed to
-deadlock. This would have failed in seconds instead of after a 20-minute
-Bluesim run.
+**Next steps, in order:**
+1. Fix the STALLED dump to exclude `rg_release_on_et` buffers so the signal is
+   readable.
+2. Instrument `cnt_oc_sets_allocated` (distinct from `cnt_offchip_tiles_written`)
+   in the dump -- confirm off-chip allocation is never even *attempted*.
+3. Test whether preferring off-chip once `sets_free == 0` locally (instead of
+   only after a failed neighbour round) drains the layer.
 
 **Retracted along the way:** "`SPACE_RSP: REJECT` = 0 means requests go
-unanswered" was wrong -- a refusal path exists (`msgRspNo`, sent when
-`isBusyStoring()`), it simply is not logged, so the 20,135 REQ vs 7,810 ACCEPT
-gap is unlogged refusals, not dropped messages.
-
-**Also confirmed by this run:** the logging fix works end to end --
-`RMU_TRACE` and `Cur_idx` are both 0, and the log is 16 MB where the deadlock
-previously produced 14 MB at 19.5k cycles (so ~2k more cycles of activity in
-comparable space).
+unanswered" -- a refusal path exists (`msgRspNo`, sent when `isBusyStoring()`),
+it is simply not logged, so the 20,135 REQ vs 7,810 ACCEPT gap is unlogged
+refusals.
 
 ### [T2] Is Scan interleaving actually faster? — unmeasured
 
@@ -380,6 +381,18 @@ it is what every stop-token diagnosis reads.
 
 Correction to the earlier note here: it claimed `Counter`/`Cur_idx` (22%) had
 to stay on for pacing. It has no consumer, and its flag was already 0.
+
+
+**Scope correction (measured on the full model).** The ~41% figure is specific
+to the **FA decode-layer** log, where `Cur_idx` (22.4%) and `RMU_TRACE` (18.9%)
+dominate. The full model barely uses them -- `RMU_TRACE` was only 4,185 of
+80,283 lines (5.2%) and `Cur_idx` negligible. Post-fix, `RMU_TRACE` is 0 as
+intended, but the full-model log still grew (4.12 -> 5.36 lines/cycle) because
+the run thrashed harder for 1,742 more cycles: `ALLOC` 7,388->11,567,
+`SPACE_REQ` 7,362->11,544, `ACCEPT` 4,446->7,810, plus 2,320 new anti-thrash
+lines. So the fix works, but its benefit is workload-dependent and **no
+wall-clock speedup has been measured yet** -- no post-fix FA decode-layer run
+exists (the last one reused a stale `b_sim` binary).
 
 ### [T9] Unrun gates
 
