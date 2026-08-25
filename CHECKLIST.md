@@ -191,6 +191,12 @@ blocked** (`STATE_PROBE` `lbuf_ne=0` against the feeders' `1`), it stops at cycl
 finishes with all FIFOs empty despite an `out_shape` implying 256 tiles. **That
 producer is where tomorrow should start.**
 
+Also eliminated (2026-08-25): a **cross-phase** explanation. The full model
+places into 4 phases (`order_index` distribution 0:65, 1:47, 2:26, 3:5), and the
+barrier (PMU sid 83), its producer (IO sid 0) and all three stalled feeders
+(PMU sid 9/11/13) are **all `order_index=0`** -- the same phase. So the barrier
+is not waiting to be fed across a phase boundary.
+
 Found by mining existing logs (no rebuild). The chain runs **upstream** of every
 buffer hypothesis previously chased:
 
