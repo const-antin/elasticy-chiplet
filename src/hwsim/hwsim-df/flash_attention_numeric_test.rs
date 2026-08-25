@@ -1311,3 +1311,109 @@ fn decomposed_mask_chain_matches_the_fused_form() {
     }
     assert!(vals[3] < -1.0e29, "padding slot driven to ~-BIG, got {}", vals[3]);
 }
+
+/// **The invariant Stage 3 depends on: the mask chain must be `st`-transparent
+/// to the data path.**
+///
+/// The chain joins `qkt` (real data, whose `st` closes the logical tile) to
+/// index/limit streams that number their own `st` independently -- `Counter2D`
+/// closes a row with `st=1` and the grid with `st=2`, a constant limit carries
+/// `st=0`. Downstream, `RowWiseMax` -> Scan A keys off the *data* stream's
+/// stop tokens, so whatever the metadata streams say must not leak through.
+///
+/// This is precisely the class of bug that cost five defects when the cascade
+/// last changed shape (see `a202dd1`): a `BinaryMap` combining streams with
+/// independently-numbered `st` needs the right `st_from_input`, or the
+/// consumer's stop tokens are wrong in a way no numeric check would catch.
+#[test]
+fn mask_chain_is_st_transparent_to_the_data_path() {
+    // qkt: 4 positions, the last closing the logical tile.
+    let scores = [1.0f32, 2.0, 0.5, 8.0e29];
+    let qkt_st = [0u8, 0, 0, 1];
+    let limit = 2u128;
+
+    let mut pb = ProgramBuilder::default();
+    let (s_row, r_row) = pb.unbounded();
+    let (s_col, r_col) = pb.unbounded();
+    let (s_lim, r_lim) = pb.unbounded();
+    let (s_score, r_score) = pb.unbounded();
+    let (s_mask, r_mask) = pb.unbounded();
+    let (s_mask_a, r_mask_a) = pb.unbounded();
+    let (s_mask_b, r_mask_b) = pb.unbounded();
+    let (s_prod, r_prod) = pb.unbounded();
+    let (s_inv, r_inv) = pb.unbounded();
+    let (s_pen, r_pen) = pb.unbounded();
+    let (s_out, r_out) = pb.unbounded();
+
+    // Counter2D carries its own st (1 closes a row, 2 the grid) -- deliberately
+    // different from qkt_st, so a leak is visible.
+    pb.add_child(Counter2D::new(1, scores.len(), s_row, s_col));
+    let sink = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    pb.add_child(Collector::new(r_row, sink.clone()));
+
+    pb.add_child(GeneratorContext::new(
+        move || {
+            Box::new(
+                (0..4)
+                    .map(move |_| Message::Tile(TaggedTile { tile: Tile { data: limit }, st: 0, t_st: 0 }))
+                    .chain(std::iter::once(Message::End)),
+            ) as Box<dyn Iterator<Item = Message>>
+        },
+        s_lim,
+    ));
+    pb.add_child(GeneratorContext::new(
+        move || {
+            data_then_end(
+                scores
+                    .iter()
+                    .zip(qkt_st.iter())
+                    .map(|(&v, &st)| Message::Tile(TaggedTile { tile: from_f32(v), st, t_st: 0 }))
+                    .collect(),
+            )
+        },
+        s_score,
+    ));
+
+    // The chain, with the st_from_input choices Stage 3 will need: the mask
+    // follows the counter (input 0), and every join with real data designates
+    // the DATA stream canonical (input 0 = qkt / prod).
+    pb.add_child(BinaryMap::new_with_st_from_input(leq_mask_fn, None, Some(0), r_col, r_lim, s_mask));
+    pb.add_child(Broadcast::new(vec![true, true], r_mask, vec![s_mask_a, s_mask_b]));
+    pb.add_child(BinaryMap::new_with_st_from_input(mul_fn, None, Some(0), r_score, r_mask_a, s_prod));
+    pb.add_child(UnaryMap::new(sub_one_fn, r_mask_b, s_inv));
+    pb.add_child(UnaryMap::new(mul_big_fn, r_inv, s_pen));
+    pb.add_child(BinaryMap::new_with_st_from_input(add_fn, None, Some(0), r_prod, r_pen, s_out));
+
+    let got = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    pb.add_child(Collector::new(r_out, got.clone()));
+
+    let initialized = pb.initialize(InitializationOptionsBuilder::default().build().unwrap()).unwrap();
+    let _ = initialized.run(RunOptions::default());
+
+    let out: Vec<(f32, u8)> = got
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|m| match m {
+            Message::Tile(t) => Some((to_f32(t.tile), t.st)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(out.len(), 4, "one output per position, got {out:?}");
+
+    // The whole point: qkt's stop tokens survive unchanged, and the counter's
+    // st=1/st=2 do NOT appear.
+    let got_st: Vec<u8> = out.iter().map(|x| x.1).collect();
+    assert_eq!(
+        got_st,
+        qkt_st.to_vec(),
+        "mask chain must pass qkt's st through untouched; a counter st leak \
+         would show as 1/2 at the wrong positions"
+    );
+
+    // Values still correct, so st-transparency was not bought by breaking data.
+    for i in 0..3 {
+        assert_eq!(out[i].0, scores[i], "real slot {i} unchanged");
+    }
+    assert!(out[3].0 < -1.0e29, "padding slot driven to ~-BIG, got {}", out[3].0);
+}
