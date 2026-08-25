@@ -189,6 +189,25 @@ blocked** (`STATE_PROBE` `lbuf_ne=0` against the feeders' `1`), it stops at cycl
 finishes with all FIFOs empty despite an `out_shape` implying 256 tiles. **That
 producer is where tomorrow should start.**
 
+**The failure is DETERMINISTIC and placement-independent (2026-08-25).** The big
+layer was re-placed with a pinned seed *and* given the 8-node mask chain, and it
+deadlocked with a byte-identical signature at different PMU coordinates:
+
+```
+unmasked, unseeded (cycle 21,243)      masked, seed 20260825 (cycle 22,771)
+PMU[1,7] rel_on_et=1 served=0  st=25   PMU[0,0] rel_on_et=1 served=0  st=25
+PMU[0,0] rank=2      served=24 st=1024 PMU[1,7] rank=2      served=24 st=1024
+PMU[3,7] rank=2      served=24 st=1024 PMU[3,1] rank=2      served=24 st=1024
+PMU[0,3] rank=2      served=24 st=1024 PMU[0,3] rank=2      served=24 st=1024
+oc_alloc=0  gate=0  end tokens=0       oc_alloc=0  gate=0  end tokens=0
+```
+
+**exactly 25** tiles into the barrier and **exactly 24** served by each feeder,
+both times. So the cause is structural -- neither placement, nor resource
+pressure, nor timing, nor the mask. A deterministic stop at a fixed tile count is
+consistent with a config/shape limit, which narrows tomorrow's search
+considerably: look for what makes 25 and 24 the specific numbers.
+
 Also eliminated (2026-08-25): a **cross-phase** explanation. The full model
 places into 4 phases (`order_index` distribution 0:65, 1:47, 2:26, 3:5), and the
 barrier (PMU sid 83), its producer (IO sid 0) and all three stalled feeders
