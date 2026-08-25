@@ -87,72 +87,82 @@ multi-invocation (256) **and** fed by real reader-generated `t_st`.
 
 ## Open
 
-### [T1] Full model deadlock — highest priority
+### [T1] Full model deadlock — ROOT CAUSE FOUND (2026-08-24)
 
-**Status 2026-08-24: the `logicalTileStop` diagnosis below is RETRACTED.**
-It was built on the wrong field. Evidence against it:
+**9 Bufferizes are configured with `rank: 15`, but the maximum `st` the program
+ever produces is 2. A rank-N Bufferize releases on `st >= N`, so those 9 units
+can never release anything.**
 
-- The three stalled Bufferizes (PMU9/11/13) both report
-  `accum_reduces_t_st_level: False` and `token_promotes_t_st_level: False`,
-  so `t_st` is inert at those nodes.
-- Every PMU **release/admission** decision reads `st`, not `t_st`:
-  `processStopToken(drain_st, rg_rank)` (`BSV_PMU.bsv:1731`),
-  `tt.st >= rg_repeat_rank` (2154), `np_emit_st >= par_eff_rank` (1794).
-  `t_st` is only carried, plus two transforms gated by the two flags above
-  (`drainTileSt` 99-101, `store_t_st` 1051-53, `drain_t_st` 1738).
-- `st` on the stalled port **does** reach the release value: `st=0` x5082,
-  `st=1` x35, `st=2` x5 against `rank: 2`. The claim "no release condition
-  ever occurs" was false.
+Measured on the run with the (now reachable) PMU stall diagnostics --
+`DEADLOCK DETECTED at cycle 21243`:
 
-Both files reverted to HEAD (`ReconfigurableIOUnit.bsv`,
-`address_readers.rs`); `git diff` is empty in each.
+```
+[cyc 4143] PMU[1,7] rank=15 served=0   stored_on=25   spilled=0     sets_free=123
+[cyc 5779] PMU[0,0] rank=2  served=24  stored_on=1024 spilled=2198  sets_free=0 oc_free=512 oc_w=0
+[cyc 5796] PMU[3,7] rank=2  served=24  stored_on=1024 spilled=279   sets_free=0 oc_free=512 oc_w=0
+[cyc 5801] PMU[0,3] rank=2  served=24  stored_on=1024 spilled=1104  sets_free=0 oc_free=512 oc_w=0
+```
 
-**What the evidence actually shows** (`get_stuck.py` on `A_full_run.log`):
-98 stuck messages = 7 destinations x exactly 14 each, and the 7 map 1:1 onto
-the units that never finished in the finalDONE_DBG snapshot.
+`st` distribution over the whole run: **st=0 x15,403, st=1 x111, st=2 x12.
+Maximum 2.** So `st >= 15` is unsatisfiable.
 
-| sid | dest | stuck since | payload |
-|---|---|---|---|
-| PMU 9 | (1,2) | CC 11570 | tile 0x1402 = 5122, st=0 |
-| PMU 11 | (8,1) | CC 11015 | tile 5122, st=0 |
-| PMU 13 | (6,9) | CC 14484 | tile 5122, st=0 |
-| PMU 38 | (5,2) | CC 663 | tile 6, st=0, t_st=2 |
-| MMU 0/1/2 | (1,3),(7,1),(5,7) | CC ~2761 | tile 2, st=0 |
+Causal chain:
+1. `PMU[1,7]` (rank=15) stalls **first**, at ~cycle 643 (dumps fire after 3500
+   non-draining cycles), with `served=0` and 123 sets still free -- it is not
+   full, it is waiting for a stop token that cannot exist.
+2. Its consumers starve; backpressure propagates upstream.
+3. The rank=2 PMUs fill on-chip (`stored_on=1024` = 128 sets x 8 tiles,
+   `sets_free=0`) and spill to neighbours until the fabric is full.
+4. They are blocked on **release**, not allocation -- `PMU[3,7]` was still
+   getting space ACCEPTs at cycle 16234, long after its stall dump, while
+   `served` stayed frozen at 24.
 
-Tile index 5122 matches the 5,082 `st=0` tiles counted on that port. So each
-of PMU9/11/13 swallowed ~5,122 tiles of one rank-2 stream and stopped
-accepting. Per-PMU capacity is 128 sets x 8 tiles = **1,024 tiles**, so a
-5,122-tile stream *must* spill to neighbours/off-chip.
+**Why off-chip stays empty (`oc_w=0`, `oc_free=512`).** Not a capacity problem and
+not the cause. Off-chip allocation is gated behind a neighbour-spill round
+concluding with `!accepted_any` (`BSV_PMU.bsv:3092,3161`), i.e. it is the
+last resort after every neighbour refuses. Neighbours kept accepting
+(`spilled` 279-2198), so the fallback was never evaluated. It is also why the
+fatal OOM report stayed silent: `no_space` requires `oc_freelist.is_empty()`.
 
-**Blocker found in the diagnostics, not the design.** `BSV_PMU.bsv` has a
-`detect_storage_exhausted` rule that prints exactly the needed breakdown
-(own vs hosted tiles, sets/pages/vp free, and a rank-hoarding hint), but it
-required `oom_stall_cycles = 20000` non-draining cycles while
-`ModernHeteroSystem.bsv:666` kills the sim at **5000** idle interconnect
-cycles. **The report could never fire** — which is why T1 has been guesswork.
+**The rank-15 configs look defaulted, not computed:**
+```
+rank: 15, evict_priority: Valid 15, repeat_cfg { count: 0, rank: 15 },
+storage_limit: 5, accum_rank: Invalid, token_in == token_out (same port)
+```
+against a healthy neighbour (node 288): `evict_priority=3, repeat_count=16,
+token_in port 0 / token_out port 1`. `evict_priority` is not independent --
+it defaults to `rank` (`codegen_config.rs:1076`
+`b.evict_priority.unwrap_or(b.rank as u8)`).
 
-Now fixed (uncommitted, compile-pending):
-- `oom_stall_cycles` 20000 -> 3000, below the watchdog.
-- Added a one-shot **non-fatal** `PMU[..] STALLED` dump at 3500 cycles that
-  fires whether or not `no_space` holds, so a wedged run distinguishes true
-  OOM from rank-hoarding from downstream backpressure. One line per PMU.
+Node ids 410-418 are **consecutive** (groups 130-138), so they are produced
+together, not scattered through the program.
 
-**Next step is to read that output, not to theorise.** The report's own
-closing hint is the leading hypothesis and matches our numbers: "if its
-producer closes groups below N it will hoard every group instead of draining
-one at a time (GH #2: rank 4 fed by a producer closing at st=3)" — here
-rank=2 fed by a producer emitting st=0 on 5,082 of 5,122 tiles.
+**Origin not yet isolated.** `STOP_TOKEN_MAX = 15` is only used in an assert,
+not as a clamp, so this is not saturation there. The parser passes
+`bufferize.rank` straight through from the proto
+(`simple_step_perf_parser.rs:1232`), every downtiler
+`new_inlined_streamify_with_tile_size` call site passes a literal `2`,
+`eliminate_streamify` inherits `ranks[0]`, and the one visible step_tl call
+site uses `buff_rank = 1` (`kernels/linear.py:90`). So the 15 comes from a
+path not yet found -- next step is to dump the pre-downtile graph and find
+which node carries rank 15, rather than grepping for it.
 
-**Ruled out by experiment (still valid):**
-- `storage_limit` (5 -> 64, and a global floor): identical 5,122 stall. It
-  counts **concurrent streams at the PMU's rank**, not tiles, and
-  `rank_count_r` never left 0 — the limit was never the gate.
-- Fixing it in the emitted shape (append two `extent-1` dims): `st` and
-  `t_st` are both `stop_of` over the *same* vectors, so this shifted `st` up
-  by 2 everywhere and broke every strict `st1 == st2` check. Naive failed
-  immediately.
+**Recommended fix, independent of the origin:** a codegen assert that a
+Bufferize's rank cannot exceed the deepest stop-token level its stream can
+produce. `assert_fits_stop_token` only checks `<= 15`, which is the type limit,
+not the *reachable* limit -- so it passes a config that is guaranteed to
+deadlock. This would have failed in seconds instead of after a 20-minute
+Bluesim run.
 
-Gate: naive and FA must stay at 40,663 / 156,111 (or improve).
+**Retracted along the way:** "`SPACE_RSP: REJECT` = 0 means requests go
+unanswered" was wrong -- a refusal path exists (`msgRspNo`, sent when
+`isBusyStoring()`), it simply is not logged, so the 20,135 REQ vs 7,810 ACCEPT
+gap is unlogged refusals, not dropped messages.
+
+**Also confirmed by this run:** the logging fix works end to end --
+`RMU_TRACE` and `Cur_idx` are both 0, and the log is 16 MB where the deadlock
+previously produced 14 MB at 19.5k cycles (so ~2k more cycles of activity in
+comparable space).
 
 ### [T2] Is Scan interleaving actually faster? — unmeasured
 
