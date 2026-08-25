@@ -17,7 +17,7 @@ import StmtFSM::*;
 import PathForId::*;
 
 `include "DebugFlags.bsv"
-`define DEBUG_RECONFIGURABLEIOUNIT_DISPLAY(args) if (`DEBUG_RECONFIGURABLEIOUNIT != 0) $display args
+`define DEBUG_RECONFIGURABLEIOUNIT_DISPLAY(args) (`DEBUG_RECONFIGURABLEIOUNIT != 0 ? $display args : noAction)
 
 `ifdef DEBUG_AW_TRACE
 `define AW_TRACE_DISPLAY(args) $display args

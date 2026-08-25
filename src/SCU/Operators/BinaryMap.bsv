@@ -10,7 +10,7 @@ import FShow::*;
 import StmtFSM::*;
 
 `include "DebugFlags.bsv"
-`define DEBUG_BINARYMAP_DISPLAY(args) if (`DEBUG_BINARYMAP != 0) $display args
+`define DEBUG_BINARYMAP_DISPLAY(args) (`DEBUG_BINARYMAP != 0 ? $display args : noAction)
 
 interface BinaryMap_IFC;
     interface Vector#(2, RecvCommit#(ChannelMessageBits)) recv;

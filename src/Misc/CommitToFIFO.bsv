@@ -4,7 +4,7 @@ import FIFOF::*;
 import SpecialFIFOs::*;
 
 `include "DebugFlags.bsv"
-`define DEBUG_COMMITTOFIFO_DISPLAY(args) if (`DEBUG_COMMITTOFIFO != 0) $display args
+`define DEBUG_COMMITTOFIFO_DISPLAY(args) (`DEBUG_COMMITTOFIFO != 0 ? $display args : noAction)
 
 interface RecvCommitToFIFOF#(type t);
     interface FIFOF#(t) fifof;

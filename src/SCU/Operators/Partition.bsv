@@ -12,7 +12,7 @@ import Connectable::*;
 
 `include "src/DebugFlags.bsv"
 
-`define DEBUG_PARTITION_DISPLAY(args) if (`DEBUG_PARTITION != 0) $display args
+`define DEBUG_PARTITION_DISPLAY(args) (`DEBUG_PARTITION != 0 ? $display args : noAction)
 
 typedef 4 PARTITION_NUM_INPUTS;
 typedef 4 PARTITION_NUM_OUTPUTS;

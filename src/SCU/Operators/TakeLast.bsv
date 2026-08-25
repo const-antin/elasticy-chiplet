@@ -6,7 +6,7 @@ import Configs::*;
 import FShow::*;
 
 `include "DebugFlags.bsv"
-`define DEBUG_TAKE_LAST_DISPLAY(args) if (`DEBUG_TAKE_LAST != 0) $display args
+`define DEBUG_TAKE_LAST_DISPLAY(args) (`DEBUG_TAKE_LAST != 0 ? $display args : noAction)
 
 interface TakeLast_IFC;
     interface RecvCommit#(ChannelMessageBits) recv;

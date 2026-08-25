@@ -7,7 +7,7 @@ import FShow::*;
 import StmtFSM::*;
 
 `include "src/DebugFlags.bsv"
-`define DEBUG_FLATTEN_DISPLAY(args) if (`DEBUG_FLATTEN != 0) $display args
+`define DEBUG_FLATTEN_DISPLAY(args) (`DEBUG_FLATTEN != 0 ? $display args : noAction)
 
 typedef 4 FLATTEN_NUM_INPUTS;
 typedef 4 FLATTEN_NUM_OUTPUTS;

@@ -8,7 +8,7 @@ import Types::*;
 import HandshakeTypes::*;
 
 `include "DebugFlags.bsv"
-`define DEBUG_COMMITTOFIFO_DISPLAY(args) if (`DEBUG_COMMITTOFIFO != 0) $display args
+`define DEBUG_COMMITTOFIFO_DISPLAY(args) (`DEBUG_COMMITTOFIFO != 0 ? $display args : noAction)
 
 // Bridge a FIFO of ChannelMessage to SendCommit(DataWithPTarget).
 // This is used to expose commit-style neighbor_out while feeding mkMemoryUnit with a ChannelMessage FIFOF.

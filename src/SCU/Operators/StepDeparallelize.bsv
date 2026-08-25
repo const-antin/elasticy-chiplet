@@ -7,7 +7,7 @@ import FShow::*;
 import ConfigReg::*;
 
 `include "DebugFlags.bsv"
-`define DEBUG_STEPDEPARALLELIZE_DISPLAY(args) if (`DEBUG_STEPDEPARALLELIZE != 0) $display args
+`define DEBUG_STEPDEPARALLELIZE_DISPLAY(args) (`DEBUG_STEPDEPARALLELIZE != 0 ? $display args : noAction)
 
 // StepDeparallelize: merge up to NUM_PORTS input lanes into one output,
 // locking onto the current lane and clipping its st to min(st, rank) until

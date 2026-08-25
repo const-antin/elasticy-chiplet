@@ -17,7 +17,7 @@ import UnaryMap::*;
 import BinaryMap::*;
 
 `include "DebugFlags.bsv"
-`define DEBUG_RECONFIGURABLESCALARUNIT_DISPLAY(args) if (`DEBUG_RECONFIGURABLESCALARUNIT != 0) $display args
+`define DEBUG_RECONFIGURABLESCALARUNIT_DISPLAY(args) (`DEBUG_RECONFIGURABLESCALARUNIT != 0 ? $display args : noAction)
 
 typedef enum {
     Accum_Selected,

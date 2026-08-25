@@ -11,7 +11,7 @@ import Parameters::*;
 import Assert::*;
 
 `include "DebugFlags.bsv"
-`define DEBUG_FILEREADER_DISPLAY(args) if (`DEBUG_FILEREADER != 0) $display args
+`define DEBUG_FILEREADER_DISPLAY(args) (`DEBUG_FILEREADER != 0 ? $display args : noAction)
 
 interface FileReader_IFC#(type entry_type);
     method ActionValue#(entry_type) readNext();

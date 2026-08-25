@@ -10,7 +10,7 @@ import FShow::*;
 import StmtFSM::*;
 
 `include "DebugFlags.bsv"
-`define DEBUG_ACCUMRETILE_DISPLAY(args) if (`DEBUG_ACCUMRETILE != 0) $display args
+`define DEBUG_ACCUMRETILE_DISPLAY(args) (`DEBUG_ACCUMRETILE != 0 ? $display args : noAction)
 
 typedef 4 ACCUM_RETILE_NUM_INPUTS;
 typedef 4 ACCUM_RETILE_NUM_OUTPUTS;

@@ -7,7 +7,7 @@ import ConfigReg::*;
 import PathForId::*;
 
 `include "DebugFlags.bsv"
-`define DEBUG_METADATA_GEN_HELPER_DISPLAY(args) if (`DEBUG_METADATA_GEN_HELPER != 0) $display args
+`define DEBUG_METADATA_GEN_HELPER_DISPLAY(args) (`DEBUG_METADATA_GEN_HELPER != 0 ? $display args : noAction)
 
 // ========================= Interfaces =========================
 

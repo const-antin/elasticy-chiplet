@@ -7,7 +7,7 @@ import FShow::*;
 import StmtFSM::*;
 
 `include "DebugFlags.bsv"
-`define DEBUG_HWSIMCOUNTER_DISPLAY(args) if (`DEBUG_HWSIMCOUNTER != 0) $display args
+`define DEBUG_HWSIMCOUNTER_DISPLAY(args) (`DEBUG_HWSIMCOUNTER != 0 ? $display args : noAction)
 
 interface Counter_IFC; 
     method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config, StreamID sid);

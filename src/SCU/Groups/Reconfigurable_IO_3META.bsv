@@ -21,7 +21,7 @@ function ChannelMessage as_channel_message(ChannelMessageBits data);
 endfunction
 
 `include "DebugFlags.bsv"
-`define DEBUG_RECONFIGURABLE_IO_3META_DISPLAY(args) if (`DEBUG_RECONFIGURABLE_IO_3META != 0) $display args
+`define DEBUG_RECONFIGURABLE_IO_3META_DISPLAY(args) (`DEBUG_RECONFIGURABLE_IO_3META != 0 ? $display args : noAction)
 
 typedef 4 NUM_STAGES;
 typedef TSub#(NUM_STAGES, 1) NUM_PIPE;

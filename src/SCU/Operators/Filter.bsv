@@ -6,7 +6,7 @@ import Configs::*;
 import FShow::*;
 
 `include "DebugFlags.bsv"
-`define DEBUG_FILTER_DISPLAY(args) if (`DEBUG_FILTER != 0) $display args
+`define DEBUG_FILTER_DISPLAY(args) (`DEBUG_FILTER != 0 ? $display args : noAction)
 
 interface Filter_IFC;
     interface Vector#(2, RecvCommit#(ChannelMessageBits)) recv;

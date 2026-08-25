@@ -9,7 +9,7 @@ import FShow::*;
 import StmtFSM::*;
 
 `include "DebugFlags.bsv"
-`define DEBUG_PRINTER_DISPLAY(args) if (`DEBUG_PRINTER != 0) $display args
+`define DEBUG_PRINTER_DISPLAY(args) (`DEBUG_PRINTER != 0 ? $display args : noAction)
 
 // Debugging only!
 interface Printer_IFC; 

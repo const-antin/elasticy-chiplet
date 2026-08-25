@@ -5,7 +5,7 @@ import FIFOF::*;
 import RamulatorFIFO::*;
 
 `include "DebugFlags.bsv"
-`define DEBUG_RAMULATORARBITER_DISPLAY(args) if (`DEBUG_RAMULATORARBITER != 0) $display args
+`define DEBUG_RAMULATORARBITER_DISPLAY(args) (`DEBUG_RAMULATORARBITER != 0 ? $display args : noAction)
 
 interface RamulatorArbiterIO;
     method Action send_request(Bit#(8) port_id, Bit#(56) addr, Bool is_write);

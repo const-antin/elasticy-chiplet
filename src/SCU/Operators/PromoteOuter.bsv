@@ -8,7 +8,7 @@ import StmtFSM::*;
 import ConfigReg::*;
 
 `include "DebugFlags.bsv"
-`define DEBUG_PROMOTE_OUTER_DISPLAY(args) if (`DEBUG_PROMOTE_OUTER != 0) $display args
+`define DEBUG_PROMOTE_OUTER_DISPLAY(args) (`DEBUG_PROMOTE_OUTER != 0 ? $display args : noAction)
 
 typedef 4 PROMOTE_NUM_INPUTS;
 typedef 4 PROMOTE_NUM_OUTPUTS;

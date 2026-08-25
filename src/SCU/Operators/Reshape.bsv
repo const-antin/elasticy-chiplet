@@ -8,7 +8,7 @@ import FShow::*;
 
 `include "src/DebugFlags.bsv"
 
-`define DEBUG_RESHAPE_DISPLAY(args) if (`DEBUG_RESHAPE != 0) $display args
+`define DEBUG_RESHAPE_DISPLAY(args) (`DEBUG_RESHAPE != 0 ? $display args : noAction)
 
 // ============================================================================
 // Non-Tiled Reshape

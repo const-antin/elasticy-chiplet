@@ -11,7 +11,7 @@ import Parameters::*;
 import HandshakeTypes::*;
 
 `include "DebugFlags.bsv"
-`define DEBUG_HANDSHAKEOUTPUT_DISPLAY(args) if (`DEBUG_HANDSHAKEOUTPUT != 0) $display args
+`define DEBUG_HANDSHAKEOUTPUT_DISPLAY(args) (`DEBUG_HANDSHAKEOUTPUT != 0 ? $display args : noAction)
 
 function ChannelMessage as_channel_message(DataWithVTarget data);
     return unpack(data);

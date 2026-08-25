@@ -6,7 +6,7 @@ import Types::*;
 import PathForId::*;
 
 `include "DebugFlags.bsv"
-`define DEBUG_IOHELPER_DISPLAY(args) if (`DEBUG_IOHELPER != 0) $display args
+`define DEBUG_IOHELPER_DISPLAY(args) (`DEBUG_IOHELPER != 0 ? $display args : noAction)
 
 // ========================= Interfaces =========================
 

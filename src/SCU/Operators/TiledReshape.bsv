@@ -7,7 +7,7 @@ import Configs::*;
 import FShow::*;
 
 `include "DebugFlags.bsv"
-`define DEBUG_TILEDRESHAPE_DISPLAY(args) if (`DEBUG_TILEDRESHAPE != 0) $display args
+`define DEBUG_TILEDRESHAPE_DISPLAY(args) (`DEBUG_TILEDRESHAPE != 0 ? $display args : noAction)
 
 typedef 4 ACCUM_TILED_RETILE_NUM_INPUTS;
 typedef 4 ACCUM_TILED_RETILE_NUM_OUTPUTS;

@@ -6,7 +6,7 @@ import Configs::*;
 import FShow::*;
 
 `include "DebugFlags.bsv"
-`define DEBUG_ROWWISEAPPEND_DISPLAY(args) if (`DEBUG_ROWWISEAPPEND != 0) $display args
+`define DEBUG_ROWWISEAPPEND_DISPLAY(args) (`DEBUG_ROWWISEAPPEND != 0 ? $display args : noAction)
 
 // RowWiseAppend: ports dfsim hwsim-df/operators/row_wise_append.rs's
 // consumption/timing FSM. Tile/vector/index content is not modeled --

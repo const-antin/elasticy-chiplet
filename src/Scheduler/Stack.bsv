@@ -2,7 +2,7 @@ import Vector::*;
 import StmtFSM::*;
 
 `include "DebugFlags.bsv"
-`define DEBUG_STACK_DISPLAY(args) if (`DEBUG_STACK != 0) $display args
+`define DEBUG_STACK_DISPLAY(args) (`DEBUG_STACK != 0 ? $display args : noAction)
 
 interface Stack#(numeric type depth, type t);
     method Action push(t item);

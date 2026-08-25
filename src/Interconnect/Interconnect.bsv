@@ -11,7 +11,7 @@ import CommitIfc::*;
 import Parameters::*;
 
 `include "DebugFlags.bsv"
-`define DEBUG_INTERCONNECT_DISPLAY(args) if (`DEBUG_INTERCONNECT != 0) $display args
+`define DEBUG_INTERCONNECT_DISPLAY(args) (`DEBUG_INTERCONNECT != 0 ? $display args : noAction)
 
 /* Utility functions */
 function Bool data_is_cancel(ChannelMessageBits data); 

@@ -13,7 +13,7 @@ import Parameters::*;
 import GetPut::*;
 
 `include "DebugFlags.bsv"
-`define DEBUG_OPERATION_DISPLAY(args) if (`DEBUG_OPERATION != 0) $display args
+`define DEBUG_OPERATION_DISPLAY(args) (`DEBUG_OPERATION != 0 ? $display args : noAction)
 
 interface Operation_IFC;
     method Action put(Int#(32) input_port, ChannelMessage msg);

@@ -11,7 +11,7 @@ import ConfigReg::*;
 
 `include "DebugFlags.bsv"
 
-`define DEBUG_GEMMNODE_DISPLAY(args) if (`DEBUG_GEMMNODE != 0) $display args
+`define DEBUG_GEMMNODE_DISPLAY(args) (`DEBUG_GEMMNODE != 0 ? $display args : noAction)
 
 interface GemmNode_IFC;
     interface RecvCommit#(ChannelMessageBits) recv_a;

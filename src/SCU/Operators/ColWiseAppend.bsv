@@ -6,7 +6,7 @@ import Configs::*;
 import FShow::*;
 
 `include "DebugFlags.bsv"
-`define DEBUG_COLWISEAPPEND_DISPLAY(args) if (`DEBUG_COLWISEAPPEND != 0) $display args
+`define DEBUG_COLWISEAPPEND_DISPLAY(args) (`DEBUG_COLWISEAPPEND != 0 ? $display args : noAction)
 
 // ColWiseAppend: ports dfsim hwsim-df/operators/col_wise_append.rs's
 // consumption/timing FSM -- structurally identical to RowWiseAppend's

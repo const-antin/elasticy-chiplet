@@ -7,7 +7,7 @@ import CommitIfc::*;
 import Connectable::*;
 
 `include "DebugFlags.bsv"
-`define DEBUG_FIFONTO1_DISPLAY(args) if (`DEBUG_FIFONTO1 != 0) $display args
+`define DEBUG_FIFONTO1_DISPLAY(args) (`DEBUG_FIFONTO1 != 0 ? $display args : noAction)
 
 interface Commit_Nto1_IFC#(numeric type n, type t);
     interface Vector#(n, RecvCommit#(t)) inputs;

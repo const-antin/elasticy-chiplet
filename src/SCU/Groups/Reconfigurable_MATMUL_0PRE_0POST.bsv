@@ -19,7 +19,7 @@ import Connectable::*;
 // State typedef moved to Reconfigurable_Any.bsv
 
 `include "DebugFlags.bsv"
-`define DEBUG_RECONFIGURABLE_MATMUL_0PRE_0POST_DISPLAY(args) if (`DEBUG_RECONFIGURABLE_MATMUL_0PRE_0POST != 0) $display args
+`define DEBUG_RECONFIGURABLE_MATMUL_0PRE_0POST_DISPLAY(args) (`DEBUG_RECONFIGURABLE_MATMUL_0PRE_0POST != 0 ? $display args : noAction)
 
 typedef 2 NUM_STAGES;
 typedef TSub#(NUM_STAGES, 1) NUM_PIPE;

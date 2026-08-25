@@ -24,7 +24,7 @@ function ChannelMessage as_channel_message(ChannelMessageBits data);
 endfunction
 
 `include "DebugFlags.bsv"
-`define DEBUG_RECONFIGURABLE_COMPUTE_DIRECT_DISPLAY(args) if (`DEBUG_RECONFIGURABLE_COMPUTE_DIRECT != 0) $display args
+`define DEBUG_RECONFIGURABLE_COMPUTE_DIRECT_DISPLAY(args) (`DEBUG_RECONFIGURABLE_COMPUTE_DIRECT != 0 ? $display args : noAction)
 
 typedef 3 NUM_STAGES;
 

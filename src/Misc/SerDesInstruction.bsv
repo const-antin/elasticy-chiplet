@@ -6,7 +6,7 @@ import Types::*;
 import Configs::*;
 
 `include "DebugFlags.bsv"
-`define DEBUG_SERDESINSTRUCTION_DISPLAY(args) if (`DEBUG_SERDESINSTRUCTION != 0) $display args
+`define DEBUG_SERDESINSTRUCTION_DISPLAY(args) (`DEBUG_SERDESINSTRUCTION != 0 ? $display args : noAction)
 
 // Module to encode and write instructions to a hex file
 // Parametric over bit vector width to support arbitrary length
