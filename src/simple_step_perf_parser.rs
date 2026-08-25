@@ -1,8 +1,7 @@
 use std::println;
 
 use crate::hwsim::graph::nodes::{
-    Accum, AccumRetile, AccumRetileAxis, AddressReader, AddressReaderRef, AddressWriter, Broadcast, Bufferize, CacheReadAddrGen, CacheWriteAddrGen, EagerMerge, ExpandRef, FilterLastTile, FlatmapCounter, Flatten, Map, MetaDataGen, Partition, Promote, PromoteOuter, RandomAddressWriter, Reassemble, RepeatRef, RepeatStatic, Reshape, RetileStreamify, SelectGen, StepDeparallelize, Streamify,
-};
+    Accum, AccumRetile, AccumRetileAxis, AddressReader, AddressReaderRef, AddressWriter, Broadcast, Bufferize, CacheReadAddrGen, CacheWriteAddrGen, EagerMerge, ExpandRef, FilterLastTile, FlatmapCounter, Flatten, Map, MetaDataGen, Partition, Promote, PromoteOuter, RandomAddressWriter, Reassemble, RepeatRef, RepeatStatic, Reshape, RetileStreamify, SelectGen, StepDeparallelize, Streamify, Counter2D};
 use crate::proto_driver::proto_headers::step_perf_ir_proto::{
     self as step_perf_ir_proto, data_type::Type, DimShape, ProgramGraph,
 };
@@ -348,6 +347,7 @@ fn parse_to_nodes_graph_inner(
                 let mut candidates: Vec<u32> = Vec::new();
                 match &op.op_type {
                     Some(OpType::Broadcast(b))       => candidates.push(b.input_id),
+                    Some(OpType::Counter2d(c))        => { if let Some(i) = c.input_id { candidates.push(i) } }
                     Some(OpType::Bufferize(b))       => candidates.push(b.input_id),
                     Some(OpType::Flatten(f))          => candidates.push(f.input_id),
                     Some(OpType::Promote(p))          => candidates.push(p.input_id),
@@ -961,6 +961,24 @@ fn parse_to_nodes_graph_inner(
                     output,
                     func,
                     to_symbolic(&binary.dtype_out),
+                )))
+            }
+            Some(step_perf_ir_proto::operation::OpType::Counter2d(c2d)) => {
+                // Two outputs, ordered [row, col] -- the ports are not
+                // interchangeable, so stream_idx 0 = row and 1 = col is part of
+                // the contract (matches Counter2D::get_outputs).
+                let trigger = c2d
+                    .input_id
+                    .map(|id| get_or_create_input!(id, c2d.stream_idx.unwrap_or(0)));
+                let row_output = get_or_create_output!(operation.id, 0);
+                let col_output = get_or_create_output!(operation.id, 1);
+                nodes.push(Box::new(Counter2D::new_with_tile_size(
+                    trigger,
+                    row_output,
+                    col_output,
+                    c2d.rows as usize,
+                    c2d.cols as usize,
+                    to_symbolic(&c2d.dtype),
                 )))
             }
             Some(step_perf_ir_proto::operation::OpType::Broadcast(broadcast)) => {
