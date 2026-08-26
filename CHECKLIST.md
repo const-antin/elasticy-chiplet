@@ -235,6 +235,67 @@ actually short.
 would silently wrap -- check this if the result looks strange). This is the
 one-line version of "widen the resource that is short".
 
+#### CONFIRMED BY EXPERIMENT: the buffer is interconnect credits (2026-08-26)
+
+Raised `INTERCONNECT_CREDIT_SLOTS` 14 -> 48 (and widened `CreditCount`
+`UInt#(4)` -> `UInt#(7)`; 4 bits tops out at 15, so 48 would silently wrap).
+Full fabric rebuild, same graph, same placement seed. The barrier's own counters
+moved exactly as the model predicts:
+
+| credits | barrier `stored_on` | barrier `served` | wedge |
+|---------|--------------------|------------------|-------|
+| 14 | **25** | **0** | CC 5,994 |
+| 48 | **64** | **8** | CC 9,862 (still moving traffic at 6,728) |
+
+So the quantity that was pinning the reader at 25 tiles IS interconnect credit
+space: give it more and it absorbs 64 instead of 25, the barrier starts
+releasing (`served` 0 -> 8), and the failure point moves out by ~65%. That is a
+monotonic knob on the exact resource the model names, which is much stronger
+evidence than the structural argument alone.
+
+The PMU service counters make the size of the improvement obvious. `served` was
+frozen at exactly 24 on every rank-2 feeder at 14 credits; at 48 the same units
+serve **hundreds**:
+
+```
+14 credits:  served=24  (frozen, every rank-2 feeder)
+48 credits:  PMU[0,6] served=512  PMU[0,3] served=264  PMU[0,4] served=200
+             PMU[0,0] served=64   PMU[0,2] served=45
+```
+
+That is the whole early-stage pipeline moving instead of stopped, so credits were
+the binding constraint at the first wedge -- not merely correlated with it.
+
+It is **not yet a full fix**: the layer still wedges later (CC 9,862), and
+`SELECT_CFG` is still 0, so the Scan stage is STILL not reached.
+
+**Caution on my own next-step reasoning:** I predicted the next limit would be an
+MLP row of `4*hidden/16 = 128` tiles. The emitted configs do not support that --
+the only `RepeatStatic num_repeats` values present are `1, 2, 16` (hd16) and
+`1, 2, 32` (the 512-wide configs). There is no 64 or 128, so 48 credits should
+already cover every reconvergence in this graph, and the 9,862 wedge is probably
+a DIFFERENT mechanism rather than a deeper row. Verify before spending another
+rebuild on credits. The model predicts why -- the next
+reconvergence is the **MLP/FFN row**, `4 * hidden / 16 = 128` tiles at
+hidden 512, which 48 credits cannot hold either. `INTERCONNECT_CREDIT_SLOTS =
+192` (with `CreditCount` -> `UInt#(9)`) is the next test and should clear both if
+the model is right.
+
+**Caveat on what this fix costs.** Credits are per-link interconnect buffering,
+so 192 slots is a large area cost, and it is really a workaround for missing PMU
+buffering on reconvergent paths. The principled fix is a `Bufferize` on the fast
+branch, which does not fit (see the two failed placements above). Treat a
+credit bump as a demonstration vehicle, not a design decision.
+
+**Falsifiable prediction worth checking next**, cheaper than more rebuilds: the
+requirement should scale as `max over reconvergent pairs of (row length in
+tiles)`. So `hidden 256` (layernorm row 16, MLP row 64) should need >64 credits
+and already drains at 14 -- which means the MLP path there is either buffered by
+a real PMU or its rows are shorter than I think. Check the emitted
+`RepeatStatic num_repeats` values in the hd16 config (they are 1, 2, 16 -- no
+64), i.e. confirm whether the MLP reconvergence exists in this graph at all
+before trusting the 128 number.
+
 #### MEASUREMENT CAVEAT that invalidates part of this session's comparisons
 
 The `SELECT_HB`/`AR_HB` heartbeat **rules** perturb bsc's schedule even with
