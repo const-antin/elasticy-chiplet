@@ -177,6 +177,46 @@ num_heads is 16 and the tile IS aligned.
 run was on hidden>=512. A default-on graph change needs BOTH the small and the
 intermediate config re-run through pnr, which is seconds, not the 20-min sim.
 
+### [T6] IT IS AN INFINITE LOOP IN ATTENTION, NOT A SLOWDOWN (2026-08-26)
+
+Per-MMU flits bucketed by 40,000 cycles, small model batch 32, mask removed:
+
+    sid    0k    40k    80k   120k   160k   200k
+      0   512      0      0      0      0      0     QKV, done in bucket 1, ET=4
+      1   512      0      0      0      0      0     QKV, done, ET=4
+      2   512      0      0      0      0      0     QKV, done, ET=4
+      3 12898  13912  13912  13914  13915  13915     attention: CONSTANT, ET=0
+      4 12558  13912  13914  13914  13914  13914     attention: CONSTANT, ET=0
+      5    18      0      0      0      0      0     downstream: STARVED, ET=0
+
+**~13,913 flits per 40k cycles, perfectly constant for the whole run.** Steady
+state, never winding down. Expected total for QK^T is ~3,400
+(847 KV tiles x 2 tiles x 2 kv_heads); it emitted 12,898 in the FIRST bucket.
+
+So:
+- **QKV is healthy** and completes by CC 1,395 with 4 EndTokens each.
+- **The attention matmul loop never terminates.**
+- Everything downstream is starved (sid=5: 18 flits, dead since CC 4,029).
+- The 5 stalled rank=15 barriers (`rel_on_et=1`) wait forever for an EndToken
+  that cannot come. `min sets_free = 99`, so **this is NOT a capacity problem** --
+  unlike the intermediate model's deadlock.
+
+=> The search target is **loop termination**, not performance. Two suspects, both
+touching counters and both in the ELASTICY (fabric) range, which the running
+software-vs-fabric bisect split will isolate:
+
+1. `53efc00` "Decentralize DebugFlags (T12) + **fix FlatMapCounter decode and
+   metaunit wiring**"
+2. `HwSimCounter.bsv`'s `&&&` operand-order fix, described in
+   `mask_wip/README.md` as: "pattern must precede the Bool guard, or the
+   dynamic-max decode silently never runs -> max=0 -> emits nothing". A
+   dynamic-max decode failing the OTHER way -- max never reached -- is exactly an
+   infinite loop.
+
+**Diagnostic that found this, worth reusing:** bucket per-stream flit counts by
+cycle window. A constant rate identifies an unbounded loop immediately, and
+distinguishes it from "slow but converging" -- which a total count cannot.
+
 ### [T6] FA REGRESSED FROM 156,111 TO NOT FINISHING -- 43-COMMIT RANGE, MASK EXONERATED
 
 **The regression.** naive finishes at 40,663. FA finished at **156,111**. FA now
