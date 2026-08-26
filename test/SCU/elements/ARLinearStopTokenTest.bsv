@@ -6,7 +6,7 @@ import List::*;
 import StmtFSM::*;
 import FIFOF::*;
 
-`include "src/DebugFlags.bsv"
+// (no debug flags used; DebugFlags.bsv include removed -- CHECKLIST [T12])
 `include "src/SCU/elements/ReconfigurableIOUnit.bsv"
 
 (* synthesize *)

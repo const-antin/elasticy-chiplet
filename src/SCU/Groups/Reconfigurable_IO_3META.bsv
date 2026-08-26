@@ -20,7 +20,9 @@ function ChannelMessage as_channel_message(ChannelMessageBits data);
     return unpack(data);
 endfunction
 
-`include "DebugFlags.bsv"
+// Debug flag(s) for this file, declared locally so flipping one rebuilds
+// only this module and its importers. See CHECKLIST [T12].
+`define DEBUG_RECONFIGURABLE_IO_3META 1
 `define DEBUG_RECONFIGURABLE_IO_3META_DISPLAY(args) (`DEBUG_RECONFIGURABLE_IO_3META != 0 ? $display args : noAction)
 
 typedef 4 NUM_STAGES;

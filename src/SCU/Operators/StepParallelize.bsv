@@ -6,7 +6,9 @@ import Configs::*;
 import FShow::*;
 import ConfigReg::*;
 
-`include "DebugFlags.bsv"
+// Debug flag(s) for this file, declared locally so flipping one rebuilds
+// only this module and its importers. See CHECKLIST [T12].
+`define DEBUG_STEPPARALLELIZE 0
 `define DEBUG_STEPPARALLELIZE_DISPLAY(args) (`DEBUG_STEPPARALLELIZE != 0 ? $display args : noAction)
 
 // StepParallelize: split one stream into par_factor lanes, holding the

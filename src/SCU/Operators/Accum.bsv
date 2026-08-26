@@ -8,7 +8,9 @@ import CommitIfc::*;
 import StmtFSM::*;
 import Connectable::*;
 
-`include "DebugFlags.bsv"
+// Debug flag(s) for this file, declared locally so flipping one rebuilds
+// only this module and its importers. See CHECKLIST [T12].
+`define DEBUG_ACCUM 0
 `define DEBUG_ACCUM_DISPLAY(args) (`DEBUG_ACCUM != 0 ? $display args : noAction)
 
 interface Accum_IFC;

@@ -9,7 +9,9 @@ import Configs::*;
 import FShow::*;
 import StmtFSM::*;
 
-`include "DebugFlags.bsv"
+// Debug flag(s) for this file, declared locally so flipping one rebuilds
+// only this module and its importers. See CHECKLIST [T12].
+`define DEBUG_BINARYMAP 0
 `define DEBUG_BINARYMAP_DISPLAY(args) (`DEBUG_BINARYMAP != 0 ? $display args : noAction)
 
 interface BinaryMap_IFC;

@@ -8,7 +8,9 @@ import Configs::*;
 import FShow::*;
 import StmtFSM::*;
 
-`include "DebugFlags.bsv"
+// Debug flag(s) for this file, declared locally so flipping one rebuilds
+// only this module and its importers. See CHECKLIST [T12].
+`define DEBUG_TILEDRETILESTREAMIFY 0
 `define DEBUG_TILEDRETILESTREAMIFY_DISPLAY(args) (`DEBUG_TILEDRETILESTREAMIFY != 0 ? $display args : noAction)
 
 typedef 4 TILED_RETILE_STREAMIFY_NUM_INPUTS;

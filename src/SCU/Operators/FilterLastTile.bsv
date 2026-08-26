@@ -5,7 +5,9 @@ import CommitIfc::*;
 import Configs::*;
 import FShow::*;
 
-`include "DebugFlags.bsv"
+// Debug flag(s) for this file, declared locally so flipping one rebuilds
+// only this module and its importers. See CHECKLIST [T12].
+`define DEBUG_FILTERLASTTILE 0
 `define DEBUG_FILTERLASTTILE_DISPLAY(args) (`DEBUG_FILTERLASTTILE != 0 ? $display args : noAction)
 
 // FilterLastTile: expands a scalar sequence-length n (carried as the input

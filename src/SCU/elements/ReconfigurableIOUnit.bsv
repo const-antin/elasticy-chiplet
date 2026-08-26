@@ -16,7 +16,10 @@ import CommitIfc::*;
 import StmtFSM::*;
 import PathForId::*;
 
-`include "DebugFlags.bsv"
+// Debug flag(s) for this file, declared locally so flipping one rebuilds
+// only this module and its importers. See CHECKLIST [T12].
+`define DEBUG_RECONFIGURABLEIOUNIT 1
+`include "DebugCommon.bsv"
 `define DEBUG_RECONFIGURABLEIOUNIT_DISPLAY(args) (`DEBUG_RECONFIGURABLEIOUNIT != 0 ? $display args : noAction)
 
 `ifdef DEBUG_AW_TRACE
@@ -1022,6 +1025,16 @@ module mkKvCacheRead#(
             idxV <= replicate(0);
             emitted <= 0;
             request_accepted.send();
+        end else begin
+            // Silent-drop guard. This rule's guard only requires Tag_Data, so a
+            // request whose idx/seq_len payload is some other Data variant lands
+            // here: the rule fires, nothing happens, request_accepted is never
+            // sent, and the unit simply never starts. From outside that is
+            // indistinguishable from starvation -- no error, no stall counter,
+            // nothing. It is exactly what made this node's entire test suite
+            // time out having emitted zero tiles (the tests sent Tag_Scalar).
+            `DEBUG_RECONFIGURABLEIOUNIT_DISPLAY(("KvCacheRead: DROPPED request -- idx/seq_len payload is not Tag_Tile; producers must send a resize()'d Tag_Tile. idx=",
+                fshow(idx_data), " seq=", fshow(seq_data)));
         end
     endrule
 

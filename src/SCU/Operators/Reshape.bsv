@@ -6,7 +6,9 @@ import CommitIfc::*;
 import Configs::*;
 import FShow::*;
 
-`include "src/DebugFlags.bsv"
+// Debug flag(s) for this file, declared locally so flipping one rebuilds
+// only this module and its importers. See CHECKLIST [T12].
+`define DEBUG_RESHAPE 0
 
 `define DEBUG_RESHAPE_DISPLAY(args) (`DEBUG_RESHAPE != 0 ? $display args : noAction)
 

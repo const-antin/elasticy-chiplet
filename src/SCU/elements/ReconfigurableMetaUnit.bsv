@@ -40,7 +40,9 @@ import Select::*;
 import Filter::*;
 import TakeLast::*;
 
-`include "DebugFlags.bsv"
+// Debug flag(s) for this file, declared locally so flipping one rebuilds
+// only this module and its importers. See CHECKLIST [T12].
+`define DEBUG_RECONFIGURABLEMETAUNIT 0
 `define DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(args) (`DEBUG_RECONFIGURABLEMETAUNIT != 0 ? $display args : noAction)
 
 // Definition of encompassing unit 
@@ -111,6 +113,17 @@ module mkReconfigurableMetaUnit#(
 
         // 2. Attach the demuxed inputs to the appropriate operators (bits passed directly)
         if (demuxed_inputs[0] matches tagged Valid .v) begin
+            // `Tag_Counter` is a pure source ("Counter has no input, only
+            // output"), so the counter's recv was never wired here. But
+            // `Tag_FlatMapCounter` IS triggered -- it reads its per-invocation
+            // count from each trigger tile -- so without this line the unit
+            // received nothing, its trigger branch never fired, `max_to_use`
+            // stayed 0, and it silently emitted NOTHING. That dried out the
+            // ragged-padding mask path and deadlocked the decode layer ~4000
+            // cycles in, with no error anywhere. Declaring the port in
+            // `decodeMetaUnitIndices` is necessary but NOT sufficient:
+            // forwarding a config is not wiring a data path.
+            counter.recv.datain(v);
             broadcast.recv.datain(v);
             expand_ref.recv_data.datain(v);
             flatten.recv.datain(v);
@@ -375,6 +388,7 @@ module mkReconfigurableMetaUnit#(
 
         // 1. Collect all dequeue signals
         deq_from[0] = 
+            counter.recv.accept ||
             broadcast.recv.accept ||
             expand_ref.recv_data.accept ||
             flatten.recv.accept ||

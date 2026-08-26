@@ -17,7 +17,13 @@ import PMUFreeList::*;
 import VPFreeList::*;
 import Configs::*;
 
-`include "DebugFlags.bsv"
+// Debug flag(s) for this file, declared locally so flipping one rebuilds
+// only this module and its importers. See CHECKLIST [T12].
+`define DEBUG_PMU_L1 1
+`define DEBUG_PMU_L2 1
+`define DEBUG_PMU_STATS 1
+`define DEBUG_PMU_WATCH 1
+`include "DebugCommon.bsv"
 
 `define PMU_L1(args) if (`DEBUG_PMU_L1 != 0) $display args
 `define PMU_L2(args) if (`DEBUG_PMU_L2 != 0) $display args

@@ -10,7 +10,9 @@ import RamulatorArbiter::*;
 import Parameters::*;
 import Assert::*;
 
-`include "DebugFlags.bsv"
+// Debug flag(s) for this file, declared locally so flipping one rebuilds
+// only this module and its importers. See CHECKLIST [T12].
+`define DEBUG_FILEREADER 0
 `define DEBUG_FILEREADER_DISPLAY(args) (`DEBUG_FILEREADER != 0 ? $display args : noAction)
 
 interface FileReader_IFC#(type entry_type);

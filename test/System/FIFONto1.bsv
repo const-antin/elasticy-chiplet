@@ -7,7 +7,7 @@ import CommitIfc::*;
 import Connectable::*;
 import TestBase::*;
 
-`include "DebugFlags.bsv"
+// (no debug flags used; DebugFlags.bsv include removed -- CHECKLIST [T12])
 `include "src/System/FIFONto1.bsv"
 
 module mkFIFONto1Test (Test);

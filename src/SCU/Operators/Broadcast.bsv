@@ -10,7 +10,9 @@ import Connectable::*;
 import GetPut::*;
 import ConfigReg::*;
 
-`include "DebugFlags.bsv"
+// Debug flag(s) for this file, declared locally so flipping one rebuilds
+// only this module and its importers. See CHECKLIST [T12].
+`define DEBUG_BROADCAST 0
 `define DEBUG_BROADCAST_DISPLAY(args) (`DEBUG_BROADCAST != 0 ? $display args : noAction)
 
 // Broadcast

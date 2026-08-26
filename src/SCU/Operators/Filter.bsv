@@ -5,7 +5,9 @@ import CommitIfc::*;
 import Configs::*;
 import FShow::*;
 
-`include "DebugFlags.bsv"
+// Debug flag(s) for this file, declared locally so flipping one rebuilds
+// only this module and its importers. See CHECKLIST [T12].
+`define DEBUG_FILTER 0
 `define DEBUG_FILTER_DISPLAY(args) (`DEBUG_FILTER != 0 ? $display args : noAction)
 
 interface Filter_IFC;

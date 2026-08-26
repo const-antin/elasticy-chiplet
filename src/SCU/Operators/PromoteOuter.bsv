@@ -7,7 +7,7 @@ import FShow::*;
 import StmtFSM::*;
 import ConfigReg::*;
 
-`include "DebugFlags.bsv"
+`include "DebugFlagsShared.bsv"
 `define DEBUG_PROMOTE_OUTER_DISPLAY(args) (`DEBUG_PROMOTE_OUTER != 0 ? $display args : noAction)
 
 typedef 4 PROMOTE_NUM_INPUTS;

@@ -6,7 +6,9 @@ import Configs::*;
 import FShow::*;
 import StmtFSM::*;
 
-`include "DebugFlags.bsv"
+// Debug flag(s) for this file, declared locally so flipping one rebuilds
+// only this module and its importers. See CHECKLIST [T12].
+`define DEBUG_PROMOTE 0
 `define DEBUG_PROMOTE_DISPLAY(args) (`DEBUG_PROMOTE != 0 ? $display args : noAction)
 
 typedef 4 PROMOTE_NUM_INPUTS;

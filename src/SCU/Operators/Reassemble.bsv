@@ -7,7 +7,9 @@ import Configs::*;
 import FShow::*;
 import StmtFSM::*;
 
-`include "DebugFlags.bsv"
+// Debug flag(s) for this file, declared locally so flipping one rebuilds
+// only this module and its importers. See CHECKLIST [T12].
+`define DEBUG_REASSEMBLE 0
 `define DEBUG_REASSEMBLE_DISPLAY(args) (`DEBUG_REASSEMBLE != 0 ? $display args : noAction)
 
 // Reassemble: reads a 128-bit multi-hot selector bitmask, and for EVERY set

@@ -9,7 +9,7 @@ import TestBase::*;
 import Configs::*;
 import GetPut::*;
 
-`include "DebugFlags.bsv"
+// (no debug flags used; DebugFlags.bsv include removed -- CHECKLIST [T12])
 `ifdef DEBUG_RECONFIGURABLEMETAUNIT
     `define DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(args) $display args
 `else

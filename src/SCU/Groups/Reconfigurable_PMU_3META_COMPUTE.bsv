@@ -21,7 +21,9 @@ import PMUTypes::*;
 import GetPut::*;
 // State typedef moved to Reconfigurable_Any.bsv
 
-`include "DebugFlags.bsv"
+// Debug flag(s) for this file, declared locally so flipping one rebuilds
+// only this module and its importers. See CHECKLIST [T12].
+`define DEBUG_RECONFIGURABLE_PMU_3META_COMPUTE 1
 `define DEBUG_RECONFIGURABLE_PMU_3META_COMPUTE_DISPLAY(args) (`DEBUG_RECONFIGURABLE_PMU_3META_COMPUTE != 0 ? $display args : noAction)
 
 

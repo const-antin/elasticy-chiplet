@@ -5,7 +5,9 @@ import Vector::*;
 import Types::*;
 import PathForId::*;
 
-`include "DebugFlags.bsv"
+// Debug flag(s) for this file, declared locally so flipping one rebuilds
+// only this module and its importers. See CHECKLIST [T12].
+`define DEBUG_IOHELPER 0
 `define DEBUG_IOHELPER_DISPLAY(args) (`DEBUG_IOHELPER != 0 ? $display args : noAction)
 
 // ========================= Interfaces =========================

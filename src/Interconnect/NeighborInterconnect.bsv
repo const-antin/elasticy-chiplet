@@ -8,7 +8,8 @@ import Types::*;
 import CommitIfc::*;
 import Parameters::*;
 
-`include "DebugFlags.bsv"
+`include "DebugFlagsShared.bsv"
+`include "DebugCommon.bsv"
 `define DEBUG_INTERCONNECT_DISPLAY(args) (`DEBUG_INTERCONNECT != 0 ? $display args : noAction)
 
 interface NeighborInputIfc;

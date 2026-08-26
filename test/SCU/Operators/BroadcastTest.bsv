@@ -10,7 +10,7 @@ import GetPut::*;
 import SpecialFIFOs::*;
 import TestBase::*;
 `include "SCU/Operators/Broadcast.bsv"
-`include "DebugFlags.bsv"
+// (no debug flags used; DebugFlags.bsv include removed -- CHECKLIST [T12])
 
 module mkBroadcastTest (Test);
 

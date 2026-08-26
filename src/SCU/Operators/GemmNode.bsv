@@ -9,7 +9,9 @@ import Configs::*;
 import FShow::*;
 import ConfigReg::*;
 
-`include "DebugFlags.bsv"
+// Debug flag(s) for this file, declared locally so flipping one rebuilds
+// only this module and its importers. See CHECKLIST [T12].
+`define DEBUG_GEMMNODE 0
 
 `define DEBUG_GEMMNODE_DISPLAY(args) (`DEBUG_GEMMNODE != 0 ? $display args : noAction)
 

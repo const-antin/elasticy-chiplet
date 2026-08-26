@@ -10,7 +10,9 @@ import Parameters::*;
 
 import HandshakeTypes::*;
 
-`include "DebugFlags.bsv"
+// Debug flag(s) for this file, declared locally so flipping one rebuilds
+// only this module and its importers. See CHECKLIST [T12].
+`define DEBUG_HANDSHAKEOUTPUT 0
 `define DEBUG_HANDSHAKEOUTPUT_DISPLAY(args) (`DEBUG_HANDSHAKEOUTPUT != 0 ? $display args : noAction)
 
 function ChannelMessage as_channel_message(DataWithVTarget data);

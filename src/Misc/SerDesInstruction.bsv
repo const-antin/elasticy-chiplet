@@ -5,7 +5,9 @@ import Vector::*;
 import Types::*;
 import Configs::*;
 
-`include "DebugFlags.bsv"
+// Debug flag(s) for this file, declared locally so flipping one rebuilds
+// only this module and its importers. See CHECKLIST [T12].
+`define DEBUG_SERDESINSTRUCTION 0
 `define DEBUG_SERDESINSTRUCTION_DISPLAY(args) (`DEBUG_SERDESINSTRUCTION != 0 ? $display args : noAction)
 
 // Module to encode and write instructions to a hex file

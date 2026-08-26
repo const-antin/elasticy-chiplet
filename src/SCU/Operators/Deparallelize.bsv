@@ -6,7 +6,9 @@ import Configs::*;
 import FShow::*;
 import ConfigReg::*;
 
-`include "DebugFlags.bsv"
+// Debug flag(s) for this file, declared locally so flipping one rebuilds
+// only this module and its importers. See CHECKLIST [T12].
+`define DEBUG_DEPARALLELIZE 0
 `define DEBUG_DEPARALLELIZE_DISPLAY(args) (`DEBUG_DEPARALLELIZE != 0 ? $display args : noAction)
 
 // N-lane serializing merge (dfsim serialize.rs, node note "IR Deparallelize").

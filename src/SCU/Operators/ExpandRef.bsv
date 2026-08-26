@@ -7,7 +7,9 @@ import FShow::*;
 import StmtFSM::*;
 import ConfigReg::*;
 
-`include "DebugFlags.bsv"
+// Debug flag(s) for this file, declared locally so flipping one rebuilds
+// only this module and its importers. See CHECKLIST [T12].
+`define DEBUG_EXPANDREF 0
 `define DEBUG_EXPANDREF_DISPLAY(args) (`DEBUG_EXPANDREF != 0 ? $display args : noAction)
 
 typedef 4 EXPAND_REF_INPUTS;

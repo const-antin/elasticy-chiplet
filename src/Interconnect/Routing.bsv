@@ -13,7 +13,9 @@ import StmtFSM::*;
 import DReg::*;
 import CommitIfc::*;
 
-`include "DebugFlags.bsv"
+// Debug flag(s) for this file, declared locally so flipping one rebuilds
+// only this module and its importers. See CHECKLIST [T12].
+`define DEBUG_ROUTING 0
 `define DEBUG_ROUTING_DISPLAY(args) (`DEBUG_ROUTING != 0 ? $display args : noAction)
 
 typedef 4 NUM_COMPUTE_TYPES;

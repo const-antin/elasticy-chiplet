@@ -6,7 +6,9 @@ import Configs::*;
 import FShow::*;
 import ConfigReg::*;
 
-`include "DebugFlags.bsv"
+// Debug flag(s) for this file, declared locally so flipping one rebuilds
+// only this module and its importers. See CHECKLIST [T12].
+`define DEBUG_STEPDEPARALLELIZE 0
 `define DEBUG_STEPDEPARALLELIZE_DISPLAY(args) (`DEBUG_STEPDEPARALLELIZE != 0 ? $display args : noAction)
 
 // StepDeparallelize: merge up to NUM_PORTS input lanes into one output,

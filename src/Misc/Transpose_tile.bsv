@@ -4,7 +4,9 @@ import Types::*;
 import Parameters::*;
 import Vector::*;
 
-`include "DebugFlags.bsv"
+// Debug flag(s) for this file, declared locally so flipping one rebuilds
+// only this module and its importers. See CHECKLIST [T12].
+`define DEBUG_TRANSPOSE_TILE 0
 `define DEBUG_TRANSPOSE_TILE_DISPLAY(args) (`DEBUG_TRANSPOSE_TILE != 0 ? $display args : noAction)
 
 // Transpose a TILE_SIZE x TILE_SIZE tile packed as Bit vector "Tile".

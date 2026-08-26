@@ -11,7 +11,9 @@ import DReg::*;
 import Configs::*;
 import Reconfigurable_Any::*;
 import HandshakeTypes::*;
-`include "DebugFlags.bsv"
+// Debug flag(s) for this file, declared locally so flipping one rebuilds
+// only this module and its importers. See CHECKLIST [T12].
+`define DEBUG_SCHEDULER 1
 
 `define DEBUG_SCHEDULER_DISPLAY(args) (`DEBUG_SCHEDULER != 0 ? $display args : noAction)
 

@@ -1,7 +1,9 @@
 import Vector::*;
 import StmtFSM::*;
 
-`include "DebugFlags.bsv"
+// Debug flag(s) for this file, declared locally so flipping one rebuilds
+// only this module and its importers. See CHECKLIST [T12].
+`define DEBUG_STACK 0
 `define DEBUG_STACK_DISPLAY(args) (`DEBUG_STACK != 0 ? $display args : noAction)
 
 interface Stack#(numeric type depth, type t);

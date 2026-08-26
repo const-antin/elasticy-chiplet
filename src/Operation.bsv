@@ -12,7 +12,9 @@ import StmtFSM::*;
 import Parameters::*;
 import GetPut::*;
 
-`include "DebugFlags.bsv"
+// Debug flag(s) for this file, declared locally so flipping one rebuilds
+// only this module and its importers. See CHECKLIST [T12].
+`define DEBUG_OPERATION 0
 `define DEBUG_OPERATION_DISPLAY(args) (`DEBUG_OPERATION != 0 ? $display args : noAction)
 
 interface Operation_IFC;

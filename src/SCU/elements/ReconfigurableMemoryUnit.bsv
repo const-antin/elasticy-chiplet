@@ -12,7 +12,9 @@ import PMUTypes::*;
 import BSV_PMU::*;
 import ConfigReg::*;
 
-`include "DebugFlags.bsv"
+// Debug flag(s) for this file, declared locally so flipping one rebuilds
+// only this module and its importers. See CHECKLIST [T12].
+`define DEBUG_RMU 1
 
 typedef 4 NUM_INPUTS;
 typedef 4 NUM_OUTPUTS;

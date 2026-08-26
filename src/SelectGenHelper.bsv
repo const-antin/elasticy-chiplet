@@ -6,7 +6,9 @@ import Types::*;
 import ConfigReg::*;
 import PathForId::*;
 
-`include "DebugFlags.bsv"
+// Debug flag(s) for this file, declared locally so flipping one rebuilds
+// only this module and its importers. See CHECKLIST [T12].
+`define DEBUG_SELECTGENHELPER 0
 `define DEBUG_SELECTGENHELPER_DISPLAY(args) (`DEBUG_SELECTGENHELPER != 0 ? $display args : noAction)
 
 // ========================= Interfaces =========================

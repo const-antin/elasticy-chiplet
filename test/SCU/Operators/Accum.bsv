@@ -9,7 +9,7 @@ import CommitIfc::*;
 import StmtFSM::*;
 import TestBase::*;
 
-`include "DebugFlags.bsv"
+// (no debug flags used; DebugFlags.bsv include removed -- CHECKLIST [T12])
 `include "src/SCU/Operators/Accum.bsv"    
 
 module mkAccumSmokeTest (Test);

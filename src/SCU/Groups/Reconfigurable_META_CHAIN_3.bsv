@@ -25,7 +25,7 @@ endfunction
 typedef 3 NUM_STAGES;
 typedef TSub#(NUM_STAGES, 1) NUM_PIPE;
 
-`include "DebugFlags.bsv"
+// (no debug flags used; DebugFlags.bsv include removed -- CHECKLIST [T12])
 `ifdef DEBUG_META_CHAIN_3
     // Single-arg macro trick: pass the *entire* $display argument list as one
     // parenthesized token, e.g.:

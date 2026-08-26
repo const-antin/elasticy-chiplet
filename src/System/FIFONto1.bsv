@@ -6,7 +6,9 @@ import CommitToFIFO::*;
 import CommitIfc::*;
 import Connectable::*;
 
-`include "DebugFlags.bsv"
+// Debug flag(s) for this file, declared locally so flipping one rebuilds
+// only this module and its importers. See CHECKLIST [T12].
+`define DEBUG_FIFONTO1 0
 `define DEBUG_FIFONTO1_DISPLAY(args) (`DEBUG_FIFONTO1 != 0 ? $display args : noAction)
 
 interface Commit_Nto1_IFC#(numeric type n, type t);

@@ -19,7 +19,9 @@ typedef enum {
     None_Selected
 } SelectedCU deriving (Bits, Eq, FShow);
     
-`include "DebugFlags.bsv"
+// Debug flag(s) for this file, declared locally so flipping one rebuilds
+// only this module and its importers. See CHECKLIST [T12].
+`define DEBUG_RECONFIGURABLEMATMULUNIT 0
 `define DEBUG_RECONFIGURABLEMATMULUNIT_DISPLAY(args) (`DEBUG_RECONFIGURABLEMATMULUNIT != 0 ? $display args : noAction)
 
 module mkMatmulALU(ALU);

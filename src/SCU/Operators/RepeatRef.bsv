@@ -6,7 +6,7 @@ import Configs::*;
 import FShow::*;
 import StmtFSM::*;
 
-`include "DebugFlags.bsv"
+// (no debug flags used; DebugFlags.bsv include removed -- CHECKLIST [T12])
 `ifdef DEBUG_REPEATREF
     `define DEBUG_REPEATREF(args) $display args
 `else

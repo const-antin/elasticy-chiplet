@@ -6,7 +6,9 @@ import Configs::*;
 import FShow::*;
 import StmtFSM::*;
 
-`include "DebugFlags.bsv"
+// Debug flag(s) for this file, declared locally so flipping one rebuilds
+// only this module and its importers. See CHECKLIST [T12].
+`define DEBUG_REPEATSTATIC 0
 `define DEBUG_REPEATSTATIC_DISPLAY(args) (`DEBUG_REPEATSTATIC != 0 ? $display args : noAction)
 
 typedef 4 REPEAT_STATIC_INPUTS;

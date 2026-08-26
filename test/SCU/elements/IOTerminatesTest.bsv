@@ -7,7 +7,7 @@ import StmtFSM::*;
 import TestBase::*;
 import Connectable::*;
 
-`include "src/DebugFlags.bsv"
+// (no debug flags used; DebugFlags.bsv include removed -- CHECKLIST [T12])
 `include "src/SCU/elements/ReconfigurableIOUnit.bsv"
 
 typedef 32 NUM_EXPECTED_OUTPUTS;

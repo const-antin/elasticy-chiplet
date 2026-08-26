@@ -10,7 +10,9 @@ import ConfigReg::*;
 import StmtFSM::*;
 import Connectable::*;
 
-`include "src/DebugFlags.bsv"
+// Debug flag(s) for this file, declared locally so flipping one rebuilds
+// only this module and its importers. See CHECKLIST [T12].
+`define DEBUG_PARTITION 0
 
 `define DEBUG_PARTITION_DISPLAY(args) (`DEBUG_PARTITION != 0 ? $display args : noAction)
 

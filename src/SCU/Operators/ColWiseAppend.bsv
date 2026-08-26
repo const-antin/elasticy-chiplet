@@ -5,7 +5,9 @@ import CommitIfc::*;
 import Configs::*;
 import FShow::*;
 
-`include "DebugFlags.bsv"
+// Debug flag(s) for this file, declared locally so flipping one rebuilds
+// only this module and its importers. See CHECKLIST [T12].
+`define DEBUG_COLWISEAPPEND 0
 `define DEBUG_COLWISEAPPEND_DISPLAY(args) (`DEBUG_COLWISEAPPEND != 0 ? $display args : noAction)
 
 // ColWiseAppend: ports dfsim hwsim-df/operators/col_wise_append.rs's

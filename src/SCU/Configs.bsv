@@ -148,6 +148,20 @@ typedef struct {
     UInt#(16) max;
 } CounterConfig deriving (Bits, FShow, Eq);
 
+// `Tag_FlatMapCounter`: like `Tag_Counter` but the count comes from the input
+// tile instead of the config -- `scalar N -> 0 1 .. N-1`, one run per input
+// tile. That makes it a *ragged* index source: fed a per-request extent it
+// emits exactly that many indices, which a static `CounterConfig.max` cannot
+// express. The index side of a ragged-padding mask (GH #3):
+//   pos  = FlatMapCounter(per-request padded extent)
+//   mask = Leq(pos, real token count)
+// Emitted by hwsim codegen already (`MetaCfg::FlatMapCounter`); this is the
+// hardware side that was missing.
+typedef struct {
+    UInt#(TLog#(NUM_PORTS)) input_idx;
+    UInt#(TLog#(NUM_PORTS)) output_idx;
+} FlatMapCounterConfig deriving (Bits, FShow, Eq);
+
 typedef struct {
     UInt#(TLog#(NUM_PORTS)) input_idx;
 } PrinterConfig deriving (Bits, FShow, Eq);
@@ -315,6 +329,7 @@ typedef union tagged {
     TiledReshapeConfig Tag_TiledReshape;
     TiledRetileStreamifyConfig Tag_RetileStreamify;
     CounterConfig Tag_Counter;
+    FlatMapCounterConfig Tag_FlatMapCounter;
     PrinterConfig Tag_Printer;
     ParallelHelperConfig Tag_ParallelHelper;
     ParallelSyncConfig Tag_ParallelSync;
@@ -408,6 +423,17 @@ function Tuple2#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))), Vector#(NU
         end
         tagged Tag_Counter .x: begin
             // Counter has no input, only output
+            output_indices[0] = tagged Valid x.output_idx;
+        end
+        tagged Tag_FlatMapCounter .x: begin
+            // UNLIKE Tag_Counter, this one IS triggered: the count arrives in
+            // each trigger tile's payload, so the input index has to be routed
+            // too. Omitting this case left the unit with neither port
+            // connected, so it silently never fired -- the trigger never
+            // reached it and its indices never left. The whole mask path went
+            // dry and the layer starved (~cycle 9k, every unit idle with
+            // `no_space=0`), which looks like a synchronization bug and is not.
+            input_indices[0] = tagged Valid x.input_idx;
             output_indices[0] = tagged Valid x.output_idx;
         end
         tagged Tag_Printer .x: begin

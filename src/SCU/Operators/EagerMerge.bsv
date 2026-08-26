@@ -7,7 +7,7 @@ import Configs::*;
 import FShow::*;
 import ConfigReg::*;
 
-`include "DebugFlags.bsv"
+// (no debug flags used; DebugFlags.bsv include removed -- CHECKLIST [T12])
 `ifdef DEBUG_EagerMerge
     `define DEBUG_EagerMerge_DISPLAY(args) $display args
 `else

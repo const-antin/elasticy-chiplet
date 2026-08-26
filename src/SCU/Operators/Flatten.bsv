@@ -6,7 +6,9 @@ import Configs::*;
 import FShow::*;
 import StmtFSM::*;
 
-`include "src/DebugFlags.bsv"
+// Debug flag(s) for this file, declared locally so flipping one rebuilds
+// only this module and its importers. See CHECKLIST [T12].
+`define DEBUG_FLATTEN 0
 `define DEBUG_FLATTEN_DISPLAY(args) (`DEBUG_FLATTEN != 0 ? $display args : noAction)
 
 typedef 4 FLATTEN_NUM_INPUTS;

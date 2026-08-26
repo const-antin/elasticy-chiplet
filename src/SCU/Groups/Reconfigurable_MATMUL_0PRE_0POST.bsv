@@ -18,7 +18,9 @@ import ConfigReg::*;
 import Connectable::*;
 // State typedef moved to Reconfigurable_Any.bsv
 
-`include "DebugFlags.bsv"
+// Debug flag(s) for this file, declared locally so flipping one rebuilds
+// only this module and its importers. See CHECKLIST [T12].
+`define DEBUG_RECONFIGURABLE_MATMUL_0PRE_0POST 1
 `define DEBUG_RECONFIGURABLE_MATMUL_0PRE_0POST_DISPLAY(args) (`DEBUG_RECONFIGURABLE_MATMUL_0PRE_0POST != 0 ? $display args : noAction)
 
 typedef 2 NUM_STAGES;

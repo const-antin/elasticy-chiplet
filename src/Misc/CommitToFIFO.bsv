@@ -3,7 +3,7 @@ import Types::*;
 import FIFOF::*;
 import SpecialFIFOs::*;
 
-`include "DebugFlags.bsv"
+`include "DebugFlagsShared.bsv"
 `define DEBUG_COMMITTOFIFO_DISPLAY(args) (`DEBUG_COMMITTOFIFO != 0 ? $display args : noAction)
 
 interface RecvCommitToFIFOF#(type t);

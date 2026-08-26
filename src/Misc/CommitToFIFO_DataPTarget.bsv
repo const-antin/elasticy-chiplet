@@ -7,7 +7,7 @@ import Parameters::*;
 import Types::*;
 import HandshakeTypes::*;
 
-`include "DebugFlags.bsv"
+`include "DebugFlagsShared.bsv"
 `define DEBUG_COMMITTOFIFO_DISPLAY(args) (`DEBUG_COMMITTOFIFO != 0 ? $display args : noAction)
 
 // Bridge a FIFO of ChannelMessage to SendCommit(DataWithPTarget).

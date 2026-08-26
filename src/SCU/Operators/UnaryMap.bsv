@@ -10,7 +10,9 @@ import FShow::*;
 import CommitIfc::*;
 import Connectable::*;
 
-`include "DebugFlags.bsv"
+// Debug flag(s) for this file, declared locally so flipping one rebuilds
+// only this module and its importers. See CHECKLIST [T12].
+`define DEBUG_UNARYMAP 0
 `define DEBUG_UNARYMAP_DISPLAY(args) (`DEBUG_UNARYMAP != 0 ? $display args : noAction)
 
 interface UnaryMap_IFC;

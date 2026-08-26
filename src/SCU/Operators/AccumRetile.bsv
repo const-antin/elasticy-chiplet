@@ -9,7 +9,9 @@ import Configs::*;
 import FShow::*;
 import StmtFSM::*;
 
-`include "DebugFlags.bsv"
+// Debug flag(s) for this file, declared locally so flipping one rebuilds
+// only this module and its importers. See CHECKLIST [T12].
+`define DEBUG_ACCUMRETILE 0
 `define DEBUG_ACCUMRETILE_DISPLAY(args) (`DEBUG_ACCUMRETILE != 0 ? $display args : noAction)
 
 typedef 4 ACCUM_RETILE_NUM_INPUTS;

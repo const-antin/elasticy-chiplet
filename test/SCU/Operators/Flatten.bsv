@@ -11,7 +11,7 @@ import FIFOF::*;
 import SpecialFIFOs::*;
 import Connectable::*;
 
-`include "src/DebugFlags.bsv"
+// (no debug flags used; DebugFlags.bsv include removed -- CHECKLIST [T12])
 `include "src/SCU/Operators/Flatten.bsv"
 
 module mkFlattenSmokeTest (Test);

@@ -1,7 +1,9 @@
 import FIFO::*;
 import Parameters::*;
 
-`include "DebugFlags.bsv"
+// Debug flag(s) for this file, declared locally so flipping one rebuilds
+// only this module and its importers. See CHECKLIST [T12].
+`define DEBUG_RAMULATORINTERFACE 0
 `define DEBUG_RAMULATORINTERFACE_DISPLAY(args) (`DEBUG_RAMULATORINTERFACE != 0 ? $display args : noAction)
 
 // General ramulator functions

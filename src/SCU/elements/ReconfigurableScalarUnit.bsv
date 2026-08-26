@@ -16,7 +16,9 @@ import Accum::*;
 import UnaryMap::*;
 import BinaryMap::*;
 
-`include "DebugFlags.bsv"
+// Debug flag(s) for this file, declared locally so flipping one rebuilds
+// only this module and its importers. See CHECKLIST [T12].
+`define DEBUG_RECONFIGURABLESCALARUNIT 0
 `define DEBUG_RECONFIGURABLESCALARUNIT_DISPLAY(args) (`DEBUG_RECONFIGURABLESCALARUNIT != 0 ? $display args : noAction)
 
 typedef enum {
