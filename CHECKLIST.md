@@ -177,6 +177,66 @@ num_heads is 16 and the tile IS aligned.
 run was on hidden>=512. A default-on graph change needs BOTH the small and the
 intermediate config re-run through pnr, which is seconds, not the 20-min sim.
 
+### [T5<->T2] THE MASK BLOCKER AND THE SCAN-UTILIZATION QUESTION ARE THE SAME QUESTION
+
+Authoritative record: **`mask_wip/README.md`** (parked 2026-08-25). Read it before
+touching masking; the summary below only exists to point at it.
+
+**The blocker is SYNCHRONIZATION, not capacity or placement.** A mask needs one
+value per KV tile that DIFFERS on the last tile of each request, and that value
+must both vary per tile AND advance in lockstep with `qkt`. Nothing does both:
+
+| mechanism | varies/tile | coupled to qkt | result |
+|-----------|-------------|----------------|--------|
+| `RepeatRef(x, ref=qkt)` | NO | YES | runs, over-masks every earlier tile |
+| `FlatmapCounter` | YES | NO | **deadlock ~9,000** (5 variants) |
+| `FilterLastTile`+`FlatPartition` | YES | NO | **deadlock 10,120** (furthest: activity to CC 5,118) |
+| `Scan` over qkt's axis | YES | YES | **not tried** |
+
+> `BinaryMap` does not couple its inputs, and neither does `FlatPartition`'s
+> control: matching tile COUNTS is not enough to keep two independently-generated
+> ragged streams advancing together.
+
+**Why Scan was not taken -- and why this is a T2 question:**
+
+> Scan is the only operator both stateful AND driven by its input stream, so it
+> would work. But its state is a **scalar => S = 1 context**, measured at **27%
+> utilization vs 100% at S>=4**; and because the mask gates `qkt` through the
+> multiply, that throttles the whole cascade **~3.7x**. Scalar state cannot be
+> folded into more contexts, so interleaving cannot fix it.
+
+=> **Whether a Scan-based mask is shippable depends entirely on whether a 3.7x
+cascade cost from an S=1 scan is acceptable.** That is exactly the question the
+T2 scan-interleaving measurements are meant to answer. The two workstreams are
+not independent.
+
+**Cost of shipping unmasked** (the arithmetic-error magnitude): ~510 junk slots of
+27,104 KV positions = 1.9% aggregate, concentrated in the last tile per request:
+
+| seq length | denominator error |
+|-----------|-------------------|
+| 1000 | ~3% |
+| 100 | ~28% |
+| 33 | **~2x** |
+
+**The real fix is hardware:** tiles carrying their own valid extent, honored by
+`RowWiseMax`/`RowWiseSum`/`P@V`. Masking is needed ONLY because those three
+reductions mix lanes; element-wise ops never contaminate real positions.
+`SetOffset` already attaches an offset to K/V tiles -- it just does not propagate
+through the matmul or get honored by the reductions. A lane-index compare opcode
+does NOT help: mask generation was never the bottleneck.
+
+**Masking is NOT in the current tree.** Zero mask usage in
+`dynamic_combined_elasticy.py` / `flashattn.py`; all 5 configs run with 0 mask
+nodes. The builders are parked as files in `mask_wip/` (4 py files, ~4,450 lines)
+plus hwsim branch `feature/2d-maskrow` (worktree `hwsim-mask`). The primitives
+that ARE in-tree and tested: `MaskCol` end-to-end, U64 Sub/Mul/AddConstant arms,
+`HwSimCounter.bsv` `&&&` operand-order fix, `ReconfigurableMetaUnit.bsv`
+counter.recv wiring, `Tag_FlatMapCounter` routing.
+
+=> the 136,216 "masked layer" figure is from the parked branch, NOT reproducible
+from the current tree.
+
 ### [T5/METHOD] THE MASK IS NOT UNVALIDATED -- THE LAYER FLOW CANNOT VALIDATE IT
 
 "The masked FA layer runs at 136,216" means it **fits and drains**. It does NOT
