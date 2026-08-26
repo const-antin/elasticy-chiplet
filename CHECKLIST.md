@@ -85,6 +85,38 @@ multi-invocation (256) **and** fed by real reader-generated `t_st`.
 
 ## Open
 
+### [T2] SCAN INTERLEAVING MEASURED IN A LAYER: 2 contexts = 1.7x (2026-08-26)
+
+Config: hidden 512 via **head_dim=32 / heads=16**. This distinction matters --
+hidden 512 via heads=32/head_dim=16 keeps `head_dim` AT the tile size and turns
+the multi-tile machinery OFF (1 context, no head-axis retile,
+`adapt_scan_fold_operand` a no-op, ×S ctr replication skipped). `head_dim=32` is
+the SMALLEST config in which any of it runs.
+
+| stream | contexts | flits | span (cyc) | flits/cycle |
+|--------|----------|-------|-----------|-------------|
+| sid=42,PMU | 1 | 210 | 3,341 | 0.063 |
+| **sid=43,PMU** | **2** | 206 | **1,958** | **0.105** |
+| sid=44,PMU | 1 | 168 | 3,445 | 0.049 |
+
+Comparable work in **59% of the span = 1.7x**, measured within ONE run on the
+same fabric and workload. Matches the operator-level trend
+(`mkScanLoopUtilizationS1/S4/S8` = 27%/100%/100%).
+
+Caveats: the streams carry different state (m/l vs the O accumulator), so not
+perfectly apples-to-apples; the run still deadlocks, so these are partial windows.
+
+**And this config is qualitatively healthier than the head_dim=16 one:**
+
+| | head_dim=16 (1 ctx) | head_dim=32 (2 ctx) |
+|---|---|---|
+| MMU sid0/1/2 | 8192 / **6802 (never ended)** / 8192 | **8192 / 8192 / 8192, 4 EndTokens each** |
+| Select streams | **no traffic at all** | 210 / 206 / 168 data flits |
+| deadlock | 11,313 | **16,744** |
+
+QKV fully completes and attention starts -- the first time the Scans have run
+inside a layer at all.
+
 ### [T2/T1] CYCLE BUDGET: a full-layer drain is ~56 HOURS of wall clock -- pick a smaller demonstrator
 
 Weights scale as `hidden_dim^2`, so per QKV projection:
