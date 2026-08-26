@@ -235,6 +235,59 @@ actually short.
 would silently wrap -- check this if the result looks strange). This is the
 one-line version of "widen the resource that is short".
 
+#### THE FIX, AT THE RIGHT INSERTION POINT (2026-08-26)
+
+`qkv_gen.py::rms_norm` is where the reconvergence is authored: `in_i` feeds BOTH
+the `pow2 -> RowWiseSum -> rsqrt` statistic chain AND the final `BinaryMap`.
+Added a `Bufferize(rank=1)` + `Streamify(repeat_factor=[1])` + `Flatten` on the
+fast branch, behind `ELASTICY_BUFFER_NORM_FASTPATH`. `rank=1` buffers ONE LOGICAL
+tile, which after downtiling is exactly the `hidden_dim/16` physical sub-tiles
+the reconvergence needs.
+
+**The insertion point was the whole problem.** Emitted pre-pack, it just works:
+pnr places it, `Tag_Bufferize` count goes 51 -> 55, codegen succeeds, no capacity
+failure and no port failure. Compare the five post-pack splice attempts, which
+died on "needs 39 PMU tile(s) but only 32 available" and
+"in-degree 5 exceeds usable_ports=4". Post-pack there is no tile or port budget
+left; pre-pack the packer budgets for it like any other node. **My earlier
+conclusion that "the structurally correct fix does not fit the fabric" was wrong
+-- it fits fine when the packer is allowed to plan for it.**
+
+Progression on hidden 512, 1 context (all real watchdog fires):
+
+| config | wedge | rank-2 `served` |
+|--------|-------|-----------------|
+| no buffer, 14 credits (default) | 5,994 | **24, frozen** |
+| no buffer, 48 credits | 9,862 | up to 512 |
+| **buffer + 192 credits** | **11,543** | up to **2048** |
+
+PMUs serving thousands where they were frozen at 24, and the run now passes the
+10,000-cycle STATUS print. Still `SELECT_CFG=0` (Scan stage not reached) and
+still not draining.
+
+**Attribution gap:** that last row has BOTH the buffer and 192 credits, because
+the binary was still the 192-credit one when the graph change landed. An
+isolation run -- buffer alone on the DEFAULT 14-credit fabric -- is what
+separates them, and is the number to trust. In flight at hand-off.
+
+#### FLOW FRAGILITY worth fixing on its own: SelectGen file ids shift
+
+Adding 4 `Bufferize` nodes shifted every `SelectGen.file_path_id` (baseline
+`90/91/92` -> `99/100/101`), and `SelectGenHelper.bsv:133` `$fatal`s on a missing
+file. So the sim died at CC 181 with `SELECTGEN: cannot open 101.hex` -- which
+looked like yet another mystery exit until grepped for the right string. The
+selector `.hex` files are hand-maintained and committed, keyed by a node-derived
+id, so **any graph edit silently renames what the fabric asks for.**
+
+Worked around by copying the baseline's selector content order-preserving
+(`90->99, 91->100, 92->101`, which also matches `output_idx`), which keeps the
+comparison clean since numerics do not matter here. The real fix is to make the
+id stable or to generate the files from the graph.
+
+Note the existing files are ALSO short of what the config asks for (`90.hex` has
+4 lines, `91/92.hex` 1 line each, against `tensor_shape [32,1,1]` = 32 lines).
+A short selector is silent; only a missing one is fatal.
+
 #### OPEN TOOLING ANOMALY: silent exit at a fixed cycle (blocks the 192 result)
 
 The 192-credit build's simulation **exits `rc=0` at exactly CC 6,621, with the
