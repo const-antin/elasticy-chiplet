@@ -130,7 +130,39 @@ walk forward from a big `RepeatStatic` (`HWSIM_RECONV_BUFFER`, opt-in) -- still
 too broad (6 sites, since each re-expansion feeds Q/K/V), so the STeP-level fix
 is the default path.
 
-#### Residual wedge (open)
+#### Residual wedge: DIAGNOSED (same class, third operator) -- gather without PMU backing
+
+Frontier: `sid45 -> sid16(RetileStreamify) -> sid48(Flatten x2) -> sid81(Promote rank 1)`.
+
+Measured from the existing log, no rebuild:
+- `sid45` carries 1024 flits with **128** closes -- groups of 1-29 tiles.
+- `sid16`'s `RetileStreamify` stretches that to 512 flits with only **4** closes,
+  and the FIRST close lands at **flit #248**.
+- `sid48` stalls after **30** flits; `sid81` emits nothing.
+
+So `sid81`'s `Promote rank 1` must gather **248 tiles** before it can emit, and
+its group is `ops=['Promote']` -- **no PMU**, so it has only FIFO depth (~30).
+Identical shape to the RMSNorm bug (gather N, buffer holds far fewer), different
+operator.
+
+Size dependence, working vs failing (max tiles before a close, per stream):
+
+| | max gather group |
+|---|---|
+| hidden 256 (drains) | mostly <= 61; the single large one (255) is on `sid0,**PMU**` -- PMU-backed |
+| full layer (fails) | 472-479 on MMUs, **253 on `sid1,CU`** -- no PMU backing |
+
+Groups scale ~4-8x with `hidden_dim`, and at scale the large gathers land in
+PMU-less groups. **That is the same "quantity crosses fixed capacity" form that
+every surviving explanation has taken.**
+
+**Fix direction:** any node that GATHERS a group -- `Promote` (rank > 0),
+`Bufferize`, `RetileStreamify` -- whose group length can exceed group FIFO depth
+must be co-located with (or fronted by) a PMU. That is a packing constraint, and
+it is checkable statically: compare each gather's group length against the
+available buffering rather than discovering it as a hang.
+
+
 
 Frontier in the full layer: `sid45 -> sid16(RetileStreamify) -> sid48(Flatten x2)
 -> sid81(Promote rank 1)`. `sid16` completes (512 flits, EndToken). `sid48`
