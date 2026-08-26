@@ -85,6 +85,318 @@ multi-invocation (256) **and** fed by real reader-generated `t_st`.
 
 ## Open
 
+### [T1] 2026-08-26: fast repro found; cause is LAYER WIDTH, not the Scan (see the RESOLUTION block below first)
+
+**Bisected from the WORKING config instead of debugging the broken one.** Only
+`head_dim` varies (`ELASTICY_HEAD_DIM`, which also pins heads=16 so the
+downtiler doesn't panic); config-only + hex re-encode, no fabric rebuild.
+
+| point | Select contexts | outcome |
+|-------|-----------------|---------|
+| `hd=16` | `1,1,1` | CC **151,786**, 7 end-token acks, **0** deadlocks (killed manually; healthy) |
+| `hd=32` | `1,1,`**`2`** | **DEADLOCK at CC 6,312**, 0 acks |
+
+**TWO contexts is enough.** Reproduced twice bit-identically (pipelined run +
+the bisection script's own run), so it is deterministic. This replaces the
+~40-minute big-layer repro with a ~6-minute one.
+
+Signature is identical to the big layer — `rank=15 served=0 stored=25`, plus
+three `rank=2` at `served=24, sets_free=0`. The healthy `hd=16` run by contrast
+shows `served=512/576/1024`: stalls that *clear*. "Full PMU" alone is not the
+tell; **`served` frozen** is.
+
+The deadlock dump localizes it: 10 IO units unfinished, **every one with empty
+input FIFOs** (starved), including all three SelectGen groups at `(0,7)`,
+`(0,3)`, `(5,9)`. A file-driven SelectGen can only stall if its *output* is
+blocked, so this is downstream back-pressure — not missing selector data
+(selectors do open and load `numLines=32`).
+
+#### Not the cause (each eliminated by measurement, not argument)
+- **The graph / the lowering.** The *exact* hd32 graph DRAINS in `hwsim-df`
+  (`pnr --dfsim-only`: `elapsed cycles = 181322`, clean `End`), and dfsim's
+  `Select` really does implement `num_contexts` (it has a 1-vs-2-context
+  numeric test). dfsim uses unbounded FIFOs and untimed dataflow, so this
+  separates "graph is right" from "hardware wedges".
+- **The `Select` operator.** Two new tests, both PASS at 2 contexts:
+  `mkSelect2CtxSkewTest` (arrival skew — feedback FIFO deliberately empty) and
+  `mkSelect2CtxBackpressureTest` (output un-acked for 60 cycles, so `fb_ctx`
+  can run ahead of `out_ctx`). Every pre-existing multi-context test pre-fills
+  all three FIFOs, so neither dimension had coverage. `PROBE_A` also settles a
+  question worth writing down: **step 0 DOES fire with the feedback FIFO
+  empty** — the three `mkWire` reads in `compute` do not gate it.
+- **Multi-context in the full fabric.** `flash_attention_full_cascade_multictx_s4`
+  (3 Selects at `num_contexts: 4`) completes at **cycle 2094**; all 9 FA
+  fixtures drain. Multi-context is not broken in general.
+- **Port mapping.** `decodeMetaUnitIndices` maps trigger/feedback/ctr_max onto
+  logical 0/1/2 exactly as `ReconfigurableMetaUnit` wires them, even though the
+  working fixture and the decode layer use different physical permutations.
+- **ctr-path tile sizing** — my own wrong turn, recorded so nobody repeats it.
+  The ctr `RepeatStatic`/`Flatten` carry `tile_size [16,16]` on a stream whose
+  logical tile is `[1,1]`, which looks like a smoking gun. It is not:
+  `scale_shape` maps logical→physical and a logical `[1,1]` **is** the 16x16
+  physical tile, so the old and new expressions coincide. The change is kept on
+  intent grounds only and is a **no-op at 2 contexts**.
+
+#### What IS unique to the failing case
+`simple_step_perf_parser.rs` splits on whether the **scanned axis is statically
+sized**:
+- **static** → synthesize a `Literal` (real BSV `mkAR_Const`) carrying the trip
+  count. `visit_literal` sizes its burst from `compute_scan_invocations`
+  (outer × fold), so contexts are accounted for.
+- **dynamic** → wire the real ctr stream through, and `downtiler.rs` then
+  inserts `RepeatStatic(num_contexts)` + `Flatten` to replicate it ×S.
+
+Every passing multi-context fixture takes the **static** path — the s4 fixture
+has 3 `Tag_AR_Const`, `Counter max: 4`, and **zero** `RepeatStatic`. The decode
+layer is the only graph on the **dynamic** path, and only its multi-context
+Select reaches the ×S replication. **That path is exercised by no passing test
+anywhere in the tree.**
+
+And `flashattn.py` already documents the precondition being violated:
+
+> "Ragged lengths are safe here only because each Scan gets a single control
+> context: `Select` shares its step counter and trip count across
+> concurrently-active contexts, so with S > 1 the contexts in one round would
+> all have to agree on the count."
+
+`head_dim > 16` makes S > 1, so the decode layer violates its own stated
+precondition. `Select.bsv` even carries a `$display` for the disagreement
+("concurrent scan invocations with different trip counts").
+
+**Corollary — a whole class of experiments is invalid here.** Padding seq lens
+uniform *in Python* cannot test this: elasticy synthesizes reader payloads
+(CompileLayer blanks `file_path_id`), so Bluesim's ctr values never come from
+the Python data at all. That is exactly why the earlier padded-uniform
+big-layer run came back bit-identical — it was a no-op, not a refutation.
+
+#### WHAT THE REPRO NOW LOOKS LIKE, AND WHAT IS LEFT (2026-08-26, end of session)
+
+**Fast repro (no fabric rebuild, ~15 min end to end):**
+```
+export ELASTICY_HEAD_DIM=16 ELASTICY_NUM_HEADS=32   # hidden 512, ONE context
+python3 scripts/run_flow.py dynamic_combined_elasticy_fa -c
+python3 scripts/run_flow.py dynamic_combined_elasticy_fa -p
+cd elasticy && make lightning TOPFILE=<PackedConfigs.bsv> TOPMODULE=mkPackedConfigsSmoke
+./build/bin/mkModernHeteroSystemTest_b_sim        # DEADLOCK at ~5994
+```
+`ELASTICY_NUM_HEADS=16` is the healthy control (hidden 256). Always gate on the
+`instructions.hex` md5 CHANGING -- `run_flow.py` exits 0 on stage failure, and
+pnr can exit 1 while leaving a valid older config in place, which silently
+re-runs the previous experiment. That guard caught two would-be false results
+this session.
+
+**Instrumentation now in the tree** (all flags committed at 0; flip one file
+thanks to T12): `SELECT_CFG`/`SELECT_HB` in `Select.bsv`, `AR_HB` in
+`mkAR_Linear`. `AR_HB` is the useful one -- it prints every gate of `rule run`
+plus `tile_counter` and the index/extent vectors. Do NOT read `output_message`
+in either heartbeat: it closes a scheduling cycle (`G0041`). Rules must also
+precede all methods/subinterfaces in a BSV module (`P0032`).
+
+**What the reader heartbeats show at the wedge** (identical in every failing
+variant -- hidden 512 at 1 context, at 2 contexts, and with KV sequences cut to
+a single tile):
+```
+sid=0 opened=1 meta=1 rgReady=1 rgLoad=0 done=0 pend_et=0 tiles=25  idx=[0 0 0 25] ext=[1 1 2 32]
+sid=1 opened=1 meta=1 rgReady=1 rgLoad=0 done=0 pend_et=0 tiles=181 idx=[0 5 0 21] ext=[1 32 1 32]
+sid=2 ... tiles=181   sid=3 ... tiles=181   sid=9 ... tiles=4
+```
+Every internal gate is OPEN. The readers are not parked -- they are presenting
+output and not being acked, frozen mid-walk. `sid=0` stops at exactly **25**
+tiles and the `rank=15` barrier holds exactly those 25, so that barrier is fed
+directly by that reader. **The freeze indices do not move when KV sequence
+length changes** (31 tokens/1 tile per request deadlocks at 5912 with the same
+25/181), so this is NOT KV volume -- those extents come from `hidden_dim`.
+
+**The structure at the wedge** (from the config, via StreamIDs not coordinates):
+```
+IO sid0 reader --Broadcast--> CU sid0
+                          |-> PMU sid44  MUL_BF16 BinaryMap   (also fed by CU sid3)
+                          \-> PMU sid78  Bufferize rank:15    (barrier)
+```
+`PMU sid44`'s group is the one PMC that reports `pmu=1 mu1=0 cu1=0` -- PMU done,
+compute stuck. Its second operand comes from `CU sid3`
+(`UnaryMap` + `RepeatStatic num_repeats=32`), and the barrier has room
+(`sets_free=123`, holding 25), so **the branch refusing the reader at 25 tiles is
+the multiply, starved on its CU-side operand** -- not the barrier.
+
+**Still-open question:** why `CU sid3` (fed by `CU sid2`) stops producing. That
+needs the same heartbeat treatment for compute units that `AR_HB` gave readers;
+static tracing is exhausted.
+
+#### Fix attempts this session, and why each failed
+
+1. **Gate the sibling operand of any multi-input consumer that receives a
+   boundary barrier.** Implemented (`HWSIM_GATE_SIBLING_OPERANDS`, off by
+   default). Spliced 2 barriers, ran, **still deadlocked (6071)**. It missed the
+   real edge: the multiply and its reader are both `order=0`, the same context,
+   so that edge is not a context crossing and was never in the candidate set.
+2. **Fan-out sibling rule** -- if any branch of a fan-out is a barrier, gate the
+   siblings (`HWSIM_GATE_FANOUT_SIBLINGS`). First cut was unbounded: 65 splices,
+   cascading through barriers it had just added. Narrowed to "gate only siblings
+   transitively downstream of the barrier" -> exactly 7 splices. But pnr then
+   **cannot place it**: `needs 34 PMU tile(s) but only 32 available`, plus a
+   `group out-degree 5 exceeds usable_ports=4` panic. **The structurally correct
+   fix does not fit the 4x10 fabric.**
+3. **Spurious-barrier theory.** Crossings are computed over 11 raw contexts and
+   phases are then packed 11 -> 4, so a crossing landing inside one final phase
+   would need no hold. Checked with `HWSIM_DEBUG_SPLICES=1`: all 7 splices cross
+   a real final-phase boundary (`1->10`, `4->6` x2, `7->8` x3, `10->11`).
+   **No spurious barriers.** Dead.
+4. **Volume.** Cutting KV sequences to one tile per request changes nothing
+   (deadlock 5912, same fingerprint). Dead as a KV-volume story.
+
+**And the structure is NOT the differentiator:** hd16 (works) and the 512-wide
+config (fails) have the *identical* 7 rank-15 barriers and 51 Bufferizes -- the
+barrier/fan-out anti-pattern is present in the working layer too, exactly as the
+earlier retraction in this file said. So the anti-pattern is necessary, not
+sufficient; something that scales with `hidden_dim` decides it.
+
+**Recommended next step:** heartbeat the compute units (`UnaryMap`/`BinaryMap` in
+`ModernComputeUnit`) the way `AR_HB` heartbeats readers, and answer why `CU sid3`
+stops. Everything upstream of that is now measured; that one link is the last
+unknown on the chain.
+
+#### RESOLUTION OF THE VARIABLE (2026-08-26): it is WIDTH, not contexts
+
+`head_dim` conflates two things, so I added `ELASTICY_NUM_HEADS` to separate
+them. Holding `head_dim=16` (ONE context) while doubling `num_heads` to 32 gives
+the SAME `hidden_dim=512` as the failing point. That completes a 2x2:
+
+| heads | head_dim | hidden_dim | Scan contexts | boundary PMUs | result |
+|-------|----------|------------|---------------|---------------|--------|
+| 16 | 16 | 256 | 1 | 7 | **healthy** -- CC 151,786, 7 ET acks |
+| 16 | 32 | 512 | **2** | 9 | DEADLOCK @ 6,312 |
+| **32** | **16** | **512** | **1** | **7** | **DEADLOCK @ 5,994** |
+
+The third row is verified 1-context (three `num_contexts: 1`) and has the same 7
+spliced boundary PMUs as the healthy config, and it still dies -- same cycle
+region, same fingerprint (`rank=15 rel_on_et=1 served=0 stored_on=25`,
+`rank=2 served=24`).
+
+**So the multi-context Scan is NOT the cause.** Everything downstream of that
+idea is dead with it: the ×S dynamic-ctr replication, `adapt_scan_fold_operand`,
+the `Select` guard/schedule, the `Literal`-vs-dynamic-ctr split. Those paths are
+still genuinely BSV-untested (worth a fixture on their own merits) but they do
+not cause this deadlock. The controlling variable is **layer width**
+(`hidden_dim` 256 -> 512), i.e. tiles per stream.
+
+**The graph structure is identical across all three configs**: same stream-ID
+census (CU 32, IO 13, MMU 6, PMU 85, max id 84, against
+`MAX_STREAM_IDS_PER_TYPE = 105`), same 11-colour DAG, same 13 cross-colour
+edges, same 4 phases. Only tensor extents differ. So this is purely a
+volume-per-stream effect, not topology.
+
+#### Per-source emission timeline on the 1-context failure (the useful part)
+
+`IC_STATS` snapshots every 256 cycles; for each output port, the CC at which
+`DELIVERED` stopped growing:
+
+| stopped by CC | delivered | CONS_STALL | port | what it is |
+|---------------|-----------|------------|------|------------|
+| 256 | **6** | **0** | (3,9)0 | `AR_Linear` sid 0,IO -- out_shape [1,1,2,32] = 64 tiles |
+| 256 | **6** | **0** | (5,0)0 | `AR_Linear` sid 1,IO -- [1,32,1,32] = 1024 tiles |
+| 256 | **6** | **0** | (7,0)0 | `AR_Linear` sid 2,IO -- 1024 tiles |
+| 256 | **6** | **0** | (1,9)0 | `AR_Linear` sid 3,IO -- 1024 tiles |
+| 256 | **6** | **0** | (5,9)0 | `AR_Linear` sid 5,IO -- [32,1,1,1,1] = 32 tiles |
+| 256 | **6** | **0** | (0,5)0 | `AR_Linear` sid 9,IO -- [1,8,4,32] = 1024 tiles |
+| 256 | **6** | **0** | (7,9)0 | `SelectGen` sid 8,IO |
+| 256 | **6** | **0** | (0,7)0 | `KVRead` sid 11,IO |
+| 768 | 7 | **5221** | (3,6)1 | first real backpressure victim |
+| 768 | 32 | 0 | (2,8)0, (2,6)0 | these DID finish (32 = full selector) |
+
+**`CONS_STALL = 0` with `STARVED ~5,700` is the whole finding**: nobody ever
+refused these sources -- they simply stopped offering. Eight independent IO
+sources each emit ~6 tiles inside the first 256 cycles and then sit idle for the
+remaining ~5,700, while owing 32-1024 tiles apiece. Every `CONS_STALL` victim
+(including the `rank=15` barrier and the `served=24` feeders) appears LATER, at
+CC 768-1024, so all of it is downstream.
+
+Note `IC_STATS OUTPUT x y` is in **fabric** coordinates, the same space as a
+config's `placement`, so that mapping is valid. (The documented trap is
+different: `PMU[x,y]` in the STALLED dumps is PMU-index space, x in 0..3. I fell
+into exactly that trap earlier in this session before re-reading the note.)
+
+**Also not the cause:** off-chip credits. In the failing run `rd_grants`
+increments at exactly 1024 per 1024 cycles with `rd_stalls` frozen at 797 -- an
+idle grant loop spinning after the wedge, not real traffic. The healthy run's
+grants are irregular (up to 2/cycle) with growing stalls.
+
+**Next:** the `AR_HB` heartbeat added to `mkAR_Linear` prints every gate of
+`rule run` (`opened`/`metaReady`/`raggedReady`/`doneReading`/`pend_et`) plus
+`tile_counter` and the index/extent vectors, which says directly which gate
+parks a reader after 6 tiles. Note the walker only advances in `ack()`
+(`idxV <= nextIdxStaged`), so "not producing" and "not being acked" are the same
+state -- but `CONS_STALL = 0` already rules out the ack side, which means the
+reader is parked internally. Do NOT read `output_message` in that rule: it
+closes a scheduling cycle `set_new_config -> emit_end_token -> heartbeat ->
+set_new_config` (G0041).
+
+#### CORRECTION (same session): the Selects never run at all
+
+The framing above ("multi-context Scan is the cause") is **wrong as a causal
+claim** and is kept only because the bisection numbers and the eliminations are
+still valid. What actually happens:
+
+Rebuilt with `DEBUG_SELECT=1` (verified: the `.so` contains 11 `SELECT_TRACE`
+strings, `.so` mtime after the edit) and re-ran hd32 -> deadlock at CC 6312
+again, with **zero `SELECT_TRACE` lines**. `Select`'s `compute` rule **never
+fires once, for any of the three Selects**. The Scan loops never start, so
+neither the ×S ctr replication nor `adapt_scan_fold_operand` can be the
+*proximate* blocker — both sit downstream of a wedge that has already happened.
+
+`head_dim` is also **not a one-variable knob**: 16 -> 32 changes contexts
+(1 -> 2) *and* `hidden_dim` (256 -> 512) and every tile shape that follows.
+The context count is the most salient difference, not the only one. Earlier
+wording in this section overstated that.
+
+What the final `IC_STATS` snapshot (CC 6144) actually shows — producers whose
+**consumers refuse to accept**, not producers without data:
+
+| port | DELIVERED | CONS_STALL |
+|------|-----------|------------|
+| `(1,2)0`, `(3,6)0`, `(7,8)0` | 329 each | ~5,200 |
+| `(1,3)1`, `(4,6)1`, `(5,7)1`, `(7,7)1` | 3 each | ~5,300-5,900 |
+
+Those are exactly the unfinished PMC groups `(1,2),(3,6),(7,8)` and MMU groups
+`(1,3),(5,7),(7,7)`. `(3,4)` — one of the refusing consumers — hosts
+`BinaryMap`+`Flatten`+`TakeLast`, i.e. the cascade tail that divides `o_final`
+by `l_final`. A `BinaryMap` dequeues pairwise, so with one operand arriving and
+the other absent it accepts nothing, and its producer sits at `CONS_STALL`
+forever. That is a *consequence* of the Scans never starting, not the cause.
+
+Also eliminated here, on data already in hand:
+- **`storage_limit` gate**: `RMU_GATE_BLOCK` count is **0** in both hd16 and
+  hd32 (the diagnostic exists and `DEBUG_RMU` is on). Independently confirms
+  the earlier "5 -> 16 was bit-identical" result.
+- **Space**: every stalled PMU reports `no_space=0`, `has_next_free=1`,
+  `in_flight=0`, and `sets_free=87` (hd32) — ready and idle, waiting for a read
+  request that never comes. `served` is `cnt_tiles_loaded`, i.e. tiles actually
+  handed to a reader: 24, frozen. Healthy hd16 reaches `served=512/576/1024`.
+  **"Full PMU" is not the tell; `served` frozen is.**
+- **Phase gating**: hd16 and hd32 have identical phase structure (11 colors, 13
+  cross-color edges, 4 final phases, Selects at `order_index: 2` in both), and
+  hd16 does reach that phase. hd32 splices 9 boundary PMUs vs hd16's 7 — a real
+  difference, not yet explained. Note the same tile hosts DIFFERENT groups in
+  different phases, so any placement -> group map must be keyed by
+  `(placement, order_index)`; keying by placement alone silently overwrites and
+  produced at least one wrong reading during this session.
+
+**Open question, and the next thing to run:** is the multi-context `Select` ever
+*configured*? A `SELECT_CFG` announce plus a register-only `SELECT_HB` heartbeat
+(deliberately not reading the trigger/ctr_max/feedback wires, so it fires on
+cycles when `compute` cannot) will separate "never configured" from "configured
+but starved", and print the schedule state a wedge freezes at.
+
+#### Fix direction
+Get the decode layer onto the proven static path: make the scanned KV axis a
+static extent (pad every request to a fixed tile count) so the parser
+synthesizes the `Literal`/`AR_Const` ctr. Sanctioned by the plan's milestone 1
+("pad to `cache_row_offset_tiled` ... record it as a known limitation") and
+*required* by the shared-trip-count invariant anyway. A static ctr must MATCH
+the number of KV tiles the data stream actually delivers per invocation, or
+Select waits on feedback that never arrives — so uniform padding of the data
+and the static count have to be introduced together.
+
 ### [T1] Full model deadlock — ORIGIN: PMU sid 0-4 never emit; SelectGens stall behind them
 
 Found with a **per-source emission timeline** (interconnect `src` coords -> sid via
