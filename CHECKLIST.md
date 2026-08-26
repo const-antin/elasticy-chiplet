@@ -85,66 +85,62 @@ multi-invocation (256) **and** fed by real reader-generated `t_st`.
 
 ## Open
 
-### [T2] SCAN INTERLEAVING IN A LAYER: L is fixed, throughput is not (2026-08-26)
+### [T2] SCAN INTERLEAVING IN A LAYER: direction yes, magnitude NOT attributable
 
-Config: hidden 512 via **head_dim=32 / heads=16**. (hidden 512 via
-heads=32/head_dim=16 keeps head_dim AT the tile size and turns the multi-tile
-machinery OFF entirely; head_dim=32 is the smallest config where it runs.)
+Config: hidden 512 via **head_dim=32 / heads=16**, `HWSIM_PLACER_SEED=20260825`.
+(hidden 512 via heads=32/head_dim=16 keeps head_dim AT the tile size and turns
+the multi-tile machinery OFF; head_dim=32 is the smallest config where it runs.)
 
-**GROUND TRUTH -- read the config, do not infer contexts from the log.**
-`example/out/dynamic_combined_elasticy_fa/hwsim/graph/PackedConfigs.bsv`:
+**Contexts, from the config actually used by the run (ground truth):**
+three `SelectConfig`s with `num_contexts:` **1, 2, 1**. Each has exactly ONE
+output (`output_idx: 0`) and one `feedback_input_idx: 1`.
 
-    num_contexts histogram:  2 Selects x 1 context,  1 Select x 2 contexts
+| stream | contexts | flits/step | step period | flits/cyc |
+|--------|----------|-----------|-------------|-----------|
+| sid=42 | 1 | ~1 | ~16 cyc | 0.063 |
+| **sid=43** | **2** | **4** | ~19.5 cyc | **0.205** |
+| sid=44 | 1 | ~1 | ~23 cyc | 0.049 |
 
-So contexts are **1, 1, 2**. Self-consistent with **tile_n=16** (NOT 32):
+Burst micro-structure of sid=43 (all 44 size-4 bursts, all on ONE pid):
+`10357, 10358, [gap 2], 10360, 10361` then the next burst at 10377 -- two tight
+pairs, ~19-20 cycle period.
 
-| Scan | state | contexts = ceil(r/16)*ceil(c/16) |
-|------|-------|----------------------------------|
-| m (running max)  | `[16,1]`  | 1 |
-| l (denominator)  | `[16,1]`  | 1 |
-| O (accumulator)  | `[16,32]` | **2** |
+**WHAT IS SOLID:**
+- The multi-context stream moves more flits/cycle (0.205 vs 0.063 / 0.049).
+- **Step period is comparable (~16-23 cyc) across all three streams**, so
+  contexts do NOT shorten the recurrence. Interleaving buys THROUGHPUT, not
+  LATENCY -- wall-clock per step is unchanged by design, which is exactly why a
+  span comparison can never show the effect.
 
-**Measurement (flit bursts: runs of flits with inter-arrival gap <= 2 cyc):**
+**WHAT IS NOT ESTABLISHED: why 4 flits/step and not 2.** Contexts account for 2x
+of the ~3.3x flits/cycle. The remaining 2x is unexplained.
 
-| stream | burst | median inter-burst gap | flits/cyc |
-|--------|-------|------------------------|-----------|
-| sid=42 (S=1) | 1 | 15 | 0.067 |
-| sid=43 (S=2) | 4 (44 of 47 bursts) | **15** | 0.267 |
-| sid=44 (S=1) | 1 | 16 | 0.063 |
+To settle it: build the sid -> graph-node mapping for sid=43 and determine
+whether the flit count includes BOTH the Select->PMU state write and the
+PMU->Select feedback read. Note a "2 contexts x 2 directions" story does not
+close either -- sid=42 at 1 context would then show 2 flits/step, and it shows 1.
 
-**SOLID:** the median inter-burst gap is **15-16 cycles on every stream,
-independent of S**. That gap is the recurrence latency L; it is fixed and is NOT
-hidden by contexts. The S=2 stream moves 4 flits inside that same 15-cycle
-window, i.e. 4x the flits/cycle.
+#### THREE retracted explanations of this ONE number -- stop guessing, measure
 
-**NOT CLAIMABLE:** that the 4x is linear in S. burst=4 on a num_contexts=2 Scan
-means **2 contexts x 2 flits per context per step** (the step reads prior state
-and writes next). Contexts supply 2x of the 4x; per-context flit count supplies
-the other 2x.
+1. **"2 contexts = 1.7x faster"** (from flits/span). Confounded: streams have
+   different step counts, so a shorter span meant a shorter scan, not a faster
+   one. **Never compare spans across streams.**
+2. **"S=4"** (from burst size 4). The config says 2. **Never infer num_contexts
+   from burst size** -- flits are >=1 per context per step.
+3. **"2 contexts x 2 flits/context"** and **"2 output streams (next/prior)"**.
+   Both were arithmetic reconciliations of 2 against 4, not measurements. The
+   second is refuted by the config: each Select has exactly ONE output.
 
-**Correct framing (the user's, and it took two tries to get here):** interleaving
-buys THROUGHPUT, never LATENCY. L is paid once per step whatever S is; the S
-sub-tiles ride inside that one step. Wall-clock per step is unchanged BY DESIGN.
-So "same time, more work per unit time" -- and a span comparison can never show
-it.
+   => For contexts, grep `num_contexts:` in the PackedConfigs used by THAT run
+   (check mtime vs the run log). For latency, the step period is reliable. For
+   throughput ATTRIBUTION, neither suffices -- you need the sid->node mapping.
+   If you cannot attribute a factor, report it as unattributed.
 
-#### Two retracted measurements on this exact question -- method warnings
+**Incidental, relevant to the deadlock:** sid=43's mean inter-burst gap is 38.3
+vs a median of 15 -- the scan is **input-starved** on a minority of steps, not
+recurrence-bound.
 
-1. **Never compare spans across streams.** First pass reported "2 contexts =
-   1.7x faster" from flits/span. Confounded: streams have different step counts,
-   so a shorter span meant a shorter scan, not a faster one.
-2. **Never infer num_contexts from burst size.** Second pass read burst=4 as
-   "S=4". The config says 2. Bursts count interconnect flits, which are >=1 per
-   context per step.
-
-   => For contexts, grep `num_contexts:` in the PackedConfigs actually used by
-   that run (check mtime against the run log). For latency, the inter-burst gap
-   is reliable. For throughput attribution, you need both.
-
-**Incidental, relevant to the deadlock:** sid=43 MEAN gap is 38.3 vs median 15 --
-the scan is **input-starved** on a minority of steps, not recurrence-bound.
-
-**And this config is qualitatively healthier than the head_dim=16 one:**
+**This config is qualitatively healthier than the head_dim=16 one:**
 
 | | head_dim=16 (1 ctx) | head_dim=32 (contexts 1,1,2) |
 |---|---|---|
