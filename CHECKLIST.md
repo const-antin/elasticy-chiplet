@@ -85,6 +85,52 @@ multi-invocation (256) **and** fed by real reader-generated `t_st`.
 
 ## Open
 
+### [T2/T1] CYCLE BUDGET: a full-layer drain is ~56 HOURS of wall clock -- pick a smaller demonstrator
+
+Weights scale as `hidden_dim^2`, so per QKV projection:
+
+| config | heads | head_dim | hidden | weight tiles/proj | vs small |
+|--------|-------|----------|--------|-------------------|----------|
+| `SmallerQwen1_5b` (real) | 8 | 16 | 128 | 64 | -- |
+| "small layer" used all night | 16 | 16 | 256 | 256 | 1x |
+| **multi-context demonstrator** | 16 | **32** | **512** | 1,024 | **4x** |
+| `Qwen1_5b` full (real) | 16 | 128 | 2048 | 16,384 | **64x** |
+
+The small layer drains at 136,216 cycles, so if runtime is weight-bound the FULL
+layer needs **~8.7M cycles**. Measured simulator speed is **44 cycles/sec**, i.e.
+**~56 hours per full-layer run**.
+
+**This retires a false alarm.** The full-layer run reached CC 125,306 -- only
+**1.4%** of a drain -- and got ~65% of the way through QKV alone (254,568 of
+~393,216 MMU flits). So "130k cycles and flash attention never ran" is exactly
+what the arithmetic predicts, NOT evidence of a bug. Do not read "the Scans never
+executed" at full scale as a Scan problem.
+
+**Consequence for demonstrating scan interleaving:** the smallest config with
+`num_contexts > 1` is `heads=16, head_dim=32` -> hidden 512, 2 contexts,
+**~545k cycles ~ 3.4 hours**. `head_dim=32` with 8 heads is not an option -- the
+downtiler needs `num_heads` to be a multiple of the 16-wide tile (retile x-dim
+would be 8). So hidden 512 is the target; the full layer costs 16x more wall
+clock per answer and is not a debug loop.
+
+Note hidden 512 (head_dim=32) is intermediate in SCALE but is NOT a real model
+shape -- real Qwen is head_dim=128. It demonstrates the mechanism, not the model.
+
+#### Scan utilization at full scale: NOT MEASURABLE from that run
+
+All three Select-hosting streams show **no traffic of any kind** -- not even
+`Tag_Reconfig_Fragment`:
+
+```
+sid42,PMU (1 ctx) -> NOTHING     sid43,PMU (8 ctx) -> NOTHING     sid44,PMU (1 ctx) -> NOTHING
+```
+
+What ran was the **QKV projection matmuls** (also MMU groups): sid0 pushed
+131,072 flits and ended. So "attention ran" was wrong. Scan-interleaving evidence
+still rests only on `mkScanLoopUtilizationS1/S4/S8` (27% / 100% / 100%) and the
+standalone `flash_attention_full_cascade_multictx_s4` fixture (S=4, drains at
+cycle 2,094).
+
 ### [T1] FIXED (partially): RMSNorm fast-path buffer takes the FULL layer 6x further
 
 **The fix, landed and default-on:** `Bufferize(rank=1)` + `Streamify` + `Flatten`
