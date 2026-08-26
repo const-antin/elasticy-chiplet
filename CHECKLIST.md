@@ -99,17 +99,61 @@ crossings with `out_shape=<none>`. So "unknown volume" is NOT the bug -- the
 VOLUME is. This is a controlled comparison: same crossings, same pass, same
 seed; only the volume differs, and it tracks drain vs deadlock exactly.
 
-**Volume scales as head_dim^2** (16->32 doubles head_dim, 256->1024 quadruples
-tiles). Extrapolated:
+**Volume = 2 * hidden_dim** -- LINEAR, not quadratic. From the observed shapes
+the crossing is `32 x num_heads x (head_dim/16)`, and `hidden = num_heads *
+head_dim`, so it collapses to `2 * hidden_dim`:
 
-| model | head_dim | predicted tiles | vs 1024 |
-|-------|----------|-----------------|---------|
-| small | 16 | 256 | 0.25x |
-| intermediate | 32 | 1024 | **1.0x** |
-| **full Qwen1.5B** | **128** | **~16,384** | **16x OVER** |
+| model | hidden | predicted | observed |
+|-------|--------|-----------|----------|
+| small | 128 | 256 | **256** OK |
+| intermediate | 512 | 1024 | **1024** OK |
+| full Qwen1.5B | 1536 | 3072 | -- |
 
-=> This is a **structural blocker for the full model**, not a tuning knob. No
-placement or credit change reaches 16x.
+=> capacity 1024 means **max supportable hidden_dim = 512**, exactly the cliff
+observed. The full model is **3x** over, not 16x.
+
+**CORRECTION:** an earlier entry claimed this scaled as head_dim^2 and projected
+~16,384 tiles for the full model. That was extrapolated from two points
+(256 -> 1024 while head_dim went 16 -> 32) without noticing that `num_heads` ALSO
+doubled (8 -> 16) between those two configs. Two variables moved; the exponent
+was attributed to the wrong one.
+
+### [T3] THE ACTUAL FIX: the barrier sits on the expanded side of a re-expansion
+
+Upstream chain of every over-capacity crossing (all three identical in shape):
+
+    TiledRetileStreamify#317[-] <- Flatten#316[-] <- Bufferize#315[1x32x16x1x2]
+      <- PromoteOuter#308[1x32x1x1x2] <- Rotate#307 <- Flatten#99[32x1x1x2] ...
+
+`PromoteOuter#308` carries **64 tiles**. `Bufferize#315` re-expands the
+`num_heads` axis 1 -> 16, giving **1024**. The boundary barrier is spliced
+*downstream* of that expansion, so it holds the expanded stream.
+
+**This is the same bug class as the RMSNorm reconvergence: a hold placed on the
+expanded side of a reduce-and-re-expand.**
+
+Fix: splice the boundary barrier UPSTREAM of the head re-expansion. Volume there
+is `2 * head_dim`, independent of `num_heads`:
+
+| model | head_dim | barrier volume after fix |
+|-------|----------|--------------------------|
+| small | 16 | 32 |
+| intermediate | 32 | 64 |
+| full | 128 | 256 |
+
+All far under 1024, and the fix SCALES -- unlike raising SETS_C/FRPS_C.
+
+**Ruled out along the way (each by measurement, not argument):**
+- *Merge ctx7+ctx8 into one phase.* Infeasible: phase 4 already uses **31 of ~32**
+  PMU tiles (phase 3 uses 29). No room.
+- *Split the hold across PMUs.* Needs ~6 spare PMUs live in BOTH phases;
+  min(free) = 1.
+- *Boundary is on the wrong side of a `TakeLast`.* Refuted -- no `TakeLast`
+  within 8 hops downstream. The downstream chain is reassembly
+  (`ColWiseAppend`/`RowWiseAppend`/`Reassemble`/`Accum`).
+- *Delete spurious barriers.* 0 of 9 crossings are spurious.
+- *Lower the rank on a genuine crossing.* Semantically invalid: the consumer
+  group is not configured until its phase.
 
 ### [T3] REGRESSION I INTRODUCED: the rms_norm buffer breaks the SMALL model
 
