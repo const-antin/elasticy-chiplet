@@ -610,6 +610,29 @@ impl ConvertPackedToDynamicBluespecPass {
             *counter += 1;
         }
 
+        // [T2] sid -> node mapping. The `sid` in interconnect flit traces is the
+        // group's index WITHIN its compute type, so a trace alone cannot tell
+        // you which operator a stream belongs to. Without this, identifying
+        // e.g. the three FlashAttention Scan streams in a log is guesswork --
+        // and guessing node identity from traffic has produced several wrong
+        // conclusions. Emit the mapping so per-stream measurements can be
+        // attributed. `HWSIM_SID_MAP=1` to enable.
+        if std::env::var("HWSIM_SID_MAP").is_ok() {
+            for (gid, ctok) in group_ctoks.iter().enumerate() {
+                let kinds: Vec<String> = groups[gid].1.iter().map(|&nid| {
+                    let dbg = format!("{:?}", nodes[nid]);
+                    let kind = dbg.split([' ', '{']).next().unwrap_or("?").to_string();
+                    format!("{}#{}", kind, nodes[nid].get_id())
+                }).collect();
+                let ctx = groups[gid].1.iter()
+                    .filter_map(|&nid| nodes[nid].get_meta().context)
+                    .next();
+                eprintln!("[SID_MAP] {} sid={} gid={} ctx={:?} nodes=[{}]",
+                          ctok.replace("ComputeType_", ""),
+                          global_to_typed_sid[&gid], gid, ctx, kinds.join(","));
+            }
+        }
+
         let order_index_map: HashMap<usize, usize> = {
             let mut loc_groups: HashMap<(usize, usize), Vec<(usize, usize)>> = HashMap::new();
             for (sid, (_, node_ids, _)) in groups.iter().enumerate() {

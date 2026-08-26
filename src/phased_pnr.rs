@@ -1111,6 +1111,67 @@ pub fn phase_concat(
         }
     }
     if !over.is_empty() {
+        // Where is the volume-collapsing operator? A TakeLast reduces a scan
+        // trajectory to its final value. If one sits just PAST this boundary,
+        // the barrier is holding the whole trajectory when it could hold one
+        // tile -- i.e. the boundary is on the wrong side of the reduction, and
+        // moving it is a graph fix rather than a capacity fix.
+        let mut ch_cons: HashMap<ChannelID, Vec<usize>> = HashMap::new();
+        for (i, n) in packed.all_nodes.iter().enumerate() {
+            for ich in n.get_inputs() { ch_cons.entry(ich).or_default().push(i); }
+        }
+        let kind_dn = |n: &Box<dyn Node>| -> String {
+            let d = format!("{:?}", n);
+            d.split([' ', '{']).next().unwrap_or("?").to_string()
+        };
+        for &(ci, _) in &over {
+            let mut frontier = vec![crossings[ci].cons_idx];
+            let mut seen: std::collections::HashSet<usize> = frontier.iter().copied().collect();
+            let mut path: Vec<String> = Vec::new();
+            for hop in 0..8 {
+                if frontier.is_empty() { break; }
+                let names: Vec<String> = frontier.iter()
+                    .map(|&i| format!("{}#{}", kind_dn(&packed.all_nodes[i]),
+                                      packed.all_nodes[i].get_id())).collect();
+                let hit = names.iter().any(|n| n.starts_with("TakeLast"));
+                path.push(format!("+{} {}{}", hop, names.join(","), if hit { "  <== TakeLast HERE" } else { "" }));
+                if hit { break; }
+                let mut next = Vec::new();
+                for &i in &frontier {
+                    for och in packed.all_nodes[i].get_outputs() {
+                        for &c2 in ch_cons.get(&och).into_iter().flatten() {
+                            if seen.insert(c2) { next.push(c2); }
+                        }
+                    }
+                }
+                frontier = next;
+            }
+            eprintln!("[T1] downstream of ctx{}->ctx{} boundary: {}",
+                      crossings[ci].prod_ctx, crossings[ci].cons_ctx, path.join(" -> "));
+        }
+        // Walk UPSTREAM printing kinds: if a Repeat* sits above the volume,
+        // the stream is a re-expansion and can be buffered BEFORE the repeat
+        // and re-expanded after -- cutting the hold by the repeat factor.
+        let mut ch_prod2: HashMap<ChannelID, usize> = HashMap::new();
+        for (i, n) in packed.all_nodes.iter().enumerate() {
+            for o in n.get_outputs() { ch_prod2.insert(o, i); }
+        }
+        for &(ci, _) in &over {
+            let mut cur = crossings[ci].prod_idx;
+            let mut chain: Vec<String> = Vec::new();
+            for _ in 0..10 {
+                let n = &packed.all_nodes[cur];
+                let shp = n.get_meta().out_shape.as_ref()
+                    .map(|d| d.iter().map(|x| x.to_string()).collect::<Vec<_>>().join("x"))
+                    .unwrap_or_else(|| "-".into());
+                chain.push(format!("{}#{}[{}]", kind_dn(n), n.get_id(), shp));
+                let ins = n.get_inputs();
+                let Some(&up) = ins.first().and_then(|c| ch_prod2.get(c)) else { break };
+                cur = up;
+            }
+            eprintln!("[T1] upstream of ctx{}->ctx{}: {}",
+                      crossings[ci].prod_ctx, crossings[ci].cons_ctx, chain.join(" <- "));
+        }
         for &(ci, v) in &over {
             let c = &crossings[ci];
             eprintln!(
