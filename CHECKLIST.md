@@ -177,6 +177,39 @@ num_heads is 16 and the tile IS aligned.
 run was on hidden>=512. A default-on graph change needs BOTH the small and the
 intermediate config re-run through pnr, which is seconds, not the 20-min sim.
 
+### [METHOD] EVERY SIM NUMBER FROM 2026-08-26 IS SUSPECT: STALE BINARY
+
+    b_sim binary : 2026-08-26 09:19:49
+    BSV newer    : Select.bsv 11:21, ReconfigurableIOUnit.bsv 11:21,
+                   HwSimCounter.bsv 10:45
+
+`mkPackedConfigsSmoke` re-encodes `instructions.hex` against CURRENT BSV while
+`build/bin/mkModernHeteroSystemTest_b_sim` decodes at whatever it was built from.
+So the hd32 DEADLOCK at 16,744 and the scan throughput table both need re-running
+on a fresh binary before being quoted.
+
+**Why it went unnoticed:** `git diff HEAD` on those three files is EMPTY. The
+11:21 touch was a REVERT restoring committed content -- so content matches HEAD
+while the binary still predates it and was built from the in-between state. Diff
+cleanliness is NOT a staleness check. The check is:
+
+    find src -name '*.bsv' -newer build/bin/mkModernHeteroSystemTest_b_sim
+
+**Also unverified:** no config completed end-to-end in this session. The small
+model ran to CC 257,459 without terminating (vs 136,216 masked / ~156,000
+unmasked, both prior-session) and was killed. Unexplained; re-run on the fresh
+binary first before treating it as a regression.
+
+**Operational note:** do not `pkill -f mkModernHeteroSystemTest_b_sim` -- it
+matches orchestration scripts that merely contain that string in a `pgrep`
+wait-loop, and killed the whole queue. Same reason not to write
+`while pgrep -f "<string in this script>"`: it matches itself. Poll the binary
+mtime against the newest source instead.
+
+**Findings NOT affected** (derived from pnr/config, not the sim): the
+`batch * hidden_dim / 16` volume law, the barrier-on-the-expanded-side diagnosis,
+batch not buying contexts, and `query_per_kvhead` being the row-axis knob.
+
 ### [T3] INTERMEDIATE (hidden 512) IS PLACEABLE AT BATCH 16 (2026-08-26)
 
 The capacity law `volume = batch * hidden_dim / 16` predicted it and the sweep
