@@ -177,6 +177,53 @@ num_heads is 16 and the tile IS aligned.
 run was on hidden>=512. A default-on graph change needs BOTH the small and the
 intermediate config re-run through pnr, which is seconds, not the 20-min sim.
 
+### [T5/METHOD] THE MASK IS NOT UNVALIDATED -- THE LAYER FLOW CANNOT VALIDATE IT
+
+"The masked FA layer runs at 136,216" means it **fits and drains**. It does NOT
+mean the numbers are right, and that distinction was being lost.
+
+**Two simulators; neither does both jobs:**
+
+| | dfsim (`hwsim-df`) | Bluesim (BSV fabric) |
+|---|---|---|
+| scale | one operator / one cascade | **whole layer** |
+| arithmetic | **REAL** | **MOCKED** |
+| PnR / placement | no | yes |
+| answers | "is the math right?" | "does it fit and drain?" |
+
+**The layer path cannot compute real numbers, by construction:**
+- `dynamic_combined_elasticy.py:256` -> `"mock_bf16": True`
+- `ReconfigurableIOUnit.bsv:103` -> "Reader mode children **(stubs)**" -- readers
+  synthesize data rather than loading weights
+
+**The mask math IS proven, at cascade scale** -- 6 dedicated oracles among the 36
+numeric tests in `hwsim/src/hwsim/hwsim-df/flash_attention_numeric_test.rs`:
+
+    padding_mask_excludes_garbage_from_both_max_and_denominator   (:882)
+    causal_mask_from_counter_2d_is_lower_triangular               (:983)
+    masked_position_leaves_the_cascade_result_unchanged
+    decomposed_mask_chain_matches_the_fused_form
+    mask_chain_is_st_transparent_to_the_data_path
+    masked_cascade_matches_the_real_positions_alone
+
+plus a negative control, `flash_attention_line9_cascade_with_scans_own_filter_gives_wrong_answer`.
+
+=> **The gap is not "masking is broken". It is that structural validation exists
+at layer scale, numeric validation exists at operator scale, and the two do not
+overlap. A wrong-but-draining cascade is indistinguishable from a correct one.**
+
+**dfsim at LAYER scale is the missing overlap, and it is now reachable.** An older
+note claimed `pnr --dfsim` "silently simulates nothing" because `run_dfsim_only`
+had no callers. **Stale**: it is called at `pnr.rs:170`, and the comment there
+records the two bugs that were fixed -- the flag was never set (fixed in
+`args.rs`), and once set the child aborted because unlicensed Symbolica permits
+one instance per machine (fixed by going in-process). `run_flow.py -d` exposes it
+and writes `dfsim_graph.json` / `dfsim_trace.jsonl`.
+
+Caveat from the flow docs: "Default dfsim hex uses **random f32 placeholders** for
+AddressReaders" -- a DATA substitution, not mocked arithmetic. Real weights must
+be supplied for an end-to-end correctness claim.
+
 ### [T3] RESOLVED BY CONTROL: capacity diagnosis CONFIRMED; batch 16 has a SECOND bug
 
 The batch-32 control on the FRESH binary settles the attribution:
