@@ -85,6 +85,79 @@ multi-invocation (256) **and** fed by real reader-generated `t_st`.
 
 ## Open
 
+### [T1] FIXED (partially): RMSNorm fast-path buffer takes the FULL layer 6x further
+
+**The fix, landed and default-on:** `Bufferize(rank=1)` + `Streamify` + `Flatten`
+on the fast branch of `qkv_gen.py::rms_norm`. Software only -- no fabric change,
+no interconnect change, config-only iterations.
+
+**On the REAL target** (full big layer, `head_dim=128`, 8 Scan contexts):
+
+| | baseline | with fix |
+|---|----------|----------|
+| terminal | DEADLOCK ~21,000 | **DEADLOCK 125,306** (6x further) |
+| PMU `served` | 24, frozen | **15,456** / 2,120 / 2,112 |
+| streams that EndToken | 0 | **15** |
+| matmul throughput | -- | **131,072 flits, stream completed** |
+| placement | -- | clean: `Tag_Bufferize` 47 -> 51, contexts `[1,1,8]` intact |
+
+On the hidden-512 bisection point: 5,994 -> 11,313, `served` 24 -> 2048,
+delivering interconnect ports 25 -> 60.
+
+**It does NOT drain.** At 125,306 all four schedulers still report
+`is_finished: 0` and `Test complete` never prints, so this is a real deadlock,
+not a completion. (Do not cite "ET acks: 0" as evidence either way --
+`DEBUG_RECONFIGURABLEIOUNIT` was 0 in that binary, so it is a compiled-out
+display.)
+
+#### The bug class, and how many instances exist
+
+Reduce-and-re-expand reconvergence with an unbuffered fast path. `N =
+hidden_dim/16` is the re-expansion factor (`RepeatStatic.count`), and the only
+buffering on the fast branch was ~25 tiles of interconnect credit. Counting sites
+whose factor exceeds that separates every config exactly:
+
+| config | repeat factors | sites > 25 | result |
+|--------|---------------|------------|--------|
+| hidden 256 | 1, 2, **16** | **0** | drains |
+| hidden 512 | 1, 2, **32** | 2 | deadlocked |
+| full layer | 1, 2, 8, **128** | 2 | deadlocked |
+
+**Exactly 2 genuine sites, both `rms_norm`, both fixed.** My first detector keyed
+on path-length gap and flagged 9; 7 of those had factor 1 (benign diamonds), and
+buffering them is what overflowed the 4-port group budget. Detector retargeted to
+walk forward from a big `RepeatStatic` (`HWSIM_RECONV_BUFFER`, opt-in) -- still
+too broad (6 sites, since each re-expansion feeds Q/K/V), so the STeP-level fix
+is the default path.
+
+#### Residual wedge (open)
+
+Frontier in the full layer: `sid45 -> sid16(RetileStreamify) -> sid48(Flatten x2)
+-> sid81(Promote rank 1)`. `sid16` completes (512 flits, EndToken). `sid48`
+emits only 30 flits, **all `st=0, t_st=0`**, and `sid81` produces nothing -- a
+`Promote rank 1` waiting for a level-1 close on a stream carrying no closes,
+backed up after ~30 tiles. Same operator shape as the hidden-512 residual
+(`sid17`, a rank-3 Bufferize starved of a level-3 close).
+
+**METHOD WARNING -- four structural hypotheses died to the same one-line check.**
+Backward cross-phase edges (working config has 35), repeated
+`Flatten(same input_idx, same rank)` in one group (working config has 6),
+spurious phase barriers (all 7 cross real boundaries), and the "second
+reconvergence" (factor 1). hidden 256 and hidden 512 are STRUCTURALLY IDENTICAL;
+only magnitudes differ. **Before proposing any structural cause, grep the
+drainable config for it.** The only explanations that have ever survived are of
+the form "quantity X crosses fixed capacity Y".
+
+#### Tooling that made this cheap (use it, do not rebuild)
+
+`DEBUG_PMU_L1/L2`, `DEBUG_RMU`, `DEBUG_INTERCONNECT` are on, and the interconnect
+flits carry `sid`/`compute_type`/`pid` plus `(st, t_st)`. A per-stream census over
+an EXISTING log localises a wedge to one edge in minutes -- that is how both
+residual wedges were found, with no rebuild. Turning debug flags off was a
+mistake that cost accuracy (a compiled-out `SELECT_CFG` made me claim for hours
+that the Scan stage was never reached; the census shows later-phase streams
+moving ~1,900 tiles each and 20 streams ending). Flags are back on.
+
 ### [T1] 2026-08-26: fast repro found; cause is LAYER WIDTH, not the Scan (see the RESOLUTION block below first)
 
 **Bisected from the WORKING config instead of debugging the broken one.** Only
