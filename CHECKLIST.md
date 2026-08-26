@@ -177,6 +177,43 @@ num_heads is 16 and the tile IS aligned.
 run was on hidden>=512. A default-on graph change needs BOTH the small and the
 intermediate config re-run through pnr, which is seconds, not the 20-min sim.
 
+### [T3] RESOLVED BY CONTROL: capacity diagnosis CONFIRMED; batch 16 has a SECOND bug
+
+The batch-32 control on the FRESH binary settles the attribution:
+
+| run | binary | batch | rank=15 stalls | min sets_free | MMU 0/1/2 | deadlock |
+|-----|--------|-------|----------------|---------------|-----------|----------|
+| original | stale | 32 | yes | 6, 9 | 8192/8192/8192, 4 ET | 16,744 |
+| **ctrl** | **fresh** | **32** | **4** | **6** | **8192/8192/8192, 4 ET** | **16,325** |
+| inter_b16 | fresh | 16 | **0** | 90+ | **468/4096/468, ET 0/4/0** | 7,799 |
+| rows_q16 | fresh | 16 | 0 | 90+ | -- | 8,069 |
+
+1. **The binary was NOT the cause.** Fresh reproduces stale to within 2.5%
+   (16,325 vs 16,744), consistent with the debug-rule schedule perturbation. The
+   **capacity exhaustion is real and reproducible on a good simulator.**
+2. **The batch-16 remedy DID work for its target**: 0 rank=15 stalls, sets_free
+   back to 90+ from 6.
+3. **Batch 16 exposed a SECOND, independent bug**: QKV no longer completes.
+
+So this was sequential bug discovery, not a wrong diagnosis.
+
+**Bug #2 localized -- needs hidden 512 AND batch 16 together:**
+
+| config | hidden | batch | QKV MMUs | verdict |
+|--------|--------|-------|----------|---------|
+| small @ b16 | 128 | 16 | 256/256/256, 4 ET each | OK (nums rescaling ACTIVE) |
+| inter @ b32 | 512 | 32 | 8192/8192/8192, 4 ET each | OK |
+| **inter @ b16** | **512** | **16** | **468 / 4096 / 468, ET 0/4/0** | **2 of 3 stall** |
+
+**My `nums` expert-histogram rescaling is CLEARED**: it is active at batch 16 and
+small@b16's QKV completes fine. (It was the prime suspect because batch 32 takes
+the identity branch, so batch 16 is the first batch where the rescaling runs at
+all.)
+
+Note the asymmetry: sid=1 completes its correctly-HALVED 4096 with an EndToken
+while sid=0 and sid=2 die at 468. One of three projections works. That points at a
+tiling/divisibility interaction, not a dataflow cycle.
+
 ### [T3] THE CAPACITY REMEDY FAILED ITS PREDICTION (2026-08-26, FRESH BINARY)
 
 `inter_b16` (hidden 512, batch 16, volume 512, **capwarn=0**) was predicted to
