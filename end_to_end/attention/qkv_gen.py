@@ -294,12 +294,25 @@ def rms_norm(
         # tile, which after downtiling is exactly the hidden_dim/16 physical
         # sub-tiles the reconvergence needs.
         fast_path = in_i
-        # DEFAULT ON: measured strict improvement on the stock fabric
-        # (deadlock 5,994 -> 11,313; PMU served 24 -> 2048; delivering
+        # The tile here is [n_head, head_dim]. The downtiler refuses to lower a
+        # Bufferize whose tile x dimension is not a multiple of the 16-wide
+        # hardware tile:
+        #     "downtiler does not support transformation Bufferize for node
+        #      output tile size [Static(8), Static(16)]: x dimension 8 is not a
+        #      multiple of hardware tile size 16"   (downtiler.rs:888)
+        # The small model has num_heads=8, so the buffer cannot be lowered
+        # there. It also does not need it: that config drains at 136,216 cycles
+        # WITHOUT the buffer. The reconvergence only overflows a PMU once
+        # hidden_dim >= 512, and there num_heads is 16 and the tile is aligned.
+        # So gate on lowerability rather than making the whole fix opt-in.
+        _tile_x = get_stream(in_i).stream_dtype.shape[0]
+        _tile_aligned = (_tile_x % 16) == 0
+        # DEFAULT ON where lowerable: measured strict improvement on the stock
+        # fabric (deadlock 5,994 -> 11,313; PMU served 24 -> 2048; delivering
         # interconnect ports 25 -> 60). Bounded: one logical tile,
         # O(hidden_dim), independent of sequence length and batch.
         # Set ELASTICY_NO_NORM_BUFFER=1 to reproduce the deadlocking baseline.
-        if not os.environ.get("ELASTICY_NO_NORM_BUFFER"):
+        if _tile_aligned and not os.environ.get("ELASTICY_NO_NORM_BUFFER"):
             _buf = Bufferize(
                 graph=step_graph,
                 input=in_i,
