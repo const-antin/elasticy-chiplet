@@ -235,6 +235,53 @@ actually short.
 would silently wrap -- check this if the result looks strange). This is the
 one-line version of "widen the resource that is short".
 
+#### OPEN TOOLING ANOMALY: silent exit at a fixed cycle (blocks the 192 result)
+
+The 192-credit build's simulation **exits `rc=0` at exactly CC 6,621, with the
+fabric still busy and no terminal message** -- no `Test complete`, no
+`DEADLOCK DETECTED`, no `$fatal`, no stats dump. Byte-identical log across
+repeated runs (35,380,xxx B), so it is deterministic, and interconnect traffic in
+the final window is heavy (1,530 lines in CC 6,400-6,600), so it is NOT the idle
+state that follows `all_done`.
+
+Ruled out:
+- **cycle budget** -- `-m 3000000` changes nothing, still 6,621.
+- **STACKFIX** -- same result via `make b_sim` (which preloads it) as via the
+  bare binary. My "missing STACKFIX" theory was wrong.
+- **wall-clock kill** -- the 48-credit binary stopped at 6,728 and this one at
+  6,621, both reproducibly; and the old 14-credit binary ran 151,786 cycles for
+  ~35 min under the same target.
+- **`// [timeout_minutes=0.00001]`** on `mkModernHeteroSystemTest` -- nothing in
+  `res/` or `scripts/` reads it.
+
+Arithmetically 6,621 = 5,621 + 1,000, which matches the FSM's
+`await(all_done); repeat (1000) noAction;` -- i.e. it LOOKS like the layer
+drained and only the final displays were lost. But the activity histogram says
+the fabric was still busy, which contradicts that. **Do not report the 192-credit
+config as draining until this is resolved.** Next probe: drive the sim through
+the tcl interface (`-c 'sim run; puts [sim time]'`) and query `all_done`
+directly, rather than inferring it from displays.
+
+The **48-credit** result does not depend on this: its wedge at CC 9,862 came
+from a real watchdog fire (with the full `sched_*.is_finished` dump) during the
+`b_all` run, so `5,994 -> 9,862` and `served 24 -> 512` stand.
+
+#### Credit value NOT landed as a default
+
+`INTERCONNECT_CREDIT_SLOTS` is restored to **14** in the tree. Raising it is a
+3.4x (or 13x) area cost on every link and is really a workaround for missing PMU
+buffering on reconvergent paths, so it is the user's architecture call, not a
+silent change. To reproduce either experiment, one line each in
+`src/Interconnect/InterconnectTypes.bsv`:
+
+```
+typedef 48  INTERCONNECT_CREDIT_SLOTS;   with  typedef UInt#(7) CreditCount;
+typedef 192 INTERCONNECT_CREDIT_SLOTS;   with  typedef UInt#(9) CreditCount;
+```
+
+`CreditCount` MUST be widened alongside: `UInt#(4)` tops out at 15, so anything
+larger silently wraps. Full fabric rebuild each time (~40 min).
+
 #### THE FORMULA, CONFIRMED ON ALL FOUR CONFIGS INCLUDING THE REAL TARGET
 
 `N` = `hidden_dim / 16` = tiles in one layernorm row = the emitted
