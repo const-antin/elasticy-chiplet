@@ -203,7 +203,14 @@ def run_dynamic_layer(
             # retile whose x dim is num_heads=8 and the downtiler panics. The
             # full model has 16 heads, which is why it compiles at head_dim=128.
             # So the bisection holds heads=16 and varies ONLY head_dim.
-            model_config = _dc.replace(model_config, num_heads=16, num_kv_heads=16)
+            # [T1] `head_dim` is NOT a one-variable knob: 16 -> 32 changes the
+            # Scan context count (1 -> 2) AND hidden_dim (256 -> 512) and every
+            # tile shape downstream. ELASTICY_NUM_HEADS separates them: holding
+            # head_dim=16 (1 context) while doubling num_heads to 32 gives the
+            # SAME hidden_dim=512 as head_dim=32/heads=16, so a deadlock there
+            # indicts width/volume and a clean drain indicts the context count.
+            _nh = int(os.environ.get("ELASTICY_NUM_HEADS", "16"))
+            model_config = _dc.replace(model_config, num_heads=_nh, num_kv_heads=_nh)
             _hid = model_config.num_heads * _hd
             model_config = _dc.replace(model_config, head_dim=_hd,
                                        hidden_dim=_hid, dim=_hid)
@@ -435,6 +442,28 @@ def run_dynamic_layer(
             num_token_list = np_arr_int.tolist()
             num_token_list = [x * scale_seq for x in num_token_list]
             num_token_list = num_token_list[:actual_batch_size]
+
+            # [T1] Uniform request lengths. A multi-context Scan REQUIRES every
+            # concurrently-active context in a round to present the same trip
+            # count (Select shares `rg_step`/`rg_mx` across contexts; see the
+            # note in attention/flashattn.py and Select.bsv's own $display for
+            # the disagreement). Ragged lengths are only safe at S == 1, so any
+            # head_dim > 16 -- which is what makes S > 1 -- needs this.
+            #
+            # This changes the DATA, so on its own it does nothing in Bluesim:
+            # elasticy synthesizes reader payloads (CompileLayer blanks
+            # file_path_id), so the ctr values the fabric sees never come from
+            # here. It matters because it makes the per-request KV tile count
+            # genuinely constant, which is the precondition for feeding the
+            # Scan a STATIC trip count -- and a static trip count must match
+            # the number of KV tiles the data stream really delivers per
+            # invocation, or Select waits forever on feedback that never comes.
+            if os.environ.get("ELASTICY_UNIFORM_TOKENS"):
+                _ut = int(os.environ["ELASTICY_UNIFORM_TOKENS"])
+                num_token_list = [_ut] * actual_batch_size
+                print(f"[uniform] all {actual_batch_size} requests -> {_ut} tokens "
+                      f"(seq_len_tiled = {(_ut + 1 + tile_seq_len - 1) // tile_seq_len} "
+                      f"tiles each, tile_seq_len={tile_seq_len})")
 
             print(f"num_token_list: {num_token_list}")
 
