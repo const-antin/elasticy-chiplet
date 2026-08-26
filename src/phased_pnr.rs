@@ -394,6 +394,55 @@ fn splice_boundary_pmu(
     new_gid
 }
 
+/// [T1] Splice a release-on-end-token (`rank == 15`) `Bufferize` onto an
+/// arbitrary edge, anchored at `ctx`. Same construction as
+/// [`splice_boundary_pmu`] but the context is given rather than read off a
+/// [`ContextCrossing`], so the sibling-operand pass below can gate edges that
+/// are NOT themselves context crossings.
+fn splice_barrier_on_edge(
+    all_nodes: &mut Vec<Box<dyn Node>>,
+    safe_packed: &mut PackedGroups,
+    group_ctxs: &mut Vec<usize>,
+    cons_idx: usize,
+    ch: ChannelID,
+    ctx: usize,
+) -> usize {
+    use crate::hwsim::graph::nodes::{next_id, Bufferize};
+    use crate::hwsim::graph::tile::SymTileDim;
+
+    let tile_size = all_nodes[cons_idx].get_tile_size()
+        .unwrap_or([SymTileDim::Static(16), SymTileDim::Static(16)]);
+
+    let data_out = ChannelID::new();
+    let tok_loop = ChannelID::new();
+    let mut buf = Bufferize::new_inlined_streamify_with_tile_size(
+        vec![ch],
+        vec![tok_loop],
+        vec![tok_loop],
+        vec![data_out],
+        15,
+        vec![],
+        false,
+        None,
+        next_id(),
+        tile_size,
+    );
+    buf.meta.context = Some(ctx);
+    buf.meta.out_shape = all_nodes[cons_idx].get_meta().out_shape.clone();
+
+    all_nodes[cons_idx].rewrite_source(ch, vec![data_out]);
+
+    let new_idx = all_nodes.len();
+    all_nodes.push(Box::new(buf));
+
+    let new_gid = safe_packed.len();
+    let tpl = pick_min_len_template_starting(&hardware_groups(), NodeType::PMU)
+        .expect("hardware_groups() must provide a PMU-starting template");
+    safe_packed.push((tpl.name, vec![new_idx], tpl.types));
+    group_ctxs.push(ctx);
+    new_gid
+}
+
 // ============================ Phase packing ===============================
 
 /// A group whose tile must be reserved beyond its own native phase --
@@ -670,13 +719,171 @@ pub fn phase_concat(
             }
         };
 
+    // [T1] Diagnostic: is each spliced barrier actually crossing a FINAL phase
+    // boundary? Crossings are computed over the 11 raw contexts, but phases are
+    // then packed 11 -> 4, so a crossing whose endpoints land in the SAME final
+    // phase does not need a release-on-end-token hold at all -- and such a hold
+    // is exactly what creates the fan-out cycle that wedges this layer.
+    if std::env::var("HWSIM_DEBUG_SPLICES").is_ok() {
+        let phase_of_ctx: HashMap<usize, usize> = final_phases.iter().enumerate()
+            .flat_map(|(pi, ph)| ph.group_ids.iter().map(move |&c| (c as usize, pi)))
+            .collect();
+        for &ci in &splice_order {
+            let c = &crossings[ci];
+            let pp = phase_of_ctx.get(&c.prod_ctx);
+            let cp = phase_of_ctx.get(&c.cons_ctx);
+            let same = matches!((pp, cp), (Some(a), Some(b)) if a == b);
+            eprintln!(
+                "[T1 splice] prod_ctx={} (phase {:?}) -> cons_ctx={} (phase {:?}) kind={:?} same_final_phase={}{}",
+                c.prod_ctx, pp, c.cons_ctx, cp, c.kind, same,
+                if same { "   <== SPURIOUS: no phase boundary crossed" } else { "" },
+            );
+        }
+    }
+
     for &ci in &splice_order {
         splice_boundary_pmu(&mut packed.all_nodes, &mut packed.safe_packed, &mut packed.group_ctxs, &crossings[ci]);
     }
 
+    // [T1] A spliced boundary PMU is a release-on-end-token barrier: it emits
+    // nothing until its whole input stream ends. That is a correct phase
+    // boundary for a single-input consumer, but it INVERTS into a deadlock when
+    // the consumer is a 2-operand Map and only ONE operand crosses the
+    // boundary: the Map cannot consume the live operand until the barrier
+    // releases, the live operand's producer parks holding buffers, and what it
+    // holds prevents the barrier's own input from ever completing. Measured
+    // fingerprint: zero end tokens anywhere, `served` frozen at 24/25, readers
+    // stalled mid-walk with every internal gate open. Gate the siblings too, so
+    // both operands are buffered and released together.
+    let mut sibling_spliced = 0usize;
+    if std::env::var("HWSIM_GATE_SIBLING_OPERANDS").is_ok() {
+        // Consumers that just received a barrier, and the channel each barrier
+        // now feeds them on (so we do not re-gate the barrier's own output).
+        let barriered: Vec<usize> =
+            splice_order.iter().map(|&ci| crossings[ci].cons_idx).collect();
+
+        for cons_idx in barriered {
+            // Only 2-operand Maps: that is the anti-pattern. Anything with one
+            // input cannot exhibit it.
+            let is_two_input_map = packed.all_nodes[cons_idx]
+                .as_any()
+                .downcast_ref::<crate::hwsim::graph::nodes::Map>()
+                .map(|m| m.inputs.len() >= 2)
+                .unwrap_or(false);
+            if !is_two_input_map { continue; }
+
+            let ctx = packed.all_nodes[cons_idx].get_meta().context.unwrap_or(0);
+            let inputs = packed.all_nodes[cons_idx].get_inputs();
+
+            // Producer map has to be rebuilt: the splice loop added nodes.
+            let mut ch_to_prod: HashMap<ChannelID, usize> = HashMap::new();
+            for (idx, node) in packed.all_nodes.iter().enumerate() {
+                for och in node.get_outputs() { ch_to_prod.insert(och, idx); }
+            }
+
+            for ch in inputs {
+                let Some(&prod_idx) = ch_to_prod.get(&ch) else { continue };
+                // Already a barrier (either the one just spliced, or a
+                // pre-existing rank-15 hold)? Then this operand is gated.
+                let already_barrier = packed.all_nodes[prod_idx]
+                    .as_any()
+                    .downcast_ref::<crate::hwsim::graph::nodes::Bufferize>()
+                    .map(|b| b.rank == 15)
+                    .unwrap_or(false);
+                if already_barrier { continue; }
+
+                splice_barrier_on_edge(
+                    &mut packed.all_nodes, &mut packed.safe_packed,
+                    &mut packed.group_ctxs, cons_idx, ch, ctx,
+                );
+                sibling_spliced += 1;
+            }
+        }
+    }
+
+    // [T1] FAN-OUT SIBLING RULE. The deadlock is not about phase crossings at
+    // all -- it is about a fan-out with mixed absorbency, inside ONE phase:
+    //
+    //     reader --Broadcast--> rank-15 barrier   (absorbs the WHOLE stream)
+    //                       \-> MUL_BF16 BinaryMap (blocks; its other operand
+    //                                                descends from the barrier)
+    //
+    // A Broadcast cannot retire a tile until EVERY branch takes it. The
+    // barriered branch will take everything; the multiply takes nothing until
+    // the barrier releases; the barrier releases only when the reader's stream
+    // ENDS -- which the Broadcast prevents. Measured: reader frozen mid-walk
+    // (25 of 64 tiles) with every internal gate open, the barrier holding
+    // exactly those 25, `served` frozen at 24/25, zero end tokens anywhere.
+    //
+    // Rule: if any branch of a fan-out is a release-on-end-token barrier, the
+    // sibling branches must be too, so the producer can always complete.
+    let mut fanout_spliced = 0usize;
+    if std::env::var("HWSIM_GATE_FANOUT_SIBLINGS").is_ok() {
+        // Snapshot the ORIGINAL barriers once. Gating adds barriers, and
+        // iterating over those cascades (measured: 65 splices, runaway) --
+        // the cycle we are breaking only involves barriers that already exist.
+        let orig_barriers: Vec<usize> = (0..packed.all_nodes.len())
+            .filter(|&i| packed.all_nodes[i].as_any()
+                .downcast_ref::<crate::hwsim::graph::nodes::Bufferize>()
+                .map(|b| b.rank == 15).unwrap_or(false))
+            .collect();
+
+        let mut ch_to_prod: HashMap<ChannelID, usize> = HashMap::new();
+        for (idx, node) in packed.all_nodes.iter().enumerate() {
+            for och in node.get_outputs() { ch_to_prod.insert(och, idx); }
+        }
+        let mut ch_to_cons: HashMap<ChannelID, Vec<usize>> = HashMap::new();
+        for (idx, node) in packed.all_nodes.iter().enumerate() {
+            for ich in node.get_inputs() { ch_to_cons.entry(ich).or_default().push(idx); }
+        }
+
+        // Only gate a sibling branch when its consumer is TRANSITIVELY
+        // DOWNSTREAM of the barrier. That is the actual cycle: the consumer
+        // needs something the barrier will only release after the producer's
+        // stream ends, while itself refusing that producer's stream. Gating
+        // every sibling of every barrier is far too broad.
+        let mut todo: Vec<(usize, ChannelID, usize)> = Vec::new();
+        for &bidx in &orig_barriers {
+            let mut reach: std::collections::HashSet<usize> = std::collections::HashSet::new();
+            let mut stack: Vec<usize> = vec![bidx];
+            while let Some(n) = stack.pop() {
+                if !reach.insert(n) { continue; }
+                if reach.len() > 4096 { break; }
+                for och in packed.all_nodes[n].get_outputs() {
+                    for &c in ch_to_cons.get(&och).into_iter().flatten() { stack.push(c); }
+                }
+            }
+            for ch_b in packed.all_nodes[bidx].get_inputs() {
+                let Some(&prod) = ch_to_prod.get(&ch_b) else { continue };
+                for ch_o in packed.all_nodes[prod].get_outputs() {
+                    if ch_o == ch_b { continue; }
+                    for &cons in ch_to_cons.get(&ch_o).into_iter().flatten() {
+                        if orig_barriers.contains(&cons) { continue; }
+                        if !reach.contains(&cons) { continue; }   // no cycle -> leave alone
+                        let ctx = packed.all_nodes[cons].get_meta().context
+                            .or(packed.all_nodes[prod].get_meta().context).unwrap_or(0);
+                        todo.push((cons, ch_o, ctx));
+                    }
+                }
+            }
+        }
+        todo.sort(); todo.dedup();
+        for (cons, ch, ctx) in todo {
+            splice_barrier_on_edge(
+                &mut packed.all_nodes, &mut packed.safe_packed,
+                &mut packed.group_ctxs, cons, ch, ctx,
+            );
+            fanout_spliced += 1;
+        }
+    }
+
     println!(
-        "[auto-split] Packed {} bundle(s) into {} final phase(s); spliced {} new boundary PMU(s)",
+        "[auto-split] Packed {} bundle(s) into {} final phase(s); spliced {} new boundary PMU(s){}",
         bundles.len(), final_phases.len(), splice_order.len(),
+        if sibling_spliced + fanout_spliced > 0 {
+            format!(" + {} sibling-operand + {} fan-out barrier(s) [T1]",
+                    sibling_spliced, fanout_spliced)
+        } else { String::new() },
     );
 
     (final_phases, reservations)

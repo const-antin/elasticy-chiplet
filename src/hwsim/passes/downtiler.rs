@@ -2785,7 +2785,20 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         let adapted_ctr = if num_contexts > 1
             && node.ctr.is_some_and(|c| !self.literal_outputs.contains(&c))
         {
-            let ctr_tile = Downtiler::crop_shape(&self.scale_shape(&tile_size));
+            // Size these from the CTR STREAM's own tile rather than
+            // `tile_size` (the carried state's). Both happen to agree while the
+            // state's logical tile is unit-sized -- a logical [1,1] IS the
+            // 16x16 physical tile -- but they diverge as soon as the state
+            // folds, and the ctr is a scalar trip count per invocation either
+            // way. `adapt_scan_fold_operand` already sizes from `op_shape` for
+            // the same reason. NOTE: this is a correctness-of-intent fix, not
+            // the cause of the multi-context decode deadlock -- it is a no-op
+            // at num_contexts=2, which still wedges.
+            let ctr_tile = node
+                .ctr
+                .and_then(|c| self.get_original_shape_of_input(c))
+                .map(|s| Downtiler::crop_shape(&self.scale_shape(&s)))
+                .unwrap_or([SymTileDim::Static(1), SymTileDim::Static(1)]);
             let repeated = ChannelID::new();
             let flattened = ChannelID::new();
             result.push(Box::new(nodes::RepeatStatic::new_with_tile_size(
