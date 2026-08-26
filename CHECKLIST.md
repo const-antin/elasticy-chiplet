@@ -130,65 +130,47 @@ walk forward from a big `RepeatStatic` (`HWSIM_RECONV_BUFFER`, opt-in) -- still
 too broad (6 sites, since each re-expansion feeds Q/K/V), so the STeP-level fix
 is the default path.
 
-#### Residual wedge: DIAGNOSED (same class, third operator) -- gather without PMU backing
+#### Residual wedge: RETRACTED diagnosis, corrected below
 
-Frontier: `sid45 -> sid16(RetileStreamify) -> sid48(Flatten x2) -> sid81(Promote rank 1)`.
+**WRONG (retracted):** I claimed `sid81`'s `Promote rank 1` "must gather 248
+tiles before emitting" and therefore needed PMU backing. `Promote` does not
+gather at all -- it is purely streaming. Its entire body is
 
-Measured from the existing log, no rebuild:
-- `sid45` carries 1024 flits with **128** closes -- groups of 1-29 tiles.
-- `sid16`'s `RetileStreamify` stretches that to 512 flits with only **4** closes,
-  and the FIRST close lands at **flit #248**.
-- `sid48` stalls after **30** flits; `sid81` emits nothing.
+```bsv
+let st_out = (st >= rank) ? st + 1 : st;
+output_message <= Tag_Data tuple3(data, st_out, t_st);
+```
 
-So `sid81`'s `Promote rank 1` must gather **248 tiles** before it can emit, and
-its group is `ops=['Promote']` -- **no PMU**, so it has only FIFO depth (~30).
-Identical shape to the RMSNorm bug (gather N, buffer holds far fewer), different
-operator.
+one tile in, one tile out, no FIFO, no state beyond `rank`. So the 248-tile group
+length is irrelevant to it, and "gather without PMU backing" was not the
+mechanism. Caught by Nathan, not by me.
 
-Size dependence, working vs failing (max tiles before a close, per stream):
+**CORRECTED:** `sid81` consuming ~30 and producing 0 is ordinary backpressure
+from downstream, and the whole tail is dry:
 
-| | max gather group |
-|---|---|
-| hidden 256 (drains) | mostly <= 61; the single large one (255) is on `sid0,**PMU**` -- PMU-backed |
-| full layer (fails) | 472-479 on MMUs, **253 on `sid1,CU`** -- no PMU backing |
+```
+sid48 Flatten x2 (30) -> sid81 Promote (0) -> sid80 Reshape (0)
+  -> sid19 Bufferize+Flatten+Promote (0) -> sid52 Broadcast+Bufferize (0)
+     -> sid3 CU RepeatStatic(x128)+UnaryMap (0)
+     -> sid55 BinaryMap+Broadcast+Flatten (0)
+```
 
-Groups scale ~4-8x with `hidden_dim`, and at scale the large gathers land in
-PMU-less groups. **That is the same "quantity crosses fixed capacity" form that
-every surviving explanation has taken.**
+That tail is the **second (post-attention) RMSNorm**: `sid52` broadcasts `x` to
+the statistic re-expansion (`sid3`) and to the multiply (`sid55`). Attention
+itself COMPLETED (MMU sid0: 131,072 flits, EndToken; 15 streams ended), then the
+second norm never received anything. `sid48` halting at ~30 flits is consistent
+with filling a FIFO behind a consumer that refuses from the start.
 
-**Fix direction:** any node that GATHERS a group -- `Promote` (rank > 0),
-`Bufferize`, `RetileStreamify` -- whose group length can exceed group FIFO depth
-must be co-located with (or fronted by) a PMU. That is a packing constraint, and
-it is checkable statically: compare each gather's group length against the
-available buffering rather than discovering it as a hang.
+**Open question:** which of `sid81 / sid80 / sid19 / sid52` refuses first. All
+four report zero production, so emission counts cannot separate them. `Promote`
+is the one candidate with NO tracing at all (`DEBUG_PROMOTE 0`), and per T12 that
+is a one-file flip -- which is the cheapest way to settle it. Note `sid19` and
+`sid52` both contain a `Bufferize`, which DOES gather, so the gather hypothesis
+may still apply to one of THOSE -- just not to the `Promote`.
 
-
-
-Frontier in the full layer: `sid45 -> sid16(RetileStreamify) -> sid48(Flatten x2)
--> sid81(Promote rank 1)`. `sid16` completes (512 flits, EndToken). `sid48`
-emits only 30 flits, **all `st=0, t_st=0`**, and `sid81` produces nothing -- a
-`Promote rank 1` waiting for a level-1 close on a stream carrying no closes,
-backed up after ~30 tiles. Same operator shape as the hidden-512 residual
-(`sid17`, a rank-3 Bufferize starved of a level-3 close).
-
-**METHOD WARNING -- four structural hypotheses died to the same one-line check.**
-Backward cross-phase edges (working config has 35), repeated
-`Flatten(same input_idx, same rank)` in one group (working config has 6),
-spurious phase barriers (all 7 cross real boundaries), and the "second
-reconvergence" (factor 1). hidden 256 and hidden 512 are STRUCTURALLY IDENTICAL;
-only magnitudes differ. **Before proposing any structural cause, grep the
-drainable config for it.** The only explanations that have ever survived are of
-the form "quantity X crosses fixed capacity Y".
-
-#### Tooling that made this cheap (use it, do not rebuild)
-
-`DEBUG_PMU_L1/L2`, `DEBUG_RMU`, `DEBUG_INTERCONNECT` are on, and the interconnect
-flits carry `sid`/`compute_type`/`pid` plus `(st, t_st)`. A per-stream census over
-an EXISTING log localises a wedge to one edge in minutes -- that is how both
-residual wedges were found, with no rebuild. Turning debug flags off was a
-mistake that cost accuracy (a compiled-out `SELECT_CFG` made me claim for hours
-that the Scan stage was never reached; the census shows later-phase streams
-moving ~1,900 tiles each and 20 streams ending). Flags are back on.
+**Standing lesson reinforced:** I asserted an operator's behaviour from its name
+and its position in a stalled chain instead of reading its implementation. Read
+the BSV before claiming a mechanism.
 
 ### [T1] 2026-08-26: fast repro found; cause is LAYER WIDTH, not the Scan (see the RESOLUTION block below first)
 
