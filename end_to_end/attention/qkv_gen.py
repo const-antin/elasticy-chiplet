@@ -294,7 +294,12 @@ def rms_norm(
         # tile, which after downtiling is exactly the hidden_dim/16 physical
         # sub-tiles the reconvergence needs.
         fast_path = in_i
-        if os.environ.get("ELASTICY_BUFFER_NORM_FASTPATH"):
+        # DEFAULT ON: measured strict improvement on the stock fabric
+        # (deadlock 5,994 -> 11,313; PMU served 24 -> 2048; delivering
+        # interconnect ports 25 -> 60). Bounded: one logical tile,
+        # O(hidden_dim), independent of sequence length and batch.
+        # Set ELASTICY_NO_NORM_BUFFER=1 to reproduce the deadlocking baseline.
+        if not os.environ.get("ELASTICY_NO_NORM_BUFFER"):
             _buf = Bufferize(
                 graph=step_graph,
                 input=in_i,
