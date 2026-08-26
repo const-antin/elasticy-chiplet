@@ -177,6 +177,44 @@ num_heads is 16 and the tile IS aligned.
 run was on hidden>=512. A default-on graph change needs BOTH the small and the
 intermediate config re-run through pnr, which is seconds, not the 20-min sim.
 
+### [T3] THE CAPACITY REMEDY FAILED ITS PREDICTION (2026-08-26, FRESH BINARY)
+
+`inter_b16` (hidden 512, batch 16, volume 512, **capwarn=0**) was predicted to
+drain. It **DEADLOCKED at 7,799**, and with a COMPLETELY DIFFERENT fingerprint:
+
+| | batch 32 (STALE binary) | batch 16 (FRESH binary) |
+|---|---|---|
+| rank=15 barriers stalled | **yes**, stored 1024 served 64 | **none** (all rank 1/2/3) |
+| `sets_free` | **6, 9** (exhausted) | **90-126** of 128 (healthy) |
+| MMU sid 0/1/2 | 8192 / 8192 / 8192, 4 ETs each | **468 / 4096 / 468**, ETs 0/4/0 |
+| ET acks | 0 | 2 |
+| deadlock | 16,744 | 7,799 |
+
+So there is **no capacity exhaustion at all** now, and instead **QKV itself no
+longer completes** -- two of three MMUs stall at 468 flits with no EndToken,
+while sid=1 finishes its (halved) 4096 correctly.
+
+**CANNOT ATTRIBUTE: two variables moved at once** -- batch (32 -> 16) AND the
+simulator binary (stale -> fresh). This is the same error as deriving a
+`head_dim^2` law while `num_heads` was also doubling. The required control is
+**intermediate at batch 32 on the FRESH binary**:
+
+- reproduces 16,744 with rank=15 exhaustion  => batch 16 introduced the new failure
+- also stalls at 468                         => the BINARY did, and the entire
+  capacity diagnosis was measured on a broken simulator
+
+Until that control lands, treat as OPEN:
+- the 1024-tile / 1024-capacity coincidence (may be real but unconfirmed as *the* cause)
+- "hidden 512 is placeable at batch 16" (pnr says yes; the sim says no)
+- the batch-vs-hidden volume law's role in the DEADLOCK (the law itself is a
+  static fact from out_shape and is unaffected)
+
+**What survives regardless** (pnr/config-derived, no simulator involved):
+`volume = batch * hidden_dim / 16`; the barrier sits downstream of a num_heads
+re-expansion (PromoteOuter 64 tiles -> Bufferize 1024); 0 of 9 crossings are
+spurious; phase 4 uses 31 of ~32 PMU tiles; batch does not change num_contexts;
+`rows = query_per_kvhead` sizes the scan state row axis.
+
 ### [METHOD] EVERY SIM NUMBER FROM 2026-08-26 IS SUSPECT: STALE BINARY
 
     b_sim binary : 2026-08-26 09:19:49
