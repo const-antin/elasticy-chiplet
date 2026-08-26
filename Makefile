@@ -254,3 +254,130 @@ test_ic_contention:
 .PHONY: vgen
 vgen:
 	$(MAKE) TOPFILE=src/System/ModernHeteroSystem.bsv TOPMODULE=mkModernHeteroSystemTest v_compile
+
+# ================================================================
+# Cache subsystem — isolated targets
+#
+# All tops below are keyed on their own (TOPFILE, TOPMODULE), and
+# B_SIM_BUILD_DIR is per-key (res/Include_Makefile.mk), so -bdir/.bo
+# artifacts are NOT shared with the full-system build. Only build/bin
+# is shared, and the exe name is $(TOPMODULE)_b_sim, so these are safe
+# to build alongside another top (CPU contention aside: each b_compile
+# self-parallelizes to -j$(NPROC)).
+# ================================================================
+
+# Elaboration-only checks. Both tops are Empty/structural with nothing to
+# drive, so compiling IS the whole test: it is what surfaces rule conflicts
+# and scheduling errors. There is no b_sim to run.
+#
+# These use b_compile_mono, not b_compile, and must. L2Cache.bsv and
+# OffChipMemory.bsv import Semi_FIFOF and AXI4_Types from bsc-contrib's
+# AMBA_Fabrics. b_compile builds each .bsv separately with BSC_SINGLE, which
+# has no `-u`, so a per-file compile cannot chase an import it has no .bo for
+# and dies with S0003 "Cannot find the binary file `Semi_FIFOF.bo'". It is a
+# missing-.bo error, NOT a bug in the cache. b_compile_mono uses one bsc
+# invocation with `-u`, which compiles the contrib packages on demand.
+# (gen_bsv_deps.py only scans src and test, so contrib is invisible to it.)
+.PHONY: cache_elab_pmu
+cache_elab_pmu:
+	$(MAKE) TOPFILE=src/SMU/CachePMUElabCheck.bsv TOPMODULE=mkCachePMUElabCheck b_compile_mono
+
+.PHONY: cache_elab_l2
+cache_elab_l2:
+	$(MAKE) TOPFILE=src/Cache/CacheImports.bsv TOPMODULE=mkL2Subsystem b_compile_mono
+
+.PHONY: cache_elab_all
+cache_elab_all: cache_elab_pmu cache_elab_l2
+
+# KvCacheRead / KvCacheWrite IOUnit sub-unit tests. NOTE: these exercise
+# src/SCU/elements/ReconfigurableIOUnit.bsv (the Tag_KVRead/Tag_KVWrite
+# nodes), not src/Cache/. They are the only existing coverage of the KV
+# path, and Tag_KVRead is live in the FA graphs.
+.PHONY: test_kvcache_read_ragged
+test_kvcache_read_ragged:
+	$(MAKE) TOPFILE=test/SCU/elements/KvCacheReadWriteTest.bsv TOPMODULE=mkKvCacheReadRaggedBurstTest b_all
+
+.PHONY: test_kvcache_read_multitile
+test_kvcache_read_multitile:
+	$(MAKE) TOPFILE=test/SCU/elements/KvCacheReadWriteTest.bsv TOPMODULE=mkKvCacheReadMultiTileBurstTest b_all
+
+.PHONY: test_kvcache_read_stopbump
+test_kvcache_read_stopbump:
+	$(MAKE) TOPFILE=test/SCU/elements/KvCacheReadWriteTest.bsv TOPMODULE=mkKvCacheReadRaggedStopBumpTest b_all
+
+.PHONY: test_kvcache_write_repeat
+test_kvcache_write_repeat:
+	$(MAKE) TOPFILE=test/SCU/elements/KvCacheReadWriteTest.bsv TOPMODULE=mkKvCacheWriteRepeatCountTest b_all
+
+.PHONY: test_kvcache_write_late_endtoken
+test_kvcache_write_late_endtoken:
+	$(MAKE) TOPFILE=test/SCU/elements/KvCacheReadWriteTest.bsv TOPMODULE=mkKvCacheWriteLateRequestEndTokenTest b_all
+
+.PHONY: test_kvcache_read_credit
+test_kvcache_read_credit:
+	$(MAKE) TOPFILE=test/SCU/elements/KvCacheReadWriteTest.bsv TOPMODULE=mkKvCacheReadCreditGatingTest b_all
+
+.PHONY: test_kvcache_write_credit
+test_kvcache_write_credit:
+	$(MAKE) TOPFILE=test/SCU/elements/KvCacheReadWriteTest.bsv TOPMODULE=mkKvCacheWriteCreditGatingTest b_all
+
+.PHONY: test_kvcache_all
+test_kvcache_all: test_kvcache_read_ragged test_kvcache_read_multitile \
+                  test_kvcache_read_stopbump test_kvcache_write_repeat \
+                  test_kvcache_write_late_endtoken \
+                  test_kvcache_read_credit test_kvcache_write_credit
+
+# L1 dealloc-bit read dispositions (RETAIN vs DEALLOC). test/Cache/L1DeallocTest.bsv
+# imports only L1Cache + CacheTypes -- no CacheImports -- so it needs no
+# bsc-contrib packages and builds on the normal parallel b_all path.
+.PHONY: test_l1_retain
+test_l1_retain:
+	$(MAKE) TOPFILE=test/Cache/L1DeallocTest.bsv TOPMODULE=mkL1RetainWritesBackTest b_all
+
+.PHONY: test_l1_dealloc
+test_l1_dealloc:
+	$(MAKE) TOPFILE=test/Cache/L1DeallocTest.bsv TOPMODULE=mkL1DeallocSkipsWritebackTest b_all
+
+.PHONY: test_l1_dealloc_all
+test_l1_dealloc_all: test_l1_retain test_l1_dealloc
+
+# Everything on the cache track: two elaboration checks, the 7 KV IOUnit
+# sub-unit tests, and the two L1 dealloc-disposition tests. 11 tops, all green
+# as of 2026-08-25.
+.PHONY: test_cache_all
+test_cache_all: cache_elab_all test_kvcache_all test_l1_dealloc_all
+
+# KvCacheRead multi-sub-tile fold, as a differential test: the same four
+# out_shape/stride pairs the small (drains) and big (deadlocks) FA graphs
+# actually use. See the header of test/SCU/elements/KvCacheFoldedReadTest.bsv.
+.PHONY: test_kvread_unfolded_a
+test_kvread_unfolded_a:
+	$(MAKE) TOPFILE=test/SCU/elements/KvCacheFoldedReadTest.bsv TOPMODULE=mkKvReadUnfoldedATest b_all
+
+.PHONY: test_kvread_unfolded_b
+test_kvread_unfolded_b:
+	$(MAKE) TOPFILE=test/SCU/elements/KvCacheFoldedReadTest.bsv TOPMODULE=mkKvReadUnfoldedBTest b_all
+
+.PHONY: test_kvread_folded_a
+test_kvread_folded_a:
+	$(MAKE) TOPFILE=test/SCU/elements/KvCacheFoldedReadTest.bsv TOPMODULE=mkKvReadFoldedATest b_all
+
+.PHONY: test_kvread_folded_b
+test_kvread_folded_b:
+	$(MAKE) TOPFILE=test/SCU/elements/KvCacheFoldedReadTest.bsv TOPMODULE=mkKvReadFoldedBTest b_all
+
+.PHONY: test_kvread_fold_all
+test_kvread_fold_all: test_kvread_unfolded_a test_kvread_unfolded_b \
+                      test_kvread_folded_a test_kvread_folded_b
+
+# Same fold shapes under a backpressuring consumer (1-in-7), matching the
+# CONS_STALL ~72% the real KVRead nodes measure.
+.PHONY: test_kvread_fold_throttled
+test_kvread_fold_throttled:
+	$(MAKE) TOPFILE=test/SCU/elements/KvCacheFoldedReadTest.bsv TOPMODULE=mkKvReadUnfoldedAThrottledTest b_all
+	$(MAKE) TOPFILE=test/SCU/elements/KvCacheFoldedReadTest.bsv TOPMODULE=mkKvReadFoldedAThrottledTest b_all
+	$(MAKE) TOPFILE=test/SCU/elements/KvCacheFoldedReadTest.bsv TOPMODULE=mkKvReadFoldedBThrottledTest b_all
+
+.PHONY: test_kvread_nontile
+test_kvread_nontile:
+	$(MAKE) TOPFILE=test/SCU/elements/KvCacheFoldedReadTest.bsv TOPMODULE=mkKvReadNonTilePayloadIgnoredTest b_all
