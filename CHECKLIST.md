@@ -177,6 +177,44 @@ num_heads is 16 and the tile IS aligned.
 run was on hidden>=512. A default-on graph change needs BOTH the small and the
 intermediate config re-run through pnr, which is seconds, not the 20-min sim.
 
+### [T2] BATCH DOES NOT BUY SCAN CONTEXTS (measured 2026-08-26)
+
+`ELASTICY_BATCH` sweep on the SMALL model, `HWSIM_PLACER_SEED=20260825`:
+
+| batch | pnr | contexts | verdict |
+|-------|-----|----------|---------|
+| 32 | rc=0 | `[3 x 1]` | PLACEABLE |
+| 64 | rc=0 | `[3 x 1]` | PLACEABLE -- **batch DOUBLED, contexts UNCHANGED** |
+| 128 | - | - | graph FAILED: list index out of range |
+| 256 | - | - | graph FAILED |
+
+**Batch is an outer axis; it does NOT become Scan contexts.** The docstring at
+`dynamic_combined_elasticy.py:148` is the explanation: in DECODE the running max
+is `[1,1]` taken from a `[1,tile_seq_len]` score block. The scan state's row axis
+is **1** (one decode token per sequence), so:
+
+- **m and l can NEVER get contexts in this decode layer.** Row axis pinned at 1;
+  column axis structurally 1 (a per-row scalar -- running max / running sum).
+  Neither batch nor head_dim moves them.
+- **Only the O accumulator can**, via `ceil(head_dim/16)`: `[1,head_dim]`.
+- `tile_seq_len` is capped at 16 by the online-softmax path (beyond that the
+  running max becomes a broadcast ACROSS hardware sub-tiles), so it is not a
+  lever either.
+
+=> **The only variable that moves contexts is head_dim, and only for O.** There is
+no quick knob that demonstrates interleaving on the small model; it requires
+small-vs-intermediate on the O accumulator with m and l as controls.
+
+**RETRACTS** an earlier claim in this session that `tile_n = 64` would give m and
+l 4 contexts each. That assumed the prefill builder's `[tile_n, 1]` state shape;
+the decode builder's is `[1,1]`. The batch=64 run refutes it directly.
+
+**Also:** batch is hard-capped at **64** by the expert-routing fixture
+(`dyn_tiling/expert_routing/..._b64/...npz`, sliced to `actual_batch_size`; 128
+overruns it), independent of the capacity law. And `actual_batch_size` is now
+`ELASTICY_BATCH`, with the hardcoded `nums` expert histogram generalized to scale
+proportionally to any batch (exact sums verified for 8/16/32/64/128/256).
+
 ### [T3] hd32 DEADLOCK ROOT CAUSE: rank-15 barrier on a 1024-tile stream, capacity is 1024 (2026-08-26)
 
 Config: hidden 512, head_dim=32/heads=16, `HWSIM_PLACER_SEED=20260825`.
