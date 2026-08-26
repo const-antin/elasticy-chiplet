@@ -85,49 +85,68 @@ multi-invocation (256) **and** fed by real reader-generated `t_st`.
 
 ## Open
 
-### [T2] SCAN INTERLEAVING MEASURED IN A LAYER: throughput linear in S (2026-08-26)
+### [T2] SCAN INTERLEAVING IN A LAYER: L is fixed, throughput is not (2026-08-26)
 
-Config: hidden 512 via **head_dim=32 / heads=16** (hidden 512 via
+Config: hidden 512 via **head_dim=32 / heads=16**. (hidden 512 via
 heads=32/head_dim=16 keeps head_dim AT the tile size and turns the multi-tile
-machinery OFF: 1 context, no head-axis retile, `adapt_scan_fold_operand` a no-op).
-`head_dim=32` is the SMALLEST config in which any of it runs.
+machinery OFF entirely; head_dim=32 is the smallest config where it runs.)
 
-**Method matters here -- do NOT compare spans.** A first pass compared
-flits/span across streams and reported "2 contexts = 1.7x faster". That was
-CONFOUNDED: the streams have different step counts, so a shorter span meant a
-shorter scan, not a faster one. The valid measurement is the **flit burst
-structure**: group flits into runs with inter-arrival gap <= 2 cycles.
+**GROUND TRUTH -- read the config, do not infer contexts from the log.**
+`example/out/dynamic_combined_elasticy_fa/hwsim/graph/PackedConfigs.bsv`:
 
-| stream | burst size (= S) | median inter-burst gap | tiles/step | flits/cyc at median |
-|--------|------------------|------------------------|-----------|---------------------|
-| sid=42 | 1 | 15 | 1 | 0.067 |
-| **sid=43** | **4** (44 of 47 bursts) | **15** | **4** | **0.267** |
-| sid=44 | 1 | 16 | 1 | 0.063 |
+    num_contexts histogram:  2 Selects x 1 context,  1 Select x 2 contexts
 
-**Two facts, both directly observed:**
-1. **Burst size == S.** sid=43 emits 4 flits back-to-back. It is the O
-   accumulator: state `[tile_n, head_dim]` = `[32,32]` -> `ceil(32/16)^2` = **4
-   contexts** (an earlier note said 2 -- wrong).
-2. **Median inter-burst gap is 15-16 cycles for ALL streams, independent of S.**
-   That gap IS the recurrence latency L. It is not hidden and does not shrink.
+So contexts are **1, 1, 2**. Self-consistent with **tile_n=16** (NOT 32):
 
-=> **Interleaving buys throughput, never latency.** L is paid once per step
-regardless of S; the S sub-tiles ride inside that one step. Speedup is LINEAR in
-S (0.267 / 0.067 = 4.0x at S=4). Without interleaving the S sub-tiles would each
-pay L serially (S*L per step). Wall-clock per step is unchanged BY DESIGN -- so
-"same time, S times the work" is the correct description, and a span comparison
-can never show it.
+| Scan | state | contexts = ceil(r/16)*ceil(c/16) |
+|------|-------|----------------------------------|
+| m (running max)  | `[16,1]`  | 1 |
+| l (denominator)  | `[16,1]`  | 1 |
+| O (accumulator)  | `[16,32]` | **2** |
 
-Consistent with `mkScanLoopUtilizationS1/S4/S8` (27% / 100% / 100%): utilization
-~ S/L, saturating when S >= L.
+**Measurement (flit bursts: runs of flits with inter-arrival gap <= 2 cyc):**
 
-**Incidental, matters for the deadlock:** sid=43's MEAN gap is 38.3 vs a median
-of 15. The recurrence is not the bottleneck; the scan is **input-starved** on a
-minority of steps.
+| stream | burst | median inter-burst gap | flits/cyc |
+|--------|-------|------------------------|-----------|
+| sid=42 (S=1) | 1 | 15 | 0.067 |
+| sid=43 (S=2) | 4 (44 of 47 bursts) | **15** | 0.267 |
+| sid=44 (S=1) | 1 | 16 | 0.063 |
+
+**SOLID:** the median inter-burst gap is **15-16 cycles on every stream,
+independent of S**. That gap is the recurrence latency L; it is fixed and is NOT
+hidden by contexts. The S=2 stream moves 4 flits inside that same 15-cycle
+window, i.e. 4x the flits/cycle.
+
+**NOT CLAIMABLE:** that the 4x is linear in S. burst=4 on a num_contexts=2 Scan
+means **2 contexts x 2 flits per context per step** (the step reads prior state
+and writes next). Contexts supply 2x of the 4x; per-context flit count supplies
+the other 2x.
+
+**Correct framing (the user's, and it took two tries to get here):** interleaving
+buys THROUGHPUT, never LATENCY. L is paid once per step whatever S is; the S
+sub-tiles ride inside that one step. Wall-clock per step is unchanged BY DESIGN.
+So "same time, more work per unit time" -- and a span comparison can never show
+it.
+
+#### Two retracted measurements on this exact question -- method warnings
+
+1. **Never compare spans across streams.** First pass reported "2 contexts =
+   1.7x faster" from flits/span. Confounded: streams have different step counts,
+   so a shorter span meant a shorter scan, not a faster one.
+2. **Never infer num_contexts from burst size.** Second pass read burst=4 as
+   "S=4". The config says 2. Bursts count interconnect flits, which are >=1 per
+   context per step.
+
+   => For contexts, grep `num_contexts:` in the PackedConfigs actually used by
+   that run (check mtime against the run log). For latency, the inter-burst gap
+   is reliable. For throughput attribution, you need both.
+
+**Incidental, relevant to the deadlock:** sid=43 MEAN gap is 38.3 vs median 15 --
+the scan is **input-starved** on a minority of steps, not recurrence-bound.
 
 **And this config is qualitatively healthier than the head_dim=16 one:**
 
-| | head_dim=16 (1 ctx) | head_dim=32 (multi-ctx) |
+| | head_dim=16 (1 ctx) | head_dim=32 (contexts 1,1,2) |
 |---|---|---|
 | MMU sid0/1/2 | 8192 / **6802 (never ended)** / 8192 | **8192 / 8192 / 8192, 4 EndTokens each** |
 | Select streams | **no traffic at all** | 210 / 206 / 168 data flits |
