@@ -530,6 +530,30 @@ fn parse_to_nodes_graph_inner(
                     (Type::U64(_), Type::U64(_)) => {
                         let func_typed =
                             match unary.func.as_ref().unwrap().elem_elem_fn.as_ref().unwrap() {
+                                // Integer add-constant. `map_fn` emits the integer
+                                // `constant` field when the Python literal is an
+                                // `int` and `constant_float` when it is a float,
+                                // so this reads `constant` like its MulConstant
+                                // and SubConstant siblings. Callers on this path
+                                // must pass `int`s -- and non-negative ones: this
+                                // is unsigned, so a negative constant wraps
+                                // rather than subtracting. Use SubConstant for
+                                // that.
+                                step_perf_ir_proto::elemto_elem_func::ElemElemFn::AddConstant(
+                                    add_constant,
+                                ) => TypelessFunction {
+                                    operations: vec![(
+                                        crate::hwsim::graph::function::Operation::Add(
+                                            BaseOp::Variable(0, ValueType::UInt),
+                                            BaseOp::Constant(Value::UInt(
+                                                add_constant.constant.unwrap() as u32,
+                                            )),
+                                        ),
+                                        vec![0],
+                                    )],
+                                    n_inputs: 2,
+                                    n_outputs: 1,
+                                },
                                 step_perf_ir_proto::elemto_elem_func::ElemElemFn::MulConstant(
                                     mul_constant,
                                 ) => TypelessFunction {
@@ -576,6 +600,35 @@ fn parse_to_nodes_graph_inner(
                         let func_typed =
                             match unary.func.as_ref().unwrap().elem_elem_fn.as_ref().unwrap() {
                                 step_perf_ir_proto::elemto_elem_func::ElemElemFn::MaskRow(_) => {
+                                    TypelessFunction {
+                                        operations: vec![(
+                                            crate::hwsim::graph::function::Operation::MaskRow(
+                                                BaseOp::Variable(0, ValueType::UInt),
+                                            ),
+                                            vec![0],
+                                        )],
+                                        n_inputs: 1,
+                                        n_outputs: 1,
+                                    }
+                                }
+                                // Column-oriented sibling: a valid-column count
+                                // in, a [1, cols] mask tile out. Same (U64 ->
+                                // F32) shape as MaskRow -- an integer count on
+                                // the metadata side, a mask tile on the data
+                                // side -- so it belongs in this arm.
+                                //
+                                // Reuses `Operation::MaskRow` deliberately.
+                                // Downstream, `MASK_ROW_BF16` has no fabric
+                                // opcode and falls back to `AddBf16`
+                                // (fabric_builder.rs:127), so the emitted
+                                // *values* are wrong either way. That is fine
+                                // here and everywhere else: `mkALU` is a stub
+                                // (MUL_BF16 adds), so no Bluesim value is real.
+                                // What has to be right is the node -- that it
+                                // exists, with correct dataflow, latency and
+                                // stop-token behaviour -- and that is identical
+                                // between the two orientations.
+                                step_perf_ir_proto::elemto_elem_func::ElemElemFn::MaskCol(_) => {
                                     TypelessFunction {
                                         operations: vec![(
                                             crate::hwsim::graph::function::Operation::MaskRow(
@@ -818,6 +871,26 @@ fn parse_to_nodes_graph_inner(
                             .as_ref()
                             .unwrap()
                         {
+                            // A float data tile compared against an integer limit: the
+                            // ragged-padding mask (GH #3) is a column ramp
+                            // `Leq` a per-tile valid-column count, and the ramp
+                            // lives on the data path while the count comes from
+                            // metadata. Operand 0 is Float and operand 1 UInt,
+                            // which is exactly what distinguishes this from the
+                            // all-UInt arm below.
+                            step_perf_ir_proto::elemto_elem_func::ElemElemFn::Leq(_) => {
+                                TypelessFunction {
+                                    operations: vec![(
+                                        crate::hwsim::graph::function::Operation::Leq(
+                                            BaseOp::Variable(0, ValueType::Float),
+                                            BaseOp::Variable(1, ValueType::UInt),
+                                        ),
+                                        vec![0],
+                                    )],
+                                    n_inputs: 2,
+                                    n_outputs: 1,
+                                }
+                            }
                             step_perf_ir_proto::elemto_elem_func::ElemElemFn::SetOffset(_) => {
                                 println!("[BinaryMap] SetOffset (F32, U64) -> F32 - applies offset to F32 tensor using U64 offset");
                                 TypelessFunction {
@@ -854,6 +927,61 @@ fn parse_to_nodes_graph_inner(
                             .as_ref()
                             .unwrap()
                         {
+                            // Integer multiply. `ValueType::UInt` matches the
+                            // `MulConstant` arm on the U64 unary path, so this
+                            // adds no new fabric capability -- it just lets both
+                            // operands be streams. Needed to select between two
+                            // limits without a select operator: `a*p + b*(1-p)`
+                            // for a 0/1 predicate `p` (GH #3's padding mask).
+                            step_perf_ir_proto::elemto_elem_func::ElemElemFn::Mul(_) => {
+                                TypelessFunction {
+                                    operations: vec![(
+                                        crate::hwsim::graph::function::Operation::Mul(
+                                            BaseOp::Variable(0, ValueType::UInt),
+                                            BaseOp::Variable(1, ValueType::UInt),
+                                        ),
+                                        vec![0],
+                                    )],
+                                    n_inputs: 2,
+                                    n_outputs: 1,
+                                }
+                            }
+                            // Integer subtract, same `ValueType::UInt` shape as
+                            // the Mul above. CALLER BEWARE: this is unsigned,
+                            // so `a - b` with b > a wraps. Every use on the
+                            // padding-mask path is ordered so the result cannot
+                            // go negative.
+                            step_perf_ir_proto::elemto_elem_func::ElemElemFn::Sub(_) => {
+                                TypelessFunction {
+                                    operations: vec![(
+                                        crate::hwsim::graph::function::Operation::Sub(
+                                            BaseOp::Variable(0, ValueType::UInt),
+                                            BaseOp::Variable(1, ValueType::UInt),
+                                        ),
+                                        vec![0],
+                                    )],
+                                    n_inputs: 2,
+                                    n_outputs: 1,
+                                }
+                            }
+                            // Same op as the (U64, U64, MultiHot) arm below, for
+                            // when step_tl types the 0/1 result as a `Tile` (so
+                            // it can feed arithmetic) rather than as a control
+                            // value. `map_fn.Leq.apply` takes its dtype from
+                            // operand 1, so an index-vs-index compare lands here.
+                            step_perf_ir_proto::elemto_elem_func::ElemElemFn::Leq(_) => {
+                                TypelessFunction {
+                                    operations: vec![(
+                                        crate::hwsim::graph::function::Operation::Leq(
+                                            BaseOp::Variable(0, ValueType::UInt),
+                                            BaseOp::Variable(1, ValueType::UInt),
+                                        ),
+                                        vec![0],
+                                    )],
+                                    n_inputs: 2,
+                                    n_outputs: 1,
+                                }
+                            }
                             step_perf_ir_proto::elemto_elem_func::ElemElemFn::Add(_) => {
                                 TypelessFunction {
                                     operations: vec![(

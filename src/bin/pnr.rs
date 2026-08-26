@@ -131,8 +131,22 @@ fn run_pipeline(
         // whole PnR pipeline, so we run it in a subprocess.  The child re-loads the
         // graph (fast for small models) and is free to exit on timeout without
         // affecting packing / placement / codegen.
-        let dfsim_result: Option<String> = if dfsim {
+        let dfsim_result: Option<String> = if dfsim && !dfsim_only {
             dfsim::run_dfsim_subprocess(pb_file, out_dir)
+        } else if dfsim {
+            // In-process in --dfsim-only mode. The subprocess exists only so
+            // that dfsim's internal timeout (which calls process::exit) cannot
+            // kill the rest of the pipeline -- but in dfsim-only mode there IS
+            // no rest of the pipeline, we exit immediately below.
+            //
+            // Going in-process is also REQUIRED here, not just cheaper:
+            // unlicensed Symbolica permits exactly one instance per machine,
+            // the parent pnr already holds one, so the child aborted on startup
+            // with SIGABRT ("Cannot start new unlicensed Symbolica instance").
+            // That is why the dfsim stage produced no trace: the flag was never
+            // set (fixed in args.rs), and once set, the child could not start.
+            dfsim::run_dfsim_only(pb_file, &nodes, hardware_tile_size);
+            None
         } else {
             None
         };

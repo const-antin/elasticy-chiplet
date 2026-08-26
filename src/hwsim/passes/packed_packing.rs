@@ -1166,10 +1166,94 @@ pub fn ensure_port_safe(nodes: &Vec<Box<dyn Node>>, mut groups: PackedGroups) ->
 /// Run the packing pass on a prepared graph, then trim groups until every
 /// group's cross-group fan-in/fan-out fits within [`MAX_PORTS`].
 /// Returns the (possibly modified) nodes and the port-safe packed groups.
+/// Fold meta-only groups into spare `Meta` slots of other groups in the same
+/// context.
+///
+/// WHY: no template *starts* with `Meta` (see `make_singleton`'s comment), so a
+/// leftover Meta node falls back to the smallest PMU-starting template and ends
+/// up alone on a `PMU_3META_COMPUTE` -- consuming a whole PMU tile without ever
+/// touching its buffer slot. Measured on the decode layer: **40 of 87
+/// PMU-primary groups contain no `Bufferize` at all**, four of them a single
+/// `Broadcast` or `Flatten`. Meanwhile that layer's attention phase is over the
+/// 36-PMU budget by exactly one, with 9 of 12 IO tiles idle (3 Meta slots each).
+///
+/// Meta slots are interchangeable across templates, so a donor's nodes can land
+/// on a PMU, IO or COMPUTE group equally well -- this deliberately does not
+/// prefer one tile type.
+///
+/// SAFETY: runs BEFORE `ensure_port_safe`, which splits any group whose port
+/// budget a merge violated. So the worst case is that a merge is undone; it
+/// cannot produce an invalid packing. Merges are also all-or-nothing (a donor
+/// moves entirely or not at all) and never cross a context, so phases are
+/// unaffected.
+fn merge_meta_only_groups(nodes: &Vec<Box<dyn Node>>, mut groups: PackedGroups) -> PackedGroups {
+    let templates = hardware_groups();
+    // NOTE: a group is (template_name, node_ids, TEMPLATE slot types). The third
+    // field is the template's slot layout, NOT the types of the assigned nodes
+    // (see `make_singleton`: it returns `tpl.types` alongside a single node), so
+    // group contents must be derived from the nodes themselves.
+    let meta_cap = |name: &str| -> usize {
+        templates
+            .iter()
+            .find(|t| t.name == name)
+            .map(|t| t.types.iter().filter(|x| matches!(x, NodeType::Meta)).count())
+            .unwrap_or(0)
+    };
+    let is_meta = |nid: usize| matches!(node_to_nodetype(&nodes[nid]), NodeType::Meta);
+    let ctx_of = |g: &(String, Vec<usize>, Vec<NodeType>)| -> Option<usize> {
+        g.1.first().and_then(|&n| nodes[n].get_meta().context)
+    };
+    let all_meta = |g: &(String, Vec<usize>, Vec<NodeType>)| -> bool {
+        !g.1.is_empty() && g.1.iter().all(|&n| is_meta(n))
+    };
+    let meta_used = |g: &(String, Vec<usize>, Vec<NodeType>)| -> usize {
+        g.1.iter().filter(|&&n| is_meta(n)).count()
+    };
+
+    let mut merged = 0usize;
+    let mut skip: Vec<usize> = Vec::new();
+    loop {
+        let donor = groups
+            .iter()
+            .enumerate()
+            .filter(|(i, g)| all_meta(g) && !skip.contains(i))
+            .min_by_key(|(_, g)| g.1.len())
+            .map(|(i, _)| i);
+        let Some(di) = donor else { break };
+        let need = groups[di].1.len();
+        let dctx = ctx_of(&groups[di]);
+
+        let recipient = groups.iter().enumerate().position(|(i, g)| {
+            i != di
+                && !all_meta(g)
+                && ctx_of(g) == dctx
+                && meta_cap(&g.0).saturating_sub(meta_used(g)) >= need
+        });
+        let Some(ri) = recipient else {
+            // No home for this donor; try the next-smallest rather than stopping.
+            skip.push(di);
+            continue;
+        };
+
+        let (_, dn, _) = groups.remove(di);
+        let ri = if ri > di { ri - 1 } else { ri };
+        for s in skip.iter_mut() { if *s > di { *s -= 1; } }
+        groups[ri].1.extend(dn);   // template (.2) is fixed; only contents grow
+        merged += 1;
+    }
+    if merged > 0 {
+        println!("Merged {merged} meta-only group(s) into spare Meta slots");
+    }
+    groups
+}
+
 pub fn run_packing(nodes: NodeVec) -> (NodeVec, PackedGroups) {
     println!("Running pack_graph with fixed hardware groups...");
     let (nodes, groups) = pack_graph_with_best_templates(nodes, &hardware_groups());
     let n_packed = groups.len();
+    // Reclaim PMU tiles held by meta-only groups before port-safety splitting,
+    // so anything this makes unsafe gets split back below.
+    let groups = merge_meta_only_groups(&nodes, groups);
     let safe_groups = ensure_port_safe(&nodes, groups);
     println!(
         "Groups after port-safe splitting: {} (was {n_packed})",

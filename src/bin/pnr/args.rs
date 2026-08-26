@@ -36,6 +36,13 @@ pub fn parse_args(args: &[String]) -> Args {
                 dfsim = true;
             }
             "--dfsim-only" => {
+                // Implies --dfsim. Without this, `--dfsim-only` alone set the
+                // exit flag while leaving `dfsim` false, so pnr downtiled, ran
+                // its passes, printed "Exiting after dfsim (--dfsim-only)" and
+                // exited having simulated NOTHING -- no dfsim_trace.jsonl, no
+                // error. `scripts/run_flow.py`'s `-d` stage passes exactly this
+                // one flag, so the whole dfsim stage was silently a no-op.
+                dfsim = true;
                 dfsim_only = true;
             }
             "--help" | "-h" => {
