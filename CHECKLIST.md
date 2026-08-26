@@ -85,30 +85,49 @@ multi-invocation (256) **and** fed by real reader-generated `t_st`.
 
 ## Open
 
-### [T2] SCAN INTERLEAVING MEASURED IN A LAYER: 2 contexts = 1.7x (2026-08-26)
+### [T2] SCAN INTERLEAVING MEASURED IN A LAYER: throughput linear in S (2026-08-26)
 
-Config: hidden 512 via **head_dim=32 / heads=16**. This distinction matters --
-hidden 512 via heads=32/head_dim=16 keeps `head_dim` AT the tile size and turns
-the multi-tile machinery OFF (1 context, no head-axis retile,
-`adapt_scan_fold_operand` a no-op, ×S ctr replication skipped). `head_dim=32` is
-the SMALLEST config in which any of it runs.
+Config: hidden 512 via **head_dim=32 / heads=16** (hidden 512 via
+heads=32/head_dim=16 keeps head_dim AT the tile size and turns the multi-tile
+machinery OFF: 1 context, no head-axis retile, `adapt_scan_fold_operand` a no-op).
+`head_dim=32` is the SMALLEST config in which any of it runs.
 
-| stream | contexts | flits | span (cyc) | flits/cycle |
-|--------|----------|-------|-----------|-------------|
-| sid=42,PMU | 1 | 210 | 3,341 | 0.063 |
-| **sid=43,PMU** | **2** | 206 | **1,958** | **0.105** |
-| sid=44,PMU | 1 | 168 | 3,445 | 0.049 |
+**Method matters here -- do NOT compare spans.** A first pass compared
+flits/span across streams and reported "2 contexts = 1.7x faster". That was
+CONFOUNDED: the streams have different step counts, so a shorter span meant a
+shorter scan, not a faster one. The valid measurement is the **flit burst
+structure**: group flits into runs with inter-arrival gap <= 2 cycles.
 
-Comparable work in **59% of the span = 1.7x**, measured within ONE run on the
-same fabric and workload. Matches the operator-level trend
-(`mkScanLoopUtilizationS1/S4/S8` = 27%/100%/100%).
+| stream | burst size (= S) | median inter-burst gap | tiles/step | flits/cyc at median |
+|--------|------------------|------------------------|-----------|---------------------|
+| sid=42 | 1 | 15 | 1 | 0.067 |
+| **sid=43** | **4** (44 of 47 bursts) | **15** | **4** | **0.267** |
+| sid=44 | 1 | 16 | 1 | 0.063 |
 
-Caveats: the streams carry different state (m/l vs the O accumulator), so not
-perfectly apples-to-apples; the run still deadlocks, so these are partial windows.
+**Two facts, both directly observed:**
+1. **Burst size == S.** sid=43 emits 4 flits back-to-back. It is the O
+   accumulator: state `[tile_n, head_dim]` = `[32,32]` -> `ceil(32/16)^2` = **4
+   contexts** (an earlier note said 2 -- wrong).
+2. **Median inter-burst gap is 15-16 cycles for ALL streams, independent of S.**
+   That gap IS the recurrence latency L. It is not hidden and does not shrink.
+
+=> **Interleaving buys throughput, never latency.** L is paid once per step
+regardless of S; the S sub-tiles ride inside that one step. Speedup is LINEAR in
+S (0.267 / 0.067 = 4.0x at S=4). Without interleaving the S sub-tiles would each
+pay L serially (S*L per step). Wall-clock per step is unchanged BY DESIGN -- so
+"same time, S times the work" is the correct description, and a span comparison
+can never show it.
+
+Consistent with `mkScanLoopUtilizationS1/S4/S8` (27% / 100% / 100%): utilization
+~ S/L, saturating when S >= L.
+
+**Incidental, matters for the deadlock:** sid=43's MEAN gap is 38.3 vs a median
+of 15. The recurrence is not the bottleneck; the scan is **input-starved** on a
+minority of steps.
 
 **And this config is qualitatively healthier than the head_dim=16 one:**
 
-| | head_dim=16 (1 ctx) | head_dim=32 (2 ctx) |
+| | head_dim=16 (1 ctx) | head_dim=32 (multi-ctx) |
 |---|---|---|
 | MMU sid0/1/2 | 8192 / **6802 (never ended)** / 8192 | **8192 / 8192 / 8192, 4 EndTokens each** |
 | Select streams | **no traffic at all** | 210 / 206 / 168 data flits |
