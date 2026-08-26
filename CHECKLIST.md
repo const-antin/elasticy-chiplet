@@ -185,7 +185,19 @@ That is **RMSNorm/LayerNorm**: `x * rsqrt(mean(x^2))`. Both operands of the
 multiply descend from ONE reader. The statistic path reduces a row to a scalar
 (`Accum`) and re-expands it (`RepeatStatic N`), so it must swallow **N** tiles
 before emitting anything -- while those same N tiles queue on the direct branch.
-**`N` = `num_heads`: 16 in the working config, 32 in the failing one.**
+**`N` = `hidden_dim / 16` = tiles per layernorm row** (NOT `num_heads` -- that
+was my first reading and it is wrong). Confirmed on all three configs by the
+emitted `RepeatStatic num_repeats` on `CU sid3`:
+
+| config | hidden_dim | N | result |
+|--------|-----------|---|--------|
+| heads 16, head_dim 16 | 256 | **16** | drains |
+| heads 16, head_dim 32 | 512 | **32** | deadlock 6,312 |
+| heads 32, head_dim 16 | 512 | **32** | deadlock 5,994 |
+
+Both independent routes to `hidden_dim = 512` give N = 32; the drainable config
+gives N = 16. Credit space absorbs ~25 tiles, so **16 < 25 < 32** -- the boundary
+lands exactly where measured, on both routes.
 
 The direct branch has no buffer. `PMU sid44`'s group carries `pmu1: Invalid`, the
 group input FIFOs are plain depth-2, and `FIFO_CAP` is 2 -- so the only thing
