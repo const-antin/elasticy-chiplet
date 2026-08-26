@@ -235,6 +235,31 @@ actually short.
 would silently wrap -- check this if the result looks strange). This is the
 one-line version of "widen the resource that is short".
 
+#### THE FORMULA, CONFIRMED ON ALL FOUR CONFIGS INCLUDING THE REAL TARGET
+
+`N` = `hidden_dim / 16` = tiles in one layernorm row = the emitted
+`RepeatStatic num_repeats` on `CU sid3` (the re-expansion after the layernorm
+`Accum`). The fast branch of that reconvergence must be buffered for `N` tiles,
+and the only thing buffering it is interconnect credit space, which at
+`INTERCONNECT_CREDIT_SLOTS = 14` absorbs ~25 tiles:
+
+| config | hidden_dim | N (measured `num_repeats`) | 25 vs N | result |
+|--------|-----------|---------------------------|---------|--------|
+| heads 16, head_dim 16 | 256 | **16** | 16 < 25 | **drains** (CC 151,786) |
+| heads 16, head_dim 32 | 512 | **32** | 32 > 25 | deadlock 6,312 |
+| heads 32, head_dim 16 | 512 | **32** | 32 > 25 | deadlock 5,994 |
+| **full layer**, head_dim 128 | **2048** | **128** | 128 >> 25 | deadlock ~21,000 |
+
+Four configs, two independent routes to 512, and the real target -- all
+consistent, with no free parameters. The full big layer's `CU sid3` really does
+carry `num_repeats: 128` (its config's only repeat factors are 1, 2, 8, 128), so
+**the real target needs > 128 credits**, which is why 48 was never going to be
+enough for it and why `192` is the right number to test.
+
+This also retires the "MLP row = 4*hidden/16" guess I made a moment earlier: the
+128 comes from `hidden_dim = 2048` in the full model, not from a 4x MLP
+expansion. The formula is just `hidden_dim / 16`.
+
 #### CONFIRMED BY EXPERIMENT: the buffer is interconnect credits (2026-08-26)
 
 Raised `INTERCONNECT_CREDIT_SLOTS` 14 -> 48 (and widened `CreditCount`
