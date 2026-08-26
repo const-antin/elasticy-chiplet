@@ -85,6 +85,54 @@ multi-invocation (256) **and** fed by real reader-generated `t_st`.
 
 ## Open
 
+### [T3] CONFIRMED: crossing volume vs the 1024-entry PMU decides drain/deadlock
+
+Same `HWSIM_DEBUG_SPLICES` diagnostic on the SMALL model, which is KNOWN to drain:
+
+| model | head_dim | num_heads | `Bufferize` out_shape | tiles | vs cap 1024 | outcome |
+|-------|----------|-----------|----------------------|-------|-------------|---------|
+| small | 16 | 8 | `1x32x8x1x1` | **256** | fits | **drains** (136,216) |
+| intermediate | 32 | 16 | `1x32x16x1x2` | **1024** | **exactly at cap** | **DEADLOCK** (16,744) |
+
+Both models have the SAME three `ctx7->8 TiledRetileStreamify -> Flatten`
+crossings with `out_shape=<none>`. So "unknown volume" is NOT the bug -- the
+VOLUME is. This is a controlled comparison: same crossings, same pass, same
+seed; only the volume differs, and it tracks drain vs deadlock exactly.
+
+**Volume scales as head_dim^2** (16->32 doubles head_dim, 256->1024 quadruples
+tiles). Extrapolated:
+
+| model | head_dim | predicted tiles | vs 1024 |
+|-------|----------|-----------------|---------|
+| small | 16 | 256 | 0.25x |
+| intermediate | 32 | 1024 | **1.0x** |
+| **full Qwen1.5B** | **128** | **~16,384** | **16x OVER** |
+
+=> This is a **structural blocker for the full model**, not a tuning knob. No
+placement or credit change reaches 16x.
+
+### [T3] REGRESSION I INTRODUCED: the rms_norm buffer breaks the SMALL model
+
+`pnr` panics at `downtiler.rs:888`:
+
+    downtiler does not support transformation Bufferize for node output tile
+    size [Static(8), Static(16)]: x dimension 8 is not a multiple of hardware
+    tile size 16
+
+The rms_norm tile is `[n_head, head_dim]`; the small model has `num_heads=8`, so
+the fast-path `Bufferize` cannot be lowered. Confirmed by bisection: pnr rc=1
+with the fix on, rc=0 with `ELASTICY_NO_NORM_BUFFER=1`.
+
+**Fixed** by gating on lowerability rather than making the whole fix opt-in
+(`qkv_gen.py`): `_tile_aligned = get_stream(in_i).stream_dtype.shape[0] % 16 == 0`.
+The small model does not need the buffer anyway -- it drains at 136,216 WITHOUT
+it -- and the reconvergence only overflows once hidden_dim >= 512, where
+num_heads is 16 and the tile IS aligned.
+
+**Method note:** this regression was invisible for a whole session because every
+run was on hidden>=512. A default-on graph change needs BOTH the small and the
+intermediate config re-run through pnr, which is seconds, not the 20-min sim.
+
 ### [T3] hd32 DEADLOCK ROOT CAUSE: rank-15 barrier on a 1024-tile stream, capacity is 1024 (2026-08-26)
 
 Config: hidden 512, head_dim=32/heads=16, `HWSIM_PLACER_SEED=20260825`.
