@@ -32,7 +32,8 @@ use hwsim::hwsim::passes::{
     reassemble_to_tree::ReassembleToTreePass,
 };
 use hwsim::phased_pnr::{
-    PackedPhaseGraph, PhaseSpec, apply_protobuf_colors, compute_group_ctxs,
+    PackedPhaseGraph, PhaseSpec, apply_protobuf_colors, buffer_reconvergent_fast_paths,
+    compute_group_ctxs,
     derive_phases_from_color_dag, phase_concat, place_packed_phases,
     propagate_contexts, push_straddling_broadcast_to_consumer,
 };
@@ -106,6 +107,27 @@ fn run_pipeline(
         // merging happens later from the color DAG.
         let placeholder_phases = group_id_placeholder_phases(&nodes);
         push_straddling_broadcast_to_consumer(&mut nodes, &placeholder_phases);
+
+        // [T1] Buffer reduce-and-re-expand reconvergences BEFORE downtiling.
+        // It has to be here, not later: the BSV codegen wants a 4-channel
+        // Bufferize (data in / token out / token req / data out), and that form
+        // is what the downtiler BUILDS from a 2-channel Bufferize + Streamify
+        // pair. Inserting post-downtile leaves the choice between a
+        // codegen-incompatible 2-channel node (`index out of bounds: len is 1
+        // but the index is 1` in codegen_config) and the inlined-streamify form,
+        // whose self-contained token loop overflows the per-group port budget
+        // ("needs at least 5 simultaneously-live lanes" vs usable_ports=4).
+        // Pre-downtile the pair expands exactly as the equivalent STeP-level fix
+        // does, and rank is the logical 1 (one logical tile) rather than 3.
+        // Opt out with HWSIM_NO_RECONV_BUFFER to reproduce the deadlock.
+        // OPT-IN: at 7+ sites this overflows the per-group port budget
+        // ("needs at least 5 simultaneously-live lanes" vs usable_ports=4).
+        // The equivalent STeP-level fix in qkv_gen.py::rms_norm covers the 4
+        // dominant sites and places cleanly, so that is the default path.
+        if std::env::var("HWSIM_RECONV_BUFFER").is_ok() {
+            let n = buffer_reconvergent_fast_paths(&mut nodes);
+            println!("[T1] buffered {n} reconvergent fast-path edge(s) pre-downtile");
+        }
 
         nodes = Downtiler::downtile_heterogeneous(nodes, hardware_tile_size);
 

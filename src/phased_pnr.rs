@@ -394,6 +394,157 @@ fn splice_boundary_pmu(
     new_gid
 }
 
+/// [T1] PRE-PACK pass: buffer the fast branch of every reduce-and-re-expand
+/// reconvergence.
+///
+/// The bug class: a stream fans out to (a) a chain that REDUCES a row to a
+/// scalar (`Accum`) and re-expands it (`RepeatStatic N`) and (b) a direct 1:1
+/// path, and the two meet at a 2-input `Map`. The reducing chain must consume N
+/// tiles before it emits its first one, so N tiles of the fast branch have to be
+/// held. `N = hidden_dim/16`. Nothing holds them by default: the consumer's
+/// group has no PMU, group input FIFOs are depth 2 and `FIFO_CAP` is 2, so the
+/// only storage is interconnect credit space (~25 tiles at
+/// `INTERCONNECT_CREDIT_SLOTS = 14`). 16 fits, 32 and 128 do not -- which is
+/// exactly the measured hidden-256-drains / hidden-512-deadlocks boundary.
+///
+/// This MUST run before packing. Five post-pack splice attempts all died for
+/// want of budget that packing had already committed: "needs 39 PMU tile(s) but
+/// only 32 available", and "in-degree 5 exceeds usable_ports=4" when reusing a
+/// free slot. Emitted here, the packer allocates a tile and ports for it like
+/// any other node -- measured: `Tag_Bufferize` 51 -> 55, places clean, and the
+/// wedge moves 5,994 -> 11,313 with PMU `served` going 24 -> 2048 on the stock
+/// fabric (no interconnect change needed).
+///
+/// `rank: 1` = one LOGICAL tile, which after downtiling is exactly the
+/// `hidden_dim/16` physical sub-tiles the reconvergence needs. Bounded by
+/// `hidden_dim`, independent of sequence length and batch.
+pub fn buffer_reconvergent_fast_paths(nodes: &mut Vec<Box<dyn Node>>) -> usize {
+    use crate::hwsim::graph::nodes::Bufferize;
+    use crate::hwsim::graph::tile::SymTileDim;
+
+    let mut ch_to_prod: HashMap<ChannelID, usize> = HashMap::new();
+    for (idx, n) in nodes.iter().enumerate() {
+        for och in n.get_outputs() { ch_to_prod.insert(och, idx); }
+    }
+
+    // Bounded upstream walk: node -> shortest hop distance.
+    let ancestors = |start: usize, nodes: &Vec<Box<dyn Node>>| -> HashMap<usize, usize> {
+        let mut d: HashMap<usize, usize> = HashMap::new();
+        let mut q = vec![(start, 0usize)];
+        while let Some((n, k)) = q.pop() {
+            if k > 8 { continue; }
+            if let Some(&prev) = d.get(&n) { if prev <= k { continue; } }
+            d.insert(n, k);
+            for ich in nodes[n].get_inputs() {
+                if let Some(&p) = ch_to_prod.get(&ich) { q.push((p, k + 1)); }
+            }
+        }
+        d
+    };
+
+    // Mechanism-based selection, driven FORWARD from the re-expansion.
+    //
+    // A reconvergence only needs buffering if the long side actually reduces and
+    // re-expands by more than the buffering that already exists (~25 tiles of
+    // interconnect credit). That factor is visible directly as
+    // `RepeatStatic.count`, and it separates the three configs exactly:
+    //   hidden 256 (drains): factors 1,2,16    -> 0 over threshold
+    //   hidden 512 (fails) : factors 1,2,32    -> 2
+    //   full layer (fails) : factors 1,2,8,128 -> 2
+    //
+    // Walk FORWARD from each big RepeatStatic to the 2-input Map it feeds, and
+    // buffer that Map's OTHER input. Two earlier criteria were both too broad
+    // and produced 9 sites, which overflowed the per-group port budget:
+    //   * depth-gap >= 2 -- flags every diamond; 7 of the 9 had factor 1;
+    //   * "big repeat anywhere in the upstream cone" -- transitive, so every
+    //     Map downstream of the re-expansion matched.
+    let threshold: usize = std::env::var("HWSIM_RECONV_MIN_REPEAT")
+        .ok().and_then(|v| v.parse().ok()).unwrap_or(25);
+
+    let mut ch_to_cons: HashMap<ChannelID, Vec<usize>> = HashMap::new();
+    for (idx, n) in nodes.iter().enumerate() {
+        for ich in n.get_inputs() { ch_to_cons.entry(ich).or_default().push(idx); }
+    }
+
+    let mut todo: Vec<(usize, ChannelID)> = Vec::new();
+    for r in 0..nodes.len() {
+        let factor = match nodes[r].as_any()
+            .downcast_ref::<crate::hwsim::graph::nodes::RepeatStatic>() {
+            Some(rs) if rs.count > threshold => rs.count,
+            _ => continue,
+        };
+        // Forward through pass-through-ish meta nodes to the consuming Map.
+        let mut frontier: Vec<(usize, usize)> = vec![(r, 0)];
+        let mut seen = std::collections::HashSet::new();
+        while let Some((n, d)) = frontier.pop() {
+            if d > 4 || !seen.insert(n) { continue; }
+            for och in nodes[n].get_outputs() {
+                for &c in ch_to_cons.get(&och).into_iter().flatten() {
+                    let is_two_in_map = nodes[c].as_any()
+                        .downcast_ref::<crate::hwsim::graph::nodes::Map>()
+                        .map(|x| x.inputs.len() == 2).unwrap_or(false);
+                    if is_two_in_map {
+                        let ins = nodes[c].get_inputs();
+                        if ins.len() == 2 {
+                            // The input NOT carrying the re-expansion is the
+                            // fast 1:1 branch; that is the one to buffer.
+                            let from_repeat: Vec<bool> = ins.iter()
+                                .map(|ch| ch_to_prod.get(ch).map(|&p| seen.contains(&p) || p == n).unwrap_or(false))
+                                .collect();
+                            let fast = if from_repeat[0] && !from_repeat[1] { Some(1) }
+                                       else if from_repeat[1] && !from_repeat[0] { Some(0) }
+                                       else { None };
+                            if let Some(i) = fast {
+                                let fp = ch_to_prod.get(&ins[i]).copied();
+                                let already = fp.map(|p| nodes[p].as_any()
+                                    .downcast_ref::<Bufferize>().is_some()).unwrap_or(false);
+                                if !already {
+                                    if std::env::var("HWSIM_RECONV_REPORT").is_ok() {
+                                        eprintln!("[T1 reconv] RepeatStatic x{factor} -> Map {c}: buffering its other input");
+                                    }
+                                    todo.push((c, ins[i]));
+                                }
+                            }
+                        }
+                    } else {
+                        frontier.push((c, d + 1));
+                    }
+                }
+            }
+        }
+    }
+    todo.sort(); todo.dedup();
+
+    let inserted = todo.len();
+    for (cons, ch) in todo {
+        let tile_size = nodes[cons].get_tile_size()
+            .unwrap_or([SymTileDim::Static(16), SymTileDim::Static(16)]);
+        // Emit the FUSED (inlined-streamify) Bufferize, pre-downtile. That is
+        // what the parser produces from a STeP-level Bufferize -> Streamify
+        // pair, and it is the only form that works here:
+        //   * a bare `Streamify` node has no `visit_streamify` in the downtiler
+        //     ("Downtiler does not support node: Streamify"), because the parser
+        //     always fuses it away before downtiling;
+        //   * the 2-channel Bufferize breaks BSV codegen, which indexes
+        //     `get_outputs()[1]` ("index out of bounds: len is 1").
+        // Inserting the fused form POST-downtile placed but overflowed the
+        // per-group port budget; pre-downtile the downtiler expands it the same
+        // way it expands any parsed Bufferize, which is the path the equivalent
+        // STeP-level fix takes and that one placed cleanly.
+        let tok = ChannelID::new();
+        let data_out = ChannelID::new();
+        let mut buf = Bufferize::new_inlined_streamify_with_tile_size(
+            vec![ch], vec![tok], vec![tok], vec![data_out],
+            1, vec![], false, None, crate::hwsim::graph::nodes::next_id(), tile_size,
+        );
+        buf.meta.context = nodes[cons].get_meta().context;
+        buf.meta.out_shape = nodes[cons].get_meta().out_shape.clone();
+        nodes[cons].rewrite_source(ch, vec![data_out]);
+        nodes.push(Box::new(buf));
+    }
+    inserted
+}
+
 /// [T1] Buffer an edge WITHOUT consuming a new tile, by placing the `Bufferize`
 /// in a free PMU slot of the consumer's own packed group. The wide-decode fix
 /// needs a buffer on the multiply's fast operand, and that multiply already
