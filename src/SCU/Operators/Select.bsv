@@ -209,6 +209,7 @@ module mkSelect#(
         return (zeroExtend(c) + 1 >= num_contexts) ? 0 : c + 1;
     endfunction
 
+    Reg#(Bit#(32)) rg_hb_cyc <- mkReg(0);
     Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Invalid);
     Reg#(UInt#(TLog#(NUM_PORTS))) output_idx <- mkReg(0);
 
@@ -483,6 +484,21 @@ module mkSelect#(
         end
     endrule
 
+    // Heartbeat. Reads ONLY registers -- deliberately NOT the trigger/ctr_max/
+    // feedback wires -- so it fires even on cycles when `compute` cannot,
+    // which is exactly the case that produced zero SELECT_TRACE lines in the
+    // hd32 deadlock. Distinguishes "never configured" from "configured but
+    // starved", and prints the schedule state a wedge would freeze at.
+    rule select_heartbeat;
+        rg_hb_cyc <= rg_hb_cyc + 1;
+        if (rg_hb_cyc[11:0] == 0) begin
+            `DEBUG_SELECT_DISPLAY(("[SELECT_HB t=%0d] configured=%0d nctx=%0d step=%0d mx=%0d out_ctx=%0d fb_ctx=%0d ph0=%0d ph1=%0d trig_ended=%0d",
+                                   $time, pack(configured), num_contexts, rg_step[0], rg_mx[0],
+                                   out_ctx[0], fb_ctx[0], pack(phase[0][0]), pack(phase[0][1]),
+                                   pack(rg_trigger_ended)));
+        end
+    endrule
+
     interface RecvCommit recv_trigger;
         method Action datain(ChannelMessageBits msg_bits);
             trigger_message <= unpack(msg_bits);
@@ -570,6 +586,9 @@ module mkSelect#(
             init_t_st <= x.init_t_st;
             next_configured = CONFIGURED;
             rg_outputs_end_token_acked[0] <= False;
+            `DEBUG_SELECT_DISPLAY(("[SELECT_CFG t=%0d] CONFIGURED sid=%0d out_idx=%0d num_contexts=%0d trig_idx=%0d ctr_idx=%0d fb_idx=%0d",
+                                   $time, sid.id, x.output_idx, ((x.num_contexts == 0) ? 1 : x.num_contexts),
+                                   x.trigger_input_idx, x.ctr_max_input_idx, x.feedback_input_idx));
         end else begin
             rg_mx[0] <= 0;
             rg_step[0] <= 0;

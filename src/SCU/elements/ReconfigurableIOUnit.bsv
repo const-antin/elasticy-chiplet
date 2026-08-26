@@ -18,7 +18,7 @@ import PathForId::*;
 
 // Debug flag(s) for this file, declared locally so flipping one rebuilds
 // only this module and its importers. See CHECKLIST [T12].
-`define DEBUG_RECONFIGURABLEIOUNIT 1
+`define DEBUG_RECONFIGURABLEIOUNIT 0
 `include "DebugCommon.bsv"
 `define DEBUG_RECONFIGURABLEIOUNIT_DISPLAY(args) (`DEBUG_RECONFIGURABLEIOUNIT != 0 ? $display args : noAction)
 
@@ -130,6 +130,7 @@ module mkAR_Linear#(
     `endif
     Reg#(GlobalPortID) id <- mkRegU;
 
+    Reg#(Bit#(32)) rg_ar_hb <- mkReg(0);   // [T1] reader-stall diagnostic
     Reg#(Bool) opened      <- mkReg(False);
     Reg#(Bool) metaReady   <- mkReg(False);
     Reg#(Bool) doneReading <- mkReg(False);
@@ -389,6 +390,29 @@ module mkAR_Linear#(
             body: tagged Tag_EndToken,
             id: id
         };
+    endrule
+
+    // [T1] Why does this reader stop? The walker advances only in ack()
+    // (`idxV <= nextIdxStaged`), so "not producing" and "not being acked" are
+    // the SAME state -- which is why the earlier "all FIFOs empty, simply not
+    // producing" reading was ambiguous. This prints every gate of `rule run`
+    // plus how far the index actually got and how many tiles were acked
+    // (`tile_counter`), so a parked reader is distinguishable from a
+    // backpressured one. Reads ONLY registers -- reading `output_message`
+    // (a DWire written by run/emit_end_token) closes a scheduling cycle
+    // set_new_config -> emit_end_token -> heartbeat -> set_new_config (G0041),
+    // so it must not be touched here.
+    rule ar_linear_heartbeat;
+        rg_ar_hb <= rg_ar_hb + 1;
+        if (rg_ar_hb[11:0] == 0 && configured == CONFIGURED) begin
+            `DEBUG_RECONFIGURABLEIOUNIT_DISPLAY(("[%0t] AR_HB sid=%0d pid=%0d opened=%0d meta=%0d rgReady=%0d rgLoad=%0d done=%0d pend_et=%0d tiles=%0d idx=[%0d %0d %0d %0d] ext=[%0d %0d %0d %0d] lastDim=%0d",
+                $time, id.sid.id, id.pid,
+                pack(opened), pack(metaReady), pack(raggedReady), pack(raggedLoading),
+                pack(doneReading), pack(rg_pending_end_token), tile_counter,
+                idxV[0], idxV[1], idxV[2], idxV[3],
+                extent[0], extent[1], extent[2], extent[3],
+                lastDim));
+        end
     endrule
 
     interface SendCommit send_data;

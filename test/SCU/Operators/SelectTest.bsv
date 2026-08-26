@@ -824,3 +824,276 @@ module mkSelectMultiContextDiscardTest (Test);
         test_success();
     endseq);
 endmodule
+
+// == Multi-context ARRIVAL-SKEW probe ==
+//
+// Every other multi-context test pre-fills all three input FIFOs before
+// the operator runs, so trigger/ctr_max/feedback are ALWAYS simultaneously
+// present. The real fabric does not work that way: the trigger Counter and
+// the ctr_max stream are fed from their own sources while feedback only
+// comes back after the fold, several cycles later and behind PMU
+// backpressure. `compute` reads all three `mkWire`s, and an mkWire read
+// imposes "written this cycle" on the whole rule, so this asks the question
+// those tests cannot: with the feedback FIFO EMPTY, can step 0 -- which
+// needs only trigger and ctr_max, and emits init_data -- fire at all?
+//
+// PROBE_A is the answer. 2 contexts, ctr_max=2, triggers supplied and then
+// nothing for 40 cycles:
+//   outs=2 -> step 0 is independent of feedback; skew is safe.
+//   outs=0 -> step 0 is gated on a feedback tile it never uses, so the
+//             first invocation of any Scan loop can only start if some
+//             tile already happens to sit in the feedback FIFO.
+//
+// PROBE_B then feeds feedback late, one tile at a time, and reports whether
+// the round still retires. A wedge here is the hd32 layer deadlock in
+// miniature (contexts 1,1,2 deadlocks at CC 6312; contexts 1,1,1 drains).
+module mkSelect2CtxSkewTest (Test);
+    Bit#(4) stage_position = 0;
+    let sel <- mkSelect(stage_position);
+
+    let default_id = GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0};
+    StreamID my_sid = StreamID {id: 0, compute_type: ComputeType_MU};
+
+    function ChannelMessageBits mkTrigger();
+        return pack(ChannelMessage {
+            body: tagged Tag_Data tuple3(tagged Tag_Tile 0, 0, 0),
+            id: default_id
+        });
+    endfunction
+    function ChannelMessageBits mkCtrMax(UInt#(16) v);
+        return pack(ChannelMessage {
+            body: tagged Tag_Data tuple3(tagged Tag_Tile resize(pack(v)), 0, 0),
+            id: default_id
+        });
+    endfunction
+    function ChannelMessageBits mkFeedback(UInt#(16) v, StopToken st);
+        return pack(ChannelMessage {
+            body: tagged Tag_Data tuple3(tagged Tag_Tile resize(pack(v)), st, 0),
+            id: default_id
+        });
+    endfunction
+    function ChannelMessageBits mkEnd();
+        return pack(ChannelMessage { body: tagged Tag_EndToken, id: default_id });
+    endfunction
+
+    FIFOF#(ChannelMessageBits) trigger_fifo  <- mkSizedFIFOF(16);
+    FIFOF#(ChannelMessageBits) ctr_max_fifo  <- mkSizedFIFOF(16);
+    FIFOF#(ChannelMessageBits) feedback_fifo <- mkSizedFIFOF(16);
+    FIFOF#(ChannelMessageBits) output_fifo   <- mkSizedFIFOF(32);
+    Reg#(UInt#(8)) rg_outs <- mkReg(0);
+
+    rule send_trigger if (trigger_fifo.notEmpty);
+        sel.recv_trigger.datain(trigger_fifo.first);
+    endrule
+    rule ack_trigger if (sel.recv_trigger.accept());
+        trigger_fifo.deq();
+    endrule
+    rule send_ctr_max if (ctr_max_fifo.notEmpty);
+        sel.recv_ctr_max.datain(ctr_max_fifo.first);
+    endrule
+    rule ack_ctr_max if (sel.recv_ctr_max.accept());
+        ctr_max_fifo.deq();
+    endrule
+    rule send_feedback if (feedback_fifo.notEmpty);
+        sel.recv_feedback.datain(feedback_fifo.first);
+    endrule
+    rule ack_feedback if (sel.recv_feedback.accept());
+        feedback_fifo.deq();
+    endrule
+    rule drain_output if (sel.send.dataout() matches tagged Valid .msg);
+        output_fifo.enq(msg);
+        rg_outs <= rg_outs + 1;
+        sel.send.ack();
+    endrule
+
+    mkAutoFSM(seq
+        action
+            sel.set_new_config(tagged Valid tagged Tag_Select SelectConfig {
+                trigger_input_idx: 0,
+                ctr_max_input_idx: 2,
+                feedback_input_idx: 1,
+                output_idx: 0,
+                init_data: 100,
+                init_st: 0,
+                init_t_st: 0,
+                num_contexts: 2
+            }, my_sid);
+        endaction
+
+        // --- PROBE A: step 0 with the feedback FIFO deliberately EMPTY ---
+        action trigger_fifo.enq(mkTrigger()); ctr_max_fifo.enq(mkCtrMax(2)); endaction
+        action trigger_fifo.enq(mkTrigger()); ctr_max_fifo.enq(mkCtrMax(2)); endaction
+        delay(40);
+        action
+            $display("PROBE_A: outs=%0d with feedback FIFO empty (2 => step0 independent, 0 => step0 gated on unused feedback)", rg_outs);
+        endaction
+
+        // --- PROBE B: now feed feedback late, one tile at a time ---
+        action feedback_fifo.enq(mkFeedback(210, 1)); endaction
+        delay(20);
+        action $display("PROBE_B1: outs=%0d after 1st feedback tile", rg_outs); endaction
+        action feedback_fifo.enq(mkFeedback(310, 1)); endaction
+        delay(20);
+        action $display("PROBE_B2: outs=%0d after 2nd feedback tile", rg_outs); endaction
+        // both contexts now owe a stale-fold discard
+        action feedback_fifo.enq(mkFeedback(998, 9)); endaction
+        delay(20);
+        action feedback_fifo.enq(mkFeedback(999, 9)); endaction
+        delay(20);
+        action $display("PROBE_B3: outs=%0d after both stale discards", rg_outs); endaction
+
+        action
+            trigger_fifo.enq(mkEnd());
+            ctr_max_fifo.enq(mkEnd());
+            feedback_fifo.enq(mkEnd());
+        endaction
+        delay(120);
+
+        action
+            $display("FINAL: outs=%0d (expect 4 real + 1 end = 5) trig_left=%0d ctr_left=%0d fb_left=%0d",
+                     rg_outs, trigger_fifo.notEmpty, ctr_max_fifo.notEmpty, feedback_fifo.notEmpty);
+            if (rg_outs < 5) begin
+                $display("VERDICT: WEDGED -- 2-context Select did not retire under arrival skew");
+                test_failure();
+            end else begin
+                $display("VERDICT: OK -- 2-context Select retired under arrival skew");
+            end
+        endaction
+        test_success();
+    endseq);
+endmodule
+
+// == Multi-context OUTPUT-BACKPRESSURE probe ==
+//
+// The skew probe drains Select's output every cycle. A real PMU does not:
+// when it fills, the output ack stops for a long stretch. That asymmetry
+// matters because the two schedule counters advance on DIFFERENT events:
+//   * `out_ctx` advances only on ACK'd emissions
+//   * `fb_ctx` advances on every feedback consumption -- forwards AND
+//     discards -- and the AwaitingDiscard branch produces no output at all,
+//     so it needs no ack and keeps running while emissions are stalled.
+// So under sustained output backpressure `fb_ctx` can run ahead of
+// `out_ctx`. If they end up pointing at contexts in opposite phases,
+// `compute`'s guard
+//     phase[fb_ctx] == AwaitingDiscard || phase[out_ctx] == ReadyForTrigger
+// is FALSE on both terms: the fb_ctx context has nothing to discard, and
+// the out_ctx context cannot emit until its own discard happens -- which
+// only occurs when fb_ctx reaches it, which only happens inside `compute`.
+// That is a self-sustaining wedge, and it is structurally UNREACHABLE at
+// num_contexts == 1, where fb_ctx == out_ctx makes the guard a tautology.
+//
+// This is the hd32 layer deadlock's shape: contexts 1,1,2 wedges at CC
+// 6312 with three PMUs full (stored=1024, served=24) while every source
+// starves; contexts 1,1,1 drains.
+module mkSelect2CtxBackpressureTest (Test);
+    Bit#(4) stage_position = 0;
+    let sel <- mkSelect(stage_position);
+
+    let default_id = GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0};
+    StreamID my_sid = StreamID {id: 0, compute_type: ComputeType_MU};
+
+    function ChannelMessageBits mkTrigger();
+        return pack(ChannelMessage {
+            body: tagged Tag_Data tuple3(tagged Tag_Tile 0, 0, 0), id: default_id });
+    endfunction
+    function ChannelMessageBits mkCtrMax(UInt#(16) v);
+        return pack(ChannelMessage {
+            body: tagged Tag_Data tuple3(tagged Tag_Tile resize(pack(v)), 0, 0), id: default_id });
+    endfunction
+    function ChannelMessageBits mkFeedback(UInt#(16) v, StopToken st);
+        return pack(ChannelMessage {
+            body: tagged Tag_Data tuple3(tagged Tag_Tile resize(pack(v)), st, 0), id: default_id });
+    endfunction
+    function ChannelMessageBits mkEnd();
+        return pack(ChannelMessage { body: tagged Tag_EndToken, id: default_id });
+    endfunction
+
+    FIFOF#(ChannelMessageBits) trigger_fifo  <- mkSizedFIFOF(16);
+    FIFOF#(ChannelMessageBits) ctr_max_fifo  <- mkSizedFIFOF(16);
+    FIFOF#(ChannelMessageBits) feedback_fifo <- mkSizedFIFOF(16);
+    FIFOF#(ChannelMessageBits) output_fifo   <- mkSizedFIFOF(32);
+    Reg#(UInt#(8)) rg_outs <- mkReg(0);
+    // Output gate: while False, Select's output is not acked -- a full PMU.
+    Reg#(Bool) rg_drain <- mkReg(False);
+
+    rule send_trigger if (trigger_fifo.notEmpty);
+        sel.recv_trigger.datain(trigger_fifo.first);
+    endrule
+    rule ack_trigger if (sel.recv_trigger.accept());
+        trigger_fifo.deq();
+    endrule
+    rule send_ctr_max if (ctr_max_fifo.notEmpty);
+        sel.recv_ctr_max.datain(ctr_max_fifo.first);
+    endrule
+    rule ack_ctr_max if (sel.recv_ctr_max.accept());
+        ctr_max_fifo.deq();
+    endrule
+    rule send_feedback if (feedback_fifo.notEmpty);
+        sel.recv_feedback.datain(feedback_fifo.first);
+    endrule
+    rule ack_feedback if (sel.recv_feedback.accept());
+        feedback_fifo.deq();
+    endrule
+    // Only ack when the gate is open.
+    rule drain_output if (rg_drain &&& sel.send.dataout() matches tagged Valid .msg);
+        output_fifo.enq(msg);
+        rg_outs <= rg_outs + 1;
+        sel.send.ack();
+    endrule
+
+    mkAutoFSM(seq
+        action
+            sel.set_new_config(tagged Valid tagged Tag_Select SelectConfig {
+                trigger_input_idx: 0,
+                ctr_max_input_idx: 2,
+                feedback_input_idx: 1,
+                output_idx: 0,
+                init_data: 100,
+                init_st: 0,
+                init_t_st: 0,
+                num_contexts: 2
+            }, my_sid);
+        endaction
+
+        // Round 1 triggers, output BLOCKED the whole time.
+        action rg_drain <= False; endaction
+        action trigger_fifo.enq(mkTrigger()); ctr_max_fifo.enq(mkCtrMax(2)); endaction
+        action trigger_fifo.enq(mkTrigger()); ctr_max_fifo.enq(mkCtrMax(2)); endaction
+        // Feedback keeps arriving while emissions cannot be acked: this is
+        // what lets fb_ctx run ahead of out_ctx.
+        action feedback_fifo.enq(mkFeedback(210, 1)); endaction
+        action feedback_fifo.enq(mkFeedback(310, 1)); endaction
+        action feedback_fifo.enq(mkFeedback(998, 9)); endaction
+        action feedback_fifo.enq(mkFeedback(999, 9)); endaction
+        delay(60);
+        action
+            $display("PROBE_C1: outs=%0d while output gate CLOSED (expect 0)", rg_outs);
+        endaction
+
+        // Open the gate: a healthy Select should now retire the whole round.
+        action rg_drain <= True; endaction
+        delay(200);
+        action
+            $display("PROBE_C2: outs=%0d after gate OPENED (expect 4 real)", rg_outs);
+        endaction
+
+        action
+            trigger_fifo.enq(mkEnd());
+            ctr_max_fifo.enq(mkEnd());
+            feedback_fifo.enq(mkEnd());
+        endaction
+        delay(200);
+
+        action
+            $display("FINAL: outs=%0d trig_left=%0d ctr_left=%0d fb_left=%0d",
+                     rg_outs, trigger_fifo.notEmpty, ctr_max_fifo.notEmpty, feedback_fifo.notEmpty);
+            if (rg_outs < 5) begin
+                $display("VERDICT: WEDGED -- 2-context Select never recovered from output backpressure");
+                test_failure();
+            end else begin
+                $display("VERDICT: OK -- 2-context Select recovered from output backpressure");
+            end
+        endaction
+        test_success();
+    endseq);
+endmodule
