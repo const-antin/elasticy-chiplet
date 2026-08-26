@@ -270,6 +270,29 @@ the binary was still the 192-credit one when the graph change landed. An
 isolation run -- buffer alone on the DEFAULT 14-credit fabric -- is what
 separates them, and is the number to trust. In flight at hand-off.
 
+#### ISOLATION: the buffer does the work, the credit bump is unnecessary
+
+| config (hidden 512, 1 ctx) | wedge | rank-2 `served` |
+|---------------------------|-------|-----------------|
+| no buffer, 14 credits (stock) | 5,994 | **24, frozen** |
+| no buffer, 48 credits | 9,862 | 512 |
+| buffer + 192 credits | 11,543 | 2048 |
+| **buffer alone, 14 credits (stock)** | **11,313** | **2048** |
+
+The buffer alone reproduces the combined result, so credits add ~2% and are
+**not needed**. `INTERCONNECT_CREDIT_SLOTS` stays at 14 -- no hardware change.
+
+**Method note:** I tested the credit bump before the graph fix, which
+contaminated the one measurement I needed and cost a 30-min rebuild to undo. The
+graph change is config-only; the hardware parameter was the only thing forcing
+re-elaboration. Software fix first.
+
+Residual wedge at 11,313: a `rank=15` barrier at `served=8 stored_on=64` and a
+`rank=2` at `served=0 stored_on=53`, while other feeders serve 1,696-2,048.
+`qkv_gen.py` contains further reduce/re-expand pairs (`Accum` at ~104, ~155,
+~365; `RepeatStatic` at ~48) -- check whether the next wedge is the same
+reconvergence pattern before assuming a new mechanism.
+
 #### FLOW FRAGILITY worth fixing on its own: SelectGen file ids shift
 
 Adding 4 `Bufferize` nodes shifted every `SelectGen.file_path_id` (baseline
