@@ -85,6 +85,63 @@ multi-invocation (256) **and** fed by real reader-generated `t_st`.
 
 ## Open
 
+### [T3] hd32 DEADLOCK ROOT CAUSE: rank-15 barrier on a 1024-tile stream, capacity is 1024 (2026-08-26)
+
+Config: hidden 512, head_dim=32/heads=16, `HWSIM_PLACER_SEED=20260825`.
+DEADLOCK at 16,744.
+
+**PMU on-chip capacity = `SETS_C(128) * FRPS_C(8)` = 1024 entries**
+(`elasticy/src/Parameters.bsv:2-3`).
+
+`HWSIM_DEBUG_SPLICES=1` -> 9 spliced boundary PMUs, **0 spurious** (all cross a
+genuine final-phase boundary, 11 contexts -> 5 phases). Volumes:
+
+| crossing | prod | out_shape | tiles |
+|---|---|---|---|
+| ctx1->10 | Broadcast#204 | 1x1x1x2x32 | 64 |
+| ctx4->5/6 (x4) | Broadcast#208/#209 | 1x32x1x1x1x2 | 64 |
+| **ctx7->8** | **TiledRetileStreamify#317** | **`<none>`** | **1024** (from ^1 Bufferize#315 = 1x32x16x1x2) |
+| **ctx7->8** | **TiledRetileStreamify#355** | **`<none>`** | **1024** (^1 Bufferize#353) |
+| **ctx7->8** | **TiledRetileStreamify#358** | **`<none>`** | **1024** (^1 Bufferize#356) |
+| ctx9->10 | Bufferize#423 | 1x8x2x32 | 512 |
+
+**Three 1024-tile crossings; three wedged barriers** (`PMU[3,4]` stored 1024
+served 64 `sets_free=6`; `PMU[1,1]` stored 1024 served 88 `sets_free=9`;
+`PMU[0,8]` stored 1088 served 1088 `sets_free=6`). Exact correspondence.
+
+**Mechanism.** `splice_boundary_pmu` (`phased_pnr.rs:354`) HARDCODES `rank = 15`.
+rank 15 is a sentinel: "blocking / release-on-end-token" mode
+(`BSV_PMU.bsv:3995`), i.e. hold the producer's ENTIRE stream. A stream of
+exactly 1024 tiles cannot be held by a 1024-entry PMU with any room to operate:
+the barrier fills, backpressures its producer, and the end token it is waiting
+for can therefore never be produced. Closed cycle.
+
+**Why nothing caught it: the volume is DROPPED before the decision is made.**
+`Flatten` and `TiledRetileStreamify` do not populate `meta.out_shape` -- both the
+crossing producers and their immediate upstreams report `<none>`; the last known
+shape is 2 hops up. So `plan_phases` splices a full-hold barrier with NO volume
+information. The capacity check is not merely missing, it is impossible at that
+point in the pass.
+
+**Note this is NOT genuinely dynamic.** 1024 is a static product. The `<none>`
+is a metadata propagation gap, not a `DynN` extent.
+
+**Fix options, in preference order:**
+1. Propagate `out_shape` through `Flatten` / `TiledRetileStreamify`, then have
+   `plan_phases` refuse to place a rank-15 barrier on a stream that exceeds
+   `SETS*FRPS`, choosing a phase assignment that keeps prod+cons together
+   instead (no barrier needed => no capacity problem).
+2. Weight the phase-packing objective by crossing VOLUME, not just tile-count
+   capacity, so heavy edges do not become phase boundaries in the first place.
+3. Split one logical barrier across N PMUs (N*1024 capacity). Fabric is tight
+   (39 needed vs 32 seen earlier), so this may not fit.
+4. Spill to off-chip (`oc_free=512` sets * 8 = 4096 entries, currently
+   `spilled=0`). Contradicts "no off-chip before neighbors" -- last resort.
+
+**Ruled out:** deleting spurious barriers (there are none), and lowering the rank
+on a GENUINE crossing (semantically invalid -- the consumer group is not
+configured until its phase, so it cannot accept incremental releases).
+
 ### [T2] SCAN INTERLEAVING IN A LAYER: direction yes, magnitude NOT attributable
 
 Config: hidden 512 via **head_dim=32 / heads=16**, `HWSIM_PLACER_SEED=20260825`.
