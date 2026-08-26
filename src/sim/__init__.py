@@ -121,6 +121,11 @@ def to_pb_elem_to_elem_func(
         map_fn_pb = func_pb2.CacheWriteAddrGen()
         map_fn_pb.offset_per_idx = op_fn.row_offset
         func_pb.cache_write_addr_gen.CopyFrom(map_fn_pb)
+    elif isinstance(op_fn, map_fn.MaskCol):
+        map_fn_pb = func_pb2.MaskCol()
+        map_fn_pb.row = 1
+        map_fn_pb.col = op_fn.tile.shape[1]
+        func_pb.mask_col.CopyFrom(map_fn_pb)
     elif isinstance(op_fn, map_fn.MaskRow):
         map_fn_pb = func_pb2.MaskRow()
         map_fn_pb.row = op_fn.tile.shape[0]

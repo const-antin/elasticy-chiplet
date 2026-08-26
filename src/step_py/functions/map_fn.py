@@ -646,6 +646,41 @@ class MaskRow(MapFn):
             raise TypeError("Input to MaskRow must be of type Tile | DynTile.")
 
 
+class MaskCol(MapFn):
+    """
+    Column-oriented sibling of `MaskRow`: a valid-element count in, a
+    [1, cols] mask tile out (1.0 for the first `count` columns, 0.0 after).
+
+    This is the ragged-padding mask primitive (GH #3). `MaskRow` yields a
+    [rows, 1] *row* selector, but padding runs along the KV axis, which is
+    dimension 1 of a `qkt` score tile [query_per_kvhead, tileN] -- so the mask
+    must be a row of per-column values, not a column of per-row ones.
+
+    SEMANTICS, load-bearing: a count of `n` yields 1.0 in columns `[0, n)` and
+    0.0 from `n` on, and a count `>= cols` yields an ALL-ONES tile. The clamp is
+    what lets a caller skip an explicit "is this the ragged tile?" select: feed
+    a count that is exactly the valid width on the ragged tile and anything
+    larger elsewhere, and both cases fall out. `flashattn.py` relies on this.
+
+    func signature: int -> Tile
+    """
+
+    tile: Tile
+
+    def __init__(self, tile: Tile):
+        super().__init__()
+        self.tile = tile
+
+    def apply(self, input_tp: Tuple) -> Union[Tile, DynTile]:
+        if len(input_tp) != 1:
+            raise ValueError("MaskCol requires exactly one input type.")
+
+        if isinstance(self.tile, Tile):
+            return Tile(tile_dtype=self.tile.tile_dtype, shape=(1, self.tile.shape[1]))
+        else:
+            raise TypeError("Input to MaskCol must be of type Tile | DynTile.")
+
+
 class SetOffset(MapFn):
     """
     A function that sets the offset of a specific tile.

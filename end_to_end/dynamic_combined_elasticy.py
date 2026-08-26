@@ -38,6 +38,7 @@ from step_py.ops import (
 from step_py.utility_ops import PrinterContext, ConsumerContext
 from step_py.functions import map_fn, init_fn
 
+import os
 import sympy
 
 from utils.moe import *
@@ -181,6 +182,33 @@ def run_dynamic_layer(
         model_config = SmallerQwen30B() if is_small else Qwen30B()
     elif model_name == "qwen1_5b":
         model_config = model_config_override or (SmallerQwen1_5b() if is_small else Qwen1_5b())
+        # [T1 bisection] Override head_dim only. head_dim sets the O-state width,
+        # hence the Scan context count (ceil(1/16)*ceil(head_dim/16)) and the
+        # KVRead fold: 16 -> 1 context / out_shape [0,2,1] (small layer, WORKS),
+        # 128 -> 8 contexts / [0,2,8] (full layer, DEADLOCKS). The two graphs are
+        # otherwise near-identical in op inventory (205 vs 200 ops, no op unique
+        # to either), so the failure is parameter-driven -- this finds WHICH
+        # value breaks it, on the small layer, with no recompile needed.
+        if os.environ.get("ELASTICY_HEAD_DIM"):
+            import dataclasses as _dc
+            _hd = int(os.environ["ELASTICY_HEAD_DIM"])
+            # hidden_dim MUST track num_heads*head_dim. SmallerQwen1_5b is
+            # internally consistent (8 heads x 16 = 128 hidden); changing
+            # head_dim alone yields a malformed tile and the downtiler panics
+            # ("x dimension 8 is not a multiple of hardware tile size 16").
+            # num_heads must be a multiple of the 16-wide hardware tile too.
+            # SmallerQwen1_5b uses 8 heads, which only works because its
+            # head_dim is EXACTLY 16 -- then no Retile_full_tile happens and
+            # validate_tile_size is never reached. Any other head_dim triggers a
+            # retile whose x dim is num_heads=8 and the downtiler panics. The
+            # full model has 16 heads, which is why it compiles at head_dim=128.
+            # So the bisection holds heads=16 and varies ONLY head_dim.
+            model_config = _dc.replace(model_config, num_heads=16, num_kv_heads=16)
+            _hid = model_config.num_heads * _hd
+            model_config = _dc.replace(model_config, head_dim=_hd,
+                                       hidden_dim=_hid, dim=_hid)
+            print(f"[bisect] head_dim={_hd} hidden_dim={_hid} "
+                  f"heads={model_config.num_heads} contexts={max(1,(_hd+15)//16)}")
 
     result_dict["model_name"] = str(model_config.__class__.__name__)
 
