@@ -394,6 +394,52 @@ fn splice_boundary_pmu(
     new_gid
 }
 
+/// [T1] Buffer an edge WITHOUT consuming a new tile, by placing the `Bufferize`
+/// in a free PMU slot of the consumer's own packed group. The wide-decode fix
+/// needs a buffer on the multiply's fast operand, and that multiply already
+/// lives in a `ReconfigurablePMU_3META_COMPUTE` group whose `pmu1` slot is
+/// empty -- so splicing a fresh single-node PMU group (which is what
+/// [`splice_boundary_pmu`] does) asked for 39 PMU tiles against 32 and could
+/// not place. Returns false if there is no free PMU slot, so the caller can
+/// fall back.
+fn buffer_edge_in_place(
+    all_nodes: &mut Vec<Box<dyn Node>>,
+    safe_packed: &mut PackedGroups,
+    cons_idx: usize,
+    ch: ChannelID,
+    ctx: usize,
+    rank: usize,
+) -> bool {
+    use crate::hwsim::graph::nodes::{next_id, Bufferize};
+    use crate::hwsim::graph::tile::SymTileDim;
+
+    // The consumer's group, and whether its template still has a PMU slot free.
+    let Some(gid) = safe_packed.iter().position(|(_, nids, _)| nids.contains(&cons_idx)) else {
+        return false;
+    };
+    let pmu_slots = safe_packed[gid].2.iter().filter(|t| matches!(t, NodeType::PMU)).count();
+    let pmu_used = safe_packed[gid].1.iter()
+        .filter(|&&nid| matches!(node_to_nodetype(&all_nodes[nid]), NodeType::PMU)).count();
+    if pmu_used >= pmu_slots { return false; }
+
+    let tile_size = all_nodes[cons_idx].get_tile_size()
+        .unwrap_or([SymTileDim::Static(16), SymTileDim::Static(16)]);
+    let data_out = ChannelID::new();
+    let tok_loop = ChannelID::new();
+    let mut buf = Bufferize::new_inlined_streamify_with_tile_size(
+        vec![ch], vec![tok_loop], vec![tok_loop], vec![data_out],
+        rank, vec![], false, None, next_id(), tile_size,
+    );
+    buf.meta.context = Some(ctx);
+    buf.meta.out_shape = all_nodes[cons_idx].get_meta().out_shape.clone();
+
+    all_nodes[cons_idx].rewrite_source(ch, vec![data_out]);
+    let new_idx = all_nodes.len();
+    all_nodes.push(Box::new(buf));
+    safe_packed[gid].1.push(new_idx);
+    true
+}
+
 /// [T1] Splice a release-on-end-token (`rank == 15`) `Bufferize` onto an
 /// arbitrary edge, anchored at `ctx`. Same construction as
 /// [`splice_boundary_pmu`] but the context is given rather than read off a
@@ -817,6 +863,102 @@ pub fn phase_concat(
     //
     // Rule: if any branch of a fan-out is a release-on-end-token barrier, the
     // sibling branches must be too, so the producer can always complete.
+    // [T1] RECONVERGENT FAN-OUT BUFFERING. The measured root cause of the
+    // wide-decode deadlock. Structure (StreamIDs from the failing config):
+    //
+    //   IO sid0 --Bcast--> CU sid0 -> CU sid1(Accum) -> CU sid2 -> CU sid3(RepeatStatic N) --> MUL op A
+    //                  |-> MUL op B   (direct, 1:1)
+    //                  \-> rank-15 barrier
+    //
+    // Both operands of the multiply descend from ONE reader. The long path
+    // reduces N tiles to one (Accum) and re-expands (RepeatStatic N), so it
+    // must swallow N tiles before emitting anything -- while those same N tiles
+    // queue on the direct branch. The multiply's group has NO PMU, so the
+    // direct branch has only FIFO depth. N == num_heads: 16 drains (hidden 256,
+    // CC 151,786), 32 deadlocks (hidden 512, CC 5,994) -- and the readers freeze
+    // mid-walk with every internal gate open, which is what a blocked Broadcast
+    // branch looks like from inside the reader.
+    //
+    // Fix: give the fast branch somewhere to go. One Bufferize on the direct
+    // edge, not the seven that "gate every fan-out sibling" produced (that
+    // needed 34 PMU tiles against 32).
+    let mut reconv_spliced = 0usize;
+    if std::env::var("HWSIM_BUFFER_RECONVERGENT").is_ok() {
+        let mut ch_to_prod: HashMap<ChannelID, usize> = HashMap::new();
+        for (idx, node) in packed.all_nodes.iter().enumerate() {
+            for och in node.get_outputs() { ch_to_prod.insert(och, idx); }
+        }
+        // Ancestors of a node, with hop distance, bounded.
+        let ancestors = |start: usize, nodes: &Vec<Box<dyn Node>>| -> HashMap<usize, usize> {
+            let mut d: HashMap<usize, usize> = HashMap::new();
+            let mut q = vec![(start, 0usize)];
+            while let Some((n, k)) = q.pop() {
+                if k > 8 { continue; }
+                if let Some(&prev) = d.get(&n) { if prev <= k { continue; } }
+                d.insert(n, k);
+                for ich in nodes[n].get_inputs() {
+                    if let Some(&p) = ch_to_prod.get(&ich) { q.push((p, k + 1)); }
+                }
+            }
+            d
+        };
+
+        let mut todo: Vec<(usize, ChannelID, usize)> = Vec::new();
+        for m in 0..packed.all_nodes.len() {
+            let two_in = packed.all_nodes[m].as_any()
+                .downcast_ref::<crate::hwsim::graph::nodes::Map>()
+                .map(|x| x.inputs.len() == 2).unwrap_or(false);
+            if !two_in { continue; }
+            let ins = packed.all_nodes[m].get_inputs();
+            if ins.len() != 2 { continue; }
+            let (Some(&p0), Some(&p1)) = (ch_to_prod.get(&ins[0]), ch_to_prod.get(&ins[1])) else { continue };
+            let a0 = ancestors(p0, &packed.all_nodes);
+            let a1 = ancestors(p1, &packed.all_nodes);
+            // Reconvergence: a common ancestor, reached at DIFFERENT depths.
+            let mut best: Option<(usize, usize, usize)> = None; // (depth_gap, shallow_side, _)
+            for (&n, &d0) in a0.iter() {
+                if let Some(&d1) = a1.get(&n) {
+                    if d0 == d1 { continue; }
+                    let gap = d0.abs_diff(d1);
+                    if best.map(|(g, _, _)| gap > g).unwrap_or(true) {
+                        best = Some((gap, if d0 < d1 { 0 } else { 1 }, n));
+                    }
+                }
+            }
+            let Some((gap, shallow, _)) = best else { continue };
+            if gap < 2 { continue; }               // only genuinely unequal paths
+            let ch = ins[shallow];
+            // Already buffered by a PMU on that edge? then nothing to do.
+            let prod = if shallow == 0 { p0 } else { p1 };
+            let already = packed.all_nodes[prod].as_any()
+                .downcast_ref::<crate::hwsim::graph::nodes::Bufferize>().is_some();
+            if already { continue; }
+            let ctx = packed.all_nodes[m].get_meta().context
+                .or(packed.all_nodes[prod].get_meta().context).unwrap_or(0);
+            todo.push((m, ch, ctx));
+        }
+        todo.sort(); todo.dedup();
+        eprintln!("[T1] reconvergent fan-out: {} edge(s) to buffer", todo.len());
+        let mut in_place = 0usize;
+        let mut skipped = 0usize;
+        for (cons, ch, ctx) in todo {
+            // rank 2, not 15: this is an elastic buffer so the fast operand has
+            // somewhere to sit while the reducing path accumulates. A
+            // release-on-end-token hold here would be both overkill and a new
+            // ordering constraint.
+            if buffer_edge_in_place(&mut packed.all_nodes, &mut packed.safe_packed, cons, ch, ctx, 2) {
+                in_place += 1;
+                reconv_spliced += 1;
+            } else {
+                // No free PMU slot. Adding a tile is what overflowed the fabric
+                // (39 needed vs 32), so skip and report rather than fail to place.
+                skipped += 1;
+            }
+        }
+        eprintln!("[T1] reconvergent buffering: {} placed in free PMU slots, {} skipped (no slot)",
+                  in_place, skipped);
+    }
+
     let mut fanout_spliced = 0usize;
     if std::env::var("HWSIM_GATE_FANOUT_SIBLINGS").is_ok() {
         // Snapshot the ORIGINAL barriers once. Gating adds barriers, and
@@ -880,9 +1022,9 @@ pub fn phase_concat(
     println!(
         "[auto-split] Packed {} bundle(s) into {} final phase(s); spliced {} new boundary PMU(s){}",
         bundles.len(), final_phases.len(), splice_order.len(),
-        if sibling_spliced + fanout_spliced > 0 {
-            format!(" + {} sibling-operand + {} fan-out barrier(s) [T1]",
-                    sibling_spliced, fanout_spliced)
+        if sibling_spliced + fanout_spliced + reconv_spliced > 0 {
+            format!(" + {} sibling + {} fan-out + {} reconvergent barrier(s) [T1]",
+                    sibling_spliced, fanout_spliced, reconv_spliced)
         } else { String::new() },
     );
 
