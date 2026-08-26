@@ -214,8 +214,35 @@ def run_dynamic_layer(
             _hid = model_config.num_heads * _hd
             model_config = _dc.replace(model_config, head_dim=_hd,
                                        hidden_dim=_hid, dim=_hid)
+            # [T2] `query_per_kvhead` is what sizes the SCAN STATE's ROW axis:
+            # flashattn.py:583 does `rows = model_config.query_per_kvhead`, and
+            # every Scan init is Zero((rows,1)) for m/l and Zero((rows,head_dim))
+            # for O. So contexts = ceil(rows/16) * ceil(cols/16).
+            #
+            # The num_heads=num_kv_heads replace above does NOT update
+            # query_per_kvhead, so it keeps its dataclass default (4 or 8) --
+            # and ceil(4/16) = ceil(8/16) = 1, which is exactly why m and l sit
+            # at ONE context in every config measured so far. head_dim only
+            # widens O's COLUMN axis, so it can never give m/l contexts.
+            #
+            # ELASTICY_QUERY_PER_KVHEAD sets it directly (with num_kv_heads
+            # derived to stay consistent), so rows >= 17 gives m AND l real
+            # contexts for the first time. rows=32 -> all three scans at S=2.
+            if os.environ.get("ELASTICY_QUERY_PER_KVHEAD"):
+                _qpk = int(os.environ["ELASTICY_QUERY_PER_KVHEAD"])
+                assert _nh % _qpk == 0, (
+                    f"ELASTICY_QUERY_PER_KVHEAD={_qpk} must divide num_heads={_nh}"
+                )
+                model_config = _dc.replace(
+                    model_config, query_per_kvhead=_qpk,
+                    num_kv_heads=max(1, _nh // _qpk),
+                )
+            _rows = model_config.query_per_kvhead
             print(f"[bisect] head_dim={_hd} hidden_dim={_hid} "
-                  f"heads={model_config.num_heads} contexts={max(1,(_hd+15)//16)}")
+                  f"heads={model_config.num_heads} contexts={max(1,(_hd+15)//16)} "
+                  f"kv_heads={model_config.num_kv_heads} rows(query_per_kvhead)={_rows} "
+                  f"-> scan contexts m/l={max(1,(_rows+15)//16)} "
+                  f"O={max(1,(_rows+15)//16)*max(1,(_hd+15)//16)}")
 
     result_dict["model_name"] = str(model_config.__class__.__name__)
 
@@ -248,7 +275,12 @@ def run_dynamic_layer(
     cache_row_offset_tiled = maxN // tile_seq_len
 
     # ====== Input config ======
-    actual_batch_size = 32
+    # Batch is the OUTER axis of every phase-crossing stream: the boundary
+    # barrier volume measures batch * num_heads * (head_dim/16) = batch *
+    # hidden_dim/16 tiles, against a 1024-entry PMU. So batch trades directly
+    # against placeability -- small model (hidden 128) tops out at batch 128,
+    # intermediate (hidden 512) at batch 32. See CHECKLIST [T3].
+    actual_batch_size = int(os.environ.get("ELASTICY_BATCH", "32"))
     batch = 64
     par_factor = 1
     input_tensor = torch.randn(actual_batch_size, model_config.hidden_dim)  # [B, HID]
@@ -360,7 +392,29 @@ def run_dynamic_layer(
             k_hot_to_indices,
         )
 
-        nums = [0] * 30 + [3] * 23 + [4] + [5] * 2 + [10] + [11] + [12] * 2
+        # Expert-routing histogram: nums[e] = how many (token, slot) pairs land
+        # on expert e, so it must sum to actual_batch_size * n_activated_experts
+        # and have n_routed_experts entries. The literal below is the measured
+        # distribution at batch 32. For any other batch, scale it proportionally
+        # -- preserving the relative expert load, which is what makes the
+        # routing realistic -- and push the rounding drift onto the largest
+        # bins so the sum lands exactly.
+        _base = [0] * 30 + [3] * 23 + [4] + [5] * 2 + [10] + [11] + [12] * 2
+        _target = actual_batch_size * model_config.n_activated_experts
+        if _target == sum(_base):
+            nums = _base
+        else:
+            nums = [round(v * _target / sum(_base)) for v in _base]
+            _drift = _target - sum(nums)
+            _order = sorted(range(len(nums)), key=lambda i: -_base[i])
+            _i = 0
+            while _drift != 0:
+                j = _order[_i % len(_order)]
+                step = 1 if _drift > 0 else -1
+                if nums[j] + step >= 0:
+                    nums[j] += step
+                    _drift -= step
+                _i += 1
         assert sum(nums) == actual_batch_size * model_config.n_activated_experts, (
             f"sum(nums)={sum(nums)} must equal actual_batch_size*model_config.n_activated_experts="
             f"{actual_batch_size * model_config.n_activated_experts}"
