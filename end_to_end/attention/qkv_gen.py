@@ -1,3 +1,4 @@
+import os
 from typing import List, Tuple, Union
 
 import torch
@@ -16,7 +17,9 @@ from step_py.ops import (
     ReshapePadStream,
     get_stream,
     StepOps,
-    PromoteOuter
+    PromoteOuter,
+    Bufferize,
+    Streamify,
 )
 from step_py.functions import map_fn, map_accum_fn, accum_fn, init_fn
 from step_py.datatype import Float32, Tile
@@ -266,9 +269,59 @@ def rms_norm(
         # [1,tile_b,1,1]    (tile: [N_HEAD,HEAD])
         # [1,tile_b,1,1]    (tile: [N_HEAD,1])
 
+        # [T1] RMSNorm is a reconvergent fan-out: `in_i` feeds BOTH the
+        # pow2 -> RowWiseSum -> rsqrt statistic chain above AND this multiply.
+        # The statistic chain REDUCES a row to a scalar and the lowering then
+        # re-expands it (`RepeatStatic num_repeats = hidden_dim/16`), so it must
+        # consume a whole row before emitting its first tile, while this branch
+        # is 1:1. That means a full row of `x` has to be held somewhere in the
+        # meantime, and the required storage is proportional to the row length,
+        # not a fixed latency skew a small FIFO can absorb.
+        #
+        # Nothing was holding it. The multiply's group has no PMU, group input
+        # FIFOs are depth 2 and FIFO_CAP is 2, so the only buffer on this edge
+        # was interconnect credit space (~25 tiles at
+        # INTERCONNECT_CREDIT_SLOTS=14). 16 tiles fits (hidden 256 drains), 32
+        # does not (hidden 512 deadlocks at ~6k), 128 is what the full layer
+        # wants. Raising credits to 48 moved rank-2 feeders from served=24 stuck
+        # to served=512, which is what identified this edge.
+        #
+        # Buffer it HERE, in the graph, rather than splicing a Bufferize after
+        # packing: post-pack splices have no tile or port budget left (measured:
+        # "needs 39 PMU tile(s) but only 32 available", and in-degree 5 > 4
+        # usable ports when reusing a free slot). Emitted pre-pack, pnr budgets
+        # for it like any other node. Bufferize at rank 1 holds ONE LOGICAL
+        # tile, which after downtiling is exactly the hidden_dim/16 physical
+        # sub-tiles the reconvergence needs.
+        fast_path = in_i
+        if os.environ.get("ELASTICY_BUFFER_NORM_FASTPATH"):
+            _buf = Bufferize(
+                graph=step_graph,
+                input=in_i,
+                rank=1,
+                group_id=group_id,
+            )
+            _stm = Streamify(
+                graph=step_graph,
+                input=_buf,
+                repeat_factor=[1],
+                rank=1,
+                group_id=group_id,
+            )
+            # Streamify appends `repeat_factor + buffer_shape`, so the stream
+            # comes back one axis too deep; flatten the two innermost extent-1
+            # axes to restore `in_i`'s shape for the multiply.
+            fast_path = Flatten(
+                graph=step_graph,
+                input=_stm,
+                min_rank=0,
+                max_rank=1,
+                group_id=group_id,
+            )
+
         final_out = BinaryMap(
             graph=step_graph,
-            in1=in_i,
+            in1=fast_path,
             in2=rsqrt,
             fn=map_fn.Mul(),
             write_back_mu=False,
