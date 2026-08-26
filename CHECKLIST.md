@@ -110,7 +110,72 @@ Everything else follows in time order: CU sid 10 at CC 297, PMU 38 at 665, MMUs
 at ~3.3k, the rank=2 feeders at 12-18k, and the barrier starving at 703. **Those
 were all downstream.**
 
-**Leading hypothesis: `storage_limit: 5` gates the selector path.** The RMU input
+**ELIMINATED 2026-08-25: `storage_limit` is NOT the cause.** Rebuilt the big
+layer with all 41 selector-fed Bufferizes at `storage_limit: 16` instead of 5
+(config-only, placement identical). Result: **bit-identical deadlock** -- same
+cycle 22771, same four STALLED dumps with the same counters
+(`stored_on=25/1024`, `served=0/24`, `spilled=233/1679/1680`). It did take
+effect: the running simulator echoed `storage_limit: 16` for 48 units (only 2x8
+and 1x32 left) and `instructions.hex` was freshly written. So
+`codegen_config.rs:1083`'s `unwrap_or(5)` is not the bug, and the RMU input gate
+is not what stops the SelectGens.
+
+**ELIMINATED 2026-08-25 (second): ragged trip counts are NOT the cause.**
+Padded every request to a uniform KV-tile count (`PAD_UNIFORM_SEQ_LEN=1` ->
+`seq_len_tiled` all 128) so that all concurrently-active Scan contexts agree on
+the trip count, which is the invariant `Select` requires (it shares
+`rg_step`/`rg_mx` across contexts; `Select.bsv:418` errors when they disagree).
+This was the highest-flagged risk in the original plan and had a named
+mitigation that had never been tried.
+
+Result: **DEADLOCK at 21884 with an identical fingerprint** -- same
+`served=0/24`, `stored_on=25/1024`, the same `rank=15 rel_on_et=1` barrier,
+spills 1680/229/1634, and **zero** `Select` trip-count errors. The cycle moved
+only because uniform-128 is a different workload. So the shared-trip-count
+invariant is out.
+
+**Also out, checked and rejected rather than assumed:**
+- The post-`SelectGen` `Flatten` rank is **3 in both** layers, so not a
+  differentiator.
+- `mkKvCacheRead`'s `handle_control_end_tokens` conjunction (both idx and
+  seq_len channels must close) -- a real silent-hang mechanism the cache track
+  confirmed empirically, but not this bug: per-port stats show both KVRead nodes
+  `CONS_STALL` ~6500 of ~9005 cycles having delivered only 10 messages, i.e.
+  blocked *sending*, nowhere near end-of-stream. An end-token stall is the
+  opposite signature (idle/starved with nothing to send).
+
+**MEASUREMENT TRAP, cost me a wrong cross-reference:** `PMU[x,y]` in the STALLED
+dumps is **PMU-index space** (x in 0..3, 4x10 for 36 PMUs); `IC_STATS`'s
+`OUTPUT x y port` is **fabric coordinates** (x in 0..8). They are NOT
+comparable. Also the STALLED dump is **PMU-only** -- IO units (SelectGen,
+KVRead, AR_Linear) never appear in it, so their absence proves nothing.
+
+**Still standing:** the multi-sub-tile Scan fold. `head_dim=16` gives an O state
+of [1,16] = **1 context**; `head_dim=128` gives [1,128] = **8**, so only the
+full model exercises `adapt_scan_fold_operand`. The same 8 shows up in KVRead's
+`out_shape`: `[0,2,8]` big vs `[0,2,1]` small (the leading 0 is a dynamic-axis
+placeholder -- outer extent comes from the runtime `seq_len`,
+`ReconfigurableIOUnit.bsv:856,1009` -- not a bug). Note the most recent commit on
+this branch is "decoder flashattn test constrained to single-tile Scan states",
+i.e. multi-sub-tile state was fenced off from testing rather than fixed.
+
+**Next:** minimal repro via `ELASTICY_BATCH=4` on the full model -- keeps
+head_dim=128 (8 contexts) while making the run cheap, turning a ~20 min cycle
+into a debuggable loop.
+
+**This inverts the reading of the evidence.** The old story was "the SelectGens
+fill PMU 0-4 and stall", which needed the gate to block at 6. With the gate
+ruled out, PMU 0-4 have 1024 tiles of room and cannot be what stops a SelectGen
+after 1/2/6 tiles. So the SelectGens are far more likely stalling on **their own
+input**, and PMU 0-4 never emit simply because they never receive enough to close
+a rank-2 group. That moves the origin *upstream* of the SelectGens, not
+downstream. Next probe: identify what feeds the three SelectGens (trigger/ctr
+path) and check whether that producer emitted at all -- the per-source timeline
+already shows nothing emitting before CC 224, so the feeder is an IO/reader that
+delivered a couple of tiles and stopped.
+
+**Superseded hypothesis (kept for the record): `storage_limit: 5` gates the
+selector path.** The RMU input
 gate is `rank_count_r <= storage_limit` (`ReconfigurableMemoryUnit.bsv:223`), and
 `rank_count_r` increments for every arriving tile with `st >= rank` (rank=2 here).
 If each selector tile carries `st >= 2`, the counter saturates at 5 and input
@@ -310,7 +375,36 @@ failure mode.
 2. Drive `mkSelectGenEncoder` from a harness at the full model's shape, as
    whoever produced the Aug-20 files did, and commit the result.
 
-### [T2] Is Scan interleaving actually faster? — unmeasured
+### [T2] Scan interleaving: MEASURED 2026-08-25 — 27% -> 100%, knee at S=4
+
+`make lightning TOPFILE=test/SCU/ScanLoopIntegrationTest.bsv TOPMODULE=mkScanLoopUtilizationS{1,4,8}Test`
+(first time these have ever been run; all three pass their thresholds):
+
+| contexts | emissions | window | utilization |
+|---|---|---|---|
+| 1 | 8 | 29 cyc | **27%** |
+| 4 | 32 | 32 cyc | **100%** |
+| 8 | 64 | 64 cyc | **100%** |
+
+S=1 emits 8 tiles in 29 cycles, i.e. a loop round trip of L ~ 3.6 cycles and
+utilization ~ 1/L -- purely latency-bound. S=4 emits 32 in 32: **one per cycle,
+structurally full**, so 4 contexts is exactly enough to hide the recurrence. S=8
+is still 100% with no degradation, confirming extra contexts just queue rather
+than thrash -- and S=8 is precisely the FlashAttention [32,64] O-state fold at
+hardware tile 16, i.e. our case.
+
+**So interleaving is worth 3.7x on a Scan loop, and the decode layer currently
+gets none of it**: every FA Scan runs at `num_contexts=1`, in the 27% regime.
+Three such loops are on FA's critical path, which is the concrete utilization
+headroom.
+
+**Scope caveat:** this is one Scan loop in isolation, not a whole-layer number.
+Layer-level gain depends on what fraction of the critical path is Scan
+recurrence, so it bounds the win rather than predicting it. It does, however,
+retire the [T2] point-3 caveat below: `num_contexts=1` is now *measured* to cost
+3.7x, not merely suspected.
+
+### [T2-orig] Is FA vs naive apples-to-apples? — still no
 
 **FA vs naive is not apples-to-apples — do not put the raw ratio on a slide
 without these caveats.**
@@ -365,7 +459,52 @@ Remaining two cycles, per `test/PMUIssue17IITest.bsv`'s header:
 Deferred because 2.5→2.0 bought 1.2% (naive) / 0.03% (FA), so II=1 is likely
 low single digits. Revisit after [T2].
 
-### [T5] Masking — GH#3. Counter + predicate DONE; front end blocked on proto
+### [T5] Masking — GH#3. REAL PREDICATE, 8 NODES, PLACES AND ROUTES (2026-08-25)
+
+**Current state: `MaskCol`, 8 nodes, no memory source, PnR clean, run pending.**
+
+```
+count(n) = [ (offset+1) + (n_tiles-1)*tileN ] - n*tileN      # base is per-request
+mask     = MaskCol(count)                                     # ONE node
+qkt'     = qkt*mask + (mask-1)*BIG                            # unchanged
+```
+
+Correct because `offset = num_tokens % tileN` is the 0-based column of the last
+valid token and `seq_len_tiled = ceil((num_tokens+1)/tileN)` (the +1 being the
+newly generated token). On the ragged tile `n == n_tiles-1` so `count ==
+offset+1`; on any earlier tile the second term is >= tileN and `MaskCol` clamps
+to all-ones. Every intermediate is non-negative, which matters because hwsim
+lowers U64 as **unsigned** -- and every immediate must be a Python `int`, since
+`sim/__init__.py` emits the integer `constant` field for ints and
+`constant_float` for floats while the U64 arms read only the former.
+
+**`MaskCol` was the primitive that was wanted all along.** `MaskRow` exists but
+emits a `[rows,1]` row selector, and padding runs along the KV axis =
+dimension 1 of a `qkt` tile. Added: proto field 31 (free in **both** diverged
+copies), `map_fn.MaskCol`, emitter arm, hwsim parser arm reusing
+`Operation::MaskRow`, plus a U64 `Sub` arm. **No BSV config-union change**, so
+iteration is minutes rather than a 35-min rebuild.
+
+**Two design errors worth not repeating:**
+1. *Counter2D was never needed for decode.* GH#3 covers two masks: **causal**
+   (prefill, S x S grid, `j <= i`, genuinely needs both logical tile
+   coordinates) and **ragged padding** (decode, one row of score tiles, needs a
+   per-tile *count*). Conflating them sent me down index arithmetic. Counter2D
+   is still right for causal and still 3/5 plumbed.
+2. *I built the full 14-node correct predicate before proving any real predicate
+   could reach hardware.* The right order is a minimal end-to-end spike to find
+   the plumbing gaps cheaply, then the correct version. Seven gaps surfaced one
+   at a time, each only visible after the previous was fixed.
+
+**Counterintuitive result:** `MaskCol` is node-*fewer* but PMU-*heavier* than the
+ramp-from-ROM version, because the ramp came from an IO reader which costs no
+PMU. "Fewer nodes" and "fits the fabric" are not the same axis.
+
+**Sizing was solved by coloring, not by node count.** `LOAD/KCACHE/VCACHE/ATTN`
+were all one color = one phase needing 38 PMU against 36. The fix was
+`BUILD_STATIC_META = 12` (the 2 MetadataGen sources + their 2 Flattens), which
+breaks the `8 -> mask -> 8` cycle that had been forcing two colors into one
+phase. Plus the per-request `base` reformulation above, worth the last 1 PMU.
 
 Branch `feature/2d-maskrow` (worktrees `hwsim-mask`, `step_tl-mask`), 7 commits.
 
@@ -540,6 +679,133 @@ oracles above, timing lives in the fabric.
 known-buggy (CompileLayer step 3 replaces it with printers; our lowering emits
 zero, so the step is a no-op for us). Independent of everything above — good
 parallel track for a second person.
+
+### [T1] BIG LAYER — hard eliminations from 2026-08-25 night session
+
+Read the WHOLE `STALLED` line, not a filtered subset. It says:
+
+```
+no_space=0  rank=2  in_flight=0  has_next_free=1  oc_alloc=0
+served=24  stored_on=1024  sets_free=0  oc_free=512  vp_free=512
+```
+
+**This is NOT a capacity or allocation problem, and I wasted a long stretch
+treating it as one:**
+- `no_space=0` — not out of space.
+- `has_next_free=1` — a free slot is ALREADY secured; it can store.
+- `in_flight=0` — not waiting on neighbour space-responses.
+- `stored_on` is a CUMULATIVE tile count, not occupancy. `sets_free=0` is a
+  consequence of buffering a lot, not the blocker.
+
+The real symptom is **`served=24`**: three rank-2 PMUs buffered ~1024 tiles and
+released 24. Their rank-2 groups never CLOSE — they wait on a stop token that
+never arrives. `PMU[0,0]` (rank=15, `served=0`, `rel_on_et=1`) is the same story
+one level up. So the blockage is on the **serve/read side**, not write/allocate.
+
+**ELIMINATED (each by a measured run, not by argument):**
+- `storage_limit` 5 -> 16: bit-identical deadlock.
+- Ragged trip counts (padded to uniform): bit-identical.
+- Placement (seeded): identical.
+- On-chip capacity / off-chip escalation: `no_space=0`, `has_next_free=1`.
+- **The neighbour space-request protocol.** Added a 1000-cycle timeout
+  (`phase6e`) and a stale-response drain (`phase6f`) — a full rebuild each.
+  BOTH NEVER FIRED (`SPACE_TIMEOUT: 0`, `STALE_GRANT: 0`) and the deadlock was
+  byte-identical (cycle 21098, same 4 dumps). `in_flight=0` already said this;
+  I should have read it first. Changes reverted; saved in scratchpad as
+  `BSV_PMU_with_space_fixes.bsv`.
+- Selector `.hex` exhaustion: files are clean (31/32/64 well-formed 128-bit
+  lines), and `tensor_shape [32,1,1]` is IDENTICAL in the small and big layers.
+
+**MEASUREMENT TRAPS that cost real time here:**
+- `PMU[x,y]` in STALLED dumps is **PMU-index space** (x in 0..3); `IC_STATS`
+  `OUTPUT x y port` is **fabric coordinates** (x in 0..8). NOT comparable.
+- STALLED dumps are **PMU-only** — IO units (SelectGen, KVRead, AR_Linear) never
+  appear, so their absence proves nothing.
+- `IC_STATS DELIVERED` at a group's port is the count for whatever unit drives
+  that port — NOT the unit you care about. `config_6` is
+  `SelectGen -> Flatten(rank 3) -> Broadcast` all in ONE group, so its
+  `DELIVERED:6` is the **Broadcast's** output, not the SelectGen's. The
+  SelectGen's own emission is invisible from outside the group.
+- `spilled` = `cnt_tiles_sent_neighbor` (successful neighbour sends), NOT failed
+  off-chip attempts. `oc_alloc` is the field that distinguishes "off-chip never
+  attempted" from "attempted and wrote nothing".
+
+**WHERE TO RESUME.** The selector group emits `DELIVERED:6` with
+`CONS_STALL:0` and `STARVED` ~20800 of ~21000 cycles: nothing blocks it and it
+offers almost nothing. Since that number is the Broadcast's, the open question is
+what the intra-group chain actually produces. `mkSelectGen`'s `stream` rule emits
+`numLines` entries with `st=2`, and `st=3` on the last — so 31 entries for
+1.hex — into a `Tag_Flatten` with **rank 3**. Whether a rank-3 Flatten is correct
+for a 3-dim `[32,1,1]` stream is UNVERIFIED and is the next thing to check.
+Seeing inside the group needs `DEBUG_RECONFIGURABLEIOUNIT` (currently 0), i.e.
+one instrumented rebuild — which is exactly what [T12] makes cheap.
+
+### [T12] Decentralize DebugFlags — DO THIS BEFORE THE BIG DECODE LAYER
+
+**Agreed scope (2026-08-25): Tier 1 only. Tier 2 explicitly NOT doing.**
+
+Sequenced: finish the in-flight mask run and show masking complete -> **commit**
+-> T12 -> then the big decode layer.
+
+**Why.** Flipping ONE debug flag forces a full ~61-module, 30-40 min rebuild,
+because every file depends on all 76 flags. Measured:
+
+| | |
+|---|---|
+| files including `DebugFlags.bsv` | **79** |
+| files actually using a `_DISPLAY` | **56** (23 include it for nothing) |
+| flags defined | **76** |
+| flags a typical file uses | **1** (`HwSimCounter` 1, `BSV_PMU` 1, `ReconfigurableMemoryUnit` **0**) |
+
+Each file takes a dependency on 76 flags to use one. This cost a large part of
+2026-08-25: three flag flips, three full rebuilds.
+
+**Step 1 — remove the 23 unnecessary includes.** Files that include
+`DebugFlags.bsv` and use no `_DISPLAY` macro. Find with:
+```
+comm -23 <(grep -rl "DebugFlags.bsv" src test | sort) \
+         <(grep -rlE '`[A-Z_]+_DISPLAY' src test | sort)
+```
+Mechanical, no semantic change.
+
+**Step 2 — split into per-module headers.** One flag (or one subsystem's flags)
+per header, so a module depends on what it uses. Flipping
+`DEBUG_HWSIMCOUNTER` should then invalidate `HwSimCounter.bsv` and its
+instantiation chain (~10-15 modules) instead of all 61.
+
+**Honest limit:** ancestors still rebuild. `HwSimCounter` ->
+`ReconfigurableMetaUnit` -> PMU -> System cascades regardless. What this
+eliminates is the ~70 unrelated siblings, which is most of the cost.
+
+**Tier 2 (runtime `$test$plusargs` channels) — NOT DOING.** Recorded only so the
+tradeoff is not rediscovered: it would make flag flips cost zero rebuild, but
+compile-time `!= 0` gating is exactly what lets bsc fold `$display` away, which
+is what keeps production sims fast (see [T8]). Runtime flags keep every display
+in the binary. The two-level resolution (compile-time master `DEBUG_ENABLE` +
+runtime channels) is the better end state but is a deliberate design change, not
+a mid-debug edit.
+
+### [T11] Silent-fallback and packer bugs found 2026-08-25
+
+- **`MASK_ROW_BF16` -> `Opcode::AddBf16`** (`fabric_builder.rs:127`, explicitly
+  commented "no mask op in rustsim yet"). The full fabric opcode set has no mask
+  primitive and no select: Add, Sub, Mul, Div, Lt, Max, Min, Exp, Pow, Cos, Sin,
+  Leq, Modulo, Negate, Id, Square, Tanh, Matmul, MatmulT, ScaleAdd, Silu. Same
+  family as the catch-all that was silently sending MAX/LT/LEQ to `AddBf16`
+  (fixed earlier). **Not a blocker for us** -- `mkALU` is a stub (MUL_BF16 adds),
+  so no Bluesim value is real; what must be right is the node's dataflow,
+  latency and stop tokens.
+- **`phase_concat` fit-guarantee assert** (`phased_pnr.rs:1019`). Splitting
+  BUILD_STATIC into separate colors makes the phase packer merge six colors into
+  one phase and then assert "phase_concat's fit guarantee was violated" -- it
+  decided a merge would fit and it did not. Worked around by color choice, not
+  fixed.
+- **`RandomOffChipLoad.tensor_shape_tiled` truncates to zero.** It computes
+  `underlying.shape[-2] // tile_row`, which for the K cache is
+  `num_kv_heads // tile_N` = `8 // 32` = **0**. One AR_Linear reader carries
+  `tensor_shape 1,0,1,2,8`. Present in both layers, so not the deadlock, but the
+  reader's tiling metadata is wrong. Distinct from KVRead's *leading* 0, which
+  is a legitimate dynamic-axis placeholder.
 
 ### [T7] Numerics are unvalidated at fabric level
 `mkALU` is a stub (`MUL_BF16` adds), `AR_Linear` synthesizes payloads, and
