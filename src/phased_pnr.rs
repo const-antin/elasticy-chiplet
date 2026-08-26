@@ -346,6 +346,72 @@ fn classify_context_crossings(
     crossings
 }
 
+/// [T1] On-chip tile capacity of ONE PMU: `SETS_C(128) * FRPS_C(8)` in
+/// `elasticy/src/Parameters.bsv`. A spliced boundary PMU is a rank-15
+/// release-on-end-token barrier, so it must hold its producer's ENTIRE stream in
+/// this much space. Override with `HWSIM_PMU_ON_CHIP_ENTRIES` if the fabric is
+/// rebuilt with different parameters.
+pub fn pmu_on_chip_entries() -> usize {
+    std::env::var("HWSIM_PMU_ON_CHIP_ENTRIES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(128 * 8)
+}
+
+/// [T1] Best-effort tile volume of the stream a barrier on this edge must hold.
+///
+/// `meta.out_shape` is NOT populated by `Flatten` or `TiledRetileStreamify`, so
+/// the crossing producer itself usually reports `None`. Walk upstream to the
+/// nearest ancestor that does carry a shape and use that. Returns `None` only
+/// when nothing within `MAX_DEPTH` hops has a fully-static shape.
+///
+/// This is deliberately an UNDER-estimate when it resolves: intervening retile
+/// or streamify nodes can only hold or grow the tile count, never shrink it
+/// below the last known value in a way that matters for a full-stream hold.
+fn crossing_volume_tiles(all_nodes: &[Box<dyn Node>], prod_idx: usize) -> Option<usize> {
+    const MAX_DEPTH: usize = 12;
+    let static_product = |dims: &Vec<crate::hwsim::graph::tile::SymTileDim>| -> Option<usize> {
+        let mut prod = 1usize;
+        for d in dims {
+            match d {
+                crate::hwsim::graph::tile::SymTileDim::Static(v) => prod *= v,
+                _ => return None,
+            }
+        }
+        Some(prod)
+    };
+    if let Some(dims) = all_nodes[prod_idx].get_meta().out_shape.as_ref() {
+        if let Some(v) = static_product(dims) { return Some(v); }
+    }
+    let mut ch_prod: HashMap<ChannelID, usize> = HashMap::new();
+    for (i, n) in all_nodes.iter().enumerate() {
+        for o in n.get_outputs() { ch_prod.insert(o, i); }
+    }
+    let mut frontier: Vec<usize> = all_nodes[prod_idx].get_inputs().iter()
+        .filter_map(|c| ch_prod.get(c).copied()).collect();
+    let mut seen: std::collections::HashSet<usize> = frontier.iter().copied().collect();
+    let mut best: Option<usize> = None;
+    for _ in 0..MAX_DEPTH {
+        if frontier.is_empty() { break; }
+        let mut next = Vec::new();
+        for &up in &frontier {
+            match all_nodes[up].get_meta().out_shape.as_ref().and_then(static_product) {
+                Some(v) => best = Some(best.map_or(v, |b: usize| b.max(v))),
+                None => {
+                    for c in all_nodes[up].get_inputs() {
+                        if let Some(&u2) = ch_prod.get(&c) {
+                            if seen.insert(u2) { next.push(u2); }
+                        }
+                    }
+                }
+            }
+        }
+        if best.is_some() { break; }
+        frontier = next;
+    }
+    best
+}
+
 /// Materialize a [`CrossingKind::NeedsPmu`] crossing: splice a new
 /// `Bufferize` node onto the edge and register it as its own single-node
 /// PMU packed group, anchored at the producer's context. Returns the new
@@ -930,11 +996,140 @@ pub fn phase_concat(
             let pp = phase_of_ctx.get(&c.prod_ctx);
             let cp = phase_of_ctx.get(&c.cons_ctx);
             let same = matches!((pp, cp), (Some(a), Some(b)) if a == b);
+            // [T1] VOLUME. A spliced barrier is rank-15 (release-on-end-token):
+            // it must hold the producer's ENTIRE stream on ONE PMU. On-chip
+            // capacity is SETS(128) * FRAMES_PER_SET(8) = 1024 entries. If the
+            // crossing carries more tiles than that, the barrier can never
+            // release -- it fills, backpressures its producer, and the end
+            // token it is waiting for can never be produced. Measured
+            // fingerprint: `sets_free` near 0 with `served` << `stored_on`.
+            const PMU_ON_CHIP_ENTRIES: usize = 128 * 8;
+            let shape = packed.all_nodes[c.prod_idx].get_meta().out_shape.clone();
+            let (shape_str, vol) = match &shape {
+                None => ("<none>".to_string(), None),
+                Some(dims) => {
+                    let txt = dims.iter().map(|d| d.to_string()).collect::<Vec<_>>().join("x");
+                    let mut prod: Option<usize> = Some(1);
+                    for d in dims {
+                        match d {
+                            crate::hwsim::graph::tile::SymTileDim::Static(v) => {
+                                prod = prod.map(|p| p * v);
+                            }
+                            _ => { prod = None; }
+                        }
+                    }
+                    (txt, prod)
+                }
+            };
+            let verdict = match vol {
+                Some(v) if v > PMU_ON_CHIP_ENTRIES =>
+                    format!("   <== OVERFLOWS: {} tiles > {} entries on one PMU", v, PMU_ON_CHIP_ENTRIES),
+                Some(v) => format!("   (fits: {} <= {})", v, PMU_ON_CHIP_ENTRIES),
+                None => "   (dynamic extent -- volume unknown at compile time)".to_string(),
+            };
+            let kind_of = |n: &Box<dyn Node>| -> String {
+                let dbg = format!("{:?}", n);
+                dbg.split([' ', '{']).next().unwrap_or("?").to_string()
+            };
             eprintln!(
-                "[T1 splice] prod_ctx={} (phase {:?}) -> cons_ctx={} (phase {:?}) kind={:?} same_final_phase={}{}",
+                "[T1 splice] prod_ctx={} (phase {:?}) -> cons_ctx={} (phase {:?}) kind={:?} same_final_phase={} prod={}#{} -> cons={} out_shape={}{}{}",
                 c.prod_ctx, pp, c.cons_ctx, cp, c.kind, same,
+                kind_of(&packed.all_nodes[c.prod_idx]),
+                packed.all_nodes[c.prod_idx].get_id(),
+                kind_of(&packed.all_nodes[c.cons_idx]),
+                shape_str, verdict,
                 if same { "   <== SPURIOUS: no phase boundary crossed" } else { "" },
             );
+            // [T1] For the unknown-volume cases, dump the producer's full
+            // config and its upstream shape: the volume a rank-15 barrier must
+            // hold is what decides whether this crossing is placeable at all.
+            if vol.is_none() {
+                let dbg = format!("{:?}", packed.all_nodes[c.prod_idx]);
+                eprintln!("[T1 splice]   prod#{} full = {}", packed.all_nodes[c.prod_idx].get_id(),
+                          &dbg[..dbg.len().min(600)]);
+                let ins = packed.all_nodes[c.prod_idx].get_inputs();
+                let mut ch_prod: HashMap<ChannelID, usize> = HashMap::new();
+                for (i, n) in packed.all_nodes.iter().enumerate() {
+                    for o in n.get_outputs() { ch_prod.insert(o, i); }
+                }
+                // Walk UP until a node with a populated out_shape is found:
+                // that is the last point where the volume was known, and the
+                // chain from there to here is what dropped it.
+                let mut frontier: Vec<usize> = ins.iter()
+                    .filter_map(|ich| ch_prod.get(ich).copied()).collect();
+                let mut seen: std::collections::HashSet<usize> = frontier.iter().copied().collect();
+                let mut depth = 0usize;
+                while !frontier.is_empty() && depth < 12 {
+                    let mut next: Vec<usize> = Vec::new();
+                    for &up in &frontier {
+                        let n = &packed.all_nodes[up];
+                        match n.get_meta().out_shape.as_ref() {
+                            Some(d) => {
+                                let txt = d.iter().map(|x| x.to_string()).collect::<Vec<_>>().join("x");
+                                let mut prod: Option<usize> = Some(1);
+                                for dd in d {
+                                    match dd {
+                                        crate::hwsim::graph::tile::SymTileDim::Static(v) =>
+                                            prod = prod.map(|q| q * v),
+                                        _ => prod = None,
+                                    }
+                                }
+                                eprintln!("[T1 splice]     ^{} {}#{} out_shape={} (tiles={:?})  <== LAST KNOWN",
+                                          depth, kind_of(n), n.get_id(), txt, prod);
+                            }
+                            None => {
+                                eprintln!("[T1 splice]     ^{} {}#{} out_shape=<none>",
+                                          depth, kind_of(n), n.get_id());
+                                for ich2 in n.get_inputs() {
+                                    if let Some(&u2) = ch_prod.get(&ich2) {
+                                        if seen.insert(u2) { next.push(u2); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    frontier = next;
+                    depth += 1;
+                }
+            }
+        }
+    }
+
+    // [T1] CAPACITY GUARD. A rank-15 barrier holds the producer's whole stream
+    // on ONE PMU. If that stream exceeds the PMU's on-chip tile capacity the
+    // barrier fills, backpressures its producer, and the end token it is
+    // waiting for can never be produced -- a deadlock that costs a 20-minute
+    // Bluesim run to observe and looks nothing like a capacity problem.
+    // Measured: hidden 512 wedges with three 1024-tile crossings against a
+    // 1024-entry capacity, while hidden 128 drains with the same three
+    // crossings at 256 tiles.
+    let cap = pmu_on_chip_entries();
+    let mut over: Vec<(usize, usize)> = Vec::new();
+    for &ci in &splice_order {
+        if let Some(v) = crossing_volume_tiles(&packed.all_nodes, crossings[ci].prod_idx) {
+            if v >= cap { over.push((ci, v)); }
+        }
+    }
+    if !over.is_empty() {
+        for &(ci, v) in &over {
+            let c = &crossings[ci];
+            eprintln!(
+                "[T1] BARRIER CAPACITY: ctx{} -> ctx{} needs a release-on-end-token hold of \
+                 {} tiles but one PMU has {} on-chip entries. This WILL deadlock \
+                 (barrier fills -> producer backpressured -> end token never arrives).",
+                c.prod_ctx, c.cons_ctx, v, cap,
+            );
+        }
+        eprintln!(
+            "[T1] {} of {} spliced boundary PMU(s) exceed capacity. Options: keep the \
+             producer and consumer contexts in ONE phase (no barrier needed), split the \
+             hold across PMUs, or raise SETS_C/FRPS_C in elasticy/src/Parameters.bsv. \
+             Set HWSIM_STRICT_BARRIER_CAPACITY=1 to make this a hard error.",
+            over.len(), splice_order.len(),
+        );
+        if std::env::var("HWSIM_STRICT_BARRIER_CAPACITY").is_ok() {
+            eprintln!("[T1] HWSIM_STRICT_BARRIER_CAPACITY set -- refusing to emit a config that cannot drain.");
+            std::process::exit(1);
         }
     }
 
