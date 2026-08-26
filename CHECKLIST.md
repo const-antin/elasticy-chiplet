@@ -177,6 +177,46 @@ num_heads is 16 and the tile IS aligned.
 run was on hidden>=512. A default-on graph change needs BOTH the small and the
 intermediate config re-run through pnr, which is seconds, not the 20-min sim.
 
+### [T6] FA REGRESSED FROM 156,111 TO NOT FINISHING -- 43-COMMIT RANGE, MASK EXONERATED
+
+**The regression.** naive finishes at 40,663. FA finished at **156,111**. FA now
+does not terminate: three independent runs reached 206,937 / 239,827 / 257,459
+with **EndTokens frozen at 234** and 42 streams never ending. A shrunk workload
+(`ELASTICY_UNIFORM_TOKENS=32`, 64 KV tiles instead of 847 -- 13x less attention
+work) also fails to terminate, so it is **broken, not merely slow**.
+
+**Known-good reference:** superproject `1ca2943` (08-24 17:14), which recorded
+156,111. Submodule pointers there vs now:
+
+| submodule | good | now | commits |
+|-----------|------|-----|---------|
+| step_tl | `e16dd2ac` | `e59ea0ff` | 10 |
+| **hwsim** | `7486ce1f` | `4fd3581a` | **24** |
+| **elasticy** | `635a59ac` | `ae0f42e6` | **9** |
+
+**43 commits, not 11.** An earlier note scoped this to step_tl only; that was
+wrong -- `hwsim` (the compiler) moved most.
+
+**EXONERATED: the inert mask chain.** It was the leading suspect (a `Broadcast(qkt,2)`
+fan-out with a 4-node slow path and 0-node fast path, rejoining at a BinaryMap --
+textbook T1). Removing it changed nothing: still no terminal at CC 239,827, ET
+still 234. Removal kept anyway as correct cleanup.
+
+**Better suspects now, all in hwsim (the compiler):**
+- `106a02a` "pnr: meta-only group merging" -- directly changes how groups pack
+  into phases
+- `9adfa54` "codegen: exempt release-on-end-token barriers from storage_limit"
+  followed by `e8ceda8` reverting it -- verify the revert was complete
+- `6158fa8` in-place buffering variant, `df83621` two env-gated barrier
+  experiments (both claim OFF), `84997e4` T1 detector retarget
+And in elasticy: `53efc00` "fix FlatMapCounter decode and metaunit wiring".
+
+**Efficient bisect (do NOT walk 43 commits at ~1h each).** Swap step_tl AND
+hwsim together to the good pointers while leaving elasticy current: no 40-minute
+BSV rebuild, and it splits the range into software (34) vs fabric (9) in ONE
+experiment. step_tl and hwsim must move together because `step_perf_ir` was
+bumped in the range (Counter, Counter2D, Leq), so the proto would skew.
+
 ### [T5<->T2] THE MASK BLOCKER AND THE SCAN-UTILIZATION QUESTION ARE THE SAME QUESTION
 
 Authoritative record: **`mask_wip/README.md`** (parked 2026-08-25). Read it before
