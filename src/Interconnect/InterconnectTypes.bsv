@@ -1,9 +1,18 @@
 import Types::*;
 import Parameters::*;
 
-typedef 48 INTERCONNECT_CREDIT_SLOTS;   // [T1] was 14: the layernorm fast path is buffered ONLY by interconnect credits (no PMU on that edge, group FIFOs are depth 2), so it must absorb a full row of x -- num_heads tiles -- while the Accum computes the statistic. 14 slots absorbed ~25 tiles: enough at num_heads=16, not at 32. That is the measured 256-works/512-deadlocks boundary.
+typedef 14 INTERCONNECT_CREDIT_SLOTS;   // [T1] DEFAULT RESTORED. This is the buffer the layernorm
+// fast path actually relies on (no PMU on that edge, group FIFOs depth 2,
+// FIFO_CAP 2), and 14 slots absorb ~25 tiles. A layernorm row is hidden_dim/16
+// tiles: 16 at hidden 256 (drains), 32 at hidden 512, 128 in the full layer.
+// Raising this to 48 measurably unfroze the pipeline (rank-2 feeders went from
+// served=24 stuck to served=512/264/200) and moved the wedge 5,994 -> 9,862.
+// NOT landed as a default: it is a 3.4x area cost on every link and really a
+// workaround for missing PMU buffering on reconvergent paths. See CHECKLIST T1.
 
-typedef UInt#(7) CreditCount;   // [T1] widened with INTERCONNECT_CREDIT_SLOTS: UInt#(4) tops out at 15, so 48 slots would silently wrap.
+typedef UInt#(4) CreditCount;   // [T1] must be widened along with
+// INTERCONNECT_CREDIT_SLOTS: 4 bits tops out at 15, so any value above that
+// silently wraps. 48 needs UInt#(7); 192 needs UInt#(9).
 
 typedef struct {
     XLoc x;
