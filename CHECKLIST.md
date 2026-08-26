@@ -177,6 +177,66 @@ num_heads is 16 and the tile IS aligned.
 run was on hidden>=512. A default-on graph change needs BOTH the small and the
 intermediate config re-run through pnr, which is seconds, not the 20-min sim.
 
+### [T3] INTERMEDIATE (hidden 512) IS PLACEABLE AT BATCH 16 (2026-08-26)
+
+The capacity law `volume = batch * hidden_dim / 16` predicted it and the sweep
+confirms it, `HWSIM_PLACER_SEED=20260825`:
+
+| batch | contexts | barrier vol | verdict |
+|-------|----------|-------------|---------|
+| 32 | `[2x1, 1x2]` | **1024** | OVERFLOW x3 |
+| **16** | `[2x1, 1x2]` | **512** | **PLACEABLE** |
+| 8 | -- | -- | pnr FAILED rc=1 (separate issue) |
+
+Note contexts are UNCHANGED at `[2x1, 1x2]` across all three, confirming again
+that batch does not feed contexts. Halving batch halves the barrier volume and
+buys placeability without touching contexts.
+
+### [T2] WHAT INTERLEAVING IS ACTUALLY FOR (and why FA utilization is ~1/L)
+
+The per-KV-tile dependency chain is genuinely serial:
+
+    m(k)       = max(m(k-1), rowmax(k))          needs m(k-1)
+    rescale(k) = exp(m(k-1) - m(k))
+    l(k)       = l(k-1)*rescale(k) + rowsum(k)   needs l(k-1) AND m(k)
+    O(k)       = O(k-1)*rescale(k) + pv(k)       needs O(k-1) AND m(k)
+
+But `m(k+1)` needs only `m(k)`, NOT `l(k)`/`O(k)`, so the three recurrences run
+pipelined at an offset and total time is `K * max(L_m, L_l, L_O)`. The cascade is
+bounded by the slowest SINGLE recurrence, each latency-bound at one step per
+L ~ 15-20 cycles. Confirmed by measurement: the three streams' active windows
+overlap (m 8284-11625, O 9239-11197, l 8287-11732).
+
+**Contexts are NOT an accelerator.** S is DETERMINED by state size
+(`ceil(head_dim/16)`), not chosen. A bigger head_dim means more physical tiles of
+work per step; contexts are what keep that work costing L instead of S*L:
+
+| head_dim | S | O cost per step WITH contexts | WITHOUT |
+|----------|---|------------------------------|---------|
+| 16 | 1 | L | L |
+| 128 | 8 | L | **8L** |
+
+So contexts PRESERVE performance as the model grows; they do not make a
+fixed-size model faster. m and l always hold exactly one 16x16 tile (`[1,1]`), so
+they cost L per step always -- nothing to interleave, nothing lost.
+
+**=> single-problem utilization is stuck at ~1/L, inherently.** No context work on
+m/l can change that.
+
+**The parallelism is in a different axis: BATCH.** There are up to 64 independent
+batch rows, each with a fully independent m/l/O recurrence. B of them sharing the
+scan pipeline would give ~B/L utilization, and the hardware already allows it
+(`MAX_SCAN_CONTEXTS = 256`). The measurement that batch 64 leaves contexts at
+(1,1,1) means **the compiler maps batch to an outer streaming axis rather than to
+scan contexts.** That is the missed opportunity and the real lever.
+
+**Blocker (the plan's highest-flagged risk):** `Select` shares `rg_step`/`rg_mx`
+across contexts, so concurrently-active contexts must present the SAME trip
+count -- but batch rows have RAGGED KV lengths. `ELASTICY_UNIFORM_TOKENS` already
+exists (`dynamic_combined_elasticy.py:488`) and pads all requests to one length,
+which would satisfy the invariant at the cost of wasted work on short sequences.
+That is the experiment to run.
+
 ### [T2] BATCH DOES NOT BUY SCAN CONTEXTS (measured 2026-08-26)
 
 `ELASTICY_BATCH` sweep on the SMALL model, `HWSIM_PLACER_SEED=20260825`:
