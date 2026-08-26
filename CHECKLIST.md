@@ -169,6 +169,78 @@ uniform *in Python* cannot test this: elasticy synthesizes reader payloads
 the Python data at all. That is exactly why the earlier padded-uniform
 big-layer run came back bit-identical — it was a no-op, not a refutation.
 
+#### ROOT CAUSE (2026-08-26): layernorm reconvergence on a credit-bounded fast path
+
+Walked the chain from the frozen readers to the unit that refuses them. The
+structure, in StreamIDs from the failing config (identical in the working one):
+
+```
+IO sid0 --Broadcast--> CU sid0(UnaryMap) -> CU sid1(Accum,rank1) -> CU sid2(UnaryMap)
+      |                        -> CU sid3(UnaryMap, RepeatStatic N) --> MUL_BF16 operand A
+      |-> MUL_BF16 (PMU sid44) operand B      [direct, 1:1]
+      \-> PMU sid78  Bufferize rank:15        [barrier]
+```
+
+That is **RMSNorm/LayerNorm**: `x * rsqrt(mean(x^2))`. Both operands of the
+multiply descend from ONE reader. The statistic path reduces a row to a scalar
+(`Accum`) and re-expands it (`RepeatStatic N`), so it must swallow **N** tiles
+before emitting anything -- while those same N tiles queue on the direct branch.
+**`N` = `num_heads`: 16 in the working config, 32 in the failing one.**
+
+The direct branch has no buffer. `PMU sid44`'s group carries `pmu1: Invalid`, the
+group input FIFOs are plain depth-2, and `FIFO_CAP` is 2 -- so the only thing
+absorbing `x` while the statistic is computed is **interconnect credit space**:
+`INTERCONNECT_CREDIT_SLOTS = 14` (`Interconnect/InterconnectTypes.bsv`). Measured,
+that absorbs ~25 tiles: the reader freezes at exactly `tiles=25`, and the barrier
+holds exactly those 25.
+
+**25 >= 16 but 25 < 32.** That is the whole 256-works / 512-deadlocks boundary,
+and it explains every observation at once:
+- readers frozen mid-walk with EVERY internal gate open (a blocked Broadcast
+  branch, seen from inside the reader);
+- the freeze indices not moving with KV sequence length (these are weight
+  streams; N comes from `hidden_dim`);
+- `served` frozen at 24/25 regardless of placement or context count;
+- the anti-pattern being present in the WORKING config too (same 7 rank-15
+  barriers, same 51 Bufferizes) -- structure necessary, N sufficient;
+- the Selects never being CONFIGURED: the Scan stage is in a later phase that is
+  never reached.
+
+**Why adding a buffer does not work here.** Both placements were tried and
+measured:
+- A new single-node PMU group per edge: pnr cannot place it --
+  `needs 39 PMU tile(s) but only 32 available` (9 edges), or 34 for 7 edges.
+- Reusing the free `pmu1` slot in the multiply's own group (capacity-neutral,
+  `buffer_edge_in_place`): places, but codegen then panics
+  `group 122 in-degree 5 exceeds usable_ports=4` -- the group only has 4 ports.
+
+So the fix has to either shrink the demand (fewer heads per phase; or a graph
+change so `x` is re-read rather than reconverged) or widen the resource that is
+actually short.
+
+**Under test at hand-off:** `INTERCONNECT_CREDIT_SLOTS` 14 -> 48, with
+`CreditCount` widened `UInt#(4)` -> `UInt#(7)` (4 bits tops out at 15, so 48
+would silently wrap -- check this if the result looks strange). This is the
+one-line version of "widen the resource that is short".
+
+#### MEASUREMENT CAVEAT that invalidates part of this session's comparisons
+
+The `SELECT_HB`/`AR_HB` heartbeat **rules** perturb bsc's schedule even with
+their `$display` compiled out, because a value-based `` `define X 0 `` still
+elaborates the rule. Evidence: the hidden-256 control drains to CC 151,786 on a
+binary without them, but **deadlocks at 9,753** on a binary with them (that run
+did get further structurally -- `SELECT_CFG=2`, `step0 fired=2`, so the Scan
+stage is reached at 256 and never at 512).
+
+Consequences:
+- Any fix must be compared against a baseline built from the SAME sources.
+- The reader-state readings above came from an instrumented binary; the
+  *structure* they revealed is corroborated by the configs, but exact cycle
+  numbers from those runs are not comparable to clean-binary numbers.
+- The heartbeats should be wrapped in `` `ifdef `` (definedness-tested) rather
+  than a value define, so the default build is byte-identical. Patch staged at
+  `$SP/patch_ifdef_hb.py`.
+
 #### WHAT THE REPRO NOW LOOKS LIKE, AND WHAT IS LEFT (2026-08-26, end of session)
 
 **Fast repro (no fabric rebuild, ~15 min end to end):**
