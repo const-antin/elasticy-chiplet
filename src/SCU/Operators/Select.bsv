@@ -209,7 +209,9 @@ module mkSelect#(
         return (zeroExtend(c) + 1 >= num_contexts) ? 0 : c + 1;
     endfunction
 
+`ifdef SELECT_HEARTBEAT
     Reg#(Bit#(32)) rg_hb_cyc <- mkReg(0);
+`endif
     Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Invalid);
     Reg#(UInt#(TLog#(NUM_PORTS))) output_idx <- mkReg(0);
 
@@ -489,6 +491,7 @@ module mkSelect#(
     // which is exactly the case that produced zero SELECT_TRACE lines in the
     // hd32 deadlock. Distinguishes "never configured" from "configured but
     // starved", and prints the schedule state a wedge would freeze at.
+`ifdef SELECT_HEARTBEAT
     rule select_heartbeat;
         rg_hb_cyc <= rg_hb_cyc + 1;
         if (rg_hb_cyc[11:0] == 0) begin
@@ -498,6 +501,7 @@ module mkSelect#(
                                    pack(rg_trigger_ended)));
         end
     endrule
+`endif
 
     interface RecvCommit recv_trigger;
         method Action datain(ChannelMessageBits msg_bits);

@@ -1,9 +1,9 @@
 import Types::*;
 import Parameters::*;
 
-typedef 14 INTERCONNECT_CREDIT_SLOTS;
+typedef 48 INTERCONNECT_CREDIT_SLOTS;   // [T1] was 14: the layernorm fast path is buffered ONLY by interconnect credits (no PMU on that edge, group FIFOs are depth 2), so it must absorb a full row of x -- num_heads tiles -- while the Accum computes the statistic. 14 slots absorbed ~25 tiles: enough at num_heads=16, not at 32. That is the measured 256-works/512-deadlocks boundary.
 
-typedef UInt#(4) CreditCount;
+typedef UInt#(7) CreditCount;   // [T1] widened with INTERCONNECT_CREDIT_SLOTS: UInt#(4) tops out at 15, so 48 slots would silently wrap.
 
 typedef struct {
     XLoc x;

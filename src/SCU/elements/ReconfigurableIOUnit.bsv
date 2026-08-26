@@ -130,7 +130,9 @@ module mkAR_Linear#(
     `endif
     Reg#(GlobalPortID) id <- mkRegU;
 
+`ifdef AR_LINEAR_HEARTBEAT
     Reg#(Bit#(32)) rg_ar_hb <- mkReg(0);   // [T1] reader-stall diagnostic
+`endif
     Reg#(Bool) opened      <- mkReg(False);
     Reg#(Bool) metaReady   <- mkReg(False);
     Reg#(Bool) doneReading <- mkReg(False);
@@ -402,6 +404,7 @@ module mkAR_Linear#(
     // (a DWire written by run/emit_end_token) closes a scheduling cycle
     // set_new_config -> emit_end_token -> heartbeat -> set_new_config (G0041),
     // so it must not be touched here.
+`ifdef AR_LINEAR_HEARTBEAT
     rule ar_linear_heartbeat;
         rg_ar_hb <= rg_ar_hb + 1;
         if (rg_ar_hb[11:0] == 0 && configured == CONFIGURED) begin
@@ -414,6 +417,7 @@ module mkAR_Linear#(
                 lastDim));
         end
     endrule
+`endif
 
     interface SendCommit send_data;
         method Maybe#(ChannelMessageBits) dataout();
