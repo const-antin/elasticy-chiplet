@@ -307,12 +307,38 @@ def rms_norm(
         # So gate on lowerability rather than making the whole fix opt-in.
         _tile_x = get_stream(in_i).stream_dtype.shape[0]
         _tile_aligned = (_tile_x % 16) == 0
-        # DEFAULT ON where lowerable: measured strict improvement on the stock
-        # fabric (deadlock 5,994 -> 11,313; PMU served 24 -> 2048; delivering
-        # interconnect ports 25 -> 60). Bounded: one logical tile,
-        # O(hidden_dim), independent of sequence length and batch.
-        # Set ELASTICY_NO_NORM_BUFFER=1 to reproduce the deadlocking baseline.
-        if _tile_aligned and not os.environ.get("ELASTICY_NO_NORM_BUFFER"):
+        # DEFAULT OFF as of 2026-08-27, because default-on is the BROKEN
+        # configuration: with the buffer inserted the decode layer deadlocks in
+        # context 11, where Promote#205/#206 and Map#170 never receive end
+        # tokens and no unit reports capacity pressure (no_space=0,
+        # sets_free=126, oc_free=512). naive completes at 34,690 with the buffer
+        # off and deadlocks at 38,595 with it on, on an otherwise identical
+        # tree. A checkout must build something that RUNS, so the working path
+        # is now the default.
+        #
+        # The buffer itself is still wanted -- it is load-bearing once
+        # hidden_dim >= 512 (this commit's parent measured DEADLOCK 5,994
+        # without it) and its original numbers were a strict improvement
+        # (deadlock 5,994 -> 11,313; PMU served 24 -> 2048; interconnect ports
+        # 25 -> 60). It is bounded: one logical tile, O(hidden_dim), independent
+        # of sequence length and batch.
+        #
+        # A Bufferize SHOULD be semantically an identity that changes only WHEN
+        # data appears, never WHICH tokens flow. The context-11 deadlock proves
+        # the inserted Bufferize+Streamify+Flatten chain is not end-token
+        # transparent. Fix that, and both this opt-in and the _tile_aligned
+        # gate below can go away: an always-safe buffer needs neither.
+        #
+        #   ELASTICY_BUFFER_NORM_FASTPATH=1  opt in (for the fix work / >=512)
+        #   ELASTICY_NO_NORM_BUFFER          legacy, still forces off
+        #
+        # Compared with `== "1"` deliberately: the old `not os.environ.get(...)`
+        # form meant ANY non-empty value disabled the buffer, so
+        # ELASTICY_NO_NORM_BUFFER=0 also turned it off -- the opposite of what
+        # it reads like.
+        _buf_opt_in = os.environ.get("ELASTICY_BUFFER_NORM_FASTPATH") == "1"
+        _buf_forced_off = os.environ.get("ELASTICY_NO_NORM_BUFFER") == "1"
+        if _tile_aligned and _buf_opt_in and not _buf_forced_off:
             _buf = Bufferize(
                 graph=step_graph,
                 input=in_i,
