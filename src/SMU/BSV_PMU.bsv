@@ -720,7 +720,12 @@ module mkBSV_PMU#(
             if (rg_stall_dbg_ctr == fromInteger(oom_stall_cycles + 500)
                 && !rg_stall_dbg_done) begin
                 rg_stall_dbg_done <= True;
-                $display("[%0t] PMU[%0d,%0d] STALLED %0d cyc: no_space=%0d rank=%0d rel_on_et=%0d in_flight=%0d has_next_free=%0d oc_alloc=%0d served=%0d stored_on=%0d oc_w=%0d oc_r=%0d spilled=%0d hosted=%0d sets_free=%0d oc_free=%0d vp_free=%0d",
+                `ifdef PMU_STALL_DIAG_EXTRA
+                        // The richer dump reads rg_release_on_et,
+                        // rg_space_req_in_flight, rg_next_free (20 writers!) and
+                        // cnt_oc_sets_allocated. Unconditionally, those reads are new
+                        // scheduling edges in the PMU. Build with -D PMU_STALL_DIAG_EXTRA.
+                        $display("[%0t] PMU[%0d,%0d] STALLED %0d cyc: no_space=%0d rank=%0d rel_on_et=%0d in_flight=%0d has_next_free=%0d oc_alloc=%0d served=%0d stored_on=%0d oc_w=%0d oc_r=%0d spilled=%0d hosted=%0d sets_free=%0d oc_free=%0d vp_free=%0d",
                          $time, px, py, oom_stall_cycles + 500,
                          no_space, rg_rank,
                          // rel_on_et: a release-on-end-token (pipeline-blocking)
@@ -738,6 +743,16 @@ module mkBSV_PMU#(
                          cnt_tiles_sent_neighbor, cnt_tiles_recv_neighbor,
                          freelist.num_free(), oc_freelist.num_free(),
                          vp_freelist.num_free());
+`else
+                        $display("[%0t] PMU[%0d,%0d] STALLED %0d cyc: no_space=%0d rank=%0d served=%0d stored_on=%0d oc_w=%0d oc_r=%0d spilled=%0d hosted=%0d sets_free=%0d oc_free=%0d vp_free=%0d",
+                         $time, px, py, oom_stall_cycles + 500,
+                         no_space, rg_rank,
+                         cnt_tiles_loaded, cnt_tiles_stored_onchip,
+                         cnt_offchip_tiles_written, cnt_offchip_tiles_read,
+                         cnt_tiles_sent_neighbor, cnt_tiles_recv_neighbor,
+                         freelist.num_free(), oc_freelist.num_free(),
+                         vp_freelist.num_free());
+`endif
             end
         end else begin
             rg_stall_dbg_ctr <= 0;

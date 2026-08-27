@@ -15,7 +15,7 @@ import Parameters::*;
 // Debug flag(s) for this file, declared locally so flipping one rebuilds
 // only this module and its importers. See CHECKLIST [T12].
 `define DEBUG_IC_ORDER 0
-`define DEBUG_IC_STATS 1
+`define DEBUG_IC_STATS 0
 `include "DebugFlagsShared.bsv"
 `include "DebugCommon.bsv"
 `ifdef DEBUG_INTERCONNECT

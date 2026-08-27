@@ -77,7 +77,6 @@ module mkMemoryUnit#(
     // lose a same-cycle decrement -- whenever both rules fired in one cycle,
     // silently corrupting the storage-limit count.)
     Reg#(Int#(32)) rank_count_r <- mkConfigReg(0);
-    Reg#(Bool) rg_dbg_gate_reported <- mkReg(False);
     PulseWire pw_rank_inc   <- mkPulseWire;
     PulseWire pw_rank_reset <- mkPulseWire;
     // Storage-limit credit refund, in units of rows-freed rather than a flat
@@ -179,6 +178,10 @@ module mkMemoryUnit#(
     // Data_in: present data to PMU (fires first)
     // ================================================================
 
+`ifdef RMU_GATE_DIAG
+    Reg#(Bool) rg_dbg_gate_reported <- mkReg(False);
+`endif
+
     rule attach_inputs if (!reconfiguring);
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
             let is_for_ref_in = configured == CONFIGURED && (fromInteger(i) == rg_token_in_idx &&& input_fifos[i].notEmpty &&& isMyRef(unpack(input_fifos[i].first)));
@@ -225,16 +228,24 @@ module mkMemoryUnit#(
                 pmu.token_in.datain(input_fifos[i].first);
             end else if (is_for_tile_in && rank_count_r <= unpack(zeroExtend(pack(storage_limit)))) begin
                 pmu.data_in.datain(input_fifos[i].first);
+`ifdef RMU_GATE_DIAG
             end else if (is_for_tile_in) begin
                 // DIAGNOSTIC: a tile is waiting but the storage_limit gate
                 // refused it. One-shot per unit, so it says whether this gate
                 // is what stops a release-on-end-token barrier from accepting.
+                //
+                // BEHIND `ifdef: as an unconditional branch this added a Reg
+                // (`rg_dbg_gate_reported`) written from inside the input-dispatch
+                // rule, i.e. a new scheduling edge in the RMU. Diagnostics must
+                // not be able to change scheduling -- same treatment 55a6024
+                // gave the stall heartbeats. Build with -D RMU_GATE_DIAG.
                 if (!rg_dbg_gate_reported) begin
                     rg_dbg_gate_reported <= True;
                     $display("[%0t] RMU_GATE_BLOCK sid=%0d pid=%0d rank=%0d storage_limit=%0d rank_count=%0d",
                              $time, fromMaybe(?, my_id).sid.id, fromMaybe(?, my_id).pid,
                              rank, storage_limit, rank_count_r);
                 end
+`endif
             end else if (is_for_tile_end) begin
                 // Never storage-limit-gated: a standalone end token carries
                 // no tile data, so it can't itself overflow storage_limit.

@@ -8,7 +8,7 @@ import StmtFSM::*;
 
 // Debug flag(s) for this file, declared locally so flipping one rebuilds
 // only this module and its importers. See CHECKLIST [T12].
-`define DEBUG_HWSIMCOUNTER 0
+`define DEBUG_HWSIMCOUNTER 1
 `define DEBUG_HWSIMCOUNTER_DISPLAY(args) (`DEBUG_HWSIMCOUNTER != 0 ? $display args : noAction)
 
 interface Counter_IFC; 
