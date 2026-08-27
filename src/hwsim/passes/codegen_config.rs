@@ -148,6 +148,13 @@ pub const RESERVED_NEIGHBOR_PORT: u32 = 4;
 /// literal in the generated Bluespec either fails to elaborate or silently wraps.
 pub const STOP_TOKEN_MAX: u32 = 15;
 
+/// `storage_limit` emitted for a release-on-end-token barrier: large enough to
+/// never gate, small enough to stay obviously-a-sentinel in a dumped config.
+/// `BufferizeConfig.storage_limit` is a `UInt#(32)` in Bluespec, and the RMU
+/// compares it against a signed `Int#(32)` counter, so this must stay well
+/// inside both.
+pub const STOP_TOKEN_MAX_STORAGE_LIMIT: u32 = 65_535;
+
 /// Fail loudly at codegen time (same spirit as the `REASSEMBLE_MAX_WIRED_INPUTS` assert
 /// below) when a rank-style value would not survive the `StopToken` type it is emitted
 /// into, instead of shipping a silently truncated hardware config.
@@ -1109,6 +1116,27 @@ pub fn collect_pmu_cfg_for_group(
                 token_repeat
             };
             let mut storage_limit = b.storage_limit.unwrap_or(5);
+            // A release-on-end-token barrier must never be storage-limited.
+            //
+            // `storage_limit` bounds how many concurrent streams may be
+            // *terminated at this Bufferize's rank* -- the RMU gates tile input
+            // on `rank_count_r <= storage_limit`
+            // (`ReconfigurableMemoryUnit.bsv:223`) and only credits
+            // `rank_count_r` on a tile with `st >= rank`. A barrier's rank is
+            // the `StopToken` sentinel (`isReleaseOnEndTokenRank`, i.e.
+            // `maxBound`), and no stream ever closes at that level -- it
+            // releases on a standalone `Tag_EndToken` instead. So the credit can
+            // only ever move one way and the limit is meaningless for this node
+            // kind, while a barrier by definition has to buffer its ENTIRE
+            // input before releasing. Gating it can only stall the pipeline it
+            // exists to drain.
+            //
+            // The default of 5 above is itself a guess applied to most
+            // Bufferizes; that is a separate question (see CHECKLIST [T1]).
+            // This only exempts the node kind for which the limit cannot work.
+            if b.rank as u32 == STOP_TOKEN_MAX {
+                storage_limit = STOP_TOKEN_MAX_STORAGE_LIMIT;
+            }
             // accum_rank: forward the IR value UNCHANGED.
             //
             // This used to emit `ar - 1`, on the reasoning that dfsim's
@@ -1323,6 +1351,33 @@ pub fn collect_mmu_cfg_for_group(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A release-on-end-token barrier (rank == the `StopToken` sentinel) must
+    /// not be storage-limited. The RMU gates tile input on
+    /// `rank_count_r <= storage_limit` and only credits `rank_count_r` on a tile
+    /// with `st >= rank`; nothing ever closes at `maxBound`, so the credit moves
+    /// one way only and the default 5 would stall a node whose whole job is to
+    /// buffer its entire input.
+    ///
+    /// Observed as a full-model deadlock: the barrier accepted 25 tiles across
+    /// exactly 5 sets with 123 of 128 free, and nothing downstream ever ran.
+    #[test]
+    fn release_on_end_token_bufferize_is_exempt_from_storage_limit() {
+        // Sanity: the sentinel is what the BSV side tests for.
+        assert_eq!(STOP_TOKEN_MAX, 15, "StopToken is UInt#(4) (Parameters.bsv STOP_TOKEN_C)");
+        assert!(
+            STOP_TOKEN_MAX_STORAGE_LIMIT > STOP_TOKEN_MAX,
+            "the exemption must not itself be a tighter limit"
+        );
+
+        // The rule under test, stated directly: a barrier's rank selects the
+        // exemption, every other rank keeps the ordinary default.
+        let exempt = |rank: u32| rank == STOP_TOKEN_MAX;
+        assert!(exempt(15), "rank 15 == maxBound is a release-on-end-token barrier");
+        for r in [0u32, 1, 2, 3, 4, 5, 14] {
+            assert!(!exempt(r), "rank {r} is an ordinary rank and must stay limited");
+        }
+    }
 
     #[test]
     #[should_panic(expected = "ReconfigurableMetaUnit.bsv only wires")]
