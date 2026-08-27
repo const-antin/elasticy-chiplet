@@ -320,11 +320,22 @@ fn cut_leading_one(shape: &[SymTileDim]) -> Vec<SymTileDim> {
     s
 }
 
+/// `cut_leading_one` restricted to the case it was written for: undoing the
+/// singleton that `normalize_ar_linear_shapes` prepended. See
+/// `ar_linear_prepended_leading_dim`.
+fn cut_ar_linear_leading_one(shape: &[SymTileDim]) -> Vec<SymTileDim> {
+    if ar_linear_prepended_leading_dim(shape) {
+        cut_leading_one(shape)
+    } else {
+        shape.to_vec()
+    }
+}
+
 fn emit_io_union(c: &IOCfg) -> (String, bool) {
     let result = match c {
         IOCfg::ARLinear{output_idx, tensor_shape, out_shape, stride, transposed, file_path_id, ragged, ragged_file_path_id} =>
             format!("tagged Valid (tagged Tag_AR_Linear AR_LinearCfg{{ output_idx: {}, tensor_shape: {}, out_shape: {}, stride: {}, transposed: False, file_path_id: {}, ragged: {}, ragged_file_path_id: {}}})",
-                bsv_i32(*output_idx), bsv_vec_sym(&tensor_shape), bsv_vec_sym(&cut_leading_one(&out_shape)), bsv_vec_sym(&stride), bsv_i32(*file_path_id), bsv_ragged(&ragged), bsv_i32(*ragged_file_path_id)),
+                bsv_i32(*output_idx), bsv_vec_sym(&tensor_shape), bsv_vec_sym(&cut_ar_linear_leading_one(&out_shape)), bsv_vec_sym(&stride), bsv_i32(*file_path_id), bsv_ragged(&ragged), bsv_i32(*ragged_file_path_id)),
         IOCfg::ARDynamic{output_idx, pulse_in_idx, tensor_shape, out_shape, stride, transposed, file_path_id, trigger_rank} =>
             format!("tagged Valid (tagged Tag_AR_Dynamic AR_DynCfg{{output_idx: {}, pulse_in_idx: {}, tensor_shape: {}, out_shape: {}, stride: {}, transposed: False, file_path_id: {}, trigger_rank: {}}})",
                 bsv_i32(*output_idx), bsv_i32(*pulse_in_idx), bsv_vec_sym(&tensor_shape), bsv_vec_sym(&out_shape), bsv_vec_sym(&stride), bsv_i32(*file_path_id), bsv_i32(*trigger_rank)),

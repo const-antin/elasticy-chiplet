@@ -602,18 +602,37 @@ pub fn collect_meta_cfg_for_group(
 /// `LinearAddressReader`. dfsim only touches out_shape; the BSV reader indexes
 /// out_shape / stride / tensor_shape / ragged together, so all four are shifted
 /// (leading dim: out_shape=1, tensor_shape=1, stride=0, ragged=false).
+/// True exactly when `normalize_ar_linear_shapes` prepends a leading singleton
+/// to this reader's shapes.
+///
+/// `packed_codegen`'s `cut_leading_one` exists to remove that prepended dim
+/// again for `out_shape` only (the BSV reader indexes out_shape one axis off
+/// from tensor_shape). It must therefore fire ONLY when the prepend actually
+/// happened. It used to fire unconditionally, which silently destroyed a
+/// *genuine* leading axis whenever the prepend was skipped -- i.e. whenever the
+/// last tiled extent is 1. The decode layer's two weight readers have tiled
+/// shape [1,1,1,1,1] (every extent 1), so the fabric received a 4-axis walk for
+/// a 5-axis tensor, emitted `st` one level below dfsim, and `$fatal`d the
+/// downstream BinaryMap that compares the two operands' stop tokens.
+///
+/// The predicate reads `out_shape.last()`, which prepending does not disturb, so
+/// it answers identically before and after normalization -- safe to call at
+/// emit time on already-normalized shapes.
+pub fn ar_linear_prepended_leading_dim(out_shape: &[SymTileDim]) -> bool {
+    match out_shape.last() {
+        Some(SymTileDim::Static(0)) | None => false,
+        Some(SymTileDim::Static(n)) => *n > 1,
+        Some(SymTileDim::Dynamic(_)) => true, // dynamic extent treated as >1 (matches dfsim default)
+    }
+}
+
 pub fn normalize_ar_linear_shapes(
     tensor_shape: Vec<SymTileDim>,
     out_shape: Vec<SymTileDim>,
     stride: Vec<SymTileDim>,
     ragged: Vec<bool>,
 ) -> (Vec<SymTileDim>, Vec<SymTileDim>, Vec<SymTileDim>, Vec<bool>) {
-    let last_extent_gt_1 = match out_shape.last() {
-        Some(SymTileDim::Static(0)) | None => false,
-        Some(SymTileDim::Static(n)) => *n > 1,
-        Some(SymTileDim::Dynamic(_)) => true, // dynamic extent treated as >1 (matches dfsim default)
-    };
-    if !last_extent_gt_1 {
+    if !ar_linear_prepended_leading_dim(&out_shape) {
         return (tensor_shape, out_shape, stride, ragged);
     }
     let prepend = |v: Vec<SymTileDim>, head: SymTileDim| {
