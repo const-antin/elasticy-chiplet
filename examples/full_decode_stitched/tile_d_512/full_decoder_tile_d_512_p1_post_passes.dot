@@ -1,0 +1,3833 @@
+digraph G {
+  0 [label="AddressReader { output: Channe
+lID { id: 8478 }, id: 4152, te
+nsor_shape_tiled: [Static(2), 
+Static(1), Static(2), Static(3
+2)], out_shape_tiled: [Static(
+2), Static(1), Static(2), Stat
+ic(32)], tile_size: Some([Stat
+ic(16), Static(16)]) } shape=[
+Static(1),Static(2),Static(1),
+Static(2),Static(32)]"];
+  1 [label="AddressReader { output: Channe
+lID { id: 8479 }, id: 4171, te
+nsor_shape_tiled: [Static(2), 
+Static(1), Static(2), Static(3
+2)], out_shape_tiled: [Static(
+2), Static(1), Static(2), Stat
+ic(32)], tile_size: Some([Stat
+ic(16), Static(16)]) } shape=[
+Static(1),Static(2),Static(1),
+Static(2),Static(32)]"];
+  2 [label="AddressReader { output: Channe
+lID { id: 8480 }, id: 4223, te
+nsor_shape_tiled: [Static(1), 
+Static(1), Static(32), Static(
+32)], out_shape_tiled: [Static
+(1), Static(1), Static(32), St
+atic(32)], tile_size: Some([St
+atic(16), Static(16)]) } shape
+=[Static(1),Static(1),Static(1
+),Static(32),Static(32)]"];
+  3 [label="AddressReader { output: Channe
+lID { id: 8481 }, id: 4242, te
+nsor_shape_tiled: [Static(1), 
+Static(1), Static(32), Static(
+32)], out_shape_tiled: [Static
+(2), Static(1), Static(1), Sta
+tic(32), Static(32)], tile_siz
+e: Some([Static(16), Static(16
+)]) } shape=[Static(1),Static(
+2),Static(1),Static(1),Static(
+32),Static(32)]"];
+  4 [label="AddressReader { output: Channe
+lID { id: 8482 }, id: 4267, te
+nsor_shape_tiled: [Static(1), 
+Static(1), Static(32), Static(
+32)], out_shape_tiled: [Static
+(2), Static(1), Static(1), Sta
+tic(32), Static(32)], tile_siz
+e: Some([Static(16), Static(16
+)]) } shape=[Static(1),Static(
+2),Static(1),Static(1),Static(
+32),Static(32)]"];
+  5 [label="AddressReader { output: Channe
+lID { id: 8483 }, id: 4271, te
+nsor_shape_tiled: [Static(1), 
+Static(1), Static(32), Static(
+32)], out_shape_tiled: [Static
+(2), Static(1), Static(1), Sta
+tic(32), Static(32)], tile_siz
+e: Some([Static(16), Static(16
+)]) } shape=[Static(1),Static(
+2),Static(1),Static(1),Static(
+32),Static(32)]"];
+  6 [label="AddressReader { output: Channe
+lID { id: 8484 }, id: 4277, te
+nsor_shape_tiled: [Static(1), 
+Static(1), Static(32), Static(
+32)], out_shape_tiled: [Static
+(2), Static(1), Static(1), Sta
+tic(32), Static(32)], tile_siz
+e: Some([Static(16), Static(16
+)]) } shape=[Static(1),Static(
+2),Static(1),Static(1),Static(
+32),Static(32)]"];
+  7 [label="Broadcast { input: ChannelID {
+ id: 8768 }, outputs: [Channel
+ID { id: 8485 }, ChannelID { i
+d: 8486 }, ChannelID { id: 848
+7 }], id: 4282, meta: NodeMeta
+ { context: Some(1), placement
+_group: Some(7000), out_shape:
+ Some([Static(1), Static(2), S
+tatic(1), Static(2), Static(32
+)]), merge_isolated_region: fa
+lse, parallel_factor: 1 }, til
+e_size: Some([Static(32), Stat
+ic(512)]) } shape=[Static(1),S
+tatic(2),Static(1),Static(2),S
+tatic(32)]"];
+  8 [label="Broadcast { input: ChannelID {
+ id: 8478 }, outputs: [Channel
+ID { id: 8488 }, ChannelID { i
+d: 8489 }, ChannelID { id: 876
+8 }], id: 4283, meta: NodeMeta
+ { context: Some(1), placement
+_group: Some(7000), out_shape:
+ Some([Static(1), Static(2), S
+tatic(1), Static(2), Static(32
+)]), merge_isolated_region: fa
+lse, parallel_factor: 1 }, til
+e_size: Some([Static(32), Stat
+ic(512)]) } shape=[Static(1),S
+tatic(2),Static(1),Static(2),S
+tatic(32)]"];
+  9 [label="Broadcast { input: ChannelID {
+ id: 8769 }, outputs: [Channel
+ID { id: 8490 }, ChannelID { i
+d: 8491 }, ChannelID { id: 849
+2 }], id: 4284, meta: NodeMeta
+ { context: Some(2), placement
+_group: Some(8000), out_shape:
+ Some([Static(1), Static(2), S
+tatic(1), Static(2), Static(32
+)]), merge_isolated_region: fa
+lse, parallel_factor: 1 }, til
+e_size: Some([Static(32), Stat
+ic(512)]) } shape=[Static(1),S
+tatic(2),Static(1),Static(2),S
+tatic(32)]"];
+  10 [label="Broadcast { input: ChannelID {
+ id: 8479 }, outputs: [Channel
+ID { id: 8493 }, ChannelID { i
+d: 8769 }], id: 4285, meta: No
+deMeta { context: Some(2), pla
+cement_group: Some(8000), out_
+shape: Some([Static(1), Static
+(2), Static(1), Static(2), Sta
+tic(32)]), merge_isolated_regi
+on: false, parallel_factor: 1 
+}, tile_size: Some([Static(32)
+, Static(512)]) } shape=[Stati
+c(1),Static(2),Static(1),Stati
+c(2),Static(32)]"];
+  11 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8480 }], token_out
+puts: [ChannelID { id: 8494 }]
+, token_requests: [ChannelID {
+ id: 8496 }], data_outputs: [C
+hannelID { id: 8495 }], rank: 
+3, size: None, permute: [], tr
+anspose: false, id: 4224, meta
+: NodeMeta { context: Some(4),
+ placement_group: Some(9000), 
+out_shape: Some([Static(1), St
+atic(1), Static(1), Static(32)
+, Static(32)]), merge_isolated
+_region: false, parallel_facto
+r: 1 }, tile_size: Some([Stati
+c(16), Static(16)]), evict_pri
+ority: None, accum_rank: None,
+ accum_fn: None, accum_reduces
+_t_st_level: false, token_prom
+otes_t_st_level: true, self_lo
+op_repeat: 0, storage_limit: N
+one, retile: None, retile_tile
+_dims: None, parallel_reorder:
+ None } shape=[Static(1),Stati
+c(1),Static(1),Static(32),Stat
+ic(32)]"];
+  12 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8486 }], token_out
+puts: [ChannelID { id: 8498 }]
+, token_requests: [ChannelID {
+ id: 8498 }], data_outputs: [C
+hannelID { id: 8497 }], rank: 
+2, size: None, permute: [], tr
+anspose: false, id: 4301, meta
+: NodeMeta { context: Some(1),
+ placement_group: Some(10000),
+ out_shape: Some([Static(1), S
+tatic(2)]), merge_isolated_reg
+ion: false, parallel_factor: 1
+ }, tile_size: Some([Static(25
+6), Static(16)]), evict_priori
+ty: Some(4), accum_rank: Some(
+4), accum_fn: None, accum_redu
+ces_t_st_level: true, token_pr
+omotes_t_st_level: false, self
+_loop_repeat: 0, storage_limit
+: Some(10), retile: None, reti
+le_tile_dims: None, parallel_r
+eorder: None } shape=[Static(1
+),Static(2)]"];
+  13 [label="Map { inputs: [ChannelID { id:
+ 8487 }, ChannelID { id: 8489 
+}], output: ChannelID { id: 84
+99 }, func: TypelessFunction {
+ operations: [(Mul(Variable(0,
+ Float), Variable(1, Float)), 
+[0])], n_inputs: 2, n_outputs:
+ 1 }, id: 4159, meta: NodeMeta
+ { context: Some(1), placement
+_group: Some(11000), out_shape
+: Some([Static(1), Static(2), 
+Static(1), Static(2), Static(3
+2)]), merge_isolated_region: f
+alse, parallel_factor: 1 }, ti
+le_size: Some([Static(16), Sta
+tic(16)]), st_from_input: None
+ } shape=[Static(1),Static(2),
+Static(1),Static(2),Static(32)
+]"];
+  14 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8488 }], token_out
+puts: [ChannelID { id: 8500 }]
+, token_requests: [ChannelID {
+ id: 8500 }], data_outputs: [C
+hannelID { id: 8501 }], rank: 
+4, size: None, permute: [], tr
+anspose: false, id: 4243, meta
+: NodeMeta { context: Some(1),
+ placement_group: Some(12000),
+ out_shape: Some([Static(1), S
+tatic(2), Static(1), Static(2)
+, Static(32)]), merge_isolated
+_region: false, parallel_facto
+r: 1 }, tile_size: Some([Stati
+c(16), Static(16)]), evict_pri
+ority: None, accum_rank: None,
+ accum_fn: None, accum_reduces
+_t_st_level: false, token_prom
+otes_t_st_level: false, self_l
+oop_repeat: 0, storage_limit: 
+None, retile: None, retile_til
+e_dims: None, parallel_reorder
+: None } shape=[Static(1),Stat
+ic(2),Static(1),Static(2),Stat
+ic(32)]"];
+  15 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8485 }], token_out
+puts: [ChannelID { id: 8502 }]
+, token_requests: [ChannelID {
+ id: 8502 }], data_outputs: [C
+hannelID { id: 8503 }], rank: 
+3, size: None, permute: [], tr
+anspose: false, id: 4153, meta
+: NodeMeta { context: Some(1),
+ placement_group: Some(13000),
+ out_shape: Some([Static(1), S
+tatic(2), Static(1), Static(2)
+, Static(32)]), merge_isolated
+_region: false, parallel_facto
+r: 1 }, tile_size: Some([Stati
+c(16), Static(16)]), evict_pri
+ority: None, accum_rank: None,
+ accum_fn: None, accum_reduces
+_t_st_level: false, token_prom
+otes_t_st_level: false, self_l
+oop_repeat: 0, storage_limit: 
+None, retile: None, retile_til
+e_dims: None, parallel_reorder
+: None } shape=[Static(1),Stat
+ic(2),Static(1),Static(2),Stat
+ic(32)]"];
+  16 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8491 }], token_out
+puts: [ChannelID { id: 8505 }]
+, token_requests: [ChannelID {
+ id: 8505 }], data_outputs: [C
+hannelID { id: 8504 }], rank: 
+2, size: None, permute: [], tr
+anspose: false, id: 4302, meta
+: NodeMeta { context: Some(2),
+ placement_group: Some(14000),
+ out_shape: Some([Static(1), S
+tatic(2)]), merge_isolated_reg
+ion: false, parallel_factor: 1
+ }, tile_size: Some([Static(25
+6), Static(16)]), evict_priori
+ty: Some(4), accum_rank: Some(
+4), accum_fn: None, accum_redu
+ces_t_st_level: true, token_pr
+omotes_t_st_level: false, self
+_loop_repeat: 0, storage_limit
+: Some(10), retile: None, reti
+le_tile_dims: None, parallel_r
+eorder: None } shape=[Static(1
+),Static(2)]"];
+  17 [label="Map { inputs: [ChannelID { id:
+ 8492 }, ChannelID { id: 8493 
+}], output: ChannelID { id: 85
+06 }, func: TypelessFunction {
+ operations: [(Mul(Variable(0,
+ Float), Variable(1, Float)), 
+[0])], n_inputs: 2, n_outputs:
+ 1 }, id: 4178, meta: NodeMeta
+ { context: Some(2), placement
+_group: Some(15000), out_shape
+: Some([Static(1), Static(2), 
+Static(1), Static(2), Static(3
+2)]), merge_isolated_region: f
+alse, parallel_factor: 1 }, ti
+le_size: Some([Static(16), Sta
+tic(16)]), st_from_input: None
+ } shape=[Static(1),Static(2),
+Static(1),Static(2),Static(32)
+]"];
+  18 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8490 }], token_out
+puts: [ChannelID { id: 8507 }]
+, token_requests: [ChannelID {
+ id: 8507 }], data_outputs: [C
+hannelID { id: 8508 }], rank: 
+3, size: None, permute: [], tr
+anspose: false, id: 4172, meta
+: NodeMeta { context: Some(2),
+ placement_group: Some(16000),
+ out_shape: Some([Static(1), S
+tatic(2), Static(1), Static(2)
+, Static(32)]), merge_isolated
+_region: false, parallel_facto
+r: 1 }, tile_size: Some([Stati
+c(16), Static(16)]), evict_pri
+ority: None, accum_rank: None,
+ accum_fn: None, accum_reduces
+_t_st_level: false, token_prom
+otes_t_st_level: false, self_l
+oop_repeat: 0, storage_limit: 
+None, retile: None, retile_til
+e_dims: None, parallel_reorder
+: None } shape=[Static(1),Stat
+ic(2),Static(1),Static(2),Stat
+ic(32)]"];
+  19 [label="Accum { inputs: [ChannelID { i
+d: 8497 }], output: ChannelID 
+{ id: 8510 }, fold: TypelessFu
+nction { operations: [(Add(Var
+iable(0, Float), Variable(1, F
+loat)), [0])], n_inputs: 2, n_
+outputs: 1 }, rank: 1, init: F
+P32(0.0), id: 4303, meta: Node
+Meta { context: Some(1), place
+ment_group: Some(17000), out_s
+hape: None, merge_isolated_reg
+ion: false, parallel_factor: 1
+ }, tile_size: Some([Static(16
+), Static(16)]) }"];
+  20 [label="RepeatStatic { input: ChannelI
+D { id: 8510 }, output: Channe
+lID { id: 8511 }, count: 32, i
+d: 4304, meta: NodeMeta { cont
+ext: Some(1), placement_group:
+ Some(17001), out_shape: None,
+ merge_isolated_region: false,
+ parallel_factor: 1 }, tile_si
+ze: Some([Static(16), Static(1
+6)]) }"];
+  21 [label="Map { inputs: [ChannelID { id:
+ 8511 }], output: ChannelID { 
+id: 8509 }, func: TypelessFunc
+tion { operations: [(RowWiseSu
+m(Variable(0, Float)), [0])], 
+n_inputs: 1, n_outputs: 1 }, i
+d: 4305, meta: NodeMeta { cont
+ext: Some(1), placement_group:
+ Some(17002), out_shape: Some(
+[Static(1), Static(2), Static(
+2), Static(32)]), merge_isolat
+ed_region: false, parallel_fac
+tor: 1 }, tile_size: Some([Sta
+tic(16), Static(16)]), st_from
+_input: None } shape=[Static(1
+),Static(2),Static(2),Static(3
+2)]"];
+  22 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8499 }], token_out
+puts: [ChannelID { id: 8513 }]
+, token_requests: [ChannelID {
+ id: 8513 }], data_outputs: [C
+hannelID { id: 8512 }], rank: 
+2, size: None, permute: [], tr
+anspose: false, id: 4306, meta
+: NodeMeta { context: Some(1),
+ placement_group: Some(18000),
+ out_shape: Some([Static(1), S
+tatic(2)]), merge_isolated_reg
+ion: false, parallel_factor: 1
+ }, tile_size: Some([Static(25
+6), Static(16)]), evict_priori
+ty: Some(4), accum_rank: Some(
+4), accum_fn: None, accum_redu
+ces_t_st_level: true, token_pr
+omotes_t_st_level: false, self
+_loop_repeat: 0, storage_limit
+: Some(10), retile: None, reti
+le_tile_dims: None, parallel_r
+eorder: None } shape=[Static(1
+),Static(2)]"];
+  23 [label="Accum { inputs: [ChannelID { i
+d: 8504 }], output: ChannelID 
+{ id: 8515 }, fold: TypelessFu
+nction { operations: [(Add(Var
+iable(0, Float), Variable(1, F
+loat)), [0])], n_inputs: 2, n_
+outputs: 1 }, rank: 1, init: F
+P32(0.0), id: 4307, meta: Node
+Meta { context: Some(2), place
+ment_group: Some(19000), out_s
+hape: None, merge_isolated_reg
+ion: false, parallel_factor: 1
+ }, tile_size: Some([Static(16
+), Static(16)]) }"];
+  24 [label="RepeatStatic { input: ChannelI
+D { id: 8515 }, output: Channe
+lID { id: 8516 }, count: 32, i
+d: 4308, meta: NodeMeta { cont
+ext: Some(2), placement_group:
+ Some(19001), out_shape: None,
+ merge_isolated_region: false,
+ parallel_factor: 1 }, tile_si
+ze: Some([Static(16), Static(1
+6)]) }"];
+  25 [label="Map { inputs: [ChannelID { id:
+ 8516 }], output: ChannelID { 
+id: 8514 }, func: TypelessFunc
+tion { operations: [(RowWiseSu
+m(Variable(0, Float)), [0])], 
+n_inputs: 1, n_outputs: 1 }, i
+d: 4309, meta: NodeMeta { cont
+ext: Some(2), placement_group:
+ Some(19002), out_shape: Some(
+[Static(1), Static(2), Static(
+2), Static(32)]), merge_isolat
+ed_region: false, parallel_fac
+tor: 1 }, tile_size: Some([Sta
+tic(16), Static(16)]), st_from
+_input: None } shape=[Static(1
+),Static(2),Static(2),Static(3
+2)]"];
+  26 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8506 }], token_out
+puts: [ChannelID { id: 8518 }]
+, token_requests: [ChannelID {
+ id: 8518 }], data_outputs: [C
+hannelID { id: 8517 }], rank: 
+2, size: None, permute: [], tr
+anspose: false, id: 4310, meta
+: NodeMeta { context: Some(2),
+ placement_group: Some(20000),
+ out_shape: Some([Static(1), S
+tatic(2)]), merge_isolated_reg
+ion: false, parallel_factor: 1
+ }, tile_size: Some([Static(25
+6), Static(16)]), evict_priori
+ty: Some(4), accum_rank: Some(
+4), accum_fn: None, accum_redu
+ces_t_st_level: true, token_pr
+omotes_t_st_level: false, self
+_loop_repeat: 0, storage_limit
+: Some(10), retile: None, reti
+le_tile_dims: None, parallel_r
+eorder: None } shape=[Static(1
+),Static(2)]"];
+  27 [label="Map { inputs: [ChannelID { id:
+ 8509 }], output: ChannelID { 
+id: 8519 }, func: TypelessFunc
+tion { operations: [(Mul(Varia
+ble(0, Float), Constant(Float(
+0.001953125))), [0])], n_input
+s: 1, n_outputs: 1 }, id: 4157
+, meta: NodeMeta { context: So
+me(1), placement_group: Some(2
+1000), out_shape: Some([Static
+(1), Static(2), Static(2), Sta
+tic(32)]), merge_isolated_regi
+on: false, parallel_factor: 1 
+}, tile_size: Some([Static(16)
+, Static(16)]), st_from_input:
+ None } shape=[Static(1),Stati
+c(2),Static(2),Static(32)]"];
+  28 [label="Accum { inputs: [ChannelID { i
+d: 8512 }], output: ChannelID 
+{ id: 8521 }, fold: TypelessFu
+nction { operations: [(Add(Var
+iable(0, Float), Variable(1, F
+loat)), [0])], n_inputs: 2, n_
+outputs: 1 }, rank: 1, init: F
+P32(0.0), id: 4311, meta: Node
+Meta { context: Some(1), place
+ment_group: Some(22000), out_s
+hape: None, merge_isolated_reg
+ion: false, parallel_factor: 1
+ }, tile_size: Some([Static(16
+), Static(16)]) }"];
+  29 [label="RepeatStatic { input: ChannelI
+D { id: 8521 }, output: Channe
+lID { id: 8522 }, count: 32, i
+d: 4312, meta: NodeMeta { cont
+ext: Some(1), placement_group:
+ Some(22001), out_shape: None,
+ merge_isolated_region: false,
+ parallel_factor: 1 }, tile_si
+ze: Some([Static(16), Static(1
+6)]) }"];
+  30 [label="Map { inputs: [ChannelID { id:
+ 8522 }], output: ChannelID { 
+id: 8520 }, func: TypelessFunc
+tion { operations: [(RowWiseSu
+m(Variable(0, Float)), [0])], 
+n_inputs: 1, n_outputs: 1 }, i
+d: 4313, meta: NodeMeta { cont
+ext: Some(1), placement_group:
+ Some(22002), out_shape: Some(
+[Static(1), Static(2), Static(
+2), Static(32)]), merge_isolat
+ed_region: false, parallel_fac
+tor: 1 }, tile_size: Some([Sta
+tic(16), Static(16)]), st_from
+_input: None } shape=[Static(1
+),Static(2),Static(2),Static(3
+2)]"];
+  31 [label="Map { inputs: [ChannelID { id:
+ 8514 }], output: ChannelID { 
+id: 8523 }, func: TypelessFunc
+tion { operations: [(Mul(Varia
+ble(0, Float), Constant(Float(
+0.001953125))), [0])], n_input
+s: 1, n_outputs: 1 }, id: 4176
+, meta: NodeMeta { context: So
+me(2), placement_group: Some(2
+3000), out_shape: Some([Static
+(1), Static(2), Static(2), Sta
+tic(32)]), merge_isolated_regi
+on: false, parallel_factor: 1 
+}, tile_size: Some([Static(16)
+, Static(16)]), st_from_input:
+ None } shape=[Static(1),Stati
+c(2),Static(2),Static(32)]"];
+  32 [label="Accum { inputs: [ChannelID { i
+d: 8517 }], output: ChannelID 
+{ id: 8525 }, fold: TypelessFu
+nction { operations: [(Add(Var
+iable(0, Float), Variable(1, F
+loat)), [0])], n_inputs: 2, n_
+outputs: 1 }, rank: 1, init: F
+P32(0.0), id: 4314, meta: Node
+Meta { context: Some(2), place
+ment_group: Some(24000), out_s
+hape: None, merge_isolated_reg
+ion: false, parallel_factor: 1
+ }, tile_size: Some([Static(16
+), Static(16)]) }"];
+  33 [label="RepeatStatic { input: ChannelI
+D { id: 8525 }, output: Channe
+lID { id: 8526 }, count: 32, i
+d: 4315, meta: NodeMeta { cont
+ext: Some(2), placement_group:
+ Some(24001), out_shape: None,
+ merge_isolated_region: false,
+ parallel_factor: 1 }, tile_si
+ze: Some([Static(16), Static(1
+6)]) }"];
+  34 [label="Map { inputs: [ChannelID { id:
+ 8526 }], output: ChannelID { 
+id: 8524 }, func: TypelessFunc
+tion { operations: [(RowWiseSu
+m(Variable(0, Float)), [0])], 
+n_inputs: 1, n_outputs: 1 }, i
+d: 4316, meta: NodeMeta { cont
+ext: Some(2), placement_group:
+ Some(24002), out_shape: Some(
+[Static(1), Static(2), Static(
+2), Static(32)]), merge_isolat
+ed_region: false, parallel_fac
+tor: 1 }, tile_size: Some([Sta
+tic(16), Static(16)]), st_from
+_input: None } shape=[Static(1
+),Static(2),Static(2),Static(3
+2)]"];
+  35 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8519 }], token_out
+puts: [ChannelID { id: 8528 }]
+, token_requests: [ChannelID {
+ id: 8528 }], data_outputs: [C
+hannelID { id: 8527 }], rank: 
+2, size: None, permute: [], tr
+anspose: false, id: 4317, meta
+: NodeMeta { context: Some(1),
+ placement_group: Some(25000),
+ out_shape: Some([Static(1), S
+tatic(2), Static(1), Static(2)
+, Static(32)]), merge_isolated
+_region: false, parallel_facto
+r: 1 }, tile_size: Some([Stati
+c(16), Static(16)]), evict_pri
+ority: Some(4), accum_rank: No
+ne, accum_fn: None, accum_redu
+ces_t_st_level: false, token_p
+romotes_t_st_level: true, self
+_loop_repeat: 1, storage_limit
+: None, retile: None, retile_t
+ile_dims: None, parallel_reord
+er: None } shape=[Static(1),St
+atic(2),Static(1),Static(2),St
+atic(32)]"];
+  36 [label="Map { inputs: [ChannelID { id:
+ 8520 }], output: ChannelID { 
+id: 8529 }, func: TypelessFunc
+tion { operations: [(Mul(Varia
+ble(0, Float), Constant(Float(
+0.001953125))), [0])], n_input
+s: 1, n_outputs: 1 }, id: 4162
+, meta: NodeMeta { context: So
+me(1), placement_group: Some(2
+6000), out_shape: Some([Static
+(1), Static(2), Static(2), Sta
+tic(32)]), merge_isolated_regi
+on: false, parallel_factor: 1 
+}, tile_size: Some([Static(16)
+, Static(16)]), st_from_input:
+ None } shape=[Static(1),Stati
+c(2),Static(2),Static(32)]"];
+  37 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8523 }], token_out
+puts: [ChannelID { id: 8531 }]
+, token_requests: [ChannelID {
+ id: 8531 }], data_outputs: [C
+hannelID { id: 8530 }], rank: 
+2, size: None, permute: [], tr
+anspose: false, id: 4318, meta
+: NodeMeta { context: Some(2),
+ placement_group: Some(27000),
+ out_shape: Some([Static(1), S
+tatic(2), Static(1), Static(2)
+, Static(32)]), merge_isolated
+_region: false, parallel_facto
+r: 1 }, tile_size: Some([Stati
+c(16), Static(16)]), evict_pri
+ority: Some(4), accum_rank: No
+ne, accum_fn: None, accum_redu
+ces_t_st_level: false, token_p
+romotes_t_st_level: true, self
+_loop_repeat: 1, storage_limit
+: None, retile: None, retile_t
+ile_dims: None, parallel_reord
+er: None } shape=[Static(1),St
+atic(2),Static(1),Static(2),St
+atic(32)]"];
+  38 [label="Map { inputs: [ChannelID { id:
+ 8524 }], output: ChannelID { 
+id: 8532 }, func: TypelessFunc
+tion { operations: [(Mul(Varia
+ble(0, Float), Constant(Float(
+0.001953125))), [0])], n_input
+s: 1, n_outputs: 1 }, id: 4181
+, meta: NodeMeta { context: So
+me(2), placement_group: Some(2
+8000), out_shape: Some([Static
+(1), Static(2), Static(2), Sta
+tic(32)]), merge_isolated_regi
+on: false, parallel_factor: 1 
+}, tile_size: Some([Static(16)
+, Static(16)]), st_from_input:
+ None } shape=[Static(1),Stati
+c(2),Static(2),Static(32)]"];
+  39 [label="Broadcast { input: ChannelID {
+ id: 8527 }, outputs: [Channel
+ID { id: 8533 }, ChannelID { i
+d: 8534 }, ChannelID { id: 853
+5 }], id: 4283, meta: NodeMeta
+ { context: Some(1), placement
+_group: Some(29000), out_shape
+: Some([Static(1), Static(2), 
+Static(1), Static(2), Static(3
+2)]), merge_isolated_region: f
+alse, parallel_factor: 1 }, ti
+le_size: Some([Static(32), Sta
+tic(512)]) } shape=[Static(1),
+Static(2),Static(1),Static(2),
+Static(32)]"];
+  40 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8529 }], token_out
+puts: [ChannelID { id: 8537 }]
+, token_requests: [ChannelID {
+ id: 8537 }], data_outputs: [C
+hannelID { id: 8536 }], rank: 
+2, size: None, permute: [], tr
+anspose: false, id: 4319, meta
+: NodeMeta { context: Some(1),
+ placement_group: Some(30000),
+ out_shape: Some([Static(1), S
+tatic(2), Static(1), Static(2)
+, Static(32)]), merge_isolated
+_region: false, parallel_facto
+r: 1 }, tile_size: Some([Stati
+c(16), Static(16)]), evict_pri
+ority: Some(4), accum_rank: No
+ne, accum_fn: None, accum_redu
+ces_t_st_level: false, token_p
+romotes_t_st_level: true, self
+_loop_repeat: 1, storage_limit
+: None, retile: None, retile_t
+ile_dims: None, parallel_reord
+er: None } shape=[Static(1),St
+atic(2),Static(1),Static(2),St
+atic(32)]"];
+  41 [label="Broadcast { input: ChannelID {
+ id: 8530 }, outputs: [Channel
+ID { id: 8538 }, ChannelID { i
+d: 8539 }, ChannelID { id: 854
+0 }], id: 4285, meta: NodeMeta
+ { context: Some(2), placement
+_group: Some(31000), out_shape
+: Some([Static(1), Static(2), 
+Static(1), Static(2), Static(3
+2)]), merge_isolated_region: f
+alse, parallel_factor: 1 }, ti
+le_size: Some([Static(32), Sta
+tic(512)]) } shape=[Static(1),
+Static(2),Static(1),Static(2),
+Static(32)]"];
+  42 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8532 }], token_out
+puts: [ChannelID { id: 8542 }]
+, token_requests: [ChannelID {
+ id: 8542 }], data_outputs: [C
+hannelID { id: 8541 }], rank: 
+2, size: None, permute: [], tr
+anspose: false, id: 4320, meta
+: NodeMeta { context: Some(2),
+ placement_group: Some(32000),
+ out_shape: Some([Static(1), S
+tatic(2), Static(1), Static(2)
+, Static(32)]), merge_isolated
+_region: false, parallel_facto
+r: 1 }, tile_size: Some([Stati
+c(16), Static(16)]), evict_pri
+ority: Some(4), accum_rank: No
+ne, accum_fn: None, accum_redu
+ces_t_st_level: false, token_p
+romotes_t_st_level: true, self
+_loop_repeat: 1, storage_limit
+: None, retile: None, retile_t
+ile_dims: None, parallel_reord
+er: None } shape=[Static(1),St
+atic(2),Static(1),Static(2),St
+atic(32)]"];
+  43 [label="Map { inputs: [ChannelID { id:
+ 8503 }, ChannelID { id: 8533 
+}], output: ChannelID { id: 85
+43 }, func: TypelessFunction {
+ operations: [(Add(Variable(0,
+ Float), Variable(1, Float)), 
+[0])], n_inputs: 2, n_outputs:
+ 1 }, id: 4164, meta: NodeMeta
+ { context: Some(1), placement
+_group: Some(33000), out_shape
+: Some([Static(1), Static(2), 
+Static(1), Static(2), Static(3
+2)]), merge_isolated_region: f
+alse, parallel_factor: 1 }, ti
+le_size: Some([Static(16), Sta
+tic(16)]), st_from_input: None
+ } shape=[Static(1),Static(2),
+Static(1),Static(2),Static(32)
+]"];
+  44 [label="Map { inputs: [ChannelID { id:
+ 8534 }, ChannelID { id: 8535 
+}], output: ChannelID { id: 85
+44 }, func: TypelessFunction {
+ operations: [(Mul(Variable(0,
+ Float), Variable(1, Float)), 
+[0])], n_inputs: 2, n_outputs:
+ 1 }, id: 4165, meta: NodeMeta
+ { context: Some(1), placement
+_group: Some(34000), out_shape
+: Some([Static(1), Static(2), 
+Static(1), Static(2), Static(3
+2)]), merge_isolated_region: f
+alse, parallel_factor: 1 }, ti
+le_size: Some([Static(16), Sta
+tic(16)]), st_from_input: None
+ } shape=[Static(1),Static(2),
+Static(1),Static(2),Static(32)
+]"];
+  45 [label="Map { inputs: [ChannelID { id:
+ 8508 }, ChannelID { id: 8538 
+}], output: ChannelID { id: 85
+45 }, func: TypelessFunction {
+ operations: [(Add(Variable(0,
+ Float), Variable(1, Float)), 
+[0])], n_inputs: 2, n_outputs:
+ 1 }, id: 4183, meta: NodeMeta
+ { context: Some(2), placement
+_group: Some(35000), out_shape
+: Some([Static(1), Static(2), 
+Static(1), Static(2), Static(3
+2)]), merge_isolated_region: f
+alse, parallel_factor: 1 }, ti
+le_size: Some([Static(16), Sta
+tic(16)]), st_from_input: None
+ } shape=[Static(1),Static(2),
+Static(1),Static(2),Static(32)
+]"];
+  46 [label="Map { inputs: [ChannelID { id:
+ 8539 }, ChannelID { id: 8540 
+}], output: ChannelID { id: 85
+46 }, func: TypelessFunction {
+ operations: [(Mul(Variable(0,
+ Float), Variable(1, Float)), 
+[0])], n_inputs: 2, n_outputs:
+ 1 }, id: 4184, meta: NodeMeta
+ { context: Some(2), placement
+_group: Some(36000), out_shape
+: Some([Static(1), Static(2), 
+Static(1), Static(2), Static(3
+2)]), merge_isolated_region: f
+alse, parallel_factor: 1 }, ti
+le_size: Some([Static(16), Sta
+tic(16)]), st_from_input: None
+ } shape=[Static(1),Static(2),
+Static(1),Static(2),Static(32)
+]"];
+  47 [label="Map { inputs: [ChannelID { id:
+ 8536 }, ChannelID { id: 8544 
+}], output: ChannelID { id: 85
+47 }, func: TypelessFunction {
+ operations: [(Add(Variable(0,
+ Float), Variable(1, Float)), 
+[0])], n_inputs: 2, n_outputs:
+ 1 }, id: 4166, meta: NodeMeta
+ { context: Some(1), placement
+_group: Some(37000), out_shape
+: Some([Static(1), Static(2), 
+Static(1), Static(2), Static(3
+2)]), merge_isolated_region: f
+alse, parallel_factor: 1 }, ti
+le_size: Some([Static(16), Sta
+tic(16)]), st_from_input: None
+ } shape=[Static(1),Static(2),
+Static(1),Static(2),Static(32)
+]"];
+  48 [label="Map { inputs: [ChannelID { id:
+ 8541 }, ChannelID { id: 8546 
+}], output: ChannelID { id: 85
+48 }, func: TypelessFunction {
+ operations: [(Add(Variable(0,
+ Float), Variable(1, Float)), 
+[0])], n_inputs: 2, n_outputs:
+ 1 }, id: 4185, meta: NodeMeta
+ { context: Some(2), placement
+_group: Some(38000), out_shape
+: Some([Static(1), Static(2), 
+Static(1), Static(2), Static(3
+2)]), merge_isolated_region: f
+alse, parallel_factor: 1 }, ti
+le_size: Some([Static(16), Sta
+tic(16)]), st_from_input: None
+ } shape=[Static(1),Static(2),
+Static(1),Static(2),Static(32)
+]"];
+  49 [label="Map { inputs: [ChannelID { id:
+ 8547 }], output: ChannelID { 
+id: 8549 }, func: TypelessFunc
+tion { operations: [(Rsqrt(Var
+iable(0, Float)), [0])], n_inp
+uts: 1, n_outputs: 1 }, id: 41
+67, meta: NodeMeta { context: 
+Some(1), placement_group: Some
+(39000), out_shape: Some([Stat
+ic(1), Static(2), Static(1), S
+tatic(2), Static(32)]), merge_
+isolated_region: false, parall
+el_factor: 1 }, tile_size: Som
+e([Static(16), Static(16)]), s
+t_from_input: None } shape=[St
+atic(1),Static(2),Static(1),St
+atic(2),Static(32)]"];
+  50 [label="Map { inputs: [ChannelID { id:
+ 8548 }], output: ChannelID { 
+id: 8550 }, func: TypelessFunc
+tion { operations: [(Rsqrt(Var
+iable(0, Float)), [0])], n_inp
+uts: 1, n_outputs: 1 }, id: 41
+86, meta: NodeMeta { context: 
+Some(2), placement_group: Some
+(40000), out_shape: Some([Stat
+ic(1), Static(2), Static(1), S
+tatic(2), Static(32)]), merge_
+isolated_region: false, parall
+el_factor: 1 }, tile_size: Som
+e([Static(16), Static(16)]), s
+t_from_input: None } shape=[St
+atic(1),Static(2),Static(1),St
+atic(2),Static(32)]"];
+  51 [label="Map { inputs: [ChannelID { id:
+ 8543 }, ChannelID { id: 8549 
+}], output: ChannelID { id: 85
+51 }, func: TypelessFunction {
+ operations: [(Mul(Variable(0,
+ Float), Variable(1, Float)), 
+[0])], n_inputs: 2, n_outputs:
+ 1 }, id: 4168, meta: NodeMeta
+ { context: Some(1), placement
+_group: Some(41000), out_shape
+: Some([Static(1), Static(2), 
+Static(1), Static(2), Static(3
+2)]), merge_isolated_region: f
+alse, parallel_factor: 1 }, ti
+le_size: Some([Static(16), Sta
+tic(16)]), st_from_input: None
+ } shape=[Static(1),Static(2),
+Static(1),Static(2),Static(32)
+]"];
+  52 [label="Map { inputs: [ChannelID { id:
+ 8545 }, ChannelID { id: 8550 
+}], output: ChannelID { id: 85
+52 }, func: TypelessFunction {
+ operations: [(Mul(Variable(0,
+ Float), Variable(1, Float)), 
+[0])], n_inputs: 2, n_outputs:
+ 1 }, id: 4187, meta: NodeMeta
+ { context: Some(2), placement
+_group: Some(42000), out_shape
+: Some([Static(1), Static(2), 
+Static(1), Static(2), Static(3
+2)]), merge_isolated_region: f
+alse, parallel_factor: 1 }, ti
+le_size: Some([Static(16), Sta
+tic(16)]), st_from_input: None
+ } shape=[Static(1),Static(2),
+Static(1),Static(2),Static(32)
+]"];
+  53 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8551 }], token_out
+puts: [ChannelID { id: 8553 }]
+, token_requests: [ChannelID {
+ id: 8553 }], data_outputs: [C
+hannelID { id: 8554 }], rank: 
+4, size: None, permute: [], tr
+anspose: false, id: 4169, meta
+: NodeMeta { context: Some(1),
+ placement_group: Some(43000),
+ out_shape: Some([Static(1), S
+tatic(2), Static(1), Static(2)
+, Static(32)]), merge_isolated
+_region: false, parallel_facto
+r: 1 }, tile_size: Some([Stati
+c(16), Static(16)]), evict_pri
+ority: None, accum_rank: None,
+ accum_fn: None, accum_reduces
+_t_st_level: false, token_prom
+otes_t_st_level: false, self_l
+oop_repeat: 0, storage_limit: 
+None, retile: None, retile_til
+e_dims: None, parallel_reorder
+: None } shape=[Static(1),Stat
+ic(2),Static(1),Static(2),Stat
+ic(32)]"];
+  54 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8552 }], token_out
+puts: [ChannelID { id: 8555 }]
+, token_requests: [ChannelID {
+ id: 8555 }], data_outputs: [C
+hannelID { id: 8556 }], rank: 
+4, size: None, permute: [], tr
+anspose: false, id: 4188, meta
+: NodeMeta { context: Some(2),
+ placement_group: Some(44000),
+ out_shape: Some([Static(1), S
+tatic(2), Static(1), Static(2)
+, Static(32)]), merge_isolated
+_region: false, parallel_facto
+r: 1 }, tile_size: Some([Stati
+c(16), Static(16)]), evict_pri
+ority: None, accum_rank: None,
+ accum_fn: None, accum_reduces
+_t_st_level: false, token_prom
+otes_t_st_level: false, self_l
+oop_repeat: 0, storage_limit: 
+None, retile: None, retile_til
+e_dims: None, parallel_reorder
+: None } shape=[Static(1),Stat
+ic(2),Static(1),Static(2),Stat
+ic(32)]"];
+  55 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8554 }], token_out
+puts: [ChannelID { id: 8557 }]
+, token_requests: [ChannelID {
+ id: 8559 }], data_outputs: [C
+hannelID { id: 8558 }], rank: 
+3, size: None, permute: [], tr
+anspose: false, id: 4190, meta
+: NodeMeta { context: Some(1),
+ placement_group: Some(45000),
+ out_shape: Some([Static(1), S
+tatic(2), Static(1), Static(2)
+, Static(32)]), merge_isolated
+_region: false, parallel_facto
+r: 1 }, tile_size: Some([Stati
+c(16), Static(16)]), evict_pri
+ority: None, accum_rank: None,
+ accum_fn: None, accum_reduces
+_t_st_level: false, token_prom
+otes_t_st_level: true, self_lo
+op_repeat: 0, storage_limit: N
+one, retile: None, retile_tile
+_dims: None, parallel_reorder:
+ None } shape=[Static(1),Stati
+c(2),Static(1),Static(2),Stati
+c(32)]"];
+  56 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8556 }], token_out
+puts: [ChannelID { id: 8560 }]
+, token_requests: [ChannelID {
+ id: 8562 }], data_outputs: [C
+hannelID { id: 8561 }], rank: 
+4, size: None, permute: [], tr
+anspose: false, id: 4220, meta
+: NodeMeta { context: Some(2),
+ placement_group: Some(46000),
+ out_shape: Some([Static(1), S
+tatic(2), Static(1), Static(2)
+, Static(32)]), merge_isolated
+_region: false, parallel_facto
+r: 1 }, tile_size: Some([Stati
+c(16), Static(16)]), evict_pri
+ority: None, accum_rank: None,
+ accum_fn: None, accum_reduces
+_t_st_level: false, token_prom
+otes_t_st_level: true, self_lo
+op_repeat: 0, storage_limit: N
+one, retile: None, retile_tile
+_dims: None, parallel_reorder:
+ None } shape=[Static(1),Stati
+c(2),Static(1),Static(2),Stati
+c(32)]"];
+  57 [label="RepeatStatic { input: ChannelI
+D { id: 8557 }, output: Channe
+lID { id: 8559 }, count: 1, id
+: 4321, meta: NodeMeta { conte
+xt: Some(3), placement_group: 
+Some(47000), out_shape: Some([
+Static(1), Static(1), Static(2
+), Static(1), Static(2), Stati
+c(32)]), merge_isolated_region
+: false, parallel_factor: 1 },
+ tile_size: Some([Static(16), 
+Static(16)]) } shape=[Static(1
+),Static(1),Static(2),Static(1
+),Static(2),Static(32)]"];
+  58 [label="Broadcast { input: ChannelID {
+ id: 8558 }, outputs: [Channel
+ID { id: 8563 }, ChannelID { i
+d: 8564 }, ChannelID { id: 856
+5 }], id: 4286, meta: NodeMeta
+ { context: Some(3), placement
+_group: Some(48000), out_shape
+: Some([Static(1), Static(2), 
+Static(1), Static(2), Static(3
+2)]), merge_isolated_region: f
+alse, parallel_factor: 1 }, ti
+le_size: Some([Static(32), Sta
+tic(512)]) } shape=[Static(1),
+Static(2),Static(1),Static(2),
+Static(32)]"];
+  59 [label="RepeatStatic { input: ChannelI
+D { id: 8560 }, output: Channe
+lID { id: 8562 }, count: 1, id
+: 4322, meta: NodeMeta { conte
+xt: Some(4), placement_group: 
+Some(49000), out_shape: Some([
+Static(1), Static(1), Static(2
+), Static(1), Static(2), Stati
+c(32)]), merge_isolated_region
+: false, parallel_factor: 1 },
+ tile_size: Some([Static(16), 
+Static(16)]) } shape=[Static(1
+),Static(1),Static(2),Static(1
+),Static(2),Static(32)]"];
+  60 [label="Broadcast { input: ChannelID {
+ id: 8561 }, outputs: [Channel
+ID { id: 8566 }, ChannelID { i
+d: 8567 }], id: 4293, meta: No
+deMeta { context: Some(4), pla
+cement_group: Some(50000), out
+_shape: Some([Static(1), Stati
+c(2), Static(1), Static(2), St
+atic(32)]), merge_isolated_reg
+ion: false, parallel_factor: 1
+ }, tile_size: Some([Static(32
+), Static(512)]) } shape=[Stat
+ic(1),Static(2),Static(1),Stat
+ic(2),Static(32)]"];
+  61 [label="AddressReaderRef { input: Chan
+nelID { id: 8564 }, output: Ch
+annelID { id: 8568 }, id: 4195
+, meta: NodeMeta { context: So
+me(3), placement_group: Some(5
+1000), out_shape: Some([Static
+(1), Static(2), Static(1), Sta
+tic(1), Static(32), Static(32)
+]), merge_isolated_region: fal
+se, parallel_factor: 1 }, file
+_path_id: 42, tile_size: Some(
+[Static(16), Static(16)]), tra
+nsposed_read: true, tensor_sha
+pe_tiled: [Static(1), Static(1
+), Static(32), Static(32)], ou
+t_shape_tiled: [Static(1), Sta
+tic(1), Static(32), Static(32)
+], stride_tiled: [Static(1024)
+, Static(1024), Static(16), St
+atic(1)], dtype: FP32(0.0), tr
+igger_rank: 4, par_offset: 0 }
+ shape=[Static(1),Static(2),St
+atic(1),Static(1),Static(32),S
+tatic(32)]"];
+  62 [label="AddressReaderRef { input: Chan
+nelID { id: 8565 }, output: Ch
+annelID { id: 8569 }, id: 4199
+, meta: NodeMeta { context: So
+me(3), placement_group: Some(5
+2000), out_shape: Some([Static
+(1), Static(2), Static(1), Sta
+tic(1), Static(32), Static(32)
+]), merge_isolated_region: fal
+se, parallel_factor: 1 }, file
+_path_id: 45, tile_size: Some(
+[Static(16), Static(16)]), tra
+nsposed_read: true, tensor_sha
+pe_tiled: [Static(1), Static(1
+), Static(32), Static(32)], ou
+t_shape_tiled: [Static(1), Sta
+tic(1), Static(32), Static(32)
+], stride_tiled: [Static(1024)
+, Static(1024), Static(16), St
+atic(1)], dtype: FP32(0.0), tr
+igger_rank: 4, par_offset: 0 }
+ shape=[Static(1),Static(2),St
+atic(1),Static(1),Static(32),S
+tatic(32)]"];
+  63 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8563 }], token_out
+puts: [ChannelID { id: 8570 }]
+, token_requests: [ChannelID {
+ id: 8570 }], data_outputs: [C
+hannelID { id: 8571 }], rank: 
+4, size: None, permute: [], tr
+anspose: false, id: 4193, meta
+: NodeMeta { context: Some(3),
+ placement_group: Some(53000),
+ out_shape: Some([Static(1), S
+tatic(2), Static(1), Static(2)
+, Static(32)]), merge_isolated
+_region: false, parallel_facto
+r: 1 }, tile_size: Some([Stati
+c(16), Static(16)]), evict_pri
+ority: None, accum_rank: None,
+ accum_fn: None, accum_reduces
+_t_st_level: false, token_prom
+otes_t_st_level: false, self_l
+oop_repeat: 0, storage_limit: 
+None, retile: None, retile_til
+e_dims: None, parallel_reorder
+: None } shape=[Static(1),Stat
+ic(2),Static(1),Static(2),Stat
+ic(32)]"];
+  64 [label="RepeatRef { input: ChannelID {
+ id: 8494 }, count: ChannelID 
+{ id: 8566 }, output: ChannelI
+D { id: 8496 }, rank: 3, id: 4
+323, meta: NodeMeta { context:
+ Some(4), placement_group: Som
+e(54000), out_shape: Some([Sta
+tic(1), Static(1), Static(2), 
+Static(32), Static(32)]), merg
+e_isolated_region: false, para
+llel_factor: 1 }, tile_size: S
+ome([Static(16), Static(16)]) 
+} shape=[Static(1),Static(1),S
+tatic(2),Static(32),Static(32)
+]"];
+  65 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8567 }], token_out
+puts: [ChannelID { id: 8572 }]
+, token_requests: [ChannelID {
+ id: 8572 }], data_outputs: [C
+hannelID { id: 8573 }], rank: 
+3, size: None, permute: [], tr
+anspose: false, id: 4227, meta
+: NodeMeta { context: Some(4),
+ placement_group: Some(55000),
+ out_shape: Some([Static(1), S
+tatic(2), Static(1), Static(2)
+, Static(32)]), merge_isolated
+_region: false, parallel_facto
+r: 1 }, tile_size: Some([Stati
+c(16), Static(16)]), evict_pri
+ority: None, accum_rank: None,
+ accum_fn: None, accum_reduces
+_t_st_level: false, token_prom
+otes_t_st_level: false, self_l
+oop_repeat: 0, storage_limit: 
+None, retile: None, retile_til
+e_dims: None, parallel_reorder
+: None } shape=[Static(1),Stat
+ic(2),Static(1),Static(2),Stat
+ic(32)]"];
+  66 [label="Broadcast { input: ChannelID {
+ id: 8571 }, outputs: [Channel
+ID { id: 8574 }, ChannelID { i
+d: 8575 }], id: 4287, meta: No
+deMeta { context: Some(3), pla
+cement_group: Some(56000), out
+_shape: Some([Static(1), Stati
+c(2), Static(1), Static(2), St
+atic(32)]), merge_isolated_reg
+ion: false, parallel_factor: 1
+ }, tile_size: Some([Static(32
+), Static(512)]) } shape=[Stat
+ic(1),Static(2),Static(1),Stat
+ic(2),Static(32)]"];
+  67 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8495 }], token_out
+puts: [ChannelID { id: 8577 }]
+, token_requests: [ChannelID {
+ id: 8578 }], data_outputs: [C
+hannelID { id: 8579 }], rank: 
+1, size: None, permute: [], tr
+anspose: false, id: 4324, meta
+: NodeMeta { context: Some(4),
+ placement_group: Some(57000),
+ out_shape: None, merge_isolat
+ed_region: false, parallel_fac
+tor: 1 }, tile_size: Some([Sta
+tic(16), Static(16)]), evict_p
+riority: Some(3), accum_rank: 
+None, accum_fn: None, accum_re
+duces_t_st_level: false, token
+_promotes_t_st_level: false, s
+elf_loop_repeat: 0, storage_li
+mit: None, retile: None, retil
+e_tile_dims: None, parallel_re
+order: None }"];
+  68 [label="RepeatStatic { input: ChannelI
+D { id: 8577 }, output: Channe
+lID { id: 8578 }, count: 2, id
+: 4325, meta: NodeMeta { conte
+xt: Some(4), placement_group: 
+Some(57001), out_shape: None, 
+merge_isolated_region: false, 
+parallel_factor: 1 }, tile_siz
+e: Some([Static(16), Static(16
+)]) }"];
+  69 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8573 }], token_out
+puts: [ChannelID { id: 8580 }]
+, token_requests: [ChannelID {
+ id: 8581 }], data_outputs: [C
+hannelID { id: 8582 }], rank: 
+2, size: None, permute: [], tr
+anspose: false, id: 4326, meta
+: NodeMeta { context: Some(4),
+ placement_group: Some(57002),
+ out_shape: None, merge_isolat
+ed_region: false, parallel_fac
+tor: 1 }, tile_size: Some([Sta
+tic(16), Static(16)]), evict_p
+riority: Some(4), accum_rank: 
+None, accum_fn: None, accum_re
+duces_t_st_level: false, token
+_promotes_t_st_level: false, s
+elf_loop_repeat: 0, storage_li
+mit: None, retile: None, retil
+e_tile_dims: None, parallel_re
+order: None }"];
+  70 [label="RepeatStatic { input: ChannelI
+D { id: 8580 }, output: Channe
+lID { id: 8581 }, count: 32, i
+d: 4327, meta: NodeMeta { cont
+ext: Some(4), placement_group:
+ Some(57003), out_shape: None,
+ merge_isolated_region: false,
+ parallel_factor: 1 }, tile_si
+ze: Some([Static(16), Static(1
+6)]) }"];
+  71 [label="Map { inputs: [ChannelID { id:
+ 8579 }, ChannelID { id: 8582 
+}], output: ChannelID { id: 85
+83 }, func: TypelessFunction {
+ operations: [(MatmulT(Variabl
+e(0, Float), Variable(1, Float
+)), [0])], n_inputs: 2, n_outp
+uts: 1 }, id: 4229, meta: Node
+Meta { context: Some(4), place
+ment_group: Some(57004), out_s
+hape: Some([Static(1), Static(
+1), Static(1)]), merge_isolate
+d_region: false, parallel_fact
+or: 1 }, tile_size: Some([Stat
+ic(16), Static(16)]), st_from_
+input: None } shape=[Static(1)
+,Static(1),Static(1)]"];
+  72 [label="Accum { inputs: [ChannelID { i
+d: 8583 }], output: ChannelID 
+{ id: 8576 }, fold: TypelessFu
+nction { operations: [(Add(Var
+iable(0, Float), Variable(1, F
+loat)), [0])], n_inputs: 2, n_
+outputs: 1 }, rank: 1, init: F
+P32(0.0), id: 4328, meta: Node
+Meta { context: Some(4), place
+ment_group: Some(57005), out_s
+hape: Some([Static(1), Static(
+1), Static(1), Static(32), Sta
+tic(32)]), merge_isolated_regi
+on: false, parallel_factor: 1 
+}, tile_size: Some([Static(16)
+, Static(16)]) } shape=[Static
+(1),Static(1),Static(1),Static
+(32),Static(32)]"];
+  73 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8574 }], token_out
+puts: [ChannelID { id: 8585 }]
+, token_requests: [ChannelID {
+ id: 8586 }], data_outputs: [C
+hannelID { id: 8587 }], rank: 
+1, size: None, permute: [], tr
+anspose: false, id: 4329, meta
+: NodeMeta { context: Some(3),
+ placement_group: Some(58000),
+ out_shape: None, merge_isolat
+ed_region: false, parallel_fac
+tor: 1 }, tile_size: Some([Sta
+tic(16), Static(16)]), evict_p
+riority: Some(3), accum_rank: 
+None, accum_fn: None, accum_re
+duces_t_st_level: false, token
+_promotes_t_st_level: false, s
+elf_loop_repeat: 0, storage_li
+mit: None, retile: None, retil
+e_tile_dims: None, parallel_re
+order: None }"];
+  74 [label="RepeatStatic { input: ChannelI
+D { id: 8585 }, output: Channe
+lID { id: 8586 }, count: 32, i
+d: 4330, meta: NodeMeta { cont
+ext: Some(3), placement_group:
+ Some(58001), out_shape: None,
+ merge_isolated_region: false,
+ parallel_factor: 1 }, tile_si
+ze: Some([Static(16), Static(1
+6)]) }"];
+  75 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8568 }], token_out
+puts: [ChannelID { id: 8588 }]
+, token_requests: [ChannelID {
+ id: 8589 }], data_outputs: [C
+hannelID { id: 8590 }], rank: 
+2, size: None, permute: [], tr
+anspose: false, id: 4331, meta
+: NodeMeta { context: Some(3),
+ placement_group: Some(58002),
+ out_shape: None, merge_isolat
+ed_region: false, parallel_fac
+tor: 1 }, tile_size: Some([Sta
+tic(16), Static(16)]), evict_p
+riority: Some(4), accum_rank: 
+None, accum_fn: None, accum_re
+duces_t_st_level: false, token
+_promotes_t_st_level: false, s
+elf_loop_repeat: 0, storage_li
+mit: None, retile: None, retil
+e_tile_dims: None, parallel_re
+order: None }"];
+  76 [label="RepeatStatic { input: ChannelI
+D { id: 8588 }, output: Channe
+lID { id: 8589 }, count: 2, id
+: 4332, meta: NodeMeta { conte
+xt: Some(3), placement_group: 
+Some(58003), out_shape: None, 
+merge_isolated_region: false, 
+parallel_factor: 1 }, tile_siz
+e: Some([Static(16), Static(16
+)]) }"];
+  77 [label="Map { inputs: [ChannelID { id:
+ 8587 }, ChannelID { id: 8590 
+}], output: ChannelID { id: 85
+91 }, func: TypelessFunction {
+ operations: [(MatmulT(Variabl
+e(0, Float), Variable(1, Float
+)), [0])], n_inputs: 2, n_outp
+uts: 1 }, id: 4196, meta: Node
+Meta { context: Some(3), place
+ment_group: Some(58004), out_s
+hape: Some([Static(1), Static(
+2), Static(1)]), merge_isolate
+d_region: false, parallel_fact
+or: 1 }, tile_size: Some([Stat
+ic(16), Static(16)]), st_from_
+input: None } shape=[Static(1)
+,Static(2),Static(1)]"];
+  78 [label="Accum { inputs: [ChannelID { i
+d: 8591 }], output: ChannelID 
+{ id: 8584 }, fold: TypelessFu
+nction { operations: [(Add(Var
+iable(0, Float), Variable(1, F
+loat)), [0])], n_inputs: 2, n_
+outputs: 1 }, rank: 1, init: F
+P32(0.0), id: 4333, meta: Node
+Meta { context: Some(3), place
+ment_group: Some(58005), out_s
+hape: Some([Static(1), Static(
+2), Static(1), Static(2), Stat
+ic(32)]), merge_isolated_regio
+n: false, parallel_factor: 1 }
+, tile_size: Some([Static(16),
+ Static(16)]) } shape=[Static(
+1),Static(2),Static(1),Static(
+2),Static(32)]"];
+  79 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8575 }], token_out
+puts: [ChannelID { id: 8593 }]
+, token_requests: [ChannelID {
+ id: 8594 }], data_outputs: [C
+hannelID { id: 8595 }], rank: 
+1, size: None, permute: [], tr
+anspose: false, id: 4334, meta
+: NodeMeta { context: Some(3),
+ placement_group: Some(59000),
+ out_shape: None, merge_isolat
+ed_region: false, parallel_fac
+tor: 1 }, tile_size: Some([Sta
+tic(16), Static(16)]), evict_p
+riority: Some(3), accum_rank: 
+None, accum_fn: None, accum_re
+duces_t_st_level: false, token
+_promotes_t_st_level: false, s
+elf_loop_repeat: 0, storage_li
+mit: None, retile: None, retil
+e_tile_dims: None, parallel_re
+order: None }"];
+  80 [label="RepeatStatic { input: ChannelI
+D { id: 8593 }, output: Channe
+lID { id: 8594 }, count: 32, i
+d: 4335, meta: NodeMeta { cont
+ext: Some(3), placement_group:
+ Some(59001), out_shape: None,
+ merge_isolated_region: false,
+ parallel_factor: 1 }, tile_si
+ze: Some([Static(16), Static(1
+6)]) }"];
+  81 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8569 }], token_out
+puts: [ChannelID { id: 8596 }]
+, token_requests: [ChannelID {
+ id: 8597 }], data_outputs: [C
+hannelID { id: 8598 }], rank: 
+2, size: None, permute: [], tr
+anspose: false, id: 4336, meta
+: NodeMeta { context: Some(3),
+ placement_group: Some(59002),
+ out_shape: None, merge_isolat
+ed_region: false, parallel_fac
+tor: 1 }, tile_size: Some([Sta
+tic(16), Static(16)]), evict_p
+riority: Some(4), accum_rank: 
+None, accum_fn: None, accum_re
+duces_t_st_level: false, token
+_promotes_t_st_level: false, s
+elf_loop_repeat: 0, storage_li
+mit: None, retile: None, retil
+e_tile_dims: None, parallel_re
+order: None }"];
+  82 [label="RepeatStatic { input: ChannelI
+D { id: 8596 }, output: Channe
+lID { id: 8597 }, count: 2, id
+: 4337, meta: NodeMeta { conte
+xt: Some(3), placement_group: 
+Some(59003), out_shape: None, 
+merge_isolated_region: false, 
+parallel_factor: 1 }, tile_siz
+e: Some([Static(16), Static(16
+)]) }"];
+  83 [label="Map { inputs: [ChannelID { id:
+ 8595 }, ChannelID { id: 8598 
+}], output: ChannelID { id: 85
+99 }, func: TypelessFunction {
+ operations: [(MatmulT(Variabl
+e(0, Float), Variable(1, Float
+)), [0])], n_inputs: 2, n_outp
+uts: 1 }, id: 4200, meta: Node
+Meta { context: Some(3), place
+ment_group: Some(59004), out_s
+hape: Some([Static(1), Static(
+2), Static(1)]), merge_isolate
+d_region: false, parallel_fact
+or: 1 }, tile_size: Some([Stat
+ic(16), Static(16)]), st_from_
+input: None } shape=[Static(1)
+,Static(2),Static(1)]"];
+  84 [label="Accum { inputs: [ChannelID { i
+d: 8599 }], output: ChannelID 
+{ id: 8592 }, fold: TypelessFu
+nction { operations: [(Add(Var
+iable(0, Float), Variable(1, F
+loat)), [0])], n_inputs: 2, n_
+outputs: 1 }, rank: 1, init: F
+P32(0.0), id: 4338, meta: Node
+Meta { context: Some(3), place
+ment_group: Some(59005), out_s
+hape: Some([Static(1), Static(
+2), Static(1), Static(2), Stat
+ic(32)]), merge_isolated_regio
+n: false, parallel_factor: 1 }
+, tile_size: Some([Static(16),
+ Static(16)]) } shape=[Static(
+1),Static(2),Static(1),Static(
+2),Static(32)]"];
+  85 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8576 }], token_out
+puts: [ChannelID { id: 8601 }]
+, token_requests: [ChannelID {
+ id: 8601 }], data_outputs: [C
+hannelID { id: 8600 }], rank: 
+2, size: None, permute: [], tr
+anspose: false, id: 4339, meta
+: NodeMeta { context: Some(4),
+ placement_group: Some(60000),
+ out_shape: Some([Static(1), S
+tatic(1), Static(2)]), merge_i
+solated_region: false, paralle
+l_factor: 1 }, tile_size: Some
+([Static(256), Static(16)]), e
+vict_priority: Some(4), accum_
+rank: Some(4), accum_fn: None,
+ accum_reduces_t_st_level: tru
+e, token_promotes_t_st_level: 
+false, self_loop_repeat: 0, st
+orage_limit: Some(10), retile:
+ None, retile_tile_dims: None,
+ parallel_reorder: None } shap
+e=[Static(1),Static(1),Static(
+2)]"];
+  86 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8584 }], token_out
+puts: [ChannelID { id: 8603 }]
+, token_requests: [ChannelID {
+ id: 8603 }], data_outputs: [C
+hannelID { id: 8602 }], rank: 
+2, size: None, permute: [], tr
+anspose: false, id: 4340, meta
+: NodeMeta { context: Some(3),
+ placement_group: Some(61000),
+ out_shape: Some([Static(1), S
+tatic(2), Static(1)]), merge_i
+solated_region: false, paralle
+l_factor: 1 }, tile_size: Some
+([Static(256), Static(16)]), e
+vict_priority: Some(4), accum_
+rank: Some(4), accum_fn: None,
+ accum_reduces_t_st_level: tru
+e, token_promotes_t_st_level: 
+false, self_loop_repeat: 0, st
+orage_limit: Some(10), retile:
+ None, retile_tile_dims: None,
+ parallel_reorder: None } shap
+e=[Static(1),Static(2),Static(
+1)]"];
+  87 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8592 }], token_out
+puts: [ChannelID { id: 8605 }]
+, token_requests: [ChannelID {
+ id: 8605 }], data_outputs: [C
+hannelID { id: 8604 }], rank: 
+2, size: None, permute: [], tr
+anspose: false, id: 4341, meta
+: NodeMeta { context: Some(3),
+ placement_group: Some(62000),
+ out_shape: Some([Static(1), S
+tatic(2), Static(1)]), merge_i
+solated_region: false, paralle
+l_factor: 1 }, tile_size: Some
+([Static(256), Static(16)]), e
+vict_priority: Some(4), accum_
+rank: Some(4), accum_fn: None,
+ accum_reduces_t_st_level: tru
+e, token_promotes_t_st_level: 
+false, self_loop_repeat: 0, st
+orage_limit: Some(10), retile:
+ None, retile_tile_dims: None,
+ parallel_reorder: None } shap
+e=[Static(1),Static(2),Static(
+1)]"];
+  88 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8600 }], token_out
+puts: [ChannelID { id: 8606 }]
+, token_requests: [ChannelID {
+ id: 8608 }], data_outputs: [C
+hannelID { id: 8607 }], rank: 
+4, size: None, permute: [], tr
+anspose: false, id: 4231, meta
+: NodeMeta { context: Some(4),
+ placement_group: Some(63000),
+ out_shape: Some([Static(1), S
+tatic(1), Static(2), Static(32
+), Static(2)]), merge_isolated
+_region: false, parallel_facto
+r: 1 }, tile_size: Some([Stati
+c(16), Static(16)]), evict_pri
+ority: None, accum_rank: None,
+ accum_fn: None, accum_reduces
+_t_st_level: false, token_prom
+otes_t_st_level: true, self_lo
+op_repeat: 0, storage_limit: N
+one, retile: None, retile_tile
+_dims: None, parallel_reorder:
+ None } shape=[Static(1),Stati
+c(1),Static(2),Static(32),Stat
+ic(2)]"];
+  89 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8602 }], token_out
+puts: [ChannelID { id: 8609 }]
+, token_requests: [ChannelID {
+ id: 8609 }], data_outputs: [C
+hannelID { id: 8610 }], rank: 
+4, size: None, permute: [], tr
+anspose: false, id: 4198, meta
+: NodeMeta { context: Some(3),
+ placement_group: Some(64000),
+ out_shape: Some([Static(1), S
+tatic(2), Static(1), Static(2)
+, Static(32)]), merge_isolated
+_region: false, parallel_facto
+r: 1 }, tile_size: Some([Stati
+c(16), Static(16)]), evict_pri
+ority: None, accum_rank: None,
+ accum_fn: None, accum_reduces
+_t_st_level: false, token_prom
+otes_t_st_level: false, self_l
+oop_repeat: 0, storage_limit: 
+None, retile: None, retile_til
+e_dims: None, parallel_reorder
+: None } shape=[Static(1),Stat
+ic(2),Static(1),Static(2),Stat
+ic(32)]"];
+  90 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8604 }], token_out
+puts: [ChannelID { id: 8611 }]
+, token_requests: [ChannelID {
+ id: 8613 }], data_outputs: [C
+hannelID { id: 8612 }], rank: 
+4, size: None, permute: [], tr
+anspose: false, id: 4202, meta
+: NodeMeta { context: Some(3),
+ placement_group: Some(65000),
+ out_shape: Some([Static(1), S
+tatic(2), Static(1), Static(2)
+, Static(32)]), merge_isolated
+_region: false, parallel_facto
+r: 1 }, tile_size: Some([Stati
+c(16), Static(16)]), evict_pri
+ority: None, accum_rank: None,
+ accum_fn: None, accum_reduces
+_t_st_level: false, token_prom
+otes_t_st_level: true, self_lo
+op_repeat: 0, storage_limit: N
+one, retile: None, retile_tile
+_dims: None, parallel_reorder:
+ None } shape=[Static(1),Stati
+c(2),Static(1),Static(2),Stati
+c(32)]"];
+  91 [label="Broadcast { input: ChannelID {
+ id: 8610 }, outputs: [Channel
+ID { id: 8614 }, ChannelID { i
+d: 8615 }], id: 4288, meta: No
+deMeta { context: Some(5), pla
+cement_group: Some(66000), out
+_shape: Some([Static(1), Stati
+c(2), Static(1), Static(2), St
+atic(32)]), merge_isolated_reg
+ion: false, parallel_factor: 1
+ }, tile_size: Some([Static(32
+), Static(512)]) } shape=[Stat
+ic(1),Static(2),Static(1),Stat
+ic(2),Static(32)]"];
+  92 [label="Broadcast { input: ChannelID {
+ id: 8612 }, outputs: [Channel
+ID { id: 8616 }, ChannelID { i
+d: 8617 }], id: 4289, meta: No
+deMeta { context: Some(5), pla
+cement_group: Some(67000), out
+_shape: Some([Static(1), Stati
+c(2), Static(1), Static(2), St
+atic(32)]), merge_isolated_reg
+ion: false, parallel_factor: 1
+ }, tile_size: Some([Static(32
+), Static(512)]) } shape=[Stat
+ic(1),Static(2),Static(1),Stat
+ic(2),Static(32)]"];
+  93 [label="RepeatRef { input: ChannelID {
+ id: 8611 }, count: ChannelID 
+{ id: 8614 }, output: ChannelI
+D { id: 8613 }, rank: 3, id: 4
+342, meta: NodeMeta { context:
+ Some(5), placement_group: Som
+e(68000), out_shape: Some([Sta
+tic(1), Static(2), Static(2), 
+Static(32)]), merge_isolated_r
+egion: false, parallel_factor:
+ 1 }, tile_size: Some([Static(
+16), Static(16)]) } shape=[Sta
+tic(1),Static(2),Static(2),Sta
+tic(32)]"];
+  94 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8615 }], token_out
+puts: [ChannelID { id: 8618 }]
+, token_requests: [ChannelID {
+ id: 8620 }], data_outputs: [C
+hannelID { id: 8619 }], rank: 
+3, size: None, permute: [], tr
+anspose: false, id: 4206, meta
+: NodeMeta { context: Some(5),
+ placement_group: Some(69000),
+ out_shape: Some([Static(1), S
+tatic(2), Static(1), Static(2)
+, Static(32)]), merge_isolated
+_region: false, parallel_facto
+r: 1 }, tile_size: Some([Stati
+c(16), Static(16)]), evict_pri
+ority: None, accum_rank: None,
+ accum_fn: None, accum_reduces
+_t_st_level: false, token_prom
+otes_t_st_level: true, self_lo
+op_repeat: 0, storage_limit: N
+one, retile: None, retile_tile
+_dims: None, parallel_reorder:
+ None } shape=[Static(1),Stati
+c(2),Static(1),Static(2),Stati
+c(32)]"];
+  95 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8617 }], token_out
+puts: [ChannelID { id: 8621 }]
+, token_requests: [ChannelID {
+ id: 8621 }], data_outputs: [C
+hannelID { id: 8622 }], rank: 
+3, size: None, permute: [], tr
+anspose: false, id: 4209, meta
+: NodeMeta { context: Some(5),
+ placement_group: Some(70000),
+ out_shape: Some([Static(1), S
+tatic(2), Static(1), Static(2)
+, Static(32)]), merge_isolated
+_region: false, parallel_facto
+r: 1 }, tile_size: Some([Stati
+c(16), Static(16)]), evict_pri
+ority: None, accum_rank: None,
+ accum_fn: None, accum_reduces
+_t_st_level: false, token_prom
+otes_t_st_level: false, self_l
+oop_repeat: 0, storage_limit: 
+None, retile: None, retile_til
+e_dims: None, parallel_reorder
+: None } shape=[Static(1),Stat
+ic(2),Static(1),Static(2),Stat
+ic(32)]"];
+  96 [label="RepeatRef { input: ChannelID {
+ id: 8618 }, count: ChannelID 
+{ id: 8616 }, output: ChannelI
+D { id: 8620 }, rank: 3, id: 4
+343, meta: NodeMeta { context:
+ Some(5), placement_group: Som
+e(71000), out_shape: Some([Sta
+tic(1), Static(2), Static(2), 
+Static(2), Static(32)]), merge
+_isolated_region: false, paral
+lel_factor: 1 }, tile_size: So
+me([Static(16), Static(16)]) }
+ shape=[Static(1),Static(2),St
+atic(2),Static(2),Static(32)]"];
+  97 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8619 }], token_out
+puts: [ChannelID { id: 8624 }]
+, token_requests: [ChannelID {
+ id: 8625 }], data_outputs: [C
+hannelID { id: 8626 }], rank: 
+1, size: None, permute: [], tr
+anspose: false, id: 4344, meta
+: NodeMeta { context: Some(5),
+ placement_group: Some(72000),
+ out_shape: None, merge_isolat
+ed_region: false, parallel_fac
+tor: 1 }, tile_size: Some([Sta
+tic(16), Static(16)]), evict_p
+riority: Some(3), accum_rank: 
+None, accum_fn: None, accum_re
+duces_t_st_level: false, token
+_promotes_t_st_level: false, s
+elf_loop_repeat: 0, storage_li
+mit: None, retile: None, retil
+e_tile_dims: None, parallel_re
+order: None }"];
+  98 [label="RepeatStatic { input: ChannelI
+D { id: 8624 }, output: Channe
+lID { id: 8625 }, count: 2, id
+: 4345, meta: NodeMeta { conte
+xt: Some(5), placement_group: 
+Some(72001), out_shape: None, 
+merge_isolated_region: false, 
+parallel_factor: 1 }, tile_siz
+e: Some([Static(16), Static(16
+)]) }"];
+  99 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8622 }], token_out
+puts: [ChannelID { id: 8627 }]
+, token_requests: [ChannelID {
+ id: 8628 }], data_outputs: [C
+hannelID { id: 8629 }], rank: 
+2, size: None, permute: [], tr
+anspose: false, id: 4346, meta
+: NodeMeta { context: Some(5),
+ placement_group: Some(72002),
+ out_shape: None, merge_isolat
+ed_region: false, parallel_fac
+tor: 1 }, tile_size: Some([Sta
+tic(16), Static(16)]), evict_p
+riority: Some(4), accum_rank: 
+None, accum_fn: None, accum_re
+duces_t_st_level: false, token
+_promotes_t_st_level: false, s
+elf_loop_repeat: 0, storage_li
+mit: None, retile: None, retil
+e_tile_dims: None, parallel_re
+order: None }"];
+  100 [label="RepeatStatic { input: ChannelI
+D { id: 8627 }, output: Channe
+lID { id: 8628 }, count: 2, id
+: 4347, meta: NodeMeta { conte
+xt: Some(5), placement_group: 
+Some(72003), out_shape: None, 
+merge_isolated_region: false, 
+parallel_factor: 1 }, tile_siz
+e: Some([Static(16), Static(16
+)]) }"];
+  101 [label="Map { inputs: [ChannelID { id:
+ 8626 }, ChannelID { id: 8629 
+}], output: ChannelID { id: 86
+30 }, func: TypelessFunction {
+ operations: [(MatmulT(Variabl
+e(0, Float), Variable(1, Float
+)), [0])], n_inputs: 2, n_outp
+uts: 1 }, id: 4211, meta: Node
+Meta { context: Some(5), place
+ment_group: Some(72004), out_s
+hape: Some([Static(1), Static(
+2), Static(1)]), merge_isolate
+d_region: false, parallel_fact
+or: 1 }, tile_size: Some([Stat
+ic(16), Static(16)]), st_from_
+input: None } shape=[Static(1)
+,Static(2),Static(1)]"];
+  102 [label="Accum { inputs: [ChannelID { i
+d: 8630 }], output: ChannelID 
+{ id: 8623 }, fold: TypelessFu
+nction { operations: [(Add(Var
+iable(0, Float), Variable(1, F
+loat)), [0])], n_inputs: 2, n_
+outputs: 1 }, rank: 1, init: F
+P32(0.0), id: 4348, meta: Node
+Meta { context: Some(5), place
+ment_group: Some(72005), out_s
+hape: Some([Static(1), Static(
+2), Static(1), Static(2), Stat
+ic(32)]), merge_isolated_regio
+n: false, parallel_factor: 1 }
+, tile_size: Some([Static(16),
+ Static(16)]) } shape=[Static(
+1),Static(2),Static(1),Static(
+2),Static(32)]"];
+  103 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8623 }], token_out
+puts: [ChannelID { id: 8632 }]
+, token_requests: [ChannelID {
+ id: 8632 }], data_outputs: [C
+hannelID { id: 8631 }], rank: 
+2, size: None, permute: [], tr
+anspose: false, id: 4349, meta
+: NodeMeta { context: Some(5),
+ placement_group: Some(73000),
+ out_shape: Some([Static(1), S
+tatic(2), Static(2)]), merge_i
+solated_region: false, paralle
+l_factor: 1 }, tile_size: Some
+([Static(256), Static(16)]), e
+vict_priority: Some(4), accum_
+rank: Some(4), accum_fn: None,
+ accum_reduces_t_st_level: tru
+e, token_promotes_t_st_level: 
+false, self_loop_repeat: 0, st
+orage_limit: Some(10), retile:
+ None, retile_tile_dims: None,
+ parallel_reorder: None } shap
+e=[Static(1),Static(2),Static(
+2)]"];
+  104 [label="Broadcast { input: ChannelID {
+ id: 8631 }, outputs: [Channel
+ID { id: 8756 }, ChannelID { i
+d: 8757 }, ChannelID { id: 875
+8 }], id: 4213, meta: NodeMeta
+ { context: Some(5), placement
+_group: None, out_shape: None,
+ merge_isolated_region: false,
+ parallel_factor: 1 }, tile_si
+ze: Some([Static(16), Static(1
+6)]) }"];
+  105 [label="Map { inputs: [ChannelID { id:
+ 8756 }], output: ChannelID { 
+id: 8759 }, func: TypelessFunc
+tion { operations: [(Add(Const
+ant(Float(1.0)), Variable(0, F
+loat)), [0])], n_inputs: 1, n_
+outputs: 1 }, id: 4403, meta: 
+NodeMeta { context: Some(5), p
+lacement_group: None, out_shap
+e: None, merge_isolated_region
+: false, parallel_factor: 1 },
+ tile_size: None, st_from_inpu
+t: None }"];
+  106 [label="Map { inputs: [ChannelID { id:
+ 8757 }, ChannelID { id: 8758 
+}], output: ChannelID { id: 87
+60 }, func: TypelessFunction {
+ operations: [(Mul(Variable(0,
+ Float), Variable(1, Float)), 
+[0])], n_inputs: 2, n_outputs:
+ 1 }, id: 4404, meta: NodeMeta
+ { context: Some(5), placement
+_group: None, out_shape: None,
+ merge_isolated_region: false,
+ parallel_factor: 1 }, tile_si
+ze: None, st_from_input: None 
+}"];
+  107 [label="Map { inputs: [ChannelID { id:
+ 8760 }], output: ChannelID { 
+id: 8761 }, func: TypelessFunc
+tion { operations: [(Div(Varia
+ble(0, Float), Constant(Float(
+2.0))), [0])], n_inputs: 1, n_
+outputs: 1 }, id: 4405, meta: 
+NodeMeta { context: Some(5), p
+lacement_group: None, out_shap
+e: None, merge_isolated_region
+: false, parallel_factor: 1 },
+ tile_size: None, st_from_inpu
+t: None }"];
+  108 [label="Map { inputs: [ChannelID { id:
+ 8759 }, ChannelID { id: 8761 
+}], output: ChannelID { id: 86
+33 }, func: TypelessFunction {
+ operations: [(Add(Variable(0,
+ Float), Variable(1, Float)), 
+[0])], n_inputs: 2, n_outputs:
+ 1 }, id: 4406, meta: NodeMeta
+ { context: Some(5), placement
+_group: None, out_shape: None,
+ merge_isolated_region: false,
+ parallel_factor: 1 }, tile_si
+ze: None, st_from_input: None 
+}"];
+  109 [label="Broadcast { input: ChannelID {
+ id: 8633 }, outputs: [Channel
+ID { id: 8634 }, ChannelID { i
+d: 8635 }], id: 4290, meta: No
+deMeta { context: Some(6), pla
+cement_group: Some(75000), out
+_shape: Some([Static(1), Stati
+c(2), Static(2), Static(2), St
+atic(2)]), merge_isolated_regi
+on: false, parallel_factor: 1 
+}, tile_size: Some([Static(32)
+, Static(32)]) } shape=[Static
+(1),Static(2),Static(2),Static
+(2),Static(2)]"];
+  110 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8634 }], token_out
+puts: [ChannelID { id: 8637 }]
+, token_requests: [ChannelID {
+ id: 8637 }], data_outputs: [C
+hannelID { id: 8636 }], rank: 
+2, size: None, permute: [], tr
+anspose: false, id: 4350, meta
+: NodeMeta { context: Some(6),
+ placement_group: Some(76000),
+ out_shape: Some([Static(1), S
+tatic(2)]), merge_isolated_reg
+ion: false, parallel_factor: 1
+ }, tile_size: Some([Static(25
+6), Static(16)]), evict_priori
+ty: Some(4), accum_rank: Some(
+4), accum_fn: None, accum_redu
+ces_t_st_level: true, token_pr
+omotes_t_st_level: false, self
+_loop_repeat: 0, storage_limit
+: Some(10), retile: None, reti
+le_tile_dims: None, parallel_r
+eorder: None } shape=[Static(1
+),Static(2)]"];
+  111 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8635 }], token_out
+puts: [ChannelID { id: 8638 }]
+, token_requests: [ChannelID {
+ id: 8638 }], data_outputs: [C
+hannelID { id: 8639 }], rank: 
+3, size: None, permute: [], tr
+anspose: false, id: 4216, meta
+: NodeMeta { context: Some(6),
+ placement_group: Some(77000),
+ out_shape: Some([Static(1), S
+tatic(2), Static(2), Static(2)
+, Static(2)]), merge_isolated_
+region: false, parallel_factor
+: 1 }, tile_size: Some([Static
+(16), Static(16)]), evict_prio
+rity: None, accum_rank: None, 
+accum_fn: None, accum_reduces_
+t_st_level: false, token_promo
+tes_t_st_level: false, self_lo
+op_repeat: 0, storage_limit: N
+one, retile: None, retile_tile
+_dims: None, parallel_reorder:
+ None } shape=[Static(1),Stati
+c(2),Static(2),Static(2),Stati
+c(2)]"];
+  112 [label="Accum { inputs: [ChannelID { i
+d: 8636 }], output: ChannelID 
+{ id: 8641 }, fold: TypelessFu
+nction { operations: [(Add(Var
+iable(0, Float), Variable(1, F
+loat)), [0])], n_inputs: 2, n_
+outputs: 1 }, rank: 1, init: F
+P32(0.0), id: 4351, meta: Node
+Meta { context: Some(6), place
+ment_group: Some(78000), out_s
+hape: None, merge_isolated_reg
+ion: false, parallel_factor: 1
+ }, tile_size: Some([Static(16
+), Static(16)]) }"];
+  113 [label="RepeatStatic { input: ChannelI
+D { id: 8641 }, output: Channe
+lID { id: 8642 }, count: 2, id
+: 4352, meta: NodeMeta { conte
+xt: Some(6), placement_group: 
+Some(78001), out_shape: None, 
+merge_isolated_region: false, 
+parallel_factor: 1 }, tile_siz
+e: Some([Static(16), Static(16
+)]) }"];
+  114 [label="Map { inputs: [ChannelID { id:
+ 8642 }], output: ChannelID { 
+id: 8640 }, func: TypelessFunc
+tion { operations: [(RowWiseSu
+m(Variable(0, Float)), [0])], 
+n_inputs: 1, n_outputs: 1 }, i
+d: 4353, meta: NodeMeta { cont
+ext: Some(6), placement_group:
+ Some(78002), out_shape: Some(
+[Static(1), Static(2), Static(
+2), Static(2)]), merge_isolate
+d_region: false, parallel_fact
+or: 1 }, tile_size: Some([Stat
+ic(16), Static(16)]), st_from_
+input: None } shape=[Static(1)
+,Static(2),Static(2),Static(2)
+]"];
+  115 [label="Broadcast { input: ChannelID {
+ id: 8639 }, outputs: [Channel
+ID { id: 8643 }, ChannelID { i
+d: 8644 }], id: 4291, meta: No
+deMeta { context: Some(6), pla
+cement_group: Some(79000), out
+_shape: Some([Static(1), Stati
+c(2), Static(2), Static(2), St
+atic(2)]), merge_isolated_regi
+on: false, parallel_factor: 1 
+}, tile_size: Some([Static(32)
+, Static(32)]) } shape=[Static
+(1),Static(2),Static(2),Static
+(2),Static(2)]"];
+  116 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8640 }], token_out
+puts: [ChannelID { id: 8646 }]
+, token_requests: [ChannelID {
+ id: 8647 }], data_outputs: [C
+hannelID { id: 8645 }], rank: 
+2, size: None, permute: [], tr
+anspose: false, id: 4354, meta
+: NodeMeta { context: Some(6),
+ placement_group: Some(80000),
+ out_shape: None, merge_isolat
+ed_region: false, parallel_fac
+tor: 1 }, tile_size: Some([Sta
+tic(16), Static(16)]), evict_p
+riority: Some(4), accum_rank: 
+None, accum_fn: None, accum_re
+duces_t_st_level: false, token
+_promotes_t_st_level: false, s
+elf_loop_repeat: 0, storage_li
+mit: None, retile: None, retil
+e_tile_dims: None, parallel_re
+order: None }"];
+  117 [label="RepeatRef { input: ChannelID {
+ id: 8646 }, count: ChannelID 
+{ id: 8643 }, output: ChannelI
+D { id: 8647 }, rank: 2, id: 4
+355, meta: NodeMeta { context:
+ Some(6), placement_group: Som
+e(80001), out_shape: Some([Sta
+tic(1), Static(2), Static(2), 
+Static(2), Static(2)]), merge_
+isolated_region: false, parall
+el_factor: 1 }, tile_size: Som
+e([Static(16), Static(16)]) } 
+shape=[Static(1),Static(2),Sta
+tic(2),Static(2),Static(2)]"];
+  118 [label="Map { inputs: [ChannelID { id:
+ 8644 }, ChannelID { id: 8645 
+}], output: ChannelID { id: 86
+48 }, func: TypelessFunction {
+ operations: [(Div(Variable(0,
+ Float), Variable(1, Float)), 
+[0])], n_inputs: 2, n_outputs:
+ 1 }, id: 4219, meta: NodeMeta
+ { context: Some(6), placement
+_group: Some(81000), out_shape
+: Some([Static(1), Static(2), 
+Static(2), Static(2), Static(2
+)]), merge_isolated_region: fa
+lse, parallel_factor: 1 }, til
+e_size: Some([Static(16), Stat
+ic(16)]), st_from_input: None 
+} shape=[Static(1),Static(2),S
+tatic(2),Static(2),Static(2)]"];
+  119 [label="Broadcast { input: ChannelID {
+ id: 8648 }, outputs: [Channel
+ID { id: 8649 }, ChannelID { i
+d: 8650 }], id: 4292, meta: No
+deMeta { context: Some(6), pla
+cement_group: Some(82000), out
+_shape: Some([Static(1), Stati
+c(2), Static(2), Static(2), St
+atic(2)]), merge_isolated_regi
+on: false, parallel_factor: 1 
+}, tile_size: Some([Static(32)
+, Static(32)]) } shape=[Static
+(1),Static(2),Static(2),Static
+(2),Static(2)]"];
+  120 [label="RepeatRef { input: ChannelID {
+ id: 8606 }, count: ChannelID 
+{ id: 8649 }, output: ChannelI
+D { id: 8608 }, rank: 3, id: 4
+356, meta: NodeMeta { context:
+ Some(7), placement_group: Som
+e(83000), out_shape: Some([Sta
+tic(1), Static(2), Static(32),
+ Static(2)]), merge_isolated_r
+egion: false, parallel_factor:
+ 1 }, tile_size: Some([Static(
+16), Static(16)]) } shape=[Sta
+tic(1),Static(2),Static(32),St
+atic(2)]"];
+  121 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8650 }], token_out
+puts: [ChannelID { id: 8651 }]
+, token_requests: [ChannelID {
+ id: 8653 }], data_outputs: [C
+hannelID { id: 8652 }], rank: 
+3, size: None, permute: [], tr
+anspose: false, id: 4234, meta
+: NodeMeta { context: Some(6),
+ placement_group: Some(84000),
+ out_shape: Some([Static(1), S
+tatic(2), Static(2), Static(2)
+, Static(2)]), merge_isolated_
+region: false, parallel_factor
+: 1 }, tile_size: Some([Static
+(16), Static(16)]), evict_prio
+rity: None, accum_rank: None, 
+accum_fn: None, accum_reduces_
+t_st_level: false, token_promo
+tes_t_st_level: true, self_loo
+p_repeat: 0, storage_limit: No
+ne, retile: None, retile_tile_
+dims: None, parallel_reorder: 
+None } shape=[Static(1),Static
+(2),Static(2),Static(2),Static
+(2)]"];
+  122 [label="RepeatStatic { input: ChannelI
+D { id: 8651 }, output: Channe
+lID { id: 8653 }, count: 1, id
+: 4357, meta: NodeMeta { conte
+xt: Some(7), placement_group: 
+Some(85000), out_shape: Some([
+Static(1), Static(1), Static(2
+), Static(2), Static(2), Stati
+c(2)]), merge_isolated_region:
+ false, parallel_factor: 1 }, 
+tile_size: Some([Static(16), S
+tatic(16)]) } shape=[Static(1)
+,Static(1),Static(2),Static(2)
+,Static(2),Static(2)]"];
+  123 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8652 }], token_out
+puts: [ChannelID { id: 8655 }]
+, token_requests: [ChannelID {
+ id: 8656 }], data_outputs: [C
+hannelID { id: 8657 }], rank: 
+1, size: None, permute: [], tr
+anspose: false, id: 4358, meta
+: NodeMeta { context: Some(7),
+ placement_group: Some(86000),
+ out_shape: None, merge_isolat
+ed_region: false, parallel_fac
+tor: 1 }, tile_size: Some([Sta
+tic(16), Static(16)]), evict_p
+riority: Some(3), accum_rank: 
+None, accum_fn: None, accum_re
+duces_t_st_level: false, token
+_promotes_t_st_level: false, s
+elf_loop_repeat: 0, storage_li
+mit: None, retile: None, retil
+e_tile_dims: None, parallel_re
+order: None }"];
+  124 [label="RepeatStatic { input: ChannelI
+D { id: 8655 }, output: Channe
+lID { id: 8656 }, count: 32, i
+d: 4359, meta: NodeMeta { cont
+ext: Some(7), placement_group:
+ Some(86001), out_shape: None,
+ merge_isolated_region: false,
+ parallel_factor: 1 }, tile_si
+ze: Some([Static(16), Static(1
+6)]) }"];
+  125 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8607 }], token_out
+puts: [ChannelID { id: 8658 }]
+, token_requests: [ChannelID {
+ id: 8659 }], data_outputs: [C
+hannelID { id: 8660 }], rank: 
+2, size: None, permute: [], tr
+anspose: false, id: 4360, meta
+: NodeMeta { context: Some(7),
+ placement_group: Some(86002),
+ out_shape: None, merge_isolat
+ed_region: false, parallel_fac
+tor: 1 }, tile_size: Some([Sta
+tic(16), Static(16)]), evict_p
+riority: Some(4), accum_rank: 
+None, accum_fn: None, accum_re
+duces_t_st_level: false, token
+_promotes_t_st_level: false, s
+elf_loop_repeat: 0, storage_li
+mit: None, retile: None, retil
+e_tile_dims: None, parallel_re
+order: None }"];
+  126 [label="RepeatStatic { input: ChannelI
+D { id: 8658 }, output: Channe
+lID { id: 8659 }, count: 2, id
+: 4361, meta: NodeMeta { conte
+xt: Some(7), placement_group: 
+Some(86003), out_shape: None, 
+merge_isolated_region: false, 
+parallel_factor: 1 }, tile_siz
+e: Some([Static(16), Static(16
+)]) }"];
+  127 [label="Map { inputs: [ChannelID { id:
+ 8657 }, ChannelID { id: 8660 
+}], output: ChannelID { id: 86
+61 }, func: TypelessFunction {
+ operations: [(MatmulT(Variabl
+e(0, Float), Variable(1, Float
+)), [0])], n_inputs: 2, n_outp
+uts: 1 }, id: 4237, meta: Node
+Meta { context: Some(7), place
+ment_group: Some(86004), out_s
+hape: Some([Static(1), Static(
+2), Static(2)]), merge_isolate
+d_region: false, parallel_fact
+or: 1 }, tile_size: Some([Stat
+ic(16), Static(16)]), st_from_
+input: None } shape=[Static(1)
+,Static(2),Static(2)]"];
+  128 [label="Accum { inputs: [ChannelID { i
+d: 8661 }], output: ChannelID 
+{ id: 8654 }, fold: TypelessFu
+nction { operations: [(Add(Var
+iable(0, Float), Variable(1, F
+loat)), [0])], n_inputs: 2, n_
+outputs: 1 }, rank: 1, init: F
+P32(0.0), id: 4362, meta: Node
+Meta { context: Some(7), place
+ment_group: Some(86005), out_s
+hape: Some([Static(1), Static(
+2), Static(2), Static(2), Stat
+ic(2)]), merge_isolated_region
+: false, parallel_factor: 1 },
+ tile_size: Some([Static(16), 
+Static(16)]) } shape=[Static(1
+),Static(2),Static(2),Static(2
+),Static(2)]"];
+  129 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8654 }], token_out
+puts: [ChannelID { id: 8663 }]
+, token_requests: [ChannelID {
+ id: 8663 }], data_outputs: [C
+hannelID { id: 8662 }], rank: 
+2, size: None, permute: [], tr
+anspose: false, id: 4363, meta
+: NodeMeta { context: Some(7),
+ placement_group: Some(87000),
+ out_shape: Some([Static(1), S
+tatic(2), Static(1)]), merge_i
+solated_region: false, paralle
+l_factor: 1 }, tile_size: Some
+([Static(256), Static(16)]), e
+vict_priority: Some(4), accum_
+rank: Some(4), accum_fn: None,
+ accum_reduces_t_st_level: tru
+e, token_promotes_t_st_level: 
+false, self_loop_repeat: 0, st
+orage_limit: Some(10), retile:
+ None, retile_tile_dims: None,
+ parallel_reorder: None } shap
+e=[Static(1),Static(2),Static(
+1)]"];
+  130 [label="Promote { input: ChannelID { i
+d: 8662 }, output: ChannelID {
+ id: 8664 }, rank: 3, id: 4297
+, meta: NodeMeta { context: So
+me(7), placement_group: Some(8
+8000), out_shape: Some([Static
+(1), Static(2), Static(1), Sta
+tic(2), Static(32)]), merge_is
+olated_region: false, parallel
+_factor: 1 }, tile_size: Some(
+[Static(16), Static(16)]) } sh
+ape=[Static(1),Static(2),Stati
+c(1),Static(2),Static(32)]"];
+  131 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8664 }], token_out
+puts: [ChannelID { id: 8666 }]
+, token_requests: [ChannelID {
+ id: 8667 }], data_outputs: [C
+hannelID { id: 8668 }], rank: 
+1, size: None, permute: [], tr
+anspose: false, id: 4364, meta
+: NodeMeta { context: Some(8),
+ placement_group: Some(89000),
+ out_shape: None, merge_isolat
+ed_region: false, parallel_fac
+tor: 1 }, tile_size: Some([Sta
+tic(16), Static(16)]), evict_p
+riority: Some(3), accum_rank: 
+None, accum_fn: None, accum_re
+duces_t_st_level: false, token
+_promotes_t_st_level: false, s
+elf_loop_repeat: 0, storage_li
+mit: None, retile: None, retil
+e_tile_dims: None, parallel_re
+order: None }"];
+  132 [label="RepeatStatic { input: ChannelI
+D { id: 8666 }, output: Channe
+lID { id: 8667 }, count: 32, i
+d: 4365, meta: NodeMeta { cont
+ext: Some(8), placement_group:
+ Some(89001), out_shape: None,
+ merge_isolated_region: false,
+ parallel_factor: 1 }, tile_si
+ze: Some([Static(16), Static(1
+6)]) }"];
+  133 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8481 }], token_out
+puts: [ChannelID { id: 8669 }]
+, token_requests: [ChannelID {
+ id: 8670 }], data_outputs: [C
+hannelID { id: 8671 }], rank: 
+2, size: None, permute: [], tr
+anspose: false, id: 4366, meta
+: NodeMeta { context: Some(8),
+ placement_group: Some(89002),
+ out_shape: None, merge_isolat
+ed_region: false, parallel_fac
+tor: 1 }, tile_size: Some([Sta
+tic(16), Static(16)]), evict_p
+riority: Some(4), accum_rank: 
+None, accum_fn: None, accum_re
+duces_t_st_level: false, token
+_promotes_t_st_level: false, s
+elf_loop_repeat: 0, storage_li
+mit: None, retile: None, retil
+e_tile_dims: None, parallel_re
+order: None }"];
+  134 [label="RepeatStatic { input: ChannelI
+D { id: 8669 }, output: Channe
+lID { id: 8670 }, count: 2, id
+: 4367, meta: NodeMeta { conte
+xt: Some(8), placement_group: 
+Some(89003), out_shape: None, 
+merge_isolated_region: false, 
+parallel_factor: 1 }, tile_siz
+e: Some([Static(16), Static(16
+)]) }"];
+  135 [label="Map { inputs: [ChannelID { id:
+ 8668 }, ChannelID { id: 8671 
+}], output: ChannelID { id: 86
+72 }, func: TypelessFunction {
+ operations: [(MatmulT(Variabl
+e(0, Float), Variable(1, Float
+)), [0])], n_inputs: 2, n_outp
+uts: 1 }, id: 4240, meta: Node
+Meta { context: Some(8), place
+ment_group: Some(89004), out_s
+hape: Some([Static(1), Static(
+2), Static(1)]), merge_isolate
+d_region: false, parallel_fact
+or: 1 }, tile_size: Some([Stat
+ic(16), Static(16)]), st_from_
+input: None } shape=[Static(1)
+,Static(2),Static(1)]"];
+  136 [label="Accum { inputs: [ChannelID { i
+d: 8672 }], output: ChannelID 
+{ id: 8665 }, fold: TypelessFu
+nction { operations: [(Add(Var
+iable(0, Float), Variable(1, F
+loat)), [0])], n_inputs: 2, n_
+outputs: 1 }, rank: 1, init: F
+P32(0.0), id: 4368, meta: Node
+Meta { context: Some(8), place
+ment_group: Some(89005), out_s
+hape: Some([Static(1), Static(
+2), Static(1), Static(2), Stat
+ic(32)]), merge_isolated_regio
+n: false, parallel_factor: 1 }
+, tile_size: Some([Static(16),
+ Static(16)]) } shape=[Static(
+1),Static(2),Static(1),Static(
+2),Static(32)]"];
+  137 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8665 }], token_out
+puts: [ChannelID { id: 8674 }]
+, token_requests: [ChannelID {
+ id: 8674 }], data_outputs: [C
+hannelID { id: 8673 }], rank: 
+2, size: None, permute: [], tr
+anspose: false, id: 4369, meta
+: NodeMeta { context: Some(8),
+ placement_group: Some(90000),
+ out_shape: Some([Static(1), S
+tatic(2), Static(1)]), merge_i
+solated_region: false, paralle
+l_factor: 1 }, tile_size: Some
+([Static(256), Static(16)]), e
+vict_priority: Some(4), accum_
+rank: Some(4), accum_fn: None,
+ accum_reduces_t_st_level: tru
+e, token_promotes_t_st_level: 
+false, self_loop_repeat: 0, st
+orage_limit: Some(10), retile:
+ None, retile_tile_dims: None,
+ parallel_reorder: None } shap
+e=[Static(1),Static(2),Static(
+1)]"];
+  138 [label="Map { inputs: [ChannelID { id:
+ 8673 }, ChannelID { id: 8501 
+}], output: ChannelID { id: 86
+75 }, func: TypelessFunction {
+ operations: [(Add(Variable(0,
+ Float), Variable(1, Float)), 
+[0])], n_inputs: 2, n_outputs:
+ 1 }, id: 4245, meta: NodeMeta
+ { context: Some(9), placement
+_group: Some(91000), out_shape
+: Some([Static(1), Static(2), 
+Static(1), Static(2), Static(3
+2)]), merge_isolated_region: f
+alse, parallel_factor: 1 }, ti
+le_size: Some([Static(16), Sta
+tic(16)]), st_from_input: None
+ } shape=[Static(1),Static(2),
+Static(1),Static(2),Static(32)
+]"];
+  139 [label="Broadcast { input: ChannelID {
+ id: 8770 }, outputs: [Channel
+ID { id: 8676 }, ChannelID { i
+d: 8677 }, ChannelID { id: 867
+8 }], id: 4294, meta: NodeMeta
+ { context: Some(9), placement
+_group: Some(92000), out_shape
+: Some([Static(1), Static(2), 
+Static(1), Static(2), Static(3
+2)]), merge_isolated_region: f
+alse, parallel_factor: 1 }, ti
+le_size: Some([Static(32), Sta
+tic(512)]) } shape=[Static(1),
+Static(2),Static(1),Static(2),
+Static(32)]"];
+  140 [label="Broadcast { input: ChannelID {
+ id: 8675 }, outputs: [Channel
+ID { id: 8679 }, ChannelID { i
+d: 8680 }, ChannelID { id: 877
+0 }], id: 4295, meta: NodeMeta
+ { context: Some(9), placement
+_group: Some(92000), out_shape
+: Some([Static(1), Static(2), 
+Static(1), Static(2), Static(3
+2)]), merge_isolated_region: f
+alse, parallel_factor: 1 }, ti
+le_size: Some([Static(32), Sta
+tic(512)]) } shape=[Static(1),
+Static(2),Static(1),Static(2),
+Static(32)]"];
+  141 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8677 }], token_out
+puts: [ChannelID { id: 8682 }]
+, token_requests: [ChannelID {
+ id: 8682 }], data_outputs: [C
+hannelID { id: 8681 }], rank: 
+2, size: None, permute: [], tr
+anspose: false, id: 4370, meta
+: NodeMeta { context: Some(10)
+, placement_group: Some(93000)
+, out_shape: Some([Static(1), 
+Static(2)]), merge_isolated_re
+gion: false, parallel_factor: 
+1 }, tile_size: Some([Static(2
+56), Static(16)]), evict_prior
+ity: Some(4), accum_rank: Some
+(4), accum_fn: None, accum_red
+uces_t_st_level: true, token_p
+romotes_t_st_level: false, sel
+f_loop_repeat: 0, storage_limi
+t: Some(10), retile: None, ret
+ile_tile_dims: None, parallel_
+reorder: None } shape=[Static(
+1),Static(2)]"];
+  142 [label="Map { inputs: [ChannelID { id:
+ 8678 }, ChannelID { id: 8680 
+}], output: ChannelID { id: 86
+83 }, func: TypelessFunction {
+ operations: [(Mul(Variable(0,
+ Float), Variable(1, Float)), 
+[0])], n_inputs: 2, n_outputs:
+ 1 }, id: 4252, meta: NodeMeta
+ { context: Some(10), placemen
+t_group: Some(94000), out_shap
+e: Some([Static(1), Static(2),
+ Static(1), Static(2), Static(
+32)]), merge_isolated_region: 
+false, parallel_factor: 1 }, t
+ile_size: Some([Static(16), St
+atic(16)]), st_from_input: Non
+e } shape=[Static(1),Static(2)
+,Static(1),Static(2),Static(32
+)]"];
+  143 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8676 }], token_out
+puts: [ChannelID { id: 8684 }]
+, token_requests: [ChannelID {
+ id: 8684 }], data_outputs: [C
+hannelID { id: 8685 }], rank: 
+3, size: None, permute: [], tr
+anspose: false, id: 4246, meta
+: NodeMeta { context: Some(9),
+ placement_group: Some(95000),
+ out_shape: Some([Static(1), S
+tatic(2), Static(1), Static(2)
+, Static(32)]), merge_isolated
+_region: false, parallel_facto
+r: 1 }, tile_size: Some([Stati
+c(16), Static(16)]), evict_pri
+ority: None, accum_rank: None,
+ accum_fn: None, accum_reduces
+_t_st_level: false, token_prom
+otes_t_st_level: false, self_l
+oop_repeat: 0, storage_limit: 
+None, retile: None, retile_til
+e_dims: None, parallel_reorder
+: None } shape=[Static(1),Stat
+ic(2),Static(1),Static(2),Stat
+ic(32)]"];
+  144 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8679 }], token_out
+puts: [ChannelID { id: 8686 }]
+, token_requests: [ChannelID {
+ id: 8686 }], data_outputs: [C
+hannelID { id: 8687 }], rank: 
+4, size: None, permute: [], tr
+anspose: false, id: 4278, meta
+: NodeMeta { context: Some(9),
+ placement_group: Some(96000),
+ out_shape: Some([Static(1), S
+tatic(2), Static(1), Static(2)
+, Static(32)]), merge_isolated
+_region: false, parallel_facto
+r: 1 }, tile_size: Some([Stati
+c(16), Static(16)]), evict_pri
+ority: None, accum_rank: None,
+ accum_fn: None, accum_reduces
+_t_st_level: false, token_prom
+otes_t_st_level: false, self_l
+oop_repeat: 0, storage_limit: 
+None, retile: None, retile_til
+e_dims: None, parallel_reorder
+: None } shape=[Static(1),Stat
+ic(2),Static(1),Static(2),Stat
+ic(32)]"];
+  145 [label="Accum { inputs: [ChannelID { i
+d: 8681 }], output: ChannelID 
+{ id: 8689 }, fold: TypelessFu
+nction { operations: [(Add(Var
+iable(0, Float), Variable(1, F
+loat)), [0])], n_inputs: 2, n_
+outputs: 1 }, rank: 1, init: F
+P32(0.0), id: 4371, meta: Node
+Meta { context: Some(10), plac
+ement_group: Some(97000), out_
+shape: None, merge_isolated_re
+gion: false, parallel_factor: 
+1 }, tile_size: Some([Static(1
+6), Static(16)]) }"];
+  146 [label="RepeatStatic { input: ChannelI
+D { id: 8689 }, output: Channe
+lID { id: 8690 }, count: 32, i
+d: 4372, meta: NodeMeta { cont
+ext: Some(10), placement_group
+: Some(97001), out_shape: None
+, merge_isolated_region: false
+, parallel_factor: 1 }, tile_s
+ize: Some([Static(16), Static(
+16)]) }"];
+  147 [label="Map { inputs: [ChannelID { id:
+ 8690 }], output: ChannelID { 
+id: 8688 }, func: TypelessFunc
+tion { operations: [(RowWiseSu
+m(Variable(0, Float)), [0])], 
+n_inputs: 1, n_outputs: 1 }, i
+d: 4373, meta: NodeMeta { cont
+ext: Some(10), placement_group
+: Some(97002), out_shape: Some
+([Static(1), Static(2), Static
+(2), Static(32)]), merge_isola
+ted_region: false, parallel_fa
+ctor: 1 }, tile_size: Some([St
+atic(16), Static(16)]), st_fro
+m_input: None } shape=[Static(
+1),Static(2),Static(2),Static(
+32)]"];
+  148 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8683 }], token_out
+puts: [ChannelID { id: 8692 }]
+, token_requests: [ChannelID {
+ id: 8692 }], data_outputs: [C
+hannelID { id: 8691 }], rank: 
+2, size: None, permute: [], tr
+anspose: false, id: 4374, meta
+: NodeMeta { context: Some(10)
+, placement_group: Some(98000)
+, out_shape: Some([Static(1), 
+Static(2)]), merge_isolated_re
+gion: false, parallel_factor: 
+1 }, tile_size: Some([Static(2
+56), Static(16)]), evict_prior
+ity: Some(4), accum_rank: Some
+(4), accum_fn: None, accum_red
+uces_t_st_level: true, token_p
+romotes_t_st_level: false, sel
+f_loop_repeat: 0, storage_limi
+t: Some(10), retile: None, ret
+ile_tile_dims: None, parallel_
+reorder: None } shape=[Static(
+1),Static(2)]"];
+  149 [label="Map { inputs: [ChannelID { id:
+ 8688 }], output: ChannelID { 
+id: 8693 }, func: TypelessFunc
+tion { operations: [(Mul(Varia
+ble(0, Float), Constant(Float(
+0.001953125))), [0])], n_input
+s: 1, n_outputs: 1 }, id: 4250
+, meta: NodeMeta { context: So
+me(10), placement_group: Some(
+99000), out_shape: Some([Stati
+c(1), Static(2), Static(2), St
+atic(32)]), merge_isolated_reg
+ion: false, parallel_factor: 1
+ }, tile_size: Some([Static(16
+), Static(16)]), st_from_input
+: None } shape=[Static(1),Stat
+ic(2),Static(2),Static(32)]"];
+  150 [label="Accum { inputs: [ChannelID { i
+d: 8691 }], output: ChannelID 
+{ id: 8695 }, fold: TypelessFu
+nction { operations: [(Add(Var
+iable(0, Float), Variable(1, F
+loat)), [0])], n_inputs: 2, n_
+outputs: 1 }, rank: 1, init: F
+P32(0.0), id: 4375, meta: Node
+Meta { context: Some(10), plac
+ement_group: Some(100000), out
+_shape: None, merge_isolated_r
+egion: false, parallel_factor:
+ 1 }, tile_size: Some([Static(
+16), Static(16)]) }"];
+  151 [label="RepeatStatic { input: ChannelI
+D { id: 8695 }, output: Channe
+lID { id: 8696 }, count: 32, i
+d: 4376, meta: NodeMeta { cont
+ext: Some(10), placement_group
+: Some(100001), out_shape: Non
+e, merge_isolated_region: fals
+e, parallel_factor: 1 }, tile_
+size: Some([Static(16), Static
+(16)]) }"];
+  152 [label="Map { inputs: [ChannelID { id:
+ 8696 }], output: ChannelID { 
+id: 8694 }, func: TypelessFunc
+tion { operations: [(RowWiseSu
+m(Variable(0, Float)), [0])], 
+n_inputs: 1, n_outputs: 1 }, i
+d: 4377, meta: NodeMeta { cont
+ext: Some(10), placement_group
+: Some(100002), out_shape: Som
+e([Static(1), Static(2), Stati
+c(2), Static(32)]), merge_isol
+ated_region: false, parallel_f
+actor: 1 }, tile_size: Some([S
+tatic(16), Static(16)]), st_fr
+om_input: None } shape=[Static
+(1),Static(2),Static(2),Static
+(32)]"];
+  153 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8693 }], token_out
+puts: [ChannelID { id: 8698 }]
+, token_requests: [ChannelID {
+ id: 8698 }], data_outputs: [C
+hannelID { id: 8697 }], rank: 
+2, size: None, permute: [], tr
+anspose: false, id: 4378, meta
+: NodeMeta { context: Some(10)
+, placement_group: Some(101000
+), out_shape: Some([Static(1),
+ Static(2), Static(1), Static(
+2), Static(32)]), merge_isolat
+ed_region: false, parallel_fac
+tor: 1 }, tile_size: Some([Sta
+tic(16), Static(16)]), evict_p
+riority: Some(4), accum_rank: 
+None, accum_fn: None, accum_re
+duces_t_st_level: false, token
+_promotes_t_st_level: true, se
+lf_loop_repeat: 1, storage_lim
+it: None, retile: None, retile
+_tile_dims: None, parallel_reo
+rder: None } shape=[Static(1),
+Static(2),Static(1),Static(2),
+Static(32)]"];
+  154 [label="Map { inputs: [ChannelID { id:
+ 8694 }], output: ChannelID { 
+id: 8699 }, func: TypelessFunc
+tion { operations: [(Mul(Varia
+ble(0, Float), Constant(Float(
+0.001953125))), [0])], n_input
+s: 1, n_outputs: 1 }, id: 4255
+, meta: NodeMeta { context: So
+me(10), placement_group: Some(
+102000), out_shape: Some([Stat
+ic(1), Static(2), Static(2), S
+tatic(32)]), merge_isolated_re
+gion: false, parallel_factor: 
+1 }, tile_size: Some([Static(1
+6), Static(16)]), st_from_inpu
+t: None } shape=[Static(1),Sta
+tic(2),Static(2),Static(32)]"];
+  155 [label="Broadcast { input: ChannelID {
+ id: 8697 }, outputs: [Channel
+ID { id: 8700 }, ChannelID { i
+d: 8701 }, ChannelID { id: 870
+2 }], id: 4295, meta: NodeMeta
+ { context: Some(10), placemen
+t_group: Some(103000), out_sha
+pe: Some([Static(1), Static(2)
+, Static(1), Static(2), Static
+(32)]), merge_isolated_region:
+ false, parallel_factor: 1 }, 
+tile_size: Some([Static(32), S
+tatic(512)]) } shape=[Static(1
+),Static(2),Static(1),Static(2
+),Static(32)]"];
+  156 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8699 }], token_out
+puts: [ChannelID { id: 8704 }]
+, token_requests: [ChannelID {
+ id: 8704 }], data_outputs: [C
+hannelID { id: 8703 }], rank: 
+2, size: None, permute: [], tr
+anspose: false, id: 4379, meta
+: NodeMeta { context: Some(10)
+, placement_group: Some(104000
+), out_shape: Some([Static(1),
+ Static(2), Static(1), Static(
+2), Static(32)]), merge_isolat
+ed_region: false, parallel_fac
+tor: 1 }, tile_size: Some([Sta
+tic(16), Static(16)]), evict_p
+riority: Some(4), accum_rank: 
+None, accum_fn: None, accum_re
+duces_t_st_level: false, token
+_promotes_t_st_level: true, se
+lf_loop_repeat: 1, storage_lim
+it: None, retile: None, retile
+_tile_dims: None, parallel_reo
+rder: None } shape=[Static(1),
+Static(2),Static(1),Static(2),
+Static(32)]"];
+  157 [label="Map { inputs: [ChannelID { id:
+ 8685 }, ChannelID { id: 8700 
+}], output: ChannelID { id: 87
+05 }, func: TypelessFunction {
+ operations: [(Add(Variable(0,
+ Float), Variable(1, Float)), 
+[0])], n_inputs: 2, n_outputs:
+ 1 }, id: 4257, meta: NodeMeta
+ { context: Some(10), placemen
+t_group: Some(105000), out_sha
+pe: Some([Static(1), Static(2)
+, Static(1), Static(2), Static
+(32)]), merge_isolated_region:
+ false, parallel_factor: 1 }, 
+tile_size: Some([Static(16), S
+tatic(16)]), st_from_input: No
+ne } shape=[Static(1),Static(2
+),Static(1),Static(2),Static(3
+2)]"];
+  158 [label="Map { inputs: [ChannelID { id:
+ 8701 }, ChannelID { id: 8702 
+}], output: ChannelID { id: 87
+06 }, func: TypelessFunction {
+ operations: [(Mul(Variable(0,
+ Float), Variable(1, Float)), 
+[0])], n_inputs: 2, n_outputs:
+ 1 }, id: 4258, meta: NodeMeta
+ { context: Some(10), placemen
+t_group: Some(106000), out_sha
+pe: Some([Static(1), Static(2)
+, Static(1), Static(2), Static
+(32)]), merge_isolated_region:
+ false, parallel_factor: 1 }, 
+tile_size: Some([Static(16), S
+tatic(16)]), st_from_input: No
+ne } shape=[Static(1),Static(2
+),Static(1),Static(2),Static(3
+2)]"];
+  159 [label="Map { inputs: [ChannelID { id:
+ 8703 }, ChannelID { id: 8706 
+}], output: ChannelID { id: 87
+07 }, func: TypelessFunction {
+ operations: [(Add(Variable(0,
+ Float), Variable(1, Float)), 
+[0])], n_inputs: 2, n_outputs:
+ 1 }, id: 4259, meta: NodeMeta
+ { context: Some(10), placemen
+t_group: Some(107000), out_sha
+pe: Some([Static(1), Static(2)
+, Static(1), Static(2), Static
+(32)]), merge_isolated_region:
+ false, parallel_factor: 1 }, 
+tile_size: Some([Static(16), S
+tatic(16)]), st_from_input: No
+ne } shape=[Static(1),Static(2
+),Static(1),Static(2),Static(3
+2)]"];
+  160 [label="Map { inputs: [ChannelID { id:
+ 8707 }], output: ChannelID { 
+id: 8708 }, func: TypelessFunc
+tion { operations: [(Rsqrt(Var
+iable(0, Float)), [0])], n_inp
+uts: 1, n_outputs: 1 }, id: 42
+60, meta: NodeMeta { context: 
+Some(10), placement_group: Som
+e(108000), out_shape: Some([St
+atic(1), Static(2), Static(1),
+ Static(2), Static(32)]), merg
+e_isolated_region: false, para
+llel_factor: 1 }, tile_size: S
+ome([Static(16), Static(16)]),
+ st_from_input: None } shape=[
+Static(1),Static(2),Static(1),
+Static(2),Static(32)]"];
+  161 [label="Map { inputs: [ChannelID { id:
+ 8705 }, ChannelID { id: 8708 
+}], output: ChannelID { id: 87
+09 }, func: TypelessFunction {
+ operations: [(Mul(Variable(0,
+ Float), Variable(1, Float)), 
+[0])], n_inputs: 2, n_outputs:
+ 1 }, id: 4261, meta: NodeMeta
+ { context: Some(10), placemen
+t_group: Some(109000), out_sha
+pe: Some([Static(1), Static(2)
+, Static(1), Static(2), Static
+(32)]), merge_isolated_region:
+ false, parallel_factor: 1 }, 
+tile_size: Some([Static(16), S
+tatic(16)]), st_from_input: No
+ne } shape=[Static(1),Static(2
+),Static(1),Static(2),Static(3
+2)]"];
+  162 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8709 }], token_out
+puts: [ChannelID { id: 8710 }]
+, token_requests: [ChannelID {
+ id: 8710 }], data_outputs: [C
+hannelID { id: 8711 }], rank: 
+4, size: None, permute: [], tr
+anspose: false, id: 4262, meta
+: NodeMeta { context: Some(10)
+, placement_group: Some(110000
+), out_shape: Some([Static(1),
+ Static(2), Static(1), Static(
+2), Static(32)]), merge_isolat
+ed_region: false, parallel_fac
+tor: 1 }, tile_size: Some([Sta
+tic(16), Static(16)]), evict_p
+riority: None, accum_rank: Non
+e, accum_fn: None, accum_reduc
+es_t_st_level: false, token_pr
+omotes_t_st_level: false, self
+_loop_repeat: 0, storage_limit
+: None, retile: None, retile_t
+ile_dims: None, parallel_reord
+er: None } shape=[Static(1),St
+atic(2),Static(1),Static(2),St
+atic(32)]"];
+  163 [label="Broadcast { input: ChannelID {
+ id: 8711 }, outputs: [Channel
+ID { id: 8712 }, ChannelID { i
+d: 8713 }], id: 4296, meta: No
+deMeta { context: Some(10), pl
+acement_group: Some(111000), o
+ut_shape: Some([Static(1), Sta
+tic(2), Static(1), Static(2), 
+Static(32)]), merge_isolated_r
+egion: false, parallel_factor:
+ 1 }, tile_size: Some([Static(
+32), Static(512)]) } shape=[St
+atic(1),Static(2),Static(1),St
+atic(2),Static(32)]"];
+  164 [label="Promote { input: ChannelID { i
+d: 8712 }, output: ChannelID {
+ id: 8714 }, rank: 3, id: 4298
+, meta: NodeMeta { context: So
+me(10), placement_group: Some(
+112000), out_shape: Some([Stat
+ic(1), Static(2), Static(1), S
+tatic(2), Static(32)]), merge_
+isolated_region: false, parall
+el_factor: 1 }, tile_size: Som
+e([Static(16), Static(16)]) } 
+shape=[Static(1),Static(2),Sta
+tic(1),Static(2),Static(32)]"];
+  165 [label="Promote { input: ChannelID { i
+d: 8713 }, output: ChannelID {
+ id: 8715 }, rank: 3, id: 4299
+, meta: NodeMeta { context: So
+me(10), placement_group: Some(
+113000), out_shape: Some([Stat
+ic(1), Static(2), Static(1), S
+tatic(2), Static(32)]), merge_
+isolated_region: false, parall
+el_factor: 1 }, tile_size: Som
+e([Static(16), Static(16)]) } 
+shape=[Static(1),Static(2),Sta
+tic(1),Static(2),Static(32)]"];
+  166 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8714 }], token_out
+puts: [ChannelID { id: 8717 }]
+, token_requests: [ChannelID {
+ id: 8718 }], data_outputs: [C
+hannelID { id: 8719 }], rank: 
+1, size: None, permute: [], tr
+anspose: false, id: 4380, meta
+: NodeMeta { context: Some(11)
+, placement_group: Some(114000
+), out_shape: None, merge_isol
+ated_region: false, parallel_f
+actor: 1 }, tile_size: Some([S
+tatic(16), Static(16)]), evict
+_priority: Some(3), accum_rank
+: None, accum_fn: None, accum_
+reduces_t_st_level: false, tok
+en_promotes_t_st_level: false,
+ self_loop_repeat: 0, storage_
+limit: None, retile: None, ret
+ile_tile_dims: None, parallel_
+reorder: None }"];
+  167 [label="RepeatStatic { input: ChannelI
+D { id: 8717 }, output: Channe
+lID { id: 8718 }, count: 32, i
+d: 4381, meta: NodeMeta { cont
+ext: Some(11), placement_group
+: Some(114001), out_shape: Non
+e, merge_isolated_region: fals
+e, parallel_factor: 1 }, tile_
+size: Some([Static(16), Static
+(16)]) }"];
+  168 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8482 }], token_out
+puts: [ChannelID { id: 8720 }]
+, token_requests: [ChannelID {
+ id: 8721 }], data_outputs: [C
+hannelID { id: 8722 }], rank: 
+2, size: None, permute: [], tr
+anspose: false, id: 4382, meta
+: NodeMeta { context: Some(11)
+, placement_group: Some(114002
+), out_shape: None, merge_isol
+ated_region: false, parallel_f
+actor: 1 }, tile_size: Some([S
+tatic(16), Static(16)]), evict
+_priority: Some(4), accum_rank
+: None, accum_fn: None, accum_
+reduces_t_st_level: false, tok
+en_promotes_t_st_level: false,
+ self_loop_repeat: 0, storage_
+limit: None, retile: None, ret
+ile_tile_dims: None, parallel_
+reorder: None }"];
+  169 [label="RepeatStatic { input: ChannelI
+D { id: 8720 }, output: Channe
+lID { id: 8721 }, count: 2, id
+: 4383, meta: NodeMeta { conte
+xt: Some(11), placement_group:
+ Some(114003), out_shape: None
+, merge_isolated_region: false
+, parallel_factor: 1 }, tile_s
+ize: Some([Static(16), Static(
+16)]) }"];
+  170 [label="Map { inputs: [ChannelID { id:
+ 8719 }, ChannelID { id: 8722 
+}], output: ChannelID { id: 87
+23 }, func: TypelessFunction {
+ operations: [(MatmulT(Variabl
+e(0, Float), Variable(1, Float
+)), [0])], n_inputs: 2, n_outp
+uts: 1 }, id: 4265, meta: Node
+Meta { context: Some(11), plac
+ement_group: Some(114004), out
+_shape: Some([Static(1), Stati
+c(2), Static(1)]), merge_isola
+ted_region: false, parallel_fa
+ctor: 1 }, tile_size: Some([St
+atic(16), Static(16)]), st_fro
+m_input: None } shape=[Static(
+1),Static(2),Static(1)]"];
+  171 [label="Accum { inputs: [ChannelID { i
+d: 8723 }], output: ChannelID 
+{ id: 8716 }, fold: TypelessFu
+nction { operations: [(Add(Var
+iable(0, Float), Variable(1, F
+loat)), [0])], n_inputs: 2, n_
+outputs: 1 }, rank: 1, init: F
+P32(0.0), id: 4384, meta: Node
+Meta { context: Some(11), plac
+ement_group: Some(114005), out
+_shape: Some([Static(1), Stati
+c(2), Static(1), Static(2), St
+atic(32)]), merge_isolated_reg
+ion: false, parallel_factor: 1
+ }, tile_size: Some([Static(16
+), Static(16)]) } shape=[Stati
+c(1),Static(2),Static(1),Stati
+c(2),Static(32)]"];
+  172 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8715 }], token_out
+puts: [ChannelID { id: 8725 }]
+, token_requests: [ChannelID {
+ id: 8726 }], data_outputs: [C
+hannelID { id: 8727 }], rank: 
+1, size: None, permute: [], tr
+anspose: false, id: 4385, meta
+: NodeMeta { context: Some(12)
+, placement_group: Some(115000
+), out_shape: None, merge_isol
+ated_region: false, parallel_f
+actor: 1 }, tile_size: Some([S
+tatic(16), Static(16)]), evict
+_priority: Some(3), accum_rank
+: None, accum_fn: None, accum_
+reduces_t_st_level: false, tok
+en_promotes_t_st_level: false,
+ self_loop_repeat: 0, storage_
+limit: None, retile: None, ret
+ile_tile_dims: None, parallel_
+reorder: None }"];
+  173 [label="RepeatStatic { input: ChannelI
+D { id: 8725 }, output: Channe
+lID { id: 8726 }, count: 32, i
+d: 4386, meta: NodeMeta { cont
+ext: Some(12), placement_group
+: Some(115001), out_shape: Non
+e, merge_isolated_region: fals
+e, parallel_factor: 1 }, tile_
+size: Some([Static(16), Static
+(16)]) }"];
+  174 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8483 }], token_out
+puts: [ChannelID { id: 8728 }]
+, token_requests: [ChannelID {
+ id: 8729 }], data_outputs: [C
+hannelID { id: 8730 }], rank: 
+2, size: None, permute: [], tr
+anspose: false, id: 4387, meta
+: NodeMeta { context: Some(12)
+, placement_group: Some(115002
+), out_shape: None, merge_isol
+ated_region: false, parallel_f
+actor: 1 }, tile_size: Some([S
+tatic(16), Static(16)]), evict
+_priority: Some(4), accum_rank
+: None, accum_fn: None, accum_
+reduces_t_st_level: false, tok
+en_promotes_t_st_level: false,
+ self_loop_repeat: 0, storage_
+limit: None, retile: None, ret
+ile_tile_dims: None, parallel_
+reorder: None }"];
+  175 [label="RepeatStatic { input: ChannelI
+D { id: 8728 }, output: Channe
+lID { id: 8729 }, count: 2, id
+: 4388, meta: NodeMeta { conte
+xt: Some(12), placement_group:
+ Some(115003), out_shape: None
+, merge_isolated_region: false
+, parallel_factor: 1 }, tile_s
+ize: Some([Static(16), Static(
+16)]) }"];
+  176 [label="Map { inputs: [ChannelID { id:
+ 8727 }, ChannelID { id: 8730 
+}], output: ChannelID { id: 87
+31 }, func: TypelessFunction {
+ operations: [(MatmulT(Variabl
+e(0, Float), Variable(1, Float
+)), [0])], n_inputs: 2, n_outp
+uts: 1 }, id: 4269, meta: Node
+Meta { context: Some(12), plac
+ement_group: Some(115004), out
+_shape: Some([Static(1), Stati
+c(2), Static(1)]), merge_isola
+ted_region: false, parallel_fa
+ctor: 1 }, tile_size: Some([St
+atic(16), Static(16)]), st_fro
+m_input: None } shape=[Static(
+1),Static(2),Static(1)]"];
+  177 [label="Accum { inputs: [ChannelID { i
+d: 8731 }], output: ChannelID 
+{ id: 8724 }, fold: TypelessFu
+nction { operations: [(Add(Var
+iable(0, Float), Variable(1, F
+loat)), [0])], n_inputs: 2, n_
+outputs: 1 }, rank: 1, init: F
+P32(0.0), id: 4389, meta: Node
+Meta { context: Some(12), plac
+ement_group: Some(115005), out
+_shape: Some([Static(1), Stati
+c(2), Static(1), Static(2), St
+atic(32)]), merge_isolated_reg
+ion: false, parallel_factor: 1
+ }, tile_size: Some([Static(16
+), Static(16)]) } shape=[Stati
+c(1),Static(2),Static(1),Stati
+c(2),Static(32)]"];
+  178 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8716 }], token_out
+puts: [ChannelID { id: 8733 }]
+, token_requests: [ChannelID {
+ id: 8733 }], data_outputs: [C
+hannelID { id: 8732 }], rank: 
+2, size: None, permute: [], tr
+anspose: false, id: 4390, meta
+: NodeMeta { context: Some(11)
+, placement_group: Some(116000
+), out_shape: Some([Static(1),
+ Static(2), Static(1)]), merge
+_isolated_region: false, paral
+lel_factor: 1 }, tile_size: So
+me([Static(256), Static(16)]),
+ evict_priority: Some(4), accu
+m_rank: Some(4), accum_fn: Non
+e, accum_reduces_t_st_level: t
+rue, token_promotes_t_st_level
+: false, self_loop_repeat: 0, 
+storage_limit: Some(10), retil
+e: None, retile_tile_dims: Non
+e, parallel_reorder: None } sh
+ape=[Static(1),Static(2),Stati
+c(1)]"];
+  179 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8724 }], token_out
+puts: [ChannelID { id: 8735 }]
+, token_requests: [ChannelID {
+ id: 8735 }], data_outputs: [C
+hannelID { id: 8734 }], rank: 
+2, size: None, permute: [], tr
+anspose: false, id: 4391, meta
+: NodeMeta { context: Some(12)
+, placement_group: Some(117000
+), out_shape: Some([Static(1),
+ Static(2), Static(1)]), merge
+_isolated_region: false, paral
+lel_factor: 1 }, tile_size: So
+me([Static(256), Static(16)]),
+ evict_priority: Some(4), accu
+m_rank: Some(4), accum_fn: Non
+e, accum_reduces_t_st_level: t
+rue, token_promotes_t_st_level
+: false, self_loop_repeat: 0, 
+storage_limit: Some(10), retil
+e: None, retile_tile_dims: Non
+e, parallel_reorder: None } sh
+ape=[Static(1),Static(2),Stati
+c(1)]"];
+  180 [label="Broadcast { input: ChannelID {
+ id: 8732 }, outputs: [Channel
+ID { id: 8750 }, ChannelID { i
+d: 8751 }], id: 4272, meta: No
+deMeta { context: Some(11), pl
+acement_group: None, out_shape
+: None, merge_isolated_region:
+ false, parallel_factor: 1 }, 
+tile_size: Some([Static(16), S
+tatic(16)]) }"];
+  181 [label="Map { inputs: [ChannelID { id:
+ 8750 }], output: ChannelID { 
+id: 8752 }, func: TypelessFunc
+tion { operations: [(Mul(Const
+ant(Float(-1.0)), Variable(0, 
+Float)), [0])], n_inputs: 1, n
+_outputs: 1 }, id: 4398, meta:
+ NodeMeta { context: Some(11),
+ placement_group: None, out_sh
+ape: None, merge_isolated_regi
+on: false, parallel_factor: 1 
+}, tile_size: None, st_from_in
+put: None }"];
+  182 [label="Broadcast { input: ChannelID {
+ id: 8752 }, outputs: [Channel
+ID { id: 8762 }, ChannelID { i
+d: 8763 }, ChannelID { id: 876
+4 }], id: 4399, meta: NodeMeta
+ { context: Some(11), placemen
+t_group: None, out_shape: None
+, merge_isolated_region: false
+, parallel_factor: 1 }, tile_s
+ize: None }"];
+  183 [label="Map { inputs: [ChannelID { id:
+ 8762 }], output: ChannelID { 
+id: 8765 }, func: TypelessFunc
+tion { operations: [(Add(Const
+ant(Float(1.0)), Variable(0, F
+loat)), [0])], n_inputs: 1, n_
+outputs: 1 }, id: 4407, meta: 
+NodeMeta { context: Some(11), 
+placement_group: None, out_sha
+pe: None, merge_isolated_regio
+n: false, parallel_factor: 1 }
+, tile_size: None, st_from_inp
+ut: None }"];
+  184 [label="Map { inputs: [ChannelID { id:
+ 8763 }, ChannelID { id: 8764 
+}], output: ChannelID { id: 87
+66 }, func: TypelessFunction {
+ operations: [(Mul(Variable(0,
+ Float), Variable(1, Float)), 
+[0])], n_inputs: 2, n_outputs:
+ 1 }, id: 4408, meta: NodeMeta
+ { context: Some(11), placemen
+t_group: None, out_shape: None
+, merge_isolated_region: false
+, parallel_factor: 1 }, tile_s
+ize: None, st_from_input: None
+ }"];
+  185 [label="Map { inputs: [ChannelID { id:
+ 8766 }], output: ChannelID { 
+id: 8767 }, func: TypelessFunc
+tion { operations: [(Div(Varia
+ble(0, Float), Constant(Float(
+2.0))), [0])], n_inputs: 1, n_
+outputs: 1 }, id: 4409, meta: 
+NodeMeta { context: Some(11), 
+placement_group: None, out_sha
+pe: None, merge_isolated_regio
+n: false, parallel_factor: 1 }
+, tile_size: None, st_from_inp
+ut: None }"];
+  186 [label="Map { inputs: [ChannelID { id:
+ 8765 }, ChannelID { id: 8767 
+}], output: ChannelID { id: 87
+53 }, func: TypelessFunction {
+ operations: [(Add(Variable(0,
+ Float), Variable(1, Float)), 
+[0])], n_inputs: 2, n_outputs:
+ 1 }, id: 4410, meta: NodeMeta
+ { context: Some(11), placemen
+t_group: None, out_shape: None
+, merge_isolated_region: false
+, parallel_factor: 1 }, tile_s
+ize: None, st_from_input: None
+ }"];
+  187 [label="Map { inputs: [ChannelID { id:
+ 8753 }], output: ChannelID { 
+id: 8754 }, func: TypelessFunc
+tion { operations: [(Add(Const
+ant(Float(1.0)), Variable(0, F
+loat)), [0])], n_inputs: 1, n_
+outputs: 1 }, id: 4400, meta: 
+NodeMeta { context: Some(11), 
+placement_group: None, out_sha
+pe: None, merge_isolated_regio
+n: false, parallel_factor: 1 }
+, tile_size: None, st_from_inp
+ut: None }"];
+  188 [label="Map { inputs: [ChannelID { id:
+ 8754 }], output: ChannelID { 
+id: 8755 }, func: TypelessFunc
+tion { operations: [(Div(Const
+ant(Float(1.0)), Variable(0, F
+loat)), [0])], n_inputs: 1, n_
+outputs: 1 }, id: 4401, meta: 
+NodeMeta { context: Some(11), 
+placement_group: None, out_sha
+pe: None, merge_isolated_regio
+n: false, parallel_factor: 1 }
+, tile_size: None, st_from_inp
+ut: None }"];
+  189 [label="Map { inputs: [ChannelID { id:
+ 8751 }, ChannelID { id: 8755 
+}], output: ChannelID { id: 87
+36 }, func: TypelessFunction {
+ operations: [(Mul(Variable(0,
+ Float), Variable(1, Float)), 
+[0])], n_inputs: 2, n_outputs:
+ 1 }, id: 4402, meta: NodeMeta
+ { context: Some(11), placemen
+t_group: None, out_shape: None
+, merge_isolated_region: false
+, parallel_factor: 1 }, tile_s
+ize: None, st_from_input: None
+ }"];
+  190 [label="Map { inputs: [ChannelID { id:
+ 8736 }, ChannelID { id: 8734 
+}], output: ChannelID { id: 87
+37 }, func: TypelessFunction {
+ operations: [(Mul(Variable(0,
+ Float), Variable(1, Float)), 
+[0])], n_inputs: 2, n_outputs:
+ 1 }, id: 4273, meta: NodeMeta
+ { context: Some(13), placemen
+t_group: Some(119000), out_sha
+pe: Some([Static(1), Static(2)
+, Static(1), Static(2), Static
+(32)]), merge_isolated_region:
+ false, parallel_factor: 1 }, 
+tile_size: Some([Static(16), S
+tatic(16)]), st_from_input: No
+ne } shape=[Static(1),Static(2
+),Static(1),Static(2),Static(3
+2)]"];
+  191 [label="Promote { input: ChannelID { i
+d: 8737 }, output: ChannelID {
+ id: 8738 }, rank: 3, id: 4300
+, meta: NodeMeta { context: So
+me(13), placement_group: Some(
+120000), out_shape: Some([Stat
+ic(1), Static(2), Static(1), S
+tatic(2), Static(32)]), merge_
+isolated_region: false, parall
+el_factor: 1 }, tile_size: Som
+e([Static(16), Static(16)]) } 
+shape=[Static(1),Static(2),Sta
+tic(1),Static(2),Static(32)]"];
+  192 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8738 }], token_out
+puts: [ChannelID { id: 8740 }]
+, token_requests: [ChannelID {
+ id: 8741 }], data_outputs: [C
+hannelID { id: 8742 }], rank: 
+1, size: None, permute: [], tr
+anspose: false, id: 4392, meta
+: NodeMeta { context: Some(14)
+, placement_group: Some(121000
+), out_shape: None, merge_isol
+ated_region: false, parallel_f
+actor: 1 }, tile_size: Some([S
+tatic(16), Static(16)]), evict
+_priority: Some(3), accum_rank
+: None, accum_fn: None, accum_
+reduces_t_st_level: false, tok
+en_promotes_t_st_level: false,
+ self_loop_repeat: 0, storage_
+limit: None, retile: None, ret
+ile_tile_dims: None, parallel_
+reorder: None }"];
+  193 [label="RepeatStatic { input: ChannelI
+D { id: 8740 }, output: Channe
+lID { id: 8741 }, count: 32, i
+d: 4393, meta: NodeMeta { cont
+ext: Some(14), placement_group
+: Some(121001), out_shape: Non
+e, merge_isolated_region: fals
+e, parallel_factor: 1 }, tile_
+size: Some([Static(16), Static
+(16)]) }"];
+  194 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8484 }], token_out
+puts: [ChannelID { id: 8743 }]
+, token_requests: [ChannelID {
+ id: 8744 }], data_outputs: [C
+hannelID { id: 8745 }], rank: 
+2, size: None, permute: [], tr
+anspose: false, id: 4394, meta
+: NodeMeta { context: Some(14)
+, placement_group: Some(121002
+), out_shape: None, merge_isol
+ated_region: false, parallel_f
+actor: 1 }, tile_size: Some([S
+tatic(16), Static(16)]), evict
+_priority: Some(4), accum_rank
+: None, accum_fn: None, accum_
+reduces_t_st_level: false, tok
+en_promotes_t_st_level: false,
+ self_loop_repeat: 0, storage_
+limit: None, retile: None, ret
+ile_tile_dims: None, parallel_
+reorder: None }"];
+  195 [label="RepeatStatic { input: ChannelI
+D { id: 8743 }, output: Channe
+lID { id: 8744 }, count: 2, id
+: 4395, meta: NodeMeta { conte
+xt: Some(14), placement_group:
+ Some(121003), out_shape: None
+, merge_isolated_region: false
+, parallel_factor: 1 }, tile_s
+ize: Some([Static(16), Static(
+16)]) }"];
+  196 [label="Map { inputs: [ChannelID { id:
+ 8742 }, ChannelID { id: 8745 
+}], output: ChannelID { id: 87
+46 }, func: TypelessFunction {
+ operations: [(MatmulT(Variabl
+e(0, Float), Variable(1, Float
+)), [0])], n_inputs: 2, n_outp
+uts: 1 }, id: 4275, meta: Node
+Meta { context: Some(14), plac
+ement_group: Some(121004), out
+_shape: Some([Static(1), Stati
+c(2), Static(1)]), merge_isola
+ted_region: false, parallel_fa
+ctor: 1 }, tile_size: Some([St
+atic(16), Static(16)]), st_fro
+m_input: None } shape=[Static(
+1),Static(2),Static(1)]"];
+  197 [label="Accum { inputs: [ChannelID { i
+d: 8746 }], output: ChannelID 
+{ id: 8739 }, fold: TypelessFu
+nction { operations: [(Add(Var
+iable(0, Float), Variable(1, F
+loat)), [0])], n_inputs: 2, n_
+outputs: 1 }, rank: 1, init: F
+P32(0.0), id: 4396, meta: Node
+Meta { context: Some(14), plac
+ement_group: Some(121005), out
+_shape: Some([Static(1), Stati
+c(2), Static(1), Static(2), St
+atic(32)]), merge_isolated_reg
+ion: false, parallel_factor: 1
+ }, tile_size: Some([Static(16
+), Static(16)]) } shape=[Stati
+c(1),Static(2),Static(1),Stati
+c(2),Static(32)]"];
+  198 [label="Bufferize { data_inputs: [Chan
+nelID { id: 8739 }], token_out
+puts: [ChannelID { id: 8748 }]
+, token_requests: [ChannelID {
+ id: 8748 }], data_outputs: [C
+hannelID { id: 8747 }], rank: 
+2, size: None, permute: [], tr
+anspose: false, id: 4397, meta
+: NodeMeta { context: Some(14)
+, placement_group: Some(122000
+), out_shape: Some([Static(1),
+ Static(2), Static(1)]), merge
+_isolated_region: false, paral
+lel_factor: 1 }, tile_size: So
+me([Static(256), Static(16)]),
+ evict_priority: Some(4), accu
+m_rank: Some(4), accum_fn: Non
+e, accum_reduces_t_st_level: t
+rue, token_promotes_t_st_level
+: false, self_loop_repeat: 0, 
+storage_limit: Some(10), retil
+e: None, retile_tile_dims: Non
+e, parallel_reorder: None } sh
+ape=[Static(1),Static(2),Stati
+c(1)]"];
+  199 [label="Map { inputs: [ChannelID { id:
+ 8747 }, ChannelID { id: 8687 
+}], output: ChannelID { id: 87
+49 }, func: TypelessFunction {
+ operations: [(Add(Variable(0,
+ Float), Variable(1, Float)), 
+[0])], n_inputs: 2, n_outputs:
+ 1 }, id: 4280, meta: NodeMeta
+ { context: Some(15), placemen
+t_group: Some(123000), out_sha
+pe: Some([Static(1), Static(2)
+, Static(1), Static(2), Static
+(32)]), merge_isolated_region:
+ false, parallel_factor: 1 }, 
+tile_size: Some([Static(16), S
+tatic(16)]), st_from_input: No
+ne } shape=[Static(1),Static(2
+),Static(1),Static(2),Static(3
+2)]"];
+  200 [label="AddressWriter { input: Channel
+ID { id: 8749 }, id: 4281, met
+a: NodeMeta { context: Some(15
+), placement_group: Some(12400
+0), out_shape: Some([Static(2)
+, Static(1), Static(2), Static
+(32)]), merge_isolated_region:
+ false, parallel_factor: 1 }, 
+file_path_id: 121, tile_size: 
+Some([Static(16), Static(16)])
+, tensor_shape_tiled: [Static(
+2), Static(1), Static(2), Stat
+ic(32)], dtype: FP32(0.0), par
+_offset: 0 } shape=[Static(2),
+Static(1),Static(2),Static(32)
+]"];
+  81 -> 83 [label="Channel(8598)";]
+  153 -> 155 [label="Channel(8697)";]
+  91 -> 93 [label="Channel(8614)";]
+  167 -> 166 [label="Channel(8718)";]
+  105 -> 108 [label="Channel(8759)";]
+  84 -> 87 [label="Channel(8592)";]
+  51 -> 53 [label="Channel(8551)";]
+  60 -> 64 [label="Channel(8566)";]
+  151 -> 152 [label="Channel(8696)";]
+  170 -> 171 [label="Channel(8723)";]
+  36 -> 40 [label="Channel(8529)";]
+  88 -> 120 [label="Channel(8606)";]
+  121 -> 122 [label="Channel(8651)";]
+  182 -> 184 [label="Channel(8763)";]
+  173 -> 172 [label="Channel(8726)";]
+  193 -> 192 [label="Channel(8741)";]
+  54 -> 54 [label="Channel(8555)";]
+  129 -> 130 [label="Channel(8662)";]
+  41 -> 45 [label="Channel(8538)";]
+  64 -> 11 [label="Channel(8496)";]
+  142 -> 148 [label="Channel(8683)";]
+  184 -> 185 [label="Channel(8766)";]
+  92 -> 96 [label="Channel(8616)";]
+  27 -> 35 [label="Channel(8519)";]
+  74 -> 73 [label="Channel(8586)";]
+  49 -> 51 [label="Channel(8549)";]
+  69 -> 71 [label="Channel(8582)";]
+  87 -> 87 [label="Channel(8605)";]
+  144 -> 144 [label="Channel(8686)";]
+  125 -> 126 [label="Channel(8658)";]
+  159 -> 160 [label="Channel(8707)";]
+  123 -> 124 [label="Channel(8655)";]
+  198 -> 198 [label="Channel(8748)";]
+  46 -> 48 [label="Channel(8546)";]
+  13 -> 22 [label="Channel(8499)";]
+  112 -> 113 [label="Channel(8641)";]
+  97 -> 101 [label="Channel(8626)";]
+  155 -> 157 [label="Channel(8700)";]
+  168 -> 170 [label="Channel(8722)";]
+  176 -> 177 [label="Channel(8731)";]
+  141 -> 145 [label="Channel(8681)";]
+  148 -> 150 [label="Channel(8691)";]
+  23 -> 24 [label="Channel(8515)";]
+  100 -> 99 [label="Channel(8628)";]
+  4 -> 168 [label="Channel(8482)";]
+  25 -> 31 [label="Channel(8514)";]
+  66 -> 79 [label="Channel(8575)";]
+  83 -> 84 [label="Channel(8599)";]
+  109 -> 110 [label="Channel(8634)";]
+  169 -> 168 [label="Channel(8721)";]
+  79 -> 80 [label="Channel(8593)";]
+  98 -> 97 [label="Channel(8625)";]
+  144 -> 199 [label="Channel(8687)";]
+  157 -> 161 [label="Channel(8705)";]
+  18 -> 18 [label="Channel(8507)";]
+  76 -> 75 [label="Channel(8589)";]
+  128 -> 129 [label="Channel(8654)";]
+  180 -> 181 [label="Channel(8750)";]
+  37 -> 41 [label="Channel(8530)";]
+  172 -> 173 [label="Channel(8725)";]
+  1 -> 10 [label="Channel(8479)";]
+  186 -> 187 [label="Channel(8753)";]
+  86 -> 86 [label="Channel(8603)";]
+  191 -> 192 [label="Channel(8738)";]
+  68 -> 67 [label="Channel(8578)";]
+  156 -> 156 [label="Channel(8704)";]
+  192 -> 193 [label="Channel(8740)";]
+  35 -> 39 [label="Channel(8527)";]
+  179 -> 190 [label="Channel(8734)";]
+  140 -> 139 [label="Channel(8770)";]
+  149 -> 153 [label="Channel(8693)";]
+  22 -> 22 [label="Channel(8513)";]
+  198 -> 199 [label="Channel(8747)";]
+  164 -> 166 [label="Channel(8714)";]
+  47 -> 49 [label="Channel(8547)";]
+  18 -> 45 [label="Channel(8508)";]
+  67 -> 68 [label="Channel(8577)";]
+  79 -> 83 [label="Channel(8595)";]
+  7 -> 15 [label="Channel(8485)";]
+  102 -> 103 [label="Channel(8623)";]
+  40 -> 47 [label="Channel(8536)";]
+  110 -> 112 [label="Channel(8636)";]
+  124 -> 123 [label="Channel(8656)";]
+  161 -> 162 [label="Channel(8709)";]
+  181 -> 182 [label="Channel(8752)";]
+  197 -> 198 [label="Channel(8739)";]
+  88 -> 125 [label="Channel(8607)";]
+  114 -> 116 [label="Channel(8640)";]
+  115 -> 117 [label="Channel(8643)";]
+  129 -> 129 [label="Channel(8663)";]
+  163 -> 165 [label="Channel(8713)";]
+  156 -> 159 [label="Channel(8703)";]
+  24 -> 25 [label="Channel(8516)";]
+  165 -> 172 [label="Channel(8715)";]
+  175 -> 174 [label="Channel(8729)";]
+  31 -> 37 [label="Channel(8523)";]
+  50 -> 52 [label="Channel(8550)";]
+  168 -> 169 [label="Channel(8720)";]
+  180 -> 189 [label="Channel(8751)";]
+  196 -> 197 [label="Channel(8746)";]
+  106 -> 107 [label="Channel(8760)";]
+  182 -> 184 [label="Channel(8764)";]
+  178 -> 180 [label="Channel(8732)";]
+  174 -> 176 [label="Channel(8730)";]
+  139 -> 141 [label="Channel(8677)";]
+  7 -> 13 [label="Channel(8487)";]
+  155 -> 158 [label="Channel(8701)";]
+  162 -> 163 [label="Channel(8711)";]
+  137 -> 137 [label="Channel(8674)";]
+  22 -> 28 [label="Channel(8512)";]
+  20 -> 21 [label="Channel(8511)";]
+  140 -> 144 [label="Channel(8679)";]
+  75 -> 76 [label="Channel(8588)";]
+  135 -> 136 [label="Channel(8672)";]
+  148 -> 148 [label="Channel(8692)";]
+  134 -> 133 [label="Channel(8670)";]
+  188 -> 189 [label="Channel(8755)";]
+  42 -> 42 [label="Channel(8542)";]
+  28 -> 29 [label="Channel(8521)";]
+  125 -> 127 [label="Channel(8660)";]
+  6 -> 194 [label="Channel(8484)";]
+  41 -> 46 [label="Channel(8540)";]
+  108 -> 109 [label="Channel(8633)";]
+  89 -> 89 [label="Channel(8609)";]
+  139 -> 143 [label="Channel(8676)";]
+  90 -> 92 [label="Channel(8612)";]
+  131 -> 132 [label="Channel(8666)";]
+  182 -> 183 [label="Channel(8762)";]
+  119 -> 120 [label="Channel(8649)";]
+  178 -> 178 [label="Channel(8733)";]
+  8 -> 14 [label="Channel(8488)";]
+  55 -> 57 [label="Channel(8557)";]
+  122 -> 121 [label="Channel(8653)";]
+  62 -> 81 [label="Channel(8569)";]
+  61 -> 75 [label="Channel(8568)";]
+  163 -> 164 [label="Channel(8712)";]
+  80 -> 79 [label="Channel(8594)";]
+  42 -> 48 [label="Channel(8541)";]
+  67 -> 71 [label="Channel(8579)";]
+  94 -> 97 [label="Channel(8619)";]
+  99 -> 100 [label="Channel(8627)";]
+  117 -> 116 [label="Channel(8647)";]
+  93 -> 90 [label="Channel(8613)";]
+  113 -> 114 [label="Channel(8642)";]
+  78 -> 86 [label="Channel(8584)";]
+  179 -> 179 [label="Channel(8735)";]
+  73 -> 77 [label="Channel(8587)";]
+  70 -> 69 [label="Channel(8581)";]
+  81 -> 82 [label="Channel(8596)";]
+  101 -> 102 [label="Channel(8630)";]
+  44 -> 47 [label="Channel(8544)";]
+  10 -> 9 [label="Channel(8769)";]
+  123 -> 127 [label="Channel(8657)";]
+  171 -> 178 [label="Channel(8716)";]
+  194 -> 195 [label="Channel(8743)";]
+  86 -> 89 [label="Channel(8602)";]
+  99 -> 101 [label="Channel(8629)";]
+  131 -> 135 [label="Channel(8668)";]
+  91 -> 94 [label="Channel(8615)";]
+  26 -> 26 [label="Channel(8518)";]
+  8 -> 7 [label="Channel(8768)";]
+  146 -> 147 [label="Channel(8690)";]
+  60 -> 65 [label="Channel(8567)";]
+  174 -> 175 [label="Channel(8728)";]
+  133 -> 134 [label="Channel(8669)";]
+  194 -> 196 [label="Channel(8745)";]
+  90 -> 93 [label="Channel(8611)";]
+  97 -> 98 [label="Channel(8624)";]
+  172 -> 176 [label="Channel(8727)";]
+  58 -> 62 [label="Channel(8565)";]
+  166 -> 167 [label="Channel(8717)";]
+  9 -> 18 [label="Channel(8490)";]
+  40 -> 40 [label="Channel(8537)";]
+  9 -> 17 [label="Channel(8492)";]
+  14 -> 14 [label="Channel(8500)";]
+  11 -> 67 [label="Channel(8495)";]
+  45 -> 52 [label="Channel(8545)";]
+  55 -> 58 [label="Channel(8558)";]
+  48 -> 50 [label="Channel(8548)";]
+  94 -> 96 [label="Channel(8618)";]
+  187 -> 188 [label="Channel(8754)";]
+  189 -> 190 [label="Channel(8736)";]
+  66 -> 73 [label="Channel(8574)";]
+  130 -> 131 [label="Channel(8664)";]
+  111 -> 111 [label="Channel(8638)";]
+  17 -> 26 [label="Channel(8506)";]
+  139 -> 142 [label="Channel(8678)";]
+  32 -> 33 [label="Channel(8525)";]
+  89 -> 91 [label="Channel(8610)";]
+  14 -> 138 [label="Channel(8501)";]
+  95 -> 99 [label="Channel(8622)";]
+  11 -> 64 [label="Channel(8494)";]
+  150 -> 151 [label="Channel(8695)";]
+  35 -> 35 [label="Channel(8528)";]
+  56 -> 60 [label="Channel(8561)";]
+  2 -> 11 [label="Channel(8480)";]
+  0 -> 8 [label="Channel(8478)";]
+  12 -> 12 [label="Channel(8498)";]
+  34 -> 38 [label="Channel(8524)";]
+  96 -> 94 [label="Channel(8620)";]
+  104 -> 106 [label="Channel(8758)";]
+  120 -> 88 [label="Channel(8608)";]
+  185 -> 186 [label="Channel(8767)";]
+  15 -> 43 [label="Channel(8503)";]
+  85 -> 88 [label="Channel(8600)";]
+  15 -> 15 [label="Channel(8502)";]
+  158 -> 159 [label="Channel(8706)";]
+  33 -> 34 [label="Channel(8526)";]
+  39 -> 44 [label="Channel(8534)";]
+  115 -> 118 [label="Channel(8644)";]
+  192 -> 196 [label="Channel(8742)";]
+  177 -> 179 [label="Channel(8724)";]
+  195 -> 194 [label="Channel(8744)";]
+  69 -> 70 [label="Channel(8580)";]
+  103 -> 103 [label="Channel(8632)";]
+  12 -> 19 [label="Channel(8497)";]
+  104 -> 105 [label="Channel(8756)";]
+  107 -> 108 [label="Channel(8761)";]
+  147 -> 149 [label="Channel(8688)";]
+  56 -> 59 [label="Channel(8560)";]
+  118 -> 119 [label="Channel(8648)";]
+  75 -> 77 [label="Channel(8590)";]
+  63 -> 63 [label="Channel(8570)";]
+  140 -> 142 [label="Channel(8680)";]
+  153 -> 153 [label="Channel(8698)";]
+  39 -> 44 [label="Channel(8535)";]
+  5 -> 174 [label="Channel(8483)";]
+  95 -> 95 [label="Channel(8621)";]
+  183 -> 186 [label="Channel(8765)";]
+  10 -> 17 [label="Channel(8493)";]
+  43 -> 51 [label="Channel(8543)";]
+  26 -> 32 [label="Channel(8517)";]
+  41 -> 46 [label="Channel(8539)";]
+  127 -> 128 [label="Channel(8661)";]
+  104 -> 106 [label="Channel(8757)";]
+  132 -> 131 [label="Channel(8667)";]
+  19 -> 20 [label="Channel(8510)";]
+  138 -> 140 [label="Channel(8675)";]
+  152 -> 154 [label="Channel(8694)";]
+  166 -> 170 [label="Channel(8719)";]
+  7 -> 12 [label="Channel(8486)";]
+  38 -> 42 [label="Channel(8532)";]
+  54 -> 56 [label="Channel(8556)";]
+  59 -> 56 [label="Channel(8562)";]
+  190 -> 191 [label="Channel(8737)";]
+  3 -> 133 [label="Channel(8481)";]
+  72 -> 85 [label="Channel(8576)";]
+  52 -> 54 [label="Channel(8552)";]
+  53 -> 53 [label="Channel(8553)";]
+  16 -> 23 [label="Channel(8504)";]
+  53 -> 55 [label="Channel(8554)";]
+  9 -> 16 [label="Channel(8491)";]
+  109 -> 111 [label="Channel(8635)";]
+  29 -> 30 [label="Channel(8522)";]
+  160 -> 161 [label="Channel(8708)";]
+  145 -> 146 [label="Channel(8689)";]
+  87 -> 90 [label="Channel(8604)";]
+  119 -> 121 [label="Channel(8650)";]
+  8 -> 13 [label="Channel(8489)";]
+  141 -> 141 [label="Channel(8682)";]
+  143 -> 157 [label="Channel(8685)";]
+  57 -> 55 [label="Channel(8559)";]
+  133 -> 135 [label="Channel(8671)";]
+  65 -> 65 [label="Channel(8572)";]
+  30 -> 36 [label="Channel(8520)";]
+  39 -> 43 [label="Channel(8533)";]
+  63 -> 66 [label="Channel(8571)";]
+  199 -> 200 [label="Channel(8749)";]
+  21 -> 27 [label="Channel(8509)";]
+  58 -> 63 [label="Channel(8563)";]
+  143 -> 143 [label="Channel(8684)";]
+  110 -> 110 [label="Channel(8637)";]
+  73 -> 74 [label="Channel(8585)";]
+  71 -> 72 [label="Channel(8583)";]
+  16 -> 16 [label="Channel(8505)";]
+  154 -> 156 [label="Channel(8699)";]
+  137 -> 138 [label="Channel(8673)";]
+  65 -> 69 [label="Channel(8573)";]
+  85 -> 85 [label="Channel(8601)";]
+  103 -> 104 [label="Channel(8631)";]
+  155 -> 158 [label="Channel(8702)";]
+  121 -> 123 [label="Channel(8652)";]
+  162 -> 162 [label="Channel(8710)";]
+  111 -> 115 [label="Channel(8639)";]
+  126 -> 125 [label="Channel(8659)";]
+  58 -> 61 [label="Channel(8564)";]
+  116 -> 117 [label="Channel(8646)";]
+  116 -> 118 [label="Channel(8645)";]
+  136 -> 137 [label="Channel(8665)";]
+  82 -> 81 [label="Channel(8597)";]
+  92 -> 95 [label="Channel(8617)";]
+  37 -> 37 [label="Channel(8531)";]
+  77 -> 78 [label="Channel(8591)";]
+}

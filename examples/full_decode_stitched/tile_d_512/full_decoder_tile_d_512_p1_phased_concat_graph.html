@@ -1,0 +1,1377 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Fabric + Program Graph</title>
+<script src="https://cdn.jsdelivr.net/npm/dagre@0.8.5/dist/dagre.min.js"></script>
+<style>
+* { box-sizing: border-box; }
+body { margin:0; font-family: system-ui, -apple-system, sans-serif; background:#f4f4f5; }
+.header { padding:16px 24px 8px; }
+.header h2 { margin:0 0 6px; }
+.controls { display:flex; gap:18px; align-items:center; flex-wrap:wrap; padding:4px 0 6px; font-size:13px; }
+.controls label { display:inline-flex; align-items:center; gap:4px; cursor:pointer; }
+.controls select { font-size:13px; padding:2px 6px; border-radius:4px; border:1px solid #aaa; }
+.legend { display:flex; gap:14px; font-size:12px; flex-wrap:wrap; margin-top:4px; }
+.legend span { display:inline-flex; align-items:center; gap:4px; }
+.legend .sw { width:13px; height:13px; border-radius:3px; border:1px solid #555; }
+.panels { display:flex; gap:12px; padding:8px 24px 24px; align-items:flex-start; }
+.panel { background:white; border:1px solid #d4d4d8; border-radius:8px; overflow:auto; flex-shrink:0; }
+.panel-title { font-weight:600; font-size:13px; padding:8px 12px; border-bottom:1px solid #e4e4e7;
+               background:#fafafa; border-radius:8px 8px 0 0; }
+svg { display:block; }
+.fab-cell { cursor:pointer; }
+.fab-cell:hover rect.cell-bg { stroke:#111; stroke-width:2; }
+.pg-group { cursor:pointer; }
+.pg-group:hover rect.grp-bg { stroke:#111; stroke-width:2; }
+.pg-node { cursor:pointer; }
+.orig-node { cursor:pointer; }
+.orig-node:hover circle { stroke:#111; stroke-width:2; }
+.tooltip { position:fixed; padding:8px 12px; background:#1e1e2e; color:#fff; font-size:12px;
+           border-radius:6px; pointer-events:none; display:none; z-index:100; white-space:pre-line;
+           max-width:360px; line-height:1.4; box-shadow:0 4px 12px rgba(0,0,0,.25); }
+.edge-highlight { stroke:#ef4444 !important; stroke-width:2.5 !important; opacity:1 !important; }
+.node-highlight circle { stroke:#ef4444 !important; stroke-width:2.5 !important; }
+.grp-highlight rect.grp-bg { stroke:#ef4444 !important; stroke-width:2.5 !important; }
+.node-dim circle { opacity:0.15; }
+.node-dim text { opacity:0.15; }
+.grp-dim { opacity:0.15; }
+.edge-dim { opacity:0.04 !important; }
+.cell-dim rect.cell-bg { opacity:0.2; }
+.cell-dim text { opacity:0.2; }
+.cell-inactive rect.cell-bg { opacity:0.18; }
+.cell-inactive circle { opacity:0.18; }
+.cell-inactive text { opacity:0.18; }
+.cell-active rect.cell-bg { stroke-width:2.5 !important; }
+.cell-shared rect.cell-bg { stroke:#e11d48 !important; stroke-width:2.5 !important; stroke-dasharray:4,2; }
+.hidden { display:none !important; }
+</style></head><body>
+<div class="header">
+<h2>Placement Fabric + Program Graph</h2>
+<div class="controls">
+  <strong>Filter:</strong>
+  <select id="phase-sel"><option value="all">All phases</option>
+  <option value="0">color_1_color_3_color_5</option>
+  <option value="1">color_2_color_4_color_6_color_7_color_8_color_9</option>
+  <option value="2">color_10_color_11_color_12_color_13_color_14_color_15</option>
+  </select>
+  <label><input type="checkbox" id="chk-cross" value="cross"> Cross-context edges only</label>
+  <label><input type="checkbox" class="ctx-chk" value="1" checked> Ctx 1</label>
+  <label><input type="checkbox" class="ctx-chk" value="2" checked> Ctx 2</label>
+  <label><input type="checkbox" class="ctx-chk" value="3" checked> Ctx 3</label>
+  <label><input type="checkbox" class="ctx-chk" value="4" checked> Ctx 4</label>
+  <label><input type="checkbox" class="ctx-chk" value="5" checked> Ctx 5</label>
+  <label><input type="checkbox" class="ctx-chk" value="6" checked> Ctx 6</label>
+  <label><input type="checkbox" class="ctx-chk" value="7" checked> Ctx 7</label>
+  <label><input type="checkbox" class="ctx-chk" value="8" checked> Ctx 8</label>
+  <label><input type="checkbox" class="ctx-chk" value="9" checked> Ctx 9</label>
+  <label><input type="checkbox" class="ctx-chk" value="10" checked> Ctx 10</label>
+  <label><input type="checkbox" class="ctx-chk" value="11" checked> Ctx 11</label>
+  <label><input type="checkbox" class="ctx-chk" value="12" checked> Ctx 12</label>
+  <label><input type="checkbox" class="ctx-chk" value="13" checked> Ctx 13</label>
+  <label><input type="checkbox" class="ctx-chk" value="14" checked> Ctx 14</label>
+  <label><input type="checkbox" class="ctx-chk" value="15" checked> Ctx 15</label>
+</div>
+<div class="legend">
+  <span><span class="sw" style="background:#5B9BD5"></span>IO</span>
+  <span><span class="sw" style="background:#E6C833"></span>PMU</span>
+  <span><span class="sw" style="background:#ED7D31"></span>CU</span>
+  <span><span class="sw" style="background:#B070CC"></span>MMU</span>
+  <span><span class="sw" style="background:#dbeafe;border-color:#3b82f6"></span>Phase: color_1_color_3_color_5</span>
+  <span><span class="sw" style="background:#fef3c7;border-color:#f59e0b"></span>Phase: color_2_color_4_color_6_color_7_color_8_color_9</span>
+  <span><span class="sw" style="background:#dcfce7;border-color:#22c55e"></span>Phase: color_10_color_11_color_12_color_13_color_14_color_15</span>
+</div>
+</div>
+<div id="tooltip" class="tooltip"></div>
+<div class="panels">
+<div class="panel">
+<div class="panel-title">Fabric Placement</div>
+<svg id="fabric-svg" width="732" height="808" viewBox="0 0 732 808">
+<defs>
+<marker id="fab-arrow" viewBox="0 0 10 6" refX="10" refY="3" markerWidth="7" markerHeight="5" orient="auto-start-reverse"><path d="M0,0 L10,3 L0,6z" fill="#94a3b8"/></marker>
+<marker id="fab-arrow-cross" viewBox="0 0 10 6" refX="10" refY="3" markerWidth="7" markerHeight="5" orient="auto-start-reverse"><path d="M0,0 L10,3 L0,6z" fill="#ef4444"/></marker>
+</defs>
+<g class="fab-cell" data-r="0" data-c="0" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="25.0" y="25.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="28.0" y="36.0" font-size="9" fill="#999" pointer-events="none">--</text>
+</g>
+<g class="fab-cell" data-r="0" data-c="1" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="101.0" y="25.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="104.0" y="36.0" font-size="9" fill="#999" pointer-events="none">IO</text>
+</g>
+<g class="fab-cell" data-r="0" data-c="2" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="177.0" y="25.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="180.0" y="36.0" font-size="9" fill="#999" pointer-events="none">--</text>
+</g>
+<g class="fab-cell" data-r="0" data-c="3" data-gids="98" data-ctxs="15">
+<rect class="cell-bg" x="253.0" y="25.0" width="74.0" height="74.0" rx="4" fill="#dcfce7" stroke="#22c55e" stroke-width="2"/>
+<text x="256.0" y="36.0" font-size="9" fill="#999" pointer-events="none">IO</text>
+<circle cx="290.0" cy="68.1" r="16" fill="#5B9BD5" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="290.0" y="71.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">98</text>
+<text x="256.0" y="96.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 15</text>
+</g>
+<g class="fab-cell" data-r="0" data-c="4" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="329.0" y="25.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="332.0" y="36.0" font-size="9" fill="#999" pointer-events="none">--</text>
+</g>
+<g class="fab-cell" data-r="0" data-c="5" data-gids="6" data-ctxs="14">
+<rect class="cell-bg" x="405.0" y="25.0" width="74.0" height="74.0" rx="4" fill="#dcfce7" stroke="#22c55e" stroke-width="2"/>
+<text x="408.0" y="36.0" font-size="9" fill="#999" pointer-events="none">IO</text>
+<circle cx="442.0" cy="68.1" r="16" fill="#5B9BD5" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="442.0" y="71.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">6</text>
+<text x="408.0" y="96.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 14</text>
+</g>
+<g class="fab-cell" data-r="0" data-c="6" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="481.0" y="25.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="484.0" y="36.0" font-size="9" fill="#999" pointer-events="none">--</text>
+</g>
+<g class="fab-cell" data-r="0" data-c="7" data-gids="1,5" data-ctxs="2,12">
+<rect class="cell-bg" x="557.0" y="25.0" width="74.0" height="74.0" rx="4" fill="#fef3c7" stroke="#f59e0b" stroke-width="2"/>
+<text x="560.0" y="36.0" font-size="9" fill="#999" pointer-events="none">IO</text>
+<circle cx="575.0" cy="68.1" r="12" fill="#5B9BD5" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="575.0" y="71.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">1</text>
+<circle cx="613.0" cy="68.1" r="12" fill="#5B9BD5" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="613.0" y="71.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">5</text>
+<text x="560.0" y="96.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 2,12</text>
+</g>
+<g class="fab-cell" data-r="0" data-c="8" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="633.0" y="25.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="636.0" y="36.0" font-size="9" fill="#999" pointer-events="none">--</text>
+</g>
+<g class="fab-cell" data-r="1" data-c="0" data-gids="3" data-ctxs="8">
+<rect class="cell-bg" x="25.0" y="101.0" width="74.0" height="74.0" rx="4" fill="#fef3c7" stroke="#f59e0b" stroke-width="2"/>
+<text x="28.0" y="112.0" font-size="9" fill="#999" pointer-events="none">IO</text>
+<circle cx="62.0" cy="144.1" r="16" fill="#5B9BD5" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="62.0" y="147.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">3</text>
+<text x="28.0" y="172.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 8</text>
+</g>
+<g class="fab-cell" data-r="1" data-c="1" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="101.0" y="101.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="104.0" y="112.0" font-size="9" fill="#999" pointer-events="none">MM</text>
+</g>
+<g class="fab-cell" data-r="1" data-c="2" data-gids="33,96" data-ctxs="4,14">
+<rect class="cell-bg" x="177.0" y="101.0" width="74.0" height="74.0" rx="4" fill="#fef3c7" stroke="#f59e0b" stroke-width="2"/>
+<text x="180.0" y="112.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="195.0" cy="144.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="195.0" y="147.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">33</text>
+<circle cx="233.0" cy="144.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="233.0" y="147.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">96</text>
+<text x="180.0" y="172.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 4,14</text>
+</g>
+<g class="fab-cell" data-r="1" data-c="3" data-gids="35" data-ctxs="4">
+<rect class="cell-bg" x="253.0" y="101.0" width="74.0" height="74.0" rx="4" fill="#fef3c7" stroke="#f59e0b" stroke-width="2"/>
+<text x="256.0" y="112.0" font-size="9" fill="#999" pointer-events="none">MM</text>
+<circle cx="290.0" cy="144.1" r="16" fill="#B070CC" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="290.0" y="147.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">35</text>
+<text x="256.0" y="172.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 4</text>
+</g>
+<g class="fab-cell" data-r="1" data-c="4" data-gids="34,94,100" data-ctxs="4,14,3">
+<rect class="cell-bg" x="329.0" y="101.0" width="74.0" height="74.0" rx="4" fill="#fef3c7" stroke="#f59e0b" stroke-width="2"/>
+<text x="332.0" y="112.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="347.0" cy="144.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="347.0" y="147.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">34</text>
+<circle cx="366.0" cy="144.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="366.0" y="147.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">94</text>
+<circle cx="385.0" cy="144.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="385.0" y="147.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">100</text>
+<text x="332.0" y="172.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 3,4,14</text>
+</g>
+<g class="fab-cell" data-r="1" data-c="5" data-gids="95" data-ctxs="14">
+<rect class="cell-bg" x="405.0" y="101.0" width="74.0" height="74.0" rx="4" fill="#dcfce7" stroke="#22c55e" stroke-width="2"/>
+<text x="408.0" y="112.0" font-size="9" fill="#999" pointer-events="none">MM</text>
+<circle cx="442.0" cy="144.1" r="16" fill="#B070CC" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="442.0" y="147.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">95</text>
+<text x="408.0" y="172.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 14</text>
+</g>
+<g class="fab-cell" data-r="1" data-c="6" data-gids="88" data-ctxs="12">
+<rect class="cell-bg" x="481.0" y="101.0" width="74.0" height="74.0" rx="4" fill="#dcfce7" stroke="#22c55e" stroke-width="2"/>
+<text x="484.0" y="112.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="518.0" cy="144.1" r="16" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="518.0" y="147.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">88</text>
+<text x="484.0" y="172.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 12</text>
+</g>
+<g class="fab-cell" data-r="1" data-c="7" data-gids="86" data-ctxs="12">
+<rect class="cell-bg" x="557.0" y="101.0" width="74.0" height="74.0" rx="4" fill="#dcfce7" stroke="#22c55e" stroke-width="2"/>
+<text x="560.0" y="112.0" font-size="9" fill="#999" pointer-events="none">MM</text>
+<circle cx="594.0" cy="144.1" r="16" fill="#B070CC" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="594.0" y="147.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">86</text>
+<text x="560.0" y="172.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 12</text>
+</g>
+<g class="fab-cell" data-r="1" data-c="8" data-gids="85" data-ctxs="12">
+<rect class="cell-bg" x="633.0" y="101.0" width="74.0" height="74.0" rx="4" fill="#dcfce7" stroke="#22c55e" stroke-width="2"/>
+<text x="636.0" y="112.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="670.0" cy="144.1" r="16" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="670.0" y="147.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">85</text>
+<text x="636.0" y="172.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 12</text>
+</g>
+<g class="fab-cell" data-r="2" data-c="0" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="25.0" y="177.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="28.0" y="188.0" font-size="9" fill="#999" pointer-events="none">--</text>
+</g>
+<g class="fab-cell" data-r="2" data-c="1" data-gids="44,65" data-ctxs="3,8">
+<rect class="cell-bg" x="101.0" y="177.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="104.0" y="188.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="119.0" cy="220.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="119.0" y="223.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">44</text>
+<circle cx="157.0" cy="220.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="157.0" y="223.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">65</text>
+<text x="104.0" y="248.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 3,8</text>
+</g>
+<g class="fab-cell" data-r="2" data-c="2" data-gids="97" data-ctxs="15">
+<rect class="cell-bg" x="177.0" y="177.0" width="74.0" height="74.0" rx="4" fill="#dcfce7" stroke="#22c55e" stroke-width="2"/>
+<text x="180.0" y="188.0" font-size="9" fill="#999" pointer-events="none">CU</text>
+<circle cx="214.0" cy="220.1" r="16" fill="#ED7D31" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="214.0" y="223.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">97</text>
+<text x="180.0" y="248.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 15</text>
+</g>
+<g class="fab-cell" data-r="2" data-c="3" data-gids="32,43" data-ctxs="4,3">
+<rect class="cell-bg" x="253.0" y="177.0" width="74.0" height="74.0" rx="4" fill="#fef3c7" stroke="#f59e0b" stroke-width="2"/>
+<text x="256.0" y="188.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="271.0" cy="220.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="271.0" y="223.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">32</text>
+<circle cx="309.0" cy="220.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="309.0" y="223.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">43</text>
+<text x="256.0" y="248.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 3,4</text>
+</g>
+<g class="fab-cell" data-r="2" data-c="4" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="329.0" y="177.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="332.0" y="188.0" font-size="9" fill="#999" pointer-events="none">CU</text>
+</g>
+<g class="fab-cell" data-r="2" data-c="5" data-gids="11,47" data-ctxs="2,3">
+<rect class="cell-bg" x="405.0" y="177.0" width="74.0" height="74.0" rx="4" fill="#fef3c7" stroke="#f59e0b" stroke-width="2"/>
+<text x="408.0" y="188.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="423.0" cy="220.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="423.0" y="223.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">11</text>
+<circle cx="461.0" cy="220.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="461.0" y="223.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">47</text>
+<text x="408.0" y="248.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 2,3</text>
+</g>
+<g class="fab-cell" data-r="2" data-c="6" data-gids="17,92" data-ctxs="2,13">
+<rect class="cell-bg" x="481.0" y="177.0" width="74.0" height="74.0" rx="4" fill="#fef3c7" stroke="#f59e0b" stroke-width="2"/>
+<text x="484.0" y="188.0" font-size="9" fill="#999" pointer-events="none">CU</text>
+<circle cx="499.0" cy="220.1" r="12" fill="#ED7D31" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="499.0" y="223.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">17</text>
+<circle cx="537.0" cy="220.1" r="12" fill="#ED7D31" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="537.0" y="223.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">92</text>
+<text x="484.0" y="248.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 2,13</text>
+</g>
+<g class="fab-cell" data-r="2" data-c="7" data-gids="18,48,84" data-ctxs="2,5,12">
+<rect class="cell-bg" x="557.0" y="177.0" width="74.0" height="74.0" rx="4" fill="#fef3c7" stroke="#f59e0b" stroke-width="2"/>
+<text x="560.0" y="188.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="575.0" cy="220.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="575.0" y="223.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">18</text>
+<circle cx="594.0" cy="220.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="594.0" y="223.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">48</text>
+<circle cx="613.0" cy="220.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="613.0" y="223.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">84</text>
+<text x="560.0" y="248.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 2,5,12</text>
+</g>
+<g class="fab-cell" data-r="2" data-c="8" data-gids="13" data-ctxs="2">
+<rect class="cell-bg" x="633.0" y="177.0" width="74.0" height="74.0" rx="4" fill="#fef3c7" stroke="#f59e0b" stroke-width="2"/>
+<text x="636.0" y="188.0" font-size="9" fill="#999" pointer-events="none">CU</text>
+<circle cx="670.0" cy="220.1" r="16" fill="#ED7D31" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="670.0" y="223.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">13</text>
+<text x="636.0" y="248.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 2</text>
+</g>
+<g class="fab-cell" data-r="3" data-c="0" data-gids="2,101" data-ctxs="4,3">
+<rect class="cell-bg" x="25.0" y="253.0" width="74.0" height="74.0" rx="4" fill="#fef3c7" stroke="#f59e0b" stroke-width="2"/>
+<text x="28.0" y="264.0" font-size="9" fill="#999" pointer-events="none">IO</text>
+<circle cx="43.0" cy="296.1" r="12" fill="#5B9BD5" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="43.0" y="299.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">2</text>
+<circle cx="81.0" cy="296.1" r="12" fill="#5B9BD5" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="81.0" y="299.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">101</text>
+<text x="28.0" y="324.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 3,4</text>
+</g>
+<g class="fab-cell" data-r="3" data-c="1" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="101.0" y="253.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="104.0" y="264.0" font-size="9" fill="#999" pointer-events="none">MM</text>
+</g>
+<g class="fab-cell" data-r="3" data-c="2" data-gids="27,37" data-ctxs="4,3">
+<rect class="cell-bg" x="177.0" y="253.0" width="74.0" height="74.0" rx="4" fill="#fef3c7" stroke="#f59e0b" stroke-width="2"/>
+<text x="180.0" y="264.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="195.0" cy="296.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="195.0" y="299.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">27</text>
+<circle cx="233.0" cy="296.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="233.0" y="299.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">37</text>
+<text x="180.0" y="324.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 3,4</text>
+</g>
+<g class="fab-cell" data-r="3" data-c="3" data-gids="38" data-ctxs="3">
+<rect class="cell-bg" x="253.0" y="253.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="256.0" y="264.0" font-size="9" fill="#999" pointer-events="none">MM</text>
+<circle cx="290.0" cy="296.1" r="16" fill="#B070CC" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="290.0" y="299.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">38</text>
+<text x="256.0" y="324.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 3</text>
+</g>
+<g class="fab-cell" data-r="3" data-c="4" data-gids="28,60" data-ctxs="1,7">
+<rect class="cell-bg" x="329.0" y="253.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="332.0" y="264.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="347.0" cy="296.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="347.0" y="299.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">28</text>
+<circle cx="385.0" cy="296.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="385.0" y="299.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">60</text>
+<text x="332.0" y="324.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 1,7</text>
+</g>
+<g class="fab-cell" data-r="3" data-c="5" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="405.0" y="253.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="408.0" y="264.0" font-size="9" fill="#999" pointer-events="none">MM</text>
+</g>
+<g class="fab-cell" data-r="3" data-c="6" data-gids="12,49,93" data-ctxs="2,5,14">
+<rect class="cell-bg" x="481.0" y="253.0" width="74.0" height="74.0" rx="4" fill="#fef3c7" stroke="#f59e0b" stroke-width="2"/>
+<text x="484.0" y="264.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="499.0" cy="296.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="499.0" y="299.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">12</text>
+<circle cx="518.0" cy="296.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="518.0" y="299.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">49</text>
+<circle cx="537.0" cy="296.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="537.0" y="299.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">93</text>
+<text x="484.0" y="324.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 2,5,14</text>
+</g>
+<g class="fab-cell" data-r="3" data-c="7" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="557.0" y="253.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="560.0" y="264.0" font-size="9" fill="#999" pointer-events="none">MM</text>
+</g>
+<g class="fab-cell" data-r="3" data-c="8" data-gids="14" data-ctxs="2">
+<rect class="cell-bg" x="633.0" y="253.0" width="74.0" height="74.0" rx="4" fill="#fef3c7" stroke="#f59e0b" stroke-width="2"/>
+<text x="636.0" y="264.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="670.0" cy="296.1" r="16" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="670.0" y="299.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">14</text>
+<text x="636.0" y="324.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 2</text>
+</g>
+<g class="fab-cell" data-r="4" data-c="0" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="25.0" y="329.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="28.0" y="340.0" font-size="9" fill="#999" pointer-events="none">--</text>
+</g>
+<g class="fab-cell" data-r="4" data-c="1" data-gids="31" data-ctxs="3">
+<rect class="cell-bg" x="101.0" y="329.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="104.0" y="340.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="138.0" cy="372.1" r="16" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="138.0" y="375.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">31</text>
+<text x="104.0" y="400.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 3</text>
+</g>
+<g class="fab-cell" data-r="4" data-c="2" data-gids="78" data-ctxs="10">
+<rect class="cell-bg" x="177.0" y="329.0" width="74.0" height="74.0" rx="4" fill="#dcfce7" stroke="#22c55e" stroke-width="2"/>
+<text x="180.0" y="340.0" font-size="9" fill="#999" pointer-events="none">CU</text>
+<circle cx="214.0" cy="372.1" r="16" fill="#ED7D31" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="214.0" y="375.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">78</text>
+<text x="180.0" y="400.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 10</text>
+</g>
+<g class="fab-cell" data-r="4" data-c="3" data-gids="36,42" data-ctxs="3,4">
+<rect class="cell-bg" x="253.0" y="329.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="256.0" y="340.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="271.0" cy="372.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="271.0" y="375.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">36</text>
+<circle cx="309.0" cy="372.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="309.0" y="375.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">42</text>
+<text x="256.0" y="400.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 3,4</text>
+</g>
+<g class="fab-cell" data-r="4" data-c="4" data-gids="25,75" data-ctxs="2,10">
+<rect class="cell-bg" x="329.0" y="329.0" width="74.0" height="74.0" rx="4" fill="#fef3c7" stroke="#f59e0b" stroke-width="2"/>
+<text x="332.0" y="340.0" font-size="9" fill="#999" pointer-events="none">CU</text>
+<circle cx="347.0" cy="372.1" r="12" fill="#ED7D31" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="347.0" y="375.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">25</text>
+<circle cx="385.0" cy="372.1" r="12" fill="#ED7D31" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="385.0" y="375.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">75</text>
+<text x="332.0" y="400.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 2,10</text>
+</g>
+<g class="fab-cell" data-r="4" data-c="5" data-gids="26,103" data-ctxs="2,5">
+<rect class="cell-bg" x="405.0" y="329.0" width="74.0" height="74.0" rx="4" fill="#fef3c7" stroke="#f59e0b" stroke-width="2"/>
+<text x="408.0" y="340.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="423.0" cy="372.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="423.0" y="375.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">26</text>
+<circle cx="461.0" cy="372.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="461.0" y="375.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">103</text>
+<text x="408.0" y="400.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 2,5</text>
+</g>
+<g class="fab-cell" data-r="4" data-c="6" data-gids="55,79" data-ctxs="5,10">
+<rect class="cell-bg" x="481.0" y="329.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="484.0" y="340.0" font-size="9" fill="#999" pointer-events="none">CU</text>
+<circle cx="499.0" cy="372.1" r="12" fill="#ED7D31" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="499.0" y="375.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">55</text>
+<circle cx="537.0" cy="372.1" r="12" fill="#ED7D31" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="537.0" y="375.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">79</text>
+<text x="484.0" y="400.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 5,10</text>
+</g>
+<g class="fab-cell" data-r="4" data-c="7" data-gids="22,53,80" data-ctxs="2,5,10">
+<rect class="cell-bg" x="557.0" y="329.0" width="74.0" height="74.0" rx="4" fill="#fef3c7" stroke="#f59e0b" stroke-width="2"/>
+<text x="560.0" y="340.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="575.0" cy="372.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="575.0" y="375.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">22</text>
+<circle cx="594.0" cy="372.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="594.0" y="375.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">53</text>
+<circle cx="613.0" cy="372.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="613.0" y="375.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">80</text>
+<text x="560.0" y="400.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 2,5,10</text>
+</g>
+<g class="fab-cell" data-r="4" data-c="8" data-gids="21,54" data-ctxs="2,5">
+<rect class="cell-bg" x="633.0" y="329.0" width="74.0" height="74.0" rx="4" fill="#fef3c7" stroke="#f59e0b" stroke-width="2"/>
+<text x="636.0" y="340.0" font-size="9" fill="#999" pointer-events="none">CU</text>
+<circle cx="651.0" cy="372.1" r="12" fill="#ED7D31" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="651.0" y="375.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">21</text>
+<circle cx="689.0" cy="372.1" r="12" fill="#ED7D31" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="689.0" y="375.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">54</text>
+<text x="636.0" y="400.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 2,5</text>
+</g>
+<g class="fab-cell" data-r="5" data-c="0" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="25.0" y="405.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="28.0" y="416.0" font-size="9" fill="#999" pointer-events="none">IO</text>
+</g>
+<g class="fab-cell" data-r="5" data-c="1" data-gids="66" data-ctxs="8">
+<rect class="cell-bg" x="101.0" y="405.0" width="74.0" height="74.0" rx="4" fill="#fef3c7" stroke="#f59e0b" stroke-width="2"/>
+<text x="104.0" y="416.0" font-size="9" fill="#999" pointer-events="none">MM</text>
+<circle cx="138.0" cy="448.1" r="16" fill="#B070CC" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="138.0" y="451.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">66</text>
+<text x="104.0" y="476.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 8</text>
+</g>
+<g class="fab-cell" data-r="5" data-c="2" data-gids="29,76" data-ctxs="2,10">
+<rect class="cell-bg" x="177.0" y="405.0" width="74.0" height="74.0" rx="4" fill="#fef3c7" stroke="#f59e0b" stroke-width="2"/>
+<text x="180.0" y="416.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="195.0" cy="448.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="195.0" y="451.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">29</text>
+<circle cx="233.0" cy="448.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="233.0" y="451.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">76</text>
+<text x="180.0" y="476.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 2,10</text>
+</g>
+<g class="fab-cell" data-r="5" data-c="3" data-gids="62" data-ctxs="7">
+<rect class="cell-bg" x="253.0" y="405.0" width="74.0" height="74.0" rx="4" fill="#fef3c7" stroke="#f59e0b" stroke-width="2"/>
+<text x="256.0" y="416.0" font-size="9" fill="#999" pointer-events="none">MM</text>
+<circle cx="290.0" cy="448.1" r="16" fill="#B070CC" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="290.0" y="451.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">62</text>
+<text x="256.0" y="476.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 7</text>
+</g>
+<g class="fab-cell" data-r="5" data-c="4" data-gids="24,64,77" data-ctxs="1,8,10">
+<rect class="cell-bg" x="329.0" y="405.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="332.0" y="416.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="347.0" cy="448.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="347.0" y="451.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">24</text>
+<circle cx="366.0" cy="448.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="366.0" y="451.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">64</text>
+<circle cx="385.0" cy="448.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="385.0" y="451.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">77</text>
+<text x="332.0" y="476.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 1,8,10</text>
+</g>
+<g class="fab-cell" data-r="5" data-c="5" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="405.0" y="405.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="408.0" y="416.0" font-size="9" fill="#999" pointer-events="none">MM</text>
+</g>
+<g class="fab-cell" data-r="5" data-c="6" data-gids="16,56,87" data-ctxs="1,6,11">
+<rect class="cell-bg" x="481.0" y="405.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="484.0" y="416.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="499.0" cy="448.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="499.0" y="451.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">16</text>
+<circle cx="518.0" cy="448.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="518.0" y="451.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">56</text>
+<circle cx="537.0" cy="448.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="537.0" y="451.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">87</text>
+<text x="484.0" y="476.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 1,6,11</text>
+</g>
+<g class="fab-cell" data-r="5" data-c="7" data-gids="52,83" data-ctxs="5,11">
+<rect class="cell-bg" x="557.0" y="405.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="560.0" y="416.0" font-size="9" fill="#999" pointer-events="none">MM</text>
+<circle cx="575.0" cy="448.1" r="12" fill="#B070CC" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="575.0" y="451.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">52</text>
+<circle cx="613.0" cy="448.1" r="12" fill="#B070CC" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="613.0" y="451.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">83</text>
+<text x="560.0" y="476.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 5,11</text>
+</g>
+<g class="fab-cell" data-r="5" data-c="8" data-gids="51,81" data-ctxs="5,11">
+<rect class="cell-bg" x="633.0" y="405.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="636.0" y="416.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="651.0" cy="448.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="651.0" y="451.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">51</text>
+<circle cx="689.0" cy="448.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="689.0" y="451.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">81</text>
+<text x="636.0" y="476.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 5,11</text>
+</g>
+<g class="fab-cell" data-r="6" data-c="0" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="25.0" y="481.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="28.0" y="492.0" font-size="9" fill="#999" pointer-events="none">--</text>
+</g>
+<g class="fab-cell" data-r="6" data-c="1" data-gids="39,102" data-ctxs="3,4">
+<rect class="cell-bg" x="101.0" y="481.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="104.0" y="492.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="119.0" cy="524.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="119.0" y="527.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">39</text>
+<circle cx="157.0" cy="524.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="157.0" y="527.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">102</text>
+<text x="104.0" y="552.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 3,4</text>
+</g>
+<g class="fab-cell" data-r="6" data-c="2" data-gids="73" data-ctxs="10">
+<rect class="cell-bg" x="177.0" y="481.0" width="74.0" height="74.0" rx="4" fill="#dcfce7" stroke="#22c55e" stroke-width="2"/>
+<text x="180.0" y="492.0" font-size="9" fill="#999" pointer-events="none">CU</text>
+<circle cx="214.0" cy="524.1" r="16" fill="#ED7D31" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="214.0" y="527.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">73</text>
+<text x="180.0" y="552.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 10</text>
+</g>
+<g class="fab-cell" data-r="6" data-c="3" data-gids="46,63,69" data-ctxs="3,7,10">
+<rect class="cell-bg" x="253.0" y="481.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="256.0" y="492.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="271.0" cy="524.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="271.0" y="527.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">46</text>
+<circle cx="290.0" cy="524.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="290.0" y="527.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">63</text>
+<circle cx="309.0" cy="524.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="309.0" y="527.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">69</text>
+<text x="256.0" y="552.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 3,7,10</text>
+</g>
+<g class="fab-cell" data-r="6" data-c="4" data-gids="89" data-ctxs="11">
+<rect class="cell-bg" x="329.0" y="481.0" width="74.0" height="74.0" rx="4" fill="#dcfce7" stroke="#22c55e" stroke-width="2"/>
+<text x="332.0" y="492.0" font-size="9" fill="#999" pointer-events="none">CU</text>
+<circle cx="366.0" cy="524.1" r="16" fill="#ED7D31" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="366.0" y="527.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">89</text>
+<text x="332.0" y="552.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 11</text>
+</g>
+<g class="fab-cell" data-r="6" data-c="5" data-gids="9,61,109" data-ctxs="1,7,11">
+<rect class="cell-bg" x="405.0" y="481.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="408.0" y="492.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="423.0" cy="524.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="423.0" y="527.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">9</text>
+<circle cx="442.0" cy="524.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="442.0" y="527.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">61</text>
+<circle cx="461.0" cy="524.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="461.0" y="527.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">109</text>
+<text x="408.0" y="552.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 1,7,11</text>
+</g>
+<g class="fab-cell" data-r="6" data-c="6" data-gids="23,58,90" data-ctxs="1,6,11">
+<rect class="cell-bg" x="481.0" y="481.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="484.0" y="492.0" font-size="9" fill="#999" pointer-events="none">CU</text>
+<circle cx="499.0" cy="524.1" r="12" fill="#ED7D31" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="499.0" y="527.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">23</text>
+<circle cx="518.0" cy="524.1" r="12" fill="#ED7D31" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="518.0" y="527.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">58</text>
+<circle cx="537.0" cy="524.1" r="12" fill="#ED7D31" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="537.0" y="527.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">90</text>
+<text x="484.0" y="552.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 1,6,11</text>
+</g>
+<g class="fab-cell" data-r="6" data-c="7" data-gids="50,104" data-ctxs="5,6">
+<rect class="cell-bg" x="557.0" y="481.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="560.0" y="492.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="575.0" cy="524.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="575.0" y="527.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">50</text>
+<circle cx="613.0" cy="524.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="613.0" y="527.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">104</text>
+<text x="560.0" y="552.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 5,6</text>
+</g>
+<g class="fab-cell" data-r="6" data-c="8" data-gids="15,91" data-ctxs="1,11">
+<rect class="cell-bg" x="633.0" y="481.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="636.0" y="492.0" font-size="9" fill="#999" pointer-events="none">CU</text>
+<circle cx="651.0" cy="524.1" r="12" fill="#ED7D31" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="651.0" y="527.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">15</text>
+<circle cx="689.0" cy="524.1" r="12" fill="#ED7D31" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="689.0" y="527.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">91</text>
+<text x="636.0" y="552.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 1,11</text>
+</g>
+<g class="fab-cell" data-r="7" data-c="0" data-gids="30" data-ctxs="3">
+<rect class="cell-bg" x="25.0" y="557.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="28.0" y="568.0" font-size="9" fill="#999" pointer-events="none">IO</text>
+<circle cx="62.0" cy="600.1" r="16" fill="#5B9BD5" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="62.0" y="603.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">30</text>
+<text x="28.0" y="628.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 3</text>
+</g>
+<g class="fab-cell" data-r="7" data-c="1" data-gids="41" data-ctxs="3">
+<rect class="cell-bg" x="101.0" y="557.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="104.0" y="568.0" font-size="9" fill="#999" pointer-events="none">MM</text>
+<circle cx="138.0" cy="600.1" r="16" fill="#B070CC" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="138.0" y="603.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">41</text>
+<text x="104.0" y="628.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 3</text>
+</g>
+<g class="fab-cell" data-r="7" data-c="2" data-gids="40,72" data-ctxs="3,9">
+<rect class="cell-bg" x="177.0" y="557.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="180.0" y="568.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="195.0" cy="600.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="195.0" y="603.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">40</text>
+<circle cx="233.0" cy="600.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="233.0" y="603.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">72</text>
+<text x="180.0" y="628.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 3,9</text>
+</g>
+<g class="fab-cell" data-r="7" data-c="3" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="253.0" y="557.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="256.0" y="568.0" font-size="9" fill="#999" pointer-events="none">MM</text>
+</g>
+<g class="fab-cell" data-r="7" data-c="4" data-gids="10,74,105" data-ctxs="1,10,6">
+<rect class="cell-bg" x="329.0" y="557.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="332.0" y="568.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="347.0" cy="600.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="347.0" y="603.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">10</text>
+<circle cx="366.0" cy="600.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="366.0" y="603.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">74</text>
+<circle cx="385.0" cy="600.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="385.0" y="603.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">105</text>
+<text x="332.0" y="628.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 1,6,10</text>
+</g>
+<g class="fab-cell" data-r="7" data-c="5" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="405.0" y="557.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="408.0" y="568.0" font-size="9" fill="#999" pointer-events="none">MM</text>
+</g>
+<g class="fab-cell" data-r="7" data-c="6" data-gids="20,59" data-ctxs="1,6">
+<rect class="cell-bg" x="481.0" y="557.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="484.0" y="568.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="499.0" cy="600.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="499.0" y="603.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">20</text>
+<circle cx="537.0" cy="600.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="537.0" y="603.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">59</text>
+<text x="484.0" y="628.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 1,6</text>
+</g>
+<g class="fab-cell" data-r="7" data-c="7" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="557.0" y="557.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="560.0" y="568.0" font-size="9" fill="#999" pointer-events="none">MM</text>
+</g>
+<g class="fab-cell" data-r="7" data-c="8" data-gids="8,57" data-ctxs="1,6">
+<rect class="cell-bg" x="633.0" y="557.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="636.0" y="568.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="651.0" cy="600.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="651.0" y="603.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">8</text>
+<circle cx="689.0" cy="600.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="689.0" y="603.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">57</text>
+<text x="636.0" y="628.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 1,6</text>
+</g>
+<g class="fab-cell" data-r="8" data-c="0" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="25.0" y="633.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="28.0" y="644.0" font-size="9" fill="#999" pointer-events="none">--</text>
+</g>
+<g class="fab-cell" data-r="8" data-c="1" data-gids="108" data-ctxs="9">
+<rect class="cell-bg" x="101.0" y="633.0" width="74.0" height="74.0" rx="4" fill="#fef3c7" stroke="#f59e0b" stroke-width="2"/>
+<text x="104.0" y="644.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="138.0" cy="676.1" r="16" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="138.0" y="679.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">108</text>
+<text x="104.0" y="704.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 9</text>
+</g>
+<g class="fab-cell" data-r="8" data-c="2" data-gids="68" data-ctxs="9">
+<rect class="cell-bg" x="177.0" y="633.0" width="74.0" height="74.0" rx="4" fill="#fef3c7" stroke="#f59e0b" stroke-width="2"/>
+<text x="180.0" y="644.0" font-size="9" fill="#999" pointer-events="none">CU</text>
+<circle cx="214.0" cy="676.1" r="16" fill="#ED7D31" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="214.0" y="679.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">68</text>
+<text x="180.0" y="704.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 9</text>
+</g>
+<g class="fab-cell" data-r="8" data-c="3" data-gids="107" data-ctxs="7">
+<rect class="cell-bg" x="253.0" y="633.0" width="74.0" height="74.0" rx="4" fill="#fef3c7" stroke="#f59e0b" stroke-width="2"/>
+<text x="256.0" y="644.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="290.0" cy="676.1" r="16" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="290.0" y="679.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">107</text>
+<text x="256.0" y="704.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 7</text>
+</g>
+<g class="fab-cell" data-r="8" data-c="4" data-gids="70" data-ctxs="10">
+<rect class="cell-bg" x="329.0" y="633.0" width="74.0" height="74.0" rx="4" fill="#dcfce7" stroke="#22c55e" stroke-width="2"/>
+<text x="332.0" y="644.0" font-size="9" fill="#999" pointer-events="none">CU</text>
+<circle cx="366.0" cy="676.1" r="16" fill="#ED7D31" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="366.0" y="679.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">70</text>
+<text x="332.0" y="704.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 10</text>
+</g>
+<g class="fab-cell" data-r="8" data-c="5" data-gids="45,99" data-ctxs="4,1">
+<rect class="cell-bg" x="405.0" y="633.0" width="74.0" height="74.0" rx="4" fill="#fef3c7" stroke="#f59e0b" stroke-width="2"/>
+<text x="408.0" y="644.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="423.0" cy="676.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="423.0" y="679.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">45</text>
+<circle cx="461.0" cy="676.1" r="12" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="461.0" y="679.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">99</text>
+<text x="408.0" y="704.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 1,4</text>
+</g>
+<g class="fab-cell" data-r="8" data-c="6" data-gids="19" data-ctxs="1">
+<rect class="cell-bg" x="481.0" y="633.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="484.0" y="644.0" font-size="9" fill="#999" pointer-events="none">CU</text>
+<circle cx="518.0" cy="676.1" r="16" fill="#ED7D31" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="518.0" y="679.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">19</text>
+<text x="484.0" y="704.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 1</text>
+</g>
+<g class="fab-cell" data-r="8" data-c="7" data-gids="71" data-ctxs="9">
+<rect class="cell-bg" x="557.0" y="633.0" width="74.0" height="74.0" rx="4" fill="#fef3c7" stroke="#f59e0b" stroke-width="2"/>
+<text x="560.0" y="644.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="594.0" cy="676.1" r="16" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="594.0" y="679.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">71</text>
+<text x="560.0" y="704.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 9</text>
+</g>
+<g class="fab-cell" data-r="8" data-c="8" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="633.0" y="633.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="636.0" y="644.0" font-size="9" fill="#999" pointer-events="none">CU</text>
+</g>
+<g class="fab-cell" data-r="9" data-c="0" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="25.0" y="709.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="28.0" y="720.0" font-size="9" fill="#999" pointer-events="none">--</text>
+</g>
+<g class="fab-cell" data-r="9" data-c="1" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="101.0" y="709.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="104.0" y="720.0" font-size="9" fill="#999" pointer-events="none">IO</text>
+</g>
+<g class="fab-cell" data-r="9" data-c="2" data-gids="67" data-ctxs="8">
+<rect class="cell-bg" x="177.0" y="709.0" width="74.0" height="74.0" rx="4" fill="#fef3c7" stroke="#f59e0b" stroke-width="2"/>
+<text x="180.0" y="720.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="214.0" cy="752.1" r="16" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="214.0" y="755.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">67</text>
+<text x="180.0" y="780.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 8</text>
+</g>
+<g class="fab-cell" data-r="9" data-c="3" data-gids="" data-ctxs="">
+<rect class="cell-bg" x="253.0" y="709.0" width="74.0" height="74.0" rx="4" fill="#fafafa" stroke="#d4d4d8" stroke-width="1"/>
+<text x="256.0" y="720.0" font-size="9" fill="#999" pointer-events="none">IO</text>
+</g>
+<g class="fab-cell" data-r="9" data-c="4" data-gids="106" data-ctxs="7">
+<rect class="cell-bg" x="329.0" y="709.0" width="74.0" height="74.0" rx="4" fill="#fef3c7" stroke="#f59e0b" stroke-width="2"/>
+<text x="332.0" y="720.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="366.0" cy="752.1" r="16" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="366.0" y="755.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">106</text>
+<text x="332.0" y="780.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 7</text>
+</g>
+<g class="fab-cell" data-r="9" data-c="5" data-gids="0" data-ctxs="1">
+<rect class="cell-bg" x="405.0" y="709.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="408.0" y="720.0" font-size="9" fill="#999" pointer-events="none">IO</text>
+<circle cx="442.0" cy="752.1" r="16" fill="#5B9BD5" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="442.0" y="755.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">0</text>
+<text x="408.0" y="780.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 1</text>
+</g>
+<g class="fab-cell" data-r="9" data-c="6" data-gids="7" data-ctxs="1">
+<rect class="cell-bg" x="481.0" y="709.0" width="74.0" height="74.0" rx="4" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+<text x="484.0" y="720.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="518.0" cy="752.1" r="16" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="518.0" y="755.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">7</text>
+<text x="484.0" y="780.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 1</text>
+</g>
+<g class="fab-cell" data-r="9" data-c="7" data-gids="4" data-ctxs="11">
+<rect class="cell-bg" x="557.0" y="709.0" width="74.0" height="74.0" rx="4" fill="#dcfce7" stroke="#22c55e" stroke-width="2"/>
+<text x="560.0" y="720.0" font-size="9" fill="#999" pointer-events="none">IO</text>
+<circle cx="594.0" cy="752.1" r="16" fill="#5B9BD5" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="594.0" y="755.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">4</text>
+<text x="560.0" y="780.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 11</text>
+</g>
+<g class="fab-cell" data-r="9" data-c="8" data-gids="82" data-ctxs="11">
+<rect class="cell-bg" x="633.0" y="709.0" width="74.0" height="74.0" rx="4" fill="#dcfce7" stroke="#22c55e" stroke-width="2"/>
+<text x="636.0" y="720.0" font-size="9" fill="#999" pointer-events="none">PM</text>
+<circle cx="670.0" cy="752.1" r="16" fill="#E6C833" stroke="#444" stroke-width="1" pointer-events="none"/>
+<text x="670.0" y="755.6" text-anchor="middle" font-size="10" font-weight="600" fill="#333" pointer-events="none">82</text>
+<text x="636.0" y="780.0" font-size="8" fill="#888" pointer-events="none" class="ctx-label">ctx 11</text>
+</g>
+<!-- fabric edges -->
+<line class="fab-edge" data-eidx="0" data-src="20" data-dst="23" data-sctx="1" data-dctx="1" x1="518.0" y1="594.0" x2="518.0" y2="518.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="1" data-src="76" data-dst="78" data-sctx="10" data-dctx="10" x1="214.0" y1="442.0" x2="214.0" y2="366.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="2" data-src="59" data-dst="105" data-sctx="6" data-dctx="6" x1="518.0" y1="594.0" x2="366.0" y2="594.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="3" data-src="66" data-dst="67" data-sctx="8" data-dctx="8" x1="138.0" y1="442.0" x2="214.0" y2="746.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="4" data-src="14" data-dst="21" data-sctx="2" data-dctx="2" x1="670.0" y1="290.0" x2="670.0" y2="366.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="5" data-src="74" data-dst="75" data-sctx="10" data-dctx="10" x1="366.0" y1="594.0" x2="366.0" y2="366.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="6" data-src="57" data-dst="59" data-sctx="6" data-dctx="6" x1="670.0" y1="594.0" x2="518.0" y2="594.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="7" data-src="31" data-dst="36" data-sctx="3" data-dctx="3" x1="138.0" y1="366.0" x2="290.0" y2="366.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="8" data-src="105" data-dst="106" data-sctx="6" data-dctx="7" x1="366.0" y1="594.0" x2="366.0" y2="746.0" stroke="#ef4444" stroke-width="2" opacity="0.55" marker-end="url(#fab-arrow-cross)"/>
+<line class="fab-edge" data-eidx="9" data-src="3" data-dst="65" data-sctx="8" data-dctx="8" x1="62.0" y1="138.0" x2="138.0" y2="214.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="10" data-src="70" data-dst="74" data-sctx="10" data-dctx="10" x1="366.0" y1="670.0" x2="366.0" y2="594.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="11" data-src="23" data-dst="24" data-sctx="1" data-dctx="1" x1="518.0" y1="518.0" x2="366.0" y2="442.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="12" data-src="5" data-dst="85" data-sctx="12" data-dctx="12" x1="594.0" y1="62.0" x2="670.0" y2="138.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="13" data-src="44" data-dst="47" data-sctx="3" data-dctx="3" x1="138.0" y1="214.0" x2="442.0" y2="214.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="14" data-src="72" data-dst="97" data-sctx="9" data-dctx="15" x1="214.0" y1="594.0" x2="214.0" y2="214.0" stroke="#ef4444" stroke-width="2" opacity="0.55" marker-end="url(#fab-arrow-cross)"/>
+<line class="fab-edge" data-eidx="15" data-src="13" data-dst="14" data-sctx="2" data-dctx="2" x1="670.0" y1="214.0" x2="670.0" y2="290.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="16" data-src="81" data-dst="83" data-sctx="11" data-dctx="11" x1="670.0" y1="442.0" x2="594.0" y2="442.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="17" data-src="26" data-dst="29" data-sctx="2" data-dctx="2" x1="442.0" y1="366.0" x2="214.0" y2="442.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="18" data-src="17" data-dst="18" data-sctx="2" data-dctx="2" x1="518.0" y1="214.0" x2="594.0" y2="214.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="19" data-src="33" data-dst="35" data-sctx="4" data-dctx="4" x1="214.0" y1="138.0" x2="290.0" y2="138.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="20" data-src="68" data-dst="70" data-sctx="9" data-dctx="10" x1="214.0" y1="670.0" x2="366.0" y2="670.0" stroke="#ef4444" stroke-width="2" opacity="0.55" marker-end="url(#fab-arrow-cross)"/>
+<line class="fab-edge" data-eidx="21" data-src="64" data-dst="66" data-sctx="8" data-dctx="8" x1="366.0" y1="442.0" x2="138.0" y2="442.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="22" data-src="15" data-dst="16" data-sctx="1" data-dctx="1" x1="670.0" y1="518.0" x2="518.0" y2="442.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="23" data-src="77" data-dst="79" data-sctx="10" data-dctx="10" x1="366.0" y1="442.0" x2="518.0" y2="366.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="24" data-src="1" data-dst="11" data-sctx="2" data-dctx="2" x1="594.0" y1="62.0" x2="442.0" y2="214.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="25" data-src="9" data-dst="23" data-sctx="1" data-dctx="1" x1="442.0" y1="518.0" x2="518.0" y2="518.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="26" data-src="87" data-dst="91" data-sctx="11" data-dctx="11" x1="518.0" y1="442.0" x2="670.0" y2="518.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="27" data-src="67" data-dst="68" data-sctx="8" data-dctx="9" x1="214.0" y1="746.0" x2="214.0" y2="670.0" stroke="#ef4444" stroke-width="2" opacity="0.55" marker-end="url(#fab-arrow-cross)"/>
+<line class="fab-edge" data-eidx="28" data-src="63" data-dst="64" data-sctx="7" data-dctx="8" x1="290.0" y1="518.0" x2="366.0" y2="442.0" stroke="#ef4444" stroke-width="2" opacity="0.55" marker-end="url(#fab-arrow-cross)"/>
+<line class="fab-edge" data-eidx="29" data-src="65" data-dst="66" data-sctx="8" data-dctx="8" x1="138.0" y1="214.0" x2="138.0" y2="442.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="30" data-src="108" data-dst="69" data-sctx="9" data-dctx="10" x1="138.0" y1="670.0" x2="290.0" y2="518.0" stroke="#ef4444" stroke-width="2" opacity="0.55" marker-end="url(#fab-arrow-cross)"/>
+<line class="fab-edge" data-eidx="31" data-src="62" data-dst="63" data-sctx="7" data-dctx="7" x1="290.0" y1="442.0" x2="290.0" y2="518.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="32" data-src="89" data-dst="90" data-sctx="11" data-dctx="11" x1="366.0" y1="518.0" x2="518.0" y2="518.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="33" data-src="11" data-dst="17" data-sctx="2" data-dctx="2" x1="442.0" y1="214.0" x2="518.0" y2="214.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="34" data-src="1" data-dst="12" data-sctx="2" data-dctx="2" x1="594.0" y1="62.0" x2="518.0" y2="290.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="35" data-src="73" data-dst="76" data-sctx="10" data-dctx="10" x1="214.0" y1="518.0" x2="214.0" y2="442.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="36" data-src="61" data-dst="62" data-sctx="7" data-dctx="7" x1="442.0" y1="518.0" x2="290.0" y2="442.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="37" data-src="99" data-dst="8" data-sctx="1" data-dctx="1" x1="442.0" y1="670.0" x2="670.0" y2="594.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="38" data-src="82" data-dst="83" data-sctx="11" data-dctx="11" x1="670.0" y1="746.0" x2="594.0" y2="442.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="39" data-src="36" data-dst="38" data-sctx="3" data-dctx="3" x1="290.0" y1="366.0" x2="290.0" y2="290.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="40" data-src="105" data-dst="107" data-sctx="6" data-dctx="7" x1="366.0" y1="594.0" x2="290.0" y2="670.0" stroke="#ef4444" stroke-width="2" opacity="0.55" marker-end="url(#fab-arrow-cross)"/>
+<line class="fab-edge" data-eidx="41" data-src="16" data-dst="20" data-sctx="1" data-dctx="1" x1="518.0" y1="442.0" x2="518.0" y2="594.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="42" data-src="86" data-dst="88" data-sctx="12" data-dctx="12" x1="594.0" y1="138.0" x2="518.0" y2="138.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="43" data-src="53" data-dst="55" data-sctx="5" data-dctx="5" x1="594.0" y1="366.0" x2="518.0" y2="366.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="44" data-src="45" data-dst="61" data-sctx="4" data-dctx="7" x1="442.0" y1="670.0" x2="442.0" y2="518.0" stroke="#ef4444" stroke-width="2" opacity="0.55" marker-end="url(#fab-arrow-cross)"/>
+<line class="fab-edge" data-eidx="45" data-src="103" data-dst="48" data-sctx="5" data-dctx="5" x1="442.0" y1="366.0" x2="594.0" y2="214.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="46" data-src="52" data-dst="53" data-sctx="5" data-dctx="5" x1="594.0" y1="442.0" x2="594.0" y2="366.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="47" data-src="91" data-dst="92" data-sctx="11" data-dctx="13" x1="670.0" y1="518.0" x2="518.0" y2="214.0" stroke="#ef4444" stroke-width="2" opacity="0.55" marker-end="url(#fab-arrow-cross)"/>
+<line class="fab-edge" data-eidx="48" data-src="31" data-dst="39" data-sctx="3" data-dctx="3" x1="138.0" y1="366.0" x2="138.0" y2="518.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="49" data-src="32" data-dst="34" data-sctx="4" data-dctx="4" x1="290.0" y1="214.0" x2="366.0" y2="138.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="50" data-src="97" data-dst="98" data-sctx="15" data-dctx="15" x1="214.0" y1="214.0" x2="290.0" y2="62.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="51" data-src="48" data-dst="50" data-sctx="5" data-dctx="5" x1="594.0" y1="214.0" x2="594.0" y2="518.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="52" data-src="104" data-dst="57" data-sctx="6" data-dctx="6" x1="594.0" y1="518.0" x2="670.0" y2="594.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="53" data-src="92" data-dst="93" data-sctx="13" data-dctx="14" x1="518.0" y1="214.0" x2="518.0" y2="290.0" stroke="#ef4444" stroke-width="2" opacity="0.55" marker-end="url(#fab-arrow-cross)"/>
+<line class="fab-edge" data-eidx="54" data-src="83" data-dst="87" data-sctx="11" data-dctx="11" x1="594.0" y1="442.0" x2="518.0" y2="442.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="55" data-src="85" data-dst="86" data-sctx="12" data-dctx="12" x1="670.0" y1="138.0" x2="594.0" y2="138.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="56" data-src="43" data-dst="46" data-sctx="3" data-dctx="3" x1="290.0" y1="214.0" x2="290.0" y2="518.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="57" data-src="10" data-dst="19" data-sctx="1" data-dctx="1" x1="366.0" y1="594.0" x2="518.0" y2="670.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="58" data-src="100" data-dst="28" data-sctx="3" data-dctx="1" x1="366.0" y1="138.0" x2="366.0" y2="290.0" stroke="#ef4444" stroke-width="2" opacity="0.55" marker-end="url(#fab-arrow-cross)"/>
+<line class="fab-edge" data-eidx="59" data-src="29" data-dst="27" data-sctx="2" data-dctx="4" x1="214.0" y1="442.0" x2="214.0" y2="290.0" stroke="#ef4444" stroke-width="2" opacity="0.55" marker-end="url(#fab-arrow-cross)"/>
+<line class="fab-edge" data-eidx="60" data-src="29" data-dst="102" data-sctx="2" data-dctx="4" x1="214.0" y1="442.0" x2="138.0" y2="518.0" stroke="#ef4444" stroke-width="2" opacity="0.55" marker-end="url(#fab-arrow-cross)"/>
+<line class="fab-edge" data-eidx="61" data-src="0" data-dst="7" data-sctx="1" data-dctx="1" x1="442.0" y1="746.0" x2="518.0" y2="746.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="62" data-src="38" data-dst="43" data-sctx="3" data-dctx="3" x1="290.0" y1="290.0" x2="290.0" y2="214.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="63" data-src="104" data-dst="56" data-sctx="6" data-dctx="6" x1="594.0" y1="518.0" x2="518.0" y2="442.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="64" data-src="35" data-dst="42" data-sctx="4" data-dctx="4" x1="290.0" y1="138.0" x2="290.0" y2="366.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="65" data-src="28" data-dst="101" data-sctx="1" data-dctx="3" x1="366.0" y1="290.0" x2="62.0" y2="290.0" stroke="#ef4444" stroke-width="2" opacity="0.55" marker-end="url(#fab-arrow-cross)"/>
+<line class="fab-edge" data-eidx="66" data-src="56" data-dst="58" data-sctx="6" data-dctx="6" x1="518.0" y1="442.0" x2="518.0" y2="518.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="67" data-src="47" data-dst="103" data-sctx="3" data-dctx="5" x1="442.0" y1="214.0" x2="442.0" y2="366.0" stroke="#ef4444" stroke-width="2" opacity="0.55" marker-end="url(#fab-arrow-cross)"/>
+<line class="fab-edge" data-eidx="68" data-src="16" data-dst="9" data-sctx="1" data-dctx="1" x1="518.0" y1="442.0" x2="442.0" y2="518.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="69" data-src="99" data-dst="10" data-sctx="1" data-dctx="1" x1="442.0" y1="670.0" x2="366.0" y2="594.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="70" data-src="88" data-dst="92" data-sctx="12" data-dctx="13" x1="518.0" y1="138.0" x2="518.0" y2="214.0" stroke="#ef4444" stroke-width="2" opacity="0.55" marker-end="url(#fab-arrow-cross)"/>
+<line class="fab-edge" data-eidx="71" data-src="69" data-dst="73" data-sctx="10" data-dctx="10" x1="290.0" y1="518.0" x2="214.0" y2="518.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="72" data-src="103" data-dst="47" data-sctx="5" data-dctx="3" x1="442.0" y1="366.0" x2="442.0" y2="214.0" stroke="#ef4444" stroke-width="2" opacity="0.55" marker-end="url(#fab-arrow-cross)"/>
+<line class="fab-edge" data-eidx="73" data-src="105" data-dst="60" data-sctx="6" data-dctx="7" x1="366.0" y1="594.0" x2="366.0" y2="290.0" stroke="#ef4444" stroke-width="2" opacity="0.55" marker-end="url(#fab-arrow-cross)"/>
+<line class="fab-edge" data-eidx="74" data-src="108" data-dst="70" data-sctx="9" data-dctx="10" x1="138.0" y1="670.0" x2="366.0" y2="670.0" stroke="#ef4444" stroke-width="2" opacity="0.55" marker-end="url(#fab-arrow-cross)"/>
+<line class="fab-edge" data-eidx="75" data-src="68" data-dst="108" data-sctx="9" data-dctx="9" x1="214.0" y1="670.0" x2="138.0" y2="670.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="76" data-src="101" data-dst="37" data-sctx="3" data-dctx="3" x1="62.0" y1="290.0" x2="214.0" y2="290.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="77" data-src="49" data-dst="51" data-sctx="5" data-dctx="5" x1="518.0" y1="290.0" x2="670.0" y2="442.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="78" data-src="6" data-dst="94" data-sctx="14" data-dctx="14" x1="442.0" y1="62.0" x2="366.0" y2="138.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="79" data-src="27" data-dst="33" data-sctx="4" data-dctx="4" x1="214.0" y1="290.0" x2="214.0" y2="138.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="80" data-src="109" data-dst="90" data-sctx="11" data-dctx="11" x1="442.0" y1="518.0" x2="518.0" y2="518.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="81" data-src="96" data-dst="97" data-sctx="14" data-dctx="15" x1="214.0" y1="138.0" x2="214.0" y2="214.0" stroke="#ef4444" stroke-width="2" opacity="0.55" marker-end="url(#fab-arrow-cross)"/>
+<line class="fab-edge" data-eidx="82" data-src="19" data-dst="20" data-sctx="1" data-dctx="1" x1="518.0" y1="670.0" x2="518.0" y2="594.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="83" data-src="4" data-dst="82" data-sctx="11" data-dctx="11" x1="594.0" y1="746.0" x2="670.0" y2="746.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="84" data-src="107" data-dst="105" data-sctx="7" data-dctx="6" x1="290.0" y1="670.0" x2="366.0" y2="594.0" stroke="#ef4444" stroke-width="2" opacity="0.55" marker-end="url(#fab-arrow-cross)"/>
+<line class="fab-edge" data-eidx="85" data-src="46" data-dst="103" data-sctx="3" data-dctx="5" x1="290.0" y1="518.0" x2="442.0" y2="366.0" stroke="#ef4444" stroke-width="2" opacity="0.55" marker-end="url(#fab-arrow-cross)"/>
+<line class="fab-edge" data-eidx="86" data-src="84" data-dst="86" data-sctx="12" data-dctx="12" x1="594.0" y1="214.0" x2="594.0" y2="138.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="87" data-src="99" data-dst="9" data-sctx="1" data-dctx="1" x1="442.0" y1="670.0" x2="442.0" y2="518.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="88" data-src="48" data-dst="49" data-sctx="5" data-dctx="5" x1="594.0" y1="214.0" x2="518.0" y2="290.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="89" data-src="68" data-dst="72" data-sctx="9" data-dctx="9" x1="214.0" y1="670.0" x2="214.0" y2="594.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="90" data-src="2" data-dst="27" data-sctx="4" data-dctx="4" x1="62.0" y1="290.0" x2="214.0" y2="290.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="91" data-src="80" data-dst="81" data-sctx="10" data-dctx="11" x1="594.0" y1="366.0" x2="670.0" y2="442.0" stroke="#ef4444" stroke-width="2" opacity="0.55" marker-end="url(#fab-arrow-cross)"/>
+<line class="fab-edge" data-eidx="92" data-src="45" data-dst="106" data-sctx="4" data-dctx="7" x1="442.0" y1="670.0" x2="366.0" y2="746.0" stroke="#ef4444" stroke-width="2" opacity="0.55" marker-end="url(#fab-arrow-cross)"/>
+<line class="fab-edge" data-eidx="93" data-src="24" data-dst="28" data-sctx="1" data-dctx="1" x1="366.0" y1="442.0" x2="366.0" y2="290.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="94" data-src="47" data-dst="48" data-sctx="3" data-dctx="5" x1="442.0" y1="214.0" x2="594.0" y2="214.0" stroke="#ef4444" stroke-width="2" opacity="0.55" marker-end="url(#fab-arrow-cross)"/>
+<line class="fab-edge" data-eidx="95" data-src="55" data-dst="104" data-sctx="5" data-dctx="6" x1="518.0" y1="366.0" x2="594.0" y2="518.0" stroke="#ef4444" stroke-width="2" opacity="0.55" marker-end="url(#fab-arrow-cross)"/>
+<line class="fab-edge" data-eidx="96" data-src="94" data-dst="95" data-sctx="14" data-dctx="14" x1="366.0" y1="138.0" x2="442.0" y2="138.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="97" data-src="18" data-dst="22" data-sctx="2" data-dctx="2" x1="594.0" y1="214.0" x2="594.0" y2="366.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="98" data-src="1" data-dst="13" data-sctx="2" data-dctx="2" x1="594.0" y1="62.0" x2="670.0" y2="214.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="99" data-src="75" data-dst="77" data-sctx="10" data-dctx="10" x1="366.0" y1="366.0" x2="366.0" y2="442.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="100" data-src="50" data-dst="52" data-sctx="5" data-dctx="5" x1="594.0" y1="518.0" x2="594.0" y2="442.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="101" data-src="22" data-dst="25" data-sctx="2" data-dctx="2" x1="594.0" y1="366.0" x2="366.0" y2="366.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="102" data-src="54" data-dst="55" data-sctx="5" data-dctx="5" x1="670.0" y1="366.0" x2="518.0" y2="366.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="103" data-src="8" data-dst="15" data-sctx="1" data-dctx="1" x1="670.0" y1="594.0" x2="670.0" y2="518.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="104" data-src="58" data-dst="59" data-sctx="6" data-dctx="6" x1="518.0" y1="518.0" x2="518.0" y2="594.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="105" data-src="0" data-dst="99" data-sctx="1" data-dctx="1" x1="442.0" y1="746.0" x2="442.0" y2="670.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="106" data-src="101" data-dst="30" data-sctx="3" data-dctx="3" x1="62.0" y1="290.0" x2="62.0" y2="594.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="107" data-src="7" data-dst="68" data-sctx="1" data-dctx="9" x1="518.0" y1="746.0" x2="214.0" y2="670.0" stroke="#ef4444" stroke-width="2" opacity="0.55" marker-end="url(#fab-arrow-cross)"/>
+<line class="fab-edge" data-eidx="108" data-src="37" data-dst="38" data-sctx="3" data-dctx="3" x1="214.0" y1="290.0" x2="290.0" y2="290.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="109" data-src="87" data-dst="109" data-sctx="11" data-dctx="11" x1="518.0" y1="442.0" x2="442.0" y2="518.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="110" data-src="18" data-dst="12" data-sctx="2" data-dctx="2" x1="594.0" y1="214.0" x2="518.0" y2="290.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="111" data-src="39" data-dst="41" data-sctx="3" data-dctx="3" x1="138.0" y1="518.0" x2="138.0" y2="594.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="112" data-src="12" data-dst="25" data-sctx="2" data-dctx="2" x1="518.0" y1="290.0" x2="366.0" y2="366.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="113" data-src="28" data-dst="100" data-sctx="1" data-dctx="3" x1="366.0" y1="290.0" x2="366.0" y2="138.0" stroke="#ef4444" stroke-width="2" opacity="0.55" marker-end="url(#fab-arrow-cross)"/>
+<line class="fab-edge" data-eidx="114" data-src="93" data-dst="95" data-sctx="14" data-dctx="14" x1="518.0" y1="290.0" x2="442.0" y2="138.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="115" data-src="30" data-dst="40" data-sctx="3" data-dctx="3" x1="62.0" y1="594.0" x2="214.0" y2="594.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="116" data-src="41" data-dst="44" data-sctx="3" data-dctx="3" x1="138.0" y1="594.0" x2="138.0" y2="214.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="117" data-src="106" data-dst="45" data-sctx="7" data-dctx="4" x1="366.0" y1="746.0" x2="442.0" y2="670.0" stroke="#ef4444" stroke-width="2" opacity="0.55" marker-end="url(#fab-arrow-cross)"/>
+<line class="fab-edge" data-eidx="118" data-src="40" data-dst="41" data-sctx="3" data-dctx="3" x1="214.0" y1="594.0" x2="138.0" y2="594.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="119" data-src="78" data-dst="79" data-sctx="10" data-dctx="10" x1="214.0" y1="366.0" x2="518.0" y2="366.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="120" data-src="101" data-dst="31" data-sctx="3" data-dctx="3" x1="62.0" y1="290.0" x2="138.0" y2="366.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="121" data-src="60" data-dst="62" data-sctx="7" data-dctx="7" x1="366.0" y1="290.0" x2="290.0" y2="442.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="122" data-src="34" data-dst="35" data-sctx="4" data-dctx="4" x1="366.0" y1="138.0" x2="290.0" y2="138.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="123" data-src="95" data-dst="96" data-sctx="14" data-dctx="14" x1="442.0" y1="138.0" x2="214.0" y2="138.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="124" data-src="80" data-dst="84" data-sctx="10" data-dctx="12" x1="594.0" y1="366.0" x2="594.0" y2="214.0" stroke="#ef4444" stroke-width="2" opacity="0.55" marker-end="url(#fab-arrow-cross)"/>
+<line class="fab-edge" data-eidx="125" data-src="51" data-dst="52" data-sctx="5" data-dctx="5" x1="670.0" y1="442.0" x2="594.0" y2="442.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="126" data-src="42" data-dst="45" data-sctx="4" data-dctx="4" x1="290.0" y1="366.0" x2="442.0" y2="670.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="127" data-src="79" data-dst="80" data-sctx="10" data-dctx="10" x1="518.0" y1="366.0" x2="594.0" y2="366.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="128" data-src="76" data-dst="77" data-sctx="10" data-dctx="10" x1="214.0" y1="442.0" x2="366.0" y2="442.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="129" data-src="27" data-dst="32" data-sctx="4" data-dctx="4" x1="214.0" y1="290.0" x2="290.0" y2="214.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="130" data-src="21" data-dst="22" data-sctx="2" data-dctx="2" x1="670.0" y1="366.0" x2="594.0" y2="366.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="131" data-src="90" data-dst="91" data-sctx="11" data-dctx="11" x1="518.0" y1="518.0" x2="670.0" y2="518.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="132" data-src="25" data-dst="26" data-sctx="2" data-dctx="2" x1="366.0" y1="366.0" x2="442.0" y2="366.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="133" data-src="53" data-dst="54" data-sctx="5" data-dctx="5" x1="594.0" y1="366.0" x2="670.0" y2="366.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="134" data-src="71" data-dst="78" data-sctx="9" data-dctx="10" x1="594.0" y1="670.0" x2="214.0" y2="366.0" stroke="#ef4444" stroke-width="2" opacity="0.55" marker-end="url(#fab-arrow-cross)"/>
+<line class="fab-edge" data-eidx="135" data-src="102" data-dst="29" data-sctx="4" data-dctx="2" x1="138.0" y1="518.0" x2="214.0" y2="442.0" stroke="#ef4444" stroke-width="2" opacity="0.55" marker-end="url(#fab-arrow-cross)"/>
+<line class="fab-edge" data-eidx="136" data-src="108" data-dst="71" data-sctx="9" data-dctx="9" x1="138.0" y1="670.0" x2="594.0" y2="670.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+<line class="fab-edge" data-eidx="137" data-src="109" data-dst="89" data-sctx="11" data-dctx="11" x1="442.0" y1="518.0" x2="366.0" y2="518.0" stroke="#94a3b8" stroke-width="1.2" opacity="0.35" marker-end="url(#fab-arrow)"/>
+</svg>
+</div>
+<div class="panel" id="pg-panel">
+<div class="panel-title">Program Graph (packed groups)</div>
+<svg id="pg-svg"></svg>
+</div>
+<div class="panel" id="orig-panel">
+<div class="panel-title">Original Graph (pre-downtile)</div>
+<svg id="orig-svg"></svg>
+</div>
+</div>
+<script>
+const groupNids = {"0":[0,8],"1":[1,10,9],"2":[2],"3":[3],"4":[4],"5":[5],"6":[6],"7":[14],"8":[12,20,19],"9":[15,43],"10":[22,29,28],"11":[16,24,23],"12":[18,45],"13":[17],"14":[26,33,32],"15":[21,27],"16":[35,39,44],"17":[25,31],"18":[37,41,46],"19":[30,36],"20":[40,47],"21":[34,38],"22":[42,48],"23":[49,51],"24":[53],"25":[50,52],"26":[54],"27":[11,60,64],"28":[55],"29":[56],"30":[62],"31":[63,66],"32":[65],"33":[67,68],"34":[69,70],"35":[71,72],"36":[73,74],"37":[75,76],"38":[77,78],"39":[79,80],"40":[81,82],"41":[83,84],"42":[85],"43":[86],"44":[87],"45":[88],"46":[89],"47":[90],"48":[94,92,96],"49":[95],"50":[97,98],"51":[99,100],"52":[101,102],"53":[103,104,106],"54":[105],"55":[107,108],"56":[110,113,112],"57":[111,115],"58":[114],"59":[116,117,118],"60":[123,124],"61":[125,126],"62":[127,128],"63":[129,130],"64":[131,132],"65":[133,134],"66":[135,136],"67":[137],"68":[138,140],"69":[141,146,145],"70":[142],"71":[143],"72":[144],"73":[147,149],"74":[148,151,150],"75":[152,154],"76":[153,155,158],"77":[156,159],"78":[157],"79":[160,161],"80":[162,163,164,165],"81":[166,167],"82":[168,169],"83":[170,171],"84":[172,173],"85":[174,175],"86":[176,177],"87":[178,180,181],"88":[179],"89":[184,185],"90":[186,187],"91":[188,189],"92":[190,191],"93":[192,193],"94":[194,195],"95":[196,197],"96":[198],"97":[199],"98":[200],"99":[7,13],"100":[57],"101":[61,58],"102":[59],"103":[91,93],"104":[109],"105":[121,119],"106":[120],"107":[122],"108":[139],"109":[182,183]};
+const nodeLabels = {"0":"AddressReader","8":"Broadcast","1":"AddressReader","10":"Broadcast","9":"Broadcast","2":"AddressReader","3":"AddressReader","4":"AddressReader","5":"AddressReader","6":"AddressReader","14":"Bufferize","12":"Bufferize","20":"RepeatStatic","19":"Accum","15":"Bufferize","43":"Map","22":"Bufferize","29":"RepeatStatic","28":"Accum","16":"Bufferize","24":"RepeatStatic","23":"Accum","18":"Bufferize","45":"Map","17":"Map","26":"Bufferize","33":"RepeatStatic","32":"Accum","21":"Map","27":"Map","35":"Bufferize","39":"Broadcast","44":"Map","25":"Map","31":"Map","37":"Bufferize","41":"Broadcast","46":"Map","30":"Map","36":"Map","40":"Bufferize","47":"Map","34":"Map","38":"Map","42":"Bufferize","48":"Map","49":"Map","51":"Map","53":"Bufferize","50":"Map","52":"Map","54":"Bufferize","11":"Bufferize","60":"Broadcast","64":"RepeatRef","55":"Bufferize","56":"Bufferize","62":"AddressReaderRef","63":"Bufferize","66":"Broadcast","65":"Bufferize","67":"Bufferize","68":"RepeatStatic","69":"Bufferize","70":"RepeatStatic","71":"Map","72":"Accum","73":"Bufferize","74":"RepeatStatic","75":"Bufferize","76":"RepeatStatic","77":"Map","78":"Accum","79":"Bufferize","80":"RepeatStatic","81":"Bufferize","82":"RepeatStatic","83":"Map","84":"Accum","85":"Bufferize","86":"Bufferize","87":"Bufferize","88":"Bufferize","89":"Bufferize","90":"Bufferize","94":"Bufferize","92":"Broadcast","96":"RepeatRef","95":"Bufferize","97":"Bufferize","98":"RepeatStatic","99":"Bufferize","100":"RepeatStatic","101":"Map","102":"Accum","103":"Bufferize","104":"Broadcast","106":"Map","105":"Map","107":"Map","108":"Map","110":"Bufferize","113":"RepeatStatic","112":"Accum","111":"Bufferize","115":"Broadcast","114":"Map","116":"Bufferize","117":"RepeatRef","118":"Map","123":"Bufferize","124":"RepeatStatic","125":"Bufferize","126":"RepeatStatic","127":"Map","128":"Accum","129":"Bufferize","130":"Promote","131":"Bufferize","132":"RepeatStatic","133":"Bufferize","134":"RepeatStatic","135":"Map","136":"Accum","137":"Bufferize","138":"Map","140":"Broadcast","141":"Bufferize","146":"RepeatStatic","145":"Accum","142":"Map","143":"Bufferize","144":"Bufferize","147":"Map","149":"Map","148":"Bufferize","151":"RepeatStatic","150":"Accum","152":"Map","154":"Map","153":"Bufferize","155":"Broadcast","158":"Map","156":"Bufferize","159":"Map","157":"Map","160":"Map","161":"Map","162":"Bufferize","163":"Broadcast","164":"Promote","165":"Promote","166":"Bufferize","167":"RepeatStatic","168":"Bufferize","169":"RepeatStatic","170":"Map","171":"Accum","172":"Bufferize","173":"RepeatStatic","174":"Bufferize","175":"RepeatStatic","176":"Map","177":"Accum","178":"Bufferize","180":"Broadcast","181":"Map","179":"Bufferize","184":"Map","185":"Map","186":"Map","187":"Map","188":"Map","189":"Map","190":"Map","191":"Promote","192":"Bufferize","193":"RepeatStatic","194":"Bufferize","195":"RepeatStatic","196":"Map","197":"Accum","198":"Bufferize","199":"Map","200":"AddressWriter","7":"Broadcast","13":"Map","57":"RepeatStatic","61":"AddressReaderRef","58":"Broadcast","59":"RepeatStatic","91":"Broadcast","93":"RepeatRef","109":"Broadcast","121":"Bufferize","119":"Broadcast","120":"RepeatRef","122":"RepeatStatic","139":"Broadcast","182":"Broadcast","183":"Map"};
+const nodeGroup = {"109":104,"15":9,"105":54,"104":53,"113":56,"130":63,"89":46,"50":25,"19":8,"41":18,"74":36,"0":0,"165":80,"166":81,"169":82,"106":53,"124":60,"172":84,"168":82,"11":27,"62":30,"54":26,"16":11,"71":35,"91":103,"99":51,"180":87,"108":55,"186":90,"78":38,"144":72,"36":19,"185":89,"189":91,"199":97,"139":108,"101":52,"132":64,"136":66,"14":7,"33":14,"164":80,"197":95,"179":88,"27":15,"98":50,"9":1,"64":27,"66":31,"154":75,"196":95,"123":60,"87":44,"146":69,"177":86,"81":40,"121":105,"39":16,"149":73,"84":41,"22":10,"129":63,"137":67,"151":74,"176":86,"191":92,"198":96,"63":31,"155":76,"171":83,"147":73,"170":83,"72":35,"8":0,"58":101,"4":4,"115":57,"117":59,"77":38,"111":57,"116":59,"20":8,"28":10,"94":48,"110":56,"61":101,"122":107,"60":27,"128":62,"143":71,"131":64,"25":17,"158":76,"35":16,"107":55,"162":80,"190":92,"18":12,"192":93,"200":98,"59":102,"97":50,"100":51,"49":23,"114":58,"183":109,"163":80,"182":109,"141":69,"188":91,"5":5,"73":36,"79":39,"174":85,"194":94,"53":24,"134":65,"17":13,"152":75,"82":40,"10":1,"92":48,"145":69,"55":28,"161":79,"21":15,"167":81,"44":16,"38":21,"46":18,"42":22,"103":53,"90":47,"153":76,"120":106,"148":74,"178":87,"29":10,"127":62,"88":45,"12":8,"135":66,"7":99,"24":11,"51":23,"150":74,"43":9,"34":21,"80":39,"193":93,"47":20,"140":68,"160":79,"173":84,"26":14,"187":90,"83":41,"96":48,"93":103,"31":17,"65":32,"142":70,"48":22,"6":6,"45":12,"40":20,"2":2,"75":37,"112":56,"133":65,"156":77,"76":37,"70":34,"126":61,"102":52,"138":68,"67":33,"159":77,"1":1,"37":18,"3":3,"157":78,"175":85,"85":42,"52":25,"181":87,"23":11,"69":34,"68":33,"86":43,"184":89,"195":94,"13":99,"57":100,"95":49,"32":14,"30":19,"56":29,"118":59,"125":61,"119":105};
+const conns = [[20,23,1],[76,78,1],[59,105,1],[66,67,1],[14,21,1],[74,75,1],[57,59,2],[31,36,1],[105,106,1],[3,65,1],[70,74,1],[23,24,1],[5,85,1],[44,47,1],[72,97,1],[13,14,1],[81,83,1],[26,29,1],[17,18,1],[33,35,1],[68,70,1],[64,66,1],[15,16,1],[77,79,1],[1,11,1],[9,23,1],[87,91,1],[67,68,1],[63,64,1],[65,66,1],[108,69,1],[62,63,1],[89,90,1],[11,17,1],[1,12,1],[73,76,1],[61,62,1],[99,8,1],[82,83,1],[36,38,1],[105,107,1],[16,20,1],[86,88,1],[53,55,1],[45,61,1],[103,48,1],[52,53,1],[91,92,1],[31,39,1],[32,34,1],[97,98,1],[48,50,1],[104,57,1],[92,93,1],[83,87,1],[85,86,1],[43,46,1],[10,19,1],[100,28,1],[29,27,1],[29,102,1],[0,7,1],[38,43,1],[104,56,1],[35,42,1],[28,101,1],[56,58,1],[47,103,1],[16,9,1],[99,10,1],[88,92,1],[69,73,1],[103,47,1],[105,60,1],[108,70,1],[68,108,1],[101,37,1],[49,51,1],[6,94,1],[27,33,1],[109,90,1],[96,97,1],[19,20,1],[4,82,1],[107,105,1],[46,103,1],[84,86,1],[99,9,1],[48,49,1],[68,72,1],[2,27,1],[80,81,1],[45,106,1],[24,28,1],[47,48,1],[55,104,1],[94,95,1],[18,22,1],[1,13,2],[75,77,1],[50,52,1],[22,25,1],[54,55,1],[8,15,1],[58,59,1],[0,99,2],[101,30,1],[7,68,1],[37,38,1],[87,109,1],[18,12,1],[39,41,1],[12,25,1],[28,100,1],[93,95,1],[30,40,1],[41,44,1],[106,45,1],[40,41,1],[78,79,1],[101,31,1],[60,62,1],[34,35,1],[95,96,1],[80,84,1],[51,52,1],[42,45,1],[79,80,1],[76,77,1],[27,32,1],[21,22,1],[90,91,1],[25,26,1],[53,54,1],[71,78,1],[102,29,1],[108,71,1],[109,89,2]];
+const nodeEdges = [[8,13],[106,107],[133,135],[58,62],[91,94],[104,105],[170,171],[152,154],[57,55],[162,163],[191,192],[74,73],[65,69],[59,56],[0,8],[118,119],[155,157],[138,140],[111,111],[129,129],[12,12],[55,57],[1,10],[39,44],[63,66],[120,88],[175,174],[193,192],[22,28],[2,11],[77,78],[134,133],[94,96],[86,86],[140,144],[141,145],[110,110],[65,65],[99,101],[156,159],[10,17],[93,90],[95,99],[101,102],[66,73],[103,103],[40,40],[194,195],[186,187],[110,112],[122,121],[10,9],[182,184],[189,190],[34,38],[149,153],[161,162],[199,200],[8,7],[60,64],[116,117],[151,152],[83,84],[192,193],[48,50],[180,189],[92,95],[22,22],[126,125],[63,63],[64,11],[81,82],[130,131],[133,134],[155,158],[66,79],[141,141],[56,60],[116,118],[143,157],[42,48],[172,173],[21,27],[178,180],[139,142],[159,160],[5,174],[14,138],[80,79],[104,106],[166,167],[41,46],[178,178],[4,168],[123,124],[150,151],[179,179],[132,131],[32,33],[16,23],[54,54],[157,161],[158,159],[169,168],[67,71],[182,184],[62,81],[108,109],[114,116],[89,91],[153,155],[197,198],[87,87],[90,92],[94,97],[23,24],[163,164],[180,181],[76,75],[81,83],[119,121],[146,147],[55,58],[72,85],[18,18],[33,34],[75,76],[78,86],[58,61],[84,87],[96,94],[131,132],[15,43],[79,80],[69,71],[27,35],[39,43],[113,114],[125,127],[168,170],[174,176],[183,186],[137,137],[140,142],[15,15],[98,97],[3,133],[139,143],[36,40],[160,161],[131,135],[73,77],[168,169],[187,188],[45,52],[46,48],[165,172],[49,51],[35,39],[198,199],[89,89],[61,75],[115,117],[70,69],[7,15],[50,52],[102,103],[140,139],[156,156],[147,149],[155,158],[67,68],[97,101],[75,77],[145,146],[52,54],[172,176],[44,47],[127,128],[177,179],[192,196],[14,14],[56,59],[42,42],[109,110],[115,118],[73,74],[174,175],[51,53],[29,30],[30,36],[107,108],[123,127],[79,83],[85,85],[53,53],[125,126],[136,137],[184,185],[12,19],[69,70],[99,100],[121,122],[109,111],[185,186],[41,45],[58,63],[153,153],[95,95],[117,116],[162,162],[144,199],[173,172],[9,18],[176,177],[121,123],[25,31],[8,14],[198,198],[60,65],[88,120],[97,98],[143,143],[137,138],[16,16],[43,51],[87,90],[88,125],[166,170],[41,46],[17,26],[85,88],[92,96],[119,120],[148,150],[68,67],[148,148],[112,113],[11,64],[39,44],[196,197],[124,123],[144,144],[104,106],[182,183],[35,35],[38,42],[154,156],[71,72],[40,47],[179,190],[164,166],[53,55],[129,130],[171,178],[167,166],[26,32],[37,37],[142,148],[86,89],[190,191],[105,108],[7,13],[163,165],[9,17],[31,37],[24,25],[100,99],[188,189],[6,194],[13,22],[18,45],[54,56],[82,81],[91,93],[11,67],[26,26],[195,194],[135,136],[194,196],[7,12],[37,41],[9,16],[19,20],[28,29],[128,129],[20,21],[111,115],[139,141],[90,93],[181,182],[47,49],[103,104]];
+const groupInfo = [[0,"IO",0,"IO_3META",1],[1,"IO",1,"IO_3META",2],[2,"IO",1,"IO_3META",4],[3,"IO",1,"IO_3META",8],[4,"IO",2,"IO_3META",11],[5,"IO",2,"IO_3META",12],[6,"IO",2,"IO_3META",14],[7,"PM",0,"PMU_3META_COMPUTE",1],[8,"PM",0,"PMU_3META_COMPUTE",1],[9,"PM",0,"PMU_3META_COMPUTE",1],[10,"PM",0,"PMU_3META_COMPUTE",1],[11,"PM",1,"PMU_3META_COMPUTE",2],[12,"PM",1,"PMU_3META_COMPUTE",2],[13,"CU",1,"COMPUTE_DIRECT",2],[14,"PM",1,"PMU_3META_COMPUTE",2],[15,"CU",0,"COMPUTE_DIRECT",1],[16,"PM",0,"PMU_3META_COMPUTE",1],[17,"CU",1,"COMPUTE_DIRECT",2],[18,"PM",1,"PMU_3META_COMPUTE",2],[19,"CU",0,"COMPUTE_DIRECT",1],[20,"PM",0,"PMU_3META_COMPUTE",1],[21,"CU",1,"COMPUTE_DIRECT",2],[22,"PM",1,"PMU_3META_COMPUTE",2],[23,"CU",0,"COMPUTE_DIRECT",1],[24,"PM",0,"PMU_3META_COMPUTE",1],[25,"CU",1,"COMPUTE_DIRECT",2],[26,"PM",1,"PMU_3META_COMPUTE",2],[27,"PM",1,"PMU_3META_COMPUTE",4],[28,"PM",0,"PMU_3META_COMPUTE",1],[29,"PM",1,"PMU_3META_COMPUTE",2],[30,"IO",0,"IO_3META",3],[31,"PM",0,"PMU_3META_COMPUTE",3],[32,"PM",1,"PMU_3META_COMPUTE",4],[33,"PM",1,"PMU_3META_COMPUTE",4],[34,"PM",1,"PMU_3META_COMPUTE",4],[35,"MM",1,"MATMUL_0PRE_0POST",4],[36,"PM",0,"PMU_3META_COMPUTE",3],[37,"PM",0,"PMU_3META_COMPUTE",3],[38,"MM",0,"MATMUL_0PRE_0POST",3],[39,"PM",0,"PMU_3META_COMPUTE",3],[40,"PM",0,"PMU_3META_COMPUTE",3],[41,"MM",0,"MATMUL_0PRE_0POST",3],[42,"PM",1,"PMU_3META_COMPUTE",4],[43,"PM",0,"PMU_3META_COMPUTE",3],[44,"PM",0,"PMU_3META_COMPUTE",3],[45,"PM",1,"PMU_3META_COMPUTE",4],[46,"PM",0,"PMU_3META_COMPUTE",3],[47,"PM",0,"PMU_3META_COMPUTE",3],[48,"PM",0,"PMU_3META_COMPUTE",5],[49,"PM",0,"PMU_3META_COMPUTE",5],[50,"PM",0,"PMU_3META_COMPUTE",5],[51,"PM",0,"PMU_3META_COMPUTE",5],[52,"MM",0,"MATMUL_0PRE_0POST",5],[53,"PM",0,"PMU_3META_COMPUTE",5],[54,"CU",0,"COMPUTE_DIRECT",5],[55,"CU",0,"COMPUTE_DIRECT",5],[56,"PM",1,"PMU_3META_COMPUTE",6],[57,"PM",1,"PMU_3META_COMPUTE",6],[58,"CU",1,"COMPUTE_DIRECT",6],[59,"PM",1,"PMU_3META_COMPUTE",6],[60,"PM",1,"PMU_3META_COMPUTE",7],[61,"PM",1,"PMU_3META_COMPUTE",7],[62,"MM",1,"MATMUL_0PRE_0POST",7],[63,"PM",1,"PMU_3META_COMPUTE",7],[64,"PM",1,"PMU_3META_COMPUTE",8],[65,"PM",1,"PMU_3META_COMPUTE",8],[66,"MM",1,"MATMUL_0PRE_0POST",8],[67,"PM",1,"PMU_3META_COMPUTE",8],[68,"CU",1,"COMPUTE_DIRECT",9],[69,"PM",2,"PMU_3META_COMPUTE",10],[70,"CU",2,"COMPUTE_DIRECT",10],[71,"PM",1,"PMU_3META_COMPUTE",9],[72,"PM",1,"PMU_3META_COMPUTE",9],[73,"CU",2,"COMPUTE_DIRECT",10],[74,"PM",2,"PMU_3META_COMPUTE",10],[75,"CU",2,"COMPUTE_DIRECT",10],[76,"PM",2,"PMU_3META_COMPUTE",10],[77,"PM",2,"PMU_3META_COMPUTE",10],[78,"CU",2,"COMPUTE_DIRECT",10],[79,"CU",2,"COMPUTE_DIRECT",10],[80,"PM",2,"PMU_3META_COMPUTE",10],[81,"PM",2,"PMU_3META_COMPUTE",11],[82,"PM",2,"PMU_3META_COMPUTE",11],[83,"MM",2,"MATMUL_0PRE_0POST",11],[84,"PM",2,"PMU_3META_COMPUTE",12],[85,"PM",2,"PMU_3META_COMPUTE",12],[86,"MM",2,"MATMUL_0PRE_0POST",12],[87,"PM",2,"PMU_3META_COMPUTE",11],[88,"PM",2,"PMU_3META_COMPUTE",12],[89,"CU",2,"COMPUTE_DIRECT",11],[90,"CU",2,"COMPUTE_DIRECT",11],[91,"CU",2,"COMPUTE_DIRECT",11],[92,"CU",2,"COMPUTE_DIRECT",13],[93,"PM",2,"PMU_3META_COMPUTE",14],[94,"PM",2,"PMU_3META_COMPUTE",14],[95,"MM",2,"MATMUL_0PRE_0POST",14],[96,"PM",2,"PMU_3META_COMPUTE",14],[97,"CU",2,"COMPUTE_DIRECT",15],[98,"IO",2,"IO_3META",15],[99,"PM",0,"PMU_3META_COMPUTE",1],[100,"PM",0,"PMU_3META_COMPUTE",3],[101,"IO",0,"IO_3META",3],[102,"PM",1,"PMU_3META_COMPUTE",4],[103,"PM",0,"PMU_3META_COMPUTE",5],[104,"PM",1,"PMU_3META_COMPUTE",6],[105,"PM",1,"PMU_3META_COMPUTE",6],[106,"PM",1,"PMU_3META_COMPUTE",7],[107,"PM",1,"PMU_3META_COMPUTE",7],[108,"PM",1,"PMU_3META_COMPUTE",9],[109,"PM",2,"PMU_3META_COMPUTE",11]];
+const origNodes = [[0,"AddressReader",1],[1,"AddressReader",2],[2,"AddressReader",4],[3,"AddressReader",8],[4,"AddressReader",11],[5,"AddressReader",12],[6,"AddressReader",14],[7,"Broadcast",1],[8,"Broadcast",2],[9,"Bufferize",4],[10,"Accum",1],[11,"Map",1],[12,"Bufferize",1],[13,"Bufferize",1],[14,"Accum",2],[15,"Map",2],[16,"Bufferize",2],[17,"Map",1],[18,"Accum",1],[19,"Map",2],[20,"Accum",2],[21,"Map",1],[22,"Map",1],[23,"Map",2],[24,"Map",2],[25,"RepeatStatic",1],[26,"Map",1],[27,"RepeatStatic",2],[28,"Map",2],[29,"Broadcast",1],[30,"RepeatStatic",1],[31,"Broadcast",2],[32,"RepeatStatic",2],[33,"Map",1],[34,"Map",1],[35,"Map",2],[36,"Map",2],[37,"Map",1],[38,"Map",2],[39,"Map",1],[40,"Map",2],[41,"Map",1],[42,"Map",2],[43,"Bufferize",1],[44,"Bufferize",2],[45,"Bufferize",1],[46,"Bufferize",2],[47,"RepeatStatic",3],[48,"Broadcast",3],[49,"RepeatStatic",4],[50,"Broadcast",4],[51,"AddressReaderRef",3],[52,"AddressReaderRef",3],[53,"Bufferize",3],[54,"RepeatRef",4],[55,"Bufferize",4],[56,"Broadcast",3],[57,"Map",4],[58,"Map",3],[59,"Map",3],[60,"Accum",4],[61,"Accum",3],[62,"Accum",3],[63,"Bufferize",4],[64,"Bufferize",3],[65,"Bufferize",3],[66,"Broadcast",5],[67,"Broadcast",5],[68,"RepeatRef",5],[69,"Bufferize",5],[70,"Bufferize",5],[71,"RepeatRef",5],[72,"Map",5],[73,"Accum",5],[74,"Map",6],[75,"Broadcast",6],[76,"Accum",6],[77,"Bufferize",6],[78,"Map",6],[79,"Broadcast",6],[80,"RepeatRef",6],[81,"Map",6],[82,"Broadcast",6],[83,"RepeatRef",7],[84,"Bufferize",6],[85,"RepeatStatic",7],[86,"Map",7],[87,"Accum",7],[88,"Promote",7],[89,"Map",8],[90,"Accum",8],[91,"Map",9],[92,"Broadcast",9],[93,"Accum",10],[94,"Map",10],[95,"Bufferize",9],[96,"Bufferize",9],[97,"Map",10],[98,"Accum",10],[99,"Map",10],[100,"Map",10],[101,"RepeatStatic",10],[102,"Map",10],[103,"Broadcast",10],[104,"RepeatStatic",10],[105,"Map",10],[106,"Map",10],[107,"Map",10],[108,"Map",10],[109,"Map",10],[110,"Bufferize",10],[111,"Broadcast",10],[112,"Promote",10],[113,"Promote",10],[114,"Map",11],[115,"Map",12],[116,"Accum",11],[117,"Accum",12],[118,"Map",13],[119,"Map",13],[120,"Promote",13],[121,"Map",14],[122,"Accum",14],[123,"Map",15],[124,"AddressWriter",15]];
+const origEdges = [[0,7],[1,8],[2,9],[3,89],[4,114],[5,115],[6,121],[7,13],[7,10],[7,11],[7,12],[7,11],[8,16],[8,14],[8,15],[8,15],[9,54],[9,57],[10,17],[11,18],[12,12],[12,91],[13,13],[13,33],[14,19],[15,20],[16,16],[16,35],[17,21],[18,22],[19,23],[20,24],[21,25],[22,26],[23,27],[24,28],[25,29],[26,30],[27,31],[28,32],[29,33],[29,34],[29,34],[30,37],[31,35],[31,36],[31,36],[32,38],[33,41],[34,37],[35,42],[36,38],[37,39],[38,40],[39,41],[40,42],[41,43],[42,44],[43,43],[43,45],[44,44],[44,46],[45,47],[45,48],[46,49],[46,50],[47,45],[48,53],[48,51],[48,52],[49,46],[50,54],[50,55],[51,58],[52,59],[53,53],[53,56],[54,9],[55,55],[55,57],[56,58],[56,59],[57,60],[58,61],[59,62],[60,63],[61,64],[62,65],[63,83],[63,86],[64,64],[64,66],[65,68],[65,67],[66,68],[66,69],[67,71],[67,70],[68,65],[69,71],[69,72],[70,70],[70,72],[71,69],[72,73],[73,74],[74,75],[75,76],[75,77],[76,78],[77,77],[77,79],[78,80],[79,80],[79,81],[80,81],[81,82],[82,83],[82,84],[83,63],[84,85],[84,86],[85,84],[86,87],[87,88],[88,89],[89,90],[90,91],[91,92],[92,95],[92,93],[92,94],[92,96],[92,94],[93,97],[94,98],[95,95],[95,105],[96,96],[96,123],[97,99],[98,100],[99,101],[100,102],[101,103],[102,104],[103,105],[103,106],[103,106],[104,107],[105,109],[106,107],[107,108],[108,109],[109,110],[110,110],[110,111],[111,112],[111,113],[112,114],[113,115],[114,116],[115,117],[116,118],[117,119],[118,119],[119,120],[120,121],[121,122],[122,123],[123,124]];
+const phaseCtxs = [[0,"color_1_color_3_color_5",[1,3,5]],[1,"color_2_color_4_color_6_color_7_color_8_color_9",[2,4,6,7,8,9]],[2,"color_10_color_11_color_12_color_13_color_14_color_15",[10,11,12,13,14,15]]];
+const splitByPhase = false;
+
+const NS = 'http://www.w3.org/2000/svg';
+const tileColors = {IO:'#5B9BD5',PM:'#E6C833',CU:'#ED7D31',MM:'#B070CC'};
+const phaseBg = ['#dbeafe','#fef3c7','#dcfce7','#fce7f3','#e0e7ff'];
+const ctxColors = ['#3b82f6','#f59e0b','#22c55e','#ec4899','#6366f1','#14b8a6','#f97316','#8b5cf6','#ef4444','#06b6d4'];
+
+// ====== Dagre layout for packed-groups graph ======
+function renderPgGraphSingle(svgEl, filterPhase) {
+  const g = new dagre.graphlib.Graph();
+  g.setGraph({ rankdir:'TB', nodesep:18, ranksep:50, marginx:20, marginy:20 });
+  g.setDefaultEdgeLabel(() => ({}));
+
+  const gidSet = new Set();
+  groupInfo.forEach(([gid, ty, phase, name, ctx]) => {
+    if (filterPhase !== undefined && phase !== filterPhase) return;
+    const nids = groupNids[gid] || [];
+    const w = Math.max(50, nids.length * 22 + 20);
+    g.setNode('g'+gid, { width:w, height:40, gid, ty, phase, name, ctx, nids });
+    gidSet.add(gid);
+  });
+  conns.forEach(([s,d,w]) => {
+    if (!gidSet.has(s) || !gidSet.has(d)) return;
+    g.setEdge('g'+s, 'g'+d, { weight:w, sctx:groupInfo[s][4], dctx:groupInfo[d][4] });
+  });
+
+  dagre.layout(g);
+
+  const graph = g.graph();
+  svgEl.setAttribute('width', graph.width + 40);
+  svgEl.setAttribute('height', graph.height + 40);
+  svgEl.setAttribute('viewBox', `0 0 ${graph.width+40} ${graph.height+40}`);
+
+  const suffix = filterPhase !== undefined ? '-p'+filterPhase : '';
+  svgEl.innerHTML = `<defs>
+    <marker id="pg-arrow${suffix}" viewBox="0 0 10 6" refX="10" refY="3" markerWidth="7" markerHeight="5" orient="auto-start-reverse"><path d="M0,0 L10,3 L0,6z" fill="#64748b"/></marker>
+    <marker id="pg-arrow-cross${suffix}" viewBox="0 0 10 6" refX="10" refY="3" markerWidth="7" markerHeight="5" orient="auto-start-reverse"><path d="M0,0 L10,3 L0,6z" fill="#ef4444"/></marker>
+  </defs>`;
+
+  g.edges().forEach((e,i) => {
+    const ed = g.edge(e);
+    const pts = ed.points;
+    const d = pts.map((p,j) => (j===0?'M':'L')+p.x.toFixed(1)+','+p.y.toFixed(1)).join(' ');
+    const cross = ed.sctx !== ed.dctx;
+    const path = document.createElementNS(NS,'path');
+    path.setAttribute('d', d);
+    path.setAttribute('fill','none');
+    path.setAttribute('stroke', cross ? '#ef4444' : '#64748b');
+    path.setAttribute('stroke-width', cross ? '2' : '1.2');
+    path.setAttribute('opacity', cross ? '0.6' : '0.35');
+    path.setAttribute('marker-end', cross ? `url(#pg-arrow-cross${suffix})` : `url(#pg-arrow${suffix})`);
+    path.classList.add('pg-edge');
+    path.dataset.src = e.v.slice(1);
+    path.dataset.dst = e.w.slice(1);
+    path.dataset.sctx = ed.sctx;
+    path.dataset.dctx = ed.dctx;
+    svgEl.appendChild(path);
+  });
+
+  g.nodes().forEach(id => {
+    const n = g.node(id);
+    const x = n.x - n.width/2, y = n.y - n.height/2;
+    const bg = phaseBg[n.phase] || '#f5f5f5';
+    const color = tileColors[n.ty] || '#888';
+
+    const grp = document.createElementNS(NS,'g');
+    grp.classList.add('pg-group');
+    grp.dataset.gid = n.gid;
+    grp.dataset.ctx = n.ctx;
+
+    const rect = document.createElementNS(NS,'rect');
+    rect.classList.add('grp-bg');
+    rect.setAttribute('x',x); rect.setAttribute('y',y);
+    rect.setAttribute('width',n.width); rect.setAttribute('height',n.height);
+    rect.setAttribute('rx','6'); rect.setAttribute('fill',bg);
+    rect.setAttribute('stroke',color); rect.setAttribute('stroke-width','1.5');
+    grp.appendChild(rect);
+
+    const lbl = document.createElementNS(NS,'text');
+    lbl.setAttribute('x',x+4); lbl.setAttribute('y',y+12);
+    lbl.setAttribute('font-size','9'); lbl.setAttribute('font-weight','600');
+    lbl.setAttribute('fill','#444'); lbl.setAttribute('pointer-events','none');
+    lbl.textContent = `g${n.gid} (${n.ty})`;
+    grp.appendChild(lbl);
+
+    const nids = n.nids;
+    const sp = 20, pad = 10;
+    nids.forEach((nid, i) => {
+      const cx = x + pad + i*sp + sp/2;
+      const cy = n.y + 6;
+      const c = document.createElementNS(NS,'circle');
+      c.setAttribute('cx',cx); c.setAttribute('cy',cy); c.setAttribute('r','8');
+      c.setAttribute('fill',color); c.setAttribute('stroke','#444'); c.setAttribute('stroke-width','1');
+      const t = document.createElementNS(NS,'text');
+      t.setAttribute('x',cx); t.setAttribute('y',cy+3);
+      t.setAttribute('text-anchor','middle'); t.setAttribute('font-size','7');
+      t.setAttribute('fill','#333'); t.setAttribute('pointer-events','none');
+      t.textContent = nid;
+      const ng = document.createElementNS(NS,'g');
+      ng.classList.add('pg-node');
+      ng.dataset.nid = nid; ng.dataset.gid = n.gid;
+      ng.appendChild(c); ng.appendChild(t);
+      grp.appendChild(ng);
+    });
+
+    svgEl.appendChild(grp);
+  });
+}
+
+function renderPgGraph() {
+  if (splitByPhase) {
+    document.querySelectorAll('.pg-svg-phase').forEach(svg => {
+      const pi = +svg.dataset.phase;
+      renderPgGraphSingle(svg, pi);
+    });
+  } else {
+    renderPgGraphSingle(document.getElementById('pg-svg'));
+  }
+}
+
+// ====== Dagre layout for original pre-downtile graph ======
+function renderOrigGraph() {
+  const g = new dagre.graphlib.Graph();
+  g.setGraph({ rankdir:'TB', nodesep:16, ranksep:40, marginx:20, marginy:20 });
+  g.setDefaultEdgeLabel(() => ({}));
+
+  origNodes.forEach(([id, label, ctx]) => {
+    g.setNode('n'+id, { width:32, height:32, id, label, ctx });
+  });
+  origEdges.forEach(([s,d]) => {
+    g.setEdge('n'+s, 'n'+d, { sctx: origNodes[s][2], dctx: origNodes[d][2] });
+  });
+
+  dagre.layout(g);
+
+  const svg = document.getElementById('orig-svg');
+  const graph = g.graph();
+  svg.setAttribute('width', graph.width + 40);
+  svg.setAttribute('height', graph.height + 40);
+  svg.setAttribute('viewBox', `0 0 ${graph.width+40} ${graph.height+40}`);
+
+  svg.innerHTML = `<defs>
+    <marker id="orig-arrow" viewBox="0 0 10 6" refX="10" refY="3" markerWidth="7" markerHeight="5" orient="auto-start-reverse"><path d="M0,0 L10,3 L0,6z" fill="#64748b"/></marker>
+  </defs>`;
+
+  // Edges
+  g.edges().forEach(e => {
+    const ed = g.edge(e);
+    const pts = ed.points;
+    const d = pts.map((p,j) => (j===0?'M':'L')+p.x.toFixed(1)+','+p.y.toFixed(1)).join(' ');
+    const cross = ed.sctx !== ed.dctx;
+    const path = document.createElementNS(NS,'path');
+    path.setAttribute('d', d);
+    path.setAttribute('fill','none');
+    path.setAttribute('stroke', cross ? '#ef4444' : '#94a3b8');
+    path.setAttribute('stroke-width', cross ? '1.5' : '1');
+    path.setAttribute('opacity', cross ? '0.5' : '0.3');
+    path.setAttribute('marker-end','url(#orig-arrow)');
+    path.classList.add('orig-edge');
+    path.dataset.src = e.v.slice(1);
+    path.dataset.dst = e.w.slice(1);
+    path.dataset.sctx = ed.sctx;
+    path.dataset.dctx = ed.dctx;
+    svg.appendChild(path);
+  });
+
+  // Nodes
+  g.nodes().forEach(id => {
+    const n = g.node(id);
+    const color = ctxColors[n.ctx] || '#888';
+    const ng = document.createElementNS(NS,'g');
+    ng.classList.add('orig-node');
+    ng.dataset.nid = n.id; ng.dataset.ctx = n.ctx; ng.dataset.label = n.label;
+    const c = document.createElementNS(NS,'circle');
+    c.setAttribute('cx',n.x); c.setAttribute('cy',n.y); c.setAttribute('r','12');
+    c.setAttribute('fill',color); c.setAttribute('stroke','#444'); c.setAttribute('stroke-width','1');
+    c.setAttribute('opacity','0.85');
+    const t = document.createElementNS(NS,'text');
+    t.setAttribute('x',n.x); t.setAttribute('y',n.y+3);
+    t.setAttribute('text-anchor','middle'); t.setAttribute('font-size','7');
+    t.setAttribute('fill','#333'); t.setAttribute('pointer-events','none');
+    t.textContent = n.id;
+    ng.appendChild(c); ng.appendChild(t);
+    svg.appendChild(ng);
+  });
+}
+
+renderPgGraph();
+renderOrigGraph();
+
+// ====== Elements (queried after dagre render) ======
+const tip = document.getElementById('tooltip');
+const fabCells = document.querySelectorAll('.fab-cell');
+const fabEdges = document.querySelectorAll('.fab-edge');
+const pgGroups = document.querySelectorAll('.pg-group');
+const pgEdges = document.querySelectorAll('.pg-edge');
+const pgNodes = document.querySelectorAll('.pg-node');
+const origNodeEls = document.querySelectorAll('.orig-node');
+const origEdgeEls = document.querySelectorAll('.orig-edge');
+const ctxChecks = document.querySelectorAll('.ctx-chk');
+const crossCheck = document.getElementById('chk-cross');
+const phaseSel = document.getElementById('phase-sel');
+
+// ------ Phase selector ------
+phaseSel.addEventListener('change', () => {
+  const val = phaseSel.value;
+  if (val === 'all') {
+    ctxChecks.forEach(cb => { cb.checked = true; });
+  } else {
+    const pi = +val;
+    const phaseInfo = phaseCtxs[pi];
+    if (!phaseInfo) return;
+    const ctxSet = new Set(phaseInfo[2]);
+    ctxChecks.forEach(cb => { cb.checked = ctxSet.has(+cb.value); });
+  }
+  applyFilter();
+});
+
+// ------ Context filter ------
+function getVisibleCtxs() {
+  const s = new Set();
+  ctxChecks.forEach(cb => { if (cb.checked) s.add(+cb.value); });
+  return s;
+}
+
+function applyFilter() {
+  const vis = getVisibleCtxs();
+  const crossOnly = crossCheck.checked;
+
+  const allCtxChecked = ctxChecks.length > 0 && [...ctxChecks].every(cb => cb.checked);
+  fabCells.forEach(el => {
+    el.classList.remove('cell-inactive','cell-active','cell-shared');
+    const ctxs = el.dataset.ctxs.split(',').filter(s=>s).map(Number);
+    if (ctxs.length === 0 || allCtxChecked) return;  // empty tile or all selected
+    const matchCtxs = ctxs.filter(c => vis.has(c));
+    const otherCtxs = ctxs.filter(c => !vis.has(c));
+    if (matchCtxs.length === 0) {
+      el.classList.add('cell-inactive');
+    } else {
+      el.classList.add('cell-active');
+      if (otherCtxs.length > 0) el.classList.add('cell-shared');
+    }
+  });
+  fabEdges.forEach(el => {
+    const sc = +el.dataset.sctx, dc = +el.dataset.dctx;
+    let show = vis.has(sc) && vis.has(dc);
+    if (crossOnly) show = show && (sc !== dc);
+    el.classList.toggle('hidden', !show);
+  });
+  pgGroups.forEach(el => {
+    const ctx = +el.dataset.ctx;
+    el.classList.toggle('grp-dim', !allCtxChecked && !vis.has(ctx));
+  });
+  pgEdges.forEach(el => {
+    const sc = +el.dataset.sctx, dc = +el.dataset.dctx;
+    let show = vis.has(sc) && vis.has(dc);
+    if (crossOnly) show = show && (sc !== dc);
+    el.classList.toggle('edge-dim', !allCtxChecked && !show);
+  });
+  origNodeEls.forEach(el => {
+    const ctx = +el.dataset.ctx;
+    el.classList.toggle('node-dim', !allCtxChecked && !vis.has(ctx));
+  });
+  origEdgeEls.forEach(el => {
+    const sc = +el.dataset.sctx, dc = +el.dataset.dctx;
+    let show = vis.has(sc) && vis.has(dc);
+    if (crossOnly) show = show && (sc !== dc);
+    el.classList.toggle('edge-dim', !allCtxChecked && !show);
+  });
+}
+ctxChecks.forEach(cb => cb.addEventListener('change', () => {
+  phaseSel.value = 'all';
+  applyFilter();
+}));
+crossCheck.addEventListener('change', applyFilter);
+
+// ------ Sticky click + hover highlighting ------
+let stickyType = null;  // 'group' or 'origCtx'
+let stickyId = null;    // group id or context id
+
+function clearClasses() {
+  fabCells.forEach(el => el.classList.remove('cell-dim','cell-inactive','cell-active','cell-shared'));
+  fabEdges.forEach(el => el.classList.remove('edge-highlight','edge-dim'));
+  pgGroups.forEach(el => el.classList.remove('grp-highlight','grp-dim'));
+  pgEdges.forEach(el => el.classList.remove('edge-highlight','edge-dim'));
+  pgNodes.forEach(el => el.classList.remove('node-highlight','node-dim'));
+  origNodeEls.forEach(el => el.classList.remove('node-highlight','node-dim'));
+  origEdgeEls.forEach(el => el.classList.remove('edge-highlight','edge-dim'));
+  tip.style.display = 'none';
+}
+
+function clearHighlight() {
+  if (stickyType) return;  // don't clear while sticky
+  clearClasses();
+}
+
+function reapplySticky() {
+  if (!stickyType) return;
+  clearClasses();
+  if (stickyType === 'group') highlightGroup(stickyId);
+  else if (stickyType === 'origCtx') highlightOrigCtx(stickyId);
+}
+
+// Click on background clears sticky
+document.addEventListener('click', e => {
+  if (stickyType && !e.target.closest('.fab-cell,.pg-group,.pg-node,.orig-node')) {
+    stickyType = null; stickyId = null;
+    clearClasses();
+  }
+});
+
+function highlightGroup(gid) {
+  const connectedGids = new Set();
+  conns.forEach(([s,d]) => {
+    if (s === gid) connectedGids.add(d);
+    if (d === gid) connectedGids.add(s);
+  });
+
+  fabCells.forEach(el => {
+    if (el.classList.contains('hidden')) return;
+    const cellGids = el.dataset.gids.split(',').filter(s=>s).map(Number);
+    const hit = cellGids.some(g => g === gid);
+    const conn = cellGids.some(g => connectedGids.has(g));
+    if (!hit && !conn) el.classList.add('cell-dim');
+  });
+  fabEdges.forEach(el => {
+    if (el.classList.contains('hidden')) return;
+    const s = +el.dataset.src, d = +el.dataset.dst;
+    if (s === gid || d === gid) el.classList.add('edge-highlight');
+    else el.classList.add('edge-dim');
+  });
+  pgGroups.forEach(el => {
+    if (el.classList.contains('hidden')) return;
+    const g = +el.dataset.gid;
+    if (g === gid) el.classList.add('grp-highlight');
+    else if (!connectedGids.has(g)) el.classList.add('grp-dim');
+  });
+  pgEdges.forEach(el => {
+    if (el.classList.contains('hidden')) return;
+    const s = +el.dataset.src, d = +el.dataset.dst;
+    if (s === gid || d === gid) el.classList.add('edge-highlight');
+    else el.classList.add('edge-dim');
+  });
+  const nids = new Set(groupNids[gid] || []);
+  pgNodes.forEach(el => {
+    if (el.closest('.hidden')) return;
+    const nid = +el.dataset.nid;
+    if (nids.has(nid)) el.classList.add('node-highlight');
+  });
+
+  const info = groupInfo.find(g => g[0] === gid);
+  const ctx = info ? info[4] : -1;
+  origNodeEls.forEach(el => {
+    if (el.classList.contains('hidden')) return;
+    if (+el.dataset.ctx === ctx) el.classList.add('node-highlight');
+    else el.classList.add('node-dim');
+  });
+  origEdgeEls.forEach(el => {
+    if (el.classList.contains('hidden')) return;
+    const sc = +el.dataset.sctx, dc = +el.dataset.dctx;
+    if (sc === ctx || dc === ctx) el.classList.add('edge-highlight');
+    else el.classList.add('edge-dim');
+  });
+}
+
+function highlightOrigCtx(ctx) {
+  const matchingGids = new Set();
+  groupInfo.forEach(([gid,,,,c]) => { if (c === ctx) matchingGids.add(gid); });
+
+  fabCells.forEach(el => {
+    if (el.classList.contains('hidden')) return;
+    const cellGids = el.dataset.gids.split(',').filter(s=>s).map(Number);
+    if (!cellGids.some(g => matchingGids.has(g))) el.classList.add('cell-dim');
+  });
+  fabEdges.forEach(el => {
+    if (el.classList.contains('hidden')) return;
+    const s = +el.dataset.src, d = +el.dataset.dst;
+    if (matchingGids.has(s) || matchingGids.has(d)) el.classList.add('edge-highlight');
+    else el.classList.add('edge-dim');
+  });
+  pgGroups.forEach(el => {
+    if (el.classList.contains('hidden')) return;
+    if (matchingGids.has(+el.dataset.gid)) el.classList.add('grp-highlight');
+    else el.classList.add('grp-dim');
+  });
+  pgEdges.forEach(el => {
+    if (el.classList.contains('hidden')) return;
+    const s = +el.dataset.src, d = +el.dataset.dst;
+    if (matchingGids.has(s) || matchingGids.has(d)) el.classList.add('edge-highlight');
+    else el.classList.add('edge-dim');
+  });
+  pgNodes.forEach(el => {
+    if (el.closest('.hidden')) return;
+    if (matchingGids.has(+el.dataset.gid)) el.classList.add('node-highlight');
+    else el.classList.add('node-dim');
+  });
+  origNodeEls.forEach(el => {
+    if (el.classList.contains('hidden')) return;
+    if (+el.dataset.ctx === ctx) el.classList.add('node-highlight');
+    else el.classList.add('node-dim');
+  });
+  origEdgeEls.forEach(el => {
+    if (el.classList.contains('hidden')) return;
+    const sc = +el.dataset.sctx, dc = +el.dataset.dctx;
+    if (sc === ctx || dc === ctx) el.classList.add('edge-highlight');
+    else el.classList.add('edge-dim');
+  });
+}
+
+function buildTooltip(gid) {
+  const info = groupInfo.find(g => g[0] === gid);
+  if (!info) return '';
+  const [, tileType, phase, name, ctx] = info;
+  const nids = groupNids[gid] || [];
+  const nodeList = nids.map(n => `  ${n}: ${nodeLabels[n] || '?'}`).join('\n');
+  return `Group ${gid} (${tileType})\nTemplate: ${name}\nContext: ${ctx}\nPhase: ${phase}\n\nNodes (${nids.length}):\n${nodeList}`;
+}
+
+function buildOrigTooltip(nid) {
+  const info = origNodes[nid];
+  if (!info) return '';
+  return `Node ${info[0]}\nType: ${info[1]}\nContext: ${info[2]}`;
+}
+
+function attachHover(els, gidFn, stickyKind, tipFn) {
+  els.forEach(el => {
+    el.addEventListener('mouseenter', () => {
+      if (stickyType) return;  // don't hover while sticky
+      const id = gidFn(el);
+      if (id == null) return;
+      if (tipFn) tipFn(id); else highlightGroup(id);
+      tip.style.display = 'block';
+    });
+    el.addEventListener('mousemove', e => {
+      tip.style.left = (e.clientX + 14) + 'px';
+      tip.style.top = (e.clientY + 14) + 'px';
+    });
+    el.addEventListener('mouseleave', () => {
+      if (!stickyType) clearClasses();
+    });
+    el.addEventListener('click', e => {
+      e.stopPropagation();
+      const id = gidFn(el);
+      if (id == null) return;
+      if (stickyType === stickyKind && stickyId === id) {
+        stickyType = null; stickyId = null;
+        clearClasses();
+      } else {
+        stickyType = stickyKind; stickyId = id;
+        clearClasses();
+        if (tipFn) tipFn(id); else highlightGroup(id);
+        tip.style.display = 'block';
+      }
+    });
+  });
+}
+
+attachHover(fabCells, el => {
+  const gids = el.dataset.gids.split(',').filter(s=>s).map(Number);
+  if (!gids.length) return null;
+  tip.textContent = buildTooltip(gids[0]);
+  return gids[0];
+}, 'group');
+attachHover(pgGroups, el => {
+  const gid = +el.dataset.gid;
+  tip.textContent = buildTooltip(gid);
+  return gid;
+}, 'group');
+attachHover(pgNodes, el => {
+  const gid = +el.dataset.gid;
+  tip.textContent = buildTooltip(gid);
+  return gid;
+}, 'group');
+attachHover(origNodeEls, el => {
+  const ctx = +el.dataset.ctx;
+  const nid = +el.dataset.nid;
+  tip.textContent = buildOrigTooltip(nid);
+  return ctx;
+}, 'origCtx', ctx => highlightOrigCtx(ctx));
+</script>
+</body></html>

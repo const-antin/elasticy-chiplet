@@ -1,0 +1,279 @@
+--- /private/tmp/claude-501/-Users-nathansobotka-Desktop-Stanford-Kunle-elasticy-integrated/52738ae6-3187-432e-8d5d-0c8c02e5a30d/scratchpad/BSV_PMU.bsv.stack_final	2026-08-19 18:26:27
++++ src/SMU/BSV_PMU.bsv	2026-08-19 19:00:44
+@@ -158,6 +158,40 @@
+ 
+     Reg#(Maybe#(VPStorageLoc)) rg_last_written         <- mkConfigReg(tagged Invalid);
+     Reg#(Maybe#(PMUReadReq))   rg_next_to_dequeue      <- mkConfigReg(tagged Invalid);
++
++    // GH #17: the LOAD-ISSUE cursor, split out of rg_next_to_dequeue.
++    //
++    // rg_next_to_dequeue served two masters: it told the issue side which stream's
++    // st/dealloc to stamp onto a load, AND it stayed Valid for the whole set as the
++    // hand-out cursor. Fusing them meant loads for set k+1 could not issue while set
++    // k was still draining, so the ISSUE -> LOAD RSP -> DATA_OUT pipeline refilled
++    // from empty at every set boundary: 2 issues + 2 pipeline cycles = 4 cycles for a
++    // 2-tile set. That is what pins II at 2 once the store side is free -- the store
++    // is then throttled through the token loop rather than by itself.
++    //
++    // This is the issue side's own context, retired when the last frame of a set has
++    // been ISSUED rather than when its last tile has been handed out.
++    //
++    // Driven through request wires and ONE committing rule rather than a CReg: bsc
++    // lets a rule touch only one port of a CReg, so a rule that both tests and writes
++    // the context cannot also observe another rule's clear (G0004) -- and making the
++    // start rules read the later port instead pulls them after phase8_issue_load_req
++    // and closes an ordering cycle through the RMU (G0041). With a single writer there
++    // are no conflicts at all, and a clear landing the FOLLOWING cycle is fine: the
++    // point is only to start set k+1's loads while set k's tiles are still draining,
++    // and those take two more cycles. Same idiom as v2p_write / commit_ec_tags.
++    Reg#(Maybe#(PMUReadReq))   rg_issue_ctx <- mkConfigReg(tagged Invalid);
++    Wire#(Maybe#(PMUReadReq))  w_ictx_set   <- mkDWire(tagged Invalid);
++    Wire#(Bool)                w_ictx_clr   <- mkDWire(False);
++
++    (* fire_when_enabled, no_implicit_conditions *)
++    rule commit_issue_ctx;
++        // A start beats a clear: they coincide exactly when one stream's chain is
++        // exhausted in the same cycle the next is accepted, and the new context is
++        // the one that must survive.
++        if (w_ictx_set matches tagged Valid .r) rg_issue_ctx <= tagged Valid r;
++        else if (w_ictx_clr)                    rg_issue_ctx <= tagged Invalid;
++    endrule
+     Reg#(Maybe#(VPStorageLoc)) rg_next_pending_load    <- mkConfigReg(tagged Invalid);
+     // Page whose read phase8 last issued. On-chip local reads self-chain across
+     // pages (phase8 follows mem_np itself), so by the time do_ack sees the last
+@@ -2093,8 +2127,8 @@
+                     req_load_dealloc = is_last_repeat_load ? rg_repeat_dealloc : False;
+                     req_load_st = is_last_repeat_load ? rg_repeat_st : 0;
+                 end else begin
+-                    req_load_dealloc = rg_next_to_dequeue.Valid.dealloc;
+-                    req_load_st = rg_next_to_dequeue.Valid.st;
++                    req_load_dealloc = rg_issue_ctx.Valid.dealloc;   // GH #17
++                    req_load_st = rg_issue_ctx.Valid.st;
+                 end
+                 rg_load_saved_dealloc <= req_load_dealloc;
+                 rg_load_saved_st <= req_load_st;
+@@ -2157,6 +2191,13 @@
+                         cnt_lines_read <= cnt_lines_read + 1;
+                     end else begin
+                         rg_next_pending_load <= tagged Invalid;
++                        // GH #17: retire the issue context only at a TRUE end of
++                        // chain. `nxt` Valid with a different vp is the cross-page
++                        // NEXT_SET baton -- the stream continues and do_ack re-arms
++                        // the load, so clearing here would let a new token overwrite a
++                        // live stream's context (GH #2's class of wedge).
++                        if (!isValid(nxt))
++                            w_ictx_clr <= True;
+                         cnt_local_lines_read <= cnt_local_lines_read + 1;
+                         cnt_lines_read <= cnt_lines_read + 1;
+                     end
+@@ -2336,18 +2377,18 @@
+                                && rg_internal_repeat_ctr < rg_internal_repeat_max
+                                && !rg_parallel_active);
+ 
+-    rule phase8_internal_repeat_restart (!isValid(rg_next_to_dequeue)
++    rule phase8_internal_repeat_restart (!isValid(rg_issue_ctx)
+                                          && repeat_in_progress
+                                          && !rg_parallel_active
+                                          && rg_loads_initiated <= rg_internal_repeat_ctr
+                                          && !w_reconfiguring);
+         Bool is_last = (rg_internal_repeat_ctr + 1 == rg_internal_repeat_max);
+-        rg_next_to_dequeue <= tagged Valid PMUReadReq {
++        PMUReadReq rrq = PMUReadReq {
+             x: rg_repeat_base.x, y: rg_repeat_base.y,
+             vp: rg_repeat_base.vp, idx: 0,
+             dealloc: is_last ? rg_repeat_dealloc : False,
+-            st: rg_repeat_st
+-        };
++            st: rg_repeat_st };
++        w_ictx_set <= tagged Valid rrq;   // GH #17
+         rg_next_pending_load <= tagged Valid rg_repeat_base;
+         rg_loads_initiated <= rg_loads_initiated + 1;
+     endrule
+@@ -2357,7 +2398,7 @@
+     // cursor to the section start and re-emits the section-start ref (self-loop),
+     // which the accept-token rules below consume to replay the section.
+ 
+-    rule phase8_accept_token (!isValid(rg_next_to_dequeue)
++    rule phase8_accept_token (!isValid(rg_issue_ctx)
+                               && !repeat_in_progress
+                               && !rg_pr_reading
+                               && !rg_accum_reducing
+@@ -2390,10 +2431,10 @@
+ 
+             VPStorageLoc first_head = heads[0];
+             rg_next_pending_load <= tagged Valid first_head;
+-            rg_next_to_dequeue <= tagged Valid PMUReadReq {
++            PMUReadReq pq = PMUReadReq {
+                 x: first_head.x, y: first_head.y, vp: first_head.vp, idx: 0,
+-                dealloc: False, st: 0
+-            };
++                dealloc: False, st: 0 };
++                w_ictx_set <= tagged Valid pq;   // GH #17
+             rg_pr_reading <= True;
+             rg_pr_row_in_mgroup <= 0;
+             rg_pr_tile_in_chunk <= 0;
+@@ -2421,10 +2462,10 @@
+                 rg_loads_initiated <= 1;
+                 effective_dealloc = False;
+             end
+-            rg_next_to_dequeue <= tagged Valid PMUReadReq {
++            PMUReadReq nrq = PMUReadReq {
+                 x: head_ref.x, y: head_ref.y, vp: head_ref.vp, idx: 0,
+-                dealloc: effective_dealloc, st: st_val
+-            };
++                dealloc: effective_dealloc, st: st_val };
++                w_ictx_set <= tagged Valid nrq;   // GH #17
+         end
+         w_token_in_accept <= True;
+         cnt_tokens_in <= cnt_tokens_in + 1;
+@@ -2432,7 +2473,7 @@
+ 
+     (* preempts = "phase8_accept_token, phase8_accept_token_lookahead" *)
+     rule phase8_accept_token_lookahead (
+-            (isValid(rg_next_to_dequeue) || repeat_in_progress)
++            (isValid(rg_issue_ctx) || repeat_in_progress)
+             && !isValid(rg_token_lookahead_loc[0])
+             && !rg_accum_reducing
+             && !rg_passthrough
+@@ -2462,7 +2503,8 @@
+     // see phase8_passthrough_end_token for its own trailing marker.
+     (* preempts = "phase8_accept_token, phase8_end_token_forward" *)
+     (* preempts = "phase8_accept_token_lookahead, phase8_end_token_forward" *)
+-    rule phase8_end_token_forward (!isValid(rg_next_to_dequeue)
++    rule phase8_end_token_forward (!isValid(rg_issue_ctx) && !isValid(rg_next_to_dequeue)
++                                  && !load_buf.notEmpty
+                               && !repeat_in_progress
+                               && !rg_pr_reading
+                               && !rg_accum_reducing
+@@ -2486,17 +2528,17 @@
+     // stream. dealloc=True frees sets behind the reader (recycling storage as it
+     // drains), keeping the buffer unbounded.
+     rule phase8_passthrough_self_read (rg_passthrough
+-                                       && !isValid(rg_next_to_dequeue)
++                                       && !isValid(rg_issue_ctx)
+                                        && !rg_pt_reading
+                                        &&& rg_head matches tagged Valid .head_ref
+                                        &&& !w_reconfiguring
+                                        &&& configured == CONFIGURED);
+         VPStorageLoc head_loc = vpRefToLoc(head_ref, 0);
+         rg_next_pending_load <= tagged Valid head_loc;
+-        rg_next_to_dequeue <= tagged Valid PMUReadReq {
++        PMUReadReq ptq = PMUReadReq {
+             x: head_ref.x, y: head_ref.y, vp: head_ref.vp, idx: 0,
+-            dealloc: True, st: 0
+-        };
++            dealloc: True, st: 0 };
++        w_ictx_set <= tagged Valid ptq;   // GH #17
+         rg_pt_reading <= True;
+         `PMU_L1(("[%0t] PMU[%0d,%0d] PASSTHROUGH: self-read start head vp=%0d at (%0d,%0d)",
+                  $time, px, py, head_ref.vp, head_ref.x, head_ref.y));
+@@ -2523,7 +2565,7 @@
+         rg_pending_end_token_data_out <= True;
+     endrule
+ 
+-    rule phase8_consume_lookahead (!isValid(rg_next_to_dequeue)
++    rule phase8_consume_lookahead (!isValid(rg_issue_ctx)
+                                    && !repeat_in_progress
+                                    && !rg_pr_reading
+                                    && !rg_accum_reducing
+@@ -2568,10 +2610,10 @@
+ 
+             VPStorageLoc first_head = heads[0];
+             rg_next_pending_load <= tagged Valid first_head;
+-            rg_next_to_dequeue <= tagged Valid PMUReadReq {
++            PMUReadReq pq = PMUReadReq {
+                 x: first_head.x, y: first_head.y, vp: first_head.vp, idx: 0,
+-                dealloc: False, st: 0
+-            };
++                dealloc: False, st: 0 };
++                w_ictx_set <= tagged Valid pq;   // GH #17
+             rg_pr_reading <= True;
+             rg_pr_row_in_mgroup <= 0;
+             rg_pr_tile_in_chunk <= 0;
+@@ -2588,10 +2630,10 @@
+                 rg_loads_initiated <= 1;
+                 effective_dealloc = False;
+             end
+-            rg_next_to_dequeue <= tagged Valid PMUReadReq {
++            PMUReadReq lrq = PMUReadReq {
+                 x: head_loc.x, y: head_loc.y, vp: head_loc.vp, idx: 0,
+-                dealloc: effective_dealloc, st: st_val
+-            };
++                dealloc: effective_dealloc, st: st_val };
++                w_ictx_set <= tagged Valid lrq;   // GH #17
+             rg_next_pending_load <= tagged Valid head_loc;
+             `PMU_L1(("[%0t] PMU[%0d,%0d] CONSUME_LOOKAHEAD: vp=%0d at (%0d,%0d) st=%0d",
+                      $time, px, py, head_loc.vp, head_loc.x, head_loc.y, st_val));
+@@ -2663,8 +2705,8 @@
+             load_dealloc = is_last_repeat_load ? rg_repeat_dealloc : False;
+             load_st = is_last_repeat_load ? rg_repeat_st : 0;
+         end else begin
+-            load_dealloc = rg_next_to_dequeue.Valid.dealloc;
+-            load_st = rg_next_to_dequeue.Valid.st;
++            load_dealloc = rg_issue_ctx.Valid.dealloc;   // GH #17
++            load_st = rg_issue_ctx.Valid.st;
+         end
+ 
+         // Release-on-end-token stores natural stop levels; no reconstruction.
+@@ -2802,8 +2844,8 @@
+             nbr_load_dealloc = is_last ? rg_repeat_dealloc : False;
+             nbr_load_st = is_last ? rg_repeat_st : 0;
+         end else begin
+-            nbr_load_dealloc = rg_next_to_dequeue.Valid.dealloc;
+-            nbr_load_st = rg_next_to_dequeue.Valid.st;
++            nbr_load_dealloc = rg_issue_ctx.Valid.dealloc;   // GH #17
++            nbr_load_st = rg_issue_ctx.Valid.st;
+         end
+ 
+         // Release-on-end-token stores natural stop levels; no reconstruction.
+@@ -3701,6 +3743,7 @@
+             end else begin
+                 rg_pr_reading <= False;
+                 rg_next_to_dequeue <= tagged Invalid;
++                w_ictx_clr <= True;   // GH #17
+ 
+                 UInt#(8) n_chunks = rg_parallel_linear_to_blocked
+                                         ? rg_parallel_n
+@@ -3830,27 +3873,13 @@
+             end else begin
+                 if (rg_internal_repeat_max > 0)
+                     rg_internal_repeat_ctr <= 0;
+-                if (rg_token_lookahead_loc[1] matches tagged Valid .la_loc) begin
+-                    Bool la_dealloc = rg_token_lookahead_dealloc[1];
+-                    StopToken la_st = rg_token_lookahead_st[1];
+-                    if (rg_internal_repeat_max > 1) begin
+-                        rg_repeat_base <= la_loc;
+-                        rg_repeat_st <= la_st;
+-                        rg_repeat_dealloc <= rg_token_lookahead_dealloc[1];
+-                        rg_loads_initiated <= 1;
+-                        la_dealloc = False;
+-                    end
+-                    rg_next_to_dequeue <= tagged Valid PMUReadReq {
+-                        x: la_loc.x, y: la_loc.y, vp: la_loc.vp, idx: 0,
+-                        dealloc: la_dealloc, st: la_st
+-                    };
+-                    rg_next_pending_load <= tagged Valid la_loc;
+-                    rg_token_lookahead_loc[1] <= tagged Invalid;
+-                    `PMU_L1(("[%0t] PMU[%0d,%0d] DO_ACK_CONSUME_LOOKAHEAD: vp=%0d",
+-                             $time, px, py, la_loc.vp));
+-                end else begin
+-                    rg_next_to_dequeue <= tagged Invalid;
+-                end
++                // GH #17: stream start belongs to phase8_consume_lookahead now -- it
++                // can fire as soon as the previous chain has been ISSUED, which is the
++                // entire point of splitting the cursor. Consuming the lookahead here
++                // too would conflict with it on rg_token_lookahead_loc and
++                // rg_next_pending_load, and do_ack fires on every retired tile, so the
++                // early start would never get a cycle.
++                rg_next_to_dequeue <= tagged Invalid;
+             end
+         end
+ 
+@@ -4194,6 +4223,7 @@
+         rg_head <= tagged Invalid;
+         rg_last_written <= tagged Invalid;
+         rg_next_to_dequeue <= tagged Invalid;
++        w_ictx_clr <= True;   // GH #17
+         rg_next_pending_load <= tagged Invalid;
+         rg_internal_repeat_ctr <= 0;
+         rg_loads_initiated <= 0;
