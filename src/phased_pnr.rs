@@ -2236,6 +2236,7 @@ mod tests {
             contract_kv_cache::{ContractKvReads, ContractKvWrites},
             downtiler::Downtiler,
             eager_merge_to_tree::EagerMergeToTreePass,
+            eliminate_singleton_broadcast::EliminateSingletonBroadcastPass,
             exp_silu_pass::SiluToExpPass,
             exp_taylor_pass::ExpToTaylorPass,
             expand_systolic_array::ExpandSystolicArrayPass,
@@ -2274,6 +2275,9 @@ mod tests {
         nodes = ReassembleToTreePass::run(nodes, 3);
         nodes = EagerMergeToTreePass::run(nodes, 2);
         nodes = BroadcastToTreePass::run(nodes, 3);
+        // Mirrors bin/pnr.rs: prune Broadcasts with <= 1 live consumer
+        // after the final fan-out restructuring, before packing.
+        nodes = EliminateSingletonBroadcastPass::run(nodes);
         propagate_contexts(&mut nodes);
         let graph = ExpandSystolicArrayPass::run(nodes);
 

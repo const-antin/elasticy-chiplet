@@ -45,6 +45,7 @@ pub struct EliminateSingletonBroadcastPass;
 
 impl EliminateSingletonBroadcastPass {
     pub fn run(mut nodes: Vec<Box<dyn Node>>) -> Vec<Box<dyn Node>> {
+        let before = nodes.len();
         loop {
             let consumed: HashSet<EdgeID> = nodes.iter().flat_map(|n| n.get_inputs()).collect();
 
@@ -95,6 +96,10 @@ impl EliminateSingletonBroadcastPass {
                     .map(|b| !dead_ids.contains(&b.id))
                     .unwrap_or(true)
             });
+        }
+        let removed = before - nodes.len();
+        if removed > 0 {
+            println!("EliminateSingletonBroadcastPass: removed {removed} Broadcast node(s) with <= 1 live consumer");
         }
         nodes
     }

@@ -2797,6 +2797,10 @@ pub fn prepare_graph_for_packing(file_name: &str) -> NodeVec {
     nodes = PartitionToTreePass::run(nodes, max_fan);
     nodes = ReassembleToTreePass::run(nodes, max_fan);
     nodes = BroadcastToTreePass::run(nodes, max_fan);
+    // After BroadcastToTreePass (final Broadcast fan-out shape), before
+    // packing: drop Broadcasts with <= 1 live consumer so they never
+    // occupy a group slot. See the pass's module doc.
+    nodes = crate::hwsim::passes::eliminate_singleton_broadcast::EliminateSingletonBroadcastPass::run(nodes);
 
     if std::env::var("HWSIM_PREPACK_DF_SIM").as_deref() == Ok("1") {
         let reader_hex_base_dir =

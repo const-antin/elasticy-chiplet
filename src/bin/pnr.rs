@@ -23,6 +23,7 @@ use hwsim::hwsim::passes::{
     contract_kv_cache::{ContractKvReads, ContractKvWrites},
     downtiler::Downtiler,
     eager_merge_to_tree::EagerMergeToTreePass,
+    eliminate_singleton_broadcast::EliminateSingletonBroadcastPass,
     exp_silu_pass::SiluToExpPass,
     exp_taylor_pass::ExpToTaylorPass,
     expand_systolic_array::ExpandSystolicArrayPass,
@@ -138,6 +139,10 @@ fn run_pipeline(
         nodes = ReassembleToTreePass::run(nodes, max_fan);
         nodes = EagerMergeToTreePass::run(nodes, 2);
         nodes = BroadcastToTreePass::run(nodes, max_fan);
+        // Must run after BroadcastToTreePass (the last pass that restructures
+        // Broadcast fan-out) and before packing, so a singleton Broadcast
+        // never occupies a group slot. See the pass's own module doc.
+        nodes = EliminateSingletonBroadcastPass::run(nodes);
 
         propagate_contexts(&mut nodes);
 
