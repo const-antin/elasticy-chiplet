@@ -1,3 +1,31 @@
+> **[CORRECTED 2026-08-27 15:30] The rollback plan below targets the wrong repo.**
+> Measured with the fabric, hwsim, placer seed and data recipe all held fixed:
+>
+> | fabric | compiler | naive |
+> |---|---|---|
+> | old `1d85345` | old | Test complete 40,369 |
+> | old `1d85345` | new | DEADLOCK 44,124 |
+> | new HEAD | old | Test complete 34,828 |
+> | new HEAD | new | DEADLOCK 38,595 |
+>
+> The compiler decides pass/fail; the fabric only decides speed. **All 12 elasticy
+> commits are validated and 13.7% faster** (1.02 vs 1.31 off-chip read credits per
+> delivered tile) -- rolling them back would have discarded that. `74bc04e` and
+> `53efc00`, ranked highest below, are both exonerated.
+>
+> Both regressions are in **step_tl**: #9-11 (rms_norm fast-path Bufferize) breaks
+> naive; #13 (`bf59198`) breaks FA. See `WORKING_CONFIG.md`.
+>
+> Also: the "Rollback / reapply plan" recipe cannot work. It prescribes
+> `-c -d -x -p` at hwsim `0b7ad4a`, where `--dfsim-only` was a documented no-op
+> (see hwsim `106a02a`: "It was a silent no-op for every caller, so `-d` simulated
+> nothing"), so it generates no sidecars at all. The 40,663 reference used the
+> `CompileLayer.txt` recipe instead: `-cp`, then every `file_path_id` -> -1 except
+> three SelectGen nodes -> `1/2/3.hex`. Reproduced that way: **40,369**.
+>
+> Finally, FA does **not** reproduce at the a202dd1 vintage (DEADLOCK 139,866); it
+> completes at 136,393 on the modern config. Do not roll back to chase it.
+
 # Fix inventory since a202dd1 (the last commit reported working)
 
 Generated 2026-08-27 09:59. Purpose: enable a roll-back-and-reapply.
