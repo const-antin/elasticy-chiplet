@@ -30,3 +30,6 @@ qkv_gen_attention_*.svg
 qkv_gen_attention_*.dot
 interconnect_viz.html
 docs/superpowers
+# git worktrees checked out inside the superproject (mask WIP, merges)
+hwsim-mask/
+step_tl-merge/
