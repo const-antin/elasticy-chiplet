@@ -1253,7 +1253,14 @@ pub fn run_packing(nodes: NodeVec) -> (NodeVec, PackedGroups) {
     let n_packed = groups.len();
     // Reclaim PMU tiles held by meta-only groups before port-safety splitting,
     // so anything this makes unsafe gets split back below.
-    let groups = merge_meta_only_groups(&nodes, groups);
+    // A/B: HWSIM_NO_META_MERGE=1 skips the fold. Suspect for the ctx-11 wedge
+    // where two merged-in Promote metas never receive end tokens.
+    let groups = if std::env::var("HWSIM_NO_META_MERGE").is_ok() {
+        println!("[meta-merge] SKIPPED (HWSIM_NO_META_MERGE=1)");
+        groups
+    } else {
+        merge_meta_only_groups(&nodes, groups)
+    };
     let safe_groups = ensure_port_safe(&nodes, groups);
     println!(
         "Groups after port-safe splitting: {} (was {n_packed})",
