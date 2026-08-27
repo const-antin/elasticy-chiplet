@@ -1,5 +1,61 @@
 # Handoff — decode layer does not drain; start here
 
+**UPDATED 2026-08-27 10:10 — read this block, it supersedes §1 below.**
+
+## Current state (naive decode layer, real sidecar data, seed 20260825)
+
+| state | result |
+|---|---|
+| session start | ran away to CC 229,328, **no terminal line at all** |
+| + hwsim `12704b5` (MetaDataGen tag) | `DEADLOCK DETECTED at 38,787` (activity died CC 33,795) |
+| + hwsim `790a894` (rank-15 barrier storage_limit exemption) | `DEADLOCK DETECTED at 43,173` (activity died CC **38,181**) |
+| reference (a202dd1) | `Test complete at cycle 40,663` |
+
+**38,181 / 40,663 = 94%.** Zero assertions, all 13 sidecars real. Two fixes each
+moved it materially closer. It still does not finish.
+
+## THE ONE EXPERIMENT TO RUN FIRST
+
+Nobody has ever cleanly reproduced 40,663 on this machine, so it is **unknown
+whether a regression exists**. Both prior attempts were contaminated (fabricated
+sidecars; then a stale `graph.pb` from running `-p` alone). Recipe and a
+prebuilt worktree are in `FIX_INVENTORY.md` → "Rollback / reapply plan".
+`scratchpad/baseline.sh` is a ready-to-run script for exactly this (it was
+killed mid-run, never completed).
+
+- **PASSES ~40,663** → real regression. Bisect `FIX_INVENTORY.md`, starting with
+  **elasticy `74bc04e`** ("PMU: 32-way parallel heads, II 2.5 → 2.0") — 213 BSV
+  lines, the *only* declared functional fabric change in the range, and never
+  tested.
+- **FAILS** → 40,663 is unreachable here; do not roll back, forward-fix from HEAD
+  at 94%.
+
+## Fixes to preserve (all committed)
+
+| repo | sha | what |
+|---|---|---|
+| elasticy | `b0ab1d1` | assertion messages unconditional. Without this the fabric `$finish`es silently with **exit status 0** and nothing is diagnosable. Most important commit here. |
+| hwsim | `b3ac900` | `cut_leading_one` destroyed a real tensor axis on all-ones shapes → `BinaryMap` st-mismatch `$fatal` |
+| hwsim | `12704b5` | `IOCfg::MetaDataGen` emitted `Tag_SelectGen` (verbatim copy of the arm above). **Present at `0b7ad4a` too → latent at the old vintage, NOT the regression.** |
+| hwsim | `790a894` | reapplies `9adfa54`; `e8ceda8` had reverted it with an **empty commit body** |
+
+Submodules at handoff: elasticy `b0ab1d1`, hwsim `ee0afdf`, step_tl `bf59198`,
+all clean. Fabric binary in `elasticy/build/bin` is current (built 21:56 from
+`b0ab1d1`); compiler-only changes need no rebuild (~5 min pnr+encode+run).
+
+## Remaining failure signature (at 94%)
+
+Phases 1-8 complete; wedges in the 9→11 output tail. `AddressWriter#173` (the
+final output write) receives **zero** flits. 79/118 stream groups end. Seven IO
+readers stall at exactly 12 flits each while `sid=7` emits 27,122 and
+`sid=10/11` 14,729 — verified real, not a counting artifact. Off-chip reads are
+healthy (`rd_grants` 0→41,906, plateauing only when activity dies), so off-chip
+is a symptom. PMU capacity is not the constraint (`no_space=0`,
+`sets_free=126`, `oc_free=512` on every stalled unit).
+
+---
+
+
 Written 2026-08-27 ~06:00. Self-contained: you do not need the previous session's
 transcript. Read §0 and §1 before running anything.
 
@@ -101,7 +157,13 @@ Also withdrawn on its own merits:
 
 ---
 
-## §1. THE CURRENT BLOCKER — start here
+## §1. SUPERSEDED — was 'the current blocker'; kept for the evidence only
+
+The MetaDataGen-stub reopen loop below is a real latent issue but is NOT the
+cause. The actual defect was the codegen mis-tag (hwsim `12704b5`). Also note
+`0xaaaaaaaa` is a synthesized value propagating through CU sid=12/13 and IO
+sid=7 (stub ALU, synthesizing AR_Linear) — not MetaDataGen garbage, as I
+wrongly concluded.
 
 `MetaDataGen` (`IO sid=7`, node `MetaDataGen#99`) emits **156,505 `Tag_Data`
 flits, all with the identical payload `0xaaaaaaaa`** — one distinct value —
