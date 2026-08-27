@@ -3998,6 +3998,12 @@ mod test {
                     }
                 }
                 Some(OpType::TakeLast(t)) => add(t.input_id),
+                Some(OpType::Counter(c)) => {
+                    if let Some(i) = c.input_id { add(i) }
+                }
+                Some(OpType::Counter2d(c)) => {
+                    if let Some(i) = c.input_id { add(i) }
+                }
                 None => {}
             }
         }

@@ -346,6 +346,184 @@ fn classify_context_crossings(
     crossings
 }
 
+/// [T5] A better place to put a [`CrossingKind::NeedsPmu`] boundary barrier
+/// than the crossing edge itself: an edge UPSTREAM of a re-expansion, where
+/// the stream is smaller by the expansion factor.
+///
+/// The motivating shape (§3 of the 2026-08-26 handoff): the decode layer's
+/// phase boundary sits downstream of a `num_heads` re-expansion --
+/// `PromoteOuter [batch·2 tiles] -> Bufferize(×num_heads) -> ... -> boundary
+/// [batch·hidden/16 tiles]`. A rank-15 barrier on the crossing edge must hold
+/// the EXPANDED stream (1024 tiles at hidden 512 / batch 32 -- exactly one
+/// PMU's on-chip capacity, measured deadlock at 16,325). The same barrier
+/// placed on the pre-expansion edge holds `expanded / num_heads` tiles, which
+/// clears capacity at every model size.
+///
+/// Correctness hinges on the chain (every node between the barrier and the
+/// crossing edge, plus any Bufferize token loops) surviving into the
+/// consumer's phase, so the re-expansion can replay across the
+/// reconfiguration: their packed groups are added to the phase reservation
+/// set exactly like a [`CrossingKind::ForwardBuffered`] producer's tile.
+#[derive(Debug, Clone)]
+struct UpstreamSplice {
+    /// First chain node: the node whose input edge receives the barrier.
+    edge_cons_idx: usize,
+    /// The intercepted channel (`edge_prod_idx` -> `edge_cons_idx`).
+    edge_ch: ChannelID,
+    /// Producer of `edge_ch`; its `out_shape` is the barrier's held volume.
+    edge_prod_idx: usize,
+    /// Packed groups of every chain node; reserved through the consumer's
+    /// phase in [`close_window`].
+    chain_groups: Vec<usize>,
+    /// Tiles the barrier must hold at the new location.
+    volume: usize,
+}
+
+/// Try to plan an [`UpstreamSplice`] for every crossing (`None` = splice on
+/// the crossing edge as before). Conservative on purpose: any fan-out,
+/// unknown volume, multi-input node, context change, or shared edge falls
+/// back to the old behavior. Disable wholesale with
+/// `HWSIM_NO_UPSTREAM_BARRIER_SPLICE`.
+fn plan_upstream_splices(
+    all_nodes: &[Box<dyn Node>],
+    safe_packed: &PackedGroups,
+    group_ctxs: &[usize],
+    crossings: &[ContextCrossing],
+) -> Vec<Option<UpstreamSplice>> {
+    use crate::hwsim::graph::nodes::Bufferize;
+
+    if std::env::var("HWSIM_NO_UPSTREAM_BARRIER_SPLICE").is_ok() {
+        return vec![None; crossings.len()];
+    }
+
+    let mut ch_prod: HashMap<ChannelID, usize> = HashMap::new();
+    let mut ch_cons: HashMap<ChannelID, Vec<usize>> = HashMap::new();
+    for (i, n) in all_nodes.iter().enumerate() {
+        for o in n.get_outputs() { ch_prod.insert(o, i); }
+        for ic in n.get_inputs() { ch_cons.entry(ic).or_default().push(i); }
+    }
+    let mut node_to_group: HashMap<usize, usize> = HashMap::new();
+    for (gid, (_, nids, _)) in safe_packed.iter().enumerate() {
+        for &nid in nids { node_to_group.insert(nid, gid); }
+    }
+    let static_vol = |idx: usize| -> Option<usize> {
+        let dims = all_nodes[idx].get_meta().out_shape.as_ref()?;
+        let mut prod = 1usize;
+        for d in dims {
+            match d {
+                crate::hwsim::graph::tile::SymTileDim::Static(v) => prod *= v,
+                _ => return None,
+            }
+        }
+        Some(prod)
+    };
+    // The single data input to follow upstream. Bufferize's token_requests
+    // input is its own token loop, not the data path.
+    let data_input = |idx: usize| -> Option<ChannelID> {
+        if let Some(b) = all_nodes[idx].as_any().downcast_ref::<Bufferize>() {
+            return if b.data_inputs.len() == 1 { Some(b.data_inputs[0]) } else { None };
+        }
+        let ins = all_nodes[idx].get_inputs();
+        if ins.len() == 1 { Some(ins[0]) } else { None }
+    };
+
+    let mut out: Vec<Option<UpstreamSplice>> = Vec::with_capacity(crossings.len());
+    let mut taken_edges: std::collections::HashSet<ChannelID> = std::collections::HashSet::new();
+
+    'per_crossing: for c in crossings {
+        if c.kind != CrossingKind::NeedsPmu {
+            out.push(None);
+            continue;
+        }
+        let Some(full_vol) = crossing_volume_tiles(all_nodes, c.prod_idx) else {
+            out.push(None);
+            continue;
+        };
+
+        // Walk up the data path collecting the chain, remembering the
+        // smallest known-volume edge that at least halves the hold.
+        const MAX_DEPTH: usize = 12;
+        let mut chain: Vec<usize> = vec![c.prod_idx];
+        let mut cur = c.prod_idx;
+        let mut best: Option<(usize, ChannelID, usize, usize, usize)> = None; // (vol, ch, prod, cons, chain_len)
+        for _ in 0..MAX_DEPTH {
+            let Some(ch) = data_input(cur) else { break };
+            let Some(&up) = ch_prod.get(&ch) else { break };
+            let Some(&up_g) = node_to_group.get(&up) else { break };
+            if group_ctxs[up_g] != c.prod_ctx { break; }
+            if let Some(v) = static_vol(up) {
+                if v.saturating_mul(2) <= full_vol
+                    && best.map_or(true, |(bv, ..)| v < bv)
+                {
+                    best = Some((v, ch, up, cur, chain.len()));
+                }
+            }
+            chain.push(up);
+            cur = up;
+        }
+        let Some((vol, edge_ch, edge_prod_idx, edge_cons_idx, chain_len)) = best else {
+            out.push(None);
+            continue;
+        };
+        if taken_edges.contains(&edge_ch) {
+            out.push(None);
+            continue;
+        }
+        // Chain = nodes strictly below the splice edge, down to and
+        // including the crossing producer.
+        let mut chain_nodes: Vec<usize> = chain[..chain_len].to_vec();
+
+        // Pull in Bufferize token loops: the loop node must survive with the
+        // Bufferize, and must be a private single-node loop.
+        let mut i = 0;
+        while i < chain_nodes.len() {
+            let nid = chain_nodes[i];
+            i += 1;
+            let Some(b) = all_nodes[nid].as_any().downcast_ref::<Bufferize>() else { continue };
+            for &tok_out in &b.token_outputs {
+                for &ln in ch_cons.get(&tok_out).into_iter().flatten() {
+                    if chain_nodes.contains(&ln) { continue; }
+                    // Loop node must feed only this Bufferize.
+                    let ok = all_nodes[ln].get_outputs().iter().all(|o| {
+                        ch_cons.get(o).map_or(true, |cs| cs.iter().all(|&x| x == nid))
+                    });
+                    if !ok { out.push(None); continue 'per_crossing; }
+                    chain_nodes.push(ln);
+                }
+            }
+        }
+
+        // No chain node may feed anything outside the chain, except the
+        // crossing producer feeding the crossing edge itself; and the
+        // crossing edge must have the crossing consumer as its only reader.
+        let chain_set: std::collections::HashSet<usize> = chain_nodes.iter().copied().collect();
+        for &nid in &chain_nodes {
+            for o in all_nodes[nid].get_outputs() {
+                for &consumer in ch_cons.get(&o).into_iter().flatten() {
+                    if chain_set.contains(&consumer) { continue; }
+                    let is_crossing_edge = nid == c.prod_idx && o == c.ch && consumer == c.cons_idx;
+                    if !is_crossing_edge { out.push(None); continue 'per_crossing; }
+                }
+            }
+        }
+
+        // Every chain node must live in the producer's context, and we need
+        // its packed group for the reservation.
+        let mut chain_groups: Vec<usize> = Vec::new();
+        for &nid in &chain_nodes {
+            let Some(&g) = node_to_group.get(&nid) else { out.push(None); continue 'per_crossing };
+            if group_ctxs[g] != c.prod_ctx { out.push(None); continue 'per_crossing; }
+            if !chain_groups.contains(&g) { chain_groups.push(g); }
+        }
+
+        taken_edges.insert(edge_ch);
+        out.push(Some(UpstreamSplice {
+            edge_cons_idx, edge_ch, edge_prod_idx, chain_groups, volume: vol,
+        }));
+    }
+    out
+}
+
 /// [T1] On-chip tile capacity of ONE PMU: `SETS_C(128) * FRPS_C(8)` in
 /// `elasticy/src/Parameters.bsv`. A spliced boundary PMU is a rank-15
 /// release-on-end-token barrier, so it must hold its producer's ENTIRE stream in
@@ -422,18 +600,26 @@ fn splice_boundary_pmu(
     safe_packed: &mut PackedGroups,
     group_ctxs: &mut Vec<usize>,
     crossing: &ContextCrossing,
+    upstream: Option<&UpstreamSplice>,
 ) -> usize {
     use crate::hwsim::graph::nodes::{next_id, Bufferize};
     use crate::hwsim::graph::tile::SymTileDim;
 
-    let tile_size = all_nodes[crossing.prod_idx].get_tile_size()
-        .or_else(|| all_nodes[crossing.cons_idx].get_tile_size())
+    // [T5] With an upstream plan, the barrier gates the small pre-expansion
+    // edge rather than the expanded crossing edge -- see [`UpstreamSplice`].
+    let (gated_ch, gated_prod_idx, gated_cons_idx) = match upstream {
+        Some(us) => (us.edge_ch, us.edge_prod_idx, us.edge_cons_idx),
+        None => (crossing.ch, crossing.prod_idx, crossing.cons_idx),
+    };
+
+    let tile_size = all_nodes[gated_prod_idx].get_tile_size()
+        .or_else(|| all_nodes[gated_cons_idx].get_tile_size())
         .unwrap_or([SymTileDim::Static(16), SymTileDim::Static(16)]);
 
     let data_out = ChannelID::new();
     let tok_loop = ChannelID::new();
     let mut buf = Bufferize::new_inlined_streamify_with_tile_size(
-        vec![crossing.ch],
+        vec![gated_ch],
         vec![tok_loop],
         vec![tok_loop],
         vec![data_out],
@@ -445,9 +631,9 @@ fn splice_boundary_pmu(
         tile_size,
     );
     buf.meta.context = Some(crossing.prod_ctx);
-    buf.meta.out_shape = all_nodes[crossing.prod_idx].get_meta().out_shape.clone();
+    buf.meta.out_shape = all_nodes[gated_prod_idx].get_meta().out_shape.clone();
 
-    all_nodes[crossing.cons_idx].rewrite_source(crossing.ch, vec![data_out]);
+    all_nodes[gated_cons_idx].rewrite_source(gated_ch, vec![data_out]);
 
     let new_idx = all_nodes.len();
     all_nodes.push(Box::new(buf));
@@ -807,6 +993,7 @@ fn close_window(
     phase_idx: usize,
     outgoing: &[Vec<usize>],
     crossings: &[ContextCrossing],
+    upstream_splices: &[Option<UpstreamSplice>],
     bundle_of_ctx: &HashMap<usize, usize>,
     tile_type_of: &[TileType],
     live: &mut Vec<LiveEntry>,
@@ -826,6 +1013,25 @@ fn close_window(
                     let gid = *next_new_gid;
                     *next_new_gid += 1;
                     splice_order.push(ci);
+                    // [T5] An upstream splice leaves the re-expansion chain
+                    // between the barrier and the boundary in the producer's
+                    // phase; those groups must survive into the consumer's
+                    // phase so the expansion can replay after
+                    // reconfiguration. Reserve each exactly like a
+                    // ForwardBuffered producer's tile.
+                    if let Some(us) = upstream_splices.get(ci).and_then(|o| o.as_ref()) {
+                        for &g in &us.chain_groups {
+                            let already = live.iter()
+                                .any(|e| e.gid == g && e.until_bundle >= cons_bundle);
+                            if !already {
+                                live.push(LiveEntry {
+                                    gid: g, tile_type: tile_type_of[g],
+                                    anneal_phase: phase_idx, until_bundle: cons_bundle,
+                                    covered_by_native_once_resolved: false,
+                                });
+                            }
+                        }
+                    }
                     (gid, TileType::PMU, false)
                 }
                 CrossingKind::ForwardBuffered => (c.prod_group, tile_type_of[c.prod_group], false),
@@ -867,6 +1073,7 @@ fn close_window(
 fn plan_phases(
     bundles: &[PhaseSpec],
     crossings: &[ContextCrossing],
+    upstream_splices: &[Option<UpstreamSplice>],
     native_demand: &[HashMap<TileType, usize>],
     tile_type_of: &[TileType],
     fabric_capacity: &HashMap<TileType, usize>,
@@ -906,8 +1113,8 @@ fn plan_phases(
 
         let phase_idx = final_phases.len();
         close_window(
-            s, window_end, phase_idx, &outgoing, crossings, &bundle_of_ctx, tile_type_of,
-            &mut live, &mut reservations, &mut splice_order, &mut next_new_gid,
+            s, window_end, phase_idx, &outgoing, crossings, upstream_splices, &bundle_of_ctx,
+            tile_type_of, &mut live, &mut reservations, &mut splice_order, &mut next_new_gid,
         );
         final_phases.push(merged_phase_spec(s, window_end, bundles));
         s = window_end;
@@ -924,8 +1131,8 @@ fn plan_phases(
 
     let phase_idx = final_phases.len();
     close_window(
-        s, window_end, phase_idx, &outgoing, crossings, &bundle_of_ctx, tile_type_of,
-        &mut live, &mut reservations, &mut splice_order, &mut next_new_gid,
+        s, window_end, phase_idx, &outgoing, crossings, upstream_splices, &bundle_of_ctx,
+        tile_type_of, &mut live, &mut reservations, &mut splice_order, &mut next_new_gid,
     );
     final_phases.push(merged_phase_spec(s, window_end, bundles));
 
@@ -947,6 +1154,26 @@ pub fn phase_concat(
     fabric_capacity: &HashMap<TileType, usize>,
 ) -> (Vec<PhaseSpec>, Vec<ReservedGroup>) {
     let crossings = classify_context_crossings(&packed.all_nodes, &packed.safe_packed, &packed.group_ctxs);
+
+    // [T5] Plan barrier relocations BEFORE phase planning: an upstream splice
+    // changes both what the barrier holds (capacity guard below) and which
+    // extra groups must be reserved across the boundary (plan_phases).
+    let upstream_splices = plan_upstream_splices(
+        &packed.all_nodes, &packed.safe_packed, &packed.group_ctxs, &crossings,
+    );
+    for (ci, us) in upstream_splices.iter().enumerate() {
+        let Some(us) = us else { continue };
+        let c = &crossings[ci];
+        let full = crossing_volume_tiles(&packed.all_nodes, c.prod_idx);
+        eprintln!(
+            "[T5 upsplice] ctx{} -> ctx{}: boundary barrier moved above the re-expansion \
+             (node#{} -> node#{}): holds {} tile(s) instead of {:?}; {} chain group(s) reserved through the consumer's phase",
+            c.prod_ctx, c.cons_ctx,
+            packed.all_nodes[us.edge_prod_idx].get_id(),
+            packed.all_nodes[us.edge_cons_idx].get_id(),
+            us.volume, full, us.chain_groups.len(),
+        );
+    }
 
     let (extracted_groups, _) = placer::extract_problem(&packed.all_nodes, &packed.safe_packed);
     let tile_type_of: Vec<TileType> = extracted_groups.iter().map(|g| g.tile_type).collect();
@@ -974,7 +1201,7 @@ pub fn phase_concat(
     }).collect();
 
     let (final_phases, reservations, splice_order) =
-        match plan_phases(bundles, &crossings, &native_demand, &tile_type_of, fabric_capacity) {
+        match plan_phases(bundles, &crossings, &upstream_splices, &native_demand, &tile_type_of, fabric_capacity) {
             Ok(v) => v,
             Err(msg) => {
                 eprintln!("{msg}. This phase cannot be placed regardless of annealing.");
@@ -1106,7 +1333,13 @@ pub fn phase_concat(
     let cap = pmu_on_chip_entries();
     let mut over: Vec<(usize, usize)> = Vec::new();
     for &ci in &splice_order {
-        if let Some(v) = crossing_volume_tiles(&packed.all_nodes, crossings[ci].prod_idx) {
+        // [T5] What the barrier actually holds: the pre-expansion volume when
+        // an upstream splice was planned, the crossing volume otherwise.
+        let v = match upstream_splices.get(ci).and_then(|o| o.as_ref()) {
+            Some(us) => Some(us.volume),
+            None => crossing_volume_tiles(&packed.all_nodes, crossings[ci].prod_idx),
+        };
+        if let Some(v) = v {
             if v >= cap { over.push((ci, v)); }
         }
     }
@@ -1195,7 +1428,10 @@ pub fn phase_concat(
     }
 
     for &ci in &splice_order {
-        splice_boundary_pmu(&mut packed.all_nodes, &mut packed.safe_packed, &mut packed.group_ctxs, &crossings[ci]);
+        splice_boundary_pmu(
+            &mut packed.all_nodes, &mut packed.safe_packed, &mut packed.group_ctxs,
+            &crossings[ci], upstream_splices.get(ci).and_then(|o| o.as_ref()),
+        );
     }
 
     // [T1] A spliced boundary PMU is a release-on-end-token barrier: it emits
@@ -1870,7 +2106,7 @@ mod tests {
         let capacity = cap(&[(TileType::CU, 2)]);
 
         let (phases, reservations, splice_order) =
-            plan_phases(&bundles, &[], &native_demand, &[], &capacity).unwrap();
+            plan_phases(&bundles, &[], &[], &native_demand, &[], &capacity).unwrap();
 
         assert_eq!(phases.len(), 1, "both bundles fit in one phase together");
         assert!(reservations.is_empty());
@@ -1883,7 +2119,7 @@ mod tests {
         let native_demand = vec![demand(&[(TileType::CU, 2)])];
         let capacity = cap(&[(TileType::CU, 1)]);
 
-        let result = plan_phases(&bundles, &[], &native_demand, &[], &capacity);
+        let result = plan_phases(&bundles, &[], &[], &native_demand, &[], &capacity);
         assert!(result.is_err(), "a single bundle that can't fit must fail here, in phase 2");
     }
 
@@ -1910,7 +2146,7 @@ mod tests {
         let capacity = cap(&[(TileType::CU, 1), (TileType::PMU, 1)]);
 
         let (phases, reservations, splice_order) =
-            plan_phases(&bundles, &crossings, &native_demand, &tile_type_of, &capacity).unwrap();
+            plan_phases(&bundles, &crossings, &vec![None; crossings.len()], &native_demand, &tile_type_of, &capacity).unwrap();
 
         assert_eq!(phases.len(), 3);
         assert!(splice_order.is_empty(), "forward-buffered crossing needs no new PMU");
@@ -1935,7 +2171,7 @@ mod tests {
         let capacity = cap(&[(TileType::CU, 1), (TileType::PMU, 1)]);
 
         let (phases, reservations, splice_order) =
-            plan_phases(&bundles, &crossings, &native_demand, &tile_type_of, &capacity).unwrap();
+            plan_phases(&bundles, &crossings, &vec![None; crossings.len()], &native_demand, &tile_type_of, &capacity).unwrap();
 
         assert_eq!(phases.len(), 2);
         assert_eq!(splice_order, vec![0]);
@@ -1977,7 +2213,7 @@ mod tests {
         let capacity = cap(&[(TileType::CU, 1), (TileType::PMU, 1)]);
 
         let (phases, reservations, splice_order) =
-            plan_phases(&bundles, &crossings, &native_demand, &tile_type_of, &capacity).unwrap();
+            plan_phases(&bundles, &crossings, &vec![None; crossings.len()], &native_demand, &tile_type_of, &capacity).unwrap();
 
         assert_eq!(phases.len(), 2);
         assert!(splice_order.is_empty());
@@ -1987,6 +2223,201 @@ mod tests {
         assert_eq!(r.tile_type, TileType::PMU);
         assert_eq!(r.anneal_phase, 0, "annealed early, at the producer's phase");
         assert_eq!(r.hold_through_phase, 1, "held through its own native phase");
+    }
+
+    /// Replicate `bin/pnr.rs`'s pipeline from a `.pb` up to (but not
+    /// including) `phase_concat`: load, pre-passes, downtile, tree passes,
+    /// pack, and bundle derivation. No annealing, no Symbolica, no codegen.
+    fn load_packed_from_pb(pb: &str) -> (Vec<PhaseSpec>, PackedPhaseGraph) {
+        use crate::hwsim::passes::push_transpose::PushTranspose;
+        use crate::hwsim::passes::{
+            binarymap_to_append::BinaryMapToAppendPass,
+            broadcast_to_tree::BroadcastToTreePass,
+            contract_kv_cache::{ContractKvReads, ContractKvWrites},
+            downtiler::Downtiler,
+            eager_merge_to_tree::EagerMergeToTreePass,
+            exp_silu_pass::SiluToExpPass,
+            exp_taylor_pass::ExpToTaylorPass,
+            expand_systolic_array::ExpandSystolicArrayPass,
+            packed_packing::run_packing,
+            partition_to_tree::PartitionToTreePass,
+            reassemble_to_tree::ReassembleToTreePass,
+        };
+        use crate::simple_step_perf_parser::{
+            load_graph_before_downtile_with_groups_and_options, GraphLoadOptions,
+        };
+
+        let (mut nodes, op_groups) =
+            load_graph_before_downtile_with_groups_and_options(pb, GraphLoadOptions::default());
+        apply_protobuf_colors(&mut nodes, &op_groups);
+
+        nodes = ContractKvReads::run(nodes);
+        nodes = ContractKvWrites::run(nodes);
+        nodes = BinaryMapToAppendPass::run(nodes);
+        nodes = PushTranspose::push_transpose(nodes);
+
+        // One placeholder phase per distinct group_id (pnr.rs's
+        // group_id_placeholder_phases).
+        let mut group_ids: Vec<u32> = nodes.iter()
+            .filter_map(|n| n.get_meta().context).map(|c| c as u32).collect();
+        group_ids.sort_unstable();
+        group_ids.dedup();
+        let placeholder: Vec<PhaseSpec> = group_ids.into_iter()
+            .map(|g| PhaseSpec { name: format!("color_{g}"), group_ids: vec![g] })
+            .collect();
+        push_straddling_broadcast_to_consumer(&mut nodes, &placeholder);
+
+        nodes = Downtiler::downtile_heterogeneous(nodes, 16);
+        nodes = SiluToExpPass::run(nodes);
+        nodes = ExpToTaylorPass::run(nodes);
+        nodes = PartitionToTreePass::run(nodes, 3);
+        nodes = ReassembleToTreePass::run(nodes, 3);
+        nodes = EagerMergeToTreePass::run(nodes, 2);
+        nodes = BroadcastToTreePass::run(nodes, 3);
+        propagate_contexts(&mut nodes);
+        let graph = ExpandSystolicArrayPass::run(nodes);
+
+        let (all_nodes, safe_packed) = run_packing(graph);
+        let group_ctxs = compute_group_ctxs(&all_nodes, &safe_packed);
+        let packed = PackedPhaseGraph { all_nodes, safe_packed, group_ctxs };
+        derive_phases_from_color_dag(packed)
+    }
+
+    const FA_PB: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/examples/fa_decode/dynamic_combined_elasticy_fa.pb"
+    );
+
+    /// Exploratory dump: every context crossing of the FA decode layer, with
+    /// its classification, the volume a boundary barrier there would hold,
+    /// and the upstream chain (kind + out_shape) so the re-expansion is
+    /// visible. Run alone with `--nocapture`.
+    ///
+    /// Ignored by default: each test thread that loads a graph starts its own
+    /// Symbolica session, and unlicensed Symbolica allows ONE instance on the
+    /// whole machine -- a second graph-loading test in the same run dies with
+    /// SIGABRT ("Cannot start new unlicensed Symbolica instance").
+    #[test]
+    #[ignore = "run alone: machine-wide Symbolica single-instance limit"]
+    fn fa_decode_dump_boundary_crossings() {
+        if !std::path::Path::new(FA_PB).exists() {
+            eprintln!("fixture {FA_PB} missing; skipping");
+            return;
+        }
+        let (_bundles, packed) = load_packed_from_pb(FA_PB);
+        let crossings =
+            classify_context_crossings(&packed.all_nodes, &packed.safe_packed, &packed.group_ctxs);
+
+        let mut ch_prod: HashMap<ChannelID, usize> = HashMap::new();
+        for (i, n) in packed.all_nodes.iter().enumerate() {
+            for o in n.get_outputs() { ch_prod.insert(o, i); }
+        }
+        let kind_of = |n: &Box<dyn Node>| -> String {
+            let dbg = format!("{:?}", n);
+            dbg.split([' ', '{']).next().unwrap_or("?").to_string()
+        };
+        let shape_of = |n: &Box<dyn Node>| -> String {
+            n.get_meta().out_shape.as_ref()
+                .map(|d| d.iter().map(|x| x.to_string()).collect::<Vec<_>>().join("x"))
+                .unwrap_or_else(|| "-".into())
+        };
+
+        eprintln!("=== {} context crossings ===", crossings.len());
+        for (ci, c) in crossings.iter().enumerate() {
+            let vol = crossing_volume_tiles(&packed.all_nodes, c.prod_idx);
+            eprintln!(
+                "[{ci}] {:?} ctx{}->ctx{} prod={}#{}[{}] -> cons={}#{}[{}] volume={:?}",
+                c.kind, c.prod_ctx, c.cons_ctx,
+                kind_of(&packed.all_nodes[c.prod_idx]), packed.all_nodes[c.prod_idx].get_id(),
+                shape_of(&packed.all_nodes[c.prod_idx]),
+                kind_of(&packed.all_nodes[c.cons_idx]), packed.all_nodes[c.cons_idx].get_id(),
+                shape_of(&packed.all_nodes[c.cons_idx]),
+                vol,
+            );
+            if c.kind == CrossingKind::NeedsPmu {
+                // Upstream chain along first inputs, with shapes.
+                let mut cur = c.prod_idx;
+                let mut chain: Vec<String> = Vec::new();
+                for _ in 0..12 {
+                    let n = &packed.all_nodes[cur];
+                    chain.push(format!("{}#{}[{}]", kind_of(n), n.get_id(), shape_of(n)));
+                    let ins = n.get_inputs();
+                    let Some(&up) = ins.first().and_then(|ch| ch_prod.get(ch)) else { break };
+                    cur = up;
+                }
+                eprintln!("      upstream: {}", chain.join(" <- "));
+            }
+        }
+    }
+
+    /// [T5] Regression: on the FA decode layer, synthesized phase-boundary
+    /// barriers must be placed UPSTREAM of the `num_heads` re-expansion, so
+    /// each holds the pre-expansion stream (32 tiles here; `batch·2`) instead
+    /// of the expanded one (256 here; 1024 at hidden 512 -- exactly one PMU's
+    /// on-chip capacity, the measured wedge in the 2026-08-26 handoff §3).
+    ///
+    /// Also checks the kill switch (`HWSIM_NO_UPSTREAM_BARRIER_SPLICE`)
+    /// restores the old placement, proving this test discriminates.
+    #[test]
+    fn fa_decode_boundary_barriers_hold_pre_expansion_volume() {
+        use crate::hwsim::graph::nodes::Bufferize;
+        if !std::path::Path::new(FA_PB).exists() {
+            eprintln!("fixture {FA_PB} missing; skipping");
+            return;
+        }
+        let fabric_capacity = placer::default_fabric().type_counts();
+
+        let added_barrier_volumes = |disable_upstream: bool| -> Vec<Option<usize>> {
+            if disable_upstream {
+                std::env::set_var("HWSIM_NO_UPSTREAM_BARRIER_SPLICE", "1");
+            } else {
+                std::env::remove_var("HWSIM_NO_UPSTREAM_BARRIER_SPLICE");
+            }
+            let (bundles, mut packed) = load_packed_from_pb(FA_PB);
+            let n_before = packed.all_nodes.len();
+            let _ = phase_concat(&mut packed, &bundles, &fabric_capacity);
+            std::env::remove_var("HWSIM_NO_UPSTREAM_BARRIER_SPLICE");
+            // Held volume, measured exactly as the capacity guard measures
+            // it: walk upstream from the barrier's data-input producer to
+            // the nearest static shape.
+            let mut ch_prod: HashMap<ChannelID, usize> = HashMap::new();
+            for (i, n) in packed.all_nodes.iter().enumerate() {
+                for o in n.get_outputs() { ch_prod.insert(o, i); }
+            }
+            (n_before..packed.all_nodes.len())
+                .filter(|&i| {
+                    packed.all_nodes[i].as_any().downcast_ref::<Bufferize>()
+                        .map(|b| b.rank == 15).unwrap_or(false)
+                })
+                .map(|i| {
+                    let b = packed.all_nodes[i].as_any().downcast_ref::<Bufferize>().unwrap();
+                    let feeder = ch_prod.get(&b.data_inputs[0]).copied()
+                        .expect("barrier's data input must have a producer");
+                    crossing_volume_tiles(&packed.all_nodes, feeder)
+                })
+                .collect()
+        };
+
+        let old = added_barrier_volumes(true);
+        assert!(!old.is_empty(), "baseline must synthesize boundary barriers");
+        let old_max = old.iter().flatten().copied().max().unwrap_or(0);
+        assert!(
+            old_max >= 256,
+            "kill switch must reproduce the old downstream placement (max volume {old_max}, expected >= 256) -- \
+             if this fails the fixture changed and the test needs re-derivation"
+        );
+
+        let new = added_barrier_volumes(false);
+        assert!(!new.is_empty(), "fix must still synthesize boundary barriers");
+        for (i, v) in new.iter().enumerate() {
+            let v = v.expect("every synthesized barrier must have a static volume on this fixture");
+            assert!(
+                v <= 32,
+                "barrier {i} holds {v} tiles; every boundary barrier on this fixture must hold \
+                 the pre-expansion volume (<= 32). At hidden 512 the downstream placement is \
+                 1024 tiles against a 1024-entry PMU: guaranteed deadlock."
+            );
+        }
     }
 
     #[test]
@@ -2012,7 +2443,7 @@ mod tests {
         let capacity = cap(&[(TileType::CU, 1), (TileType::PMU, 1)]);
 
         let (phases, reservations, splice_order) =
-            plan_phases(&bundles, &crossings, &native_demand, &tile_type_of, &capacity).unwrap();
+            plan_phases(&bundles, &crossings, &vec![None; crossings.len()], &native_demand, &tile_type_of, &capacity).unwrap();
 
         assert_eq!(phases.len(), 1, "both bundles fit together, so the crossing never leaves the window");
         assert!(reservations.is_empty(), "resolved intra-phase: no reservation needed at all");
