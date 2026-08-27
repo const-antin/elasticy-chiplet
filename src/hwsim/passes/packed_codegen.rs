@@ -351,8 +351,15 @@ fn emit_io_union(c: &IOCfg) -> (String, bool) {
         IOCfg::SG{output_idx,tensor_shape, file_path_id} =>
             format!("tagged Valid (tagged Tag_SelectGen SelectGenCfg {{ output_idx: {}, tensor_shape: {}, file_path_id: {} }})",
                 bsv_i32(*output_idx), bsv_vec_i32(&tensor_shape), bsv_i32(*file_path_id)),
+        // Tag_MetaDataGen, NOT Tag_SelectGen: this arm was a verbatim copy of the
+        // IOCfg::SG arm above, so every MetaDataGen in the graph was configured into
+        // the fabric as a SelectGen. mkSelectGen then parsed metadata files (plain
+        // int32 values) with SelectGenHelper's multi-hot selector reader, emitted
+        // uninitialized 0xaaaaaaaa tiles at ~1 flit/cycle forever, and the layer
+        // never terminated at any workload size or git vintage. MetaDataGenCfg has
+        // the same three fields in the same order, so only the tag changes.
         IOCfg::MetaDataGen{output_idx, tensor_shape, file_path_id} =>
-            format!("tagged Valid (tagged Tag_SelectGen SelectGenCfg {{ output_idx: {}, tensor_shape: {}, file_path_id: {} }})",
+            format!("tagged Valid (tagged Tag_MetaDataGen MetaDataGenCfg {{ output_idx: {}, tensor_shape: {}, file_path_id: {} }})",
                 bsv_i32(*output_idx), bsv_vec_i32(&tensor_shape), bsv_i32(*file_path_id)),
         IOCfg::KVRead{output_idx, idx_in_idx, seq_len_in_idx, tensor_shape, out_shape, stride, transposed: _, file_path_id, trigger_rank, row_offset} =>
             format!("tagged Valid (tagged Tag_KVRead KVReadCfg{{ output_idx: {}, idx_in_idx: {}, seq_len_in_idx: {}, tensor_shape: {}, out_shape: {}, stride: {}, transposed: False, file_path_id: {}, trigger_rank: {}, row_offset: {} }})",
