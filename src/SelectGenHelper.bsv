@@ -36,7 +36,7 @@ module mkSelectGenEncoder (SelectGenEncoder#(t)) provisos (Bits#(t, 128));
   method Action init(UInt#(7) file) if (!inited);
     let f <- $fopen(pathForId(file), "w");
     if (f == InvalidFile) begin
-      `DEBUG_SELECTGENHELPER_DISPLAY(("ERROR: Could not create %0s", file));
+      $display("ERROR: Could not create %0s", file);
       $finish(1);
     end
     $fclose(f);
@@ -47,7 +47,7 @@ module mkSelectGenEncoder (SelectGenEncoder#(t)) provisos (Bits#(t, 128));
   method Action write(UInt#(7) file, UInt#(128) select) if (inited);
     let f <- $fopen(pathForId(file), "w");
     if (f == InvalidFile) begin
-      `DEBUG_SELECTGENHELPER_DISPLAY(("ERROR: Could not open %0s for write", file));
+      $display("ERROR: Could not open %0s for write", file);
       $finish(1);
     end
     $fdisplay(f, "%032h", select);

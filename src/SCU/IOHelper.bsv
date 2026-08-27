@@ -40,7 +40,7 @@ module mkIOEncoder
   method Action init_shape(UInt#(7) shape_file) if (!initS);
     let f <- $fopen(pathForId(shape_file), "w");
     if (f == InvalidFile) begin
-      `DEBUG_IOHELPER_DISPLAY(("ERROR: Could not create %0s", shape_file));
+      $display("ERROR: Could not create %0s", shape_file);
       $finish(1);
     end
     $fclose(f);
@@ -50,7 +50,7 @@ module mkIOEncoder
   method Action init_tiles(UInt#(7) tile_file) if (!initT);
     let f <- $fopen(pathForId(tile_file), "w");
     if (f == InvalidFile) begin
-      `DEBUG_IOHELPER_DISPLAY(("ERROR: Could not create %0s", tile_file));
+      $display("ERROR: Could not create %0s", tile_file);
       $finish(1);
     end
     $fclose(f);
@@ -63,7 +63,7 @@ module mkIOEncoder
     if (initS);
     let f <- $fopen(pathForId(shape_file), "w");
     if (f == InvalidFile) begin
-      `DEBUG_IOHELPER_DISPLAY(("ERROR: Could not open %0s for write", shape_file));
+      $display("ERROR: Could not open %0s for write", shape_file);
       $finish(1);
     end
     $fdisplay(f, "%08x", pack(rank));
@@ -76,7 +76,7 @@ module mkIOEncoder
   method Action writeTile(UInt#(7) tile_file, t tile) if (initT);
     let f <- $fopen(pathForId(tile_file), "a");
     if (f == InvalidFile) begin
-      `DEBUG_IOHELPER_DISPLAY(("ERROR: Could not open %0s for append", tile_file));
+      $display("ERROR: Could not open %0s for append", tile_file);
       $finish(1);
     end
     Bit#(256) b = pack(tile);

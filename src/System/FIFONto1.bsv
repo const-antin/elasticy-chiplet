@@ -45,12 +45,12 @@ module mkCommit_Nto1_CommitToFIFOF (Commit_Nto1_IFC#(n, t)) provisos (Bits#(t, a
         endmethod 
 
         method Action clear();
-            `DEBUG_FIFONTO1_DISPLAY(("FIFONto1: clear not implemented"));
+            $display("FIFONto1: clear not implemented");
             $finish(-1);
         endmethod 
 
         method Action enq(t item);
-            `DEBUG_FIFONTO1_DISPLAY(("FIFONto1: enq not implemented"));
+            $display("FIFONto1: enq not implemented");
             $finish(-1);
         endmethod 
 
@@ -73,12 +73,12 @@ module mkCommit_Nto1_CommitToFIFOF (Commit_Nto1_IFC#(n, t)) provisos (Bits#(t, a
         endmethod 
 
         method Action clear();
-            `DEBUG_FIFONTO1_DISPLAY(("FIFONto1: clear not implemented"));
+            $display("FIFONto1: clear not implemented");
             $finish(-1);
         endmethod 
 
         method Action enq(Tuple2#(UInt#(TLog#(n)), t) item);
-            `DEBUG_FIFONTO1_DISPLAY(("FIFONto1: enq not implemented"));
+            $display("FIFONto1: enq not implemented");
             $finish(-1);
         endmethod 
 
@@ -131,12 +131,12 @@ module mkFIFO_Nto1 (FIFO_Nto1_IFC#(n, t)) provisos (Bits#(t, a__), FShow#(t));
         endmethod 
 
         method Action clear();
-            `DEBUG_FIFONTO1_DISPLAY(("FIFO_Nto1: clear not implemented"));
+            $display("FIFO_Nto1: clear not implemented");
             $finish(-1);
         endmethod 
 
         method Action enq(t item);
-            `DEBUG_FIFONTO1_DISPLAY(("FIFONto1: enq not implemented"));
+            $display("FIFONto1: enq not implemented");
             $finish(-1);
         endmethod 
 
@@ -159,12 +159,12 @@ module mkFIFO_Nto1 (FIFO_Nto1_IFC#(n, t)) provisos (Bits#(t, a__), FShow#(t));
         endmethod 
 
         method Action clear();
-            `DEBUG_FIFONTO1_DISPLAY(("FIFONto1: clear not implemented"));
+            $display("FIFONto1: clear not implemented");
             $finish(-1);
         endmethod 
 
         method Action enq(Tuple2#(UInt#(TLog#(n)), t) item);
-            `DEBUG_FIFONTO1_DISPLAY(("FIFONto1: enq not implemented"));
+            $display("FIFONto1: enq not implemented");
             $finish(-1);
         endmethod 
 

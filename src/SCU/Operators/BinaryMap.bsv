@@ -55,9 +55,9 @@ module mkBinaryMap#(
 
             if (!tokens_from_input_1 && !skip_stop_token_check) begin
                 if (st1 != st2) begin
-                    `DEBUG_BINARYMAP_DISPLAY(("ERROR: BinaryMap received inputs with different stop tokens"));
-                    `DEBUG_BINARYMAP_DISPLAY(("Input 1: ", fshow(input_messages[0])));
-                    `DEBUG_BINARYMAP_DISPLAY(("Input 2: ", fshow(input_messages[1])));
+                    $display("ERROR: BinaryMap received inputs with different stop tokens");
+                    $display("Input 1: ", fshow(input_messages[0]));
+                    $display("Input 2: ", fshow(input_messages[1]));
                     $fatal(-1);
                 end
             end

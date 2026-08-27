@@ -18,7 +18,7 @@ import PathForId::*;
 
 // Debug flag(s) for this file, declared locally so flipping one rebuilds
 // only this module and its importers. See CHECKLIST [T12].
-`define DEBUG_RECONFIGURABLEIOUNIT 1
+`define DEBUG_RECONFIGURABLEIOUNIT 0
 `include "DebugCommon.bsv"
 `define DEBUG_RECONFIGURABLEIOUNIT_DISPLAY(args) (`DEBUG_RECONFIGURABLEIOUNIT != 0 ? $display args : noAction)
 

@@ -148,7 +148,7 @@ module mkTiledReshape#(
                 end 
             end 
         end else begin
-            `DEBUG_TILEDRESHAPE_DISPLAY(("FATAL: Reshape: Invalid case"));
+            $display("FATAL: Reshape: Invalid case");
             $finish(-1);
         end
     endrule
