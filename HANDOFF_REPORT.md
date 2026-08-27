@@ -720,3 +720,73 @@ hiding the terminal line. `ctx=Some(N)` in `HWSIM_SID_MAP` output is the
 config, confirmed independently by `a202dd1`'s own commit message. And dfsim
 drains this graph with **0** errors, so the graph is sound; divergences are
 fabric-side.
+
+## §G. CORRECTIONS to §D — most of it was measured on fabricated input data
+
+My harness was feeding the fabric invented reader data. The chain, all of it
+silent:
+
+1. I ran only `run_flow.py -p`, skipping the stages that build reader data.
+2. My scripts covered the resulting gaps with `cp 90.hex $id.hex`, fabricating
+   **18** copies of a 260-byte file. `MetaDataGen`/`SelectGen` read those, and
+   they set dynamic loop bounds.
+3. `-x` needs the plan written by **`-d`**. Without it `stage_hex` prints one
+   stderr line and **returns `True`**, so the flow reports "All stages completed
+   successfully" having generated nothing.
+4. `-c` does not clean `example/out/<prog>/`, so `.npy` from a previous config
+   survive; `-x` then dies with e.g. `op id=70: need 32 stream tiles but npy has
+   only 16 elements`.
+5. `-x` writes into `example/out/<prog>/step/`, but Bluesim reads `<id>.hex`
+   from `elasticy/`. Generated files still need staging.
+
+**Correct recipe:** `rm -rf example/out/<prog>` then
+`run_flow.py <prog> -c -d -x -p`, then copy `example/out/<prog>/step/*.hex` into
+`elasticy/`, then encode + run. Verify by *counting* missing sidecars against
+`file_path_id`s in `PackedConfigs.bsv` — never substitute a file.
+
+For `dynamic_combined_elasticy` that yields 10 genuine sidecars from real `.npy`;
+ids **105/121** (`Tag_KVRead`) and **165** (`Tag_AW_Linear`) are deliberately not
+in the plan (the KV cache is not a saved tensor; a writer's file is an output),
+so zero-init is appropriate and should be labelled as such.
+
+**Therefore WITHDRAWN:** "the true a202dd1 baseline fails", the compiler-vs-fabric
+split built on it, the knob-sweep verdicts, and the workload ladder. All were run
+with fabricated sidecars.
+
+**Also withdrawn:** "fabricated data caused the infinite MetaDataGen emission."
+Normalized by run length the rate is unchanged — 115,931/120,501 = 0.96
+flits/cycle fabricated vs 156,523/160,855 = 0.97 with real data. My "52 flits"
+comparison was invalid: that run died at CC 4088, so the absolute count was small
+for an unrelated reason. Bad input data was a real defect, but not the cause of
+non-termination.
+
+## §H. The likely root cause of non-termination — MetaDataGen stub reopen loop
+
+`ReconfigurableIOUnit.bsv`, section literally titled "MetaDataGen child (stub)":
+
+```bsv
+rule kick_open       (!opened && ...)                 : r.open(...); opened <= True
+rule stream          (opened && nextIdx < 64 && ...)  : emit; nextIdx+1
+rule close_when_done (opened && nextIdx == 64 && ...) : r.close(); opened <= False
+```
+
+`close_when_done` clears `opened` at `nextIdx == 64`; `kick_open` fires on
+`!opened` and **deliberately does not reset `nextIdx`** ("Don't reset nextIdx
+here — it should be set by set_new_config"). Nothing prevents the reopen, so once
+a stream completes the unit oscillates open/closed indefinitely (one toggle per
+cycle, gated only by `r.open`'s `if (!loading && !isOpen)`), never reaching a
+stable done state. Consistent with `sched_io.is_finished: 0` and with IO sources
+showing data flits but no EndToken.
+
+`git cat-file` confirms this code is **identical at 1d85345 (a202dd1's own
+fabric), 635a59a, 53efc00 and HEAD** — it predates every commit examined, which
+fits "no vintage completes on this machine".
+
+**Not yet proven:** that the ~1 flit/cycle from `IO sid=7` comes from this loop.
+`stream` cannot fire once `nextIdx == 64`, so the oscillation should be silent;
+something else is still moving flits. Verify before fixing.
+
+**Suggested fix to evaluate:** latch a per-configuration `done` bit that gates
+`kick_open`, so the unit opens once per `set_new_config` rather than once per
+`!opened`. Do not simply reset `nextIdx` in `kick_open` — that would restart the
+stream and re-emit all 64 entries.
