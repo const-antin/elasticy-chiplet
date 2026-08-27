@@ -605,3 +605,118 @@ real layer has `L≈11`, so `U(1)≈9%` and saturation needs `S≥11`.
    single tile op rather than as separate contexts.
 5. Given the ALU is a stub, what is the **minimum** work to make dfsim a trusted
    layer-scale oracle (real weights, PyTorch comparison)?
+
+---
+
+# Session 2026-08-26/27 — the measurement was broken; two real fixes
+
+## §A. The finding that invalidates prior sessions' numbers
+
+Every `$finish`/`$fatal` in the fabric had its only diagnostic behind a
+`DEBUG_<FILE>_DISPLAY` macro. Since elasticy `635a59a` ("Honor DebugFlags
+values") those macros test `!= 0` rather than `` `ifdef `` definedness, so a flag
+left at 0 — the default for all of them — makes the assertion **silent**: no
+stdout, no stderr, exit status **0**, log stops mid-flit.
+
+That is indistinguishable from a deadlock, from a slow run, and from a run still
+in progress. A 43-commit bisect was run against "does the log contain
+`Test complete`" — a predicate with no information in it. That is why it came
+out one-sided and why candidate commits kept being exonerated and resurfacing.
+
+**Fixed: elasticy `b0ab1d1`** — messages adjacent to a `$finish`/`$fatal` are now
+unconditional `$display`; the seven flags flipped for diagnosis are back to 0.
+Verified in a clean build (0 errors) that the assertion still prints. Four sites
+still have *no* message at all and need one written: `SelectGenHelper.bsv:135`,
+`MetaDataGenHelper.bsv:135`, `ReconfigurableIOUnit.bsv:1648` and `:2105`.
+
+**Cheap check before trusting any Bluesim number:** `sim run` then
+`sim step 200`. If the step *errors*, the model was terminated by an assertion,
+not wedged. `-m <cycles>` does not help — the model self-terminates. Note also
+that `rule count_cycles` is unguarded, so genuine quiescence is impossible: a sim
+that stops has called `$finish`.
+
+## §B. Real compiler bug found and fixed
+
+`normalize_ar_linear_shapes` prepends a leading singleton axis to a linear
+reader's shapes **only if** the last tiled extent is > 1.
+`packed_codegen::cut_leading_one` exists to undo exactly that prepend for
+`out_shape` — but fired **unconditionally**, destroying a genuine axis whenever
+the prepend was skipped.
+
+The decode layer's two weight readers (`AddressReader#75/#78`) have tiled shape
+`[1,1,1,1,1]` — every extent 1, so nothing anchors the rank. The fabric received
+a 4-axis walk for a 5-axis tensor; `mkAR_Linear`'s `stopOf()` derives `st` from
+the count of active axes, so it emitted `st=4` where dfsim emits `st=5`, and
+`Map#76` (the Mul pairing that weight with an `st=5` activation) hit
+`BinaryMap.bsv`'s `st1 != st2` `$fatal(-1)`.
+
+**Fixed: hwsim `b3ac900`.** Verified surgical: the two all-ones readers go from
+`out_shape` nonzero 4 → 5; the other five readers stay at 4. Effect: `$fatal`
+gone, default FA config advances CC 2029 → 4558, streams ending 53 → **94 of
+126**. `KVRead` also calls the unconditional `cut_leading_one` and is *not*
+normalized, so it may carry the same latent bug — left alone as out of scope.
+
+## §C. The reframe: this is not FlashAttention-specific
+
+The **naive** decode layer also fails: CC 229,328, perfectly flat log rate
+(~780k lines per 40k cycles in every bucket = looping, not draining), zero
+assertions — against a reference of `Test complete at cycle 40,663`. Its program
+file is **byte-identical** to `a202dd1`.
+
+So "FA regressed, naive is the healthy control" was wrong. 40,663 and 156,111
+were both inherited from `a202dd1`'s commit message and never reproduced on this
+stack.
+
+## §D. Where the regression is
+
+| test | result |
+|---|---|
+| current compiler + current fabric | naive fails (flat loop past 80k) |
+| **a202dd1 compiler** (hwsim 0b7ad4a + step_tl fb77fb8) + current fabric | naive **still fails**, CC 80,132 |
+| a202dd1 fabric (elasticy 1d85345) + current compiler | **running** — the positive control |
+
+The compiler diff is exonerated by row 2. That points at **elasticy's 12 commits
+since `1d85345`** — and my earlier audit calling them "debug/test only" is
+therefore wrong. `53efc00` is the standout: 748 BSV lines, only 426 of them
+debug/comment, and its own subject admits *"+ fix FlatMapCounter decode and
+metaunit wiring"* — it adds a member to the `ReconfigurableMetaUnitConfig`
+tagged union and wires `counter.recv.datain()` into `demuxed_inputs[0]` plus
+`counter.recv.accept` into the `deq_from[0]` chain, i.e. the **shared** metaunit
+input path used by every unit in both programs. Its message also describes our
+exact symptom: *"deadlocked the decode layer ~4000 cycles in, with no error
+anywhere."*
+
+If the positive control passes near 40,663, bisect those 12 commits (~4 builds,
+~35 min each). If it fails, the baseline is not reproducible here and 40,663 was
+never real on this machine.
+
+## §E. Ruled out this session, with evidence
+
+- **PMU / barrier capacity** — every stalled PMU reports `no_space=0`,
+  `sets_free=126`, `oc_free=512`, `vp_free=638`. The "barrier volume vs 1024
+  entries" theory is not the current blocker.
+- **Opcode coverage** — all six opcodes used (`SIN/ADD/MUL/SUB/MAX/DIV_BF16`)
+  exist in the fabric enum, and `UnaryMap` has `default: return x`, so an
+  unknown opcode cannot hang.
+- **The upstream barrier splice** (hwsim `39afc0b`, mine) — naive fails
+  identically with it on (CC 80,205) and off (CC 80,478).
+- **The RMSNorm fast-path buffer** — `ELASTICY_NO_NORM_BUFFER=1` changes the hex
+  and the fatal still fires.
+- **All four knob configs** — `no_upstream_splice`, `no_norm_buffer`,
+  `no_splice_no_norm` each *reintroduce* the BinaryMap fatal (CC 4375–4541), so
+  every knob stays at its default.
+- **"The program is badly sized"** — no: the docstring documents
+  `[query_per_kvhead, head_dim] = [1,16]`, one 16x16 tile, all-ones tiling
+  intended. It is the correctness milestone, not the throughput one.
+  `head_dim=128` folds to 8 contexts; `dynamic_combined_elasticy_fa_wide.py` and
+  `_fa_big.py` already exist and are the configs that can demonstrate
+  interleaving.
+
+## §F. Retracted this session
+
+My watchdog was *not* killing runs (27 s, not 600 s). Stdout buffering was *not*
+hiding the terminal line. `ctx=Some(N)` in `HWSIM_SID_MAP` output is the
+**placement phase**, not scan contexts — `num_contexts: 1` is correct at this
+config, confirmed independently by `a202dd1`'s own commit message. And dfsim
+drains this graph with **0** errors, so the graph is sound; divergences are
+fabric-side.
