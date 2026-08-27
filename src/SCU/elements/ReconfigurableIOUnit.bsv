@@ -2224,6 +2224,16 @@ module mkMetaDataGen#(
 
     Reg#(Vector#(8, UInt#(32))) tensor_shape <- mkReg(replicate(0));
     Reg#(Int#(32))  file_path_id <- mkReg(0);
+    Reg#(Int#(32))  numLines     <- mkConfigReg(0);
+
+    // The element count is the config's tensor_shape, not the table size.
+    // Identical to mkSelectGen's prodActive; this stub had it hardcoded to 64.
+    function UInt#(32) prodActive(Vector#(8, UInt#(32)) ts);
+        UInt#(32) p = 1;
+        for (Integer d=0; d<8; d=d+1)
+            if (ts[d] != 0) p = p * ts[d];
+        return p;
+    endfunction
 
     Wire#(Maybe#(Int#(32))) nextIdxStaged <- mkDWire(tagged Invalid);
     Reg#(Int#(32)) nextIdx <- mkReg(0);
@@ -2242,21 +2252,27 @@ module mkMetaDataGen#(
     endrule
 
     // read once, emit once
-    rule stream (opened && r.ready() && nextIdx < 64 && !reconfiguring && configured == CONFIGURED);
+    rule stream (opened && r.ready() && nextIdx < numLines && !reconfiguring && configured == CONFIGURED);
         let sel128 <- r.read(nextIdx);
         Bit#(256) tile = zeroExtend(pack(sel128));
-        StopToken st = (nextIdx == 63) ? 4 : 3;
+        Int#(32) lastIdx = numLines - 1;
+        // Same levels as mkSelectGen. mkKvCacheRead latches this as `req_st` and
+        // emits `st + req_st + 1`, so one extra level here becomes one extra level
+        // on the KV read's output and trips BinaryMap's st1 != st2 against the
+        // partner operand. This stub emitted 4/3; SelectGen emits 3/2, which is
+        // what the layer drained with while MetaDataGen was mis-tagged as SelectGen.
+        StopToken st = (nextIdx == lastIdx) ? 3 : 2;
         output_message <= tagged Valid ChannelMessage {
             body: tagged Tag_Data tuple3(tagged Tag_Tile tile, st, 0),
             id: id
         };
         nextIdxStaged <= tagged Valid (nextIdx + 1);
-        if (nextIdx == 63) begin
+        if (nextIdx == lastIdx) begin
             rg_pending_end_token <= True;
         end
     endrule
 
-    rule close_when_done (opened && nextIdx == 64 && !reconfiguring && configured == CONFIGURED);
+    rule close_when_done (opened && nextIdx == numLines && !reconfiguring && configured == CONFIGURED);
         r.close();
         opened <= False;
     endrule
@@ -2292,8 +2308,13 @@ module mkMetaDataGen#(
         end
 
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_MetaDataGen .x) begin
+            let n = prodActive(x.tensor_shape);
+            if (n > 64)
+                $fatal(1, "METADATAGEN: tensor_shape needs %0d entries but the table holds 64 (file id=%0d)",
+                       n, x.file_path_id);
             tensor_shape <= x.tensor_shape;
             file_path_id <= x.file_path_id;
+            numLines <= unpack(pack(n));
             nextIdx <= 0;
             rg_pending_end_token <= False;
             configured <= CONFIGURED;
