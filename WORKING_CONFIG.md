@@ -6,22 +6,33 @@
     step_tl   555b483  (#8 of 13)
     fabric    build/bin/mkModernHeteroSystemTest_b_sim  (built 11:14 from the above)
 
-## Results
-    naive  dynamic_combined_elasticy      Test complete at cycle  33,834   (ref 40,663)
-    FA     dynamic_combined_elasticy_fa   Test complete at cycle 136,372   (ref 156,111)
-  naive also completes at step_tl HEAD (all 13) with ELASTICY_NO_NORM_BUFFER=1 -> 34,690
+## Results -- OUT OF THE BOX (no env vars, no retag)
 
-## Recipe (compiler-only; no fabric rebuild needed)
-    export PATH=/Users/nathansobotka/opt/anaconda3/envs/step_tl/bin:$PATH
-    export HWSIM_PLACER_SEED=20260825 LC_ALL=C LANG=C
-    git -C step_tl checkout 555b483
-    python scripts/run_flow.py <prog> -c -p --out-dir <OD>
-    # retag: MetaDataGen -> SelectGen, its 3 file ids -> 1/2/3.hex, ALL other ids -> -1
-    #   (1.hex == 93.hex and 2.hex == 94.hex in VALUE -- verified -- just 128-bit format)
-    cd elasticy && make lightning TOPFILE=<OD>/hwsim/graph/PackedConfigs.bsv \
-                                  TOPMODULE=mkPackedConfigsSmoke
-    # run from a private dir holding 1/2/3.hex + instructions.hex
-    <abs path>/build/bin/mkModernHeteroSystemTest_b_sim > run.log
+    scripts/run_decode_layer.sh dynamic_combined_elasticy       Test complete at  34,731
+    scripts/run_decode_layer.sh dynamic_combined_elasticy_fa    Test complete at 136,224
+
+Real Tag_MetaDataGen reading the flow's own generated 32-bit sidecars. No
+MetaDataGen->SelectGen retag, no ELASTICY_* or HWSIM_* knobs set.
+
+### KNOWN ISSUE: cycle counts are not reproducible to better than ~13%
+
+The same programs, same commits, same pinned HWSIM_PLACER_SEED, produced:
+
+    naive  40,013 (17:08 run)  vs  34,731 (17:26 run)   -13%
+    FA    156,324 (17:08 run)  vs 136,224 (17:50 run)   -13%
+
+The only tree difference was step_tl ecbf257 -> f1a0462, which is provably inert
+here (both configurations end with the norm buffer OFF -- old code with
+ELASTICY_NO_NORM_BUFFER=1 takes the same branch as new code with nothing set).
+So a ~13% swing remains unexplained, and it matches HANDOFF_NEXT.md's note that
+"placement alone moved a config 13% once". Earlier in the same session two
+nominally identical pnr invocations produced different PackedConfigs md5s
+(cfg_fa8 0d78992f vs cfg_wide e710407e, same size).
+
+DO NOT PUBLISH A CYCLE COUNT UNTIL THIS IS RESOLVED. 13% is larger than most
+effects worth measuring. Suspect: HashMap iteration order in pnr (Rust's
+RandomState is per-process, so HWSIM_PLACER_SEED does not constrain it).
+First step: run pnr twice on identical inputs and diff the configs.
 
 ## What was wrong (both regressions are in step_tl)
   naive: #9-11 (6ea44b0/b507f93/e59ea0f) RMSNorm fast-path Bufferize. Reconvergence

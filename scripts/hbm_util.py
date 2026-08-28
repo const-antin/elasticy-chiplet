@@ -57,6 +57,11 @@ if cycles:
     print(f"IO-tile egress : {io_flits/cycles:.3f} tiles/cyc  (NOT HBM: includes synthesized reader data)")
 if oc:
     c, rg, rs, wg, ws = oc
+    # Use the OC monitor's OWN cycle (it counts every cycle, unguarded), not the
+    # last [CC:] line -- that line stops once the interconnect quiesces, so on a
+    # non-completing run it understates cycles and yielded >100% of peak.
+    if not final:
+        cycles = max(cycles, c)
     print(f"OC_CREDIT      : cc={c:,} rd_grants={rg:,} rd_stalls={rs:,} wr_grants={wg:,} wr_stalls={ws:,}")
     print(f"  read util    : {rg}/(2*{cycles}) = {100*rg/(2*cycles):.2f}% of peak")
     print(f"  read stall % : {100*rs/(rg+rs):.1f}% of read attempts stalled")
