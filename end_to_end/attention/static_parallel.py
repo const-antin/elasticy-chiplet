@@ -1,4 +1,4 @@
-from typing import Dict
+from typing import Dict, Optional
 from networkx import MultiDiGraph
 
 from end_to_end.attention.flashattn import (
@@ -230,10 +230,20 @@ def build_static(
     group_id_vcache: int = 0,
     group_id_attn: int = 0,
     online_softmax: bool = False,
+    chunk_factor: int = 1,
+    chunk_ctr: Optional[torch.Tensor] = None,
+    group_id_merge: Optional[int] = None,
 ) -> Union[StepOps, Tuple[StepOps, int]]:
     """`online_softmax` forwards to `build_flashattn_graph_unpar`: False keeps
     the single-shot softmax, True swaps in the FlashAttention online-softmax
-    cascade. See that function's docstring for the tradeoff."""
+    cascade. See that function's docstring for the tradeoff.
+
+    Flash-decoding (`chunk_factor=C > 1`, requires `online_softmax=True`):
+    `chunk_ctr` is the per-request PER-CHUNK KV-tile count tensor
+    (`seq_len / C`; the caller pads `seq_len` to a multiple of C first so
+    the division is exact). It rides the same MetadataGen/Flatten path as
+    `seq_len` and becomes the scans' trip count inside the online-softmax
+    tail; `seq_len` itself keeps driving the (padded) KV cache walks."""
     B = idx.shape[0]
     query_per_kvhead = model_config.query_per_kvhead
     head_dim = model_config.head_dim
@@ -308,6 +318,27 @@ def build_static(
         group_id=group_id_load,
     )
 
+    # Flash-decoding per-chunk trip counts ride the same
+    # MetadataGen/Flatten path as seq_len.
+    partition_chunk_ctr = None
+    if chunk_factor > 1:
+        assert online_softmax, "chunk_factor > 1 requires online_softmax=True"
+        assert chunk_ctr is not None, (
+            "chunk_factor > 1 requires the per-chunk trip-count tensor "
+            "(seq_len / chunk_factor, exact after padding)"
+        )
+        load_chunk_ctr = MetadataGen(
+            tensor=chunk_ctr,
+            group_id=group_id_load,
+        )
+        partition_chunk_ctr = Flatten(
+            graph=step_graph,
+            input=load_chunk_ctr,
+            min_rank=0,
+            max_rank=1,
+            group_id=group_id_load,
+        )
+
     # It returns the output stream of RandomOffChipLoad reading the K cache and
     # the output stream for the attentio output
     # We ignore the k_cache output as we're doing static parallelization.
@@ -336,6 +367,9 @@ def build_static(
         group_id_vcache=group_id_vcache,
         group_id_attn=group_id_attn,
         online_softmax=online_softmax,
+        chunk_factor=chunk_factor,
+        chunk_ctr_metadata=partition_chunk_ctr,
+        group_id_merge=group_id_merge,
     )
 
     return output_stream

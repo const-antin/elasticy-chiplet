@@ -732,6 +732,9 @@ def serialize(
 
             binarymap_pb.dtype_out.CopyFrom(to_pb_datatype(op.stream.stream_dtype))
 
+            if getattr(op, "st_from_input", None) is not None:
+                binarymap_pb.st_from_input = op.st_from_input
+
             operator.binarymap.CopyFrom(binarymap_pb)
         elif isinstance(op, UnaryMap):
             unarymap_pb = ops_pb2.UnaryMap()
@@ -768,6 +771,10 @@ def serialize(
                 bufferize_pb.input_id = op.input.instance_id
 
             bufferize_pb.rank = op.rank
+            # Only emit when set, so graphs that never ask for
+            # passthrough serialize byte-identically to before.
+            if getattr(op, "passthrough", False):
+                bufferize_pb.passthrough = True
             bufferize_pb.dtype.CopyFrom(
                 to_pb_datatype(op.stream.stream_dtype.buff_dtype)
             )
@@ -1441,6 +1448,8 @@ def serialize(
             scan_pb.inclusive = op.inclusive
             scan_pb.compute_bw = op.compute_bw
             scan_pb.write_back_mu = op.write_back_mu
+            if getattr(op, "chunk_factor", 1) > 1:
+                scan_pb.chunk_factor = op.chunk_factor
 
             # index 0 ("next") and index 1 ("prior") share the same dtype
             # (see ops.py's Scan.__init__) -- only one needs serializing.

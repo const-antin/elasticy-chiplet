@@ -74,6 +74,13 @@ BUILD_STATIC_ATTN = 8
 RESHAPE_O_PROJ = 9
 RESIDUAL_ADD = 10
 POST_ATTENTION_LAYERNORM = 11
+# Flash-decoding merge epilogue (only present when
+# ELASTICY_FLASH_DECODE_CHUNKS > 1). Its own color: the attention phase is
+# at the fabric's CU capacity, and the merge is a low-rate post-loop
+# computation fed by the tiny per-chunk finals streams, so the phase
+# boundary is cheap. Auto-split orders colors topologically, so the value
+# only needs to be unique.
+FLASH_DECODE_MERGE = 12
 
 
 def get_attention_memory_metric(
@@ -525,6 +532,39 @@ def run_dynamic_layer(
                 [(x + 1 + tile_seq_len - 1) // tile_seq_len for x in num_token_list]
             )
 
+            # [FLASH-DECODING] ELASTICY_FLASH_DECODE_CHUNKS=C splits each
+            # request's KV walk into C independent online-softmax recurrences
+            # (see _online_softmax_tail's chunk_factor docs). Stays fully
+            # dynamic: lengths remain per-request ragged; each request's
+            # KV-TILE count is merely padded up to a multiple of C so the
+            # per-chunk trip count (seq_len_tiled / C) is exact. The pad
+            # tiles read zero-initialized cache rows -- the same junk class
+            # as the existing intra-tile ragged padding, neutralized by the
+            # same masking predicate once GH#3/T5 lands. Requires the
+            # online-softmax cascade (FA decode config).
+            flash_decode_chunks = int(
+                os.environ.get("ELASTICY_FLASH_DECODE_CHUNKS", "1")
+            )
+            chunk_ctr_tiled = None
+            if flash_decode_chunks > 1:
+                assert online_softmax, (
+                    "ELASTICY_FLASH_DECODE_CHUNKS requires the online-softmax "
+                    "(FA decode) config -- the single-shot softmax has no scans "
+                    "to chunk"
+                )
+                _c = flash_decode_chunks
+                seq_len_tiled = ((seq_len_tiled + _c - 1) // _c) * _c
+                chunk_ctr_tiled = seq_len_tiled // _c
+                assert int(seq_len_tiled.max()) * tile_seq_len <= maxN, (
+                    f"padded KV walk ({int(seq_len_tiled.max())} tiles x "
+                    f"{tile_seq_len}) exceeds the cache capacity maxN={maxN}"
+                )
+                print(
+                    f"[flash-decode] C={_c}: per-request KV tiles padded to "
+                    f"{seq_len_tiled.tolist()} (per-chunk trip counts "
+                    f"{chunk_ctr_tiled.tolist()})"
+                )
+
             offset = torch.tensor([x % tile_seq_len for x in num_token_list])
 
             # ====== Initialize KV cache ======
@@ -649,6 +689,28 @@ def run_dynamic_layer(
                 group_id_vcache=BUILD_STATIC_VCACHE,
                 group_id_attn=BUILD_STATIC_ATTN,
                 online_softmax=online_softmax,
+                chunk_factor=flash_decode_chunks,
+                chunk_ctr=(
+                    chunk_ctr_tiled.to(torch.uint64)
+                    if chunk_ctr_tiled is not None
+                    else None
+                ),
+                # ELASTICY_FLASH_DECODE_MERGE_OWN_PHASE=0 puts the merge in
+                # the ATTENTION group instead of its own phase. Its own phase
+                # deadlocks the fabric: tiles are time-multiplexed by
+                # order_index, so every merge unit sits one slot BEHIND an
+                # attention unit on the same tile (verified 10/10), and those
+                # attention units cannot report done until the merge drains
+                # their finals -- a circular wait between the slot schedule
+                # and the dataflow. A separate phase would need the WHOLE
+                # finals volume buffered (invocations x C x 3 streams) so
+                # attention could drain first, but the merge is a per-
+                # invocation epilogue needing only C tiles in flight.
+                group_id_merge=(
+                    FLASH_DECODE_MERGE
+                    if os.environ.get("ELASTICY_FLASH_DECODE_MERGE_OWN_PHASE", "1") != "0"
+                    else None
+                ),
             )
 
             # [Reshape & o_proj]

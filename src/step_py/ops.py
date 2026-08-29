@@ -1232,6 +1232,12 @@ class BinaryMap(StepOps):
     fn: MapFn
     write_back_mu: bool  # whether the consumer is a bufferize or not
     compute_bw: int
+    # Which input's stop tokens drive the output (0 or 1). None = strict
+    # st equality check between the two inputs (the default). Set this when
+    # the operands legitimately carry different stop-token structures (e.g.
+    # a TakeLast-derived finals stream zipped against an Accum-then-Repeat
+    # global in the flash-decoding merge) so real BSV doesn't $fatal.
+    st_from_input: Optional[int]
     _stream: Stream
 
     def __init__(
@@ -1244,6 +1250,7 @@ class BinaryMap(StepOps):
         compute_bw: int,
         group_id: int = 0,
         parallel_factor: int = 1,
+        st_from_input: Optional[int] = None,
     ):
 
         super().__init__(group_id=group_id, parallel_factor=parallel_factor)
@@ -1253,6 +1260,7 @@ class BinaryMap(StepOps):
         self.fn = fn
         self.write_back_mu = write_back_mu
         self.compute_bw = compute_bw
+        self.st_from_input = st_from_input
 
         in1_stream: Stream = get_stream(in1)
         in2_stream: Stream = get_stream(in2)
@@ -1777,12 +1785,18 @@ class Bufferize(StepOps):
         rank: int,
         off_chip: bool = False,
         group_id: int = 0,
+        passthrough: bool = False,
     ):
         super().__init__(group_id=group_id)
 
         self._input = input
         self.rank = rank
         self.off_chip = off_chip
+        # PASSTHROUGH: lower to a PMU that never gates chunk release on the
+        # token slot (see `Bufferize.passthrough` in ops.proto). Required on a
+        # reconvergent fast path, where a normal Bufferize's token round trip
+        # deadlocks instead of decoupling.
+        self.passthrough = passthrough
 
         in_stream: Stream = get_stream(input)
         assert rank > 0, "Rank must be greater than 0."
@@ -3784,6 +3798,7 @@ class Scan(StepOps):
     inclusive: bool
     write_back_mu: bool
     compute_bw: int
+    chunk_factor: int
     _stream: List[Stream]
 
     def __init__(
@@ -3799,8 +3814,17 @@ class Scan(StepOps):
         compute_bw: int,
         in2: Optional[Union[StepOps, Tuple[StepOps, int]]] = None,
         fn2: Optional[MapFn] = None,
+        chunk_factor: int = 1,
         group_id: int = 0,
     ):
+        """`chunk_factor=C > 1` turns the single recurrence into C independent
+        ones via strided dealing (chunk `c` owns scanned-stream elements
+        `j = c mod C`) -- flash-decoding. The caller's contract: `ctr` must
+        already carry the PER-CHUNK trip count (`ceil(total/C)`), and the
+        scanned stream must supply exactly `C x per-chunk` tiles per
+        invocation (pad the tail with the fold's neutral elements). A
+        `TakeLast` tap then yields C per-chunk finals (`keep_last=C`) that a
+        merge epilogue combines."""
         super().__init__(group_id=group_id)
 
         self.in1 = in1
@@ -3812,6 +3836,8 @@ class Scan(StepOps):
         self.inclusive = inclusive
         self.write_back_mu = write_back_mu
         self.compute_bw = compute_bw
+        assert chunk_factor >= 1
+        self.chunk_factor = chunk_factor
         # Always exactly 2 output streams (next, prior) -- lets
         # infer_broadcast's multi-output regrouping (see FlatPartition/
         # EagerMerge/Parallelize) treat Scan the same way: a direct edge
@@ -3929,17 +3955,22 @@ class TakeLast(StepOps):
         self,
         graph: MultiDiGraph,
         input: Union[StepOps, Tuple[StepOps, int]],
+        keep_last: int = 1,
         group_id: int = 0,
     ):
         super().__init__(group_id=group_id)
 
         self._input = input
         in_stream: Stream = get_stream(input)
-        # Only one real tile survives -- collapse the scanned (last) axis
-        # to 1, keeping the same rank as the input.
+        # Only the final logical tile survives -- collapse the scanned
+        # (last) axis, keeping the same rank as the input. When tapping a
+        # Scan with `chunk_factor=C`, the final logical tile is C physical
+        # tiles (one per chunk recurrence), so pass `keep_last=C` to declare
+        # the true extent.
+        assert keep_last >= 1
         self._stream = Stream(
             stream_dtype=in_stream.stream_dtype,
-            shape=in_stream.shape[:-1] + (1,),
+            shape=in_stream.shape[:-1] + (keep_last,),
         )
 
         input_node = input if isinstance(input, StepOps) else input[0]
