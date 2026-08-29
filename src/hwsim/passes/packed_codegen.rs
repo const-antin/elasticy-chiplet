@@ -395,7 +395,7 @@ fn emit_io_union(c: &IOCfg) -> (String, bool) {
 
 fn emit_pmu_union(c: &PMUCfg) -> String {
     match c {
-        PMUCfg::Bufferize{ data_input_idx, data_output_idx, token_input_idx, token_output_idx, rank , storage_limit, evict_priority, accum_rank, repeat_count, repeat_rank, repeat_promotes, accum_reduces_t_st_level, token_promotes_t_st_level, parallel} => {
+        PMUCfg::Bufferize{ data_input_idx, data_output_idx, token_input_idx, token_output_idx, rank , storage_limit, evict_priority, accum_rank, repeat_count, repeat_rank, repeat_promotes, accum_reduces_t_st_level, token_promotes_t_st_level, parallel, passthrough} => {
             let par_str = match parallel {
                 Some(pc) => format!(
                     "tagged Valid ParallelConfig {{ n: {}, m: {}, rows_per_mgroup: {}, \
@@ -413,21 +413,35 @@ fn emit_pmu_union(c: &PMUCfg) -> String {
                 repeat_cfg: RepeatConfig {{ count: {rc}, rank: {rrk}, promotes: {rp} }}, \
                 parallel: {par}, \
                 accum_reduces_t_st_level: {art}, token_promotes_t_st_level: {tpt}, \
-                passthrough: False }})",
+                passthrough: {pt} }})",
                 rk  = bsv_u32(*rank),
                 rrk = bsv_u32(*repeat_rank),
                 di  = bsv_i32(*data_input_idx),
                 to  = bsv_i32(*token_output_idx),
                 ti  = bsv_i32(*token_input_idx),
                 do_ = bsv_i32(*data_output_idx),
-                sl  = bsv_u32(*storage_limit),
+                // HWSIM_MIN_STORAGE_LIMIT raises every Bufferize's
+                // storage_limit to at least N. Diagnostic for the
+                // ForwardBuffered-reservation hole: when a phase crossing is
+                // classified ForwardBuffered (the producer's group already owns
+                // a buffer) it gets a RESERVATION rather than a spliced
+                // barrier -- and the [T1] capacity check only validates
+                // SPLICED barriers, so nothing ever checks that the producer's
+                // buffer can hold the crossing volume. Measured on C=2: the
+                // merge's Div sits in a storage_limit=10 Bufferize feeding a
+                // later-phase PMU, so it wedges after ~10 tiles.
+                sl  = bsv_u32(std::cmp::max(
+                        *storage_limit,
+                        std::env::var("HWSIM_MIN_STORAGE_LIMIT").ok()
+                            .and_then(|v| v.parse::<u32>().ok()).unwrap_or(0))),
                 ep  = format!("tagged Valid {}", bsv_u32(*evict_priority as u32)),
                 ar  = bsv_maybe_u32(*accum_rank),
                 rc  = *repeat_count,
                 rp  = bsv_bool(*repeat_promotes),
                 par = par_str,
                 art = bsv_bool(*accum_reduces_t_st_level),
-                tpt = bsv_bool(*token_promotes_t_st_level))
+                tpt = bsv_bool(*token_promotes_t_st_level),
+                pt  = bsv_bool(*passthrough))
         },
     }
 }

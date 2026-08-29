@@ -1190,6 +1190,19 @@ pub struct Bufferize {
     /// BSV `BufferizeConfig.storage_limit`. `None` keeps the previous packed-codegen default.
     pub storage_limit: Option<u32>,
 
+    /// BSV `BufferizeConfig.passthrough` (`rg_passthrough` in
+    /// `elasticy/src/SMU/BSV_PMU.bsv`). A normal Bufferize chops its stream
+    /// into per-rank sub-streams and gates each chunk's release on the token
+    /// slot -- a token ROUND TRIP. Passthrough "appends one continuous linked
+    /// list: never emit a chunk ... and never gates on the token slot", so it
+    /// still stores but releases on the natural set-full boundary.
+    ///
+    /// Needed on a reconvergent fast path or a phase boundary, where the
+    /// round trip deadlocks rather than decouples. Carried from the frontend
+    /// via `Bufferize.passthrough` in ops.proto; packed codegen hardcoded
+    /// `False` before this existed, making the mode unreachable.
+    pub passthrough: bool,
+
     /// dfsim's `BufferNode` retile configuration (see [`RetileConfig`]). When set, dfsim runs a
     /// retile sub-phase alongside/instead of the PMU chunk-and-replay path. Set by the downtiler
     /// at SystolicArray gather/scatter sites; `None` elsewhere.
@@ -1230,6 +1243,7 @@ impl Bufferize {
             token_promotes_t_st_level: false,
             self_loop_repeat: 0,
             storage_limit: None,
+            passthrough: false,
             retile: None,
             retile_tile_dims: None,
             parallel_reorder: None,
@@ -1261,6 +1275,7 @@ impl Bufferize {
             token_promotes_t_st_level: false,
             self_loop_repeat: 0,
             storage_limit: None,
+            passthrough: false,
             retile: None,
             retile_tile_dims: None,
             parallel_reorder: None,
@@ -1296,6 +1311,7 @@ impl Bufferize {
             token_promotes_t_st_level: false,
             self_loop_repeat: 0,
             storage_limit: None,
+            passthrough: false,
             retile: None,
             retile_tile_dims: None,
             parallel_reorder: None,
@@ -1333,6 +1349,7 @@ impl Bufferize {
             token_promotes_t_st_level: false,
             self_loop_repeat: 0,
             storage_limit: None,
+            passthrough: false,
             retile: None,
             retile_tile_dims: None,
             parallel_reorder: None,
@@ -4204,6 +4221,21 @@ pub struct Scan {
     /// not an edge (see `SelectInit`). Distinct from the legacy `init`
     /// field above, which is unrelated to this lowering path.
     pub loop_init: Option<SelectInit>,
+    /// Flash-decoding chunk count `C` (default 1 = today's sequential
+    /// scan). The scanned axis is split into `C` independent recurrences
+    /// via STRIDED DEALING — chunk `c` owns stream elements `j ≡ c (mod
+    /// C)` — so the input stream's order is UNCHANGED and each chunk
+    /// becomes an extra `Select` context (multiplying the state's own
+    /// sub-tile fold contexts). Contract: when `chunk_factor > 1`, the
+    /// `ctr` edge must already carry the PER-CHUNK trip count
+    /// (`ceil(total/C)`; whoever sets this field divides — see
+    /// `simple_step_perf_parser`'s `HWSIM_SCAN_CHUNK_FACTOR` handling) and
+    /// the scanned stream must supply exactly `C x per-chunk-count` tiles
+    /// per invocation (pad with the fold's neutral elements if ragged).
+    /// Each chunk computes an independent partial; a merge epilogue
+    /// (rescale-and-sum, see FLASH_DECODING_FEASIBILITY.md) combines the
+    /// `C` finals that `TakeLast` now emits per invocation.
+    pub chunk_factor: usize,
 }
 
 impl Scan {
@@ -4229,6 +4261,7 @@ impl Scan {
             inclusive: false,
             output_prior: None,
             loop_init: None,
+            chunk_factor: 1,
         }
     }
     pub fn new_with_tile_size(
@@ -4254,6 +4287,7 @@ impl Scan {
             inclusive: false,
             output_prior: None,
             loop_init: None,
+            chunk_factor: 1,
         }
     }
 
@@ -4291,6 +4325,7 @@ impl Scan {
             inclusive,
             output_prior: Some(output_prior),
             loop_init,
+            chunk_factor: 1,
         }
     }
 }

@@ -111,9 +111,92 @@ impl Context for BinaryMap {
                             // survive to reach `TakeLast`. Taking the max
                             // keeps the streamed operand's own logical levels
                             // and adds the loop's on top.
+                            // HWSIM_DF_ST_FROM_INPUT_STRICT=1 takes `t_st` from
+                            // the DESIGNATED operand only, instead of the max.
+                            //
+                            // Why this is worth a knob: the max is what stops
+                            // `TakeLast` from isolating a chunked scan's
+                            // per-chunk finals. Measured on the L4 flash-decode
+                            // region (C=2, B=2, KV=2, so the correct finals count
+                            // is regions*C = 8), tracing one scan chain hop by
+                            // hop:
+                            //     Select#156     t_st{0:16,1:8,2:6,3:2}  >=2: 8
+                            //     Broadcast#157  (unchanged)             >=2: 8
+                            //     Map#158 (fold) t_st{0:12,1:10,2:8,3:2} >=2: 10
+                            // At the Select the loop's own level marks exactly
+                            // the 8 per-chunk finals. The fold's max then folds
+                            // the STREAMED operand's logical levels (the [B, KV]
+                            // data nesting) into the same field, so `t_st >= 2`
+                            // now means "closed two levels of EITHER kind" and
+                            // selects 10. `TakeLast` reads t_st, so no rank can
+                            // recover the 8: rank 1 gives 20, rank 2 gives 10.
+                            // That is why the flash-decode merge's reduction
+                            // cannot be made to reduce over chunks at any
+                            // `accum_rank`.
+                            //
+                            // The max is DELIBERATE (see the note above) -- the
+                            // `next` stream feeds both the loop-back and the
+                            // finals tap, and the streamed operand's levels are
+                            // wanted by other consumers. So this is a design
+                            // tension, not a typo, and the knob exists to measure
+                            // which side actually matters before changing a
+                            // default.
+                            //
+                            // NOTE the struct field's own doc says "the output's
+                            // `st`/`t_st` come only from that input", which is
+                            // what this knob does -- the doc is STALE relative to
+                            // the max, and one of the two must be corrected.
+                            //
+                            // SCOPE: this is the dfsim operator only. The fabric
+                            // uses the BSV `BinaryMap`/`TakeLast`, so a win here
+                            // proves the DIAGNOSIS but is not a hardware fix
+                            // until the BSV matches.
+                            // HWSIM_DF_TST_MODE selects how the two operands'
+                            // `t_st` combine when `st_from_input` designates one.
+                            // MEASURED on the L4 flash-decode region (C=2, B=2,
+                            // KV=2 => regions=4, correct finals = regions*C = 8);
+                            // the finals stream must show BOTH a per-chunk level
+                            // (so TakeLast can select 8) and a per-region level
+                            // (so the merge reduce can break into 4 groups):
+                            //
+                            //   max    (legacy) finals t_st{0:12,1:10,2:8,3:2}
+                            //          -> TakeLast can only get 20 or 10, never 8
+                            //   strict (t_st from the designated operand only)
+                            //          -> TakeLast gets exactly 8, BUT the finals
+                            //             are all t_st=2, a FLAT distribution with
+                            //             no region boundary left, so the reduce
+                            //             has nothing to break on
+                            //
+                            // So neither extreme is right: `max` conflates the
+                            // loop level with the streamed operand's data nesting
+                            // into one number, and `strict` discards the nesting.
+                            // The legacy comment's own words are *"adds the loop's
+                            // on top"* -- which is an ADD, not a max. `sum` and
+                            // `gated` test that reading: the loop's level should
+                            // sit INSIDE the operand's outer axes, so a tile that
+                            // ends the loop step closes 1 level, and if it also
+                            // ends outer axes it closes correspondingly more.
+                            let mode = std::env::var("HWSIM_DF_TST_MODE")
+                                .unwrap_or_else(|_| "max".to_string());
+                            let comb = |state: u8, operand: u8| -> u8 {
+                                match mode.as_str() {
+                                    "strict" => state,
+                                    "sum" => state.saturating_add(operand),
+                                    // `gated`: no level closes at all unless the
+                                    // loop step itself is last; when it is, the
+                                    // loop's level plus every outer axis that
+                                    // closes with it.
+                                    "gated" => {
+                                        if state == 0 { 0 } else { state.saturating_add(operand) }
+                                    }
+                                    _ => state.max(operand),
+                                }
+                            };
                             let (st, t_st) = match self.st_from_input {
-                                Some(0) => (ta.st, ta.t_st.max(tb.t_st)),
-                                Some(1) => (tb.st, ta.t_st.max(tb.t_st)),
+                                // in0 is the loop-carried state, in1 the streamed
+                                // operand (a Scan fold designates input 1).
+                                Some(0) => (ta.st, comb(ta.t_st, tb.t_st)),
+                                Some(1) => (tb.st, comb(ta.t_st, tb.t_st)),
                                 Some(other) => panic!(
                                     "BinaryMap: st_from_input index {other} out of range (only 0/1)"
                                 ),

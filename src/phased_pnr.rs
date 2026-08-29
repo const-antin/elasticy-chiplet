@@ -718,6 +718,47 @@ pub fn buffer_reconvergent_fast_paths(nodes: &mut Vec<Box<dyn Node>>) -> usize {
         for ich in n.get_inputs() { ch_to_cons.entry(ich).or_default().push(idx); }
     }
 
+    // `HWSIM_RECONV_CHUNKED_ONLY=1`: keep only sites whose FAST-PATH input
+    // derives from a CHUNKED scan's `TakeLast` tap -- i.e. the flash-decoding
+    // merge, and nothing else.
+    //
+    // Why: the merge's re-expansion is `RepeatStatic(count = chunk_factor = 2)`,
+    // so it only passes the selector at `HWSIM_RECONV_MIN_REPEAT=1` -- and at
+    // that threshold EIGHT other count>=2 sites qualify too. Measured: 9 sites
+    // inserted and the phase plan regressed from
+    // `color_8_color_12_color_9_color_10` to `color_8_color_12` (the extra
+    // Bufferizes cost the tiles that were holding the co-phasing together), so
+    // the T1 buffer could not be judged on its own merits. This predicate gets
+    // the merge edge without paying for the other eight.
+    let chunked_only = std::env::var("HWSIM_RECONV_CHUNKED_ONLY").is_ok();
+    let derives_from_chunked_tap = |start: ChannelID, nodes: &Vec<Box<dyn Node>>| -> bool {
+        use crate::hwsim::graph::nodes as N;
+        let mut cur = Some(start);
+        let mut hops = 0;
+        while hops < 12 {
+            hops += 1;
+            let Some(ch) = cur else { return false };
+            let Some(&p) = ch_to_prod.get(&ch) else { return false };
+            if let Some(tl) = nodes[p].as_any().downcast_ref::<N::TakeLast>() {
+                let mut e = tl.input;
+                loop {
+                    let Some(&q) = ch_to_prod.get(&e) else { return false };
+                    if let Some(bc) = nodes[q].as_any().downcast_ref::<N::Broadcast>() {
+                        e = bc.input; continue;
+                    }
+                    if let Some(sc) = nodes[q].as_any().downcast_ref::<N::Scan>() {
+                        return sc.chunk_factor > 1;
+                    }
+                    return false;
+                }
+            }
+            let ins = nodes[p].get_inputs();
+            if ins.len() != 1 { return false; }
+            cur = Some(ins[0]);
+        }
+        false
+    };
+
     let mut todo: Vec<(usize, ChannelID)> = Vec::new();
     for r in 0..nodes.len() {
         let factor = match nodes[r].as_any()
@@ -750,7 +791,9 @@ pub fn buffer_reconvergent_fast_paths(nodes: &mut Vec<Box<dyn Node>>) -> usize {
                                 let fp = ch_to_prod.get(&ins[i]).copied();
                                 let already = fp.map(|p| nodes[p].as_any()
                                     .downcast_ref::<Bufferize>().is_some()).unwrap_or(false);
-                                if !already {
+                                let chunked_ok = !chunked_only
+                                    || derives_from_chunked_tap(ins[i], nodes);
+                                if !already && chunked_ok {
                                     if std::env::var("HWSIM_RECONV_REPORT").is_ok() {
                                         eprintln!("[T1 reconv] RepeatStatic x{factor} -> Map {c}: buffering its other input");
                                     }
@@ -1865,6 +1908,61 @@ pub fn place_packed_phases(
                 *h = (*h).max(r.hold_through_phase);
             })
             .or_insert((r.anneal_phase, r.hold_through_phase, r.tile_type));
+    }
+
+    // `HWSIM_EARLY_RESERVE_GIDS=g1,g2,...`: force-reserve the listed groups'
+    // tiles from phase 0 through their own native phase. They are annealed
+    // WITH the first phase (as `early_adds`) and their tiles stay `Reserved`
+    // for every phase up to and including their native one, so they sit
+    // alone as the tile's order_index-0 resident, live from t=0.
+    //
+    // Motivated by the measured C=2 flash-decode deadlock (see
+    // FLASH_DECODE_FINISH_PLAN.md section 4): a tile only advances to its
+    // next config when the resident's WHOLE stream ends, and the
+    // merge-epilogue feeder PMUs were packed one slot behind live-to-end
+    // residents -- a circular wait that is invariant across placer seeds.
+    // Reserving their tiles early makes them consume the scan rings' finals
+    // pipelined instead of never. gids are packing-order dependent (stable
+    // for a fixed graph + knob stack); verify against the contents printed
+    // here before trusting a run.
+    if let Ok(spec) = std::env::var("HWSIM_EARLY_RESERVE_GIDS") {
+        for tok in spec.split(',').filter(|s| !s.trim().is_empty()) {
+            let gid: usize = tok
+                .trim()
+                .parse()
+                .unwrap_or_else(|_| panic!("HWSIM_EARLY_RESERVE_GIDS: bad gid '{tok}'"));
+            assert!(
+                gid < group_ctxs.len(),
+                "HWSIM_EARLY_RESERVE_GIDS: gid {gid} out of range ({} groups)",
+                group_ctxs.len()
+            );
+            let native_phase = ctx_to_phase.get(&group_ctxs[gid]).copied().unwrap_or_else(|| {
+                panic!(
+                    "HWSIM_EARLY_RESERVE_GIDS: gid {gid} (ctx {}) belongs to no phase",
+                    group_ctxs[gid]
+                )
+            });
+            let ty = groups[gid].tile_type;
+            hold.entry(gid)
+                .and_modify(|(a, h, _)| {
+                    *a = 0;
+                    *h = (*h).max(native_phase);
+                })
+                .or_insert((0, native_phase, ty));
+            let kinds: Vec<String> = safe_packed[gid]
+                .1
+                .iter()
+                .map(|&nid| {
+                    let dbg = format!("{:?}", all_nodes[nid]);
+                    dbg.split([' ', '{']).next().unwrap_or("?").to_string()
+                })
+                .collect();
+            println!(
+                "early-reserve: gid {gid} ({ty:?}, nodes [{}]) anneals in phase 0, \
+                 tile held through its native phase {native_phase}",
+                kinds.join(",")
+            );
+        }
     }
 
     let group_phase: Vec<usize> = group_ctxs

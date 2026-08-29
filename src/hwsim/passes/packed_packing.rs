@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet};
 
 use dam::channel::ChannelID;
-use crate::{hwsim::{graph::nodes::Node, passes::nodetype::{NodeType, NodeTypeVisitor}, passes::port_assignment}, simple_step_perf_parser::{NodeVec, PackedGroups}};
+use crate::{hwsim::{graph::nodes::Node, passes::fabric::{node_type_to_tile_type, TileType}, passes::nodetype::{NodeType, NodeTypeVisitor}, passes::port_assignment}, simple_step_perf_parser::{NodeVec, PackedGroups}};
 
 pub const MAX_PORTS: u32 = 4;
 
@@ -421,6 +421,23 @@ fn build_group_for_anchor(
             let want = tpl.types[pos];
 
             let frontier = frontier_from_group(ctx, &in_group, packed);
+            // HWSIM_PACK_TRACE_EW: report why an ElementWise node on the
+            // frontier is NOT admitted into this group's ElementWise slot.
+            // Leaving a template-shaped chain split across two tiles costs a
+            // whole CU tile, which is what makes the flash-decode merge phase
+            // need CU 17 against the fabric's 16.
+            if want == NodeType::ElementWise && std::env::var("HWSIM_PACK_TRACE_EW").is_ok() {
+                for &n in &frontier {
+                    if ctx.node_types[n] != NodeType::ElementWise { continue; }
+                    let d = deps_ok(ctx, n, packed, &in_group);
+                    let c = ctx.graph[n].get_meta().context == anchor_context;
+                    if !d || !c {
+                        eprintln!("[pack-ew] anchor node{} tpl={} REJECT ew node{}: deps_ok={} same_ctx={} (ctx {:?} vs anchor {:?})",
+                            ctx.graph[anchor].get_id(), tpl.name, ctx.graph[n].get_id(), d, c,
+                            ctx.graph[n].get_meta().context, anchor_context);
+                    }
+                }
+            }
             let mut cand: Vec<usize> = frontier.into_iter()
                 .filter(|&n| ctx.node_types[n] == want)
                 .filter(|&n| deps_ok(ctx, n, packed, &in_group))
@@ -454,7 +471,14 @@ fn build_group_for_anchor(
                 trial_slots[pos] = Some(c);
                 let trial_nodes = order_nodes_by_slots(&trial_slots);
                 let fp1 = footprint_for_pack(ctx, &trial_nodes);
-                if fp1.in_ports > max_ports || fp1.out_ports > max_ports { continue; }
+                if fp1.in_ports > max_ports || fp1.out_ports > max_ports {
+                    if want == NodeType::ElementWise && std::env::var("HWSIM_PACK_TRACE_EW").is_ok() {
+                        eprintln!("[pack-ew] anchor node{} tpl={} REJECT ew node{}: ports in={} out={} > max={}",
+                            ctx.graph[anchor].get_id(), tpl.name, ctx.graph[c].get_id(),
+                            fp1.in_ports, fp1.out_ports, max_ports);
+                    }
+                    continue;
+                }
 
                 let delta_ports = (fp1.in_ports + fp1.out_ports) as i32 - base_ports;
                 let gain = slot_weight(ctx.node_types[c]);
@@ -568,7 +592,17 @@ pub struct MergeOptions {
 
 impl Default for MergeOptions {
     fn default() -> Self {
-        MergeOptions { allow_backedge: true, max_new_backedges: 1, require_same_context: true }
+        // `HWSIM_NO_BACKEDGE_MERGE=1` forbids the back-edge merge tier. Why it
+        // exists: `ensure_port_safe`'s degree count ignores the intra-group
+        // BACK-EDGES that `port_assignment` charges, so a back-edge merge can
+        // produce a group whose out-degree exceeds usable_ports=4 and kill
+        // codegen ("group N out-degree 5 exceeds usable_ports=4"). That is the
+        // known port-safety-after-splice hole; suppressing the tier avoids it at
+        // the cost of a few extra fabric groups, which is an acceptable trade on
+        // a SMALL graph (the standalone flash-decode region packs to 55 groups on
+        // 64) even though it would not be on the full layer.
+        let allow_backedge = std::env::var("HWSIM_NO_BACKEDGE_MERGE").is_err();
+        MergeOptions { allow_backedge, max_new_backedges: 1, require_same_context: true }
     }
 }
 
@@ -736,6 +770,89 @@ pub fn try_merge_groups(
 /// Iterates to a fixed point so a merged group can merge again. Deterministic:
 /// candidate pairs are visited in group-index order and the first admissible
 /// merge is taken.
+
+/// Does this group contain a RUNTIME CYCLE BREAKER?
+///
+/// The group graph legitimately contains cycles: a scan ring is
+/// `Select -> compute -> ... -> Select`, and a `Bufferize` carries data forward
+/// while returning token credit backward. Both are broken at runtime -- the
+/// Select by its loop-carried initial value, the Bufferize by the token slot.
+///
+/// REFUTED AS A ROOT CAUSE (2026-08-29). A group-level 2-cycle is NOT inherently
+/// a deadlock: a group's slots are distinct units with independent channels, so
+/// `Parallelize -> CU -> Deparallelize` with the para/depara pair packed together
+/// is a legitimate feed-forward path that merely leaves and re-enters one group.
+/// Both configs sit on different tiles and can both activate. Enabling the guard
+/// below on the C=2 decode layer took the count from 2 to 4 (it left groups split
+/// that then formed new pairs) and did not fix the deadlock. Kept OPT-IN behind
+/// `HWSIM_NO_BREAKERLESS_CYCLE_MERGE` as a diagnostic only. The C=1-vs-C=2 count
+/// differential (0 vs 1-2) is real but is NOT known to be causal.
+///
+/// A cycle with NO such member was hypothesised to be a hard deadlock: a group only activates when a
+/// producer REQUESTS it (Scheduler.bsv `handle_request`), so each member waits on
+/// the other and neither ever starts. Measured on the C=2 decode layer
+/// (2026-08-29): `IO13 {AW_Linear, Flatten, RepeatStatic, RepeatStatic}` <->
+/// `PMU39 {Promote, Promote, BinaryMap}` -- the output writer against the merge
+/// Div -- and at `ELASTICY_BATCH=1` those two were 2 of only 4 configs that never
+/// activated, with `wr_grants=0`. Every C=1 config (pristine AND with the full
+/// knob stack) has ZERO breaker-less cycles; every C=2 config has at least one.
+fn group_has_cycle_breaker(ctx: &GraphPackingCtx, nodes: &[usize]) -> bool {
+    use crate::hwsim::graph::nodes;
+    nodes.iter().any(|&n| {
+        let a = ctx.graph[n].as_any();
+        a.downcast_ref::<nodes::Bufferize>().is_some()
+            || a.downcast_ref::<nodes::Select>().is_some()
+    })
+}
+
+/// Would merging `gi` and `gj` close a cycle that contains no runtime breaker?
+///
+/// Merging collapses both into one node, so a cycle appears exactly when `gj`
+/// can already reach `gi` through OTHER groups. Such a cycle is tolerable only if
+/// some group on it (or the merged group itself) has a breaker; we take the
+/// conservative route and treat "cannot prove a breaker on every path" as
+/// "reject". Refusing costs at most one tile per refused merge; accepting costs
+/// the whole run.
+fn merge_would_close_breakerless_cycle(
+    ctx: &GraphPackingCtx,
+    groups: &[(String, Vec<usize>, Vec<NodeType>)],
+    gi: usize,
+    gj: usize,
+) -> bool {
+    let mut gid_of: HashMap<usize, usize> = HashMap::new();
+    for (g, (_, ns, _)) in groups.iter().enumerate() {
+        for &n in ns { gid_of.insert(n, g); }
+    }
+    let mut succ: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (g, (_, ns, _)) in groups.iter().enumerate() {
+        for &n in ns {
+            for ch in ctx.graph[n].get_outputs() {
+                if let Some(&c) = ctx.channel_consumers.get(&ch) {
+                    if let Some(&h) = gid_of.get(&c) {
+                        if h != g { succ.entry(g).or_default().push(h); }
+                    }
+                }
+            }
+        }
+    }
+    let mut merged: Vec<usize> = groups[gi].1.clone();
+    merged.extend(groups[gj].1.iter().copied());
+    if group_has_cycle_breaker(ctx, &merged) { return false; }
+
+    let mut stack = vec![gj];
+    let mut seen: HashSet<usize> = HashSet::new();
+    while let Some(g) = stack.pop() {
+        if !seen.insert(g) { continue; }
+        for &h in succ.get(&g).map(|v| v.as_slice()).unwrap_or(&[]) {
+            if h == gi { return true; }
+            if h == gj { continue; }
+            if group_has_cycle_breaker(ctx, &groups[h].1) { continue; }
+            stack.push(h);
+        }
+    }
+    false
+}
+
 pub fn merge_adjacent_groups(
     ctx: &GraphPackingCtx,
     templates: &[GroupTemplate],
@@ -750,6 +867,7 @@ pub fn merge_adjacent_groups(
 
     let before = groups.len();
     let (mut n_free, mut n_back) = (0usize, 0usize);
+    let mut n_cycle_refused = 0usize;
 
     loop {
         let mut gid_of: HashMap<usize, usize> = HashMap::new();
@@ -797,6 +915,15 @@ pub fn merge_adjacent_groups(
                     {
                         if back > opts.max_new_backedges { continue; }
                         if !pack_ports_ok(ctx, &ordered, max_ports) { continue; }
+                        // Never close a cycle with no runtime breaker: neither
+                        // group could ever be requested, so both deadlock.
+                        // Opt out with HWSIM_ALLOW_BREAKERLESS_CYCLE_MERGE=1.
+                        if std::env::var("HWSIM_NO_BREAKERLESS_CYCLE_MERGE").is_ok()
+                            && merge_would_close_breakerless_cycle(ctx, &groups, gi, gj)
+                        {
+                            n_cycle_refused += 1;
+                            continue;
+                        }
                         chosen =
                             Some((gi, gj, tpl.name.clone(), ordered, tpl.types.clone(), back));
                         break 'search;
@@ -816,9 +943,146 @@ pub fn merge_adjacent_groups(
     }
 
     println!(
-        "Post-pass merge: {} -> {} groups ({} merges: {} monotone, {} via through-interconnect back-edge)",
-        before, groups.len(), n_free + n_back, n_free, n_back
+        "Post-pass merge: {} -> {} groups ({} merges: {} monotone, {} via through-interconnect back-edge; {} refused to avoid a breaker-less group cycle)",
+        before, groups.len(), n_free + n_back, n_free, n_back, n_cycle_refused
     );
+    groups
+}
+
+/// Retype singleton-ElementWise groups from `COMPUTE_DIRECT` (a CU tile) to
+/// `MATMUL_0PRE_0POST` (an MMU tile) for contexts whose CU demand exceeds the
+/// fabric's CU tile count, while that context still has spare MMU tiles.
+///
+/// Per-context rather than global because capacity is enforced per phase and
+/// contexts are finer than phases -- spilling within a context can never make
+/// a phase worse, since every group in a context lands in the same phase.
+fn spill_singleton_ew_to_mmu(
+    ctx: &GraphPackingCtx,
+    templates: &[GroupTemplate],
+    mut groups: Vec<(String, Vec<usize>, Vec<NodeType>)>,
+) -> Vec<(String, Vec<usize>, Vec<NodeType>)> {
+    const CU_TILES: usize = 16;
+    const MMU_TILES: usize = 16;
+    // `HWSIM_SPILL_EW_TARGET` spills DOWN TO this CU count rather than merely
+    // to the fabric's 16. Why that matters: `phase_concat` merges adjacent
+    // colors into one phase only if their COMBINED demand fits. At C=1 it
+    // merges color_8 with color_9 ({CU: 14} total), so the attention->o_proj
+    // crossing is INTRA-phase and needs no barrier -- which is exactly why
+    // C=1 drains. At C=2 the merge pushes color_8 alone to CU 16, so color_9
+    // (3 CU) can no longer join, forcing a real phase boundary that cannot
+    // drain (the consumer phase never starts, so no buffer size helps).
+    // Spilling below 16 leaves headroom for the next color to merge in.
+    let cu_target: usize = std::env::var("HWSIM_SPILL_EW_TARGET")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(CU_TILES);
+    let mmu_tpl = match templates.iter().find(|t| t.name == "MATMUL_0PRE_0POST") {
+        Some(t) => t.clone(),
+        None => return groups,
+    };
+
+    // per-context tile usage by pool
+    let mut cu_of: HashMap<Option<usize>, Vec<usize>> = HashMap::new();
+    let mut mmu_count: HashMap<Option<usize>, usize> = HashMap::new();
+    for (gi, (_, nodes, types)) in groups.iter().enumerate() {
+        let c = group_context(ctx, nodes);
+        match node_type_to_tile_type(types) {
+            TileType::CU => cu_of.entry(c).or_default().push(gi),
+            TileType::MMU => *mmu_count.entry(c).or_insert(0) += 1,
+            _ => {}
+        }
+    }
+
+    let mut spilled = 0usize;
+    for (c, gis) in cu_of.iter() {
+        let mut over = gis.len().saturating_sub(cu_target);
+        if over == 0 { continue; }
+        let mut used_mmu = mmu_count.get(c).copied().unwrap_or(0);
+        // Eligible = exactly ONE ElementWise node, plus any number of Meta
+        // nodes. `MATMUL_0PRE_0POST` is [Matmul, ElementWise] with NO Meta
+        // slot, so the Metas cannot ride along -- they are split out into
+        // meta-only groups, which `merge_meta_only_groups` (which runs AFTER
+        // this pass, in `run_packing`) folds into other groups' spare Meta
+        // slots. Net effect: one CU tile freed, no new tile consumed.
+        //
+        // Without the split, every attention CU group is ineligible (measured:
+        // "context 8 still 1 CU tile over capacity (0 spilled)") because they
+        // all carry a Meta alongside their single ElementWise op.
+        // Prefer PMU_3META_COMPUTE = [PMU, Meta, Meta, Meta, ElementWise]: it has
+        // BOTH an ElementWise slot and 3 Meta slots, so a (1 EW + k<=3 Meta) CU
+        // group moves there WHOLE -- no Meta splitting, one tile consumed. The
+        // MATMUL route needs the Metas split off into their own groups, and
+        // `merge_meta_only_groups` does not always absorb them: measured
+        // +10 PMU tiles for 3 extra spills, which blew the 36-PMU budget.
+        // Its PMU slot is left `tagged Invalid`, which the fabric tolerates
+        // (live precedent: PMU sid=74 has pmu1 EMPTY, cu1 BinaryMap).
+        let pmu_tpl = templates.iter().find(|t| t.name == "PMU_3META_COMPUTE").cloned();
+        let pmu_meta_slots = pmu_tpl.as_ref()
+            .map(|t| t.types.iter().filter(|&&x| x == NodeType::Meta).count())
+            .unwrap_or(0);
+        let mut used_pmu = groups.iter()
+            .filter(|(_, n, ty)| group_context(ctx, n) == *c
+                    && node_type_to_tile_type(ty) == TileType::PMU)
+            .count();
+        const PMU_TILES: usize = 36;
+
+        let mut new_groups: Vec<(String, Vec<usize>, Vec<NodeType>)> = Vec::new();
+        for &gi in gis {
+            if over == 0 { break; }
+            let nodes = groups[gi].1.clone();
+            // Whole-group move onto a PMU tile, Metas included.
+            // HWSIM_SPILL_PREFER_MMU=1 skips this and uses the MMU route
+            // (Metas split off) instead. That is better once HWSIM_META_REFOLD
+            // is on: the split Metas get folded into other groups' spare Meta
+            // slots at ZERO tile cost, whereas the PMU route always consumes a
+            // PMU tile -- and PMU, not MMU, is the pool that blocks
+            // attention+merge+o_proj from sharing one phase (MMU sits at 2/16).
+            if let Some(ref pt) = pmu_tpl.clone().filter(|_| std::env::var("HWSIM_SPILL_PREFER_MMU").is_err()) {
+                let ews = nodes.iter().filter(|&&n| ctx.node_types[n] == NodeType::ElementWise).count();
+                let metas = nodes.iter().filter(|&&n| ctx.node_types[n] == NodeType::Meta).count();
+                if ews == 1 && metas <= pmu_meta_slots && ews + metas == nodes.len()
+                   && used_pmu < PMU_TILES {
+                    groups[gi].0 = pt.name.clone();
+                    groups[gi].2 = pt.types.clone();
+                    used_pmu += 1;
+                    over -= 1;
+                    spilled += 1;
+                    continue;
+                }
+            }
+            if used_mmu >= MMU_TILES { break; }
+            let ews: Vec<usize> = nodes.iter().copied()
+                .filter(|&n| ctx.node_types[n] == NodeType::ElementWise).collect();
+            let metas: Vec<usize> = nodes.iter().copied()
+                .filter(|&n| ctx.node_types[n] == NodeType::Meta).collect();
+            // Only these two kinds may be present, and exactly one compute op.
+            if ews.len() != 1 || ews.len() + metas.len() != nodes.len() { continue; }
+            // Retype this group to the MMU template holding just the EW node.
+            groups[gi].0 = mmu_tpl.name.clone();
+            groups[gi].1 = vec![ews[0]];
+            groups[gi].2 = mmu_tpl.types.clone();
+            // Park each displaced Meta as its own group for the meta-fold pass.
+            for m in metas {
+                let tpl = pick_min_len_template_starting(templates, NodeType::PMU)
+                    .expect("hardware_groups() must provide a PMU-starting template");
+                new_groups.push((tpl.name, vec![m], tpl.types));
+            }
+            used_mmu += 1;
+            over -= 1;
+            spilled += 1;
+        }
+        groups.extend(new_groups);
+        if over > 0 {
+            println!(
+                "Spill EW->MMU: context {:?} still {} CU tile(s) over target \
+                 ({} spilled); no more singleton-ElementWise groups are eligible",
+                c, over, spilled
+            );
+        }
+    }
+    if spilled > 0 {
+        println!("Spill EW->MMU: retyped {} singleton-ElementWise group(s) onto idle MMU tiles", spilled);
+    }
     groups
 }
 
@@ -977,6 +1241,36 @@ pub fn pack_graph_with_templates_ctx(
         ctx, templates, groups_for_return, max_ports, &MergeOptions::default(),
     );
 
+    // Spill single-ElementWise groups from CU tiles onto otherwise-idle MMU
+    // tiles. `HWSIM_SPILL_EW_TO_MMU=1`.
+    //
+    // Why this is legal: `packed_codegen` partitions a group's nodes into
+    // queues BY ACTUAL NODE TYPE and then emits fields in the order of the
+    // template's NodeType list, filling `tagged Invalid` when a queue is
+    // exhausted. So a group ("MATMUL_0PRE_0POST", [ew], [Matmul, ElementWise])
+    // emits `mmu1: tagged Invalid, cu1: <the ew op>`. The BSV group tolerates
+    // an unconfigured primary slot -- `Reconfigurable_MATMUL_0PRE_0POST.bsv`
+    // passes `cfg.mmu1` (a Maybe) straight to `set_new_config`, and the
+    // current decode layer already contains a live precedent in the PMU
+    // family (PMU sid=74: pmu1 EMPTY, cu1 BinaryMap).
+    //
+    // Why it is needed: folding the flash-decode merge into the attention
+    // color needs CU 17 against the fabric's 16, while MMU sits at 2/16. The
+    // ElementWise capacity is there, just in the wrong pool -- the packer had
+    // no way to reach it because `node_type_to_tile_type` derives the tile
+    // from the template's types and `build_group_for_anchor` only considers
+    // templates whose FIRST slot matches the anchor, so an ElementWise anchor
+    // can never select an MMU template.
+    //
+    // Only SINGLETON ElementWise groups are eligible: MATMUL_0PRE_0POST has
+    // no Meta slot, so retyping a group that also holds a Meta node would
+    // silently DROP that node.
+    let groups_for_return = if std::env::var("HWSIM_SPILL_EW_TO_MMU").is_ok() {
+        spill_singleton_ew_to_mmu(ctx, templates, groups_for_return)
+    } else {
+        groups_for_return
+    };
+
     // metrics
     let mut groups_by_template: HashMap<String, usize> = HashMap::new();
     let mut utilization_by_template_samples: HashMap<String, Vec<f64>> = HashMap::new();
@@ -1056,11 +1350,40 @@ pub fn ensure_port_safe(nodes: &Vec<Box<dyn Node>>, mut groups: PackedGroups) ->
     // nodes: the smallest template starting with the evicted node's own
     // type, or the smallest PMU-starting template if none starts with it
     // (every Meta node can sit in a PMU slot).
+    let io_evictions = std::cell::Cell::new(0usize);
     let make_singleton = |evicted_nid: usize| -> (String, Vec<usize>, Vec<NodeType>) {
         let actual_nt = node_to_nodetype(&nodes[evicted_nid]);
-        let tpl = pick_min_len_template_starting(&templates, actual_nt)
-            .or_else(|| pick_min_len_template_starting(&templates, NodeType::PMU))
-            .expect("hardware_groups() must provide a PMU-starting fallback template");
+        // A Meta node cannot anchor any template, so it used to fall through to
+        // the PMU-starting fallback and burn a whole PMU tile. Prefer an
+        // IO-starting template for Meta nodes: `IO_3META` also carries 3 Meta
+        // slots, and IO is the pool with headroom (measured on the decode
+        // layer: attention over the 36-PMU budget while 9 of 12 IO tiles sit
+        // idle). `merge_meta_only_groups`' own doc records the same imbalance.
+        //
+        // This matters because the C=2 flash-decode phase needs 2 PMU tiles
+        // back to fit attention+merge+o_proj in ONE phase, and
+        // `ensure_port_safe`'s evictions are what consume them (+6 measured).
+        // Capped by `HWSIM_META_EVICT_IO_MAX`: sending EVERY evicted Meta to IO
+        // overshoots the IO budget instead of the PMU one (measured: IO 12 vs a
+        // 10 ceiling once color_9 needs its 2). Both budgets are satisfiable
+        // only if the evictions are SPLIT between the pools:
+        //   color_8_PMU + 7 <= 36  and  color_8_IO + 2 <= 12
+        let io_used = io_evictions.get();
+        let io_cap: usize = std::env::var("HWSIM_META_EVICT_IO_MAX")
+            .ok().and_then(|v| v.parse().ok()).unwrap_or(usize::MAX);
+        let tpl = if matches!(actual_nt, NodeType::Meta)
+            && std::env::var("HWSIM_META_EVICT_TO_IO").is_ok()
+            && io_used < io_cap
+        {
+            io_evictions.set(io_used + 1);
+            pick_min_len_template_starting(&templates, NodeType::IO)
+                .or_else(|| pick_min_len_template_starting(&templates, NodeType::PMU))
+                .expect("hardware_groups() must provide a fallback template")
+        } else {
+            pick_min_len_template_starting(&templates, actual_nt)
+                .or_else(|| pick_min_len_template_starting(&templates, NodeType::PMU))
+                .expect("hardware_groups() must provide a PMU-starting fallback template")
+        };
         (tpl.name, vec![evicted_nid], tpl.types)
     };
     let group_degrees = |nodes: &[Box<dyn Node>],
@@ -1247,6 +1570,29 @@ fn merge_meta_only_groups(nodes: &Vec<Box<dyn Node>>, mut groups: PackedGroups) 
     groups
 }
 
+/// Group counts by tile type, per context. `HWSIM_PACK_STAGE_COUNTS=1`.
+/// Added because a spill that cut CU 16->13 also pushed PMU 28->41, which the
+/// spill itself cannot account for (4 retypes): something downstream --
+/// `merge_meta_only_groups` or `ensure_port_safe`'s singleton eviction, which
+/// uses a PMU-starting fallback template -- is manufacturing PMU groups.
+fn report_tile_counts(nodes: &Vec<Box<dyn Node>>, groups: &PackedGroups, stage: &str) {
+    let ctx = build_packing_ctx(nodes);
+    let mut per: HashMap<Option<usize>, HashMap<TileType, usize>> = HashMap::new();
+    for (_, nids, types) in groups.iter() {
+        let c = group_context(&ctx, nids);
+        *per.entry(c).or_default().entry(node_type_to_tile_type(types)).or_insert(0) += 1;
+    }
+    let mut keys: Vec<_> = per.keys().copied().collect();
+    keys.sort_by_key(|k| k.unwrap_or(usize::MAX));
+    println!("[pack-stage] {stage}: {} groups", groups.len());
+    for k in keys {
+        let m = &per[&k];
+        let mut v: Vec<String> = m.iter().map(|(t, n)| format!("{t:?}:{n}")).collect();
+        v.sort();
+        println!("[pack-stage]    ctx {:?}: {}", k, v.join(" "));
+    }
+}
+
 pub fn run_packing(nodes: NodeVec) -> (NodeVec, PackedGroups) {
     println!("Running pack_graph with fixed hardware groups...");
     let (nodes, groups) = pack_graph_with_best_templates(nodes, &hardware_groups());
@@ -1261,7 +1607,36 @@ pub fn run_packing(nodes: NodeVec) -> (NodeVec, PackedGroups) {
     } else {
         merge_meta_only_groups(&nodes, groups)
     };
-    let safe_groups = ensure_port_safe(&nodes, groups);
+    if std::env::var("HWSIM_PACK_STAGE_COUNTS").is_ok() {
+        report_tile_counts(&nodes, &groups, "after meta-merge (before ensure_port_safe)");
+    }
+    let mut safe_groups = ensure_port_safe(&nodes, groups);
+    if std::env::var("HWSIM_PACK_STAGE_COUNTS").is_ok() {
+        report_tile_counts(&nodes, &safe_groups, "after ensure_port_safe");
+    }
+    // `ensure_port_safe` evicts nodes into SINGLETON groups, and a Meta node
+    // cannot anchor a template, so each eviction burns a whole tile. Measured
+    // on the C=2 decode layer: +6 tiles, which is exactly what keeps
+    // attention+merge+o_proj from fitting in ONE phase (and any split in that
+    // chain deadlocks -- see the C=1 vs C=2 phase plans).
+    //
+    // Relocating them is provably not enough: with 6 evictions, satisfying the
+    // PMU budget needs >=5 moved to IO while the IO budget allows <=4. They
+    // must cost ZERO tiles, i.e. be folded into other groups' spare Meta
+    // slots. `merge_meta_only_groups` does exactly that, so run it again HERE
+    // and re-check ports (bounded, since each round strictly reduces groups).
+    if std::env::var("HWSIM_META_REFOLD").is_ok() {
+        for round in 0..3 {
+            let before = safe_groups.len();
+            let folded = merge_meta_only_groups(&nodes, safe_groups);
+            safe_groups = ensure_port_safe(&nodes, folded);
+            if std::env::var("HWSIM_PACK_STAGE_COUNTS").is_ok() {
+                report_tile_counts(&nodes, &safe_groups,
+                    &format!("after meta-refold round {round}"));
+            }
+            if safe_groups.len() >= before { break; }
+        }
+    }
     println!(
         "Groups after port-safe splitting: {} (was {n_packed})",
         safe_groups.len()

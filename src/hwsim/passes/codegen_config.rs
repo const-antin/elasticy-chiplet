@@ -1064,6 +1064,8 @@ pub enum PMUCfg {
         /// Set when the Bufferize IR node carries a RetileConfig (SystolicArray gather/scatter).
         /// Drives `BufferizeConfig.parallel` in the emitted BSV.
         parallel: Option<ParallelCfg>,
+        /// Drives `BufferizeConfig.passthrough`. See `nodes::Bufferize::passthrough`.
+        passthrough: bool,
     },
 }
 
@@ -1153,6 +1155,31 @@ pub fn collect_pmu_cfg_for_group(
             // a uniform 128 payload flits and every two-input map is balanced,
             // matching dfsim's uniform 129 (128 data + end) edge-for-edge.
             let accum_rank = b.accum_rank.map(|v| v as u32);
+            // DIAGNOSTIC: `HWSIM_ACCUM_RANK_CAP` caps every emitted accum_rank.
+            // `accum_rank` is the t_st level at which the PMU flushes its
+            // partial sum, and several creation sites hardcode it
+            // (`visit_accum` rank+2, `visit_accum_retile` at downtiler.rs:2340,
+            // and two literal `Some(4)`s) -- so `HWSIM_ACCUM_RANK`, which only
+            // covers `visit_accum`, reaches just 3 of the decode layer's 11
+            // Accums. On a CHUNKED stream a level of 4 can exceed the stream's
+            // deepest t_st, in which case the Accum never reaches a boundary,
+            // never flushes, and every consumer downstream is never even
+            // REQUESTED (activation is demand-driven). This cap tests that
+            // mechanism across ALL sites in one run; it is not a fix.
+            let accum_rank = match std::env::var("HWSIM_ACCUM_RANK_CAP")
+                .ok()
+                .and_then(|v| v.parse::<u32>().ok())
+            {
+                Some(cap) => accum_rank.map(|v| {
+                    if v > cap {
+                        println!("accum_rank cap: node {id} {v} -> {cap}");
+                        cap
+                    } else {
+                        v
+                    }
+                }),
+                None => accum_rank,
+            };
 
             // Emit the BSV ParallelConfig verbatim from the resolved geometry the
             // downtiler captured: `retile_tile_dims` ([tile_rows, tile_cols], in
@@ -1217,7 +1244,17 @@ pub fn collect_pmu_cfg_for_group(
                 // bufferize rank), so it loops at the chunk/token level == `rk`,
                 // the bufferize's own rank. (dfsim repeats the tokens, not the
                 // elements; emitting 0 here made the PMU repeat at element level.)
-                repeat_rank: rk,
+                // `HWSIM_REPEAT_RANK`: the self-loop repeat replays at the
+                // bufferize's own rank, which assumes the UNCHUNKED logical
+                // nesting -- the same assumption that makes `TakeLast`'s
+                // hardcoded 2 and `visit_accum`'s `rank + 2` wrong when
+                // chunking is on. If the accum FLUSHES at one level and the
+                // repeat REPLAYS at another, the re-expansion desynchronises
+                // from the finals and the merge zip starves.
+                repeat_rank: std::env::var("HWSIM_REPEAT_RANK")
+                    .ok()
+                    .and_then(|v| v.parse::<u32>().ok())
+                    .unwrap_or(rk),
                 // A token-loop replay (self_loop_repeat / RepeatStatic) promotes the
                 // physical st by +1 on its last copy in dfsim (BufferNode
                 // `ref_message_for_repeat` and `RepeatStatic`, both unconditional).
@@ -1229,6 +1266,7 @@ pub fn collect_pmu_cfg_for_group(
                 accum_reduces_t_st_level: b.accum_reduces_t_st_level,
                 token_promotes_t_st_level: b.token_promotes_t_st_level,
                 parallel,
+                passthrough: b.passthrough,
             });
         }
     }

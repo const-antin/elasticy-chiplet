@@ -1085,12 +1085,23 @@ fn parse_to_nodes_graph_inner(
                     }
                 };
 
-                nodes.push(Box::new(Map::new_with_tile_size(
+                let mut map_node = Map::new_with_tile_size(
                     vec![input_1, input_2],
                     output,
                     func,
                     to_symbolic(&binary.dtype_out),
-                )))
+                );
+                // An explicit frontend choice of which input's stop tokens
+                // drive the output. `resolve_binarymap_st_provenance` leaves
+                // Maps with `st_from_input` already set alone, so this wins
+                // over the heuristic pass (the flash-decoding merge epilogue
+                // needs it: its zips mix TakeLast-derived finals with
+                // Accum-then-Repeat globals, which the heuristic can't
+                // disambiguate).
+                if let Some(idx) = binary.st_from_input {
+                    map_node.st_from_input = Some(idx as usize);
+                }
+                nodes.push(Box::new(map_node))
             }
             Some(step_perf_ir_proto::operation::OpType::Counter(ctr)) => {
                 // 1D index source. Unlike Counter2D this needs no new BSV:
@@ -1405,12 +1416,19 @@ fn parse_to_nodes_graph_inner(
                 let input_channel =
                     get_or_create_input!(bufferize.input_id, bufferize.stream_idx.unwrap_or(0));
                 let output_channel = get_or_create_output!(operation.id, 0);
-                nodes.push(Box::new(Bufferize::new_with_tile_size(
+                let mut buf_node = Bufferize::new_with_tile_size(
                     input_channel,
                     output_channel,
                     bufferize.rank as usize,
                     to_symbolic(&bufferize.dtype),
-                )))
+                );
+                // Explicit frontend choice; see `Bufferize.passthrough` in
+                // ops.proto for why a reconvergent fast path needs the
+                // no-token-round-trip mode.
+                buf_node.passthrough = bufferize.passthrough.unwrap_or(false);
+                eprintln!("[pt-parse] Bufferize op {} passthrough={:?} -> node {}",
+                    operation.id, bufferize.passthrough, buf_node.passthrough);
+                nodes.push(Box::new(buf_node))
             }
             Some(step_perf_ir_proto::operation::OpType::RepeatStatic(repeat)) => {
                 // Input channel
@@ -2369,19 +2387,101 @@ fn parse_to_nodes_graph_inner(
                     .product::<usize>()
                     .max(1);
 
+                // Flash-decoding experiment knob (`HWSIM_SCAN_CHUNK_FACTOR=C`):
+                // split every static-trip-count Scan into C independent
+                // chunk recurrences (strided dealing; see
+                // `nodes::Scan::chunk_factor`'s contract). The per-chunk
+                // trip count is `n / C` — the division happens HERE because
+                // this is where the static count is known and the ctr
+                // `Literal` is synthesized. Requires divisibility (neutral-
+                // element padding of the scanned stream isn't synthesized
+                // yet); dynamic-ctr scans are left unchunked with a loud
+                // warning. NOTE: with C > 1 each Scan's `TakeLast` tap
+                // emits C context-finals per invocation instead of 1, so
+                // the epilogue is only numerically meaningful once the
+                // frontend adds the merge (FLASH_DECODING_FEASIBILITY.md) —
+                // this knob exists for ring-throughput measurements.
+                let chunk_factor: usize = std::env::var("HWSIM_SCAN_CHUNK_FACTOR")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .filter(|&cf| cf > 1)
+                    .unwrap_or(1);
+
+                // Frontend-declared chunking (proto `chunk_factor`,
+                // flash-decoding): the frontend already divided the ctr
+                // metadata (ceil(tiles/C)) and padded every DynN walk to a
+                // multiple of C, so NO division happens here -- works for
+                // dynamic ctrs, which the env knob above cannot handle.
+                // Declared per-Scan in the graph, it takes precedence over
+                // the whole-graph env experiment knob.
+                let proto_chunk_factor = scan.chunk_factor.unwrap_or(0).max(1) as usize;
+                if proto_chunk_factor > 1 {
+                    if chunk_factor > 1 {
+                        eprintln!(
+                            "WARNING: HWSIM_SCAN_CHUNK_FACTOR={chunk_factor} ignored for \
+                             Scan (op {}) -- the graph declares chunk_factor={} itself \
+                             (ctr already divided by the frontend)",
+                            operation.id, proto_chunk_factor
+                        );
+                    }
+                    println!(
+                        "flash-decoding: Scan (op {}) runs {proto_chunk_factor} \
+                         chunk contexts (per-chunk ctr supplied by the frontend)",
+                        operation.id
+                    );
+                }
+
+                // For a STATIC ctr the parser synthesizes the ctr Literal
+                // from the declared (already padded, full-length) axis, so
+                // the per-chunk division happens here whichever mechanism
+                // requested the chunking. For a DYNAMIC ctr the frontend's
+                // divided metadata stream is used as-is.
+                let effective_chunk_factor = if proto_chunk_factor > 1 {
+                    proto_chunk_factor
+                } else {
+                    chunk_factor
+                };
                 let (ctr, rank) = match static_rank {
                     Some(n) => {
+                        let per_chunk = if effective_chunk_factor > 1 {
+                            assert!(
+                                n % effective_chunk_factor == 0,
+                                "chunk factor {effective_chunk_factor} must divide the \
+                                 scanned axis length {n} (stream padding is not \
+                                 synthesized yet; pick a divisible C or pad the model)"
+                            );
+                            println!(
+                                "chunking Scan (op {}) into \
+                                 {effective_chunk_factor} contexts x {} steps (was 1 x {n})",
+                                operation.id,
+                                n / effective_chunk_factor
+                            );
+                            n / effective_chunk_factor
+                        } else {
+                            n
+                        };
                         let ctr = ChannelID::new();
                         let ctr_tile_size = to_symbolic(&scan.dtype_b);
                         nodes.push(Box::new(crate::hwsim::graph::nodes::Literal::new_with_count(
-                            crate::hwsim::types::Tile::from_scalar(Scalar::U32(n as u32)),
+                            crate::hwsim::types::Tile::from_scalar(Scalar::U32(per_chunk as u32)),
                             ctr,
                             ctr_tile_size,
                             invocations,
                         )));
-                        (ctr, n)
+                        (ctr, per_chunk)
                     }
-                    None => (real_ctr_source_edge, 0),
+                    None => {
+                        if chunk_factor > 1 && proto_chunk_factor <= 1 {
+                            eprintln!(
+                                "WARNING: HWSIM_SCAN_CHUNK_FACTOR={chunk_factor} ignored for \
+                                 Scan (op {}) with a dynamic ctr — per-chunk trip-count \
+                                 division needs a static count (frontend must divide for \
+                                 ragged lengths, see proto Scan.chunk_factor)",
+                                operation.id
+                            );
+                        }
+                        (real_ctr_source_edge, 0)
+                    }
                 };
 
                 // Placeholder seed value (matches df-sim's zero-payload
@@ -2394,7 +2494,7 @@ fn parse_to_nodes_graph_inner(
                     t_st: 0,
                 };
 
-                nodes.push(Box::new(crate::hwsim::graph::nodes::Scan::new_with_loop_fields(
+                let mut scan_node = crate::hwsim::graph::nodes::Scan::new_with_loop_fields(
                     input1,
                     ctr,
                     output,
@@ -2406,7 +2506,19 @@ fn parse_to_nodes_graph_inner(
                     func2,
                     scan.inclusive,
                     Some(to_symbolic(&scan.dtype_b)),
-                )))
+                );
+                // The node field's contract is "ctr already carries the
+                // per-chunk count", which holds for: proto-declared chunking
+                // (frontend divided the dynamic metadata / parser divided
+                // the static Literal above), or the env knob on a static
+                // ctr (divided above). The env knob on a DYNAMIC ctr never
+                // divided anything, so it must not set the field.
+                if proto_chunk_factor > 1 {
+                    scan_node.chunk_factor = proto_chunk_factor;
+                } else if chunk_factor > 1 && static_rank.is_some() {
+                    scan_node.chunk_factor = chunk_factor;
+                }
+                nodes.push(Box::new(scan_node))
             }
             Some(step_perf_ir_proto::operation::OpType::TakeLast(take_last)) => {
                 let input = get_or_create_input!(take_last.input_id, take_last.stream_idx.unwrap_or(0));
@@ -2421,15 +2533,87 @@ fn parse_to_nodes_graph_inner(
                 // nothing -- see
                 // `scan_loop_supplies_its_own_logical_level_so_take_last_reduces`.
                 //
-                // LIMITATION: this assumes exactly one logical level beneath
-                // the scanned axis. A graph with deeper logical nesting
-                // inside that axis needs a real derivation from the input
-                // stream's logical rank rather than this constant.
+                // ...UNLESS the tapped Scan is CHUNKED (flash-decoding,
+                // `chunk_factor > 1`). A chunked Select interleaves C
+                // contexts and stamps each context's loop-end one level
+                // shallower, so the per-chunk finals sit at t_st = 1, not 2.
+                // Measured on the chunked flash-decode cascade fixture
+                // (C=2, B=2, tc=6): the tap's input carries t_st=0 x8,
+                // t_st=1 x3, t_st=2 x1 -- rank 2 selects ONE tile where the
+                // merge needs B*C=4, and `t_st >= 1` selects exactly 4.
+                // Bluesim drains the fixture at rank 1 where rank 2
+                // deadlocks; conversely forcing rank 1 on the UNCHUNKED
+                // layer breaks its teardown (verify_c1.sh Arm B, plan §1).
+                // So the rank is derived per-tap: trace the tapped edge
+                // back through Broadcasts to its producer and use 1 iff
+                // that producer is a Scan that chunking applies to.
+                //
+                // LIMITATION: still assumes exactly one logical level
+                // beneath the scanned axis; deeper nesting needs a real
+                // derivation from the input stream's logical rank.
+                // `HWSIM_TAKELAST_RANK` force-overrides both cases for
+                // experiments.
+                let taps_chunked_scan = {
+                    let env_chunk: usize = std::env::var("HWSIM_SCAN_CHUNK_FACTOR")
+                        .ok()
+                        .and_then(|v| v.parse().ok())
+                        .filter(|&cf| cf > 1)
+                        .unwrap_or(1);
+                    let mut cur_id = take_last.input_id;
+                    let mut chunked = false;
+                    // Bounded walk: proto graphs are DAGs, but don't trust it.
+                    for _ in 0..64 {
+                        let Some(producer) = program_graph
+                            .operators
+                            .iter()
+                            .find(|o| o.id == cur_id)
+                        else {
+                            break;
+                        };
+                        match &producer.op_type {
+                            Some(step_perf_ir_proto::operation::OpType::Scan(s)) => {
+                                // Mirrors the Scan arm: proto-declared
+                                // chunking always applies; the env knob
+                                // only chunks static-trip-count Scans.
+                                let is_static = matches!(
+                                    dim_shapes_to_sym(&producer.out_stream_shape).last(),
+                                    Some(SymTileDim::Static(_))
+                                );
+                                chunked = s.chunk_factor.unwrap_or(0) > 1
+                                    || (env_chunk > 1 && is_static);
+                                break;
+                            }
+                            Some(step_perf_ir_proto::operation::OpType::Broadcast(b)) => {
+                                cur_id = b.input_id;
+                            }
+                            _ => break,
+                        }
+                    }
+                    chunked
+                };
+                let derived_rank = if taps_chunked_scan { 1 } else { 2 };
+                let take_last_rank: usize = std::env::var("HWSIM_TAKELAST_RANK")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(derived_rank);
+                if take_last_rank != 2 || taps_chunked_scan {
+                    println!(
+                        "TakeLast (op {}): rank {} ({}, taps {} scan)",
+                        operation.id,
+                        take_last_rank,
+                        if std::env::var("HWSIM_TAKELAST_RANK").is_ok() {
+                            "env override"
+                        } else {
+                            "derived"
+                        },
+                        if taps_chunked_scan { "a CHUNKED" } else { "an unchunked" },
+                    );
+                }
                 nodes.push(Box::new(crate::hwsim::graph::nodes::TakeLast::new_with_rank(
                     input,
                     output,
                     to_symbolic(&take_last.dtype),
-                    2,
+                    take_last_rank,
                 )))
             }
             _ => {
@@ -5882,6 +6066,7 @@ mod test {
                             stream_idx: Some(0),
                             rank: 1,
                             dtype: dtype(),
+                            passthrough: None,
                         }),
                     ),
                     op(
@@ -6288,6 +6473,92 @@ mod test {
         assert!(generated.contains("ctr_max_input_idx:"),
             "expected the real per-invocation ctr_max port index, got:\n{generated}");
         println!("Real BSV codegen from a Python-authored full FlashAttention cascade succeeded.");
+    }
+
+    /// Minimal CHUNKED (flash-decoding) cascade fixture: the same 3-Scan
+    /// cascade as [`parses_real_python_flash_attention_cascade_to_bsv`], but
+    /// with `chunk_factor=2` on every Scan, `TakeLast(keep_last=2)` finals
+    /// taps, and the rescale-and-sum merge epilogue in its OWN group (own
+    /// phase). Protobuf comes from
+    /// `step_tl/tests/test_flash_decode_chunked_cascade.py`.
+    ///
+    /// Purpose: the full decode layer with `ELASTICY_FLASH_DECODE_CHUNKS=2`
+    /// deadlocks on real Bluesim at ~cycle 6,600 with the merge phase never
+    /// fully activating (PMU 39 / PMU 76 get zero `Next config` events while
+    /// the rest of the merge chain activates and jams against them) -- see
+    /// FLASH_DECODE_DEBUG_STATUS.md. This emits the minimal PackedConfigs.bsv
+    /// reproducing that phase structure, replayable on the prebuilt fabric
+    /// binary in ~50s per iteration instead of the layer's 16-minute builds:
+    ///
+    /// ```text
+    /// cp examples/flash_decode_chunked_cascade_c2/PackedConfigs.bsv \
+    ///    ../elasticy/test/flash_decode_merge_c2/
+    /// cd ../elasticy
+    /// make TOPFILE=test/flash_decode_merge_c2/PackedConfigs.bsv \
+    ///      TOPMODULE=mkPackedConfigsSmoke b_all       # encode instructions.hex
+    /// ./build/bin/mkModernHeteroSystemTest_b_sim      # replay on the fabric
+    /// ```
+    ///
+    /// The ctr reader's hex (per-chunk trip count, raw integer lines) must
+    /// exist in the elasticy cwd as `{file_path_id}.hex` -- the test prints
+    /// the assigned id.
+    #[test]
+    fn flash_decode_chunked_cascade_compiles_to_bsv() {
+        let path = "examples/flash_decode_chunked_cascade_c2.pb";
+        let nodes = load_graph_before_downtile(path);
+        println!("Parsed {} top-level nodes", nodes.len());
+
+        use crate::hwsim::passes::downtiler::Downtiler;
+        let downtiled = Downtiler::downtile_heterogeneous(nodes, 4);
+
+        let select_contexts: Vec<usize> = downtiled.iter()
+            .filter_map(|n| n.as_any().downcast_ref::<crate::hwsim::graph::nodes::Select>())
+            .map(|s| s.num_contexts)
+            .collect();
+        // `FD_CHUNKS` mirrors the generator's env knob so the C=1 control
+        // (chunking off, the plain multi-invocation cascade) can reuse this
+        // test verbatim -- that control is what proves the deadlock needs
+        // num_contexts > 1 and not merely invocations > 1.
+        let expect_ctx: usize = std::env::var("FD_CHUNKS")
+            .ok().and_then(|v| v.parse().ok()).unwrap_or(2);
+        // Count is not asserted: `FD_SCANS=1` trims the cascade to a single
+        // Scan (the one-Select variant, needed because Bluesim's
+        // SELECT_TRACE lines carry no sid and three Selects interleave).
+        // What must hold either way is that EVERY Select got exactly
+        // `chunk_factor` contexts.
+        assert!(!select_contexts.is_empty()
+                && select_contexts.iter().all(|&c| c == expect_ctx),
+            "chunk_factor={expect_ctx} on a single-tile state should give every \
+             Scan's Select exactly {expect_ctx} contexts, got {select_contexts:?}");
+        let num_selects = select_contexts.len();
+
+        // Print the reader file ids so the Bluesim-side hex can be staged.
+        for n in &downtiled {
+            if let Some(r) = n.as_any().downcast_ref::<crate::hwsim::graph::nodes::AddressReader>() {
+                println!("AddressReader file_path_id={}", r.file_path_id);
+            }
+        }
+
+        let (packed_nodes, packed_groups) = run_packing(downtiled);
+        let packed_groups = ensure_port_safe(&packed_nodes, packed_groups);
+
+        std::env::set_var("HWSIM_ANNEAL_SECS", "2");
+        let out_dir = "examples/flash_decode_chunked_cascade_c2";
+        let placement_result = run_placement(out_dir, &packed_nodes, &packed_groups);
+        run_bluespec_codegen(out_dir, 4, &packed_nodes, &packed_groups,
+            Some(&placement_result.state.pos));
+
+        let generated = std::fs::read_to_string(format!("{out_dir}/PackedConfigs.bsv"))
+            .expect("run_bluespec_codegen should have written PackedConfigs.bsv");
+        assert!(generated.matches(&format!("num_contexts: {expect_ctx}")).count() >= num_selects,
+            "expected {num_selects} SelectConfig literals with num_contexts: {expect_ctx} in:\n{generated}");
+        // The four merge zips must carry the explicit st source choice the
+        // layer uses (st from input 0 == tokens_from_input_1 False + skip).
+        let skip_count = generated.matches("skip_stop_token_check: True").count();
+        assert!(num_selects == 1 || skip_count >= 4,
+            "expected the merge zips (Sub/Mul/Mul/Div) plus scan folds to skip \
+             the strict stop-token check, got only {skip_count} skips in:\n{generated}");
+        println!("Chunked flash-decode cascade BSV codegen succeeded -> {out_dir}");
     }
 
     /// Same Python-authored FlashAttention cascade, but downtiled 4 -> 2 so

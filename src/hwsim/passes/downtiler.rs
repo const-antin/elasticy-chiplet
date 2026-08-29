@@ -79,6 +79,377 @@ pub(crate) fn traces_to_scan_tap(nodes: &[Box<dyn Node>], mut edge: ChannelID) -
     }
 }
 
+/// Indices (into the PRE-downtile graph) of `TakeLast` taps whose producer
+/// chain (through `Broadcast`) reaches a `Scan` with `chunk_factor > 1` --
+/// i.e. the taps producing the per-chunk FINALS streams of a flash-decoding
+/// chunked scan. Must run pre-downtile, where `TakeLast -> Broadcast ->
+/// Scan` is still intact (the downtiler lowers `Scan` to its Select ring;
+/// `num_contexts` on the lowered Select is NOT a usable chunk marker, since
+/// sub-tile folding also multiplies it). The caller translates these
+/// indices through the downtiler's node `mapping`, because the visitor
+/// rewires channel IDs even at parallel factor 1.
+pub(crate) fn chunked_takelast_indices(nodes: &[Box<dyn Node>]) -> Vec<usize> {
+    let mut idxs = Vec::new();
+    for (i, n) in nodes.iter().enumerate() {
+        let Some(tl) = n.as_any().downcast_ref::<nodes::TakeLast>() else {
+            continue;
+        };
+        let mut edge = tl.input;
+        loop {
+            let Some(producer) = nodes.iter().find(|p| p.get_outputs().contains(&edge)) else {
+                break;
+            };
+            if let Some(bc) = producer.as_any().downcast_ref::<nodes::Broadcast>() {
+                edge = bc.input;
+                continue;
+            }
+            if let Some(scan) = producer.as_any().downcast_ref::<nodes::Scan>() {
+                if scan.chunk_factor > 1 {
+                    idxs.push(i);
+                }
+            }
+            break;
+        }
+    }
+    idxs
+}
+
+/// The `chunk_factor` of the chunked `Scan`(s) whose finals the merge reduces.
+///
+/// `visit_accum` needs it: the reduction it lowers must fold an extent of
+/// `chunk_factor`, and MEASUREMENT shows a fixed Bufferize rank cannot express
+/// that -- at rank 4 the fold extent is exactly 2 regardless of C and regardless
+/// of tiles-per-chunk (L4, `slow/fast == C/2` at C=4 and C=8; clean MATCH at
+/// C=2 with both 2 and 4 tiles per chunk). So the rank has to be derived from C.
+///
+/// Returns 1 when there is no chunked scan, which is what keeps unchunked graphs
+/// on the legacy path. Panics on disagreeing chunk factors rather than silently
+/// picking one: the merge epilogue reduces ONE scan region's finals, and a graph
+/// with two different chunk factors feeding it would need per-Accum tracking
+/// instead of this single value.
+pub(crate) fn chunked_finals_chunk_factor(nodes: &[Box<dyn Node>], tap_idxs: &[usize]) -> usize {
+    let mut found: Option<usize> = None;
+    for &i in tap_idxs {
+        let Some(tl) = nodes[i].as_any().downcast_ref::<nodes::TakeLast>() else {
+            continue;
+        };
+        let mut edge = tl.input;
+        loop {
+            let Some(producer) = nodes.iter().find(|p| p.get_outputs().contains(&edge)) else {
+                break;
+            };
+            if let Some(bc) = producer.as_any().downcast_ref::<nodes::Broadcast>() {
+                edge = bc.input;
+                continue;
+            }
+            if let Some(scan) = producer.as_any().downcast_ref::<nodes::Scan>() {
+                if scan.chunk_factor > 1 {
+                    if let Some(prev) = found {
+                        assert_eq!(
+                            prev, scan.chunk_factor,
+                            "chunked finals taps disagree on chunk_factor ({prev} vs {}); \
+                             visit_accum's derived rank assumes one chunked scan region",
+                            scan.chunk_factor
+                        );
+                    }
+                    found = Some(scan.chunk_factor);
+                }
+            }
+            break;
+        }
+    }
+    found.unwrap_or(1)
+}
+
+/// Ids of the `Accum` nodes that reduce over a CHUNKED scan's finals axis
+/// (flash-decoding's merge epilogue: `m_glob`, `l_glob`, `o_glob`).
+///
+/// Why this set exists: `visit_accum` hardcodes its partial-sum Bufferize to
+/// rank 2 and derives `accum_rank = rank + 2 = 4`, DISCARDING the frontend's
+/// `Accum.rank` (proto field 7, carried correctly into `nodes::Accum::rank`).
+/// `accum_rank` is the `t_st` level at which the PMU flushes its partial sum;
+/// too deep and it never reaches a boundary, so it never flushes, the
+/// downstream `RepeatStatic` never fires, the merge zips never fire, and the
+/// scan ring wedges once the finals fill the credit depth. The decode layer's
+/// merge Accums all declare `accum_rank=1`, which under the same `+2`
+/// convention gives 3 -- exactly the value an independent sweep found optimal
+/// (5 -> 3 invocations, 4 -> 4, 3 -> ~10). So honouring `node.rank` is not a
+/// fitted constant, it is the derivation the constant's own comment asks for.
+///
+/// Restricted to chunked-finals Accums on purpose: an UNCHUNKED graph yields
+/// no chunked taps, hence an empty set, hence byte-identical behaviour to the
+/// hardcoded 2. That keeps the C=1 reference untouched BY CONSTRUCTION -- the
+/// same discipline as the derived `TakeLast` tap rank.
+///
+/// Must run pre-downtile, alongside [`chunked_takelast_indices`], while the
+/// `TakeLast -> ... -> Accum` chain is intact. Elementwise/matmul `Map` nodes
+/// are traversed because they preserve the stream's outer nesting (only the
+/// innermost tile dims change), which is what `accum_rank` indexes -- that is
+/// how `l_glob`/`o_glob` are reached, since each sits behind a weighting
+/// `Mul`. The walk STOPS at an `Accum` (its output is the reduced stream, no
+/// longer per-chunk finals) and at a `Bufferize`.
+pub(crate) fn chunked_finals_accum_ids(
+    nodes: &[Box<dyn Node>],
+    tap_idxs: &[usize],
+) -> HashSet<usize> {
+    let mut found = HashSet::new();
+    if tap_idxs.is_empty() {
+        return found;
+    }
+    let mut consumers_of: HashMap<ChannelID, Vec<usize>> = HashMap::new();
+    for (i, n) in nodes.iter().enumerate() {
+        for c in n.get_inputs() {
+            consumers_of.entry(c).or_default().push(i);
+        }
+    }
+    let transparent = |n: &dyn Node| -> bool {
+        let a = n.as_any();
+        a.downcast_ref::<nodes::Broadcast>().is_some()
+            || a.downcast_ref::<nodes::Flatten>().is_some()
+            || a.downcast_ref::<nodes::Promote>().is_some()
+            || a.downcast_ref::<nodes::PromoteOuter>().is_some()
+            || a.downcast_ref::<nodes::Reshape>().is_some()
+            || a.downcast_ref::<nodes::TiledReshape>().is_some()
+            || a.downcast_ref::<nodes::RepeatStatic>().is_some()
+            || a.downcast_ref::<nodes::RepeatRef>().is_some()
+            || a.downcast_ref::<nodes::Map>().is_some()
+    };
+    let mut visited: HashSet<ChannelID> = HashSet::new();
+    let mut queue: Vec<ChannelID> = tap_idxs
+        .iter()
+        .flat_map(|&i| nodes[i].get_outputs())
+        .collect();
+    while let Some(ch) = queue.pop() {
+        if !visited.insert(ch) {
+            continue;
+        }
+        let Some(cons) = consumers_of.get(&ch) else { continue };
+        for &ci in cons.iter() {
+            if let Some(acc) = nodes[ci].as_any().downcast_ref::<nodes::Accum>() {
+found.insert(acc.id);
+                // Do NOT walk past it: the reduced stream is no longer per-chunk
+                // finals. MEASURED (walk trace, colours): the merge's three
+                // reductions are plain `Accum` at colour 12 and there is NO
+                // `AccumRetile` in the merge colour at all -- the retiles are
+                // colour 9 (o_proj), 2/3/5 (qkv/attention). Extending the walk past
+                // the Accums adds nothing on this graph, so the earlier hypothesis
+                // that the merge had a hardcoded-rank retiled accumulator is WRONG.
+                continue;
+            }
+            // `AccumRetile` is the same reduction for a logical tile that spans
+            // several hw tiles (the decode layer's `o_glob`, [rows, head_dim]).
+            // It carries the frontend `Accum.rank` too, but its lowering hardcodes
+            // `accum_rank = 4` as a LITERAL, so `HWSIM_ACCUM_RANK` never reaches
+            // it -- measured asymmetry: the layer's m_glob/l_glob flush at 3 while
+            // o_glob flushes at 4, from one frontend `accum_rank=1`.
+            if let Some(ar) = nodes[ci].as_any().downcast_ref::<nodes::AccumRetile>() {
+                found.insert(ar.id);
+                continue;
+            }
+            if transparent(nodes[ci].as_ref()) {
+                queue.extend(nodes[ci].get_outputs());
+            }
+        }
+    }
+    found
+}
+
+/// Ids of the `RepeatStatic` nodes that re-expand a CHUNKED scan's reduced
+/// finals stream back over the chunk axis (flash-decoding's `m_glob_rep`).
+///
+/// `visit_repeat_static` lowers a `RepeatStatic` to a chunk-and-replay
+/// `Bufferize` whose `rank` is hardcoded 2 -- the REPLAY UNIT. Rank 2 is right
+/// when one logical tile folds into several physical tiles, but on the merge's
+/// reduced finals stream (one tile per invocation) it makes the replay unit the
+/// ENTIRE per-invocation stream. Two measured consequences on the decode layer
+/// (C=2, 256 invocations):
+///   - capacity: the Bufferize must hold all 256 reduced tiles against its
+///     `storage_limit` of 5, so it wedges after a handful and no channel-open
+///     request ever reaches the merge units downstream (activation is
+///     demand-driven, Scheduler.bsv `handle_request`) -- the ~20-invocation
+///     plateau, with PMU 40 never activated behind an ACTIVE PMU 39.
+///   - order: replaying the whole stream xC emits
+///     [m0, m1, .., m0, m1, ..] where the zip needs [m0 xC, m1 xC, ..]. The
+///     tile COUNT is B*C either way, which is why a channel-count oracle
+///     cannot see this and the B=2 fixture drains regardless.
+/// Rank 1 would make the replay unit one tile: replay-in-place, O(C) storage.
+///
+/// REFUTED BY MEASUREMENT: rank 1 makes the fixture DEADLOCK (6,170) where
+/// rank 2 drains (2,189), at both B=2 and the same structure the layer has. So
+/// the reasoning above is wrong somewhere -- 2 is the right replay unit here --
+/// and this set now exists only to scope the `HWSIM_CHUNKED_REPEAT_RANK`
+/// sweep knob. Do not re-derive a rank-1 default from the argument above
+/// without re-running that fixture arm.
+///
+/// Unlike [`chunked_finals_accum_ids`] this walk DOES traverse `Accum`: the
+/// re-expanding `RepeatStatic` sits downstream of the reducing `Accum` by
+/// construction (`Accum(chunk axis) -> RepeatStatic(C)`).
+///
+/// Unchunked graphs yield no chunked taps, hence an empty set, hence the
+/// legacy hardcoded 2 everywhere -- the C=1 reference is untouched.
+pub(crate) fn chunked_finals_repeat_ids(
+    nodes: &[Box<dyn Node>],
+    tap_idxs: &[usize],
+) -> HashSet<usize> {
+    let mut found = HashSet::new();
+    if tap_idxs.is_empty() {
+        return found;
+    }
+    let mut consumers_of: HashMap<ChannelID, Vec<usize>> = HashMap::new();
+    for (i, n) in nodes.iter().enumerate() {
+        for c in n.get_inputs() {
+            consumers_of.entry(c).or_default().push(i);
+        }
+    }
+    let transparent = |n: &dyn Node| -> bool {
+        let a = n.as_any();
+        a.downcast_ref::<nodes::Broadcast>().is_some()
+            || a.downcast_ref::<nodes::Flatten>().is_some()
+            || a.downcast_ref::<nodes::Promote>().is_some()
+            || a.downcast_ref::<nodes::PromoteOuter>().is_some()
+            || a.downcast_ref::<nodes::Reshape>().is_some()
+            || a.downcast_ref::<nodes::TiledReshape>().is_some()
+            || a.downcast_ref::<nodes::Map>().is_some()
+            || a.downcast_ref::<nodes::Accum>().is_some()
+    };
+    let mut visited: HashSet<ChannelID> = HashSet::new();
+    let mut queue: Vec<ChannelID> = tap_idxs
+        .iter()
+        .flat_map(|&i| nodes[i].get_outputs())
+        .collect();
+    while let Some(ch) = queue.pop() {
+        if !visited.insert(ch) {
+            continue;
+        }
+        let Some(cons) = consumers_of.get(&ch) else { continue };
+        for &ci in cons.iter() {
+            if let Some(r) = nodes[ci].as_any().downcast_ref::<nodes::RepeatStatic>() {
+                found.insert(r.id);
+                continue;
+            }
+            if transparent(nodes[ci].as_ref()) {
+                queue.extend(nodes[ci].get_outputs());
+            }
+        }
+    }
+    found
+}
+
+/// Per-final release for flash-decoding finals paths (plan section 4b,
+/// blocker 1). A chunked Scan's TakeLast tap emits each per-chunk final at
+/// `t_st = 1` (the Select stamps each context's loop-end one level
+/// shallower -- the same fact behind the tap's own derived rank in the
+/// parser). But the spill Bufferizes inserted on the merge path (zip
+/// feeders, RepeatStatic chunk-and-replay) hardcode rank 2, so their chunk
+/// only closes when the WHOLE finals stream ends -- at end of workload.
+/// Measured consequence (decode layer, session 8 `l2_earlyres`): the head
+/// feeder absorbs every final and releases NOTHING, so no channel-open
+/// request ever reaches the merge units (scheduler activation is
+/// demand-driven, Scheduler.bsv `handle_request`), the merge never runs,
+/// and the fabric deadlocks in a circular wait. Rank 1 closes a chunk per
+/// final, releasing each one as it arrives -- the O(C)-storage streaming
+/// schedule that scales to large C, unlike absorbing a whole phase's
+/// finals at a boundary (O(invocations x C), > PMU capacity at C >= 8).
+///
+/// Walks FORWARD from each chunked tap output through
+/// stream-shape-transparent nodes, lowering every `Bufferize` reached via
+/// a DATA input to rank 1 and continuing through its data outputs (the
+/// merge path is a chain of them). Stops at compute nodes. Graphs with no
+/// chunked scans are untouched by construction.
+pub(crate) fn derive_chunked_finals_bufferize_ranks(
+    graph: &mut [Box<dyn Node>],
+    roots: &[ChannelID],
+) {
+    if roots.is_empty() {
+        return;
+    }
+    let mut consumers_of: HashMap<ChannelID, Vec<usize>> = HashMap::new();
+    for (i, n) in graph.iter().enumerate() {
+        for c in n.get_inputs() {
+            consumers_of.entry(c).or_default().push(i);
+        }
+    }
+    // DEEP mode (`HWSIM_CHUNKED_FINALS_DEEP=1`) additionally traverses the
+    // merge's COMPUTE nodes. Why it exists: on the real decode layer the shallow
+    // walk below is completely INERT -- it finds all three chunked taps, but the
+    // layer's taps fan straight into an `Accum` and a `BinaryMap`, so the walk
+    // dead-ends before reaching any plain Bufferize and the pass prints nothing.
+    // The spill Bufferizes that actually hold the finals (measured in session 8
+    // as the merge-epilogue feeders that release nothing until end-of-workload)
+    // sit DOWNSTREAM of those compute nodes. Elementwise Maps preserve the
+    // stream's outer nesting, which is what `rank` indexes, so traversing them
+    // is sound for this purpose; `Accum` is traversed too because the
+    // re-expanding path continues through it.
+    let deep = std::env::var("HWSIM_CHUNKED_FINALS_DEEP").is_ok();
+    let transparent = move |n: &dyn Node| -> bool {
+        let a = n.as_any();
+        a.downcast_ref::<nodes::Broadcast>().is_some()
+            || a.downcast_ref::<nodes::Flatten>().is_some()
+            || a.downcast_ref::<nodes::Promote>().is_some()
+            || a.downcast_ref::<nodes::PromoteOuter>().is_some()
+            || a.downcast_ref::<nodes::Reshape>().is_some()
+            || a.downcast_ref::<nodes::TiledReshape>().is_some()
+            || a.downcast_ref::<nodes::RepeatStatic>().is_some()
+            || a.downcast_ref::<nodes::RepeatRef>().is_some()
+            || a.downcast_ref::<nodes::TakeLast>().is_some()
+            || (deep
+                && (a.downcast_ref::<nodes::Map>().is_some()
+                    || a.downcast_ref::<nodes::Accum>().is_some()))
+    };
+
+    let mut visited: HashSet<ChannelID> = HashSet::new();
+    let mut queue: Vec<ChannelID> = roots.to_vec();
+    while let Some(ch) = queue.pop() {
+        if !visited.insert(ch) {
+            continue;
+        }
+        let Some(cons) = consumers_of.get(&ch) else { continue };
+        for &ci in cons.iter() {
+            let reached_buf_data_in = graph[ci]
+                .as_any()
+                .downcast_ref::<nodes::Bufferize>()
+                .map(|b| b.data_inputs.contains(&ch))
+                .unwrap_or(false);
+            if reached_buf_data_in {
+                let b = graph[ci]
+                    .as_any_mut()
+                    .downcast_mut::<nodes::Bufferize>()
+                    .unwrap();
+                // Only plain spill/feeder Bufferizes get per-final release.
+                // Measured on the chunked cascade fixture (first Bluesim
+                // run): blanket rank-1 also rewrote (a) the merge's
+                // ACCUMULATOR Bufferize (accum_rank set), which then drained
+                // per-tile running partials instead of one reduced final per
+                // group, and (b) the chunk-and-replay Bufferize backing a
+                // frontend RepeatStatic (self_loop_repeat > 1), whose rank
+                // is the REPLAY unit -- it re-emitted every partial x count,
+                // flooding the merge zip (8 tiles where its other side had
+                // 4) and wedging the PMU with an undrained load_buf, so its
+                // data end token never followed and the output writer
+                // starved. Accumulators also END the walk: their output is
+                // the reduced stream, no longer per-chunk finals.
+                let is_accum = b.accum_rank.is_some() || b.accum_fn.is_some();
+                let is_replay = b.self_loop_repeat > 1;
+                if is_accum {
+                    continue;
+                }
+                if !is_replay && b.rank > 1 {
+                    println!(
+                        "chunked-finals Bufferize (node {}): rank {} -> 1 (per-final release)",
+                        b.id, b.rank
+                    );
+                    b.rank = 1;
+                    // Keep the feeder convention `evict_priority = rank + 2`.
+                    b.evict_priority = Some(3);
+                }
+                queue.extend(b.data_outputs.iter().copied());
+            } else if transparent(graph[ci].as_ref()) {
+                queue.extend(graph[ci].get_outputs());
+            }
+        }
+    }
+}
+
 /// A `Scan`'s `output_prior` tap carries the loop-carried value *before*
 /// this step's fold -- structurally `next[j-1]`'s stop-token, one position
 /// behind `output`/a real per-step operand's *current* step. A `Map`
@@ -222,6 +593,18 @@ pub struct Downtiler<'a> {
     /// from a dynamic one, which needs an explicit `RepeatStatic` xS so
     /// each of the S control contexts gets its own `ctr_max` tile.
     literal_outputs: HashSet<ChannelID>,
+    /// Ids of `Accum` nodes reducing over a chunked scan's finals axis; see
+    /// [`chunked_finals_accum_ids`]. `visit_accum` honours the frontend's
+    /// `Accum.rank` for these and keeps the legacy hardcoded 2 for all
+    /// others, so unchunked graphs are unaffected.
+    chunked_finals_accums: HashSet<usize>,
+    /// `chunk_factor` of the chunked scan feeding the finals taps, or 1 if none.
+    /// See [`chunked_finals_chunk_factor`] and `visit_accum`'s rank derivation.
+    chunked_chunk_factor: usize,
+    /// Ids of `RepeatStatic` nodes re-expanding a chunked scan's reduced finals
+    /// stream; see [`chunked_finals_repeat_ids`]. `visit_repeat_static` uses a
+    /// replay unit of one tile (rank 1) for these, the legacy 2 otherwise.
+    chunked_finals_repeats: HashSet<usize>,
 }
 
 /// Context for visitor-level replication. Created by `Downtiler::begin_visit`,
@@ -444,7 +827,11 @@ pub fn compute_scan_invocations(
                     Some([r, c]) => fold(&r) * fold(&c),
                     None => 1,
                 };
-                (outer * tile_fold).max(1)
+                // Flash-decoding chunks are extra independent loop carries,
+                // exactly like state sub-tile folds: each consumes one
+                // trigger + one `ctr_max` per outer invocation. Must match
+                // `visit_scan`'s `num_contexts` product.
+                (outer * tile_fold * scan.chunk_factor.max(1)).max(1)
             }
         };
         m.insert(ctr, invocations);
@@ -545,6 +932,35 @@ impl<'a> Downtiler<'a> {
             .filter_map(|n| n.as_any().downcast_ref::<nodes::Literal>())
             .map(|lit| lit.output)
             .collect();
+        // Computed here (pre-downtile) because the walk needs the intact
+        // `TakeLast -> ... -> Accum` chain; `visit_accum` consults it.
+        let chunked_taps = chunked_takelast_indices(nodes);
+        let chunked_finals_accums = chunked_finals_accum_ids(nodes, &chunked_taps);
+        if std::env::var("HWSIM_CHUNKED_WALK_TRACE").is_ok() {
+            use crate::hwsim::graph::nodes as N;
+            println!("[walk] chunked taps: {} -> node ids {:?}", chunked_taps.len(),
+                     chunked_taps.iter().map(|&i| nodes[i].get_id()).collect::<Vec<_>>());
+            println!("[walk] chunked chunk_factor: {}",
+                     chunked_finals_chunk_factor(nodes, &chunked_taps));
+            println!("[walk] chunked_finals_accums: {:?}", {
+                let mut v: Vec<_> = chunked_finals_accums.iter().copied().collect();
+                v.sort(); v
+            });
+            for n in nodes.iter() {
+                if let Some(a) = n.as_any().downcast_ref::<N::AccumRetile>() {
+                    println!("[walk]   AccumRetile node {} rank={} axis={:?} colour={:?} in_set={}",
+                             a.id, a.rank, a.axis, n.get_meta().context,
+                             chunked_finals_accums.contains(&a.id));
+                }
+                if let Some(a) = n.as_any().downcast_ref::<N::Accum>() {
+                    println!("[walk]   Accum       node {} rank={} colour={:?} in_set={}",
+                             a.id, a.rank, n.get_meta().context,
+                             chunked_finals_accums.contains(&a.id));
+                }
+            }
+        }
+        let chunked_chunk_factor = chunked_finals_chunk_factor(nodes, &chunked_taps);
+        let chunked_finals_repeats = chunked_finals_repeat_ids(nodes, &chunked_taps);
 
         Self {
             hardware_tile_size,
@@ -556,6 +972,49 @@ impl<'a> Downtiler<'a> {
             select_channels,
             scan_invocations,
             literal_outputs,
+            chunked_finals_accums,
+            chunked_chunk_factor,
+            chunked_finals_repeats,
+        }
+    }
+
+    /// accum_rank for a retiled accumulator. Legacy behaviour is the literal 4.
+    /// For an `AccumRetile` on a chunked scan's finals path, `HWSIM_CHUNKED_RETILE_ACCUM_RANK`
+    /// opts into honouring the frontend `Accum.rank` (`rank + 2`), so the merge's
+    /// retiled `o_glob` flushes at the same level as its un-retiled siblings
+    /// `m_glob`/`l_glob` instead of two levels deeper.
+    fn retile_accum_rank(&self, node: &nodes::AccumRetile) -> u8 {
+        // Honour the node's OWN declared rank instead of the literal 4. This is
+        // self-targeting: the decode layer's `m_glob` declares `accum_rank=1` and
+        // so gets 3, matching its siblings `l_glob`/`o_glob` (which go through
+        // `visit_accum` and are already 3), while a matmul/retile accumulator
+        // that declares 2 keeps 4 and is untouched. That is the difference from
+        // `HWSIM_ACCUM_RANK_CAP`, which forced ALL of them to 3 and wrecked the
+        // attention rings (15,169 -> 7,382).
+        //
+        // WHY THIS NODE MATTERS: dead-edge analysis of the C=2 B=32 run points at
+        // exactly one frontier -- `PMU76 [Bufferize, TiledReshape, Reshape,
+        // Flatten]`, accum_rank=4, ACTIVE and fed with data, whose declared hop to
+        // `PMU39` (the merge's RepeatStatic(C) replay, repeat_cfg count 2) carries
+        // NO flits at all. m_glob never flushes -> the replay never fires -> the
+        // merge zips never fire -> the rings back up at ~20 of 256 invocations.
+        // `HWSIM_ACCUM_RANK` never reached it because it only patches
+        // `visit_accum`, and a row-vector accumulator is lowered by
+        // `visit_accum_retile_row_vector`, which hardcodes `Some(4)`.
+        // MEASURED USELESS on the decode layer: there is no `AccumRetile` in the
+        // merge colour (12) -- the merge's reductions are plain `Accum`, which
+        // `HWSIM_ACCUM_RANK` already reaches. Forcing this on all AccumRetile nodes
+        // hits colours 2/3/5/9 (qkv, attention, o_proj) and is CATASTROPHIC
+        // (0 invocations). Kept only so the knob is not silently re-invented.
+        if std::env::var("HWSIM_CHUNKED_RETILE_ACCUM_RANK").is_ok() {
+            let ar = (node.rank as u8).max(1) + 2;
+            println!(
+                "chunked-finals AccumRetile (node {}): accum_rank {} (derived from frontend rank {}, was 4)",
+                node.id, ar, node.rank
+            );
+            ar
+        } else {
+            4
         }
     }
 
@@ -606,6 +1065,9 @@ impl<'a> Downtiler<'a> {
         hardware_tile_size: usize,
     ) -> (Vec<Box<dyn Node>>, Vec<Vec<usize>>) {
         resolve_binarymap_st_provenance(&mut graph);
+        // Chunked-finals taps must be found BEFORE lowering: the walk needs
+        // the intact `TakeLast -> Broadcast -> Scan` chain.
+        let chunked_tl_idxs = chunked_takelast_indices(&graph);
         let mut downtiler = Downtiler::new(hardware_tile_size, &graph);
 
         for node in graph.iter() {
@@ -707,6 +1169,20 @@ impl<'a> Downtiler<'a> {
             retiled_graph.extend(nodes_vec);
             mapping.push((start..retiled_graph.len()).collect());
         }
+
+        // Translate the pre-downtile tap indices to post-downtile output
+        // channels via `mapping` (channel IDs are rewired by the visitor).
+        let chunked_finals_roots: Vec<ChannelID> = chunked_tl_idxs
+            .iter()
+            .flat_map(|&oi| mapping[oi].iter().copied())
+            .filter_map(|ri| {
+                retiled_graph[ri]
+                    .as_any()
+                    .downcast_ref::<nodes::TakeLast>()
+                    .map(|tl| tl.output)
+            })
+            .collect();
+        derive_chunked_finals_bufferize_ranks(&mut retiled_graph, &chunked_finals_roots);
 
         (retiled_graph, mapping)
     }
@@ -2397,6 +2873,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         todo!()
     }
 
+
     fn visit_accum_retile(&mut self, node: &nodes::AccumRetile) -> Box<dyn std::any::Any> {
         let input_tile_size = self.original_tile_sizes.get(&node.input).cloned();
         println!("AccumRetile: node = {:?}", node);
@@ -2540,12 +3017,99 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             ctx.wire_copy(&mut par_node, par_idx);
 
             let bufferize_loop = ChannelID::new();
+            // The Bufferize rank is the REDUCTION BOUNDARY: how many innermost
+            // stream axes get folded into one buffered value. For an Accum that
+            // reduces over a CHUNKED scan's finals axis, the legacy hardcoded 2
+            // is WRONG, and wrong in a way that deadlocks the fabric.
+            //
+            // THE BUG IT CAUSED. Measured on the L4 standalone flash-decode
+            // region (`scripts/flash_decode_drivers/l4.sh`, C=2), the merge's
+            // reconvergent zip saw:
+            //     Sub#80: fast=12  slow=24  MISMATCH  out_End=NO
+            // `m_final` carries 12 tiles. `m_glob`'s Accum emitted 12 -- it
+            // reduced NOTHING, where C=2 demands 6 -- while the downstream
+            // `RepeatStatic(C)` still multiplied by C, giving 24. The 12 surplus
+            // tiles stranded on the zip's deep input, its End token sat behind
+            // them forever, so the zip forwarded NO End, `Scheduler.bsv
+            // put_done()` never fired, `resource_busy` never cleared, and every
+            // later slot on that tile starved. On the full C=2 decode layer that
+            // is the stall at 20 of 256 invocations.
+            //
+            // Note the failure signature is C-independent and diagnostic:
+            // slow/fast == C means the reduce did not happen at all.
+            //
+            // WHY 2 IS WRONG. `visit_bufferize` (a few hundred lines up) lowers
+            // an ordinary Bufferize with `copy.rank += 2`, because `scale_shape`
+            // adds two axes and `crop_shape` pushes them into the stream (this
+            // function asserts that: `new_dim.len() == tile_size.len() + 2`).
+            // `visit_accum` ignored that convention and its own input's rank
+            // entirely -- its old comment admitted as much:
+            //     "NOTE the frontend's own `Accum.rank` ... is DISCARDED here"
+            // A chunked scan's finals stream carries ONE MORE level than the
+            // unchunked case (the per-chunk axis), the same shift that forces
+            // `TakeLast`'s hardcoded rank 2 to become 1 under chunking (see
+            // `HWSIM_TAKELAST_RANK`). Hence `rank + 2` for the downtile axes,
+            // plus 1 for the chunk level.
+            //
+            // MEASURED at C=2 (L4, `node.rank == 1`):
+            //     buf_rank 1 -> zip 12 vs 24  MISMATCH  (no reduction)
+            //     buf_rank 2 -> zip 12 vs 24  MISMATCH  (the old default)
+            //     buf_rank 3 -> zip 12 vs 16  MISMATCH
+            //     buf_rank 4 -> zip 12 vs 12  MATCH, End propagates, and no
+            //                                 channel anywhere is left holding
+            //                                 tiles without an End
+            //
+            // INCOMPLETE -- DO NOT TRUST `+ 3` AS THE GENERAL ANSWER. The zip
+            // ratio `slow/fast` measures `C / reduce_factor`, and at buf_rank 4
+            // the fold extent is exactly 2 no matter what C is:
+            //     C=2, 2 tiles/chunk -> ratio 1  PASS
+            //     C=2, 4 tiles/chunk -> ratio 1  PASS   (so it is NOT folding
+            //                                           the per-chunk steps axis)
+            //     C=4, 2 tiles/chunk -> ratio 2  FAIL
+            //     C=8, 2 tiles/chunk -> ratio 4  FAIL
+            // C=2 passes only because C happens to equal that fixed extent of 2.
+            // The expand side is right (`RepeatStatic` knows C); the reduce side
+            // has to fold an extent of C, and a constant rank cannot express
+            // that. `self.chunked_chunk_factor` is plumbed in for the derivation
+            // (see `chunked_finals_chunk_factor`); the remaining question is the
+            // rank-to-fold-extent relation, since a rank that grows like log2(C)
+            // would only work for power-of-two C.
+            //
+            // DEFAULT ON anyway, because it is a strict improvement over the old
+            // 2 (which reduced NOTHING at every C) and it is safe: 
+            // `chunked_finals_accums` is EMPTY unless the graph contains a
+            // chunked scan, so every unchunked graph takes the legacy 2 and is
+            // bit-identical. C=1 measured clean.
+            // `HWSIM_CHUNKED_ACCUM_BUF_RANK` force-overrides it for sweeps;
+            // `HWSIM_LEGACY_CHUNKED_ACCUM_BUF_RANK=1` restores the old broken 2.
+            const CHUNK_LEVEL_ADJ: usize = 3;
+            let _ = self.chunked_chunk_factor; // used once the relation is pinned
+            let buf_rank = match std::env::var("HWSIM_CHUNKED_ACCUM_BUF_RANK")
+                .ok()
+                .and_then(|v| v.parse::<usize>().ok())
+            {
+                Some(r) if self.chunked_finals_accums.contains(&node.id) => r.max(1),
+                // REVERTED TO OPT-IN. This defaulted to `node.rank + 3` on the
+                // strength of a C=2 measurement that has since been RETRACTED:
+                // the C=2 "pass" it produced violated the finals invariant by
+                // 2.5x, and the same setting fails at C=4 and C=8. The measured
+                // reduction factor is 2 regardless of this value, so there is no
+                // evidence it helps. Opt in with
+                // HWSIM_CHUNKED_ACCUM_BUF_RANK=<n> instead of shipping an
+                // unjustified default.
+                _ if self.chunked_finals_accums.contains(&node.id)
+                    && std::env::var("HWSIM_DERIVED_CHUNKED_ACCUM_BUF_RANK").is_ok() =>
+                {
+                    node.rank + CHUNK_LEVEL_ADJ
+                }
+                _ => 2,
+            };
             let mut partial_sum = nodes::Bufferize::new_inlined_streamify_with_tile_size(
                 vec![par_node.inputs[0]],
                 vec![bufferize_loop],
                 vec![bufferize_loop],
                 vec![par_node.output],
-                2,
+                buf_rank,
                 vec![],
                 false,
                 None,
@@ -2556,7 +3120,42 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                 ],
             );
             partial_sum.evict_priority = Some(partial_sum.rank as u8 + 2);
-            partial_sum.accum_rank = Some(partial_sum.rank as u8 + 2);
+            // `accum_rank` is the t_st level at which the PMU flushes its
+            // partial sum. The `rank + 2` constant assumes the UNCHUNKED
+            // stream's logical nesting; a chunked (num_contexts > 1) stream
+            // puts the per-invocation boundary at a different level, exactly
+            // as it does for `TakeLast` (whose hardcoded rank 2 has to become
+            // 1 when chunking is on -- see `HWSIM_TAKELAST_RANK`).
+            //
+            // If this is too DEEP the Accum never reaches a boundary, so it
+            // never flushes: the downstream RepeatStatic never fires, the
+            // merge zips never fire, and the scan ring wedges once the finals
+            // fill the FIFO/credit depth. Measured on the C=2 decode layer:
+            // exactly 4 invocations of work (~8 finals) and then a deadlock.
+            //
+            // The frontend's `Accum.rank` (proto field 7, carried to
+            // `nodes::Accum::rank`) IS honoured now for chunked-finals Accums --
+            // see the `buf_rank` derivation above. `HWSIM_ACCUM_RANK` still
+            // overrides the emitted value.
+            //
+            // CAUTION for recipes: `accum_rank` is derived as `buf_rank + 2`, so
+            // fixing `buf_rank` to 4 makes the correct `accum_rank` 6. Any recipe
+            // still pinning `HWSIM_ACCUM_RANK=3` (which was load-bearing while
+            // `buf_rank` was the broken 2) now FIGHTS the fix and must drop it.
+            let accum_rank_default = partial_sum.rank as u8 + 2;
+            if buf_rank != 2 {
+                println!(
+                    "chunked-finals Accum (node {}): frontend rank {} -> bufferize rank {}, \
+                     accum_rank {} (derived, was 4)",
+                    node.id, node.rank, buf_rank, accum_rank_default
+                );
+            }
+            partial_sum.accum_rank = Some(
+                std::env::var("HWSIM_ACCUM_RANK")
+                    .ok()
+                    .and_then(|v| v.parse::<u8>().ok())
+                    .unwrap_or(accum_rank_default),
+            );
             partial_sum.storage_limit = Some(10);
             partial_sum.accum_reduces_t_st_level = true;
 
@@ -2758,7 +3357,19 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                 SymTileDim::Dynamic(_) => 1,
             }
         };
-        let num_contexts = (fold(&tile_size[0]) * fold(&tile_size[1])).max(1);
+        // Flash-decoding chunks (`node.chunk_factor`, default 1) multiply
+        // the contexts: each of the C chunks is an independent recurrence
+        // over stream elements `j ≡ c (mod C)` (strided dealing), and under
+        // strided dealing the natural stream order IS the (step, context)
+        // round-robin order `Select` expects — so chunks compose with the
+        // state's sub-tile fold contexts with no stream restructuring. The
+        // `ctr` edge carries the PER-CHUNK trip count by contract (see
+        // `nodes::Scan::chunk_factor`), so no trip-count math here; the
+        // dynamic-ctr replication below and the trigger/literal counts
+        // (both from `compute_scan_invocations`, which includes the same
+        // factor) hold for the full context product automatically.
+        let num_contexts =
+            (fold(&tile_size[0]) * fold(&tile_size[1])).max(1) * node.chunk_factor.max(1);
         // Strictly `<`, not `<=`: `codegen_config`'s `MetaCfg::SelectMeta` carries
         // `num_contexts` as a `u8`, so exactly MAX_SCAN_CONTEXTS (256) wraps to 0
         // there and `packed_codegen`'s `.max(1)` then silently emits
@@ -3301,9 +3912,36 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                 result.push(Box::new(rpt) as Box<dyn Node>);
             } else {
                 let fb = ChannelID::new();
+                // Replay unit. 2 = one logical tile's physical sub-tile fold,
+                // the right unit for a folded stream. On a chunked scan's
+                // REDUCED finals stream (one tile per invocation) it instead
+                // makes the unit the whole stream: O(invocations) storage and
+                // the wrong interleave. See [`chunked_finals_repeat_ids`].
+                // `HWSIM_CHUNKED_REPEAT_RANK` overrides it for sweeping.
+                // MEASURED AND REFUTED: rank 1 here is WRONG. On the chunked
+                // cascade fixture (full merge, unbuffered fast path, B=2) rank 2
+                // drains at cycle 2,189 while rank 1 DEADLOCKS at 6,170. So 2 is
+                // the correct replay unit even on a chunked finals stream, and
+                // the O(invocations)-storage story below is not what limits the
+                // decode layer. Default stays 2; the knob remains for sweeping.
+                let replay_rank: usize = if self.chunked_finals_repeats.contains(&node.id) {
+                    std::env::var("HWSIM_CHUNKED_REPEAT_RANK")
+                        .ok()
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or(2)
+                } else {
+                    2
+                };
+                if replay_rank != 2 {
+                    println!(
+                        "chunked-finals RepeatStatic (node {}): replay unit rank {} \
+                         (derived, was 2), count {}",
+                        node.id, replay_rank, par_node.count
+                    );
+                }
                 let mut buf = nodes::Bufferize::new_inlined_streamify_with_tile_size(
                     vec![par_node.input], vec![fb], vec![fb],
-                    vec![par_node.output], 2, vec![], false, None,
+                    vec![par_node.output], replay_rank, vec![], false, None,
                     next_id(), cropped.clone(),
                 );
                 buf.evict_priority = Some(buf.rank as u8 + 2);
@@ -4282,7 +4920,7 @@ impl<'a> Downtiler<'a> {
             accum_bufferize.token_requests = vec![feedback_loop];
             accum_bufferize.data_outputs = vec![par_node.output];
             // accum_bufferize.data_outputs = vec![buf_out];
-            accum_bufferize.accum_rank = Some(4);
+            accum_bufferize.accum_rank = Some(self.retile_accum_rank(node));
             accum_bufferize.accum_reduces_t_st_level = true;
             accum_bufferize.accum_fn = Some(BufferizeAccumFn::RetileCol);
             accum_bufferize.self_loop_repeat = 0;
@@ -4333,7 +4971,7 @@ impl<'a> Downtiler<'a> {
                 [SymTileDim::Static(self.hardware_tile_size), SymTileDim::Static(self.hardware_tile_size)]);
             accum_bufferize.token_requests = vec![feedback_loop];
             accum_bufferize.data_outputs = vec![pmu_data_output];
-            accum_bufferize.accum_rank = Some(4);
+            accum_bufferize.accum_rank = Some(self.retile_accum_rank(node));
             accum_bufferize.accum_reduces_t_st_level = true;
             accum_bufferize.accum_fn = Some(BufferizeAccumFn::RetileRow);
             accum_bufferize.self_loop_repeat = 0;

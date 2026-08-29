@@ -733,6 +733,7 @@ pub fn pmu_cfg_to_config(cfg: &PMUCfg) -> ReconfigurableAnyConfig {
             accum_reduces_t_st_level,
             token_promotes_t_st_level,
             parallel,
+            passthrough,
         } => {
             let parallel_cfg = parallel.as_ref().map(|p: &ParallelCfg| {
                 ParallelConfig {
@@ -758,7 +759,7 @@ pub fn pmu_cfg_to_config(cfg: &PMUCfg) -> ReconfigurableAnyConfig {
                 parallel: parallel_cfg,
                 accum_reduces_t_st_level: *accum_reduces_t_st_level,
                 token_promotes_t_st_level: *token_promotes_t_st_level,
-                passthrough: false,
+                passthrough: *passthrough,
             };
 
             ReconfigurableAnyConfig::Pmu3MetaCompute(Pmu3MetaComputeConfig {

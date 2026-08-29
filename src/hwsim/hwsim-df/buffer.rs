@@ -321,7 +321,30 @@ impl BufferNode {
             self.accum_buf.push(t);
         }
 
-        if t.st >= drain_at {
+        // HWSIM_DF_ACCUM_DRAIN_ON_TST=1 keys the drain on `t_st` instead of `st`
+        // when this accumulator collapses a LOGICAL level.
+        //
+        // Why: the drain condition is `t.st >= drain_at`, purely physical, but a
+        // flash-decode merge reduction collapses the CHUNK axis, which is a
+        // logical level tracked in `t_st` -- and `accum_reduces_t_st_level` is
+        // already set on exactly these accumulators to say so. Measured on the L4
+        // region at C=2 (regions=4, finals=8): the finals stream's `st` is
+        // {2:7, 4:1}, so the available drain counts are {8, 1, 0} and the needed
+        // 4 is NOT among them at any `accum_rank`. The same stream's `t_st` DOES
+        // carry a level with exactly 4. So no st-keyed rank can express this
+        // reduction; the key itself is wrong.
+        //
+        // Mirrors the BSV question in `PMUTypes.bsv:152 processStopToken(st, rank)`,
+        // which is likewise st-keyed -- so if this is the right semantics the BSV
+        // PMU needs the same treatment, not just the simulator.
+        let drain_key = if self.accum_reduces_t_st_level
+            && std::env::var("HWSIM_DF_ACCUM_DRAIN_ON_TST").map(|v| v == "1").unwrap_or(false)
+        {
+            t.t_st
+        } else {
+            t.st
+        };
+        if drain_key >= drain_at {
             // Drain: set the output st to (incoming_st - 1) and finalize.
             // The drained tile inherits the drain trigger's `t_st`. When this
             // accumulator collapses a *logical* (t_st-tracked) dim
@@ -338,7 +361,7 @@ impl BufferNode {
             self.current_chunk = std::mem::take(&mut self.accum_buf);
             self.finalize_chunk();
             self.accum_pos = 0;
-        } else if t.st >= subpiece_at {
+        } else if drain_key >= subpiece_at {
             // Sub-piece boundary: wrap position back to 0 for the next piece.
             self.accum_pos = 0;
         } else {
