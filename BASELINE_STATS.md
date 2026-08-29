@@ -202,3 +202,159 @@ CC 3,475, 0/4 schedulers.
 Real GQA ratios make the contexts lever unattractive regardless: Llama-3-8B
 R=4, Llama-3-70B R=8, Qwen1.5-MoE R=1. KV-sequence chunking (flash-decoding)
 scales with context length instead of head count.
+
+---
+
+# 9. FLASH DECODING (added 2026-08-29)
+
+Chunked FlashAttention decode now COMPLETES on the fabric. Config:
+`ELASTICY_FLASH_DECODE_CHUNKS=<C>` and `HWSIM_NO_UPSTREAM_BARRIER_SPLICE=1`.
+Nothing else — no rank knobs, no BSV change, no fabric rebuild.
+
+The shift-free merge is now the DEFAULT for `chunk_factor > 1` (it was
+`ELASTICY_FLASH_DECODE_EXPW_MERGE=1` while under test), following this tree's own
+convention that the working path should be the default. It is inert at C=1, which
+builds no merge at all. Opt out with `ELASTICY_FLASH_DECODE_MAXSHIFT_MERGE=1` for
+the textbook max-shift epilogue, which has better exponent headroom but does not
+run on the fabric.
+
+Reproduce: `scripts/flash_decode_drivers/run_queue.sh <C> "lbl:HWSIM_NO_UPSTREAM_BARRIER_SPLICE=1 ELASTICY_FLASH_DECODE_EXPW_MERGE=1"`
+
+## 9.1 Headline: scan-loop initiation interval vs chunk factor
+
+Each KV tile is exactly one scan step, so **cycles / KV tile IS the scan loop's
+effective initiation interval.** KV tile counts are the real ragged per-request
+lengths (32 requests), taken from each run's own log, not assumed equal.
+
+| | C=1 | C=2 | C=4 |
+|---|---|---|---|
+| `num_contexts` per Scan | **1** | **2** | **4** |
+| cycles | 183,432 | **73,457** | **66,933** |
+| KV tiles processed | 847 | 864 | 892 |
+| **cycles / KV tile (scan II)** | **216.6** | **85.0** | **75.0** |
+| **speedup vs C=1 (work-normalized)** | 1.00x | **2.55x** | **2.89x** |
+| max scan trip count (`max_i`) | 127 | 63 | 31 |
+| configs activated | 133 | 142 | 142 |
+| `commit_discard` (contexts retired) | 768 | 1,536 | 3,072 |
+| `rd_grants` (OC_CREDIT, real HBM) | 118,233 | 72,807 | 62,116 |
+| **HBM read utilization** | **32.2%** of peak | **49.6%** of peak | **46.4%** of peak |
+| read stall % | 9.5% | 11.2% | **16.4%** |
+| `wr_grants` | 21 | 21 | 21 (KVWrite stubbed, issue #4) |
+
+This is the utilization barrier from section 1 being removed. That section
+recorded FA at C=1 as "3 Scans, all `num_contexts: 1`" with a serial recurrence
+(~2,441 cycles/step in the tail vs ~57 pipelined). Chunking gives each Scan C
+INDEPENDENT recurrences to interleave, and `num_contexts` tracks C exactly
+(verified in each run's own `PackedConfigs.bsv` snapshot, 1/2/4). `max_i` halving
+per doubling of C (127 -> 63 -> 31) confirms the recurrence really is being split.
+
+`commit_discard = 768 x C` exactly, confirming all C chunk contexts run and retire.
+
+**Diminishing returns at C=4 are workload-limited, not fundamental**: C=1->2
+gives 2.55x but C=2->4 only adds 13% (85.0 -> 75.0 cycles/tile). At these
+sequence lengths C=4 already splits 5 of 32 requests into single-tile chunks
+(section 9.5), which have no recurrence left to overlap. Whether C>=4 pays off at
+realistic context lengths is UNTESTED -- there is 16x headroom to the cache
+ceiling.
+
+## 9.2 The A/B that proves the merge fix
+
+Same tree, same seed, same fabric, ONLY `ELASTICY_FLASH_DECODE_EXPW_MERGE`
+differs:
+
+| arm | result | cycles | act | 
+|---|---|---|---|
+| `expwL_c2` (fix on) | **Test complete** | 73,457 | 142 |
+| `stockL_c2` (fix off) | **DEADLOCK DETECTED** | 10,546 | 131 |
+
+## 9.3 Completion verified, not a silent `$finish`
+
+The fabric can assert with no output and exit 0, so every arm was checked:
+
+| check | C=1 | C=2 | C=4 |
+|---|---|---|---|
+| `DEADLOCK` mentions | 0 | 0 | 0 |
+| ERROR / FATAL / assert | 0 | 0 | 0 |
+| `commit_discard` (contexts retired) | 768 | 1,536 | 3,072 |
+| `rd_grants` > 0 (fabric really read memory) | yes | yes | yes |
+| spin ratio `i1/(i3+1)` | — | 1.28 | — |
+
+`commit_discard` is the decisive one: it equals `768 x C`, i.e. every scan context
+retired, so the run ended because the work finished.
+
+## 9.4 What these numbers do NOT support
+
+1. **No numerics claim, and none is possible here.** Section 6.3 applies
+   unchanged: `mkALU` is a stub whose `compute_binary` returns `x + y`
+   REGARDLESS OF OPCODE. So Bluesim never evaluates the merge's `exp` at all.
+   These are drainage / dataflow results only.
+2. **The `EXPW` merge trades numerical range for structure.** It uses the fact
+   that the softmax shift cancels exactly, so `m* = 0` replaces
+   `m* = max_c m_c`. Algebraically identical, but `exp(m_c)` has less headroom
+   than `exp(m_c - max)`. Untestable on Bluesim per (1). A merge that keeps a
+   shared shift WITHOUT reintroducing the reconvergence (streaming pairwise fold)
+   is the proper fix.
+3. **CORRECTED: the first draft of this section quoted `wr_grants` of
+   180 / 72 / 66.** Those were line counts from a grep that matched one summary
+   line per run, not counter values. `scripts/hbm_util.py` reads the real
+   `OC_CREDIT` counters: `wr_grants = 21` in ALL THREE runs (KVWrite is stubbed
+   to printers, issue #4, exactly as section 6.2 records). Any conclusion drawn
+   from 180/72/66 is void -- including a draft claim that write grants were a
+   "spill indicator" explaining the speedup. Never line-count a counter.
+4. **The read-count drop is measured but UNEXPLAINED.** `rd_grants` falls 118,233
+   -> 72,807 -> 62,116 while KV work is flat (847 / 864 / 892 tiles), i.e. 1.62x
+   fewer off-chip reads for the same work at C=2. Better on-chip reuse is a
+   plausible story but is NOT established here. Note the utilization arithmetic
+   is self-consistent either way: 2.50x fewer cycles / 1.62x fewer reads = 1.54x
+   utilization, which matches 32.2% -> 49.6%.
+5. **C=8 is not measured on the layer.** It drains in isolation (L4) only.
+6. **Reproducibility caveat from section 6.1 still applies** (~13% run-to-run,
+   placer nondeterminism). `HWSIM_PLACER_SEED=42` and `HWSIM_ANNEAL_SECS=30` were
+   pinned for all three arms, but no cycle count here should be quoted as
+   canonical without a repeat.
+
+## 9.5 HBM read bandwidth: the demand-bound regime is relieved, then re-binds
+
+Section 2 recorded the C=1 decode layer as DEMAND-bound rather than
+bandwidth-bound (FA at 38.9% of peak with only 10.6% of read-demand cycles
+denied). Flash decoding converts that idle bandwidth into used bandwidth:
+
+| C | HBM read util | read stall % | scan II (cyc/KV tile) |
+|---|---|---|---|
+| 1 | 32.2% | 9.5% | 216.6 |
+| 2 | **49.6%** | 11.2% | 85.0 |
+| 4 | 46.4% | **16.4%** | 75.0 |
+
+C=1 -> C=2 is the intended result: utilization rises 1.54x while the stall rate
+barely moves (9.5% -> 11.2%), which is what "the machine was starved for work,
+not for bandwidth" looks like.
+
+**C=4 inverts it** on THIS workload: utilization falls (49.6% -> 46.4%) while
+stalls rise (11.2% -> 16.4%).
+
+**Do NOT read that as a knee in the design.** These sequence lengths are
+unrealistically short, and at C=4 the split is already degenerating:
+
+| | median tiles/chunk | requests with <2 tiles/chunk |
+|---|---|---|
+| C=1 | 16.0 | 0 / 32 |
+| C=2 | 8.0 | 0 / 32 |
+| C=4 | 4.0 | **5 / 32** |
+| C=8 | 2.0 | **15 / 32** |
+
+Per-request KV tiles are
+`[4,4,4,4,4,8,8,8,8,8,8,8,12,12,12,16,16,16,16,16,16,16,16,28,44,44,44,72,80,84,128,128]`
+-- median 16 tiles = **512 tokens**, mean 27.9. A chunk with one KV tile has no
+recurrence left to overlap, so at C=4 a sixth of the batch contributes nothing
+but merge overhead, and at C=8 nearly half does.
+
+The cache ceiling is `maxN = 8224` tokens at `tile_seq_len = 32`, i.e. 257
+tiles/request -- **16x more context than the median request here**. The C>=4
+behaviour is therefore untested at realistic lengths, and the honest reading is
+"C=4 buys little AT 512-token median context", not "C=4 buys little". The
+long-context sweep is the experiment that settles it.
+
+Caveat: `IO-tile egress` (0.873 / 2.686 / 3.056 tiles/cyc) is NOT HBM traffic --
+it includes synthesized reader data and exceeds the 2 tiles/cycle peak at C=2 and
+C=4, which is the artifact section 6.4 warns about. Only the `OC_CREDIT` figures
+above measure memory.
