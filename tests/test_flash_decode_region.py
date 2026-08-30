@@ -227,7 +227,10 @@ if __name__ == "__main__":
     serialize(
         graph,
         os.path.abspath(out),
-        functional=False,
+        # FD_FUNCTIONAL=1 also writes the .npy tensor sidecars, which step_perf's
+        # functional_sim REQUIRES (without them run_graph panics with
+        # `Os { code: 2, kind: NotFound }`). Needed for numeric validation.
+        functional=(os.environ.get("FD_FUNCTIONAL") == "1"),
         hwsim_config=HWSimConfig(
             hw_tile_size=16,
             hex_file_dim_max=8,
