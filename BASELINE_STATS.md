@@ -474,3 +474,88 @@ when only the two FASTEST arms had reported. The final spread is 22%
    their WALL-CLOCK times are not comparable to each other. Cycle counts are
    unaffected and every metric here derives from cycles.
 5. Reproducibility caveat from section 6.1 still applies (~13% run to run).
+
+---
+
+# 11. CONSOLIDATED: naive vs flash decoding, both scales
+
+Every configuration measured on this fabric, in one place. `cyc/tile` and
+`reads/tile` normalise by KV tiles actually walked (padded, where C > 1), which is
+what makes the rows comparable. Reproduce with
+`scripts/run_decode_layer.sh dynamic_combined_elasticy` and
+`scripts/flash_decode_drivers/sweep_par.sh`; add `ELASTICY_SCALE_SEQ=2` for scale 2.
+
+## Scale 1 -- tokens 91 / 388 / 4,085 (min/median/max), 847 KV tiles
+
+| config | cycles | cyc/tile | reads/tile | read util | stall % |
+|---|---|---|---|---|---|
+| **naive** | **34,010** | **40.2** | **42.9** | 53.4% | 24.5% |
+| FA C=1 | 183,432 | 216.6 | 139.6 | 32.2% | 9.5% |
+| FA C=2 | 73,457 | 85.0 | 84.3 | 49.6% | 11.2% |
+| FA C=4 | 66,933 | 75.0 | 69.6 | 46.4% | 16.4% |
+
+## Scale 2 -- tokens 182 / 776 / 8,170, 1,679 KV tiles
+
+| config | cycles | cyc/tile | reads/tile | read util | stall % |
+|---|---|---|---|---|---|
+| **naive** | **72,827** | **43.4** | 58.4 | **67.3%** | 21.2% |
+| FA C=1 | 302,725 | 180.3 | 110.4 | 30.6% | 12.5% |
+| FA C=2 | 136,370 | 80.5 | 72.5 | 45.0% | 15.3% |
+| **FA C=4** | **111,977** | 64.8 | **52.6** | 40.6% | 18.0% |
+| FA C=8 | 114,122 | **64.0** | 58.5 | 45.7% | 18.0% |
+| FA C=16 | 134,512 | 71.2 | 54.0 | 37.9% | 21.4% |
+
+## 11.1 naive still wins on cycles, but FA scales better
+
+| | naive | FA C=4 |
+|---|---|---|
+| growth, scale 1 -> scale 2 (2x the KV work) | **2.14x** | **1.67x** |
+| naive's cycle advantage | 1.97x | **1.54x** |
+
+Naive grows SUPER-linearly with context (2.14x for 2x work); FA grows
+SUB-linearly (1.67x). That is the O(N)-storage single-shot softmax versus FA's
+O(1) running state, showing up directly in cycles. The gap narrowed from 1.97x
+to 1.54x over one doubling.
+
+## 11.2 Memory traffic has ALREADY crossed over
+
+| reads per KV tile | naive | FA C=4 |
+|---|---|---|
+| scale 1 | **42.9** | 69.6 (FA 62% worse) |
+| scale 2 | 58.4 | **52.6** (FA 10% BETTER) |
+
+At scale 1 naive touched far less memory per unit work. At scale 2 flash decoding
+is already lighter. Naive's reads/tile grew 36% (42.9 -> 58.4) while FA C=4's FELL
+24% (69.6 -> 52.6). So on the metric that matters for a memory-bound accelerator,
+flash decoding overtakes naive at ~776-token median context, well before the
+cycle crossover.
+
+Corroborating: naive is now at **67.3% of peak read bandwidth with 21.2% stalls**
+-- the most memory-saturated configuration measured anywhere in this document.
+FA C=8 delivers nearly the same cycle count as C=4 at 45.7% utilization and 18.0%
+stalls. Naive is close to its bandwidth ceiling; FA is not.
+
+## 11.3 Where the cycle crossover might be -- WEAK, two points only
+
+Extrapolating the growth ratios (2.14x vs 1.67x per doubling) puts the cycle
+crossover ~2.7 doublings beyond scale 1, i.e. around scale 7: median ~2,600
+tokens, longest request ~27,000 tokens.
+
+Treat that as an order-of-magnitude hint, NOT a prediction:
+- It is a two-point fit. Two points cannot distinguish a power law from a curve
+  that flattens, and naive's growth exponent is exactly the thing most likely to
+  change once it saturates bandwidth (already at 67.3%).
+- ~27,000 tokens needs `maxN` far above today's 8,224, so the cache must grow
+  before it can even be measured.
+- A third point (scale 4) would test the fit cheaply and is the obvious next
+  measurement.
+
+## 11.4 What this does NOT support
+
+1. No numerics anywhere: `mkALU` returns `x + y` regardless of opcode.
+2. Ragged lengths mean padding is non-empty, so the inert mask (GH#3/T5) distorts
+   numerics in every FA row. Dataflow and bandwidth only.
+3. `wr_grants = 21` throughout (stubbed KVWrite, issue #4) -- no write traffic.
+4. The four scale-2 FA C>1 arms ran CONCURRENTLY, so wall-clock times are not
+   comparable; all metrics here derive from cycle counts, which are unaffected.
+5. Section 6.1's ~13% run-to-run reproducibility applies to every cycle count.
