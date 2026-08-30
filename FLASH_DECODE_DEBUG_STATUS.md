@@ -1,3 +1,5 @@
+> **SUPERSEDED (2026-08-30) — read `START_HERE.md` first.** Kept for history; statements below may be false. This document predates chunked flash decoding draining on the fabric and the C=1 numeric validation.
+
 # Flash-Decoding Bluesim Bring-Up — Debug Status
 
 Date: Aug 28, 2026 (updated same day, afternoon session — see "Session 2"

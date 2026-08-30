@@ -1,3 +1,5 @@
+> **SUPERSEDED (2026-08-30) — read `START_HERE.md` first.** Kept for history; statements below may be false. This document predates chunked flash decoding draining on the fabric and the C=1 numeric validation.
+
 # Flash-Decoding: plan to finish
 
 Goal: **C=1, C=2 and C=4 all run to completion on `dynamic_combined_elasticy_fa`,

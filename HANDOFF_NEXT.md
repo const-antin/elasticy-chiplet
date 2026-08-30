@@ -1,3 +1,5 @@
+> **SUPERSEDED (2026-08-30) — read `START_HERE.md` first.** Kept for history; statements below may be false. This document predates chunked flash decoding draining on the fabric and the C=1 numeric validation.
+
 # Handoff — decode layer does not drain; start here
 
 **UPDATED 2026-08-27 10:10 — read this block, it supersedes §1 below.**

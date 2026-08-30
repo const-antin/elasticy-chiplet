@@ -1,3 +1,5 @@
+> **SUPERSEDED (2026-08-30) — read `START_HERE.md` first.** Kept for history; statements below may be false. This document predates chunked flash decoding draining on the fabric and the C=1 numeric validation.
+
 # Elasticy FlashAttention Decode Layer — Status, Bugs, and Roadmap
 
 *Written 2026-08-26. Intended as a thinking aid for a reader who will NOT edit code.
