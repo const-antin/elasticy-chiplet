@@ -235,6 +235,72 @@ is non-zero, diff a failing placement against a passing one (same graph, so the
 only difference is unit assignment and order_index) and look for the ordering
 inversion.
 
+## 8. NICE TO HAVE, LATER: data-dependent (per-request) chunk factor
+
+Speculative. Do not touch until the items above are done -- this is an
+optimisation for an already-working, already-tuned system.
+
+### Why the data motivates it
+
+The optimum C GROWS with sequence length, measured at two scales:
+
+| | C=2 -> C=4 penalty | best C |
+|---|---|---|
+| scale 2 (median 776 tok) | 1.24x | C=4-8 |
+| scale 4 (median 1,552 tok) | 1.81x | C=4 |
+
+And a single batch spans a **45x length spread** (at scale 4: 6 to 511 KV tiles).
+So one global C is a compromise for every request simultaneously: the 511-tile
+request wants a large C to get parallelism, the 6-tile request wants C=1 because
+splitting it further just adds merge overhead to a chunk that has no recurrence
+left to overlap.
+
+### PREREQUISITE: we cannot currently estimate the win
+
+Every number in `BASELINE_STATS.md` is a BATCH AGGREGATE. There is no per-request
+cycle attribution, so the benefit of per-request C is currently unquantified --
+it could be a few percent or it could be large. **Measure that first**: per-request
+(or at least per-length-bucket) cycle cost at several C, then compute the win of
+picking the best C per bucket versus the best single global C. If the answer is
+5%, stop here.
+
+### Three routes, very different costs
+
+`C` is currently COMPILE TIME: `Scan(chunk_factor=C)` becomes `num_contexts=C`
+in `PackedConfigs.bsv`, and `Select` is configured with that many control
+contexts. It is structural, not a runtime input.
+
+**(a) Length bucketing -- no hardware change, do this one first.** Group requests
+into a few length buckets, run each bucket as its own invocation batch with its
+own compiled C. This is exactly what real serving stacks do (bucketing by
+sequence length is standard practice) and needs no fabric change -- only multiple
+resident programs or a reconfiguration between buckets. Open question is the
+reconfiguration cost; the fabric already reconfigures per phase, so it may be
+cheap. Cheapest path to most of the benefit.
+
+**(b) Compile at C_max and idle unused contexts.** Compile once with C = C_max
+(say 8) and give short requests a per-chunk trip count of 0 for the chunks they
+do not need. CONCRETE BLOCKER: a zero-trip context trips
+`Select: ctr_max must be at least 1, got 0` (`select.rs:301`, and the BSV
+equivalent) -- this was hit live during the L4 bring-up. `Select` would need to
+retire a zero-trip context immediately instead of asserting. That is a contained
+change but it IS a BSV change plus a fabric rebuild. Also wasteful: a short
+request occupies C_max contexts' worth of state to use one.
+
+**(c) Truly runtime-variable C.** `Select` activates a data-dependent NUMBER of
+contexts, driven by a per-invocation metadata value. This is the "real" version
+and by far the most invasive: `num_contexts` is a config field consumed at
+configuration time, so this changes Select's control structure, not just a
+parameter. Given `Select` is the module whose failures are hardest to diagnose
+(see item 1's note on the third-output route), this is a last resort.
+
+### Recommendation
+
+Measure the win first (prerequisite above). If it is worth having, do (a) --
+bucketing gets most of the benefit with zero hardware risk. Treat (b) as the
+fallback if bucketing's reconfiguration cost turns out to dominate, and (c) as
+unlikely to be worth it.
+
 ## 7. Latent, real, and not blocking: the t_st/st token defects
 
 Found while debugging flash decoding, unfixed, and NOT what blocked it:
