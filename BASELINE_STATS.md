@@ -358,3 +358,34 @@ Caveat: `IO-tile egress` (0.873 / 2.686 / 3.056 tiles/cyc) is NOT HBM traffic --
 it includes synthesized reader data and exceeds the 2 tiles/cycle peak at C=2 and
 C=4, which is the artifact section 6.4 warns about. Only the `OC_CREDIT` figures
 above measure memory.
+
+## 9.6 Out-of-the-box verification, and naive as the comparison point
+
+Both layers run from a clean checkout with no env vars
+(`scripts/run_decode_layer.sh <prog>`), on the committed pointers
+`elasticy=70dda75 hwsim=0804081 step_tl=996332b`:
+
+| config | cycles | read util | read stall % | note |
+|---|---|---|---|---|
+| naive `dynamic_combined_elasticy` | 34,010 | **53.4%** | **24.5%** | matches the 34,731 baseline within 2% |
+| FA C=1 | 183,432 | 32.2% | 9.5% | |
+| FA C=2 | 73,457 | 49.6% | 11.2% | |
+| FA C=4 | 66,933 | 46.4% | 16.4% | |
+
+**Naive still wins on cycles at this context length** -- 34,010 vs FA C=2's
+73,457, i.e. 2.16x. Flash decoding closes most of the 3.9x FA-vs-naive gap
+recorded in section 1, but not all of it.
+
+The more interesting number is the STALL RATE. Naive runs at 53.4% of peak read
+bandwidth but stalls on **24.5%** of read attempts; FA C=2 reaches nearly the
+same utilization (49.6%) at **11.2%**. Naive is much closer to memory-bound,
+while FA + flash decoding has roughly twice the headroom left. Combined with FA's
+O(1)-in-N state versus naive's single-shot softmax needing the whole score row,
+that is the argument for a crossover at longer context -- and it is an ARGUMENT,
+not a measurement. Median context here is 512 tokens against a 8,224-token
+ceiling (section 9.5), so the regime where FA should win is entirely untested.
+
+**The experiment that would settle it:** a context-length sweep at fixed batch,
+naive vs FA C=1 vs FA C=4, out to the maxN ceiling, reporting cycles, read
+utilization and stall rate. If naive's stall rate climbs toward saturation while
+FA's stays flat, the crossover is real and locatable.
