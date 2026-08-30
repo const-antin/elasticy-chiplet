@@ -8,6 +8,69 @@ Ordered by "unblocks the most" rather than by effort.
 
 ---
 
+## 0. WHY NAIVE CURRENTLY BEATS FLASH DECODING, AND THE TWO EXPERIMENTS THAT SHOULD FLIP IT
+
+Read this before concluding anything from `BASELINE_STATS.md` section 11. Naive
+beats flash decoding on cycles at every scale measured (1.97x -> 1.54x, closing).
+That is NOT in conflict with production practice; it means our test config sits
+in the one regime where flash decoding's advantage structurally cannot appear.
+
+Flash decoding wins in production for two reasons:
+
+1. **Occupancy.** Decode has ONE query row, so it parallelises only over
+   `batch x heads`. Splitting KV into C chunks gives `batch x heads x C` units of
+   work. This is the headline reason real serving stacks use it -- and it is the
+   benefit we DO measure (2.8x from C=1 to C=4/8).
+2. **One pass over the KV cache.** Naive's single-shot softmax needs the max and
+   sum over ALL N before it can start the weighted sum, so it must either hold
+   the whole score row on-chip or make a SECOND pass over KV. Decode is entirely
+   KV-read-bound, so a second pass is ~2x the memory traffic. Online softmax
+   makes it one pass. **This is FA's memory win and it does apply to decode --
+   but only once the score row stops fitting on chip.**
+
+Our score rows fit trivially, which is why reason 2 never engages:
+
+| context | score row |
+|---|---|
+| scale-2 median (776 tok) | 25 tiles ~ 3 KB |
+| scale-4 max (16,340 tok) | 511 tiles ~ 64 KB |
+
+PMU capacity is ~1024 tiles (section 6), so even the longest request measured
+needs HALF OF ONE PMU. Naive holds it, does one pass, and pays nothing. It would
+take roughly **>32k tokens per request** to force naive to spill.
+
+Meanwhile `head_dim=16` suppresses reason 1 as well: the O accumulator is a
+single 16x16 tile, so every Scan gets ONE context (section 8) and FA is
+parallelism-starved before chunking even starts.
+
+### 0a. head_dim = 64 or 128 -- CHEAPEST test, most likely to flip the result
+
+At `head_dim=128` the O accumulator yields **8 contexts for free** (section 8), so
+FA stops being parallelism-starved even at C=1. This isolates hypothesis 1 from
+chunking entirely.
+
+BLOCKED: `_fa_wide` (head_dim=128) deadlocks in phase 1 of 4 at CC 3,475, 0/4
+schedulers (section 8). Unblocking it is therefore high value -- it is the
+difference between measuring FA in a pathological configuration and a
+representative one. Note real models are head_dim 64/128; 16 is not a real
+configuration.
+
+### 0b. Context beyond on-chip capacity -- the regime where reason 2 engages
+
+Push a single request past the score-row capacity limit (~>32k tokens, i.e. >1024
+tiles) so naive is forced into a second KV pass or a spill. That is where the
+memory-traffic crossover we ALREADY measured (52.6 vs 58.4 reads/KV tile at scale
+2, section 11.2) should become a cycle crossover.
+
+Needs `maxN` well above today's 16,384. Host cache memory is not the constraint
+(~0.27 GB at scale 4), so this is mostly a matter of raising the limit and
+checking placement still fits.
+
+**Note the strongest existing signal:** flash decoding already beats naive on
+reads per KV tile at scale 2, in a regime this unfavourable to it. That is the
+best evidence we have that the production ordering reasserts itself at realistic
+dimensions.
+
 ## 1. Masking (GH#3 / CHECKLIST [T5]) -- blocks EVERY numerics claim
 
 Nothing in this project can claim numerical correctness until this lands. Full
