@@ -344,6 +344,20 @@ def rms_norm(
                 input=in_i,
                 rank=1,
                 group_id=group_id,
+                # ELASTICY_NORM_BUFFER_PASSTHROUGH=1 makes this a PASSTHROUGH
+                # Bufferize instead of a storing one.
+                #
+                # Why this is the likely fix for "default-on is the BROKEN
+                # configuration" above: this is a reconvergent fast path, and
+                # flashattn.py's qkt fast path -- structurally the SAME situation
+                # (hold an operand while a reduction completes) -- documents that
+                # `passthrough=True` is essential there, because "a STORING
+                # Bufferize gates chunk release on the token slot, and that round
+                # trip made this strictly worse (C=1 no-mask went from 5,460 loop
+                # closes to 22)". A storing buffer's token round trip is exactly
+                # the kind of thing that would deadlock a context, which is what
+                # was observed here (context 11).
+                passthrough=(os.environ.get("ELASTICY_NORM_BUFFER_PASSTHROUGH") == "1"),
             )
             _stm = Streamify(
                 graph=step_graph,
