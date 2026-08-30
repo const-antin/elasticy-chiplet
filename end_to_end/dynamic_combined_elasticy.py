@@ -274,9 +274,19 @@ def run_dynamic_layer(
     }
 
     # ====== Cache config ======
-    # scale_seq = 8
-    # maxN = 4096 * scale_seq  # 6464
-    maxN = 8224
+    # ELASTICY_SCALE_SEQ multiplies every request's REAL token count, keeping the
+    # ragged distribution's shape. That is the realistic way to run longer
+    # examples: uniform lengths (ELASTICY_UNIFORM_TOKENS) are numerically tidier
+    # -- divisible by C means zero padding -- but no real serving workload has
+    # them, so they cannot be used to argue about bandwidth or utilization.
+    #
+    # `maxN` has to grow with it or the padded KV walk trips its own assert. The
+    # baseline 8224 already sits just above scale 1's longest request
+    # (128 tiles x 32 = 4096), so scale 2 (256 tiles = 8192) barely fits and
+    # anything beyond needs the cache to scale. Keep the original relationship
+    # (see the commented `maxN = 4096 * scale_seq`) with 8224 as the floor.
+    scale_seq = scale_seq * int(os.environ.get("ELASTICY_SCALE_SEQ", "1"))
+    maxN = max(8224, 4096 * scale_seq)
     # tile_seq_len now comes from the caller (default 32); see the docstring
     # for why the online-softmax path needs it <= the 16-wide hardware tile.
     cache_row_offset_tiled = maxN // tile_seq_len
@@ -579,10 +589,19 @@ def run_dynamic_layer(
                 )
 
             # ====== Input Generation ======
-            # 4 x [1,1,1] (tile: [16,HID])
+            # par_factor x [1,1,1] (tile: [tile_b, HID])
+            #
+            # The slice MUST be tile_b rows, not a hardcoded 16. The old literal
+            # assumed batch 64 with par_factor 4, where tile_b == 64/4 == 16. At
+            # today's batch 32 / par_factor 1, tile_b is 32, so a 16-row slice
+            # gave `tensor_shape_tiled = 16 // 32 = 0` -- a zero-tile walk in the
+            # emitted config, and the reason step_perf's functional_sim panicked
+            # with `assertion left == right, left [0, 128] right [16, 128]` on
+            # BOTH naive and FA. The perf/Bluesim path never noticed because it
+            # does not read the .npy shape back.
             par_inputs = [
                 OffChipLoad(
-                    underlying=input_tensor[i * 16 : (i + 1) * 16, :],  # [16, HID]
+                    underlying=input_tensor[i * tile_b : (i + 1) * tile_b, :],  # [tile_b, HID]
                     stride=(1, 1),
                     out_shape_tiled=(1, 1),
                     tile_row=tile_b,
