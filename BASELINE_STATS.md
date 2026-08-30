@@ -601,14 +601,34 @@ auto-scales to 16,384.
 | config | cycles | padded tiles | cyc/tile | vs naive |
 |---|---|---|---|---|
 | **naive** | 113,624 | 3,342 | **34.0** | 1.00x |
-| FA C=1 | (running) | 3,342 | | |
+| FA C=1 | 515,434 | 3,342 | 154.2 | 4.54x |
 | FA C=2 | 316,748 | 3,358 | 94.3 | 2.77x |
 | **FA C=4** | **176,635** | 3,388 | **52.1** | **1.53x** |
 | FA C=8 | 185,878 | 3,456 | 53.8 | 1.58x |
 | FA C=16 | 202,997 | 3,568 | 56.9 | 1.67x |
 
-Placement: C=8 and C=16 are PINNED (seed 42, anneal 30s). naive, C=2 and C=4 came
-from the earlier unpinned batch -- see 12.3.
+Placement: C=8 and C=16 are PINNED (seed 42, anneal 30s). naive, C=1, C=2 and C=4
+came from the earlier unpinned batch -- see 12.3.
+
+**Chunking speedup (best FA vs FA C=1) is STABLE at ~2.9x across all three
+scales**, which is the cleanest single statement of what flash decoding buys on
+this fabric:
+
+| | FA C=1 | best chunked | speedup |
+|---|---|---|---|
+| scale 1 | 216.6 | 75.0 (C=4) | **2.89x** |
+| scale 2 | 180.3 | 64.0 (C=8) | **2.82x** |
+| scale 4 | 154.2 | 52.1 (C=4) | **2.96x** |
+
+Note FA C=1 improves on its own with context (216.6 -> 180.3 -> 154.2 cyc/tile):
+longer scans amortise the ring latency even without chunking. Chunking then
+delivers a further ~2.9x on top, consistently.
+
+So two things hold simultaneously and should be stated together: **chunking works
+and its benefit is stable**, while **the residual gap to naive is also stable at
+~1.5x** (section 12.2). The first is the achievement; the second is structural
+(`head_dim=16`, on-chip score row) and is what `NEXT_STEPS.md` items 0a/0b
+target.
 
 ## 12.1 The optimum C grows with context
 
