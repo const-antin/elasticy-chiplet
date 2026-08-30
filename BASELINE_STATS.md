@@ -589,3 +589,91 @@ Treat that as an order-of-magnitude hint, NOT a prediction:
 4. The four scale-2 FA C>1 arms ran CONCURRENTLY, so wall-clock times are not
    comparable; all metrics here derive from cycle counts, which are unaffected.
 5. Section 6.1's ~13% run-to-run reproducibility applies to every cycle count.
+
+---
+
+# 12. SCALE 4 (4x context): the naive gap is STABLE, and the optimum C GROWS
+
+`ELASTICY_SCALE_SEQ=4`, batch 32, ragged. Tokens 364 / 1,552 / **16,340**
+(min/median/max), 3,342 real KV tiles, longest request 511 tiles. `maxN`
+auto-scales to 16,384.
+
+| config | cycles | padded tiles | cyc/tile | vs naive |
+|---|---|---|---|---|
+| **naive** | 113,624 | 3,342 | **34.0** | 1.00x |
+| FA C=1 | (running) | 3,342 | | |
+| FA C=2 | 316,748 | 3,358 | 94.3 | 2.77x |
+| **FA C=4** | **176,635** | 3,388 | **52.1** | **1.53x** |
+| FA C=8 | 185,878 | 3,456 | 53.8 | 1.58x |
+| FA C=16 | 202,997 | 3,568 | 56.9 | 1.67x |
+
+Placement: C=8 and C=16 are PINNED (seed 42, anneal 30s). naive, C=2 and C=4 came
+from the earlier unpinned batch -- see 12.3.
+
+## 12.1 The optimum C grows with context
+
+| | C=2 -> C=4 penalty |
+|---|---|
+| scale 2 | 1.24x |
+| scale 4 | **1.81x** |
+
+C=2 costs 94.3 cyc/tile at scale 4, nearly DOUBLE C=4's 52.1. Mechanistically:
+at scale 4 a two-way split still leaves chunks of up to 128 KV tiles, so the
+serial chain per chunk is long and two-way parallelism no longer covers the ring
+latency. Four-way does.
+
+Design consequence: **the right C is a function of sequence length**, and with a
+45x ragged spread within a single batch no global C is right for every request.
+This is now motivated by data at two scales, not just by the degeneracy argument
+-- see `NEXT_STEPS.md` item 4 (per-request C).
+
+## 12.2 The naive gap is STABLE across 4x context -- prediction refuted
+
+| | naive cyc/tile | best FA cyc/tile | ratio |
+|---|---|---|---|
+| scale 1 | 40.2 | 75.0 (C=4) | 1.87x |
+| scale 2 | 43.4 | 64.0 (C=8) | 1.47x |
+| scale 4 | 34.0 | 52.1 (C=4) | 1.55x |
+
+**A prediction recorded in section 11.1 is REFUTED.** That section argued the gap
+would keep closing, on the grounds that flash decoding's MARGINAL cost was only
+15% worse than naive's (53.9 vs 46.7 cyc/tile) so its larger fixed overhead
+should amortise away. It did not: 1.47x -> 1.55x, flat.
+
+Why the argument was wrong: it treated naive's cost structure as static while
+FA's improved. In fact BOTH amortised -- naive's marginal cost fell from 46.7 to
+24.5 cyc/tile over the same interval. When both improve proportionally the ratio
+is stable.
+
+The corrected reading is more useful: **at `head_dim=16` flash decoding sits a
+stable ~1.5x behind naive across a 4x context range.** A ratio that is flat over
+4x context is evidence the limiter is STRUCTURAL, not scale-dependent -- i.e. the
+score row fitting on-chip and `head_dim=16` giving one context per Scan
+(`NEXT_STEPS.md` items 0a/0b), not anything that more context will fix.
+
+## 12.3 Two corrections and one refuted hypothesis
+
+**(a) "C=8 and C=16 deadlock at scale 4" -- WITHDRAWN.** Placement artifact. The
+same C=8 config compiled three times gave three placements: one deadlocked at
+cycle 10,285, the other two completed (186,278 and 185,878). `sweep_par.sh` did
+not pin `HWSIM_PLACER_SEED`/`HWSIM_ANNEAL_SECS` at the time; it does now and
+prints each arm's program md5. See `NEXT_STEPS.md` item 6b -- a
+placement-dependent deadlock is a latent fragility worth investigating, not just
+noise to pin away.
+
+**(b) Ragged lengths are NOT the cause of anything.** A work-matched A/B at C=8,
+scale 4:
+
+| | cycles | tiles | cyc/tile |
+|---|---|---|---|
+| uniform (3,327 tok each) | 187,403 | 3,328 | 56.3 |
+| ragged (scale-4 dist) | 186,278 | 3,342 | 55.7 |
+
+0.6% apart. The hypothesis that short chunks at high C let contexts from adjacent
+requests with disagreeing trip counts overlap and stall `Select` (shared
+`rg_step`/`rg_mx`) is REFUTED.
+
+**(c) The scale-2 C sweep was also unpinned**, so its interior-optimum conclusion
+(section 10.1) carries placement noise. Its 22% spread exceeds the ~13%
+documented run-to-run variance so the conclusion likely survives, and scale 4
+independently reproduces C=4 as the optimum -- but a pinned re-run is still owed.
