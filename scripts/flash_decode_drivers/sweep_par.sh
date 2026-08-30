@@ -30,6 +30,17 @@ OUT=$R/example/out/dynamic_combined_elasticy_fa
 SIM=$R/elasticy/build/bin/mkModernHeteroSystemTest_b_sim
 SP=$R/example/out/fa_runs_logs
 STAGE=/tmp/sweep_par; mkdir -p "$STAGE"
+
+# PIN THE PLACEMENT. Omitting these is a real bug, not a nicety: the placer is
+# nondeterministic AND annealing is wall-clock bounded (placer.rs), so two
+# compiles of the SAME config produce different programs. Measured live: the same
+# scale-4 C=8 config compiled to instructions.hex da288233 (deadlocked at cycle
+# 10,285) and e3f4ef3a (ran past 41,000 cycles). Without pinning, a "C=8
+# deadlocks" conclusion is a placement lottery. layer_v2.sh pins both for exactly
+# this reason.
+export HWSIM_PLACER_SEED="${HWSIM_PLACER_SEED:-42}"
+export HWSIM_ANNEAL_SECS="${HWSIM_ANNEAL_SECS:-30}"
+echo "placement pinned: seed=$HWSIM_PLACER_SEED anneal=${HWSIM_ANNEAL_SECS}s"
 mkdir -p "$SP"
 
 if pgrep -f "[r]un_flow.py" >/dev/null; then
@@ -40,9 +51,18 @@ LABELS=()
 echo "===== phase 1: compile + encode, SERIAL ====="
 for spec in "$@"; do
   lbl="${spec%%:*}"; env_str="${spec#*:}"
+  # SP_PROG=<prog> in the env string picks the program for this arm, so naive
+  # (dynamic_combined_elasticy) and FA arms can share one parallel batch. It is
+  # stripped before the env is applied.
+  PROG=dynamic_combined_elasticy_fa
+  case " $env_str " in *" SP_PROG="*)
+    PROG=$(printf '%s\n' $env_str | sed -n 's/^SP_PROG=//p')
+    env_str=$(printf '%s\n' $env_str | grep -v '^SP_PROG=' | tr '\n' ' ') ;;
+  esac
+  OUT=$R/example/out/$PROG
   D="$STAGE/$lbl"; rm -rf "$D"; mkdir -p "$D"
-  echo "[$lbl] compile ($env_str)"
-  ( cd "$R" && env $env_str $PY scripts/run_flow.py dynamic_combined_elasticy_fa \
+  echo "[$lbl] compile prog=$PROG ($env_str)"
+  ( cd "$R" && env $env_str $PY scripts/run_flow.py "$PROG" \
       -c -d -x -p > "$SP/sp_${lbl}_cdxp.log" 2>&1 )
   PC=$OUT/hwsim/graph/PackedConfigs.bsv
   [ -f "$PC" ] || { echo "[$lbl] FATAL: no PackedConfigs.bsv"; continue; }
@@ -78,6 +98,7 @@ echo "===== verdicts ====="
 for lbl in "${LABELS[@]}"; do
   L=$SP/sp_${lbl}_bsim.log
   end=$(grep -aoE 'Test complete at cycle [0-9]+|DEADLOCK DETECTED at cycle [0-9]+' "$L" | tail -1)
-  printf '  %-16s %-46s ERR=%s\n' "$lbl" "${end:-NO TERMINATOR}" "$(grep -acE '\bERROR\b' "$L")"
+  printf '  %-16s %-46s ERR=%-3s prog=%s\n' "$lbl" "${end:-NO TERMINATOR}" \
+    "$(grep -acE '\bERROR\b' "$L")" "$(md5 -q "$STAGE/$lbl/instructions.hex" 2>/dev/null | cut -c1-8)"
 done
 echo SWEEP_PAR_DONE

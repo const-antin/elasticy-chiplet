@@ -131,6 +131,47 @@ is only ~0.27 GB at scale 4 so that is not the constraint. Note the extrapolatio
 predicts the CYCLE crossover near ~27,000-token requests, which would need scale
 ~7; the MEMORY-TRAFFIC crossover has already happened at scale 2.
 
+## 6b. Placement nondeterminism -- SOMETIMES THINGS DEADLOCK AND SOMETIMES THEY DO NOT
+
+Same config, two compiles, two different programs, two different outcomes.
+Measured live on 2026-08-29, scale-4 C=8:
+
+| compile | instructions.hex | outcome |
+|---|---|---|
+| first  | `da288233` | **DEADLOCK at cycle 10,285** |
+| second | `e3f4ef3a` | ran past 60,000 cycles, healthy |
+
+Cause: the placer is nondeterministic AND annealing is WALL-CLOCK bounded
+(`placer.rs`), so the iteration count -- and therefore the placement -- varies
+with machine load. `HWSIM_PLACER_SEED` alone is NOT enough; `HWSIM_ANNEAL_SECS`
+must be pinned too. `layer_v2.sh` pins both. `sweep_par.sh` originally did not,
+which produced a false "C=8 and C=16 deadlock at scale 4" conclusion (now
+withdrawn); it pins both as of this note and prints each arm's program md5 in the
+verdict so divergence is visible instead of silent.
+
+Why this deserves its own investigation rather than just discipline:
+
+1. **A placement-dependent deadlock is a real bug, not just noise.** If some
+   placements deadlock and others do not on an identical graph, there is a
+   latent ordering/capacity fragility that a lucky seed is hiding. Seed 42 being
+   green is not the same as the design being correct.
+2. **It contaminates every comparison.** `BASELINE_STATS.md` section 6.1 records
+   ~13% run-to-run variance from this. The scale-2 C sweep that produced the
+   C=4-8 interior optimum ran UNPINNED; its 22% spread is larger than 13% so the
+   conclusion probably survives, but it should be re-run pinned before the
+   optimum is treated as settled.
+3. **It is cheap to characterise.** A deadlock is detected after 5,000 idle
+   cycles, so a failing run terminates in ~3 minutes. Sweeping N seeds on one
+   config and counting deadlocks gives a fragility rate per configuration -- and
+   the failing placements are then a concrete, small input to diagnose against
+   the passing ones.
+
+Suggested first experiment: fix scale 4 / C=8, sweep `HWSIM_PLACER_SEED` over
+~10 values with `HWSIM_ANNEAL_SECS` pinned, and record the deadlock rate. If it
+is non-zero, diff a failing placement against a passing one (same graph, so the
+only difference is unit assignment and order_index) and look for the ordering
+inversion.
+
 ## 7. Latent, real, and not blocking: the t_st/st token defects
 
 Found while debugging flash decoding, unfixed, and NOT what blocked it:
