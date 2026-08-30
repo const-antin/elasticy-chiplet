@@ -59,9 +59,11 @@ performance-only runs, where the wrong values do not matter.
 
 ## Consequence 2: padding is forced, and it is unmasked junk
 
-Because ONE trip count is shared by all C chunks, the chunks must be equal
-length, so `seq_len` is padded up to a multiple of C. Those pad tiles read
-zero-initialized cache rows and nothing masks them.
+Because ONE trip count is shared by all C chunks -- enforced in HARDWARE, see
+the correction below -- the chunks must be equal length, so `seq_len` is padded
+up to a multiple of C. Those pad tiles read zero-initialized cache rows and
+nothing masks them. Masking them (GH#3 / T5) is the only route that does not
+require an RTL change to `Select`.
 
 ## Consequence 3: the C-sweep performance numbers measure wrong arithmetic
 
@@ -70,28 +72,51 @@ values. But the graphs they were measured on compute wrong values for any reques
 whose tile count does not divide C. Worth restating in any writeup rather than
 discovering later.
 
-## The fix that addresses all three: give chunking a real rank
+## CORRECTION: padding is required by the HARDWARE, not just the frontend
 
-Make the chunk axis a genuine rank in the stream shapes, and make `chunk_ctr`
-`[B, C]` instead of `[B]`, carrying per-chunk counts:
+An earlier version of this document claimed the padding could be removed with a
+frontend-only change (per-chunk trip counts, `chunk_ctr` as `[B,C]`), with no
+fabric change. **That was wrong.** Two facts refute it.
 
+`downtiler.rs:3371` folds the chunk count into Select's context count:
+
+```rust
+let num_contexts =
+    (fold(&tile_size[0]) * fold(&tile_size[1])).max(1) * node.chunk_factor.max(1);
 ```
-count(c) = floor(n / C) + (1 if c < n mod C else 0)      # sums to exactly n
-```
 
-This is a frontend change; no fabric or address-generator change is implied,
-because the KV walk stays one contiguous stream and is merely partitioned
-unevenly. It yields, in one step:
+So the C chunks are CONCURRENTLY-ACTIVE Select contexts. And the trip count is
+replicated, not per-context (`downtiler.rs` ~3394):
 
-1. **Validatable numerics** -- chunk boundaries become stop tokens, so step_perf
-   models C>1 with no operator changes (the Scan is already written against a
-   per-chunk `trip`).
-2. **No chunk padding** -- the per-chunk counts sum to exactly `n`, so the walk
-   is consumed exactly and no junk tile enters the softmax.
-3. **No mask needed for chunk padding** -- there is none to mask.
+> `Select` consumes one `ctr_max` tile per invocation PER CONTEXT (S x outer
+> total) ... a dynamic ctr stream carries one tile per LOGICAL invocation, so
+> replicate it xS here -- **every context of one invocation shares the same real
+> trip count.**
 
-The merge epilogue needs no change: `out = sum_c exp(m_c) O_c / sum_c exp(m_c) l_c`
-is already length-agnostic, so unequal chunks are mathematically fine.
+`Select.bsv` says the same from the RTL side: of the per-invocation state "only
+`phase` is banked per context"; the step counter and trip count "are shared,
+because the round-robin schedule keeps every active context in the same round".
+
+**Therefore all C chunks of one request MUST have the same length, and padding is
+structural.** The pad-and-mask design was the right call, not an oversight.
+
+Supporting unequal chunks would need RTL work in `Select`: per-context `ctr_max`
+banking, plus a round-robin that lets a context retire early while others keep
+stepping. That is a real fabric change, not a frontend one.
+
+Note also that hardware DOES deal strided (`Select.bsv`: a message "belongs to
+context (output position mod S)"), which is what the proto comment describes.
+The strided reading was right about the FABRIC and wrong only about what
+step_perf's stream sees.
+
+## The fix for verifiability: give chunking a real rank
+
+Independent of padding, chunking should be visible in the stream shapes rather
+than hidden in a divided trip count. That is what makes C>1 numerically
+verifiable in step_perf: chunk boundaries become ordinary stop tokens, and the
+Scan needs no further change (`run` is already written against a per-chunk
+`trip`). This does NOT remove the padding -- see the correction above -- but it
+does let us prove the chunked arithmetic is right, which today we cannot.
 
 ### What this does NOT fix
 
@@ -109,3 +134,30 @@ does NOT establish that either matches ground-truth attention: both share the
 same intra-tile junk, so a common error would cancel in the comparison. A torch
 reference for the whole decode layer would settle it. `test_flash_decode_merge_
 numerics.py` does this for the merge algebra only.
+
+## Can C be chosen automatically?
+
+Three different questions, with three different answers.
+
+**(a) Compiler picks a static C from workload statistics -- YES, cheap.**
+`C` is a compile/PnR-time constant: it lands in `MetaCfg::SelectMeta.num_contexts`
+as a `u8`. Nothing stops the frontend from choosing it instead of taking it from
+`ELASTICY_FLASH_DECODE_CHUNKS`. The sweep data already gives the shape of the
+cost model (optimum C grows with context length), so a heuristic over the
+expected sequence-length distribution is straightforward. This removes hand-
+tuning, which is probably what "automatic" needs to mean near-term.
+
+**(b) Per-request dynamic C -- NO, not without RTL work.**
+`num_contexts` is a static config field, so C is fixed for the whole program at
+configuration time. Worse, all contexts share one trip count (see the
+correction above), so even at fixed C the chunk LENGTHS cannot vary per request.
+Per-request C needs both a dynamic context count and per-context trip counts in
+`Select`. This is the NEXT_STEPS "data-dependent (per-request) chunk factor"
+item; the blocker is now identified rather than speculative.
+
+**(c) Multiple specialized regions, requests routed by length -- POSSIBLE today.**
+Two or more attention regions built at different C, with requests dispatched by
+sequence length, uses only existing machinery. It costs area and adds a routing
+decision, and it is a coarse approximation of (b). Worth considering only if the
+measured spread justifies it -- and it might: this workload's lengths span 91 to
+4085 tokens, a ~45x range, against a single static C.
