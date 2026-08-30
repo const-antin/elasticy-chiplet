@@ -1,0 +1,150 @@
+# Next steps after flash decoding lands
+
+Written 2026-08-29. Current state: flash decoding completes on the fabric at
+C=1/2/4/8/16, peak 2.8x at scale 2, memory traffic already better than naive.
+See `BASELINE_STATS.md` sections 9-11 and `FLASH_DECODE_EXPLAINED.md`.
+
+Ordered by "unblocks the most" rather than by effort.
+
+---
+
+## 1. Masking (GH#3 / CHECKLIST [T5]) -- blocks EVERY numerics claim
+
+Nothing in this project can claim numerical correctness until this lands. Full
+evaluation in `MASKING_EVALUATION.md`; the summary:
+
+The 4-node mask chain already exists and is correctly placed (before
+`RowWiseMax`), and `Leq` is plumbed end to end. The only missing piece is a
+per-KV-step index `n` for the predicate `valid(n,c) = (n*tileN + c) < total_tokens`,
+and no BSV operator provides one (verified: `Counter.max` is static, `RepeatRef`
+is constant across steps, `Tag_Counter2D`/`Tag_FlatMapCounter` absent from
+`Configs.bsv`, and the `Scan` lowering's synthesized `Counter` emits one tile per
+INVOCATION not per step).
+
+**Recommended route, needs no per-step index.** Pad rows read exactly-zero cache
+(verified in the harness source), so a pad row scores 0, contributes
+`weight * 0 = 0` to `O` -- the numerator is ALREADY correct -- and `exp(-m)` to
+`l`. So `l_true = l_polluted - n_invalid * exp(-m)` with `n_invalid` known per
+request at compile time. Cost: one metadata stream on the existing `MetadataGen`
+path plus Exp/Mul/Sub. No BSV change, no fabric rebuild.
+Limitation: requires zeroed pad rows, false for a production KV cache with slot
+reuse. Unblocks validation now; does not retire GH#3.
+
+**General route, later, own track:** expose `Select`'s loop counter as a third
+`Scan` output. `Select` already tracks the index (it must, to detect
+`idx+1 == ctr_max`), so this is "expose a value that exists". High risk -- it
+changes the handshake surface of the most delicate module in the fabric.
+
+Also note an incidental finding: an INFLATED running max is harmless for
+correctness (`m` is only a stabiliser; `O` and `l` scale identically so `O/l` is
+invariant). The existing comment treats it as a defect. It costs range, not
+accuracy.
+
+## 2. Numeric validation on the functional path -- cheap, and gated only by (1)
+
+Bluesim CANNOT check numerics at all: `mkALU`'s `compute_binary` returns `x + y`
+regardless of opcode, so the merge's `exp` is never evaluated. Every "it works"
+result in this project is a dataflow result.
+
+So flash-decode numerics must be validated on the functional/numeric path
+(`flash_decoding_numeric_test`), not the fabric. Two things to check:
+1. The shift-free merge against a reference softmax attention, at C=1/2/4/8.
+2. The `m* = 0` dynamic range specifically -- how large do the logits have to get
+   before `exp(m_c)` overflows in bf16? That number decides whether the streaming
+   pairwise merge (item 5) is urgent or merely tidy.
+
+Note: with UNIFORM lengths divisible by C, padding is empty and the chunked graph
+should match the unchunked one EXACTLY. That is the cleanest correctness test and
+it does not need masking -- worth doing first even though uniform lengths are not
+a realistic performance workload.
+
+## 3. Cache subsystem -- the COMPARISON BASELINE, not a debugging tool
+
+Read `CACHE_HANDOFF.md` first; it warns that two different things are called "the
+cache" and that talking past each other is the default failure.
+
+- **memory-hierarchy cache** (`src/Cache/{L1Cache,L2Cache,OffChipMemory}`,
+  `src/SMU/CachePMU.bsv`): genuinely orphaned -- not instantiated by the system,
+  zero tests. This is the REPLACEMENT MEMORY SYSTEM, i.e. the conventional
+  cache-hierarchy design that Elasticy's explicit dataflow is meant to beat. Its
+  value is as a head-to-head baseline for the research claim.
+- **`mkKvCacheRead`**: live on the critical path (`Tag_KVRead = 2` in all four
+  graphs), and its only test has never run.
+
+Why it matters now specifically: section 11 shows naive at **67.3% of peak read
+bandwidth with 21.2% stalls** -- the most memory-saturated configuration measured
+anywhere -- while FA C=8 gets nearly the same cycles at 45.7%/18.0%. A
+cache-based memory system is exactly the alternative that would be expected to
+help the saturated case, so the comparison is now well-motivated by data rather
+than by principle.
+
+Bring-up work: instantiate it in the system, get its test running, then run the
+SAME workload (scale 2 and 4, ragged) through both memory systems.
+
+## 4. Performance: measure the Amdahl fraction directly
+
+The peak speedup is ~2.8x and there is an interior optimum at C=4-8. The ceiling
+is the non-attention work that chunking does not touch (qkv_gen, o_proj, MoE, RMS
+norm). Curve-fitting suggests attention is ~60% of C=1 cycles
+(`1/(1-0.6)` = 2.50x vs 2.82x measured), but that is INFERRED from the curve
+shape, not measured.
+
+Do this instead: get a per-phase cycle breakdown from the phase plan and the
+per-config activation windows already in the Bluesim log. That gives `f` directly
+and says whether the next win is in attention at all. If attention is only 60% of
+cycles, further attention work has a hard 2.5x ceiling and the leverage is
+elsewhere.
+
+Secondary, cheap: the C sweep showed higher C does strictly more work -- padding
+inflates the KV walk (+12.4% at C=16) and the merge finals volume is `regions x C`.
+A per-request C (rather than one global C) would let long requests use a large C
+while short ones stay at 1. The scale-2 data motivates it: with a 45x length
+spread, no single C suits every request.
+
+## 5. Streaming pairwise merge -- removes the one real caveat in the current fix
+
+The shipped merge takes `m* = 0`, which is algebraically exact but has less
+exponent headroom than `m* = max`. The fix that keeps a tight shift WITHOUT
+reintroducing the reconvergence is a sequential fold over the chunk axis:
+
+```
+(m, l, O) (+) (m_c, l_c, O_c):
+    m' = max(m, m_c);  a = exp(m - m');  b = exp(m_c - m')
+    l' = a*l + b*l_c;  O' = a*O + b*O_c
+```
+
+This is a SCAN over chunks, not a reduction-then-rejoin, so there is no
+reduce-and-re-expand and no dependence on `accum_rank` reaching a chunk boundary.
+It is the same computation the attention already performs over the TOKEN axis as
+three coupled `Scan`s (`flashattn.py:880/1001/1016`), and the chunk-axis trip
+count already exists as `chunk_ctr`. Priority depends on what item 2 finds about
+the actual overflow margin.
+
+## 6. Longer context -- a third scaling point
+
+Scale 4 is running (tokens 364/1,552/16,340, 3,342 KV tiles, `maxN` auto-scales
+to 16,384). It tests the two-point crossover extrapolation in section 11.3, which
+is currently a weak fit.
+
+If a further point is wanted, `maxN` has to grow beyond 16,384; host cache memory
+is only ~0.27 GB at scale 4 so that is not the constraint. Note the extrapolation
+predicts the CYCLE crossover near ~27,000-token requests, which would need scale
+~7; the MEMORY-TRAFFIC crossover has already happened at scale 2.
+
+## 7. Latent, real, and not blocking: the t_st/st token defects
+
+Found while debugging flash decoding, unfixed, and NOT what blocked it:
+
+- `TakeLast` decides "last" from `t_st`; the merge `Accum` drains on `st`
+  (`buffer.rs::accum_ingest`, and the BSV PMU is likewise st-keyed).
+- On the finals stream `st` carries no chunk structure (`count(st>=3)` = 4 at both
+  C=2 and C=4) while `t_st` does.
+- The Scan fold's `t_st` combine is a MAX in both dfsim and
+  `BinaryMap.bsv:76-78`, conflating the loop's level with the streamed operand's
+  data nesting. Its own comment says it "adds the loop's on top", but max does not
+  add.
+
+Knobs exist for all of these, all opt-in and defaulting to stock behaviour:
+`HWSIM_DF_TST_MODE`, `HWSIM_DF_ACCUM_DRAIN_ON_TST`,
+`HWSIM_CHUNKED_ACCUM_BUF_RANK`, `HWSIM_DERIVED_CHUNKED_ACCUM_BUF_RANK`.
+Worth fixing on their own terms; nothing currently depends on them.

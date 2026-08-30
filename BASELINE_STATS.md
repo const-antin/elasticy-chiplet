@@ -1,5 +1,35 @@
 # Decode-layer baseline statistics
 
+## READ THIS FIRST -- where the CURRENT numbers are
+
+This file grew by accretion and the early sections are now HISTORY. For current
+results go straight to:
+
+| you want | go to |
+|---|---|
+| **the headline comparison, naive vs flash decoding, both scales** | **section 11** |
+| longer-sequence C sweep (scale 2), and why C has an interior optimum | section 10 |
+| flash decoding at scale 1, the A/B vs the deadlocking control | section 9 |
+| how "read util" / "stall %" are actually computed | `UTILIZATION_METHOD.md` |
+| what flash decoding is and why the merge is valid | `FLASH_DECODE_EXPLAINED.md` |
+| what to do next | `NEXT_STEPS.md` |
+
+**Sections 1-8 are SUPERSEDED for headline numbers.** They predate flash decoding
+and their FA figures (136,224 cycles, 38.9% read util) are the C=1 unchunked path
+measured at scale-1 lengths. They are kept, not deleted, because sections 2-4, 6
+and 8 are still the only record of the demand-bound analysis, the fabric
+parameters that set every denominator, the II model, and the measured scaling
+knobs -- and section 6's list of what the numbers do NOT support still applies in
+full to everything below it.
+
+Two corrections to carry forward when reading the old sections:
+- Section 9.5's explanation of the C=4 dip (short sequences) is SUPERSEDED by
+  section 10.3.
+- Section 1's "FA is ~3.9x naive" is a scale-1, C=1 figure. At scale 2 with C=4
+  the ratio is 1.54x and closing (section 11.1).
+
+---
+
 Recorded 2026-08-27. Superproject `4958656`; submodules
 elasticy `70dda75` (`fix/metadatagen-stream-bounds`),
 hwsim `288dcd4` (`wip/pnr-passes-and-diagnostics`),
