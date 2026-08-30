@@ -5,6 +5,27 @@ across three sequence-length scales. This file was cleaned up on 2026-08-30:
 superseded headline numbers and the per-config cycle-count history were removed,
 the measurement sections that set the denominators were kept.
 
+> ## VERIFICATION STATUS — read before quoting any number here
+>
+> **Every cycle count, utilization figure and reads/tile number in this file is
+> valid.** They measure scheduling and memory behaviour, which does not depend on
+> the arithmetic being right.
+>
+> **But the C>1 rows were measured on graphs whose arithmetic is UNVERIFIED.**
+> As of 2026-08-30 only C=1 is numerically validated (2.31e-07 max relative diff
+> vs the naive layer). Chunked flash decoding has no value-level evidence anywhere
+> in the stack, because the functional simulator structurally cannot represent
+> chunking. See `START_HERE.md` §3.
+>
+> So: quote the performance numbers freely; do **not** present the C>1 rows as
+> evidence that chunked flash decoding computes correct attention.
+>
+> Related: at C>1 `seq_len` is padded to a multiple of C and those pad tiles are
+> unmasked junk. That padding is a **hardware** requirement, not a frontend
+> choice (`Select` shares one replicated trip count across concurrently-active
+> contexts), so masking — not a smarter split — is the route to correct ragged
+> C>1. See `START_HERE.md` §4.
+
 | you want | go to |
 |---|---|
 | the headline comparison, naive vs flash decoding, all scales | **section 1** |
