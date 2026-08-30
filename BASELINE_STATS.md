@@ -389,3 +389,88 @@ ceiling (section 9.5), so the regime where FA should win is entirely untested.
 naive vs FA C=1 vs FA C=4, out to the maxN ceiling, reporting cycles, read
 utilization and stall rate. If naive's stall rate climbs toward saturation while
 FA's stays flat, the crossover is real and locatable.
+
+---
+
+# 10. LONGER SEQUENCES (scale 2), and the C sweep that supersedes section 9.5
+
+`ELASTICY_SCALE_SEQ=2` doubles every request's real token count and KEEPS the
+ragged distribution's shape (uniform lengths were tried and rejected as
+unrealistic). Batch 32, same as sections 9.1/9.5, so the numbers compare directly.
+
+Workload: 32 requests, tokens 182 / **776** / 8,170 (min/median/max) -- 2x the
+scale-1 388 median and 4,085 max, a 45x ragged spread, longest request at the
+`maxN` ceiling. Real KV tiles 1,679 (scale 1: 847).
+
+## 10.1 Results -- an INTERIOR OPTIMUM at C=4-8, not a plateau
+
+All arms `Test complete`, ERR=0, and `commit_discard = 768 x C` exactly
+(768 / 1,536 / 3,072 / 6,144 / 12,288), i.e. every scan context retired.
+
+| C | cycles | padded KV tiles | cyc/KV tile | speedup | read util | stall % | rd_grants | reads/KV tile |
+|---|---|---|---|---|---|---|---|---|
+| 1 | 302,725 | 1,679 | 180.3 | 1.00x | 30.6% | 12.5% | 185,378 | 110.4 |
+| 2 | 136,370 | 1,694 | 80.5 | 2.24x | 45.1% | 15.3% | 122,875 | 72.5 |
+| **4** | **111,977** | 1,728 | 64.8 | **2.78x** | 40.6% | 18.0% | **90,948** | **52.6** |
+| **8** | 114,122 | 1,784 | **64.0** | **2.82x** | **45.7%** | 18.0% | 104,282 | 58.5 |
+| 16 | 134,512 | 1,888 | 71.2 | 2.53x | 37.9% | 21.4% | 101,945 | 54.0 |
+
+`max_i` = 255 at C=1, confirming the deepest scan really is 256 tiles.
+
+## 10.2 The dominant effect is FEWER READS, not higher utilization
+
+Read utilization rises (30.6% -> ~45%) but NON-monotonically, because
+`util = reads / (2 * cycles)` and both terms move. The larger and cleaner effect
+is off-chip read traffic per unit work: **110.4 -> 52.6 reads/KV tile at C=4, a
+2.1x reduction.** C=4 is simultaneously the fastest AND the lightest on memory,
+which is why its utilization reads LOWER than C=8's.
+
+Stall rate climbs monotonically with C (12.5 -> 15.3 -> 18.0 -> 18.0 -> 21.4%).
+That is the mechanism that closes the inverted-U: past C=8 the memory path is
+pressured enough to outweigh further interleaving.
+
+Higher C also does strictly more work -- padding each request up to a multiple of
+C inflates the KV walk (+0.9% at C=2, +2.9% at C=4, +6.3% at C=8, **+12.4% at
+C=16**) and the merge finals volume is `regions x C` (64 -> 1,024 from C=1 to 16).
+
+## 10.3 CORRECTIONS this sweep forces
+
+**(a) Section 9.5's explanation of the C=4 dip is SUPERSEDED.** It attributed the
+flat C=2->C=4 at scale 1 to unrealistically short sequences degenerating the
+split. At scale 2 C=4 is FULLY non-degenerate (0/32 requests below 2 tiles per
+chunk) and C=4 still beats C=2 by only ~19% in cyc/KV tile, with C=8 flat and
+C=16 worse. Degeneracy was at most a contributor; the real shape is an interior
+optimum set by padding + merge overhead + memory pressure, under an Amdahl
+ceiling from the non-attention work (qkv_gen / o_proj / MoE / RMS norm) that
+chunking does not touch. Measured peak 2.82x against `1/(1-f)` = 2.50x at
+f = 0.6.
+
+**(b) Longer context does NOT increase flash decoding's relative advantage.**
+This was predicted here and is refuted:
+
+| | C=1 cyc/tile | best chunked | speedup |
+|---|---|---|---|
+| scale 1 | 216.6 | 75.0 (C=4) | **2.89x** |
+| scale 2 | 180.3 | 64.0 (C=8) | **2.82x** |
+
+Everything got more efficient at longer context, but C=1 improved MOST
+(216.6 -> 180.3, -17%), because longer scans amortise the ring latency for the
+unchunked case too. So the ratio slightly SHRANK. Absolute efficiency improves
+with context; the advantage over C=1 does not. Do not build a "scales with
+context" claim on this data.
+
+**(c) A mid-sweep "~4% band / Amdahl plateau" reading was wrong.** It was taken
+when only the two FASTEST arms had reported. The final spread is 22%
+(64.0 to 80.5 cyc/KV tile). Never read a sweep from its early finishers.
+
+## 10.4 What this does NOT support
+
+1. No numerics, as always: `mkALU` returns `x + y` regardless of opcode.
+2. Ragged lengths mean padding is non-empty, so the inert mask (GH#3/T5) does
+   distort numerics here -- unlike a uniform-length run, where padding is empty.
+   These are dataflow and bandwidth results.
+3. `wr_grants = 21` in every arm (stubbed KVWrite, issue #4); write traffic absent.
+4. The four C>1 arms ran CONCURRENTLY (private stage dirs, `sweep_par.sh`), so
+   their WALL-CLOCK times are not comparable to each other. Cycle counts are
+   unaffected and every metric here derives from cycles.
+5. Reproducibility caveat from section 6.1 still applies (~13% run to run).
