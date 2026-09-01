@@ -2245,3 +2245,241 @@ fn flash_decode_fixture_df_sim_channel_counts() {
         RunOpts { timeout_secs: secs, kind: RunKind::Full },
     );
 }
+
+/// GH#3 / M2: a `Scan` that requests the per-step index port lowers into a
+/// `Select` carrying it, and the resulting graph still drains.
+///
+/// Built on the multi-sub-tile state ([8,4] at hw=4 -> S=2) deliberately:
+/// with one context the index degenerates to a plain step counter and a
+/// wrong implementation still looks right, which is the same degeneracy
+/// that let C=2/4/8 silently compute C=1 elsewhere in this project.
+///
+/// Also pins the OPT-IN: a Scan that does not ask for the index must lower
+/// into a Select with no index port at all. Every meta unit in the fabric
+/// instantiates a `Select`, so an unconditional port would cost area and
+/// routing pressure on every scan in every graph.
+#[test]
+fn scan_index_port_lowers_onto_select_and_runs_in_df_sim() {
+    use crate::hwsim::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
+    use crate::hwsim::graph::nodes::{AddressReader, Literal, Node, Printer, Scan, Select};
+    use crate::hwsim::graph::tile::SymTileDim;
+    use crate::hwsim::passes::downtiler::Downtiler;
+    use crate::hwsim::scalar::Scalar;
+    use dam::channel::ChannelID;
+
+    // `want_index = false` reproduces today's graph exactly; `true` adds
+    // only the third output edge.
+    fn build(want_index: bool) -> Vec<Box<dyn Node>> {
+        let tile = [SymTileDim::Static(8), SymTileDim::Static(4)];
+        let ctr_max = 3usize;
+        let stream_shape = vec![SymTileDim::Static(ctr_max)];
+
+        let input1_out = ChannelID::new();
+        let input2_out = ChannelID::new();
+        let ctr_out = ChannelID::new();
+        let scan_out = ChannelID::new();
+        let scan_out_prior = ChannelID::new();
+
+        let input1 = AddressReader::new_with_tile_size(
+            input1_out, 0, tile.clone(),
+            stream_shape.clone(), stream_shape.clone(), stream_shape.clone(),
+            false, Scalar::FP32(0.0),
+        );
+        let input2 = AddressReader::new_with_tile_size(
+            input2_out, 1, tile.clone(),
+            stream_shape.clone(), stream_shape.clone(), stream_shape.clone(),
+            false, Scalar::FP32(0.0),
+        );
+        let ctr_reader = Literal::new_with_tile_size(
+            crate::hwsim::types::Tile::from_scalar(Scalar::U32(ctr_max as u32)),
+            ctr_out,
+            tile.clone(),
+        );
+
+        let mut scan = Scan::new_with_loop_fields(
+            input1_out,
+            ctr_out,
+            scan_out,
+            scan_out_prior,
+            TypelessFunction {
+                operations: vec![(
+                    Operation::Mul(
+                        BaseOp::Variable(0, ValueType::Float),
+                        BaseOp::Variable(1, ValueType::Float),
+                    ),
+                    vec![0],
+                )],
+                n_inputs: 2,
+                n_outputs: 1,
+            },
+            Some(crate::hwsim::graph::nodes::SelectInit {
+                value: Scalar::FP32(0.0),
+                st: 1,
+                t_st: 0,
+            }),
+            ctr_max,
+            Some(input2_out),
+            Some(TypelessFunction {
+                operations: vec![(
+                    Operation::Add(
+                        BaseOp::Variable(0, ValueType::Float),
+                        BaseOp::Variable(1, ValueType::Float),
+                    ),
+                    vec![0],
+                )],
+                n_inputs: 2,
+                n_outputs: 1,
+            }),
+            true,
+            Some(tile.clone()),
+        );
+        scan.meta.out_shape = Some(stream_shape.clone());
+
+        let mut graph: Vec<Box<dyn Node>> = vec![
+            Box::new(input1),
+            Box::new(input2),
+            Box::new(ctr_reader),
+        ];
+        if want_index {
+            let index_out = ChannelID::new();
+            scan.output_index = Some(index_out);
+            graph.push(Box::new(scan));
+            graph.push(Box::new(Printer::new_with_tile_size(index_out, tile.clone())));
+        } else {
+            graph.push(Box::new(scan));
+        }
+        graph.push(Box::new(Printer::new_with_tile_size(scan_out, tile.clone())));
+        graph.push(Box::new(Printer::new_with_tile_size(scan_out_prior, tile.clone())));
+        graph
+    }
+
+    // ---- opt-in: no index requested => no port created ----
+    let plain = Downtiler::downtile_heterogeneous(build(false), 4);
+    let plain_selects: Vec<&Select> = plain
+        .iter()
+        .filter_map(|n| n.as_any().downcast_ref::<Select>())
+        .collect();
+    assert_eq!(plain_selects.len(), 1);
+    assert!(
+        plain_selects[0].index_output.is_none(),
+        "a Scan that never asked for an index must not get a port -- every meta \
+         unit holds a Select, so this has to stay opt-in"
+    );
+
+    // ---- requested: the port survives lowering onto the Select ----
+    let downtiled = Downtiler::downtile_heterogeneous(build(true), 4);
+    let selects: Vec<&Select> = downtiled
+        .iter()
+        .filter_map(|n| n.as_any().downcast_ref::<Select>())
+        .collect();
+    assert_eq!(selects.len(), 1, "Scan should lower into exactly one Select node");
+    assert!(
+        selects[0].index_output.is_some(),
+        "visit_scan must forward Scan::output_index onto the lowered Select"
+    );
+    assert_eq!(
+        selects[0].num_contexts, 2,
+        "an [8,4] state at hw=4 folds into 2 sub-tiles -> 2 contexts; the index \
+         is only non-degenerate when S > 1"
+    );
+    // The index edge has to appear as a real output for graph traversal, or
+    // downstream passes silently never see the consumer.
+    assert_eq!(
+        selects[0].get_outputs().len(),
+        2,
+        "Select::get_outputs must report the index edge alongside the data edge"
+    );
+
+    // ---- and the lowered graph still drains ----
+    assert_no_panics(
+        "scan_index_port_lowers_onto_select_and_runs_in_df_sim",
+        move || {
+            run_example("scan_index_port_downtiled", downtiled, RunOpts::default());
+        },
+    );
+}
+
+/// GH#3 [T5]: does a `MaskCol`-shaped op survive downtiling?
+///
+/// `MaskCol` is `[1,1] -> [1, tileN]`: a scalar COUNT in, a per-column mask
+/// tile out. It is the only op in the mask chain with NO tiled input, and the
+/// decode layer runs `tile_seq_len = 32` against a 16-wide hardware tile, so
+/// its output spans TWO hardware sub-tiles while its input stays scalar.
+///
+/// Recorded as a characterisation test: it asserts what the downtiler ACTUALLY
+/// does today, so the behaviour is pinned and the gap is visible rather than
+/// discovered again from a wrong answer on the fabric.
+#[test]
+fn maskcol_shaped_op_downtiling_characterisation() {
+    use crate::hwsim::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
+    use crate::hwsim::graph::nodes::{Literal, Map, Node, Printer};
+    use crate::hwsim::graph::tile::SymTileDim;
+    use crate::hwsim::passes::downtiler::Downtiler;
+    use crate::hwsim::scalar::Scalar;
+    use dam::channel::ChannelID;
+
+    let count_ch = ChannelID::new();
+    let mask_ch = ChannelID::new();
+
+    // scalar count source
+    let lit = Literal::new_with_tile_size(
+        crate::hwsim::types::Tile::from_scalar(Scalar::U32(5)),
+        count_ch,
+        [SymTileDim::Static(1), SymTileDim::Static(1)],
+    );
+    // the mask op: [1,1] in, [1,32] out (MaskCol lowers to Operation::MaskRow)
+    let mask = Map::new_with_tile_size(
+        vec![count_ch],
+        mask_ch,
+        TypelessFunction {
+            operations: vec![(Operation::MaskRow(BaseOp::Variable(0, ValueType::UInt)), vec![0])],
+            n_inputs: 1,
+            n_outputs: 1,
+        },
+        [SymTileDim::Static(1), SymTileDim::Static(32)],
+    );
+    let printer = Printer::new_with_tile_size(
+        mask_ch, [SymTileDim::Static(1), SymTileDim::Static(32)],
+    );
+
+    let graph: Vec<Box<dyn Node>> = vec![Box::new(lit), Box::new(mask), Box::new(printer)];
+    let downtiled = Downtiler::downtile_heterogeneous(graph, 16);
+
+    let masks: Vec<&Map> = downtiled
+        .iter()
+        .filter_map(|n| n.as_any().downcast_ref::<Map>())
+        .filter(|m| matches!(m.func.operations[0].0, Operation::MaskRow(_)))
+        .collect();
+    let tiles: Vec<_> = masks.iter().map(|m| m.tile_size.clone()).collect();
+    eprintln!("MaskCol-shaped op at tileN=32, hw=16 -> {} node(s), tiles {:?}",
+              masks.len(), tiles);
+
+    // The physical tile is ALWAYS [16,16] after downtiling -- `scale_shape`
+    // appends [col_outer, row_outer, 16, 16] and `crop_shape` takes the last
+    // two -- so that part is not the interesting bit.
+    assert_eq!(masks.len(), 1, "one mask node, processing a stream of sub-tiles");
+
+    // The interesting bit: a [1,32] output is TWO 16-wide sub-tiles, but the
+    // count is ONE message. Without replication the mask stream is short by
+    // fold-1 per logical tile and the zip that consumes it mismatches --
+    // which on this fabric is a deadlock, not a wrong number.
+    //
+    // GH#3 [T5] decision (b): only the CARDINALITY is carried in the graph.
+    // The per-sub-tile column offset (sub-tile k wants `count - 16k`) is
+    // derived from position inside the mask op, not streamed -- see the
+    // comment in downtiler.rs beside this adapter. If that is ever reversed,
+    // this test should gain a ramp node and the node count changes.
+    let repeats: Vec<usize> = downtiled
+        .iter()
+        .filter_map(|n| n.as_any().downcast_ref::<crate::hwsim::graph::nodes::RepeatStatic>())
+        .map(|r| r.count)
+        .collect();
+    eprintln!("sub-tile adapters: RepeatStatic counts {:?}", repeats);
+    assert_eq!(
+        repeats.iter().product::<usize>(),
+        2,
+        "the scalar count must be replicated across the 2 sub-tiles of a \
+         [1,32] tile at hw=16; got RepeatStatic counts {:?}",
+        repeats
+    );
+}

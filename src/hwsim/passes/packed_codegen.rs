@@ -190,10 +190,11 @@ fn emit_meta_union(meta: &MetaCfg) -> (String, bool) {
             format!("tagged Valid (tagged Tag_Filter FilterConfig {{ data_input_idx: {}, ctr_input_idx: {}, output_idx: {}, inclusive: {}, tc: {} }})",
                 bsv_u32(data_idx), bsv_u32(ctr_idx), bsv_i32(*output_idx), bsv_bool(inclusive), bsv_u32(tc as u32))
         }
-        MetaCfg::SelectMeta{trigger_input_idx, ctr_max_input_idx, feedback_input_idx, output_idx, init_value, init_st, init_t_st, num_contexts} => {
-            format!("tagged Valid (tagged Tag_Select SelectConfig {{ trigger_input_idx: {}, ctr_max_input_idx: {}, feedback_input_idx: {}, output_idx: {}, init_data: 16'h{:04x}, init_st: {}, init_t_st: {}, num_contexts: {} }})",
+        MetaCfg::SelectMeta{trigger_input_idx, ctr_max_input_idx, feedback_input_idx, output_idx, init_value, init_st, init_t_st, num_contexts, index_output_idx} => {
+            format!("tagged Valid (tagged Tag_Select SelectConfig {{ trigger_input_idx: {}, ctr_max_input_idx: {}, feedback_input_idx: {}, output_idx: {}, init_data: 16'h{:04x}, init_st: {}, init_t_st: {}, num_contexts: {}, index_output_idx: {} }})",
                 bsv_i32(*trigger_input_idx), bsv_i32(*ctr_max_input_idx), bsv_i32(*feedback_input_idx), bsv_i32(*output_idx),
-                init_value, bsv_u32(*init_st as u32), bsv_u32(*init_t_st as u32), bsv_u32((*num_contexts).max(1) as u32))
+                init_value, bsv_u32(*init_st as u32), bsv_u32(*init_t_st as u32), bsv_u32((*num_contexts).max(1) as u32),
+                bsv_maybe_u32(index_output_idx.map(|v| v as u32)))
         }
         MetaCfg::RotateMeta{input_idx, output_idx, reset_rank: _} => {
             let out_lst = bsv_list(&output_idx.iter().map(|o| bsv_u32(o.unwrap_or(0))).collect::<Vec<_>>());
@@ -606,7 +607,11 @@ impl ConvertPackedToDynamicBluespecPass {
                 for &nid in nids {
                     for ch in nodes[nid].get_inputs() {
                         if !all_outputs.contains(&ch) && !ch_k.contains_key(&ch) {
-                            let desc = format!("{:?}", nodes[nid]).split('{').next().unwrap_or("?").trim().to_string();
+                            // Full debug, not just the type name: an orphaned
+                            // input is almost always a wiring bug, and the op
+                            // (which Map? which func?) is what identifies it.
+                            let full = format!("{:?}", nodes[nid]);
+                            let desc: String = full.chars().take(320).collect();
                             eprintln!("WARNING: node {} ({}) in group {} has input {:?} with no producer in graph",
                                 nid, desc, gi, ch);
                         }
@@ -1045,6 +1050,38 @@ endpackage
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// GH#3: the optional index port must emit `tagged Invalid` when absent,
+    /// so every existing Scan's generated config is unchanged in meaning and
+    /// the meta unit routes no second output.
+    #[test]
+    fn emit_select_meta_without_index_port_is_invalid() {
+        let (cfg, _) = emit_meta_union(&MetaCfg::SelectMeta {
+            trigger_input_idx: 2, ctr_max_input_idx: 1, feedback_input_idx: 0,
+            output_idx: 0, init_value: 0, init_st: 1, init_t_st: 0,
+            num_contexts: 2, index_output_idx: None,
+        });
+        assert!(
+            cfg.contains("index_output_idx: tagged Invalid"),
+            "absent index port must emit tagged Invalid, got: {cfg}"
+        );
+    }
+
+    #[test]
+    fn emit_select_meta_with_index_port_emits_valid_lane() {
+        let (cfg, _) = emit_meta_union(&MetaCfg::SelectMeta {
+            trigger_input_idx: 2, ctr_max_input_idx: 1, feedback_input_idx: 0,
+            output_idx: 0, init_value: 0, init_st: 1, init_t_st: 0,
+            num_contexts: 2, index_output_idx: Some(3),
+        });
+        assert!(
+            cfg.contains("index_output_idx: tagged Valid 3"),
+            "index port on lane 3 must emit tagged Valid 3, got: {cfg}"
+        );
+        // The rest of the config must be untouched -- this field is additive.
+        assert!(cfg.contains("num_contexts: 2"), "got: {cfg}");
+        assert!(cfg.contains("output_idx: 0"), "got: {cfg}");
+    }
 
     #[test]
     fn emit_promote_outer_meta_uses_two_input_vector() {

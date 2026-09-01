@@ -34,7 +34,7 @@ use hwsim::hwsim::passes::{
 };
 use hwsim::phased_pnr::{
     PackedPhaseGraph, PhaseSpec, apply_protobuf_colors, buffer_reconvergent_fast_paths,
-    compute_group_ctxs,
+    buffer_scan_fold_streams, compute_group_ctxs,
     derive_phases_from_color_dag, phase_concat, place_packed_phases,
     propagate_contexts, push_straddling_broadcast_to_consumer,
 };
@@ -128,6 +128,17 @@ fn run_pipeline(
         if std::env::var("HWSIM_RECONV_BUFFER").is_ok() {
             let n = buffer_reconvergent_fast_paths(&mut nodes);
             println!("[T1] buffered {n} reconvergent fast-path edge(s) pre-downtile");
+        }
+
+        // GH#3 [T5] ragged-mask scan-fold slack, pre-downtile variant.
+        // MEASURED NOT TO PLACE on the decode layer: the packer groups the
+        // 4-channel fused node with neighbours and port assignment panics
+        // ("out-degree 5 exceeds usable_ports=4", groups 16/91/92/13). The
+        // working path is the packed-level fresh-group splice behind
+        // HWSIM_BUFFER_SCAN_FOLD (see phased_pnr.rs). Kept for comparison.
+        if std::env::var("HWSIM_BUFFER_SCAN_FOLD_PRE").is_ok() {
+            let n = buffer_scan_fold_streams(&mut nodes);
+            println!("[scan-fold] buffered {n} Scan rescale operand edge(s) pre-downtile (passthrough)");
         }
 
         nodes = Downtiler::downtile_heterogeneous(nodes, hardware_tile_size);

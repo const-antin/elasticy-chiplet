@@ -705,6 +705,15 @@ pub struct SelectConfig {
     /// Bounded by `params::MAX_SCAN_CONTEXTS`; set by the downtiler's
     /// `visit_scan`. See `docs/scan-multi-subtile-state-design.md` §6.
     pub num_contexts: u8,
+    /// OPTIONAL per-step index port (GH#3 ragged-padding mask). `None`
+    /// routes no second output. Encoded as BSV `Maybe#(UInt#(TLog#(NUM_PORTS)))`,
+    /// same shape as `CounterConfig.input_idx`.
+    ///
+    /// NOTE: adding this field widens the packed config. `Configs.bsv` and
+    /// this struct MUST land together -- a width mismatch between the two
+    /// presents as a deadlock, not as an error, and `make b_sim` will happily
+    /// run a stale binary. Use `make lightning`.
+    pub index_output_idx: Option<usize>,
 }
 frag_struct!(SelectConfig {
     trigger_input_idx,
@@ -714,7 +723,8 @@ frag_struct!(SelectConfig {
     init_value,
     init_st,
     init_t_st,
-    num_contexts
+    num_contexts,
+    index_output_idx
 });
 
 /// `TakeLastConfig` — keeps the tiles of the last LOGICAL tile on the

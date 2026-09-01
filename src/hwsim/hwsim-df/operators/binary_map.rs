@@ -195,7 +195,19 @@ impl Context for BinaryMap {
                             let (st, t_st) = match self.st_from_input {
                                 // in0 is the loop-carried state, in1 the streamed
                                 // operand (a Scan fold designates input 1).
-                                Some(0) => (ta.st, comb(ta.t_st, tb.t_st)),
+                                //
+                                // Some(0) is STRICT (no comb): that mode means
+                                // "pair a foreign-structured side stream into
+                                // this one" (the ragged-mask apply zips), and
+                                // the side stream's own closures must not leak
+                                // into the output. The BSV BinaryMap was given
+                                // the same asymmetry after the mask stream's
+                                // cache-walk request close (st=4, t_st=2)
+                                // leaked into the scores via max() and wedged
+                                // the scan ring at ~4/256 invocations in every
+                                // mask variant. HWSIM_DF_TST_MODE only governs
+                                // the Scan-fold arm below.
+                                Some(0) => (ta.st, ta.t_st),
                                 Some(1) => (tb.st, comb(ta.t_st, tb.t_st)),
                                 Some(other) => panic!(
                                     "BinaryMap: st_from_input index {other} out of range (only 0/1)"

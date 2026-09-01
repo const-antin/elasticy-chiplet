@@ -4236,6 +4236,16 @@ pub struct Scan {
     /// (rescale-and-sum, see FLASH_DECODING_FEASIBILITY.md) combines the
     /// `C` finals that `TakeLast` now emits per invocation.
     pub chunk_factor: usize,
+    /// THIRD output: the per-step index along the scanned axis (GH#3
+    /// ragged-padding mask). `None` -- the default -- means the lowered
+    /// `Select` creates no such port, so a scan that needs no mask costs
+    /// exactly what it costs today. That opt-in matters because the
+    /// hardware instantiates a `Select` in EVERY meta unit.
+    ///
+    /// Under strided dealing the emission position IS the global index
+    /// along the scanned axis, so chunk `c` at step `k` carries `k*C + c`
+    /// and no new state is required to produce it.
+    pub output_index: Option<EdgeID>,
 }
 
 impl Scan {
@@ -4262,6 +4272,7 @@ impl Scan {
             output_prior: None,
             loop_init: None,
             chunk_factor: 1,
+            output_index: None,
         }
     }
     pub fn new_with_tile_size(
@@ -4288,6 +4299,7 @@ impl Scan {
             output_prior: None,
             loop_init: None,
             chunk_factor: 1,
+            output_index: None,
         }
     }
 
@@ -4326,6 +4338,7 @@ impl Scan {
             output_prior: Some(output_prior),
             loop_init,
             chunk_factor: 1,
+            output_index: None,
         }
     }
 }
@@ -4346,6 +4359,9 @@ impl Node for Scan {
         let mut outputs = vec![self.output];
         if let Some(output_prior) = self.output_prior {
             outputs.push(output_prior);
+        }
+        if let Some(output_index) = self.output_index {
+            outputs.push(output_index);
         }
         outputs
     }
@@ -4387,6 +4403,16 @@ impl Node for Scan {
                 new_targets.len()
             );
             self.output_prior = Some(new_targets[0]);
+            return true;
+        }
+        if self.output_index == Some(old_target) {
+            assert!(
+                new_targets.len() == 1,
+                "Expected exactly one new port, found ports {:?} (len {})",
+                new_targets,
+                new_targets.len()
+            );
+            self.output_index = Some(new_targets[0]);
             return true;
         }
         false
@@ -4455,6 +4481,10 @@ pub struct Select {
     /// that fits one hardware tile. Set by `Downtiler::visit_scan`; see
     /// `docs/scan-multi-subtile-state-design.md` §6.
     pub num_contexts: usize,
+    /// OPTIONAL per-step index port (GH#3). `None` creates no port at all.
+    /// Mirrors `hwsim-df/operators/select.rs`'s `index_output` and, on the
+    /// hardware side, an optional second `output_idx` in `SelectConfig`.
+    pub index_output: Option<EdgeID>,
     pub id: usize,
     pub meta: NodeMeta,
     pub tile_size: Option<[SymTileDim; 2]>,
@@ -4475,6 +4505,7 @@ impl Select {
             output,
             ctr_max,
             num_contexts: 1,
+            index_output: None,
             id: next_id(),
             meta: NodeMeta::default(),
             tile_size: None,
@@ -4496,6 +4527,7 @@ impl Select {
             output,
             ctr_max,
             num_contexts: 1,
+            index_output: None,
             id: next_id(),
             meta: NodeMeta::default(),
             tile_size: Some(tile_size),
@@ -4509,7 +4541,11 @@ impl Node for Select {
         vec![self.trigger, self.ctr_max, self.feedback_input]
     }
     fn get_outputs(&self) -> Vec<EdgeID> {
-        vec![self.output]
+        let mut outputs = vec![self.output];
+        if let Some(index_output) = self.index_output {
+            outputs.push(index_output);
+        }
+        outputs
     }
     fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
         rewrite_port!(self.trigger, old_source, new_sources)
@@ -4517,7 +4553,20 @@ impl Node for Select {
             || rewrite_port!(self.feedback_input, old_source, new_sources)
     }
     fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
-        rewrite_port!(self.output, old_target, new_targets)
+        if rewrite_port!(self.output, old_target, new_targets) {
+            return true;
+        }
+        if self.index_output == Some(old_target) {
+            assert!(
+                new_targets.len() == 1,
+                "Expected exactly one new port, found ports {:?} (len {})",
+                new_targets,
+                new_targets.len()
+            );
+            self.index_output = Some(new_targets[0]);
+            return true;
+        }
+        false
     }
     fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
         self.tile_size.clone()

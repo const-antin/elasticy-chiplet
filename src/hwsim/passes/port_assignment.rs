@@ -374,6 +374,21 @@ pub fn assign_ports(
                 }
             }
         }
+        // Name the offending nodes, not just the group index. Without this the
+        // message gives a PACKER group index, which is easy to mistake for a
+        // placement colour and sends you editing the wrong thing.
+        if std::env::var("HWSIM_PORT_DIAG").is_ok() {
+            for g in 0..groups.len() {
+                if deg_out[g] > k as usize || deg_in[g] > k as usize {
+                    eprintln!("[port-diag] group {g} in={} out={} nodes:", deg_in[g], deg_out[g]);
+                    for (pidx, n) in nodes.iter().enumerate() {
+                        if node_to_group.get(&pidx) == Some(&g) {
+                            eprintln!("[port-diag]    node {pidx} {:?}", n);
+                        }
+                    }
+                }
+            }
+        }
         for g in 0..groups.len() {
             assert!(
                 deg_out[g] <= k as usize,

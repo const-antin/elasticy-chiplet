@@ -1378,15 +1378,42 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
     println!("T_init={:.2}, T_min={:.4}, inner_iters={}, max_sec={:.0}",
         t_init, config.t_min, inner_iters, config.max_seconds);
 
+    // HWSIM_ANNEAL_ITERS=N makes annealing DETERMINISTIC: progress and the
+    // cooling schedule are driven by an iteration counter instead of the wall
+    // clock, so a given HWSIM_PLACER_SEED yields the same placement every run.
+    //
+    // Why this matters beyond tidiness: `max_seconds` gates BOTH termination
+    // and `frac` (the cooling curve), so machine load silently changes the
+    // annealing trajectory. Pinning the seed alone does NOT pin the placement
+    // -- which is why the same config has been observed compiling to
+    // instructions.hex da288233 (deadlocked at cycle 10,285) and e3f4ef3a (ran
+    // past 41,000). On this fabric placement alone can decide deadlock vs
+    // drain, so without this no result here is reproducible.
+    //
+    // Unset = previous wall-clock behaviour, exactly.
+    let iter_budget: Option<u64> = std::env::var("HWSIM_ANNEAL_ITERS")
+        .ok().and_then(|v| v.parse::<u64>().ok());
     let mut outer = 0;
     loop {
         let elapsed = start_time.elapsed().as_secs_f64();
-        if elapsed > config.max_seconds {
-            println!("  Time limit reached at outer iteration {} ({:.1}s), {:.0} iter/s",
-                outer, elapsed, total_iters as f64 / elapsed);
-            break;
-        }
-        let frac = (elapsed / config.max_seconds).min(1.0);
+        let frac = match iter_budget {
+            Some(n) => {
+                if total_iters as u64 >= n {
+                    println!("  Iteration limit reached at outer {} ({} iters, deterministic)",
+                        outer, total_iters);
+                    break;
+                }
+                (total_iters as f64 / n as f64).min(1.0)
+            }
+            None => {
+                if elapsed > config.max_seconds {
+                    println!("  Time limit reached at outer iteration {} ({:.1}s), {:.0} iter/s",
+                        outer, elapsed, total_iters as f64 / elapsed);
+                    break;
+                }
+                (elapsed / config.max_seconds).min(1.0)
+            }
+        };
         temperature = t_init * (config.t_min / t_init).powf(frac);
 
         let mut outer_accepted = 0;

@@ -1599,13 +1599,22 @@ pub fn attach_prepack_df_simulation<'a>(
             let ctrm = dam_of(&slots, s.ctr_max);
             let df = dam_of(&slots, s.feedback_input);
             let o = dam_of(&slots, s.output);
+            // GH#3: the optional per-step index port. Reported in
+            // `out_channels` so the dfsim channel-count oracle sees it --
+            // that count is how a cardinality bug gets separated from a
+            // capacity bug before anything reaches Bluesim.
+            let ix = s.index_output.map(|e| dam_of(&slots, e));
+            let out_channels: Vec<_> = match ix {
+                Some(ix) => vec![o, ix],
+                None => vec![o],
+            };
             df_nodes.push(json!({
                 "graph_node_id": id,
                 "operator": "Select",
                 "has_init": s.init.is_some(),
                 "num_contexts": s.num_contexts,
                 "in_channels": [trig, ctrm, df],
-                "out_channels": [o],
+                "out_channels": out_channels,
             }));
             // `init` is a static parameter, not a channel — convert its IR
             // scalar to the df-sim placeholder `Tile`. Always required now
@@ -1625,9 +1634,20 @@ pub fn attach_prepack_df_simulation<'a>(
             let rcv_ctr_max = take_recv(&mut slots, s.ctr_max)?;
             let rcv_feedback = take_recv(&mut slots, s.feedback_input)?;
             let snd = take_send(&mut slots, s.output)?;
-            program_builder.add_child(DfSelect::new_with_contexts(
-                rcv_ctr_max, init, rcv_trigger, rcv_feedback, snd, s.num_contexts,
-            ));
+            match s.index_output {
+                Some(index_edge) => {
+                    let snd_index = take_send(&mut slots, index_edge)?;
+                    program_builder.add_child(DfSelect::new_with_contexts_and_index(
+                        rcv_ctr_max, init, rcv_trigger, rcv_feedback, snd,
+                        s.num_contexts, snd_index,
+                    ));
+                }
+                None => {
+                    program_builder.add_child(DfSelect::new_with_contexts(
+                        rcv_ctr_max, init, rcv_trigger, rcv_feedback, snd, s.num_contexts,
+                    ));
+                }
+            }
             continue;
         }
 

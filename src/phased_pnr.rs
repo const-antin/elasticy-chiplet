@@ -176,6 +176,43 @@ pub fn derive_phases_from_color_dag(
         color_edges.values().map(|d| d.len()).sum::<usize>(),
     );
 
+    // HWSIM_PIN_COLORS="8,9" (semicolon-separated groups: "8,9;10,11") --
+    // force these colours into ONE phase.
+    //
+    // Implemented by injecting a synthetic BIDIRECTIONAL edge between them
+    // before contraction, so `contract_color_cycles` merges them exactly as it
+    // merges a real dependency cycle and `condensed_edges` stays consistent.
+    // No new code path.
+    //
+    // Why you want this: `plan_phases` is a greedy window, so whether
+    // color_8 (attention) and color_9 (o_proj) share a phase depends on NODE
+    // COUNT. The decode layer currently gets there by accident -- the inert
+    // mask chain is 8 no-op nodes acting as ballast (delete them and the layer
+    // deadlocks at 13,374; replace them with 3 nodes that compute nothing and
+    // it drains at 22,120). Pinning makes the intent explicit so the ballast
+    // can be deleted.
+    //
+    // Pinning does NOT create capacity. If the merged bundle genuinely does
+    // not fit, `plan_phases` fails loudly with "cannot supply ... cannot be
+    // placed regardless of annealing" -- which is strictly better than the
+    // silent release-on-end-token barrier it would otherwise emit.
+    if let Ok(spec) = std::env::var("HWSIM_PIN_COLORS") {
+        for grp in spec.split(';') {
+            let cs: Vec<usize> = grp
+                .split(',')
+                .filter_map(|t| t.trim().parse::<usize>().ok())
+                .filter(|c| all_colors.contains(c))
+                .collect();
+            if cs.len() > 1 {
+                println!("[auto-split] HWSIM_PIN_COLORS: forcing colours {:?} into one bundle", cs);
+                for w in cs.windows(2) {
+                    color_edges.entry(w[0]).or_default().insert(w[1]);
+                    color_edges.entry(w[1]).or_default().insert(w[0]);
+                }
+            }
+        }
+    }
+
     let (groups, condensed_edges) = contract_color_cycles(&all_colors, &color_edges);
     if groups.iter().any(|g| g.len() > 1) {
         println!("[auto-split] Contracted cycles into merged bundles:");
@@ -759,12 +796,38 @@ pub fn buffer_reconvergent_fast_paths(nodes: &mut Vec<Box<dyn Node>>) -> usize {
         false
     };
 
+    // HWSIM_RECONV_REPEATREF=1: treat a `RepeatRef` as a re-expansion too.
+    //
+    // The selector above keys on `RepeatStatic.count`, which is a STATIC
+    // factor. A `RepeatRef` re-expands by a factor known only at run time
+    // (it repeats one value per group of a reference stream), so it has no
+    // `count` and never matches -- yet it creates exactly the same diamond
+    // and the same hazard:
+    //
+    //     Broadcast --leg0--> RepeatRef --+
+    //               \--leg1--------------> Map      (reconverge)
+    //
+    // RepeatRef must consume the REF leg to establish per-group cardinality
+    // before it emits, so the direct leg has to be held meanwhile, and
+    // Broadcast.bsv sets `accept_wire <= all_dequeued` with no per-consumer
+    // buffering. This is the ragged-padding mask's position chain
+    // (`pos -> {RepeatRef(total_valid, ref=pos), Sub}`), which is present in
+    // EVERY mask construction tried -- post-scan, pre-scan Leq, pre-scan COL,
+    // table-read and FlatMapCounter alike. Opt-in because the note above
+    // records that widening this selector previously produced 9 sites and
+    // regressed the phase plan.
+    let repeatref_on = std::env::var("HWSIM_RECONV_REPEATREF").is_ok();
     let mut todo: Vec<(usize, ChannelID)> = Vec::new();
     for r in 0..nodes.len() {
         let factor = match nodes[r].as_any()
             .downcast_ref::<crate::hwsim::graph::nodes::RepeatStatic>() {
             Some(rs) if rs.count > threshold => rs.count,
-            _ => continue,
+            _ => {
+                let is_rref = nodes[r].as_any()
+                    .downcast_ref::<crate::hwsim::graph::nodes::RepeatRef>()
+                    .is_some();
+                if repeatref_on && is_rref { 0 } else { continue }
+            }
         };
         // Forward through pass-through-ish meta nodes to the consuming Map.
         let mut frontier: Vec<(usize, usize)> = vec![(r, 0)];
@@ -840,6 +903,83 @@ pub fn buffer_reconvergent_fast_paths(nodes: &mut Vec<Box<dyn Node>>) -> usize {
     inserted
 }
 
+/// GH#3 [T5] Ragged-mask scan-fold slack, PRE-downtile.
+///
+/// The mask join wedges because `scan_l`/`scan_o` cannot lag `scan_m` by the
+/// mask chain's latency (~13 steps): their `rescale` operand leg
+/// (`m_next_bc -> rescale_sub -> rescale -> rescale_bc -> scan.in1`) has only
+/// a few FIFO slots, and when it fills, `m_next_bc` (all-dequeue) freezes the
+/// exp_term side too -- the circular wait measured in MASK_GRAPH.md. The fix
+/// is elastic slack on the two `rescale_bc` output taps.
+///
+/// Pre-downtile is the ONLY insertion level that has worked for this class of
+/// fix (see `buffer_reconvergent_fast_paths` above): the downtiler expands the
+/// fused node exactly as it expands a parsed STeP-level Bufferize, and the
+/// packer sees it before grouping. Every post-packing splice attempt failed:
+/// consumer/producer groups have no PMU slot ([EW, EW, Meta] templates),
+/// any-group placement landed in a foreign PHASE (severed edge, 0 discards),
+/// and same-context placement silently vanished from the emitted config.
+///
+/// `passthrough = true` is load-bearing twice:
+///   * the folds carry `st_from_input == 1`, so the buffered edge is the
+///     stop-token-canonical operand -- a storing Bufferize would rewrite its
+///     stop-token structure, passthrough forwards it unchanged;
+///   * a storing Bufferize gates chunk release on the token slot, which
+///     measured strictly worse on every other edge of this cascade.
+/// Pair with `HWSIM_MIN_STORAGE_LIMIT` >= the mask chain depth (~13 steps;
+/// the sweep uses 512): the RMU input gate has no passthrough exemption.
+pub fn buffer_scan_fold_streams(nodes: &mut Vec<Box<dyn Node>>) -> usize {
+    use crate::hwsim::graph::nodes::{Bufferize, Scan};
+    use crate::hwsim::graph::tile::SymTileDim;
+
+    let mut ch_to_prod: HashMap<ChannelID, usize> = HashMap::new();
+    for (idx, n) in nodes.iter().enumerate() {
+        for och in n.get_outputs() { ch_to_prod.insert(och, idx); }
+    }
+
+    // The rescale folds are the two-operand Scans whose FIRST fold is Mul:
+    // scan_l (l' = l*rescale + rowsum) and scan_o (O' = O*rescale + pv).
+    // scan_m folds with Max and has no second operand.
+    let mut todo: Vec<(usize, ChannelID)> = Vec::new();
+    for i in 0..nodes.len() {
+        let Some(sc) = nodes[i].as_any().downcast_ref::<Scan>() else { continue };
+        if sc.input2.is_none() { continue; }
+        if !format!("{:?}", sc.scan_fn).contains("Mul") { continue; }
+        if let Some(&p) = ch_to_prod.get(&sc.input) {
+            if nodes[p].as_any().downcast_ref::<Bufferize>().is_some() { continue; }
+        }
+        todo.push((i, sc.input));
+    }
+    todo.sort();
+    todo.dedup();
+
+    let inserted = todo.len();
+    for (cons, ch) in todo {
+        let prod = ch_to_prod.get(&ch).copied();
+        // Tile size and shape come from the PRODUCER's stream (the rescale
+        // tap, [rows, 1]), not the Scan: scan_o's own output tile is
+        // [rows, head_dim] and would over-size the buffer.
+        let tile_size = prod
+            .and_then(|p| nodes[p].get_tile_size())
+            .or_else(|| nodes[cons].get_tile_size())
+            .unwrap_or([SymTileDim::Static(16), SymTileDim::Static(16)]);
+        let tok = ChannelID::new();
+        let data_out = ChannelID::new();
+        let mut buf = Bufferize::new_inlined_streamify_with_tile_size(
+            vec![ch], vec![tok], vec![tok], vec![data_out],
+            1, vec![], false, None, crate::hwsim::graph::nodes::next_id(), tile_size,
+        );
+        buf.passthrough = true;
+        buf.meta.context = nodes[cons].get_meta().context;
+        buf.meta.out_shape = prod
+            .map(|p| nodes[p].get_meta().out_shape.clone())
+            .unwrap_or_else(|| nodes[cons].get_meta().out_shape.clone());
+        nodes[cons].rewrite_source(ch, vec![data_out]);
+        nodes.push(Box::new(buf));
+    }
+    inserted
+}
+
 /// [T1] Buffer an edge WITHOUT consuming a new tile, by placing the `Bufferize`
 /// in a free PMU slot of the consumer's own packed group. The wide-decode fix
 /// needs a buffer on the multiply's fast operand, and that multiply already
@@ -848,6 +988,71 @@ pub fn buffer_reconvergent_fast_paths(nodes: &mut Vec<Box<dyn Node>>) -> usize {
 /// [`splice_boundary_pmu`] does) asked for 39 PMU tiles against 32 and could
 /// not place. Returns false if there is no free PMU slot, so the caller can
 /// fall back.
+/// Like [`buffer_edge_in_place`], but if the CONSUMER's group has no free PMU
+/// slot, fall back to any group that does. The buffer does not have to be
+/// co-located with its consumer -- co-location merely avoids a boundary
+/// crossing. When the consumer's group is full, one crossing is much cheaper
+/// than not placing the buffer at all.
+fn buffer_edge_any_group(
+    all_nodes: &mut Vec<Box<dyn Node>>,
+    safe_packed: &mut PackedGroups,
+    cons_idx: usize,
+    ch: ChannelID,
+    ctx: usize,
+    rank: usize,
+) -> bool {
+    use crate::hwsim::graph::nodes::{next_id, Bufferize};
+    use crate::hwsim::graph::tile::SymTileDim;
+
+    if buffer_edge_in_place(all_nodes, safe_packed, cons_idx, ch, ctx, rank) {
+        return true;
+    }
+    // Any group with a spare PMU slot **in the SAME context**. Context is not
+    // an optimisation here: a buffer placed in a different phase from its
+    // consumer stalls the flow outright. Measured -- an unrestricted fallback
+    // deadlocked at 8,896 cycles with ZERO discards, versus 16,785/64 for the
+    // same graph with no buffer at all.
+    // Host it in the PRODUCER's group. That group is by construction live, in
+    // the final phase plan, and on the same side of every phase boundary as
+    // the edge itself.
+    //
+    // Two weaker choices were tried and both failed silently:
+    //   * first group with a spare PMU slot, ignoring phase -> the buffer lands
+    //     in a different phase and nothing flows (8,896 cycles, 0 discards).
+    //   * first SAME-CONTEXT group with a spare slot -> the chosen group is
+    //     later dropped/re-split, the node disappears, and the emitted config
+    //     is byte-identical to the no-buffer control while this function still
+    //     reports success.
+    let mut prod_idx: Option<usize> = None;
+    for (idx, n) in all_nodes.iter().enumerate() {
+        if n.get_outputs().iter().any(|o| *o == ch) { prod_idx = Some(idx); break; }
+    }
+    let Some(pidx) = prod_idx else { return false };
+    let Some(gid) = safe_packed.iter().position(|(_, nids, _)| nids.contains(&pidx)) else {
+        return false;
+    };
+    let slots = safe_packed[gid].2.iter().filter(|t| matches!(t, NodeType::PMU)).count();
+    let used = safe_packed[gid].1.iter()
+        .filter(|&&nid| matches!(node_to_nodetype(&all_nodes[nid]), NodeType::PMU)).count();
+    if used >= slots { return false; }
+
+    let tile_size = all_nodes[cons_idx].get_tile_size()
+        .unwrap_or([SymTileDim::Static(16), SymTileDim::Static(16)]);
+    let data_out = ChannelID::new();
+    let tok_loop = ChannelID::new();
+    let mut buf = Bufferize::new_inlined_streamify_with_tile_size(
+        vec![ch], vec![tok_loop], vec![tok_loop], vec![data_out],
+        rank, vec![], false, None, next_id(), tile_size,
+    );
+    buf.meta.context = Some(ctx);
+    buf.meta.out_shape = all_nodes[cons_idx].get_meta().out_shape.clone();
+    all_nodes[cons_idx].rewrite_source(ch, vec![data_out]);
+    let new_idx = all_nodes.len();
+    all_nodes.push(Box::new(buf));
+    safe_packed[gid].1.push(new_idx);
+    true
+}
+
 fn buffer_edge_in_place(
     all_nodes: &mut Vec<Box<dyn Node>>,
     safe_packed: &mut PackedGroups,
@@ -919,6 +1124,66 @@ fn splice_barrier_on_edge(
         next_id(),
         tile_size,
     );
+    buf.meta.context = Some(ctx);
+    buf.meta.out_shape = all_nodes[cons_idx].get_meta().out_shape.clone();
+
+    all_nodes[cons_idx].rewrite_source(ch, vec![data_out]);
+
+    let new_idx = all_nodes.len();
+    all_nodes.push(Box::new(buf));
+
+    let new_gid = safe_packed.len();
+    let tpl = pick_min_len_template_starting(&hardware_groups(), NodeType::PMU)
+        .expect("hardware_groups() must provide a PMU-starting template");
+    safe_packed.push((tpl.name, vec![new_idx], tpl.types));
+    group_ctxs.push(ctx);
+    new_gid
+}
+
+/// GH#3 [T5] Splice a PASSTHROUGH `Bufferize` onto an edge, in a FRESH
+/// single-node group anchored at `ctx`. Same construction as
+/// [`splice_barrier_on_edge`] except `passthrough = true` (elastic slack that
+/// forwards tiles -- and their stop-token structure -- unchanged, instead of a
+/// release-on-end-token hold).
+///
+/// Own group, not a free slot in an existing one, for the port budget: the
+/// fused node's data in/out plus its token self-loop is exactly the 4 usable
+/// lanes a group has. Packed into any group that already has members, port
+/// assignment panics with "out-degree 5 exceeds usable_ports=4" -- measured
+/// both for the pre-downtile insertion (packer groups it with neighbours) and
+/// for the frontend STeP-level attempts.
+fn splice_passthrough_pmu_on_edge(
+    all_nodes: &mut Vec<Box<dyn Node>>,
+    safe_packed: &mut PackedGroups,
+    group_ctxs: &mut Vec<usize>,
+    cons_idx: usize,
+    ch: ChannelID,
+    ctx: usize,
+) -> usize {
+    use crate::hwsim::graph::nodes::{next_id, Bufferize};
+    use crate::hwsim::graph::tile::SymTileDim;
+
+    let tile_size = all_nodes[cons_idx].get_tile_size()
+        .unwrap_or([SymTileDim::Static(16), SymTileDim::Static(16)]);
+
+    let data_out = ChannelID::new();
+    let tok_loop = ChannelID::new();
+    let mut buf = Bufferize::new_inlined_streamify_with_tile_size(
+        vec![ch],
+        vec![tok_loop],
+        vec![tok_loop],
+        vec![data_out],
+        // rank is ignored in passthrough mode ("stop-token/rank/repeat/
+        // parallel/accum are all ignored"); 2 matches the elastic [T1]
+        // reconvergent splices for consistency in dumped configs.
+        2,
+        vec![],
+        false,
+        None,
+        next_id(),
+        tile_size,
+    );
+    buf.passthrough = true;
     buf.meta.context = Some(ctx);
     buf.meta.out_shape = all_nodes[cons_idx].get_meta().out_shape.clone();
 
@@ -1569,6 +1834,83 @@ pub fn phase_concat(
     // edge, not the seven that "gate every fan-out sibling" produced (that
     // needed 34 PMU tiles against 32).
     let mut reconv_spliced = 0usize;
+    // TARGETED: buffer EXACTLY the two Scan-fold streamed operands (the
+    // `rescale_bc` taps feeding scan_l and scan_o), rather than letting the
+    // reconvergent heuristic pick 8 candidates and spend the scarce free PMU
+    // slots on the wrong ones.
+    //
+    // A Scan fold is identifiable at this level: `Map` with
+    // `st_from_input == Some(1)` -- inputs[0] is the loop-carried state from
+    // the Select, inputs[1] is the streamed operand. Buffering the streamed
+    // operand is what lets scan_m lead scan_l by the mask chain's latency.
+    //
+    // PLACEMENT: a fresh single-node group per buffer, consumer's ctx
+    // (`splice_passthrough_pmu_on_edge`). Everything else was tried and
+    // failed: free slot in the consumer's/producer's group (none exist --
+    // their templates are [EW, EW, Meta]), any group with a spare slot (lands
+    // in a foreign PHASE; the tile is not configured when the consumer runs,
+    // the edge is severed, 0 discards), pre-downtile insertion (the packer
+    // groups the 4-channel node with neighbours and port assignment panics
+    // with "out-degree 5 exceeds usable_ports=4").
+    if std::env::var("HWSIM_BUFFER_SCAN_FOLD").is_ok() {
+        let mut ch_to_prod: HashMap<ChannelID, usize> = HashMap::new();
+        for (idx, node) in packed.all_nodes.iter().enumerate() {
+            for och in node.get_outputs() { ch_to_prod.insert(och, idx); }
+        }
+        let mut todo: Vec<(usize, ChannelID, usize)> = Vec::new();
+        for m in 0..packed.all_nodes.len() {
+            let Some(map) = packed.all_nodes[m].as_any()
+                .downcast_ref::<crate::hwsim::graph::nodes::Map>() else { continue };
+            if map.st_from_input != Some(1) { continue; }
+            if map.inputs.len() != 2 { continue; }
+            // Only the RESCALE folds: scan_l and scan_o combine the carried
+            // state with `rescale` via Mul. scan_m's fold is Max, and the
+            // second folds (Add) take rowsum/pv, not rescale. Without this
+            // filter the pass finds 7 candidates and spends the one free PMU
+            // slot on the wrong edge.
+            let fdesc = format!("{:?}", map.func);
+            if !fdesc.contains("Mul") { continue; }
+            let ch = map.inputs[1];                       // the streamed operand
+            // skip if that edge is already produced by a Bufferize
+            if let Some(&prod) = ch_to_prod.get(&ch) {
+                if packed.all_nodes[prod].as_any()
+                    .downcast_ref::<crate::hwsim::graph::nodes::Bufferize>().is_some() { continue; }
+            }
+            let ctx = packed.all_nodes[m].get_meta().context.unwrap_or(0);
+            todo.push((m, ch, ctx));
+        }
+        todo.sort(); todo.dedup();
+        eprintln!("[scan-fold] {} Scan-fold streamed operand(s) to buffer", todo.len());
+        if std::env::var("HWSIM_SCAN_FOLD_DIAG").is_ok() {
+            for (cons, ch, _ctx) in todo.iter() {
+                let prod = ch_to_prod.get(ch).copied();
+                for (label, who) in [("consumer", Some(*cons)), ("producer", prod)] {
+                    let Some(w) = who else { continue };
+                    let Some(gid) = packed.safe_packed.iter()
+                        .position(|(_, nids, _)| nids.contains(&w)) else { continue };
+                    let tpl: Vec<String> = packed.safe_packed[gid].2.iter()
+                        .map(|t| format!("{:?}", t)).collect();
+                    let members: Vec<String> = packed.safe_packed[gid].1.iter()
+                        .map(|&nid| format!("{:?}", node_to_nodetype(&packed.all_nodes[nid])))
+                        .collect();
+                    eprintln!("[scan-fold-diag] {label} node {w} -> group {gid} \n\
+                               [scan-fold-diag]    template: {tpl:?}\n\
+                               [scan-fold-diag]    members : {members:?}");
+                }
+            }
+        }
+        let mut ok = 0usize;
+        for (cons, ch, ctx) in todo {
+            let gid = splice_passthrough_pmu_on_edge(
+                &mut packed.all_nodes, &mut packed.safe_packed,
+                &mut packed.group_ctxs, cons, ch, ctx,
+            );
+            eprintln!("[scan-fold] passthrough Bufferize spliced for consumer {cons} in NEW group {gid} (ctx {ctx})");
+            ok += 1;
+        }
+        eprintln!("[scan-fold] {ok} placed in fresh single-node PMU group(s)");
+    }
+
     if std::env::var("HWSIM_BUFFER_RECONVERGENT").is_ok() {
         let mut ch_to_prod: HashMap<ChannelID, usize> = HashMap::new();
         for (idx, node) in packed.all_nodes.iter().enumerate() {

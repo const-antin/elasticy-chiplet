@@ -2227,7 +2227,70 @@ impl<'a> NodeVisitor for Downtiler<'a> {
 
                     let mut new_nodes: Vec<Box<dyn Node>> = vec![];
                     for i in 0..par_node.inputs.len() {
-                        if scalar_inputs.contains(&par_node.inputs[i]) && !tiled_inputs.is_empty() {
+                        // GH#3 [T5]: `MaskCol`/`MaskRow` are the only ops here
+                        // with NO tiled input -- a scalar COUNT in, a whole
+                        // tile out. Downtiling turns their [1, tileN] output
+                        // into `fold` physical sub-tiles, but the count stays
+                        // one message, so without an adapter the output stream
+                        // is short by `fold - 1` per logical tile and the zip
+                        // that consumes it mismatches. (At the decode layer
+                        // tileN=32 against a 16-wide hardware tile, so fold=2
+                        // and HALF the mask never arrives.) Replicating the
+                        // count gives the stream the right CARDINALITY.
+                        //
+                        // The per-sub-tile column OFFSET -- sub-tile k masks
+                        // columns [16k, 16k+16) and so wants `count - 16k` --
+                        // is deliberately NOT carried as data. It is derived
+                        // from position inside the mask op itself (`st` counts
+                        // physical rollovers within a logical tile, which is
+                        // exactly the sub-tile index). Carrying it as a stream
+                        // would cost an extra arithmetic node per mask on a
+                        // fabric that is already at capacity. If that decision
+                        // is ever reversed, the ramp belongs HERE, beside this
+                        // replication -- and the graph's node count changes,
+                        // so cycle counts measured before the change do not
+                        // carry over.
+                        let scalar_only = tiled_inputs.is_empty();
+                        if scalar_inputs.contains(&par_node.inputs[i]) && scalar_only {
+                            let (repeat_row, repeat_col) = match (
+                                &node.get_tile_size().unwrap()[0],
+                                &node.get_tile_size().unwrap()[1],
+                            ) {
+                                (SymTileDim::Static(r), SymTileDim::Static(c)) => (
+                                    1.max(*r / self.hardware_tile_size),
+                                    1.max(*c / self.hardware_tile_size),
+                                ),
+                                _ => panic!(
+                                    "Map (fn: {:?}, id: {}) has only scalar inputs and a \
+                                     DYNAMIC output tile; the sub-tile fan-out factor is not \
+                                     statically known, so the count cannot be replicated",
+                                    &node.func.operations[0].0, my_map.id
+                                ),
+                            };
+                            if repeat_row * repeat_col > 1 {
+                                let internal_a = ChannelID::new();
+                                let internal_b = ChannelID::new();
+                                new_nodes.push(Box::new(nodes::Flatten::new_with_tile_size(
+                                    par_node.inputs[i], internal_a, vec![1],
+                                    [SymTileDim::Static(1), SymTileDim::Static(1)],
+                                )));
+                                new_nodes.push(Box::new(nodes::Flatten::new_with_tile_size(
+                                    internal_a, internal_b, vec![1],
+                                    [SymTileDim::Static(1), SymTileDim::Static(1)],
+                                )));
+                                let internal_c = ChannelID::new();
+                                new_nodes.push(Box::new(nodes::RepeatStatic::new_with_tile_size(
+                                    internal_b, repeat_row, internal_c,
+                                    [SymTileDim::Static(1), SymTileDim::Static(1)],
+                                )));
+                                let internal_d = ChannelID::new();
+                                new_nodes.push(Box::new(nodes::RepeatStatic::new_with_tile_size(
+                                    internal_c, repeat_col, internal_d,
+                                    [SymTileDim::Static(1), SymTileDim::Static(1)],
+                                )));
+                                my_map.inputs[i] = internal_d;
+                            }
+                        } else if scalar_inputs.contains(&par_node.inputs[i]) && !scalar_only {
                             if new_dim
                                 .iter()
                                 .any(|dim| matches!(dim, SymTileDim::Dynamic(_)))
@@ -3440,6 +3503,18 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             tile_size.clone(),
         );
         select.num_contexts = num_contexts;
+        // GH#3: forward the Scan's optional index port. Resolve it through
+        // `ctx.output_channels` like every other output -- `begin_visit` maps
+        // the node's declared channels to the lowered ones, and using the RAW
+        // `node.output_index` here leaves the consumer wired to a channel the
+        // Select never produces. That shows up far downstream as
+        // `port missing` in codegen, not as a wiring error here.
+        select.index_output = node
+            .output_index
+            .map(|_| ctx.output_channels[2][0]);
+        // GH#3: forward the Scan's optional index port straight through. The
+        // edge is created by whoever built the Scan, so a graph that wants no
+        // mask produces a Select with no index port and pays nothing.
         result.push(Box::new(select));
 
         // `select_out` ("prior" — the running value *before* this step's
@@ -4427,6 +4502,22 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         println!("FilterLastTile: Visiting node {:?}", node);
         let ts = node.get_tile_size()
             .unwrap();
+        let (ctx, mut result) = self.begin_visit(node, ts);
+        for par_idx in 0..ctx.pf {
+            let mut copy = node.clone();
+            ctx.wire_copy(&mut copy, par_idx);
+            result.push(Box::new(copy) as Box<dyn Node>);
+        }
+        Box::new(result)
+    }
+
+    // GH#3 [T5]: pass through unchanged, same as FilterLastTile. Emits [1,1]
+    // index scalars, so there is nothing to retile; it only reaches the
+    // downtiler at all when the pre-scan ragged mask consumes the step index
+    // inside the downtiled attention context (the K/V address generators sit
+    // in the cache contexts and never get here).
+    fn visit_cache_read_addr_gen(&mut self, node: &nodes::CacheReadAddrGen) -> Box<dyn std::any::Any> {
+        let ts = node.get_tile_size().unwrap();
         let (ctx, mut result) = self.begin_visit(node, ts);
         for par_idx in 0..ctx.pf {
             let mut copy = node.clone();

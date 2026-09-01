@@ -169,6 +169,10 @@ fn claimed_ports(cfg: &Cfg) -> [bool; NUM_PORTS] {
             mark(c.ctr_max_input_idx);
             mark(c.feedback_input_idx);
             mark(c.output_idx);
+            // GH#3: the optional per-step index port. Unclaimed lanes are
+            // free for other operators, so omitting this would let the
+            // placer hand the same lane to someone else.
+            if let Some(i) = c.index_output_idx { mark(i); }
         }
         Cfg::TakeLast(c) => {
             mark(c.input_idx);
@@ -1675,7 +1679,13 @@ impl Module for MetaUnit {
                 let s = (c.num_contexts as u16).max(1);
                 let bank = |t: usize, ctx: u16| t * MAX_SCAN_CONTEXTS + ctx as usize;
                 let out = &self.outputs[c.output_idx];
-                let out_ok = out.not_full();
+                // GH#3: the index port emits in lockstep with the data port,
+                // so a step may only fire when BOTH have room. Gating on the
+                // data port alone would emit data, drop the index, and leave
+                // the streams off by one -- which a downstream zip turns into
+                // a deadlock, not a wrong number.
+                let out_ix = c.index_output_idx.map(|i| &self.outputs[i]);
+                let out_ok = out.not_full() && out_ix.map_or(true, |o| o.not_full());
                 let trig_buf = self.inputs[c.trigger_input_idx].buffered();
                 let ctr_buf = self.inputs[c.ctr_max_input_idx].buffered();
                 let fb_buf = self.inputs[c.feedback_input_idx].buffered();
@@ -1796,6 +1806,19 @@ impl Module for MetaUnit {
                         )
                         .with_thread(t),
                     );
+                    // Step 0 of context `ctx` carries global index `0*S + ctx`.
+                    if let Some(o) = out_ix {
+                        o.enq(
+                            ChannelMessage::inner(
+                                Data::Tile(Tile::from_scalar(ctx as i64)),
+                                c.init_st,
+                                out_end,
+                                c.init_t_st,
+                                *self.id.borrow(),
+                            )
+                            .with_thread(t),
+                        );
+                    }
                     self.mark_started(t);
 
                     self.extra.sel_max_idx.write(b, mx);
@@ -1822,6 +1845,24 @@ impl Module for MetaUnit {
                             ChannelMessage::inner(d.clone(), *st, out_end, *t_st, msg.id)
                                 .with_thread(t),
                         );
+                        // Context `ctx` at step `idx_now` carries global index
+                        // `idx_now*S + ctx` -- a pure function of two values
+                        // Select already tracks, which is why the BSV needs no
+                        // new registers for this.
+                        if let Some(o) = out_ix {
+                            o.enq(
+                                ChannelMessage::inner(
+                                    Data::Tile(Tile::from_scalar(
+                                        (idx_now as i64) * (s as i64) + ctx as i64,
+                                    )),
+                                    *st,
+                                    out_end,
+                                    *t_st,
+                                    msg.id,
+                                )
+                                .with_thread(t),
+                            );
+                        }
                         self.mark_started(t);
                     }
                     self.inputs[c.feedback_input_idx].deq_index(fi);
@@ -2090,6 +2131,7 @@ mod tests {
                 init_st: 0,
                 init_t_st: 0,
                 num_contexts: 1,
+                index_output_idx: None,
             })));
             sim.add_module(unit.clone());
 
@@ -2127,6 +2169,7 @@ mod tests {
                 init_st: 0,
                 init_t_st: 0,
                 num_contexts: 1,
+                index_output_idx: None,
             })));
             sim.add_module(unit.clone());
 
@@ -2159,6 +2202,7 @@ mod tests {
                 init_st: 0,
                 init_t_st: 0,
                 num_contexts: 1,
+                index_output_idx: None,
             })));
             sim.add_module(unit.clone());
 
@@ -2202,6 +2246,7 @@ mod tests {
                 init_st: 0,
                 init_t_st: 0,
                 num_contexts: 1,
+                index_output_idx: None,
             })));
             sim.add_module(unit.clone());
 
@@ -2250,6 +2295,7 @@ mod tests {
                 init_st: 0,
                 init_t_st: 0,
                 num_contexts,
+                index_output_idx: None,
             })));
             sim.add_module(unit.clone());
 
@@ -2263,6 +2309,156 @@ mod tests {
             assert!(!outputs[3].not_empty(), "no output beyond the {n_out} real tiles");
             assert!(!inputs[2].not_empty(), "all feedback (incl. stale folds) consumed");
             got
+        }
+
+        // ============ GH#3 / M2: per-step index port ============
+
+        /// The index port, on the cycle-level mirror of `Select.bsv`.
+        ///
+        /// S=2, ctr_max=3, one invocation per context: the data stream is
+        /// `[init, init, fb0, fb1, fb2, fb3]` and the index stream must be
+        /// `[0,1,2,3,4,5]` -- context `c` at step `k` carrying global index
+        /// `k*S + c`. Deliberately multi-context: at S=1 the index collapses
+        /// to a plain step counter and a wrong implementation still looks
+        /// right, the same degeneracy that hid a chunking bug before.
+        #[test]
+        fn select_index_port_emits_global_strided_index() {
+            let mut sim = Simulation::new();
+            let (unit, inputs, outputs) = build_wide(&mut sim, 32);
+            unit.reconfigure(Some(Cfg::Select(SelectConfig {
+                trigger_input_idx: 0,
+                ctr_max_input_idx: 1,
+                feedback_input_idx: 2,
+                output_idx: 3,
+                init_value: 100,
+                init_st: 0,
+                init_t_st: 0,
+                num_contexts: 2,
+                index_output_idx: Some(2),
+            })));
+            sim.add_module(unit.clone());
+
+            preload(&inputs[0], vec![tile_msg(0, 0), tile_msg(0, 1)]);
+            preload(&inputs[1], vec![tile_msg(3, 0), tile_msg(3, 0)]);
+            preload(&inputs[2], vec![
+                tile_msg(10, 0), tile_msg(20, 0), tile_msg(30, 0),
+                tile_msg(40, 0), tile_msg(998, 0), tile_msg(999, 0),
+            ]);
+
+            // Drain the two ports in lockstep: the unit only fires a step
+            // when BOTH have room, so draining one to completion first would
+            // stall on the other's depth rather than test anything.
+            let mut data = Vec::new();
+            let mut index = Vec::new();
+            for i in 0..6 {
+                assert!(
+                    sim.run_until(2000, || outputs[3].not_empty() && outputs[2].not_empty()),
+                    "timed out waiting for paired output #{i}"
+                );
+                for (port, sink) in [(3usize, &mut data), (2usize, &mut index)] {
+                    let msg = outputs[port].first();
+                    outputs[port].deq();
+                    outputs[port].commit();
+                    match msg.body {
+                        ChannelMessageBody::Inner((Data::Tile(t), _, end, _)) => {
+                            sink.push((t.vals[0], end))
+                        }
+                        other => panic!("expected an Inner Tile, got {other:?}"),
+                    }
+                }
+            }
+
+            assert_eq!(
+                data,
+                vec![(100, 0), (100, 0), (10, 0), (20, 0), (30, 0), (40, 1)],
+                "data stream must be unchanged by the presence of the index port"
+            );
+            assert_eq!(
+                index.iter().map(|(v, _)| *v).collect::<Vec<i64>>(),
+                vec![0, 1, 2, 3, 4, 5],
+                "context c at step k must carry global index k*S + c"
+            );
+            // End markers must line up too, or a downstream zip sees the two
+            // streams close at different points.
+            assert_eq!(
+                data.iter().map(|(_, e)| *e).collect::<Vec<u8>>(),
+                index.iter().map(|(_, e)| *e).collect::<Vec<u8>>(),
+                "index end-tokens must mirror the data port's"
+            );
+
+            sim.run(20);
+            assert!(unit.all_outputs_end_token_dequeued());
+            assert!(!outputs[3].not_empty(), "no data beyond the 6 real tiles");
+            assert!(!outputs[2].not_empty(), "no index beyond the 6 real tiles");
+        }
+
+        /// Backpressure on the INDEX port alone must stall the whole step,
+        /// not just that port. If the unit emitted data anyway, the streams
+        /// would drift apart by one and a downstream zip would pair index
+        /// `k` with data `k+1` -- silently wrong, then wedged.
+        ///
+        /// Needs a SHALLOW index port against DEEP inputs, so it builds its
+        /// own unit rather than using `build_wide` (one capacity for every
+        /// port -- preloading more messages than that overflows the input).
+        #[test]
+        fn select_index_port_backpressure_stalls_the_data_port_too() {
+            let mut sim = Simulation::new();
+            const IX: usize = 2;
+            const IX_CAP: usize = 2;
+            let inputs: Vec<_> = (0..NUM_PORTS).map(|_| sim.fifo_with_capacity(16)).collect();
+            let outputs: Vec<_> = (0..NUM_PORTS)
+                .map(|i| sim.fifo_with_capacity(if i == IX { IX_CAP } else { 16 }))
+                .collect();
+            let extra = MetaUnitExtra::new(&mut sim);
+            let unit = Rc::new(MetaUnit::new(
+                sim.reg_bank::<u8, NUM_THREADS>(0),
+                sim.reg_bank::<u16, NUM_THREADS>(0),
+                sim.reg_bank::<bool, NUM_THREADS>(false),
+                sim.reg_bank::<bool, NUM_THREADS>(true),
+                extra,
+                inputs.clone(),
+                outputs.clone(),
+                Rc::new(RefCell::new(Vec::new())),
+                gid(),
+            ));
+            unit.reconfigure(Some(Cfg::Select(SelectConfig {
+                trigger_input_idx: 0,
+                ctr_max_input_idx: 1,
+                feedback_input_idx: 2,
+                output_idx: 3,
+                init_value: 100,
+                init_st: 0,
+                init_t_st: 0,
+                num_contexts: 1,
+                index_output_idx: Some(IX),
+            })));
+            sim.add_module(unit.clone());
+
+            preload(&inputs[0], vec![tile_msg(0, 1)]);
+            preload(&inputs[1], vec![tile_msg(8, 0)]);
+            preload(&inputs[2], (0..8).map(|i| tile_msg(10 + i, 0)).collect());
+
+            // Drain ONLY the data port. Once the index port is full the unit
+            // must stop, so the data port cannot run away from it.
+            let mut n_data = 0;
+            for _ in 0..60 {
+                sim.run(1);
+                if outputs[3].not_empty() {
+                    outputs[3].deq();
+                    outputs[3].commit();
+                    n_data += 1;
+                }
+            }
+            assert!(
+                n_data <= IX_CAP + 1,
+                "with the index port capped at {IX_CAP}, the data port emitted \
+                 {n_data} tiles -- the ports must advance together, or a \
+                 downstream zip pairs index k with data k+1"
+            );
+            assert!(
+                n_data >= 1,
+                "expected SOME progress before the index port filled, got {n_data}"
+            );
         }
 
         /// S=2 contexts, one invocation each, ctr_max=3: output position p

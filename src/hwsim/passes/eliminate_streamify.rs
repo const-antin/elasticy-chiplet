@@ -188,6 +188,21 @@ impl EliminateStreamify {
                 .max()
                 .unwrap_or(0);
             let storage_limit = bufferizes.iter().find_map(|b| b.storage_limit);
+            // Preserve PASSTHROUGH across the merge.
+            //
+            // `new_inlined_streamify` hardcodes `passthrough: false`, so
+            // fusing a Bufferize+Streamify pair silently dropped the flag --
+            // which made cut-through mode UNREACHABLE through the standard
+            // [T1] idiom (Bufferize + Streamify + Flatten), the very shape
+            // that needs it. Measured: every one of the 54 BufferizeConfigs
+            // in the decode layer emitted `passthrough: False` even with
+            // `passthrough=True` set in the frontend and read correctly by
+            // the parser (`[pt-parse] ... passthrough=Some(true)`).
+            //
+            // Computed BEFORE the `remove(0)` below so the first Bufferize is
+            // included -- note `token_promotes_t_st_level` is computed after
+            // it and therefore misses that node.
+            let passthrough = bufferizes.iter().any(|b| b.passthrough);
             let permute = bufferizes.remove(0).permute;
 
             // Create a new bufferize node with the token outputs and data outputs
@@ -211,6 +226,7 @@ impl EliminateStreamify {
                 .iter()
                 .any(|b| b.token_promotes_t_st_level);
 
+            new_bufferize.passthrough = passthrough;
             new_bufferize.evict_priority = evict_priority;
             new_bufferize.tile_size = tile_size;
             new_bufferize.accum_rank = accum_rank;

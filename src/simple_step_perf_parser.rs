@@ -268,6 +268,31 @@ pub fn parse_to_nodes_graph_with_groups(
     parse_to_nodes_graph_inner(program_graph, Some(op_groups))
 }
 
+/// GH#3 [T5]: does any operator read `scan_id`'s INDEX tap (stream_idx 2)?
+///
+/// Gates channel CREATION, which matters more than it looks. Creating the
+/// channel and pruning it afterwards still burns a `ChannelID` on every Scan,
+/// and IDs are a global counter -- so every subsequent channel shifts, which
+/// reorders packing and placement for the WHOLE graph. On this fabric that is
+/// not cosmetic: BASELINE_STATS.md 8 records placement alone flipping a config
+/// between deadlock and completion. Gating here keeps a mask-off build
+/// byte-identical to one without this feature at all.
+///
+/// Mirrors `scan_prior_is_consumed` in step-perf's proto_driver, including the
+/// Debug-string matching, so the two stay recognisably the same check.
+fn scan_index_is_consumed(program_graph: &ProgramGraph, scan_id: u32) -> bool {
+    program_graph.operators.iter().any(|o| {
+        let t = format!("{:?}", o);
+        [
+            format!("input_id: {}, stream_idx: Some(2)", scan_id),
+            format!("input_id1: {}, stream_idx1: Some(2)", scan_id),
+            format!("input_id2: Some({}), stream_idx2: Some(2)", scan_id),
+        ]
+        .iter()
+        .any(|pat| t.contains(pat.as_str()))
+    })
+}
+
 fn parse_to_nodes_graph_inner(
     program_graph: &ProgramGraph,
     op_groups: Option<&std::collections::HashMap<u32, u32>>,
@@ -882,6 +907,37 @@ fn parse_to_nodes_graph_inner(
                                 TypelessFunction {
                                     operations: vec![(
                                         crate::hwsim::graph::function::Operation::Leq(
+                                            BaseOp::Variable(0, ValueType::Float),
+                                            BaseOp::Variable(1, ValueType::UInt),
+                                        ),
+                                        vec![0],
+                                    )],
+                                    n_inputs: 2,
+                                    n_outputs: 1,
+                                }
+                            }
+                            // Scale an F32 tile by a U64 metadata scalar --
+                            // `n_invalid * exp(-m_final)` in the analytic
+                            // ragged-padding correction (route 3). The count
+                            // MUST be U64 (MetadataGen reads u64 only) while
+                            // exp(-m) is F32, so this pairing is forced.
+                            step_perf_ir_proto::elemto_elem_func::ElemElemFn::Mul(_) => {
+                                TypelessFunction {
+                                    operations: vec![(
+                                        crate::hwsim::graph::function::Operation::Mul(
+                                            BaseOp::Variable(0, ValueType::Float),
+                                            BaseOp::Variable(1, ValueType::UInt),
+                                        ),
+                                        vec![0],
+                                    )],
+                                    n_inputs: 2,
+                                    n_outputs: 1,
+                                }
+                            }
+                            step_perf_ir_proto::elemto_elem_func::ElemElemFn::Sub(_) => {
+                                TypelessFunction {
+                                    operations: vec![(
+                                        crate::hwsim::graph::function::Operation::Sub(
                                             BaseOp::Variable(0, ValueType::Float),
                                             BaseOp::Variable(1, ValueType::UInt),
                                         ),
@@ -2300,6 +2356,26 @@ fn parse_to_nodes_graph_inner(
                     .map(|id| get_or_create_input!(id, scan.stream_idx2.unwrap_or(0)));
                 let output = get_or_create_output!(operation.id, 0);
                 let output_prior = get_or_create_output!(operation.id, 1);
+                // GH#3 [T5]: stream 2 is the per-step index along the scanned
+                // axis. Scan outputs are addressed by the CONSUMER's
+                // `stream_idx`, so this needs no new proto field -- a graph
+                // opts in simply by reading `(scan_op, 2)`.
+                //
+                // Created unconditionally here because the two channel maps
+                // rendezvous in whichever order the ops happen to parse; the
+                // opt-in is enforced by the prune below, which drops the port
+                // again when nothing consumed it. Leaving it wired on every
+                // Scan would claim a second output lane in every meta unit
+                // hosting one, and NUM_PORTS is 4.
+                // Only when a consumer actually reads stream 2 -- see
+                // `scan_index_is_consumed`. Creating it unconditionally burned
+                // a ChannelID per Scan even when pruned, shifting every later
+                // ID and perturbing placement across the whole graph.
+                let output_index = if scan_index_is_consumed(program_graph, operation.id) {
+                    Some(get_or_create_output!(operation.id, 2))
+                } else {
+                    None
+                };
 
                 // `func1`/`func2` fold the loop's running state (`Variable(0)`) with
                 // this step's streamed operand (`Variable(1)`) — a binary combine,
@@ -2518,6 +2594,7 @@ fn parse_to_nodes_graph_inner(
                 } else if chunk_factor > 1 && static_rank.is_some() {
                     scan_node.chunk_factor = chunk_factor;
                 }
+                scan_node.output_index = output_index;
                 nodes.push(Box::new(scan_node))
             }
             Some(step_perf_ir_proto::operation::OpType::TakeLast(take_last)) => {
@@ -2689,6 +2766,33 @@ fn parse_to_nodes_graph_inner(
         }
     }
 
+    // GH#3 [T5]: un-wire any `Scan` index port nothing actually reads.
+    //
+    // The Scan arm always creates stream 2 (the channel maps rendezvous in
+    // parse order, so the producer cannot know yet whether a consumer
+    // exists). This is where the opt-in is really decided: a graph that
+    // never reads `(scan_op, 2)` gets `output_index = None`, the downtiler
+    // then leaves `Select.index_output` unset, and codegen emits
+    // `tagged Invalid` -- so the meta unit routes no second output lane.
+    //
+    // Runs BEFORE the dead-producer sweep below so the dangling edge is
+    // already gone by the time that pass computes reachability.
+    {
+        let consumed: std::collections::HashSet<ChannelID> =
+            nodes.iter().flat_map(|n| n.get_inputs()).collect();
+        for n in nodes.iter_mut() {
+            if let Some(scan) =
+                n.as_any_mut().downcast_mut::<crate::hwsim::graph::nodes::Scan>()
+            {
+                if let Some(ix) = scan.output_index {
+                    if !consumed.contains(&ix) {
+                        scan.output_index = None;
+                    }
+                }
+            }
+        }
+    }
+
     // Drop nodes that produce output(s) but have NO real consumer for any
     // of them -- e.g. a `Scan`'s real Python-authored `ctr` source, now
     // that `Select`'s real `ctr_max` delivery is synthesized directly as a
@@ -2709,6 +2813,17 @@ fn parse_to_nodes_graph_inner(
         let used_edges: std::collections::HashSet<ChannelID> =
             nodes.iter().flat_map(|n| n.get_inputs()).collect();
         let before = nodes.len();
+        if std::env::var("HWSIM_DEBUG_DEAD_SWEEP").is_ok() {
+            for n in nodes.iter() {
+                let outs = n.get_outputs();
+                if !outs.is_empty() && outs.iter().all(|o| !used_edges.contains(o)) {
+                    eprintln!(
+                        "[dead-sweep] removing {} outputs={:?} inputs={:?}",
+                        std::any::type_name_of_val(&**n), outs, n.get_inputs()
+                    );
+                }
+            }
+        }
         nodes.retain(|n| {
             let outs = n.get_outputs();
             !(!outs.is_empty() && outs.iter().all(|o| !used_edges.contains(o)))
@@ -6133,6 +6248,140 @@ mod test {
         assert!(
             repeats(&parse_to_nodes_graph(&build(vec![]))).is_empty(),
             "Streamify with no repeat_factor must not gain a RepeatStatic"
+        );
+    }
+
+    /// GH#3 [T5]: the `Scan` index port is OPT-IN at the proto level.
+    ///
+    /// Scan outputs are addressed by the consumer's `stream_idx`, so a graph
+    /// opts in just by reading `(scan_op, 2)` -- no new proto field. The
+    /// parser creates the channel unconditionally (the two channel maps
+    /// rendezvous in parse order) and then prunes it when nothing consumed
+    /// it. This pins BOTH directions, because only the negative one protects
+    /// against silently claiming a second output lane on every Scan in every
+    /// graph, and NUM_PORTS is 4.
+    #[test]
+    fn scan_index_port_is_opt_in_at_the_proto_level() {
+        use step_perf_ir_proto::{
+            f32,
+            elemto_elem_func::ElemElemFn,
+            init_func::InitFn,
+            operation::OpType,
+            {DataType, Operation, F32},
+        };
+        use crate::hwsim::graph::nodes::Scan;
+
+        let dtype = || {
+            Some(DataType {
+                r#type: Some(step_perf_ir_proto::data_type::Type::F32(F32 {
+                    row_size: Some(f32::RowSize::RowStatic(16)),
+                    col_size: Some(f32::ColSize::ColStatic(16)),
+                })),
+            })
+        };
+        let op = |id: u32, name: &str, op_type: OpType| Operation {
+            id,
+            op_type: Some(op_type),
+            out_stream_shape: vec![],
+            group_id: 0,
+            name: name.to_string(),
+            parallel_factor: 1,
+        };
+        let load = |id: u32, name: &str| {
+            op(id, name, OpType::LinearOffChipLoad(step_perf_ir_proto::LinearOffChipLoad {
+                tensor_shape_tiled: vec![4],
+                stride: vec![1],
+                out_shape_tiled: vec![4],
+                npy_path: None,
+                tile_row: 16,
+                tile_col: 16,
+                n_byte: 4,
+                dtype: dtype(),
+                par_dispatch: 1,
+                transposed: false,
+            }))
+        };
+        let store = |id: u32, name: &str, input_id: u32, stream_idx: u32| {
+            op(id, name, OpType::OffChipStore(step_perf_ir_proto::OffChipStore {
+                input_id,
+                stream_idx: Some(stream_idx),
+                tensor_shape_tiled: vec![4],
+                store_path: None,
+                tile_row: 16,
+                tile_col: 16,
+                dtype: dtype(),
+                par_dispatch: 1,
+            }))
+        };
+
+        // load(0) -> Scan(2) -> store(3);  ctr from load(1).
+        // `with_index_consumer` adds a second store reading stream 2.
+        let build = |with_index_consumer: bool| {
+            let mut operators = vec![
+                load(0, "input1"),
+                load(1, "ctr"),
+                op(2, "scan", OpType::Scan(step_perf_ir_proto::Scan {
+                    input_id1: 0,
+                    stream_idx1: Some(0),
+                    input_id2: None,
+                    stream_idx2: None,
+                    ctr_id: 1,
+                    ctr_stream_idx: Some(0),
+                    func1: Some(step_perf_ir_proto::ElemtoElemFunc {
+                        elem_elem_fn: Some(ElemElemFn::Add(step_perf_ir_proto::Add {})),
+                    }),
+                    func2: None,
+                    init_func: Some(step_perf_ir_proto::InitFunc {
+                        init_fn: Some(InitFn::Zero(step_perf_ir_proto::Zero {})),
+                    }),
+                    inclusive: false,
+                    dtype_a: dtype(),
+                    dtype_b: dtype(),
+                    tile_row: 16,
+                    tile_col: 16,
+                    compute_bw: 1,
+                    write_back_mu: false,
+                    chunk_factor: None,
+                })),
+                store(3, "store_next", 2, 0),
+            ];
+            if with_index_consumer {
+                operators.push(store(4, "store_index", 2, 2));
+            }
+            ProgramGraph {
+                name: "scan_index_opt_in".to_string(),
+                phases: vec![],
+                operators,
+            }
+        };
+
+        let scan_of = |nodes: &[Box<dyn Node>]| -> Option<Option<crate::hwsim::graph::nodes::EdgeID>> {
+            nodes.iter().find_map(|n| n.as_any().downcast_ref::<Scan>()).map(|s| s.output_index)
+        };
+
+        // Nobody reads stream 2 -> the port must be pruned back off.
+        let without = parse_to_nodes_graph(&build(false));
+        assert_eq!(
+            scan_of(&without),
+            Some(None),
+            "a Scan whose index stream nothing consumes must end up with \
+             output_index = None, or every Scan in every graph silently \
+             claims a second output lane"
+        );
+
+        // A consumer on stream 2 -> the port survives.
+        let with = parse_to_nodes_graph(&build(true));
+        let ix = scan_of(&with).expect("a Scan node");
+        assert!(
+            ix.is_some(),
+            "a Scan whose stream 2 IS consumed must keep output_index"
+        );
+        // ...and it must be the edge the consumer actually reads.
+        let consumed: std::collections::HashSet<_> =
+            with.iter().flat_map(|n| n.get_inputs()).collect();
+        assert!(
+            consumed.contains(&ix.unwrap()),
+            "the surviving index edge must be the one the consumer reads"
         );
     }
 

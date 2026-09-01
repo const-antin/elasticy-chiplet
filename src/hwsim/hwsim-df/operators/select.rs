@@ -106,6 +106,21 @@ pub struct Select {
     /// sub-tile of the carried state (see module doc). `1` for a state
     /// that fits one hardware tile.
     num_contexts: usize,
+    /// OPTIONAL per-step index output (GH#3 ragged-padding mask).
+    ///
+    /// `None` -- the default, and what every existing caller gets -- means
+    /// no second channel exists at all, so a `Scan` that needs no mask
+    /// costs exactly what it costs today. This matters: the hardware
+    /// mirror instantiates a `Select` in EVERY meta unit, so the port has
+    /// to be opt-in per config rather than unconditional.
+    ///
+    /// When `Some`, emits exactly one tile per DATA emission, carrying that
+    /// emission's index along the scanned axis, with `st`/`t_st` mirroring
+    /// the data tile so a downstream zip stays aligned by construction.
+    /// That alignment is the whole point: `mask_wip/README.md` records five
+    /// attempts that produced a correct index from a SEPARATE operator and
+    /// deadlocked, because nothing kept the two streams advancing together.
+    index_output: Option<Sender<Message>>,
 }
 
 impl Select {
@@ -119,6 +134,23 @@ impl Select {
         Self::new_with_contexts(ctr_max, init, trigger, feedback, output, 1)
     }
 
+    /// `Select` with the optional per-step index output wired (GH#3).
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_contexts_and_index(
+        ctr_max: Receiver<Message>,
+        init: TaggedTile,
+        trigger: Receiver<Message>,
+        feedback: Receiver<Message>,
+        output: Sender<Message>,
+        num_contexts: usize,
+        index_output: Sender<Message>,
+    ) -> Self {
+        Self::build(
+            ctr_max, init, trigger, feedback, output, num_contexts,
+            Some(index_output),
+        )
+    }
+
     pub fn new_with_contexts(
         ctr_max: Receiver<Message>,
         init: TaggedTile,
@@ -126,6 +158,19 @@ impl Select {
         feedback: Receiver<Message>,
         output: Sender<Message>,
         num_contexts: usize,
+    ) -> Self {
+        Self::build(ctr_max, init, trigger, feedback, output, num_contexts, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build(
+        ctr_max: Receiver<Message>,
+        init: TaggedTile,
+        trigger: Receiver<Message>,
+        feedback: Receiver<Message>,
+        output: Sender<Message>,
+        num_contexts: usize,
+        index_output: Option<Sender<Message>>,
     ) -> Self {
         assert!(num_contexts >= 1, "Select: num_contexts must be at least 1");
         let s = Self {
@@ -135,13 +180,47 @@ impl Select {
             feedback,
             output,
             num_contexts,
+            index_output,
             context_info: ContextInfo::default(),
         };
         s.ctr_max.attach_receiver(&s);
         s.trigger.attach_receiver(&s);
         s.feedback.attach_receiver(&s);
         s.output.attach_sender(&s);
+        if let Some(ix) = &s.index_output {
+            ix.attach_sender(&s);
+        }
         s
+    }
+
+    /// Emit this data emission's index on the optional index port.
+    ///
+    /// Under strided dealing (chunk `c` owns KV tiles `j = c mod C`) the
+    /// output position IS the global index along the scanned axis, so
+    /// context `c` at step `k` is emitting global index `k*S + c`. No new
+    /// state is needed to produce it -- and the same holds in `Select.bsv`,
+    /// where `rg_step` and `out_ctx` already exist.
+    fn emit_index(&self, step: usize, ctx: usize, like: &TaggedTile) {
+        if let Some(ix) = &self.index_output {
+            enqueue_now(
+                &self.time,
+                ix,
+                Message::Tile(TaggedTile {
+                    tile: Tile { data: (step * self.num_contexts + ctx) as u128 },
+                    st: like.st,
+                    t_st: like.t_st,
+                }),
+            );
+        }
+    }
+
+    /// Mirror the data port's terminal `End` onto the index port. DAM
+    /// channels hard-close on receiver drop, so a missing `End` here wedges
+    /// the mask chain rather than merely leaking a message.
+    fn end_index(&self) {
+        if let Some(ix) = &self.index_output {
+            enqueue_now(&self.time, ix, Message::End);
+        }
     }
 
     fn next_feedback_tile(&self) -> TaggedTile {
@@ -318,6 +397,8 @@ impl Context for Select {
                         // Step 0: always the config-baked init, never
                         // `feedback`.
                         enqueue_now(&self.time, &self.output, Message::Tile(self.init));
+                        // Step 0 of context `c` is global index `0*S + c`.
+                        self.emit_index(0, c, &self.init);
                         self.time.incr_cycles(1);
 
                         if ctr_max == 1 {
@@ -325,6 +406,7 @@ impl Context for Select {
                             ctxs[c].pending_discard = true;
                             if is_last_invocation {
                                 enqueue_now(&self.time, &self.output, Message::End);
+                                self.end_index();
                                 self.time.incr_cycles(1);
                                 ctxs[c].retired = true;
                             }
@@ -356,6 +438,7 @@ impl Context for Select {
                     t
                 };
                 enqueue_now(&self.time, &self.output, Message::Tile(t));
+                self.emit_index(ctxs[c].idx, c, &t);
                 self.time.incr_cycles(1);
 
                 if ctxs[c].idx + 1 == ctxs[c].ctr_max {
@@ -367,6 +450,7 @@ impl Context for Select {
                         // active in the last round, and concurrent trip
                         // counts are equal, so nothing emits after this).
                         enqueue_now(&self.time, &self.output, Message::End);
+                        self.end_index();
                         self.time.incr_cycles(1);
                         ctxs[c].retired = true;
                     }
@@ -795,6 +879,142 @@ mod tests {
         assert!(
             panicked.load(std::sync::atomic::Ordering::SeqCst),
             "expected the concurrent trip-count mismatch assertion to fire"
+        );
+    }
+
+    // ================= GH#3 / M2: per-step index output =================
+    //
+    // `mask_wip/README.md` records five attempts at a ragged-padding mask.
+    // Every one produced a CORRECT index and still deadlocked, because the
+    // index came from an operator independent of the data and nothing kept
+    // the two advancing together. These tests pin the property that makes
+    // the `Select`-sourced index different: it is emitted from the same
+    // schedule slot as the data tile it describes, so alignment is
+    // structural rather than something the graph has to maintain.
+
+    /// Like `run_select_with_contexts`, but also wires the optional index
+    /// port and returns `(data, index, st_t_st_pairs_match)`.
+    fn run_select_with_index(
+        num_contexts: usize,
+        n_triggers: usize,
+        ctr_maxes: Vec<usize>,
+        feedback: Vec<u128>,
+        init_val: u128,
+    ) -> (Vec<u128>, Vec<u128>, bool) {
+        let mut pb = ProgramBuilder::default();
+        let (s_ctr, r_ctr) = pb.unbounded();
+        let (s_trig, r_trig) = pb.unbounded();
+        let (s_fb, r_fb) = pb.unbounded();
+        let (s_out, r_out) = pb.unbounded();
+        let (s_ix, r_ix) = pb.unbounded();
+
+        pb.add_child(GeneratorContext::new(move || ctr_max_stream(ctr_maxes), s_ctr));
+        pb.add_child(GeneratorContext::new(move || triggers_then_end(n_triggers), s_trig));
+        pb.add_child(GeneratorContext::new(
+            move || data_then_end(feedback.into_iter().map(tile_msg).collect()),
+            s_fb,
+        ));
+
+        let got = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let got_ix = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        pb.add_child(Collector::new(r_out, got.clone()));
+        pb.add_child(Collector::new(r_ix, got_ix.clone()));
+        let init = TaggedTile { tile: Tile { data: init_val }, st: 0, t_st: 0 };
+        pb.add_child(Select::new_with_contexts_and_index(
+            r_ctr, init, r_trig, r_fb, s_out, num_contexts, s_ix,
+        ));
+
+        let initialized = pb
+            .initialize(InitializationOptionsBuilder::default().build().unwrap())
+            .unwrap();
+        let _ = initialized.run(RunOptions::default());
+
+        let v = got.lock().unwrap().clone();
+        let x = got_ix.lock().unwrap().clone();
+        assert!(matches!(v.last(), Some(Message::End)), "data: expected trailing End, got {v:?}");
+        assert!(matches!(x.last(), Some(Message::End)), "index: expected trailing End, got {x:?}");
+
+        // The index port must carry EXACTLY one tile per data tile: a zip
+        // downstream pairs them positionally, so any cardinality drift is a
+        // deadlock (or a silent mispairing) rather than a rounding issue.
+        assert_eq!(
+            v.len(), x.len(),
+            "index stream length {} != data stream length {} -- the two ports must \
+             emit in lockstep", x.len(), v.len()
+        );
+
+        let unpack = |ms: &[Message]| -> Vec<(u128, u8, u8)> {
+            ms[..ms.len() - 1].iter().map(|m| match m {
+                Message::Tile(t) => (t.tile.data, t.st, t.t_st),
+                other => panic!("expected Tile, got {other:?}"),
+            }).collect()
+        };
+        let dv = unpack(&v);
+        let xv = unpack(&x);
+        // st/t_st must mirror the data tile, or the downstream zip's own
+        // shape check trips (`map.rs` BinaryMap) exactly as it did for the
+        // synthesized-boundary experiment in START_HERE.md §3.
+        let tags_match = dv.iter().zip(xv.iter()).all(|(d, i)| d.1 == i.1 && d.2 == i.2);
+
+        (dv.iter().map(|t| t.0).collect(), xv.iter().map(|t| t.0).collect(), tags_match)
+    }
+
+    /// S=1: the index is just the step number, restarting at 0 each
+    /// invocation. This is the ragged-decode case (`query_per_kvhead *
+    /// head_dim` fits one hardware tile), i.e. today's shipped baseline.
+    #[test]
+    fn select_index_single_context_counts_steps_and_resets_per_invocation() {
+        let (data, index, tags) = run_select_with_index(
+            1, 2, vec![3, 2], vec![10, 20, 30, 40, 50], 100,
+        );
+        assert_eq!(data, vec![100, 10, 20, 100, 40]);
+        // inv1 has 3 steps, inv2 has 2 -- the index restarts, because the
+        // mask predicate is per-request and must not carry across.
+        assert_eq!(index, vec![0, 1, 2, 0, 1]);
+        assert!(tags, "index st/t_st must mirror the data tile's");
+    }
+
+    /// S=4 contexts, one round of 3 steps each. Under strided dealing chunk
+    /// `c` owns KV tiles `j = c mod C`, so the emission ORDER is already the
+    /// global KV index -- the property that makes `k*S + c` correct and lets
+    /// `Select.bsv` derive this from `rg_step`/`out_ctx` with no new state.
+    #[test]
+    fn select_index_multi_context_yields_global_strided_kv_index() {
+        let fb: Vec<u128> = (0..12).map(|i| 1000 + i as u128).collect();
+        let (_data, index, tags) = run_select_with_index(
+            4, 4, vec![3, 3, 3, 3], fb, 100,
+        );
+        // Chunk c at step k carries global KV tile k*4 + c, and the
+        // round-robin emits (step, ctx) in exactly that order.
+        assert_eq!(index, (0..12).collect::<Vec<u128>>());
+        assert!(tags, "index st/t_st must mirror the data tile's");
+    }
+
+    /// The degenerate trip count. `ctr_max == 1` closes the loop at step 0,
+    /// which is the one path where the data emission is `init` AND terminal
+    /// -- a spot where an easy implementation forgets to emit the index at
+    /// all, silently shortening the stream by one per invocation.
+    #[test]
+    fn select_index_singleton_invocations_still_emit_one_index_each() {
+        let (data, index, _) = run_select_with_index(
+            1, 3, vec![1, 1, 1], vec![7, 8, 9], 100,
+        );
+        assert_eq!(data, vec![100, 100, 100]);
+        assert_eq!(index, vec![0, 0, 0]);
+    }
+
+    /// Absent an explicit index sender, no channel is created and the
+    /// operator behaves bit-identically to before. This is the port-pressure
+    /// guarantee: every meta unit in the fabric holds a `Select`, so a scan
+    /// that needs no mask must not pay for one.
+    #[test]
+    fn select_without_index_port_is_unchanged() {
+        let with_none = run_select_with_contexts(2, 2, vec![3, 3], (0..6).collect(), 100);
+        let (with_some, _, _) =
+            run_select_with_index(2, 2, vec![3, 3], (0..6).collect(), 100);
+        assert_eq!(
+            with_none, with_some,
+            "enabling the index port must not perturb the data stream"
         );
     }
 }
