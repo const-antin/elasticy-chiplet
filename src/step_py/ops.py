@@ -219,6 +219,20 @@ class RandomOffChipLoad(StepOps):
             self._stream = Stream(
                 stream_dtype=stream_dtype, shape=get_stream(raddr).shape
             )
+        elif underlying.dtype == torch.uint64:
+            # Same branch LinearOffChipLoad has always had; needed here for
+            # table-backed U64 scalar streams (e.g. the ragged-mask step-base
+            # twin read, which must stay U64 so the downstream Sub against the
+            # U64 metadata sidecar type-checks in the parser).
+            self.n_byte = 8
+
+            stream_dtype = Tile(
+                tile_dtype=Uint64(),
+                shape=(tile_row, tile_col) if not transposed else (tile_col, tile_row),
+            )
+            self._stream = Stream(
+                stream_dtype=stream_dtype, shape=get_stream(raddr).shape
+            )
         else:
             raise ValueError(f"Unsupported dtype: {underlying.dtype}")
 
@@ -1786,6 +1800,7 @@ class Bufferize(StepOps):
         off_chip: bool = False,
         group_id: int = 0,
         passthrough: bool = False,
+        transparent: bool = False,
     ):
         super().__init__(group_id=group_id)
 
@@ -1797,13 +1812,33 @@ class Bufferize(StepOps):
         # reconvergent fast path, where a normal Bufferize's token round trip
         # deadlocks instead of decoupling.
         self.passthrough = passthrough
+        # TRANSPARENT: model a passthrough Bufferize as the identity on the
+        # stream -- same dtype, same shape, no rank consumed.
+        #
+        # The default model below is rank-CONSUMING and dtype-changing (it wraps
+        # the element type in `Buffer` and drops `rank` axes), which is why
+        # every use site pairs it with Streamify+Flatten just to undo that. But
+        # a passthrough Bufferize is cut-through in hardware: it forwards data
+        # unchanged and "stop-token/rank/repeat/parallel/accum are all ignored"
+        # (BufferizeConfig). So the rank round-trip is pure frontend
+        # bookkeeping, and on a port-constrained path the 2 extra nodes it costs
+        # per tap are the difference between placing and not.
+        #
+        # Opt-in, because existing call sites DO wrap their passthrough
+        # bufferizes and would gain a spurious rank if this became the default.
+        self.transparent = transparent
 
         in_stream: Stream = get_stream(input)
-        assert rank > 0, "Rank must be greater than 0."
-        # assert isinstance(
-        #     in_stream.stream_dtype, Tile
-        # ), "Input stream must be a Tile type."
+        if transparent:
+            assert passthrough, "transparent=True is only meaningful with passthrough"
+            self._stream = Stream(
+                stream_dtype=in_stream.stream_dtype, shape=in_stream.shape
+            )
+            input_node = input if isinstance(input, StepOps) else input[0]
+            graph.add_edge(input_node, self)
+            return
 
+        assert rank > 0, "Rank must be greater than 0."
         buffer_shape = tuple(in_stream.shape[-rank:])
         self._stream = Stream(
             stream_dtype=Buffer(buff_dtype=in_stream.stream_dtype, shape=buffer_shape),
@@ -3815,6 +3850,7 @@ class Scan(StepOps):
         in2: Optional[Union[StepOps, Tuple[StepOps, int]]] = None,
         fn2: Optional[MapFn] = None,
         chunk_factor: int = 1,
+        emit_index: bool = False,
         group_id: int = 0,
     ):
         """`chunk_factor=C > 1` turns the single recurrence into C independent
@@ -3838,12 +3874,18 @@ class Scan(StepOps):
         self.compute_bw = compute_bw
         assert chunk_factor >= 1
         self.chunk_factor = chunk_factor
-        # Always exactly 2 output streams (next, prior) -- lets
-        # infer_broadcast's multi-output regrouping (see FlatPartition/
-        # EagerMerge/Parallelize) treat Scan the same way: a direct edge
-        # per index that has exactly one real consumer, a real Broadcast
-        # only for an index with more than one.
-        self.num_consumers = 2
+        # 2 output streams (next, prior), or 3 with the optional index
+        # (GH#3 [T5]) -- lets infer_broadcast's multi-output regrouping (see
+        # FlatPartition/EagerMerge/Parallelize) treat Scan the same way: a
+        # direct edge per index that has exactly one real consumer, a real
+        # Broadcast only for an index with more than one.
+        #
+        # `emit_index` is OPT-IN and must stay that way: hwsim's parser only
+        # keeps stream 2 when a consumer reads it, and every meta unit in the
+        # fabric holds a `Select`, so an always-on index port would claim a
+        # second output lane out of NUM_PORTS=4 on every scan in every graph.
+        self.emit_index = emit_index
+        self.num_consumers = 3 if emit_index else 2
 
         in1_stream: Stream = get_stream(in1)
 
@@ -3854,6 +3896,17 @@ class Scan(StepOps):
             Stream(stream_dtype=output_stream_dtype, shape=in1_stream.shape),
             Stream(stream_dtype=output_stream_dtype, shape=in1_stream.shape),
         ]
+        if emit_index:
+            # index 2 = this step's position along the scanned axis. A scalar
+            # COUNT, not a tile of data, and integer rather than the fold's
+            # dtype: at tile_N=32 a 4,085-token request indexes past 256,
+            # where bf16 stops representing integers exactly.
+            self._stream.append(
+                Stream(
+                    stream_dtype=Tile(tile_dtype=Uint64(), shape=(1, 1)),
+                    shape=in1_stream.shape,
+                )
+            )
 
         input_node1 = in1 if isinstance(in1, StepOps) else in1[0]
         ctr_node = ctr if isinstance(ctr, StepOps) else ctr[0]
@@ -3866,8 +3919,9 @@ class Scan(StepOps):
     @property
     def stream(self) -> Stream:
         raise NotImplementedError(
-            "Scan has two output streams -- use stream_idx(0) for \"next\" "
-            "or stream_idx(1) for \"prior\""
+            "Scan has multiple output streams -- use stream_idx(0) for \"next\", "
+            "stream_idx(1) for \"prior\", or stream_idx(2) for the per-step "
+            "index when emit_index=True"
         )
 
     @property

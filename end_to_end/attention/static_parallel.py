@@ -1,6 +1,8 @@
 from typing import Dict, Optional
 from networkx import MultiDiGraph
 
+import os
+
 from end_to_end.attention.flashattn import (
     build_flashattn_graph,
     build_flashattn_graph_unpar,
@@ -152,10 +154,18 @@ def build_static_par(
         num_consumers=par_factor,
     )
 
+
     broadcast_idx_list = [
         Broadcast(graph=step_graph, input=(partition_idx, i), num_consumers=3)
         for i in range(par_factor)
     ]
+    # GH#3 [T5]: these broadcasts are sized EXACTLY to their consumers, and a
+    # consumer that takes an unallocated tap ends up with no producer -- which
+    # surfaces ~300 lines later as `port missing` in codegen, not as a wiring
+    # error here. The ragged-padding mask adds one consumer to each
+    # (`total_valid = (seq_len-1)*tile_N + (offset+1)`), so both grow by one
+    # when it is enabled, and are left untouched otherwise.
+    _ragged_mask = os.environ.get("ELASTICY_RAGGED_MASK") == "1"
     broadcast_seq_len_list = [
         Broadcast(graph=step_graph, input=(partition_seq_len, i), num_consumers=3)
         for i in range(par_factor)
@@ -164,6 +174,7 @@ def build_static_par(
         Broadcast(graph=step_graph, input=(partition_offset, i), num_consumers=2)
         for i in range(par_factor)
     ]
+
     for i in range(par_factor):
         channel_dict[broadcast_idx_list[i].instance_id] = metadata_fifo_depth
         channel_dict[broadcast_seq_len_list[i].instance_id] = metadata_fifo_depth
@@ -233,6 +244,14 @@ def build_static(
     chunk_factor: int = 1,
     chunk_ctr: Optional[torch.Tensor] = None,
     group_id_merge: Optional[int] = None,
+    # GH#3 [T5]: placement color for the ragged-mask metadata arithmetic.
+    group_id_mask: int = 0,
+    # GH#3 [T5]: per-request count of VALID KV positions (num_tokens + 1, the
+    # graph's own convention). Only supplied when the ragged mask is on.
+    valid_tokens: Optional[torch.Tensor] = None,
+    # Route 3 (ELASTICY_LMASK): per-request count of padded-but-INVALID KV
+    # slots. Used only in the epilogue, to subtract n_invalid*exp(-m) from l.
+    n_invalid: Optional[torch.Tensor] = None,
 ) -> Union[StepOps, Tuple[StepOps, int]]:
     """`online_softmax` forwards to `build_flashattn_graph_unpar`: False keeps
     the single-shot softmax, True swaps in the FlashAttention online-softmax
@@ -318,6 +337,77 @@ def build_static(
         group_id=group_id_load,
     )
 
+    # GH#3 [T5]: the mask's valid-token count rides the same MetadataGen/
+    # Flatten path as seq_len and chunk_ctr.
+    #
+    # Carried DIRECTLY rather than derived in-graph from `seq_len`/`offset`.
+    # Two reasons, the first decisive: at C>1 `seq_len` is the C-PADDED tile
+    # count (the harness pads it in place), so `(seq_len-1)*tile_N + offset+1`
+    # overshoots, MaskCol clamps to all-ones and the mask silently does
+    # NOTHING. Second, carrying it removes five arithmetic nodes from the
+    # attention colour, which is at the fabric's capacity.
+    # GH#3 [T5]: an INDEPENDENT per-request padded tile count for the mask's
+    # step counter, generated on the ATTENTION colour.
+    #
+    # Same reasoning as `n_invalid` above ("generating it directly on the
+    # consuming colour keeps the crossing count unchanged"), but here the
+    # motivation is stronger than port budget: the mask's FlatMapCounter must
+    # NOT tap `seq_len_metadata`, because that stream also feeds the Scans'
+    # trip count through an all-dequeue Broadcast. Sharing it couples the mask
+    # chain to the scan ring -- measured: a partial mask chain terminated in a
+    # sink drops the layer to ZERO invocations (worse than the full mask's 12),
+    # because the stalled sink backpressures the shared metadata and starves
+    # the Scans of trip counts.
+    partition_mask_steps = None
+    if valid_tokens is not None and seq_len is not None:
+        load_mask_steps = MetadataGen(
+            tensor=seq_len,
+            group_id=group_id_attn,
+        )
+        partition_mask_steps = Flatten(
+            graph=step_graph,
+            input=load_mask_steps,
+            min_rank=0,
+            max_rank=1,
+            group_id=group_id_attn,
+        )
+
+    partition_valid_tokens = None
+    if valid_tokens is not None:
+        load_valid_tokens = MetadataGen(
+            tensor=valid_tokens,
+            group_id=group_id_load,
+        )
+        partition_valid_tokens = Flatten(
+            graph=step_graph,
+            input=load_valid_tokens,
+            min_rank=0,
+            max_rank=1,
+            group_id=group_id_load,
+        )
+
+    partition_n_invalid = None
+    if n_invalid is not None:
+        # NOT group_id_load: the route-3 correction consumes this on the merge
+        # colour, and sourcing it from the load colour costs that group another
+        # boundary crossing -- which pushed it past the fabric's 4 ports
+        # ("group N out-degree 5 exceeds usable_ports=4"). Generating it
+        # directly on the consuming colour keeps the crossing count unchanged.
+        # Same colour the route-3 chain runs on, so this metadata
+        # costs no boundary crossing (see flashattn.py `_g_l3`).
+        _g_meta = group_id_attn
+        load_n_invalid = MetadataGen(
+            tensor=n_invalid,
+            group_id=_g_meta,
+        )
+        partition_n_invalid = Flatten(
+            graph=step_graph,
+            input=load_n_invalid,
+            min_rank=0,
+            max_rank=1,
+            group_id=_g_meta,
+        )
+
     # Flash-decoding per-chunk trip counts ride the same
     # MetadataGen/Flatten path as seq_len.
     partition_chunk_ctr = None
@@ -370,6 +460,10 @@ def build_static(
         chunk_factor=chunk_factor,
         chunk_ctr_metadata=partition_chunk_ctr,
         group_id_merge=group_id_merge,
+        group_id_mask=group_id_mask,
+        valid_tokens_metadata=partition_valid_tokens,
+        mask_steps_metadata=partition_mask_steps,
+        n_invalid_metadata=partition_n_invalid,
     )
 
     return output_stream

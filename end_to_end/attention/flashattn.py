@@ -35,6 +35,25 @@ from step_py.utility_ops import *
 # The right value is not obvious a priori because `st` counts the TWO EXTRA
 # LEVELS the downtiler adds, so a logical "reduce the innermost axis" is not
 # rank 1 after lowering. Sweep it and read the verdict line.
+def _lmask_on() -> bool:
+    """Route 3: analytic `l` correction instead of a per-step predicate.
+
+    Pad rows are exactly zero in BOTH k_cache and v_cache here, so a pad
+    position scores q.0 = 0 and contributes weight*0 = 0 to O -- the OUTPUT is
+    already correct. Only the denominator is polluted, by exactly
+    `n_invalid * exp(-m_final)`. Subtracting that in the EPILOGUE is exact and,
+    unlike the per-step predicate (ELASTICY_RAGGED_MASK), it never feeds back
+    into the cascade -- so it cannot create the reconvergent join at the
+    exp_term multiply that wedges the fabric at ~11.4k cycles with 16/768
+    discards.
+
+    Assumption, stated plainly: pad cache rows must be exactly zero. True by
+    construction in this harness (k_cache/v_cache are torch.zeros with only
+    [:num_token_list[i]] filled); NOT true under KV-cache slot reuse.
+    """
+    return os.environ.get("ELASTICY_LMASK") == "1"
+
+
 def _merge_accum_rank(default=1):
     import os as _os
     v = _os.environ.get("ELASTICY_FLASH_DECODE_MERGE_ACCUM_RANK")
@@ -130,6 +149,10 @@ def build_flashattn_graph(
     mock_bf16: bool,
     compute_bw: Dict[str, int],
     channel_dict: Dict[int, int],
+    # GH#3 [T5]: placement color for the ragged-mask METADATA arithmetic.
+    # 0 = fall back to the attention color (which overflows it by one PMU;
+    # see RAGGED_MASK_META in dynamic_combined_elasticy.py).
+    group_id_mask: int = 0,
 ) -> Tuple[Union[StepOps, Tuple[StepOps, int]], StepOps]:
     """
     Dimensions:
@@ -648,7 +671,21 @@ def _online_softmax_tail(
     chunk_factor: int = 1,
     chunk_ctr_metadata: Union[StepOps, Tuple[StepOps, int], None] = None,
     group_id_merge: Union[int, None] = None,
+    offset_metadata: Union[StepOps, Tuple[StepOps, int], None] = None,
+    group_id_mask: int = 0,
+    valid_tokens_metadata: Union[StepOps, Tuple[StepOps, int], None] = None,
+    mask_steps_metadata: Union[StepOps, Tuple[StepOps, int], None] = None,
+    n_invalid_metadata: Union[StepOps, Tuple[StepOps, int], None] = None,
+    # GH#3 [T5]: FEED-FORWARD per-KV-step global column positions,
+    # [DynB, num_kv_heads, DynN] tile [1, tileN] float32: step n carries
+    # n*tileN + [1..tileN]. Built in the caller as a table-backed twin of the
+    # K-cache read, so it fuses to a KvCacheRead and walks in `qkt`'s order.
+    # When present and ELASTICY_MASK_PRESCAN=1, the ragged mask is applied to
+    # the SCORES before scan_m instead of to exp_term -- entirely outside the
+    # scan ring, so Select's index port has no consumer and is un-wired.
+    step_index_ff: Union[StepOps, Tuple[StepOps, int], None] = None,
 ) -> StepOps:
+    print(f"[L3-DBG] tail entered: chunk_factor={chunk_factor} lmask={_lmask_on()}", flush=True)
     """FlashAttention's online-softmax tail: replaces stages 9-11.
 
     Consumes the same two streams the single-shot path does -- `qkt`
@@ -779,8 +816,400 @@ def _online_softmax_tail(
     # and swapping the predicate later does not change it. `Leq` is already
     # plumbed end to end (proto f30 -> parser -> LEQ_BF16 -> Opcode::LeqBf16)
     # for when `n` exists.
+    # ---- GH#3 [T5]: the REAL ragged-padding predicate ----
+    # Opt-in while it is being validated. When on, the mask is applied to
+    # `exp_term` rather than to `qkt`, and the inert chain below is skipped.
+    #
+    # Why exp_term and not qkt: the predicate needs the per-KV-step index,
+    # whose only coupled source is scan_m's own `Select`. Feeding scan_m's
+    # INPUT from scan_m's output closes the cycle
+    #     scan_m -> mask -> RowWiseMax -> scan_m
+    # which a STeP graph cannot express. `exp_term` is downstream of scan_m,
+    # so the same index reaches it acyclically -- and a WEIGHT only needs
+    # zeroing, so it is one multiply instead of the four-node
+    # `qkt*mask + (mask-1)*BIG` chain.
+    #
+    # The running max is then left inflated by the unmasked pad zeros. That is
+    # harmless for CORRECTNESS -- `O` and `l` scale identically with `m`, so
+    # `out = O/l` is invariant (MASKING_EVALUATION.md 3.1a) -- and is verified
+    # in hwsim's `flash_decoding_expterm_mask_agrees_with_score_mask`. It does
+    # cost float RANGE: if every real score is strongly negative, `m` is pulled
+    # up to 0 and `exp(s - m)` shrinks. Bounded by |m_real| and fine in fp32;
+    # worth watching in bf16.
+    ragged_mask = os.environ.get("ELASTICY_RAGGED_MASK") == "1"
+    if _lmask_on() and n_invalid_metadata is None:
+        raise ValueError(
+            "ELASTICY_LMASK=1 needs `n_invalid_metadata` (per-request count of "
+            "padded-but-invalid KV slots). Plumb it like valid_tokens_metadata."
+        )
+    if ragged_mask and valid_tokens_metadata is None:
+        raise ValueError(
+            "ELASTICY_RAGGED_MASK=1 needs `valid_tokens_metadata` (per-request "
+            "num_tokens+1). It is carried as its own sidecar rather than "
+            "derived from seq_len/offset because at C>1 `seq_len` is the "
+            "C-PADDED tile count -- the derived value would overshoot, MaskCol "
+            "would clamp to all-ones, and the mask would silently do nothing."
+        )
+
     MASK_BIG = 1.0e30
-    if os.environ.get("ELASTICY_NO_MASK") == "1":
+    # GH#3 [T5] PRE-SCAN RAGGED MASK (ELASTICY_MASK_PRESCAN=1, default).
+    #
+    # Applies the ragged-padding mask to the SCORES, before scan_m, using the
+    # feed-forward step index -- so the mask chain shares NO edge with the
+    # scan ring. The ring topology becomes identical to the mask-off control,
+    # which completes; every post-scan variant deadlocked because the chain
+    # hung off Select's index port inside a slack-free loop. With no consumer
+    # left on that port, the T5 pass un-wires it and Select never lockstep-
+    # stalls on it.
+    #
+    # The predicate is CHUNK-INVARIANT here: `step_index_ff` walks the
+    # request's full padded KV axis (0..N-1, same order as the K-cache reads
+    # and therefore as `qkt`), and `valid_tokens_metadata` is the request-
+    # global valid count, so `iota + n*tileN <= total_valid` needs no
+    # per-chunk arithmetic at any C.
+    #
+    # Masking scores (not exp_term) is also the numerically cleaner form: the
+    # running max is no longer inflated by pad columns.
+    # ELASTICY_MASK_PRESCAN_CTR=1: get the per-KV-step index from the fabric's
+    # ragged index counter instead of from an off-chip position table.
+    #
+    # Configs.bsv documents `Tag_FlatMapCounter` as EXACTLY this, for EXACTLY
+    # this mask: "scalar N -> 0 1 .. N-1, one run per input tile ... a *ragged*
+    # index source: fed a per-request extent it emits exactly that many
+    # indices, which a static CounterConfig.max cannot express. The index side
+    # of a ragged-padding mask (GH #3): pos = FlatMapCounter(per-request padded
+    # extent)". It is implemented (ReconfigurableMetaUnit.bsv, HwSimCounter.bsv)
+    # and codegen'd (packed_codegen.rs:158).
+    #
+    # The comment ~line 807 of this file claiming `Tag_FlatMapCounter` is
+    # "absent from Configs.bsv" is STALE -- the hardware side landed after it
+    # was written. The `step_index_ff` position table exists only to route
+    # around that no-longer-real limitation, and it is expensive in the way
+    # that matters: contract_kv_cache fuses it into a THIRD KvCacheRead (the
+    # mask-off control has two, K and V), which is the last structural
+    # difference between every wedging arm and the passing control. It is also
+    # indefensible on its own terms -- it goes off-chip to read loop-index
+    # arithmetic, and shows up as a spurious read stream in exactly the
+    # bandwidth numbers this sweep exists to report.
+    _use_ctr = os.environ.get("ELASTICY_MASK_PRESCAN_CTR", "0") == "1"
+    _prescan = (
+        ragged_mask
+        and (step_index_ff is not None or _use_ctr)
+        and os.environ.get("ELASTICY_MASK_PRESCAN", "1") == "1"
+    )
+    if _prescan:
+        _g_mask_pre = group_id_mask if group_id_mask else group_id_attn
+        _use_col = os.environ.get("ELASTICY_MASK_PRESCAN_COL", "1") == "1"
+        if _use_ctr:
+            # Its own RepeatStatic off `ctr_source` rather than a 4th leg on
+            # `ctr_bc`: that Broadcast is all-dequeue with no per-consumer
+            # buffering, so hanging the mask off it would make the counter
+            # advance at the rate of the slowest Scan AND couple the mask into
+            # the ring barrier -- the exact coupling the pre-scan design exists
+            # to avoid. One extra RepeatStatic is cheap next to deleting a
+            # whole KvCacheRead.
+            # `seq_len_metadata`, NOT `ctr_source`. ctr_source is
+            # `chunk_ctr_metadata` at C>1 -- the PER-CHUNK tile count -- so the
+            # counter would restart every chunk and `base = pos*tileN` would be
+            # a within-chunk offset, masking the wrong columns in every chunk
+            # but the first. `seq_len_metadata` is the request's FULL padded
+            # KV-tile count at every C, which is what makes the predicate
+            # chunk-invariant -- the same property the off-chip position table
+            # provided by walking the whole padded axis.
+            #
+            # NOTE at C>1 with STRIDED dealing (chunk c owns steps j = c mod C)
+            # a plain 0..N-1 counter is still not the per-chunk global index;
+            # that needs `pos*C + c`. Correct as written for C=1 and for
+            # sequential dealing; see MASK_HANDOFF_3 before trusting C>1.
+            # INDEPENDENT source, not a tap on `seq_len_metadata`: that stream
+            # feeds the Scans' trip count through an all-dequeue Broadcast, so
+            # sharing it couples the mask chain into the ring (measured: a
+            # sink-terminated partial chain -> 0 invocations, worse than the
+            # full mask's 12). `mask_steps_metadata` is its own MetadataGen on
+            # the attention colour carrying the same per-request padded tile
+            # count, so it costs no boundary crossing and no shared consumer.
+            # MEASURED WORSE, default OFF. Arm I1 (independent MetadataGen on
+            # the attention colour) got 0 invocations vs F1's 12 with the plain
+            # seq_len_metadata tap -- so the shared-stream coupling theory is
+            # REFUTED. Opt in with ELASTICY_MASK_OWN_STEPS=1 to reproduce.
+            _steps_src = (mask_steps_metadata
+                          if (mask_steps_metadata is not None
+                              and os.environ.get("ELASTICY_MASK_OWN_STEPS") == "1")
+                          else seq_len_metadata)
+            _ctr_for_mask = RepeatStatic(
+                step_graph, _steps_src,
+                repeat_factor=model_config.num_kv_heads,
+                group_id=group_id_attn,
+            )
+            _step_pos = FlatmapCounter(
+                graph=step_graph, input=_ctr_for_mask, group_id=group_id_attn,
+            )
+            # base column of step n = n * tileN.
+            _pos_src = UnaryMap(
+                graph=step_graph, input=_step_pos,
+                # int, NOT float: sim/__init__.py branches on the Python
+                # type -- an int sets the proto's `constant` field, a float
+                # sets `constant_float`. The parser's UInt arm reads
+                # `mul_constant.constant.unwrap()` and the counter stream is
+                # UInt, so a float here panics with "called Option::unwrap()
+                # on a None value" at simple_step_perf_parser.rs:589.
+                fn=map_fn.MulImmediate(int(tile_dtype_qkt.shape[1])),
+                write_back_mu=False,
+                compute_bw=compute_bw["intra_tile_rowsum"],
+                group_id=group_id_attn,
+            )
+        else:
+            _pos_src = step_index_ff
+        # BISECT (ELASTICY_MASK_BISECT=N): build the chain only N deep, sink
+        # the partial result, and leave qkt UNMASKED. Every stage runs on the
+        # SAME pinned + ballast-free base that drains (P2, 28,655), so the
+        # first N that wedges names the culprit node exactly.
+        #   1 pos source only            (index stream exists, nothing else)
+        #   2 + total_valid RepeatStatic (the per-request metadata tap)
+        #   3 + RepeatRef                (the per-step re-expansion)
+        #   4 + Sub                      (valid_cols)
+        #   5 + MaskCol                  (the predicate tile)
+        #   6 + AddImm/MulImm            (the penalty, still not applied)
+        #   0 full mask, applied (default)
+        _bisect = int(os.environ.get("ELASTICY_MASK_BISECT", "0"))
+        if _bisect == 1:
+            ConsumerContext(graph=step_graph, input=_pos_src, group_id=group_id_attn)
+            qkt_masked = qkt
+            _bisect_done = True
+        else:
+            _bisect_done = False
+        _pos_bc = Broadcast(
+            graph=step_graph, input=_pos_src, num_consumers=2,
+            group_id=group_id_attn,
+        )
+        _total_valid = RepeatStatic(
+            step_graph, valid_tokens_metadata,
+            repeat_factor=model_config.num_kv_heads, group_id=_g_mask_pre,
+        )
+        if _bisect == 2:
+            # Both Broadcast legs need a consumer (it is all-dequeue), plus the
+            # metadata tap itself.
+            ConsumerContext(graph=step_graph, input=(_pos_bc, 0), group_id=group_id_attn)
+            ConsumerContext(graph=step_graph, input=(_pos_bc, 1), group_id=group_id_attn)
+            ConsumerContext(graph=step_graph, input=_total_valid, group_id=group_id_attn)
+            qkt_masked = qkt
+            _bisect_done = True
+        # At stage 2 the Broadcast legs are already sunk, so RepeatRef must NOT
+        # be built -- referencing a sunk leg leaves ChannelID with no producer
+        # and the parser panics ("consumed by node ... but has no producer").
+        _total_valid_per_step = None if _bisect == 2 else RepeatRef(
+            graph=step_graph, input=_total_valid, ref=(_pos_bc, 0),
+            group_id=group_id_attn,
+        )
+        if _bisect == 3:
+            ConsumerContext(graph=step_graph, input=_total_valid_per_step, group_id=group_id_attn)
+            ConsumerContext(graph=step_graph, input=(_pos_bc, 1), group_id=group_id_attn)
+            qkt_masked = qkt
+            _bisect_done = True
+        # Stages 4-6 and the apply: skipped entirely once a bisect stage has
+        # sunk its partial chain. NOT building them is the point -- G0 showed
+        # that building the full chain and merely not applying it is itself a
+        # failing config (0 invocations), so 'build all, apply none' cannot
+        # localise anything.
+        if not _bisect_done:
+            if _use_col:
+                # PRESCAN v2 (COL): `step_index_ff` carries the [1,1] SCALAR base
+                # column of each KV step (n*tileN, table-backed KvCacheRead twin).
+                # valid_cols = total_valid - base is a scalar Sub, and MaskCol
+                # expands it to the [1, tileN] predicate tile.
+                #
+                # Why scalar->MaskCol instead of the [1,tileN] positions + Leq the
+                # first prescan arm used: the Leq's tiled operand enters the
+                # DOWNTILED attention context from the cache context, and the
+                # NOMASK91B/PRE91C flit diff showed its group structure never
+                # matches the fold-split cascade (the healthy zip sees identical
+                # st on all ports; the Leq arm's mask port disagreed on every
+                # tile and under-delivered). A SCALAR operand takes the
+                # downtiler's dedicated MaskCol fan-out adapter (Flatten +
+                # RepeatStatic per sub-tile -- added for exactly this op), which
+                # regenerates the cardinality inside the downtiled context
+                # instead of importing it. MASK_COL has no fabric opcode (falls
+                # back to Add) -- irrelevant for Bluesim, whose ALU is a stub;
+                # dfsim, the numeric authority, runs the un-downtiled graph where
+                # MaskCol is implemented and exact.
+                # [T1] BUFFER THE SHORT LEG OF THE POSITION DIAMOND
+                # (ELASTICY_MASK_POS_T1=1, default ON).
+                #
+                #   _pos_bc --leg0--> RepeatRef --+
+                #           \--leg1---------------> Sub      (reconverge)
+                #
+                # RepeatRef consumes the REF leg to establish per-group
+                # cardinality before it emits, so the DIRECT leg has to be held
+                # meanwhile -- and Broadcast.bsv sets `accept_wire <= all_dequeued`
+                # with no per-consumer buffering. This is the [T1]
+                # reduce-and-re-expand shape, but `buffer_reconvergent_fast_paths`
+                # only pattern-matches `Accum -> RepeatStatic N`, so it never fires
+                # on a RepeatRef and the leg goes unbuffered.
+                #
+                # Measured on arm CTR (uniform-91, counter index): the two legs of
+                # this Broadcast delivered 40 vs 21 into the SAME group, and the
+                # scan ring completed ZERO invocations -- every Select parked at
+                # step 1 of 3 waiting for a feedback tile that never came.
+                #
+                # NOTE this is a DIFFERENT diamond from ELASTICY_MASK_PRESCAN_T1,
+                # which buffers the qkt edge into the apply zip. That one measured
+                # as noise (10,201 -> 10,321) because it was never the blocked leg.
+                # A single PASSTHROUGH Bufferize, NOT the Bufferize+Streamify+
+                # Flatten idiom used on the qkt fast path. Those are different
+                # things: Streamify appends `repeat_factor + buffer_shape` and the
+                # Flatten then has to undo it, which is shape surgery this stream
+                # does not need -- it is a [1,1] scalar, already the right shape.
+                # What is missing here is pure SLACK on the leg, and a passthrough
+                # Bufferize is exactly that. `passthrough=True` also matters on its
+                # own: a STORING Bufferize gates release on the token slot, which
+                # the exp_term note in this file records as measuring strictly
+                # worse.
+                _pos_direct = (_pos_bc, 1)
+                # Default OFF: a bare Bufferize changes the STeP stream type
+                # ("Both inputs to Sub must be of type Tile"), and wrapping it in
+                # Streamify+Flatten to restore the type is shape surgery a [1,1]
+                # scalar does not need. The right object is a passthrough PMU on
+                # the EDGE, which is expressible at the hwsim level instead --
+                # see HWSIM_RECONV_REPEATREF in phased_pnr.rs.
+                if os.environ.get("ELASTICY_MASK_POS_T1", "0") == "1":
+                    _pos_direct = Bufferize(
+                        graph=step_graph, input=(_pos_bc, 1), rank=1,
+                        group_id=group_id_attn, passthrough=True,
+                    )
+                valid_cols_pre = BinaryMap(
+                    graph=step_graph, in1=_total_valid_per_step, in2=_pos_direct,
+                    fn=map_fn.Sub(),
+                    write_back_mu=False,
+                    compute_bw=compute_bw["intra_tile_rowsum"],
+                    group_id=group_id_attn, st_from_input=0,
+                )
+                if _bisect == 4:
+                    ConsumerContext(graph=step_graph, input=valid_cols_pre, group_id=group_id_attn)
+                    _bisect_done = True
+                    mask_pre = None
+                else:
+                    mask_pre = UnaryMap(
+                        graph=step_graph, input=valid_cols_pre,
+                        fn=map_fn.MaskCol(tile_dtype_qkt),
+                        write_back_mu=False,
+                        compute_bw=compute_bw["intra_tile_rowsum"],
+                        group_id=group_id_attn,
+                    )
+                    if _bisect == 5:
+                        ConsumerContext(graph=step_graph, input=mask_pre, group_id=group_id_attn)
+                        _bisect_done = True
+            else:
+                # PRESCAN v1 (Leq on [1,tileN] positions). KNOWN BAD on hardware:
+                # see the COL comment above. Kept for A/B only.
+                mask_pre = BinaryMap(
+                    graph=step_graph, in1=(_pos_bc, 1), in2=_total_valid_per_step,
+                    fn=map_fn.Leq(),
+                    write_back_mu=False,
+                    compute_bw=compute_bw["intra_tile_rowsum"],
+                    group_id=group_id_attn, st_from_input=0,
+                )
+            # qkt' = qkt*mask + (mask-1)*BIG -- same decomposition as the inert
+            # chain below, minus its qkt broadcast: the predicate no longer
+            # derives from qkt, so `masked_prod` is qkt's only mask-path consumer.
+            # st_from_input=0 on both zips: the mask side's stop-token numbering
+            # comes from the CacheReadAddrGen chain, not this cascade (same
+            # reasoning as the `pv` zip, which $fatal'd without it).
+            # ADDITIVE-ONLY APPLY (ELASTICY_MASK_APPLY_ADD=1).
+            #
+            #     qkt' = qkt + (mask - 1)*BIG
+            #
+            # instead of the multiplicative-plus-penalty form below. Same result:
+            # valid columns get +0 and are bit-EXACT (they are not multiplied at
+            # all); pad columns get -BIG, which dominates any finite garbage the
+            # pad slots hold, exactly as `qkt*0 + (0-1)*BIG` did.
+            #
+            # Why it matters structurally -- this is a graph fix, not a tweak:
+            #   * 3 nodes instead of 5. The attention color is AT the fabric's
+            #     capacity, and `plan_phases` is a greedy sliding window: the two
+            #     extra nodes are part of what stops color 9 (o_proj) from packing
+            #     into attention's phase, which is what turns the attention->o_proj
+            #     crossing into a real release-on-end-token phase barrier.
+            #   * NO Broadcast. The two-term form fans `mask_pre` out to a SHORT
+            #     leg (-> Mul -> Add) and a LONG leg (-> AddImm -> MulImm -> Add)
+            #     that reconverge at the apply zip. Broadcast.bsv sets
+            #     `accept_wire <= all_dequeued` with no per-consumer buffering, so
+            #     that fan-out is exactly the [T1] reduce-and-re-expand shape the
+            #     codebase already documents as a wedge source. Additive-only has
+            #     one consumer, so the diamond does not exist.
+            # Stages 4-5 set _bisect_done INSIDE the outer guard, so the apply
+            # needs its own check: mask_pre is None (stage 4) or already sunk
+            # (stage 5), and qkt must pass through unmasked.
+            if _bisect_done:
+                qkt_masked = qkt
+            else:
+                _apply_add = os.environ.get("ELASTICY_MASK_APPLY_ADD", "0") == "1"
+                mask_pre_bc = mask_pre if _apply_add else Broadcast(
+                    graph=step_graph, input=mask_pre, num_consumers=2,
+                    group_id=group_id_attn,
+                )
+                # T1 buffer on the qkt edge into the apply join (default ON). The
+                # PREAZ/PRE91k autopsy showed the scan ring wedging at ctr_bc with the
+                # mask chain fully outside the ring, so the chain was never the wedge;
+                # the one structural delta from every completing config is that
+                # ragged arms shortened the qkt->scan_m path. The inert chain's
+                # HISTORY note documents the same failure when it was deleted, and
+                # names this idiom (Bufferize+Streamify+Flatten) as the fix for the
+                # reconvergent fast path.
+                _qkt_in = qkt
+                if os.environ.get("ELASTICY_MASK_PRESCAN_T1", "1") == "1":
+                    _qkt_in = _buffer_finals_fastpath(
+                        step_graph, qkt, group_id_attn, rank=1
+                    )
+                masked_prod = None if _apply_add else BinaryMap(
+                    graph=step_graph, in1=_qkt_in, in2=(mask_pre_bc, 0),
+                    fn=map_fn.Mul(),
+                    write_back_mu=False, compute_bw=compute_bw["intra_tile_rowsum"],
+                    group_id=group_id_attn, st_from_input=0,
+                )
+                mask_pre_inv = UnaryMap(
+                    graph=step_graph,
+                    input=mask_pre_bc if _apply_add else (mask_pre_bc, 1),
+                    fn=map_fn.AddImmediate(-1.0),
+                    write_back_mu=False, compute_bw=compute_bw["intra_tile_rowsum"],
+                    group_id=group_id_attn,
+                )
+                # STAGED ABLATION (ELASTICY_MASK_STAGE):
+                #   2 (default) full mask
+                #   1           IDENTICAL graph, inert penalty (MulImmediate(0.0)):
+                #               every node, edge, context and cardinality is the same,
+                #               only the constant changes -- and on Bluesim the ALU is
+                #               a stub (compute_binary = x+y regardless of opcode) so
+                #               stage 1 and stage 2 are the SAME HARDWARE BEHAVIOUR.
+                #               If 1 drains and 2 does not, the difference cannot be
+                #               structural and something is very wrong with that claim.
+                #   0           chain built but NOT applied: qkt_masked = qkt, mask
+                #               sunk into a Printer. Separates "the chain exists and
+                #               costs resources" from "the chain feeds the ring".
+                #
+                # This redoes the NO_APPLY ablation properly. The original
+                # (MASK_HANDOFF_2) was confounded: sp_Mnoapply compiled to 11 colours
+                # with no colour_13 at all, so it never built the metadata chain, and
+                # it deadlocked at 187,584 rather than completing as reported.
+                _stage_mask = int(os.environ.get("ELASTICY_MASK_STAGE", "2"))
+                mask_pre_penalty = UnaryMap(
+                    graph=step_graph, input=mask_pre_inv,
+                    fn=map_fn.MulImmediate(MASK_BIG if _stage_mask >= 2 else 0.0),
+                    write_back_mu=False, compute_bw=compute_bw["intra_tile_rowsum"],
+                    group_id=group_id_attn,
+                )
+                if _stage_mask == 0:
+                    ConsumerContext(graph=step_graph, input=mask_pre_penalty, group_id=group_id_attn)
+                # Additive-only zips qkt itself against the penalty (valid -> +0);
+                # the two-term form zips the already-multiplied product instead.
+                qkt_masked = qkt if _stage_mask == 0 else BinaryMap(
+                    graph=step_graph,
+                    in1=_qkt_in if _apply_add else masked_prod,
+                    in2=mask_pre_penalty,
+                    fn=map_fn.Add(),
+                    write_back_mu=False, compute_bw=compute_bw["intra_tile_rowsum"],
+                    group_id=group_id_attn, st_from_input=0,
+                )
+    elif os.environ.get("ELASTICY_NO_MASK") == "1" or ragged_mask:
         # The mask chain is numerically INERT (predicate is all-ones, so
         # mask == 1 and penalty == 0): it masks nothing and leaves numerics
         # byte-identical. Bypassing it deletes 8 nodes -- 6 ElementWise and 2
@@ -797,6 +1226,28 @@ def _online_softmax_tail(
         # (Bufferize + Streamify + Flatten on the reconvergent fast path), the
         # same shape as qkv_gen.rms_norm.
         qkt_masked = qkt
+        # PROBE (ELASTICY_QKT_DELAY=N): insert N numerically INERT
+        # AddImmediate(0.0) nodes between qkt and scan_m, with NO mask chain
+        # and no Broadcast anywhere.
+        #
+        # This separates the two explanations that every mask arm confounds:
+        # (a) something about the MASK (its data, its tokens, its fan-out), vs
+        # (b) simply lengthening the qkt -> scan_m path inside the scan ring.
+        # ELASTICY_MASK_CONST=1 (an all-ones mask, numerically inert but
+        # structurally full) already deadlocks, which points at (b) -- but it
+        # still carries the whole chain, a Broadcast and a foreign-context
+        # operand. This probe carries NONE of that: one extra unary Map per
+        # count, same context, single consumer, no new inputs to the cascade.
+        # If N=1 wedges the ring, the mask is a bystander.
+        _qkt_delay = int(os.environ.get("ELASTICY_QKT_DELAY", "0"))
+        for _i in range(_qkt_delay):
+            qkt_masked = UnaryMap(
+                graph=step_graph, input=qkt_masked,
+                fn=map_fn.AddImmediate(0.0),
+                write_back_mu=False,
+                compute_bw=compute_bw["intra_tile_rowsum"],
+                group_id=group_id_attn,
+            )
     else:
         qkt_src_bc = Broadcast(
             graph=step_graph, input=qkt, num_consumers=2, group_id=group_id_attn
@@ -888,14 +1339,59 @@ def _online_softmax_tail(
         write_back_mu=False,
         compute_bw=compute_bw["intra_tile_rowsum"],
         chunk_factor=chunk_factor,
+        emit_index=ragged_mask and os.environ.get("ELASTICY_MASK_FAKE_INDEX") != "1",
         group_id=group_id_attn,
     )
     # The flash-decoding merge needs each chunk's final running max, which
     # the unchunked graph never taps -- hence the third consumer.
+    # ELASTICY_MASK_BUFFER_SELOUT=1 -- decouple the Select's two outputs OUTSIDE
+    # the unit. Select commits a step only when BOTH out0 and out2 are taken, so
+    # the m_next side is held hostage to the (much deeper) mask side. A
+    # passthrough Bufferize on EACH output always accepts, so the Select can
+    # always commit and the buffers absorb the rate difference.
+    #
+    # This is INSIDE the ring (scan_m -> mask -> Mul -> rowsum -> scan_l ->
+    # ctr_bc -> scan_m), which is the point: every previous buffer attempt sat
+    # outside it and could not add slack where the cycle needed it. Pair with
+    # HWSIM_MIN_STORAGE_LIMIT, or the RMU input gate refuses tiles regardless of
+    # passthrough (ReconfigurableMemoryUnit.bsv ~229 has no passthrough
+    # exemption).
+    # =2 -> BARE passthrough Bufferize, no Streamify/Flatten wrapper.
+    # BufferizeConfig: in passthrough mode "stop-token/rank/repeat/parallel/
+    # accum are all ignored; only end-token semantics are preserved". So the
+    # rank round-trip that the Bufferize+Streamify+Flatten idiom exists to undo
+    # NEVER HAPPENS here -- the wrapper adds two token-manipulating nodes for
+    # nothing, and reintroduces exactly the perturbation passthrough avoids.
+    # =1 keeps the wrapper so the two can be compared.
+    _selout_mode = os.environ.get("ELASTICY_MASK_BUFFER_SELOUT", "0")
+    _sel_out0 = (scan_m, 0)
+    if _selout_mode in ("1", "2"):
+        _b0 = Bufferize(graph=step_graph, input=(scan_m, 0), rank=1,
+                        group_id=group_id_attn, passthrough=True)
+        if _selout_mode == "2":
+            _sel_out0 = _b0
+        else:
+            _s0 = Streamify(graph=step_graph, input=_b0, repeat_factor=[1], rank=1,
+                            group_id=group_id_attn)
+            _sel_out0 = Flatten(graph=step_graph, input=_s0, min_rank=0, max_rank=1,
+                                group_id=group_id_attn)
+
     m_next_bc = Broadcast(
         graph=step_graph,
-        input=(scan_m, 0),
-        num_consumers=3 if chunk_factor > 1 else 2,
+        input=_sel_out0,
+        # +1 when the FAKE_INDEX probe taps m_next as a stand-in for the
+        # Select index port. Sizing these broadcasts exactly is load-bearing:
+        # an unallocated tap has no producer and PnR panics 300 lines later.
+        num_consumers=(3 if chunk_factor > 1 else 2)
+        + (1 if os.environ.get("ELASTICY_MASK_FAKE_INDEX") == "1" else 0)
+        # ELASTICY_LMASK (route 3) needs m_final at C=1, where the unchunked
+        # graph otherwise never taps it. At C>1 tap 2 already exists.
+        # NOT widened for route 3: `m_next_bc`'s packer group already spends
+        # all 4 of its out-ports, so a third tap panics port_assignment with
+        # "group N out-degree 5 exceeds usable_ports=4". Route 3 instead hangs
+        # a SECOND Broadcast off tap 1 (see `_m_src_bc` below), which leaves
+        # this node's fan-out -- and therefore its group's port count -- alone.
+        ,
         group_id=group_id_attn,
     )
 
@@ -932,8 +1428,17 @@ def _online_softmax_tail(
     #
     # ELASTICY_BUFFER_QKT_FASTPATH=1 supplies it explicitly, using the same
     # Bufferize + Streamify + Flatten idiom as qkv_gen.rms_norm's [T1] fix.
+    #
+    # GH#3 [T5]: `ragged_mask` ALSO bypasses the inert chain, and its own nodes
+    # sit on the `exp_term` path -- downstream of the scan -- so they do NOT
+    # restore this storage. Measured: DEADLOCK DETECTED at cycle 18,170, all
+    # four schedulers unfinished, which is the same failure mode and the same
+    # neighbourhood as the CC 24,705 one above. So the explicit buffer defaults
+    # ON whenever the chain is bypassed for ANY reason; set
+    # ELASTICY_BUFFER_QKT_FASTPATH=0 to force it off.
     _qkt_fast = (qkt_bc, 1)
-    if os.environ.get("ELASTICY_BUFFER_QKT_FASTPATH") == "1":
+    _buf_env = os.environ.get("ELASTICY_BUFFER_QKT_FASTPATH")
+    if _buf_env == "1" or (_buf_env != "0" and ragged_mask):
         # passthrough=True is essential, not incidental: a STORING Bufferize
         # gates chunk release on the token slot, and that round trip made this
         # strictly worse (C=1 no-mask went from 5,460 loop closes to 22).
@@ -954,10 +1459,23 @@ def _online_softmax_tail(
             group_id=group_id_attn,
         )
 
+    # Route 3 needs `m_final`, but `m_next_bc` has no spare port. Relay: put a
+    # 2-way Broadcast on tap 1, feed `expterm_sub` from one side and the
+    # route-3 TakeLast from the other. Same total fan-out, but the extra
+    # crossing is charged to THIS node's group instead of the saturated one.
+    _m_src = (m_next_bc, 1)
+    _m_relay = None
+    if _lmask_on() and chunk_factor == 1:
+        _m_src_bc = Broadcast(
+            graph=step_graph, input=(m_next_bc, 1), num_consumers=2,
+            group_id=group_id_attn,
+        )
+        _m_src, _m_relay = (_m_src_bc, 0), (_m_src_bc, 1)
+
     expterm_sub = BinaryMap(
         graph=step_graph,
         in1=_qkt_fast,
-        in2=(m_next_bc, 1),
+        in2=_m_src,
         fn=map_fn.Sub(),
         write_back_mu=False,
         compute_bw=compute_bw["exp"],
@@ -971,6 +1489,252 @@ def _online_softmax_tail(
         compute_bw=compute_bw["exp"],
         group_id=group_id_attn,
     )
+    # When the PRE-SCAN mask is active the predicate was already applied to
+    # the scores; this whole post-scan chain (and its Select index-port tap)
+    # is skipped, which is the point: no mask edge remains inside the ring.
+    if ragged_mask and not _prescan:
+        tile_n = tile_dtype_qkt.shape[1]
+        # The metadata half runs once per request, so it gets its own color
+        # (RAGGED_MASK_META): the attention color is at the fabric's capacity
+        # and overflows by one PMU if this lands in it.
+        _g_mask = group_id_mask if group_id_mask else group_id_attn
+        # PER-REQUEST and constant along the KV axis, so it never enters the
+        # recurrence: the sidecar already carries num_tokens+1, and this only
+        # lifts it [DynB] -> [DynB, num_kv_heads], the same RepeatStatic idiom
+        # `ctr_per_head` uses. Replaces a five-node in-graph derivation from
+        # seq_len/offset that was both larger and wrong at C>1.
+        _st_count = int(os.environ.get("ELASTICY_RAGGED_MASK_ST_COUNT", "1"))
+        _st_apply = int(os.environ.get("ELASTICY_RAGGED_MASK_ST_APPLY", "0"))
+        total_valid = RepeatStatic(
+            step_graph, valid_tokens_metadata,
+            repeat_factor=model_config.num_kv_heads, group_id=_g_mask,
+        )
+
+        # PER-STEP: count = total_valid - index * tile_n.
+        # `MaskCol` clamps counts >= tile_n to all-ones and <= 0 to all-zeros,
+        # so this one expression covers all three cases -- fully-valid tiles,
+        # the ragged tile, and whole pad tiles -- with no "is this the last
+        # tile?" select. That clamp is why `offset` alone was never enough:
+        # applied uniformly it would mask valid columns in every earlier tile.
+        # DIAGNOSTIC (ELASTICY_MASK_FAKE_INDEX=1): drive the mask chain from a
+        # per-step stream that is NOT the Select index port -- m_next * 0.
+        # Identical node count, shapes and cardinality; the only difference is
+        # that Select emits no second output.
+        #
+        # This isolates the one thing dfsim structurally cannot test. In
+        # hardware Select retires its data and index ports in LOCKSTEP (neither
+        # commits until both are taken), so a mask chain that backpressures
+        # stalls the m-recurrence itself. Unbounded dfsim channels never
+        # backpressure, which is why the same graph completes there while
+        # Bluesim deadlocks -- and why every buffer added to the chain makes
+        # the deadlock EARLIER (17.5k -> 11.8k) rather than later.
+        #
+        # Numerically meaningless (count becomes total_valid, so MaskCol clamps
+        # to all-ones); it is a structural probe only.
+        if os.environ.get("ELASTICY_MASK_FAKE_INDEX") == "1":
+            idx_scaled = UnaryMap(
+                # tap 2 at C=1 (0=rescale, 1=expterm); the broadcast is
+                # widened by one above when this probe is enabled.
+                graph=step_graph, input=(m_next_bc, 3 if chunk_factor > 1 else 2),
+                fn=map_fn.MulImmediate(0.0),
+                write_back_mu=False, compute_bw=compute_bw["intra_tile_rowsum"],
+                group_id=group_id_attn,
+            )
+        else:
+            # DECOUPLE THE INDEX PORT FROM THE RING.
+            #
+            # `Select` retires its data and index ports in LOCKSTEP -- neither
+            # commits until both are taken (Select.bsv `commit_emission`). So a
+            # mask chain that is slow to accept stalls the DATA port too, and
+            # with it the m-recurrence. That is invisible to dfsim, whose
+            # channels are unbounded and never backpressure, which is why the
+            # same graph completes there and deadlocks on the fabric.
+            #
+            # A passthrough Bufferize on the index output always accepts, so
+            # Select never waits on that port; the chain then drains at its own
+            # pace. This absorbs a LATENCY difference (the chain is ~5 nodes
+            # deeper) not a throughput one -- both sides produce exactly one
+            # tile per step -- so modest depth is enough. If instead the chain
+            # were persistently slower, this would only DELAY the deadlock,
+            # which is the signature to watch for.
+            #
+            # Note this is NOT the same as the qkt/exp_term buffers, which sat
+            # inside the coupled path and made things monotonically worse
+            # (17.5k -> 11.8k): those added length without breaking the
+            # coupling. Passthrough for the recorded reason -- a STORING
+            # Bufferize gates release on the token slot.
+            _idx_src = (scan_m, 2)
+            _idx_mode = os.environ.get("ELASTICY_MASK_BUFFER_INDEX", "1")
+            if _idx_mode == "2":
+                # bare passthrough, no wrapper -- see `_selout_mode` above
+                _idx_src = Bufferize(
+                    graph=step_graph, input=(scan_m, 2), rank=1,
+                    group_id=group_id_attn, passthrough=True,
+                )
+            elif _idx_mode == "1":
+                _ib = Bufferize(
+                    graph=step_graph, input=(scan_m, 2), rank=1,
+                    group_id=group_id_attn, passthrough=True,
+                )
+                _is = Streamify(
+                    graph=step_graph, input=_ib, repeat_factor=[1], rank=1,
+                    group_id=group_id_attn,
+                )
+                _idx_src = Flatten(
+                    graph=step_graph, input=_is, min_rank=0, max_rank=1,
+                    group_id=group_id_attn,
+                )
+            idx_scaled = UnaryMap(
+                graph=step_graph, input=_idx_src, fn=map_fn.MulImmediate(tile_n),
+                write_back_mu=False, compute_bw=compute_bw["intra_tile_rowsum"],
+                group_id=group_id_attn,
+            )
+        # ELASTICY_MASK_LT=1 (default): build the predicate as
+        # `Leq(iota, count)` -- a BinaryMap against a constant [1..tileN] row
+        # -- instead of MaskCol's scalar->tile expansion. MaskCol/MaskRow have
+        # no fabric opcode (fabric_builder.rs maps MASK_ROW_BF16 to AddBf16)
+        # and their downtiled form needs a per-sub-tile offset that was never
+        # implemented. The Leq form has the offset IN THE DATA: the iota tile
+        # physically carries 1..tileN, so after the downtiler splits it the
+        # sub-tiles carry 1..16 / 17..32 and the same scalar count compares
+        # correctly against both. Leq itself and the generic scalar-broadcast
+        # adapter are both exercised by the working baseline.
+        _use_lt = os.environ.get("ELASTICY_MASK_LT", "1") == "1"
+        idx_bc = Broadcast(
+            graph=step_graph, input=idx_scaled,
+            num_consumers=3 if _use_lt else 2,
+            group_id=group_id_attn,
+        )
+        # RepeatRef lifts the per-request constant onto the per-step axis. This
+        # is the ONE job RepeatRef is right for here: mask_wip found it
+        # "over-masks every earlier tile" when used for the whole predicate,
+        # because it cannot vary per tile -- but the varying half now comes
+        # from the index, and the constant half is exactly what it provides.
+        total_valid_per_step = RepeatRef(
+            graph=step_graph, input=total_valid, ref=(idx_bc, 0),
+            group_id=group_id_attn,
+        )
+        # Inherit from the INDEX side (input 1): that is the per-step stream
+        # the mask must stay aligned with. `total_valid_per_step` is a
+        # RepeatRef-lifted per-request constant and carries the metadata
+        # path's ranks, not the KV walk's.
+        valid_cols = BinaryMap(
+            graph=step_graph, in1=total_valid_per_step, in2=(idx_bc, 1),
+            fn=map_fn.Sub(),
+            write_back_mu=False, compute_bw=compute_bw["intra_tile_rowsum"],
+            group_id=group_id_attn, st_from_input=_st_count,
+        )
+        if _use_lt:
+            import torch as _torch
+            # Column positions 1..tileN so `iota <= count` means "column index
+            # (0-based) < count". Constant across the whole sweep: seq length
+            # only changes the number of steps (lives in `idx`), C only
+            # changes the per-chunk counts (lives in `total_valid`); the tile
+            # width is the single thing this depends on, and it is read off
+            # tile_dtype_qkt at build time.
+            _iota_row = _torch.arange(
+                1, tile_n + 1, dtype=_torch.float32
+            ).reshape(1, tile_n)
+            _iota_load = LinearOffChipLoadRef(
+                graph=step_graph, ref=(idx_bc, 2), underlying=_iota_row,
+                stride=(1, 1), out_shape_tiled=(1, 1),
+                tile_row=1, tile_col=tile_n, par_dispatch=1,
+                group_id=group_id_attn,
+            )
+            # LoadRef appends its (1, 1) out_shape to the ref's stream shape;
+            # merge those unit dims back so the iota is shape-compatible with
+            # the per-step scalar stream it zips against.
+            _iota_step = Flatten(
+                graph=step_graph, input=_iota_load, min_rank=0, max_rank=2,
+                group_id=group_id_attn,
+            )
+            mask = BinaryMap(
+                graph=step_graph, in1=_iota_step, in2=valid_cols,
+                fn=map_fn.Leq(),
+                write_back_mu=False,
+                compute_bw=compute_bw["intra_tile_rowsum"],
+                group_id=group_id_attn,
+                # Stop tokens from the count side: that is the stream carrying
+                # the KV walk's structure; the iota side carries the LoadRef's
+                # replay ranks.
+                st_from_input=1,
+            )
+        else:
+            # ABLATION (ELASTICY_MASK_CONST=1): same node, same
+            # [1,1]->[1,tileN] scalar-to-tile expansion, but an all-ones tile
+            # instead of a real prefix mask. Isolates MaskCol itself --
+            # including the sub-tile fan-out the downtiler now inserts for
+            # scalar-input ops -- from the rest of the predicate.
+            _mask_fn = (map_fn.MaskRow(tile_dtype_qkt)
+                        if os.environ.get("ELASTICY_MASK_CONST") == "1"
+                        else map_fn.MaskCol(tile_dtype_qkt))
+            mask = UnaryMap(
+                graph=step_graph, input=valid_cols,
+                fn=_mask_fn,
+                write_back_mu=False,
+                compute_bw=compute_bw["intra_tile_rowsum"],
+                group_id=group_id_attn,
+            )
+        # Zeroing the WEIGHT removes the pad step's contribution from both
+        # `l` (via RowWiseSum) and `O` (via P@V) in a single multiply.
+        # The mask creates a SECOND reconvergent diamond off scan_m:
+        #     scan_m -index-> MulImm -> Broadcast -> RepeatRef -> Sub -> MaskCol -+
+        #     scan_m -m_next-> expterm_sub -> Exp -----------------------------+--> Mul
+        # Five nodes against two. The short leg produces faster and its FIFO
+        # fills waiting for the mask, which stalls the whole cascade -- the
+        # [T1] reconvergence bug class.
+        #
+        # Evidence this is capacity and not cardinality: dfsim (unbounded
+        # channels) runs the SAME graph to completion, while Bluesim deadlocks
+        # at ~17.4k cycles with and without the qkt buffer. Unbounded channels
+        # hide a capacity stall but cannot hide a cardinality error or a true
+        # cycle, so the defect has to be depth on the short leg.
+        #
+        # Same Bufferize+Streamify+Flatten idiom as the qkt fast path, and
+        # passthrough for the same reason: a STORING Bufferize gates release on
+        # the token slot, which measured strictly worse there.
+        _mask_in = exp_term
+        if os.environ.get("ELASTICY_MASK_BUFFER_EXPTERM", "1") == "1":
+            _eb = Bufferize(
+                graph=step_graph, input=exp_term, rank=1,
+                group_id=group_id_attn, passthrough=True,
+            )
+            _es = Streamify(
+                graph=step_graph, input=_eb, repeat_factor=[1], rank=1,
+                group_id=group_id_attn,
+            )
+            _mask_in = Flatten(
+                graph=step_graph, input=_es, min_rank=0, max_rank=1,
+                group_id=group_id_attn,
+            )
+        # Inherit from `exp_term` (input 0): it is the authoritative cascade
+        # stream, and everything downstream (rowsum -> l, pv -> O) already
+        # expects its stop-token structure.
+        # ABLATION (ELASTICY_MASK_NO_APPLY=1): construct the entire predicate
+        # -- index port, RepeatRef, Sub, MaskCol -- but do NOT multiply it into
+        # exp_term. The mask then terminates in a Printer, so the chain still
+        # runs and still backpressures the index port, but the cascade is
+        # numerically untouched. Separates "the chain's presence" from "the
+        # chain feeding the recurrence".
+        # ELASTICY_MASK_L_ONLY=1: do NOT apply here. Pad V rows are exactly
+        # zero, so a pad position contributes weight*0 = 0 to O -- the OUTPUT is
+        # already correct and never needed masking. Only the DENOMINATOR does.
+        # Applying at exp_term (pre-broadcast) therefore masks the pv path for
+        # no reason and couples it into the join. Deferring to the rowsum tap
+        # removes N16 from the pv/scan_o path entirely.
+        if os.environ.get("ELASTICY_MASK_L_ONLY") == "1":
+            _mask_for_l = mask
+            exp_term = _mask_in
+        elif os.environ.get("ELASTICY_MASK_NO_APPLY") == "1":
+            Printer(graph=step_graph, input=mask, group_id=group_id_attn)
+            exp_term = _mask_in
+        else:
+            exp_term = BinaryMap(
+                graph=step_graph, in1=_mask_in, in2=mask, fn=map_fn.Mul(),
+                write_back_mu=False, compute_bw=compute_bw["exp"],
+                group_id=group_id_attn, st_from_input=_st_apply,
+            )
+
     exp_term_bc = Broadcast(
         graph=step_graph, input=exp_term, num_consumers=2, group_id=group_id_attn
     )
@@ -979,6 +1743,23 @@ def _online_softmax_tail(
     # weight_transposed=True matches the single-shot path's operand pairing, and
     # is required once the state spans more than one hardware tile: the
     # downtiler can tile MatmulT but panics on a plain Matmul.
+    # st_from_input=0 declares `exp_term` (input 0) the canonical stream. This
+    # is REQUIRED, not cosmetic: `formatted_v_cache`'s stop-token numbering comes
+    # from its own AddressReader and has nothing to do with this cascade's
+    # per-step index -- the same reasoning the reference dfsim graph records for
+    # this exact node (prepack_df_sim_graph_examples.rs ~1975, "v's own st
+    # numbering ... has nothing to do with this cascade's canonical per-step
+    # index"). Every other glue zip in this file already sets it; `pv` was the
+    # sole omission.
+    #
+    # Without it the emitted BinaryMapConfig carries skip_stop_token_check:False
+    # and the MMU ENFORCES equality. The unmasked cascade survives only because
+    # exp_term and V happen to agree; inserting the ragged mask shifts exp_term's
+    # numbering by the extra Maps, they diverge, and the fabric halts with
+    #   ERROR: BinaryMap received inputs with different stop tokens
+    #   Input 1: <..., 3, 2>  Input 2: <..., 4, 1>
+    # at ~cycle 5,000 -- a hard $fatal with no DEADLOCK line, which is why this
+    # read as a "mask deadlock" for so long.
     pv = BinaryMap(
         graph=step_graph,
         in1=(exp_term_bc, 0),
@@ -987,21 +1768,115 @@ def _online_softmax_tail(
         write_back_mu=False,
         compute_bw=compute_bw["multv"],
         group_id=group_id_attn,
+        st_from_input=0,
     )
+    # L_ONLY: the mask lands HERE, on the denominator leg only.
+    _rowsum_in = (exp_term_bc, 1)
+    if ragged_mask and os.environ.get("ELASTICY_MASK_L_ONLY") == "1":
+        _rowsum_in = BinaryMap(
+            graph=step_graph, in1=(exp_term_bc, 1), in2=_mask_for_l,
+            fn=map_fn.Mul(), write_back_mu=False,
+            compute_bw=compute_bw["exp"], group_id=group_id_attn,
+            st_from_input=0,
+        )
     tile_rowsum = UnaryMap(
         graph=step_graph,
-        input=(exp_term_bc, 1),
+        input=_rowsum_in,
         fn=map_fn.RowWiseSum(),
         write_back_mu=False,
         compute_bw=compute_bw["tile_wise_rowsum"],
         group_id=group_id_attn,
     )
 
+    # ---- COUNTER SLACK (ELASTICY_MASK_CTR_SLACK=1) ----
+    # `ctr_bc` is a Broadcast, and Broadcast.bsv sets `accept_wire <=
+    # all_dequeued`: it will not accept a new input tile until EVERY active
+    # output port has dequeued the current one, with no per-consumer buffering.
+    # All three Scans hang off it, so the counter advances at the rate of the
+    # SLOWEST Scan and `scan_m` can never run ahead of the consumers of its own
+    # index-derived output. With the ragged mask on, that closes a cycle:
+    #
+    #   scan_m -> index -> mask -> exp_term -> pv/rowsum -> scan_l, scan_o
+    #      ^                                                      |
+    #      +--------------- ctr_bc all-dequeue barrier -----------+
+    #
+    # Measured: cutting the single `mask -> exp_term` edge
+    # (ELASTICY_MASK_NO_APPLY=1) takes the layer from a deadlock at ~11.4k to
+    # past 41k and still running, while an all-ones mask (MASK_CONST) and
+    # buffers on either leg all still die at ~10.8-11.8k. So the defect is this
+    # cycle, not MaskCol, not the index port, and not raw capacity.
+    #
+    # The slack has to go on the CONSUMER legs (scan_l / scan_o), not on
+    # scan_m's: scan_m is the blocked party, not the blocker. Giving l/o's
+    # counter legs depth lets ctr_bc retire a tile before they are ready, so
+    # scan_m can run ahead and drain the mask chain.
+    def _rescale_slack(tap, which=0):
+        """Slack on the rescale legs feeding scan_l / scan_o.
+
+        This is a LATENCY gap, not a rate gap: both sides carry one tile per
+        step, but the mask side is ~13 steps deeper than the m_next side. With
+        no slack here, scan_m cannot lead scan_l, so the mask chain can never
+        get ahead far enough to cover its own latency.
+
+        Applied to BOTH taps deliberately: `rescale_bc` is itself all-dequeue,
+        so a jammed scan_o leg (whose in2=pv is also downstream of the apply
+        Mul via exp_term_bc) would re-bind the barrier in exactly the same way.
+
+        Pair with HWSIM_MIN_STORAGE_LIMIT -- the RMU input gate
+        (ReconfigurableMemoryUnit.bsv ~229) admits tiles only while
+        `rank_count_r <= storage_limit` and has NO passthrough exemption, so a
+        default limit of 5 makes this buffer refuse tiles regardless of the
+        passthrough flag.
+        """
+        # "1" = both taps (6 nodes -- does NOT place: phase color_8_color_13
+        #        goes 48 -> 50 native and port assignment fails)
+        # "2" = bare, no wrapper (2 nodes -- does NOT build: the FRONTEND still
+        #        models Bufferize as rank-consuming even in passthrough mode, so
+        #        o_proj's ReshapePadStream gets a negative rank)
+        # "l" = scan_l's tap only (3 nodes) -- the middle option
+        _m = os.environ.get("ELASTICY_MASK_RESCALE_SLACK", "0")
+        if _m == "l" and which != 0:
+            return tap
+        if _m == "tl" and which != 0:      # transparent, scan_l tap only
+            return tap
+        if _m == "to" and which != 1:      # transparent, scan_o tap only
+            return tap
+        if _m in ("tl", "to"):
+            _m = "t"
+        if _m not in ("1", "2", "l", "t"):
+            return tap
+        if _m == "t":
+            # THE 2-NODE FORM: one transparent passthrough Bufferize per tap.
+            # No Streamify/Flatten, because transparent=True makes the frontend
+            # model it as the identity on the stream (see ops.py) -- which is
+            # what the hardware already does in passthrough mode.
+            return Bufferize(graph=step_graph, input=tap, rank=1,
+                             group_id=group_id_attn, passthrough=True,
+                             transparent=True)
+        _b = Bufferize(graph=step_graph, input=tap, rank=1,
+                       group_id=group_id_attn, passthrough=True)
+        if _m == "2":
+            return _b
+        _s = Streamify(graph=step_graph, input=_b, repeat_factor=[1], rank=1,
+                       group_id=group_id_attn)
+        return Flatten(graph=step_graph, input=_s, min_rank=0, max_rank=1,
+                       group_id=group_id_attn)
+
+    def _ctr_slack(tap):
+        if os.environ.get("ELASTICY_MASK_CTR_SLACK") != "1":
+            return tap
+        _b = Bufferize(graph=step_graph, input=tap, rank=1,
+                       group_id=group_id_attn, passthrough=True)
+        _s = Streamify(graph=step_graph, input=_b, repeat_factor=[1], rank=1,
+                       group_id=group_id_attn)
+        return Flatten(graph=step_graph, input=_s, min_rank=0, max_rank=1,
+                       group_id=group_id_attn)
+
     # ---- running denominator and running output ----
     scan_l = Scan(
         graph=step_graph,
-        in1=(rescale_bc, 0),
-        ctr=(ctr_bc, 1),
+        in1=_rescale_slack((rescale_bc, 0), which=0),
+        ctr=_ctr_slack((ctr_bc, 1)),
         output_stream_dtype=row_tile_dtype,
         fn1=map_fn.Mul(),
         init_fn=init_fn.Zero(shape=(rows, 1), dtype=Float32()),
@@ -1015,8 +1890,8 @@ def _online_softmax_tail(
     )
     scan_o = Scan(
         graph=step_graph,
-        in1=(rescale_bc, 1),
-        ctr=(ctr_bc, 2),
+        in1=_rescale_slack((rescale_bc, 1), which=1),
+        ctr=_ctr_slack((ctr_bc, 2)),
         output_stream_dtype=out_tile_dtype,
         fn1=map_fn.Mul(),
         init_fn=init_fn.Zero(shape=(rows, head_dim), dtype=Float32()),
@@ -1100,6 +1975,7 @@ def _online_softmax_tail(
         # The fixture's FD_SCANS=6 is the same experiment one level down
         # (reduce+re-expand, no zip) and it DRAINS there.
         _stage = _merge_stage()
+        print(f"[L3-DBG] merge stage={_stage} cf={chunk_factor}", flush=True)
 
         def _simple_tail():
             """Shape-correct, numerically-wrong tail: Div(Accum(o), Accum(l))."""
@@ -1194,16 +2070,40 @@ def _online_softmax_tail(
                 accum_rank=1, write_back_mu=False,
                 compute_bw=compute_bw["multv"], group_id=gid_finals,
             )
+            # ROUTE 3 in the SHIFT-FREE merge. This is the live C>1 path
+            # (the m_glob variant below is unreachable at default settings).
+            #
+            # Here the exponentials cancel exactly. Chunk c's denominator is
+            # normalised to m_c, so its pad pollution is n_invalid_c*exp(-m_c);
+            # the merge then weights it by exp(m_c):
+            #     sum_c n_invalid_c * exp(-m_c) * exp(m_c) = sum_c n_invalid_c
+            # So the total pollution in `_lg` is just the per-request TOTAL
+            # count of invalid slots -- a constant. No Exp, no multiply, no tap
+            # on any Broadcast, and no dependence on m at all.
+            _lg_denom = _lg
+            if _lmask_on() and n_invalid_metadata is not None:
+                _n_inv_ph = RepeatStatic(
+                    step_graph, n_invalid_metadata,
+                    repeat_factor=model_config.num_kv_heads, group_id=gid_finals,
+                )
+                _lg_denom = BinaryMap(
+                    graph=step_graph, in1=_lg, in2=_n_inv_ph,
+                    fn=map_fn.Sub(), write_back_mu=False,
+                    compute_bw=compute_bw["tile_wise_rowsum"],
+                    group_id=gid_finals, st_from_input=0,
+                )
             return BinaryMap(
-                graph=step_graph, in1=_og, in2=_lg, fn=map_fn.Div(),
+                graph=step_graph, in1=_og, in2=_lg_denom, fn=map_fn.Div(),
                 write_back_mu=True, compute_bw=compute_bw["softmax_div"],
                 group_id=gid_merge, st_from_input=_merge_st_from(),
             )
 
+        print("[L3-DBG] before stage<=0 check", flush=True)
         if _stage <= 0:
             ConsumerContext(graph=step_graph, input=m_final)
             return _simple_tail()
 
+        print("[L3-DBG] building m_final_bc", flush=True)
         m_final_bc = Broadcast(
             graph=step_graph, input=m_final, num_consumers=2, group_id=gid_finals
         )
@@ -1233,14 +2133,29 @@ def _online_softmax_tail(
             compute_bw=compute_bw["intra_tile_rowsum"],
             group_id=gid_finals,
         )
+        print("[L3-DBG] before stage==1 check", flush=True)
         if _stage == 1:
             ConsumerContext(graph=step_graph, input=m_glob)
             ConsumerContext(graph=step_graph, input=(m_final_bc, 1))
             return _simple_tail()
 
+        # ROUTE 3 at C>1 reuses `m_glob` -- the merge already computes it, so
+        # unlike C=1 this needs NO extra tap on `m_next_bc` (whose group is at
+        # the fabric's 4-port limit; a third tap there panics port_assignment).
+        # One Broadcast in the merge colour is all it costs.
+        _mg_for_rep = m_glob
+        _mg_for_l3 = None
+        print(f"[L3-DBG] merge path reached: lmask={_lmask_on()} C={chunk_factor}", flush=True)
+        if _lmask_on():
+            _mg_bc = Broadcast(
+                graph=step_graph, input=m_glob, num_consumers=2,
+                group_id=gid_finals,
+            )
+            _mg_for_rep, _mg_for_l3 = (_mg_bc, 0), (_mg_bc, 1)
+
         # Repeat m_glob C times to zip against the [.., C] finals streams.
         m_glob_rep = RepeatStatic(
-            step_graph, m_glob, repeat_factor=chunk_factor, group_id=gid_finals
+            step_graph, _mg_for_rep, repeat_factor=chunk_factor, group_id=gid_finals
         )
         # st_from_input on every merge zip mirrors the verified
         # flash_decoding_numeric_test choices: the finals streams
@@ -1319,6 +2234,41 @@ def _online_softmax_tail(
             compute_bw=compute_bw["tile_wise_rowsum"],
             group_id=gid_finals,
         )
+        # Under the shift-free merge every pad slot's weight is rescaled to
+        # m_glob, so the TOTAL pollution across all C chunks is exactly
+        # n_invalid * exp(-m_glob) -- one per-request value, the same metadata
+        # C=1 uses. Everything here is rank-2 (the Accums already reduced the
+        # chunk axis), so no Flatten/Promote dance is needed.
+        l_glob_denom = l_glob
+        print(f"[L3-DBG] correction gate: lmask={_lmask_on()} n_invalid={n_invalid_metadata is not None}", flush=True)
+        if _lmask_on() and n_invalid_metadata is not None:
+            _neg_mg = UnaryMap(
+                graph=step_graph, input=_mg_for_l3,
+                fn=map_fn.MulImmediate(-1.0), write_back_mu=False,
+                compute_bw=compute_bw["exp"], group_id=gid_finals,
+            )
+            _exp_neg_mg = UnaryMap(
+                graph=step_graph, input=_neg_mg, fn=map_fn.Exp(),
+                write_back_mu=False, compute_bw=compute_bw["exp"],
+                group_id=gid_finals,
+            )
+            _n_inv_ph = RepeatStatic(
+                step_graph, n_invalid_metadata,
+                repeat_factor=model_config.num_kv_heads, group_id=gid_finals,
+            )
+            _pad_glob = BinaryMap(
+                graph=step_graph, in1=_exp_neg_mg, in2=_n_inv_ph,
+                fn=map_fn.Mul(), write_back_mu=False,
+                compute_bw=compute_bw["exp"], group_id=gid_finals,
+                st_from_input=0,
+            )
+            l_glob_denom = BinaryMap(
+                graph=step_graph, in1=l_glob, in2=_pad_glob,
+                fn=map_fn.Sub(), write_back_mu=False,
+                compute_bw=compute_bw["exp"], group_id=gid_finals,
+                st_from_input=0,
+            )
+
         # [rows, head_dim] x [rows, 1]: same implicit column broadcast the
         # unchunked path's final O/l division already relies on.
         ow = BinaryMap(
@@ -1348,7 +2298,7 @@ def _online_softmax_tail(
         return BinaryMap(
             graph=step_graph,
             in1=o_glob,
-            in2=l_glob,
+            in2=l_glob_denom,
             fn=map_fn.Div(),
             write_back_mu=True,
             compute_bw=compute_bw["softmax_div"],
@@ -1356,15 +2306,101 @@ def _online_softmax_tail(
             st_from_input=_merge_st_from(),
         )
 
+    # ---- ROUTE 3: analytic ragged-padding correction on `l` -------------
+    # l_polluted = l_true + n_invalid * exp(-m_final)
+    #
+    # Pad rows are exactly zero in k_cache AND v_cache, so each pad position
+    # contributes weight*v = weight*0 = 0 to O (already correct) and exp(0-m)
+    # to l (wrong by a computable amount). `n_invalid` is known per request on
+    # the host. Everything here is EPILOGUE -- downstream of TakeLast, with no
+    # edge back into the scans -- which is the whole point: the per-step
+    # predicate route creates a reconvergent join at the exp_term multiply and
+    # wedges the fabric; this cannot, because nothing feeds back.
+    l_denominator = l_final
+    if _lmask_on() and chunk_factor == 1:
+        # exp(-m_final): the running max the pad weights were measured against.
+        # At C=1 the MERGE colour is entirely unused (the flash-decoding merge
+        # only exists at C>1), so the whole chain lands there for free.
+        # Keeping EVERY node of the chain on one colour matters: the fabric
+        # allows 4 ports per group, and a chain split across colours pays a
+        # crossing at each hop -- which is what tripped
+        # "in-degree/out-degree 5 exceeds usable_ports=4".
+        # EVERYTHING stays on the attention colour, including the metadata
+        # source. Port budget is per GROUP (4), and it is boundary CROSSINGS
+        # that are scarce, not nodes: `m_next_bc` already spends 3 of its
+        # group's 4 out-ports, so routing any part of this chain off-colour
+        # adds a 5th crossing and port_assignment panics. Keeping the whole
+        # chain in-colour adds ZERO crossings.
+        _g_l3 = group_id_attn
+        _m_final = TakeLast(
+            step_graph, _m_relay, keep_last=1, group_id=_g_l3
+        )
+        # Do the arithmetic at [DynB, num_kv_heads] and promote the RESULT.
+        # Dtype arms in step-perf constrain the order: Promote is F32-only
+        # (proto_driver ~2364), so the U64 metadata can never be promoted, but
+        # the (F32, U64, F32) BinaryMap arm lets the multiply consume it
+        # directly at the lower rank.
+        # The attention colour is already at the fabric's in-degree limit
+        # (NUM_PORTS=4); adding this chain there panics port_assignment with
+        # "group N in-degree 5 exceeds usable_ports=4". The mask metadata
+        # colour is the right home: this IS metadata arithmetic, and it is
+        # epilogue-rate, so the extra crossing is cheap.
+        _m_flat = Flatten(
+            graph=step_graph, input=_m_final, min_rank=0, max_rank=1,
+            group_id=_g_l3,
+        )
+        _neg_m = UnaryMap(
+            graph=step_graph, input=_m_flat, fn=map_fn.MulImmediate(-1.0),
+            write_back_mu=False, compute_bw=compute_bw["exp"],
+            group_id=_g_l3,
+        )
+        _exp_neg_m = UnaryMap(
+            graph=step_graph, input=_neg_m, fn=map_fn.Exp(),
+            write_back_mu=False, compute_bw=compute_bw["exp"],
+            group_id=_g_l3,
+        )
+        # n_invalid is [DynB]; lift to [DynB, num_kv_heads] exactly as
+        # ctr_per_head lifts the trip count.
+        _n_invalid_per_head = RepeatStatic(
+            step_graph, n_invalid_metadata,
+            repeat_factor=model_config.num_kv_heads,
+            group_id=_g_l3,
+        )
+        _pad_mass = BinaryMap(
+            graph=step_graph, in1=_exp_neg_m, in2=_n_invalid_per_head,
+            fn=map_fn.Mul(), write_back_mu=False,
+            compute_bw=compute_bw["exp"], group_id=_g_l3,
+            st_from_input=0,
+        )
+        # back up to l_final's [DynB, num_kv_heads, 1]
+        _pad_lifted = Promote(
+            graph=step_graph, input=_pad_mass, promote_rank=0,
+            group_id=_g_l3,
+        )
+        l_denominator = BinaryMap(
+            graph=step_graph, in1=l_final, in2=_pad_lifted,
+            fn=map_fn.Sub(), write_back_mu=False,
+            compute_bw=compute_bw["exp"], group_id=_g_l3,
+            st_from_input=0,
+        )
+
     # ---- normalize the final accumulator by the final denominator ----
     normalized = BinaryMap(
         graph=step_graph,
         in1=o_final,
-        in2=l_final,
+        in2=l_denominator,
         fn=map_fn.Div(),
         write_back_mu=True,
         compute_bw=compute_bw["softmax_div"],
         group_id=group_id_attn,
+        # `o_final` (input 0) is canonical. Only needed once the route-3
+        # correction is in the denominator path: `l_denominator` then arrives
+        # via TakeLast -> Flatten -> Exp -> Mul -> Promote -> Sub, whose stop
+        # numbering diverges from `o_final`'s (measured st=4 vs st=3), and this
+        # zip would otherwise take the unguarded arm and $fatal on the fabric.
+        # Left unset when l_denominator IS l_final, so the validated baseline
+        # config stays byte-identical.
+        **({"st_from_input": 0} if l_denominator is not l_final else {}),
     )
 
     # Drop the scanned axis, which `TakeLast` collapsed to extent 1 but kept:
@@ -1417,6 +2453,14 @@ def build_flashattn_graph_unpar(
     chunk_factor: int = 1,
     chunk_ctr_metadata: Union[StepOps, Tuple[StepOps, int], None] = None,
     group_id_merge: Union[int, None] = None,
+    # GH#3 [T5]: placement color for the ragged-mask metadata arithmetic.
+    # 0 falls back to the attention color, which it overflows by one PMU --
+    # see RAGGED_MASK_META in dynamic_combined_elasticy.py.
+    group_id_mask: int = 0,
+    # GH#3 [T5]: per-request count of valid KV positions (num_tokens + 1).
+    valid_tokens_metadata: Union[StepOps, Tuple[StepOps, int], None] = None,
+    mask_steps_metadata: Union[StepOps, Tuple[StepOps, int], None] = None,
+    n_invalid_metadata: Union[StepOps, Tuple[StepOps, int], None] = None,
 ) -> Tuple[Union[StepOps, Tuple[StepOps, int]], StepOps]:
     """
     Dimensions:
@@ -1913,6 +2957,103 @@ def build_flashattn_graph_unpar(
     # stable FlashAttention cascade instead. Both consume exactly `qkt` and
     # `formatted_v_cache` and return the same shape, so the two are
     # interchangeable from Stage 8's point of view and from the caller's.
+    # GH#3 [T5]: feed-forward per-KV-step POSITION TILES for the pre-scan
+    # ragged mask, built as an exact structural twin of the K-cache read:
+    # `CacheReadAddrGen -> RandomOffChipLoad`. contract_kv_cache fuses that
+    # pair into a KvCacheRead IO node -- the same fully-supported lowering the
+    # K/V reads use -- so no new node type reaches the downtiler or codegen.
+    # (A STANDALONE CacheReadAddrGen has no nodetype/codegen arm and panics.)
+    #
+    # The read address is `idx*row_offset + n` for step n = 0..DynN-1, so a
+    # table whose row `a` holds the [1, tileN] float row
+    #     (a mod row_offset)*tileN + [1..tileN]
+    # returns, at every step, the GLOBAL column positions of that KV tile --
+    # trace-independent, since the mod erases the per-request base. Walk
+    # order matches `qkt` by construction (same generator as the K reads).
+    # mock_bf16=False is load-bearing: positions reach thousands, and bf16's
+    # 8-bit mantissa would round them, corrupting the Leq at the boundary.
+    # PROBE (ELASTICY_DECOY_POS_READ=1): build the position-table read -- the
+    # THIRD KvCacheRead -- with the mask entirely OFF, and sink it into a
+    # Printer. The IO-dimension analogue of ELASTICY_QKT_DELAY.
+    #
+    # Everything else about the ragged mask is now eliminated as a cause:
+    # path length (QD3: +3 inert nodes in qkt->scan_m completes at 22,120),
+    # Broadcast fan-out and reconvergence (the PASSING control has both),
+    # the phase partition and color_13 (K8T0A fixed both, wedged anyway),
+    # the apply zip's token config (input_idx=[1,0] verified correct, and the
+    # st distributions on its two ports match 30/20/9/1 vs 30/20/8/1), and
+    # chain throughput (the chain runs 3-5x ahead of the ring).
+    #
+    # What is left is that `contract_kv_cache` fuses this pair into a third
+    # KvCacheRead: the mask-off control has 2 (K and V), every ragged arm has
+    # 3. If THIS alone wedges the layer, the mask is a bystander and the fix
+    # belongs in the cache/IO path, not in the graph.
+    _decoy_pos = os.environ.get("ELASTICY_DECOY_POS_READ") == "1"
+    # ELASTICY_MASK_PRESCAN_CTR=1 derives the per-step index from
+    # Tag_FlatMapCounter inside the tail, so the position table must not be
+    # BUILT at all -- not merely left unconsumed. A dangling
+    # CacheReadAddrGen -> RandomOffChipLoad still gets contracted into a
+    # KvCacheRead and still placed, so it would keep costing an IO tile and a
+    # read stream while computing nothing.
+    _ctr_index = os.environ.get("ELASTICY_MASK_PRESCAN_CTR", "0") == "1"
+    step_index_ff = None
+    if (
+        online_softmax
+        and not _ctr_index
+        and (_decoy_pos or (
+            os.environ.get("ELASTICY_RAGGED_MASK") == "1"
+            and os.environ.get("ELASTICY_MASK_PRESCAN", "1") == "1"
+        ))
+    ):
+        _pos_addr = CacheReadAddrGen(
+            graph=step_graph,
+            idx=idx_repeated,
+            seq_len=seq_len_repeated,
+            row_offset=cache_row_offset_tiled,
+            group_id=group_id_kcache,
+        )
+        _n_addr_tiles = k_cache_underlying.numel() // (
+            tile_N * model_config.head_dim
+        )
+        _step_base = (
+            (torch.arange(_n_addr_tiles) % cache_row_offset_tiled)
+            .to(torch.float32)
+            .reshape(-1, 1)
+            * tile_N
+        )
+        if os.environ.get("ELASTICY_MASK_PRESCAN_COL", "1") == "1":
+            # PRESCAN v2 (COL): one [1,1] SCALAR per step -- the step's base
+            # column n*tileN. The tail derives valid_cols = total_valid - base
+            # and lets MaskCol (whose downtiler fan-out adapter regenerates
+            # sub-tile cardinality in-context) expand it to the tile.
+            # U64, not F32: the sidecar count it is subtracted from is U64 and
+            # the parser rejects mixed-dtype Sub; MaskCol's count is UInt too.
+            _pos_table = _step_base.to(torch.uint64)
+            _pos_tile_col = 1
+        else:
+            # PRESCAN v1 (Leq): [1, tileN] global positions per step. KNOWN
+            # BAD on hardware -- the tiled operand's group structure never
+            # matches the downtiled cascade (see the tail's COL comment).
+            _pos_table = _step_base + torch.arange(
+                1, tile_N + 1, dtype=torch.float32
+            ).reshape(1, -1)
+            _pos_tile_col = tile_N
+        step_index_ff = RandomOffChipLoad(
+            graph=step_graph,
+            underlying=_pos_table,
+            raddr=_pos_addr,
+            tile_row=1,
+            tile_col=_pos_tile_col,
+            base_addr_byte=0,
+            par_dispatch=par_dispatch,
+            mock_bf16=False,
+            group_id=group_id_kcache,
+        )
+
+    if _decoy_pos and step_index_ff is not None:
+        ConsumerContext(graph=step_graph, input=step_index_ff)
+        step_index_ff = None   # keep it out of the mask tail entirely
+
     if online_softmax:
         return k_cache, _online_softmax_tail(
             step_graph=step_graph,
@@ -1925,6 +3066,12 @@ def build_flashattn_graph_unpar(
             chunk_factor=chunk_factor,
             chunk_ctr_metadata=chunk_ctr_metadata,
             group_id_merge=group_id_merge,
+            offset_metadata=offset_metadata,
+            group_id_mask=group_id_mask,
+            valid_tokens_metadata=valid_tokens_metadata,
+            mask_steps_metadata=mask_steps_metadata,
+            n_invalid_metadata=n_invalid_metadata,
+            step_index_ff=step_index_ff,
         )
 
     # ------------ Stage 9: Exp ------------

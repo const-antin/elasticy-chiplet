@@ -81,6 +81,21 @@ POST_ATTENTION_LAYERNORM = 11
 # boundary is cheap. Auto-split orders colors topologically, so the value
 # only needs to be unique.
 FLASH_DECODE_MERGE = 12
+# Ragged-padding mask (GH#3 [T5]) metadata arithmetic. Its own color for the
+# same reason FLASH_DECODE_MERGE has one: the attention color is AT the
+# fabric's capacity (adding the mask chain to it overflows by one PMU --
+# "phase 'color_8' needs 30 PMU tile(s) but only 29 available"), and
+# `total_valid = (seq_len-1)*tile_N + (offset+1)` is PER-REQUEST, not
+# per-step, so the phase boundary carries only batch x num_kv_heads tiles
+# and is cheap. The per-STEP half of the predicate stays in the attention
+# color, where it has to be to stay in lockstep with the KV stream.
+# Tunable while diagnosing the mask deadlock: the separate color turns
+# out to form a CYCLE with color 8 (attention feeds the per-request
+# count in, the num_kv_heads re-expansion feeds it back out), so the
+# color DAG contracts [8,13] into one bundle anyway -- and that changed
+# bundle identity is what pushes color 9 out of attention's phase.
+# ELASTICY_MASK_META_COLOR=8 collapses it back into the attention color.
+RAGGED_MASK_META = int(os.environ.get("ELASTICY_MASK_META_COLOR", "13"))
 
 
 def get_attention_memory_metric(
@@ -577,6 +592,47 @@ def run_dynamic_layer(
 
             offset = torch.tensor([x % tile_seq_len for x in num_token_list])
 
+            # GH#3 [T5]: per-request count of VALID KV positions. The graph's
+            # own convention is num_tokens+1 (seq_len_tiled is
+            # ceil((num_tokens+1)/tile_N) and `offset` is the 0-based column of
+            # the last real token), i.e. it counts the incoming token.
+            #
+            # Computed from `num_token_list` DIRECTLY, and deliberately not
+            # from `seq_len_tiled`: at C>1 that tensor has already been
+            # overwritten with its C-padded value a few lines above, so a
+            # derived count would overshoot and the mask would clamp to
+            # all-ones -- masking nothing, with no error anywhere.
+            valid_tokens = torch.tensor([x + 1 for x in num_token_list])
+
+            # Route 3 (ELASTICY_LMASK): count of padded-but-INVALID KV slots.
+            # `seq_len_tiled` HAS already been C-padded at this point, which is
+            # exactly right here (unlike for `valid_tokens`): the scans walk
+            # every padded tile, so the polluted denominator picked up one
+            # exp(-m) per walked-but-invalid slot. This therefore covers BOTH
+            # the intra-tile ragged tail AND whole pad tiles in one number.
+            n_invalid = seq_len_tiled * tile_seq_len - valid_tokens
+            # CONTROL (ELASTICY_LMASK_ZERO=1): force n_invalid=0. The
+            # correction must then be an exact no-op, so any difference from
+            # the baseline is PLUMBING (misalignment / wrong pairing), not
+            # arithmetic. Distinguishes the two without reading a single value.
+            if os.environ.get("ELASTICY_LMASK_ZERO") == "1":
+                n_invalid = torch.zeros_like(n_invalid)
+            # ELASTICY_LMASK_CONST=k forces a uniform n_invalid, so the
+            # correction's SIGN is testable independently of the real counts.
+            # ELASTICY_LMASK_ONEHOT=i puts the whole correction on request i
+            # alone. ALIGNMENT test: only request i's outputs may change. The
+            # zero-control canNOT detect misalignment (0 subtracted from the
+            # wrong place is still 0), which is why this exists separately.
+            if os.environ.get("ELASTICY_LMASK_ONEHOT"):
+                _i = int(os.environ["ELASTICY_LMASK_ONEHOT"])
+                n_invalid = torch.zeros_like(n_invalid)
+                n_invalid[_i] = 16
+            if os.environ.get("ELASTICY_LMASK_CONST"):
+                n_invalid = torch.full_like(
+                    n_invalid, int(os.environ["ELASTICY_LMASK_CONST"])
+                )
+            assert (n_invalid >= 0).all(), f"negative n_invalid: {n_invalid}"
+
             # ====== Initialize KV cache ======
             # k_cache: [batch, maxN, num_kv_heads, head_dim]
             # v_cache: [batch, maxN, num_kv_heads, head_dim]
@@ -695,6 +751,22 @@ def run_dynamic_layer(
                 idx=torch.arange(actual_batch_size, dtype=torch.int64).to(torch.uint64),
                 seq_len=seq_len_tiled.to(torch.uint64),
                 offset=offset.to(torch.uint64),
+                # Only supplied when the mask is on: an unconsumed MetadataGen
+                # is dead weight the packer still has to place.
+                valid_tokens=(
+                    valid_tokens.to(torch.uint64)
+                    if os.environ.get("ELASTICY_RAGGED_MASK") == "1"
+                    else None
+                ),
+                n_invalid=(
+                    # uint64: step-perf's MetadataGen reads u64 only
+                    # (memory/metadata_gen.rs:29 -- a float .npy panics with
+                    # "cannot read type u64"). The F32*U64 multiply downstream
+                    # IS supported: proto_driver has an (F32, U64, F32) arm.
+                    n_invalid.to(torch.uint64)
+                    if os.environ.get("ELASTICY_LMASK") == "1"
+                    else None
+                ),
                 metadata_fifo_depth=sim_config["metadata_fifo_depth"],
                 cache_write_back_fifo_depth=sim_config["cache_write_back_fifo_depth"],
                 cache_row_offset_tiled=cache_row_offset_tiled,
@@ -707,6 +779,7 @@ def run_dynamic_layer(
                 group_id_kcache=BUILD_STATIC_KCACHE,
                 group_id_vcache=BUILD_STATIC_VCACHE,
                 group_id_attn=BUILD_STATIC_ATTN,
+                group_id_mask=RAGGED_MASK_META,
                 online_softmax=online_softmax,
                 chunk_factor=flash_decode_chunks,
                 chunk_ctr=(

@@ -447,8 +447,12 @@ def serialize(
             # passthrough serialize byte-identically to before.
             if getattr(op, "passthrough", False):
                 bufferize_pb.passthrough = True
+            # transparent=True keeps the stream dtype as the element type
+            # itself (no Buffer wrapper), so there is no `.buff_dtype` to read.
+            _bd = op.stream.stream_dtype
+            _bd = getattr(_bd, "buff_dtype", _bd)
             bufferize_pb.dtype.CopyFrom(
-                to_pb_datatype(op.stream.stream_dtype.buff_dtype)
+                to_pb_datatype(_bd)
             )
 
             operator.bufferize.CopyFrom(bufferize_pb)
