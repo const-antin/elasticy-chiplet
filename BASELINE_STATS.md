@@ -5,6 +5,46 @@ across three sequence-length scales. This file was cleaned up on 2026-08-30:
 superseded headline numbers and the per-config cycle-count history were removed,
 the measurement sections that set the denominators were kept.
 
+> ## THE MEASURED GRAPH CARRIES 8 NO-OP NODES (added 2026-08-31)
+>
+> Every number in this file was measured on a graph containing the **inert mask
+> chain** — `Broadcast(qkt, 2)` -> 4 element-wise maps -> a reconvergent
+> `BinaryMap`, built by the `else` branch of `_online_softmax_tail`. Its
+> predicate is all-ones, so it computes **nothing**. "Mask off" is NOT
+> chain-free.
+>
+> It is not removable, and the reason is not what the code comment says. It is
+> **ballast for the phase packer**: `plan_phases` is a greedy sliding window,
+> and those nodes are what make `color_8` (attention) + `color_9` (o_proj)
+> pack into ONE phase. Without them `color_9` is stranded behind a
+> release-on-end-token barrier that cannot drain
+> (`packed_packing.rs:966` — "the consumer phase never starts, so no buffer
+> size helps").
+>
+> Measured 2026-08-31, same fabric, same workload (uniform-91, C=1):
+>
+> | arm | inert chain | phase | result |
+> |---|---|---|---|
+> | `RCTRL`   | present (default)                | `color_8_color_9` | **completes 25,284** |
+> | `NOMASK0` | deleted (`ELASTICY_NO_MASK=1`)   | `color_8`         | **DEADLOCK 13,374** |
+> | `QD3`     | deleted, **+3 `AddImmediate(0.0)`** | `color_8_color_9` | **completes 22,120** |
+>
+> Deleting the chain breaks the layer; putting back three nodes that compute
+> literally nothing fixes it. So the chain has no semantic role at all.
+>
+> **What this means for the numbers below:** latency, energy and utilization
+> figures include ~8 element-wise nodes of dead weight that exist only to
+> influence placement. `QD3` gives a rough sense of the tax — 22,120 cycles
+> with 3 ballast nodes vs 25,284 with the 8-node chain, i.e. the reported
+> baseline is roughly **13% slower than the same computation needs to be**.
+> Treat the cycle counts as an upper bound on the real cost, and do not
+> present them as the cost of the attention math alone.
+>
+> It also means the layer is on a knife edge: ANY change to node count in the
+> attention colour can flip the phase packing. That is the mechanism behind
+> most of the "unrelated change caused a deadlock" episodes in the mask
+> handoffs.
+
 > ## VERIFICATION STATUS — read before quoting any number here
 >
 > **Every cycle count, utilization figure and reads/tile number in this file is

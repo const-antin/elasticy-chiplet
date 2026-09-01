@@ -68,6 +68,11 @@ for spec in "$@"; do
   [ -f "$PC" ] || { echo "[$lbl] FATAL: no PackedConfigs.bsv"; continue; }
   grep -qE "^Phase '" "$SP/sp_${lbl}_cdxp.log" || { echo "[$lbl] FATAL: no phase plan (PnR incomplete)"; continue; }
   cp "$PC" "$SP/sp_${lbl}_PackedConfigs.bsv"   # sids are reassigned per PnR run
+  # channel map + packing are per-PnR too; stash them or later compiles clobber
+  # the only artifacts that let a flit log be decoded (autopsy needs a matched set)
+  cp "$OUT/hwsim/graph/bluesim_channel_map.json" "$SP/sp_${lbl}_channel_map.json" 2>/dev/null || true
+  cp "$OUT/hwsim/graph_packing.txt" "$SP/sp_${lbl}_graph_packing.txt" 2>/dev/null || true
+  cp "$OUT/hwsim/graph_packing.dot" "$SP/sp_${lbl}_graph_packing.dot" 2>/dev/null || true
   # sidecars into elasticy/ so the encoder sees them, then encode
   cp "$OUT"/step/*.hex "$R"/elasticy/ 2>/dev/null || true
   # TOPFILE must be the GENERATED config ($OUT/hwsim/graph/PackedConfigs.bsv),
@@ -100,5 +105,13 @@ for lbl in "${LABELS[@]}"; do
   end=$(grep -aoE 'Test complete at cycle [0-9]+|DEADLOCK DETECTED at cycle [0-9]+' "$L" | tail -1)
   printf '  %-16s %-46s ERR=%-3s prog=%s\n' "$lbl" "${end:-NO TERMINATOR}" \
     "$(grep -acE '\bERROR\b' "$L")" "$(md5 -q "$STAGE/$lbl/instructions.hex" 2>/dev/null | cut -c1-8)"
+  # A hard $fatal (e.g. "BinaryMap received inputs with different stop tokens")
+  # halts Bluesim with NO terminator line and exit 0, so it reads as a deadlock
+  # whose cycle count happens to be low. That misdiagnosis cost hours once --
+  # always surface the first ERROR when the run produced no terminator.
+  if [ -z "$end" ]; then
+    first_err=$(grep -aE '\bERROR\b' "$L" 2>/dev/null | head -1)
+    [ -n "$first_err" ] && printf '    ^ halted on: %s\n' "${first_err:0:120}"
+  fi
 done
 echo SWEEP_PAR_DONE

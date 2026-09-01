@@ -266,6 +266,46 @@ def _resolve_pb(out_dir: Path) -> Path | None:
     return pb_path
 
 
+def report_dfsim_errors(out_dir: Path) -> int:
+    """Surface dfsim's `dir":"error"` records, which otherwise only land in the trace.
+
+    dfsim already detects the class of defect that costs the most time here:
+    a BinaryMap whose two operands carry different stop tokens. On the fabric
+    that is a hard $fatal with NO terminator line, so it reads as a deadlock at
+    a low cycle count and invites hours of capacity/buffering experiments. dfsim
+    reports it in seconds -- but as a non-fatal record in dfsim_trace.jsonl that
+    nobody greps. Print it loudly instead.
+    """
+    trace_file = hwsim_dir(out_dir) / "dfsim_trace.jsonl"
+    if not trace_file.exists():
+        return 0
+    counts: dict = {}
+    with trace_file.open() as fh:
+        for ln in fh:
+            if '"dir":"error"' not in ln and '"dir": "error"' not in ln:
+                continue
+            try:
+                rec = json.loads(ln)
+            except Exception:
+                continue
+            if rec.get("dir") != "error":
+                continue
+            key = (rec.get("code", "?"), rec.get("graph_node_id"), rec.get("detail", ""))
+            counts[key] = counts.get(key, 0) + 1
+    if not counts:
+        return 0
+    print(f"  [dfsim] {len(counts)} DATAFLOW ERROR(S) -- these become fabric $fatals:",
+          file=sys.stderr)
+    for (code, node, detail), n in sorted(counts.items(), key=lambda kv: -kv[1]):
+        print(f"    {code}  node={node}  {detail}  (x{n})", file=sys.stderr)
+    if any(k[0] == "binary_map_tile_meta_mismatch" for k in counts):
+        print("    -> a BinaryMap zips streams with unrelated stop-token numbering.",
+              file=sys.stderr)
+        print("       Set st_from_input on that node to declare which side is canonical.",
+              file=sys.stderr)
+    return len(counts)
+
+
 def refresh_dfsim_viz(out_dir: Path) -> bool:
     """Build hwsim/dfsim_viz.html from existing dfsim_graph.json + dfsim_trace.jsonl."""
     hwsim_out = hwsim_dir(out_dir)
@@ -369,6 +409,9 @@ def stage_dfsim(
         for f in (trace_file, graph_file):
             if f.exists():
                 print(f"  [dfsim] wrote {f}")
+        # Loud BEFORE the viz noise: a dataflow error here predicts a fabric
+        # $fatal that presents as a low-cycle "deadlock" with no terminator.
+        report_dfsim_errors(out_dir)
         refresh_dfsim_viz(out_dir)
 
     return rc == 0
