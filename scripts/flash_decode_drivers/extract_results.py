@@ -30,11 +30,23 @@ def tail(p, n):
         return f.read().decode('utf8', 'ignore'), s
 
 def labels():
+    """Base cells PLUS any retry variants actually present on disk.
+
+    Retries are named <cell>_r<seed>. They were being missed entirely: this
+    list was hardcoded to base cells, so a completing retry never reached
+    results.json and _best() had nothing to promote -- the table kept showing
+    the original deadlock.
+    """
+    import glob
     out = []
     for s in (1, 2, 4):
         for c in (1, 2, 4, 8, 16):
             out += [f"pr_s{s}c{c}", f"nb_s{s}c{c}"]
         out.append(f"pr_naive{s}")
+    for p in glob.glob(f"{SP}/sp_*_r*_bsim.log"):
+        lbl = os.path.basename(p)[3:-len("_bsim.log")]
+        if lbl not in out:
+            out.append(lbl)
     return out
 
 db = json.load(open(DB)) if os.path.exists(DB) else {}
