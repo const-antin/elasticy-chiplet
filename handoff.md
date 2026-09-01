@@ -98,6 +98,28 @@ Both branches share ONE fabric, so their numbers are directly comparable.
 | `flash_decode` | working decode layer + all sweep results + tooling |
 | `buggy_mask` | branches off `flash_decode`; adds the mask investigation record |
 
+**The two branches differ only in DOCUMENTATION, not code.** `buggy_mask` adds
+five markdown files (MASK_HANDOFF{,_2,_3}.md, MASK_GRAPH.md, BRANCH_PLAN.md)
+and nothing else -- `git diff flash_decode buggy_mask` is 1,098 lines, all
+prose.
+
+The mask CODE lives in `step_tl`, which both branches pin to the same commit,
+so `flash_decode` carries it too. That is deliberate:
+
+  * every mask knob defaults OFF, so with no `ELASTICY_*` variables set the
+    frontend builds exactly the working layer -- the mask paths are unreachable;
+  * the sweep numbers on `flash_decode` were produced by a tree that CONTAINED
+    that code (inert). Stripping it would give `flash_decode` a frontend that
+    never generated its own numbers, which is the precise failure mode that
+    wasted a day of this project (results attributed to source that did not
+    produce them).
+
+So: read `flash_decode` as "the state that produced the numbers", and
+`buggy_mask` as "the same state, plus the write-up of what was tried on the
+mask and why it does not work". If you want the mask code gone entirely,
+delete the `_prescan` branch of `_online_softmax_tail` -- but re-run the sweep
+afterwards, do not carry these numbers across.
+
 Submodule pins (identical on both):
 
     elasticy  76c291d   fabric: BinaryMap strict t_st, Select sid traces,
