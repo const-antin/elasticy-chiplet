@@ -65,17 +65,27 @@ module mkBinaryMap#(
             if (data1 matches tagged Tag_Tile .tile1 &&& data2 matches tagged Tag_Tile .tile2) begin
                 let out = compute_binary(tile1, tile2, opc);
                 let out_st = tokens_from_input_1 ? st2 : st1;
-                // `st` comes from the designated operand, but `t_st` takes
-                // the MAX of both whenever an explicit choice was made. A
-                // Scan fold designates input 1 because the loop-carried
-                // state's PHYSICAL tokens are meaningless -- but its LOGICAL
-                // token carries the level the loop itself added (see
-                // Select.bsv), and that level has to survive to reach
-                // TakeLast. Max keeps the streamed operand's own logical
-                // levels and adds the loop's on top.
-                let explicit_choice = tokens_from_input_1 || skip_stop_token_check;
+                // `st` comes from the designated operand. `t_st` takes the
+                // MAX of both ONLY when input 1 is designated: a Scan fold
+                // designates input 1 because the loop-carried state's
+                // PHYSICAL tokens are meaningless -- but its LOGICAL token
+                // carries the level the loop itself added (see Select.bsv),
+                // and that level has to survive to reach TakeLast. Max keeps
+                // the streamed operand's own logical levels and adds the
+                // loop's on top.
+                //
+                // skip_stop_token_check alone does NOT take the max: that
+                // mode is "pair a foreign-structured side stream into this
+                // one" (the ragged-mask apply zips), and the side stream's
+                // own group closures must NOT leak into the output. Measured
+                // failure when it did: the mask stream's cache-walk request
+                // close (st=4, t_st=2) arrived mid-invocation and max()
+                // stamped t_st=2 onto scores whose own stream never exceeds
+                // t_st=1 there; scan_m treated it as a level-2 logical close
+                // and the scan ring wedged at ~4 of 256 invocations --
+                // uniformly, in every mask variant, while mask-off completed.
                 let t_st_max = (t_st1 > t_st2) ? t_st1 : t_st2;
-                let out_t_st = explicit_choice ? t_st_max : t_st1;
+                let out_t_st = tokens_from_input_1 ? t_st_max : t_st1;
                 output_message <= tagged Valid ChannelMessage {
                     body: tagged Tag_Data tuple3(tagged Tag_Tile out, out_st, out_t_st),
                     id: input_messages[0].id

@@ -9,6 +9,12 @@ import StmtFSM::*;
 // Debug flag(s) for this file, declared locally so flipping one rebuilds
 // only this module and its importers. See CHECKLIST [T12].
 `define DEBUG_SELECT 1
+// GH#3 [T5] diagnosis: the masked layer wedges with ZERO SELECT_TRACE lines
+// near the deadlock, which means `compute`'s guard is false rather than
+// `compute` firing and starving. The heartbeat reads ONLY registers, so it
+// still fires in exactly that case -- it was added for the hd32 deadlock with
+// the same signature. Enabled while diagnosing; turn off before landing.
+`define SELECT_HEARTBEAT 1
 `define DEBUG_SELECT_DISPLAY(args) (`DEBUG_SELECT != 0 ? $display args : noAction)
 
 typedef enum {
@@ -23,6 +29,12 @@ interface Select_IFC;
     interface RecvCommit#(ChannelMessageBits) recv_ctr_max;
     interface RecvCommit#(ChannelMessageBits) recv_feedback;
     interface SendCommit#(Maybe#(ChannelMessageBits)) send;
+    // GH#3 [T5]: OPTIONAL per-step index port. Present in the interface
+    // unconditionally (every meta unit instantiates one mkSelect, so the
+    // wires exist regardless) but only ROUTED when the config supplies
+    // `index_output_idx`; when it doesn't, nothing is ever staged here and
+    // the port is invisible to the schedule.
+    interface SendCommit#(Maybe#(ChannelMessageBits)) send_index;
     method Bool all_outputs_end_token_dequeued();
 endinterface
 
@@ -213,10 +225,36 @@ module mkSelect#(
     Reg#(Bit#(32)) rg_hb_cyc <- mkReg(0);
 `endif
     Reg#(Maybe#(GlobalPortID)) my_id <- mkReg(tagged Invalid);
+    // Diagnostics only: SELECT_TRACE lines carried no unit identity, so a
+    // wedged Select could be observed but not NAMED. Mirrors my_id.Valid.sid.id
+    // as a plain field so every trace line can print it unconditionally
+    // (my_id is a Maybe, awkward to print inline in every rule).
+    Reg#(UInt#(16)) rg_dbg_sid <- mkReg(16'hFFFF);
     Reg#(UInt#(TLog#(NUM_PORTS))) output_idx <- mkReg(0);
 
     Wire#(Maybe#(ChannelMessage)) output_message <- mkDWire(tagged Invalid);
     Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, True);
+
+    // ---- GH#3 [T5]: the optional index port ----
+    // Enabled purely by config; False leaves every wire below inert.
+    Reg#(Bool) rg_index_enabled <- mkReg(False);
+    Wire#(Maybe#(ChannelMessage)) index_message <- mkDWire(tagged Invalid);
+    Reg#(Bool) rg_index_end_acked[2] <- mkCReg(2, True);
+
+    // A step's two emissions must retire TOGETHER. The meta unit enqueues to
+    // each output FIFO independently (`enqueue_outputs`), so one port can
+    // accept while the other is full -- and `compute` re-stages the identical
+    // output every cycle until its state commits, which would re-present an
+    // already-taken tile and emit it twice. These sticky flags record "this
+    // port has taken the current emission"; `dataout` then hides it, and the
+    // shared state commits only once both are in. This is exactly
+    // `Broadcast.bsv`'s `dequeued[]`/`all_dequeued` pattern -- see its
+    // `accept` rule -- which is the in-repo precedent for a multi-output
+    // operator with independent per-port backpressure.
+    Reg#(Bool) rg_taken_data <- mkReg(False);
+    Reg#(Bool) rg_taken_index <- mkReg(False);
+    PulseWire pw_ack_data <- mkPulseWire;
+    PulseWire pw_ack_index <- mkPulseWire;
 
     // Staged by `compute` when it wants to consume trigger/ctr_max/feedback
     // for a step that ALSO produces real output -- committed to an actual
@@ -259,14 +297,23 @@ module mkSelect#(
     // call to hang a port-1 commit off of. The discarded tile belonged to
     // context `fb_ctx` (the feedback owner), which also advances here --
     // discards consume feedback but never emit, so `out_ctx` stays put.
-    // bsc reports this as conflicting with send_ack (both touch phase/fb_ctx on
-    // port 1) and gives send_ack priority, which would drop the discard_committed
-    // pulse. It is unreachable only because `compute` discards XOR emits -- the
-    // AwaitingDiscard branch never writes output_message -- and output_message is
-    // a wire, so an ack can only land on a cycle that emitted. If compute is ever
-    // changed to discard and emit in the same cycle, this becomes a live bug.
+    // bsc reports this as conflicting on phase/fb_ctx port 1 with whichever
+    // rule commits an emission, and drops the loser's write.
+    //
+    // The DIRECTION FLIPPED with GH#3. Before the index port the commit lived
+    // in `send_ack` and bsc preferred it over this rule (dropping the
+    // `discard_committed` pulse); now the commit is its own `commit_emission`
+    // rule and bsc prefers THIS one instead. Verified from the G0010 the
+    // build actually emits -- do not re-derive it from the old comment.
+    //
+    // Either direction is unreachable for the same reason: `compute`
+    // discards XOR emits -- the AwaitingDiscard branch never writes
+    // output_message, and output_message is a wire, so a commit can only
+    // land on a cycle that emitted. If compute is ever changed to discard
+    // and emit in the same cycle this becomes a live bug, in whichever
+    // direction bsc happens to pick.
     rule commit_discard if (discard_committed);
-        `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d] commit_discard: discard completed for ctx=%0d, phase -> ReadyForTrigger", $time, fb_ctx[1]));
+        `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d sid=%0d] commit_discard: discard completed for ctx=%0d, phase -> ReadyForTrigger", $time, rg_dbg_sid, fb_ctx[1]));
         // Port-1 reads here (not port 0): a CReg's port-0 read can't pair
         // with a port-1 write inside one rule, and port 1 sees the same
         // value anyway (no port-0 write can intervene mid-cycle).
@@ -278,7 +325,7 @@ module mkSelect#(
     rule consume_trigger_end if (!reconfiguring &&& configured == CONFIGURED
                                  &&& !rg_trigger_ended
                                  &&& trigger_message.body matches tagged Tag_EndToken);
-        `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d] trigger stream ended", $time));
+        `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d sid=%0d] trigger stream ended", $time, rg_dbg_sid));
         may_dequeue_trigger_end <= True;
         rg_trigger_ended <= True;
     endrule
@@ -334,19 +381,27 @@ module mkSelect#(
     rule emit_end_token if (!reconfiguring &&& configured == CONFIGURED
                             &&& rg_trigger_ended
                             &&& all_contexts_drained()
-                            &&& rg_outputs_end_token_acked[0] == False);
-        output_message <= tagged Valid ChannelMessage {
-            body: tagged Tag_EndToken,
-            id: (isValid(my_id) ? my_id.Valid
-                                : GlobalPortID{sid: StreamID{id: 0, compute_type: ComputeType_MU}, pid: 0})
-        };
+                            &&& (rg_outputs_end_token_acked[0] == False
+                                 || (rg_index_enabled && rg_index_end_acked[0] == False)));
+        let end_id = (isValid(my_id) ? my_id.Valid
+                                     : GlobalPortID{sid: StreamID{id: 0, compute_type: ComputeType_MU}, pid: 0});
+        // Each port is staged only until ITS OWN end token is acked; one
+        // port draining first must not re-present an End the other already
+        // took. DAM-side and hardware-side both need the index port's End,
+        // or whatever consumes the mask never learns the stream closed.
+        if (rg_outputs_end_token_acked[0] == False) begin
+            output_message <= tagged Valid ChannelMessage { body: tagged Tag_EndToken, id: end_id };
+        end
+        if (rg_index_enabled && rg_index_end_acked[0] == False) begin
+            index_message <= tagged Valid ChannelMessage { body: tagged Tag_EndToken, id: end_id };
+        end
     endrule
 
     // Debug-only: fires on EVERY set_new_config call (even ones that keep
     // the same config), independent of the compute rule's own guard --
     // lets a real fabric run reveal a reconfiguration nobody expected.
     rule monitor_reconfig if (reconfiguring);
-        `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d] set_new_config called: configured_was=", $time, fshow(configured), " cur_idx_was=%0d phase_was=", rg_step[0], fshow(phase[0][out_ctx[0]]), " trigger_ended_was=%b", rg_trigger_ended));
+        `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d sid=%0d] set_new_config called: configured_was=", $time, rg_dbg_sid, fshow(configured), " cur_idx_was=%0d phase_was=", rg_step[0], fshow(phase[0][out_ctx[0]]), " trigger_ended_was=%b", rg_trigger_ended));
     endrule
 
     // Debug-only: change-detected (not per-cycle) so a "hold and retry"
@@ -368,7 +423,7 @@ module mkSelect#(
         let outc = out_ctx[0];
         UInt#(16) i = rg_step[0];
         if (i != rg_last_logged_i || phase[0][outc] != rg_last_logged_phase) begin
-            `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d] compute fired: out_ctx=%0d fb_ctx=%0d i=%0d phase=", $time, outc, fbc, i, fshow(phase[0][outc])));
+            `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d sid=%0d] compute fired: out_ctx=%0d fb_ctx=%0d i=%0d phase=", $time, rg_dbg_sid, outc, fbc, i, fshow(phase[0][outc])));
             rg_last_logged_i <= i;
             rg_last_logged_phase <= phase[0][outc];
         end
@@ -377,7 +432,7 @@ module mkSelect#(
             GlobalPortID{sid: StreamID{id: 0, compute_type: ComputeType_MU}, pid: 0};
 
         if (phase[0][fbc] == AwaitingDiscard) begin
-            `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d] AwaitingDiscard (ctx=%0d)", $time, fbc));
+            `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d sid=%0d] AwaitingDiscard (ctx=%0d)", $time, rg_dbg_sid, fbc));
             // Discard exactly one stale feedback tile (the extra fold from
             // the invocation context `fbc` just finished -- by the schedule
             // its own fold is at the feedback head exactly now) before
@@ -387,11 +442,11 @@ module mkSelect#(
             // is merely delayed a cycle (same as the single-context
             // behaviour, where AwaitingDiscard blocked step 0 too).
             if (feedback_message.body matches tagged Tag_Data .*) begin
-                `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d] AwaitingDiscard: feedback present, discarding", $time));
+                `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d sid=%0d] AwaitingDiscard: feedback present, discarding", $time, rg_dbg_sid));
                 may_dequeue_feedback_discard <= True;
                 discard_committed.send();
             end else begin
-                `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d] AwaitingDiscard: feedback NOT present this cycle", $time));
+                `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d sid=%0d] AwaitingDiscard: feedback NOT present this cycle", $time, rg_dbg_sid));
             end
         end else if (i == 0) begin
             // Step 0 of context `outc`: consume the trigger AND `ctr_max`
@@ -431,10 +486,20 @@ module mkSelect#(
                         body: tagged Tag_Data tuple3(tagged Tag_Tile scalar_to_tile(init_data), init_st, step0_t_st),
                         id: gen_id
                     };
+                    // GH#3: step 0 of context `outc` is global index
+                    // `0*num_contexts + outc`. Tags mirror the data tile so a
+                    // downstream zip stays aligned by construction.
+                    if (rg_index_enabled) begin
+                        UInt#(16) idx_val = zeroExtend(outc);
+                        index_message <= tagged Valid ChannelMessage {
+                            body: tagged Tag_Data tuple3(tagged Tag_Tile resize(pack(idx_val)), init_st, step0_t_st),
+                            id: gen_id
+                        };
+                    end
                     next_idx <= is_last_step ? 0 : (i + 1);
                     next_max_idx <= mx;
                     next_phase <= is_last_step ? AwaitingDiscard : ReadyForTrigger;
-                    `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d] step0 fired: ctx=%0d mx=%0d is_last=%b -> next_phase=", $time, outc, mx, is_last_step, fshow(is_last_step ? AwaitingDiscard : ReadyForTrigger)));
+                    `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d sid=%0d] step0 fired: ctx=%0d mx=%0d is_last=%b -> next_phase=", $time, rg_dbg_sid, outc, mx, is_last_step, fshow(is_last_step ? AwaitingDiscard : ReadyForTrigger)));
                 end
             end
         end else if (fbc == outc) begin
@@ -472,6 +537,18 @@ module mkSelect#(
                     body: tagged Tag_Data tuple3(inner_data, fb_st, out_t_st),
                     id: feedback_message.id
                 };
+                // GH#3: context `outc` at step `i` is global index
+                // `i*num_contexts + outc`. Under strided dealing the output
+                // POSITION is the global index along the scanned axis, which
+                // is why this needs no new state -- `rg_step` and `out_ctx`
+                // already exist for the round-robin schedule.
+                if (rg_index_enabled) begin
+                    UInt#(16) idx_val = i * zeroExtend(num_contexts) + zeroExtend(outc);
+                    index_message <= tagged Valid ChannelMessage {
+                        body: tagged Tag_Data tuple3(tagged Tag_Tile resize(pack(idx_val)), fb_st, out_t_st),
+                        id: feedback_message.id
+                    };
+                end
                 next_idx <= is_last_step ? 0 : (i + 1);
                 // next_max_idx defaults to 0 (mkDWire); explicitly hold it
                 // steady here since ack() commits it every cycle regardless
@@ -479,9 +556,9 @@ module mkSelect#(
                 // only step 0 (above) ever captures a new value.
                 next_max_idx <= mx;
                 next_phase <= is_last_step ? AwaitingDiscard : ReadyForTrigger;
-                `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d] step i=%0d fired: ctx=%0d mx=%0d is_last=%b -> next_phase=", $time, i, outc, mx, is_last_step, fshow(is_last_step ? AwaitingDiscard : ReadyForTrigger)));
+                `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d sid=%0d] step i=%0d fired: ctx=%0d mx=%0d is_last=%b -> next_phase=", $time, rg_dbg_sid, i, outc, mx, is_last_step, fshow(is_last_step ? AwaitingDiscard : ReadyForTrigger)));
             end else begin
-                `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d] step i=%0d (ctx=%0d): feedback NOT present this cycle", $time, i, outc));
+                `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d sid=%0d] step i=%0d (ctx=%0d): feedback NOT present this cycle", $time, rg_dbg_sid, i, outc));
             end
         end
     endrule
@@ -495,13 +572,79 @@ module mkSelect#(
     rule select_heartbeat;
         rg_hb_cyc <= rg_hb_cyc + 1;
         if (rg_hb_cyc[11:0] == 0) begin
-            `DEBUG_SELECT_DISPLAY(("[SELECT_HB t=%0d] configured=%0d nctx=%0d step=%0d mx=%0d out_ctx=%0d fb_ctx=%0d ph0=%0d ph1=%0d trig_ended=%0d",
-                                   $time, pack(configured), num_contexts, rg_step[0], rg_mx[0],
+            // REGISTERS ONLY -- never the trigger/ctr_max/feedback wires. An
+            // mkWire read would impose "written this cycle" on this rule and
+            // it would stop firing in exactly the situation it exists to
+            // observe.
+            //
+            // The GH#3 fields are the point of this print: `taken_d`/`taken_x`
+            // are the sticky per-port flags that gate `commit_emission`, and
+            // if the two ports ever get stuck disagreeing, the shared state
+            // never advances and `compute`'s guard goes false -- which is the
+            // signature seen on the masked layer (zero SELECT_TRACE lines for
+            // 5,000 cycles before the deadlock detector fires).
+            `DEBUG_SELECT_DISPLAY(("[SELECT_HB t=%0d sid=%0d] configured=%0d nctx=%0d step=%0d mx=%0d out_ctx=%0d fb_ctx=%0d ph0=%0d ph1=%0d trig_ended=%0d | idx_en=%0d taken_d=%0d taken_x=%0d end_d=%0d end_x=%0d",
+                                   $time, rg_dbg_sid, pack(configured), num_contexts, rg_step[0], rg_mx[0],
                                    out_ctx[0], fb_ctx[0], pack(phase[0][0]), pack(phase[0][1]),
-                                   pack(rg_trigger_ended)));
+                                   pack(rg_trigger_ended),
+                                   pack(rg_index_enabled), pack(rg_taken_data),
+                                   pack(rg_taken_index),
+                                   pack(rg_outputs_end_token_acked[0]),
+                                   pack(rg_index_end_acked[0])));
         end
     endrule
 `endif
+
+    // Retire a staged emission once EVERY active output port has taken it.
+    // With one port this reduces exactly to the old `send.ack()` body; with
+    // two, no single ack knows whether the step is finished, so the commit
+    // cannot live in either one. Same shape as `Broadcast.bsv`'s `accept`.
+    //
+    // Guarded off the terminal EndToken: that message owns no schedule slot
+    // (see `send.ack()` below), so committing the round-robin bookkeeping for
+    // it would corrupt already-drained contexts.
+    //
+    // Like the old `send.ack()`, this touches `phase`/`fb_ctx` on port 1 and
+    // so conflicts with `commit_discard`. That was already true and is safe
+    // for the same reason: `compute` discards XOR emits, so the two never
+    // have work in the same cycle.
+    // Clear the per-port "already taken" flags across a reconfiguration.
+    // Deliberately a rule and not part of `set_new_config`: `dataout` reads
+    // these, and a method that writes them would be ordered after `dataout`,
+    // closing the cycle
+    //   set_new_config -> emit_end_token -> send_index_dataout -> set_new_config
+    // that bsc rejects (G0041). Mutually exclusive with `commit_emission`,
+    // which requires `!reconfiguring`.
+    rule clear_taken_on_reconfig if (reconfiguring);
+        rg_taken_data <= False;
+        rg_taken_index <= False;
+    endrule
+
+    rule commit_emission if (!reconfiguring &&& configured == CONFIGURED
+                             &&& !maybe_channel_inner_stream_end(output_message));
+        Bool data_in  = pw_ack_data || rg_taken_data;
+        Bool index_in = !rg_index_enabled || pw_ack_index || rg_taken_index;
+        if (data_in && index_in) begin
+            let outc = out_ctx[1];
+            `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d sid=%0d] commit_emission: ctx=%0d next_idx=%0d next_phase=", $time, rg_dbg_sid, outc, next_idx, fshow(next_phase)));
+            phase[1] <= update(phase[1], outc, next_phase);
+            // Once per ROUND, not once per emission (see `rg_step`).
+            if (ctx_incr(outc) == 0) rg_step[1] <= next_idx;
+            rg_mx[1] <= next_max_idx;
+            out_ctx[1] <= ctx_incr(outc);
+            if (next_may_dequeue_feedback) fb_ctx[1] <= ctx_incr(fb_ctx[1]);
+            ack_may_dequeue_trigger <= next_may_dequeue_trigger;
+            ack_may_dequeue_ctr_max <= next_may_dequeue_ctr_max;
+            ack_may_dequeue_feedback <= next_may_dequeue_feedback;
+            rg_taken_data <= False;
+            rg_taken_index <= False;
+        end else begin
+            // Partial acceptance: remember which port is already satisfied so
+            // `dataout` stops re-presenting it, and hold the shared state.
+            rg_taken_data <= data_in;
+            rg_taken_index <= index_in;
+        end
+    endrule
 
     interface RecvCommit recv_trigger;
         method Action datain(ChannelMessageBits msg_bits);
@@ -542,33 +685,42 @@ module mkSelect#(
             // Port-1 reads (not port 0): a CReg port-0 read can't pair
             // with a port-1 write inside one action; port 1 sees the same
             // value `compute` staged against this cycle.
-            let outc = out_ctx[1];
             if (maybe_channel_inner_stream_end(output_message)) begin
                 // The terminal Tag_EndToken from `emit_end_token`, not a
                 // context's emission: it owns no slot, so none of the
-                // round-robin bookkeeping below applies (the staged
-                // next_* wires are all at their defaults here, and
-                // committing them would corrupt already-drained contexts).
+                // round-robin bookkeeping applies (the staged next_* wires
+                // are all at their defaults here, and committing them would
+                // corrupt already-drained contexts).
                 rg_outputs_end_token_acked[1] <= True;
             end else begin
-                `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d] send.ack(): ctx=%0d committing next_idx=%0d next_phase=", $time, outc, next_idx, fshow(next_phase)));
-                phase[1] <= update(phase[1], outc, next_phase);
-                // Once per ROUND, not once per emission: every context of a
-                // round emits the same step and so must read the same index
-                // (see `rg_step`'s declaration). `next_idx` is identical for
-                // all of them, so committing it on the wrap loses nothing.
-                if (ctx_incr(outc) == 0) rg_step[1] <= next_idx;
-                rg_mx[1] <= next_max_idx;
-                out_ctx[1] <= ctx_incr(outc);
-                if (next_may_dequeue_feedback) fb_ctx[1] <= ctx_incr(fb_ctx[1]);
+                // The shared state commits in `commit_emission`, once every
+                // active port has taken this emission -- not here.
+                pw_ack_data.send();
             end
-            ack_may_dequeue_trigger <= next_may_dequeue_trigger;
-            ack_may_dequeue_ctr_max <= next_may_dequeue_ctr_max;
-            ack_may_dequeue_feedback <= next_may_dequeue_feedback;
         endmethod
 
         method Maybe#(ChannelMessageBits) dataout();
-            return fmap(pack, output_message);
+            // Stop re-presenting an emission this port already took, or the
+            // meta unit would enqueue it a second time while the other port
+            // is still catching up.
+            return rg_taken_data ? tagged Invalid : fmap(pack, output_message);
+        endmethod
+    endinterface
+
+    // GH#3 [T5]: the optional index port. Inert unless the config supplied
+    // `index_output_idx` -- `index_message` is only ever staged behind
+    // `rg_index_enabled`, so with the port off this never presents anything.
+    interface SendCommit send_index;
+        method Action ack();
+            if (maybe_channel_inner_stream_end(index_message)) begin
+                rg_index_end_acked[1] <= True;
+            end else begin
+                pw_ack_index.send();
+            end
+        endmethod
+
+        method Maybe#(ChannelMessageBits) dataout();
+            return rg_taken_index ? tagged Invalid : fmap(pack, index_message);
         endmethod
     endinterface
 
@@ -578,6 +730,7 @@ module mkSelect#(
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_Select .x) begin
             output_idx <= x.output_idx;
             my_id <= tagged Valid GlobalPortID { sid: sid, pid: x.output_idx };
+            rg_dbg_sid <= sid.id;
             rg_mx[0] <= 0;
             rg_step[0] <= 0;
             phase[0] <= replicate(ReadyForTrigger);
@@ -585,6 +738,8 @@ module mkSelect#(
             out_ctx[0] <= 0;
             fb_ctx[0] <= 0;
             num_contexts <= (x.num_contexts == 0) ? 1 : x.num_contexts;
+            rg_index_enabled <= isValid(x.index_output_idx);
+            rg_index_end_acked[0] <= !isValid(x.index_output_idx);
             init_data <= x.init_data;
             init_st <= x.init_st;
             init_t_st <= x.init_t_st;
@@ -601,11 +756,16 @@ module mkSelect#(
             out_ctx[0] <= 0;
             fb_ctx[0] <= 0;
             rg_outputs_end_token_acked[0] <= True;
+            rg_index_enabled <= False;
+            rg_index_end_acked[0] <= True;
         end
         configured <= next_configured;
     endmethod
 
     method Bool all_outputs_end_token_dequeued();
-        return rg_outputs_end_token_acked[1];
+        // Both ports must have retired their End, or an upstream Broadcast
+        // waiting on this Select can report itself done while the mask chain
+        // is still open.
+        return rg_outputs_end_token_acked[1] && rg_index_end_acked[1];
     endmethod
 endmodule

@@ -193,7 +193,7 @@ ReconfigurableIO_3META_Config config_14 = ReconfigurableIO_3META_Config {
 ReconfigurablePMU_3META_COMPUTE_Config config_15 = ReconfigurablePMU_3META_COMPUTE_Config {
     pmu1: tagged Invalid /* no pmu node in group */,
     mu1: tagged Valid (tagged Tag_Counter CounterConfig { input_idx: tagged Invalid, output_idx: 2, max: 4 }),
-    mu2: tagged Valid (tagged Tag_Select SelectConfig { trigger_input_idx: 2, ctr_max_input_idx: 0, feedback_input_idx: 1, output_idx: 0, init_data: 16'h0000, init_st: 1, init_t_st: 0, num_contexts: 4 }),
+    mu2: tagged Valid (tagged Tag_Select SelectConfig { trigger_input_idx: 2, ctr_max_input_idx: 0, feedback_input_idx: 1, output_idx: 0, init_data: 16'h0000, init_st: 1, init_t_st: 0, num_contexts: 4, index_output_idx: tagged Invalid }),
     mu3: tagged Valid (tagged Tag_Broadcast BroadcastConfig { input_idx: 0, output_idx: vecFromListPad(Cons(tagged Valid 0, Cons(tagged Valid 1, Nil)), tagged Invalid) }),
     cu1: tagged Invalid /* no compute node in group */,
     id: StreamID{ id:0, compute_type: ComputeType_PMU },
@@ -205,7 +205,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_15 = ReconfigurablePMU_3META_COMPU
 ReconfigurablePMU_3META_COMPUTE_Config config_16 = ReconfigurablePMU_3META_COMPUTE_Config {
     pmu1: tagged Invalid /* no pmu node in group */,
     mu1: tagged Valid (tagged Tag_Counter CounterConfig { input_idx: tagged Invalid, output_idx: 2, max: 4 }),
-    mu2: tagged Valid (tagged Tag_Select SelectConfig { trigger_input_idx: 2, ctr_max_input_idx: 0, feedback_input_idx: 1, output_idx: 0, init_data: 16'h0000, init_st: 1, init_t_st: 0, num_contexts: 4 }),
+    mu2: tagged Valid (tagged Tag_Select SelectConfig { trigger_input_idx: 2, ctr_max_input_idx: 0, feedback_input_idx: 1, output_idx: 0, init_data: 16'h0000, init_st: 1, init_t_st: 0, num_contexts: 4, index_output_idx: tagged Invalid }),
     mu3: tagged Valid (tagged Tag_Broadcast BroadcastConfig { input_idx: 0, output_idx: vecFromListPad(Cons(tagged Valid 0, Cons(tagged Valid 1, Nil)), tagged Invalid) }),
     cu1: tagged Invalid /* no compute node in group */,
     id: StreamID{ id:1, compute_type: ComputeType_PMU },
@@ -217,7 +217,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_16 = ReconfigurablePMU_3META_COMPU
 ReconfigurablePMU_3META_COMPUTE_Config config_17 = ReconfigurablePMU_3META_COMPUTE_Config {
     pmu1: tagged Invalid /* no pmu node in group */,
     mu1: tagged Valid (tagged Tag_Counter CounterConfig { input_idx: tagged Invalid, output_idx: 2, max: 4 }),
-    mu2: tagged Valid (tagged Tag_Select SelectConfig { trigger_input_idx: 2, ctr_max_input_idx: 0, feedback_input_idx: 1, output_idx: 0, init_data: 16'h0000, init_st: 1, init_t_st: 0, num_contexts: 4 }),
+    mu2: tagged Valid (tagged Tag_Select SelectConfig { trigger_input_idx: 2, ctr_max_input_idx: 0, feedback_input_idx: 1, output_idx: 0, init_data: 16'h0000, init_st: 1, init_t_st: 0, num_contexts: 4, index_output_idx: tagged Invalid }),
     mu3: tagged Valid (tagged Tag_Broadcast BroadcastConfig { input_idx: 0, output_idx: vecFromListPad(Cons(tagged Valid 0, Cons(tagged Valid 1, Nil)), tagged Invalid) }),
     cu1: tagged Invalid /* no compute node in group */,
     id: StreamID{ id:2, compute_type: ComputeType_PMU },

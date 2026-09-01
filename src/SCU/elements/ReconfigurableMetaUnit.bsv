@@ -261,6 +261,14 @@ module mkReconfigurableMetaUnit#(
                 r = tagged Valid tuple2(v, eager_merge.send_index.ack);
             end else if (step_parallelize.send[1].dataout() matches tagged Valid .v) begin
                 r = tagged Valid tuple2(v, step_parallelize.send[1].ack);
+            // GH#3 [T5]: Select's optional per-step index port lands on
+            // output slot 1 (`decodeMetaUnitIndices` routes
+            // `SelectConfig.index_output_idx` there). Inert unless a config
+            // supplies that lane -- Select never stages anything on this
+            // port otherwise, so the `dataout` below stays Invalid and the
+            // chain falls through exactly as before.
+            end else if (select_node.send_index.dataout() matches tagged Valid .v) begin
+                r = tagged Valid tuple2(v, select_node.send_index.ack);
             end
         end else if (i == 2) begin
             if (broadcast.send[2].dataout() matches tagged Valid .v) begin

@@ -284,6 +284,18 @@ typedef struct {
     // original single-loop behaviour. Bounded by MAX_SCAN_CONTEXTS. See
     // docs/scan-multi-subtile-state-design.md §6 and Select.bsv.
     UInt#(TLog#(TAdd#(MAX_SCAN_CONTEXTS, 1))) num_contexts;
+    // OPTIONAL second output: this step's index along the scanned axis
+    // (GH#3 / CHECKLIST [T5] ragged-padding mask). `tagged Invalid` -- what
+    // every existing config emits -- routes no second port, so a Scan that
+    // needs no mask is unchanged. That opt-in is not cosmetic: EVERY meta
+    // unit in the fabric instantiates a `Select`, and with NUM_PORTS = 4 a
+    // Select that claims two output lanes leaves only two for whatever the
+    // packer wants to co-locate.
+    //
+    // The value is `rg_step * num_contexts + out_ctx`: under strided dealing
+    // the output position IS the global index along the scanned axis, so
+    // this needs NO new state -- both registers already exist below.
+    Maybe#(UInt#(TLog#(NUM_PORTS))) index_output_idx;
 } SelectConfig deriving (Bits, FShow, Eq);
 
 // Scan-loop keep/drop gate: consumes `data`+`ctr` pairwise, keeping `data`
@@ -497,6 +509,14 @@ function Tuple2#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))), Vector#(NU
             input_indices[1] = tagged Valid x.feedback_input_idx;
             input_indices[2] = tagged Valid x.ctr_max_input_idx;
             output_indices[0] = tagged Valid x.output_idx;
+            // GH#3: slot 1 is the optional index port. Already a Maybe, so
+            // `tagged Invalid` simply leaves the lane unrouted. Omitting
+            // this case is the exact failure recorded for FlatMapCounter --
+            // the config forwards but neither port connects, the unit
+            // silently never fires, and the layer starves ~cycle 9k with
+            // every unit idle at `no_space=0`, which reads like a
+            // synchronisation bug and is not.
+            output_indices[1] = x.index_output_idx;
         end
         tagged Tag_Filter .x: begin
             input_indices[0] = tagged Valid x.data_input_idx;

@@ -1126,7 +1126,18 @@ module mkBSV_PMU#(
         // is instead finalized by phase7_end_token_release_on_et below, once
         // the trailing Tag_EndToken shows up (there is no longer a per-tile
         // end bit to gate on -- see the module doc).
-        tt.st = se.new_st;
+        // PASSTHROUGH keeps the NATURAL stop level. `se.new_st` is the
+        // rank-relative chunk-close level (st - rank), which only means
+        // something for a stream that IS chopped into per-rank sub-streams --
+        // and passthrough explicitly is not (see `emit_now` below, which
+        // already exempts it from the chunk emit). Applying the reduction here
+        // anyway silently decremented every passthrough tile's stop token by
+        // `rank`: measured st=2 in -> st=1 out at rank=1.
+        //
+        // Together with the read-side fix (skipping `tt.st = rg_rank +
+        // load_st`), this makes cut-through transparent to st, which is what
+        // its callers assume when they put it on a reconvergent fast path.
+        tt.st = rg_passthrough ? store_st : se.new_st;
         // Singleton reduce group: collapse exactly one level on the terminator
         // (oracle out_st = in_st - 1), independent of eff_rank's re-reduction.
         if (singleton_accum_term) tt.st = (st_val >= 1) ? (st_val - 1) : 0;
@@ -2229,9 +2240,16 @@ module mkBSV_PMU#(
                 // Release-on-end-token stores every tile (terminator included)
                 // with its natural stop level, so no reconstruction is needed
                 // there: the stored st is emitted as-is.
-                tt.st = (isValid(rg_accum_rank) && !rg_parallel_active)
-                            ? load_st
-                            : (rg_rank + load_st);
+                // PASSTHROUGH emits the stored tile's natural stop level.
+                // This is the path cut-through actually takes (verified with
+                // PT_ENQ instrumentation); the reconstruction below rebuilds a
+                // rank-relative terminator, which is meaningless for a stream
+                // that was never chopped into per-rank sub-streams.
+                tt.st = rg_passthrough
+                            ? tt.st
+                            : ((isValid(rg_accum_rank) && !rg_parallel_active)
+                                ? load_st
+                                : (rg_rank + load_st));
             end
             // Parallel reads forward the stored t_st unchanged; otherwise
             // apply the dfsim drain promotion.
@@ -2610,7 +2628,21 @@ module mkBSV_PMU#(
         end
 
         // Release-on-end-token stores natural stop levels; no reconstruction.
-        if (nk_val == NEXT_NONE && !rg_release_on_et)
+        //
+        // PASSTHROUGH is exempt for the SAME reason, and omitting it was a bug.
+        // Cut-through mode never chops the stream by rank, so the stored tile
+        // already carries its natural stop level -- but `phase8_passthrough_
+        // self_read` has no token to derive from and hardcodes `st: 0` in its
+        // PMUReadReq, so this line rewrote EVERY passthrough tile's stop token
+        // to `rg_rank + 0 = rg_rank`. Downstream that shows up as
+        // "BinaryMap received inputs with different stop tokens" with the
+        // passthrough side reading st=0/rg_rank against a sibling's real value.
+        //
+        // It went unnoticed because `eliminate_streamify` was silently
+        // dropping `passthrough` when it fused Bufferize+Streamify (fixed
+        // separately), so the flag never reached hardware through the standard
+        // [T1] idiom and this path was effectively dead code.
+        if (nk_val == NEXT_NONE && !rg_release_on_et && !rg_passthrough)
             tt.st = rg_rank + load_st;
         tt.t_st = drainTileSt(rg_token_promotes_t_st, load_dealloc, rg_rank, load_st, tt.t_st);
         LoadBufEntry entry = LoadBufEntry {
@@ -2739,7 +2771,12 @@ module mkBSV_PMU#(
         end
 
         // Release-on-end-token stores natural stop levels; no reconstruction.
-        if (!isValid(sl.next) && !rg_release_on_et)
+        // PASSTHROUGH likewise -- and this is the path cut-through actually
+        // uses, since it reads back through the spill hierarchy. Omitting the
+        // exemption here rewrote every emitted tile's stop token to
+        // `rg_rank + 0`: measured st=2 in -> st=1 out at rank=1, even after
+        // the store side and the local read path were both fixed.
+        if (!isValid(sl.next) && !rg_release_on_et && !rg_passthrough)
             rsp_data.st = rg_rank + nbr_load_st;
         rsp_data.t_st = drainTileSt(rg_token_promotes_t_st, nbr_load_dealloc, rg_rank, nbr_load_st, rsp_data.t_st);
         if (frame_done) begin

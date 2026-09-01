@@ -196,7 +196,8 @@ module mkScanLoopIntegrationTest (Test);
         action
             select_node.set_new_config(tagged Valid tagged Tag_Select SelectConfig {
                 trigger_input_idx: 0, ctr_max_input_idx: 2, feedback_input_idx: 1, output_idx: 0,
-                init_data: init_data, init_st: 0, init_t_st: 0, num_contexts: 1
+                init_data: init_data, init_st: 0, init_t_st: 0, num_contexts: 1,
+                index_output_idx: tagged Invalid
             }, my_sid);
             bc_prior.set_new_config(tagged Valid tagged Tag_Broadcast BroadcastConfig {
                 input_idx: 0, output_idx: two_way_fanout
@@ -411,7 +412,8 @@ module mkScanLoopMultiInvocationTest (Test);
         action
             select_node.set_new_config(tagged Valid tagged Tag_Select SelectConfig {
                 trigger_input_idx: 0, ctr_max_input_idx: 2, feedback_input_idx: 1, output_idx: 0,
-                init_data: init_data, init_st: 0, init_t_st: 0, num_contexts: 1
+                init_data: init_data, init_st: 0, init_t_st: 0, num_contexts: 1,
+                index_output_idx: tagged Invalid
             }, my_sid);
             bc_prior.set_new_config(tagged Valid tagged Tag_Broadcast BroadcastConfig {
                 input_idx: 0, output_idx: two_way_fanout
@@ -670,7 +672,8 @@ module mkScanLoopUtil#(Integer s_int, Integer min_pct, Integer max_pct) (Test);
         action
             select_node.set_new_config(tagged Valid tagged Tag_Select SelectConfig {
                 trigger_input_idx: 0, ctr_max_input_idx: 2, feedback_input_idx: 1, output_idx: 0,
-                init_data: 100, init_st: 0, init_t_st: 0, num_contexts: fromInteger(s_int)
+                init_data: 100, init_st: 0, init_t_st: 0, num_contexts: fromInteger(s_int),
+                index_output_idx: tagged Invalid
             }, my_sid);
             begin
                 Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))) two_way_fanout = replicate(tagged Invalid);

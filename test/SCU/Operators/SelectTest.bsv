@@ -167,7 +167,8 @@ module mkSelectTest (Test);
                 init_data: 100,
                 init_st: 0,
                 init_t_st: 0,
-                num_contexts: 1
+                num_contexts: 1,
+                index_output_idx: tagged Invalid
             }, my_sid);
         endaction
 
@@ -366,7 +367,8 @@ module mkSelectDynamicTripCountTest (Test);
                 init_data: 100,
                 init_st: 0,
                 init_t_st: 0,
-                num_contexts: 1
+                num_contexts: 1,
+                index_output_idx: tagged Invalid
             }, my_sid);
         endaction
 
@@ -564,7 +566,8 @@ module mkSelectMultiContextTest (Test);
                 init_data: 100,
                 init_st: 0,
                 init_t_st: 0,
-                num_contexts: 2
+                num_contexts: 2,
+                index_output_idx: tagged Invalid
             }, my_sid);
         endaction
 
@@ -763,7 +766,8 @@ module mkSelectMultiContextDiscardTest (Test);
                 init_data: 100,
                 init_st: 0,
                 init_t_st: 0,
-                num_contexts: 2
+                num_contexts: 2,
+                index_output_idx: tagged Invalid
             }, my_sid);
         endaction
 
@@ -916,7 +920,8 @@ module mkSelect2CtxSkewTest (Test);
                 init_data: 100,
                 init_st: 0,
                 init_t_st: 0,
-                num_contexts: 2
+                num_contexts: 2,
+                index_output_idx: tagged Invalid
             }, my_sid);
         endaction
 
@@ -1051,7 +1056,8 @@ module mkSelect2CtxBackpressureTest (Test);
                 init_data: 100,
                 init_st: 0,
                 init_t_st: 0,
-                num_contexts: 2
+                num_contexts: 2,
+                index_output_idx: tagged Invalid
             }, my_sid);
         endaction
 
@@ -1092,6 +1098,383 @@ module mkSelect2CtxBackpressureTest (Test);
                 test_failure();
             end else begin
                 $display("VERDICT: OK -- 2-context Select recovered from output backpressure");
+            end
+        endaction
+        test_success();
+    endseq);
+endmodule
+
+// ===================================================================
+// GH#3 [T5]: the optional per-step index port
+// ===================================================================
+// `mask_wip/README.md` records five attempts at a ragged-padding mask.
+// Each produced a CORRECT index and still deadlocked, because the index
+// came from an operator independent of the data and nothing kept the two
+// advancing together. Sourcing it from the scan's own Select makes that
+// alignment structural. These pin the two properties that has to give:
+// the right VALUE, and strict LOCKSTEP with the data port.
+
+// S=2 contexts, ctr_max=2 each: emissions are (step, ctx) round-robin, so
+// under strided dealing the index stream is simply 0,1,2,3 -- context c at
+// step k carrying k*S + c. Deliberately multi-context: at S=1 the index
+// degenerates to a plain step counter and a wrong `k*S + c` still looks
+// right, the same degeneracy that let C=2/4/8 silently compute C=1.
+module mkSelectIndexPortTest (Test);
+    Bit#(4) stage_position = 0;
+    let sel <- mkSelect(stage_position);
+
+    let default_id = GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0};
+    StreamID my_sid = StreamID {id: 0, compute_type: ComputeType_MU};
+
+    function ChannelMessageBits mkTrigger();
+        return pack(ChannelMessage {
+            body: tagged Tag_Data tuple3(tagged Tag_Tile 0, 0, 0), id: default_id });
+    endfunction
+    function ChannelMessageBits mkCtrMax(UInt#(16) v);
+        return pack(ChannelMessage {
+            body: tagged Tag_Data tuple3(tagged Tag_Tile resize(pack(v)), 0, 0), id: default_id });
+    endfunction
+    function ChannelMessageBits mkFeedback(UInt#(16) v, StopToken st);
+        return pack(ChannelMessage {
+            body: tagged Tag_Data tuple3(tagged Tag_Tile resize(pack(v)), st, 0), id: default_id });
+    endfunction
+    function ChannelMessageBits mkEnd();
+        return pack(ChannelMessage { body: tagged Tag_EndToken, id: default_id });
+    endfunction
+
+    FIFOF#(ChannelMessageBits) trigger_fifo  <- mkSizedFIFOF(16);
+    FIFOF#(ChannelMessageBits) ctr_max_fifo  <- mkSizedFIFOF(16);
+    FIFOF#(ChannelMessageBits) feedback_fifo <- mkSizedFIFOF(16);
+    Reg#(UInt#(8)) rg_outs <- mkReg(0);
+    Reg#(UInt#(8)) rg_ixs  <- mkReg(0);
+    Reg#(Bool) rg_bad <- mkReg(False);
+
+    rule send_trigger if (trigger_fifo.notEmpty);
+        sel.recv_trigger.datain(trigger_fifo.first);
+    endrule
+    rule ack_trigger if (sel.recv_trigger.accept());
+        trigger_fifo.deq();
+    endrule
+    rule send_ctr_max if (ctr_max_fifo.notEmpty);
+        sel.recv_ctr_max.datain(ctr_max_fifo.first);
+    endrule
+    rule ack_ctr_max if (sel.recv_ctr_max.accept());
+        ctr_max_fifo.deq();
+    endrule
+    rule send_feedback if (feedback_fifo.notEmpty);
+        sel.recv_feedback.datain(feedback_fifo.first);
+    endrule
+    rule ack_feedback if (sel.recv_feedback.accept());
+        feedback_fifo.deq();
+    endrule
+
+    rule drain_output if (sel.send.dataout() matches tagged Valid .msg);
+        rg_outs <= rg_outs + 1;
+        sel.send.ack();
+    endrule
+
+    // Emission k must carry index k. Checked in the drain rather than
+    // collected, so a WRONG value fails even if the count is right.
+    rule drain_index if (sel.send_index.dataout() matches tagged Valid .msgb);
+        ChannelMessage m = unpack(msgb);
+        if (m.body matches tagged Tag_Data .tup) begin
+            if (tpl_1(tup) matches tagged Tag_Tile .tile) begin
+                UInt#(16) got  = unpack(truncate(tile));
+                UInt#(16) want = zeroExtend(rg_ixs);
+                if (got != want) begin
+                    $display("[IDX] MISMATCH at emission %0d: got %0d want %0d", rg_ixs, got, want);
+                    rg_bad <= True;
+                end else begin
+                    $display("[IDX] emission %0d -> index %0d OK", rg_ixs, got);
+                end
+                rg_ixs <= rg_ixs + 1;
+            end
+        end
+        sel.send_index.ack();
+    endrule
+
+    mkAutoFSM(seq
+        action
+            sel.set_new_config(tagged Valid tagged Tag_Select SelectConfig {
+                trigger_input_idx: 0,
+                ctr_max_input_idx: 2,
+                feedback_input_idx: 1,
+                output_idx: 0,
+                init_data: 100,
+                init_st: 0,
+                init_t_st: 0,
+                num_contexts: 2,
+                index_output_idx: tagged Valid 1
+            }, my_sid);
+        endaction
+        action trigger_fifo.enq(mkTrigger()); ctr_max_fifo.enq(mkCtrMax(2)); endaction
+        action trigger_fifo.enq(mkTrigger()); ctr_max_fifo.enq(mkCtrMax(2)); endaction
+        action feedback_fifo.enq(mkFeedback(210, 1)); endaction
+        action feedback_fifo.enq(mkFeedback(310, 1)); endaction
+        action feedback_fifo.enq(mkFeedback(998, 9)); endaction
+        action feedback_fifo.enq(mkFeedback(999, 9)); endaction
+        delay(200);
+        action
+            trigger_fifo.enq(mkEnd()); ctr_max_fifo.enq(mkEnd()); feedback_fifo.enq(mkEnd());
+        endaction
+        delay(200);
+        action
+            $display("FINAL: data_emissions=%0d index_emissions=%0d bad=%0d", rg_outs, rg_ixs, rg_bad);
+            if (rg_bad) begin
+                $display("VERDICT: FAIL -- index value wrong (expected k*S + c == emission position)");
+                test_failure();
+            end else if (rg_ixs != 4) begin
+                $display("VERDICT: FAIL -- expected 4 index tiles (S=2 x ctr_max=2), got %0d", rg_ixs);
+                test_failure();
+            end else begin
+                $display("VERDICT: OK -- 4 index tiles, values 0..3, in lockstep with data");
+            end
+        endaction
+        test_success();
+    endseq);
+endmodule
+
+// Backpressure on the INDEX port alone must stall the whole step. If the
+// data port ran ahead, a downstream zip would pair index k with data k+1 --
+// silently wrong, then wedged. `compute` re-stages its output every cycle
+// until the state commits, so without the per-port `taken` flags the data
+// tile would also be emitted TWICE.
+module mkSelectIndexBackpressureTest (Test);
+    Bit#(4) stage_position = 0;
+    let sel <- mkSelect(stage_position);
+
+    let default_id = GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0};
+    StreamID my_sid = StreamID {id: 0, compute_type: ComputeType_MU};
+
+    function ChannelMessageBits mkTrigger();
+        return pack(ChannelMessage {
+            body: tagged Tag_Data tuple3(tagged Tag_Tile 0, 0, 0), id: default_id });
+    endfunction
+    function ChannelMessageBits mkCtrMax(UInt#(16) v);
+        return pack(ChannelMessage {
+            body: tagged Tag_Data tuple3(tagged Tag_Tile resize(pack(v)), 0, 0), id: default_id });
+    endfunction
+    function ChannelMessageBits mkFeedback(UInt#(16) v, StopToken st);
+        return pack(ChannelMessage {
+            body: tagged Tag_Data tuple3(tagged Tag_Tile resize(pack(v)), st, 0), id: default_id });
+    endfunction
+    function ChannelMessageBits mkEnd();
+        return pack(ChannelMessage { body: tagged Tag_EndToken, id: default_id });
+    endfunction
+
+    FIFOF#(ChannelMessageBits) trigger_fifo  <- mkSizedFIFOF(16);
+    FIFOF#(ChannelMessageBits) ctr_max_fifo  <- mkSizedFIFOF(16);
+    FIFOF#(ChannelMessageBits) feedback_fifo <- mkSizedFIFOF(16);
+    Reg#(UInt#(8)) rg_outs <- mkReg(0);
+    Reg#(UInt#(8)) rg_ixs  <- mkReg(0);
+    // Index-port gate: while False the index is never acked -- a full FIFO.
+    Reg#(Bool) rg_drain_index <- mkReg(False);
+
+    rule send_trigger if (trigger_fifo.notEmpty);
+        sel.recv_trigger.datain(trigger_fifo.first);
+    endrule
+    rule ack_trigger if (sel.recv_trigger.accept());
+        trigger_fifo.deq();
+    endrule
+    rule send_ctr_max if (ctr_max_fifo.notEmpty);
+        sel.recv_ctr_max.datain(ctr_max_fifo.first);
+    endrule
+    rule ack_ctr_max if (sel.recv_ctr_max.accept());
+        ctr_max_fifo.deq();
+    endrule
+    rule send_feedback if (feedback_fifo.notEmpty);
+        sel.recv_feedback.datain(feedback_fifo.first);
+    endrule
+    rule ack_feedback if (sel.recv_feedback.accept());
+        feedback_fifo.deq();
+    endrule
+
+    // Data is ALWAYS drained; only the index port is gated.
+    rule drain_output if (sel.send.dataout() matches tagged Valid .msg);
+        rg_outs <= rg_outs + 1;
+        sel.send.ack();
+    endrule
+    rule drain_index if (rg_drain_index &&& sel.send_index.dataout() matches tagged Valid .msg);
+        rg_ixs <= rg_ixs + 1;
+        sel.send_index.ack();
+    endrule
+
+    mkAutoFSM(seq
+        action
+            sel.set_new_config(tagged Valid tagged Tag_Select SelectConfig {
+                trigger_input_idx: 0,
+                ctr_max_input_idx: 2,
+                feedback_input_idx: 1,
+                output_idx: 0,
+                init_data: 100,
+                init_st: 0,
+                init_t_st: 0,
+                num_contexts: 1,
+                index_output_idx: tagged Valid 1
+            }, my_sid);
+        endaction
+        action rg_drain_index <= False; endaction
+        action trigger_fifo.enq(mkTrigger()); ctr_max_fifo.enq(mkCtrMax(4)); endaction
+        action feedback_fifo.enq(mkFeedback(210, 1)); endaction
+        action feedback_fifo.enq(mkFeedback(310, 1)); endaction
+        action feedback_fifo.enq(mkFeedback(410, 1)); endaction
+        action feedback_fifo.enq(mkFeedback(999, 9)); endaction
+        delay(120);
+        action
+            $display("PROBE_JAMMED: data=%0d index=%0d (index gate CLOSED)", rg_outs, rg_ixs);
+            // At most ONE data tile may escape: the first emission is staged
+            // before the index port has been refused, and after that the
+            // uncommitted step holds everything.
+            if (rg_outs > 1) begin
+                $display("VERDICT: FAIL -- data port ran ahead of a jammed index port (%0d tiles)", rg_outs);
+                test_failure();
+            end
+        endaction
+        // Open the gate: a healthy Select must now retire the whole loop.
+        action rg_drain_index <= True; endaction
+        delay(300);
+        action
+            trigger_fifo.enq(mkEnd()); ctr_max_fifo.enq(mkEnd()); feedback_fifo.enq(mkEnd());
+        endaction
+        delay(300);
+        action
+            $display("FINAL: data=%0d index=%0d", rg_outs, rg_ixs);
+            // The invariant is EQUAL counts, not a magic number: both ports
+            // carry the 4 real emissions AND the terminal EndToken, so 5 each.
+            // Asserting equality tests the lockstep property directly and
+            // catches drift in either direction.
+            if (rg_ixs != rg_outs) begin
+                $display("VERDICT: FAIL -- ports drifted: data=%0d index=%0d", rg_outs, rg_ixs);
+                test_failure();
+            end else if (rg_ixs != 5) begin
+                $display("VERDICT: FAIL -- expected 4 real + 1 End on each port, got %0d", rg_ixs);
+                test_failure();
+            end else begin
+                $display("VERDICT: OK -- stalled while jammed, then recovered with both ports in step");
+            end
+        endaction
+        test_success();
+    endseq);
+endmodule
+
+// STRESS: many invocations with ASYMMETRIC backpressure on the two ports.
+//
+// The existing tests drain both ports promptly, so they never exercise the
+// state my GH#3 restructuring actually changed: the commit moved out of
+// `send.ack()` (a METHOD, which always runs when called) into
+// `commit_emission` (a RULE, which bsc can block -- it conflicts with
+// `commit_discard` on phase/fb_ctx port 1 and loses the arbitration).
+//
+// On the fabric the masked layer wedges with ZERO SELECT_TRACE lines, i.e.
+// `compute`'s guard goes false and the rule stops firing entirely. The mask
+// chain is ~5 nodes deeper than the data path, so the index port is accepted
+// LATER than the data port -- which is precisely the asymmetry reproduced
+// here: data drains every cycle, index only every 5th.
+//
+// Success = every emission retires and the two ports stay equal. A wedge, a
+// duplicate emission, or drift between the ports all fail.
+module mkSelectIndexAsymmetricBackpressureTest (Test);
+    Bit#(4) stage_position = 0;
+    let sel <- mkSelect(stage_position);
+
+    let default_id = GlobalPortID {sid: StreamID {id: 0, compute_type: ComputeType_MU}, pid: 0};
+    StreamID my_sid = StreamID {id: 0, compute_type: ComputeType_MU};
+
+    function ChannelMessageBits mkTrigger();
+        return pack(ChannelMessage {
+            body: tagged Tag_Data tuple3(tagged Tag_Tile 0, 0, 0), id: default_id });
+    endfunction
+    function ChannelMessageBits mkCtrMax(UInt#(16) v);
+        return pack(ChannelMessage {
+            body: tagged Tag_Data tuple3(tagged Tag_Tile resize(pack(v)), 0, 0), id: default_id });
+    endfunction
+    function ChannelMessageBits mkFeedback(UInt#(16) v);
+        return pack(ChannelMessage {
+            body: tagged Tag_Data tuple3(tagged Tag_Tile resize(pack(v)), 0, 0), id: default_id });
+    endfunction
+    function ChannelMessageBits mkEnd();
+        return pack(ChannelMessage { body: tagged Tag_EndToken, id: default_id });
+    endfunction
+
+    FIFOF#(ChannelMessageBits) trigger_fifo  <- mkSizedFIFOF(16);
+    FIFOF#(ChannelMessageBits) ctr_max_fifo  <- mkSizedFIFOF(16);
+    FIFOF#(ChannelMessageBits) feedback_fifo <- mkSizedFIFOF(64);
+    Reg#(UInt#(16)) rg_data <- mkReg(0);
+    Reg#(UInt#(16)) rg_idx  <- mkReg(0);
+    Reg#(UInt#(8))  rg_tick <- mkReg(0);
+
+    // 20:1 asymmetry -- harsher than the ~5-node depth difference the mask
+    // chain actually creates, so passing here is a margin, not a coincidence.
+    rule tick; rg_tick <= (rg_tick == 19) ? 0 : rg_tick + 1; endrule
+
+    rule send_trigger if (trigger_fifo.notEmpty);
+        sel.recv_trigger.datain(trigger_fifo.first);
+    endrule
+    rule ack_trigger if (sel.recv_trigger.accept()); trigger_fifo.deq(); endrule
+    rule send_ctr_max if (ctr_max_fifo.notEmpty);
+        sel.recv_ctr_max.datain(ctr_max_fifo.first);
+    endrule
+    rule ack_ctr_max if (sel.recv_ctr_max.accept()); ctr_max_fifo.deq(); endrule
+    rule send_feedback if (feedback_fifo.notEmpty);
+        sel.recv_feedback.datain(feedback_fifo.first);
+    endrule
+    rule ack_feedback if (sel.recv_feedback.accept()); feedback_fifo.deq(); endrule
+
+    // Data: always accepted. Index: only 1 cycle in 5 -- the slow mask chain.
+    rule drain_data if (sel.send.dataout() matches tagged Valid .m);
+        rg_data <= rg_data + 1;
+        sel.send.ack();
+    endrule
+    rule drain_index if (rg_tick == 0 &&& sel.send_index.dataout() matches tagged Valid .m);
+        rg_idx <= rg_idx + 1;
+        sel.send_index.ack();
+    endrule
+
+    // 3 invocations x ctr_max=4 = 12 real emissions (+1 End) per port.
+    mkAutoFSM(seq
+        action
+            sel.set_new_config(tagged Valid tagged Tag_Select SelectConfig {
+                trigger_input_idx: 0, ctr_max_input_idx: 2, feedback_input_idx: 1,
+                output_idx: 0, init_data: 100, init_st: 0, init_t_st: 0,
+                num_contexts: 1, index_output_idx: tagged Valid 1
+            }, my_sid);
+        endaction
+        // One enq per action: a FIFO's enq conflicts with itself in parallel.
+        action trigger_fifo.enq(mkTrigger()); ctr_max_fifo.enq(mkCtrMax(4)); endaction
+        action trigger_fifo.enq(mkTrigger()); ctr_max_fifo.enq(mkCtrMax(4)); endaction
+        action trigger_fifo.enq(mkTrigger()); ctr_max_fifo.enq(mkCtrMax(4)); endaction
+        // 4 folds per invocation (3 consumed + 1 stale discard) x 3
+        action feedback_fifo.enq(mkFeedback(1)); endaction
+        action feedback_fifo.enq(mkFeedback(2)); endaction
+        action feedback_fifo.enq(mkFeedback(3)); endaction
+        action feedback_fifo.enq(mkFeedback(999)); endaction
+        action feedback_fifo.enq(mkFeedback(4)); endaction
+        action feedback_fifo.enq(mkFeedback(5)); endaction
+        action feedback_fifo.enq(mkFeedback(6)); endaction
+        action feedback_fifo.enq(mkFeedback(998)); endaction
+        action feedback_fifo.enq(mkFeedback(7)); endaction
+        action feedback_fifo.enq(mkFeedback(8)); endaction
+        action feedback_fifo.enq(mkFeedback(9)); endaction
+        action feedback_fifo.enq(mkFeedback(997)); endaction
+        delay(600);
+        action
+            trigger_fifo.enq(mkEnd()); ctr_max_fifo.enq(mkEnd()); feedback_fifo.enq(mkEnd());
+        endaction
+        delay(600);
+        action
+            $display("ASYM: data=%0d index=%0d (expect 12 real + 1 End = 13 each)",
+                     rg_data, rg_idx);
+            if (rg_data != rg_idx) begin
+                $display("VERDICT: FAIL -- ports drifted (data=%0d index=%0d)", rg_data, rg_idx);
+                test_failure();
+            end else if (rg_data < 13) begin
+                $display("VERDICT: FAIL -- WEDGED at %0d of 13; asymmetric backpressure stalls Select", rg_data);
+                test_failure();
+            end else if (rg_data > 13) begin
+                $display("VERDICT: FAIL -- DUPLICATE emissions (%0d > 13)", rg_data);
+                test_failure();
+            end else begin
+                $display("VERDICT: OK -- retired all 13 on both ports under 5:1 asymmetry");
             end
         endaction
         test_success();
