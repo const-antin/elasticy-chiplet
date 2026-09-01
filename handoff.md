@@ -2,11 +2,11 @@
 
 ## The Good: 
 - The decode layer with Flash Decode works (yes, flash decode, slightly different than flash attention).
-- The working code is in BRANCH
+- The working code is in **`flash_decode`**
 
 ## The Bad: 
 - I could not get the masking working. I spent most of my week on it. See below. 
-- The broken code is in BRANCH
+- The broken code is in **`buggy_mask`**
 - The code I pushed is actually not 100% working to the degree the results show. I'll explain below. It's really close.
 
 ## The Ugly: 
@@ -87,6 +87,56 @@ So many other details. Here we go:
     - AI added a fix for this by pinning a seed and iter count but I haven't really tried it.
 - Added a variety of passes to do lots of random things
     - The packing pass is often rather poor. Problems like: meta nodes are too distributed and leave too many slots unused, compute units don't get spread into all available compute slots, etc. Most of the fixes are sort of "spot fixes" and I think the whole thing could be written to be more efficient. 
+
+
+## Branches / how to recreate
+
+Both branches share ONE fabric, so their numbers are directly comparable.
+
+| branch | what it is |
+|---|---|
+| `flash_decode` | working decode layer + all sweep results + tooling |
+| `buggy_mask` | branches off `flash_decode`; adds the mask investigation record |
+
+Submodule pins (identical on both):
+
+    elasticy  76c291d   fabric: BinaryMap strict t_st, Select sid traces,
+                        plus the GH#3 index port / Tag_FlatMapCounter / PMU
+                        work that the measured fabric already had but that had
+                        never been committed
+    hwsim     035e45a   HWSIM_PIN_COLORS, HWSIM_ANNEAL_ITERS,
+                        HWSIM_RECONV_REPEATREF, sweep tooling
+    step_tl   18e4acc   mask knobs, ALL default OFF
+
+To recreate:
+
+    git clone <repo> && cd <repo>
+    git checkout flash_decode && git submodule update --init --recursive
+    cd elasticy && make lightning TOPFILE=src/System/ModernHeteroSystem.bsv \
+                                  TOPMODULE=mkModernHeteroSystemTest
+    # then one cell, e.g. scale 2 / C=4:
+    bash scripts/flash_decode_drivers/sweep_par2.sh \
+      "c:HWSIM_NO_UPSTREAM_BARRIER_SPLICE=1 ELASTICY_BATCH=32 \
+         ELASTICY_SCALE_SEQ=2 ELASTICY_FLASH_DECODE_CHUNKS=4 \
+         ELASTICY_FLASH_DECODE_MERGE_OWN_PHASE=0"
+
+With NO ELASTICY_* mask variables set, the frontend builds exactly the layer
+that produced these numbers. Every mask knob defaults to the old behaviour.
+
+**Results live in `SWEEP_RESULTS.md`**, regenerated from
+`example/out/fa_runs_logs/results.json` by `live_table.py` + `full_tables.py`.
+Raw bsim logs are trimmed to a 2MB tail after extraction (they are 300-900MB
+each); the tail keeps the terminator and the [OC_CREDIT] counters, so
+`hbm_util.py` still works.
+
+**Two caveats on the numbers.** (1) Some cells DEADLOCK. That is a placement
+artifact, not a broken configuration -- the same config compiles to a
+different program on every run because annealing is wall-clock bounded, and
+BASELINE_STATS records one config giving 1 deadlock and 2 completions across
+three compiles. `HWSIM_ANNEAL_ITERS=N` now makes a placement reproducible once
+you find a good one. (2) The joint fabric is NOT uniformly faster: scale-1 C=1
+improved 26% and C=4 20%, while scale-2 C=1/C=2 are unchanged to within 0.1%
+and scale-4 C=4 is slower.
 
 ## Todos: 
 1. Fix current code to actually run deadlocking cases. Hopefully this isn't difficult. I have no idea though.
