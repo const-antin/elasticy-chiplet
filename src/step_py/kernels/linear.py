@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 from abc import ABC
-from typing import Union, Tuple
+from typing import List, Union, Tuple
 
 from networkx import MultiDiGraph
 import torch
@@ -29,9 +29,12 @@ class LinearTileConfig:
     n: int
 
 
+LinearInput = Union[torch.Tensor, StepOps, Tuple[StepOps, int]]
+
+
 def Linear(
     step_graph: MultiDiGraph,
-    input: Union[torch.Tensor, StepOps, Tuple[StepOps, int]],
+    input: Union[LinearInput, List[LinearInput]],
     weight: torch.Tensor,
     tile_config: LinearTileConfig,
     comp_bw: int,
@@ -41,16 +44,24 @@ def Linear(
     load_parallel_factor: int = 1,
     matmul_parallel_factor: int = 1,
     group_id: int = 0,
-) -> StepOps:
+    mock_bf16: bool = False,
+) -> Union[StepOps, List[StepOps]]:
     """
     Tiled linear (matmul + accumulate).
 
     weight_transposed=True  → weight shape [N, K] (hwsim-compatible, default)
     weight_transposed=False → weight shape [K, N]
+
+    A list of inputs produces a list of outputs in the same order. All inputs
+    share one weight load and must have identical tiled outer dimensions.
     """
     # ================= (Load) & Format the input stream =================
-    formatted_input = None
-    outer_dims = ()
+    inputs = input if isinstance(input, list) else [input]
+    if not inputs:
+        raise ValueError("input list must not be empty")
+
+    formatted_inputs = []
+    input_outer_dims = []
 
     weight_tensor_shape = tuple(weight.shape)
     assert len(weight_tensor_shape) == 2
@@ -61,46 +72,68 @@ def Linear(
         K = weight_tensor_shape[0]
         N = weight_tensor_shape[1]
 
-    if isinstance(input, torch.Tensor):
-        # Loading from off-chip
-        input_tensor_shape = tuple(input.shape)
-        assert len(input_tensor_shape) >= 2
-        formatted_input = LinearOffChipLoad(
-            underlying=input,
-            stride=(K // tile_config.k, 0, 1),
-            out_shape_tiled=input_tensor_shape[:-2]
-            + (
+    for input_item in inputs:
+        if isinstance(input_item, torch.Tensor):
+            # Loading from off-chip
+            input_tensor_shape = tuple(input_item.shape)
+            assert len(input_tensor_shape) >= 2
+            formatted_input = LinearOffChipLoad(
+                underlying=input_item,
+                stride=(K // tile_config.k, 0, 1),
+                out_shape_tiled=input_tensor_shape[:-2]
+                + (
+                    input_tensor_shape[-2] // tile_config.m,
+                    N // tile_config.n,
+                    input_tensor_shape[-1] // tile_config.k,
+                ),
+                tile_row=tile_config.m,
+                tile_col=tile_config.k,
+                par_dispatch=par_dispatch,
+                mock_bf16=mock_bf16,
+                parallel_factor=load_parallel_factor,
+                group_id=group_id,
+            )
+            outer_dims = input_tensor_shape[:-2] + (
                 input_tensor_shape[-2] // tile_config.m,
-                N // tile_config.n,
-                input_tensor_shape[-1] // tile_config.k,
-            ),
-            tile_row=tile_config.m,
-            tile_col=tile_config.k,
-            par_dispatch=par_dispatch,
-            parallel_factor=load_parallel_factor,
-            group_id=group_id
-        )
-        outer_dims = input_tensor_shape[:-2] + (
-            input_tensor_shape[-2] // tile_config.m,
-        )
+            )
 
-    elif isinstance(input, (StepOps, Tuple)):
-        outer_dims = get_stream(input).shape[1:-1]
-        if N == tile_config.n:  # TileM / TileMK (Not tiling N)
-            formatted_input = Reshape(
-                graph=step_graph,
-                input=input,
-                chunk_size=1,
-                reshape_rank=1,
-                write_back_mu=False,
-                group_id=group_id
-            )
-        else:  # TileMN / TileMNK (N is tiled)
-            buff_rank = 1
-            buff = Bufferize(step_graph, input, buff_rank, group_id=group_id)
-            formatted_input = Streamify(
-                step_graph, buff, [N // tile_config.n], buff_rank, group_id=group_id
-            )
+        elif isinstance(input_item, (StepOps, Tuple)):
+            outer_dims = get_stream(input_item).shape[1:-1]
+            if N == tile_config.n:  # TileM / TileMK (Not tiling N)
+                formatted_input = Reshape(
+                    graph=step_graph,
+                    input=input_item,
+                    chunk_size=1,
+                    reshape_rank=1,
+                    write_back_mu=False,
+                    group_id=group_id,
+                )
+            else:  # TileMN / TileMNK (N is tiled)
+                buff_rank = 1
+                buff = Bufferize(step_graph, input_item, buff_rank, group_id=group_id)
+                formatted_input = Streamify(
+                    step_graph,
+                    buff,
+                    [N // tile_config.n],
+                    buff_rank,
+                    group_id=group_id,
+                )
+        else:
+            raise TypeError(f"Unsupported Linear input type: {type(input_item)}")
+
+        formatted_inputs.append(formatted_input)
+        input_outer_dims.append(outer_dims)
+
+    outer_dims = input_outer_dims[0]
+    if any(dims != outer_dims for dims in input_outer_dims[1:]):
+        raise ValueError("all Linear inputs must have identical tiled outer dimensions")
+    first_stream = get_stream(formatted_inputs[0])
+    if any(
+        get_stream(formatted_input).shape != first_stream.shape
+        or get_stream(formatted_input).stream_dtype != first_stream.stream_dtype
+        for formatted_input in formatted_inputs[1:]
+    ):
+        raise ValueError("all Linear inputs must have identical tiled stream shapes")
 
     # ================= Load weight =================
 
@@ -116,7 +149,9 @@ def Linear(
             tile_row=tile_config.n,
             tile_col=tile_config.k,
             par_dispatch=par_dispatch,
+            mock_bf16=mock_bf16,
             parallel_factor=load_parallel_factor,
+            group_id=group_id,
         )
     else:
         formatted_weight = LinearOffChipLoad(
@@ -130,44 +165,32 @@ def Linear(
             tile_row=tile_config.k,
             tile_col=tile_config.n,
             par_dispatch=par_dispatch,
+            mock_bf16=mock_bf16,
             parallel_factor=load_parallel_factor,
+            group_id=group_id,
         )
-    # tensor: [K, N]
-    # stream: [M // tile_m, N // tile_n, K // tile_k]
-    # tile: [tile_n, tile_k]
-    formatted_weight = LinearOffChipLoad(
-        underlying=weight,
-        stride=(0,) * len(outer_dims) + (1, N // tile_config.n),
-        out_shape_tiled=outer_dims  # type:ignore
-        + (
-            N // tile_config.n,
-            K // tile_config.k,
-        ),
-        tile_row=tile_config.k,
-        tile_col=tile_config.n,
-        transposed=True,
-        par_dispatch=par_dispatch,
-        group_id=group_id
-    )
     print(f"Weight shape: {formatted_weight.stream.shape}")
 
     # ================= Computation =================
-    result = BinaryMapAccum(
-        graph=step_graph,
-        in1=formatted_input,
-        in2=formatted_weight,
-        fn=map_accum_fn.Matmul(weight_transposed=weight_transposed),
-        init_fn=init_fn.Zero(
-            shape=(tile_config.m, tile_config.n),
-            dtype=Float32(),
-        ),
-        rank=1,
-        write_back_mu=write_back_mu,
-        compute_bw=comp_bw,
-        group_id=group_id
-    )
+    results = [
+        BinaryMapAccum(
+            graph=step_graph,
+            in1=formatted_input,
+            in2=formatted_weight,
+            fn=map_accum_fn.Matmul(weight_transposed=weight_transposed),
+            init_fn=init_fn.Zero(
+                shape=(tile_config.m, tile_config.n),
+                dtype=Float32(),
+            ),
+            rank=1,
+            write_back_mu=write_back_mu,
+            compute_bw=comp_bw,
+            group_id=group_id,
+        )
+        for formatted_input in formatted_inputs
+    ]
 
-    return result
+    return results if isinstance(input, list) else results[0]
 
 
 def Linear_TP_Row(
@@ -201,21 +224,22 @@ def Linear_TP_Row(
     ):
         raise ValueError("tp_degree must be a positive integer")
 
+    if tp_degree == 1:
+        return Linear(
+            step_graph=step_graph,
+            input=input,
+            weight=weight,
+            tile_config=tile_config,
+            comp_bw=comp_bw,
+            write_back_mu=write_back_mu,
+            par_dispatch=par_dispatch,
+            weight_transposed=weight_transposed,
+            load_parallel_factor=load_parallel_factor,
+            matmul_parallel_factor=matmul_parallel_factor,
+            group_id=group_id,
+        )
+
     if not isinstance(input, torch.Tensor):
-        if tp_degree == 1:
-            return Linear(
-                step_graph=step_graph,
-                input=input,
-                weight=weight,
-                tile_config=tile_config,
-                comp_bw=comp_bw,
-                write_back_mu=write_back_mu,
-                par_dispatch=par_dispatch,
-                weight_transposed=weight_transposed,
-                load_parallel_factor=load_parallel_factor,
-                matmul_parallel_factor=matmul_parallel_factor,
-                group_id=group_id,
-            )
         raise NotImplementedError(
             "Linear_TP_Row currently requires a torch.Tensor input when tp_degree > 1"
         )
@@ -388,6 +412,22 @@ def Linear_TP_Column(
         or tp_degree <= 0
     ):
         raise ValueError("tp_degree must be a positive integer")
+
+    if tp_degree == 1:
+        return Linear(
+            step_graph=step_graph,
+            input=input,
+            weight=weight,
+            tile_config=tile_config,
+            comp_bw=comp_bw,
+            write_back_mu=write_back_mu,
+            par_dispatch=par_dispatch,
+            weight_transposed=weight_transposed,
+            load_parallel_factor=load_parallel_factor,
+            matmul_parallel_factor=matmul_parallel_factor,
+            group_id=group_id,
+        )
+
     if not isinstance(input, torch.Tensor):
         raise NotImplementedError(
             "Linear_TP_Column currently requires a torch.Tensor input"

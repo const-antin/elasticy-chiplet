@@ -27,6 +27,32 @@ from step_py.ops import (
 )
 
 
+@pytest.mark.parametrize("linear_tp", [Linear_TP_Row, Linear_TP_Column])
+def test_linear_tp_degree_one_uses_plain_linear_graph(linear_tp):
+    """Catches TP=1 constructing singleton routing or collective operators."""
+    graph = MultiDiGraph()
+
+    result = linear_tp(
+        step_graph=graph,
+        input=torch.randn(4, 8),
+        weight=torch.randn(6, 8),
+        tile_config=LinearTileConfig(m=2, n=3, k=2),
+        comp_bw=64,
+        write_back_mu=True,
+        tp_degree=1,
+        group_id=7,
+    )
+
+    assert isinstance(result, BinaryMapAccum)
+    assert len(graph) == 3
+    assert len([node for node in graph if isinstance(node, LinearOffChipLoad)]) == 2
+    assert not any(
+        isinstance(node, (Parallelize, Broadcast, StaticReassemble, BinaryMap))
+        for node in graph
+    )
+    assert all(node.group_id == 7 for node in graph)
+
+
 def test_column_tp_example_reassembles_one_full_width_output():
     """Catches exposing column shards instead of one full-width tensor."""
     example_path = (
