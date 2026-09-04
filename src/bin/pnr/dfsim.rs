@@ -36,7 +36,7 @@ fn build_reader_hex_plan(
                 .as_any()
                 .downcast_ref::<hwsim::hwsim::graph::nodes::SelectGen>()?;
             let shape = sg.tensor_shape_tiled.as_ref()?;
-            let reader_kind = if sg.is_meta { "meta_gen" } else { "select_gen" };
+            let reader_kind = if sg.is_meta { "metadata_gen" } else { "select_gen" };
             Some(serde_json::json!({
                 "file_path_id": sg.file_path_id,
                 "total_tiles": hwsim::hwsim::hwsim_df::operators::linear_address_reader_tile_count(
@@ -219,6 +219,14 @@ mod tests {
                 9,
                 tile.clone(),
                 vec![SymTileDim::Static(2), SymTileDim::Static(3)],
+                false,
+            )),
+            Box::new(SelectGen::new_with_tile_size(
+                ChannelID::new(),
+                10,
+                tile.clone(),
+                vec![SymTileDim::Static(4)],
+                true,
             )),
             Box::new(AddressReader::new_with_tile_size(
                 ChannelID::new(),
@@ -246,6 +254,11 @@ mod tests {
                     "file_path_id": 9,
                     "total_tiles": 6,
                     "reader_kind": "select_gen",
+                }),
+                serde_json::json!({
+                    "file_path_id": 10,
+                    "total_tiles": 4,
+                    "reader_kind": "metadata_gen",
                 }),
             ]
         );
