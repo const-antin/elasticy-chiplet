@@ -277,7 +277,7 @@ module mkGroupSchedulerNoStarvationTest (Test);
     // every cycle, independent of the embedded scheduler's own state.
     StreamID sid_noise = StreamID { id: 9, compute_type: ComputeType_IO };
     ChannelMessage noise_msg = ChannelMessage {
-        body: tagged Tag_Data tuple4(tagged Tag_Scalar 0, 0, 0, 0),
+        body: tagged Tag_Data tuple3(tagged Tag_Scalar 0, 0, 0),
         id: GlobalPortID { sid: sid_noise, pid: 1 } };
 
     rule always_grant;
