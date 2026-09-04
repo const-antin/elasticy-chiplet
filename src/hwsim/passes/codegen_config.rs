@@ -681,9 +681,8 @@ pub enum IOCfg {
     AWLinear   { input_idx: i32, tensor_shape: Vec<SymTileDim>, file_path_id: i32 },
     AWRandom   { input_data_idx: i32, input_addr_idx: i32, tensor_shape: Vec<usize>, base_addr: i32, file_path_id: i32, scale_row: i32, scale_col: i32 },
 
-    // SelectGen / MetaDataGen
+    // SelectGen 
     SG          { output_idx: i32, tensor_shape: Vec<usize>, file_path_id: i32 },
-    MetaDataGen { output_idx: i32, tensor_shape: Vec<usize>, file_path_id: i32 },
 
     // KV cache read/write
     KVRead  { output_idx: i32, idx_in_idx: i32, seq_len_in_idx: i32, tensor_shape: Vec<SymTileDim>, out_shape: Vec<SymTileDim>, stride: Vec<SymTileDim>, transposed: bool, file_path_id: i32, trigger_rank: i32, row_offset: u64 },
@@ -832,16 +831,6 @@ pub fn collect_io_cfg_for_group(
                 output_idx: oo,
                 tensor_shape: crate::hwsim::graph::tile::to_usize_vec(&sg.tensor_shape_tiled.clone().unwrap()).unwrap(),
                 file_path_id: sg.file_path_id as i32
-            });
-            continue;
-        }
-        if let Some(md) = n.as_any().downcast_ref::<nodes::MetaDataGen>() {
-            let oo = port_or(&md.get_outputs()[0]);
-            let (_sid,_tp) = pick_target(n);
-            m.insert(id, IOCfg::MetaDataGen{
-                output_idx: oo,
-                tensor_shape: crate::hwsim::graph::tile::to_usize_vec(&md.tensor_shape_tiled.clone().unwrap()).unwrap(),
-                file_path_id: md.file_path_id as i32
             });
             continue;
         }

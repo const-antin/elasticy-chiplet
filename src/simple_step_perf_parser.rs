@@ -1,7 +1,7 @@
 use std::println;
 
 use crate::hwsim::graph::nodes::{
-    Accum, AccumRetile, AccumRetileAxis, AddressReader, AddressReaderRef, AddressWriter, Broadcast, Bufferize, CacheReadAddrGen, CacheWriteAddrGen, EagerMerge, ExpandRef, FilterLastTile, FlatmapCounter, Flatten, Map, MetaDataGen, Partition, Promote, PromoteOuter, RandomAddressWriter, Reassemble, RepeatRef, RepeatStatic, Reshape, RetileStreamify, SelectGen, StepDeparallelize, Streamify, Counter2D, Counter};
+    Accum, AccumRetile, AccumRetileAxis, AddressReader, AddressReaderRef, AddressWriter, Broadcast, Bufferize, CacheReadAddrGen, CacheWriteAddrGen, EagerMerge, ExpandRef, FilterLastTile, FlatmapCounter, Flatten, Map, Partition, Promote, PromoteOuter, RandomAddressWriter, Reassemble, RepeatRef, RepeatStatic, Reshape, RetileStreamify, SelectGen, StepDeparallelize, Streamify, Counter2D, Counter};
 use crate::proto_driver::proto_headers::step_perf_ir_proto::{
     self as step_perf_ir_proto, data_type::Type, DimShape, ProgramGraph,
 };
@@ -916,11 +916,6 @@ fn parse_to_nodes_graph_inner(
                                     n_outputs: 1,
                                 }
                             }
-                            // Scale an F32 tile by a U64 metadata scalar --
-                            // `n_invalid * exp(-m_final)` in the analytic
-                            // ragged-padding correction (route 3). The count
-                            // MUST be U64 (MetadataGen reads u64 only) while
-                            // exp(-m) is F32, so this pairing is forced.
                             step_perf_ir_proto::elemto_elem_func::ElemElemFn::Mul(_) => {
                                 TypelessFunction {
                                     operations: vec![(
@@ -2037,12 +2032,9 @@ fn parse_to_nodes_graph_inner(
                 )))
             }
             Some(step_perf_ir_proto::operation::OpType::MetadataGen(metadata_gen)) => {
-                // MetadataGen doesn't have input_id, skip for now
-                // Output channel
                 let output_channel = get_or_create_output!(operation.id, 0);
 
-                // Create a MetadataGen node
-                nodes.push(Box::new(MetaDataGen::new_with_tile_size(
+                nodes.push(Box::new(SelectGen::new_with_tile_size(
                     output_channel,
                     operation.id as usize,
                     to_symbolic(&metadata_gen.dtype),
@@ -2960,8 +2952,6 @@ pub fn propagate_out_shapes(nodes: &mut [Box<dyn crate::hwsim::graph::nodes::Nod
                 Some(rar.tensor_shape_tiled.clone())
             } else if let Some(sg) = node.as_any().downcast_ref::<nodes::SelectGen>() {
                 sg.tensor_shape_tiled.clone()
-            } else if let Some(md) = node.as_any().downcast_ref::<nodes::MetaDataGen>() {
-                md.tensor_shape_tiled.clone()
             } else if let Some(aw) = node.as_any().downcast_ref::<nodes::AddressWriter>() {
                 Some(aw.tensor_shape_tiled.clone())
             } else if let Some(aw) = node.as_any().downcast_ref::<nodes::RandomAddressWriter>() {
@@ -4267,7 +4257,7 @@ mod test {
                     add(d.input_id);
                     add(d.ref_id);
                 }
-                Some(OpType::SelectGen(_)) | Some(OpType::MetadataGen(_)) => {}
+                Some(OpType::SelectGen(_)) => {}
                 Some(OpType::LinearOffChipLoadRef(l)) => add(l.ref_id),
                 Some(OpType::ExpandRef(e)) => {
                     add(e.input_id);

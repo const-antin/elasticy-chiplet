@@ -243,9 +243,6 @@ pub fn concise_label(node: &dyn Node) -> String {
     if let Some(sg) = any.downcast_ref::<nodes::SelectGen>() {
         return format!("SelectGen(id={}, tile={})", sg.id, fmt_tile(&sg.tile_size));
     }
-    if let Some(md) = any.downcast_ref::<nodes::MetaDataGen>() {
-        return format!("MetaDataGen(id={}, tile={})", md.id, fmt_tile(&md.tile_size));
-    }
 
     let ts = fmt_tile(&node.get_tile_size());
     let name = format!("{:?}", node);

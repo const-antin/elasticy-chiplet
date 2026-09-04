@@ -3884,24 +3884,6 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         Box::new(result)
     }
 
-    fn visit_meta_data_gen(&mut self, node: &nodes::MetaDataGen) -> Box<dyn std::any::Any> {
-        self.validate_node_tile_sizes(node, "MetaDataGen");
-        let downtiled_shape = self.scale_shape(&node.get_tile_size().unwrap());
-        let cropped = Downtiler::crop_shape(&downtiled_shape);
-
-        let (ctx, mut result) = self.begin_visit(node, cropped.clone());
-        for par_idx in 0..ctx.pf {
-            let mut copy = node.clone();
-            copy.tile_size = Some(cropped.clone());
-            let mut org_tensor_shape = node.tensor_shape_tiled.clone().unwrap();
-            org_tensor_shape.extend(downtiled_shape[0..2].to_vec());
-            copy.tensor_shape_tiled = Some(org_tensor_shape);
-            ctx.wire_copy(&mut copy, par_idx);
-            result.push(Box::new(copy) as Box<dyn Node>);
-        }
-        Box::new(result)
-    }
-
     fn visit_repeat_ref(&mut self, node: &nodes::RepeatRef) -> Box<dyn std::any::Any> {
         self.validate_node_tile_sizes(node, "RepeatRef");
         let new_dim = self.scale_shape(&node.get_tile_size().unwrap());

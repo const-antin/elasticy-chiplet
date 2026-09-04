@@ -274,10 +274,6 @@ impl NodeVisitor for NodeTypeVisitor {
         Box::new(NodeType::IO)
     }
 
-    fn visit_meta_data_gen(&mut self, _node: &nodes::MetaDataGen) -> Box<dyn Any> {
-        Box::new(NodeType::IO)
-    }
-
     fn visit_streamify(&mut self, _node: &nodes::Streamify) -> Box<dyn Any> {
         Box::new(NodeType::Meta)
     }

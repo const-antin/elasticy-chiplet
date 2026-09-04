@@ -14,7 +14,7 @@
 //! - `AR_Random` reads one logical address per request and expands it into a
 //!   `scale_row` x `scale_col` block of addresses; `AW_Random` is the dual
 //!   sink, draining one block of data per address.
-//! - `SelectGen`/`MetaDataGen` each stream a pre-loaded table of values, one
+//! - `SelectGen` each stream a pre-loaded table of values, one
 //!   per cycle, with BSV's fixed (not loop-derived) stop-token scheme.
 //!
 //! Off-chip bandwidth gating reuses [`super::super::scheduler::CreditArbiter`]
@@ -42,8 +42,7 @@ pub struct IoUnit {
     /// `AR_Linear`/`AR_Dynamic`'s current 8-D loop index (also used for
     /// `AR_Random`/`AW_Random`'s `(row, col)` block position via `idx[0..2]`).
     idx: Rc<Reg<[u32; 8]>>,
-    /// `AW_Linear`/`AW_Random`'s consumed-element count; `SelectGen`/
-    /// `MetaDataGen`'s table index.
+    /// `AW_Linear`/`AW_Random`'s consumed-element count; `SelectGen`'s table index.
     seen: Rc<Reg<u32>>,
     /// `AR_Random`/`AW_Random`'s currently-held logical address.
     latched: Rc<Reg<i64>>,
@@ -164,16 +163,16 @@ impl IoUnit {
         self.outputs[out_idx].enq(msg);
     }
 
-    /// `SelectGen`/`MetaDataGen`: stream `table[i]` one element per cycle,
+    /// `SelectGen`: stream `table[i]` one element per cycle,
     /// with BSV's fixed (not loop-derived) stop-token scheme: 3 for every
     /// element but the last, 4 (and end=1) for the last. No upstream to
     /// inherit a t_st from, so it's always 0 (`ReconfigurableIOUnit.bsv`'s
-    /// `mkSelectGen`/`mkMetaDataGen`).
+    /// `mkSelectGen`).
     /// `as_mask`: emit each table entry as [`Data::Mask128`] rather than a
     /// [`Data::Tile`]. `SelectGen` feeds a `Partition`'s selector port, and
     /// `MetaUnit`'s `Cfg::Partition` only matches `Data::Mask128` — it
     /// `continue`s on anything else, so a `Tile` selector is silently skipped
-    /// forever and the partition starves. `MetaDataGen` keeps the tile form.
+    /// forever and the partition starves.
     fn run_table_stream(&self, output_idx: usize, table: &[i64], as_mask: bool) {
         if table.is_empty() || self.end_seen.read() {
             return;
@@ -310,7 +309,6 @@ fn claimed_ports(cfg: &ReconfigurableIoUnitConfig) -> [bool; NUM_PORTS] {
             mark(c.data_input_idx);
         }
         ReconfigurableIoUnitConfig::SelectGen(c) => mark(c.output_idx),
-        ReconfigurableIoUnitConfig::MetaDataGen(c) => mark(c.output_idx),
         ReconfigurableIoUnitConfig::ArConst(c) => mark(c.output_idx),
     }
     claimed
@@ -568,9 +566,6 @@ impl Module for IoUnit {
             }
             ReconfigurableIoUnitConfig::SelectGen(c) => {
                 self.run_table_stream(c.output_idx, &c.table, true)
-            }
-            ReconfigurableIoUnitConfig::MetaDataGen(c) => {
-                self.run_table_stream(c.output_idx, &c.table, false)
             }
             // `mkAR_Const` (`codegen_config.rs`'s `IOCfg::ARConst` doc): a
             // source that emits its config-literal value `c.count` times then
@@ -936,28 +931,4 @@ mod tests {
         }
     }
 
-    #[test]
-    fn select_gen_and_meta_data_gen_stream_their_table_with_fixed_stop_tokens() {
-        use crate::hwsim::elasticy::configs::{MetaDataGenConfig, SelectGenConfig};
-        for variant in 0..2 {
-            let mut sim = Simulation::new();
-            let (unit, _inputs, outputs) = build(&mut sim);
-            let table = vec![5, 6, 7];
-            let cfg = if variant == 0 {
-                ReconfigurableIoUnitConfig::SelectGen(SelectGenConfig {
-                    output_idx: 0,
-                    table,
-                })
-            } else {
-                ReconfigurableIoUnitConfig::MetaDataGen(MetaDataGenConfig {
-                    output_idx: 0,
-                    table,
-                })
-            };
-            unit.reconfigure(Some(cfg));
-            let got = drain(&outputs, 0, &mut sim, 3);
-            assert_eq!(got, vec![(5, 3, 0), (6, 3, 0), (7, 4, 1)]);
-            assert!(unit.all_outputs_end_token_dequeued());
-        }
-    }
 }

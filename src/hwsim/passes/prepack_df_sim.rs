@@ -65,7 +65,7 @@ use crate::hwsim::{
             RepeatStatic as GraphRepeatStatic, Reassemble as GraphReassemble, Rotate,
             KvCacheRead as GraphKvCacheRead, KvCacheWrite as GraphKvCacheWrite,
             RowWiseAppend as GraphRowWiseAppend, ColWiseAppend as GraphColWiseAppend,
-            SelectGen, MetaDataGen, TiledReshape, TiledRetileStreamify, Reshape,
+            SelectGen, TiledReshape, TiledRetileStreamify, Reshape,
             Literal as GraphLiteral,
             Select as GraphSelect, TakeLast as GraphTakeLast,
         },
@@ -1028,53 +1028,6 @@ pub fn attach_prepack_df_simulation<'a>(
                 program_builder.add_child(DfPrinter::new_labeled(
                     drain,
                     cfg.df_printer_edge_labels.get(&sg.output).cloned(),
-                ));
-            }
-            continue;
-        }
-
-        if let Some(mdg) = n.as_any().downcast_ref::<MetaDataGen>() {
-            let o = dam_of(&slots, mdg.output);
-            df_nodes.push(json!({
-                "graph_node_id": id,
-                "operator": "MetaDataGen",
-                "file_path_id": mdg.file_path_id,
-                "out_channels": [o],
-            }));
-            let snd = take_send(&mut slots, mdg.output)?;
-            let shape = mdg.tensor_shape_tiled.as_ref().unwrap_or_else(|| {
-                panic!("MetaDataGen node id {} has no tensor_shape_tiled", id)
-            });
-            validate_reader_shape(
-                shape,
-                cfg.reader_dynamic_extent,
-                cfg.max_reader_tiles,
-            )
-            .map_err(|e| PrepackDfSimError::ReaderTilePlan {
-                operator: "MetaDataGen",
-                node_id: id,
-                err: e,
-            })?;
-            let hex_path = resolve_reader_hex_path(&cfg.reader_hex_base_dir, mdg.file_path_id);
-            program_builder.add_child(LinearAddressReader::new(
-                shape.clone(),
-                cfg.reader_dynamic_extent,
-                snd,
-                hex_path,
-            ));
-            if !consumer_inputs.contains(&mdg.output) {
-                let o = dam_of(&slots, mdg.output);
-                df_nodes.push(json!({
-                    "graph_node_id": take_df_viz_aux_id(&mut df_viz_aux_seq),
-                    "operator": "OrphanOutPrinter",
-                    "note": "MetaDataGen output has no graph consumer",
-                    "in_channels": [o],
-                    "out_channels": [],
-                }));
-                let drain = take_recv(&mut slots, mdg.output)?;
-                program_builder.add_child(DfPrinter::new_labeled(
-                    drain,
-                    cfg.df_printer_edge_labels.get(&mdg.output).cloned(),
                 ));
             }
             continue;

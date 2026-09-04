@@ -1279,15 +1279,6 @@ pub struct SelectGenConfig {
 }
 frag_struct!(SelectGenConfig { output_idx, table });
 
-/// `MetaDataGenCfg` — structurally identical to `SelectGen` (BSV keeps it as
-/// a separate sub-unit/config tag streaming a different table, so this stays
-/// a distinct Rust type for fidelity rather than reusing `SelectGenConfig`).
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
-pub struct MetaDataGenConfig {
-    pub output_idx: usize,
-    pub table: Vec<Scalar>,
-}
-frag_struct!(MetaDataGenConfig { output_idx, table });
 
 /// `AR_ConstCfg` — rustsim's real (non-placeholder) model of the real BSV
 /// `mkAR_Const` unit (`codegen_config.rs`'s `IOCfg::ARConst` doc): a source
@@ -1332,7 +1323,6 @@ pub enum ReconfigurableIoUnitConfig {
     ArRandom(ArRandomConfig),
     AwRandom(AwRandomConfig),
     SelectGen(SelectGenConfig),
-    MetaDataGen(MetaDataGenConfig),
     ArConst(ArConstConfig),
 }
 frag_enum_variants!(ReconfigurableIoUnitConfig {
@@ -1342,8 +1332,7 @@ frag_enum_variants!(ReconfigurableIoUnitConfig {
     ArRandom(ArRandomConfig) = 3,
     AwRandom(AwRandomConfig) = 4,
     SelectGen(SelectGenConfig) = 5,
-    MetaDataGen(MetaDataGenConfig) = 6,
-    ArConst(ArConstConfig) = 7,
+    ArConst(ArConstConfig) = 6,
 });
 
 #[cfg(test)]

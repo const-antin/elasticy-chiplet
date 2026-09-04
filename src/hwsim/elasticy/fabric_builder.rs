@@ -21,7 +21,7 @@ use crate::hwsim::elasticy::configs::{
     SelectConfig, TakeLastConfig,
     UnaryMapConfig, BinaryMapConfig, AccumulateConfig, AccumulateBigTileConfig,
     ArLinearConfig, AwLinearConfig, ArDynamicConfig, ArRandomConfig, AwRandomConfig,
-    SelectGenConfig, MetaDataGenConfig, ArConstConfig, BufferizeConfig, ParallelConfig,
+    SelectGenConfig, ArConstConfig, BufferizeConfig, ParallelConfig,
     Opcode, GemmNodeConfig,
 };
 use crate::hwsim::elasticy::groups::{Io3MetaConfig, Pmu3MetaComputeConfig, Matmul0Pre0PostConfig, MetaChain3Config, ComputeDirectConfig};
@@ -554,7 +554,7 @@ fn sym_tile_dims_to_i64_array(dims: &[SymTileDim]) -> [i64; 8] {
 }
 
 /// Converts an IOCfg enum to appropriate IO configuration.
-/// The value table a `SelectGen`/`MetaDataGen` streams.
+/// The value table a `SelectGen` streams.
 ///
 /// dfsim drives these as a `LinearAddressReader` over `tensor_shape_tiled`,
 /// reading the sidecar `{file_path_id}.hex` next to the protobuf
@@ -660,12 +660,6 @@ pub fn io_cfg_to_config(cfg: &IOCfg) -> ReconfigurableAnyConfig {
         }
         IOCfg::SG { output_idx, tensor_shape, file_path_id } => {
             ReconfigurableIoUnitConfig::SelectGen(SelectGenConfig {
-                output_idx: *output_idx as usize,
-                table: reader_table(*file_path_id, tensor_shape),
-            })
-        }
-        IOCfg::MetaDataGen { output_idx, tensor_shape, file_path_id } => {
-            ReconfigurableIoUnitConfig::MetaDataGen(MetaDataGenConfig {
                 output_idx: *output_idx as usize,
                 table: reader_table(*file_path_id, tensor_shape),
             })

@@ -3832,67 +3832,6 @@ impl Node for SelectGen {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct MetaDataGen {
-    pub output: EdgeID,
-    pub id: usize,
-    pub meta: NodeMeta,
-    pub file_path_id: usize,
-    // pub data: Option<ArrayD<Scalar>>,
-    pub tile_size: Option<[SymTileDim; 2]>,
-    pub tensor_shape_tiled: Option<Vec<SymTileDim>>,
-}
-
-impl MetaDataGen {
-    pub fn new(output: EdgeID, file_path_id: usize) -> Self {
-        Self {
-            output,
-            id: next_id(),
-            meta: NodeMeta::default(),
-            file_path_id,
-            // data: None,
-            tile_size: None,
-            tensor_shape_tiled: None,
-        }
-    }
-
-    pub fn new_with_tile_size(
-        output: EdgeID,
-        file_path_id: usize,
-        tile_size: [SymTileDim; 2],
-        tensor_shape_tiled: Vec<SymTileDim>,
-    ) -> Self {
-        Self {
-            output,
-            id: next_id(),
-            meta: NodeMeta::default(),
-            file_path_id,
-            // data: None,
-            tile_size: Some(tile_size),
-            tensor_shape_tiled: Some(tensor_shape_tiled),
-        }
-    }
-}
-
-impl Node for MetaDataGen {
-    impl_default_functions!(visit_meta_data_gen);
-    fn get_inputs(&self) -> Vec<EdgeID> {
-        vec![]
-    }
-    fn get_outputs(&self) -> Vec<EdgeID> {
-        vec![self.output]
-    }
-    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
-        false
-    }
-    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
-        rewrite_port!(self.output, old_target, new_targets)
-    }
-    fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
-        self.tile_size.clone()
-    }
-}
-
 /// Auto-active counter that emits count tokens up to `max`.
 /// Corresponds to BSV `Tag_Counter` / `CounterConfig`.
 #[derive(Debug, Clone)]
