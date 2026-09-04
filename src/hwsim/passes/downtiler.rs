@@ -743,7 +743,7 @@ pub fn compute_token_channels(nodes: &[Box<dyn Node>]) -> HashSet<ChannelID> {
 /// Detect all channels carrying a "select/index" stream using forward
 /// propagation from known select-stream sources.
 ///
-/// Seeds: EagerMerge `index_output`, SelectGen `output`.
+/// Seeds: EagerMerge `index_output`, non-metadata SelectGen `output`.
 ///
 /// Propagation rules:
 /// - Bufferize: data_input → data_output (propagate). token_request stops.
@@ -856,7 +856,11 @@ pub fn compute_select_channels(nodes: &[Box<dyn Node>]) -> HashSet<ChannelID> {
                 queue.push(em.index_output);
             }
         }
-        if let Some(sg) = n.as_any().downcast_ref::<nodes::SelectGen>() {
+        if let Some(sg) = n
+            .as_any()
+            .downcast_ref::<nodes::SelectGen>()
+            .filter(|sg| !sg.is_meta)
+        {
             if sel_chs.insert(sg.output) {
                 queue.push(sg.output);
             }
