@@ -839,6 +839,11 @@ pub fn compute_scan_invocations(
     m
 }
 
+/// Detect scalar control streams originating at selector-producing nodes.
+///
+/// SelectGen emits logical scalar values even when it reads metadata. Those
+/// streams retain their logical ranks through scalar-only operators until a
+/// tensor consumer or an explicit scalar-to-physical boundary consumes them.
 pub fn compute_select_channels(nodes: &[Box<dyn Node>]) -> HashSet<ChannelID> {
     let mut ch_to_consumer: HashMap<ChannelID, usize> = HashMap::new();
     for (i, n) in nodes.iter().enumerate() {
@@ -856,11 +861,7 @@ pub fn compute_select_channels(nodes: &[Box<dyn Node>]) -> HashSet<ChannelID> {
                 queue.push(em.index_output);
             }
         }
-        if let Some(sg) = n
-            .as_any()
-            .downcast_ref::<nodes::SelectGen>()
-            .filter(|sg| !sg.is_meta)
-        {
+        if let Some(sg) = n.as_any().downcast_ref::<nodes::SelectGen>() {
             if sel_chs.insert(sg.output) {
                 queue.push(sg.output);
             }
@@ -1109,7 +1110,8 @@ impl<'a> Downtiler<'a> {
                 || n.as_any().downcast_ref::<nodes::KvCacheRead>().is_some()
                 || n.as_any().downcast_ref::<nodes::KvCacheWrite>().is_some()
                 || n.as_any().downcast_ref::<nodes::RowWiseAppend>().is_some()
-                || n.as_any().downcast_ref::<nodes::ColWiseAppend>().is_some();
+                || n.as_any().downcast_ref::<nodes::ColWiseAppend>().is_some()
+                || n.as_any().downcast_ref::<nodes::FilterLastTile>().is_some();
             let select_inputs = if let Some(buf) = n.as_any().downcast_ref::<Bufferize>() {
                 buf.data_inputs.clone()
             } else {
@@ -3887,17 +3889,14 @@ impl<'a> NodeVisitor for Downtiler<'a> {
 
     fn visit_select_gen(&mut self, node: &nodes::SelectGen) -> Box<dyn std::any::Any> {
         self.validate_node_tile_sizes(node, "SelectGen");
-        let hw_ts = [
-            SymTileDim::Static(self.hardware_tile_size),
-            SymTileDim::Static(self.hardware_tile_size),
-        ];
-        let (ctx, mut result) = self.begin_visit(node, hw_ts.clone());
+        let scalar_tile_size = node
+            .get_tile_size()
+            .unwrap_or([SymTileDim::Static(1), SymTileDim::Static(1)]);
+        let (ctx, mut result) = self.begin_visit(node, scalar_tile_size.clone());
         for par_idx in 0..ctx.pf {
             let mut copy = node.clone();
-            copy.tile_size = Some(hw_ts.clone());
-            let mut org_tensor_shape = node.tensor_shape_tiled.clone().unwrap();
-            org_tensor_shape.extend([SymTileDim::Static(1), SymTileDim::Static(1)].to_vec());
-            copy.tensor_shape_tiled = Some(org_tensor_shape);
+            copy.tile_size = Some(scalar_tile_size.clone());
+            copy.tensor_shape_tiled = node.tensor_shape_tiled.clone();
             ctx.wire_copy(&mut copy, par_idx);
             result.push(Box::new(copy) as Box<dyn Node>);
         }
@@ -4502,12 +4501,27 @@ impl<'a> NodeVisitor for Downtiler<'a> {
 
     fn visit_filter_last_tile(&mut self, node: &nodes::FilterLastTile) -> Box<dyn std::any::Any> {
         println!("FilterLastTile: Visiting node {:?}", node);
-        let ts = node.get_tile_size()
-            .unwrap();
-        let (ctx, mut result) = self.begin_visit(node, ts);
+        let ts = node.get_tile_size().unwrap();
+        let (ctx, mut result) = self.begin_visit(node, ts.clone());
         for par_idx in 0..ctx.pf {
             let mut copy = node.clone();
             ctx.wire_copy(&mut copy, par_idx);
+            let scalar_input = copy.input;
+            let promoted_once = ChannelID::new();
+            let promoted_twice = ChannelID::new();
+            result.push(Box::new(nodes::Promote::new_with_tile_size(
+                scalar_input,
+                promoted_once,
+                0,
+                ts.clone(),
+            )) as Box<dyn Node>);
+            result.push(Box::new(nodes::Promote::new_with_tile_size(
+                promoted_once,
+                promoted_twice,
+                0,
+                ts.clone(),
+            )) as Box<dyn Node>);
+            copy.input = promoted_twice;
             result.push(Box::new(copy) as Box<dyn Node>);
         }
         Box::new(result)
