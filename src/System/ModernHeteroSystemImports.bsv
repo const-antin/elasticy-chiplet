@@ -4,11 +4,11 @@ import HandshakeTypes::*;
 import Parameters::*;
 
 
-typedef 1 NUM_IO;
-typedef 1 NUM_CU;
+typedef TMul#(3, GRID_N) NUM_IO;
+typedef TMul#(GRID_N, GRID_N) NUM_CU;
 typedef 0 NUM_MU;
 typedef NUM_CU NUM_MMU;
-typedef 1 NUM_PMU;
+typedef TMul#(NUM_PMUS_X, NUM_PMUS_Y) NUM_PMU;
 // Off-chip bandwidth (credits): tune refill + bucket caps; SMU batching via burst/tile costs.
 typedef TAdd#(NUM_IO, NUM_PMU) OFFCHIP_CREDIT_CLIENTS;
 typedef 2 OFFCHIP_READ_REFILL_PER_CYCLE;
@@ -32,7 +32,7 @@ typedef TMul#(NUM_COMPUTE_TYPES, MAX_STREAM_IDS_PER_TYPE) NUM_INSTRUCTIONS;  // 
 typedef TMul#(NUM_COMPUTE_TYPES, MAX_STREAM_IDS_PER_TYPE) NUM_ENTRIES;  // Preemption table entries (should be >= 5 * MAX_STREAM_IDS_PER_TYPE)
 
 // Grid scale and per-resource coordinates (shared by ModernHeteroSystem and SchedulerImport synthesize wrappers)
-Integer n = valueOf(4);
+Integer n = valueOf(GRID_N);
 
 function XLoc io_x(UInt#(TLog#(NUM_IO)) i);
     if (i < fromInteger(n)) return extend(i) + extend(i) + 1;
