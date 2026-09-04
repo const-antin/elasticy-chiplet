@@ -11,6 +11,46 @@ pub fn dfsim_real_hex_enabled() -> bool {
         .unwrap_or(false)
 }
 
+fn build_reader_hex_plan(
+    graph: &[Box<dyn hwsim::hwsim::graph::nodes::Node>],
+    dyn_extent: usize,
+) -> Vec<serde_json::Value> {
+    let mut plan: Vec<serde_json::Value> = graph
+        .iter()
+        .filter_map(|n| {
+            if let Some(ar) = n
+                .as_any()
+                .downcast_ref::<hwsim::hwsim::graph::nodes::AddressReader>()
+            {
+                let walk_shape = ar.out_shape_tiled.as_slice();
+                return Some(serde_json::json!({
+                    "file_path_id": ar.file_path_id,
+                    "total_tiles": hwsim::hwsim::hwsim_df::operators::linear_address_reader_tile_count(
+                        walk_shape,
+                        dyn_extent,
+                    ),
+                    "reader_kind": "address_reader",
+                }));
+            }
+            let sg = n
+                .as_any()
+                .downcast_ref::<hwsim::hwsim::graph::nodes::SelectGen>()?;
+            let shape = sg.tensor_shape_tiled.as_ref()?;
+            let reader_kind = if sg.is_meta { "meta_gen" } else { "select_gen" };
+            Some(serde_json::json!({
+                "file_path_id": sg.file_path_id,
+                "total_tiles": hwsim::hwsim::hwsim_df::operators::linear_address_reader_tile_count(
+                    shape,
+                    dyn_extent,
+                ),
+                "reader_kind": reader_kind,
+            }))
+        })
+        .collect();
+    plan.sort_by_key(|e| e["file_path_id"].as_u64().unwrap_or(0));
+    plan
+}
+
 pub fn run_dfsim_only(
     pb_file: &str,
     graph: &[Box<dyn hwsim::hwsim::graph::nodes::Node>],
@@ -24,33 +64,7 @@ pub fn run_dfsim_only(
         .parent()
         .expect("pb file must have a parent directory");
     let real_hex = dfsim_real_hex_enabled();
-    let mut plan: Vec<serde_json::Value> = graph
-        .iter()
-        .filter_map(|n| {
-            if let Some(ar) = n.as_any().downcast_ref::<hwsim::hwsim::graph::nodes::AddressReader>() {
-                let walk_shape = ar.out_shape_tiled.as_slice();
-                return Some(serde_json::json!({
-                    "file_path_id": ar.file_path_id,
-                    "total_tiles": hwsim::hwsim::hwsim_df::operators::linear_address_reader_tile_count(
-                        walk_shape,
-                        dyn_extent,
-                    ),
-                    "reader_kind": "address_reader",
-                }));
-            }
-            let sg = n.as_any().downcast_ref::<hwsim::hwsim::graph::nodes::SelectGen>().unwrap();
-            let shape = sg.tensor_shape_tiled.as_ref()?;
-            return Some(serde_json::json!({
-                "file_path_id": sg.file_path_id,
-                "total_tiles": hwsim::hwsim::hwsim_df::operators::linear_address_reader_tile_count(
-                    shape,
-                    dyn_extent,
-                ),
-                "reader_kind": "select_gen",
-            }));
-        })
-        .collect();
-    plan.sort_by_key(|e| e["file_path_id"].as_u64().unwrap_or(0));
+    let plan = build_reader_hex_plan(graph, dyn_extent);
     let plan_path = pb_parent.join("dfsim_reader_hex_plan.json");
     let plan_json = serde_json::to_string_pretty(&plan)
         .unwrap_or_else(|e| panic!("dfsim_reader_hex_plan json: {e}"));
@@ -186,4 +200,54 @@ pub fn run_dfsim_subprocess(pb_file: &str, out_dir: &str) -> Option<String> {
     };
     println!("{msg}");
     Some(msg)
+}
+
+#[cfg(test)]
+mod tests {
+    use dam::channel::ChannelID;
+    use hwsim::hwsim::graph::nodes::{AddressReader, Broadcast, Node, SelectGen};
+    use hwsim::hwsim::graph::tile::SymTileDim;
+    use hwsim::hwsim::scalar::Scalar;
+
+    #[test]
+    fn reader_hex_plan_skips_unrelated_graph_nodes() {
+        let tile = [SymTileDim::Static(16), SymTileDim::Static(16)];
+        let graph: Vec<Box<dyn Node>> = vec![
+            Box::new(Broadcast::new(ChannelID::new(), vec![ChannelID::new()])),
+            Box::new(SelectGen::new_with_tile_size(
+                ChannelID::new(),
+                9,
+                tile.clone(),
+                vec![SymTileDim::Static(2), SymTileDim::Static(3)],
+            )),
+            Box::new(AddressReader::new_with_tile_size(
+                ChannelID::new(),
+                4,
+                tile,
+                vec![SymTileDim::Static(5)],
+                vec![SymTileDim::Static(5)],
+                vec![SymTileDim::Static(5)],
+                false,
+                Scalar::FP32(0.0),
+            )),
+        ];
+
+        let plan = super::build_reader_hex_plan(&graph, 8);
+
+        assert_eq!(
+            plan,
+            vec![
+                serde_json::json!({
+                    "file_path_id": 4,
+                    "total_tiles": 5,
+                    "reader_kind": "address_reader",
+                }),
+                serde_json::json!({
+                    "file_path_id": 9,
+                    "total_tiles": 6,
+                    "reader_kind": "select_gen",
+                }),
+            ]
+        );
+    }
 }
