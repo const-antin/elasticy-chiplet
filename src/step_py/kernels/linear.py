@@ -8,7 +8,17 @@ import torch
 from step_py.datatype import Stream, Float32
 from step_py.functions import map_accum_fn, map_fn, init_fn
 from step_py.ops import LinearOffChipLoad
-from step_py.ops import Reshape, Bufferize, Streamify, BinaryMapAccum
+from step_py.ops import (
+    Reshape,
+    Bufferize,
+    Streamify,
+    BinaryMap,
+    BinaryMapAccum,
+    Broadcast,
+    Flatten,
+    Parallelize,
+    StaticReassemble,
+)
 from step_py.utility_ops import *
 
 
@@ -158,3 +168,374 @@ def Linear(
     )
 
     return result
+
+
+def Linear_TP_Row(
+    step_graph: MultiDiGraph,
+    input: Union[torch.Tensor, StepOps, Tuple[StepOps, int]],
+    weight: torch.Tensor,
+    tile_config: LinearTileConfig,
+    comp_bw: int,
+    write_back_mu: bool,
+    tp_degree: int,
+    par_dispatch: int = 1,
+    weight_transposed: bool = True,
+    load_parallel_factor: int = 1,
+    matmul_parallel_factor: int = 1,
+    group_id: int = 0,
+) -> StepOps:
+    """
+    Row-parallel tiled linear.
+
+    The K dimension is split evenly across ``tp_degree`` branches. Each
+    branch computes a partial [M, N] result and the partials are summed with
+    a balanced tree of element-wise add nodes.
+
+    weight_transposed=True  → weight shape [N, K] (hwsim-compatible, default)
+    weight_transposed=False → weight shape [K, N]
+    """
+    if (
+        not isinstance(tp_degree, int)
+        or isinstance(tp_degree, bool)
+        or tp_degree <= 0
+    ):
+        raise ValueError("tp_degree must be a positive integer")
+
+    if not isinstance(input, torch.Tensor):
+        if tp_degree == 1:
+            return Linear(
+                step_graph=step_graph,
+                input=input,
+                weight=weight,
+                tile_config=tile_config,
+                comp_bw=comp_bw,
+                write_back_mu=write_back_mu,
+                par_dispatch=par_dispatch,
+                weight_transposed=weight_transposed,
+                load_parallel_factor=load_parallel_factor,
+                matmul_parallel_factor=matmul_parallel_factor,
+                group_id=group_id,
+            )
+        raise NotImplementedError(
+            "Linear_TP_Row currently requires a torch.Tensor input when tp_degree > 1"
+        )
+
+    if weight.ndim != 2:
+        raise ValueError("weight must be a rank-2 tensor")
+    if input.ndim < 2:
+        raise ValueError("input must have at least two dimensions")
+
+    if weight_transposed:
+        n, k = weight.shape
+        weight_shard_dim = 1
+    else:
+        k, n = weight.shape
+        weight_shard_dim = 0
+
+    if input.shape[-1] != k:
+        raise ValueError(
+            f"input K dimension ({input.shape[-1]}) must match weight K dimension ({k})"
+        )
+    if k % tp_degree != 0:
+        raise ValueError(f"K ({k}) must be divisible by tp_degree ({tp_degree})")
+
+    shard_k = k // tp_degree
+    if shard_k % tile_config.k != 0:
+        raise ValueError(
+            f"K shard size ({shard_k}) must be divisible by tile k ({tile_config.k})"
+        )
+    if input.shape[-2] % tile_config.m != 0:
+        raise ValueError("input M dimension must be divisible by tile m")
+    if n % tile_config.n != 0:
+        raise ValueError("weight N dimension must be divisible by tile n")
+
+    weight_shards = torch.chunk(weight, tp_degree, dim=weight_shard_dim)
+    partial_results = []
+    input_shape = tuple(input.shape)
+    outer_dims = input_shape[:-2] + (input_shape[-2] // tile_config.m,)
+    full_k_tiles = k // tile_config.k
+    shard_k_tiles = shard_k // tile_config.k
+    n_tiles = n // tile_config.n
+    input_outer_strides = []
+    running_stride = full_k_tiles
+    for dim in reversed(outer_dims):
+        input_outer_strides.append(running_stride)
+        running_stride *= dim
+    input_outer_strides.reverse()
+
+    formatted_input = LinearOffChipLoad(
+        underlying=input,
+        stride=(shard_k_tiles,) + tuple(input_outer_strides) + (0, 1),
+        out_shape_tiled=(tp_degree,)
+        + outer_dims
+        + (n_tiles, shard_k_tiles),
+        tile_row=tile_config.m,
+        tile_col=tile_config.k,
+        par_dispatch=par_dispatch,
+        parallel_factor=load_parallel_factor,
+        group_id=group_id,
+    )
+    input_rank = get_stream(formatted_input).rank
+    flattened_input = Flatten(
+        graph=step_graph,
+        input=formatted_input,
+        min_rank=input_rank - 1,
+        max_rank=input_rank,
+        group_id=group_id,
+    )
+    parallelized_input = Parallelize(
+        graph=step_graph,
+        input=flattened_input,
+        parallelize_rank=get_stream(flattened_input).rank,
+        num_consumers=tp_degree,
+        group_id=group_id,
+    )
+
+    for shard_idx, weight_shard in enumerate(weight_shards):
+        weight_shard = weight_shard.contiguous()
+
+        formatted_weight = LinearOffChipLoad(
+            underlying=weight_shard,
+            stride=(0,) * len(outer_dims)
+            + ((shard_k_tiles, 1) if weight_transposed else (1, n_tiles)),
+            out_shape_tiled=outer_dims + (n_tiles, shard_k_tiles),
+            tile_row=tile_config.n if weight_transposed else tile_config.k,
+            tile_col=tile_config.k if weight_transposed else tile_config.n,
+            par_dispatch=par_dispatch,
+            parallel_factor=load_parallel_factor,
+            group_id=group_id,
+        )
+
+        partial_result = BinaryMapAccum(
+            graph=step_graph,
+            in1=(parallelized_input, shard_idx),
+            in2=formatted_weight,
+            fn=map_accum_fn.Matmul(weight_transposed=weight_transposed),
+            init_fn=init_fn.Zero(
+                shape=(tile_config.m, tile_config.n),
+                dtype=Float32(),
+            ),
+            rank=1,
+            write_back_mu=write_back_mu if tp_degree == 1 else True,
+            compute_bw=comp_bw,
+            group_id=group_id,
+            parallel_factor=matmul_parallel_factor,
+        )
+        if tp_degree > 1:
+            buffer_rank = get_stream(partial_result).rank
+            buffered_result = Bufferize(
+                step_graph,
+                partial_result,
+                rank=buffer_rank,
+                group_id=group_id,
+            )
+            partial_result = Streamify(
+                step_graph,
+                buffered_result,
+                repeat_factor=[],
+                rank=buffer_rank,
+                group_id=group_id,
+            )
+        partial_results.append(partial_result)
+
+    while len(partial_results) > 1:
+        next_level = []
+        for idx in range(0, len(partial_results), 2):
+            if idx + 1 == len(partial_results):
+                next_level.append(partial_results[idx])
+                continue
+            next_level.append(
+                BinaryMap(
+                    graph=step_graph,
+                    in1=partial_results[idx],
+                    in2=partial_results[idx + 1],
+                    fn=map_fn.Add(),
+                    write_back_mu=(
+                        write_back_mu if len(partial_results) == 2 else False
+                    ),
+                    compute_bw=comp_bw,
+                    group_id=group_id,
+                )
+            )
+        partial_results = next_level
+
+    return partial_results[0]
+
+def Linear_TP_Column(
+    step_graph: MultiDiGraph,
+    input: Union[torch.Tensor, StepOps, Tuple[StepOps, int]],
+    weight: torch.Tensor,
+    tile_config: LinearTileConfig,
+    comp_bw: int,
+    write_back_mu: bool,
+    tp_degree: int,
+    par_dispatch: int = 1,
+    weight_transposed: bool = True,
+    load_parallel_factor: int = 1,
+    matmul_parallel_factor: int = 1,
+    group_id: int = 0,
+) -> StepOps:
+    """
+    Column-parallel tiled linear.
+
+    The N dimension is split evenly across ``tp_degree`` branches. The full
+    input is loaded once and broadcast to every branch. The N-sharded branch
+    outputs are reassembled in column order into one full-width output stream.
+    """
+    if (
+        not isinstance(tp_degree, int)
+        or isinstance(tp_degree, bool)
+        or tp_degree <= 0
+    ):
+        raise ValueError("tp_degree must be a positive integer")
+    if not isinstance(input, torch.Tensor):
+        raise NotImplementedError(
+            "Linear_TP_Column currently requires a torch.Tensor input"
+        )
+    if weight.ndim != 2:
+        raise ValueError("weight must be a rank-2 tensor")
+    if input.ndim < 2:
+        raise ValueError("input must have at least two dimensions")
+
+    if weight_transposed:
+        n, k = weight.shape
+        weight_shard_dim = 0
+    else:
+        k, n = weight.shape
+        weight_shard_dim = 1
+
+    if input.shape[-1] != k:
+        raise ValueError(
+            f"input K dimension ({input.shape[-1]}) must match weight K dimension ({k})"
+        )
+    if n % tp_degree != 0:
+        raise ValueError(f"N ({n}) must be divisible by tp_degree ({tp_degree})")
+
+    shard_n = n // tp_degree
+    if shard_n % tile_config.n != 0:
+        raise ValueError(
+            f"N shard size ({shard_n}) must be divisible by tile n ({tile_config.n})"
+        )
+    if k % tile_config.k != 0:
+        raise ValueError("weight K dimension must be divisible by tile k")
+    if input.shape[-2] % tile_config.m != 0:
+        raise ValueError("input M dimension must be divisible by tile m")
+
+    input_shape = tuple(input.shape)
+    outer_dims = input_shape[:-2] + (input_shape[-2] // tile_config.m,)
+    k_tiles = k // tile_config.k
+    shard_n_tiles = shard_n // tile_config.n
+    input_outer_strides = []
+    running_stride = k_tiles
+    for dim in reversed(outer_dims):
+        input_outer_strides.append(running_stride)
+        running_stride *= dim
+    input_outer_strides.reverse()
+
+    formatted_input = LinearOffChipLoad(
+        underlying=input,
+        stride=tuple(input_outer_strides) + (0, 1),
+        out_shape_tiled=outer_dims + (shard_n_tiles, k_tiles),
+        tile_row=tile_config.m,
+        tile_col=tile_config.k,
+        par_dispatch=par_dispatch,
+        parallel_factor=load_parallel_factor,
+        group_id=group_id,
+    )
+    broadcast_input = Broadcast(
+        graph=step_graph,
+        input=formatted_input,
+        num_consumers=tp_degree,
+        group_id=group_id,
+    )
+
+    results = []
+    weight_shards = torch.chunk(weight, tp_degree, dim=weight_shard_dim)
+    for shard_idx, weight_shard in enumerate(weight_shards):
+        weight_shard = weight_shard.contiguous()
+        formatted_weight = LinearOffChipLoad(
+            underlying=weight_shard,
+            stride=(0,) * len(outer_dims)
+            + ((k_tiles, 1) if weight_transposed else (1, shard_n_tiles)),
+            out_shape_tiled=outer_dims + (shard_n_tiles, k_tiles),
+            tile_row=tile_config.n if weight_transposed else tile_config.k,
+            tile_col=tile_config.k if weight_transposed else tile_config.n,
+            par_dispatch=par_dispatch,
+            parallel_factor=load_parallel_factor,
+            group_id=group_id,
+        )
+        results.append(
+            BinaryMapAccum(
+                graph=step_graph,
+                in1=(broadcast_input, shard_idx),
+                in2=formatted_weight,
+                fn=map_accum_fn.Matmul(weight_transposed=weight_transposed),
+                init_fn=init_fn.Zero(
+                    shape=(tile_config.m, tile_config.n),
+                    dtype=Float32(),
+                ),
+                rank=1,
+                write_back_mu=write_back_mu,
+                compute_bw=comp_bw,
+                group_id=group_id,
+                parallel_factor=matmul_parallel_factor,
+            )
+        )
+
+    if tp_degree == 1:
+        return results[0]
+
+    shard_rank = get_stream(results[0]).rank
+    flattened_shards = [
+        Flatten(
+            graph=step_graph,
+            input=result,
+            min_rank=1,
+            max_rank=shard_rank,
+            group_id=group_id,
+        )
+        for result in results
+    ]
+    reassembled = StaticReassemble(
+        graph=step_graph,
+        inputs=flattened_shards,
+        merge_rank=1,
+        switch_cycles=[1] * tp_degree,
+        write_back_mu=False,
+        group_id=group_id,
+    )
+    flattened_output = Flatten(
+        graph=step_graph,
+        input=reassembled,
+        min_rank=0,
+        max_rank=1,
+        group_id=group_id,
+    )
+
+    # Reassembly temporarily flattens every outer dimension into the row axis.
+    # Returning that shape directly would turn [..., M, K] into [... * M, N],
+    # destroying batch and other higher-order dimensions. First restore the
+    # full N dimension, then split the flattened row axis back into outer_dims.
+    full_n_tiles = n // tile_config.n
+    output = Reshape(
+        graph=step_graph,
+        input=flattened_output,
+        chunk_size=full_n_tiles,
+        reshape_rank=0,
+        write_back_mu=write_back_mu if len(outer_dims) == 1 else False,
+        add_outer_dim=True,
+        group_id=group_id,
+    )
+    for reshape_rank, outer_dim in enumerate(reversed(outer_dims[1:]), start=1):
+        output = Reshape(
+            graph=step_graph,
+            input=output,
+            chunk_size=outer_dim,
+            reshape_rank=reshape_rank,
+            write_back_mu=(
+                write_back_mu if reshape_rank == len(outer_dims) - 1 else False
+            ),
+            group_id=group_id,
+        )
+
+    return output
