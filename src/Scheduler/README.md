@@ -25,12 +25,12 @@ The Scheduler subsystem manages virtual-to-physical resource mapping for the Ela
 `Synth/` is vestigial. The active synthesis path is:
 
 1. `Scheduler.bsv` defines `mkSchedulerCore`, a fully generic module parameterized by `num_resources`, `num_slots`, and `config_type`.
-2. `SchedulerImport.bsv` imports `mkSchedulerCore` and stamps out four concrete `(* synthesize *)` modules — one per compute type — passing the appropriate coordinate functions and `ComputeType` tag.
-3. `ModernHeteroSystem.bsv` (in `src/System/`) instantiates these four schedulers and wires them to the fabric and resource units.
+2. `SchedulerImport.bsv` imports `mkSchedulerCore` and stamps out four concrete `(* synthesize *)` modules — one per compute type/config shape.
+3. Each reconfigurable group instantiates the matching scheduler locally. Requests arrive through that group's fabric ports; eligible configurations are applied directly through `next_config.get()`.
 
 ## Key Interfaces
 
-### `Scheduler#(num_resources, num_slots, config_type)`
+### `Scheduler#(num_slots, config_type)`
 
 The primary scheduler interface, defined in `Scheduler.bsv`:
 
@@ -39,9 +39,11 @@ The primary scheduler interface, defined in `Scheduler.bsv`:
 | `write_config` | `Action write_config(config_type cfg, Bool ready)` | Load a stream configuration into the scheduler before `start()`. |
 | `start` | `Action start()` | Begin scheduling — transitions from config-loading to runtime mode. |
 | `is_finished` | `Bool is_finished` | True when all resources are idle, all ready queues are drained, and no order-blocked entries remain. |
-| `dones` | `Vector#(num_resources, Done)` | Per-resource done signals; the system calls `put_done()` when a resource completes its current stream. |
-| `to_fabric` | `ActionValue#(DataWithTarget) to_fabric()` | Dequeues the next reconfiguration or request packet to inject into the VC interconnect. |
-| `put_request` | `Action put_request(Tuple2#(Location, RequestChannel) rq)` | Enqueue an incoming request (from the handshake layer) for scheduling. |
+| `put_done` | `Action put_done()` | Mark the local resource idle after its current stream completes. |
+| `next_config` | `Get#(config_type)` | Transactionally dispatches the next eligible configuration to the owning group when the group can accept it. |
+| `put_request` | `Action put_request(RequestChannel rq)` | Enqueue an incoming request for scheduling. |
+| `delivery_port` | `Maybe#(PortID) delivery_port()` | Report the destination port of the next request ready for its input handshake. |
+| `get_delivery` | `ActionValue#(Tuple2#(PortID, RequestType)) get_delivery()` | Dequeue a request ready for the mapped stream's input handshake. |
 
 ### `Stack#(depth, t)`
 
@@ -62,6 +64,6 @@ The primary scheduler interface, defined in `Scheduler.bsv`:
 - **Static placement via compiler hints**: Each configuration carries a placement field (accessed via the `HasPlacement` typeclass). The scheduler reads this to determine which physical resource to target. Dynamic idle-resource selection logic exists in the hardware but is unused — the compiler is the sole authority on placement.
 - **Timestamp-priority scheduling**: When multiple streams are ready for the same resource, the scheduler picks the one with the highest timestamp (`ready_counter`). This gives priority to streams that have been waiting longest, preventing starvation.
 - **Order-index constraints**: Streams can carry an `OrderIndex` that enforces sequential scheduling on a resource. A stream with order index `z` cannot be scheduled until all streams with lower order indices have completed on that resource. This is used for phased execution (e.g., QKV before attention).
-- **Two-phase pipeline**: The `choose_ready_winner` rule selects the best candidate across all resources each cycle, then `schedule_execute` performs the actual mapping and config injection. This split avoids a monolithic combinational path.
+- **Transactional local dispatch**: `next_config.get()` atomically selects and marks a configuration busy only when the owning group can apply it. Backpressure therefore cannot lose a one-cycle configuration notification.
 - **Pending-request flushing**: When a stream is newly mapped to a resource, any requests that arrived before the mapping was established are buffered in `pending_request` RegFiles. The `flush_pending_requests` state machine drains these one port per cycle after scheduling.
 - **Generic over config type**: `mkSchedulerCore` uses typeclasses (`HasStreamID`, `HasPlacement`, `HasOrderIndex`, `ToReconfigurableAnyConfig`) so the same logic handles IO, CU, MMU, and PMU configurations without code duplication.

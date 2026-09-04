@@ -150,9 +150,6 @@ _PARALLEL_FIELD_RE = {
     "mode": re.compile(r"mode:\s*(\w+)"),
 }
 _STORAGE_LIMIT_RE = re.compile(r"storage_limit:\s*(\d+)")
-
-# Mirrors Parameters.bsv's MAX_PARALLEL_HEADS typedef.
-MAX_PARALLEL_HEADS = 32
 _ACCUM_RANK_RE = re.compile(r"accum_rank:\s*tagged\s+Valid\s+(\d+)")
 _BUFFERIZE_RANK_RE = re.compile(r"BufferizeConfig\s*\{[^}]*rank:\s*(\d+)")
 _REPEAT_CFG_RE = re.compile(

@@ -5,8 +5,8 @@ package HandshakeFabricBridgeTest;
 // The bridge sits between one (unit, port) and its fabric router port and is the
 // core of "handshakes over the interconnect". It must:
 //   Leg A  : turn an output handshake's scheduler request into a Tag_Request packet
-//            addressed to the (0,0) scheduler corner, stamped with this unit's location
-//            and output-port index.
+//            addressed directly to the target's own location, stamped with this unit's
+//            location and output-port index.
 //   Leg C  : turn an input handshake's location response into a Tag_Response packet
 //            addressed to the requester, and on egress intercept incoming Tag_Response
 //            packets and deliver them to the matching output handshake (by requester_port).
@@ -55,9 +55,10 @@ endmodule
 (* synthesize *)
 module mkHandshakeFabricBridgeTest(Empty);
 
-    Location my_loc        = Location { x: 3, y: 5 };  // the unit hosting this bridge
-    Location requester_loc = Location { x: 7, y: 1 };  // some other unit
-    PortID   bridge_port   = 2;                        // this bridge's port index
+    Location my_loc          = Location { x: 3, y: 5 };  // the unit hosting this bridge
+    Location requester_loc   = Location { x: 7, y: 1 };  // some other unit
+    Location target_phys_loc = Location { x: 9, y: 4 };  // Leg A target; distinct from requester_loc
+    PortID   bridge_port     = 2;                        // this bridge's port index
 
     GlobalPortID target = GlobalPortID {
         sid: StreamID { id: 10, compute_type: ComputeType_CU }, pid: 3
@@ -110,9 +111,8 @@ module mkHandshakeFabricBridgeTest(Empty);
     SendCommit#(ChannelMessageBits) fabric_get_ctrl = fifoSource(fabric_ctrl_out_src);
 
     // ---- Device under test ----
-    // Large chip dimensions so the single-chip target maps to scheduler corner (0,0).
     Empty bridge <- mkHandshakeFabricBridge(
-        my_loc, 2, 100, 100,
+        my_loc, 2,
         unit_send, unit_recv,
         all_poh, gpr,
         fabric_recv, fabric_get, fabric_get_ctrl);
@@ -134,18 +134,18 @@ module mkHandshakeFabricBridgeTest(Empty);
     mkAutoFSM(seq
         $display("=== Handshake Fabric Bridge Test ===");
 
-        // ---------- Leg A: output handshake request -> Tag_Request to (0,0) ----------
+        // ---------- Leg A: output handshake request -> Tag_Request to the target ----------
         action
             req_src[2].enq(tagged Tag_Request RequestType {
                 request_id: target, location: requester_loc, ctr: 5, requester_port: 0,
-                target_location: Location { x: 7, y: 1 } });
+                target_location: target_phys_loc });
         endaction
         while (!fabric_in_cap.notEmpty) noAction;
         action
             let dwt = fabric_in_cap.first; fabric_in_cap.deq;
             ChannelMessage cm = unpack(dwt.data);
             $display("[%0d] Leg A injected: dest=(%0d,%0d) ", cc, dwt.x, dwt.y, fshow(cm));
-            if (dwt.x != 0 || dwt.y != 0) fail("Leg A: request not addressed to (0,0)");
+            if (dwt.x != target_phys_loc.x || dwt.y != target_phys_loc.y) fail("Leg A: request not addressed to the target's location");
             if (cm.id != target) fail("Leg A: wrong target id");
             if (cm.body matches tagged Tag_Request .rq) begin
                 if (rq.location != my_loc)       fail("Leg A: requester location not stamped");
@@ -153,7 +153,7 @@ module mkHandshakeFabricBridgeTest(Empty);
                 if (rq.ctr != 5)                 fail("Leg A: ctr not preserved");
             end else
                 fail("Leg A: body is not Tag_Request");
-            $display("[%0d] PASS Leg A: request injected to scheduler corner", cc);
+            $display("[%0d] PASS Leg A: request injected directly to the target", cc);
         endaction
 
         // ---------- Leg C egress: input handshake response -> Tag_Response to requester ----------

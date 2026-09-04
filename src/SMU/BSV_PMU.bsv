@@ -17,13 +17,7 @@ import PMUFreeList::*;
 import VPFreeList::*;
 import Configs::*;
 
-// Debug flag(s) for this file, declared locally so flipping one rebuilds
-// only this module and its importers. See CHECKLIST [T12].
-`define DEBUG_PMU_L1 1
-`define DEBUG_PMU_L2 1
-`define DEBUG_PMU_STATS 1
-`define DEBUG_PMU_WATCH 1
-`include "DebugCommon.bsv"
+`include "DebugFlags.bsv"
 
 `define PMU_L1(args) if (`DEBUG_PMU_L1 != 0) $display args
 `define PMU_L2(args) if (`DEBUG_PMU_L2 != 0) $display args
@@ -175,24 +169,12 @@ module mkBSV_PMU#(
     Reg#(PMUCoord)              rg_oc_nbr_oy            <- mkConfigReg(0);
     Reg#(Maybe#(TokenOut))      rg_pending_token_out[2] <- mkCReg(2, tagged Invalid);
     Reg#(Maybe#(TokenOut))      rg_par_pending_token    <- mkConfigReg(tagged Invalid);
-    // A standalone end-of-stream marker (Tag_EndToken, no Ref attached) queued
-    // for token_out. Only staged once no real token (rg_pending_token_out /
-    // rg_par_pending_token) is pending, and only consumed by token_out's
-    // dataout()/ack() once both of those are Invalid -- see the module doc and
-    // phase7_end_token_forward.
-    Reg#(Bool)                  rg_pending_end_token_out <- mkConfigReg(False);
     Reg#(Maybe#(VPStorageLoc)) rg_next_free            <- mkConfigReg(tagged Invalid);
     Reg#(Maybe#(VPStorageLoc)) rg_prefetch_free        <- mkConfigReg(tagged Invalid);
     Reg#(Maybe#(VPReference))  rg_prefetch_vp_ref      <- mkConfigReg(tagged Invalid);
     Reg#(Maybe#(VPReference))  rg_head                 <- mkConfigReg(tagged Invalid);
     Reg#(Bool)                  rg_space_req_in_flight  <- mkConfigReg(False);
     Reg#(Bool)                  rg_pending_ack_data[2]  <- mkCReg(2, False);
-    // A standalone end-of-stream marker queued for data_out, independent of
-    // load_buf (the real read-back tile queue). Only staged once load_buf is
-    // empty and no ack is outstanding, and drained by its own attach_end_token
-    // rule / ack path -- see phase8_end_token_forward and
-    // phase8_passthrough_end_token.
-    Reg#(Bool)                  rg_pending_end_token_data_out <- mkConfigReg(False);
 
     Reg#(Maybe#(VPReference))  rg_current_vp_ref       <- mkConfigReg(tagged Invalid);
 
@@ -231,16 +213,42 @@ module mkBSV_PMU#(
     // Tiles keep their natural stop levels through the buffer; the rank plays
     // no role in chunking or terminator reconstruction.
     Reg#(Bool) rg_release_on_et <- mkConfigReg(False);
-    // The most recently stored tile's own (already-final) st/t_st, tracked so
-    // phase7_end_token_release_on_et_flush can finalize the open chunk once
-    // the standalone stream-end token arrives, without a storage read-back --
-    // there is no incoming tile at that point to read these off of directly,
-    // and release_on_et's chunk deliberately keeps every tile's natural
-    // levels (no rank-based reduction), so the last tile's own values are
-    // exactly the terminator's values. Updated on every phase7_store tile,
-    // harmless (unused) outside release_on_et mode.
-    Reg#(StopToken) rg_last_stored_st <- mkConfigReg(0);
-    Reg#(TileSt) rg_last_stored_t_st <- mkConfigReg(0);
+
+    // ================================================================
+    // End-token transport (new ChannelMessageBody)
+    // ================================================================
+    // The end token is no longer a field on the last data/token beat: it arrives
+    // as its own Tag_EndToken message AFTER the last element. So the PMU latches
+    // "this input stream has closed" when that beat lands, and re-emits its own
+    // standalone Tag_EndToken on each output after that output's final real beat.
+    Reg#(Bool) rg_data_stream_closed  <- mkConfigReg(False);
+    Reg#(Bool) rg_token_stream_closed <- mkConfigReg(False);
+    // Snapshot of rg_last_written taken on the data-side end-token beat, i.e. the
+    // location of the final stored tile. The read side needs this to tell the last
+    // read of the LAST chunk from the last read of every other chunk: `dealloc`
+    // marks both, and the per-tile et bit used to do that narrowing.
+    Reg#(Maybe#(VPStorageLoc)) rg_et_last_loc <- mkConfigReg(tagged Invalid);
+    // Location of the most recent store, tracked separately from rg_last_written
+    // because the emit path clears that one. When a chunk closes in band (max-rank
+    // stop token) the trailing end-token beat arrives AFTER rg_last_written has
+    // already been invalidated, so snapshotting it there would lose the location
+    // and the outgoing end token would never be emitted.
+    Reg#(Maybe#(VPStorageLoc)) rg_last_stored_loc <- mkConfigReg(tagged Invalid);
+    // One-shot pending outgoing end tokens, presented as an extra beat by
+    // data_out / token_out once that port's final real message has been acked.
+    Reg#(Bool) rg_data_et_pending[2]  <- mkCReg(2, False);
+    Reg#(Bool) rg_token_et_pending[2] <- mkCReg(2, False);
+    // Release-on-end-token closes its single chunk on EITHER a max-rank stop token
+    // (in band, straight out of processStopToken -- with rank == maxBound the
+    // natural st >= rank test IS st == maxBound) OR the trailing end token.
+    // Latched so a stream carrying both signals releases exactly once.
+    Reg#(Bool) rg_release_closed <- mkConfigReg(False);
+    // Enough of the last store to close the chunk from the end-token beat, which
+    // carries no tile of its own. Release-on-end-token is plain-bufferize only
+    // (no accum/parallel/repeat/passthrough -- see Configs.bsv), so only the
+    // non-parallel non-accum emit path ever needs this.
+    Reg#(StopToken) rg_last_store_st   <- mkConfigReg(0);
+    Reg#(TileSt)    rg_last_store_t_st <- mkConfigReg(0);
 
     // Parallel read/write state
     Reg#(Bool) rg_parallel_active <- mkConfigReg(False);
@@ -251,15 +259,8 @@ module mkBSV_PMU#(
     Reg#(Bool) rg_parallel_linear_to_blocked <- mkConfigReg(True);
     Vector#(64, Reg#(VPStorageLoc)) vr_all_row_heads <- replicateM(mkConfigReg(unpack(0)));
     Reg#(UInt#(7)) rg_all_row_head_count <- mkConfigReg(0);
-    // Head index within an m-group. MUST be wide enough to REACH
-    // `heads_per_mg` (= rows_per_mgroup for Linear_To_Blocked, else
-    // parallel_n), not merely to index MAX_PARALLEL_HEADS-1: the completion
-    // test below is `next_in_mg == heads_per_mg`, so at heads_per_mg = 16 a
-    // UInt#(4) wrapped 15 -> 0, the comparison never held, the m-group never
-    // completed and the PMU emitted nothing at all (observed as
-    // `Tiles: 0/256  FAILED: timeout` in mkPMUParL2B_16x16_16heads).
-    Reg#(UInt#(8)) rg_par_head_in_mgroup <- mkConfigReg(0);
-    Reg#(Vector#(MAX_PARALLEL_HEADS, VPStorageLoc)) rg_parallel_heads <- mkConfigReg(replicate(unpack(0)));
+    Reg#(UInt#(4)) rg_par_head_in_mgroup <- mkConfigReg(0);
+    Reg#(Vector#(8, VPStorageLoc)) rg_parallel_heads <- mkConfigReg(replicate(unpack(0)));
     Reg#(UInt#(8)) rg_parallel_mgroup_idx <- mkConfigReg(0);
     // One matrix (m m-groups) fully stored, awaiting read drain. While set,
     // phase7_store is gated off so input backpressures: this keeps the read's
@@ -270,7 +271,7 @@ module mkBSV_PMU#(
     // delimited by st >= rg_repeat_rank). On a section boundary with repeats
     // remaining, the read replays from this snapshot. Snapshotted whenever a new
     // section begins.
-    Reg#(Vector#(MAX_PARALLEL_HEADS, VPStorageLoc)) rg_sect_start_heads <- mkConfigReg(replicate(unpack(0)));
+    Reg#(Vector#(8, VPStorageLoc)) rg_sect_start_heads <- mkConfigReg(replicate(unpack(0)));
     Reg#(UInt#(8)) rg_sect_start_chunk_col <- mkConfigReg(0);
     Reg#(UInt#(8)) rg_sect_start_mgroup <- mkConfigReg(0);
     // True when the next sub-block read begins a fresh repeat section; consumed
@@ -280,18 +281,15 @@ module mkBSV_PMU#(
     // store time from the final m-group's emitted token (phase7_store, when
     // rg_parallel_mgroup_idx+1 >= rg_parallel_m). The store sees the input stream
     // in order, so this token's stop level (se.new_st) carries the matrix's
-    // outer-dimension boundary. Sourcing it from the store (rather than the read
-    // trigger) makes it immune to every read-side synthetic path that would
-    // otherwise drive st = 0: matrix-level (rank>=4) replays, m-group self-issue
-    // (rank-3 multi-m-group transitions), and chunk self-loops. Re-summed onto
-    // the matrix terminator of the last repeat. Reset per matrix when the read
-    // drains it.
-    //
-    // (The stream end token used to also be latched here (rg_par_matrix_et) and
-    // stamped onto whichever tile/ref happened to be the true final one. That's
-    // gone: the stream's end is now a standalone Tag_EndToken message on
-    // data_out/token_out, decoupled from any particular tile -- see the module
-    // doc and phase7_end_token_forward / phase8_end_token_forward below.)
+    // outer-dimension boundary and its et carries the stream end. Sourcing both
+    // from the store (rather than the read trigger) makes them immune to every
+    // read-side synthetic path that would otherwise drive st/et = 0: matrix-level
+    // (rank>=4) replays, m-group self-issue (rank-3 multi-m-group transitions),
+    // and chunk self-loops. Re-summed onto / stamped on the matrix terminator of
+    // the last repeat. Both reset per matrix when the read drains it.
+    Reg#(EndToken) rg_par_matrix_et <- mkConfigReg(0);
+    // Reduced outer-dimension stop level for the matrix terminator (se.new_st of
+    // the final m-group's store token). outer_boost = max(0, this - eff_rank).
     Reg#(StopToken) rg_par_matrix_head_st <- mkConfigReg(0);
 
     // Parallel read FSM state
@@ -300,7 +298,7 @@ module mkBSV_PMU#(
     Reg#(UInt#(8)) rg_pr_tile_in_chunk <- mkConfigReg(0);
     Reg#(Bool) rg_pr_reading <- mkConfigReg(False);
     Reg#(UInt#(8)) rg_pr_read_mgroup_idx <- mkConfigReg(0);
-    Reg#(Vector#(MAX_PARALLEL_HEADS, VPStorageLoc)) rg_pr_saved_heads <- mkConfigReg(replicate(unpack(0)));
+    Reg#(Vector#(8, VPStorageLoc)) rg_pr_saved_heads <- mkConfigReg(replicate(unpack(0)));
     Reg#(Bool) rg_pr_need_row_switch <- mkConfigReg(False);
     Reg#(VPStorageLoc) rg_pr_saved_cursor <- mkConfigReg(unpack(0));
     Reg#(UInt#(8)) rg_pr_saved_tile_in_chunk <- mkConfigReg(0);
@@ -308,24 +306,14 @@ module mkBSV_PMU#(
     Reg#(UInt#(8)) rg_pr_saved_chunk_col <- mkConfigReg(0);
     Reg#(UInt#(8)) rg_pr_saved_mgroup_idx <- mkConfigReg(0);
     Reg#(Bool) rg_pr_saved_reading <- mkConfigReg(False);
-    // (The matrix outer-dimension stop level is latched once at store time
-    // into rg_par_matrix_head_st, so the old read-side per-m-group capture
-    // registers are gone. The stream end token no longer has a per-tile
-    // latch at all -- see the module doc.)
+    // (The matrix outer-dimension stop level and stream end token are now latched
+    // once at store time into rg_par_matrix_head_st / rg_par_matrix_et, so the old
+    // read-side per-m-group capture registers are gone.)
 
     // Token lookahead: accept next token while current stream is being read
-    // GH #17: CReg(2), not a plain Reg. Port 0 is the CAPTURE side
-    // (phase8_accept_token_lookahead); port 1 is the CONSUME side (do_ack's
-    // end-of-stream fold-in and phase8_consume_lookahead). The CReg lets do_ack
-    // read a token captured in the SAME cycle, so the next stream's head is
-    // installed in the very cycle the current stream's last tile is acked. With
-    // a plain Reg, do_ack read Invalid whenever the token happened to land on
-    // the boundary cycle, and the standalone phase8_consume_lookahead rule had
-    // to fire a cycle later -- one dead cycle on every set boundary, which on a
-    // small inner-loop shape is a whole cycle of II (GH #17).
-    Reg#(Maybe#(VPStorageLoc)) rg_token_lookahead_loc[2] <- mkCReg(2, tagged Invalid);
-    Reg#(StopToken) rg_token_lookahead_st[2] <- mkCReg(2, 0);
-    Reg#(Bool) rg_token_lookahead_dealloc[2] <- mkCReg(2, False);
+    Reg#(Maybe#(VPStorageLoc)) rg_token_lookahead_loc <- mkConfigReg(tagged Invalid);
+    Reg#(StopToken) rg_token_lookahead_st <- mkConfigReg(0);
+    Reg#(Bool) rg_token_lookahead_dealloc <- mkConfigReg(False);
 
     Reg#(StopToken) rg_rank  <- mkConfigReg(1);
     Reg#(Maybe#(UInt#(8))) rg_priority <- mkConfigReg(tagged Invalid);
@@ -345,6 +333,10 @@ module mkBSV_PMU#(
     Reg#(UInt#(5))          rg_accum_set_idx <- mkConfigReg(0);
     Reg#(PMUFrameId)        rg_accum_frame   <- mkConfigReg(0);
     Reg#(Bool)              rg_accum_reducing <- mkConfigReg(False);
+    // True while RMW'd partial results sit below the drain threshold with no drain
+    // yet. The trailing end token flushes them (force_drain_accum_on_close); the
+    // old code detected this from an et bit on the triggering tile.
+    Reg#(Bool)              rg_accum_dirty <- mkConfigReg(False);
     // After a parallel-accum drain the reduced matrix lives across all m m-groups
     // in vr_all_row_heads. The fill suppresses per-m-group store tokens (it would
     // need m token slots, but only ~2 exist), so the read cannot lean on the
@@ -463,14 +455,8 @@ module mkBSV_PMU#(
     Reg#(Tile)              rg_accum_incoming_tile[2] <- mkCRegU(2);
     Reg#(StopToken)         rg_accum_saved_st     <- mkRegU;
     Reg#(TileSt)            rg_accum_saved_t_st   <- mkRegU;
+    Reg#(EndToken)          rg_accum_saved_et     <- mkRegU;
     Reg#(Bool)              rg_accum_is_drain[2]     <- mkCReg(2, False);
-    // Set by phase7_end_token_accum_force_drain: this in-flight drain has no
-    // real incoming tile to RMW-add (it was triggered by the standalone
-    // stream-end token, not by a tile reaching the drain threshold), so
-    // phase7_accum_drain_rsp must read the stored frame back unmodified and
-    // additionally queue the trailing end token once the drain's own real
-    // token is staged.
-    Reg#(Bool)              rg_accum_drain_is_close[2] <- mkCReg(2, False);
 
     // Emit cooldown and pending nk_none
     Reg#(Maybe#(Bit#(ON_ADDR_W))) rg_pending_nk_none_on[2] <- mkCReg(2, tagged Invalid);
@@ -654,14 +640,9 @@ module mkBSV_PMU#(
     // later, naming no culprit -- GH #2 burned a 24h run to identify by hand the
     // one PMU that had run dry. Report it where it happens instead.
     // ================================================================
-    // Must stay below ModernHeteroSystem.bsv's 5000-cycle interconnect
-    // deadlock watchdog, or the sim is killed first and this never prints
-    // (which is what happened for every full-model run to date).
-    Integer oom_stall_cycles = 3000;
+    Integer oom_stall_cycles = 20000;
     Reg#(UInt#(32)) rg_oom_ctr         <- mkReg(0);
     Reg#(UInt#(16)) rg_oom_last_loaded <- mkReg(0);
-    Reg#(UInt#(32)) rg_stall_dbg_ctr   <- mkReg(0);
-    Reg#(Bool)      rg_stall_dbg_done  <- mkReg(False);
 
     rule detect_storage_exhausted (configured == CONFIGURED);
         Bool no_space = !isValid(rg_next_free)
@@ -712,51 +693,6 @@ module mkBSV_PMU#(
             end
         end else
             rg_oom_ctr <= 0;
-
-        // Non-fatal companion to the report above: fires whether or not the
-        // unit is out of space, so a wedged run says which it was.
-        if (!draining) begin
-            rg_stall_dbg_ctr <= rg_stall_dbg_ctr + 1;
-            if (rg_stall_dbg_ctr == fromInteger(oom_stall_cycles + 500)
-                && !rg_stall_dbg_done) begin
-                rg_stall_dbg_done <= True;
-                `ifdef PMU_STALL_DIAG_EXTRA
-                        // The richer dump reads rg_release_on_et,
-                        // rg_space_req_in_flight, rg_next_free (20 writers!) and
-                        // cnt_oc_sets_allocated. Unconditionally, those reads are new
-                        // scheduling edges in the PMU. Build with -D PMU_STALL_DIAG_EXTRA.
-                        $display("[%0t] PMU[%0d,%0d] STALLED %0d cyc: no_space=%0d rank=%0d rel_on_et=%0d in_flight=%0d has_next_free=%0d oc_alloc=%0d served=%0d stored_on=%0d oc_w=%0d oc_r=%0d spilled=%0d hosted=%0d sets_free=%0d oc_free=%0d vp_free=%0d",
-                         $time, px, py, oom_stall_cycles + 500,
-                         no_space, rg_rank,
-                         // rel_on_et: a release-on-end-token (pipeline-blocking)
-                         // buffer serves nothing until its input ends, so
-                         // served=0 is its expected steady state -- not a stall.
-                         // Labelled rather than suppressed so it stays visible.
-                         rg_release_on_et, rg_space_req_in_flight,
-                         isValid(rg_next_free),
-                         // oc_alloc distinguishes "off-chip never attempted"
-                         // from "attempted but nothing written yet"; oc_w alone
-                         // cannot tell those apart.
-                         cnt_oc_sets_allocated,
-                         cnt_tiles_loaded, cnt_tiles_stored_onchip,
-                         cnt_offchip_tiles_written, cnt_offchip_tiles_read,
-                         cnt_tiles_sent_neighbor, cnt_tiles_recv_neighbor,
-                         freelist.num_free(), oc_freelist.num_free(),
-                         vp_freelist.num_free());
-`else
-                        $display("[%0t] PMU[%0d,%0d] STALLED %0d cyc: no_space=%0d rank=%0d served=%0d stored_on=%0d oc_w=%0d oc_r=%0d spilled=%0d hosted=%0d sets_free=%0d oc_free=%0d vp_free=%0d",
-                         $time, px, py, oom_stall_cycles + 500,
-                         no_space, rg_rank,
-                         cnt_tiles_loaded, cnt_tiles_stored_onchip,
-                         cnt_offchip_tiles_written, cnt_offchip_tiles_read,
-                         cnt_tiles_sent_neighbor, cnt_tiles_recv_neighbor,
-                         freelist.num_free(), oc_freelist.num_free(),
-                         vp_freelist.num_free());
-`endif
-            end
-        end else begin
-            rg_stall_dbg_ctr <= 0;
-        end
     endrule
 
 
@@ -1046,7 +982,7 @@ module mkBSV_PMU#(
     (* preempts = "phase7_store, drain_ec_patch_overflow" *)
     (* preempts = "phase7_store, apply_pending_nk_none" *)
     rule phase7_store (w_data_in_msg matches tagged Valid .cm
-                       &&& cm.body matches tagged Tag_Data {.inner_data, .st_val, .t_st_val}
+                       &&& cm.body matches tagged Tag_Inner {.inner_data, .st_val, .t_st_val}
                        &&& inner_data matches tagged Tag_Tile .tile_data
                        &&& rg_next_free matches tagged Valid .nf_guard
                        &&& !rg_evicting
@@ -1109,7 +1045,7 @@ module mkBSV_PMU#(
                                 : t_st_val;
 
         VPStorageLoc loc = nf_guard;
-        PMUTaggedTile tt = PMUTaggedTile { t: store_tile, st: store_st, t_st: store_t_st };
+        PMUTaggedTile tt = PMUTaggedTile { t: store_tile, st: store_st, t_st: store_t_st, et: 0 };
         // Parallel PMUs must capture a head at the reblock head-unit boundary,
         // not at the configured bufferize rank: a row (st>=1) for linear->blocked
         // and a sub-block (st>=2) for blocked->linear. Using the configured rank
@@ -1118,31 +1054,18 @@ module mkBSV_PMU#(
                                  ? (rg_parallel_linear_to_blocked ? 1 : 2)
                                  : (accum_active ? npSub(accum_ar) : rg_rank);
         StopEval se = processStopToken(store_st, eff_rank);
-        // Release-on-end-token (GH #8): the whole stream is one chunk, closed
-        // only when the standalone stream-end token arrives on data_in --
-        // never by a stop-token level. `rg_rank` is the sentinel rank for this
-        // mode (isReleaseOnEndTokenRank), so `eff_rank` above is effectively
-        // unreachable and `se.emit` stays False here for every tile; the chunk
-        // is instead finalized by phase7_end_token_release_on_et below, once
-        // the trailing Tag_EndToken shows up (there is no longer a per-tile
-        // end bit to gate on -- see the module doc).
-        // PASSTHROUGH keeps the NATURAL stop level. `se.new_st` is the
-        // rank-relative chunk-close level (st - rank), which only means
-        // something for a stream that IS chopped into per-rank sub-streams --
-        // and passthrough explicitly is not (see `emit_now` below, which
-        // already exempts it from the chunk emit). Applying the reduction here
-        // anyway silently decremented every passthrough tile's stop token by
-        // `rank`: measured st=2 in -> st=1 out at rank=1.
-        //
-        // Together with the read-side fix (skipping `tt.st = rg_rank +
-        // load_st`), this makes cut-through transparent to st, which is what
-        // its callers assume when they put it on a reconvergent fast path.
-        tt.st = rg_passthrough ? store_st : se.new_st;
+        // Release-on-end-token (GH #8): the whole stream is one chunk. Tiles keep
+        // their natural stop levels; the chunk closes on EITHER trigger. Keep the
+        // emit that processStopToken just computed -- with eff_rank == maxBound it
+        // is exactly the "st == maxBound" max-rank arm -- and let the trailing
+        // Tag_EndToken beat supply the other arm (phase7_close_on_end_token).
+        // Overwriting se wholesale here used to discard the max-rank arm.
+        if (rg_release_on_et)
+            se = StopEval { new_st: store_st, emit: se.emit && !rg_release_closed };
+        tt.st = se.new_st;
         // Singleton reduce group: collapse exactly one level on the terminator
         // (oracle out_st = in_st - 1), independent of eff_rank's re-reduction.
         if (singleton_accum_term) tt.st = (st_val >= 1) ? (st_val - 1) : 0;
-        rg_last_stored_st <= tt.st;
-        rg_last_stored_t_st <= store_t_st;
 
         // Passthrough appends one continuous linked list: never "emit" a chunk (so the
         // stream is not chopped into per-rank sub-streams and never gates on the token
@@ -1296,6 +1219,7 @@ module mkBSV_PMU#(
 
         if (updated_mem) begin
             w_data_in_accept <= True;
+            rg_last_stored_loc <= tagged Valid loc;
 
             `PMU_L1(("[%0t] PMU[%0d,%0d] STORE_DBG: st=%0d store_st=%0d emit_now=%0d is_accum_fill=%0d accum_filled=%0d pos=%0d singleton=%0d data=%h",
                      $time, px, py, st_val, store_st, emit_now, is_accum_fill, rg_accum_filled, rg_accum_pos, singleton_accum_term, tile_data));
@@ -1311,13 +1235,23 @@ module mkBSV_PMU#(
             PMUFrameId max_idx = frpsMaxIdx(loc_map.kind);
             Bool set_complete = emit_now || loc.idx >= max_idx;
 
-            // Passthrough's `rg_pt_end_stored` used to be set here, the instant
-            // the tile carrying the stream's own end bit was stored. There is no
-            // such bit any more -- the standalone Tag_EndToken arrives on data_in
-            // as its own message, strictly after every real tile, so
-            // rg_pt_end_stored is now set by phase7_end_token_passthrough below
-            // once that message shows up (by which point every tile is already
-            // durably stored, so nothing here needs to change).
+            // Passthrough: rg_pt_end_stored is now set by the trailing Tag_EndToken
+            // beat (phase7_accept_data_end_token) rather than by the end-token tile,
+            // since no tile carries the end token any more.
+
+            // Latch what the end-token beat needs to close a release-on-end-token
+            // chunk: it has no tile of its own to derive the token's levels from.
+            rg_last_store_st   <= se.new_st;
+            rg_last_store_t_st <= store_t_st;
+
+            // A tile arriving after the previous stream closed begins a NEW stream:
+            // retire that stream's end-token latches. rg_et_last_loc especially --
+            // a recycled VP could otherwise make isFinalDataBeat fire early.
+            if (rg_data_stream_closed) begin
+                rg_data_stream_closed <= False;
+                rg_et_last_loc        <= tagged Invalid;
+                rg_release_closed     <= False;
+            end
 
             // Record each sub-block's set so the RMW/drain passes can find the
             // stored frames. Non-parallel uses is_accum_fill; parallel records
@@ -1377,7 +1311,7 @@ module mkBSV_PMU#(
                         rg_accum_set_idx <= 0;
                         rg_accum_frame   <= 0;
                     end
-                    UInt#(8) next_in_mg = rg_par_head_in_mgroup + 1;
+                    UInt#(4) next_in_mg = rg_par_head_in_mgroup + 1;
                     UInt#(8) heads_per_mg = rg_parallel_linear_to_blocked
                                                ? rg_par_rows_per_mgroup
                                                : rg_parallel_n;
@@ -1390,33 +1324,21 @@ module mkBSV_PMU#(
                         // here would need m parking slots (only ~2 exist) and would
                         // deadlock for m > 2. Pure parallel (non-accum) still emits.
                         if (!par_accum) begin
-                            // This ref only STARTS the read of the m-group that just
-                            // finished storing -- it is not necessarily the last
-                            // message this PMU will ever send on the ref/token
-                            // conduit. When the m-group needs more than one chunk_col
-                            // sub-block read (rows_per_mgroup>1 for B2L, n>1 for L2B),
-                            // do_ack's chunk-advance self-issue (below) still has to
-                            // emit a further ref on this SAME conduit after this one.
-                            // No end-token stamping is needed here any more: the
-                            // stream's end is a standalone Tag_EndToken message,
-                            // queued separately once data_in's own end token arrives
-                            // (see phase7_end_token_forward) -- it no longer needs to
-                            // ride a specific ref (GH issue #10 was about that
-                            // stamping, and no longer applies).
                             rg_pending_token_out[0] <= tagged Valid TokenOut {
-                                head: tok_head, st: se.new_st, t_st: store_t_st };
+                                head: tok_head, st: se.new_st, t_st: store_t_st, et: 0 };
                             cnt_tokens_out <= cnt_tokens_out + 1;
                         end
                         rg_parallel_mgroup_idx <= rg_parallel_mgroup_idx + 1;
                         // One matrix fully stored: stop accepting input until the
                         // read drains it (then do_ack resets the counters/table).
-                        // Latch this final m-group token's outer stop level so the
-                        // read terminator re-sums it on every repeat, regardless of
-                        // how the read side re-drives m-groups (external token,
-                        // self-issue, replay).
+                        // Latch this final m-group token's outer stop level and
+                        // stream end token so the read terminator re-sums/stamps
+                        // them on every repeat, regardless of how the read side
+                        // re-drives m-groups (external token, self-issue, replay).
                         if (rg_parallel_mgroup_idx + 1 >= rg_parallel_m) begin
                             rg_par_matrix_buffered <= True;
                             rg_par_matrix_head_st <= se.new_st;
+                            rg_par_matrix_et <= rg_data_stream_closed ? 1 : 0;
                         end
                         `PMU_L1(("[%0t] PMU[%0d,%0d] PAR: m-group %0d complete, emitting first ref",
                                  $time, px, py, rg_parallel_mgroup_idx));
@@ -1443,7 +1365,7 @@ module mkBSV_PMU#(
                     rg_pending_token_out[0] <= tagged Valid TokenOut {
                         head: tok_head,
                         st: singleton_accum_term ? tt.st : se.new_st,
-                        t_st: store_t_st };
+                        t_st: store_t_st, et: 0 };
                     cnt_tokens_out <= cnt_tokens_out + 1;
                 end
 
@@ -1511,124 +1433,6 @@ module mkBSV_PMU#(
     endrule
 
     // ================================================================
-    // Standalone end-of-stream marker on data_in (Tag_EndToken, no tile
-    // attached): the stream's end is no longer a bit riding with the last
-    // tile -- it's its own message, strictly after every real tile. Exactly
-    // one of the four rules below fires per such message, depending on what
-    // mode this PMU is configured in; their guards are mutually exclusive by
-    // construction (release_on_et / passthrough / accum are distinct,
-    // mutually exclusive config choices), so the ordering among the
-    // `preempts` pragmas below is arbitrary.
-    // ================================================================
-
-    // Release-on-end-token (GH #8): the buffered chunk never closed via a
-    // stop-token threshold (see phase7_store), so finalize it now, using the
-    // last stored tile's own (unreduced) st/t_st as the terminator's --
-    // release_on_et keeps every tile's natural level, so there is nothing to
-    // recompute. Queues the trailing end marker right behind the real token
-    // (dataout() always prefers a Valid rg_pending_token_out).
-    (* preempts = "phase7_end_token_release_on_et, phase7_store" *)
-    (* preempts = "phase7_end_token_release_on_et, phase7_end_token_passthrough" *)
-    (* preempts = "phase7_end_token_release_on_et, phase7_end_token_accum_force_drain" *)
-    (* preempts = "phase7_end_token_release_on_et, phase7_end_token_forward" *)
-    (* preempts = "phase7_end_token_release_on_et, phase6b_prefer_onchip" *)
-    rule phase7_end_token_release_on_et (w_data_in_msg matches tagged Valid .cm
-                             &&& cm.body matches tagged Tag_EndToken
-                             &&& rg_release_on_et
-                             &&& rg_head matches tagged Valid .head_ref
-                             &&& !isValid(rg_pending_token_out[0])
-                             &&& !w_reconfiguring &&& !w_restoring);
-        rg_pending_token_out[0] <= tagged Valid TokenOut {
-            head: head_ref, st: rg_last_stored_st, t_st: rg_last_stored_t_st };
-        cnt_tokens_out <= cnt_tokens_out + 1;
-        rg_pending_end_token_out <= True;
-
-        if (rg_prefetch_free matches tagged Valid .pf) begin
-            rg_next_free <= tagged Valid pf;
-            rg_current_vp_ref <= rg_prefetch_vp_ref;
-            rg_prefetch_free <= tagged Invalid;
-            rg_prefetch_vp_ref <= tagged Invalid;
-        end else
-            rg_next_free <= tagged Invalid;
-        rg_head <= tagged Invalid;
-        rg_last_written <= tagged Invalid;
-        rg_emit_cooldown <= True;
-
-        `PMU_L1(("[%0t] PMU[%0d,%0d] RELEASE_ON_ET FLUSH head=%0d st=%0d",
-                 $time, px, py, head_ref, rg_last_stored_st));
-
-        w_data_in_accept <= True;
-    endrule
-
-    // Passthrough never tokenizes (no rank/chunking), so there's no real
-    // token to finalize here -- just mark that the terminating tile has now
-    // been durably stored (every real tile already was, by construction),
-    // so the self-triggered read (phase8_passthrough_self_read) knows a
-    // trailing NEXT_NONE link is the true end. Passthrough's own trailing
-    // end marker on data_out is queued separately, once that read actually
-    // drains the tail -- see phase8_passthrough_end_token.
-    (* preempts = "phase7_end_token_passthrough, phase7_store" *)
-    (* preempts = "phase7_end_token_passthrough, phase7_end_token_accum_force_drain" *)
-    (* preempts = "phase7_end_token_passthrough, phase7_end_token_forward" *)
-    rule phase7_end_token_passthrough (w_data_in_msg matches tagged Valid .cm
-                             &&& cm.body matches tagged Tag_EndToken
-                             &&& rg_passthrough
-                             &&& !w_reconfiguring &&& !w_restoring);
-        rg_pt_end_stored <= True;
-        w_data_in_accept <= True;
-    endrule
-
-    // Generic case: nothing mode-specific needs to happen (there is no
-    // release_on_et chunk to flush, no accum group stranded mid-reduction,
-    // and this isn't passthrough), so just forward the end-of-stream signal
-    // onto token_out -- mirroring `elasticy-integrated`'s
-    // `hwsim/src/hwsim/hwsim-df/buffer.rs` (`BufferNode::run_pmu`, which
-    // emits the trailing `Message::End` on `token_response` once
-    // `data_input_ended` and no Ref/repeat is still pending there).
-    //
-    // Deliberately does NOT wait for rg_pending_token_out / rg_par_pending_token
-    // to be empty first: those can still be freshly written this same cycle
-    // (or on a later cycle) by rules with no data_in-tied timing of their own
-    // (phase7_accum_drain_rsp's delayed BRAM response; the read side's
-    // self-issued m-group/chunk refs) -- gating on them here would force a
-    // schedule-time ordering against rules that are not otherwise mutually
-    // exclusive with this one, which is a real BSC scheduling cycle, not just
-    // a hypothetical one. token_out's own dataout()/ack() already
-    // prioritizes a real pending token/ref over the end marker once BOTH are
-    // simultaneously pending -- but that alone does NOT stop this rule from
-    // firing too early, before a real ref exists at all: a parallel matrix's
-    // sub-block reads are driven by a CHAIN of self-issued refs generated one
-    // at a time (each only once the previous sub-block's BRAM read-back
-    // latency completes, via do_ack), so there are real windows, cycles wide,
-    // where rg_pending_token_out/rg_par_pending_token are BOTH transiently
-    // Invalid despite more sub-blocks still to be read. Setting
-    // rg_pending_end_token_out during such a window lets token_out serve the
-    // end marker on the very next idle cycle -- well before do_ack ever
-    // generates the next sub-block's continuation ref -- so the "priority"
-    // guarantee never gets a chance to apply. On real hardware that
-    // permanently latches the output port "done" (see
-    // src/Handshake/HandshakeOutput.bsv's mkOutputHandshake), silently
-    // dropping every later continuation ref: the matrix's later rows/columns
-    // are never read. Gate on rg_par_matrix_buffered (set the instant a
-    // parallel matrix finishes storing, cleared by do_ack only once every
-    // sub-block of every m-group has actually been read back) so this can't
-    // fire until that whole read has genuinely finished, for both parallel
-    // modes (Blocked_To_Linear and Linear_To_Blocked share this same flag).
-    (* preempts = "phase7_end_token_forward, phase7_store" *)
-    (* preempts = "phase7_end_token_forward, phase7_end_token_accum_force_drain" *)
-    rule phase7_end_token_forward (w_data_in_msg matches tagged Valid .cm
-                             &&& cm.body matches tagged Tag_EndToken
-                             &&& !rg_passthrough
-                             &&& !(rg_release_on_et && isValid(rg_head))
-                             &&& !(isValid(rg_accum_rank) && rg_accum_filled && !rg_parallel_active)
-                             &&& !(rg_parallel_active && rg_par_matrix_buffered)
-                             &&& !rg_pending_end_token_out
-                             &&& !w_reconfiguring &&& !w_restoring);
-        rg_pending_end_token_out <= True;
-        w_data_in_accept <= True;
-    endrule
-
-    // ================================================================
     // Accumulate RMW: read-modify-write on stored tiles (subsequent groups)
     // Uses portB for read, portA for write-back so req+rsp can pipeline
     // to achieve 1 tile/cycle throughput (vs 0.5 with single port).
@@ -1636,17 +1440,16 @@ module mkBSV_PMU#(
     (* preempts = "phase7_accum_rmw_req, phase7_store" *)
     (* preempts = "phase7_accum_rmw_req, phase6b_prefer_onchip" *)
     rule phase7_accum_rmw_req (w_data_in_msg matches tagged Valid .cm
-                           &&& cm.body matches tagged Tag_Data {.inner_data, .st_val, .*}
+                           &&& cm.body matches tagged Tag_Inner {.inner_data, .st_val, .t_st_val}
                            &&& inner_data matches tagged Tag_Tile .tile_data
                            &&& rg_accum_rank matches tagged Valid .ar
                            &&& rg_accum_filled
                            &&& st_val < (rg_parallel_active ? ar : npDrain(ar))
-                           // A data end token can no longer ride a tile (it is
-                           // now a standalone Tag_EndToken message), so it can
-                           // no longer force a drain here mid-tile. Force-drain
-                           // on close is instead handled once that standalone
-                           // message arrives -- see
-                           // phase7_end_token_accum_force_drain.
+                           // No tile carries an end token any more, so a sub-drain
+                           // tile is always accumulated here; the forced flush
+                           // (buffer.rs force_drain_accum_on_close) is triggered by
+                           // the trailing Tag_EndToken beat instead, in
+                           // phase7_accum_force_drain_on_end.
                            &&& !rg_evicting
                            &&& !rg_accum_bram_pending[1]
                            // All RMWs of a reduce group hit the SAME accumulator
@@ -1679,6 +1482,10 @@ module mkBSV_PMU#(
         rg_accum_incoming_tile[1] <= tile_data;
         rg_accum_bram_pending[1] <= True;
         rg_accum_is_drain[1]     <= False;
+        rg_accum_dirty           <= True;
+        // Accum tiles never reach phase7_store, so latch t_st here too: an
+        // end-token-forced drain has no tile of its own to inherit it from.
+        rg_last_store_t_st       <= t_st_val;
 
         StopEval se = processStopToken(st_val, eff_rank);
         if (rg_parallel_active) begin
@@ -1708,7 +1515,7 @@ module mkBSV_PMU#(
         mem_bram.portA.request.put(BRAMRequest {
             write: True, responseOnWrite: False,
             address: rg_accum_bram_addr[0],
-            datain: pack(PMUTaggedTile { t: new_t, st: old_tt.st, t_st: old_tt.t_st })
+            datain: pack(PMUTaggedTile { t: new_t, st: old_tt.st, t_st: old_tt.t_st, et: old_tt.et })
         });
         rg_accum_bram_pending[0] <= False;
         // Signal the writeback so a same-cycle accum read (which would see the
@@ -1724,16 +1531,14 @@ module mkBSV_PMU#(
     (* preempts = "phase7_accum_drain_req, phase6b_prefer_onchip" *)
     (* preempts = "phase7_accum_drain_req, apply_pending_nk_none" *)
     rule phase7_accum_drain_req (w_data_in_msg matches tagged Valid .cm
-                             &&& cm.body matches tagged Tag_Data {.inner_data, .st_val, .t_st_val}
+                             &&& cm.body matches tagged Tag_Inner {.inner_data, .st_val, .t_st_val}
                              &&& inner_data matches tagged Tag_Tile .tile_data
                              &&& rg_accum_rank matches tagged Valid .ar
                              &&& rg_accum_filled
-                             // A data end token can no longer force an early
-                             // drain here (it's a standalone message now, never
-                             // attached to a tile) -- that case is handled by
-                             // phase7_end_token_accum_force_drain once the
-                             // group is un-filled instead. Drain purely on the
-                             // stop-token trigger.
+                             // Drain on the stop-token trigger. The end-token arm
+                             // (buffer.rs force_drain_accum_on_close) now lives in
+                             // phase7_accum_force_drain_on_end, because the end
+                             // token no longer rides a data tile.
                              &&& st_val >= (rg_parallel_active ? ar : npDrain(ar))
                              &&& !rg_evicting
                              &&& !rg_emit_cooldown
@@ -1763,13 +1568,19 @@ module mkBSV_PMU#(
 
         rg_accum_bram_addr[1]     <= addr;
         rg_accum_incoming_tile[1] <= tile_data;
-        rg_accum_saved_st      <= st_val;
+        // Forced (end-token) drain: the trigger tile sits BELOW the drain
+        // threshold, so substitute the virtual trigger buffer.rs uses
+        // (st = drain threshold + 1); the drain response's np_emit_st =
+        // saved_st - 1 then lands on npDrain(ar) = ar, matching dfsim's
+        // force_drain_accum_on_close (last.st = accum_rank_df - 1).
+        StopToken np_thresh = npDrain(ar);
+        Bool forced = !rg_parallel_active && st_val < np_thresh;
+        rg_accum_saved_st      <= forced ? (np_thresh + 1) : st_val;
         rg_accum_saved_t_st    <= t_st_val;
+        rg_accum_saved_et      <= rg_data_stream_closed ? 1 : 0;
         rg_accum_bram_pending[1] <= True;
         rg_accum_is_drain[1]      <= True;
-        // A normal, threshold-triggered drain -- not one forced by the
-        // standalone stream-end token (see rg_accum_drain_is_close's doc).
-        rg_accum_drain_is_close[1] <= False;
+        rg_accum_dirty            <= False;
 
         `PMU_L1(("[%0t] PMU[%0d,%0d] ACCUM DRAIN REQ pos=%0d st=%0d",
                  $time, px, py, rg_accum_pos, st_val));
@@ -1786,13 +1597,7 @@ module mkBSV_PMU#(
     rule phase7_accum_drain_rsp (rg_accum_bram_pending[0] &&& rg_accum_is_drain[0]);
         let raw <- mem_bram.portB.response.get;
         PMUTaggedTile old_tt = unpack(raw);
-        // A force-close drain (phase7_end_token_accum_force_drain, triggered by
-        // the standalone stream-end token rather than a new incoming tile) has
-        // nothing to RMW-add: read the stored frame back as-is, and source its
-        // own t_st (there is no triggering tile's t_st to fall back on).
-        Bool is_close = rg_accum_drain_is_close[0];
-        Tile new_t = is_close ? old_tt.t : add_tile(old_tt.t, rg_accum_incoming_tile[0]);
-        TileSt trigger_t_st = is_close ? old_tt.t_st : rg_accum_saved_t_st;
+        Tile new_t = add_tile(old_tt.t, rg_accum_incoming_tile[0]);
 
         StopToken drain_st = rg_accum_saved_st - fromMaybe(0, rg_accum_rank) + 2;
         StopEval se = processStopToken(drain_st, rg_rank);
@@ -1802,7 +1607,7 @@ module mkBSV_PMU#(
         StopToken np_emit_st = (rg_accum_saved_st >= 1) ? (rg_accum_saved_st - 1) : 0;
         // dfsim accum_ingest: drained tile inherits the trigger's t_st,
         // decremented when the accumulator collapses a logical dim.
-        TileSt drain_t_st = rg_accum_reduces_t_st ? satSubTileSt(trigger_t_st, 1) : trigger_t_st;
+        TileSt drain_t_st = rg_accum_reduces_t_st ? satSubTileSt(rg_accum_saved_t_st, 1) : rg_accum_saved_t_st;
         // Parallel B2L: keep the stored blocked stop token (like the RMW path and
         // a non-accum B2L store) so the strided read sees an identical layout;
         // the read engine derives output stop tokens from position. Non-parallel
@@ -1811,7 +1616,7 @@ module mkBSV_PMU#(
         mem_bram.portA.request.put(BRAMRequest {
             write: True, responseOnWrite: False,
             address: rg_accum_bram_addr[0],
-            datain: pack(PMUTaggedTile { t: new_t, st: store_back_st, t_st: drain_t_st })
+            datain: pack(PMUTaggedTile { t: new_t, st: store_back_st, t_st: drain_t_st, et: rg_accum_saved_et })
         });
 
         `PMU_L1(("[%0t] PMU[%0d,%0d] ACCUM DRAIN RSP drain_st=%0d emit_st=%0d par=%0d",
@@ -1840,6 +1645,10 @@ module mkBSV_PMU#(
             // per-sub-block cases. Intermediate sub-block drains fall through with
             // only their BRAM write-back.
             if (rg_par_matrix_buffered) begin
+                // Stream end token rides on the reduce-axis terminator (copy
+                // K-1's last tile), not the fill copy, so override the
+                // fill-latched rg_par_matrix_et with the drain's.
+                rg_par_matrix_et  <= pack(rg_accum_saved_et);
                 // Latch the matrix-close stop level for the read terminator,
                 // using the SAME head-relative convention the (non-accum) store
                 // path uses: head_st = matrix_close_st - eff_rank, where the
@@ -1863,92 +1672,30 @@ module mkBSV_PMU#(
                 rg_par_accum_read <= True;
                 // The parallel accum read spans n_chunks*m sub-blocks, each driven
                 // by a ref that loops back (for repeat=0 configs this goes through
-                // the interconnect via the RMU "direct" path). No end-token
-                // stamping is needed on any of these refs any more -- the
-                // stream's end is a standalone Tag_EndToken message, queued
-                // once the read side's own conduit closes (see
-                // phase8_end_token_forward), independent of which ref happens
-                // to drive the final sub-block.
+                // the interconnect via the RMU "direct" path). The stream end token
+                // must ride the ref that drives the FINAL sub-block, NOT this initial
+                // trigger: marking the first ref makes the RMU/output handshake tear
+                // down to Idle once the first sub-block's data drains, before the
+                // rest of the matrix is read -- dropping the remaining data and the
+                // data end token (which rides the final data tile, see
+                // phase8_issue_load_rsp). The final sub-block's driving ref is marked
+                // with et below (chunk-advance / m-group-advance). Only when the
+                // whole matrix is a single sub-block (m==1 and one chunk) is this
+                // trigger itself the final ref.
+                UInt#(8) trig_n_chunks = rg_parallel_linear_to_blocked
+                                             ? rg_parallel_n : rg_par_rows_per_mgroup;
+                Bool trig_is_only_subblk = (rg_parallel_m <= 1) && (trig_n_chunks <= 1);
                 rg_pending_token_out[0] <= tagged Valid TokenOut {
-                    head: vpLocToRef(vr_all_row_heads[0]), st: 0, t_st: 0 };
+                    head: vpLocToRef(vr_all_row_heads[0]), st: 0, t_st: 0,
+                    et: (trig_is_only_subblk ? pack(rg_accum_saved_et) : 0) };
                 cnt_tokens_out <= cnt_tokens_out + 1;
             end
         end else begin
-            rg_pending_token_out[0] <= tagged Valid TokenOut { head: rg_accum_head, st: np_emit_st, t_st: drain_t_st };
+            rg_pending_token_out[0] <= tagged Valid TokenOut { head: rg_accum_head, st: np_emit_st, t_st: drain_t_st, et: pack(rg_accum_saved_et) };
             cnt_tokens_out <= cnt_tokens_out + 1;
-            // This drain was forced by the standalone stream-end token (no
-            // in-progress accum group would otherwise ever close): queue the
-            // trailing end marker right behind the real drain token. dataout()
-            // always prefers a Valid rg_pending_token_out over
-            // rg_pending_end_token_out, so setting both here is safe even
-            // though this real token hasn't been consumed yet.
-            if (is_close)
-                rg_pending_end_token_out <= True;
         end
         rg_emit_cooldown <= True;
         rg_accum_bram_pending[0] <= False;
-    endrule
-
-    // Force a non-parallel accum group to drain when the standalone
-    // stream-end token arrives on data_in while a filled group is still
-    // waiting on its natural stop-token threshold (which will now never
-    // come). Mirrors phase7_accum_drain_req's own guards/body minus the
-    // triggering-tile-specific pieces; phase7_accum_drain_rsp completes the
-    // drain via the shared rg_accum_bram_pending/rg_accum_is_drain state,
-    // distinguishing this "no real tile" case via rg_accum_drain_is_close.
-    //
-    // Scoped to the non-parallel path only: a parallel accum matrix's
-    // fill/drain is entirely stop-token-boundary driven (see
-    // phase7_accum_drain_rsp's rg_par_matrix_buffered gating), and an
-    // incomplete parallel matrix at stream-end is an already-malformed input
-    // this doesn't attempt to rescue.
-    (* preempts = "phase7_end_token_accum_force_drain, phase7_store" *)
-    (* preempts = "phase7_end_token_accum_force_drain, phase7_accum_rmw_req" *)
-    (* preempts = "phase7_end_token_accum_force_drain, phase7_accum_drain_req" *)
-    (* preempts = "phase7_end_token_accum_force_drain, phase6b_prefer_onchip" *)
-    rule phase7_end_token_accum_force_drain (w_data_in_msg matches tagged Valid .cm
-                             &&& cm.body matches tagged Tag_EndToken
-                             &&& !rg_release_on_et
-                             &&& !rg_passthrough
-                             &&& rg_accum_rank matches tagged Valid .ar
-                             &&& rg_accum_filled
-                             &&& !rg_parallel_active
-                             &&& !rg_evicting
-                             &&& !rg_emit_cooldown
-                             &&& !isValid(rg_pending_token_out[0])
-                             &&& !rg_accum_bram_pending[1]
-                             &&& !w_accum_wb
-                             &&& !w_reconfiguring &&& !w_restoring);
-        UInt#(5) set_idx = truncate(rg_accum_pos >> valueOf(TLog#(FRAMES_PER_SET)));
-        PMUFrameId frame_idx = truncate(rg_accum_pos);
-        PMUSetId phys_set = rg_accum_sets[set_idx];
-        Bit#(ON_ADDR_W) addr = onAddr(phys_set, frame_idx);
-
-        mem_bram.portB.request.put(BRAMRequest {
-            write: False, responseOnWrite: False,
-            address: addr, datain: ?
-        });
-
-        rg_accum_bram_addr[1]     <= addr;
-        rg_accum_incoming_tile[1] <= unpack(0);
-        // Synthesize the same "one above the drain threshold" value
-        // phase7_accum_drain_rsp expects (drain_st = saved_st - accum_rank +
-        // 2, np_emit_st = saved_st - 1): with no real triggering tile, the
-        // group closes at exactly the drain threshold.
-        rg_accum_saved_st          <= npDrain(ar) + 1;
-        rg_accum_bram_pending[1]   <= True;
-        rg_accum_is_drain[1]       <= True;
-        rg_accum_drain_is_close[1] <= True;
-
-        `PMU_L1(("[%0t] PMU[%0d,%0d] ACCUM FORCE DRAIN ON CLOSE pos=%0d",
-                 $time, px, py, rg_accum_pos));
-
-        rg_accum_filled <= False;
-        rg_accum_pos <= 0;
-        rg_accum_set_count <= 0;
-        rg_accum_set_idx <= 0;
-        rg_accum_frame <= 0;
-        w_data_in_accept <= True;
     endrule
 
     // ================================================================
@@ -2058,7 +1805,7 @@ module mkBSV_PMU#(
                                              : rg_parallel_n;
 
                     if (row_done) begin
-                        Vector#(MAX_PARALLEL_HEADS, VPStorageLoc) upd_heads = rg_parallel_heads;
+                        Vector#(8, VPStorageLoc) upd_heads = rg_parallel_heads;
                         if (nxt matches tagged Valid .nloc)
                             upd_heads[rg_pr_row_in_mgroup] = nloc;
                         rg_parallel_heads <= upd_heads;
@@ -2200,6 +1947,8 @@ module mkBSV_PMU#(
                     tt.st = 0;
             end
 
+            Bool is_terminator =
+                is_last_tile_in_chunk && is_last_head && is_last_cc && is_last_mg;
             Bool is_last_repeat = (rg_internal_repeat_max == 0)
                 || (rg_internal_repeat_ctr + 1 >= rg_internal_repeat_max);
 
@@ -2225,11 +1974,13 @@ module mkBSV_PMU#(
                     tt.st = rg_repeat_rank;
             end
 
-            // No per-tile end-token stamping here any more: the stream's end
-            // is a standalone Tag_EndToken message on data_out, queued once
-            // the read side's conduit closes (see phase8_end_token_forward /
-            // phase8_passthrough_end_token), independent of which tile
-            // happens to be the true final one.
+            // Stamp the data-path end token on the true final tile of the
+            // stream: the matrix terminator (all is_last_* true), on the last
+            // repeat. Use the latched stream et (rg_par_matrix_et) because
+            // matrix-level replays re-drive m-groups with et=0. Every other
+            // parallel tile is forced to et=0, overriding any stored et that
+            // landed on a permuted tile when the data was stored.
+            tt.et = (is_terminator && is_last_repeat) ? rg_par_matrix_et : 0;
         end else begin
             if (nk_val == NEXT_NONE && !rg_release_on_et) begin
                 // A non-parallel accumulator's drain token already carries the
@@ -2240,16 +1991,9 @@ module mkBSV_PMU#(
                 // Release-on-end-token stores every tile (terminator included)
                 // with its natural stop level, so no reconstruction is needed
                 // there: the stored st is emitted as-is.
-                // PASSTHROUGH emits the stored tile's natural stop level.
-                // This is the path cut-through actually takes (verified with
-                // PT_ENQ instrumentation); the reconstruction below rebuilds a
-                // rank-relative terminator, which is meaningless for a stream
-                // that was never chopped into per-rank sub-streams.
-                tt.st = rg_passthrough
-                            ? tt.st
-                            : ((isValid(rg_accum_rank) && !rg_parallel_active)
-                                ? load_st
-                                : (rg_rank + load_st));
+                tt.st = (isValid(rg_accum_rank) && !rg_parallel_active)
+                            ? load_st
+                            : (rg_rank + load_st);
             end
             // Parallel reads forward the stored t_st unchanged; otherwise
             // apply the dfsim drain promotion.
@@ -2313,7 +2057,7 @@ module mkBSV_PMU#(
                               && !rg_accum_reducing
                               && !rg_passthrough
                               &&& w_token_in_msg matches tagged Valid .cm
-                              &&& cm.body matches tagged Tag_Data {.inner_data, .st_val, .*}
+                              &&& cm.body matches tagged Tag_Inner {.inner_data, .st_val, .*}
                               &&& inner_data matches tagged Tag_Ref {.addr, .dealloc});
         VPReference head_ref = unpack(truncate(addr));
         `PMU_L1(("[%0t] PMU[%0d,%0d] TOKEN_IN: head vp=%0d at (%0d,%0d) st=%0d dealloc=%0d",
@@ -2327,15 +2071,10 @@ module mkBSV_PMU#(
             UInt#(8) base_wide = rg_pr_read_mgroup_idx * heads_per_mg;
             UInt#(7) base = truncate(base_wide);
 
-            Vector#(MAX_PARALLEL_HEADS, VPStorageLoc) heads;
+            Vector#(8, VPStorageLoc) heads;
             if (rg_pr_chunk_col == 0) begin
                 heads = replicate(?);
-                // Bound is MAX_PARALLEL_HEADS, not a literal 8: with the
-                // literal, heads 8.. were never populated from
-                // vr_all_row_heads and stayed undefined, so a parallel
-                // Bufferize with n > 8 could only read 8 real heads (B2L
-                // emitted exactly 8 tiles for both n=16 and n=32).
-                for (Integer i = 0; i < valueOf(MAX_PARALLEL_HEADS); i = i + 1)
+                for (Integer i = 0; i < 8; i = i + 1)
                     if (fromInteger(i) < heads_per_mg)
                         heads[i] = vr_all_row_heads[base + fromInteger(i)];
                 rg_parallel_heads <= heads;
@@ -2361,9 +2100,9 @@ module mkBSV_PMU#(
                 rg_sect_start_mgroup <= rg_pr_read_mgroup_idx;
                 rg_par_new_section <= False;
             end
-            // (Matrix outer stop level is latched at store time into
-            // rg_par_matrix_head_st; the read side no longer captures it, so
-            // synthetic re-drives cannot zero it.)
+            // (Matrix outer stop level and stream end token are latched at store
+            // time into rg_par_matrix_head_st / rg_par_matrix_et; the read side
+            // no longer captures them, so synthetic re-drives cannot zero them.)
             `PMU_L1(("[%0t] PMU[%0d,%0d] PAR_READ: starting m-group %0d, chunk_col %0d",
                      $time, px, py, rg_pr_read_mgroup_idx, rg_pr_chunk_col));
         end else begin
@@ -2388,50 +2127,141 @@ module mkBSV_PMU#(
     (* preempts = "phase8_accept_token, phase8_accept_token_lookahead" *)
     rule phase8_accept_token_lookahead (
             (isValid(rg_next_to_dequeue) || repeat_in_progress)
-            && !isValid(rg_token_lookahead_loc[0])
+            && !isValid(rg_token_lookahead_loc)
             && !rg_accum_reducing
             && !rg_passthrough
             &&& w_token_in_msg matches tagged Valid .cm
-            &&& cm.body matches tagged Tag_Data {.inner_data, .st_val, .*}
+            &&& cm.body matches tagged Tag_Inner {.inner_data, .st_val, .*}
             &&& inner_data matches tagged Tag_Ref {.addr, .dealloc}
             &&& !w_reconfiguring
             &&& configured == CONFIGURED);
         VPReference head_ref = unpack(truncate(addr));
         VPStorageLoc head_loc = vpRefToLoc(head_ref, 0);
-        rg_token_lookahead_loc[0] <= tagged Valid head_loc;
-        rg_token_lookahead_st[0] <= st_val;
-        rg_token_lookahead_dealloc[0] <= dealloc;
+        rg_token_lookahead_loc <= tagged Valid head_loc;
+        rg_token_lookahead_st <= st_val;
+        rg_token_lookahead_dealloc <= dealloc;
         `PMU_L1(("[%0t] PMU[%0d,%0d] TOKEN_LOOKAHEAD: vp=%0d at (%0d,%0d) st=%0d",
                  $time, px, py, head_ref.vp, head_ref.x, head_ref.y, st_val));
         w_token_in_accept <= True;
         cnt_tokens_in <= cnt_tokens_in + 1;
     endrule
 
-    // Standalone end-of-stream marker on token_in (Tag_EndToken, no Ref
-    // attached): forward it onto data_out once the entire read pipeline is
-    // idle and data_out has no other pending data, mirroring
-    // `elasticy-integrated`'s `hwsim/src/hwsim/hwsim-df/buffer.rs`
-    // (`BufferNode::run_pmu`, which emits the trailing `Message::End` on
-    // `data_output` once `token_request_ended` and the PMU is otherwise
-    // idle). Excludes passthrough, which never reads via token_in at all --
-    // see phase8_passthrough_end_token for its own trailing marker.
-    (* preempts = "phase8_accept_token, phase8_end_token_forward" *)
-    (* preempts = "phase8_accept_token_lookahead, phase8_end_token_forward" *)
-    rule phase8_end_token_forward (!isValid(rg_next_to_dequeue)
-                              && !repeat_in_progress
-                              && !rg_pr_reading
-                              && !rg_accum_reducing
-                              && !rg_passthrough
-                              && !isValid(rg_token_lookahead_loc[1])
-                              && !load_buf.notEmpty
-                              && !rg_pending_ack_data[0]
-                              && !rg_pending_end_token_data_out
-                              &&& w_token_in_msg matches tagged Valid .cm
-                              &&& cm.body matches tagged Tag_EndToken
-                              &&& !w_reconfiguring
-                              &&& configured == CONFIGURED);
-        rg_pending_end_token_data_out <= True;
-        w_token_in_accept <= True;
+    // ================================================================
+    // End-token beats
+    // ================================================================
+    // The end token arrives as its own Tag_EndToken message trailing the last data
+    // element. These rules are what keeps the channel from wedging: every other
+    // input rule matches Tag_Inner + (Tag_Tile|Tag_Ref), and w_data_in_accept /
+    // w_token_in_accept are only ever asserted inside those, so an unmatched body
+    // would sit in the DWire forever -- and also pin isBusyStoring() at True.
+
+    // Does the trailing end token still have to flush an accumulator?  Partials
+    // sat below the drain threshold, so no rank trigger ever fired for them
+    // (buffer.rs force_drain_accum_on_close). Parallel accum drains per m-group
+    // off its own matrix terminator and never needs this.
+    Bool et_needs_force_drain = isValid(rg_accum_rank) && rg_accum_filled
+                                && !rg_parallel_active && rg_accum_dirty;
+
+    // Does the trailing end token still have to close a release-on-end-token
+    // chunk?  Not if a max-rank stop token already closed it in band.
+    Bool et_needs_release_close = rg_release_on_et && !rg_release_closed
+                                  && isValid(rg_head);
+
+    (* preempts = "phase7_accept_data_end_token, phase7_store" *)
+    rule phase7_accept_data_end_token (
+            w_data_in_msg matches tagged Valid .cm
+            &&& cm.body matches tagged Tag_EndToken
+            &&& !w_reconfiguring &&& !w_restoring
+            // Only take the beat once we can also do whatever it triggers, so the
+            // flush/close cannot be silently dropped.
+            &&& (!et_needs_force_drain
+                 || (!rg_evicting && !rg_emit_cooldown && !rg_accum_bram_pending[1]
+                     && !w_accum_wb && !isValid(rg_pending_token_out[0])))
+            &&& (!et_needs_release_close || !isValid(rg_pending_token_out[0])));
+
+        w_data_in_accept    <= True;
+        rg_data_stream_closed <= True;
+        // The read side needs the FINAL stored tile's location: `dealloc` marks the
+        // last read of every chunk, and the per-tile et bit used to narrow that to
+        // the last chunk of the stream.
+        rg_et_last_loc      <= rg_last_stored_loc;
+        // Unit-level latch already (never per-tile data), just re-sourced.
+        rg_par_matrix_et    <= 1;
+        // The ref/token stream gets its own trailing end token once the token slot
+        // drains. A passthrough bufferize produces no ref stream at all.
+        if (!rg_passthrough)
+            rg_token_et_pending[0] <= True;
+        // Passthrough: a NEXT_NONE link now marks the real end of the stream rather
+        // than a still-growing tail (was set by the end-token tile's store).
+        if (rg_passthrough)
+            rg_pt_end_stored <= True;
+
+        `PMU_L1(("[%0t] PMU[%0d,%0d] DATA_IN END_TOKEN: release_close=%0d force_drain=%0d",
+                 $time, px, py, et_needs_release_close, et_needs_force_drain));
+
+        if (et_needs_release_close) begin
+            // Mirror the non-parallel non-accum emit_now branch of phase7_store.
+            // Release-on-end-token is plain-bufferize only (Configs.bsv), so that
+            // is the only shape this ever has to close.
+            rg_pending_token_out[0] <= tagged Valid TokenOut {
+                head: fromMaybe(?, rg_head),
+                st:   rg_last_store_st,
+                t_st: rg_last_store_t_st,
+                et:   0 };
+            cnt_tokens_out   <= cnt_tokens_out + 1;
+            rg_release_closed <= True;
+            rg_head          <= tagged Invalid;
+            rg_last_written  <= tagged Invalid;
+            rg_emit_cooldown <= True;
+            if (rg_prefetch_free matches tagged Valid .pf) begin
+                rg_next_free      <= tagged Valid pf;
+                rg_current_vp_ref <= rg_prefetch_vp_ref;
+                rg_prefetch_free  <= tagged Invalid;
+                rg_prefetch_vp_ref <= tagged Invalid;
+            end else
+                rg_next_free <= tagged Invalid;
+            cnt_lines_written <= cnt_lines_written + 1;
+            `PMU_L1(("[%0t] PMU[%0d,%0d] RELEASE_ON_ET: closing chunk from end token, st=%0d",
+                     $time, px, py, rg_last_store_st));
+        end
+
+        if (et_needs_force_drain &&& rg_accum_rank matches tagged Valid .ar) begin
+            // Same request as phase7_accum_drain_req, but with no incoming tile:
+            // the tile that used to carry the end token is now an ordinary beat and
+            // has already been RMW'd in, so the drain adds zero and just flushes.
+            UInt#(5)   set_idx   = truncate(rg_accum_pos >> valueOf(TLog#(FRAMES_PER_SET)));
+            PMUFrameId frame_idx = truncate(rg_accum_pos);
+            PMUSetId   phys_set  = rg_accum_sets[set_idx];
+            Bit#(ON_ADDR_W) addr = onAddr(phys_set, frame_idx);
+            mem_bram.portB.request.put(BRAMRequest {
+                write: False, responseOnWrite: False, address: addr, datain: ?
+            });
+            rg_accum_bram_addr[1]     <= addr;
+            rg_accum_incoming_tile[1] <= 0;
+            // Virtual trigger buffer.rs uses for a forced drain: the real trigger
+            // sat below the threshold, so np_emit_st = saved_st - 1 lands on
+            // npDrain(ar) = ar, exactly what a genuine trigger at ar+1 emits.
+            StopToken np_thresh = npDrain(ar);
+            rg_accum_saved_st        <= np_thresh + 1;
+            rg_accum_saved_t_st      <= rg_last_store_t_st;
+            rg_accum_saved_et        <= 1;
+            rg_accum_bram_pending[1] <= True;
+            rg_accum_is_drain[1]     <= True;
+            rg_accum_dirty           <= False;
+            `PMU_L1(("[%0t] PMU[%0d,%0d] ACCUM FORCE DRAIN on end token pos=%0d",
+                     $time, px, py, rg_accum_pos));
+        end
+    endrule
+
+    // Token/ref-side end token: nothing downstream keys off it (the read side is
+    // driven by refs), so just consume it and note the close.
+    rule phase8_accept_token_end_token (
+            w_token_in_msg matches tagged Valid .cm
+            &&& cm.body matches tagged Tag_EndToken
+            &&& !w_reconfiguring);
+        w_token_in_accept      <= True;
+        rg_token_stream_closed <= True;
+        `PMU_L1(("[%0t] PMU[%0d,%0d] TOKEN_IN END_TOKEN", $time, px, py));
     endrule
 
     // Passthrough self-trigger: with no external read token, start draining the
@@ -2457,33 +2287,12 @@ module mkBSV_PMU#(
                  $time, px, py, head_ref.vp, head_ref.x, head_ref.y));
     endrule
 
-    // Passthrough's own trailing end-of-stream marker for data_out: queued
-    // once the self-triggered read (above) has actually started and fully
-    // drained -- no more loads in flight or pending, load_buf empty, no ack
-    // outstanding -- and the terminating tile is known to have been durably
-    // stored (rg_pt_end_stored, set by phase7_end_token_passthrough).
-    // Passthrough never reads via token_in, so this can't be the generic
-    // phase8_end_token_forward; it's the read side noticing its own
-    // completion instead of being told about it.
-    (* preempts = "phase8_passthrough_end_token, phase8_end_token_forward" *)
-    rule phase8_passthrough_end_token (rg_passthrough
-                                       && rg_pt_reading
-                                       && rg_pt_end_stored
-                                       && !isValid(rg_next_pending_load)
-                                       && !isValid(rg_next_to_dequeue)
-                                       && !load_buf.notEmpty
-                                       && !rg_pending_ack_data[0]
-                                       && !rg_pending_end_token_data_out
-                                       && !w_reconfiguring);
-        rg_pending_end_token_data_out <= True;
-    endrule
-
     rule phase8_consume_lookahead (!isValid(rg_next_to_dequeue)
                                    && !repeat_in_progress
                                    && !rg_pr_reading
                                    && !rg_accum_reducing
                                    && !rg_passthrough
-                                   &&& rg_token_lookahead_loc[1] matches tagged Valid .head_loc
+                                   &&& rg_token_lookahead_loc matches tagged Valid .head_loc
                                    &&& !w_reconfiguring
                                    &&& configured == CONFIGURED
                                    &&& !isValid(w_token_in_msg));
@@ -2501,15 +2310,10 @@ module mkBSV_PMU#(
             // cursor back to idx 0 and re-read chunk_col 0's data. (Mirrors
             // phase8_accept_token; required for chunk_col>0 section replays that
             // flow through the lookahead path.)
-            Vector#(MAX_PARALLEL_HEADS, VPStorageLoc) heads;
+            Vector#(8, VPStorageLoc) heads;
             if (rg_pr_chunk_col == 0) begin
                 heads = replicate(?);
-                // Bound is MAX_PARALLEL_HEADS, not a literal 8: with the
-                // literal, heads 8.. were never populated from
-                // vr_all_row_heads and stayed undefined, so a parallel
-                // Bufferize with n > 8 could only read 8 real heads (B2L
-                // emitted exactly 8 tiles for both n=16 and n=32).
-                for (Integer i = 0; i < valueOf(MAX_PARALLEL_HEADS); i = i + 1)
+                for (Integer i = 0; i < 8; i = i + 1)
                     if (fromInteger(i) < heads_per_mg)
                         heads[i] = vr_all_row_heads[base + fromInteger(i)];
                 rg_parallel_heads <= heads;
@@ -2524,7 +2328,7 @@ module mkBSV_PMU#(
                 rg_sect_start_mgroup <= rg_pr_read_mgroup_idx;
                 rg_par_new_section <= False;
             end
-            // (rg_par_matrix_head_st is latched at store time.)
+            // (rg_par_matrix_head_st / rg_par_matrix_et are latched at store time.)
 
             VPStorageLoc first_head = heads[0];
             rg_next_pending_load <= tagged Valid first_head;
@@ -2539,12 +2343,12 @@ module mkBSV_PMU#(
             `PMU_L1(("[%0t] PMU[%0d,%0d] CONSUME_LOOKAHEAD_PAR: m-group %0d, chunk_col %0d",
                      $time, px, py, rg_pr_read_mgroup_idx, rg_pr_chunk_col));
         end else begin
-            Bool effective_dealloc = rg_token_lookahead_dealloc[1];
-            StopToken st_val = rg_token_lookahead_st[1];
+            Bool effective_dealloc = rg_token_lookahead_dealloc;
+            StopToken st_val = rg_token_lookahead_st;
             if (rg_internal_repeat_max > 1) begin
                 rg_repeat_base <= head_loc;
                 rg_repeat_st <= st_val;
-                rg_repeat_dealloc <= rg_token_lookahead_dealloc[1];
+                rg_repeat_dealloc <= rg_token_lookahead_dealloc;
                 rg_loads_initiated <= 1;
                 effective_dealloc = False;
             end
@@ -2556,7 +2360,7 @@ module mkBSV_PMU#(
             `PMU_L1(("[%0t] PMU[%0d,%0d] CONSUME_LOOKAHEAD: vp=%0d at (%0d,%0d) st=%0d",
                      $time, px, py, head_loc.vp, head_loc.x, head_loc.y, st_val));
         end
-        rg_token_lookahead_loc[1] <= tagged Invalid;
+        rg_token_lookahead_loc <= tagged Invalid;
     endrule
 
     // ================================================================
@@ -2628,21 +2432,7 @@ module mkBSV_PMU#(
         end
 
         // Release-on-end-token stores natural stop levels; no reconstruction.
-        //
-        // PASSTHROUGH is exempt for the SAME reason, and omitting it was a bug.
-        // Cut-through mode never chops the stream by rank, so the stored tile
-        // already carries its natural stop level -- but `phase8_passthrough_
-        // self_read` has no token to derive from and hardcodes `st: 0` in its
-        // PMUReadReq, so this line rewrote EVERY passthrough tile's stop token
-        // to `rg_rank + 0 = rg_rank`. Downstream that shows up as
-        // "BinaryMap received inputs with different stop tokens" with the
-        // passthrough side reading st=0/rg_rank against a sibling's real value.
-        //
-        // It went unnoticed because `eliminate_streamify` was silently
-        // dropping `passthrough` when it fused Bufferize+Streamify (fixed
-        // separately), so the flag never reached hardware through the standard
-        // [T1] idiom and this path was effectively dead code.
-        if (nk_val == NEXT_NONE && !rg_release_on_et && !rg_passthrough)
+        if (nk_val == NEXT_NONE && !rg_release_on_et)
             tt.st = rg_rank + load_st;
         tt.t_st = drainTileSt(rg_token_promotes_t_st, load_dealloc, rg_rank, load_st, tt.t_st);
         LoadBufEntry entry = LoadBufEntry {
@@ -2771,12 +2561,7 @@ module mkBSV_PMU#(
         end
 
         // Release-on-end-token stores natural stop levels; no reconstruction.
-        // PASSTHROUGH likewise -- and this is the path cut-through actually
-        // uses, since it reads back through the spill hierarchy. Omitting the
-        // exemption here rewrote every emitted tile's stop token to
-        // `rg_rank + 0`: measured st=2 in -> st=1 out at rank=1, even after
-        // the store side and the local read path were both fixed.
-        if (!isValid(sl.next) && !rg_release_on_et && !rg_passthrough)
+        if (!isValid(sl.next) && !rg_release_on_et)
             rsp_data.st = rg_rank + nbr_load_st;
         rsp_data.t_st = drainTileSt(rg_token_promotes_t_st, nbr_load_dealloc, rg_rank, nbr_load_st, rsp_data.t_st);
         if (frame_done) begin
@@ -3518,13 +3303,7 @@ module mkBSV_PMU#(
     (* preempts = "drain_pending_ack_dealloc, phase4_transit_dealloc_3" *)
     (* preempts = "drain_pending_ack_dealloc, phase7_accum_rmw_req" *)
     (* preempts = "drain_pending_ack_dealloc, phase7_accum_drain_req" *)
-    // GH #17: deliberately NO preempt of phase8_issue_load_req. bsc reports the
-    // two rules have "no resource conflict" (-show-rule-rel), so this preempt
-    // bought nothing for the dealloc pipeline's forward progress (the starvation
-    // concern documented on prefetch_next_set) -- it only stopped a load from
-    // being issued in any cycle a set was being freed. One set is freed per
-    // closed inner-loop group, so it cost one load issue per group: a full cycle
-    // of II on small inner-loop shapes (GH #17).
+    (* preempts = "drain_pending_ack_dealloc, phase8_issue_load_req" *)
     (* preempts = "drain_pending_ack_dealloc, phase4_handle_req_data" *)
     (* preempts = "drain_pending_ack_dealloc, drain_pending_vp_free" *)
     rule drain_pending_ack_dealloc (fifo_pending_ack_dealloc.notEmpty);
@@ -3556,30 +3335,31 @@ module mkBSV_PMU#(
         LoadBufEntry attach_e = unpack(load_buf.first);
         rg_load_buf_entry[0] <= tagged Valid attach_e;
         LoadBufEntry e = unpack(load_buf.first);
-        // No per-tile end-token stamping here any more -- the stream's end is
-        // a standalone Tag_EndToken message, queued separately (see
-        // phase8_end_token_forward / phase8_passthrough_end_token) and
-        // emitted by attach_end_token below once load_buf is drained.
         w_data_out_msg <= tagged Valid pack(ChannelMessage {
-            body: tagged Tag_Data tuple3(
+            body: tagged Tag_Inner tuple3(
                 tagged Tag_Tile e.data.t, e.data.st, e.data.t_st),
             id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }
         });
     endrule
 
-    // Standalone end-of-stream marker for data_out, staged by
-    // phase8_end_token_forward / phase8_passthrough_end_token. Only drives
-    // w_data_out_msg once load_buf is genuinely empty (real data always takes
-    // priority -- mutually exclusive with `attach` above by construction) and
-    // no ack is outstanding.
-    (* preempts = "attach, attach_end_token" *)
-    rule attach_end_token if (rg_pending_end_token_data_out
-                              &&& !load_buf.notEmpty &&& !rg_pending_ack_data[0]);
-        w_data_out_msg <= tagged Valid pack(ChannelMessage {
-            body: tagged Tag_EndToken,
-            id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }
-        });
-    endrule
+    // Is this the final data beat of the stream, i.e. the one the trailing
+    // Tag_EndToken must follow?
+    //
+    // Parallel reads keep using data.et, which the read side stamps from the
+    // rg_par_matrix_et latch on (is_terminator && is_last_repeat) -- a read-time
+    // decision, not stored tile data. Non-parallel reads cannot use `dealloc`
+    // alone: it marks the last read of EVERY chunk, and the per-tile et bit used
+    // to narrow that to the last chunk. Compare against the location of the final
+    // stored tile instead, snapshotted on the end-token beat.
+    function Bool isFinalDataBeat(LoadBufEntry e);
+        if (e.par_read)
+            return e.data.et == 1;
+        else if (rg_et_last_loc matches tagged Valid .fl)
+            return e.dealloc && rg_data_stream_closed
+                   && vpLocSamePage(e.loc, fl) && e.loc.idx == fl.idx;
+        else
+            return False;
+    endfunction
 
     PulseWire do_deq <- mkPulseWire;
     rule deq if (do_deq);
@@ -3592,6 +3372,10 @@ module mkBSV_PMU#(
     endrule
 
     rule do_ack if (rg_pending_ack_data[1] &&& rg_load_buf_entry[1] matches tagged Valid .e);
+        // The stream's last real data beat has gone out: arm the standalone
+        // Tag_EndToken that now follows it.
+        if (isFinalDataBeat(e))
+            rg_data_et_pending[0] <= True;
         // $display("[%0t] DBG DO_ACK: vp=%0d idx=%0d dealloc=%0d has_next=%0d",
         //          $time, e.loc.vp, e.loc.idx, e.dealloc, isValid(e.next));
         `PMU_L1(("[%0t] PMU[%0d,%0d] DATA_OUT: vp=%0d idx=%0d origin x=%0d y=%0d tile=%h st=%0d",
@@ -3639,7 +3423,7 @@ module mkBSV_PMU#(
                     rg_pr_read_mgroup_idx <= rg_sect_start_mgroup;
                     VPStorageLoc sect_head = rg_sect_start_heads[0];
                     rg_par_pending_token <= tagged Valid TokenOut {
-                        head: vpLocToRef(sect_head), st: 0, t_st: 0 };
+                        head: vpLocToRef(sect_head), st: 0, t_st: 0, et: 0 };
                     `PMU_L1(("[%0t] PMU[%0d,%0d] PAR_READ: section done (st=%0d), repeat %0d/%0d",
                              $time, px, py, sect_st, rg_internal_repeat_ctr + 1, rg_internal_repeat_max));
                 end else begin
@@ -3651,14 +3435,20 @@ module mkBSV_PMU#(
                     if (next_cc < n_chunks) begin
                         rg_pr_chunk_col <= next_cc;
                         VPStorageLoc first_head = rg_parallel_heads[0];
-                        // No end-token stamping needed on this self-issued ref
-                        // any more (GH issue #10 was about that stamping): the
-                        // stream's end is a standalone Tag_EndToken message,
-                        // queued by phase8_end_token_forward once the read
-                        // side's conduit closes, independent of which ref
-                        // happens to drive the final sub-block.
+                        // For a parallel-accum read, ride the stream end token on the
+                        // ref that drives the FINAL sub-block (last chunk of the last
+                        // m-group of the final matrix) so the RMU acks ref-end only
+                        // after the whole matrix is read and its data end token (on
+                        // the final data tile) has gone out. L2B/non-accum reads
+                        // carry their end token on the store-emitted tokens, so leave
+                        // those refs at et=0.
+                        Bool drives_final_subblk = rg_par_accum_read
+                            && (rg_par_matrix_et == 1)
+                            && (next_cc + 1 == n_chunks)
+                            && (rg_pr_read_mgroup_idx + 1 == rg_parallel_m);
                         rg_par_pending_token <= tagged Valid TokenOut {
-                            head: vpLocToRef(first_head), st: 0, t_st: 0 };
+                            head: vpLocToRef(first_head), st: 0, t_st: 0,
+                            et: (drives_final_subblk ? 1 : 0) };
                         `PMU_L1(("[%0t] PMU[%0d,%0d] PAR_READ: sub-block done, emitting ref for chunk_col %0d",
                                  $time, px, py, next_cc));
                     end else begin
@@ -3673,6 +3463,7 @@ module mkBSV_PMU#(
                             rg_par_head_in_mgroup <= 0;
                             rg_parallel_mgroup_idx <= 0;
                             rg_par_matrix_buffered <= False;
+                            rg_par_matrix_et <= 0;
                             rg_par_matrix_head_st <= 0;
                             // Parallel-accum self-advance ends with the matrix;
                             // the next matrix re-arms it at its drain.
@@ -3696,7 +3487,7 @@ module mkBSV_PMU#(
                             // the rank-4 matrix-to-matrix transition. The one-matrix
                             // backpressure guarantees the lookahead slot cannot hold
                             // a real next-matrix token here, so nothing is lost.
-                            rg_token_lookahead_loc[1] <= tagged Invalid;
+                            rg_token_lookahead_loc <= tagged Invalid;
                             rg_par_pending_token <= tagged Invalid;
                             `PMU_L1(("[%0t] PMU[%0d,%0d] PAR_READ: matrix complete, resetting parallel state",
                                      $time, px, py));
@@ -3711,8 +3502,18 @@ module mkBSV_PMU#(
                             if (rg_internal_repeat_ctr > 0 || rg_par_accum_read) begin
                                 UInt#(7) nmg_base = truncate(next_mg * heads_per_mg);
                                 VPStorageLoc nmg_head = vr_all_row_heads[nmg_base];
+                                // When each m-group is a single chunk (n_chunks==1),
+                                // the final sub-block is driven by this m-group-
+                                // advance ref, so ride the end token here for the
+                                // last m-group of the final matrix (chunk-advance ref
+                                // above never fires in that case).
+                                Bool drives_final_subblk = rg_par_accum_read
+                                    && (rg_par_matrix_et == 1)
+                                    && (n_chunks <= 1)
+                                    && (next_mg + 1 == rg_parallel_m);
                                 rg_par_pending_token <= tagged Valid TokenOut {
-                                    head: vpLocToRef(nmg_head), st: 0, t_st: 0 };
+                                    head: vpLocToRef(nmg_head), st: 0, t_st: 0,
+                                    et: (drives_final_subblk ? 1 : 0) };
                             end
                             `PMU_L1(("[%0t] PMU[%0d,%0d] PAR_READ: m-group %0d complete",
                                      $time, px, py, rg_pr_read_mgroup_idx));
@@ -3736,13 +3537,13 @@ module mkBSV_PMU#(
             end else begin
                 if (rg_internal_repeat_max > 0)
                     rg_internal_repeat_ctr <= 0;
-                if (rg_token_lookahead_loc[1] matches tagged Valid .la_loc) begin
-                    Bool la_dealloc = rg_token_lookahead_dealloc[1];
-                    StopToken la_st = rg_token_lookahead_st[1];
+                if (rg_token_lookahead_loc matches tagged Valid .la_loc) begin
+                    Bool la_dealloc = rg_token_lookahead_dealloc;
+                    StopToken la_st = rg_token_lookahead_st;
                     if (rg_internal_repeat_max > 1) begin
                         rg_repeat_base <= la_loc;
                         rg_repeat_st <= la_st;
-                        rg_repeat_dealloc <= rg_token_lookahead_dealloc[1];
+                        rg_repeat_dealloc <= rg_token_lookahead_dealloc;
                         rg_loads_initiated <= 1;
                         la_dealloc = False;
                     end
@@ -3751,7 +3552,7 @@ module mkBSV_PMU#(
                         dealloc: la_dealloc, st: la_st
                     };
                     rg_next_pending_load <= tagged Valid la_loc;
-                    rg_token_lookahead_loc[1] <= tagged Invalid;
+                    rg_token_lookahead_loc <= tagged Invalid;
                     `PMU_L1(("[%0t] PMU[%0d,%0d] DO_ACK_CONSUME_LOOKAHEAD: vp=%0d",
                              $time, px, py, la_loc.vp));
                 end else begin
@@ -3854,48 +3655,44 @@ module mkBSV_PMU#(
     PulseWire ack_data_out <- mkPulseWire;
     (* fire_when_enabled *)
     rule do_ack_data_out if (ack_data_out);
-        rg_pending_ack_data[0] <= True;
         w_data_out_activity <= True;
-    endrule
-
-    // Separate ack path for the standalone end-token message on data_out
-    // (attach_end_token): deliberately NOT routed through
-    // rg_pending_ack_data/do_ack -- that pair is the real read-completion
-    // state machine (chunk-advance, dealloc, parallel row/chunk cursors),
-    // keyed on rg_load_buf_entry being Valid, which it never is here. Reusing
-    // it would leave rg_pending_ack_data permanently latched after this ack
-    // (nothing would ever clear it), stalling every future real read.
-    //
-    // Not `fire_when_enabled`: it and do_ack_data_out both drive
-    // w_data_out_activity, and BSC can't see that data_out's own ack()
-    // method sends at most one of the two PulseWires per cycle (an if/else,
-    // never both) -- so it schedules an execution-order tiebreak between the
-    // two rules by default rather than asserting one always wins, which is
-    // exactly right here: the "losing" rule's guard is never true on a cycle
-    // the "winning" one also fires, so the tiebreak is never actually
-    // exercised.
-    PulseWire ack_end_token_data_out <- mkPulseWire;
-    rule do_ack_end_token_data_out if (ack_end_token_data_out);
-        rg_pending_end_token_data_out <= False;
-        w_data_out_activity <= True;
+        // ack() cannot say WHICH beat it acked, so recompute what dataout offered.
+        // A trailing Tag_EndToken has no load_buf entry behind it, so it must not
+        // arm the entry-retirement path.
+        if (isValid(w_data_out_msg))
+            rg_pending_ack_data[0] <= True;
+        else
+            rg_data_et_pending[1] <= False;
     endrule
 
     PulseWire ack_token_out <- mkPulseWire;
     (* fire_when_enabled *)
     rule do_ack_token_out if (ack_token_out);
-        // dataout() emits only ONE message, prioritizing the store-side
-        // rg_pending_token_out, then the read-side rg_par_pending_token, then
-        // the standalone end marker. Clear only the one that was actually
-        // emitted; clearing more than one would silently drop whichever
-        // lower-priority item was also pending.
+        // dataout() emits only ONE token, prioritizing the store-side
+        // rg_pending_token_out over the read-side rg_par_pending_token. Clear
+        // only the one that was actually emitted; clearing both would silently
+        // drop the lower-priority read self-loop ref when the two contend in the
+        // same cycle (store m-group head vs read chunk-col/section ref), stalling
+        // the parallel read. This collision happens once one-matrix-at-a-time
+        // backpressure makes the store run concurrently with the read.
         if (isValid(rg_pending_token_out[1]))
             rg_pending_token_out[1] <= tagged Invalid;
         else if (isValid(rg_par_pending_token))
             rg_par_pending_token <= tagged Invalid;
         else
-            rg_pending_end_token_out <= False;
+            // Neither slot was occupied, so what dataout offered was the trailing
+            // Tag_EndToken.
+            rg_token_et_pending[1] <= False;
         w_token_out_activity <= True;
     endrule
+
+    // The token path has nothing further to emit: both ref slots are empty (checked
+    // by dataout) and no accumulator drain is still in flight that would produce one
+    // more ref after the end token. Without this the trailing ref end token could
+    // overtake an accum drain token that lands a couple of cycles later.
+    Bool token_stream_quiet = !rg_accum_bram_pending[1]
+                              && !rg_accum_dirty
+                              && !rg_accum_reducing;
 
     rule snapshot_oc_credit_wanted (!w_reconfiguring && !w_restoring);
         Bool rd_w = False;
@@ -3979,18 +3776,19 @@ module mkBSV_PMU#(
             Maybe#(ChannelMessageBits) result = tagged Invalid;
             if (!rg_pending_ack_data[0])
                 result = w_data_out_msg;
+            // Trailing end token: a second beat after the final real message,
+            // which is why it can only be presented when there is no real message
+            // to present. Ordering is safe because isFinalDataBeat only arms it
+            // once that final message has been acked.
+            if (!rg_pending_ack_data[0] && !isValid(w_data_out_msg) && rg_data_et_pending[0])
+                result = tagged Valid pack(ChannelMessage {
+                    body: tagged Tag_EndToken,
+                    id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }
+                });
             return result;
         endmethod
         method Action ack();
-            // Route to whichever rule actually drove w_data_out_msg this
-            // cycle -- attach (real data) or attach_end_token (the standalone
-            // end marker) -- since each has its own, independent completion
-            // state (see do_ack_end_token_data_out's doc for why they must
-            // stay separate).
-            if (rg_pending_end_token_data_out && !load_buf.notEmpty)
-                ack_end_token_data_out.send();
-            else
-                ack_data_out.send();
+            ack_data_out.send();
         endmethod
     endinterface
 
@@ -4002,17 +3800,20 @@ module mkBSV_PMU#(
             if (tok_val matches tagged Valid .tok) begin
                 Ref_Inner ref_bits = zeroExtend(pack(tok.head));
                 ChannelMessage tok_cm = ChannelMessage {
-                    body: tagged Tag_Data tuple3(
+                    body: tagged Tag_Inner tuple3(
                         tagged Tag_Ref tuple2(ref_bits, True), tok.st, tok.t_st),
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }
                 };
                 return tagged Valid pack(tok_cm);
-            end else if (rg_pending_end_token_out) begin
-                ChannelMessage tok_cm = ChannelMessage {
+            end else if (rg_token_et_pending[0] && token_stream_quiet) begin
+                // Trailing ref end token. Unlike the data side there is no "final
+                // ref" to hang it off, so gate on the token path being quiet --
+                // both slots empty AND no accumulator drain still in flight that
+                // would emit one more ref after this.
+                return tagged Valid pack(ChannelMessage {
                     body: tagged Tag_EndToken,
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }
-                };
-                return tagged Valid pack(tok_cm);
+                });
             end else
                 return tagged Invalid;
         endmethod
@@ -4076,7 +3877,19 @@ module mkBSV_PMU#(
         rg_pr_read_mgroup_idx <= 0;
         rg_par_matrix_buffered <= False;
         rg_par_new_section <= True;
+        rg_par_matrix_et <= 0;
         rg_par_matrix_head_st <= 0;
+        // End-token transport state is per-stream; a reconfigure starts a new one.
+        rg_data_stream_closed  <= False;
+        rg_token_stream_closed <= False;
+        rg_et_last_loc         <= tagged Invalid;
+        rg_last_stored_loc     <= tagged Invalid;
+        rg_release_closed      <= False;
+        rg_data_et_pending[0]  <= False;
+        rg_token_et_pending[0] <= False;
+        rg_last_store_st       <= 0;
+        rg_last_store_t_st     <= 0;
+        rg_accum_dirty         <= False;
         rg_sect_start_chunk_col <= 0;
         rg_sect_start_mgroup <= 0;
 
@@ -4103,7 +3916,7 @@ module mkBSV_PMU#(
         rg_next_pending_load <= tagged Invalid;
         rg_internal_repeat_ctr <= 0;
         rg_loads_initiated <= 0;
-        rg_token_lookahead_loc[1] <= tagged Invalid;
+        rg_token_lookahead_loc <= tagged Invalid;
 
         if (rg_next_free matches tagged Valid .loc &&& loc.idx != 0) begin
             rg_next_free <= tagged Invalid;
@@ -4122,8 +3935,6 @@ module mkBSV_PMU#(
         rg_prefetch_vp_ref <= tagged Invalid;
         rg_pending_token_out[0] <= tagged Invalid;
         rg_par_pending_token <= tagged Invalid;
-        rg_pending_end_token_out <= False;
-        rg_pending_end_token_data_out <= False;
     endmethod
 
     method Action set_default();

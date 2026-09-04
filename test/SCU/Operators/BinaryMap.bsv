@@ -19,12 +19,12 @@ module mkBinaryMapTest (Test);
     let bm <- mkBinaryMap(add_bf16, 0);
 
     let dummy_message1 = ChannelMessage {
-        body: tagged Tag_Data tuple3(tagged Tag_Tile 0, 0, 0),
+        body: tagged Tag_Data tuple4(tagged Tag_Tile 0, 0, 0, 0),
         id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_CU }, pid: 0 }
     };
 
     let dummy_message2 = ChannelMessage {
-        body: tagged Tag_Data tuple3(tagged Tag_Tile 0, 0, 0),
+        body: tagged Tag_Data tuple4(tagged Tag_Tile 0, 0, 0, 0),
         id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_CU }, pid: 0 }
     };
 
@@ -90,11 +90,11 @@ module mkBinaryMapTest (Test);
                 let expected = add_tile(tile1, tile2);
                 
                 let msg1 = ChannelMessage {
-                    body: tagged Tag_Data tuple3(tagged Tag_Tile tile1, 0, 0),
+                    body: tagged Tag_Data tuple4(tagged Tag_Tile tile1, 0, 0, 0),
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_CU }, pid: 0 }
                 };
                 let msg2 = ChannelMessage {
-                    body: tagged Tag_Data tuple3(tagged Tag_Tile tile2, 0, 0),
+                    body: tagged Tag_Data tuple4(tagged Tag_Tile tile2, 0, 0, 0),
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_CU }, pid: 0 }
                 };
                 input_message1 <= tagged Valid msg1;
@@ -106,12 +106,12 @@ module mkBinaryMapTest (Test);
                 let x = bm.send.dataout();
                 ChannelMessage xm = unpack(fromMaybe(?, x));
                 `DEBUG_BINARYMAP_DISPLAY(("Output message: ", fshow(x)));
-                let out_tile = tpl_1(xm.body.Tag_Data).Tag_Tile;
+                let out_tile = tpl_1(x.Valid.body.Tag_Data).Tag_Tile;
                 if (out_tile != add_tile(scalar_to_tile(1), scalar_to_tile(2))) begin
                     `DEBUG_BINARYMAP_DISPLAY(("ERROR: Output tile does not match expected result"));
                     test_failure();
                 end
-                let st = tpl_2(xm.body.Tag_Data);
+                let st = tpl_2(x.Valid.body.Tag_Data);
                 if (st != 0) begin
                     `DEBUG_BINARYMAP_DISPLAY(("ERROR: Stop token is not 0"));
                     test_failure();
@@ -125,11 +125,11 @@ module mkBinaryMapTest (Test);
                 let tile4 = scalar_to_tile(3);
                 
                 let msg1 = ChannelMessage {
-                    body: tagged Tag_Data tuple3(tagged Tag_Tile tile3, 1, 0),
+                    body: tagged Tag_Data tuple4(tagged Tag_Tile tile3, 1, 0, 0),
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_CU }, pid: 0 }
                 };
                 let msg2 = ChannelMessage {
-                    body: tagged Tag_Data tuple3(tagged Tag_Tile tile4, 1, 0),
+                    body: tagged Tag_Data tuple4(tagged Tag_Tile tile4, 1, 0, 0),
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_CU }, pid: 0 }
                 };
                 input_message1 <= tagged Valid msg1;
@@ -142,12 +142,12 @@ module mkBinaryMapTest (Test);
                 let x = bm.send.dataout();
                 ChannelMessage xm = unpack(fromMaybe(?, x));
                 `DEBUG_BINARYMAP_DISPLAY(("Output message: ", fshow(x)));
-                let out_tile = tpl_1(xm.body.Tag_Data).Tag_Tile;
+                let out_tile = tpl_1(x.Valid.body.Tag_Data).Tag_Tile;
                 if (out_tile != add_tile(scalar_to_tile(5), scalar_to_tile(3))) begin
                     `DEBUG_BINARYMAP_DISPLAY(("ERROR: Output tile does not match expected result (5+3=8)"));
                     test_failure();
                 end
-                let st = tpl_2(xm.body.Tag_Data);
+                let st = tpl_2(x.Valid.body.Tag_Data);
                 if (st != 1) begin
                     `DEBUG_BINARYMAP_DISPLAY(("ERROR: Stop token is not 1"));
                     test_failure();

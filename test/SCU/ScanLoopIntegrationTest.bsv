@@ -87,7 +87,7 @@ module mkScanLoopIntegrationTest (Test);
 
     function ChannelMessageBits mkMsg(Tile v, StopToken st, TileSt t_st);
         return pack(ChannelMessage {
-            body: tagged Tag_Data tuple3(tagged Tag_Tile v, st, t_st),
+            body: tagged Tag_Data tuple4(tagged Tag_Tile v, st, et, t_st),
             id: default_id
         });
     endfunction
@@ -148,8 +148,8 @@ module mkScanLoopIntegrationTest (Test);
     function Tuple2#(Data, StopToken) extractMsg(ChannelMessageBits bits);
         ChannelMessage cm = unpack(bits);
         case (cm.body) matches
-            tagged Tag_Data {.d, .st, .*}: return tuple2(d, st);
-            default: return tuple2(?, ?);
+            tagged Tag_Data {.d, .st, .et, .*}: return tuple3(d, st, et);
+            default: return tuple3(?, ?, ?);
         endcase
     endfunction
 
@@ -316,7 +316,7 @@ module mkScanLoopMultiInvocationTest (Test);
 
     function ChannelMessageBits mkMsg(Tile v, StopToken st, TileSt t_st);
         return pack(ChannelMessage {
-            body: tagged Tag_Data tuple3(tagged Tag_Tile v, st, t_st),
+            body: tagged Tag_Data tuple4(tagged Tag_Tile v, st, et, t_st),
             id: default_id
         });
     endfunction
@@ -370,8 +370,8 @@ module mkScanLoopMultiInvocationTest (Test);
     function Tuple2#(Data, StopToken) extractMsg(ChannelMessageBits bits);
         ChannelMessage cm = unpack(bits);
         case (cm.body) matches
-            tagged Tag_Data {.d, .st, .*}: return tuple2(d, st);
-            default: return tuple2(?, ?);
+            tagged Tag_Data {.d, .st, .et, .*}: return tuple3(d, st, et);
+            default: return tuple3(?, ?, ?);
         endcase
     endfunction
 

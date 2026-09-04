@@ -15,25 +15,25 @@ import TestBase::*;
 
 function ChannelMessage makeTileMsg(GlobalPortID gid, Tile t, StopToken st);
     return ChannelMessage {
-        body: tagged Tag_Data tuple3(tagged Tag_Tile t, st, 0),
+        body: tagged Tag_Data tuple4(tagged Tag_Tile t, st, 0, 0),
         id: gid
     };
 endfunction
 
 function ChannelMessage resetTokenStage(ChannelMessage tok);
     if (tok.body matches tagged Tag_Data .it) begin
-        let {inner_data, st, t_st} = it;
-        tok.body = tagged Tag_Data tuple3(inner_data, st, t_st);
+        let {inner_data, st, end_tok, t_st} = it;
+        tok.body = tagged Tag_Data tuple4(inner_data, st, end_tok, t_st);
     end
     return tok;
 endfunction
 
 function ChannelMessage setTokenDealloc(ChannelMessage tok, Bool dealloc);
     if (tok.body matches tagged Tag_Data .it) begin
-        let {inner_data, st, t_st} = it;
+        let {inner_data, st, end_tok, t_st} = it;
         if (inner_data matches tagged Tag_Ref .r) begin
             inner_data = tagged Tag_Ref tuple2(tpl_1(r), dealloc);
-            tok.body = tagged Tag_Data tuple3(inner_data, st, t_st);
+            tok.body = tagged Tag_Data tuple4(inner_data, st, end_tok, t_st);
         end
     end
     return tok;
@@ -231,7 +231,7 @@ module mkEvictTest(Test);
             if (out00[0].notEmpty) begin
                 ChannelMessage msg = unpack(out00[0].first);
                 out00[0].deq;
-                if (msg.body matches tagged Tag_Data {.d, .st, .*}
+                if (msg.body matches tagged Tag_Data {.d, .st, .et, .*}
                     &&& d matches tagged Tag_Tile .t) begin
                     Tile expected = extend(pack(tiles_loaded)) + 'hBEEF;
                     if (t != expected) begin

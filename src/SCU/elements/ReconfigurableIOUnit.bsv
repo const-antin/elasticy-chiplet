@@ -394,31 +394,6 @@ module mkAR_Linear#(
         };
     endrule
 
-    // [T1] Why does this reader stop? The walker advances only in ack()
-    // (`idxV <= nextIdxStaged`), so "not producing" and "not being acked" are
-    // the SAME state -- which is why the earlier "all FIFOs empty, simply not
-    // producing" reading was ambiguous. This prints every gate of `rule run`
-    // plus how far the index actually got and how many tiles were acked
-    // (`tile_counter`), so a parked reader is distinguishable from a
-    // backpressured one. Reads ONLY registers -- reading `output_message`
-    // (a DWire written by run/emit_end_token) closes a scheduling cycle
-    // set_new_config -> emit_end_token -> heartbeat -> set_new_config (G0041),
-    // so it must not be touched here.
-`ifdef AR_LINEAR_HEARTBEAT
-    rule ar_linear_heartbeat;
-        rg_ar_hb <= rg_ar_hb + 1;
-        if (rg_ar_hb[11:0] == 0 && configured == CONFIGURED) begin
-            `DEBUG_RECONFIGURABLEIOUNIT_DISPLAY(("[%0t] AR_HB sid=%0d pid=%0d opened=%0d meta=%0d rgReady=%0d rgLoad=%0d done=%0d pend_et=%0d tiles=%0d idx=[%0d %0d %0d %0d] ext=[%0d %0d %0d %0d] lastDim=%0d",
-                $time, id.sid.id, id.pid,
-                pack(opened), pack(metaReady), pack(raggedReady), pack(raggedLoading),
-                pack(doneReading), pack(rg_pending_end_token), tile_counter,
-                idxV[0], idxV[1], idxV[2], idxV[3],
-                extent[0], extent[1], extent[2], extent[3],
-                lastDim));
-        end
-    endrule
-`endif
-
     interface SendCommit send_data;
         method Maybe#(ChannelMessageBits) dataout();
             return fmap(pack, output_message);
@@ -514,22 +489,18 @@ module mkAR_Const#(
     Wire#(Maybe#(ChannelMessage)) output_message <- mkDWire(tagged Invalid);
 
     Reg#(Tile) literal_value <- mkReg(0);
-    Reg#(UInt#(16)) sent_count <- mkReg(0);
-    Reg#(UInt#(16)) total_count <- mkReg(1);
+    Reg#(Bool) sent <- mkReg(False);
+    Reg#(Bool) et_pending <- mkReg(False);
     Reg#(GlobalPortID) id <- mkRegU;
 
-    rule emit (configured == CONFIGURED && sent_count < total_count);
+    rule emit_once (configured == CONFIGURED && !sent && !et_pending);
         output_message <= tagged Valid ChannelMessage {
             body: tagged Tag_Data tuple3(tagged Tag_Tile literal_value, 0, 0),
             id: id
         };
     endrule
 
-    // One standalone end token after the whole burst (not one per copy): the
-    // burst is a single stream of `count` tiles. Guarded on the owed-end-token
-    // flag itself, mirroring mkCounter's own emit_end_token.
-    rule emit_end_token (configured == CONFIGURED && sent_count >= total_count
-                         && rg_outputs_end_token_acked[0] == False);
+    rule emit_end_token (configured == CONFIGURED && sent && et_pending);
         output_message <= tagged Valid ChannelMessage {
             body: tagged Tag_EndToken,
             id: id
@@ -541,10 +512,14 @@ module mkAR_Const#(
         endmethod
 
         method Action ack();
-            if (maybe_channel_inner_stream_end(output_message)) begin
+            if (maybe_channel_inner_stream_end(output_message)) begin 
+                sent <= True;
+                et_pending <= False;
                 rg_outputs_end_token_acked[1] <= True;
-            end else begin
-                sent_count <= sent_count + 1;
+            end 
+            else begin 
+                sent <= True;
+                et_pending <= True;
             end
         endmethod
     endinterface
@@ -553,8 +528,8 @@ module mkAR_Const#(
         if (new_config matches tagged Valid .v &&& v matches tagged Tag_AR_Const .x) begin
             literal_value <= x.value;
             id <= GlobalPortID { sid: sid, pid: x.output_idx };
-            sent_count <= 0;
-            total_count <= (x.count == 0) ? 1 : x.count;
+            sent <= False;
+            et_pending <= False;
             configured <= CONFIGURED;
             rg_outputs_end_token_acked[0] <= False;
         end else begin
@@ -1317,7 +1292,7 @@ module mkAR_Random#(
     rule handle_end_token (configured == CONFIGURED && opened && metaReady && !haveReq[0] && !rg_pending_end_token && !reconfiguring
                            &&& addr_in.body matches tagged Tag_EndToken);
         rg_pending_end_token <= True;
-        addr_end_dequeue.send();
+        dequeue_addr.send();
     endrule
 
     rule emit_end_token (configured == CONFIGURED && rg_pending_end_token && !reconfiguring);
@@ -1517,11 +1492,12 @@ module mkAW_Linear#(
 
     endrule
 
-    rule handle_end_token (configured == CONFIGURED && !reconfiguring
-                           &&& data_in.body matches tagged Tag_EndToken);
-        rg_outputs_end_token_acked[1] <= True;
-        `DEBUG_RECONFIGURABLEIOUNIT_DISPLAY(("[%0t] AW_Linear ET_ACK: end token received!", $time));
-        data_end_dequeue.send();
+    rule handle_end_token (configured == CONFIGURED && !reconfiguring);
+        if (data_in.body matches tagged Tag_EndToken) begin
+            rg_outputs_end_token_acked[1] <= True;
+            `DEBUG_RECONFIGURABLEIOUNIT_DISPLAY(("[%0t] AW_Linear ET_ACK: end token received!", $time));
+            input_used.send();
+        end
     endrule
 
     interface RecvCommit recv_data;
@@ -1594,14 +1570,10 @@ module mkAW_Random#(
 
     Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
     Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, True);
-    // Per-input End latch: both must be seen before this unit considers
-    // itself done -- a single input's End must not finish the write early
-    // while the other stream is still in flight. Kept as two separate
-    // registers rather than a Vector because each is written by its own
-    // rule; sharing one register would make those rules conflict and let
-    // bsc drop one of them.
-    Reg#(Bool) rg_data_ended <- mkReg(False);
-    Reg#(Bool) rg_addr_ended <- mkReg(False);
+    // Per-input End latch (0=data, 1=addr): both must be seen before this
+    // unit considers itself done -- a single input's End must not finish
+    // the write early while the other stream is still in flight.
+    Reg#(Vector#(2, Bool)) rg_input_end_recv <- mkReg(replicate(False));
 
     // --- cfg regs (unchanged API) ---
     Reg#(Vector#(8, UInt#(32)))     tensor_shape  <- mkReg(replicate(0));
@@ -1741,28 +1713,23 @@ module mkAW_Random#(
         end
     endrule
 
-    // The two Ends are latched by separate rules, each with its tag test in
-    // the predicate. data_in and addr_in are fed from different input ports,
-    // so a single rule reading both wires would carry both "written this
-    // cycle" implicit conditions and could only fire when both ports present
-    // a message on the same cycle. Whichever stream ended first would then
-    // strand the other's End forever: its port goes empty, the combined rule
-    // never becomes enabled again, and the unit never reports done.
-    rule handle_data_end_token (configured == CONFIGURED && !reconfiguring
-                                &&& data_in.body matches tagged Tag_EndToken);
-        rg_data_ended <= True;
-        data_end_dequeue.send();
-    endrule
-
-    rule handle_addr_end_token (configured == CONFIGURED && !reconfiguring
-                                &&& addr_in.body matches tagged Tag_EndToken);
-        rg_addr_ended <= True;
-        addr_end_dequeue.send();
-    endrule
-
-    // Only signal done once BOTH streams have delivered their End.
-    rule check_fully_ended (rg_data_ended && rg_addr_ended && !reconfiguring);
-        rg_outputs_end_token_acked[1] <= True;
+    rule handle_end_token (configured == CONFIGURED && !reconfiguring);
+        Vector#(2, Bool) next_recv = rg_input_end_recv;
+        if (data_in.body matches tagged Tag_EndToken) begin
+            next_recv[0] = True;
+            data_in_used.send();
+        end
+        if (addr_in.body matches tagged Tag_EndToken) begin
+            next_recv[1] = True;
+            addr_in_used.send();
+        end
+        rg_input_end_recv <= next_recv;
+        // Only signal done once BOTH the data and address streams have
+        // delivered their End -- a single input ending must not finish the
+        // write while the other stream is still in flight.
+        if (next_recv[0] && next_recv[1]) begin
+            rg_outputs_end_token_acked[1] <= True;
+        end
     endrule
 
     interface RecvCommit recv_data;
@@ -1804,8 +1771,7 @@ module mkAW_Random#(
             haveAddr <= False;
             configured <= CONFIGURED;
             rg_outputs_end_token_acked[0] <= False;
-            rg_data_ended <= False;
-            rg_addr_ended <= False;
+            rg_input_end_recv <= replicate(False);
         end else begin
             metaReady <= False;
             seen <= 0;
@@ -1813,8 +1779,7 @@ module mkAW_Random#(
             haveAddr <= False;
             configured <= NOT_SELECTED;
             rg_outputs_end_token_acked[0] <= True;
-            rg_data_ended <= False;
-            rg_addr_ended <= False;
+            rg_input_end_recv <= replicate(False);
         end
     endmethod
 
@@ -2255,19 +2220,13 @@ module mkMetaDataGen#(
     rule stream (opened && r.ready() && nextIdx < numLines && !reconfiguring && configured == CONFIGURED);
         let sel128 <- r.read(nextIdx);
         Bit#(256) tile = zeroExtend(pack(sel128));
-        Int#(32) lastIdx = numLines - 1;
-        // Same levels as mkSelectGen. mkKvCacheRead latches this as `req_st` and
-        // emits `st + req_st + 1`, so one extra level here becomes one extra level
-        // on the KV read's output and trips BinaryMap's st1 != st2 against the
-        // partner operand. This stub emitted 4/3; SelectGen emits 3/2, which is
-        // what the layer drained with while MetaDataGen was mis-tagged as SelectGen.
-        StopToken st = (nextIdx == lastIdx) ? 3 : 2;
+        StopToken st = (nextIdx == 63) ? 4 : 3;
         output_message <= tagged Valid ChannelMessage {
             body: tagged Tag_Data tuple3(tagged Tag_Tile tile, st, 0),
             id: id
         };
         nextIdxStaged <= tagged Valid (nextIdx + 1);
-        if (nextIdx == lastIdx) begin
+        if (nextIdx == 63) begin
             rg_pending_end_token <= True;
         end
     endrule

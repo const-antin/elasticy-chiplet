@@ -75,14 +75,14 @@ import TestBase::*;
 // bug rather than a DUT bug.
 function ChannelMessageBits mkIdxTileInner(UInt#(32) v, StopToken st, TileSt tst, GlobalPortID gpid);
     return pack(ChannelMessage{
-        body: tagged Tag_Data tuple3(tagged Tag_Tile zeroExtend(pack(v)), st, tst),
+        body: tagged Tag_Data tuple4(tagged Tag_Scalar s, st, et, tst),
         id: gpid
     });
 endfunction
 
 function ChannelMessageBits mkTileInner(Bit#(256) pattern, StopToken st, TileSt tst, GlobalPortID gpid);
     return pack(ChannelMessage{
-        body: tagged Tag_Data tuple3(tagged Tag_Tile pattern, st, tst),
+        body: tagged Tag_Data tuple4(tagged Tag_Tile pattern, st, et, tst),
         id: gpid
     });
 endfunction
@@ -177,7 +177,7 @@ module mkKvCacheReadRaggedBurstTest(Test);
         outQ.deq();
         ChannelMessage cm = unpack(bits);
         case (cm.body) matches
-            tagged Tag_Data {.*, .st, .tst}: begin
+            tagged Tag_Data {.*, .st, .et, .tst}: begin
                 let seen_next = seen + 1;
                 $display("[KvCacheReadRaggedBurstTest] tile#%0d st=%0d tst=%0d", seen_next, st, tst);
                 if (seen_next < 3) begin
@@ -311,8 +311,8 @@ module mkKvCacheReadMultiTileBurstTest(Test);
         outQ.deq();
         ChannelMessage cm = unpack(bits);
         case (cm.body) matches
-            tagged Tag_Data {.*, .st, .tst}: begin
-                $display("[KvCacheReadMultiTileBurstTest] tile#%0d st=%0d tst=%0d", seen, st, tst);
+            tagged Tag_Data {.*, .st, .et, .tst}: begin
+                $display("[KvCacheReadMultiTileBurstTest] tile#%0d st=%0d et=%0d tst=%0d", seen, st, et, tst);
                 if (seen < 8) begin
                     if (st != expSt[seen] || tst != expTst[seen]) begin
                         $display("ERROR: tile#%0d mismatch: got (st=%0d tst=%0d) want (st=%0d tst=%0d)",
@@ -429,7 +429,7 @@ module mkKvCacheReadRaggedStopBumpTest(Test);
         outQ.deq();
         ChannelMessage cm = unpack(bits);
         case (cm.body) matches
-            tagged Tag_Data {.*, .st, .tst}: begin
+            tagged Tag_Data {.*, .st, .et, .tst}: begin
                 let seen_next = seen + 1;
                 $display("[KvCacheReadRaggedStopBumpTest] tile#%0d st=%0d tst=%0d", seen_next, st, tst);
                 if (seen_next < 3) begin

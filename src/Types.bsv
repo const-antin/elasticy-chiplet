@@ -162,6 +162,7 @@ typedef struct {
 
 typedef union tagged {
   Tuple3#(Data, StopToken, TileSt)                  Tag_Data;
+  Tuple3#(Data, StopToken, TileSt)                  Tag_Inner;
   ChannelMessageRequestType                         Tag_Request;
   ChannelMessageRequestType                         Tag_Terminate;
   ChannelMessageResponseType                        Tag_Response;
@@ -220,11 +221,21 @@ function Vector#(MaxReconfigFragments, ChannelMessage)
     return frags;
 endfunction
 
+// End of stream is signalled by a standalone Tag_EndToken message that arrives
+// AFTER the last data element (it used to ride as an EndToken field on the last
+// Tag_Data/Tag_Inner beat). Single definition shared by the handshake units so
+// the three copies of this predicate cannot drift apart again.
+function Bool channel_message_stream_end(ChannelMessage m);
+    if (m.body matches tagged Tag_EndToken)
+        return True;
+    else
+        return False;
+endfunction
+
+// Retained name for existing call sites; the tag is channel-agnostic now, so
+// this is just an alias for channel_message_stream_end.
 function Bool channel_message_inner_stream_end(ChannelMessage m);
-  if (m.body matches tagged Tag_EndToken)
-    return True;
-  else
-    return False;
+    return channel_message_stream_end(m);
 endfunction
 
 function Bool maybe_channel_inner_stream_end(Maybe#(ChannelMessage) mo);

@@ -49,6 +49,10 @@ The top-level interface exposed by `mkModernHeteroSystem`:
 | `out` | `FIFOF#(t)` — Single output; dequeues from the first non-empty input. |
 | `outWithIndex` | `FIFOF#(Tuple2#(UInt#(TLog#(n)), t))` — Output tagged with the winning input index. |
 
+`mkFIFO_Nto1` uses fixed priority. `mkFairFIFO_Nto1` provides the same
+interface with dequeue-driven round-robin selection for clients that require
+bounded starvation freedom, including embedded local-scheduler ingress.
+
 ### `Broadcast_1toN_IFC#(n, t)`
 
 | Sub-interface | Description |

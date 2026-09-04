@@ -1,81 +1,488 @@
-import Scheduler::*;
-import Stack::*;
-import Vector::*;
-import BuildVector::*;
-import FIFO::*;
-import ActivityTypes::*;
 import Types::*;
 import Parameters::*;
-import SerDesInstruction::*;
-import GetPut::*;
-import FIFOF::*;
-import DReg::*;
+import Vector::*;
 import StmtFSM::*;
 import TestBase::*;
 import Configs::*;
 import Reconfigurable_Any::*;
 import HandshakeTypes::*;
+import Scheduler::*;
+import SchedulerImport::*;
+import Reconfigurable_IO_3META::*;
+import Reconfigurable_COMPUTE_DIRECT::*;
+import Reconfigurable_MATMUL_0PRE_0POST::*;
+import Reconfigurable_PMU_3META_COMPUTE::*;
+import CommitIfc::*;
+import GetPut::*;
 
-typedef 10 NUM_ENTRIES;
+// A scheduler dispatch must remain pending until its consumer is ready.
+// In particular, selecting a configuration must not be a one-cycle pulse:
+// the consumer below deliberately waits eight cycles before accepting it.
+module mkSchedulerConfigBackpressureTest (Test);
+    Location loc = Location { x: 3, y: 5 };
+    Scheduler#(MAX_STREAM_IDS_PER_TYPE, ReconfigurableIO_3META_Config) sched <- mkIOScheduler(loc);
 
-module mkEncode(Test);
-    InstructionEncoder#(ReconfigurableMETA_CHAIN_3_Config) encoder <- mkInstructionEncoder;
+    StreamID sid0 = StreamID { id: 0, compute_type: ComputeType_IO };
+    ReconfigurableIO_3META_Config cfg = ReconfigurableIO_3META_Config {
+        io1: tagged Invalid, mu1: tagged Invalid, mu2: tagged Invalid, mu3: tagged Invalid,
+        id: sid0, ready: True, targets: replicate(tagged Invalid),
+        placement: tagged Valid loc, order_index: 0 };
 
-    let instr_1 = createEmptyReconfigurableMETA_CHAIN_3_Config(StreamID {id: 0, compute_type: ComputeType_MU});
-    instr_1.mu2 = tagged Valid tagged Tag_Counter CounterConfig {output_idx: 0, max: 5};
-    instr_1.mu3 = tagged Valid tagged Tag_Printer PrinterConfig {input_idx: 0};
-    instr_1.ready = True;
+    RequestType rq = RequestType {
+        request_id: GlobalPortID { sid: sid0, pid: 2 },
+        location: Location { x: 0, y: 0 }, ctr: 0, requester_port: 1,
+        target_location: loc };
 
-    mkAutoFSM( 
-        seq
-            encoder.writeInstruction(instr_1);
-            encoder.close();
-            test_success();
-        endseq
-    );
-endmodule
+    Reg#(UInt#(16)) cycles <- mkReg(0);
+    Reg#(Bool) received <- mkReg(False);
 
-module mkSchedulerTest (Test); 
-
-    Vector#(NUM_ENTRIES, Tuple2#(XLoc, YLoc)) test_coords = newVector;
-    for (Integer i = 0; i < valueOf(NUM_ENTRIES); i = i + 1)
-        test_coords[i] = tuple2(0, fromInteger(i));
-
-    Scheduler#(NUM_ENTRIES, NUM_ENTRIES, ReconfigurableMETA_CHAIN_3_Config) scheduler <- mkScheduler(
-        test_coords,
-        ComputeType_MU
-    );
-
-    // Drain allocation, startreading, invalidation, and requests_to_preemption FIFOs
-    for (Integer i = 0; i < valueOf(NUM_ENTRIES); i = i + 1) begin
-        rule drain_alloc;
-            scheduler.requests_to_allocate_fifos[i].deq;
-        endrule
-    end
-    for (Integer p = 0; p < valueOf(NUM_PORTS); p = p + 1) begin
-        rule drain_sr;
-            scheduler.startreading_to_preemption_table_fifos[p].deq;
-        endrule
-        rule drain_stp;
-            scheduler.requests_to_preemption_table_fifos[p].deq;
-        endrule
-    end
-    rule drain_inv;
-        scheduler.invalidate_target_fifo.deq;
+    rule count_cycles;
+        cycles <= cycles + 1;
     endrule
 
-    InstructionDecoder#(ReconfigurableMETA_CHAIN_3_Config, 512) decoder <- mkInstructionDecoder;
-    mkAutoFSM( 
-        seq
-            $display("[WARNING: ] THIS TEST ONLY WORKS IF mkEncode RUNS BEFORE");
+    rule accept_config_late if (cycles >= 8 && !received);
+        let got <- sched.next_config.get();
+        if (got != cfg)
+            test_failure_with_code(20);
+        received <= True;
+    endrule
 
-            while (decoder.hasMore) action 
-                let instr <- decoder.readInstruction();
-                scheduler.write_config(instr, False);
-                $display("Programmed instruction: ", fshow(instr));
-            endaction 
-            scheduler.start();
-            repeat(1000000) noAction;
-        endseq
-    );
-endmodule 
+    rule reject_early_delivery if (!received && isValid(sched.delivery_port()));
+        test_failure_with_code(22);
+    endrule
+
+    rule watchdog if (cycles > 100 && !received);
+        test_failure_with_code(21);
+    endrule
+
+    mkAutoFSM(seq
+        sched.write_config(cfg, True);
+        sched.start();
+        sched.put_request(tagged Tag_Request rq);
+        await(received);
+        await(sched.delivery_port() matches tagged Valid .p ? p == 2 : False);
+        action
+            let delivery <- sched.get_delivery();
+            if (tpl_2(delivery).request_id != rq.request_id)
+                test_failure_with_code(23);
+        endaction
+        sched.put_done();
+        await(sched.is_finished());
+        test_success();
+    endseq);
+endmodule
+
+module mkSchedulerSmokeTest (Test);
+    Location loc          = Location { x: 3, y: 5 };
+    Location other_loc     = Location { x: 1, y: 1 };
+    Location requester_loc = Location { x: 0, y: 0 };
+
+    Scheduler#(MAX_STREAM_IDS_PER_TYPE, ReconfigurableIO_3META_Config) sched <- mkIOScheduler(loc);
+
+    StreamID sid0 = StreamID { id: 0, compute_type: ComputeType_IO };
+    ReconfigurableIO_3META_Config cfg_mine = ReconfigurableIO_3META_Config {
+        io1: tagged Invalid, mu1: tagged Invalid, mu2: tagged Invalid, mu3: tagged Invalid,
+        id: sid0, ready: False, targets: replicate(tagged Invalid),
+        placement: tagged Valid loc, order_index: 0 };
+
+    // Same compute type, different physical location: write_config must
+    // reject this outright so it never gets scheduled by `sched`.
+    StreamID sid_other = StreamID { id: 1, compute_type: ComputeType_IO };
+    ReconfigurableIO_3META_Config cfg_not_mine = ReconfigurableIO_3META_Config {
+        io1: tagged Invalid, mu1: tagged Invalid, mu2: tagged Invalid, mu3: tagged Invalid,
+        id: sid_other, ready: True, targets: replicate(tagged Invalid),
+        placement: tagged Valid other_loc, order_index: 0 };
+
+    RequestType rq0 = RequestType {
+        request_id: GlobalPortID { sid: sid0, pid: 2 },
+        location: requester_loc, ctr: 0, requester_port: 3, target_location: loc };
+
+    Reg#(Bool) saw_config <- mkReg(False);
+
+    rule take_config if (!saw_config);
+        let got <- sched.next_config.get();
+        saw_config <= True;
+        if (got != cfg_mine)
+            test_failure_with_code(1); // placement gate let the wrong config through
+    endrule
+
+    mkAutoFSM(seq
+        sched.write_config(cfg_not_mine, True);
+        sched.write_config(cfg_mine, False);
+        sched.start();
+        sched.put_request(tagged Tag_Request rq0);
+        await(saw_config);
+        await(sched.delivery_port() matches tagged Valid .p ? p == 2 : False);
+        action
+            let d <- sched.get_delivery();
+            if (tpl_1(d) != 2 || tpl_2(d).request_id != rq0.request_id)
+                test_failure_with_code(2); // wrong port or wrong request handed back
+        endaction
+        sched.put_done();
+        await(sched.is_finished);
+        test_success();
+    endseq);
+endmodule
+
+module mkGroupSchedulerSmokeTest (Test);
+    Location loc = Location { x: 2, y: 2 };
+    ReconfigurableIO_3META grp <- mkReconfigurableIO_3META(loc);
+
+    StreamID sid0 = StreamID { id: 0, compute_type: ComputeType_IO };
+    ReconfigurableIO_3META_Config cfg = ReconfigurableIO_3META_Config {
+        io1: tagged Invalid, mu1: tagged Invalid, mu2: tagged Invalid, mu3: tagged Invalid,
+        id: sid0, ready: False, targets: replicate(tagged Invalid),
+        placement: tagged Valid loc, order_index: 0 };
+
+    RequestType rq0 = RequestType {
+        request_id: GlobalPortID { sid: sid0, pid: 0 },
+        location: Location { x: 0, y: 0 }, ctr: 0, requester_port: 1,
+        target_location: loc };
+
+    // ReconfigurableIO_3META's offchip credit grant methods are
+    // (* always_enabled *), so some rule must drive them unconditionally
+    // every cycle (matching the pattern used by other tests that instantiate
+    // this interface, e.g. test/Interconnect/IOtoICThroughputTest.bsv).
+    rule always_grant;
+        grp.offchip_read_credit_grant(False);
+        grp.offchip_write_credit_grant(False);
+    endrule
+
+    Reg#(Bool) saw_reconfig <- mkReg(False);
+    rule watch_reconfig;
+        if (grp.reconfig_applied()) saw_reconfig <= True;
+    endrule
+
+    mkAutoFSM(seq
+        grp.write_config(cfg, False);
+        grp.start();
+        // Drive port 0's ordinary fabric ingress directly -- Tag_Request rides
+        // the same lane as data (see Task 6), so this is exactly what
+        // HandshakeFabricBridge's Leg A will do once it addresses requests to
+        // the target's own location instead of a scheduler corner.
+        //
+        // Send one request transaction. Re-driving the same request until
+        // reconfiguration would enqueue duplicates rather than retrying a
+        // rejected transaction; datain() already waits until it is accepted.
+        //
+        // This single-cycle datain() call also assumes there is no
+        // competing traffic on port 0 the same cycle it fires -- with
+        // nothing else driving grp.recvs[0] in this test, that always holds
+        // here, but it's a load-bearing assumption: a test that later adds
+        // concurrent port-0 traffic around this step would need to either
+        // sequence around it or re-check that the request still lands.
+        grp.recvs[0].datain(pack(ChannelMessage {
+            body: tagged Tag_Request ChannelMessageRequestType {
+                location: rq0.location, ctr: rq0.ctr,
+                requester_port: rq0.requester_port, target_location: rq0.target_location },
+            id: rq0.request_id }));
+        await(saw_reconfig);
+        await(grp.get_port_responses[0].has_port_response());
+        action
+            let resp <- grp.get_port_responses[0].get_port_response();
+            Bool matches_rq0 = (resp matches tagged Tag_Response .r ? r.request.request_id == rq0.request_id : False);
+            if (!matches_rq0)
+                test_failure_with_code(3);
+        endaction
+        test_success();
+    endseq);
+endmodule
+
+// Regression/liveness check for the consume_delivery starvation fix: a
+// scheduler hand-off pending for port 0 must flush within a small, bounded
+// number of cycles even while a *different* port (port 1) has sustained,
+// unrelated plain-data fabric traffic of its own.
+//
+// This test's design changed twice while chasing a genuine dynamic
+// discriminator for the underlying bug; both dead ends are worth recording
+// so nobody re-treads them:
+//
+//  1. The bug (see the fix report's "Important" finding) was that
+//     consume_delivery's dispatch loop touched every handshake_input_fifos[i]
+//     (guarded per-iteration, but bsc's static conflict analysis can't see
+//     that only the matching i fires at runtime), so it conflicted with --
+//     and was starved by -- every port's merge_port_input, not just the
+//     delivery's own target. The first fix kept consume_delivery as a
+//     single rule dynamically selecting the target port, and added
+//     descending_urgency pragmas forcing it to beat every merge_port_input
+//     instance.
+//  2. That single-rule fix harbored a second, independent bug, found while
+//     trying to make *this* test actually discriminate the first fix: bsc
+//     compiles a dynamically-indexed conditional call to an
+//     implicitly-guarded action method (handshake_input_fifos[i].enq(),
+//     selected via a runtime port index) to a condition requiring *every*
+//     possible index's guard (notFull) to hold, not just the selected one's
+//     -- confirmed directly via the generated .sched file, and reproduced
+//     identically whether the dynamic selection was written as a `for` loop
+//     or a `case`. Any single successful noise write to a *different* port's
+//     handshake_input_fifos (which, once written, never drains -- nothing
+//     dequeues data addressed to a StreamID this group never configured)
+//     would therefore permanently block consume_delivery altogether,
+//     independent of the priority pragmas. The real fix was structural:
+//     Reconfigurable_IO_3META.bsv now has one consume_delivery rule *per
+//     statically-known port index*, exactly mirroring merge_port_input's own
+//     per-port structure. Each generated rule only ever references its own
+//     fixed handshake_input_fifos[i], so there is no dynamic index for bsc
+//     to mishandle, and -- as a direct consequence -- a per-port
+//     consume_delivery_i no longer conflicts with any *other* port's
+//     merge_port_input at all: the cross-port scenario this test exercises
+//     can no longer be starved by construction, independent of the
+//     descending_urgency pragmas. Confirmed via the generated .sched file:
+//     every consume_delivery_i now shows "Blocking rules: (none)".
+//
+// Given (2), this test can no longer serve as a dynamic negative control for
+// the descending_urgency pragmas specifically (disabling them changes
+// nothing observable here anymore -- the structural per-port split alone
+// prevents the starvation this test drives at). Attempting to build a
+// same-port dynamic discriminator for the pragmas instead (noise on port 0,
+// racing consume_delivery for port 0) does not work either: any successful
+// noise write into a port's single-slot handshake_input_fifos[i] pipeline
+// FIFO permanently fills it (again, nothing ever drains unmatched data), so
+// whichever of {consume_delivery_i, merge_port_input_i} happens to *arrive
+// first* while the FIFO is still empty wins outright, regardless of rule
+// priority -- that tests arrival order, not priority. The descending_urgency
+// pragmas' remaining scope (tie-breaking when both are simultaneously ready
+// to write the *same* still-empty slot in the *same* cycle) is a genuine
+// hardware-scheduling property, not something a bounded Bluesim run can
+// reliably force or observe. The .sched file's "Blocking rules" listing --
+// the same method used to find the original bug -- remains the authoritative
+// verification for the pragmas; see the fix report.
+//
+// What this test still usefully proves: the whole detect_delivery /
+// consume_delivery_i / merge_port_input mechanism works correctly, with no
+// regression and no self-deadlock, when a completely unrelated port is under
+// sustained load -- a real liveness property, just not a proof of the
+// priority pragmas specifically.
+module mkGroupSchedulerNoStarvationTest (Test);
+    Location loc = Location { x: 4, y: 4 };
+    ReconfigurableIO_3META grp <- mkReconfigurableIO_3META(loc);
+
+    StreamID sid0 = StreamID { id: 0, compute_type: ComputeType_IO };
+    ReconfigurableIO_3META_Config cfg = ReconfigurableIO_3META_Config {
+        io1: tagged Invalid, mu1: tagged Invalid, mu2: tagged Invalid, mu3: tagged Invalid,
+        id: sid0, ready: False, targets: replicate(tagged Invalid),
+        placement: tagged Valid loc, order_index: 0 };
+
+    RequestType rq0 = RequestType {
+        request_id: GlobalPortID { sid: sid0, pid: 0 },
+        location: Location { x: 0, y: 0 }, ctr: 0, requester_port: 1,
+        target_location: loc };
+
+    // Dummy data payload for the noise message, driven on port 1 -- a
+    // different port from the one the delivery targets (port 0). Its
+    // content is irrelevant (this group never configures the noise
+    // StreamID, so nothing downstream ever inspects it); what matters is
+    // that it is NOT Tag_Request/Tag_Terminate, so merge_port_input_1
+    // always takes its plain-passthrough branch and keeps trying to fire
+    // every cycle, independent of the embedded scheduler's own state.
+    StreamID sid_noise = StreamID { id: 9, compute_type: ComputeType_IO };
+    ChannelMessage noise_msg = ChannelMessage {
+        body: tagged Tag_Data tuple3(tagged Tag_Scalar 0, 0, 0),
+        id: GlobalPortID { sid: sid_noise, pid: 1 } };
+
+    rule always_grant;
+        grp.offchip_read_credit_grant(False);
+        grp.offchip_write_credit_grant(False);
+    endrule
+
+    Reg#(Bool) saw_reconfig <- mkReg(False);
+    rule watch_reconfig;
+        if (grp.reconfig_applied()) saw_reconfig <= True;
+    endrule
+
+    // Only start hammering port 1 once reconfiguration has landed, so the
+    // noise is concurrent with the actual delivery-flush window this test
+    // targets (the cycles between the scheduler flushing sid0's pending
+    // request and consume_delivery draining it into port 0's handshake),
+    // rather than with the unrelated initial request hand-off.
+    Reg#(Bool) spam_active <- mkReg(False);
+    rule activate_spam if (saw_reconfig);
+        spam_active <= True;
+    endrule
+
+    rule spam_port1 if (spam_active);
+        grp.recvs[1].datain(pack(noise_msg));
+    endrule
+
+    // Watchdog: 200 cycles is generous headroom over the handful of cycles
+    // the delivery took in mkGroupSchedulerSmokeTest with no competing
+    // traffic at all.
+    Reg#(UInt#(16)) cc <- mkReg(0);
+    rule count_cycles;
+        cc <= cc + 1;
+    endrule
+    rule watchdog if (cc > 200 && !grp.get_port_responses[0].has_port_response());
+        test_failure_with_code(5); // starved: delivery to port 0 never completed
+    endrule
+
+    mkAutoFSM(seq
+        grp.write_config(cfg, False);
+        grp.start();
+        grp.recvs[0].datain(pack(ChannelMessage {
+            body: tagged Tag_Request ChannelMessageRequestType {
+                location: rq0.location, ctr: rq0.ctr,
+                requester_port: rq0.requester_port, target_location: rq0.target_location },
+            id: rq0.request_id }));
+        await(saw_reconfig);
+        await(grp.get_port_responses[0].has_port_response());
+        action
+            let resp <- grp.get_port_responses[0].get_port_response();
+            Bool matches_rq0 = (resp matches tagged Tag_Response .r ? r.request.request_id == rq0.request_id : False);
+            if (!matches_rq0)
+                test_failure_with_code(6);
+        endaction
+        test_success();
+    endseq);
+endmodule
+
+module mkMatmulSchedulerSmokeTest (Test);
+    Location loc = Location { x: 5, y: 5 };
+    ReconfigurableMATMUL_0PRE_0POST grp <- mkReconfigurableMATMUL_0PRE_0POST(loc);
+
+    StreamID sid0 = StreamID { id: 0, compute_type: ComputeType_MMU };
+    ReconfigurableMATMUL_0PRE_0POST_Config cfg = ReconfigurableMATMUL_0PRE_0POST_Config {
+        mmu1: tagged Invalid, cu1: tagged Invalid,
+        id: sid0, ready: False, targets: replicate(tagged Invalid),
+        placement: tagged Valid loc, order_index: 0 };
+
+    RequestType rq0 = RequestType {
+        request_id: GlobalPortID { sid: sid0, pid: 0 },
+        location: Location { x: 0, y: 0 }, ctr: 0, requester_port: 1,
+        target_location: loc };
+
+    Reg#(Bool) saw_reconfig <- mkReg(False);
+    rule watch_reconfig;
+        if (grp.reconfig_applied()) saw_reconfig <= True;
+    endrule
+
+    mkAutoFSM(seq
+        grp.write_config(cfg, False);
+        grp.start();
+        // One accepted request transaction is sufficient; see
+        // mkGroupSchedulerSmokeTest above.
+        grp.recvs[0].datain(pack(ChannelMessage {
+            body: tagged Tag_Request ChannelMessageRequestType {
+                location: rq0.location, ctr: rq0.ctr,
+                requester_port: rq0.requester_port, target_location: rq0.target_location },
+            id: rq0.request_id }));
+        await(saw_reconfig);
+        await(grp.get_port_responses[0].has_port_response());
+        action
+            let resp <- grp.get_port_responses[0].get_port_response();
+            Bool matches_rq0 = (resp matches tagged Tag_Response .r ? r.request.request_id == rq0.request_id : False);
+            if (!matches_rq0)
+                test_failure_with_code(5);
+        endaction
+        test_success();
+    endseq);
+endmodule
+
+module mkComputeDirectSchedulerSmokeTest (Test);
+    Location loc = Location { x: 4, y: 4 };
+    ReconfigurableCOMPUTE_DIRECT grp <- mkReconfigurableCOMPUTE_DIRECT(loc);
+
+    StreamID sid0 = StreamID { id: 0, compute_type: ComputeType_CU };
+    ReconfigurableCOMPUTE_DIRECT_Config cfg = ReconfigurableCOMPUTE_DIRECT_Config {
+        cu1: tagged Invalid, cu2: tagged Invalid, mu1: tagged Invalid,
+        id: sid0, ready: False, targets: replicate(tagged Invalid),
+        placement: tagged Valid loc, order_index: 0 };
+
+    RequestType rq0 = RequestType {
+        request_id: GlobalPortID { sid: sid0, pid: 0 },
+        location: Location { x: 0, y: 0 }, ctr: 0, requester_port: 1,
+        target_location: loc };
+
+    Reg#(Bool) saw_reconfig <- mkReg(False);
+    rule watch_reconfig;
+        if (grp.reconfig_applied()) saw_reconfig <= True;
+    endrule
+
+    mkAutoFSM(seq
+        grp.write_config(cfg, False);
+        grp.start();
+        // One accepted request transaction is sufficient; see
+        // mkGroupSchedulerSmokeTest above.
+        grp.recvs[0].datain(pack(ChannelMessage {
+            body: tagged Tag_Request ChannelMessageRequestType {
+                location: rq0.location, ctr: rq0.ctr,
+                requester_port: rq0.requester_port, target_location: rq0.target_location },
+            id: rq0.request_id }));
+        await(saw_reconfig);
+        await(grp.get_port_responses[0].has_port_response());
+        action
+            let resp <- grp.get_port_responses[0].get_port_response();
+            Bool matches_rq0 = (resp matches tagged Tag_Response .r ? r.request.request_id == rq0.request_id : False);
+            if (!matches_rq0)
+                test_failure_with_code(4);
+        endaction
+        test_success();
+    endseq);
+endmodule
+
+module mkPmuSchedulerSmokeTest (Test);
+    Location loc = Location { x: 6, y: 6 };
+    ReconfigurablePMU_3META_COMPUTE grp <- mkReconfigurablePMU_3META_COMPUTE(loc, Location { x: 0, y: 0 }, 0);
+
+    StreamID sid0 = StreamID { id: 0, compute_type: ComputeType_PMU };
+    ReconfigurablePMU_3META_COMPUTE_Config cfg = ReconfigurablePMU_3META_COMPUTE_Config {
+        pmu1: tagged Invalid, mu1: tagged Invalid, mu2: tagged Invalid, mu3: tagged Invalid, cu1: tagged Invalid,
+        id: sid0, ready: False, targets: replicate(tagged Invalid),
+        placement: tagged Valid loc, order_index: 0 };
+
+    RequestType rq0 = RequestType {
+        request_id: GlobalPortID { sid: sid0, pid: 0 },
+        location: Location { x: 0, y: 0 }, ctr: 0, requester_port: 1,
+        target_location: loc };
+
+    // ReconfigurablePMU_3META_COMPUTE's offchip credit grant methods are
+    // (* always_enabled *), so some rule must drive them unconditionally
+    // every cycle (matching the pattern used by mkGroupSchedulerSmokeTest
+    // for ReconfigurableIO_3META above).
+    rule always_grant;
+        grp.offchip_read_credit_grant(False);
+        grp.offchip_write_credit_grant(False);
+    endrule
+
+    Reg#(Bool) saw_reconfig <- mkReg(False);
+    rule watch_reconfig;
+        if (grp.reconfig_applied()) saw_reconfig <= True;
+    endrule
+
+    // Regression guard for the delayed-consumer deadlock: pmu1 runs a
+    // multi-hundred-cycle boot-time table initialization that gates its
+    // reconfigure() method. The scheduler's transactional next_config.get()
+    // must remain pending until that method becomes ready. This watchdog
+    // distinguishes a lost/deadlocked configuration from a later response
+    // failure; 2000 cycles is generous headroom over initialization.
+    Reg#(UInt#(16)) cc <- mkReg(0);
+    rule count_cycles;
+        cc <= cc + 1;
+    endrule
+    rule watchdog if (cc > 2000);
+        if (!saw_reconfig)
+            test_failure_with_code(7); // never reconfigured -- config lost/deadlocked
+        else
+            test_failure_with_code(8); // reconfigured, but no response ever arrived
+    endrule
+
+    mkAutoFSM(seq
+        grp.write_config(cfg, False);
+        grp.start();
+        // One accepted request transaction is sufficient; see
+        // mkGroupSchedulerSmokeTest above.
+        grp.recvs[0].datain(pack(ChannelMessage {
+            body: tagged Tag_Request ChannelMessageRequestType {
+                location: rq0.location, ctr: rq0.ctr,
+                requester_port: rq0.requester_port, target_location: rq0.target_location },
+            id: rq0.request_id }));
+        await(saw_reconfig);
+        await(grp.get_port_responses[0].has_port_response());
+        action
+            let resp <- grp.get_port_responses[0].get_port_response();
+            Bool matches_rq0 = (resp matches tagged Tag_Response .r ? r.request.request_id == rq0.request_id : False);
+            if (!matches_rq0)
+                test_failure_with_code(6);
+        endaction
+        test_success();
+    endseq);
+endmodule

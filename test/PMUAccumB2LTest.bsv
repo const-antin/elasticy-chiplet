@@ -173,7 +173,7 @@ module mkPMUAccumB2LTest(Empty);
 
     function ChannelMessage make_tile(Tile d, StopToken st);
         return ChannelMessage {
-            body: tagged Tag_Data tuple3(tagged Tag_Tile d, st, 0),
+            body: tagged Tag_Data tuple4(tagged Tag_Tile d, st, et, 0),
             id: gid
         };
     endfunction
@@ -195,7 +195,7 @@ module mkPMUAccumB2LTest(Empty);
     rule drain_data (out_fifos[1].notEmpty && !done);
         out_fifos[1].deq;
         ChannelMessage cm = unpack(out_fifos[1].first);
-        if (cm.body matches tagged Tag_Data {.d, .st, .*}
+        if (cm.body matches tagged Tag_Data {.d, .st, .et, .*}
             &&& d matches tagged Tag_Tile .tile_data) begin
             Tile exp_d = expected_tile[tile_count];
             StopToken exp_st = expected_st(tile_count);
@@ -352,7 +352,7 @@ module mkPMUAccumB2L_outerTest(Empty);
 
     function ChannelMessage make_tile(Tile d, StopToken st);
         return ChannelMessage {
-            body: tagged Tag_Data tuple3(tagged Tag_Tile d, st, 0),
+            body: tagged Tag_Data tuple4(tagged Tag_Tile d, st, et, 0),
             id: gid
         };
     endfunction
@@ -378,7 +378,7 @@ module mkPMUAccumB2L_outerTest(Empty);
     rule drain_data (out_fifos[1].notEmpty && !done);
         out_fifos[1].deq;
         ChannelMessage cm = unpack(out_fifos[1].first);
-        if (cm.body matches tagged Tag_Data {.d, .st, .*}
+        if (cm.body matches tagged Tag_Data {.d, .st, .et, .*}
             &&& d matches tagged Tag_Tile .tile_data) begin
             Tile exp_d = expected_tile[tile_count % 16];
             StopToken exp_st = expected_st(tile_count);
@@ -541,7 +541,7 @@ module mkPMUAccumB2L_throttledTest(Empty);
 
     function ChannelMessage make_tile(Tile d, StopToken st);
         return ChannelMessage {
-            body: tagged Tag_Data tuple3(tagged Tag_Tile d, st, 0),
+            body: tagged Tag_Data tuple4(tagged Tag_Tile d, st, et, 0),
             id: gid
         };
     endfunction
@@ -568,7 +568,7 @@ module mkPMUAccumB2L_throttledTest(Empty);
     rule drain_data (out_fifos[1].notEmpty && !done && (cycle_ctr % 8 == 0));
         out_fifos[1].deq;
         ChannelMessage cm = unpack(out_fifos[1].first);
-        if (cm.body matches tagged Tag_Data {.d, .st, .*}
+        if (cm.body matches tagged Tag_Data {.d, .st, .et, .*}
             &&& d matches tagged Tag_Tile .tile_data) begin
             Tile exp_d = expected_tile[tile_count % 16];
             StopToken exp_st = thr_expected_st(tile_count);
@@ -737,7 +737,7 @@ module mkPMUAccumB2L_subblkThrottledTest(Empty);
 
     function ChannelMessage make_tile(Tile d, StopToken st);
         return ChannelMessage {
-            body: tagged Tag_Data tuple3(tagged Tag_Tile d, st, 0),
+            body: tagged Tag_Data tuple4(tagged Tag_Tile d, st, et, 0),
             id: gid
         };
     endfunction
@@ -765,7 +765,7 @@ module mkPMUAccumB2L_subblkThrottledTest(Empty);
     rule drain_data (out_fifos[1].notEmpty && !done && (cycle_ctr % 8 == 0));
         out_fifos[1].deq;
         ChannelMessage cm = unpack(out_fifos[1].first);
-        if (cm.body matches tagged Tag_Data {.d, .st, .*}
+        if (cm.body matches tagged Tag_Data {.d, .st, .et, .*}
             &&& d matches tagged Tag_Tile .tile_data) begin
             Tile exp_d = expected_tile[tile_count % 16];
             Bool d_bad  = (tile_data != exp_d);
@@ -801,7 +801,7 @@ module mkPMUAccumB2L_subblkThrottledTest(Empty);
     rule loop_capture (out_fifos[2].notEmpty && loop_buf.notFull);
         out_fifos[2].deq;
         ChannelMessage tcm = unpack(out_fifos[2].first);
-        if (channel_message_inner_stream_end(tcm))
+        if (tcm.body matches tagged Tag_Data {.*, .*, .tet, .*} &&& tet == 1)
             saw_ref_et <= True;
         loop_buf.enq(out_fifos[2].first);
     endrule
@@ -941,7 +941,7 @@ module mkPMUAccumB2LRepeatTest(Empty);
 
     function ChannelMessage make_tile(Tile d, StopToken st);
         return ChannelMessage {
-            body: tagged Tag_Data tuple3(tagged Tag_Tile d, st, 0),
+            body: tagged Tag_Data tuple4(tagged Tag_Tile d, st, et, 0),
             id: gid
         };
     endfunction
@@ -965,7 +965,7 @@ module mkPMUAccumB2LRepeatTest(Empty);
     rule drain_data (out_fifos[1].notEmpty && !done);
         out_fifos[1].deq;
         ChannelMessage cm = unpack(out_fifos[1].first);
-        if (cm.body matches tagged Tag_Data {.d, .st, .*}
+        if (cm.body matches tagged Tag_Data {.d, .st, .et, .*}
             &&& d matches tagged Tag_Tile .tile_data) begin
             Tile exp_d = expected_tile[tile_count % 16];
             StopToken exp_st = expected_st(tile_count);
@@ -1134,7 +1134,7 @@ module mkPMUAccumB2L_m3Test(Empty);
 
     function ChannelMessage make_tile(Tile d, StopToken st);
         return ChannelMessage {
-            body: tagged Tag_Data tuple3(tagged Tag_Tile d, st, 0),
+            body: tagged Tag_Data tuple4(tagged Tag_Tile d, st, et, 0),
             id: gid
         };
     endfunction
@@ -1156,7 +1156,7 @@ module mkPMUAccumB2L_m3Test(Empty);
     rule drain_data (out_fifos[1].notEmpty && !done);
         out_fifos[1].deq;
         ChannelMessage cm = unpack(out_fifos[1].first);
-        if (cm.body matches tagged Tag_Data {.d, .st, .*}
+        if (cm.body matches tagged Tag_Data {.d, .st, .et, .*}
             &&& d matches tagged Tag_Tile .tile_data) begin
             Tile exp_d = expected_tile[tile_count];
             StopToken exp_st = m3_expected_st(tile_count);
@@ -1337,7 +1337,7 @@ module mkPMUAccumB2L_n4Test(Empty);
 
     function ChannelMessage make_tile(Tile d, StopToken st);
         return ChannelMessage {
-            body: tagged Tag_Data tuple3(tagged Tag_Tile d, st, 0),
+            body: tagged Tag_Data tuple4(tagged Tag_Tile d, st, et, 0),
             id: gid
         };
     endfunction
@@ -1359,7 +1359,7 @@ module mkPMUAccumB2L_n4Test(Empty);
     rule drain_data (out_fifos[1].notEmpty && !done);
         out_fifos[1].deq;
         ChannelMessage cm = unpack(out_fifos[1].first);
-        if (cm.body matches tagged Tag_Data {.d, .st, .*}
+        if (cm.body matches tagged Tag_Data {.d, .st, .et, .*}
             &&& d matches tagged Tag_Tile .tile_data) begin
             Tile exp_d = expected_tile[tile_count];
             StopToken exp_st = n4_expected_st(tile_count);
@@ -1546,8 +1546,8 @@ module mkPMUAccumB2L_twoStageTest(Empty);
     function Tile expected4_f(Integer k) = scalar_to_tile(unpack(bf16_of_int(4 * k)));
     Vector#(16, Tile) expected4 = genWith(expected4_f);
 
-    function ChannelMessage mk_tile(GlobalPortID g, Tile d, StopToken st);
-        return ChannelMessage { body: tagged Tag_Data tuple3(tagged Tag_Tile d, st, 0), id: g };
+    function ChannelMessage mk_tile(GlobalPortID g, Tile d, StopToken st, EndToken et);
+        return ChannelMessage { body: tagged Tag_Data tuple4(tagged Tag_Tile d, st, et, 0), id: g };
     endfunction
 
     ChannelMessage end_msg1 = ChannelMessage { body: tagged Tag_EndToken, id: gid1 };
@@ -1571,7 +1571,7 @@ module mkPMUAccumB2L_twoStageTest(Empty);
         ChannelMessage cm = unpack(out1[1].first);
         cm.id = gid2;
         in2[2].enq(pack(cm));
-        if (cm.body matches tagged Tag_Data {.d, .st, .*}
+        if (cm.body matches tagged Tag_Data {.d, .st, .et, .*}
             &&& d matches tagged Tag_Tile .td)
             $display("[cc %0d]  S1->S2: data=%h st=%0d", cycle_ctr, td, st);
         else if (channel_message_inner_stream_end(cm))
@@ -1592,7 +1592,7 @@ module mkPMUAccumB2L_twoStageTest(Empty);
     rule drain_writer (out2[1].notEmpty && !done && (cycle_ctr % 4 == 0));
         out2[1].deq;
         ChannelMessage cm = unpack(out2[1].first);
-        if (cm.body matches tagged Tag_Data {.d, .st, .*}
+        if (cm.body matches tagged Tag_Data {.d, .st, .et, .*}
             &&& d matches tagged Tag_Tile .td) begin
             Tile exp_d = expected4[tile_count % 16];
             // Rows close at st=1; the forced (end-token) drain terminator is
@@ -1753,8 +1753,8 @@ module mkPMUC12ReplayTest(Empty);
         accum_reduces_t_st_level: True, token_promotes_t_st_level: False
     };
 
-    function ChannelMessage mk_tile(Tile d, StopToken st, TileSt tst);
-        return ChannelMessage { body: tagged Tag_Data tuple3(tagged Tag_Tile d, st, tst), id: gid };
+    function ChannelMessage mk_tile(Tile d, StopToken st, EndToken et, TileSt tst);
+        return ChannelMessage { body: tagged Tag_Data tuple4(tagged Tag_Tile d, st, et, tst), id: gid };
     endfunction
 
     ChannelMessage end_msg = ChannelMessage { body: tagged Tag_EndToken, id: gid };
@@ -1770,7 +1770,7 @@ module mkPMUC12ReplayTest(Empty);
     rule drain_data (out_fifos[1].notEmpty && !done);
         out_fifos[1].deq;
         ChannelMessage cm = unpack(out_fifos[1].first);
-        if (cm.body matches tagged Tag_Data {.d, .st, .tst}
+        if (cm.body matches tagged Tag_Data {.d, .st, .et, .tst}
             &&& d matches tagged Tag_Tile .td) begin
             Bit#(8) bsv_st = zeroExtend(pack(st));
             Bit#(8) exp_st = (tile_count < fromInteger(expCount))
@@ -1938,8 +1938,8 @@ module mkPMUDeparJoinTest(Empty);
         repeat_cfg: RepeatConfig { count: 0, rank: 2, promotes: False },
         parallel: tagged Invalid, accum_reduces_t_st_level: True, token_promotes_t_st_level: False };
 
-    function ChannelMessage mk_tile_j(Tile d, StopToken st, TileSt tst);
-        return ChannelMessage { body: tagged Tag_Data tuple3(tagged Tag_Tile d, st, tst), id: gidA };
+    function ChannelMessage mk_tile_j(Tile d, StopToken st, EndToken et, TileSt tst);
+        return ChannelMessage { body: tagged Tag_Data tuple4(tagged Tag_Tile d, st, et, tst), id: gidA };
     endfunction
 
     ChannelMessage end_msg_j = ChannelMessage { body: tagged Tag_EndToken, id: gidA };
@@ -1993,14 +1993,11 @@ module mkPMUDeparJoinTest(Empty);
     rule drain_join (dp.send.dataout() matches tagged Valid .mb);
         dp.send.ack();
         ChannelMessage cm = unpack(mb);
-        if (cm.body matches tagged Tag_Data {.d, .st, .tst}) begin
-            if (out_count < 12 || st >= 2)
-                $display("[cc %0d] JOIN_OUT[%0d]: st=%0d tst=%0d (ackA=%0d ackB=%0d)",
-                         cycle_ctr, out_count, st, tst, ackA_count, ackB_count);
-        end else if (channel_message_inner_stream_end(cm)) begin
-            saw_et <= True;
-            $display("[cc %0d] JOIN_OUT: standalone end token after %0d beats",
-                     cycle_ctr, out_count);
+        if (cm.body matches tagged Tag_Data {.d, .st, .et, .tst}) begin
+            if (et == 1) saw_et <= True;
+            if (out_count < 12 || et == 1 || st >= 2)
+                $display("[cc %0d] JOIN_OUT[%0d]: st=%0d et=%0d tst=%0d (ackA=%0d ackB=%0d)",
+                         cycle_ctr, out_count, st, et, tst, ackA_count, ackB_count);
         end
         out_count <= out_count + 1;
     endrule
@@ -2116,8 +2113,8 @@ module mkAccumNonParReplay#( String traceF, Integer inHi,
         accum_reduces_t_st_level: reduces, token_promotes_t_st_level: False
     };
 
-    function ChannelMessage mk_tile(Tile d, StopToken st, TileSt tst);
-        return ChannelMessage { body: tagged Tag_Data tuple3(tagged Tag_Tile d, st, tst), id: gid };
+    function ChannelMessage mk_tile(Tile d, StopToken st, EndToken et, TileSt tst);
+        return ChannelMessage { body: tagged Tag_Data tuple4(tagged Tag_Tile d, st, et, tst), id: gid };
     endfunction
 
     ChannelMessage end_msg = ChannelMessage { body: tagged Tag_EndToken, id: gid };
@@ -2133,7 +2130,7 @@ module mkAccumNonParReplay#( String traceF, Integer inHi,
     rule drain_data (out_fifos[1].notEmpty && !done);
         out_fifos[1].deq;
         ChannelMessage cm = unpack(out_fifos[1].first);
-        if (cm.body matches tagged Tag_Data {.d, .st, .tst}
+        if (cm.body matches tagged Tag_Data {.d, .st, .et, .tst}
             &&& d matches tagged Tag_Tile .td) begin
             Bool in_range = (tile_count < fromInteger(expCount));
             Bit#(24) e = in_range ? expected.sub(truncate(pack(tile_count))) : 24'hFFFFFF;
@@ -2312,7 +2309,7 @@ module mkPMUAccumB2L_sysExactTest(Empty);
 
     function ChannelMessage make_tile(Tile d, StopToken st);
         return ChannelMessage {
-            body: tagged Tag_Data tuple3(tagged Tag_Tile d, st, 0),
+            body: tagged Tag_Data tuple4(tagged Tag_Tile d, st, et, 0),
             id: gid
         };
     endfunction
@@ -2343,7 +2340,7 @@ module mkPMUAccumB2L_sysExactTest(Empty);
     rule drain_data (out_fifos[1].notEmpty && !done);
         out_fifos[1].deq;
         ChannelMessage cm = unpack(out_fifos[1].first);
-        if (cm.body matches tagged Tag_Data {.d, .st, .*}
+        if (cm.body matches tagged Tag_Data {.d, .st, .et, .*}
             &&& d matches tagged Tag_Tile .tile_data) begin
             // Compare only the low bf16 lane (whole-tile equality makes bsc
             // emit a C++ switch over a 256-bit literal, which does not link).
@@ -2379,7 +2376,7 @@ module mkPMUAccumB2L_sysExactTest(Empty);
     rule loop_capture (out_fifos[0].notEmpty && loop_buf.notFull);
         out_fifos[0].deq;
         ChannelMessage tcm = unpack(out_fifos[0].first);
-        if (channel_message_inner_stream_end(tcm))
+        if (tcm.body matches tagged Tag_Data {.*, .*, .tet, .*} &&& tet == 1)
             saw_ref_et <= True;
         loop_buf.enq(out_fifos[0].first);
     endrule
@@ -2512,7 +2509,7 @@ module mkPMUAccumNPLaneBufTest(Empty);
 
     function ChannelMessage make_tile(Tile d, StopToken st);
         return ChannelMessage {
-            body: tagged Tag_Data tuple3(tagged Tag_Tile d, st, 0),
+            body: tagged Tag_Data tuple4(tagged Tag_Tile d, st, et, 0),
             id: gid
         };
     endfunction
@@ -2532,7 +2529,7 @@ module mkPMUAccumNPLaneBufTest(Empty);
     rule drain_data (out_fifos[1].notEmpty && !done);
         out_fifos[1].deq;
         ChannelMessage cm = unpack(out_fifos[1].first);
-        if (cm.body matches tagged Tag_Data {.d, .st, .*}
+        if (cm.body matches tagged Tag_Data {.d, .st, .et, .*}
             &&& d matches tagged Tag_Tile .tile_data) begin
             Bit#(16) lo = truncate(pack(tile_data));
             Bit#(16) exp_lo = bf16_of_int(1); // overwritten by case below
@@ -2569,7 +2566,7 @@ module mkPMUAccumNPLaneBufTest(Empty);
     rule loop_capture (out_fifos[0].notEmpty && loop_buf.notFull);
         out_fifos[0].deq;
         ChannelMessage tcm = unpack(out_fifos[0].first);
-        if (channel_message_inner_stream_end(tcm))
+        if (tcm.body matches tagged Tag_Data {.*, .*, .tet, .*} &&& tet == 1)
             saw_ref_et <= True;
         loop_buf.enq(out_fifos[0].first);
     endrule

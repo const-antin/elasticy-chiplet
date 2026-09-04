@@ -40,7 +40,7 @@ module mkReconfigurableMetaUnitTakeLastTest (Test);
     function Action sendTile(UInt#(16) v, StopToken st, TileSt t_st);
         action
             inputs[0].enq(pack(ChannelMessage {
-                body: tagged Tag_Data tuple3(tagged Tag_Tile resize(pack(v)), st, t_st),
+                body: tagged Tag_Data tuple4(tagged Tag_Tile resize(pack(v)), 0, et, 0),
                 id: default_id
             }));
         endaction
@@ -132,9 +132,20 @@ module mkReconfigurableMetaUnitTakeLastTest (Test);
             expectEnd();
 
             action
-                expectDrained("flat stream");
-                if (!meta_unit.all_outputs_end_token_dequeued()) begin
-                    `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Fatal: end-token-dequeued flag not set after the terminal token was acked"));
+                if (!outputs[0].notEmpty) begin
+                    `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Fatal: expected the et=1 tile to be forwarded, output is empty"));
+                    test_failure();
+                end else if ((unpack(outputs[0].first)).body matches tagged Tag_Data .inner_tuple &&&
+                             tpl_1(inner_tuple) matches tagged Tag_Tile .val &&&
+                             val == resize(pack(16'd12))) begin
+                    if (tpl_3(inner_tuple) != 1) begin
+                        `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Fatal: forwarded tile lost its end token"));
+                        test_failure();
+                    end
+                    outputs[0].deq;
+                end else begin
+                    ChannelMessage got = unpack(outputs[0].first);
+                    `DEBUG_RECONFIGURABLEMETAUNIT_DISPLAY(("Fatal: unexpected output: ", fshow(got)));
                     test_failure();
                 end
             endaction
