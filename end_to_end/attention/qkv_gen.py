@@ -23,6 +23,7 @@ from step_py.ops import (
 )
 from step_py.functions import map_fn, map_accum_fn, accum_fn, init_fn
 from step_py.datatype import Float32, Tile
+from step_py.kernels.linear import Linear, LinearTileConfig
 from step_py.utility_ops import ConsumerContext, SelectGen
 
 
@@ -34,6 +35,7 @@ def projection(
     model_config,
     sim_config,
     group_id: int = 0,
+    use_linear: bool = False,
 ) -> Union[StepOps, Tuple[StepOps, int]]:
     """
     Assume tiled N
@@ -44,6 +46,29 @@ def projection(
     - out: [1,1,N//tile_n] (tile: [M, tile_n])
     """
     K, N = proj_matrix.shape
+
+    if use_linear:
+        linear_inputs = [
+            PromoteOuter(step_graph, input_item, group_id=group_id)
+            for input_item in flattened_inputs
+        ]
+        tile_m = get_stream(linear_inputs[0]).stream_dtype.shape[0]
+        return Linear(
+            step_graph=step_graph,
+            input=linear_inputs,
+            # Linear's hwsim-native layout keeps the shared weight read in
+            # [N, K] form.  Inferred broadcast can then fan it out to every
+            # batch shard without push_transpose having to push distinct
+            # transpose markers through the same Broadcast node.
+            weight=proj_matrix.T.contiguous(),
+            tile_config=LinearTileConfig(m=tile_m, k=K, n=tile_n),
+            comp_bw=sim_config["compute_bw"]["matmul"],
+            write_back_mu=False,
+            par_dispatch=sim_config["par_dispatch"],
+            weight_transposed=True,
+            group_id=group_id,
+            mock_bf16=sim_config["mock_bf16"],
+        )
 
     # input:  [1,1]              (tile: [M,K])
     # output: [1,1,N//tile_n]   (tile: [M,K])
@@ -537,6 +562,7 @@ def qkv_gen(
     group_id_rmsnorm: int = 0,
     group_id_rotate_half: int = 0,
     group_id_rotary_combine: int = 0,
+    use_linear: bool = False,
 ) -> Tuple[List[Union[StepOps, Tuple[StepOps, int]]], ...]:
     """
     Docstring for qkv_gen
@@ -569,6 +595,7 @@ def qkv_gen(
         model_config,
         sim_config,
         group_id=group_id_proj,
+        use_linear=use_linear,
     )
     k_proj_stream = projection(
         step_graph,
@@ -578,6 +605,7 @@ def qkv_gen(
         model_config,
         sim_config,
         group_id=group_id_proj,
+        use_linear=use_linear,
     )
     v_proj_stream = projection(
         step_graph,
@@ -587,6 +615,7 @@ def qkv_gen(
         model_config,
         sim_config,
         group_id=group_id_proj,
+        use_linear=use_linear,
     )
 
     # ---------- view ----------

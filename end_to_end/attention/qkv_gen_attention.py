@@ -99,7 +99,7 @@ def qkv_gen_attention(
             step_graph,
             inputs=flatten_q,
             merge_rank=merge_rank,
-            switch_cycles=[1] * 4,
+            switch_cycles=[1] * par_factor,
             group_id=group_id,
         )
 
@@ -107,7 +107,7 @@ def qkv_gen_attention(
             step_graph,
             inputs=flatten_k,
             merge_rank=merge_rank,
-            switch_cycles=[1] * 4,
+            switch_cycles=[1] * par_factor,
             group_id=group_id,
         )
 
@@ -115,7 +115,7 @@ def qkv_gen_attention(
             step_graph,
             inputs=flatten_v,
             merge_rank=merge_rank,
-            switch_cycles=[1] * 4,
+            switch_cycles=[1] * par_factor,
             group_id=group_id,
         )
     else:

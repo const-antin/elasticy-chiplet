@@ -7,6 +7,7 @@ from sim import HBMConfig, SimConfig, serialize, simulate
 from step_py.ops import *
 from step_py.utility_ops import *
 from step_py.functions import accum_fn, init_fn, map_fn
+from step_py.kernels.linear import Linear, LinearTileConfig
 from dataclasses import dataclass
 import random
 from utils.draw_graph import save_graph_format
@@ -25,6 +26,7 @@ def reshape_o_proj(
     tile_b: int = 16,
     par_factor: int = 4,
     group_id: int = 0,
+    use_linear: bool = False,
 ) -> Union[StepOps, Tuple[StepOps, int]]:
     """
     [64,num_kv_heads] (tile:  [query_per_kvhead, HEAD])
@@ -119,52 +121,93 @@ def reshape_o_proj(
         group_id=group_id,
     )
 
-    # ReepatStatic
-    # input:  [4] (tile: [16, num_heads * head_dim])
-    # output: [4, HID//tile] (tile: [16,num_heads * head_dim])
-    repeat_input = RepeatStatic(
-        graph=step_graph,
-        input=accum_rows,
-        repeat_factor=model_config.hidden_dim // hidden_dim_tile,
-        group_id=group_id,
+    o_proj_weight = torch.randn(
+        model_config.num_heads * model_config.head_dim, model_config.hidden_dim
     )
 
-    # Load weight for o_proj
-    # output: [1,4,HID//tile] (tile: [N_HEAD*HEAD, tile])
-    # (the leading 1 is LinearOffChipLoad's own mandatory outer dim, not
-    # something we chose - no need to also ask for a redundant middle 1 in
-    # out_shape_tiled/stride just to immediately flatten it back out)
-    load_weight = LinearOffChipLoad(
-        underlying=torch.randn(
-            model_config.num_heads * model_config.head_dim, model_config.hidden_dim
-        ),
-        stride=(0, 1),
-        out_shape_tiled=(par_factor, model_config.hidden_dim // hidden_dim_tile),
-        tile_row=model_config.num_heads * model_config.head_dim,
-        tile_col=hidden_dim_tile,
-        par_dispatch=sim_config["par_dispatch"],
-        mock_bf16=sim_config["mock_bf16"],
-        group_id=group_id,
-    )
+    if use_linear:
+        # Linear expects an explicit trailing K-tile dimension and preserves
+        # dimensions between its leading stream dimension and that K axis.
+        linear_input = PromoteOuter(
+            graph=step_graph,
+            input=Reshape(
+                graph=step_graph,
+                input=accum_rows,
+                chunk_size=1,
+                reshape_rank=0,
+                write_back_mu=False,
+                group_id=group_id,
+            ),
+            group_id=group_id,
+        )
+        tiled_o_proj = Linear(
+            step_graph=step_graph,
+            input=linear_input,
+            weight=o_proj_weight,
+            tile_config=LinearTileConfig(
+                m=tile_b,
+                k=model_config.num_heads * model_config.head_dim,
+                n=hidden_dim_tile,
+            ),
+            comp_bw=sim_config["compute_bw"]["matmul"],
+            write_back_mu=False,
+            par_dispatch=sim_config["par_dispatch"],
+            weight_transposed=False,
+            group_id=group_id,
+            mock_bf16=sim_config["mock_bf16"],
+        )
+        matmul_o_proj = Flatten(
+            step_graph,
+            tiled_o_proj,
+            min_rank=1,
+            max_rank=2,
+            group_id=group_id,
+        )
+    else:
+        # ReepatStatic
+        # input:  [4] (tile: [16, num_heads * head_dim])
+        # output: [4, HID//tile] (tile: [16,num_heads * head_dim])
+        repeat_input = RepeatStatic(
+            graph=step_graph,
+            input=accum_rows,
+            repeat_factor=model_config.hidden_dim // hidden_dim_tile,
+            group_id=group_id,
+        )
 
-    # Flatten
-    # input:  [1,4,HID//tile] (tile: [num_heads * head_dim, tile])
-    # output: [4,HID//tile] (tile: [num_heads * head_dim, tile])
-    flatten_weight1 = Flatten(step_graph, load_weight, 1, 2, group_id=group_id)
+        # Load weight for o_proj
+        # output: [1,4,HID//tile] (tile: [N_HEAD*HEAD, tile])
+        # (the leading 1 is LinearOffChipLoad's own mandatory outer dim, not
+        # something we chose - no need to also ask for a redundant middle 1 in
+        # out_shape_tiled/stride just to immediately flatten it back out)
+        load_weight = LinearOffChipLoad(
+            underlying=o_proj_weight,
+            stride=(0, 1),
+            out_shape_tiled=(par_factor, model_config.hidden_dim // hidden_dim_tile),
+            tile_row=model_config.num_heads * model_config.head_dim,
+            tile_col=hidden_dim_tile,
+            par_dispatch=sim_config["par_dispatch"],
+            mock_bf16=sim_config["mock_bf16"],
+            group_id=group_id,
+        )
 
-    # BinaryMap (matmul)
-    # input (repeat_input):  [4,HID//tile] (tile: [16, num_heads * head_dim])
-    # input (flatten_weight): [4,HID//tile] (tile: [num_heads * head_dim, tile])
-    # output: [4,HID//tile] (tile: [16, tile])
-    matmul_o_proj = BinaryMap(
-        graph=step_graph,
-        in1=repeat_input,
-        in2=flatten_weight1,
-        fn=map_fn.Matmul(),
-        write_back_mu=False,
-        compute_bw=sim_config["compute_bw"]["matmul"],
-        group_id=group_id,
-    )
+        # Flatten
+        # input:  [1,4,HID//tile] (tile: [num_heads * head_dim, tile])
+        # output: [4,HID//tile] (tile: [num_heads * head_dim, tile])
+        flatten_weight1 = Flatten(step_graph, load_weight, 1, 2, group_id=group_id)
+
+        # BinaryMap (matmul)
+        # input (repeat_input):  [4,HID//tile] (tile: [16, num_heads * head_dim])
+        # input (flatten_weight): [4,HID//tile] (tile: [num_heads * head_dim, tile])
+        # output: [4,HID//tile] (tile: [16, tile])
+        matmul_o_proj = BinaryMap(
+            graph=step_graph,
+            in1=repeat_input,
+            in2=flatten_weight1,
+            fn=map_fn.Matmul(),
+            write_back_mu=False,
+            compute_bw=sim_config["compute_bw"]["matmul"],
+            group_id=group_id,
+        )
 
     # Accum (retile col)
     # input:  [4,HID//tile] (tile: [16, tile])
