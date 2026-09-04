@@ -2029,6 +2029,7 @@ fn parse_to_nodes_graph_inner(
                         .iter()
                         .map(|&dim| SymTileDim::Static(dim as usize))
                         .collect::<Vec<_>>(),
+                        false
                 )))
             }
             Some(step_perf_ir_proto::operation::OpType::MetadataGen(metadata_gen)) => {
@@ -2043,6 +2044,7 @@ fn parse_to_nodes_graph_inner(
                         .iter()
                         .map(|&dim| SymTileDim::Static(dim as usize))
                         .collect::<Vec<_>>(),
+                        true
                 )))
             }
             Some(step_perf_ir_proto::operation::OpType::LinearOffChipLoadRef(load_ref)) => {

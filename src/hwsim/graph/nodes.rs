@@ -3780,10 +3780,11 @@ pub struct SelectGen {
     // pub data: Option<ArrayD<Scalar>>,
     pub tile_size: Option<[SymTileDim; 2]>,
     pub tensor_shape_tiled: Option<Vec<SymTileDim>>,
+    pub is_meta: bool,
 }
 
 impl SelectGen {
-    pub fn new(output: EdgeID, file_path_id: usize) -> Self {
+    pub fn new(output: EdgeID, file_path_id: usize, is_meta: bool) -> Self {
         Self {
             output,
             id: next_id(),
@@ -3792,6 +3793,7 @@ impl SelectGen {
             // data: None,
             tile_size: None,
             tensor_shape_tiled: None,
+            is_meta,
         }
     }
 
@@ -3800,6 +3802,7 @@ impl SelectGen {
         file_path_id: usize,
         tile_size: [SymTileDim; 2],
         tensor_shape_tiled: Vec<SymTileDim>,
+        is_meta: bool,
     ) -> Self {
         Self {
             output,
@@ -3809,6 +3812,7 @@ impl SelectGen {
             // data: None,
             tile_size: Some(tile_size),
             tensor_shape_tiled: Some(tensor_shape_tiled),
+            is_meta,
         }
     }
 }
