@@ -886,11 +886,21 @@ pub fn compute_select_channels(nodes: &[Box<dyn Node>]) -> HashSet<ChannelID> {
         } else if consumer.as_any().downcast_ref::<nodes::Reassemble>().is_some() {
             // Reassemble consumes select at `sel` — stop propagation.
             continue;
-        } else if consumer.as_any().downcast_ref::<nodes::AddressReader>().is_some()
-            || consumer.as_any().downcast_ref::<nodes::AddressReaderRef>().is_some()
+        } else if consumer.as_any().downcast_ref::<nodes::RowWiseAppend>().is_some()
+            || consumer.as_any().downcast_ref::<nodes::ColWiseAppend>().is_some()
         {
-            // Dyn/ref reader input can sit on the same channel graph as select tokens; the tensor
-            // stream out of the reader is not “select carrying” for downtiler skip logic.
+            // Append consumes select-derived control/index streams, but emits tensor data.
+            continue;
+        } else if consumer.as_any().downcast_ref::<nodes::KvCacheRead>().is_some()
+            || consumer.as_any().downcast_ref::<nodes::AddressReader>().is_some()
+            || consumer.as_any().downcast_ref::<nodes::AddressReaderRef>().is_some()
+            || consumer.as_any().downcast_ref::<nodes::RandomAddressReader>().is_some()
+            || consumer.as_any().downcast_ref::<nodes::AddressWriter>().is_some()
+            || consumer.as_any().downcast_ref::<nodes::RandomAddressWriter>().is_some()
+            || consumer.as_any().downcast_ref::<nodes::KvCacheWrite>().is_some()
+        {
+            // Reader/writer control can share a channel graph with select tokens, but tensor
+            // data beyond the I/O boundary is not select-carrying for downtiler skip logic.
             continue;
         } else if let Some(em) = consumer.as_any().downcast_ref::<EagerMerge>() {
             // selector_inputs are consumed — stop propagation.
@@ -1089,7 +1099,13 @@ impl<'a> Downtiler<'a> {
                 || n.as_any().downcast_ref::<nodes::Reassemble>().is_some()
                 || n.as_any().downcast_ref::<nodes::AddressReader>().is_some()
                 || n.as_any().downcast_ref::<nodes::AddressReaderRef>().is_some()
-                || n.as_any().downcast_ref::<nodes::RandomAddressReader>().is_some();
+                || n.as_any().downcast_ref::<nodes::RandomAddressReader>().is_some()
+                || n.as_any().downcast_ref::<nodes::AddressWriter>().is_some()
+                || n.as_any().downcast_ref::<nodes::RandomAddressWriter>().is_some()
+                || n.as_any().downcast_ref::<nodes::KvCacheRead>().is_some()
+                || n.as_any().downcast_ref::<nodes::KvCacheWrite>().is_some()
+                || n.as_any().downcast_ref::<nodes::RowWiseAppend>().is_some()
+                || n.as_any().downcast_ref::<nodes::ColWiseAppend>().is_some();
             let select_inputs = if let Some(buf) = n.as_any().downcast_ref::<Bufferize>() {
                 buf.data_inputs.clone()
             } else {
