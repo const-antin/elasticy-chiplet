@@ -178,6 +178,105 @@ module mkFIFO_Nto1 (FIFO_Nto1_IFC#(n, t)) provisos (Bits#(t, a__), FShow#(t));
     interface inputs_fifo = in;
 endmodule
 
+// FIFO arbiter with round-robin selection.  Unlike mkFIFO_Nto1, a producer
+// that refills a low-numbered input every cycle cannot starve the other
+// inputs. The round-robin starting point advances only when the output is
+// actually dequeued, so only successful transfers consume a fairness turn.
+module mkFairFIFO_Nto1 (FIFO_Nto1_IFC#(n, t)) provisos (
+    Bits#(t, a__), FShow#(t), Add#(b__, TLog#(n), 32));
+    Vector#(n, FIFOF#(t)) in <- replicateM(mkPipelineFIFOF);
+    Reg#(UInt#(TLog#(n))) next_input <- mkReg(0);
+
+    function Bool notEmpty_fn(x) = x.notEmpty;
+
+    function Maybe#(UInt#(TLog#(n))) choose_input(
+            Vector#(n, Bool) ready,
+            UInt#(TLog#(n)) start);
+        Maybe#(UInt#(TLog#(n))) chosen = tagged Invalid;
+        UInt#(32) count = fromInteger(valueOf(n));
+        for (Integer offset = 0; offset < valueOf(n); offset = offset + 1) begin
+            UInt#(32) candidate_wide = extend(start) + fromInteger(offset);
+            UInt#(TLog#(n)) candidate = truncate(candidate_wide % count);
+            if (!isValid(chosen) && ready[candidate])
+                chosen = tagged Valid candidate;
+        end
+        return chosen;
+    endfunction
+
+    Vector#(n, Bool) input_ready = map(notEmpty_fn, in);
+    let selected = choose_input(input_ready, next_input);
+    let any_ready = isValid(selected);
+
+    function Action dequeue_selected();
+        action
+            let index = fromMaybe(?, selected);
+            UInt#(32) count = fromInteger(valueOf(n));
+            UInt#(32) following = (extend(index) + 1) % count;
+            in[index].deq;
+            next_input <= truncate(following);
+        endaction
+    endfunction
+
+    interface FIFOF out;
+        method Bool notEmpty();
+            return any_ready;
+        endmethod
+
+        method t first() if (any_ready);
+            return in[fromMaybe(?, selected)].first;
+        endmethod
+
+        method Action deq() if (any_ready);
+            dequeue_selected();
+        endmethod
+
+        method Action clear();
+            `DEBUG_FIFONTO1_DISPLAY(("FairFIFO_Nto1: clear not implemented"));
+            $finish(-1);
+        endmethod
+
+        method Action enq(t item);
+            `DEBUG_FIFONTO1_DISPLAY(("FairFIFO_Nto1: enq not implemented"));
+            $finish(-1);
+        endmethod
+
+        method Bool notFull();
+            return False;
+        endmethod
+    endinterface
+
+    interface FIFOF outWithIndex;
+        method Bool notEmpty();
+            return any_ready;
+        endmethod
+
+        method Tuple2#(UInt#(TLog#(n)), t) first() if (any_ready);
+            let index = fromMaybe(?, selected);
+            return tuple2(index, in[index].first);
+        endmethod
+
+        method Action deq() if (any_ready);
+            dequeue_selected();
+        endmethod
+
+        method Action clear();
+            `DEBUG_FIFONTO1_DISPLAY(("FairFIFO_Nto1: clear not implemented"));
+            $finish(-1);
+        endmethod
+
+        method Action enq(Tuple2#(UInt#(TLog#(n)), t) item);
+            `DEBUG_FIFONTO1_DISPLAY(("FairFIFO_Nto1: enq not implemented"));
+            $finish(-1);
+        endmethod
+
+        method Bool notFull();
+            return False;
+        endmethod
+    endinterface
+
+    interface inputs_fifo = in;
+endmodule
+
 interface FIFO1ToN_IFC#(numeric type n, type t);
     interface FIFOF#(Tuple2#(UInt#(TLog#(n)), t)) in;
     interface Vector#(n, SendCommit#(t)) outputs;

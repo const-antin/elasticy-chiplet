@@ -33,10 +33,10 @@ interface Scheduler#(numeric type num_slots, type config_type);
     method Bool is_finished();
     method Action put_done();
 
-    // Pulses for exactly one cycle with the config to apply, the cycle a
-    // slot is dispatched onto this resource.
-    method Bool config_ready();
-    method config_type get_next_config();
+    // Transactional configuration hand-off.  The dispatch state changes
+    // performed by get() occur only when the owning group can accept and
+    // apply the returned configuration in the same atomic rule.
+    interface Get#(config_type) next_config;
 
     method Action put_request(RequestChannel rq);
 
@@ -100,9 +100,6 @@ module mkSchedulerCore#(Location location)(Scheduler#(num_slots, config_type)) p
 
     Reg#(Maybe#(UInt#(TLog#(MAX_ORDER_WAITING)))) free_order_slot <- mkReg(tagged Invalid);
 
-    Wire#(config_type) w_next_config <- mkWire;
-    PulseWire config_ready_pulse <- mkPulseWire;
-
     function Bool is_free_slot(Maybe#(SchedulerReadyEntry) x) = !isValid(x);
 
     rule compute_free_order_slot;
@@ -111,41 +108,36 @@ module mkSchedulerCore#(Location location)(Scheduler#(num_slots, config_type)) p
 
     function Bool order_eligible(OrderIndex z) = (z == 0) || (z <= resource_order_level);
 
-    (* descending_urgency = "flush_pending_requests, schedule_execute" *)
-    rule schedule_execute if (started &&& !resource_busy &&& !isValid(flush_state)
-                               &&& !isValid(promote_state) &&& ready_fifo.notEmpty
-                               &&& order_eligible(tpl_3(ready_fifo.first)));
+    function Bool head_is_allocated();
+        Bool allocated = False;
+        if (ready_fifo.notEmpty) begin
+            GlobalPortID next_node = tpl_1(ready_fifo.first);
+            allocated = presently_mapped matches tagged Valid .s ? s == next_node.sid : False;
+        end
+        return allocated;
+    endfunction
+
+    function Bool head_config_is_valid();
+        Bool valid = False;
+        if (ready_fifo.notEmpty) begin
+            GlobalPortID next_node = tpl_1(ready_fifo.first);
+            UInt#(TLog#(num_slots)) sid_slot = truncate(next_node.sid.id);
+            valid = isValid(configs.sub(sid_slot));
+        end
+        return valid;
+    endfunction
+
+    // Stale duplicates do not represent a configuration transfer, so they
+    // are discarded internally.  A real dispatch is performed only by the
+    // transactional next_config.get() method below.
+    rule drop_stale_ready if (started &&& !resource_busy &&& !isValid(flush_state)
+                              &&& !isValid(promote_state) &&& ready_fifo.notEmpty
+                              &&& order_eligible(tpl_3(ready_fifo.first))
+                              &&& head_is_allocated());
         SchedulerReadyEntry entry = ready_fifo.first;
         GlobalPortID next_node = tpl_1(entry);
-        OrderIndex z = tpl_3(entry);
-        Bool allocated = (presently_mapped matches tagged Valid .s ? s == next_node.sid : False);
-        if (allocated) begin
-            // Stale duplicate: this SID already ran (or is running) on this
-            // resource. Drop it so is_finished (ready_fifo empty) can assert.
-            ready_fifo.deq;
-            `DEBUG_SCHEDULER_DISPLAY(("schedule_execute: node already allocated, dropping stale ready entry ", fshow(next_node)));
-        end else begin
-            UInt#(TLog#(num_slots)) sid_slot = truncate(next_node.sid.id);
-            case (configs.sub(sid_slot)) matches
-                tagged Valid .next_config: begin
-                    ready_fifo.deq;
-                    marked_as_ready.upd(sid_slot, False);
-                    presently_mapped <= tagged Valid next_node.sid;
-                    w_next_config <= next_config;
-                    config_ready_pulse.send();
-                    resource_busy <= True;
-                    flush_state <= tagged Valid tuple2(sid_slot, 0);
-                    if (z >= resource_order_level) begin
-                        resource_order_level <= z + 1;
-                        promote_state <= tagged Valid 0;
-                        `DEBUG_SCHEDULER_DISPLAY(("schedule_execute: advancing order level to ", z + 1));
-                    end
-                end
-                tagged Invalid: begin
-                    `DEBUG_SCHEDULER_DISPLAY(("FATAL: schedule with Invalid config slot ", sid_slot));
-                end
-            endcase
-        end
+        ready_fifo.deq;
+        `DEBUG_SCHEDULER_DISPLAY(("drop_stale_ready: node already allocated, dropping stale ready entry ", fshow(next_node)));
     endrule
 
     rule flush_pending_requests if (flush_state matches tagged Valid .fs);
@@ -177,7 +169,6 @@ module mkSchedulerCore#(Location location)(Scheduler#(num_slots, config_type)) p
             promote_state <= tagged Valid (scan_idx + 1);
     endrule
 
-    (* descending_urgency = "handle_request, schedule_execute" *)
     (* descending_urgency = "promote_order_waiting, handle_request" *)
     (* descending_urgency = "handle_request, compute_free_order_slot" *)
     rule handle_request if (started &&& request_from_ic.notEmpty);
@@ -277,13 +268,31 @@ module mkSchedulerCore#(Location location)(Scheduler#(num_slots, config_type)) p
         resource_busy <= False;
     endmethod
 
-    method Bool config_ready();
-        return config_ready_pulse;
-    endmethod
+    interface Get next_config;
+        method ActionValue#(config_type) get()
+            if (started &&& !resource_busy &&& !isValid(flush_state)
+                &&& !isValid(promote_state) &&& ready_fifo.notEmpty
+                &&& order_eligible(tpl_3(ready_fifo.first))
+                &&& !head_is_allocated() &&& head_config_is_valid());
+            SchedulerReadyEntry entry = ready_fifo.first;
+            GlobalPortID next_node = tpl_1(entry);
+            OrderIndex z = tpl_3(entry);
+            UInt#(TLog#(num_slots)) sid_slot = truncate(next_node.sid.id);
+            config_type cfg = fromMaybe(?, configs.sub(sid_slot));
 
-    method config_type get_next_config();
-        return w_next_config;
-    endmethod
+            ready_fifo.deq;
+            marked_as_ready.upd(sid_slot, False);
+            presently_mapped <= tagged Valid next_node.sid;
+            resource_busy <= True;
+            flush_state <= tagged Valid tuple2(sid_slot, 0);
+            if (z >= resource_order_level) begin
+                resource_order_level <= z + 1;
+                promote_state <= tagged Valid 0;
+                `DEBUG_SCHEDULER_DISPLAY(("next_config.get: advancing order level to ", z + 1));
+            end
+            return cfg;
+        endmethod
+    endinterface
 
     method Action put_request(RequestChannel rq);
         request_from_ic.enq(rq);

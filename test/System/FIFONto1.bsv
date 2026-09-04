@@ -53,4 +53,42 @@ module mkFIFO_Nto1Test (Test);
             endseq 
         endpar
     );
-endmodule 
+endmodule
+
+// A continuously refilled low-numbered input must not starve a request that
+// is already waiting on a higher-numbered input.
+module mkFairFIFO_Nto1StarvationTest (Test);
+    FIFO_Nto1_IFC#(4, Int#(32)) arbiter <- mkFairFIFO_Nto1;
+
+    Reg#(Bool) sent_high <- mkReg(False);
+    Reg#(Bool) saw_high <- mkReg(False);
+    Reg#(UInt#(8)) cycles <- mkReg(0);
+
+    rule count_cycles;
+        cycles <= cycles + 1;
+    endrule
+
+    rule keep_low_busy;
+        arbiter.inputs_fifo[0].enq(0);
+    endrule
+
+    rule enqueue_high if (!sent_high);
+        arbiter.inputs_fifo[3].enq(3);
+        sent_high <= True;
+    endrule
+
+    rule consume;
+        let value = arbiter.out.first;
+        arbiter.out.deq;
+        if (value == 3)
+            saw_high <= True;
+    endrule
+
+    rule finish if (saw_high);
+        test_success();
+    endrule
+
+    rule watchdog if (cycles > 8 && !saw_high);
+        test_failure_with_code(1);
+    endrule
+endmodule

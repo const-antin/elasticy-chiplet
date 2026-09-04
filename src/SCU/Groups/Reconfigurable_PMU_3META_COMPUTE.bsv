@@ -21,6 +21,7 @@ import PMUTypes::*;
 import GetPut::*;
 import Scheduler::*;
 import SchedulerImport::*;
+import FIFONto1::*;
 // State typedef moved to Reconfigurable_Any.bsv
 
 `include "DebugFlags.bsv"
@@ -110,6 +111,9 @@ module mkReconfigurablePMU_3META_COMPUTE#(
     // scheduler-flushed requests, feeding each port's handshake.
     Vector#(NUM_PORTS, FIFOF#(ChannelMessageBits)) handshake_input_fifos <- replicateM(mkPipelineFIFOF);
     Vector#(NUM_PORTS, FIFOF#(ChannelMessageBits)) input_fifos <- replicateM(mkPipelineFIFOF);
+    // Keep the four ingress rules independent. Only scheduler control
+    // traffic is arbitrated onto the scheduler's single request input.
+    FIFO_Nto1_IFC#(NUM_PORTS, RequestChannel) scheduler_request_arbiter <- mkFairFIFO_Nto1;
 
     function mkHandshakeTest(Integer i) = actionvalue
         let x <- mkInputHandshake(handshake_input_fifos[i], input_fifos[i], location);
@@ -128,33 +132,6 @@ module mkReconfigurablePMU_3META_COMPUTE#(
     Reg#(Bool) configured <- mkConfigReg(False);
     Reg#(Bool) done_sent <- mkReg(True);
     PulseWire reconfig_applied_pulse <- mkPulseWire;
-
-    // scheduler.config_ready()/get_next_config() are a one-shot pulse pair
-    // (see Scheduler.bsv: config_ready_pulse is a PulseWire set the one
-    // cycle schedule_execute dispatches, and get_next_config()'s backing
-    // store is a plain Wire, valid only that same cycle). Unlike the other
-    // three group files, pmu1 (mkMemoryUnit) has its own multi-hundred-cycle
-    // boot-time table-init state machine (init_v2p/init_ec in BSV_PMU.bsv --
-    // TOTAL_VP_SPACE + SETS cycles) gating its reconfigure() method's own
-    // implicit ready condition (rg_v2p_inited && rg_ec_inited && ...). If the
-    // scheduler's one-shot pulse lands before that init completes --
-    // entirely possible, since nothing sequences the very first inbound
-    // request after reset against pmu1's own warm-up -- a rule gated
-    // directly on scheduler.config_ready() would have its implicit guard
-    // (from calling pmu1.set_new_config()) false that exact cycle, silently
-    // missing the pulse and permanently losing the dispatched config: with
-    // nothing else able to re-trigger schedule_execute for the same slot,
-    // the group would never reconfigure and Bluesim would spin forever
-    // (confirmed directly -- DEBUG_SCHEDULER's "schedule_execute: advancing
-    // order level" print fires within the first ~20 cycles here, long before
-    // pmu1's ~640-cycle init, and the group never reconfigured without this
-    // fix). Caching the dispatched config into a register (mirroring
-    // pending_delivery/detect_delivery below) decouples the pulse from
-    // pmu1's readiness: cache_scheduler_config below has no dependency on
-    // pmu1 at all, so it always catches the one-shot pulse the cycle it
-    // fires, and apply_scheduler_config can then wait as long as it needs
-    // to for pmu1 (or anything else) to actually be ready.
-    Reg#(Maybe#(ReconfigurablePMU_3META_COMPUTE_Config)) pending_config <- mkReg(tagged Invalid);
 
     // Convenience: convert `Location` coords to BDPI-friendly ints
     Int#(32) x = unpack(zeroExtend(pack(neighbor_location.x)));
@@ -267,23 +244,17 @@ module mkReconfigurablePMU_3META_COMPUTE#(
             pending_delivery <= tagged Valid p;
     endrule
 
-    // See pending_config's declaration above for why this group -- unlike
-    // the other three -- needs to cache the scheduler's one-shot
-    // config_ready()/get_next_config() pulse rather than consuming it
-    // directly from apply_scheduler_config: pmu1's own implicit readiness
-    // (boot-time table init, among other transient conditions) must never
-    // gate whether the pulse itself is caught.
-    rule cache_scheduler_config if (scheduler.config_ready() && !isValid(pending_config));
-        pending_config <= tagged Valid scheduler.get_next_config();
-    endrule
-
-    // Per port, in priority order:
+    // Per port:
     //  1. a Tag_Request/Tag_Terminate arriving from the fabric on this same
     //     port -- feed it to the embedded scheduler instead of the
     //     handshake (it decides when to (re)configure and, later, feeds
     //     detect_delivery/consume_delivery below once this resource is
     //     configured for the right SID).
     //  2. plain data -- pass through to this port's handshake untouched.
+    // Requests first enter a port-private arbiter FIFO. Calling the shared
+    // scheduler.put_request method directly from these generated rules would
+    // make BSC serialize the complete rules, starving higher-numbered data
+    // ports whenever a lower-numbered port stays active.
     // Tag_Request/Tag_Terminate ride the ordinary per-port fabric ingress
     // (same as data) rather than a privileged VC (see vc_data_is_privileged
     // in VCInterconnect.bsv) -- HandshakeFabricBridge addresses them
@@ -308,22 +279,27 @@ module mkReconfigurablePMU_3META_COMPUTE#(
         rule merge_port_input if (frominterconnect_fifof[i].fifof.notEmpty);
             if (is_scheduler_request(frominterconnect_fifof[i].fifof.first)) begin
                 let raw = frominterconnect_fifof[i].fifof.first;
-                frominterconnect_fifof[i].fifof.deq;
                 ChannelMessage cm = unpack(raw);
                 case (cm.body) matches
-                    tagged Tag_Request .r: scheduler.put_request(tagged Tag_Request RequestType {
+                    tagged Tag_Request .r: scheduler_request_arbiter.inputs_fifo[i].enq(tagged Tag_Request RequestType {
                         request_id: cm.id, location: r.location, ctr: r.ctr,
                         requester_port: r.requester_port, target_location: r.target_location });
-                    tagged Tag_Terminate .r: scheduler.put_request(tagged Tag_Terminate RequestType {
+                    tagged Tag_Terminate .r: scheduler_request_arbiter.inputs_fifo[i].enq(tagged Tag_Terminate RequestType {
                         request_id: cm.id, location: r.location, ctr: r.ctr,
                         requester_port: r.requester_port, target_location: r.target_location });
                 endcase
+                frominterconnect_fifof[i].fifof.deq;
             end else if (handshake_input_fifos[i].notFull) begin
                 handshake_input_fifos[i].enq(frominterconnect_fifof[i].fifof.first);
                 frominterconnect_fifof[i].fifof.deq;
             end
         endrule
     end
+
+    rule forward_scheduler_request if (scheduler_request_arbiter.out.notEmpty);
+        scheduler.put_request(scheduler_request_arbiter.out.first);
+        scheduler_request_arbiter.out.deq;
+    endrule
 
     // Consuming a scheduler-flushed delivery is done via one rule *per
     // port*, each gated on a statically-known port index (mirroring
@@ -471,20 +447,16 @@ module mkReconfigurablePMU_3META_COMPUTE#(
     // This group's embedded scheduler applies configuration directly as a
     // wide vector -- no network fragmentation/reassembly, since the
     // scheduler and this pipeline share the same module instance.
-    // Consumes pending_config (cached by cache_scheduler_config above)
-    // rather than scheduler.config_ready()/get_next_config() directly -- see
-    // pending_config's declaration for why: this rule's own implicit guard
-    // (from calling pmu1.set_new_config(), among others) can legitimately
-    // stay false for hundreds of cycles after the scheduler's one-shot
-    // pulse, and pending_config is what keeps that pulse's payload alive
-    // until this rule is actually able to fire.
+    // The scheduler's transactional Get remains pending until every method
+    // called by this rule is ready.  This includes pmu1's boot-time table
+    // initialization and all input/output handshake reconfiguration guards.
     // (Defined after attach_out/accept_deq: bsc requires rules named in a
     // preempts pragma -- other than the one it annotates -- to already be
     // textually defined at that point.)
     (* descending_urgency = "apply_scheduler_config, dbg_done_status" *)
     (* preempts = "apply_scheduler_config, (attach_out, accept_deq)" *)
-    rule apply_scheduler_config if (pending_config matches tagged Valid .cfg);
-        pending_config <= tagged Invalid;
+    rule apply_scheduler_config;
+        let cfg <- scheduler.next_config.get();
         targets <= cfg.targets;
         let new_id = GlobalPortID { sid: cfg.id, pid: 0 };
         id <= tagged Valid new_id;

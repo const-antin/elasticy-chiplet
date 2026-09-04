@@ -13,6 +13,64 @@ import Reconfigurable_COMPUTE_DIRECT::*;
 import Reconfigurable_MATMUL_0PRE_0POST::*;
 import Reconfigurable_PMU_3META_COMPUTE::*;
 import CommitIfc::*;
+import GetPut::*;
+
+// A scheduler dispatch must remain pending until its consumer is ready.
+// In particular, selecting a configuration must not be a one-cycle pulse:
+// the consumer below deliberately waits eight cycles before accepting it.
+module mkSchedulerConfigBackpressureTest (Test);
+    Location loc = Location { x: 3, y: 5 };
+    Scheduler#(MAX_STREAM_IDS_PER_TYPE, ReconfigurableIO_3META_Config) sched <- mkIOScheduler(loc);
+
+    StreamID sid0 = StreamID { id: 0, compute_type: ComputeType_IO };
+    ReconfigurableIO_3META_Config cfg = ReconfigurableIO_3META_Config {
+        io1: tagged Invalid, mu1: tagged Invalid, mu2: tagged Invalid, mu3: tagged Invalid,
+        id: sid0, ready: True, targets: replicate(tagged Invalid),
+        placement: tagged Valid loc, order_index: 0 };
+
+    RequestType rq = RequestType {
+        request_id: GlobalPortID { sid: sid0, pid: 2 },
+        location: Location { x: 0, y: 0 }, ctr: 0, requester_port: 1,
+        target_location: loc };
+
+    Reg#(UInt#(16)) cycles <- mkReg(0);
+    Reg#(Bool) received <- mkReg(False);
+
+    rule count_cycles;
+        cycles <= cycles + 1;
+    endrule
+
+    rule accept_config_late if (cycles >= 8 && !received);
+        let got <- sched.next_config.get();
+        if (got != cfg)
+            test_failure_with_code(20);
+        received <= True;
+    endrule
+
+    rule reject_early_delivery if (!received && isValid(sched.delivery_port()));
+        test_failure_with_code(22);
+    endrule
+
+    rule watchdog if (cycles > 100 && !received);
+        test_failure_with_code(21);
+    endrule
+
+    mkAutoFSM(seq
+        sched.write_config(cfg, True);
+        sched.start();
+        sched.put_request(tagged Tag_Request rq);
+        await(received);
+        await(sched.delivery_port() matches tagged Valid .p ? p == 2 : False);
+        action
+            let delivery <- sched.get_delivery();
+            if (tpl_2(delivery).request_id != rq.request_id)
+                test_failure_with_code(23);
+        endaction
+        sched.put_done();
+        await(sched.is_finished());
+        test_success();
+    endseq);
+endmodule
 
 module mkSchedulerSmokeTest (Test);
     Location loc          = Location { x: 3, y: 5 };
@@ -39,14 +97,13 @@ module mkSchedulerSmokeTest (Test);
         request_id: GlobalPortID { sid: sid0, pid: 2 },
         location: requester_loc, ctr: 0, requester_port: 3, target_location: loc };
 
-    Reg#(Bool) saw_config_ready <- mkReg(False);
+    Reg#(Bool) saw_config <- mkReg(False);
 
-    rule watch_config;
-        if (sched.config_ready()) begin
-            saw_config_ready <= True;
-            if (sched.get_next_config() != cfg_mine)
-                test_failure_with_code(1); // placement gate let the wrong config through
-        end
+    rule take_config if (!saw_config);
+        let got <- sched.next_config.get();
+        saw_config <= True;
+        if (got != cfg_mine)
+            test_failure_with_code(1); // placement gate let the wrong config through
     endrule
 
     mkAutoFSM(seq
@@ -54,7 +111,7 @@ module mkSchedulerSmokeTest (Test);
         sched.write_config(cfg_mine, False);
         sched.start();
         sched.put_request(tagged Tag_Request rq0);
-        await(saw_config_ready);
+        await(saw_config);
         await(sched.delivery_port() matches tagged Valid .p ? p == 2 : False);
         action
             let d <- sched.get_delivery();
@@ -104,18 +161,9 @@ module mkGroupSchedulerSmokeTest (Test);
         // HandshakeFabricBridge's Leg A will do once it addresses requests to
         // the target's own location instead of a scheduler corner.
         //
-        // A single bare datain() call (rather than a retry loop that
-        // re-drives every cycle until reconfig_applied) turns out to be the
-        // right choice here, not just an optional simplification: the
-        // embedded scheduler's own handle_request rule is declared more
-        // urgent than schedule_execute (see Scheduler.bsv's
-        // descending_urgency pragma), so a loop that keeps redelivering the
-        // same request every cycle keeps handle_request continuously
-        // re-triggered and starves schedule_execute forever -- the config
-        // never gets dispatched and reconfig_applied never fires. One
-        // delivery lets the scheduler's request-then-dispatch pipeline
-        // (handle_request -> schedule_execute -> flush_pending_requests)
-        // actually drain.
+        // Send one request transaction. Re-driving the same request until
+        // reconfiguration would enqueue duplicates rather than retrying a
+        // rejected transaction; datain() already waits until it is accepted.
         //
         // This single-cycle datain() call also assumes there is no
         // competing traffic on port 0 the same cycle it fires -- with
@@ -310,12 +358,8 @@ module mkMatmulSchedulerSmokeTest (Test);
     mkAutoFSM(seq
         grp.write_config(cfg, False);
         grp.start();
-        // A single datain() call, not a retry loop -- see
-        // mkGroupSchedulerSmokeTest above for why: the embedded scheduler's
-        // handle_request rule is more urgent than schedule_execute, so
-        // continuously redelivering the same request every cycle keeps
-        // handle_request re-triggered and starves schedule_execute (and
-        // thus reconfig_applied) forever.
+        // One accepted request transaction is sufficient; see
+        // mkGroupSchedulerSmokeTest above.
         grp.recvs[0].datain(pack(ChannelMessage {
             body: tagged Tag_Request ChannelMessageRequestType {
                 location: rq0.location, ctr: rq0.ctr,
@@ -356,12 +400,8 @@ module mkComputeDirectSchedulerSmokeTest (Test);
     mkAutoFSM(seq
         grp.write_config(cfg, False);
         grp.start();
-        // A single datain() call, not a retry loop -- see
-        // mkGroupSchedulerSmokeTest above for why: the embedded scheduler's
-        // handle_request rule is more urgent than schedule_execute, so
-        // continuously redelivering the same request every cycle keeps
-        // handle_request re-triggered and starves schedule_execute (and
-        // thus reconfig_applied) forever.
+        // One accepted request transaction is sufficient; see
+        // mkGroupSchedulerSmokeTest above.
         grp.recvs[0].datain(pack(ChannelMessage {
             body: tagged Tag_Request ChannelMessageRequestType {
                 location: rq0.location, ctr: rq0.ctr,
@@ -408,23 +448,12 @@ module mkPmuSchedulerSmokeTest (Test);
         if (grp.reconfig_applied()) saw_reconfig <= True;
     endrule
 
-    // Regression guard for a real deadlock found while building this test:
-    // pmu1 (mkMemoryUnit) runs a multi-hundred-cycle boot-time table-init
-    // state machine (init_v2p/init_ec in BSV_PMU.bsv -- TOTAL_VP_SPACE + SETS
-    // cycles, ~640 here) that gates its own reconfigure() method's implicit
-    // ready condition, but the embedded scheduler's config_ready()/
-    // get_next_config() are only a one-shot pulse pair (Scheduler.bsv). A
-    // rule gated directly on scheduler.config_ready() (as the other three
-    // group files' apply_scheduler_config is) would have its implicit guard
-    // false at the exact cycle the pulse fires here -- the first request in
-    // this test lands within ~20 cycles, long before pmu1's init completes
-    // -- silently losing the dispatched config forever and hanging Bluesim.
-    // Reconfigurable_PMU_3META_COMPUTE.bsv fixes this by caching the pulse's
-    // payload in pending_config (see its declaration there) so
-    // apply_scheduler_config can wait as long as pmu1 needs. This watchdog
-    // bounds the run so a regression of that fix fails fast (distinguishing
-    // "never reconfigured" from "reconfigured but no response") instead of
-    // hanging; 2000 cycles is generous headroom over the ~640-cycle init.
+    // Regression guard for the delayed-consumer deadlock: pmu1 runs a
+    // multi-hundred-cycle boot-time table initialization that gates its
+    // reconfigure() method. The scheduler's transactional next_config.get()
+    // must remain pending until that method becomes ready. This watchdog
+    // distinguishes a lost/deadlocked configuration from a later response
+    // failure; 2000 cycles is generous headroom over initialization.
     Reg#(UInt#(16)) cc <- mkReg(0);
     rule count_cycles;
         cc <= cc + 1;
@@ -439,12 +468,8 @@ module mkPmuSchedulerSmokeTest (Test);
     mkAutoFSM(seq
         grp.write_config(cfg, False);
         grp.start();
-        // A single datain() call, not a retry loop -- see
-        // mkGroupSchedulerSmokeTest above for why: the embedded scheduler's
-        // handle_request rule is more urgent than schedule_execute, so
-        // continuously redelivering the same request every cycle keeps
-        // handle_request re-triggered and starves schedule_execute (and
-        // thus reconfig_applied) forever.
+        // One accepted request transaction is sufficient; see
+        // mkGroupSchedulerSmokeTest above.
         grp.recvs[0].datain(pack(ChannelMessage {
             body: tagged Tag_Request ChannelMessageRequestType {
                 location: rq0.location, ctr: rq0.ctr,
