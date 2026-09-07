@@ -50,18 +50,55 @@ python3 membench.py --storage-limit 20 --point 64 --output build/membench_new_re
 python3 membench.py --plot-only
 ```
 
-**Closing condition**
+**Required conditions for closure — all must be satisfied**
 
-The issue is complete when **`II > 0.9` is reached for all configurations**, using the measurement above:
+This issue may be closed only after **all four performance requirements below
+are demonstrated on the proposed fixing commit**, correctness is verified, and
+the required benchmark evidence is included in the commit response described
+below. Partial improvements can be recorded here while the issue remains open.
 
-- [ ] Baseline: both write and read sides, for every chunk size `1, 2, 4, …, 1024` at storage limits `2` and `20`.
-- [ ] Accumulation: `II > 0.9` on the **write side** for every supported accumulation configuration across the same sweep.
-- [ ] Repeat: `II > 0.9` on the **read side** for every supported repeat configuration across the same sweep.
-- [ ] Retile: `II > 0.9` on **both sides** for every supported retile configuration across the same sweep.
-- [ ] Cover supported combinations of these modes, with the same targets on the applicable sides, and record the tested parameter matrix.
-- [ ] Preserve functional correctness: validate output data and mode-specific expected flit counts, including repetition and retile effects.
-- [ ] Attach updated plots and retain raw logs, cycle endpoints, and reproducible configurations for every case.
+- [ ] **(a) This configuration:** the attached rank-1 baseline reaches **`II > 0.9` on both the store and read sides**.
+- [ ] **(b) Accumulation:** reaches **`II > 0.9` on the store side**.
+- [ ] **(c) Repeat:** reaches **`II > 0.9` on the read side**.
+- [ ] **(d) Retile:** reaches **`II > 0.9` on both the store and read sides**.
 
-Completion requires a value strictly greater than `0.9` for each individual configuration, with the same first-to-last data-flit window. This gives us a consistent acceptance criterion across the full matrix.
+Each requirement applies to **every chunk size `1, 2, 4, …, 1024` at both storage
+limits `2` and `20`**, for every supported configuration of the relevant mode.
+Include supported combinations of these modes and document the tested parameter
+matrix. Each individual case must exceed `0.9`; a sweep average, a best-case
+result, or exactly `0.9` does not meet the requirement. Keep the measurement
+formula and first-to-last data-flit windows defined above unchanged.
+
+- [ ] **Correctness:** validate output data and mode-specific expected flit counts, including accumulation, repetition, and retile effects.
+- [ ] **Evidence:** include the complete benchmark results in the commit response, as specified below.
+
+**Required results in the commit response**
+
+The response accompanying the proposed fixing commit must include the actual
+results from the attached `membench.py` script, run against that commit. Post
+this response on the issue and identify the commit SHA so the evidence remains
+available when reviewing closure. A statement that the issue is fixed, passing
+unit tests, or a code change alone is insufficient to close it.
+
+Include all of the following:
+
+1. The fixing commit SHA, exact reproduction commands, simulator fingerprint,
+   and mode parameters used. The simulator must reflect the proposed fix.
+2. A results table **in the response itself** with mode/configuration, chunk
+   size, storage limit, measured store/read II on the applicable sides, and
+   pass/fail for every required case. Identify any missing or failing cases.
+3. All generated store/read plots for the baseline and required modes, with
+   results JSON/CSV attached or linked to files at the tested commit.
+4. Retained raw logs, per-port data-flit counts and first/last cycle endpoints,
+   and the outcome of output-correctness checks, sufficient to audit the results.
+5. An explicit status for each closure item **(a)–(d)**, with links to its evidence.
+
+The current script covers the baseline sweep. Extend its reproducible coverage
+to accumulation, repeat, retile, and their supported combinations as part of
+the fix, retaining the same metric and mode-specific correctness checks.
+Baseline results alone do not establish that the other modes meet the target.
+
+**If any required case fails, remains untested, or lacks the evidence above,
+the issue remains open.** This includes after a partial fix is merged.
 
 <!-- Before posting: upload all four PNGs to GitHub and replace the relative image references above with their attachment URLs. -->
