@@ -66,7 +66,7 @@ function Tile mkHelloIOTile();
   endfunction
 
   for (Integer k = 0; k < nn && k < 16; k = k + 1)
-    v[k] = unpack(zeroExtend(byteAt(k)));
+    v[k] = unpack(truncate(byteAt(k)));
 
   return pack(v);
 endfunction
@@ -835,7 +835,7 @@ module mkAR_Dynamic#(
             configured <= CONFIGURED;
             rg_outputs_end_token_acked[0] <= False;
             id <= GlobalPortID { sid: sid, pid: x.output_idx };
-        end else begin 
+        end else begin
             configured <= NOT_SELECTED;
             rg_outputs_end_token_acked[0] <= True;
         end 
@@ -1789,7 +1789,7 @@ module mkAW_Random#(
 
 endmodule
 
-// ================== KV-cache Write (repeat_count per-head beats) ==================
+// ================== KV-cache Write (repeat_count logical tiles) ==================
 interface KvCacheWriteUnit;
     interface RecvCommit#(ChannelMessageBits) recv_idx;
     interface RecvCommit#(ChannelMessageBits) recv_seq_len;
@@ -1799,13 +1799,12 @@ interface KvCacheWriteUnit;
     method Bool all_outputs_end_token_dequeued();
 endinterface
 
-// Writes exactly one tile per request (the just-modified last tile),
-// replicated repeat_count times (one write beat per KV head), each at
-// base_addr_byte + base_row_addr + head_idx*per_head_stride_byte. Not
-// ragged (unlike KvCacheRead) -- dfsim's own KvCacheWrite has no real
-// address/timing model to mirror, so this is designed fresh per the
-// approved spec. Data stays placeholder (file-written but not
-// Ramulator/PMU-backed), matching AW_Linear/AW_Random.
+// Writes repeat_count logical tiles per request, one per KV head. A logical
+// tile may contain multiple physical write beats and ends at st >= 2. Every
+// beat in a logical tile uses the same address; head_idx and the address move
+// to the next per-head stride only at that logical boundary. Data stays
+// placeholder (file-written but not Ramulator/PMU-backed), matching
+// AW_Linear/AW_Random.
 (* synthesize *)
 module mkKvCacheWrite#(
     Bit#(4) stage_position
@@ -1820,6 +1819,7 @@ module mkKvCacheWrite#(
     Wire#(ChannelMessage) wdata_msg <- mkWire;
     PulseWire idx_used <- mkPulseWire;
     PulseWire wdata_used <- mkPulseWire;
+    Wire#(StopToken) wdata_used_st <- mkDWire(0);
     PulseWire idx_end_dequeue <- mkPulseWire;
     PulseWire wdata_end_dequeue <- mkPulseWire;
     // Persistent latches so the unit only reports itself fully done once
@@ -1883,6 +1883,7 @@ module mkKvCacheWrite#(
             if (fh != InvalidFile) $fwrite(fh, "%h\n", tile);
             `AW_TRACE_DISPLAY(("[KV_WRITE head=%0d line=%0d file_path_id=%0d]", head_idx, line, file_path_id));
             `endif
+            wdata_used_st <= w_st;
             wdata_used.send();
             // Ack the end token only once the write it belongs to has ACTUALLY
             // committed -- i.e. right here, on the same cycle wdata_used fires --
@@ -1920,11 +1921,14 @@ module mkKvCacheWrite#(
 
     (* no_implicit_conditions *)
     rule advance_head (wdata_used && !reconfiguring);
-        if (head_idx + 1 == repeat_count) begin
-            have_request <= False;
-            head_idx <= 0;
-        end else begin
-            head_idx <= head_idx + 1;
+        let st = wdata_used_st;
+        if (st >= 2) begin
+            if (head_idx + 1 == repeat_count) begin
+                have_request <= False;
+                head_idx <= 0;
+            end else begin
+                head_idx <= head_idx + 1;
+            end
         end
     endrule
 
@@ -2095,7 +2099,7 @@ module mkSelectGen#(
 
     rule stream (loaded && nextIdx < numLines && !reconfiguring && configured == CONFIGURED);
         let sel128 = tables[nextIdx];
-        Bit#(256) tile = zeroExtend(pack(sel128));
+        Tile tile = zeroExtend(pack(sel128));
         Int#(32) lastIdx = numLines - 1;
         StopToken st = (nextIdx == lastIdx) ? 3 : 2;
         output_message <= tagged Valid ChannelMessage {
@@ -2219,7 +2223,7 @@ module mkMetaDataGen#(
     // read once, emit once
     rule stream (opened && r.ready() && nextIdx < numLines && !reconfiguring && configured == CONFIGURED);
         let sel128 <- r.read(nextIdx);
-        Bit#(256) tile = zeroExtend(pack(sel128));
+        Tile tile = zeroExtend(pack(sel128));
         StopToken st = (nextIdx == 63) ? 4 : 3;
         output_message <= tagged Valid ChannelMessage {
             body: tagged Tag_Data tuple3(tagged Tag_Tile tile, st, 0),

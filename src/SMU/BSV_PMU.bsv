@@ -982,7 +982,7 @@ module mkBSV_PMU#(
     (* preempts = "phase7_store, drain_ec_patch_overflow" *)
     (* preempts = "phase7_store, apply_pending_nk_none" *)
     rule phase7_store (w_data_in_msg matches tagged Valid .cm
-                       &&& cm.body matches tagged Tag_Inner {.inner_data, .st_val, .t_st_val}
+                       &&& cm.body matches tagged Tag_Data {.inner_data, .st_val, .t_st_val}
                        &&& inner_data matches tagged Tag_Tile .tile_data
                        &&& rg_next_free matches tagged Valid .nf_guard
                        &&& !rg_evicting
@@ -1440,7 +1440,7 @@ module mkBSV_PMU#(
     (* preempts = "phase7_accum_rmw_req, phase7_store" *)
     (* preempts = "phase7_accum_rmw_req, phase6b_prefer_onchip" *)
     rule phase7_accum_rmw_req (w_data_in_msg matches tagged Valid .cm
-                           &&& cm.body matches tagged Tag_Inner {.inner_data, .st_val, .t_st_val}
+                           &&& cm.body matches tagged Tag_Data {.inner_data, .st_val, .t_st_val}
                            &&& inner_data matches tagged Tag_Tile .tile_data
                            &&& rg_accum_rank matches tagged Valid .ar
                            &&& rg_accum_filled
@@ -1531,7 +1531,7 @@ module mkBSV_PMU#(
     (* preempts = "phase7_accum_drain_req, phase6b_prefer_onchip" *)
     (* preempts = "phase7_accum_drain_req, apply_pending_nk_none" *)
     rule phase7_accum_drain_req (w_data_in_msg matches tagged Valid .cm
-                             &&& cm.body matches tagged Tag_Inner {.inner_data, .st_val, .t_st_val}
+                             &&& cm.body matches tagged Tag_Data {.inner_data, .st_val, .t_st_val}
                              &&& inner_data matches tagged Tag_Tile .tile_data
                              &&& rg_accum_rank matches tagged Valid .ar
                              &&& rg_accum_filled
@@ -2057,7 +2057,7 @@ module mkBSV_PMU#(
                               && !rg_accum_reducing
                               && !rg_passthrough
                               &&& w_token_in_msg matches tagged Valid .cm
-                              &&& cm.body matches tagged Tag_Inner {.inner_data, .st_val, .*}
+                              &&& cm.body matches tagged Tag_Data {.inner_data, .st_val, .*}
                               &&& inner_data matches tagged Tag_Ref {.addr, .dealloc});
         VPReference head_ref = unpack(truncate(addr));
         `PMU_L1(("[%0t] PMU[%0d,%0d] TOKEN_IN: head vp=%0d at (%0d,%0d) st=%0d dealloc=%0d",
@@ -2131,7 +2131,7 @@ module mkBSV_PMU#(
             && !rg_accum_reducing
             && !rg_passthrough
             &&& w_token_in_msg matches tagged Valid .cm
-            &&& cm.body matches tagged Tag_Inner {.inner_data, .st_val, .*}
+            &&& cm.body matches tagged Tag_Data {.inner_data, .st_val, .*}
             &&& inner_data matches tagged Tag_Ref {.addr, .dealloc}
             &&& !w_reconfiguring
             &&& configured == CONFIGURED);
@@ -2151,7 +2151,7 @@ module mkBSV_PMU#(
     // ================================================================
     // The end token arrives as its own Tag_EndToken message trailing the last data
     // element. These rules are what keeps the channel from wedging: every other
-    // input rule matches Tag_Inner + (Tag_Tile|Tag_Ref), and w_data_in_accept /
+    // input rule matches Tag_Data + (Tag_Tile|Tag_Ref), and w_data_in_accept /
     // w_token_in_accept are only ever asserted inside those, so an unmatched body
     // would sit in the DWire forever -- and also pin isBusyStoring() at True.
 
@@ -3336,7 +3336,7 @@ module mkBSV_PMU#(
         rg_load_buf_entry[0] <= tagged Valid attach_e;
         LoadBufEntry e = unpack(load_buf.first);
         w_data_out_msg <= tagged Valid pack(ChannelMessage {
-            body: tagged Tag_Inner tuple3(
+            body: tagged Tag_Data tuple3(
                 tagged Tag_Tile e.data.t, e.data.st, e.data.t_st),
             id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }
         });
@@ -3800,12 +3800,21 @@ module mkBSV_PMU#(
             if (tok_val matches tagged Valid .tok) begin
                 Ref_Inner ref_bits = zeroExtend(pack(tok.head));
                 ChannelMessage tok_cm = ChannelMessage {
-                    body: tagged Tag_Inner tuple3(
+                    body: tagged Tag_Data tuple3(
                         tagged Tag_Ref tuple2(ref_bits, True), tok.st, tok.t_st),
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }
                 };
                 return tagged Valid pack(tok_cm);
-            end else if (rg_token_et_pending[0] && token_stream_quiet) begin
+            end else if (rg_token_et_pending[0]
+                         && token_stream_quiet
+                         // A parallel read is driven by a chain of refs. There are
+                         // idle gaps between sub-blocks where both ref slots are
+                         // temporarily empty, but the matrix is not finished. Do
+                         // not let the trailing end token close the one-shot RMU
+                         // output handshake during one of those gaps; the next ref
+                         // would then be dropped and only the first sub-block would
+                         // reach the downstream PMU.
+                         && !(rg_parallel_active && rg_par_matrix_buffered)) begin
                 // Trailing ref end token. Unlike the data side there is no "final
                 // ref" to hang it off, so gate on the token path being quiet --
                 // both slots empty AND no accumulator drain still in flight that

@@ -75,7 +75,7 @@ module mkPMUPassthroughStreamTest(Test);
                                 Bool last = (gen_ctr + 1 == num_tiles);
                                 StopToken st = last ? 1 : 0;
                                 let x = tuple3(tagged Tag_Tile data, st, 0);
-                                fifos_in[0].enq(pack(ChannelMessage { body: tagged Tag_Inner x,
+                                fifos_in[0].enq(pack(ChannelMessage { body: tagged Tag_Data x,
                                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }}));
                                 gen_ctr <= gen_ctr + 1;
                                 $display("[%0t] generated tile %0d (last=%0d)", $time, gen_ctr, last);
@@ -104,7 +104,7 @@ module mkPMUPassthroughStreamTest(Test);
                                 $display("[%0t] received trailing END TOKEN after %0d tiles",
                                          $time, recv_ctr);
                             end else begin
-                                let {data, st, tst} = tk.body.Tag_Inner;
+                                let {data, st, tst} = tk.body.Tag_Data;
                                 Tile got = data.Tag_Tile;
                                 if (got != extend(pack(recv_ctr))) begin
                                     $display("FAIL: out-of-order tile: got %0d expected %0d", got, recv_ctr);

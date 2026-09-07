@@ -83,7 +83,7 @@ module mkPMUParallelB2LShape8x2Test(Empty);
     function ChannelMessage make_tile(UInt#(32) idx, StopToken st);
         Tile data = extend(pack(idx));
         return ChannelMessage {
-            body: tagged Tag_Inner tuple3(tagged Tag_Tile data, st, 0),
+            body: tagged Tag_Data tuple3(tagged Tag_Tile data, st, 0),
             id: gid
         };
     endfunction
@@ -135,7 +135,7 @@ module mkPMUParallelB2LShape8x2Test(Empty);
             saw_data_et <= True;
             data_et_at  <= tile_count;
             $display("[cc %0d] DATA_OUT END TOKEN after %0d tiles", cycle_ctr, tile_count);
-        end else if (cm.body matches tagged Tag_Inner {.d, .st, .*}
+        end else if (cm.body matches tagged Tag_Data {.d, .st, .*}
                      &&& d matches tagged Tag_Tile .tile_data) begin
             UInt#(32) idx     = unpack(truncate(pack(tile_data)));
             UInt#(32) exp_idx = expected_idx(tile_count);

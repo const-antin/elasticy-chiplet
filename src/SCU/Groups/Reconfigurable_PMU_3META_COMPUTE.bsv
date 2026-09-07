@@ -367,16 +367,7 @@ module mkReconfigurablePMU_3META_COMPUTE#(
             for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
                 if (input_fifos[i].notEmpty &&& internal_fifos[0][i].notFull) begin
                     let raw_msg = input_fifos[i].first;
-                    let cm = as_channel_message(raw_msg);
-                    ChannelMessageBits enq_msg = raw_msg;
-                    // A standalone Tag_EndToken needs no rewrite: it carries no payload
-                    // and is not in the Tag_Data domain, so enq_msg = raw_msg already
-                    // forwards it into the internal pipeline unchanged.
-                    if (cm.body matches tagged Tag_Data .d &&& isValid(id) &&& cm.id.sid == id.Valid.sid) begin
-                        enq_msg = pack(ChannelMessage { body: tagged Tag_Inner tuple3(tpl_1(d), tpl_2(d), tpl_3(d)), id: cm.id });
-                    end
-
-                    internal_fifos[0][i].enq(enq_msg);
+                    internal_fifos[0][i].enq(raw_msg);
                     input_fifos[i].deq;
                 end
             end
@@ -388,7 +379,7 @@ module mkReconfigurablePMU_3META_COMPUTE#(
         for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
             if (output_fifo[i].notEmpty &&& targets[i] matches tagged Valid .tgt) begin
                 ChannelMessage out_cm = unpack(output_fifo[i].first);
-                if (out_cm.body matches tagged Tag_Inner .data &&& out_cm.id.sid == id.Valid.sid) begin 
+                if (out_cm.body matches tagged Tag_Data .data &&& out_cm.id.sid == id.Valid.sid) begin
                     let element = pack(ChannelMessage { body: tagged Tag_Data tuple3(tpl_1(data), tpl_2(data), tpl_3(data)), id: tgt.gpid });
                     output_handshakes[i].rcv.datain(element);
                 end else if (out_cm.body matches tagged Tag_EndToken &&& out_cm.id.sid == id.Valid.sid) begin
@@ -396,8 +387,6 @@ module mkReconfigurablePMU_3META_COMPUTE#(
                     // otherwise it can never leave the tile.
                     let element = pack(ChannelMessage { body: tagged Tag_EndToken, id: tgt.gpid });
                     output_handshakes[i].rcv.datain(element);
-                end else if (out_cm.body matches tagged Tag_EndToken) begin
-                    output_handshakes[i].rcv.datain(pack(ChannelMessage { body: tagged Tag_EndToken, id: tgt.gpid }));
                 end
             end
         end
@@ -429,16 +418,6 @@ module mkReconfigurablePMU_3META_COMPUTE#(
                     tagged Tag_EndToken:
                         if (out_cm.id.sid != id.Valid.sid)
                             output_fifo[i].deq;
-                    // attach_out always processes Tag_EndToken (no sid gate,
-                    // unlike Tag_Data) -- it is never "stale/unprocessable",
-                    // so don't drain it here. Draining it before the real
-                    // output_handshakes[i].rcv.accept() fires would pop it
-                    // out of output_fifo after only a single datain() call,
-                    // and since output_handshakes[i].rcv's input_wire is a
-                    // DWire that must be held/re-presented every cycle until
-                    // genuinely accepted, the end token would never be
-                    // re-offered and could be silently lost.
-                    tagged Tag_EndToken: noAction;
                     default: output_fifo[i].deq;
                 endcase
             end

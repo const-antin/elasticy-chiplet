@@ -3,7 +3,7 @@ import Vector::*;
 import FloatingPoint::*;
 import Reconfigurable_Any::*;
 import PMUTypes::*;
-typedef 16 SCALAR_W;       // bits per Scalar (e.g., Int#(32))
+typedef 4 SCALAR_W;       // bits per Scalar (e.g., Int#(32))
 
 typedef Bit#(2) Dir;
 
@@ -28,8 +28,8 @@ function Tile add_tile (Tile a, Tile b);
   Integer n = valueOf(TMul#(TILE_SIZE, TILE_SIZE));
   Tile out = 0;
   for (Integer i = 0; i < n; i = i + 1) begin
-    FloatingPoint#(8,7) ax = unpack(a[((i+1)*w)-1 : (i*w)]);
-    FloatingPoint#(8,7) bx = unpack(b[((i+1)*w)-1 : (i*w)]);
+    Scalar ax = unpack(a[((i+1)*w)-1 : (i*w)]);
+    Scalar bx = unpack(b[((i+1)*w)-1 : (i*w)]);
     out[((i+1)*w)-1 : (i*w)] = pack(ax + bx);
   end
   return out;
@@ -40,8 +40,8 @@ function Tile sub_tile (Tile a, Tile b);
   Integer n = valueOf(TMul#(TILE_SIZE, TILE_SIZE));
   Tile out = 0;
   for (Integer i = 0; i < n; i = i + 1) begin
-    FloatingPoint#(8,7) ax = unpack(a[((i+1)*w)-1 : (i*w)]);
-    FloatingPoint#(8,7) bx = unpack(b[((i+1)*w)-1 : (i*w)]);
+    Scalar ax = unpack(a[((i+1)*w)-1 : (i*w)]);
+    Scalar bx = unpack(b[((i+1)*w)-1 : (i*w)]);
     out[((i+1)*w)-1 : (i*w)] = pack(ax - bx);
   end
   return out;
@@ -52,8 +52,8 @@ function Tile mul_tile (Tile a, Tile b);
   Integer n = valueOf(TMul#(TILE_SIZE, TILE_SIZE));
   Tile out = 0;
   for (Integer i = 0; i < n; i = i + 1) begin
-    FloatingPoint#(8,7) ax = unpack(a[((i+1)*w)-1 : (i*w)]);
-    FloatingPoint#(8,7) bx = unpack(b[((i+1)*w)-1 : (i*w)]);
+    Scalar ax = unpack(a[((i+1)*w)-1 : (i*w)]);
+    Scalar bx = unpack(b[((i+1)*w)-1 : (i*w)]);
     out[((i+1)*w)-1 : (i*w)] = pack(ax * bx);
   end
   return out;
@@ -64,8 +64,8 @@ function Tile div_tile (Tile a, Tile b);
   Integer n = valueOf(TMul#(TILE_SIZE, TILE_SIZE));
   Tile out = 0;
   for (Integer i = 0; i < n; i = i + 1) begin
-    FloatingPoint#(8,7) ax = unpack(a[((i+1)*w)-1 : (i*w)]);
-    FloatingPoint#(8,7) bx = unpack(b[((i+1)*w)-1 : (i*w)]);
+    Scalar ax = unpack(a[((i+1)*w)-1 : (i*w)]);
+    Scalar bx = unpack(b[((i+1)*w)-1 : (i*w)]);
     out[((i+1)*w)-1 : (i*w)] = pack(ax / bx);
   end
   return out;
@@ -76,7 +76,7 @@ function Tile negate_tile (Tile a);
   Integer n = valueOf(TMul#(TILE_SIZE, TILE_SIZE));
   Tile out = 0;
   for (Integer i = 0; i < n; i = i + 1) begin
-    FloatingPoint#(8,7) ax = unpack(a[((i+1)*w)-1 : (i*w)]);
+    Scalar ax = unpack(a[((i+1)*w)-1 : (i*w)]);
     out[((i+1)*w)-1 : (i*w)] = pack(-ax);
   end
   return out;
@@ -89,12 +89,12 @@ function Tile matmul_t_tile(Tile a, Tile b);
   Tile out = 0;
   for (Integer i = 0; i < ts; i = i + 1) begin
     for (Integer j = 0; j < ts; j = j + 1) begin
-      FloatingPoint#(8,7) sum = 0;
+      Scalar sum = 0;
       for (Integer k = 0; k < ts; k = k + 1) begin
         Integer ia = (i*ts + k);
         Integer ib = (j*ts + k); // b^T
-        FloatingPoint#(8,7) av = unpack(a[((ia+1)*w)-1 : (ia*w)]);
-        FloatingPoint#(8,7) bv = unpack(b[((ib+1)*w)-1 : (ib*w)]);
+        Scalar av = unpack(a[((ia+1)*w)-1 : (ia*w)]);
+        Scalar bv = unpack(b[((ib+1)*w)-1 : (ib*w)]);
         sum = sum + (av * bv);
       end
       Integer oi = (i*ts + j);
@@ -162,7 +162,6 @@ typedef struct {
 
 typedef union tagged {
   Tuple3#(Data, StopToken, TileSt)                  Tag_Data;
-  Tuple3#(Data, StopToken, TileSt)                  Tag_Inner;
   ChannelMessageRequestType                         Tag_Request;
   ChannelMessageRequestType                         Tag_Terminate;
   ChannelMessageResponseType                        Tag_Response;
@@ -223,7 +222,7 @@ endfunction
 
 // End of stream is signalled by a standalone Tag_EndToken message that arrives
 // AFTER the last data element (it used to ride as an EndToken field on the last
-// Tag_Data/Tag_Inner beat). Single definition shared by the handshake units so
+// Tag_Data beat). Single definition shared by the handshake units so
 // the three copies of this predicate cannot drift apart again.
 function Bool channel_message_stream_end(ChannelMessage m);
     if (m.body matches tagged Tag_EndToken)

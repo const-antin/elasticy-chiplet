@@ -86,8 +86,8 @@ module mkPMUReleaseOnEndTokenTest(Test);
         end
     endrule
 
-    // Ref tokens emerge on the token output (out[1]); loop them back into the
-    // token input (in[1]) to trigger the read, as the fabric self-loop would.
+    // Match s72 exactly: data enters on physical port 1 and refs emerge on that
+    // same physical port; the fabric loops them back into token input port 0.
     // Everything on the token output is looped back, including the standalone
     // end marker (the read side needs it to produce its own marker on the data
     // output), but only real refs count toward tok_total.
@@ -101,7 +101,7 @@ module mkPMUReleaseOnEndTokenTest(Test);
             tok_total <= tok_total + 1;
             $display("[%0t] ref token %0d looped back: ", $time, tok_total, fshow(tk));
         end
-        fifos_in[1].enq(pack(tk));
+        fifos_in[0].enq(pack(tk));
     endrule
 
     // Consumer: every data tile must match the expected payload and stop level
@@ -120,7 +120,7 @@ module mkPMUReleaseOnEndTokenTest(Test);
                 failed <= True;
             end
         end else begin
-            let {data, st, tst} = cm.body.Tag_Inner;
+            let {data, st, tst} = cm.body.Tag_Data;
             Tile got = data.Tag_Tile;
 
             UInt#(32) i      = recv_total % tiles_per_stream;
@@ -147,14 +147,14 @@ module mkPMUReleaseOnEndTokenTest(Test);
     function Action sendTile(Bool maxRankClose, UInt#(32) base, UInt#(32) i);
         return (action
             let x = tuple3(tagged Tag_Tile expData(base, i), expStFor(maxRankClose, i), 0);
-            fifos_in[0].enq(pack(ChannelMessage { body: tagged Tag_Inner x, id: my_gpid }));
+            fifos_in[1].enq(pack(ChannelMessage { body: tagged Tag_Data x, id: my_gpid }));
         endaction);
     endfunction
 
     // The trailing end-of-stream beat: its own message, after the last tile.
     function Action sendEndToken();
         return (action
-            fifos_in[0].enq(pack(ChannelMessage { body: tagged Tag_EndToken, id: my_gpid }));
+            fifos_in[1].enq(pack(ChannelMessage { body: tagged Tag_EndToken, id: my_gpid }));
         endaction);
     endfunction
 
@@ -163,11 +163,11 @@ module mkPMUReleaseOnEndTokenTest(Test);
             action
                 let x <- memory_unit.set_new_config(tagged Valid tagged Tag_Bufferize BufferizeConfig {
                     rank: maxBound,                // sentinel: release on end token
-                    data_input_idx: 0,
-                    token_input_idx: 1,
+                    data_input_idx: 1,
+                    token_input_idx: 0,
                     token_output_idx: 1,
                     data_output_idx: 0,
-                    storage_limit: 4096,
+                    storage_limit: 5,
                     evict_priority: tagged Invalid,
                     accum_rank: tagged Invalid,
                     repeat_cfg: RepeatConfig { count: 0, rank: 1, promotes: False },
@@ -221,7 +221,7 @@ module mkPMUReleaseOnEndTokenTest(Test);
             // st == maxBound -- this is the arm the old code discarded by overwriting
             // se wholesale with the end-token bit.
             gen_idx <= 0;
-            while (gen_idx < tiles_per_stream)
+            while (gen_idx < tiles_per_stream - 1)
                 seq
                     action
                         sendTile(True, 100, gen_idx);
