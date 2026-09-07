@@ -1,0 +1,1319 @@
+diff --git a/3.hex b/3.hex
+index be45524..f858ac3 100644
+--- a/3.hex
++++ b/3.hex
+@@ -1,64 +1,64 @@
+-000000000000000000000000000000000000000000000000000000000000012c
+-000000000000000000000000000000000000000000000000000000000000010c
+-00000000000000000000000000000000000000000000000000000000000000d8
+-0000000000000000000000000000000000000000000000000000000000000098
+-0000000000000000000000000000000000000000000000000000000000000152
+-000000000000000000000000000000000000000000000000000000000000012c
+-000000000000000000000000000000000000000000000000000000000000010c
+-00000000000000000000000000000000000000000000000000000000000000d8
+-0000000000000000000000000000000000000000000000000000000000000181
+-0000000000000000000000000000000000000000000000000000000000000152
+-000000000000000000000000000000000000000000000000000000000000012c
+-000000000000000000000000000000000000000000000000000000000000010c
+-0000000000000000000000000000000000000000000000000000000000000199
+-0000000000000000000000000000000000000000000000000000000000000181
+-0000000000000000000000000000000000000000000000000000000000000152
+-000000000000000000000000000000000000000000000000000000000000012c
+-0000000000000000000000000000000000000000000000000000000000000152
+-000000000000000000000000000000000000000000000000000000000000012c
+-000000000000000000000000000000000000000000000000000000000000010c
+-00000000000000000000000000000000000000000000000000000000000000d8
+-0000000000000000000000000000000000000000000000000000000000000181
+-0000000000000000000000000000000000000000000000000000000000000152
+-000000000000000000000000000000000000000000000000000000000000012c
+-000000000000000000000000000000000000000000000000000000000000010c
+-0000000000000000000000000000000000000000000000000000000000000199
+-0000000000000000000000000000000000000000000000000000000000000181
+-0000000000000000000000000000000000000000000000000000000000000152
+-000000000000000000000000000000000000000000000000000000000000012c
+-00000000000000000000000000000000000000000000000000000000000001b1
+-0000000000000000000000000000000000000000000000000000000000000199
+-0000000000000000000000000000000000000000000000000000000000000181
+-0000000000000000000000000000000000000000000000000000000000000152
+-00000000000000000000000000000000000000000000000000000000000001b1
+-0000000000000000000000000000000000000000000000000000000000000199
+-0000000000000000000000000000000000000000000000000000000000000181
+-0000000000000000000000000000000000000000000000000000000000000152
+-00000000000000000000000000000000000000000000000000000000000001d2
+-00000000000000000000000000000000000000000000000000000000000001b1
+-0000000000000000000000000000000000000000000000000000000000000199
+-0000000000000000000000000000000000000000000000000000000000000181
+-0000000000000000000000000000000000000000000000000000000000000201
+-00000000000000000000000000000000000000000000000000000000000001d2
+-00000000000000000000000000000000000000000000000000000000000001b1
+-0000000000000000000000000000000000000000000000000000000000000199
+-0000000000000000000000000000000000000000000000000000000000000219
+-0000000000000000000000000000000000000000000000000000000000000201
+-00000000000000000000000000000000000000000000000000000000000001d2
+-00000000000000000000000000000000000000000000000000000000000001b1
+-00000000000000000000000000000000000000000000000000000000000001d2
+-00000000000000000000000000000000000000000000000000000000000001b1
+-0000000000000000000000000000000000000000000000000000000000000199
+-0000000000000000000000000000000000000000000000000000000000000181
+-0000000000000000000000000000000000000000000000000000000000000201
+-00000000000000000000000000000000000000000000000000000000000001d2
+-00000000000000000000000000000000000000000000000000000000000001b1
+-0000000000000000000000000000000000000000000000000000000000000199
+-0000000000000000000000000000000000000000000000000000000000000219
+-0000000000000000000000000000000000000000000000000000000000000201
+-00000000000000000000000000000000000000000000000000000000000001d2
+-00000000000000000000000000000000000000000000000000000000000001b1
+-0000000000000000000000000000000000000000000000000000000000000231
+-0000000000000000000000000000000000000000000000000000000000000219
+-0000000000000000000000000000000000000000000000000000000000000201
+-00000000000000000000000000000000000000000000000000000000000001d2
++0000000000000000000000000000012c
++0000000000000000000000000000010c
++000000000000000000000000000000d8
++00000000000000000000000000000098
++00000000000000000000000000000152
++0000000000000000000000000000012c
++0000000000000000000000000000010c
++000000000000000000000000000000d8
++00000000000000000000000000000181
++00000000000000000000000000000152
++0000000000000000000000000000012c
++0000000000000000000000000000010c
++00000000000000000000000000000199
++00000000000000000000000000000181
++00000000000000000000000000000152
++0000000000000000000000000000012c
++00000000000000000000000000000152
++0000000000000000000000000000012c
++0000000000000000000000000000010c
++000000000000000000000000000000d8
++00000000000000000000000000000181
++00000000000000000000000000000152
++0000000000000000000000000000012c
++0000000000000000000000000000010c
++00000000000000000000000000000199
++00000000000000000000000000000181
++00000000000000000000000000000152
++0000000000000000000000000000012c
++000000000000000000000000000001b1
++00000000000000000000000000000199
++00000000000000000000000000000181
++00000000000000000000000000000152
++000000000000000000000000000001b1
++00000000000000000000000000000199
++00000000000000000000000000000181
++00000000000000000000000000000152
++000000000000000000000000000001d2
++000000000000000000000000000001b1
++00000000000000000000000000000199
++00000000000000000000000000000181
++00000000000000000000000000000201
++000000000000000000000000000001d2
++000000000000000000000000000001b1
++00000000000000000000000000000199
++00000000000000000000000000000219
++00000000000000000000000000000201
++000000000000000000000000000001d2
++000000000000000000000000000001b1
++000000000000000000000000000001d2
++000000000000000000000000000001b1
++00000000000000000000000000000199
++00000000000000000000000000000181
++00000000000000000000000000000201
++000000000000000000000000000001d2
++000000000000000000000000000001b1
++00000000000000000000000000000199
++00000000000000000000000000000219
++00000000000000000000000000000201
++000000000000000000000000000001d2
++000000000000000000000000000001b1
++00000000000000000000000000000231
++00000000000000000000000000000219
++00000000000000000000000000000201
++000000000000000000000000000001d2
+\ No newline at end of file
+diff --git a/90.hex b/90.hex
+index 5ead264..fe5f35b 100644
+--- a/90.hex
++++ b/90.hex
+@@ -1,32 +1,6 @@
+-00000000
+-00000001
+-00000002
+-00000003
+-00000004
+-00000005
+-00000006
+-00000007
+-00000008
+-00000009
+-0000000a
+-0000000b
+-0000000c
+-0000000d
+-0000000e
+-0000000f
+-00000010
+-00000011
+-00000012
+-00000013
+-00000014
+-00000015
+-00000016
+-00000017
+-00000018
+-00000019
+-0000001a
+-0000001b
+-0000001c
+-0000001d
+-0000001e
+-0000001f
++0000000000000000000000000000000000000000000000000000000000000001
++0000000000000000000000000000000000000000000000000000000000000002
++0000000000000000000000000000000000000000000000000000000000000003
++0000000000000000000000000000000000000000000000000000000000000004
++0000000000000000000000000000000000000000000000000000000000000005
++0000000000000000000000000000000000000000000000000000000000000006
+diff --git a/91.hex b/91.hex
+index 5af6458..8a84381 100644
+--- a/91.hex
++++ b/91.hex
+@@ -1,32 +1 @@
+-00000030
+-00000038
+-00000070
+-00000010
+-00000010
+-00000030
+-000000a8
+-00000038
+-00000020
+-00000020
+-00000038
+-00000038
+-000000a8
+-00000118
+-00000038
+-00000038
+-00000010
+-00000030
+-00000020
+-000000b0
+-00000020
+-00000018
+-00000038
+-00000200
+-00000148
+-00000020
+-00000010
+-00000038
+-00000140
+-00000010
+-00000200
+-00000018
++0000000000000000000000000000000000000000000000000000000000001234
+diff --git a/92.hex b/92.hex
+index 2f21beb..8a4cfb0 100644
+--- a/92.hex
++++ b/92.hex
+@@ -1,32 +1 @@
+-00000018
+-00000010
+-0000001c
+-0000000c
+-0000000c
+-00000014
+-00000004
+-00000010
+-00000008
+-00000004
+-00000008
+-00000008
+-0000000c
+-00000014
+-00000014
+-0000001c
+-00000000
+-00000004
+-00000018
+-00000004
+-00000014
+-00000014
+-00000010
+-00000014
+-00000000
+-0000000c
+-00000018
+-00000014
+-00000010
+-0000000c
+-00000004
+-00000014
++000000000000000000000000000000000000000000000000000000000000beef
+diff --git a/res/validate_program.py b/res/validate_program.py
+index 25ab391..94e413b 100644
+--- a/res/validate_program.py
++++ b/res/validate_program.py
+@@ -150,6 +150,9 @@ _PARALLEL_FIELD_RE = {
+     "mode": re.compile(r"mode:\s*(\w+)"),
+ }
+ _STORAGE_LIMIT_RE = re.compile(r"storage_limit:\s*(\d+)")
++
++# Mirrors Parameters.bsv's MAX_PARALLEL_HEADS typedef.
++MAX_PARALLEL_HEADS = 32
+ _ACCUM_RANK_RE = re.compile(r"accum_rank:\s*tagged\s+Valid\s+(\d+)")
+ _BUFFERIZE_RANK_RE = re.compile(r"BufferizeConfig\s*\{[^}]*rank:\s*(\d+)")
+ _REPEAT_CFG_RE = re.compile(
+diff --git a/src/Parameters.bsv b/src/Parameters.bsv
+index 2e8d64e..25de9fe 100644
+--- a/src/Parameters.bsv
++++ b/src/Parameters.bsv
+@@ -1,7 +1,7 @@
+-#define TILE_SIZE_C   4
++#define TILE_SIZE_C   16
+ #define SETS_C        128
+ #define FRPS_C        8
+-#define SCALAR_C      16
++#define SCALAR_C      4
+ #define STOP_TOKEN_C  4
+ #define OFFCHIP_FRPS_C  8
+ #define OFFCHIP_SETS_C  512
+diff --git a/src/SCU/Groups/Reconfigurable_PMU_3META_COMPUTE.bsv b/src/SCU/Groups/Reconfigurable_PMU_3META_COMPUTE.bsv
+index ffc3038..875024b 100644
+--- a/src/SCU/Groups/Reconfigurable_PMU_3META_COMPUTE.bsv
++++ b/src/SCU/Groups/Reconfigurable_PMU_3META_COMPUTE.bsv
+@@ -367,16 +367,7 @@ module mkReconfigurablePMU_3META_COMPUTE#(
+             for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
+                 if (input_fifos[i].notEmpty &&& internal_fifos[0][i].notFull) begin
+                     let raw_msg = input_fifos[i].first;
+-                    let cm = as_channel_message(raw_msg);
+-                    ChannelMessageBits enq_msg = raw_msg;
+-                    // A standalone Tag_EndToken needs no rewrite: it carries no payload
+-                    // and is not in the Tag_Data domain, so enq_msg = raw_msg already
+-                    // forwards it into the internal pipeline unchanged.
+-                    if (cm.body matches tagged Tag_Data .d &&& isValid(id) &&& cm.id.sid == id.Valid.sid) begin
+-                        enq_msg = pack(ChannelMessage { body: tagged Tag_Inner tuple3(tpl_1(d), tpl_2(d), tpl_3(d)), id: cm.id });
+-                    end
+-
+-                    internal_fifos[0][i].enq(enq_msg);
++                    internal_fifos[0][i].enq(raw_msg);
+                     input_fifos[i].deq;
+                 end
+             end
+@@ -388,7 +379,7 @@ module mkReconfigurablePMU_3META_COMPUTE#(
+         for (Int#(32) i = 0; i < fromInteger(valueOf(NUM_PORTS)); i = i + 1) begin
+             if (output_fifo[i].notEmpty &&& targets[i] matches tagged Valid .tgt) begin
+                 ChannelMessage out_cm = unpack(output_fifo[i].first);
+-                if (out_cm.body matches tagged Tag_Inner .data &&& out_cm.id.sid == id.Valid.sid) begin 
++                if (out_cm.body matches tagged Tag_Data .data &&& out_cm.id.sid == id.Valid.sid) begin
+                     let element = pack(ChannelMessage { body: tagged Tag_Data tuple3(tpl_1(data), tpl_2(data), tpl_3(data)), id: tgt.gpid });
+                     output_handshakes[i].rcv.datain(element);
+                 end else if (out_cm.body matches tagged Tag_EndToken &&& out_cm.id.sid == id.Valid.sid) begin
+@@ -396,8 +387,6 @@ module mkReconfigurablePMU_3META_COMPUTE#(
+                     // otherwise it can never leave the tile.
+                     let element = pack(ChannelMessage { body: tagged Tag_EndToken, id: tgt.gpid });
+                     output_handshakes[i].rcv.datain(element);
+-                end else if (out_cm.body matches tagged Tag_EndToken) begin
+-                    output_handshakes[i].rcv.datain(pack(ChannelMessage { body: tagged Tag_EndToken, id: tgt.gpid }));
+                 end
+             end
+         end
+@@ -429,16 +418,6 @@ module mkReconfigurablePMU_3META_COMPUTE#(
+                     tagged Tag_EndToken:
+                         if (out_cm.id.sid != id.Valid.sid)
+                             output_fifo[i].deq;
+-                    // attach_out always processes Tag_EndToken (no sid gate,
+-                    // unlike Tag_Data) -- it is never "stale/unprocessable",
+-                    // so don't drain it here. Draining it before the real
+-                    // output_handshakes[i].rcv.accept() fires would pop it
+-                    // out of output_fifo after only a single datain() call,
+-                    // and since output_handshakes[i].rcv's input_wire is a
+-                    // DWire that must be held/re-presented every cycle until
+-                    // genuinely accepted, the end token would never be
+-                    // re-offered and could be silently lost.
+-                    tagged Tag_EndToken: noAction;
+                     default: output_fifo[i].deq;
+                 endcase
+             end
+diff --git a/src/SCU/Operators/ColWiseAppend.bsv b/src/SCU/Operators/ColWiseAppend.bsv
+index fdf8aa9..03f3edc 100644
+--- a/src/SCU/Operators/ColWiseAppend.bsv
++++ b/src/SCU/Operators/ColWiseAppend.bsv
+@@ -5,39 +5,36 @@ import CommitIfc::*;
+ import Configs::*;
+ import FShow::*;
+ 
+-// Debug flag(s) for this file, declared locally so flipping one rebuilds
+-// only this module and its importers. See CHECKLIST [T12].
+ `define DEBUG_COLWISEAPPEND 0
+ `define DEBUG_COLWISEAPPEND_DISPLAY(args) (`DEBUG_COLWISEAPPEND != 0 ? $display args : noAction)
+ 
+-// ColWiseAppend: ports dfsim hwsim-df/operators/col_wise_append.rs's
+-// consumption/timing FSM -- structurally identical to RowWiseAppend's
+-// (the Rust references for both operators are the same code). Tile/
+-// vector/index content is not modeled -- every message is treated as an
+-// opaque tag_tile (Data's Tag_Tile arm), discriminated only by its stop
+-// token (st) and end token (et).
+-//
+-// Every step: stall until tensor, vector and index all have a message
+-// present. tensor is always forwarded and dequeued unchanged. If all
+-// three are simultaneously at end-of-stream, emit one end token and
+-// stop -- all three inputs' end tokens are dequeued together, unlike
+-// the Rust reference's asymmetric early `return` (which only dequeues
+-// tensor's). Exactly one or two (but not all three) inputs at
+-// end-of-stream is a desync error (`$fatal`, mirroring the Rust
+-// `panic!`).
+-//
+-// Otherwise tensor's tile is forwarded as-is. When its stop token
+-// reaches the Rust reference's hardcoded threshold of 2 (not the
+-// config's `num_cols`, which the Rust reference never reads), the FSM
+-// drains vector -- without producing any further output -- until an
+-// element with st >= 2 arrives, then consumes exactly one index element
+-// before resuming normal forwarding. The Rust reference performs this
+-// drain within a single simulated step (one `self.time.incr_cycles(1)`
+-// covers the whole thing); here each dequeue costs one real clock
+-// cycle, since a CommitIfc port can only accept one element per cycle.
++// Transpose row zero of the physical vector tile into one scalar column of
++// the physical tensor tile. Tiles are packed in row-major scalar order.
++function Tile replaceTileColumn(Tile tensor, Tile vector, UInt#(32) column_idx);
++    Integer scalar_bits = valueOf(SizeOf#(Scalar));
++    Integer tile_size = valueOf(TILE_SIZE);
++    Tile result = tensor;
++    for (Integer row = 0; row < tile_size; row = row + 1) begin
++        for (Integer col = 0; col < tile_size; col = col + 1) begin
++            if (column_idx == fromInteger(col)) begin
++                Integer dst = row * tile_size + col;
++                Integer src = row;
++                Bit#(SizeOf#(Scalar)) scalar =
++                    vector[((src + 1) * scalar_bits) - 1 : src * scalar_bits];
++                result[((dst + 1) * scalar_bits) - 1 : dst * scalar_bits] = scalar;
++            end
++        end
++    end
++    return result;
++endfunction
++
++// Append a logical row-form vector as one column of each logical matrix. For
++// every physical tensor tile-grid row, skip complete column tiles until the
++// selected one, patch its packed scalar column, and forward the row tail. The
++// index remains at the input head until the logical matrix boundary, matching
++// the reference model's peek-then-dequeue convention.
+ interface ColWiseAppend_IFC;
+     method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
+-
+     interface RecvCommit#(ChannelMessageBits) recv_tensor;
+     interface RecvCommit#(ChannelMessageBits) recv_vector;
+     interface RecvCommit#(ChannelMessageBits) recv_index;
+@@ -46,86 +43,115 @@ interface ColWiseAppend_IFC;
+ endinterface
+ 
+ typedef enum {
+-    CWA_MAIN,
+-    CWA_DRAIN_VECTOR,
+-    CWA_DRAIN_INDEX
++    CWA_WAIT_INDEX,
++    CWA_SEEK_COLUMN,
++    CWA_PATCH_COLUMN,
++    CWA_DRAIN_ROW
+ } ColWiseAppendState deriving (Bits, Eq, FShow);
+ 
+ (* synthesize *)
+-module mkColWiseAppend#(
+-    Bit#(4) stage_position
+-    ) (ColWiseAppend_IFC);
+-
++module mkColWiseAppend#(Bit#(4) stage_position) (ColWiseAppend_IFC);
+     Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
+     PulseWire reconfiguring <- mkPulseWireOR;
+ 
+     Reg#(ColWiseAppendState) state <- mkRegU;
++    Reg#(UInt#(32)) column_index <- mkRegU;
++    Reg#(UInt#(32)) remaining_column <- mkRegU;
+ 
+     Wire#(ChannelMessage) tensor_message <- mkWire;
+     Wire#(ChannelMessage) vector_message <- mkWire;
+     Wire#(ChannelMessage) index_message <- mkWire;
+     Wire#(Maybe#(ChannelMessage)) output_message <- mkDWire(tagged Invalid);
+-    Wire#(Bool) pending_boundary <- mkDWire(False);
+ 
+-    PulseWire tensor_dequeued <- mkPulseWire;
+-    Wire#(Bool) consume_vector <- mkDWire(False);
+-    Wire#(Bool) consume_index <- mkDWire(False);
++    PulseWire consume_tensor <- mkPulseWire;
++    PulseWire consume_vector <- mkPulseWire;
++    PulseWire consume_index <- mkPulseWire;
+     Wire#(Bool) end_token_acked <- mkDWire(False);
+ 
++    Wire#(ColWiseAppendState) next_state <- mkDWire(state);
++    Wire#(UInt#(32)) next_remaining_column <- mkDWire(remaining_column);
++    Wire#(Bool) patch_consumes_vector <- mkDWire(False);
++    Wire#(Bool) matrix_consumes_index <- mkDWire(False);
++
+     Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, False);
+ 
+-    // Ordinary step: tensor is always dequeued (gated on downstream ack,
+-    // below) and forwarded; vector and index are only peeked here --
+-    // mirrors `peek_next` in the Rust `run` loop. Their real dequeue, if
+-    // any, happens in the drain states below.
+-    rule compute_main if (configured == CONFIGURED &&& !reconfiguring &&& state == CWA_MAIN &&&
+-                          tensor_message.body matches tagged Tag_Data .t_tuple &&&
+-                          tpl_1(t_tuple) matches tagged Tag_Tile .* &&&
+-                          vector_message.body matches tagged Tag_Data .v_tuple &&&
+-                          tpl_1(v_tuple) matches tagged Tag_Tile .* &&&
+-                          index_message.body matches tagged Tag_Data .i_tuple &&&
+-                          tpl_1(i_tuple) matches tagged Tag_Tile .*);
+-        let t_data = tpl_1(t_tuple); let t_st = tpl_2(t_tuple); let t_tst = tpl_3(t_tuple);
+-        let v_data = tpl_1(v_tuple); let v_st = tpl_2(v_tuple); let v_tst = tpl_3(v_tuple);
+-        let i_data = tpl_1(i_tuple); let i_st = tpl_2(i_tuple); let i_tst = tpl_3(i_tuple);
+-
+-        // Note: end tokens now arrive as separate Tag_EndToken messages, not embedded
+-        begin
+-            // Always forward tensor's own tuple unchanged -- vector and
+-            // index never contribute to the output value, matching the
+-            // Rust reference's `Message::Tile(tt) => Message::Tile(tt)`.
+-            output_message <= tagged Valid ChannelMessage {
+-                body: tagged Tag_Data t_tuple,
+-                id: tensor_message.id
+-            };
+-            pending_boundary <= (t_st >= 2);
+-        end
++    // Latch but do not dequeue the index. Its producer continues presenting
++    // the same head element until the matrix's st >= 2 tile is acknowledged.
++    rule latch_index if (configured == CONFIGURED &&& !reconfiguring &&&
++                         state == CWA_WAIT_INDEX &&&
++                         index_message.body matches tagged Tag_Data .i_tuple &&&
++                         tpl_1(i_tuple) matches tagged Tag_Tile .i_tile);
++        let idx = unpack(truncate(i_tile));
++        column_index <= idx;
++        remaining_column <= idx;
++        state <= CWA_SEEK_COLUMN;
+     endrule
+ 
+-    // Boundary reached: drain vector one element per cycle (no output
+-    // produced) until an element with st >= 2 arrives.
+-    rule compute_drain_vector if (configured == CONFIGURED &&& !reconfiguring &&& state == CWA_DRAIN_VECTOR &&&
+-                                  vector_message.body matches tagged Tag_Data .v_tuple &&&
+-                                  tpl_1(v_tuple) matches tagged Tag_Tile .*);
+-        let v_data = tpl_1(v_tuple); let v_st = tpl_2(v_tuple); let v_tst = tpl_3(v_tuple);
+-        consume_vector <= True;
+-        state <= (v_st >= 2) ? CWA_DRAIN_INDEX : CWA_DRAIN_VECTOR;
++    rule select_target_column if (configured == CONFIGURED &&& !reconfiguring &&&
++                                  state == CWA_SEEK_COLUMN &&&
++                                  remaining_column < fromInteger(valueOf(TILE_SIZE)));
++        state <= CWA_PATCH_COLUMN;
++    endrule
++
++    rule forward_before_target if (configured == CONFIGURED &&& !reconfiguring &&&
++                                   state == CWA_SEEK_COLUMN &&&
++                                   remaining_column >= fromInteger(valueOf(TILE_SIZE)) &&&
++                                   tensor_message.body matches tagged Tag_Data .t_tuple &&&
++                                   tpl_1(t_tuple) matches tagged Tag_Tile .*);
++        output_message <= tagged Valid ChannelMessage {
++            body: tagged Tag_Data t_tuple,
++            id: tensor_message.id
++        };
++        next_remaining_column <= remaining_column - fromInteger(valueOf(TILE_SIZE));
+     endrule
+ 
+-    // Boundary drain complete: consume exactly one index element
+-    // (content irrelevant), then resume normal forwarding.
+-    rule compute_drain_index if (configured == CONFIGURED &&& !reconfiguring &&& state == CWA_DRAIN_INDEX &&&
+-                                 index_message.body matches tagged Tag_Data .i_tuple &&&
+-                                 tpl_1(i_tuple) matches tagged Tag_Tile .*);
+-        consume_index <= True;
+-        state <= CWA_MAIN;
++    rule patch_target_column if (configured == CONFIGURED &&& !reconfiguring &&&
++                                 state == CWA_PATCH_COLUMN &&&
++                                 tensor_message.body matches tagged Tag_Data .t_tuple &&&
++                                 tpl_1(t_tuple) matches tagged Tag_Tile .t_tile &&&
++                                 vector_message.body matches tagged Tag_Data .v_tuple &&&
++                                 tpl_1(v_tuple) matches tagged Tag_Tile .v_tile);
++        let st = tpl_2(t_tuple);
++        let patched = replaceTileColumn(t_tile, v_tile, remaining_column);
++        output_message <= tagged Valid ChannelMessage {
++            body: tagged Tag_Data tuple3(tagged Tag_Tile patched, st, tpl_3(t_tuple)),
++            id: tensor_message.id
++        };
++        patch_consumes_vector <= True;
++        if (st >= 2) begin
++            next_state <= CWA_WAIT_INDEX;
++            matrix_consumes_index <= True;
++        end else if (st >= 1) begin
++            next_state <= CWA_SEEK_COLUMN;
++            next_remaining_column <= column_index;
++        end else begin
++            next_state <= CWA_DRAIN_ROW;
++        end
+     endrule
+ 
++    rule forward_row_tail if (configured == CONFIGURED &&& !reconfiguring &&&
++                              state == CWA_DRAIN_ROW &&&
++                              tensor_message.body matches tagged Tag_Data .t_tuple &&&
++                              tpl_1(t_tuple) matches tagged Tag_Tile .*);
++        let st = tpl_2(t_tuple);
++        output_message <= tagged Valid ChannelMessage {
++            body: tagged Tag_Data t_tuple,
++            id: tensor_message.id
++        };
++        if (st >= 2) begin
++            next_state <= CWA_WAIT_INDEX;
++            matrix_consumes_index <= True;
++        end else if (st >= 1) begin
++            next_state <= CWA_SEEK_COLUMN;
++            next_remaining_column <= column_index;
++        end
++    endrule
+ 
+-    rule handle_tensor_end_token if (configured == CONFIGURED &&& !reconfiguring 
+-        &&& tensor_message.body matches tagged Tag_EndToken &&& vector_message.body matches tagged Tag_EndToken 
+-        &&& index_message.body matches tagged Tag_EndToken
+-    );
++    rule handle_end_token if (configured == CONFIGURED &&& !reconfiguring &&&
++                              state == CWA_WAIT_INDEX &&&
++                              tensor_message.body matches tagged Tag_EndToken &&&
++                              vector_message.body matches tagged Tag_EndToken &&&
++                              index_message.body matches tagged Tag_EndToken);
+         output_message <= tagged Valid ChannelMessage {
+             body: tagged Tag_EndToken,
+             id: tensor_message.id
+@@ -137,7 +163,7 @@ module mkColWiseAppend#(
+             tensor_message <= unpack(msg_bits);
+         endmethod
+         method Bool accept();
+-            return tensor_dequeued || end_token_acked;
++            return consume_tensor || end_token_acked;
+         endmethod
+     endinterface
+ 
+@@ -161,20 +187,15 @@ module mkColWiseAppend#(
+ 
+     interface SendCommit send;
+         method Action ack();
+-            // On (End,End,End) all three inputs' end tokens are dequeued
+-            // together via `end_token_acked`, diverging from dfsim
+-            // col_wise_append.rs (which only `dequeue`s tensor and
+-            // `peek_next`s vector/index). Otherwise, tensor_dequeued fires
+-            // once per ordinary forwarded tile (state == CWA_MAIN).
+-            Bool is_end = maybe_channel_inner_stream_end(output_message);
+-            Bool is_main_advance = (state == CWA_MAIN);
+-            if (is_end) begin
++            if (maybe_channel_inner_stream_end(output_message)) begin
+                 rg_outputs_end_token_acked[1] <= True;
+                 end_token_acked <= True;
+-            end
+-            if (is_main_advance) begin
+-                state <= (pending_boundary ? CWA_DRAIN_VECTOR : CWA_MAIN);
+-                tensor_dequeued.send();
++            end else begin
++                consume_tensor.send();
++                if (patch_consumes_vector) consume_vector.send();
++                if (matrix_consumes_index) consume_index.send();
++                state <= next_state;
++                remaining_column <= next_remaining_column;
+             end
+         endmethod
+         method Maybe#(ChannelMessageBits) dataout();
+@@ -184,8 +205,10 @@ module mkColWiseAppend#(
+ 
+     method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
+         reconfiguring.send();
+-        if (new_config matches tagged Valid .v &&& v matches tagged Tag_ColWiseAppend .*) begin
+-            state <= CWA_MAIN;
++        if (new_config matches tagged Valid .v &&& v matches tagged Tag_ColWiseAppend .x) begin
++            column_index <= 0;
++            remaining_column <= 0;
++            state <= CWA_WAIT_INDEX;
+             configured <= CONFIGURED;
+             rg_outputs_end_token_acked[0] <= False;
+         end else begin
+diff --git a/src/SCU/Operators/RowWiseAppend.bsv b/src/SCU/Operators/RowWiseAppend.bsv
+index 66b4e26..46cfa4d 100644
+--- a/src/SCU/Operators/RowWiseAppend.bsv
++++ b/src/SCU/Operators/RowWiseAppend.bsv
+@@ -5,37 +5,36 @@ import CommitIfc::*;
+ import Configs::*;
+ import FShow::*;
+ 
+-// Debug flag(s) for this file, declared locally so flipping one rebuilds
+-// only this module and its importers. See CHECKLIST [T12].
+ `define DEBUG_ROWWISEAPPEND 0
+ `define DEBUG_ROWWISEAPPEND_DISPLAY(args) (`DEBUG_ROWWISEAPPEND != 0 ? $display args : noAction)
+ 
+-// RowWiseAppend: ports dfsim hwsim-df/operators/row_wise_append.rs's
+-// consumption/timing FSM. Tile/vector/index content is not modeled --
+-// every message is treated as an opaque tag_tile (Data's Tag_Tile arm),
+-// discriminated only by its stop token (st) and end token (et).
+-//
+-// Every step: stall until tensor, vector and index all have a message
+-// present. tensor is always forwarded and dequeued unchanged. If all
+-// three are simultaneously at end-of-stream, emit one end token and
+-// stop -- all three inputs' end tokens are dequeued together, unlike
+-// the Rust reference's asymmetric early `return` (which only dequeues
+-// tensor's). Exactly one or two (but not all three) inputs at
+-// end-of-stream is a desync error (`$fatal`, mirroring the Rust
+-// `panic!`).
+-//
+-// Otherwise tensor's tile is forwarded as-is. When its stop token
+-// reaches the Rust reference's hardcoded threshold of 2 (not the
+-// config's `row_rank`, which the Rust reference never reads), the FSM
+-// drains vector -- without producing any further output -- until an
+-// element with st >= 2 arrives, then consumes exactly one index element
+-// before resuming normal forwarding. The Rust reference performs this
+-// drain within a single simulated step (one `self.time.incr_cycles(1)`
+-// covers the whole thing); here each dequeue costs one real clock
+-// cycle, since a CommitIfc port can only accept one element per cycle.
++// Replace one scalar row of a physical tensor tile with row zero of the
++// physical vector tile. Tiles are packed in row-major scalar order.
++function Tile replaceTileRow(Tile tensor, Tile vector, UInt#(32) row_idx);
++    Integer scalar_bits = valueOf(SizeOf#(Scalar));
++    Integer tile_size = valueOf(TILE_SIZE);
++    Tile result = tensor;
++    for (Integer row = 0; row < tile_size; row = row + 1) begin
++        for (Integer col = 0; col < tile_size; col = col + 1) begin
++            if (row_idx == fromInteger(row)) begin
++                Integer dst = row * tile_size + col;
++                Integer src = col;
++                Bit#(SizeOf#(Scalar)) scalar =
++                    vector[((src + 1) * scalar_bits) - 1 : src * scalar_bits];
++                result[((dst + 1) * scalar_bits) - 1 : dst * scalar_bits] = scalar;
++            end
++        end
++    end
++    return result;
++endfunction
++
++// Append a logical vector as one row of each logical matrix. The index is a
++// scalar in the low bits of index's Tag_Tile. Rows before the physical tile
++// row containing the index pass through unchanged; the selected packed row is
++// replaced across that whole tile-grid row; the matrix tail then passes
++// through unchanged. One index is consumed at the start of each matrix.
+ interface RowWiseAppend_IFC;
+     method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
+-
+     interface RecvCommit#(ChannelMessageBits) recv_tensor;
+     interface RecvCommit#(ChannelMessageBits) recv_vector;
+     interface RecvCommit#(ChannelMessageBits) recv_index;
+@@ -44,87 +43,105 @@ interface RowWiseAppend_IFC;
+ endinterface
+ 
+ typedef enum {
+-    RWA_MAIN,
+-    RWA_DRAIN_VECTOR,
+-    RWA_DRAIN_INDEX
++    RWA_WAIT_INDEX,
++    RWA_SEEK_ROW,
++    RWA_PATCH_ROW,
++    RWA_DRAIN_MATRIX
+ } RowWiseAppendState deriving (Bits, Eq, FShow);
+ 
+ (* synthesize *)
+-module mkRowWiseAppend#(
+-    Bit#(4) stage_position
+-    ) (RowWiseAppend_IFC);
+-
++module mkRowWiseAppend#(Bit#(4) stage_position) (RowWiseAppend_IFC);
+     Reg#(ConfiguredState) configured <- mkReg(NOT_SELECTED);
+     PulseWire reconfiguring <- mkPulseWireOR;
+ 
+     Reg#(RowWiseAppendState) state <- mkRegU;
++    Reg#(StopToken) row_rank <- mkRegU;
++    Reg#(UInt#(32)) remaining_row <- mkRegU;
+ 
+     Wire#(ChannelMessage) tensor_message <- mkWire;
+     Wire#(ChannelMessage) vector_message <- mkWire;
+     Wire#(ChannelMessage) index_message <- mkWire;
+     Wire#(Maybe#(ChannelMessage)) output_message <- mkDWire(tagged Invalid);
+-    Wire#(Bool) pending_boundary <- mkDWire(False);
+ 
+-    PulseWire tensor_dequeued <- mkPulseWire;
+-    Wire#(Bool) consume_vector <- mkDWire(False);
+-    Wire#(Bool) consume_index <- mkDWire(False);
++    PulseWire consume_tensor <- mkPulseWire;
++    PulseWire consume_vector <- mkPulseWire;
++    PulseWire consume_index <- mkPulseWire;
+     Wire#(Bool) end_token_acked <- mkDWire(False);
+ 
+-    Reg#(Vector#(3, Bool)) rg_input_end_token_recv <- mkReg(replicate(False));
++    Wire#(RowWiseAppendState) next_state <- mkDWire(state);
++    Wire#(UInt#(32)) next_remaining_row <- mkDWire(remaining_row);
++    Wire#(Bool) patch_consumes_vector <- mkDWire(False);
++
+     Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, False);
+ 
+-    // Ordinary step: tensor is always dequeued (gated on downstream ack,
+-    // below) and forwarded; vector and index are only peeked here --
+-    // mirrors `peek_next` in the Rust `run` loop. Their real dequeue, if
+-    // any, happens in the drain states below.
+-    rule compute_main if (configured == CONFIGURED &&& !reconfiguring &&& state == RWA_MAIN &&&
+-                          tensor_message.body matches tagged Tag_Data .t_tuple &&&
+-                          tpl_1(t_tuple) matches tagged Tag_Tile .* &&&
+-                          vector_message.body matches tagged Tag_Data .v_tuple &&&
+-                          tpl_1(v_tuple) matches tagged Tag_Tile .* &&&
+-                          index_message.body matches tagged Tag_Data .i_tuple &&&
+-                          tpl_1(i_tuple) matches tagged Tag_Tile .*);
+-        let t_data = tpl_1(t_tuple); let t_st = tpl_2(t_tuple); let t_tst = tpl_3(t_tuple);
+-        let v_data = tpl_1(v_tuple); let v_st = tpl_2(v_tuple); let v_tst = tpl_3(v_tuple);
+-        let i_data = tpl_1(i_tuple); let i_st = tpl_2(i_tuple); let i_tst = tpl_3(i_tuple);
+-
+-        // Note: end tokens now arrive as separate Tag_EndToken messages, not embedded
+-        begin
+-            // Always forward tensor's own tuple unchanged -- vector and
+-            // index never contribute to the output value, matching the
+-            // Rust reference's `Message::Tile(tt) => Message::Tile(tt)`.
+-            output_message <= tagged Valid ChannelMessage {
+-                body: tagged Tag_Data t_tuple,
+-                id: tensor_message.id
+-            };
+-            pending_boundary <= (t_st >= 2);
+-        end
++    // The row index is consumed before this matrix's first tensor tile.
++    rule load_index if (configured == CONFIGURED &&& !reconfiguring &&&
++                        state == RWA_WAIT_INDEX &&&
++                        index_message.body matches tagged Tag_Data .i_tuple &&&
++                        tpl_1(i_tuple) matches tagged Tag_Tile .i_tile);
++        remaining_row <= unpack(truncate(i_tile));
++        consume_index.send();
++        state <= RWA_SEEK_ROW;
++    endrule
++
++    // Turn the absolute row into a physical-tile-local row. Each tensor row
++    // boundary skips TILE_SIZE logical rows.
++    rule select_target_row if (configured == CONFIGURED &&& !reconfiguring &&&
++                               state == RWA_SEEK_ROW &&&
++                               remaining_row < fromInteger(valueOf(TILE_SIZE)));
++        state <= RWA_PATCH_ROW;
++    endrule
++
++    rule forward_before_target if (configured == CONFIGURED &&& !reconfiguring &&&
++                                   state == RWA_SEEK_ROW &&&
++                                   remaining_row >= fromInteger(valueOf(TILE_SIZE)) &&&
++                                   tensor_message.body matches tagged Tag_Data .t_tuple &&&
++                                   tpl_1(t_tuple) matches tagged Tag_Tile .*);
++        let st = tpl_2(t_tuple);
++        output_message <= tagged Valid ChannelMessage {
++            body: tagged Tag_Data t_tuple,
++            id: tensor_message.id
++        };
++        if (st >= row_rank)
++            next_remaining_row <= remaining_row - fromInteger(valueOf(TILE_SIZE));
+     endrule
+ 
+-    // Boundary reached: drain vector one element per cycle (no output
+-    // produced) until an element with st >= 2 arrives.
+-    rule compute_drain_vector if (configured == CONFIGURED &&& !reconfiguring &&& state == RWA_DRAIN_VECTOR &&&
+-                                  vector_message.body matches tagged Tag_Data .v_tuple &&&
+-                                  tpl_1(v_tuple) matches tagged Tag_Tile .*);
+-        let v_data = tpl_1(v_tuple); let v_st = tpl_2(v_tuple); let v_tst = tpl_3(v_tuple);
+-        consume_vector <= True;
+-        state <= (v_st >= 2) ? RWA_DRAIN_INDEX : RWA_DRAIN_VECTOR;
++    rule patch_target_row if (configured == CONFIGURED &&& !reconfiguring &&&
++                              state == RWA_PATCH_ROW &&&
++                              tensor_message.body matches tagged Tag_Data .t_tuple &&&
++                              tpl_1(t_tuple) matches tagged Tag_Tile .t_tile &&&
++                              vector_message.body matches tagged Tag_Data .v_tuple &&&
++                              tpl_1(v_tuple) matches tagged Tag_Tile .v_tile);
++        let st = tpl_2(t_tuple);
++        let patched = replaceTileRow(t_tile, v_tile, remaining_row);
++        output_message <= tagged Valid ChannelMessage {
++            body: tagged Tag_Data tuple3(tagged Tag_Tile patched, st, tpl_3(t_tuple)),
++            id: tensor_message.id
++        };
++        patch_consumes_vector <= True;
++        if (st >= 2)
++            next_state <= RWA_WAIT_INDEX;
++        else if (st >= row_rank)
++            next_state <= RWA_DRAIN_MATRIX;
+     endrule
+ 
+-    // Boundary drain complete: consume exactly one index element
+-    // (content irrelevant), then resume normal forwarding.
+-    rule compute_drain_index if (configured == CONFIGURED &&& !reconfiguring &&& state == RWA_DRAIN_INDEX &&&
+-                                 index_message.body matches tagged Tag_Data .i_tuple &&&
+-                                 tpl_1(i_tuple) matches tagged Tag_Tile .*);
+-        consume_index <= True;
+-        state <= RWA_MAIN;
++    rule forward_after_target if (configured == CONFIGURED &&& !reconfiguring &&&
++                                  state == RWA_DRAIN_MATRIX &&&
++                                  tensor_message.body matches tagged Tag_Data .t_tuple &&&
++                                  tpl_1(t_tuple) matches tagged Tag_Tile .*);
++        output_message <= tagged Valid ChannelMessage {
++            body: tagged Tag_Data t_tuple,
++            id: tensor_message.id
++        };
++        if (tpl_2(t_tuple) >= 2)
++            next_state <= RWA_WAIT_INDEX;
+     endrule
+ 
+-    rule handle_tensor_end_token if (configured == CONFIGURED &&& !reconfiguring &&&
+-        tensor_message.body matches tagged Tag_EndToken &&&
+-        vector_message.body matches tagged Tag_EndToken &&&
+-        index_message.body matches tagged Tag_EndToken
+-        );
++    rule handle_end_token if (configured == CONFIGURED &&& !reconfiguring &&&
++                              state == RWA_WAIT_INDEX &&&
++                              tensor_message.body matches tagged Tag_EndToken &&&
++                              vector_message.body matches tagged Tag_EndToken &&&
++                              index_message.body matches tagged Tag_EndToken);
+         output_message <= tagged Valid ChannelMessage {
+             body: tagged Tag_EndToken,
+             id: tensor_message.id
+@@ -136,7 +153,7 @@ module mkRowWiseAppend#(
+             tensor_message <= unpack(msg_bits);
+         endmethod
+         method Bool accept();
+-            return tensor_dequeued || end_token_acked;
++            return consume_tensor || end_token_acked;
+         endmethod
+     endinterface
+ 
+@@ -161,16 +178,13 @@ module mkRowWiseAppend#(
+     interface SendCommit send;
+         method Action ack();
+             if (maybe_channel_inner_stream_end(output_message)) begin
+-                // All three inputs' end tokens are dequeued together via
+-                // `end_token_acked`, diverging from dfsim
+-                // row_wise_append.rs's asymmetric early return (which only
+-                // dequeues tensor's End and leaves vector/index unconsumed).
+                 rg_outputs_end_token_acked[1] <= True;
+                 end_token_acked <= True;
+-            end
+-            else if (state == RWA_MAIN) begin
+-                tensor_dequeued.send();
+-                state <= (pending_boundary ? RWA_DRAIN_VECTOR : RWA_MAIN);
++            end else begin
++                consume_tensor.send();
++                if (patch_consumes_vector) consume_vector.send();
++                state <= next_state;
++                remaining_row <= next_remaining_row;
+             end
+         endmethod
+         method Maybe#(ChannelMessageBits) dataout();
+@@ -180,8 +194,10 @@ module mkRowWiseAppend#(
+ 
+     method Action set_new_config(Maybe#(ReconfigurableMetaUnitConfig) new_config);
+         reconfiguring.send();
+-        if (new_config matches tagged Valid .v &&& v matches tagged Tag_RowWiseAppend .*) begin
+-            state <= RWA_MAIN;
++        if (new_config matches tagged Valid .v &&& v matches tagged Tag_RowWiseAppend .x) begin
++            row_rank <= x.row_rank;
++            remaining_row <= 0;
++            state <= RWA_WAIT_INDEX;
+             configured <= CONFIGURED;
+             rg_outputs_end_token_acked[0] <= False;
+         end else begin
+diff --git a/src/SCU/elements/ReconfigurableIOUnit.bsv b/src/SCU/elements/ReconfigurableIOUnit.bsv
+index 9f258de..d516606 100644
+--- a/src/SCU/elements/ReconfigurableIOUnit.bsv
++++ b/src/SCU/elements/ReconfigurableIOUnit.bsv
+@@ -66,7 +66,7 @@ function Tile mkHelloIOTile();
+   endfunction
+ 
+   for (Integer k = 0; k < nn && k < 16; k = k + 1)
+-    v[k] = unpack(zeroExtend(byteAt(k)));
++    v[k] = unpack(truncate(byteAt(k)));
+ 
+   return pack(v);
+ endfunction
+@@ -835,7 +835,7 @@ module mkAR_Dynamic#(
+             configured <= CONFIGURED;
+             rg_outputs_end_token_acked[0] <= False;
+             id <= GlobalPortID { sid: sid, pid: x.output_idx };
+-        end else begin 
++        end else begin
+             configured <= NOT_SELECTED;
+             rg_outputs_end_token_acked[0] <= True;
+         end 
+@@ -1789,7 +1789,7 @@ module mkAW_Random#(
+ 
+ endmodule
+ 
+-// ================== KV-cache Write (repeat_count per-head beats) ==================
++// ================== KV-cache Write (repeat_count logical tiles) ==================
+ interface KvCacheWriteUnit;
+     interface RecvCommit#(ChannelMessageBits) recv_idx;
+     interface RecvCommit#(ChannelMessageBits) recv_seq_len;
+@@ -1799,13 +1799,12 @@ interface KvCacheWriteUnit;
+     method Bool all_outputs_end_token_dequeued();
+ endinterface
+ 
+-// Writes exactly one tile per request (the just-modified last tile),
+-// replicated repeat_count times (one write beat per KV head), each at
+-// base_addr_byte + base_row_addr + head_idx*per_head_stride_byte. Not
+-// ragged (unlike KvCacheRead) -- dfsim's own KvCacheWrite has no real
+-// address/timing model to mirror, so this is designed fresh per the
+-// approved spec. Data stays placeholder (file-written but not
+-// Ramulator/PMU-backed), matching AW_Linear/AW_Random.
++// Writes repeat_count logical tiles per request, one per KV head. A logical
++// tile may contain multiple physical write beats and ends at st >= 2. Every
++// beat in a logical tile uses the same address; head_idx and the address move
++// to the next per-head stride only at that logical boundary. Data stays
++// placeholder (file-written but not Ramulator/PMU-backed), matching
++// AW_Linear/AW_Random.
+ (* synthesize *)
+ module mkKvCacheWrite#(
+     Bit#(4) stage_position
+@@ -1820,6 +1819,7 @@ module mkKvCacheWrite#(
+     Wire#(ChannelMessage) wdata_msg <- mkWire;
+     PulseWire idx_used <- mkPulseWire;
+     PulseWire wdata_used <- mkPulseWire;
++    Wire#(StopToken) wdata_used_st <- mkDWire(0);
+     PulseWire idx_end_dequeue <- mkPulseWire;
+     PulseWire wdata_end_dequeue <- mkPulseWire;
+     // Persistent latches so the unit only reports itself fully done once
+@@ -1883,6 +1883,7 @@ module mkKvCacheWrite#(
+             if (fh != InvalidFile) $fwrite(fh, "%h\n", tile);
+             `AW_TRACE_DISPLAY(("[KV_WRITE head=%0d line=%0d file_path_id=%0d]", head_idx, line, file_path_id));
+             `endif
++            wdata_used_st <= w_st;
+             wdata_used.send();
+             // Ack the end token only once the write it belongs to has ACTUALLY
+             // committed -- i.e. right here, on the same cycle wdata_used fires --
+@@ -1920,11 +1921,14 @@ module mkKvCacheWrite#(
+ 
+     (* no_implicit_conditions *)
+     rule advance_head (wdata_used && !reconfiguring);
+-        if (head_idx + 1 == repeat_count) begin
+-            have_request <= False;
+-            head_idx <= 0;
+-        end else begin
+-            head_idx <= head_idx + 1;
++        let st = wdata_used_st;
++        if (st >= 2) begin
++            if (head_idx + 1 == repeat_count) begin
++                have_request <= False;
++                head_idx <= 0;
++            end else begin
++                head_idx <= head_idx + 1;
++            end
+         end
+     endrule
+ 
+@@ -2095,7 +2099,7 @@ module mkSelectGen#(
+ 
+     rule stream (loaded && nextIdx < numLines && !reconfiguring && configured == CONFIGURED);
+         let sel128 = tables[nextIdx];
+-        Bit#(256) tile = zeroExtend(pack(sel128));
++        Tile tile = zeroExtend(pack(sel128));
+         Int#(32) lastIdx = numLines - 1;
+         StopToken st = (nextIdx == lastIdx) ? 3 : 2;
+         output_message <= tagged Valid ChannelMessage {
+@@ -2219,7 +2223,7 @@ module mkMetaDataGen#(
+     // read once, emit once
+     rule stream (opened && r.ready() && nextIdx < numLines && !reconfiguring && configured == CONFIGURED);
+         let sel128 <- r.read(nextIdx);
+-        Bit#(256) tile = zeroExtend(pack(sel128));
++        Tile tile = zeroExtend(pack(sel128));
+         StopToken st = (nextIdx == 63) ? 4 : 3;
+         output_message <= tagged Valid ChannelMessage {
+             body: tagged Tag_Data tuple3(tagged Tag_Tile tile, st, 0),
+diff --git a/src/SCU/elements/ReconfigurableMemoryUnit.bsv b/src/SCU/elements/ReconfigurableMemoryUnit.bsv
+index d43adf5..4092df2 100644
+--- a/src/SCU/elements/ReconfigurableMemoryUnit.bsv
++++ b/src/SCU/elements/ReconfigurableMemoryUnit.bsv
+@@ -159,7 +159,7 @@ module mkMemoryUnit#(
+     endrule
+ 
+     function Bool isMyTile(ChannelMessage cm);
+-        if (cm.body matches tagged Tag_Inner {.d, .st, .*}
++        if (cm.body matches tagged Tag_Data {.d, .st, .*}
+             &&& isValid(my_id)
+             &&& cm.id.sid == fromMaybe(?, my_id).sid
+             &&& d matches tagged Tag_Tile .t)
+@@ -169,7 +169,7 @@ module mkMemoryUnit#(
+     endfunction
+ 
+     function Bool isMyRef(ChannelMessage cm);
+-        if (cm.body matches tagged Tag_Inner {.d, .st, .*}
++        if (cm.body matches tagged Tag_Data {.d, .st, .*}
+             &&& isValid(my_id)
+             &&& cm.id.sid == fromMaybe(?, my_id).sid
+             &&& d matches tagged Tag_Ref .r)
+@@ -209,13 +209,13 @@ module mkMemoryUnit#(
+ 
+             if (rg_self_loop_active && configured == CONFIGURED && fromInteger(i) == rg_token_in_idx) begin
+                 ChannelMessage cm = unpack(rg_self_loop_token);
+-                if (cm.body matches tagged Tag_Inner {.inner_data, .st, .t_st}
++                if (cm.body matches tagged Tag_Data {.inner_data, .st, .t_st}
+                     &&& inner_data matches tagged Tag_Ref {.addr, .old_dealloc}) begin
+                     Bool is_last = (rg_self_loop_counter == rg_self_loop_repeat - 1);
+                     Data new_data = tagged Tag_Ref tuple2(addr, is_last);
+                     StopToken new_st = is_last ? (rg_self_loop_promotes ? st + 1 : st) : 0;
+                     ChannelMessage new_cm = ChannelMessage {
+-                        body: tagged Tag_Inner tuple3(new_data, new_st, t_st),
++                        body: tagged Tag_Data tuple3(new_data, new_st, t_st),
+                         id: cm.id
+                     };
+                     pmu.token_in.datain(pack(new_cm));
+@@ -249,7 +249,6 @@ module mkMemoryUnit#(
+     // canon_rank_count rather than written here, so the two
+     // conflict_free rules share no state.
+     // ================================================================
+-    (* conflict_free = "dequeue_data_tile, dequeue_and_pass" *)
+     rule dequeue_data_tile if (!reconfiguring && configured == CONFIGURED && pmu.data_in.accept);
+         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
+             if (fromInteger(i) == rg_data_in_idx
+@@ -266,7 +265,7 @@ module mkMemoryUnit#(
+                 Bool is_et = isMyEndToken(cm);
+                 Bool boundary = False;
+                 StopToken cm_st = 0;
+-                if (cm.body matches tagged Tag_Inner {.inner_data, .st, .*}) begin
++                if (cm.body matches tagged Tag_Data {.inner_data, .st, .*}) begin
+                     cm_st = st;
+                     boundary = (st >= rank);
+                 end
+@@ -291,7 +290,29 @@ module mkMemoryUnit#(
+         end
+     endrule
+ 
+-    rule dequeue_and_pass if (!reconfiguring);
++    function Bool dequeueAndPassHasWork();
++        Bool has_work = rg_self_loop_active || rg_self_loop_end_pending;
++        for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
++            Bool is_data_in_port = configured == CONFIGURED && fromInteger(i) == rg_data_in_idx;
++            Bool is_ref_input = configured == CONFIGURED
++                && fromInteger(i) == rg_token_in_idx
++                && input_fifos[i].notEmpty
++                && (isMyRef(unpack(input_fifos[i].first))
++                    || isMyEndToken(unpack(input_fifos[i].first)));
++            Bool has_ref_output = fromInteger(i) == rg_token_out_idx
++                && output_fifos[i].notFull && isValid(pmu.token_out.dataout);
++            Bool has_tile_output = fromInteger(i) == rg_data_out_idx
++                && output_fifos[i].notFull && isValid(pmu.data_out.dataout);
++            Bool has_passthrough = !is_data_in_port
++                && input_fifos[i].notEmpty && output_fifos[i].notFull;
++            has_work = has_work || is_ref_input || has_ref_output
++                || has_tile_output || has_passthrough;
++        end
++        return has_work;
++    endfunction
++
++    (* conflict_free = "dequeue_data_tile, dequeue_and_pass" *)
++    rule dequeue_and_pass if (!reconfiguring && dequeueAndPassHasWork());
+         Bool dec_rank = False;
+ 
+         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
+@@ -306,13 +327,13 @@ module mkMemoryUnit#(
+             let self_loop_ref_in = rg_self_loop_active && configured == CONFIGURED && fromInteger(i) == rg_token_in_idx;
+             let self_loop_end_in = rg_self_loop_end_pending && configured == CONFIGURED && fromInteger(i) == rg_token_in_idx;
+ 
+-            if (self_loop_ref_in || self_loop_end_in || is_for_ref_in || is_data_in_port || has_ref_out || has_tile_out) begin
++            if (self_loop_ref_in || self_loop_end_in || is_for_ref_in || has_ref_out || has_tile_out) begin
+ 
+                 if (self_loop_ref_in && pmu.token_in.accept) begin
+                     if (rg_self_loop_counter == rg_self_loop_repeat - 1) begin
+                         rg_self_loop_active <= False;
+                         ChannelMessage orig_cm = unpack(rg_self_loop_token);
+-                        if (orig_cm.body matches tagged Tag_Inner {.inner_data, .st, .*}
++                        if (orig_cm.body matches tagged Tag_Data {.inner_data, .st, .*}
+                             &&& inner_data matches tagged Tag_Ref {.r, .deallocate} &&& deallocate)
+                             dec_rank = True;
+                     end
+@@ -321,7 +342,7 @@ module mkMemoryUnit#(
+                     rg_self_loop_end_pending <= False;
+                 end else if (is_for_ref_in && pmu.token_in.accept) begin
+                     ChannelMessage cm = unpack(input_fifos[i].first);
+-                    if (cm.body matches tagged Tag_Inner {.inner_data, .st, .*} &&& inner_data matches tagged Tag_Ref {.r, .deallocate} &&& deallocate) begin 
++                    if (cm.body matches tagged Tag_Data {.inner_data, .st, .*} &&& inner_data matches tagged Tag_Ref {.r, .deallocate} &&& deallocate) begin
+                         dec_rank = True;
+                     end 
+                     input_fifos[i].deq;
+@@ -383,7 +404,7 @@ module mkMemoryUnit#(
+                     if (`DEBUG_RMU != 0) $display("[%0t] RMU[%0d,%0d] DATA_OUT: enqueued tile to output_fifos[%0d]", $time, x, y, i);
+                 end 
+ 
+-            end else if (input_fifos[i].notEmpty && output_fifos[i].notFull) begin 
++            end else if (!is_data_in_port && input_fifos[i].notEmpty && output_fifos[i].notFull) begin
+                 input_fifos[i].deq;
+                 output_fifos[i].enq(input_fifos[i].first);
+             end
+diff --git a/src/SMU/BSV_PMU.bsv b/src/SMU/BSV_PMU.bsv
+index a6cc984..1632a9a 100644
+--- a/src/SMU/BSV_PMU.bsv
++++ b/src/SMU/BSV_PMU.bsv
+@@ -982,7 +982,7 @@ module mkBSV_PMU#(
+     (* preempts = "phase7_store, drain_ec_patch_overflow" *)
+     (* preempts = "phase7_store, apply_pending_nk_none" *)
+     rule phase7_store (w_data_in_msg matches tagged Valid .cm
+-                       &&& cm.body matches tagged Tag_Inner {.inner_data, .st_val, .t_st_val}
++                       &&& cm.body matches tagged Tag_Data {.inner_data, .st_val, .t_st_val}
+                        &&& inner_data matches tagged Tag_Tile .tile_data
+                        &&& rg_next_free matches tagged Valid .nf_guard
+                        &&& !rg_evicting
+@@ -1440,7 +1440,7 @@ module mkBSV_PMU#(
+     (* preempts = "phase7_accum_rmw_req, phase7_store" *)
+     (* preempts = "phase7_accum_rmw_req, phase6b_prefer_onchip" *)
+     rule phase7_accum_rmw_req (w_data_in_msg matches tagged Valid .cm
+-                           &&& cm.body matches tagged Tag_Inner {.inner_data, .st_val, .t_st_val}
++                           &&& cm.body matches tagged Tag_Data {.inner_data, .st_val, .t_st_val}
+                            &&& inner_data matches tagged Tag_Tile .tile_data
+                            &&& rg_accum_rank matches tagged Valid .ar
+                            &&& rg_accum_filled
+@@ -1531,7 +1531,7 @@ module mkBSV_PMU#(
+     (* preempts = "phase7_accum_drain_req, phase6b_prefer_onchip" *)
+     (* preempts = "phase7_accum_drain_req, apply_pending_nk_none" *)
+     rule phase7_accum_drain_req (w_data_in_msg matches tagged Valid .cm
+-                             &&& cm.body matches tagged Tag_Inner {.inner_data, .st_val, .t_st_val}
++                             &&& cm.body matches tagged Tag_Data {.inner_data, .st_val, .t_st_val}
+                              &&& inner_data matches tagged Tag_Tile .tile_data
+                              &&& rg_accum_rank matches tagged Valid .ar
+                              &&& rg_accum_filled
+@@ -2057,7 +2057,7 @@ module mkBSV_PMU#(
+                               && !rg_accum_reducing
+                               && !rg_passthrough
+                               &&& w_token_in_msg matches tagged Valid .cm
+-                              &&& cm.body matches tagged Tag_Inner {.inner_data, .st_val, .*}
++                              &&& cm.body matches tagged Tag_Data {.inner_data, .st_val, .*}
+                               &&& inner_data matches tagged Tag_Ref {.addr, .dealloc});
+         VPReference head_ref = unpack(truncate(addr));
+         `PMU_L1(("[%0t] PMU[%0d,%0d] TOKEN_IN: head vp=%0d at (%0d,%0d) st=%0d dealloc=%0d",
+@@ -2131,7 +2131,7 @@ module mkBSV_PMU#(
+             && !rg_accum_reducing
+             && !rg_passthrough
+             &&& w_token_in_msg matches tagged Valid .cm
+-            &&& cm.body matches tagged Tag_Inner {.inner_data, .st_val, .*}
++            &&& cm.body matches tagged Tag_Data {.inner_data, .st_val, .*}
+             &&& inner_data matches tagged Tag_Ref {.addr, .dealloc}
+             &&& !w_reconfiguring
+             &&& configured == CONFIGURED);
+@@ -2151,7 +2151,7 @@ module mkBSV_PMU#(
+     // ================================================================
+     // The end token arrives as its own Tag_EndToken message trailing the last data
+     // element. These rules are what keeps the channel from wedging: every other
+-    // input rule matches Tag_Inner + (Tag_Tile|Tag_Ref), and w_data_in_accept /
++    // input rule matches Tag_Data + (Tag_Tile|Tag_Ref), and w_data_in_accept /
+     // w_token_in_accept are only ever asserted inside those, so an unmatched body
+     // would sit in the DWire forever -- and also pin isBusyStoring() at True.
+ 
+@@ -3336,7 +3336,7 @@ module mkBSV_PMU#(
+         rg_load_buf_entry[0] <= tagged Valid attach_e;
+         LoadBufEntry e = unpack(load_buf.first);
+         w_data_out_msg <= tagged Valid pack(ChannelMessage {
+-            body: tagged Tag_Inner tuple3(
++            body: tagged Tag_Data tuple3(
+                 tagged Tag_Tile e.data.t, e.data.st, e.data.t_st),
+             id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }
+         });
+@@ -3800,12 +3800,21 @@ module mkBSV_PMU#(
+             if (tok_val matches tagged Valid .tok) begin
+                 Ref_Inner ref_bits = zeroExtend(pack(tok.head));
+                 ChannelMessage tok_cm = ChannelMessage {
+-                    body: tagged Tag_Inner tuple3(
++                    body: tagged Tag_Data tuple3(
+                         tagged Tag_Ref tuple2(ref_bits, True), tok.st, tok.t_st),
+                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }
+                 };
+                 return tagged Valid pack(tok_cm);
+-            end else if (rg_token_et_pending[0] && token_stream_quiet) begin
++            end else if (rg_token_et_pending[0]
++                         && token_stream_quiet
++                         // A parallel read is driven by a chain of refs. There are
++                         // idle gaps between sub-blocks where both ref slots are
++                         // temporarily empty, but the matrix is not finished. Do
++                         // not let the trailing end token close the one-shot RMU
++                         // output handshake during one of those gaps; the next ref
++                         // would then be dropped and only the first sub-block would
++                         // reach the downstream PMU.
++                         && !(rg_parallel_active && rg_par_matrix_buffered)) begin
+                 // Trailing ref end token. Unlike the data side there is no "final
+                 // ref" to hang it off, so gate on the token path being quiet --
+                 // both slots empty AND no accumulator drain still in flight that
+diff --git a/src/Types.bsv b/src/Types.bsv
+index d06bfa2..92402e5 100644
+--- a/src/Types.bsv
++++ b/src/Types.bsv
+@@ -3,7 +3,7 @@ import Vector::*;
+ import FloatingPoint::*;
+ import Reconfigurable_Any::*;
+ import PMUTypes::*;
+-typedef 16 SCALAR_W;       // bits per Scalar (e.g., Int#(32))
++typedef 4 SCALAR_W;       // bits per Scalar (e.g., Int#(32))
+ 
+ typedef Bit#(2) Dir;
+ 
+@@ -28,8 +28,8 @@ function Tile add_tile (Tile a, Tile b);
+   Integer n = valueOf(TMul#(TILE_SIZE, TILE_SIZE));
+   Tile out = 0;
+   for (Integer i = 0; i < n; i = i + 1) begin
+-    FloatingPoint#(8,7) ax = unpack(a[((i+1)*w)-1 : (i*w)]);
+-    FloatingPoint#(8,7) bx = unpack(b[((i+1)*w)-1 : (i*w)]);
++    Scalar ax = unpack(a[((i+1)*w)-1 : (i*w)]);
++    Scalar bx = unpack(b[((i+1)*w)-1 : (i*w)]);
+     out[((i+1)*w)-1 : (i*w)] = pack(ax + bx);
+   end
+   return out;
+@@ -40,8 +40,8 @@ function Tile sub_tile (Tile a, Tile b);
+   Integer n = valueOf(TMul#(TILE_SIZE, TILE_SIZE));
+   Tile out = 0;
+   for (Integer i = 0; i < n; i = i + 1) begin
+-    FloatingPoint#(8,7) ax = unpack(a[((i+1)*w)-1 : (i*w)]);
+-    FloatingPoint#(8,7) bx = unpack(b[((i+1)*w)-1 : (i*w)]);
++    Scalar ax = unpack(a[((i+1)*w)-1 : (i*w)]);
++    Scalar bx = unpack(b[((i+1)*w)-1 : (i*w)]);
+     out[((i+1)*w)-1 : (i*w)] = pack(ax - bx);
+   end
+   return out;
+@@ -52,8 +52,8 @@ function Tile mul_tile (Tile a, Tile b);
+   Integer n = valueOf(TMul#(TILE_SIZE, TILE_SIZE));
+   Tile out = 0;
+   for (Integer i = 0; i < n; i = i + 1) begin
+-    FloatingPoint#(8,7) ax = unpack(a[((i+1)*w)-1 : (i*w)]);
+-    FloatingPoint#(8,7) bx = unpack(b[((i+1)*w)-1 : (i*w)]);
++    Scalar ax = unpack(a[((i+1)*w)-1 : (i*w)]);
++    Scalar bx = unpack(b[((i+1)*w)-1 : (i*w)]);
+     out[((i+1)*w)-1 : (i*w)] = pack(ax * bx);
+   end
+   return out;
+@@ -64,8 +64,8 @@ function Tile div_tile (Tile a, Tile b);
+   Integer n = valueOf(TMul#(TILE_SIZE, TILE_SIZE));
+   Tile out = 0;
+   for (Integer i = 0; i < n; i = i + 1) begin
+-    FloatingPoint#(8,7) ax = unpack(a[((i+1)*w)-1 : (i*w)]);
+-    FloatingPoint#(8,7) bx = unpack(b[((i+1)*w)-1 : (i*w)]);
++    Scalar ax = unpack(a[((i+1)*w)-1 : (i*w)]);
++    Scalar bx = unpack(b[((i+1)*w)-1 : (i*w)]);
+     out[((i+1)*w)-1 : (i*w)] = pack(ax / bx);
+   end
+   return out;
+@@ -76,7 +76,7 @@ function Tile negate_tile (Tile a);
+   Integer n = valueOf(TMul#(TILE_SIZE, TILE_SIZE));
+   Tile out = 0;
+   for (Integer i = 0; i < n; i = i + 1) begin
+-    FloatingPoint#(8,7) ax = unpack(a[((i+1)*w)-1 : (i*w)]);
++    Scalar ax = unpack(a[((i+1)*w)-1 : (i*w)]);
+     out[((i+1)*w)-1 : (i*w)] = pack(-ax);
+   end
+   return out;
+@@ -89,12 +89,12 @@ function Tile matmul_t_tile(Tile a, Tile b);
+   Tile out = 0;
+   for (Integer i = 0; i < ts; i = i + 1) begin
+     for (Integer j = 0; j < ts; j = j + 1) begin
+-      FloatingPoint#(8,7) sum = 0;
++      Scalar sum = 0;
+       for (Integer k = 0; k < ts; k = k + 1) begin
+         Integer ia = (i*ts + k);
+         Integer ib = (j*ts + k); // b^T
+-        FloatingPoint#(8,7) av = unpack(a[((ia+1)*w)-1 : (ia*w)]);
+-        FloatingPoint#(8,7) bv = unpack(b[((ib+1)*w)-1 : (ib*w)]);
++        Scalar av = unpack(a[((ia+1)*w)-1 : (ia*w)]);
++        Scalar bv = unpack(b[((ib+1)*w)-1 : (ib*w)]);
+         sum = sum + (av * bv);
+       end
+       Integer oi = (i*ts + j);
+@@ -162,7 +162,6 @@ typedef struct {
+ 
+ typedef union tagged {
+   Tuple3#(Data, StopToken, TileSt)                  Tag_Data;
+-  Tuple3#(Data, StopToken, TileSt)                  Tag_Inner;
+   ChannelMessageRequestType                         Tag_Request;
+   ChannelMessageRequestType                         Tag_Terminate;
+   ChannelMessageResponseType                        Tag_Response;
+@@ -223,7 +222,7 @@ endfunction
+ 
+ // End of stream is signalled by a standalone Tag_EndToken message that arrives
+ // AFTER the last data element (it used to ride as an EndToken field on the last
+-// Tag_Data/Tag_Inner beat). Single definition shared by the handshake units so
++// Tag_Data beat). Single definition shared by the handshake units so
+ // the three copies of this predicate cannot drift apart again.
+ function Bool channel_message_stream_end(ChannelMessage m);
+     if (m.body matches tagged Tag_EndToken)
