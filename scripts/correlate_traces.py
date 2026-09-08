@@ -13,7 +13,7 @@ every protobuf-level edge with a stable correlation key ``corr_key`` of the form
   * dfsim emits ``corr_key`` per edge in ``dfsim_graph.json`` (joined to the
     trace via ``dam_ch`` == trace ``ch``).
   * bluesim PnR emits ``bluesim_channel_map.json`` mapping each group-external
-    interconnect edge's destination ``(sid, compute_type, pid)`` -> ``corr_key``.
+    interconnect edge's destination ``(sid, compute_type, pid, x, y)`` -> ``corr_key``.
 
 dfsim logs *every* edge; bluesim only logs *group-external* (cross-group) edges
 that traverse the mesh interconnect. So the comparable set is the intersection of
@@ -181,9 +181,9 @@ _BLUE_ANY_RE = re.compile(r"VC Interconnect -> CU")
 
 
 def load_bluesim_trace(path: str) -> tuple[dict[tuple, dict[str, list[int]]], bool]:
-    """Bucket bluesim data flits by destination ``(sid, ct, pid)``.
+    """Bucket bluesim data flits by destination ``(sid, ct, pid, x, y)``.
 
-    Returns ``((sid,ct,pid) -> {"st":[...], "t_st":[...]}, debug_enabled)``.
+    Returns ``((sid,ct,pid,x,y) -> {"st":[...], "t_st":[...]}, debug_enabled)``.
     ``debug_enabled`` is True if any ``VC Interconnect -> CU`` line was present.
     """
     by_port: dict[tuple, dict[str, list[int]]] = defaultdict(lambda: {"st": [], "t_st": []})
@@ -200,14 +200,16 @@ def load_bluesim_trace(path: str) -> tuple[dict[tuple, dict[str, list[int]]], bo
             sid = int(m.group(12))
             ct = m.group(13)
             pid = int(m.group(14))
-            key = (sid, ct, pid)
+            key = (sid, ct, pid, int(m.group(5)), int(m.group(6)))
             by_port[key]["st"].append(st)
             by_port[key]["t_st"].append(t_st)
     return by_port, debug_enabled
 
 
 def load_channel_map(path: str) -> dict[tuple, list[str]]:
-    """Return ``(sid, ct, pid) -> [corr_key, ...]``.
+    """Return ``(sid, ct, pid, x, y) -> [corr_key, ...]``.
+
+    Legacy maps use None coordinates and retain their globally unique IDs.
 
     Multiple corr_keys per destination port can arise from reconfiguration (a
     port reused across phases by different source groups). Kept as a list so the
@@ -220,7 +222,9 @@ def load_channel_map(path: str) -> dict[tuple, list[str]]:
         ck = e.get("corr_key")
         if ck is None:
             continue
-        key = (int(e["dst_sid"]), str(e["dst_ct"]), int(e["dst_pid"]))
+        key = (int(e["dst_sid"]), str(e["dst_ct"]), int(e["dst_pid"]),
+               int(e["dst_x"]) if "dst_x" in e else None,
+               int(e["dst_y"]) if "dst_y" in e else None)
         if ck not in out[key]:
             out[key].append(str(ck))
     return out
@@ -259,10 +263,11 @@ def correlate(dfsim_graph: str, dfsim_trace: str, bluesim_log: str,
     ambiguous_cks: set[str] = set()
     bluesim_only_ports: list[dict] = []
     for port, ranks in blue_by_port.items():
-        cks = port_to_cks.get(port)
+        cks = port_to_cks.get(port) or port_to_cks.get((*port[:3], None, None))
         if not cks:
             bluesim_only_ports.append(
                 {"dst_sid": port[0], "dst_ct": port[1], "dst_pid": port[2],
+                 "dst_x": port[3], "dst_y": port[4],
                  "n": len(ranks["st"])}
             )
             continue
@@ -274,7 +279,8 @@ def correlate(dfsim_graph: str, dfsim_trace: str, bluesim_log: str,
             blue_levels[ck]["st"].extend(ranks["st"])
             blue_levels[ck]["t_st"].extend(ranks["t_st"])
             blue_ports[ck].append(
-                {"dst_sid": port[0], "dst_ct": port[1], "dst_pid": port[2]}
+                {"dst_sid": port[0], "dst_ct": port[1], "dst_pid": port[2],
+                 "dst_x": port[3], "dst_y": port[4]}
             )
 
     all_cks = sorted(set(df_levels) | set(blue_levels))

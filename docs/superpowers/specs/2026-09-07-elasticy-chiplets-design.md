@@ -60,6 +60,8 @@ whole-system completion. Preserve reusable compilation boundaries.
 
 Each chiplet has its normal local resources and its own off-chip credit hub,
 configured for one physical read and one physical write credit each cycle.
+User refinement: all traditional off-chip read/write refill rates, bucket
+caps, and per-transfer credit costs are one, including non-chiplet defaults.
 Keep existing off-chip accounting semantics unless verification exposes a
 necessary mismatch with this configuration.
 
