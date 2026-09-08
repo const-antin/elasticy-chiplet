@@ -133,6 +133,68 @@ Artifacts: `example/out/tiny_linear_chiplet_row_1024/chiplet_sweep_v2/` contains
 output files. The earlier `chiplet_sweep/` attempt is a rejected stale-encoder
 run and must not be merged into these results.
 
+## Spatial pilot: one PMU-buggy point excluded
+
+Eight of nine spatial points completed with 64 fresh output tiles each,
+byte-identical to the spatial baseline. The C=1/P=4 run timed out and is
+explicitly excluded as a **PMU-buggy run**, not a bandwidth measurement.
+The user approved deferring this individual failure instead of extending
+the hardware debugging effort. Its original timeout record and log remain
+unchanged; no cycle count is inferred or interpolated for it.
+
+| Grants C / period P | Execution cycles | Relative to bypass |
+| --- | ---: | ---: |
+| Bypass | 3384 | 1.0000 |
+| 8 / 1 | 3386 | 1.0006 |
+| 4 / 1 | 3386 | 1.0006 |
+| 2 / 1 | 3386 | 1.0006 |
+| 1 / 1 | 3386 | 1.0006 |
+| 1 / 2 | 3394 | 1.0030 |
+| 1 / 4 | Excluded: PMU-buggy timeout | — |
+| 1 / 8 | 3643 | 1.0765 |
+| 1 / 16 | 4019 | 1.1876 |
+
+The slowest successfully measured rate is 18.76% above baseline; the sampled
+successful points do not establish a 20% crossing. The missing point prevents
+a claim that the entire tested range is stall-free. The plot includes only
+successful measurements; lines between points do not fill the missing datum.
+
+The failure localizes to weight PMU(4,2): output stops after 48 tiles while
+its metadata-patch, eviction-removal and pending-ack-deallocation queues are
+full. A pending token and output acknowledgment stop retiring. Generated
+scheduling shows the store rule can preempt cleanup rules; a no-progress
+store/cleanup dependency cycle is the current hypothesis, not a verified fix.
+The C=1/P=8 and C=1/P=16 runs complete, so this is not evidence that the
+1/4 rate is intrinsically too slow. No production PMU change is included.
+
+Artifacts are in
+`example/out/tiny_linear_chiplet_spatial_fulln_final/chiplet_sweep/`, including
+`sweep.csv`, `normalized_cycles.png`, `manifest.json` and point06's failed log.
+The frozen executable and shared-library hashes match the completed row sweep.
+
+To reproduce into a **new** results directory with the saved placement and inputs:
+
+```sh
+MPLCONFIGDIR=/private/tmp/elasticy-chiplets-mpl python3.11 scripts/sweep_chiplet_bandwidth.py \
+  --executable elasticy/build/bin/mkChipletSystemTest_b_sim \
+  --run-dir example/out/tiny_linear_chiplet_spatial_fulln_final/step \
+  --results example/out/tiny_linear_chiplet_spatial_fulln_final/chiplet_sweep_repeat \
+  --artifact example/out/tiny_linear_chiplet_spatial_fulln_final/hwsim/graph/PackedConfigs.bsv \
+  --artifact example/out/tiny_linear_chiplet_spatial_fulln_final/step/0.hex \
+  --artifact example/out/tiny_linear_chiplet_spatial_fulln_final/step/1.hex \
+  --artifact example/out/tiny_linear_chiplet_spatial_fulln_final/step/3.hex \
+  --artifact example/out/tiny_linear_chiplet_spatial_fulln_final/step/5.hex \
+  --artifact example/out/tiny_linear_chiplet_spatial_fulln_final/step/8.hex \
+  --artifact example/out/tiny_linear_chiplet_spatial_fulln_final/step/11.hex \
+  --output 20.hex:64 --timeout-secs 240
+```
+
+The original invocation used `chiplet_sweep` as its results directory and
+returned failure because point06 timed out. This is deliberately not changed
+to a successful all-points exit after the exclusion. Large raw Bluesim logs
+remain locally beside each point; compact input/output/measurement artifacts
+are versioned.
+
 ## Cross-chiplet throughput sanity check
 
 `elasticy/test/System/ChipletCounterConfigs.bsv` supplies the diagnostic encoder.

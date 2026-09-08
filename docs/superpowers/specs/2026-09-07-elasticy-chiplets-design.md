@@ -112,6 +112,12 @@ Significant degradation means cycles >= 1.2 times that mapping's baseline.
 Provide CSV and plots; retain commands, seeds, executable/config hashes,
 placement, and logs so measurements are reproducible.
 
+User refinement after the spatial sweep: time-box investigation of the
+spatial C=1/P=4 PMU stall. If it is not a straightforward fix, retain that
+run's timeout/logs and explicitly exclude it as PMU-buggy; proceed to decode
+without requiring a PMU repair. Do not present the excluded point as a valid
+measurement or the sweep as entirely passing.
+
 ## Verification gates
 
 1. Metadata serialization, lowering inheritance, packing compatibility,
@@ -150,6 +156,12 @@ configuration, check numerical equivalence, lowering inheritance, legal
 placement, and Bluesim termination. Report this separately from the GEMM
 sweeps, and do not imply full-size attention or a sweep was verified unless
 it actually ran.
+
+User refinement: first try the current 2x2 chiplets with GRID_N=1. If decode
+does not fit, increasing to 4x4 chiplets (four per direction) or increasing
+GRID_N is authorized. Measure compilation feasibility before committing to a
+long larger-topology build. Keep the completed GEMM sweep hardware unchanged;
+a larger decode topology needs a separate build configuration and executable.
 
 ## Workspace safety (continued)
 

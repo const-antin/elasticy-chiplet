@@ -1,0 +1,63 @@
+{
+  "artifacts": {
+    "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/elasticy-chiplets/elasticy/build/bin/mkChipletSystemTest_b_sim": "fc819a95de0e5f1fa28295621aa1677575dd0c9fd3c9adbbd9ed2fa6e425f4ea",
+    "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/elasticy-chiplets/example/out/tiny_linear_chiplet_spatial_fulln_final/step/instructions.hex": "1a9c0ab12be9a3a9bf0f1eac77f6bcdab9cc7dc1cc2e1dfeaac657f1ef1aca95",
+    "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/elasticy-chiplets/example/out/tiny_linear_chiplet_spatial_fulln_final/hwsim/graph/PackedConfigs.bsv": "2849cb8afa18e8a415f4b81bb0341b22a7ffe5e19bd451a15e16130cc4b0f8de",
+    "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/elasticy-chiplets/example/out/tiny_linear_chiplet_spatial_fulln_final/step/0.hex": "afecb4962f2c750bc4eae331b68d16c9d98bea1024865835380a1ac6a2e7022c",
+    "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/elasticy-chiplets/example/out/tiny_linear_chiplet_spatial_fulln_final/step/1.hex": "be27b6d4e6577428defa6b0df687d6080d4fa89f04d0f8b8e14505c07808f219",
+    "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/elasticy-chiplets/example/out/tiny_linear_chiplet_spatial_fulln_final/step/3.hex": "aa9408e723751ae0b82dcba3231e00c8f6b06b7d4a516b250343d21914df0ccd",
+    "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/elasticy-chiplets/example/out/tiny_linear_chiplet_spatial_fulln_final/step/5.hex": "204d7046524a47afb8d4a312e2e3b090052ac7f1742feead5f8b0b64460dbb0b",
+    "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/elasticy-chiplets/example/out/tiny_linear_chiplet_spatial_fulln_final/step/8.hex": "cd48ef7f2140c901466764bb0588deb2d88ccf8506e2f4fc5d43ee8a57a1d552",
+    "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/elasticy-chiplets/example/out/tiny_linear_chiplet_spatial_fulln_final/step/11.hex": "4e955acb937b8cc58f88288a3ad218765f0e588ca050cf97a3069802e90d2598",
+    "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/elasticy-chiplets/elasticy/build/bin/mkChipletSystemTest_b_sim.so": "023078d7fae0da336a0cf37f2ee6a3e76ba8e6c9c04e26ec6a01d838dc5599cb"
+  },
+  "run_dir": "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/elasticy-chiplets/example/out/tiny_linear_chiplet_spatial_fulln_final/step",
+  "points": [
+    [
+      1,
+      1,
+      true
+    ],
+    [
+      8,
+      1,
+      false
+    ],
+    [
+      4,
+      1,
+      false
+    ],
+    [
+      2,
+      1,
+      false
+    ],
+    [
+      1,
+      1,
+      false
+    ],
+    [
+      1,
+      2,
+      false
+    ],
+    [
+      1,
+      4,
+      false
+    ],
+    [
+      1,
+      8,
+      false
+    ],
+    [
+      1,
+      16,
+      false
+    ]
+  ],
+  "validation": "tile count and byte consistency; not float numerics"
+}
