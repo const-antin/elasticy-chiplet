@@ -18,6 +18,7 @@ pub mod eliminate_zip;
 pub mod nodetype;
 pub mod codegen_config;
 pub mod packed_codegen;
+pub mod local_stream_ids;
 pub mod packing;
 pub mod packed_packing;
 pub mod partition_to_tree;

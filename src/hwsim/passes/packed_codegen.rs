@@ -624,19 +624,22 @@ impl ConvertPackedToDynamicBluespecPass {
             }.to_string()
         }).collect();
 
-        // Build mapping from global group index to per-type stream ID
-        // Each compute type has its own counter starting from 0
-        let mut type_counters: HashMap<String, u32> = HashMap::new();
-        let mut global_to_typed_sid: HashMap<usize, u32> = HashMap::new();
-        
-        for (sid, ctok) in group_ctoks.iter().enumerate() {
-            let counter = type_counters.entry(ctok.clone()).or_insert(0);
-            global_to_typed_sid.insert(sid, *counter);
-            *counter += 1;
-        }
+        // Schedulers are local to physical resources, so stream slots are
+        // dense per location, not per compute type across the whole fabric.
+        // Graph/config-map keys remain global group/node IDs.
+        let chiplet_mode = std::env::var("HWSIM_CHIPLET_MODE").is_ok_and(|v| v == "1")
+            || ["HWSIM_CHIPLET_GRID_X", "HWSIM_CHIPLET_GRID_Y", "HWSIM_CHIPLET_GRID_N"]
+                .iter().any(|key| std::env::var_os(key).is_some());
+        let stream_capacity = std::env::var("HWSIM_STREAM_SLOTS")
+            .map(|s| s.parse::<u32>().expect("HWSIM_STREAM_SLOTS must be a positive integer"))
+            .unwrap_or(if chiplet_mode { 10 } else { 105 });
+        let local_sids = super::local_stream_ids::allocate_local_stream_ids(
+            groups.len(), placement, stream_capacity)
+            .unwrap_or_else(|error| panic!("cannot emit scheduler stream IDs: {error}"));
+        let global_to_typed_sid: HashMap<usize, u32> = local_sids.into_iter().enumerate().collect();
 
         // [T2] sid -> node mapping. The `sid` in interconnect flit traces is the
-        // group's index WITHIN its compute type, so a trace alone cannot tell
+        // group's index WITHIN its physical location, so a trace alone cannot tell
         // you which operator a stream belongs to. Without this, identifying
         // e.g. the three FlashAttention Scan streams in a log is guesswork --
         // and guessing node identity from traffic has produced several wrong
@@ -652,9 +655,10 @@ impl ConvertPackedToDynamicBluespecPass {
                 let ctx = groups[gid].1.iter()
                     .filter_map(|&nid| nodes[nid].get_meta().context)
                     .next();
-                eprintln!("[SID_MAP] {} sid={} gid={} ctx={:?} nodes=[{}]",
+                let (row, col) = placement[&gid];
+                eprintln!("[SID_MAP] {} sid={} gid={} ctx={:?} loc=({},{}) nodes=[{}]",
                           ctok.replace("ComputeType_", ""),
-                          global_to_typed_sid[&gid], gid, ctx, kinds.join(","));
+                          global_to_typed_sid[&gid], gid, ctx, col, row, kinds.join(","));
             }
         }
 
@@ -929,6 +933,8 @@ impl ConvertPackedToDynamicBluespecPass {
                         "dst_sid": typed_sid,
                         "dst_ct": group_ctoks[dg],
                         "dst_pid": dst_pid,
+                        "dst_x": dcol,
+                        "dst_y": drow,
                         "corr_key": crate::hwsim::graph::channel_provenance::corr_key(&ch),
                         "channel_id": format!("{:?}", ch),
                         "src_gid": sid,
