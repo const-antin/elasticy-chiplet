@@ -8,16 +8,50 @@
 use std::collections::{HashMap, HashSet};
 use dam::channel::ChannelID;
 
-use crate::hwsim::graph::{function::Operation, node_visitor::NodeVisitor, nodes::{Bufferize, EdgeID, Node, NodeID}};
+use crate::hwsim::graph::{function::Operation, node_visitor::NodeVisitor, nodes::{Bufferize, EdgeID, Node, NodeID, NodeMeta, merged_chiplet_placement}};
 
 pub struct EliminateViews {
 // This is used to find an implied graph that is cut at streamify and
 //  bufferize nodes.
     input_channel_to_output_channel: HashMap<EdgeID, Vec<EdgeID>>,
-    path_with_view: HashMap<(EdgeID, EdgeID), Operation>,
+    path_with_view: HashMap<(EdgeID, EdgeID), (Operation, NodeMeta)>,
     marked_for_deletion: HashSet<NodeID>,
     rewrite_edges: HashMap<EdgeID, EdgeID>
 } 
+
+#[cfg(test)]
+mod chiplet_metadata_tests {
+    use super::*;
+    use crate::hwsim::graph::{function::{BaseOp, TypelessFunction, ValueType}, nodes::{Map, ChipletPlacement, next_id}};
+
+    fn permute_buffer(conflict: bool) -> Vec<Box<dyn Node>> {
+        let mid = ChannelID::new();
+        let mut permute = Map::new(vec![ChannelID::new()], mid, TypelessFunction {
+            operations: vec![(Operation::Permute { op: BaseOp::Variable(0, ValueType::Float), permute: vec![1, 0], transpose: false }, vec![0])],
+            n_inputs: 1, n_outputs: 1,
+        });
+        permute.meta.chiplet_placement = Some(ChipletPlacement { domain: 7, shard: 2 });
+        let mut buffer = Bufferize::new_inlined_streamify(vec![mid], vec![ChannelID::new()], vec![ChannelID::new()],
+            vec![ChannelID::new()], 1, vec![], false, None, next_id());
+        if conflict { buffer.meta.chiplet_placement = Some(ChipletPlacement { domain: 7, shard: 3 }); }
+        vec![Box::new(permute), Box::new(buffer)]
+    }
+
+    #[test]
+    fn chiplet_ownership_tagged_permute_moves_into_untagged_bufferize() {
+        let nodes = EliminateViews::run(permute_buffer(false));
+        assert_eq!(nodes.len(), 1);
+        let buffer = nodes[0].as_any().downcast_ref::<Bufferize>().unwrap();
+        assert_eq!(buffer.permute, vec![1, 0]);
+        assert_eq!(buffer.meta.chiplet_placement, Some(ChipletPlacement { domain: 7, shard: 2 }));
+    }
+
+    #[test]
+    #[should_panic(expected = "EliminateViews: incompatible chiplet ownership")]
+    fn chiplet_ownership_conflicting_permute_bufferize_is_rejected() {
+        EliminateViews::run(permute_buffer(true));
+    }
+}
 
     impl EliminateViews {
         pub fn run(nodes: Vec<Box<dyn Node>>) -> Vec<Box<dyn Node>> {
@@ -37,7 +71,7 @@ pub struct EliminateViews {
         // bufferize input. 
         // Process the nodes and remove the marked ones
 
-        let mut views_of_channel: HashMap<ChannelID, Vec<Operation>> = HashMap::new();
+        let mut views_of_channel: HashMap<ChannelID, Vec<(Operation, NodeMeta)>> = HashMap::new();
 
         let mut queue: Vec<_> = Vec::new();
         visitor_data.path_with_view.iter().for_each(|p| {
@@ -46,8 +80,8 @@ pub struct EliminateViews {
 
         let mut append_views_to_channel = 
             |old_channel, new_channel: EdgeID| {
-                let view_of_node: Option<Operation> = visitor_data.path_with_view.get(&(old_channel, new_channel.clone())).cloned();
-                let incoming_views: Vec<Operation> = views_of_channel.get(&old_channel).cloned().unwrap_or_default();
+                let view_of_node = visitor_data.path_with_view.get(&(old_channel, new_channel.clone())).cloned();
+                let incoming_views = views_of_channel.get(&old_channel).cloned().unwrap_or_default();
                 
                 let total_views = incoming_views.into_iter().chain(view_of_node.into_iter()).collect::<Vec<_>>();
 
@@ -104,8 +138,9 @@ pub struct EliminateViews {
 
                     if !view_ops.is_empty() {
                         println!("Bufferize node {} has views: {:?}", bufferize.get_id(), view_ops);
-                        // view_ops: Vec<Operation>
-                        for view in view_ops {
+                        for (view, meta) in view_ops {
+                            bufferize.meta.chiplet_placement = merged_chiplet_placement([&bufferize.meta, &meta])
+                                .expect("EliminateViews: incompatible chiplet ownership in view/Bufferize fusion");
                             match view {
                                 Operation::RepeatStatic(_) => {
                                     panic!("RepeatStatic should have already been eliminated while parsing the graph in lib.rs");
@@ -199,7 +234,7 @@ impl NodeVisitor for EliminateViews {
                 println!("Found a view node: {:?}", node);
 
                 assert!(node.func.operations.len() == 1);
-                self.path_with_view.insert((*node.inputs.iter().next().unwrap(), node.output), operation.clone());
+                self.path_with_view.insert((*node.inputs.iter().next().unwrap(), node.output), (operation.clone(), node.meta.clone()));
                 self.marked_for_deletion.insert(node.id);
 
                 assert!(node.inputs.len() == 1, "Map node should only have one input.");

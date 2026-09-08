@@ -271,6 +271,30 @@ mod chiplet_metadata_tests {
     use crate::hwsim::passes::expand_systolic_array::ExpandSystolicArrayPass;
 
     #[test]
+    fn chiplet_ownership_retile_accum_axes_reach_common_metadata_stamping() {
+        use step_perf_ir_proto::{operation::OpType, accum_func::AccumFn};
+        for (func, axis) in [
+            (AccumFn::RetileRow(step_perf_ir_proto::RetileRow {}), AccumRetileAxis::Row),
+            (AccumFn::RetileCol(step_perf_ir_proto::RetileCol {}), AccumRetileAxis::Col),
+        ] {
+            let mut graph = decode_program_graph("examples/attention_layernorm.pb");
+            let op = graph.operators.iter_mut().find(|op| matches!(op.op_type, Some(OpType::Accum(_)))).expect("fixture Accum");
+            if let Some(OpType::Accum(accum)) = &mut op.op_type {
+                accum.func = Some(step_perf_ir_proto::AccumFunc { accum_fn: Some(func) });
+            }
+            op.chiplet_placement = Some(step_perf_ir_proto::ChipletPlacement { domain: 7, shard: 2 });
+            op.parallel_factor = 3;
+            let groups = [(op.id, 23)].into_iter().collect();
+            let nodes = parse_to_nodes_graph_with_groups(&graph, &groups);
+            let accum = nodes.iter().find_map(|n| n.as_any().downcast_ref::<AccumRetile>()).expect("retile descendant");
+            assert_eq!(accum.axis, axis);
+            assert_eq!(accum.meta.chiplet_placement, Some(ChipletPlacement { domain: 7, shard: 2 }));
+            assert_eq!(accum.meta.context, Some(23));
+            assert_eq!(accum.meta.parallel_factor, 3);
+        }
+    }
+
+    #[test]
     fn chiplet_ownership_survives_parser_clone_downtile_and_systolic_expansion() {
         let mut graph = decode_program_graph("examples/attention_layernorm.pb");
         let old_nodes = parse_to_nodes_graph(&graph);
@@ -1448,7 +1472,7 @@ fn parse_to_nodes_graph_inner(
                 // Create a Reshape node
                 nodes.push(Box::new(reshape_node))
             }
-            Some(step_perf_ir_proto::operation::OpType::Accum(accum)) => {
+            Some(step_perf_ir_proto::operation::OpType::Accum(accum)) => 'accum: {
                 // Input channel
                 let input_channel =
                     get_or_create_input!(accum.input_id, accum.stream_idx.unwrap_or(0));
@@ -1470,7 +1494,7 @@ fn parse_to_nodes_graph_inner(
                             AccumRetileAxis::Row,
                             to_symbolic(&accum.dtype_b),
                         )));
-                        continue;
+                        break 'accum;
                     }
                     step_perf_ir_proto::accum_func::AccumFn::RetileCol(_retile_col) => {
                         let col_limit = match to_symbolic(&accum.dtype_b)[1] {
@@ -1486,7 +1510,7 @@ fn parse_to_nodes_graph_inner(
                             AccumRetileAxis::Col,
                             to_symbolic(&accum.dtype_b),
                         )));
-                        continue;
+                        break 'accum;
                     }
                     _ => {}
                 }
