@@ -1,14 +1,14 @@
 from dataclasses import dataclass
 from abc import ABC
 from math import prod
-from typing import List, Union, Tuple
+from typing import List, Union, Tuple, Optional
 
 from networkx import MultiDiGraph
 import torch
 
 from step_py.datatype import Stream, Float32
 from step_py.functions import map_accum_fn, map_fn, init_fn
-from step_py.ops import LinearOffChipLoad
+from step_py.ops import LinearOffChipLoad, ChipletPlacement
 from step_py.ops import (
     Reshape,
     Bufferize,
@@ -33,6 +33,19 @@ class LinearTileConfig:
 LinearInput = Union[torch.Tensor, StepOps, Tuple[StepOps, int]]
 
 
+def _chiplet_tagger(domain):
+    # Validate before constructing any operators or changing the caller's graph.
+    if domain is not None:
+        ChipletPlacement(domain, 0)
+
+    def own(op, shard=0):
+        if domain is not None:
+            op.on_chiplet(domain=domain, shard=shard)
+        return op
+
+    return own
+
+
 def Linear_Spatial(
     step_graph: MultiDiGraph,
     input: torch.Tensor,
@@ -46,6 +59,8 @@ def Linear_Spatial(
     weight_transposed: bool = True,
     group_id: int = 0,
     share_weight_readers: bool = False,
+    spatial_activation_reads: bool = False,
+    chiplet_domain: Optional[int] = None,
 ) -> StepOps:
     """Explicit K-by-N spatial grid for ``input @ weight.T`` (default layout).
 
@@ -63,7 +78,20 @@ def Linear_Spatial(
     With share_weight_readers=True, keep the same compute grid but use one
     reader per column. Its K-shard tiles are interleaved and explicitly routed
     to grid rows by Parallelize. No per-cell address reader is then required.
+
+    With spatial_activation_reads=True, each grid row independently loads its
+    contiguous K shard of the activation tensor. This bypasses activation
+    Flatten/Parallelize/Reshape nodes, retaining complete batch/outer tags at
+    each reader. Horizontal broadcasts and downward sums are unchanged. This
+    option is independent of share_weight_readers; readers have parallel_factor=1.
+    Tensor shards are packed contiguously for the off-chip reader's layout.
+
+    chiplet_domain assigns logical ownership, with shard = row * grid_cols +
+    column. Private cell operators share that owner; routing is owned by its
+    emitter. Reassembly is owned by the first bottom-row cell. None leaves the
+    graph unannotated. Ownership does not select physical tile coordinates.
     """
+    own = _chiplet_tagger(chiplet_domain)
     for name, value in [('grid_rows', grid_rows), ('grid_cols', grid_cols),
                         ('tile m', tile_config.m), ('tile k', tile_config.k),
                         ('tile n', tile_config.n), ('comp_bw', comp_bw)]:
@@ -82,6 +110,8 @@ def Linear_Spatial(
         raise ValueError('K and N must divide evenly into tile-aligned grid shards')
     if input.shape[-2] % tile_config.m:
         raise ValueError('M must be divisible by tile m')
+    if chiplet_domain is not None:
+        ChipletPlacement(chiplet_domain, grid_rows * grid_cols - 1)
 
     shard_k, shard_n = k // grid_rows, n // grid_cols
     kt, nt = shard_k // tile_config.k, shard_n // tile_config.n
@@ -93,7 +123,7 @@ def Linear_Spatial(
         stride *= extent
     strides.reverse()
 
-    def restore(stream, shape):
+    def restore(stream, shape, owner=0):
         # Rank-zero routing survives hardware downtiling. Rebuild every static
         # outer axis afterwards, including the leading singleton store axis.
         # Split innermost axes from outside in: hwsim's downtiler supports
@@ -102,10 +132,26 @@ def Linear_Spatial(
             stream = Reshape(
                 step_graph, stream, chunk_size=prod(shape[axis + 1:]),
                 reshape_rank=0, write_back_mu=False, group_id=group_id)
+            own(stream, owner)
         return stream
 
     activation_shape = (1,) + outer + (nt, kt)
-    if grid_rows == 1:
+    if spatial_activation_reads and grid_rows > 1:
+        # Packed activation shards have a smaller row pitch than the original
+        # tensor; derive every batch/M stride from the shard's K-tile count.
+        shard_strides = []
+        shard_stride = kt
+        for extent in reversed(outer):
+            shard_strides.append(shard_stride)
+            shard_stride *= extent
+        shard_strides.reverse()
+        row_inputs = [LinearOffChipLoad(
+            input[..., r*shard_k:(r+1)*shard_k].contiguous(),
+            stride=tuple(shard_strides) + (0, 1), out_shape_tiled=outer + (nt, kt),
+            tile_row=tile_config.m, tile_col=tile_config.k,
+            par_dispatch=par_dispatch, parallel_factor=1, group_id=group_id)
+            for r in range(grid_rows)]
+    elif grid_rows == 1:
         source = LinearOffChipLoad(
             input, stride=tuple(strides) + (0, 1), out_shape_tiled=outer + (nt, kt),
             tile_row=tile_config.m, tile_col=tile_config.k,
@@ -122,7 +168,13 @@ def Linear_Spatial(
         flat = Flatten(step_graph, source, 0, get_stream(source).rank, group_id=group_id)
         split = Parallelize(step_graph, flat, parallelize_rank=0,
                             num_consumers=grid_rows, group_id=group_id)
-        row_inputs = [restore((split, r), activation_shape) for r in range(grid_rows)]
+        own(source)
+        own(flat)
+        own(split)
+        row_inputs = [restore((split, r), activation_shape, r * grid_cols) for r in range(grid_rows)]
+
+    for r, row_input in enumerate(row_inputs):
+        own(row_input, r * grid_cols)
 
     column_weights = []
     if share_weight_readers and grid_rows > 1:
@@ -140,14 +192,20 @@ def Linear_Spatial(
             flat_w = Flatten(step_graph, source_w, 0, get_stream(source_w).rank, group_id=group_id)
             split_w = Parallelize(step_graph, flat_w, parallelize_rank=0,
                                   num_consumers=grid_rows, group_id=group_id)
-            column_weights.append([restore((split_w, r), activation_shape) for r in range(grid_rows)])
+            own(source_w, c)
+            own(flat_w, c)
+            own(split_w, c)
+            column_weights.append([restore((split_w, r), activation_shape, r * grid_cols + c)
+                                   for r in range(grid_rows)])
 
     bottoms = [None] * grid_cols
     for r in range(grid_rows):
         horizontal = row_inputs[r]
         for c in range(grid_cols):
+            owner = r * grid_cols + c
             if c < grid_cols - 1:
                 taps = Broadcast(step_graph, horizontal, num_consumers=2, group_id=group_id)
+                own(taps, owner)
                 activation, horizontal = (taps, 0), (taps, 1)
             else:
                 activation = horizontal
@@ -161,27 +219,35 @@ def Linear_Spatial(
                 tile_row=tile_config.n if weight_transposed else tile_config.k,
                 tile_col=tile_config.k if weight_transposed else tile_config.n,
                 par_dispatch=par_dispatch, parallel_factor=1, group_id=group_id)
+            own(reader, owner)
             partial = BinaryMapAccum(
                 step_graph, activation, reader,
                 fn=map_accum_fn.Matmul(weight_transposed=weight_transposed),
                 init_fn=init_fn.Zero(shape=(tile_config.m, tile_config.n), dtype=Float32()),
                 rank=1, write_back_mu=write_back_mu,
                 compute_bw=comp_bw, parallel_factor=1, group_id=group_id)
+            own(partial, owner)
             bottoms[c] = partial if r == 0 else BinaryMap(
                 step_graph, bottoms[c], partial, fn=map_fn.Add(),
                 write_back_mu=write_back_mu, compute_bw=comp_bw, group_id=group_id)
+            own(bottoms[c], owner)
 
     if grid_cols == 1:
         return bottoms[0]
     flat_outputs = [Flatten(step_graph, stream, 1, get_stream(stream).rank, group_id=group_id)
                     for stream in bottoms]
+    bottom_owner = (grid_rows - 1) * grid_cols
+    for c, stream in enumerate(flat_outputs):
+        own(stream, bottom_owner + c)
     # Preserve the local N axis: rank-one reassembly drains each column's
     # complete N block. switch_cycles specifies latency, not a tile count.
     merged = StaticReassemble(step_graph, flat_outputs, merge_rank=1,
                               switch_cycles=[1] * grid_cols,
                               write_back_mu=write_back_mu, group_id=group_id)
+    own(merged, bottom_owner)
     merged = Flatten(step_graph, merged, 0, get_stream(merged).rank, group_id=group_id)
-    return restore(merged, (1,) + outer + (n // tile_config.n,))
+    own(merged, bottom_owner)
+    return restore(merged, (1,) + outer + (n // tile_config.n,), bottom_owner)
 
 
 def Linear(
@@ -358,6 +424,7 @@ def Linear_TP_Row(
     load_parallel_factor: int = 1,
     matmul_parallel_factor: int = 1,
     group_id: int = 0,
+    chiplet_domain: Optional[int] = None,
 ) -> StepOps:
     """
     Row-parallel tiled linear.
@@ -368,16 +435,31 @@ def Linear_TP_Row(
 
     weight_transposed=True  → weight shape [N, K] (hwsim-compatible, default)
     weight_transposed=False → weight shape [K, N]
+
+    chiplet_domain assigns each K branch a logical shard owner. The single
+    activation reader and routing belong to shard zero; each reduction belongs
+    to its left contributing shard. The returned owner can also tag the store.
+    Tagged graphs require unit hardware parallel factors. Their activation
+    reader interleaves K tiles across shards so bounded channels make progress
+    while GEMM writeback results stream directly into reducers, without extra
+    per-shard Bufferize/Streamify materialization. None preserves the existing
+    graph and parallel-factor behavior.
     """
+    own = _chiplet_tagger(chiplet_domain)
     if (
         not isinstance(tp_degree, int)
         or isinstance(tp_degree, bool)
         or tp_degree <= 0
     ):
         raise ValueError("tp_degree must be a positive integer")
+    if chiplet_domain is not None:
+        ChipletPlacement(chiplet_domain, tp_degree - 1)
+        if load_parallel_factor != 1 or matmul_parallel_factor != 1:
+            raise ValueError("chiplet ownership requires load/matmul parallel_factor=1")
 
     if tp_degree == 1:
-        return Linear(
+        existing = set(step_graph)
+        result = Linear(
             step_graph=step_graph,
             input=input,
             weight=weight,
@@ -390,6 +472,10 @@ def Linear_TP_Row(
             matmul_parallel_factor=matmul_parallel_factor,
             group_id=group_id,
         )
+        for node in step_graph:
+            if node not in existing:
+                own(node)
+        return result
 
     if not isinstance(input, torch.Tensor):
         raise NotImplementedError(
@@ -429,6 +515,8 @@ def Linear_TP_Row(
     partial_results = []
     input_shape = tuple(input.shape)
     outer_dims = input_shape[:-2] + (input_shape[-2] // tile_config.m,)
+    omit_m_axis = chiplet_domain is not None and outer_dims[-1] == 1
+    compute_outer_dims = outer_dims[:-1] if omit_m_axis else outer_dims
     full_k_tiles = k // tile_config.k
     shard_k_tiles = shard_k // tile_config.k
     n_tiles = n // tile_config.n
@@ -439,12 +527,23 @@ def Linear_TP_Row(
         running_stride *= dim
     input_outer_strides.reverse()
 
+    if chiplet_domain is not None:
+        # Extent-one axes contribute no address variation. Omitting them here
+        # preserves the exact token order while avoiding redundant flatten
+        # metadata in the activation IO group. Branches restore compute axes;
+        # an omitted singleton M axis is restored once after reduction.
+        reader_axes = [(extent, stride) for extent, stride in zip(
+            outer_dims + (n_tiles, shard_k_tiles, tp_degree),
+            tuple(input_outer_strides) + (0, 1, shard_k_tiles)) if extent != 1]
+
     formatted_input = LinearOffChipLoad(
         underlying=input,
-        stride=(shard_k_tiles,) + tuple(input_outer_strides) + (0, 1),
-        out_shape_tiled=(tp_degree,)
-        + outer_dims
-        + (n_tiles, shard_k_tiles),
+        stride=(tuple(stride for _, stride in reader_axes)
+                if chiplet_domain is not None else
+                (shard_k_tiles,) + tuple(input_outer_strides) + (0, 1)),
+        out_shape_tiled=(tuple(extent for extent, _ in reader_axes)
+                         if chiplet_domain is not None else
+                         (tp_degree,) + outer_dims + (n_tiles, shard_k_tiles)),
         tile_row=tile_config.m,
         tile_col=tile_config.k,
         par_dispatch=par_dispatch,
@@ -455,26 +554,39 @@ def Linear_TP_Row(
     flattened_input = Flatten(
         graph=step_graph,
         input=formatted_input,
-        min_rank=input_rank - 1,
+        min_rank=0 if chiplet_domain is not None else input_rank - 1,
         max_rank=input_rank,
         group_id=group_id,
     )
     parallelized_input = Parallelize(
         graph=step_graph,
         input=flattened_input,
-        parallelize_rank=get_stream(flattened_input).rank,
+        parallelize_rank=0 if chiplet_domain is not None else get_stream(flattened_input).rank,
         num_consumers=tp_degree,
         group_id=group_id,
     )
+    own(formatted_input)
+    own(flattened_input)
+    own(parallelized_input)
 
     for shard_idx, weight_shard in enumerate(weight_shards):
         weight_shard = weight_shard.contiguous()
+        shard_input = (parallelized_input, shard_idx)
+        if chiplet_domain is not None:
+            # Restore static axes after rank-zero interleaving. Each shard
+            # observes its own original tile order, including all batch axes.
+            shard_shape = (1,) + compute_outer_dims + (n_tiles, shard_k_tiles)
+            for axis in range(len(shard_shape) - 1):
+                shard_input = Reshape(
+                    step_graph, shard_input, chunk_size=prod(shard_shape[axis + 1:]),
+                    reshape_rank=0, write_back_mu=False, group_id=group_id)
+                own(shard_input, shard_idx)
 
         formatted_weight = LinearOffChipLoad(
             underlying=weight_shard,
-            stride=(0,) * len(outer_dims)
+            stride=(0,) * len(compute_outer_dims)
             + ((shard_k_tiles, 1) if weight_transposed else (1, n_tiles)),
-            out_shape_tiled=outer_dims + (n_tiles, shard_k_tiles),
+            out_shape_tiled=compute_outer_dims + (n_tiles, shard_k_tiles),
             tile_row=tile_config.n if weight_transposed else tile_config.k,
             tile_col=tile_config.k if weight_transposed else tile_config.n,
             par_dispatch=par_dispatch,
@@ -484,7 +596,7 @@ def Linear_TP_Row(
 
         partial_result = BinaryMapAccum(
             graph=step_graph,
-            in1=(parallelized_input, shard_idx),
+            in1=shard_input,
             in2=formatted_weight,
             fn=map_accum_fn.Matmul(weight_transposed=weight_transposed),
             init_fn=init_fn.Zero(
@@ -497,7 +609,9 @@ def Linear_TP_Row(
             group_id=group_id,
             parallel_factor=matmul_parallel_factor,
         )
-        if tp_degree > 1:
+        own(formatted_weight, shard_idx)
+        own(partial_result, shard_idx)
+        if tp_degree > 1 and chiplet_domain is None:
             buffer_rank = get_stream(partial_result).rank
             buffered_result = Bufferize(
                 step_graph,
@@ -505,6 +619,7 @@ def Linear_TP_Row(
                 rank=buffer_rank,
                 group_id=group_id,
             )
+            own(buffered_result, shard_idx)
             partial_result = Streamify(
                 step_graph,
                 buffered_result,
@@ -512,6 +627,7 @@ def Linear_TP_Row(
                 rank=buffer_rank,
                 group_id=group_id,
             )
+            own(partial_result, shard_idx)
         partial_results.append(partial_result)
 
     while len(partial_results) > 1:
@@ -533,9 +649,18 @@ def Linear_TP_Row(
                     group_id=group_id,
                 )
             )
+            if chiplet_domain is not None:
+                own(next_level[-1], partial_results[idx].chiplet_placement.shard)
         partial_results = next_level
 
-    return partial_results[0]
+    result = partial_results[0]
+    if omit_m_axis:
+        # One M tile needs no private tag axis on each shard. Restore that
+        # singleton once after reduction, preserving every original batch axis.
+        result = Reshape(step_graph, result, chunk_size=n_tiles, reshape_rank=0,
+                         write_back_mu=False, group_id=group_id)
+        own(result)
+    return result
 
 def Linear_TP_Column(
     step_graph: MultiDiGraph,

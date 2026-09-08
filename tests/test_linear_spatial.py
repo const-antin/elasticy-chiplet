@@ -11,7 +11,7 @@ from step_py.kernels import linear
 from step_py.ops import BinaryMap, BinaryMapAccum, Broadcast, LinearOffChipLoad, OffChipStore
 
 
-def build(rows=2, cols=2, batch=(), transposed=True, shared=False, asymmetric=False):
+def build(rows=2, cols=2, batch=(), transposed=True, shared=False, asymmetric=False, spatial=False):
     torch.manual_seed(12)
     local_k, local_n = (32, 256) if asymmetric == 2 else ((48, 64) if asymmetric else (32, 32))
     x = torch.randn(*batch, 32, rows * local_k) * .1
@@ -22,7 +22,7 @@ def build(rows=2, cols=2, batch=(), transposed=True, shared=False, asymmetric=Fa
     out = fn(graph, x, w if transposed else w.T.contiguous(),
              linear.LinearTileConfig(m=8 if asymmetric else 16, k=16, n=32 if asymmetric else 16), 256, True,
              grid_rows=rows, grid_cols=cols, weight_transposed=transposed,
-             share_weight_readers=shared)
+             share_weight_readers=shared, spatial_activation_reads=spatial)
     return graph, out, x, w
 
 
@@ -75,6 +75,28 @@ def test_column_readers_route_disjoint_k_shards_to_all_grid_cells():
     assert all(n.parallel_factor == 1 for n in graph)
 
 
+@pytest.mark.parametrize('rows,cols', [(1, 1), (1, 3), (3, 1), (2, 2), (3, 2)])
+@pytest.mark.parametrize('shared', [False, True])
+def test_spatial_activation_readers_bypass_routing_and_load_disjoint_shards(rows, cols, shared):
+    from step_py.ops import Parallelize, get_stream
+    graph, out, x, w = build(rows, cols, batch=(2, 3), shared=shared, spatial=True)
+    gemms = [n for n in graph if isinstance(n, BinaryMapAccum)]
+    readers = []
+    for row in range(rows):
+        first_input = gemms[row * cols].in1
+        reader = first_input[0].input if cols > 1 else first_input
+        assert isinstance(reader, LinearOffChipLoad)  # No flatten/split/restore path.
+        torch.testing.assert_close(reader.underlying, x[..., row*32:(row+1)*32])
+        assert reader.underlying.is_contiguous()
+        assert get_stream(reader).shape == (1, 2, 3, 2, 2, 2)
+        readers.append(reader)
+    assert len({id(reader) for reader in readers}) == rows
+    weight_readers = cols if shared else rows * cols
+    assert sum(isinstance(n, LinearOffChipLoad) for n in graph) == rows + weight_readers
+    assert sum(isinstance(n, Parallelize) for n in graph) == (cols if shared and rows > 1 else 0)
+    assert all(n.parallel_factor == 1 for n in graph)
+
+
 @pytest.mark.parametrize('x_shape,w_shape,tile', [
     ((32, 63), (64, 63), (16,16,16)), ((32,64), (63,64), (16,16,16)),
     ((31,64), (64,64), (16,16,16)), ((32,64), (64,32), (16,16,16)),
@@ -89,12 +111,12 @@ def test_invalid_geometry_does_not_modify_graph(x_shape, w_shape, tile):
     assert not graph
 
 
-def functional(directory, rows, cols, batched, transposed, shared=0, asymmetric=0):
+def functional(directory, rows, cols, batched, transposed, shared=0, asymmetric=0, spatial=0):
     import numpy as np
     from rewrite.broadcast import infer_broadcast
     from sim import simulate, HBMConfig, SimConfig
     os.chdir(directory)
-    graph, out, x, w = build(rows, cols, (2, 3) if batched else (), bool(transposed), bool(shared), asymmetric)
+    graph, out, x, w = build(rows, cols, (2, 3) if batched else (), bool(transposed), bool(shared), asymmetric, bool(spatial))
     OffChipStore(graph, out, par_dispatch=1, store_file_name='output')
     simulate(infer_broadcast(graph), False, HBMConfig(64, 32, 2, 2, 1, 14),
              SimConfig(channel_depth=2, functional_sim=True), 'spatial.pb')
@@ -106,7 +128,8 @@ def functional(directory, rows, cols, batched, transposed, shared=0, asymmetric=
                          [(1,1,0,1,0), (2,2,0,1,0), (2,3,0,0,0), (3,2,1,1,0),
                           (1,3,1,0,0), (3,1,0,1,0), (2,3,1,0,1), (3,2,0,1,1), (2,2,0,1,2)])
 @pytest.mark.parametrize('shared', [0, 1])
-def test_step_perf_matches_torch(tmp_path, rows, cols, batched, transposed, asymmetric, shared):
+@pytest.mark.parametrize('spatial', [0, 1])
+def test_step_perf_matches_torch(tmp_path, rows, cols, batched, transposed, asymmetric, shared, spatial):
     root = Path(__file__).resolve().parents[1]
     env = dict(os.environ, PYTHONPATH=os.pathsep.join(str(p) for p in
                [root, root/'src', root/'src/step_py', root/'src/proto']), PYTHONUNBUFFERED='1')
@@ -114,7 +137,7 @@ def test_step_perf_matches_torch(tmp_path, rows, cols, batched, transposed, asym
     with log.open('w') as stream:
         try:
             result = subprocess.run([sys.executable, __file__, str(tmp_path),
-                                     *map(str, (rows, cols, batched, transposed, shared, asymmetric))],
+                                     *map(str, (rows, cols, batched, transposed, shared, asymmetric, spatial))],
                                     env=env, stdout=stream, stderr=subprocess.STDOUT, timeout=30)
         except subprocess.TimeoutExpired:
             pytest.fail('step-perf timed out: ' + log.read_text()[-4000:])
