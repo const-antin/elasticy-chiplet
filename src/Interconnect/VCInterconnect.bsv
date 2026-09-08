@@ -957,9 +957,15 @@ module mkVCInputUnit#(Integer initial_credit, Int#(32) x, Int#(32) y, Int#(32) c
     // credit flit ever needs to traverse a chip boundary. On-chip streams are unaffected.
     UInt#(32) tgt_x = unpack(zeroExtend(pack(data_attached.x)));
     UInt#(32) tgt_y = unpack(zeroExtend(pack(data_attached.y)));
+`ifdef CHIPLET_SYSTEM
+    // ChipletSystem connects return-credit edges; remote data spends credits
+    // exactly like local data. The legacy MultiChipSystem remains credit-less.
+    Bool is_off_chip_target = False;
+`else
     Bool is_off_chip_target = is_non_zero_dest &&
         ((tgt_x < chip_x0) || (tgt_x >= chip_x0 + chip_w) ||
          (tgt_y < chip_y0) || (tgt_y >= chip_y0 + chip_h));
+`endif
 
     Bool is_credit_relevant = !is_corner && is_non_zero_dest && !vc_data_is_credit_free(data_attached.data) && !is_off_chip_target;
 
@@ -1083,9 +1089,13 @@ module mkVCOutputUnit#(Int#(32) x, Int#(32) y, Integer num_credits, UInt#(32) ch
         // credit flit would need to cross the boundary that MultiChipSystem no longer bridges).
         UInt#(32) src_x = unpack(zeroExtend(pack(data.src_x)));
         UInt#(32) src_y = unpack(zeroExtend(pack(data.src_y)));
+`ifdef CHIPLET_SYSTEM
+        Bool off_chip_source = False;
+`else
         Bool off_chip_source =
             (src_x < chip_x0) || (src_x >= chip_x0 + chip_w) ||
             (src_y < chip_y0) || (src_y >= chip_y0 + chip_h);
+`endif
         if (!vc_data_is_credit_free(data.data) && !off_chip_source)
             credit_fifo.enq(VCCreditFlit {
                 vc: vc_id,

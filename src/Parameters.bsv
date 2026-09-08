@@ -10,15 +10,33 @@
 typedef TILE_SIZE_C TILE_SIZE;
 typedef FRPS_C FRAMES_PER_SET;
 typedef SETS_C SETS;
+`ifdef CHIPLET_SYSTEM
+`ifndef CHIPLET_GRID_N
+`define CHIPLET_GRID_N 1
+`endif
+typedef `CHIPLET_GRID_N GRID_N;
+`else
 typedef 4 GRID_N;
+`endif
 typedef GRID_N NUM_PMUS_X;
 typedef TAdd#(TMul#(2, GRID_N), 1) NUM_PMUS_Y;
 
 // Multi-chip arrangement: a CHIPS_X x CHIPS_Y grid of ModernHeteroSystem tiles.
 // Each tile keeps the per-chip GRID_N layout; tiles are offset into one large
 // absolute coordinate grid (see mkMultiChipSystem).
+`ifdef CHIPLET_SYSTEM
+`ifndef CHIPLET_GRID_X
+`define CHIPLET_GRID_X 2
+`endif
+`ifndef CHIPLET_GRID_Y
+`define CHIPLET_GRID_Y 2
+`endif
+typedef `CHIPLET_GRID_X CHIPS_X;
+typedef `CHIPLET_GRID_Y CHIPS_Y;
+`else
 typedef 1 CHIPS_X;
 typedef 1 CHIPS_Y;
+`endif
 typedef TMul#(CHIPS_X, CHIPS_Y) NUM_CHIPS;
 
 typedef Int#(SCALAR_C) Scalar;
@@ -172,7 +190,14 @@ typedef struct {
     Location location;
 } TargetLoc deriving (Bits, Eq, FShow);
 
+`ifdef CHIPLET_SYSTEM
+`ifndef CHIPLET_STREAM_SLOTS
+`define CHIPLET_STREAM_SLOTS 10
+`endif
+typedef `CHIPLET_STREAM_SLOTS MAX_STREAM_IDS_PER_TYPE;
+`else
 typedef 105 MAX_STREAM_IDS_PER_TYPE;
+`endif
 
 typedef OFFCHIP_FRPS_C    OFFCHIP_FRPS;
 typedef OFFCHIP_SETS_C    OFFCHIP_SETS;
