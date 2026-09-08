@@ -214,3 +214,68 @@ python3.11 scripts/check_chiplet_throughput.py \
 Raw log and JSON measurement are in `example/out/chiplet_link_sanity/cross/`.
 The sanity result does not establish multi-port aggregate or throttled fairness;
 those have separate arbiter tests and workload measurements.
+
+## Combined sequence/KV decode pilot
+
+`example/programs/tiny_decode_chiplet.py` adapts the combined sequence/KV
+attention helpers from step_tl `feature/combined-sequence-kv-tp` at `546e5d0`.
+The small pilot uses batch=1, one head, head_dim=32, tile_N=16, two cache
+blocks, and sequence/K/V parallel degrees all two. Four logical owners each
+contain two GEMV units. Score partials are summed before exponentiation;
+sequence lanes share a global denominator, V columns are reassembled late,
+and the last sequence lane performs all four cache writes.
+
+The initial 2x2, GRID_N=1 fabric cannot fit the graph: the initial packed
+graph needs 8 MMUs, 47 PMUs, 23 IO groups and 8 CUs. GRID_N=2 also has too
+few PMUs in aggregate. The pilot therefore uses the user-authorized
+**2x2 chiplets with GRID_N=3**, giving each chiplet 9 MMUs, 21 PMUs, 9 IO
+groups and 9 CUs. Shared live K/V inputs belong to the last sequence lane's
+first column, balancing IO demand without changing the computation.
+Placement remains constrained simulated annealing, not Python coordinates.
+
+Verified before hardware execution:
+
+- Actual step-perf output agrees with the torch reference; all four updated
+  cache sidecars are checked by `tests/test_tiny_decode_chiplet.py`.
+- PnR contracts eight KV reads and four KV writes and emits 97 configurations.
+- The N3-aware instruction validator accepts all 97 configurations.
+- Real-hex DFSIM terminates all 241 active nodes with zero errors and zero
+  shape/flit mismatches. Its 31 pending view nodes are not active operators.
+- DFSIM's four cache-write data streams each contain one tile and an End;
+  expected Bluesim outputs are `72.hex`, `90.hex`, `108.hex`, and `126.hex`
+  with one tile each, plus two attention-result tiles in `147.hex`.
+
+Two prerequisite compiler fixes are included: preserve side-effecting random
+stores even when their dummy output is unused, and allocate collision-free
+IDs for broadcast-tree relays. Both have focused regression tests and review.
+
+The larger Bluesim build uses separate cache and binary directories, preserving
+the completed GEMM sweeps' executable:
+
+```sh
+cd elasticy
+/usr/bin/time -p make lightning \
+  TOPFILE=src/System/ChipletSystem.bsv TOPMODULE=mkChipletSystemTest \
+  'BSC_DEFS=-D CHIPLET_SYSTEM -D CHIPLET_GRID_N=3' \
+  B_SIM_BUILD_DIR=build/bluesim/chiplet_decode_n3 \
+  BIN_DIR=build/bin/chiplet_decode_n3 -o b_sim
+```
+
+The first N3 build failed after 2305.31 seconds: the top-level compiler was
+killed with signal 9 after sustained system paging. The independently
+synthesized N3 chiplet completed, but no top-level executable was produced.
+A separate instruction-encoder build completed in 12.62 seconds. A concrete
+synthesis boundary for the repeated side-budget arbiters is included in the
+elasticy submodule. The saved generated N3 model was recovered without
+rerunning Bluespec elaboration: its 180,923-call reset block was split into 45
+ordered helpers, the model stub and all native objects compiled, and the
+225-MiB Bluesim shared library linked successfully. The helper transformer and
+four focused tests are in `elasticy/res/split_reset_helpers.py` and
+`elasticy/res/tests/test_split_reset_helpers.py`.
+
+The linked executable has not yet completed the decode smoke run or bandwidth
+sweep. Therefore no decode Bluesim cycle count, full-size attention result, or
+decode bandwidth measurement is claimed. The native link is verified; runtime
+execution remains an explicit follow-up gate.
+As with the GEMMs, Bluesim's synthetic reads/reduced-width arithmetic can
+establish transport and completion, not floating-point numerical equivalence.
