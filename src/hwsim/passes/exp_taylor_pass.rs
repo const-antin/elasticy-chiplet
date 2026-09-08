@@ -117,6 +117,9 @@ impl ExpToTaylorPass {
             },
         )) as Box<dyn Node>);
 
+        for child in &mut nodes_vec {
+            *child.get_meta_mut() = node.meta.clone();
+        }
         nodes_vec
     }
 }

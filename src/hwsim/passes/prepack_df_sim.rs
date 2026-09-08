@@ -2596,6 +2596,7 @@ mod tests {
             group_id: 0,
             name: "test_select_gen".to_string(),
             parallel_factor: 1,
+            chiplet_placement: None,
         };
 
         // Create FilterLastTile operation that consumes output of producer
@@ -2611,6 +2612,7 @@ mod tests {
             group_id: 0,
             name: "test_filter_last_tile".to_string(),
             parallel_factor: 1,
+            chiplet_placement: None,
         };
 
         // Sink for FilterLastTile's output -- without a real consumer, the
@@ -2642,6 +2644,7 @@ mod tests {
             group_id: 0,
             name: "test_off_chip_store".to_string(),
             parallel_factor: 1,
+            chiplet_placement: None,
         };
 
         let program_graph = ProgramGraph {

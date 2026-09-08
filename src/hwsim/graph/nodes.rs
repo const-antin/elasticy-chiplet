@@ -10,6 +10,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 pub type EdgeID = ChannelID;
 pub type NodeID = usize;
 
+/// Logical ownership, independent of execution context and physical coordinates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ChipletPlacement {
+    pub domain: u32,
+    pub shard: u32,
+}
+
 use crate::hwsim::graph::tile::SymTileDim;
 
 /// Per-node metadata for multi-context placement.
@@ -22,6 +29,7 @@ use crate::hwsim::graph::tile::SymTileDim;
 /// placement_group MUST be placed at the same physical tile.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct NodeMeta {
+    pub chiplet_placement: Option<ChipletPlacement>,
     pub context: Option<usize>,
     pub placement_group: Option<usize>,
     /// Output stream iteration shape (number of tiles per dimension).
@@ -35,6 +43,7 @@ pub struct NodeMeta {
 impl Default for NodeMeta {
     fn default() -> Self {
         Self {
+            chiplet_placement: None,
             context: None,
             placement_group: None,
             out_shape: None,
@@ -42,6 +51,21 @@ impl Default for NodeMeta {
             parallel_factor: 1,
         }
     }
+}
+
+/// A fused node can carry one ownership pair. Decline fusion if tagged inputs differ,
+/// including different domains: keeping the nodes separate preserves both constraints.
+pub fn merged_chiplet_placement<'a>(
+    metas: impl IntoIterator<Item = &'a NodeMeta>,
+) -> Result<Option<ChipletPlacement>, &'static str> {
+    let mut owner = None;
+    for next in metas.into_iter().filter_map(|m| m.chiplet_placement) {
+        if owner.is_some_and(|current| current != next) {
+            return Err("incompatible chiplet ownership in fused node");
+        }
+        owner = Some(next);
+    }
+    Ok(owner)
 }
 
 // Convention: tile_size is [rows, cols].
@@ -188,6 +212,7 @@ impl Clone for Box<dyn Node> {
 }
 
 static DEFAULT_META: NodeMeta = NodeMeta {
+    chiplet_placement: None,
     context: None,
     placement_group: None,
     out_shape: None,
@@ -5066,9 +5091,12 @@ pub struct Hypernode {
 
 impl Hypernode {
     pub fn new(nodes: Vec<Box<dyn Node>>) -> Self {
+        let mut meta = NodeMeta::default();
+        meta.chiplet_placement = merged_chiplet_placement(nodes.iter().map(|n| n.get_meta()))
+            .expect("Hypernode: incompatible chiplet ownership in fused node");
         Self {
             id: next_id(),
-            meta: NodeMeta::default(),
+            meta,
             nodes,
             tile_size: None,
         }

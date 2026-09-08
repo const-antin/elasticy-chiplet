@@ -1166,6 +1166,7 @@ impl<'a> Downtiler<'a> {
             for (sub_idx, node) in nodes_vec.iter_mut().enumerate() {
                 let meta = node.get_meta_mut();
                 meta.context = orig_meta.context;
+                meta.chiplet_placement = orig_meta.chiplet_placement;
                 if let Some(pg) = orig_meta.placement_group {
                     meta.placement_group = Some(pg * 1000 + sub_idx);
                 }

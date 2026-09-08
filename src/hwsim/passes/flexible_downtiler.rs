@@ -24,6 +24,50 @@ pub struct FlexibleDowntilerConfig {
 
 pub struct FlexibleDowntiler;
 
+#[cfg(test)]
+mod chiplet_metadata_tests {
+    use super::*;
+    use crate::hwsim::{graph::{nodes::ChipletPlacement, function::{BaseOp, TypelessFunction, ValueType}}, scalar::Scalar};
+
+    #[test]
+    fn chiplet_ownership_survives_flexible_gemm_helpers() {
+        let a = ChannelID::new();
+        let b = ChannelID::new();
+        let c = ChannelID::new();
+        let tile = [SymTileDim::Static(32), SymTileDim::Static(32)];
+        let reader = |output, id, shard| {
+            let mut r = AddressReader::new(ChannelID::new(), output, id, Scalar::FP32(0.0));
+            r.tile_size = Some(tile.clone());
+            r.tensor_shape_tiled = vec![SymTileDim::Static(4)];
+            r.out_shape_tiled = vec![SymTileDim::Static(4)];
+            r.stride_tiled = vec![SymTileDim::Static(1)];
+            r.ragged = vec![false];
+            r.meta.chiplet_placement = Some(ChipletPlacement { domain: 7, shard });
+            r
+        };
+        let ar_a = reader(a, 0, 2);
+        let ar_b = reader(b, 1, 3);
+        let mut matmul = Map::new_with_tile_size(vec![a,b], c, TypelessFunction {
+            operations: vec![(Operation::MatmulT(BaseOp::Variable(0, ValueType::Float), BaseOp::Variable(1, ValueType::Float)), vec![0])],
+            n_inputs: 2, n_outputs: 1,
+        }, tile.clone());
+        matmul.meta.chiplet_placement = Some(ChipletPlacement { domain: 7, shard: 4 });
+        let mut aw = AddressWriter::new(c, 2, vec![SymTileDim::Static(4)], Scalar::FP32(0.0));
+        aw.tile_size = Some(tile);
+        aw.meta.chiplet_placement = Some(ChipletPlacement { domain: 7, shard: 5 });
+        let nodes = build_flexible_gemm(&ar_a, &ar_b, &matmul, &aw, &FlexibleDowntilerConfig {
+            hardware_tile_size: 16, lo_par_factor: 1, hi_par_factor: 2, threshold_rank: 1, threshold_value: 4,
+        });
+        assert!(nodes.len() > 4);
+        for node in &nodes { assert!(node.get_meta().chiplet_placement.is_some(), "missing ownership: {node:?}"); }
+        for node in &nodes {
+            let want = if node.as_any().is::<Threshold>() { Some(2) }
+                else if node.as_any().is::<Reassemble>() { Some(5) } else { None };
+            if let Some(shard) = want { assert_eq!(node.get_meta().chiplet_placement, Some(ChipletPlacement { domain: 7, shard })); }
+        }
+    }
+}
+
 impl FlexibleDowntiler {
     /// Transform a graph by replacing each MatmulT GEMM with a dynamically-routed
     /// pair of downtiled subgraphs selected by a Threshold predicate.
@@ -206,7 +250,7 @@ fn build_flexible_gemm(
     // Threshold on A stream
     let thresh_data = ChannelID::new();
     let thresh_pred = ChannelID::new();
-    let threshold = Threshold::new(
+    let mut threshold = Threshold::new(
         top_a_out,
         thresh_data,
         thresh_pred,
@@ -219,7 +263,7 @@ fn build_flexible_gemm(
     let buf_token_in = ChannelID::new();
     let buf_data_out = ChannelID::new();
     let tile_size = ar_a.tile_size.clone().unwrap_or([SymTileDim::Static(16), SymTileDim::Static(16)]);
-    let pmu = Bufferize::new_inlined_streamify_with_tile_size(
+    let mut pmu = Bufferize::new_inlined_streamify_with_tile_size(
         vec![thresh_data],
         vec![buf_token_out],
         vec![buf_token_in],
@@ -231,7 +275,7 @@ fn build_flexible_gemm(
         next_id(),
         tile_size.clone(),
     );
-    let pmu_rpt = RepeatStatic::new_with_tile_size(
+    let mut pmu_rpt = RepeatStatic::new_with_tile_size(
         buf_token_out,
         1,
         buf_token_in,
@@ -242,30 +286,30 @@ fn build_flexible_gemm(
     let pred_a = ChannelID::new();
     let pred_b = ChannelID::new();
     let pred_reassemble = ChannelID::new();
-    let bc_pred = Broadcast::new(thresh_pred, vec![pred_a, pred_b, pred_reassemble]);
+    let mut bc_pred = Broadcast::new(thresh_pred, vec![pred_a, pred_b, pred_reassemble]);
 
     // Partition A and B
     let a_lo = ChannelID::new();
     let a_hi = ChannelID::new();
-    let part_a = Partition::new(buf_data_out, pred_a, vec![a_lo, a_hi], 2, 0);
+    let mut part_a = Partition::new(buf_data_out, pred_a, vec![a_lo, a_hi], 2, 0);
 
     let b_lo = ChannelID::new();
     let b_hi = ChannelID::new();
-    let part_b = Partition::new(top_b_out, pred_b, vec![b_lo, b_hi], 2, 0);
+    let mut part_b = Partition::new(top_b_out, pred_b, vec![b_lo, b_hi], 2, 0);
 
     // Split trees
-    let split_a_lo = build_split_tree(a_lo, &a_lo_ins);
-    let split_b_lo = build_split_tree(b_lo, &b_lo_ins);
-    let split_a_hi = build_split_tree(a_hi, &a_hi_ins);
-    let split_b_hi = build_split_tree(b_hi, &b_hi_ins);
+    let mut split_a_lo = build_split_tree(a_lo, &a_lo_ins);
+    let mut split_b_lo = build_split_tree(b_lo, &b_lo_ins);
+    let mut split_a_hi = build_split_tree(a_hi, &a_hi_ins);
+    let mut split_b_hi = build_split_tree(b_hi, &b_hi_ins);
 
     // Merge trees
-    let (c_lo_merged, merge_lo) = build_merge_tree(&c_lo_outs);
-    let (c_hi_merged, merge_hi) = build_merge_tree(&c_hi_outs);
+    let (c_lo_merged, mut merge_lo) = build_merge_tree(&c_lo_outs);
+    let (c_hi_merged, mut merge_hi) = build_merge_tree(&c_hi_outs);
 
     // Final Reassemble (predicate-driven)
     let c_out = ChannelID::new();
-    let reassemble = Reassemble::new(
+    let mut reassemble = Reassemble::new(
         vec![c_lo_merged, c_hi_merged],
         pred_reassemble,
         c_out,
@@ -277,6 +321,23 @@ fn build_flexible_gemm(
     );
 
     // Output writer
+    // Routing helpers belong to their data emitter; output merges belong to the writer.
+    threshold.meta = ar_a.meta.clone();
+    pmu.meta = ar_a.meta.clone();
+    pmu_rpt.meta = ar_a.meta.clone();
+    bc_pred.meta = ar_a.meta.clone();
+    part_a.meta = ar_a.meta.clone();
+    part_b.meta = ar_b.meta.clone();
+    reassemble.meta = aw.meta.clone();
+    for child in split_a_lo.iter_mut().chain(split_a_hi.iter_mut()) {
+        *child.get_meta_mut() = ar_a.meta.clone();
+    }
+    for child in split_b_lo.iter_mut().chain(split_b_hi.iter_mut()) {
+        *child.get_meta_mut() = ar_b.meta.clone();
+    }
+    for child in merge_lo.iter_mut().chain(merge_hi.iter_mut()) {
+        *child.get_meta_mut() = aw.meta.clone();
+    }
     let mut top_aw = aw.clone();
     top_aw.input = c_out;
 

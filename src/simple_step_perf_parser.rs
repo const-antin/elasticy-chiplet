@@ -213,7 +213,7 @@ fn rewrite_reshape_chunk1_to_promote(nodes: NodeVec) -> NodeVec {
                     && reshape.split_dims.len() == 1
                     && reshape.chunk_sizes == [1]
                 {
-                    return match reshape.tile_size.clone() {
+                    let mut promoted = match reshape.tile_size.clone() {
                         Some(tile_size) => Box::new(Promote::new_with_tile_size(
                             reshape.input,
                             reshape.output,
@@ -226,6 +226,8 @@ fn rewrite_reshape_chunk1_to_promote(nodes: NodeVec) -> NodeVec {
                             reshape.split_dims[0],
                         )),
                     };
+                    *promoted.get_meta_mut() = reshape.meta.clone();
+                    return promoted;
                 }
             }
             node
@@ -259,6 +261,149 @@ pub fn parse_to_nodes_graph(
     program_graph: &ProgramGraph,
 ) -> Vec<Box<dyn crate::hwsim::graph::nodes::Node>> {
     parse_to_nodes_graph_inner(program_graph, None)
+}
+
+#[cfg(test)]
+mod chiplet_metadata_tests {
+    use super::*;
+    use crate::hwsim::graph::nodes::ChipletPlacement;
+    use crate::hwsim::passes::downtiler::Downtiler;
+    use crate::hwsim::passes::expand_systolic_array::ExpandSystolicArrayPass;
+
+    #[test]
+    fn chiplet_ownership_survives_parser_clone_downtile_and_systolic_expansion() {
+        let mut graph = decode_program_graph("examples/attention_layernorm.pb");
+        let old_nodes = parse_to_nodes_graph(&graph);
+        assert!(!old_nodes.is_empty());
+        assert!(old_nodes.iter().all(|n| n.get_meta().chiplet_placement.is_none()));
+        for op in &mut graph.operators {
+            op.chiplet_placement = Some(step_perf_ir_proto::ChipletPlacement { domain: 7, shard: 2 });
+        }
+        let groups = graph.operators.iter().map(|op| (op.id, 23)).collect();
+        let nodes = parse_to_nodes_graph_with_groups(&graph, &groups);
+        assert!(nodes.len() > graph.operators.len(), "fixture exercises parser expansion");
+        let check = |nodes: &[Box<dyn crate::hwsim::graph::nodes::Node>]| {
+            assert!(!nodes.is_empty());
+            for node in nodes {
+                assert_eq!(node.get_meta().chiplet_placement, Some(ChipletPlacement { domain: 7, shard: 2 }));
+                assert_eq!(node.get_meta().context, Some(23));
+                assert_eq!(node.clone_box().get_meta().chiplet_placement, Some(ChipletPlacement { domain: 7, shard: 2 }));
+            }
+        };
+        check(&nodes);
+        let nodes = finish_pre_downtile_load(nodes);
+        check(&nodes);
+        let nodes = Downtiler::downtile_uniform(nodes, 16, 2);
+        check(&nodes);
+        check(&ExpandSystolicArrayPass::run(nodes));
+    }
+
+    #[test]
+    fn chiplet_ownership_survives_silu_and_exp_helpers() {
+        use crate::hwsim::graph::{nodes::{Map, Node}, function::{BaseOp, Operation, TypelessFunction, ValueType}};
+        let mut node = Map::new(vec![ChannelID::new()], ChannelID::new(), TypelessFunction {
+            operations: vec![(Operation::Silu(BaseOp::Variable(0, ValueType::Float)), vec![0])],
+            n_inputs: 1, n_outputs: 1,
+        });
+        node.meta.chiplet_placement = Some(ChipletPlacement { domain: 7, shard: 2 });
+        let nodes = SiluToExpPass::run(vec![Box::new(node) as Box<dyn Node>]);
+        assert!(nodes.len() > 1);
+        for n in &nodes { assert_eq!(n.get_meta().chiplet_placement, Some(ChipletPlacement { domain: 7, shard: 2 })); }
+        let nodes = ExpToTaylorPass::run(nodes);
+        for n in nodes { assert_eq!(n.get_meta().chiplet_placement, Some(ChipletPlacement { domain: 7, shard: 2 })); }
+    }
+
+    #[test]
+    fn chiplet_ownership_rescale_helper_belongs_to_its_emitter() {
+        use crate::hwsim::graph::nodes::{Node, ParallelismRescale};
+        let channel = ChannelID::new();
+        let mut producer = RepeatStatic::new(ChannelID::new(), 2, channel);
+        producer.meta.parallel_factor = 2;
+        producer.meta.chiplet_placement = Some(ChipletPlacement { domain: 7, shard: 2 });
+        let mut consumer = RepeatStatic::new(channel, 2, ChannelID::new());
+        consumer.meta.chiplet_placement = Some(ChipletPlacement { domain: 8, shard: 3 });
+        let nodes = crate::hwsim::passes::parallelism_adapters::insert_parallelism_rescale_nodes(
+            vec![Box::new(producer) as Box<dyn Node>, Box::new(consumer)]);
+        assert_eq!(nodes.len(), 3);
+        let adapter = nodes.iter().find(|n| n.as_any().is::<ParallelismRescale>()).unwrap();
+        assert_eq!(adapter.get_meta().chiplet_placement, Some(ChipletPlacement { domain: 7, shard: 2 }));
+    }
+
+    #[test]
+    fn chiplet_ownership_survives_reshape_and_flatmap_rewrites() {
+        use crate::hwsim::graph::nodes::{Node, FlatMap};
+        let owner = Some(ChipletPlacement { domain: 7, shard: 2 });
+        let mut reshape = Reshape::new(ChannelID::new(), ChannelID::new(), None, vec![1], vec![1], None);
+        reshape.meta.chiplet_placement = owner;
+        let nodes = rewrite_reshape_chunk1_to_promote(vec![Box::new(reshape)]);
+        assert!(nodes[0].as_any().is::<Promote>());
+        assert_eq!(nodes[0].get_meta().chiplet_placement, owner);
+        let mut flatmap = FlatMap::new_no_send(ChannelID::new(), ChannelID::new(), 1);
+        flatmap.meta.chiplet_placement = owner;
+        let nodes = crate::hwsim::passes::rewrite_flatmap::RewriteFlatmap::run(vec![Box::new(flatmap) as Box<dyn Node>]);
+        assert_eq!(nodes[0].get_meta().chiplet_placement, owner);
+    }
+
+    #[test]
+    fn chiplet_ownership_append_fusion_preserves_and_declines_conflicts() {
+        use crate::hwsim::graph::{nodes::Node, function::{Operation, ValueType}};
+        let owner = Some(ChipletPlacement { domain: 7, shard: 2 });
+        for conflict in [false, true] {
+            let mid = ChannelID::new();
+            let var = |i| BaseOp::Variable(i, ValueType::Float);
+            let mut offset = Map::new(vec![ChannelID::new(), ChannelID::new()], mid, TypelessFunction {
+                operations: vec![(Operation::SetOffset(var(0), var(1)), vec![0])], n_inputs: 2, n_outputs: 1,
+            });
+            offset.meta.chiplet_placement = owner;
+            let mut append = Map::new(vec![mid, ChannelID::new()], ChannelID::new(), TypelessFunction {
+                operations: vec![(Operation::RowWiseAppend(var(0), var(1)), vec![0])], n_inputs: 2, n_outputs: 1,
+            });
+            if conflict { append.meta.chiplet_placement = Some(ChipletPlacement { domain: 7, shard: 3 }); }
+            let nodes = crate::hwsim::passes::binarymap_to_append::BinaryMapToAppendPass::run(vec![Box::new(offset) as Box<dyn Node>, Box::new(append)]);
+            assert_eq!(nodes.len(), if conflict { 2 } else { 1 });
+            assert_eq!(nodes[0].get_meta().chiplet_placement, owner);
+        }
+    }
+
+    #[test]
+    fn chiplet_ownership_survives_concat_movement_and_hypernode_wrapper() {
+        use crate::hwsim::graph::nodes::{Node, Concatenate, Hypernode, next_id};
+        let owner = Some(ChipletPlacement { domain: 7, shard: 2 });
+        let token = ChannelID::new();
+        let mut concat = Concatenate::new(vec![ChannelID::new(), ChannelID::new()], token, 1);
+        concat.meta.chiplet_placement = owner;
+        let mut buffer = Bufferize::new_inlined_streamify(vec![ChannelID::new()], vec![ChannelID::new()],
+            vec![token], vec![ChannelID::new()], 1, vec![], false, None, next_id());
+        buffer.meta.chiplet_placement = owner;
+        let nodes = crate::hwsim::passes::push_concat::PushConcat::run(vec![Box::new(concat) as Box<dyn Node>, Box::new(buffer)]);
+        assert_eq!(nodes.len(), 2);
+        for n in &nodes { assert_eq!(n.get_meta().chiplet_placement, owner); }
+        let hypernode = Hypernode::new(nodes);
+        assert_eq!(hypernode.get_meta().chiplet_placement, owner);
+    }
+
+    #[test]
+    #[should_panic(expected = "incompatible chiplet ownership")]
+    fn chiplet_ownership_rejects_conflicting_hypernode_wrapper() {
+        use crate::hwsim::graph::nodes::{Node, Hypernode};
+        let nodes = [2, 3].into_iter().map(|shard| {
+            let mut n = RepeatStatic::new(ChannelID::new(), 2, ChannelID::new());
+            n.meta.chiplet_placement = Some(ChipletPlacement { domain: 7, shard });
+            Box::new(n) as Box<dyn Node>
+        }).collect();
+        Hypernode::new(nodes);
+    }
+
+    #[test]
+    #[should_panic(expected = "EliminateStreamify: incompatible chiplet ownership")]
+    fn chiplet_ownership_rejects_conflicting_buffer_streamify_fusion() {
+        let mut graph = decode_program_graph("examples/attention_layernorm.pb");
+        for op in &mut graph.operators {
+            let shard = if matches!(op.op_type, Some(step_perf_ir_proto::operation::OpType::Streamify(_))) { 3 } else { 2 };
+            op.chiplet_placement = Some(step_perf_ir_proto::ChipletPlacement { domain: 7, shard });
+        }
+        finish_pre_downtile_load(parse_to_nodes_graph(&graph));
+    }
 }
 
 pub fn parse_to_nodes_graph_with_groups(
@@ -2701,6 +2846,8 @@ fn parse_to_nodes_graph_inner(
         for node in &mut nodes[nodes_before..] {
             let meta = node.get_meta_mut();
             meta.parallel_factor = pf;
+            meta.chiplet_placement = operation.chiplet_placement.as_ref().map(|p|
+                crate::hwsim::graph::nodes::ChipletPlacement { domain: p.domain, shard: p.shard });
         }
 
         // Stamp group_id as context on all nodes created by this operation
@@ -4299,7 +4446,7 @@ mod test {
                 Some(OpType::Counter2d(c)) => {
                     if let Some(i) = c.input_id { add(i) }
                 }
-                None => {}
+                Some(OpType::MetadataGen(_)) | None => {}
             }
         }
 
@@ -6140,6 +6287,7 @@ mod test {
             group_id: 0,
             name: name.to_string(),
             parallel_factor: 1,
+            chiplet_placement: None,
         };
 
         // load -> Bufferize(rank 1) -> Streamify(repeat_factor) -> store.
@@ -6278,6 +6426,7 @@ mod test {
             group_id: 0,
             name: name.to_string(),
             parallel_factor: 1,
+            chiplet_placement: None,
         };
         let load = |id: u32, name: &str| {
             op(id, name, OpType::LinearOffChipLoad(step_perf_ir_proto::LinearOffChipLoad {
@@ -6406,6 +6555,7 @@ mod test {
             group_id: 0,
             name: "test_select_gen".to_string(),
             parallel_factor: 1,
+            chiplet_placement: None,
         };
 
         // Create FilterLastTile operation that consumes output of producer
@@ -6421,6 +6571,7 @@ mod test {
             group_id: 0,
             name: "test_filter_last_tile".to_string(),
             parallel_factor: 1,
+            chiplet_placement: None,
         };
 
         // Sink for FilterLastTile's output -- without a real consumer, the
@@ -6452,6 +6603,7 @@ mod test {
             group_id: 0,
             name: "test_off_chip_store".to_string(),
             parallel_factor: 1,
+            chiplet_placement: None,
         };
 
         let program_graph = ProgramGraph {

@@ -138,7 +138,9 @@ pub fn insert_parallelism_rescale_nodes(mut nodes: Vec<Box<dyn Node>>) -> Vec<Bo
             let out_ch = ChannelID::new();
             // The rescaled output carries the same logical edge as `ch`.
             crate::hwsim::graph::channel_provenance::inherit(ch, out_ch);
-            let rescale = ParallelismRescale::new(ch, out_ch, prod_pf, cons_pf, logical, physical);
+            let mut rescale = ParallelismRescale::new(ch, out_ch, prod_pf, cons_pf, logical, physical);
+            rescale.meta.chiplet_placement = producer.get_meta().chiplet_placement;
+            rescale.meta.context = producer.get_meta().context;
 
             pending.push((ci, ch, out_ch, rescale));
         }

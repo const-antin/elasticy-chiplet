@@ -131,6 +131,9 @@ impl EliminateStreamify {
             (bufferize.id.clone(), bufferize.clone())
         }).collect::<HashMap<_, _>>();
 
+        let streamify_meta = streamifies.iter().map(|node| {
+            (node.get_inputs()[0], node.get_meta().clone())
+        }).collect::<HashMap<_, _>>();
         let streamify_input_to_data_output = streamifies.into_iter().map(|node| {
             let streamify = node.as_any().downcast_ref::<crate::hwsim::graph::nodes::Streamify>().unwrap();
             (streamify.input.clone(), streamify.output.clone())
@@ -145,6 +148,11 @@ impl EliminateStreamify {
 
             // Set the id of one bufferize node to the id of the first one
             let id = bufferizes.get(0).unwrap().id.clone();
+            let mut meta = bufferizes[0].meta.clone();
+            meta.chiplet_placement = crate::hwsim::graph::nodes::merged_chiplet_placement(
+                bufferizes.iter().map(|b| &b.meta)
+                    .chain(wcc.iter().filter_map(|cid| streamify_meta.get(cid)))
+            ).expect("EliminateStreamify: incompatible chiplet ownership in Bufferize/Streamify fusion");
 
             // Get all streamify data_in -> data_out connections
             let streamifies = wcc.iter().filter_map(|cid| {
@@ -227,6 +235,7 @@ impl EliminateStreamify {
                 .any(|b| b.token_promotes_t_st_level);
 
             new_bufferize.passthrough = passthrough;
+            new_bufferize.meta = meta;
             new_bufferize.evict_priority = evict_priority;
             new_bufferize.tile_size = tile_size;
             new_bufferize.accum_rank = accum_rank;

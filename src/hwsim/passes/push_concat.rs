@@ -110,11 +110,12 @@ impl PushConcat {
 
             bufferize.rewrite_source(output, inputs);
             
-            let new_concat = Concatenate::new(
+            let mut new_concat = Concatenate::new(
                 vec![EdgeID::new(), EdgeID::new()],
                 old_out_idx,
                 concat.rank
             );
+            new_concat.meta = concat.meta.clone();
             bufferize.rewrite_target(old_out_idx, new_concat.inputs.clone());
 
             Box::new(new_concat) as Box<dyn Node>

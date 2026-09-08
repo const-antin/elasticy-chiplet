@@ -68,6 +68,8 @@ impl ContractKvReads {
             if load.input != cache_read.output {
                 continue;
             }
+            let Ok(owner) = crate::hwsim::graph::nodes::merged_chiplet_placement(
+                [node.get_meta(), nodes[j].get_meta()]) else { continue; };
 
             let mut fused = KvCacheRead::new(
                 cache_read.idx,
@@ -92,6 +94,7 @@ impl ContractKvReads {
             // to. That mismatch is what let all per-chunk KV$read/KV$write instances collapse
             // onto one color, producing spurious (non-existent) cross-phase cycles.
             fused.meta.context = nodes[j].get_meta().context.or(node.get_meta().context);
+            fused.meta.chiplet_placement = owner;
             fusions.push(Fusion {
                 cache_read_idx: i,
                 load_idx: j,
@@ -209,6 +212,8 @@ impl ContractKvWrites {
                 continue;
             }
             let wdata = store.input[0];
+            let Ok(owner) = crate::hwsim::graph::nodes::merged_chiplet_placement(
+                [node.get_meta(), nodes[j].get_meta(), nodes[k].get_meta()]) else { continue; };
 
             let per_head_stride_byte = per_head_stride_byte_of(store);
 
@@ -232,6 +237,7 @@ impl ContractKvWrites {
             fused.meta.context = nodes[k].get_meta().context
                 .or(nodes[j].get_meta().context)
                 .or(node.get_meta().context);
+            fused.meta.chiplet_placement = owner;
             fusions.push(Fusion {
                 cache_write_idx: i,
                 repeat_idx: j,
@@ -300,6 +306,43 @@ mod tests {
             .find_map(|n| n.as_any().downcast_ref::<KvCacheWrite>())
             .expect("chain should fuse into a KvCacheWrite")
             .per_head_stride_byte
+    }
+
+    #[test]
+    fn chiplet_ownership_survives_kv_write_fusion_and_prevents_conflicts() {
+        use crate::hwsim::graph::nodes::ChipletPlacement;
+        let make = || kv_write_chain(vec![SymTileDim::Static(1), SymTileDim::Static(1)]);
+        let owner = Some(ChipletPlacement { domain: 7, shard: 2 });
+        let mut nodes = make();
+        nodes[1].get_meta_mut().chiplet_placement = owner;
+        let fused = ContractKvWrites::run(nodes);
+        assert_eq!(fused.len(), 1);
+        assert_eq!(fused[0].get_meta().chiplet_placement, owner);
+        for conflicting in [ChipletPlacement { domain: 7, shard: 3 }, ChipletPlacement { domain: 8, shard: 2 }] {
+            let mut nodes = make();
+            nodes[0].get_meta_mut().chiplet_placement = owner;
+            nodes[2].get_meta_mut().chiplet_placement = Some(conflicting);
+            let result = ContractKvWrites::run(nodes);
+            assert_eq!(result.len(), 3, "conflicting ownership cannot be represented by one fused node");
+            assert_eq!(result[0].get_meta().chiplet_placement, owner);
+            assert_eq!(result[2].get_meta().chiplet_placement, Some(conflicting));
+        }
+    }
+
+    #[test]
+    fn chiplet_ownership_survives_kv_read_fusion_and_prevents_conflicts() {
+        use crate::hwsim::graph::nodes::ChipletPlacement;
+        let owner = Some(ChipletPlacement { domain: 7, shard: 2 });
+        for conflict in [false, true] {
+            let addr = ChannelID::new();
+            let mut gen = CacheReadAddrGen::new(ChannelID::new(), ChannelID::new(), 0, addr);
+            gen.meta.chiplet_placement = owner;
+            let mut reader = AddressReaderRef::new(addr, ChannelID::new(), 0, 1, Scalar::FP32(0.0));
+            if conflict { reader.meta.chiplet_placement = Some(ChipletPlacement { domain: 8, shard: 2 }); }
+            let result = ContractKvReads::run(vec![Box::new(gen), Box::new(reader)]);
+            assert_eq!(result.len(), if conflict { 2 } else { 1 });
+            assert_eq!(result[0].get_meta().chiplet_placement, owner);
+        }
     }
 
     #[test]

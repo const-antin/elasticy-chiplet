@@ -29,6 +29,7 @@ impl BinaryMapToAppendPass {
         let mut skip_indices: std::collections::HashSet<usize> = std::collections::HashSet::new();
         // Append-node index -> (tensor, index) extracted from its SetOffset producer.
         let mut append_info: HashMap<usize, (ChannelID, ChannelID)> = HashMap::new();
+        let mut append_owners = HashMap::new();
 
         for (i, node) in nodes.iter().enumerate() {
             let Some(m) = node.as_any().downcast_ref::<Map>() else { continue };
@@ -52,11 +53,14 @@ impl BinaryMapToAppendPass {
             if !matches!(producer_op, Operation::SetOffset(_, _)) {
                 continue;
             }
+            let Ok(owner) = crate::hwsim::graph::nodes::merged_chiplet_placement(
+                [producer_map.get_meta(), m.get_meta()]) else { continue; };
 
             let tensor = producer_map.inputs[0];
             let index = producer_map.inputs[1];
             skip_indices.insert(producer_idx);
             append_info.insert(i, (tensor, index));
+            append_owners.insert(i, owner);
         }
 
         let mut result = Vec::new();
@@ -73,7 +77,7 @@ impl BinaryMapToAppendPass {
                 let output = m.output;
                 let tile_size = m.tile_size.clone();
 
-                let new_node: Box<dyn Node> = match operation {
+                let mut new_node: Box<dyn Node> = match operation {
                     Operation::RowWiseAppend(_, _) => {
                         if let Some(ts) = tile_size {
                             Box::new(RowWiseAppend::new_with_tile_size(*tensor, vector, *index, output, ts))
@@ -91,6 +95,8 @@ impl BinaryMapToAppendPass {
                     _ => unreachable!("append_info only records RowWiseAppend/ColWiseAppend Maps"),
                 };
 
+                *new_node.get_meta_mut() = m.meta.clone();
+                new_node.get_meta_mut().chiplet_placement = append_owners[&i];
                 result.push(new_node);
                 continue;
             }

@@ -75,6 +75,7 @@ fn expand(sa: &SystolicArray) -> Vec<Box<dyn Node>> {
             {
                 let pe_meta = pe.get_meta_mut();
                 pe_meta.context = sa.get_meta().context;
+                pe_meta.chiplet_placement = sa.get_meta().chiplet_placement;
                 pe_meta.placement_group = sa.get_meta().placement_group;
             }
             pes.push(pe);
