@@ -1,4 +1,5 @@
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 from sympy import ceiling, symbols, Piecewise, Integer
 import torch
 from typing import List, Optional, Tuple, Union
@@ -38,6 +39,20 @@ def get_stream(input: Union["StepOps", Tuple["StepOps", int]]) -> Stream:
         raise TypeError(f"Wrong input type! Input: {input} (type:{type(input)})")
 
 
+@dataclass(frozen=True)
+class ChipletPlacement:
+    """Logical ownership; physical chiplets are selected by the placer."""
+
+    domain: int
+    shard: int
+
+    def __post_init__(self):
+        for name in ("domain", "shard"):
+            value = getattr(self, name)
+            if type(value) is not int or not 0 <= value < 2**32:
+                raise ValueError(f"Chiplet placement {name} must be a uint32, got {value!r}")
+
+
 class StepOps(ABC):
     _counter: int = 0
     instance_id: int
@@ -49,6 +64,15 @@ class StepOps(ABC):
         StepOps._counter += 1
         self.group_id = group_id
         self.parallel_factor = parallel_factor
+        self.chiplet_placement: Optional[ChipletPlacement] = None
+
+    def on_chiplet(self, *, domain: int, shard: int) -> "StepOps":
+        """Assign logical shard ownership without changing execution context."""
+        placement = ChipletPlacement(domain, shard)
+        if self.chiplet_placement is not None and self.chiplet_placement != placement:
+            raise ValueError(f"Conflicting chiplet placement: {self.chiplet_placement} vs {placement}")
+        self.chiplet_placement = placement
+        return self
 
     @property
     @abstractmethod

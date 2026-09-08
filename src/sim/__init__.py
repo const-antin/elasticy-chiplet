@@ -490,6 +490,9 @@ def serialize(
         operator.name = str(op)
         operator.id = op.instance_id
         operator.group_id = op.group_id
+        if op.chiplet_placement is not None:
+            operator.chiplet_placement.CopyFrom(ops_pb2.ChipletPlacement(
+                domain=op.chiplet_placement.domain, shard=op.chiplet_placement.shard))
 
         if not skip_stream_shape(op):
             # Scan has two output streams (see its own class doc) -- both
