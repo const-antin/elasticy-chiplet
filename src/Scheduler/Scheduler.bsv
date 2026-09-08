@@ -225,6 +225,12 @@ module mkSchedulerCore#(Location location)(Scheduler#(num_slots, config_type)) p
 
     method Action write_config(config_type cfg, Bool is_ready) if (!started);
         if (getPlacement(cfg) matches tagged Valid .loc &&& loc == location) begin
+            UInt#(32) full_id = zeroExtend(getStreamID(cfg).id);
+            if (full_id >= fromInteger(valueOf(num_slots))) begin
+                $display("SCHEDULER_STREAM_ID_OUT_OF_RANGE loc=(%0d,%0d) sid=%0d capacity=%0d",
+                    location.x, location.y, getStreamID(cfg).id, valueOf(num_slots));
+                $finish(1);
+            end else begin
             UInt#(TLog#(num_slots)) id = truncate(getStreamID(cfg).id);
             `DEBUG_SCHEDULER_DISPLAY(("write_config id ", id, " ", fshow(cfg)));
             configs.upd(id, tagged Valid cfg);
@@ -246,6 +252,7 @@ module mkSchedulerCore#(Location location)(Scheduler#(num_slots, config_type)) p
                         order_waiting_count <= order_waiting_count + 1;
                     end
                 end
+            end
             end
         end
     endmethod
@@ -293,7 +300,16 @@ module mkSchedulerCore#(Location location)(Scheduler#(num_slots, config_type)) p
     endinterface
 
     method Action put_request(RequestChannel rq);
-        request_from_ic.enq(rq);
+        case (rq) matches
+            tagged Tag_Request .request: begin
+                UInt#(32) full_id = zeroExtend(request.request_id.sid.id);
+                if (full_id >= fromInteger(valueOf(num_slots))) begin
+                    $display("SCHEDULER_STREAM_ID_OUT_OF_RANGE request sid=%0d capacity=%0d", full_id, valueOf(num_slots));
+                    $finish(1);
+                end else request_from_ic.enq(rq);
+            end
+            default: request_from_ic.enq(rq);
+        endcase
     endmethod
 
     method Maybe#(PortID) delivery_port();
