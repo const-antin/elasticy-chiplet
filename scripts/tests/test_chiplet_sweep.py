@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import math
 import subprocess
 import sys
 from pathlib import Path
@@ -53,6 +54,43 @@ def test_frozen_artifacts_detect_mutation(tmp_path):
     artifact.write_text('002\n')
     with pytest.raises(ValueError, match='changed'):
         runner.verify_artifacts(snapshot)
+
+
+def test_plot_breaks_series_and_annotates_failed_sample(tmp_path, monkeypatch):
+    runner = load_runner()
+    rows = [
+        {'credits': 1, 'period': 1, 'bypass': True, 'status': 'pass',
+         'normalized_cycles': 1.0},
+        {'credits': 1, 'period': 2, 'bypass': False, 'status': 'pass',
+         'normalized_cycles': 1.02},
+        {'credits': 1, 'period': 4, 'bypass': False, 'status': 'timeout',
+         'normalized_cycles': ''},
+        {'credits': 1, 'period': 8, 'bypass': False, 'status': 'pass',
+         'normalized_cycles': 1.10},
+    ]
+    import matplotlib.pyplot as plt
+    real_close = plt.close
+    monkeypatch.setattr(plt, 'close', lambda figure: None)
+
+    runner.plot_results(rows, tmp_path / 'plot.png')
+
+    figure = plt.gcf()
+    axis = figure.axes[0]
+    rates = list(axis.lines[0].get_xdata())
+    measurements = list(axis.lines[0].get_ydata())
+    assert rates == [0.125, 0.25, 0.5]
+    assert measurements[0] == pytest.approx(1.10)
+    assert math.isnan(measurements[1])
+    assert measurements[2] == pytest.approx(1.02)
+    assert [(text.get_text(), text.xy[0], text.xycoords) for text in axis.texts] == [
+        ('timeout', 0.25, ('data', 'axes fraction')),
+    ]
+    reference_lines = {line.get_label(): list(line.get_ydata()) for line in axis.lines[1:]}
+    assert reference_lines == {
+        '20% degradation': [1.2, 1.2],
+        'Unthrottled baseline': [1, 1],
+    }
+    real_close(figure)
 
 
 def test_cli_runs_frozen_executable_and_archives_fresh_output(tmp_path):

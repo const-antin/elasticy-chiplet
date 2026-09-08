@@ -156,8 +156,8 @@ unchanged; no cycle count is inferred or interpolated for it.
 
 The slowest successfully measured rate is 18.76% above baseline; the sampled
 successful points do not establish a 20% crossing. The missing point prevents
-a claim that the entire tested range is stall-free. The plot includes only
-successful measurements; lines between points do not fill the missing datum.
+a claim that the entire tested range is stall-free. The plot breaks the
+successful-measurement line at C=1/P=4 and annotates its saved timeout status.
 
 The failure localizes to weight PMU(4,2): output stops after 48 tiles while
 its metadata-patch, eviction-removal and pending-ack-deallocation queues are

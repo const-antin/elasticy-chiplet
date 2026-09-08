@@ -60,10 +60,17 @@ def plot_results(rows, destination):
     import matplotlib
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt
-    passed.sort(key=lambda r: r['credits'] / r['period'])
+    sampled = [r for r in rows if not r['bypass']]
+    sampled.sort(key=lambda r: r['credits'] / r['period'])
     fig, ax = plt.subplots(figsize=(7, 4))
-    ax.plot([r['credits'] / r['period'] for r in passed],
-            [r['normalized_cycles'] for r in passed], 'o-')
+    ax.plot([r['credits'] / r['period'] for r in sampled],
+            [r['normalized_cycles'] if r['status'] == 'pass' else float('nan')
+             for r in sampled], 'o-')
+    for row in sampled:
+        if row['status'] != 'pass':
+            ax.annotate(row['status'], xy=(row['credits'] / row['period'], .04),
+                        xycoords=('data', 'axes fraction'), color='tab:red',
+                        ha='center', va='bottom', rotation=90)
     ax.axhline(1.2, color='tab:red', linestyle='--', label='20% degradation')
     ax.axhline(1, color='gray', linestyle=':', label='Unthrottled baseline')
     ax.set(xscale='log', xlabel='Physical data transfers / cycle / side / direction',
