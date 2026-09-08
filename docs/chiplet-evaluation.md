@@ -25,6 +25,12 @@ not a full model projection. Row parallelism splits K four ways. Spatial
 parallelism splits K and N two ways each, with private cell weight readers and
 one activation reader per logical row.
 
+For scale context, Qwen3-32B's published configuration has intermediate_size
+25600 and hidden_size 5120, corresponding to an MLP down-projection
+X=[16,25600] and W=[5120,25600]. Those full dimensions are not measured here.
+Source: [Qwen3-32B configuration](https://huggingface.co/Qwen/Qwen3-32B/raw/main/config.json),
+checked September 7, 2026.
+
 Logical output-column tiles span N for the row example and N/2 for the spatial
 example. Lowering still produces physical 16-by-16 tiles. This tiling avoids
 excess global buffering and shared-broadcast backpressure at bounded channel
@@ -97,6 +103,35 @@ MPLCONFIGDIR=/private/tmp/elasticy-chiplets-mpl python3.11 scripts/sweep_chiplet
   --artifact example/out/tiny_linear_chiplet_row_1024/step/17.hex \
   --output 23.hex:64 --timeout-secs 240
 ```
+
+## Completed row pilot
+
+The final row sweep completed all nine points with 64 fresh output tiles per
+run, byte-identical to its baseline. Executable, shared library, instructions,
+configuration and reader-file hashes remained unchanged. This is transport
+validation; the separate step-perf tests establish floating-point correctness.
+
+| Grants C / period P | Execution cycles | Relative to bypass |
+| --- | ---: | ---: |
+| Bypass | 3429 | 1.0000 |
+| 8 / 1 | 3432 | 1.0009 |
+| 4 / 1 | 3432 | 1.0009 |
+| 2 / 1 | 3432 | 1.0009 |
+| 1 / 1 | 3432 | 1.0009 |
+| 1 / 2 | 3436 | 1.0020 |
+| 1 / 4 | 3552 | 1.0359 |
+| 1 / 8 | 3824 | 1.1152 |
+| 1 / 16 | 4344 | 1.2668 |
+
+For this fixed mapping, the sampled 20% slowdown crossing is bracketed by
+1/16 and 1/8 physical-transfer grants per cycle per side/direction. Do not
+interpret straight lines between sampled points as an exact threshold.
+Each completed run took roughly 57–67 seconds wall time, excluding compilation.
+
+Artifacts: `example/out/tiny_linear_chiplet_row_1024/chiplet_sweep_v2/` contains
+`sweep.csv`, `normalized_cycles.png`, `manifest.json`, and per-point hex/log/
+output files. The earlier `chiplet_sweep/` attempt is a rejected stale-encoder
+run and must not be merged into these results.
 
 ## Cross-chiplet throughput sanity check
 

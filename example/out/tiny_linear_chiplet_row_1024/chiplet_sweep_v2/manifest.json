@@ -1,0 +1,62 @@
+{
+  "artifacts": {
+    "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/elasticy-chiplets/elasticy/build/bin/mkChipletSystemTest_b_sim": "fc819a95de0e5f1fa28295621aa1677575dd0c9fd3c9adbbd9ed2fa6e425f4ea",
+    "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/elasticy-chiplets/example/out/tiny_linear_chiplet_row_1024/step/instructions.hex": "22356307d3d60c4c9493a881884b6bb26677dd8d6492e0a517f12e0c144e3280",
+    "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/elasticy-chiplets/example/out/tiny_linear_chiplet_row_1024/hwsim/graph/PackedConfigs.bsv": "60106deb81567c321173806023967e0017dfc48a96c462fd44a308af5e76971c",
+    "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/elasticy-chiplets/example/out/tiny_linear_chiplet_row_1024/step/0.hex": "6343c416c857716dc2acd45da30b191ccf806bbd6c9ccf7d1735d0a9cd06676e",
+    "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/elasticy-chiplets/example/out/tiny_linear_chiplet_row_1024/step/5.hex": "204d7046524a47afb8d4a312e2e3b090052ac7f1742feead5f8b0b64460dbb0b",
+    "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/elasticy-chiplets/example/out/tiny_linear_chiplet_row_1024/step/9.hex": "9997242bcdd652bbfc191c38ea5ae0ead65873fdf408fca408dd9eb1d56dad94",
+    "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/elasticy-chiplets/example/out/tiny_linear_chiplet_row_1024/step/13.hex": "9ca6a585e2028087695e8615fde88961c320e3e8482bd6321fe574261596728a",
+    "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/elasticy-chiplets/example/out/tiny_linear_chiplet_row_1024/step/17.hex": "027dabd1b3db88bf77da47eac740d27fa3b09116e6b4a47a3ded0f281fc0b74f",
+    "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/elasticy-chiplets/elasticy/build/bin/mkChipletSystemTest_b_sim.so": "023078d7fae0da336a0cf37f2ee6a3e76ba8e6c9c04e26ec6a01d838dc5599cb"
+  },
+  "run_dir": "/Users/konstantinhossfeld/git/kunle/elasticy-integrated/.worktrees/elasticy-chiplets/example/out/tiny_linear_chiplet_row_1024/step",
+  "points": [
+    [
+      1,
+      1,
+      true
+    ],
+    [
+      8,
+      1,
+      false
+    ],
+    [
+      4,
+      1,
+      false
+    ],
+    [
+      2,
+      1,
+      false
+    ],
+    [
+      1,
+      1,
+      false
+    ],
+    [
+      1,
+      2,
+      false
+    ],
+    [
+      1,
+      4,
+      false
+    ],
+    [
+      1,
+      8,
+      false
+    ],
+    [
+      1,
+      16,
+      false
+    ]
+  ],
+  "validation": "tile count and byte consistency; not float numerics"
+}
