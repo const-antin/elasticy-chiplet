@@ -334,7 +334,9 @@ module mkChipletDataLaneNegativeControlTest(Empty);
     return test;
 endmodule
 
-// Expected to exit nonzero from mkChipletBandwidth's production validation.
+// Expected to emit mkChipletBandwidth's production validation diagnostic.
+// Bluesim maps this direct $finish(1) to process exit zero on this setup, so
+// callers must check the exact diagnostic rather than the exit status.
 (* synthesize *)
 module mkChipletBandwidthInvalidPeriodTest(Empty);
     ChipletBandwidth#(1) invalid <- mkChipletBandwidth(1, 0, False);

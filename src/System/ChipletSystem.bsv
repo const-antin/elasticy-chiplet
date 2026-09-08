@@ -16,6 +16,7 @@ import ModernHeteroSystemImports::*;
 import SerDesInstruction::*;
 import Reconfigurable_Any::*;
 import ChipletBandwidth::*;
+import SynthChipletBandwidth::*;
 
 typedef TMul#(2, TMax#(HETERO_IC_WIDTH, HETERO_IC_HEIGHT)) CHIPLET_SIDE_PORTS;
 
@@ -96,8 +97,13 @@ module mkChipletSystem(ChipletSystem);
             budgets[c] = newVector;
             for (Integer d = 0; d < 8; d = d + 1) begin
                 Integer idx = c * 8 + d;
-                budgets[c][d] <- mkChipletBandwidth(settings_ready ? rates[idx] : 0,
-                    settings_ready ? periods[idx] : 1, settings_ready && bypasses[idx]);
+                ChipletSideBandwidth side <- mkChipletSideBandwidth;
+                budgets[c][d] = side.budget;
+                rule drive_budget_settings;
+                    side.drive_settings(settings_ready ? rates[idx] : 0,
+                        settings_ready ? periods[idx] : 1,
+                        settings_ready && bypasses[idx]);
+                endrule
             end
         end
 
