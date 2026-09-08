@@ -43,6 +43,79 @@ pub(crate) fn descends_from_take_last(nodes: &[Box<dyn Node>], edge: ChannelID) 
     false
 }
 
+#[cfg(test)]
+mod kv_cache_metadata_tests {
+    use super::*;
+
+    fn metadata_driven_reader() -> (Vec<Box<dyn Node>>, ChannelID) {
+        let idx = ChannelID::new();
+        let seq_len = ChannelID::new();
+        let output = ChannelID::new();
+        let scalar_tile = [SymTileDim::Static(1), SymTileDim::Static(1)];
+        let graph: Vec<Box<dyn Node>> = vec![
+            Box::new(nodes::SelectGen::new_with_tile_size(
+                idx, 1, scalar_tile.clone(), vec![SymTileDim::Static(1)], true,
+            )),
+            Box::new(nodes::SelectGen::new_with_tile_size(
+                seq_len, 2, scalar_tile, vec![SymTileDim::Static(1)], true,
+            )),
+            Box::new(nodes::KvCacheRead::new(
+                idx, seq_len, 0, output, 3,
+                Some([SymTileDim::Static(32), SymTileDim::Static(16)]),
+                false, vec![SymTileDim::Static(0)], vec![SymTileDim::Static(0)],
+                vec![SymTileDim::Static(0)], Scalar::FP32(0.0), 0, 0,
+            )),
+        ];
+        (graph, output)
+    }
+
+    #[test]
+    fn kv_cache_read_output_is_tensor_despite_metadata_inputs() {
+        let (graph, output) = metadata_driven_reader();
+        assert!(!compute_select_channels(&graph).contains(&output));
+    }
+
+    #[test]
+    fn kv_cache_read_with_metadata_inputs_gets_physical_tile_axes() {
+        let (graph, _) = metadata_driven_reader();
+        let lowered = Downtiler::downtile_heterogeneous(graph, 16);
+        let reader = lowered.iter().find_map(|node| {
+            node.as_any().downcast_ref::<nodes::KvCacheRead>()
+        }).unwrap();
+        assert_eq!(reader.tile_size, Some([SymTileDim::Static(16), SymTileDim::Static(16)]));
+        assert_eq!(reader.out_shape_tiled, vec![
+            SymTileDim::Static(0), SymTileDim::Static(2), SymTileDim::Static(1),
+        ]);
+    }
+
+    #[test]
+    fn kv_cache_write_with_metadata_payload_still_gets_physical_tile_axes() {
+        let channels = [ChannelID::new(), ChannelID::new(), ChannelID::new()];
+        let mut graph: Vec<Box<dyn Node>> = channels.iter().enumerate().map(|(i, ch)| {
+            Box::new(nodes::SelectGen::new_with_tile_size(
+                *ch, i, [SymTileDim::Static(1), SymTileDim::Static(1)],
+                vec![SymTileDim::Static(1)], true,
+            )) as Box<dyn Node>
+        }).collect();
+        graph.push(Box::new(nodes::KvCacheWrite::new(
+            channels[0], channels[1], 0, 1, channels[2], 4,
+            Some([SymTileDim::Static(32), SymTileDim::Static(16)]),
+            vec![SymTileDim::Static(8), SymTileDim::Static(1)],
+            0, Scalar::U64(0), None, None, 0,
+        )));
+        let lowered = Downtiler::downtile_heterogeneous(graph, 16);
+        let writer = lowered.iter().find_map(|node| {
+            node.as_any().downcast_ref::<nodes::KvCacheWrite>()
+        }).unwrap();
+        assert_eq!(writer.tile_size, Some([SymTileDim::Static(16), SymTileDim::Static(16)]));
+        assert_eq!(writer.tensor_shape_tiled, vec![
+            SymTileDim::Static(8), SymTileDim::Static(1),
+            SymTileDim::Static(2), SymTileDim::Static(1),
+        ]);
+        assert_eq!((writer.scale_row, writer.scale_col), (Some(2), Some(1)));
+    }
+}
+
 /// Which of a `Scan`'s two taps an edge ultimately comes from.
 #[derive(PartialEq, Eq, Clone, Copy, Debug)]
 pub(crate) enum ScanTap {

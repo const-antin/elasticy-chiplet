@@ -72,6 +72,43 @@ fn cap_out_st(msg: Message, hold_rank: u8) -> Message {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hwsim::hwsim_df::data::Tile;
+    use dam::simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions};
+    use dam::utility_contexts::{CheckerContext, GeneratorContext};
+
+    fn tile(data: u128, st: u8) -> Message {
+        Message::Tile(TaggedTile { tile: Tile { data }, st, t_st: 1 })
+    }
+
+    #[test]
+    fn selector_below_hold_rank_preserves_zero_increment_boundary() {
+        let mut pb = ProgramBuilder::default();
+        let (data_tx, data_rx) = pb.bounded::<Message>(8);
+        let (sel_tx, sel_rx) = pb.bounded::<Message>(8);
+        let (out_tx, out_rx) = pb.bounded::<Message>(8);
+        pb.add_child(GeneratorContext::new(
+            || vec![tile(10, 0), tile(11, 2), tile(12, 1), tile(13, 2), Message::End].into_iter(),
+            data_tx,
+        ));
+        pb.add_child(GeneratorContext::new(
+            || vec![tile(1, 1), tile(1, 2), Message::End].into_iter(),
+            sel_tx,
+        ));
+        pb.add_child(Reassemble::new(vec![data_rx], sel_rx, out_tx, vec![0], 0, 0, 2, 0));
+        pb.add_child(CheckerContext::new(
+            || vec![tile(10, 0), tile(11, 2), tile(12, 1), tile(13, 3), Message::End].into_iter(),
+            out_rx,
+        ));
+        let executed = pb.initialize(InitializationOptionsBuilder::default().build().unwrap())
+            .unwrap()
+            .run(RunOptions::default());
+        executed.run_failures(|failures| assert!(failures.is_empty(), "{failures:?}"));
+    }
+}
+
 #[context_macro]
 pub struct Reassemble {
     inputs: Vec<Receiver<Message>>,
@@ -268,7 +305,16 @@ impl Context for Reassemble {
                                     ps.push(p);
                                 }
                             }
-                            st_add = t.st - self.hold_rank + 1;
+                            // Add before subtracting: st = hold_rank - 1 is a
+                            // valid zero increment (e.g. selector st 1 after
+                            // downtiling raises the data hold rank to 2).
+                            // Widen so the intermediate st + 1 also fits.
+                            st_add = u8::try_from(
+                                (u16::from(t.st) + 1)
+                                    .checked_sub(u16::from(self.hold_rank))
+                                    .expect("Reassemble: selector stop plus one is below hold rank"),
+                            )
+                            .expect("Reassemble: stop increment exceeds u8");
                             ps
                         }
                         Message::Ref(_) => {
