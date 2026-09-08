@@ -1142,10 +1142,10 @@ ReconfigurablePMU_3META_COMPUTE_Config config_97 = ReconfigurablePMU_3META_COMPU
     order_index: 2
  };
 ReconfigurableIO_3META_Config config_98 = ReconfigurableIO_3META_Config {
-    io1: tagged Invalid, // Valid (tagged Tag_KVWrite KVWriteCfg{ idx_in_idx: 0, seq_len_in_idx: 1, wdata_in_idx: 2, row_offset: 257, repeat_count: 8, file_path_id: -1, base_addr_byte: 0, per_head_stride_byte: 64 }),
-    mu1: tagged Valid tagged Tag_Printer PrinterConfig {input_idx: 0}, // Valid (tagged Tag_Broadcast BroadcastConfig { input_idx: 3, output_idx: vecFromListPad(Cons(tagged Valid 0, Nil), tagged Invalid) }),
-    mu2: tagged Valid tagged Tag_Printer PrinterConfig {input_idx: 1}/* no meta node in group */,
-    mu3: tagged Valid tagged Tag_Printer PrinterConfig {input_idx: 3}/* no meta node in group */,
+    io1: tagged Valid (tagged Tag_KVWrite KVWriteCfg{ idx_in_idx: 0, seq_len_in_idx: 1, wdata_in_idx: 2, row_offset: 257, repeat_count: 8, file_path_id: -1, base_addr_byte: 0, per_head_stride_byte: 64 }),
+    mu1: tagged Valid (tagged Tag_Broadcast BroadcastConfig { input_idx: 3, output_idx: vecFromListPad(Cons(tagged Valid 0, Nil), tagged Invalid) }),
+    mu2: tagged Invalid, // Valid tagged Tag_Printer PrinterConfig {input_idx: 1}/* no meta node in group */,
+    mu3: tagged Invalid, // Valid tagged Tag_Printer PrinterConfig {input_idx: 3}/* no meta node in group */,
     id: StreamID{ id:13, compute_type: ComputeType_IO },
     targets: vecFromListPad(Cons(tagged Valid TargetLoc{ gpid: GlobalPortID{ sid: StreamID{ id:13, compute_type:ComputeType_IO }, pid: 2 }, location: Location{ x: fromInteger(3), y: fromInteger(0) } }, Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
@@ -1225,10 +1225,10 @@ ReconfigurablePMU_3META_COMPUTE_Config config_104 = ReconfigurablePMU_3META_COMP
     order_index: 2
  };
 ReconfigurableIO_3META_Config config_105 = ReconfigurableIO_3META_Config {
-    io1: tagged Invalid, // Valid (tagged Tag_KVWrite KVWriteCfg{ idx_in_idx: 0, seq_len_in_idx: 1, wdata_in_idx: 2, row_offset: 257, repeat_count: 8, file_path_id: -1, base_addr_byte: 0, per_head_stride_byte: 32 }),
-    mu1: tagged Valid tagged Tag_Printer PrinterConfig {input_idx: 3}, // Valid (tagged Tag_Broadcast BroadcastConfig { input_idx: 3, output_idx: vecFromListPad(Cons(tagged Valid 0, Nil), tagged Invalid) }),
-    mu2: tagged Valid tagged Tag_Printer PrinterConfig {input_idx: 1} /* no meta node in group */,
-    mu3: tagged Valid tagged Tag_Printer PrinterConfig {input_idx: 2} /* no meta node in group */,
+    io1: tagged Valid (tagged Tag_KVWrite KVWriteCfg{ idx_in_idx: 0, seq_len_in_idx: 1, wdata_in_idx: 2, row_offset: 257, repeat_count: 8, file_path_id: -1, base_addr_byte: 0, per_head_stride_byte: 32 }),
+    mu1: tagged Valid (tagged Tag_Broadcast BroadcastConfig { input_idx: 3, output_idx: vecFromListPad(Cons(tagged Valid 0, Nil), tagged Invalid) }),
+    mu2: tagged Invalid, // Valid tagged Tag_Printer PrinterConfig {input_idx: 1} /* no meta node in group */,
+    mu3: tagged Invalid, // Valid tagged Tag_Printer PrinterConfig {input_idx: 2} /* no meta node in group */,
     id: StreamID{ id:14, compute_type: ComputeType_IO },
     targets: vecFromListPad(Cons(tagged Valid TargetLoc{ gpid: GlobalPortID{ sid: StreamID{ id:14, compute_type:ComputeType_IO }, pid: 2 }, location: Location{ x: fromInteger(0), y: fromInteger(3) } }, Cons(tagged Invalid, Cons(tagged Invalid, Cons(tagged Invalid, Nil)))), tagged Invalid),
     ready: False,
