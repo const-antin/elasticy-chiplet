@@ -9,6 +9,9 @@ use serde::{Deserialize, Serialize};
 use crate::hwsim::graph::nodes::Node;
 use crate::hwsim::passes::nodetype::NodeType;
 
+#[path = "chiplet_placer.rs"]
+mod chiplet_placer;
+
 // Re-export fabric types and functions for backward compatibility
 pub use crate::hwsim::passes::fabric::{CgraFabric, TileType, node_type_to_tile_type, default_fabric, default_fabric_hardcoded, mini_fabric, build_fabric_for_demand};
 
@@ -20,6 +23,7 @@ pub use crate::hwsim::passes::fabric::{CgraFabric, TileType, node_type_to_tile_t
 pub struct GroupInfo {
     pub id: usize,
     pub tile_type: TileType,
+    pub chiplet_placement: Option<crate::hwsim::graph::nodes::ChipletPlacement>,
 }
 
 #[derive(Clone, Debug)]
@@ -27,6 +31,9 @@ pub struct Connection {
     pub src: usize,
     pub dst: usize,
     pub weight: u32,
+    /// Estimated data tiles per execution, separate from physical edge count.
+    /// Unknown/dynamic output shapes use one tile per edge.
+    pub traffic_volume: u64,
 }
 
 /// The placement problem: groups + connections + cluster membership on a fabric.
@@ -398,9 +405,12 @@ pub fn extract_problem(
     let groups: Vec<GroupInfo> = packed_groups
         .iter()
         .enumerate()
-        .map(|(gid, (_name, _node_ids, nts))| GroupInfo {
+        .map(|(gid, (_name, node_ids, nts))| GroupInfo {
             id: gid,
             tile_type: node_type_to_tile_type(nts),
+            chiplet_placement: crate::hwsim::graph::nodes::merged_chiplet_placement(
+                node_ids.iter().map(|&nid| nodes[nid].get_meta()))
+                .unwrap_or_else(|e| panic!("packed group {gid}: {e}")),
         })
         .collect();
 
@@ -418,6 +428,7 @@ pub fn extract_problem(
 
     // Count inter-group edges
     let mut edge_weights: HashMap<(usize, usize), u32> = HashMap::new();
+    let mut traffic_volumes: HashMap<(usize, usize), u64> = HashMap::new();
     for (ch, &prod_node) in &channel_producer {
         if let Some(&cons_node) = channel_consumer.get(ch) {
             let prod_group = node_to_group.get(&prod_node);
@@ -425,6 +436,14 @@ pub fn extract_problem(
             if let (Some(&pg), Some(&cg)) = (prod_group, cons_group) {
                 if pg != cg {
                     *edge_weights.entry((pg, cg)).or_insert(0) += 1;
+                    let volume = nodes[prod_node].get_meta().out_shape.as_ref().and_then(|shape| {
+                        shape.iter().try_fold(1u64, |v, dim| match dim {
+                            crate::hwsim::graph::tile::SymTileDim::Static(n) => v.checked_mul(*n as u64),
+                            _ => None,
+                        })
+                    }).unwrap_or(1);
+                    let sum = traffic_volumes.entry((pg, cg)).or_default();
+                    *sum = sum.saturating_add(volume);
                 }
             }
         }
@@ -432,7 +451,7 @@ pub fn extract_problem(
 
     let connections: Vec<Connection> = edge_weights
         .into_iter()
-        .map(|((src, dst), weight)| Connection { src, dst, weight })
+        .map(|((src, dst), weight)| Connection { src, dst, weight, traffic_volume: traffic_volumes[&(src, dst)] })
         .collect();
 
     (groups, connections)
@@ -932,7 +951,8 @@ fn compute_cost(problem: &PlacementProblem, state: &PlacementState) -> (f64, Cos
     // Weighted combo: max_congestion dominates, total_congestion + wirelength as tiebreakers
     let cost = 1000.0 * global_max_congestion as f64
         + 10.0 * total_congestion as f64
-        + 5.0 * total_wirelength as f64;
+        + 5.0 * total_wirelength as f64
+        + chiplet_placer::traffic_cost(problem, state);
 
     let breakdown = CostBreakdown {
         total_wirelength,
@@ -1248,6 +1268,9 @@ fn placer_rng() -> Box<dyn rand::RngCore> {
 /// Uses incremental cost evaluation and biased move selection.
 /// Includes cross-type "full swap" moves that co-optimize fabric layout.
 pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> PlacementResult {
+    if problem.fabric.chiplets.is_some() || problem.groups.iter().any(|g| g.chiplet_placement.is_some()) {
+        return chiplet_placer::anneal(problem, config);
+    }
     let start_time = std::time::Instant::now();
     let mut rng = placer_rng();
     let mut fabric = problem.fabric.clone();
@@ -1839,6 +1862,10 @@ pub fn anneal_co_optimize(
     problem: &PlacementProblem,
     config: &AnnealConfig,
 ) -> CoOptResult {
+    if problem.fabric.chiplets.is_some() || problem.groups.iter().any(|g| g.chiplet_placement.is_some()) {
+        return CoOptResult { initial_fabric: problem.fabric.clone(), final_fabric: problem.fabric.clone(),
+            placement: chiplet_placer::anneal(problem, config) };
+    }
     let start_time = std::time::Instant::now();
     let mut rng = placer_rng();
 
@@ -2089,6 +2116,17 @@ pub fn multi_program_co_optimize(
     programs: &[PlacementProblem],
     config: &AnnealConfig,
 ) -> MultiCoOptResult {
+    if fabric.chiplets.is_some() || programs.iter().any(|p| p.groups.iter().any(|g| g.chiplet_placement.is_some())) {
+        let results: Vec<_> = programs.iter().map(|p| {
+            let mut p = p.clone(); p.fabric = fabric.clone();
+            chiplet_placer::anneal(&p, config)
+        }).collect();
+        return MultiCoOptResult { initial_fabric: fabric.clone(), final_fabric: fabric.clone(),
+            per_program: results.iter().map(|r| (r.initial_cost, r.cost)).collect(),
+            states: results.iter().map(|r| r.state.clone()).collect(),
+            cost_history: vec![(0, results.iter().map(|r| r.initial_cost).sum()),
+                (1, results.iter().map(|r| r.cost).sum())] };
+    }
     let start_time = std::time::Instant::now();
     let mut rng = placer_rng();
 
@@ -2783,49 +2821,49 @@ mod tests {
 
         // 4 IO groups, 4 PMU groups, 4 MU groups, 4 CU groups, 2 MMU groups
         let groups: Vec<GroupInfo> = vec![
-            GroupInfo { id: 0, tile_type: TileType::IO },
-            GroupInfo { id: 1, tile_type: TileType::IO },
-            GroupInfo { id: 2, tile_type: TileType::IO },
-            GroupInfo { id: 3, tile_type: TileType::IO },
-            GroupInfo { id: 4, tile_type: TileType::PMU },
-            GroupInfo { id: 5, tile_type: TileType::PMU },
-            GroupInfo { id: 6, tile_type: TileType::PMU },
-            GroupInfo { id: 7, tile_type: TileType::PMU },
-            GroupInfo { id: 8, tile_type: TileType::MU },
-            GroupInfo { id: 9, tile_type: TileType::MU },
-            GroupInfo { id: 10, tile_type: TileType::MU },
-            GroupInfo { id: 11, tile_type: TileType::MU },
-            GroupInfo { id: 12, tile_type: TileType::CU },
-            GroupInfo { id: 13, tile_type: TileType::CU },
-            GroupInfo { id: 14, tile_type: TileType::CU },
-            GroupInfo { id: 15, tile_type: TileType::CU },
-            GroupInfo { id: 16, tile_type: TileType::MMU },
-            GroupInfo { id: 17, tile_type: TileType::MMU },
+            GroupInfo { id: 0, tile_type: TileType::IO, chiplet_placement: None },
+            GroupInfo { id: 1, tile_type: TileType::IO, chiplet_placement: None },
+            GroupInfo { id: 2, tile_type: TileType::IO, chiplet_placement: None },
+            GroupInfo { id: 3, tile_type: TileType::IO, chiplet_placement: None },
+            GroupInfo { id: 4, tile_type: TileType::PMU, chiplet_placement: None },
+            GroupInfo { id: 5, tile_type: TileType::PMU, chiplet_placement: None },
+            GroupInfo { id: 6, tile_type: TileType::PMU, chiplet_placement: None },
+            GroupInfo { id: 7, tile_type: TileType::PMU, chiplet_placement: None },
+            GroupInfo { id: 8, tile_type: TileType::MU, chiplet_placement: None },
+            GroupInfo { id: 9, tile_type: TileType::MU, chiplet_placement: None },
+            GroupInfo { id: 10, tile_type: TileType::MU, chiplet_placement: None },
+            GroupInfo { id: 11, tile_type: TileType::MU, chiplet_placement: None },
+            GroupInfo { id: 12, tile_type: TileType::CU, chiplet_placement: None },
+            GroupInfo { id: 13, tile_type: TileType::CU, chiplet_placement: None },
+            GroupInfo { id: 14, tile_type: TileType::CU, chiplet_placement: None },
+            GroupInfo { id: 15, tile_type: TileType::CU, chiplet_placement: None },
+            GroupInfo { id: 16, tile_type: TileType::MMU, chiplet_placement: None },
+            GroupInfo { id: 17, tile_type: TileType::MMU, chiplet_placement: None },
         ];
 
         // A chain: IO0->PMU4->MU8->CU12->MMU16->CU13->MU9->PMU5->IO1
         // plus some cross-connections
         let connections = vec![
-            Connection { src: 0, dst: 4, weight: 2 },
-            Connection { src: 4, dst: 8, weight: 2 },
-            Connection { src: 8, dst: 12, weight: 2 },
-            Connection { src: 12, dst: 16, weight: 2 },
-            Connection { src: 16, dst: 13, weight: 2 },
-            Connection { src: 13, dst: 9, weight: 2 },
-            Connection { src: 9, dst: 5, weight: 2 },
-            Connection { src: 5, dst: 1, weight: 2 },
+            Connection { src: 0, dst: 4, weight: 2, traffic_volume: 2 },
+            Connection { src: 4, dst: 8, weight: 2, traffic_volume: 2 },
+            Connection { src: 8, dst: 12, weight: 2, traffic_volume: 2 },
+            Connection { src: 12, dst: 16, weight: 2, traffic_volume: 2 },
+            Connection { src: 16, dst: 13, weight: 2, traffic_volume: 2 },
+            Connection { src: 13, dst: 9, weight: 2, traffic_volume: 2 },
+            Connection { src: 9, dst: 5, weight: 2, traffic_volume: 2 },
+            Connection { src: 5, dst: 1, weight: 2, traffic_volume: 2 },
             // Second chain
-            Connection { src: 2, dst: 6, weight: 1 },
-            Connection { src: 6, dst: 10, weight: 1 },
-            Connection { src: 10, dst: 14, weight: 1 },
-            Connection { src: 14, dst: 17, weight: 1 },
-            Connection { src: 17, dst: 15, weight: 1 },
-            Connection { src: 15, dst: 11, weight: 1 },
-            Connection { src: 11, dst: 7, weight: 1 },
-            Connection { src: 7, dst: 3, weight: 1 },
+            Connection { src: 2, dst: 6, weight: 1, traffic_volume: 1 },
+            Connection { src: 6, dst: 10, weight: 1, traffic_volume: 1 },
+            Connection { src: 10, dst: 14, weight: 1, traffic_volume: 1 },
+            Connection { src: 14, dst: 17, weight: 1, traffic_volume: 1 },
+            Connection { src: 17, dst: 15, weight: 1, traffic_volume: 1 },
+            Connection { src: 15, dst: 11, weight: 1, traffic_volume: 1 },
+            Connection { src: 11, dst: 7, weight: 1, traffic_volume: 1 },
+            Connection { src: 7, dst: 3, weight: 1, traffic_volume: 1 },
             // Cross connections
-            Connection { src: 12, dst: 14, weight: 1 },
-            Connection { src: 8, dst: 10, weight: 1 },
+            Connection { src: 12, dst: 14, weight: 1, traffic_volume: 1 },
+            Connection { src: 8, dst: 10, weight: 1, traffic_volume: 1 },
         ];
 
         let cluster_membership = single_cluster(&groups);
@@ -2858,21 +2896,21 @@ mod tests {
 
         // 2 clusters, PMU group 2 is shared
         let groups = vec![
-            GroupInfo { id: 0, tile_type: IO },
-            GroupInfo { id: 1, tile_type: CU },
-            GroupInfo { id: 2, tile_type: PMU },  // shared across both clusters
-            GroupInfo { id: 3, tile_type: MU },
-            GroupInfo { id: 4, tile_type: IO },    // cluster 1 only
-            GroupInfo { id: 5, tile_type: CU },    // cluster 1 only
+            GroupInfo { id: 0, tile_type: IO, chiplet_placement: None },
+            GroupInfo { id: 1, tile_type: CU, chiplet_placement: None },
+            GroupInfo { id: 2, tile_type: PMU, chiplet_placement: None },  // shared across both clusters
+            GroupInfo { id: 3, tile_type: MU, chiplet_placement: None },
+            GroupInfo { id: 4, tile_type: IO, chiplet_placement: None },    // cluster 1 only
+            GroupInfo { id: 5, tile_type: CU, chiplet_placement: None },    // cluster 1 only
         ];
 
         let connections = vec![
             // Cluster 0: IO0 -> PMU2 -> CU1
-            Connection { src: 0, dst: 2, weight: 1 },
-            Connection { src: 2, dst: 1, weight: 1 },
+            Connection { src: 0, dst: 2, weight: 1, traffic_volume: 1 },
+            Connection { src: 2, dst: 1, weight: 1, traffic_volume: 1 },
             // Cluster 1: IO4 -> PMU2 -> CU5
-            Connection { src: 4, dst: 2, weight: 1 },
-            Connection { src: 2, dst: 5, weight: 1 },
+            Connection { src: 4, dst: 2, weight: 1, traffic_volume: 1 },
+            Connection { src: 2, dst: 5, weight: 1, traffic_volume: 1 },
         ];
 
         let mut cluster_membership = HashMap::new();
@@ -2919,27 +2957,27 @@ mod tests {
 
         // 16 IO groups (readers + writers for 8 expert branches)
         let io_start = id;
-        for _ in 0..16 { groups.push(GroupInfo { id, tile_type: IO }); id += 1; }
+        for _ in 0..16 { groups.push(GroupInfo { id, tile_type: IO, chiplet_placement: None }); id += 1; }
         let io_end = id;
 
         // 16 PMU groups (weight buffers for experts)
         let pmu_start = id;
-        for _ in 0..16 { groups.push(GroupInfo { id, tile_type: PMU }); id += 1; }
+        for _ in 0..16 { groups.push(GroupInfo { id, tile_type: PMU, chiplet_placement: None }); id += 1; }
         let pmu_end = id;
 
         // 10 MU groups (routing/meta)
         let mu_start = id;
-        for _ in 0..10 { groups.push(GroupInfo { id, tile_type: MU }); id += 1; }
+        for _ in 0..10 { groups.push(GroupInfo { id, tile_type: MU, chiplet_placement: None }); id += 1; }
         let mu_end = id;
 
         // 12 CU groups (compute)
         let cu_start = id;
-        for _ in 0..12 { groups.push(GroupInfo { id, tile_type: CU }); id += 1; }
+        for _ in 0..12 { groups.push(GroupInfo { id, tile_type: CU, chiplet_placement: None }); id += 1; }
         let cu_end = id;
 
         // 8 MMU groups (matmul engines)
         let mmu_start = id;
-        for _ in 0..8 { groups.push(GroupInfo { id, tile_type: MMU }); id += 1; }
+        for _ in 0..8 { groups.push(GroupInfo { id, tile_type: MMU, chiplet_placement: None }); id += 1; }
         let mmu_end = id;
 
         let total = id;
@@ -2961,26 +2999,26 @@ mod tests {
             let cu1 = cu_start + (expert + 4).min(11);
             let mmu = mmu_start + expert;
 
-            connections.push(Connection { src: io_r, dst: pmu0, weight: 2 });
-            connections.push(Connection { src: pmu0, dst: mu0, weight: 2 });
-            connections.push(Connection { src: mu0, dst: mmu, weight: 3 });
-            connections.push(Connection { src: mmu, dst: cu0, weight: 3 });
-            connections.push(Connection { src: cu0, dst: cu1, weight: 1 });
-            connections.push(Connection { src: cu1, dst: mu1, weight: 2 });
-            connections.push(Connection { src: mu1, dst: pmu1, weight: 2 });
-            connections.push(Connection { src: pmu1, dst: io_w, weight: 2 });
+            connections.push(Connection { src: io_r, dst: pmu0, weight: 2, traffic_volume: 2 });
+            connections.push(Connection { src: pmu0, dst: mu0, weight: 2, traffic_volume: 2 });
+            connections.push(Connection { src: mu0, dst: mmu, weight: 3, traffic_volume: 3 });
+            connections.push(Connection { src: mmu, dst: cu0, weight: 3, traffic_volume: 3 });
+            connections.push(Connection { src: cu0, dst: cu1, weight: 1, traffic_volume: 1 });
+            connections.push(Connection { src: cu1, dst: mu1, weight: 2, traffic_volume: 2 });
+            connections.push(Connection { src: mu1, dst: pmu1, weight: 2, traffic_volume: 2 });
+            connections.push(Connection { src: pmu1, dst: io_w, weight: 2, traffic_volume: 2 });
         }
         // Router/gating connections between experts
-        connections.push(Connection { src: mu_start, dst: mu_start + 2, weight: 1 });
-        connections.push(Connection { src: mu_start + 2, dst: mu_start + 4, weight: 1 });
-        connections.push(Connection { src: mu_start + 4, dst: mu_start + 6, weight: 1 });
-        connections.push(Connection { src: mu_start + 1, dst: mu_start + 3, weight: 1 });
-        connections.push(Connection { src: mu_start + 3, dst: mu_start + 5, weight: 1 });
+        connections.push(Connection { src: mu_start, dst: mu_start + 2, weight: 1, traffic_volume: 1 });
+        connections.push(Connection { src: mu_start + 2, dst: mu_start + 4, weight: 1, traffic_volume: 1 });
+        connections.push(Connection { src: mu_start + 4, dst: mu_start + 6, weight: 1, traffic_volume: 1 });
+        connections.push(Connection { src: mu_start + 1, dst: mu_start + 3, weight: 1, traffic_volume: 1 });
+        connections.push(Connection { src: mu_start + 3, dst: mu_start + 5, weight: 1, traffic_volume: 1 });
         // Cross-expert accumulation
-        connections.push(Connection { src: cu_start, dst: cu_start + 4, weight: 1 });
-        connections.push(Connection { src: cu_start + 1, dst: cu_start + 5, weight: 1 });
-        connections.push(Connection { src: cu_start + 2, dst: cu_start + 6, weight: 1 });
-        connections.push(Connection { src: cu_start + 3, dst: cu_start + 7, weight: 1 });
+        connections.push(Connection { src: cu_start, dst: cu_start + 4, weight: 1, traffic_volume: 1 });
+        connections.push(Connection { src: cu_start + 1, dst: cu_start + 5, weight: 1, traffic_volume: 1 });
+        connections.push(Connection { src: cu_start + 2, dst: cu_start + 6, weight: 1, traffic_volume: 1 });
+        connections.push(Connection { src: cu_start + 3, dst: cu_start + 7, weight: 1, traffic_volume: 1 });
 
         println!("Total connections: {}", connections.len());
 
@@ -3025,11 +3063,11 @@ mod tests {
 
         let mut groups = Vec::new();
         let mut id = 0usize;
-        let io_start = id; for _ in 0..16 { groups.push(GroupInfo { id, tile_type: IO }); id += 1; }
-        let pmu_start = id; for _ in 0..16 { groups.push(GroupInfo { id, tile_type: PMU }); id += 1; }
-        let mu_start = id; for _ in 0..10 { groups.push(GroupInfo { id, tile_type: MU }); id += 1; }
-        let cu_start = id; for _ in 0..12 { groups.push(GroupInfo { id, tile_type: CU }); id += 1; }
-        let mmu_start = id; for _ in 0..8 { groups.push(GroupInfo { id, tile_type: MMU }); id += 1; }
+        let io_start = id; for _ in 0..16 { groups.push(GroupInfo { id, tile_type: IO, chiplet_placement: None }); id += 1; }
+        let pmu_start = id; for _ in 0..16 { groups.push(GroupInfo { id, tile_type: PMU, chiplet_placement: None }); id += 1; }
+        let mu_start = id; for _ in 0..10 { groups.push(GroupInfo { id, tile_type: MU, chiplet_placement: None }); id += 1; }
+        let cu_start = id; for _ in 0..12 { groups.push(GroupInfo { id, tile_type: CU, chiplet_placement: None }); id += 1; }
+        let mmu_start = id; for _ in 0..8 { groups.push(GroupInfo { id, tile_type: MMU, chiplet_placement: None }); id += 1; }
 
         let mut connections = Vec::new();
         for expert in 0..8 {
@@ -3042,24 +3080,24 @@ mod tests {
             let cu0 = cu_start + expert.min(11);
             let cu1 = cu_start + (expert + 4).min(11);
             let mmu = mmu_start + expert;
-            connections.push(Connection { src: io_r, dst: pmu0, weight: 2 });
-            connections.push(Connection { src: pmu0, dst: mu0, weight: 2 });
-            connections.push(Connection { src: mu0, dst: mmu, weight: 3 });
-            connections.push(Connection { src: mmu, dst: cu0, weight: 3 });
-            connections.push(Connection { src: cu0, dst: cu1, weight: 1 });
-            connections.push(Connection { src: cu1, dst: mu1, weight: 2 });
-            connections.push(Connection { src: mu1, dst: pmu1, weight: 2 });
-            connections.push(Connection { src: pmu1, dst: io_w, weight: 2 });
+            connections.push(Connection { src: io_r, dst: pmu0, weight: 2, traffic_volume: 2 });
+            connections.push(Connection { src: pmu0, dst: mu0, weight: 2, traffic_volume: 2 });
+            connections.push(Connection { src: mu0, dst: mmu, weight: 3, traffic_volume: 3 });
+            connections.push(Connection { src: mmu, dst: cu0, weight: 3, traffic_volume: 3 });
+            connections.push(Connection { src: cu0, dst: cu1, weight: 1, traffic_volume: 1 });
+            connections.push(Connection { src: cu1, dst: mu1, weight: 2, traffic_volume: 2 });
+            connections.push(Connection { src: mu1, dst: pmu1, weight: 2, traffic_volume: 2 });
+            connections.push(Connection { src: pmu1, dst: io_w, weight: 2, traffic_volume: 2 });
         }
-        connections.push(Connection { src: mu_start, dst: mu_start + 2, weight: 1 });
-        connections.push(Connection { src: mu_start + 2, dst: mu_start + 4, weight: 1 });
-        connections.push(Connection { src: mu_start + 4, dst: mu_start + 6, weight: 1 });
-        connections.push(Connection { src: mu_start + 1, dst: mu_start + 3, weight: 1 });
-        connections.push(Connection { src: mu_start + 3, dst: mu_start + 5, weight: 1 });
-        connections.push(Connection { src: cu_start, dst: cu_start + 4, weight: 1 });
-        connections.push(Connection { src: cu_start + 1, dst: cu_start + 5, weight: 1 });
-        connections.push(Connection { src: cu_start + 2, dst: cu_start + 6, weight: 1 });
-        connections.push(Connection { src: cu_start + 3, dst: cu_start + 7, weight: 1 });
+        connections.push(Connection { src: mu_start, dst: mu_start + 2, weight: 1, traffic_volume: 1 });
+        connections.push(Connection { src: mu_start + 2, dst: mu_start + 4, weight: 1, traffic_volume: 1 });
+        connections.push(Connection { src: mu_start + 4, dst: mu_start + 6, weight: 1, traffic_volume: 1 });
+        connections.push(Connection { src: mu_start + 1, dst: mu_start + 3, weight: 1, traffic_volume: 1 });
+        connections.push(Connection { src: mu_start + 3, dst: mu_start + 5, weight: 1, traffic_volume: 1 });
+        connections.push(Connection { src: cu_start, dst: cu_start + 4, weight: 1, traffic_volume: 1 });
+        connections.push(Connection { src: cu_start + 1, dst: cu_start + 5, weight: 1, traffic_volume: 1 });
+        connections.push(Connection { src: cu_start + 2, dst: cu_start + 6, weight: 1, traffic_volume: 1 });
+        connections.push(Connection { src: cu_start + 3, dst: cu_start + 7, weight: 1, traffic_volume: 1 });
 
         let cluster_membership = single_cluster(&groups);
         let problem = PlacementProblem {
@@ -3128,11 +3166,11 @@ mod tests {
         let fabric = CgraFabric::uniform(4, &[CU, CU, CU, CU]);
 
         let groups: Vec<GroupInfo> = (0..16)
-            .map(|i| GroupInfo { id: i, tile_type: CU })
+            .map(|i| GroupInfo { id: i, tile_type: CU, chiplet_placement: None })
             .collect();
 
         let connections: Vec<Connection> = (0..15)
-            .map(|i| Connection { src: i, dst: i + 1, weight: 1 })
+            .map(|i| Connection { src: i, dst: i + 1, weight: 1, traffic_volume: 1 })
             .collect();
 
         let cluster_membership = single_cluster(&groups);
@@ -3173,21 +3211,21 @@ mod tests {
 
         // 3 groups in phase 0, 3 in phase 1, 1 with no phase (defensive case).
         let groups: Vec<GroupInfo> = vec![
-            GroupInfo { id: 0, tile_type: IO },
-            GroupInfo { id: 1, tile_type: CU },
-            GroupInfo { id: 2, tile_type: PMU },
-            GroupInfo { id: 3, tile_type: IO },
-            GroupInfo { id: 4, tile_type: CU },
-            GroupInfo { id: 5, tile_type: PMU },
-            GroupInfo { id: 6, tile_type: MU },
+            GroupInfo { id: 0, tile_type: IO, chiplet_placement: None },
+            GroupInfo { id: 1, tile_type: CU, chiplet_placement: None },
+            GroupInfo { id: 2, tile_type: PMU, chiplet_placement: None },
+            GroupInfo { id: 3, tile_type: IO, chiplet_placement: None },
+            GroupInfo { id: 4, tile_type: CU, chiplet_placement: None },
+            GroupInfo { id: 5, tile_type: PMU, chiplet_placement: None },
+            GroupInfo { id: 6, tile_type: MU, chiplet_placement: None },
         ];
         let group_phase: Vec<usize> = vec![0, 0, 0, 1, 1, 1, usize::MAX];
         let phase_names: Vec<String> = vec!["phase_a".to_string(), "phase_b".to_string()];
 
         let connections = vec![
-            Connection { src: 0, dst: 1, weight: 2 }, // same-phase (phase 0)
-            Connection { src: 0, dst: 1, weight: 3 }, // duplicate pair, must merge into one edge
-            Connection { src: 2, dst: 3, weight: 1 }, // cross-phase (0 -> 1)
+            Connection { src: 0, dst: 1, weight: 2, traffic_volume: 2 }, // same-phase (phase 0)
+            Connection { src: 0, dst: 1, weight: 3, traffic_volume: 3 }, // duplicate pair, must merge into one edge
+            Connection { src: 2, dst: 3, weight: 1, traffic_volume: 1 }, // cross-phase (0 -> 1)
         ];
 
         // Every group gets its contents appended to the label, regardless of

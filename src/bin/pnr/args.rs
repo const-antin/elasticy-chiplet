@@ -49,7 +49,11 @@ pub fn parse_args(args: &[String]) -> Args {
                 println!(
                     "Usage: pnr --pb <input.pb> --out-dir <dir> [--par-factor N] [--dfsim] \n\
                      Place-and-route a STeP protobuf through the hwsim pipeline.\n\
-                     Outputs PackedConfigs.bsv + placement artifacts to --out-dir.\n"
+                     Outputs PackedConfigs.bsv + placement artifacts to --out-dir.\n\
+                     Chiplets: HWSIM_CHIPLET_MODE=1 enables a 2x2 GRID_N=1 fabric.\n\
+                     HWSIM_CHIPLET_GRID_X/Y/N override chip counts and local GRID_N.\n\
+                     HWSIM_INTERCHIP_TRAFFIC_COST sets cost per data tile per boundary (default 5).\n\
+                     HWSIM_ANNEAL_SECS or HWSIM_ANNEAL_ITERS set annealing budget.\n"
                 );
                 process::exit(0);
             }

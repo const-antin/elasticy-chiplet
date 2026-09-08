@@ -10,6 +10,49 @@ use crate::{hwsim::{graph::nodes::Node, passes::fabric::{node_type_to_tile_type,
 
 pub const MAX_PORTS: u32 = 4;
 
+fn compatible_chiplet_owners<'a>(nodes: &[Box<dyn Node>], ids: impl IntoIterator<Item = &'a usize>) -> bool {
+    crate::hwsim::graph::nodes::merged_chiplet_placement(ids.into_iter().map(|&id| nodes[id].get_meta())).is_ok()
+}
+
+#[cfg(test)]
+mod chiplet_tests {
+    use super::*;
+    use crate::hwsim::graph::nodes::{ChipletPlacement, Flatten};
+
+    fn chain(tags: &[Option<ChipletPlacement>]) -> NodeVec {
+        let channels: Vec<_> = (0..=tags.len()).map(|_| ChannelID::new()).collect();
+        tags.iter().enumerate().map(|(i, &tag)| {
+            let mut n = Flatten::new(channels[i], channels[i + 1], vec![0]);
+            n.meta.chiplet_placement = tag;
+            Box::new(n) as Box<dyn Node>
+        }).collect()
+    }
+
+    #[test]
+    fn chiplet_packing_declines_incompatible_tags_including_untagged_bridge() {
+        let a = ChipletPlacement { domain: 0, shard: 0 };
+        for b in [ChipletPlacement { domain: 0, shard: 1 }, ChipletPlacement { domain: 1, shard: 0 }] {
+            let nodes = chain(&[Some(a), None, Some(b)]);
+            let ctx = build_packing_ctx(&nodes);
+            assert!(try_merge_groups(&ctx, &hardware_groups(), &[0, 1], &[2], 4, &MergeOptions::default()).is_none());
+            let (_, packed) = pack_graph_with_templates(&nodes, &hardware_groups());
+            for (_, nids, _) in &packed {
+                assert!(!(nids.contains(&0) && nids.contains(&2)), "incompatible owners packed together");
+            }
+        }
+    }
+
+    #[test]
+    fn chiplet_packing_retains_owner_with_untagged_helpers() {
+        let a = ChipletPlacement { domain: 0, shard: 0 };
+        let nodes = chain(&[Some(a), None]);
+        let (_, packed) = pack_graph_with_templates(&nodes, &hardware_groups());
+        assert_eq!(packed.len(), 1);
+        let (groups, _) = crate::hwsim::passes::placer::extract_problem(&nodes, &packed);
+        assert_eq!(groups[0].chiplet_placement, Some(a));
+    }
+}
+
 // ============================================================================
 // TEMPLATE GENERATION
 // ============================================================================
@@ -442,6 +485,7 @@ fn build_group_for_anchor(
                 .filter(|&n| ctx.node_types[n] == want)
                 .filter(|&n| deps_ok(ctx, n, packed, &in_group))
                 .filter(|&n| ctx.graph[n].get_meta().context == anchor_context)
+                .filter(|n| compatible_chiplet_owners(ctx.graph, in_group.iter().chain(std::iter::once(n))))
                 .collect();
 
             if cand.is_empty() { continue; }
@@ -516,6 +560,7 @@ fn build_group_for_anchor(
                     if ctx.node_types[meta_candidate] != NodeType::Meta { continue; }
                     if !deps_ok(ctx, meta_candidate, packed, &in_group) { continue; }
                     if ctx.graph[meta_candidate].get_meta().context != anchor_context { continue; }
+                    if !compatible_chiplet_owners(ctx.graph, in_group.iter().chain(std::iter::once(&meta_candidate))) { continue; }
 
                     let mut trial_slots = slots.clone();
                     trial_slots[pos] = Some(meta_candidate);
@@ -741,6 +786,7 @@ pub fn try_merge_groups(
 
     let mut nodes: Vec<usize> = a.to_vec();
     nodes.extend(b.iter().copied());
+    if !compatible_chiplet_owners(ctx.graph, &nodes) { return None; }
     let topo = internal_topo_order(ctx, &nodes);
 
     for &allow_back in &[false, true] {
@@ -907,6 +953,7 @@ pub fn merge_adjacent_groups(
 
                 let mut nodes: Vec<usize> = groups[gi].1.clone();
                 nodes.extend(groups[gj].1.iter().copied());
+                if !compatible_chiplet_owners(ctx.graph, &nodes) { continue; }
                 let topo = internal_topo_order(ctx, &nodes);
 
                 for tpl in &by_size {
@@ -1207,6 +1254,7 @@ pub fn pack_graph_with_templates_ctx(
             let mut valid: Vec<usize> = frontier.into_iter()
                 .filter(|&cand| ctx.node_types[cand] == NodeType::Meta)
                 .filter(|&cand| ctx.graph[cand].get_meta().context == chain_context)
+                .filter(|cand| compatible_chiplet_owners(ctx.graph, in_chain.iter().chain(std::iter::once(cand))))
                 .filter(|&cand| deps_ok(ctx, cand, &packed, &in_chain))
                 .filter(|&cand| {
                     let mut trial = chain.clone();
@@ -1550,6 +1598,7 @@ fn merge_meta_only_groups(nodes: &Vec<Box<dyn Node>>, mut groups: PackedGroups) 
             i != di
                 && !all_meta(g)
                 && ctx_of(g) == dctx
+                && compatible_chiplet_owners(nodes, g.1.iter().chain(&groups[di].1))
                 && meta_cap(&g.0).saturating_sub(meta_used(g)) >= need
         });
         let Some(ri) = recipient else {

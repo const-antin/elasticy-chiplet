@@ -2342,7 +2342,7 @@ pub fn place_packed_phases(
         &blocked_in_phase,
     );
 
-    let fabric = placer::default_fabric();
+    let mut fabric = placer::default_fabric();
     let mut placed_positions: HashMap<usize, (usize, usize)> = HashMap::new();
 
     for (phase_idx, ph) in phases.iter().enumerate() {
@@ -2409,6 +2409,7 @@ pub fn place_packed_phases(
             .map(|(new_id, &old_id)| placer::GroupInfo {
                 id: new_id,
                 tile_type: groups[old_id].tile_type,
+                chiplet_placement: groups[old_id].chiplet_placement,
             })
             .collect();
 
@@ -2418,7 +2419,7 @@ pub fn place_packed_phases(
                 if let (Some(&src), Some(&dst)) =
                     (old_to_new.get(&c.src), old_to_new.get(&c.dst))
                 {
-                    Some(placer::Connection { src, dst, weight: c.weight })
+                    Some(placer::Connection { src, dst, weight: c.weight, traffic_volume: c.traffic_volume })
                 } else {
                     None
                 }
@@ -2472,6 +2473,7 @@ pub fn place_packed_phases(
 
         let config = placer::AnnealConfig {
             fixed_fabric: true,
+            max_seconds: placer::anneal_seconds(30.0),
             ..Default::default()
         };
         let result = placer::anneal_with_config(&problem, &config);
@@ -2483,6 +2485,11 @@ pub fn place_packed_phases(
             let new_id = old_to_new[&old_id];
             if let Some(&pos) = result.state.pos.get(&new_id) {
                 placed_positions.insert(old_id, pos);
+                if let (Some(topology), Some(owner)) = (fabric.chiplets.as_mut(), groups[old_id].chiplet_placement) {
+                    let chip = (pos.0 / topology.local_height, pos.1 / topology.local_width);
+                    let old = topology.bindings.insert(owner, chip);
+                    assert!(old.is_none_or(|p| p == chip), "chiplet ownership changed across phases for {owner:?}");
+                }
             }
         }
 

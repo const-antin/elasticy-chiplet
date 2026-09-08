@@ -58,6 +58,52 @@ pub fn node_type_to_tile_type(nts: &[NodeType]) -> TileType {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CgraFabric {
     pub grid: Vec<Vec<TileType>>,
+    #[serde(default)]
+    pub chiplets: Option<ChipletTopology>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ChipletTopology {
+    pub grid_x: usize,
+    pub grid_y: usize,
+    pub local_width: usize,
+    pub local_height: usize,
+    pub traffic_cost: f64,
+    /// Earlier phases fix the logical-to-physical mapping for later phases.
+    #[serde(skip)]
+    pub bindings: HashMap<crate::hwsim::graph::nodes::ChipletPlacement, (usize, usize)>,
+}
+
+pub fn chiplet_mode_enabled() -> bool {
+    std::env::var("HWSIM_CHIPLET_MODE").is_ok_and(|v| v == "1")
+        || ["HWSIM_CHIPLET_GRID_X", "HWSIM_CHIPLET_GRID_Y", "HWSIM_CHIPLET_GRID_N"]
+            .iter().any(|key| std::env::var_os(key).is_some())
+}
+
+/// Hardware-compatible repeating (2N+1) × (2N+2) local fabric.
+pub fn chiplet_fabric(grid_x: usize, grid_y: usize, n: usize, traffic_cost: f64) -> CgraFabric {
+    assert!(grid_x > 0 && grid_y > 0 && n > 0, "chiplet dimensions must be positive");
+    assert!(traffic_cost.is_finite() && traffic_cost >= 0.0, "interchip traffic cost must be finite and nonnegative");
+    use TileType::*;
+    let (w, h) = (2 * n + 1, 2 * n + 2);
+    let mut local = vec![vec![Reserved; w]; h];
+    for i in 0..n {
+        local[0][2 * i + 1] = IO;
+        local[2 * i + 1][0] = IO;
+        local[h - 1][2 * i + 1] = IO;
+        for j in 0..n {
+            local[2 * j + 1][2 * i + 1] = MMU;
+            local[2 * j + 2][2 * i + 2] = CU;
+        }
+        for j in 0..(2 * n + 1) {
+            local[j + 1][2 * i + if j % 2 == 0 { 2 } else { 1 }] = PMU;
+        }
+    }
+    let grid = (0..grid_y * h).map(|r| (0..grid_x * w).map(|c| local[r % h][c % w]).collect()).collect();
+    let mut fabric = CgraFabric::new(grid);
+    fabric.chiplets = Some(ChipletTopology { grid_x, grid_y, local_width: w, local_height: h,
+        traffic_cost, bindings: HashMap::new() });
+    fabric
 }
 
 impl CgraFabric {
@@ -68,7 +114,7 @@ impl CgraFabric {
         for (i, row) in grid.iter().enumerate() {
             assert_eq!(row.len(), width, "Row {} has width {} but expected {}", i, row.len(), width);
         }
-        Self { grid }
+        Self { grid, chiplets: None }
     }
 
     /// Standard fabric with repeating column pattern across all rows.
@@ -78,6 +124,11 @@ impl CgraFabric {
 
     pub fn rows(&self) -> usize {
         self.grid.len()
+    }
+
+    /// Chiplet coordinate in (row, column) order, matching tile positions.
+    pub fn chiplet_at(&self, pos: (usize, usize)) -> (usize, usize) {
+        self.chiplets.as_ref().map_or((0, 0), |t| (pos.0 / t.local_height, pos.1 / t.local_width))
     }
 
     pub fn cols(&self) -> usize {
@@ -134,6 +185,15 @@ impl fmt::Display for CgraFabric {
 ///
 /// Default tile counts: 12 IO, 16 MMU, 36 PMU, 16 CU, 10 Reserved.
 pub fn default_fabric() -> CgraFabric {
+    if chiplet_mode_enabled() {
+        assert!(std::env::var_os("HWSIM_FABRIC").is_none(), "HWSIM_FABRIC and chiplet mode cannot be combined");
+        let dim = |key: &str, default: usize| std::env::var(key).map_or(default, |v|
+            v.parse::<usize>().ok().filter(|&n| n > 0).unwrap_or_else(|| panic!("{key} must be a positive integer")));
+        let cost = std::env::var("HWSIM_INTERCHIP_TRAFFIC_COST").map_or(5.0, |v|
+            v.parse::<f64>().expect("HWSIM_INTERCHIP_TRAFFIC_COST must be numeric"));
+        return chiplet_fabric(dim("HWSIM_CHIPLET_GRID_X", 2), dim("HWSIM_CHIPLET_GRID_Y", 2),
+            dim("HWSIM_CHIPLET_GRID_N", 1), cost);
+    }
     let path = std::env::var_os("HWSIM_FABRIC")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(crate::hwsim::passes::fabric_io::default_fabric_path);
