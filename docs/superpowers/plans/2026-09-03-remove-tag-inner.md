@@ -1,8 +1,8 @@
-# Remove `Tag_Inner` Implementation Plan
+# Single Payload Tag Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Remove `Tag_Inner`, carry all payload beats as `Tag_Data`, restore `s44` data output, and recompile the full system.
+**Goal:** Remove the legacy duplicate payload tag, carry all payload beats as `Tag_Data`, restore `s44` data output, and recompile the full system.
 
 **Architecture:** `ChannelMessageBody` has one payload-bearing stream variant. The PMU, its wrapper, metadata/compute stages, group ingress, and group egress all consume and emit `Tag_Data`; standalone `Tag_EndToken` behavior is unchanged.
 
@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Remove every tracked `Tag_Inner` reference; do not add a compatibility alias.
+- Remove every tracked legacy-tag reference; do not add a compatibility alias.
 - Preserve standalone `Tag_EndToken` ordering and acknowledgement behavior.
 - Preserve unrelated existing worktree changes.
 
@@ -37,7 +37,7 @@ Expected: `s44` has 16 data beats on each input while `s72.p1` reports `data:0 e
 
 - [ ] **Step 2: Verify the source invariant fails**
 
-Run `git grep -n '\bTag_Inner\b'`.
+Run a repository-wide search for the removed legacy payload-tag name.
 
 Expected: tracked matches exist in the type, PMU path, tests, and documentation.
 
@@ -56,15 +56,15 @@ Expected: tracked matches exist in the type, PMU path, tests, and documentation.
 
 **Interfaces:**
 - Consumes: existing `Tag_Data Tuple3#(Data, StopToken, TileSt)`
-- Produces: `ChannelMessageBody` without `Tag_Inner`; PMU APIs accept and return `Tag_Data`
+- Produces: `ChannelMessageBody` with one payload tag; PMU APIs accept and return `Tag_Data`
 
 - [ ] **Step 1: Remove the duplicate union arm**
 
-Delete `Tuple3#(Data, StopToken, TileSt) Tag_Inner;` from `ChannelMessageBody` and update its nearby protocol comment.
+Delete the duplicate payload arm from `ChannelMessageBody` and update its nearby protocol comment.
 
 - [ ] **Step 2: Migrate PMU production and consumption**
 
-Replace every `Tag_Inner` constructor, pattern, and projection in `BSV_PMU.bsv`, `ReconfigurableMemoryUnit.bsv`, and the focused PMU tests with `Tag_Data`. Preserve tuple fields and end-token branches.
+Replace every legacy-tag constructor, pattern, and projection in `BSV_PMU.bsv`, `ReconfigurableMemoryUnit.bsv`, and the focused PMU tests with `Tag_Data`. Preserve tuple fields and end-token branches.
 
 - [ ] **Step 3: Remove PMU group tag translation**
 
@@ -76,7 +76,7 @@ Replace tracked documentation/rule references with `Tag_Data`, adjusting prose t
 
 - [ ] **Step 5: Verify the invariant**
 
-Run `git grep -n '\bTag_Inner\b'`.
+Run a repository-wide search for the removed legacy payload-tag name.
 
 Expected: exit status 1 with no output.
 

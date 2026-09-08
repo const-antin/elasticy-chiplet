@@ -1,7 +1,7 @@
-#define TILE_SIZE_C   4
+#define TILE_SIZE_C   16
 #define SETS_C        128
 #define FRPS_C        8
-#define SCALAR_C      16
+#define SCALAR_C      4
 #define STOP_TOKEN_C  4
 #define OFFCHIP_FRPS_C  8
 #define OFFCHIP_SETS_C  512

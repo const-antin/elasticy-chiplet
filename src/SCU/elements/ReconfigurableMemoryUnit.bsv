@@ -159,7 +159,7 @@ module mkMemoryUnit#(
     endrule
 
     function Bool isMyTile(ChannelMessage cm);
-        if (cm.body matches tagged Tag_Inner {.d, .st, .*}
+        if (cm.body matches tagged Tag_Data {.d, .st, .*}
             &&& isValid(my_id)
             &&& cm.id.sid == fromMaybe(?, my_id).sid
             &&& d matches tagged Tag_Tile .t)
@@ -169,7 +169,7 @@ module mkMemoryUnit#(
     endfunction
 
     function Bool isMyRef(ChannelMessage cm);
-        if (cm.body matches tagged Tag_Inner {.d, .st, .*}
+        if (cm.body matches tagged Tag_Data {.d, .st, .*}
             &&& isValid(my_id)
             &&& cm.id.sid == fromMaybe(?, my_id).sid
             &&& d matches tagged Tag_Ref .r)
@@ -209,13 +209,13 @@ module mkMemoryUnit#(
 
             if (rg_self_loop_active && configured == CONFIGURED && fromInteger(i) == rg_token_in_idx) begin
                 ChannelMessage cm = unpack(rg_self_loop_token);
-                if (cm.body matches tagged Tag_Inner {.inner_data, .st, .t_st}
+                if (cm.body matches tagged Tag_Data {.inner_data, .st, .t_st}
                     &&& inner_data matches tagged Tag_Ref {.addr, .old_dealloc}) begin
                     Bool is_last = (rg_self_loop_counter == rg_self_loop_repeat - 1);
                     Data new_data = tagged Tag_Ref tuple2(addr, is_last);
                     StopToken new_st = is_last ? (rg_self_loop_promotes ? st + 1 : st) : 0;
                     ChannelMessage new_cm = ChannelMessage {
-                        body: tagged Tag_Inner tuple3(new_data, new_st, t_st),
+                        body: tagged Tag_Data tuple3(new_data, new_st, t_st),
                         id: cm.id
                     };
                     pmu.token_in.datain(pack(new_cm));
@@ -249,7 +249,6 @@ module mkMemoryUnit#(
     // canon_rank_count rather than written here, so the two
     // conflict_free rules share no state.
     // ================================================================
-    (* conflict_free = "dequeue_data_tile, dequeue_and_pass" *)
     rule dequeue_data_tile if (!reconfiguring && configured == CONFIGURED && pmu.data_in.accept);
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
             if (fromInteger(i) == rg_data_in_idx
@@ -266,7 +265,7 @@ module mkMemoryUnit#(
                 Bool is_et = isMyEndToken(cm);
                 Bool boundary = False;
                 StopToken cm_st = 0;
-                if (cm.body matches tagged Tag_Inner {.inner_data, .st, .*}) begin
+                if (cm.body matches tagged Tag_Data {.inner_data, .st, .*}) begin
                     cm_st = st;
                     boundary = (st >= rank);
                 end
@@ -291,7 +290,29 @@ module mkMemoryUnit#(
         end
     endrule
 
-    rule dequeue_and_pass if (!reconfiguring);
+    function Bool dequeueAndPassHasWork();
+        Bool has_work = rg_self_loop_active || rg_self_loop_end_pending;
+        for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
+            Bool is_data_in_port = configured == CONFIGURED && fromInteger(i) == rg_data_in_idx;
+            Bool is_ref_input = configured == CONFIGURED
+                && fromInteger(i) == rg_token_in_idx
+                && input_fifos[i].notEmpty
+                && (isMyRef(unpack(input_fifos[i].first))
+                    || isMyEndToken(unpack(input_fifos[i].first)));
+            Bool has_ref_output = fromInteger(i) == rg_token_out_idx
+                && output_fifos[i].notFull && isValid(pmu.token_out.dataout);
+            Bool has_tile_output = fromInteger(i) == rg_data_out_idx
+                && output_fifos[i].notFull && isValid(pmu.data_out.dataout);
+            Bool has_passthrough = !is_data_in_port
+                && input_fifos[i].notEmpty && output_fifos[i].notFull;
+            has_work = has_work || is_ref_input || has_ref_output
+                || has_tile_output || has_passthrough;
+        end
+        return has_work;
+    endfunction
+
+    (* conflict_free = "dequeue_data_tile, dequeue_and_pass" *)
+    rule dequeue_and_pass if (!reconfiguring && dequeueAndPassHasWork());
         Bool dec_rank = False;
 
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
@@ -306,13 +327,13 @@ module mkMemoryUnit#(
             let self_loop_ref_in = rg_self_loop_active && configured == CONFIGURED && fromInteger(i) == rg_token_in_idx;
             let self_loop_end_in = rg_self_loop_end_pending && configured == CONFIGURED && fromInteger(i) == rg_token_in_idx;
 
-            if (self_loop_ref_in || self_loop_end_in || is_for_ref_in || is_data_in_port || has_ref_out || has_tile_out) begin
+            if (self_loop_ref_in || self_loop_end_in || is_for_ref_in || has_ref_out || has_tile_out) begin
 
                 if (self_loop_ref_in && pmu.token_in.accept) begin
                     if (rg_self_loop_counter == rg_self_loop_repeat - 1) begin
                         rg_self_loop_active <= False;
                         ChannelMessage orig_cm = unpack(rg_self_loop_token);
-                        if (orig_cm.body matches tagged Tag_Inner {.inner_data, .st, .*}
+                        if (orig_cm.body matches tagged Tag_Data {.inner_data, .st, .*}
                             &&& inner_data matches tagged Tag_Ref {.r, .deallocate} &&& deallocate)
                             dec_rank = True;
                     end
@@ -321,7 +342,7 @@ module mkMemoryUnit#(
                     rg_self_loop_end_pending <= False;
                 end else if (is_for_ref_in && pmu.token_in.accept) begin
                     ChannelMessage cm = unpack(input_fifos[i].first);
-                    if (cm.body matches tagged Tag_Inner {.inner_data, .st, .*} &&& inner_data matches tagged Tag_Ref {.r, .deallocate} &&& deallocate) begin 
+                    if (cm.body matches tagged Tag_Data {.inner_data, .st, .*} &&& inner_data matches tagged Tag_Ref {.r, .deallocate} &&& deallocate) begin
                         dec_rank = True;
                     end 
                     input_fifos[i].deq;
@@ -383,7 +404,7 @@ module mkMemoryUnit#(
                     if (`DEBUG_RMU != 0) $display("[%0t] RMU[%0d,%0d] DATA_OUT: enqueued tile to output_fifos[%0d]", $time, x, y, i);
                 end 
 
-            end else if (input_fifos[i].notEmpty && output_fifos[i].notFull) begin 
+            end else if (!is_data_in_port && input_fifos[i].notEmpty && output_fifos[i].notFull) begin
                 input_fifos[i].deq;
                 output_fifos[i].enq(input_fifos[i].first);
             end

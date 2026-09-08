@@ -1,14 +1,14 @@
-# Remove `Tag_Inner` Design
+# Single Payload Tag Design
 
 ## Goal
 
 Use `Tag_Data` as the sole `ChannelMessageBody` variant for payload-bearing
-stream beats. Remove `Tag_Inner` everywhere and restore data delivery through
+stream beats. Remove the legacy duplicate payload tag everywhere and restore data delivery through
 PMU group pipelines, including the `s44` `Flatten`/`BinaryMap` path.
 
 ## Design
 
-Delete `Tag_Inner` from `ChannelMessageBody`. Replace every `Tag_Inner`
+Delete the legacy duplicate payload variant from `ChannelMessageBody`. Replace every legacy
 constructor, pattern match, field access, and explanatory reference with the
 equivalent `Tag_Data` form. The PMU group will stop translating ingress data
 to a second internal tag; data remains `Tag_Data` across the group, metadata
@@ -22,9 +22,9 @@ before the end marker is emitted.
 
 - `src/Types.bsv`: remove the union variant and update protocol comments.
 - PMU implementation and wrappers: consume and produce `Tag_Data` directly.
-- PMU group ingress/output logic: remove `Tag_Inner` conversion and matching.
+- PMU group ingress/output logic: remove duplicate-tag conversion and matching.
 - Tests, repository guidance, and checked-in documentation: remove remaining
-  `Tag_Inner` references.
+  legacy-tag references.
 - Do not modify unrelated existing worktree changes.
 
 ## Regression Coverage
@@ -37,7 +37,7 @@ heterogeneous system used to produce `tmp.txt`/`tmp.html`.
 
 ## Acceptance Criteria
 
-- `git grep Tag_Inner` returns no tracked matches.
+- Searching for the removed tag name returns no tracked matches.
 - `ChannelMessageBody` has exactly one payload-bearing stream variant:
   `Tag_Data`.
 - The focused regression receives data followed by one end token.

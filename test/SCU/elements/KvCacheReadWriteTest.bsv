@@ -474,11 +474,11 @@ module mkKvCacheReadRaggedStopBumpTest(Test);
 endmodule
 
 // ============================================================================
-// KvCacheWrite: repeat_count=2 per-head write beats. One (idx, seq_len)
-// request is consumed exactly once (idx_used pulses once for the pair), then
-// exactly repeat_count wdata tiles are accepted before have_request resets
-// -- observed indirectly via a 3rd wdata tile NOT being accepted until a
-// fresh idx/seq_len pair arrives.
+// KvCacheWrite: repeat_count=2 logical tiles. One (idx, seq_len) request is
+// consumed exactly once (idx_used pulses once for the pair). Each logical tile
+// may contain multiple physical write beats and ends at st >= 2. The request
+// resets only after two such logical boundaries -- observed indirectly via a
+// fifth wdata tile NOT being accepted until a fresh request arrives.
 // ============================================================================
 (* synthesize *)
 module mkKvCacheWriteRepeatCountTest(Test);
@@ -557,26 +557,34 @@ module mkKvCacheWriteRepeatCountTest(Test);
         endaction
         delay(3);
         action
-            wdataQ.enq(mkTileInner(256'h2, 0, 0, ?));
+            wdataQ.enq(mkTileInner(256'h2, 2, 0, ?));
         endaction
         delay(3);
-        checkEq("wdata accept count after 2 write beats", wdataAcceptCount, 2);
+        checkEq("wdata accepted through first logical tile", wdataAcceptCount, 2);
         action
-            // Should NOT be accepted: have_request has already reset after
-            // repeat_count=2 beats, and no fresh idx/seq_len has arrived.
             wdataQ.enq(mkTileInner(256'h3, 0, 0, ?));
         endaction
+        delay(3);
+        action
+            wdataQ.enq(mkTileInner(256'h4, 2, 0, ?));
+        endaction
+        delay(3);
+        checkEq("wdata accepted through second logical tile", wdataAcceptCount, 4);
+        action
+            // Should NOT be accepted: have_request reset after two st>=2
+            // logical-tile boundaries, and no fresh request has arrived.
+            wdataQ.enq(mkTileInner(256'h5, 2, 0, ?));
+        endaction
         delay(10);
-        checkEq("wdata accept count must stay at 2 while no active request", wdataAcceptCount, 2);
+        checkEq("wdata accept count must stay at 4 while no active request", wdataAcceptCount, 4);
         action
             if (!wdataQ.notEmpty) begin
-                $display("ERROR: 3rd wdata tile was dequeued despite no active request");
+                $display("ERROR: 5th wdata tile was dequeued despite no active request");
                 test_failure_with_code(1);
             end
         endaction
-        // Feed a fresh idx/seq_len pair; the pending 3rd wdata tile (plus a
-        // 4th, to exercise the new repeat_count=2 window fully) should now
-        // be accepted.
+        // Feed a fresh idx/seq_len pair; the pending 5th tile is its first
+        // logical tile, and a terminating 6th tile completes the second.
         action
             idxQ.enq(mkIdxTileInner(9, 0, 0, ?));
         endaction
@@ -585,12 +593,12 @@ module mkKvCacheWriteRepeatCountTest(Test);
         endaction
         delay(5);
         checkEq("idx/seq_len accept count after second request", idxAcceptCount, 2);
-        checkEq("wdata accept count after pending 3rd tile consumed", wdataAcceptCount, 3);
+        checkEq("wdata accept count after pending 5th tile consumed", wdataAcceptCount, 5);
         action
-            wdataQ.enq(mkTileInner(256'h4, 0, 0, ?));
+            wdataQ.enq(mkTileInner(256'h6, 2, 0, ?));
         endaction
         delay(5);
-        checkEq("wdata accept count after 4th tile (2nd beat of 2nd request)", wdataAcceptCount, 4);
+        checkEq("wdata accept count after second request", wdataAcceptCount, 6);
         test_success();
     endseq);
 
@@ -656,7 +664,7 @@ module mkKvCacheWriteLateRequestEndTokenTest(Test);
 
     // file_path_id 92 is unmapped, so pathForId returns "" and $fopen cleanly
     // yields InvalidFile -- no repo file is touched (see task-9's note about
-    // 0.hex). repeat_count=1: one write beat per request.
+    // 0.hex). repeat_count=1: one logical tile per request.
     KVWriteCfg cfg = KVWriteCfg{
         idx_in_idx: 0,
         seq_len_in_idx: 1,
@@ -691,7 +699,7 @@ module mkKvCacheWriteLateRequestEndTokenTest(Test);
         // The end-of-stream wdata tile arrives FIRST, while have_request is
         // still False -- the timing window the old presentation-time ack broke.
         action
-            wdataQ.enq(mkTileInner(256'hbeef, 0, 0, ?));
+            wdataQ.enq(mkTileInner(256'hbeef, 2, 0, ?));
         endaction
         delay(10);
         checkEq("wdata must not be consumed without an active request", wdataAcceptCount, 0);
@@ -898,8 +906,8 @@ module mkKvCacheWriteCreditGatingTest(Test);
         endaction
         delay(5);
         action
-            // et=1 on the wdata tile itself triggers KvCacheWrite's end-token-ack.
-            ins[2].enq(mkTileInner(256'h1234, 0, 0, msg_id));
+            // This single-beat logical tile terminates at st=2.
+            ins[2].enq(mkTileInner(256'h1234, 2, 0, msg_id));
         endaction
         // mkKvCacheWrite gates all_outputs_end_token_dequeued on
         // check_fully_ended = rg_control_ended && rg_wdata_ended, and those come
