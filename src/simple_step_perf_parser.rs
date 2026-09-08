@@ -2981,7 +2981,10 @@ fn parse_to_nodes_graph_inner(
         if std::env::var("HWSIM_DEBUG_DEAD_SWEEP").is_ok() {
             for n in nodes.iter() {
                 let outs = n.get_outputs();
-                if !outs.is_empty() && outs.iter().all(|o| !used_edges.contains(o)) {
+                if n.as_any().downcast_ref::<RandomAddressWriter>().is_none()
+                    && !outs.is_empty()
+                    && outs.iter().all(|o| !used_edges.contains(o))
+                {
                     eprintln!(
                         "[dead-sweep] removing {} outputs={:?} inputs={:?}",
                         std::any::type_name_of_val(&**n), outs, n.get_inputs()
@@ -2990,6 +2993,12 @@ fn parse_to_nodes_graph_inner(
             }
         }
         nodes.retain(|n| {
+            // A random store is a side-effecting sink. When its protobuf has
+            // `has_done_stream = false`, the parser gives it an unconsumed dummy
+            // output; that optional acknowledgement must not make the write dead.
+            if n.as_any().downcast_ref::<RandomAddressWriter>().is_some() {
+                return true;
+            }
             let outs = n.get_outputs();
             !(!outs.is_empty() && outs.iter().all(|o| !used_edges.contains(o)))
         });
@@ -4246,6 +4255,154 @@ mod test {
     use prost::Message;
 
     use super::*;
+
+    #[test]
+    fn random_store_without_done_stream_survives_parser_sweep_and_contracts() {
+        use crate::hwsim::{
+            graph::nodes::ChipletPlacement,
+            passes::contract_kv_cache::ContractKvWrites,
+        };
+        use step_perf_ir_proto::{
+            data_type::Type,
+            elemto_elem_func::ElemElemFn,
+            f32, operation::OpType, u64, BinaryMap, CacheWriteAddrGen, DataType,
+            ElemtoElemFunc, F32, LinearOffChipLoad, Operation, RandomOffChipStore,
+            RepeatStatic as ProtoRepeatStatic, U64,
+        };
+
+        let u64_dtype = || DataType {
+            r#type: Some(Type::U64(U64 {
+                row_size: Some(u64::RowSize::RowStatic(1)),
+                col_size: Some(u64::ColSize::ColStatic(1)),
+            })),
+        };
+        let f32_dtype = || DataType {
+            r#type: Some(Type::F32(F32 {
+                row_size: Some(f32::RowSize::RowStatic(32)),
+                col_size: Some(f32::ColSize::ColStatic(16)),
+            })),
+        };
+        let operation = |id: u32, name: &str, op_type: OpType| Operation {
+            name: name.to_string(),
+            id,
+            group_id: 0,
+            out_stream_shape: vec![],
+            parallel_factor: 1,
+            op_type: Some(op_type),
+            chiplet_placement: Some(step_perf_ir_proto::ChipletPlacement {
+                domain: 7,
+                shard: 2,
+            }),
+        };
+        let load = |id: u32, name: &str, dtype: DataType, tile_row, tile_col| {
+            operation(
+                id,
+                name,
+                OpType::LinearOffChipLoad(LinearOffChipLoad {
+                    tensor_shape_tiled: vec![1, 1],
+                    stride: vec![1, 1],
+                    out_shape_tiled: vec![1, 1],
+                    npy_path: None,
+                    tile_row,
+                    tile_col,
+                    n_byte: 4,
+                    dtype: Some(dtype),
+                    par_dispatch: 1,
+                    transposed: false,
+                }),
+            )
+        };
+
+        let graph = ProgramGraph {
+            name: "no_done_kv_write".to_string(),
+            phases: vec![],
+            operators: vec![
+                load(0, "idx", u64_dtype(), 1, 1),
+                load(1, "seq_len", u64_dtype(), 1, 1),
+                load(2, "wdata", f32_dtype(), 32, 16),
+                operation(
+                    3,
+                    "cache_write_addr",
+                    OpType::Binarymap(BinaryMap {
+                        input_id1: 0,
+                        stream_idx1: Some(0),
+                        input_id2: 1,
+                        stream_idx2: Some(0),
+                        func: Some(ElemtoElemFunc {
+                            elem_elem_fn: Some(ElemElemFn::CacheWriteAddrGen(
+                                CacheWriteAddrGen { offset_per_idx: 32 },
+                            )),
+                        }),
+                        compute_bw: 1,
+                        write_back_mu: false,
+                        dtype_a: Some(u64_dtype()),
+                        dtype_b: Some(u64_dtype()),
+                        dtype_out: Some(u64_dtype()),
+                        st_from_input: None,
+                    }),
+                ),
+                operation(
+                    4,
+                    "repeat_address",
+                    OpType::RepeatStatic(ProtoRepeatStatic {
+                        input_id: 3,
+                        stream_idx: Some(0),
+                        repeat_factor: 8,
+                        dtype: Some(u64_dtype()),
+                    }),
+                ),
+                operation(
+                    5,
+                    "cache_store_without_done",
+                    OpType::RandomOffChipStore(RandomOffChipStore {
+                        waddr_id: 4,
+                        waddr_stream_idx: Some(0),
+                        wdata_id: 2,
+                        wdata_stream_idx: Some(0),
+                        tensor_shape_tiled: vec![1, 1],
+                        npy_path: None,
+                        tile_row: 32,
+                        tile_col: 16,
+                        n_byte: 2,
+                        base_addr_byte: 0,
+                        par_dispatch: 1,
+                        ack_based_on_waddr: false,
+                        wdata_dtype: Some(f32_dtype()),
+                        has_done_stream: false,
+                        transposed: false,
+                    }),
+                ),
+            ],
+        };
+
+        let parsed = parse_to_nodes_graph(&graph);
+        assert_eq!(
+            parsed
+                .iter()
+                .filter(|node| node.as_any().downcast_ref::<RandomAddressWriter>().is_some())
+                .count(),
+            1,
+            "a side-effecting random store without a done stream must survive the dead sweep",
+        );
+
+        let contracted = ContractKvWrites::run(parsed);
+        let kv_write = contracted
+            .iter()
+            .find(|node| {
+                node.as_any()
+                    .downcast_ref::<crate::hwsim::graph::nodes::KvCacheWrite>()
+                    .is_some()
+            })
+            .expect("the surviving no-done store chain must contract into one KV$write");
+        assert_eq!(
+            kv_write.get_meta().chiplet_placement,
+            Some(ChipletPlacement {
+                domain: 7,
+                shard: 2,
+            }),
+            "the contracted write must preserve the source chain's chiplet owner",
+        );
+    }
 
     #[test]
     fn ensure_port_safe_repairs_adjacent_meta_singletons_into_host_group() {
