@@ -2,6 +2,8 @@ use super::*;
 use crate::hwsim::graph::nodes::ChipletPlacement;
 use rand::seq::SliceRandom;
 
+const DEFAULT_ANNEAL_MODE: &str = "physical_reheat";
+
 pub(super) fn traffic_cost(problem: &PlacementProblem, state: &PlacementState) -> f64 {
     let Some(topology) = &problem.fabric.chiplets else {
         return 0.0;
@@ -257,6 +259,368 @@ fn swap_positions(state: &mut PlacementState, a: (usize, usize), b: (usize, usiz
     }
 }
 
+/// Cache compatible destinations; never spend a local proposal trying to split
+/// a chiplet owner. Whole-chiplet permutations move every context together.
+struct MoveSpace {
+    local: HashMap<(usize, usize, TileType), Vec<(usize, usize)>>,
+    movable: Vec<usize>,
+    chips: Vec<(usize, usize)>,
+}
+
+impl MoveSpace {
+    /// Move one endpoint's complete chiplet toward a communicating chiplet.
+    /// Only connectivity is consulted: shard numbers and traffic volumes have
+    /// no geometric meaning. Ordinary random proposals remain in the mix.
+    fn guided(
+        &self,
+        p: &PlacementProblem,
+        s: &mut PlacementState,
+        rng: &mut dyn rand::RngCore,
+    ) -> bool {
+        let Some(t) = p.fabric.chiplets.as_ref() else {
+            return false;
+        };
+        let edges: Vec<_> = p
+            .connections
+            .iter()
+            .filter(|e| p.fabric.chiplet_at(s.pos[&e.src]) != p.fabric.chiplet_at(s.pos[&e.dst]))
+            .collect();
+        let Some(e) = edges.choose(rng) else {
+            return false;
+        };
+        let (src, dst) = if rng.gen_bool(0.5) {
+            (e.src, e.dst)
+        } else {
+            (e.dst, e.src)
+        };
+        let a = p.fabric.chiplet_at(s.pos[&src]);
+        let b = p.fabric.chiplet_at(s.pos[&dst]);
+        let distance = |c: (usize, usize)| c.0.abs_diff(b.0) + c.1.abs_diff(b.1);
+        let targets: Vec<_> = self
+            .chips
+            .iter()
+            .copied()
+            .filter(|&c| c != b && distance(c) < distance(a))
+            .collect();
+        let Some(&target) = targets.choose(rng) else {
+            return false;
+        };
+        for r in 0..t.local_height {
+            for c in 0..t.local_width {
+                swap_positions(
+                    s,
+                    (a.0 * t.local_height + r, a.1 * t.local_width + c),
+                    (target.0 * t.local_height + r, target.1 * t.local_width + c),
+                );
+            }
+        }
+        true
+    }
+
+    /// Bounded local descent makes a macro move and its internal rearrangement
+    /// one proposal. Check the full legality rules for every internal swap.
+    /// This is heuristic optimization, not a detailed-balance sampler.
+    fn polish(&self, p: &PlacementProblem, s: &mut PlacementState, chips: &[(usize, usize)]) {
+        let objective = PhysicalObjective::new(p);
+        let mut cache = IncrementalCost::new(p, s);
+        let mut score = objective.evaluate(&cache);
+        let mut sets: Vec<_> = self
+            .local
+            .iter()
+            .filter(|(k, _)| chips.contains(&(k.0, k.1)))
+            .map(|(_, v)| v)
+            .collect();
+        sets.sort_by_key(|v| v[0]);
+        for _ in 0..2 {
+            let mut improved = false;
+            for locs in &sets {
+                for i in 0..locs.len() {
+                    for j in i + 1..locs.len() {
+                        let mut next = s.clone();
+                        swap_positions(&mut next, locs[i], locs[j]);
+                        if next.pos == s.pos || !legal(p, &next, true) {
+                            continue;
+                        }
+                        cache.transition(p, s, &next);
+                        let candidate_score = objective.evaluate(&cache);
+                        if candidate_score < score {
+                            *s = next;
+                            score = candidate_score;
+                            improved = true;
+                        } else {
+                            cache.transition(p, &next, s);
+                        }
+                    }
+                }
+            }
+            if !improved {
+                break;
+            }
+        }
+    }
+
+    fn new(p: &PlacementProblem) -> Self {
+        let mut local: HashMap<_, Vec<_>> = HashMap::new();
+        for r in 0..p.fabric.rows() {
+            for c in 0..p.fabric.cols() {
+                let chip = p.fabric.chiplet_at((r, c));
+                local
+                    .entry((chip.0, chip.1, p.fabric.tile_type_at(r, c)))
+                    .or_default()
+                    .push((r, c));
+            }
+        }
+        let movable = p
+            .groups
+            .iter()
+            .filter(|g| local.iter().any(|(k, v)| k.2 == g.tile_type && v.len() > 1))
+            .map(|g| g.id)
+            .collect();
+        let mut chips: Vec<_> = local.keys().map(|k| (k.0, k.1)).collect();
+        chips.sort_unstable();
+        chips.dedup();
+        Self {
+            local,
+            movable,
+            chips,
+        }
+    }
+
+    fn propose(
+        &self,
+        p: &PlacementProblem,
+        s: &mut PlacementState,
+        rng: &mut dyn rand::RngCore,
+    ) -> bool {
+        if self.chips.len() > 1 && (self.movable.is_empty() || rng.gen_range(0..100) < 35) {
+            let mut chips = self.chips.clone();
+            chips.shuffle(rng);
+            let t = p.fabric.chiplets.as_ref().unwrap();
+            let count = if chips.len() > 2 && rng.gen_bool(0.25) {
+                3
+            } else {
+                2
+            };
+            for i in 1..count {
+                for r in 0..t.local_height {
+                    for c in 0..t.local_width {
+                        swap_positions(
+                            s,
+                            (
+                                chips[0].0 * t.local_height + r,
+                                chips[0].1 * t.local_width + c,
+                            ),
+                            (
+                                chips[i].0 * t.local_height + r,
+                                chips[i].1 * t.local_width + c,
+                            ),
+                        );
+                    }
+                }
+            }
+            true
+        } else if let Some(&g) = self.movable.choose(rng) {
+            let a = s.pos[&g];
+            let chip = p.fabric.chiplet_at(a);
+            let locs = &self.local[&(chip.0, chip.1, p.fabric.tile_type_at(a.0, a.1))];
+            let candidates: Vec<_> = locs.iter().copied().filter(|&b| b != a).collect();
+            if let Some(&b) = candidates.choose(rng) {
+                swap_positions(s, a, b);
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+    }
+}
+
+/// Incremental version of the existing objective, retaining the exact routing
+/// and cluster semantics. Rejected candidates are rolled back with transition.
+struct IncrementalCost {
+    maps: Vec<CongestionMap>,
+    wl: Vec<u32>,
+    clusters: Vec<Vec<usize>>,
+    incident: HashMap<usize, Vec<usize>>,
+    traffic: f64,
+}
+impl IncrementalCost {
+    fn new(p: &PlacementProblem, s: &PlacementState) -> Self {
+        let clusters = p
+            .connections
+            .iter()
+            .map(|e| {
+                p.cluster_membership
+                    .get(&e.src)
+                    .into_iter()
+                    .flatten()
+                    .copied()
+                    .filter(|c| {
+                        p.cluster_membership
+                            .get(&e.dst)
+                            .is_some_and(|v| v.contains(c))
+                    })
+                    .collect()
+            })
+            .collect::<Vec<Vec<usize>>>();
+        let mut incident: HashMap<usize, Vec<usize>> = HashMap::new();
+        for (i, e) in p.connections.iter().enumerate() {
+            incident.entry(e.src).or_default().push(i);
+            incident.entry(e.dst).or_default().push(i);
+        }
+        let mut result = Self {
+            maps: vec![CongestionMap::new(); p.num_clusters().max(1)],
+            wl: vec![0; p.num_clusters().max(1)],
+            clusters,
+            incident,
+            traffic: traffic_cost(p, s),
+        };
+        route_conns_clustered(
+            &mut result.maps,
+            &mut result.wl,
+            &(0..p.connections.len()).collect::<Vec<_>>(),
+            &result.clusters,
+            &p.connections,
+            s,
+        );
+        result
+    }
+    fn transition(&mut self, p: &PlacementProblem, old: &PlacementState, new: &PlacementState) {
+        let mut affected = Vec::new();
+        for (&g, &pos) in &new.pos {
+            if old.pos.get(&g) != Some(&pos) {
+                if let Some(edges) = self.incident.get(&g) {
+                    affected.extend(edges);
+                }
+            }
+        }
+        affected.sort_unstable();
+        affected.dedup();
+        unroute_conns_clustered(
+            &mut self.maps,
+            &mut self.wl,
+            &affected,
+            &self.clusters,
+            &p.connections,
+            old,
+        );
+        route_conns_clustered(
+            &mut self.maps,
+            &mut self.wl,
+            &affected,
+            &self.clusters,
+            &p.connections,
+            new,
+        );
+        if let Some(t) = &p.fabric.chiplets {
+            for i in affected {
+                let e = &p.connections[i];
+                let hops = |s: &PlacementState| {
+                    let a = p.fabric.chiplet_at(s.pos[&e.src]);
+                    let b = p.fabric.chiplet_at(s.pos[&e.dst]);
+                    (a.0.abs_diff(b.0) + a.1.abs_diff(b.1)) as f64
+                };
+                self.traffic += (hops(new) - hops(old)) * e.traffic_volume as f64 * t.traffic_cost;
+            }
+        }
+    }
+    fn cost(&self) -> f64 {
+        1000.0
+            * self
+                .maps
+                .iter()
+                .map(|m| m.max_congestion())
+                .max()
+                .unwrap_or(0) as f64
+            + 10.0
+                * self
+                    .maps
+                    .iter()
+                    .map(|m| m.total_congestion() as u64)
+                    .sum::<u64>() as f64
+            + 5.0 * self.wl.iter().map(|&w| w as u64).sum::<u64>() as f64
+            + self.traffic
+    }
+}
+
+/// Static tile-volume proxy for the busiest directed chiplet-side egress.
+/// Each inter-chiplet transfer also consumes the matching neighbor ingress;
+/// with equal budgets their loads are identical. No runtime rates are inferred.
+fn peak_side_volume(p: &PlacementProblem, s: &PlacementState) -> f64 {
+    let mut sides: HashMap<(usize, usize, usize), f64> = HashMap::new();
+    for e in &p.connections {
+        let (mut r, mut c) = p.fabric.chiplet_at(s.pos[&e.src]);
+        let (rr, cc) = p.fabric.chiplet_at(s.pos[&e.dst]);
+        while c != cc {
+            let dir = if cc > c { 1 } else { 3 };
+            *sides.entry((r, c, dir)).or_default() += e.traffic_volume as f64;
+            c = if cc > c { c + 1 } else { c - 1 };
+        }
+        while r != rr {
+            let dir = if rr > r { 2 } else { 0 };
+            *sides.entry((r, c, dir)).or_default() += e.traffic_volume as f64;
+            r = if rr > r { r + 1 } else { r - 1 };
+        }
+    }
+    sides.values().copied().fold(0.0, f64::max)
+}
+
+/// Physical directed-link channel overlap only. Bound both lower-priority
+/// terms by all channels traversing the full fabric diameter in every context.
+/// Mixed-radix energy follows (peak excess, total excess, wirelength).
+/// Keep the integer tuple for exact best-state comparisons even on huge graphs
+/// where the floating-point annealing energy can lose low-order precision.
+struct PhysicalObjective {
+    bound: u64,
+}
+impl PhysicalObjective {
+    fn new(p: &PlacementProblem) -> Self {
+        let diameter = (p.fabric.rows() - 1 + p.fabric.cols() - 1) as u64;
+        let channels = p.connections.iter().map(|e| e.weight as u64).sum::<u64>();
+        Self {
+            bound: channels * diameter * p.num_clusters().max(1) as u64,
+        }
+    }
+
+    fn evaluate(&self, cache: &IncrementalCost) -> (u64, u64, u64) {
+        (
+            cache
+                .maps
+                .iter()
+                .map(|m| m.max_congestion() as u64)
+                .max()
+                .unwrap_or(0),
+            cache.maps.iter().map(|m| m.total_congestion() as u64).sum(),
+            cache.wl.iter().map(|&w| w as u64).sum(),
+        )
+    }
+
+    fn score(&self, (peak, overlap, wirelength): (u64, u64, u64)) -> f64 {
+        let radix = self.bound as f64 + 1.0;
+        (peak as f64 * radix + overlap as f64) * radix + wirelength as f64
+    }
+}
+
+fn balanced_adjustment(p: &PlacementProblem, s: &PlacementState, volume_scale: f64) -> f64 {
+    let traffic = traffic_cost(p, s);
+    let side = peak_side_volume(p, s) / volume_scale;
+    // Replace raw-volume distance with normalized distance; penalize a hot
+    // shared side quadratically. Uniformly scaling workload volume no longer
+    // drowns the wirelength/link-congestion terms.
+    -traffic + traffic / volume_scale + 100.0 * side * side
+}
+
+/// Three cooling epochs; restart from the incumbent at each reheat. The final
+/// epoch reaches t_min rather than reheating at the time-budget boundary.
+fn reheat_schedule(fraction: f64, initial: f64, minimum: f64) -> (usize, f64) {
+    let progress = fraction.clamp(0.0, 1.0) * 3.0;
+    let epoch = (progress.floor() as usize).min(2);
+    let local = progress - epoch as f64;
+    let hot = (initial * 0.5f64.powi(epoch as i32)).max(minimum);
+    (epoch, hot * (minimum / hot).powf(local))
+}
+
 pub(super) fn anneal(problem: &PlacementProblem, config: &AnnealConfig) -> PlacementResult {
     let mut rng = placer_rng();
     let mut state = initial(problem, &mut *rng);
@@ -265,14 +629,97 @@ pub(super) fn anneal(problem: &PlacementProblem, config: &AnnealConfig) -> Place
     let initial_cost = compute_cost(problem, &state).0;
     let mut current_cost = initial_cost;
     let mut best_state = state.clone();
-    let mut best_cost = current_cost;
     let mut history = vec![(0, current_cost)];
     let start = std::time::Instant::now();
+    let mode = std::env::var("HWSIM_CHIPLET_ANNEAL_MODE").unwrap_or(DEFAULT_ANNEAL_MODE.into());
+    assert!(
+        [
+            "baseline",
+            "moves",
+            "cooling",
+            "incremental",
+            "shared",
+            "balanced",
+            "physical",
+            "physical_compound",
+            "physical_reheat"
+        ]
+        .contains(&mode.as_str()),
+        "unknown chiplet annealing mode"
+    );
+    let moves = MoveSpace::new(problem);
+    let shared = mode == "shared";
+    let mut volumes: Vec<_> = problem
+        .connections
+        .iter()
+        .map(|e| e.traffic_volume)
+        .filter(|&v| v > 0)
+        .collect();
+    volumes.sort_unstable();
+    let volume_scale = volumes.get(volumes.len() / 2).copied().unwrap_or(1) as f64;
+    let extra = |s: &PlacementState| {
+        if mode == "balanced" {
+            balanced_adjustment(problem, s, volume_scale)
+        } else if shared {
+            5.0 * peak_side_volume(problem, s)
+        } else {
+            0.0
+        }
+    };
+    let compound = mode == "physical_compound" || mode == "physical_reheat";
+    let physical = mode == "physical" || compound;
+    let objective = PhysicalObjective::new(problem);
+    let mut cache = IncrementalCost::new(problem, &state);
+    let mut best_physical = objective.evaluate(&cache);
+    let full_score = |s: &PlacementState| {
+        if physical {
+            objective.score(objective.evaluate(&IncrementalCost::new(problem, s)))
+        } else {
+            compute_cost(problem, s).0 + extra(s)
+        }
+    };
+    current_cost = full_score(&state);
+    let mut best_cost = current_cost;
+    history[0].1 = current_cost;
+    let incremental = mode == "incremental" || shared || mode == "balanced" || physical;
+    let mut t_init = (current_cost * 0.1).max(10.0);
+    if [
+        "cooling",
+        "incremental",
+        "shared",
+        "balanced",
+        "physical",
+        "physical_compound",
+        "physical_reheat",
+    ]
+    .contains(&mode.as_str())
+        && !problem.groups.is_empty()
+        && config.max_seconds > 0.0
+        && std::env::var("HWSIM_ANNEAL_ITERS").as_deref() != Ok("0")
+    {
+        let mut deltas = Vec::new();
+        for _ in 0..128 {
+            let mut trial = state.clone();
+            moves.propose(problem, &mut trial, &mut *rng);
+            if legal(problem, &trial, true) {
+                let delta = full_score(&trial) - current_cost;
+                if delta > 0.0 {
+                    deltas.push(delta);
+                }
+            }
+        }
+        if !deltas.is_empty() {
+            t_init =
+                (deltas.iter().sum::<f64>() / deltas.len() as f64 / -0.8f64.ln()).max(config.t_min);
+        }
+    }
+    let (mut valid, mut accepted, mut noops) = (0usize, 0usize, 0usize);
     let iterations = std::env::var("HWSIM_ANNEAL_ITERS").ok().map(|v| {
         v.parse::<usize>()
             .expect("HWSIM_ANNEAL_ITERS must be an integer")
     });
     let mut iter = 0;
+    let mut epoch = 0;
     while !problem.groups.is_empty()
         && iterations.map_or_else(
             || start.elapsed().as_secs_f64() < config.max_seconds,
@@ -283,70 +730,125 @@ pub(super) fn anneal(problem: &PlacementProblem, config: &AnnealConfig) -> Place
             || start.elapsed().as_secs_f64() / config.max_seconds,
             |n| iter as f64 / n as f64,
         );
-        let temperature = (initial_cost * 0.1).max(10.0)
-            * (config.t_min / (initial_cost * 0.1).max(10.0)).powf(fraction);
+        let temperature = if mode == "physical_reheat" {
+            let (next_epoch, temperature) = reheat_schedule(fraction, t_init, config.t_min);
+            if next_epoch != epoch {
+                state = best_state.clone();
+                cache = IncrementalCost::new(problem, &state);
+                current_cost = best_cost;
+                epoch = next_epoch;
+            }
+            temperature
+        } else {
+            t_init * (config.t_min / t_init).powf(fraction)
+        };
         let mut candidate = state.clone();
-        let kind = rng.gen_range(0..100);
-        if kind < 40 && problem.fabric.chiplets.is_some() {
-            let topology = problem.fabric.chiplets.as_ref().unwrap();
-            let a = (
-                rng.gen_range(0..topology.grid_y),
-                rng.gen_range(0..topology.grid_x),
-            );
-            let b = (
-                rng.gen_range(0..topology.grid_y),
-                rng.gen_range(0..topology.grid_x),
-            );
-            if a != b {
-                let owner =
-                    problem.groups[rng.gen_range(0..problem.groups.len())].chiplet_placement;
-                let selected: HashSet<_> = problem
+        if compound && rng.gen_bool(0.2) {
+            if !moves.guided(problem, &mut candidate, &mut *rng) {
+                moves.propose(problem, &mut candidate, &mut *rng);
+            }
+            if legal(problem, &candidate, true) {
+                let mut touched: Vec<_> = problem
                     .groups
                     .iter()
-                    .filter(|g| g.chiplet_placement == owner)
-                    .map(|g| g.id)
+                    .filter(|g| state.pos[&g.id] != candidate.pos[&g.id])
+                    .flat_map(|g| {
+                        [
+                            problem.fabric.chiplet_at(state.pos[&g.id]),
+                            problem.fabric.chiplet_at(candidate.pos[&g.id]),
+                        ]
+                    })
                     .collect();
-                for r in 0..topology.local_height {
-                    for c in 0..topology.local_width {
-                        let pa = (
-                            a.0 * topology.local_height + r,
-                            a.1 * topology.local_width + c,
-                        );
-                        let pb = (
-                            b.0 * topology.local_height + r,
-                            b.1 * topology.local_width + c,
-                        );
-                        if kind < 20
-                            || state
-                                .groups_at(pa.0, pa.1)
-                                .iter()
-                                .chain(state.groups_at(pb.0, pb.1))
-                                .any(|g| selected.contains(g))
-                        {
-                            swap_positions(&mut candidate, pa, pb);
+                touched.sort_unstable();
+                touched.dedup();
+                moves.polish(problem, &mut candidate, &touched);
+            }
+        } else if mode != "baseline" {
+            moves.propose(problem, &mut candidate, &mut *rng);
+        } else {
+            let kind = rng.gen_range(0..100);
+            if kind < 40 && problem.fabric.chiplets.is_some() {
+                let topology = problem.fabric.chiplets.as_ref().unwrap();
+                let a = (
+                    rng.gen_range(0..topology.grid_y),
+                    rng.gen_range(0..topology.grid_x),
+                );
+                let b = (
+                    rng.gen_range(0..topology.grid_y),
+                    rng.gen_range(0..topology.grid_x),
+                );
+                if a != b {
+                    let owner =
+                        problem.groups[rng.gen_range(0..problem.groups.len())].chiplet_placement;
+                    let selected: HashSet<_> = problem
+                        .groups
+                        .iter()
+                        .filter(|g| g.chiplet_placement == owner)
+                        .map(|g| g.id)
+                        .collect();
+                    for r in 0..topology.local_height {
+                        for c in 0..topology.local_width {
+                            let pa = (
+                                a.0 * topology.local_height + r,
+                                a.1 * topology.local_width + c,
+                            );
+                            let pb = (
+                                b.0 * topology.local_height + r,
+                                b.1 * topology.local_width + c,
+                            );
+                            if kind < 20
+                                || state
+                                    .groups_at(pa.0, pa.1)
+                                    .iter()
+                                    .chain(state.groups_at(pb.0, pb.1))
+                                    .any(|g| selected.contains(g))
+                            {
+                                swap_positions(&mut candidate, pa, pb);
+                            }
                         }
                     }
                 }
+            } else {
+                let group = &problem.groups[rng.gen_range(0..problem.groups.len())];
+                let tiles = problem.fabric.tiles_of_type(group.tile_type);
+                let destination = tiles[rng.gen_range(0..tiles.len())];
+                swap_positions(&mut candidate, state.pos[&group.id], destination);
             }
-        } else {
-            let group = &problem.groups[rng.gen_range(0..problem.groups.len())];
-            let tiles = problem.fabric.tiles_of_type(group.tile_type);
-            let destination = tiles[rng.gen_range(0..tiles.len())];
-            swap_positions(&mut candidate, state.pos[&group.id], destination);
         }
         iter += 1;
+        if candidate.pos == state.pos {
+            noops += 1;
+        }
         if !legal(problem, &candidate, true) {
             continue;
         }
-        let cost = compute_cost(problem, &candidate).0;
+        valid += 1;
+        let cost = if incremental {
+            cache.transition(problem, &state, &candidate);
+            if physical {
+                objective.score(objective.evaluate(&cache))
+            } else {
+                cache.cost() + extra(&candidate)
+            }
+        } else {
+            compute_cost(problem, &candidate).0 + extra(&candidate)
+        };
         let delta = cost - current_cost;
         if delta <= 0.0 || rng.gen::<f64>() < (-delta / temperature).exp() {
+            accepted += 1;
             state = candidate;
             current_cost = cost;
-            if cost < best_cost {
+            if if physical {
+                objective.evaluate(&cache) < best_physical
+            } else {
+                cost < best_cost
+            } {
                 best_cost = cost;
+                best_physical = objective.evaluate(&cache);
                 best_state = state.clone();
             }
+        } else if incremental {
+            cache.transition(problem, &candidate, &state);
         }
         if iter % 1000 == 0 {
             history.push((iter, current_cost));
@@ -356,9 +858,17 @@ pub(super) fn anneal(problem: &PlacementProblem, config: &AnnealConfig) -> Place
         legal(problem, &best_state, true),
         "final chiplet placement violates constraints"
     );
-    let (cost, breakdown) = compute_cost(problem, &best_state);
+    let (_, breakdown) = compute_cost(problem, &best_state);
+    let cost = full_score(&best_state);
+    let initial_cost = full_score(&initial_state);
     history.push((iter, cost));
     println!("Chiplet constrained annealing: {iter} proposals, initial cost {initial_cost:.1}, final {cost:.1}");
+    println!(
+        "CHIPLET_SEARCH {}",
+        serde_json::json!({"mode":mode,"proposals":iter,"legal":valid,
+        "accepted":accepted,"noops":noops,"seconds":start.elapsed().as_secs_f64(),"initial_temperature":t_init,
+        "peak_side_volume":peak_side_volume(problem,&best_state),"search_objective":best_cost})
+    );
     PlacementResult {
         initial_state,
         initial_cost,
@@ -377,6 +887,92 @@ pub(super) fn anneal(problem: &PlacementProblem, config: &AnnealConfig) -> Place
 mod tests {
     use super::*;
     use crate::hwsim::graph::nodes::ChipletPlacement;
+
+    /// Placement-only benchmark on a frozen, single-phase placement JSON.
+    /// Run explicitly with --ignored --test-threads=1; never simulates hardware.
+    #[test]
+    #[ignore]
+    fn benchmark_frozen_chiplet_placement() {
+        let path = std::env::var("HWSIM_BENCH_FIXTURE").expect("HWSIM_BENCH_FIXTURE");
+        let json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let t = &json["chiplets"];
+        let n = (t["local_width"].as_u64().unwrap() as usize - 1) / 2;
+        let fabric = crate::hwsim::passes::fabric::chiplet_fabric(
+            t["grid_x"].as_u64().unwrap() as usize,
+            t["grid_y"].as_u64().unwrap() as usize,
+            n,
+            5.0,
+        );
+        let groups: Vec<_> = json["initial"]["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|g| GroupInfo {
+                id: g["id"].as_u64().unwrap() as usize,
+                tile_type: fabric.tile_type_at(
+                    g["row"].as_u64().unwrap() as usize,
+                    g["col"].as_u64().unwrap() as usize,
+                ),
+                chiplet_placement: g["owner"].as_object().map(|o| ChipletPlacement {
+                    domain: o["domain"].as_u64().unwrap() as u32,
+                    shard: o["shard"].as_u64().unwrap() as u32,
+                }),
+            })
+            .collect();
+        let connections = json["connections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| Connection {
+                src: e["src"].as_u64().unwrap() as usize,
+                dst: e["dst"].as_u64().unwrap() as usize,
+                weight: e["weight"].as_u64().unwrap() as u32,
+                traffic_volume: e["traffic_volume"].as_u64().unwrap(),
+            })
+            .collect();
+        let p = PlacementProblem {
+            fabric,
+            cluster_membership: single_cluster(&groups),
+            groups,
+            connections,
+            co_location_sets: vec![],
+            group_context: HashMap::new(),
+            blocked_contexts: HashMap::new(),
+        };
+        let seconds = std::env::var("HWSIM_BENCH_SECS")
+            .unwrap_or("30".into())
+            .parse()
+            .unwrap();
+        let result = anneal(
+            &p,
+            &AnnealConfig {
+                max_seconds: seconds,
+                ..Default::default()
+            },
+        );
+        assert!(legal(&p, &result.state, true));
+        let mode = std::env::var("HWSIM_CHIPLET_ANNEAL_MODE").unwrap_or(DEFAULT_ANNEAL_MODE.into());
+        let seed = std::env::var("HWSIM_PLACER_SEED").unwrap();
+        let positions = |s: &PlacementState| {
+            p.groups.iter().map(|g| {
+            let pos = s.pos[&g.id];
+            serde_json::json!({"id":g.id,"row":pos.0,"col":pos.1,"owner":g.chiplet_placement.map(|o|
+                serde_json::json!({"domain":o.domain,"shard":o.shard}))})
+        }).collect::<Vec<_>>()
+        };
+        let mut output = json.clone();
+        output["initial"] = serde_json::json!({"groups":positions(&result.initial_state),"cost":result.initial_cost});
+        output["final"] = serde_json::json!({"groups":positions(&result.state),"cost":result.cost});
+        output["benchmark"] = serde_json::json!({"mode":mode,"seed":seed,"seconds":seconds,
+            "wirelength":result.total_wirelength,"max_congestion":result.max_congestion,
+            "total_congestion":result.total_congestion,"congested_links":result.congested_links,
+            "proposals":result.cost_history.last().unwrap().0,
+            "original_cost":compute_cost(&p,&result.state).0,
+            "traffic_cost":traffic_cost(&p,&result.state)});
+        let out = std::env::var("HWSIM_BENCH_OUTPUT").expect("HWSIM_BENCH_OUTPUT");
+        std::fs::write(out, serde_json::to_string_pretty(&output).unwrap()).unwrap();
+    }
 
     fn problem(shards: u32) -> PlacementProblem {
         let groups: Vec<_> = (0..shards)
@@ -399,6 +995,140 @@ mod tests {
             co_location_sets: vec![],
             group_context: HashMap::new(),
             blocked_contexts: HashMap::new(),
+        }
+    }
+
+    #[test]
+    fn compound_polish_improves_local_wires_without_moving_owners() {
+        let mut p = problem(1);
+        p.connections = vec![Connection {
+            src: 0,
+            dst: 1,
+            weight: 1,
+            traffic_volume: 1,
+        }];
+        let mut s = PlacementState::new();
+        s.place(0, 3, 1);
+        s.place(1, 1, 1);
+        assert!(legal(&p, &s, true));
+        let moves = MoveSpace::new(&p);
+        moves.polish(&p, &mut s, &[(0, 0)]);
+        assert!(legal(&p, &s, true));
+        assert_eq!(
+            PhysicalObjective::new(&p).evaluate(&IncrementalCost::new(&p, &s)),
+            (0, 0, 1)
+        );
+        assert_eq!(p.fabric.chiplet_at(s.pos[&0]), (0, 0));
+        assert_eq!(s.pos[&1], (1, 1));
+    }
+
+    #[test]
+    fn guided_move_brings_connected_chiplets_closer_and_keeps_owners() {
+        let mut p = problem(4);
+        p.connections = vec![Connection {
+            src: 0,
+            dst: 6,
+            weight: 1,
+            traffic_volume: 1,
+        }];
+        let mut s = PlacementState::new();
+        for shard in 0..4 {
+            let (r, c) = (shard / 2 * 4, shard % 2 * 3);
+            s.place(shard * 2, r, c + 1);
+            s.place(shard * 2 + 1, r + 1, c + 1);
+        }
+        let mut rng = rand::rngs::StdRng::seed_from_u64(7);
+        assert!(MoveSpace::new(&p).guided(&p, &mut s, &mut rng));
+        assert!(legal(&p, &s, true));
+        let a = p.fabric.chiplet_at(s.pos[&0]);
+        let b = p.fabric.chiplet_at(s.pos[&6]);
+        assert_eq!(a.0.abs_diff(b.0) + a.1.abs_diff(b.1), 1);
+    }
+
+    #[test]
+    fn reheating_reopens_search_and_finishes_cold() {
+        let (_, cold) = reheat_schedule(0.333 - 0.00001, 100.0, 0.01);
+        let (epoch, hot) = reheat_schedule(1.0 / 3.0, 100.0, 0.01);
+        assert_eq!(epoch, 1);
+        assert!(hot > cold * 100.0);
+        assert!((reheat_schedule(1.0, 100.0, 0.01).1 - 0.01).abs() < 1e-9);
+    }
+
+    #[test]
+    fn physical_overlap_priority_dominates_wirelength_and_volume() {
+        let mut p = problem(4);
+        p.connections = vec![Connection {
+            src: 0,
+            dst: 1,
+            weight: 2,
+            traffic_volume: 1,
+        }];
+        let mut rng = rand::rngs::StdRng::seed_from_u64(17);
+        let s = initial(&p, &mut rng);
+        let objective = PhysicalObjective::new(&p);
+        let b = objective.bound;
+        assert!(objective.score((1, b, b)) < objective.score((2, 0, 0)));
+        assert!(objective.score((1, 1, b)) < objective.score((1, 2, 0)));
+        assert!(objective.score((1, 1, 2)) < objective.score((1, 1, 3)));
+        let original = objective.evaluate(&IncrementalCost::new(&p, &s));
+        p.connections[0].traffic_volume = 1_000_000;
+        p.fabric.chiplets.as_mut().unwrap().traffic_cost = 1_000_000.0;
+        assert_eq!(original, objective.evaluate(&IncrementalCost::new(&p, &s)));
+    }
+
+    #[test]
+    fn directed_moves_preserve_ownership_and_actually_move() {
+        let p = problem(4);
+        let mut rng = rand::rngs::StdRng::seed_from_u64(7);
+        let mut s = initial(&p, &mut rng);
+        let moves = MoveSpace::new(&p);
+        for _ in 0..100 {
+            let old = s.clone();
+            assert!(moves.propose(&p, &mut s, &mut rng));
+            assert_ne!(s.pos, old.pos);
+            assert!(legal(&p, &s, true));
+        }
+    }
+
+    #[test]
+    fn incremental_objective_matches_full_cost_and_rollback() {
+        let mut p = problem(4);
+        p.connections = (0..7)
+            .map(|i| Connection {
+                src: i,
+                dst: i + 1,
+                weight: 1,
+                traffic_volume: 32,
+            })
+            .collect();
+        p.cluster_membership = p.groups.iter().map(|g| (g.id, vec![0, 1])).collect();
+        let mut rng = rand::rngs::StdRng::seed_from_u64(17);
+        let mut s = initial(&p, &mut rng);
+        let moves = MoveSpace::new(&p);
+        let mut cache = IncrementalCost::new(&p, &s);
+        for _ in 0..100 {
+            let mut next = s.clone();
+            moves.propose(&p, &mut next, &mut rng);
+            cache.transition(&p, &s, &next);
+            assert_eq!(cache.cost(), compute_cost(&p, &next).0);
+            let objective = PhysicalObjective::new(&p);
+            let (_, full) = compute_cost(&p, &next);
+            assert_eq!(
+                objective.evaluate(&cache),
+                (
+                    full.max_congestion as u64,
+                    full.total_congestion as u64,
+                    full.total_wirelength as u64,
+                )
+            );
+            cache.transition(&p, &next, &s);
+            assert_eq!(cache.cost(), compute_cost(&p, &s).0);
+            assert_eq!(
+                objective.evaluate(&cache),
+                objective.evaluate(&IncrementalCost::new(&p, &s))
+            );
+            cache.transition(&p, &s, &next);
+            s = next;
         }
     }
 
@@ -572,6 +1302,61 @@ mod tests {
         let multi = multi_program_co_optimize(&p.fabric, &[p.clone()], &config);
         assert!(legal(&p, &multi.states[0], true));
         assert_eq!(multi.final_fabric.grid, p.fabric.grid);
+    }
+
+    #[test]
+    fn balanced_objective_is_invariant_to_uniform_volume_scaling() {
+        let mut p = problem(2);
+        p.connections = vec![Connection {
+            src: 0,
+            dst: 2,
+            weight: 1,
+            traffic_volume: 32,
+        }];
+        let mut s = PlacementState::new();
+        s.place(0, 0, 1);
+        s.place(1, 1, 1);
+        s.place(2, 0, 4);
+        s.place(3, 1, 4);
+        assert!(legal(&p, &s, true));
+        let score = compute_cost(&p, &s).0 + balanced_adjustment(&p, &s, 32.0);
+        assert_eq!(score, 120.0); // 3 wire hops*5 + 1 chip hop*5 + side load^2*100.
+        p.connections[0].traffic_volume = 320;
+        assert_eq!(
+            compute_cost(&p, &s).0 + balanced_adjustment(&p, &s, 320.0),
+            score
+        );
+    }
+
+    #[test]
+    fn shared_side_sums_distinct_lanes_but_separates_directions() {
+        let mut p = problem(2);
+        let mut s = PlacementState::new();
+        s.place(0, 0, 1);
+        s.place(1, 1, 1);
+        s.place(2, 0, 4);
+        s.place(3, 1, 4);
+        p.connections = vec![
+            Connection {
+                src: 0,
+                dst: 2,
+                weight: 1,
+                traffic_volume: 3,
+            },
+            Connection {
+                src: 1,
+                dst: 3,
+                weight: 1,
+                traffic_volume: 5,
+            },
+            Connection {
+                src: 2,
+                dst: 0,
+                weight: 1,
+                traffic_volume: 7,
+            },
+        ];
+        assert_eq!(peak_side_volume(&p, &s), 8.0);
     }
 
     #[test]
