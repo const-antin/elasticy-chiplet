@@ -44,7 +44,8 @@ Flags (combine freely, no flags = run full pipeline including dfsim):
   --fabric PATH   fabric JSON file for the hwsim stages, e.g. hwsim/fabrics/mini_fabric.json. (default: hwsim/fabrics/default.json)
   --chiplets      Use a chiplet fabric. --chiplet-grid-x/y/n set chiplet columns,
                   rows and local GRID_N (defaults 2/2/1), for both PnR and Bluesim.
-                  --chiplet-traffic-cost sets placement cost (default 5).
+                  --chiplet-traffic-cost sets legacy placement cost (default 5;
+                  ignored by the default physical-link overlap objective).
                   --chiplet-credits/period set runtime bandwidth (default 1/1);
                   --chiplet-bypass disables throttling. Incompatible with --fpga/--fabric.
   --fpga          FPGA cycle-count shell: implies --fabric mini_fabric.json and builds
@@ -141,7 +142,7 @@ def add_chiplet_arguments(parser):
     ):
         group.add_argument('--chiplet-' + name, type=int, default=None, help=help_text)
     group.add_argument('--chiplet-traffic-cost', type=float, default=None,
-                       help='Annealing cost per inter-chiplet hop and traffic unit (default 5)')
+                       help='Legacy annealing cost per inter-chiplet hop and traffic unit (default 5; ignored by the default physical overlap objective)')
     group.add_argument('--chiplet-bypass', action='store_true', help='Bypass runtime inter-chiplet bandwidth throttling')
 
 

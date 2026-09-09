@@ -44,7 +44,14 @@ python3.11 scripts/run_flow.py decode_chiplet_b16_s2048_d128 -cd \
 
 The same options apply to `-p` and `-e`. `--chiplets` defaults to 2x2 chiplets
 with local GRID_N=1; specifying any chiplet option also enables chiplet mode.
-`--chiplet-traffic-cost` sets the annealing traffic penalty (default 5).
+Chiplet placement now prioritizes worst physical-link channel overlap, then
+total overlap, then wirelength. No traffic-volume or shared-side budget term
+is used by this objective. The default search, `physical_reheat`, combines
+connectivity-guided chiplet moves, internal refinement, and three cooling epochs.
+Set `HWSIM_CHIPLET_ANNEAL_MODE=physical` for the previous physical-overlap search.
+Set
+`HWSIM_CHIPLET_ANNEAL_MODE=baseline` to reproduce the original objective;
+`--chiplet-traffic-cost` sets its traffic penalty (default 5), not the new objective.
 `--chiplet-credits C --chiplet-period P` supplies C data grants every P cycles
 to each chiplet side/direction (default 1/1); `--chiplet-bypass` disables
 throttling. These runtime bandwidth settings do not alter the hardware build
