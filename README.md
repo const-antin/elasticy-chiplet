@@ -49,6 +49,14 @@ total overlap, then wirelength. No traffic-volume or shared-side budget term
 is used by this objective. The default search, `physical_reheat`, combines
 connectivity-guided chiplet moves, internal refinement, and three cooling epochs.
 Set `HWSIM_CHIPLET_ANNEAL_MODE=physical` for the previous physical-overlap search.
+The experimental `two_stage` mode spends half its search budget on whole-chiplet
+placement using only shard-owned connections, then freezes shard assignments
+and spends the remainder refining physical tile locations. Unowned groups may
+move across chiplets in the second stage; all traffic enters the physical cost.
+The spatial example leaves its shared output unowned via
+`Linear_Spatial(..., chiplet_float_output=True)`. Packing keeps unowned groups
+separate from shard-owned groups. Coarse exploration uses distance to cross
+overlap barriers while retaining a congestion-first best-placement comparison.
 Set
 `HWSIM_CHIPLET_ANNEAL_MODE=baseline` to reproduce the original objective;
 `--chiplet-traffic-cost` sets its traffic penalty (default 5), not the new objective.

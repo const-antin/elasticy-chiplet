@@ -1,5 +1,152 @@
 # Chiplet annealer experiment — 2026-09-08
 
+## Follow-up: shard-only coarse graph and floating shared outputs
+
+`Linear_Spatial(..., chiplet_float_output=True)` leaves shared reassembly and
+post-reassembly shape restoration unowned while keeping cell computation,
+readers, broadcasts, sums, and private output formatting shard-owned. The
+spatial chiplet example enables this option and leaves its shared output store
+unowned. Existing callers retain the original ownership behavior by default.
+
+Packing now keeps tagged and untagged operators in separate groups so an
+unowned shared operator cannot silently inherit a shard constraint through
+packing. A fresh compile/PnR of the 1024-cubed, 4x4-shard example still fits
+86 groups: 48 PMU, 16 MMU, 21 IO, 1 CU. Two packed output groups are unowned.
+The new fixture is `example/out/annealer_experiment/floating_fixture/hwsim/graph_phase_color_0_placement.json`.
+
+The two-stage coarse score now includes only edges whose endpoints are both
+shard-owned: exactly the 24 grid-core channels for this example. During physical
+refinement, owned groups stay in their assigned chiplets, but unowned groups
+may move to compatible sites anywhere. All edges enter the physical score.
+
+The initial strict-coarse-energy trials still got stuck: seeds 1/2/3 reached
+coarse tuples `(1,3,41)`, `(1,1,37)`, `(0,0,32)` and physical overlap/wirelength
+`28/286`, `22/304`, and `20/260` respectively. Raw trials are preserved in
+`example/out/annealer_experiment/runs/floating_two_stage_*`.
+The subsequent experiment uses coarse distance as the acceptance energy while
+retaining the lexicographic congestion-first tuple for best-state selection.
+The physical stage retains the full physical objective for both acceptance and
+selection. This changes search guidance, not what counts as the best result.
+
+### Verified aligned result
+
+Three fresh 30-second searches (15 coarse + 15 physical) on the regenerated
+floating-output graph all reached the global coarse lower bound `(0,0,24)`:
+24 distinct core channels, each traveling one chiplet hop, with no coarse
+overlap. No shard IDs were interpreted as coordinates and no grid embedding
+or fixed physical assignment was supplied to the search.
+
+| Seed | Adjacent core neighbors | Peak physical channels | Total physical overlap | Physical wirelength |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 24/24 | 2 | 16 | 235 |
+| 2 | 24/24 | 2 | **5** | **233** |
+| 3 | 24/24 | 2 | 23 | 255 |
+
+Seed 2 meets the requested combined target: compared with the prior best joint
+placement, adjacency improves 21/24 -> 24/24, overlap 8 -> 5 (37.5% less), and
+wirelength 245 -> 233 (4.9% less), with peak channels unchanged at 2.
+The shard layout is a regular grid:
+
+```text
+15 14 13 12
+11 10  9  8
+ 7  6  5  4
+ 3  2  1  0
+```
+
+Unowned output reassembly and store groups are independently placed. All
+physical edges, including their gather traffic, were included in the reported
+score. An independent Python audit recomputed XY routes, all three physical
+metrics, all 24 core adjacencies, tile compatibility, unique placement of all
+86 groups, unchanged ownership, and 16 owners on distinct chiplets. The fresh
+program compilation/PnR also completed successfully before the frozen-graph
+placement trials. No simulation or runtime speedup claim is made.
+
+Congestion quality remains seed-dependent; the three-run average is not better
+than the previous joint search. Keep the new two-stage mode opt-in and preserve
+the selected best artifact rather than treating any random run as equivalent.
+
+Winning JSON: `example/out/annealer_experiment/runs/floating_smooth_2.json`.
+All raw trials: `example/out/annealer_experiment/runs/floating_smooth_{1,2,3}.{json,log}`.
+Viewer: `example/out/annealer_experiment/floating_best/placement.html` (with SVG).
+The viewer marks SIDs as not emitted because these final trial locations have
+not been passed through codegen; operator contents come from the fresh fixture.
+Straight viewer lines represent connectivity, not the audited XY routes.
+
+To run the updated full compile/placement path (no simulation):
+
+```bash
+CHIPLET_LINEAR_M=1024 CHIPLET_SPATIAL_ROWS=4 CHIPLET_SPATIAL_COLS=4 \
+HWSIM_CHIPLET_ANNEAL_MODE=two_stage HWSIM_PLACER_SEED=2 HWSIM_ANNEAL_SECS=30 \
+python3.11 scripts/run_flow.py tiny_linear_chiplet_spatial -cp \
+  --chiplets --chiplet-grid-x 4 --chiplet-grid-y 4 --chiplet-grid-n 1 \
+  --out-dir example/out/gemm_chiplet_shard_first
+```
+
+Wall-clock cooling means rerunning this command is not guaranteed to reproduce
+the saved coordinates or five-overlap result bit-for-bit.
+
+## Follow-up: two-stage chiplet-first placement
+
+Opt-in mode `HWSIM_CHIPLET_ANNEAL_MODE=two_stage` divides the search budget
+equally between two stages (30 seconds total means 15 seconds each):
+
+1. Optimize whole-chiplet swaps using XY routes on the abstract chiplet grid.
+   Internal offsets do not enter this score. Minimize peak excess channels,
+   then summed excess channels, then channel-weighted chiplet distance.
+2. Freeze all chiplet assignments, then optimize compatible local tile swaps
+   using the physical directed-link objective. No joint moves follow.
+
+Both stages use three cooling epochs with best-incumbent restart, calibrated
+from their own move deltas. Calibration is included in the time budget.
+Initialization is outside it, as in the prior experiments. Fixed iteration
+budgets are also split between the stages. Existing full legality checks are
+retained, and the second stage asserts that every group's chiplet is unchanged.
+The returned cost and cost-history checkpoints use the physical objective;
+`CHIPLET_STAGE` logs separately identify each stage's own objective tuple.
+No comparisons are made between coarse and physical objective values.
+
+The coarse score is an abstract channel-overlap proxy, not a runtime bandwidth
+model. It preserves the existing per-context accounting and ignores stream
+volumes. The final assignment can be worse under the physical objective than a
+joint search; this experiment deliberately freezes the coarse solution.
+The default remains `physical_reheat` while this alternative is evaluated.
+
+### Two-stage results and decision
+
+Three seeds, 30 seconds total per run (15 coarse + 15 internal), same initial
+placements as the preceding comparisons. All runs completed and were checked
+independently for physical XY metrics, type compatibility, unique locations,
+and 16 distinct shard placements. Runtime assertions also verify the frozen
+stage boundary. Unit tests check that coarse scores ignore internal offsets,
+retain per-context accounting, macro swaps preserve offsets, and local swaps
+preserve chiplet assignments.
+
+| Seed | Peak physical channels | Total physical overlap | Physical wirelength | Adjacent logical pairs |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 2 | 25 | 290 | 15/24 |
+| 2 | 2 | 22 | 283 | 13/24 |
+| 3 | 2 | 23 | 279 | 12/24 |
+
+The mean is 23.3 overlaps and 284 hops versus 13.3 and 260 for the joint reheated
+search. The best two-stage result is seed 2 by our ordering, not seed 3's
+shorter wirelength. This version remains opt-in, not the default.
+
+The coarse graph contains the 24 grid-neighbor edges **plus** output-gather
+edges 13->12, 14->12, 15->12. All eight regular-grid orientations have abstract
+peak channels 3, total excess overlap 3, and distance 30. The coarse search
+found peak channels 2, which strictly outranks any such regular arrangement
+regardless of its shorter distance. This explains an objective conflict;
+it does not prove either stage found a global optimum. Treating a whole
+chiplet boundary as one abstract link loses information about its separate
+physical links, and freezing the result can prevent later physical refinement
+from recovering the best joint placement.
+
+Artifacts: `example/out/annealer_experiment/runs/two_stage_{1,2,3}.{json,log}`.
+Best two-stage viewer: `example/out/annealer_experiment/two_stage_best/placement.html`.
+The previous best joint viewer in `compound_best` is preserved. No simulation
+was run. Twenty chiplet unit tests passed, one explicit benchmark ignored.
+
 ## Follow-up: compound moves and reheating
 
 Two opt-in search variants retain exactly the physical-overlap objective:
