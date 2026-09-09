@@ -75,6 +75,31 @@ pub struct PortAssignment {
     pub ch_to_dst: HashMap<ChannelID, (usize, u32)>,
 }
 
+/// Test one candidate group with the same stage ordering and lane allocator as
+/// codegen. Everything outside the candidate is a boundary, regardless of how
+/// those other nodes are packed. Unlike assign_ports, infeasibility is normal
+/// here: packing can try another host rather than catching a panic.
+pub fn group_fits_ports(
+    nodes: &[Box<dyn Node>], node_ids: &[usize], types: &[NodeType], usable_ports: u32,
+) -> bool {
+    let order = canonical_stage_order(nodes, node_ids, types);
+    let mut node_to_group: HashMap<usize, usize> = (0..nodes.len()).map(|i| (i, 1)).collect();
+    let mut node_to_pos = HashMap::new();
+    for (pos, &nid) in order.iter().enumerate() {
+        node_to_group.insert(nid, 0);
+        node_to_pos.insert(nid, pos);
+    }
+    let mut producers = HashMap::new();
+    let mut consumers = HashMap::new();
+    for (i, node) in nodes.iter().enumerate() {
+        for ch in node.get_outputs() { producers.insert(ch, i); }
+        for ch in node.get_inputs() { consumers.insert(ch, i); }
+    }
+    let reqs = lane_requests_for_group(nodes, 0, &order, &node_to_group,
+        &node_to_pos, &producers, &consumers);
+    color_lane_requests(&reqs).iter().all(|&lane| lane < usable_ports)
+}
+
 /// What a lane is being used for within a single group.
 #[derive(Clone, Copy, PartialEq)]
 enum LaneRole {

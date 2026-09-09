@@ -268,6 +268,58 @@ struct MoveSpace {
 }
 
 impl MoveSpace {
+    fn stage_propose(
+        &self,
+        p: &PlacementProblem,
+        s: &mut PlacementState,
+        rng: &mut dyn rand::RngCore,
+        coarse: bool,
+    ) {
+        if coarse {
+            if self.chips.len() < 2 {
+                return;
+            }
+            let mut chips = self.chips.clone();
+            chips.shuffle(rng);
+            let t = p.fabric.chiplets.as_ref().unwrap();
+            for r in 0..t.local_height {
+                for c in 0..t.local_width {
+                    swap_positions(
+                        s,
+                        (
+                            chips[0].0 * t.local_height + r,
+                            chips[0].1 * t.local_width + c,
+                        ),
+                        (
+                            chips[1].0 * t.local_height + r,
+                            chips[1].1 * t.local_width + c,
+                        ),
+                    );
+                }
+            }
+        } else if let Some(&g) = self.movable.choose(rng) {
+            let a = s.pos[&g];
+            let chip = p.fabric.chiplet_at(a);
+            let unowned = p
+                .groups
+                .iter()
+                .find(|v| v.id == g)
+                .unwrap()
+                .chiplet_placement
+                .is_none();
+            let global = p.fabric.tiles_of_type(p.fabric.tile_type_at(a.0, a.1));
+            let sites = if unowned {
+                &global
+            } else {
+                &self.local[&(chip.0, chip.1, p.fabric.tile_type_at(a.0, a.1))]
+            };
+            let candidates: Vec<_> = sites.iter().copied().filter(|&b| b != a).collect();
+            if let Some(&b) = candidates.choose(rng) {
+                swap_positions(s, a, b);
+            }
+        }
+    }
+
     /// Move one endpoint's complete chiplet toward a communicating chiplet.
     /// Only connectivity is consulted: shard numbers and traffic volumes have
     /// no geometric meaning. Ordinary random proposals remain in the mix.
@@ -373,7 +425,10 @@ impl MoveSpace {
         let movable = p
             .groups
             .iter()
-            .filter(|g| local.iter().any(|(k, v)| k.2 == g.tile_type && v.len() > 1))
+            .filter(|g| {
+                g.chiplet_placement.is_none()
+                    || local.iter().any(|(k, v)| k.2 == g.tile_type && v.len() > 1)
+            })
             .map(|g| g.id)
             .collect();
         let mut chips: Vec<_> = local.keys().map(|k| (k.0, k.1)).collect();
@@ -621,10 +676,207 @@ fn reheat_schedule(fraction: f64, initial: f64, minimum: f64) -> (usize, f64) {
     (epoch, hot * (minimum / hot).powf(local))
 }
 
+/// Abstract chiplet-link overlap, independent of internal tile offsets. This
+/// is a coarse placement proxy, not a shared-bandwidth or runtime rate model.
+fn coarse_score(p: &PlacementProblem, s: &PlacementState) -> (u64, u64, u64) {
+    let owned: HashSet<_> = p
+        .groups
+        .iter()
+        .filter(|g| g.chiplet_placement.is_some())
+        .map(|g| g.id)
+        .collect();
+    let mut peak = 0;
+    let mut overlap = 0;
+    let mut wire = 0;
+    for edges in p.connections_per_cluster() {
+        let mut map = CongestionMap::new();
+        for e in edges {
+            if !owned.contains(&e.src) || !owned.contains(&e.dst) {
+                continue;
+            }
+            let a = p.fabric.chiplet_at(s.pos[&e.src]);
+            let b = p.fabric.chiplet_at(s.pos[&e.dst]);
+            map.route(a.0, a.1, b.0, b.1, e.weight);
+            wire += (a.0.abs_diff(b.0) + a.1.abs_diff(b.1)) as u64 * e.weight as u64;
+        }
+        peak = peak.max(map.max_congestion() as u64);
+        overlap += map.total_congestion() as u64;
+    }
+    (peak, overlap, wire)
+}
+
+/// Half the search budget for macro placement, half for internal refinement.
+/// Reset best-state tracking at the boundary: the two objectives are different.
+/// No joint moves follow, so stage-two results retain stage-one assignments.
+fn stage_energy(score: (u64, u64, u64), coarse: bool, physical_energy: f64) -> f64 {
+    // Use a smooth exploration energy on the coarse grid. Incumbent selection
+    // still uses the exact congestion-first tuple, not this surrogate.
+    if coarse {
+        score.2 as f64
+    } else {
+        physical_energy
+    }
+}
+
+fn two_stage(
+    p: &PlacementProblem,
+    config: &AnnealConfig,
+    initial_state: PlacementState,
+    rng: &mut dyn rand::RngCore,
+) -> PlacementResult {
+    let start = std::time::Instant::now();
+    let iterations = std::env::var("HWSIM_ANNEAL_ITERS").ok().map(|v| {
+        v.parse::<usize>()
+            .expect("HWSIM_ANNEAL_ITERS must be an integer")
+    });
+    let moves = MoveSpace::new(p);
+    let objective = PhysicalObjective::new(p);
+    let physical_score = |s: &PlacementState| objective.evaluate(&IncrementalCost::new(p, s));
+    let initial_cost = objective.score(physical_score(&initial_state));
+    let mut state = initial_state.clone();
+    let mut iter = 0;
+    let mut history = vec![(0, initial_cost)];
+    for stage in 0..2 {
+        let coarse = stage == 0;
+        let score = |s: &PlacementState| {
+            if coarse {
+                coarse_score(p, s)
+            } else {
+                physical_score(s)
+            }
+        };
+        let mut cache = IncrementalCost::new(p, &state);
+        let mut current = score(&state);
+        let mut best = current;
+        let mut best_state = state.clone();
+        let stage_start = iter;
+        let stage_limit = iterations.map(|n| if coarse { n / 2 } else { n });
+        let stage_deadline = config.max_seconds * (stage + 1) as f64 / 2.0;
+        let frozen: HashMap<_, _> = state
+            .pos
+            .iter()
+            .filter(|(g, _)| {
+                p.groups
+                    .iter()
+                    .any(|v| v.id == **g && v.chiplet_placement.is_some())
+            })
+            .map(|(&g, &pos)| (g, p.fabric.chiplet_at(pos)))
+            .collect();
+        let mut deltas = Vec::new();
+        if config.max_seconds > 0.0 && iterations != Some(0) && !p.groups.is_empty() {
+            for _ in 0..64 {
+                if iterations.is_none() && start.elapsed().as_secs_f64() >= stage_deadline {
+                    break;
+                }
+                let mut trial = state.clone();
+                moves.stage_propose(p, &mut trial, rng, coarse);
+                if legal(p, &trial, true) {
+                    let trial_score = score(&trial);
+                    let delta = stage_energy(trial_score, coarse, objective.score(trial_score))
+                        - stage_energy(current, coarse, objective.score(current));
+                    if delta > 0.0 {
+                        deltas.push(delta);
+                    }
+                }
+            }
+        }
+        let hot = if deltas.is_empty() {
+            10.0
+        } else {
+            deltas.iter().sum::<f64>() / deltas.len() as f64 / -0.8f64.ln()
+        };
+        let mut epoch = 0;
+        while !p.groups.is_empty()
+            && stage_limit.map_or_else(
+                || start.elapsed().as_secs_f64() < stage_deadline,
+                |n| iter < n,
+            )
+        {
+            let fraction = stage_limit.map_or_else(
+                || {
+                    (start.elapsed().as_secs_f64() - config.max_seconds * stage as f64 / 2.0)
+                        / (config.max_seconds / 2.0)
+                },
+                |n| (iter - stage_start) as f64 / (n - stage_start) as f64,
+            );
+            let (next_epoch, temperature) = reheat_schedule(fraction, hot, config.t_min);
+            if next_epoch != epoch {
+                state = best_state.clone();
+                current = best;
+                cache = IncrementalCost::new(p, &state);
+                epoch = next_epoch;
+            }
+            let mut candidate = state.clone();
+            moves.stage_propose(p, &mut candidate, rng, coarse);
+            iter += 1;
+            if !coarse
+                && frozen
+                    .iter()
+                    .any(|(g, chip)| *chip != p.fabric.chiplet_at(candidate.pos[g]))
+            {
+                continue;
+            }
+            if candidate.pos == state.pos || !legal(p, &candidate, true) {
+                continue;
+            }
+            let trial = if coarse {
+                coarse_score(p, &candidate)
+            } else {
+                cache.transition(p, &state, &candidate);
+                objective.evaluate(&cache)
+            };
+            let delta = stage_energy(trial, coarse, objective.score(trial))
+                - stage_energy(current, coarse, objective.score(current));
+            if trial <= current || rng.gen::<f64>() < (-delta / temperature).exp() {
+                state = candidate;
+                current = trial;
+                if trial < best {
+                    best = trial;
+                    best_state = state.clone();
+                }
+            } else if !coarse {
+                cache.transition(p, &candidate, &state);
+            }
+        }
+        state = best_state;
+        assert!(legal(p, &state, true));
+        if !coarse {
+            assert!(
+                state.pos.iter().all(|(g, &pos)| frozen
+                    .get(g)
+                    .is_none_or(|&chip| chip == p.fabric.chiplet_at(pos))),
+                "internal refinement changed chiplet assignments"
+            );
+        }
+        history.push((iter, objective.score(physical_score(&state))));
+        println!(
+            "CHIPLET_STAGE {}",
+            serde_json::json!({"stage":if coarse {"coarse"} else {"internal"},
+            "objective":best,"proposals":iter-stage_start,"elapsed_seconds":start.elapsed().as_secs_f64()})
+        );
+    }
+    let (_, breakdown) = compute_cost(p, &state);
+    PlacementResult {
+        initial_state,
+        initial_cost,
+        cost: objective.score(physical_score(&state)),
+        state,
+        total_wirelength: breakdown.total_wirelength,
+        total_congestion: breakdown.total_congestion,
+        max_congestion: breakdown.max_congestion,
+        congested_links: breakdown.congested_links,
+        cost_history: history,
+        final_fabric: Some(p.fabric.clone()),
+    }
+}
+
 pub(super) fn anneal(problem: &PlacementProblem, config: &AnnealConfig) -> PlacementResult {
     let mut rng = placer_rng();
     let mut state = initial(problem, &mut *rng);
     assert!(legal(problem, &state, true));
+    if std::env::var("HWSIM_CHIPLET_ANNEAL_MODE").as_deref() == Ok("two_stage") {
+        return two_stage(problem, config, state, &mut *rng);
+    }
     let initial_state = state.clone();
     let initial_cost = compute_cost(problem, &state).0;
     let mut current_cost = initial_cost;
@@ -995,6 +1247,106 @@ mod tests {
             co_location_sets: vec![],
             group_context: HashMap::new(),
             blocked_contexts: HashMap::new(),
+        }
+    }
+
+    #[test]
+    fn coarse_exploration_can_cross_overlap_barriers_for_shorter_routes() {
+        assert!(stage_energy((2, 10, 24), true, 100.0) < stage_energy((1, 0, 40), true, 1.0));
+        assert_eq!(stage_energy((2, 10, 24), false, 100.0), 100.0);
+    }
+
+    #[test]
+    fn unowned_groups_can_move_between_chiplets_during_internal_stage() {
+        let mut p = problem(2);
+        p.groups[2].chiplet_placement = None;
+        let mut rng = rand::rngs::StdRng::seed_from_u64(13);
+        let s = initial(&p, &mut rng);
+        let moves = MoveSpace::new(&p);
+        let mut crossed = false;
+        for _ in 0..1000 {
+            let mut next = s.clone();
+            moves.stage_propose(&p, &mut next, &mut rng, false);
+            let owned_fixed = p
+                .groups
+                .iter()
+                .filter(|g| g.chiplet_placement.is_some())
+                .all(|g| p.fabric.chiplet_at(s.pos[&g.id]) == p.fabric.chiplet_at(next.pos[&g.id]));
+            if legal(&p, &next, true)
+                && owned_fixed
+                && p.fabric.chiplet_at(s.pos[&2]) != p.fabric.chiplet_at(next.pos[&2])
+            {
+                crossed = true;
+                break;
+            }
+        }
+        assert!(
+            crossed,
+            "unowned IO stayed restricted to its starting chiplet"
+        );
+    }
+
+    #[test]
+    fn coarse_score_excludes_edges_to_unowned_output() {
+        let mut p = problem(2);
+        p.groups[2].chiplet_placement = None;
+        p.connections = vec![Connection {
+            src: 0,
+            dst: 2,
+            weight: 9,
+            traffic_volume: 100,
+        }];
+        let mut s = PlacementState::new();
+        s.place(0, 0, 1);
+        s.place(2, 4, 4);
+        assert_eq!(coarse_score(&p, &s), (0, 0, 0));
+    }
+
+    #[test]
+    fn coarse_score_ignores_internal_positions_and_counts_chiplet_links() {
+        let mut p = problem(4);
+        p.connections = vec![Connection {
+            src: 0,
+            dst: 6,
+            weight: 2,
+            traffic_volume: 999,
+        }];
+        let mut s = PlacementState::new();
+        s.place(0, 0, 1);
+        s.place(6, 4, 4);
+        assert_eq!(coarse_score(&p, &s), (1, 2, 4));
+        s.remove(0);
+        s.place(0, 3, 1);
+        assert_eq!(coarse_score(&p, &s), (1, 2, 4));
+        p.cluster_membership = p.groups.iter().map(|g| (g.id, vec![0, 1])).collect();
+        assert_eq!(coarse_score(&p, &s), (1, 4, 8));
+    }
+
+    #[test]
+    fn stage_moves_preserve_offsets_then_freeze_chiplet_assignments() {
+        let p = problem(4);
+        let mut rng = rand::rngs::StdRng::seed_from_u64(9);
+        let mut s = initial(&p, &mut rng);
+        let moves = MoveSpace::new(&p);
+        let t = p.fabric.chiplets.as_ref().unwrap();
+        for coarse in [true, false] {
+            for _ in 0..100 {
+                let old = s.clone();
+                moves.stage_propose(&p, &mut s, &mut rng, coarse);
+                assert!(legal(&p, &s, true));
+                for g in &p.groups {
+                    let a = old.pos[&g.id];
+                    let b = s.pos[&g.id];
+                    if coarse {
+                        assert_eq!(
+                            (a.0 % t.local_height, a.1 % t.local_width),
+                            (b.0 % t.local_height, b.1 % t.local_width)
+                        );
+                    } else {
+                        assert_eq!(p.fabric.chiplet_at(a), p.fabric.chiplet_at(b));
+                    }
+                }
+            }
         }
     }
 

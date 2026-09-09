@@ -11,7 +11,9 @@ use crate::{hwsim::{graph::nodes::Node, passes::fabric::{node_type_to_tile_type,
 pub const MAX_PORTS: u32 = 4;
 
 fn compatible_chiplet_owners<'a>(nodes: &[Box<dyn Node>], ids: impl IntoIterator<Item = &'a usize>) -> bool {
-    crate::hwsim::graph::nodes::merged_chiplet_placement(ids.into_iter().map(|&id| nodes[id].get_meta())).is_ok()
+    let mut owners = ids.into_iter().map(|&id| nodes[id].get_meta().chiplet_placement);
+    let first = owners.next();
+    owners.all(|owner| Some(owner) == first)
 }
 
 #[cfg(test)]
@@ -43,13 +45,83 @@ mod chiplet_tests {
     }
 
     #[test]
-    fn chiplet_packing_retains_owner_with_untagged_helpers() {
+    fn chiplet_packing_keeps_unowned_groups_free_to_float() {
         let a = ChipletPlacement { domain: 0, shard: 0 };
         let nodes = chain(&[Some(a), None]);
         let (_, packed) = pack_graph_with_templates(&nodes, &hardware_groups());
-        assert_eq!(packed.len(), 1);
+        assert_eq!(packed.len(), 2);
         let (groups, _) = crate::hwsim::passes::placer::extract_problem(&nodes, &packed);
-        assert_eq!(groups[0].chiplet_placement, Some(a));
+        assert!(groups.iter().any(|g| g.chiplet_placement == Some(a)));
+        assert!(groups.iter().any(|g| g.chiplet_placement.is_none()));
+    }
+
+    #[test]
+    fn meta_merge_tries_another_host_when_first_exceeds_live_lanes() {
+        use crate::hwsim::graph::nodes::{Bufferize, StepDeparallelize};
+        use crate::hwsim::graph::tile::SymTileDim::Static;
+        let ch: Vec<_> = (0..16).map(|_| ChannelID::new()).collect();
+        let tile = [Static(16), Static(16)];
+        let mut nodes: NodeVec = vec![
+            Box::new(Bufferize::new_with_tile_size(ch[0], ch[1], 0, tile.clone())),
+            Box::new(Bufferize::new_with_tile_size(ch[2], ch[3], 0, tile)),
+            Box::new(Flatten::new(ch[4], ch[5], vec![0])),
+            Box::new(Flatten::new(ch[6], ch[7], vec![0])),
+            Box::new(Flatten::new(ch[8], ch[9], vec![0])),
+            Box::new(StepDeparallelize::new(vec![ch[3], ch[5], ch[7], ch[9]], ch[10], 0, vec![1; 4])),
+            Box::new(Flatten::new(ch[1], ch[11], vec![0])),
+            Box::new(Flatten::new(ch[10], ch[12], vec![0])),
+        ];
+        for (i, node) in nodes.iter_mut().enumerate() {
+            node.get_meta_mut().chiplet_placement = Some(ChipletPlacement {
+                domain: 0, shard: if [0, 1, 5].contains(&i) { 0 } else { i as u32 },
+            });
+        }
+        let tpl = hardware_groups().into_iter().find(|t| t.name == "PMU_3META_COMPUTE").unwrap();
+        let groups = [0, 1, 5, 2, 3, 4, 6, 7].into_iter()
+            .map(|i| (tpl.name.clone(), vec![i], tpl.types.clone())).collect();
+        let packed = merge_meta_only_groups(&nodes, groups);
+        let host = packed.iter().find(|g| g.1.contains(&5)).unwrap();
+        assert!(host.1.contains(&1), "four-input reassembly must use its producer's spare slots, not an unrelated busy host");
+        assert!(!host.1.contains(&0));
+        port_assignment::assign_ports(&nodes, &packed, MAX_PORTS);
+    }
+
+    #[test]
+    fn standalone_metadata_uses_smallest_compatible_template_not_a_pmu() {
+        for (count, primary) in [(1, NodeType::ElementWise), (2, NodeType::IO)] {
+            let nodes = chain(&vec![None; count]);
+            let tpl = hardware_groups().into_iter().find(|t| t.name == "PMU_3META_COMPUTE").unwrap();
+            let groups = vec![(tpl.name, (0..count).collect(), tpl.types)];
+            let packed = merge_meta_only_groups(&nodes, groups);
+            assert_eq!(packed.len(), 1);
+            assert_eq!(packed[0].2[0], primary);
+            assert_eq!(packed[0].1.len(), count);
+            port_assignment::assign_ports(&nodes, &packed, MAX_PORTS);
+        }
+    }
+
+    #[test]
+    fn meta_chain_can_be_distributed_over_spare_slots() {
+        use crate::hwsim::graph::{nodes::Bufferize, tile::SymTileDim::Static};
+        let ch: Vec<_> = (0..10).map(|_| ChannelID::new()).collect();
+        let mut nodes: NodeVec = Vec::new();
+        for i in 0..8 {
+            nodes.push(if i == 0 || i == 5 {
+                Box::new(Bufferize::new_with_tile_size(ch[i], ch[i + 1], 0, [Static(16), Static(16)]))
+            } else {
+                Box::new(Flatten::new(ch[i], ch[i + 1], vec![0]))
+            });
+        }
+        let tpl = hardware_groups().into_iter().find(|t| t.name == "PMU_3META_COMPUTE").unwrap();
+        let groups = [vec![0, 1, 2], vec![5, 6, 7], vec![3, 4]].into_iter()
+            .map(|ids| (tpl.name.clone(), ids, tpl.types.clone())).collect();
+        let packed = merge_meta_only_groups(&nodes, groups);
+        assert_eq!(packed.len(), 2);
+        assert!(packed.iter().all(|g| g.1.len() == 4));
+        let mut assigned: Vec<_> = packed.iter().flat_map(|g| g.1.clone()).collect();
+        assigned.sort_unstable();
+        assert_eq!(assigned, (0..8).collect::<Vec<_>>());
+        port_assignment::assign_ports(&nodes, &packed, MAX_PORTS);
     }
 }
 
@@ -1552,13 +1624,14 @@ pub fn ensure_port_safe(nodes: &Vec<Box<dyn Node>>, mut groups: PackedGroups) ->
 /// on a PMU, IO or COMPUTE group equally well -- this deliberately does not
 /// prefer one tile type.
 ///
-/// SAFETY: runs BEFORE `ensure_port_safe`, which splits any group whose port
-/// budget a merge violated. So the worst case is that a merge is undone; it
-/// cannot produce an invalid packing. Merges are also all-or-nothing (a donor
-/// moves entirely or not at all) and never cross a context, so phases are
-/// unaffected.
+/// Check actual simultaneous lane pressure before accepting a host. A cheap
+/// slot-count-only merge could repeatedly choose the same busy reader, then
+/// have ensure_port_safe evict everything again. Try other hosts and, if a
+/// whole donor cannot fit, distribute its individual metadata operators.
+/// Context and chiplet ownership remain unchanged.
 fn merge_meta_only_groups(nodes: &Vec<Box<dyn Node>>, mut groups: PackedGroups) -> PackedGroups {
     let templates = hardware_groups();
+    let ctx = build_packing_ctx(nodes);
     // NOTE: a group is (template_name, node_ids, TEMPLATE slot types). The third
     // field is the template's slot layout, NOT the types of the assigned nodes
     // (see `make_singleton`: it returns `tpl.types` alongside a single node), so
@@ -1591,30 +1664,60 @@ fn merge_meta_only_groups(nodes: &Vec<Box<dyn Node>>, mut groups: PackedGroups) 
             .min_by_key(|(_, g)| g.1.len())
             .map(|(i, _)| i);
         let Some(di) = donor else { break };
-        let need = groups[di].1.len();
         let dctx = ctx_of(&groups[di]);
-
-        let recipient = groups.iter().enumerate().position(|(i, g)| {
-            i != di
-                && !all_meta(g)
-                && ctx_of(g) == dctx
-                && compatible_chiplet_owners(nodes, g.1.iter().chain(&groups[di].1))
-                && meta_cap(&g.0).saturating_sub(meta_used(g)) >= need
-        });
-        let Some(ri) = recipient else {
+        let mut portions = vec![groups[di].1.clone()];
+        if groups[di].1.len() > 1 {
+            portions.extend(groups[di].1.iter().map(|&n| vec![n]));
+        }
+        let mut recipient = None;
+        'search: for dn in portions {
+            for (ri, g) in groups.iter().enumerate() {
+                if ri == di || all_meta(g) || ctx_of(g) != dctx
+                    || !compatible_chiplet_owners(nodes, g.1.iter().chain(&dn))
+                    || meta_cap(&g.0).saturating_sub(meta_used(g)) < dn.len() { continue; }
+                // Retain the existing optional cycle diagnostic.
+                if std::env::var("HWSIM_NO_BREAKERLESS_CYCLE_MERGE").is_ok()
+                    && (merge_would_close_breakerless_cycle(&ctx, &groups, ri, di)
+                        || merge_would_close_breakerless_cycle(&ctx, &groups, di, ri)) { continue; }
+                let mut trial = g.1.clone();
+                trial.extend(&dn);
+                if port_assignment::group_fits_ports(nodes, &trial, &g.2, MAX_PORTS) {
+                    recipient = Some((ri, dn));
+                    break 'search;
+                }
+            }
+        }
+        let Some((ri, dn)) = recipient else {
             // No home for this donor; try the next-smallest rather than stopping.
             skip.push(di);
             continue;
         };
 
-        let (_, dn, _) = groups.remove(di);
-        let ri = if ri > di { ri - 1 } else { ri };
-        for s in skip.iter_mut() { if *s > di { *s -= 1; } }
-        groups[ri].1.extend(dn);   // template (.2) is fixed; only contents grow
-        merged += 1;
+        groups[di].1.retain(|n| !dn.contains(n));
+        groups[ri].1.extend(dn); // Template stays fixed.
+        if groups[di].1.is_empty() {
+            groups.remove(di);
+            merged += 1;
+        }
+        skip.clear();
     }
     if merged > 0 {
         println!("Merged {merged} meta-only group(s) into spare Meta slots");
+    }
+    // If no existing host can accommodate a donor, its buffer slot is still
+    // unused. Seat it on the smallest compatible hardware pipeline instead of
+    // inheriting the old PMU fallback: one Meta fits COMPUTE_DIRECT, two or
+    // three fit IO_3META. This is a packing heuristic, not a capacity solver.
+    // As with all packing, per-chiplet capacities are checked by placement.
+    for group in groups.iter_mut().filter(|g| all_meta(g)) {
+        if let Some(tpl) = templates.iter()
+            .filter(|t| t.types.iter().filter(|&&nt| nt == NodeType::Meta).count() >= group.1.len())
+            .filter(|t| port_assignment::group_fits_ports(nodes, &group.1, &t.types, MAX_PORTS))
+            .min_by_key(|t| t.types.len())
+        {
+            group.0 = tpl.name.clone();
+            group.2 = tpl.types.clone();
+        }
     }
     groups
 }
