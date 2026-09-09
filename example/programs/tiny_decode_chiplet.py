@@ -1,8 +1,9 @@
 """Default decode attention with explicit sequence/K/V degree-two ownership.
 
 Four logical owners each pair their QK and PV GEMVs. Physical chip locations are
-selected by the compiler's placer. The initial graph uses one execution context;
-it is deliberately suitable for measuring the smallest topology's resource fit.
+selected by the compiler's placer; shared distribution/reductions/output float.
+Execution contexts follow the dynamic layer's input, attention, merge and output
+stages. They are independent of shard ownership and feed phased PnR.
 """
 import dataclasses
 
@@ -16,6 +17,17 @@ from step_py.ops import LinearOffChipLoad, OffChipStore, PromoteOuter
 
 OUTPUT_STEM = 'tiny_decode_chiplet'
 DEFAULT_SEED = 42
+
+# Match end_to_end/dynamic_combined_elasticy_tp.py without importing the full
+# model driver. Cache loading and attention deliberately share context 8 there;
+# separate parameter names do not imply independently executable phases.
+QKV_GEN_ATTENTION = 7
+BUILD_STATIC_LOAD = 8
+BUILD_STATIC_KCACHE = 8
+BUILD_STATIC_VCACHE = 8
+BUILD_STATIC_ATTN = 8
+FLASH_DECODE_MERGE = 12
+RESHAPE_O_PROJ = 9
 
 
 def make_inputs(seed=DEFAULT_SEED, *, batch=1, sequence_length=32, head_dim=32):
@@ -45,7 +57,8 @@ def build_graph(seed=DEFAULT_SEED, chiplet_domain=0, *, batch=1, sequence_length
                                  head_dim=head_dim, hidden_dim=head_dim, dim=head_dim)
     def load(tensor):
         return LinearOffChipLoad(tensor, stride=(1, 1), out_shape_tiled=(batch, 1),
-                                 tile_row=1, tile_col=head_dim, par_dispatch=1)
+                                 tile_row=1, tile_col=head_dim, par_dispatch=1,
+                                 group_id=QKV_GEN_ATTENTION)
     output = build_static_sequence_tp(
         graph, config, load(q), load(k), load(v), k_cache, v_cache,
         idx=torch.arange(batch, dtype=torch.int64).to(torch.uint64),
@@ -57,10 +70,13 @@ def build_graph(seed=DEFAULT_SEED, chiplet_domain=0, *, batch=1, sequence_length
             'matmul', 'exp', 'multv', 'tile_wise_rowsum',
             'intra_tile_rowsum', 'softmax_div')},
         sequence_tp_degree=2, k_cache_tp_degree=2, v_cache_tp_degree=2,
+        group_id_load=BUILD_STATIC_LOAD,
+        group_id_kcache=BUILD_STATIC_KCACHE,
+        group_id_vcache=BUILD_STATIC_VCACHE,
+        group_id_attn=BUILD_STATIC_ATTN,
+        group_id_merge=FLASH_DECODE_MERGE,
         chiplet_domain=chiplet_domain)
-    formatted = PromoteOuter(graph, output)
-    store = OffChipStore(graph, formatted, par_dispatch=1, store_file_name='output')
-    if chiplet_domain is not None:
-        formatted.on_chiplet(domain=chiplet_domain, shard=0)
-        store.on_chiplet(domain=chiplet_domain, shard=0)
+    formatted = PromoteOuter(graph, output, group_id=RESHAPE_O_PROJ)
+    OffChipStore(graph, formatted, par_dispatch=1, store_file_name='output',
+                 group_id=RESHAPE_O_PROJ)
     return infer_broadcast_with_ownership(graph)

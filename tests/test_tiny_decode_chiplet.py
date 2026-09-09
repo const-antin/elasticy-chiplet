@@ -5,8 +5,28 @@ import torch
 
 from programs.tiny_decode_chiplet import build_graph, make_inputs, reference
 from sim import HBMConfig, SimConfig, simulate
-from step_py.ops import BinaryMap, BinaryMapAccum, RandomOffChipStore
+from step_py.ops import (BinaryMap, BinaryMapAccum, RandomOffChipStore,
+                         LinearOffChipLoad, OffChipStore, StaticReassemble)
 from step_py.functions import map_fn
+
+
+def test_decode_preserves_original_execution_contexts_separately_from_owners():
+    from step_py.ops import RandomOffChipLoad
+    graph = build_graph()
+    assert {n.group_id for n in graph} == {7, 8, 9, 12}
+    sources = [n for n in graph if isinstance(n, LinearOffChipLoad)]
+    assert len(sources) == 3
+    assert all(n.group_id == 7 and n.chiplet_placement is None for n in sources)
+    shard_ops = [n for n in graph if isinstance(n, (RandomOffChipLoad, RandomOffChipStore, BinaryMapAccum))
+                 or isinstance(n, BinaryMap) and isinstance(n.fn, map_fn.Matmul)]
+    assert shard_ops and all(n.group_id == 8 for n in shard_ops)
+    assert {n.chiplet_placement.shard for n in shard_ops} == {0, 1, 2, 3}
+    divisions = [n for n in graph if isinstance(n, BinaryMap) and isinstance(n.fn, map_fn.Div)]
+    assert len(divisions) == 2
+    assert all(n.group_id == 12 and n.chiplet_placement is None for n in divisions)
+    stores = [n for n in graph if isinstance(n, OffChipStore)]
+    assert len(stores) == 1
+    assert stores[0].group_id == stores[0].input.group_id == 9
 
 
 @pytest.mark.parametrize('batch,sequence_length', [(2, 64), (16, 2048)])
@@ -34,9 +54,12 @@ def test_batched_decode_keeps_requests_and_cache_updates_separate(tmp_path, monk
 def test_tiny_decode_numerics_and_ownership(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     graph = build_graph()
-    assert all(n.chiplet_placement is not None for n in graph)
-    assert {n.chiplet_placement.domain for n in graph} == {0}
-    assert {n.chiplet_placement.shard for n in graph} == {0, 1, 2, 3}
+    owned = [n for n in graph if n.chiplet_placement is not None]
+    assert len(owned) < len(graph)
+    assert {n.chiplet_placement.domain for n in owned} == {0}
+    assert {n.chiplet_placement.shard for n in owned} == {0, 1, 2, 3}
+    shared = [n for n in graph if isinstance(n, (LinearOffChipLoad, OffChipStore, StaticReassemble))]
+    assert shared and all(n.chiplet_placement is None for n in shared)
     assert all(n.parallel_factor == 1 for n in graph)
     mmus = [n for n in graph if isinstance(n, BinaryMapAccum) or
             (isinstance(n, BinaryMap) and isinstance(n.fn, map_fn.Matmul))]
