@@ -101,6 +101,96 @@ mod chiplet_tests {
     }
 
     #[test]
+    fn metadata_only_groups_can_share_a_tile_without_an_active_host() {
+        let nodes = chain(&[None, None]);
+        let tpl = hardware_groups().into_iter().find(|t| t.name == "PMU_3META_COMPUTE").unwrap();
+        let groups = (0..2).map(|i| (tpl.name.clone(), vec![i], tpl.types.clone())).collect();
+        let packed = merge_meta_only_groups(&nodes, groups);
+        assert_eq!(packed.len(), 1);
+        assert_eq!(packed[0].1.len(), 2);
+        port_assignment::assign_ports(&nodes, &packed, MAX_PORTS);
+    }
+
+    #[test]
+    fn resource_rebalance_moves_metadata_off_full_io_and_cu_pools() {
+        use crate::hwsim::passes::fabric::CgraFabric;
+        let nodes = chain(&[None; 4]);
+        let templates = hardware_groups();
+        let io = templates.iter().find(|t| t.name == "IO_3META").unwrap();
+        let cu = templates.iter().find(|t| t.name == "COMPUTE_DIRECT").unwrap();
+        let groups = vec![(io.name.clone(), vec![0, 1], io.types.clone()),
+                          (cu.name.clone(), vec![2], cu.types.clone()),
+                          (cu.name.clone(), vec![3], cu.types.clone())];
+        let fabric = CgraFabric::new(vec![vec![TileType::PMU, TileType::PMU, TileType::CU]]);
+        let packed = rebalance_flexible_groups(&nodes, groups, &fabric);
+        let types: Vec<_> = packed.iter().map(|g| node_type_to_tile_type(&g.2)).collect();
+        assert_eq!(types.iter().filter(|&&t| t == TileType::PMU).count(), 2);
+        assert_eq!(types.iter().filter(|&&t| t == TileType::CU).count(), 1);
+        port_assignment::assign_ports(&nodes, &packed, MAX_PORTS);
+    }
+
+    #[test]
+    fn resource_rebalance_respects_per_owner_capacity_and_keeps_tags() {
+        use crate::hwsim::passes::fabric::chiplet_fabric;
+        let owner = ChipletPlacement { domain: 0, shard: 0 };
+        let nodes = chain(&[Some(owner), Some(owner)]);
+        let tpl = hardware_groups().into_iter().find(|t| t.name == "COMPUTE_DIRECT").unwrap();
+        let groups = (0..2).map(|i| (tpl.name.clone(), vec![i], tpl.types.clone())).collect();
+        // Four CUs globally, but just one CU on any owner's chiplet.
+        let packed = rebalance_flexible_groups(&nodes, groups, &chiplet_fabric(2, 2, 1, 0.0));
+        assert_eq!(packed.iter().filter(|g| node_type_to_tile_type(&g.2) == TileType::CU).count(), 1);
+        assert!(nodes.iter().all(|n| n.get_meta().chiplet_placement == Some(owner)));
+        assert_eq!(packed.iter().flat_map(|g| g.1.iter()).copied().collect::<Vec<_>>(), vec![0, 1]);
+        port_assignment::assign_ports(&nodes, &packed, MAX_PORTS);
+    }
+
+    #[test]
+    fn resource_rebalance_does_not_overfill_an_alternative_pool() {
+        use crate::hwsim::passes::fabric::CgraFabric;
+        let nodes = chain(&[None; 2]);
+        let tpl = hardware_groups().into_iter().find(|t| t.name == "COMPUTE_DIRECT").unwrap();
+        let groups = (0..2).map(|i| (tpl.name.clone(), vec![i], tpl.types.clone())).collect();
+        let packed = rebalance_flexible_groups(&nodes, groups, &CgraFabric::new(vec![vec![TileType::CU]]));
+        assert!(packed.iter().all(|g| node_type_to_tile_type(&g.2) == TileType::CU));
+    }
+
+    #[test]
+    fn resource_rebalance_counts_execution_contexts_separately() {
+        use crate::hwsim::passes::fabric::CgraFabric;
+        let mut nodes = chain(&[None; 2]);
+        nodes[0].get_meta_mut().context = Some(7);
+        nodes[1].get_meta_mut().context = Some(8);
+        let tpl = hardware_groups().into_iter().find(|t| t.name == "COMPUTE_DIRECT").unwrap();
+        let groups = (0..2).map(|i| (tpl.name.clone(), vec![i], tpl.types.clone())).collect();
+        let packed = rebalance_flexible_groups(&nodes, groups,
+            &CgraFabric::new(vec![vec![TileType::CU, TileType::PMU]]));
+        assert!(packed.iter().all(|g| node_type_to_tile_type(&g.2) == TileType::CU));
+    }
+
+    #[test]
+    fn resource_rebalance_moves_compute_with_metadata_only_if_all_slots_fit() {
+        use crate::hwsim::{graph::{function::{BaseOp, Operation, TypelessFunction, ValueType}, nodes::Map},
+            passes::fabric::CgraFabric};
+        let mid = ChannelID::new();
+        let nodes: NodeVec = vec![
+            Box::new(Map::new(vec![ChannelID::new()], mid, TypelessFunction {
+                operations: vec![(Operation::Exp(BaseOp::Variable(0, ValueType::Float)), vec![0])],
+                n_inputs: 1, n_outputs: 1,
+            })),
+            Box::new(Flatten::new(mid, ChannelID::new(), vec![0])),
+        ];
+        let tpl = hardware_groups().into_iter().find(|t| t.name == "COMPUTE_DIRECT").unwrap();
+        let groups = vec![(tpl.name, vec![0, 1], tpl.types)];
+        // MMU's EW slot alone cannot also hold Flatten. Keep the whole group
+        // and select PMU, whose EW and Meta slots both exist.
+        let packed = rebalance_flexible_groups(&nodes, groups,
+            &CgraFabric::new(vec![vec![TileType::MMU, TileType::PMU]]));
+        assert_eq!(packed[0].1, vec![0, 1]);
+        assert_eq!(node_type_to_tile_type(&packed[0].2), TileType::PMU);
+        port_assignment::assign_ports(&nodes, &packed, MAX_PORTS);
+    }
+
+    #[test]
     fn meta_chain_can_be_distributed_over_spare_slots() {
         use crate::hwsim::graph::{nodes::Bufferize, tile::SymTileDim::Static};
         let ch: Vec<_> = (0..10).map(|_| ChannelID::new()).collect();
@@ -1672,9 +1762,13 @@ fn merge_meta_only_groups(nodes: &Vec<Box<dyn Node>>, mut groups: PackedGroups) 
         let mut recipient = None;
         'search: for dn in portions {
             for (ri, g) in groups.iter().enumerate() {
-                if ri == di || all_meta(g) || ctx_of(g) != dctx
+                if ri == di || ctx_of(g) != dctx
                     || !compatible_chiplet_owners(nodes, g.1.iter().chain(&dn))
                     || meta_cap(&g.0).saturating_sub(meta_used(g)) < dn.len() { continue; }
+                // Two metadata-only groups can share a tile too. Only move a
+                // whole donor in that case, so each such merge removes a group
+                // instead of shuffling fragments between equivalent hosts.
+                if all_meta(g) && dn.len() != groups[di].1.len() { continue; }
                 // Retain the existing optional cycle diagnostic.
                 if std::env::var("HWSIM_NO_BREAKERLESS_CYCLE_MERGE").is_ok()
                     && (merge_would_close_breakerless_cycle(&ctx, &groups, ri, di)
@@ -1719,6 +1813,78 @@ fn merge_meta_only_groups(nodes: &Vec<Box<dyn Node>>, mut groups: PackedGroups) 
             group.2 = tpl.types.clone();
         }
     }
+    groups
+}
+
+/// Relieve overloaded tile pools without changing nodes, channels, contexts,
+/// ownership or group membership. Only metadata/elementwise groups can move;
+/// all real slots and simultaneous port lanes must fit the alternate template.
+/// Counts are per execution context and (for owned groups) per chiplet owner.
+/// Phase boundaries/reservations are still checked by the phase planner later.
+fn rebalance_flexible_groups(
+    nodes: &NodeVec, mut groups: PackedGroups,
+    fabric: &crate::hwsim::passes::fabric::CgraFabric,
+) -> PackedGroups {
+    let templates = hardware_groups();
+    let capacity = fabric.type_counts();
+    let mut chip_capacity = HashMap::new();
+    for &ty in capacity.keys() {
+        let mut per_chip = HashMap::new();
+        for pos in fabric.tiles_of_type(ty) {
+            *per_chip.entry(fabric.chiplet_at(pos)).or_insert(0usize) += 1;
+        }
+        chip_capacity.insert(ty, per_chip.values().copied().max().unwrap_or(0));
+    }
+    let mut usage = HashMap::new();
+    let mut owned_usage = HashMap::new();
+    for (_, ids, types) in &groups {
+        let meta = nodes[ids[0]].get_meta();
+        let ty = node_type_to_tile_type(types);
+        *usage.entry((meta.context, ty)).or_insert(0usize) += 1;
+        if let Some(owner) = meta.chiplet_placement {
+            *owned_usage.entry((meta.context, owner, ty)).or_insert(0usize) += 1;
+        }
+    }
+    let mut moved = 0;
+    loop {
+        let mut changed = false;
+        for group in &mut groups {
+            let meta = nodes[group.1[0]].get_meta();
+            let (context, owner) = (meta.context, meta.chiplet_placement);
+            let src = node_type_to_tile_type(&group.2);
+            let over = usage[&(context, src)] > capacity.get(&src).copied().unwrap_or(0)
+                || owner.is_some_and(|o| owned_usage[&(context, o, src)]
+                    > chip_capacity.get(&src).copied().unwrap_or(0));
+            if !over { continue; }
+            let mut needed = HashMap::new();
+            for &id in &group.1 { *needed.entry(node_to_nodetype(&nodes[id])).or_insert(0usize) += 1; }
+            if needed.keys().any(|t| !matches!(t, NodeType::Meta | NodeType::ElementWise)) { continue; }
+            let target = templates.iter().filter(|tpl| {
+                let dst = node_type_to_tile_type(&tpl.types);
+                dst != src
+                    && usage.get(&(context, dst)).copied().unwrap_or(0) < capacity.get(&dst).copied().unwrap_or(0)
+                    && owner.is_none_or(|o| owned_usage.get(&(context, o, dst)).copied().unwrap_or(0)
+                        < chip_capacity.get(&dst).copied().unwrap_or(0))
+                    && needed.iter().all(|(ty, n)| tpl.types.iter().filter(|t| *t == ty).count() >= *n)
+                    && port_assignment::group_fits_ports(nodes, &group.1, &tpl.types, MAX_PORTS)
+            }).min_by_key(|tpl| tpl.types.len());
+            if let Some(tpl) = target {
+                let dst = node_type_to_tile_type(&tpl.types);
+                *usage.get_mut(&(context, src)).unwrap() -= 1;
+                *usage.entry((context, dst)).or_insert(0) += 1;
+                if let Some(o) = owner {
+                    *owned_usage.get_mut(&(context, o, src)).unwrap() -= 1;
+                    *owned_usage.entry((context, o, dst)).or_insert(0) += 1;
+                }
+                group.0 = tpl.name.clone();
+                group.2 = tpl.types.clone();
+                moved += 1;
+                changed = true;
+            }
+        }
+        if !changed { break; }
+    }
+    if moved > 0 { println!("[resource-rebalance] Retyped {moved} flexible group(s) onto spare compatible tiles"); }
     groups
 }
 
@@ -1788,6 +1954,13 @@ pub fn run_packing(nodes: NodeVec) -> (NodeVec, PackedGroups) {
             }
             if safe_groups.len() >= before { break; }
         }
+    }
+    if crate::hwsim::passes::fabric::chiplet_mode_enabled() {
+        safe_groups = rebalance_flexible_groups(&nodes, safe_groups,
+            &crate::hwsim::passes::fabric::default_fabric());
+        // Retyping is accepted with the exact lane checker above; assert the
+        // complete assignment remains valid before phase planning/codegen.
+        port_assignment::assign_ports(&nodes, &safe_groups, MAX_PORTS);
     }
     println!(
         "Groups after port-safe splitting: {} (was {n_packed})",
