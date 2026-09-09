@@ -1,0 +1,842 @@
+//! Runtime mesh composition using reusable Bluesim nodes and abortable DAM epochs.
+use crate::fabric_bandwidth::Budget;
+use crate::fabric_mesh::{links, Geometry};
+use crate::node_worker::NodeWorker;
+use anyhow::{bail, ensure, Context, Result};
+use dam::channel::{ChannelElement, EnqueueStatus, PeekResult, Receiver, Sender};
+use dam::simulation::{InitializationOptionsBuilder, ProgramBuilder, RunOptions};
+use dam::structures::{Time, TimeManager};
+use dam::types::DAMType;
+use dam::utility_contexts::FunctionContext;
+use serde::{Deserialize, Serialize};
+use std::any::Any;
+use std::fs;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Instant;
+
+fn one() -> u32 {
+    1
+}
+fn max_cycles() -> u64 {
+    1_000_000
+}
+fn epoch_cycles() -> u64 {
+    256
+}
+fn quiet_cycles() -> u64 {
+    20
+}
+#[derive(Clone, Deserialize)]
+struct Config {
+    grid_x: usize,
+    grid_y: usize,
+    grid_n: usize,
+    model: PathBuf,
+    instructions: PathBuf,
+    data_dir: PathBuf,
+    run_dir: PathBuf,
+    #[serde(default = "one")]
+    credits: u32,
+    #[serde(default = "one")]
+    period: u32,
+    #[serde(default)]
+    bypass: bool,
+    #[serde(default = "max_cycles")]
+    max_cycles: u64,
+    #[serde(default = "epoch_cycles")]
+    epoch_cycles: u64,
+    #[serde(default = "quiet_cycles")]
+    quiet_cycles: u64,
+}
+#[derive(Deserialize)]
+struct Model {
+    grid_n: usize,
+    width: usize,
+    height: usize,
+    lanes: usize,
+    data_words: usize,
+    config_words: usize,
+    protocol_version: u32,
+}
+#[derive(Clone, Debug, Default)]
+struct Control {
+    opcode: u32,
+    config: Vec<u32>,
+}
+impl DAMType for Control {
+    fn dam_size(&self) -> usize {
+        32 + 32 * self.config.len()
+    }
+}
+#[derive(Clone, Debug, Default)]
+struct Flit(Vec<u32>);
+impl DAMType for Flit {
+    fn dam_size(&self) -> usize {
+        32 * self.0.len()
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct NodeReport {
+    index: usize,
+    pid: u32,
+    x_offset: usize,
+    y_offset: usize,
+    configs_written: usize,
+    start_cycle: u64,
+    simulated_cycles: u64,
+    location_acknowledged: bool,
+    /// Initial two statuses only; the run does not retain unbounded cycle traces.
+    status: Vec<u32>,
+    last_status: u32,
+    sent: u64,
+    received: u64,
+    full_port_cycles: u64,
+    pending_polls: u64,
+}
+#[derive(Serialize)]
+struct Report {
+    grid: (usize, usize),
+    grid_n: usize,
+    channel_depth: usize,
+    directed_channels: usize,
+    instructions: usize,
+    simulated_cycles: u64,
+    global_done_cycle: u64,
+    execution_cycles: u64,
+    start_cycle: u64,
+    observed_quiet_cycles: u64,
+    wall_seconds: f64,
+    boundary_transfers: u64,
+    credits: u32,
+    period: u32,
+    bypass: bool,
+    nodes: Vec<NodeReport>,
+    completion_contract: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Activity {
+    finished_idle: bool,
+    sent: u64,
+    received: u64,
+}
+struct EpochState {
+    begin: u64,
+    slots: Vec<Option<Vec<Activity>>>,
+    outstanding: i128,
+    quiet_begin: Option<u64>,
+    stopped: bool,
+    error: Option<String>,
+}
+struct Epochs {
+    state: Mutex<EpochState>,
+    changed: Condvar,
+    aborted: AtomicBool,
+    start: u64,
+    max_cycles: u64,
+    quiet_cycles: u64,
+}
+impl Epochs {
+    fn new(nodes: usize, start: u64, max_cycles: u64, quiet_cycles: u64) -> Self {
+        Self {
+            state: Mutex::new(EpochState {
+                begin: 0,
+                slots: (0..nodes).map(|_| None).collect(),
+                outstanding: 0,
+                quiet_begin: None,
+                stopped: false,
+                error: None,
+            }),
+            changed: Condvar::new(),
+            aborted: AtomicBool::new(false),
+            start,
+            max_cycles,
+            quiet_cycles,
+        }
+    }
+    fn abort(&self, error: String) {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if state.error.is_none() {
+            state.error = Some(error);
+        }
+        self.aborted.store(true, Ordering::Release);
+        self.changed.notify_all();
+    }
+    fn check(&self) -> Result<()> {
+        if self.aborted.load(Ordering::Acquire) {
+            let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            bail!("{}", state.error.as_deref().unwrap_or("fabric aborted"));
+        }
+        Ok(())
+    }
+    /// Call only after publishing time begin+len. No participant requires a peer
+    /// to advance beyond that boundary in order to finish this epoch.
+    fn arrive(&self, index: usize, begin: u64, activities: Vec<Activity>) -> Result<bool> {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(error) = &state.error {
+            bail!("{error}");
+        }
+        ensure!(
+            state.begin == begin && state.slots[index].is_none(),
+            "invalid epoch arrival"
+        );
+        let len = activities.len();
+        ensure!(len > 0, "empty epoch");
+        state.slots[index] = Some(activities);
+        if state.slots.iter().all(Option::is_some) {
+            ensure!(
+                state.slots.iter().all(|s| s.as_ref().unwrap().len() == len),
+                "epoch lengths differ"
+            );
+            for offset in 0..len {
+                let mut finished_idle = true;
+                let mut sent = 0u64;
+                let mut received = 0u64;
+                for entry in &state.slots {
+                    let a = entry.as_ref().unwrap()[offset];
+                    finished_idle &= a.finished_idle;
+                    sent += a.sent;
+                    received += a.received;
+                }
+                state.outstanding += i128::from(sent) - i128::from(received);
+                ensure!(state.outstanding >= 0, "boundary receives exceeded sends");
+                let cycle = begin + offset as u64;
+                if cycle > self.start
+                    && finished_idle
+                    && sent == 0
+                    && received == 0
+                    && state.outstanding == 0
+                {
+                    state.quiet_begin.get_or_insert(cycle);
+                } else {
+                    state.quiet_begin = None;
+                }
+            }
+            state.begin += len as u64;
+            state.stopped = state
+                .quiet_begin
+                .map(|q| state.begin - q >= self.quiet_cycles)
+                .unwrap_or(false);
+            if !state.stopped && state.begin >= self.max_cycles {
+                state.error = Some(format!(
+                    "fabric did not complete within {} cycles",
+                    self.max_cycles
+                ));
+                self.aborted.store(true, Ordering::Release);
+            }
+            for slot in &mut state.slots {
+                *slot = None;
+            }
+            self.changed.notify_all();
+        } else {
+            while state.begin == begin && state.error.is_none() {
+                state = self.changed.wait(state).unwrap_or_else(|p| p.into_inner());
+            }
+        }
+        if let Some(error) = &state.error {
+            bail!("{error}");
+        }
+        Ok(state.stopped)
+    }
+    fn completion(&self) -> Result<(u64, u64)> {
+        self.check()?;
+        let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        ensure!(state.stopped, "fabric stopped without completion");
+        Ok((
+            state.begin,
+            state.quiet_begin.context("missing completion cycle")?,
+        ))
+    }
+}
+
+fn panic_message(payload: Box<dyn Any + Send>) -> String {
+    if let Some(message) = payload.downcast_ref::<String>() {
+        message.clone()
+    } else if let Some(message) = payload.downcast_ref::<&str>() {
+        (*message).into()
+    } else {
+        "unknown panic".into()
+    }
+}
+fn checked_context(
+    time: &mut TimeManager,
+    epochs: &Epochs,
+    name: &str,
+    body: impl FnOnce(&mut TimeManager) -> Result<()>,
+) {
+    let result = catch_unwind(AssertUnwindSafe(|| body(time)));
+    match result {
+        Ok(Ok(())) => (),
+        Ok(Err(error)) => epochs.abort(format!("{name}: {error:#}")),
+        Err(error) => epochs.abort(format!("{name} panicked: {}", panic_message(error))),
+    }
+    // Release DAM progress waiters even if this context failed before a boundary.
+    time.cleanup();
+}
+fn available(
+    sender: &Sender<Flit>,
+    time: &TimeManager,
+    epochs: &Epochs,
+    polls: &mut u64,
+) -> Result<bool> {
+    loop {
+        epochs.check()?;
+        match sender.enqueue_status(time) {
+            EnqueueStatus::Ready => return Ok(true),
+            EnqueueStatus::Full => return Ok(false),
+            EnqueueStatus::Closed => bail!("neighbor channel closed before collective completion"),
+            EnqueueStatus::Pending => {
+                *polls += 1;
+                std::thread::yield_now();
+            }
+        }
+    }
+}
+fn instructions(path: &Path, words: usize) -> Result<Vec<Vec<u32>>> {
+    let text = fs::read_to_string(path)?;
+    let lines: Vec<_> = text
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    ensure!(!lines.is_empty(), "empty instruction file");
+    let count = usize::from_str_radix(lines[0], 16).context("instruction count")?;
+    ensure!(
+        count < 512 && lines.len() == count + 1,
+        "invalid instruction count/length"
+    );
+    lines[1..]
+        .iter()
+        .map(|line| {
+            ensure!(
+                line.is_ascii() && line.bytes().all(|b| b.is_ascii_hexdigit()),
+                "invalid instruction hex"
+            );
+            ensure!(line.len() <= words * 8, "instruction exceeds model ABI");
+            let mut packed = Vec::new();
+            let mut end = line.len();
+            while end > 0 {
+                let begin = end.saturating_sub(8);
+                packed.push(u32::from_str_radix(&line[begin..end], 16)?);
+                end = begin;
+            }
+            packed.resize(words, 0);
+            Ok(packed)
+        })
+        .collect()
+}
+fn check_log(path: &Path) -> Result<()> {
+    let file = fs::File::open(path)?;
+    use std::io::{BufRead, BufReader};
+    for line in BufReader::new(file).lines() {
+        let line = line?;
+        ensure!(
+            !(line.contains("ERROR:")
+                || line.contains("FAIL:")
+                || line.contains("FATAL")
+                || line.trim_start().starts_with("Error:")),
+            "hardware failure in {}: {line}",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
+pub fn run(path: &Path) -> Result<()> {
+    let config: Config =
+        serde_json::from_slice(&fs::read(path)?).context("fabric configuration")?;
+    let geometry = Geometry::new(config.grid_n, config.grid_x, config.grid_y)?;
+    ensure!(config.period > 0, "bandwidth period must be positive");
+    ensure!(
+        (1..=4096).contains(&config.epoch_cycles),
+        "epoch_cycles must be 1..4096"
+    );
+    ensure!(
+        config.quiet_cycles > 0 && config.quiet_cycles <= config.max_cycles,
+        "invalid quiet_cycles"
+    );
+    for p in [
+        &config.model,
+        &config.instructions,
+        &config.data_dir,
+        &config.run_dir,
+    ] {
+        ensure!(
+            p.is_absolute(),
+            "fabric paths must be absolute: {}",
+            p.display()
+        );
+    }
+    ensure!(
+        config.model.is_file() && config.data_dir.is_dir(),
+        "model or data directory missing"
+    );
+    let model: Model = serde_json::from_slice(&fs::read(
+        config.model.parent().unwrap().join("model.json"),
+    )?)?;
+    ensure!(
+        model.protocol_version == 2
+            && model.grid_n == config.grid_n
+            && (model.width, model.height, model.lanes)
+                == (geometry.width, geometry.height, geometry.lanes),
+        "model geometry/protocol does not match requested fabric"
+    );
+    ensure!(
+        (1..=4096).contains(&model.data_words) && (1..=4096).contains(&model.config_words),
+        "invalid model ABI widths"
+    );
+    let configs = instructions(&config.instructions, model.config_words)?;
+    let config_count = configs.len();
+    ensure!(
+        fs::read(&config.instructions)? == fs::read(config.data_dir.join("instructions.hex"))?,
+        "data_dir/instructions.hex differs from configured instruction file"
+    );
+    let count = config.grid_x * config.grid_y;
+    let bandwidth_start = 8 * count as u64;
+    let start_cycle = (9 + configs.len() as u64).max(bandwidth_start + 1);
+    ensure!(
+        config.max_cycles < u64::MAX - config.epoch_cycles
+            && config.max_cycles > start_cycle
+            && config.quiet_cycles < config.max_cycles - start_cycle,
+        "max_cycles too short for startup and completion, or too large"
+    );
+    fs::create_dir_all(&config.run_dir)?;
+    // A failed repeat must not leave old success evidence in a reused directory.
+    for name in ["completion.log", "report.json"] {
+        let old = config.run_dir.join(name);
+        if old.exists() {
+            fs::remove_file(old)?;
+        }
+    }
+    let mesh = links(geometry, config.grid_x, config.grid_y);
+    let epochs = Arc::new(Epochs::new(
+        count,
+        start_cycle,
+        config.max_cycles,
+        config.quiet_cycles,
+    ));
+    let summaries = Arc::new(Mutex::new(Vec::new()));
+    let mut program = ProgramBuilder::default();
+    let mut inputs: Vec<Vec<Option<Receiver<Flit>>>> = (0..count)
+        .map(|_| (0..geometry.lanes).map(|_| None).collect())
+        .collect();
+    let mut outputs: Vec<Vec<Option<Sender<Flit>>>> = (0..count)
+        .map(|_| (0..geometry.lanes).map(|_| None).collect())
+        .collect();
+    for &(a, ap, b, bp) in &mesh {
+        let (tx, rx) = program.bounded::<Flit>(20);
+        outputs[a][ap] = Some(tx);
+        inputs[b][bp] = Some(rx);
+    }
+    let mut writer = FunctionContext::new();
+    let mut broadcasts = Vec::new();
+    let mut initialized = Vec::new();
+    for (index, (input, output)) in inputs.into_iter().zip(outputs).enumerate() {
+        let mut context = FunctionContext::new();
+        let (tx, control) = program.unbounded::<Control>();
+        tx.attach_sender(&writer);
+        control.attach_receiver(&context);
+        broadcasts.push(tx);
+        let (ack, ready) = program.unbounded::<bool>();
+        ack.attach_sender(&context);
+        ready.attach_receiver(&writer);
+        initialized.push(ready);
+        for rx in input.iter().flatten() {
+            rx.attach_receiver(&context);
+        }
+        for tx in output.iter().flatten() {
+            tx.attach_sender(&context);
+        }
+        let cfg = config.clone();
+        let group = epochs.clone();
+        let reports = summaries.clone();
+        let instruction_count = configs.len();
+        let data_words = model.data_words;
+        let config_words = model.config_words;
+        context.set_run(move |time| {
+            checked_context(time, &group, &format!("chiplet {index}"), |time| {
+                let log = cfg.run_dir.join(format!("chip_{index}.log"));
+                let mut worker = NodeWorker::spawn(&cfg.model, &cfg.data_dir, &log)?;
+                ensure!(
+                    (
+                        worker.hello.lanes as usize,
+                        worker.hello.width as usize,
+                        worker.hello.height as usize,
+                        worker.hello.data_words as usize,
+                        worker.hello.config_words as usize
+                    ) == (
+                        geometry.lanes,
+                        geometry.width,
+                        geometry.height,
+                        data_words,
+                        config_words
+                    ),
+                    "worker hello differs from model ABI"
+                );
+                let x = (index % cfg.grid_x) * geometry.width;
+                let y = (index / cfg.grid_x) * geometry.height;
+                let mut report = NodeReport {
+                    index,
+                    pid: worker.pid(),
+                    x_offset: x,
+                    y_offset: y,
+                    configs_written: 0,
+                    start_cycle: 0,
+                    simulated_cycles: 0,
+                    location_acknowledged: false,
+                    status: Vec::new(),
+                    last_status: 0,
+                    sent: 0,
+                    received: 0,
+                    full_port_cycles: 0,
+                    pending_polls: 0,
+                };
+                // One egress and one ingress state per incoming physical side.
+                // Uniform settings today; keeping both preserves independent-budget semantics.
+                let mut budgets: Vec<_> = (0..4)
+                    .map(|_| {
+                        (
+                            Budget::new(geometry.side_ports(), cfg.credits, cfg.period, cfg.bypass),
+                            Budget::new(geometry.side_ports(), cfg.credits, cfg.period, cfg.bypass),
+                        )
+                    })
+                    .collect();
+                let mut begin = 0;
+                loop {
+                    let end = (begin + cfg.epoch_cycles).min(cfg.max_cycles);
+                    let mut history = Vec::with_capacity((end - begin) as usize);
+                    for cycle in begin..end {
+                        group.check()?;
+                        let reply = if cycle == 0 {
+                            let reply = worker.set_location(x as u32, y as u32)?;
+                            ensure!(reply.status & 32 != 0, "hardware location not accepted");
+                            ack.enqueue(time, ChannelElement::new(time.tick() + 1, true))?;
+                            report.location_acknowledged = true;
+                            reply
+                        } else {
+                            let command = match control.peek() {
+                                PeekResult::Something(element) if element.time <= time.tick() => {
+                                    ensure!(
+                                        element.time.time() == cycle,
+                                        "late configuration message"
+                                    );
+                                    Some(control.dequeue(time)?.data)
+                                }
+                                _ => None,
+                            };
+                            let mut pending = Vec::new();
+                            let mut wants = vec![vec![false; geometry.side_ports()]; 4];
+                            for (lane, rx) in input.iter().enumerate() {
+                                if let Some(rx) = rx {
+                                    if let PeekResult::Something(element) = rx.peek() {
+                                        if element.time <= time.tick() {
+                                            if lane < geometry.data_lanes() {
+                                                let (side, port) = geometry.side_port(lane);
+                                                wants[side][port] = true;
+                                            }
+                                            pending.push((lane as u32, element.data.0));
+                                        }
+                                    }
+                                }
+                            }
+                            let incoming: Vec<_> = pending
+                                .into_iter()
+                                .filter(|(lane, _)| {
+                                    if *lane as usize >= geometry.data_lanes() {
+                                        return true;
+                                    }
+                                    let (side, port) = geometry.side_port(*lane as usize);
+                                    cycle >= bandwidth_start
+                                        && budgets[side].0.available(port)
+                                        && budgets[side].1.available(port)
+                                })
+                                .collect();
+                            let mut ready = vec![false; geometry.lanes];
+                            for (lane, tx) in output.iter().enumerate() {
+                                if let Some(tx) = tx {
+                                    ready[lane] =
+                                        available(tx, time, &group, &mut report.pending_polls)?;
+                                    if !ready[lane] {
+                                        report.full_port_cycles += 1;
+                                    }
+                                }
+                            }
+                            let opcode = command.as_ref().map(|c| c.opcode).unwrap_or(0);
+                            let words =
+                                command.as_ref().map(|c| c.config.as_slice()).unwrap_or(&[]);
+                            ensure!(
+                                opcode == 0 || incoming.is_empty(),
+                                "traffic during global configuration"
+                            );
+                            let reply = worker.step(opcode, words, &incoming, &ready)?;
+                            ensure!(reply.status & 1 != 0, "hardware location uninitialized");
+                            ensure!(
+                                reply.received.len() == geometry.lanes,
+                                "invalid receive mask width"
+                            );
+                            if opcode == 1 {
+                                ensure!(reply.status & 8 != 0, "configuration not accepted");
+                                report.configs_written += 1;
+                            }
+                            if opcode == 2 {
+                                ensure!(
+                                    reply.status & 16 != 0 && cycle == start_cycle,
+                                    "start not accepted at expected cycle"
+                                );
+                                report.start_cycle = cycle;
+                            }
+                            let mut used = vec![vec![false; geometry.side_ports()]; 4];
+                            for (lane, _) in &incoming {
+                                if reply.received[*lane as usize] {
+                                    input[*lane as usize].as_ref().unwrap().dequeue(time)?;
+                                    report.received += 1;
+                                    if (*lane as usize) < geometry.data_lanes() {
+                                        let (side, port) = geometry.side_port(*lane as usize);
+                                        used[side][port] = true;
+                                    }
+                                }
+                            }
+                            if cycle >= bandwidth_start {
+                                for side in 0..4 {
+                                    budgets[side].0.advance(&wants[side], &used[side]);
+                                    budgets[side].1.advance(&wants[side], &used[side]);
+                                }
+                            }
+                            for (lane, words) in &reply.outputs {
+                                let lane = *lane as usize;
+                                ensure!(
+                                    lane < ready.len() && ready[lane],
+                                    "unready hardware output"
+                                );
+                                output[lane].as_ref().unwrap().enqueue(
+                                    time,
+                                    ChannelElement::new(time.tick() + 1, Flit(words.clone())),
+                                )?;
+                                report.sent += 1;
+                            }
+                            reply
+                        };
+                        ensure!(
+                            reply.cycle == cycle && time.tick().time() == cycle,
+                            "hardware/DAM clock drift"
+                        );
+                        if cycle < 2 {
+                            report.status.push(reply.status);
+                        }
+                        report.last_status = reply.status;
+                        history.push(Activity {
+                            finished_idle: reply.status & 2 != 0 && reply.status & 4 == 0,
+                            sent: reply.outputs.len() as u64,
+                            received: reply.received.iter().filter(|&&v| v).count() as u64,
+                        });
+                        time.incr_cycles(1);
+                    }
+                    // Publishing E before the coordination wait is essential for causality.
+                    ensure!(
+                        time.tick().time() == end,
+                        "epoch ended at wrong logical tick"
+                    );
+                    if group.arrive(index, begin, history)? {
+                        report.simulated_cycles = end;
+                        break;
+                    }
+                    begin = end;
+                }
+                ensure!(
+                    report.configs_written == instruction_count
+                        && report.start_cycle == start_cycle,
+                    "incomplete instruction/start broadcast"
+                );
+                worker.finish()?;
+                check_log(&log)?;
+                reports
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .push(report);
+                Ok(())
+            });
+        });
+        program.add_child(context);
+    }
+    let writer_group = epochs.clone();
+    writer.set_run(move |time| {
+        checked_context(time, &writer_group, "configuration writer", |time| {
+            for ready in initialized {
+                ensure!(
+                    ready.dequeue(time)?.data,
+                    "location acknowledgment rejected"
+                );
+            }
+            writer_group.check()?;
+            time.advance(Time::new(8));
+            for words in configs {
+                for tx in &broadcasts {
+                    tx.enqueue(
+                        time,
+                        ChannelElement::new(
+                            time.tick() + 1,
+                            Control {
+                                opcode: 1,
+                                config: words.clone(),
+                            },
+                        ),
+                    )?;
+                }
+                time.incr_cycles(1);
+            }
+            time.advance(Time::new(start_cycle - 1));
+            for tx in &broadcasts {
+                tx.enqueue(
+                    time,
+                    ChannelElement::new(
+                        time.tick() + 1,
+                        Control {
+                            opcode: 2,
+                            config: Vec::new(),
+                        },
+                    ),
+                )?;
+            }
+            Ok(())
+        });
+    });
+    program.add_child(writer);
+    let start = Instant::now();
+    let executed = program
+        .initialize(
+            InitializationOptionsBuilder::default()
+                .run_flavor_inference(false)
+                .build()?,
+        )?
+        .run(RunOptions::default());
+    epochs.check()?;
+    ensure!(executed.passed(), "DAM fabric execution failed");
+    let (simulated_cycles, global_done_cycle) = epochs.completion()?;
+    let mut nodes = summaries.lock().unwrap_or_else(|p| p.into_inner());
+    nodes.sort_by_key(|n| n.index);
+    ensure!(nodes.len() == count, "missing node completion reports");
+    let nodes = std::mem::take(&mut *nodes);
+    let report = Report { grid: (config.grid_x, config.grid_y), grid_n: config.grid_n,
+        channel_depth: 20, directed_channels: mesh.len(), instructions: config_count,
+        simulated_cycles, global_done_cycle, execution_cycles: global_done_cycle - start_cycle, start_cycle,
+        observed_quiet_cycles: simulated_cycles - global_done_cycle, wall_seconds: start.elapsed().as_secs_f64(),
+        boundary_transfers: nodes.iter().map(|n| n.sent).sum(), credits: config.credits, period: config.period,
+        bypass: config.bypass, nodes,
+        completion_contract: "all hardware finished/idle, no boundary traffic or outstanding flits for a final quiet suffix" };
+    fs::write(
+        config.run_dir.join("report.json"),
+        serde_json::to_string_pretty(&report)?,
+    )?;
+    let completion = format!(
+        "CHIPLET_GLOBAL_DONE cycle={}\nCHIPLET_EXECUTION_CYCLES={}\nChiplet test complete\n",
+        report.global_done_cycle, report.execution_cycles
+    );
+    fs::write(config.run_dir.join("completion.log"), &completion)?;
+    print!("{completion}");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    fn exercise(epochs: Arc<Epochs>, histories: Vec<Vec<Vec<Activity>>>) -> Vec<Result<bool>> {
+        let (tx, rx) = mpsc::channel();
+        for (index, node_epochs) in histories.into_iter().enumerate() {
+            let group = epochs.clone();
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let result = (|| {
+                    let mut begin = 0;
+                    for history in node_epochs {
+                        let len = history.len() as u64;
+                        if group.arrive(index, begin, history)? {
+                            return Ok(true);
+                        }
+                        begin += len;
+                    }
+                    Ok(false)
+                })();
+                tx.send(result).unwrap();
+            });
+        }
+        drop(tx);
+        (0..2)
+            .map(|_| {
+                rx.recv_timeout(Duration::from_secs(3))
+                    .expect("epoch coordination hung")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn quiet_suffix_spans_epochs_and_requires_actual_drain() {
+        let group = Arc::new(Epochs::new(2, 1, 12, 3));
+        let q = Activity {
+            finished_idle: true,
+            ..Activity::default()
+        };
+        let mut a = vec![vec![q; 4], vec![q; 4]];
+        let mut b = a.clone();
+        a[0][2].sent = 1;
+        b[1][0].received = 1;
+        let results = exercise(group.clone(), vec![a, b]);
+        assert!(results.into_iter().all(|r| r.unwrap()));
+        assert_eq!(group.completion().unwrap(), (8, 5));
+    }
+
+    #[test]
+    fn quiet_suffix_crosses_epoch_boundary() {
+        let group = Arc::new(Epochs::new(2, 1, 12, 3));
+        let q = Activity {
+            finished_idle: true,
+            ..Activity::default()
+        };
+        let mut a = vec![vec![q; 4], vec![q; 4]];
+        a[0][2].finished_idle = false;
+        let results = exercise(group.clone(), vec![a.clone(), a]);
+        assert!(results.into_iter().all(|r| r.unwrap()));
+        assert_eq!(group.completion().unwrap(), (8, 3));
+    }
+
+    #[test]
+    fn maximum_cycles_is_failure_for_every_participant() {
+        let group = Arc::new(Epochs::new(2, 1, 4, 2));
+        let a = vec![vec![Activity::default(); 4]];
+        assert!(exercise(group.clone(), vec![a.clone(), a])
+            .into_iter()
+            .all(|r| r.is_err()));
+        assert!(group.completion().is_err());
+    }
+
+    #[test]
+    fn worker_panic_aborts_waiting_epoch_and_publishes_infinite_time() {
+        let group = Arc::new(Epochs::new(2, 1, 12, 3));
+        let (tx, rx) = mpsc::channel();
+        let waiting = group.clone();
+        std::thread::spawn(move || {
+            tx.send(waiting.arrive(0, 0, vec![Activity::default(); 4]))
+                .unwrap();
+        });
+        let mut time = TimeManager::new();
+        checked_context(&mut time, &group, "failing worker", |_| -> Result<()> {
+            panic!("bad frame")
+        });
+        assert!(rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("abort did not wake peer")
+            .is_err());
+        assert!(time.tick().is_infinite());
+        assert!(group
+            .completion()
+            .unwrap_err()
+            .to_string()
+            .contains("bad frame"));
+    }
+}

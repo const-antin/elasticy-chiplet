@@ -1,0 +1,10 @@
+/deps/
+/artifacts/
+/results/
+/runtime/target/
+**/__pycache__/
+.pytest_cache/
+!/build/
+!/build/*.py
+!/examples/tiny-linear/data/*.hex
+/examples/*/data/23.hex

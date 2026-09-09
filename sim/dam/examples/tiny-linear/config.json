@@ -1,0 +1,14 @@
+{
+  "grid_x": 4,
+  "grid_y": 4,
+  "grid_n": 1,
+  "instructions": "data/instructions.hex",
+  "data_dir": "data",
+  "run_dir": "../../results/tiny-linear",
+  "credits": 1,
+  "period": 1,
+  "bypass": false,
+  "max_cycles": 1000000,
+  "epoch_cycles": 256,
+  "quiet_cycles": 20
+}
