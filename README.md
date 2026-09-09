@@ -72,6 +72,18 @@ runtime bandwidth file alongside the program's hex inputs. The documented
 decode SelectGen/Partition defects still apply: this option does not install
 the experimental generated-code workaround.
 
+After `-p`, open `hwsim/placement.html` in the run's output directory
+in a browser. Dashed outlines identify chiplets; tiles show group IDs, actual
+emitted hardware SIDs, active operator slots, and `dDOMAIN/sSHARD` ownership.
+Hover for operator configuration details; use **Readable size** to inspect large
+grids. Initial placement labels use the final assigned SIDs. Red connections cross chiplets. Previous/next
+buttons (or arrow keys) select execution phases; the initial/final button
+(or I/F keys) compares the annealer's starting and selected placement. Static
+image previews show the first phase's final placement. The HTML viewer includes
+a download link to the standalone `placement.svg`. Both work offline.
+Per-phase placement JSON records the compiler data,
+and `placement_phases.json` preserves execution order.
+
 ## Running the flow
 
 ```bash

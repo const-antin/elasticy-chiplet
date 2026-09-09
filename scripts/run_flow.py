@@ -521,6 +521,11 @@ def stage_pnr(out_dir: Path, dfsim: bool, *, fabric: Path | None = None,
 
     rc = run(cmd, cwd=REPO_ROOT / "hwsim",
              env={**pnr_python_env(), **(chiplets.environment() if chiplets else {})})
+    if rc == 0:
+        from placement_svg import render_directory
+        viewer = render_directory(hwsim_out)
+        if viewer:
+            print(f'  [pnr] phase-selectable placement viewer → {viewer}')
     return rc == 0
 
 
